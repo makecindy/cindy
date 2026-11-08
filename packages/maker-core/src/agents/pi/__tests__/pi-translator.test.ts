@@ -1431,6 +1431,61 @@ describe('pi translator', () => {
     expect(ev2.filter((e) => e.type === 'status')).toHaveLength(0);
   });
 
+  it('reports failed automatic compaction at settlement instead of the original output limit', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    ctx.finalAssistantStopReason = 'length';
+    translatePiEvent(ev({ type: 'compaction_end', reason: 'overflow', result: null,
+      aborted: false, errorMessage: 'Summarization failed: generation hit the token cap',
+    }), queue, ctx);
+    expect(events.some(e => e.type === 'error')).toBe(false);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+    expect(events.find(e => e.type === 'error')?.data).toMatchObject({
+      reason: 'context-compaction-failed',
+      message: expect.stringContaining('generation hit the token cap'),
+      sdkError: 'Summarization failed: generation hit the token cap',
+    });
+    disposePiTranslateContext(ctx);
+  });
+
+  it('does not turn a cancelled compaction into a recovery failure', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    ctx.finalAssistantStopReason = 'aborted';
+    translatePiEvent(ev({ type: 'compaction_end', reason: 'overflow', result: null, aborted: true }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+    expect(events.some(e => e.type === 'error')).toBe(false);
+    disposePiTranslateContext(ctx);
+  });
+
+  it('does not carry a compaction failure into the next run', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'compaction_end', reason: 'overflow', result: null, aborted: false }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    ctx.finalAssistantStopReason = 'length';
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+    expect(events.find(e => e.type === 'error')?.data).toMatchObject({ reason: 'output-limit' });
+    disposePiTranslateContext(ctx);
+  });
+
+  it('clears a failed compaction after recovery succeeds', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'compaction_end', reason: 'threshold', result: null,
+      aborted: false, errorMessage: 'summary failed',
+    }), queue, ctx);
+    translatePiEvent(ev({ type: 'compaction_end', reason: 'threshold', result: { tokensBefore: 200, estimatedTokensAfter: 20 } }), queue, ctx);
+    ctx.finalAssistantStopReason = 'stop';
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+    expect(events.some(e => e.type === 'error')).toBe(false);
+    disposePiTranslateContext(ctx);
+  });
+
   it('does not emit compact_boundary for aborted or failed compaction_end', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();

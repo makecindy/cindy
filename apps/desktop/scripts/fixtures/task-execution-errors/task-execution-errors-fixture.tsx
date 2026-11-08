@@ -11,7 +11,9 @@ function Fixture({ kind }: { kind: string }) {
   const onDiagnose = () => setCount((value) => value + 1);
   return (
     <div className="p-4" data-diagnosis-count={count}>
-      {kind === 'history' ? (
+      {kind === 'compaction' ? (
+        <ErrorMessageCard message="Pi automatic compaction failed: generation hit the token cap" reason="context-compaction-failed" onDiagnose={onDiagnose} />
+      ) : kind === 'history' ? (
         <ErrorMessageCard message={error} onDiagnose={onDiagnose} />
       ) : kind === 'subagent' ? (
         <SubagentErrorNotice rawError={error} onDiagnose={onDiagnose} />

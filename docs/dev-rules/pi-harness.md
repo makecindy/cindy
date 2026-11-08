@@ -173,6 +173,8 @@ Cindy 显式设置:models.json、`settings.json` 的 `transport:sse` 与 `retry.
 从未显式下发过）仍无法携带，要完全对齐需给这些入口补载体（镜像已有 `getThinkingEnabledFromMemory`，
 目前只在会话启动钩子接入）。
 Pi 原生负责 threshold 与 overflow 压缩；
+自动压缩失败时，translator 保留原生错误详情，等 `agent_settled` 确认恢复结束后以
+`context-compaction-failed` 上报；成功压缩、后续成功回答或新 run 不继承旧失败，用户取消不报压缩故障。
 Cindy 消费 compaction 事件做 UI、usage、digest 投影，并只在本机原生自动压缩确定性失败后锁存
 下一次发送前换窗。Desktop 按供应商与模型提供统一压缩比例（默认 90%，所有 Harness 共用），
 在每次启动或恢复 Pi 任务时写入原生设置（`capacity - budget * pct/100`），

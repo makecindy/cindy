@@ -95,3 +95,8 @@ describe('压缩风暴熔断的 reason → 文案映射', () => {
     }
   });
 });
+
+ it('localizes Pi compaction failures separately from output limits', () => {
+  expect(ERROR_REASON_I18N_KEYS['context-compaction-failed']).toBe('logic.errors.contextCompactionFailed');
+  for (const locale of Object.keys(LOCALES)) expect(copyFor(locale, 'context-compaction-failed')).toBeTruthy();
+});

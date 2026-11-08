@@ -20,6 +20,7 @@ export const ERROR_REASON_I18N_KEYS: Record<string, string> = {
   'silent-stop-exhausted': 'logic.errors.silentStopExhausted',
   'yield-continuation-incomplete': 'logic.errors.executionResultUnavailable',
   'output-limit': 'logic.errors.outputLimit',
+  'context-compaction-failed': 'logic.errors.contextCompactionFailed',
   tool_use_loop_detected: 'logic.errors.toolUseLoopDetected',
   'permission-tighten-interrupt-failed': 'logic.errors.permissionTightenInterruptFailed',
   'runtime-selection-cancelled': 'newChat.chatInput.switchFailed',

@@ -194,6 +194,8 @@ export interface PiTranslateContext {
    * 暂存到 agent_settled 再终态上报，避免一次可恢复错误提前收口整个 turn。
    */
   pendingAssistantError: PiPendingAssistantError | null;
+  /** Preserve native compaction failures until recovery succeeds or the turn settles. */
+  pendingCompactionError: string | null;
   /**
    * A terminal provider error already emitted before agent_settled (currently
    * exhausted native auto-retry). The later empty settled frame is closure,
@@ -289,6 +291,7 @@ export function createPiTranslateContext(logger: Logger): PiTranslateContext {
     subagentToolCalls: new Map(),
     toolNamesByCallId: new Map(),
     pendingAssistantError: null,
+    pendingCompactionError: null,
     terminalAssistantErrorEmitted: false,
     compactTurnScope: null,
   };
@@ -751,6 +754,7 @@ export function translatePiEvent(
       ctx.finalAssistantText = '';
       ctx.finalAssistantStopReason = null;
       ctx.pendingAssistantError = null;
+      ctx.pendingCompactionError = null;
       ctx.terminalAssistantErrorEmitted = false;
       ctx.turnWallClockStartedAt = Date.now();
       ctx.tokenSpeed.reset();
@@ -1102,7 +1106,16 @@ export function translatePiEvent(
           ? { turnDurationMs: Math.max(0, Date.now() - ctx.turnWallClockStartedAt) }
           : {}),
       };
-      const terminalError = pendingAssistantError ?? (outputLimited ? {
+      const compactionError = !hostAbortRequested && !ctx.terminalAssistantErrorEmitted
+        && ctx.finalAssistantStopReason !== 'stop' && ctx.pendingCompactionError
+        ? {
+          message: `Pi could not compact the conversation. Automatic recovery failed: ${ctx.pendingCompactionError}`,
+          sdkError: ctx.pendingCompactionError,
+          reason: 'context-compaction-failed',
+          result: ctx.finalAssistantText,
+          usage,
+        } : null;
+      const terminalError = compactionError ?? pendingAssistantError ?? (outputLimited ? {
         message: 'Pi reached the model output limit. The response may be incomplete.',
         sdkError: 'Pi response stopped at the model output limit',
         reason: 'output-limit',
@@ -1275,12 +1288,17 @@ export function translatePiEvent(
     case 'compaction_end': {
       const compactScope = takeCompactTurnScope(ctx);
       if (isFailedOrAbortedPiCompaction(event)) {
+        if (event.aborted !== true && (event.reason === 'threshold' || event.reason === 'overflow')) {
+          ctx.pendingCompactionError = typeof event.errorMessage === 'string' && event.errorMessage.trim()
+            ? event.errorMessage : 'Pi automatic compaction failed without an error description';
+        }
         // 失败/取消不是压缩边界。手动压缩仍要收口 Compacting 状态，避免圆环卡 running。
         if (event.reason === 'manual' && !ctx.isStreaming) {
           pushStatus(queue, ctx, 'Done', false, compactScope);
         }
         return;
       }
+      ctx.pendingCompactionError = null;
       const result = event.result as { tokensBefore?: number; estimatedTokensAfter?: number } | null;
       queue.push({
         type: 'compact_boundary',
