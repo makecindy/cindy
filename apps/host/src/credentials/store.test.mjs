@@ -73,7 +73,9 @@ function keyFile(dir, content, mode = 0o600) {
   return file;
 }
 
-test('a credential key file holding the keyring secret reads and writes the same v11 records', async (t) => {
+const posixModes = { skip: process.platform === 'win32' && 'credential key files rely on POSIX file permission bits' };
+
+test('a credential key file holding the keyring secret reads and writes the same v11 records', posixModes, async (t) => {
   const userDataDir = tempProfile(t);
   const credentialKeyFile = keyFile(userDataDir, `  ${TEST_SECRET}\n`);
   const viaKeyring = await createPreparedLinuxCredentialStore({ userDataDir, keyPromise: Promise.resolve(testKey()) });
@@ -85,7 +87,7 @@ test('a credential key file holding the keyring secret reads and writes the same
   assert.equal(viaKeyring.read('session'), 'from-file');
 });
 
-test('an unusable credential key file fails with its cause, never falling back', async (t) => {
+test('an unusable credential key file fails with its cause, never falling back', posixModes, async (t) => {
   const userDataDir = tempProfile(t);
   const cases = [
     ['group or world readable', () => keyFile(userDataDir, TEST_SECRET, 0o644), /group or others/],
