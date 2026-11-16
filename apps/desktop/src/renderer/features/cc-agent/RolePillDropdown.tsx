@@ -25,6 +25,8 @@ import { cn } from '@/lib/utils';
 import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import { SortableList } from '@/components/sidebar/SortableList';
+import { useWorkerTabOrder } from './lib/useWorkerTabOrder';
 import { Tip } from '@/components/ui/tooltip';
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover';
@@ -1065,6 +1067,7 @@ function WorkerTab({
   open,
   onOpenChange,
   onSelect,
+  onMove,
   onArchive,
 }: {
   worker: WorkerInfo;
@@ -1076,6 +1079,7 @@ function WorkerTab({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSelect: () => void;
+  onMove: (offset: number, tab: HTMLButtonElement) => void;
   onArchive: () => void;
 }) {
   const { t } = useTranslation();
@@ -1165,12 +1169,15 @@ function WorkerTab({
               triggerRef.current = element;
               if (selected) selectedRef.current = element;
             }}
+            data-worker-tab
+            aria-description={t('orca.rolePill.reorderHint')}
+            aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight"
             aria-current={selected ? 'true' : undefined}
             aria-haspopup="dialog"
             aria-expanded={open}
             aria-controls={open ? detailsId : undefined}
             className={cn(
-              'inline-flex h-6 max-w-64 items-center gap-1.5 rounded-full border py-0 pl-2 pr-6 text-11 leading-none transition-colors',
+              'inline-flex h-6 max-w-64 cursor-grab items-center gap-1.5 rounded-full border py-0 pl-2 pr-6 text-11 leading-none transition-colors',
               selected
                 ? 'border-[var(--accent-cta-bg)] bg-[var(--accent-cta-bg)] text-[var(--accent-pure-cta-fg)]'
                 : 'border-[var(--border-default)] bg-[var(--surface-chip)] text-[var(--text-primary)] hover:bg-[var(--surface-hover)]',
@@ -1183,6 +1190,11 @@ function WorkerTab({
             }}
             onBlur={scheduleClose}
             onKeyDown={(event) => {
+              if (event.altKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+                event.preventDefault();
+                onMove(event.key === 'ArrowLeft' ? -1 : 1, event.currentTarget);
+                return;
+              }
               const copy = cardRef.current?.querySelector<HTMLButtonElement>('button');
               if (event.key === 'Tab' && !event.shiftKey && copy) {
                 event.preventDefault();
@@ -1209,6 +1221,7 @@ function WorkerTab({
               <button
                 type="button"
                 ref={archiveRef}
+                data-no-drag
                 className={cn(
                   'pointer-events-none col-start-1 row-start-1 inline-flex h-[18px] w-[18px] items-center justify-center rounded-full opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100',
                   selected ? 'text-[var(--surface-on-card)]' : 'text-[var(--text-tertiary)] hover:text-[var(--text-primary)]',
@@ -1309,6 +1322,7 @@ function WorkerTabsList({
   selectedWorkerId,
   onSwitchFocus,
   onArchiveWorker,
+  onReorder,
   clearAttentionWhenVisible = true,
 }: {
   leadSessionId?: string;
@@ -1316,10 +1330,13 @@ function WorkerTabsList({
   selectedWorkerId: string | null;
   onSwitchFocus: (workerId: string) => void;
   onArchiveWorker: (workerId: string) => void;
+  onReorder: (ids: string[]) => void;
   clearAttentionWhenVisible?: boolean;
 }) {
   const { t } = useTranslation();
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const keyboardMovedTabRef = useRef<HTMLButtonElement | null>(null);
+  const [dragging, setDragging] = useState(false);
   const focusedTabRef = useRef<HTMLButtonElement | null>(null);
   const [previewWorkerId, setPreviewWorkerId] = useState<string | null>(null);
   const [scrollState, setScrollState] = useState({ left: false, right: false });
@@ -1368,6 +1385,15 @@ function WorkerTabsList({
     ensureChildHorizontallyVisible(container, focusedTab);
     updateScrollState();
   }, [focusedWorkerId, updateScrollState, workers.length]);
+
+  useLayoutEffect(() => {
+    const tab = keyboardMovedTabRef.current;
+    keyboardMovedTabRef.current = null;
+    const container = scrollRef.current;
+    if (!tab || !container?.contains(tab)) return;
+    ensureChildHorizontallyVisible(container, tab);
+    updateScrollState();
+  }, [workers, updateScrollState]);
 
   const handleWheel = (event: WheelEvent<HTMLDivElement>) => {
     const element = event.currentTarget;
@@ -1423,7 +1449,20 @@ function WorkerTabsList({
         onScroll={updateScrollState}
         onWheel={handleWheel}
       >
-        {workers.map((worker) => {
+        <SortableList
+          items={workers}
+          getId={(worker) => worker.workerId}
+          onReorder={onReorder}
+          onDragActiveChange={(active) => {
+            setDragging(active);
+            if (active) setPreviewWorkerId(null);
+          }}
+          reducedMotion={reducedMotion}
+          handle="[data-worker-tab]"
+          filter="[data-no-drag]"
+          className="flex min-w-max items-center gap-1"
+          rowClassName="right-sidebar-tab-sortable-row shrink-0"
+          renderItem={(worker, index) => {
           const selected = worker.workerId === focusedWorkerId;
           const attentionKind = resolveWorkerListAttention(
             worker,
@@ -1441,15 +1480,24 @@ function WorkerTabsList({
               selectedRef={focusedTabRef}
               duplicateRole={(roleCounts.get(worker.role) ?? 0) > 1}
               attentionKind={attentionKind}
-              open={previewWorkerId === worker.workerId}
+              open={!dragging && previewWorkerId === worker.workerId}
               onOpenChange={(open) => setPreviewWorkerId((current) =>
-                open ? worker.workerId : current === worker.workerId ? null : current,
+                open && !dragging ? worker.workerId : current === worker.workerId ? null : current,
               )}
+              onMove={(offset, tab) => {
+                const target = index + offset;
+                if (target < 0 || target >= workers.length) return;
+                const ids = workers.map((item) => item.workerId);
+                ids.splice(target, 0, ...ids.splice(index, 1));
+                keyboardMovedTabRef.current = tab;
+                onReorder(ids);
+              }}
               onSelect={() => onSwitchFocus(worker.workerId)}
               onArchive={() => void requestArchiveWorker(worker)}
             />
           );
-        })}
+          }}
+        />
       </div>
       {scrollState.left && (
         <div
@@ -1530,7 +1578,7 @@ export function WorkerListToolbar({ pluginEngineDeviceId, ...props }: WorkerList
 function WorkerListToolbarContent({
   leadSessionId,
   worker,
-  workers,
+  workers: unorderedWorkers,
   selectedWorkerId,
   activeWorkerCount,
   softLimit,
@@ -1546,6 +1594,7 @@ function WorkerListToolbarContent({
 }: WorkerListToolbarProps) {
   const { t } = useTranslation();
   const [layout, setLayout] = useState<WorkerListLayout>(readStoredWorkerListLayout);
+  const { workers, reorder, scope } = useWorkerTabOrder(unorderedWorkers, leadSessionId);
   const activeCount = activeWorkerCount;
 
   const handleLayoutChange = useCallback((nextLayout: WorkerListLayout) => {
@@ -1594,6 +1643,8 @@ function WorkerListToolbarContent({
             onOpenSettings={onOpenSettings}
           />
           <WorkerTabsList
+            key={scope}
+            onReorder={reorder}
             leadSessionId={leadSessionId}
             workers={workers}
             selectedWorkerId={selectedWorkerId}
