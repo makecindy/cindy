@@ -30,9 +30,9 @@ function ReviewContent({ review }: { review: PluginReview }) {
   </>;
 }
 
-export function PluginReviewsSection({ request, name }: { request: PluginReviewTargetRequest; name: string }) {
+export function PluginReviewsSection({ request, name, onChanged }: { request: PluginReviewTargetRequest; name: string; onChanged?: () => void }) {
   const { t } = useTranslation();
-  const state = usePluginReviews(request, true);
+  const state = usePluginReviews(request, true, onChanged);
   const [editing, setEditing] = useState(false);
   const identity = JSON.stringify(request);
   useEffect(() => setEditing(false), [identity]);
@@ -56,7 +56,7 @@ export function PluginReviewsSection({ request, name }: { request: PluginReviewT
       </div>
     </div> : null}
     {state.target && !state.loading ? <div className="rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-4">
-      {editing ? <PluginReviewEditor key={pluginEditorKey(state.target)} request={state.target} name={name} onCancel={() => setEditing(false)} onSaved={() => setEditing(false)} /> : <>
+      {editing ? <PluginReviewEditor key={pluginEditorKey(state.target)} request={state.target} name={name} onCancel={() => setEditing(false)} onSaved={() => { setEditing(false); onChanged?.(); }} /> : <>
         <h3 className="mb-3 text-13 font-medium text-[var(--text-primary)]">{t('settings.ghosts.reviews.mine')}</h3>
         {state.review ? <ReviewContent review={state.review} /> : null}
         <div className="mt-3 flex flex-wrap gap-2">

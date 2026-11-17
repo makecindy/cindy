@@ -1957,6 +1957,7 @@ function LocalGhostPluginPage({
               sharePluginId={selectedMarketInstall?.sourceType === 'server' && selectedMarketInstall.scope === 'public' ? selectedMarketInstall.pluginId : undefined}
               detail={selectedDetail}
               marketItem={selectedMarketInstall}
+              onReviewChanged={() => void refreshMarket(true).catch(() => undefined)}
               installationPending={selectedMarketInstall !== null && marketInstallBusyId === selectedMarketInstall.pluginId}
               panelStatus={panelStatus}
               enabledOverride={
@@ -2047,6 +2048,7 @@ function LocalGhostPluginPage({
               error={marketDetailError}
               refreshing={marketDetailRefreshing}
               onRetry={() => void handleSelectMarket(marketDetail)}
+              onReviewChanged={() => void refreshMarket(true).catch(() => undefined)}
               busy={marketBusyId === marketDetail.pluginId}
               onBack={handleMarketBack}
               onInstall={

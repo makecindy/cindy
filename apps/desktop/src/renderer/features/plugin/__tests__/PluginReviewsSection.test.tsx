@@ -25,15 +25,17 @@ beforeEach(() => {
   Object.assign(window, { electronAPI: { pluginMarket: { reviewTarget, myReview, reviews, putMyReview, deleteMyReview } } });
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
-function subject() { return <><PluginSharedUsage detail={detail} /><PluginReviewsSection request={{ pluginId: target.pluginId }} name="Example" /></>; }
+function subject(onChanged?: () => void) { return <><PluginSharedUsage detail={detail} /><PluginReviewsSection request={{ pluginId: target.pluginId }} name="Example" onChanged={onChanged} /></>; }
 
 // 生产入口：详情评价区与共享指标。契约 §4.3：未装只读但可撤回、覆盖共享同一事实、
 // 异步旧页不能覆盖提交。已有详情测试只测配置/安装。最小输入：纯星评与在途旧页；unit。
 describe('PluginReviewsSection', () => {
   it('reads star-only reviews while uninstalled, allows withdrawal and refreshes the top score', async () => {
+    const onChanged = vi.fn();
     reviewTarget.mockResolvedValue({ ...target, installedVersion: null });
-    render(subject());
+    render(subject(onChanged));
     await screen.findByRole('button', { name: 'settings.ghosts.reviews.withdraw' });
+    expect(onChanged).not.toHaveBeenCalled();
     expect(screen.queryByRole('button', { name: 'settings.ghosts.reviews.edit' })).toBeNull();
     expect(screen.getByText('Anonymous')).toBeTruthy();
     reviews.mockResolvedValue({ items: [], nextCursor: null, summary: { average: null, count: 0, distribution: { '1': 0, '2': 0, '3': 0, '4': 0, '5': 0 } } });
@@ -42,14 +44,16 @@ describe('PluginReviewsSection', () => {
     expect(deleteMyReview).toHaveBeenCalledWith({ ...target, installedVersion: null });
     expect(screen.queryByRole('group', { name: 'score 3.0 (1)' })).toBeNull();
     expect(putMyReview).not.toHaveBeenCalled();
+    expect(onChanged).toHaveBeenCalledOnce();
   });
   it('shares an explicit overwrite with the top score and ignores a slower pre-write page', async () => {
+    const onChanged = vi.fn();
     const oldPage = deferred<unknown>();
     reviews.mockImplementationOnce(() => oldPage.promise);
     const updated = { ...mine, stars: 5, text: 'Updated', updatedAt: '2026-11-17T01:00:00.000Z' };
     const updatedSummary = { ...summary, average: 5, distribution: { '1': 0, '2': 0, '3': 0, '4': 0, '5': 1 } };
     putMyReview.mockResolvedValue({ review: updated, summary: updatedSummary });
-    render(subject());
+    render(subject(onChanged));
     fireEvent.click(await screen.findByRole('button', { name: 'settings.ghosts.reviews.edit' }));
     const input = await screen.findByRole('textbox');
     await waitFor(() => expect((screen.getByRole('radio', { name: 'star 5' }) as HTMLButtonElement).disabled).toBe(false));
@@ -61,6 +65,7 @@ describe('PluginReviewsSection', () => {
     await act(async () => oldPage.resolve({ items: [mine], nextCursor: null, summary }));
     expect(screen.getByRole('group', { name: 'score 5.0 (1)' })).toBeTruthy();
     expect(putMyReview).toHaveBeenCalledWith(target, { anonymous: true, stars: 5, text: 'Updated' });
+    expect(onChanged).toHaveBeenCalledOnce();
   });
   it('discards the old account’s response and reloads the new owner', async () => {
     const oldMine = deferred<unknown>();

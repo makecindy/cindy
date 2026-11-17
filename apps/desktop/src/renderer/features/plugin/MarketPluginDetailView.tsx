@@ -24,6 +24,7 @@ interface MarketPluginDetailViewProps {
   error?: string | null;
   refreshing?: boolean;
   onRetry?: () => void;
+  onReviewChanged?: () => void;
   busy: boolean;
   onBack: () => void;
   onInstall?: () => void;
@@ -35,6 +36,7 @@ export function MarketPluginDetailView({
   error,
   refreshing = false,
   onRetry,
+  onReviewChanged,
   busy,
   onBack,
   onInstall,
@@ -162,7 +164,7 @@ export function MarketPluginDetailView({
         ) : null}
         {detail.sourceType === 'server' ? <PluginReviewTabs active={tab} onChange={setTab} /> : null}
         {detail.sourceType === 'server' && tab === 'reviews'
-          ? <PluginReviewsSection key={detail.pluginId} request={{ pluginId: detail.pluginId }} name={detail.name} />
+          ? <PluginReviewsSection key={detail.pluginId} request={{ pluginId: detail.pluginId }} name={detail.name} onChanged={onReviewChanged} />
           : <MarketPluginDetailBody detail={detail} error={manifest ? null : error} showLoading={showLoading} />}
       </article>
     </main>

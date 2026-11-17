@@ -80,7 +80,7 @@ export function usePluginRatingStatistics(item: PluginMarketItem): PluginRatingS
 }
 
 /** Mounted only inside an explicitly opened review surface. No persistent second source of truth. */
-export function usePluginReviews(request: PluginReviewTargetRequest | PluginReviewTarget, includePublic = false) {
+export function usePluginReviews(request: PluginReviewTargetRequest | PluginReviewTarget, includePublic = false, onChanged?: () => void) {
   const generation = useOptionalDataOwnerGeneration();
   const requestKey = JSON.stringify(request);
   const [resolved, setResolved] = useState<{ requestKey: string; target: PluginReviewTarget; owner: DataOwnerGeneration } | null>(null);
@@ -143,6 +143,7 @@ export function usePluginReviews(request: PluginReviewTargetRequest | PluginRevi
       const result = await window.electronAPI.pluginMarket.putMyReview(target, { anonymous, stars, text });
       if (!isDataOwnerGenerationCurrent(owner)) return false;
       publish(target, { review: result.review, summary: result.summary, summaryPending: false, page: undefined, revision: snapshot(pluginReviewKey(target)).revision + 1 }, owner);
+      onChanged?.();
       return true;
     } catch (err) { if (isDataOwnerGenerationCurrent(owner)) setError(pluginReviewErrorKey(err)); return false; }
     finally { if (isDataOwnerGenerationCurrent(owner)) setBusy(false); }
@@ -155,6 +156,7 @@ export function usePluginReviews(request: PluginReviewTargetRequest | PluginRevi
       await window.electronAPI.pluginMarket.deleteMyReview(target);
       if (!isDataOwnerGenerationCurrent(owner)) return;
       publish(target, { review: null, summary: undefined, summaryPending: true, page: undefined, revision: snapshot(pluginReviewKey(target)).revision + 1 }, owner);
+      onChanged?.();
       await loadPublic(target);
     } catch (err) { if (isDataOwnerGenerationCurrent(owner)) setError(pluginReviewErrorKey(err)); }
     finally { if (isDataOwnerGenerationCurrent(owner)) setBusy(false); }

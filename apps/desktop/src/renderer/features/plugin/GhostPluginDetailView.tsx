@@ -105,6 +105,7 @@ interface GhostPluginDetailViewProps {
   panelStatus: string | null;
   enabledOverride?: boolean;
   onBack: () => void;
+  onReviewChanged?: () => void;
   publishingSection?: ReactNode;
   onToggle: (enabled: boolean) => void;
   /** 主动作:面板型「使用」/ 指令或 Host 能力型「对话」;纯工具型不渲染主按钮。 */
@@ -156,6 +157,7 @@ export function GhostPluginDetailView({
   panelStatus,
   enabledOverride,
   onBack,
+  onReviewChanged,
   publishingSection,
   onToggle,
   onUse,
@@ -416,7 +418,7 @@ export function GhostPluginDetailView({
         </PluginDetailHeader>
         {!remote && marketItem?.sourceType === 'server' ? <PluginReviewTabs active={reviewTab} onChange={setReviewTab} /> : null}
         {!remote && marketItem?.sourceType === 'server' && reviewTab === 'reviews'
-          ? <PluginReviewsSection key={marketItem.pluginId} request={{ pluginId: marketItem.pluginId }} name={detail.name} /> : <>
+          ? <PluginReviewsSection key={marketItem.pluginId} request={{ pluginId: marketItem.pluginId }} name={detail.name} onChanged={onReviewChanged} /> : <>
         <PluginReadmeSection readme={readme} />
 
         {remote ? remoteConfiguration : hasConfiguration ? (
