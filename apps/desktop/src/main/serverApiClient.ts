@@ -119,7 +119,7 @@ async function rawFetch<T>(apiPath: string, opts: ApiFetchOptions): Promise<RawR
     });
     let data: T | null = null;
     try {
-      data = (await response.json()) as T;
+      data = response.status === 204 ? undefined as T : (await response.json()) as T;
     } catch (error) {
       opts.signal?.throwIfAborted();
       log.warn('response read failed', opts.logLabel ?? redactedLogPath(apiPath),
