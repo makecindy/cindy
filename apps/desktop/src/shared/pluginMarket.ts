@@ -23,6 +23,7 @@ export type PluginMarketItemSource = 'server' | 'git-market' | 'local-market';
 /** Renderer-safe Plugin 市场列表项；所有字段都来自协议或本地安装事实。 */
 export interface PluginMarketItem {
   ratingStatistics?: PluginRatingStatistics;
+  reviewSource?: Pick<PluginReviewTarget, 'serverRoot' | 'ownerKey'>;
   usageStatistics?: PluginUsageStatistics;
   downloadStatistics?: PluginDownloadStatistics;
   pluginId: string;

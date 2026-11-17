@@ -492,7 +492,7 @@ function harness(items: VisiblePluginSummary[], removals: PluginRemovalNotice[] 
   roots.push(root);
   const ledger = new PluginMarketLedger(path.join(root, 'ledger.json'));
   const api = {
-    myReview: vi.fn(async () => ({ review: null })),
+    myReview: vi.fn(async () => ({ review: null, authorPreview: { label: 'User', avatarUrl: null } })),
     reviews: vi.fn(),
     putMyReview: vi.fn(),
     deleteMyReview: vi.fn(async () => undefined),
@@ -5819,18 +5819,21 @@ describe('Plugin review ownership and installation', () => {
     const h = reviewHarness(enabled);
     const target = await h.service.reviewTarget({ instanceId: installedGhostStoragePart(runtime.ghosts[0]!) });
     expect(target.installedVersion).toBe('0.9.0');
-    await h.service.putMyReview(target, { stars: 4, text: '' });
+    await h.service.putMyReview(target, { anonymous: true, stars: 4, text: '' });
     expect(h.api.putMyReview.mock.calls[0]?.slice(0, 2)).toEqual([PLUGIN_ID,
-      { stars: 4, text: '', installedVersion: '0.9.0', installedReleaseId: 'old-release' }]);
+      { anonymous: true, stars: 4, text: '', installedVersion: '0.9.0', installedReleaseId: 'old-release' }]);
     expect(h.api.myReview).not.toHaveBeenCalled();
   });
-  it('rejects same-name wrong server and uninstalled targets before a write', async () => {
+  it.each([
+    { serverRoot: 'https://other.invalid' },
+    { pluginId: `c${'c'.repeat(24)}` },
+  ])('rejects same-name wrong source %j and uninstalled targets before a write', async override => {
     const h = reviewHarness();
     const target = await h.service.reviewTarget({ pluginId: PLUGIN_ID });
-    h.ledger.upsertInstallation({ ...Object.values(h.ledger.read().installations)[0]!, serverRoot: 'https://other.invalid' });
-    await expect(h.service.putMyReview(target, { stars: 5, text: '' })).rejects.toMatchObject({ code: 'PLUGIN_NOT_INSTALLED' });
+    h.ledger.upsertInstallation({ ...Object.values(h.ledger.read().installations)[0]!, ...override });
+    await expect(h.service.putMyReview(target, { anonymous: true, stars: 5, text: '' })).rejects.toMatchObject({ code: 'PLUGIN_NOT_INSTALLED' });
     runtime.ghosts = [];
-    await expect(h.service.putMyReview(target, { stars: 5, text: '' })).rejects.toMatchObject({ code: 'PLUGIN_NOT_INSTALLED' });
+    await expect(h.service.putMyReview(target, { anonymous: true, stars: 5, text: '' })).rejects.toMatchObject({ code: 'PLUGIN_NOT_INSTALLED' });
     expect(h.api.putMyReview).not.toHaveBeenCalled();
     await h.service.deleteMyReview(target);
     expect(h.api.deleteMyReview).toHaveBeenCalledOnce();
@@ -5838,7 +5841,7 @@ describe('Plugin review ownership and installation', () => {
   it('rejects invalid stars and stale owner targets without touching the service', async () => {
     const h = reviewHarness();
     const target = await h.service.reviewTarget({ pluginId: PLUGIN_ID });
-    await expect(h.service.putMyReview(target, { stars: 0 as 1, text: '' })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    await expect(h.service.putMyReview(target, { anonymous: true, stars: 0 as 1, text: '' })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
     runtime.session.generation++;
     await expect(h.service.myReview(target)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
     expect(h.api.myReview).not.toHaveBeenCalled();
@@ -5847,12 +5850,24 @@ describe('Plugin review ownership and installation', () => {
     const h = reviewHarness();
     const target = await h.service.reviewTarget({ pluginId: PLUGIN_ID });
     const pending = deferred();
-    h.api.myReview.mockImplementationOnce(async () => { await pending.promise; return { review: null }; });
+    h.api.myReview.mockImplementationOnce(async () => { await pending.promise; return { review: null, authorPreview: { label: 'User', avatarUrl: null } }; });
     const result = h.service.myReview(target);
     runtime.session.dataOwnerId = 'user-2';
     runtime.session.generation++;
     pending.resolve();
     await expect(result).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+  });
+  it('never sends a write after the owner changes during installation preflight', async () => {
+    const h = reviewHarness();
+    const target = await h.service.reviewTarget({ pluginId: PLUGIN_ID });
+    const pending = deferred();
+    const resolve = h.api.resolve.getMockImplementation()!;
+    h.api.resolve.mockImplementationOnce(async (...args) => { await pending.promise; return resolve(...args); });
+    const result = h.service.putMyReview(target, { anonymous: true, stars: 5, text: '' });
+    runtime.session.dataOwnerId = 'user-2'; runtime.session.generation++;
+    pending.resolve();
+    await expect(result).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(h.api.putMyReview).not.toHaveBeenCalled();
   });
 });
 

@@ -11,8 +11,8 @@ describe('Plugin review HTTP contract', () => {
     const context = { token: 'test-token', assertCurrent: vi.fn() };
     const api = new PluginMarketApi(fetcher);
     expect((await api.myReview(PLUGIN_A, context)).review).toBeNull();
-    expect((await api.putMyReview(PLUGIN_A, { stars: 5, text: '', installedVersion: '1.0.0' }, context)).summary.count).toBe(5);
-    expect((await api.putMyReview(PLUGIN_A, { stars: 4, text: 'Useful', installedVersion: '1.1.0' }, context)).summary.count).toBe(5);
+    expect((await api.putMyReview(PLUGIN_A, { anonymous: true, stars: 5, text: '', installedVersion: '1.0.0' }, context)).summary.count).toBe(5);
+    expect((await api.putMyReview(PLUGIN_A, { anonymous: false, stars: 4, text: 'Useful', installedVersion: '1.1.0' }, context)).summary.count).toBe(5);
     await api.deleteMyReview(PLUGIN_A, context);
     expect(fetcher.mock.calls.map(call => call[1].method)).toEqual(['GET', 'PUT', 'PUT', 'DELETE']);
     for (const [, options] of fetcher.mock.calls) expect(options).toMatchObject({ token: 'test-token', skipAutoRefresh: true, skipSessionInvalidation: true });

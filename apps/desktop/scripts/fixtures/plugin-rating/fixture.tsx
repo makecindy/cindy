@@ -1,0 +1,72 @@
+import { mountPage, subscription } from '../../ui-page/harness';
+import type { InstalledGhost } from '../../../src/shared/ghost';
+import type { PluginMarketDetail, PluginReviewTarget } from '../../../src/shared/pluginMarket';
+import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
+import { GhostFulfillmentContext, GhostSummonCard } from '../../../src/renderer/components/chat/GhostSummonCard';
+import { MarketPluginDetailView } from '../../../src/renderer/features/plugin/MarketPluginDetailView';
+import { GhostPluginDetailView } from '../../../src/renderer/features/plugin/GhostPluginDetailView';
+import { MarketPluginCard } from '../../../src/renderer/features/plugin/GhostPluginPage';
+import { toGhostPluginDetail } from '../../../src/renderer/features/plugin/lib/ghostPluginViewModel';
+import contract from '../../../../../packages/plugin-protocol/src/__tests__/fixtures/plugin-review-contract-v1.json';
+
+const noop = () => {};
+const pluginId = `c${'a'.repeat(24)}`;
+const serverRoot = 'https://plugins.example.invalid';
+const reviewSource = { serverRoot, ownerKey: 'fixture-owner' };
+const ghosts: InstalledGhost[] = ['example-search', 'example-repository'].map((id, index) => ({
+  manifest: { schemaVersion: 3, id, name: index ? 'Repository' : 'Search', version: index ? '2.0.0' : '1.0.0', kind: 'chip', entry: 'main.js',
+    description: '插件评分与评价的验收样本' },
+  instanceKey: `_root__${id}`, namespace: null, namespaceState: 'confirmed', dir: `/fixture/_ns/_root/${id}`, enabled: false,
+  publishingSource: { kind: 'public-market', pluginId }, approval: { state: 'approved', revision: 'fixture-approval' },
+}));
+const detail: PluginMarketDetail = {
+  pluginId, ghostId: ghosts[0].manifest.id, namespace: null, name: 'Search', author: null, publisherKind: 'personal',
+  description: '插件评分与评价的验收样本', sourceType: 'server', sourceMarketName: null, scope: 'public', organizationId: null,
+  defaultInstall: false, releaseId: 'fixture-release', version: '1.0.0', publishedAt: '2026-11-17T00:00:00.000Z', icon: null,
+  installState: 'installed', enabled: false, manifest: ghosts[0].manifest, downloadStatistics: { requestCount: '1248' },
+  ratingStatistics: contract.created.summary, reviewSource,
+};
+setDataOwnerGeneration('fixture-owner', 1);
+
+void mountPage({
+  host: ctx => {
+    const mode = ctx.case === 'default' ? 'card' : ctx.case.replace(/-narrow$/, '');
+    let review = mode === 'empty' ? null : contract.created.review;
+    let summary = mode === 'empty' ? { average: null, count: 0, distribution: { '1': 0, '2': 0, '3': 0, '4': 0, '5': 0 } } : contract.created.summary;
+    const counters = { target: 0, mine: 0, writes: 0, public: 0 };
+    Object.assign(window, { __ratingFixture: counters });
+    return {
+      ghosts: { listSync: () => ({ ghosts }), onChanged: subscription('ghostsChanged'), listBackgroundTasks: async () => ({ items: [] }) },
+      pluginMarket: {
+        reviewTarget: async (request: { instanceId?: string; pluginId?: string }): Promise<PluginReviewTarget> => {
+          counters.target++;
+          return { ...reviewSource, pluginId: request.pluginId ?? (request.instanceId?.includes('repository') ? `c${'b'.repeat(24)}` : pluginId),
+            installedVersion: mode === 'market' ? null : request.instanceId?.includes('repository') ? '2.0.0' : '1.0.0' };
+        },
+        myReview: async (target: PluginReviewTarget) => { counters.mine++; return { review: target.pluginId === pluginId ? review : null, authorPreview: { label: 'Example User', avatarUrl: null } }; },
+        reviews: async () => { counters.public++; return { items: review ? [review] : [], nextCursor: null, summary }; },
+        putMyReview: async (target: PluginReviewTarget, input: { anonymous: boolean; stars: 1 | 2 | 3 | 4 | 5; text: string }) => {
+          counters.writes++;
+          review = { ...contract.created.review, ...input, version: target.installedVersion ?? '1.0.0',
+            author: { label: input.anonymous ? 'Anonymous' : 'Example User', avatarUrl: null }, updatedAt: '2026-11-17T01:00:00.000Z' };
+          summary = { average: input.stars, count: 1, distribution: { '1': 0, '2': 0, '3': 0, '4': 0, '5': 0, [String(input.stars)]: 1 } };
+          return { review, summary };
+        },
+        deleteMyReview: async () => { counters.writes++; review = null; summary = { average: null, count: 0, distribution: { '1': 0, '2': 0, '3': 0, '4': 0, '5': 0 } }; },
+      },
+    };
+  },
+  render: ctx => { const mode = ctx.case === 'default' ? 'card' : ctx.case.replace(/-narrow$/, ''); return <div className="h-full min-w-0 bg-[var(--surface)] text-[var(--text-primary)]">
+    <p className="px-4 pt-3 text-11 text-[var(--text-tertiary)]">验收样本 · 模拟评价数据</p>
+    {['card', 'multi'].includes(mode) ? <div className="mx-auto max-w-[600px] p-4">
+      <GhostFulfillmentContext.Provider value={new Map([['fixture-message', { ghostIds: new Set(mode === 'multi' ? ghosts.map(g => g.instanceKey!) : [ghosts[0].instanceKey!]),
+        pendingGhostIds: new Set([ghosts[0].instanceKey!]), running: true }]])}>
+        <GhostSummonCard directive={{ kind: 'semantic', ghostIds: [ghosts[0].instanceKey!] }} messageClientId="fixture-message" running />
+      </GhostFulfillmentContext.Provider>
+    </div> : mode === 'list' ? <div className="grid gap-3 p-4 min-[640px]:grid-cols-2">
+      {[detail, { ...detail, pluginId: 'without-rating', name: 'No ratings', ratingStatistics: undefined }].map(item => <MarketPluginCard key={item.pluginId} item={item} busy={false} onSelect={noop} onInstall={noop} onIconLoadError={noop} />)}
+    </div> : mode === 'market' ? <MarketPluginDetailView detail={{ ...detail, installState: 'not-installed' }} busy={false} onBack={noop} onIconLoadError={noop} />
+      : <GhostPluginDetailView ghost={ghosts[0]} detail={toGhostPluginDetail(ghosts[0])} marketItem={mode === 'empty' ? { ...detail, ratingStatistics: { average: null, count: 0 } } : detail}
+          panelStatus={null} toggleDisabled={false} onBack={noop} onToggle={noop} onUse={noop} onUpdate={noop} onUpdateFromFile={noop} onUninstall={noop} />}
+  </div>; },
+});

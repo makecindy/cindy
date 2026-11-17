@@ -217,11 +217,11 @@ export function registerPluginMarketIpc(): void {
   ipcMain.handle('plugin-market:put-my-review', (event, target: unknown, input: unknown) => {
     assertTrustedAppRendererEvent(event);
     const raw = requireObject(input);
-    if (!Number.isInteger(raw.stars) || (raw.stars as number) < 1 || (raw.stars as number) > 5 || typeof raw.text !== 'string' || raw.text.trim().length > 500) {
+    if (typeof raw.anonymous !== 'boolean' || !Number.isInteger(raw.stars) || (raw.stars as number) < 1 || (raw.stars as number) > 5 || typeof raw.text !== 'string' || raw.text.trim().length > 500) {
       throwIpcError('INVALID_PARAMS', 'Invalid Plugin review');
     }
     return invokePluginMarket(() => service().putMyReview(reviewTarget(target), {
-      stars: raw.stars as import('@cindy/plugin-protocol').PluginReviewStars, text: raw.text as string,
+      anonymous: raw.anonymous as boolean, stars: raw.stars as import('@cindy/plugin-protocol').PluginReviewStars, text: raw.text as string,
     }));
   });
   ipcMain.handle('plugin-market:delete-my-review', (event, target: unknown) => {

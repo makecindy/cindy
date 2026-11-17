@@ -17,6 +17,11 @@ import {
   parsePluginRecommendations,
   parsePluginResolveRequest,
   parsePluginResolveResponse,
+  parseMyPluginReview,
+  parsePluginReviewsPage,
+  parsePutMyPluginReviewResponse,
+  parsePutMyPluginReview,
+  type PutMyPluginReview,
   type PluginCatalogPage,
   type PluginResolveResponse,
   type PluginResolveTarget,
@@ -28,7 +33,6 @@ import { getClientEndpoint } from '../clientEndpointsService.js';
 import { createLogger } from '../logger.js';
 import { serverApiFetch, type ApiFetchOptions } from '../serverApiClient.desktop.js';
 import { pluginObjectUrlOptions } from './objectUrlPolicy.js';
-import { parseMyPluginReview, parsePluginReviewsPage, parsePutMyPluginReviewResponse, parsePutMyPluginReview, type PutMyPluginReview } from '@cindy/plugin-protocol';
 
 export interface PluginReviewRequestContext { token: string | null; assertCurrent(): void }
 

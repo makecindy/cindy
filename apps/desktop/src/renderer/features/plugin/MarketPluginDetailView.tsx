@@ -17,6 +17,7 @@ import { GhostPluginIcon } from './GhostPluginIcon';
 import { usePluginMarketIcon } from './lib/usePluginMarketIcon';
 import { pluginPresentationAuthor, pluginPresentationOrigin } from './lib/pluginMarketPresentation';
 import { PluginDetailTopBar, usePluginDetailScrolled } from './PluginDetailTopBar';
+import { PluginReviewTabs, PluginReviewsSection } from './PluginReviewsSection';
 
 interface MarketPluginDetailViewProps {
   detail: PluginMarketItem | PluginMarketDetail;
@@ -40,12 +41,13 @@ export function MarketPluginDetailView({
   onIconLoadError,
 }: MarketPluginDetailViewProps) {
   const { t } = useTranslation();
+  const [tab, setTab] = useState<'about' | 'reviews'>('about');
   const root = useRef<HTMLElement>(null);
   const manifest = 'manifest' in detail ? detail.manifest : undefined;
   const loading = !manifest && !error;
   const [showLoading, setShowLoading] = useState(false);
   const showActionLoading = showLoading || (refreshing && Boolean(manifest));
-  useEffect(() => { root.current?.focus({ preventScroll: true }); }, [detail.pluginId]);
+  useEffect(() => { root.current?.focus({ preventScroll: true }); setTab('about'); }, [detail.pluginId]);
   useEffect(() => {
     if (!loading) { setShowLoading(false); return; }
     const timer = setTimeout(() => setShowLoading(true), 300);
@@ -107,7 +109,7 @@ export function MarketPluginDetailView({
                 <span>{t(`settings.ghosts.market.scope.${presentationOrigin}`)}</span>
                 <span aria-hidden="true">·</span>
                 <span>v{detail.version}</span>
-                <PluginSharedUsage detail={detail} />
+                <PluginSharedUsage detail={detail} onRatingClick={() => setTab('reviews')} />
                 {pluginPresentationAuthor(detail) ? (
                   <>
                     <span aria-hidden="true">·</span>
@@ -158,7 +160,10 @@ export function MarketPluginDetailView({
             <Button size="sm" onClick={onRetry}>{t('settings.ghosts.remote.retry')}</Button>
           } />
         ) : null}
-        <MarketPluginDetailBody detail={detail} error={manifest ? null : error} showLoading={showLoading} />
+        {detail.sourceType === 'server' ? <PluginReviewTabs active={tab} onChange={setTab} /> : null}
+        {detail.sourceType === 'server' && tab === 'reviews'
+          ? <PluginReviewsSection key={detail.pluginId} request={{ pluginId: detail.pluginId }} name={detail.name} />
+          : <MarketPluginDetailBody detail={detail} error={manifest ? null : error} showLoading={showLoading} />}
       </article>
     </main>
   );

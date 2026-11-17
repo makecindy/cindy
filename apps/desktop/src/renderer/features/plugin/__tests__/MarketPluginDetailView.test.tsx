@@ -15,6 +15,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
 // The public share action reads the current account; these detail/install cases
 // keep it signed out without loading the application's account lifecycle.
 vi.mock('@/contexts/AuthContext', () => ({
+  useOptionalDataOwnerGeneration: () => 0,
   useAuth: () => ({ isAuthenticated: false, dataOwnerId: null, dataOwnerGeneration: 0 }),
 }));
 

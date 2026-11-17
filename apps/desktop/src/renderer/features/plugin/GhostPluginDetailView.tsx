@@ -17,7 +17,7 @@ import { shouldShowOpenPathError } from '../../../shared/openPathResult';
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
 
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import {
   AppWindow,
@@ -39,6 +39,7 @@ import { useTranslation } from 'react-i18next';
 
 import { PluginReadmeSection, usePluginReadme } from './PluginReadmeSection';
 import { PluginSharedUsage } from './PluginSharedUsage';
+import { PluginReviewTabs, PluginReviewsSection } from './PluginReviewsSection';
 import { PluginPublisherBadge, PluginPublisherDescription } from './PluginPublisherBadge';
 import { pluginPresentationOrigin, type PluginPresentationOrigin } from './lib/pluginMarketPresentation';
 import type { PluginMarketItem } from '../../../shared/pluginMarket';
@@ -177,6 +178,8 @@ export function GhostPluginDetailView({
   onIconLoadError,
 }: GhostPluginDetailViewProps) {
   const { t, i18n } = useTranslation();
+  const [reviewTab, setReviewTab] = useState<'about' | 'reviews'>('about');
+  useEffect(() => setReviewTab('about'), [detail.id]);
   const uiLanguage = i18n.resolvedLanguage ?? i18n.language;
   const { scrolled, onScroll } = usePluginDetailScrolled();
   const enableSwitchId = useId();
@@ -236,6 +239,7 @@ export function GhostPluginDetailView({
           author={detail.author}
           version={detail.version}
           marketItem={marketItem}
+          onReviews={!remote && marketItem?.sourceType === 'server' ? () => setReviewTab('reviews') : undefined}
           origin={detail.origin}
           publisherKind={detail.publisherKind}
           installationPending={installationPending}
@@ -410,7 +414,9 @@ export function GhostPluginDetailView({
             </div>
           ) : null}
         </PluginDetailHeader>
-
+        {!remote && marketItem?.sourceType === 'server' ? <PluginReviewTabs active={reviewTab} onChange={setReviewTab} /> : null}
+        {!remote && marketItem?.sourceType === 'server' && reviewTab === 'reviews'
+          ? <PluginReviewsSection key={marketItem.pluginId} request={{ pluginId: marketItem.pluginId }} name={detail.name} /> : <>
         <PluginReadmeSection readme={readme} />
 
         {remote ? remoteConfiguration : hasConfiguration ? (
@@ -621,6 +627,7 @@ export function GhostPluginDetailView({
         {publishingSection}
 
         <DetailsSection detail={remote ? { ...detail, installDir: null } : detail} panelStatus={panelStatus} />
+        </>}
       </article>
     </main>
   );
@@ -647,6 +654,7 @@ export function PluginDetailHeader({
   author,
   version,
   marketItem,
+  onReviews,
   origin,
   publisherKind,
   installationLabel,
@@ -662,6 +670,7 @@ export function PluginDetailHeader({
   author?: string | null;
   version?: string;
   marketItem?: PluginMarketItem | null;
+  onReviews?: () => void;
   origin?: PluginPresentationOrigin;
   publisherKind?: PluginMarketItem['publisherKind'];
   installationLabel?: string;
@@ -735,7 +744,7 @@ export function PluginDetailHeader({
             <h1 className="truncate text-28 font-medium leading-[1.214] text-[var(--text-primary)]">{name}</h1>
             <PluginPublisherBadge origin={source} kind={kind} />
           </div>
-          <GhostPluginMetadata author={visibleAuthor} version={version} marketItem={marketItem} />
+          <GhostPluginMetadata author={visibleAuthor} version={version} marketItem={marketItem} onReviews={onReviews} />
           {installationLabel || installationPending ? <p aria-hidden={!installationLabel || undefined} className="mt-1 break-words text-12 text-[var(--text-tertiary)]">{installationLabel || '\u00a0'}</p> : null}
         </div>
 
@@ -777,10 +786,12 @@ export function GhostPluginMetadata({
   author,
   version,
   marketItem,
+  onReviews,
 }: {
   author?: string | null;
   version?: string;
   marketItem?: PluginMarketItem | null;
+  onReviews?: () => void;
 }) {
   const { t } = useTranslation();
   if (!author && !version && !marketItem) return null;
@@ -795,7 +806,7 @@ export function GhostPluginMetadata({
         </>
       ) : null}
       {version ? <span className="shrink-0">v{version}</span> : null}
-      {marketItem ? <PluginSharedUsage detail={marketItem} /> : null}
+      {marketItem ? <PluginSharedUsage detail={marketItem} onRatingClick={onReviews} /> : null}
     </div>
   );
 }

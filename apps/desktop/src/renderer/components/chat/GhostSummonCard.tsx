@@ -31,9 +31,12 @@
  * 要求保留),新增终态编舞——见 SummonSeal 头注与 DESIGN.md §14.4 登记。
  */
 
-import { createContext, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Check, ChevronDown, Ghost } from 'lucide-react';
+import { Check, ChevronDown, Ghost, Star } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Tip } from '@/components/ui/tooltip';
+import { PluginReviewEditor } from '@/features/plugin/PluginReviewEditor';
 import { cn } from '@/lib/utils';
 import { SHARE_SOURCE_ATTR } from '@/lib/shareConversationImage';
 import { Collapse } from '@/components/ui/collapse';
@@ -49,12 +52,13 @@ import {
 } from '@/cindy-brain/hostCapabilityInvocation';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
-import { isValidGhostId } from '../../../shared/ghost';
+import { isValidGhostId, type InstalledGhost } from '../../../shared/ghost';
 import { isValidPluginNamespace } from '@cindy/plugin-protocol';
 import {
   findInstalledGhostByIdentity,
   findInstalledGhostByInstanceId,
   installedGhostLogicalIdentity,
+  installedGhostStoragePart,
   parsePluginInstanceId,
   pluginInstallStoragePart,
   pluginNewInstallRelId,
@@ -78,6 +82,39 @@ export interface GhostCallSummary {
 export const GhostFulfillmentContext = createContext<ReadonlyMap<string, GhostCallSummary>>(
   new Map(),
 );
+
+/** The star never reads a review until opened; the directive drawer is a sibling. */
+function GhostSummonReview({ ghosts, children }: { ghosts: Array<{ name: string; ghost?: InstalledGhost }>; children: ReactNode }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const [selected, setSelected] = useState<string | null>(null);
+  const eligible = ghosts.flatMap(({ name, ghost }) => ghost && ghost.publishingSource?.kind !== 'local'
+    ? [{ name, instanceId: installedGhostStoragePart(ghost) }] : []);
+  const target = eligible.find(ghost => ghost.instanceId === selected) ?? eligible[0];
+  const label = t(open ? 'settings.ghosts.reviews.collapse' : 'settings.ghosts.reviews.open');
+  return <>
+    <div className="flex max-w-full items-center justify-between gap-1.5">
+      <div className="min-w-0">{children}</div>
+      {target ? <Tip text={label}>
+        <Button size="sm" variant="secondary" tone="quiet" className="w-7 shrink-0 px-0" type="button"
+          aria-label={label} aria-expanded={open} onClick={() => setOpen(value => !value)}>
+          <Star size={14} aria-hidden="true" />
+        </Button>
+      </Tip> : null}
+    </div>
+    <Collapse open={open && Boolean(target)}>
+      {open && target ? <div className="mt-2 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-3">
+        {eligible.length > 1 ? <div role="group" aria-label={t('settings.ghosts.reviews.choosePlugin')} className="mb-3 flex flex-wrap gap-1.5">
+          {eligible.map(ghost => <Button key={ghost.instanceId} type="button" size="sm" variant="secondary"
+            tone={ghost.instanceId === target.instanceId ? undefined : 'quiet'} aria-pressed={ghost.instanceId === target.instanceId}
+            onClick={() => setSelected(ghost.instanceId)}>{ghost.name}</Button>)}
+        </div> : null}
+        <PluginReviewEditor key={target.instanceId} request={{ instanceId: target.instanceId }} name={target.name}
+          onCancel={() => setOpen(false)} onSaved={() => setOpen(false)} />
+      </div> : null}
+    </Collapse>
+  </>;
+}
 
 /** Match call status only; legacy bare directives must not acquire a live install's identity. */
 export function hasGhostSummonFulfillment(
@@ -342,6 +379,7 @@ export function GhostSummonCard({
     const names = directive.ghosts.map((g) => g.name).join(t('chat.ghostSummon.listSeparator'));
     return (
       <div {...{ [SHARE_SOURCE_ATTR]: '' }} className="flex max-w-full flex-col items-end gap-1.5">
+        <GhostSummonReview ghosts={directive.ghosts.map(ghost => ({ name: ghost.name, ghost: ghostForDirective(ghost.ghostId) }))}>
         <button
           type="button"
           aria-expanded={expanded}
@@ -369,6 +407,7 @@ export function GhostSummonCard({
           )}
           <span className="min-w-0 truncate">{t('chat.ghostSummon.mention', { names })}</span>
         </button>
+        </GhostSummonReview>
         {/* 父容器 gap-1.5 与 -mt-1.5 恒等相消,间距改由内层 pt-1.5 承担
             (在 overflow-hidden 里随高度动画),挂载/卸载瞬间零跳变。 */}
         <Collapse open={expanded} className="-mt-1.5" innerClassName="pt-1.5">
@@ -463,6 +502,7 @@ export function GhostSummonCard({
   // 分享图不带插件标注(同来源标签):整行连同分隔线一起移除,气泡与普通消息一致。
   return (
     <div {...{ [SHARE_SOURCE_ATTR]: '' }} className={cn('max-w-full', className)}>
+      <GhostSummonReview ghosts={isHostCapability ? [] : cardGhosts.map(ghost => ({ name: ghost.name, ghost: ghost.installedGhost }))}>
       <button
         type="button"
         aria-expanded={expanded}
@@ -504,6 +544,7 @@ export function GhostSummonCard({
           className={cn('shrink-0 opacity-60 transition-transform', expanded && 'rotate-180')}
         />
       </button>
+      </GhostSummonReview>
       <Collapse open={expanded}>
         <div
           className="mt-2 rounded-[12px] border px-3 py-2.5"

@@ -2016,7 +2016,6 @@ export class PluginMarketService {
   async reviewTarget(request: PluginReviewTargetRequest): Promise<PluginReviewTarget> {
     return this.runForOwner(async (owner) => {
       const context = this.reviewContext(owner);
-      const ledger = this.ledgerForOwner(owner);
       let pluginId: string;
       if ('instanceId' in request) {
         if (typeof request.instanceId !== 'string' || request.instanceId.length > 512) throwIpcError('INVALID_PARAMS', 'Invalid Plugin instance');
@@ -2032,7 +2031,7 @@ export class PluginMarketService {
       const listed = await this.resolveSummary(pluginId);
       context.assertCurrent();
       const plugin = visiblePluginsForOwner(owner, listed.plugins).find(candidate => candidate.id === pluginId);
-      if (!plugin) throwIpcError('NOT_FOUND', 'Plugin is unavailable');
+      if (!plugin) throwIpcError('instanceId' in request ? 'PLUGIN_NOT_INSTALLED' : 'NOT_FOUND', 'Plugin is unavailable');
       const local = await this.readLocalInstallSnapshot(owner);
       context.assertCurrent();
       const binding = this.serverMarketBinding(plugin, local);
@@ -2057,20 +2056,20 @@ export class PluginMarketService {
   async myReview(target: PluginReviewTarget) {
     return this.runForOwner(async owner => {
       const context = this.reviewContext(owner, target);
-      if (owner.mode !== 'cloud') return { review: null };
+      if (owner.mode !== 'cloud') throwIpcError('PERMISSION_DENIED', 'Sign in to review');
       if (!isValidPluginResourceId(target.pluginId)) throwIpcError('INVALID_PARAMS', 'Invalid Plugin ID');
       return this.api.myReview(target.pluginId, context);
     });
   }
 
-  async putMyReview(target: PluginReviewTarget, input: { stars: PluginReviewStars; text: string }) {
+  async putMyReview(target: PluginReviewTarget, input: { anonymous: boolean; stars: PluginReviewStars; text: string }) {
     return this.runForOwner(async owner => {
       const context = this.reviewContext(owner, target);
       if (owner.mode !== 'cloud') throwIpcError('PERMISSION_DENIED', 'Sign in to review');
       if (!isValidPluginResourceId(target.pluginId)) throwIpcError('INVALID_PARAMS', 'Invalid Plugin ID');
       // Validate before reading installations; caller-supplied version/author are never used.
-      let draft;
-      try { draft = parsePutMyPluginReview({ stars: input.stars, text: input.text, installedVersion: 'pending' }); }
+      let draft: import('@cindy/plugin-protocol').PutMyPluginReview;
+      try { draft = parsePutMyPluginReview({ anonymous: input.anonymous, stars: input.stars, text: input.text, installedVersion: 'pending' }); }
       catch { throwIpcError('INVALID_PARAMS', 'Invalid Plugin review'); }
       const listed = await this.resolveSummary(target.pluginId);
       context.assertCurrent();
@@ -2084,7 +2083,7 @@ export class PluginMarketService {
           (binding.record.serverRoot && binding.record.serverRoot !== context.serverRoot)) {
         throwIpcError('PLUGIN_NOT_INSTALLED', 'Plugin has no matching market installation');
       }
-      return this.api.putMyReview(target.pluginId, { stars: draft.stars, text: draft.text,
+      return this.api.putMyReview(target.pluginId, { anonymous: draft.anonymous, stars: draft.stars, text: draft.text,
         installedVersion: binding.ghost.manifest.version,
         ...(binding.record.version === binding.ghost.manifest.version ? { installedReleaseId: binding.record.releaseId } : {}) }, context);
     });
@@ -3487,6 +3486,8 @@ export class PluginMarketService {
       ...(plugin.usageStatistics ? { usageStatistics: plugin.usageStatistics } : {}),
       ...(plugin.downloadStatistics ? { downloadStatistics: plugin.downloadStatistics } : {}),
       ...(plugin.ratingStatistics ? { ratingStatistics: plugin.ratingStatistics } : {}),
+      reviewSource: { serverRoot: getClientEndpoint('pluginApiBaseUrl').replace(/\/+$/, ''),
+        ownerKey: this.reviewOwnerKey(getActiveAppSession()) },
       pluginId: plugin.id,
       ghostId: plugin.ghostId,
       ...deliveryNamespaceFields(target),
