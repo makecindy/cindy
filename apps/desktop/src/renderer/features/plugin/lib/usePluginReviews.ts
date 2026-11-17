@@ -105,6 +105,11 @@ export function usePluginReviews(request: PluginReviewTargetRequest | PluginRevi
         if (!current()) return;
         if (includePublic) publish(next, { page: undefined }, owner);
         setResolved({ requestKey, target: next, owner });
+        if (!next.installedVersion) {
+          publish(next, { review: null, authorPreview: undefined }, owner);
+          setReady(true);
+          return;
+        }
         const revision = snapshot(pluginReviewKey(next)).revision;
         const mine = await readOnce(`mine:${pluginReviewKey(next)}:${revision}`, () => window.electronAPI.pluginMarket.myReview(next));
         if (current()) {

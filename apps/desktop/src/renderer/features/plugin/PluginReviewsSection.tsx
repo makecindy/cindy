@@ -55,7 +55,7 @@ export function PluginReviewsSection({ request, name, onChanged }: { request: Pl
         </div>)}
       </div>
     </div> : null}
-    {state.target && !state.loading ? <div className="rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-4">
+    {state.target?.installedVersion && !state.loading ? <div className="rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-4">
       {editing ? <PluginReviewEditor key={pluginEditorKey(state.target)} request={state.target} name={name} onCancel={() => setEditing(false)} onSaved={() => { setEditing(false); onChanged?.(); }} /> : <>
         <h3 className="mb-3 text-13 font-medium text-[var(--text-primary)]">{t('settings.ghosts.reviews.mine')}</h3>
         {state.review ? <ReviewContent review={state.review} /> : null}

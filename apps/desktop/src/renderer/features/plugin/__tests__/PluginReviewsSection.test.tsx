@@ -27,24 +27,45 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 function subject(onChanged?: () => void) { return <><PluginSharedUsage detail={detail} /><PluginReviewsSection request={{ pluginId: target.pluginId }} name="Example" onChanged={onChanged} /></>; }
 
-// 生产入口：详情评价区与共享指标。契约 §4.3：未装只读但可撤回、覆盖共享同一事实、
+// 生产入口：详情评价区与共享指标。契约 §4.3：未装只读、已装可撤回、覆盖共享同一事实、
 // 异步旧页不能覆盖提交。已有详情测试只测配置/安装。最小输入：纯星评与在途旧页；unit。
 describe('PluginReviewsSection', () => {
-  it('reads star-only reviews while uninstalled, allows withdrawal and refreshes the top score', async () => {
+  it('reads star-only reviews, allows withdrawal and refreshes the top score', async () => {
     const onChanged = vi.fn();
-    reviewTarget.mockResolvedValue({ ...target, installedVersion: null });
     render(subject(onChanged));
     await screen.findByRole('button', { name: 'settings.ghosts.reviews.withdraw' });
     expect(onChanged).not.toHaveBeenCalled();
-    expect(screen.queryByRole('button', { name: 'settings.ghosts.reviews.edit' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'settings.ghosts.reviews.edit' })).toBeTruthy();
     expect(screen.getByText('Anonymous')).toBeTruthy();
     reviews.mockResolvedValue({ items: [], nextCursor: null, summary: { average: null, count: 0, distribution: { '1': 0, '2': 0, '3': 0, '4': 0, '5': 0 } } });
     fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.reviews.withdraw' }));
     await screen.findByText('settings.ghosts.reviews.empty');
-    expect(deleteMyReview).toHaveBeenCalledWith({ ...target, installedVersion: null });
+    expect(deleteMyReview).toHaveBeenCalledWith(target);
     expect(screen.queryByRole('group', { name: 'score 3.0 (1)' })).toBeNull();
     expect(putMyReview).not.toHaveBeenCalled();
     expect(onChanged).toHaveBeenCalledOnce();
+  });
+  // 未安装的市场详情仍展示公开评分；私有评价入口不能触发无安装资格的本人请求。
+  // 生产入口为详情评价区，最小失败输入是 installedVersion=null；unit。
+  it('reads public reviews while uninstalled without requesting or showing my review', async () => {
+    reviewTarget.mockResolvedValue({ ...target, installedVersion: null });
+    myReview.mockRejectedValue(new Error('[PLUGIN_NOT_INSTALLED] no installation'));
+    render(subject());
+    await screen.findByText('Anonymous');
+    expect(screen.getByRole('group', { name: 'score 3.0 (1)' })).toBeTruthy();
+    expect(myReview).not.toHaveBeenCalled();
+    expect(screen.queryByText('settings.ghosts.reviews.mine')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'settings.ghosts.reviews.submit' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'settings.ghosts.reviews.withdraw' })).toBeNull();
+    expect(screen.queryByRole('radio')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+  it('keeps a real public-read failure visible while uninstalled', async () => {
+    reviewTarget.mockResolvedValue({ ...target, installedVersion: null });
+    reviews.mockRejectedValue(new Error('network unavailable'));
+    render(subject());
+    expect((await screen.findByRole('alert')).textContent).toContain('settings.ghosts.reviews.loadFailed');
+    expect(myReview).not.toHaveBeenCalled();
   });
   it('shares an explicit overwrite with the top score and ignores a slower pre-write page', async () => {
     const onChanged = vi.fn();
