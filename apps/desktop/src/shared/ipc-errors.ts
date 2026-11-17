@@ -82,6 +82,7 @@ export type IpcErrorCode =
   | (typeof COMPANION_IMPORT_ERROR_CODES)[number]
   // 通用错误
   | 'INVALID_PARAMS'
+  | 'PLUGIN_NOT_INSTALLED'
   | 'NOT_FOUND'
   | 'INTERNAL'
   | 'ALREADY_EXISTS'
@@ -367,6 +368,7 @@ const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set<IpcErrorCode>([
   ...COMPANION_IMPORT_ERROR_CODES,
   ...CONTRIBUTION_ERROR_CODES,
   'INVALID_PARAMS',
+  'PLUGIN_NOT_INSTALLED',
   'NOT_FOUND',
   'INTERNAL',
   'ALREADY_EXISTS',

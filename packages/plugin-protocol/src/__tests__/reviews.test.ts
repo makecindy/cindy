@@ -1,0 +1,30 @@
+import { describe, expect, it } from 'vitest';
+import { parseMyPluginReview, parsePluginReviewsPage, parsePutMyPluginReview, parsePutMyPluginReviewResponse, parsePluginRatingStatistics } from '../reviews.js';
+import { readFileSync } from 'node:fs';
+const fixture = JSON.parse(readFileSync(new URL('./fixtures/plugin-review-contract-v1.json', import.meta.url), 'utf8'));
+
+// 生产入口：评价 wire parsers。契约 §4.3；已有 delivery 测试未覆盖评价。
+// 最小失败输入：0 星、501 字、分布与人数不符。tier: unit，无 I/O。
+describe('plugin review wire v1', () => {
+  it('reads absent, star-only, replacement and withdrawal snapshots', () => {
+    expect(parseMyPluginReview(fixture.unrated).review).toBeNull();
+    expect(parsePluginReviewsPage(fixture.page).items[0].text).toBe('');
+    expect(parsePutMyPluginReviewResponse(fixture.replaced).summary.count).toBe(fixture.created.summary.count);
+    expect(parseMyPluginReview(fixture.withdrawn).review).toBeNull();
+    expect(parsePluginRatingStatistics(undefined)).toBeUndefined();
+    expect(parsePluginRatingStatistics({ average: null, count: 0 })).toEqual({ average: null, count: 0 });
+  });
+  it('trims text, permits 500 UTF-16 units and drops client identity fields', () => {
+    expect(parsePutMyPluginReview({ stars: 5, text: ` ${'文'.repeat(500)} `, installedVersion: '1.0.0', reviewerId: 'forged' }))
+      .toEqual({ stars: 5, text: '文'.repeat(500), installedVersion: '1.0.0' });
+  });
+  it.each([0, 6, 1.5, '5', null])('rejects invalid stars %s', (stars) => {
+    expect(() => parsePutMyPluginReview({ stars, text: '', installedVersion: '1' })).toThrow();
+  });
+  it('rejects malformed counts, inconsistent distribution, dates and text', () => {
+    expect(() => parsePluginReviewsPage({ ...fixture.page, summary: { ...fixture.page.summary, count: 9 } })).toThrow();
+    expect(() => parsePutMyPluginReview({ stars: 3, text: 'x'.repeat(501), installedVersion: '1' })).toThrow();
+    expect(() => parseMyPluginReview({ review: { ...fixture.created.review, updatedAt: 'yesterday' } })).toThrow();
+    expect(parsePluginRatingStatistics({ average: 0, count: 1 })).toBeUndefined();
+  });
+});
