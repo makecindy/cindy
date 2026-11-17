@@ -172,6 +172,7 @@ export const APPLICATION_MENU_LABELS: Record<ApplicationMenuLocale, ApplicationM
   },
   "id": {
     "about": "Tentang {{appName}}",
+    "toggleRightSidebarPersistent": "Biarkan bilah samping kanan tetap terbuka",
     "hide": "Sembunyikan {{appName}}",
     "quit": "Keluar dari {{appName}}",
     "settings": "Pengaturan…",
