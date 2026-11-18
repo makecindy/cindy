@@ -33,6 +33,7 @@ export interface CodexHttpBridge {
   token: string;
   instanceId: string;
   url(serverName: string): string;
+  replaceAppServerFactories(factories: Record<string, () => McpServer>): void;
   withDiscoveryContext<T>(ctx: LiziMcpSessionContext, run: () => Promise<T>): Promise<T>;
   prepareToolCancellation(identity: AppToolCallIdentity): () => void;
   registerThreadContext(threadId: string, ctx: LiziMcpSessionContext): void;
@@ -207,6 +208,9 @@ async function startCodexHttpBridge(
   if (serverNames.length === 0) {
     throw new Error('startCodexHttpBridge: at least one MCP server is required');
   }
+  const initialAppNames = new Set(opts.appServerNames ?? []);
+  const builtinFactories = new Map(Object.entries(opts.serverFactories).filter(([name]) => !initialAppNames.has(name)));
+  let appFactories = new Map(Object.entries(opts.serverFactories).filter(([name]) => initialAppNames.has(name)));
 
   const transportsByServer = new Map<string, Map<string, SessionTransport>>();
   for (const name of serverNames) {
@@ -487,8 +491,8 @@ async function startCodexHttpBridge(
         res.end();
         return;
       }
-      const appServer = opts.appServerNames?.includes(serverName) === true;
-      const remoteAppServer = isScopedRemoteToken && appServer && appServerIds().includes(serverName);
+      const appServer = appFactories.has(serverName);
+      const remoteAppServer = isScopedRemoteToken && appServer && initialAppNames.has(serverName) && appServerIds().includes(serverName);
       if (isScopedRemoteToken && !REMOTE_ALLOWED_SERVER_NAMES.has(serverName) && !remoteAppServer) {
         res.statusCode = 403;
         res.end();
@@ -516,7 +520,7 @@ async function startCodexHttpBridge(
         res.end('MCP server is not mounted for this Session');
         return;
       }
-      const createMcpServer = opts.serverFactories[serverName];
+      const createMcpServer = appFactories.get(serverName) ?? builtinFactories.get(serverName);
       const transports = transportsByServer.get(serverName);
       if (!createMcpServer || !transports) {
         res.statusCode = 404;
@@ -760,6 +764,22 @@ async function startCodexHttpBridge(
     token,
     instanceId: randomBytes(8).toString('hex'),
     url: (serverName) => `http://127.0.0.1:${port}${MCP_PATH_PREFIX}${encodeURIComponent(serverName)}`,
+    replaceAppServerFactories: (factories) => {
+      const allowed = new Set(appServerIds());
+      const next = new Map(Object.entries(factories));
+      for (const name of next.keys()) {
+        if (!allowed.has(name) || builtinFactories.has(name) || opts.pluginIdByServerName?.[name])
+          throw new Error('MCP_APP_SERVER_FACTORY_NOT_ALLOWED');
+      }
+      for (const name of next.keys()) {
+        if (!transportsByServer.has(name)) transportsByServer.set(name, new Map());
+      }
+      for (const [name, transports] of transportsByServer) {
+        if (!builtinFactories.has(name) && !next.has(name) && transports.size === 0)
+          transportsByServer.delete(name);
+      }
+      appFactories = next;
+    },
     withDiscoveryContext: async (ctx, run) => {
       const instance = ctx.sessionInstanceId;
       if (!instance) return run();

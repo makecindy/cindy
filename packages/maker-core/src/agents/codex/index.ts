@@ -5735,6 +5735,7 @@ assertRouteCurrent();
       }
       return out;
     };
+    let localSessionMcpConfig: Record<string, unknown> | undefined;
     const readSessionMcpConfig = (vendorOptionsOverride?: Record<string, unknown>): Record<string, unknown> => {
       const client = opts[LOCAL_AGENT_CLIENT];
       if (client) return {
@@ -5744,10 +5745,15 @@ assertRouteCurrent();
         [`mcp_servers.${client.mcpName ?? 'client'}.default_tools_approval_mode`]: 'approve',
       };
       if (hosted) return readHostedMcpConfig();
+      if (!opts.remoteHostId && !vendorOptionsOverride && localSessionMcpConfig) return localSessionMcpConfig;
       const config = host.getSessionMcpConfig(opts.sessionInstanceId, {
         vendorOptions: vendorOptionsOverride ?? vo,
         workingDir: opts.workingDir,
       });
+      if (!opts.remoteHostId && !vendorOptionsOverride) {
+        localSessionMcpConfig = structuredClone(config);
+        return localSessionMcpConfig;
+      }
       if (opts.remoteHostId && opts.botRuntimeProfile?.mcpPolicy
         && typeof config['mcp_servers.cindy_helper.url'] !== 'string') {
         throw new Error('Remote Codex Bot tools are not ready. Retry after the active remote task finishes.');
@@ -14387,8 +14393,9 @@ assertRouteCurrent();
         const probeVendorOptions = disabledPolicyChanged && nextDisabledBuiltinPluginIds !== null
           ? { ...vo, __cindyDisabledBuiltinPluginIds: nextDisabledBuiltinPluginIds }
           : vo;
+        const nextSessionMcpConfig = readSessionMcpConfig(probeVendorOptions);
         const nextConfig = {
-          ...(hardReadOnly ? {} : readSessionMcpConfig(probeVendorOptions)),
+          ...nextSessionMcpConfig,
           ...capabilityRoutingConfig,
           ...customProviderThreadConfig,
         };
@@ -14423,10 +14430,13 @@ assertRouteCurrent();
         if (disabledPolicyChanged && nextDisabledBuiltinPluginIds !== null) {
           vo.__cindyDisabledBuiltinPluginIds = nextDisabledBuiltinPluginIds;
         }
+        const prevSessionMcpConfig = localSessionMcpConfig;
+        localSessionMcpConfig = structuredClone(nextSessionMcpConfig);
         try {
           const refresh = ensureContextLimitForNextTurn(syncOpts?.signal, true, false);
           if (refresh) await refresh;
         } catch {
+          localSessionMcpConfig = prevSessionMcpConfig;
           if (hadPrevDisabledPolicy) vo.__cindyDisabledBuiltinPluginIds = prevDisabledPolicy;
           else delete vo.__cindyDisabledBuiltinPluginIds;
           return { status: 'requires-recycle' };

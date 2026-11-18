@@ -20,10 +20,13 @@ import {
 type AppServerNotification = Notification;
 import { RESOURCE_MIME_TYPE } from '@modelcontextprotocol/ext-apps/server';
 import { MCP_APPS_EXTENSION } from './protocol.js';
+import { AppStdioTransport } from './stdioTransport.js';
 
-export interface AppServerConfig {
+interface AppServerBase {
   id: string;
   name?: string;
+}
+export type AppServerConfig = AppServerBase & ({
   url: string;
   transport: 'http' | 'sse' | 'in-process';
   plugin?: {
@@ -44,7 +47,14 @@ export interface AppServerConfig {
     createTransport(): Transport;
   };
   headers?: Record<string, string>;
-}
+} | {
+  transport: 'stdio';
+  command: string;
+  args: string[];
+  cwd?: string;
+  env: Record<string, string>;
+  plugin?: never;
+});
 
 function deepFreeze<T>(value: T, seen = new WeakSet<object>()): T {
   if (!value || typeof value !== 'object') return value;
@@ -77,6 +87,14 @@ export class AppConnection {
         jsonSchemaValidator: getSharedMcpJsonSchemaValidator(),
       },
     );
+    if (this.config.transport === 'stdio') {
+      const close = client.close.bind(client);
+      let closing: Promise<void> | undefined;
+      client.close = () => {
+        if (!closing) { closing = close(); void closing.catch(() => {}); }
+        return closing;
+      };
+    }
     if (this.peer && !this.config.plugin) {
       const peer = this.peer;
       const pending = new Map<RequestId, AbortController>();
@@ -101,6 +119,8 @@ export class AppConnection {
   }
   private client?: Client;
   private connecting?: Promise<Client>;
+  private transport?: Transport;
+  private closing?: Promise<void>;
   private closed = false;
   private toolsVersion = 0;
   private cachedTools?: { client: Client; tools: readonly Tool[] };
@@ -146,25 +166,25 @@ export class AppConnection {
     if (!this.connecting) {
       const client = this.createClient();
       this.client = client;
-      const requestInit = { headers: this.config.headers };
-      const url = this.config.plugin ? undefined : new URL(this.config.url);
-      const transport =
-        this.config.plugin ? this.config.plugin.createTransport() : this.config.transport === 'sse'
-          ? new SSEClientTransport(url!, {
-              requestInit,
-              eventSourceInit: {
-                fetch: (input, init) =>
-                  fetch(input, { ...init, headers: { ...this.config.headers, ...init?.headers } }),
-              },
+      const config = this.config;
+      const transport = config.plugin ? config.plugin.createTransport()
+        : config.transport === 'stdio' ? new AppStdioTransport(config)
+        : config.transport === 'sse'
+          ? new SSEClientTransport(new URL(config.url), {
+              requestInit: { headers: config.headers },
+              eventSourceInit: { fetch: (input, init) =>
+                fetch(input, { ...init, headers: { ...config.headers, ...init?.headers } }) },
             })
-          : new StreamableHTTPClientTransport(url!, { requestInit });
+          : new StreamableHTTPClientTransport(new URL(config.url), { requestInit: { headers: config.headers } });
+      this.transport = transport;
       const retire = () => {
         if (this.client !== client) return;
         this.client = undefined;
         this.connecting = undefined;
         this.invalidateTools(new Error('MCP_APP_CONNECTION_CLOSED'));
       };
-      client.onclose = retire;
+      let cleaningFailedInitialization = false;
+      client.onclose = () => { if (!cleaningFailedInitialization) retire(); };
       this.connecting = client.connect(transport, { timeout: 30_000 }).then(() => {
         if (this.closed || this.client !== client) throw new Error('MCP_APP_CONNECTION_CLOSED');
         for (const schema of [
@@ -187,8 +207,19 @@ export class AppConnection {
         };
         return client;
       }).catch(async (error) => {
-        retire();
-        await client.close().catch(() => {});
+        if (config.transport === 'stdio') {
+          cleaningFailedInitialization = true;
+          try {
+            await client.close();
+            await transport.close();
+          } catch {
+            this.closed = true;
+            throw new Error('MCP_STDIO_CLOSE_FAILED');
+          } finally { retire(); }
+        } else {
+          retire();
+          await client.close().catch(() => {});
+        }
         throw error;
       });
     }
@@ -328,7 +359,16 @@ export class AppConnection {
     const onClosed = this.onClosed;
     this.onClosed = undefined;
     onClosed?.();
-    await this.client?.close();
+    if (!this.closing) {
+      const closing = this.config.transport === 'stdio'
+        ? this.transport?.close() ?? Promise.resolve()
+        : this.client?.close() ?? Promise.resolve();
+      this.closing = closing;
+      void closing.catch(() => {
+        if (this.config.transport === 'stdio' && this.closing === closing) this.closing = undefined;
+      });
+    }
+    return this.closing;
   }
 
   listen(listener: (message: AppServerNotification) => void): () => void {

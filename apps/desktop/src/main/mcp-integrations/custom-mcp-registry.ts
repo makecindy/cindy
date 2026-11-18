@@ -10,10 +10,11 @@ import { CustomMcpProvider } from './custom-mcp-provider.js';
 
 export function createCustomMcpRegistry(ports: {
   listCustomMcpServers: ReturnType<typeof import('../maker-host/custom-mcp-store.js').createCustomMcpStore>['listCustomMcpServers'];
+  readCustomMcpServers: ReturnType<typeof import('../maker-host/custom-mcp-store.js').createCustomMcpStore>['readCustomMcpServers'];
   readCustomMcpToken(id: string): string | null;
   createAppServerProxy: ReturnType<typeof import('../mcp-apps/serverProxy.js').createAppServerProxyFactory>;
-} & Pick<ReturnType<typeof import('../mcp-apps/runtimeCore.js').createMcpAppsRuntime>, 'registerAppServer' | 'resetAppServers' | 'clearAppServerConfigs'>) {
-const { listCustomMcpServers, readCustomMcpToken, createAppServerProxy, registerAppServer, resetAppServers, clearAppServerConfigs } = ports;
+} & Pick<ReturnType<typeof import('../mcp-apps/runtimeCore.js').createMcpAppsRuntime>, 'registerAppServer' | 'resetAppServers' | 'clearAppServerConfigs' | 'reconcileStdioAppServers'>) {
+const { listCustomMcpServers, readCustomMcpServers, readCustomMcpToken, createAppServerProxy, registerAppServer, resetAppServers, clearAppServerConfigs, reconcileStdioAppServers } = ports;
 const log = createLogger('custom-mcp-registry');
 
 const registeredArrays: McpProvider[][] = [];
@@ -31,12 +32,12 @@ function registerCustomMcpArrays(...arrays: McpProvider[][]): void {
   }
 }
 
-function resetCustomMcpRegistry(): void {
+function resetCustomMcpRegistry(): Promise<void> {
   registryEpoch += 1;
   readyOwner = null;
   pendingRefresh = null;
   registeredArrays.length = 0;
-  resetAppServers();
+  return resetAppServers();
 }
 
 function getBuiltinMcpServerNames(): string[] {
@@ -87,8 +88,10 @@ async function refreshProviders(revision: number, epoch: number): Promise<void> 
   let providers: CustomMcpProvider[] = [];
   const skippedNames = new Set<string>();
   try {
-    const configs = await listCustomMcpServers();
+    const { servers: configs, unreadableServers } = await readCustomMcpServers();
     if (getCurrentDbClientSnapshot() !== owner || registryEpoch !== epoch || refreshRevision !== revision) return;
+    for (const { id } of unreadableServers) skippedNames.add(id);
+    if (unreadableServers.length) log.warn('unreadable MCP configurations removed from runtime', { count: unreadableServers.length });
     const reservedIds = getBuiltinMcpServerNames();
     providers = configs.flatMap((config) => {
       const validation = validateCustomMcpConfig(config, reservedIds);
@@ -103,8 +106,13 @@ async function refreshProviders(revision: number, epoch: number): Promise<void> 
         skippedNames.add(serverName);
         return [];
       }
-      const provider = new CustomMcpProvider(config, readCustomMcpToken, createAppServerProxy);
-      return [provider];
+      try {
+        return [new CustomMcpProvider(config, readCustomMcpToken, createAppServerProxy)];
+      } catch {
+        skippedNames.add(config.id);
+        log.warn('skipping custom MCP whose credential could not be read', { serverName: config.id });
+        return [];
+      }
     });
   } catch (err) {
     log.warn('list custom mcp servers failed; leaving providers unchanged', {
@@ -142,6 +150,7 @@ async function refreshProviders(revision: number, epoch: number): Promise<void> 
     }
   }
   readyOwner = owner;
+  await reconcileStdioAppServers();
   log.info('custom mcp providers refreshed', {
     count: providers.length,
     skipped: skippedNames.size,

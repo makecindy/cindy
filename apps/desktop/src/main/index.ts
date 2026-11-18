@@ -2,6 +2,7 @@ import { windowsTempStartup } from './windowsTempStartup.js';
 import './personalBuildMonitor.js';
 import { configureWindowsDirectoryPin } from './utils/pinnedDirectory.js';
 import { configureWindowsAtomicRename } from './windowsAtomicRename.js';
+import { configureWindowsMcpJob } from './windowsMcpJob.js';
 import './personalLaunchCwd.js';
 import fixPath from 'fix-path';
 import { ensureMacPackageManagerPath } from './agentToolPath.js';
@@ -433,6 +434,11 @@ async function startDesktop(): Promise<void> {
     packagedBinary: app.isPackaged ? path.join(process.resourcesPath, 'tools', 'windows-atomic-rename', 'cindy-windows-atomic-rename.exe') : undefined,
     sourceFile: app.isPackaged ? undefined : path.join(app.getAppPath(), 'native', 'windows-atomic-rename', 'main.rs'),
     cacheDir: path.join(app.getPath('userData'), 'windows-atomic-rename'),
+  });
+  configureWindowsMcpJob({
+    packagedBinary: app.isPackaged ? path.join(process.resourcesPath, 'tools', 'windows-mcp-stdio-job', 'cindy-mcp-stdio-job.exe') : undefined,
+    sourceFile: app.isPackaged ? undefined : path.join(app.getAppPath(), 'native', 'windows-mcp-stdio-job', 'main.rs'),
+    cacheDir: path.join(app.getPath('userData'), 'windows-mcp-stdio-job'),
   });
 
   if (!process.env.XDT_BROWSER_RUNTIME_DIR) {

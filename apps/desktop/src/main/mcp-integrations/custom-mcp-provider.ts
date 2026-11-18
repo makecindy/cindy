@@ -36,7 +36,7 @@ export class CustomMcpProvider implements McpProvider {
   readonly name: string;
   readonly displayName: string;
   private readonly config: CustomMcpConfig;
-  private readonly tokenReader: (id: string) => string | null;
+  private readonly token: string | null;
   readonly supportsApps: boolean;
   private readonly appProxy?: (read: () => AppServerConfig, context: McpProviderContext) => McpServer;
 
@@ -44,29 +44,32 @@ export class CustomMcpProvider implements McpProvider {
     this.config = config;
     this.name = config.id;
     this.displayName = config.name.trim();
-    this.tokenReader = tokenReader;
+    this.token = config.transport === 'stdio' ? null : tokenReader(config.id);
     this.appProxy = appProxy;
     this.supportsApps = Boolean(appProxy);
   }
 
   appServerConfig(): AppServerConfig {
+    if (this.config.transport === 'stdio') {
+      const { id, transport, command, args, cwd, env } = this.config;
+      return { id, name: this.displayName, transport, command, args, cwd, env };
+    }
     return { id: this.config.id, name: this.displayName, url: this.config.url, transport: this.config.transport, headers: this.buildHeaders() };
   }
 
   getConfigFingerprint(_context: McpProviderContext): string {
+    const config = this.appServerConfig();
     return canonicalMcpFingerprint({
-      id: this.config.id,
-      name: this.displayName,
-      url: this.config.url,
-      transport: this.config.transport,
-      headers: this.buildHeaders() ?? null,
+      ...config,
+      ...(config.transport === 'stdio' ? {} : { headers: config.headers ?? null }),
       supportsApps: this.supportsApps,
     });
   }
 
   private buildHeaders(): Record<string, string> | undefined {
+    if (this.config.transport === 'stdio') return undefined;
     const headers: Record<string, string> = { ...this.config.headers };
-    const token = this.tokenReader(this.config.id);
+    const token = this.token;
     if (token && !headers.Authorization && !headers.authorization) {
       headers.Authorization = `Bearer ${token}`;
     }
@@ -75,6 +78,7 @@ export class CustomMcpProvider implements McpProvider {
 
   toClaudeSdkConfig(_context: McpProviderContext): unknown {
     if (this.appProxy) return { type: 'sdk', name: this.name, instance: this.appProxy(() => this.appServerConfig(), _context) };
+    if (this.config.transport === 'stdio') throw new Error('MCP_STDIO_HOST_REQUIRED');
     const headers = this.buildHeaders();
     return {
       type: this.config.transport,
@@ -84,10 +88,11 @@ export class CustomMcpProvider implements McpProvider {
   }
 
   toCodexMcpConfig(_context: McpProviderContext): CodexHttpMcpServerConfig | null {
+    void _context;
     if (this.appProxy) return null;
-    if (this.config.transport === 'sse') return null;
+    if (this.config.transport !== 'http') return null;
     const headers = this.config.headers ?? {};
-    const token = this.tokenReader(this.config.id);
+    const token = this.token;
     const useBearer = Boolean(token) && !hasAuthorizationHeader(headers);
     const envHttpHeaders: Record<string, string> = {};
     for (const name of Object.keys(headers)) {
@@ -102,10 +107,11 @@ export class CustomMcpProvider implements McpProvider {
   }
 
   getExtraEnv(_context: McpProviderContext): Record<string, string> | null {
+    void _context;
     if (this.appProxy) return null;
-    if (this.config.transport === 'sse') return null;
+    if (this.config.transport !== 'http') return null;
     const headers = this.config.headers ?? {};
-    const token = this.tokenReader(this.config.id);
+    const token = this.token;
     const env: Record<string, string> = {};
     if (token && !hasAuthorizationHeader(headers)) {
       env[tokenEnvVar(this.config.id)] = token;

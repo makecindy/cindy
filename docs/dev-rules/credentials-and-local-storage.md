@@ -11,3 +11,9 @@
 - Desktop 的[参考汇率](protocol-compatibility/model-access-exchange-rate.md)存到 `userData/cache/usd-cny-rate.json`（`version`、`rate`、`publishedAt`），不含凭证，不按账号区分。冷启动先读回；未保存有效汇率时使用 6.7 兜底。
 - 官方飞书的自动化授权和送达记录保存在当前账号目录。 `scheduled-feishu-grants.json` 记录计划标识、原任务摘要、绑定与计划定义指纹及确认代次，写入时清理已删除的计划，最多保留最近 1024 项。`scheduled-feishu-runs.json` 按运行标识摘要保留最近 1024 项文字和卡片送达结果，结果未知时保留原操作标识供重放。每个文件上限 512 KiB，跨进程加锁并原子替换；无法读取或超过体积上限时保留原文件，不从中授权。两个文件均不含消息正文或凭证，旧客户端忽略。
 - 任务输入框未发送草稿由目标电脑（Desktop Main 与 `apps/host`）按当前账号落盘至 `composer-drafts.json`（保留 30 天、最多 200 条、单条正文 512 KiB，含文字、Tiptap 富文本与已预上传附件引用；草稿关联的 `cindy-media://blobs/` 受零引用 GC 保护），旧版 Renderer `localStorage` 键 `cindy.composerDraft.v1:owner:<账号>:<任务>` 在宿主确认写入后做一次性静默迁移；Desktop 远控待发队列按当前账号落盘至 `desktop-remote-outbox.json`（保留 30 天、最多 200 条，覆盖远控新建会话与后续消息，同样受媒体 GC 保护）。Mobile 端按 `(authRegion, accountId, deviceId, sessionKey)` 在 AsyncStorage 维护离线可读草稿缓存与断网发送后的 `pendingClear` 标记。侧栏「完成未读」绿点仍存 Renderer `localStorage` 键 `cindy.sessionAttentionDone.v1:<账号>:<任务>`（30 天、最多 500 条）。以上存储均不含凭证，恢复时不重放系统提醒。
+
+## 自定义 MCP 凭证
+
+- HTTP/SSE 请求头与 stdio 环境变量的全部值均经 `safeStorage` 加密，与配置一起保存。加密失败时拒绝写入。批量读取按记录隔离无法解密的项，保留原行，设置显示名称和传输类型并可删除。数据库查询失败需单独报告，不能当成空列表。
+- stdio 列表和原生编辑表单只回显 `envKeys`。表单通过 `envChanges.set/remove` 替换或移除指定键，Main 合并并条件更新，避免覆盖并发修改。环境值仅经可信表单传给 Main 并注入对应子进程，禁止放进命令参数、全局环境、日志、错误、工具回执或 MCP App 页面。
+- Bearer token 单独存放，表单将修改意图和配置一并交由 Main 串行保存。切到 stdio 时若配置写入失败应保留原凭证，切回 HTTP/SSE 前须清除旧 token，失败时不得发布新地址。已有连接始终使用同一版本的地址和凭证，防止新凭证发往旧地址。

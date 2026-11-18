@@ -1,6 +1,6 @@
 import { customMcpSecretStorageKey } from '@/../shared/providerSecrets';
 
-import type { CustomMcpConfig } from '@/../shared/customMcp';
+import type { CustomMcpInput, CustomMcpListResult } from '@/../shared/customMcp';
 
 export async function readCustomMcpToken(mcpId: string): Promise<string | null> {
   try {
@@ -11,71 +11,30 @@ export async function readCustomMcpToken(mcpId: string): Promise<string | null> 
   }
 }
 
-export async function listCustomMcpServers(): Promise<CustomMcpConfig[]> {
-  const res = await window.electronAPI.maker.listCustomMcpServers();
-  return res.servers;
+export async function listCustomMcpServers(): Promise<CustomMcpListResult> {
+  return window.electronAPI.maker.listCustomMcpServers();
 }
 
 export async function createCustomMcpServer(
-  config: CustomMcpConfig,
+  config: CustomMcpInput,
   token: string,
 ): Promise<void> {
-  await window.electronAPI.maker.createCustomMcpServer(config);
-  const t = token.trim();
-  if (t) {
-    try {
-      const ok = await window.electronAPI.safeStorageStore(customMcpSecretStorageKey(config.id), t);
-      if (!ok) console.warn('[customMcpServers] safeStorageStore returned false (safeStorage unavailable) — token not saved');
-    } catch (err) {
-      console.warn('[customMcpServers] safeStorageStore failed for new MCP token (non-fatal)', err);
-    }
-  } else {
-    try {
-      await window.electronAPI.safeStorageRemove(customMcpSecretStorageKey(config.id));
-    } catch {
-    }
-  }
-  try {
-    await window.electronAPI.maker.refreshCustomMcpCodex();
-  } catch {
-  }
+  const value = token.trim();
+  await window.electronAPI.maker.createCustomMcpServer(config,
+    config.transport !== 'stdio' && value ? { action: 'set', value } : { action: 'keep' });
 }
 
 export async function updateCustomMcpServer(
-  config: CustomMcpConfig,
+  config: CustomMcpInput,
   token: string,
   clearToken: boolean,
 ): Promise<void> {
-  await window.electronAPI.maker.updateCustomMcpServer(config);
-  const t = token.trim();
-  let tokenChanged = false;
-  if (t) {
-    try {
-      const ok = await window.electronAPI.safeStorageStore(customMcpSecretStorageKey(config.id), t);
-      if (!ok) console.warn('[customMcpServers] safeStorageStore returned false (safeStorage unavailable) — token not saved');
-      else tokenChanged = true;
-    } catch (err) {
-      console.warn('[customMcpServers] safeStorageStore failed on update (non-fatal)', err);
-    }
-  } else if (clearToken) {
-    try {
-      await window.electronAPI.safeStorageRemove(customMcpSecretStorageKey(config.id));
-      tokenChanged = true;
-    } catch {
-    }
-  }
-  if (tokenChanged) {
-    try {
-      await window.electronAPI.maker.refreshCustomMcpCodex();
-    } catch {
-    }
-  }
+  const value = token.trim();
+  await window.electronAPI.maker.updateCustomMcpServer(config,
+    config.transport === 'stdio' ? { action: 'keep' }
+      : value ? { action: 'set', value } : { action: clearToken ? 'clear' : 'keep' });
 }
 
 export async function deleteCustomMcpServer(mcpId: string): Promise<void> {
   await window.electronAPI.maker.deleteCustomMcpServer(mcpId);
-  try {
-    await window.electronAPI.safeStorageRemove(customMcpSecretStorageKey(mcpId));
-  } catch {
-  }
 }

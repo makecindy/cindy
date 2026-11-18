@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire, isBuiltin } from 'node:module';
 import { execFileSync } from 'node:child_process';
+import { stageWindowsRustHelpers } from '../../desktop/scripts/stage-windows-rust-helpers.cjs';
 import { parseArgs } from 'node:util';
 import { build } from 'esbuild';
 import { WEB_SHIM_DEFINE } from '../src/web-client-build.mjs';
@@ -231,6 +232,7 @@ try {
       cacheDir,
       arch: process.arch,
     });
+    stageWindowsRustHelpers(resources, process.arch, { includeAtomicRename: false });
   }
   const preserveBundles = process.platform === 'darwin' && process.env.CINDY_HOST_MAC_BUNDLE_LINKS === '1';
   const runtimeCopy = { recursive: true, dereference: !preserveBundles, verbatimSymlinks: preserveBundles };

@@ -1819,6 +1819,7 @@ import {
   removeCustomProviderHeaders,
   removeCustomProviderKey,
   storeCustomMcpToken,
+  removeCustomMcpToken,
   storeCustomProviderHeaders,
   storeCustomProviderKey,
 } from '../secrets/providerSecretStore.js';
@@ -10146,23 +10147,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
   }));
 
-  const refreshMcpHarnesses = async () => {
-      const ownerScopeKey = activeOwnerScopeKey();
-      await refreshCodexMcpEnvironment({
-        restartCodex: restartCodexAfterAuthModeChange,
-        shutdownCodexEnvironment,
-        onDeferred: () => {
-          if (!isAppSessionBoundaryPending() && activeOwnerScopeKey() === ownerScopeKey) {
-            scheduleDeferredCodexRestart('Custom MCP configuration changed');
-          }
-        },
-        logger: log,
-      });
-      invalidatePiEnvironment();
-      await maker.syncLiveSessionsMcp({ reason: 'custom-mcp' }).catch((error) => {
-        log.warn('Custom MCP hot-mount sync failed', { error: String(error) });
-      });
-    };
   registerMcpHandlers(cloudManagementProviderRegistry(createElectronIpcHandlerRegistry()), {
     listDuplicates: () => listMcpDuplicates(),
     chooseDuplicate: saveMcpDuplicateChoice,
@@ -10173,11 +10157,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const meta = await maker.getSessionMeta(sessionId);
       return meta ? { agentKind: route.agentKind, agentDeviceId: route.agentDeviceId, remoteHostId: meta.remoteHostId } : null;
     },
-    refreshProviders: () => refreshCustomMcpProviders(),
+    refreshProviders: async () => {
+      await refreshCustomMcpProviders();
+      invalidatePiEnvironment();
+      await maker.syncLiveSessionsMcp({ reason: 'custom-mcp' }).catch((error) => {
+        log.warn('Custom MCP hot-mount sync failed', { error: String(error) });
+      });
+    },
     broadcastChanged: () => broadcastToAllWindows(MAKER_PUSH.MCP_CHANGED, {}),
     getReservedMcpIds: () => getBuiltinMcpServerNames(),
-    invalidateCodex: refreshMcpHarnesses,
     storeMcpToken: storeCustomMcpToken,
+    removeMcpToken: removeCustomMcpToken,
   });
   const handleClaudeAutoClassifierUnavailable = createClaudeAutoPermissionFallbackCoordinator({
     getSession: (sessionId) => maker.getSession(sessionId),

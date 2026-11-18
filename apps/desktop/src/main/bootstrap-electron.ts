@@ -52,6 +52,7 @@ import { registerAccessibilitySupportIpc } from './accessibility-support-ipc.js'
 import { registerWorkerPrefsOwnerScopeIpc } from './workerPrefsOwnerScopeIpc.js';
 import { randomUUID } from 'node:crypto';
 import { registerMcpAppProtocol } from './mcp-apps/sandboxProtocol.js';
+import { resetAppServers } from './mcp-apps/runtime.js';
 import { listWorktreeRecycleStatus, controlWorktreeRecycle } from './worktree/recycleControls';
 import { registerFilePeerIpc } from './device-link/filePeer';
 import { recoverTaskMoveArrivals, registerTaskMigrationIpc } from './task-migration/service';
@@ -3643,6 +3644,7 @@ async function teardownAuthAccountBoundary(reason: string): Promise<void> {
       } catch (err) {
         authBoundaryLog.error(`shutdownPiEnvironment on ${reason} failed (non-fatal):`, err);
       }
+      await resetAppServers();
       await closeSharedTasksBeforeAccountHandover({
         closeSharedTasks: closeSharedTasksBeforeLogout,
         releaseOwnership: releaseDeviceLinkOwnershipBeforeLogout,
@@ -11628,6 +11630,7 @@ onQuit(
   'async',
 );
 onQuit('review-artifact-snapshots', cleanupActiveReviewArtifactSnapshots, 'async');
+onQuit('mcp-apps', resetAppServers, 'post-async');
 onQuit('lsp-pool', shutdownLspServerPool, 'async');
 onQuit('orca-idle-watcher', () => stopOrcaIdleWatcher(), 'sync');
 onQuit('pi-idle-release-watcher', () => stopPiIdleReleaseWatcher(), 'sync');

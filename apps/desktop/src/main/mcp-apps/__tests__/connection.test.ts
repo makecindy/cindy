@@ -7,11 +7,72 @@ import {
   sharedPluginConnectionCount,
   type AppServerConfig,
 } from '../connection.js';
+import { EventEmitter } from 'node:events';
+import { spawn as spawnNative, type ChildProcess } from 'node:child_process';
+import { PassThrough } from 'node:stream';
+import os from 'node:os';
+import spawn from 'cross-spawn';
+import { killProcessTree } from '../../scheduler-host/proc-util.js';
+import { AppStdioTransport, stdioAppEnvironment } from '../stdioTransport.js';
+
+vi.mock('cross-spawn', () => ({ default: vi.fn() }));
+vi.mock('node:child_process', async importOriginal => ({
+  ...await importOriginal<typeof import('node:child_process')>(), spawn: vi.fn(),
+}));
+vi.mock('../windowsStdioLaunch.js', () => ({
+  prepareWindowsStdioLaunch: vi.fn(async () => ({ command: 'job.exe', args: [] })),
+}));
+vi.mock('../../scheduler-host/proc-util.js', () => ({ killProcessTree: vi.fn() }));
 
 afterEach(() => vi.restoreAllMocks());
 const config = { id: 'example', url: 'https://mcp.example.invalid', transport: 'http' as const };
 
 describe('MCP App connection recovery', () => {
+  it('observes the SDK initialize-failure close while reporting failed process cleanup to the owner', async () => {
+    vi.spyOn(AppStdioTransport.prototype, 'start').mockResolvedValue(undefined);
+    vi.spyOn(AppStdioTransport.prototype, 'send').mockImplementation(async function (this: AppStdioTransport, message) {
+      if ('id' in message) queueMicrotask(() => this.onmessage?.({ jsonrpc: '2.0', id: message.id!,
+        error: { code: -32603, message: 'fixture initialize rejected' } }));
+    });
+    vi.spyOn(AppStdioTransport.prototype, 'close').mockRejectedValue(new Error('MCP_STDIO_CLOSE_FAILED'));
+    const current = new AppConnection({ id: 'stdio', transport: 'stdio', command: 'fixture', args: [], env: {} });
+    await expect(current.getClient()).rejects.toThrow('MCP_STDIO_CLOSE_FAILED');
+    await new Promise(resolve => setImmediate(resolve));
+    expect(current.isClosed).toBe(true);
+    await expect(current.getClient()).rejects.toThrow('MCP_APP_CONNECTION_CLOSED');
+  });
+
+  it('closes a stdio transport after failed initialization and rejects reuse after release', async () => {
+    vi.spyOn(Client.prototype, 'connect').mockRejectedValue(new Error('MCP_STDIO_START_FAILED'));
+    vi.spyOn(Client.prototype, 'close').mockResolvedValue(undefined);
+    const close = vi.spyOn(AppStdioTransport.prototype, 'close').mockResolvedValue(undefined);
+    const connection = new AppConnection({ id: 'stdio', transport: 'stdio', command: 'fixture', args: [], env: {} });
+    await expect(connection.getClient()).rejects.toThrow('MCP_STDIO_START_FAILED');
+    expect(close).toHaveBeenCalledOnce();
+    await Promise.all([connection.close(), connection.close()]);
+    await expect(connection.getClient()).rejects.toThrow('MCP_APP_CONNECTION_CLOSED');
+  });
+
+  it('retries failed stdio cleanup without reopening the connection', async () => {
+    vi.spyOn(Client.prototype, 'connect').mockResolvedValue(undefined);
+    vi.spyOn(Client.prototype, 'close').mockResolvedValue(undefined);
+    const close = vi.spyOn(AppStdioTransport.prototype, 'close')
+      .mockRejectedValueOnce(new Error('MCP_STDIO_CLOSE_FAILED')).mockResolvedValue(undefined);
+    const connection = new AppConnection({ id: 'stdio', transport: 'stdio', command: 'fixture', args: [], env: {} });
+    await connection.getClient();
+    await expect(connection.close()).rejects.toThrow('MCP_STDIO_CLOSE_FAILED');
+    await expect(connection.close()).resolves.toBeUndefined();
+    await expect(connection.close()).resolves.toBeUndefined();
+    expect(close).toHaveBeenCalledTimes(2);
+    await expect(connection.getClient()).rejects.toThrow('MCP_APP_CONNECTION_CLOSED');
+  });
+
+  it('inherits execution basics without leaking unrelated host secrets and respects explicit Windows PATH', async () => {
+    const env = await stdioAppEnvironment({ Path: 'selected-path', TOKEN: 'invalid-selected-token' },
+      { Path: 'host-path', SystemRoot: 'system-root', CINDY_TOKEN: 'invalid-host-token', HTTPS_PROXY: 'invalid-secret-proxy' }, 'win32', 'unused');
+    expect(env).toEqual({ PATH: 'selected-path', SYSTEMROOT: 'system-root', TOKEN: 'invalid-selected-token' });
+  });
+
   it('retries a failed connection only for a later independent request', async () => {
     const connect = vi.spyOn(Client.prototype, 'connect')
       .mockRejectedValueOnce(new Error('offline')).mockResolvedValue(undefined);
@@ -59,6 +120,128 @@ describe('MCP App connection recovery', () => {
     finish();
     await expect(pending).rejects.toThrow('MCP_APP_CONNECTION_CLOSED');
     await expect(connection.getClient()).rejects.toThrow('MCP_APP_CONNECTION_CLOSED');
+  });
+});
+
+describe('stdio tree-close receipt', () => {
+  function childFixture(pid: number) {
+    const child = Object.assign(new EventEmitter(), { pid, exitCode: null as number | null, signalCode: null as NodeJS.Signals | null,
+      stdin: Object.assign(new EventEmitter(), { end: vi.fn() }), stdout: new EventEmitter() });
+    vi.mocked(spawn).mockImplementation(() => {
+      queueMicrotask(() => child.emit('spawn'));
+      return child as unknown as ChildProcess;
+    });
+    return child;
+  }
+  it.each([true, false])('requires a POSIX exit receipt after permission denial (transient=%s)', async transient => {
+    const child = childFixture(42_004);
+    let probes = 0;
+    vi.spyOn(process, 'kill').mockImplementation((_pid, signal) => {
+      if (signal === 0) throw Object.assign(new Error('group exiting'), { code: ++probes > 1 && transient ? 'ESRCH' : 'EPERM' });
+      return true;
+    });
+    const kill = vi.mocked(killProcessTree).mockReset().mockImplementation((_pid, _child, callback) => callback!(false));
+    vi.mocked(child.stdin!.end).mockImplementation(() => {
+      child.exitCode = 0; child.emit('exit'); child.emit('close');
+      return child.stdin!;
+    });
+    const transport = new AppStdioTransport({ command: 'fixture', args: [], cwd: os.tmpdir(), env: { PATH: 'fixture-path' } }, 'darwin');
+    await transport.start();
+    vi.useFakeTimers();
+    try {
+      const closing = transport.close().then(() => undefined, (error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(transient ? 20 : 1_000);
+      if (transient) {
+        expect(await closing).toBeUndefined();
+        expect(kill).not.toHaveBeenCalled();
+      } else expect(await closing).toEqual(new Error('MCP_STDIO_CLOSE_FAILED'));
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('confirms a POSIX group that exits just before the force-kill attempt', async () => {
+    const child = childFixture(42_003);
+    let forceAttempted = false;
+    vi.spyOn(process, 'kill').mockImplementation((_pid, signal) => {
+      if (signal === 0 && forceAttempted) throw Object.assign(new Error('group gone'), { code: 'ESRCH' });
+      return true;
+    });
+    vi.mocked(killProcessTree).mockReset().mockImplementation((_pid, _child, callback) => {
+      forceAttempted = true; callback!(false);
+    });
+    vi.mocked(child.stdin!.end).mockImplementation(() => {
+      child.exitCode = 0; child.emit('exit'); child.emit('close');
+      return child.stdin!;
+    });
+    const transport = new AppStdioTransport({ command: 'fixture', args: [], cwd: os.tmpdir(), env: { PATH: 'fixture-path' } }, 'darwin');
+    await transport.start();
+    vi.useFakeTimers();
+    try {
+      const closing = transport.close().then(() => undefined, (error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(await closing).toBeUndefined();
+      expect(forceAttempted).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
+
+  function windowsJob(receipt?: string) {
+    const child = Object.assign(childFixture(42_002), { stderr: new PassThrough(), kill: vi.fn() });
+    const spawned = Promise.withResolvers<void>();
+    vi.mocked(spawnNative).mockImplementationOnce(() => {
+      if (receipt !== undefined) queueMicrotask(() => child.stderr.end(receipt));
+      spawned.resolve();
+      return child as unknown as ChildProcess;
+    });
+    const transport = new AppStdioTransport({ command: 'fixture.exe', args: [], cwd: os.tmpdir(), env: {} }, 'win32');
+    return { transport, child, spawned: spawned.promise };
+  }
+
+  it.each([0, 3])('closes stdin and waits for the Windows job receipt (%s)', async code => {
+    const { transport, child } = windowsJob('READY\n');
+    await transport.start();
+    const closing = transport.close();
+    expect(child.stdin.end).toHaveBeenCalledOnce();
+    child.emit('close', code);
+    if (code === 0) await closing;
+    else {
+      await expect(closing).rejects.toThrow('MCP_STDIO_CLOSE_FAILED');
+      await expect(transport.close()).rejects.toThrow('MCP_STDIO_CLOSE_FAILED');
+    }
+    expect(child.kill).not.toHaveBeenCalled();
+  });
+
+  it('reports a missing Windows tool without confusing startup failure with cleanup failure', async () => {
+    const { transport, child } = windowsJob('NOT_FOUND\n');
+    await expect(transport.start()).rejects.toThrow('MCP_STDIO_COMMAND_NOT_FOUND');
+    child.emit('close', 2);
+    await expect(transport.close()).resolves.toBeUndefined();
+  });
+
+  it('bounds startup when a Windows supervisor never confirms that it launched the tool', async () => {
+    const { transport, child, spawned } = windowsJob();
+    vi.useFakeTimers();
+    try {
+      const starting = expect(transport.start()).rejects.toThrow('MCP_STDIO_START_FAILED');
+      await spawned;
+      await vi.advanceTimersByTimeAsync(30_000);
+      await starting;
+      child.emit('close', 2);
+      await transport.close();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('bounds an unresponsive Windows job and accepts a later confirmed close', async () => {
+    const { transport, child } = windowsJob('READY\n');
+    await transport.start();
+    vi.useFakeTimers();
+    try {
+      const closing = expect(transport.close()).rejects.toThrow('MCP_STDIO_CLOSE_FAILED');
+      await vi.advanceTimersByTimeAsync(3_000);
+      await closing;
+      expect(child.kill).toHaveBeenCalledOnce();
+      child.emit('close', 0);
+      await expect(transport.close()).resolves.toBeUndefined();
+      expect(child.kill).toHaveBeenCalledOnce();
+    } finally { vi.useRealTimers(); }
   });
 });
 

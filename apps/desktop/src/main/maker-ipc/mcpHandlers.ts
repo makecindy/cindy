@@ -4,21 +4,25 @@ import type { IpcErrorCode } from '../../shared/ipc-errors.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { ALL_MAKER_ENGINE_KINDS, type MakerAgentKindWire } from '../../shared/agentKindConversion.js';
-import type { CustomMcpListContext } from '../../shared/customMcp.js';
+import type { CustomMcpListContext, CustomMcpListEntry, CustomMcpInput, CustomMcpTokenChange } from '../../shared/customMcp.js';
 import type { McpDuplicateChoice, McpDuplicateReport } from '../../shared/customMcp.js';
 import { BOT_MODEL_CHAIN_INPUT_MAX, normalizeBotModelRoute, type BotModelRoute } from '../../shared/botModelChain.js';
 import type { BotProfileRuntimeDeps } from './botProfileRuntime.js';
 import {
   createCustomMcpServer,
-  customMcpServerExists,
   deleteCustomMcpServer,
-  listCustomMcpServers,
+  readCustomMcpServers,
+  listCustomMcpRuntimeGenerations,
   updateCustomMcpServer,
-  validateCustomMcpConfig,
+  validateCustomMcpInput,
   type CustomMcpConfig,
 } from '../maker-host/custom-mcp-store.desktop.js';
 import { MAKER_INVOKE } from './channels.js';
 import type { IpcHandlerRegistry } from './ipcHandlerRegistry.js';
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { createLogger } from '../logger.js';
+
+const log = createLogger('mcp-settings');
 
 export interface McpHandlerDeps {
   listDuplicates?(): Promise<McpDuplicateReport>;
@@ -29,9 +33,22 @@ export interface McpHandlerDeps {
   } | null>;
   refreshProviders(): Promise<void>;
   broadcastChanged(): void;
-  invalidateCodex?(): Promise<void>;
   getReservedMcpIds?(): string[];
   storeMcpToken?(mcpId: string, token: string): boolean;
+  removeMcpToken(mcpId: string): boolean;
+}
+
+const tokenChangeSchema = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('keep') }).strict(),
+  z.object({ action: z.literal('clear') }).strict(),
+  z.object({ action: z.literal('set'), value: z.string().trim().min(1) }).strict(),
+]);
+
+function parseTokenChange(input: unknown): CustomMcpTokenChange {
+  if (input === undefined) return { action: 'keep' };
+  const parsed = tokenChangeSchema.safeParse(input);
+  if (!parsed.success) throwIpcError('INVALID_PARAMS', 'Invalid MCP token change');
+  return parsed.data;
 }
 
 const listContextSchema = z.object({
@@ -68,6 +85,27 @@ export function createCustomMcpServerFromMain(input: unknown, token: string | nu
 }
 
 export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandlerDeps): void {
+  let mutations: Promise<unknown> = Promise.resolve();
+  function mutate<T>(operation: (assertOwner: () => void) => Promise<T>): Promise<T> {
+    const owner = getCurrentDbClientSnapshot();
+    const assertOwner = () => {
+      if (!owner || getCurrentDbClientSnapshot() !== owner) throwIpcError('PERMISSION_DENIED', 'MCP settings owner changed');
+    };
+    const result = mutations.then(() => { assertOwner(); return operation(assertOwner); });
+    mutations = result.catch(() => {});
+    return result;
+  }
+  function clearBearer(id: string): void {
+    let removed = false;
+    try { removed = deps.removeMcpToken(id); } catch { }
+    if (!removed) throwIpcError('INTERNAL', 'Could not clear the previous MCP credential');
+  }
+  function saveBearer(id: string, token: string): boolean {
+    let saved = false;
+    try { saved = deps.storeMcpToken?.(id, token) === true; } catch { }
+    if (!saved) log.warn('MCP configuration saved but its optional bearer credential could not be saved');
+    return saved;
+  }
   registry.handle(MAKER_INVOKE.MCP_DUPLICATES_LIST, async (event) => {
     assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]);
     return deps.listDuplicates?.() ?? { connections: [], complete: false };
@@ -83,7 +121,8 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
     deps.broadcastChanged();
     return { ok: true };
   });
-  registry.handle(MAKER_INVOKE.MCP_CUSTOM_LIST, async (_event, context: unknown) => {
+  registry.handle(MAKER_INVOKE.MCP_CUSTOM_LIST, async (event, context: unknown) => {
+    assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]);
     const parsed = context === undefined ? undefined : listContextSchema.safeParse(context);
     if (parsed && !parsed.success) throwIpcError('INVALID_PARAMS', 'Invalid MCP catalog context');
     const input = parsed?.data;
@@ -91,8 +130,14 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
       ? await deps.resolveBotContext(input.botSessionId, input.modelChain)
       : input ? { agentKind: input.agentKind } : undefined;
     if (input?.botSessionId && !runtime) throwIpcError('NOT_FOUND', 'Canonical Bot task not found');
-    const servers = await listCustomMcpServers();
-    if (!runtime) return { servers };
+    const result = await readCustomMcpServers();
+    const unreadable = result.unreadableServers.length > 0 ? { unreadableServers: result.unreadableServers } : {};
+    const servers: CustomMcpListEntry[] = result.servers.map(config => {
+      if (config.transport !== 'stdio') return config;
+      const { env, ...publicConfig } = config;
+      return { ...publicConfig, envKeys: Object.keys(env).sort() };
+    });
+    if (!runtime) return { servers, ...unreadable };
     const engineKind = runtime.agentKind;
     const agentKind = engineKind === 'acp' ? 'pi' : engineKind;
     const catalog = await deps.listMcpServers({ agentKind, remoteHostId: runtime.remoteHostId });
@@ -103,50 +148,51 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
       agentKind,
       ...(engineKind === 'acp' && !runtime.agentDeviceId ? { engineKind } : {}),
       servers: servers.map((server) => ({ ...server, available: available.has(server.id) })),
+      ...unreadable,
     };
   });
 
   async function afterChange(): Promise<void> {
     await deps.refreshProviders();
     deps.broadcastChanged();
-    try {
-      await deps.invalidateCodex?.();
-    } catch {
-    }
   }
 
-  async function createConfiguration(input: unknown): Promise<CustomMcpConfig> {
-    const v = validateCustomMcpConfig(input, deps.getReservedMcpIds?.() ?? []);
+  async function createConfiguration(input: unknown, assertOwner: () => void): Promise<CustomMcpConfig> {
+    const v = validateCustomMcpInput(input, deps.getReservedMcpIds?.() ?? []);
     if (!v.ok) throwIpcError(v.code, v.message);
-    const config = input as CustomMcpConfig;
-    if (await customMcpServerExists(config.id)) {
+    const config = input as CustomMcpInput;
+    if ((await listCustomMcpRuntimeGenerations()).some(row => row.id === config.id)) {
       throwIpcError('ALREADY_EXISTS', `custom mcp '${config.id}' already exists`);
     }
-    await createCustomMcpServer(config);
-    return config;
+    assertOwner();
+    if (config.transport !== 'stdio') clearBearer(config.id);
+    const created = await createCustomMcpServer(config);
+    assertOwner();
+    if (config.transport === 'stdio') {
+      try { deps.removeMcpToken(config.id); } catch { }
+    }
+    return created;
   }
 
-  async function createServer(input: unknown, token: string | null): Promise<void> {
-    const config = await createConfiguration(input);
-    if (token) deps.storeMcpToken?.(config.id, token);
+  async function createServer(input: unknown, token: string | null, assertOwner: () => void): Promise<void> {
+    const config = await createConfiguration(input, assertOwner);
+    assertOwner();
+    if (token && config.transport !== 'stdio') saveBearer(config.id, token);
     await afterChange();
   }
 
-  registry.handle(MAKER_INVOKE.MCP_CUSTOM_CREATE, async (_event, input: unknown) => {
-    await createServer(input, null);
+  registry.handle(MAKER_INVOKE.MCP_CUSTOM_CREATE, async (event, input: unknown, tokenInput: unknown) => {
+    assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]);
+    const change = parseTokenChange(tokenInput);
+    await mutate(assertOwner => createServer(input, change.action === 'set' ? change.value : null, assertOwner));
     return { ok: true };
   });
-  mainProcessMcpCreate = createServer;
-  mainProcessMcpSetupCreate = async (input, token) => {
-    const config = await createConfiguration(input);
+  mainProcessMcpCreate = (input, token) => mutate(assertOwner => createServer(input, token, assertOwner));
+  mainProcessMcpSetupCreate = (input, token) => mutate(async assertOwner => {
+    const config = await createConfiguration(input, assertOwner);
+    assertOwner();
     let tokenResult: SetupMcpCreateReceipt['token'] = 'not-requested';
-    if (token) {
-      try {
-        tokenResult = deps.storeMcpToken?.(config.id, token) === true ? 'saved' : 'failed';
-      } catch {
-        tokenResult = 'failed';
-      }
-    }
+    if (token && config.transport !== 'stdio') tokenResult = saveBearer(config.id, token) ? 'saved' : 'failed';
     let refreshError: IpcErrorCode | null = null;
     try {
       await afterChange();
@@ -154,29 +200,50 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
       refreshError = extractIpcError(error)?.code ?? 'INTERNAL';
     }
     return { configurationSaved: true, token: tokenResult, refreshError };
-  };
+  });
 
-  registry.handle(MAKER_INVOKE.MCP_CUSTOM_UPDATE, async (_event, input: unknown) => {
-    const v = validateCustomMcpConfig(input, deps.getReservedMcpIds?.() ?? []);
+  registry.handle(MAKER_INVOKE.MCP_CUSTOM_UPDATE, async (event, input: unknown, tokenInput: unknown) => {
+    assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]);
+    const v = validateCustomMcpInput(input, deps.getReservedMcpIds?.() ?? []);
     if (!v.ok) throwIpcError(v.code, v.message);
-    const config = input as CustomMcpConfig;
-    const updated = await updateCustomMcpServer(config.id, config);
-    if (!updated) throwIpcError('NOT_FOUND', `custom mcp '${config.id}' not found`);
-    await afterChange();
+    const config = input as CustomMcpInput;
+    const change = parseTokenChange(tokenInput);
+    await mutate(async assertOwner => {
+      const previous = (await listCustomMcpRuntimeGenerations()).find(row => row.id === config.id);
+      if (!previous) throwIpcError('NOT_FOUND', `custom mcp '${config.id}' not found`);
+      assertOwner();
+      if (previous.transport === 'stdio' && config.transport !== 'stdio') clearBearer(config.id);
+      const updated = await updateCustomMcpServer(config.id, config);
+      if (!updated) throwIpcError('NOT_FOUND', `custom mcp '${config.id}' not found`);
+      assertOwner();
+      if (config.transport === 'stdio' && previous.transport !== 'stdio') {
+        try { deps.removeMcpToken(config.id); } catch { }
+      } else if (config.transport !== 'stdio') {
+        if (change.action === 'clear') clearBearer(config.id);
+        else if (change.action === 'set') saveBearer(config.id, change.value);
+      }
+      await afterChange();
+    });
     return { ok: true };
   });
 
-  registry.handle(MAKER_INVOKE.MCP_CUSTOM_DELETE, async (_event, mcpId: unknown) => {
+  registry.handle(MAKER_INVOKE.MCP_CUSTOM_DELETE, async (event, mcpId: unknown) => {
+    assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]);
     if (typeof mcpId !== 'string' || mcpId.length === 0) {
       throwIpcError('INVALID_PARAMS', 'mcpId required');
     }
-    await deleteCustomMcpServer(mcpId);
-    await afterChange();
+    await mutate(async assertOwner => {
+      await deleteCustomMcpServer(mcpId);
+      assertOwner();
+      try { deps.removeMcpToken(mcpId); } catch { }
+      await afterChange();
+    });
     return { ok: true };
   });
 
-  registry.handle(MAKER_INVOKE.MCP_CUSTOM_REFRESH, async () => {
-    await afterChange();
+  registry.handle(MAKER_INVOKE.MCP_CUSTOM_REFRESH, async (event) => {
+    assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]);
+    await mutate(() => afterChange());
     return { ok: true };
   });
 }

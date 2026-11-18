@@ -5,11 +5,13 @@ import { customMcpServers } from '../localDb/schema.js';
 import {
   MCP_TRANSPORTS,
   type CustomMcpConfig,
+  type CustomMcpInput,
+  type CustomMcpReadResult,
   type McpTransport,
 } from '../../shared/customMcp.js';
 
 export { MCP_TRANSPORTS };
-export type { CustomMcpConfig, McpTransport };
+export type { CustomMcpConfig, CustomMcpInput, McpTransport };
 
 export const CUSTOM_MCP_ID_RE = /^[a-z0-9_-]+$/;
 
@@ -38,6 +40,35 @@ function invalid(message: string): ValidationResult {
   return { ok: false, code: 'INVALID_PARAMS', message };
 }
 
+function validEnvironmentKey(key: string): boolean {
+  return key.length > 0 && !/[=\0]/.test(key) && !UNSAFE_OBJECT_KEYS.has(key);
+}
+
+function validateEnvironment(env: unknown): ValidationResult {
+  if (!env || typeof env !== 'object' || Array.isArray(env)) return invalid('env must be an object');
+  for (const [key, value] of Object.entries(env)) {
+    if (!validEnvironmentKey(key)) return invalid('env names must be nonempty and contain no equals sign or NUL');
+    if (typeof value !== 'string' || value.includes('\0')) return invalid('env values must be strings without NUL');
+  }
+  return { ok: true };
+}
+
+export function validateCustomMcpInput(input: unknown, reservedIds: readonly string[] = []): ValidationResult {
+  if (!input || typeof input !== 'object') return invalid('config must be an object');
+  const c = input as Record<string, unknown>;
+  if (c.transport !== 'stdio') return validateCustomMcpConfig(input, reservedIds);
+  if ('env' in c) return invalid('use envChanges to update environment values');
+  const changes = c.envChanges as Record<string, unknown> | undefined;
+  if (!changes || typeof changes !== 'object' || Array.isArray(changes)) return invalid('envChanges required');
+  const result = validateEnvironment(changes.set);
+  if (!result.ok) return result;
+  if (!Array.isArray(changes.remove) || changes.remove.some(key => typeof key !== 'string' || !validEnvironmentKey(key))) {
+    return invalid('envChanges.remove must contain valid environment names');
+  }
+  if (changes.remove.some(key => Object.hasOwn(changes.set as object, key))) return invalid('environment changes cannot both set and remove a key');
+  return validateCustomMcpConfig({ ...c, env: changes.set }, reservedIds);
+}
+
 export function validateCustomMcpConfig(
   config: unknown,
   reservedIds: readonly string[] = [],
@@ -60,6 +91,13 @@ export function validateCustomMcpConfig(
 
   if (typeof c.transport !== 'string' || !MCP_TRANSPORTS.includes(c.transport as McpTransport)) {
     return invalid(`transport must be one of ${MCP_TRANSPORTS.join('|')}`);
+  }
+
+  if (c.transport === 'stdio') {
+    if (typeof c.command !== 'string' || !c.command.trim() || c.command.includes('\0')) return invalid('command must be nonempty and contain no NUL');
+    if (!Array.isArray(c.args) || c.args.some(arg => typeof arg !== 'string' || arg.includes('\0'))) return invalid('args must be strings without NUL');
+    if (c.cwd !== undefined && (typeof c.cwd !== 'string' || !c.cwd.trim() || c.cwd.includes('\0'))) return invalid('cwd must be nonempty and contain no NUL');
+    return validateEnvironment(c.env);
   }
 
   if (typeof c.url !== 'string' || c.url.trim().length === 0) return invalid('url required');
@@ -93,6 +131,11 @@ export function validateCustomMcpConfig(
 }
 
 function normalizeConfig(config: CustomMcpConfig): CustomMcpConfig {
+  if (config.transport === 'stdio') return {
+    id: config.id, name: config.name.trim(), transport: 'stdio',
+    command: config.command, args: [...config.args],
+    ...(config.cwd !== undefined ? { cwd: config.cwd } : {}), env: { ...config.env },
+  };
   const headers: Record<string, string> = {};
   for (const [k, v] of Object.entries(config.headers ?? {})) {
     const key = k.trim();
@@ -107,19 +150,25 @@ function normalizeConfig(config: CustomMcpConfig): CustomMcpConfig {
   };
 }
 
+function resolveInput(config: CustomMcpConfig | CustomMcpInput, existing?: CustomMcpConfig): CustomMcpConfig {
+  if (config.transport !== 'stdio' || 'env' in config) return normalizeConfig(config);
+  const env = { ...(existing?.transport === 'stdio' ? existing.env : {}) };
+  for (const key of config.envChanges.remove) delete env[key];
+  Object.assign(env, config.envChanges.set);
+  return normalizeConfig({ ...config, env });
+}
+
+class UnreadableCustomMcpError extends Error {}
+
 function parseHeaders(raw: string): Record<string, string> {
-  let v: unknown;
   try {
-    v = JSON.parse(raw);
+    const value: unknown = JSON.parse(raw);
+    if (!value || typeof value !== 'object' || Array.isArray(value) ||
+        Object.values(value).some(v => typeof v !== 'string')) throw new Error();
+    return value as Record<string, string>;
   } catch {
-    return {};
+    throw new UnreadableCustomMcpError('MCP header credentials are unreadable');
   }
-  if (!v || typeof v !== 'object' || Array.isArray(v)) return {};
-  const out: Record<string, string> = {};
-  for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
-    if (typeof val === 'string') out[k] = val;
-  }
-  return out;
 }
 
 export function createCustomMcpStore(ports: {
@@ -145,29 +194,57 @@ function encodeHeaders(headers: Record<string, string>): string {
   }
 }
 
+function encodeEnvironment(env: Record<string, string>): string {
+  if (Object.keys(env).length === 0) return '{}';
+  credentials.assertAvailable();
+  try { return ENCRYPTED_HEADERS_PREFIX + credentials.encrypt(JSON.stringify(env)); }
+  catch { throw new Error('MCP environment encryption failed'); }
+}
+
+function decodeEnvironment(raw: string): Record<string, string> {
+  if (raw === '{}') return {};
+  try {
+    credentials.assertAvailable();
+    if (!raw.startsWith(ENCRYPTED_HEADERS_PREFIX)) throw new Error();
+    const value: unknown = JSON.parse(credentials.decrypt(raw.slice(ENCRYPTED_HEADERS_PREFIX.length)));
+    if (!validateEnvironment(value).ok) throw new Error();
+    return value as Record<string, string>;
+  } catch { throw new UnreadableCustomMcpError('MCP environment credentials are unreadable'); }
+}
+
 async function rowToConfig(
   row: typeof customMcpServers.$inferSelect,
   db: ReturnType<typeof getDbClient>['drizzle'],
 ): Promise<CustomMcpConfig> {
+  if (row.transport === 'stdio') {
+    let args: unknown;
+    try { args = JSON.parse(row.args); } catch { throw new UnreadableCustomMcpError('MCP arguments are unreadable'); }
+    if (!Array.isArray(args) || args.some(arg => typeof arg !== 'string')) throw new UnreadableCustomMcpError('MCP arguments are unreadable');
+    return { id: row.id, name: row.name, transport: 'stdio', command: row.command ?? '', args,
+      ...(row.cwd !== null ? { cwd: row.cwd } : {}), env: decodeEnvironment(row.env) };
+  }
   let headers: Record<string, string>;
   if (row.headers.startsWith(ENCRYPTED_HEADERS_PREFIX)) {
-    requireHeaderEncryption();
     try {
-      const value: unknown = JSON.parse(credentials.decrypt(row.headers.slice(ENCRYPTED_HEADERS_PREFIX.length)));
-      if (!value || typeof value !== 'object' || Array.isArray(value) ||
-          Object.values(value).some((v) => typeof v !== 'string')) throw new Error();
-      headers = value as Record<string, string>;
+      requireHeaderEncryption();
+      headers = parseHeaders(credentials.decrypt(row.headers.slice(ENCRYPTED_HEADERS_PREFIX.length)));
     } catch {
-      throw new Error('MCP header credentials are unreadable');
+      throw new UnreadableCustomMcpError('MCP header credentials are unreadable');
     }
   } else {
     headers = parseHeaders(row.headers);
     if (Object.keys(headers).length > 0 && canUpgradeLegacyHeaders?.() !== false) {
-      const encrypted = encodeHeaders(headers);
-      await db.update(customMcpServers).set({ headers: encrypted }).where(and(
-        eq(customMcpServers.id, row.id), eq(customMcpServers.headers, row.headers),
-        eq(customMcpServers.updatedAt, row.updatedAt),
-      ));
+      let encrypted: string;
+      try { encrypted = encodeHeaders(headers); }
+      catch { throw new UnreadableCustomMcpError('MCP header credentials are unreadable'); }
+      try {
+        await db.update(customMcpServers).set({ headers: encrypted }).where(and(
+          eq(customMcpServers.id, row.id), eq(customMcpServers.headers, row.headers),
+          eq(customMcpServers.updatedAt, row.updatedAt),
+        ));
+      } catch {
+        throw new Error('MCP credential storage update failed');
+      }
     }
   }
   return {
@@ -175,19 +252,34 @@ async function rowToConfig(
     name: row.name,
     transport: (MCP_TRANSPORTS.includes(row.transport as McpTransport)
       ? row.transport
-      : 'http') as McpTransport,
+      : 'http') as 'http' | 'sse',
     url: row.url,
     headers,
   };
 }
 
 async function listCustomMcpServers(): Promise<CustomMcpConfig[]> {
+  return (await readCustomMcpServers()).servers;
+}
+
+async function readCustomMcpServers(ids?: readonly string[]): Promise<CustomMcpReadResult> {
+  if (ids?.length === 0) return { servers: [], unreadableServers: [] };
   const db = getDbClient().drizzle;
-  const rows = await db
-    .select()
-    .from(customMcpServers)
+  const rows = await db.select().from(customMcpServers)
+    .where(ids ? inArray(customMcpServers.id, [...new Set(ids)]) : undefined)
     .orderBy(asc(customMcpServers.sortOrder), asc(customMcpServers.createdAt));
-  return Promise.all(rows.map((row) => rowToConfig(row, db)));
+  const servers: CustomMcpConfig[] = [];
+  const unreadableServers: CustomMcpReadResult['unreadableServers'] = [];
+  for (const row of rows) {
+    try { servers.push(await rowToConfig(row, db)); }
+    catch (error) {
+      if (!(error instanceof UnreadableCustomMcpError)) throw error;
+      unreadableServers.push({ id: row.id, name: row.name,
+        transport: row.transport === 'stdio' || row.transport === 'sse' ? row.transport : 'http',
+        reason: 'unreadable' });
+    }
+  }
+  return { servers, unreadableServers };
 }
 
 async function listCustomMcpNamesForSetup(ids: readonly string[]): Promise<Array<{ id: string; name: string }>> {
@@ -232,11 +324,11 @@ async function customMcpServerExists(id: string): Promise<boolean> {
 }
 
 async function createCustomMcpServer(
-  config: CustomMcpConfig,
+  config: CustomMcpConfig | CustomMcpInput,
   now: number = Date.now(),
 ): Promise<CustomMcpConfig> {
   assertWritable?.();
-  const c = normalizeConfig(config);
+  const c = resolveInput(config);
   const db = getDbClient().drizzle;
   const agg = await db
     .select({ maxOrder: sql<number | null>`MAX(${customMcpServers.sortOrder})` })
@@ -248,8 +340,7 @@ async function createCustomMcpServer(
     id: c.id,
     name: c.name,
     transport: c.transport,
-    url: c.url,
-    headers: encodeHeaders(c.headers),
+    ...encodeConfiguration(c),
     sortOrder: nextOrder,
     createdAt: now,
     updatedAt: now,
@@ -259,11 +350,10 @@ async function createCustomMcpServer(
 
 async function updateCustomMcpServer(
   id: string,
-  config: CustomMcpConfig,
+  config: CustomMcpConfig | CustomMcpInput,
   now: number = Date.now(),
 ): Promise<CustomMcpConfig | null> {
   assertWritable?.();
-  const c = normalizeConfig({ ...config, id });
   const db = getDbClient().drizzle;
   const existing = await db
     .select()
@@ -271,18 +361,30 @@ async function updateCustomMcpServer(
     .where(eq(customMcpServers.id, id))
     .get();
   if (!existing) return null;
+  const retainingEnvironment = config.transport === 'stdio' && 'envChanges' in config;
+  const c = resolveInput({ ...config, id },
+    retainingEnvironment && existing.transport === 'stdio' ? await rowToConfig(existing, db) : undefined);
   assertWritable?.();
-  await db
+  const updated = await db
     .update(customMcpServers)
     .set({
       name: c.name,
       transport: c.transport,
-      url: c.url,
-      headers: encodeHeaders(c.headers),
+      ...encodeConfiguration(c),
       updatedAt: now,
     })
-    .where(eq(customMcpServers.id, id));
+    .where(retainingEnvironment
+      ? and(eq(customMcpServers.id, id), eq(customMcpServers.updatedAt, existing.updatedAt), eq(customMcpServers.env, existing.env))
+      : eq(customMcpServers.id, id))
+    .returning({ id: customMcpServers.id });
+  if (retainingEnvironment && updated.length === 0) throw new Error('MCP configuration changed; reopen the form and try again');
   return c;
+}
+
+function encodeConfiguration(c: CustomMcpConfig) {
+  return c.transport === 'stdio'
+    ? { url: '', headers: '{}', command: c.command, args: JSON.stringify(c.args), cwd: c.cwd ?? null, env: encodeEnvironment(c.env) }
+    : { url: c.url, headers: encodeHeaders(c.headers), command: null, args: '[]', cwd: null, env: '{}' };
 }
 
 async function deleteCustomMcpServer(id: string): Promise<void> {
@@ -291,5 +393,5 @@ async function deleteCustomMcpServer(id: string): Promise<void> {
   await db.delete(customMcpServers).where(eq(customMcpServers.id, id));
 }
 
-return { listCustomMcpServers, listCustomMcpNamesForSetup, listCustomMcpRuntimeGenerations, getCustomMcpServer, customMcpServerExists, createCustomMcpServer, updateCustomMcpServer, deleteCustomMcpServer };
+return { listCustomMcpServers, readCustomMcpServers, listCustomMcpNamesForSetup, listCustomMcpRuntimeGenerations, getCustomMcpServer, customMcpServerExists, createCustomMcpServer, updateCustomMcpServer, deleteCustomMcpServer };
 }

@@ -119,7 +119,10 @@ function createAppServerProxy(
   readConfig: () => AppServerConfig,
   context: McpProviderContext,
 ): McpServer {
-  const config = readConfig();
+  const source = readConfig();
+  const config: AppServerConfig = source.transport === 'stdio'
+    ? { ...source, args: [...source.args], env: { ...source.env } }
+    : { ...source, ...(source.headers ? { headers: { ...source.headers } } : {}) };
   const liveRevision = appServerRevision(config);
   const host = getMcpAppsHost();
   const owner = host.captureOwner();
@@ -145,7 +148,8 @@ function createAppServerProxy(
   const assertCurrent = () => {
     host.assertOwner(owner);
     const current = readAppServer(config.id);
-    if (!current || appServerRevision(current) !== liveRevision)
+    if (!current || connection.isClosed || Boolean(current.plugin) !== Boolean(config.plugin) ||
+        (config.plugin && appServerRevision(current) !== liveRevision))
       throw new Error('MCP_APP_SERVER_CHANGED');
     return current;
   };
@@ -323,7 +327,9 @@ function createAppServerProxy(
   });
   server.server.onclose = () => {
     unlisten();
-    void host.releaseConnection(connection).catch(() => {});
+    void host.releaseConnection(connection).catch(() => {
+      if (config.transport === 'stdio') log.warn('stdio MCP process cleanup failed');
+    });
   };
   return server;
 }

@@ -2,6 +2,9 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
 import type { PersistedSetupMigrationState, SetupMigrationServiceDeps } from '../service.js';
 import { SETUP_MIGRATION_IPC, type SetupMigrationChecklistItem } from '../../../shared/setupMigration.js';
+import type { SetupTransferSourceDeps } from '../transfer.js';
+import type { readCustomMcpServers } from '../../maker-host/custom-mcp-store.desktop.js';
+import { collectSetupSnapshot } from '../snapshot.js';
 
 const h = vi.hoisted(() => {
   const blocked = vi.fn((): never => { throw new Error('unexpected host boundary in register test'); });
@@ -27,7 +30,8 @@ const h = vi.hoisted(() => {
     desktopProviders: vi.fn<() => Promise<Array<{ id: string; name: string; source: 'builtin' | 'custom'; auth?: { method: string }; connected: boolean }>>>(async () => []),
     marketSnapshot: vi.fn<() => Promise<{ items: Array<{ ghostId: string; defaultInstall?: boolean }>; unavailableReason: string | null }>>(async () => ({ items: [], unavailableReason: null })),
     activeCatalog: vi.fn(() => ({ providers: [] })),
-    transferSourceDeps: undefined as Record<string, unknown> | undefined,
+    readMcps: vi.fn<typeof readCustomMcpServers>(),
+    transferSourceDeps: undefined as SetupTransferSourceDeps | undefined,
     deps: undefined as SetupMigrationServiceDeps | undefined,
     normalize: undefined as ((raw: unknown) => PersistedSetupMigrationState) | undefined,
     disk: '',
@@ -76,10 +80,7 @@ vi.mock('../../device-link/dispatch.desktop.js', () => ({
   setSetupSnapshotRemoteHandler: h.snapshotHandler, setSetupTransferRemoteHandler: h.transferHandler,
 }));
 vi.mock('../transfer.js', () => ({
-  createSetupTransferSource: (deps: Record<string, unknown>) => {
-    h.transferSourceDeps = deps;
-    return h.blocked;
-  },
+  createSetupTransferSource: (deps: SetupTransferSourceDeps) => { h.transferSourceDeps = deps; return h.blocked; },
   requestSetupTransfer: h.blocked,
 }));
 
@@ -107,7 +108,7 @@ vi.mock('../../hook-control/ipc.js', () => ({ readConfiguredOfficialImChannelsFo
 vi.mock('../../im/ownerScopedStorage.js', () => ({ ownerScopedImSecrets: { readResult: h.imSecretsReadResult } }));
 vi.mock('../../im/shared/botImConnectionStore.js', () => ({ listBotImConnections: h.botImConnections }));
 vi.mock('../../maker-host/active-catalog.js', () => ({ getActiveCatalog: h.activeCatalog }));
-vi.mock('../../maker-host/custom-mcp-store.desktop.js', () => ({ listCustomMcpNamesForSetup: h.blocked, listCustomMcpServers: async () => [] }));
+vi.mock('../../maker-host/custom-mcp-store.desktop.js', () => ({ listCustomMcpNamesForSetup: h.blocked, listCustomMcpRuntimeGenerations: async () => [], readCustomMcpServers: h.readMcps }));
 vi.mock('../../maker-host/createDesktopProviderService.js', () => ({
   getDesktopProviderService: () => ({ listProviders: h.desktopProviders }),
 }));
@@ -171,6 +172,7 @@ beforeEach(() => {
   h.disk = '';
   h.cache = null;
   h.oldBearer.mockClear();
+  h.readMcps.mockResolvedValue({ servers: [], unreadableServers: [] });
   h.blocked.mockClear();
 });
 
@@ -230,6 +232,24 @@ describe('real setup-migration registration callbacks', () => {
     withSessionState(h.appSession, true, () => expect(reloadResume(main, 12)).toBeNull());
     expect(reloadResume(main, 12)).toEqual(intent);
   });
+  it('keeps readable MCPs in a partial snapshot and copies only requested, readable credentials', async () => {
+    const remote = { id: 'docs', name: 'Docs', transport: 'sse' as const, url: 'https://example.test/sse',
+      headers: { 'X-Key': 'invalid-test-header' } };
+    const other = { ...remote, id: 'unrequested' };
+    const unreadable = { id: 'damaged', name: 'Damaged', transport: 'http' as const, reason: 'unreadable' as const };
+    h.readMcps.mockImplementation(async (ids) => ({
+      servers: [remote, other].filter(server => !ids || ids.includes(server.id)), unreadableServers: [unreadable],
+    }));
+    const snapshot = await collectSetupSnapshot(deps().source);
+    expect(snapshot.unavailable).toContain('mcpServers');
+    expect(snapshot.mcpServers.map(server => server.id)).toEqual(['docs', 'unrequested']);
+    expect(JSON.stringify(snapshot)).not.toMatch(/invalid-test-header|fake-orphaned-old-bearer|damaged/i);
+    const bundle = await h.transferSourceDeps!.collectSecrets({
+      mcpServers: ['docs', 'damaged'], providers: [], plugins: [], builtinKeys: [],
+    });
+    expect(bundle.mcpServers).toEqual([{ id: remote.id, url: remote.url, headers: remote.headers, token: 'fake-orphaned-old-bearer' }]);
+  });
+
   it('retains the copied flag through actual normalization and fake disk round trips', async () => {
     const normalized = normalize(stateWith([item({ mcpCredentialsCopied: true })]));
     await deps().writeState(normalized);
@@ -385,8 +405,8 @@ describe('real setup-migration registration callbacks', () => {
       { id: 'gw', name: 'Gateway', auth: { method: 'none' }, runtimes: { codex: { baseUrl: 'https://gw.example.com?key=k' } } },
       { id: 'oauth-one', name: 'OAuth Provider', auth: { method: 'oauth' }, runtimes: {} },
     ]);
-    const describeSecrets = h.transferSourceDeps!.describeSecrets as (req: unknown) => Promise<string[]>;
-    const collectSecrets = h.transferSourceDeps!.collectSecrets as (req: unknown) => Promise<{ providers: Array<{ id: string }> }>;
+    const describeSecrets = h.transferSourceDeps!.describeSecrets;
+    const collectSecrets = h.transferSourceDeps!.collectSecrets;
     const req = { providers: ['gw', 'oauth-one'], mcpServers: [], builtinKeys: [], plugins: [] };
     expect(await describeSecrets(req)).toEqual(['Gateway']);
     const bundle = await collectSecrets(req);

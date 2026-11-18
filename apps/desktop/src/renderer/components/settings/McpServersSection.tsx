@@ -2,8 +2,9 @@ import { Fragment, useCallback, useEffect, useState, useSyncExternalStore } from
 import { useTranslation } from 'react-i18next';
 import { ChevronRight, Pencil, Plus, Trash2 } from 'lucide-react';
 
-import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
+import { Button } from '@/components/ui/button';
+import { ErrorNotice } from '@/components/ui/error-notice';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import {
   getDataOwnerGeneration,
@@ -17,9 +18,10 @@ import { SettingsCard, SettingsSection } from '@/components/ui/settings-rows';
 import { McpServerDialog } from './McpServerDialog';
 import { McpDuplicateNotice } from './McpDuplicateNotice';
 
-import type { CustomMcpConfig } from '@/../shared/customMcp';
+import type { CustomMcpListEntry, CustomMcpUnreadableEntry } from '@/../shared/customMcp';
 
-type DialogState = { mode: 'create' } | { mode: 'edit'; config: CustomMcpConfig } | null;
+type McpServerRow = CustomMcpListEntry | CustomMcpUnreadableEntry;
+type DialogState = { mode: 'create' } | { mode: 'edit'; config: CustomMcpListEntry } | null;
 
 function RowIconButton({
   icon,
@@ -52,14 +54,14 @@ export function McpRow({
   onDelete,
   actions,
 }: {
-  config: CustomMcpConfig;
+  config: McpServerRow;
   onEdit?: () => void;
   onDelete?: () => void;
   actions?: React.ReactNode;
 }) {
   const { t } = useTranslation();
   return (
-    <div className="flex items-center gap-3 px-5 py-4">
+    <div role="group" aria-label={config.name} className="flex items-center gap-3 px-5 py-4">
       <div
         className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-11 font-semibold uppercase"
         style={{
@@ -78,10 +80,10 @@ export function McpRow({
           {config.name}
         </span>
         <span
-          className="truncate text-13 leading-tight"
+          className={'reason' in config ? 'break-words text-13 leading-snug' : 'truncate text-13 leading-tight'}
           style={{ color: 'var(--settings-integration-subtitle)' }}
         >
-          {config.url}
+          {'reason' in config ? t('settings.mcp.unreadable') : config.transport === 'stdio' ? config.command : config.url}
         </span>
       </div>
       <div className="flex shrink-0 items-center gap-1">
@@ -131,19 +133,25 @@ export function McpAddRow({ onClick }: { onClick: () => void }) {
   );
 }
 
-const mcpServersCache = createOwnerScopedLruCache<string, CustomMcpConfig[]>(4);
+const mcpServersCache = createOwnerScopedLruCache<string, McpServerRow[]>(4);
 const MCP_SERVERS_CACHE_KEY = 'local';
 
 export function McpServersSection() {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
-  const [state, setState] = useState<{ owner: DataOwnerGeneration; servers: CustomMcpConfig[] | null }>(() => ({
+  const [state, setState] = useState<{
+    owner: DataOwnerGeneration;
+    servers: McpServerRow[] | null;
+    loadFailed: boolean;
+  }>(() => ({
     owner,
     servers: mcpServersCache.get(MCP_SERVERS_CACHE_KEY, owner) ?? null,
+    loadFailed: false,
   }));
   const [dialog, setDialog] = useState<DialogState>(null);
   const ownerState = state.owner === owner ? state.servers : null;
+  const loadFailed = state.owner === owner && state.loadFailed;
   const servers = ownerState ?? mcpServersCache.get(MCP_SERVERS_CACHE_KEY, owner) ?? [];
   const loading = ownerState === null && mcpServersCache.get(MCP_SERVERS_CACHE_KEY, owner) === undefined;
 
@@ -152,15 +160,16 @@ export function McpServersSection() {
     try {
       const list = await listCustomMcpServers();
       if (!isDataOwnerGenerationCurrent(reqOwner)) return;
-      mcpServersCache.set(MCP_SERVERS_CACHE_KEY, list, reqOwner);
-      setState({ owner: reqOwner, servers: list });
+      const rows = [...list.servers, ...(list.unreadableServers ?? [])];
+      mcpServersCache.set(MCP_SERVERS_CACHE_KEY, rows, reqOwner);
+      setState({ owner: reqOwner, servers: rows, loadFailed: false });
     } catch {
       if (!isDataOwnerGenerationCurrent(reqOwner)) return;
-      setState((prev) => (
-        prev.owner === reqOwner && prev.servers !== null
-          ? prev
-          : { owner: reqOwner, servers: mcpServersCache.get(MCP_SERVERS_CACHE_KEY, reqOwner) ?? [] }
-      ));
+      setState((prev) => ({
+        owner: reqOwner,
+        servers: (prev.owner === reqOwner ? prev.servers : null) ?? mcpServersCache.get(MCP_SERVERS_CACHE_KEY, reqOwner) ?? [],
+        loadFailed: true,
+      }));
     }
   }, []);
 
@@ -171,7 +180,7 @@ export function McpServersSection() {
   }, [refetch, owner]);
 
   const handleDelete = useCallback(
-    async (config: CustomMcpConfig) => {
+    async (config: McpServerRow) => {
       const ok = await confirm({
         title: t('settings.mcp.deleteConfirm.title', { name: config.name }),
         description: t('settings.mcp.deleteConfirm.message'),
@@ -191,8 +200,10 @@ export function McpServersSection() {
   );
 
   return (
-    <SettingsSection title={t('settings.mcp.title')} description={t('settings.mcp.subtitle')}>
+    <SettingsSection id="settings-custom-mcp" title={t('settings.mcp.title')} description={t('settings.mcp.subtitle')}>
       <McpDuplicateNotice />
+      {loadFailed && <ErrorNotice role="alert" message={t('settings.mcp.loadFailed')}
+        actions={<Button size="sm" variant="secondary" onClick={() => void refetch()}>{t('commonUi.retry')}</Button>} />}
       {!loading && (
         <SettingsCard className="flex flex-col">
           {servers.map((s, i) => (
@@ -200,7 +211,7 @@ export function McpServersSection() {
               {i > 0 && <Divider />}
               <McpRow
                 config={s}
-                onEdit={() => setDialog({ mode: 'edit', config: s })}
+                onEdit={'reason' in s ? undefined : () => setDialog({ mode: 'edit', config: s })}
                 onDelete={() => void handleDelete(s)}
               />
             </Fragment>

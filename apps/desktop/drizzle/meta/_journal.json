@@ -1268,6 +1268,13 @@
       "when": 1797319664811,
       "tag": "0180_partial_messages_rewind_at_index",
       "breakpoints": true
+    },
+    {
+      "idx": 181,
+      "version": "6",
+      "when": 1797473936847,
+      "tag": "0181_custom_mcp_stdio",
+      "breakpoints": true
     }
   ]
 }

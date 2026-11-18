@@ -1,6 +1,6 @@
 import type { CustomProviderConfig } from '@cindy/model-providers';
 
-import type { CustomMcpConfig } from '../../../shared/customMcp';
+import type { CustomMcpRemoteConfig } from '../../../shared/customMcp';
 import type {
   SetupMigrationPlan,
   SetupMigrationProgress,
@@ -11,7 +11,7 @@ import { extractIpcError } from '@/utils/ipcError';
 export interface RendererApplyApi {
   isCurrent(): boolean;
   createProvider(config: CustomProviderConfig): Promise<{ ok: boolean }>;
-  createMcpServer(config: CustomMcpConfig): Promise<unknown>;
+  createMcpServer(config: CustomMcpRemoteConfig): Promise<unknown>;
   setBuiltinTool(id: string, enabled: boolean): Promise<unknown>;
   setRemoteControl(enabled: boolean): Promise<unknown>;
   setKeepAwake(enabled: boolean): Promise<unknown>;

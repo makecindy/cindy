@@ -4,6 +4,10 @@ export interface McpSetupProposal {
   name?: string;
   url?: string;
   transport?: McpTransport;
+  command?: string;
+  args?: string[];
+  cwd?: string;
+  envKeys?: string[];
 }
 
 export interface McpSetupRequest {

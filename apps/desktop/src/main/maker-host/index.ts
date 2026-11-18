@@ -2865,7 +2865,9 @@ export function resetMaker(): void {
   _initialCustomMcpRefresh = undefined;
   clearHostToolProviders();
   resetPluginRegistry();
-  resetCustomMcpRegistry();
+  void resetCustomMcpRegistry().catch(() => {
+    desktopMakerLogger.warn('custom MCP process cleanup failed');
+  });
   invalidatePiEnvironment();
 }
 

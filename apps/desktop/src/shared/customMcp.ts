@@ -1,16 +1,45 @@
 import type { AgentKind, EngineKind } from '@cindy/maker-core';
 import type { BotModelRoute } from './botModelChain.js';
 
-export const MCP_TRANSPORTS = ['http', 'sse'] as const;
+export const MCP_TRANSPORTS = ['http', 'sse', 'stdio'] as const;
 export type McpTransport = (typeof MCP_TRANSPORTS)[number];
 
-export interface CustomMcpConfig {
+interface CustomMcpIdentity {
   id: string;
   name: string;
-  transport: McpTransport;
+}
+
+export interface CustomMcpRemoteConfig extends CustomMcpIdentity {
+  transport: 'http' | 'sse';
   url: string;
   headers: Record<string, string>;
 }
+
+export interface CustomMcpStdioConfig extends CustomMcpIdentity {
+  transport: 'stdio';
+  command: string;
+  args: string[];
+  cwd?: string;
+  env: Record<string, string>;
+}
+
+export type CustomMcpConfig = CustomMcpRemoteConfig | CustomMcpStdioConfig;
+
+export interface CustomMcpUnreadableEntry extends CustomMcpIdentity {
+  transport: McpTransport;
+  reason: 'unreadable';
+}
+
+export interface CustomMcpReadResult {
+  servers: CustomMcpConfig[];
+  unreadableServers: CustomMcpUnreadableEntry[];
+}
+
+export type CustomMcpInput = CustomMcpRemoteConfig | (Omit<CustomMcpStdioConfig, 'env'> & {
+  envChanges: { set: Record<string, string>; remove: string[] };
+});
+
+export type CustomMcpTokenChange = { action: 'keep' } | { action: 'clear' } | { action: 'set'; value: string };
 
 export interface CustomMcpListContext {
   agentKind: EngineKind;
@@ -18,12 +47,15 @@ export interface CustomMcpListContext {
   modelChain?: BotModelRoute[];
 }
 
-export interface CustomMcpListEntry extends CustomMcpConfig {
+export type CustomMcpListEntry = (CustomMcpRemoteConfig | (Omit<CustomMcpStdioConfig, 'env'> & {
+  envKeys: string[];
+})) & {
   available?: boolean;
-}
+};
 
 export interface CustomMcpListResult {
   servers: CustomMcpListEntry[];
+  unreadableServers?: CustomMcpUnreadableEntry[];
   agentKind?: AgentKind;
   engineKind?: EngineKind;
 }
