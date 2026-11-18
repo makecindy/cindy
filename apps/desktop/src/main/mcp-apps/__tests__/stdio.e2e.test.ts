@@ -34,8 +34,6 @@ beforeAll(async () => {
   file = path.join(directory, 'fixture.cjs');
   await fs.writeFile(file, `
 const fs = require('node:fs');
-// On Windows the Node launcher can clean up an attached worker by itself.
-// A detached worker survives the launcher and exercises Cindy's own Job Object.
 const worker = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], {
   stdio:'ignore', detached:process.platform==='win32', windowsHide:true,
 });
