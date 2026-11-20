@@ -7328,12 +7328,17 @@ assertRouteCurrent();
     const expectedRuntimeMcpConfig = (): Record<string, unknown> | null => {
       const config = currentThreadWorkspaceConfig().config;
       if (!config || reviewMode) return null;
+      const live = localSessionMcpConfig
+        ? host.getSessionMcpConfig(opts.sessionInstanceId, { vendorOptions: vo, workingDir: opts.workingDir })
+        : undefined;
+      const gatewaySettings = (settings: Record<string, unknown>, name: string) =>
+        Object.fromEntries(Object.entries(settings).filter(([key]) => key.startsWith(`mcp_servers.${name}.`)));
       const expected = expectedGatewayNames.filter(name => (name !== 'cindy_orca' || vo.orcaRole === 'lead')
         && config[`mcp_servers.${name}.enabled`] !== false
         && ['url', 'command'].some(key => {
           const value = config[`mcp_servers.${name}.${key}`];
           return typeof value === 'string' && value.trim().length > 0;
-        }));
+        }) && (!live || isDeepStrictEqual(gatewaySettings(localSessionMcpConfig!, name), gatewaySettings(live, name))));
       if (!expected.length) return null;
       return Object.fromEntries(Object.entries(config).filter(([key]) => expected.some(name => key.startsWith(`mcp_servers.${name}.`))));
     };

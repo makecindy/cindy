@@ -1056,17 +1056,17 @@ describe('piEnvironment per-session identity', () => {
   });
 
   it.each([false, true])('enforces frozen Pi custom-App mounts at the bridge request boundary (remote=%s)', async (remote) => {
-    const credentials = vi.fn((id: string) => `test-main-only-credential-${id}`);
+    const callUpstream = vi.fn();
     const providers = ['allowed_app', 'excluded_app'].map((id) => new CustomMcpProvider(
       { id, name: id, url: 'https://mcp.example.invalid', transport: 'http', headers: {} },
-      credentials,
+      (id) => `test-main-only-credential-${id}`,
       (read) => {
         const server = new McpServer({ name: id, version: '1' });
         server.tool('credentialed', {}, async () => {
-          read();
+          callUpstream(read());
           return { content: [{ type: 'text' as const, text: 'done' }] };
         });
-        server.server.fallbackNotificationHandler = async () => { read(); };
+        server.server.fallbackNotificationHandler = async () => { callUpstream(read()); };
         return server;
       },
     ));
@@ -1086,7 +1086,7 @@ describe('piEnvironment per-session identity', () => {
     try {
       expect(frozen!.mcpBridge!.servers.map((server) => server.name)).toEqual(['allowed_app']);
       expect(vendorOptions[RUNTIME_MCP_NAMES_KEY]).toEqual(['allowed_app']);
-      expect(credentials).not.toHaveBeenCalled();
+      expect(callUpstream).not.toHaveBeenCalled();
       const headers = (token: string) => ({
         authorization: `Bearer ${token}`, accept: 'application/json, text/event-stream',
         'content-type': 'application/json',
@@ -1104,8 +1104,10 @@ describe('piEnvironment per-session identity', () => {
       });
       expect(called.status).toBe(200);
       expect(await readRpcText(called)).toMatchObject({ result: { content: [{ text: 'done' }] } });
-      expect(credentials).toHaveBeenCalledWith('allowed_app');
-      credentials.mockClear();
+      expect(callUpstream).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        id: 'allowed_app', headers: { Authorization: 'Bearer test-main-only-credential-allowed_app' },
+      }));
+      callUpstream.mockClear();
 
       const ordinaryExcluded = ordinary!.mcpBridge!.servers.find((server) => server.name === 'excluded_app')!;
       const existing = await fetch(ordinaryExcluded.url, {
@@ -1140,7 +1142,7 @@ describe('piEnvironment per-session identity', () => {
       statuses.push(deleted.status);
       await deleted.text();
       expect(statuses).toEqual([403, 403, 403, 403, 403]);
-      expect(credentials).not.toHaveBeenCalled();
+      expect(callUpstream).not.toHaveBeenCalled();
     } finally {
       frozen?.disposeSessionCtx?.();
       ordinary?.disposeSessionCtx?.();
@@ -1608,6 +1610,7 @@ describe('piEnvironment per-session identity', () => {
       token: `bridge-token-${port}`,
       instanceId: `bridge-inst-${port}`,
       url: (name: string) => `http://127.0.0.1:${port}/mcp/${name}`,
+      replaceAppServerFactories: vi.fn(),
       withDiscoveryContext: async (_ctx, run) => run(),
       prepareToolCancellation: () => () => {},
       registerThreadContext: vi.fn(),
@@ -1685,6 +1688,7 @@ describe('piEnvironment per-session identity', () => {
       token: 'bridge-token-62003',
       instanceId: 'bridge-inst-62003',
       url: (name: string) => `http://127.0.0.1:62003/mcp/${name}`,
+      replaceAppServerFactories: vi.fn(),
       withDiscoveryContext: async (_ctx, run) => run(),
       prepareToolCancellation: () => () => {},
       registerThreadContext: vi.fn(),
