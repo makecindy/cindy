@@ -6565,7 +6565,7 @@ configureProviderMediaRuntime({
     if (!binding) return null;
     const owner = activeOwnerScopeKey();
     const revision = videoConnectionRevision(providerId, modelId, binding);
-    return { baseUrl: binding.baseUrl, headers: binding.headers, revision,
+    return { baseUrl: binding.baseUrl, headers: binding.headers, revision, imageProtocol: binding.imageProtocol,
       assertCurrent: () => {
         const current = resolveCustomMediaConnection(options, modelId, kind, { guideDriven: true, agent });
         if (isGhostBoundaryPending() || owner !== activeOwnerScopeKey() || !current ||
