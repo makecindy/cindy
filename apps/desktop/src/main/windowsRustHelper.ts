@@ -66,21 +66,16 @@ async function resolveBinary(binaryName: string, paths?: WindowsHelperPaths): Pr
   }
 }
 
-export function createWindowsRustHelper(binaryName: string) {
-  let paths: WindowsHelperPaths | undefined;
+export function createWindowsHelperResolver(binaryName: string, config?: WindowsHelperPaths): () => Promise<string> {
+  const paths = config && { ...config };
   let resolving: Promise<string> | undefined;
-  return {
-    configure(config: WindowsHelperPaths) {
-      paths = { ...config };
-      resolving = undefined;
-    },
-    resolve(): Promise<string> {
-      if (!resolving) {
-        const attempt = resolveBinary(binaryName, paths);
-        resolving = attempt;
-        void attempt.catch(() => { if (resolving === attempt) resolving = undefined; });
-      }
-      return resolving;
-    },
+  return () => {
+    if (!resolving) {
+      resolving = resolveBinary(binaryName, paths).catch((error: unknown) => {
+        resolving = undefined;
+        throw error;
+      });
+    }
+    return resolving;
   };
 }

@@ -219,6 +219,7 @@ export const DESKTOP_MODULE_SETTERS: Readonly<Record<string, DesktopModuleSetter
   'apps/desktop/src/main/userDataPath.ts#configureUserDataDir': { status: 'bound', where: 'apps/host/src/agent/claude-auth.mjs' },
   'apps/desktop/src/main/utils/pinnedDirectory.ts#configureWindowsDirectoryPin': { status: 'bound', where: 'apps/host/src/main.ts', reason: 'The Host points the shared pinned-directory reader at its packaged directory_pin.node (hostRuntimeLayout().directoryPinBinary) before any profile read.' },
   'apps/desktop/src/main/windowsAtomicRename.ts#configureWindowsAtomicRename': { status: 'bound', where: 'apps/host/src/main.ts' },
+  'apps/desktop/src/main/windowsMcpJob.ts#configureWindowsMcpJob': { status: 'bound', where: 'apps/host/src/main.ts' },
   'apps/desktop/src/main/worktree/WorktreeManagerPorts.ts#configureWorktreeManagerPorts': { status: 'bound', where: 'apps/host/src/agent/worktree-lifecycle.ts#createHostWorktreeLifecycle' },
   'apps/desktop/src/main/worktree/autoCleanupPolicyCore.ts#configureWorktreeAutoCleanupPolicyStore': { status: 'not-applicable', reason: 'The Host exposes only cleanup previews and never accesses the Desktop auto-cleanup policy' },
   'apps/desktop/src/main/worktree/idleWorktreeCleanup.ts#configureWorktreeCleanupFs': { status: 'not-applicable', reason: 'Host cleanup previews use native Node filesystem APIs; only the Electron launcher must bypass ASAR interception' },
