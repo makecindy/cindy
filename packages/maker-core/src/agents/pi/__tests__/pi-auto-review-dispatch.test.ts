@@ -5615,4 +5615,19 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       confirmed: true,
     });
   });
+
+  it('projects stable-root config overlay into the session config home and never writes changes back', async () => {
+    const overlayDir = path.join(agentHome, 'config-overlay');
+    mkdirSync(overlayDir, { recursive: true });
+    writeFileSync(path.join(overlayDir, 'web-search.json'), '{"curator":false}\n');
+
+    const handle = await start('bypassPermissions');
+    const configHome = captured.env.PI_CODING_AGENT_DIR!;
+    expect(readFileSync(path.join(configHome, 'web-search.json'), 'utf8')).toBe('{"curator":false}\n');
+
+    writeFileSync(path.join(configHome, 'web-search.json'), '{"curator":true}\n');
+    await handle.close();
+
+    expect(readFileSync(path.join(overlayDir, 'web-search.json'), 'utf8')).toBe('{"curator":false}\n');
+  });
 });

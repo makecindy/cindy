@@ -18,6 +18,10 @@ import { constants as fsConstants, promises as fs } from 'node:fs';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { piSupportedEfforts } from '@cindy/model-providers/pi-thinking-levels';
 import { readPiGlobalContext } from './global-context.js';
+import {
+  PI_CONFIG_OVERLAY_LOG_LIMIT,
+  projectPiConfigOverlay,
+} from './config-overlay.js';
 import { findPiCloudContextFile, piCloudContextDisplayPath } from './startup-context-diagnostic.js';
 import { scanPiSessionJsonl } from './session-jsonl-scan.js';
 
@@ -4844,6 +4848,27 @@ export class PiAgent extends BaseAgent {
     try {
       for (const file of globalContextFiles) {
         await writeFile(joinRemotePosixPath(configHome, file.name), file.content);
+      }
+      if (!remote && !isolatedBotProfile(opts.botRuntimeProfile) && !hostedGuest) {
+        const projection = await projectPiConfigOverlay(agentHome, configHome);
+        if (projection.entries.length > 0) {
+          this.deps.logger.debug('pi config overlay projected', {
+            configHomeId: path.basename(configHome),
+            files: projection.entries.map(entry => entry.name),
+          });
+        }
+        if (projection.error) {
+          this.deps.logger.debug('pi config overlay unreadable', {
+            configHomeId: path.basename(configHome),
+            message: projection.error,
+          });
+        }
+        if (projection.rejected.length > 0) {
+          this.deps.logger.debug('pi config overlay rejected files', {
+            configHomeId: path.basename(configHome),
+            rejected: projection.rejected.slice(0, PI_CONFIG_OVERLAY_LOG_LIMIT),
+          });
+        }
       }
       const managedRipgrepPath = remote
         ? undefined
