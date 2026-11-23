@@ -649,5 +649,8 @@
     "realtimeTierCustomHint": "選擇 Cindy AI 或自行設定的相容即時語音模型",
     "realtimeTierOptionWithPrice": "{{model}} · 約 {{price}} / 分鐘",
     "realtimeCustomModelTitle": "自訂即時語音模型"
+  },
+  "entryWidget": {
+    "newTask": "新增任務"
   }
 }

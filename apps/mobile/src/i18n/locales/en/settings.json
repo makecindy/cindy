@@ -649,5 +649,8 @@
     "realtimeTierCustomHint": "Pick any compatible Cindy AI or BYOK realtime voice model",
     "realtimeTierOptionWithPrice": "{{model}} · About {{price}} / min",
     "realtimeCustomModelTitle": "Custom realtime voice model"
+  },
+  "entryWidget": {
+    "newTask": "New task"
   }
 }

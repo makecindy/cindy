@@ -649,5 +649,8 @@
     "realtimeTierCustomHint": "Kompatibles Cindy-AI- oder eigenes BYOK-Echtzeitmodell wählen",
     "realtimeTierOptionWithPrice": "{{model}} · ca. {{price}} / Min.",
     "realtimeCustomModelTitle": "Benutzerdefiniertes Echtzeitmodell"
+  },
+  "entryWidget": {
+    "newTask": "Neue Aufgabe"
   }
 }
