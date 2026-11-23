@@ -1,4 +1,6 @@
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -163,5 +165,22 @@ describe('随包分发的启动器脚本 resources/cli/cindy', () => {
   it('把单个参数解析为绝对路径(支持 cindy .)', () => {
     expect(script).toContain('abs=$(cd "$arg" >/dev/null 2>&1 && pwd)');
     expect(script).toContain('arg="$1"');
+  });
+
+  it.skipIf(process.platform === 'win32')('把名为 - 的相对目录交给系统打开', () => {
+    const workdir = realpathSync(mkdtempSync(path.join(tmpdir(), 'cindy-cli-')));
+    try {
+      const directory = path.join(workdir, '-');
+      mkdirSync(directory);
+      writeFileSync(path.join(workdir, 'open'), '#!/bin/sh\nprintf "%s\\n" "$4"\n', { mode: 0o755 });
+      const openedPath = execFileSync('/bin/sh', [scriptPath, '-'], {
+        cwd: workdir,
+        env: { ...process.env, PATH: `${workdir}:/usr/bin:/bin`, OLDPWD: workdir },
+        encoding: 'utf8',
+      });
+      expect(openedPath).toBe(`${directory}\n`);
+    } finally {
+      rmSync(workdir, { recursive: true });
+    }
   });
 });
