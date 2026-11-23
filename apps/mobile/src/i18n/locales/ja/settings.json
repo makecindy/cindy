@@ -665,5 +665,8 @@
   },
   "sharing": {
     "title": "共有とギフトカード"
+  },
+  "entryWidget": {
+    "newTask": "新しいタスク"
   }
 }

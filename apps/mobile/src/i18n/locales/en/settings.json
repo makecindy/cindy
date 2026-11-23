@@ -665,5 +665,8 @@
   },
   "sharing": {
     "title": "Sharing & Gift Cards"
+  },
+  "entryWidget": {
+    "newTask": "New task"
   }
 }

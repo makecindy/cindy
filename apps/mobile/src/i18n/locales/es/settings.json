@@ -665,5 +665,8 @@
   },
   "sharing": {
     "title": "Compartir y tarjetas regalo"
+  },
+  "entryWidget": {
+    "newTask": "Nueva tarea"
   }
 }

@@ -129,6 +129,7 @@ import { prefetchHistoryDiskIndex } from '@/session/remoteHistoryDiskCache';
 import { RemoteDesktopHost } from '@/remote-desktop/RemoteDesktopHost';
 import { ChatInviteHost } from '@/chat/ChatInviteHost';
 import { GiftCardHost } from '@/gift-card/GiftCardHost';
+import { DesktopEntryHost } from '@/device-link/DesktopEntryHost';
 import { TaskArchiveUndoHost } from '@/session/TaskArchiveUndoNotice';
 import { MobileVoiceCallHost } from '@/voice-call/MobileVoiceCallHost';
 
@@ -316,6 +317,8 @@ function NavigationGate() {
         <RecentMessageHistoriesProvider key={auth.accountGeneration}>
         <ResidentHomeListProvider>
         <HomeRosterStoreProvider>
+        <DesktopEntryHost ready={auth.initialized && auth.isAuthenticated
+          && segments[0] !== '(auth)' && segments[0] !== 'add-account'} />
         <PluginPromptReadsProvider>
         <AdaptiveNavigationStack accountGeneration={auth.accountGeneration} statusBarStyle={statusBarStyle} />
         </PluginPromptReadsProvider>

@@ -665,5 +665,8 @@
   },
   "sharing": {
     "title": "分享與禮品卡"
+  },
+  "entryWidget": {
+    "newTask": "新增任務"
   }
 }
