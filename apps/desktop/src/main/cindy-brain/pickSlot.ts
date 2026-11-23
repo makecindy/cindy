@@ -18,9 +18,9 @@ export interface PickSlotDeps {
   getPendingCallSignal?(ghostId: string, callId: string): AbortSignal | null;
   holdCall?(ghostId: string, callId: string, budgetMs: number): void;
   releaseCall?(ghostId: string, callId: string): void;
-  showDirectoryDialog(params: { ghostName: string; purpose: string | null; ghostId: string; mobilePageId?: string; fileAccess?: true }): Promise<string | null>;
+  showDirectoryDialog(params: { ghostName: string; purpose: string | null; ghostId: string; mobilePageId?: string; fileAccess?: true; signal?: AbortSignal }): Promise<string | null>;
   issueDirectory?(ghostId: string, dirAbs: string, assertCurrent: () => void): Promise<string>;
-  showFileDialog?(params: { ghostName: string; purpose: string | null; accept: string[]; multiple: boolean }): Promise<string[] | null>;
+  showFileDialog?(params: { ghostName: string; purpose: string | null; accept: string[]; multiple: boolean; signal?: AbortSignal }): Promise<string[] | null>;
   importFiles?(ghostId: string, paths: string[], input: {
     into: 'media' | 'library'; path?: string; callId?: string; assertCurrent(): void;
   }): Promise<GhostPipePickResult>;
@@ -134,12 +134,13 @@ export class GhostPickSlot {
       try {
         if (fileMode) {
           files = await this.deps.showFileDialog!({ ghostName: ghost.manifest.name, purpose,
-            accept: (request.accept as string[] | undefined) ?? [], multiple: request.multiple === true });
+            accept: (request.accept as string[] | undefined) ?? [], multiple: request.multiple === true, ...(signal ? { signal } : {}) });
           picked = files?.[0] ?? null;
         } else picked = await this.deps.showDirectoryDialog({
           ghostName: ghost.manifest.name,
           purpose,
           ghostId,
+          ...(signal ? { signal } : {}),
           ...(fileAccess ? { fileAccess: true as const } : {}),
           ...(typeof request.mobilePageId === 'string' ? { mobilePageId: request.mobilePageId } : {}),
         });
