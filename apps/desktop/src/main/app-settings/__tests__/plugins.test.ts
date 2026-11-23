@@ -1,5 +1,9 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { expect, it } from 'vitest';
 import { isGhostHostUiSettingValue } from '@cindy/plugin-protocol';
+import { createGhostKvStore } from '../../cindy-brain/ghostKvStore';
 import { createAppSettingsService } from '../service';
 import { createPluginSettingsSections } from '../plugins';
 
@@ -10,7 +14,7 @@ it('shares plugin overrides with KV, isolates namesakes and resets only register
   const entries = ['local__example', '_root__example'].map(instance => ({ instance, title: 'Example', settings,
     assertCurrent() { if (!current) throw new Error('revoked'); } }));
   const sections = createPluginSettingsSections(entries, {
-    read: instance => values.get(instance) ?? {}, write: (instance, next) => { values.set(instance, next); },
+    readStrict: instance => values.get(instance) ?? {}, write: (instance, next) => { values.set(instance, next); },
   });
   const service = createAppSettingsService(sections);
   const invoke = (operation: 'get' | 'update' | 'reset', patch?: Record<string, unknown>) =>
@@ -38,7 +42,7 @@ it('drops invalid registered overrides before saving another setting after an up
   const service = createAppSettingsService(createPluginSettingsSections([
     { instance: 'local__example', title: 'Example', settings, assertCurrent() {} },
   ], {
-    read: () => saved,
+    readStrict: () => saved,
     write: (_instance, next) => {
       if (settings.some(field => Object.hasOwn(next, field.id) && !isGhostHostUiSettingValue(field, next[field.id]))) {
         throw new Error('Invalid registered setting');
@@ -51,4 +55,34 @@ it('drops invalid registered overrides before saving another setting after an up
   expect(await service({ operation: 'update', section: 'plugins.local__example', patch: { enabled: true } }, async () => {}))
     .toMatchObject({ state: { value: { size: 12, enabled: true, label: 'custom' } } });
   expect(saved).toEqual({ private: 'keep', enabled: true, label: 'custom' });
+});
+
+it.each(['get', 'update', 'reset'] as const)('preserves unreadable plugin KV on %s', async operation => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-settings-test-'));
+  try {
+    const instance = '_ns__local__example';
+    const file = path.join(root, `${instance}.json`);
+    const unreadable = '{"private":"keep"';
+    fs.writeFileSync(file, unreadable);
+    const store = createGhostKvStore({ getRootDir: () => root });
+    const settings = [{ id: 'enabled', title: 'Enabled', type: 'boolean' as const, default: false }];
+    const service = createAppSettingsService(createPluginSettingsSections([
+      { instance, title: 'Example', settings, assertCurrent() {} },
+    ], store));
+    const request = { operation, section: `plugins.${instance}`, ...(operation === 'update' ? { patch: { enabled: true } } : {}) };
+
+    expect(store.read(instance)).toEqual({});
+    await expect(service(request, async () => {})).rejects.toThrow('MCP_APP_SETTINGS_UNAVAILABLE');
+    expect(fs.readFileSync(file, 'utf8')).toBe(unreadable);
+
+    store.write(instance, { enabled: false, private: 'keep' });
+    await expect(service(request, async () => {})).resolves.toMatchObject({
+      state: { value: { enabled: operation === 'update' } },
+    });
+    expect(store.readStrict(instance)).toEqual(operation === 'reset'
+      ? { private: 'keep' }
+      : { enabled: operation === 'update', private: 'keep' });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
