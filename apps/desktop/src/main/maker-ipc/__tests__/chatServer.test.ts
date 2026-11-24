@@ -2583,14 +2583,20 @@ describe('Chat Server result delivery and refresh', () => {
     { scenario: 'duplicate short name across mixed display names', label: 'Luna', duplicate: true, duplicateDisplayName: 'Luna' },
     { scenario: 'explicit display name beside a member with no display name', label: 'Moon', displayName: 'Moon', duplicate: true, resolves: true },
     { scenario: 'no matching member', label: 'Unknown' },
+    { scenario: 'human full name takes priority', label: 'Luna', humanNamesake: 'joined' },
+    { scenario: 'human full name beats display name', label: 'Luna', humanNamesake: 'joined', displayName: 'Luna' },
+    { scenario: 'human full name beats nickname', label: 'Luna', humanNamesake: 'joined', nickname: 'Luna' },
     { scenario: 'speaker cannot wake itself', label: 'Bot' },
+    { scenario: 'bot full name with a human namesake', label: 'Luna (Alice)', humanNamesake: 'joined', resolves: true },
+    { scenario: 'departed human does not shadow the short name', label: 'Luna', humanNamesake: 'left', resolves: true },
     { scenario: 'full name with duplicate short names', label: 'Luna (Alice)', duplicate: true, resolves: true },
     { scenario: 'same owner', label: 'Luna', sameOwner: true, resolves: true },
+    { scenario: 'own companion legacy full name beats another member nickname', label: 'Luna (Owner)', sameOwner: true, legacyNickname: true, resolves: true },
     { scenario: 'departed namesake', label: 'Luna', duplicate: true, departed: true, resolves: true },
     { scenario: 'departed target', label: 'Luna (Alice)', left: true },
     { scenario: 'capability disabled', label: 'Luna', disabled: true },
   ])('settles an ordinary group reply with snapshot names: $scenario', async ({
-    label, resolves, duplicate, sameOwner, departed, left, disabled, displayName, duplicateDisplayName,
+    label, resolves, duplicate, sameOwner, departed, left, disabled, humanNamesake, displayName, nickname, duplicateDisplayName, legacyNickname,
   }) => {
     const alice = '30000000-0000-4000-8000-000000000002';
     const luna = '20000000-0000-4000-8000-000000000002';
@@ -2601,7 +2607,9 @@ describe('Chat Server result delivery and refresh', () => {
       owner,
       { ...owner, id: alice, name: 'Alice', role: 'member' },
       speaker,
-      { ...speaker, id: luna, name: 'Luna', displayName, ownerActorId: sameOwner ? selfId : alice, state: left ? 'left' : 'joined' },
+      { ...speaker, id: luna, name: 'Luna', displayName, nickname, ownerActorId: sameOwner ? selfId : alice, state: left ? 'left' : 'joined' },
+      ...(humanNamesake ? [{ ...owner, id: '30000000-0000-4000-8000-000000000003', name: 'Luna', role: 'member', state: humanNamesake }] : []),
+      ...(legacyNickname ? [{ ...owner, id: '30000000-0000-4000-8000-000000000004', name: 'Reviewer', nickname: 'Luna (Owner)', role: 'member' }] : []),
       ...(duplicate ? [{ ...speaker, id: '20000000-0000-4000-8000-000000000003', name: 'Luna', displayName: duplicateDisplayName,
         state: departed ? 'left' : 'joined' }] : []),
     ];
