@@ -783,7 +783,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     const bots = roster.filter(member => member.kind === 'bot' && member.state === 'joined');
     if (!bots.some(member => member.id !== speakerId)) return undefined;
     return bots.map(member => ({ botId: member.id, name: agentMemberName(member, roster),
-      displayName: member.displayName, nickname: member.nickname,
+      displayName: member.displayName ?? (isAssistant(member) ? undefined : member.name), nickname: member.nickname,
       aliases: [publicMemberName(member, roster), chatGroupQualifiedMemberName(member, roster)] }));
   }
 
