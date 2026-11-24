@@ -25,7 +25,8 @@ import {
  * exposed by this module and receives state updates via 'auth:state-change'.
  */
 
-import { BrowserWindow, net, safeStorage, app, shell, powerMonitor } from 'electron';
+import { BrowserWindow, safeStorage, app, shell, powerMonitor } from 'electron';
+import { cookielessNetFetch } from './cookielessNetFetch.js';
 import { getInstanceConfig, instanceRefreshDelay } from './instance-runtime/config.js';
 import { managedAuthRetryEpoch } from './instance-runtime/authRetryEpoch.js';
 import { acknowledgeInstanceLogin, assertInstanceAuthMutationAllowed, getInstanceSession, instanceAuthReady } from './instance-runtime/host.js';
@@ -479,7 +480,7 @@ let confirmedAccountDeletionCredential: {
   realm: AuthRegion;
 } | null = null;
 
-const desktopAuthFetch: typeof fetch = (input, init) => net.fetch(input instanceof URL ? input.href : input, init);
+const desktopAuthFetch: typeof fetch = cookielessNetFetch;
 
 function createAuthClient(
   realm: AuthRegion = pendingAuthRealm ?? activeAuthRealm,
@@ -2645,7 +2646,7 @@ async function apiFetch<T>(
   const timer =
     effectiveTimeout > 0 ? setTimeout(() => controller.abort(), effectiveTimeout) : undefined;
   try {
-    const response = await net.fetch(url, {
+    const response = await cookielessNetFetch(url, {
       method,
       headers,
       body: options?.body !== undefined ? JSON.stringify(options.body) : undefined,
