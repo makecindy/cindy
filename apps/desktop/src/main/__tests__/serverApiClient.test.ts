@@ -390,6 +390,13 @@ describe('serverApiFetch', () => {
     }
   });
 
+  it('sends requests without session cookies', async () => {
+    mocks.netFetch.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ ok: true }) } as unknown as Response);
+    await serverApiFetch('/api/device-link/devices', { baseUrl: 'https://api.example.invalid', token: 'test-token' });
+    expect(mocks.netFetch).toHaveBeenCalledWith('https://api.example.invalid/api/device-link/devices',
+      expect.objectContaining({ credentials: 'omit' }));
+  });
+
   it('keeps the 429 retry deadline when the response body stalls', async () => {
     const now = Date.now();
     const headers = new Headers({ 'Retry-After': '120' });
