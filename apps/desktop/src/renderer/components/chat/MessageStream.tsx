@@ -480,6 +480,7 @@ interface MessageStreamProps {
   retryErrorClientId?: string | null;
   onRetryError?: () => Promise<void>;
   onReselectFailedModel?: () => void;
+  showSavedPiInterruptedReplies?: boolean;
   activeVoiceCallId?: string | null;
   cindyMakeSessionId?: string;
   cindyMakeCompletionInComposer?: boolean;
@@ -3052,6 +3053,7 @@ export function MessageStream({
   retryErrorClientId = null,
   onRetryError,
   onReselectFailedModel,
+  showSavedPiInterruptedReplies = false,
   activeVoiceCallId = null,
   cindyMakeSessionId,
   cindyMakeCompletionInComposer,
@@ -7433,7 +7435,7 @@ export function MessageStream({
                         onRetryError={
                           msg.role === 'error' && msg.clientId === retryErrorClientId ? onRetryError : undefined
                         }
-                        savedInterruptedReply={agentKind === 'pi' && !remoteHostId && !ownerDeviceId && msg.role === 'error'
+                        savedInterruptedReply={showSavedPiInterruptedReplies && msg.role === 'error'
                           && hasSavedPiInterruptedReply(messages, msg)}
                         localFileRefs={localFileRefs}
                         assistantAvatar={botAvatarFor(item.key)}
