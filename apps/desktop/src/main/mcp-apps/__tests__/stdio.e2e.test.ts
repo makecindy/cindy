@@ -177,6 +177,7 @@ describe('owned stdio MCP processes', () => {
     const current = connection();
     let saved = current.config;
     const host = new McpAppsHost({ owner: () => owner, config: () => saved,
+      localPluginEnvironment: () => undefined,
       readCard: async () => record, writeCard: async () => {}, authorizeTool: async () => {}, sendMessage: async () => {} });
     const connectionId = host.registerConnection(current);
     const record: import('../../../shared/mcpApps.js').McpAppRecord = { version: 1, serverId: current.config.id, serverRevision: host.serverRevision(current.config), connectionId,
@@ -199,6 +200,7 @@ describe('owned stdio MCP processes', () => {
     const a = connection();
     const b = connection({ ...config(), id: 'second' });
     const host = new McpAppsHost({ owner: () => owner, config: runtime.readAppServer,
+      localPluginEnvironment: () => undefined,
       readCard: async () => { throw new Error('unused'); }, writeCard: async () => {}, authorizeTool: async () => {}, sendMessage: async () => {} });
     runtime.setMcpAppsHost(host);
     runtime.registerAppServer(a.config.id, () => a.config);
@@ -224,6 +226,7 @@ describe('owned stdio MCP processes', () => {
     const runtime = createMcpAppsRuntime();
     const owner = {};
     const host = new McpAppsHost({ owner: () => owner, config: runtime.readAppServer,
+      localPluginEnvironment: () => undefined,
       readCard: async () => { throw new Error('unused'); }, writeCard: async () => {}, authorizeTool: async () => {}, sendMessage: async () => {} });
     runtime.setMcpAppsHost(host);
     const saved = config({ HOLD_FILE: path.join(directory, 'held-call') });

@@ -10157,9 +10157,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const meta = await maker.getSessionMeta(sessionId);
       return meta ? { agentKind: route.agentKind, agentDeviceId: route.agentDeviceId, remoteHostId: meta.remoteHostId } : null;
     },
-    refreshProviders: async () => {
-      await refreshCustomMcpProviders();
-      invalidatePiEnvironment();
+    refreshProviders: () => refreshCustomMcpProviders(),
+    invalidatePiEnvironment,
+    syncLiveSessionsMcp: async () => {
       await maker.syncLiveSessionsMcp({ reason: 'custom-mcp' }).catch((error) => {
         log.warn('Custom MCP hot-mount sync failed', { error: String(error) });
       });

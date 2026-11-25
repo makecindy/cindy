@@ -98,6 +98,7 @@ export interface MakerMcpDeps {
   };
   broadcastMcpChanged(ownerStamp: HostIpcOwnerStamp): void;
   refreshMcpHarnesses(ingressOwner: HostIpcOwnerStamp): Promise<void>;
+  invalidatePiEnvironment(): void;
   isOwnerCurrent(ingress: HostIpcOwnerStamp): boolean;
   assertWritable(): void;
 }
@@ -374,14 +375,18 @@ export function makerMcpIpcBindings(
     return customMcp;
   };
 
-  const afterChange = async (ingressOwner: HostIpcOwnerStamp): Promise<void> => {
+  const afterChange = async (ingressOwner: HostIpcOwnerStamp, change: 'create' | 'update' | 'delete' | 'refresh'): Promise<void> => {
     if (!deps.isOwnerCurrent(ingressOwner)) return;
     const customMcp = requireCustomMcp();
     await customMcp.refreshCustomMcpProviders();
     if (!deps.isOwnerCurrent(ingressOwner)) return;
     deps.broadcastMcpChanged(ingressOwner);
     try {
-      await deps.refreshMcpHarnesses(ingressOwner);
+      if (change === 'update') {
+        if (deps.isOwnerCurrent(ingressOwner)) deps.invalidatePiEnvironment();
+      } else {
+        await deps.refreshMcpHarnesses(ingressOwner);
+      }
     } catch {
     }
   };
@@ -395,7 +400,7 @@ export function makerMcpIpcBindings(
         throwIpcError('ALREADY_EXISTS', `custom mcp '${config.id}' already exists`);
       }
       await customMcp.createCustomMcpServer(config);
-      await afterChange(ctx.owner);
+      await afterChange(ctx.owner, 'create');
       return { ok: true as const };
     },
 
@@ -407,7 +412,7 @@ export function makerMcpIpcBindings(
       }
       await findManageableMcp(customMcp, mcpId);
       await customMcp.deleteCustomMcpServer(mcpId);
-      await afterChange(ctx.owner);
+      await afterChange(ctx.owner, 'delete');
       return { ok: true as const };
     },
 
@@ -450,7 +455,7 @@ export function makerMcpIpcBindings(
 
     'maker:mcp:custom:refresh': async (_args, ctx) => {
       deps.assertWritable();
-      await afterChange(ctx.owner);
+      await afterChange(ctx.owner, 'refresh');
       return { ok: true as const };
     },
 
@@ -461,7 +466,7 @@ export function makerMcpIpcBindings(
       await findManageableMcp(customMcp, config.id);
       const updated = await customMcp.updateCustomMcpServer(config.id, config);
       if (!updated) throwIpcError('NOT_FOUND', `custom mcp '${config.id}' not found`);
-      await afterChange(ctx.owner);
+      await afterChange(ctx.owner, 'update');
       return { ok: true as const };
     },
 

@@ -33,6 +33,8 @@ export interface McpHandlerDeps {
     agentKind: CustomMcpListContext['agentKind']; agentDeviceId?: string | null; remoteHostId?: string;
   } | null>;
   refreshProviders(): Promise<void>;
+  invalidatePiEnvironment(): void;
+  syncLiveSessionsMcp(): Promise<void>;
   broadcastChanged(): void;
   getReservedMcpIds?(): string[];
   storeMcpToken?(mcpId: string, token: string): boolean;
@@ -171,8 +173,10 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
     };
   });
 
-  async function afterChange(): Promise<void> {
+  async function afterChange(change: 'create' | 'update' | 'delete' | 'refresh'): Promise<void> {
     await deps.refreshProviders();
+    deps.invalidatePiEnvironment();
+    if (change === 'create' || change === 'delete') await deps.syncLiveSessionsMcp();
     deps.broadcastChanged();
   }
 
@@ -197,7 +201,7 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
     const config = await createConfiguration(input, assertOwner);
     assertOwner();
     if (token && config.transport !== 'stdio') saveBearer(config.id, token);
-    await afterChange();
+    await afterChange('create');
   }
 
   registry.handle(MAKER_INVOKE.MCP_CUSTOM_CREATE, async (event, input: unknown, tokenInput: unknown) => {
@@ -215,7 +219,7 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
     if (token && config.transport !== 'stdio') tokenResult = saveBearer(config.id, token) ? 'saved' : 'failed';
     let refreshError: IpcErrorCode | null = null;
     try {
-      await afterChange();
+      await afterChange('create');
     } catch (error) {
       refreshError = extractIpcError(error)?.code ?? 'INTERNAL';
     }
@@ -244,7 +248,7 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
         if (change.action === 'clear') clearBearer(config.id);
         else if (change.action === 'set') saveBearer(config.id, change.value);
       }
-      await afterChange();
+      await afterChange('update');
     });
     return { ok: true };
   });
@@ -263,14 +267,14 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
       await deleteCustomMcpServer(mcpId);
       assertOwner();
       try { deps.removeMcpToken(mcpId); } catch { }
-      await afterChange();
+      await afterChange('delete');
     });
     return { ok: true };
   });
 
   registry.handle(MAKER_INVOKE.MCP_CUSTOM_REFRESH, async (event) => {
     isCloudSettingsCaller(event);
-    await mutate(() => afterChange());
+    await mutate(() => afterChange('refresh'));
     return { ok: true };
   });
 }

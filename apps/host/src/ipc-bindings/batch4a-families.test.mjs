@@ -1182,6 +1182,23 @@ test('P1-5: Bot MCP preview follows reconciler (accepted fallback, pending switc
   h.assertNoResultMismatch();
 });
 
+test('maker-mcp: edits republish providers and invalidate Pi without refreshing live sessions', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createBatch4aHarness(t);
+  const config = { id: 'remote', name: 'Remote', transport: 'http', url: 'https://example.test/v1', headers: {} };
+  await h.invoke('maker:mcp:custom:create', config);
+  assert.equal(h.counts().harnessRefreshCount, 1);
+  await h.invoke('maker:mcp:custom:update', { ...config, url: 'https://example.test/v2' });
+  assert.equal(h.counts().harnessRefreshCount, 1);
+  assert.equal(h.counts().providerRefreshCount, 2);
+  assert.equal(h.counts().piInvalidatedCount, 1);
+  assert.equal(h.mcpBroadcasts.length, 2);
+  await h.invoke('maker:mcp:custom:refresh');
+  assert.equal(h.counts().harnessRefreshCount, 2);
+  await h.invoke('maker:mcp:custom:delete', config.id);
+  assert.equal(h.counts().harnessRefreshCount, 3);
+  h.assertNoResultMismatch();
+});
+
 test('P2-6: Account A MCP harness refresh never invalidates Account B Pi runtime after owner switch', { timeout: TEST_TIMEOUT_MS }, async t => {
   let resolveCodexA;
   let codexStarted;

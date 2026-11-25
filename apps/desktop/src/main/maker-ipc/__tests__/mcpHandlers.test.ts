@@ -23,7 +23,8 @@ import { configureCloudMcpCredentials, listMcpManagement } from '../../host-sett
 import { IpcHarness } from './helpers/ipcHarness.js';
 import { assertTrustedAppRendererEvent } from '../../security/trustedAppRenderer.js';
 import { CustomMcpProvider } from '../../mcp-integrations/custom-mcp-provider.js';
-import { updateCustomMcpServer as updateFromNativeForm } from '../../../renderer/lib/customMcpServers.js';
+import { createCustomMcpServer as createFromNativeForm, updateCustomMcpServer as updateFromNativeForm,
+  deleteCustomMcpServer as deleteFromNativeForm } from '../../../renderer/lib/customMcpServers.js';
 
 vi.mock('../../instance-runtime/config.js', () => ({ getInstanceConfig: () => ({}) }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
@@ -85,6 +86,8 @@ function makeDeps(over: Partial<McpHandlerDeps> = {}): McpHandlerDeps {
     listMcpServers: vi.fn(async () => []),
     resolveBotContext: vi.fn(async () => ({ agentKind: 'claude-code' as const })),
     refreshProviders: vi.fn(async () => {}),
+    invalidatePiEnvironment: vi.fn(),
+    syncLiveSessionsMcp: vi.fn(async () => {}),
     broadcastChanged: vi.fn(() => {}),
     removeMcpToken: vi.fn(() => true),
     ...over,
@@ -263,23 +266,37 @@ describe('mcp:custom:* CRUD handlers', () => {
     expect((await listCustomMcpServers())[0]).toMatchObject({ name: 'Renamed', transport: 'stdio', env: {} });
   });
 
-  it('applies native bearer intent before publishing and preserves untouched HTTP/SSE credentials', async () => {
+  it('publishes credentials saved by the native MCP form and revokes them on clear or deletion', async () => {
     mountDb();
-    let token: string | null = 'fake-orphan-token';
+    const tokens = new Map([[validConfig.id, 'fake-orphan-token']]);
     const published: Array<string | undefined> = [];
     const harness = new IpcHarness();
     registerMcpHandlers(harness, makeDeps({
-      removeMcpToken: () => { token = null; return true; },
-      storeMcpToken: (_id, value) => { token = value; return true; },
+      removeMcpToken: id => { tokens.delete(id); return true; },
+      storeMcpToken: (id, value) => { tokens.set(id, value); return true; },
       refreshProviders: async () => {
-        const config = new CustomMcpProvider((await listCustomMcpServers())[0]!, () => token).appServerConfig();
-        published.push(config.transport === 'stdio' ? undefined : config.headers?.Authorization);
+        const [config] = await listCustomMcpServers();
+        if (!config) return;
+        const route = new CustomMcpProvider(config, id => tokens.get(id) ?? null).appServerConfig();
+        published.push(route.transport === 'stdio' ? undefined : route.headers?.Authorization);
       },
     }));
-    await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, validConfig, { action: 'set', value: 'fake-new-token' });
-    await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_UPDATE, { ...validConfig, transport: 'sse' });
-    await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_UPDATE, validConfig, { action: 'clear' });
-    expect(published).toEqual(['Bearer fake-new-token', 'Bearer fake-new-token', undefined]);
+    vi.stubGlobal('window', { electronAPI: { maker: {
+      createCustomMcpServer: (...args: unknown[]) => harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, ...args),
+      updateCustomMcpServer: (...args: unknown[]) => harness.invoke(MAKER_INVOKE.MCP_CUSTOM_UPDATE, ...args),
+      deleteCustomMcpServer: (id: string) => harness.invoke(MAKER_INVOKE.MCP_CUSTOM_DELETE, id),
+    } } });
+    await createFromNativeForm(validConfig, ' fake-new-token ');
+    await updateFromNativeForm(validConfig, 'fake-edited-token', false);
+    await updateFromNativeForm({ ...validConfig, transport: 'sse' }, '', false);
+    await updateFromNativeForm(validConfig, '', true);
+    expect(tokens.has(validConfig.id)).toBe(false);
+    await updateFromNativeForm(validConfig, 'fake-final-token', false);
+    await deleteFromNativeForm(validConfig.id);
+
+    expect(published).toEqual(['Bearer fake-new-token', 'Bearer fake-edited-token', 'Bearer fake-edited-token', undefined, 'Bearer fake-final-token']);
+    expect(tokens.has(validConfig.id)).toBe(false);
+    expect(await listCustomMcpServers()).toEqual([]);
   });
 
   it('saves and edits stdio environment values without returning them in lists or receipts', async () => {
@@ -505,20 +522,43 @@ describe('mcp:custom:* CRUD handlers', () => {
     expect(deps.broadcastChanged).not.toHaveBeenCalled();
   });
 
-  it('saves new and edited configurations without invoking the old session-retirement hook', async () => {
+  it('syncs live sessions for creation and deletion but only republishes edits and credential refreshes', async () => {
     mountDb();
     const harness = new IpcHarness();
-    const retireSessions = vi.fn(async () => {});
-    const deps = { ...makeDeps(), invalidateCodex: retireSessions };
+    const deps = makeDeps();
     registerMcpHandlers(harness, deps);
     await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, validConfig)).resolves.toEqual({
       ok: true,
     });
+    expect(deps.syncLiveSessionsMcp).toHaveBeenCalledOnce();
     const updated = { ...validConfig, url: 'https://updated.example.com/mcp' };
     await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_UPDATE, updated)).resolves.toEqual({ ok: true });
     await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_REFRESH);
     expect(await listCustomMcpServers()).toEqual([expect.objectContaining(updated)]);
-    expect(retireSessions).not.toHaveBeenCalled();
+    expect(deps.refreshProviders).toHaveBeenCalledTimes(3);
+    expect(deps.invalidatePiEnvironment).toHaveBeenCalledTimes(3);
+    expect(deps.broadcastChanged).toHaveBeenCalledTimes(3);
+    expect(deps.syncLiveSessionsMcp).toHaveBeenCalledOnce();
+    await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_DELETE, validConfig.id);
+    expect(deps.syncLiveSessionsMcp).toHaveBeenCalledTimes(2);
+  });
+
+  it('publishes a native stdio edit without recycling live sessions', async () => {
+    mountDb();
+    const harness = new IpcHarness();
+    const deps = makeDeps();
+    registerMcpHandlers(harness, deps);
+    await createCustomMcpServer({ id: 'local', name: 'Local', transport: 'stdio', command: 'tool-v1', args: [], env: {} });
+    vi.stubGlobal('window', { electronAPI: { maker: {
+      updateCustomMcpServer: (...args: unknown[]) => harness.invoke(MAKER_INVOKE.MCP_CUSTOM_UPDATE, ...args),
+    } } });
+    await updateFromNativeForm({ id: 'local', name: 'Local', transport: 'stdio', command: 'tool-v2', args: [],
+      envChanges: { set: { VERSION: 'v2' }, remove: [] } }, '', false);
+    expect(await listCustomMcpServers()).toMatchObject([{ command: 'tool-v2', env: { VERSION: 'v2' } }]);
+    expect(deps.refreshProviders).toHaveBeenCalledOnce();
+    expect(deps.invalidatePiEnvironment).toHaveBeenCalledOnce();
+    expect(deps.broadcastChanged).toHaveBeenCalledOnce();
+    expect(deps.syncLiveSessionsMcp).not.toHaveBeenCalled();
   });
 
   it('rejects invalid config (bad url) with INVALID_PARAMS and does not write', async () => {
@@ -605,6 +645,7 @@ describe('MCP setup creation receipt', () => {
     expect(await listCustomMcpServers()).toHaveLength(1);
     expect(writer).toHaveBeenCalledTimes(tokenMode === 'none' ? 0 : 1);
     expect(deps.refreshProviders).toHaveBeenCalledOnce();
+    expect(deps.syncLiveSessionsMcp).toHaveBeenCalledTimes(refreshError ? 0 : 1);
   });
 
   it('rejects configuration failures before writing a token or reporting saved', async () => {

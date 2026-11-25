@@ -696,6 +696,23 @@ describe('setup builtin secret presence', () => {
 });
 
 describe('custom MCP token replacement', () => {
+  it('rejects removal without an owner or with an unsafe id before accessing the filesystem', () => {
+    const previousSession = { ...sessionState };
+    const unlink = vi.spyOn(fs, 'unlinkSync').mockImplementation(() => {});
+    try {
+      Object.assign(sessionState, { mode: 'signed-out', dataOwnerId: null });
+      expect(removeCustomMcpToken('test-mcp')).toBe(false);
+      Object.assign(sessionState, { mode: 'cloud', dataOwnerId: 'owner-a' });
+      for (const id of ['bad/path', 'bad\\path', 'bad\0path']) {
+        expect(removeCustomMcpToken(id)).toBe(false);
+      }
+      expect(unlink).not.toHaveBeenCalled();
+    } finally {
+      unlink.mockRestore();
+      Object.assign(sessionState, previousSession);
+    }
+  });
+
   it('removes only the current owner bearer without keychain access and reports filesystem failures', () => {
     const previousSession = { ...sessionState };
     const previousElectron = { ...electronState };
@@ -713,7 +730,9 @@ describe('custom MCP token replacement', () => {
       const other = path.join(directory, `${resolveOwnerScopedSecretStorageKey(key)}.enc`);
       fs.writeFileSync(other, 'fake-B');
       sessionState.dataOwnerId = 'owner-a';
-      spy = vi.spyOn(fs, 'rmSync').mockImplementationOnce(() => { throw new Error('fake removal failure'); });
+      spy = vi.spyOn(fs, 'unlinkSync').mockImplementationOnce(() => {
+        throw Object.assign(new Error('fake removal failure'), { code: 'EACCES' });
+      });
       expect(removeCustomMcpToken('test-mcp')).toBe(false);
       expect(fs.readFileSync(target, 'utf8')).toBe('fake-A');
       expect(removeCustomMcpToken('test-mcp')).toBe(true);

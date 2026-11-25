@@ -575,10 +575,8 @@ export function readCustomMcpToken(mcpId: string): string | null {
 export function removeCustomMcpToken(mcpId: string): boolean {
   try {
     if (/[\\/\0]/.test(mcpId)) return false;
-    const scopedKey = resolveOwnerScopedSecretStorageKey(customMcpSecretStorageKey(mcpId));
-    if (!scopedKey) return false;
-    fs.rmSync(path.join(secretDir(), `${scopedKey}.enc`), { force: true });
-    return true;
+    if (!getActiveAppSession().dataOwnerId) return false;
+    return electronSecretIo.remove(customMcpSecretStorageKey(mcpId)).success;
   } catch {
     log.warn({ mcpId }, 'remove custom mcp token failed');
     return false;

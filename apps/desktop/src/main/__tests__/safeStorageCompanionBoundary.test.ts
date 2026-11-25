@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createCredentialFiles } from '../stage5CredentialsCore.js';
 import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
 import { companionEnvironmentKey } from '../bot-import/environment.js';
-import * as mcp from '../../renderer/lib/customMcpServers.js';
+import { readCustomMcpToken } from '../../renderer/lib/customMcpServers.js';
 import { readCustomProviderKey } from '../../renderer/lib/customProviders.js';
 import { isRendererSafeStorageOperationAllowed, isCustomProviderRuntimeKeyStorageKey,
   customProviderHeaderStorageKey, customProviderSecretStorageKey, customMcpSecretStorageKey,
@@ -172,22 +172,10 @@ describe('generic safeStorage companion boundary', () => {
 });
 
 describe('ordinary Renderer credential flows through the real safeStorage handlers', () => {
-  const stored = (key: string) => {
-    const file = path.join(root, 'safe-storage', `owner_fixture_${key}.enc`);
-    return fs.existsSync(file) ? Buffer.from(fs.readFileSync(file, 'utf8'), 'base64').toString().slice('fixture:'.length) : null;
-  };
-  let bridgeApi: ReturnType<typeof bridge>;
   function wireRenderer() {
-    bridgeApi = bridge();
-    const maker = {
-      createCustomMcpServer: vi.fn(async () => undefined), updateCustomMcpServer: vi.fn(async () => undefined),
-      deleteCustomMcpServer: vi.fn(async () => undefined), refreshCustomMcpCodex: vi.fn(async () => undefined),
-    };
+    const api = bridge();
     vi.stubGlobal('window', { electronAPI: {
-      safeStorageRead: (key: string) => bridgeApi.invoke('read', key),
-      safeStorageStore: (key: string, value: string) => bridgeApi.invoke('store', key, value),
-      safeStorageRemove: (key: string) => bridgeApi.invoke('remove', key),
-      maker,
+      safeStorageRead: (key: string) => api.invoke('read', key),
     } });
   }
   afterEach(() => { vi.unstubAllGlobals(); });
@@ -201,28 +189,14 @@ describe('ordinary Renderer credential flows through the real safeStorage handle
     expect(await readCustomProviderKey('fixture-provider', 'claude-code')).toBeNull();
   });
 
-  it('adds, edits, reads back, clears and deletes a custom MCP token', async () => {
+  it('reads the stored MCP token for the server being edited', async () => {
     wireRenderer();
-    const config = { id: 'fixture-mcp' } as Parameters<typeof mcp.createCustomMcpServer>[0];
     const key = customMcpSecretStorageKey('fixture-mcp');
-
-    await mcp.createCustomMcpServer(config, ' fixture-token-1 ');
-    expect(stored(key)).toBe('fixture-token-1');
-    expect(await mcp.readCustomMcpToken('fixture-mcp')).toBe('fixture-token-1');
-
-    await mcp.updateCustomMcpServer(config, 'fixture-token-2', false);
-    expect(stored(key)).toBe('fixture-token-2');
-    await mcp.updateCustomMcpServer(config, '', false);
-    expect(stored(key)).toBe('fixture-token-2');
-    await mcp.updateCustomMcpServer(config, '', true);
-    expect(stored(key)).toBeNull();
-
-    await mcp.updateCustomMcpServer(config, 'fixture-token-3', false);
-    await mcp.deleteCustomMcpServer('fixture-mcp');
-    expect(stored(key)).toBeNull();
-    expect(await mcp.readCustomMcpToken('fixture-mcp')).toBeNull();
+    fs.mkdirSync(path.join(root, 'safe-storage'));
+    fs.writeFileSync(path.join(root, 'safe-storage', `owner_fixture_${key}.enc`), Buffer.from('fixture:fixture-token').toString('base64'));
+    expect(await readCustomMcpToken('fixture-mcp')).toBe('fixture-token');
+    expect(await readCustomMcpToken('other-mcp')).toBeNull();
   });
-
 });
 
 describe('cloud providers page removal', () => {
