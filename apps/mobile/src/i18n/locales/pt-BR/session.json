@@ -407,6 +407,7 @@
   "screen": {
     "taskMoved": "Esta tarefa agora continua em {{name}}. Esta cópia é somente leitura.",
     "taskMoving": "Movendo para {{name}}… Ela não aceita novas mensagens até a mudança terminar.",
+    "backgroundTasksRunning": "Executando em segundo plano ({{taskCount}})…",
     "thinking": "Raciocinando…",
     "replyStreaming": "Gerando…",
     "tokenCount": "{{tokens}} tok",

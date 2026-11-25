@@ -402,6 +402,7 @@
     }
   },
   "screen": {
+    "backgroundTasksRunning": "{{taskCount}} tugas berjalan di latar belakang…",
     "taskMoved": "Tugas ini sekarang berlanjut di {{name}}. Salinan ini hanya baca.",
     "taskMoving": "Memindahkan ke {{name}}… Tugas tidak menerima pesan baru sampai pemindahan selesai.",
     "fileUploadFailed": "Tidak bisa mengunggah “{{name}}”. {{reason}}",
