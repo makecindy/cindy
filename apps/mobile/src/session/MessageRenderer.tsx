@@ -179,6 +179,7 @@ import {
   parseChatQuoteSegments,
   type ChatQuote,
 } from '@cindy/maker-shared/chat-quotes';
+import { splitGhostDirective } from '@cindy/maker-shared/ghost-command';
 import { formatCompactTokens } from '@cindy/maker-shared/usage-format';
 import { QuoteCapsule } from '@/session/QuoteCapsule';
 import { MessageListActionButton } from './MessageListActionButton';
@@ -4608,7 +4609,7 @@ function SyncingMessages() {
 }
 
 function MessageBubble({
-  item,
+  item: sourceItem,
   actions,
 }: {
   item: MobileMessageItem;
@@ -4620,6 +4621,20 @@ function MessageBubble({
   const styles = useMessageReadingStyles();
   const { colors, mode } = useTheme();
   const { t, i18n: i18nInstance } = useTranslation();
+  const message = sourceItem.message;
+  const canShowPluginDirective = message.kind === 'user' && message.align === 'user'
+    && !actions.companion && !message.hookSource && !message.systemCardType && message.draftBody === undefined;
+  const ghostSplit = useMemo(
+    () => canShowPluginDirective ? splitGhostDirective(message.body) : null,
+    [canShowPluginDirective, message.body],
+  );
+  const item = useMemo(() => ghostSplit
+    ? { ...sourceItem, message: { ...message, body: ghostSplit.body } }
+    : sourceItem, [ghostSplit, message, sourceItem]);
+  const [pluginDirectiveExpanded, setPluginDirectiveExpanded] = useRecyclingState(false);
+  const pluginDirective = ghostSplit?.directive;
+  const pluginDirectiveLabel = pluginDirective?.kind === 'command' ? pluginDirective.name
+    : pluginDirective?.ghosts.map((ghost) => ghost.name).join(t('message.pluginInvocation.listSeparator'));
   const [copyState, setCopyState] = useRecyclingState<CopyMessageStatus | 'idle' | 'copying'>('idle');
   const [actionSheetOpen, setActionSheetOpen] = useRecyclingState(false);
   const historyActive = useMessageHistoryActive();
@@ -4672,8 +4687,10 @@ function MessageBubble({
   const displayBubbleBody = hasSentInlineAtoms
     ? sentInlineTokensDisplayText(sentInlineTokens)
     : bubbleBody;
-  const draftBody = item.message.draftBody ?? item.message.body;
-  const draftText = item.message.draftBody ?? bubbleBody;
+  const draftBody = message.draftBody ?? message.body;
+  const draftText = message.draftBody ?? (
+    ghostSplit ? bubbleBody + message.body.slice(ghostSplit.body.length) : bubbleBody
+  );
   const composerDraftDocument = useMemo(
     () =>
       item.message.kind === 'user'
@@ -5032,7 +5049,7 @@ function MessageBubble({
     />
   ) : null;
   const hasBubbleContent = !!(
-    hookSource || item.message.systemCardType || displayBubbleBody || item.message.secondaryBody ||
+    hookSource || item.message.systemCardType || displayBubbleBody || item.message.secondaryBody || pluginDirective ||
     (item.message.kind === 'ask_user' && item.message.askUserCard) ||
     (companionQuote && (replyQuote || replyTarget))
   );
@@ -5231,6 +5248,22 @@ function MessageBubble({
         >
           {longMessageExpanded ? t('message.renderer.collapse') : t('message.renderer.expand')}
         </Text>
+      ) : null}
+      {pluginDirective && pluginDirectiveLabel ? (
+        <>
+          <Text
+            accessibilityRole="button"
+            accessibilityState={{ expanded: pluginDirectiveExpanded }}
+            onPress={() => setPluginDirectiveExpanded((expanded) => !expanded)}
+            style={styles.collapseToggleText}
+            suppressHighlighting
+          >
+            {t(pluginDirectiveExpanded ? 'message.renderer.collapseRow' : 'message.renderer.expandRow', {
+              label: pluginDirectiveLabel,
+            })}
+          </Text>
+          {pluginDirectiveExpanded ? <Text style={styles.detailText}>{pluginDirective.raw}</Text> : null}
+        </>
       ) : null}
       {item.message.secondaryBody ? (
         <MarkdownSelectableText selectable={bubbleTextSelectable} style={styles.detailText}>
