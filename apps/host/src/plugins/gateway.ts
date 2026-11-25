@@ -273,7 +273,6 @@ export function createHostPluginGateway(options: GatewayOptions) {
       listRegistrableCustomMcpServers: () => custom.listRegistrableCustomMcpServers(),
       listRuntimeGenerations: () => customStore.listCustomMcpRuntimeGenerations(),
       listCustomMcpServers: () => customStore.listCustomMcpServers(),
-      customMcpServerExists: (id: string) => customStore.customMcpServerExists(id),
       createCustomMcpServer: (config: Parameters<typeof customStore.createCustomMcpServer>[0]) =>
         customStore.createCustomMcpServer(config),
       updateCustomMcpServer: (id: string, config: Parameters<typeof customStore.updateCustomMcpServer>[1]) =>

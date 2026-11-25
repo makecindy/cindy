@@ -119,7 +119,6 @@ async function createBatch4aHarness(t, overrides = {}) {
     listRegistrableCustomMcpServers: async () => customStore.listCustomMcpServers(),
     listRuntimeGenerations: () => customStore.listCustomMcpRuntimeGenerations(),
     listCustomMcpServers: () => customStore.listCustomMcpServers(),
-    customMcpServerExists: id => customStore.customMcpServerExists(id),
     createCustomMcpServer: cfg => customStore.createCustomMcpServer(cfg),
     updateCustomMcpServer: (id, cfg) => customStore.updateCustomMcpServer(id, cfg),
     deleteCustomMcpServer: id => customStore.deleteCustomMcpServer(id),
@@ -287,6 +286,36 @@ test('maker-browser: status probe, open-for-login typed error, and profileHold w
     err => err.code === 'PRECONDITION_FAILED',
   );
   assert.equal((await h.invoke('maker:browser:status')).detected, true);
+  h.assertNoResultMismatch();
+});
+
+test('maker-mcp: remote management cannot expose or replace local stdio servers', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createBatch4aHarness(t);
+  const local = { id: 'local', name: 'Local', transport: 'stdio', command: 'test-mcp', args: [], env: { PRIVATE_VALUE: 'fixture-only' } };
+  const remote = { id: 'remote', name: 'Remote', transport: 'sse', url: 'https://example.test/sse', headers: {} };
+  await h.customStore.createCustomMcpServer(local);
+  await h.invoke('maker:mcp:custom:create', remote);
+  assert.deepEqual((await h.invoke('maker:mcp:custom:list')).servers, [remote]);
+  const preview = await h.invoke('maker:mcp:custom:list', { agentKind: 'codex' });
+  assert.deepEqual(preview.servers.map(server => server.id), [remote.id]);
+  const before = h.counts();
+  await assert.rejects(
+    () => h.invoke('maker:mcp:custom:create', { ...local, id: 'new_local', url: remote.url }),
+    error => ['PERMISSION_DENIED', 'INVALID_PARAMS'].includes(error.code),
+  );
+  for (const action of ['create', 'update']) {
+    await assert.rejects(
+      () => h.invoke('maker:mcp:custom:' + action, { ...remote, id: local.id }),
+      error => error.code === 'PERMISSION_DENIED',
+    );
+  }
+  await assert.rejects(
+    () => h.invoke('maker:mcp:custom:delete', local.id),
+    error => error.code === 'PERMISSION_DENIED',
+  );
+  assert.deepEqual(await h.customStore.getCustomMcpServer(local.id), local);
+  assert.equal(await h.customStore.getCustomMcpServer('new_local'), null);
+  assert.deepEqual(h.counts(), before);
   h.assertNoResultMismatch();
 });
 

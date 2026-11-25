@@ -13,6 +13,7 @@ import type {
   CustomMcpListContext,
   CustomMcpListEntry,
   CustomMcpListResult,
+  CustomMcpRemoteConfig,
   McpDuplicateChoice,
   McpDuplicateConnection,
   McpDuplicateReport,
@@ -44,9 +45,8 @@ export interface HostCustomMcpIpcPort {
   getBuiltinMcpServerNames(): string[];
   listRuntimeGenerations(): Promise<Array<{ id: string; transport: McpTransport; updatedAt: number }>>;
   listCustomMcpServers(): Promise<CustomMcpConfig[]>;
-  customMcpServerExists(id: string): Promise<boolean>;
-  createCustomMcpServer(config: CustomMcpConfig): Promise<CustomMcpConfig>;
-  updateCustomMcpServer(id: string, config: CustomMcpConfig): Promise<CustomMcpConfig | null>;
+  createCustomMcpServer(config: CustomMcpRemoteConfig): Promise<CustomMcpConfig>;
+  updateCustomMcpServer(id: string, config: CustomMcpRemoteConfig): Promise<CustomMcpConfig | null>;
   deleteCustomMcpServer(id: string): Promise<void>;
   refreshCustomMcpProviders(): Promise<void>;
 }
@@ -133,6 +133,9 @@ const OK_TRUE_FIELDS = {
   ok: 'required',
 } as const satisfies ResultFields<{ ok: true }>;
 
+type HostMcpListEntry = Extract<CustomMcpListEntry, CustomMcpRemoteConfig>;
+type HostMcpListResult = Pick<CustomMcpListResult, 'agentKind' | 'engineKind'> & { servers: HostMcpListEntry[] };
+
 const CUSTOM_MCP_LIST_ENTRY_FIELDS = {
   id: 'required',
   name: 'required',
@@ -140,13 +143,13 @@ const CUSTOM_MCP_LIST_ENTRY_FIELDS = {
   url: 'required',
   headers: 'required',
   available: 'optional',
-} as const satisfies ResultFields<CustomMcpListEntry>;
+} as const satisfies ResultFields<HostMcpListEntry>;
 
 const CUSTOM_MCP_LIST_RESULT_FIELDS = {
   servers: 'required',
   agentKind: 'optional',
   engineKind: 'optional',
-} as const satisfies ResultFields<CustomMcpListResult>;
+} as const satisfies ResultFields<HostMcpListResult>;
 
 const MCP_DUPLICATE_CONNECTION_FIELDS = {
   id: 'required',
@@ -178,6 +181,20 @@ export const MAKER_MCP_RESULT_FIELDS: HostIpcResultFields = {
     'result.connections[]': MCP_DUPLICATE_CONNECTION_FIELDS,
   },
 };
+
+function parseHostMcpConfig(input: unknown, customMcp: HostCustomMcpIpcPort): CustomMcpRemoteConfig {
+  const validation = validateCustomMcpConfig(input, customMcp.getBuiltinMcpServerNames());
+  if (!validation.ok) throwIpcError(validation.code, validation.message);
+  const config = input as CustomMcpConfig;
+  if (config.transport === 'stdio') throwIpcError('PERMISSION_DENIED', 'Only remote MCP connections can be managed here');
+  return config;
+}
+
+async function findManageableMcp(customMcp: HostCustomMcpIpcPort, id: string) {
+  const existing = (await customMcp.listRuntimeGenerations()).find(entry => entry.id === id);
+  if (existing?.transport === 'stdio') throwIpcError('PERMISSION_DENIED', 'Only remote MCP connections can be managed here');
+  return existing;
+}
 
 function parseListContext(raw: unknown): CustomMcpListContext | undefined {
   if (raw === undefined) return undefined;
@@ -373,10 +390,8 @@ export function makerMcpIpcBindings(
     'maker:mcp:custom:create': async ([input], ctx) => {
       deps.assertWritable();
       const customMcp = requireCustomMcp();
-      const validation = validateCustomMcpConfig(input, customMcp.getBuiltinMcpServerNames());
-      if (!validation.ok) throwIpcError(validation.code, validation.message);
-      const config = input as CustomMcpConfig;
-      if (await customMcp.customMcpServerExists(config.id)) {
+      const config = parseHostMcpConfig(input, customMcp);
+      if (await findManageableMcp(customMcp, config.id)) {
         throwIpcError('ALREADY_EXISTS', `custom mcp '${config.id}' already exists`);
       }
       await customMcp.createCustomMcpServer(config);
@@ -390,12 +405,13 @@ export function makerMcpIpcBindings(
       if (typeof mcpId !== 'string' || mcpId.length === 0) {
         throwIpcError('INVALID_PARAMS', 'mcpId required');
       }
+      await findManageableMcp(customMcp, mcpId);
       await customMcp.deleteCustomMcpServer(mcpId);
       await afterChange(ctx.owner);
       return { ok: true as const };
     },
 
-    'maker:mcp:custom:list': async ([rawContext]): Promise<CustomMcpListResult> => {
+    'maker:mcp:custom:list': async ([rawContext]): Promise<HostMcpListResult> => {
       const customMcp = requireCustomMcp();
       const context = parseListContext(rawContext);
       const runtime = context?.botSessionId
@@ -409,7 +425,7 @@ export function makerMcpIpcBindings(
       if (context?.botSessionId && !runtime) {
         throwIpcError('NOT_FOUND', 'Canonical Bot task not found');
       }
-      const servers = await customMcp.listCustomMcpServers();
+      const servers = (await customMcp.listCustomMcpServers()).filter(server => server.transport !== 'stdio');
       if (!runtime) return { servers };
       const engineKind = runtime.agentKind;
       const agentKind: AgentKind = engineKind === 'acp' ? 'pi' : engineKind;
@@ -441,9 +457,8 @@ export function makerMcpIpcBindings(
     'maker:mcp:custom:update': async ([input], ctx) => {
       deps.assertWritable();
       const customMcp = requireCustomMcp();
-      const validation = validateCustomMcpConfig(input, customMcp.getBuiltinMcpServerNames());
-      if (!validation.ok) throwIpcError(validation.code, validation.message);
-      const config = input as CustomMcpConfig;
+      const config = parseHostMcpConfig(input, customMcp);
+      await findManageableMcp(customMcp, config.id);
       const updated = await customMcp.updateCustomMcpServer(config.id, config);
       if (!updated) throwIpcError('NOT_FOUND', `custom mcp '${config.id}' not found`);
       await afterChange(ctx.owner);
