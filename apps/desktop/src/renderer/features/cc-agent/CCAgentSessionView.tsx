@@ -12,7 +12,7 @@ import { SessionProjectSettingsDialog } from './sidebar/SessionProjectMenuButton
 import { acquireQueueEditLock, releaseQueueEditLock, type QueueEditLockOwner } from '@/components/new-chat/pendingQueueLocks';
 import { getLiveErrorMessageClientId, type ChatMessage } from '@/lib/makerChatStore';
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
-import { findDismissedErrorTailMessage, findErrorTailMessage } from '@/lib/errorTailMessage';
+import { findDismissedErrorTailMessage, findErrorTailMessage, hasSavedPiInterruptedReply } from '@/lib/errorTailMessage';
 import { PendingQueueBubble } from '@/components/chat/PendingQueueBubble';
 import { findStopIndex } from '@/components/new-chat/pendingQueueHold';
 import { McpAppPermissionPrompt } from '@/components/chat/McpAppPermissionPrompt';
@@ -6789,6 +6789,10 @@ function CCAgentSessionContent({
     && !remoteMakeCards.blocked && !cindyMakeComposerPhase && !cindyMakePendingTest && !shareSelectionActive
     ? sharedTaskRecovery.openModelPicker : undefined;
   const takeoverPicker = Boolean(takeoverMask && reselectFailedModel && sharedTaskRecovery.modelPickerRequest);
+  const savedInterruptedReply = session?.agentKind === 'pi'
+    && !remoteDeviceId && !session.remoteHostId && !session.agentDeviceId
+    && bannerErrorClientId !== null
+    && hasSavedPiInterruptedReply(messages, messages.find(message => message.clientId === bannerErrorClientId));
   const queueNotices = <>
             {rejectedByCompanionHome && sessionId && !remoteDeviceId && !botChatIdentity && !readOnly
               ? <RejectedCompanionSessionBanner sessionId={sessionId} /> : null}
@@ -6821,6 +6825,7 @@ function CCAgentSessionContent({
                   onContinueInCopy={claudeSessionOwnerRecovery.continueInCopy}
                   providerGroupSwitch={providerGroupSwitch}
                   errorText={errorTailText}
+                  savedInterruptedReply={savedInterruptedReply}
                   dismissOnEscape={viewVisible && ownsHardwareTaskActions}
                   errorReason={errorTailMsg?.errorReason}
                   errorCreatedAt={errorTailMsg?.createdAt}
@@ -6905,6 +6910,7 @@ function CCAgentSessionContent({
                 modelSwitchedSinceRefusal={modelSwitchedSinceRefusal}
                 onChooseComputer={sharedTaskRecovery.askAgain}
                 error={error}
+                savedInterruptedReply={savedInterruptedReply}
                 dismissOnEscape={viewVisible && ownsHardwareTaskActions}
                 errorReason={liveErrorReason}
                 reconnectHandoff={reconnectHandoff}

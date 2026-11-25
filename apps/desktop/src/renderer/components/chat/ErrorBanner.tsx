@@ -99,6 +99,8 @@ interface ErrorBannerProps {
   modelSwitchedSinceRefusal?: boolean;
   onChooseComputer?: () => void;
   error: string;
+  savedInterruptedReply?: boolean;
+  retryAsContinuation?: boolean;
   errorReason?: string | null;
   actionRequired?: AcpActionRequiredDetails;
   reconnectHandoff?: ReconnectHandoff;
@@ -158,6 +160,8 @@ export function ErrorBanner({
   modelSwitchedSinceRefusal = false,
   onChooseComputer,
   error,
+  savedInterruptedReply,
+  retryAsContinuation,
   errorReason,
   actionRequired,
   reconnectHandoff,
@@ -366,6 +370,8 @@ export function ErrorBanner({
   const isStreamInterrupted =
     !isProviderSafetyRefusal && isStreamInterruptedErrorMessage(error, errorReason);
   const upstreamStatusError = !isProviderSafetyRefusal ? parseUpstreamStatusError(error) : null;
+  const showSavedInterruptedReply = savedInterruptedReply && !isRecoverable && !isProviderSafetyRefusal;
+  const continueSavedReply = showSavedInterruptedReply && retryAsContinuation;
   const errorReasonI18nKey = resolveErrorReasonI18nKey(errorReason, error);
   const piRetryHistoryKey =
     errorReasonI18nKey === 'chat.errorBanner.piRetryHistoryUnavailable'
@@ -749,6 +755,8 @@ export function ErrorBanner({
         )
       : t(retryAction ? 'chat.errorBanner.overloadBusy' : 'chat.errorBanner.overloadBusyNoRetry');
     explain = buildChatErrorExplain('overload', t, { providerName: externalProviderName });
+  } else if (showSavedInterruptedReply) {
+    displayError = t('chat.errorBanner.streamInterruptedSavedReply');
   } else if (isStreamInterrupted) {
     displayError = externalProviderName
       ? t(
@@ -842,6 +850,7 @@ export function ErrorBanner({
     isNetworkishError ||
     isOverloadError ||
     isStreamInterrupted ||
+    showSavedInterruptedReply ||
     showUnwrappedRaw ||
     isCodexUsageLimitError ||
     Boolean(usageLimitResumeAt) ||
@@ -1234,10 +1243,11 @@ export function ErrorBanner({
               disabled={forkStripEncryptedRunning || switchingRecoverySource}
               loading={retrying}
               onClick={() => void handleRetry()}
-              title={t(isReconnectStalled ? 'chat.errorBanner.silentStopContinueTitle' : 'chat.errorBanner.retryTitle')}
+              title={t((isReconnectStalled || continueSavedReply) ? 'chat.errorBanner.silentStopContinueTitle' : 'chat.errorBanner.retryTitle')}
             >
-              {isReconnectStalled ? <Play size={12} /> : <RotateCcw size={12} />}
-              {t(isReconnectStalled ? 'chat.errorBanner.silentStopContinueTitle' : 'chat.errorBanner.retry')}
+              {isReconnectStalled || continueSavedReply ? <Play size={12} /> : <RotateCcw size={12} />}
+              {t(isReconnectStalled ? 'chat.errorBanner.silentStopContinueTitle'
+                : continueSavedReply ? 'chat.interruptedBanner.continueAction' : 'chat.errorBanner.retry')}
             </Button>
           )}
           {isSessionOwnerRefused && onContinueInCopy && (

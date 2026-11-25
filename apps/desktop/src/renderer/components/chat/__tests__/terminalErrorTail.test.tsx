@@ -3,9 +3,10 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type * as ReactI18next from 'react-i18next';
-import { findDismissedErrorTailMessage, findErrorTailMessage } from '@/lib/errorTailMessage';
+import { findDismissedErrorTailMessage, findErrorTailMessage, hasSavedPiInterruptedReply, isLocalPiExecution } from '@/lib/errorTailMessage';
 import { makerChatStore, remoteErrorMessageForBanner, type ChatMessage } from '@/lib/makerChatStore';
 import type { Message } from '@/lib/ccAgent.types';
+import { ErrorBanner } from '../ErrorBanner';
 import { ErrorTailErrorBanner } from '../InterruptedTurnBanner';
 
 vi.mock('react-i18next', async importOriginal => ({
@@ -92,4 +93,60 @@ describe('terminal error tail across noninteractive boundaries', () => {
     expect(findDismissedErrorTailMessage(messages)).toBeNull();
     expect(findDismissedErrorTailMessage([...dismissed, { clientId: 'next', role: 'user', content: 'New task' }])).toBeNull();
   });
+});
+
+it('keeps the live retry action for a saved Pi reply', () => {
+  const retry = vi.fn();
+  render(<ErrorBanner error="Stream ended without finish_reason" agentKind="pi" retryText="original"
+    savedInterruptedReply onRetry={retry} />);
+  expect(screen.getByText('chat.errorBanner.streamInterruptedSavedReply')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.retry' }));
+  expect(retry).toHaveBeenCalledWith('original');
+});
+
+it.each([
+  { name: 'local Pi interrupted', showsSavedReply: true },
+  { name: 'blank reply', content: '  ' },
+  { name: 'unconfirmed assistant', assistantId: '' },
+  { name: 'unconfirmed error', errorId: '' },
+  { name: 'different request', replyToClientId: 'previous-request' },
+  { name: 'normally completed reply', turnCompleted: true },
+  { name: 'SSH Pi', remoteHostId: 'ssh-host' },
+  { name: 'device-link Pi', deviceLinkDeviceId: 'task-device' },
+  { name: 'remote agent Pi', agentDeviceId: 'agent-device' },
+  { name: 'local Codex', isCodex: true },
+])('shows saved text only for the interrupted local Pi reply ($name)', ({
+  content = 'Received text', assistantId = 'partial', errorId = 'failure',
+  replyToClientId = 'request', turnCompleted = false, deviceLinkDeviceId = null,
+  remoteHostId, agentDeviceId, isCodex = false, showsSavedReply = false,
+}) => {
+  const agentKind = isCodex ? 'codex' : 'pi';
+  const messages = makerChatStore.__mapServerMessagesForTest([
+    {
+      id: assistantId, clientId: 'partial', sessionId: 'pi-tail', role: 'assistant',
+      content, createdAt: new Date(1000).toISOString(),
+      agentMeta: { replyToClientId, turnCompleted },
+    },
+    {
+      id: errorId, clientId: 'failure', sessionId: 'pi-tail', role: 'error',
+      content: { message: 'Stream ended without finish_reason' }, createdAt: new Date(2000).toISOString(),
+      agentMeta: { replyToClientId: 'request' },
+    },
+  ] as Message[]);
+  expect(messages[0]).toMatchObject({ role: 'assistant', content, turnCompleted });
+  const error = findErrorTailMessage(messages);
+  const resume = vi.fn();
+  render(<ErrorTailErrorBanner
+    errorText={error!.content}
+    savedInterruptedReply={isLocalPiExecution({ agentKind, remoteHostId, agentDeviceId }, deviceLinkDeviceId)
+      && hasSavedPiInterruptedReply(messages, error ?? undefined)}
+    agentKind={agentKind}
+    onContinue={resume}
+    onDismiss={() => {}}
+  />);
+  expect(Boolean(screen.queryByText('chat.errorBanner.streamInterruptedSavedReply'))).toBe(showsSavedReply);
+  fireEvent.click(screen.getByRole('button', {
+    name: showsSavedReply ? 'chat.interruptedBanner.continueAction' : 'chat.errorBanner.retry',
+  }));
+  expect(resume).toHaveBeenCalledOnce();
 });

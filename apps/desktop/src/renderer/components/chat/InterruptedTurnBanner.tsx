@@ -76,6 +76,7 @@ export function ErrorTailErrorBanner({
   modelGroupSwitch,
   providerGroupSwitch,
   errorText,
+  savedInterruptedReply,
   onContinue,
   onDismiss,
   dismissOnEscape,
@@ -110,6 +111,7 @@ export function ErrorTailErrorBanner({
   onReselectFailedModel?: () => void;
   onSwitchModelAndRetry?: () => void;
   modelSwitchedSinceRefusal?: boolean;
+  savedInterruptedReply?: boolean;
   onChooseComputer?: () => void;
   modelGroupSwitch?: ErrorRecoverySwitchOffer | null;
   providerGroupSwitch?: ErrorRecoverySwitchOffer | null;
@@ -170,6 +172,8 @@ export function ErrorTailErrorBanner({
       modelGroupSwitch={modelGroupSwitch}
       providerGroupSwitch={providerGroupSwitch}
       error={errorText}
+      savedInterruptedReply={savedInterruptedReply}
+      retryAsContinuation
       errorReason={errorReason}
       reconnectHandoff={reconnectHandoff}
       toolLoop={toolLoop}
