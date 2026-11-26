@@ -150,7 +150,13 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
     let result = await attempt();
     if (!result.ok && contentRefusal(action, result.error) && pending.autoQuote && Array.isArray(payload.content)
       && payload.content.includes(pending.autoQuote)) {
-      reportRefusal(run, action, result.error, payload.content, 1);
+      if (run.replyQuote?.accepts) {
+        deps.log?.warn('Group reply quote refused', {
+          action, downgrade: 'drop-quote', ...chatErrorDiagnostic(result.error), blocks: contentShapes(payload.content),
+        });
+      } else {
+        reportRefusal(run, action, result.error, payload.content, 1);
+      }
       payload.content = payload.content.filter(block => block !== pending.autoQuote);
       result = await attempt();
     }
