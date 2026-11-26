@@ -3,6 +3,7 @@ import { describeToolUse, createdPathsFromDescriptor } from '@cindy/maker-shared
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import type { HistoryMessageSource } from '@cindy/maker-shared/message-window';
 import { extractCommandOutputPathCandidates } from '../../../shared/commandOutputPaths';
+import { GHOST_CALL_TOOL_NAMES } from '../../../shared/ghost';
 import { messages } from '../schema';
 
 /** Read-model headers only. Full content is read by ID after visible items are selected.
@@ -16,6 +17,11 @@ import { messages } from '../schema';
  */
 export function historyOutlineContent(): SQL<string> {
   const body = messages.content;
+  const callNames = sql.join(GHOST_CALL_TOOL_NAMES.map(name => sql`${name}`), sql`, `);
+  const pluginTarget = (path: string) => sql`CASE WHEN json_type(${body}, ${`${path}.namespace`}) IS NULL
+    THEN json_object('ghost_id', json_extract(${body}, ${`${path}.ghost_id`}))
+    ELSE json_object('ghost_id', json_extract(${body}, ${`${path}.ghost_id`}),
+      'namespace', json_extract(${body}, ${`${path}.namespace`})) END`;
   return sql<string>`CASE
     WHEN ${messages.role} = 'tool_result' AND NOT json_valid(${body})
       AND NOT (length(${body}) <= 16384
@@ -33,6 +39,16 @@ export function historyOutlineContent(): SQL<string> {
         json_extract(${body}, '$.input.args.outPath'), json_extract(${body}, '$.input.args.out_path'),
         json_extract(${body}, '$.input.args.outputPath'), json_extract(${body}, '$.input.args.output_path')) IS NOT NULL
       ) THEN ${body}
+    WHEN ${messages.role} = 'tool_use' AND (
+      json_extract(${body}, '$.toolName') IN (${callNames})
+      OR (json_extract(${body}, '$.toolName') = 'cindy_mcp_call_tool'
+        AND ('mcp:' || json_extract(${body}, '$.input.server') || ':' || json_extract(${body}, '$.input.tool')) IN (${callNames})))
+      THEN json_object('toolName', json_extract(${body}, '$.toolName'),
+        'toolUseId', json_extract(${body}, '$.toolUseId'),
+        'input', CASE WHEN json_extract(${body}, '$.toolName') = 'cindy_mcp_call_tool'
+          THEN json_object('server', json_extract(${body}, '$.input.server'),
+            'tool', json_extract(${body}, '$.input.tool'), 'args', ${pluginTarget('$.input.args')})
+          ELSE ${pluginTarget('$.input')} END)
     WHEN ${messages.role} = 'tool_use' THEN json_object(
       'toolName', json_extract(${body}, '$.toolName'),
       'toolUseId', json_extract(${body}, '$.toolUseId'),

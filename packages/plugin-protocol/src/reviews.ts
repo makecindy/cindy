@@ -6,6 +6,7 @@ export interface PluginRatingSummary extends PluginRatingStatistics {
   distribution: Record<`${PluginReviewStars}`, number>;
 }
 export interface PluginReview {
+  anonymous: boolean;
   id: string;
   stars: PluginReviewStars;
   text: string;
@@ -72,24 +73,24 @@ function version(value: unknown): string {
   if (!result.trim()) throw new PluginProtocolError('Invalid review version');
   return result;
 }
+/** Return only public fields, even if an upstream server includes extra private data. */
 export function parsePluginReview(value: unknown): PluginReview {
   const raw = object(value, 'review');
-  return { id: string(raw.id, 'id', 128), stars: stars(raw.stars), text: text(raw.text, false), version: version(raw.version),
-    createdAt: isoDate(raw.createdAt, 'createdAt'), updatedAt: isoDate(raw.updatedAt, 'updatedAt'), author: parseAuthor(raw.author) };
+  if (typeof raw.anonymous !== 'boolean') throw new PluginProtocolError('anonymous 必须是 boolean');
+  return {
+    anonymous: raw.anonymous,
+    id: string(raw.id, 'id', 128), stars: stars(raw.stars), text: text(raw.text, false), version: version(raw.version),
+    createdAt: isoDate(raw.createdAt, 'createdAt'), updatedAt: isoDate(raw.updatedAt, 'updatedAt'),
+    author: parseReviewAuthor(raw.author),
+  };
 }
-function parseAuthor(value: unknown): PluginReview['author'] {
+function parseReviewAuthor(value: unknown): PluginReview['author'] {
   const author = object(value, 'author');
-  // Do not expose auth attributes or accept executable avatar schemes.
-  const avatarUrl = author.avatarUrl === null ? null : httpsUrl(author.avatarUrl, 'avatarUrl');
-  return { label: string(author.label, 'label', 100), avatarUrl };
+  return { label: string(author.label, 'author.label', 100), avatarUrl: author.avatarUrl === null ? null : httpsUrl(author.avatarUrl, 'author.avatarUrl') };
 }
 function anonymous(value: unknown): boolean {
   if (typeof value !== 'boolean') throw new PluginProtocolError('Invalid anonymous selection');
   return value;
-}
-function parseOwnReview(value: unknown): MyPluginReview {
-  const raw = object(value, 'review');
-  return { ...parsePluginReview(raw), anonymous: anonymous(raw.anonymous) };
 }
 export function parsePutMyPluginReview(value: unknown): PutMyPluginReview {
   const raw = object(value, 'review');
@@ -99,11 +100,11 @@ export function parsePutMyPluginReview(value: unknown): PutMyPluginReview {
 }
 export function parseMyPluginReview(value: unknown): MyPluginReviewResponse {
   const raw = object(value, 'mine');
-  return { review: raw.review === null ? null : parseOwnReview(raw.review), authorPreview: parseAuthor(raw.authorPreview) };
+  return { review: raw.review === null ? null : parsePluginReview(raw.review), authorPreview: parseReviewAuthor(raw.authorPreview) };
 }
 export function parsePutMyPluginReviewResponse(value: unknown): PutMyPluginReviewResponse {
   const raw = object(value, 'result');
-  return { review: parseOwnReview(raw.review), summary: parsePluginRatingSummary(raw.summary) };
+  return { review: parsePluginReview(raw.review), summary: parsePluginRatingSummary(raw.summary) };
 }
 export function parsePluginReviewsPage(value: unknown): PluginReviewsPage {
   const raw = object(value, 'reviews');

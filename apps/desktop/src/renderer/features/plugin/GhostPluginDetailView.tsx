@@ -418,7 +418,8 @@ export function GhostPluginDetailView({
         </PluginDetailHeader>
         {!remote && marketItem?.sourceType === 'server' ? <PluginReviewTabs active={reviewTab} onChange={setReviewTab} /> : null}
         {!remote && marketItem?.sourceType === 'server' && reviewTab === 'reviews'
-          ? <PluginReviewsSection key={marketItem.pluginId} request={{ pluginId: marketItem.pluginId }} name={detail.name} onChanged={onReviewChanged} /> : <>
+          ? <PluginReviewsSection key={marketItem.pluginId} request={{ pluginId: marketItem.pluginId }} name={detail.name}
+              iconId={detail.id} iconDataUrl={detail.iconDataUrl} onChanged={onReviewChanged} /> : <>
         <PluginReadmeSection readme={readme} />
 
         {remote ? remoteConfiguration : hasConfiguration ? (

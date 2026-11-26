@@ -18,7 +18,8 @@
         "author": {
           "label": "Anonymous",
           "avatarUrl": null
-        }
+        },
+        "anonymous": true
       }
     ],
     "nextCursor": null,

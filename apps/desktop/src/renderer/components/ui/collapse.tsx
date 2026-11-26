@@ -73,8 +73,11 @@ export function Collapse({ open, className, innerClassName, children, ...rest }:
         setExpanded(true);
         return undefined;
       }
-      const id = requestAnimationFrame(() => setExpanded(true));
-      return () => cancelAnimationFrame(id);
+      // Leave a painted 0fr frame: a single RAF can coalesce with the mount.
+      let frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(() => setExpanded(true));
+      });
+      return () => cancelAnimationFrame(frame);
     }
     setExpanded(false);
     if (reducedMotion) {

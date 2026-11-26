@@ -5,7 +5,7 @@ import { isAgentPlanToolName, isDeliveryProseText, isSteerUserRow } from './mess
 import { isAgentTaskToolName } from './agentTask.js';
 import { extractPayloadToolResultMedia, extractPayloadToolResultFiles, extractPayloadToolCardIds } from './payloadSummary.js';
 import { isOrcaCommunicationTool, messageContentToPreview, parseMessageToolUse } from './messageNormalize.js';
-import type { HistoryMessageSource, HistoryViewItem, HistoryWorkSummary } from './historyView.js';
+import type { HistoryMessageSource, HistoryPluginCall, HistoryViewItem, HistoryWorkSummary } from './historyView.js';
 
 type SourceItem<T extends HistoryMessageSource> = {
   type: 'source';
@@ -232,6 +232,16 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
     // 并行的动作可能乱序完成:按起点排的行里,更早的 thinking 可能结束得比最后一行还晚。
     const endedAtMs = run.reduce((end, item) => Math.max(end, rowEndMs(item.row)), 0);
     const hash = historyRowsHash(run.map((item) => item.row));
+    const pluginCalls = run.flatMap<HistoryPluginCall>(({ row }, index) => {
+      if (row.role !== 'tool_use' || (row.agentMeta as { parentUuid?: unknown } | null)?.parentUuid) return [];
+      const tool = parseMessageToolUse(row);
+      const input = tool.input as Record<string, unknown> | null;
+      if (!/(?:^|:|__)ghost_call$/.test(tool.toolName) || !input || typeof input.ghost_id !== 'string'
+        || (input.namespace !== undefined && input.namespace !== null && typeof input.namespace !== 'string')) return [];
+      return [{ clientId: row.clientId, toolName: tool.toolName, toolUseId: tool.toolUseId,
+        ghostId: input.ghost_id, ...(input.namespace === undefined ? {} : { namespace: input.namespace }),
+        settled: tool.toolUseId ? settledTools.has(tool.toolUseId) : run[index + 1]?.row.role === 'tool_result' }];
+    });
     return { type: 'group', summary: {
       key: `work-${anchor.clientId || anchor.id}`,
       anchorClientId: anchor.clientId || anchor.id,
@@ -244,6 +254,7 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
       startedAtMs: Number.isFinite(startedAtMs) ? startedAtMs : 0,
       endedAtMs: Number.isFinite(endedAtMs) ? endedAtMs : 0,
       ...(run.some((item) => item.row.historyArtifacts?.length) ? { artifacts: run.flatMap((item) => item.row.historyArtifacts ?? []) } : {}),
+      ...(pluginCalls.length ? { pluginCalls } : {}),
       messageCount: run.length,
       toolCount: run.filter((item) => item.row.role === 'tool_use').length,
       isStreaming: active,
@@ -253,7 +264,7 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
   // Consumers read artifacts from leaf summaries only (historyWorkSummaries), so
   // an outer copy would repeat every child's list once per nesting level.
   const nest = (result: GroupItem<T>, children: HistoryViewItem<T>[]): GroupItem<T> => {
-    const { artifacts: _leafOnly, ...summary } = result.summary;
+    const { artifacts: _leafOnly, pluginCalls: _leafCalls, ...summary } = result.summary;
     return { ...result, summary, children };
   };
   const toViewItem = (item: Item): HistoryViewItem<T> => item.type === 'group'

@@ -14,6 +14,14 @@ describe('plugin review wire v1', () => {
     expect(parsePluginRatingStatistics(undefined)).toBeUndefined();
     expect(parsePluginRatingStatistics({ average: null, count: 0 })).toEqual({ average: null, count: 0 });
   });
+  it('requires and preserves the public anonymity flag regardless of the author label', () => {
+    const item = { ...fixture.page.items[0], author: { label: '用户', avatarUrl: null } };
+    const items = [{ ...item, anonymous: true }, { ...item, anonymous: false }];
+    expect(parsePluginReviewsPage({ ...fixture.page, items }).items).toEqual(items);
+    for (const anonymous of [undefined, null, 'false', 0]) {
+      expect(() => parsePluginReviewsPage({ ...fixture.page, items: [{ ...item, anonymous }] })).toThrow();
+    }
+  });
   it('trims text, permits 500 UTF-16 units and rejects client identity fields', () => {
     expect(() => parsePutMyPluginReview({ anonymous: true, stars: 5, text: '', installedVersion: '1.0.0', reviewerId: 'forged' })).toThrow();
     expect(parsePutMyPluginReview({ anonymous: true, stars: 5, text: ` ${'文'.repeat(500)} `, installedVersion: '1.0.0' }))

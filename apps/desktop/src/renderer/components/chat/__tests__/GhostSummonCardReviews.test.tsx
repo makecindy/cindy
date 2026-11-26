@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { GhostFulfillmentContext, GhostSummonCard } from '../GhostSummonCard';
+import { CARD_EXPAND_TOGGLE_EVENT } from '../GhostToolCard';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { InstalledGhost } from '../../../../shared/ghost';
 const ghosts = vi.hoisted(() => ({ list: [] as InstalledGhost[] }));
@@ -34,7 +35,10 @@ it.each([true, false])('opens reviews independently while running=%s, without mo
   expect(reviewTarget).not.toHaveBeenCalled();
   expect(myReview).not.toHaveBeenCalled();
   expect(screen.queryByRole('form')).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.reviews.open' }));
+  const entrance = screen.getByRole('button', { name: 'settings.ghosts.reviews.open' });
+  // MessageStream's disclosure listener keeps the clicked entrance in place.
+  expect(entrance.matches('button[aria-expanded][data-scroll-disclosure-header]')).toBe(true);
+  fireEvent.click(entrance);
   await waitFor(() => expect(myReview).toHaveBeenCalledTimes(1));
   expect(screen.queryByText('chat.ghostSummon.semanticNote')).toBeNull();
   expect(screen.getByText('v1.0')).toBeTruthy();
@@ -44,7 +48,8 @@ it.each([true, false])('opens reviews independently while running=%s, without mo
   await waitFor(() => expect(myReview).toHaveBeenCalledTimes(2));
   expect(screen.getByText('v2.0')).toBeTruthy();
   expect(screen.getByRole('radio', { name: 'star 4' }).getAttribute('aria-checked')).toBe('false');
-  fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.reviews.cancel' }));
+  fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.reviews.collapse' }));
+  expect(entrance.getAttribute('aria-expanded')).toBe('false');
   expect(putMyReview).not.toHaveBeenCalled();
   expect(screen.getByRole('button', { name: 'settings.ghosts.reviews.open' }).querySelector('svg')?.getAttribute('fill')).toBe('none');
 });
@@ -53,4 +58,28 @@ it('never offers plugin reviews for Host capabilities', () => {
   render(<GhostSummonCard directive={{ kind: 'host-capability', capability: 'ios-simulator', route: 'cindy_ios_simulator', name: 'Simulator', ghostId: 'one', raw: '' }} />);
   expect(screen.queryByRole('button', { name: 'settings.ghosts.reviews.open' })).toBeNull();
   expect(reviewTarget).not.toHaveBeenCalled();
+});
+
+// A delayed successful save must ask MessageStream to anchor the same button as a manual toggle.
+it('uses the review entrance as the scroll anchor only after the save resolves', async () => {
+  let finishSave!: (value: { review: null }) => void;
+  putMyReview.mockImplementationOnce(() => new Promise(resolve => { finishSave = resolve; }));
+  const { container } = render(<GhostFulfillmentContext.Provider value={new Map([['message', {
+    ghostIds: new Set(['_root__one']), pendingGhostIds: new Set(), running: false,
+  }]])}>
+    <GhostSummonCard directive={{ kind: 'semantic', ghostIds: ['_root__one'] }} messageClientId="message" />
+  </GhostFulfillmentContext.Provider>);
+  const entrance = screen.getByRole('button', { name: 'settings.ghosts.reviews.open' });
+  const anchor = vi.fn((event: Event) => event.target);
+  container.addEventListener(CARD_EXPAND_TOGGLE_EVENT, anchor);
+  fireEvent.click(entrance);
+  await waitFor(() => expect((screen.getByRole('radio', { name: 'star 4' }) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(screen.getByRole('radio', { name: 'star 4' }));
+  fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.reviews.submit' }));
+  expect(anchor).not.toHaveBeenCalled();
+  expect(entrance.getAttribute('aria-expanded')).toBe('true');
+  finishSave({ review: null });
+  await waitFor(() => expect(entrance.getAttribute('aria-expanded')).toBe('false'));
+  expect(anchor).toHaveBeenCalledOnce();
+  expect(anchor.mock.results[0]?.value).toBe(entrance);
 });

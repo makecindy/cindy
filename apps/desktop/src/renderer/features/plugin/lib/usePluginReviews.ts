@@ -9,7 +9,6 @@ interface ReviewState {
   review?: MyPluginReview | null;
   authorPreview?: PluginReview['author'];
   summary?: PluginRatingSummary;
-  summaryPending?: boolean;
   page?: PluginReviewsPage;
   revision: number;
 }
@@ -76,7 +75,7 @@ export function usePluginRatingStatistics(item: PluginMarketItem): PluginRatingS
   if (observed.current.catalog !== item.ratingStatistics) {
     observed.current = { catalog: item.ratingStatistics, ignoredSummary: state.summary };
   }
-  return state.summaryPending ? undefined : state.summary !== observed.current.ignoredSummary ? state.summary ?? item.ratingStatistics : item.ratingStatistics;
+  return state.summary !== observed.current.ignoredSummary ? state.summary ?? item.ratingStatistics : item.ratingStatistics;
 }
 
 /** Mounted only inside an explicitly opened review surface. No persistent second source of truth. */
@@ -87,6 +86,9 @@ export function usePluginReviews(request: PluginReviewTargetRequest | PluginRevi
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [pageError, setPageError] = useState<string | null>(null);
+  const pageFlight = useRef<object | null>(null);
   const [ready, setReady] = useState(false);
   const [reload, setReload] = useState(0);
   const target = resolved?.requestKey === requestKey && isDataOwnerGenerationCurrent(resolved.owner) ? resolved.target : null;
@@ -122,14 +124,28 @@ export function usePluginReviews(request: PluginReviewTargetRequest | PluginRevi
     return () => { active = false; };
   }, [requestKey, generation, reload, includePublic]);
 
+  useEffect(() => {
+    setLoadingMore(false);
+    setPageError(null);
+    return () => { pageFlight.current = null; };
+  }, [key, generation, state.revision]);
+
   const loadPublic = useCallback(async (next: PluginReviewTarget, cursor: string | null = null) => {
     const owner = getDataOwnerGeneration();
     const revision = snapshot(pluginReviewKey(next)).revision;
     const page = await readOnce(`page:${pluginReviewKey(next)}:${revision}:${cursor ?? ''}`, () => window.electronAPI.pluginMarket.reviews(next, cursor));
     if (!isDataOwnerGenerationCurrent(owner) || snapshot(pluginReviewKey(next)).revision !== revision) return;
     const previous = snapshot(pluginReviewKey(next)).page;
-    const items = cursor && previous ? [...previous.items, ...page.items.filter(item => !previous.items.some(old => old.id === item.id))] : page.items;
-    publish(next, { page: { ...page, items }, summary: page.summary, summaryPending: false }, owner);
+    if (cursor && previous?.nextCursor !== cursor) return;
+    const items = cursor && previous ? [...previous.items] : [];
+    const ids = new Set(items.map(item => item.id));
+    for (const item of page.items) {
+      if (ids.has(item.id)) continue;
+      ids.add(item.id);
+      items.push(item);
+    }
+    publish(next, { page: { ...page, items, nextCursor: page.nextCursor === cursor ? null : page.nextCursor },
+      summary: page.summary }, owner);
   }, []);
 
   useEffect(() => {
@@ -147,32 +163,31 @@ export function usePluginReviews(request: PluginReviewTargetRequest | PluginRevi
     try {
       const result = await window.electronAPI.pluginMarket.putMyReview(target, { anonymous, stars, text });
       if (!isDataOwnerGenerationCurrent(owner)) return false;
-      publish(target, { review: result.review, summary: result.summary, summaryPending: false, page: undefined, revision: snapshot(pluginReviewKey(target)).revision + 1 }, owner);
+      publish(target, { review: result.review, summary: result.summary, page: undefined, revision: snapshot(pluginReviewKey(target)).revision + 1 }, owner);
       onChanged?.();
       return true;
     } catch (err) { if (isDataOwnerGenerationCurrent(owner)) setError(pluginReviewErrorKey(err)); return false; }
     finally { if (isDataOwnerGenerationCurrent(owner)) setBusy(false); }
   }
-  async function remove(): Promise<void> {
-    if (!target || !resolved || !isDataOwnerGenerationCurrent(resolved.owner) || busy) return;
-    const owner = resolved.owner;
-    setBusy(true); setError(null);
-    try {
-      await window.electronAPI.pluginMarket.deleteMyReview(target);
-      if (!isDataOwnerGenerationCurrent(owner)) return;
-      publish(target, { review: null, summary: undefined, summaryPending: true, page: undefined, revision: snapshot(pluginReviewKey(target)).revision + 1 }, owner);
-      onChanged?.();
-      await loadPublic(target);
-    } catch (err) { if (isDataOwnerGenerationCurrent(owner)) setError(pluginReviewErrorKey(err)); }
-    finally { if (isDataOwnerGenerationCurrent(owner)) setBusy(false); }
-  }
-  return { target, ...state, loading, ready, error, busy, save, remove,
-    retry: () => setReload(value => value + 1),
-    loadMore: async () => {
-      if (!target || !state.page?.nextCursor || busy) return;
-      setBusy(true);
-      try { await loadPublic(target, state.page.nextCursor); }
-      catch (err) { setError(pluginReviewErrorKey(err)); }
-      finally { setBusy(false); }
-    } };
+  const nextCursor = state.page?.nextCursor;
+  const loadMore = useCallback(async () => {
+    if (!target || !nextCursor || busy || pageFlight.current || snapshot(pluginReviewKey(target)).page?.nextCursor !== nextCursor) return;
+    const owner = getDataOwnerGeneration();
+    const flight = {};
+    pageFlight.current = flight;
+    const current = () => pageFlight.current === flight && isDataOwnerGenerationCurrent(owner);
+    setPageError(null);
+    setLoadingMore(true);
+    try { await loadPublic(target, nextCursor); }
+    catch (err) { if (current()) setPageError(pluginReviewErrorKey(err)); }
+    finally {
+      if (current()) {
+        pageFlight.current = null;
+        setLoadingMore(false);
+      }
+    }
+  }, [target, nextCursor, busy, loadPublic]);
+
+  return { target, ...state, loading, ready, error, busy, loadingMore, pageError, save, loadMore,
+    retry: () => setReload(value => value + 1) };
 }

@@ -1291,6 +1291,292 @@ body.resizing-pane [data-ghost-webview] {
   }
 }
 
+/* Plugin review choreography (DESIGN.md §14.4). Only decoration moves. */
+.plugin-review-motion {
+  --review-travel: 260ms;
+  --review-ease: cubic-bezier(0.22, 0, 0.28, 1);
+  --review-stagger: 22ms;
+  --review-flight-duration: 172ms;
+}
+
+.plugin-review-collapse.plugin-review-collapse {
+  transition-duration: var(--review-travel);
+  transition-timing-function: var(--review-ease);
+}
+
+.plugin-review-collapse > :first-child {
+  transition-duration: var(--review-travel);
+  transition-timing-function: var(--review-ease);
+}
+
+.plugin-review-trigger-glyph,
+.plugin-review-glyph,
+.plugin-review-star {
+  display: inline-flex;
+}
+
+.plugin-review-flight {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  pointer-events: none;
+}
+
+.plugin-review-flight > span {
+  grid-area: 1 / 1;
+  display: inline-flex;
+}
+
+.plugin-review-satellite {
+  width: 0;
+  height: 0;
+  offset-path: var(--review-path);
+  offset-rotate: 0deg;
+}
+
+.plugin-review-satellite > svg {
+  position: absolute;
+  transform: translate(-50%, -50%);
+}
+
+.plugin-review-flight[data-review-flight] .plugin-review-satellite,
+.plugin-review-collapse[data-review-flight] .plugin-review-glyph {
+  --review-delay: calc(var(--review-i) * var(--review-stagger));
+  --review-direction: normal;
+}
+
+.plugin-review-flight:is([data-review-flight='close'], [data-review-flight='saved']) .plugin-review-satellite,
+.plugin-review-collapse:is([data-review-flight='close'], [data-review-flight='saved']) .plugin-review-glyph {
+  --review-delay: calc((4 - var(--review-i)) * var(--review-stagger));
+  --review-direction: reverse;
+}
+
+.plugin-review-flight[data-review-flight] .plugin-review-satellite {
+  animation:
+    plugin-review-travel var(--review-flight-duration) var(--review-ease) var(--review-delay) var(--review-direction) both,
+    plugin-review-travel-ink var(--review-flight-duration) linear var(--review-delay) var(--review-direction) both;
+}
+
+.plugin-review-collapse[data-review-flight] .plugin-review-glyph {
+  animation: plugin-review-land var(--review-flight-duration) linear var(--review-delay) var(--review-direction) both;
+}
+
+.plugin-review-collapse:is([data-review-flight='close'], [data-review-flight='saved']),
+.plugin-review-collapse:is([data-review-flight='close'], [data-review-flight='saved']) > :first-child,
+.plugin-review-motion[data-review-closing='true'] {
+  --review-ease: cubic-bezier(0.72, 0, 0.78, 1);
+}
+
+.plugin-review-saved-star {
+  animation: plugin-review-confirm 260ms var(--review-ease) 90ms both;
+}
+
+.plugin-review-saved-arc {
+  color: var(--status-success);
+  animation: plugin-review-seal 275ms var(--review-ease) 105ms both;
+}
+
+.plugin-review-detail-saved {
+  position: absolute;
+  right: 100%;
+  display: inline-flex;
+  pointer-events: none;
+  color: var(--status-success);
+  animation: plugin-review-confirm var(--review-travel) var(--review-ease) both;
+}
+
+.plugin-detail-reviews-scroll {
+  max-height: min(55dvh, 440px);
+  overflow-y: auto;
+  overscroll-behavior-y: auto;
+  scrollbar-gutter: stable;
+  padding-inline-end: 8px;
+}
+
+@container (min-width: 540px) {
+  .plugin-detail-reviews-scroll { max-height: min(62dvh, 520px); }
+}
+
+.plugin-detail-reviews-scroll[data-scrolled] {
+  mask-image: linear-gradient(transparent 2px, black 16px);
+}
+
+.plugin-review-motion[data-reduced='true'] .plugin-review-detail-saved {
+  animation-duration: var(--motion-instant);
+}
+
+.plugin-review-star {
+  position: relative;
+}
+
+.plugin-review-star[data-preview] svg {
+  animation: plugin-review-ink 62ms ease-out calc(var(--review-i) * 12ms) backwards;
+}
+
+.plugin-review-star[data-pop] {
+  animation: plugin-review-pop 135ms var(--motion-ease-out) calc(var(--review-i) * 26ms) backwards;
+}
+
+.plugin-review-star[data-pop] svg {
+  animation: plugin-review-ink 50ms ease-out calc(var(--review-i) * 26ms) backwards;
+}
+
+.plugin-review-star[data-halo]::after {
+  position: absolute;
+  inset: -2px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  pointer-events: none;
+  content: '';
+  animation: plugin-review-halo 175ms var(--motion-ease-out) calc(var(--review-i) * 26ms) both;
+}
+
+@keyframes plugin-review-travel {
+  from { offset-distance: 0%; transform: scale(0.58); }
+  to { offset-distance: 100%; transform: scale(1); }
+}
+
+@keyframes plugin-review-travel-ink {
+  0%, 100% { opacity: 0; }
+  12%, 76% { opacity: 1; }
+}
+
+@keyframes plugin-review-land {
+  0%, 76% { opacity: 0; }
+  100% { opacity: 1; }
+}
+
+@keyframes plugin-review-reveal {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes plugin-review-confirm {
+  0%, 100% { opacity: 0; }
+  25%, 64% { opacity: 1; }
+}
+
+@keyframes plugin-review-seal {
+  0% { transform: rotate(-100deg) scale(0.75); opacity: 0; }
+  35% { opacity: 0.9; }
+  100% { transform: rotate(130deg) scale(1.1); opacity: 0; }
+}
+
+@keyframes plugin-review-ink {
+  from { fill: transparent; }
+  to { fill: currentColor; }
+}
+
+@keyframes plugin-review-pop {
+  0% { transform: scale(0.92); }
+  55% { transform: scale(1.14); }
+  100% { transform: scale(1); }
+}
+
+@keyframes plugin-review-halo {
+  0% { transform: scale(0.84); opacity: 0.4; }
+  100% { transform: scale(1.25); opacity: 0; }
+}
+
+/* The five-star treatment uses muted solid tones in both themes. */
+[data-review-tone='1'] { --review-hue: color-mix(in srgb, var(--error-fg-strong) 52%, var(--remote-agent-net-accent)); }
+[data-review-tone='2'] { --review-hue: var(--warning-accent); }
+[data-review-tone='3'] { --review-hue: var(--status-success); }
+[data-review-tone='4'] { --review-hue: var(--status-info); }
+[data-review-tone='5'] { --review-hue: var(--remote-agent-net-accent); }
+
+.plugin-review-glyph { position: relative; }
+.plugin-review-color { display: inline-flex; }
+
+:is([data-five-stars='true'] .plugin-review-color,
+    [data-five-stars='true'] .plugin-review-satellite,
+    .plugin-review-trigger-row:has(+ .plugin-review-collapse [data-five-stars='true']) [data-review-flight='open'] .plugin-review-satellite)
+.plugin-review-star-icon {
+  color: color-mix(in srgb, var(--review-hue) 55%, var(--text-tertiary));
+  fill: color-mix(in srgb, currentColor 75%, var(--text-tertiary));
+  filter: drop-shadow(0 0 2px color-mix(in srgb, currentColor 48%, transparent));
+}
+
+[data-five-entered='true']:not([data-reduced='true']) .plugin-review-star-icon {
+  animation: plugin-review-color-in var(--motion-base) var(--motion-ease-move) calc(var(--review-i) * 55ms) backwards;
+}
+
+@keyframes plugin-review-color-in {
+  from { color: var(--text-tertiary); filter: drop-shadow(0 0 0 transparent); }
+}
+
+.plugin-review-five-echo {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 30px;
+  height: 32px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  color: var(--status-success);
+}
+
+.plugin-review-five-echo circle {
+  animation: plugin-review-echo calc(var(--motion-base) * 2.6) var(--motion-ease-out) both;
+}
+
+@keyframes plugin-review-echo {
+  0% { opacity: 0; stroke-dashoffset: 14; }
+  24% { opacity: 0.9; }
+  100% { opacity: 0; stroke-dashoffset: -62; }
+}
+
+.plugin-review-collapse[data-reduced='true'],
+.plugin-review-collapse[data-reduced='true'] > :first-child {
+  transition: none;
+}
+
+.plugin-review-collapse[data-reduced='true'][data-review-flight='open'] {
+  animation: plugin-review-reveal var(--motion-instant) both;
+}
+
+.plugin-review-collapse[data-reduced='true']:is([data-review-flight='close'], [data-review-flight='saved']) {
+  animation: plugin-review-reveal var(--motion-instant) reverse both;
+}
+
+.plugin-review-flight[data-reduced='true'] .plugin-review-saved-star {
+  animation: plugin-review-confirm var(--motion-instant) both;
+}
+
+:is(.plugin-review-trigger-glyph, .plugin-review-flight, .plugin-review-collapse)[data-reduced='true'] .plugin-review-satellite,
+.plugin-review-collapse[data-reduced='true'][data-review-flight] .plugin-review-glyph,
+[data-reduced='true'] .plugin-review-glyph,
+[data-reduced='true'] .plugin-review-star,
+[data-reduced='true'] .plugin-review-star svg,
+[data-reduced='true'] .plugin-review-star::after {
+  animation: none;
+}
+
+[data-reduced='true'] .plugin-review-star::after {
+  content: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-five-entered='true']:not([data-reduced='true']) .plugin-review-star-icon { animation: none; }
+  .plugin-review-five-echo { display: none; }
+  .plugin-review-collapse.plugin-review-collapse,
+  .plugin-review-collapse > :first-child { transition: none; }
+  .plugin-review-flight[data-review-flight] .plugin-review-satellite,
+  .plugin-review-saved-arc,
+  .plugin-review-collapse[data-review-flight] .plugin-review-glyph,
+  .plugin-review-star:is([data-preview], [data-pop]),
+  .plugin-review-star:is([data-preview], [data-pop]) svg,
+  .plugin-review-star[data-halo]::after {
+    animation: none;
+  }
+  .plugin-review-flight[data-review-flight] :is(.plugin-review-satellite, .plugin-review-saved-arc),
+  .plugin-review-star[data-halo]::after {
+    display: none;
+  }
+}
+
 /* Done: pop bounce, stays orange */
 .status-bar-done {
   color: var(--status-bar-accent);

@@ -164,7 +164,8 @@ export function MarketPluginDetailView({
         ) : null}
         {detail.sourceType === 'server' ? <PluginReviewTabs active={tab} onChange={setTab} /> : null}
         {detail.sourceType === 'server' && tab === 'reviews'
-          ? <PluginReviewsSection key={detail.pluginId} request={{ pluginId: detail.pluginId }} name={detail.name} onChanged={onReviewChanged} />
+          ? <PluginReviewsSection key={detail.pluginId} request={{ pluginId: detail.pluginId }} name={detail.name}
+              iconId={detail.ghostId} iconDataUrl={marketIcon.iconDataUrl} onChanged={onReviewChanged} />
           : <MarketPluginDetailBody detail={detail} error={manifest ? null : error} showLoading={showLoading} />}
       </article>
     </main>

@@ -49,6 +49,7 @@ import {
   HistoryViewHandoff,
   type HistoryViewController,
   type HistoryViewSnapshot,
+  type HistoryViewItem,
   renderHistoryView,
   historyPrefetchThreshold,
   historyViewLeaves,
@@ -825,40 +826,64 @@ function collectAssistantsWithFollowingUserBoundary(messages: readonly ChatMessa
 export function collectGhostCallsByUserTurn(
   messages: readonly ChatMessage[],
   isStreaming = false,
+  historyItems: readonly HistoryViewItem<HistoryChatMessage>[] = [],
 ): Map<string, GhostCallSummary> {
-  const out = new Map<string, { ghostIds: Set<string>; pendingGhostIds: Set<string>; running: boolean }>();
+  const leaves = historyViewLeaves(historyItems);
+  const historyMessages = leaves.flatMap(item => item.type === 'messages' ? selectVisibleMessages(item.messages) : []);
+  const callsByUser = new Map<string, Map<string, { ghostId: string; pending: boolean }>>();
+  const historicalCallKeys = new Set<string>();
   // Match the persisted tool-use identity, even when a hidden/empty result arrives
   // after another user message. This is the same settlement criterion as work logs.
-  const results = new Set(messages.filter((m) => m.role === 'tool_result' && m.toolUseId).map((m) => m.toolUseId));
-  let currentUserClientId: string | null = null;
-  for (const [index, m] of messages.entries()) {
+  const results = new Set([...messages, ...historyMessages].filter((m) => m.role === 'tool_result' && m.toolUseId).map((m) => m.toolUseId));
+  const record = (userId: string | null, clientId: string, toolUseId: string | undefined, toolName: string | undefined,
+    input: Record<string, unknown>, returned: boolean, fromHistory = false) => {
+    if (!userId || !isGhostCallToolName(toolName) || typeof input.ghost_id !== 'string') return;
+    const ghostId = ghostSummonInstanceId(input.ghost_id, input.namespace);
+    if (!ghostId) return;
+    const calls = callsByUser.get(userId) ?? new Map<string, { ghostId: string; pending: boolean }>();
+    const key = toolUseId ?? clientId;
+    // The durable page owns this call's user boundary. Its old live body can
+    // temporarily sit after a later user while the display hands off to history.
+    if (!fromHistory && historicalCallKeys.has(key)) return;
+    if (fromHistory) historicalCallKeys.add(key);
+    // Folded and live rows may overlap during handoff. A result only settles its
+    // own call, never another pending call to the same plugin.
+    calls.set(key, { ghostId, pending: !returned && (calls.get(key)?.pending ?? true) });
+    callsByUser.set(userId, calls);
+  };
+  const visit = (m: ChatMessage, userId: string | null, next?: ChatMessage, fromHistory = false): string | null => {
     if (m.role === 'user' && m.delivery !== 'steer') {
       // A new autonomous run must not borrow the preceding human's bubble.
-      currentUserClientId = m.isSyntheticTrigger ? null : m.clientId;
-      continue;
+      return m.isSyntheticTrigger ? null : m.clientId;
     }
-    if (
-      currentUserClientId &&
-      (m.role === 'tool_use' || m.role === 'assistant') &&
-      isGhostCallToolName(m.toolName) &&
-      m.toolInput &&
-      typeof (m.toolInput as Record<string, unknown>).ghost_id === 'string'
-    ) {
-      const input = m.toolInput as Record<string, unknown>;
-      const gid = ghostSummonInstanceId(input.ghost_id as string, input.namespace);
-      if (!gid) continue;
-      const state = out.get(currentUserClientId) ?? { ghostIds: new Set<string>(), pendingGhostIds: new Set<string>(), running: false };
-      state.ghostIds.add(gid);
-      const returned = m.toolUseId
-        ? results.has(m.toolUseId)
-        : messages[index + 1]?.role === 'tool_result';
-      if (!returned) state.pendingGhostIds.add(gid);
-      out.set(currentUserClientId, state);
+    if ((m.role === 'tool_use' || m.role === 'assistant') && m.toolInput) {
+      record(userId, m.clientId, m.toolUseId, m.toolName, m.toolInput as Record<string, unknown>,
+        m.toolUseId ? results.has(m.toolUseId) : next?.role === 'tool_result', fromHistory);
     }
-    if (m.turnCompleted === true || m.role === 'error') currentUserClientId = null;
+    return m.turnCompleted === true || m.role === 'error' ? null : userId;
+  };
+  let historyUser: string | null = null;
+  let historyIndex = 0;
+  for (const item of leaves) {
+    if (item.type === 'messages') {
+      for (const m of selectVisibleMessages(item.messages)) {
+        historyUser = visit(m, historyUser, historyMessages[++historyIndex], true);
+      }
+    } else {
+      for (const call of item.summary.pluginCalls ?? []) {
+        record(historyUser, call.clientId, call.toolUseId, call.toolName,
+          { ghost_id: call.ghostId, namespace: call.namespace }, call.settled || !!(call.toolUseId && results.has(call.toolUseId)), true);
+      }
+    }
   }
-  const active = currentUserClientId ? out.get(currentUserClientId) : undefined;
-  if (active) active.running = isStreaming && active.pendingGhostIds.size > 0;
+  let activeUser: string | null = null;
+  for (const [index, m] of messages.entries()) activeUser = visit(m, activeUser, messages[index + 1]);
+  const out = new Map<string, GhostCallSummary>();
+  for (const [userId, calls] of callsByUser) {
+    const ghostIds = new Set([...calls.values()].map(call => call.ghostId));
+    const pendingGhostIds = new Set([...calls.values()].filter(call => call.pending).map(call => call.ghostId));
+    out.set(userId, { ghostIds, pendingGhostIds, running: isStreaming && userId === activeUser && pendingGhostIds.size > 0 });
+  }
   return out;
 }
 
@@ -6637,11 +6662,12 @@ export function MessageStream({
   // 引用缓存:内容不变时复用上一个 Map 引用——UserMessage 顶层订阅该
   // context,流式期间 messages 每批 delta 都换引用,不缓存会让全部历史
   // 消息每批 token 重渲一遍(ghostCallMapsEqual 注释有完整推导)。
-  // 走可见序列:归属键是**可见的**那条 user 消息(软提示卡挂在它上面),被隐藏的
-  // 子代理 user 行不该成为归属键,否则该 turn 的召唤卡升级不到任何可见气泡上。
+  // History supplies canonical call ownership even when tool bodies stay folded.
+  // Keep the existing visible live-tail order, including remote user reservations;
+  // old live copies cannot lend a historical call to another visible bubble.
   const ghostCallsByUserTurnRaw = useMemo(
-    () => collectGhostCallsByUserTurn(visibleMetadataMessages, isSessionStreaming),
-    [visibleMetadataMessages, isSessionStreaming],
+    () => collectGhostCallsByUserTurn(visibleMetadataMessages, isSessionStreaming, historySnapshot?.items),
+    [visibleMetadataMessages, isSessionStreaming, historySnapshot?.items],
   );
   const ghostCallsCacheRef = useRef(ghostCallsByUserTurnRaw);
   if (!ghostCallMapsEqual(ghostCallsCacheRef.current, ghostCallsByUserTurnRaw)) {

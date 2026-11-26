@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { Star } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { PluginReviewStars } from '@cindy/plugin-protocol';
@@ -6,79 +6,156 @@ import type { PluginReviewTarget, PluginReviewTargetRequest } from '../../../sha
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/input';
 import { ErrorNotice } from '@/components/ui/error-notice';
-import { Tip } from '@/components/ui/tooltip';
 import { Switch } from '@/components/ui/switch';
+import { Spinner } from '@/components/ui/spinner';
+import { Tip } from '@/components/ui/tooltip';
 import { usePluginReviews } from './lib/usePluginReviews';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { useOptionalDataOwnerGeneration } from '@/contexts/AuthContext';
+import { useReducedMotion } from '@/hooks/useReducedMotion';
+
+export function PluginReviewStar({ filled, compact = false }: { filled: boolean; compact?: boolean }) {
+  return <Star size={23} className={compact ? 'plugin-review-star-icon [@container(max-width:249px)]:size-5' : 'plugin-review-star-icon'}
+    fill={filled ? 'currentColor' : 'transparent'} strokeWidth={1.7} />;
+}
 
 interface PluginReviewEditorProps {
   request: PluginReviewTargetRequest | PluginReviewTarget;
   name: string;
-  onCancel: () => void;
   onSaved?: () => void;
+  onRatingRow?: (row: HTMLDivElement | null) => void;
 }
 export function PluginReviewEditor(props: PluginReviewEditorProps) {
   const generation = useOptionalDataOwnerGeneration();
   const owner = getDataOwnerGeneration();
   return <PluginReviewEditorForm key={JSON.stringify([owner.dataOwnerId, owner.generation, generation])} {...props} />;
 }
-function PluginReviewEditorForm({ request, name, onCancel, onSaved }: PluginReviewEditorProps) {
+function PluginReviewEditorForm({ request, name, onSaved, onRatingRow }: PluginReviewEditorProps) {
   const { t } = useTranslation();
+  const reducedMotion = useReducedMotion();
   const state = usePluginReviews(request);
   const [stars, setStars] = useState<PluginReviewStars | 0>(0);
+  const [previewStars, setPreviewStars] = useState<PluginReviewStars | null>(null);
+  const [pulse, setPulse] = useState(0);
+  const [pulsing, setPulsing] = useState(false);
+  const [fiveEntered, setFiveEntered] = useState(false);
   const [text, setText] = useState('');
   const [anonymous, setAnonymous] = useState(true);
+  const [showLoading, setShowLoading] = useState(false);
   const dirty = useRef(false);
   const id = useId();
-  useEffect(() => {
+  const displayedStars = stars === 5 ? stars : previewStars ?? stars;
+  const editable = state.ready && !state.busy && Boolean(state.target?.installedVersion);
+  const changed = !state.review || stars !== state.review.stars
+    || text !== (state.review.text ?? '') || anonymous !== state.review.anonymous;
+  const canSubmit = editable && changed && stars !== 0;
+  const submitLabel = t(state.review ? 'settings.ghosts.reviews.update' : 'settings.ghosts.reviews.submit');
+  const textLabel = t('settings.ghosts.reviews.textOptional');
+  const publicName = !anonymous && state.authorPreview
+    ? t('settings.ghosts.reviews.publicName', { name: state.authorPreview.label }) : undefined;
+  useLayoutEffect(() => {
     if (!state.ready || dirty.current) return;
     setStars(state.review?.stars ?? 0);
     setText(state.review?.text ?? '');
     setAnonymous(state.review?.anonymous ?? true);
   }, [state.ready, state.review]);
-  return <form className="min-w-0 space-y-3 text-[var(--text-primary)]" aria-label={t('settings.ghosts.reviews.reviewPlugin', { name })}
+  useEffect(() => {
+    if (!state.loading) { setShowLoading(false); return; }
+    const timer = setTimeout(() => setShowLoading(true), 300);
+    return () => clearTimeout(timer);
+  }, [state.loading]);
+  useEffect(() => {
+    if (reducedMotion) setFiveEntered(false);
+  }, [reducedMotion]);
+  return <form className="relative flex min-w-0 flex-col gap-3 text-[var(--text-primary)] [container-type:inline-size]" aria-label={t('settings.ghosts.reviews.reviewPlugin', { name })}
+    aria-busy={state.loading || state.busy}
+    onKeyDown={event => {
+      const target = event.target;
+      if (!(target instanceof HTMLTextAreaElement) && !(target instanceof HTMLButtonElement && target.getAttribute('role') === 'radio')) return;
+      if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey
+        || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+      event.preventDefault();
+      if (!event.repeat && canSubmit) event.currentTarget.requestSubmit();
+    }}
     onSubmit={async event => {
       event.preventDefault();
-      if (stars && await state.save(stars, text, anonymous)) onSaved?.();
+      if (canSubmit && stars && await state.save(stars, text, anonymous)) onSaved?.();
     }}>
-    <div className="flex flex-wrap items-baseline justify-between gap-2">
-      <h3 className="text-13 font-medium">{t('settings.ghosts.reviews.reviewPlugin', { name })}</h3>
-      {state.target?.installedVersion ? <span className="font-mono text-11 text-[var(--text-tertiary)]">v{state.target.installedVersion}</span> : null}
+    <div className={state.loading ? 'invisible space-y-3' : 'space-y-3'} aria-hidden={state.loading || undefined}>
+      {state.error ? <ErrorNotice role="alert" message={t(state.error)} actions={
+        <Button size="sm" onClick={state.retry}>{t('settings.ghosts.remote.retry')}</Button>
+      } /> : null}
+      {!state.loading && state.target && !state.target.installedVersion ? <p className="text-12 text-[var(--text-secondary)]">{t('settings.ghosts.reviews.notInstalled')}</p> : null}
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-1">
+        <div ref={onRatingRow} role="radiogroup" aria-label={t('settings.ghosts.reviews.rating')} className="relative flex shrink-0"
+          data-reduced={reducedMotion || undefined}
+          data-five-stars={stars === 5 || undefined}
+          data-five-entered={fiveEntered && !reducedMotion || undefined}
+          onPointerLeave={() => setPreviewStars(null)}>
+          {([1, 2, 3, 4, 5] as const).map(value => <Button key={value} size="md" variant="secondary" tone="quiet" className="w-7 px-0 [@container(max-width:249px)]:w-6 [@container(min-width:360px)]:w-8" type="button" role="radio"
+              aria-label={t('settings.ghosts.reviews.stars', { count: value })} aria-checked={stars === value}
+              disabled={!editable}
+              onPointerEnter={event => {
+                if (event.pointerType !== 'touch' && editable) {
+                  setPulsing(false);
+                  setPreviewStars(value);
+                }
+              }}
+              onFocus={() => { setPulsing(false); setPreviewStars(value); }} onBlur={() => setPreviewStars(null)}
+              onClick={() => {
+                dirty.current = true;
+                setPreviewStars(null);
+                if (value === stars) return;
+                setFiveEntered(value === 5 && !reducedMotion);
+                setStars(value);
+                setPulse(sequence => sequence + 1);
+                setPulsing(value !== 5);
+              }}>
+              <span className="plugin-review-glyph" data-review-tone={value} style={{ '--review-i': value - 1 } as CSSProperties} aria-hidden="true">
+                <span className="plugin-review-color"><span key={pulse} className="plugin-review-star"
+                  data-preview={previewStars !== null && value <= previewStars && value > stars || undefined}
+                  data-pop={pulsing && value <= stars || undefined}
+                  data-halo={pulsing && value === stars || undefined}>
+                  <PluginReviewStar compact filled={value <= displayedStars} />
+                </span></span>
+                {value === 5 && fiveEntered && !reducedMotion ? <svg className="plugin-review-five-echo" viewBox="0 0 30 32" fill="none"
+                  onAnimationEnd={() => setFiveEntered(false)}>
+                  <circle cx="15" cy="16" r="13" pathLength="100" stroke="currentColor" strokeWidth="1.05" strokeDasharray="22 78" strokeLinecap="round" />
+                </svg> : null}
+              </span>
+            </Button>)}
+        </div>
+        <div className="ml-auto flex min-w-0 max-w-full items-center justify-end gap-0.5 text-11 text-[var(--text-secondary)]">
+          {state.target?.installedVersion ? <>
+            <span className="truncate font-mono text-[var(--text-tertiary)]" title={`v${state.target.installedVersion}`}>v{state.target.installedVersion}</span>
+            <span aria-hidden="true" className="text-[var(--text-tertiary)]">·</span>
+          </> : null}
+          <Tip text={publicName ?? t('settings.ghosts.reviews.anonymousToggle')}>
+            <label className="inline-flex shrink-0 items-center gap-1" htmlFor={`${id}-anonymous`}>
+              <Switch id={`${id}-anonymous`} checked={anonymous} disabled={!editable}
+                aria-describedby={publicName ? `${id}-public` : undefined}
+                onCheckedChange={value => { dirty.current = true; setAnonymous(value); }} />
+              <span className="[@container(max-width:232px)]:sr-only">{t('settings.ghosts.reviews.anonymousToggle')}</span>
+            </label>
+          </Tip>
+          {publicName ? <span id={`${id}-public`} className="sr-only">{publicName}</span> : null}
+          <Button type="submit" size="sm" className={canSubmit
+            ? [
+              'ml-1 whitespace-nowrap px-2.5 [--button-face-bg:var(--send-btn-bg)] [--button-face-border:transparent] text-[var(--send-btn-icon)]',
+              'enabled:[&:not([aria-disabled=true])]:hover:[--button-face-bg:var(--send-btn-hover-bg)] enabled:[&:not([aria-disabled=true])]:hover:[--button-face-border:transparent]',
+              'enabled:[&:not([aria-disabled=true])]:active:[--button-face-bg:var(--send-btn-pressed-bg)] enabled:[&:not([aria-disabled=true])]:active:[--button-face-border:transparent]',
+            ].join(' ')
+            : 'ml-1 whitespace-nowrap px-2.5'}
+            loading={state.busy} disabled={!canSubmit}>
+            {submitLabel}
+          </Button>
+        </div>
+      </div>
+      <Textarea aria-label={textLabel} placeholder={textLabel} rows={2} maxLength={500} value={text} disabled={!editable}
+        onChange={value => { dirty.current = true; setText(value); }} className="block w-full resize-none" />
     </div>
-    {state.loading ? <p role="status" className="text-12 text-[var(--text-tertiary)]">{t('settings.ghosts.reviews.loading')}</p> : null}
-    {state.error ? <ErrorNotice role="alert" message={t(state.error)} actions={
-      <Button size="sm" onClick={state.retry}>{t('settings.ghosts.remote.retry')}</Button>
-    } /> : null}
-    {!state.loading && state.target && !state.target.installedVersion ? <p className="text-12 text-[var(--text-secondary)]">{t('settings.ghosts.reviews.notInstalled')}</p> : null}
-    <div role="radiogroup" aria-label={t('settings.ghosts.reviews.rating')} className="flex w-fit gap-1">
-      {([1, 2, 3, 4, 5] as const).map(value => <Tip key={value} text={t('settings.ghosts.reviews.stars', { count: value })}>
-        <Button size="lg" variant="secondary" tone="quiet" className="w-9 px-0" type="button" role="radio"
-          aria-label={t('settings.ghosts.reviews.stars', { count: value })} aria-checked={stars === value}
-          disabled={!state.ready || state.busy || !state.target?.installedVersion}
-          onClick={() => { dirty.current = true; setStars(value); }}>
-          <Star size={23} fill={value <= stars ? 'currentColor' : 'none'} strokeWidth={1.7} aria-hidden="true" />
-        </Button>
-      </Tip>)}
-    </div>
-    <div className="space-y-1.5">
-      <label htmlFor={id} className="text-12 text-[var(--text-secondary)]">{t('settings.ghosts.reviews.textOptional')}</label>
-      <Textarea id={id} rows={2} maxLength={500} value={text} disabled={!state.ready || state.busy || !state.target?.installedVersion}
-        onChange={value => { dirty.current = true; setText(value); }} className="w-full" />
-    </div>
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-12 text-[var(--text-secondary)]">
-      <label className="inline-flex items-center gap-2" htmlFor={`${id}-anonymous`}>
-        <Switch id={`${id}-anonymous`} checked={anonymous} disabled={!state.ready || state.busy || !state.target?.installedVersion}
-          onCheckedChange={value => { dirty.current = true; setAnonymous(value); }} />
-        {t('settings.ghosts.reviews.anonymousToggle')}
-      </label>
-      {!anonymous && state.authorPreview ? <span className="break-words">{t('settings.ghosts.reviews.publicName', { name: state.authorPreview.label })}</span> : null}
-    </div>
-    <div className="flex justify-end gap-2">
-      <Button type="button" size="sm" variant="secondary" tone="quiet" onClick={onCancel} disabled={state.busy}>{t('settings.ghosts.reviews.cancel')}</Button>
-      <Button type="submit" size="sm" loading={state.busy} disabled={!stars || !state.ready || !state.target?.installedVersion}>
-        {t(state.review ? 'settings.ghosts.reviews.update' : 'settings.ghosts.reviews.submit')}
-      </Button>
-    </div>
+    {state.loading && showLoading ? <div role="status" className="pointer-events-none absolute inset-0 flex items-center justify-center gap-2 text-12 text-[var(--text-tertiary)]">
+      <Spinner size={16} />{t('settings.ghosts.reviews.loading')}
+    </div> : null}
   </form>;
 }

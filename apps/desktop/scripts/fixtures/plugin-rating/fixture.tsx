@@ -30,11 +30,20 @@ setDataOwnerGeneration('fixture-owner', 1);
 
 void mountPage({
   host: ctx => {
-    const mode = ctx.case === 'default' ? 'card' : ctx.case.replace(/-narrow$/, '');
+    const mode = ctx.case === 'default' ? 'card' : ctx.case.replace(/(?:-(?:narrow|loading|motion|reduced|submit))+$/, '');
     let review = mode === 'empty' ? null : contract.created.review;
     let summary = mode === 'empty' ? { average: null, count: 0, distribution: { '1': 0, '2': 0, '3': 0, '4': 0, '5': 0 } } : contract.created.summary;
     const counters = { target: 0, mine: 0, writes: 0, public: 0 };
-    Object.assign(window, { __ratingFixture: counters });
+    const paged = ctx.case.startsWith('installed-paged');
+    const samples = paged ? Array.from({ length: 25 }, (_, index) => ({
+      ...contract.created.review, id: 'demo-' + index, stars: 5 as const,
+      text: '可以直接追踪调用入口和相关提交，切换仓库时也能保留阅读位置。',
+      anonymous: index % 2 === 1,
+      author: { label: index % 2 ? '用户' : '林柏', avatarUrl: null },
+      updatedAt: new Date(Date.UTC(2026, 10, 19 - index)).toISOString(),
+    })) : [];
+    let finishMine: (() => void) | undefined;
+    Object.assign(window, { __ratingFixture: counters, __ratingFinishMine: () => finishMine?.() });
     return {
       ghosts: { listSync: () => ({ ghosts }), onChanged: subscription('ghostsChanged'), listBackgroundTasks: async () => ({ items: [] }) },
       pluginMarket: {
@@ -43,20 +52,33 @@ void mountPage({
           return { ...reviewSource, pluginId: request.pluginId ?? (request.instanceId?.includes('repository') ? `c${'b'.repeat(24)}` : pluginId),
             installedVersion: mode === 'market' ? null : request.instanceId?.includes('repository') ? '2.0.0' : '1.0.0' };
         },
-        myReview: async (target: PluginReviewTarget) => { counters.mine++; return { review: target.pluginId === pluginId ? review : null, authorPreview: { label: 'Example User', avatarUrl: null } }; },
-        reviews: async () => { counters.public++; return { items: review ? [review] : [], nextCursor: null, summary }; },
+        myReview: async (target: PluginReviewTarget) => {
+          counters.mine++;
+          if (ctx.case.includes('-loading')) await new Promise<void>(resolve => { finishMine = resolve; });
+          return { review: target.pluginId === pluginId ? review : null, authorPreview: { label: 'Example User', avatarUrl: null } };
+        },
+        reviews: async (_target: PluginReviewTarget, cursor: string | null) => {
+          counters.public++;
+          if (paged) return { items: cursor ? samples.slice(19) : samples.slice(0, 20),
+            nextCursor: cursor ? null : 'next-20', summary: { average: 5, count: 25, distribution: { '1': 0, '2': 0, '3': 0, '4': 0, '5': 25 } } };
+          return { items: review ? [review] : [], nextCursor: null, summary };
+        },
         putMyReview: async (target: PluginReviewTarget, input: { anonymous: boolean; stars: 1 | 2 | 3 | 4 | 5; text: string }) => {
           counters.writes++;
+          const distribution = { ...summary.distribution };
+          const count = summary.count + (review ? 0 : 1);
+          if (review) distribution[review.stars]--;
+          distribution[input.stars]++;
           review = { ...contract.created.review, ...input, version: target.installedVersion ?? '1.0.0',
             author: { label: input.anonymous ? 'Anonymous' : 'Example User', avatarUrl: null }, updatedAt: '2026-11-17T01:00:00.000Z' };
-          summary = { average: input.stars, count: 1, distribution: { '1': 0, '2': 0, '3': 0, '4': 0, '5': 0, [String(input.stars)]: 1 } };
+          const total = Object.entries(distribution).reduce((sum, [stars, votes]) => sum + Number(stars) * votes, 0);
+          summary = { average: total / count, count, distribution };
           return { review, summary };
         },
-        deleteMyReview: async () => { counters.writes++; review = null; summary = { average: null, count: 0, distribution: { '1': 0, '2': 0, '3': 0, '4': 0, '5': 0 } }; },
       },
     };
   },
-  render: ctx => { const mode = ctx.case === 'default' ? 'card' : ctx.case.replace(/-narrow$/, ''); return <div className="h-full min-w-0 bg-[var(--surface)] text-[var(--text-primary)]">
+  render: ctx => { const mode = ctx.case === 'default' ? 'card' : ctx.case.replace(/(?:-(?:narrow|loading|motion|reduced|submit))+$/, ''); return <div className="h-full min-w-0 bg-[var(--surface)] text-[var(--text-primary)]">
     <p className="px-4 pt-3 text-11 text-[var(--text-tertiary)]">验收样本 · 模拟评价数据</p>
     {['card', 'multi'].includes(mode) ? <div className="mx-auto max-w-[600px] p-4">
       <GhostFulfillmentContext.Provider value={new Map([['fixture-message', { ghostIds: new Set(mode === 'multi' ? ghosts.map(g => g.instanceKey!) : [ghosts[0].instanceKey!]),

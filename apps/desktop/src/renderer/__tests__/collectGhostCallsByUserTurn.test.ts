@@ -9,7 +9,9 @@
 
 import { describe, expect, it } from 'vitest';
 import { buildRenderItems, collectGhostCallsByUserTurn, ghostCallMapsEqual } from '../components/chat/MessageStream';
-import type { ChatMessage } from '@/lib/makerChatStore';
+import type { ChatMessage, HistoryChatMessage } from '@/lib/makerChatStore';
+import type { HistoryPluginCall, HistoryViewItem } from '@cindy/maker-shared/message-window';
+import { projectRemoteUsers } from '@/lib/remoteUserHandoff';
 
 const user = (clientId: string, extra: Partial<ChatMessage> = {}): ChatMessage =>
   ({ clientId, role: 'user', content: clientId, isStreaming: false, ...extra }) as ChatMessage;
@@ -23,6 +25,69 @@ const ghostCall = (clientId: string, ghostId: string, toolName = 'mcp__cindy__gh
     toolName,
     toolInput: { ghost_id: ghostId, tool: 'gen_image' },
   }) as ChatMessage;
+
+// Production collector: folded history previously had no tools in raw messages,
+// and completing a live turn moved its seal ahead of unborrowed tools. Existing
+// tests use full chronological transcripts only. Minimal input: user, work, seal;
+// unit, no IO. Summary metadata is the same optional DTO as the host page.
+describe('plugin annotation survives history ownership', () => {
+  function history(calls: HistoryPluginCall[], boundary = user('u1')): HistoryViewItem<HistoryChatMessage>[] {
+    const source = (message: ChatMessage): HistoryChatMessage => ({ ...message, id: message.clientId, createdAt: '2026-11-17T00:00:00.000Z' });
+    return [
+      { type: 'messages', key: boundary.clientId, messages: [source(boundary)] },
+      { type: 'work', key: 'work', summary: { key: 'work', firstMessageId: 'c1', lastMessageId: 'r2',
+        startedAtMs: 1, endedAtMs: 2, isStreaming: false, messageCount: 4, toolCount: calls.length,
+        revision: 'done', pluginCalls: calls } },
+      { type: 'messages', key: 'done', messages: [source({ clientId: 'done', role: 'assistant', content: 'Done', turnCompleted: true })] },
+    ];
+  }
+  const call = (clientId: string, namespace: string | null, settled = true): HistoryPluginCall => ({
+    clientId, toolUseId: clientId, toolName: 'mcp:cindy:ghost_call', ghostId: 'helper', namespace, settled,
+  });
+
+  it('restores separate root and organization calls from folded metadata without loading details', () => {
+    const page = history([call('c1', null), call('c2', 'acme')]);
+    const raw = [user('u1'), { clientId: 'done', role: 'assistant', content: 'Done', turnCompleted: true } as ChatMessage];
+    const state = collectGhostCallsByUserTurn(raw, false, page).get('u1');
+    expect([...(state?.ghostIds ?? [])]).toEqual(['_root__helper', '_ns__acme__helper']);
+    expect(state?.running).toBe(false);
+    expect(state?.pendingGhostIds.size).toBe(0);
+  });
+
+  it('merges raw and folded evidence by call identity without settling another call to the same plugin', () => {
+    const page = history([call('c1', null), call('c2', null, false), call('c3', 'acme')]);
+    const raw = [user('u1'), { ...ghostCall('c1', 'helper', 'mcp:cindy:ghost_call'), toolUseId: 'c1',
+      toolInput: { ghost_id: 'helper', namespace: null } },
+      { ...ghostCall('c2', 'helper', 'mcp:cindy:ghost_call'), toolUseId: 'c2', toolInput: { ghost_id: 'helper', namespace: null } }];
+    const state = collectGhostCallsByUserTurn(raw, true, page).get('u1');
+    expect([...(state?.ghostIds ?? [])]).toEqual(['_root__helper', '_ns__acme__helper']);
+    expect([...(state?.pendingGhostIds ?? [])]).toEqual(['_root__helper']);
+    expect(state?.running).toBe(true);
+    const result: ChatMessage = { clientId: 'r2', role: 'tool_result', toolUseId: 'c2', content: '' };
+    expect(collectGhostCallsByUserTurn([...raw, result], true, page).get('u1')?.pendingGhostIds.size).toBe(0);
+  });
+
+  it('does not lend a folded autonomous run to the preceding human or accept unknown tool identities', () => {
+    const page = history([call('c1', null)], user('automatic', { isSyntheticTrigger: true }));
+    expect(collectGhostCallsByUserTurn([user('earlier')], false, page).size).toBe(0);
+    const unknown = { ...call('other', null), toolName: 'mcp:another:ghost_call' };
+    expect(collectGhostCallsByUserTurn([user('u1')], false, history([unknown])).size).toBe(0);
+  });
+
+  it('keeps historical call ownership when the display handoff moves an old tool behind the next user', () => {
+    const page = history([call('c1', null)]);
+    const next = { ...user('u2'), id: 'u2', createdAt: '2026-11-17T00:00:01.000Z' };
+    page.push({ type: 'messages', key: 'u2', messages: [next] });
+    const raw = [user('u1'), { ...ghostCall('c1', 'helper', 'mcp:cindy:ghost_call'), toolUseId: 'c1',
+      toolInput: { ghost_id: 'helper', namespace: null } },
+      { clientId: 'done', role: 'assistant', content: 'Done', turnCompleted: true } as ChatMessage, next];
+    const display = projectRemoteUsers(raw, new Set(['u1', 'done', 'u2']));
+    const states = collectGhostCallsByUserTurn(display, true, page);
+    expect([...(states.get('u1')?.ghostIds ?? [])]).toEqual(['_root__helper']);
+    expect(states.get('u1')?.running).toBe(false);
+    expect(states.has('u2')).toBe(false);
+  });
+});
 
 /**
  * 测试价值：生产 collector 必须让气泡在结果到达后停止，而非等待整轮结束（#9235）。
