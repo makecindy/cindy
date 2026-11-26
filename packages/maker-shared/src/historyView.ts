@@ -42,6 +42,7 @@ export interface HistoryFileArtifact {
 /** Plugin-call identity only; never tool arguments or result bodies. */
 export interface HistoryPluginCall {
   clientId: string;
+  replyToClientId?: string;
   toolName: string;
   toolUseId?: string;
   ghostId: string;

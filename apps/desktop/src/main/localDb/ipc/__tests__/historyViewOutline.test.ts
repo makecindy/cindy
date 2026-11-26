@@ -47,6 +47,9 @@ describe('SQLite history outline', () => {
         expect(toolName === 'cindy_mcp_call_tool' ? result.input.args : result.input).toEqual(target);
         expect(JSON.stringify(result)).not.toContain('secret');
         expect(JSON.stringify(result).length).toBeLessThan(250);
+        const outlined = withHistoryArtifacts({ id: 'call', clientId: 'call', role: 'tool_use',
+          content: result, createdAt: '', agentMeta: { replyToClientId: 'origin', sdkSessionId: 'sdk' } });
+        expect(outlined.agentMeta).toEqual({ replyToClientId: 'origin' });
       }
     },
   );

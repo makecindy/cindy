@@ -1,13 +1,13 @@
 # 插件调用摘要的历史元数据
 
 `local-db:messages:view` 的叶子 `HistoryWorkSummary` 可选增加 `pluginCalls`，
-每项只带 `clientId`、`toolName`、可选 `toolUseId`、`ghostId`、可选 `namespace`
+每项只带 `clientId`、可选 `replyToClientId`、`toolName`、可选 `toolUseId`、`ghostId`、可选 `namespace`
 和 `settled`。不包含插件参数、结果正文或署名信息；子代理内部调用不提升到主任务摘要。
 省略 namespace 保留旧消息未限定身份，显式 null 表示根命名空间，两者不能互换。
 
 元数据由现有 SQL outline 和共享历史投影生成，随既有分页、revision、增量和缓存传输，
-不新增读取、轮询、channel、批准或数据库 migration。Renderer 先按历史页的顺序确定
-调用归属，再合并可见实时尾部；已被历史接管的同一调用不因旧 live 副本换位置而改归属。
+不新增读取、轮询、channel、批准或数据库 migration。Renderer 优先使用显式归属，旧调用才依历史页顺序，
+再合并原始顺序中的可见实时尾部；已被历史接管的同一调用不因旧 live 副本换位置而改归属。
 完成状态按调用 ID 合并，不把同插件的另一次未完成调用标为已完成。
 
 旧客户端忽略可选字段；旧 Host 不返回它，新客户端继续原有工具明细路径，未加载的旧端

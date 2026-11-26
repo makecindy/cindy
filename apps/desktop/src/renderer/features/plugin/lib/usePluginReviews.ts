@@ -66,16 +66,17 @@ export function pluginReviewErrorKey(error: unknown): string {
 }
 
 /** No network: rows consume the authorized list DTO and explicit successful mutations only. */
-export function usePluginRatingStatistics(item: PluginMarketItem): PluginRatingStatistics | undefined {
+export function usePluginRatingStatistics(item: PluginMarketItem | null | undefined): PluginRatingStatistics | undefined {
   useOptionalDataOwnerGeneration();
-  const key = item.reviewSource ? pluginReviewKey({ ...item.reviewSource, pluginId: item.pluginId }) : null;
+  const key = item?.reviewSource ? pluginReviewKey({ ...item.reviewSource, pluginId: item.pluginId }) : null;
   const state = useSyncExternalStore(useCallback(cb => subscribe(key, cb), [key]), useCallback(() => snapshot(key), [key]));
-  const observed = useRef({ catalog: item.ratingStatistics, ignoredSummary: undefined as PluginRatingSummary | undefined });
+  const catalog = item?.ratingStatistics;
+  const observed = useRef({ catalog, ignoredSummary: undefined as PluginRatingSummary | undefined });
   // A refreshed list/detail DTO supersedes an older local mutation projection.
-  if (observed.current.catalog !== item.ratingStatistics) {
-    observed.current = { catalog: item.ratingStatistics, ignoredSummary: state.summary };
+  if (observed.current.catalog !== catalog) {
+    observed.current = { catalog, ignoredSummary: state.summary };
   }
-  return state.summary !== observed.current.ignoredSummary ? state.summary ?? item.ratingStatistics : item.ratingStatistics;
+  return state.summary !== observed.current.ignoredSummary ? state.summary ?? catalog : catalog;
 }
 
 /** Mounted only inside an explicitly opened review surface. No persistent second source of truth. */

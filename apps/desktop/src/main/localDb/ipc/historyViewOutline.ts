@@ -149,11 +149,15 @@ export function historyOutlineContentStamp(): SQL<string> {
 /** File content/patches never cross the outline query; commands yield only paths on the wire. */
 export function withHistoryArtifacts<T extends HistoryMessageSource>(row: T): T & Pick<HistoryMessageSource, 'historyArtifacts'> {
   // SDK routing/usage bookkeeping is repeated on thousands of hidden child rows.
-  // It has no grouping meaning, but used to exhaust the scan's byte budget before
-  // reaching their Agent header. Full bodies and metadata still come from hydrate.
+  // Keep explicit turn ownership only for folded plugin calls. Other SDK
+  // bookkeeping still stays out of the outline scan budget.
   if (row.agentMeta) {
     const { uuid: _uuid, sdkSessionId: _sdkSessionId, requestId: _requestId,
-      replyToClientId: _replyToClientId, usage: _usage, ...agentMeta } = row.agentMeta as Record<string, unknown>;
+      replyToClientId, usage: _usage, ...agentMeta } = row.agentMeta as Record<string, unknown>;
+    if (typeof replyToClientId === 'string' && row.role === 'tool_use'
+      && GHOST_CALL_TOOL_NAMES.some(name => name === parseMessageToolUse(row).toolName)) {
+      agentMeta.replyToClientId = replyToClientId;
+    }
     row = { ...row, agentMeta };
   }
   if (row.role !== 'tool_use') return row;
