@@ -90,6 +90,15 @@ const appRows = () => [...document.querySelectorAll('[data-im-bot-app]')].map((r
 
 describe('ImBotSection', () => {
   beforeEach(() => {
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: {
+        feishuBot: {
+          onRegistrationStatus: vi.fn(() => () => {}),
+          registrationCancel: vi.fn(async () => ({ ok: true })),
+        },
+      },
+    });
     authState.mode = 'cloud';
     officialShows.length = 0;
     Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
