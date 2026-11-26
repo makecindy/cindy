@@ -5656,6 +5656,12 @@
         "hint": "Envía un mensaje privado a través del bot de Feishu o Lark vinculado; solo cuando la ventana no tiene el foco.",
         "disabledHint": "Primero configure el bot y envíele un mensaje directo una vez para completar la vinculación."
       },
+      "replyFormat": {
+        "label": "Formato de respuesta",
+        "card": "Tarjeta",
+        "text": "Texto sin formato",
+        "hint": "El texto sin formato envía toda la respuesta en un solo mensaje, sin el registro de actividad. Las tarjetas de permisos y comandos siguen funcionando."
+      },
       "bind": "Vincular",
       "qr": {
         "description": "Escanea el código con Feishu o Lark, o abre el enlace de autorización. Confirma para conectar tu bot automáticamente.",

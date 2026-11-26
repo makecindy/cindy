@@ -32,6 +32,7 @@ import { ImChatSettingsCard } from './ImChatSettingsSection';
 import { ImBotDefaultsCard } from './ImChannelProjectRows';
 import { ImReplyTargetField, useImReplyTarget } from './ImReplyTargetField';
 import { FeishuBotQrConfig } from './FeishuBotQrConfig';
+import { FeishuReplyFormatSection } from './FeishuReplyFormatSection';
 
 const APP_LAUNCHER_URL: Record<FeishuBotService, string> = {
   feishu: 'https://open.feishu.cn/page/launcher?from=backend_oneclick',
@@ -99,6 +100,8 @@ export function FeishuBotSection({
       }
       notificationSettings={
         <>
+          <FeishuReplyFormatSection />
+          <div className="h-px w-full bg-[var(--border-default)]" />
           <ImChatSettingsCard channel="feishu" />
           <div className="h-px w-full bg-[var(--border-default)]" />
           <FeishuBotNotificationSection />
