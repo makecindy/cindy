@@ -12,7 +12,7 @@ export type CustomExistingResult =
   | { ok: true; meta: CustomExistingMeta; usage: CustomExistingUsage | null }
   | { ok: false; code: 'UNSUPPORTED' | 'IO' | 'INVALID' | 'MISSING' | 'CORRUPT' };
 
-const HELPER_TIMEOUT_MS = 15_000;
+const HELPER_TIMEOUT_MS = 45_000;
 const SYS_OPENAT = 463;
 const SYS_MKDIRAT = 475;
 const SYS_FSYNC = 95;

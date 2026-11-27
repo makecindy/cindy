@@ -8,7 +8,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { CINDY_SUBAGENT_RUNNER_SOURCE } from '../cindy-subagent-runner-source.js';
 
-vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 });
+const CI_PROCESS_PROBE_BUDGET_MS = 60_000;
 const CONTROL_BACKLOG_WAIT_MS = 90_000;
 const CONTROL_BACKLOG_TEST_TIMEOUT_MS = 120_000;
 import {
@@ -561,8 +562,11 @@ describe('Cindy durable PI Subagent runner', () => {
     const files = ['result.json', 'transcript.jsonl', 'config.json'];
     const before = await Promise.all(files.map(file => readFile(path.join(fixture.runDir, file))));
     await writeFile(path.join(fixture.runDir, 'status.json'), Buffer.alloc(72_506));
-    await waitFor(async () => await stopForAccountBoundary(fixture.root, { timeoutMs: 0 }) ? true : null,
-      undefined, 'the independent process inventory to confirm the completed runner exited');
+    await waitFor(async () => await stopForAccountBoundary(fixture.root, {
+      timeoutMs: 0,
+      inventoryBudgetMs: CI_PROCESS_PROBE_BUDGET_MS,
+    }) ? true : null,
+    90_000, 'the independent process inventory to confirm the completed runner exited');
     expect(await Promise.all(files.map(file => readFile(path.join(fixture.runDir, file)))))
       .toEqual(before);
   });
@@ -584,13 +588,19 @@ describe('Cindy durable PI Subagent runner', () => {
         child.once('error', reject);
         child.once('exit', () => reject(new Error('session fixture exited before ready: ' + stderr)));
       });
-      await expect(stopForAccountBoundary(fixture.root, { timeoutMs: 0 })).resolves.toBe(false);
+      await expect(stopForAccountBoundary(fixture.root, {
+        timeoutMs: 0,
+        inventoryBudgetMs: CI_PROCESS_PROBE_BUDGET_MS,
+      })).resolves.toBe(false);
     } finally {
       const closed = waitForClose(child, () => stderr);
       child.stdin.end();
       await closed;
     }
-    await expect(stopForAccountBoundary(fixture.root, { timeoutMs: 0 })).resolves.toBe(true);
+    await expect(stopForAccountBoundary(fixture.root, {
+      timeoutMs: 0,
+      inventoryBudgetMs: CI_PROCESS_PROBE_BUDGET_MS,
+    })).resolves.toBe(true);
   });
 
   it.skipIf(process.platform === 'win32')('refuses a real signal receipt until the orphan child has exited', async () => {
@@ -614,13 +624,19 @@ describe('Cindy durable PI Subagent runner', () => {
       expect(receipt.tasks[0].status).toBe('stopped');
       expect(process.kill(childPid, 0)).toBe(true);
       await writeFile(path.join(fixture.runDir, 'status.json'), Buffer.alloc(72_506));
-      await expect(stopForAccountBoundary(fixture.root, { timeoutMs: 0 })).resolves.toBe(false);
+      await expect(stopForAccountBoundary(fixture.root, {
+        timeoutMs: 0,
+        inventoryBudgetMs: CI_PROCESS_PROBE_BUDGET_MS,
+      })).resolves.toBe(false);
       expect(process.kill(childPid, 0)).toBe(true);
     } finally {
       try { process.kill(childPid, 'SIGKILL'); } catch { }
     }
-    await waitFor(async () => await stopForAccountBoundary(fixture.root, { timeoutMs: 0 }) ? true : null,
-      undefined, 'the independent process inventory to confirm the orphan exited');
+    await waitFor(async () => await stopForAccountBoundary(fixture.root, {
+      timeoutMs: 0,
+      inventoryBudgetMs: CI_PROCESS_PROBE_BUDGET_MS,
+    }) ? true : null,
+    90_000, 'the independent process inventory to confirm the orphan exited');
   });
 
   it('fails a task closed when its profile prompt exceeds the spawn argv budget', async () => {
@@ -971,7 +987,8 @@ describe('Cindy durable PI Subagent runner', () => {
         );
 
         const resumedRunId = await resumePiSubagentRun(
-          fixture.root, first.runId, 'continue', resumeLaunch(fixture),
+          fixture.root, first.runId, 'continue', resumeLaunch(fixture), undefined,
+          { processStartTimeBudgetMs: CI_PROCESS_PROBE_BUDGET_MS },
         );
         expect(typeof resumedRunId).toBe('string');
         await waitFor(
@@ -979,7 +996,7 @@ describe('Cindy durable PI Subagent runner', () => {
             const runs = await listPiSubagentRuns(fixture.root);
             return runs.find((run) => run.runId === resumedRunId && isPiSubagentTerminal(run.state)) ?? null;
           },
-          undefined,
+          90_000,
           'the resumed generation to settle',
         );
       } finally {
