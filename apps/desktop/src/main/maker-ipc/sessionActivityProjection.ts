@@ -18,12 +18,26 @@ export function setSessionActivityProvisioningLookup(lookup: ProvisioningLookup 
   provisioningSnapshotLookup = lookup;
 }
 
+/**
+ * 默认探针：maker-core 里这一轮的实时状态，与 `maker:list-active` 的 isTurnRunning 同一来源。
+ * 懒加载避免模块初始化时就依赖 maker 宿主；Host 客户端模式下拿不到就按「没在跑」。
+ */
+async function defaultIsTurnRunning(sessionId: string): Promise<boolean> {
+  try {
+    const { getMaker } = await import('../maker-host/index.js');
+    return getMaker().getSession(sessionId)?.isTurnRunning() === true;
+  } catch {
+    return false;
+  }
+}
+
 const readDefaultSessionActivity = createSessionActivityReader({
   getLiveSnapshot: (sessionId) =>
     getAgentIslandService()?.getSessionActivitySnapshot(sessionId) ?? null,
   getProvisioningSnapshot: (sessionId) => provisioningSnapshotLookup?.(sessionId) ?? null,
   getPersistedFacts: readPersistedSessionActivityFacts,
   getLatestTerminal: readLatestSessionTerminal,
+  isTurnRunning: defaultIsTurnRunning,
 });
 
 /** Main-owned canonical activity read shared by UI-backed state and MCP probes. */
@@ -49,5 +63,6 @@ export function createCanonicalSessionActivityBatchReader(
     getProvisioningSnapshot: (sessionId) => provisioningSnapshotLookup?.(sessionId) ?? null,
     getPersistedFacts: async (sessionId) => persisted.get(sessionId) ?? null,
     getLatestTerminal,
+    isTurnRunning: defaultIsTurnRunning,
   });
 }
