@@ -203,7 +203,7 @@ function applyVibrancyToWindow(win: BrowserWindow, familyId: string, isDark: boo
   const requested = resolveWindowVibrancyConfig(win, familyId, isDark, process.platform);
   const config =
     process.platform === 'win32'
-      ? fitWindowsBackdropToWindow(requested, isWindowsTransparentWindow(win))
+      ? fitWindowsBackdropToWindow(requested, isWindowsTransparentWindow(win), isDark)
       : process.platform === 'darwin'
         ? fitMacBackdropToWindow(requested, isMacTransparentWindow(win))
         : requested;
