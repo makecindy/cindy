@@ -2748,7 +2748,7 @@ async function sweepableRunsUnderRoots(
   if (!hasRecoveryCandidates) return byRoot;
   const processes = await readRecoveryProcessInventory(
     recoveryDeadline,
-    scope.inventoryBudgetMs ?? scope.killBudgetMs ?? DEFAULT_KILL_BUDGET_MS,
+    scope.inventoryBudgetMs ?? DEFAULT_KILL_BUDGET_MS,
   );
   if (!processes) return byRoot;
   const missing: string[] = [];
@@ -3106,8 +3106,7 @@ async function stopPiSubagentRunsUnderRoots(
 ): Promise<boolean> {
   const deadline = Date.now() + Math.max(0, Math.floor(timeoutMs));
   const killBudgetMs = scope.killBudgetMs ?? DEFAULT_KILL_BUDGET_MS;
-  const inventoryBudgetMs = scope.inventoryBudgetMs ?? killBudgetMs;
-  const recoveryDeadline = deadline + Math.max(killBudgetMs, inventoryBudgetMs);
+  const recoveryDeadline = deadline + Math.max(killBudgetMs, scope.inventoryBudgetMs ?? 0);
   const requested = new Set<string>();
   for (;;) {
     const startTimeMemo: ProcessStartTimeMemo = new Map();
