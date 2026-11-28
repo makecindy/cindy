@@ -87,9 +87,12 @@ describe('remote project mode selection', () => {
 });
 
 it.each([
-  { source: 'directory row', manual: false, expectedPath: '/srv/project ' },
-  { source: 'manually edited input', manual: true, expectedPath: '/srv/project' },
-])('uses the SSH path from the $source when adding a project', async ({ manual, expectedPath }) => {
+  { source: 'directory row', rowName: 'project ', expectedPath: '/srv/project ' },
+  { source: 'ordinary sibling row', rowName: 'project', expectedPath: '/srv/project' },
+  { source: 'manually edited input', rowName: 'project ', typedPath: '  /srv/project  ', expectedPath: '/srv/project' },
+  { source: 'manually edited input after Enter', rowName: 'project', typedPath: '/srv/project ', refresh: true, expectedPath: '/srv/project' },
+  { source: 'recreated directory row', rowName: 'project ', missing: true, expectedPath: '/srv/project ' },
+])('uses the SSH path from the $source when adding a project', async ({ rowName, typedPath, refresh, missing, expectedPath }) => {
   stubReadySshHost();
   mocks.listDir.mockResolvedValueOnce({
     resolvedPath: '/srv',
@@ -99,7 +102,14 @@ it.each([
       { name: 'project ', kind: 'dir', childPath: '/srv/project ' },
     ],
   });
-  mocks.statPath.mockImplementationOnce(async (path: string) => ({ kind: 'dir', resolvedPath: path }));
+  mocks.statPath.mockImplementationOnce(async (path: string) => ({
+    kind: missing ? 'missing' : 'dir',
+    resolvedPath: path,
+  }));
+  if (missing) {
+    mocks.confirm.mockResolvedValueOnce(true);
+    mocks.mkdirP.mockResolvedValueOnce({ resolvedPath: expectedPath });
+  }
   const onProjectAdded = vi.fn();
   render(<AddRemoteProjectDialog open onOpenChange={vi.fn()} onProjectAdded={onProjectAdded} />);
 
@@ -107,12 +117,17 @@ it.each([
   await act(async () => {});
   fireEvent.click(screen.getByRole('radio', { name: 'newChat.addRemoteProject.tabBrowse' }));
   const rows = await screen.findAllByRole('button', { name: 'project' });
-  const spacedRow = rows.find((row) => row.textContent === 'project ');
-  if (!spacedRow) throw new Error('The directory row with a trailing space was not listed');
-  fireEvent.click(spacedRow);
+  const row = rows.find((candidate) => candidate.textContent === rowName);
+  if (!row) throw new Error(`Directory row ${JSON.stringify(rowName)} was not listed`);
+  fireEvent.click(row);
   const input = screen.getByPlaceholderText('~/projects/my-repo') as HTMLInputElement;
-  expect(input.value).toBe('/srv/project ');
-  if (manual) fireEvent.change(input, { target: { value: '  /srv/project  ' } });
+  expect(input.value).toBe(`/srv/${rowName}`);
+  if (typedPath) fireEvent.change(input, { target: { value: typedPath } });
+  if (refresh) {
+    mocks.listDir.mockResolvedValueOnce({ resolvedPath: '/srv/project ', parent: '/srv', entries: [] });
+    await act(async () => fireEvent.keyDown(input, { key: 'Enter' }));
+    expect(mocks.listDir).toHaveBeenLastCalledWith(typedPath);
+  }
 
   fireEvent.click(screen.getByRole('button', { name: 'newChat.addRemoteProject.add' }));
   await waitFor(() => expect(onProjectAdded).toHaveBeenCalledWith({
@@ -120,6 +135,7 @@ it.each([
     hostId: 'audit',
     path: expectedPath,
   }));
+  if (missing) expect(mocks.mkdirP).toHaveBeenCalledWith(expectedPath);
 });
 
 it('locks the move folder picker to the task host and never falls back to another computer', async () => {

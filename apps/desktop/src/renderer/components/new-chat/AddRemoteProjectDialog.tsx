@@ -247,7 +247,7 @@ export function AddRemoteProjectDialog({
         setDrives(res.drives ?? []);
         const resolvedPath = res.resolvedPath;
         if (resolvedPath) {
-          setPath(current => current.value === targetPath ? { value: resolvedPath, typed: false } : current);
+          setPath(current => current.value === targetPath ? { ...current, value: resolvedPath } : current);
         }
         setLoadingList(false);
         for (let attempt = 0; res.drivesPending && attempt < 3; attempt += 1) {
