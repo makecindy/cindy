@@ -378,16 +378,19 @@ vi.mock("@/session/messageActions", async (original) => ({
 }));
 
 import { i18n } from "@/i18n";
-import { expandGhostCommand } from "@cindy/maker-shared/ghost-command";
-import { AttachmentStrip, COMPANION_AVATAR_SIZE, MessagePayloadModal, MessageRenderer } from "@/session/MessageRenderer";
+import { expandGhostCommand, splitGhostDirective } from "@cindy/maker-shared/ghost-command";
+import { createMobileMakerTransport, type RemoteInvoke } from "@/device-link/mobileMakerTransport";
+import { AttachmentStrip, COMPANION_AVATAR_SIZE, MessagePayloadModal, MessageRenderer, type MobileMessageEditDraft } from "@/session/MessageRenderer";
 import { BotGroupMarkdownText } from '@/session/BotGroupMessageText';
-import { composerDocumentProjectedText } from "@/session/composerDocument";
+import { composerDocumentProjectedText, serializeComposerDocument } from "@/session/composerDocument";
+import { buildQueuedMessageForEngine } from "@/session/inputProjection";
+import { buildMessageEditAttachments } from "@/session/messageEdit";
 import { buildMediaPayload } from "@/session/messagePayload";
 import { buildMessageContentLayout } from "@/session/messageContentLayout";
 import { copyMessageText, writeClipboardText } from "@/session/messageActions";
 import { buildMobileMessageRenderItems } from "@/session/messageRenderModel";
 import { remoteSessionStore } from "@/session/remoteSessionStore";
-import type { RemoteMessage } from "@/session/types";
+import type { RemoteMessage, RemoteSession } from "@/session/types";
 
 const msg = (
   id: string,
@@ -705,16 +708,25 @@ describe("message delete entry", () => {
 });
 
 describe('completed message actions', () => {
-  // PR #12896, unit: the real edit action must restore the full legacy draft
-  // even when the bubble folds its directive. Plain-message cases never cover
-  // a historical command that an old host cannot expand again.
-  it('folds a legacy plugin directive in history and keeps it visible in an explicit edit', () => {
+  // PR #12896, unit: click Edit on a historical command with one host file and
+  // pass that draft through the real queue builder and transport. Separate
+  // catalog fallback tests start after the stage that used to drop the directive.
+  it('folds the legacy directive and resends it once with the original file on an older host', async () => {
     const text = '$art cat';
     const history = expandGhostCommand(text, [
       { manifest: { id: 'art', name: 'Art', command: 'art' }, enabled: true },
     ]);
-    const onEditMessage = vi.fn();
-    const h = mount([msg('legacy', history, null)], { onEditMessage });
+    const file = { name: 'sketch.txt', path: '/project/sketch.txt' };
+    const content = JSON.stringify({ text: history, files: [file] });
+    const historicalMessage = msg('legacy', content, null);
+    const session: RemoteSession = {
+      id: 's', userId: 'owner', title: 'Task', workingDir: '/project', workspaceKind: 'project',
+      model: 'test-model', effort: '', permissionMode: 'ask', fastMode: false,
+      status: 'active', agentKind: 'codex', userSendAt: null,
+      createdAt: historicalMessage.createdAt, updatedAt: historicalMessage.createdAt,
+    };
+    const onEditMessage = vi.fn<(clientId: string, draft: MobileMessageEditDraft) => void>();
+    const h = mount([historicalMessage], { onEditMessage });
     try {
       const bubble = h.host.querySelector('[data-testid="message.userBubble"]')!;
       expect(bubble.textContent).toContain(text);
@@ -723,7 +735,31 @@ describe('completed message actions', () => {
       const edit = h.host.querySelector('[data-testid="message.editButton"]')!;
       act(() => edit.dispatchEvent(new MouseEvent('click', { bubbles: true })));
       expect(onEditMessage).toHaveBeenCalledTimes(1);
-      expect(composerDocumentProjectedText(onEditMessage.mock.calls[0][1].document)).toBe(history);
+      const [, draft] = onEditMessage.mock.calls[0];
+      expect(composerDocumentProjectedText(draft.document)).toBe(history);
+
+      const invoke = vi.fn(async (_device: string, channel: string, _args: unknown[]) => {
+        if (channel === 'ghosts:composer-list') {
+          throw Object.assign(new Error('unsupported channel'), { code: 'CHANNEL_NOT_ALLOWED' });
+        }
+        return { accepted: true };
+      });
+      const maker = createMobileMakerTransport({ deviceId: 'old-host', invoke: invoke as RemoteInvoke });
+      const serialized = serializeComposerDocument(draft.document);
+      const queued = await buildQueuedMessageForEngine(maker, session, serialized.text,
+        new Date(historicalMessage.createdAt), 'resend', {
+          attachments: buildMessageEditAttachments(draft.attachments, 'message-edit:legacy'),
+        });
+      await maker.input.enqueue(session.id, queued);
+
+      expect(invoke.mock.calls.map(([, channel]) => channel)).toEqual(['maker:input:enqueue']);
+      expect(invoke.mock.calls[0][2][1]).toMatchObject({
+        text: history,
+        files: [expect.objectContaining(file)],
+      });
+      expect(JSON.parse(queued.persistedContent)).toMatchObject({ text: history, files: [file] });
+      expect(splitGhostDirective(queued.text)?.body).toBe(text);
+      expect(historicalMessage.content).toBe(content);
     } finally {
       h.unmount();
     }
