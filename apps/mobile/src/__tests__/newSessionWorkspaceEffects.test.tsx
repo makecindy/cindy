@@ -137,7 +137,7 @@ function mountWorkspace(options: { initialWorkingDir?: string; restoredKind?: Ne
     ), [selectedDeviceId]);
     const common = { ...bindings, selectedDeviceId, setSelectedDeviceId, setSelectedDeviceName,
       newSessionPreferences, setNewSessionPreferences, newSessionPreferencesLoaded, setNewSessionPreferencesLoaded,
-      newSessionDefaults, setNewSessionDefaults,
+      newSessionDefaults, setNewSessionDefaults, originProfile: options.originProfile ?? 'app',
       workingDirPreferenceOverridesRef, workspaceKindPreferenceOverridesRef, initialWorkspaceKeyRef, appliedDefaultDeviceKeyRef,
       userTouchedDeviceRef, userTouchedWorkspaceRef, draft, setDraft, preferredDefaultDevice,
       setBrowseOpen: setBrowseOpenTracked };
@@ -713,6 +713,8 @@ describe('new task page reads the host project catalog', () => {
       });
       useNewSessionInitialWorkspace({
         userTouchedWorkspaceRef: { current: false },
+        workingDirPreferenceOverridesRef: { current: {} },
+        workspaceKindPreferenceOverridesRef: { current: {} },
         newSessionDefaults: null,
         browseOpen: false,
         originProfile: 'app',
@@ -763,6 +765,8 @@ describe('new task page reads the host project catalog', () => {
         });
         useNewSessionInitialWorkspace({
           userTouchedWorkspaceRef: { current: false },
+          workingDirPreferenceOverridesRef: { current: {} },
+          workspaceKindPreferenceOverridesRef: { current: {} },
           newSessionDefaults: null,
           browseOpen: false,
           originProfile: 'app',
@@ -833,6 +837,8 @@ describe('new task page reads the host project catalog', () => {
         const catalog = useRegisteredProjects('a', invoke, true, 0);
         useNewSessionInitialWorkspace({
           userTouchedWorkspaceRef: { current: false },
+          workingDirPreferenceOverridesRef: { current: {} },
+          workspaceKindPreferenceOverridesRef: { current: {} },
           newSessionDefaults: null,
           browseOpen: false,
           originProfile: 'app',
@@ -901,6 +907,8 @@ describe('new task page reads the host project catalog', () => {
         const catalog = useRegisteredProjects('a', invoke, true, 0);
         useNewSessionInitialWorkspace({
           userTouchedWorkspaceRef: { current: false },
+          workingDirPreferenceOverridesRef: { current: {} },
+          workspaceKindPreferenceOverridesRef: { current: {} },
           newSessionDefaults: null,
           browseOpen: false,
           originProfile: 'app',
