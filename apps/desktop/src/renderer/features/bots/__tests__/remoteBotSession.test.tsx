@@ -8,6 +8,7 @@ const h = vi.hoisted(() => ({
   invoke: vi.fn(),
   markRead: vi.fn(),
   retryRoster: vi.fn(),
+  retryDirectory: vi.fn(),
   pin: vi.fn(),
   merge: vi.fn(),
   view: vi.fn(),
@@ -29,6 +30,7 @@ const h = vi.hoisted(() => ({
 vi.mock('../companionCloudStore', () => ({ useCompanionCloud: () => h.cloud }));
 vi.mock('../botStore', () => ({ useBotProfilesLoadState: () => h.profileLoadState }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
+  retryDeviceLinkDeviceList: h.retryDirectory,
   useDeviceLinkDeviceList: () => h.devices,
   useDeviceLinkDeviceListRequestState: () => ({ status: h.deviceListStatus, error: null }),
   useDeviceLinkDeviceListAuthoritative: () => h.deviceListAuthoritative,
@@ -80,6 +82,7 @@ import { FIRST_CONNECTION_WINDOW_MS, startDeviceLinkFirstConnectionWatch, useDev
 beforeEach(() => {
   h.markRead.mockClear();
   h.retryRoster.mockClear();
+  h.retryDirectory.mockClear();
   h.navigate.mockReset();
   h.requestedSessionId = undefined;
   h.online = true;
@@ -542,11 +545,13 @@ it.each(['online-listed', 'online-missing', 'unknown-listed'] as const)('recover
     expect(screen.getByText('bots.sessionLoadFailedDescription')).toBeTruthy();
     expect(h.cloudView).not.toHaveBeenCalled();
     act(() => screen.getByRole('button', { name: 'bots.retry' }).click());
-    expect(h.retryRoster.mock.calls).toEqual([['home']]);
+    expect(h.retryDirectory).toHaveBeenCalledTimes(scenario === 'unknown-listed' ? 1 : 0);
+    expect(h.retryRoster.mock.calls).toEqual(scenario === 'unknown-listed' ? [] : [['home']]);
     expect(screen.getByText('bots.remote.preparing')).toBeTruthy();
     act(() => { vi.advanceTimersByTime(30_000); });
     expect(screen.getByRole('button', { name: 'bots.retry' })).toBeTruthy();
     h.listed = h.online = true;
+    h.devices = [{ deviceId: 'home', online: true, remoteControlEnabled: true, controlEnabled: true }];
     await act(async () => view.rerender(<RemoteBotSessionView />));
     expect(screen.getByText('remote-conversation')).toBeTruthy();
     expect(h.view.mock.lastCall?.[0]).toMatchObject({ sessionIdProp: 'new-canonical', readOnly: false });

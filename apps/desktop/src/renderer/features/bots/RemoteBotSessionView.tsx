@@ -14,7 +14,7 @@ import { parseRemoteBots, type RemoteBot } from './remoteBotRoster';
 import { markRemoteBotRead, retryRemoteBotRoster, useRemoteBots } from './useRemoteBots';
 import { useCompanionCloud } from './companionCloudStore';
 import { cloudCompanionAt, homeControlOff, localCompanionNeedsRecovery } from './companionCloudPresentation';
-import { useDeviceLinkDeviceList, useDeviceLinkDeviceListRequestState } from '@/features/device-link/useDeviceLinkDeviceList';
+import { retryDeviceLinkDeviceList, useDeviceLinkDeviceList, useDeviceLinkDeviceListRequestState } from '@/features/device-link/useDeviceLinkDeviceList';
 import { useDeviceLinkFirstConnectionPending } from '@/features/device-link/deviceLinkFirstConnection';
 import { useDelayedFlag } from '@/features/cc-agent/workdir-browse/hooks/useDelayedFlag';
 import { useBotProfilesLoadState } from './botStore';
@@ -261,7 +261,13 @@ function RemoteBotSessionGate() {
           compact
           type="button"
           onClick={() => {
-            if (waitingForRoster && deviceId) retryRemoteBotRoster(deviceId);
+            if (waitingForRoster && deviceId) {
+              if (deviceList?.some(device => device.deviceId === deviceId && device.online && device.remoteControlEnabled && device.controlEnabled)) {
+                retryRemoteBotRoster(deviceId);
+              } else {
+                retryDeviceLinkDeviceList();
+              }
+            }
             setRetry((n) => n + 1);
           }}
         >
