@@ -239,6 +239,8 @@ export interface RegisterSessionIpcOpts {
   localPluginWorktrees?: UserSessionCreatePorts['localPluginWorktrees'];
   /** Use the same live catalog as runtime usage, without writing during reads. */
   resolveContextWindow?: (session: ContextWindowSession) => number | null;
+  readPluginContextUsage?: (route: Pick<typeof sessions.$inferSelect, 'id' | 'model' | 'providerId' | 'agentDeviceId'>) =>
+    { contextTokens: number; contextWindow: number } | null;
   /** Refuse a local move during a turn; the transcript mover handles closing an idle Claude runtime. */
   closeIdleSessionForMove?: (sessionId: string, storedAgentKind: string) => Promise<boolean>;
   /**
@@ -1565,6 +1567,7 @@ export function registerSessionIpc(
 
   ipcMain.handle('local-db:sessions:get', async (_e, id: unknown) => {
     const sid = requireString(id, 'id');
+    const ownerScope = captureOwnerScope();
     const dbClient = getDbClient();
     const [row, imAttached] = await Promise.all([
       selectSessionWithCount(dbClient.drizzle, sid),
@@ -1580,8 +1583,11 @@ export function registerSessionIpc(
     const runtimeLastRouteChange = candidateRouteChange &&
       !backgroundTurnPredatesSessionClear(sid, Date.parse(candidateRouteChange.at))
       ? candidateRouteChange : null;
+    const pluginContextUsage = row.agentKind === 'acp' && isOwnerScopeCurrent(ownerScope)
+      ? opts.readPluginContextUsage?.(row) : undefined;
     return {
       ...projected,
+      ...(pluginContextUsage !== undefined ? { pluginContextUsage } : {}),
       ...(runtimeLastRouteChange || candidateRouteChange || row.clearedAt != null
         ? { runtimeLastRouteChange }
         : {}),

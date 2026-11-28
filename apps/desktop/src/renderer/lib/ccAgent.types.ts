@@ -406,6 +406,8 @@ export interface Session {
   totalMoney?: RegionalMoney;
   contextTokens: number;
   contextWindow: number;
+  /** Current ACP runtime reading in a task detail response. Missing on older execution hosts. */
+  pluginContextUsage?: { contextTokens: number; contextWindow: number } | null;
   fastMode: boolean | 'ultrafast';
   /** Host-only temporary route; absent on older Desktop/device-link peers. */
   runtimeGeneration?: number;

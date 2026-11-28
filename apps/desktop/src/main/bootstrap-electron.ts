@@ -502,6 +502,7 @@ import { cindyGhostSchemePrivilege } from './cindy-brain/runtime/electronSandbox
 import { fetchReleaseNotes, fetchReleaseNotesIndex } from './releaseNotesService';
 import { resolveWorkspacePathCached, resolveWorkspacePathBatchCached } from './pathResolver';
 import { registerLocalDbIpc } from './localDb/ipc/registerAll';
+import { getSessionProvider } from './maker-host/session-provider-store.js';
 import {
   claimProxiedChannels,
   createHostClient,
@@ -10738,6 +10739,15 @@ app.on('ready', async () => {
     isSessionTurnPendingCompletion,
     readHistoryLiveMessages: getSessionThinkingSnapshots,
     resolveContextWindow: (session) => resolveSessionContextWindow(getActiveCatalog(), session),
+    readPluginContextUsage: (route) => {
+      const live = getMakerIfReady()?.getSession(route.id);
+      if (!live || live.agentKind !== 'acp' || live.agentDeviceId !== (route.agentDeviceId ?? null) ||
+          getSessionProvider(route.id) !== (route.providerId ?? null) ||
+          (route.model !== 'default' && live.model !== route.model)) return null;
+      const { contextTokens, contextWindow } = live.getUsageSnapshot();
+      return Number.isFinite(contextTokens) && contextTokens >= 0 &&
+        Number.isFinite(contextWindow) && contextWindow > 0 ? { contextTokens, contextWindow } : null;
+    },
     requestWorktreeRecycle,
     lookupSessionWorktreeBinding: (sessionId) => worktreeStore.get(sessionId)?.path ?? null,
     localPluginWorktrees: {

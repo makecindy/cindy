@@ -1308,8 +1308,10 @@ describe('AcpSession model and effort', () => {
     const switching = session.setModel('v4-pro');
     agent.update({ sessionUpdate: 'usage_update', size: 128000, used: 100 });
     expect(report).toHaveBeenCalledTimes(2);
+    expect(session.getUsageSnapshot()).toMatchObject({ contextTokens: 40, contextWindow: 524288 });
     choice.resolve({ configOptions: next });
     await switching;
+    expect(session.getUsageSnapshot()).toMatchObject({ contextTokens: 0, contextWindow: 0 });
     expect(report).toHaveBeenLastCalledWith({ modelId: 'v4-pro', imageInput: false });
     agent.update({ sessionUpdate: 'usage_update', size: 256000, used: 130 });
     expect(report).toHaveBeenLastCalledWith({ modelId: 'v4-pro', imageInput: false, contextWindow: 256000 });

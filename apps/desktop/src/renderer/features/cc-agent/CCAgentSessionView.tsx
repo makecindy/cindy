@@ -335,6 +335,7 @@ import {
   pluginEngineAgentSwitchIntent,
   remoteErrorMessageForBanner,
   makerChatStore,
+  type AgentStatus,
   type AgentTaskUpdate,
   type MessageDeliveryMode,
   type QueuedMessage,
@@ -518,6 +519,12 @@ import {
 } from '../../../shared/conversationSearchJump';
 
 const log = createLogger('CCAgentSessionView');
+
+function reportedPluginContext(status: AgentStatus) {
+  const { contextTokens, contextWindow, contextWindowFromRuntime } = status;
+  return contextWindowFromRuntime && Number.isFinite(contextTokens) && contextTokens >= 0 &&
+    Number.isFinite(contextWindow) && contextWindow > 0 ? { contextTokens, contextWindow } : null;
+}
 /**
  * 子代理页签只登记、不抢占。
  *
@@ -2358,6 +2365,7 @@ function CCAgentSessionContent({
   // 插件引擎任务(agent_kind = 'acp',docs/plans/acp-plugin-bridge.md)：上面两个映射会回落成
   // Claude Code，所以凡是按内置 Harness 取能力、做登录检查、改模型或压缩的地方都先看这一位。
   const pluginEngineTask = isPluginEngineKind(session?.agentKind);
+  const pluginContext = pluginEngineTask ? reportedPluginContext(agentStatus) : null;
   const pluginEngineDeviceId = rightSidebarDeviceLinkDeviceId ?? undefined;
   // 插件引擎在任务所属电脑上运行。Device Link 控制端使用该电脑的目录与现有的切换通道。
   // Agent 被挪到另一台电脑(例如供应商组按额度挪过去)的任务照样可以选：选插件引擎时 Agent 回到任务所属电脑。
@@ -4709,39 +4717,18 @@ function CCAgentSessionContent({
         return true;
       }
       if (isPluginEngineKind(session?.agentKind)) {
-        const cardClientId = insertSystemCard('context', { usage: undefined });
-        if (!cardClientId) return true;
-        void makerApiFor(sessionId)
-          .getContextUsage(sessionId, undefined)
-          .then((usage) => {
-            updateSystemCardData(cardClientId, { usage });
-          })
-          .catch(() => {
-            const { contextTokens, contextWindow, contextWindowFromRuntime } =
-              makerChatStore.getSnapshot(sessionId).agentStatus;
-            if (
-              !contextWindowFromRuntime ||
-              !Number.isFinite(contextWindow) || contextWindow <= 0 ||
-              !Number.isFinite(contextTokens) || contextTokens < 0
-            ) {
-              updateSystemCardData(cardClientId, {
-                usage: null,
-                error: t('chat.systemCard.context.noReportedUsage'),
-              });
-              return;
-            }
-            updateSystemCardData(cardClientId, {
-              summaryOnly: true,
-              usage: {
-                totalTokens: contextTokens,
-                maxTokens: contextWindow,
-                rawMaxTokens: contextWindow,
-                percentage: Math.min(100, (contextTokens / contextWindow) * 100),
-                categories: [],
-                model: session?.model ?? '',
-              },
-            });
-          });
+        const usage = reportedPluginContext(makerChatStore.getSnapshot(sessionId).agentStatus);
+        insertSystemCard('context', usage ? {
+          summaryOnly: true,
+          usage: {
+            totalTokens: usage.contextTokens,
+            maxTokens: usage.contextWindow,
+            rawMaxTokens: usage.contextWindow,
+            percentage: Math.min(100, (usage.contextTokens / usage.contextWindow) * 100),
+            categories: [],
+            model: session.model,
+          },
+        } : { usage: null, error: t('chat.systemCard.context.noReportedUsage') });
         return true;
       }
       const createOpts = session?.workingDir
@@ -7573,10 +7560,10 @@ function CCAgentSessionContent({
                       providerId={agentSwitchIntent ? agentSwitchIntent.providerId : session?.providerId}
                       providers={{ providers }}
                       disabled={readOnly || !session}
-                      contextTokens={agentStatus.contextTokens}
+                      contextTokens={pluginEngineTask ? pluginContext?.contextTokens ?? 0 : agentStatus.contextTokens}
                       model={agentSwitchIntent?.model ?? session?.model ?? ''}
                       vendorKey={normalizeDbAgentKind(displayAgentKind)}
-                      sdkContextWindow={agentStatus.contextWindow}
+                      sdkContextWindow={pluginEngineTask ? pluginContext?.contextWindow ?? 0 : agentStatus.contextWindow}
                       // 插件引擎的上下文窗口只来自它上报的用量(sdkContextWindow)，不查内置目录。
                       verifiedContextWindow={pluginEngineTask ? undefined : resolveSessionContextWindow(
                         { providers },

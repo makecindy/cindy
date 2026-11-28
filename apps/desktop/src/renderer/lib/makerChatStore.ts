@@ -2715,6 +2715,10 @@ export interface SessionChatState {
   sessionProviderId?: string | null;
   /** Execution device on the committed task route, separate from a pending selection. */
   sessionAgentDeviceId?: string | null;
+  sessionPluginModel?: string | null;
+  /** Keep late detail replies from overwriting a newer route or usage event. */
+  pluginRouteRev?: number;
+  contextSnapshotRev?: number;
   /** Internal: prevents infinite auth-retry loops for remote sessions. */
   _authRetryInFlight?: boolean;
   /** Internal: clientId of the last user message that triggered auth-retry (prevents re-retrying same message). */
@@ -8136,18 +8140,23 @@ function applyBackgroundStatus(
   let contextTokens = state.agentStatus.contextTokens;
   let contextWindow = state.agentStatus.contextWindow;
   let contextWindowFromRuntime = state.agentStatus.contextWindowFromRuntime;
-  if (
-    typeof data.contextWindow === 'number' &&
-    data.contextWindow > 0 &&
-    typeof data.contextTokens === 'number' &&
-    data.contextTokens >= 0
-  ) {
-    contextTokens = data.contextTokens;
-    contextWindow = data.contextWindow;
+  const { contextTokens: reportedTokens, contextWindow: reportedWindow } = data;
+  const hasContextSnapshot =
+    typeof reportedWindow === 'number' && Number.isFinite(reportedWindow) && reportedWindow > 0 &&
+    typeof reportedTokens === 'number' && Number.isFinite(reportedTokens) && reportedTokens >= 0;
+  const clearsPluginContext = state.sessionPluginModel != null && data.contextSnapshotAuthoritative === true && !hasContextSnapshot;
+  if (hasContextSnapshot) {
+    contextTokens = reportedTokens;
+    contextWindow = reportedWindow;
     contextWindowFromRuntime = true;
+  } else if (clearsPluginContext) {
+    contextTokens = 0;
+    contextWindow = 0;
+    contextWindowFromRuntime = false;
   }
   return {
     ...state,
+    ...(hasContextSnapshot || clearsPluginContext ? { contextSnapshotRev: (state.contextSnapshotRev ?? 0) + 1 } : {}),
     agentStatus: {
       ...state.agentStatus,
       status,
@@ -8229,12 +8238,16 @@ function handleStatusUpdate(
     typeof update.contextTokens === 'number' &&
     Number.isFinite(update.contextTokens) &&
     update.contextTokens >= 0;
-  const ct =
+  const pluginContextStatus = state.sessionPluginModel != null;
+  const clearsPluginContext = pluginContextStatus && update.contextSnapshotAuthoritative === true && !hasContextSnapshot;
+  const ct = clearsPluginContext ? 0 : pluginContextStatus
+    ? (hasContextSnapshot ? update.contextTokens : state.agentStatus.contextTokens) :
     ((isTurnComplete || update.contextSnapshotAuthoritative === true) && hasContextSnapshot)
       || (update.contextTokens && update.contextTokens > 0)
       ? update.contextTokens
       : state.agentStatus.contextTokens;
-  const cw =
+  const cw = clearsPluginContext ? 0 : pluginContextStatus
+    ? (hasContextSnapshot ? update.contextWindow : state.agentStatus.contextWindow) :
     (isTurnComplete && hasContextSnapshot) || (update.contextWindow && update.contextWindow > 0)
       ? update.contextWindow
       : state.agentStatus.contextWindow;
@@ -8248,6 +8261,7 @@ function handleStatusUpdate(
 
   return {
     ...state,
+    ...(hasContextSnapshot || clearsPluginContext ? { contextSnapshotRev: (state.contextSnapshotRev ?? 0) + 1 } : {}),
     // 真实 turn 的起/止都把 side-task 标记复位(它只描述「最近一次 stop」)。
     lastStopWasSideTask: false,
     lastStopWasPrivateReply: update.isRunning ? false : state.lastStopWasPrivateReply,
@@ -8288,7 +8302,7 @@ function handleStatusUpdate(
       costUsd: cu,
       contextTokens: ct,
       contextWindow: cw,
-      contextWindowFromRuntime: hasContextSnapshot || state.agentStatus.contextWindowFromRuntime,
+      contextWindowFromRuntime: !clearsPluginContext && (hasContextSnapshot || state.agentStatus.contextWindowFromRuntime),
       isRunning: update.isRunning,
       startedAt,
       lastStartedAt,
@@ -13629,6 +13643,8 @@ function ensureInitialMessages(sessionId: string): void {
     isCurrentHistoryFetch(sessionId, historyFetchToken, historyOriginAtStart, historyEpochAtStart);
   // 行水合并行异步读的陈旧性守卫: fetch 启动时定格 rev, 应用时比对(见 planModeRev)。
   const planModeRevAtFetchStart = state.planModeRev;
+  const pluginRouteRevAtFetchStart = state.pluginRouteRev;
+  const contextSnapshotRevAtFetchStart = state.contextSnapshotRev;
 
   // Mark in-flight to prevent concurrent callers from double-fetching.
   // historyLoaded stays false until data actually arrives.
@@ -13662,36 +13678,29 @@ function ensureInitialMessages(sessionId: string): void {
       }
       setState(sessionId, (s) => {
         const updates: Partial<SessionChatState> = {};
-        // agentKind 是真实 reducer 路由,始终跟随 DB；乐观切换展示单独放在
-        // agentSwitchIntent,两者不能混槽。
         const nextAgentKind = dbAgentKindToMakerKind(session.agentKind);
-        if (s.agentKind !== nextAgentKind) {
-          updates.agentKind = nextAgentKind;
-        }
-        // Remote codex target (P2): restore from DB so lazy-create after
-        // restart routes back to the same remote machine.
-        const nextRemoteHostId = session.remoteHostId ?? null;
-        if (s.remoteHostId !== nextRemoteHostId) {
-          updates.remoteHostId = nextRemoteHostId;
-        }
         const nextSessionProviderId = session.providerId ?? null;
-        if (s.sessionProviderId !== nextSessionProviderId) {
-          updates.sessionProviderId = nextSessionProviderId;
-        }
+        const nextPluginModel = isPluginEngineKind(session.agentKind) ? session.model : null;
         const nextAgentDeviceId = session.agentDeviceId ?? null;
-        if (s.sessionAgentDeviceId !== nextAgentDeviceId) {
-          updates.sessionAgentDeviceId = nextAgentDeviceId;
+        const routeReadCurrent = s.pluginRouteRev === pluginRouteRevAtFetchStart;
+        const pluginRouteChanged = s.sessionPluginModel !== undefined &&
+          (s.sessionPluginModel !== null || nextPluginModel !== null) &&
+          (nextPluginModel !== s.sessionPluginModel ||
+            nextSessionProviderId !== s.sessionProviderId || nextAgentDeviceId !== s.sessionAgentDeviceId);
+        if (routeReadCurrent) {
+          if (s.agentKind !== nextAgentKind) updates.agentKind = nextAgentKind;
+          const nextRemoteHostId = session.remoteHostId ?? null;
+          if (s.remoteHostId !== nextRemoteHostId) updates.remoteHostId = nextRemoteHostId;
+          if (s.sessionProviderId !== nextSessionProviderId) updates.sessionProviderId = nextSessionProviderId;
+          if (s.sessionAgentDeviceId !== nextAgentDeviceId) updates.sessionAgentDeviceId = nextAgentDeviceId;
+          if (s.sessionPluginModel !== nextPluginModel) updates.sessionPluginModel = nextPluginModel;
+          if (session.sdkSessionId && s.sdkSessionId !== session.sdkSessionId) {
+            updates.sdkSessionId = session.sdkSessionId;
+          }
         }
-        if (session.sdkSessionId && s.sdkSessionId !== session.sdkSessionId) {
-          updates.sdkSessionId = session.sdkSessionId;
-        }
-        // Restore persisted fastMode so FastToggle reflects the DB state on session switch / restart.
         if (session.fastMode !== undefined && s.fastMode !== session.fastMode) {
           updates.fastMode = session.fastMode;
         }
-        // 计划模式同 fastMode: 从 DB 恢复, 让「+」菜单勾选态 / chip 跨切换与重启保持。
-        // rev 守卫: fetch 期间发生过本地写入(典型: pending 首发已消耗一次性勾选)
-        // 时,读回的行值陈旧,丢弃 —— 防止刚被消耗的勾选被复燃(bot review P2)。
         if (
           session.planModeEnabled !== undefined &&
           s.planModeRev === planModeRevAtFetchStart &&
@@ -13699,25 +13708,35 @@ function ensureInitialMessages(sessionId: string): void {
         ) {
           updates.planModeEnabled = session.planModeEnabled;
         }
-        // 重启 / session 切换时从 DB 恢复 cost + context 进圆环。
-        // tokenUsage 不恢复 —— 它是 per-turn 内存值, 新 session 打开就该归 0,
-        // 显示"上一 turn 残留" UI 上是误导 (用户决策, sessions.total_token_usage 列保留但停用)。
-        if (
-          session.contextTokens > 0 ||
-          session.contextWindow > 0 ||
-          (session.totalCostUsd ?? 0) > 0
-        ) {
+        // ACP accepts a live reading from this detail reply. Historical values
+        // may have been projected from the catalog, and carry no route proof.
+        const usage = session.pluginContextUsage;
+        const costUsd = session.totalCostUsd ?? s.agentStatus.costUsd;
+        if (routeReadCurrent && nextPluginModel !== null &&
+            s.contextSnapshotRev === contextSnapshotRevAtFetchStart &&
+            (usage !== undefined || pluginRouteChanged)) {
+          const confirmed = usage != null && Number.isFinite(usage.contextTokens) && usage.contextTokens >= 0 &&
+            Number.isFinite(usage.contextWindow) && usage.contextWindow > 0;
           updates.agentStatus = {
             ...s.agentStatus,
-            costUsd: session.totalCostUsd ?? s.agentStatus.costUsd,
-            ...(isPluginEngineKind(session.agentKind) && s.agentStatus.contextWindowFromRuntime !== undefined
-              ? {}
-              : {
-                  contextTokens: session.contextTokens || s.agentStatus.contextTokens,
-                  contextWindow: session.contextWindow || s.agentStatus.contextWindow,
-                }),
-            // Read projection can supply catalog metadata; only status events prove runtime origin.
+            costUsd,
+            contextTokens: confirmed ? usage.contextTokens : 0,
+            contextWindow: confirmed ? usage.contextWindow : 0,
+            contextWindowFromRuntime: confirmed,
           };
+        } else if (routeReadCurrent && nextPluginModel === null &&
+            (session.contextTokens > 0 || session.contextWindow > 0 || costUsd !== s.agentStatus.costUsd)) {
+          // Restore the built-in engines' persisted context ring and cost.
+          // tokenUsage is per-turn and deliberately stays in memory.
+          updates.agentStatus = {
+            ...s.agentStatus,
+            costUsd,
+            contextTokens: session.contextTokens || (pluginRouteChanged ? 0 : s.agentStatus.contextTokens),
+            contextWindow: session.contextWindow || (pluginRouteChanged ? 0 : s.agentStatus.contextWindow),
+            contextWindowFromRuntime: !pluginRouteChanged && s.agentStatus.contextWindowFromRuntime,
+          };
+        } else if (costUsd !== s.agentStatus.costUsd) {
+          updates.agentStatus = { ...s.agentStatus, costUsd };
         }
         return Object.keys(updates).length > 0 ? { ...s, ...updates } : s;
       });
@@ -20047,6 +20066,7 @@ function mirrorSessionFields(
         agentKind?: unknown;
         runtimeEffective?: unknown;
         providerId?: unknown;
+        model?: unknown;
         agentDeviceId?: unknown;
         agentSwitchIntent?: unknown;
         agentSwitchIntentCanceled?: unknown;
@@ -20070,57 +20090,46 @@ function mirrorSessionFields(
   const nextAgentDeviceId =
     typeof patch.agentDeviceId === 'string' || patch.agentDeviceId === null ? patch.agentDeviceId : undefined;
   const pluginEngineFlip = isPluginEngineKind(patch.agentKind);
-  if (patch.agentKind === 'cc' || patch.agentKind === 'codex' || patch.agentKind === 'pi' || pluginEngineFlip) {
-    // 插件引擎任务的事件走 Claude Code 这套通用 reducer，与直接打开的插件引擎任务一致
-    // (dbAgentKindToMakerKind 对 'acp' 回落 'claude-code')。
-    const nextKind = pluginEngineFlip ? 'claude-code' : dbToMakerAgentKind(patch.agentKind as string);
+  const nextModel = typeof patch.model === 'string' ? patch.model : undefined;
+  const builtInEngine = patch.agentKind === 'cc' || patch.agentKind === 'codex' || patch.agentKind === 'pi';
+  if (pluginEngineFlip || builtInEngine || nextModel !== undefined ||
+      nextProviderId !== undefined || nextAgentDeviceId !== undefined) {
+    const nextKind = pluginEngineFlip ? 'claude-code' : builtInEngine ? dbToMakerAgentKind(patch.agentKind as string) : null;
     const intentTarget = pluginEngineFlip ? 'acp' : nextKind;
     setState(sessionId, (s) => {
-      // New hosts publish the full runtime snapshot before explicitly clearing
-      // the consumed intent with CAS. An agent-kind match alone may belong to
-      // an older switch to the same engine, not the user's latest model choice.
-      const intentApplied = !('runtimeEffective' in patch) &&
+      const pluginModel = builtInEngine ? null : pluginEngineFlip || s.sessionPluginModel != null
+        ? nextModel ?? s.sessionPluginModel ?? ''
+        : s.sessionPluginModel;
+      const providerId = nextProviderId === undefined ? s.sessionProviderId : nextProviderId;
+      const agentDeviceId = nextAgentDeviceId === undefined ? s.sessionAgentDeviceId : nextAgentDeviceId;
+      const routeChanged = pluginModel !== s.sessionPluginModel || providerId !== s.sessionProviderId ||
+        agentDeviceId !== s.sessionAgentDeviceId;
+      const pluginRouteChanged = routeChanged && (pluginModel != null || s.sessionPluginModel != null);
+      const pluginRuntimeChanged = pluginEngineFlip && (s.sessionPluginModel === null ||
+        providerId !== s.sessionProviderId || agentDeviceId !== s.sessionAgentDeviceId);
+      // New hosts publish the full runtime snapshot before clearing the consumed intent.
+      const intentApplied = intentTarget !== null && !('runtimeEffective' in patch) &&
         !('agentSwitchIntent' in patch) && s.agentSwitchIntent?.target === intentTarget;
-      // ACP and Claude share a reducer kind, and two ACP plugins share both
-      // the reducer and DB kind. Use the committed provider and device too.
-      const pluginContextChanged = pluginEngineFlip && (
-        s.agentKind !== nextKind ||
-        (nextProviderId !== undefined && nextProviderId !== s.sessionProviderId) ||
-        (nextAgentDeviceId !== undefined && nextAgentDeviceId !== s.sessionAgentDeviceId)
-      );
-      if (s.agentKind === nextKind && !intentApplied && !pluginContextChanged) return s;
+      const engineChanged = nextKind !== null && s.agentKind !== nextKind;
+      if (!routeChanged && !engineChanged && !intentApplied) return s;
       return {
         ...s,
-        agentKind: nextKind,
-        sdkSessionId: null,
-        ...(pluginContextChanged ? {
+        sessionPluginModel: pluginModel,
+        sessionProviderId: nextProviderId === undefined && intentApplied ? s.agentSwitchIntent?.providerId : providerId,
+        sessionAgentDeviceId: agentDeviceId,
+        ...(engineChanged ? { agentKind: nextKind } : {}),
+        ...(engineChanged || intentApplied || pluginRuntimeChanged ? { sdkSessionId: null } : {}),
+        ...(pluginRouteChanged ? {
+          pluginRouteRev: (s.pluginRouteRev ?? 0) + 1,
           agentStatus: {
             ...s.agentStatus,
             contextTokens: 0,
             contextWindow: 0,
             contextWindowFromRuntime: false,
           },
-          ...(nextProviderId !== undefined ? { sessionProviderId: nextProviderId } : {}),
-          ...(nextAgentDeviceId !== undefined ? { sessionAgentDeviceId: nextAgentDeviceId } : {}),
         } : {}),
-        // 意图被真实切换消费 = 一次意图变更,推进修订号让在途读回作废。
-        // 同时把目标 provider 写进 createOpts 快照,避免后续排队项仍带旧来源。
-        ...(intentApplied
-          ? {
-              agentSwitchIntent: null,
-              agentSwitchIntentRev: s.agentSwitchIntentRev + 1,
-              sessionProviderId: s.agentSwitchIntent?.providerId,
-            }
-          : {}),
+        ...(intentApplied ? { agentSwitchIntent: null, agentSwitchIntentRev: s.agentSwitchIntentRev + 1 } : {}),
       };
-    });
-  }
-  if (nextProviderId !== undefined || nextAgentDeviceId !== undefined) {
-    setState(sessionId, (s) => {
-      const providerId = nextProviderId === undefined ? s.sessionProviderId : nextProviderId;
-      const agentDeviceId = nextAgentDeviceId === undefined ? s.sessionAgentDeviceId : nextAgentDeviceId;
-      if (providerId === s.sessionProviderId && agentDeviceId === s.sessionAgentDeviceId) return s;
-      return { ...s, sessionProviderId: providerId, sessionAgentDeviceId: agentDeviceId };
     });
   }
   if ((typeof patch.fastMode === 'boolean' || patch.fastMode === 'ultrafast')) {

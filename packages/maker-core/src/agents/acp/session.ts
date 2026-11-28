@@ -1592,8 +1592,9 @@ export class AcpSession {
     const size = typeof update.size === 'number' && update.size >= 0 ? update.size : null;
     if (used === null || size === null) return;
     const window = Number.isSafeInteger(size) && size > 0 ? size : undefined;
-    if (this.contextSelectionPending === 0
-      && (!this.turn || this.turn.contextSelection === this.reportedSelection)) {
+    const matchesSelection = this.contextSelectionPending === 0
+      && (!this.turn || this.turn.contextSelection === this.reportedSelection);
+    if (matchesSelection) {
       if (window !== undefined && this.observeContextWindow && !this.ended) {
         const modelId = this.model;
         if (modelId) {
@@ -1612,11 +1613,14 @@ export class AcpSession {
     const cost = asRecord(update.cost);
     this.usage = {
       ...this.usage,
-      contextTokens: used,
-      contextWindow: size,
+      ...(matchesSelection ? { contextTokens: used, contextWindow: size } : {}),
       ...(cost.currency === 'USD' && typeof cost.amount === 'number' ? { costUsd: cost.amount } : {}),
     };
-    if (this.turn) this.emit([{ type: 'status', data: { status: 'running', ...this.usage, isRunning: true } }]);
+    if (this.turn && matchesSelection) {
+      this.emit([{ type: 'status', data: {
+        status: 'running', ...this.usage, isRunning: true, contextSnapshotAuthoritative: true,
+      } }]);
+    }
   }
 
   private applyPermissionMode(mode: PermissionMode): void {
@@ -2069,6 +2073,12 @@ export class AcpSession {
     if (selection !== this.reportedSelection) {
       this.reportedSelection = selection;
       this.reportedContextWindow = undefined;
+      if (this.usage.contextWindow > 0) {
+        this.usage = { ...this.usage, contextTokens: 0, contextWindow: 0 };
+        this.emit([{ type: 'status', turnScope: 'background', data: {
+          ...this.usage, contextSnapshotAuthoritative: true,
+        } }]);
+      }
       this.publishReportedModelDetails();
     }
     this.capabilitiesSnapshot = this.buildCapabilities();

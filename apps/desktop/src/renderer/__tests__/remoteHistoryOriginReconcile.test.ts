@@ -57,7 +57,7 @@ function dbMessage(sessionId: string, id: string, content: string): Message {
 /** 被控端经隧道返回的真历史(deviceLink.invoke 的 local-db:messages:list 应命中)。 */
 let remoteHistory: Message[] = [];
 let remoteProjectionOwner: string | null = null;
-const invoke = vi.fn(async (_deviceId: string, channel: string, _args: unknown[]) => {
+const invoke = vi.fn(async (_deviceId: string, channel: string, _args: unknown[]): Promise<unknown> => {
   if (channel === 'local-db:messages:list') return remoteHistory;
   if (channel === 'local-db:sessions:get') {
     return { agentKind: 'cc', remoteHostId: null, sdkSessionId: null, fastMode: false, contextTokens: 0, contextWindow: 0, totalCostUsd: 0 };
@@ -112,6 +112,64 @@ afterEach(() => {
 });
 
 describe('makerChatStore.reconcileOpenSessionOrigins (device-link 历史竞速)', () => {
+  // #12680 (unit): exercise the remote detail read on a reopened view. The
+  // origin tests below cover device selection, but do not retry usage after
+  // soft eviction with a confirmed snapshot still in memory.
+  it.each([
+    { detail: { contextTokens: 4000, contextWindow: 8000 }, liveTokens: null, changeRoute: false, expectedTokens: 4000, expectedWindow: 8000 },
+    { detail: { contextTokens: 4000, contextWindow: 8000 }, liveTokens: 0, changeRoute: false, expectedTokens: 0, expectedWindow: 8000 },
+    { detail: { contextTokens: 4000, contextWindow: 8000 }, liveTokens: null, changeRoute: true, expectedTokens: 0, expectedWindow: 0 },
+    { detail: null, liveTokens: null, changeRoute: false, expectedTokens: 0, expectedWindow: 0 },
+    { detail: undefined, liveTokens: null, changeRoute: false, expectedTokens: 1200, expectedWindow: 8000 },
+  ])('hydrates only a current ACP detail reading ($detail, live=$liveTokens, switched=$changeRoute)', async ({
+    detail, liveTokens, changeRoute, expectedTokens, expectedWindow,
+  }) => {
+    vi.useFakeTimers();
+    const s = sid();
+    const route = { agentKind: 'acp', model: 'fixture', providerId: 'acp-plugin:fixture:acp', agentDeviceId: null };
+    const row = { ...route, contextTokens: 9999, contextWindow: 16000, totalCostUsd: 0 };
+    const remoteInvoke = invoke.getMockImplementation()!;
+    let resolveDetail!: (value: unknown) => void;
+    let getDetail = () => Promise.resolve<unknown>(row);
+    invoke.mockImplementation((device, channel, args) => channel === 'local-db:sessions:get'
+      ? getDetail() : remoteInvoke(device, channel, args));
+    const report = (contextTokens: number) => makerChatStore.__applyStatusUpdateForTest(s, {
+      sessionId: s, status: 'Done', isRunning: false, tokenUsage: 0, costUsd: 0, contextTokens, contextWindow: 8000,
+    });
+    seedRemote(s);
+    remoteHistory = [dbMessage(s, 'first', 'First turn')];
+    let leave = makerChatStore.enterView(s);
+    try {
+      makerChatStore.ensureInitialMessages(s);
+      await flush();
+      expect(makerChatStore.getSnapshot(s).agentStatus.contextWindowFromRuntime).not.toBe(true);
+      report(1200);
+      leave();
+      makerChatStore.__activeViewTest.setSoftEvictionBudget({ messages: 0, characters: 0 });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(makerChatStore.getSnapshot(s).historyLoaded).toBe(false);
+      getDetail = () => new Promise((resolve) => { resolveDetail = resolve; });
+      leave = makerChatStore.enterView(s);
+      makerChatStore.ensureInitialMessages(s);
+      if (liveTokens !== null) report(liveTokens);
+      if (changeRoute) makerChatStore.mirrorSessionFields(s, { ...route, providerId: 'acp-plugin:other:acp' });
+      resolveDetail({ ...row, pluginContextUsage: detail });
+      await flush();
+      expect(makerChatStore.getSnapshot(s).agentStatus).toMatchObject({
+        contextTokens: expectedTokens, contextWindow: expectedWindow,
+        contextWindowFromRuntime: expectedWindow > 0,
+      });
+      if (changeRoute) expect(makerChatStore.getSnapshot(s).sessionProviderId).toBe('acp-plugin:other:acp');
+    } finally {
+      leave();
+      makerChatStore.purgeSession(s);
+      makerChatStore.__activeViewTest.setSoftEvictionBudget(null);
+      makerChatStore.__teardownGlobalListeners();
+      invoke.mockImplementation(remoteInvoke);
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps offline cached rows stable through store updates and starts first read when the host returns', async () => {
     const s = sid();
     const cached = dbMessage(s, 'cached', 'Saved answer');
