@@ -1,7 +1,7 @@
 import { CodexAccountReadDeferred } from '../subscription-accounts/accountServiceError.js';
 import { messageContainsImage } from '../model-groups/applyTurnRouting.js';
 import { acceptedAttachmentReplay, type ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
-import { TRUSTED_DESKTOP_QUEUE_ORIGIN, type TrustedDesktopQueueOriginReceipt } from './queuedInputOrigin.js';
+import { OWNER_REMOTE_INPUT, TRUSTED_DESKTOP_QUEUE_ORIGIN, type TrustedDesktopQueueOriginReceipt } from './queuedInputOrigin.js';
 export { TRUSTED_DESKTOP_QUEUE_ORIGIN, TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT, stampTrustedDesktopQueuedOrigin, stampTrustedDeviceLinkQueuedOrigin, restoreTrustedDesktopQueuedOrigin, revokeTrustedDesktopQueuedOrigin } from './queuedInputOrigin.js';
 import { FORWARDED_REQUEST_RECEIPT } from '../../shared/forwardedRequest.js';
 import { teammateRoutineReviewIntent } from '../../shared/botAutonomy.js';
@@ -208,6 +208,7 @@ type MakerSendOptions = {
   classicalStyle?: string;
   /** Coordinator-transmitted provenance for device-link input.enqueue. */
   fromDeviceLinkClient?: boolean;
+  [OWNER_REMOTE_INPUT]?: true;
   /**
    * 远程设备来源(coordinator 从队列项透传,或直连 maker:send 的 IPC 边界按 invoke
    * context 盖章;wire 值在 stripMainOnlySendOpts 剥掉)。驱动 `[客户端说明]` 与
@@ -496,6 +497,7 @@ export interface MakerSendTransactionDeps {
     nextInputChars?: number;
     hasImages?: boolean;
     autoResume?: boolean;
+    ownerRemoteInput?: true;
   }): Promise<void>;
   onModelDispatched?(sessionId: string, clientId: string): void;
   /**
@@ -1299,16 +1301,18 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const nextInputChars = (typeof nextInput === 'string' ? nextInput : extractPlainText(nextInput)).length;
       const hasImages = messageContainsImage(message, requestedSendOpts.persistUserMessage?.content);
       const isAutoResume = requestedSendOpts.persistUserMessage?.autoResume === true;
+      const ownerRemoteInput = requestedSendOpts[OWNER_REMOTE_INPUT] === true;
       try {
         await deps.applyPendingAgentSwitch?.(
           sessionId,
-          requestedSendOpts.signal || scheduled || clientId || nextInputChars > 0 || hasImages || isAutoResume ? {
+          requestedSendOpts.signal || scheduled || clientId || nextInputChars > 0 || hasImages || isAutoResume || ownerRemoteInput ? {
             ...(requestedSendOpts.signal ? { signal: requestedSendOpts.signal } : {}),
             ...(scheduled ? { scheduled: true } : {}),
             ...(clientId ? { clientId } : {}),
             ...(nextInputChars > 0 ? { nextInputChars } : {}),
             ...(hasImages ? { hasImages: true } : {}),
             ...(isAutoResume ? { autoResume: true } : {}),
+            ...(ownerRemoteInput ? { ownerRemoteInput: true } : {}),
           } : undefined,
         );
       } catch (error) {

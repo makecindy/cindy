@@ -71,6 +71,8 @@ export interface RunModelGroupBeforeSendPorts {
   readSession(sessionId: string): Promise<RunModelGroupBeforeSendSessionRow | null>;
   /** 伙伴会话尚无会话级覆盖绑定时，可返回伙伴 profile 主槽配置的 modelGroup。 */
   readBotProfileModelGroup?(sessionId: string): Promise<ModelGroupSelection | null>;
+  /** Live permission on the bound source, checked inside the owner context. */
+  isRemoteSourceAllowed?(current: ModelGroupTurnCurrentRoute): boolean;
   evaluateTurnRouting(
     sessionId: string,
     current: ModelGroupTurnCurrentRoute,
@@ -136,6 +138,7 @@ export async function runModelGroupBeforeSend(
     bootstrapAfterSwitch?: boolean;
     scheduled?: boolean;
     signal?: AbortSignal;
+    ownerRemoteInput?: true;
   } = {},
 ): Promise<{ switched: boolean; decision?: ModelGroupTurnDecisionSwitch }> {
   if (options.signal?.aborted || options.scheduled) return { switched: false };
@@ -152,22 +155,25 @@ export async function runModelGroupBeforeSend(
       ? await ports.readBotProfileModelGroup(sessionId).catch(() => null)
       : null;
 
+    const current: ModelGroupTurnCurrentRoute = {
+      source: row.source,
+      agentKind,
+      providerId: row.providerId,
+      model: row.model,
+      agentDeviceId: row.agentDeviceId ?? null,
+      effort: row.effort ?? null,
+      fastMode: row.fastMode ?? false,
+      remoteHostId: row.remoteHostId ?? null,
+      sdkSessionId: row.sdkSessionId ?? null,
+      lastTurnEndedAt: row.lastTurnEndedAt ?? null,
+      contextTokens: row.contextTokens ?? null,
+    };
     const decision = await ports.evaluateTurnRouting(
       sessionId,
+      current,
       {
-        source: row.source,
-        agentKind,
-        providerId: row.providerId,
-        model: row.model,
-        agentDeviceId: row.agentDeviceId ?? null,
-        effort: row.effort ?? null,
-        fastMode: row.fastMode ?? false,
-        remoteHostId: row.remoteHostId ?? null,
-        sdkSessionId: row.sdkSessionId ?? null,
-        lastTurnEndedAt: row.lastTurnEndedAt ?? null,
-        contextTokens: row.contextTokens ?? null,
-      },
-      {
+        ...(options.ownerRemoteInput === true && ports.isRemoteSourceAllowed?.(current)
+          ? { currentRemoteSourceAdmitted: true } : {}),
         hasImages: options.hasImages === true,
         autoResume: options.autoResume === true,
         overrideSelection,

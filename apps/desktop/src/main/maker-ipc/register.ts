@@ -1692,6 +1692,7 @@ import {
   runOutsideDeviceLinkInvokeContext,
   readDeviceLinkModelSelectionOrigin,
 } from '../device-link/invoke-context.js';
+import { remoteModelAccess } from '../device-link/remoteModelAccess.js';
 import { beginRemoteSendTrace } from '../device-link/remoteSendTrace.js';
 import { stampSharedTaskInput } from './sharedTaskInput.js';
 import { createSharedTaskContextUsageGuard } from './sharedTaskContextUsage.js';
@@ -18804,7 +18805,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const runDesktopModelGroupBeforeSend = (
     sessionId: string,
-    options: { hasImages?: boolean; autoResume?: boolean; bootstrapAfterSwitch?: boolean; scheduled?: boolean; signal?: AbortSignal } = {},
+    options: Parameters<typeof runModelGroupBeforeSend>[2] = {},
   ) =>
     runModelGroupBeforeSend(
       {
@@ -18843,11 +18844,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           };
         },
         readBotProfileModelGroup: readBotProfileModelGroupSelection,
-        evaluateTurnRouting: (sid, current, turn) => evaluateDesktopModelGroupBeforeSend(sid, current, {
-          ...turn,
-          currentRemoteSourceAdmitted: readDeviceLinkModelSelectionOrigin() === 'owner'
-            && isRemoteProviderInvocationAllowed(current.providerId),
-        }),
+        evaluateTurnRouting: evaluateDesktopModelGroupBeforeSend,
+        isRemoteSourceAllowed: ({ providerId, model }) =>
+          isRemoteProviderInvocationAllowed(providerId) && remoteModelAccess.allows(providerId, model),
         applySameEngineRoute: ({ sessionId: sid, model, providerId, effort, fastMode, cause }) =>
           applySessionRuntimeSelection(
             sid,
@@ -20140,6 +20139,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         await runDesktopModelGroupBeforeSend(sessionId, {
           hasImages: options?.hasImages === true,
           autoResume: options?.autoResume === true,
+          ownerRemoteInput: options?.ownerRemoteInput,
           bootstrapAfterSwitch: false,
           signal: options?.signal,
         });
@@ -20706,6 +20706,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       },
     },
     {
+      isOwnerRemoteInput: () => readDeviceLinkModelSelectionOrigin() === 'owner',
       sendToAgentAccepted: async (sessionId, message, createOpts, sendOpts) => {
         // Only fresh user IPC waits, before taking any send/restart fence.
         // Internal continuations and turn cleanup must remain able to finish.
@@ -22046,7 +22047,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     item = stampSharedTaskInput(item, sharedTask, item.createOpts);
     item = stampTrustedDeviceLinkQueuedOrigin(
       stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(item, isMobileControllerInvoke()), isDeviceLinkInvoke()),
-      isDeviceLinkInvoke(), readDeviceLinkInvokeSourceDevice(),
+      isDeviceLinkInvoke(), readDeviceLinkInvokeSourceDevice(), readDeviceLinkModelSelectionOrigin() === 'owner',
     );
     assertCurrent();
     const channelAnswer = !sharedTask && hasTelegramQuestionRoute(origin);
@@ -22829,6 +22830,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             ),
             deviceLinkInvoke,
             readDeviceLinkInvokeSourceDevice(),
+            readDeviceLinkModelSelectionOrigin() === 'owner',
           ),
           {
             remote: deviceLinkInvoke,
@@ -23145,6 +23147,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             ),
             deviceLinkInvoke,
             readDeviceLinkInvokeSourceDevice(),
+            readDeviceLinkModelSelectionOrigin() === 'owner',
           ),
           {
             remote: deviceLinkInvoke,
@@ -23419,8 +23422,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   function readQueuedEditorProvenance(): {
     sourceDevice: ReturnType<typeof readDeviceLinkInvokeSourceDevice>;
     isMobile: boolean;
+    ownerRemoteInput: boolean;
   } {
-    return { sourceDevice: readDeviceLinkInvokeSourceDevice(), isMobile: isMobileControllerInvoke() };
+    return {
+      sourceDevice: readDeviceLinkInvokeSourceDevice(),
+      isMobile: isMobileControllerInvoke(),
+      ownerRemoteInput: readDeviceLinkModelSelectionOrigin() === 'owner',
+    };
   }
   function stampQueuedEditProvenance(
     sessionId: string,
@@ -23443,6 +23451,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, editor.isMobile), remote, true),
       remote,
       editor.sourceDevice,
+      editor.ownerRemoteInput,
     );
   }
 

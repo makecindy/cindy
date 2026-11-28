@@ -90,6 +90,13 @@ import {
   type XdGatewayModelInfo,
 } from '../../maker-host/active-catalog.js';
 
+import { registerMakerSessionSendHandler } from '../sessionSendHandler.js';
+import { MAKER_INVOKE } from '../channels.js';
+import { IpcHarness } from './helpers/ipcHarness.js';
+import { stampDirectSendSourceDevice } from '../mobileClientPromptNote.js';
+import { readDeviceLinkInvokeSourceDevice, readDeviceLinkModelSelectionOrigin, runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
+import { sharedTaskHostPeer } from '@cindy/device-link';
+
 function ordinaryUserMessage(content: string): { type: 'user'; content: string } {
   return { type: 'user', content };
 }
@@ -1077,6 +1084,33 @@ describe('maker SEND transaction', () => {
     }));
     expect(JSON.stringify(workdirDiagnostics.info.mock.calls)).not.toContain('repo');
     expect(deps.closeSession).not.toHaveBeenCalled();
+  });
+
+  // #13787 P1, unit: route decisions consume the verified source of the
+  // direct SEND request, not its options or platform. Existing source-device
+  // cases only check visible attribution, not the preflight authority.
+  it.each(['owner', 'guest', 'local'] as const)('passes only an authenticated owner to direct route preflight: %s', async (caller) => {
+    const preflight = vi.fn(async (_id: string, _options?: { ownerRemoteInput?: true }) => {});
+    const { deps, session } = createDeps({ applyPendingAgentSwitch: preflight });
+    const tx = createMakerSendTransaction(deps);
+    const ipc = new IpcHarness();
+    registerMakerSessionSendHandler(ipc, {
+      isOwnerRemoteInput: () => readDeviceLinkModelSelectionOrigin() === 'owner',
+      sendToAgentAccepted: (id, message, createOpts, options) =>
+        tx.sendToAgentAccepted(id, message, createOpts,
+          stampDirectSendSourceDevice(options, readDeviceLinkInvokeSourceDevice())),
+    });
+    const send = () => ipc.invoke(MAKER_INVOKE.SEND, 'session-1', 'hello', undefined, {
+      ownerRemoteInput: true,
+      sourceDevice: { deviceId: 'spoofed', platform: 'mobile' },
+    });
+    const result = caller === 'local' ? await send() : await runDeviceLinkInvokeContext({
+      controllerDeviceId: caller === 'owner' ? 'phone' : sharedTaskHostPeer('share', 'desktop'),
+      channel: MAKER_INVOKE.SEND,
+    }, send);
+    expect(result).toMatchObject({ accepted: true });
+    expect(preflight.mock.calls[0]?.[1]?.ownerRemoteInput).toBe(caller === 'owner' ? true : undefined);
+    expect(session.send).toHaveBeenCalledOnce();
   });
 
   it('stamps device-link provenance at the enqueue boundary and rejects forged local values', () => {

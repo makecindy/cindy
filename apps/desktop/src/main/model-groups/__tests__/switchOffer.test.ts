@@ -53,6 +53,7 @@ import {
   unbindModelGroupSession,
 } from '../sessionBindings.js';
 import { createModelGroupHandlers } from '../handlersCore.js';
+import { getDeviceLinkInvokeContext, runDeviceLinkInvokeContext, runOutsideDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { runModelGroupBeforeSend, type RunModelGroupBeforeSendSessionRow } from '../applyTurnRouting.js';
 import { evaluateModelGroupBeforeSend } from '../turnRouting.js';
 import {
@@ -650,15 +651,21 @@ describe('model group session bindings', () => {
     const applySameEngineRoute = vi.fn(async () => ({ persistedRoute: true }));
     const performCrossSwitch = vi.fn(async () => ({ switched: true }));
     const pinLocalSource = vi.fn();
-    const run = (sessionId: string, row: RunModelGroupBeforeSendSessionRow) =>
+    let remoteAllowed = true;
+    const readLiveRemoteAccess = vi.fn(() => ({ allowed: remoteAllowed, invoke: getDeviceLinkInvokeContext() }));
+    const run = (sessionId: string, row: RunModelGroupBeforeSendSessionRow, ownerRemoteInput?: true) =>
       runModelGroupBeforeSend({
+        runAsOwner: runOutsideDeviceLinkInvokeContext,
+        isRemoteSourceAllowed: () => readLiveRemoteAccess().allowed,
         readSession: async () => row,
         evaluateTurnRouting: (sid, current, turn) => evaluateModelGroupBeforeSend({
           readBinding: readModelGroupBindingForDispatch, config,
-          candidateFacts: resolver.candidateFacts, now: () => NOW,
+          candidateFacts: (route, context, options) =>
+            resolver.candidateFacts(route, context, { ...options, cachedQuota: sessionId === 'new' }),
+          now: () => NOW,
         }, sid, current, turn),
         applySameEngineRoute, performCrossSwitch, pinLocalSource,
-      }, sessionId);
+      }, sessionId, { ownerRemoteInput });
     expect(await run('new', { ...a, sdkSessionId: 'bootstrap-without-turn' })).toEqual({ switched: false });
     expect(await readModelGroupRoutedAccount('new', 'openai')).toBe('a');
     expect(pinLocalSource).not.toHaveBeenCalled();
@@ -677,10 +684,26 @@ describe('model group session bindings', () => {
     expect(await evaluateModelGroupBeforeSend(historyDeps, 'old', {
       ...oldB, sdkSessionId: 'bootstrap-without-turn',
     })).toMatchObject({ action: 'switch', target: a });
-    // 同账号远程明确开放的当前入口不是新的接手目标，首轮照样能使用。
-    expect(await evaluateModelGroupBeforeSend(historyDeps, 'old', {
-      ...oldB, sdkSessionId: 'bootstrap-without-turn',
-    }, { currentRemoteSourceAdmitted: true })).toEqual({ action: 'keep', reason: 'cache-warm' });
+    // #13787 P1, unit: unlike the raw evaluator, the real before-send runner drops
+    // invoke context. An allowed old connection must stay selected on the first
+    // dispatch, but a queued input loses that exception when access is revoked.
+    const firstTurn = { ...oldB, sdkSessionId: 'bootstrap-without-turn' };
+    await runDeviceLinkInvokeContext({ controllerDeviceId: 'owner-phone', channel: 'maker:send' }, async () => {
+      expect(await run('old', firstTurn, true)).toEqual({ switched: false });
+    });
+    expect(await run('old', firstTurn, true)).toEqual({ switched: false });
+    expect(pinLocalSource).not.toHaveBeenCalled();
+    expect(applySameEngineRoute).not.toHaveBeenCalled();
+    expect(performCrossSwitch).not.toHaveBeenCalled();
+    expect(readLiveRemoteAccess.mock.results.map(result => result.value)).toEqual([
+      { allowed: true, invoke: null },
+      { allowed: true, invoke: null },
+    ]);
+
+    remoteAllowed = false;
+    expect(await run('old', firstTurn, true)).toMatchObject({ switched: true, decision: { target: a } });
+    expect(pinLocalSource).toHaveBeenCalledWith('old', { providerId: 'openai', accountId: 'a' });
+    expect(applySameEngineRoute).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'openai' }));
   });
 
   it('persists detached state for companion sessions so bot profile modelGroup does not re-manage them', async () => {
