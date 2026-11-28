@@ -71,8 +71,6 @@ export interface RunModelGroupBeforeSendPorts {
   readSession(sessionId: string): Promise<RunModelGroupBeforeSendSessionRow | null>;
   /** 伙伴会话尚无会话级覆盖绑定时，可返回伙伴 profile 主槽配置的 modelGroup。 */
   readBotProfileModelGroup?(sessionId: string): Promise<ModelGroupSelection | null>;
-  /** Live permission on the bound source, checked inside the owner context. */
-  isRemoteSourceAllowed?(current: ModelGroupTurnCurrentRoute): boolean;
   evaluateTurnRouting(
     sessionId: string,
     current: ModelGroupTurnCurrentRoute,
@@ -172,8 +170,7 @@ export async function runModelGroupBeforeSend(
       sessionId,
       current,
       {
-        ...(options.ownerRemoteInput === true && ports.isRemoteSourceAllowed?.(current)
-          ? { currentRemoteSourceAdmitted: true } : {}),
+        ...(options.ownerRemoteInput === true ? { remoteInvocableOnly: true } : {}),
         hasImages: options.hasImages === true,
         autoResume: options.autoResume === true,
         overrideSelection,

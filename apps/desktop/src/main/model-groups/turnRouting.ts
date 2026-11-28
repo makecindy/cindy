@@ -52,8 +52,8 @@ export interface ModelGroupTurnCurrentRoute {
 export interface ModelGroupTurnContext {
   hasImages?: boolean;
   autoResume?: boolean;
-  /** The owner is invoking an explicitly opened current source from another device. */
-  currentRemoteSourceAdmitted?: boolean;
+  /** Restrict same-account remote sends to sources open for remote invocation. */
+  remoteInvocableOnly?: boolean;
   /** 如伙伴 profile 里配了 modelGroup，可作为会话无显式绑定时的托管来源。 */
   overrideSelection?: ModelGroupSelection | null;
 }
@@ -167,7 +167,7 @@ export async function evaluateModelGroupBeforeSend(
   // 新任务也有选路记录，预热还可能已分配 SDK ID；只有实际跑过的当前线程才能保留旧入口。
   const hasRunNativeThread = !!current.sdkSessionId && Number.isFinite(current.lastTurnEndedAt)
     && (current.lastTurnEndedAt ?? 0) > 0;
-  const continuingSourceKey = hasRunNativeThread || turn.currentRemoteSourceAdmitted ? currentKey : undefined;
+  const continuingSourceKey = hasRunNativeThread ? currentKey : undefined;
   const facts = await deps.candidateFacts(
     route,
     {
@@ -175,7 +175,7 @@ export async function evaluateModelGroupBeforeSend(
       ...(current.effort ? { effort: current.effort } : {}),
       ...(current.fastMode ? { fastMode: current.fastMode } : {}),
     },
-    { ...(sshHostId ? { sshHostId } : {}), cachedQuota: true, continuingSourceKey },
+    { ...(sshHostId ? { sshHostId } : {}), cachedQuota: true, continuingSourceKey, ...(turn.remoteInvocableOnly ? { remoteInvocableOnly: true } : {}) },
   );
 
   // 用全量候选先跑一次只读 trace，精确判定当前来源是否不可用或已满额。

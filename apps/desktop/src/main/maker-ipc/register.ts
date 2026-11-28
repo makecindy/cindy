@@ -1525,6 +1525,7 @@ import { runModelGroupBeforeSend } from '../model-groups/applyTurnRouting.js';
 import { botModelGroupsSignature, expandBotModelGroups, modelGroupCandidateRoute } from '../model-groups/botRoutes.js';
 import {
   evaluateDesktopModelGroupBeforeSend,
+  isDesktopRemoteModelSourceAllowed,
   pickModelGroupRoute,
   readModelGroupRecoveryOffer,
   refreshAutoModelGroupRoutes,
@@ -1539,6 +1540,7 @@ import {
   peekModelGroupSessionBinding,
   projectModelGroupSessionBinding,
   readActiveModelGroupBindingForDispatch,
+  readModelGroupBindingForDispatch,
   readModelGroupSessionBinding,
   subscribeModelGroupSessionBindings,
   unbindModelGroupSession,
@@ -1692,7 +1694,6 @@ import {
   runOutsideDeviceLinkInvokeContext,
   readDeviceLinkModelSelectionOrigin,
 } from '../device-link/invoke-context.js';
-import { remoteModelAccess } from '../device-link/remoteModelAccess.js';
 import { beginRemoteSendTrace } from '../device-link/remoteSendTrace.js';
 import { stampSharedTaskInput } from './sharedTaskInput.js';
 import { createSharedTaskContextUsageGuard } from './sharedTaskContextUsage.js';
@@ -18845,8 +18846,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         },
         readBotProfileModelGroup: readBotProfileModelGroupSelection,
         evaluateTurnRouting: evaluateDesktopModelGroupBeforeSend,
-        isRemoteSourceAllowed: ({ providerId, model }) =>
-          isRemoteProviderInvocationAllowed(providerId) && remoteModelAccess.allows(providerId, model),
         applySameEngineRoute: ({ sessionId: sid, model, providerId, effort, fastMode, cause }) =>
           applySessionRuntimeSelection(
             sid,
@@ -19987,6 +19986,23 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       enqueueDurableWrite(`pi-entry-link:${sessionId}:${clientId}`, () =>
         patchMessageAgentMeta(sessionId, clientId, { piEntryId }),
       ),
+    prepareRemoteDispatchGuard: async (session) => {
+      // Do not infer authorization from a route's selected key, the old native
+      // thread, or the original preview. Check the source that will run now.
+      if (!await readModelGroupBindingForDispatch(session.id)) return undefined;
+      return () => {
+        if (maker.getSession(session.id) !== session) {
+          throwIpcError('PRECONDITION_FAILED', 'The task route changed before dispatch');
+        }
+        // Another execution device checks its live grant in the remote agent
+        // service. SSH providers use their own catalog, not this computer's.
+        if (session.agentDeviceId || session.remoteHostId) return;
+        const providerId = getSessionProvider(session.id);
+        if (!providerId || !session.model || !isDesktopRemoteModelSourceAllowed(providerId, session.model)) {
+          throwIpcError('PERMISSION_DENIED', 'The model source is not available for remote use');
+        }
+      };
+    },
     beforeDispatchDirectUserTurn: async (sessionId, signal) => {
       await awaitLocalAcpWorktreeCheckoutIfNeeded(sessionId, signal);
       await gitSnapshotCoordinator?.onTurnStart(sessionId, signal);

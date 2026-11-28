@@ -1113,6 +1113,42 @@ describe('maker SEND transaction', () => {
     expect(session.send).toHaveBeenCalledOnce();
   });
 
+  // #13787, unit: verify the production send transaction stops at the
+  // provider boundary, even when its live thread predates a remote revocation.
+  // The existing route-selection tests never asserted provider dispatch.
+  it.each(['remote-allowed', 'remote-revoked', 'remote-revoked-late', 'local'] as const)(
+    'guards the actual dispatch of an existing route: %s', async scenario => {
+      const generate = vi.fn();
+      let allowed = scenario !== 'remote-revoked';
+      const session = createSession({ send: vi.fn(async (_message, opts) => {
+        await opts?.beforeProviderStart?.();
+        await opts?.onAccepted?.();
+        if (scenario === 'remote-revoked-late') allowed = false;
+        opts?.onDispatching?.();
+        generate();
+        return { accepted: true } satisfies SessionSendResult;
+      }) });
+      const prepareRemoteDispatchGuard = vi.fn(async () => () => {
+        if (!allowed) throw Object.assign(new Error('Remote model access was revoked'), { code: 'PERMISSION_DENIED' });
+      });
+      const { deps } = createDeps({ prepareRemoteDispatchGuard }, session);
+      const tx = createMakerSendTransaction(deps);
+      const send = tx.sendToAgentAccepted('session-1', 'queued text', undefined, {
+        ...(scenario !== 'local' ? { fromDeviceLinkClient: true } : {}),
+        persistUserMessage: { clientId: 'original', content: 'queued text' },
+      });
+      if (scenario.startsWith('remote-revoked')) {
+        await expect(send).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+        expect(generate).not.toHaveBeenCalled();
+        expect(deps.createDbMessage).toHaveBeenCalledTimes(scenario === 'remote-revoked' ? 0 : 1);
+      } else {
+        await expect(send).resolves.toMatchObject({ accepted: true });
+        expect(generate).toHaveBeenCalledOnce();
+      }
+      expect(prepareRemoteDispatchGuard).toHaveBeenCalledTimes(scenario === 'local' ? 0 : 1);
+    },
+  );
+
   it('stamps device-link provenance at the enqueue boundary and rejects forged local values', () => {
     const item = { clientId: 'input-1', text: 'hello' } as unknown as AgentInputQueuedMessage;
     expect(stampTrustedDeviceLinkQueuedOrigin(item, true)).toMatchObject({

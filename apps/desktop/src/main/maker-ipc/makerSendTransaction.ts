@@ -454,6 +454,8 @@ export interface MakerSendTransactionDeps {
   /** 把 Pi 原生 user entry id 补到已落库的 Cindy user 行，供会话树恢复附件。 */
   linkPiUserEntry?(sessionId: string, clientId: string, piEntryId: string): Promise<boolean | void>;
   readPiUserEntry?(sessionId: string, clientId: string): Promise<string | undefined>;
+  /** Prepare a per-input authority check against the actual runtime, not the preview. */
+  prepareRemoteDispatchGuard?(session: MakerSendTransactionSession): Promise<(() => void) | undefined>;
   beforeDispatchDirectUserTurn?: (sessionId: string, signal?: AbortSignal) => void | Promise<void>;
   /** Capture product lifecycle state before async preparation; commit only at vendor dispatch. */
   prepareProductTurn?: (sessionId: string) => (() => void) | undefined;
@@ -759,6 +761,15 @@ export function containsManagedAttachment(value: unknown): boolean {
  * accepted=false，让调用方按未派发状态回滚。不要新增“先 emit error 再静默
  * return”的路径，除非同步更新 queue / bubble / DB / dispatch 状态协议。
  */
+function needsRemoteModelDispatchGuard(opts: MakerSendOptions): boolean {
+  // The symbol is present on direct IPC and live queue dispatch. On restart, use
+  // the existing main-stamped queue provenance to keep the dispatch restriction.
+  // This fallback never enables the separate same-account routing exception.
+  // A shared task carries its own access check.
+  return opts[OWNER_REMOTE_INPUT] === true
+    || (opts.fromDeviceLinkClient === true && !opts.persistUserMessage?.sharedTaskAuthor);
+}
+
 export function createMakerSendTransaction(deps: MakerSendTransactionDeps): MakerSendTransaction {
   async function loadExtraDirsIfNeeded(
     sessionId: string,
@@ -2108,14 +2119,17 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         // another Cindy row. Keep later manual Retry attached to the active entry.
         const transcriptUserClientId = persistUserMessage?.clientId
           ?? (so[PI_CACHE_RECOVERY_EXPECTATION] ? so.retryUserClientId : undefined);
-        const beforeProviderStart = deps.beforeProviderStart
+        const assertRemoteDispatch = needsRemoteModelDispatchGuard(requestedSendOpts)
+          ? await deps.prepareRemoteDispatchGuard?.(sess) : undefined;
+        const beforeProviderStart = deps.beforeProviderStart || assertRemoteDispatch
           ? async () => {
               so.signal?.throwIfAborted();
               await assertAppCurrent?.();
-              await deps.beforeProviderStart!(sessionId, finalFenceSendOpts);
+              await deps.beforeProviderStart?.(sessionId, finalFenceSendOpts);
               so.signal?.throwIfAborted();
-              // The launcher's durable write can yield while an App is revoked.
+              // The launcher's durable write can yield while access is revoked.
               await assertAppCurrent?.();
+              assertRemoteDispatch?.();
             }
           : assertAppCurrent;
         // Cross-task mail uses the session binding; question answers carry their own scoped route.
@@ -2316,6 +2330,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                 directPreDispatchHookStarted = true;
               } : undefined,
           onDispatching: () => {
+            assertRemoteDispatch?.();
             recovery?.assertCurrent();
             if (resolveScheduledIntent) assertScheduledModes();
             if (persistUserMessage?.shouldBroadcast && !persistUserMessage.shouldBroadcast()) {

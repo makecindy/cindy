@@ -1233,6 +1233,20 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(env.bindModelGroupSession).not.toHaveBeenCalled();
     expect(env.commitModelGroupDecision).not.toHaveBeenCalled();
   });
+  // #13787, unit: the controlled computer reports no authorized route.
+  // A ready original model is not evidence of a permitted remote source.
+  it.each(['send', 'goal'] as const)('does not create a remote %s when the route has no authorized source', async entry => {
+    const result = await submit({
+      entry, deviceId: 'host', providers: [provider(providerId, ['medium'])],
+      modelGroupRoute: { outcome: 'unavailable', groupName: 'Host', trace: [] },
+    });
+    expect(result.invokeRemote.mock.calls.some(([, channel]) => channel === 'maker:create-session')).toBe(false);
+    expect(result.ipcCreate).not.toHaveBeenCalled();
+    expect(result.clearDraft).not.toHaveBeenCalled();
+    expect(result.sendMessage).not.toHaveBeenCalled();
+    if (entry === 'send') expect(result.toastError).toHaveBeenCalledWith('newChat.modelSelector.source.emptyTitle');
+    else expect(String(result.errors.at(-1))).toContain('newChat.modelSelector.source.emptyTitle');
+  });
   // #10240 / unit: real creation callbacks must not commit a model-group choice
   // after a cancelled auth gate or a rejected create. Success-only coverage missed both.
   it.each(['send', 'goal'] as const)('does not commit %s routing when cancelled or creation fails', async (entry) => {

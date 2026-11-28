@@ -5988,8 +5988,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           const routedTo: GhostModelRoute | ModelGroupResolvedRoute | null = pluginRoute?.outcome === 'routed'
             ? pluginRoute.route
             : modelGroupRoute?.outcome === 'routed' ? modelGroupRoute.route : keptPluginRoute;
-          if (modelGroupAtSend && !routedTo && !modelGroupOwner && !catalogDeviceId && !effectiveRemoteHostId
-            && isExcludedDraftFallback(providers, sendBaseRoute, modelGroupRoute)) {
+          if (modelGroupAtSend && !routedTo && !effectiveRemoteHostId && (
+            (modelGroupOwner && modelGroupRoute?.outcome === 'unavailable')
+            || (!modelGroupOwner && !catalogDeviceId && isExcludedDraftFallback(providers, sendBaseRoute, modelGroupRoute))
+          )) {
             toast.error(t('newChat.modelSelector.source.emptyTitle'));
             return;
           }
@@ -7389,8 +7391,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           ? pluginRoute.route
           : modelGroupRoute?.outcome === 'routed' ? modelGroupRoute.route : null;
         if (goalModelGroup && !routedTo) assertDraftCatalogReady();
-        if (goalModelGroup && !routedTo && !goalModelGroupOwner && !catalogDeviceId && !effectiveRemoteHostId
-          && isExcludedDraftFallback(providers, goalBaseRoute, modelGroupRoute)) {
+        if (goalModelGroup && !routedTo && !effectiveRemoteHostId && (
+          (goalModelGroupOwner && modelGroupRoute?.outcome === 'unavailable')
+          || (!goalModelGroupOwner && !catalogDeviceId && isExcludedDraftFallback(providers, goalBaseRoute, modelGroupRoute))
+        )) {
           throw new Error(t('newChat.modelSelector.source.emptyTitle'));
         }
         // 同 handleSend：选了模型组或插件模型却沿用原模型时，原模型要有已连接的来源，

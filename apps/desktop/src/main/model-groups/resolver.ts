@@ -62,7 +62,7 @@ export interface ModelGroupResolverDeps {
    * 这台电脑的连接是否开了「允许被远程调用」。主进程的供应商列表不带这个开关(它在下发界面时才合进去)，
    * 由调用方注入；不注入时看列表自带的字段。
    */
-  remoteInvocable?(providerId: string): boolean;
+  remoteInvocable?(providerId: string, model?: string): boolean;
   /** 本机可用的引擎。 */
   agents(): readonly string[];
   /**
@@ -345,6 +345,12 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     return Promise.all(route.candidates.map(async (candidate) => {
       const { agentDeviceId } = candidate;
       const running = runningSourceCounts?.get(autoUsageSourceKey(agentDeviceId, candidate.providerId)) ?? 0;
+      // The catalogs of other execution devices and SSH supply their own access
+      // decision. For a local candidate, check the live grant including its model.
+      const remoteAllowed = !remoteInvocableOnly || !!agentDeviceId || !!sshHostId
+        || (deps.remoteInvocable
+          ? deps.remoteInvocable(candidate.providerId, candidate.model)
+          : views.some(view => view.id === candidate.providerId && view.remoteInvocationEnabled === true));
       if (candidate.agentKind === 'acp') {
         const key = pluginEngineKeyFromProviderId(candidate.providerId);
         const remoteEngines = agentDeviceId ? (await remote?.pluginEngines.get(agentDeviceId)) ?? null : null;
@@ -369,7 +375,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
           && !(engine.defaultModelAllowed === false
             && (candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL || !modelEntry))
           && (candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL || engine.models.length === 0 || !!modelEntry);
-        const available = !sshHostId && locationAllowed && engineAvailable && modelAllowed;
+        const available = remoteAllowed && !sshHostId && locationAllowed && engineAvailable && modelAllowed;
         const effortSupported = available
           && !!wantedEffort
           && isPluginEngineEffort(wantedEffort)
@@ -413,7 +419,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         .map(({ usedPercent, resetAtMs, windowMs }) => ({ usedPercent, resetAtMs, windowMs }));
       const exact = { agentKind: candidate.agentKind, providerId: candidate.providerId, model: candidate.model, effort: '', fastMode: false as const };
       // 拆平后的单账号候选与供应商路由（route.parent）不再套第二层内层自动选路。
-      const inner = !mergedAlias && !agentDeviceId && !sshHostId && !candidate.accountId && !route.parent && deps.innerQuota
+      const inner = remoteAllowed && !mergedAlias && !agentDeviceId && !sshHostId && !candidate.accountId && !route.parent && deps.innerQuota
         ? await deps.innerQuota({ providerId: candidate.providerId, model: candidate.model, agentKind: candidate.agentKind }).catch(() => null)
         : null;
       const sshAllowed = !sshHostId
@@ -433,7 +439,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
           // SSH 原生 Codex 以远端 SSH 主机目录与远端就绪态为准，不要求本机登录 openai 或安装本机 codex。
           ? !!sshCodex && isPluginModelPickerRouteAvailable(exact, sshCodex, ['codex'])
           : installed.get(agent) === true && isPluginModelPickerRouteAvailable(exact, views, agents));
-      const available = !mergedAlias && baseAvailable && (!candidate.accountId || !deps.localAccount || accountFact?.available === true);
+      const available = remoteAllowed && !mergedAlias && baseAvailable && (!candidate.accountId || !deps.localAccount || accountFact?.available === true);
       const baseSourceName = view?.name ?? candidate.providerId;
       const sourceName = accountFact?.label && accountFact.label !== baseSourceName
         ? `${baseSourceName} · ${accountFact.label}`
@@ -487,9 +493,10 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         }
       : target.route;
     const needsImage = request.context?.hasImages === true && !!route.exceptions?.some((item) => item.when.type === 'image');
-    // 为另一台电脑跑 Agent 时只认允许被远程调用的连接：别的连接在这次选路里按没有连接处理。
-    const remoteInvocable = (view: ProviderView) => (deps.remoteInvocable ? deps.remoteInvocable(view.id) : view.remoteInvocationEnabled === true);
-    const views = request.remoteInvocableOnly ? allViews.filter(remoteInvocable) : allViews;
+    // The remote result must not use details from a closed local connection.
+    const views = request.remoteInvocableOnly ? allViews.filter(view =>
+      deps.remoteInvocable ? deps.remoteInvocable(view.id) : view.remoteInvocationEnabled === true,
+    ) : allViews;
     const [facts, usageProfile] = await Promise.all([
       inspect(
         route,
@@ -541,7 +548,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     context?: ModelGroupResolveRequest['context'],
     options?: ModelGroupCandidateFactsOptions,
   ): Promise<ModelGroupCandidateFacts[]> {
-    return inspect(route, await deps.views(), context, options?.cachedQuota === true, false, options?.sshHostId, false, options?.continuingSourceKey);
+    return inspect(route, await deps.views(), context, options?.cachedQuota === true, options?.remoteInvocableOnly === true, options?.sshHostId, false, options?.continuingSourceKey);
   }
 
   function dispose(): void {

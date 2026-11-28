@@ -343,6 +343,35 @@ describe('model group session bindings', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  // #13787, unit: the actual resolve handler for a remote new draft need not
+  // receive a renderer flag. Preview and resolve preserve the selected alias
+  // only while its exact remote model grant is open.
+  it('resolves the remote new draft with the live model grant, without a caller option', async () => {
+    const old = { agentKind: 'codex', providerId: 'old-b', model: 'gpt' } as const;
+    const fallback = { ...old, providerId: 'a' };
+    const config = () => ({ routes: [{ id: 'r', name: 'Route', strategy: 'order' as const, candidates: [old, fallback] }] });
+    const view = (id: string) => ({ id, name: id, connected: true, source: 'user',
+      agents: ['codex'], routing: { codex: { enabled: true } },
+      models: { codex: [{ id: 'gpt', name: 'GPT', efforts: [] }] },
+    }) as unknown as ProviderView;
+    let modelAllowed = true;
+    const resolver = createModelGroupResolver({
+      config, views: async () => [{ ...view('old-b'), subscriptionPoolAlias: true }, view('a')],
+      agents: () => ['codex'], harnessInstalled: async () => true, quotaWindows: async () => new Map(),
+      remoteInvocable: (id, model) => id === 'a' || model !== 'gpt' || modelAllowed,
+      scope: () => 'owner', now: () => NOW,
+    });
+    const handlers = createModelGroupHandlers({
+      isDeviceLink: () => true, deviceLinkOrigin: () => 'owner', restrictDeviceLinkModelSources: true,
+      runtime: () => ({ resolver }),
+    } as Parameters<typeof createModelGroupHandlers>[0]);
+    const send = (dryRun: boolean) => handlers.resolve({ selection: { type: 'route', id: 'r' }, dryRun });
+    expect(await send(true)).toMatchObject({ outcome: 'routed', route: old });
+    expect(await send(false)).toMatchObject({ outcome: 'routed', route: old });
+    modelAllowed = false;
+    expect(await send(false)).toMatchObject({ outcome: 'routed', route: fallback });
+  });
+
   it('keeps only the newest records', () => {
     const bindings = Object.fromEntries(Array.from({ length: MODEL_GROUP_SESSION_BINDINGS_MAX }, (_, n) =>
       [`s${n}`, { selection: { type: 'route', id: 'r1' }, pickedKey: CURRENT, at: n + 1 }]));
@@ -631,10 +660,17 @@ describe('model group session bindings', () => {
       routing: { codex: { enabled: true } },
       models: { codex: [{ id: 'gpt', name: 'GPT', efforts: [] }] },
     }) as unknown as ProviderView;
+    let remoteAllowed = true;
+    let allowA = true;
+    const readLiveRemoteAccess = vi.fn((providerId: string) => ({
+      allowed: providerId === 'old-b' ? remoteAllowed : allowA,
+      invoke: getDeviceLinkInvokeContext(),
+    }));
     const resolver = createModelGroupResolver({
       config,
       views: async () => [view('openai'), { ...view('old-b'), subscriptionPoolAlias: true }],
       agents: () => ['codex'], harnessInstalled: async () => true,
+      remoteInvocable: (providerId) => readLiveRemoteAccess(providerId).allowed,
       localAccount: (_id, accountId) => ({ available: true, label: accountId }),
       // 发前可能读到不同的 cached quota；即使 A 触发预检，也不能以关闭的 B 为后备。
       quotaWindows: async (options) => new Map([
@@ -651,12 +687,9 @@ describe('model group session bindings', () => {
     const applySameEngineRoute = vi.fn(async () => ({ persistedRoute: true }));
     const performCrossSwitch = vi.fn(async () => ({ switched: true }));
     const pinLocalSource = vi.fn();
-    let remoteAllowed = true;
-    const readLiveRemoteAccess = vi.fn(() => ({ allowed: remoteAllowed, invoke: getDeviceLinkInvokeContext() }));
     const run = (sessionId: string, row: RunModelGroupBeforeSendSessionRow, ownerRemoteInput?: true) =>
       runModelGroupBeforeSend({
         runAsOwner: runOutsideDeviceLinkInvokeContext,
-        isRemoteSourceAllowed: () => readLiveRemoteAccess().allowed,
         readSession: async () => row,
         evaluateTurnRouting: (sid, current, turn) => evaluateModelGroupBeforeSend({
           readBinding: readModelGroupBindingForDispatch, config,
@@ -695,13 +728,17 @@ describe('model group session bindings', () => {
     expect(pinLocalSource).not.toHaveBeenCalled();
     expect(applySameEngineRoute).not.toHaveBeenCalled();
     expect(performCrossSwitch).not.toHaveBeenCalled();
-    expect(readLiveRemoteAccess.mock.results.map(result => result.value)).toEqual([
-      { allowed: true, invoke: null },
-      { allowed: true, invoke: null },
-    ]);
+    expect(readLiveRemoteAccess).toHaveBeenCalled();
+    expect(readLiveRemoteAccess.mock.results.every(result => result.value.invoke === null)).toBe(true);
 
     remoteAllowed = false;
-    expect(await run('old', firstTurn, true)).toMatchObject({ switched: true, decision: { target: a } });
+    const historical = { ...firstTurn, lastTurnEndedAt: NOW - 1 };
+    allowA = false;
+    expect(await run('old', historical, true)).toEqual({ switched: false });
+    expect(applySameEngineRoute).not.toHaveBeenCalled();
+    expect(await resolver.resolve({ selection, remoteInvocableOnly: true })).toMatchObject({ outcome: 'unavailable' });
+    allowA = true;
+    expect(await run('old', historical, true)).toMatchObject({ switched: true, decision: { target: a } });
     expect(pinLocalSource).toHaveBeenCalledWith('old', { providerId: 'openai', accountId: 'a' });
     expect(applySameEngineRoute).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'openai' }));
   });
