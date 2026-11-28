@@ -137,6 +137,8 @@ export interface NewSessionWorkspacePreferencesInput extends Pick<
   setDevicePickerOpen: Setter<boolean>;
   /** 读取期间用户已保存过默认：不要用迟到的读取结果覆盖。 */
   defaultsEditedRef?: RefObject<boolean>;
+  /** 档案若显式指定了工作区，由 useNewSessionInitialWorkspace 落定记忆模式不再插手。 */
+  originProfile?: NewSessionDefaultProfileKey;
 }
 
 /** The initial async preference read never replaces a choice made in this form. */
@@ -167,6 +169,7 @@ export function useNewSessionWorkspacePreferences(
     setSelectedDeviceId,
     setSelectedDeviceName,
     setDevicePickerOpen,
+    originProfile,
   } = input;
   const appliedInitialWorkspaceKindRef = useRef(false);
   useEffect(() => {
@@ -256,6 +259,11 @@ export function useNewSessionWorkspacePreferences(
     if (!userTouchedDeviceRef.current && selectedDeviceId !== targetDeviceId) {
       return;
     }
+    const profileWorkspaceKind = newSessionDefaults?.[originProfile ?? 'app']?.workspace.kind;
+    const effectiveDefaultKind = profileWorkspaceKind === 'follow-app'
+      ? newSessionDefaults?.app.workspace.kind
+      : profileWorkspaceKind;
+    if (effectiveDefaultKind === 'dialogue' || effectiveDefaultKind === 'project') return;
     appliedInitialWorkspaceKindRef.current = true;
     if (initialWorkingDir || userTouchedWorkspaceRef.current) return;
     const workspaceKind = resolveInitialNewSessionWorkspaceKind({
@@ -275,6 +283,8 @@ export function useNewSessionWorkspacePreferences(
     newSessionPreferencesLoaded,
     preferredDefaultDevice?.deviceId,
     selectedDeviceId,
+    newSessionDefaults,
+    originProfile,
   ]);
 }
 
@@ -451,6 +461,8 @@ export interface NewSessionInitialWorkspaceInput extends Pick<
   | "initialWorkspaceKeyRef"
   | "newSessionPreferences"
   | "newSessionDefaults"
+  | "workingDirPreferenceOverridesRef"
+  | "workspaceKindPreferenceOverridesRef"
   | "setBrowseOpen"
   | "loadBrowsePath"
 > {
@@ -789,6 +801,8 @@ export function useNewSessionInitialWorkspace(
     explicitSelectionOpen = false,
     newSessionPreferences,
     newSessionDefaults,
+    workingDirPreferenceOverridesRef,
+    workspaceKindPreferenceOverridesRef,
     originProfile,
     patchDraft,
     selectWorkingDir,
@@ -850,28 +864,25 @@ export function useNewSessionInitialWorkspace(
       return;
     }
     workspaceTriggerRef.current = { deviceId: selectedDeviceId, defaultsKey };
-    // 档案里有具体工作区就先用它;「跟随上次」按这台电脑记住的档位算:
-    // 这台电脑有记住的目录就算项目,其次全局档位,最后用当前草稿的档位。
-    const rememberedWorkingDir =
-      newSessionPreferences?.workingDirByDevice?.[selectedDeviceId] ?? null;
-    const rememberedKind = selectedDeviceId
-      ? (newSessionPreferences?.workspaceKindByDevice?.[selectedDeviceId] ?? null)
-      : null;
+    // 档案里有具体工作区就先用它；「跟随上次」优先用这台电脑记住的档位：
+    // 显式记过「对话」时它比这台电脑的旧项目目录更权威，全局旧模式只是兜底。
     const decision = resolveNewSessionDefaultWorkspace({
       defaults,
       profile: originProfile,
       deviceId: selectedDeviceId,
       initialWorkingDir,
-      followLastKind:
-        rememberedKind
-        ?? (rememberedWorkingDir?.trim() ? 'project' : (newSessionPreferences?.workspaceKind ?? null)),
+      followLastKind: newSessionPreferences?.workspaceKind ?? null,
+      rememberedKind: workspaceKindPreferenceOverridesRef?.current?.[selectedDeviceId]
+        ?? newSessionPreferences?.workspaceKindByDevice?.[selectedDeviceId]
+        ?? null,
       initialKind: draft.workspaceKind,
-      rememberedWorkingDir,
+      rememberedWorkingDir: workingDirPreferenceOverridesRef?.current?.[selectedDeviceId]
+        ?? newSessionPreferences?.workingDirByDevice?.[selectedDeviceId]
+        ?? null,
       recentWorkspaces,
     });
-    // 键包含默认本身：弹窗改默认后能重新应用；最近项目后来重排不会反复改草稿。
-    // 键带上当前档位：偏好里的「这台电脑上次的模式」会先改草稿档位，
-    // 再由这里的默认覆盖，不能因为键没变就跳过。
+    // 键包含默认本身与当前档位：弹窗改默认能重新应用；偏好里的「这台电脑上次的模式」
+    // 会先改草稿档位、再由这里的默认覆盖，不能因为键没变就跳过。最近项目重排不会反复改草稿。
     const key = [
       selectedDeviceId,
       initialWorkingDir ?? "",
