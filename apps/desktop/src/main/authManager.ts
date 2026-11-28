@@ -1842,28 +1842,54 @@ async function commitDesktopRefreshCredentials(
     allowUnclaimedVault?: boolean;
     expectedVaultRefreshToken?: string | null;
     validateBeforeWrite?: () => void;
+    /** Saved tokens the server rejected with INVALID_REFRESH_TOKEN during this refresh run. */
+    invalidTokens?: readonly string[];
   } = {},
 ): Promise<ActiveRefreshCredentialCommit> {
+  const key = accountVaultKey(realm, pair.membership.id);
+  let lostToSameAccount = false;
   return transactAuthAccountVault(
     (vault) => {
       options.validateBeforeWrite?.();
-      const key = accountVaultKey(realm, pair.membership.id);
+      const stored = vault.resources[key]?.refreshToken;
+      const parked = unsavedSameAccountRotations.get(realm);
+      // This pair renewed a parked rotation after the saved token it lost to was
+      // rejected. It replaces that dead token exactly as a rotation of it would.
+      const effectiveRequestedToken =
+        parked?.accountKey === key &&
+        parked.refreshToken === requestedRefreshToken &&
+        stored !== undefined &&
+        options.invalidTokens?.includes(stored)
+          ? stored
+          : requestedRefreshToken;
+      const sameAccountStillActive =
+        vault.activeAccountKey === key &&
+        typeof vault.signedOutAt !== 'number' &&
+        !isLoggedOutVaultAccount(vault, key);
+      let commit: ActiveRefreshCredentialCommit;
       if (
         options.expectedVaultRefreshToken !== undefined &&
-        ((vault.resources[key]?.refreshToken ?? null) !== options.expectedVaultRefreshToken ||
+        ((stored ?? null) !== options.expectedVaultRefreshToken ||
           typeof vault.signedOutAt === 'number' ||
           isLoggedOutVaultAccount(vault, key))
-      )
-        return 'discarded';
-      return applyRefreshedCredentialsToVault(vault, {
-        pair,
-        realm,
-        requestedRefreshToken,
-        allowUnclaimedVault: options.allowUnclaimedVault,
-        buildRegion: AUTH_REGION,
-        readStoredSession: readPersistedAuthSession,
-        readLegacyResourceRefreshToken: () => readSafe(LEGACY_RESOURCE_REFRESH_TOKEN_KEY),
-      });
+      ) {
+        commit = 'discarded';
+      } else {
+        commit = applyRefreshedCredentialsToVault(vault, {
+          pair,
+          realm,
+          requestedRefreshToken: effectiveRequestedToken,
+          allowUnclaimedVault: options.allowUnclaimedVault,
+          buildRegion: AUTH_REGION,
+          readStoredSession: readPersistedAuthSession,
+          readLegacyResourceRefreshToken: () => readSafe(LEGACY_RESOURCE_REFRESH_TOKEN_KEY),
+        });
+      }
+      lostToSameAccount =
+        commit !== 'active' &&
+        sameAccountStillActive &&
+        vault.resources[key]?.refreshToken !== pair.refreshToken;
+      return commit;
     },
     (commit) => {
       if (commit === 'active') {
@@ -1872,6 +1898,13 @@ async function commitDesktopRefreshCredentials(
     },
     { waitWhileBusyAfterRotation: true },
   ).then((commit) => {
+    if (commit === 'active') {
+      if (unsavedSameAccountRotations.get(realm)?.accountKey === key) {
+        unsavedSameAccountRotations.delete(realm);
+      }
+    } else if (lostToSameAccount) {
+      unsavedSameAccountRotations.set(realm, { accountKey: key, refreshToken: pair.refreshToken });
+    }
     const pending = pendingResourcePassportRecoveries.get(realm);
     if (pending) {
       if (commit === 'active' && pending.accountKey === accountVaultKey(realm, pair.membership.id)) {
@@ -3704,6 +3737,17 @@ const pendingResourcePassportRecoveries = new Map<AuthRegion, {
   rejectedTokens: readonly string[];
   completedTokens: readonly string[];
 }>();
+/**
+ * A successful rotation that could not be saved because the saved token for the same
+ * active account changed while the request was in flight (another refresh consumed the
+ * same generation). Kept in memory only. The server's grace replay makes exactly one of
+ * the two replacements live; this one is tried only after the saved competitor has been
+ * rejected with INVALID_REFRESH_TOKEN, so a lost race no longer clears a live login.
+ */
+const unsavedSameAccountRotations = new Map<AuthRegion, {
+  accountKey: string;
+  refreshToken: string;
+}>();
 
 /** Recover only the still-active, same-account Resource using its saved Passport. */
 async function recoverActiveResourceSession(
@@ -3792,6 +3836,7 @@ async function runAuthRefreshWithReplacementRetry(
   rejectedTokens: readonly string[];
   expectedVaultRefreshToken?: string | null;
   expectedActiveVaultAccountKey?: string;
+  invalidTokens: readonly string[];
 }> {
   let expectedVaultRefreshToken: string | null | undefined;
   let expectedActiveVaultAccountKey = opts.expectedActiveVaultAccountKey;
@@ -3888,7 +3933,10 @@ async function runAuthRefreshWithReplacementRetry(
       }
       // Keep every source: a rollback build may rotate only its compatibility
       // record. Reject known stale generations, not the source that held them.
-      return readStoredRefreshTokenCandidates(opts.realm).filter(
+      const parked = unsavedSameAccountRotations.get(opts.realm);
+      const parkedCandidate = parked && readAuthAccountVault().activeAccountKey === parked.accountKey
+        ? parked.refreshToken : null;
+      return [...readStoredRefreshTokenCandidates(opts.realm), parkedCandidate].filter(
         (token) => !token || (!opts.rejectedRefreshTokens?.has(token) &&
           !pendingRecovery?.rejectedTokens.includes(token) &&
           !pendingRecovery?.completedTokens.includes(token)),
@@ -3959,6 +4007,7 @@ async function runAuthRefreshWithReplacementRetry(
           failureAction: undefined,
           expectedVaultRefreshToken: uncertainRefreshToken,
           expectedActiveVaultAccountKey,
+          invalidTokens: [...invalidRefreshTokens],
         };
       }
       pendingResourcePassportRecoveries.delete(opts.realm);
@@ -3981,6 +4030,7 @@ async function runAuthRefreshWithReplacementRetry(
         ...run,
         requestedToken: uncertainRefreshToken,
         expectedActiveVaultAccountKey,
+        invalidTokens: [...invalidRefreshTokens],
         result: {
           ok: false,
           status: error.statusCode,
@@ -3995,7 +4045,12 @@ async function runAuthRefreshWithReplacementRetry(
       };
     }
   }
-  return { ...run, expectedVaultRefreshToken, expectedActiveVaultAccountKey };
+  return {
+    ...run,
+    expectedVaultRefreshToken,
+    expectedActiveVaultAccountKey,
+    invalidTokens: [...invalidRefreshTokens],
+  };
 }
 
 // ── Renderer notification ───────────────────────────────────────────────────
@@ -4309,6 +4364,7 @@ function clearAuth(
     if (!opts.preserveResourceRefreshUncertainty) {
       uncertainResourceRefreshTokens.clear();
       pendingResourcePassportRecoveries.clear();
+      unsavedSameAccountRotations.clear();
     }
   }
   refreshBackoff.clear();
@@ -5764,8 +5820,19 @@ async function runColdStartRefreshFlow(
    * 再次推进代际,继续正确作废这些任务。
    */
   let flowAuthEpoch = epochAtStart;
+  /** Set once this flow itself publishes the refreshed identity (see commit below). */
+  let publishedByThisFlow = false;
   const epochChanged = (point: string): boolean => {
     if (coldStartRecoveryStopped) return true;
+    if (!publishedByThisFlow && accessToken !== null && currentUser !== null) {
+      // Another path in this process (a runtime refresh started by a startup caller)
+      // already published a live session. This flow's late result, and above all its
+      // failure for an older token, must never replace or clear that newer session.
+      log.warn(
+        `cold-start refresh flow superseded by a session published elsewhere (${point}) — discarding late result`,
+      );
+      return true;
+    }
     const resolution = commitColdStartRefreshIfCurrent({
       registry: coldStartTimeoutFallbacks,
       flowEpoch: flowAuthEpoch,
@@ -5830,6 +5897,19 @@ async function runColdStartRefreshFlow(
         continue;
       }
       if (epochChanged('before-refresh')) return snapshotAuthState();
+      if (refreshPromise !== null) {
+        // A startup caller (webhooks, IM, device-link token getters) may have asked
+        // refresh() for a token before the renderer called initialize(). That request
+        // is consuming the same saved refresh token right now. Sending it a second
+        // time makes the server's grace replay rotate the first replacement away; the
+        // two results then race and the loser clears the only live session
+        // (2026-11-28 cloud desktop sign-out). Let the in-flight rotation finish,
+        // adopt its published session, or re-read the saved session and continue.
+        log.info('cold-start refresh waiting for the in-flight runtime refresh of the saved session');
+        await refreshPromise.catch(() => false);
+        if (epochChanged('after-runtime-refresh')) return snapshotAuthState();
+        continue;
+      }
       run = await runAuthRefreshWithReplacementRetry(storedToken, {
         phase: 'cold-start',
         realm: storedRealm,
@@ -5869,6 +5949,7 @@ async function runColdStartRefreshFlow(
           {
             allowUnclaimedVault: true,
             expectedVaultRefreshToken: run.expectedVaultRefreshToken,
+            invalidTokens: run.invalidTokens,
           },
         )
       : undefined;
@@ -6039,6 +6120,7 @@ async function runColdStartRefreshFlow(
         }
         accessToken = refreshData.accessToken;
         currentUser = mapMembershipToAuthUser(refreshData.membership);
+        publishedByThisFlow = true;
         loginFlowState = { step: 'completed', membership: refreshData.membership };
         commitCloudAppSession(currentUser.id, authRealmChanged);
         persistedRefreshTokenNeedsIdentityCheck = false;
@@ -7075,7 +7157,7 @@ export async function refresh(options?: { serverRejectedToken?: boolean }): Prom
     }
 
     try {
-      const { result, failureAction, replacementRetries, requestedToken, expectedVaultRefreshToken } =
+      const { result, failureAction, replacementRetries, requestedToken, expectedVaultRefreshToken, invalidTokens } =
         await runAuthRefreshWithReplacementRetry(storedToken, {
           phase: 'runtime',
           realm: refreshRealm,
@@ -7085,7 +7167,7 @@ export async function refresh(options?: { serverRejectedToken?: boolean }): Prom
       // the still-saved account, never a logged-out or newer generation.
       const credentialCommit = result.ok
         ? await commitDesktopRefreshCredentials(result.data as RefreshResponse, refreshRealm,
-            requestedToken, { expectedVaultRefreshToken })
+            requestedToken, { expectedVaultRefreshToken, invalidTokens })
         : undefined;
       if (refreshWasSuperseded('after-refresh')) return false;
       const latestSession = readPersistedAuthSession();
