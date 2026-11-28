@@ -1786,7 +1786,7 @@
       "range30": "30 天",
       "range90": "90 天",
       "listModels_other": "近 {{n}} 天模型",
-      "listTasks": "今天的任务",
+      "listTasks": "本机今天的任务",
       "today": "今天",
       "manageTitle": "管理",
       "done": "完成",
@@ -1963,7 +1963,8 @@
         "title": "编辑 {{id}}",
         "submit": "保存修改",
         "connectionFieldsReadOnly": "来自 SSH 配置的连接信息在这里为只读；显示名、自动连接和 Agent Proxy 仍可修改。",
-        "authenticationFromSshConfig": "认证信息来自 SSH 配置。"
+        "authenticationFromSshConfig": "认证信息来自 SSH 配置。",
+        "deviceHostReadOnly": "连接信息由 Cindy 按你的设备自动维护，在这里为只读；显示名、自动连接和 Agent Proxy 仍可修改。"
       },
       "keys": {
         "title": "配置 SSH 密钥",
@@ -2179,7 +2180,10 @@
         "cancel": "保留原密钥",
         "trust": "信任新密钥并重连",
         "updateFailed": "无法更新主机信任记录。连接信息或已存密钥可能已变化，也可能无法写入记录文件。请重新连接以刷新指纹，并检查文件权限"
-      }
+      },
+      "fromMyDevice": "来自我的设备",
+      "fromMyDeviceKeyPinned": "来自我的设备 · 主机指纹已核对",
+      "deviceUnavailable": "暂不可用"
     },
     "appearance": {
       "chatLayout": {
@@ -3154,7 +3158,8 @@
           "gatewayKey": "需要 AI 网关支持所选实时 ASR 路由",
           "codexLogin": "使用 Codex 登录",
           "elevenlabsKey": "使用 ElevenLabs Key（环境变量）",
-          "codexRealtimeUnsupported": "不可用：Codex 登录不是 OpenAI API Realtime 凭证"
+          "codexRealtimeUnsupported": "不可用：Codex 登录不是 OpenAI API Realtime 凭证",
+          "localOffline": "本机离线运行（无需账号或 API Key）"
         },
         "credentialError": {
           "gatewayMissing": "未找到可用的 AI 网关 Key，当前模型无法使用。",
@@ -3162,10 +3167,24 @@
           "elevenlabsMissing": "未配置 ElevenLabs Key（环境变量），当前模型无法使用。",
           "customAsrConfigMissing": "请先完整填写并保存实时 ASR 服务配置，再开始语音输入。",
           "customAsrKeyMissing": "请为自定义实时 ASR 服务填写并保存 API Key。",
-          "codexRealtimeUnsupported": "Codex 登录不能用于实时语音识别，请选择受支持的 ASR 服务。"
+          "codexRealtimeUnsupported": "Codex 登录不能用于实时语音识别，请选择受支持的 ASR 服务。",
+          "localAsrModelMissing": "请先选择本地 sherpa-onnx 语音识别模型目录，再开始离线语音输入。",
+          "localAsrUnsupported": "当前电脑平台暂不支持本地离线语音识别。"
         },
         "manageProviders": "前往模型供应商",
-        "reset": "恢复默认"
+        "reset": "恢复默认",
+        "localAsr": {
+          "optionLabel": "本地离线识别（sherpa-onnx）",
+          "optionDescription": "本机 ONNX 离线转写，无需云账号与 API Key",
+          "notice": "请选择本地 sherpa-onnx 离线模型目录（支持 SenseVoice、Paraformer、Whisper 或 Transducer，需包含 tokens.txt 与 .onnx 权重）。音频全程留在本机。",
+          "modelDirLabel": "本地模型目录",
+          "readyStatus": "已就绪 · {{kind}}（{{folder}}）",
+          "unsupportedStatus": "当前平台暂不支持",
+          "notConfiguredStatus": "尚未选择模型目录",
+          "clearFolder": "清除",
+          "chooseFolder": "选择模型目录",
+          "invalidFolder": "所选目录未找到受支持的 sherpa-onnx 模型文件（需包含 tokens.txt 与 .onnx）。"
+        }
       },
       "historyToggle": {
         "show": "展开近期历史",
@@ -3313,7 +3332,9 @@
           "filters": {
             "all": "全部",
             "automatic": "自动添加",
-            "manual": "手动添加"
+            "manual": "手动添加",
+            "candidates": "候选词",
+            "suppressed": "已抑制"
           },
           "sources": {
             "automatic": "自动",
@@ -3326,6 +3347,28 @@
             "automaticAddedMultiple": "已自动加入词典：{{term}} 等 {{count}} 个词",
             "delete": "删除",
             "deleteAriaLabel": "删除自动加入的词：{{term}}"
+          },
+          "export": {
+            "csv": "导出 CSV",
+            "json": "导出 JSON",
+            "successCsv": "已导出 CSV 词典文件",
+            "successJson": "已导出 JSON 词典文件"
+          },
+          "candidates": {
+            "hint": "自动学习从你的手动修正中观察到的候选词，尚未达到自动转正阈值。可一键加入词典或删除。",
+            "evidenceCount": "已观察 {{count}} 次",
+            "promote": "转正加入",
+            "promoteTooltip": "一键将该候选词加入个人词典",
+            "promotedToast": "已将「{{term}}」加入词典",
+            "empty": "暂无自动学习候选词。"
+          },
+          "suppressed": {
+            "hint": "你曾删除的自动学习词会被抑制，避免再次自动加入。可恢复自动学习资格，或直接重新加入词典。",
+            "restore": "恢复自动学习",
+            "addToDictionary": "重新加入词典",
+            "restoredToast": "已恢复「{{term}}」的自动学习资格",
+            "addedToast": "已将「{{term}}」重新加入词典",
+            "empty": "暂无已抑制词条。"
           }
         }
       },
@@ -3370,7 +3413,15 @@
         "toast": {
           "copied": "已复制",
           "copyFailed": "复制失败"
-        }
+        },
+        "searchAriaLabel": "搜索语音历史记录",
+        "searchPlaceholder": "搜索转写或原始识别内容…",
+        "showRawComparison": "对比原始识别",
+        "hideRawComparison": "收起对比",
+        "rawLabel": "原始识别",
+        "refinedLabel": "润色后",
+        "loadMore": "加载更多（剩余 {{count}} 条）",
+        "noSearchResults": "没有匹配的语音历史记录。"
       },
       "speakerFilter": {
         "label": "识别我的声音",
@@ -7327,6 +7378,98 @@
             "ready": "绿色实线：Agent-Net 链路已就绪",
             "busy": "橙点：任务运行中 / 机器忙碌",
             "error": "红色点线：无响应或已暂停"
+          }
+        }
+      },
+      "sshAccess": {
+        "title": "允许我的其他设备通过 SSH 连接这台电脑",
+        "description": "你的其他设备会自动拿到权限。撤销某台设备的访问权限时，它的 SSH 一起收回。",
+        "defaultOn": "云主机默认打开。",
+        "defaultOff": "默认关闭。",
+        "descriptionWithDefault": "{{description}}{{defaultNote}}",
+        "aliasIntro": "在其他设备的终端里连接：<command>{{command}}</command>",
+        "recordUnreadable": "读不了这台电脑保存的 SSH 访问记录，Cindy 暂时不会做任何改动。",
+        "blocked": {
+          "REMOTE_LOGIN_OFF": "macOS 的「远程登录」没有打开，其他设备暂时连不上。请在「系统设置 → 通用 → 共享」中打开「远程登录」。",
+          "SSHD_UNREACHABLE": "这台电脑上的 SSH 服务没有运行，其他设备暂时连不上。可以在终端里运行下面的命令安装并启动它：",
+          "AUTHORIZED_KEYS_UNSUPPORTED": "Cindy 无法改写这台电脑的 SSH 授权公钥文件。请检查 ~/.ssh/authorized_keys 是不是链接、是否过大或内容损坏。"
+        },
+        "otherDistributions": "其他 Linux 发行版请安装 openssh-server 并启动 sshd 服务。",
+        "copyCommand": "复制命令",
+        "openSharingSettings": "打开共享设置",
+        "copied": "已复制",
+        "copyFailed": "复制失败",
+        "listHeading": "可以 SSH 的设备（{{count}}）",
+        "listEmpty": "还没有设备。你的其他设备上线后会自动出现在这里。",
+        "deviceMeta": "我的设备 · 自动授权 · {{time}}",
+        "manualMeta": "手动添加的公钥 · {{fingerprint}}",
+        "todayAt": "今天 {{time}}",
+        "inactive": "未生效",
+        "unknownDevice": "未知设备",
+        "unnamedKey": "未命名公钥",
+        "remove": "移除",
+        "removedKey": "已移除公钥",
+        "removeKeyFailed": "未能移除公钥",
+        "removeDeviceConfirm": {
+          "heading": "移除 {{name}} 的 SSH 访问？",
+          "body": "这会撤销 {{name}} 对这台电脑的访问权限，远程控制也会一起收回，它的 SSH 会话会被断开。之后可以在它的设备卡片上重新允许「控制本机」。",
+          "bodyKeepsSessions": "这会撤销 {{name}} 对这台电脑的访问权限，远程控制也会一起收回。它已经打开的 SSH 会话不会自动断开，需要时用「断开全部 SSH 会话」断开。之后可以在它的设备卡片上重新允许「控制本机」。"
+        },
+        "deviceRemoved": "已撤销 {{name}} 的访问权限",
+        "deviceRemovedSessionsEnded": "已撤销 {{name}} 的访问权限，并断开了它的 {{count}} 个 SSH 会话",
+        "deviceRemovedSessionsLeft": "已撤销 {{name}} 的访问权限，断开了它的 {{count}} 个 SSH 会话。另有 {{unmapped}} 个会话无法确认是哪把公钥登录的，仍在运行，需要时用「断开全部 SSH 会话」断开。",
+        "deviceRemovedSessionsKept": "已撤销 {{name}} 的访问权限，它已经打开的 SSH 会话不会自动断开",
+        "removeDeviceFailed": "未能完成移除 {{name}} 的 SSH 访问",
+        "addKey": "添加公钥",
+        "addKeyDialog": {
+          "heading": "添加公钥",
+          "body": "粘贴一行 ssh-ed25519 公钥，例如 ~/.ssh/id_ed25519.pub 的内容。只支持不带选项的 ed25519 公钥。",
+          "keyField": "公钥",
+          "noteField": "备注（可选）",
+          "notePlaceholder": "例如：办公室服务器",
+          "submit": "添加公钥"
+        },
+        "addKeyErrors": {
+          "INVALID_PARAMS": "这不是一行有效的 ssh-ed25519 公钥。只支持单行、不带选项的 ed25519 公钥。",
+          "ALREADY_EXISTS": "这把公钥已经可以连接这台电脑了。",
+          "PRECONDITION_FAILED": "暂时无法添加公钥，请稍后重试。",
+          "SSH_ACCESS_KEY_LIMIT": "添加的公钥已达上限（{{max}} 把）。移除一把后才能再添加。",
+          "INTERNAL": "未能添加公钥。"
+        },
+        "addedKey": "已添加公钥",
+        "endSessions": "断开全部 SSH 会话",
+        "endSessionsConfirm": {
+          "heading": "断开全部 SSH 会话？",
+          "body": "这会断开这台电脑上当前用户的全部 SSH 会话，包括不是通过 Cindy 授权的会话，正在运行的命令会被中断。",
+          "action": "断开全部会话"
+        },
+        "sessionsEnded": "已断开 {{count}} 个 SSH 会话",
+        "sessionsUnsupported": "这台电脑暂不支持断开 SSH 会话",
+        "endSessionsFailed": "未能断开 SSH 会话",
+        "toggleFailed": "未能更改 SSH 访问设置",
+        "device": {
+          "rowName": "SSH",
+          "copy": "复制终端命令",
+          "connect": "连接",
+          "connected": "已连接到 {{name}}",
+          "restore": "添加到 SSH 远程主机",
+          "restoreFailed": "未能把 {{name}} 添加到 SSH 远程主机",
+          "userDeleted": "你已把它从 SSH 远程主机中删除。",
+          "needsUpdate": "需要更新 Cindy：这台设备上的 Cindy 还不支持 SSH 访问。",
+          "controlOff": "你关闭了「控制它」，Cindy 不会为它设置 SSH。",
+          "refused": "这台设备没有接受本机的 SSH 公钥。",
+          "pending": "正在设置 SSH…",
+          "unavailable": {
+            "off": "暂不可用：对方关闭了 SSH 访问。",
+            "blocked": {
+              "SSHD_UNREACHABLE": "暂不可用：对方的 SSH 服务没有运行。",
+              "REMOTE_LOGIN_OFF": "暂不可用：对方 Mac 的「远程登录」没有打开。",
+              "AUTHORIZED_KEYS_UNSUPPORTED": "暂不可用：Cindy 无法改写对方的 SSH 授权公钥文件。",
+              "PLATFORM_UNSUPPORTED": "暂不可用：对方的系统不支持 SSH 访问。",
+              "UNKNOWN": "暂不可用：对方目前无法接受 SSH 连接。"
+            },
+            "revoked": "暂不可用：对方撤销了本机的访问权限。",
+            "removed": "暂不可用：这台设备已不在你的账号里。"
           }
         }
       }
@@ -15393,7 +15536,11 @@
           "description": "请开启麦克风权限，再点击语音输入",
           "confirm": "去授权",
           "cancel": "取消"
-        }
+        },
+        "rewriteSelected": "语音改写",
+        "rewriteSelectedTooltip": "口述指令改写选中文字（如翻译、精简、换语气；失败时保留原文）",
+        "rewriteSelectedAria": "语音改写选中文字",
+        "rewriteFailed": "语音改写未完成，已保留选中的原文。"
       },
       "remoteSwitchFailed": "远程设置切换失败，未生效",
       "switchFailed": "设置切换失败，未生效",
@@ -23585,10 +23732,10 @@
   },
   "openAiAccountGroup": {
     "removeDescription": "此连接将不再接收组内的新任务。正在运行的任务仍留在原连接。",
-    "mergeDescription": "从 {{target}} 新建的任务可以使用这两个供应商。登录、密钥和已有任务保留在原处。建立调度关系前，Cindy 会测试 {{apiKey}} 的 API Key。",
+    "mergeDescription": "从 {{target}} 新建的任务将在可用成员间分配。登录、密钥和已有任务保留在原处。Cindy 会测试 {{apiKey}} 的 API Key；如果只是余额不足或达到计费上限，仍可并入，但在恢复可用前不会自动分配任务给它。",
     "modelUnavailable": "此连接无法调用本次自动选中的模型。再次测试可尝试其他候选。",
     "noTestModel": "当前连接没有可用于测试的模型。请确认 OpenAI 项目可调用哪些模型，再刷新或更新此连接的模型列表。",
-    "billingPaused": "余额不足或达到计费上限，已暂停组内分配。",
+    "billingPaused": "余额不足或达到计费上限，已暂停自动分配。",
     "title": "账号组",
     "testPassed": "测试成功",
     "refresh": "刷新配额"
@@ -23871,6 +24018,8 @@
       "sourcesFull": "一个路由最多 {{count}} 个来源。",
       "addSource": "添加模型路由",
       "chooseModel": "选一个模型",
+      "editSource": "编辑来源",
+      "duplicateSource": "这条路由已包含该来源、模型和引擎。",
       "notConnected": "没有连接",
       "moveUp": "上移",
       "moveDown": "下移",
