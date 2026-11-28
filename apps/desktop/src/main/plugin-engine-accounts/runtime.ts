@@ -252,14 +252,14 @@ async function readStatus(
   state: RuntimeState,
   ref: { engineKey: string; ghostId: string; harnessId: string },
   accountId: string,
-  mode: 'cached' | 'retry' | 'confirm-login' = 'cached',
+  mode: 'cached' | 'retry' | 'force' = 'cached',
 ): Promise<StatusSnapshot> {
   const key = accountKey(ref.engineKey, accountId);
   const cached = state.status.get(key);
   const fresh = cached && Date.now() - cached.at < (cached.failed ? STATUS_FAILURE_FRESH_MS : STATUS_FRESH_MS);
   if (mode === 'cached' && fresh) return cached;
   const flight = state.statusFlights.get(key);
-  if (flight && mode !== 'confirm-login') return flight;
+  if (flight && mode !== 'force') return flight;
   const read: Promise<StatusSnapshot> = (async (): Promise<StatusSnapshot> => {
     try {
       const status = await readPluginHarnessAccountStatus(ref.engineKey, dirOf(ref, accountId));
@@ -269,7 +269,7 @@ async function readStatus(
     }
   })().then(snapshot => {
     if (runtime !== state) return snapshot;
-    // Confirmation after login supersedes any probe started with the previous credentials.
+    // A newer forced probe (including confirmation after login) owns the cache.
     const current = state.statusFlights.get(key);
     if (current !== read) return current ?? state.status.get(key) ?? snapshot;
     const previous = state.status.get(key);
@@ -1081,7 +1081,9 @@ function accountView(state: RuntimeState, ref: PluginEngineProviderRef, account:
 }
 
 /** The pool of one provider of a plugin engine, in the built-in pool's view shape. */
-export async function readPluginEnginePoolView(providerId: string, taskId?: string, retryStatusAccountId?: string): Promise<SubscriptionPoolView> {
+export async function readPluginEnginePoolView(
+  providerId: string, taskId?: string, force = false, retryStatusAccountId?: string,
+): Promise<SubscriptionPoolView> {
   const ref = resolvePluginEngineProvider(providerId);
   const engine = ref && liveEngine(ref.engineKey);
   if (!ref || !engine?.accounts) throw new Error('Account not found');
@@ -1090,8 +1092,8 @@ export async function readPluginEnginePoolView(providerId: string, taskId?: stri
   // Identity-only engines (no methods) report just the original login.
   const accounts = engine.accounts.methods.length ? providerAccounts(pool, ref.suffix) : [DEFAULT_PLUGIN_ENGINE_ACCOUNT];
   await Promise.all(accounts.map(account => Promise.all([
-    readStatus(state, ref, account.id, account.id === retryStatusAccountId ? 'retry' : 'cached'),
-    readUsage(state, ref, account.id),
+    readStatus(state, ref, account.id, force ? 'force' : account.id === retryStatusAccountId ? 'retry' : 'cached'),
+    readUsage(state, ref, account.id, force),
   ]).catch(() => {})));
   assertOwner(state);
   const bound = taskId ? readPluginEngineBinding(ref.engineKey, `task:${taskId}`) : undefined;
@@ -1145,7 +1147,7 @@ async function runLogin(
     const result = await loginPluginHarnessAccount(ref.engineKey, dir, methodId, secret);
     assertOwner(state);
     if (!result.ok) throw new Error(result.error === 'cancelled' ? 'login_cancelled' : 'login_failed');
-    const confirmed = await readStatus(state, ref, accountId, 'confirm-login');
+    const confirmed = await readStatus(state, ref, accountId, 'force');
     assertOwner(state);
     // The plugin could not say whether the sign-in worked: not a failed login, not a success.
     if (confirmed.failed) throw new AccountServiceUnreachableError('plugin-unavailable');
@@ -1178,7 +1180,7 @@ export async function runPluginEngineAccountCommand(
     // Views refresh on every load change: reads use the plugin's cached answers (one minute, five
     // seconds after a failed read), like the built-in pool, instead of calling the plugin each time.
     case 'read':
-      return readPluginEnginePoolView(command.providerId, command.taskId, command.retryStatusAccountId);
+      return readPluginEnginePoolView(command.providerId, command.taskId, false, command.retryStatusAccountId);
     case 'add': {
       if (!multi) throw new Error('Account not found');
       const pool = effectivePluginEnginePool(ref.engineKey);
