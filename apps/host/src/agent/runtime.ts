@@ -107,6 +107,7 @@ export interface HostAgentGraphOptions {
   piBinaryPath?: string;
   makerMemory?: MakerMemoryManager;
   mcpProviders?: NonNullable<AgentDeps['mcpProviders']>;
+  orca?: Pick<import('./orca.js').HostOrca, 'prepareStart' | 'started'>;
   onSessionClose?: (id: string, close: { reason: string; transient: boolean }) => unknown;
   isSessionInTurn?: (id: string) => boolean;
   /** The window's MCP duplicate choices for Claude (mcp-duplicate-choices.ts), as the desktop constructor. */
@@ -1013,7 +1014,10 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     startDeviceAgentSession: undefined,
     lifecycleHooks: explicitPorts<MakerDeps['lifecycleHooks']>({
       beforeTurn: applyProjectDirectoriesForTurn,
-      prepareStartOptions: startOptions.prepareStartOptions,
+      prepareStartOptions: async (id, opts) => {
+        await options.orca?.prepareStart(id, opts as import('../../../desktop/src/main/maker-ipc/sessionRequest.js').MakerSessionCreateOpts);
+        await startOptions.prepareStartOptions(id, opts);
+      },
       onBeforeStart: startOptions.onBeforeStart,
       onStartFailed: startOptions.onStartFailed,
       onStartCleanupSucceeded: startOptions.onStartCleanupSucceeded,
@@ -1028,9 +1032,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
         try { await options.codexRuntime?.closeSession(id); }
         finally { await options.onSessionClose?.(id, close); }
       },
-      // The desktop marks Orca MCP hydration and Orca workers and settles a teammate's runtime snapshot
-      // here; the Host runs neither (send-preflight).
-      onStartSucceeded: undefined,
+      onStartSucceeded: options.orca ? (id, opts) => options.orca?.started(id, opts as import('../../../desktop/src/main/maker-ipc/sessionRequest.js').MakerSessionCreateOpts) : undefined,
       // Lets onClose skip what a transient rebuild must keep (temporary attachments, the worktree pool);
       // the Host's onClose has none of those (it clears pricing and releases the lease, which the desktop
       // also does on every close), and those rebuilds still close with the reason runtime-refresh.

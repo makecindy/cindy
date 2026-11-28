@@ -1,3 +1,5 @@
+import type { HostOrca } from './agent/orca.js';
+import { getControllersForTopic } from '../../desktop/src/main/device-link/subscriptions.js';
 import path from 'node:path';
 import { holdError, type ProfileHold } from './agent/profile-hold.js';
 /** Node assembly of the existing Device Link host. Identity, admission, replay,
@@ -171,6 +173,7 @@ type ServiceResult = { status: number; body: any };
 /** How long a connection waits for this Host's stored Agent-Net identity (the signed transport statement) at most. */
 const TRANSPORT_STATEMENT_WAIT_MS = 2_000;
 export interface HostDeviceLinkPorts {
+  getOrca?(): HostOrca | null;
   profileDir: string;
   /** Assembled by Host startup; Device Link only validates and forwards requests. */
   worktree: HostWorktreeLifecycle;
@@ -484,6 +487,29 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
     }
   }
+  deps.getOrca?.()?.register({
+    handle(channel, handler) {
+      registry.register(channel, async args => {
+        const caller = getDeviceLinkInvokeContext();
+        if (!caller || caller.sharedTask) throwIpcError('PERMISSION_DENIED', 'Same-account controller required');
+        const peer = caller.controllerDeviceId;
+        const generation = access.remoteControlAccessGeneration();
+        const deviceGeneration = access.deviceAccessGeneration(peer);
+        const assertAccess = () => {
+          assertPeerAccess(peer);
+          refuseWhileHeld();
+          if (access.remoteControlAccessGeneration() !== generation || access.deviceAccessGeneration(peer) !== deviceGeneration)
+            throwIpcError('PERMISSION_DENIED', 'Remote control authorization changed');
+        };
+        assertAccess();
+        const orca = deps.getOrca?.();
+        if (!orca) throwIpcError('PRECONDITION_FAILED', 'Collaboration is unavailable');
+        const result = await orca.controllerInvoke(assertAccess, () => handler(undefined, ...args));
+        assertAccess();
+        return result;
+      });
+    },
+  });
   const handoff = deps.sessionHandoff?.(id => id === client.getSelfDeviceId());
   if (handoff) {
     registerSessionHandoffHandlers(ipcRegistry, {
@@ -1221,13 +1247,15 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     };
     const id = event.sessionId;
     switch (event.type) {
+      case 'orca_worker_changed': emit(MAKER_PUSH.ORCA_WORKER_CHANGED, { leadSessionId: id }); break;
       case 'task_tags_changed': emit('local-db:task-tags:changed', event.payload); break;
       case 'plugin_push':
         if (['ghosts:changed', 'ghosts:runtime-changed', 'ghosts:card-updated', 'ghosts:notify'].includes(event.channel))
           emit(event.channel, event.payload);
         break;
       case 'interaction_request': emit(MAKER_PUSH.INTERACTION_REQUEST, { sessionId: id, request: event.request }); break;
-      case 'interaction_dismissed': emit(MAKER_PUSH.INTERACTION_DISMISSED, { sessionId: id, requestId: event.requestId, reason: event.reason }); break;
+      case 'interaction_dismissed': emit(MAKER_PUSH.INTERACTION_DISMISSED, { sessionId: id, requestId: event.requestId,
+        reason: event.reason, ...(event.resolvedAs ? { resolvedAs: event.resolvedAs } : {}) }); break;
       case 'input_projection': emit(MAKER_PUSH.INPUT_PROJECTION, event.projection); break;
       case 'message_created':
         // Existing user rows can consume a pending reply's position on older controllers.
@@ -1326,6 +1354,11 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     acknowledgeSessionRead: (sessionId: string, intent?: 'passive' | 'explicit') => (
       current() ? activityTracker.acknowledgeRead(sessionId, intent === 'explicit' ? 'explicit' : 'passive') : Promise.resolve()
     ),
+    hasOrcaConfirmationChannel: (id: string) =>
+      current() && getControllersForTopic(`session:${id}`).some(peer => {
+        try { assertPeerAccess(peer); return !offlineControllers.has(peer); }
+        catch { return false; }
+      }),
     canAuthorize: (peer: string) => current() && client.getStatus() === 'online' && deps.canRegister()
       && settings.readDeviceLinkSettings().remoteControlEnabled && !settings.readDeviceLinkSettings().revokedControllers.includes(peer),
     state: () => ({ enabled: settings.readDeviceLinkSettings().remoteControlEnabled,

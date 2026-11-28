@@ -153,6 +153,7 @@ export interface OrcaInterAgentSendToSessionInternalParams {
   onAcceptedRollback?: () => void | Promise<void>;
   onAcceptedCommit?: () => void | Promise<void>;
   origin?: AgentInputQueuedMessage['origin'];
+  userMessage?: UserMessage;
 }
 
 /** 校验后的图片附件; host 注入的 validateImageAttachments 产出, dispatcher 只消费。 */
@@ -239,6 +240,8 @@ export interface OrcaInterAgentDispatcherDeps<TSessionMeta> {
     onReserved?: () => void,
     beforeReserve?: () => Promise<void>,
   ) => Promise<boolean>;
+  /** The Node runtime owns every turn through its send transaction (including live targets). */
+  useHostSendTransaction?: boolean;
   sendToSessionInternal: (
     params: OrcaInterAgentSendToSessionInternalParams,
   ) => Promise<OrcaInterAgentSendToSessionInternalResult>;
@@ -643,6 +646,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
           onAcceptedRollback: params.onAcceptedRollback,
           onAcceptedCommit: params.onAcceptedCommit,
           origin,
+          ...(deps.useHostSendTransaction ? { userMessage: await agentMessageTextWithImages() } : {}),
         });
         if (result.ok) {
           if (result.wakeKind === 'queued') {
@@ -674,6 +678,10 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
             targetTitle: result.targetTitle,
             targetLastUserSendAt: result.targetLastUserSendAt,
           };
+        }
+        if (deps.useHostSendTransaction && result.errorCode === 'BUSY') {
+          // The adapter only returns BUSY for a refusal before the message write.
+          return enqueueQueuedMessage('orca inter-agent message queued after SESSION_RUNNING race');
         }
         return failureResult({
           ...createHostSendFailure(result.errorCode === 'BUSY' ? 'SESSION_RUNNING' : 'SEND_FAILED', result.message),
@@ -763,6 +771,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         }
         return failureResult(result.dispatchOutcome, result.reportRejected);
       };
+      if (deps.useHostSendTransaction) return await sendToInternal();
       const liveResult = deps.withSendToSessionLock
         ? await deps.withSendToSessionLock(params.targetSessionId, dispatchLive)
         : await dispatchLive();

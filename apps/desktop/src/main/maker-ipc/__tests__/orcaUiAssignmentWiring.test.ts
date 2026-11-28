@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const registerSource = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8');
+const teamUiSource = readFileSync(resolve(__dirname, '..', 'orcaTeamUiHandlers.ts'), 'utf8');
 const lifecycleSource = readFileSync(resolve(__dirname, '..', 'orcaLifecycleService.ts'), 'utf8');
 const sessionViewSource = readFileSync(
   resolve(
@@ -21,13 +22,13 @@ const sessionViewSource = readFileSync(
 
 describe('Orca UI assignment wiring', () => {
   it('waits for queryable Lead history before sending the deferred task', () => {
-    const start = registerSource.indexOf('MAKER_INVOKE.WORKER_DISPATCH_UI_ASSIGNMENT');
-    const end = registerSource.indexOf('async function clearLeadOrcaRoleState', start);
-    const handler = registerSource.slice(start, end);
+    const start = teamUiSource.indexOf('MAKER_INVOKE.WORKER_DISPATCH_UI_ASSIGNMENT');
+    const end = teamUiSource.indexOf('MAKER_INVOKE.SESSION_DISABLE_ORCA', start);
+    const handler = teamUiSource.slice(start, end);
 
-    const wait = handler.indexOf('orcaUiAssignmentHistoryGate.waitUntilQueryable(');
-    const claim = handler.indexOf('orcaUiAssignmentDispatchClaims.runOnce(');
-    const dispatch = handler.indexOf('orcaTeamService.sendToWorker({');
+    const wait = handler.indexOf('deps.waitForLeadHistory(');
+    const claim = handler.indexOf('deps.runAssignmentOnce(');
+    const dispatch = handler.indexOf('deps.sendToWorker({');
     expect(start).toBeGreaterThan(-1);
     expect(wait).toBeGreaterThan(-1);
     expect(claim).toBeGreaterThan(wait);
