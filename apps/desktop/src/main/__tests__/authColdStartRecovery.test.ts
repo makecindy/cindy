@@ -1850,9 +1850,20 @@ describe('startup refresh callers sharing one saved session', () => {
     expect(h.clear).not.toHaveBeenCalled();
   });
 
-  it('adopts its own lost rotation once the competing saved token is rejected', async () => {
+  it.each([false, true])('adopts its own lost rotation once the competing saved token is rejected (first renewal 503: %s)', async (transientFirst) => {
     const h = setup();
     const server = rotatingServer(h);
+    // The renewal of the parked rotation may first fail transiently; the rejection of the
+    // saved competitor must still hold when the retry succeeds (PR #13802 review P1).
+    const serverRequest = h.request.getMockImplementation()!;
+    let failed = !transientFirst;
+    h.request.mockImplementation((token: unknown) => {
+      if (!failed && token === 'test-rotated-2') {
+        failed = true;
+        return Promise.resolve({ ok: false, status: 503, data: null });
+      }
+      return serverRequest(token);
+    });
     // A process outside this single-flight (shared-profile instance) rotates the same
     // token first and saves its replacement while this cold start is still waiting.
     const peer = server.rotate('test-refresh')!;
@@ -1860,9 +1871,10 @@ describe('startup refresh callers sharing one saved session', () => {
       h.saved.session = { version: 1, realm: 'global', refreshToken: peer };
       h.vault.resources[ORIGINAL_KEY] = { realm: 'global', refreshToken: peer };
     }, 25);
-    const startup = h.start();
-    await vi.advanceTimersByTimeAsync(5_000);
-    await expect(startup).resolves.toMatchObject({ isAuthenticated: true, user: { id: 'original' } });
+    void h.start();
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(h.state()).toMatchObject({ isAuthenticated: true, user: { id: 'original' } });
+    expect(failed).toBe(true);
     expect(h.saved.session.refreshToken).toBe(server.live());
     expect(h.vault.resources[ORIGINAL_KEY].refreshToken).toBe(server.live());
     expect(h.clear).not.toHaveBeenCalled();

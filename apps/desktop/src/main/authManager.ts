@@ -1842,8 +1842,6 @@ async function commitDesktopRefreshCredentials(
     allowUnclaimedVault?: boolean;
     expectedVaultRefreshToken?: string | null;
     validateBeforeWrite?: () => void;
-    /** Saved tokens the server rejected with INVALID_REFRESH_TOKEN during this refresh run. */
-    invalidTokens?: readonly string[];
   } = {},
 ): Promise<ActiveRefreshCredentialCommit> {
   const key = accountVaultKey(realm, pair.membership.id);
@@ -1859,7 +1857,7 @@ async function commitDesktopRefreshCredentials(
         parked?.accountKey === key &&
         parked.refreshToken === requestedRefreshToken &&
         stored !== undefined &&
-        options.invalidTokens?.includes(stored)
+        parked.rejectedSavedToken === stored
           ? stored
           : requestedRefreshToken;
       const sameAccountStillActive =
@@ -3747,6 +3745,8 @@ const pendingResourcePassportRecoveries = new Map<AuthRegion, {
 const unsavedSameAccountRotations = new Map<AuthRegion, {
   accountKey: string;
   refreshToken: string;
+  /** The saved token this rotation lost to, once the server rejected it. Kept across rounds. */
+  rejectedSavedToken?: string;
 }>();
 
 /** Recover only the still-active, same-account Resource using its saved Passport. */
@@ -3836,7 +3836,6 @@ async function runAuthRefreshWithReplacementRetry(
   rejectedTokens: readonly string[];
   expectedVaultRefreshToken?: string | null;
   expectedActiveVaultAccountKey?: string;
-  invalidTokens: readonly string[];
 }> {
   let expectedVaultRefreshToken: string | null | undefined;
   let expectedActiveVaultAccountKey = opts.expectedActiveVaultAccountKey;
@@ -3885,6 +3884,14 @@ async function runAuthRefreshWithReplacementRetry(
       if (code === 'INVALID_REFRESH_TOKEN') {
         invalidRefreshTokens.add(refreshToken);
         opts.rejectedRefreshTokens?.add(refreshToken);
+        const parked = unsavedSameAccountRotations.get(opts.realm);
+        if (parked?.refreshToken === refreshToken) {
+          unsavedSameAccountRotations.delete(opts.realm);
+        } else if (parked && vault.resources[parked.accountKey]?.refreshToken === refreshToken) {
+          // Remember the rejection beyond this run: a transient failure of the parked
+          // rotation's own request must not make a later success forget it.
+          parked.rejectedSavedToken = refreshToken;
+        }
       } else if (terminal) {
         invalidRefreshTokens.delete(refreshToken);
         opts.rejectedRefreshTokens?.delete(refreshToken);
@@ -4007,7 +4014,6 @@ async function runAuthRefreshWithReplacementRetry(
           failureAction: undefined,
           expectedVaultRefreshToken: uncertainRefreshToken,
           expectedActiveVaultAccountKey,
-          invalidTokens: [...invalidRefreshTokens],
         };
       }
       pendingResourcePassportRecoveries.delete(opts.realm);
@@ -4030,7 +4036,6 @@ async function runAuthRefreshWithReplacementRetry(
         ...run,
         requestedToken: uncertainRefreshToken,
         expectedActiveVaultAccountKey,
-        invalidTokens: [...invalidRefreshTokens],
         result: {
           ok: false,
           status: error.statusCode,
@@ -4045,12 +4050,7 @@ async function runAuthRefreshWithReplacementRetry(
       };
     }
   }
-  return {
-    ...run,
-    expectedVaultRefreshToken,
-    expectedActiveVaultAccountKey,
-    invalidTokens: [...invalidRefreshTokens],
-  };
+  return { ...run, expectedVaultRefreshToken, expectedActiveVaultAccountKey };
 }
 
 // ── Renderer notification ───────────────────────────────────────────────────
@@ -5949,7 +5949,6 @@ async function runColdStartRefreshFlow(
           {
             allowUnclaimedVault: true,
             expectedVaultRefreshToken: run.expectedVaultRefreshToken,
-            invalidTokens: run.invalidTokens,
           },
         )
       : undefined;
@@ -7157,7 +7156,7 @@ export async function refresh(options?: { serverRejectedToken?: boolean }): Prom
     }
 
     try {
-      const { result, failureAction, replacementRetries, requestedToken, expectedVaultRefreshToken, invalidTokens } =
+      const { result, failureAction, replacementRetries, requestedToken, expectedVaultRefreshToken } =
         await runAuthRefreshWithReplacementRetry(storedToken, {
           phase: 'runtime',
           realm: refreshRealm,
@@ -7167,7 +7166,7 @@ export async function refresh(options?: { serverRejectedToken?: boolean }): Prom
       // the still-saved account, never a logged-out or newer generation.
       const credentialCommit = result.ok
         ? await commitDesktopRefreshCredentials(result.data as RefreshResponse, refreshRealm,
-            requestedToken, { expectedVaultRefreshToken, invalidTokens })
+            requestedToken, { expectedVaultRefreshToken })
         : undefined;
       if (refreshWasSuperseded('after-refresh')) return false;
       const latestSession = readPersistedAuthSession();
