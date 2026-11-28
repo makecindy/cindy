@@ -3333,8 +3333,7 @@
             "all": "すべて",
             "automatic": "自動追加",
             "manual": "手動追加",
-            "candidates": "候補",
-            "suppressed": "除外済み"
+            "candidates": "候補"
           },
           "sources": {
             "automatic": "自動",
@@ -3348,12 +3347,6 @@
             "delete": "削除",
             "deleteAriaLabel": "自動追加された語を削除：{{term}}"
           },
-          "export": {
-            "csv": "CSV 書き出し",
-            "json": "JSON 書き出し",
-            "successCsv": "辞書を CSV で書き出しました",
-            "successJson": "辞書を JSON で書き出しました"
-          },
           "candidates": {
             "hint": "手動修正から検出され、まだ自動追加されていない候補語です。今すぐ辞書へ昇格するか削除できます。",
             "evidenceCount": "検出 {{count}} 回",
@@ -3361,14 +3354,6 @@
             "promoteTooltip": "この候補をすぐに辞書へ追加します",
             "promotedToast": "「{{term}}」を辞書に追加しました",
             "empty": "候補語はまだありません。"
-          },
-          "suppressed": {
-            "hint": "削除された自動学習語は再追加されないよう除外されています。学習対象へ戻すか、辞書へ再追加できます。",
-            "restore": "学習を許可",
-            "addToDictionary": "辞書に戻す",
-            "restoredToast": "「{{term}}」の自動学習を再許可しました",
-            "addedToast": "「{{term}}」を辞書に戻しました",
-            "empty": "除外済みの用語はありません。"
           }
         }
       },
@@ -15536,11 +15521,7 @@
           "description": "マイクへのアクセスを許可してから、もう一度音声入力をクリックしてください。",
           "confirm": "権限を許可",
           "cancel": "キャンセル"
-        },
-        "rewriteSelected": "音声で書き換え",
-        "rewriteSelectedTooltip": "選択中のテキストを書き換える指示を音声で伝えます（失敗時は元のテキストを保持）",
-        "rewriteSelectedAria": "選択テキストを音声で書き換え",
-        "rewriteFailed": "音声による書き換えを完了できませんでした。選択中のテキストはそのまま保持されています。"
+        }
       },
       "remoteSwitchFailed": "リモート設定の変更に失敗しました(未適用)",
       "switchFailed": "設定の変更に失敗しました(未適用)",

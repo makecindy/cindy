@@ -3363,8 +3363,7 @@
             "all": "All",
             "automatic": "Auto-added",
             "manual": "Manual",
-            "candidates": "Candidates",
-            "suppressed": "Suppressed"
+            "candidates": "Candidates"
           },
           "sources": {
             "automatic": "Auto",
@@ -3378,12 +3377,6 @@
             "delete": "Delete",
             "deleteAriaLabel": "Delete auto-added term: {{term}}"
           },
-          "export": {
-            "csv": "Export CSV",
-            "json": "Export JSON",
-            "successCsv": "Exported dictionary as CSV",
-            "successJson": "Exported dictionary as JSON"
-          },
           "candidates": {
             "hint": "Terms observed from your manual edits but not yet auto-promoted. Promote a term immediately or remove it.",
             "evidenceCount": "Observed {{count}}×",
@@ -3391,14 +3384,6 @@
             "promoteTooltip": "Promote candidate to active dictionary immediately",
             "promotedToast": "Promoted “{{term}}” to dictionary",
             "empty": "No candidate terms yet."
-          },
-          "suppressed": {
-            "hint": "Deleted auto-learned terms are suppressed so they will not be re-added automatically. Restore a term to allow learning again or add it back.",
-            "restore": "Allow learning",
-            "addToDictionary": "Add back",
-            "restoredToast": "Restored “{{term}}” for automatic learning",
-            "addedToast": "Added “{{term}}” back to dictionary",
-            "empty": "No suppressed terms."
           }
         }
       },
@@ -15595,11 +15580,7 @@
           "description": "Allow microphone access, then click voice input again.",
           "confirm": "Grant permission",
           "cancel": "Cancel"
-        },
-        "rewriteSelected": "Voice rewrite",
-        "rewriteSelectedTooltip": "Speak an instruction to rewrite the selected text (original text is kept on failure)",
-        "rewriteSelectedAria": "Voice rewrite selected text",
-        "rewriteFailed": "Voice rewrite did not complete; your selected text was kept unchanged."
+        }
       },
       "remoteSwitchFailed": "Remote setting change failed; not applied",
       "switchFailed": "Setting change failed; not applied",

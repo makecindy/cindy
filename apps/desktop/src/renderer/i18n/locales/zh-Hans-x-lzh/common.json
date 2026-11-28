@@ -3333,8 +3333,7 @@
             "all": "全",
             "automatic": "自增",
             "manual": "手增",
-            "candidates": "候选",
-            "suppressed": "已抑"
+            "candidates": "候选"
           },
           "sources": {
             "automatic": "自增",
@@ -3348,12 +3347,6 @@
             "delete": "删",
             "deleteAriaLabel": "删自入之词：{{term}}"
           },
-          "export": {
-            "csv": "出 CSV",
-            "json": "出 JSON",
-            "successCsv": "已出 CSV 词典",
-            "successJson": "已出 JSON 词典"
-          },
           "candidates": {
             "hint": "自手改中察得之候选词，尚未自动收录；可一键收之或删去。",
             "evidenceCount": "察得 {{count}} 次",
@@ -3361,14 +3354,6 @@
             "promoteTooltip": "一键将此候选词收为正式词条",
             "promotedToast": "已收录「{{term}}」入词典",
             "empty": "尚无候选词。"
-          },
-          "suppressed": {
-            "hint": "前删之自学习词已抑止，免其复入；可复其自习之格，或径收还词典。",
-            "restore": "复允许自习",
-            "addToDictionary": "复入词典",
-            "restoredToast": "已复「{{term}}」自习之格",
-            "addedToast": "已将「{{term}}」复入词典",
-            "empty": "无已抑词条。"
           }
         }
       },
@@ -15536,11 +15521,7 @@
           "description": "请开麦克风权柄，再点语音输入",
           "confirm": "往授权",
           "cancel": "罢"
-        },
-        "rewriteSelected": "语音改写",
-        "rewriteSelectedTooltip": "口授意旨以改写所选之文；若不成则仍存原文",
-        "rewriteSelectedAria": "语音改写所选之文",
-        "rewriteFailed": "语音改写未竟，所选原文无损。"
+        }
       },
       "remoteSwitchFailed": "远程之设切换未成，未生效",
       "switchFailed": "设置切换未成，未生效",

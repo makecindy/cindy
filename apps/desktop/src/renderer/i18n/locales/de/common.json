@@ -3363,8 +3363,7 @@
             "all": "Alle",
             "automatic": "Automatisch",
             "manual": "Manuell",
-            "candidates": "Kandidaten",
-            "suppressed": "Unterdrückt"
+            "candidates": "Kandidaten"
           },
           "sources": {
             "automatic": "Automatisch",
@@ -3378,12 +3377,6 @@
             "delete": "Löschen",
             "deleteAriaLabel": "Automatisch hinzugefügten Begriff löschen: {{term}}"
           },
-          "export": {
-            "csv": "CSV exportieren",
-            "json": "JSON exportieren",
-            "successCsv": "Wörterbuch als CSV exportiert",
-            "successJson": "Wörterbuch als JSON exportiert"
-          },
           "candidates": {
             "hint": "Begriffe aus deinen manuellen Korrekturen, die noch nicht automatisch übernommen wurden. Sofort übernehmen oder entfernen.",
             "evidenceCount": "{{count}}× beobachtet",
@@ -3391,14 +3384,6 @@
             "promoteTooltip": "Diesen Kandidaten sofort ins Wörterbuch übernehmen",
             "promotedToast": "„{{term}}“ ins Wörterbuch übernommen",
             "empty": "Noch keine Kandidaten vorhanden."
-          },
-          "suppressed": {
-            "hint": "Gelöschte automatisch gelernte Begriffe werden unterdrückt. Stelle das Lernen wieder her oder füge sie erneut hinzu.",
-            "restore": "Lernen erlauben",
-            "addToDictionary": "Wieder hinzufügen",
-            "restoredToast": "Automatisches Lernen für „{{term}}“ wiederhergestellt",
-            "addedToast": "„{{term}}“ wieder zum Wörterbuch hinzugefügt",
-            "empty": "Keine unterdrückten Begriffe."
           }
         }
       },
@@ -15595,11 +15580,7 @@
           "description": "Erlaube den Mikrofonzugriff und klicke dann erneut auf Spracheingabe.",
           "confirm": "Berechtigung erteilen",
           "cancel": "Abbrechen"
-        },
-        "rewriteSelected": "Per Sprache umschreiben",
-        "rewriteSelectedTooltip": "Sprich eine Anweisung zum Umschreiben des markierten Texts (bei Fehlern bleibt das Original erhalten)",
-        "rewriteSelectedAria": "Markierten Text per Sprache umschreiben",
-        "rewriteFailed": "Das Umschreiben per Sprache wurde nicht abgeschlossen; dein markierter Text blieb unverändert."
+        }
       },
       "remoteSwitchFailed": "Einstellung auf entferntem Gerät konnte nicht geändert werden; nicht angewendet",
       "switchFailed": "Einstellung konnte nicht geändert werden; nicht angewendet",

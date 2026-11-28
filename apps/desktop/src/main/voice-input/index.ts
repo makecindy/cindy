@@ -7,7 +7,6 @@ import fs from 'node:fs/promises';
 import {
   DictationDictionaryAdvisor,
   DictationRefiner,
-  DictationRewriter,
   VoiceInputController,
   VoiceTimelineLogger,
   buildAsrRecognitionHints,
@@ -63,7 +62,6 @@ import {
 } from './CodexResponsesTextModelClient.js';
 import { ElevenLabsScribeProvider } from './ElevenLabsScribeProvider.js';
 import { DictionaryLearningTextModelClient } from './DictionaryLearningTextModelClient.js';
-import { VoiceRewriteTextModelClient } from './VoiceRewriteTextModelClient.js';
 import { FallbackAsrProvider } from './FallbackAsrProvider.js';
 import {
   FallbackTextModelClient,
@@ -300,7 +298,6 @@ type VoiceInputSystemPermissions = {
 
 type StartPayload = {
   recordingId?: string;
-  mode?: 'dictation' | 'rewrite';
   sourceLanguage?: string;
   refinementEnabled?: boolean;
   refinementContext?: DictationRefinementContext;
@@ -611,7 +608,6 @@ function resolveRefineSourceLanguage(explicit?: string): string {
 function normalizeRefinementContext(
   context: DictationRefinementContext | undefined,
   sourceLanguage: string,
-  isRewriteMode = false,
 ): DictationRefinementContext {
   const contextSourceLanguage = context?.sourceLanguage?.trim();
   const effectiveSourceLanguage =
@@ -634,9 +630,7 @@ function normalizeRefinementContext(
     dictionaryAliasHints: normalizeDictionaryAliasHints(context?.dictionaryAliasHints),
     voiceInputHistory: normalizeMultilineText(context?.voiceInputHistory ?? ''),
     selectionBefore: takeTail(context?.selectionBefore ?? '', MAX_REFINEMENT_SIDE_CONTEXT_CHARS),
-    selectedText: isRewriteMode
-      ? (context?.selectedText ?? '')
-      : takeHead(context?.selectedText ?? '', MAX_REFINEMENT_SIDE_CONTEXT_CHARS),
+    selectedText: takeHead(context?.selectedText ?? '', MAX_REFINEMENT_SIDE_CONTEXT_CHARS),
     selectionAfter: takeHead(context?.selectionAfter ?? '', MAX_REFINEMENT_SIDE_CONTEXT_CHARS),
     ...(activeApp ? { activeApp } : {}),
     replyToMessage: truncateRefinementReply(
@@ -2667,15 +2661,17 @@ export function registerVoiceInputIpc(): void {
         authErrorReason: readiness.auth === 'codex' ? readiness.authErrorReason : undefined,
       };
     }
-    const isRewriteMode = payload?.mode === 'rewrite';
-    const shouldRefine = isRewriteMode || payload?.refinementEnabled !== false;
+    const shouldRefine = payload?.refinementEnabled !== false;
     // Explicit service mode: managed Cindy voice service by default; the
     // user's own credentials only when they opted into BYOK in settings. The
     // two planes never fall back into each other.
     const useCindyVoiceService = !isVoiceInputByokMode();
     // Refiner fallback chain: credential-ready profiles in runtime priority
-    // order. Rewrite mode deliberately skips the dictation refiner chain and
-    // managed voice-server /refine; it runs via the auxiliary utility model.
+    // order. The built-in default is readiness-aware (Codex ready: Codex →
+    // Kimi; Codex unavailable: LiteLLM GPT → Kimi), then cooldown-aware.
+    // Refiner-chain and ASR-chain resolution are independent reads (settings,
+    // secret store, Codex auth state); resolving them concurrently keeps the
+    // Codex auth round trip off the ASR dial's critical path.
     const [
       {
         refinerChainProfiles,
@@ -2684,7 +2680,7 @@ export function registerVoiceInputIpc(): void {
       },
       startableAsrChain,
     ] = await Promise.all([
-      shouldRefine && !isRewriteMode
+      shouldRefine
         ? resolveVoiceInputRefinerChainForRuntime(useCindyVoiceService)
         : Promise.resolve({ refinerChainProfiles: [], refinerReadinessList: [], readyRefinerProfiles: [] }),
       resolveStartableAsrChain(),
@@ -2717,7 +2713,7 @@ export function registerVoiceInputIpc(): void {
     // the overlay was shown. We mutate refinementContext in place once that
     // capture resolves — kicked off in parallel with the provider create so
     // ASR start latency isn't blocked by AX capture.
-    const refinementContext = normalizeRefinementContext(payload?.refinementContext, refineSourceLanguage, isRewriteMode);
+    const refinementContext = normalizeRefinementContext(payload?.refinementContext, refineSourceLanguage);
     if (shouldRefine) {
       beginOverlayContextInjection(payload?.refinementContext, event.sender, refinementContext);
     }
@@ -2739,14 +2735,14 @@ export function registerVoiceInputIpc(): void {
     // BYOK mode must never allocate a managed voice-server session even when
     // the service is reachable — the user explicitly chose their own
     // credential plane.
-    const claimedPrewarm = !isRewriteMode && useCindyVoiceService && isCindyVoiceServiceReady()
+    const claimedPrewarm = useCindyVoiceService && isCindyVoiceServiceReady()
       ? claimManagedVoiceInputPressPrewarm({
           ownerScopeKey,
           asrLanguageHint,
-          canRefine: canRefine && !isRewriteMode,
+          canRefine,
           asrChainKey: startableAsrChain.join(','),
         })
-      : (discardManagedVoiceInputPressPrewarm(isRewriteMode ? 'rewrite_mode' : 'byok_or_unready'), null);
+      : (discardManagedVoiceInputPressPrewarm('byok_or_unready'), null);
     const voiceContext = claimedPrewarm?.voiceContext
       ?? (useCindyVoiceService && isCindyVoiceServiceReady()
         ? new CindyVoiceRunContext(
@@ -2754,7 +2750,7 @@ export function registerVoiceInputIpc(): void {
             // Managed refinement delegates model choice and failover to
             // voice-server; the session is registered with the 'auto' marker
             // instead of a concrete provider id.
-            canRefine && !isRewriteMode ? CINDY_MANAGED_REFINER_PROVIDER : undefined,
+            canRefine ? CINDY_MANAGED_REFINER_PROVIDER : undefined,
           )
         : undefined);
     let provider: FallbackAsrProvider | ClaimedPrewarmAsrProvider;
@@ -2797,25 +2793,9 @@ export function registerVoiceInputIpc(): void {
       if (event.sender.isDestroyed() || admission.cancelled) return;
       event.sender.send('voice-input:event', message);
     };
-    let refiner: DictationRefiner | DictationRewriter | undefined;
+    let refiner: DictationRefiner | undefined;
     let managedRefinerCacheScope: string | undefined;
-    if (isRewriteMode) {
-      // Explicit "selected text + voice rewrite" mode: always routes through
-      // the desktop auxiliary utility-model chain (requestUtilityText) and NEVER
-      // touches DictationRefiner or managed voice-server /refine.
-      const rewriteClient = new VoiceRewriteTextModelClient(
-        (prompt, requestOptions) => requestUtilityText(getMaker(), prompt, requestOptions),
-        () => {
-          if (admission.cancelled) throw new Error('voice input cancelled');
-          assertVoiceInputOwnerScopeCurrent(ownerScopeKey, auxiliaryChainSnapshot);
-        },
-      );
-      refiner = new DictationRewriter({
-        client: rewriteClient,
-        model: 'auxiliary',
-        contextProvider: () => refinementContext,
-      });
-    } else if (canRefine && effectiveRefinerProfile) {
+    if (canRefine && effectiveRefinerProfile) {
       const customCacheScope = payload?.refinementCacheScope;
       try {
         if (voiceContext) {
@@ -2948,10 +2928,10 @@ export function registerVoiceInputIpc(): void {
       asr: provider,
       refiner,
       audioGate,
-      pauseRefinementEnabled: !isRewriteMode,
+      pauseRefinementEnabled: true,
       // Managed refinement is capped per voice-server session; keep one request
-      // for the final text. BYOK refiners and rewrite mode have no such cap.
-      refineRequestBudget: voiceContext && !isRewriteMode ? () => voiceContext.refineRequestBudget() : undefined,
+      // for the final text. BYOK refiners have no such cap.
+      refineRequestBudget: voiceContext ? () => voiceContext.refineRequestBudget() : undefined,
       // Managed voice-server sessions enforce a 180s ceiling (close 1008).
       // Proactively rotate make-before-break around 150s (pause) / 165s (deadline).
       sessionRotation: voiceContext
@@ -3014,7 +2994,7 @@ export function registerVoiceInputIpc(): void {
       // The ASR session now exists server-side; warm the refiner prompt
       // cache in the background so the (large, mostly static) prompt prefix
       // is hot by the time the user stops speaking. Best effort by design.
-      if (voiceContext && refiner instanceof DictationRefiner && managedRefinerCacheScope) {
+      if (voiceContext && refiner && managedRefinerCacheScope) {
         warmManagedRefinerPromptCache(voiceContext, refiner, managedRefinerCacheScope);
       }
       if (refinerAuthErrorReason) {

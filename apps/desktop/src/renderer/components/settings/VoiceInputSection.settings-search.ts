@@ -75,7 +75,6 @@ export const voiceInputSettings = defineSettings({
     descriptionKey: 'settings.voiceInput.refinement.dictionary.hint',
     keywordKeys: [
       'settings.voiceInput.refinement.dictionary.candidates.hint',
-      'settings.voiceInput.refinement.dictionary.suppressed.hint',
     ],
   },
   muteSystemAudioLabel: {

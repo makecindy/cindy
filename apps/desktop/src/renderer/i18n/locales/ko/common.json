@@ -3333,8 +3333,7 @@
             "all": "전체",
             "automatic": "자동 추가",
             "manual": "수동 추가",
-            "candidates": "후보",
-            "suppressed": "제외됨"
+            "candidates": "후보"
           },
           "sources": {
             "automatic": "자동",
@@ -3348,12 +3347,6 @@
             "delete": "삭제",
             "deleteAriaLabel": "자동 추가된 단어 삭제: {{term}}"
           },
-          "export": {
-            "csv": "CSV 내보내기",
-            "json": "JSON 내보내기",
-            "successCsv": "사전을 CSV로 내보냈습니다",
-            "successJson": "사전을 JSON으로 내보냈습니다"
-          },
           "candidates": {
             "hint": "수동 수정에서 감지되었지만 아직 자동 승격되지 않은 후보 용어입니다. 바로 사전에 추가하거나 삭제할 수 있습니다.",
             "evidenceCount": "{{count}}회 감지됨",
@@ -3361,14 +3354,6 @@
             "promoteTooltip": "이 후보를 사전에 즉시 추가합니다",
             "promotedToast": "“{{term}}”을(를) 사전에 추가했습니다",
             "empty": "후보 용어가 아직 없습니다."
-          },
-          "suppressed": {
-            "hint": "삭제한 자동 학습 용어는 다시 자동 추가되지 않도록 제외됩니다. 학습을 다시 허용하거나 사전에 바로 추가할 수 있습니다.",
-            "restore": "자동 학습 허용",
-            "addToDictionary": "사전에 다시 추가",
-            "restoredToast": "“{{term}}”의 자동 학습을 다시 허용했습니다",
-            "addedToast": "“{{term}}”을(를) 사전에 다시 추가했습니다",
-            "empty": "제외된 용어가 없습니다."
           }
         }
       },
@@ -15536,11 +15521,7 @@
           "description": "마이크 접근을 허용한 뒤 음성 입력을 다시 클릭하세요.",
           "confirm": "권한 허용",
           "cancel": "취소"
-        },
-        "rewriteSelected": "음성으로 다시 쓰기",
-        "rewriteSelectedTooltip": "선택한 텍스트를 다시 쓰도록 음성으로 지시합니다(실패 시 원본 유지)",
-        "rewriteSelectedAria": "선택한 텍스트 음성으로 다시 쓰기",
-        "rewriteFailed": "음성 다시 쓰기를 완료하지 못했습니다. 선택한 원본 텍스트는 그대로 유지되었습니다."
+        }
       },
       "remoteSwitchFailed": "원격 설정 변경 실패: 적용되지 않음",
       "switchFailed": "설정 변경 실패: 적용되지 않음",

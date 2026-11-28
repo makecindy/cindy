@@ -3333,8 +3333,7 @@
             "all": "所有",
             "automatic": "自動新增",
             "manual": "手動新增",
-            "candidates": "候選詞",
-            "suppressed": "已抑制"
+            "candidates": "候選詞"
           },
           "sources": {
             "automatic": "自動",
@@ -3348,12 +3347,6 @@
             "delete": "刪除",
             "deleteAriaLabel": "刪除自動加入的詞：{{term}}"
           },
-          "export": {
-            "csv": "匯出 CSV",
-            "json": "匯出 JSON",
-            "successCsv": "已匯出 CSV 詞典檔案",
-            "successJson": "已匯出 JSON 詞典檔案"
-          },
           "candidates": {
             "hint": "自動學習從你的手動修正中觀察到的候選詞，尚未達到自動轉正門檻。可一鍵加入詞典或刪除。",
             "evidenceCount": "已觀察 {{count}} 次",
@@ -3361,14 +3354,6 @@
             "promoteTooltip": "一鍵將該候選詞加入個人詞典",
             "promotedToast": "已將「{{term}}」加入詞典",
             "empty": "暫無自動學習候選詞。"
-          },
-          "suppressed": {
-            "hint": "你曾刪除的自動學習詞會被抑制，避免再次自動加入。可恢復自動學習資格，或直接重新加入詞典。",
-            "restore": "恢復自動學習",
-            "addToDictionary": "重新加入詞典",
-            "restoredToast": "已恢復「{{term}}」的自動學習資格",
-            "addedToast": "已將「{{term}}」重新加入詞典",
-            "empty": "暫無已抑制詞條。"
           }
         }
       },
@@ -15536,11 +15521,7 @@
           "description": "請開啟麥克風權限，再點選語音輸入",
           "confirm": "去授權",
           "cancel": "取消"
-        },
-        "rewriteSelected": "語音改寫",
-        "rewriteSelectedTooltip": "口述指令改寫選取文字（如翻譯、精簡、換語氣；失敗時保留原文）",
-        "rewriteSelectedAria": "語音改寫選取文字",
-        "rewriteFailed": "語音改寫未完成，已保留選取的原文。"
+        }
       },
       "remoteSwitchFailed": "遠端設定切換失敗，未生效",
       "switchFailed": "設定切換失敗，未生效",

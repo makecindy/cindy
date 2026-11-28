@@ -2128,7 +2128,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('voice-input:open-settings', tab),
     start: (params?: {
       recordingId?: string;
-      mode?: 'dictation' | 'rewrite';
       sourceLanguage?: string;
       refinementEnabled?: boolean;
       refinementCacheScope?: string;
@@ -2174,20 +2173,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('voice-input:dictionary:delete-entries', entryIds),
     addDictionaryEntry: (text: string): Promise<unknown> =>
       ipcRenderer.invoke('voice-input:dictionary:add-entry', text),
-    importDictionaryEntries: (entries: Array<string | { text: string; aliases?: string[] }>): Promise<unknown> =>
-      ipcRenderer.invoke('voice-input:dictionary:import-entries', entries),
+    importDictionaryEntries: (texts: string[]): Promise<unknown> =>
+      ipcRenderer.invoke('voice-input:dictionary:import-entries', texts),
     promoteDictionaryCandidate: (text: string): Promise<unknown> =>
       ipcRenderer.invoke('voice-input:dictionary:promote-candidate', text),
     deleteDictionaryCandidate: (text: string): Promise<unknown> =>
       ipcRenderer.invoke('voice-input:dictionary:delete-candidate', text),
-    restoreSuppressedDictionaryTerm: (
-      text: string,
-      options?: { addToDictionary?: boolean },
-    ): Promise<unknown> =>
-      ipcRenderer.invoke('voice-input:dictionary:restore-suppressed', {
-        text,
-        addToDictionary: options?.addToDictionary === true,
-      }),
     renameDictionaryEntry: (entryId: string, text: string): Promise<unknown> =>
       ipcRenderer.invoke('voice-input:dictionary:rename-entry', { entryId, text }),
     editDictionaryEntry: (entryId: string, text: string, aliases: string[]): Promise<unknown> =>

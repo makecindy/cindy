@@ -10,7 +10,7 @@ import { VoiceSpeakerFilterCard } from './VoiceSpeakerFilterCard';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
 import * as Dialog from '@radix-ui/react-dialog';
-import { ArrowUpRight, Check, ChevronDown, Copy, Download, Keyboard, Loader2, Pencil, Plus, RotateCcw, Search, Sparkles, Trash2, Upload, X } from 'lucide-react';
+import { ArrowUpRight, Check, ChevronDown, Copy, Keyboard, Loader2, Pencil, Plus, RotateCcw, Search, Sparkles, Trash2, Upload, X } from 'lucide-react';
 
 import { Select } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
@@ -26,11 +26,9 @@ import {
   MAX_VOICE_INPUT_REFINEMENT_INSTRUCTIONS_CHARS,
   MAX_VOICE_INPUT_DICTIONARY_CSV_BYTES,
   getVoiceInputSettings,
-  mergeVoiceInputDictionaryImportItems,
+  mergeVoiceInputDictionaryCsvTerms,
   normalizeVoiceInputDictionaryEntryText,
-  parseVoiceInputDictionaryImport,
-  serializeVoiceInputDictionaryCsv,
-  serializeVoiceInputDictionaryJson,
+  parseVoiceInputDictionaryCsv,
   suspendVoiceInputGlobalShortcut,
   syncVoiceInputGlobalShortcut,
   useVoiceInputSettings,
@@ -89,7 +87,7 @@ const log = createLogger('VoiceInputSection');
 // Recognition-language availability is independent of UI localization.
 // Keep the established languages plus the dictation languages added upstream.
 const AUTO_MICROPHONE_VALUE = '__auto__';
-const DICTIONARY_FILTERS = ['all', 'automatic', 'manual', 'candidates', 'suppressed'] as const;
+const DICTIONARY_FILTERS = ['all', 'automatic', 'manual', 'candidates'] as const;
 const HISTORY_PAGE_SIZE = 10;
 const HISTORY_PAGE_INCREMENT = 20;
 
@@ -1091,7 +1089,6 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
     importDictionaryEntries: importDictionarySettingEntries,
     promoteDictionaryCandidate: promoteDictionarySettingCandidate,
     deleteDictionaryCandidate: deleteDictionarySettingCandidate,
-    restoreSuppressedDictionaryTerm: restoreSuppressedDictionarySettingTerm,
     editDictionaryEntry: editDictionarySettingEntry,
     deleteDictionaryEntry: deleteDictionarySettingEntry,
     setShortcut,
@@ -1815,16 +1812,11 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
       automatic,
       manual,
       candidates: settings.dictionaryCandidates.length,
-      suppressed: settings.suppressedAutomaticDictionaryTexts.length,
     };
-  }, [
-    settings.dictionaryCandidates.length,
-    settings.dictionaryEntries,
-    settings.suppressedAutomaticDictionaryTexts.length,
-  ]);
+  }, [settings.dictionaryCandidates.length, settings.dictionaryEntries]);
 
   const filteredDictionaryEntries = useMemo(() => {
-    if (dictionaryFilter === 'candidates' || dictionaryFilter === 'suppressed') return [];
+    if (dictionaryFilter === 'candidates') return [];
     return settings.dictionaryEntries
       .filter((entry) =>
         voiceInputDictionaryEntryMatches(entry, dictionaryFilter, dictionarySearch),
@@ -1848,14 +1840,6 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
       .sort((a, b) => b.evidenceCount - a.evidenceCount || b.updatedAt - a.updatedAt);
   }, [dictionaryFilter, dictionarySearch, settings.dictionaryCandidates]);
 
-  const filteredSuppressedTerms = useMemo(() => {
-    if (dictionaryFilter !== 'suppressed') return [];
-    const query = dictionarySearch.trim().toLocaleLowerCase();
-    return settings.suppressedAutomaticDictionaryTexts.filter((term) =>
-      !query || term.toLocaleLowerCase().includes(query),
-    );
-  }, [dictionaryFilter, dictionarySearch, settings.suppressedAutomaticDictionaryTexts]);
-
   const filteredHistoryEntries = useMemo(() => {
     const query = historySearch.trim().toLocaleLowerCase();
     if (!query) return historyEntries;
@@ -1874,32 +1858,6 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
     setExpandedHistoryDiffIds((prev) => ({ ...prev, [entryId]: !prev[entryId] }));
   }, []);
 
-  const exportDictionaryFile = useCallback((format: 'csv' | 'json') => {
-    if (settings.dictionaryEntries.length === 0) return;
-    const content = format === 'json'
-      ? serializeVoiceInputDictionaryJson(settings.dictionaryEntries)
-      : serializeVoiceInputDictionaryCsv(settings.dictionaryEntries);
-    const mimeType = format === 'json' ? 'application/json;charset=utf-8' : 'text/csv;charset=utf-8';
-    const fileName = `cindy-voice-dictionary.${format}`;
-    const blob = new Blob([content], { type: mimeType });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = fileName;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
-    toast.success(
-      t(
-        format === 'json'
-          ? 'settings.voiceInput.refinement.dictionary.export.successJson'
-          : 'settings.voiceInput.refinement.dictionary.export.successCsv',
-        { count: settings.dictionaryEntries.length },
-      ),
-    );
-  }, [settings.dictionaryEntries, t]);
-
   const addDictionaryEntry = useCallback(() => {
     const text = normalizeVoiceInputDictionaryEntryText(newDictionaryEntryText);
     if (!text) return;
@@ -1916,10 +1874,9 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
     setNewDictionaryEntryText('');
   }, []);
 
-  const importDictionaryFile = useCallback(async (file: File | null) => {
+  const importDictionaryCsvFile = useCallback(async (file: File | null) => {
     if (!file) return;
-    const lowerName = file.name.toLocaleLowerCase();
-    if (!lowerName.endsWith('.csv') && !lowerName.endsWith('.json')) {
+    if (!file.name.toLocaleLowerCase().endsWith('.csv')) {
       toast.error(t('settings.voiceInput.refinement.dictionary.csvImport.errors.fileType'));
       return;
     }
@@ -1936,7 +1893,7 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
       return;
     }
 
-    const parsed = parseVoiceInputDictionaryImport(text, file.name);
+    const parsed = parseVoiceInputDictionaryCsv(text);
     if (!parsed.ok) {
       toast.error(
         t(
@@ -1949,7 +1906,7 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
       return;
     }
 
-    const merged = mergeVoiceInputDictionaryImportItems(settings.dictionaryEntries, parsed.items);
+    const merged = mergeVoiceInputDictionaryCsvTerms(settings.dictionaryEntries, parsed.terms);
     if (merged.importedCount === 0) {
       toast.warning(
         t(
@@ -1961,16 +1918,18 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
       return;
     }
 
+    // 容量与去重裁决仍由 mergeVoiceInputDictionaryCsvTerms 负责(下面的统计文案依赖
+    // 它的计数),但写入只提交「本次真正新增的词条文本」,由主进程按手动词条认领。
+    // 去重键必须与同步主键同一套折叠(locale 无关),否则土耳其语这类 locale 下
+    // 会出现「明明已存在却被当成新增」或反之,导入结果与实际合并结果对不上。
     const existingKeys = new Set(
       settings.dictionaryEntries.map((entry) => dictionaryTermKey(entry.text)),
     );
-    const itemsToImport = merged.entries
-      .filter((entry) => !existingKeys.has(dictionaryTermKey(entry.text)))
-      .map((entry) => ({
-        text: entry.text,
-        aliases: entry.aliases.map((alias) => alias.text),
-      }));
-    const imported = await importDictionarySettingEntries(itemsToImport);
+    const imported = await importDictionarySettingEntries(
+      merged.entries
+        .filter((entry) => !existingKeys.has(dictionaryTermKey(entry.text)))
+        .map((entry) => entry.text),
+    );
     // 写入失败时错误提示已经弹过了,不能再报一次"导入成功"。
     if (!imported) return;
     closeDictionaryEntryDialog();
@@ -2006,20 +1965,6 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
   const deleteDictionaryCandidate = useCallback((term: string) => {
     void deleteDictionarySettingCandidate(term);
   }, [deleteDictionarySettingCandidate]);
-
-  const restoreSuppressedTerm = useCallback((term: string, addToDictionary = false) => {
-    void restoreSuppressedDictionarySettingTerm(term, { addToDictionary }).then((ok) => {
-      if (!ok) return;
-      toast.success(
-        t(
-          addToDictionary
-            ? 'settings.voiceInput.refinement.dictionary.suppressed.addedToast'
-            : 'settings.voiceInput.refinement.dictionary.suppressed.restoredToast',
-          { term },
-        ),
-      );
-    });
-  }, [restoreSuppressedDictionarySettingTerm, t]);
 
   const startEditingDictionaryEntry = useCallback((entry: VoiceInputDictionaryEntry) => {
     setEditingDictionaryEntryId(entry.id);
@@ -2369,7 +2314,7 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
                       }))}
                     />
 
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex items-center gap-2">
                       <Tip
                         text={t(
                           dictionarySearchExpanded
@@ -2398,30 +2343,6 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
                           <Search size={14} />
                         </button>
                       </Tip>
-
-                      <Button data-settings-search-action="Export dictionary as CSV"
-                        variant="secondary"
-                        size="sm"
-                        compact
-                        type="button"
-                        disabled={settings.dictionaryEntries.length === 0}
-                        onClick={() => exportDictionaryFile('csv')}
-                      >
-                        <Download size={13} />
-                        {t('settings.voiceInput.refinement.dictionary.export.csv')}
-                      </Button>
-
-                      <Button data-settings-search-action="Export dictionary as JSON"
-                        variant="secondary"
-                        size="sm"
-                        compact
-                        type="button"
-                        disabled={settings.dictionaryEntries.length === 0}
-                        onClick={() => exportDictionaryFile('json')}
-                      >
-                        <Download size={13} />
-                        {t('settings.voiceInput.refinement.dictionary.export.json')}
-                      </Button>
 
                       <Button data-setting-id={voiceInputSettings.refinementDictionaryLabel.id}
                         variant="cta"
@@ -2508,13 +2429,13 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
                         <input data-setting-id={voiceInputSettings.refinementDictionaryLabel.id}
                           ref={dictionaryCsvInputRef}
                           type="file"
-                          accept=".csv,.json,text/csv,application/json"
+                          accept=".csv,text/csv"
                           className="sr-only"
                           tabIndex={-1}
                           onChange={(event) => {
                             const file = event.currentTarget.files?.[0] ?? null;
                             event.currentTarget.value = '';
-                            void importDictionaryFile(file);
+                            void importDictionaryCsvFile(file);
                           }}
                         />
                         <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
@@ -2619,55 +2540,6 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
                     ) : (
                       <p className="rounded-xl border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] px-4 py-3 text-12 leading-[1.4] text-[var(--text-secondary)]">
                         {t('settings.voiceInput.refinement.dictionary.candidates.empty')}
-                      </p>
-                    )
-                  ) : dictionaryFilter === 'suppressed' ? (
-                    filteredSuppressedTerms.length > 0 ? (
-                      <div className="flex flex-col gap-2">
-                        <p className="text-12 leading-[1.4] text-[var(--text-secondary)]">
-                          {t('settings.voiceInput.refinement.dictionary.suppressed.hint')}
-                        </p>
-                        <div className="grid gap-2 md:grid-cols-2">
-                          {filteredSuppressedTerms.map((term) => (
-                            <div
-                              key={term}
-                              className={cn(
-                                'flex min-w-0 items-center justify-between gap-2 rounded-xl border border-[var(--settings-input-border)]',
-                                'bg-[var(--settings-input-bg)] px-3 py-2.5',
-                              )}
-                            >
-                              <p className="min-w-0 flex-1 truncate text-13 font-medium text-[var(--settings-section-title)]">
-                                {term}
-                              </p>
-                              <div className="flex shrink-0 items-center gap-1.5">
-                                <Button data-settings-search-action="Restore auto-learning for suppressed dictionary term"
-                                  variant="secondary"
-                                  size="sm"
-                                  compact
-                                  type="button"
-                                  onClick={() => restoreSuppressedTerm(term, false)}
-                                >
-                                  <RotateCcw size={12} />
-                                  {t('settings.voiceInput.refinement.dictionary.suppressed.restore')}
-                                </Button>
-                                <Button data-settings-search-action="Restore and add suppressed dictionary term"
-                                  variant="secondary"
-                                  size="sm"
-                                  compact
-                                  type="button"
-                                  onClick={() => restoreSuppressedTerm(term, true)}
-                                >
-                                  <Plus size={12} />
-                                  {t('settings.voiceInput.refinement.dictionary.suppressed.addToDictionary')}
-                                </Button>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    ) : (
-                      <p className="rounded-xl border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] px-4 py-3 text-12 leading-[1.4] text-[var(--text-secondary)]">
-                        {t('settings.voiceInput.refinement.dictionary.suppressed.empty')}
                       </p>
                     )
                   ) : filteredDictionaryEntries.length > 0 ? (

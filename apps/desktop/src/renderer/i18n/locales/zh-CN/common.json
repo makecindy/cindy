@@ -3333,8 +3333,7 @@
             "all": "全部",
             "automatic": "自动添加",
             "manual": "手动添加",
-            "candidates": "候选词",
-            "suppressed": "已抑制"
+            "candidates": "候选词"
           },
           "sources": {
             "automatic": "自动",
@@ -3348,12 +3347,6 @@
             "delete": "删除",
             "deleteAriaLabel": "删除自动加入的词：{{term}}"
           },
-          "export": {
-            "csv": "导出 CSV",
-            "json": "导出 JSON",
-            "successCsv": "已导出 CSV 词典文件",
-            "successJson": "已导出 JSON 词典文件"
-          },
           "candidates": {
             "hint": "自动学习从你的手动修正中观察到的候选词，尚未达到自动转正阈值。可一键加入词典或删除。",
             "evidenceCount": "已观察 {{count}} 次",
@@ -3361,14 +3354,6 @@
             "promoteTooltip": "一键将该候选词加入个人词典",
             "promotedToast": "已将「{{term}}」加入词典",
             "empty": "暂无自动学习候选词。"
-          },
-          "suppressed": {
-            "hint": "你曾删除的自动学习词会被抑制，避免再次自动加入。可恢复自动学习资格，或直接重新加入词典。",
-            "restore": "恢复自动学习",
-            "addToDictionary": "重新加入词典",
-            "restoredToast": "已恢复「{{term}}」的自动学习资格",
-            "addedToast": "已将「{{term}}」重新加入词典",
-            "empty": "暂无已抑制词条。"
           }
         }
       },
@@ -15536,11 +15521,7 @@
           "description": "请开启麦克风权限，再点击语音输入",
           "confirm": "去授权",
           "cancel": "取消"
-        },
-        "rewriteSelected": "语音改写",
-        "rewriteSelectedTooltip": "口述指令改写选中文字（如翻译、精简、换语气；失败时保留原文）",
-        "rewriteSelectedAria": "语音改写选中文字",
-        "rewriteFailed": "语音改写未完成，已保留选中的原文。"
+        }
       },
       "remoteSwitchFailed": "远程设置切换失败，未生效",
       "switchFailed": "设置切换失败，未生效",

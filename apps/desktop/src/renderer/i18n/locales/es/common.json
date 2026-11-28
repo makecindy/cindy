@@ -3401,8 +3401,7 @@
             "all": "Todos",
             "automatic": "Automáticos",
             "manual": "Manuales",
-            "candidates": "Candidatos",
-            "suppressed": "Suprimidos"
+            "candidates": "Candidatos"
           },
           "sources": {
             "automatic": "Automático",
@@ -3416,12 +3415,6 @@
             "delete": "Eliminar",
             "deleteAriaLabel": "Eliminar término agregado automáticamente: {{term}}"
           },
-          "export": {
-            "csv": "Exportar CSV",
-            "json": "Exportar JSON",
-            "successCsv": "Diccionario exportado como CSV",
-            "successJson": "Diccionario exportado como JSON"
-          },
           "candidates": {
             "hint": "Términos observados en tus ediciones manuales aún no promovidos automáticamente. Promuévelos o elimínalos.",
             "evidenceCount": "Observado {{count}}×",
@@ -3429,14 +3422,6 @@
             "promoteTooltip": "Promover este candidato al diccionario ahora",
             "promotedToast": "Se promovió «{{term}}» al diccionario",
             "empty": "Aún no hay términos candidatos."
-          },
-          "suppressed": {
-            "hint": "Los términos eliminados se suprimen para no volver a añadirse automáticamente. Restaura el aprendizaje o añádelos de nuevo.",
-            "restore": "Permitir aprendizaje",
-            "addToDictionary": "Volver a añadir",
-            "restoredToast": "Se restauró el aprendizaje automático para «{{term}}»",
-            "addedToast": "Se volvió a añadir «{{term}}» al diccionario",
-            "empty": "No hay términos suprimidos."
           }
         }
       },
@@ -15721,11 +15706,7 @@
           "description": "Permite el acceso al micrófono y vuelve a hacer clic en la entrada de voz.",
           "confirm": "Conceder permiso",
           "cancel": "Cancelar"
-        },
-        "rewriteSelected": "Reescribir por voz",
-        "rewriteSelectedTooltip": "Dicta una instrucción para reescribir el texto seleccionado (se conserva el original si falla)",
-        "rewriteSelectedAria": "Reescribir el texto seleccionado por voz",
-        "rewriteFailed": "No se pudo completar la reescritura por voz; se conservó el texto seleccionado."
+        }
       },
       "remoteSwitchFailed": "Falló el cambio de configuración remota; no se aplicó",
       "switchFailed": "Falló el cambio de configuración; no se aplicó",
