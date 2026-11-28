@@ -301,11 +301,13 @@ import type {
   ReviewFileDiffData,
   ReviewFileDiffRequest,
   ReviewFileTarget,
+  ReviewHistoryData,
   ReviewHunkOperationRequest,
   ReviewImagePreviewData,
   ReviewMarkdownPreviewData,
   ReviewPushConfirmForce,
   ReviewPushResult,
+  ReviewPullResult,
   ReviewStageOperationResult,
 } from '../shared/gitReviewWire';
 import type {
@@ -6239,7 +6241,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   gitReview: {
     get: (params: { sessionId: string; ignoreWhitespace?: boolean }): Promise<ReviewData> =>
       ipcRenderer.invoke('git-review:get', params),
-    commitMessage: (params: { sessionId: string }): Promise<ReviewCommitMessageDraft> =>
+    commitMessage: (params: {
+      sessionId: string;
+      includeUnstaged?: boolean;
+    }): Promise<ReviewCommitMessageDraft> =>
       ipcRenderer.invoke('git-review:commit-message', params),
     summary: (params: { sessionId: string }): Promise<ReviewDirtySummary> =>
       ipcRenderer.invoke('git-review:summary', params),
@@ -6247,6 +6252,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       sessionId: string;
       baseRef?: string | null;
     }): Promise<ReviewCommitListData> => ipcRenderer.invoke('git-review:commits', params),
+    history: (params: {
+      sessionId: string;
+      limit?: number;
+    }): Promise<ReviewHistoryData> => ipcRenderer.invoke('git-review:history', params),
     commitDiff: (params: {
       sessionId: string;
       oid: string;
@@ -6314,6 +6323,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       confirmForce?: ReviewPushConfirmForce;
       syncBeforePush?: boolean;
     }): Promise<ReviewPushResult> => ipcRenderer.invoke('git-review:push', params),
+    pull: (params: { sessionId: string }): Promise<ReviewPullResult> =>
+      ipcRenderer.invoke('git-review:pull', params),
   },
 
   // 「允许我的其他设备 SSH 到这台电脑」(shared/sshAccess.ts):one request channel, validated and sender-checked in main.
