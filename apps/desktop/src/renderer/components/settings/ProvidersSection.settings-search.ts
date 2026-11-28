@@ -32,7 +32,7 @@ export const providersSettings = defineSettings({
       'subscriptionAccounts.add',
       'subscriptionAccounts.existing.connect',
       'subscriptionAccounts.existing.choose',
-      'modelGroups.auto.adjust',
+      'modelGroups.auto.viewInRouting',
       'settings.providers.detail.sameAccountConnections',
       'settings.providers.detail.sameAccountConnectionsHint',
     ],

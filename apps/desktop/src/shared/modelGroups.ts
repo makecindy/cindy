@@ -133,8 +133,10 @@ export function modelGroupsConfigForRemote(
     .filter((route) => !route.hidden && !route.parent)
     .map(legacyStrategyRoute);
   if (!options?.includeSourceRoutes) return { routes };
+  // 只在本机设置页用的两项不发出去：用户在路由里定的显示／不显示(结果已经在展开出的每一条上)、成员里停用的模型名单。
   const sourceRoutes = (config.sourceRoutes ?? [])
     .filter((route) => !route.hidden)
+    .map((route) => Object.fromEntries(Object.entries(route).filter(([key]) => key !== 'modelShown' && key !== 'stoppedModels')) as ModelGroupSourceRoute)
     .map(legacyStrategyRoute);
   const expandedRoutes = config.routes
     .filter((route) => !route.hidden && !!route.parent)
@@ -248,9 +250,23 @@ export interface ModelGroupRoute {
    * 这条路由是某条供应商路由在一个模型上的展开(见 ModelGroupSourceRoute)：由这台电脑按目录生成，不存盘。
    * 界面把它列在那条供应商路由下面，不当作单独的一条路由。
    */
-  parent?: { id: string; name: string };
-  /** 所属的供应商路由被用户隐藏了：选择器不列，设置页里能找回。 */
+  parent?: {
+    id: string;
+    name: string;
+    /** 这一条是那条供应商路由在哪个模型上的展开(展开时用的模型身份)：设置页按它开关「在这条路由下显示这个模型」。 */
+    model?: string;
+  };
+  /**
+   * 选择器不列这一条：所属的供应商路由被用户隐藏了，或用户在那条路由下把这个模型定为不显示
+   * (ModelGroupSourceRoute.modelShown)。设置页里能找回；已经选了它的任务照样按 id 解析。
+   * 「不显示」不是「停用」：成员里停用的模型不成为来源，参与的成员都停用时根本不展开(见 stoppedModels)。
+   */
   hidden?: true;
+  /**
+   * 用户在所属的供应商路由下点名要显示这个模型(modelShown 里记为 true)：选择器不再按成员各自的显示开关把它收起。
+   * 没有这个标记、也没有 hidden 的，显不显示跟着成员(选择器按成员的显示开关判断)。
+   */
+  shown?: true;
 }
 
 /** 供应商路由的成员：一整个供应商(它提供的全部模型)，或本机多账号池里的单个账号，不指定模型。 */
@@ -282,6 +298,18 @@ export interface ModelGroupSourceRoute {
   autoSwitch?: false;
   /** 例外(时段改走、带图只用能看图的来源)，与普通路由同一种；展开出来的每条路由沿用它。 */
   exceptions?: ModelGroupException[];
+  /**
+   * 用户在这条路由下单独定的「显示／不显示」(2026-11-29 用户裁决)：键是展开时用的模型身份(ModelGroupRoute.parent.model)。
+   * 没列到的模型跟着成员：参与的成员里有一个在模型选择器里显示它，这条路由下就显示(由选择器按成员的显示开关判断)。
+   * 只管陈列：不显示的模型照样展开(已选它的任务不受影响)，只是不出现在选择器里；与用户改回成员默认一致时不留记录。
+   * 成员暂时不提供某个模型时记录留着。自动合成的路由存在 autoModelShown 里。只在本机用，不发给别的设备。
+   */
+  modelShown?: Record<string, boolean>;
+  /**
+   * 只在本机读取时带、不存盘：成员里都停用了、所以这条路由下用不了的模型(停用是准入，在成员的供应商页里改；
+   * 与上面的「不显示」是两件事)。设置页把它们单独列出来，不给开关。
+   */
+  stoppedModels?: { model: string; name: string }[];
   auto?: true;
   hidden?: true;
 }
@@ -311,6 +339,17 @@ export interface ModelGroupsConfig {
    * 绝不落盘（normalizeModelGroupsConfig 忽略）、绝不跨 device-link 下发（modelGroupsConfigForRemote 忽略）。
    */
   autoModelPriorities?: Record<string, number>;
+  /** 用户在自动供应商路由下单独定的模型显示／不显示：键是路由 id，值同 ModelGroupSourceRoute.modelShown。 */
+  autoModelShown?: Record<string, Record<string, boolean>>;
+}
+
+/**
+ * 一条供应商路由下某个模型显不显示：用户在路由里单独定过的按他定的，否则跟着成员。
+ * `membersShow`：参与的成员里有没有在自己的模型选择器里显示它(显示开关的真源在界面那一侧，由调用方判断)。
+ */
+export function sourceRouteModelShown(route: Pick<ModelGroupSourceRoute, 'modelShown'>, child: Pick<ModelGroupRoute, 'parent'>, membersShow: boolean): boolean {
+  const model = child.parent?.model;
+  return (model ? route.modelShown?.[model] : undefined) ?? membersShow;
 }
 
 /** 用了这个模式的任务出问题时是否自动换来源(默认开)。 */
@@ -335,6 +374,8 @@ export const MODEL_GROUPS_DEFAULTS: ModelGroupsConfig = { routes: [] };
 /** 供应商路由最多展开出这么多条(每条供应商路由的每个模型一条)，以及最多记这么多条隐藏。 */
 export const MODEL_GROUP_EXPANDED_LIMIT = 512;
 export const MODEL_GROUP_HIDDEN_AUTO_LIMIT = 128;
+/** 一条供应商路由下最多记多少个模型的显示／不显示。 */
+export const MODEL_GROUP_MODEL_SHOWN_LIMIT = 256;
 
 export const MODEL_GROUP_LIMITS = { routes: 32, candidates: 16, exceptions: 8, name: 40, id: 64, field: 256, effort: 32, weight: 1000 } as const;
 
@@ -611,12 +652,16 @@ function normalizeModelGroupRoute(raw: unknown): ModelGroupRoute | null {
   const effort = text(value.effort, MODEL_GROUP_LIMITS.effort);
   // 展开出来的路由只凭 id 前缀认：用户排的路由 id 不带这个前缀，带了 parent 也不算。
   const parentRaw = isExpandedModelGroupId(id) && value.parent && typeof value.parent === 'object' ? value.parent as Record<string, unknown> : null;
-  const parent = parentRaw ? { id: text(parentRaw.id, MODEL_GROUP_LIMITS.id), name: text(parentRaw.name, MODEL_GROUP_LIMITS.name) } : null;
+  const parentModel = parentRaw ? text(parentRaw.model, MODEL_GROUP_LIMITS.field) : '';
+  const parent = parentRaw
+    ? { id: text(parentRaw.id, MODEL_GROUP_LIMITS.id), name: text(parentRaw.name, MODEL_GROUP_LIMITS.name), ...(parentModel ? { model: parentModel } : {}) }
+    : null;
   return {
     id, name, strategy, candidates, ...(exceptions.length > 0 ? { exceptions } : {}), ...(effort ? { effort } : {}),
     ...(value.autoSwitch === false ? { autoSwitch: false as const } : {}),
     ...(parent?.id && parent.name ? { parent } : {}),
     ...(parent?.id && value.hidden === true ? { hidden: true as const } : {}),
+    ...(parent?.id && value.shown === true ? { shown: true as const } : {}),
   };
 }
 
@@ -658,6 +703,13 @@ function normalizeExceptions(raw: unknown): ModelGroupException[] {
     .slice(0, MODEL_GROUP_LIMITS.exceptions);
 }
 
+function normalizeModelShown(raw: unknown): Record<string, boolean> {
+  return Object.fromEntries(Object.entries(raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {})
+    .map(([model, shown]) => [text(model, MODEL_GROUP_LIMITS.field), shown] as const)
+    .filter((entry): entry is readonly [string, boolean] => !!entry[0] && typeof entry[1] === 'boolean')
+    .slice(0, MODEL_GROUP_MODEL_SHOWN_LIMIT));
+}
+
 function normalizeSourceRoute(raw: unknown): ModelGroupSourceRoute | null {
   if (!raw || typeof raw !== 'object') return null;
   const value = raw as Record<string, unknown>;
@@ -670,10 +722,12 @@ function normalizeSourceRoute(raw: unknown): ModelGroupSourceRoute | null {
   const effort = text(value.effort, MODEL_GROUP_LIMITS.effort);
   const auto = isAutoModelGroupId(id);
   const exceptions = normalizeExceptions(value.exceptions);
+  const modelShown = normalizeModelShown(value.modelShown);
   return {
     id, name, strategy, sources, ...(effort ? { effort } : {}),
     ...(value.autoSwitch === false ? { autoSwitch: false as const } : {}),
     ...(exceptions.length > 0 ? { exceptions } : {}),
+    ...(Object.keys(modelShown).length > 0 ? { modelShown } : {}),
     ...(auto ? { auto: true as const } : {}),
     ...(auto && value.hidden === true ? { hidden: true as const } : {}),
   };
@@ -778,6 +832,11 @@ export function normalizeModelGroupsConfig(raw: unknown): ModelGroupsConfig {
     .map(([id, list]) => [id, pruneExceptionList(normalizeExceptions(list), id, routeIds)] as const)
     .filter(([, list]) => list.length > 0)
     .slice(0, MODEL_GROUP_HIDDEN_AUTO_LIMIT)) as Record<string, ModelGroupException[]>;
+  const autoModelShown = Object.fromEntries(Object.entries(value.autoModelShown && typeof value.autoModelShown === 'object' ? value.autoModelShown : {})
+    .filter(([id]) => isAutoModelGroupId(id) && id.length <= MODEL_GROUP_LIMITS.id)
+    .map(([id, shown]) => [id, normalizeModelShown(shown)] as const)
+    .filter(([, shown]) => Object.keys(shown).length > 0)
+    .slice(0, MODEL_GROUP_HIDDEN_AUTO_LIMIT)) as Record<string, Record<string, boolean>>;
   return {
     routes: routes.map((route) => pruneExceptions(route, routeIds)),
     ...(sourceRoutes.length > 0 ? { sourceRoutes: sourceRoutes.map((route) => pruneExceptions(route, routeIds)) } : {}),
@@ -786,6 +845,7 @@ export function normalizeModelGroupsConfig(raw: unknown): ModelGroupsConfig {
     ...(Object.keys(autoStrategy).length > 0 ? { autoStrategy } : {}),
     ...(Object.keys(autoSources).length > 0 ? { autoSources } : {}),
     ...(Object.keys(autoExceptions).length > 0 ? { autoExceptions } : {}),
+    ...(Object.keys(autoModelShown).length > 0 ? { autoModelShown } : {}),
   };
 }
 

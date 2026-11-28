@@ -40,6 +40,8 @@ export interface HostExpandedRoute {
   id: string;
   name: string;
   hidden?: boolean;
+  /** 用户在那台电脑上把这个模型在这条路由下点名为显示：不再按成员的显示开关收起。 */
+  shown?: boolean;
   parent: { id: string; name: string };
   candidates: HostExpandedCandidate[];
 }
@@ -118,6 +120,7 @@ export function parseHostModelGroupsPayload(raw: unknown): HostModelGroupsPayloa
           id,
           name,
           ...(entry.hidden === true ? { hidden: true } : {}),
+          ...(entry.shown === true ? { shown: true } : {}),
           parent: { id: parentId, name: parentName },
           candidates,
         }];
@@ -298,6 +301,7 @@ export function withMobileSourceRouteProviders(
       const hit = hits.get(`${providerId}\u0000${modelId}`);
       const members = routeMembers.get(providerId);
       if (!hit || !members) return null;
+      if (hit.route.shown) return true;
       let checked = false;
       for (const candidate of hit.route.candidates) {
         if (candidate.off) continue;

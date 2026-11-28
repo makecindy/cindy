@@ -24109,6 +24109,7 @@
       "switchTypeConfirmAction": "Typ wechseln",
       "pick": "Welche verwendet wird",
       "moreStrategies": "Weitere Optionen",
+      "retiredStrategies": "Nicht mehr angeboten",
       "effort": "Denkintensität",
       "effortUnset": "Nicht festgelegt",
       "effortHint": "Unterstützt das gewählte Modell diese Stufe nicht, läuft es mit seinem Standard.",
@@ -24124,8 +24125,6 @@
       "editSource": "Quelle bearbeiten",
       "duplicateSource": "Diese Kombination aus Quelle, Modell und Ausführungsumgebung ist bereits in dieser Route vorhanden.",
       "notConnected": "Nicht verbunden",
-      "moveUp": "Nach oben",
-      "moveDown": "Nach unten",
       "remove": "Aus dieser Route entfernen",
       "useSource": "Diese Route {{name}} verwenden lassen",
       "try": {
@@ -24172,10 +24171,13 @@
     },
     "overview": {
       "mapTitle": "So wählen neue Aufgaben ein Modell",
-      "mapDescription": "Von links nach rechts: die Route, die eine neue Aufgabe nimmt, und die Quelle, bei der sie landet. Klicke auf eine Route, um sie zu ändern.",
+      "mapDescription": "Von links nach rechts: die Route, die eine neue Aufgabe nimmt, die Quelle, bei der sie landet, und – wenn diese Quelle mehrere Computer oder Konten umfasst – der Computer und das Konto, die sie bekommt. Klicke auf eine Route, um sie zu ändern.",
       "columnSources": "Quellen",
+      "columnComputers": "Computer",
+      "columnAccounts": "Konten",
       "columnEmpty": "Noch keine",
       "openRoute": "Route „{{name}}“ öffnen",
+      "openProvider": "Anbietereinstellungen für {{name}} öffnen",
       "recentTitle": "Letzte Auswahl",
       "recentEmpty": "Noch keine Aufgabe hat eine Route verwendet.",
       "keptOriginal": "Darin war kein Modell verfügbar, daher blieb die Aufgabe beim Modell, das du gewählt hattest.",
@@ -24190,11 +24192,10 @@
       "accounts_other": "{{count}} Konten",
       "computers_one": "{{count}} Computer",
       "computers_other": "{{count}} Computer",
-      "pickFor": "Strategie für {{name}}",
       "hiddenTag": "Ausgeblendet",
       "show": "In der Modellauswahl anzeigen",
-      "assignedBy": "Neue Aufgaben werden nach „{{strategy}}“ verteilt",
-      "adjust": "Unter „Smartes Routing“ anpassen"
+      "routedAccounts": "Jedes dieser Konten ist in der Route „{{route}}“ des Smart Routings eine eigene Quelle: Welches genutzt wird und in welcher Reihenfolge, wird dort festgelegt.",
+      "viewInRouting": "Unter „Smartes Routing“ ansehen"
     },
     "sources": {
       "models_one": "{{count}} Modell",
@@ -24203,11 +24204,16 @@
       "chooseProvider": "Anbieter wählen",
       "removeAria": "{{name}} aus dieser Route entfernen",
       "note": "Automatische Routen folgen deinen verbundenen Anbietern. Mitglieder lassen sich nicht hinzufügen oder entfernen, aber du kannst sie umsortieren, Gewichte festlegen, einzelne ausschalten, die Strategie ändern oder die Route ausblenden.",
-      "providers_one": "{{count}} Anbieter",
-      "providers_other": "{{count}} Anbieter",
       "addWhole": "Anbieterroute hinzufügen",
       "addWholeHint": "Alle seine Modelle gehören dann zu dieser Route. In der Modellauswahl verhält sich die Route wie ein Anbieter: Wähle wie gewohnt ein Modell, und die Route entscheidet, welches Mitglied es ausführt.",
-      "addModelHint": "Füge ein Modell eines Anbieters hinzu. Wird diese Route gewählt, nimmt sie eine dieser Quellen nach ihrer Strategie."
+      "addModelHint": "Füge ein Modell eines Anbieters hinzu. Wird diese Route gewählt, nimmt sie eine dieser Quellen nach ihrer Strategie.",
+      "shownModels": "Angezeigte Modelle",
+      "shownModelsNote": "Diese Schalter bestimmen nur, ob ein Modell in der Modellauswahl aufgeführt wird. Standardmäßig richten sie sich nach den Mitgliedern: Zeigt ein Mitglied das Modell an, wird es auch hier angezeigt. Änderungen hier gelten nur für diese Route, die Einstellungen der Mitglieder bleiben unverändert; Aufgaben, die ein nicht angezeigtes Modell bereits nutzen, laufen weiter.",
+      "showModel": "{{name}} unter dieser Route anzeigen",
+      "memberHidden": "Beim Anbieter nicht angezeigt",
+      "stoppedModels": "Deaktivierte Modelle",
+      "stoppedModelsNote": "Diese Modelle sind auf den Anbieterseiten der Mitglieder deaktiviert, daher kann diese Route sie nicht nutzen. Um eines wieder zu nutzen, aktiviere es auf der Seite des jeweiligen Anbieters.",
+      "stoppedTag": "Deaktiviert"
     },
     "kinds": {
       "byModel": "Nach Modell",

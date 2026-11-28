@@ -24007,6 +24007,7 @@
       "switchTypeConfirmAction": "易之",
       "pick": "此番用何者",
       "moreStrategies": "他法",
+      "retiredStrategies": "今已不设",
       "effort": "思之深浅",
       "effortUnset": "不指定",
       "effortHint": "所择模型不支此档时，依其常例而行。",
@@ -24022,8 +24023,6 @@
       "editSource": "编辑所出",
       "duplicateSource": "此路已有此源、模型与引擎。",
       "notConnected": "未连线",
-      "moveUp": "上移",
-      "moveDown": "下移",
       "remove": "逐出此路",
       "useSource": "令此路用 {{name}}",
       "try": {
@@ -24070,10 +24069,13 @@
     },
     "overview": {
       "mapTitle": "今如何行",
-      "mapDescription": "自左而右：行何路，终落何源。点路可修之。",
+      "mapDescription": "自左而右：行何路，落何源；源跨数机、数账号者，复分其机、其账号。点路可修之。",
       "columnSources": "源",
+      "columnComputers": "诸机",
+      "columnAccounts": "账号",
       "columnEmpty": "尚无",
       "openRoute": "启路「{{name}}」",
+      "openProvider": "启「{{name}}」之供应商设定",
       "recentTitle": "近日所择",
       "recentEmpty": "尚无差事用过路。",
       "keptOriginal": "路中今无可用者，仍用原择之模型。",
@@ -24088,11 +24090,10 @@
       "accounts_other": "{{count}} 账号",
       "computers_one": "{{count}} 机",
       "computers_other": "{{count}} 机",
-      "pickFor": "{{name}} 之择法",
       "hiddenTag": "已隐",
       "show": "择模型时列之",
-      "assignedBy": "新差事依「{{strategy}}」分之",
-      "adjust": "于智能路由调之"
+      "routedAccounts": "此诸账号于智能路由「{{route}}」中各为一源：此番用谁、孰先孰后，皆于彼处定之。",
+      "viewInRouting": "于智能路由观之"
     },
     "sources": {
       "models_one": "{{count}} 模型",
@@ -24101,11 +24102,16 @@
       "chooseProvider": "择供应商",
       "removeAria": "自此路去 {{name}}",
       "note": "自成之路随供应商之连接增减：其员不可增删，然可易其先后、定其权重、停其一，亦可易择法或隐此路。",
-      "providers_one": "{{count}} 供应商",
-      "providers_other": "{{count}} 供应商",
       "addWhole": "增供应商路径",
       "addWholeHint": "其诸模型皆入此路：择模型时此路如一供应商，择模型如常，由路定用何员。",
-      "addModelHint": "独添某供应商之某模型：择此路时依择法于诸源择其一。"
+      "addModelHint": "独添某供应商之某模型：择此路时依择法于诸源择其一。",
+      "shownModels": "所示模型",
+      "shownModelsNote": "此处开关，唯定模型择器列之与否。默从诸员：有一员示之，此即示之。于此所改，唯行于此路，诸员之设不易；不示之模型，已用之任务运行如常。",
+      "showModel": "于此路示 {{name}}",
+      "memberHidden": "供应商中未示",
+      "stoppedModels": "已停之模型",
+      "stoppedModelsNote": "此诸模型已于诸员之供应商页停之，此路不得用。欲复之，往其供应商页启之。",
+      "stoppedTag": "已停"
     },
     "kinds": {
       "byModel": "依模型",

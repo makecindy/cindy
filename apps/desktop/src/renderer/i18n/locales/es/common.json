@@ -24350,6 +24350,7 @@
       "switchTypeConfirmAction": "Cambiar tipo",
       "pick": "Cuál usar",
       "moreStrategies": "Más opciones",
+      "retiredStrategies": "Ya no se ofrece",
       "effort": "Intensidad de razonamiento",
       "effortUnset": "Sin especificar",
       "effortHint": "Si el modelo elegido no admite este nivel, se ejecuta con su valor predeterminado.",
@@ -24365,8 +24366,6 @@
       "editSource": "Editar origen",
       "duplicateSource": "Esta ruta ya contiene esta combinación de origen, modelo y motor.",
       "notConnected": "Sin conexión",
-      "moveUp": "Subir",
-      "moveDown": "Bajar",
       "remove": "Quitar de esta ruta",
       "useSource": "Permitir que esta ruta use {{name}}",
       "try": {
@@ -24413,10 +24412,13 @@
     },
     "overview": {
       "mapTitle": "Cómo eligen modelo las tareas nuevas",
-      "mapDescription": "De izquierda a derecha: la ruta que sigue una tarea nueva y la fuente a la que llega. Haz clic en una ruta para cambiarla.",
+      "mapDescription": "De izquierda a derecha: la ruta que sigue una tarea nueva, la fuente a la que llega y, si esa fuente abarca varias computadoras o cuentas, la computadora y la cuenta que le tocan. Haz clic en una ruta para cambiarla.",
       "columnSources": "Fuentes",
+      "columnComputers": "Computadoras",
+      "columnAccounts": "Cuentas",
       "columnEmpty": "Aún no hay",
       "openRoute": "Abrir la ruta «{{name}}»",
+      "openProvider": "Abrir los ajustes del proveedor {{name}}",
       "recentTitle": "Elecciones recientes",
       "recentEmpty": "Ninguna tarea ha usado aún una ruta.",
       "keptOriginal": "No había nada disponible en ella, así que la tarea mantuvo el modelo que habías elegido.",
@@ -24433,11 +24435,10 @@
       "computers_one": "{{count}} ordenador",
       "computers_many": "{{count}} ordenadores",
       "computers_other": "{{count}} ordenadores",
-      "pickFor": "Estrategia de {{name}}",
       "hiddenTag": "Oculto",
       "show": "Mostrar en el selector de modelos",
-      "assignedBy": "Las tareas nuevas se asignan según «{{strategy}}»",
-      "adjust": "Ajustar en Enrutamiento inteligente"
+      "routedAccounts": "Cada una de estas cuentas es una fuente propia en la ruta «{{route}}» del enrutamiento inteligente: cuál se usa y en qué orden se decide allí.",
+      "viewInRouting": "Ver en Enrutamiento inteligente"
     },
     "sources": {
       "models_one": "{{count}} modelo",
@@ -24447,12 +24448,16 @@
       "chooseProvider": "Elegir proveedor",
       "removeAria": "Quitar {{name}} de esta ruta",
       "note": "Las rutas automáticas siguen tus proveedores conectados. No se pueden añadir ni quitar miembros, pero puedes reordenarlos, asignar pesos, desactivar uno, cambiar la estrategia u ocultar la ruta.",
-      "providers_one": "{{count}} proveedor",
-      "providers_many": "{{count}} proveedores",
-      "providers_other": "{{count}} proveedores",
       "addWhole": "Añadir ruta de proveedores",
       "addWholeHint": "Todos sus modelos entran en esta ruta. En el selector de modelos, la ruta funciona como un proveedor: elige el modelo como siempre y la ruta decide qué miembro lo ejecuta.",
-      "addModelHint": "Añade un modelo de un proveedor. Al elegir esta ruta se escoge una de estas fuentes según su estrategia."
+      "addModelHint": "Añade un modelo de un proveedor. Al elegir esta ruta se escoge una de estas fuentes según su estrategia.",
+      "shownModels": "Modelos mostrados",
+      "shownModelsNote": "Estos interruptores solo deciden si un modelo aparece en el selector de modelos. De forma predeterminada siguen a los miembros: si algún miembro muestra el modelo, aquí también se muestra. Los cambios hechos aquí solo afectan a esta ruta y los ajustes de los miembros no cambian; las tareas que ya usan un modelo que no se muestra siguen funcionando.",
+      "showModel": "Mostrar {{name}} en esta ruta",
+      "memberHidden": "No se muestra en su proveedor",
+      "stoppedModels": "Modelos desactivados",
+      "stoppedModelsNote": "Estos modelos están desactivados en las páginas de proveedor de los miembros, así que esta ruta no puede usarlos. Para recuperar uno, actívalo en la página de ese proveedor.",
+      "stoppedTag": "Desactivado"
     },
     "kinds": {
       "byModel": "Por modelo",

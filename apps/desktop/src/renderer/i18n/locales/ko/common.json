@@ -24007,6 +24007,7 @@
       "switchTypeConfirmAction": "전환",
       "pick": "이번에 쓸 소스",
       "moreStrategies": "기타 방식",
+      "retiredStrategies": "더 이상 제공되지 않음",
       "effort": "추론 강도",
       "effortUnset": "지정 안 함",
       "effortHint": "선택된 모델이 이 단계를 지원하지 않으면 해당 모델의 기본값으로 실행합니다.",
@@ -24022,8 +24023,6 @@
       "editSource": "소스 편집",
       "duplicateSource": "이 소스, 모델, 실행 엔진 조합이 이미 이 경로에 있습니다.",
       "notConnected": "연결되지 않음",
-      "moveUp": "위로 이동",
-      "moveDown": "아래로 이동",
       "remove": "이 라우트에서 제외",
       "useSource": "이 라우트에서 {{name}} 사용",
       "try": {
@@ -24070,10 +24069,13 @@
     },
     "overview": {
       "mapTitle": "새 작업이 모델을 정하는 방식",
-      "mapDescription": "왼쪽에서 오른쪽으로: 새 작업이 거치는 라우트와 마지막에 도달하는 소스. 라우트를 클릭하면 변경할 수 있습니다.",
+      "mapDescription": "왼쪽에서 오른쪽으로: 새 작업이 거치는 라우트, 도달하는 소스, 그리고 소스가 여러 컴퓨터나 계정에 걸쳐 있을 때 배정되는 컴퓨터와 계정. 라우트를 클릭하면 변경할 수 있습니다.",
       "columnSources": "소스",
+      "columnComputers": "컴퓨터",
+      "columnAccounts": "계정",
       "columnEmpty": "아직 없음",
       "openRoute": "라우트 '{{name}}' 열기",
+      "openProvider": "{{name}}의 제공자 설정 열기",
       "recentTitle": "최근 선택",
       "recentEmpty": "아직 라우트를 사용한 작업이 없습니다.",
       "keptOriginal": "라우트 안에 지금 쓸 수 있는 것이 없어 원래 선택한 모델을 그대로 사용했습니다.",
@@ -24088,11 +24090,10 @@
       "accounts_other": "계정 {{count}}개",
       "computers_one": "컴퓨터 {{count}}대",
       "computers_other": "컴퓨터 {{count}}대",
-      "pickFor": "{{name}}의 선택 방식",
       "hiddenTag": "숨김",
       "show": "모델 선택에 표시",
-      "assignedBy": "새 작업은 “{{strategy}}” 방식으로 배정됩니다",
-      "adjust": "스마트 라우팅에서 조정"
+      "routedAccounts": "이 계정들은 스마트 라우팅의 라우트 ‘{{route}}’에서 각각 하나의 소스입니다. 어느 계정을 쓸지와 순서는 그곳에서 정합니다.",
+      "viewInRouting": "스마트 라우팅에서 보기"
     },
     "sources": {
       "models_one": "모델 {{count}}개",
@@ -24101,11 +24102,16 @@
       "chooseProvider": "제공자 선택",
       "removeAria": "이 라우트에서 {{name}} 제거",
       "note": "자동 라우트는 연결된 제공자를 따릅니다. 구성원을 추가하거나 제거할 수는 없지만 순서 변경, 가중치 설정, 개별 끄기, 선택 방식 변경, 라우트 숨기기는 할 수 있습니다.",
-      "providers_one": "제공자 {{count}}개",
-      "providers_other": "제공자 {{count}}개",
       "addWhole": "제공자 라우트 추가",
       "addWholeHint": "해당 제공자의 모든 모델이 이 라우트에 들어갑니다. 모델 선택에서 라우트는 하나의 제공자처럼 동작해, 평소처럼 모델을 고르면 어느 구성원이 실행할지는 라우트가 정합니다.",
-      "addModelHint": "한 제공자의 모델 하나를 추가합니다. 이 라우트를 고르면 선택 방식에 따라 이 소스 중 하나가 선택됩니다."
+      "addModelHint": "한 제공자의 모델 하나를 추가합니다. 이 라우트를 고르면 선택 방식에 따라 이 소스 중 하나가 선택됩니다.",
+      "shownModels": "표시할 모델",
+      "shownModelsNote": "여기의 스위치는 모델을 모델 선택에 나열할지만 정합니다. 기본적으로 구성원을 따릅니다. 구성원 중 하나라도 그 모델을 표시하면 여기에도 표시됩니다. 여기서 바꾼 내용은 이 라우트에만 적용되며 구성원의 설정은 그대로 유지됩니다. 표시하지 않는 모델을 이미 사용 중인 작업은 계속 실행됩니다.",
+      "showModel": "이 라우트에 {{name}} 표시",
+      "memberHidden": "제공자에서 표시 안 함",
+      "stoppedModels": "비활성화된 모델",
+      "stoppedModelsNote": "이 모델들은 구성원의 제공자 페이지에서 비활성화되어 있어 이 라우트에서 사용할 수 없습니다. 다시 사용하려면 해당 제공자 페이지에서 활성화하세요.",
+      "stoppedTag": "비활성화됨"
     },
     "kinds": {
       "byModel": "모델별",

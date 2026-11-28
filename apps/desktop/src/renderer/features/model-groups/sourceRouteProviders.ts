@@ -39,12 +39,7 @@ export interface SourceRouteProviders {
     providerId: string,
     modelId: string,
     agent: AgentKind,
-    checkMember: (member: {
-      agentDeviceId: string | null;
-      providerId: string;
-      model: CatalogModel;
-      agent: AgentKind;
-    }) => boolean,
+    checkMember: (member: SourceRouteMemberModel) => boolean,
   ): boolean | null;
   /**
    * 草稿里记着的真实成员(或选着的那条展开的路由)在面板里显示成哪个条目；不在任何供应商路由里返回 null。
@@ -66,6 +61,38 @@ export interface SourceRouteProviders {
 }
 
 const agentOf = (kind: 'cc' | 'codex' | 'pi'): AgentKind => (kind === 'cc' ? 'claude-code' : kind);
+
+/** 成员在自己那里的一个模型：选择器与设置页按它问「这个成员的模型选择器里显不显示」(显示开关，不是停用)。 */
+export interface SourceRouteMemberModel {
+  agentDeviceId: string | null;
+  providerId: string;
+  model: CatalogModel;
+  agent: AgentKind;
+}
+
+/**
+ * 合并路由下的一个模型(展开出来的那一条)，参与的成员里有没有在各自的模型选择器里显示它：有一个显示就算显示。
+ * 被取消参与的来源与插件引擎不看；`agent` 给了只看用这个引擎的来源(选择器里一行只对应一个引擎)。
+ * 一个成员的模型也查不到时返回 null，由调用方按没有开关记录处理。选择器与设置页「显示的模型」共用这一条规则。
+ */
+export function sourceRouteMembersShow(
+  route: Pick<ModelGroupRoute, 'candidates'>,
+  modelOf: (candidate: ModelGroupCandidate, agent: AgentKind) => CatalogModel | undefined,
+  checkMember: (member: SourceRouteMemberModel) => boolean,
+  agent?: AgentKind,
+): boolean | null {
+  let checked = false;
+  for (const candidate of route.candidates) {
+    if (candidate.off || candidate.agentKind === 'acp') continue;
+    const candidateAgent = agentOf(candidate.agentKind);
+    if (agent && candidateAgent !== agent) continue;
+    const model = modelOf(candidate, candidateAgent);
+    if (!model) continue;
+    checked = true;
+    if (checkMember({ agentDeviceId: candidate.agentDeviceId ?? null, providerId: candidate.providerId, model, agent: candidateAgent })) return true;
+  }
+  return checked ? false : null;
+}
 const memberKey = (agentDeviceId: string | null | undefined, providerId: string) => `${agentDeviceId ?? ''}\u0000${providerId}`;
 const isProviderMemberUsable = (provider: ProviderView): boolean =>
   provider.connected !== false && provider.suspended !== true && provider.removed !== true;
@@ -255,26 +282,11 @@ export function withSourceRouteProviders(
       const hit = hits.get(`${providerId}\u0000${modelId}`);
       const members = routeMembers.get(providerId);
       if (!hit || !members) return null;
-      let checked = false;
-      for (const candidate of hit.route.candidates) {
-        if (candidate.off || candidate.agentKind === 'acp') continue;
-        const candidateAgent = agentOf(candidate.agentKind);
-        if (candidateAgent !== agent) continue;
-        const member = members.find((item) =>
-          item.provider.id === candidate.providerId && (item.agentDeviceId ?? null) === (candidate.agentDeviceId ?? null));
-        const candidateModel = member?.provider.models?.[candidateAgent]?.find((item) => item.id === candidate.model);
-        if (!member || !candidateModel) continue;
-        checked = true;
-        if (checkMember({
-          agentDeviceId: candidate.agentDeviceId ?? null,
-          providerId: candidate.providerId,
-          model: candidateModel,
-          agent: candidateAgent,
-        })) {
-          return true;
-        }
-      }
-      return checked ? false : null;
+      // 用户在这条路由下点名要显示的(2026-11-29 用户裁决)：不再按成员的显示开关收起。
+      if (hit.route.shown) return true;
+      return sourceRouteMembersShow(hit.route, (candidate, candidateAgent) => members.find((item) =>
+        item.provider.id === candidate.providerId && (item.agentDeviceId ?? null) === (candidate.agentDeviceId ?? null))
+        ?.provider.models?.[candidateAgent]?.find((item) => item.id === candidate.model), checkMember, agent);
     },
     shownAs: (providerId, activeRouteId, agentDeviceId) =>
       (activeRouteId && byRoute.get(activeRouteId)) || (providerId ? memberOf.get(memberKey(agentDeviceId, providerId)) ?? null : null),

@@ -15,7 +15,7 @@ import type { ProviderView } from '@cindy/model-providers';
 
 import { visiblePluginEngineChoices, type PluginEngineChoice } from '@/lib/pluginEngineSelection';
 import type { ModelGroupsConfig } from '../../../../shared/modelGroups';
-import { refreshModelGroups, saveModelGroups } from '../modelGroupsClient';
+import { accountsRouteOf, refreshModelGroups, saveModelGroups } from '../modelGroupsClient';
 import {
   filterRemoteDeviceModelGroupsConfig,
   implicitSourceRouteSelection,
@@ -64,6 +64,38 @@ describe('provider routes in the model picker', () => {
     const listed = withSourceRouteProviders(PROVIDERS, config(), { providerId: 'byok-1', modelId: 'byok/only-here' });
     expect(listed.providers.map((item) => item.id)).toEqual(['sroute:auto:openai', 'xd', 'byok-1']);
     expect(listed.shownAs('byok-1')).toBeNull();
+  });
+
+  // 2026-11-29 用户裁决：合并路由下显不显示某个模型默认跟着成员的显示开关(有一个参与的成员显示就显示)，用户在路由里
+  // 点名显示的(展开出来的那一条带 shown)不再按成员的开关收起；定为不显示的那一条带 hidden，根本不列出来。
+  // 失效后果：成员都没显示、用户在路由里打开的模型在面板里仍然看不到；或这条路由下不显示的模型仍被列出来。
+  // 最小输入：合并条目下三个模型——跟着成员的、路由里点名显示的、路由里定为不显示的；成员一律不显示。
+  it('follows the members\' display switches for a merged model unless the user set it on the route', () => {
+    const openai = provider('openai', ['gpt-6-luna', 'gpt-pinned', 'gpt-off']);
+    const base = config();
+    const child = (id: string, model: string, extra: object) => ({ id, name: model, strategy: 'expiring' as const,
+      parent: { id: 'auto:openai', name: 'OpenAI', model }, candidates: [{ agentKind: 'codex' as const, providerId: 'openai', model }], ...extra });
+    const listed = withSourceRouteProviders([openai, PROVIDERS[2]], {
+      ...base, routes: [...base.routes, child('src:pinned', 'gpt-pinned', { shown: true }), child('src:off', 'gpt-off', { hidden: true })],
+    });
+    expect(listed.providers[0].models?.codex?.map((model) => model.id)).toEqual(['gpt-6-luna', 'gpt-pinned']);
+    const memberShows = vi.fn(() => false);
+    expect(listed.isModelVisible('sroute:auto:openai', 'gpt-6-luna', 'codex', memberShows)).toBe(false);
+    expect(listed.isModelVisible('sroute:auto:openai', 'gpt-pinned', 'codex', memberShows)).toBe(true);
+    expect(listed.isModelVisible('sroute:auto:openai', 'gpt-6-luna', 'codex', (member) => member.providerId === 'byok-1')).toBe(true);
+  });
+
+  // 2026-11-29 用户裁决：本机供应商的账号按账号进了一条没隐藏的合并路由时，经路由开的任务用哪个账号由路由定，
+  // 供应商页不再放选法与账号排序(调了没用)。失效后果：路由隐藏了、账号被取消参与、或只是整个供应商参与时，
+  // 供应商页的选法与排序也跟着消失，用户没有地方调。最小输入：一个供应商在路由里各种参与方式。
+  it('says a provider\'s accounts are managed by a route only while they join a visible route account by account', () => {
+    const route = (sources: object[], hidden = false) => ({ routes: [],
+      sourceRoutes: [{ id: 'auto:openai', name: 'OpenAI', strategy: 'expiring', auto: true, ...(hidden ? { hidden: true } : {}), sources }] }) as ModelGroupsConfig;
+    expect(accountsRouteOf(route([{ providerId: 'openai', accountId: 'a' }, { providerId: 'openai', accountId: 'b', off: true }]), 'openai')?.name).toBe('OpenAI');
+    expect(accountsRouteOf(route([{ providerId: 'openai', accountId: 'a' }], true), 'openai')).toBeNull();
+    expect(accountsRouteOf(route([{ providerId: 'openai', accountId: 'a', off: true }]), 'openai')).toBeNull();
+    expect(accountsRouteOf(route([{ providerId: 'openai' }, { providerId: 'openai', accountId: 'a', agentDeviceId: 'mac-mini' }]), 'openai')).toBeNull();
+    expect(accountsRouteOf(route([{ providerId: 'openai', accountId: 'a' }]), 'anthropic')).toBeNull();
   });
 
   it('leaves the list alone when the user hid the route', () => {

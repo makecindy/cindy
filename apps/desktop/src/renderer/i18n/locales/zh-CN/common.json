@@ -24006,6 +24006,7 @@
       "switchTypeConfirmAction": "切换",
       "pick": "这次用哪个",
       "moreStrategies": "更多选法",
+      "retiredStrategies": "不再提供",
       "effort": "推理强度",
       "effortUnset": "不指定",
       "effortHint": "选中的模型不支持这一档时，按它的默认档运行。",
@@ -24021,8 +24022,6 @@
       "editSource": "编辑来源",
       "duplicateSource": "这条路由已包含该来源、模型和引擎。",
       "notConnected": "没有连接",
-      "moveUp": "上移",
-      "moveDown": "下移",
       "remove": "移出这个路由",
       "useSource": "让这个路由使用 {{name}}",
       "try": {
@@ -24069,10 +24068,13 @@
     },
     "overview": {
       "mapTitle": "现在怎么走",
-      "mapDescription": "从左到右：走哪个路由，最后落到哪个来源。点路由可以修改。",
+      "mapDescription": "从左到右：走哪个路由，落到哪个来源；来源背后有几台电脑或几个账号时，再分到哪台电脑、哪个账号。点路由可以修改。",
       "columnSources": "来源",
+      "columnComputers": "电脑",
+      "columnAccounts": "账号",
       "columnEmpty": "还没有",
       "openRoute": "打开路由「{{name}}」",
+      "openProvider": "打开「{{name}}」的供应商设置",
       "recentTitle": "最近的选择",
       "recentEmpty": "还没有任务用过路由。",
       "keptOriginal": "里面没有现在能用的模型，沿用了原来选的模型。",
@@ -24085,11 +24087,10 @@
     "auto": {
       "accounts_other": "{{count}} 个账号",
       "computers_other": "{{count}} 台电脑",
-      "pickFor": "{{name}} 的选法",
       "hiddenTag": "已隐藏",
       "show": "选模型时显示",
-      "assignedBy": "新任务按「{{strategy}}」分配",
-      "adjust": "在智能路由里调整"
+      "routedAccounts": "这几个账号在智能路由「{{route}}」里各算一个来源：这次用哪个、谁先谁后都在那里调。",
+      "viewInRouting": "在智能路由里查看"
     },
     "sources": {
       "models_other": "{{count}} 个模型",
@@ -24097,10 +24098,16 @@
       "chooseProvider": "选择供应商",
       "removeAria": "把 {{name}} 从这条路由里去掉",
       "note": "自动合成的路由跟着供应商的连接增减：不能添加或移出成员，但可以调先后、填权重、停用某个成员，也可以改选法或隐藏。",
-      "providers_other": "{{count}} 个供应商",
       "addWhole": "添加供应商路由",
       "addWholeHint": "它的全部模型都进这条路由：选模型时这条路由像一个供应商，照常选模型，由路由决定这次用哪个成员。",
-      "addModelHint": "只加某个供应商的某个模型：选这条路由时按选法在这些来源里挑一个。"
+      "addModelHint": "只加某个供应商的某个模型：选这条路由时按选法在这些来源里挑一个。",
+      "shownModels": "显示的模型",
+      "shownModelsNote": "这里的开关只管模型选择器里列不列这个模型。默认跟着成员：有一个成员显示它，这里就显示。在这里改的只对这条路由生效，成员自己的设置不变；不显示的模型，已经在用它的任务照常运行。",
+      "showModel": "在这条路由下显示 {{name}}",
+      "memberHidden": "供应商里没有显示",
+      "stoppedModels": "已停用的模型",
+      "stoppedModelsNote": "这些模型在成员的供应商页里停用了，这条路由用不了。要恢复，到那个供应商页里启用。",
+      "stoppedTag": "已停用"
     },
     "kinds": {
       "byModel": "按模型",

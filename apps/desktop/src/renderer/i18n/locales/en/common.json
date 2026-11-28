@@ -24109,6 +24109,7 @@
       "switchTypeConfirmAction": "Switch type",
       "pick": "Which one to use",
       "moreStrategies": "More options",
+      "retiredStrategies": "No longer offered",
       "effort": "Reasoning effort",
       "effortUnset": "Not set",
       "effortHint": "If the chosen model does not support this level, it runs at its own default.",
@@ -24124,8 +24125,6 @@
       "editSource": "Edit source",
       "duplicateSource": "This combination of source, model, and harness is already in the route.",
       "notConnected": "Not connected",
-      "moveUp": "Move up",
-      "moveDown": "Move down",
       "remove": "Remove from this route",
       "useSource": "Let this route use {{name}}",
       "try": {
@@ -24172,10 +24171,13 @@
     },
     "overview": {
       "mapTitle": "How new tasks pick a model",
-      "mapDescription": "Left to right: the route a new task takes and the source it lands on. Click a route to change it.",
+      "mapDescription": "Left to right: the route a new task takes, the source it lands on and, when that source spans several computers or accounts, the computer and account it gets. Click a route to change it.",
       "columnSources": "Sources",
+      "columnComputers": "Computers",
+      "columnAccounts": "Accounts",
       "columnEmpty": "None yet",
       "openRoute": "Open route “{{name}}”",
+      "openProvider": "Open {{name}} in Model providers",
       "recentTitle": "Recent choices",
       "recentEmpty": "No task has used a route yet.",
       "keptOriginal": "Nothing in it was available, so the task kept the model you had chosen.",
@@ -24190,11 +24192,10 @@
       "accounts_other": "{{count}} accounts",
       "computers_one": "{{count}} computer",
       "computers_other": "{{count}} computers",
-      "pickFor": "Strategy for {{name}}",
       "hiddenTag": "Hidden",
       "show": "Show in the model picker",
-      "assignedBy": "New tasks are assigned by “{{strategy}}”",
-      "adjust": "Adjust in Smart routing"
+      "routedAccounts": "Each of these accounts is its own source in the Smart routing route “{{route}}”: which one is used and in what order is set there.",
+      "viewInRouting": "View in Smart routing"
     },
     "sources": {
       "models_one": "{{count}} model",
@@ -24203,11 +24204,16 @@
       "chooseProvider": "Choose a provider",
       "removeAria": "Remove {{name}} from this route",
       "note": "Automatic routes follow your connected providers. Members cannot be added or removed, but you can reorder them, set weights, turn one off, change the strategy or hide the route.",
-      "providers_one": "{{count}} provider",
-      "providers_other": "{{count}} providers",
       "addWhole": "Add provider route",
       "addWholeHint": "All of its models join this route. In the model picker the route works like one provider: pick a model as usual and the route decides which member runs it.",
-      "addModelHint": "Add one model from one provider. Choosing this route picks one of these sources by its strategy."
+      "addModelHint": "Add one model from one provider. Choosing this route picks one of these sources by its strategy.",
+      "shownModels": "Models shown",
+      "shownModelsNote": "These switches only decide whether a model is listed in the model picker. By default each follows the members: if any member shows the model, it is shown here. Changes made here apply to this route only and leave the members' own settings as they are; tasks already using a model that is not shown keep running.",
+      "showModel": "Show {{name}} under this route",
+      "memberHidden": "Not shown in its provider",
+      "stoppedModels": "Disabled models",
+      "stoppedModelsNote": "These models are disabled in the members' provider pages, so this route cannot use them. To bring one back, enable it in that provider's page.",
+      "stoppedTag": "Disabled"
     },
     "kinds": {
       "byModel": "By model",

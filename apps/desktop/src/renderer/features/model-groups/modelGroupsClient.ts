@@ -34,6 +34,7 @@ import {
   type ModelGroupSelection,
   type ModelGroupSessionBindingView,
   type ModelGroupsConfig,
+  type ModelGroupSourceRoute,
   type ModelGroupSwitchOffer,
   type ModelGroupTraceEntry,
 } from '../../../shared/modelGroups';
@@ -105,6 +106,21 @@ export function saveModelGroups(change: (latest: ModelGroupsConfig) => ModelGrou
   });
   saving = run.catch(() => undefined);
   return run;
+}
+
+/**
+ * 这个本机供应商的账号此刻是不是按账号进了一条没隐藏的合并路由(每个账号是路由里的一个来源)：是就返回那条路由。
+ * 这时经路由开的任务用哪个账号、谁先谁后由路由定，供应商自己的选法与账号先后管不到它们。
+ */
+export function accountsRouteOf(config: ModelGroupsConfig, providerId: string): ModelGroupSourceRoute | null {
+  return (config.sourceRoutes ?? []).find((route) => !route.hidden && route.sources.some((source) =>
+    !source.off && !source.agentDeviceId && !!source.accountId && source.providerId === providerId)) ?? null;
+}
+
+/** 供应商页用：这个供应商的账号现在归哪条路由管(见 accountsRouteOf)；不归路由管时为 null。 */
+export function useAccountsRoute(providerId: string | null | undefined): ModelGroupSourceRoute | null {
+  const { config } = useModelGroups(!!providerId);
+  return useMemo(() => (providerId ? accountsRouteOf(config, providerId) : null), [config, providerId]);
 }
 
 /** 当前账号的模型组；每次挂载重新读一次，覆盖换账号和别的窗口里的修改。 */
@@ -237,6 +253,8 @@ export interface ModelGroupCandidateNames {
   sourceName: string;
   /** 来源连同运行位置：modelGroupSourceLabel。 */
   sourceLabel: string;
+  /** 来源不在这台电脑上时它在哪(那台电脑的名字、谁的分享)；在本机时没有。要把位置单独写一行的地方用(智能路由的关系图)。 */
+  location?: string;
   /** 在它所在位置的目录里找到了这个供应商。 */
   known: boolean;
   /** 供应商已连接、模型在目录里；不在本机的还要求那里允许远程调用。那边的目录还在读时按已连接。 */
@@ -280,6 +298,7 @@ export function useModelGroupCandidateNames(
         modelName,
         sourceName,
         sourceLabel: modelGroupSourceLabel({ sourceName, agentDeviceId: candidate.agentDeviceId }, locationName, t),
+        ...(candidate.agentDeviceId ? { location: locationName(candidate.agentDeviceId) } : {}),
         known: !!exactEngine,
         connected: !!exactEngine && !exactEngine.suspended && exactEngine.availability.state !== 'unavailable' && modelAllowed,
       };
@@ -306,6 +325,7 @@ export function useModelGroupCandidateNames(
         ? fallback.modelName : knownModel?.name ?? fallback?.modelName ?? candidate.model),
       sourceName,
       sourceLabel: modelGroupSourceLabel({ sourceName, agentDeviceId: candidate.agentDeviceId }, locationName, t),
+      ...(candidate.agentDeviceId ? { location: locationName(candidate.agentDeviceId) } : {}),
       known: !!provider,
       connected: catalog?.loading === true || (!!provider?.connected && !provider.suspended && !!model),
     };

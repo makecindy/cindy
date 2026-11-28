@@ -286,7 +286,7 @@ function withoutRepeatedAccounts(
  */
 export function buildAutoSourceRoutes(
   catalog: Pick<SourceCatalog, 'views' | 'agents' | 'available' | 'remote' | 'localAccounts' | 'pluginEngines' | 'remotePluginEngines'>,
-  config: Pick<ModelGroupsConfig, 'hiddenAuto' | 'autoStrategy' | 'autoSwitchOff' | 'autoSources' | 'autoExceptions'>,
+  config: Pick<ModelGroupsConfig, 'hiddenAuto' | 'autoStrategy' | 'autoSwitchOff' | 'autoSources' | 'autoExceptions' | 'autoModelShown'>,
   /** 只要只剩一个能用成员的那几家(见 effectiveModelGroupsConfig 的 forSelected)。 */
   single = false,
 ): ModelGroupSourceRoute[] {
@@ -370,6 +370,7 @@ export function buildAutoSourceRoutes(
       sources: ordered.slice(0, MODEL_GROUP_LIMITS.candidates),
       ...(switchOff.has(id) ? { autoSwitch: false as const } : {}),
       ...(config.autoExceptions?.[id]?.length ? { exceptions: config.autoExceptions[id] } : {}),
+      ...(Object.keys(config.autoModelShown?.[id] ?? {}).length > 0 ? { modelShown: config.autoModelShown![id] } : {}),
       auto: true,
       ...(hidden.has(id) ? { hidden: true as const } : {}),
     });
@@ -434,15 +435,33 @@ function flattenManualSourceRoute(route: ModelGroupSourceRoute, catalog: SourceC
   return changed ? { ...route, sources: flattened.slice(0, MODEL_GROUP_LIMITS.candidates) } : route;
 }
 
-/** 一条供应商路由展开成每个模型一条普通路由：成员里谁提供这个模型，谁就是这条的来源(顺序同成员顺序)。 */
-export function expandSourceRoute(route: ModelGroupSourceRoute, catalog: SourceCatalog): ModelGroupRoute[] {
+/**
+ * 一条供应商路由展开成每个模型一条普通路由：成员里谁提供这个模型，谁就是这条的来源(顺序同成员顺序)。
+ *
+ * 「不显示」与「停用」是两件事(2026-11-29 用户裁决，与供应商页的两根轴同义)：
+ *   - 显示只管模型选择器里列不列，真源在界面那一侧：选择器按成员各自的显示开关判断(有一个参与的成员显示就显示)，
+ *     这里不读那些开关，只带上用户在这条路由里单独定的(route.modelShown)——定为不显示的标为隐藏(照样展开、照样带上
+ *     全部来源，已经选了它的任务照样解析)，定为显示的标上 shown(选择器不再按成员的开关把它收起)。
+ *   - 停用：成员里停用的模型不成为这条路由的来源；提供它的参与成员都停用了，就不展开，记在 stopped 里给设置页单独列出。
+ */
+export function expandSourceRouteDetail(route: ModelGroupSourceRoute, catalog: SourceCatalog): {
+  routes: ModelGroupRoute[];
+  stopped: { model: string; name: string }[];
+} {
   type ExpandedItem = { candidate: ModelGroupCandidate; view?: ProviderView; account?: SourceCatalogAccount; off?: boolean };
   const byModel = new Map<string, { name: string; items: ExpandedItem[] }>();
+  const stopped = new Map<string, string>();
   for (const source of route.sources) {
     if (pluginEngineKeyFromProviderId(source.providerId)) {
       const engine = locationPluginEngines(catalog, source.agentDeviceId).find((item) => item.providerId === source.providerId);
       const ok = engine && (source.agentDeviceId ? usableRemotePluginEngine(engine) : usableLocalPluginEngine(engine));
       if (!engine || !ok) continue;
+      // 插件引擎的模型只有「关闭」一种(收在「已停用」里)，没有单独的显示开关。
+      // 被取消参与的成员停用了什么与这条路由无关：到它那里启用也不会让路由多一个能用的来源。
+      for (const model of source.off ? [] : engine.disabledModels ?? []) {
+        const key = pluginEngineSourceModelKey(model.id);
+        if (!stopped.has(key)) stopped.set(key, model.displayName || model.id);
+      }
       const models = engine.models.length > 0
         ? engine.models
         : (engine.defaultModelAllowed !== false ? [{ id: PLUGIN_ENGINE_DEFAULT_MODEL, displayName: PLUGIN_ENGINE_DEFAULT_MODEL }] : []);
@@ -470,6 +489,13 @@ export function expandSourceRoute(route: ModelGroupSourceRoute, catalog: SourceC
     const account = !source.agentDeviceId && source.accountId
       ? catalog.localAccounts?.get(source.providerId)?.find((item) => item.id === source.accountId)
       : undefined;
+    const allowed = locationAgents(catalog, source.agentDeviceId).filter((agent): agent is AgentKind => agent in GROUP_KIND);
+    for (const agent of source.off ? [] : allowed) {
+      for (const model of view.models?.[agent] ?? []) {
+        const key = sourceModelKey(view, agent, model.id);
+        if (model.disabled && !stopped.has(key)) stopped.set(key, model.name ?? key);
+      }
+    }
     for (const { key, name, candidate } of runnableProviderModels(catalog, view, source, account)) {
       const entry = byModel.get(key) ?? { name, items: [] };
       entry.items.push({ candidate, view, account, off: source.off });
@@ -508,7 +534,7 @@ export function expandSourceRoute(route: ModelGroupSourceRoute, catalog: SourceC
         && !items.some((_, at) => at !== index && singleCovers(at, index) && (at < index || !singleCovers(index, at))))
       .map((item) => item.candidate);
   };
-  return [...byModel].map(([key, entry]): ModelGroupRoute => ({
+  const routes = [...byModel].map(([key, entry]): ModelGroupRoute => ({
     id: expandedId(route.id, key),
     name: entry.name.slice(0, MODEL_GROUP_LIMITS.name),
     strategy: route.strategy,
@@ -516,9 +542,19 @@ export function expandSourceRoute(route: ModelGroupSourceRoute, catalog: SourceC
     ...(route.effort ? { effort: route.effort } : {}),
     ...(route.autoSwitch === false ? { autoSwitch: false as const } : {}),
     ...(route.exceptions?.length ? { exceptions: route.exceptions } : {}),
-    parent: { id: route.id, name: route.name },
-    ...(route.hidden ? { hidden: true as const } : {}),
+    parent: { id: route.id, name: route.name, model: key },
+    ...(route.hidden || route.modelShown?.[key] === false ? { hidden: true as const } : {}),
+    ...(route.modelShown?.[key] === true ? { shown: true as const } : {}),
   }));
+  return {
+    routes,
+    stopped: [...stopped].filter(([key]) => !byModel.has(key))
+      .map(([model, name]) => ({ model, name: name.slice(0, MODEL_GROUP_LIMITS.name) })),
+  };
+}
+
+export function expandSourceRoute(route: ModelGroupSourceRoute, catalog: SourceCatalog): ModelGroupRoute[] {
+  return expandSourceRouteDetail(route, catalog).routes;
 }
 
 /**
@@ -531,9 +567,10 @@ export function expandSourceRoute(route: ModelGroupSourceRoute, catalog: SourceC
  */
 export function effectiveModelGroupsConfig(stored: ModelGroupsConfig, catalog: SourceCatalog | null, options?: { forSelected?: boolean }): ModelGroupsConfig {
   if (!catalog) return stored;
-  const manualSourceRoutes = (stored.sourceRoutes ?? []).map((route) => flattenManualSourceRoute(route, catalog));
-  const sourceRoutes = [...manualSourceRoutes, ...buildAutoSourceRoutes(catalog, stored)];
-  const expanded = sourceRoutes.flatMap((route) => expandSourceRoute(route, catalog)).slice(0, MODEL_GROUP_EXPANDED_LIMIT);
+  const details = [...(stored.sourceRoutes ?? []).map((route) => flattenManualSourceRoute(route, catalog)), ...buildAutoSourceRoutes(catalog, stored)]
+    .map((route) => ({ route, ...expandSourceRouteDetail(route, catalog) }));
+  const sourceRoutes = details.map(({ route, stopped }): ModelGroupSourceRoute => (stopped.length > 0 ? { ...route, stoppedModels: stopped } : route));
+  const expanded = details.flatMap((detail) => detail.routes).slice(0, MODEL_GROUP_EXPANDED_LIMIT);
   const kept = options?.forSelected
     ? buildAutoSourceRoutes(catalog, stored, true).flatMap((route) => expandSourceRoute(route, catalog))
       .slice(0, MODEL_GROUP_EXPANDED_LIMIT).map((route): ModelGroupRoute => ({ ...route, hidden: true }))
