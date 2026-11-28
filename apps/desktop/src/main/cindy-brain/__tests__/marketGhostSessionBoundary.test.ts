@@ -138,7 +138,7 @@ describe('market Ghost session boundary', () => {
     );
     // PR #7924 adds a stored-release source argument; the owner/consent order is unchanged.
     const inspectIndex = body.indexOf('await manager.inspect(cindyFilePath,');
-    const consentIndex = body.indexOf('assertGhostInstallConsent(');
+    const consentIndex = body.indexOf('verifyGhostPackageApproval(');
     const leaseIndex = body.indexOf(
       'releaseMutation = beginGhostMutation(mutationOwner);',
     );

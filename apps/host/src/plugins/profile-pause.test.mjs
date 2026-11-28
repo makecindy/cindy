@@ -99,9 +99,9 @@ async function fixture(t, { executable, resident = true, node = false, services 
   let runtime;
   const cleaned = [];
   let desktopPresent = restartWithJournal || retainedBuiltin;
-  const managerOptions = { userDataDir: profile, ownerId, onUninstallSourceState: async part => {
+  const managerOptions = { userDataDir: profile, ownerId, onUninstallSourceState: async (part, context) => {
     if (!runtime) throw new Error('Plugin account cleanup is unavailable');
-    await runtime.cleanupUninstalledSource(part);
+    await runtime.cleanupUninstalledSource(part, context);
     cleaned.push(part);
     await onCleaned?.();
   } };
