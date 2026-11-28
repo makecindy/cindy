@@ -62,6 +62,7 @@ export interface RunModelGroupBeforeSendSessionRow {
   fastMode?: boolean | 'ultrafast' | null;
   agentDeviceId?: string | null;
   remoteHostId?: string | null;
+  sdkSessionId?: string | null;
   lastTurnEndedAt?: number | null;
   contextTokens?: number | null;
 }
@@ -135,6 +136,7 @@ export async function runModelGroupBeforeSend(
     bootstrapAfterSwitch?: boolean;
     scheduled?: boolean;
     signal?: AbortSignal;
+    ownerRemoteInput?: true;
   } = {},
 ): Promise<{ switched: boolean; decision?: ModelGroupTurnDecisionSwitch }> {
   if (options.signal?.aborted || options.scheduled) return { switched: false };
@@ -151,21 +153,24 @@ export async function runModelGroupBeforeSend(
       ? await ports.readBotProfileModelGroup(sessionId).catch(() => null)
       : null;
 
+    const current: ModelGroupTurnCurrentRoute = {
+      source: row.source,
+      agentKind,
+      providerId: row.providerId,
+      model: row.model,
+      agentDeviceId: row.agentDeviceId ?? null,
+      effort: row.effort ?? null,
+      fastMode: row.fastMode ?? false,
+      remoteHostId: row.remoteHostId ?? null,
+      sdkSessionId: row.sdkSessionId ?? null,
+      lastTurnEndedAt: row.lastTurnEndedAt ?? null,
+      contextTokens: row.contextTokens ?? null,
+    };
     const decision = await ports.evaluateTurnRouting(
       sessionId,
+      current,
       {
-        source: row.source,
-        agentKind,
-        providerId: row.providerId,
-        model: row.model,
-        agentDeviceId: row.agentDeviceId ?? null,
-        effort: row.effort ?? null,
-        fastMode: row.fastMode ?? false,
-        remoteHostId: row.remoteHostId ?? null,
-        lastTurnEndedAt: row.lastTurnEndedAt ?? null,
-        contextTokens: row.contextTokens ?? null,
-      },
-      {
+        ...(options.ownerRemoteInput === true ? { remoteInvocableOnly: true } : {}),
         hasImages: options.hasImages === true,
         autoResume: options.autoResume === true,
         overrideSelection,
