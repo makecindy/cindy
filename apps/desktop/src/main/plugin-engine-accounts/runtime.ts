@@ -1078,7 +1078,11 @@ function accountView(state: RuntimeState, ref: PluginEngineProviderRef, account:
 }
 
 /** The pool of one provider of a plugin engine, in the built-in pool's view shape. */
-export async function readPluginEnginePoolView(providerId: string, taskId?: string, retryStatus?: true | string): Promise<SubscriptionPoolView> {
+export async function readPluginEnginePoolView(
+  providerId: string,
+  taskId?: string,
+  refresh: boolean | { retryStatus?: true | string } = false,
+): Promise<SubscriptionPoolView> {
   const ref = resolvePluginEngineProvider(providerId);
   const engine = ref && liveEngine(ref.engineKey);
   if (!ref || !engine?.accounts) throw new Error('Account not found');
@@ -1087,8 +1091,11 @@ export async function readPluginEnginePoolView(providerId: string, taskId?: stri
   // Identity-only engines (no methods) report just the original login.
   const accounts = engine.accounts.methods.length ? providerAccounts(pool, ref.suffix) : [DEFAULT_PLUGIN_ENGINE_ACCOUNT];
   await Promise.all(accounts.map(account => {
-    const retry = retryStatus === true || retryStatus === account.id;
-    return Promise.all([readStatus(state, ref, account.id, retry ? 'retry' : false), readUsage(state, ref, account.id)]).catch(() => {});
+    const retry = typeof refresh === 'object' && (refresh.retryStatus === true || refresh.retryStatus === account.id);
+    return Promise.all([
+      readStatus(state, ref, account.id, retry ? 'retry' : refresh === true),
+      readUsage(state, ref, account.id, refresh === true),
+    ]).catch(() => {});
   }));
   assertOwner(state);
   const bound = taskId ? readPluginEngineBinding(ref.engineKey, `task:${taskId}`) : undefined;
@@ -1175,7 +1182,7 @@ export async function runPluginEngineAccountCommand(
     // Views refresh on every load change: reads use the plugin's cached answers (one minute, five
     // seconds after a failed read), like the built-in pool, instead of calling the plugin each time.
     case 'read':
-      return readPluginEnginePoolView(command.providerId, command.taskId, command.retryStatus);
+      return readPluginEnginePoolView(command.providerId, command.taskId, { retryStatus: command.retryStatus });
     case 'add': {
       if (!multi) throw new Error('Account not found');
       const pool = effectivePluginEnginePool(ref.engineKey);
