@@ -1589,6 +1589,7 @@ import { runSchedulerQueuedPreparation } from './schedulerQueuedPreparation.js';
 import {
   acceptSessionRuntimeMutation,
   captureSessionRuntimeControlOwnerEpoch,
+  deferSessionRuntimeAxisMutation,
   recordFailedSessionRuntimeFallbackCandidate,
   getPendingSessionRuntimeMutation,
   applySessionRuntimeOverrideForStart,
@@ -1597,7 +1598,9 @@ import {
   recordUserSessionRuntimeMutation,
   remapSessionRuntimeProvider,
   resolveCompatibleSessionRuntimeEffort,
+  resolveSessionRuntimeAxes,
   sessionRuntimeControlOwnerEpochMatches,
+  settlePendingSessionRuntimeMutation,
   startSessionRuntimeFallbackTurn,
   type FallbackRouteProfile,
   type SessionRuntimeProfile,
@@ -23846,6 +23849,81 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return response;
     }
     if (supersededByOwnerBoundary()) return { deferred: false, superseded: true };
+    // An Agent tool (set_session_runtime) changing a task that is working: queue the change for the
+    // turn boundary, as a task whose Agent runs on this computer does. 2026-11-28: this path
+    // ignored deferWhileRunning and answered "superseded", which the tool reported as a generation
+    // conflict although nothing had changed; four running tasks refused an effort-only change.
+    if (internalOptions.source !== 'user' && internalOptions.deferWhileRunning &&
+        internalOptions.applyingPendingGeneration === undefined && isSessionInTurn(sessionId)) {
+      const axisOnly = internalOptions.routeExplicit === false;
+      // An effort or Fast change lands on the route already waiting for the boundary, if there is one.
+      const waiting = axisOnly ? getPendingSessionRuntimeMutation(sessionId)?.profile : undefined;
+      const routeModel = waiting?.model ?? model;
+      const routeProviderId = waiting ? waiting.providerId : targetProviderId;
+      // That computer's catalog rules on the model and its effort / Fast values now, so the caller
+      // hears a refusal here instead of the task showing a cancelled change after its turn. A new
+      // route must be offered there. An effort / Fast change stays on the route the task already
+      // runs: when the catalog cannot be read, that computer's Agent rules as the change applies.
+      const catalogViews = await readUsableAgentDeviceCatalog(runtimeStatus.agentDeviceId!, agentKind, routeModel, routeProviderId)
+        .then((catalog) => catalog.views, (error: unknown) => {
+          if (!axisOnly) throw error;
+          log.debug('agent-device catalog unavailable for a deferred axis change', {
+            sessionId, error: error instanceof Error ? error.message : String(error),
+          });
+          return [] as ProviderView[];
+        });
+      if (supersededByOwnerBoundary()) return { deferred: false, superseded: true };
+      const catalogModel = findCatalogModel(
+        catalogViews.find((view) => view.id === (routeProviderId ?? effectiveSourceIdForModel(catalogViews, null, routeModel, agentKind))),
+        routeModel, agentKind, { exact: true });
+      const axes = catalogModel && atomicSelection ? resolveSessionRuntimeAxes({
+        model: catalogModel, effort: targetEffort, fastMode: targetFastMode,
+        effortExplicit: internalOptions.effortExplicit === true, fastExplicit: internalOptions.fastExplicit === true,
+      }) : undefined;
+      if (axes && !axes.ok) {
+        throwIpcError('INVALID_PARAMS', axes.reason === 'effort-unavailable'
+          ? `effort "${targetEffort}" is unavailable for model "${routeModel}"`
+          : `Fast is unavailable for model "${routeModel}"`);
+      }
+      if (internalOptions.beforeMutation) await internalOptions.beforeMutation();
+      assertRuntimeOwnerCurrent();
+      assertSharedTaskCurrent.admit();
+      const deferredEffort = axes?.ok ? axes.effort : targetEffort;
+      const deferredFastMode = axes?.ok ? axes.fastMode : targetFastMode;
+      const generation = axisOnly
+        ? deferSessionRuntimeAxisMutation({
+            sessionId,
+            source: internalOptions.source,
+            effectiveProfile: {
+              ...(internalOptions.effectiveProfile ?? {
+                agentKind, model: runtimeStatus.model ?? model, providerId: currentProviderId,
+                effort: (runtimeStatus.effort ?? null) as SessionRuntimeProfile['effort'], fastMode: runtimeStatus.fastMode,
+              }),
+              agentDeviceId: runtimeStatus.agentDeviceId,
+            },
+            pendingPatch: {
+              ...(internalOptions.effortExplicit === true && atomicSelection ? { effort: deferredEffort } : {}),
+              ...(internalOptions.fastExplicit === true && atomicSelection ? { fastMode: deferredFastMode } : {}),
+            },
+          })
+        : acceptSessionRuntimeMutation({
+            sessionId,
+            source: internalOptions.source,
+            previousProfile: internalOptions.previousProfile,
+            deferred: true,
+            profile: {
+              agentKind, agentDeviceId: runtimeStatus.agentDeviceId, model, providerId: targetProviderId,
+              effort: deferredEffort, fastMode: deferredFastMode,
+            },
+          });
+      await broadcastSessionRuntimeProjection(sessionId).catch((error) => {
+        log.debug('deferred agent-device runtime projection broadcast failed', {
+          sessionId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+      return { deferred: true, superseded: false, generation, effectiveModelId: model, effectiveProviderId: targetProviderId };
+    }
     const ownerWindowRebuild = internalOptions.deviceLinkModelSelectionOrigin === 'owner' &&
       !isProviderShareAgentDeviceId(runtimeStatus.agentDeviceId) &&
       (runtimeStatus.model !== model || currentProviderId !== targetProviderId);
@@ -23972,15 +24050,23 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       effort: targetEffort ?? (getSessionEffort(sessionId) as SessionRuntimeProfile['effort']) ?? null,
       fastMode: targetFastMode,
     };
-    const generation = internalOptions.source === 'user'
-      ? recordUserSessionRuntimeMutation(sessionId)
-      : acceptSessionRuntimeMutation({
-          sessionId,
-          source: internalOptions.source,
-          previousProfile: internalOptions.previousProfile,
-          deferred: false,
-          profile,
-        });
+    let generation: number;
+    if (internalOptions.source === 'user') {
+      generation = recordUserSessionRuntimeMutation(sessionId);
+    } else if (internalOptions.applyingPendingGeneration !== undefined) {
+      // The queued change keeps the generation its caller was given; a second number here would
+      // turn that caller's next change into a conflict.
+      settlePendingSessionRuntimeMutation(sessionId, internalOptions.applyingPendingGeneration);
+      generation = getSessionRuntimeControlSnapshot(sessionId).generation;
+    } else {
+      generation = acceptSessionRuntimeMutation({
+        sessionId,
+        source: internalOptions.source,
+        previousProfile: internalOptions.previousProfile,
+        deferred: false,
+        profile,
+      });
+    }
     wakeSessionInputAfterCredentialSwitch(sessionId);
     await broadcastSessionRuntimeProjection(sessionId, internalOptions.source === 'user' ? profile : undefined)
       .catch((error) => {

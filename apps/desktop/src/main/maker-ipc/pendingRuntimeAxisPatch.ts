@@ -30,6 +30,10 @@ export function createResolvePendingRuntimeAxisPatch(ports: PendingRuntimeAxisPa
   ): Promise<SessionRuntimeAxisPatch> => {
     const pending = getPendingSessionRuntimeMutation(sessionId);
     if (!pending) return patch;
+    // The pending route runs on another computer: this computer's catalog does not list its models,
+    // and that computer's Agent rules on the values when the change applies. Looking here would
+    // find nothing and drop a newer choice in favour of the one already waiting.
+    if (pending.profile.agentDeviceId) return patch;
     try {
       const providers = await getDesktopProviderService().listProviders({
         allowSideEffects: false,

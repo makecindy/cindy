@@ -139,10 +139,16 @@ export function createSessionControlRuntimeWriter(ports: RuntimeRoutePorts): Ses
       throw error;
     }
     if (response.superseded) {
+      // Say which it was: a caller told "generation changed" re-reads, sees the same number and
+      // has nothing to act on.
+      const generationChanged = expectedGeneration !== undefined &&
+        getSessionRuntimeControlSnapshot(targetSessionId).generation !== expectedGeneration;
       return {
         ok: false,
         errorCode: 'CONFLICT',
-        message: `session runtime generation changed; read it again before retrying`,
+        message: generationChanged
+          ? `session runtime generation changed; read it again before retrying`
+          : `the task did not take this change: it is archived or deleted, or another runtime selection is already waiting for its next message; read it again before retrying`,
       };
     }
     if (runtimeSelectionRequiresModelWindowConfirmation(response)) {
