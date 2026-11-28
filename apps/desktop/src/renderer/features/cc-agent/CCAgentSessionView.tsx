@@ -54,6 +54,7 @@ import {
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import { CindyMakeSessionGate } from './CindyMakeSessionGate';
 import { SessionRouteOriginGate } from './SessionRouteOriginGate';
+import { resolveToolDiffPreviewScope } from '@/components/chat/toolDiffPreviewScope';
 import { usePluginSkillSetup } from './pluginSkillSetup';
 import { useBotIslandVisibleSession } from '@/features/bots/useBotIslandVisibleSession';
 import { dbToMakerAgentKind, normalizeDbAgentKind } from '../../../shared/agentKindConversion';
@@ -6585,12 +6586,11 @@ function CCAgentSessionContent({
       sessionId={sessionId}
       quoteDraftKey={draftKeyProp ? composerDraftKey : undefined}
       sessionTitle={session?.title ?? null}
-      toolDiffPreviewScope={
-        sessionId && session && viewVisible && !readOnly
-          && rightSidebarDeviceLinkDeviceId === null && !session.remoteHostId
-          ? JSON.stringify([sessionId, session.permissionMode, session.workingDir, session.extraDirs, session.writableDirs])
-          : null
-      }
+      toolDiffPreviewScope={resolveToolDiffPreviewScope({
+        sessionId, session, viewVisible, readOnly,
+        ownerDeviceId: rightSidebarDeviceLinkDeviceId,
+        historyVisibleAfter: sideChatCreatedAt,
+      })}
       // 透传 agentKind 让 UserMessage 能按 capabilities.fork / rewind 决定
       // 消息下方 Fork / Rewind icon 的显示 (Codex rewind=false → 隐藏)。
       agentKind={session?.agentKind}

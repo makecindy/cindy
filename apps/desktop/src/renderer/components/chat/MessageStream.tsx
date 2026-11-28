@@ -391,6 +391,7 @@ import { replyGalleryImages, type ReplyGalleryOptions, type ReplyImageCache } fr
 import { GhostFulfillmentContext, type GhostCallSummary } from './GhostSummonCard';
 import { ChatSessionFileProvider, useChatSessionFileValue } from './ChatSessionFileContext';
 import { FilePreviewLightboxProvider } from './FilePreviewLightboxHost';
+import { useVerifiedToolDiffPreviewScope } from './toolDiffPreviewScope';
 import { toRemoteMediaOrigin } from '@/lib/sessionFileOrigin';
 import { rewriteToRemoteMediaOrigin, type RemoteMediaOrigin } from '@/../shared/remoteMediaUrl';
 import { isGhostCallToolName, isGhostStartupToolCallName, isTurnEndGhostCardHtml } from '@/../shared/ghost';
@@ -3382,6 +3383,7 @@ export function MessageStream({
   // ChatSessionFileProvider 下发给整棵消息树;galleryDeviceId 也从这里同源取
   // (见 sessionImageSrcs 处注释)。
   const sessionFileValue = useChatSessionFileValue(sessionId, workingDir, remoteHostId, ownerDeviceId);
+  const diffPreviewScope = useVerifiedToolDiffPreviewScope(sessionId, ownerDeviceId, toolDiffPreviewScope);
 
   /** 分享选择模式:只驱动整列缩进(低频)。逐条的选中态由每个复选框自己订阅。 */
   const shareSelectionActive = useShareSelectionActive(sessionId);
@@ -6908,7 +6910,7 @@ export function MessageStream({
     <ChatSessionFileProvider value={sessionFileValue}>
       {/* 文件预览浮层的会话级宿主(issue #12851):预览属于「用户正在看这个文件」,
         不属于任何一行工具 —— 工具行被重建时浮层必须留着。 */}
-      <FilePreviewLightboxProvider key={sessionId} diffPreviewScope={toolDiffPreviewScope}>
+      <FilePreviewLightboxProvider key={sessionId} diffPreviewScope={diffPreviewScope}>
       <GhostFulfillmentContext.Provider value={ghostCallsByUserTurn}>
         <>
           <div className="relative h-full w-full">

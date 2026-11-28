@@ -82,7 +82,6 @@ export type FilePreviewRequest =
     };
 
 interface FilePreviewLightboxContextValue {
-  canHostDiff: boolean;
   open(request: FilePreviewRequest): void;
 }
 
@@ -117,14 +116,22 @@ export function FileChangedBadge({ onClick }: { onClick(): void }) {
  */
 export function FilePreviewLightboxProvider({ children, diffPreviewScope }: {
   children?: ReactNode;
-  /** A new value dismisses the open diff. Null keeps the diff local to its row. */
+  /** A new value dismisses the open diff. Null disables diff previews in this view. */
   diffPreviewScope?: string | null;
 }) {
-  const { workingDir } = useChatSessionFile();
+  const { sessionId, workingDir, origin, localConfirmed } = useChatSessionFile();
+  const sourceId = origin.kind === 'device' ? origin.deviceId
+    : origin.kind === 'ssh' ? origin.remoteHostId : null;
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
-  const diffScope = useMemo(() => ({ owner, enabled: diffPreviewScope !== null }), [owner, diffPreviewScope]);
+  const diffScope = useMemo(() => ({ owner, sessionId, enabled: diffPreviewScope !== null }),
+    [owner, sessionId, workingDir, origin.kind, sourceId, localConfirmed, diffPreviewScope]);
   const activeDiffScope = useRef<typeof diffScope | null>(null);
-  const [opened, setOpened] = useState<{ request: FilePreviewRequest; diffScope: typeof diffScope } | null>(null);
+  const nextPreviewId = useRef(0);
+  const [opened, setOpened] = useState<{
+    id: number;
+    request: FilePreviewRequest;
+    diffScope: typeof diffScope;
+  } | null>(null);
   const preview = opened && (opened.request.kind !== 'diff' || opened.diffScope === diffScope)
     ? opened.request
     : null;
@@ -148,9 +155,10 @@ export function FilePreviewLightboxProvider({ children, diffPreviewScope }: {
   const open = useCallback((request: FilePreviewRequest) => {
     // Compact tool payload hydration may complete after the task scope changes.
     if (request.kind === 'diff' && (
-      !diffScope.enabled || activeDiffScope.current !== diffScope || getDataOwnerGeneration() !== diffScope.owner
+      !diffScope.enabled || request.sessionId !== diffScope.sessionId
+      || activeDiffScope.current !== diffScope || getDataOwnerGeneration() !== diffScope.owner
     )) return;
-    setOpened({ request, diffScope });
+    setOpened({ id: ++nextPreviewId.current, request, diffScope });
     setChanged(false);
     setRefreshToken(0);
   }, [diffScope]);
@@ -227,13 +235,14 @@ export function FilePreviewLightboxProvider({ children, diffPreviewScope }: {
     return makerChatStore.subscribe(sessionId, check);
   }, [preview?.sessionId, documentPath, workingDir]);
 
-  const value = useMemo(() => ({ canHostDiff: diffScope.enabled, open }), [diffScope.enabled, open]);
+  const value = useMemo(() => ({ open }), [open]);
 
   return (
     <FilePreviewLightboxContext.Provider value={value}>
       {children}
       {preview?.kind === 'diff' ? (
         <ToolPayloadLightbox
+          key={opened?.id}
           payload={preview.payload}
           triggerRef={preview.triggerRef}
           onClose={close}

@@ -19,7 +19,7 @@ function useCindyMakeChat(sessionId: string) {
   );
 }
 
-export function CindyMakeTabBody({ ctx }: TabKindBodyProps<CindyMakeState>) {
+export function CindyMakeTabBody({ ctx, active = true, shellVisible = true }: TabKindBodyProps<CindyMakeState>) {
   const { t } = useTranslation();
   const [draft, setDraft] = useState('');
   const [request, setRequest] = useState<string | null>(null);
@@ -85,6 +85,7 @@ export function CindyMakeTabBody({ ctx }: TabKindBodyProps<CindyMakeState>) {
         <MessageStream
           key={ctx.sessionId}
           sessionId={ctx.sessionId}
+          toolDiffPreviewScope={active && shellVisible && ctx.deviceLinkDeviceId !== undefined ? undefined : null}
           workingDir={ctx.workdir}
           // 宿主给出的执行端：本地-only 能力(如嵌入媒体的任务目录搜索)只在已确认本机时开启。
           remoteHostId={ctx.remoteHostId}

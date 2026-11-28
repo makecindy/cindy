@@ -40,16 +40,20 @@
  *   是因为那个文件把预览整族 mock 掉了,合进去就再也测不到真实浮层。
  * - 实测耗时:单文件 vitest run 用时 612ms(用例 526ms + 126ms)。
  */
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
 import { AgentActionRow } from '@/components/chat/AgentActionRow';
 import { ChatSessionFileProvider } from '@/components/chat/ChatSessionFileContext';
 import { FilePreviewLightboxProvider } from '@/components/chat/FilePreviewLightboxHost';
+import { resolveToolDiffPreviewScope, useVerifiedToolDiffPreviewScope } from '@/components/chat/toolDiffPreviewScope';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { i18n } from '@/i18n';
+import type { Session } from '@/lib/ccAgent.types';
 import { makerChatStore, type ChatMessage } from '@/lib/makerChatStore';
-import { LOCAL_FILE_ORIGIN } from '@/lib/sessionFileOrigin';
+import { LOCAL_FILE_ORIGIN, type SessionFileOrigin } from '@/lib/sessionFileOrigin';
 
 vi.mock('mermaid', () => ({ default: { initialize: vi.fn(), parse: vi.fn() } }));
 vi.mock('@/components/markdown/PlaintextEditor', async () => {
@@ -127,20 +131,27 @@ const readTextFilePreview = vi.fn();
 const chatFetch = vi.fn();
 const readCached = vi.fn();
 
-function Harness({ message, diffPreviewScope }: {
+function Harness({
+  message, diffPreviewScope, sessionId = SESSION_ID, workingDir = WORKDIR,
+  origin = LOCAL_FILE_ORIGIN, visible = true,
+}: {
   message?: ChatMessage;
   diffPreviewScope?: string | null;
+  sessionId?: string;
+  workingDir?: string;
+  origin?: SessionFileOrigin;
+  visible?: boolean;
 }) {
   return (
-    <ChatSessionFileProvider
-      value={{ sessionId: SESSION_ID, workingDir: WORKDIR, origin: LOCAL_FILE_ORIGIN }}
-    >
-      <FilePreviewLightboxProvider diffPreviewScope={diffPreviewScope}>
-        {message ? (
-          <AgentActionRow pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} message={message} />
-        ) : null}
-      </FilePreviewLightboxProvider>
-    </ChatSessionFileProvider>
+    <section hidden={!visible}>
+      <ChatSessionFileProvider value={{ sessionId, workingDir, origin }}>
+        <FilePreviewLightboxProvider diffPreviewScope={diffPreviewScope}>
+          {message ? (
+            <AgentActionRow key={message.clientId} pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} message={message} />
+          ) : null}
+        </FilePreviewLightboxProvider>
+      </ChatSessionFileProvider>
+    </section>
   );
 }
 
@@ -239,6 +250,168 @@ it('dismisses the detached diff when the task permission scope changes', () => {
   expect(overlay()).toBeNull();
   view.rerender(<Harness diffPreviewScope="full" />);
   expect(overlay()).toBeNull();
+});
+
+const previewView = {
+  sessionId: SESSION_ID,
+  session: { id: SESSION_ID, status: 'active' as const, permissionMode: 'full', extraDirs: [], clearedAt: null },
+  viewVisible: true,
+  readOnly: false,
+  ownerDeviceId: null,
+  historyVisibleAfter: undefined,
+};
+const deviceOrigin = { kind: 'device', deviceId: 'device-1' } as const;
+const sshOrigin = { kind: 'ssh', remoteHostId: 'ssh-1' } as const;
+const diffOverlay = () => document.querySelector('[data-tool-payload-lightbox-overlay]');
+
+// #12861 P1, unit: the existing local fixture passed undefined, missing the
+// production scope used by remote and read-only views. Click the real file chip
+// and replace its keyed row. The original body-ported diff must stay visible.
+it.each([
+  ['local', LOCAL_FILE_ORIGIN, {}],
+  ['device-link', deviceOrigin, { ownerDeviceId: 'device-1' }],
+  ['SSH', sshOrigin, {}],
+  ['read-only', LOCAL_FILE_ORIGIN, { readOnly: true }],
+] as const)('retains the original tool diff after a row replacement in a %s task', (_label, origin, scope) => {
+  const props = { diffPreviewScope: resolveToolDiffPreviewScope({ ...previewView, ...scope }), origin };
+  const view = render(<Harness {...props} message={fileChangeMessage} />);
+  fireEvent.click(screen.getByRole('button'));
+  const opened = diffOverlay();
+  expect(opened?.querySelector('[data-tool-payload-diff-file]')?.textContent).toContain('new');
+  view.rerender(<Harness {...props} message={editMessage2} />);
+  expect(diffOverlay()).toBe(opened);
+  expect(opened?.querySelector('[data-tool-payload-diff-file]')?.textContent).toContain('new');
+  view.unmount();
+  expect(diffOverlay()).toBeNull();
+});
+
+it.each([
+  ['background pane', { viewVisible: false }, {}],
+  ['task made read-only', { readOnly: true }, {}],
+  ['task changed', { sessionId: 'different-session' }, { sessionId: 'different-session' }],
+  ['file owner changed', {}, { origin: sshOrigin }],
+  ['workspace changed', {}, { workingDir: '/another-workspace' }],
+] as const)('clears the detached diff when the %s changes its view scope', (_label, scopeChange, fileChange) => {
+  const scope = { ...previewView, ownerDeviceId: 'device-1' };
+  const active = { origin: deviceOrigin, diffPreviewScope: resolveToolDiffPreviewScope(scope) };
+  const updatedScope = { ...scope, ...scopeChange };
+  const view = render(<Harness {...active} message={fileChangeMessage} />);
+  fireEvent.click(screen.getByRole('button'));
+  expect(diffOverlay()?.parentElement).toBe(document.body);
+  view.rerender(<Harness {...active} />);
+  expect(diffOverlay()).toBeTruthy();
+
+  view.rerender(<Harness {...active} {...fileChange} visible={updatedScope.viewVisible}
+    diffPreviewScope={resolveToolDiffPreviewScope(updatedScope)} />);
+  expect(diffOverlay()).toBeNull();
+  view.rerender(<Harness {...active} />);
+  expect(diffOverlay()).toBeNull();
+});
+
+// Revocation can remove the session mirror without deleting its routing pin.
+// Exercise the actual store as a stale row remains mounted in the old view.
+it('clears the diff and blocks reopening when the mirror is revoked with its routing pin still set', () => {
+  const deviceId = deviceOrigin.deviceId;
+  function MirroredHarness() {
+    const scope = useVerifiedToolDiffPreviewScope(
+      SESSION_ID, deviceId, resolveToolDiffPreviewScope({ ...previewView, ownerDeviceId: deviceId }),
+    );
+    return <Harness origin={deviceOrigin} message={fileChangeMessage} diffPreviewScope={scope} />;
+  }
+
+  const timestamp = '2026-01-01T00:00:00.000Z';
+  const session: Session = {
+    ...previewView.session,
+    title: 'Fixture task',
+    userId: 'fixture-owner',
+    workingDir: WORKDIR,
+    workspaceKind: 'project',
+    model: 'fixture',
+    effort: 'medium',
+    agentKind: 'codex',
+    sdkSessionId: null,
+    totalTokenUsage: 0,
+    totalCostUsd: 0,
+    contextTokens: 0,
+    contextWindow: 0,
+    fastMode: false,
+    pinnedAt: null,
+    userSendAt: timestamp,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+  };
+  const restoreAccess = () => remoteProjectsStore.setDeviceSessions(deviceId, 'Fixture device', [session]);
+  remoteProjectsStore.pinSessionOrigin(deviceId, SESSION_ID);
+  restoreAccess();
+  const view = render(<MirroredHarness />);
+  try {
+    fireEvent.click(screen.getByRole('button'));
+    expect(diffOverlay()).toBeTruthy();
+    act(() => remoteProjectsStore.removeDevice(deviceId));
+    expect(remoteProjectsStore.getSessionDeviceId(SESSION_ID)).toBe(deviceId);
+    expect(diffOverlay()).toBeNull();
+    fireEvent.click(screen.getByRole('button'));
+    expect(diffOverlay()).toBeNull();
+
+    act(restoreAccess);
+    expect(diffOverlay()).toBeNull();
+    fireEvent.click(screen.getByRole('button'));
+    expect(diffOverlay()).toBeTruthy();
+    act(() => {
+      remoteProjectsStore.removeDevice(deviceId);
+      restoreAccess();
+    });
+    expect(diffOverlay()).toBeNull();
+  } finally {
+    view.unmount();
+    remoteProjectsStore.removeDevice(deviceId);
+    remoteProjectsStore.__resetPinnedOriginsForTest();
+  }
+});
+
+it('clears the detached diff on owner change and discards a click still loading from the old owner', async () => {
+  let finishHydration!: (value: { toolUse: ChatMessage }) => void;
+  vi.spyOn(makerChatStore, 'hasCompactedToolPayload').mockReturnValueOnce(false).mockReturnValue(true);
+  vi.spyOn(makerChatStore, 'hydrateCompactedMessage').mockReturnValue(new Promise((resolve) => {
+    finishHydration = resolve;
+  }));
+  const view = render(<Harness message={fileChangeMessage} />);
+  fireEvent.click(screen.getByRole('button'));
+  expect(diffOverlay()).toBeTruthy();
+  view.rerender(<Harness message={editMessage2} />);
+  fireEvent.click(within(view.container).getByRole('button'));
+  expect(makerChatStore.hydrateCompactedMessage).toHaveBeenCalledOnce();
+
+  act(() => setDataOwnerGeneration('other-owner'));
+  expect(diffOverlay()).toBeNull();
+  await act(async () => finishHydration({ toolUse: editMessage2 }));
+  expect(diffOverlay()).toBeNull();
+  view.unmount();
+  setDataOwnerGeneration(null);
+});
+
+// The close animation keeps the portal mounted briefly. Reopening from the
+// keyboard in that window must show a fresh diff and permit Escape again.
+it('opens a fresh visible diff when a new activation interrupts the close animation', () => {
+  vi.useFakeTimers();
+  const view = render(<Harness message={fileChangeMessage} />);
+  const button = within(view.container).getByRole('button');
+  const advanceFrame = () => act(() => { vi.advanceTimersByTime(32); });
+  try {
+    fireEvent.click(button);
+    advanceFrame();
+    expect((diffOverlay() as HTMLElement).style.opacity).toBe('1');
+    fireEvent.keyDown(document, { key: 'Escape' });
+    fireEvent.click(button);
+    advanceFrame();
+    expect((diffOverlay() as HTMLElement).style.opacity).toBe('1');
+    fireEvent.keyDown(document, { key: 'Escape' });
+    act(() => { vi.advanceTimersByTime(200); });
+    expect(diffOverlay()).toBeNull();
+  } finally {
+    view.unmount();
+    vi.useRealTimers();
+  }
 });
 
 it('flags the preview as changed only after the edit finishes, and refreshes on click', async () => {
