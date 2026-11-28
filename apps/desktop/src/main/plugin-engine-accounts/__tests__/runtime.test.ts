@@ -125,6 +125,17 @@ beforeEach(async () => {
 });
 
 describe('plugin engine account pool', () => {
+  // #13766 (unit): an immediate retry of an identity-only engine must see recovery inside the failure TTL.
+  it('rechecks the original account on explicit retry while passive reads reuse the failure', async () => {
+    h.harnesses[0]!.accounts = { methods: [] };
+    h.status.delete('default');
+    const read = { action: 'read', providerId: PROVIDER } as const;
+    expect((await runPluginEngineAccountCommand(read)).accounts[0]?.status).toBe('unavailable');
+    h.status.set('default', { state: 'signed-in' });
+    expect((await runPluginEngineAccountCommand(read)).accounts[0]?.status).toBe('unavailable');
+    expect((await runPluginEngineAccountCommand({ ...read, retryStatus: 'default' })).accounts[0]?.status).toBe('ready');
+  });
+
   // Unit #13748: the same original id can name a host task and a borrowed-engine task.
   // The paused original login, both bindings and the unassigned fallback have observable quotas.
   it('reads the bound plugin account quota for host and borrowed tasks', async () => {
