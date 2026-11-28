@@ -44,7 +44,6 @@ export function persistSessionStreamEventCore(
   let persistId: string | undefined;
   let resolvedContent: string | undefined;
   let persistedOnly = false;
-  let deviceHostedRootDelta = false;
   if (
     event.source === 'codex' &&
     event.turnScope !== 'background' &&
@@ -101,10 +100,6 @@ export function persistSessionStreamEventCore(
     persistId = routeClaudeByParent
       ? onAssistantTextEvent(session.id, td, textMeta, event.turnScope, true)
       : onAssistantTextEvent(session.id, td, textMeta, event.turnScope);
-    // Device-hosted events lose SDK symbols in JSON. The writer still knows
-    // which buffer it chose for this ordinary delta and can project that lane.
-    deviceHostedRootDelta = Boolean(routeClaudeByParent && session.agentDeviceId &&
-      persistId && td?.isFinal === false && td.isFullText !== true && !textMeta?.parentUuid);
     // Codex commentary carries a complete item snapshot. Keep Claude's block
     // confirmations buffered until tool_use so later blocks cannot be written twice.
     // A late Codex snapshot must not flush a newer streaming answer.
@@ -234,8 +229,12 @@ export function persistSessionStreamEventCore(
         });
       });
   }
+  // SDK symbols are lost in the device-hosted JSON hop. The writer already
+  // chose the root buffer for these events, including final text and tools.
+  const deviceHostedRoot = routeClaudeByParent && session.agentDeviceId && persistId &&
+    (event.type === 'text' || event.type === 'tool_use') && !eventAgentMeta?.parentUuid;
   return { persistId, resolvedContent, ...(persistedOnly ? { persistedOnly: true } : {}),
-    ...(deviceHostedRootDelta ? { deviceHostedRootDelta: true } : {}) };
+    ...(deviceHostedRoot ? { deviceHostedRoot: true } : {}) };
 }
 
 export type SessionStreamResult = ReturnType<typeof persistSessionStreamEventCore>;

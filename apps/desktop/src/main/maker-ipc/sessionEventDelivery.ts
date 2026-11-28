@@ -155,7 +155,7 @@ export function deliverSessionEvent(
     const sdkRoot = (event.type === 'tool_use' || event.type === 'text') &&
       event.source === 'claude-code' && !session.remoteHostId &&
       event[CLAUDE_EXPLICIT_ROOT_BOUNDARY] === true;
-    if (sdkRoot || stream.deviceHostedRootDelta) {
+    if (sdkRoot || stream.deviceHostedRoot) {
       deps.broadcastToAllWindows(MAKER_PUSH.EVENT, {
         ...payload,
         event: { ...broadcastEvent, agentMeta: { ...broadcastEvent.agentMeta, parentUuid: null } },
