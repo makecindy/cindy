@@ -1816,7 +1816,7 @@
       "range90": "90 Tage",
       "listModels_one": "Modelle · {{n}} Tag",
       "listModels_other": "Modelle · {{n}} Tage",
-      "listTasks": "Heutige Aufgaben",
+      "listTasks": "Heute, dieser PC",
       "today": "Heute",
       "manageTitle": "Verwalten",
       "done": "Fertig",
@@ -1993,7 +1993,8 @@
         "title": "{{id}} bearbeiten",
         "submit": "Änderungen speichern",
         "connectionFieldsReadOnly": "Verbindungsdetails aus der SSH-Konfiguration sind hier schreibgeschützt. Anzeigename, automatische Verbindung und Agent Proxy bleiben bearbeitbar.",
-        "authenticationFromSshConfig": "Die Authentifizierung wird durch die SSH-Konfiguration festgelegt."
+        "authenticationFromSshConfig": "Die Authentifizierung wird durch die SSH-Konfiguration festgelegt.",
+        "deviceHostReadOnly": "Cindy hält die Verbindungsdetails passend zu deinem Gerät aktuell, deshalb sind sie hier schreibgeschützt. Anzeigename, automatische Verbindung und Agent Proxy bleiben bearbeitbar."
       },
       "keys": {
         "title": "SSH-Schlüssel einrichten",
@@ -2209,7 +2210,10 @@
         "cancel": "Bestehenden Schlüssel behalten",
         "trust": "Neuem Schlüssel vertrauen und erneut verbinden",
         "updateFailed": "Das Host-Vertrauen konnte nicht aktualisiert werden. Die Verbindungsdaten oder der gespeicherte Schlüssel könnten sich geändert haben, oder die Vertrauensdatei konnte nicht geschrieben werden. Verbinde dich erneut, um die Fingerabdrücke zu aktualisieren, und prüfe die Dateiberechtigungen."
-      }
+      },
+      "fromMyDevice": "Von meinen Geräten",
+      "fromMyDeviceKeyPinned": "Von meinen Geräten · Fingerabdruck des Hosts überprüft",
+      "deviceUnavailable": "Nicht verfügbar"
     },
     "appearance": {
       "chatLayout": {
@@ -3184,7 +3188,8 @@
           "gatewayKey": "Dein KI-Gateway muss diese Echtzeit-ASR-Route unterstützen",
           "codexLogin": "Verwendet deine Codex-Anmeldung",
           "elevenlabsKey": "Verwendet deinen ElevenLabs-Schlüssel (Umgebungsvariable)",
-          "codexRealtimeUnsupported": "Nicht verfügbar: Die Codex-Anmeldung ist kein Zugangsnachweis für OpenAI API Realtime"
+          "codexRealtimeUnsupported": "Nicht verfügbar: Die Codex-Anmeldung ist kein Zugangsnachweis für OpenAI API Realtime",
+          "localOffline": "Läuft offline auf diesem Gerät (kein Konto oder API-Schlüssel erforderlich)"
         },
         "credentialError": {
           "gatewayMissing": "Kein KI-Gateway-Schlüssel gefunden; dieses Modell ist nicht verfügbar.",
@@ -3192,10 +3197,24 @@
           "elevenlabsMissing": "Kein ElevenLabs-Schlüssel konfiguriert (Umgebungsvariable); dieses Modell ist nicht verfügbar.",
           "customAsrConfigMissing": "Vervollständige und speichere die Einstellungen des Echtzeit-ASR-Dienstes, bevor du die Spracheingabe startest.",
           "customAsrKeyMissing": "Füge einen API-Schlüssel für den benutzerdefinierten Echtzeit-ASR-Dienst hinzu und speichere ihn.",
-          "codexRealtimeUnsupported": "Die Codex-Anmeldung kann nicht für die Echtzeit-Spracherkennung verwendet werden. Wähle einen unterstützten ASR-Dienst."
+          "codexRealtimeUnsupported": "Die Codex-Anmeldung kann nicht für die Echtzeit-Spracherkennung verwendet werden. Wähle einen unterstützten ASR-Dienst.",
+          "localAsrModelMissing": "Wähle zuerst einen lokalen sherpa-onnx-ASR-Modellordner für die Offline-Spracheingabe aus.",
+          "localAsrUnsupported": "Lokale Offline-Spracherkennung wird auf dieser Computerarchitektur nicht unterstützt."
         },
         "manageProviders": "Modellanbieter öffnen",
-        "reset": "Auf Standard zurücksetzen"
+        "reset": "Auf Standard zurücksetzen",
+        "localAsr": {
+          "optionLabel": "Lokale Offline-Spracherkennung (sherpa-onnx)",
+          "optionDescription": "ONNX-Erkennung auf dem Gerät; funktioniert komplett offline ohne Konto oder API-Schlüssel",
+          "notice": "Wähle einen lokalen sherpa-onnx-Modellordner (SenseVoice, Paraformer, Whisper oder Transducer mit tokens.txt und .onnx-Gewichten). Audio bleibt auf diesem Computer.",
+          "modelDirLabel": "Lokaler Modellordner",
+          "readyStatus": "Bereit · {{kind}} ({{folder}})",
+          "unsupportedStatus": "Auf dieser Plattform nicht unterstützt",
+          "notConfiguredStatus": "Noch kein Modellordner ausgewählt",
+          "clearFolder": "Entfernen",
+          "chooseFolder": "Modellordner wählen",
+          "invalidFolder": "Dieser Ordner enthält kein unterstütztes sherpa-onnx-Modell (tokens.txt und .onnx-Dateien)."
+        }
       },
       "historyToggle": {
         "show": "Letzten Verlauf anzeigen",
@@ -3343,7 +3362,9 @@
           "filters": {
             "all": "Alle",
             "automatic": "Automatisch",
-            "manual": "Manuell"
+            "manual": "Manuell",
+            "candidates": "Kandidaten",
+            "suppressed": "Unterdrückt"
           },
           "sources": {
             "automatic": "Automatisch",
@@ -3356,6 +3377,28 @@
             "automaticAddedMultiple": "{{count}} Begriffe automatisch hinzugefügt, darunter {{term}}",
             "delete": "Löschen",
             "deleteAriaLabel": "Automatisch hinzugefügten Begriff löschen: {{term}}"
+          },
+          "export": {
+            "csv": "CSV exportieren",
+            "json": "JSON exportieren",
+            "successCsv": "Wörterbuch als CSV exportiert",
+            "successJson": "Wörterbuch als JSON exportiert"
+          },
+          "candidates": {
+            "hint": "Begriffe aus deinen manuellen Korrekturen, die noch nicht automatisch übernommen wurden. Sofort übernehmen oder entfernen.",
+            "evidenceCount": "{{count}}× beobachtet",
+            "promote": "Übernehmen",
+            "promoteTooltip": "Diesen Kandidaten sofort ins Wörterbuch übernehmen",
+            "promotedToast": "„{{term}}“ ins Wörterbuch übernommen",
+            "empty": "Noch keine Kandidaten vorhanden."
+          },
+          "suppressed": {
+            "hint": "Gelöschte automatisch gelernte Begriffe werden unterdrückt. Stelle das Lernen wieder her oder füge sie erneut hinzu.",
+            "restore": "Lernen erlauben",
+            "addToDictionary": "Wieder hinzufügen",
+            "restoredToast": "Automatisches Lernen für „{{term}}“ wiederhergestellt",
+            "addedToast": "„{{term}}“ wieder zum Wörterbuch hinzugefügt",
+            "empty": "Keine unterdrückten Begriffe."
           }
         }
       },
@@ -3400,7 +3443,15 @@
         "toast": {
           "copied": "Kopiert",
           "copyFailed": "Kopieren fehlgeschlagen"
-        }
+        },
+        "searchAriaLabel": "Sprachverlauf durchsuchen",
+        "searchPlaceholder": "Transkripte oder Roherkennung durchsuchen…",
+        "showRawComparison": "Roh vs. bereinigt vergleichen",
+        "hideRawComparison": "Vergleich ausblenden",
+        "rawLabel": "Roherkennung",
+        "refinedLabel": "Bereinigt",
+        "loadMore": "Mehr laden ({{count}} übrig)",
+        "noSearchResults": "Keine passenden Transkripte."
       },
       "speakerFilter": {
         "label": "Meine Stimme erkennen",
@@ -7372,6 +7423,98 @@
             "error": "Rot gepunktet: Keine Antwort oder pausiert"
           }
         }
+      },
+      "sshAccess": {
+        "title": "Meinen anderen Geräten erlauben, sich per SSH mit diesem Computer zu verbinden",
+        "description": "Deine anderen Geräte erhalten den Zugriff automatisch. Wenn du den Zugriff eines Geräts widerrufst, verliert es auch seinen SSH-Zugriff.",
+        "defaultOn": "Auf einem Cloud-Computer standardmäßig an.",
+        "defaultOff": "Standardmäßig aus.",
+        "descriptionWithDefault": "{{description}} {{defaultNote}}",
+        "aliasIntro": "Im Terminal auf deinen anderen Geräten: <command>{{command}}</command>",
+        "recordUnreadable": "Cindy kann den SSH-Zugriffsdatensatz dieses Computers nicht lesen und ändert deshalb vorerst nichts.",
+        "blocked": {
+          "REMOTE_LOGIN_OFF": "Die entfernte Anmeldung von macOS ist ausgeschaltet, deshalb können sich deine anderen Geräte noch nicht verbinden. Schalte „Entfernte Anmeldung“ unter Systemeinstellungen → Allgemein → Teilen ein.",
+          "SSHD_UNREACHABLE": "Auf diesem Computer läuft kein SSH-Server, deshalb können sich deine anderen Geräte noch nicht verbinden. Zum Installieren und Starten führe diesen Befehl im Terminal aus:",
+          "AUTHORIZED_KEYS_UNSUPPORTED": "Cindy kann die Datei mit den autorisierten SSH-Schlüsseln dieses Computers nicht ändern. Prüfe, ob ~/.ssh/authorized_keys ein Link, zu groß oder beschädigt ist."
+        },
+        "otherDistributions": "Installiere auf anderen Linux-Distributionen openssh-server und starte den Dienst sshd.",
+        "copyCommand": "Befehl kopieren",
+        "openSharingSettings": "Einstellungen „Teilen“ öffnen",
+        "copied": "Kopiert",
+        "copyFailed": "Kopieren fehlgeschlagen",
+        "listHeading": "Geräte mit SSH-Zugriff ({{count}})",
+        "listEmpty": "Noch keine Geräte. Deine anderen Geräte erscheinen hier, sobald sie online sind.",
+        "deviceMeta": "Mein Gerät · Automatisch erlaubt · {{time}}",
+        "manualMeta": "Hinzugefügter öffentlicher Schlüssel · {{fingerprint}}",
+        "todayAt": "Heute {{time}}",
+        "inactive": "Nicht wirksam",
+        "unknownDevice": "Unbekanntes Gerät",
+        "unnamedKey": "Unbenannter öffentlicher Schlüssel",
+        "remove": "Entfernen",
+        "removedKey": "Öffentlicher Schlüssel entfernt",
+        "removeKeyFailed": "Der öffentliche Schlüssel konnte nicht entfernt werden",
+        "removeDeviceConfirm": {
+          "heading": "SSH-Zugriff für {{name}} entfernen?",
+          "body": "Damit widerrufst du den Zugriff von {{name}} auf diesen Computer. Auch die Fernsteuerung wird widerrufen, und seine SSH-Sitzungen werden beendet. Auf seiner Gerätekarte kannst du „Dieses Gerät steuern“ später wieder erlauben.",
+          "bodyKeepsSessions": "Damit widerrufst du den Zugriff von {{name}} auf diesen Computer. Auch die Fernsteuerung wird widerrufen. Seine bereits offenen SSH-Sitzungen bleiben bestehen, bis du sie mit „Alle SSH-Sitzungen beenden“ beendest. Auf seiner Gerätekarte kannst du „Dieses Gerät steuern“ später wieder erlauben."
+        },
+        "deviceRemoved": "Zugriff von {{name}} widerrufen",
+        "deviceRemovedSessionsEnded": "Zugriff von {{name}} widerrufen. Beendete SSH-Sitzungen: {{count}}.",
+        "deviceRemovedSessionsLeft": "Zugriff von {{name}} widerrufen. Beendete SSH-Sitzungen: {{count}}. Weiterlaufende Sitzungen, deren Schlüssel nicht ermittelt werden konnte: {{unmapped}}. Um auch diese zu beenden, nutze „Alle SSH-Sitzungen beenden“.",
+        "deviceRemovedSessionsKept": "Zugriff von {{name}} widerrufen. Seine bereits offenen SSH-Sitzungen bleiben bestehen.",
+        "removeDeviceFailed": "Der SSH-Zugriff für {{name}} konnte nicht vollständig entfernt werden",
+        "addKey": "Öffentlichen Schlüssel hinzufügen",
+        "addKeyDialog": {
+          "heading": "Öffentlichen Schlüssel hinzufügen",
+          "body": "Füge eine Zeile mit einem öffentlichen ssh-ed25519-Schlüssel ein, zum Beispiel den Inhalt von ~/.ssh/id_ed25519.pub. Nur ed25519-Schlüssel ohne Optionen werden unterstützt.",
+          "keyField": "Öffentlicher Schlüssel",
+          "noteField": "Notiz (optional)",
+          "notePlaceholder": "Zum Beispiel: Büroserver",
+          "submit": "Schlüssel hinzufügen"
+        },
+        "addKeyErrors": {
+          "INVALID_PARAMS": "Das ist kein gültiger öffentlicher ssh-ed25519-Schlüssel. Füge eine einzelne ed25519-Schlüsselzeile ohne Optionen ein.",
+          "ALREADY_EXISTS": "Dieser öffentliche Schlüssel kann sich bereits mit diesem Computer verbinden.",
+          "PRECONDITION_FAILED": "Der öffentliche Schlüssel kann gerade nicht hinzugefügt werden. Versuche es später erneut.",
+          "SSH_ACCESS_KEY_LIMIT": "Du hast das Limit von {{max}} hinzugefügten öffentlichen Schlüsseln erreicht. Entferne einen, um einen weiteren hinzuzufügen.",
+          "INTERNAL": "Der öffentliche Schlüssel wurde nicht hinzugefügt."
+        },
+        "addedKey": "Öffentlicher Schlüssel hinzugefügt",
+        "endSessions": "Alle SSH-Sitzungen beenden",
+        "endSessionsConfirm": {
+          "heading": "Alle SSH-Sitzungen beenden?",
+          "body": "Damit werden alle SSH-Sitzungen des aktuellen Benutzers auf diesem Computer beendet, auch solche, die nicht über Cindy erlaubt wurden. Laufende Befehle werden unterbrochen.",
+          "action": "Alle Sitzungen beenden"
+        },
+        "sessionsEnded": "Beendete SSH-Sitzungen: {{count}}",
+        "sessionsUnsupported": "Dieser Computer kann SSH-Sitzungen noch nicht beenden",
+        "endSessionsFailed": "SSH-Sitzungen konnten nicht beendet werden",
+        "toggleFailed": "SSH-Zugriff konnte nicht geändert werden",
+        "device": {
+          "rowName": "SSH",
+          "copy": "Terminalbefehl kopieren",
+          "connect": "Verbinden",
+          "connected": "Mit {{name}} verbunden",
+          "restore": "Zu SSH-Remote-Hosts hinzufügen",
+          "restoreFailed": "{{name}} konnte nicht zu den SSH-Remote-Hosts hinzugefügt werden",
+          "userDeleted": "Du hast es aus den SSH-Remote-Hosts gelöscht.",
+          "needsUpdate": "Cindy-Update nötig: Cindy auf diesem Gerät unterstützt den SSH-Zugriff noch nicht.",
+          "controlOff": "„Steuern“ ist aus, deshalb richtet Cindy SSH für dieses Gerät nicht ein.",
+          "refused": "Dieses Gerät hat den SSH-Schlüssel dieses Computers nicht angenommen.",
+          "pending": "SSH wird eingerichtet…",
+          "unavailable": {
+            "off": "Nicht verfügbar: Auf diesem Gerät ist der SSH-Zugriff aus.",
+            "blocked": {
+              "SSHD_UNREACHABLE": "Nicht verfügbar: Der SSH-Server auf diesem Gerät läuft nicht.",
+              "REMOTE_LOGIN_OFF": "Nicht verfügbar: „Entfernte Anmeldung“ ist auf diesem Mac ausgeschaltet.",
+              "AUTHORIZED_KEYS_UNSUPPORTED": "Nicht verfügbar: Cindy kann die Datei mit den autorisierten SSH-Schlüsseln auf diesem Gerät nicht ändern.",
+              "PLATFORM_UNSUPPORTED": "Nicht verfügbar: Das System dieses Geräts unterstützt keinen SSH-Zugriff.",
+              "UNKNOWN": "Nicht verfügbar: Dieses Gerät kann gerade keine SSH-Verbindungen annehmen."
+            },
+            "revoked": "Nicht verfügbar: Dieses Gerät hat den Zugriff dieses Computers widerrufen.",
+            "removed": "Nicht verfügbar: Dieses Gerät gehört nicht mehr zu deinem Konto."
+          }
+        }
       }
     },
     "tina": {
@@ -11043,12 +11186,14 @@
       "fileCount_other": "{{count}} Dateien",
       "emptyTitle": "Noch keine Änderungen",
       "emptyDesc": "In dieser Sitzung wurden noch keine Dateien bearbeitet. Änderungen des Agents erscheinen hier.",
+      "emptyDescSvn": "Die versionierten Dateien entsprechen ihrer SVN-Basisrevision.",
+      "svnSelectFile": "Wähle eine Datei aus, um ihre Änderungen zu sehen.",
       "emptyDescGit": "Der aktuelle Git-Worktree enthält weder gestagte noch ungestagte Änderungen.",
       "filterEmptyTitle": "Keine Änderungen mit diesem Filter",
-      "filterEmptyDesc": "Mit dem aktuellen Filter oder den aktuellen Einstellungen sind keine Git-Änderungen sichtbar.",
+      "filterEmptyDesc": "Mit dem aktuellen Filter oder den aktuellen Einstellungen sind keine Änderungen sichtbar.",
       "noSessionTitle": "Keine Sitzung",
       "noSessionDesc": "Wähle eine lokale Sitzung aus, um die Änderungen in ihrem Git-Worktree zu prüfen.",
-      "loadingTitle": "Git-Änderungen werden gelesen",
+      "loadingTitle": "Änderungen werden gelesen",
       "loadingDesc": "Das Panel zeigt die bisherigen Inhalte, bis die Aktualisierung abgeschlossen ist.",
       "errorTitle": "Änderungen konnten nicht gelesen werden",
       "refresh": "Aktualisieren",
@@ -11326,6 +11471,10 @@
         "non-git": {
           "title": "Kein Git-Repository",
           "desc": "Das aktuelle Arbeitsverzeichnis enthält kein nutzbares Git-Repository."
+        },
+        "svn-unavailable": {
+          "title": "SVN nicht verfügbar",
+          "desc": "Installiere den Subversion-Kommandozeilenclient, um die Arbeitskopie zu prüfen."
         },
         "git-unavailable": {
           "title": "Git nicht verfügbar",
@@ -15446,7 +15595,11 @@
           "description": "Erlaube den Mikrofonzugriff und klicke dann erneut auf Spracheingabe.",
           "confirm": "Berechtigung erteilen",
           "cancel": "Abbrechen"
-        }
+        },
+        "rewriteSelected": "Per Sprache umschreiben",
+        "rewriteSelectedTooltip": "Sprich eine Anweisung zum Umschreiben des markierten Texts (bei Fehlern bleibt das Original erhalten)",
+        "rewriteSelectedAria": "Markierten Text per Sprache umschreiben",
+        "rewriteFailed": "Das Umschreiben per Sprache wurde nicht abgeschlossen; dein markierter Text blieb unverändert."
       },
       "remoteSwitchFailed": "Einstellung auf entferntem Gerät konnte nicht geändert werden; nicht angewendet",
       "switchFailed": "Einstellung konnte nicht geändert werden; nicht angewendet",
@@ -20963,6 +21116,8 @@
     },
     "errors": {
       "piStartupCloudFile": "Eine nur in der Cloud verfügbare Anweisungsdatei verzögert möglicherweise den Start von Pi: {{path}}. Lade diese Datei im Finder herunter, warte, bis sie lokal verfügbar ist, und versuche es erneut. Die Zeitüberschreitung kann eine andere Ursache haben.",
+      "remoteEngineMissing": "Auf dem entfernten Computer ist keine Engine verfügbar. Installiere dort eine Engine, starte Cindy neu und versuche es erneut.",
+      "remoteCapabilityUnavailable": "Der aktuelle Server oder Computer unterstützt diese Aktion noch nicht.",
       "hostProfileInUseByDesktop": "Diese Daten werden von der eigenständig laufenden Cindy-Desktop-App verwendet. Beende sie und sende dann erneut.",
       "hostProfileInUseByDesktopAtStart": "Diese Daten werden von der eigenständig laufenden Cindy-Desktop-App verwendet, daher wurde der Cindy-Hintergrunddienst nicht gestartet. Beende sie, starte den Cindy-Hintergrunddienst neu und öffne dann dieses Cindy-Fenster erneut.",
       "hostProfileInUseByDesktopRetry": "Diese Daten werden von der eigenständig laufenden Cindy-Desktop-App verwendet, daher ist das gerade nicht möglich. Beende sie und versuche es dann erneut.",
@@ -23678,10 +23833,10 @@
   },
   "openAiAccountGroup": {
     "removeDescription": "Diese Verbindung erhält keine neuen Aufgaben aus der Gruppe. Laufende Aufgaben bleiben auf dieser Verbindung.",
-    "mergeDescription": "Über {{target}} gestartete neue Aufgaben können beide Anbieter nutzen. Anmeldungen, Schlüssel und bestehende Aufgaben bleiben am bisherigen Ort. Vor der Verknüpfung testet Cindy den API-Schlüssel von {{apiKey}}.",
+    "mergeDescription": "Über {{target}} gestartete neue Aufgaben werden den verfügbaren Mitgliedern zugeteilt. Anmeldungen, Schlüssel und bestehende Aufgaben bleiben am bisherigen Ort. Cindy testet den API-Schlüssel von {{apiKey}}. Fehlendes Guthaben oder ein Abrechnungslimit verhindern das Hinzufügen nicht, aber bis zur Wiederherstellung der Verfügbarkeit werden keine Aufgaben automatisch zugeteilt.",
     "modelUnavailable": "Diese Verbindung kann das ausgewählte Testmodell nicht verwenden. Ein erneuter Test kann ein anderes Modell ausprobieren.",
     "noTestModel": "Kein konfiguriertes Modell ist zum Testen verfügbar. Prüfe, welche Modelle dein OpenAI-Projekt nutzen darf, und aktualisiere die Modellliste dieser Verbindung.",
-    "billingPaused": "Die Zuteilung ist wegen fehlenden Guthabens oder eines Abrechnungslimits pausiert.",
+    "billingPaused": "Die automatische Zuteilung ist wegen fehlenden Guthabens oder eines Abrechnungslimits pausiert.",
     "title": "Kontogruppe",
     "testPassed": "Test erfolgreich",
     "refresh": "Kontingent aktualisieren"
@@ -23923,7 +24078,15 @@
       "exceptionImage": "Die Nachricht enthält Bilder, daher wurden nur Quellen berücksichtigt, die Bilder sehen können",
       "exceptionImageFallback": "Die Nachricht enthält Bilder, aber keine Quelle kann Bilder sehen – daher wie üblich gewählt",
       "exceptionHours": "In diesem Zeitraum wird stattdessen „{{name}}“ verwendet",
-      "separator": "; "
+      "separator": "; ",
+      "usageHabit": "Basierend auf deiner üblichen Nutzung bevorzugt gewählt",
+      "usageHabitQuota": "Basierend auf deiner üblichen Nutzung bevorzugt gewählt (noch {{left}} % Kontingent)",
+      "autoBalance": "Übernimmt Last, da andere Quellen knapp oder ausgelastet sind",
+      "autoBalanceQuota": "Nach Kontingent und Auslastung bevorzugt gewählt (noch {{left}} % Kontingent)",
+      "lessBusy": "Andere Quellen führen Aufgaben aus, daher startet diese freie Quelle zuerst",
+      "paygFallback": "Abos und geteilte Quellen nicht verfügbar – Ausweichen auf nutzungsbasierte Quelle",
+      "paygReserve": "Nutzungsbasierte Reserve; wird nur genutzt, wenn andere Quellen ausfallen",
+      "standbyQuotaNeutral": "Noch {{left}} % Kontingent, Zurücksetzung am {{reset}} – diesmal nicht gewählt"
     },
     "settings": {
       "autoSwitch": {
@@ -23958,6 +24121,8 @@
       "sourcesFull": "Eine Route fasst bis zu {{count}} Quellen.",
       "addSource": "Modellroute hinzufügen",
       "chooseModel": "Modell auswählen",
+      "editSource": "Quelle bearbeiten",
+      "duplicateSource": "Diese Kombination aus Quelle, Modell und Ausführungsumgebung ist bereits in dieser Route vorhanden.",
       "notConnected": "Nicht verbunden",
       "moveUp": "Nach oben",
       "moveDown": "Nach unten",
