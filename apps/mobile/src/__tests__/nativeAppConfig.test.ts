@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -659,6 +660,63 @@ describe('mobile native app config', () => {
         'android.permission.READ_MEDIA_VISUAL_USER_SELECTED',
       ]),
     );
+  });
+
+  // Unit. 入口是 app.config.js 解析出的真实插件表,以及 with-android-install-location 在
+  // Expo 模板真实清单上注册的 manifest mod。可观察结果是生成的 AndroidManifest.xml:
+  // 根元素带 android:installLocation="auto",系统「设置 → 应用 → 存储」才会出现「更改」,
+  // 用户才能把应用移到 SD 卡;其余内容与不装该插件时逐字节相同。回归:缺少这个声明时
+  // 系统不提供移动入口,且只能靠新安装包修复(JS 热更补不上)。
+  it('declares the Android app movable to SD card on a clean and a repeated prebuild', async () => {
+    const { XML } = require('@expo/config-plugins') as {
+      XML: {
+        parseXMLAsync: (xml: string) => Promise<unknown>;
+        format: (xml: unknown) => string;
+      };
+    };
+    const template = execFileSync(
+      'tar',
+      [
+        '-xOf',
+        resolve(dirname(require.resolve('expo/package.json')), 'template.tgz'),
+        'package/android/app/src/main/AndroidManifest.xml',
+      ],
+      { encoding: 'utf8' },
+    );
+    const buildConfig = require(resolve(process.cwd(), 'app.config.js'));
+    // 插件必须真的登记进配置,否则 prebuild 不会执行它。
+    expect(buildConfig().plugins).toContain(
+      './plugins/with-android-install-location',
+    );
+    const plugin = require(
+      resolve(process.cwd(), 'plugins/with-android-install-location.js'),
+    );
+
+    const config = plugin({
+      name: 'Cindy',
+      slug: 'xdt-maker-mobile',
+      version: '0.1.0',
+    });
+    const modRequest = { platform: 'android', modName: 'manifest', introspect: true };
+    const clean = await config.mods.android.manifest({
+      ...config,
+      modResults: await XML.parseXMLAsync(template),
+      modRequest,
+    });
+    const repeated = await config.mods.android.manifest({
+      ...config,
+      modResults: clean.modResults,
+      modRequest,
+    });
+    // 除新增的根属性外,清单其余内容与 Expo 原样写出的一致;重复 prebuild 结果不变。
+    const withoutPlugin = XML.format(await XML.parseXMLAsync(template));
+    expect(XML.format(clean.modResults)).toBe(
+      withoutPlugin.replace(
+        /^<manifest([^>]*)>/,
+        '<manifest$1 android:installLocation="auto">',
+      ),
+    );
+    expect(XML.format(repeated.modResults)).toBe(XML.format(clean.modResults));
   });
 
   it('keeps Metro React resolution on the mobile app dependency', () => {

@@ -89,6 +89,7 @@
         }
       ],
       "./plugins/with-android-release-optimization",
+      "./plugins/with-android-install-location",
       [
         "expo-splash-screen",
         {

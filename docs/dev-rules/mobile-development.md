@@ -679,6 +679,36 @@ SDK 规则随依赖一起进入应用的最终 R8 配置，不在应用侧重复
 升级 SDK 时核对其 AAR/JAR 的 consumer rules、应用的最终 `configuration.txt` 和 release
 运行结果。共享的 Expo 配置也可能改变 iOS 指纹，冷更范围以指纹比对为准。
 
+## Android 安装位置
+
+`plugins/with-android-install-location.js` 在每次 prebuild 时给 `<manifest>` 根元素写入
+`android:installLocation="auto"`。应用不能搬动自己的安装包：不声明这个属性时系统只把它装在
+手机内存，也不提供移动入口；声明后，支持该功能的系统才会在「设置 → 应用 → Cindy → 存储」
+里提供「更改」，由用户自己把应用移到 SD 卡或移回。Cindy 不提供应用内的移动入口。
+
+取 `auto` 而不是 `preferExternal`：`auto` 不表达安装位置偏好，正常情况下照旧装在手机内存，
+只有用户在系统设置里手动移动才变化；`preferExternal` 会向系统请求优先装到 SD 卡。
+
+装在 SD 卡上期间的代价由动手移动的用户承担。按 Android 官方文档，卡被卸载时装在卡上的应用
+会被立即结束并暂时消失，其中的服务不会自动重启、桌面小组件会被移除。Cindy 有前台服务
+（`cindy-chat-notifications`）和桌面小组件（`cindy-usage-widgets`），所以不主动把应用放到
+SD 卡上，默认安装位置保持不变。
+
+入口是否出现由系统和存储卡决定，只有插卡真机能验证。2026-11-29 在三星 SM-G9750
+（Android 12，便携式 SD 卡）上对照实测：不带该声明的安装包，存储页没有「更改」；带上之后
+出现「更改 → 更改存储位置（手机内存 / SD 卡）」，选 SD 卡后系统要求验证锁屏图案才开始移动，
+这一步只能由机主完成，Cindy 自己被移动后的表现尚未验证。未插卡的 HONOR 与「格式化为
+内部存储」的卡未验证。
+
+移动只搬应用包，不搬应用数据：同一台三星上已经移到卡上的十个应用（微信、QQ、ES 文件
+浏览器等）应用包在 `/mnt/asec/` 的只读容器里，`dataDir` 仍是 `/data/user/0/<包名>`。系统的
+「导出…及其数据」提示与实际不符，实际行为与 Android 官方文档对便携式存储的说法一致。
+
+这项声明只改 Android 清单，但共享的 Expo 配置和插件文件是双端的指纹输入：iOS 与 Android 的
+runtime fingerprint 都会变化，变化项只有 `expoConfig` 与新增的插件文件，iOS 原生产物不变。须随
+下一次双端原生包交付；未升级的安装照旧没有移动入口，JS 侧没有需要探测的新原生能力。
+回归：`src/__tests__/nativeAppConfig.test.ts`。
+
 ## Android 掌机模式
 
 含 `cindy-handheld` 原生模块的 Android 包在「设置 → 掌机 → 掌机模式」提供入口，默认关闭。
