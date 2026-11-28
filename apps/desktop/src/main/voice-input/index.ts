@@ -248,12 +248,7 @@ type VoiceInputReadiness = {
   settingsTab: 'api-keys' | 'connections' | 'providers';
   error?: string;
   authErrorReason?: string;
-  failureReason?:
-    | 'custom-asr-config-missing'
-    | 'custom-asr-key-missing'
-    | 'codex-realtime-unsupported'
-    | 'local-asr-model-missing'
-    | 'local-asr-unsupported';
+  failureReason?: 'custom-asr-config-missing' | 'custom-asr-key-missing' | 'codex-realtime-unsupported';
 };
 
 type VoiceInputRefinerReadiness = {
@@ -1541,6 +1536,15 @@ export async function prewarmVoiceInputProvider(options?: {
   /** True only when triggered by an explicit user press/shortcut keydown. */
   pressTriggered?: boolean;
 }): Promise<void> {
+  if (resolveOfflineVoiceInputMode() === 'always') {
+    // Always-local dictation never opens a cloud session; only load the model.
+    void getLocalAsrService().warm(resolveAsrLanguageHint(options?.sourceLanguage)).catch((error) => {
+      log.debug('offline voice model warm failed (non-fatal)', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+    return;
+  }
   if (options?.pressTriggered) {
     void prewarmManagedVoiceInputOnPress(options);
   }
@@ -1652,9 +1656,6 @@ export async function prewarmVoiceInputProvider(options?: {
           }
         }
       }
-      if (byokMode && profile.mode === 'local-offline' && getLocalAsrService().isReady()) {
-        await getLocalAsrService().warm(asrLanguageHint);
-      }
       // BYOK notes: LiteLLM batch / ElevenLabs direct read env-var keys
       // synchronously — nothing to warm at their provider layer. Volcengine
       // SAUC must not keep a warm idle session (the gateway reaps sessions
@@ -1701,23 +1702,8 @@ async function getAsrProfileCredentialReadiness(profile: VoiceInputAsrProfile): 
   // Mirror the pre-managed-migration readiness checks per auth kind. The
   // managed voice service is deliberately not consulted here — no cross-mode
   // fallback in either direction.
-  if (profile.auth === 'local' || profile.mode === 'local-offline') {
-    const localStatus = getLocalAsrService().getStatus();
-    if (!localStatus.supported) {
-      return {
-        ok: false,
-        error: 'Local offline speech recognition is not supported on this platform.',
-        failureReason: 'local-asr-unsupported',
-      };
-    }
-    if (!localStatus.ready) {
-      return {
-        ok: false,
-        error: profile.missingCredentialMessage,
-        failureReason: 'local-asr-model-missing',
-      };
-    }
-    return { ok: true };
+  if (profile.mode === 'local-offline') {
+    return getLocalAsrService().isReady() ? { ok: true } : { ok: false, error: profile.missingCredentialMessage };
   }
 
   if (profile.id === 'custom-realtime-asr') {
@@ -1788,17 +1774,41 @@ function toVoiceInputReadiness(
   };
 }
 
+const LOCAL_ASR_PROVIDER_KIND: VoiceInputProviderKind = 'local-sherpa-onnx';
+
+/**
+ * How offline recognition takes part in the next dictation. It only counts
+ * once the user turned it on and the model is downloaded: until then
+ * dictation behaves exactly as before, even with "always local" selected.
+ */
+function resolveOfflineVoiceInputMode(): 'off' | 'fallback' | 'always' {
+  const settings = voiceInputDataStore.getSettings();
+  if (!settings.offlineAsrEnabled || !getLocalAsrService().isReady()) return 'off';
+  return settings.offlineAsrAlwaysLocal ? 'always' : 'fallback';
+}
+
 // Chain-aware readiness: the reported provider is the first chain entry whose
 // credentials are ready (cooldown-aware order), which is also the provider a
 // new dictation will try first. When nothing on the chain is ready, report
 // the user-selected primary's failure so settings deep-links stay accurate.
 async function getVoiceInputReadiness(): Promise<VoiceInputReadiness> {
   const serviceMode: VoiceInputServiceMode = isVoiceInputByokMode() ? 'byok' : 'cindy';
+  const offlineMode = resolveOfflineVoiceInputMode();
+  const localReadiness = () => toVoiceInputReadiness(
+    LOCAL_ASR_PROVIDER_KIND,
+    getVoiceInputAsrProfile(LOCAL_ASR_PROVIDER_KIND),
+    { ok: true },
+    serviceMode,
+  );
+  if (offlineMode === 'always') return localReadiness();
   for (const kind of resolveVoiceInputAsrChain()) {
     const profile = getVoiceInputAsrProfile(kind);
     const credential = await getAsrProfileCredentialReadiness(profile);
     if (credential.ok) return toVoiceInputReadiness(kind, profile, credential, serviceMode);
   }
+  // No cloud service is usable (signed out, no key, service unreachable):
+  // dictation still works on this computer.
+  if (offlineMode === 'fallback') return localReadiness();
   const primary = resolveVoiceInputProviderKind();
   const primaryProfile = getVoiceInputAsrProfile(primary);
   return toVoiceInputReadiness(
@@ -2121,7 +2131,7 @@ async function buildVoiceInputModelSelectionIpcResult(
   const readiness = await refreshVoiceInputReadinessCache(`model-selection:${reason}`);
   return {
     selection,
-    asrProfiles: getVoiceInputAsrProfiles().map((profile) => ({
+    asrProfiles: getVoiceInputAsrProfiles().filter((profile) => profile.mode !== 'local-offline').map((profile) => ({
       id: profile.id as VoiceInputProviderKind,
       model: profile.model,
       mode: profile.mode,
@@ -2144,24 +2154,18 @@ async function createVoiceInputProvider(
   voiceContext?: CindyVoiceRunContext,
 ): Promise<AsrProvider> {
   const profile = getVoiceInputAsrProfile(provider);
-  if (voiceContext && !isManagedVoiceAsrProfile(profile)) {
-    throw new Error(CINDY_VOICE_SERVICE_UNAVAILABLE_MESSAGE);
-  }
+  // Offline recognition runs on this computer in either service mode; it is
+  // only ever added by settings, as the last resort or the only candidate.
   if (profile.mode === 'local-offline') {
-    if (!isVoiceInputByokMode()) {
-      throw new Error(CINDY_VOICE_SERVICE_UNAVAILABLE_MESSAGE);
-    }
     const localAsr = getLocalAsrService();
-    if (!localAsr.supported) {
-      throw new Error('Local offline speech recognition is not supported on this platform.');
-    }
-    if (!localAsr.isReady()) {
-      throw new Error(profile.missingCredentialMessage);
-    }
+    if (!localAsr.isReady()) throw new Error(profile.missingCredentialMessage);
     return new LocalSherpaAsrProvider({
       engine: localAsr.getEngine(),
       language: sourceLanguage,
     });
+  }
+  if (voiceContext && !isManagedVoiceAsrProfile(profile)) {
+    throw new Error(CINDY_VOICE_SERVICE_UNAVAILABLE_MESSAGE);
   }
 
   if (provider === 'custom-realtime-asr') {
@@ -2345,6 +2349,15 @@ export function registerVoiceInputIpc(): void {
   registerVoiceSpeakerFilterIpc();
   registerVoiceLocalAsrIpc(() => {
     void refreshVoiceInputReadinessCache('local-asr-model-changed');
+  });
+  voiceInputDataStore.onSettingsUpdated((before, after) => {
+    if (
+      before.offlineAsrEnabled === after.offlineAsrEnabled
+      && before.offlineAsrAlwaysLocal === after.offlineAsrAlwaysLocal
+    ) return;
+    // Turning offline input off frees the model's memory right away.
+    if (!after.offlineAsrEnabled) getLocalAsrService().releaseEngine('offline_disabled');
+    void refreshVoiceInputReadinessCache('offline-asr-settings-changed');
   });
   let pendingDictationStarts = 0;
   registerVoiceConversationIpc({
@@ -2661,11 +2674,17 @@ export function registerVoiceInputIpc(): void {
         authErrorReason: readiness.auth === 'codex' ? readiness.authErrorReason : undefined,
       };
     }
-    const shouldRefine = payload?.refinementEnabled !== false;
     // Explicit service mode: managed Cindy voice service by default; the
     // user's own credentials only when they opted into BYOK in settings. The
     // two planes never fall back into each other.
     const useCindyVoiceService = !isVoiceInputByokMode();
+    // Offline recognition: off, last resort after the cloud chain, or the only
+    // candidate. Managed refinement rides on the cloud ASR session, so
+    // always-local dictation with the Cindy service stays unrefined (the
+    // model's own punctuation); BYOK refiners are independent and still run.
+    const offlineMode = resolveOfflineVoiceInputMode();
+    const alwaysLocal = offlineMode === 'always';
+    const shouldRefine = payload?.refinementEnabled !== false && !(alwaysLocal && useCindyVoiceService);
     // Refiner fallback chain: credential-ready profiles in runtime priority
     // order. The built-in default is readiness-aware (Codex ready: Codex →
     // Kimi; Codex unavailable: LiteLLM GPT → Kimi), then cooldown-aware.
@@ -2683,7 +2702,7 @@ export function registerVoiceInputIpc(): void {
       shouldRefine
         ? resolveVoiceInputRefinerChainForRuntime(useCindyVoiceService)
         : Promise.resolve({ refinerChainProfiles: [], refinerReadinessList: [], readyRefinerProfiles: [] }),
-      resolveStartableAsrChain(),
+      alwaysLocal ? Promise.resolve([]) : resolveStartableAsrChain(),
     ]);
     if (!isStartCurrent()) {
       unregisterActiveInlineVoiceInputWebContents(event.sender.id);
@@ -2721,7 +2740,10 @@ export function registerVoiceInputIpc(): void {
     // chain. Construction is lazy — providers beyond the first are only
     // instantiated when an earlier candidate fails to connect.
     const effectiveRefinerProfile = readyRefinerProfiles[0] ?? null;
-    if (startableAsrChain.length === 0) {
+    const asrChain: VoiceInputProviderKind[] = offlineMode === 'off'
+      ? startableAsrChain
+      : [...startableAsrChain, LOCAL_ASR_PROVIDER_KIND];
+    if (asrChain.length === 0) {
       discardManagedVoiceInputPressPrewarm('no_asr_provider');
       log.warn(useCindyVoiceService
         ? 'no managed ASR provider is available'
@@ -2735,7 +2757,7 @@ export function registerVoiceInputIpc(): void {
     // BYOK mode must never allocate a managed voice-server session even when
     // the service is reachable — the user explicitly chose their own
     // credential plane.
-    const claimedPrewarm = useCindyVoiceService && isCindyVoiceServiceReady()
+    const claimedPrewarm = useCindyVoiceService && !alwaysLocal && isCindyVoiceServiceReady()
       ? claimManagedVoiceInputPressPrewarm({
           ownerScopeKey,
           asrLanguageHint,
@@ -2744,7 +2766,7 @@ export function registerVoiceInputIpc(): void {
         })
       : (discardManagedVoiceInputPressPrewarm('byok_or_unready'), null);
     const voiceContext = claimedPrewarm?.voiceContext
-      ?? (useCindyVoiceService && isCindyVoiceServiceReady()
+      ?? (useCindyVoiceService && !alwaysLocal && isCindyVoiceServiceReady()
         ? new CindyVoiceRunContext(
             asrLanguageHint,
             // Managed refinement delegates model choice and failover to
@@ -2758,8 +2780,9 @@ export function registerVoiceInputIpc(): void {
       provider = claimedPrewarm.provider;
     } else {
       try {
-        provider = new FallbackAsrProvider(startableAsrChain.map((kind) => ({
+        provider = new FallbackAsrProvider(asrChain.map((kind) => ({
           kind,
+          lastResort: kind === LOCAL_ASR_PROVIDER_KIND,
           create: () => {
             if (!isStartCurrent()) throw new Error(invalidStart.error);
             // BYOK live 谓词(PR #744 review 第二十一/二十五轮):后备转写档在前一档
@@ -3023,7 +3046,7 @@ export function registerVoiceInputIpc(): void {
         providerModel: provider.activeProviderKind
           ? resolveVoiceInputProviderModel(provider.activeProviderKind)
           : readiness.providerModel,
-        asrChain: startableAsrChain,
+        asrChain,
         refiner: refiner ? effectiveRefinerProfile?.model : undefined,
         refinerProvider: refiner ? effectiveRefinerProfile?.id : undefined,
         refinerChain: refiner ? readyRefinerProfiles.map((profile) => profile.id) : undefined,

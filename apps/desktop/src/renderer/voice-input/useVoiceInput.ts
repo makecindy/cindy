@@ -2188,12 +2188,6 @@ export function useVoiceInput(
         case 'codex-realtime-unsupported':
           readinessError = t('settings.voiceInput.serviceSource.credentialError.codexRealtimeUnsupported');
           break;
-        case 'local-asr-model-missing':
-          readinessError = t('settings.voiceInput.serviceSource.credentialError.localAsrModelMissing');
-          break;
-        case 'local-asr-unsupported':
-          readinessError = t('settings.voiceInput.serviceSource.credentialError.localAsrUnsupported');
-          break;
       }
       const authErrorReason = guards.readiness.authErrorReason;
       if (guards.readiness.auth === 'codex' && authErrorReason && isCodexSessionExpiredError(authErrorReason)) {

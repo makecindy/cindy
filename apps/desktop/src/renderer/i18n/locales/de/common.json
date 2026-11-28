@@ -3106,7 +3106,8 @@
         "refinement": "Nachbearbeitung",
         "preferences": "Einstellungen",
         "usageData": "Nutzung",
-        "speakerFilter": "Stimmabdruckfilter"
+        "speakerFilter": "Stimmabdruckfilter",
+        "offlineAsr": "Offline-Erkennung"
       },
       "serviceSource": {
         "label": "Sprachdienst",
@@ -3188,8 +3189,7 @@
           "gatewayKey": "Dein KI-Gateway muss diese Echtzeit-ASR-Route unterstützen",
           "codexLogin": "Verwendet deine Codex-Anmeldung",
           "elevenlabsKey": "Verwendet deinen ElevenLabs-Schlüssel (Umgebungsvariable)",
-          "codexRealtimeUnsupported": "Nicht verfügbar: Die Codex-Anmeldung ist kein Zugangsnachweis für OpenAI API Realtime",
-          "localOffline": "Läuft offline auf diesem Gerät (kein Konto oder API-Schlüssel erforderlich)"
+          "codexRealtimeUnsupported": "Nicht verfügbar: Die Codex-Anmeldung ist kein Zugangsnachweis für OpenAI API Realtime"
         },
         "credentialError": {
           "gatewayMissing": "Kein KI-Gateway-Schlüssel gefunden; dieses Modell ist nicht verfügbar.",
@@ -3197,24 +3197,10 @@
           "elevenlabsMissing": "Kein ElevenLabs-Schlüssel konfiguriert (Umgebungsvariable); dieses Modell ist nicht verfügbar.",
           "customAsrConfigMissing": "Vervollständige und speichere die Einstellungen des Echtzeit-ASR-Dienstes, bevor du die Spracheingabe startest.",
           "customAsrKeyMissing": "Füge einen API-Schlüssel für den benutzerdefinierten Echtzeit-ASR-Dienst hinzu und speichere ihn.",
-          "codexRealtimeUnsupported": "Die Codex-Anmeldung kann nicht für die Echtzeit-Spracherkennung verwendet werden. Wähle einen unterstützten ASR-Dienst.",
-          "localAsrModelMissing": "Wähle zuerst einen lokalen sherpa-onnx-ASR-Modellordner für die Offline-Spracheingabe aus.",
-          "localAsrUnsupported": "Lokale Offline-Spracherkennung wird auf dieser Computerarchitektur nicht unterstützt."
+          "codexRealtimeUnsupported": "Die Codex-Anmeldung kann nicht für die Echtzeit-Spracherkennung verwendet werden. Wähle einen unterstützten ASR-Dienst."
         },
         "manageProviders": "Modellanbieter öffnen",
-        "reset": "Auf Standard zurücksetzen",
-        "localAsr": {
-          "optionLabel": "Lokale Offline-Spracherkennung (sherpa-onnx)",
-          "optionDescription": "ONNX-Erkennung auf dem Gerät; funktioniert komplett offline ohne Konto oder API-Schlüssel",
-          "notice": "Wähle einen lokalen sherpa-onnx-Modellordner (SenseVoice, Paraformer, Whisper oder Transducer mit tokens.txt und .onnx-Gewichten). Audio bleibt auf diesem Computer.",
-          "modelDirLabel": "Lokaler Modellordner",
-          "readyStatus": "Bereit · {{kind}} ({{folder}})",
-          "unsupportedStatus": "Auf dieser Plattform nicht unterstützt",
-          "notConfiguredStatus": "Noch kein Modellordner ausgewählt",
-          "clearFolder": "Entfernen",
-          "chooseFolder": "Modellordner wählen",
-          "invalidFolder": "Dieser Ordner enthält kein unterstütztes sherpa-onnx-Modell (tokens.txt und .onnx-Dateien)."
-        }
+        "reset": "Auf Standard zurücksetzen"
       },
       "historyToggle": {
         "show": "Letzten Verlauf anzeigen",
@@ -3510,6 +3496,32 @@
             "failed": "Das Stimmprofil konnte nicht erstellt werden. Versuche es erneut.",
             "microphone": "Das Mikrofon kann nicht verwendet werden. Prüfe die Mikrofonberechtigung und das Gerät.",
             "noAudio": "Das Mikrofon hat keinen Ton aufgenommen. Prüfe das Gerät und versuche es erneut."
+          }
+        }
+      },
+      "offlineAsr": {
+        "label": "Offline-Spracherkennung",
+        "hint": "Wenn Netzwerk oder Sprachdienst nicht verfügbar sind, wird deine Sprache auf diesem Computer erkannt.",
+        "ariaLabel": "Offline-Spracherkennung umschalten",
+        "unsupported": "Das System dieses Computers unterstützt die Offline-Spracherkennung noch nicht.",
+        "privacy": "Die Offline-Erkennung läuft auf diesem Computer, deine Stimme wird nicht hochgeladen. Modell: SenseVoice-Small von FunAudioLLM.",
+        "actionFailed": "Etwas ist schiefgelaufen. Versuche es später erneut.",
+        "alwaysLocal": {
+          "label": "Immer auf diesem Computer erkennen",
+          "hint": "Deine Stimme wird immer auf diesem Computer erkannt und nie in die Cloud gesendet. Mit dem Cindy-Dienst ist die Sprachüberarbeitung in diesem Modus aus.",
+          "ariaLabel": "Immer auf diesem Computer erkennen umschalten"
+        },
+        "model": {
+          "needed": "Erfordert den Download eines Erkennungsmodells von etwa {{size}}.",
+          "download": "Herunterladen",
+          "downloading": "Erkennungsmodell wird heruntergeladen ({{done}} / {{total}})",
+          "cancel": "Abbrechen",
+          "retry": "Erneut versuchen",
+          "failed": {
+            "network": "Das Erkennungsmodell konnte nicht heruntergeladen werden. Prüfe dein Netzwerk und versuche es erneut.",
+            "disk": "Das Erkennungsmodell konnte nicht gespeichert werden. Prüfe den Speicherplatz und versuche es erneut.",
+            "checksum": "Das heruntergeladene Erkennungsmodell hat die Prüfung nicht bestanden. Versuche es erneut.",
+            "unavailable": "Das Erkennungsmodell ist gerade nicht verfügbar. Versuche es später erneut."
           }
         }
       }

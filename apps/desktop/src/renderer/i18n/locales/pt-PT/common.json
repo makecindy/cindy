@@ -3144,7 +3144,8 @@
         "refinement": "Aperfeiçoamento",
         "preferences": "Preferências",
         "usageData": "Utilização",
-        "speakerFilter": "Filtro de impressão vocal"
+        "speakerFilter": "Filtro de impressão vocal",
+        "offlineAsr": "Reconhecimento offline"
       },
       "serviceSource": {
         "label": "Serviço de voz",
@@ -3226,8 +3227,7 @@
           "gatewayKey": "Requer que o seu gateway de IA suporte esta rota ASR em tempo real",
           "codexLogin": "Usa a sua sessão do Codex",
           "elevenlabsKey": "Usa a sua chave ElevenLabs (variável de ambiente)",
-          "codexRealtimeUnsupported": "Indisponível: a sessão do Codex não é uma credencial OpenAI API Realtime",
-          "localOffline": "Executa offline neste dispositivo (sem conta nem chave de API)"
+          "codexRealtimeUnsupported": "Indisponível: a sessão do Codex não é uma credencial OpenAI API Realtime"
         },
         "credentialError": {
           "gatewayMissing": "Não foi encontrada nenhuma chave do gateway de IA; este modelo está indisponível.",
@@ -3235,24 +3235,10 @@
           "elevenlabsMissing": "Não foi configurada nenhuma chave ElevenLabs (variável de ambiente); este modelo está indisponível.",
           "customAsrConfigMissing": "Preencha e guarde as definições do serviço ASR em tempo real antes de iniciar a entrada de voz.",
           "customAsrKeyMissing": "Adicione e guarde uma chave de API para o serviço ASR em tempo real personalizado.",
-          "codexRealtimeUnsupported": "A sessão do Codex não pode ser usada para reconhecimento de voz em tempo real. Escolha um serviço ASR suportado.",
-          "localAsrModelMissing": "Selecione uma pasta de modelo ASR sherpa-onnx local antes de iniciar a entrada de voz offline.",
-          "localAsrUnsupported": "O reconhecimento de voz offline local não é compatível com esta arquitetura."
+          "codexRealtimeUnsupported": "A sessão do Codex não pode ser usada para reconhecimento de voz em tempo real. Escolha um serviço ASR suportado."
         },
         "manageProviders": "Abrir fornecedores de modelos",
-        "reset": "Repor predefinição",
-        "localAsr": {
-          "optionLabel": "Reconhecimento local offline (sherpa-onnx)",
-          "optionDescription": "Reconhecimento ONNX no dispositivo; funciona totalmente offline sem conta nem chave de API",
-          "notice": "Escolha uma pasta local de modelo sherpa-onnx (SenseVoice, Paraformer, Whisper ou Transducer com tokens.txt e ficheiros .onnx). O áudio permanece neste computador.",
-          "modelDirLabel": "Pasta do modelo local",
-          "readyStatus": "Pronto · {{kind}} ({{folder}})",
-          "unsupportedStatus": "Não compatível nesta plataforma",
-          "notConfiguredStatus": "Nenhuma pasta de modelo selecionada",
-          "clearFolder": "Limpar",
-          "chooseFolder": "Escolher pasta do modelo",
-          "invalidFolder": "Esta pasta não contém um modelo sherpa-onnx compatível (tokens.txt e ficheiros .onnx)."
-        }
+        "reset": "Repor predefinição"
       },
       "historyToggle": {
         "show": "Mostrar histórico recente",
@@ -3548,6 +3534,32 @@
             "failed": "Não foi possível criar a impressão vocal. Tente novamente.",
             "microphone": "Não é possível utilizar o microfone. Verifique a permissão do microfone e o dispositivo.",
             "noAudio": "Não foi recebido som do microfone. Verifique o dispositivo e tente novamente."
+          }
+        }
+      },
+      "offlineAsr": {
+        "label": "Reconhecimento de voz offline",
+        "hint": "Quando a rede ou o serviço de voz não estiverem disponíveis, a sua fala é reconhecida neste computador.",
+        "ariaLabel": "Ativar ou desativar o reconhecimento de voz offline",
+        "unsupported": "O sistema deste computador ainda não suporta o reconhecimento de voz offline.",
+        "privacy": "O reconhecimento offline é feito neste computador e a sua voz nunca é enviada. Modelo: SenseVoice-Small da FunAudioLLM.",
+        "actionFailed": "Ocorreu um erro. Tente novamente mais tarde.",
+        "alwaysLocal": {
+          "label": "Reconhecer sempre neste computador",
+          "hint": "A sua voz é sempre reconhecida neste computador e nunca passa pela nuvem. Com o serviço Cindy, o refinamento de voz fica desativado neste modo.",
+          "ariaLabel": "Ativar ou desativar reconhecer sempre neste computador"
+        },
+        "model": {
+          "needed": "É necessário transferir um modelo de reconhecimento de cerca de {{size}}.",
+          "download": "Transferir",
+          "downloading": "A transferir modelo de reconhecimento ({{done}} / {{total}})",
+          "cancel": "Cancelar",
+          "retry": "Tentar novamente",
+          "failed": {
+            "network": "Não foi possível transferir o modelo de reconhecimento. Verifique a rede e tente novamente.",
+            "disk": "Não foi possível guardar o modelo de reconhecimento. Verifique o espaço em disco e tente novamente.",
+            "checksum": "O modelo de reconhecimento transferido não passou na verificação. Tente novamente.",
+            "unavailable": "O modelo de reconhecimento não está disponível de momento. Tente novamente mais tarde."
           }
         }
       }

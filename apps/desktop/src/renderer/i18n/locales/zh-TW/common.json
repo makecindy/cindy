@@ -3076,7 +3076,8 @@
         "refinement": "潤色",
         "preferences": "偏好",
         "usageData": "用量",
-        "speakerFilter": "聲紋過濾"
+        "speakerFilter": "聲紋過濾",
+        "offlineAsr": "離線辨識"
       },
       "serviceSource": {
         "label": "語音服務",
@@ -3158,8 +3159,7 @@
           "gatewayKey": "需要 AI 閘道器支援所選即時 ASR 路由",
           "codexLogin": "使用 Codex 登入",
           "elevenlabsKey": "使用 ElevenLabs Key（環境變數）",
-          "codexRealtimeUnsupported": "不可用：Codex 登入不是 OpenAI API Realtime 憑證",
-          "localOffline": "本機離線執行（無需帳號或 API Key）"
+          "codexRealtimeUnsupported": "不可用：Codex 登入不是 OpenAI API Realtime 憑證"
         },
         "credentialError": {
           "gatewayMissing": "未找到可用的 AI 閘道器 Key，當前模型無法使用。",
@@ -3167,24 +3167,10 @@
           "elevenlabsMissing": "未配置 ElevenLabs Key（環境變數），當前模型無法使用。",
           "customAsrConfigMissing": "請先完整填寫並儲存即時 ASR 服務配置，再開始語音輸入。",
           "customAsrKeyMissing": "請為自訂即時 ASR 服務填寫並儲存 API Key。",
-          "codexRealtimeUnsupported": "Codex 登入不能用於即時語音識別，請選擇受支援的 ASR 服務。",
-          "localAsrModelMissing": "請先選擇本機 sherpa-onnx 語音辨識模型目錄，再開始離線語音輸入。",
-          "localAsrUnsupported": "目前電腦平台暫不支援本機離線語音辨識。"
+          "codexRealtimeUnsupported": "Codex 登入不能用於即時語音識別，請選擇受支援的 ASR 服務。"
         },
         "manageProviders": "前往模型供應商",
-        "reset": "恢復預設",
-        "localAsr": {
-          "optionLabel": "本機離線辨識（sherpa-onnx）",
-          "optionDescription": "本機 ONNX 離線轉寫，無需雲端帳號與 API Key",
-          "notice": "請選擇本機 sherpa-onnx 離線模型目錄（支援 SenseVoice、Paraformer、Whisper 或 Transducer，需包含 tokens.txt 與 .onnx 權重）。音訊全程留在本機。",
-          "modelDirLabel": "本機模型目錄",
-          "readyStatus": "已就緒 · {{kind}}（{{folder}}）",
-          "unsupportedStatus": "目前平台暫不支援",
-          "notConfiguredStatus": "尚未選擇模型目錄",
-          "clearFolder": "清除",
-          "chooseFolder": "選擇模型目錄",
-          "invalidFolder": "所選目錄未找到受支援的 sherpa-onnx 模型檔案（需包含 tokens.txt 與 .onnx）。"
-        }
+        "reset": "恢復預設"
       },
       "historyToggle": {
         "show": "展開近期歷史",
@@ -3480,6 +3466,32 @@
             "failed": "產生聲紋失敗，請重試。",
             "microphone": "無法使用麥克風，請檢查麥克風權限和裝置。",
             "noAudio": "麥克風沒有傳來聲音，請檢查裝置後重試。"
+          }
+        }
+      },
+      "offlineAsr": {
+        "label": "離線語音辨識",
+        "hint": "網路中斷或語音服務無法使用時，改用這台電腦辨識你說的話。",
+        "ariaLabel": "切換離線語音辨識",
+        "unsupported": "這台電腦的系統暫不支援離線語音辨識。",
+        "privacy": "離線辨識在這台電腦上完成，語音不會上傳。辨識模型為 FunAudioLLM 的 SenseVoice-Small。",
+        "actionFailed": "操作失敗，請稍後重試。",
+        "alwaysLocal": {
+          "label": "一律用本機辨識",
+          "hint": "語音一律在這台電腦上辨識，不經過雲端。使用 Cindy 官方服務時不做語音潤飾。",
+          "ariaLabel": "切換一律用本機辨識"
+        },
+        "model": {
+          "needed": "需要下載約 {{size}} 的辨識模型。",
+          "download": "下載",
+          "downloading": "正在下載辨識模型（{{done}} / {{total}}）",
+          "cancel": "取消",
+          "retry": "重試",
+          "failed": {
+            "network": "辨識模型下載失敗，請檢查網路後重試。",
+            "disk": "辨識模型無法儲存，請檢查磁碟空間後重試。",
+            "checksum": "下載的辨識模型驗證未通過，請重試。",
+            "unavailable": "暫時無法取得辨識模型，請稍後重試。"
           }
         }
       }

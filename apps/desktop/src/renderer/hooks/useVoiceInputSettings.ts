@@ -237,6 +237,8 @@ export function useVoiceInputSettings(): {
   /** 同 {@link resetComposerLongPressEnabled}:null 删 override 恢复默认。 */
   resetDictionarySyncEnabled: () => Promise<boolean>;
   setSpeakerFilterEnabled: (enabled: boolean) => void;
+  setOfflineAsrEnabled: (enabled: boolean) => void;
+  setOfflineAsrAlwaysLocal: (enabled: boolean) => void;
   setSpeakerFilterStrictness: (strictness: SpeakerGateStrictness) => void;
   /** 同 {@link resetComposerLongPressEnabled}:null 删 override 恢复默认。 */
   resetSpeakerFilterStrictness: () => Promise<boolean>;
@@ -353,6 +355,16 @@ export function useVoiceInputSettings(): {
 
   const setSpeakerFilterEnabled = useCallback(
     (speakerFilterEnabled: boolean) => updateSettings({ speakerFilterEnabled }),
+    [updateSettings],
+  );
+
+  const setOfflineAsrEnabled = useCallback(
+    (offlineAsrEnabled: boolean) => updateSettings({ offlineAsrEnabled }),
+    [updateSettings],
+  );
+
+  const setOfflineAsrAlwaysLocal = useCallback(
+    (offlineAsrAlwaysLocal: boolean) => updateSettings({ offlineAsrAlwaysLocal }),
     [updateSettings],
   );
 
@@ -493,6 +505,8 @@ export function useVoiceInputSettings(): {
     setDictionarySyncEnabled,
     resetDictionarySyncEnabled,
     setSpeakerFilterEnabled,
+    setOfflineAsrEnabled,
+    setOfflineAsrAlwaysLocal,
     setSpeakerFilterStrictness,
     resetSpeakerFilterStrictness,
     addDictionaryEntry,

@@ -126,6 +126,16 @@ export const voiceInputSettings = defineSettings({
     sectionKey: 'settings.tabs.voiceInput',
     descriptionKey: 'settings.voiceInput.fastActivation.hint',
   },
+  offlineAsrLabel: {
+    id: 'settings.voiceInput.offlineAsr.label',
+    fallbackTargetId: 'settings-panel-voice-input',
+    tab: 'voice-input',
+    targetId: 'settings-search-settings-voiceInput-offlineAsr-label',
+    titleKey: 'settings.voiceInput.offlineAsr.label',
+    sectionKey: 'settings.tabs.voiceInput',
+    descriptionKey: 'settings.voiceInput.offlineAsr.hint',
+    keywordKeys: ['settings.voiceInput.offlineAsr.alwaysLocal.label'],
+  },
   speakerFilterLabel: {
     id: 'settings.voiceInput.speakerFilter.label',
     fallbackTargetId: 'settings-panel-voice-input',
@@ -195,11 +205,6 @@ export const voiceInputSettings = defineSettings({
     titleKey: 'settings.voiceInput.serviceSource.asr.label',
     descriptionKey: 'settings.voiceInput.serviceSource.asr.hint',
     sectionKey: 'settings.tabs.voiceInput',
-    keywordKeys: [
-      'settings.voiceInput.serviceSource.localAsr.optionLabel',
-      'settings.voiceInput.serviceSource.localAsr.optionDescription',
-      'settings.voiceInput.serviceSource.localAsr.modelDirLabel',
-    ],
   },
   customAsrProtocol: {
     isVisible: isCustomAsrVisible,

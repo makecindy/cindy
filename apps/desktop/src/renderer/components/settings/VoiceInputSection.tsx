@@ -7,6 +7,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { useSettingsSearchNavigation } from './SettingsSearchNavigation';
 import { DefaultOverrideControls } from './DefaultOverrideControls';
 import { VoiceSpeakerFilterCard } from './VoiceSpeakerFilterCard';
+import { VoiceOfflineAsrCard } from './VoiceOfflineAsrCard';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
 import * as Dialog from '@radix-ui/react-dialog';
@@ -313,9 +314,6 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
   const [customAsrWebsocketUrl, setCustomAsrWebsocketUrl] = useState('');
   const [customAsrModel, setCustomAsrModel] = useState('');
   const [customAsrApiKey, setCustomAsrApiKey] = useState('');
-  const [localAsrStatus, setLocalAsrStatus] = useState<VoiceLocalAsrStatusData | null>(null);
-  const [localAsrBusy, setLocalAsrBusy] = useState(false);
-  const [localAsrPickError, setLocalAsrPickError] = useState<'invalid_model_dir' | 'unsupported_platform' | null>(null);
   const [connectionTest, setConnectionTest] = useState<VoiceInputConnectionTestViewState>({ status: 'idle' });
   const connectionTestRequestRef = useRef(0);
   const customAsrFormDirtyRef = useRef(false);
@@ -326,7 +324,6 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
     : (selection?.serviceMode ?? 'cindy');
   const byok = serviceMode === 'byok';
   const customAsrSelected = selection?.asrProvider === 'custom-realtime-asr';
-  const localAsrSelected = selection?.asrProvider === 'local-sherpa-onnx';
   const customAsrHasUnsavedChanges = customAsrSelected && (
     !selection?.customAsr
     || customAsrProtocol !== selection.customAsr.protocol
@@ -352,54 +349,6 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
   }, [customAsrSelected, selection?.customAsr]);
 
   useEffect(() => {
-    let active = true;
-    const api = window.electronAPI.voiceInput.localAsr;
-    if (!api) return;
-    void api.getStatus().then((status) => {
-      if (active) setLocalAsrStatus(status);
-    }).catch(() => undefined);
-    const unsubscribe = api.onStatusChanged((status) => {
-      if (active) setLocalAsrStatus(status);
-    });
-    return () => {
-      active = false;
-      unsubscribe();
-    };
-  }, []);
-
-  const handleChooseLocalAsrModelDir = useCallback(async () => {
-    const api = window.electronAPI.voiceInput.localAsr;
-    if (!api || localAsrBusy) return;
-    setLocalAsrBusy(true);
-    setLocalAsrPickError(null);
-    try {
-      const result = await api.chooseModelDir();
-      setLocalAsrStatus(result.status);
-      if (!result.ok) {
-        setLocalAsrPickError(result.error);
-      } else if (!result.cancelled) {
-        await modelSelection.refresh();
-      }
-    } finally {
-      setLocalAsrBusy(false);
-    }
-  }, [localAsrBusy, modelSelection]);
-
-  const handleClearLocalAsrModelDir = useCallback(async () => {
-    const api = window.electronAPI.voiceInput.localAsr;
-    if (!api || localAsrBusy) return;
-    setLocalAsrBusy(true);
-    setLocalAsrPickError(null);
-    try {
-      const status = await api.clearModelDir();
-      setLocalAsrStatus(status);
-      await modelSelection.refresh();
-    } finally {
-      setLocalAsrBusy(false);
-    }
-  }, [localAsrBusy, modelSelection]);
-
-  useEffect(() => {
     connectionTestRequestRef.current += 1;
     setConnectionTest({ status: 'idle' });
   }, [
@@ -413,8 +362,6 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
     customAsrWebsocketUrl,
     customAsrModel,
     customAsrApiKey,
-    localAsrStatus?.modelDir,
-    localAsrStatus?.ready,
   ]);
 
   const openProvidersTab = useCallback(() => {
@@ -432,7 +379,6 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
   const modeOptions = useMemo<ReadonlyArray<VoiceInputSelectOption<VoiceInputServiceModeData>>>(() => voiceInputSettings.serviceSource.options.filter((option) => !localMode || option.value === 'byok').map(({ value, labelKey, descriptionKey }) => ({ value, label: t(labelKey), description: t(descriptionKey) })), [localMode, t]);
 
   const credentialSourceLabel = useCallback((profile: { id: string; auth: 'api-key' | 'codex' | 'local' }): string => {
-    if (profile.auth === 'local') return t('settings.voiceInput.serviceSource.credential.localOffline');
     if (profile.auth === 'codex') return t('settings.voiceInput.serviceSource.credential.codexLogin');
     if (profile.id.startsWith('elevenlabs')) return t('settings.voiceInput.serviceSource.credential.elevenlabsKey');
     return t('settings.voiceInput.serviceSource.credential.gatewayKey');
@@ -447,16 +393,12 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
         value: profile.id,
         label: profile.id === 'custom-realtime-asr'
           ? t('settings.voiceInput.serviceSource.customAsr.optionLabel')
-          : profile.id === 'local-sherpa-onnx'
-            ? t('settings.voiceInput.serviceSource.localAsr.optionLabel')
-            : profile.model,
+          : profile.model,
         description: profile.id === 'custom-realtime-asr'
           ? t('settings.voiceInput.serviceSource.customAsr.optionDescription')
-          : profile.id === 'local-sherpa-onnx'
-            ? t('settings.voiceInput.serviceSource.localAsr.optionDescription')
-            : profile.id === 'openai-realtime-whisper'
-              ? t('settings.voiceInput.serviceSource.credential.codexRealtimeUnsupported')
-              : credentialSourceLabel(profile),
+          : profile.id === 'openai-realtime-whisper'
+            ? t('settings.voiceInput.serviceSource.credential.codexRealtimeUnsupported')
+            : credentialSourceLabel(profile),
         disabled: profile.id === 'openai-realtime-whisper',
       }))
   ), [asrProfiles, credentialSourceLabel, t]);
@@ -471,12 +413,6 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
   // raw main-process message (which is an untranslated profile constant).
   const byokCredentialErrorText = useMemo(() => {
     if (!byok || !readiness || readiness.ok) return null;
-    if (readiness.failureReason === 'local-asr-model-missing') {
-      return t('settings.voiceInput.serviceSource.credentialError.localAsrModelMissing');
-    }
-    if (readiness.failureReason === 'local-asr-unsupported') {
-      return t('settings.voiceInput.serviceSource.credentialError.localAsrUnsupported');
-    }
     if (readiness.failureReason === 'custom-asr-config-missing') {
       return t('settings.voiceInput.serviceSource.credentialError.customAsrConfigMissing');
     }
@@ -505,10 +441,7 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
     && Boolean(customAsrModel.trim())
     && (!customAsrEndpointRequiresNewKey || Boolean(customAsrApiKey.trim()));
   const credentialRecoveryInVoiceSettings = customAsrSelected
-    || localAsrSelected
     || readiness?.failureReason === 'codex-realtime-unsupported'
-    || readiness?.failureReason === 'local-asr-model-missing'
-    || readiness?.failureReason === 'local-asr-unsupported'
     || Boolean(byok && readiness && !readiness.ok
       && resolveVoiceInputReadinessRecovery(readiness, 'byok').settingsTab === 'voice-input');
 
@@ -627,7 +560,7 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
             }
           />
 
-          {connectionTest.status !== 'idle' || customAsrSelected || localAsrSelected ? (
+          {connectionTest.status !== 'idle' || customAsrSelected ? (
           <SettingsBlock className="flex flex-col gap-4">
             {connectionTest.status === 'error' ? (
               <ErrorNotice
@@ -802,65 +735,6 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
               </div>
             ) : null}
 
-            {localAsrSelected ? (
-              <div className="flex flex-col gap-3 rounded-xl border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] p-3.5">
-                <p className="text-12 leading-[1.45] text-[var(--settings-section-sublabel)]">
-                  {t('settings.voiceInput.serviceSource.localAsr.notice')}
-                </p>
-
-                <VoiceInputInlineSettingRow
-                  label={t('settings.voiceInput.serviceSource.localAsr.modelDirLabel')}
-                  hint={
-                    localAsrStatus?.ready
-                      ? t('settings.voiceInput.serviceSource.localAsr.readyStatus', {
-                          kind: localAsrStatus.modelKind ?? 'onnx',
-                          folder: localAsrStatus.modelDirName ?? localAsrStatus.modelDir ?? '',
-                        })
-                      : localAsrStatus?.supported === false
-                        ? t('settings.voiceInput.serviceSource.localAsr.unsupportedStatus')
-                        : t('settings.voiceInput.serviceSource.localAsr.notConfiguredStatus')
-                  }
-                >
-                  <div className="flex flex-wrap justify-end gap-2">
-                    {localAsrStatus?.modelDir ? (
-                      <Button data-settings-search-action="Clear the selected local ASR model folder"
-                        variant="secondary"
-                        size="sm"
-                        compact
-                        type="button"
-                        disabled={localAsrBusy}
-                        onClick={() => void handleClearLocalAsrModelDir()}
-                      >
-                        {t('settings.voiceInput.serviceSource.localAsr.clearFolder')}
-                      </Button>
-                    ) : null}
-                    <Button data-settings-search-action="Choose a local ASR model folder"
-                      variant="secondary"
-                      size="sm"
-                      compact
-                      loading={localAsrBusy}
-                      type="button"
-                      disabled={localAsrBusy || localAsrStatus?.supported === false}
-                      onClick={() => void handleChooseLocalAsrModelDir()}
-                    >
-                      {t('settings.voiceInput.serviceSource.localAsr.chooseFolder')}
-                    </Button>
-                  </div>
-                </VoiceInputInlineSettingRow>
-
-                {localAsrPickError ? (
-                  <ErrorNotice
-                    role="alert"
-                    aria-live="polite"
-                    message={
-                      localAsrPickError === 'invalid_model_dir'
-                        ? t('settings.voiceInput.serviceSource.localAsr.invalidFolder')
-                        : t('settings.voiceInput.serviceSource.localAsr.unsupportedStatus')
-                    }
-                  />
-                ) : null}
-              </div>
-            ) : null}
           </SettingsBlock>
           ) : null}
 
@@ -1083,6 +957,8 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
     setDictionarySyncEnabled,
     resetDictionarySyncEnabled,
     setSpeakerFilterEnabled,
+    setOfflineAsrEnabled,
+    setOfflineAsrAlwaysLocal,
     setSpeakerFilterStrictness,
     resetSpeakerFilterStrictness,
     addDictionaryEntry: addDictionarySettingEntry,
@@ -2822,6 +2698,13 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
         onEnabledChange={setSpeakerFilterEnabled}
         onStrictnessChange={setSpeakerFilterStrictness}
         onStrictnessReset={resetSpeakerFilterStrictness}
+      />
+
+      <VoiceOfflineAsrCard
+        enabled={settings.offlineAsrEnabled}
+        alwaysLocal={settings.offlineAsrAlwaysLocal}
+        onEnabledChange={setOfflineAsrEnabled}
+        onAlwaysLocalChange={setOfflineAsrAlwaysLocal}
       />
 
       <VoiceInputCard

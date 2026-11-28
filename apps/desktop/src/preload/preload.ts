@@ -66,11 +66,7 @@ import {
   type VoiceSpeakerEnrollResult,
   type VoiceSpeakerFilterStatus,
 } from '../shared/voiceSpeakerFilter';
-import {
-  VOICE_LOCAL_ASR_CHANNELS,
-  type VoiceLocalAsrChooseDirResult,
-  type VoiceLocalAsrStatus,
-} from '../shared/voiceLocalAsr';
+import { VOICE_LOCAL_ASR_CHANNELS, type VoiceLocalAsrStatus } from '../shared/voiceLocalAsr';
 import type { MobileCodexRateLimitsResult, MobileCodexRateLimitResetResult } from '@cindy/maker-shared/device-link-contract';
 import type { AppearanceSettings } from '../shared/appearanceSettings';
 import type { DialogueWorkspaceSettingsState } from '../shared/dialogueWorkspaceSettings';
@@ -449,12 +445,7 @@ type VoiceInputReadinessWire = {
   settingsTab: 'api-keys' | 'connections' | 'providers';
   error?: string;
   authErrorReason?: string;
-  failureReason?:
-    | 'custom-asr-config-missing'
-    | 'custom-asr-key-missing'
-    | 'codex-realtime-unsupported'
-    | 'local-asr-model-missing'
-    | 'local-asr-unsupported';
+  failureReason?: 'custom-asr-config-missing' | 'custom-asr-key-missing' | 'codex-realtime-unsupported';
 };
 type VoiceInputModelSelectionWire = {
   serviceMode: 'cindy' | 'byok';
@@ -2225,10 +2216,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     localAsr: {
       getStatus: (): Promise<VoiceLocalAsrStatus> =>
         ipcRenderer.invoke(VOICE_LOCAL_ASR_CHANNELS.getStatus),
-      chooseModelDir: (): Promise<VoiceLocalAsrChooseDirResult> =>
-        ipcRenderer.invoke(VOICE_LOCAL_ASR_CHANNELS.chooseModelDir),
-      clearModelDir: (): Promise<VoiceLocalAsrStatus> =>
-        ipcRenderer.invoke(VOICE_LOCAL_ASR_CHANNELS.clearModelDir),
+      downloadModel: (): Promise<VoiceLocalAsrStatus> =>
+        ipcRenderer.invoke(VOICE_LOCAL_ASR_CHANNELS.downloadModel),
+      cancelDownload: (): Promise<VoiceLocalAsrStatus> =>
+        ipcRenderer.invoke(VOICE_LOCAL_ASR_CHANNELS.cancelDownload),
       onStatusChanged: fanOutVoiceLocalAsrStatusChanged,
     },
     // options.suspend 表示「录制期挂起」这个意图。main 侧会丢掉与存盘不一致的同步请求

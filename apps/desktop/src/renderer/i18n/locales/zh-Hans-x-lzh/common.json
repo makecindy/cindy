@@ -3076,7 +3076,8 @@
         "refinement": "润色",
         "preferences": "所好",
         "usageData": "耗用",
-        "speakerFilter": "声纹滤别"
+        "speakerFilter": "声纹滤别",
+        "offlineAsr": "离线辨识"
       },
       "serviceSource": {
         "label": "语音服务",
@@ -3158,8 +3159,7 @@
           "gatewayKey": "须 AI 网关支持所择实时 ASR 路由",
           "codexLogin": "用 Codex 登门",
           "elevenlabsKey": "用 ElevenLabs Key（环境变量）",
-          "codexRealtimeUnsupported": "不可用：Codex 登门非 OpenAI API Realtime 凭证",
-          "localOffline": "本机离线而行，无需账号与密钥"
+          "codexRealtimeUnsupported": "不可用：Codex 登门非 OpenAI API Realtime 凭证"
         },
         "credentialError": {
           "gatewayMissing": "未见可用之 AI 网关 Key，今模型不可用。",
@@ -3167,24 +3167,10 @@
           "elevenlabsMissing": "未设 ElevenLabs Key（环境变量），今模型不可用。",
           "customAsrConfigMissing": "请先完填并存实时 ASR 服务之设，再始语音输入。",
           "customAsrKeyMissing": "请为自定实时 ASR 服务填并存 API Key。",
-          "codexRealtimeUnsupported": "Codex 登门不可用于实时语音识别，请择受支持之 ASR 服务。",
-          "localAsrModelMissing": "请先择本机 sherpa-onnx 语音识别模型目录，乃可离线语音输入。",
-          "localAsrUnsupported": "此机平台暂未支持本机离线语音识别。"
+          "codexRealtimeUnsupported": "Codex 登门不可用于实时语音识别，请择受支持之 ASR 服务。"
         },
         "manageProviders": "往模型供方",
-        "reset": "复预设",
-        "localAsr": {
-          "optionLabel": "本机离线识别（sherpa-onnx）",
-          "optionDescription": "端侧 ONNX 离线转写，无需云端账号与密钥",
-          "notice": "请择本机 sherpa-onnx 离线模型目录（支持 SenseVoice、Paraformer、Whisper 或 Transducer，须含 tokens.txt 及 .onnx 权重）。音频尽留本机。",
-          "modelDirLabel": "本机模型目录",
-          "readyStatus": "已备 · {{kind}}（{{folder}}）",
-          "unsupportedStatus": "此平台暂未支持",
-          "notConfiguredStatus": "尚未择模型目录",
-          "clearFolder": "清除",
-          "chooseFolder": "择模型目录",
-          "invalidFolder": "所择目录未见受支持之 sherpa-onnx 模型文件（须含 tokens.txt 与 .onnx）。"
-        }
+        "reset": "复预设"
       },
       "historyToggle": {
         "show": "展近期历史",
@@ -3480,6 +3466,32 @@
             "failed": "声纹生成未成，请再试。",
             "microphone": "麦克风不可用，请察麦克风权限与设备。",
             "noAudio": "麦克风无声传来，请察设备后再试。"
+          }
+        }
+      },
+      "offlineAsr": {
+        "label": "离线辨声",
+        "hint": "网断或语音之服不可用时，改以此机辨君之言。",
+        "ariaLabel": "切换离线辨声",
+        "unsupported": "此机之系统暂不支离线辨声。",
+        "privacy": "离线辨识成于此机，语音不上呈。辨识模型乃 FunAudioLLM 之 SenseVoice-Small。",
+        "actionFailed": "事不成，稍后再试。",
+        "alwaysLocal": {
+          "label": "恒以此机辨之",
+          "hint": "语音恒于此机辨之，不经云端。用 Cindy 官方之服时，不为语音润色。",
+          "ariaLabel": "切换恒以此机辨之"
+        },
+        "model": {
+          "needed": "须取下约 {{size}} 之辨识模型。",
+          "download": "取下",
+          "downloading": "方取辨识模型（{{done}} / {{total}}）",
+          "cancel": "罢",
+          "retry": "再试",
+          "failed": {
+            "network": "辨识模型取下未成，请察网络后再试。",
+            "disk": "辨识模型不能存，请察磁盘余地后再试。",
+            "checksum": "所取辨识模型校验未合，请再试。",
+            "unavailable": "暂不能得辨识模型，稍后再试。"
           }
         }
       }

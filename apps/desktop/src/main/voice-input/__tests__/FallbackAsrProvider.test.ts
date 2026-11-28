@@ -523,6 +523,27 @@ describe('FallbackAsrProvider', () => {
     await startPromise;
   });
 
+  // Offline voice input is the last resort: a slow-but-alive cloud connection
+  // must win, and the on-device recognizer only takes over once it failed.
+  it('never hedges into a last-resort candidate and uses it only after the cloud fails', async () => {
+    let failPrimary!: (error: Error) => void;
+    const primaryStarted = new Promise<void>((_resolve, reject) => { failPrimary = reject; });
+    const primary = makeMockProvider({ startGate: primaryStarted });
+    const offline = makeMockProvider();
+    const fallback = new FallbackAsrProvider([
+      candidate('litellm-volcengine-sauc-asr', primary),
+      { ...candidate('local-sherpa-onnx', offline), lastResort: true },
+    ], { hedgeDelayMs: 10 });
+
+    const startPromise = fallback.start();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(offline.start).not.toHaveBeenCalled();
+    failPrimary(new Error('network unreachable'));
+    await startPromise;
+    expect(offline.start).toHaveBeenCalledTimes(1);
+    expect(fallback.activeProviderKind).toBe('local-sherpa-onnx');
+  });
+
   it('launches the next candidate immediately after an explicit start failure', async () => {
     const first = makeMockProvider({ startError: new Error('connection refused') });
     const second = makeMockProvider();

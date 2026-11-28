@@ -28,6 +28,12 @@ export type FallbackAsrCandidate = {
   kind: VoiceInputProviderKind;
   /** Lazily constructs the underlying provider; only called when this candidate is attempted. */
   create: () => Promise<AsrProvider>;
+  /**
+   * Tried only after every earlier candidate has failed, never as a hedge
+   * against a slow one (offline recognition must not win just because the
+   * network is a little slow).
+   */
+  lastResort?: boolean;
 };
 
 export type FallbackAsrProviderOptions = {
@@ -143,10 +149,14 @@ export class FallbackAsrProvider implements AsrProvider {
         : Date.now() + this.hedgeDelayMs;
     };
 
+    const canHedgeNext = (): boolean => this.hedgeDelayMs !== null
+      && nextIndex < this.candidates.length
+      && !this.candidates[nextIndex].lastResort;
+
     launch(nextIndex);
     while (!this.active && !this.disposed) {
       const pending = [...this.attempts.values()];
-      const waitMs = this.hedgeDelayMs !== null && nextIndex < this.candidates.length
+      const waitMs = canHedgeNext()
         ? Math.max(0, nextLaunchAt - Date.now())
         : null;
       let timerHandle: ReturnType<typeof setTimeout> | undefined;
@@ -169,7 +179,7 @@ export class FallbackAsrProvider implements AsrProvider {
         // candidate failure launched the next attempt. Ignore that stale tick
         // and wait for the current deadline instead of opening a third socket
         // earlier than the configured hedge interval.
-        if (this.hedgeDelayMs !== null && Date.now() >= nextLaunchAt && !this.active && !this.disposed && nextIndex < this.candidates.length) {
+        if (canHedgeNext() && Date.now() >= nextLaunchAt && !this.active && !this.disposed) {
           launch(nextIndex);
         }
         continue;

@@ -289,7 +289,6 @@ type VoiceInputSettingsData = import('../shared/voiceInputData').VoiceInputSetti
 type VoiceSpeakerFilterStatusData = import('../shared/voiceSpeakerFilter').VoiceSpeakerFilterStatus;
 type VoiceSpeakerEnrollResultData = import('../shared/voiceSpeakerFilter').VoiceSpeakerEnrollResult;
 type VoiceLocalAsrStatusData = import('../shared/voiceLocalAsr').VoiceLocalAsrStatus;
-type VoiceLocalAsrChooseDirResultData = import('../shared/voiceLocalAsr').VoiceLocalAsrChooseDirResult;
 type VoiceInputSettingsPatchData = import('../shared/voiceInputData').VoiceInputSettingsPatch;
 type VoiceInputHistoryEntryData = import('../shared/voiceInputData').VoiceInputHistoryEntry;
 type VoiceInputDataSnapshot = import('../shared/voiceInputData').VoiceInputDataSnapshot;
@@ -339,11 +338,7 @@ type VoiceInputModelSelectionResultData = {
     settingsTab: 'api-keys' | 'connections' | 'providers';
     error?: string;
     failureReason?:
-      | 'custom-asr-config-missing'
-      | 'custom-asr-key-missing'
-      | 'codex-realtime-unsupported'
-      | 'local-asr-model-missing'
-      | 'local-asr-unsupported';
+      'custom-asr-config-missing' | 'custom-asr-key-missing' | 'codex-realtime-unsupported';
   };
   customAsrApiKeyConfigured: boolean;
 };
@@ -1962,11 +1957,7 @@ interface ElectronAPI {
       error?: string;
       authErrorReason?: string;
       failureReason?:
-        | 'custom-asr-config-missing'
-        | 'custom-asr-key-missing'
-        | 'codex-realtime-unsupported'
-        | 'local-asr-model-missing'
-        | 'local-asr-unsupported';
+        'custom-asr-config-missing' | 'custom-asr-key-missing' | 'codex-realtime-unsupported';
     }>;
     getReadinessCached: () => {
       ok: boolean;
@@ -1978,11 +1969,7 @@ interface ElectronAPI {
       error?: string;
       authErrorReason?: string;
       failureReason?:
-        | 'custom-asr-config-missing'
-        | 'custom-asr-key-missing'
-        | 'codex-realtime-unsupported'
-        | 'local-asr-model-missing'
-        | 'local-asr-unsupported';
+        'custom-asr-config-missing' | 'custom-asr-key-missing' | 'codex-realtime-unsupported';
     } | null;
     getModelSelection: () => Promise<VoiceInputModelSelectionResultData>;
     setModelSelection: (patch: {
@@ -2059,11 +2046,11 @@ interface ElectronAPI {
       deleteProfile: () => Promise<VoiceSpeakerFilterStatusData>;
       onStatusChanged: (callback: (status: VoiceSpeakerFilterStatusData) => void) => () => void;
     };
-    /** 本地离线语音识别（sherpa-onnx）：纯端侧推理，无需云账号与 API Key。 */
+    /** 离线语音识别：模型由 Cindy 下载，推理在本机完成，音频不离开这台电脑。 */
     localAsr: {
       getStatus: () => Promise<VoiceLocalAsrStatusData>;
-      chooseModelDir: () => Promise<VoiceLocalAsrChooseDirResultData>;
-      clearModelDir: () => Promise<VoiceLocalAsrStatusData>;
+      downloadModel: () => Promise<VoiceLocalAsrStatusData>;
+      cancelDownload: () => Promise<VoiceLocalAsrStatusData>;
       onStatusChanged: (callback: (status: VoiceLocalAsrStatusData) => void) => () => void;
     };
     /** options.suspend = 录制期挂起（故意与存盘不同）；不带它的请求会被 main 按存盘校验。 */

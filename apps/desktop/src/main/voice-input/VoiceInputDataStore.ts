@@ -134,6 +134,14 @@ export class VoiceInputDataStore {
     return cloneHistory(compacted);
   }
 
+  private readonly settingsListeners = new Set<(before: VoiceInputSettings, after: VoiceInputSettings) => void>();
+
+  /** Runs after every settings write with the effective values before and after it. */
+  onSettingsUpdated(listener: (before: VoiceInputSettings, after: VoiceInputSettings) => void): () => void {
+    this.settingsListeners.add(listener);
+    return () => this.settingsListeners.delete(listener);
+  }
+
   updateSettings(patch: unknown): VoiceInputSettings {
     const current = this.load();
     // 同步开关的立即广播不能只看布尔 patch:「恢复默认」(传 null)同样会翻转有效值
@@ -155,6 +163,13 @@ export class VoiceInputDataStore {
     // 手机缓存。
     if (syncEnabledBefore !== nextSettings.dictionarySyncEnabled) {
       notifyDictionaryChanged({ immediate: true });
+    }
+    for (const listener of this.settingsListeners) {
+      try {
+        listener(current.settings, nextSettings);
+      } catch {
+        // A listener failure must not undo or fail a saved setting.
+      }
     }
     return cloneSettings(nextSettings);
   }

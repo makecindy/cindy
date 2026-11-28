@@ -147,6 +147,16 @@ export interface VoiceInputSettings {
   speakerFilterStrictness: SpeakerGateStrictness;
   /** 用户对灵敏度的显式选择;`undefined` = 从未自定义,跟随当前版本默认值。 */
   speakerFilterStrictnessOverride?: SpeakerGateStrictness | null;
+  /**
+   * 离线语音识别:打开后下载 Cindy 选定的本机识别模型;云端识别连不上或不可用时
+   * 自动改用本机识别。模型未下载完时不生效。按设备、按账号保存,不跨设备同步。
+   */
+  offlineAsrEnabled: boolean;
+  /**
+   * 始终用本机识别(需 {@link offlineAsrEnabled} 且模型就绪):语音不离开这台电脑。
+   * 用 Cindy 官方服务时这种模式不做云端润色;自带凭证的润色不受影响。
+   */
+  offlineAsrAlwaysLocal: boolean;
   dictionaryEntries: VoiceInputDictionaryEntry[];
   dictionaryCandidates: VoiceInputDictionaryCandidate[];
   suppressedAutomaticDictionaryTexts: string[];
@@ -543,6 +553,8 @@ export function getDefaultVoiceInputSettings(
     composerLongPressEnabled: DEFAULT_COMPOSER_LONG_PRESS_ENABLED,
     speakerFilterEnabled: false,
     speakerFilterStrictness: DEFAULT_SPEAKER_GATE_STRICTNESS,
+    offlineAsrEnabled: false,
+    offlineAsrAlwaysLocal: false,
     dictionaryEntries: [],
     dictionaryCandidates: [],
     suppressedAutomaticDictionaryTexts: [],
@@ -615,6 +627,14 @@ export function normalizeVoiceInputSettings(
         ? candidate.speakerFilterEnabled
         : defaults.speakerFilterEnabled,
     ...normalizeSpeakerFilterStrictnessOverride(candidate),
+    offlineAsrEnabled:
+      typeof candidate.offlineAsrEnabled === 'boolean'
+        ? candidate.offlineAsrEnabled
+        : defaults.offlineAsrEnabled,
+    offlineAsrAlwaysLocal:
+      typeof candidate.offlineAsrAlwaysLocal === 'boolean'
+        ? candidate.offlineAsrAlwaysLocal
+        : defaults.offlineAsrAlwaysLocal,
     dictionaryEntries: normalizeVoiceInputDictionaryEntries(
       candidate.dictionaryEntries ?? (candidate as { customDictionary?: unknown }).customDictionary,
     ),
