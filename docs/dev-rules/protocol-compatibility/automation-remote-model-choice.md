@@ -28,3 +28,8 @@ SQL NULL 对应缺省；项目 `version: 1` 配置同样允许该字段，旧文
 SQLite 新增可空列，SQL NULL 对应没选模式）。跨电脑创建或更新时带非空 `modelGroup`，调用方必须先看到
 `maker:get-capabilities` 的 `supportsScheduleModelGroup: true`，否则在写入前返回 `REMOTE_UNSUPPORTED`：
 旧端会丢掉这个未知字段后照样报成功，任务静默按具体模型运行。清除（`null`）不需要此能力，复用同一次能力查询。
+
+Node Host 接入基础定时任务后，同账号控制端使用原有 `maker:schedule:*` 基础管理通道和
+`maker:schedule:event` 推送。Host 就绪时声明已有的目录校验能力，在执行机上校验
+`workingDir` 后保存。未接通的脚本、前置检查、已有任务绑定、远程 Agent、模型组和外部触发会明确拒绝，
+防止写入后改用另一种方式执行。旧 Host 仍沿用原有的能力缺省和通道不支持回执。

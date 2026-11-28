@@ -169,6 +169,7 @@ import { createTaskTagService } from '../../desktop/src/main/localDb/ipc/taskTag
 import { executeConversationSearch } from '../../desktop/src/main/localDb/ipc/search.js';
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from '../../desktop/src/main/device-link/broadcast-tap.js';
 import { createInputQueue } from './agent/input-queue.mjs';
+import { createHostScheduler } from './agent/scheduler.js';
 import { createHostSessionActivity } from './agent/session-activity.ts';
 import { readClaudeIdleMinutesFrom } from '../../desktop/src/main/maker-host/claudeIdleReleaseSettingsCore.js';
 import { createHostAgentHandoffPending } from './agent/handoff-pending.ts';
@@ -957,6 +958,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     files: () => { if (!plugins) throw new Error('UNSUPPORTED_CAPABILITY'); return plugins.fsSlot; },
     storage: () => { if (!plugins) throw new Error('UNSUPPORTED_CAPABILITY'); return plugins.storage; },
     getSession: id => agentGraph?.maker.getSession(id), confirmations: hostConfirmations, t: i18n.t,
+    scheduler: hostScheduler.mcp,
     taskActions: {
       input: id => inputQueue.taskActionInput(id),
     },
@@ -1213,6 +1215,23 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   await plugins.reconcile();
   if (agentGraph) runtime.agents = [...agentGraph.maker.listAvailableAgents()];
   await pluginGateway.refresh();
+  if (agentGraph && !isAppSessionBoundaryPending()) {
+    await hostScheduler.start({
+      maker: agentGraph.maker,
+      getDb: () => {
+        if (getCurrentDbClientSnapshot()?.client !== client) throw new Error('Host account changed');
+        return client.drizzle;
+      },
+      beforeDispatchUserTurn: async (id, signal) => {
+        signal?.throwIfAborted();
+        await inputQueue.beginHostTurn(id);
+      },
+      onUndispatchedUserTurn: id => {
+        void inputQueue.cancelUndispatchedHostTurn(id).catch((error: unknown) =>
+          hostLog.warn('scheduled task cancellation settlement failed', { sessionId: id, error }));
+      },
+    });
+  }
   void hostModelGroups.refresh();
   startProfileCoexistence(dataDir, scanProfile);
   runtime.state = 'ready';
@@ -1400,6 +1419,12 @@ const hostModelGroups = createHostModelGroups({
   markPendingModelGroupPick: (sessionId, pickedKey) => runtimeSelection.markPendingModelGroupPick(sessionId, pickedKey),
   onBindingChanged: (sessionId) => runtimeSelection.broadcastBindingProjection(sessionId),
 });
+// The desktop's touchUserSendInDb, with its recent project record (touch-user-send.ts).
+const touchUserSend = createHostTouchUserSend({
+  getOwner: getCurrentDbClientSnapshot,
+  publish: event => eventHub.publish(event),
+  broadcastRecentWorkdirsChanged: createRecentWorkdirsChangedPush(event => eventHub.publish(event)),
+});
 const inputQueue = createInputQueue({
   readModelGroupAutoSwitchMode: hostModelGroups.readAutoSwitchMode,
   onModelGroupSessionAttached: hostModelGroups.sessionStart.attach,
@@ -1470,16 +1495,50 @@ const inputQueue = createInputQueue({
     if (!row) throw new Error('session not found');
     return row.clearedAt;
   },
-  // The desktop's touchUserSendInDb, with its recent project record (touch-user-send.ts).
-  touchUserSend: createHostTouchUserSend({
-    getOwner: getCurrentDbClientSnapshot,
-    publish: event => eventHub.publish(event),
-    broadcastRecentWorkdirsChanged: createRecentWorkdirsChangedPush(event => eventHub.publish(event)),
-  }),
+  touchUserSend,
   sent: (sessionId: string) => commitProvisionalSession(sessionId, sessionDraftPorts),
 });
+const hostScheduler = createHostScheduler({
+  profileHold: inputQueue.profileHoldReason,
+  async listProviders() {
+    return (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers;
+  },
+  async bootstrapSession(options, signal, assertOwner) {
+    const graph = agentGraph;
+    if (!graph) throwAgentBinaryNotReady();
+    const assertCurrent = () => {
+      signal?.throwIfAborted();
+      assertOwner?.();
+      if (agentGraph !== graph) throw new Error('Host account changed');
+    };
+    assertCurrent();
+    assertProviderExecutionSupported(options.id ?? '', options.providerId);
+    await runtimeSelection.admitLocalRoute(options);
+    assertCurrent();
+    const session = await (taskRuntimePlugins
+      ? taskRuntimePlugins.createSessionWithRuntimePlugins({ ...options }, signal)
+      : graph.maker.createSession(options, signal));
+    assertCurrent();
+    return session;
+  },
+  onSessionCreated: sessionDraftPorts.emitSessionCreated,
+  broadcastSessionPatched: (sessionId, patch) => eventHub.publish({ type: 'session_changed', sessionId, patch }),
+  publish: event => eventHub.publish({ type: 'schedule_event', event }),
+  logger: createLogger('scheduler-host'),
+  createMessage: insertSessionMessage,
+  rewindPersistedUserMessageAfterClear: messageRecovery.rewindPersistedUserMessageAfterClear,
+  touchUserSendInDb: touchUserSend,
+  wireSessionToIpc: session => { if (session) inputQueue.wireHostSession(session); },
+  isSessionInTurn: inputQueue.isTurnRunning,
+  noteSilentStopUserSend: inputQueue.noteSilentStopUserSend,
+  onSilentStopSettled: inputQueue.onSilentStopSettled,
+  agentHandoffPending: pendingHandoff,
+});
 // The first step of every owner boundary: logout, session invalidation, shutdown (agent/owner-boundary.ts).
-const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => inputQueue.beginStop() });
+const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => {
+  hostScheduler.beginStop();
+  inputQueue.beginStop();
+} });
 // The history view and work details: the desktop's reader, with the turn state and the in-flight rows
 // of this input queue (agent/history.ts).
 const hostHistoryReader = createHostHistoryReader({
@@ -2160,6 +2219,7 @@ const serverDeps = {
       supportsRemoteModelWindowRebuild: kind === 'claude-code' || kind === 'pi',
       supportsOrcaWorkerPermissionMode: false,
       supportsOrcaWorkerUpdate: false,
+      supportsRemoteScheduleDirectoryCheck: hostScheduler.ready(),
     };
   },
   createMessage: insertSessionMessage,
@@ -2241,6 +2301,7 @@ async function disposeOwnerRuntime(): Promise<void> {
   try {
     // Keep storage alive until all execution and memory writers have settled,
     // but still release every resource when any individual teardown fails.
+    await attempt(() => hostScheduler.stop());
     fileConfirmation.cleanupAll('session_closed');
     hostConfirmations?.close(); hostTools?.close();
     stopPluginAuthorization?.(); stopPluginAuthorization = null;
@@ -2473,6 +2534,7 @@ function startDeviceLink(): void {
     // 「重新加入」 (`cindy-host remote rejoin`): the same official Device Link service and account token as the device list.
     officialDeviceLinkFetch: (route, opts) => serverApi(route, { ...opts, baseUrl: endpoint, cache: 'no-store', redactErrorDetails: true }),
     invoke: service, subscribe: eventHub.subscribe,
+    schedules: hostScheduler.operations,
     readMachineStatus: () => readHostMachineStatus(() =>
       agentGraph?.maker.listActiveSessions().filter(session => session.isTurnRunning()).length ?? 0),
     hasPendingQueuedWork: id => inputQueue.hasPendingQueuedWork(id),

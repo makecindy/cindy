@@ -272,6 +272,10 @@ export interface SchedulerOptions {
   runner: ScheduleRunner;
   /** Capture host state before asynchronous fire preparation. */
   captureFireContext?: () => () => void;
+  /** A launcher sharing the owner profile can defer tick work until it regains the profile. */
+  canTick?: () => boolean;
+  /** Launcher-specific capabilities; omitted where all schedule paths are assembled. */
+  assertScheduleAvailable?: (schedule: Schedule) => void;
   clock?: Clock;
   logger?: Logger;
   tickIntervalMs?: number;
@@ -644,6 +648,8 @@ export class Scheduler extends EventEmitter {
   private readonly storage: ScheduleStorage;
   private readonly runner: ScheduleRunner;
   private readonly captureFireContext?: () => () => void;
+  private readonly canTick?: SchedulerOptions['canTick'];
+  private readonly assertScheduleAvailable?: SchedulerOptions['assertScheduleAvailable'];
   private readonly clock: Clock;
   private readonly logger?: Logger;
   private readonly tickIntervalMs: number;
@@ -913,6 +919,8 @@ export class Scheduler extends EventEmitter {
     this.storage = opts.storage;
     this.runner = opts.runner;
     this.captureFireContext = opts.captureFireContext;
+    this.canTick = opts.canTick;
+    this.assertScheduleAvailable = opts.assertScheduleAvailable;
     this.clock = opts.clock ?? { now: () => Date.now() };
     this.logger = opts.logger;
     this.tickIntervalMs = opts.tickIntervalMs ?? DEFAULT_TICK_MS;
@@ -1171,6 +1179,7 @@ export class Scheduler extends EventEmitter {
   // the real interval, then call tick() directly with a fake clock. Production code should
   // rely on the interval scheduled in start(); use runNow() (not tick) for force-fire.
   async tick(): Promise<void> {
+    if (this.canTick?.() === false) return;
     // stop clears this existing interval identity; a restart installs another.
     // A late callback/snapshot must never acquire work for the new lifecycle.
     const tickHandle = this.tickHandle;
@@ -1946,7 +1955,7 @@ export class Scheduler extends EventEmitter {
 
   /** 并发登记包装:同步注册/释放让 tick 的槽位计算无超发窗口(见字段注释)。 */
   private async fireOne(schedule: Schedule, tickHandle: ReturnType<typeof setInterval> | null): Promise<void> {
-    if (this.tickHandle !== tickHandle) return;
+    if (this.tickHandle !== tickHandle || this.canTick?.() === false) return;
     const runId = this.generateId();
     const now = this.clock.now();
     this.beginInflightAttempt({
@@ -2527,6 +2536,7 @@ export class Scheduler extends EventEmitter {
     if (!schedule || (schedule.source === 'bot' && !options?.internalRoutine))
       throw new Error(`Schedule not found: ${id}`);
     assertScheduleMutationGuard(options?.expectedSchedule, schedule);
+    this.assertScheduleAvailable?.(schedule);
     const assertAgentContext = schedule.executionMode === 'script' ? undefined : assertFireContext;
     if (recovery && schedule.status !== 'active') {
       await this.storage.updateRun(runId, { status: 'interrupted', errorMsg: 'app restarted' });
@@ -2924,6 +2934,7 @@ export class Scheduler extends EventEmitter {
     if (schedule.targetSessionId) {
       await this.validateTargetSession?.(schedule.targetSessionId, 'create', schedule);
     }
+    this.assertScheduleAvailable?.(schedule);
     await this.validateModelSelection?.(schedule);
     const inserted = await this.storage.insert(schedule);
     this.schedulesWithKnownCleanCheck.add(id);
@@ -3068,6 +3079,7 @@ export class Scheduler extends EventEmitter {
     if (candidate.targetSessionId) {
       await this.validateTargetSession?.(candidate.targetSessionId, 'update', candidate);
     }
+    this.assertScheduleAvailable?.(candidate);
     await this.validateModelSelection?.(candidate, existing);
     // 到期但尚未执行的 Once 可以通过修改截止时间恢复；已经消费的 Once 保持终态。
     // 改成循环任务也可恢复。状态恢复集中在引擎层，让各调用方共享相同语义。
@@ -3253,6 +3265,7 @@ export class Scheduler extends EventEmitter {
     const existing = await this.get(id);
     if (!existing) throw new Error(`Schedule not found: ${id}`);
     assertScheduleMutationGuard(expected, existing);
+    this.assertScheduleAvailable?.(existing);
     const now = this.clock.now();
     // 与 create/update 对齐：恢复 interval 任务前也验证它保留的 cron 元数据，不能
     // 重新激活一条未来清 interval 后必坏的记录。

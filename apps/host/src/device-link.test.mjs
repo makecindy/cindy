@@ -26,6 +26,7 @@ import { getOfficialAgentNetPeerBase, parseAgentNetUdpPort } from '../../desktop
 import { createHostDeviceLink, HOST_DISPATCH_PORTS_WHILE_HELD } from './device-link.ts';
 import { createHostSessionHandoff } from './agent/session-handoff.ts';
 import { createInputQueue } from './agent/input-queue.mjs';
+import { createHostScheduler } from './agent/scheduler.ts';
 import { createIpcError } from '../../desktop/src/shared/ipc-errors.ts';
 import { bindHostUiText } from './ui-text.ts';
 import { configureUiText } from '../../desktop/src/main/uiText.ts';
@@ -46,7 +47,7 @@ import { getCurrentDbClientSnapshot, setCurrentDbClient, clearCurrentDbClient } 
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { messageToCamel } from '../../desktop/src/main/localDb/mapper.ts';
 import { startHostEventBridge } from '../../desktop/src/main/host-delegation.ts';
-import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, recentWorkdirs, projectAliases } from '../../desktop/src/main/localDb/schema.ts';
+import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns } from '../../desktop/src/main/localDb/schema.ts';
 import { readHostSessionList, readHostSession } from './session-reads.ts';
 import { publishAgentEvent } from './agent/turn-executor.mjs';
 import { createHostContextRecoveryRollover } from './agent/context-recovery-assembly.ts';
@@ -102,7 +103,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   configureAppDataDir(profile);
   configureHostOwner({ userDataDir: profile, ownerId: 'test-headless-owner' });
   const sqlite = new Database(':memory:');
-  for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, recentWorkdirs, projectAliases]) {
+  for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns]) {
     sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table)).map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
   }
   sqlite.exec(`CREATE TABLE im_bindings (target_session_id TEXT);
@@ -133,6 +134,19 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   // Coexistence plan A: the refusal while a desktop uses the profile (null: not held).
   let held = null;
   const projectHold = 'HOST_PROFILE_IN_USE_BY_DESKTOP: project profile held for this test';
+  // This part exercises the actual scheduled CRUD over the same relay. The separate
+  // runtime smoke fires an Agent turn; only manual definitions are saved here.
+  const cannotRun = () => { throw new Error('This fixture does not run an Agent'); };
+  const scheduleRuntime = createHostScheduler({
+    profileHold: () => held, listProviders: async () => [], bootstrapSession: cannotRun,
+    logger: {}, publish: event => hub.publish({ type: 'schedule_event', event }),
+    onSessionCreated: cannotRun, broadcastSessionPatched: cannotRun,
+    createMessage: cannotRun, rewindPersistedUserMessageAfterClear: cannotRun,
+    touchUserSendInDb: cannotRun, wireSessionToIpc: cannotRun, isSessionInTurn: () => false,
+    noteSilentStopUserSend: cannotRun, onSilentStopSettled: cannotRun,
+    agentHandoffPending: { peek: cannotRun, consume: cannotRun },
+  });
+  await scheduleRuntime.start({ maker: {}, getDb: () => db.drizzle });
   let holdBeforeProjectWrite = false;
   let created = 0, appCalls = 0, oauthCalls = 0, piPrewarms = 0;
   const oauthCancelled = [];
@@ -140,6 +154,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   t.after(async () => {
     clients.forEach(client => client.stop());
     await host?.stop();
+    await scheduleRuntime.stop();
     for (const socket of wss.clients) socket.terminate();
     await new Promise(resolve => wss.close(resolve));
     clearCurrentDbClient(db); sqlite.close();
@@ -271,6 +286,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       },
     }),
     invoke: service, subscribe: hub.subscribe,
+    schedules: scheduleRuntime.operations,
     send: async (sessionId, message, createOpts, sendOpts) => ({ accepted: true, sessionId, message, createOpts, sendOpts }),
     assertRemoteInputControlBoundary: async () => ({ expectedClearBoundaryMs: null, expectedInputGeneration: 0 }),
     setExtraDirs: async (sessionId, dirs) => ({ dirs, rejectedCount: 0, changed: true }),
@@ -327,6 +343,27 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     return client;
   }
   for (const id of ['ios', 'android', 'desktop']) clients.push(await connect(id));
+  // Production entry: both controller platforms invoke Host handlers over Device Link.
+  // Without the Node registration even listing the new definition was denied.
+  const scheduleCall = (peer, action, ...args) => peer.invoke('host', { channel: 'maker:schedule:' + action, args });
+  const draft = {
+    name: 'Cloud device timer', prompt: 'Test only', kind: 'cron', cronExpr: '0 9 * * *', timezone: 'UTC',
+    recurring: true, manual: true, agentKind: 'claude-code', workingDir: profile,
+    useWorktree: false, notify: { desktop: true, feishu: false },
+  };
+  const scheduleCreated = await scheduleCall(clients[0], 'create', draft);
+  assert.equal(scheduleCreated.ok, true, JSON.stringify(scheduleCreated));
+  const scheduleId = scheduleCreated.result.id;
+  const scheduleUpdated = await scheduleCall(clients[2], 'update', scheduleId, { name: 'Updated cloud device timer' });
+  assert.equal(scheduleUpdated.ok, true, JSON.stringify(scheduleUpdated));
+  const scheduleListed = await scheduleCall(clients[0], 'list');
+  assert.equal(scheduleListed.ok, true, JSON.stringify(scheduleListed));
+  assert.equal(scheduleListed.result.find(row => row.id === scheduleId)?.name, 'Updated cloud device timer');
+  assert.equal((await scheduleCall(clients[2], 'pause', scheduleId)).result?.status, 'paused');
+  assert.deepEqual(await scheduleCall(clients[0], 'list-runs', scheduleId, 5), { ok: true, result: [] });
+  assert.equal((await scheduleCall(clients[2], 'delete', scheduleId)).ok, true);
+  assert.deepEqual(await scheduleCall(clients[0], 'get', scheduleId), { ok: true, result: null });
+
   // Task tags have a dedicated dispatch port, separate from the ordinary IPC registry.
   const tags = await clients[2].invoke('host', { channel: 'local-db:task-tags:execute', args: [{ action: 'list' }] });
   assert.deepEqual(tags, { ok: true, result: { tags: [], sessions: [] } });

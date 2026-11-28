@@ -500,6 +500,9 @@ export function createInputQueue(deps) {
     const api = {
       wireHostSession: session => { assertCurrent(); executor.wireHostSession(session); },
       beginHostTurn: id => command(id, () => executor.beginHostTurn(id)),
+      cancelUndispatchedHostTurn: id => executor.cancelUndispatchedHostTurn(id),
+      noteSilentStopUserSend: id => executor.noteSilentStopUserSend(id),
+      onSilentStopSettled: (id, listener) => executor.onSilentStopSettled(id, listener),
       taskActionInput: id => readTaskActionInput(id, sessionId => deps.getMaker()?.getSession(sessionId), coordinator),
       schedulerQueue: () => ({ ...scheduleBridge,
         ensureQueueRestored: id => command(id, () => coordinator.isQueueRestored(id)),

@@ -1,16 +1,26 @@
-/** Integration: shared startup -> real SQLite -> real script child -> durable run.
- * No Electron, account credential, external channel, or model call is involved.
- * Queue/model-boundary behavior is exercised separately by input-queue.test.mjs.
+/**
+ * Production interfaces: the Node scheduler operations and scheduler tick with an isolated
+ * profile, plus the shared script runner's real capability broker. The Agent's native boundary
+ * is a fixture. No Electron, real account or vendor call is involved.
+ * Regression: a basic one-shot schedule previously could not start through the Host composition.
+ * Tier: acceptance (real migrated SQLite, local child, 1s tick).
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { createHostScheduler } from '../src/agent/scheduler.ts';
+import { createInputQueue } from '../src/agent/input-queue.mjs';
+import { Maker } from '@cindy/maker-core';
+import { createHostMessageStore } from '../src/message-store.ts';
+import { createEventHub } from '../src/events.mjs';
+import { OwnerSessionStorage } from '../../desktop/src/main/localDb/sessionStorageAdapter.ts';
 import { configureHostOwner } from '../src/agent/claude-auth.mjs';
 import { hostRuntimeLayout } from '../src/runtime-layout.mjs';
 import { openOwnerDatabase } from '../../desktop/src/main/localDb/startupCore.ts';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
-import { setCurrentDbClient, clearCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
+import { setCurrentDbClient, clearCurrentDbClient, getCurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.ts';
 import { createSchedulerHost } from '../../desktop/src/main/scheduler-host/index.ts';
 import { DrizzleScheduleStorage } from '../../desktop/src/main/scheduler-host/storage.ts';
 import { MakerScheduleRunner } from '../../desktop/src/main/scheduler-host/runner.ts';
@@ -22,7 +32,7 @@ const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy
 const inherited = process.env.XDT_OFFICIAL_SHARED_PROFILE;
 delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
 const ownerId = 'scheduler-fixture-owner';
-let database, host;
+let database, host, hostScheduler, queue, maker;
 const unexpected = () => { throw new Error('This script fixture must not access a desktop or external service'); };
 const quote = value => process.platform === 'win32' ? `"${value.replaceAll('"', '""')}"`
   : `'${value.replaceAll("'", "'\\''")}'`;
@@ -30,7 +40,7 @@ try {
   configureHostOwner({ userDataDir: profile, ownerId });
   const layout = hostRuntimeLayout();
   const opened = await openOwnerDatabase({ userDataDir: profile, ownerId, isPackaged: false,
-    drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath });
+    drizzleDir: layout.drizzleDir, sqliteVecExtPath: process.env.CINDY_HOST_SQLITE_VEC_PATH || layout.sqliteVecPath });
   database = createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle, dispose: async () => opened.db.close() });
   setCurrentDbClient(database, ownerId);
   const file = path.join(profile, 'automation.mjs');
@@ -89,7 +99,129 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   assert.equal((await host.getScheduleStorage().listRuns(schedule.id, 10)).length, 1);
   assert.equal(notices.length, 1, 'restart must not replay the completed manual run');
   console.log('PASS shared scheduler: real script process, capability denial, SQLite run history, stop and restart without replay');
+  await host.resetScheduler();
+
+  // The real Node launcher waits for owner storage and a Maker. Only the native
+  // Agent underneath the runner is replaced, so the test runs in CI without an engine or account.
+  const storage = new OwnerSessionStorage({ db: () => database });
+  const sent = [];
+  const agent = {
+    capabilities: Object.fromEntries(['switchModel', 'effort', 'setPermissionModeMidSession', 'rewind', 'memory']
+      .map(key => [key, { supported: false, reason: 'not-implemented' }]).concat([['permissionModes', []]])),
+    async startSession(opts) {
+      const send = Promise.withResolvers();
+      const close = Promise.withResolvers();
+      return {
+        id: 'fixture-native-' + opts.sessionId, agentKind: 'claude-code', model: opts.model,
+        async send(prompt) {
+          sent.push(prompt);
+          send.resolve(true);
+        },
+        async *events() {
+          const dispatched = await Promise.race([send.promise, close.promise]);
+          if (!dispatched) return;
+          yield { type: 'text', source: 'claude-code', data: { text: 'scheduled result', isFinal: true } };
+          yield { type: 'done', source: 'claude-code', data: { result: 'scheduled result' } };
+          await close.promise;
+        },
+        async close() { close.resolve(); },
+        async abort() { close.resolve(); },
+        setInteractionResolver() {},
+        getUsageSnapshot: () => undefined,
+      };
+    },
+    async dispose() {},
+  };
+  const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
+  maker = new Maker({ agents: { 'claude-code': agent }, storage, logger });
+  const hub = createEventHub();
+  const createMessage = createHostMessageStore({ getOwner: getCurrentDbClientSnapshot,
+    publish: event => hub.publish(event), commitMediaRefs: async () => {} });
+  queue = createInputQueue({ getMaker: () => maker, getOwner: getCurrentDbClientSnapshot,
+    async readSession(id) {
+      const meta = await storage.get(id);
+      if (!meta) throw new Error('Scheduled fixture task is missing');
+      return { ...meta, status: 'active', workingDir: meta.workDir };
+    },
+    hub, persistMessage: createMessage, admitLocalRoute: async () => {},
+  });
+  const events = [];
+  const providers = [{ id: 'fixture-source', name: 'Fixture source', source: 'user', connected: true,
+    agents: ['claude-code'], routing: { 'claude-code': { authStrategy: 'api-key' } },
+    models: { 'claude-code': [{ id: 'fixture-model', name: 'Fixture model', efforts: [] }] } }];
+  let hold = null;
+  hostScheduler = createHostScheduler({
+    profileHold: () => hold, listProviders: async () => providers,
+    bootstrapSession(opts, signal, assertOwner) {
+      assertOwner();
+      return maker.createSession(opts, signal);
+    },
+    onSessionCreated() {}, broadcastSessionPatched() {}, publish: event => events.push(event),
+    logger: {},
+    createMessage, rewindPersistedUserMessageAfterClear: unexpected, touchUserSendInDb: async () => {},
+    wireSessionToIpc: session => queue.wireHostSession(session), isSessionInTurn: queue.isTurnRunning,
+    noteSilentStopUserSend: queue.noteSilentStopUserSend, onSilentStopSettled: queue.onSilentStopSettled,
+    agentHandoffPending: { peek: async () => null, consume() {} },
+  });
+  const startup = {
+    maker, getDb: () => database.drizzle,
+    beforeDispatchUserTurn: queue.beginHostTurn,
+    onUndispatchedUserTurn: queue.cancelUndispatchedHostTurn,
+  };
+  await hostScheduler.start(startup);
+  const invoke = (method, ...args) => hostScheduler.operations['maker:schedule:' + method](...args);
+  const input = {
+    name: 'Headless Agent timer', prompt: 'fixture prompt', kind: 'cron',
+    cronExpr: '0 9 * * *', timezone: 'UTC', recurring: false, manual: true, intervalMs: 150,
+    workingDir: profile, agentKind: 'claude-code', model: 'fixture-model', providerId: 'fixture-source',
+    useWorktree: false, notify: { desktop: false, feishu: false },
+  };
+  await assert.rejects(invoke('create', { ...input, preRunHook: { command: 'exit 1' } }),
+    { code: 'UNSUPPORTED_CAPABILITY' });
+  await assert.rejects(invoke('create', { ...input, workingDir: path.join(profile, 'missing') }),
+    { code: 'INVALID_PARAMS' });
+  const timer = await invoke('create', input);
+  assert.equal((await invoke('list')).filter(row => row.id === timer.id).length, 1);
+  await invoke('update', timer.id, { name: 'Updated timer' });
+  assert.equal((await invoke('pause', timer.id)).status, 'paused');
+  assert.equal((await invoke('update', timer.id, { manual: false })).status, 'paused');
+  hold = 'HOST_PROFILE_IN_USE_BY_DESKTOP: fixture';
+  await assert.rejects(invoke('resume', timer.id), { code: 'PRECONDITION_FAILED' });
+  hold = null;
+  assert.equal((await invoke('resume', timer.id)).status, 'active');
+
+  // No controller remains connected or invokes run-now. The ordinary engine clock
+  // must run the persisted schedule and publish the resulting task and run once.
+  let run;
+  for (let remaining = 40; remaining > 0; remaining -= 1) {
+    [run] = await invoke('list-runs', timer.id, 10);
+    if (run?.status === 'success') break;
+    assert.notEqual(run?.status, 'failed', JSON.stringify(run));
+    await delay(100);
+  }
+  assert.equal(run?.status, 'success', JSON.stringify(run));
+  await queue.drainHistories();
+  assert.match(run.resultText, /scheduled result/);
+  assert.equal(sent.length, 1);
+  assert.deepEqual(opened.db.prepare('SELECT role, content FROM messages WHERE session_id = ? ORDER BY created_at, rowid')
+    .all(run.sessionId), [
+    { role: 'user', content: 'fixture prompt' },
+    { role: 'assistant', content: 'scheduled result' },
+  ]);
+  assert.equal(events.filter(event => event.type === 'completed' && event.scheduleId === timer.id).length, 1);
+
+  await hostScheduler.stop();
+  await assert.rejects(invoke('list'), { code: 'INTERNAL' });
+  await hostScheduler.start(startup);
+  assert.equal((await invoke('list-runs', timer.id, 10)).length, 1);
+  assert.equal((await invoke('get', timer.id)).name, 'Updated timer');
+  await invoke('delete', timer.id);
+  assert.equal(await invoke('get', timer.id), null);
+  console.log('PASS Node Host scheduler: create, edit, pause, resume, automatic Agent execution, SQLite history, restart and delete');
 } finally {
+  await hostScheduler?.stop();
+  await queue?.dispose();
+  await maker?.shutdown();
   await host?.resetScheduler();
   if (database) { clearCurrentDbClient(database); await database.dispose(); }
   configureHostOwner({ userDataDir: profile, ownerId: null });
