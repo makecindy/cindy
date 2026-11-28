@@ -506,6 +506,28 @@ describe('upgrade split repair', () => {
 });
 
 describe('subscription management boundary', () => {
+  // #13769, unit: exercise the settings IPC, including its caller context and input parser.
+  // The runtime cache test alone cannot catch a remote read being upgraded to an explicit retry.
+  it('forwards valid plugin status retries only for local settings reads', async () => {
+    const read = { action: 'read', providerId: 'acp-plugin:antigravity:agy' };
+    const accountId = 'cindy-0123456789ab-00000000-0000-4000-8000-000000000001';
+    for (const retryStatus of [true, 'default', accountId]) {
+      const retry = { ...read, retryStatus };
+      await invoke(retry);
+      expect(h.execute).toHaveBeenLastCalledWith(retry);
+    }
+    for (const retryStatus of [false, 7, 'invalid-id']) {
+      await invoke({ ...read, retryStatus });
+      expect(h.execute).toHaveBeenLastCalledWith(read);
+    }
+    const taskRead = { ...read, taskId: 'task-1' };
+    await invoke({ ...taskRead, retryStatus: true });
+    expect(h.execute).toHaveBeenLastCalledWith(taskRead);
+    h.context = { controllerDeviceId: 'own-mac' };
+    await invoke({ ...read, retryStatus: true });
+    expect(h.execute).toHaveBeenLastCalledWith(read);
+  });
+
   // Unit: the optional query is additive and owner-only, including named pools;
   // old quota and availability replies were covered, anonymous scheduling was not.
   it('scopes anonymous scheduling to the owner and never accepts a path as a pool', async () => {
