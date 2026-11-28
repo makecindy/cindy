@@ -35,6 +35,7 @@ vi.mock('node:child_process', async (importOriginal) => ({
 }));
 
 import { ExecServerRelay } from '../controller/execServerRelay';
+import type { ManagedSkillOverlay } from '../controller/managedSkillOverlay';
 import { RemoteExecutor } from '../executor/executor';
 import { ExecutorGate, type ExecutorAction, type ExecutorGateDecision } from '../executor/gate';
 import { ExecutorWorkspace } from '../executor/workspace';
@@ -52,8 +53,11 @@ afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-function setup(authorize?: (action: ExecutorAction) => ExecutorGateDecision) {
-  const workspace = new ExecutorWorkspace({ workingDir: root });
+function setup(
+  authorize?: (action: ExecutorAction) => ExecutorGateDecision,
+  managed?: { aliases: Array<{ from: string; to: string }>; overlays: ManagedSkillOverlay[] },
+) {
+  const workspace = new ExecutorWorkspace({ workingDir: root, aliases: managed?.aliases });
   const approved = new Set<string>();
   const pending: Array<{ action: ExecutorAction; answer(allowed: boolean): void }> = [];
   const replies: Array<Record<string, unknown>> = [];
@@ -79,6 +83,7 @@ function setup(authorize?: (action: ExecutorAction) => ExecutorGateDecision) {
     push: async (frames) => {
       for (const frame of frames) if (frame.kind === 'message' && frame.data) replies.push(JSON.parse(frame.data));
     },
+    ...(managed ? { managedSkillOverlays: () => managed.overlays } : {}),
   });
   relay.handle({ t: 'ws', connId: 'c1', kind: 'open', path: '/ws/exec-server' });
   const send = (message: Record<string, unknown>) =>
@@ -90,6 +95,22 @@ function setup(authorize?: (action: ExecutorAction) => ExecutorGateDecision) {
 // 测试价值：异步 realpath 后，真实 stdout 入口必须保序、背压，关闭/重连不能收到旧回复，退出不丢尾部。
 // 旧用例只覆盖入站授权；最小输入是两个 JSON-RPC 输出和一次暂停的路径准备。unit，手动释放 Promise。
 describe('exec-server asynchronous output projection', () => {
+  it('identifies the executing computer for an unenforceable sandbox and preserves other RPC errors', async () => {
+    const { relay, replies, sentIds } = setup();
+    const message = 'sandbox intent cannot be enforced on this executor';
+    const failure = { id: 1, error: { code: -32602, message, data: { reason: 'unsupported' } } };
+    const other = { id: 2, error: { code: -32602, message: 'invalid cwd' } };
+    try {
+      for (const reply of [failure, other]) spawned.outputs[0].write(JSON.stringify(reply) + '\n');
+      await vi.waitFor(() => expect(replies).toHaveLength(2));
+      expect(replies[0]).toEqual({ ...failure, error: { ...failure.error,
+        message: expect.stringContaining('Check sandbox support and the Codex version on the executing computer'),
+      } });
+      expect(replies[1]).toEqual(other);
+      expect(sentIds()).toEqual([]);
+    } finally { relay.close(); }
+  });
+
   function holdProjection(workspace: ExecutorWorkspace) {
     let release!: () => void;
     const waiting = new Promise<void>((resolve) => { release = resolve; });
@@ -185,6 +206,18 @@ describe('exec-server asynchronous output projection', () => {
 });
 
 describe('exec-server relay with confirmation on this computer', () => {
+  it.skipIf(process.platform === 'win32')('replies to an invalid Windows path and continues the next request', async () => {
+    const { relay, replies, send, sentIds } = setup();
+    try {
+      send({ id: 1, method: 'fs/writeFile', params: { path: 'C:/Agent/Temp/claude/scratchpad/marker.txt', dataBase64: '' } });
+      send({ id: 2, method: 'fs/readFile', params: { path: path.join(root, 'normal.txt') } });
+      await vi.waitFor(() => expect(replies).toEqual([{ id: 1, error: { code: -32602, message: 'Windows absolute paths must be mapped before use' } }]));
+      expect(sentIds()).toContain(2);
+    } finally {
+      relay.close();
+    }
+  });
+
   it('uses an explicit session consent for subsequent Codex credential requests', async () => {
     const workspace = new ExecutorWorkspace({ workingDir: root });
     const gate = new ExecutorGate(workspace, 'full', Date.now, { confirmCredentials: true });
@@ -334,5 +367,101 @@ describe('exec-server relay summary (#5764)', () => {
     relay.close();
     expect(relay.stats()).toMatchObject({ requests: 1, rejected: 0, slowPushes: 0 });
     expect(warn).not.toHaveBeenCalled();
+  });
+});
+
+// 测试价值：对方的 Codex 经执行环境找项目 Skill(`.agents/skills` 先 getMetadata，再 canonicalize、walk)，
+// 托管 Skill 只有逐个目录的路径映射，修复前上级目录在项目里不存在就整个看不到(#13718)。入口是中继的
+// 真实收发；最小输入是三条 NotFound 回包与一条带项目 Skill 的 walk 回包。unit，exec-server 用内存假进程。
+describe('managed Skills in the agent project Skill directory (#13718)', () => {
+  const cleanups: Array<() => void> = [];
+  afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); });
+  function managedSetup() {
+    const shadow = '/agent/runs/task-1/workspace';
+    // 托管 Skill 在项目之外(这台电脑的插件目录)；工作目录就是项目。
+    const skill = path.join(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-relay-skill-'))), 'learn');
+    cleanups.push(() => fs.rmSync(path.dirname(skill), { recursive: true, force: true }));
+    fs.mkdirSync(path.join(skill, 'scripts'), { recursive: true });
+    fs.writeFileSync(path.join(skill, 'SKILL.md'), '---\nname: learn\n---\n');
+    fs.writeFileSync(path.join(skill, 'scripts', 'run.sh'), 'echo hi\n');
+    // 文件名里的 `%41` 不能被对方解成 `A`。
+    fs.writeFileSync(path.join(skill, 'scripts', '50%41.md'), '');
+    const agentDir = `${shadow}/.agents/skills/cindy-learn`;
+    const project = root;
+    const context = setup(undefined, {
+      aliases: [{ from: agentDir, to: skill }, { from: shadow, to: project }],
+      overlays: [{ agentDir, localDir: skill }],
+    });
+    // 虚拟工作区：回包里的本机路径投影回对方的路径。
+    context.workspace.setVirtualRoot('/agent/runs/task-1');
+    const reply = async (id: number, line: Record<string, unknown>) => {
+      spawned.outputs[0].write(JSON.stringify({ id, ...line }) + '\n');
+      await vi.waitFor(() => expect(context.replies.some((item) => item.id === id)).toBe(true));
+      return context.replies.find((item) => item.id === id)!;
+    };
+    return { ...context, shadow, project, reply, uri: (agentPath: string) => `file://${agentPath}` };
+  }
+  const notFound = { error: { code: -32004, message: 'No such file or directory (os error 2)' } };
+
+  it('answers for the Skill directory when the project has none, and leaves other directories alone', async () => {
+    const { relay, send, reply, shadow, uri } = managedSetup();
+    try {
+      send({ id: 1, method: 'fs/getMetadata', params: { path: uri(`${shadow}/.agents/skills`) } });
+      expect((await reply(1, notFound)).result).toMatchObject({ isDirectory: true, isFile: false });
+      send({ id: 2, method: 'fs/canonicalize', params: { path: uri(`${shadow}/.agents/skills`) } });
+      expect((await reply(2, notFound)).result).toEqual({ path: uri(`${shadow}/.agents/skills`) });
+      send({ id: 3, method: 'fs/walk', params: { path: uri(`${shadow}/.agents/skills`), options: { maxDepth: 6, maxEntries: 100, pruneHiddenDirectories: true } } });
+      expect((await reply(3, notFound)).result).toEqual({
+        entries: [
+          { path: uri(`${shadow}/.agents/skills/cindy-learn`), kind: 'directory' },
+          { path: uri(`${shadow}/.agents/skills/cindy-learn/SKILL.md`), kind: 'file' },
+          { path: uri(`${shadow}/.agents/skills/cindy-learn/scripts`), kind: 'directory' },
+          { path: uri(`${shadow}/.agents/skills/cindy-learn/scripts/50%2541.md`), kind: 'file' },
+          { path: uri(`${shadow}/.agents/skills/cindy-learn/scripts/run.sh`), kind: 'file' },
+        ],
+        errors: [],
+        truncated: false,
+      });
+      // 只补 `.agents/skills` 这一层：上一层与其他目录的回包原样转回。
+      send({ id: 4, method: 'fs/getMetadata', params: { path: uri(`${shadow}/.agents`) } });
+      expect(await reply(4, notFound)).toEqual({ id: 4, ...notFound });
+      send({ id: 5, method: 'fs/walk', params: { path: uri(shadow), options: { maxDepth: 6, maxEntries: 100, pruneHiddenDirectories: false } } });
+      expect(await reply(5, notFound)).toEqual({ id: 5, ...notFound });
+    } finally { relay.close(); }
+  });
+
+  it('adds the managed Skills next to the project ones and replaces a same-named project directory', async () => {
+    const { relay, send, reply, shadow, project, uri } = managedSetup();
+    try {
+      send({ id: 1, method: 'fs/walk', params: { path: uri(`${shadow}/.agents/skills`), options: { maxDepth: 1, maxEntries: 100, pruneHiddenDirectories: true } } });
+      const local = (relative: string) => `file://${path.join(project, '.agents', 'skills', relative)}`;
+      const result = (await reply(1, { result: { entries: [
+        { path: local('release'), kind: 'directory' },
+        { path: local('release/SKILL.md'), kind: 'file' },
+        { path: local('cindy-learn'), kind: 'directory' },
+        { path: local('cindy-learn/OTHER.md'), kind: 'file' },
+      ], errors: [], truncated: false } })).result as { entries: Array<{ path: string }> };
+      expect(result.entries.map((entry) => entry.path)).toEqual([
+        uri(`${shadow}/.agents/skills/release`),
+        uri(`${shadow}/.agents/skills/release/SKILL.md`),
+        uri(`${shadow}/.agents/skills/cindy-learn`),
+        uri(`${shadow}/.agents/skills/cindy-learn/SKILL.md`),
+        // maxDepth 1：再下一层不列。
+        uri(`${shadow}/.agents/skills/cindy-learn/scripts`),
+      ]);
+    } finally { relay.close(); }
+  });
+
+  it('keeps the existing hosted Skill mount when the project shares its Claude directory (#13749)', async () => {
+    const { relay, send, reply, shadow, project, uri } = managedSetup();
+    const logical = uri(`${shadow}/.agents/skills`);
+    const canonical = uri(`${shadow}/.claude/skills`);
+    const native = { result: { path: uri(`${project}/.claude/skills`) } };
+    try {
+      send({ id: 1, method: 'fs/canonicalize', params: { path: logical, sandbox: null } });
+      expect(await reply(1, native)).toEqual({ id: 1, result: { path: logical } });
+      send({ id: 2, method: 'fs/canonicalize', params: { path: canonical, sandbox: null } });
+      expect(await reply(2, native)).toEqual({ id: 2, result: { path: canonical } });
+    } finally { relay.close(); }
   });
 });

@@ -17,10 +17,12 @@ import {
   type XaiSubscriptionUsageSnapshot,
 } from '../../../shared/xaiSubscriptionUsage';
 import { formatCompactTokens } from '@/lib/usageFormat';
+import { formatQuotaRemainingDuration } from '@/lib/compactQuotaCountdown';
 import {
   formatClaudeSubscriptionPlanLabel,
   formatCodexPlanLabel,
 } from '@/lib/subscriptionPlanLabel';
+import appI18n from 'i18next';
 
 export interface UsageCardWindow {
   key: string;
@@ -49,6 +51,8 @@ export interface UsageCardAccount {
   notices?: Array<{ text: string; tone: 'warn' | 'crit' }>;
   emptyText?: string;
   updatedAt?: number | null;
+  /** Optional recovery for a failed read; counters and other usage stay intact. */
+  refreshFailure?: { retry: () => void; retrying: boolean };
 }
 
 /** Compact surfaces lead with time remaining; round up to minutes and show
@@ -63,32 +67,15 @@ export function formatQuotaResetCountdown(
   return duration === null ? t('quotaCard.resetPending') : t('quotaCard.resetIn', { duration });
 }
 
-/** The bare time left in a window, without the "resets in" wording; null when unknown or elapsed. */
+/** The bare time left in a window, without the "resets in" wording; null when unknown or elapsed.
+ * 与胶囊共用同一分解(compactQuotaCountdown): 胶囊的 label 必是本串的前缀。 */
 export function formatQuotaResetDuration(
   resetsAt: number | null | undefined,
   nowMs: number,
   t: TFunction,
 ): string | null {
   if (typeof resetsAt !== 'number' || !Number.isFinite(resetsAt) || resetsAt <= 0) return null;
-  const remainingMs = resetsAt * 1000 - nowMs;
-  if (remainingMs <= 0) return null;
-  const minutes = Math.ceil(remainingMs / 60_000);
-  const days = Math.floor(minutes / 1440);
-  const hours = Math.floor((minutes % 1440) / 60);
-  const remainder = minutes % 60;
-  const parts =
-    days > 0
-      ? [
-          `${days}${t('todaySpend.unit.day')}`,
-          ...(hours ? [`${hours}${t('todaySpend.unit.hour')}`] : []),
-        ]
-      : hours > 0
-        ? [
-            `${hours}${t('todaySpend.unit.hour')}`,
-            ...(remainder ? [`${remainder}${t('todaySpend.unit.minute')}`] : []),
-          ]
-        : [`${minutes}${t('todaySpend.unit.minute')}`];
-  return parts.join(' ');
+  return formatQuotaRemainingDuration(resetsAt * 1000 - nowMs, t);
 }
 
 export function formatQuotaResetAt(
@@ -144,7 +131,7 @@ export function buildClaudeUsageCard(
     typeof rawRateLimitStatus === 'string' ? rawRateLimitStatus.trim().toLowerCase() : undefined;
   return {
     title: 'Claude',
-    planLabel: formatClaudeSubscriptionPlanLabel(snapshot.subscriptionType),
+    planLabel: formatClaudeSubscriptionPlanLabel(snapshot.subscriptionType, snapshot.planTier, snapshot.planDisplayName),
     windows,
     updatedAt: snapshot.updatedAt,
     emptyText: windows.length ? undefined : t('quotaCard.noWindows'),
@@ -398,8 +385,8 @@ export function buildXaiUsageCard(
   ) {
     details.push(
       t('todaySpend.xai.requestsLine', {
-        remaining: rateLimit.remainingRequests.toLocaleString(),
-        limit: rateLimit.limitRequests.toLocaleString(),
+        remaining: rateLimit.remainingRequests.toLocaleString(appI18n.language),
+        limit: rateLimit.limitRequests.toLocaleString(appI18n.language),
       }),
     );
   }

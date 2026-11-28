@@ -5,10 +5,16 @@ export * from './botGroupProcess.js';
  * Product rules: docs/product-rules/bot-group-chat.md.
  */
 import type { BotGroupQuoteInput, BotGroupQuoteView } from './botGroupQuote';
-import type { BotGroupTaskCardView } from './botGroupTask';
+import type { BotGroupLiveTaskView, BotGroupTaskCardView } from './botGroupTask';
+import { isOwnBotGroupSpeaker, isOwnBotGroupWork } from './teammateStatus.js';
 
 export * from './botGroupQuote';
 export * from './botGroupTask';
+export { isOwnBotGroupSpeaker };
+
+/** Personal AI replies and private digests are paused in this client release.
+ * The server capability still covers mention history and human read receipts. */
+export const BOT_GROUP_PERSONAL_REPLIES_ENABLED: boolean = false;
 
 export const BOT_GROUP_MIN_MEMBERS = 2;
 export const BOT_GROUP_MAX_MEMBERS = 6;
@@ -46,8 +52,17 @@ export type BotGroupNoticeCode =
   | 'workdir-unavailable';
 export type BotGroupMemberStatus = 'active' | 'paused' | 'error' | 'archived' | 'deleting' | 'missing';
 
-/** Non-terminal host notices: these never settle a turn or change execution status. */
-export const BOT_GROUP_CAPABILITY_NOTICE_CODES = ['GROUP_AUTHORIZATION_REQUIRED', 'GROUP_AUTHORIZATION_UNAVAILABLE', 'ATTACHMENTS_UNAVAILABLE'] as const;
+/**
+ * Non-terminal host notices: these never settle a turn or change execution status.
+ * `GROUP_ASSISTANT_UNAVAILABLE` is the server's notice that a request to the group's Cindy found no
+ * online computer of its requester (card `cindy.group-assistant`, bot-group-chat.md「群里的 Cindy」);
+ * Desktop projects it under this code with the requester's name, it is never posted from a client.
+ */
+export const BOT_GROUP_CAPABILITY_NOTICE_CODES = [
+  'GROUP_AUTHORIZATION_REQUIRED', 'GROUP_AUTHORIZATION_UNAVAILABLE', 'ATTACHMENTS_UNAVAILABLE',
+  'ATTACHMENTS_DOWNLOAD_FAILED', 'ATTACHMENTS_LIMIT_REACHED', 'ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED',
+  'GROUP_ASSISTANT_UNAVAILABLE', 'GROUP_ASSISTANT_DEVICE_REQUIRED', 'GROUP_ASSISTANT_DEVICE_OFFLINE',
+] as const;
 export type BotGroupCapabilityNoticeCode = typeof BOT_GROUP_CAPABILITY_NOTICE_CODES[number];
 export function isBotGroupCapabilityNoticeCode(value: unknown): value is BotGroupCapabilityNoticeCode {
   return BOT_GROUP_CAPABILITY_NOTICE_CODES.some(code => code === value);
@@ -64,6 +79,76 @@ export function readBotGroupCapabilityNotice(message: {
 }
 export function buildBotGroupCapabilityNotice(code: BotGroupCapabilityNoticeCode, fallback: string) {
   return { type: 'card' as const, namespace: 'cindy.capability-notice', schemaRevision: 1, fallback, data: { code } };
+}
+
+/**
+ * The server's notice that a request to the group's Cindy found no online computer of its requester:
+ * a message by the group's Cindy carrying one `cindy.group-assistant` card of type
+ * `executor_unavailable`. Returns whom it is about, or null for anything else (including a look-alike
+ * card from a person).
+ */
+export function readBotGroupAssistantNotice(message: {
+  deleted?: unknown; author?: { kind?: unknown }; origin?: unknown;
+  content: readonly { type?: unknown; namespace?: unknown; schemaRevision?: unknown; data?: unknown }[];
+}): { type: 'executor_unavailable'; requesterId: string | null; reason?: 'unbound' | 'offline' } | null {
+  if (message.deleted === true || message.author?.kind !== 'bot' || (message.origin !== undefined && message.origin !== 'bot')) return null;
+  const card = message.content.find(block => block.type === 'card' && block.namespace === 'cindy.group-assistant' && block.schemaRevision === 1);
+  const data = card?.data && typeof card.data === 'object' ? card.data as { type?: unknown; reason?: unknown; requesterId?: unknown } : null;
+  if (data?.type !== 'executor_unavailable') return null;
+  return { type: 'executor_unavailable', ...(data.reason === 'unbound' || data.reason === 'offline' ? { reason: data.reason } : {}), requesterId: typeof data.requesterId === 'string' && data.requesterId ? data.requesterId : null };
+}
+
+/**
+ * The group Cindy's computer notices speak to the member who asked, not the room: other members
+ * never see them, and the requester sees an unbound one as a private card above the composer instead.
+ */
+export function isBotGroupAssistantNoticeHidden(notice: { requesterId: string | null; reason?: 'unbound' | 'offline' }, selfId: string): boolean {
+  return notice.requesterId !== selfId || notice.reason === 'unbound';
+}
+
+interface BotGroupAssistantWaitInput { assistant: boolean; requesterId?: string | null; status: string }
+
+/**
+ * Whether one group-Cindy execution waits only on someone else (their computer choice or confirmation).
+ * Nobody else can act on it, so it is not group activity for them: no header status, timeline
+ * progress or running state that would linger while the requester is away.
+ */
+export function isBotGroupAssistantWaitPrivate(execution: BotGroupAssistantWaitInput, selfId: string): boolean {
+  return execution.assistant && execution.status === 'needs_input' && execution.requesterId !== selfId;
+}
+
+/**
+ * The requester's own group-Cindy request held for a computer choice. A member with no computer chosen
+ * in this group cannot have had it claimed, so its waiting execution is exactly that hold.
+ */
+export function isBotGroupAssistantDeviceWait(execution: BotGroupAssistantWaitInput, selfId: string, assistantDeviceId: string | null | undefined): boolean {
+  return execution.assistant && execution.status === 'needs_input' && execution.requesterId === selfId && !assistantDeviceId;
+}
+
+export interface BotGroupAssistantDeviceWait {
+  executionId: string;
+  sourceMessageId: string;
+  /** The request in one line for the requester's own card; empty when its source is unavailable. */
+  requestText: string;
+}
+
+export function groupAssistantNoticeCode(reason: 'unbound' | 'offline' | undefined): BotGroupCapabilityNoticeCode {
+  if (reason === 'unbound') return 'GROUP_ASSISTANT_DEVICE_REQUIRED';
+  return reason === 'offline' ? 'GROUP_ASSISTANT_DEVICE_OFFLINE' : 'GROUP_ASSISTANT_UNAVAILABLE';
+}
+
+/**
+ * Chat Servers that predate per-member binding send `executor_unavailable` without a `reason`.
+ * The room's own binding is then authoritative: with no computer bound, choosing one is the only
+ * way forward, so the notice must offer the computer choice instead of claiming none is online.
+ * `undefined` means the caller has no room state; keep the server's verdict then.
+ */
+export function groupAssistantNoticeReason(
+  notice: { reason?: 'unbound' | 'offline' },
+  assistantDeviceId: string | null | undefined,
+): 'unbound' | 'offline' | undefined {
+  if (notice.reason) return notice.reason;
+  return assistantDeviceId === null ? 'unbound' : undefined;
 }
 
 /** Public failure categories only; never transport raw Agent errors into a group. */
@@ -157,6 +242,16 @@ export interface BotGroupMemberView {
   role?: 'owner' | 'admin' | 'member' | 'guest';
   displayName?: string;
   nickname?: string | null;
+  /** Enterprise organization name when visible to this viewer; absent on older servers or personal accounts. */
+  orgName?: string | null;
+  /** Leaf department name; strictly present only when the viewer belongs to the same organization. */
+  department?: string | null;
+  /** Full department path joined with " / "; strictly same-organization viewers only. */
+  departmentPath?: string | null;
+  /** True only for enterprise viewers looking at a human outside their own organization. */
+  external?: boolean;
+  /** True when the member's organization name should be appended to their default display name. */
+  showOrgName?: boolean;
   ownerActorId?: string;
   ownerName?: string;
   isOwned?: boolean;
@@ -169,12 +264,45 @@ export interface BotGroupMemberView {
   guestAccess?: 'none' | 'chat' | 'tools';
   accessRevision?: number;
   actorKind?: 'human' | 'bot' | 'integration';
+  /**
+   * The group's own Cindy (servers with `groupAssistant`): one per group, nobody's companion. It
+   * answers on the computer of whoever asks it (bot-group-chat.md「群里的 Cindy」).
+   */
+  assistant?: boolean;
   isSelf?: boolean;
   botId: string;
   name: string;
   avatar: string;
   avatarColor: string;
   status: BotGroupMemberStatus;
+}
+
+/** One Stop targets the same attempt before and after its queued input is claimed. */
+export function botGroupStopRunEpoch(execution: { epoch?: number; status: string }): number | undefined {
+  const epoch = execution.epoch;
+  if (typeof epoch !== 'number' || !Number.isSafeInteger(epoch) || epoch < 0) return undefined;
+  return execution.status === 'queued' ? epoch + 1 : epoch;
+}
+
+/** Group roles never confer control of another account's execution. */
+export function canStopBotGroupWork(member: Pick<BotGroupMemberView, 'assistant' | 'isOwned'> | undefined, isSelfRequested: boolean): boolean {
+  return isOwnBotGroupWork(member, isSelfRequested);
+}
+
+/** Also used with older remote hosts: do not trust their legacy canStopAll flag. */
+export function canStopBotGroupSpeaker(group: { serverBacked?: boolean; supportsOwnedStop?: boolean; members: BotGroupMemberView[] }, speaker: Pick<BotGroupSpeaker, 'botId' | 'executionId' | 'isSelfRequested' | 'activity'>): boolean {
+  if (!group.serverBacked && !speaker.executionId) return true;
+  if (group.serverBacked && group.supportsOwnedStop !== true) return false;
+  // Planning runs for the requester before any companion execution exists; the organizer may be someone else's.
+  if (speaker.activity === 'planning' && !speaker.executionId) return speaker.isSelfRequested === true;
+  return canStopBotGroupWork(group.members.find(member => member.botId === speaker.botId), speaker.isSelfRequested === true);
+}
+
+/** A plan stop must not indirectly cancel somebody else's companion. Missing steps fail closed. */
+export function canStopBotGroupPlan(plan: { creator_id: string; steps?: Array<{ botId: string; status: string }> }, selfId: string,
+  canStop: (botId: string, requesterId: string) => boolean): boolean {
+  return plan.creator_id === selfId && Array.isArray(plan.steps) && plan.steps.length > 0
+    && plan.steps.every(step => ['done', 'skipped'].includes(step.status) || canStop(step.botId, plan.creator_id));
 }
 
 export interface BotGroupMessageView {
@@ -191,6 +319,12 @@ export interface BotGroupMessageView {
   quote?: BotGroupQuoteView;
   /** An independent task this teammate started from the group (bot-group-chat.md §10). */
   task?: BotGroupTaskCardView;
+  /**
+   * An ordinary task this teammate opened from the group, as its card last said (revision 2).
+   * `openable`: this account owns the teammate, so it may open the task itself; `here`: the task
+   * runs on this computer (otherwise it opens through the same-account remote path).
+   */
+  liveTask?: BotGroupLiveTaskView & { openable?: boolean; here?: boolean };
   reactions?: Array<{ emoji: string; count: number; me: boolean }>;
   id: string;
   sequence: number;
@@ -208,6 +342,7 @@ export interface BotGroupMessageView {
   runtimeFailureCode?: BotGroupRuntimeFailureCode;
   runtimeFailureReason?: BotGroupRuntimeFailureReason;
   capabilityNoticeCode?: BotGroupCapabilityNoticeCode;
+  canChooseAssistantDevice?: true;
   /** The plan this message belongs to: the 安排卡, a step hand-off or the plan's end. */
   planId: string | null;
   /** Step hand-off files, relative to the plan's work directory (POSIX separators). */
@@ -239,19 +374,59 @@ export interface BotGroupThreadUnread {
   latest?: number;
 }
 
+/** One responder in a Thread summary's avatar stack. */
+export interface BotGroupThreadResponder {
+  id: string;
+  authorBotId: string | null;
+  authorName: string;
+}
+
+/** Latest message in a Thread that explicitly mentioned this reader (persists after read). */
+export interface BotGroupThreadMentionSummary {
+  messageId: string;
+  authorName: string;
+  text: string;
+  createdAt: number;
+}
+
 /**
  * One Thread of the group for the in-chat 话题 list (bot-group-chat.md §10「话题未读与提示」).
  * Root text and author come from the server's copy; empty while that copy is still being read.
  */
+export interface BotGroupThreadCodeRef {
+  kind: 'issue' | 'pr';
+  provider?: 'github' | 'gitlab';
+  host?: string;
+  owner: string;
+  repo: string;
+  number: number;
+  url: string;
+}
+
+export type BotGroupThreadRootKind = 'task' | 'image' | 'video' | 'audio' | 'file' | 'share' | 'card';
+
 export interface BotGroupThreadSummary {
   rootId: string;
   rootAuthorName: string;
   rootAuthorBotId: string | null;
   rootText: string;
+  /** Content type of a non-text root message (task card, media, share, card) for compact list labels. */
+  rootKind?: BotGroupThreadRootKind;
+  rootCreatedAt?: number;
   replyCount: number;
   unread: BotGroupThreadUnread;
   /** The reader chose to follow it; absent when the server keeps no read state. */
   following?: boolean;
+  /** The reader started this Thread or posted a reply (including personal AI stand-in). */
+  participated?: boolean;
+  /** Someone mentioned this reader in the root or a reply (persists after reading). */
+  mentionedMe?: boolean;
+  /** Newest message that mentioned this reader, for direct jump from the @me view. */
+  lastMention?: BotGroupThreadMentionSummary | null;
+  /** Up to 3 distinct recent responders for the compact avatar stack. */
+  responders?: BotGroupThreadResponder[];
+  /** GitHub/GitLab PR/MR and Issue references found in this thread, newest-first. */
+  refs?: BotGroupThreadCodeRef[];
   lastReply: { authorName: string; text: string; createdAt: number } | null;
 }
 
@@ -276,7 +451,14 @@ export function botGroupThreadShareOperationId(messageId: string): string {
 
 export function buildBotGroupThreadShareCard(input: { messageId: string; threadRootId: string; authorName: string; text: string }) {
   const text = input.text.replace(/\s+/g, ' ').trim();
-  const clipped = text.length > THREAD_SHARE_FALLBACK_TEXT_MAX ? `${text.slice(0, THREAD_SHARE_FALLBACK_TEXT_MAX)}…` : text;
+  let clipped = text;
+  if (text.length > THREAD_SHARE_FALLBACK_TEXT_MAX) {
+    let end = THREAD_SHARE_FALLBACK_TEXT_MAX;
+    // Never split a surrogate pair (emoji and other astral characters are two UTF-16 units).
+    const high = text.charCodeAt(end - 1);
+    if (high >= 0xd800 && high <= 0xdbff) end -= 1;
+    clipped = `${text.slice(0, end)}…`;
+  }
   const author = input.authorName.trim() || '…';
   return {
     type: 'card' as const, namespace: BOT_GROUP_THREAD_SHARE_NAMESPACE, schemaRevision: THREAD_SHARE_REVISION,
@@ -412,6 +594,8 @@ export type BotGroupPlanStatus =
 export type BotGroupPlanStepStatus = 'pending' | 'running' | 'done' | 'failed' | 'skipped';
 
 export interface BotGroupPlanStepView {
+  /** Owner-scoped control, independent of the group's management role. */
+  canStop?: boolean;
   position: number;
   botId: string;
   /** Name snapshot; the Bot may have been renamed or removed since. */
@@ -440,8 +624,10 @@ export interface BotGroupPlanView {
   branch: string | null;
   /** Server groups: `talk` queues teammates answering in turn (the first five go on by themselves); `work` divides work into steps. */
   kind?: 'talk' | 'work';
-  /** Server groups: the viewer may continue or stop it (creator, owner or admin). */
+  /** Server groups: the viewer may manage the arrangement (creator, owner or admin). */
   canManage?: boolean;
+  /** Stopping additionally requires ownership of all unfinished work. */
+  canStop?: boolean;
   /** Server supports marking future talk turns skipped; absent on older hosts. */
   supportsPendingSkip?: boolean;
   /** Server groups: what the viewer sends without naming anyone goes to the step under way (creator, or a human owner/admin). */
@@ -474,6 +660,10 @@ export function isBotGroupPlanOpen(status: BotGroupPlanStatus): boolean {
 }
 
 export interface BotGroupLastMessage {
+  /** Optional on older hosts. Identifies the previewed message, not a quoted/shared source. */
+  messageId?: string;
+  /** The previewed message belongs to this topic; absent/null means the main chat. */
+  threadRootId?: string | null;
   isSelf?: boolean;
   authorKind: BotGroupAuthorKind;
   authorName: string;
@@ -490,14 +680,30 @@ export type BotGroupSpeakerActivity = 'reply' | 'planning' | 'step';
 
 export interface BotGroupSpeaker {
   botId: string;
+  sourceMessageId?: string;
+  /** null is the main timeline; absent with a source ID means ownership is unresolved. */
+  threadRootId?: string | null;
   /** Server execution identity: match the same work on its owning computer, never a bot's main chat. */
   executionId?: string;
+  /** Exact persisted input locator from the execution host; absent on older hosts. */
+  inputClientId?: string;
+  /** Stable history position (e.g. server enqueue time), independent of elapsed work. */
+  timelineAt?: number;
+  /** Authenticated projection of requester identity; absence on old hosts grants no control. */
+  isSelfRequested?: boolean;
+  /** Public requester name for this execution of the group's Cindy. */
+  requesterName?: string;
   startedAt?: number;
   stopping?: boolean;
   executionStatus?: 'queued' | 'running' | 'needs_input' | 'stopping';
   /** Hidden group lane or 分工 Session of the speaking Bot, for pending permission/question UI. */
   sessionId: string | null;
   activity: BotGroupSpeakerActivity;
+  /**
+   * The group's Cindy, for the member who asked: which of their computers runs the turn, in which
+   * task (`sessionId`) and with which model. Absent until that computer has reported it.
+   */
+  executor?: { deviceId: string; sessionId?: string; model?: string; here?: boolean };
 }
 
 export interface BotGroupRoundView {
@@ -506,15 +712,41 @@ export interface BotGroupRoundView {
   speakers: BotGroupSpeaker[];
   /** True when the latest round ended naturally and may be continued. */
   canContinue: boolean;
-  /** Server groups: someone else's request or teammate is also working, so stopping only yours leaves it running. */
+  /** Server groups: another account's work is also active and remains running when you stop yours. */
   othersActive?: boolean;
+  /** This account has work it owns and can stop. Absent on older hosts. */
+  canStop?: boolean;
 }
 
 export type ChatGroupNotificationMode = 'all' | 'mentions' | 'none';
 
+export function chatGroupNotificationMode(
+  room: { default_notification_scope?: 'all' | 'mentions' },
+  read?: { muted?: boolean; notification_scope?: 'all' | 'mentions' | null },
+): ChatGroupNotificationMode {
+  return read?.muted ? 'none' : read?.notification_scope ?? room.default_notification_scope ?? 'all';
+}
+
+export function chatGroupNotificationPreference(
+  room: Parameters<typeof chatGroupNotificationMode>[0],
+  read: Parameters<typeof chatGroupNotificationMode>[1],
+): { notificationMode: ChatGroupNotificationMode; notificationModeInherited: boolean } {
+  return {
+    notificationMode: chatGroupNotificationMode(room, read),
+    notificationModeInherited: !read?.muted && read?.notification_scope == null,
+  };
+}
+
 export interface BotGroupSummary {
+  supportsPersonalMentionHistory?: boolean;
   /** Execution snapshot already included by server-backed group summaries; absent on older hosts. */
   round?: BotGroupRoundView;
+  /** Manager-controlled friend invitations; absent on old servers/hosts. */
+  supportsMemberInvites?: boolean;
+  allowMemberInvites?: boolean;
+  /** Manager-controlled @everyone permission (default false); absent on old servers/hosts. */
+  supportsMemberMentionAll?: boolean;
+  allowMemberMentionAll?: boolean;
   /** Owner-controlled companion broadcast; absent on old servers/hosts. */
   supportsMentionAudiences?: boolean;
   allowMentionAllBots?: boolean;
@@ -529,23 +761,35 @@ export interface BotGroupSummary {
   supportsDissolve?: boolean;
   /** Upgraded host forwards leave explicitly; absent on old compatibility hosts. */
   supportsGroupLeave?: boolean;
+  /** Host can let an owner withdraw their own companion without group management privileges. */
+  supportsOwnBotRemoval?: boolean;
   supportsListRemoval?: boolean;
   supportsMemberAvatar?: boolean;
+  assistantDeviceId?: string | null;
+  assistantComputers?: Array<{ id: string; name: string }>;
+  /** This member's own group-Cindy requests waiting for a computer; shown only to them. Absent on older hosts. */
+  assistantDeviceWaits?: BotGroupAssistantDeviceWait[];
   supportsNotificationSettings?: boolean;
   notificationMode?: ChatGroupNotificationMode;
+  /** True when the effective mode is inherited rather than saved. Absent on older hosts. */
+  notificationModeInherited?: boolean;
   dissolvedAt?: string | null;
   archived?: boolean;
   migrationPending?: boolean;
   canInvite?: boolean;
-  /** Server groups: an owner or admin may also stop everyone's work, not only their own. */
+  /** Legacy wire field; new hosts always return false and new clients ignore it. */
   canStopAll?: boolean;
-  /** Explicit host/client support for stop scope; older hosts ignore scope and must not offer all. */
+  /** Host enforces companion ownership / public Cindy requester isolation, including legacy scopes. */
+  supportsOwnedStop?: boolean;
+  /** Legacy scope capability, retained for wire compatibility; use supportsOwnedStop for controls. */
   supportsScopedStop?: boolean;
   /**
    * Server groups whose server gives each request one teammate (the lead when nobody is named)
    * and arranges turns itself; no speaking modes (bot-group-chat.md §4).
    */
   singleSpeaker?: boolean;
+  /** Ordinary group messages start independent replies, including while a legacy plan is open. */
+  independentReplies?: boolean;
   /** A single-speaker group whose computer arranges 「安排分工」 (older computers answered it as a queue). */
   supportsDivision?: boolean;
   selfActorId?: string;
@@ -554,6 +798,10 @@ export interface BotGroupSummary {
   revision?: number;
   id: string;
   name: string;
+  /** Owning enterprise organization name for org-created groups; absent for personal groups or older servers. */
+  orgName?: string | null;
+  /** True only for enterprise viewers when the group belongs to another org/personal or contains external humans. */
+  external?: boolean;
   replyMode: BotGroupReplyMode;
   speakingMode: BotGroupSpeakingMode;
   members: BotGroupMemberView[];
@@ -561,6 +809,18 @@ export interface BotGroupSummary {
   organizerBotId: string | null;
   /** 项目文件夹; null means the group's own folder. */
   projectDir: string | null;
+  /** `projectDir` was found from the group's repository, not chosen on this computer. */
+  projectDirAuto?: boolean;
+  /** The server keeps the group's shared project; absent on older servers/hosts. */
+  supportsGroupProject?: boolean;
+  /** The group's repository may be on GitLab, CNB or another git host, not only GitHub. */
+  supportsGroupProjectGit?: boolean;
+  /** The group's shared project (a GitHub repository); null when none is set. */
+  project?: GroupRepository | null;
+  /** The server gives each group its own Cindy (`groupAssistant`); absent on older servers/hosts. */
+  supportsGroupAssistant?: boolean;
+  /** The group's Cindy is on (group management 「群里的 Cindy」); only with `supportsGroupAssistant`. */
+  assistantEnabled?: boolean;
   /**
    * Server groups: 分工 you start here go on to the next step by themselves instead of waiting
    * for 继续 (§7.4). Kept on this computer like the project folder; absent where unsupported.
@@ -585,6 +845,8 @@ export interface BotGroupSummary {
 }
 
 export interface BotGroupDetail extends BotGroupSummary {
+  /** Timeline is readable. Retry incomplete execution or plan information at this deadline. */
+  metadataRetryAt?: number;
   /** Durable cache generation. A changed value discards pages from a previous history/permission boundary. */
   historyRevision?: string;
   /** Current authorized versions of already displayed messages, including deletion tombstones. */
@@ -608,17 +870,29 @@ export interface BotGroupDetail extends BotGroupSummary {
   /** Raised by every edit, deletion or reset; an older share view may no longer be true. */
   threadShareVersion?: number;
   hasMoreBefore: boolean;
+  /** Oldest sequence in the server page when notices were hidden, even if no visible rows remain. */
+  pageOldestSequence?: number;
+  /** Newest sequence in that same page, for detecting gaps on refresh. */
+  pageNewestSequence?: number;
   round: BotGroupRoundView;
   /** Plans referenced by the loaded messages, plus the open plan. */
   plans: BotGroupPlanView[];
   /**
-   * Threads with replies in the newest window, unread ones first. Omitted by local groups,
-   * older hosts and servers without read state.
+   * Threads with replies across the snapshot, read history and retained room cache,
+   * unread ones first. Omitted by local groups, older hosts and servers without read state.
    */
   threads?: BotGroupThreadSummary[];
+  /**
+   * Server-owned main timeline read cursor (`main` read_seq) for this account before this view is
+   * marked read. Omitted by local groups, older hosts and servers without read state.
+   */
+  readSequence?: string;
+  /** True while the client is tracing earlier group history or hydrating historical threads. */
+  threadsSyncing?: boolean;
 }
 
 export type BotGroupErrorCode =
+  | 'PROJECT_NOT_REGISTERED'
   | 'INVALID_ATTACHMENT'
   | 'ATTACHMENT_UNAVAILABLE'
   | 'ATTACHMENT_TOO_LARGE'
@@ -642,6 +916,7 @@ export type BotGroupErrorCode =
   | 'MEMBER_UNAVAILABLE'
   | 'MENTION_UNAVAILABLE'
   | 'ALL_BOTS_MENTION_DISABLED'
+  | 'ALL_HUMANS_MENTION_FORBIDDEN'
   | 'HOST_NOT_READY'
   /** An explicit 安排分工 while a plan is running or waiting. */
   | 'PLAN_OPEN'
@@ -659,9 +934,16 @@ export interface BotGroupFailure {
 }
 
 export type BotGroupListResult = { ok: true; groups: BotGroupSummary[] } | BotGroupFailure;
-export type BotGroupGetResult = { ok: true; group: BotGroupDetail } | BotGroupFailure;
+export type BotGroupGetResult = { ok: true; group: BotGroupDetail } | (BotGroupFailure & { retryAt?: number });
 export type BotGroupCreateResult = { ok: true; groupId: string } | BotGroupFailure;
-export type BotGroupMutationResult = { ok: true } | BotGroupFailure;
+export type BotGroupMutationResult = {
+  ok: true;
+  /**
+   * After choosing this computer's folder (bot-group-chat.md §7.5): the GitHub repository it is a
+   * checkout of. `filled`: the group had none and now uses it; otherwise the group's differs.
+   */
+  folderRepository?: { repo: string; filled: boolean };
+} | BotGroupFailure;
 export type BotGroupSendResult = { ok: true; messageId: string } | BotGroupFailure;
 
 export interface BotGroupCreateInput {
@@ -670,6 +952,8 @@ export interface BotGroupCreateInput {
 }
 
 export interface BotGroupUpdateInput {
+  allowMemberInvites?: boolean;
+  allowMemberMentionAll?: boolean;
   allowMentionAllBots?: boolean;
   groupId: string;
   /** Optional optimistic precondition for server-backed settings. */
@@ -681,6 +965,11 @@ export interface BotGroupUpdateInput {
   organizerBotId?: string | null;
   /** Absolute existing local directory; null uses the group's own folder. */
   projectDir?: string | null;
+  /**
+   * Server groups: the shared repository as typed — `owner/name` (GitHub) or a link to a GitLab,
+   * CNB or other git repository (`parseGroupRepository`); null clears it.
+   */
+  repository?: string | null;
   /** Server groups: whether 分工 you start go on by themselves (kept on this computer). */
   autoContinue?: boolean;
 }
@@ -734,19 +1023,82 @@ export interface BotGroupGetOptions {
   sourceMessageIds?: string[];
   /** Shares already shown from older pages, so edits and deletions reach them without a reload. */
   shownShares?: Array<{ id: string; messageId: string; threadRootId: string; sharerId?: string }>;
+  /** Trace earlier group history in the background for the in-group Threads index. */
+  includeHistoricalThreads?: boolean;
 }
 
-export type BotGroupChange = 'created' | 'updated' | 'deleted' | 'messages' | 'round' | 'plan' | 'list';
+export type BotGroupChange = 'created' | 'updated' | 'deleted' | 'messages' | 'attachments' | 'round' | 'plan' | 'list';
 
 export interface BotGroupChangedPayload {
   groupId: string;
   change: BotGroupChange;
   /** Authenticated message deltas can render before the slower room metadata refresh. */
   messages?: BotGroupMessageView[];
+  /** Settled attachment states patched in place without triggering a full room re-read. */
+  attachments?: BotGroupAttachment[];
   /** Only apply deltas to an already displayed projection of the same generation. */
   historyRevision?: string;
   /** Personal state, only emitted after an authoritative account-scoped reply/event. */
   listState?: { hidden: boolean; revision: number };
+}
+
+function patchAttachmentList(
+  attachments: readonly BotGroupAttachment[],
+  updates: ReadonlyMap<string, BotGroupAttachment>,
+): BotGroupAttachment[] | null {
+  let changed = false;
+  const next = attachments.map((item) => {
+    const update = updates.get(item.id);
+    if (!update) return item;
+    const merged: BotGroupAttachment = {
+      ...update,
+      name: update.name || item.name,
+    };
+    if (
+      item.category === merged.category
+      && item.name === merged.name
+      && item.mimeType === merged.mimeType
+      && item.size === merged.size
+      && item.url === merged.url
+      && item.path === merged.path
+      && item.state === merged.state
+    ) {
+      return item;
+    }
+    changed = true;
+    return merged;
+  });
+  return changed ? next : null;
+}
+
+/**
+ * Patches settled attachment downloads in place across a message list (including shared
+ * thread reply cards). Returns the original array reference when nothing matched or changed.
+ */
+export function patchBotGroupMessageAttachments(
+  messages: readonly BotGroupMessageView[],
+  updates: ReadonlyMap<string, BotGroupAttachment>,
+): BotGroupMessageView[] {
+  if (updates.size === 0 || messages.length === 0) return messages as BotGroupMessageView[];
+  let anyChanged = false;
+  const next = messages.map((message) => {
+    const patchedAttachments = message.attachments.length > 0
+      ? patchAttachmentList(message.attachments, updates)
+      : null;
+    const patchedShareAttachments = message.threadShare && message.threadShare.attachments.length > 0
+      ? patchAttachmentList(message.threadShare.attachments, updates)
+      : null;
+    if (!patchedAttachments && !patchedShareAttachments) return message;
+    anyChanged = true;
+    return {
+      ...message,
+      ...(patchedAttachments ? { attachments: patchedAttachments } : {}),
+      ...(patchedShareAttachments && message.threadShare
+        ? { threadShare: { ...message.threadShare, attachments: patchedShareAttachments } }
+        : {}),
+    };
+  });
+  return anyChanged ? next : (messages as BotGroupMessageView[]);
 }
 
 export function isBotGroupNoReplyText(text: string): boolean {
@@ -784,7 +1136,11 @@ export const BOT_GROUP_MEMBER_LINK_REL = 'member';
 export type BotGroupRemoteActionId =
   | 'create'
   | 'read'
+  | 'set-assistant'
   | 'notifications'
+  | 'assistantDevice'
+  /** `{ executionId }`: end the caller's own group-Cindy request still waiting for a computer. */
+  | 'cancelAssistantDeviceWait'
   | 'mask'
   | 'mask-mentions'
   | 'readers'
@@ -829,6 +1185,8 @@ export interface BotGroupRemoteChatData extends BotGroupDetail {
   supportsMemberRemoval?: boolean;
   /** Revision-checked settings and additive `add-member` ({ botId }) on server groups. */
   supportsSettingsManagement?: boolean;
+  /** The host can route set-assistant through desktop group management. */
+  supportsAssistantManagement?: boolean;
 }
 
 export const BOT_GROUP_CLIENT_ID_PREFIX = 'bot-group:';
@@ -839,6 +1197,24 @@ export const BOT_GROUP_CLIENT_ID = {
   planStep: (groupId: string, planId: string, position: number, turnId: string) =>
     `${BOT_GROUP_CLIENT_ID_PREFIX}${groupId}:plan:${planId}:${position}:${turnId}`,
 } as const;
+
+/** The group's own Cindy is called Cindy in every language, with Cindy's own artwork. */
+export const BOT_GROUP_ASSISTANT_NAME = 'Cindy';
+export const BOT_GROUP_ASSISTANT_AVATAR = 'cindy://avatar/preset/cindy';
+/**
+ * A request to the group's Cindy, delivered as an ordinary visible message into this computer's
+ * group task. Deliberately not a `bot-group:` ID: those mark hidden lane turns and private replies.
+ */
+export const botGroupAssistantClientId = (executionId: string, epoch: number) => `group-cindy:${executionId}:${epoch}`;
+/**
+ * The owner's words from a task card's Thread, delivered into the card's task (an ordinary visible
+ * task). Not a `bot-group:` ID either: the reply is the task's own and its end notifies as usual.
+ */
+export const botGroupCardTaskClientId = (executionId: string, epoch: number) => `group-task:${executionId}:${epoch}`;
+/** A group execution answered by a turn of an ordinary task (the group's Cindy task or a task card's task). */
+export function isBotGroupInTaskClientId(clientId: string | null | undefined): boolean {
+  return typeof clientId === 'string' && (clientId.startsWith('group-cindy:') || clientId.startsWith('group-task:'));
+}
 
 export function isBotGroupClientId(clientId: string | null | undefined): boolean {
   return typeof clientId === 'string' && clientId.startsWith(BOT_GROUP_CLIENT_ID_PREFIX);
@@ -851,6 +1227,11 @@ export function chatGroupLaneRouteKey(groupId: string, access: ChatLaneAccess): 
 }
 export function isChatOnlyGroupLane(routeKey: string | null | undefined): boolean {
   return /^group:[^:]+:access:chat:[1-9][0-9]*(?::mask:[^:]+)?(?::plan:[^:]+|:thread:[^:]+|:talk:[^:]+|:personal-digest)?$/.test(routeKey ?? '');
+}
+
+/** Only an explicit member mask can use a tools grant in a group. */
+export function groupLaneUsesChatWorkspace(routeKey: string): boolean {
+  return isChatOnlyGroupLane(routeKey) || /^group:[^:]+:access:tools:[1-9][0-9]*(?::(?:plan|thread|talk):[^:]+|:personal-digest)?$/.test(routeKey);
 }
 
 /**
@@ -901,7 +1282,7 @@ export function parseBotGroupIdFromRouteKey(routeKey: string | null | undefined)
 
 /** Plan id of a 分工 Session route key, or null for lanes and other routes. */
 export function parseBotGroupPlanRouteKey(routeKey: string | null | undefined): { groupId: string; planId: string } | null {
-  const match = typeof routeKey === 'string' ? /^group:([^:]+)(?::access:(?:owner|tools|chat):[1-9][0-9]*)?:plan:([^:]+)$/.exec(routeKey) : null;
+  const match = typeof routeKey === 'string' ? /^group:([^:]+)(?::access:(?:owner|tools|chat):[1-9][0-9]*(?::mask:[^:]+)?)?:plan:([^:]+)$/.exec(routeKey) : null;
   return match ? { groupId: match[1]!, planId: match[2]! } : null;
 }
 
@@ -928,6 +1309,10 @@ export interface ChatMaskMention {
   messageId: string; sequence: string; threadRootId?: string; authorName: string; text: string;
   reply?: { companion: ChatMaskIdentity; text: string };
 }
+/** One current group message read by ID, without changing any read position. */
+export interface ChatMaskOriginal {
+  messageId: string; authorName: string; text: string; deleted: boolean;
+}
 /** One reacting actor. `name` is null when the group has no member record for it. */
 export interface ChatReactor { actorId: string; name: string | null; isSelf: boolean; formerMember: boolean }
 /** One member on a message's read list; `readAt` is null when the server knows the read but not its time. */
@@ -951,8 +1336,11 @@ export interface ChatInvitePreview {
 }
 export type ChatGroupAction =
   | { type: 'read'; messageId: string; conversationKind?: 'direct' }
+  | { type: 'assistantDevice'; deviceId: string }
+  /** End this account's own group-Cindy request that is still waiting for a computer. */
+  | { type: 'cancelAssistantDeviceWait'; executionId: string }
   | { type: 'notifications'; mode: ChatGroupNotificationMode }
-  | { type: 'update'; name: string; topic: string; description: string; expectedRevision: number; responseMode?: BotGroupReplyMode; speakingMode?: BotGroupSpeakingMode; allowMentionAllBots?: boolean }
+  | { type: 'update'; name: string; topic: string; description: string; expectedRevision: number; responseMode?: BotGroupReplyMode; speakingMode?: BotGroupSpeakingMode; allowMentionAllBots?: boolean; allowMemberMentionAll?: boolean; allowMemberInvites?: boolean; assistant?: boolean }
   | { type: 'nickname'; actorId: string; nickname: string | null }
   | { type: 'avatar'; actorId: string; avatar: { type: 'keep' | 'reset' } | { type: 'set'; data: Uint8Array; mimeType: string } }
   | { type: 'member'; actorId: string; action: 'invite' | 'leave' | 'remove' | 'ban' | 'unban' | 'role'; role?: 'admin' | 'member' }
@@ -960,10 +1348,11 @@ export type ChatGroupAction =
   | { type: 'botAccess'; actorId: string; access: 'none' | 'chat' | 'tools'; expectedRevision: number }
   | { type: 'dissolve'; expectedRevision: number }
   | { type: 'hide' }
-  | { type: 'archive'; archived: boolean; expectedRevision: number };
+  | { type: 'archive'; archived: boolean; expectedRevision: number }
+  | { type: 'retryAttachment'; mediaId: string; name?: string };
 export interface ChatServerApi {
   mask?(input: { groupId: string; action?: ChatMaskAction; operationId?: string }): Promise<ChatServerResult<{ state: ChatMaskState }>>;
-  mentions?(input: { groupId: string; before?: string; readIds?: string[]; operationId?: string }): Promise<ChatServerResult<{ mentions: ChatMaskMention[]; hasMore: boolean }>>;
+  mentions?(input: { groupId: string; history?: boolean; before?: string; readIds?: string[]; operationId?: string; originalId?: string }): Promise<ChatServerResult<{ mentions: ChatMaskMention[]; hasMore: boolean; original?: ChatMaskOriginal }>>;
   manage(input: { groupId: string; action: ChatGroupAction }): Promise<ChatServerResult<{ listState?: { conversationId: string; hidden: boolean; revision: number } }>>;
   /** Owned companions across devices. `botId` is the stable external id, not a local-install guarantee. */
   ownedBots(): Promise<ChatServerResult<{ bots: Array<{ actorId: string; botId?: string; name: string; avatar?: string | null; homeDeviceId?: string | null }> }>>;
@@ -977,6 +1366,9 @@ export interface ChatServerApi {
    */
   thread(input: { groupId: string; rootId: string; before?: number; sourceMessageIds?: string[]; markRead?: boolean }): Promise<ChatServerResult<{
     root: BotGroupMessageView; replies: BotGroupMessageView[]; hasMore: boolean;
+    /** Oldest sequence before filtering hidden notices. */
+    pageOldestSequence?: number;
+    pageNewestSequence?: number;
     /** Same room generation as the main timeline; reset before merging older pages. */
     historyRevision?: string;
     messageUpdates?: BotGroupMessageView[];
@@ -1008,4 +1400,84 @@ export interface ChatServerApi {
   revokeInvite(input: { groupId: string; link: string; clientId: string }): Promise<ChatServerResult<{ revoked: true }>>;
   previewInvite(input: { link: string }): Promise<ChatServerResult<ChatInvitePreview>>;
   acceptInvite(input: { link: string; clientId: string }): Promise<ChatServerResult<{ groupId: string }>>;
+}
+
+/**
+ * A group's shared repository (bot-group-chat.md §7.5): a GitHub repository (`owner/name`, cloned
+ * with Cindy's GitHub sign-in) or a repository on any other git host — GitLab, a company's own
+ * GitLab, CNB (cnb.cool) — kept as its host and path and cloned with this computer's own git access.
+ * The Chat Server stores the same shape (`room.project`, `groupProjectGit` for `git`).
+ */
+export type GroupRepository =
+  | { kind: 'github'; repo: string }
+  | { kind: 'git'; host: string; path: string };
+
+const GITHUB_REPO = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/;
+const SEGMENT = /^[A-Za-z0-9_.-]+$/;
+const HOST_LABEL = '[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?';
+const HOST = new RegExp(`^${HOST_LABEL}(?:\\.${HOST_LABEL})+$`);
+const GITHUB_HOST = /^(?:www\.)?github\.com$/i;
+
+function fromHostAndPath(host: string, port: string | undefined, rawPath: string): GroupRepository | null {
+  const hostname = host.toLowerCase();
+  if (!HOST.test(hostname) || (port !== undefined && !(/^[0-9]{1,5}$/.test(port) && Number(port) >= 1 && Number(port) <= 65535))) return null;
+  // A host the standard URL parser reads differently (`999.999.999.999`, `1.2.3`) never becomes a clone URL.
+  try { if (new URL(`https://${hostname}/`).hostname !== hostname) return null; } catch { return null; }
+  const path = rawPath.replace(/^\/+|\/+$/g, '').replace(/\.git$/i, '');
+  const parts = path.split('/');
+  if (parts.length < 2 || parts.some(part => !SEGMENT.test(part) || part === '.' || part === '..')) return null;
+  if (GITHUB_HOST.test(hostname)) {
+    // A page of the repository (`/tree/main`, `/pull/1`) names the repository by its first two parts.
+    const repo = `${parts[0]}/${parts[1]}`;
+    return GITHUB_REPO.test(repo) ? { kind: 'github', repo } : null;
+  }
+  return { kind: 'git', host: port ? `${hostname}:${port}` : hostname, path };
+}
+
+/**
+ * What someone typed or a git remote points at: `owner/name` (GitHub), an HTTPS link
+ * (`https://gitlab.example.com/group/sub/name`), an SSH address (`git@cnb.cool:org/name.git`,
+ * `ssh://git@host:2222/group/name`) or `host/group/name`. Null for anything else. An SSH port is the
+ * SSH port, not the web one, so it is dropped; an HTTPS port is kept.
+ */
+export function parseGroupRepository(input: string): GroupRepository | null {
+  const text = input.trim().replace(/[?#].*$/, '');
+  if (!text || /\s/.test(text)) return null;
+  if (GITHUB_REPO.test(text)) return { kind: 'github', repo: text };
+  let match = /^https?:\/\/(?:[^@/]+@)?([^/:]+)(?::([0-9]+))?\/(.+)$/i.exec(text);
+  if (match) return fromHostAndPath(match[1]!, match[2], match[3]!.replace(/\/-\/.*$/, ''));
+  match = /^ssh:\/\/(?:[^@/]+@)?([^/:]+)(?::[0-9]+)?\/(.+)$/i.exec(text);
+  if (match) return fromHostAndPath(match[1]!, undefined, match[2]!);
+  match = /^[^@/\s]+@([^:/]+):(?!\/)(.+)$/.exec(text);
+  if (match) return fromHostAndPath(match[1]!, undefined, match[2]!);
+  match = /^([^/:]+\.[^/:]+)(?::([0-9]+))?\/(.+)$/.exec(text);
+  if (match) return fromHostAndPath(match[1]!, match[2], match[3]!);
+  return null;
+}
+
+/** How the repository is shown and named in messages: `owner/name`, or `host/group/name`. */
+export function groupRepositoryLabel(repository: GroupRepository): string {
+  return repository.kind === 'github' ? repository.repo : `${repository.host}/${repository.path}`;
+}
+
+/** Equal for the same repository however it was written (case, port, scheme). */
+export function groupRepositoryKey(repository: GroupRepository): string {
+  return (repository.kind === 'github' ? `github.com/${repository.repo}` : `${repository.host.replace(/:[0-9]+$/, '')}/${repository.path}`).toLowerCase();
+}
+
+/** The HTTPS address a background clone uses. */
+export function groupRepositoryCloneUrl(repository: GroupRepository): string {
+  return repository.kind === 'github' ? `https://github.com/${repository.repo}.git` : `https://${repository.host}/${repository.path}.git`;
+}
+
+/** A stored or received value that is a group repository, else null. */
+export function readGroupRepository(value: unknown): GroupRepository | null {
+  if (!value || typeof value !== 'object') return null;
+  const record = value as Record<string, unknown>;
+  if (record.kind === 'github' && typeof record.repo === 'string' && GITHUB_REPO.test(record.repo)) return { kind: 'github', repo: record.repo };
+  if (record.kind === 'git' && typeof record.host === 'string' && typeof record.path === 'string') {
+    const parsed = parseGroupRepository(`https://${record.host}/${record.path}`);
+    return parsed?.kind === 'git' ? parsed : null;
+  }
+  return null;
 }

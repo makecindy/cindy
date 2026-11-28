@@ -19,7 +19,14 @@ import type { TodoItem } from './TodoListCard';
 import type { ToolMediaItem } from './AgentActionRow';
 import type { BotStartedTask } from './BotStartedTasks';
 
-export type MessageRenderItem = { type: 'message'; key: string; message: ChatMessage; pending?: true };
+export type MessageRenderItem = {
+  type: 'message';
+  key: string;
+  message: ChatMessage;
+  pending?: true;
+  /** Hidden duplicates that still resolve to this row for history navigation. */
+  collapsedClientIds?: readonly string[];
+};
 type AgentPlanRenderItem = {
   type: 'agent_plan';
   key: string;
@@ -170,6 +177,10 @@ export function isCompletedAssistantMessage(message: ChatMessage): boolean {
   if (message.failedSamplingAttempt) return false;
   return (
     message.turnCompleted === true ||
+    // Older scheduler final reports were persisted without a completion marker.
+    // Their reserved client id identifies the canonical answer, not stream prose.
+    (message.role === 'assistant' && message.turnCompleted !== false && !message.isStreaming &&
+      message.clientId.startsWith('schedule-result:')) ||
     (message.turnMoney?.amount ?? 0) > 0 ||
     (typeof message.turnCostUsd === 'number' && message.turnCostUsd > 0) ||
     // turnUsageDetails 也只在 turn 结束时 patch(算不出报价的轮次只落它),

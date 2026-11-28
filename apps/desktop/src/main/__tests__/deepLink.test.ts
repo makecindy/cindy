@@ -45,8 +45,10 @@ import {
   OPEN_SHARE_FILE_FLAG,
   focusMainWindow,
   handleIncomingDeepLink,
+  handleIncomingShareFile,
   openMainWindowVoiceSettings,
   openMainWindowSession,
+  openMainWindowPluginEngineSettings,
   openMainWindowRemoteControlSettings,
   setDeepLinkMainWindow,
   takePendingDeepLink,
@@ -84,10 +86,10 @@ describe('OS deep-link registration', () => {
     expect(registerWindowsDeepLinkName).not.toHaveBeenCalled();
   });
 
-  it('preserves installed handlers during a packaged smoke test', () => {
+  it.each(['--smoke-test', '--no-protocol-registration'])('preserves installed handlers for %s', flag => {
     vi.spyOn(app, 'isPackaged', 'get').mockReturnValue(true);
     const argv = process.argv;
-    process.argv = ['cindy', '--smoke-test'];
+    process.argv = ['cindy', flag];
     try {
       registerDeepLinkProtocol();
       expect(app.setAsDefaultProtocolClient).not.toHaveBeenCalled();
@@ -134,6 +136,17 @@ function providerImportUrl(scheme: 'cindy' | 'xdt-maker'): string {
   return `${scheme}://provider/import?v=1&data=${Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')}`;
 }
 
+describe('cloud computer device links', () => {
+  it('focuses only an exact device ID in the local device list', () => {
+    expect(parseDeepLink('cindy://devices/guest-42')).toEqual({
+      type: 'settings', tab: 'remote-control', focusDeviceId: 'guest-42',
+    });
+    for (const suffix of ['/restart', '?action=delete', '#extra', '%2f']) {
+      expect(parseDeepLink('cindy://devices/guest-42' + suffix)).toBeNull();
+    }
+  });
+});
+
 describe('history task links', () => {
   it.each([
     ['task/一', 'host', 'task/一', 'host'],
@@ -144,6 +157,20 @@ describe('history task links', () => {
     expect(parseDeepLink(url)).toEqual({ type: 'session', id: sessionId, deviceId });
     expect(new URL(url).searchParams.get('device')).toBe(deviceId);
     expect(url).not.toContain('::');
+  });
+});
+
+describe('gift card link', () => {
+  const code = 'G0123456789ABCDE';
+  it('yields the canonical redeem code for the forms the gift page and users produce', () => {
+    for (const link of ['cindy://gift/G0123456789ABCDE', 'cindy://gift/G012-3456-789A-BCDE', 'cindy://gift/g012-3456-789a-bcde/', 'xdt-maker://gift/G0123456789ABCDE?from=web']) {
+      expect(parseDeepLink(link)).toEqual({ type: 'gift-card', code });
+    }
+  });
+  it('ignores links that do not carry a complete redeem code', () => {
+    for (const link of ['cindy://gift/', 'cindy://gift/G012-3456-789A-BCD', 'cindy://gift/G012-3456-789A-BCDU', 'cindy://gift/%E0%A4%A']) {
+      expect(parseDeepLink(link)).toBeNull();
+    }
   });
 });
 
@@ -288,6 +315,33 @@ describe('internal main-window navigation', () => {
       for (const effect of [win.show, win.restore, win.focus, win.moveTop, win.setAlwaysOnTop, app.focus]) {
         expect(effect).not.toHaveBeenCalled();
       }
+    } finally {
+      takePendingDeepLink();
+      setDeepLinkMainWindow(null);
+    }
+  });
+
+  // plugin-security-and-authoring.md「插件页面打开自己引擎的供应商设置」: a plugin page's request reaches the
+  // main window as a navigation event, and a request nobody can show is dropped instead of being replayed
+  // at the next start. Existing cases cover session and settings links, not this main-only intent.
+  // Production entry: openMainWindowPluginEngineSettings; minimal input: no window, or one still loading.
+  // tier: unit; the window is a stand-in.
+  it('shows a plugin engine in the ready main window and drops the request when there is none', () => {
+    const win = {
+      isDestroyed: () => false, isVisible: () => true, isMinimized: () => false,
+      show: vi.fn(), restore: vi.fn(), focus: vi.fn(), moveTop: vi.fn(), setAlwaysOnTop: vi.fn(),
+      webContents: { isLoading: vi.fn(() => false), send: vi.fn() },
+    };
+    try {
+      expect(openMainWindowPluginEngineSettings('agy-plugin:agy')).toBe(false);
+      setDeepLinkMainWindow(win as unknown as BrowserWindow);
+      expect(openMainWindowPluginEngineSettings('agy-plugin:agy')).toBe(true);
+      expect(win.webContents.send).toHaveBeenCalledExactlyOnceWith('deep-link:navigate',
+        { type: 'plugin-engine-settings', engineKey: 'agy-plugin:agy' });
+      win.webContents.isLoading.mockReturnValue(true);
+      expect(openMainWindowPluginEngineSettings('agy-plugin:agy')).toBe(false);
+      expect(win.webContents.send).toHaveBeenCalledOnce();
+      expect(takePendingDeepLink()).toBeNull();
     } finally {
       takePendingDeepLink();
       setDeepLinkMainWindow(null);
@@ -593,6 +647,16 @@ describe('dual scheme (cindy primary + legacy xdt-maker)', () => {
     expect(takePendingDeepLink()).toEqual({ type: 'session', id: 'external-task' });
   });
 
+  // Unit: a plugin package is account-owned, unlike an external file-open intent.
+  // The old share-file entry could not bind a buffered wizard to its owner.
+  it('drops a buffered native package wizard after its owner changes', () => {
+    setDeepLinkMainWindow(null);
+    takePendingDeepLink();
+    handleIncomingShareFile('/fixture/task.cshare', 'host-tool', { ownerScopeKey: String(owner.generation) });
+    owner.generation += 1;
+    expect(takePendingDeepLink()).toBeNull();
+  });
+
   it('buffers only the opaque provider import id during cold start', () => {
     setDeepLinkMainWindow(null);
     handleIncomingDeepLink(providerImportUrl('cindy'), 'test');
@@ -896,4 +960,13 @@ describe('fixed local plugin share navigation', () => {
   it.each(['?install=1', '?url=https://example.test/file', '#auto', '/other', '/../other'])('rejects extra behavior %s', suffix => {
     expect(parseDeepLink(`cindy://plugin-share/${snapshotId}${suffix}`)).toBeNull();
   });
+});
+
+// Unit: a device-qualified URL must never degrade to the old local-only settings path.
+it('preserves settings device identity and refuses ambiguous settings links', () => {
+  expect(parseDeepLink('cindy://settings-link/general?device=computer-a&query=font')).toEqual({
+    type: 'settings-navigation', target: { tab: 'general', deviceId: 'computer-a', query: 'font' },
+  });
+  expect(parseDeepLink('cindy://settings-link/providers?device=a&device=b')).toBeNull();
+  expect(parseDeepLink('cindy://settings-link/providers?device=a&command=run')).toBeNull();
 });

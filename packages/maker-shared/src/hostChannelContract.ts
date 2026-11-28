@@ -16,9 +16,24 @@ export interface HostChannelDef {
   readonly body?: (args: unknown[]) => unknown;
   /** How host response maps to client expected format */
   readonly map?: (response: unknown) => unknown;
+  /** Desktop-only settings: preserve trusted-renderer admission; no web shim. */
+  readonly trustedRenderer?: boolean;
 }
 
+export const HOST_BROWSER_SETTINGS_ACTIONS = {
+  'get-state': 'getState', 'set-kind': 'setKind', 'set-use-real-profile': 'setUseRealProfile',
+  reset: 'reset', 'get-health': 'getHealth', recover: 'recover',
+  'probe-source-read': 'probeSourceRead', 'open-extension-store': 'openExtensionStore',
+} as const;
+
 export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
+  ...Object.entries(HOST_BROWSER_SETTINGS_ACTIONS).map(([action, handler]) => ({
+    desktopChannel: `browser-backend:${action}`,
+    webPath: `browserBackend.${handler}`,
+    hostPath: `/api/browser-backend/${action}`,
+    trustedRenderer: true,
+    body: ([payload]: unknown[]) => payload ?? {},
+  })),
   {
     desktopChannel: 'local-db:task-tags:execute',
     webPath: 'localDb.taskTags.execute',
@@ -31,7 +46,15 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     hostPath: '/api/conversations/search',
     body: ([request]) => ({ request }),
   },
+  ...(['list', 'ensure-singleton', 'upsert', 'close', 'setActive', 'reorder'] as const).map(action => ({
+    desktopChannel: `local-db:right-sidebar-tabs:${action}`,
+    webPath: `localDb.rightSidebarTabs.${action === 'ensure-singleton' ? 'ensureSingleton' : action}`,
+    hostPath: `/api/right-sidebar-tabs/${action}`,
+    body: ([payload]: unknown[]) => payload ?? {},
+  })),
   // --- Sessions ---
+  { desktopChannel: 'maker:runtime-plugins', webPath: 'maker.runtimePlugins', hostPath: '/api/runtime-plugins',
+    trustedRenderer: true, body: ([sessionId, value]) => ({ sessionId, value }) },
   {
     desktopChannel: 'local-db:sessions:list',
     webPath: 'localDb.sessions.list',
@@ -78,6 +101,18 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     body: () => null,
   },
   {
+    desktopChannel: 'local-db:sessions:ack-interrupted',
+    webPath: 'localDb.sessions.ackInterrupted',
+    hostPath: '/api/sessions/ack-interrupted',
+    body: ([id]) => ({ sessionId: id }),
+  },
+  {
+    desktopChannel: 'notification:clear-session-attention',
+    webPath: 'notification.clearSessionAttention',
+    hostPath: '/api/notifications/clear-session-attention',
+    body: ([sessionId, intent]) => ({ sessionId, intent }),
+  },
+  {
     desktopChannel: 'maker:discard-provisional-session',
     webPath: 'maker.discardProvisionalSession',
     hostPath: '/api/sessions/discard',
@@ -108,7 +143,24 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     body: ([sessionId, opts]) => ({
       sessionId,
       before: (opts as { before?: string | null } | undefined)?.before ?? null,
+      ...(opts && typeof opts === 'object' ? { opts } : {}),
     }),
+  },
+  {
+    desktopChannel: 'local-db:messages:work-details',
+    webPath: 'localDb.messages.workDetails',
+    hostPath: '/api/messages/work-details',
+    body: ([sessionId, ref, opts]) => ({
+      sessionId,
+      ref,
+      after: (opts as { after?: string | null } | undefined)?.after ?? null,
+    }),
+  },
+  {
+    desktopChannel: 'local-db:messages:dismiss-error',
+    webPath: 'localDb.messages.dismissError',
+    hostPath: '/api/messages/dismiss-error',
+    body: ([sessionId, clientId]) => ({ sessionId, clientId }),
   },
   {
     desktopChannel: 'local-db:messages:create',
@@ -144,6 +196,38 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     webPath: 'maker.listAvailableAgents',
     hostPath: '/api/agents',
     body: () => null,
+  },
+  {
+    desktopChannel: 'maker:list-plugin-engines',
+    webPath: 'maker.listPluginEngines',
+    hostPath: '/api/plugin-engines/list',
+    body: () => null,
+  },
+  {
+    desktopChannel: 'maker:refresh-plugin-engines',
+    webPath: 'maker.refreshPluginEngines',
+    hostPath: '/api/plugin-engines/refresh',
+    body: ([targetGhostId]) => (targetGhostId !== undefined ? { targetGhostId } : {}),
+  },
+  {
+    desktopChannel: 'maker:get-plugin-engine-usage',
+    webPath: 'maker.getPluginEngineUsage',
+    hostPath: '/api/plugin-engines/usage',
+    body: ([key, task]) => ({ key, ...(task !== undefined ? { task } : {}) }),
+  },
+  {
+    desktopChannel: 'maker:set-plugin-engine-remote-use',
+    webPath: 'maker.setPluginEngineRemoteUse',
+    hostPath: '/api/plugin-engines/set-remote-use',
+    trustedRenderer: true,
+    body: ([input]) => ({ input }),
+  },
+  {
+    desktopChannel: 'maker:set-plugin-engine-prefs',
+    webPath: 'maker.setPluginEnginePrefs',
+    hostPath: '/api/plugin-engines/set-prefs',
+    trustedRenderer: true,
+    body: ([input]) => ({ input }),
   },
   {
     desktopChannel: 'maker:provider:list',
@@ -229,7 +313,7 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     desktopChannel: 'maker:input:enqueue',
     webPath: 'maker.input.enqueue',
     hostPath: '/api/input/enqueue',
-    body: ([sessionId, item]) => ({ sessionId, item }),
+    body: ([sessionId, item, options]) => ({ sessionId, item, ...(options === undefined ? {} : { options }) }),
   },
   {
     desktopChannel: 'maker:input:stop',
@@ -326,6 +410,10 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
   },
 
   // --- Project Aliases ---
+  { desktopChannel: 'sidebar-settings:get-project-auto-icon', webPath: 'localDb.projectAliases.autoIcon', hostPath: '/api/project-info/auto-icon', body: ([input]) => input ?? {} },
+  { desktopChannel: 'sidebar-settings:get-project-icon-image', webPath: 'localDb.projectAliases.iconImage', hostPath: '/api/project-info/image', body: ([input]) => input ?? {} },
+  { desktopChannel: 'sidebar-settings:get-project-aliases', webPath: 'localDb.projectAliases.snapshot', hostPath: '/api/project-info/get', body: () => null },
+  { desktopChannel: 'sidebar-settings:set-project-info', webPath: 'localDb.projectAliases.updateInfo', hostPath: '/api/project-info/set', body: ([input]) => input ?? {}, trustedRenderer: true },
   {
     desktopChannel: 'local-db:project-aliases:list',
     webPath: 'localDb.projectAliases.list',
@@ -403,6 +491,62 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     body: () => ({}),
   },
 
+  // --- Smart Routing / Model Groups ---
+  {
+    desktopChannel: 'model-groups:get',
+    webPath: 'modelGroups.get',
+    hostPath: '/api/model-groups/get',
+    body: ([options]) => options ?? {},
+  },
+  {
+    desktopChannel: 'model-groups:set',
+    webPath: 'modelGroups.set',
+    hostPath: '/api/model-groups/set',
+    body: ([config]) => ({ config }),
+  },
+  {
+    desktopChannel: 'model-groups:resolve',
+    webPath: 'modelGroups.resolve',
+    hostPath: '/api/model-groups/resolve',
+    body: ([request]) => request ?? {},
+  },
+  {
+    desktopChannel: 'model-groups:commit',
+    webPath: 'modelGroups.commit',
+    hostPath: '/api/model-groups/commit',
+    body: ([decisionId]) => ({ decisionId }),
+  },
+  {
+    desktopChannel: 'model-groups:bind-session',
+    webPath: 'modelGroups.bindSession',
+    hostPath: '/api/model-groups/bind-session',
+    body: ([request]) => request ?? {},
+  },
+  {
+    desktopChannel: 'model-groups:unbind-session',
+    webPath: 'modelGroups.unbindSession',
+    hostPath: '/api/model-groups/unbind-session',
+    body: ([request]) => request ?? {},
+  },
+  {
+    desktopChannel: 'model-groups:get-session-binding',
+    webPath: 'modelGroups.getSessionBinding',
+    hostPath: '/api/model-groups/get-session-binding',
+    body: ([request]) => request ?? {},
+  },
+  {
+    desktopChannel: 'model-groups:switch-offer',
+    webPath: 'modelGroups.switchOffer',
+    hostPath: '/api/model-groups/switch-offer',
+    body: ([request]) => (typeof request === 'string' ? { sessionId: request } : request ?? {}),
+  },
+  {
+    desktopChannel: 'model-groups:decisions',
+    webPath: 'modelGroups.decisions',
+    hostPath: '/api/model-groups/decisions',
+    body: () => ({}),
+  },
+
   // --- Plugins / Ghosts ---
   {
     desktopChannel: 'plugin-market:list-installed',
@@ -440,13 +584,25 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     hostPath: '/api/ghosts/set-enabled',
     body: ([id, enabled, expectedInstalledApproval]) => ({ id, enabled, expectedInstalledApproval }),
   },
+  {
+    desktopChannel: 'ghosts:confirm:resolve',
+    webPath: 'ghosts.resolveConfirm',
+    hostPath: '/api/ghosts/confirm/resolve',
+    body: ([requestId, confirmed]) => requestId && typeof requestId === 'object' ? requestId : ({ requestId, confirmed }),
+  },
+  {
+    desktopChannel: 'ghosts:install-consent:resolve',
+    webPath: 'ghosts.resolveInstallConsent',
+    hostPath: '/api/ghosts/install-consent/resolve',
+    body: ([requestId, confirmed]) => requestId && typeof requestId === 'object' ? requestId : ({ requestId, confirmed }),
+  },
 ];
 
 /** Transport stays with the caller: web uses its paired cookie, main its token. */
 export function createHostChannelHandlers(
   request: (path: string, body: unknown, method: 'POST' | 'GET') => Promise<unknown>,
 ): Record<string, (args?: unknown[]) => Promise<unknown>> {
-  return Object.fromEntries(HOST_CONTRACT_CHANNELS.map(def => [
+  return Object.fromEntries(HOST_CONTRACT_CHANNELS.filter(def => !def.trustedRenderer).map(def => [
     def.webPath,
     async (args: unknown[] = []) => {
       const response = await request(def.hostPath, def.body?.(args) ?? null, def.method ?? 'POST');

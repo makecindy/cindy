@@ -5,7 +5,8 @@
     "hint": "Les appareils utilisent le chiffrement de bout en bout. Le mode chiffré uniquement nécessite Agent-Net sur les deux appareils.",
     "updateRequired": "Installez la dernière version de l’application pour utiliser Agent-Net.",
     "notConfigured": "Ce relais ne propose pas encore Agent-Net. Mettez-le à jour ou rejoignez un relais V2.",
-    "failed": "Impossible de modifier les réglages Agent-Net. Vérifiez la connexion au relais et réessayez."
+    "failed": "Impossible de modifier les réglages Agent-Net. Vérifiez la connexion au relais et réessayez.",
+    "removedOff": "Ce téléphone a été retiré de votre compte, Agent-Net a donc été désactivé. Réactivez-le pour le réintégrer."
   },
   "settings": {
     "sectionTitle": "Service de relais",
@@ -52,9 +53,9 @@
     "signIn": "Se connecter",
     "invalidLink": "Ce lien de partage n'est pas valide ou a expiré. Créez-en un nouveau sur votre ordinateur.",
     "cancelled": "La connexion a été annulée. Pour rejoindre ce relais, créez un nouveau lien de partage sur votre ordinateur.",
-    "accountRequesting": "Demande d’accord à « {{device}} »…",
+    "accountRequesting": "Demande d’autorisation à « {{device}} »…",
     "accountWaiting": "Connexion en cours, en attente de « {{device}} »…",
-    "openOnComputer": "Ce relais a été partagé par un autre compte. Ouvrez ce lien sur votre ordinateur pour le rejoindre. Ensuite, ce téléphone le verra dans Réglages > Relais et pourra le rejoindre d’un geste."
+    "openOnComputer": "Ce relais a été partagé par un autre compte. Ouvrez ce lien sur votre ordinateur pour le rejoindre. Ensuite, ce téléphone le verra dans Paramètres → Service de relais et pourra le rejoindre d’un geste."
   },
   "errors": {
     "unreachable": "Impossible de joindre ce relais. Vérifiez que votre téléphone et votre ordinateur sont sur le même réseau, ou que votre téléphone peut ouvrir cette adresse.",

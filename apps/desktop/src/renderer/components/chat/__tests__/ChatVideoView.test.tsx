@@ -2,8 +2,9 @@
 // Tier 1: the production message player must expose inline transport controls,
 // recover from a failed source patch, and stop when its message leaves view.
 // Markdown renderer tests mock this component, so they cannot catch these bugs.
+import { StrictMode } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { Tooltip } from '@/components/ui/tooltip';
 import { ChatVideoView } from '../ChatVideoView';
 import { VideoLightbox } from '../VideoLightbox';
@@ -14,6 +15,7 @@ vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 let visibility: IntersectionObserverCallback;
 let observe: ReturnType<typeof vi.fn>;
 let pause: ReturnType<typeof vi.spyOn>;
+let load: ReturnType<typeof vi.spyOn>;
 const showModalDescriptor = Object.getOwnPropertyDescriptor(
   HTMLDialogElement.prototype,
   'showModal',
@@ -32,6 +34,8 @@ beforeEach(() => {
     },
   );
   pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+  // jsdom 未实现 load();改成空实现,同时让用例能断言「源被摘掉后跑了加载算法」。
+  load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
 });
 afterEach(() => {
   cleanup();
@@ -266,4 +270,140 @@ it('audio previews play once and stop when the preview unmounts', () => {
   expect(audio.loop).toBe(false);
   view.unmount();
   expect(pause.mock.contexts).toContain(audio);
+});
+
+// Tier 1: Chromium's native download cannot save custom media URLs. The inline
+// action must use the same host save operation as the viewer, without opening it.
+it('saves the inline media through the host without opening the viewer', async () => {
+  const saveMediaAs = vi.fn().mockResolvedValue({ canceled: false, savedPath: '/clip.mp4' });
+  vi.stubGlobal('electronAPI', { saveMediaAs });
+  const view = render(<ChatVideoView {...props} />, { wrapper: Tooltip.Provider });
+  fireEvent.click(view.getByRole('button', { name: 'chat.media.saveAs' }));
+  await vi.waitFor(() => expect(saveMediaAs).toHaveBeenCalledWith({ url: props.src }));
+  expect(view.container.querySelectorAll('video')).toHaveLength(1);
+});
+
+// Regression #10062: a local video's audio kept playing on Windows after its
+// preview closed, so only the system mixer could stop it. Pausing is not
+// releasing — the element kept its source, and the pipeline outlived the DOM
+// node. Tier 1, minimum input: open one local video preview, click Close.
+it('releases the video source once through close and unmount', () => {
+  // #11715/#11739, unit: the existing close assertions stop before disposal.
+  // Let the close fade finish and unmount the preview to catch a second load
+  // algorithm resetting the same player during bus cleanup.
+  vi.useFakeTimers();
+  try {
+    const view = render(<VideoLightbox {...props} onClose={() => view.unmount()} />, {
+      wrapper: Tooltip.Provider,
+    });
+    const video = document.querySelector('video')!;
+    fireEvent.click(view.getByRole('button', { name: 'chat.lightbox.close' }));
+    expect(pause.mock.contexts).toContain(video);
+    expect(video.getAttribute('src')).toBeNull();
+    expect(load.mock.contexts).toEqual([video]);
+    act(() => vi.advanceTimersByTime(200));
+    expect(video.isConnected).toBe(false);
+    expect(load.mock.contexts).toEqual([video]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// #11715, unit: visibility and retry tests leave a player mounted. Removing
+// one playing message must pause its video and release the detached source.
+it('stops and releases an inline video when its message unmounts', () => {
+  const view = render(<ChatVideoView {...props} />);
+  const video = view.container.querySelector('video')!;
+  Object.defineProperty(video, 'paused', { configurable: true, value: false });
+  pause.mockImplementation(function (this: HTMLMediaElement) {
+    Object.defineProperty(this, 'paused', { configurable: true, value: true });
+  });
+  view.unmount();
+  expect(video.paused).toBe(true);
+  expect(video.getAttribute('src')).toBeNull();
+  expect(load.mock.contexts).toEqual([video]);
+});
+
+// Tier 1, #12416: Chromium can autoplay a detached media element as soon as it
+// receives a source. An abandoned React render never runs effects or cleanups.
+// Mount one preview and observe the source assignment at the DOM boundary.
+it.each(['video', 'audio'] as const)('loads preview %s only after the element is mounted', (kind) => {
+  const sourceAssignments: boolean[] = [];
+  const setAttribute = Element.prototype.setAttribute;
+  vi.spyOn(HTMLMediaElement.prototype, 'setAttribute').mockImplementation(function (
+    this: HTMLMediaElement,
+    name: string,
+    value: string,
+  ) {
+    if (name === 'src') sourceAssignments.push(this.isConnected);
+    setAttribute.call(this, name, value);
+  });
+  const view = render(<VideoLightbox {...props} kind={kind} onClose={vi.fn()} />, {
+    wrapper: Tooltip.Provider,
+  });
+
+  expect(sourceAssignments).toEqual([true]);
+  expect(document.querySelector(kind)?.getAttribute('src')).toBe(props.src);
+  view.unmount();
+});
+
+// Same defect, second exit path: a collection preview swaps or closes by
+// unmounting this component, which never runs its own close handler. Tier 1,
+// minimum input: one mounted preview, then unmount.
+it('releases the video source when a collection preview swaps it out', () => {
+  const view = render(<VideoLightbox {...props} onClose={vi.fn()} />, {
+    wrapper: Tooltip.Provider,
+  });
+  const video = document.querySelector('video')!;
+  view.unmount();
+  expect(video.getAttribute('src')).toBeNull();
+  expect(load).toHaveBeenCalledOnce();
+});
+// Releasing runs the load algorithm, which resets currentTime; the close
+// handler still owes the caller the position it closed at. Tier 1, minimum
+// input: play to 42s, close, let the fade timer fire.
+it('keeps the resume position when the source is released', () => {
+  vi.useFakeTimers();
+  try {
+    const onClose = vi.fn();
+    const view = render(<VideoLightbox {...props} onClose={onClose} />, {
+      wrapper: Tooltip.Provider,
+    });
+    const video = document.querySelector('video')!;
+    const played = { current: 42 };
+    Object.defineProperty(video, 'currentTime', {
+      configurable: true,
+      get: () => played.current,
+      set: (value: number) => {
+        played.current = value;
+      },
+    });
+    // The spec resets the clock during the load algorithm a release triggers.
+    load.mockImplementation(() => {
+      played.current = 0;
+    });
+    fireEvent.click(view.getByRole('button', { name: 'chat.lightbox.close' }));
+    act(() => vi.advanceTimersByTime(200));
+    expect(onClose).toHaveBeenCalledWith(42);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// Effect replay (StrictMode in dev, Fast Refresh in the app) runs the release
+// cleanup on the same DOM node without a remount. React does not write the
+// unchanged JSX src back, so the preview used to render an empty player.
+// Tier 1, minimum input: mount one preview under StrictMode.
+it('restores the source when React replays the release effect', () => {
+  const view = render(
+    <StrictMode>
+      <VideoLightbox {...props} onClose={vi.fn()} />
+    </StrictMode>,
+  );
+  const video = document.querySelector('video')!;
+  // The replay really ran the release, and the source came back with it.
+  expect(load).toHaveBeenCalledOnce();
+  expect(video.getAttribute('src')).toBe(props.src);
+  view.unmount();
+  expect(video.getAttribute('src')).toBeNull();
 });

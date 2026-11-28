@@ -77,6 +77,8 @@ export interface UnifiedRowActionsOptions {
    * 但副本已经不是正在跑的配置。缺省按关(与行配置合成一致)。
    */
   liveFast?: boolean | 'ultrafast' | undefined;
+  liveThinking?: boolean;
+  onThinkingChangeLive?: (enabled: boolean) => ActionResult;
   modelMemory?: ModelMemoryAccessors | undefined;
   /**
    * live 选中行改深度。返回值 = **这次写入真的落下去了没有**(`false` / 抛错 = 没落;
@@ -115,6 +117,14 @@ export interface UnifiedRowActionsOptions {
    * 默认关:统一面板被对话之外的入口共用,那些选择是配置动作;只有对话侧两个入口开启。
    */
   recordRecentUsage?: boolean;
+  /**
+   * 把面板内的虚拟供应商身份(如合并供应商路由 `sroute:`)映射回要落盘到收藏 / 最近的真实成员身份。
+   * 返回 null 或未提供时保持原身份。
+   */
+  resolveStoredIdentity?: (
+    providerId: string,
+    modelId: string,
+  ) => { providerId: string; modelId: string } | null;
   sessionEngineFilter?:
     | {
         currentAgent: AgentKind;
@@ -447,9 +457,11 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
     const ownerAtSelect = getRecentModelsOwner();
     const commit = (applied: void | boolean): void | boolean => {
       if (applied !== false && getRecentModelsOwner() === ownerAtSelect) {
+        const rawModelId = entry.enginePreferenceId ?? entry.modelId;
+        const stored = options.resolveStoredIdentity?.(entry.providerId, rawModelId);
         recordRecentModel({
-          providerId: entry.providerId,
-          modelId: entry.enginePreferenceId ?? entry.modelId,
+          providerId: stored?.providerId ?? entry.providerId,
+          modelId: stored?.modelId ?? rawModelId,
           agent: config.engine,
           ...(config.effort ? { effort: config.effort } : {}),
           // 三态：`'ultrafast'` 必须原样存，写成 `true` 会让「最近」里再应用变成普通 Fast。
@@ -1006,7 +1018,7 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
     );
   };
 
-  const resetToRecommended: UnifiedRowActions['resetToRecommended'] = (anchor, entry, config) => {
+  const resetConfiguration: UnifiedRowActions['resetToRecommended'] = (anchor, entry, config) => {
     if (interactionDisabled || anchor.kind === 'fav') return;
     const recommendedAgent = entry.recommended;
     const recommendedEngine = engineOfAgentKind(recommendedAgent);
@@ -1151,11 +1163,42 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
     }
   };
 
+  const resetToRecommended: UnifiedRowActions['resetToRecommended'] = async (anchor, entry, config) => {
+    if (interactionDisabled || anchor.kind !== 'model') return;
+    const owner = getProviderModelMemoryOwner();
+    const resetThinking = config.agent === 'pi' && config.capability?.thinkingToggle === true;
+    const restoreLiveThinking = resetThinking && isLiveRow(entry, config) && options.liveThinking === false;
+    // Keep the existing write lock and owner-aware callback. Never clear a saved
+    // preference before the runtime accepts the restored switch.
+    if (restoreLiveThinking && (!options.onThinkingChangeLive ||
+      !await runLive(() => options.onThinkingChangeLive!(true)))) return false;
+    if (owner !== getProviderModelMemoryOwner()) return false;
+    if (!await runLive(() => resetConfiguration(anchor, entry, config))) {
+      // A later configuration write failed: restore the old switch as well.
+      if (restoreLiveThinking && owner === getProviderModelMemoryOwner())
+        await runLive(() => options.onThinkingChangeLive!(false));
+      return false;
+    }
+    if (owner === getProviderModelMemoryOwner()) {
+      // Like effort/Fast, clear both engine slots: switching back to the
+      // recommendation must not revive its previously saved thinking override.
+      for (const agent of new Set([config.agent, entry.recommended])) {
+        if (entry.capabilities[agent]?.thinkingToggle !== true) continue;
+        for (const model of entryWireIds(entry, agent)) {
+          if (modelMemory?.clearThinking) modelMemory.clearThinking(agent, anchor.providerId, model);
+          else modelMemory?.setThinking?.(agent, anchor.providerId, model, true);
+        }
+      }
+    }
+  };
+
   const addFavorite: UnifiedRowActions['addFavorite'] = (anchor, config) => {
     if (interactionDisabled) return;
+    const rawModelId = config.storedModelId ?? anchor.modelId;
+    const stored = options.resolveStoredIdentity?.(anchor.providerId, rawModelId);
     const result = favorites.add({
-      providerId: anchor.providerId,
-      modelId: config.storedModelId ?? anchor.modelId,
+      providerId: stored?.providerId ?? anchor.providerId,
+      modelId: stored?.modelId ?? rawModelId,
       agent: config.engine,
       ...(config.effort ? { effort: config.effort } : {}),
       ...(config.fast ? { fast: config.fast } : {}),

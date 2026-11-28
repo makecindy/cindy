@@ -20,6 +20,7 @@ import { assertGitDirectoryReady, currentOperationBudget, quarantineGitDirectory
 import { killProcessTree } from '../scheduler-host/proc-util';
 import { withCrossProcessLock } from '../device-link/crossProcessLock';
 import { createLogger } from '../logger';
+import { DEFAULT_GIT_MAX_BUFFER } from './gitOutputLimits';
 import {
   beginExecFileDiagnostic,
   execFileWithDiagnostics,
@@ -74,6 +75,8 @@ export class GitExecError extends Error {
 }
 
 export interface GitExecOpts {
+  /** False for read-only probes: propagate ownership errors without changing global trust. Default true. */
+  repairSafeDirectory?: boolean;
   /** 额外的环境变量, 会与 process.env 合并(后者优先级低)。常见: { LC_ALL: 'C' } */
   extraEnv?: Record<string, string>;
   /**
@@ -99,6 +102,8 @@ export interface GitExecOpts {
   signal?: AbortSignal;
   /** Called immediately after the git child is spawned. */
   onSpawn?: (pid: number) => void;
+  /** Output ceiling per stream; see ./gitOutputLimits. Default 16 MiB. */
+  maxBuffer?: number;
 }
 
 /** Check the caller's monotonic budget before starting another repair step. */
@@ -250,7 +255,7 @@ function execDetachedGit(
     stream?.on('data', (chunk: Buffer) => {
       if (done) return;
       size += chunk.length;
-      if (size > (options.maxBuffer ?? 16 * 1024 * 1024)) {
+      if (size > (options.maxBuffer ?? DEFAULT_GIT_MAX_BUFFER)) {
         finish(Object.assign(new Error('Git output exceeded maxBuffer'), { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }));
         return;
       }
@@ -313,14 +318,13 @@ function execFileOnce(
     // POSIX uses spawn through execDetachedGit; execFile does not forward detached.
     const spawnOptions: ExecFileOptions & { detached: boolean } = {
       cwd,
-      // 防止超大输出炸内存。listBranches/listFiles 这类正常情况远低于此。
-      maxBuffer: 16 * 1024 * 1024,
+      maxBuffer: opts?.maxBuffer ?? DEFAULT_GIT_MAX_BUFFER,
       env: opts?.extraEnv ? { ...process.env, ...opts.extraEnv } : undefined,
       // POSIX 让 git 自成进程组长:超时收口可对**整组**发信号,连
       // git-remote-http/credential helper 后代一起;Windows 的 detached 语义是
       // 脱离控制台,树杀走 taskkill /T,不需要也不该开。
       detached: process.platform !== 'win32',
-      // Windows 下 git 走 cmd shell, 不需要 shell:true(也安全, 用 args 数组传参不走 shell 解析)
+      windowsHide: true,
     };
     const rejectWithGitError = (error: GitExecError) =>
       settle(() => {
@@ -781,7 +785,7 @@ export async function gitExec(
     // spawn ENOENT(git 未安装) 也走 GitExecError, 这里不该重试
     if (err.cause?.code === 'ENOENT') throw err;
 
-    if (/dubious ownership/i.test(err.stderr)) {
+    if (opts?.repairSafeDirectory !== false && /dubious ownership/i.test(err.stderr)) {
       const dubiousPath = extractDubiousPath(err.stderr) ?? cwd;
       if (dubiousPath) {
         try {

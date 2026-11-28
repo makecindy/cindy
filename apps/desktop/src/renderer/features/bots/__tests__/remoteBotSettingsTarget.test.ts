@@ -44,6 +44,18 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
+// #10216 unit: the real remote adapter only exposes retry when both operations
+// are advertised, and routes the write to the buddy's host through settings.
+it('offers repository recovery only on supporting hosts and sends explicit retry', async () => {
+  expect(create().target.projectRepository).toBeUndefined();
+  const { target } = create([...ALL_OPS, 'project.repository', 'project.retryRepository']);
+  expect(target.pages.has('advanced')).toBe(true);
+  host.invoke.mockResolvedValue(ok('ready'));
+  expect(await target.projectRepository!('bot-1', true)).toBe('ready');
+  expect(sent()).toMatchObject({ input: { op: 'project.retryRepository' }, resourceRef: { id: 'bot-1' } });
+  expect(host.invoke.mock.calls[0][0]).toBe('mac');
+});
+
 it('applies the host profile after an autosave and sends only what changed', async () => {
   const { target, profiles } = create();
   host.invoke.mockResolvedValueOnce(ok({ profile: profile() }));
@@ -115,10 +127,11 @@ it.each([false, true])('saves model locations and restores defaults on old hosts
     return ok({ profile: saved });
   });
   await profiles.load();
-  for (const [chain, override, location] of [
-    [[local], null, null],
-    [[remote], [remote], 'share:one'],
-    [[local, remote], [local, remote], null],
+  // 2026-11-26 单模型决定：请求原样发给主机，读回的档案只保留第一条路由。
+  for (const [chain, override, location, expectedChain, expectedOverride] of [
+    [[local], null, null, [local], null],
+    [[remote], [remote], 'share:one', [remote], [remote]],
+    [[local, remote], [local, remote], null, [local], [local]],
   ] as const) {
     await target.profile.update('bot-1', { acceptModelSelection: true, capabilities: {
       ...local, agentDeviceId: location, modelChain: [...chain],
@@ -129,8 +142,8 @@ it.each([false, true])('saves model locations and restores defaults on old hosts
     expect(request.args?.patch).toMatchObject({ capabilities: { modelChain: chain, modelChainOverride: override } });
     expect((request.args?.patch as { capabilities: object }).capabilities).not.toHaveProperty('agentDeviceId');
     await profiles.refresh();
-    expect(profiles.get()?.capabilities.modelChain).toEqual(chain);
-    expect(profiles.get()?.capabilities.modelChainOverride).toEqual(override);
+    expect(profiles.get()?.capabilities.modelChain).toEqual(expectedChain);
+    expect(profiles.get()?.capabilities.modelChainOverride).toEqual(expectedOverride);
   }
 });
 

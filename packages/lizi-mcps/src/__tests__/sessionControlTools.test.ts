@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { XdtHelperToolRegistry, type XdtHelperToolResult } from '../lizi_xdtHelperToolRegistry.js';
 import {
+  registerControlSessionTool,
   registerCancelSessionQueuedMessageTool,
   registerGetSessionRuntimeTool,
   registerMoveSessionQueuedMessageTool,
@@ -90,10 +91,70 @@ function setup(opts?: { sessionId?: string | undefined }) {
   registerStopSessionTurnTool(registry, deps);
   registerGetSessionRuntimeTool(registry, deps);
   registerSetSessionRuntimeTool(registry, deps);
+  registerControlSessionTool(registry, deps);
   return { deps, registry };
 }
 
 describe('cindy_helper session control tools', () => {
+  it('exposes shared execution actions only when the Host provides them', async () => {
+    const { deps, registry } = setup();
+    expect(parse(await registry.call('control_session', { session_id: 'target', action: 'pause' }))).toMatchObject({ ok: false });
+    deps.controlSession = vi.fn(async () => ({ ok: true as const, result: { executionPaused: true } }));
+    registerControlSessionTool(registry, deps);
+    expect(parse(await registry.call('control_session', { session_id: 'target', action: 'pause' })))
+      .toMatchObject({ ok: true, action: 'pause', result: { executionPaused: true } });
+    expect(parse(await registry.call('control_session', { session_id: 'target', action: 'pause', instructions: 'summary' })))
+      .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+  });
+  // Unit / queue capability contract: an attested plugin has no task identity.
+  // The old entry rejected every mutation with NO_SESSION_CONTEXT before reaching the queue owner.
+  it.each(['update', 'cancel', 'steer', 'move'] as const)('allows plugin %s through the existing queue tool', async action => {
+    const { deps, registry } = setup({ sessionId: undefined });
+    deps.getSessionContext = () => ({ agentKind: 'codex', workingDir: '', hostCaller: {
+      kind: 'plugin', pluginId: 'p', dataOwnerId: 'owner', ownerGeneration: 1,
+    } });
+    const result = await registry.call(`${action}_session_queued_message`, {
+      session_id: 'target', queued_message_id: 'queued-1',
+      ...(action === 'update' ? { message: 'edited' } : {}),
+      ...(action === 'move' ? { position: 0 } : {}),
+    });
+    expect(parse(result)).toMatchObject({ ok: true, queued_message_id: 'queued-1' });
+    const mutation = { update: deps.updateQueuedMessage, cancel: deps.cancelQueuedMessage,
+      steer: deps.steerQueuedMessage, move: deps.moveQueuedMessage }[action]!;
+    expect(mutation).toHaveBeenCalledWith(expect.objectContaining({
+      callerSessionId: undefined, targetSessionId: 'target', queuedMessageId: 'queued-1',
+    }));
+  });
+
+  // Unit #9801/uKm_: the production tool must retain partial-application facts
+  // in its existing error payload; prior tests only covered successful runtime results.
+  it('returns an error with the applied runtime and original permission failure', async () => {
+    const { deps, registry } = setup();
+    const data = { runtime: { status: 'applied', generation: 7, fields: ['model'] }, failed: 'permission_mode',
+      original_error: { code: 'WRITE_FAILED', message: 'permission persistence failed' } };
+    deps.setSessionRuntime = vi.fn(async () => ({ ok: false as const, errorCode: 'INTERNAL' as const,
+      message: 'Model applied; permission update failed. Read get_session_runtime before retrying.', data }));
+    const result = await registry.call('set_session_runtime', { session_id: 'target', expected_generation: 0, model: 'next', permission_mode: 'auto' });
+    expect(result.isError).toBe(true);
+    expect(parse(result)).toMatchObject({ ok: false, errorCode: 'INTERNAL', data });
+  });
+
+  // Unit parity #16: the schema previously discarded permission_mode, making a permission-only
+  // request fail. Drive the production dispatcher, not a copied schema.
+  it('accepts a permission profile through the existing runtime update', async () => {
+    const { deps, registry } = setup();
+    expect(parse(await registry.call('set_session_runtime', { session_id: 'target', expected_generation: 1, permission_mode: 'bypassPermissions' })))
+      .toMatchObject({ ok: true });
+    expect(deps.setSessionRuntime).toHaveBeenCalledWith({ targetSessionId: 'target', expectedGeneration: 1, patch: { permissionMode: 'bypassPermissions' } });
+  });
+
+  it('allows an attested plugin to steer an explicit target without a caller task', async () => {
+    const { deps, registry } = setup({ sessionId: undefined });
+    deps.getSessionContext = () => ({ agentKind: 'codex', workingDir: '', hostCaller: { kind: 'plugin', pluginId: 'p', dataOwnerId: 'owner', ownerGeneration: 1 } });
+    expect(parse(await registry.call('steer_session', { session_id: 'target', message: 'continue' }))).toMatchObject({ ok: true, steered: true });
+    expect(deps.steerSession).toHaveBeenCalledWith({ callerSessionId: undefined, targetSessionId: 'target', message: 'continue' });
+  });
+
   it('forwards a complete harness selection and reports the next-send boundary', async () => {
     const { deps, registry } = setup();
     const old = { agentKind: 'claude-code' as const, model: 'claude-fable-5', providerId: null, effort: 'high' as const, fastMode: false };
@@ -372,5 +433,140 @@ describe('cindy_helper session control tools', () => {
     expect(parse(await registry.call('stop_session_turn', {
       session_id: 'target',
     }))).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+  });
+
+  // Value: production MCP contract for provider_device_id switching (plus agent_device_id alias),
+  // privacy-safe route_source projection, and last_route_change attribution.
+  // Gap: prior tests only exercised local model/harness switches without device or attribution fields.
+  // Minimal input: location-only patch, local normalization, alias conflict, share source + route change.
+  // Tier: unit.
+  it('supports provider_device_id switching and projects route_source and last_route_change', async () => {
+    const { deps, registry } = setup();
+    const baseProfile = {
+      agentDeviceId: null,
+      agentKind: 'claude-code' as const,
+      model: 'claude-opus-4-6',
+      providerId: 'anthropic',
+      effort: 'high' as const,
+      fastMode: false,
+    };
+    const remoteProfile = {
+      ...baseProfile,
+      agentDeviceId: 'mac-studio',
+      providerId: 'anthropic',
+    };
+    vi.mocked(deps.setSessionRuntime).mockResolvedValueOnce({
+      ok: true,
+      status: 'deferred',
+      effectiveBoundary: 'next_send',
+      generation: 3,
+      effectiveProfile: baseProfile,
+      pendingMutation: { generation: 3, source: 'agent', profile: remoteProfile },
+    });
+
+    const moved = parse(await registry.call('set_session_runtime', {
+      session_id: 'target',
+      provider_device_id: 'mac-studio',
+      expected_generation: 2,
+    }));
+    expect(moved).toMatchObject({
+      ok: true,
+      effective_boundary: 'next_send',
+      effective: { provider_device_id: 'local' },
+      pending: { profile: { provider_device_id: 'mac-studio', harness: 'claude-code' } },
+    });
+    expect(deps.setSessionRuntime).toHaveBeenCalledWith({
+      targetSessionId: 'target',
+      expectedGeneration: 2,
+      patch: { agentDeviceId: 'mac-studio' },
+    });
+
+    // Compat alias `agent_device_id: "local"` normalizes to null.
+    vi.mocked(deps.setSessionRuntime).mockResolvedValueOnce({
+      ok: true,
+      status: 'deferred',
+      effectiveBoundary: 'next_send',
+      generation: 4,
+      effectiveProfile: remoteProfile,
+      pendingMutation: { generation: 4, source: 'agent', profile: baseProfile },
+    });
+    const backLocal = parse(await registry.call('set_session_runtime', {
+      session_id: 'target',
+      agent_device_id: 'local',
+      expected_generation: 3,
+    }));
+    expect(backLocal).toMatchObject({
+      ok: true,
+      effective: { provider_device_id: 'mac-studio' },
+      pending: { profile: { provider_device_id: 'local' } },
+    });
+    expect(deps.setSessionRuntime).toHaveBeenLastCalledWith({
+      targetSessionId: 'target',
+      expectedGeneration: 3,
+      patch: { agentDeviceId: null },
+    });
+
+    // Conflicting aliases fail closed before reaching host.
+    expect(parse(await registry.call('set_session_runtime', {
+      session_id: 'target',
+      provider_device_id: 'mac-studio',
+      agent_device_id: 'mac-mini',
+      expected_generation: 4,
+    }))).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    expect(deps.setSessionRuntime).toHaveBeenCalledTimes(2);
+
+    // get_session_runtime exposes provider_device_id, privacy-safe route_source, and last_route_change.
+    vi.mocked(deps.getSessionRuntime).mockResolvedValueOnce({
+      ok: true,
+      runtime: {
+        sessionId: 'target',
+        phase: 'idle',
+        recordStatus: 'active',
+        attention: false,
+        workflow: null,
+        source: 'persisted',
+        turnGeneration: null,
+        startedAtMs: null,
+        lastActivityAtMs: null,
+        currentActionSummary: null,
+        gracefulStopState: 'none',
+        runtimeGeneration: 4,
+        baselineProfile: remoteProfile,
+        effectiveProfile: { ...baseProfile, agentDeviceId: 'share:team-1', agentKind: 'codex', model: 'gpt-5.6', providerId: 'openai' },
+        pendingMutation: null,
+        fallbackEnabled: true,
+        routeSource: {
+          kind: 'share',
+          providerDeviceId: 'share:team-1',
+          providerDeviceName: null,
+          managedBy: 'model-group',
+        },
+        lastRouteChange: {
+          at: '2026-11-28T10:00:00.000Z',
+          by: 'model-group',
+          reason: 'provider_safety_refusal',
+          from: { agentKind: 'claude-code', model: 'claude-opus-4-6', providerId: 'anthropic', agentDeviceId: null },
+          to: { agentKind: 'codex', model: 'gpt-5.6', providerId: 'openai', agentDeviceId: 'share:team-1' },
+        },
+      },
+    });
+    expect(parse(await registry.call('get_session_runtime', { session_id: 'target' }))).toMatchObject({
+      ok: true,
+      baseline: { provider_device_id: 'mac-studio' },
+      effective: { harness: 'codex', model: 'gpt-5.6', provider_device_id: 'share:team-1' },
+      route_source: {
+        kind: 'share',
+        provider_device_id: 'share:team-1',
+        provider_device_name: null,
+        managed_by: 'model-group',
+      },
+      last_route_change: {
+        at: '2026-11-28T10:00:00.000Z',
+        by: 'model-group',
+        reason: 'provider_safety_refusal',
+        from: { harness: 'claude-code', model: 'claude-opus-4-6', provider_id: 'anthropic', provider_device_id: 'local' },
+        to: { harness: 'codex', model: 'gpt-5.6', provider_id: 'openai', provider_device_id: 'share:team-1' },
+      },
+    });
   });
 });

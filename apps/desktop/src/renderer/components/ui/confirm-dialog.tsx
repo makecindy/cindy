@@ -7,14 +7,28 @@ import { flashScrollbar } from '@/lib/scrollbarAutoHide';
 import { cn } from '@/lib/utils';
 import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { Button } from '@/components/ui/button';
-import { Spinner } from '@/components/ui/spinner';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Tooltip } from '@/components/ui/tooltip';
+import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
+import { useHeldWhileBlockingPrompt } from '@/components/ui/blocking-prompt-hold';
+
+// 长按钮文案在面板内换行、按钮纵向长高,不冲出弹窗也不截断(DESIGN.md §4)。
+const CONFIRM_ACTION_CLASS =
+  'h-auto min-h-9 min-w-[96px] max-w-full whitespace-normal [overflow-wrap:anywhere] py-1.5';
+
+export interface ConfirmDialogCheckboxItem {
+  id: string;
+  label: string;
+  defaultChecked?: boolean;
+}
+
+export interface ConfirmDialogOverrides {
+  description: string;
+  confirmText: string;
+  confirmVariant?: 'destructive';
+}
 
 export interface ConfirmDialogProps {
-  /** Explicit pilot opt-in; unselected callers retain their existing presentation. */
-  presentation?: 'standard';
-  /** Explicit design opt-in for standard dialogs; existing callers keep confirm-first order. */
-  cancelFirst?: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   title: string;
@@ -42,8 +56,8 @@ export interface ConfirmDialogProps {
   showCancel?: boolean;
   /** Dismiss without invoking the footer cancel action, which may have its own meaning. */
   showCloseButton?: boolean;
-  /** 可选的第三按钮(如「不保存」)。设了即渲染,在 confirm/cancel 之间。
-   *  典型场景:文件未保存时关闭 tab → 保存(primary) / 不保存(tertiary) / 取消(secondary)。 */
+  /** 可选的第三按钮(如「不保存」)。设了即渲染,在 cancel/confirm 之间。
+   *  典型场景:文件未保存时关闭 tab → 取消(secondary) / 不保存(tertiary) / 保存(primary)。 */
   tertiaryText?: string;
   /** 设了就在底部加一个"下次不再提示"复选框,onConfirm 携带勾选状态回传。 */
   dontShowAgainLabel?: string;
@@ -58,6 +72,8 @@ export interface ConfirmDialogProps {
    * 把这个开关打开,让默认焦点落到主按钮,避免取消按钮天然带 focus ring。
    */
   autoFocusConfirm?: boolean;
+  /** Return focus to a surviving control when the original opener was inside a popover. */
+  restoreFocusTarget?: () => HTMLElement | null;
   /** Disable the primary action until caller-owned validation has passed. */
   confirmDisabled?: boolean;
   /** 要求逐字输入 expected 才能确认；匹配不做 trim 或大小写折叠。 */
@@ -72,6 +88,11 @@ export interface ConfirmDialogProps {
   zIndex?: number;
   /** Destructive actions use the semantic destructive theme tokens. */
   confirmVariant?: 'default' | 'destructive';
+  checkedOverrides?: ConfirmDialogOverrides;
+  /** 多个独立业务复选框（按声明顺序渲染，确认时通过 checkedIds 回传已勾选项）。 */
+  checkboxes?: readonly ConfirmDialogCheckboxItem[];
+  /** 按当前勾选集合动态计算正文与确认按钮覆盖，传入 checkboxes 时生效。 */
+  resolveCheckedOverrides?: (checkedIds: ReadonlySet<string>) => ConfirmDialogOverrides | undefined;
   /**
    * 主按钮文字前的小图标(如 Full access 确认的警示三角)。跟随按钮文字颜色,
    * 不引入新的语义色;loading 时与文字一起被 spinner 顶掉。
@@ -93,18 +114,16 @@ export interface ConfirmDialogProps {
    * 否则按钮 disabled 也无法阻止状态被外部改成 closed。
    */
   loading?: boolean;
-  onConfirm?: (opts?: { dontShowAgain?: boolean }) => void;
+  onConfirm?: (opts?: { dontShowAgain?: boolean; checkedIds?: string[] }) => void;
   onCancel?: () => void;
   onTertiary?: () => void;
 }
 
 export function ConfirmDialog({
-  open,
-  presentation,
-  cancelFirst = false,
+  open: requestedOpen,
   onOpenChange,
   title,
-  description,
+  description: defaultDescription,
   textClassName,
   descriptionClassName,
   content,
@@ -117,28 +136,54 @@ export function ConfirmDialog({
   dontShowAgainLabel,
   checkboxDefaultChecked = false,
   autoFocusConfirm,
+  restoreFocusTarget,
   confirmDisabled = false,
   requireTypedConfirmation,
   contentSelectable = false,
-  confirmVariant = 'default',
+  confirmVariant: defaultConfirmVariant = 'default',
+  checkedOverrides,
+  checkboxes,
+  resolveCheckedOverrides,
   confirmIcon,
   describeContent = false,
   loading = false,
   onConfirm,
   onCancel,
   onTertiary,
-  zIndex = 10000,
+  zIndex = Z_INDEX_LAYERS.modal,
 }: ConfirmDialogProps) {
   const { t } = useTranslation();
+  // 登录过期等阻断提示显示期间,独立挂载的确认框(如关窗确认)暂缓到它关闭后再出现。
+  const open = useHeldWhileBlockingPrompt(requestedOpen);
   // describeContent 用:让 aria-describedby 覆盖整个「description + content」滚动区。
   const bodyId = useId();
-  const resolvedConfirmText = confirmText ?? t('commonUi.confirmDialog.confirm');
   const resolvedCancelText = cancelText ?? t('commonUi.confirmDialog.cancel');
   // 每次打开复位到初始勾选态,避免上一轮的勾选残留到下一次弹窗。
   const [dontShowAgain, setDontShowAgain] = useState(checkboxDefaultChecked);
+  const checkboxResetKey =
+    checkboxes?.map((item) => `${item.id}:${item.defaultChecked ? '1' : '0'}`).join('|') ?? '';
+  const initialCheckedIds = () =>
+    new Set(checkboxes?.filter((item) => item.defaultChecked).map((item) => item.id) ?? []);
+  const [checkedIds, setCheckedIds] = useState<Set<string>>(initialCheckedIds);
+  const hasMultipleCheckboxes = Boolean(checkboxes && checkboxes.length > 0);
+  const overrides = hasMultipleCheckboxes
+    ? resolveCheckedOverrides?.(checkedIds)
+    : dontShowAgain
+      ? checkedOverrides
+      : undefined;
+  const description = overrides?.description ?? defaultDescription;
+  const confirmVariant = overrides?.confirmVariant ?? defaultConfirmVariant;
+  const resolvedConfirmText = overrides?.confirmText ?? confirmText ?? t('commonUi.confirmDialog.confirm');
+  const buildConfirmOpts = () =>
+    hasMultipleCheckboxes ? { dontShowAgain, checkedIds: [...checkedIds] } : { dontShowAgain };
   useEffect(() => {
     if (open) setDontShowAgain(checkboxDefaultChecked);
   }, [open, checkboxDefaultChecked]);
+  useEffect(() => {
+    if (open) setCheckedIds(initialCheckedIds());
+    // checkboxResetKey 仅在复选框清单或初始勾选态变化时变化，避免父组件重渲染清空用户勾选。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, checkboxResetKey]);
   const [typedConfirmation, setTypedConfirmation] = useState('');
   useEffect(() => {
     if (open) setTypedConfirmation('');
@@ -166,15 +211,6 @@ export function ConfirmDialog({
     });
     return () => cancelAnimationFrame(raf);
   }, [open]);
-  const standardCancel = showCancel && (
-    <AlertDialog.Cancel asChild>
-      <Button size="lg" variant="secondary" disabled={loading} onClick={() => onCancel?.()}
-        palette="confirmation"
-        className="h-auto min-h-9 min-w-[96px] max-w-full whitespace-normal [overflow-wrap:anywhere] py-1.5">
-        {resolvedCancelText}
-      </Button>
-    </AlertDialog.Cancel>
-  );
   return (
     <AlertDialog.Root open={open} onOpenChange={onOpenChange}>
       <AlertDialog.Portal>
@@ -192,7 +228,7 @@ export function ConfirmDialog({
             套一层 Presence)。 */}
         <AlertDialog.Overlay
           className={cn(
-            'modal-scrim fixed inset-0 z-[10000]',
+            'modal-scrim fixed inset-0 z-modal',
           )}
           style={{ ...WINDOW_DRAG_STYLE, zIndex }}
         >
@@ -202,7 +238,7 @@ export function ConfirmDialog({
               // 命中区域按布局矩形计算、不跟随 transform（ChromeActions.tsx 的既有结论），
               // transform 定位会让 no-drag 挖洞与弹窗视觉位置错位，点弹窗内容会变成拖窗。
               // inset-0 + m-auto + h-fit：布局矩形即视觉矩形，挖洞与弹窗严格重合。
-              'modal-panel fixed inset-0 z-[10000] m-auto h-fit',
+              'modal-panel fixed inset-0 z-modal m-auto h-fit',
               'flex max-h-[85vh] flex-col',
               'w-full p-4',
               contentSelectable ? 'select-text' : 'select-none',
@@ -219,6 +255,13 @@ export function ConfirmDialog({
                 : {})}
             onEscapeKeyDown={(e) => {
               if (loading) e.preventDefault();
+            }}
+            onCloseAutoFocus={(event) => {
+              const target = restoreFocusTarget?.();
+              if (target?.isConnected) {
+                event.preventDefault();
+                target.focus();
+              }
             }}
             onOpenAutoFocus={
               requireTypedConfirmation || autoFocusConfirm
@@ -285,6 +328,7 @@ export function ConfirmDialog({
               >
                 {description && (
                   <AlertDialog.Description
+                    aria-live={checkedOverrides || resolveCheckedOverrides ? 'polite' : undefined}
                     className={cn('text-base text-[var(--confirm-desc)]', textClassName, descriptionClassName)}
                   >
                     {description}
@@ -293,22 +337,46 @@ export function ConfirmDialog({
                 {content && <div className={cn(description && 'mt-3')}>{content}</div>}
               </div>
             )}
-            {dontShowAgainLabel && (
+            {checkboxes && checkboxes.length > 0 ? (
+              <div className="mt-4 flex shrink-0 flex-col gap-2.5">
+                {checkboxes.map((item) => (
+                  <label
+                    key={item.id}
+                    className={cn(
+                      'flex cursor-pointer select-none items-center gap-2 text-13',
+                      'text-[var(--confirm-desc)]',
+                    )}
+                  >
+                    <Checkbox
+                      checked={checkedIds.has(item.id)}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setCheckedIds((prev) => {
+                          const next = new Set(prev);
+                          if (checked) next.add(item.id);
+                          else next.delete(item.id);
+                          return next;
+                        });
+                      }}
+                    />
+                    {item.label}
+                  </label>
+                ))}
+              </div>
+            ) : dontShowAgainLabel ? (
               <label
                 className={cn(
                   'mt-4 flex shrink-0 cursor-pointer select-none items-center gap-2 text-13',
                   'text-[var(--confirm-desc)]',
                 )}
               >
-                <input
-                  type="checkbox"
+                <Checkbox
                   checked={dontShowAgain}
                   onChange={(e) => setDontShowAgain(e.target.checked)}
-                  className="size-3.5 cursor-pointer accent-[var(--confirm-btn-primary-bg)]"
                 />
                 {dontShowAgainLabel}
               </label>
-            )}
+            ) : null}
             {requireTypedConfirmation && (
               <div className="mt-4 shrink-0">
                 <label
@@ -331,7 +399,7 @@ export function ConfirmDialog({
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !confirmBlocked) {
                       e.preventDefault();
-                      onConfirm?.({ dontShowAgain });
+                      onConfirm?.(buildConfirmOpts());
                     }
                   }}
                   placeholder={
@@ -346,106 +414,61 @@ export function ConfirmDialog({
                 />
               </div>
             )}
-            {presentation === 'standard' ? (
-              <div className="mt-6 flex shrink-0 flex-wrap justify-end gap-2.5">
-                {cancelFirst && standardCancel}
-                <AlertDialog.Action asChild>
-                  <Button
-                    ref={confirmBtnRef}
-                    size="lg"
-                    variant="primary"
-                    disabled={confirmBlocked}
-                    loading={loading}
-                    aria-label={resolvedConfirmText}
-                    onClick={() => onConfirm?.({ dontShowAgain })}
-                    palette="confirmation"
-                    tone={confirmVariant === 'destructive' ? 'danger-solid' : 'default'}
-                    className="h-auto min-h-9 min-w-[96px] max-w-full whitespace-normal [overflow-wrap:anywhere] py-1.5"
-                  >
-                    {confirmIcon && (
-                      <span aria-hidden="true" className="inline-flex shrink-0">
-                        {confirmIcon}
-                      </span>
-                    )}
-                    {resolvedConfirmText}
-                  </Button>
-                </AlertDialog.Action>
-                {tertiaryText && (
+            {/* DESIGN.md §4 Dialog & Modal：取消在最左、可选第三按钮居中、主操作在最右。
+                默认焦点仍由 Radix 交给 Cancel(与 DOM 位置无关),autoFocusConfirm /
+                typed 输入分支见上方 onOpenAutoFocus。 */}
+            <div className="mt-6 flex shrink-0 flex-wrap justify-end gap-2.5">
+              {showCancel && (
+                <AlertDialog.Cancel asChild>
                   <Button
                     size="lg"
                     variant="secondary"
                     disabled={loading}
-                    onClick={() => onTertiary?.()}
+                    onClick={() => onCancel?.()}
                     palette="confirmation"
-                    className="h-auto min-h-9 min-w-[96px] max-w-full whitespace-normal [overflow-wrap:anywhere] py-1.5"
+                    className={CONFIRM_ACTION_CLASS}
                   >
-                    {tertiaryText}
+                    {resolvedCancelText}
                   </Button>
-                )}
-                {!cancelFirst && standardCancel}
-              </div>
-            ) : (
-              <div className="mt-6 flex shrink-0 flex-wrap justify-end gap-2.5">
-                <AlertDialog.Action asChild>
-                  <Button
-                    variant="cta"
-                    palette="confirmation"
-                    size="lg"
-                    tone={confirmVariant === 'destructive' ? 'danger-solid' : 'default'}
-                    loading={loading}
-                    ref={confirmBtnRef}
-                    disabled={confirmBlocked}
-                    aria-busy={loading || undefined}
-                    aria-label={resolvedConfirmText}
-                    onClick={() => onConfirm?.({ dontShowAgain })}
-                    className="min-w-[96px] whitespace-nowrap"
-                  >
-                    {loading ? (
-                      <Spinner size={14} />
-                    ) : (
-                      <>
-                        {confirmIcon && (
-                          <span className="mr-1.5 inline-flex shrink-0" aria-hidden="true">
-                            {confirmIcon}
-                          </span>
-                        )}
-                        {resolvedConfirmText}
-                      </>
-                    )}
-                  </Button>
-                </AlertDialog.Action>
-                {tertiaryText && (
-                  // tertiary 走 secondary 同款轮廓样式 —— 视觉上 "中性可选";
-                  // 不用 AlertDialog.Action / Cancel,自己 onClick 触发,Radix 不会
-                  // 自动关 dialog,因此外层得在 onTertiary 里手动 onOpenChange(false)。
-                  <Button
-                    variant="secondary"
-                    palette="confirmation"
-                    size="lg"
-                    type="button"
-                    disabled={loading}
-                    onClick={() => onTertiary?.()}
-                    className="min-w-[96px] whitespace-nowrap"
-                  >
-                    {tertiaryText}
-                  </Button>
-                )}
-                {showCancel && (
-                  <AlertDialog.Cancel asChild>
-                    <Button
-                      variant="secondary"
-                      palette="confirmation"
-                      size="lg"
-                      disabled={loading}
-                      onClick={() => onCancel?.()}
-                      className="min-w-[96px] whitespace-nowrap"
-                    >
-                      {resolvedCancelText}
-                    </Button>
-                  </AlertDialog.Cancel>
-                )}
-              </div>
-            )}
+                </AlertDialog.Cancel>
+              )}
+              {tertiaryText && (
+                // tertiary 走 secondary 同款轮廓样式 —— 视觉上 "中性可选";
+                // 不用 AlertDialog.Action / Cancel,自己 onClick 触发,Radix 不会
+                // 自动关 dialog,因此外层得在 onTertiary 里手动 onOpenChange(false)。
+                <Button
+                  size="lg"
+                  variant="secondary"
+                  disabled={loading}
+                  onClick={() => onTertiary?.()}
+                  palette="confirmation"
+                  className={CONFIRM_ACTION_CLASS}
+                >
+                  {tertiaryText}
+                </Button>
+              )}
+              <AlertDialog.Action asChild>
+                <Button
+                  ref={confirmBtnRef}
+                  size="lg"
+                  variant="primary"
+                  disabled={confirmBlocked}
+                  loading={loading}
+                  aria-label={resolvedConfirmText}
+                  onClick={() => onConfirm?.(buildConfirmOpts())}
+                  palette="confirmation"
+                  tone={confirmVariant === 'destructive' ? 'danger-solid' : 'default'}
+                  className={CONFIRM_ACTION_CLASS}
+                >
+                  {confirmIcon && (
+                    <span aria-hidden="true" className="inline-flex shrink-0">
+                      {confirmIcon}
+                    </span>
+                  )}
+                  {resolvedConfirmText}
+                </Button>
+              </AlertDialog.Action>
+            </div>
           </AlertDialog.Content>
         </AlertDialog.Overlay>
       </AlertDialog.Portal>

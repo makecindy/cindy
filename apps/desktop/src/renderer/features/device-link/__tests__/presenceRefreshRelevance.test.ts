@@ -42,6 +42,12 @@ function presence(over: Partial<DeviceLinkPresenceSnapshot> = {}): DeviceLinkPre
 }
 
 describe('shouldRefreshForPresence · 必须重拉', () => {
+  // App routing: late metadata must remove Friend from computer targets. Unit:
+  // prior platform/busy cases did not distinguish otherwise identical App rows.
+  it('refreshes changed App identity while treating missing app as legacy Cindy', () => {
+    expect(shouldRefreshForPresence([view()], presence({ app: 'cindy-friend' }), 'ready')).toBe(true);
+    expect(shouldRefreshForPresence([view()], presence({ app: 'cindy' }), 'ready')).toBe(false);
+  });
   it('尚无首份目录(devices === null)', () => {
     expect(shouldRefreshForPresence(null, presence(), 'ready')).toBe(true);
   });
@@ -95,15 +101,13 @@ describe('shouldRefreshForPresence · 必须跳过', () => {
     ).toBe(false);
   });
 
-  it('对端只有 busy / lastSeenAt / appVersion / deviceInfo 变化(心跳噪音)', () => {
+  it('对端在线时只有 busy 和 lastSeenAt 变化，不为心跳重读目录', () => {
     expect(
       shouldRefreshForPresence(
         [view()],
         presence({
           busy: true,
           lastSeenAt: 999_999,
-          appVersion: '0.1.28',
-          deviceInfo: { note: 'whatever' } as never,
         }),
         'ready',
       ),

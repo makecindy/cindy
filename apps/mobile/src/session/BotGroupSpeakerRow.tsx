@@ -1,6 +1,6 @@
 import { BotGroupProcessEntries } from './BotGroupProcess';
 import { TeammateProcess, useTeammateElapsedTitle } from './TeammateProcess';
-import { BOT_GROUP_CLIENT_ID, readBotGroupProcessMessages, type BotGroupProcessMessage } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_CLIENT_ID, readBotGroupProcessMessages, isBotGroupProcessMessageVisible, type BotGroupProcessMessage } from '@cindy/maker-shared/botGroupChat';
 import { useRemoteSessionMessages } from './remoteSessionStore';
 import { useCallback, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { StyleSheet, View } from 'react-native';
@@ -14,7 +14,6 @@ import { useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, lineHeight, spacing, typeScale } from '@/theme/tokens';
 import {
   BOT_GROUP_INLINE_AVATAR_SIZE,
-  BOT_GROUP_MESSAGE_AVATAR_SIZE,
   BotGroupAvatar,
   type BotGroupIdentity,
 } from './BotGroupAvatars';
@@ -23,9 +22,11 @@ import { remoteSessionStore, useSessionPendingInteractions } from './remoteSessi
 import type { PendingInteraction } from './types';
 
 /** Owned-session prompts stay outside the collapsible execution progress. */
-export function BotGroupSpeakerRow({ deviceId, identity, sessionId, activity, online, executionStatus, stopping, executionId, groupId, startedAt, workStep, revealWaiting = true, footer, onError }: {
+export function BotGroupSpeakerRow({ deviceId, avatar, identity, sessionId, activity, online, executionStatus, stopping, executionId, inputClientId, groupId, startedAt, workStep, revealWaiting = true, footer, onError }: {
   deviceId: string;
+  avatar: ReactNode;
   executionId?: string;
+  inputClientId?: string;
   groupId?: string;
   startedAt?: number;
   workStep?: { position: number; total: number; task: string };
@@ -66,9 +67,7 @@ export function BotGroupSpeakerRow({ deviceId, identity, sessionId, activity, on
     : t('chat.teammateProcess.processing');
   const stateLabel = waiting ? t(revealWaiting ? 'groupChat.waitingConfirm' : 'groupChat.waitingForOwner', { name: '' }) : isStopping || executionStatus === 'queued' || activity === 'planning' ? label : elapsedTitle;
   return <View style={styles.row} testID="botGroup.speaking" accessibilityLabel={`${identity.name}, ${waiting ? t(revealWaiting ? 'groupChat.waitingConfirm' : 'groupChat.waitingForOwner', { name: identity.name }) : label}`}>
-    <View style={styles.avatar}>
-      <BotGroupAvatar deviceId={deviceId} identity={identity} size={BOT_GROUP_MESSAGE_AVATAR_SIZE} online={online} />
-    </View>
+    {avatar}
     <View style={styles.body}>
       <TeammateProcess id={`group-process:${executionId ?? lane}`} running
         title={`${identity.name} · ${stateLabel}`}
@@ -76,7 +75,7 @@ export function BotGroupSpeakerRow({ deviceId, identity, sessionId, activity, on
         titleAccessory={<Text numberOfLines={1} style={styles.processState}>{stateLabel}</Text>}>
         {workStep ? <Text style={styles.statusText}>{t('groupChat.progress.step', { step: workStep.position, total: workStep.total })} · {workStep.task}</Text> : null}
         {lane && groupId && executionId ? <BotGroupLiveNotes key={`${deviceId}:${lane}:${executionId}`} deviceId={deviceId} sessionId={lane}
-          clientId={BOT_GROUP_CLIENT_ID.memberTurn(groupId, executionId, identity.botId)}
+          clientId={inputClientId ?? BOT_GROUP_CLIENT_ID.memberTurn(groupId, executionId, identity.botId)}
           groupId={groupId} executionId={executionId} since={startedAt} running={!waiting && !isStopping} />
           : live?.compactDetail?.trim() && !/^(?:NO_REPLY|SILENT)$/i.test(live.compactDetail.trim())
             ? <Text style={styles.statusText}>{live.compactDetail}</Text> : null}
@@ -92,7 +91,6 @@ export function BotGroupSpeakerRow({ deviceId, identity, sessionId, activity, on
 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm },
-  avatar: { width: BOT_GROUP_MESSAGE_AVATAR_SIZE, height: BOT_GROUP_MESSAGE_AVATAR_SIZE, marginTop: spacing.sm },
   body: { flex: 1, minWidth: 0 },
   processName: { color: colors.textPrimary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.regular },
   processState: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
@@ -119,10 +117,9 @@ function BotGroupLiveNotes({ deviceId, sessionId, clientId, groupId, executionId
   }, [deviceId, sessionId, clientId, groupId, executionId, invoke]));
   const start = messages.findIndex(message => message.clientId === clientId);
   const live = messages.slice(start >= 0 ? start + 1 : 0).filter(message => {
-    const meta = message.agentMeta;
-    return !meta?.botPrivateReply && !meta?.failedSamplingAttempt
+    return isBotGroupProcessMessageVisible(message)
       && (start >= 0 || since !== undefined && Date.parse(message.createdAt) >= since);
   });
   const merged = [...new Map([...history, ...live].map(message => [message.clientId, message])).values()];
-  return <BotGroupProcessEntries messages={merged} id={`group-live:${executionId}`} running={running} />;
+  return <BotGroupProcessEntries messages={merged} id={`group-process:${executionId}`} deviceId={deviceId} sessionId={sessionId} running={running} />;
 }

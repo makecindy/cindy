@@ -13,6 +13,11 @@ vi.hoisted(() => {
 const h = vi.hoisted(() => ({
   wayland: false,
   hyprland: false,
+  gnomeSession: false,
+  gnomeReady: false,
+  x11Clipboard: false,
+  gnomeClipboard: false,
+  stopGnomeClipboard: vi.fn(),
   linuxInput: false,
   linuxAudio: false,
   unlocked: vi.fn(async () => true),
@@ -28,6 +33,7 @@ const h = vi.hoisted(() => ({
   windows: [] as any[],
   deps: null as any,
   permissionDeps: null as any,
+  screenPermission: 'granted',
   lease: 'lease',
   background: false,
   ready: false,
@@ -72,7 +78,11 @@ vi.mock('../linuxDesktop', () => ({
   linuxMonitor: vi.fn(),
   linuxDisplay: () => ({ id: 'hyprland:eDP-2', name: 'eDP-2', width: 1600, height: 1000 }),
 }));
-vi.mock('../linuxCapture', () => ({ readLinuxCursorSupport: async () => false }));
+vi.mock('../linuxCapture', () => ({
+  readLinuxCursorSupport: async () => false,
+  readLinuxX11CaptureSupport: async () => false,
+  resolveLinuxCaptureBinary: async () => '/missing/capture',
+}));
 vi.mock('../linuxSessionLock', () => ({ isLinuxDesktopUnlocked: h.unlocked }));
 vi.mock('../linuxAudio', () => ({
   supportsLinuxAudio: () => h.linuxAudio,
@@ -113,7 +123,7 @@ vi.mock('electron', () => ({
     on: (name: string, handler: any) => h.screenHandlers.set(name, handler),
     getAllDisplays: () => [{ id: 1 }],
   },
-  systemPreferences: { getMediaAccessStatus: () => 'granted' },
+  systemPreferences: { getMediaAccessStatus: () => h.screenPermission },
   desktopCapturer: {
     getSources: () => h.source ?? Promise.resolve([{ id: 'screen:1', display_id: '1' }]),
   },
@@ -211,6 +221,7 @@ vi.mock('../nativeCapture', () => ({
   },
 }));
 vi.mock('../inputHost', () => ({
+  isEditableDesktopPoint: vi.fn(async () => false),
   resolveDesktopInputBinary: vi.fn(async () => '/fake/desktop-input'),
   DesktopInputHost: class {
     constructor(onFailure: () => void) {
@@ -244,6 +255,28 @@ vi.mock('../clipboard', () => ({
   transferDesktopClipboard: vi.fn(),
   transferDesktopClipboardContent: vi.fn(),
 }));
+vi.mock('../linuxX11Clipboard', () => ({
+  supportsX11Clipboard: async () => h.x11Clipboard,
+}));
+vi.mock('../linuxGnomeClipboard', () => ({
+  readGnomeClipboardSupport: async () => h.gnomeClipboard,
+  stopGnomeClipboard: h.stopGnomeClipboard,
+}));
+vi.mock('../gnomeDesktop', () => ({
+  isGnomeWaylandSession: () => h.gnomeSession,
+  gnomeDesktopReady: () => h.gnomeReady,
+  readGnomeDesktopSupport: async () => h.gnomeReady,
+  gnomeMonitors: async () => [
+    { id: 'eDP-1', name: 'Built-in', x: 0, y: 0, width: 1280, height: 800, scale: 1, primary: true },
+  ],
+  gnomeDisplay: (m: { id: string; name: string; width: number; height: number }) => ({
+    id: `gnome:${m.id}`,
+    name: m.name,
+    width: m.width,
+    height: m.height,
+  }),
+  gnomeMonitor: vi.fn(),
+}));
 vi.mock('../../device-link/settings-store.desktop', () => ({
   readDeviceLinkSettings: () => ({}),
   writeDeviceLinkSetting: vi.fn(),
@@ -259,7 +292,7 @@ vi.mock('../../utils/ipcValidate', () => ({
     throw new Error('PERMISSION_DENIED');
   },
 }));
-import { registerRemoteDesktopIpc } from '../index';
+import { registerRemoteDesktopIpc, requestRemoteDesktop } from '../index';
 import { PrivacyScreen } from '../privacyScreen';
 const event = (owner = h.owner) => ({ sender: owner, senderFrame: owner.mainFrame });
 const flush = async () => {
@@ -273,6 +306,11 @@ beforeEach(() => {
   h.wayland = false;
   h.background = false;
   h.hyprland = false;
+  h.gnomeSession = false;
+  h.gnomeReady = false;
+  h.x11Clipboard = false;
+  h.gnomeClipboard = false;
+  h.stopGnomeClipboard.mockReset();
   h.linuxInput = false;
   h.linuxAudio = false;
   h.unlocked.mockReset().mockResolvedValue(true);
@@ -287,6 +325,7 @@ beforeEach(() => {
   h.windows.length = 0;
   h.source = null;
   h.lease = 'lease';
+  h.screenPermission = 'granted';
   h.dispose.mockClear();
   h.stop.mockClear();
   h.releaseControl.mockClear();
@@ -404,22 +443,26 @@ it('joins resolution restoration through the shared asynchronous quit phase', as
   expect(settled).toHaveBeenCalledOnce();
 });
 
-it('bounds a stalled screen permission probe so the guide can finish its request', async () => {
-  h.source = new Promise(() => {});
-  const pending = h.permissionDeps.request(
-    'screenRecording',
-    () => true,
-    new AbortController().signal,
-  );
-  const rejected = expect(pending).rejects.toThrow('DESKTOP_VIDEO_TIMEOUT');
-  await vi.advanceTimersByTimeAsync(5000);
-  await rejected;
-  h.source = Promise.resolve([]);
-  await expect(
-    h.permissionDeps.request('screenRecording', () => true, new AbortController().signal),
-  ).resolves.toBeUndefined();
-  expect(h.stop).not.toHaveBeenCalled();
-});
+it.each(['granted', 'denied'])(
+  'bounds a stalled screen permission probe and reports the actual OS state (%s)',
+  async (status) => {
+    h.source = new Promise(() => {});
+    const pending = h.permissionDeps.request(
+      'screenRecording',
+      () => true,
+      new AbortController().signal,
+    );
+    const rejected = expect(pending).rejects.toThrow('DESKTOP_VIDEO_TIMEOUT');
+    await vi.advanceTimersByTimeAsync(5000);
+    await rejected;
+    h.source = Promise.resolve([]);
+    h.screenPermission = status;
+    await expect(
+      h.permissionDeps.request('screenRecording', () => true, new AbortController().signal),
+    ).resolves.toBe(status === 'granted');
+    expect(h.stop).not.toHaveBeenCalled();
+  },
+);
 
 it('drops enumeration timeouts for one relay frame and resumes without stopping the host', async () => {
   vi.stubGlobal('process', { ...process, platform: 'linux' });
@@ -964,7 +1007,7 @@ it('uses native Hyprland capture for video and relay without opening a portal pi
   expect(h.hyprlandStop).toHaveBeenCalled();
 });
 
-it('authorizes channel requests exactly like the relay and only for small control ops', async () => {
+it.each(['control', 'heartbeat'] as const)('authorizes channel %s requests exactly like the relay', async (op) => {
   const settings = await import('../../device-link/settings-store.desktop');
   const config = {
     remoteDesktopEnabled: true,
@@ -976,7 +1019,7 @@ it('authorizes channel requests exactly like the relay and only for small contro
   vi.spyOn(screen, 'getAllDisplays').mockReturnValue([
     { id: 1, label: 'Main', size: { width: 1920, height: 1080 } },
   ] as any);
-  expect((await h.deps.capabilities()).channelRequests).toBe(true);
+  expect(await h.deps.capabilities()).toMatchObject({ channelRequests: true, signalingContinuity: true });
   const pending = offer();
   h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
   await flush();
@@ -985,13 +1028,19 @@ it('authorizes channel requests exactly like the relay and only for small contro
   h.controllerState = { peer: 'phone', controlling: true };
   h.controllerRequest.mockResolvedValue({ controlling: true });
   const channel = h.handlers.get(DESKTOP_LOCAL.CHANNEL_REQUEST);
-  const control = { op: 'control', lease: h.lease, enabled: true };
+  const control = op === 'control'
+    ? { op, lease: h.lease, enabled: true }
+    : { op, lease: h.lease };
   await expect(channel(event(), h.lease, control)).resolves.toEqual({
     ok: true,
     result: { controlling: true },
   });
   // The lease owner is the authority, never anything the viewer claims.
-  expect(h.controllerRequest).toHaveBeenLastCalledWith('phone', control);
+  expect(h.controllerRequest).toHaveBeenLastCalledWith('phone', control, 'media');
+  // Relay payloads cannot label themselves as media; only the trusted IPC can.
+  const relayed = { ...control, source: 'media' };
+  await requestRemoteDesktop('phone', relayed);
+  expect(h.controllerRequest).toHaveBeenLastCalledWith('phone', relayed, 'relay');
   h.controllerRequest.mockClear();
   for (const [value, error] of [
     [{ op: 'start', displayId: '1' }, 'INVALID_REQUEST'],
@@ -1356,3 +1405,51 @@ it('advertises and starts X11 input while retaining the local opt-in', async () 
     Object.defineProperty(process, 'platform', { value: platform });
   }
 });
+
+// Regression: ordinary Linux X11 and GNOME Wayland hosts previously advertised
+// clipboardSync/clipboardContent/clipboardText as false, hiding copy/paste and
+// showing "not supported" in the viewer clipboard panel.
+it.each([
+  { mode: 'x11', wayland: false, gnome: false, x11Clip: true, gnomeClip: false, expected: true },
+  { mode: 'gnome-wayland', wayland: true, gnome: true, x11Clip: false, gnomeClip: true, expected: true },
+  { mode: 'portal-wayland', wayland: true, gnome: false, x11Clip: false, gnomeClip: true, expected: false },
+])(
+  'advertises Linux clipboard capabilities on $mode: $expected',
+  async ({ wayland, gnome, x11Clip, gnomeClip, expected }) => {
+    const platform = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    try {
+      h.wayland = wayland;
+      h.hyprland = false;
+      h.gnomeSession = gnome;
+      h.gnomeReady = gnome;
+      h.x11Clipboard = x11Clip;
+      h.gnomeClipboard = gnomeClip;
+      const settings = await import('../../device-link/settings-store.desktop');
+      const { screen } = await import('electron');
+      vi.spyOn(screen, 'getAllDisplays').mockReturnValue([
+        { id: 1, size: { width: 1600, height: 1000 }, bounds: { x: 0, y: 0, width: 1600, height: 1000 } },
+      ] as unknown as Electron.Display[]);
+      const config = {
+        remoteDesktopEnabled: true,
+        remoteControlEnabled: true,
+      } as ReturnType<typeof settings.readDeviceLinkSettings>;
+      vi.spyOn(settings, 'readDeviceLinkSettings').mockReturnValue(config);
+      expect(await h.deps.capabilities()).toMatchObject({
+        clipboardContent: expected,
+        clipboardSync: expected,
+        clipboardInline: expected,
+        clipboardText: expected,
+      });
+      config.remoteDesktopEnabled = false;
+      expect(await h.deps.capabilities()).toMatchObject({
+        clipboardContent: false,
+        clipboardSync: false,
+        clipboardInline: false,
+        clipboardText: false,
+      });
+    } finally {
+      Object.defineProperty(process, 'platform', { value: platform });
+    }
+  },
+);

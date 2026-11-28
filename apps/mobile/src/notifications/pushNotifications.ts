@@ -21,6 +21,11 @@ import { getActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
 import { mobileAgentNetPushSelected, mutateMobileAgentNetPush, clearMobileAgentNetPush, refreshMobileAgentNetPushPreferences } from '@/device-link/agentNetPushRegistry';
 import Notifications from './nativeNotifications';
 import { readIosPushEnvironment } from './nativePushEnvironment';
+import {
+  ACTION_RESULT_DATA_KEY, APPROVE_ACTION, DENY_ACTION, OPEN_ACTION, PERMISSION_CATEGORY, QUESTION_CARD_CATEGORY,
+  REPLY_ACTION, REPLY_CATEGORY,
+} from './notificationActionIds';
+import { clearNotificationBadge } from './notificationBadge';
 import { buildPushTokenRegistrationBody, parseNotificationResponseDeepLink } from './pushRegistrationModel';
 
 /** APNs / FCM registration, scoped to the current account realm and lifecycle. */
@@ -38,7 +43,7 @@ interface PushRegistrationStatus {
   stage: string;
   appVariant?: string;
   apnsEnv?: string;
-  endpoints?: Array<{ service: 'device-link' | 'chat'; outcome: 'accepted' | 'unsupported' | 'failed'; status?: number }>;
+  endpoints?: Array<{ service: 'device-link' | 'chat'; outcome: 'accepted' | 'unsupported' | 'failed'; status?: number; deliveryConfigured?: boolean }>;
 }
 
 function httpErrorStatus(error: unknown): number | undefined {
@@ -244,16 +249,25 @@ async function mutatePushTokens(apiFetch: AuthedApiFetch, realm: ClientEndpointR
   const results = await Promise.allSettled(targets.map(async target => {
     const service = target.optional ? 'chat' as const : 'device-link' as const;
     try {
-      await apiFetch(target.path, { baseUrl: target.baseUrl, method, headers: { 'Accept-Language': i18n.language || 'en' }, ...(body ? { body } : {}) });
-      outcomes.push({ service, outcome: 'accepted' });
-      return { service: target.service, registered: true };
+      let requestBody = body;
+      if (method === 'PUT' && target.path === PUSH_TOKEN_PATH && body) {
+        const supported = Platform.OS === 'ios' || (await import('./nativeTaskBadge')).supportsTaskBadgePush();
+        requestBody = { ...body, ...(supported ? { taskBadgeVersion: 1 } : {}) };
+      }
+      const response = await apiFetch<{ deliveryConfigured?: unknown } | null>(target.path, { baseUrl: target.baseUrl, method, headers: { 'Accept-Language': i18n.language || 'en' }, ...(requestBody ? { body: requestBody } : {}) });
+      // Older servers can accept tokens with no sending provider configured.
+      // Only an explicit capability allows Android to release the direct channel.
+      const deliveryConfigured = method === 'PUT' && typeof response?.deliveryConfigured === 'boolean'
+        ? response.deliveryConfigured : undefined;
+      outcomes.push({ service, outcome: 'accepted', ...(deliveryConfigured === undefined ? {} : { deliveryConfigured }) });
+      return { service: target.service, deliveryConfigured: deliveryConfigured === true };
     }
     catch (error) {
       // An older chat server can roll forward independently of existing task pushes.
       const status = httpErrorStatus(error);
       if (target.optional && [404, 405].includes(status ?? 0)) {
         outcomes.push({ service, outcome: 'unsupported', ...(status ? { status } : {}) });
-        return { service: target.service, registered: false };
+        return { service: target.service, deliveryConfigured: false };
       }
       outcomes.push({ service, outcome: 'failed', ...(status ? { status } : {}) });
       throw error;
@@ -261,9 +275,9 @@ async function mutatePushTokens(apiFetch: AuthedApiFetch, realm: ClientEndpointR
   }));
   if (registration) registration.endpoints = outcomes;
   for (const result of results) if (result.status === 'rejected') throw result.reason;
-  const registered = (service: string) => results.some(result => result.status === 'fulfilled'
-    && result.value.service === service && result.value.registered);
-  return { task: registered('task'), chat: registered('chat') };
+  const configured = (service: string) => results.some(result => result.status === 'fulfilled'
+    && result.value.service === service && result.value.deliveryConfigured);
+  return { task: configured('task'), chat: configured('chat') };
 }
 
 function pushDeleteBody(token: string | null): { token: string } | undefined {
@@ -336,16 +350,57 @@ export async function readPushEnabled(): Promise<boolean> {
 export async function writePushEnabled(enabled: boolean): Promise<void> {
   await AsyncStorage.setItem(PUSH_ENABLED_KEY, enabled ? '1' : '0');
   if (!enabled) clearMobileAgentNetPush();
+  if (!enabled && isPushSupported()) await clearNotificationBadge().catch(() => undefined);
   for (const listener of pushPreferenceListeners) listener();
 }
 
+/**
+ * Registers the buttons a task alert can carry (iOS; Android alerts are drawn by the app's
+ * own receiver and stay as they are). The push service picks a category per alert; an alert
+ * without one, or an app that has not registered it, simply has no buttons. Wording is the
+ * permission card's, so the alert and the app say the same thing. "Allow once" needs an
+ * unlocked device (a worn, unlocked Apple Watch counts); denying and replying do not.
+ */
+export async function registerNotificationActionCategories(): Promise<void> {
+  if (Platform.OS !== 'ios') return;
+  const background = { opensAppToForeground: false };
+  await Notifications.setNotificationCategoryAsync(PERMISSION_CATEGORY, [
+    { identifier: APPROVE_ACTION, buttonTitle: i18n.t('interaction.permission.allowOnce'),
+      options: { ...background, isAuthenticationRequired: true } },
+    { identifier: DENY_ACTION, buttonTitle: i18n.t('interaction.permission.deny'),
+      options: { ...background, isDestructive: true } },
+  ]);
+  const reply = {
+    identifier: REPLY_ACTION, buttonTitle: i18n.t('message.renderer.reply'), options: background,
+    textInput: { submitButtonTitle: i18n.t('message.renderer.reply'), placeholder: i18n.t('settings.notifications.actionReplyPlaceholder') },
+  };
+  await Notifications.setNotificationCategoryAsync(REPLY_CATEGORY, [reply]);
+  // The question card adds the option buttons when the alert is expanded; these are the buttons
+  // every question alert has.
+  // With "Reply" alone a long press goes straight to typing and never shows the expanded alert,
+  // so a question also offers to open the task.
+  const open = { identifier: OPEN_ACTION, buttonTitle: i18n.t('plugins.openTask'), options: { opensAppToForeground: true } };
+  await Notifications.setNotificationCategoryAsync(QUESTION_CARD_CATEGORY, [reply, open]);
+}
+
 /** Suppress a foreground banner only while its conversation and thread are visible. */
-export function configureForegroundNotificationBehavior(isReading: (path: string) => boolean = () => false): void {
+export function configureForegroundNotificationBehavior(
+  isReading: (path: string) => boolean = () => false,
+  current: () => boolean = () => true,
+): void {
   Notifications.setNotificationHandler({
     handleNotification: async notification => {
+      const generation = pushLifecycleGeneration;
       const route = parseNotificationResponseDeepLink({ notification });
-      const show = !!route?.startsWith('/companions/groups/') && !isReading(route);
-      return { shouldShowBanner: show, shouldShowList: show, shouldPlaySound: show, shouldSetBadge: false };
+      const enabled = await readPushEnabled();
+      const stillCurrent = () => generation === pushLifecycleGeneration && current();
+      const unread = enabled && stillCurrent() && !!route && !isReading(route);
+      // Action failures remain visible even when ordinary push previews are suppressed.
+      const undelivered = stillCurrent() && notification.request.content.data?.[ACTION_RESULT_DATA_KEY] === true;
+      const show = undelivered || (unread && !!route?.startsWith('/companions/groups/'));
+      // TaskBadgeBridge owns the foreground count. A push is not another task:
+      // never increment here or overwrite the projection with an older payload.
+      return { shouldShowBanner: show, shouldShowList: undelivered || unread, shouldPlaySound: show, shouldSetBadge: false };
     },
   });
 }
@@ -393,7 +448,9 @@ async function syncPushRegistrationInternal(
       && isMobileAuthOwnerCurrent(eventRegistration.owner) && eventRegistration.token === opts.deviceToken.data;
     if (registered) return 'skipped';
   }
-  if (!opts.enabled) eventRegistration = null;
+  // A new registration or opt-out supersedes the previous successful state.
+  // Until it succeeds, recovery must retry even when initiated outside the bridge.
+  eventRegistration = null;
 
   if (!opts.enabled) {
     const registeredRealms = await readPushRealms(
@@ -421,7 +478,9 @@ async function syncPushRegistrationInternal(
   let permission = await Notifications.getPermissionsAsync();
   if (!registrationCurrent()) return 'skipped';
   if (permission.status !== 'granted' && permission.canAskAgain) {
-    permission = await Notifications.requestPermissionsAsync();
+    permission = await Notifications.requestPermissionsAsync({
+      ios: { allowAlert: true, allowSound: true, allowBadge: true },
+    });
     if (!registrationCurrent()) return 'skipped';
   }
   if (permission.status !== 'granted') {
@@ -500,7 +559,8 @@ async function syncPushRegistrationInternal(
   }
   await removePushRealm(PUSH_PENDING_UNREGISTER_KEY, realm, stateScope);
   eventRegistration = { generation: lifecycleGeneration, owner, token: body.token };
-  // The shared native service may stop only when both notification consumers have cloud delivery.
+  // Both services must explicitly report configured cloud delivery before auto
+  // mode may stop the shared native fallback. Registration alone is insufficient.
   if (Platform.OS === 'android') setAndroidPushAvailability(delivery.task && delivery.chat ? 'available' : 'unavailable');
   mobileDebugLog('info', 'network', 'push registration', { stage: 'registered', realm,
     appVariant: body.appVariant, apnsEnv: body.apnsEnv });
@@ -511,12 +571,22 @@ export function syncPushRegistration(opts: {
   enabled: boolean;
   apiFetch: AuthedApiFetch;
   deviceToken?: Awaited<ReturnType<typeof Notifications.getDevicePushTokenAsync>>;
+  /** Profile/foreground recovery can reuse a confirmed registration for this owner. */
+  skipConfirmed?: boolean;
   /** Android settings opt-in, after system permission and before token acquisition. */
   onPermissionGranted?: () => Promise<void>;
 }): Promise<PushSyncResult> {
   const lifecycleGeneration = pushLifecycleGeneration;
   const owner = getMobileAuthOwner();
   return runPushMutation(async () => {
+    if (opts.enabled && opts.skipConfirmed) {
+      // A Settings opt-out may have run while this recovery was queued.
+      if (!await readPushEnabled()) return 'skipped';
+      if (lifecycleGeneration === pushLifecycleGeneration && isMobileAuthOwnerCurrent(owner)
+        && eventRegistration?.generation === lifecycleGeneration && isMobileAuthOwnerCurrent(eventRegistration.owner)) {
+        return 'registered';
+      }
+    }
     const scope = capturePushStateScope(getActiveMobileSessionRealm());
     const registration: PushRegistrationStatus = { version: 1, at: Date.now(), realm: scope.legacyRealm, stage: 'starting' };
     // A token-listener callback that dedupes or is fenced must not replace the evidence
@@ -597,6 +667,7 @@ export function unregisterPushTokenBestEffort(
   realm: ClientEndpointRegion = getActiveMobileSessionRealm(),
 ): Promise<void> {
   pushLifecycleGeneration += 1;
+  if (isPushSupported()) void clearNotificationBadge().catch(() => undefined);
   clearMobileAgentNetPush();
   eventRegistration = null;
   if (Platform.OS === 'android') setAndroidPushAvailability('unknown');
@@ -612,28 +683,31 @@ export function unregisterPushTokenBestEffort(
  */
 async function retryPendingUnregisterInternal(
   apiFetch: AuthedApiFetch,
-): Promise<void> {
-  if (!isPushSupported()) return;
+): Promise<boolean> {
+  if (!isPushSupported()) return true;
   const realm = getActiveMobileSessionRealm();
   const stateScope = capturePushStateScope(realm);
   const pendingRealms = await readPushRealms(
     PUSH_PENDING_UNREGISTER_KEY,
     stateScope,
   );
-  if (!pendingRealms.has(realm)) return;
+  if (!pendingRealms.has(realm)) return true;
+  eventRegistration = null;
 
   try {
     const token = await getNativeDeviceTokenBestEffort();
     await mutatePushTokens(apiFetch, realm, 'DELETE', pushDeleteBody(token));
     await removePushRealm(PUSH_PENDING_UNREGISTER_KEY, realm, stateScope);
     await removePushRealm(PUSH_REGISTERED_KEY, realm, stateScope);
+    return true;
   } catch {
-    // 仍失败：保留当前区域标记，下次同区登录继续补偿。
+    // 保留标记，通知调用方在同区域恢复连接时补偿。
+    return false;
   }
 }
 
 export function retryPendingUnregister(
   apiFetch: AuthedApiFetch,
-): Promise<void> {
+): Promise<boolean> {
   return runPushMutation(() => retryPendingUnregisterInternal(apiFetch));
 }

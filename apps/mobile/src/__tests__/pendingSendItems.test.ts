@@ -154,6 +154,36 @@ describe('reply before user echo', () => {
     ]);
   });
 
+  // Unit: a cached echo can be visible even when the legacy proof page missed.
+  // Annotate it in place and keep the later message; no duplicate or skip control.
+  it('keeps a visible user row in place while its delivery still needs confirmation', () => {
+    const initial = buildMobileMessageRenderItems([
+      row('sent', 'user', 0), row('reply', 'assistant', 1),
+    ], { isSessionStreaming: true });
+    const pending = build({
+      queue: [queued('sent')],
+      outbox: [outboxItem('sent', { historyConfirmation: 'unconfirmed' }), outboxItem('next')],
+      hiddenClientIds: new Set(['sent']),
+    });
+    expect(pending[0]).toMatchObject({ type: 'pending_send', key: 'message-sent',
+      historyConfirmation: 'unconfirmed', canCancel: false, actions: null });
+    const visible = mergePendingSendItems(initial, pending, NO_IDS);
+    expect(visible.map((entry) => entry.key)).toEqual(['message-sent', 'message-reply', 'message-next']);
+    expect(visible[0]).toEqual({ ...initial[0], historyConfirmation: 'unconfirmed' });
+    expect(visible[1]).toBe(initial[1]);
+  });
+
+  it('keeps a later attachment in place without a sending or upload spinner', () => {
+    const pending = build({ outbox: [
+      outboxItem('head', { historyConfirmation: 'unconfirmed' }),
+      outboxItem('next', { waitingForPrevious: true, attachmentCount: 1,
+        thumbnails: [{ key: 'photo', uri: null, ossRef: null, uploading: true }] }),
+    ] });
+    expect(pending.map((item) => item.clientId)).toEqual(['head', 'next']);
+    expect(pending[1]).toMatchObject({ phase: 'waiting', waitingFor: 'previous', thumbs: [{ uploading: false }] });
+    expect(pendingSendSpins(pending[1].phase)).toBe(false);
+  });
+
   it('invalidates the streaming prefix when a local user introduces a new turn boundary', () => {
     const old = [row('old-user', 'user', 0), { ...row('old-thinking', 'thinking', 1), content: { text: 'Old thought' } }];
     const previous = buildMobileStreamingRenderWindow({
@@ -539,6 +569,15 @@ describe('pending bubble source labels', () => {
     persistedContent: persisted,
     origin,
   }) as QueuedRemoteMessage;
+
+  // 回归：合批数量不能被首个 Worker 的名字替代；正文保持原样（unit）。
+  it('labels a system batch by count while preserving every report', () => {
+    const body = 'Worker A (worker-1): done\nA full report\nWorker B (worker-2): error\nB full report';
+    const [item] = build({ queue: [withOrigin('batch', { kind: 'orca', senderLabel: 'A',
+      autoBridge: true, autoBridgeBatchCount: 2 }, body, JSON.stringify({ orcaSource: 'worker', content: body }))] });
+    expect(item.source).toEqual({ kind: 'orca', label: '系统回传的 2 条 Worker 结果' });
+    expect(item.text).toBe(body);
+  });
 
   it('labels automation, task, teammate, Orca and plugin rows like the desktop queue panel', () => {
     const items = build({

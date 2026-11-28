@@ -20,9 +20,21 @@ import {
 } from "@/auth/authOwnerGeneration";
 import { ModelPickerSheet } from "@/session/ModelPickerSheet";
 import {
+  resolveHostModelGroup,
+  useHostModelGroupPickerOptions,
+  useHostModelGroupsPayload,
+} from "@/session/hostModelGroups";
+import {
   normalizeMobileAgentCapabilities,
   type MobileAgentCapabilities,
 } from "@/session/agentCapabilities";
+import {
+  isPluginEngineEffort,
+  PLUGIN_ENGINE_DEFAULT_MODEL,
+  pluginEngineModelName,
+  usePluginEngines,
+} from "@/session/pluginEngines";
+import { useRemoteAgentCatalogs } from "@/session/useRemoteAgentCatalogs";
 import { permissionPresentation } from "@/session/permissionPresentation";
 import {
   iconSize,
@@ -100,8 +112,14 @@ export function PluginTaskSettings({
     };
   }, []);
   const config = preferences?.config;
+  const isAcpConfig = config?.agentKind === "acp";
   const agent =
-    config?.agentKind === "cc" ? "claude-code" : (config?.agentKind ?? "codex");
+    config?.agentKind === "cc"
+      ? "claude-code"
+      : config?.agentKind === "codex" || config?.agentKind === "pi"
+        ? config.agentKind
+        : "codex";
+  const pluginEngines = usePluginEngines(maker, deviceId, picker || isAcpConfig);
   useEffect(() => {
     let cancelled = false;
     if (!picker) return;
@@ -174,14 +192,99 @@ export function PluginTaskSettings({
       { text: t("plugins.cancel"), style: "cancel" },
     ]);
   };
-  const name =
-    providers.providers
-      .find((p) => p.id === config?.providerId)
-      ?.models[agent]?.find((m) => m.id === config?.model)?.name ??
-    config?.model;
+  const agentDeviceId = config?.agentDeviceId ?? null;
+  const activeModelGroup = config?.modelGroup ?? null;
+  const hostModelGroupsPayload = useHostModelGroupsPayload(
+    deviceId,
+    maker,
+    picker || activeModelGroup !== null,
+  );
+  // Same sources as an ordinary task on that computer. Older Hosts do not save a run
+  // location, so they keep listing only their own models.
+  const remoteSupported = preferences?.remoteRoutes === true;
+  const remoteCatalogs = useRemoteAgentCatalogs({
+    enabled: remoteSupported && (picker || agentDeviceId !== null),
+    controlledDeviceId: deviceId,
+    keepDeviceIds: agentDeviceId ? [agentDeviceId] : [],
+    keepOnly: !picker,
+  });
+  const location = agentDeviceId
+    ? remoteCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)
+    : undefined;
+  const activePluginEngine =
+    isAcpConfig && config?.providerId && !agentDeviceId
+      ? {
+          providerId: config.providerId,
+          modelId: config.model || PLUGIN_ENGINE_DEFAULT_MODEL,
+          ...(isPluginEngineEffort(config.effort) ? { effort: config.effort } : {}),
+        }
+      : null;
+  const matchedPluginEngine = activePluginEngine
+    ? pluginEngines.engines.find((engine) => engine.providerId === activePluginEngine.providerId)
+    : undefined;
+  const modelName = isAcpConfig
+    ? pluginEngineModelName(matchedPluginEngine, config?.model)
+      ?? (config?.model && config.model !== PLUGIN_ENGINE_DEFAULT_MODEL
+        ? config.model
+        : matchedPluginEngine?.name ?? t("models.pluginEngines.genericName"))
+    : ((agentDeviceId ? (location?.providers ?? []) : providers.providers)
+        .find((p) => p.id === config?.providerId)
+        ?.models[agent]?.find((m) => m.id === config?.model)?.name ??
+      config?.model);
+  const activeRouteLabel = !isAcpConfig && activeModelGroup
+    ? (hostModelGroupsPayload?.groups.find((g) => g.id === activeModelGroup)?.name
+      ?? hostModelGroupsPayload?.expandedRoutes.find((r) => r.id === activeModelGroup)?.parent.name
+      ?? null)
+    : null;
+  const concreteName = modelName && location ? `${modelName} · ${location.name}` : modelName;
+  const name = activeRouteLabel
+    ? (concreteName ? `${activeRouteLabel} (${concreteName})` : activeRouteLabel)
+    : concreteName;
+  const selectModelGroupForTask = async (
+    id: string,
+    overrides?: { effort?: string; fastMode?: boolean | "ultrafast" },
+  ): Promise<boolean> => {
+    const resolved = await resolveHostModelGroup(
+      maker,
+      id,
+      overrides ? { effort: overrides.effort || undefined, fastMode: overrides.fastMode } : undefined,
+      remoteSupported ? undefined : { agentDeviceId: null },
+    );
+    if (!current()) return false;
+    if (!resolved || resolved.outcome !== "routed" || resolved.route.agentKind === "acp") {
+      Alert.alert(t("models.modelGroups.picker.chooseUnavailable", { name: resolved?.groupName ?? "" }));
+      return false;
+    }
+    const { route } = resolved;
+    const ok = await save({
+      model: {
+        agentKind: route.agentKind,
+        model: route.model,
+        providerId: route.providerId,
+        ...(remoteSupported ? { agentDeviceId: route.agentDeviceId ?? null } : {}),
+        ...(route.effort || overrides?.effort ? { effort: route.effort ?? overrides?.effort } : {}),
+        fastMode: route.fastMode ?? overrides?.fastMode ?? false,
+        modelGroup: id,
+      },
+    });
+    if (ok && current()) setPicker(false);
+    return ok;
+  };
+  const taskModelGroupOptions = useHostModelGroupPickerOptions(
+    hostModelGroupsPayload?.groups ?? null,
+    isAcpConfig ? null : activeModelGroup,
+    (id) => selectModelGroupForTask(id),
+    t,
+    {
+      sourceRoutesPayload: hostModelGroupsPayload,
+      activeRouteId: isAcpConfig ? null : activeModelGroup,
+      onPickMerged: (routeId, value) =>
+        selectModelGroupForTask(routeId, { effort: value.effort, fastMode: value.fast }),
+    },
+  );
   return (
     <View>
-      <Text style={styles.label}>{t("plugins.taskSettings")}</Text>
+      <Text style={styles.sectionLabel}>{t("plugins.taskSettings")}</Text>
       <View style={styles.card}>
         <Pressable
           accessibilityRole="button"
@@ -229,6 +332,9 @@ export function PluginTaskSettings({
         ) : null}
       </View>
       <Text style={styles.hint}>{t("plugins.taskSettingsHint")}</Text>
+      {agentDeviceId ? (
+        <Text style={styles.hint}>{t("plugins.remoteQuickAnswerHint")}</Text>
+      ) : null}
       {busy || (!preferences && !error) ? (
         <ActivityIndicator color={colors.textSecondary} />
       ) : null}
@@ -253,10 +359,10 @@ export function PluginTaskSettings({
         modelVisibilityOverrides={providers.modelVisibilityOverrides}
         flatOptions={[]}
         capabilities={capabilities}
-        activeModelId={config?.model ?? ""}
-        selectedProviderId={config?.providerId ?? null}
-        selectedEffort={config?.effort ?? ""}
-        selectedFastMode={config?.fastMode ?? false}
+        activeModelId={isAcpConfig ? "" : (config?.model ?? "")}
+        selectedProviderId={isAcpConfig ? null : (config?.providerId ?? null)}
+        selectedEffort={isAcpConfig ? "" : (config?.effort ?? "")}
+        selectedFastMode={isAcpConfig ? false : (config?.fastMode ?? false)}
         loading={providers.loading}
         disabled={busy || error}
         hidePermissionTrigger
@@ -270,9 +376,39 @@ export function PluginTaskSettings({
         keyboardAvoidingBehavior={Platform.OS === "ios" ? "padding" : "height"}
         emptyHint={t("plugins.modelsUnavailable")}
         unified={{
-          localOnlyReason: "plugin-task-local-route",
+          remote: remoteSupported
+            ? {
+                catalogs: remoteCatalogs,
+                selectedDeviceId: isAcpConfig ? null : agentDeviceId,
+                hostDeviceId: deviceId,
+              }
+            : undefined,
+          ...(pluginEngines.engines.length || activePluginEngine
+            ? {
+                pluginEngines: {
+                  engines: pluginEngines.engines,
+                  active: activePluginEngine,
+                  onSelect: async (next) => {
+                    const result = await save({
+                      model: {
+                        agentKind: "acp",
+                        model: next.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
+                        providerId: next.providerId,
+                        ...(remoteSupported ? { agentDeviceId: null } : {}),
+                        ...(next.effort ? { effort: next.effort } : {}),
+                        fastMode: false,
+                      },
+                    });
+                    if (result && current()) setPicker(false);
+                    return result;
+                  },
+                  onOpen: pluginEngines.refresh,
+                },
+              }
+            : {}),
           scope: JSON.stringify([owner.accountKey, deviceId]),
           agents: ["claude-code", "codex", "pi"],
+          ...(taskModelGroupOptions ? { modelGroups: taskModelGroupOptions } : {}),
           loadCapabilities: async (kind) => {
             const caps = normalizeMobileAgentCapabilities(
               await maker.getCapabilities(kind),
@@ -280,12 +416,14 @@ export function PluginTaskSettings({
             if (!caps) throw new Error("CAPABILITIES_UNAVAILABLE");
             return caps;
           },
-          onSelect: async (value) => {
+          onSelect: async (value, source) => {
             const result = await save({
               model: {
                 agentKind: value.agent === "claude-code" ? "cc" : value.agent,
                 model: value.modelId,
                 providerId: value.providerId,
+                // Null explicitly selects the Host, including a same-named local model.
+                ...(remoteSupported ? { agentDeviceId: source?.deviceId ?? null } : {}),
                 ...(value.effort ? { effort: value.effort } : {}),
                 fastMode: value.fast,
               },
@@ -301,10 +439,10 @@ export function PluginTaskSettings({
 const makeStyles = (colors: ThemeColors) =>
   StyleSheet.create({
     fill: { flex: 1 },
-    label: {
+    sectionLabel: {
       fontSize: typeScale.footnote,
-      lineHeight: lineHeight.bodySmall,
-      fontWeight: fontWeight.regular,
+      lineHeight: lineHeight.caption,
+      fontWeight: fontWeight.semibold,
       color: colors.textTertiary,
       marginBottom: spacing.sm,
     },
@@ -337,9 +475,9 @@ const makeStyles = (colors: ThemeColors) =>
     },
     hint: {
       fontSize: typeScale.footnote,
-      lineHeight: lineHeight.bodySmall,
+      lineHeight: lineHeight.caption,
       fontWeight: fontWeight.regular,
-      color: colors.textTertiary,
+      color: colors.textSecondary,
       marginVertical: spacing.sm,
     },
   });

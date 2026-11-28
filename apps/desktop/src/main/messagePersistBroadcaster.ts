@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { materializeToolProcessMedia } from './cindy-media/toolProcessMedia.js';
 import {
   withToolProcessMedia,
@@ -71,7 +72,7 @@ import type { commitMessageMediaRefs } from './cindy-media/chatAttachments.js';
 import { takeMediaToolResult } from './mcp-integrations/mediaToolResultFallback.js';
 import { capToolResultTextForPersist } from '../shared/toolResultPersistCap.js';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
-import { parseBrowserProxyServer } from '@cindy/browser-control-runtime';
+import { redactToolInputForUntrustedBoundary } from './toolInputRedaction.js';
 import {
   isAgentTaskToolName,
   normalizeAgentTaskTerminalStatus,
@@ -112,7 +113,7 @@ export interface MessagePersistencePorts {
 export interface DeferredTurnErrorRow {
   content: Record<string, unknown>;
   agentMeta: AgentMeta | null;
-  agentKind: 'cc' | 'codex' | 'pi' | undefined;
+  agentKind: 'cc' | 'codex' | 'pi' | 'acp' | undefined;
   turnStartedAt: number;
   occurredAt: number;
 }
@@ -134,128 +135,6 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     commitMessageMediaRefs,
   } = deps;
   const log = createLogger('messagePersistBroadcaster');
-
-  const REDACTED_PROXY_SERVER = '[REDACTED]';
-
-  function redactProxyServerInput(value: unknown): unknown {
-    if (typeof value !== 'string') return REDACTED_PROXY_SERVER;
-    try {
-      // The parser rejects any userinfo (authenticated proxies are unsupported),
-      // so a value that parses is a clean, credential-free proxy URL — safe to
-      // keep verbatim for legibility. Anything with credentials or otherwise
-      // malformed throws and is redacted whole.
-      parseBrowserProxyServer(value);
-      return value;
-    } catch {
-      return REDACTED_PROXY_SERVER;
-    }
-  }
-
-  function redactBrowserCallArgs(args: unknown): unknown {
-    if (typeof args === 'string') {
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(args);
-      } catch {
-        return args.includes('proxyServer') ? REDACTED_PROXY_SERVER : args;
-      }
-      const redacted = redactBrowserCallArgs(parsed);
-      return redacted === parsed ? args : JSON.stringify(redacted);
-    }
-    if (!args || typeof args !== 'object' || Array.isArray(args)) return args;
-    const record = args as Record<string, unknown>;
-    if (!Object.prototype.hasOwnProperty.call(record, 'proxyServer')) return args;
-    const proxyServer = redactProxyServerInput(record.proxyServer);
-    return proxyServer === record.proxyServer ? args : { ...record, proxyServer };
-  }
-
-  /**
-   * Tool names that can carry a browser `proxyServer`: the browser MCP tool
-   * itself and the Pi gateway that wraps it. Anything else — `apply_patch`, a
-   * shell command, a free-form dynamic tool — is passed through untouched.
-   *
-   * Without this gate the non-JSON string fallback below redacts an ENTIRE input
-   * that merely contains the text `proxyServer`, so editing a file that mentions
-   * the identifier would blank that tool call in the live UI, the persisted
-   * record, and the rehydrated history.
-   *
-   * Matched EXACTLY, never as a substring. A custom MCP id may contain `__`
-   * (the id regex allows underscores), so a third-party server registered as
-   * `cindy_browser__evil` produces `mcp__cindy_browser__evil__call_tool` — which
-   * a substring test reads as the first-party browser. `mcp-tool-target.ts`
-   * documents that exact name as the reason attribution must not be naive.
-   * There the consequence is inheriting first-party trust; here it is having an
-   * unrelated tool's input blanked in the UI and history. Same root cause.
-   */
-  const PROXY_SERVER_CARRYING_TOOLS = new Set([
-    'browser',
-    'cindy_browser',
-    'cindy_mcp_call_tool',
-    // Claude Code's MCP tool id form...
-    'mcp__cindy_browser__call_tool',
-    // ...and Codex's, which its translator builds as `mcp:${server}:${tool}`
-    // (agents/codex/translator.ts). Missing this form meant a local Codex
-    // session's browser call skipped redaction entirely, so a credential-bearing
-    // proxyServer was persisted and broadcast before the browser tool rejected it.
-    'mcp:cindy_browser:call_tool',
-    // Codex's APPROVAL identity is a third form: the elicitation path names the
-    // server alone, with no tool suffix (agents/codex/index.ts), and nests the
-    // real call under `toolParams`. Without it an Ask-mode permission request
-    // carries the credential into the Desktop / device-link / IM card.
-    'mcp:cindy_browser',
-  ]);
-
-  function mayCarryProxyServer(toolName: string): boolean {
-    return PROXY_SERVER_CARRYING_TOOLS.has(toolName);
-  }
-
-  /** Remove proxy userinfo before tool inputs cross a persistence or UI boundary. */
-  function redactToolInputForUntrustedBoundary(toolName: string, input: unknown): unknown {
-    // An empty name marks an internal recursive call on an already-identified
-    // browser input; only top-level calls carry a real tool name to check.
-    if (toolName !== '' && !mayCarryProxyServer(toolName)) return input;
-    if (typeof input === 'string') {
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(input);
-      } catch {
-        return input.includes('proxyServer') ? REDACTED_PROXY_SERVER : input;
-      }
-      const redacted = redactToolInputForUntrustedBoundary('', parsed);
-      return redacted === parsed ? input : JSON.stringify(redacted);
-    }
-    if (!input || typeof input !== 'object' || Array.isArray(input)) return input;
-    const record = input as Record<string, unknown>;
-    let redacted: Record<string, unknown> = record;
-    if (Object.prototype.hasOwnProperty.call(record, 'proxyServer')) {
-      const proxyServer = redactProxyServerInput(record.proxyServer);
-      if (proxyServer !== record.proxyServer) redacted = { ...redacted, proxyServer };
-    }
-    // Codex MCP approval envelope: `{ serverName, message, toolName, toolParams,
-    // toolParamsDisplay }`. The browser arguments live one level down under
-    // `toolParams`, with a rendered copy under `toolParamsDisplay`; neither is
-    // reached by the checks above. Safe to recurse with an empty name here — the
-    // top-level tool name already identified this as a browser envelope.
-    for (const field of ['toolParams', 'toolParamsDisplay'] as const) {
-      if (!Object.prototype.hasOwnProperty.call(record, field)) continue;
-      const redactedField = redactToolInputForUntrustedBoundary('', record[field]);
-      if (redactedField !== record[field]) redacted = { ...redacted, [field]: redactedField };
-    }
-    if (record.name === 'browser') {
-      const redactedArgs = redactBrowserCallArgs(record.args);
-      if (redactedArgs !== record.args) redacted = { ...redacted, args: redactedArgs };
-    } else if (record.server === 'cindy_browser' && record.tool === 'call_tool') {
-      // Pi MCP gateway envelope: call_tool({server, tool, args}) wraps the real
-      // tool input one level deeper than a direct call_tool({name, args}).
-      // Match the exact server/tool, not merely their types: recursing with an
-      // empty name re-enters past the mayCarryProxyServer gate, so a shape-only
-      // check would let any unrelated MCP call have an `args.proxyServer` field
-      // rewritten — blanking that tool call in the live UI and persisted record.
-      const redactedArgs = redactToolInputForUntrustedBoundary('', record.args);
-      if (redactedArgs !== record.args) redacted = { ...redacted, args: redactedArgs };
-    }
-    return redacted;
-  }
 
   /** 每会话当前在飞的 assistant 文本 block:分配一次 persistId、累积全文,边界落库后清。 */
   interface AssistantBlock {
@@ -569,9 +448,10 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
    * session.agent_kind 只代表"当前引擎",历史行的 agent_meta 必须按写入时引擎解析。
    * clearSessionPersistState 时清理。
    */
-  const dbAgentKindBySession = new Map<string, 'cc' | 'codex' | 'pi'>();
+  // 'acp' = plugin engine task (docs/plans/acp-plugin-bridge.md); its rows carry no vendor meta.
+  const dbAgentKindBySession = new Map<string, 'cc' | 'codex' | 'pi' | 'acp'>();
 
-  function noteSessionAgentKind(sessionId: string, dbAgentKind: 'cc' | 'codex' | 'pi'): void {
+  function noteSessionAgentKind(sessionId: string, dbAgentKind: 'cc' | 'codex' | 'pi' | 'acp'): void {
     // Called once per newly bound Session instance; beginBinding filters repeat wiring.
     // A replacement can have the same business id AND agent kind, but owns no old items.
     if (dbAgentKindBySession.get(sessionId) === 'codex' || dbAgentKind === 'codex') {
@@ -588,7 +468,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     dbAgentKindBySession.set(sessionId, dbAgentKind);
   }
 
-  function getSessionDbAgentKind(sessionId: string): 'cc' | 'codex' | 'pi' | null {
+  function getSessionDbAgentKind(sessionId: string): 'cc' | 'codex' | 'pi' | 'acp' | null {
     return dbAgentKindBySession.get(sessionId) ?? null;
   }
 
@@ -866,12 +746,35 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
    * 序列化(sqlite 本就单写者)。每个 link 单独 catch,失败只 warn、不打断后续写。
    */
   let writeChain: Promise<unknown> = Promise.resolve();
+  const MAX_FAILED_WRITES = 512;
   const failedWrites: {
     label: string;
     ownerScope: OwnerScope;
+    canStart?: () => boolean;
     perform: (scope: OwnerScope) => Promise<unknown>;
   }[] = [];
+  let droppedFailedWritesCount = 0;
   const OWNER_SCOPE_SUPERSEDED = 'OWNER_SCOPE_SUPERSEDED';
+
+  function pushFailedWrite(entry: (typeof failedWrites)[number]): void {
+    // Reclaim entries whose app-session owner is already superseded before enforcing the cap.
+    for (let i = failedWrites.length - 1; i >= 0; i -= 1) {
+      const existing = failedWrites[i]!;
+      const valid = existing.canStart ? existing.canStart() : isOwnerScopeCurrent(existing.ownerScope);
+      if (!valid) failedWrites.splice(i, 1);
+    }
+    while (failedWrites.length >= MAX_FAILED_WRITES) {
+      failedWrites.shift();
+      droppedFailedWritesCount += 1;
+      if (droppedFailedWritesCount === 1 || droppedFailedWritesCount % 100 === 0) {
+        log.warn('failedWrites queue reached cap; dropping oldest pending write', {
+          cap: MAX_FAILED_WRITES,
+          droppedTotal: droppedFailedWritesCount,
+        });
+      }
+    }
+    failedWrites.push(entry);
+  }
 
   function captureOwnerScope(): ReturnType<
     typeof broadcastTap.captureDataOwnerBroadcastScope
@@ -908,14 +811,14 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
           return;
         }
         if (deps.onPersistenceError && failedWrites.length) {
-          failedWrites.push({ label, ownerScope, perform: fn });
+          pushFailedWrite({ label, ownerScope, perform: fn });
           return;
         }
         return fn(ownerScope);
       })
       .catch((err) => {
         if (deps.onPersistenceError && isOwnerScopeCurrent(ownerScope)) {
-          failedWrites.push({ label, ownerScope, perform: fn });
+          pushFailedWrite({ label, ownerScope, perform: fn });
           deps.onPersistenceError(err);
         }
         log.warn('message persist failed', {
@@ -944,7 +847,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
             return;
           }
           if (deps.onPersistenceError && failedWrites.length) {
-            failedWrites.push({ label, ownerScope, perform: fn });
+            pushFailedWrite({ label, ownerScope, perform: fn });
           } else await fn(ownerScope);
         } finally {
           resolveTurnErrorWaiter(sessionId, persistId);
@@ -952,7 +855,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       })
       .catch((err) => {
         if (deps.onPersistenceError && isOwnerScopeCurrent(ownerScope)) {
-          failedWrites.push({ label, ownerScope, perform: fn });
+          pushFailedWrite({ label, ownerScope, perform: fn });
           deps.onPersistenceError(err);
         }
         log.warn('message persist failed', {
@@ -990,17 +893,19 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   function enqueueDurableWrite<T>(
     label: string,
     fn: (ownerScope: OwnerScope) => Promise<T> | T,
+    canStart?: () => boolean,
   ): Promise<T> {
     const ownerScope = captureOwnerScope();
+    const current = canStart ?? (() => isOwnerScopeCurrent(ownerScope));
     return new Promise<T>((resolve, reject) => {
       writeChain = writeChain
         .then(async () => {
-          if (!isOwnerScopeCurrent(ownerScope)) {
+          if (!current()) {
             reject(ownerScopeSupersededError());
             return;
           }
           if (deps.onPersistenceError && failedWrites.length) {
-            failedWrites.push({ label, ownerScope, perform: async (scope) => fn(scope) });
+            pushFailedWrite({ label, ownerScope, canStart, perform: async (scope) => fn(scope) });
             reject(new Error('Message persistence is paused'));
             return;
           }
@@ -1013,8 +918,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
             // suppressing its old-owner broadcast via ownerScope.
             resolve(value);
           } catch (err) {
-            if (deps.onPersistenceError && isOwnerScopeCurrent(ownerScope)) {
-              failedWrites.push({ label, ownerScope, perform: async (scope) => fn(scope) });
+            if (deps.onPersistenceError && current()) {
+              pushFailedWrite({ label, ownerScope, canStart, perform: async (scope) => fn(scope) });
               deps.onPersistenceError(err);
             }
             if (!isOwnerScopeSupersededError(err)) {
@@ -1054,7 +959,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const retry = writeChain.then(async () => {
       while (failedWrites.length) {
         const entry = failedWrites[0]!;
-        if (isOwnerScopeCurrent(entry.ownerScope)) await entry.perform(entry.ownerScope);
+        if (entry.canStart ? entry.canStart() : isOwnerScopeCurrent(entry.ownerScope)) await entry.perform(entry.ownerScope);
         failedWrites.shift();
       }
     });
@@ -1129,7 +1034,62 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     Map<string, { persistId: string; input: unknown }>
   >();
 
-  const toolUseInfoBySession = new Map<string, Map<string, { toolName: string; input: unknown }>>();
+  const MAX_RETAINED_TOOL_USE_INPUT_CHARS = 64 * 1024;
+  const MAX_TOOL_USE_INFO_PER_SESSION = 2000;
+  const toolUseInfoBySession = new Map<
+    string,
+    Map<string, { toolName: string; input?: unknown; isSnapshot?: boolean }>
+  >();
+
+  function retainToolUseInputForTurn(toolName: string, input: unknown): unknown {
+    if (toolName === 'update_plan') return input;
+    if (
+      !toolName.startsWith('mcp__lizi_art__') &&
+      !toolName.startsWith('mcp__lizi_mivo__')
+    ) {
+      return undefined;
+    }
+    try {
+      const serialized = JSON.stringify(input);
+      if (serialized && serialized.length <= MAX_RETAINED_TOOL_USE_INPUT_CHARS) return input;
+    } catch {
+      // Unserializable input cannot match mediaToolResultFallback anyway.
+    }
+    return undefined;
+  }
+
+  function rememberToolUseInfo(
+    sessionId: string,
+    toolUseId: string,
+    toolName: string,
+    input: unknown,
+    isSnapshot = false,
+  ): void {
+    const map = getOrCreateSessionMap(toolUseInfoBySession, sessionId);
+    map.set(toolUseId, {
+      toolName,
+      input: retainToolUseInputForTurn(toolName, input),
+      ...(isSnapshot ? { isSnapshot: true } : {}),
+    });
+    if (map.size > MAX_TOOL_USE_INFO_PER_SESSION) {
+      for (const [id, info] of map) {
+        if (map.size <= MAX_TOOL_USE_INFO_PER_SESSION) break;
+        if (info.isSnapshot || info.toolName === 'update_plan' || info.toolName.startsWith('collab:')) continue;
+        map.delete(id);
+      }
+    }
+  }
+
+  function releaseToolUseInputOnResult(sessionId: string, toolUseIds: readonly string[]): void {
+    const map = toolUseInfoBySession.get(sessionId);
+    if (!map) return;
+    for (const id of toolUseIds) {
+      const info = map.get(id);
+      if (info && info.input !== undefined && info.toolName !== 'update_plan') {
+        info.input = undefined;
+      }
+    }
+  }
   function getHistoryToolName(sessionId: string, toolUseId: string): string {
     return toolUseInfoBySession.get(sessionId)?.get(toolUseId)?.toolName ?? '';
   }
@@ -1327,6 +1287,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   }
 
   interface BackgroundTurnPersistState {
+    createdAt: number;
     agentMeta: AgentMeta | null;
     knownToolUseIds: Set<string>;
     pendingToolUseIds: Set<string>;
@@ -1336,20 +1297,60 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     toolResultContentByClientId: Map<string, string>;
   }
 
+  const MAX_BACKGROUND_TURN_STATES_PER_SESSION = 16;
+  const BACKGROUND_TURN_STATE_TTL_MS = 30 * 60 * 1000;
+
   /**
    * Late child results are still useful after a parent turn has ended, but must
    * not borrow the next turn's persistence context. Keep snapshots keyed by the
    * in-flight collab tool ids for events explicitly marked `turnScope=background`.
+   * Plugin engines (ACP) keep a call they have not finished open past `end_turn`
+   * and report its result between turns, so every pending call of theirs is kept.
    */
   const backgroundTurnPersistStatesBySession = new Map<string, BackgroundTurnPersistState[]>();
+
+  function pruneBackgroundTurnPersistStates(sessionId: string, now = Date.now()): void {
+    const snapshots = backgroundTurnPersistStatesBySession.get(sessionId);
+    if (!snapshots || snapshots.length === 0) return;
+    const cutoff = now - BACKGROUND_TURN_STATE_TTL_MS;
+    let writeIdx = 0;
+    for (let i = 0; i < snapshots.length; i += 1) {
+      const state = snapshots[i]!;
+      if (state.createdAt > cutoff) {
+        snapshots[writeIdx++] = state;
+      }
+    }
+    snapshots.length = writeIdx;
+    if (snapshots.length > MAX_BACKGROUND_TURN_STATES_PER_SESSION) {
+      snapshots.splice(0, snapshots.length - MAX_BACKGROUND_TURN_STATES_PER_SESSION);
+    }
+    if (snapshots.length === 0) {
+      backgroundTurnPersistStatesBySession.delete(sessionId);
+    }
+  }
+
+  function pushBackgroundTurnPersistState(
+    sessionId: string,
+    snapshot: BackgroundTurnPersistState,
+  ): void {
+    const snapshots = backgroundTurnPersistStatesBySession.get(sessionId) ?? [];
+    snapshots.push(snapshot);
+    backgroundTurnPersistStatesBySession.set(sessionId, snapshots);
+    pruneBackgroundTurnPersistStates(sessionId, snapshot.createdAt);
+  }
 
   function preserveTurnPersistStateForBackground(sessionId: string): void {
     const knownToolUseIds = knownToolUseIdsBySession.get(sessionId) ?? new Set<string>();
     const toolUseInfo = toolUseInfoBySession.get(sessionId);
+    const pluginEngine = getSessionDbAgentKind(sessionId) === 'acp';
     const collabToolUseIds = new Set(
-      [...knownToolUseIds].filter(
-        (toolUseId) => toolUseInfo?.get(toolUseId)?.toolName.startsWith('collab:') === true,
-      ),
+      [...knownToolUseIds].filter((toolUseId) => {
+        const info = toolUseInfo?.get(toolUseId);
+        // Display-only snapshots (e.g. ACP `plan` / `plan_update` → `update_plan`)
+        // never emit a paired tool_result; do not retain a background persist context for them.
+        if (info?.isSnapshot) return false;
+        return pluginEngine || info?.toolName.startsWith('collab:') === true;
+      }),
     );
     const resultIds = toolResultIdByToolUseId.get(sessionId) ?? new Map<string, string>();
     const pendingToolUseIds = new Set(
@@ -1359,7 +1360,12 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     // completed collab result already has its normal persistence row and needs
     // no snapshot; this also keeps the state bounded by in-flight tool ids.
     if (pendingToolUseIds.size === 0) return;
+    const collabResultIds = new Map(
+      [...resultIds].filter(([toolUseId]) => collabToolUseIds.has(toolUseId)),
+    );
+    const collabPersistIds = new Set(collabResultIds.values());
     const snapshot: BackgroundTurnPersistState = {
+      createdAt: Date.now(),
       agentMeta: lastAgentMetaBySession.get(sessionId) ?? null,
       knownToolUseIds: new Set(collabToolUseIds),
       pendingToolUseIds,
@@ -1368,9 +1374,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
           collabToolUseIds.has(toolUseId),
         ),
       ),
-      toolResultIdByToolUseId: new Map(
-        [...resultIds].filter(([toolUseId]) => collabToolUseIds.has(toolUseId)),
-      ),
+      toolResultIdByToolUseId: collabResultIds,
       pendingFullTextByToolUseId: new Map(
         [...(pendingFullTextByToolUseId.get(sessionId) ?? [])].filter(([toolUseId]) =>
           collabToolUseIds.has(toolUseId),
@@ -1378,19 +1382,18 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       ),
       toolResultContentByClientId: new Map(
         [...(toolResultContentByClientId.get(sessionId) ?? [])].filter(([persistId]) =>
-          [...resultIds.values()].includes(persistId),
+          collabPersistIds.has(persistId),
         ),
       ),
     };
-    const snapshots = backgroundTurnPersistStatesBySession.get(sessionId) ?? [];
-    snapshots.push(snapshot);
-    backgroundTurnPersistStatesBySession.set(sessionId, snapshots);
+    pushBackgroundTurnPersistState(sessionId, snapshot);
   }
 
   function backgroundStateForToolUse(
     sessionId: string,
     toolUseIds: string[],
   ): BackgroundTurnPersistState | null {
+    pruneBackgroundTurnPersistStates(sessionId);
     const snapshots = backgroundTurnPersistStatesBySession.get(sessionId);
     if (!snapshots || snapshots.length === 0) return null;
     for (let i = snapshots.length - 1; i >= 0; i -= 1) {
@@ -1527,16 +1530,46 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
    */
   function onToolUseEvent(
     sessionId: string,
-    data: { toolUseId?: unknown; toolName?: unknown; input?: unknown },
+    data: {
+      toolUseId?: unknown;
+      toolName?: unknown;
+      input?: unknown;
+      mcpToolName?: unknown;
+      acpInputPatch?: unknown;
+      runtimeActivity?: unknown;
+    },
     agentMeta: AgentMeta | null,
     scope: 'turn' | 'background' = 'turn',
     backgroundTurnStartedAt?: number,
     turnAttemptToken?: number,
+    acpTool = false,
   ): string | undefined {
     const createdAt = Date.now();
     const toolUseId = typeof data.toolUseId === 'string' ? data.toolUseId : '';
     const toolName = typeof data.toolName === 'string' ? data.toolName : '';
+    const isSnapshot = data.runtimeActivity === 'snapshot';
+    const mcpToolName = acpTool && typeof data.mcpToolName === 'string' ? data.mcpToolName : undefined;
     const persistedInput = redactToolInputForUntrustedBoundary(toolName, data.input);
+    const content = { toolUseId, toolName, input: persistedInput, ...(mcpToolName ? { mcpToolName } : {}) };
+
+    if (acpTool && data.acpInputPatch === true) {
+      const persistId = updatableToolUsePersistIdBySession.get(sessionId)?.get(toolUseId);
+      if (!persistId || (scope === 'background' && backgroundTurnPredatesSessionClear(sessionId, backgroundTurnStartedAt))) {
+        return undefined;
+      }
+      const tools = toolUseInfoBySession.get(sessionId);
+      if (tools?.has(toolUseId)) {
+        tools.set(toolUseId, {
+          toolName,
+          input: retainToolUseInputForTurn(toolName, persistedInput),
+        });
+      }
+      enqueueWrite(`tool_use_update:${sessionId}:${persistId}`, async (ownerScope) => {
+        const updated = await updateDbMessageContent(sessionId, persistId, content);
+        if (updated) broadcastMessageRow(sessionId, updated, ownerScope);
+      });
+      return persistId;
+    }
 
     if (scope === 'turn' && getSessionDbAgentKind(sessionId) === 'codex') {
       const planUpdate = parseCodexPlanUpdate(data);
@@ -1566,8 +1599,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       // A late completed-only collab item has no live-turn tool_use to snapshot.
       // Give its background result an isolated context instead of touching the
       // next turn's maps, metadata, or adjacent-message dedup state.
-      if (toolUseId) {
+      if (toolUseId && !isSnapshot) {
         const state: BackgroundTurnPersistState = {
+          createdAt,
           agentMeta,
           knownToolUseIds: new Set([toolUseId]),
           pendingToolUseIds: new Set([toolUseId]),
@@ -1576,17 +1610,16 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
           pendingFullTextByToolUseId: new Map(),
           toolResultContentByClientId: new Map(),
         };
-        const snapshots = backgroundTurnPersistStatesBySession.get(sessionId) ?? [];
-        snapshots.push(state);
-        backgroundTurnPersistStatesBySession.set(sessionId, snapshots);
+        pushBackgroundTurnPersistState(sessionId, state);
       }
       const persistId = createId();
       const persistedMeta = agentTaskMetaForToolUse(sessionId, toolUseId, toolName, agentMeta);
       rememberAgentTaskToolUse(sessionId, toolUseId, toolName, persistId);
+      if (acpTool && toolUseId) rememberUpdatableToolUsePersistId(sessionId, toolUseId, persistId);
       enqueueVisibleDbMessage(`tool_use:${sessionId}:${persistId}`, sessionId, {
         clientId: persistId,
         role: 'tool_use',
-        content: { toolUseId, toolName, input: persistedInput },
+        content,
         toolUseId: toolUseId || undefined,
         agentMeta: persistedMeta,
         createdAt,
@@ -1596,13 +1629,10 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
 
     if (toolUseId) {
       rememberToolUseId(sessionId, toolUseId, createdAt);
-      getOrCreateSessionMap(toolUseInfoBySession, sessionId).set(toolUseId, {
-        toolName,
-        input: persistedInput,
-      });
+      rememberToolUseInfo(sessionId, toolUseId, toolName, persistedInput, isSnapshot);
     }
     const existingPersistId =
-      isUpdatableToolUse(toolName) && toolUseId
+      !acpTool && isUpdatableToolUse(toolName) && toolUseId
         ? updatableToolUsePersistIdBySession.get(sessionId)?.get(toolUseId)
         : undefined;
     if (existingPersistId) {
@@ -1628,12 +1658,12 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     enqueueVisibleDbMessage(`tool_use:${sessionId}:${persistId}`, sessionId, {
       clientId: persistId,
       role: 'tool_use',
-      content: { toolUseId, toolName, input: persistedInput },
+      content,
       toolUseId: toolUseId || undefined,
       agentMeta: meta,
       createdAt,
     });
-    if (isUpdatableToolUse(toolName) && toolUseId) {
+    if ((acpTool || isUpdatableToolUse(toolName)) && toolUseId) {
       rememberUpdatableToolUsePersistId(sessionId, toolUseId, persistId);
     }
     rememberCodexPlanRow(sessionId, toolName, toolUseId, persistId, persistedInput);
@@ -1927,7 +1957,59 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     string,
     Map<string, { text: string; createdAt: number }>
   >();
+  const MAX_TOOL_RESULT_CONTENT_ENTRIES_PER_SESSION = 64;
+  const MAX_TOOL_RESULT_CONTENT_ENTRY_CHARS = 64 * 1024;
   const toolResultContentByClientId = new Map<string, Map<string, string>>();
+  const toolResultMetaByContentMap = new WeakMap<
+    Map<string, string>,
+    Map<string, { fullLength: number; fullHash: string; capped: string }>
+  >();
+
+  function hashToolResultText(text: string): string {
+    return createHash('sha256').update(text).digest('hex');
+  }
+
+  function getToolResultMetaMap(
+    contentMap: Map<string, string>,
+  ): Map<string, { fullLength: number; fullHash: string; capped: string }> {
+    let meta = toolResultMetaByContentMap.get(contentMap);
+    if (!meta) {
+      meta = new Map();
+      toolResultMetaByContentMap.set(contentMap, meta);
+    }
+    return meta;
+  }
+
+  /**
+   * Store bounded tool_result content for in-turn growth / dedup checks without holding
+   * unbounded multi-MB tool outputs in main-process RAM for hours-long turns.
+   */
+  function storeToolResultContent(
+    contentMap: Map<string, string>,
+    persistId: string,
+    fullText: string,
+    capped: string,
+  ): void {
+    const retained =
+      fullText.length <= MAX_TOOL_RESULT_CONTENT_ENTRY_CHARS ? fullText : capped;
+    // Refresh insertion order for LRU eviction.
+    contentMap.delete(persistId);
+    contentMap.set(persistId, retained);
+    const metaMap = getToolResultMetaMap(contentMap);
+    metaMap.delete(persistId);
+    metaMap.set(persistId, {
+      fullLength: fullText.length,
+      fullHash: fullText.length > MAX_TOOL_RESULT_CONTENT_ENTRY_CHARS ? hashToolResultText(fullText) : '',
+      capped,
+    });
+    while (contentMap.size > MAX_TOOL_RESULT_CONTENT_ENTRIES_PER_SESSION) {
+      const oldestKey = contentMap.keys().next().value;
+      if (oldestKey === undefined) break;
+      contentMap.delete(oldestKey);
+      metaMap.delete(oldestKey);
+      processMediaByContentMap.get(contentMap)?.delete(oldestKey);
+    }
+  }
   // Tied to the exact turn's content map; pending imports keep their old map alive
   // without polluting the next turn or retaining completed sessions globally.
   const processMediaByContentMap = new WeakMap<
@@ -2049,21 +2131,32 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
 
     if (existing) {
       for (const id of ids) idMap.set(id, existing);
+      releaseToolUseInputOnResult(sessionId, ids);
       const prev = contentMap.get(existing);
-      // 内容没增长 → 不写库;renderer 已显示该条,返回现有内容即可(upsert 命中后无变化)。
-      if (prev === undefined || content.length <= prev.length) {
+      const prevMeta = toolResultMetaByContentMap.get(contentMap)?.get(existing);
+      const prevLength = prevMeta?.fullLength ?? prev?.length;
+      // 内容没增长 → 不写库;renderer 已显示该条。若上次接受的是 >64KB 原文(contentMap
+      // 仅保留 8KB 截断版)或已被 LRU 淘汰，返回 null(与 onToolResultFullEvent 幂等无变更
+      // 同契约)，防止 renderer 的 upsertToolResultMessage 用截断缓存或短摘要覆盖完整展示。
+      if (prevLength === undefined || content.length <= prevLength) {
         if (backgroundState) releaseBackgroundStateForToolUses(sessionId, backgroundState, ids);
+        if (
+          prev === undefined ||
+          (prevMeta !== undefined && prevMeta.fullLength > MAX_TOOL_RESULT_CONTENT_ENTRY_CHARS)
+        ) {
+          return null;
+        }
         return {
           persistId: existing,
-          content: contentWithProcessMedia(contentMap, existing, prev ?? content),
+          content: contentWithProcessMedia(contentMap, existing, prev),
         };
       }
-      // contentMap 存全文(增长比较与 renderer 显示都要它);DB 只落有界内容。
+      // contentMap 存有界内容 + fullLength/capped 元信息;DB 只落有界内容。
       // 截断后内容没变(全文都在 8KB 之外增长)就跳过 UPDATE——省掉重复写同一
       // 前缀,也省掉 messages 表 UPDATE 附带的 FTS 触发器开销。
-      const cappedPrev = capToolResultTextForPersist(prev);
-      contentMap.set(existing, content);
+      const cappedPrev = prevMeta?.capped ?? capToolResultTextForPersist(prev!);
       const capped = persistableToolResultContent(sessionId, content);
+      storeToolResultContent(contentMap, existing, content, capped);
       if (capped !== cappedPrev) {
         enqueueWrite(`tool_result_update:${sessionId}:${existing}`, () =>
           updateDbMessageContent(
@@ -2083,11 +2176,13 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
 
     const persistId = createId();
     for (const id of ids) idMap.set(id, persistId);
-    contentMap.set(persistId, content);
+    releaseToolUseInputOnResult(sessionId, ids);
+    const capped = persistableToolResultContent(sessionId, content);
+    storeToolResultContent(contentMap, persistId, content, capped);
     enqueueVisibleDbMessage(`tool_result:${sessionId}:${persistId}`, sessionId, {
       clientId: persistId,
       role: 'tool_result',
-      content: persistableToolResultContent(sessionId, content),
+      content: capped,
       toolUseId: primaryToolUseId,
       agentMeta: backgroundState ? backgroundState.agentMeta : toolResultMeta(sessionId, agentMeta),
       createdAt,
@@ -2206,12 +2301,14 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         // tool_use 已到但还没 tool_result 摘要 → 直接建一条带全文的 tool_result。
         const persistId = createId();
         idMap.set(toolUseId, persistId);
+        releaseToolUseInputOnResult(sessionId, [toolUseId]);
         pending.delete(toolUseId);
-        contentMap.set(persistId, fullText);
+        const capped = persistableToolResultContent(sessionId, fullText);
+        storeToolResultContent(contentMap, persistId, fullText, capped);
         enqueueVisibleDbMessage(`tool_result_eager:${sessionId}:${persistId}`, sessionId, {
           clientId: persistId,
           role: 'tool_result',
-          content: persistableToolResultContent(sessionId, fullText),
+          content: capped,
           toolUseId,
           agentMeta: backgroundState
             ? backgroundState.agentMeta
@@ -2231,13 +2328,22 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       return null;
     }
 
+    releaseToolUseInputOnResult(sessionId, [toolUseId]);
     const prev = contentMap.get(target);
-    if (prev === fullText) return null; // 幂等:内容没变,renderer 无需更新。
-    // 同 onToolResultEvent 增长分支:contentMap 存全文,DB 只落有界内容,截断后
-    // 内容不变则跳过 UPDATE(renderer 仍拿全文刷新显示)。
-    const cappedPrev = prev === undefined ? undefined : capToolResultTextForPersist(prev);
-    contentMap.set(target, fullText);
+    const prevMeta = toolResultMetaByContentMap.get(contentMap)?.get(target);
+    const isSameContent =
+      prev === fullText ||
+      (prevMeta !== undefined &&
+        prevMeta.fullHash !== '' &&
+        prevMeta.fullLength === fullText.length &&
+        prevMeta.fullHash === hashToolResultText(fullText));
+    if (isSameContent) return null; // 幂等:内容没变,renderer 无需更新。
+    // 同 onToolResultEvent 增长分支:contentMap 有界缓存 + 元信息,DB 只落有界内容,
+    // 截断后内容不变则跳过 UPDATE(renderer 仍拿全文刷新显示)。
+    const cappedPrev =
+      prevMeta?.capped ?? (prev === undefined ? undefined : capToolResultTextForPersist(prev));
     const capped = persistableToolResultContent(sessionId, fullText);
+    storeToolResultContent(contentMap, target, fullText, capped);
     if (capped !== cappedPrev) {
       enqueueWrite(`tool_result_full:${sessionId}:${target}`, () =>
         updateDbMessageContent(
@@ -2437,11 +2543,13 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const persistOrphan = (toolUseId: string, text: string, createdAt: number): void => {
       const persistId = createId();
       idMap.set(toolUseId, persistId);
-      contentMap.set(persistId, text);
+      releaseToolUseInputOnResult(sessionId, [toolUseId]);
+      const capped = persistableToolResultContent(sessionId, text);
+      storeToolResultContent(contentMap, persistId, text, capped);
       enqueueVisibleDbMessage(`tool_result_orphan:${sessionId}:${persistId}`, sessionId, {
         clientId: persistId,
         role: 'tool_result',
-        content: persistableToolResultContent(sessionId, text),
+        content: capped,
         toolUseId,
         agentMeta: meta,
         createdAt: clampAfterToolUse(sessionId, toolUseId, createdAt),
@@ -3198,6 +3306,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
           sdkError?: unknown;
           toolLoop?: unknown;
           outputLimit?: unknown;
+          reconnectHandoff?: unknown;
         }
       | null
       | undefined,
@@ -3243,6 +3352,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
           sdkError?: unknown;
           toolLoop?: unknown;
           outputLimit?: unknown;
+          reconnectHandoff?: unknown;
         }
       | null
       | undefined,
@@ -3313,7 +3423,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   function buildTurnErrorContent(
     sessionId: string,
     data:
-      | { reason?: unknown; sdkError?: unknown; toolLoop?: unknown; outputLimit?: unknown }
+      | { reason?: unknown; sdkError?: unknown; toolLoop?: unknown; outputLimit?: unknown; reconnectHandoff?: unknown }
       | null
       | undefined,
     message: string,
@@ -3322,6 +3432,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     if (typeof data?.reason === 'string' && data.reason) content.reason = data.reason;
     if (typeof data?.sdkError === 'string' && data.sdkError) {
       content.sdkError = redactSensitiveText(data.sdkError);
+    }
+    if (data?.reason === 'codex_reconnect_stalled' && (data.reconnectHandoff === 'disabled' || data.reconnectHandoff === 'exhausted')) {
+      content.reconnectHandoff = data.reconnectHandoff;
     }
     const toolLoop = parseToolLoopErrorDetails(data?.toolLoop);
     const outputLimit = parseOutputLimitDetails(data?.outputLimit);
@@ -3345,7 +3458,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     row: {
       content: Record<string, unknown>;
       agentMeta: AgentMeta | null;
-      agentKind: 'cc' | 'codex' | 'pi' | undefined;
+      agentKind: 'cc' | 'codex' | 'pi' | 'acp' | undefined;
       /** 行的排序时间上界(通常是错误到达的时刻)。 */
       orderedAt: number;
       turnStartedAt: number;

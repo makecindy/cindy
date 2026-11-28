@@ -35,7 +35,7 @@
 
 | 作用层 | 字号 / 字重 |
 | --- | --- |
-| 页面标题 | 16px / 500 |
+| 页面标题 | 沿用设置页标题（`DESIGN.md` §4 Desktop settings rows） |
 | 卡片分区标题 | 14px / 500 |
 | 页面说明、时间范围、表格正文 | 13px / 400；范围标签、模型/Agent/任务名称为 500 |
 | 表头、统计标签、分区副标题 | 12px；表头为 500，其余 400 |
@@ -66,6 +66,10 @@ Agent/harness 表复用现有引擎身份色（09-09 所有者再次反馈）：
 - 键盘焦点仍使用独立的 2px `--focus-ring` 轮廓（偏移 1px），仅 `:focus-visible` 显示；热力图聚焦时覆盖中性选中描边，不叠画两圈。无阴影。
 - `prefers-reduced-motion: reduce` 时不播放过渡，立即落到对应大小与清晰的焦点/选中状态；触摸设备不依赖 hover，禁用柱不触发强调。
 - 原生 Enter/Space 点击继续使用原 `handleDayClick` → `day:YYYY-MM-DD` 筛选路径。图表继续显示固定窗口，概览和明细按所选日期过滤；单日模式下任务明细的既有隐藏规则不变。
+
+### Registered response: Usage History chart emphasis
+
+The enlargement above is the registered chart emphasis response of the two registered chart members (§5), in Settings → Usage History and in the provider 「远程与分享」 usage block (same components, `.usage-history-charts`); its timing, curve and reduced-motion behaviour are the bullets above. The bounded width/height transition is a one-shot non-compositor exception already allowed by the red lines: no looping, no replay on unrelated rerenders, no whole-chart motion. No other component may borrow this response.
 
 ## 日期入口与命中方案
 

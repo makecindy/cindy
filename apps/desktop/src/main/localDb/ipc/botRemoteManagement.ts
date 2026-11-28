@@ -1,10 +1,10 @@
-import { readEffectiveBotModelChain } from '../../maker-host/bot-model-chain-settings-store.js';
+import { fillBotModelGroupRoutes, listBotModelGroupsForRemote, readEffectiveBotModelChain, writeBotModelChainSettings } from '../../maker-host/bot-model-chain-settings-store.js';
 import type { RemoteResourceHostContext } from '../../device-link/remoteResourceRegistry.js';
 import { botRemoteResourceFromSource } from './botRemoteResourceProjection.js';
 import { resolveAvailableTaskModels } from '../../maker-ipc/appDefaultModelControl.js';
 import type { BotModelRoute } from '../../../shared/botModelChain.js';
 import { createBotRemoteSettingsResource } from './botRemoteSettingsResource.js';
-import { createBotProfile, createBotCanonicalSession, getBotMemoryService, getBotRemoteResourceSource, getBotRemoteSettingsSource, readBotSettingsProfile, searchBotHistory, setBotProfileAvatar, updateBotProfile } from './bots.js';
+import { botProjectRepository, createBotProfile, createBotCanonicalSession, getBotMemoryService, getBotRemoteResourceSource, getBotRemoteSettingsSource, readBotSettingsProfile, searchBotHistory, setBotProfileAvatar, updateBotProfile } from './bots.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../appSessionState.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
 import { listBotSkillsForBot, readBotSkillForBot, deleteBotSkillForBot } from '../../maker-ipc/botSkillService.js';
@@ -52,6 +52,9 @@ const deps = {
     return updateBotProfile(input, version, validateBotCapabilityAdditions);
   },
   skills: listBotSkillsForBot,
+  // Model groups live on this computer; controllers pick one, this computer fills its current source (model-groups.md §6.2).
+  modelGroups: listBotModelGroupsForRemote,
+  fillModelGroups: fillBotModelGroupRoutes,
 };
 const settings = createBotRemoteSettingsResource({ ...deps,
   lifecycle: (botId, action, confirmName, guard) => runRegisteredBotLifecycleAction({ botId, action, confirmName, keepTaskHistory: true, worktreeDisposition: 'retain' }, guard),
@@ -105,7 +108,7 @@ const getEditor = createBotRemoteEditors({ ...deps,
       source = await getBotRemoteResourceSource(input.id);
     }
     deps.assertOwner(owner);
-    if (source.status !== 'active') throwIpcError('PRECONDITION_FAILED', 'Teammate unavailable');
+    if (source.status !== 'active') throwIpcError('PRECONDITION_FAILED', 'Buddy unavailable');
     if (!source.canonicalSessionId && (!source.invitation || source.invitation.stage === 'ready')) await createBotCanonicalSession({ botId: source.id, expectedCanonicalSessionId: null, expectedProfileVersion: source.currentVersion });
     deps.assertOwner(owner);
   },
@@ -180,6 +183,7 @@ const settingsHost = createBotRemoteSettingsHost({
   },
   botVisible: async botId => (await readRemoteBotSessionAccess(botId, 'bot')) === 'visible',
   ops: createBotRemoteSettingsOps({
+    projectRepository: botProjectRepository,
     readProfile: readBotSettingsProfile,
     updateProfile: input => updateBotProfile(input, undefined, validateBotCapabilityAdditions),
     async setAvatar(botId, avatarImageBase64) {
@@ -190,6 +194,14 @@ const settingsHost = createBotRemoteSettingsHost({
     retryInvitation: botId => updateBotProfile({ id: botId, retryInvitation: true }),
     lifecycle: (request, guard) => runRegisteredBotLifecycleAction(request, guard),
     defaultModelChain: () => readEffectiveBotModelChain({}),
+    defaultModelGroups: listBotModelGroupsForRemote,
+    async setDefaultModelChain(chain, assertCurrent) {
+      // Same checks as a buddy's own model: a picked smart route gets its current source here, and the route must be usable here.
+      const filled = await fillBotModelGroupRoutes(chain);
+      await validateModelChain(filled);
+      assertCurrent();
+      return (await writeBotModelChainSettings(filled)).value.modelChain;
+    },
     memory: {
       list: (botId, query) => getBotMemoryService().list(botId, query),
       read: (botId, filename) => getBotMemoryService().read(botId, filename),

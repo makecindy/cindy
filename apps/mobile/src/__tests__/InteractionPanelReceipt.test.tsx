@@ -19,6 +19,8 @@ import { i18n } from '@/i18n';
 import { AskCardAuthContext } from '@/session/askCardAuth';
 import { darkColors, lightColors } from '@/theme/tokens';
 
+vi.mock('@/platform/haptics', () => ({ playHaptic: vi.fn() }));
+
 // Markdown rendering/native media are exercised by the simulator; these tests cover decisions.
 vi.mock('@/session/MessageRenderer', () => ({ MarkdownBody: ({ text }: { text: string }) => <span>{text}</span> }));
 
@@ -1001,6 +1003,38 @@ it('starts over when the same request replaces its questions', async () => {
   expect(resolveInteraction.mock.calls[0][1]).toMatchObject({ answers: { 'First?': 'No' } });
 });
 
+
+// Regression: expanding a long plugin update used to scroll both decisions out of the dock.
+it('keeps plugin update decisions outside the scrollable permission details', async () => {
+  const request = { kind: 'permission', requestId, toolName: 'cindy.plugin.install',
+    description: 'Update Art Plus\n' + 'Permission detail\n'.repeat(80) + 'Final permission',
+    input: { operation: 'update', ghost_id: 'art-plus' },
+  };
+  await act(async () => root.render(<InteractionPanel deviceId="d1" sessionId="s1"
+    pinPermissionActions interactions={[{ request }]} onError={onError} />));
+  await click('interaction.permission.allowOnceButton'); // Open the update details.
+  expect(resolveInteraction).not.toHaveBeenCalled();
+  const details = host.querySelector('[data-testid="interaction.permission.scroll"]');
+  expect(details?.textContent).toContain('Final permission');
+  for (const action of ['deny', 'allowOnce']) {
+    const button = host.querySelector(`[data-testid="interaction.permission.${action}Button"]`);
+    expect(button).not.toBeNull();
+    expect(details!.contains(button)).toBe(false);
+  }
+});
+
+// #8706 unit: both actual confirmation layouts must use the safe quota translation.
+it.each([false, true])('shows quota guidance while retaining confirmation (companion=%s)', async companion => {
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    kind: 'permission', requestId: 'quota', toolName: 'Write', input: { path: '/tmp/card.txt' },
+    metadata: { autoReviewUnavailable: true, autoReviewUnavailableReason: 'quota_exhausted' },
+  } }]);
+  await act(async () => root.render(<Harness companion={companion} />));
+  expect(host.textContent).toContain('session.remoteError.AUTO_REVIEW_UNAVAILABLE_QUOTA');
+  expect(host.textContent).not.toContain('interaction.permission.autoReviewUnavailable');
+  expect(resolveInteraction).not.toHaveBeenCalled();
+  expect(host.querySelector('[data-testid="interaction.permission.allowOnceButton"]')).not.toBeNull();
+});
 
 it.each(['allowOnce', 'deny'])('companion permission preserves complete evidence and %s receipt', async (action) => {
   const content = 'unique-complete-payload-' + 'x'.repeat(800);

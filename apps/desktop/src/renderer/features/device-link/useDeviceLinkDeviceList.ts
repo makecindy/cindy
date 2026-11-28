@@ -18,11 +18,18 @@
 import { useSyncExternalStore } from 'react';
 
 let devices: DeviceLinkDeviceView[] | null = null;
+// Membership outlives display rows: a partial/expired directory cannot prove a cached peer is gone.
+let registeredDeviceIds: ReadonlySet<string> | null = null;
 const subs = new Set<() => void>();
 const removalSubs = new Set<(deviceId: string) => void>();
 let started = false;
 const DEVICE_LIST_RETRY_BASE_MS = 2_000;
 const DEVICE_LIST_RETRY_MAX_MS = 30_000;
+/**
+ * setTimeout 的延时上限:32 位有符号毫秒。超过它的延时会被截断成「立刻触发」——
+ * 服务端给一个超大的 Retry-After 时,渲染进程会变成紧密的 listDevices 循环。
+ */
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
 export type DeviceLinkDeviceListStatus = 'loading' | 'ready' | 'error';
 export interface DeviceLinkDeviceListRequestState {
   status: DeviceLinkDeviceListStatus;
@@ -48,6 +55,12 @@ const EXPIRED_REQUEST_STATE: DeviceLinkDeviceListRequestState = { status: 'loadi
  * 或 relay 已停(登出 / 本地模式,见 clearDevices)。false 必须意味着「还有结果会来」。
  */
 let initialRequestSettled = false;
+/**
+ * The displayed rows come from a complete, fresh read. A stale fallback or one-leg read is
+ * still `ready`, but its online flags are not current evidence (stale rows are projected
+ * offline unless their data path is verified), so it cannot settle connectivity.
+ */
+let directoryAuthoritative = false;
 /**
  * 加载代次:**每次 refresh 发起**与**每次清空(登出 / relay stop)**都自增,作废所有更早的在途
  * listDevices 响应 —— 只有"最新一次操作"的响应能落地(同 remoteProjectsStore 的 snapshotEpoch 思路)。
@@ -88,7 +101,7 @@ function isDeviceLinkDeviceView(value: unknown): value is DeviceLinkDeviceView {
   );
 }
 
-/** 仅比较切换栏关心的字段(忽略 busy / lastSeenAt 等高频字段,避免无谓重渲染)。 */
+/** 比较设备切换栏和任务设备卡读取的字段，忽略在线设备持续变化的时间戳。 */
 function relevantEqual(a: DeviceLinkDeviceView[] | null, b: DeviceLinkDeviceView[]): boolean {
   if (a === null || a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) {
@@ -100,7 +113,13 @@ function relevantEqual(a: DeviceLinkDeviceView[] | null, b: DeviceLinkDeviceView
       // platform 决定移动端过滤(buildSwitcherDevices 用 isMobilePlatform):若首次上报 null
       // 后变 'ios',不比较 platform 会让快照不刷新、该手机继续留在切换栏。
       x.platform !== y.platform ||
+      (x.app ?? 'cindy') !== (y.app ?? 'cindy') ||
       x.online !== y.online ||
+      (!x.isSelf &&
+        (normalizeDeviceMetadata(x.appVersion) !== normalizeDeviceMetadata(y.appVersion) ||
+          normalizeDeviceMetadata(x.deviceInfo?.modelLabel) !==
+            normalizeDeviceMetadata(y.deviceInfo?.modelLabel) ||
+          (!y.online && x.lastSeenAt !== y.lastSeenAt))) ||
       x.remoteControlEnabled !== y.remoteControlEnabled ||
       x.controlEnabled !== y.controlEnabled ||
       x.isSelf !== y.isSelf
@@ -111,8 +130,8 @@ function relevantEqual(a: DeviceLinkDeviceView[] | null, b: DeviceLinkDeviceView
   return true;
 }
 
-/** platform 在目录里可为 null、在 presence 里是字符串;比较前归一化,空值等价。 */
-function normalizePlatform(value: string | null | undefined): string {
+/** 目录与 presence 的可选设备资料统一比较，空值等价。 */
+function normalizeDeviceMetadata(value: string | null | undefined): string {
   return (value ?? '').trim();
 }
 
@@ -123,10 +142,8 @@ function normalizePlatform(value: string | null | undefined): string {
  * 拔网后回收僵尸订阅的兜底信号,刻意保留)。而本机每开始 / 跑完一轮任务都会翻转 busy 并上报,
  * 于是自己的 busy 绕一圈回来就触发一次全量 listDevices —— 开跑一次、跑完一次,纯浪费(issue #1726)。
  *
- * 判据与 `relevantEqual` 同源:只有切换栏真正消费的字段变化才值得重拉。`busy` / `lastSeenAt` /
- * `appVersion` / `deviceInfo` 虽然在 `DeviceLinkDeviceView` 里,但 `relevantEqual` 刻意不比较
- * 它们(「忽略 busy / lastSeenAt 等高频字段,避免无谓重渲染」)—— 既然它们变了也不会让快照替换,
- * 为它们重拉一整份目录就纯是浪费。
+ * 系统、版本与型号供任务设备卡使用。最后在线时间只在设备离线时才有意义，
+ * 在线 presence 时间戳和 busy 心跳不会触发目录重拉。
  *
  * 刻意**不**比较 `controlEnabled`:它由本地 opt-out 决定、不在 presence 里,其改动走
  * `control-target-changed` 事件的既有刷新路径。
@@ -157,7 +174,15 @@ export function shouldRefreshForPresence(
   return (
     row.online !== snap.online ||
     row.remoteControlEnabled !== snap.remoteControlEnabled ||
-    normalizePlatform(row.platform) !== normalizePlatform(snap.platform) ||
+    normalizeDeviceMetadata(row.platform) !== normalizeDeviceMetadata(snap.platform) ||
+    normalizeDeviceMetadata(row.appVersion) !== normalizeDeviceMetadata(snap.appVersion) ||
+    (snap.deviceInfo !== undefined &&
+      normalizeDeviceMetadata(row.deviceInfo?.modelLabel) !==
+        normalizeDeviceMetadata(snap.deviceInfo?.modelLabel)) ||
+    (!snap.online &&
+      snap.lastSeenAt > 0 &&
+      (!row.lastSeenAt || snap.lastSeenAt > Date.parse(row.lastSeenAt))) ||
+    (row.app ?? 'cindy') !== (snap.app ?? 'cindy') ||
     row.name.trim() !== snap.deviceName.trim()
   );
 }
@@ -191,8 +216,9 @@ export function applyDeviceRename(
 function setDevices(
   next: DeviceLinkDeviceView[],
   budget: { requestedAt: { wall: number; mono: number }; remainingMs: number } | undefined,
-  authoritative: boolean,
+  source: 'complete' | 'partial' | 'stale',
 ): boolean {
+  const authoritative = source === 'complete';
   // 按 deviceId 稳定排序,避免服务端返回顺序抖动触发无谓重渲染。
   const sorted = [...next].sort((a, b) => a.deviceId.localeCompare(b.deviceId));
   if (budget) {
@@ -204,9 +230,20 @@ function setDevices(
     }
   } else clearDirectoryExpiry();
   const devicesChanged = !relevantEqual(devices, sorted);
+  const previousIds = registeredDeviceIds;
+  const hasNewIds = previousIds !== null && sorted.some(device => !previousIds.has(device.deviceId));
+  const membershipChanged = (source !== 'stale' && hasNewIds)
+    || (authoritative && previousIds?.size !== sorted.length);
+  if (membershipChanged) {
+    const nextIds = new Set(authoritative ? [] : previousIds);
+    for (const device of sorted) nextIds.add(device.deviceId);
+    registeredDeviceIds = nextIds;
+  }
   const settledChanged = !initialRequestSettled;
   const requestChanged = setRequestState('ready', null);
-  if (!devicesChanged && !settledChanged && !requestChanged) return true;
+  const authorityChanged = directoryAuthoritative !== authoritative;
+  directoryAuthoritative = authoritative;
+  if (!devicesChanged && !membershipChanged && !settledChanged && !requestChanged && !authorityChanged) return true;
   devices = sorted;
   initialRequestSettled = true;
   subs.forEach((fn) => fn());
@@ -228,7 +265,10 @@ function clearDevices(): void {
   clearDirectoryExpiry();
   loadGeneration += 1; // 作废所有在途 listDevices 响应(见 loadGeneration 注释)。
   const requestChanged = setRequestState('ready', null);
-  const changed = devices !== null || !initialRequestSettled || requestChanged;
+  const changed = devices !== null || registeredDeviceIds !== null || !initialRequestSettled || requestChanged
+    || directoryAuthoritative;
+  registeredDeviceIds = null;
+  directoryAuthoritative = false;
   if (!changed) return;
   devices = null;
   initialRequestSettled = true;
@@ -299,6 +339,7 @@ function retireDirectoryAtExpiry(): void {
   // read path revalidate; in-flight reads keep their own generation.
   const hadRows = devices !== null;
   const wasSettled = initialRequestSettled;
+  directoryAuthoritative = false;
   devices = null;
   initialRequestSettled = false;
   const requestChanged = setRequestState('loading', null);
@@ -340,10 +381,17 @@ export function renameDeviceLinkDevice(deviceId: string, name: string): void {
 export function removeDeviceLinkDevice(deviceId: string): void {
   loadGeneration += 1;
   removalSubs.forEach(fn => fn(deviceId));
+  const membershipChanged = registeredDeviceIds?.has(deviceId);
+  if (membershipChanged) {
+    const remaining = new Set(registeredDeviceIds);
+    remaining.delete(deviceId);
+    registeredDeviceIds = remaining;
+  }
+  const previous = devices;
   if (devices?.some(device => device.deviceId === deviceId)) {
     devices = devices.filter(device => device.deviceId !== deviceId);
-    subs.forEach(fn => fn());
   }
+  if (devices !== previous || membershipChanged) subs.forEach(fn => fn());
   refreshImpl?.();
 }
 
@@ -354,12 +402,17 @@ export function subscribeDeviceLinkDeviceRemoval(fn: (deviceId: string) => void)
 }
 
 function ensureStarted(): void {
-  if (started) return;
+  if (started || typeof window === 'undefined' || !window.electronAPI?.deviceLink?.onPresenceChanged) return;
   started = true;
   let linkStatus: 'stopped' | 'connecting' | 'online' | null = null;
   let linkStatusRevision = 0;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let retryDelayMs = 0;
+  /**
+   * 服务端限流给出的目录重试期限(墙钟 ms):重读要让过那个期限,否则限流窗口里
+   * 每个挂载的窗口都继续追问,延长限流并放大共享目录压力。
+   */
+  let retryDeadlineMs = 0;
   let backgroundRetryGeneration: number | null = null;
   let backgroundRetryRefreshPending = false;
   let backgroundRetryReplayActive = false;
@@ -392,12 +445,27 @@ function ensureStarted(): void {
   const scheduleRetry = (): void => {
     if (retryTimer !== null || linkStatus === 'stopped') return;
     retryDelayMs = nextDeviceListRetryDelay(retryDelayMs);
-    retryTimer = setTimeout(() => {
-      retryTimer = null;
-      // 后台恢复不能把已结算的目录重新打回 initialRequestSettled=false；否则持久化的
-      // 远端选择会在每次退避尝试时暂时恢复、遮住本地侧栏。请求仍在飞，但选择/加载态保持稳定。
-      refresh(false, true);
-    }, retryDelayMs);
+    // 服务端明确说了多久之后再问(429 的 Retry-After):退避要让过那个期限。
+    const wait = Math.max(retryDelayMs, Math.max(0, retryDeadlineMs - Date.now()));
+    // setTimeout 的延时是 32 位有符号毫秒:超过 2^31-1 会被截断成「立刻触发」——
+    // 渲染进程里就是一个紧密的 listDevices 循环(main 还会同步返回旧快照)。
+    // 拆成最大块,每块结束后按**墙上时钟**重新算还差多久(与远端项目那份同一口径)。
+    const armRetry = (remainingMs: number): void => {
+      const chunk = Math.min(Math.max(0, remainingMs), MAX_TIMER_DELAY_MS);
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        const left = Math.max(0, retryDeadlineMs - Date.now());
+        // 还有整块没走完(只有超大的服务端期限才会走到这里):接着等剩下的。
+        if (left > 0 && chunk >= MAX_TIMER_DELAY_MS) {
+          armRetry(left);
+          return;
+        }
+        // 后台恢复不能把已结算的目录重新打回 initialRequestSettled=false；否则持久化的
+        // 远端选择会在每次退避尝试时暂时恢复、遮住本地侧栏。请求仍在飞，但选择/加载态保持稳定。
+        refresh(false, true);
+      }, chunk);
+    };
+    armRetry(wait);
   };
 
   const enterLoading = (): void => {
@@ -465,13 +533,36 @@ function ensureStarted(): void {
         throw new Error('Invalid device list response');
       }
       clearRetryTimer();
-      retryDelayMs = 0;
-      const displayed = setDevices(list, result?.displayBudget
-        ? { requestedAt, remainingMs: result.displayBudget.remainingMs } : undefined,
-      result?.stale !== true);
+      // 服务端限流期限:记住了就让下一次退避让过它;拿到权威目录 = 没有在限流,期限作废。
+      // A **partial** directory (only one hybrid leg answered) is fresh for the
+      // rows it carries but proves no absence: the server may still be limiting
+      // reads, and the missing leg's devices are not gone (Codex review #9360
+      // 「Keep one-leg hybrid results non-authoritative」).
+      const source = result.stale ? 'stale' : result.partial ? 'partial' : 'complete';
+      const authoritative = source === 'complete';
+      // 退避**只在完整目录恢复时**清零:部分目录只说明它带来的那条腿读到了,缺的那条
+      // 腿仍可能坏着。每次部分成功都清零的话,下一次重试永远从 2 秒重新开始,阶梯
+      // 涨不到 30 秒上限 —— 一条腿长期坏着时会变成每 2 秒追问一次
+      // (Greptile review #9360「部分目录始终两秒重读」)。
+      if (result?.partial !== true) retryDelayMs = 0;
+      if (typeof result?.retryAtMs === 'number' && Number.isFinite(result.retryAtMs)) {
+        retryDeadlineMs = Math.max(retryDeadlineMs, result.retryAtMs);
+      } else if (authoritative) {
+        retryDeadlineMs = 0;
+      }
+      const displayed = setDevices(
+        list,
+        result.displayBudget ? { requestedAt, remainingMs: result.displayBudget.remainingMs } : undefined,
+        source,
+      );
       // A source already retired cannot be refreshed into validity by another
       // stale answer. Keep the normal retry cadence instead of a tight loop.
-      if (!displayed && !directoryRetireReplayPending) scheduleRetry();
+      // A **partial** directory is displayed but still missing one leg's devices:
+      // schedule a retry even though rows were shown, so the switcher converges
+      // instead of waiting for the 30-minute budget to expire or for an unrelated
+      // push (Codex review #9360「Retry the missing leg after displaying a partial
+      // list」). The Retry-After deadline still wins over the backoff.
+      if ((!displayed || result?.partial === true) && !directoryRetireReplayPending) scheduleRetry();
     } catch (error) {
       // 只有最新请求的失败才算本轮首拉已经结算；更晚的 refresh 仍在途时继续等待它。
       if (gen !== loadGeneration) {
@@ -528,6 +619,10 @@ function ensureStarted(): void {
       // 重新登录 → relay 重连到 'online' 时下面重新拉取。
       clearRetryTimer();
       retryDelayMs = 0;
+      // 账号边界:上一个账号的限流期限不该被下一个账号继承(main 侧按 owner 记期限,
+      // 渲染侧这份模块级单例同理)。留着它,新账号的第一次目录读失败就会一直等到
+      // 旧期限 —— 换账号后的恢复被上一个账号的限流窗口拖住。
+      retryDeadlineMs = 0;
       clearDevices();
       backgroundRetryGeneration = null;
       backgroundRetryRefreshPending = false;
@@ -544,6 +639,8 @@ function ensureStarted(): void {
   window.electronAPI.deviceLink.onDeviceDirectoryInvalidated?.(() => {
     clearRetryTimer();
     retryDelayMs = 0;
+    // 目录被权威作废:上一轮的限流期限一并作废,下一次读按新的节奏来。
+    retryDeadlineMs = 0;
     backgroundRetryGeneration = null;
     backgroundRetryRefreshPending = false;
     backgroundRetryReplayActive = false;
@@ -589,6 +686,11 @@ export function useDeviceLinkDeviceList(): DeviceLinkDeviceView[] | null {
   return useSyncExternalStore(subscribe, getSnapshot);
 }
 
+/** Null until the first complete directory. Partial reads can confirm presence only. */
+export function useRegisteredDeviceIds(): ReadonlySet<string> | null {
+  return useSyncExternalStore(subscribe, () => registeredDeviceIds);
+}
+
 function getInitialRequestSettledSnapshot(): boolean {
   if (observeDirectoryExpiry() && requestState.status !== 'error') {
     scheduleDirectoryRetire();
@@ -609,6 +711,19 @@ function getRequestStateSnapshot(): DeviceLinkDeviceListRequestState {
     return requestState.status === 'error' ? requestState : EXPIRED_REQUEST_STATE;
   }
   return requestState;
+}
+
+function getAuthoritativeSnapshot(): boolean {
+  if (observeDirectoryExpiry()) {
+    scheduleDirectoryRetire();
+    return false;
+  }
+  return directoryAuthoritative;
+}
+
+/** Whether the shown rows are a complete, fresh read (not a stale fallback or one leg). */
+export function useDeviceLinkDeviceListAuthoritative(): boolean {
+  return useSyncExternalStore(subscribe, getAuthoritativeSnapshot);
 }
 
 /** 设备目录的 loading / ready / error 状态；只有 ready + [] 才是权威空目录。 */

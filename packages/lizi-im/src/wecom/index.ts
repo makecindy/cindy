@@ -45,6 +45,7 @@ import {
   resolveAllowedWecomOutboundFile,
   safeWecomFilename,
 } from "./media.js";
+import { tt } from "../transportText.js";
 
 const BOT_ID_SECRET_KEY = "wecom-bot-id";
 const BOT_SECRET_SECRET_KEY = "wecom-bot-secret";
@@ -54,7 +55,10 @@ const CALLBACK_QUEUE_CAPACITY = 64;
 const STREAM_SAFE_TIMEOUT_MS = 2 * 60_000 + 45_000;
 const DEDUPE_CAPACITY = 2_048;
 const MAX_TERMINAL_ATTACHMENTS = 4;
-const SECRET_WRITE_FAILED_REASON = "无法使用系统安全存储保存企业微信机器人凭证";
+const secretWriteFailedReason = (): string =>
+  tt("imBot.text.transport.wecom.secretWriteFailed", "无法使用系统安全存储保存企业微信机器人凭证");
+const authFailedHint = (): string =>
+  tt("imBot.text.transport.wecom.authFailedHint", "企业微信鉴权失败，请检查 Bot ID、Secret 和长连接模式");
 const NO_ACCOUNT_SCOPE = Symbol("no-account-scope");
 
 type StagedImage = {
@@ -92,6 +96,11 @@ export interface WecomIMOptions {
    * 第二份实例必须关掉, 由宿主自己的 IPC 按实例分发。
    */
   ipc?: boolean;
+  /**
+   * 个人 bot 的「群成员也能提问」(宿主按群现读): 主人之外的人在这个群里 @ 机器人也进业务层,
+   * 带非主人标记。缺省 = 只有主人。私聊永远只认主人。
+   */
+  admitMember?: (chatId: string) => boolean;
 }
 
 export interface WecomConfigState {
@@ -199,7 +208,7 @@ export class WecomIM extends BaseIM implements TextChannelIM {
     if (!botId || !secret) {
       const failed: IMStatus = {
         kind: "error",
-        reason: "Bot ID 和 Secret 不能为空",
+        reason: tt("imBot.text.transport.wecom.credentialsRequired", "Bot ID 和 Secret 不能为空"),
       };
       this.setStatus(failed);
       return this.getConfigState(failed);
@@ -207,7 +216,7 @@ export class WecomIM extends BaseIM implements TextChannelIM {
     if (!this.host.secrets.isAvailable()) {
       const failed: IMStatus = {
         kind: "error",
-        reason: SECRET_WRITE_FAILED_REASON,
+        reason: secretWriteFailedReason(),
       };
       this.setStatus(failed);
       return this.getConfigState(failed);
@@ -228,7 +237,7 @@ export class WecomIM extends BaseIM implements TextChannelIM {
       this.restoreSecret(this.key(OWNER_USER_ID_SECRET_KEY), previousOwner);
       const failed: IMStatus = {
         kind: "error",
-        reason: SECRET_WRITE_FAILED_REASON,
+        reason: secretWriteFailedReason(),
       };
       this.setStatus(failed);
       return this.getConfigState(failed);
@@ -445,13 +454,25 @@ export class WecomIM extends BaseIM implements TextChannelIM {
       attachments.length - MAX_TERMINAL_ATTACHMENTS,
     );
     const attachmentNotice = omittedAttachmentCount
-      ? `⚠️ 另有 ${omittedAttachmentCount} 个附件未发送（企业微信单次最多发送 ${MAX_TERMINAL_ATTACHMENTS} 个）。`
+      ? tt(
+          "imBot.text.transport.wecom.attachmentsOmitted",
+          "⚠️ 另有 {{count}} 个附件未发送（企业微信单次最多发送 {{max}} 个）。",
+          { count: omittedAttachmentCount, max: MAX_TERMINAL_ATTACHMENTS },
+        )
       : "";
     const rejectedFileNotice = rejectedFileCount
-      ? `⚠️ 有 ${rejectedFileCount} 个文件附件未发送（不在当前工作目录内或无法验证）。`
+      ? tt(
+          "imBot.text.transport.wecom.filesRejected",
+          "⚠️ 有 {{count}} 个文件附件未发送（不在当前工作目录内或无法验证）。",
+          { count: rejectedFileCount },
+        )
       : "";
     const unresolvedImageNotice = unresolvedImageCount
-      ? `⚠️ 有 ${unresolvedImageCount} 张图片未发送（图片已不存在或无法读取）。`
+      ? tt(
+          "imBot.text.transport.wecom.imagesUnresolved",
+          "⚠️ 有 {{count}} 张图片未发送（图片已不存在或无法读取）。",
+          { count: unresolvedImageCount },
+        )
       : "";
     const visibleText = [
       stripXdtFileLinks(stripXdtImageLinks(output.text)).trim(),
@@ -462,7 +483,8 @@ export class WecomIM extends BaseIM implements TextChannelIM {
       .filter(Boolean)
       .join("\n\n");
     const chunks = chunkWecomMarkdown(
-      visibleText || (attachments.length > 0 ? "📎 附件如下" : ""),
+      visibleText ||
+        (attachments.length > 0 ? tt("imBot.text.transport.wecom.attachmentsBelow", "📎 附件如下") : ""),
     );
     await this.sendFinalChunks(output.userId, chunks);
     let failedAttachmentCount = 0;
@@ -485,7 +507,11 @@ export class WecomIM extends BaseIM implements TextChannelIM {
         await this.sendChunks(
           output.userId,
           chunkWecomMarkdown(
-            `⚠️ 有 ${failedAttachmentCount} 个附件发送失败，请稍后重试。`,
+            tt(
+              "imBot.text.transport.wecom.attachmentsFailed",
+              "⚠️ 有 {{count}} 个附件发送失败，请稍后重试。",
+              { count: failedAttachmentCount },
+            ),
           ),
           "none",
         );
@@ -548,7 +574,7 @@ export class WecomIM extends BaseIM implements TextChannelIM {
         kind: "error",
         reason:
           code === "WS_AUTH_FAILURE_EXHAUSTED"
-            ? this.lastAuthFailureReason || "企业微信鉴权失败，请检查 Bot ID、Secret 和长连接模式"
+            ? this.lastAuthFailureReason || authFailedHint()
             : this.lastAuthFailureReason || sanitizeReason(error.message),
       });
     });
@@ -850,8 +876,8 @@ export class WecomIM extends BaseIM implements TextChannelIM {
     if (!body || !body.msgid || !body.from?.userid || this.hasSeen(body.msgid))
       return;
 
-    const isOwner = await this.acceptOwner(body);
-    if (!isOwner || !this.isCurrent(client, generation)) return;
+    const sender = await this.acceptSender(body);
+    if (!sender || !this.isCurrent(client, generation)) return;
     const lane =
       body.chattype === "group" && body.chatid
         ? encodeWecomGroupLane(body.chatid)
@@ -886,7 +912,7 @@ export class WecomIM extends BaseIM implements TextChannelIM {
             speaker: {
               id: body.from.userid,
               name: body.from.userid,
-              isOwner: true,
+              isOwner: sender === "owner",
             },
           }
         : {}),
@@ -908,6 +934,17 @@ export class WecomIM extends BaseIM implements TextChannelIM {
       await discard();
     } catch (error) {
       this.log.warn("failed to discard stale inbound media", safeError(error));
+    }
+  }
+
+  /** 主人 → "owner"; 宿主允许的群里的其他成员 → "member"; 其余丢弃。 */
+  private async acceptSender(body: BaseMessage): Promise<"owner" | "member" | null> {
+    if (await this.acceptOwner(body)) return "owner";
+    if (!this.ownerUserId || body.chattype !== "group" || !body.chatid) return null;
+    try {
+      return this.options.admitMember?.(body.chatid) === true ? "member" : null;
+    } catch {
+      return null;
     }
   }
 
@@ -1282,8 +1319,8 @@ function formatAuthFailureReason(message: string): string {
     "",
   );
   return detail
-    ? `企业微信鉴权失败：${detail}`
-    : "企业微信鉴权失败，请检查 Bot ID、Secret 和长连接模式";
+    ? tt("imBot.text.transport.wecom.authFailedDetail", "企业微信鉴权失败：{{detail}}", { detail })
+    : authFailedHint();
 }
 
 function safeError(error: unknown): { code: string; message: string } {

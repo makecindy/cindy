@@ -31,9 +31,10 @@ const callbackChannels = {
 };
 const createCallbacks = createGhostProductionCallbacks<Record<keyof typeof callbackChannels, Handler>>({
   functions: [
-    'readLocalGhostUpdateSource', 'updateLocalGhostPackageLocked', 'rejectUnauthorizedTokenBroker',
+    'readLocalGhostUpdateSource', 'stopGhostNodeRuntimeForUpdate', 'updateLocalGhostPackageLocked', 'rejectUnauthorizedTokenBroker',
     'assertGhostRelocationIdle', 'findGhostForInstanceId',
   ],
+  variables: ['updateLocalFile'],
   callbacks: Object.fromEntries(Object.entries(callbackChannels).map(([name, channel]) =>
     [name, ['ipcMain.handle', channel] as const],
   )),
@@ -280,11 +281,12 @@ function harness(
     hasPendingGhostCalls: () => false,
     hasRunningGhostErrand: () => false,
     hasRunningGhostCindyWork: () => false,
+    hasRunningPluginEngineTurn: () => false,
     fsSlotSingleton: { hasInFlightRequests: () => options.fsBusy === true },
     networkSlotSingleton: { hasInFlightRequests: () => options.networkBusy === true },
-    handoffStoreSingleton: null,
+    isGhostHandoffBusy: () => false,
     stopPluginAppInstance: vi.fn(async () => {}),
-    getGhostNodeRuntimeBroker: () => ({ stopAndWait: vi.fn() }),
+    getGhostNodeRuntimeBroker: () => ({ stopAndWait: vi.fn(), whenProcessesExited: vi.fn() }),
     getGhostAgentSlot: () => ({ clearGhost: vi.fn() }),
     getGhostErrandSlot: () => ({ clearGhost: vi.fn() }),
     getGhostOauthAccountManager: () => ({ prepareAccountsForChangedClients: vi.fn() }),

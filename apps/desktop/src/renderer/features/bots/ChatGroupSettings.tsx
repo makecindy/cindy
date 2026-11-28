@@ -20,10 +20,14 @@ import { Switch } from '@/components/ui/switch';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { ProfileEditDialog } from '@/components/settings/ProfileEditDialog';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { cn } from '@/lib/utils';
+import { chatGroupHumanDisplayName } from '@cindy/maker-shared/botGroupPresentation';
 import type { BotGroupMemberView, BotGroupSummary, ChatGroupAction } from '../../../shared/botGroupChat';
+import { groupRepositoryLabel, parseGroupRepository } from '../../../shared/botGroupChat';
+import { BotGroupExternalBadge } from './BotGroupExternalBadge';
 import { GroupMaskAvatar, useOpenGroupMask } from './GroupMaskControls';
-import { useGroupMask } from './groupMaskPresentation';
+import { useGroupMaskControls } from './groupMaskPresentation';
 import { ChatBotAccessField } from './ChatBotAccessField';
 import { ChatGroupNotificationSettings } from './ChatGroupNotificationSettings';
 import { ChatGroupInviteMenu } from './ChatGroupInviteMenu';
@@ -32,9 +36,9 @@ import { SETTINGS_HINT, SettingsCard, SettingsNotice, SettingsRow, SettingsRowIc
 import { useBotProfiles } from './botStore';
 import { BotAvatar } from './BotAvatar';
 import { BotGroupSidebarAvatar } from './BotGroupAvatars';
-import { chatErrorKey } from './ChatServerControls';
+import { chatErrorKey } from './chatError';
 import { refreshBotGroups } from './botGroupStore';
-import { chatGroupMembership } from '@cindy/maker-shared/botGroupPresentation';
+import { chatGroupMembership, groupAssistantComputerOptions } from '@cindy/maker-shared/botGroupPresentation';
 import { BOT_GROUP_SETTINGS_PAGE_PARAM, BOT_GROUP_SETTINGS_PARAM, botGroupPathBasename } from './botGroupPresentation';
 
 const key = (name: string) => `bots.groupChat.server.settings.${name}`;
@@ -44,6 +48,8 @@ const REPLY_MODE_LABELS = { all: shared('replyModeAll'), mentioned: shared('repl
 const SPEAKING_MODE_LABELS = { auto: shared('speakingModeAuto'), sequential: shared('speakingModeSequential') } as const;
 const api = () => window.electronAPI.maker.chatServer;
 const COMPANION_PAGE = 'companion:';
+/** On/off group settings saved through the group update. */
+type GroupSwitch = 'allowMemberInvites' | 'allowMemberMentionAll' | 'assistantEnabled' | 'allowMentionAllBots';
 
 export type ChatGroupSettingsPage =
   | { kind: 'manage' | 'edit' | 'profile' }
@@ -60,7 +66,7 @@ export function resolveChatGroupSettingsPage(group: BotGroupSummary, value: stri
   if (value === 'profile') return self?.actorId ? { kind: 'profile' } : null;
   if (!value.startsWith(COMPANION_PAGE)) return null;
   const actorId = value.slice(COMPANION_PAGE.length);
-  const member = group.members.find(candidate => candidate.actorId === actorId && candidate.actorKind === 'bot' && candidate.isOwned === true);
+  const member = group.members.find(candidate => candidate.actorId === actorId && candidate.actorKind === 'bot' && candidate.isOwned === true && candidate.assistant !== true);
   return member ? { kind: 'companion', member } : null;
 }
 
@@ -72,13 +78,16 @@ export function chatGroupSettingsPageTitle(page: ChatGroupSettingsPage, t: TFunc
 /** Shared group identity and companion grants are server-authoritative. */
 export function ChatGroupSettings({ group }: { group: BotGroupSummary }) {
   const { t } = useTranslation();
+  const directory = useDeviceLinkDeviceList();
+  const computers = useMemo(() => groupAssistantComputerOptions(group.assistantComputers, directory, t('bots.cloud.unknownDevice')), [group.assistantComputers, directory, t]);
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { confirm } = useConfirmDialog();
   const profiles = useBotProfiles();
-  const mask = useGroupMask(group.id);
+  const mask = useGroupMaskControls(group.id);
   const openMask = useOpenGroupMask();
-  const companions = group.members.filter(member => member.actorKind === 'bot');
+  // Teammates someone owns; the group's own Cindy is set by its switch in group management.
+  const companions = group.members.filter(member => member.actorKind === 'bot' && member.assistant !== true);
   const ownBots = companions.filter(member => member.isOwned === true && !!member.actorId);
   const membership = chatGroupMembership(group);
   const { self: me } = membership;
@@ -117,11 +126,27 @@ export function ChatGroupSettings({ group }: { group: BotGroupSummary }) {
   useEffect(() => { if (rules && group.revision! > rules.revision) setRules(current => current === rules ? null : current); }, [rules, group.revision]);
   const replyMode = rulesPending ? rules.replyMode : group.replyMode;
   const speakingMode = rulesPending ? rules.speakingMode : group.speakingMode;
+  // Group switches flip at once the same way: the chosen value shows until the snapshot carrying it arrives.
+  const [switches, setSwitches] = useState<(Partial<Record<GroupSwitch, boolean>> & { revision: number }) | null>(null);
+  const switchesPending = !!switches && group.revision! <= switches.revision;
+  useEffect(() => { if (switches && group.revision! > switches.revision) setSwitches(current => current === switches ? null : current); }, [switches, group.revision]);
+  const switchOn = (name: GroupSwitch) => (switchesPending ? switches[name] : undefined) ?? group[name] === true;
+  // A role change shows at once too, until the member list carries it or the change fails.
+  const [roles, setRoles] = useState<Readonly<Record<string, 'admin' | 'member'>>>({});
+  useEffect(() => {
+    setRoles(current => {
+      const kept = Object.entries(current).filter(([actorId, role]) => group.members.some(m => m.actorId === actorId && m.role !== role));
+      return kept.length === Object.keys(current).length ? current : Object.fromEntries(kept);
+    });
+  }, [group.members]);
+  const shownGroup = useMemo(() => Object.keys(roles).length ? { ...group, members: group.members.map(m => m.actorId && roles[m.actorId] ? { ...m, role: roles[m.actorId] } : m) } : group, [group, roles]);
   const [nickname, setNickname] = useState(me?.nickname ?? '');
   const [editingProfile, setEditingProfile] = useState(false);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [error, setError] = useState('');
+  // What choosing a folder did to the group's repository (§7.5), shown under the project.
+  const [projectNotice, setProjectNotice] = useState('');
   const nicknameDirty = useRef(false);
   useEffect(() => { if (!nicknameDirty.current) setNickname(me?.nickname ?? ''); }, [me?.nickname]);
 
@@ -142,7 +167,7 @@ export function ChatGroupSettings({ group }: { group: BotGroupSummary }) {
 
   async function mutate(action: ChatGroupAction, exit = false) {
     if (busyRef.current) return false;
-    busyRef.current = true; setBusy(true); setError('');
+    busyRef.current = true; setBusy(true); setError(''); setProjectNotice('');
     const owner = getDataOwnerGeneration();
     try {
       const result = await api().manage({ groupId: group.id, action });
@@ -156,7 +181,7 @@ export function ChatGroupSettings({ group }: { group: BotGroupSummary }) {
   }
   async function confirmed(action: ChatGroupAction, title: string, note: string, exit = false, confirmText = t(key('confirm'))) {
     const owner = getDataOwnerGeneration();
-    if (await confirm({ presentation: 'standard', title, description: note, confirmText,
+    if (await confirm({ title, description: note, confirmText,
       cancelText: t('bots.cancel'), confirmVariant: 'destructive' }) && mounted.current && isDataOwnerGenerationCurrent(owner)) await mutate(action, exit);
   }
   async function saveRules(change: { replyMode?: BotGroupSummary['replyMode']; speakingMode?: BotGroupSummary['speakingMode'] }) {
@@ -166,6 +191,15 @@ export function ChatGroupSettings({ group }: { group: BotGroupSummary }) {
     const ok = await mutate({ type: 'update', name: group.name, topic: group.topic ?? '', description: group.description ?? '',
       responseMode: next.replyMode, speakingMode: next.speakingMode, expectedRevision: group.revision });
     if (!ok && mounted.current) setRules(current => current === next ? null : current);
+  }
+  async function saveSwitch(name: GroupSwitch, on: boolean) {
+    if (busyRef.current || group.revision === undefined) return;
+    const next = { ...(switchesPending ? switches : null), [name]: on, revision: group.revision };
+    setSwitches(next);
+    const field = name === 'assistantEnabled' ? { assistant: on } : { [name]: on };
+    const ok = await mutate({ type: 'update', name: group.name, topic: group.topic ?? '', description: group.description ?? '',
+      expectedRevision: group.revision, ...field });
+    if (!ok && mounted.current) setSwitches(current => current === next ? null : current);
   }
   const profileOpenChange = useCallback((open: boolean) => setEditingProfile(open), []);
   const avatarEditor = useMemo(() => ({
@@ -181,15 +215,20 @@ export function ChatGroupSettings({ group }: { group: BotGroupSummary }) {
       refreshBotGroups();
     },
   }), [group.id, me?.actorId, me?.name, me?.groupAvatar, me?.defaultAvatarUrl, t]);
-  async function updateWorkSettings(input: { organizerBotId?: string; projectDir?: string | null; autoContinue?: boolean }) {
+  async function updateWorkSettings(input: { projectDir?: string | null; repository?: string | null }) {
     if (busyRef.current) return;
-    busyRef.current = true; setBusy(true); setError('');
+    busyRef.current = true; setBusy(true); setError(''); setProjectNotice('');
     const generation = getDataOwnerGeneration();
     try {
       const result = await window.electronAPI.maker.updateBotGroup({ groupId: group.id, ...input });
       if (!isDataOwnerGenerationCurrent(generation)) return;
-      if (!result.ok) setError(t('autoContinue' in input ? 'bots.groupChat.settings.autoContinueSaveFailed' : 'bots.groupChat.settings.projectDirSaveFailed'));
-      else refreshBotGroups();
+      if (!result.ok) {
+        const folderHint = result.errorCode === 'PROJECT_NOT_REGISTERED' ? 'projectDirNotRegistered' : 'projectDirSaveFailed';
+        setError(t('repository' in input ? key('githubRepoSaveFailed') : shared(folderHint)));
+      } else {
+        if (result.folderRepository) setProjectNotice(t(key(result.folderRepository.filled ? 'folderRepoFilled' : 'folderRepoDiffers'), { repo: result.folderRepository.repo }));
+        refreshBotGroups();
+      }
     } catch { if (isDataOwnerGenerationCurrent(generation)) setError(t(chatErrorKey('REQUEST_FAILED'))); }
     finally { busyRef.current = false; if (mounted.current) setBusy(false); }
   }
@@ -229,53 +268,88 @@ export function ChatGroupSettings({ group }: { group: BotGroupSummary }) {
     next.set('settingsBot', member.botId);
     setSearchParams(next);
   }
+  const removing = useRef(false);
+  async function removeMember(member: BotGroupMemberView) {
+    if (removing.current || busyRef.current) return;
+    removing.current = true;
+    try {
+      const mine = member.actorKind === 'bot' && member.isOwned === true && member.assistant !== true;
+      const active = group.round?.speakers.some(speaker => speaker.botId === member.botId);
+      const note = mine ? t(key('removeOwnHint'), { name: member.name, group: group.name })
+        + (active ? `\n\n${t(key('removeOwnActiveHint'))}` : '') : t(key('removeHint'));
+      const generation = getDataOwnerGeneration();
+      if (!await confirm({ title: t(key('removeTitle'), { name: member.name }), description: note,
+        confirmText: t(key(mine && active ? 'stopAndRemove' : 'removeOwn')), cancelText: t('bots.cancel'), confirmVariant: 'destructive' })
+        || !mounted.current || !isDataOwnerGenerationCurrent(generation)) return;
+      if (await mutate({ type: 'member', actorId: member.actorId!, action: 'remove' }) && mine) go(null);
+    } finally { removing.current = false; }
+  }
   const memberActions: MemberActions = {
     access: member => go(`${COMPANION_PAGE}${member.actorId}`),
-    role: member => void mutate({ type: 'member', actorId: member.actorId!, action: 'role', role: member.role === 'admin' ? 'member' : 'admin' }),
+    role: member => {
+      const actorId = member.actorId!, role = member.role === 'admin' ? 'member' : 'admin';
+      if (busyRef.current) return;
+      setRoles(current => ({ ...current, [actorId]: role }));
+      void mutate({ type: 'member', actorId, action: 'role', role }).then(ok => {
+        if (!ok && mounted.current) setRoles(current => current[actorId] !== role ? current
+          : Object.fromEntries(Object.entries(current).filter(([id]) => id !== actorId)));
+      });
+    },
     transfer: member => void confirmed({ type: 'transfer', actorId: member.actorId! }, t(key('transferTitle'), { name: member.name }), t(key('transferHint'))),
-    remove: member => void confirmed({ type: 'member', actorId: member.actorId!, action: 'remove' }, t(key('removeTitle'), { name: member.name }), t(key('removeHint'))),
+    remove: member => void removeMember(member),
   };
 
   let body: ReactNode;
   let footer: ReactNode = null;
   if (page?.kind === 'manage') {
-    const activeCompanions = companions.filter(member => member.status === 'active');
+    // The group's own Cindy (servers with groupAssistant) answers messages that @ nobody when anyone may
+    // reply (bot-group-chat.md「群里的 Cindy」); turned off, or on older servers, the rows read as before.
+    const assistantAnswers = group.supportsGroupAssistant === true && switchOn('assistantEnabled');
     body = <>
       {group.archived && <SettingsNotice>{t(key('archived'))}</SettingsNotice>}
+      {(group.supportsMemberInvites || group.supportsMemberMentionAll) && <SettingsSection title={t(key('memberPermissions'))}>
+        <SettingsCard>
+          {group.supportsMemberInvites && <SettingsRow wrap title={t(shared('allowMemberInvites'))} hint={t(shared('allowMemberInvitesHint'))}
+            trailing={<Switch aria-label={t(shared('allowMemberInvites'))} checked={switchOn('allowMemberInvites')}
+              disabled={busy || group.revision === undefined || group.archived} onCheckedChange={on => void saveSwitch('allowMemberInvites', on)} />} />}
+          {group.supportsMemberMentionAll && <SettingsRow wrap title={t(shared('allowMemberMentionAll'))} hint={t(shared('allowMemberMentionAllHint'))}
+            trailing={<Switch aria-label={t(shared('allowMemberMentionAll'))} checked={switchOn('allowMemberMentionAll')}
+              disabled={busy || group.revision === undefined || group.archived} onCheckedChange={on => void saveSwitch('allowMemberMentionAll', on)} />} />}
+        </SettingsCard>
+      </SettingsSection>}
       {/* Whether unaddressed messages wake anyone; independent of the order teammates answer in. */}
       <SettingsSection title={t(key('replies'))}>
         <SettingsCard>
-          <SettingsRow wrap title={t(shared('replyMode'))} hint={t(replyMode === 'all' ? shared('replyModeNote') : key('replyModeMentionedNote'))}
-            trailing={<Select label={t(shared('replyMode'))} value={replyMode} disabled={busy} size="compact" className="max-w-[220px]"
-              options={(['mentioned', 'all'] as const).map(value => ({ value, label: t(REPLY_MODE_LABELS[value]) }))}
+          {group.supportsGroupAssistant && <SettingsRow wrap title={t(key('assistant'))} hint={t(key('assistantHint'))}
+            trailing={<Switch data-testid="bot-group-assistant" aria-label={t(key('assistant'))} checked={switchOn('assistantEnabled')}
+              disabled={busy || group.revision === undefined} onCheckedChange={on => void saveSwitch('assistantEnabled', on)} />} />}
+          <SettingsRow wrap title={t(shared('replyMode'))}
+            hint={t(replyMode === 'mentioned' ? key('replyModeMentionedNote') : assistantAnswers ? key('replyModeAssistantNote') : shared('replyModeNote'))}
+            trailing={<Select label={t(shared('replyMode'))} value={replyMode} disabled={busy} size="compact"
+              options={(['mentioned', 'all'] as const).map(value => ({ value,
+                label: t(value === 'all' && assistantAnswers ? key('replyModeAssistant') : REPLY_MODE_LABELS[value]) }))}
               onValueChange={value => void saveRules({ replyMode: value as typeof replyMode })} />} />
           {group.supportsMentionAudiences && owner && <SettingsRow wrap title={t(shared('allowMentionAllBots'))} hint={t(shared('allowMentionAllBotsHint'))}
-            trailing={<Switch aria-label={t(shared('allowMentionAllBots'))} checked={group.allowMentionAllBots === true}
-              disabled={busy || group.revision === undefined} onCheckedChange={allowMentionAllBots => {
-                if (group.revision !== undefined) void mutate({ type: 'update', name: group.name, topic: group.topic ?? '', description: group.description ?? '', expectedRevision: group.revision, allowMentionAllBots });
-              }} />} />}
+            trailing={<Switch aria-label={t(shared('allowMentionAllBots'))} checked={switchOn('allowMentionAllBots')}
+              disabled={busy || group.revision === undefined} onCheckedChange={on => void saveSwitch('allowMentionAllBots', on)} />} />}
           {/* Single-speaker servers always answer one teammate at a time, so there is no speaking mode. */}
           {!group.singleSpeaker && <SettingsRow wrap title={t(shared('speakingMode'))}
             hint={t(shared(speakingMode === 'auto' ? 'speakingModeAutoNote' : 'speakingModeSequentialNote'))}
-            trailing={<Select label={t(shared('speakingMode'))} value={speakingMode} disabled={busy} size="compact" className="max-w-[220px]"
+            trailing={<Select label={t(shared('speakingMode'))} value={speakingMode} disabled={busy} size="compact"
               options={(['auto', 'sequential'] as const).map(value => ({ value, label: t(SPEAKING_MODE_LABELS[value]) }))}
               onValueChange={value => void saveRules({ speakingMode: value as typeof speakingMode })} />} />}
         </SettingsCard>
       </SettingsSection>
-      {/* The organizer arranges a 分工 whose steps are not written out; a 分工 works in the project folder. */}
-      <SettingsSection title={t(key('work'))} caption={t(key('workCaption'))}>
+      {/* The group's project: a shared repository and this computer's folder. Replies and 分工 work in it (§7.5). */}
+      <SettingsSection title={t(key('project'))} caption={t(key('projectCaption'))}>
         <SettingsCard>
-          {companions.length > 0 && <SettingsRow wrap title={t('bots.groupChat.organizer')} hint={t(key('organizerHint'))}
-            trailing={<Select label={t('bots.groupChat.organizer')} value={group.organizerBotId ?? ''} disabled={busy} size="compact" className="max-w-[220px]" truncateOptions
-              options={activeCompanions.map(member => ({ value: member.botId, label: member.name }))}
-              onValueChange={organizerBotId => void updateWorkSettings({ organizerBotId })} />} />}
-          <SettingsRow wrap title={t(shared('projectDir'))} hint={t(key('projectDirHint'))}
-            trailing={<ProjectFolder dir={group.projectDir} busy={busy} onChoose={() => void chooseProjectDir()} onClear={() => void updateWorkSettings({ projectDir: null })} />} />
-          {/* Kept on this computer like the project folder; only 分工 you start follow it (§7.4). */}
-          {group.autoContinue !== undefined && <SettingsRow title={t('bots.groupChat.plan.autoContinue')} hint={t(key('autoContinueHint'))}
-            trailing={<Switch data-testid="bot-group-auto-continue" checked={group.autoContinue === true} disabled={busy}
-              aria-label={t('bots.groupChat.plan.autoContinue')} onCheckedChange={autoContinue => void updateWorkSettings({ autoContinue })} />} />}
+          {group.supportsGroupProject && <SettingsRow wrap title={t(key(group.supportsGroupProjectGit ? 'repository' : 'githubRepo'))} hint={t(key(group.supportsGroupProjectGit ? 'repositoryHint' : 'githubRepoHint'))}
+            trailing={<RepositoryField repo={group.project ? groupRepositoryLabel(group.project) : ''} anyHost={group.supportsGroupProjectGit === true} busy={busy}
+              onSave={repository => void updateWorkSettings({ repository })} />} />}
+          <SettingsRow wrap title={t(key('projectFolder'))} hint={t(group.projectDirAuto ? key('projectDirAutoHint') : 'bots.groupChat.settings.projectDirNote')}
+            trailing={<ProjectFolder dir={group.projectDir} auto={group.projectDirAuto === true} busy={busy} onChoose={() => void chooseProjectDir()} onClear={() => void updateWorkSettings({ projectDir: null })} />} />
         </SettingsCard>
+        {projectNotice && <div className="mt-2"><SettingsNotice>{projectNotice}</SettingsNotice></div>}
       </SettingsSection>
       <SettingsSection caption={owner && group.supportsDissolve !== true ? t('bots.groupChat.lifecycle.unavailable') : undefined}>
         <SettingsCard>
@@ -318,7 +392,7 @@ export function ChatGroupSettings({ group }: { group: BotGroupSummary }) {
       </div>
       <form id="chat-group-profile" onSubmit={saveNickname}>
         <FormField label={t(key('nickname'))} hint={t(key('nicknameHint'))}>{props =>
-          <Input {...props} size="md" value={nickname} maxLength={40} placeholder={me.displayName} disabled={busy}
+          <Input {...props} size="md" value={nickname} maxLength={40} placeholder={chatGroupHumanDisplayName({ ...me, nickname: null, name: me.displayName ?? me.name })} disabled={busy}
             onChange={value => { nicknameDirty.current = true; setNickname(value); }} />}</FormField>
       </form>
     </>;
@@ -334,6 +408,9 @@ export function ChatGroupSettings({ group }: { group: BotGroupSummary }) {
         </div>
       </div>
       <ChatBotAccessField groupId={group.id} member={member} disabled={busy} />
+      <SettingsSection caption={t(key('removeOwnScope'))}><SettingsCard>
+        <SettingsRow danger title={t(key('removeOwn'))} disabled={busy} onClick={() => void removeMember(member)} />
+      </SettingsCard></SettingsSection>
       {profiles.some(bot => bot.id === member.botId) && <SettingsSection caption={t(key('capabilityScope'), { name: member.name })}>
         <SettingsCard>
           <SettingsRow title={t(key('capabilitiesRow'), { name: member.name })} onClick={() => openCapabilities(member)}
@@ -351,7 +428,7 @@ export function ChatGroupSettings({ group }: { group: BotGroupSummary }) {
         ]} />
       <div key={tab} id="chat-group-tabpanel" role="tabpanel" aria-labelledby={`chat-group-tab-${tab}`} className="flex animate-fade-in flex-col gap-6">
         {tab === 'members'
-          ? <ChatGroupMembersTab group={group} owner={owner} manager={manager} busy={busy} actions={memberActions} />
+          ? <ChatGroupMembersTab group={shownGroup} owner={owner} manager={manager} busy={busy} actions={memberActions} />
           : <>
             {dissolved && <SettingsNotice>{t('bots.groupChat.lifecycle.dissolved')}</SettingsNotice>}
             {group.archived && !dissolved && <SettingsNotice>{t(key('archived'))}</SettingsNotice>}
@@ -366,8 +443,14 @@ export function ChatGroupSettings({ group }: { group: BotGroupSummary }) {
                     : <SettingsRowIcon><Reply size={16} aria-hidden /></SettingsRowIcon>}
                   title={t('bots.groupChat.mask.title')} hint={t(key('maskHint'))} value={t(`bots.groupChat.mask.status.${mask.status}`)} chevron
                   onClick={() => { if (scroller.current) homeScroll.current = scroller.current.scrollTop; openMask(); }} />}
+                {computers && <SettingsRow wrap title={t(key('assistantComputer'))} trailing={
+                  <Select size="compact" width="sm" label={t(key('assistantComputer'))} placeholder={t(key('chooseComputer'))} value={group.assistantDeviceId ?? ''}
+                    truncateOptions
+                    disabled={busy || !!group.archived || !computers.length}
+                    options={computers.map(device => ({ value: device.id, label: device.name }))}
+                    onValueChange={deviceId => void mutate({ type: 'assistantDevice', deviceId })} />} />}
                 {group.supportsNotificationSettings && group.notificationMode && <ChatGroupNotificationSettings key={group.id}
-                  groupId={group.id} mode={group.notificationMode} disabled={busy || !!group.archived} />}
+                  groupId={group.id} mode={group.notificationMode} inherited={group.notificationModeInherited} disabled={busy || !!group.archived} />}
               </SettingsCard>
             </SettingsSection>}
             {!dissolved && !group.archived && ownBots.length > 0 && <SettingsSection title={t(key('myTeammates'))} caption={t(key('myTeammatesCaption'))}>
@@ -412,9 +495,12 @@ function Hero({ group, name, me, invite }: { group: BotGroupSummary; name: strin
   const { t } = useTranslation();
   const role = me?.role === 'owner' ? t(key('youAreOwner')) : me?.role === 'admin' ? t(key('youAreAdmin')) : null;
   return <div className="flex items-center gap-3">
-    <BotGroupSidebarAvatar members={group.members} compact surface="panel" />
+    <BotGroupSidebarAvatar members={group.members} compact />
     <div className="min-w-0 flex-1">
-      <p className="text-16 font-medium leading-[1.375] text-[var(--text-primary)] [overflow-wrap:anywhere]">{name}</p>
+      <p className="flex flex-wrap items-center gap-1.5 text-16 font-medium leading-[1.375] text-[var(--text-primary)] [overflow-wrap:anywhere]">
+        <span>{name}</span>
+        {group.external === true && <BotGroupExternalBadge />}
+      </p>
       <p className="mt-0.5 text-13 leading-[1.38] tabular-nums text-[var(--text-secondary)]">
         {t('bots.groupChat.memberCount', { count: group.members.length })}{role && ` · ${role}`}
       </p>
@@ -455,8 +541,37 @@ function About({ topic, description, canEdit, onEdit }: { topic: string; descrip
   </SettingsSection>;
 }
 
-/** The project folder as a pill: its name with the full path, 更换 and 清除 behind it. */
-function ProjectFolder({ dir, busy, onChoose, onClear }: { dir: string | null; busy: boolean; onChoose: () => void; onClear: () => void }) {
+/**
+ * The group's repository: `owner/name` for GitHub, or a GitLab, CNB or other git link where the
+ * server keeps those (`anyHost`). Written as you like, saved in its plain form when you leave the
+ * field or press Enter; empty clears it.
+ */
+function RepositoryField({ repo, anyHost, busy, onSave }: { repo: string; anyHost: boolean; busy: boolean; onSave: (repo: string | null) => void }) {
+  const { t } = useTranslation();
+  const [draft, setDraft] = useState(repo);
+  const focused = useRef(false);
+  useEffect(() => { if (!focused.current) setDraft(repo); }, [repo]);
+  const parsed = draft.trim() ? parseGroupRepository(draft) : null;
+  const usable = parsed && (anyHost || parsed.kind === 'github') ? parsed : null;
+  const value = usable ? groupRepositoryLabel(usable) : '';
+  const invalid = !!draft.trim() && !usable;
+  const save = () => {
+    focused.current = false;
+    if (invalid) return;
+    if (value !== repo) onSave(value || null);
+    setDraft(value);
+  };
+  return <Input size="md" className="w-[280px] max-w-full" mono value={draft} disabled={busy} error={invalid}
+    placeholder={anyHost ? t(key('repositoryPlaceholder')) : 'owner/name'} aria-label={t(key(anyHost ? 'repository' : 'githubRepo'))} spellCheck={false} autoComplete="off"
+    onFocus={() => { focused.current = true; }} onChange={setDraft} onBlur={save}
+    onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); (event.target as HTMLInputElement).blur(); } }} />;
+}
+
+/**
+ * The project folder as a pill: its name with the full path, 更换 and 清除 behind it. A folder found
+ * from the group's repository (`auto`) has nothing to clear: you may only choose another one.
+ */
+function ProjectFolder({ dir, auto = false, busy, onChoose, onClear }: { dir: string | null; auto?: boolean; busy: boolean; onChoose: () => void; onClear: () => void }) {
   const { t } = useTranslation();
   const face = (label: string, muted: boolean) => <>
     <Folder size={14} aria-hidden className="shrink-0 text-[var(--text-secondary)]" />
@@ -473,12 +588,12 @@ function ProjectFolder({ dir, busy, onChoose, onClear }: { dir: string | null; b
     <DropdownMenuContent align="end" className="w-64">
       <DropdownMenuLabel className="break-all font-normal">{dir}</DropdownMenuLabel>
       <DropdownMenuItem onSelect={onChoose}>{t(shared('projectDirChange'))}</DropdownMenuItem>
-      <DropdownMenuItem className="items-start" onSelect={onClear}>
+      {!auto && <DropdownMenuItem className="items-start" onSelect={onClear}>
         <span className="flex min-w-0 flex-col">
           <span>{t(shared('projectDirClear'))}</span>
           <span className="text-12 font-normal leading-[1.42] text-[var(--text-secondary)]">{t(key('projectDirClearHint'))}</span>
         </span>
-      </DropdownMenuItem>
+      </DropdownMenuItem>}
     </DropdownMenuContent>
   </DropdownMenu>;
 }

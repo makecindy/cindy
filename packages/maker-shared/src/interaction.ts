@@ -22,12 +22,18 @@ export interface AskAnswerConstraints {
   maxLength?: number;
 }
 
+export interface AskQuestionOption {
+  label: string;
+  description?: string;
+  preview?: string;
+}
+
 export interface AskQuestion {
   /** Stable provider identity; absent on legacy questions. */
   id?: string;
   question: string;
   header?: string;
-  options?: Array<{ label: string; description?: string }>;
+  options?: AskQuestionOption[];
   multiSelect?: boolean;
   answerConstraints?: AskAnswerConstraints;
 }
@@ -152,7 +158,7 @@ export interface IssueEnv {
   platform: string;
   arch: string;
   osVersion?: string;
-  harness?: 'Claude Code' | 'Codex' | 'Pi';
+  harness?: 'Claude Code' | 'Codex' | 'Pi' | 'ACP';
   modelId?: string;
 }
 
@@ -164,6 +170,7 @@ export interface IssueConfirmPayload {
 export interface PermissionReviewPresentation {
   sourceDescription?: string;
   autoReviewUnavailable: boolean;
+  autoReviewQuotaExhausted?: true;
   /** Why Auto-review asked; null for ordinary Ask-mode prompts. */
   autoReviewReason: string | null;
   canAlwaysAllow: boolean;
@@ -344,6 +351,8 @@ export function buildPermissionReviewPresentation(
 
   return {
     autoReviewUnavailable: permissionAutoReviewUnavailable(request),
+    ...(permissionAutoReviewUnavailable(request) && isRecord(request.metadata) && request.metadata.autoReviewUnavailableReason === 'quota_exhausted'
+      ? { autoReviewQuotaExhausted: true as const } : {}),
     autoReviewReason: permissionAutoReviewUnavailable(request) ? null : permissionAutoReviewReason(request),
     ...(sourceDescription ? { sourceDescription } : {}),
     canAlwaysAllow,
@@ -1056,6 +1065,18 @@ function browserStep(args: Record<string, unknown>): string {
 }
 
 /**
+ * The line of a phone alert that says exactly what would be allowed. The computer writes it into
+ * the alert and the phone rebuilds it from the request it reads back before allowing anything, so
+ * it must name everything that tells one request from another: for a plugin call that includes
+ * the plugin, since two plugins can offer the same tool with the same arguments.
+ */
+export function permissionAlertOperation(action: PermissionActionSummary): string {
+  const operation = action.preview.trim();
+  if (!operation) return '';
+  return action.kind === 'plugin' ? `${action.subject ?? ''} \u00b7 ${operation}` : operation;
+}
+
+/**
  * Classify a permission request so every surface can say in plain words what is
  * being confirmed. Unknown tools keep their name and compact JSON arguments.
  */
@@ -1216,7 +1237,14 @@ export function normalizeAskQuestions(value: unknown): AskQuestion[] {
         const label = answerConstraints?.choices && typeof option.label === 'string' ? option.label : readString(option.label);
         if (!label) return [];
         const description = readString(option.description);
-        return [{ label, ...(description ? { description } : {}) }];
+        const preview = typeof option.preview === 'string' && option.preview.trim().length > 0
+          ? option.preview
+          : null;
+        return [{
+          label,
+          ...(description ? { description } : {}),
+          ...(preview ? { preview } : {}),
+        }];
       })
       : undefined;
     return [{
@@ -1241,7 +1269,7 @@ function normalizeAskAnswerConstraints(value: unknown): AskAnswerConstraints | u
   };
 }
 
-export function askQuestionOptions(question: AskQuestion | undefined): Array<{ label: string; description?: string }> {
+export function askQuestionOptions(question: AskQuestion | undefined): AskQuestionOption[] {
   return question?.answerConstraints?.choices ? [...(question.options ?? [])] : visibleAskOptions(question?.options);
 }
 
@@ -1448,7 +1476,7 @@ export function normalizeIssueConfirm(request: InteractionRequestLike): IssueCon
 }
 
 function readIssueHarness(value: unknown): IssueEnv['harness'] {
-  return value === 'Claude Code' || value === 'Codex' || value === 'Pi' ? value : undefined;
+  return value === 'Claude Code' || value === 'Codex' || value === 'Pi' || value === 'ACP' ? value : undefined;
 }
 
 function normalizeIssueModelId(value: unknown): string | undefined {

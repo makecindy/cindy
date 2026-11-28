@@ -24,6 +24,8 @@ import path from 'node:path';
  * stays decoupled from Electron / userData paths (design rule 2).
  */
 export interface HostKeyStore {
+  /** Actual backing file, when file-based; used in connection repair guidance. */
+  readonly filePath?: string;
   /** Trusted fingerprint for `key`, or null when the host is unknown. */
   get(key: string): Promise<string | null>;
   /**
@@ -143,6 +145,27 @@ export class FileHostKeyStore implements HostKeyStore {
     });
     this.writeChain = mySlot;
     await mySlot;
+  }
+
+  /**
+   * Trust exactly `fingerprint` for `key`, replacing an earlier value. Only for keys Cindy learned from a verified
+   * source before connecting (one of the person's own devices reporting its host key over the signed device link),
+   * stored under a name no TOFU entry uses (a HostKeyAlias). Returns whether the file changed.
+   */
+  async pin(key: string, fingerprint: string): Promise<boolean> {
+    const slot = this.writeChain.catch(() => {}).then(async () => {
+      this.reload();
+      const map = await this.load();
+      if (map[key] === fingerprint) return false;
+      const next = { ...map, [key]: fingerprint };
+      await this.persist(next);
+      // Publish only after persistence succeeds, leaving the old value on failure.
+      this.cache = next;
+      this.loadPromise = null;
+      return true;
+    });
+    this.writeChain = slot.then(() => undefined, () => undefined);
+    return slot;
   }
 
   /** Replace only the fingerprint the user reviewed; never reset trust to first-use. */

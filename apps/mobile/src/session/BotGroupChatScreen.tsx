@@ -1,12 +1,18 @@
+import { useWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
+import type { ResolveChatServerMedia } from '@/chat/chatServerClient';
+import { canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
+import { canMentionAllInBotGroup, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
+import type { BotGroupWorkRow } from './BotGroupWorkArea';
 import { ComposerPullThroughScrollView, useComposerPullThroughBridge } from './composerPullThrough';
 import { DockKeyboardBottomSpacer } from './ComposerDockKeyboardFollow';
-import type { ScrollViewInstance } from 'react-native';
+import { LegendList, type LegendListProps, type LegendListRef } from '@legendapp/list/react-native';
+import { mobileHistoryTopOffsetAdjustment } from './messageHistoryAnchor';
 import { ProcessDisclosureViewport, useProcessDisclosureViewport } from './useProcessDisclosureViewport';
 import { useTaskListBack } from '@/utils/useTaskListBack';
-import { BotGroupProcess } from './BotGroupProcess';
+import { BotGroupProcess, BotGroupProcessCacheProvider } from './BotGroupProcess';
 import { useGroupPersonalMask } from './useGroupPersonalMask';
 import { GroupMaskAvatar, GroupMaskStatus, GroupMaskSettingsSheet, GroupMaskCatchupSheet } from './GroupMaskControls';
-import type { ChatMaskMention } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_PERSONAL_REPLIES_ENABLED, type ChatMaskMention } from '@cindy/maker-shared/botGroupChat';
 import { deviceDisplayName } from '@/device-link/deviceName';
 import { BotGroupTopicImageShare } from './BotGroupTopicImageShare';
 import { ShareMessageCheckbox } from './ShareMessageCheckbox';
@@ -24,7 +30,7 @@ import type { DurableOutboxRecord } from './durableOutbox';
  * 每次电脑推送变化就重读，不在本地拼时间线。分工的安排卡、交接文件、「下一步 · 继续」
  * 「没做完 · 重试」见 BotGroupPlan.tsx；正在发言的伙伴与它待确认的操作见 BotGroupSpeakerRow。
  */
-import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -40,7 +46,7 @@ import {
   type NativeSyntheticEvent,
 } from 'react-native';
 import { showConfirm } from '@/platform/chrome';
-import { X } from 'lucide-react-native';
+import { ChevronDown, ChevronUp, MessagesSquare, X } from 'lucide-react-native';
 import { NativeChromeBackButton } from '@/platform/chrome/NativeChromeBackButton';
 import { SystemNavigationBack, useSystemNavigationBack } from '@/platform/chrome/SystemNavigationBack';
 import { Stack, useRouter, useNavigation, useFocusEffect } from 'expo-router';
@@ -69,16 +75,24 @@ import {
   type BotGroupRemoteChatData,
 } from '@cindy/maker-shared/botGroupChat';
 import {
+  BOT_GROUP_JOIN_SUMMARY_NAMES,
   botGroupComposerPlanState,
   botGroupNewMessageCount,
   botGroupMemberNames,
   botGroupNoticeVariant,
   botGroupPlanFollowUp,
+  collapseBotGroupMemberJoined,
   continuableRoundEndId,
+  findFirstUnreadBotGroupMessageId,
+  hasUnreadBotGroupMessages,
+  hasActionableGroupThreads,
+  isBotGroupThreadActionable,
   openBotGroupPlan,
+  type BotGroupThreadFilter,
+  type BotGroupUnreadBoundary,
 } from '@cindy/maker-shared/botGroupPresentation';
 import { collectBotMessageTimeGroups, formatBotMessageGroupTime } from '@cindy/maker-shared/botTimeline';
-import { markRemoteResourceRead } from '@/device-link/remoteResourceCache';
+import { markRemoteResourceRead, readRemoteResourceReadAt } from '@/device-link/remoteResourceCache';
 import { useIsFocused } from 'expo-router';
 import { AppState } from 'react-native';
 import { useAuth } from '@/auth/AuthContext';
@@ -88,7 +102,7 @@ import { readRemoteCollectionCache } from '@/device-link/remoteResourceAvailabil
 import type { RemoteResourceHostTarget } from '@/device-link/remoteResources';
 import { iconStroke, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { useUserBubbleAppearance } from '@/theme/userBubblePreference';
-import { fontWeight, iconSize, lineHeight, navigationChrome, radius, spacing, typeScale } from '@/theme/tokens';
+import { fontWeight, iconSize, lineHeight, navigationChrome, radius, spacing, textStyles, typeScale } from '@/theme/tokens';
 import { goBackGuarded } from '@/utils/backGuard';
 import {
   BOT_GROUP_MESSAGE_AVATAR_SIZE,
@@ -96,11 +110,16 @@ import {
   BotGroupDuoAvatar,
   useBotGroupIdentities,
 } from './BotGroupAvatars';
-import { CHAT_HEADER_MARK_SIZE, CHAT_HEADER_MIN_HEIGHT, CHAT_HEADER_BLUR_FADE_INSIDE, ChatIdentityHeader } from './ChatIdentityHeader';
+import { BotGroupExternalBadge } from './BotGroupExternalBadge';
+import { CHAT_HEADER_GLYPH_STROKE, CHAT_HEADER_MARK_SIZE, CHAT_HEADER_MIN_HEIGHT, CHAT_HEADER_BLUR_FADE_INSIDE, ChatIdentityHeader } from './ChatIdentityHeader';
+import { HomeHeaderGlassButton } from './HomeHeaderGlassButton';
+import { BotGroupThreadListSheet } from './BotGroupThreadListSheet';
 import { SessionHeaderNativeBlur } from './SessionHeaderNativeControls';
 import { CompanionEntering } from './CompanionEntering';
 import { BotGroupRuntimeFailureNotice } from './BotGroupRuntimeFailureNotice';
-import { BotGroupComposer, type BotGroupSendInput } from './BotGroupComposer';
+import { BotGroupComposer, type BotGroupComposerHandle, type BotGroupSendInput } from './BotGroupComposer';
+import { BotGroupAssistantDeviceCard } from './BotGroupAssistantDeviceCard';
+import { BotGroupAuthorAvatar } from './BotGroupAuthorAvatar';
 import { BotGroupMessageAttachments } from './BotGroupMessageAttachments';
 import { MessageListVisibilityContext, useMessageListItemVisible, useScrollViewMessageVisibility } from './messageListVisibility';
 import { BotGroupTaskCard } from './BotGroupTaskCard';
@@ -112,7 +131,7 @@ import { buildMermaidPayload, type MessagePayload } from './messagePayload';
 import { RichContentContext } from './richContentContext';
 import { RichContentRuntime } from './richContentRuntime';
 import { BotGroupMentionIdentity } from './BotGroupMentionIdentity';
-import { botGroupMentionDisplayName, type BotGroupMentionContext, type BotGroupMentionPoint } from './botGroupMentions';
+import { LEGACY_BOT_GROUP_ALL_BOTS_LABELS, botGroupMentionDisplayName, type BotGroupMentionContext, type BotGroupMentionPoint } from './botGroupMentions';
 import { i18n as appI18n, SUPPORTED_LOCALES } from '@/i18n';
 import { BotGroupQuote } from './BotGroupQuote';
 import {
@@ -135,7 +154,8 @@ import type { ResolveRemoteMediaFn } from './remoteMedia';
 import { useBotGroupChat } from './useBotGroupChat';
 import { useBotGroupRemoteMedia } from './useBotGroupRemoteMedia';
 import { botGroupRoute } from './botGroupNavigation';
-import { BotGroupThreadEntry, BotGroupThreadFollow, BotGroupThreadShare, BotGroupThreadPosted, BotGroupMessageActions } from './BotGroupThreadViews';
+import { BotGroupThreadEntry, BotGroupThreadFollow, BotGroupThreadShare, BotGroupThreadPosted, BotGroupMessageActions, BotGroupMessageReactions } from './BotGroupThreadViews';
+import { toggleReaction } from '@/chat/optimisticReactions';
 import { compactMessageBubble, messageBubbleBase, userMessageBubble } from './messageBubbleStyles';
 
 type MobilePlanAction = BotGroupPlanAction | 'auto-continue';
@@ -201,6 +221,8 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
   const identity = useBotGroupIdentities(deviceId);
   const resolveMedia = useBotGroupRemoteMedia(deviceId);
   const focused = useIsFocused();
+  const composerRef = useRef<BotGroupComposerHandle>(null);
+  const mentionBot = useCallback((botId: string) => composerRef.current?.mentionBot(botId), []);
   // Direct stops are cancelled on blur; the computer bridge keeps its request in flight.
   const stopFocused = !!deviceId || focused;
   const stopOwner = useMemo(() => ({ accountGeneration, deviceId, groupId, threadRootId }), [accountGeneration, deviceId, groupId, threadRootId, stopFocused]);
@@ -213,8 +235,12 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
     return () => { if (stopOwnerRef.current === stopOwner) stopOwnerRef.current = null; };
   }, [stopOwner]);
   const [settings, setSettings] = useState(false);
-  const [maskSettings, setMaskSettings] = useState(false), [catchup, setCatchup] = useState(false);
-  const openMaskAfterSettings = useRef(false), locateAfterCatchup = useRef<ChatMaskMention | null>(null);
+  const openGroupSettings = useCallback(() => setSettings(true), []);
+  const [threadsOpen, setThreadsOpen] = useState(false);
+  const [threadListFilter, setThreadListFilter] = useState<BotGroupThreadFilter>('mine');
+  const [maskSettings, setMaskSettings] = useState(false), [catchup, setCatchup] = useState<'unread' | 'history' | null>(null);
+  const afterSettings = useRef<'mask' | 'history' | null>(null), locateAfterCatchup = useRef<ChatMaskMention | null>(null);
+  const openThreadAfterIndex = useRef<{ rootId: string; messageId?: string } | null>(null);
   const [readTarget, setReadTarget] = useState(messageId ?? '');
   const [replyTo, setReplyTo] = useState<BotGroupQuoteView | null>(null);
   const [replyFocusRequest, setReplyFocusRequest] = useState(0);
@@ -224,14 +250,22 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
   const userScrolled = useRef(false);
   const pagingAnchor = useRef<{ id: string; y: number; offset: number; ids: Set<string>; sequence: string } | null>(null);
   const initialRead = useRef<{ owner: string; sequence?: string }>({ owner: '', sequence: undefined });
+  const mainUnread = useRef<{
+    owner: string;
+    throughSequence?: bigint;
+    boundary?: BotGroupUnreadBoundary | null;
+  }>({ owner: '' });
+  const [savedRead, setSavedRead] = useState<{ visit: typeof mainUnread.current; at: number | null } | null>(null);
   const leaveAfterSettings = useRef(false);
   const [continuing, setContinuing] = useState(false);
   const [planPending, setPlanPending] = useState<PlanPending | null>(null);
   const planPendingRef = useRef<object | null>(null);
-  const scrollRef = useRef<ScrollViewInstance>(null);
+  const scrollRef = useRef<LegendListRef>(null);
   // iOS: the header floats on the task header's feathered blur and the timeline scrolls beneath it.
   const floatingHeader = Platform.OS === 'ios';
   const composerPullThrough = useComposerPullThroughBridge();
+  const renderGroupScroll = useCallback<NonNullable<LegendListProps<GroupTimelineEntry>['renderScrollComponent']>>(
+    props => <ComposerPullThroughScrollView {...props} bridge={composerPullThrough} />, [composerPullThrough]);
   const window = useAdaptiveWindow();
   const insets = window.insets;
   // A horizontal system bar would span both panes; Duo's vertical bar stays native.
@@ -253,8 +287,15 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
   const returnAnchor = useRef<{ owner: string; id: string; offset: number } | null>(null);
   const restoreOffset = useRef<number | null>(null);
   const pauseReadUntilInteraction = useRef(false);
-  const group = chat.state.kind === 'ready' ? chat.state.group : null;
+  const group = useMemo(() => {
+    if (chat.state.kind !== 'ready') return null;
+    const value = chat.state.group;
+    const speakers = value.round.speakers.filter(speaker => speaker.threadRootId === (threadRootId ?? null)
+      || (!threadRootId && !speaker.sourceMessageId && !speaker.threadRootId));
+    return { ...value, round: { ...value.round, speakers } };
+  }, [chat.state, threadRootId]);
   const mask = useGroupPersonalMask(groupId, deviceId, !!group?.serverBacked && group.conversationKind !== 'direct' && (!deviceId || group.supportsPersonalMask === true), chat.act, group);
+  const replyControls = BOT_GROUP_PERSONAL_REPLIES_ENABLED && mask.state ? mask : null;
   const [foreground, setForeground] = useState(() => AppState.currentState === 'active');
   const previewVisibility = useScrollViewMessageVisibility(
     `${accountGeneration}:${deviceId}:${groupId}:${threadRootId ?? ''}`,
@@ -323,6 +364,36 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
     const position = message.serverSequence ?? String(message.sequence);
     return BigInt(position) > BigInt(latest) ? position : latest;
   }, '0') ?? '0';
+  if (mainUnread.current.owner !== viewportOwner) mainUnread.current = { owner: viewportOwner };
+  const visit = mainUnread.current;
+  const direct = group?.conversationKind === 'direct';
+  const mainGroupTimeline = !direct && !threadRootId;
+  const serverGroup = chat.server || group?.serverBacked;
+  const needsLocalRead = mainGroupTimeline && !!deviceId && !serverGroup;
+  useEffect(() => {
+    if (!needsLocalRead) return;
+    let active = true;
+    void readRemoteResourceReadAt(user?.id ?? '', deviceId, groupId).then(at => {
+      if (active) setSavedRead({ visit, at });
+    });
+    return () => { active = false; };
+  }, [visit, needsLocalRead, user?.id, deviceId, groupId]);
+  const waitingForRead = mainGroupTimeline && (serverGroup && chat.verified === false
+    || needsLocalRead && savedRead?.visit !== visit);
+  if (mainGroupTimeline && group && visit.boundary === undefined) {
+    // Freeze the entry page even if restoring the local read position takes longer.
+    if (chat.verified !== false) visit.throughSequence ??= BigInt(latestSequence);
+    if (!waitingForRead) {
+      const throughSequence = visit.throughSequence ?? BigInt(latestSequence);
+      const sequence = chat.threadMeta?.readSeq ?? group.readSequence;
+      const candidate: BotGroupUnreadBoundary | null = sequence !== undefined
+        ? { kind: 'sequence', sequence, throughSequence }
+        : needsLocalRead && savedRead?.at != null
+          ? { kind: 'time', at: savedRead.at, throughSequence }
+          : null;
+      if (chat.verified !== false || hasUnreadBotGroupMessages(group.messages, candidate)) visit.boundary = candidate;
+    }
+  }
   // Opening an older notification establishes an arrival boundary without marking
   // the latest messages read. Later arrivals must still show the return-to-bottom hint.
   useEffect(() => {
@@ -361,7 +432,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
     viewport.current.measuredGroup = null;
   }
   const acknowledge = useCallback(() => {
-    if (!focused || AppState.currentState !== 'active' || !stickToBottom.current || pauseReadUntilInteraction.current || !group) return;
+    if (waitingForRead || !focused || AppState.currentState !== 'active' || !stickToBottom.current || pauseReadUntilInteraction.current || !group) return;
     const measured = viewport.current;
     // An intended scrollToEnd has not necessarily reached its destination yet.
     if (measured.owner !== viewportOwner || measured.measuredGroup !== group
@@ -379,7 +450,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
     const at = incoming.reduce((latest, message) => Math.max(latest, message.createdAt), 0);
     if (at > 0) void markRemoteResourceRead(user?.id ?? '', deviceId, groupId, at);
     if (chat.markRead) void chat.markRead(incoming.map(message => message.id));
-  }, [focused, group, user?.id, deviceId, groupId, viewportOwner, latestSequence, chat.server, chat.markRead, threadRootId]);
+  }, [focused, group, user?.id, deviceId, groupId, viewportOwner, latestSequence, chat.server, chat.markRead, threadRootId, waitingForRead]);
   useEffect(() => {
     const frame = requestAnimationFrame(acknowledge);
     const subscription = AppState.addEventListener('change', state => {
@@ -443,7 +514,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
   const positionAtMessage = useCallback((id: string, y: number) => {
     jumpingToBottom.current = false; stickToBottom.current = false;
     const restoring = restoreOffset.current;
-    scrollRef.current?.scrollTo({ y: Math.max(0, y - (restoring ?? ((floatingHeader ? headerHeight : 0) + spacing.md))), animated: false });
+    scrollRef.current?.scrollToOffset({ offset: Math.max(0, y - (restoring ?? ((floatingHeader ? headerHeight : 0) + spacing.md))), animated: false });
     if (restoring === null) setHighlightId(id);
     restoreOffset.current = null;
     setJumpTarget('');
@@ -473,6 +544,8 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
     if (group.messages.some(message => message.id === jumpTarget)) {
       const y = messagePositions.current.get(jumpTarget);
       if (y !== undefined) positionAtMessage(jumpTarget, y);
+      else scrollToGroupMessage(scrollRef.current, jumpTarget,
+        restoreOffset.current ?? ((floatingHeader ? headerHeight : 0) + spacing.md));
       return;
     }
     if (!group.hasMoreBefore || !chat.loadOlder || jumpAttempts.current >= 5) {
@@ -481,7 +554,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
     loadForJump.current = true; jumpAttempts.current++;
     void chat.loadOlder().catch(error => { report(error, 'groupChat.loadFailedTitle'); setJumpTarget(''); })
       .finally(() => { loadForJump.current = false; setJumpPass(pass => pass + 1); });
-  }, [jumpTarget, group, chat.loadOlder, positionAtMessage, report, t, jumpPass]);
+  }, [jumpTarget, group, chat.loadOlder, positionAtMessage, report, t, jumpPass, floatingHeader, headerHeight]);
 
   const rememberGroupPosition = useCallback((fallbackId: string) => {
     const top = viewport.current.offsetY + (floatingHeader ? headerHeight : 0);
@@ -616,6 +689,20 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
   const shareToMain = useCallback((id: string) => {
     void chat.shareToMain?.(id).catch(error => report(error, 'groupChat.thread.shareFailed'));
   }, [chat.shareToMain, report]);
+  // Reactions show at once and save behind; a failure takes the local change back and says why.
+  const react = useCallback((messageId: string, emoji: string, present: boolean) => {
+    const send = chat.react, groupId = group?.id;
+    if (!send || !groupId) return;
+    let failure: unknown = null;
+    toggleReaction(async input => {
+      try { await send(input.messageId, input.emoji, input.present); return { ok: true }; }
+      catch (error) { failure = error; return { ok: false, errorCode: 'REQUEST_FAILED' }; }
+    }, groupId, messageId, emoji, present, {
+      // A successful save already re-reads the page.
+      onChanged: () => {},
+      onFailed: () => { report(failure, 'groupChat.reaction.failed'); chat.reload(); },
+    });
+  }, [chat.react, chat.reload, group?.id, report]);
   const shareImage = useCallback((id: string) => {
     Keyboard.dismiss(); shareSelectionStore.enter(shareScope, id);
   }, [shareScope]);
@@ -632,10 +719,14 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
     if (anchor?.id === id && group?.messages.some(message => message.threadRootId === threadRootId && !anchor.ids.has(message.id)
       && BigInt(message.serverSequence ?? String(message.sequence)) < BigInt(anchor.sequence))) {
       pagingAnchor.current = null;
-      scrollRef.current?.scrollTo({ y: Math.max(0, anchor.offset + y - anchor.y), animated: false });
+      scrollRef.current?.scrollToOffset({ offset: Math.max(0, anchor.offset + y - anchor.y), animated: false });
     }
     if (jumpTarget === id) positionAtMessage(id, y);
   }, [previewVisibility, group?.messages, threadRootId, jumpTarget, positionAtMessage]);
+  const messageUnmount = useCallback((id: string) => {
+    messagePositions.current.delete(id); messageHeights.current.delete(id);
+    previewVisibility.setLayout(id, { y: 0, height: 0 });
+  }, [previewVisibility]);
   const loadOlderMessages = useCallback(() => {
     jumpingToBottom.current = false; stickToBottom.current = false;
     void chat.loadOlder?.().catch(error => report(error, 'groupChat.loadFailedTitle'));
@@ -647,6 +738,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
     stickToBottom.current = true;
     const quote = replyTo;
     try {
+      if (input.mentions.all && group && !canMentionAllInBotGroup(group)) throw new Error('ALL_HUMANS_MENTION_FORBIDDEN');
       if (input.mentions.allBots && !group?.supportsMentionAudiences) throw new Error('ALL_BOTS_MENTION_DISABLED');
       await chat.act('send', {
         text: input.text,
@@ -703,7 +795,10 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
   };
 
   const title = group?.name ?? (cachedRow ? resolveRemoteText(cachedRow.item.display.title, i18n.language) : '');
-  const direct = group?.conversationKind === 'direct';
+  const isExternalGroup = !direct && !threadRootId
+    && (group?.external === true || cachedRow?.item.display.badges?.some(badge => badge.tone === 'external') === true);
+  const externalBadge = isExternalGroup ? <BotGroupExternalBadge /> : undefined;
+  const externalLabel = isExternalGroup ? t('groupChat.externalBadge') : '';
   const peer = direct ? group.members.find(member => !member.isSelf) : undefined;
   // The header reads the group's size, not a roll call (owner request 2026-10-26); the names stay
   // in the accessibility label and in group settings. The list row's member links seed the count.
@@ -715,6 +810,31 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
   const memberLine = direct || memberCount === 0 ? '' : t('groupChat.memberCount', { count: memberCount });
   const headerMembers = group ? group.members.map((member) => identityFor(member.botId, member.name)) : [];
 
+  const canBrowseThreads = !threadRootId && !deviceId && chat.server && !direct && !!group?.serverBacked;
+  const actionableThreads = useMemo(
+    () => (canBrowseThreads ? (group?.threads ?? []).filter(thread => isBotGroupThreadActionable(thread)) : []),
+    [canBrowseThreads, group?.threads],
+  );
+  const hasUnreadThreads = canBrowseThreads && hasActionableGroupThreads(group?.threads);
+  const openThreadsIndex = (filter?: BotGroupThreadFilter) => {
+    Keyboard.dismiss();
+    if (filter) setThreadListFilter(filter);
+    setThreadsOpen(true);
+    chat.backfillThreads?.(mask.threadMessages);
+  };
+  const threadsButton = canBrowseThreads ? (
+    <HomeHeaderGlassButton
+      testID="botGroup.threadsButton"
+      disabled={!group}
+      accessibilityLabel={t('groupChat.thread.openIndex')}
+      onPress={() => openThreadsIndex()}
+    >
+      <View style={styles.threadsButtonIcon}>
+        <MessagesSquare size={iconSize.lg} strokeWidth={CHAT_HEADER_GLYPH_STROKE} color={colors.textPrimary} />
+        {hasUnreadThreads ? <View style={styles.threadsButtonDot} testID="botGroup.threadsUnreadDot" /> : null}
+      </View>
+    </HomeHeaderGlassButton>
+  ) : undefined;
   const threadFollow = threadRootId && chat.followThread ? <BotGroupThreadFollow nativeHeader={nativeHeader || systemBack}
     following={chat.threadMeta?.following} online={chat.online}
     onChange={chat.followThread} onError={error => report(error, 'groupChat.thread.followFailed')} /> : undefined;
@@ -724,19 +844,21 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
   </View> : systemBack ? <>
     <SystemNavigationBack label={t('shared.back')} onPress={leave} />
     {threadRootId ? threadFollow : direct ? null : <Stack.Toolbar placement="right">
+      {canBrowseThreads ? <Stack.Toolbar.Button icon="bubble.left.and.bubble.right" accessibilityLabel={t('groupChat.thread.openIndex')} disabled={!group} onPress={() => openThreadsIndex()} /> : null}
       <Stack.Toolbar.Button icon="ellipsis" accessibilityLabel={t('groupChat.settings.open')} disabled={!group} onPress={() => setSettings(true)} />
     </Stack.Toolbar>}
     <ChatIdentityHeader testIDPrefix="botGroup" showBack={false} mark={null}
-      title={threadRootId ? t('groupChat.thread.title') : title} subtitle={threadRootId ? title : memberLine}
-      identityLabel={[title, memberLine].filter(Boolean).join(', ')} onBack={leave}
+      title={threadRootId ? t('groupChat.thread.title') : title} titleBadge={externalBadge} subtitle={threadRootId ? title : memberLine}
+      identityLabel={[title, externalLabel, memberLine].filter(Boolean).join(', ')} onBack={leave}
       controlsReady={!!group} onOpenIdentity={direct || threadRootId ? undefined : () => setSettings(true)} />
   </> : <><ChatIdentityHeader testIDPrefix="botGroup" settingsTestID="botGroup.settingsButton" nativeHeader={nativeHeader}
     mark={threadRootId ? null : peer ? <BotGroupAvatar deviceId={deviceId} identity={identityFor(peer.botId, peer.name)} size={CHAT_HEADER_MARK_SIZE} online={chat.online} /> : <BotGroupDuoAvatar deviceId={deviceId} members={headerMembers} online={chat.online} variant="header"
       working={group?.round.status === 'running'} />}
     title={threadRootId ? t('groupChat.thread.title') : title}
-    accessory={nativeHeader ? undefined : threadFollow}
+    titleBadge={externalBadge}
+    accessory={threadRootId ? (nativeHeader ? undefined : threadFollow) : threadsButton}
     subtitle={!threadRootId && group?.round.status === 'running' ? t('groupChat.list.running') : threadRootId ? title : memberLine}
-    identityLabel={[title, memberLine, memberNames].filter(Boolean).join(', ')}
+    identityLabel={[title, externalLabel, memberLine, memberNames].filter(Boolean).join(', ')}
     identityHint={t('groupChat.settings.open')}
     controlsReady={!!group}
     onBack={leave}
@@ -775,6 +897,55 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
       </MainWindowEmptyState>
     </View>;
   } else {
+    const composerEditable = (chat.online || !!chat.canQueue) && !group.archived && !group.dissolvedAt
+      && (!threadRootId || group.messages.some(message => message.id === threadRootId && !message.deleted));
+    const onMentionBot = composerEditable && focused && foreground && !direct && !imageSelectionActive ? mentionBot : undefined;
+    const timelineScroll: GroupTimelineScrollConfig = {
+      listRef: scrollRef, renderScrollComponent: renderGroupScroll, onMessageUnmount: messageUnmount,
+      alignItemsAtEnd: !threadRootId && processLeadingSpace === null,
+      onLeadingSpace: value => { if (!processViewport.inspecting.current) processLeading.current = value; },
+      header: <View style={{ height: processLeadingSpace ?? 0, marginBottom: -spacing.sm }} />,
+      footer: <>
+        {processViewport.footerHeight > 0 && <View style={{ height: processViewport.footerHeight, marginTop: -spacing.sm }} />}
+      </>,
+      props: {
+        style: styles.flex,
+        contentContainerStyle: [styles.timeline, threadRootId && styles.threadTimeline, floatingHeader && { paddingTop: headerHeight + spacing.md }, processLeadingSpace !== null && { justifyContent: 'flex-start' }],
+        scrollIndicatorInsets: floatingHeader ? { top: headerHeight } : undefined, keyboardShouldPersistTaps: 'handled',
+        keyboardDismissMode: 'interactive',
+        maintainVisibleContentPosition: chat.server && !threadRootId ? { data: true, size: true } : false,
+        onScroll: event => { richContent?.onScroll(); onScroll(event); }, scrollEventThrottle: 64,
+        onScrollEndDrag: event => { onScroll(event); processUserScrolling.current = false; },
+        onMomentumScrollBegin: () => { processUserScrolling.current = true; },
+        onMomentumScrollEnd: event => { onScroll(event); processUserScrolling.current = false; },
+        onScrollBeginDrag: () => {
+          processUserScrolling.current = true;
+          jumpingToBottom.current = false;
+          stickToBottom.current = !processViewport.inspecting.current && viewport.current.contentHeight - viewport.current.offsetY - viewport.current.viewportHeight < STICK_TO_BOTTOM_PX;
+          pauseReadUntilInteraction.current = false;
+          userScrolled.current = true;
+        },
+        onLayout: event => {
+          viewport.current.viewportHeight = event.nativeEvent.layout.height;
+          previewVisibility.setHeight(event.nativeEvent.layout.height);
+          updateAwayFromBottom(processViewport.inspecting.current || !stickToBottom.current && viewport.current.contentHeight - viewport.current.offsetY - viewport.current.viewportHeight >= STICK_TO_BOTTOM_PX);
+          acknowledge();
+        },
+        onContentSizeChange: (_width, height) => {
+          viewport.current.contentHeight = height;
+          viewport.current.measuredGroup = group;
+          // Keyboard dismissal can resize the timeline before its first drag
+          // sample. An imperative scroll here cancels native drag/deceleration.
+          if (focused && stickToBottom.current && !processUserScrolling.current) scrollRef.current?.scrollToEnd({ animated: false });
+          else if (jumpTarget && !messagePositions.current.has(jumpTarget)) {
+            scrollToGroupMessage(scrollRef.current, jumpTarget);
+          }
+          updateAwayFromBottom(processViewport.inspecting.current || !stickToBottom.current && height - viewport.current.offsetY - viewport.current.viewportHeight >= STICK_TO_BOTTOM_PX);
+          acknowledge();
+        },
+        testID: 'botGroup.timeline',
+      },
+    };
     body = <KeyboardAvoidingView
       style={styles.flex}
       enabled={Platform.OS === 'android'}
@@ -787,52 +958,18 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
       <View style={styles.flex}>
       <ProcessDisclosureViewport.Provider value={processViewport.inspect}>
       <MessageListVisibilityContext.Provider value={previewVisibility}>
-      <ComposerPullThroughScrollView bridge={composerPullThrough} ref={scrollRef} style={styles.flex} contentContainerStyle={[styles.timeline, threadRootId && styles.threadTimeline, floatingHeader && { paddingTop: headerHeight + spacing.md }, processLeadingSpace !== null && { justifyContent: 'flex-start' }]}
-        scrollIndicatorInsets={floatingHeader ? { top: headerHeight } : undefined} keyboardShouldPersistTaps="handled"
-        keyboardDismissMode="interactive"
-        maintainVisibleContentPosition={chat.server && !threadRootId ? { minIndexForVisible: group.hasMoreBefore ? 2 : 1 } : undefined}
-        onScroll={event => { richContent?.onScroll(); onScroll(event); }} scrollEventThrottle={64}
-        onScrollEndDrag={event => { onScroll(event); processUserScrolling.current = false; }}
-        onMomentumScrollBegin={() => { processUserScrolling.current = true; }}
-        onMomentumScrollEnd={event => { onScroll(event); processUserScrolling.current = false; }}
-        onScrollBeginDrag={() => {
-          processUserScrolling.current = true;
-          jumpingToBottom.current = false;
-          stickToBottom.current = !processViewport.inspecting.current && viewport.current.contentHeight - viewport.current.offsetY - viewport.current.viewportHeight < STICK_TO_BOTTOM_PX;
-          pauseReadUntilInteraction.current = false;
-          userScrolled.current = true;
-        }}
-        onLayout={event => {
-          viewport.current.viewportHeight = event.nativeEvent.layout.height;
-          previewVisibility.setHeight(event.nativeEvent.layout.height);
-          updateAwayFromBottom(processViewport.inspecting.current || !stickToBottom.current && viewport.current.contentHeight - viewport.current.offsetY - viewport.current.viewportHeight >= STICK_TO_BOTTOM_PX);
-          acknowledge();
-        }}
-        onContentSizeChange={(_width, height) => {
-          viewport.current.contentHeight = height;
-          viewport.current.measuredGroup = group;
-          // Keyboard dismissal can resize the timeline before its first drag
-          // sample. An imperative scroll here cancels native drag/deceleration.
-          if (focused && stickToBottom.current && !processUserScrolling.current) scrollRef.current?.scrollToEnd({ animated: false });
-          updateAwayFromBottom(processViewport.inspecting.current || !stickToBottom.current && height - viewport.current.offsetY - viewport.current.viewportHeight >= STICK_TO_BOTTOM_PX);
-          acknowledge();
-        }}
-        testID="botGroup.timeline">
-        {/* Cancel this zero-height marker's gap so it never changes the normal timeline.
-            Its Y measures the native flex-end space, including empty/live-only groups. */}
-        <View style={{ height: processLeadingSpace ?? 0, marginBottom: -spacing.sm }}
-          onLayout={event => {
-            if (!processViewport.inspecting.current) processLeading.current = Math.max(0,
-              event.nativeEvent.layout.y - (floatingHeader ? headerHeight + spacing.md : spacing.md));
-          }} />
+        <GroupTimelineScrollContext.Provider value={timelineScroll}>
         <SessionQuickSendProvider value={!imageSelectionActive && !group.archived && !group.dissolvedAt && (chat.online || chat.canQueue) ? sendRichAnswer : null}>
-        <BotGroupTimeline onOpenDiagram={openDiagram} active={focused && foreground} threadRootId={threadRootId} onOpenThread={!threadRootId && !deviceId && chat.server && !direct ? openThread : undefined} group={group} deviceId={deviceId} online={chat.online} identityFor={identityFor}
-          onRetrySource={chat.reload}
+        <BotGroupWorkArea enabled={!imageSelectionActive} onMentionBot={onMentionBot} onStop={stop} stopping={stopping} group={group} deviceId={deviceId} online={chat.online} identityFor={identityFor}
+          onError={message => { if (message) Alert.alert(message); }}>
+        {workRows => <BotGroupTimeline onChooseComputer={openGroupSettings} workRows={imageSelectionActive ? undefined : workRows} onOpenDiagram={openDiagram} active={focused && foreground} threadRootId={threadRootId} onOpenThread={!threadRootId && !deviceId && chat.server && !direct ? openThread : undefined} group={group} deviceId={deviceId} online={chat.online} identityFor={identityFor}
+          onRetrySource={chat.reload} onMentionBot={onMentionBot}
           onOpenTopic={!deviceId && chat.server ? openTopic : undefined} onRevealShare={revealShare}
           onShare={chat.shareToMain ? shareToMain : undefined}
           selectedImages={selectedImages} imageShareBusy={imageShareBusy}
           onShareImage={!deviceId && chat.server ? shareImage : undefined}
-          sharedReplies={chat.threadMeta?.shares} readBefore={initialRead.current.sequence} olderError={olderError}
+          onReact={!deviceId && chat.server && !direct && chat.react ? react : undefined}
+          sharedReplies={chat.threadMeta?.shares} readBefore={initialRead.current.sequence} unreadBoundary={visit.boundary} olderError={olderError}
           highlightId={highlightId} onLocateMessage={locateMessage}
           pending={chat.pending} onPendingAction={pendingAction}
           onReply={!threadRootId && (chat.server || group.serverBacked) && !group.archived && !group.dissolvedAt ? reply : undefined}
@@ -843,15 +980,13 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
           onContinue={continueRound}
           onPlanAction={runPlanAction}
           onEditStep={editPlanStep}
-          />
+          />}
+        </BotGroupWorkArea>
         </SessionQuickSendProvider>
-      {!imageSelectionActive && !threadRootId ? <BotGroupWorkArea onStop={stop} stopping={stopping} group={group} deviceId={deviceId} online={chat.online} identityFor={identityFor}
-        onError={message => { if (message) Alert.alert(message); }} /> : null}
-      {processViewport.footerHeight > 0 && <View style={{ height: processViewport.footerHeight, marginTop: -spacing.sm }} />}
-      </ComposerPullThroughScrollView>
+        </GroupTimelineScrollContext.Provider>
       </MessageListVisibilityContext.Provider>
       </ProcessDisclosureViewport.Provider>
-      {!imageSelectionActive && (isAwayFromBottom || newMessageCount > 0 || mask.mentions.length > 0) ? <View
+      {!imageSelectionActive && (isAwayFromBottom || newMessageCount > 0 || mask.mentions.length > 0 || actionableThreads.length > 0) ? <View
         style={styles.newMessages} pointerEvents="box-none" accessibilityLiveRegion="polite">
         {isAwayFromBottom || newMessageCount > 0 ? <MessageScrollToBottomButton
           hasNewMessages={newMessageCount > 0}
@@ -871,7 +1006,21 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
             scrollRef.current?.scrollToEnd({ animated: true });
           }} /> : null}
         {mask.mentions.length > 0 ? <MainWindowActionButton density="compact" style={styles.newMessagesButton} action={{
-          label: `@ · ${mask.mentions.length}`, accessibilityLabel: t('groupChat.mask.catchup.title'), testID: 'botGroup.mentions', onPress: () => setCatchup(true),
+          label: `@ · ${mask.mentions.length}`, accessibilityLabel: t('groupChat.mask.catchup.title'), testID: 'botGroup.mentions', onPress: () => setCatchup('unread'),
+        }} /> : actionableThreads.length > 0 ? <MainWindowActionButton density="compact" style={styles.newMessagesButton} action={{
+          label: actionableThreads.some(thread => thread.unread.mentioned)
+            ? `@ · ${actionableThreads.length}`
+            : t(actionableThreads.length === 1 ? 'groupChat.thread.hintOne' : 'groupChat.thread.hintMany', { count: actionableThreads.length }),
+          accessibilityLabel: t('groupChat.thread.openIndex'),
+          testID: 'botGroup.threadHint',
+          onPress: () => {
+            if (actionableThreads.length === 1) {
+              const single = actionableThreads[0]!;
+              openTopic(single.rootId, single.unread.mentioned ? single.lastMention?.messageId : undefined);
+            } else {
+              openThreadsIndex('mine');
+            }
+          },
         }} /> : null}
       </View> : null}
       </View>
@@ -895,13 +1044,15 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
       </View> : null}
       <BotGroupTopicImageShare key={shareScope} selectionScope={shareScope} messages={selectedMessages} allIds={shareableIds}
         resolveMedia={chat.media} onBusyChange={setImageShareBusy} />
+      {!imageSelectionActive && !threadRootId && group.assistantDeviceWaits?.length ? <BotGroupAssistantDeviceCard group={group} online={composerEditable} act={chat.act} /> : null}
       <View style={selectedImages ? styles.hiddenComposer : undefined} testID="botGroup.composerContainer">
-        <BotGroupComposer pullThrough={composerPullThrough} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true} key={`${viewportOwner}:composer`} topic={!!threadRootId} onParticipate={mask.participate} maskIndicator={mask.state?.settings.companionId ? <GroupMaskStatus mask={mask} deviceId={deviceId} onPress={() => setMaskSettings(true)} /> : undefined} members={group.members} identityFor={identityFor} deviceId={deviceId} online={(chat.online || !!chat.canQueue) && !group.archived && !group.dissolvedAt && (!threadRootId || group.messages.some(message => message.id === threadRootId && !message.deleted))}
+        <BotGroupComposer ref={composerRef} conversationKind={direct ? 'direct' : undefined} pullThrough={composerPullThrough} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true} key={`${viewportOwner}:composer`} topic={!!threadRootId} onParticipate={replyControls?.participate} maskIndicator={replyControls?.state?.settings.companionId ? <GroupMaskStatus mask={mask} deviceId={deviceId} onPress={() => setMaskSettings(true)} /> : undefined} members={group.members} identityFor={identityFor} deviceId={deviceId} online={composerEditable}
         quoteMessageId={replyTo?.messageId} focusRequest={replyFocusRequest}
         placeholder={threadRootId ? t('groupChat.thread.placeholder') : undefined}
         stopPending={stopping || group.round.status === 'running' && group.round.speakers.length > 0 && group.round.speakers.every(speaker => speaker.stopping || speaker.executionStatus === 'stopping')}
-        running={!threadRootId && group.round.status === 'running'} planState={threadRootId || chat.server ? null : botGroupComposerPlanState(openBotGroupPlan(group), group.replyMode)}
-        divisionSupported={!threadRootId && !chat.server && (!group.singleSpeaker || group.supportsDivision === true)} attachmentsSupported={group.supportsAttachments === true} uploadAttachment={chat.uploadAttachment} onSend={send} onStop={stop} />
+        canStop={group.round.canStop !== false && (!group.serverBacked || group.supportsOwnedStop === true && (chat.server ? group.round.canStop === true
+          : chat.state.kind === 'ready' && chat.state.group.round.speakers.some(speaker => canStopBotGroupSpeaker(group, speaker))))} running={!threadRootId && group.round.status === 'running'} planState={threadRootId || group.independentReplies || chat.server ? null : botGroupComposerPlanState(openBotGroupPlan(group), group.replyMode)}
+        attachmentsSupported={group.supportsAttachments === true} uploadAttachment={chat.uploadAttachment} onSend={send} onStop={stop} />
       </View>
       {Platform.OS === 'ios' ? <DockKeyboardBottomSpacer restingBottom={insets.bottom}
         keyboardGap={0} /> : null}
@@ -922,13 +1073,17 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
   // in-page content (offline notice or image selection), matching the timeline inset.
   const headerBlurHeight = systemBack ? headerHeight
     : Math.max(headerHeight, nativeHeader ? nativeHeaderHeight : insets.top + navigationChrome.target);
-  return <RichContentContext.Provider value={richContent}><View style={[styles.screen, screenInsets]} testID="botGroup.screen">
+  return <RichContentContext.Provider value={richContent}><View style={[styles.flex, screenInsets]} testID="botGroup.screen">
     {threadRootId ? <Stack.Screen options={{ gestureEnabled: previousIsGroup }} /> : null}
     {nativeHeader || systemBack ? null : <Stack.Screen options={{ headerShown: false }} />}
     {floatingHeader ? <>
       <View style={[styles.flex, group ? null : { paddingTop: headerHeight }]}>{body}</View>
       {headerBlurHeight > 0 ? <SessionHeaderNativeBlur height={headerBlurHeight} fadeInside={CHAT_HEADER_BLUR_FADE_INSIDE} /> : null}
-      <View style={[styles.floatingHeader, { paddingTop: nativeHeader && !imageSelectionActive ? nativeHeaderHeight : insets.top }]}
+      <View style={[styles.floatingHeader, {
+        left: screenInsets.paddingLeft,
+        right: screenInsets.paddingRight,
+        paddingTop: nativeHeader && !imageSelectionActive ? nativeHeaderHeight : insets.top,
+      }]}
         onLayout={(event) => setMeasuredHeader({ geometry: headerGeometry, height: event.nativeEvent.layout.height })}>
         {header}
         {offlineNote}
@@ -937,15 +1092,44 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
       {header}
       {body}
     </>}
-    {group && !direct ? <BotGroupSettingsSheet readOnly={chat.server} visible={settings} group={group} host={host} identityFor={identityFor} online={chat.online}
-      mask={mask} onMask={mask.state ? () => { openMaskAfterSettings.current = true; setSettings(false); } : undefined}
+    {/* Settings apply to the whole group, including requests in other topics. */}
+    {group && !direct ? <BotGroupSettingsSheet readOnly={chat.server} visible={settings} group={chat.state.kind === 'ready' ? chat.state.group : group} host={host} identityFor={identityFor} online={chat.online}
+      mask={replyControls ?? undefined} onMask={replyControls ? () => { afterSettings.current = 'mask'; setSettings(false); } : undefined}
+      onMentionHistory={group.supportsPersonalMentionHistory ? () => { afterSettings.current = 'history'; setSettings(false); } : undefined}
       act={actFromSettings} onClose={() => setSettings(false)}
       onRefresh={chat.reload}
-      onClosed={() => { if (openMaskAfterSettings.current) { openMaskAfterSettings.current = false; setMaskSettings(true); } if (leaveAfterSettings.current) { leaveAfterSettings.current = false; leave(); } }}
+      onClosed={() => {
+        if (afterSettings.current === 'mask') setMaskSettings(true);
+        if (afterSettings.current === 'history') setCatchup('history');
+        afterSettings.current = null;
+        if (leaveAfterSettings.current) { leaveAfterSettings.current = false; leave(); }
+      }}
       onDeleted={onGroupDeleted} /> : null}
-    <GroupMaskSettingsSheet visible={maskSettings && !!mask.state} mask={mask} onClose={() => setMaskSettings(false)} />
-    <GroupMaskCatchupSheet visible={catchup && !!mask.state} mask={mask} onClose={() => setCatchup(false)}
-      onLocate={mention => { locateAfterCatchup.current = mention; setCatchup(false); }} onClosed={() => {
+    {canBrowseThreads ? (
+      <BotGroupThreadListSheet
+        visible={threadsOpen}
+        threads={group?.threads ?? []}
+        filter={threadListFilter}
+        onFilterChange={setThreadListFilter}
+        syncing={chat.threadsSyncing}
+        identityFor={identityFor}
+        onSelect={(rootId, focusMessageId) => {
+          openThreadAfterIndex.current = { rootId, messageId: focusMessageId };
+          setThreadsOpen(false);
+        }}
+        onClose={() => setThreadsOpen(false)}
+        onClosed={() => {
+          const target = openThreadAfterIndex.current;
+          openThreadAfterIndex.current = null;
+          if (target) openTopic(target.rootId, target.messageId);
+        }}
+      />
+    ) : null}
+    <GroupMaskSettingsSheet visible={maskSettings && !!replyControls} mask={mask} onClose={() => setMaskSettings(false)} />
+    <GroupMaskCatchupSheet key={viewportOwner} history={catchup === 'history'} visible={catchup !== null} mask={mask} onClose={() => setCatchup(null)}
+      hasOriginalOnScreen={mention => (mention.threadRootId ?? '') === (threadRootId ?? '')
+        && !!group?.messages.some(message => message.id === mention.messageId)}
+      onLocate={mention => { locateAfterCatchup.current = mention; setCatchup(null); }} onClosed={() => {
         const mention = locateAfterCatchup.current; locateAfterCatchup.current = null;
         if (!mention) return;
         if ((mention.threadRootId ?? '') === (threadRootId ?? '')) locateMessage(mention.messageId);
@@ -958,12 +1142,115 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
 
 const EMPTY_PENDING: readonly DurableOutboxRecord[] = [];
 
+type GroupTimelineEntry = ReturnType<typeof interleaveBotGroupWork<BotGroupMessageView, BotGroupWorkRow>>[number];
+
+function scrollToGroupMessage(list: LegendListRef | null, id: string, viewOffset?: number): void {
+  const item = (list?.getState().data as readonly GroupTimelineEntry[] | undefined)
+    ?.find(entry => entry.kind === 'message' && entry.value.id === id);
+  if (item) list?.scrollToItem({ item, animated: false, viewOffset });
+}
+
+type GroupTimelineScrollConfig = {
+  listRef: RefObject<LegendListRef | null>;
+  props: Omit<LegendListProps<GroupTimelineEntry>, 'data' | 'renderItem'>;
+  renderScrollComponent: LegendListProps<GroupTimelineEntry>['renderScrollComponent'];
+  header: ReactNode;
+  footer: ReactNode;
+  alignItemsAtEnd: boolean;
+  onLeadingSpace: (height: number) => void;
+  onMessageUnmount: (id: string) => void;
+};
+// Viewport changes must update scrolling without rebuilding message bodies.
+const GroupTimelineScrollContext = createContext<GroupTimelineScrollConfig | null>(null);
+
+type GroupCellGeometry = {
+  listRef: RefObject<LegendListRef | null>;
+  top: number;
+  layout?: (id: string, y: number, height: number) => void;
+  unmount?: (id: string) => void;
+};
+const GroupCellLayout = createContext<GroupCellGeometry | null>(null);
+
+/** Virtual cells use list positions, never their local (usually zero) layout Y. */
+function BotGroupTimelineCell({ id, itemKey, children }: { id: string; itemKey: string; children: ReactNode }) {
+  const geometry = useContext(GroupCellLayout);
+  const height = useRef(0);
+  const latest = useRef(geometry); latest.current = geometry;
+  useLayoutEffect(() => {
+    const state = geometry?.listRef.current?.getState();
+    const report = () => {
+      const y = latest.current?.listRef.current?.getState().positionByKey(itemKey);
+      if (y !== undefined && height.current > 0) latest.current?.layout?.(id, y + latest.current.top, height.current);
+    };
+    report();
+    const unsubscribe = state?.listenToPosition(itemKey, report);
+    return unsubscribe;
+  }, [id, itemKey, geometry]);
+  useLayoutEffect(() => () => latest.current?.unmount?.(id), [id]);
+  return <View testID={'botGroup.row.' + id} style={{ paddingBottom: spacing.sm }} onLayout={event => {
+    height.current = event.nativeEvent.layout.height;
+    const y = geometry?.listRef.current?.getState().positionByKey(itemKey);
+    if (y !== undefined) geometry?.layout?.(id, y + geometry.top, height.current);
+  }}>{children}</View>;
+}
+
+function BotGroupVirtualList({ data, firstNewId, renderItem, keyExtractor, header, footer, onMessageLayout }: {
+  data: GroupTimelineEntry[];
+  firstNewId: string | null;
+  renderItem: NonNullable<LegendListProps<GroupTimelineEntry>['renderItem']>;
+  keyExtractor: NonNullable<LegendListProps<GroupTimelineEntry>['keyExtractor']>;
+  header: ReactNode; footer: ReactNode;
+  onMessageLayout?: (id: string, y: number, height: number) => void;
+}) {
+  const scroll = useContext(GroupTimelineScrollContext);
+  const localRef = useRef<LegendListRef>(null);
+  const listRef = scroll?.listRef ?? localRef;
+  const [metrics, setMetrics] = useState({ headerSize: 0, footerSize: 0 });
+  const contentStyle = StyleSheet.flatten(scroll?.props.contentContainerStyle) ?? {};
+  const paddingTop = Number(contentStyle.paddingTop ?? contentStyle.paddingVertical ?? 0);
+  const paddingBottom = Number(contentStyle.paddingBottom ?? contentStyle.paddingVertical ?? 0);
+  const [top, setTop] = useState(paddingTop);
+  const cellLayout = useMemo(() => ({ listRef, top, layout: onMessageLayout, unmount: scroll?.onMessageUnmount }),
+    [listRef, top, onMessageLayout, scroll?.onMessageUnmount]);
+  const latestScroll = useRef(scroll); latestScroll.current = scroll;
+  const updateGeometry = useCallback(() => {
+    const state = listRef.current?.getState();
+    const baseTopOffset = metrics.headerSize + paddingTop;
+    const offset = state ? mobileHistoryTopOffsetAdjustment(state, {
+      baseTopOffset, bottomPadding: paddingBottom, footerSize: metrics.footerSize,
+    }) : baseTopOffset;
+    setTop(offset);
+    latestScroll.current?.onLeadingSpace(Math.max(0, offset - baseTopOffset));
+  }, [listRef, metrics, paddingTop, paddingBottom]);
+  useLayoutEffect(() => {
+    updateGeometry();
+    return listRef.current?.getState().listen('totalSize', updateGeometry);
+  }, [listRef, updateGeometry]);
+  const renderCell = useCallback<NonNullable<LegendListProps<GroupTimelineEntry>['renderItem']>>(info => info.item.kind === 'work'
+    ? <View style={{ paddingBottom: spacing.sm }}>{renderItem(info)}</View>
+    : <BotGroupTimelineCell id={info.item.value.id} itemKey={keyExtractor(info.item, info.index)}>{renderItem(info)}</BotGroupTimelineCell>, [keyExtractor, renderItem]);
+  return <GroupCellLayout.Provider value={cellLayout}>
+    <LegendList {...scroll?.props} ref={listRef} data={data} extraData={firstNewId}
+      contentContainerStyle={[contentStyle, { gap: 0, justifyContent: 'flex-start' }]}
+      keyExtractor={keyExtractor} renderItem={renderCell}
+      renderScrollComponent={scroll?.renderScrollComponent}
+      ListHeaderComponent={<View style={{ gap: spacing.sm }}>{scroll?.header}{header}</View>}
+      ListFooterComponent={<View style={{ gap: spacing.sm }}>{footer}{scroll?.footer}</View>}
+      onMetricsChange={setMetrics}
+      onLayout={event => { scroll?.props.onLayout?.(event); updateGeometry(); }}
+      onContentSizeChange={(width, height) => { scroll?.props.onContentSizeChange?.(width, height); updateGeometry(); }}
+      alignItemsAtEnd={scroll?.alignItemsAtEnd} maintainScrollAtEnd={false}
+      estimatedItemSize={180} drawDistance={500} recycleItems={false} />
+  </GroupCellLayout.Provider>;
+}
+
 export const BotGroupTimeline = memo(function BotGroupTimeline({
-  group, deviceId, online, identityFor, resolveMedia, resolveServerMedia, loadOlder, loadingOlder, continuing, planPending, onContinue, onPlanAction, onEditStep,
-  onMessageLayout, onLocateMessage, highlightId, onReply, onOpenThread, threadRootId, pending = EMPTY_PENDING, onPendingAction, onOpenDiagram, active = true,
-  onOpenTopic, onRevealShare, onShare, sharedReplies, readBefore, olderError, onRetrySource, onShareImage, selectedImages, imageShareBusy,
+  group, workRows = [], deviceId, online, identityFor, resolveMedia, resolveServerMedia, loadOlder, loadingOlder, continuing, planPending, onContinue, onPlanAction, onEditStep,
+  onMessageLayout, onLocateMessage, highlightId, onReply, onOpenThread, threadRootId, pending = EMPTY_PENDING, onPendingAction, onOpenDiagram, onChooseComputer, active = true,
+  onOpenTopic, onRevealShare, onShare, sharedReplies, readBefore, unreadBoundary, olderError, onRetrySource, onShareImage, selectedImages, imageShareBusy, onReact, onMentionBot,
 }: {
   group: BotGroupRemoteChatData;
+  workRows?: BotGroupWorkRow[];
   pending?: readonly DurableOutboxRecord[];
   onPendingAction?: (id: string, action: 'retry' | 'cancel' | 'dismiss-share') => void;
   deviceId: string;
@@ -971,7 +1258,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
   identityFor: BotGroupIdentityLookup;
   /** Reads a picture attached to a message from the computer. */
   resolveMedia: ResolveRemoteMediaFn;
-  resolveServerMedia?: (id: string, signal?: AbortSignal) => Promise<BotGroupAttachment>;
+  resolveServerMedia?: ResolveChatServerMedia;
   loadOlder?: () => void;
   loadingOlder?: boolean;
   continuing: boolean;
@@ -983,7 +1270,9 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
   onLocateMessage?: (id: string) => void;
   highlightId?: string;
   onReply?: (message: BotGroupMessageView) => void;
+  onMentionBot?: (botId: string) => void;
   onOpenThread?: (message: BotGroupMessageView) => void;
+  onChooseComputer?: () => void;
   onOpenDiagram?: (source: string, message: BotGroupMessageView) => void;
   active?: boolean;
   threadRootId?: string;
@@ -992,8 +1281,11 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
   onShare?: (messageId: string) => void;
   onRetrySource?: () => void;
   selectedImages?: string[]; imageShareBusy?: boolean; onShareImage?: (messageId: string) => void;
+  /** Adds or removes your reaction on a server group message; absent where reactions are not offered. */
+  onReact?: (messageId: string, emoji: string, present: boolean) => void;
   sharedReplies?: Record<string, { messageId: string; bySelf: boolean }>;
   readBefore?: string;
+  unreadBoundary?: BotGroupUnreadBoundary | null;
   olderError?: boolean;
 }) {
   const { t, i18n } = useTranslation();
@@ -1009,18 +1301,36 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
   const messages = useMemo(() => threadRootId
     ? [...(root ? [root] : []), ...group.messages.filter(message => message.threadRootId === threadRootId && !message.deleted), ...local.map(pendingChatMessage)]
     : [...group.messages, ...local.map(pendingChatMessage)], [group.messages, local, root, threadRootId]);
+  const { messages: displayMessages, joinedNamesByMessageId } = useMemo(
+    () => (threadRootId ? { messages, joinedNamesByMessageId: new Map<string, readonly string[]>() } : collapseBotGroupMemberJoined(messages)),
+    [messages, threadRootId],
+  );
+  const [expandedJoined, setExpandedJoined] = useState<{ groupId: string; ids: ReadonlySet<string> }>(() => ({ groupId: group.id, ids: new Set() }));
+  const expandedJoinedIds = expandedJoined.groupId === group.id ? expandedJoined.ids : undefined;
+  const toggleJoinedExpanded = useCallback((id: string) => {
+    setExpandedJoined(previous => {
+      const next = new Set(previous.groupId === group.id ? previous.ids : undefined);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return { groupId: group.id, ids: next };
+    });
+  }, [group.id]);
+  const timeline = useMemo(() => interleaveBotGroupWork(displayMessages.map(message => {
+    const receipt = pendingById.get(message.id)?.chat?.messageId;
+    return receipt ? { ...message, serverMessageId: receipt } : message;
+  }), workRows), [displayMessages, pendingById, workRows]);
   const [expandedRoot, setExpandedRoot] = useState(false);
   const planById = useMemo(() => new Map(group.plans.map((plan) => [plan.id, plan])), [group.plans]);
   const openPlan = openBotGroupPlan(group);
   const followUp = botGroupPlanFollowUp(openPlan);
-  const continueId = useMemo(() => continuableRoundEndId(messages, group.round), [messages, group.round]);
-  const timeGroups = useMemo(() => collectBotMessageTimeGroups(messages.map((message) => ({ clientId: message.id, createdAt: message.createdAt }))), [messages]);
+  const continueId = useMemo(() => continuableRoundEndId(displayMessages, group.round), [displayMessages, group.round]);
+  const timeGroups = useMemo(() => collectBotMessageTimeGroups(displayMessages.map((message) => ({ clientId: message.id, createdAt: message.createdAt }))), [displayMessages]);
   const allLabel = t('groupChat.mention.all');
   const allBotsLabel = t('groupChat.mention.allBots');
   // Message text retains the sender's language after another member changes UI locale.
   const broadcastLabels = useMemo(() => ({
     all: [allLabel, ...SUPPORTED_LOCALES.map(lng => appI18n.t('groupChat.mention.all', { lng }))],
-    bots: [allBotsLabel, ...SUPPORTED_LOCALES.map(lng => appI18n.t('groupChat.mention.allBots', { lng }))],
+    bots: [...LEGACY_BOT_GROUP_ALL_BOTS_LABELS, allBotsLabel, ...SUPPORTED_LOCALES.map(lng => appI18n.t('groupChat.mention.allBots', { lng }))],
   }), [allLabel, allBotsLabel]);
   const mentionLabels = useMemo(() => [...broadcastLabels.all, ...broadcastLabels.bots, ...group.members.flatMap(member =>
     [member.name, botGroupMentionDisplayName(member), member.nickname || member.displayName || member.name])], [broadcastLabels, group.members]);
@@ -1033,9 +1343,16 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
   const running = !threadRootId && group.round.status === 'running';
   const memberById = useMemo(() => new Map(group.members.map((member) => [member.botId, member])), [group.members]);
   const pendingFor = (planId: string | null) => planId && planPending?.planId === planId ? planPending.action : null;
-  const firstNew = readBefore === undefined ? undefined : messages.findIndex(message => message.threadRootId === threadRootId && message.isSelf === false
-    && message.kind === 'message' && BigInt(message.serverSequence ?? String(message.sequence)) > BigInt(readBefore));
-  const firstReply = messages.findIndex(message => message.threadRootId === threadRootId);
+  const firstNewId = useMemo(() => {
+    if (threadRootId) {
+      if (readBefore === undefined) return null;
+      const firstNew = messages.findIndex(message => message.threadRootId === threadRootId && message.isSelf === false
+        && message.kind === 'message' && BigInt(message.serverSequence ?? String(message.sequence)) > BigInt(readBefore));
+      const firstReply = messages.findIndex(message => message.threadRootId === threadRootId);
+      return firstNew >= 0 && firstNew > firstReply ? messages[firstNew]!.id : null;
+    }
+    return findFirstUnreadBotGroupMessageId(messages, unreadBoundary);
+  }, [messages, readBefore, threadRootId, unreadBoundary]);
   const threadBoundary = <View style={styles.threadBoundary} testID="botGroup.thread.separator">
     <View style={styles.threadMeta}>
       <Text style={styles.threadCaption}>{root?.replyCount !== undefined ? t('groupChat.thread.replyCount', { count: root.replyCount }) : t('groupChat.thread.replies')}</Text>
@@ -1045,14 +1362,18 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
     {olderError && loadOlder ? <MainWindowActionButton density="compact" action={{ label: t('groupChat.thread.retryOlder'), onPress: loadOlder, testID: 'botGroup.thread.retryOlder' }} /> : null}
     {messages.length === (root ? 1 : 0) ? <Text style={styles.threadEmpty} testID="botGroup.thread.empty">{t('groupChat.thread.empty')}</Text> : null}
   </View>;
-  return <>
+  const header = <>
     {threadRootId && !root ? <View testID="botGroup.thread.rootUnavailable">
       <Text style={styles.threadEmpty}>{t('groupChat.thread.rootUnavailable')}</Text>{threadBoundary}
     </View> : null}
     {!threadRootId && group.hasMoreBefore && loadOlder ? <MainWindowActionButton action={{ label: t('groupChat.server.loadOlder'), busy: loadingOlder, onPress: loadOlder, testID: 'botGroup.loadOlder' }} /> : !threadRootId && group.hasMoreBefore ? <Text style={styles.olderNote} testID="botGroup.olderOnComputer">{t('groupChat.timeline.olderOnComputer')}</Text> : null}
     {!threadRootId && messages.length === 0 && !running ? <MainWindowEmptyState centered testID="botGroup.empty"
       title={t('groupChat.timeline.emptyTitle')} copy={t('groupChat.timeline.emptyDescription')} /> : null}
-    {messages.map((message, index) => {
+  </>;
+  const renderEntry = ({ item: entry, index: timelineIndex }: { item: GroupTimelineEntry; index: number }) => {
+      if (entry.kind === 'work') return <View key={`work:${entry.value.key}`} testID="botGroup.work">{entry.value.node}</View>;
+      const message = entry.value;
+      const index = entry.index;
       const isRoot = message.id === threadRootId;
       const longRoot = isRoot && message.content.length > 600;
       const displayMessage = longRoot && !expandedRoot ? { ...message, content: `${message.content.slice(0, 600)}…` } : message;
@@ -1065,9 +1386,9 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
       const runningSince = stepStartedAt !== undefined && Number.isFinite(stepStartedAt) && stepStartedAt > 0 ? stepStartedAt : null;
       const queued = pendingById.get(message.id);
       const groupTime = timeGroups.get(message.id);
-      const previous = index > 0 ? messages[index - 1] : undefined;
+      const previous = index > 0 ? displayMessages[index - 1] : undefined;
       // G2: the same teammate speaking again inside one time group keeps its avatar and name once.
-      const continued = previous?.id !== threadRootId && groupTime === undefined && message.kind === 'message' && message.authorKind === 'bot'
+      const continued = timeline[timelineIndex - 1]?.kind !== 'work' && message.id !== firstNewId && previous?.id !== threadRootId && groupTime === undefined && message.kind === 'message' && message.authorKind === 'bot'
         && previous?.kind === 'message' && previous.authorKind === 'bot' && previous.authorBotId === message.authorBotId;
       const posted = pending.find(row => row.chat?.messageId === message.id && row.chat.shareToMain?.state === 'sent')?.chat?.shareToMain;
       const shared = posted ? { messageId: posted.messageId ?? null, bySelf: true } : sharedReplies?.[message.id];
@@ -1079,15 +1400,22 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
             onQuote={onReply && isBotGroupMessageQuotable(message) ? () => onReply(message) : undefined}
             onThread={onOpenThread && !message.threadRootId ? () => onOpenThread(message) : undefined}
             onShare={onShare && !isRoot && message.threadRootId ? () => onShare(message.id) : undefined}
-            shared={shared} onReveal={revealShare} />;
+            shared={shared} onReveal={revealShare} reactionGroupId={onReact ? group.id : undefined} onReact={onReact} />;
+      const readOnly = !!group.archived || !!group.dissolvedAt;
       const key = rowKey(message.id);
       const selectable = selectedImages && !queued && message.kind === 'message' && !message.deleted
         && (!message.threadShare || message.threadShare.status === 'available');
       const messageRow = <>
         {!threadRootId && groupTime !== undefined ? <Text style={styles.time}>{formatBotMessageGroupTime(groupTime, i18n.language)}</Text> : null}
-        {firstNew !== undefined && index === firstNew && firstNew > firstReply ? <View style={styles.newReplyBoundary}><View style={styles.newReplyLine} /><Text style={styles.newReplyDivider}>{t('groupChat.thread.newRepliesDivider')}</Text></View> : null}
+        {message.id === firstNewId && (
+          <View style={styles.unreadBoundary} testID="botGroup.newMessagesDivider">
+            {!threadRootId && <View style={styles.unreadLine} />}
+            <Text style={styles.unreadLabel}>{t('groupChat.newMessagesBoundary')}</Text>
+            <View style={styles.unreadLine} />
+          </View>
+        )}
         <CompanionEntering id={key} createdAt={message.createdAt} kind={message.authorKind === 'user' ? 'send' : 'reply'}>
-        <BotGroupTimelineItem groupId={group.id} footer={selectedImages || queued || message.kind !== 'message' || message.deleted ? undefined : <View style={[styles.messageFooter, ownMessage && styles.ownMessageFooter]}>
+        <BotGroupTimelineItem onChooseComputer={group.assistantComputers && !group.assistantDeviceId ? onChooseComputer : undefined} groupId={group.id} historyRevision={group.historyRevision} footer={selectedImages || queued || message.kind !== 'message' || message.deleted ? undefined : <View style={[styles.messageFooter, ownMessage && styles.ownMessageFooter]}>
         {onOpenThread && !message.threadRootId && !message.threadShare ?
           <BotGroupThreadEntry message={message} identityFor={identityFor} onPress={() => onOpenThread(message)} />
         : null}
@@ -1098,8 +1426,11 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
         {shared ?
           <BotGroupThreadPosted messageId={message.id} shared={shared} onPress={revealShare} />
         : null}
+        {onReact ? <BotGroupMessageReactions groupId={group.id} message={message} align={ownMessage ? 'right' : 'left'}
+          disabled={readOnly || !online} onReact={onReact} /> : null}
         {actions}
         </View>} topic={!!threadRootId} isRoot={isRoot} active={active} interactive={!selectedImages && (!longRoot || expandedRoot)} onOpenDiagram={onOpenDiagram ? source => onOpenDiagram(source, message) : undefined} onRetrySource={onRetrySource} message={displayMessage} continued={continued} member={message.authorBotId ? memberById.get(message.authorBotId) : undefined}
+          onMentionBot={onMentionBot}
           quoteDisplay={message.quote ? resolveBotGroupQuote(message.quote, messages) : undefined}
           onLocateQuote={message.quote && onLocateMessage ? () => onLocateMessage(message.quote!.messageId) : undefined}
           members={group.members} deviceId={deviceId} online={online} identityFor={identityFor} mentionLabels={mentionLabels}
@@ -1117,13 +1448,15 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
             && openPlan?.id === message.planId && openPlan.kind === 'work' && openPlan.canManage === true
             && openPlan.canSetAutoContinue === true ? on => onPlanAction('auto-continue', openPlan.id, openPlan.revision, on) : undefined}
           onPlanAction={(action) => { if (message.planId) onPlanAction(action, message.planId, planById.get(message.planId)?.revision); }}
-          onEditStep={(step, action, botId) => { if (message.planId) onEditStep(message.planId, step, action, botId, planById.get(message.planId)?.revision); }} />
+          onEditStep={(step, action, botId) => { if (message.planId) onEditStep(message.planId, step, action, botId, planById.get(message.planId)?.revision); }}
+          joinedNames={joinedNamesByMessageId.get(message.id)}
+          joinedExpanded={expandedJoinedIds?.has(message.id)}
+          onToggleJoinedExpanded={joinedNamesByMessageId.has(message.id) ? () => toggleJoinedExpanded(message.id) : undefined} />
         </CompanionEntering>
         {longRoot ? <MainWindowActionButton density="compact" action={{ label: t(expandedRoot ? 'groupChat.thread.collapseRoot' : 'groupChat.thread.expandRoot'), onPress: () => setExpandedRoot(value => !value), testID: 'botGroup.thread.expandRoot' }} /> : null}
         {isRoot ? threadBoundary : null}
       </>;
-      return <View key={key} testID={`botGroup.row.${message.id}`} style={[styles.item, highlightId === message.id && styles.locatedMessage]}
-        onLayout={event => onMessageLayout?.(message.id, event.nativeEvent.layout.y, event.nativeEvent.layout.height)}>
+      return <View key={key} style={[styles.item, highlightId === message.id && styles.locatedMessage]}>
         {selectable ? <ShareMessageCheckbox clientId={message.id} disabled={imageShareBusy} fill>
           <View style={styles.flex}>{messageRow}</View>
         </ShareMessageCheckbox> : messageRow}
@@ -1134,8 +1467,8 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
         </View> : null}
 
       </View>;
-    })}
-    <BotGroupMentionIdentity member={mentionedMember} anchor={mentioned?.anchor ?? null} deviceId={deviceId} onClose={() => setMentioned(null)} />
+  };
+  const footer = <>
     {!threadRootId && !group.archived && !group.dissolvedAt && openPlan && openPlan.canManage !== false && followUp ? <View style={styles.indented}>
       <BotGroupPlanFollowUpRow plan={openPlan} followUp={followUp} identityFor={identityFor} deviceId={deviceId} online={online}
         pending={pendingFor(openPlan.id)}
@@ -1144,14 +1477,23 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
         onEnd={() => onPlanAction('dismiss', openPlan.id, openPlan.revision)} />
     </View> : null}
   </>;
+  return <BotGroupProcessCacheProvider active={active} scope={JSON.stringify([deviceId, group.id, threadRootId, group.members.filter(member => member.isOwned).map(member => member.botId)])}>
+    <BotGroupVirtualList data={timeline} firstNewId={firstNewId} keyExtractor={entry => entry.kind === 'work' ? `work:${entry.value.key}` : rowKey(entry.value.id)} renderItem={renderEntry}
+      header={header} footer={footer} onMessageLayout={onMessageLayout} />
+    <BotGroupMentionIdentity member={mentionedMember} anchor={mentioned?.anchor ?? null} deviceId={deviceId} onClose={() => setMentioned(null)} />
+  </BotGroupProcessCacheProvider>;
 });
 
 function BotGroupTimelineItem({
-  groupId, message, footer, topic = false, isRoot = false, onRetrySource, continued = false, quoteDisplay, onLocateQuote, member, members, deviceId, online, identityFor, mentionLabels, mentionContext, resolveMedia, resolveServerMedia, canContinue, continuing, onContinue,
-  plan, planMessages, runningSince, planActionable, planReassignable, planPending, onPlanAction, onEditStep, onPlanAutoContinue, onOpenDiagram, interactive = true, active = true,
+  groupId, historyRevision, message, footer, topic = false, isRoot = false, onRetrySource, continued = false, quoteDisplay, onLocateQuote, member, members, deviceId, online, identityFor, mentionLabels, mentionContext, resolveMedia, resolveServerMedia, canContinue, continuing, onContinue,
+  plan, planMessages, runningSince, planActionable, planReassignable, planPending, onPlanAction, onEditStep, onPlanAutoContinue, onOpenDiagram, onChooseComputer, onMentionBot, interactive = true, active = true,
+  joinedNames, joinedExpanded = false, onToggleJoinedExpanded,
 }: {
+  onChooseComputer?: () => void;
   groupId: string;
+  historyRevision?: string;
   onOpenDiagram?: (source: string) => void;
+  onMentionBot?: (botId: string) => void;
   interactive?: boolean;
   active?: boolean;
   message: BotGroupMessageView;
@@ -1171,7 +1513,7 @@ function BotGroupTimelineItem({
   mentionLabels: readonly string[];
   mentionContext: BotGroupMentionContext;
   resolveMedia: ResolveRemoteMediaFn;
-  resolveServerMedia?: (id: string, signal?: AbortSignal) => Promise<BotGroupAttachment>;
+  resolveServerMedia?: ResolveChatServerMedia;
   canContinue: boolean;
   continuing: boolean;
   onContinue(): void;
@@ -1185,6 +1527,9 @@ function BotGroupTimelineItem({
   onPlanAction(action: 'start' | 'dismiss'): void;
   onPlanAutoContinue?: (on: boolean) => void;
   onEditStep(step: BotGroupPlanStepView, action: 'reassign' | 'remove' | 'skip', botId?: string): void;
+  joinedNames?: readonly string[];
+  joinedExpanded?: boolean;
+  onToggleJoinedExpanded?: () => void;
 }) {
   const { t } = useTranslation();
   const visible = useMessageListItemVisible(message.id);
@@ -1192,6 +1537,8 @@ function BotGroupTimelineItem({
   const richContentActive = active && (!visibility || visible);
   const styles = useThemedStyles(makeStyles);
   const { colors: userBubbleColors } = useUserBubbleAppearance();
+  const { selected: wallpaper } = useWallpaper();
+  const { colors, mode } = useTheme();
   if (message.kind === 'round-end') {
     return <BotGroupDivider testID="botGroup.roundEnd">
       <Text style={styles.dividerText}>{t('groupChat.timeline.roundEnded')}</Text>
@@ -1202,9 +1549,37 @@ function BotGroupTimelineItem({
   if (message.kind === 'plan-end') return <BotGroupPlanEndDivider stepCount={plan ? plan.steps.length : null} />;
   if (message.kind === 'notice' || (message.authorKind === 'system' && message.kind !== 'plan')) {
     const name = message.authorName.trim() || member?.name || '';
-    if (isBotGroupCapabilityNoticeCode(message.capabilityNoticeCode)) return <Text style={styles.capabilityNotice} testID="botGroup.notice">{t(`groupChat.notice.capability.${message.capabilityNoticeCode}`, { name })}</Text>;
+    if (isBotGroupCapabilityNoticeCode(message.capabilityNoticeCode)) return <View>
+      <Text style={styles.capabilityNotice} testID="botGroup.notice">{t(`groupChat.notice.capability.${message.capabilityNoticeCode}`, { name })}</Text>
+      {message.canChooseAssistantDevice && onChooseComputer && interactive ? <MainWindowActionButton density="compact"
+        action={{ label: t('groupChat.groupSettings.chooseComputer'), onPress: onChooseComputer, testID: 'botGroup.notice.chooseComputer' }} /> : null}
+    </View>;
     if (isBotGroupRuntimeFailureCode(message.runtimeFailureCode)) {
       return <BotGroupRuntimeFailureNotice key={message.id} code={message.runtimeFailureCode} reason={message.runtimeFailureReason} name={name} />;
+    }
+    if (message.noticeCode === 'member-joined' && joinedNames && joinedNames.length >= 2) {
+      const separator = t('groupChat.memberSeparator');
+      const fullText = t('groupChat.notice.memberJoinedList', { names: joinedNames.join(separator) });
+      if (joinedNames.length <= BOT_GROUP_JOIN_SUMMARY_NAMES) {
+        return <Text style={styles.notice} testID="botGroup.notice">{fullText}</Text>;
+      }
+      const summaryText = t('groupChat.notice.memberJoinedSummary', {
+        names: joinedNames.slice(0, BOT_GROUP_JOIN_SUMMARY_NAMES).join(separator),
+        others: joinedNames.length - BOT_GROUP_JOIN_SUMMARY_NAMES,
+      });
+      return <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: joinedExpanded }}
+        hitSlop={BOT_GROUP_COMPACT_HIT_SLOP}
+        onPress={onToggleJoinedExpanded}
+        testID="botGroup.notice.joinedSummary"
+        style={({ pressed }) => [styles.joinedNoticeButton, joinedExpanded && styles.joinedNoticeButtonExpanded, pressed && styles.joinedNoticeButtonPressed]}
+      >
+        <Text style={[styles.notice, styles.joinedNoticeText]} testID="botGroup.notice">{joinedExpanded ? fullText : summaryText}</Text>
+        {joinedExpanded
+          ? <ChevronUp size={iconSize.xs} color={colors.textTertiary} strokeWidth={iconStroke.regular} />
+          : <ChevronDown size={iconSize.xs} color={colors.textTertiary} strokeWidth={iconStroke.regular} />}
+      </Pressable>;
     }
     const variant = botGroupNoticeVariant(message.noticeCode, message.planId !== null);
     return <Text style={styles.notice} testID="botGroup.notice">{variant ? t(`groupChat.notice.${variant}`, { name }) : message.content}</Text>;
@@ -1221,7 +1596,7 @@ function BotGroupTimelineItem({
   const attachments = authoredShare?.attachments ?? message.attachments ?? [];
   const renderAttachments = (align: 'left' | 'right') => {
     if (!attachments.length) return null;
-    return <BotGroupMessageAttachments messageId={authoredShare?.messageId ?? message.id} attachments={attachments}
+    return <BotGroupMessageAttachments messageId={authoredShare?.messageId ?? message.id} roomId={groupId} historyRevision={historyRevision} attachments={attachments}
       align={align} onResolveRemoteMedia={resolveMedia} resolveServerMedia={resolveServerMedia} />;
   };
   const shareFooter = authoredShare ? <>
@@ -1239,6 +1614,7 @@ function BotGroupTimelineItem({
           {bubble ? <View style={[
             styles.userBubble,
             compact && styles.userBubbleCompact,
+            wallpaper !== 'none' && { backgroundColor: wallpaperRaisedFill(colors.surfaceElevated, mode) },
             userBubbleColors && { backgroundColor: userBubbleColors.background, borderColor: userBubbleColors.border },
           ]} testID="botGroup.message.userBubble">
             {quoteDisplay ? <View style={styles.userQuote}>
@@ -1265,18 +1641,27 @@ function BotGroupTimelineItem({
   </View>;
   // Server plans retain the human creator as author, but the card belongs to its organizer.
   const isPlanCard = message.kind === 'plan';
+  const isOtherHuman = !isPlanCard && message.authorKind === 'user' && message.isSelf === false;
   const organizer = isPlanCard ? members.find(candidate => candidate.botId === plan?.organizerBotId) : undefined;
+  const authorDisplayName = isPlanCard
+    ? (organizer ? botGroupMentionDisplayName(organizer) : plan?.organizerName || '')
+    : (member && !member.assistant && message.authorKind !== 'system' ? botGroupMentionDisplayName(member) : '') || message.authorName || member?.name || '';
   const author = isPlanCard
-    ? identityFor(plan?.organizerBotId ?? '', organizer?.name || plan?.organizerName || '')
-    : identityFor(message.authorBotId ?? '', message.authorName || member?.name || '');
+    ? identityFor(plan?.organizerBotId ?? '', authorDisplayName)
+    : identityFor(message.authorBotId ?? '', authorDisplayName);
   if (isPlanCard || message.maskAttribution) continued = false;
   return <View style={[styles.botRow, continued && styles.botRowContinued]} testID={isPlanCard ? 'botGroup.message.plan' : 'botGroup.message.bot'}>
-    {continued ? <View style={styles.avatarSpacer} /> : <View style={styles.avatarSlot}>
-      {message.maskAttribution ? <GroupMaskAvatar {...message.maskAttribution} deviceId={deviceId} /> : <BotGroupAvatar deviceId={deviceId} identity={author} size={BOT_GROUP_MESSAGE_AVATAR_SIZE} online={online} />}
-    </View>}
+    {continued ? <View style={styles.avatarSpacer} /> : message.maskAttribution
+      ? <View style={styles.avatarSlot}><GroupMaskAvatar {...message.maskAttribution} deviceId={deviceId} /></View>
+      : <BotGroupAuthorAvatar style={styles.avatarSlot} deviceId={deviceId} identity={author} online={online}
+        member={member} onMention={message.kind === 'message' && message.authorKind === 'bot' && !message.deleted ? onMentionBot : undefined} />}
     <View style={styles.botColumn}>
       {continued ? null : <View style={[styles.authorRow, topic && styles.topicAuthorRow]}>
-        <Text numberOfLines={1} style={styles.authorName}>{author.name}</Text>
+        <Text numberOfLines={1} style={styles.authorName}>{authorDisplayName || author.name}</Text>
+        {isOtherHuman && member?.external === true ? <BotGroupExternalBadge /> : null}
+        {isOtherHuman && member?.department ? <View style={styles.departmentPill} testID="botGroup.author.department">
+          <Text numberOfLines={1} style={styles.departmentText}>{member.department}</Text>
+        </View> : null}
         {topic ? <Text style={styles.threadCaption}>{new Date(message.createdAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</Text> : null}
         {isRoot ? <Text style={styles.threadCaption}>{t('groupChat.thread.root')}</Text> : null}
         {isPlanCard && plan?.kind !== 'talk' ? <BotGroupOrganizerTag /> : null}
@@ -1289,7 +1674,7 @@ function BotGroupTimelineItem({
           {quoteDisplay ? <BotGroupQuote display={quoteDisplay} onPress={onLocateQuote} /> : null}
           <View style={styles.botMessageContent}>
             {renderAttachments('left')}
-            {message.threadShare && !authoredShare ? <BotGroupThreadShare messageId={message.id} messageKey={`group:${deviceId}:${groupId}:${message.threadShare.messageId}`} active={richContentActive} interactive={interactive} onOpenDiagram={onOpenDiagram} onRetry={onRetrySource} share={message.threadShare} mentionContext={contentMentionContext} resolveMedia={resolveMedia} resolveServerMedia={resolveServerMedia} />
+            {message.threadShare && !authoredShare ? <BotGroupThreadShare groupId={groupId} historyRevision={historyRevision} messageId={message.id} messageKey={`group:${deviceId}:${groupId}:${message.threadShare.messageId}`} active={richContentActive} interactive={interactive} onOpenDiagram={onOpenDiagram} onRetry={onRetrySource} share={message.threadShare} mentionContext={contentMentionContext} resolveMedia={resolveMedia} resolveServerMedia={resolveServerMedia} />
               : content.trim() ? <BotGroupMarkdownText readOnly={!!message.threadShare} messageId={message.id} messageKey={`group:${deviceId}:${groupId}:${message.id}`} richContent active={richContentActive} interactive={interactive} onOpenDiagram={onOpenDiagram} content={content} authorKind={message.authorKind} mentionContext={contentMentionContext} /> : null}
           </View>
           {/* A task this teammate started from the group; mine is live, another owner's is a snapshot.
@@ -1336,9 +1721,9 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   shareDeliveries: { maxHeight: 160, flexGrow: 0 },
   sharePending: { paddingHorizontal: spacing.md, paddingVertical: spacing.sm, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
   threadLine: { flex: 1, height: StyleSheet.hairlineWidth, backgroundColor: colors.border },
-  newReplyBoundary: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
-  newReplyLine: { flex: 1, height: 0.5, backgroundColor: colors.threadUnreadDivider },
-  newReplyDivider: { color: colors.threadUnreadDivider, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular },
+  unreadBoundary: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  unreadLine: { flex: 1, height: 1, backgroundColor: colors.botUnread, opacity: 0.3 },
+  unreadLabel: { ...textStyles.unreadDivider, color: colors.botUnread },
   threadMeta: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: spacing.sm },
   threadCaption: { color: colors.textTertiary, fontSize: typeScale.caption, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular },
   threadEmpty: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular, paddingVertical: spacing.sm },
@@ -1354,6 +1739,10 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   time: { color: colors.textTertiary, fontSize: typeScale.caption, lineHeight: lineHeight.caption, textAlign: 'center' },
   capabilityNotice: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, textAlign: 'center' },
   notice: { color: colors.textTertiary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, textAlign: 'center' },
+  joinedNoticeButton: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', alignSelf: 'center', gap: spacing.xs, maxWidth: '88%', paddingHorizontal: spacing.sm, paddingVertical: 2 },
+  joinedNoticeButtonExpanded: { flexDirection: 'column', gap: 2 },
+  joinedNoticeButtonPressed: { opacity: 0.65 },
+  joinedNoticeText: { flexShrink: 1 },
   dividerText: { flexShrink: 1, color: colors.textTertiary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, textAlign: 'center' },
   userRow: { flexDirection: 'row', justifyContent: 'flex-end' },
   // Full width so the bubble keeps its 86% cap and attachments their own size limits.
@@ -1371,4 +1760,8 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   topicAuthorRow: { alignItems: 'baseline' },
   authorRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: BOT_GROUP_MESSAGE_AVATAR_SIZE },
   authorName: { flexShrink: 1, color: colors.textPrimary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.regular },
+  departmentPill: { flexShrink: 1, maxWidth: 160, borderRadius: radius.pill, paddingHorizontal: spacing.xs + 2, backgroundColor: colors.surfaceChip },
+  departmentText: { color: colors.textSecondary, fontSize: typeScale.micro, lineHeight: lineHeight.micro, fontWeight: fontWeight.medium },
+  threadsButtonIcon: { position: 'relative', alignItems: 'center', justifyContent: 'center' },
+  threadsButtonDot: { position: 'absolute', top: -1, right: -2, width: 6, height: 6, borderRadius: radius.pill, backgroundColor: colors.botUnread },
 });

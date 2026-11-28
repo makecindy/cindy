@@ -150,6 +150,8 @@ export interface ThemeColors {
   warningFg: string;
   /** 额度黄（剩余不超过 30%，@cindy/maker-shared/quota-level）；仅额度使用，双模式同值。 */
   quotaBarWarn: string;
+  /** Normal liquid in the widget-style quota tubes, shared with WidgetPalette.plenty. */
+  quotaWidgetPlenty: string;
   /** 额度红（剩余不超过 10%）#EF4444，与 Desktop --quota-bar-crit、Mac 面板、iPhone 组件同值。 */
   quotaBarCrit: string;
   /** 会话状态点 — 等待用户回复/选择(TapTap 蓝,对齐桌面 --card-status-awaiting 与灵动岛 needs-interaction) */
@@ -166,11 +168,9 @@ export interface ThemeColors {
   permAutoAccent: string;
   /**
    * 伙伴列表未读点(信息蓝 #417CDD,L=D 同值)。对齐桌面 `--bot-unread-bg`(DESIGN.md「Bot Unread Badge」):
-   * 表示 IM 未读语义,用于伙伴列表行(伙伴与群聊)及群内话题入口的未读提示,不是 CTA、不是状态色,不得挪作他用。
+   * 表示 IM 未读语义,用于伙伴列表行(伙伴与群聊)、群内话题入口的未读提示和时间线未读分割线,不是 CTA、不是状态色,不得挪作他用。
    */
   botUnread: string;
-  /** 话题内新回复分界线及标签；列表与摘要继续使用 botUnread。 */
-  threadUnreadDivider: string;
   /**
    * PR 已合并图标色(焦点蓝 #417CDD,L=D 同值)。对齐桌面 PR_STATUS_COLOR.merged = `--focus-ring`;
    * 只用于 PR 状态图标,不得挪作他用。其余 PR 状态复用 statusDone / statusError / textTertiary。
@@ -486,13 +486,13 @@ export const lightColors: ThemeColors = {
   statusAccent: '#EA6B17',
   warningFg: '#F3A115',
   quotaBarWarn: '#F3A115',
+  quotaWidgetPlenty: '#14B8A6',
   quotaBarCrit: '#EF4444',
   statusAwaiting: '#19D2C1',
   statusError: '#D91F37',
   statusDone: '#2AAE5B',
   permAutoAccent: '#417CDD',
   botUnread: '#417CDD',
-  threadUnreadDivider: '#D91F37',
   prMerged: '#417CDD',
   errorText: '#0F0F0F',
   destructive: '#f43d3f',
@@ -587,13 +587,13 @@ export const darkColors: ThemeColors = {
   statusAccent: '#EA6B17',
   warningFg: '#F3A115',
   quotaBarWarn: '#F3A115',
+  quotaWidgetPlenty: '#2DD4BF',
   quotaBarCrit: '#EF4444',
   statusAwaiting: '#19D2C1',
   statusError: '#D91F37',
   statusDone: '#2AAE5B',
   permAutoAccent: '#417CDD',
   botUnread: '#417CDD',
-  threadUnreadDivider: '#FF667A',
   prMerged: '#417CDD',
   errorText: '#EDEDED',
   destructive: '#f43d3f',
@@ -620,6 +620,94 @@ export const palettes: Record<ThemeMode, ThemeColors> = {
 };
 
 // —— 以下为主题无关(light / dark 一致)的不变量阶梯 ——
+
+/** Fixed pigments sampled for each physical keyboard. App appearance only affects the software keyboard. */
+export const retroKeyboardMaterials = {
+  iceblue: {
+    ink: '#354c55',
+    secondaryInk: '#495e68',
+    wellTint: 'rgba(179, 197, 201, 0.88)',
+    contact: 'rgba(65, 86, 96, 0.40)',
+    skirtLight: '#edf3f3',
+    skirtMid: '#c0ced2',
+    skirtShade: '#9aaeb5',
+    skirtFoot: '#81969e',
+    faceShade: '#cad7da',
+    face: '#e9eff0',
+    faceLight: '#f4f7f6',
+    modifierTint: 'transparent',
+  },
+  ivory: {
+    ink: '#483d30',
+    secondaryInk: '#615546',
+    wellTint: 'rgba(128, 111, 83, 0.52)',
+    contact: 'rgba(62, 50, 33, 0.50)',
+    skirtLight: '#eee4cf',
+    skirtMid: '#c2b398',
+    skirtShade: '#a49479',
+    skirtFoot: '#8a7b62',
+    faceShade: '#d2c5ad',
+    face: '#e7dcc6',
+    faceLight: '#f3ead6',
+    modifierTint: 'rgba(116, 90, 51, 0.14)',
+  },
+  platinum: {
+    ink: '#3d3e3b',
+    secondaryInk: '#555852',
+    wellTint: 'rgba(122, 122, 114, 0.63)',
+    contact: 'rgba(54, 55, 49, 0.48)',
+    skirtLight: '#e1e1d8',
+    skirtMid: '#b9b9ae',
+    skirtShade: '#97998d',
+    skirtFoot: '#7c7e75',
+    faceShade: '#c0c2b7',
+    face: '#d9dad1',
+    faceLight: '#e9eae1',
+    modifierTint: 'rgba(70, 75, 60, 0.13)',
+  },
+  powerbook: {
+    ink: '#ece5d9',
+    secondaryInk: '#d0cabd',
+    wellTint: 'rgba(57, 54, 57, 0.48)',
+    contact: 'rgba(15, 14, 18, 0.75)',
+    skirtLight: '#5c5b60',
+    skirtMid: '#39383d',
+    skirtShade: '#2e2c31',
+    skirtFoot: '#232226',
+    faceShade: '#414045',
+    face: '#504e53',
+    faceLight: '#626065',
+    modifierTint: 'transparent',
+  },
+  thinkpad: {
+    ink: '#e4e6df',
+    secondaryInk: '#adc3cd',
+    wellTint: 'rgba(33, 35, 37, 0.47)',
+    contact: 'rgba(5, 8, 10, 0.85)',
+    skirtLight: '#45484b',
+    skirtMid: '#292b2e',
+    skirtShade: '#1b1e20',
+    skirtFoot: '#161819',
+    faceShade: '#292b2c',
+    face: '#333638',
+    faceLight: '#45484a',
+    modifierTint: 'transparent',
+  },
+  macbook: {
+    ink: '#edf0ef',
+    secondaryInk: '#c6cdce',
+    wellTint: '#a1a3a3',
+    contact: 'rgba(36, 39, 40, 0.68)',
+    skirtLight: '#4a4c4d',
+    skirtMid: '#313335',
+    skirtShade: '#242628',
+    skirtFoot: '#1c1e20',
+    faceShade: '#303234',
+    face: '#343638',
+    faceLight: '#414345',
+    modifierTint: 'transparent',
+  },
+} as const;
 
 /** 间距阶梯,基数 4。 */
 export const spacing = {
@@ -721,6 +809,7 @@ export const fontWeight = {
  * 非标准配对(如 subtitle 字号 + listTitle 行高)手动组合两个 token,但禁止字面量。
  */
 export const textStyles = {
+  unreadDivider: { fontSize: typeScale.micro, lineHeight: lineHeight.micro, fontWeight: fontWeight.medium, letterSpacing: typeScale.micro * 0.08 },
   micro: { fontSize: typeScale.micro, lineHeight: lineHeight.micro },
   caption: { fontSize: typeScale.caption, lineHeight: lineHeight.caption },
   footnote: { fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
@@ -760,10 +849,12 @@ export const iconSize = {
 
 /**
  * lucide 图标 strokeWidth 阶梯。收敛前仓库里散落 14 种碎片值(1.5~3),
- * 视觉上无法区分意图;收敛为四档:thin(大圆形图标的轻盈描边)、
+ * 通用控件收敛为四档;project 保留项目身份图标的独立描边。thin(大圆形图标的轻盈描边)、
  * regular(默认,lucide 出厂值)、medium(选中态 Check 等强调)、bold(微图标增粗保清晰)。
  */
 export const iconStroke = {
+  /** Project glyphs retain the approved light stroke at small title sizes. */
+  project: 1.6,
   thin: 1.75,
   regular: 2,
   medium: 2.2,
@@ -846,6 +937,8 @@ export const motionDuration = {
   exit: 150,
   /** 功能性 loading spinner 完整一圈(§14.4 窄例外) */
   spinnerCycle: 1000,
+  /** Desktop 流式正文逐词淡入时长(§14.4 窄例外;双端 token 同构,移动端不消费) */
+  streamWord: 500,
   /** Desktop 侧栏溢出标题每个可视宽度的阅读时长(双端 token 同构,移动端不消费) */
   sidebarTitleMarqueePerViewport: 2400,
 } as const;

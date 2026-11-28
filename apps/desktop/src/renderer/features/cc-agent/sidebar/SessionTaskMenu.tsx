@@ -18,11 +18,15 @@ import {
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
+import { readInstalledGhostsSnapshot } from '@/cindy-brain/useInstalledGhosts';
+import { declaredGhostControlPoints } from '../../../../shared/ghost';
+import { isRuntimePluginPoint } from '../../../../shared/pluginRuntime';
 import { sharedTaskErrorKey } from '@/features/device-link/sharedTaskCompatibility';
 import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  DropdownMenuShortcut,
   DropdownMenuSub,
   DropdownMenuSubTrigger,
   DropdownMenuSubContent,
@@ -34,14 +38,22 @@ import {
   moveRemoteTaskProject,
   type TaskMoveDestination,
 } from './TaskMoveSubmenu';
+import { SessionSnoozeCustomDialog, SessionSnoozeSubmenu, type SnoozeAction } from './SessionSnoozeAction';
 import { TaskMigrationDialog } from './TaskMigrationDialog';
+import { TaskRuntimePluginsDialog } from './TaskRuntimePluginsDialog';
 import { setSessionNotificationsMuted } from './sessionNotificationMute';
 import { MENU_ITEM_CLASS, MENU_ROW_CLASS } from './menuStyles';
+import { readPluginUiEntries, PluginUiSessionMenuItems } from '@/cindy-brain/PluginUiContributions';
+
+// Native window dragging ignores portal stacking. Leave 8px below the 50px drag
+// strip so the first item remains clickable when a tall menu flips upward.
+const TASK_MENU_COLLISION_PADDING = { top: 58, right: 8, bottom: 8, left: 8 };
 
 interface Props {
   session: Session;
   open: boolean;
   writeBlocked: boolean;
+  snoozeAction?: SnoozeAction;
   sideOffset?: number;
   returnFocus: () => void;
   onRename: () => void;
@@ -50,21 +62,26 @@ interface Props {
   onUnarchive: () => void;
   onDelete: () => void;
   onOpenInNewWindow: () => void;
+  openInNewWindowShortcut?: string;
   move: ReactNode;
   tags: ReactNode;
   copy: ReactNode;
   exportShare: ReactNode;
+  /** Optional top notice (e.g. out-of-window hydration loading/retry) rendered only when present. */
+  statusNotice?: ReactNode;
 }
 
-type SharingDialog =
+type TaskMenuDialog =
+  | { kind: 'custom-snooze' }
   | { kind: 'manage' }
   | { kind: 'migration'; destination?: TaskMoveDestination }
   | { kind: 'browse-project' }
+  | { kind: 'runtime-plugins' }
   | SharedTaskExitTarget;
 
 /** One menu order for the header, text rows and cards. Keep row-specific action handlers. */
 export function SessionTaskMenu(props: Props) {
-  const [dialog, setDialog] = useState<SharingDialog | null>(null);
+  const [dialog, setDialog] = useState<TaskMenuDialog | null>(null);
   // Do not mount sharing controls for every idle sidebar row.
   if (!props.open && !dialog) return null;
   return <ActiveSessionTaskMenu {...props} dialog={dialog} setDialog={setDialog} />;
@@ -74,6 +91,7 @@ function ActiveSessionTaskMenu({
   session,
   open,
   writeBlocked,
+  snoozeAction,
   sideOffset = 4,
   returnFocus,
   onRename,
@@ -82,15 +100,17 @@ function ActiveSessionTaskMenu({
   onUnarchive,
   onDelete,
   onOpenInNewWindow,
+  openInNewWindowShortcut,
   move,
   tags,
   copy,
   exportShare,
+  statusNotice,
   dialog,
   setDialog,
 }: Props & {
-  dialog: SharingDialog | null;
-  setDialog: (dialog: SharingDialog | null) => void;
+  dialog: TaskMenuDialog | null;
+  setDialog: (dialog: TaskMenuDialog | null) => void;
 }) {
   const { t } = useTranslation();
   const { dataOwnerId } = useAuth();
@@ -194,7 +214,7 @@ function ActiveSessionTaskMenu({
       });
     else setDialog({ kind: 'manage' });
   };
-  const dismissSharing = () => {
+  const dismissDialog = () => {
     setDialog(null);
     // Restore the row after the confirmation's focus scope has unmounted.
     requestAnimationFrame(returnFocus);
@@ -202,9 +222,21 @@ function ActiveSessionTaskMenu({
   const archived = session.status === 'archived';
   const empty = isEmptyDraftSession(session);
   const ownerActionsBlocked = writeBlocked || guest;
+  const canSnooze = snoozeAction && !archived && !ownerActionsBlocked;
+  useEffect(() => {
+    if (!canSnooze && dialog?.kind === 'custom-snooze') setDialog(null);
+  }, [canSnooze, dialog, setDialog]);
+  const showRuntimePlugins = !session.deviceLinkDeviceId && (
+    session.runtimePluginsSelected === true || readInstalledGhostsSnapshot().some(ghost =>
+      declaredGhostControlPoints(ghost.manifest).some(isRuntimePluginPoint))
+  );
+  const pluginActions = !guest && !session.deviceLinkDeviceId ? readPluginUiEntries('session.menu') : [];
   const item = (key: string, action: () => void, disabled = false) => (
     <DropdownMenuItem className={MENU_ITEM_CLASS} disabled={disabled} onSelect={action}>
       {t(`ccAgent.sidebar.sessionMenu.${key}`)}
+      {key === 'openInNewWindow' && openInNewWindowShortcut ? (
+        <DropdownMenuShortcut aria-hidden>{openInNewWindowShortcut}</DropdownMenuShortcut>
+      ) : null}
     </DropdownMenuItem>
   );
   const separator = <DropdownMenuSeparator />;
@@ -218,115 +250,139 @@ function ActiveSessionTaskMenu({
       <DropdownMenuContent
         align="start"
         sideOffset={sideOffset}
-        className="min-w-32 overflow-hidden"
+        collisionPadding={TASK_MENU_COLLISION_PADDING}
+        className="flex max-h-[var(--radix-dropdown-menu-content-available-height)] min-w-32 flex-col"
         onClick={(event) => event.stopPropagation()}
         onCloseAutoFocus={(event) => {
           if (dialog) event.preventDefault();
         }}
       >
-        {!guest && (
-          <>
-            {!archived &&
-              !empty &&
-              item(session.pinnedAt != null ? 'unpin' : 'pin', onPin, ownerActionsBlocked)}
-            {item('rename', onRename, ownerActionsBlocked)}
-            {/* 提醒归任务所在的那台设备发，device-link 任务（别人的任务）在这里设不了。 */}
-            {!archived && !empty && !session.deviceLinkDeviceId && (
-              <DropdownMenuItem
-                className={MENU_ITEM_CLASS}
-                disabled={ownerActionsBlocked}
-                onSelect={() => {
-                  void setSessionNotificationsMuted(
-                    session,
-                    session.notificationsMuted !== true,
-                  ).catch(() => toast.error(t('ccAgent.sidebar.muteNotificationsFailed')));
-                }}
-              >
-                {t(
-                  session.notificationsMuted
-                    ? 'ccAgent.sidebar.sessionMenu.unmuteNotifications'
-                    : 'ccAgent.sidebar.sessionMenu.muteNotifications',
-                )}
-              </DropdownMenuItem>
-            )}
-            {tags}
-            {separator}
-            {copy}
-          </>
-        )}
-        {session.status === 'active' &&
-          (hosted && !guest ? (
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger className={MENU_ROW_CLASS}>
-                <span className="flex-1">{t('sharedTask.manageSharing')}</span>
-                <ChevronRight
-                  size={14}
-                  className="ml-2 shrink-0 text-[var(--cmd-palette-item-meta)]"
-                  aria-hidden
+        <div className="min-h-0 overflow-y-auto" data-task-menu-scroll>
+          {statusNotice}
+          {!guest && (
+            <>
+              {!archived &&
+                !empty &&
+                item(session.pinnedAt != null ? 'unpin' : 'pin', onPin, ownerActionsBlocked)}
+              {canSnooze && (
+                <SessionSnoozeSubmenu
+                  session={session}
+                  action={snoozeAction}
+                  onCustom={() => setDialog({ kind: 'custom-snooze' })}
                 />
-              </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent
-                sideOffset={4}
-                className="min-w-40"
-              >
+              )}
+              {item('rename', onRename, ownerActionsBlocked)}
+              {/* 提醒归任务所在的那台设备发，device-link 任务（别人的任务）在这里设不了。 */}
+              {!archived && !empty && !session.deviceLinkDeviceId && (
                 <DropdownMenuItem
                   className={MENU_ITEM_CLASS}
-                  disabled={copying || writeBlocked}
-                  onSelect={(event) => {
-                    event.preventDefault();
-                    void copyInvitation();
+                  disabled={ownerActionsBlocked}
+                  onSelect={() => {
+                    void setSessionNotificationsMuted(
+                      session,
+                      session.notificationsMuted !== true,
+                    ).catch(() => toast.error(t('ccAgent.sidebar.muteNotificationsFailed')));
                   }}
                 >
-                  {t('sharedTask.invite')}
+                  {t(
+                    session.notificationsMuted
+                      ? 'ccAgent.sidebar.sessionMenu.unmuteNotifications'
+                      : 'ccAgent.sidebar.sessionMenu.muteNotifications',
+                  )}
                 </DropdownMenuItem>
-                <DropdownMenuItem
-                  className={MENU_ITEM_CLASS}
-                  disabled={copying}
-                  onSelect={() => setDialog({ kind: 'manage' })}
+              )}
+              {tags}
+              {showRuntimePlugins && <DropdownMenuItem className={MENU_ITEM_CLASS}
+                disabled={ownerActionsBlocked} onSelect={() => setDialog({ kind: 'runtime-plugins' })}>
+                {t('runtimePlugins.title')}
+              </DropdownMenuItem>}
+              {separator}
+            </>
+          )}
+          {copy}
+          {session.status === 'active' &&
+            (hosted && !guest ? (
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger className={MENU_ROW_CLASS}>
+                  <span className="flex-1">{t('sharedTask.manageSharing')}</span>
+                  <ChevronRight
+                    size={14}
+                    className="ml-2 shrink-0 text-[var(--cmd-palette-item-meta)]"
+                    aria-hidden
+                  />
+                </DropdownMenuSubTrigger>
+                <DropdownMenuSubContent
+                  sideOffset={4}
+                  className="min-w-40"
                 >
-                  {t('sharedTask.manageMembers')}
-                </DropdownMenuItem>
-                {separator}
-                <DropdownMenuItem
-                  className={MENU_ITEM_CLASS}
-                  disabled={copying}
-                  onSelect={openSharing}
-                >
-                  {t('sharedTask.cancelSharing')}
-                </DropdownMenuItem>
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
-          ) : (
-            <DropdownMenuItem className={MENU_ITEM_CLASS} onSelect={openSharing}>
-              {t(guest ? 'sharedTask.leaveShort' : 'sharedTask.title')}
-            </DropdownMenuItem>
-          ))}
+                  <DropdownMenuItem
+                    className={MENU_ITEM_CLASS}
+                    disabled={copying || writeBlocked}
+                    onSelect={(event) => {
+                      event.preventDefault();
+                      void copyInvitation();
+                    }}
+                  >
+                    {t('sharedTask.invite')}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    className={MENU_ITEM_CLASS}
+                    disabled={copying}
+                    onSelect={() => setDialog({ kind: 'manage' })}
+                  >
+                    {t('sharedTask.manageMembers')}
+                  </DropdownMenuItem>
+                  {separator}
+                  <DropdownMenuItem
+                    className={MENU_ITEM_CLASS}
+                    disabled={copying}
+                    onSelect={openSharing}
+                  >
+                    {t('sharedTask.cancelSharing')}
+                  </DropdownMenuItem>
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+            ) : (
+              <DropdownMenuItem className={MENU_ITEM_CLASS} onSelect={openSharing}>
+                {t(guest ? 'sharedTask.leaveShort' : 'sharedTask.title')}
+              </DropdownMenuItem>
+            ))}
+          {!guest && (
+            <>
+              {!archived && !empty && !session.remoteHostId && (
+                <TaskMoveSubmenu
+                  session={session}
+                  disabled={ownerActionsBlocked}
+                  localProjects={move}
+                  onMigration={(destination) => setDialog({ kind: 'migration', destination })}
+                  onBrowseRemote={() => setDialog({ kind: 'browse-project' })}
+                />
+              )}
+              {exportShare}
+              {!archived && !empty && (
+                <>
+                  {separator}
+                  {item('openInNewWindow', onOpenInNewWindow, ownerActionsBlocked)}
+                </>
+              )}
+              {pluginActions.length > 0 && <PluginUiSessionMenuItems sessionId={session.id}
+                disabled={ownerActionsBlocked || archived} className={MENU_ITEM_CLASS} />}
+            </>
+          )}
+        </div>
         {!guest && (
-          <>
-            {!archived && !empty && !session.remoteHostId && (
-              <TaskMoveSubmenu
-                session={session}
-                disabled={ownerActionsBlocked}
-                localProjects={move}
-                onMigration={(destination) => setDialog({ kind: 'migration', destination })}
-                onBrowseRemote={() => setDialog({ kind: 'browse-project' })}
-              />
-            )}
-            {exportShare}
-            {!archived && !empty && (
-              <>
-                {separator}
-                {item('openInNewWindow', onOpenInNewWindow, ownerActionsBlocked)}
-              </>
-            )}
+          <div className="shrink-0" data-task-menu-footer>
             {separator}
             {archived
               ? item('unarchive', onUnarchive, ownerActionsBlocked)
               : !empty && item('archived', onArchive, ownerActionsBlocked)}
             {item('delete', onDelete, ownerActionsBlocked)}
-          </>
+          </div>
         )}
       </DropdownMenuContent>
+      {canSnooze && dialog?.kind === 'custom-snooze' && (
+        <SessionSnoozeCustomDialog action={snoozeAction} session={session} onDismiss={dismissDialog} />
+      )}
       {dialog?.kind === 'manage' && (
         <SharedTaskButton
           session={session}
@@ -336,18 +392,19 @@ function ActiveSessionTaskMenu({
           }}
         />
       )}
+      {dialog?.kind === 'runtime-plugins' && <TaskRuntimePluginsDialog session={session} onDismiss={dismissDialog} />}
       {dialog?.kind === 'migration' && (
         <TaskMigrationDialog
           session={session}
           destination={dialog.destination}
-          onDismiss={dismissSharing}
+          onDismiss={dismissDialog}
         />
       )}
       {dialog?.kind === 'browse-project' && session.deviceLinkDeviceId && (
         <AddRemoteProjectDialog
           open
           onOpenChange={(open) => {
-            if (!open) dismissSharing();
+            if (!open) dismissDialog();
           }}
           initialDeviceId={session.deviceLinkDeviceId}
           fixedDeviceId={session.deviceLinkDeviceId}
@@ -363,12 +420,14 @@ function ActiveSessionTaskMenu({
       )}
       {dialog &&
         dialog.kind !== 'browse-project' &&
+        dialog.kind !== 'custom-snooze' &&
         dialog.kind !== 'manage' &&
-        dialog.kind !== 'migration' && (
+        dialog.kind !== 'migration' &&
+        dialog.kind !== 'runtime-plugins' && (
           <SharedTaskExitDialog
             target={dialog}
-            onDismiss={dismissSharing}
-            onComplete={dismissSharing}
+            onDismiss={dismissDialog}
+            onComplete={dismissDialog}
           />
         )}
     </div>
