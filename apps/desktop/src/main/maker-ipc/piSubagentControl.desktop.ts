@@ -77,7 +77,7 @@ export function createPiSubagentControl(ports: PiSubagentControlPorts) {
       if (!terminal || live?.agentKind !== 'pi')
         throwIpcError('UNSUPPORTED_CAPABILITY', 'Resume requires a loaded parent PI task and a terminal run.');
       assertCurrent();
-      await live.resumeBackgroundTask(run.taskId, body.message as string, childId);
+      await live.resumeBackgroundTask(run.taskId, body.message as string, childId, assertCurrent);
       return { ok: true as const, controlled: 1 };
     }
     if (terminal) throwIpcError('UNSUPPORTED_CAPABILITY', 'PI Subagent control requires an active run');

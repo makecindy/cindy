@@ -231,7 +231,34 @@ describe('shared Pi subagent control', () => {
     await expect(control.control({ sessionId: 'session-1', taskId: 'task-1',
       childId: 'child-1', action: 'resume', message: 'continue' }))
       .resolves.toEqual({ ok: true, controlled: 1 });
-    expect(resumeBackgroundTask).toHaveBeenCalledWith('task-1', 'continue', 'child-1');
+    expect(resumeBackgroundTask).toHaveBeenCalledWith('task-1', 'continue', 'child-1', expect.any(Function));
     expect(controlRuns).not.toHaveBeenCalled();
+  });
+
+  /* Test value (engineering-conventions §3.2): the shared control entry must
+   * carry the captured profile owner through an async Pi resume. An already
+   * loaded terminal child plus a Desktop hold after dispatch is the minimal
+   * stale-spawn case; the existing mailbox test only covers active runs.
+   * Tier: unit, using the existing in-process control fixture. */
+  it('rejects resume when the profile is taken after control dispatch', async () => {
+    let held = false;
+    let spawned = false;
+    const control = createPiSubagentControl({
+      getUserDataDir: () => '/fixture',
+      getLiveSession: () => ({ agentKind: 'pi', stopBackgroundTask: vi.fn(async () => undefined),
+        resumeBackgroundTask: async (_taskId, _message, _childId, assertCurrent) => {
+          held = true;
+          assertCurrent?.();
+          spawned = true;
+        } }),
+      captureWriteAuthority: () => () => {
+        if (held) throw createIpcError('PRECONDITION_FAILED', 'profile held');
+      },
+      listRuns: async () => [{ ...activeRun, state: 'completed' }],
+    });
+    await expect(control.control({ sessionId: 'session-1', taskId: 'task-1',
+      action: 'resume', message: 'continue' }))
+      .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(spawned).toBe(false);
   });
 });

@@ -238,13 +238,18 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const handoffQueue = [];
   const piSubagentControls = [];
   const piResumes = [];
+  let holdDuringPiResume = false;
   const piRun = { version: 1, runId: 'child-run', taskId: 'child-run', parentSessionId: 'task',
     runnerInstanceId: 'fixture-runner', state: 'running', startedAt: 1, updatedAt: 1,
     tasks: [{ childId: 'child-1', status: 'running' }] };
   const piSubagentControl = createPiSubagentControl({
     getUserDataDir: () => profile,
     getLiveSession: () => ({ agentKind: 'pi',
-      resumeBackgroundTask: async (...args) => { piResumes.push(args); },
+      resumeBackgroundTask: async (taskId, message, childId, assertWriteAuthority) => {
+        if (holdDuringPiResume) held = projectHold;
+        assertWriteAuthority?.();
+        piResumes.push([taskId, message, childId]);
+      },
       stopBackgroundTask: async () => {} }),
     captureWriteAuthority: () => () => { if (held) throw holdError(held); },
     listRuns: async () => [piRun],
@@ -381,6 +386,20 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
         args: [{ sessionId: 'task', taskId: 'child-run', childId: 'child-1', action: 'resume', message: 'resume here' }] });
       assert.deepEqual(resumed, { ok: true, result: { ok: true, controlled: 1 } });
       assert.deepEqual(piResumes, [['child-run', 'resume here', 'child-1']]);
+      // The real Device Link entry must carry its captured hold generation
+      // through the shared control into the async Pi resume path. A Desktop
+      // takeover after dispatch must return a refusal, not a success receipt.
+      holdDuringPiResume = true;
+      try {
+        const takeover = await clients[0].invoke('host', { channel: 'maker:pi-subagent:control',
+          args: [{ sessionId: 'task', taskId: 'child-run', action: 'resume', message: 'too late' }] });
+        assert.equal(takeover.ok, false);
+        assert.match(JSON.stringify(takeover.error), /PRECONDITION_FAILED.*HOST_PROFILE_IN_USE_BY_DESKTOP/);
+        assert.deepEqual(piResumes, [['child-run', 'resume here', 'child-1']]);
+      } finally {
+        holdDuringPiResume = false;
+        held = null;
+      }
     } finally { piRun.state = 'running'; }
     const heldBeforeControl = piSubagentControls.length;
     held = projectHold;
