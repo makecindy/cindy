@@ -203,6 +203,7 @@ import { readHostSessionList, readHostSession } from './session-reads.js';
 import { createHostMessageStore, createHostMessageRecovery } from './message-store.js';
 import { createHostAttachments } from './attachments.js';
 import { createSubagentReadService } from '../../desktop/src/main/localDb/ipc/subagentReadService.js';
+import { createPiSubagentControl } from '../../desktop/src/main/maker-ipc/piSubagentControl.desktop.js';
 import { configureUserDataDir, configureAppDataDir, getUserDataDir } from '../../desktop/src/main/userDataPath.js';
 import { botSessionLinks, messages as messageTable, projectAliases as projectAliasTable, sessions as sessionTable } from '../../desktop/src/main/localDb/schema.js';
 import { describeHostOutboundProxy, describeOutboundProxyLine, startHostSystemProxySettings, stopHostSystemProxySettings } from './outbound-proxy.ts';
@@ -1541,8 +1542,27 @@ const subagentReads = createSubagentReadService({
     return `${owner.userId}:${owner.clientEpoch}`;
   },
   enqueueSessionWrite: (sessionId, label, write) => inputQueue.enqueueDurableWrite(sessionId, label, write),
-  // Reading stored work must not advertise an unwired control operation.
-  isParentPiSessionLive: () => false,
+  isParentPiSessionLive: sessionId => runtime.state === 'ready'
+    && agentGraph?.maker.getSession(sessionId)?.agentKind === 'pi',
+});
+const capturePiSubagentWriteAuthority = () => {
+  const owner = getCurrentDbClientSnapshot();
+  const generation = inputQueue.profileHoldGeneration();
+  return () => {
+    if (!owner || owner !== getCurrentDbClientSnapshot() || runtime.state !== 'ready'
+      || isAppSessionBoundaryPending()) {
+      throwIpcError('PRECONDITION_FAILED', 'Host account changed');
+    }
+    const held = inputQueue.profileHoldReason();
+    if (held) throw holdError(held);
+    if (generation !== inputQueue.profileHoldGeneration())
+      throwIpcError('PRECONDITION_FAILED', 'Host profile ownership changed');
+  };
+};
+const piSubagentControl = createPiSubagentControl({
+  getUserDataDir,
+  getLiveSession: sessionId => agentGraph?.maker.getSession(sessionId),
+  captureWriteAuthority: capturePiSubagentWriteAuthority,
 });
 
 const apiToken = readOrCreateApiToken(resolveHostDataDir());
@@ -2455,6 +2475,18 @@ function startDeviceLink(): void {
   });
   deviceLink = createHostDeviceLink({
     sessionHandoff,
+    piSubagent: {
+      ...piSubagentControl,
+      getLiveSession: sessionId => {
+        const live = agentGraph?.maker.getSession(sessionId);
+        if (!live) return undefined;
+        const assertCurrent = capturePiSubagentWriteAuthority();
+        return { stopBackgroundTask: (taskId: string) => {
+          assertCurrent();
+          return live.stopBackgroundTask(taskId);
+        } };
+      },
+    },
     profileDir, worktree, version: layout.version,
     mcpApps: pluginGateway ?? undefined,
     autoTitle: {

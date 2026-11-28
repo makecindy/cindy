@@ -1,0 +1,18 @@
+# Pi 子代理远程控制
+
+同账号 Desktop、Mobile 控制端继续使用现有 `maker:pi-subagent:control`
+（`sessionId`、`taskId`、`action`、可选 `childId` 和 `message`）及
+`maker:agent-task:stop`（`sessionId`、`taskId`）。Host 接收端现与 Desktop
+共用子代理运行记录的查找、子项校验、终态判断、运行者归属和精确停止逻辑。
+`stop`、`steer`、`follow_up` 只控制活跃运行；`resume` 只在父 Pi 任务已加载且
+该运行终态时可用。Host 在写入运行者邮箱前再次核对账号与资料占用代次。
+
+本次没有新增 wire 字段、channel、推送、轮询或 relay 类型；控制端不需升级。
+旧 Host 对未接通的控制入口仍按现有未知通道结果拒绝，不应显示为已送达；
+升级 Host 后才开放控制。不同账号、资料占用或另一仍存活的运行者持有该运行时，
+接收端在副作用之前拒绝。终态、运行者已消失和未加载父任务沿用现有结果语义。
+
+回归入口：`apps/host/src/device-link.test.mjs` 经真实回环 Device Link 验证
+远程控制、精确停止、恢复和资料占用拒绝；
+`apps/desktop/src/main/maker-ipc/__tests__/stopAgentTaskHandler.test.ts`
+验证共用控制逻辑的运行者归属与账号切换写入闸。
