@@ -134,7 +134,12 @@ export const voiceInputSettings = defineSettings({
     titleKey: 'settings.voiceInput.offlineAsr.label',
     sectionKey: 'settings.tabs.voiceInput',
     descriptionKey: 'settings.voiceInput.offlineAsr.hint',
-    keywordKeys: ['settings.voiceInput.offlineAsr.alwaysLocal.label'],
+    keywordKeys: [
+      'settings.voiceInput.offlineAsr.ariaLabel',
+      'settings.voiceInput.offlineAsr.alwaysLocal.label',
+      'settings.voiceInput.offlineAsr.alwaysLocal.hint',
+      'settings.voiceInput.offlineAsr.alwaysLocal.ariaLabel',
+    ],
   },
   speakerFilterLabel: {
     id: 'settings.voiceInput.speakerFilter.label',

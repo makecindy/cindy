@@ -114,6 +114,27 @@ describe('LocalAsrModelStore', () => {
     expect(store.getState().downloadError).toBeUndefined();
   });
 
+  // PR #13807: filesystem failures need the disk remedy, not a network retry.
+  it.each(['mkdir', 'marker'] as const)('classifies %s filesystem failures as disk errors', async (phase) => {
+    const error = Object.assign(new Error('no space left'), { code: 'ENOSPC' });
+    const realWrite = fs.writeFileSync;
+    const mkdir = vi.spyOn(fs, 'mkdirSync');
+    const write = vi.spyOn(fs, 'writeFileSync');
+    if (phase === 'mkdir') mkdir.mockImplementationOnce(() => { throw error; });
+    else write.mockImplementation(((file: fs.PathOrFileDescriptor, ...args: unknown[]) => {
+      if (String(file).endsWith('.verified.tmp')) throw error;
+      return (realWrite as (...values: unknown[]) => void)(file, ...args);
+    }) as typeof fs.writeFileSync);
+    try {
+      const store = createStore(fakeDownload([]));
+      await expect(store.ensureDownloaded()).rejects.toThrow('no space left');
+      expect(store.getState()).toMatchObject({ modelState: 'failed', downloadError: 'disk' });
+    } finally {
+      mkdir.mockRestore();
+      write.mockRestore();
+    }
+  });
+
   it('removes older model versions but leaves files it does not own', async () => {
     fs.writeFileSync(path.join(dir, '0123456789abcdef-old-model.onnx'), 'old');
     fs.writeFileSync(path.join(dir, '0123456789abcdef-old-model.onnx.verified'), '{}');

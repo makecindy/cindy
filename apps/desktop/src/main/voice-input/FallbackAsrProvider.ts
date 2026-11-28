@@ -189,6 +189,22 @@ export class FallbackAsrProvider implements AsrProvider {
         if (this.isSharedAccountRateLimit(result.error)) {
           // A concurrent winner takes precedence over a losing attempt's error.
           if (this.active) return;
+          // The quota is shared by cloud candidates, but the on-device model
+          // does not use that account. Skip the remaining cloud chain without
+          // penalizing its health, and keep the offline last resort available.
+          const localIndex = this.candidates.findIndex(
+            (candidate, index) => index >= nextIndex && candidate.lastResort,
+          );
+          if (localIndex >= 0) {
+            for (const attempt of this.attempts.values()) {
+              attempt.cancelled = true;
+              if (attempt.provider) void this.cleanupAttempt(attempt);
+            }
+            this.attempts.clear();
+            nextIndex = localIndex;
+            launch(nextIndex);
+            continue;
+          }
           // Reuse disposal to cancel pending/late candidates before returning
           // the original error, without waiting for network cleanup to finish.
           void this.dispose();

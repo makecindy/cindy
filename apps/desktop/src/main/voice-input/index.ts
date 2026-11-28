@@ -1400,14 +1400,19 @@ async function prewarmManagedVoiceInputOnPress(options?: {
 }): Promise<void> {
   if (disableRealtimePreconnect) return;
   if (isVoiceInputByokMode() || !isCindyVoiceServiceReady()) return;
+  const offlineMode = resolveOfflineVoiceInputMode();
+  if (offlineMode === 'always') return;
   if (hasVoiceConversationLease() || activeByWebContentsId.size > 0) return;
 
   const ownerScopeKey = activeOwnerScopeKey();
   const storedSettings = voiceInputDataStore.getSettings();
   const asrLanguageHint = resolveAsrLanguageHint(options?.sourceLanguage ?? storedSettings.language);
   const canRefine = (options?.refinementEnabled ?? storedSettings.refinementEnabled) !== false;
-  const startableAsrChain = await resolveStartableAsrChain();
-  if (startableAsrChain.length === 0) return;
+  const cloudAsrChain = await resolveStartableAsrChain();
+  if (cloudAsrChain.length === 0) return;
+  const startableAsrChain = offlineMode === 'fallback'
+    ? [...cloudAsrChain, LOCAL_ASR_PROVIDER_KIND]
+    : cloudAsrChain;
   if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== ownerScopeKey) return;
   if (hasVoiceConversationLease() || activeByWebContentsId.size > 0) return;
 
@@ -1432,6 +1437,7 @@ async function prewarmManagedVoiceInputOnPress(options?: {
   );
   const provider = new FallbackAsrProvider(startableAsrChain.map((kind) => ({
     kind,
+    lastResort: kind === LOCAL_ASR_PROVIDER_KIND,
     create: () => {
       if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== ownerScopeKey) {
         throw new Error('Voice input account changed during press prewarm.');
@@ -2355,8 +2361,12 @@ export function registerVoiceInputIpc(): void {
       before.offlineAsrEnabled === after.offlineAsrEnabled
       && before.offlineAsrAlwaysLocal === after.offlineAsrAlwaysLocal
     ) return;
-    // Turning offline input off frees the model's memory right away.
-    if (!after.offlineAsrEnabled) getLocalAsrService().releaseEngine('offline_disabled');
+    // The renderer hides download controls when disabled, so cancel any
+    // in-flight transfer before releasing the loaded model.
+    if (!after.offlineAsrEnabled) {
+      getLocalAsrService().cancelDownload();
+      getLocalAsrService().releaseEngine('offline_disabled');
+    }
     void refreshVoiceInputReadinessCache('offline-asr-settings-changed');
   });
   let pendingDictationStarts = 0;
@@ -2762,7 +2772,7 @@ export function registerVoiceInputIpc(): void {
           ownerScopeKey,
           asrLanguageHint,
           canRefine,
-          asrChainKey: startableAsrChain.join(','),
+          asrChainKey: asrChain.join(','),
         })
       : (discardManagedVoiceInputPressPrewarm('byok_or_unready'), null);
     const voiceContext = claimedPrewarm?.voiceContext

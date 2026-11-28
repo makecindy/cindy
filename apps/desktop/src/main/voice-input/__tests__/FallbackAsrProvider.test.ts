@@ -170,6 +170,26 @@ describe('FallbackAsrProvider', () => {
     expect(retry.activeProviderKind).toBe('litellm-volcengine-sauc-asr');
   });
 
+  // PR #13807: a managed-account quota can stop other cloud candidates, but
+  // must not prevent the user's ready on-device fallback from starting.
+  it('tries only the on-device last resort after a shared account rate limit', async () => {
+    const error = accountRateLimit();
+    const cloudBackup = vi.fn(async () => makeMockProvider());
+    const offline = makeMockProvider();
+    const fallback = new FallbackAsrProvider([
+      candidate('litellm-volcengine-sauc-asr', makeMockProvider({ startError: error })),
+      candidate('litellm-qwen3-asr-flash-realtime', cloudBackup),
+      { ...candidate('local-sherpa-onnx', offline), lastResort: true },
+    ], { hedgeDelayMs: null, sharedAccountRateLimit: true });
+
+    await fallback.start();
+    expect(fallback.activeProviderKind).toBe('local-sherpa-onnx');
+    expect(offline.start).toHaveBeenCalledOnce();
+    expect(cloudBackup).not.toHaveBeenCalled();
+    expect(isVoiceInputProviderCoolingDown('asr', 'litellm-volcengine-sauc-asr')).toBe(false);
+    await fallback.dispose();
+  });
+
   it('preserves earlier real failures but surfaces the later account rate limit unchanged', async () => {
     const error = accountRateLimit();
     const third = vi.fn(async () => makeMockProvider());

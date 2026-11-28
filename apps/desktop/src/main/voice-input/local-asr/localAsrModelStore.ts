@@ -251,7 +251,14 @@ function fileStamp(file: string, bytes: number): string | null {
 }
 
 function classifyDownloadError(error: unknown): VoiceLocalAsrStatus['downloadError'] {
-  if (!(error instanceof DownloadError)) return 'network';
+  if (!(error instanceof DownloadError)) {
+    const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+    if (typeof code === 'string' && new Set([
+      'EACCES', 'EPERM', 'ENOSPC', 'EDQUOT', 'EROFS', 'ENOTDIR',
+      'EISDIR', 'EIO', 'EMFILE', 'ENFILE', 'EEXIST', 'ENOENT',
+    ]).has(code)) return 'disk';
+    return 'network';
+  }
   switch (error.code) {
     case 'ABORTED':
       // User cancelled: back to "missing", no error to show.
