@@ -7,6 +7,7 @@ import { useCCSessions } from '@/hooks/useCCSessions';
 import type { Session } from '@/lib/ccAgent.types';
 import { emitRefresh } from '@/lib/sessionsBus';
 import { sessionsStore } from '@/lib/sessionsStore';
+import type { ListStatusFilter } from '@/lib/sessionService';
 
 const ipc = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -152,6 +153,62 @@ it('lets an explicit refresh supersede a pending notification and consume its qu
   expect(sessionsStore.getByFilter('active')?.[0]?.id).toBe('created-1');
   expect(fixture.reads).toHaveLength(2);
   expect(fixture.pending).toBe(0);
+});
+
+// Unit, #12471 filter-switch acceptance: existing warm-list tests keep one
+// filter mounted. A failed read from an abandoned filter must not set the
+// visible list's error after clearing the filter, even after a queued tail.
+it('keeps the current list and open task when clearing an in-flight filter', async () => {
+  setDataOwnerGeneration(owner.dataOwnerId, owner.ownerGeneration);
+  const open = { id: 'open', status: 'active' } as Session;
+  ipc.invoke.mockResolvedValueOnce([open]);
+  await sessionsStore.ensureByFilter('active');
+
+  const reads: Record<ListStatusFilter, ReturnType<typeof Promise.withResolvers<Session[]>>[]> = {
+    active: [],
+    archived: [],
+    all: [],
+  };
+  ipc.invoke.mockImplementation((_channel, _limit, filter: ListStatusFilter) => {
+    const read = Promise.withResolvers<Session[]>();
+    reads[filter].push(read);
+    return read.promise;
+  });
+  const view = renderHook(({ filter }: { filter?: ListStatusFilter }) =>
+    useCCSessions({ includeArchived: filter }), { initialProps: { filter: 'active' } });
+  expect(view.result.current.sessions).toEqual([open]);
+  view.rerender({ filter: 'all' });
+  expect(view.result.current.effectiveIncludeArchived).toBe('active');
+  expect(view.result.current.sessions).toEqual([open]);
+
+  act(() => {
+    announce(0);
+    announce(1);
+    announce(2);
+  });
+  expect(reads.active).toHaveLength(1);
+  expect(reads.all).toHaveLength(2);
+  expect(view.result.current.effectiveIncludeArchived).toBe('active');
+  expect(view.result.current.sessions).toEqual([open]);
+  view.rerender({});
+
+  const created = { id: 'created-1', status: 'active' } as Session;
+  await act(async () => { reads.active[0].resolve([open]); });
+  expect(reads.active).toHaveLength(2);
+  await act(async () => { reads.active[1].resolve([created, open]); });
+  await act(async () => { reads.all[1].reject(new Error('filtered read failed')); });
+  expect(reads.all).toHaveLength(3);
+  await act(async () => {
+    reads.all[2].reject(new Error('filtered tail failed'));
+    reads.all[0].resolve([]);
+  });
+
+  expect(view.result.current).toMatchObject({
+    sessions: [created, open], effectiveIncludeArchived: 'active', isLoading: false, error: null,
+  });
+  expect(sessionsStore.findById(open.id)).toBe(open);
+  expect(reads.active).toHaveLength(2);
+  expect(reads.archived).toHaveLength(0);
 });
 
 // Unit, #12471 review: an old snapshot captured before prependCreated must
