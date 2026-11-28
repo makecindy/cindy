@@ -15,6 +15,7 @@ import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionS
 import {
   cancelPluginHarnessAccountLogin,
   getPluginHarnessRegistry,
+  invalidatePluginHarnessUsage,
   loginPluginHarnessAccount,
   readPluginHarnessAccountStatus,
   readPluginHarnessUsage,
@@ -279,7 +280,14 @@ async function readStatus(
       changed(ref.engineKey);
     // Verified in the browser: the quota the plugin could not read before is readable now.
     if (needsVerification(previous) && !needsVerification(snapshot) && snapshot.status?.state === 'signed-in')
-      void readUsage(state, ref, accountId, true).catch(() => {});
+      void (async () => {
+        // A quota read may still be finishing when status changes. Let it finish before invalidating
+        // both caches, so its stale null cannot win and the registry's manual cooldown is cleared.
+        await state.usageFlights.get(key)?.catch(() => {});
+        if (runtime !== state) return;
+        invalidatePluginHarnessUsage(ref.engineKey, dirOf(ref, accountId));
+        await readUsage(state, ref, accountId, true);
+      })().catch(() => {});
     const identity = displayIdentity(snapshot.status);
     if (snapshot.status?.state === 'signed-in' && identity) void rememberIdentity(ref.engineKey, accountId, identity);
     return snapshot;

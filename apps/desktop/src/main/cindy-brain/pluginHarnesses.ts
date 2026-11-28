@@ -169,6 +169,8 @@ export interface PluginHarnessUsageReadOptions {
 
 export interface ReconcilablePluginHarnessRegistry extends PluginHarnessRegistry {
   readUsage(key: string, accountDir?: string, options?: PluginHarnessUsageReadOptions): Promise<GhostHarnessUsage | null>;
+  /** Forget one account's quota after an external verification changes what the plugin can read. */
+  invalidateUsage(key: string, accountDir?: string): void;
   /** Records real task/turn activity for a plugin engine (optionally scoped to an account dir). */
   recordActivity(key: string, accountDir?: string): void;
   /** The plugin's view of one account (no `accountDir` = the agent's original login). */
@@ -415,6 +417,10 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
       const entry = getOrCreateUsageEntry(usageCacheKey(key, accountDir));
       entry.activitySeq += 1;
     },
+    invalidateUsage(key, accountDir) {
+      syncUsageOwnerScope();
+      invalidateUsageCacheKey(usageCacheKey(key, accountDir));
+    },
     async readUsage(key, accountDir, options) {
       const read = deps.readUsage;
       if (!read) return null;
@@ -653,6 +659,10 @@ export function readPluginHarnessUsage(
   options?: PluginHarnessUsageReadOptions,
 ): Promise<GhostHarnessUsage | null> {
   return registry.readUsage(key, accountDir, options);
+}
+
+export function invalidatePluginHarnessUsage(key: string, accountDir?: string): void {
+  registry.invalidateUsage(key, accountDir);
 }
 
 export function recordPluginHarnessActivity(key: string, accountDir?: string): void {

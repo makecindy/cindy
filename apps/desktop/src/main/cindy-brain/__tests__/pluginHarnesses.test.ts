@@ -220,6 +220,27 @@ describe('plugin harness registry', () => {
     expect(read).toHaveBeenCalledTimes(8);
   });
 
+  // Google can allow quota reads immediately after browser verification, inside the manual 15s
+  // cooldown. Invalidating this one account must let the next read reach the plugin right away.
+  it('forgets an account quota and its manual cooldown after external verification', async () => {
+    let now = 1_000_000;
+    const read = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({ updatedAt: 2, windows: [{ label: 'Quota', remainingPercent: 60 }] });
+    const { registry } = setup(
+      [ghost()],
+      { harnesses: [{ id: 'dsh', available: true, reportsUsage: true, accounts: { methods: [{ id: 'api-key', label: 'Key', kind: 'secret' }] } }] },
+      'en',
+      { now: () => now, readUsage: read },
+    );
+    const key = 'dsh-plugin:dsh';
+    expect(await registry.readUsage(key)).toBeNull();
+    now += 1_000;
+    expect(await registry.readUsage(key, undefined, { force: true })).toBeNull();
+    expect(read).toHaveBeenCalledTimes(1);
+    registry.invalidateUsage(key);
+    expect(await registry.readUsage(key, undefined, { force: true })).toMatchObject({ windows: [{ remainingPercent: 60 }] });
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
   it('backs off exponentially on plugin usage worker failures and preserves last known snapshot locally', async () => {
     let now = 1_000_000;
     const good = { updatedAt: now, balances: [{ currency: 'USD', amount: '12.00' }] };

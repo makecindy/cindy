@@ -610,6 +610,7 @@ describe('SubscriptionAccountsSection for plugin engines', () => {
   // 2026-11-29: a Google account Google wants verified showed no quota and no reason. Observable: the
   // row names the step, opens the page on click, and checks the account again on return.
   it('names the verification step, opens its page and checks the account again on return', async () => {
+    const intervals = vi.spyOn(window, 'setInterval');
     const page = 'https://accounts.google.com/v3/signin/continue?plt=example';
     const base = pluginView([{ id: 'google', label: 'Google', kind: 'browser' }]);
     const waiting: SubscriptionPoolView = { ...base, accounts: [{
@@ -626,8 +627,14 @@ describe('SubscriptionAccountsSection for plugin engines', () => {
     expect(within(row).queryByRole('button', { name: 'commonUi.retry' })).toBeNull();
     fireEvent.click(within(row).getByRole('button', { name: 'subscriptionAccounts.verifyAccountAria' }));
     expect(openExternal).toHaveBeenCalledWith(page);
-    window.dispatchEvent(new Event('focus'));
+    const periodicRefresh = intervals.mock.calls.find(([, ms]) => ms === 60_000)?.[0];
+    expect(periodicRefresh).toBeTypeOf('function');
+    await act(async () => { (periodicRefresh as () => void)(); });
+    await waitFor(() => expect(command).toHaveBeenCalledTimes(2));
+    expect(command).not.toHaveBeenCalledWith({ action: 'read', providerId, retryStatus: 'acct-new' });
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
     await waitFor(() => expect(command).toHaveBeenCalledWith({ action: 'read', providerId, retryStatus: 'acct-new' }));
+    intervals.mockRestore();
   });
 
   it('offers neither adding nor account settings when the plugin only reports its one login', async () => {

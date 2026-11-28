@@ -295,7 +295,7 @@ export function SubscriptionAccountsSection({
     };
     window.addEventListener('focus', focus);
     // Account usage refreshes behind a short host cache; keep windows and reset times current.
-    const timer = window.setInterval(focus, 60_000);
+    const timer = window.setInterval(() => { void refresh(); }, 60_000);
     return () => {
       ++epoch.current;
       retrying.current = undefined;
