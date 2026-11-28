@@ -435,6 +435,9 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
         return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
           message: `${name} 需要更新后才能为跨设备 Worker 选择 Agent 所在电脑。` };
       }
+      if (input.agent === 'acp' && supported.pluginEngines !== true) {
+        return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Update the Worker execution computer to use plugin engines. No Worker was created.' };
+      }
       if (input.modelGroup && supported.modelGroup !== true) {
         return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
           message: 'The execution computer does not support Worker model groups' };
@@ -838,6 +841,18 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
             }
             await params.onAcceptedCommit?.();
             runtime.confirmDispatchAccepted(params.targetSessionId, clientId);
+            if (result.mode === 'unknown') {
+              return {
+                ok: false,
+                dispatchOutcome: {
+                  ...meta,
+                  kind: 'host-send',
+                  accepted: false,
+                  code: 'DELIVERY_UNKNOWN',
+                  message: '远端未确认消息是否送达，正在按原消息核对，请勿重复派发。',
+                },
+              };
+            }
             return {
               ok: true,
               mode: result.mode,
