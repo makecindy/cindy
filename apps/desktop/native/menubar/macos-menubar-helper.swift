@@ -139,6 +139,7 @@ struct MBDaily: Decodable, Equatable {
 }
 
 struct MBScopeData: Decodable, Equatable {
+  let monthSummary: [String]?
   let daily: [MBDaily]
   let models: [String: [MBModelUsage]]
   let note: String
@@ -2874,7 +2875,6 @@ struct MonthCard: View {
     let data = view.usage.scopes[scope] ?? view.usage.scopes["all"]
     let last = Array((data?.daily ?? []).suffix(30))
     let days = Array(view.usage.days.suffix(30))
-    let total = last.reduce(0) { $0 + $1.money.reduce(0, +) }
     Button {
       store.usageList = .models
       store.go(.usage)
@@ -2885,8 +2885,9 @@ struct MonthCard: View {
             .font(.system(size: 10.5))
             .foregroundStyle(Palette.ink3)
             .lineLimit(1)
-          CountUpText(text: Fmt.money(total), font: NumFont.font(22), replayToken: store.fillToken, delay: 0.2)
-            .lineLimit(1)
+          ForEach(data?.monthSummary ?? [], id: \.self) { line in
+            Text(line).font(.system(size: 12, weight: .medium)).monospacedDigit()
+          }
         }
         .fixedSize()
         UsageChart(days: days, daily: last, money: true, compact: true, selection: .constant(nil))
