@@ -4640,6 +4640,7 @@ describe("remote desktop controls", () => {
       { left: 50, right: 48, bottom: 0 },
       { left: 48, right: 50, bottom: 0 },
       { left: 50, right: 0, bottom: 24 },
+      { left: 0, right: 0, bottom: 0 },
     ]) {
       fixture.safe = { top: 0, left, right, bottom };
       act(() => root.render(<RemoteDesktopScreen />));
