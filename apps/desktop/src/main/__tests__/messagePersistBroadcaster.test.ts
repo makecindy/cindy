@@ -263,6 +263,7 @@ import {
   drainPersistQueue,
   onStandaloneTextEvent,
   getSessionTextSnapshot,
+  getRemoteSessionTextSnapshot,
   onInteractionMessage,
   onInteractionResolved,
   onThinkingEvent,
@@ -3275,9 +3276,23 @@ describe('stale-idle assistant late final identity', () => {
     const final = (text: string, meta: typeof root) =>
       onAssistantTextEvent(SESSION, { text, isFinal: true }, meta, 'turn', true);
 
+    const otherId = delta('other draft', other);
+    // #12413, unit: the remote subscription reader must expose a child-only
+    // buffer before any row is durable, even though the root-only preview is empty.
+    expect(getRemoteSessionTextSnapshot(SESSION)).toMatchObject({
+      sessionId: SESSION,
+      childSnapshots: [{ persistId: otherId, event: {
+        source: 'claude-code', data: { text: 'other draft', isFullText: true }, agentMeta: other,
+      } }],
+    });
+    expect(getSessionTextSnapshot(SESSION)).toBeNull();
     const rootId = delta('root draft', root);
     const childId = final('child reply', child);
-    const otherId = delta('other draft', other);
+    expect(getRemoteSessionTextSnapshot(SESSION)).toMatchObject({
+      persistId: rootId,
+      event: { source: 'claude-code', agentMeta: { ...root, parentUuid: null } },
+      childSnapshots: [{ persistId: otherId }],
+    });
     sealAssistantBlockForLateFinal(SESSION);
     resetTurnPersistState(SESSION);
 

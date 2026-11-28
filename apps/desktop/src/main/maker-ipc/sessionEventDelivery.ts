@@ -35,7 +35,7 @@ export interface DeliverSessionEventDeps {
     string,
     { sessionId: string; event: AgentEvent; persistId?: string; resolvedContent?: unknown }
   >;
-  readonly broadcastToAllWindows: (channel: string, payload: unknown, ownerScope?: undefined, localPayload?: unknown) => void;
+  readonly broadcastToAllWindows: (channel: string, payload: unknown) => void;
   readonly handleAgentIslandEventAfterBroadcast: (
     session: {
       id: string;
@@ -156,7 +156,7 @@ export function deliverSessionEvent(
       event.source === 'claude-code' && !session.remoteHostId &&
       event[CLAUDE_EXPLICIT_ROOT_BOUNDARY] === true;
     if (sdkRoot || stream.deviceHostedRootDelta) {
-      deps.broadcastToAllWindows(MAKER_PUSH.EVENT, payload, undefined, {
+      deps.broadcastToAllWindows(MAKER_PUSH.EVENT, {
         ...payload,
         event: { ...broadcastEvent, agentMeta: { ...broadcastEvent.agentMeta, parentUuid: null } },
       });

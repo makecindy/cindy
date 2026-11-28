@@ -1080,6 +1080,34 @@ describe('remoteSessionStore', () => {
     expect(remoteSessionStore.getSessionTaskUpdates('s1').size).toBe(0);
   });
 
+  // #12413, unit: a root-only snapshot never exercised restoring a separate
+  // in-flight child and accepting the next delta for both stable IDs.
+  it('restores root and child text from a remote snapshot without duplicating prefixes', () => {
+    vi.useFakeTimers();
+    try {
+      const row = (persistId: string, parentUuid: string | null, text: string) => ({
+        persistId,
+        event: { type: 'text', source: 'claude-code', agentMeta: { parentUuid },
+          data: { text, isFinal: false, isFullText: true } },
+      });
+      const payload = {
+        sessionId: 's1', ...row('root', null, 'root prefix'),
+        childSnapshots: [row('child', 'toolu_child', 'child prefix')],
+      };
+      remoteSessionStore.applyRemotePush('dev-1', SESSION_SYNC_CHANNEL, payload);
+      remoteSessionStore.applyRemotePush('dev-1', SESSION_SYNC_CHANNEL, payload);
+      pushMakerText('s1', 'root', ' tail', false);
+      pushMakerText('s1', 'child', ' tail', false);
+      vi.runOnlyPendingTimers();
+      const rows = remoteSessionStore.getMessages('s1');
+      expect(rows).toHaveLength(2);
+      expect(rows).toEqual(expect.arrayContaining([
+        expect.objectContaining({ clientId: 'root', content: 'root prefix tail' }),
+        expect.objectContaining({ clientId: 'child', content: 'child prefix tail' }),
+      ]));
+    } finally { vi.useRealTimers(); }
+  });
+
   it('repairs a missing streaming prefix on reopen and keeps subsequent deltas exactly once', () => {
     vi.useFakeTimers();
     try {
@@ -4612,11 +4640,23 @@ describe('remoteSessionStore', () => {
     remoteSessionStore.applyRemotePush('dev-1', 'usage:message-model-mismatch', {
       sessionId: 's1',
       clientId: 'm1',
-      modelMismatch: { selected: 'claude-fable-5', actual: 'claude-opus-4-8' },
+      modelMismatch: { selected: 'claude-fable-5-2', actual: 'claude-opus-4-8', providerName: ' Anthropic ' },
     });
 
     expect(remoteSessionStore.getMessages('s1')[0].agentMeta).toMatchObject({
+      modelMismatch: { selected: 'claude-fable-5-2', actual: 'claude-opus-4-8', providerName: 'Anthropic' },
+    });
+
+    // 不带 providerName 的旧端/通用 push 照旧写入，不补空字段。
+    remoteSessionStore.setMessages('s3', [message('m3', 's3')]);
+    remoteSessionStore.applyRemotePush('dev-1', 'usage:message-model-mismatch', {
+      sessionId: 's3',
+      clientId: 'm3',
       modelMismatch: { selected: 'claude-fable-5', actual: 'claude-opus-4-8' },
+    });
+    expect(remoteSessionStore.getMessages('s3')[0].agentMeta?.modelMismatch).toEqual({
+      selected: 'claude-fable-5',
+      actual: 'claude-opus-4-8',
     });
 
     // 字段不全的 push 一律忽略,不写入半截标记。

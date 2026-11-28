@@ -317,7 +317,10 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
 
   /** Read the in-flight block without flushing or changing its persistence identity. */
   function getSessionTextSnapshot(sessionId: string) {
-    const block = assistantBlocks.get(sessionId);
+    return buildTextSnapshot(sessionId, assistantBlocks.get(sessionId));
+  }
+
+  function buildTextSnapshot(sessionId: string, block: AssistantBlock | undefined) {
     if (!block?.text) return null;
     return {
       sessionId,
@@ -334,6 +337,24 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       },
     };
   }
+  function getRemoteSessionTextSnapshot(sessionId: string) {
+    const root = assistantBlocks.get(sessionId);
+    const rootSnapshot = buildTextSnapshot(sessionId, root);
+    const scopedRoot = rootSnapshot && root?.localClaude
+      ? {
+          ...rootSnapshot,
+          event: { ...rootSnapshot.event, source: 'claude-code', agentMeta: { ...root.agentMeta, parentUuid: null } },
+        }
+      : rootSnapshot;
+    const childSnapshots = [];
+    for (const child of claudeChildAssistantBlocks.get(sessionId)?.values() ?? []) {
+      const snapshot = buildTextSnapshot(sessionId, child);
+      if (snapshot) childSnapshots.push({ persistId: snapshot.persistId, event: { ...snapshot.event, source: 'claude-code' } });
+    }
+    if (!childSnapshots.length) return scopedRoot;
+    return { ...scopedRoot, sessionId, childSnapshots };
+  }
+
   interface SealedAssistantLateFinalCandidate {
     persistId: string;
     text: string;
@@ -3666,6 +3687,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     clearSessionThinkingSnapshots,
     getSessionThinkingSnapshots,
     getSessionTextSnapshot,
+    getRemoteSessionTextSnapshot,
     noteSessionClearBoundary,
     backgroundTurnPredatesSessionClear,
     noteSessionAgentKind,

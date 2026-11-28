@@ -764,7 +764,7 @@ describe('event types the desktop pipeline acts on, classified for the Host', ()
     },
     error: {
       host: 'turn-executor.mjs finish: error row, Codex plan failure, change record partial, Git abort; context recovery claim; claudeOpusPlanTerminalErrorData (sessionEventPreparationSteps.ts, shared)',
-      gaps: ['checkpoint 4 (terminal to the coordinator first, auto-resume)'],
+      gaps: ['checkpoint 4 (terminal to the coordinator first, auto-resume)', 'local Claude disconnect retains SDK assistant identity for late finals'],
     },
     image: { host: 'turn-executor.mjs deliverCodexGeneratedImage (agent/generated-images.ts over the shared generatedImageDelivery.ts)' },
     interaction_dismissed: { host: 'turn-executor.mjs handleInteractionDismissedEvent (sessionEventPreparationSteps.ts, shared), in or out of a turn' },
@@ -776,14 +776,14 @@ describe('event types the desktop pipeline acts on, classified for the Host', ()
     },
     text: {
       host: 'history.event (sessionEventStreamCore, shared); turn-executor.mjs routeStandaloneTextEvent (sessionEventPreparationSteps.ts, shared)',
-      platform: 'sessionEventDelivery.ts projects the Claude root text assembly lane for local Electron windows only',
+      platform: 'sessionEventDelivery.ts projects the Claude root text assembly lane for Desktop windows and remote controllers',
     },
     thinking: { host: 'history.event (sessionEventStreamCore, shared)' },
     tool_result: { host: 'history.event (sessionEventStreamCore, shared)' },
     tool_result_full: { host: 'history.event (sessionEventStreamCore, shared)' },
     tool_use: {
       host: 'history.event (sessionEventStreamCore, shared); turn-executor.mjs publishes the redacted tool event',
-      platform: 'sessionEventDelivery.ts projects confirmed Claude root ownership for local Electron windows only',
+      platform: 'sessionEventDelivery.ts projects confirmed Claude root ownership for Desktop windows and remote controllers',
     },
     turn_diff: { host: 'turn-executor.mjs noteTurnDiffEvent, not published' },
   };

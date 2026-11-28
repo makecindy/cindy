@@ -36,9 +36,19 @@ export function consumeRemoteSessionSync(payload: unknown, adapter: {
   const value = record(payload);
   if (!value || typeof value.sessionId !== 'string' || !value.sessionId) return;
   // Keep this order: older local batches flush before the snapshot, then history reconciles.
-  const snapshot = readRemoteTextSnapshot(value.event);
-  if (snapshot && !snapshot.truncated && typeof value.persistId === 'string' && value.persistId.trim()) {
-    adapter.applyEvent(value);
+  const sessionId = value.sessionId;
+  const applySnapshot = (candidate: RecordValue) => {
+    const snapshot = readRemoteTextSnapshot(candidate.event);
+    if (snapshot && !snapshot.truncated && typeof candidate.persistId === 'string' && candidate.persistId.trim()) {
+      adapter.applyEvent(candidate);
+    }
+  };
+  applySnapshot(value);
+  if (Array.isArray(value.childSnapshots)) {
+    for (const child of value.childSnapshots) {
+      const candidate = record(child);
+      if (candidate) applySnapshot({ sessionId, event: candidate.event, persistId: candidate.persistId });
+    }
   }
   if (value.resyncRequired === true) adapter.invalidateHistory(value.sessionId);
 }

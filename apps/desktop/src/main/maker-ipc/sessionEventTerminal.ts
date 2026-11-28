@@ -29,6 +29,7 @@ import {
   reserveTurnErrorPersistId,
   resetTurnPersistState,
   saveTurnStartedAtForDeferred,
+  sealAssistantBlockForLateFinal,
 } from '../messagePersistBroadcaster.desktop.js';
 import { AgentInputCoordinator } from './agent-input-coordinator.desktop.js';
 import { MAKER_PUSH } from './channels.js';
@@ -186,7 +187,14 @@ export function finishSessionTerminalEvent(
   let turnBoundaryAssistantPersistId: string | undefined;
   let isPairedFailedTurnDone = false;
   if (event.type === 'done' || isTerminalTurnErrorEvent(event)) {
-    flushAssistantBlock(session.id, eventAgentMeta);
+    const localClaudeDisconnect = event.type === 'error' && event.source === 'claude-code' &&
+      !session.remoteHostId && !session.agentDeviceId &&
+      (event.data as { reason?: string } | null)?.reason === 'sdk_stream_crashed';
+    if (localClaudeDisconnect) {
+      sealAssistantBlockForLateFinal(session.id, eventAgentMeta);
+    } else {
+      flushAssistantBlock(session.id, eventAgentMeta);
+    }
     turnAssistantPersistId = consumeLastAssistantPersistId(session.id);
     turnBoundaryAssistantPersistId = consumeLastTopLevelAssistantPersistId(session.id);
     if (isTerminalTurnErrorEvent(event) && event.type !== 'done') {
