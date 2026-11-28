@@ -25,12 +25,14 @@ import {
   createToolExchangeAdjacencyRecoveryRule,
   createToolUseProviderSpecificFieldsRecoveryRule,
   createToolReferenceRecoveryRule,
+  createNativeMcpHistoryRecoveryRule,
   createVllmResponsesCompatibilityRule,
   dedupeDuplicateToolUseIds,
   repairToolExchangeAdjacency,
   stripEncryptedContentFromBody,
 } from './transform.js';
 import { createXaiModelInputRecoveryRule } from './xai-model-input.js';
+import { createMissingReasoningItemRecoveryRule } from './missing-reasoning-recovery.js';
 import { createAnthropicEffortCompatibilityRule } from './anthropic-effort-compatibility.js';
 import { closeTestConnections, fetchOverTestConnections as fetch, listenOnAvailableLoopbackPort } from './test-loopback-server.js';
 import { createThreadStripController } from './thread-strip-controller.js';
@@ -120,6 +122,127 @@ async function post(url: string, body: unknown): Promise<{ status: number; text:
   });
   return { status: res.status, text: await res.text() };
 }
+
+// #9928 / integration: an upstream 404 names one unsaved reasoning item in a
+// stateless replay. Legacy 400/422 rule tests do not cover this status or its buffer limit.
+describe('stateless Responses reasoning recovery', () => {
+  const missingReasoningItemRecoveryRule = createMissingReasoningItemRecoveryRule(() => true);
+  const stale = { type: 'reasoning', id: 'rs_deepseek', encrypted_content: null };
+  const retained = [
+    { type: 'reasoning', id: 'rs_other', encrypted_content: null },
+    { type: 'reasoning', id: 'rs_deepseek', encrypted_content: 'sealed' },
+    { type: 'function_call_output', call_id: 'call_1', output: 'done' },
+    { role: 'user', content: 'continue' },
+  ];
+  const missing = JSON.stringify({
+    error: { message: "Item with id 'rs_deepseek' not found. Items are not persisted when `store` is set to false." },
+  });
+
+  it('retries gzip 404 once, removing only the named reasoning item', async () => {
+    const upstream = await startFakeUpstream((idx, _body, res) => {
+      if (idx === 0) {
+        res.writeHead(404, { 'content-type': 'application/json', 'content-encoding': 'gzip' });
+        res.end(gzipSync(missing));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{"output":[]}');
+    });
+    upstreamClose = upstream.close;
+    proxy = await createAnthropicCompatProxy({
+      upstream: upstream.url,
+      transformRequest: [],
+      recoveryRules: [missingReasoningItemRecoveryRule],
+    });
+
+    const reference = { type: 'item_reference', id: stale.id };
+    const request = { model: 'gpt-6.2-sol', store: false, input: [stale, reference, ...retained] };
+    expect(await post(proxy.url, request)).toEqual({ status: 200, text: '{"output":[]}' });
+    expect(upstream.bodies.map((body) => JSON.parse(body))).toEqual([request, { ...request, input: retained }]);
+  });
+
+  // Live #9928 repro: the gateway produced both a summary-only item and a
+  // sealed item from the foreign provider in the same history.
+  it('recovers the named encrypted reasoning rejection after the missing-item retry', async () => {
+    const foreignSealed = { type: 'reasoning', id: 'rs_foreign_sealed', encrypted_content: 'foreign' };
+    const invalid = JSON.stringify({ error: {
+      code: 'invalid_encrypted_content',
+      message: 'The encrypted content for item rs_foreign_sealed could not be verified. Reason: Encrypted content could not be decrypted or parsed.',
+    } });
+    const upstream = await startFakeUpstream((idx, _body, res) => {
+      res.writeHead(idx === 0 ? 404 : idx === 1 ? 400 : 200, { 'content-type': 'application/json' });
+      res.end([missing, invalid, '{"output":[]}'][idx] ?? invalid);
+    });
+    upstreamClose = upstream.close;
+    proxy = await createAnthropicCompatProxy({
+      upstream: upstream.url, transformRequest: [], recoveryRules: [missingReasoningItemRecoveryRule],
+    });
+    const request = { store: false, input: [stale, foreignSealed, ...retained] };
+    expect(await post(proxy.url, request)).toEqual({ status: 200, text: '{"output":[]}' });
+    expect(upstream.bodies.map((body) => JSON.parse(body).input))
+      .toEqual([request.input, [foreignSealed, ...retained], retained]);
+  });
+
+  it('passes through a chunked 404 above the inspection cap without dropping bytes or retrying', async () => {
+    const tail = 'x'.repeat(128 * 1024);
+    const upstream = await startFakeUpstream((_idx, _body, res) => {
+      res.writeHead(404, { 'content-type': 'application/json' });
+      res.write(missing);
+      res.end(tail);
+    });
+    upstreamClose = upstream.close;
+    const observed: Buffer[] = [];
+    proxy = await createAnthropicCompatProxy({
+      upstream: upstream.url,
+      transformRequest: [],
+      recoveryRules: [missingReasoningItemRecoveryRule],
+      responseObserver: () => ({ onData: (chunk) => observed.push(chunk) }),
+    });
+
+    expect(await post(proxy.url, { store: false, input: [stale] }))
+      .toEqual({ status: 404, text: missing + tail });
+    expect(Buffer.concat(observed).toString()).toBe(missing + tail);
+    expect(upstream.bodies).toHaveLength(1);
+  });
+
+  it('passes through a gzip 404 whose decoded body exceeds the inspection cap', async () => {
+    const original = missing + ' '.repeat(128 * 1024);
+    const upstream = await startFakeUpstream((_idx, _body, res) => {
+      res.writeHead(404, { 'content-type': 'application/json', 'content-encoding': 'gzip' });
+      res.end(gzipSync(original));
+    });
+    upstreamClose = upstream.close;
+    proxy = await createAnthropicCompatProxy({
+      upstream: upstream.url,
+      transformRequest: [],
+      recoveryRules: [missingReasoningItemRecoveryRule],
+    });
+
+    expect(await post(proxy.url, { store: false, input: [stale] }))
+      .toEqual({ status: 404, text: original });
+    expect(upstream.bodies).toHaveLength(1);
+  });
+
+  it.each([
+    { store: true, firstError: missing, requestCount: 1 },
+    { store: false, firstError: '{"error":"route not found"}', requestCount: 1 },
+    { store: false, firstError: missing, requestCount: 2 },
+  ])('preserves $firstError with store=$store after the available retry budget', async ({ store, firstError, requestCount }) => {
+    const upstream = await startFakeUpstream((_idx, _body, res) => {
+      res.writeHead(404, { 'content-type': 'application/json' });
+      res.end(firstError);
+    });
+    upstreamClose = upstream.close;
+    proxy = await createAnthropicCompatProxy({
+      upstream: upstream.url,
+      transformRequest: [],
+      recoveryRules: [missingReasoningItemRecoveryRule],
+    });
+
+    expect(await post(proxy.url, { store, input: [stale] })).toEqual({ status: 404, text: firstError });
+    expect(upstream.bodies).toHaveLength(requestCount);
+  });
+});
 
 describe('anthropic-compat-proxy loopback port guard', () => {
   it('tracks Fetch standard bad ports used by HTTP clients', () => {
@@ -1075,6 +1198,65 @@ describe('unsupported native tool references (#8593)', () => {
         content: [{ type: 'text', text: 'Available tool: lookup' }, { type: 'text', text: 'found' }] });
       expect(retried.tools).toEqual(request.tools);
     } else expect(JSON.parse(upstream.bodies[0]!)).toEqual(request);
+  });
+});
+
+describe('native MCP history recovery', () => {
+  const nativeUse = {
+    type: 'mcp_tool_use', id: 'mcp-1', name: 'lookup', server_name: 'example', input: { query: 'color' },
+  };
+  const nativeResult = {
+    type: 'mcp_tool_result', tool_use_id: 'mcp-1', is_error: false,
+    content: [{ type: 'text', text: 'color: blue' }],
+  };
+  const ordinaryUse = { type: 'tool_use', id: 'tool-1', name: 'echo', input: {} };
+  const ordinaryResult = { type: 'tool_result', tool_use_id: 'tool-1', content: 'echoed' };
+  const request = {
+    model: 'MiniMax-test', max_tokens: 128,
+    tools: [{ name: 'echo', input_schema: { type: 'object' } }],
+    messages: [
+      { role: 'user', content: 'Look up the color' },
+      { role: 'assistant', content: [{ type: 'text', text: 'Looking it up' }, nativeUse, nativeResult, ordinaryUse] },
+      { role: 'user', content: [ordinaryResult, { type: 'text', text: 'Continue' }] },
+    ],
+  };
+  const rejection = "invalid params, messages.1.content.1: unsupported content type 'mcp_tool_use' (2013)";
+
+  it.each([
+    ['recovered', 200, 2],
+    ['accepted', 200, 1],
+    ['unrelated rejection', 400, 1],
+    ['still rejected after retry', 400, 2],
+  ] as const)('%s keeps the original exchange and bounds the retry', async (scenario, expectedStatus, count) => {
+    const upstream = await startFakeUpstream((index, _raw, res) => {
+      const accepted = scenario === 'accepted' || (scenario === 'recovered' && index > 0);
+      res.writeHead(accepted ? 200 : 400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(accepted ? { content: [{ type: 'text', text: 'blue' }] } : {
+        error: { message: scenario === 'unrelated rejection' ? 'invalid API key' : rejection },
+      }));
+    });
+    upstreamClose = upstream.close;
+    proxy = await createAnthropicCompatProxy({
+      upstream: upstream.url,
+      transformRequest: [repairToolExchangeAdjacency, dedupeDuplicateToolUseIds],
+      recoveryRules: [createToolReferenceRecoveryRule(), createNativeMcpHistoryRecoveryRule()],
+    });
+
+    const response = await post(proxy.url, request);
+
+    expect(response.status).toBe(expectedStatus);
+    expect(upstream.bodies).toHaveLength(count);
+    expect(JSON.parse(upstream.bodies[0]!)).toEqual(request);
+    if (count === 2) {
+      const retried = JSON.parse(upstream.bodies[1]!);
+      const content = retried.messages[1].content;
+      expect(content[0]).toEqual(request.messages[1]!.content[0]);
+      expect(content[1]).toEqual({ type: 'text', text: 'Historical MCP call: ' + JSON.stringify(nativeUse) });
+      expect(content[2]).toEqual({ type: 'text', text: 'Historical MCP result: ' + JSON.stringify(nativeResult) });
+      expect(content[3]).toEqual(ordinaryUse);
+      expect(retried.messages[2]).toEqual(request.messages[2]);
+      expect(retried.tools).toEqual(request.tools);
+    }
   });
 });
 

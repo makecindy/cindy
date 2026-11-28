@@ -56,6 +56,12 @@ const EXPIRED_REQUEST_STATE: DeviceLinkDeviceListRequestState = { status: 'loadi
  */
 let initialRequestSettled = false;
 /**
+ * The displayed rows come from a complete, fresh read. A stale fallback or one-leg read is
+ * still `ready`, but its online flags are not current evidence (stale rows are projected
+ * offline unless their data path is verified), so it cannot settle connectivity.
+ */
+let directoryAuthoritative = false;
+/**
  * 加载代次:**每次 refresh 发起**与**每次清空(登出 / relay stop)**都自增,作废所有更早的在途
  * listDevices 响应 —— 只有"最新一次操作"的响应能落地(同 remoteProjectsStore 的 snapshotEpoch 思路)。
  * 解决两类乱序:
@@ -95,7 +101,7 @@ function isDeviceLinkDeviceView(value: unknown): value is DeviceLinkDeviceView {
   );
 }
 
-/** 仅比较切换栏关心的字段(忽略 busy / lastSeenAt 等高频字段,避免无谓重渲染)。 */
+/** 比较设备切换栏和任务设备卡读取的字段，忽略在线设备持续变化的时间戳。 */
 function relevantEqual(a: DeviceLinkDeviceView[] | null, b: DeviceLinkDeviceView[]): boolean {
   if (a === null || a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) {
@@ -109,6 +115,11 @@ function relevantEqual(a: DeviceLinkDeviceView[] | null, b: DeviceLinkDeviceView
       x.platform !== y.platform ||
       (x.app ?? 'cindy') !== (y.app ?? 'cindy') ||
       x.online !== y.online ||
+      (!x.isSelf &&
+        (normalizeDeviceMetadata(x.appVersion) !== normalizeDeviceMetadata(y.appVersion) ||
+          normalizeDeviceMetadata(x.deviceInfo?.modelLabel) !==
+            normalizeDeviceMetadata(y.deviceInfo?.modelLabel) ||
+          (!y.online && x.lastSeenAt !== y.lastSeenAt))) ||
       x.remoteControlEnabled !== y.remoteControlEnabled ||
       x.controlEnabled !== y.controlEnabled ||
       x.isSelf !== y.isSelf
@@ -119,8 +130,8 @@ function relevantEqual(a: DeviceLinkDeviceView[] | null, b: DeviceLinkDeviceView
   return true;
 }
 
-/** platform 在目录里可为 null、在 presence 里是字符串;比较前归一化,空值等价。 */
-function normalizePlatform(value: string | null | undefined): string {
+/** 目录与 presence 的可选设备资料统一比较，空值等价。 */
+function normalizeDeviceMetadata(value: string | null | undefined): string {
   return (value ?? '').trim();
 }
 
@@ -131,10 +142,8 @@ function normalizePlatform(value: string | null | undefined): string {
  * 拔网后回收僵尸订阅的兜底信号,刻意保留)。而本机每开始 / 跑完一轮任务都会翻转 busy 并上报,
  * 于是自己的 busy 绕一圈回来就触发一次全量 listDevices —— 开跑一次、跑完一次,纯浪费(issue #1726)。
  *
- * 判据与 `relevantEqual` 同源:只有切换栏真正消费的字段变化才值得重拉。`busy` / `lastSeenAt` /
- * `appVersion` / `deviceInfo` 虽然在 `DeviceLinkDeviceView` 里,但 `relevantEqual` 刻意不比较
- * 它们(「忽略 busy / lastSeenAt 等高频字段,避免无谓重渲染」)—— 既然它们变了也不会让快照替换,
- * 为它们重拉一整份目录就纯是浪费。
+ * 系统、版本与型号供任务设备卡使用。最后在线时间只在设备离线时才有意义，
+ * 在线 presence 时间戳和 busy 心跳不会触发目录重拉。
  *
  * 刻意**不**比较 `controlEnabled`:它由本地 opt-out 决定、不在 presence 里,其改动走
  * `control-target-changed` 事件的既有刷新路径。
@@ -165,7 +174,14 @@ export function shouldRefreshForPresence(
   return (
     row.online !== snap.online ||
     row.remoteControlEnabled !== snap.remoteControlEnabled ||
-    normalizePlatform(row.platform) !== normalizePlatform(snap.platform) ||
+    normalizeDeviceMetadata(row.platform) !== normalizeDeviceMetadata(snap.platform) ||
+    normalizeDeviceMetadata(row.appVersion) !== normalizeDeviceMetadata(snap.appVersion) ||
+    (snap.deviceInfo !== undefined &&
+      normalizeDeviceMetadata(row.deviceInfo?.modelLabel) !==
+        normalizeDeviceMetadata(snap.deviceInfo?.modelLabel)) ||
+    (!snap.online &&
+      snap.lastSeenAt > 0 &&
+      (!row.lastSeenAt || snap.lastSeenAt > Date.parse(row.lastSeenAt))) ||
     (row.app ?? 'cindy') !== (snap.app ?? 'cindy') ||
     row.name.trim() !== snap.deviceName.trim()
   );
@@ -225,7 +241,9 @@ function setDevices(
   }
   const settledChanged = !initialRequestSettled;
   const requestChanged = setRequestState('ready', null);
-  if (!devicesChanged && !membershipChanged && !settledChanged && !requestChanged) return true;
+  const authorityChanged = directoryAuthoritative !== authoritative;
+  directoryAuthoritative = authoritative;
+  if (!devicesChanged && !membershipChanged && !settledChanged && !requestChanged && !authorityChanged) return true;
   devices = sorted;
   initialRequestSettled = true;
   subs.forEach((fn) => fn());
@@ -247,8 +265,10 @@ function clearDevices(): void {
   clearDirectoryExpiry();
   loadGeneration += 1; // 作废所有在途 listDevices 响应(见 loadGeneration 注释)。
   const requestChanged = setRequestState('ready', null);
-  const changed = devices !== null || registeredDeviceIds !== null || !initialRequestSettled || requestChanged;
+  const changed = devices !== null || registeredDeviceIds !== null || !initialRequestSettled || requestChanged
+    || directoryAuthoritative;
   registeredDeviceIds = null;
+  directoryAuthoritative = false;
   if (!changed) return;
   devices = null;
   initialRequestSettled = true;
@@ -319,6 +339,7 @@ function retireDirectoryAtExpiry(): void {
   // read path revalidate; in-flight reads keep their own generation.
   const hadRows = devices !== null;
   const wasSettled = initialRequestSettled;
+  directoryAuthoritative = false;
   devices = null;
   initialRequestSettled = false;
   const requestChanged = setRequestState('loading', null);
@@ -690,6 +711,19 @@ function getRequestStateSnapshot(): DeviceLinkDeviceListRequestState {
     return requestState.status === 'error' ? requestState : EXPIRED_REQUEST_STATE;
   }
   return requestState;
+}
+
+function getAuthoritativeSnapshot(): boolean {
+  if (observeDirectoryExpiry()) {
+    scheduleDirectoryRetire();
+    return false;
+  }
+  return directoryAuthoritative;
+}
+
+/** Whether the shown rows are a complete, fresh read (not a stale fallback or one leg). */
+export function useDeviceLinkDeviceListAuthoritative(): boolean {
+  return useSyncExternalStore(subscribe, getAuthoritativeSnapshot);
 }
 
 /** 设备目录的 loading / ready / error 状态；只有 ready + [] 才是权威空目录。 */
