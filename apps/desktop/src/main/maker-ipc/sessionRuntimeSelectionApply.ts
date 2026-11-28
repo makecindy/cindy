@@ -1127,7 +1127,10 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               providerExists: customProviderExists, applyingOnSend: internalOptions.applyingUserSelectionOnSend,
             });
             assertRuntimeOwnerCurrent();
-            if (missingConnection) Object.assign(windowGateFailure, missingConnection);
+            if (missingConnection) {
+              windowGateFailure.category = missingConnection.category;
+              windowGateFailure.detail = `${missingConnection.detail}, ${windowGateFailure.detail}`;
+            }
           }
           log.warn('set-model: model window gate refused the runtime selection', {
             sessionId, ...windowGateFailure, model, targetRouteProviderId,
@@ -1138,8 +1141,9 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             ? 'Pi final context window could not be verified'
             : 'target context window or current usage could not be verified';
           // The fixed prefixes stay: the IPC error and the Main log both name the failing check.
+          const message = `${prefix} (${windowGateFailure.category}: ${windowGateFailure.detail}); runtime selection was not changed`;
           throwIpcError('PRECONDITION_FAILED',
-            `${prefix} (${windowGateFailure.category}: ${windowGateFailure.detail}); runtime selection was not changed`);
+            `${message}. Switch back to the previous model or switch models on the computer running this task.`);
         }
         const modelSwitchPlan = planUserRuntimeModelSwitch({
           agentKind: runtimeAgentKind ?? 'claude-code',
