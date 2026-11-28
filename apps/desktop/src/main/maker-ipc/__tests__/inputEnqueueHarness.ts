@@ -9,6 +9,7 @@ import type { SchedulerQueuedPreparation } from '../schedulerQueuedPreparation.j
 import type { SavedUsageLimitWait } from '../usageLimitRecoveryStore.js';
 import type { UsageLimitAutoResume } from '../usageLimitAutoResume.js';
 import { createSchedulerQueueBridge } from '../schedulerQueueBridge.js';
+import { readDeviceLinkModelSelectionOrigin } from '../../device-link/invoke-context.js';
 import { MAKER_INVOKE } from '../channels.js';
 
 // Execute the production IPC handler while injecting only its host services.
@@ -41,7 +42,7 @@ export function createUsageLimitedTurnErrorHarness(bindings: Record<string, unkn
   const fallback = new Function(...Object.keys(bindings), compiledGroupFallback)(...Object.values(bindings)) as UsageLimitAutoResume['onTurnError'];
   // These fixtures exercise the ordinary scheduler/group quota route, not the
   // account-pool-specific replay fence. Leave the host port replaceable.
-  const ports = { mixedProviderCanRetryTurn: () => true, ...bindings, waitForUsageLimitAfterGroup: fallback };
+  const ports = { mixedProviderCanRetryTurn: () => true, workerInputs: new WeakSet<object>(), ...bindings, waitForUsageLimitAfterGroup: fallback };
   const handler = new Function(...Object.keys(ports), compiledQuotaHandler)(...Object.values(ports)) as
     NonNullable<ConstructorParameters<typeof AgentInputCoordinator>[0]['onUsageLimitedTurnError']>;
   return Object.assign(handler, { fallback });
@@ -178,6 +179,7 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     getCurrentDbClientSnapshot: () => owner,
     isDeviceLinkInvoke: () => remote,
     isMobileControllerInvoke: () => mobile,
+    readDeviceLinkModelSelectionOrigin,
     readDeviceLinkInvokeSourceDevice: () => mobile
       ? { deviceId: 'phone', name: 'Phone', platform: 'android' }
       : { deviceId: 'lead-computer', name: 'Lead Computer', platform: 'windows' },
