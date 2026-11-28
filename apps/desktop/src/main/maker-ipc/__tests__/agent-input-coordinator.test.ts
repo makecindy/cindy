@@ -3,7 +3,7 @@ import { BotCapabilityRefreshDeferredError } from '../botCompactRuntimeRefresh.j
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { createSharedTaskDelivery } from '../../mcp-integrations/sharedTaskDelivery.js';
 import { stampSharedTaskInput } from '../sharedTaskInput.js';
-import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
+import { getDeviceLinkInvokeContext, runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { buildTaskDeepLink } from '../../../shared/deepLinkSchemes.js';
 import { schedulePendingInteractionTimeout, type PendingInteractionTimeoutEntry } from '../interactionTimeout.js';
 import { desktopContextRecoveryAbortSignal } from '../contextRecoveryAssembly.desktop.js';
@@ -111,6 +111,8 @@ import {
   TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT,
   TRUSTED_DESKTOP_QUEUE_ORIGIN,
 } from '../makerSendTransaction.js';
+
+import { OWNER_REMOTE_INPUT } from '../queuedInputOrigin.js';
 
 const mocks = vi.hoisted(() => {
   const logger = {
@@ -1480,6 +1482,31 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
       expect.anything(),
       expect.objectContaining({ fromDeviceLinkClient: true }),
     );
+  });
+
+  // #13787 P1, unit: enqueue via the production handler while busy, then
+  // drain outside its invoke. Attribution alone does not distinguish a guest.
+  it.each(['owner', 'guest'] as const)('keeps only the verified caller for queued route preflight: %s', async (caller) => {
+    const h = createHarness();
+    const sid = 'remote-route-input';
+    h.setRunning(true);
+    await h.coordinator.ensureQueueRestored(sid);
+    const input = createInputEnqueueHarness(h.coordinator, { mobile: true });
+    const channel = 'maker:input:enqueue';
+    await runDeviceLinkInvokeContext({
+      controllerDeviceId: caller === 'owner' ? 'phone' : sharedTaskHostPeer('share', 'desktop'),
+      channel,
+    }, () => input.enqueue({}, sid, {
+      ...makeItem('remote-input', 'hello'), ownerRemoteInput: true,
+    } as AgentInputQueuedMessage));
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(Object.getOwnPropertySymbols(h.coordinator.getProjection(sid).pendingQueue[0]!)).not.toContain(OWNER_REMOTE_INPUT);
+    expect(getDeviceLinkInvokeContext()).toBeNull();
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'idle');
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(h.sendToAgent.mock.calls[0]?.[3]?.[OWNER_REMOTE_INPUT]).toBe(caller === 'owner' ? true : undefined);
   });
 
   it('carries host-stamped message sources through drain (device top-level, plugin to the user row)', async () => {
@@ -15015,8 +15042,10 @@ describe('AgentInputCoordinator replaceQueuedMessage(Orca lead 排队消息修�
 // Only bootstrap/native execution and route application are injected. Existing
 // turn-error tests never enter the cold, unpersisted queue-head failure boundary.
 describe('Bot subscription startup admission', () => {
-  function startupHarness(bot = true, opaque = false, rehydrate = false, quota = false) {
+  function startupHarness(bot = true, opaque = false, rehydrate = false, quota = false,
+    routed?: { failure: string; failingSources?: number }) {
     const scheduledQuotaInputs = new WeakSet<object>();
+    const modelGroupOpts = new WeakSet<object>();
     const h = createHarness({ isScheduledQuotaInput: item => scheduledQuotaInputs.has(item.createOpts) });
     const attemptCurrent = vi.spyOn(h.coordinator, 'isAutoResumeAttemptCurrent');
     const sid = 'startup-admission';
@@ -15035,9 +15064,12 @@ describe('Bot subscription startup admission', () => {
         return { accepted: true as const };
       }),
     };
-    const failure = new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset\nresetAtMs=9000000');
+    const failure = new Error(routed?.failure ?? '[SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset\nresetAtMs=9000000');
+    let routedStarts = 0;
     const bootstrap = vi.fn(async () => {
-      if (!backup) throw opaque ? failure : new AgentStartupStoppedError(failure);
+      // A routed task fails on each of its first `failingSources` sources, then starts on the next.
+      if (routed && (routedStarts += 1) <= (routed.failingSources ?? 1)) throw failure;
+      if (!routed && !backup) throw opaque ? failure : new AgentStartupStoppedError(failure);
       return { session, didInjectOrcaInstructions: false, didInjectProjectContext: false };
     });
     const transaction = createMakerSendTransaction({
@@ -15083,6 +15115,9 @@ describe('Bot subscription startup admission', () => {
         autoRetryLastError: (id, token) => h.coordinator.autoRetryLastError(id, token),
       }, interruptedTurnAutoResumeGuard: guard, autoResumeBookkeeping: book,
       botFallbackInputs, scheduledQuotaInputs, saveTurnStartedAtForDeferred: vi.fn(), beginSchedulerAutoResume: vi.fn(),
+      modelGroupInputs: {
+        get: opts => modelGroupOpts.has(opts) ? 'enabled' : undefined, isInterruptedTurnAutoResumeEnabled: () => true,
+      },
       getStableSessionForTurnBoundary: () => null,
       pendingContinuationOnlyAutoResumeRebuilds: new Map<Session, number>(),
       maybeApplySessionRuntimeFallback: fallback, pendingSessionRuntimeFallbackRebuilds: new Set<Session>(),
@@ -15096,6 +15131,7 @@ describe('Bot subscription startup admission', () => {
       agentKind: 'claude-code', model: 'claude-opus-5-5', workingDir: '/repo', planMode: true,
     } });
     if (bot) botFallbackInputs.add(item.createOpts);
+    if (routed) modelGroupOpts.add(item.createOpts);
     if (quota) {
       item.origin = { kind: 'scheduler', scheduleId: 'daily', scheduleName: 'Daily', runId: 'daily-run' };
       scheduledQuotaInputs.add(item.createOpts);
@@ -15169,7 +15205,7 @@ describe('Bot subscription startup admission', () => {
       expect(h.attemptCurrent).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(30_000);
       await flush();
-      expect(h.fallback).toHaveBeenCalledWith(h.sid, 1, expect.any(Number), true, expect.any(Function));
+      expect(h.fallback).toHaveBeenCalledWith(h.sid, 1, expect.any(Number), true, expect.any(Function), undefined, 'bot-subscription-startup-admission');
       expect(h.attemptCurrent).toHaveBeenCalledWith(h.sid, 1);
       expect(h.session.send).toHaveBeenCalledOnce();
       expect(h.onUserMessagePersisted).toHaveBeenCalledOnce();
@@ -15177,6 +15213,60 @@ describe('Bot subscription startup admission', () => {
       expect(h.sendToAgent.mock.calls[1][3].persistUserMessage).toMatchObject({ clientId: 'original' });
       expect(h.sendToAgent.mock.calls[1][2]).toMatchObject({ planMode: true });
       expect(h.sendToAgent.mock.calls[1][1]).toMatchObject({ content: 'original task' });
+      expect(h.coordinator.getProjection(h.sid)).toMatchObject({ error: null, pendingQueue: [] });
+    } finally { vi.useRealTimers(); }
+  });
+
+  // model-groups.md §4.4, unit (2026-11-29 user report): a routed task whose source was refused at startup because
+  // its subscription account must sign in again stayed on the error and never switched. The startup failure reached
+  // the route as the host code LAZY_CREATE_FAILED / REHYDRATE_FAILED, which the route took for a local failure.
+  // Real transaction + coordinator + hooks + guard; only bootstrap and route application are injected.
+  it.each([false, true])('switches a routed task to the next source when its account must sign in again at startup (rehydrate=%s)', async rehydrate => {
+    vi.useFakeTimers();
+    try {
+      const h = startupHarness(false, true, rehydrate, false,
+        { failure: '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The plugin engine account requires login' });
+      h.coordinator.enqueue(h.sid, h.item);
+      await flush();
+      await h.sendToAgent.mock.results[0].value;
+      await flush();
+      await expect(h.sendToAgent.mock.results[0].value).resolves.toMatchObject({
+        code: rehydrate ? 'REHYDRATE_FAILED' : 'LAZY_CREATE_FAILED',
+      });
+      expect(h.coordinator.getProjection(h.sid)).toMatchObject({ error: null, autoResumePending: { attempt: 1 } });
+      expect(h.onRejectedUserTurn).not.toHaveBeenCalled();
+      // A source problem switches at once, without the auto-resume backoff.
+      await vi.advanceTimersByTimeAsync(0);
+      await flush();
+      // #13712 passes the route-change cause as the 7th argument; a sign-in failure is `auth`.
+      expect(h.fallback).toHaveBeenCalledWith(h.sid, 1, expect.any(Number), true, expect.any(Function),
+        expect.objectContaining({ retrySameSource: false, accountUnavailable: true }), 'auth');
+      expect(h.session.send).toHaveBeenCalledOnce();
+      expect(h.sendToAgent.mock.calls[1][3].persistUserMessage).toMatchObject({ clientId: 'original' });
+      expect(h.onRejectedUserTurn).not.toHaveBeenCalled();
+      expect(h.coordinator.getProjection(h.sid)).toMatchObject({ error: null, pendingQueue: [] });
+    } finally { vi.useRealTimers(); }
+  });
+
+  // model-groups.md §4.2 / PR #13761 review, unit: when the next source also fails at startup, the route must keep
+  // going. The hooks released the guard's pending attempt only for a Bot admission, so a second refused source left
+  // the first attempt pending and the guard refused to take over again: the original message never went out.
+  it('keeps switching a routed task when the next source also fails at startup', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = startupHarness(false, true, false, false,
+        { failure: '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The plugin engine account requires login', failingSources: 2 });
+      h.coordinator.enqueue(h.sid, h.item);
+      await flush();
+      await h.sendToAgent.mock.results[0].value;
+      await flush();
+      // Each switch resends the original queue head; the second refusal needs its own takeover.
+      for (let i = 0; i < 3; i += 1) { await vi.advanceTimersByTimeAsync(5_000); await flush(); }
+      expect(h.fallback).toHaveBeenCalledTimes(2);
+      expect(h.bootstrap).toHaveBeenCalledTimes(3);
+      expect(h.session.send).toHaveBeenCalledOnce();
+      expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId)).toEqual(['original', 'original', 'original']);
+      expect(h.onRejectedUserTurn).not.toHaveBeenCalled();
       expect(h.coordinator.getProjection(h.sid)).toMatchObject({ error: null, pendingQueue: [] });
     } finally { vi.useRealTimers(); }
   });

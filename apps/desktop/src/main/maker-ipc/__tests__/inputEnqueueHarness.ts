@@ -9,6 +9,7 @@ import type { SchedulerQueuedPreparation } from '../schedulerQueuedPreparation.j
 import type { SavedUsageLimitWait } from '../usageLimitRecoveryStore.js';
 import type { UsageLimitAutoResume } from '../usageLimitAutoResume.js';
 import { createSchedulerQueueBridge } from '../schedulerQueueBridge.js';
+import { readDeviceLinkModelSelectionOrigin } from '../../device-link/invoke-context.js';
 import { MAKER_INVOKE } from '../channels.js';
 
 // Execute the production IPC handler while injecting only its host services.
@@ -178,6 +179,7 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     getCurrentDbClientSnapshot: () => owner,
     isDeviceLinkInvoke: () => remote,
     isMobileControllerInvoke: () => mobile,
+    readDeviceLinkModelSelectionOrigin,
     readDeviceLinkInvokeSourceDevice: () => mobile
       ? { deviceId: 'phone', name: 'Phone', platform: 'android' }
       : { deviceId: 'lead-computer', name: 'Lead Computer', platform: 'windows' },
