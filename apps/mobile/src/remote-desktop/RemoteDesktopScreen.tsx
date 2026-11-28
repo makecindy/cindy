@@ -615,6 +615,7 @@ export function RemoteDesktopSession({
     sharedBackTop >= spacing.md &&
     !geometry.regions.some(
       (region) =>
+        region.kind !== "crease" &&
         region.x < portraitBackLeft + navigationChrome.target &&
         region.x + region.width > portraitBackLeft &&
         region.y < sharedBackTop + backControlHeight &&

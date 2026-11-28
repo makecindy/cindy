@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { keyboardControlRegion, controlRegion, floatingTopRow, sharedStatusRowDrawerTop, sharedStatusRowTrailingReserve, windowDivision, type WindowGeometry } from '@/platform/windowGeometry';
+import { keyboardControlRegion, controlRegion, floatingTopRow, hasReservedRegions, sharedStatusRowDrawerTop, sharedStatusRowTrailingReserve, windowDivision, type ReservedRegion, type WindowGeometry } from '@/platform/windowGeometry';
 import { sessionNavigationTitleMaxWidth } from '@/platform/chrome/navigationTitleWidth';
 import { navigationChrome } from '@/theme/tokens';
+import { modalLayout } from '@/platform/modalLayout';
 import { foldDesktopLayout } from '@/remote-desktop/foldDesktopLayout';
 import { sessionPaneLayout } from '@/session/sessionPaneLayout';
 
@@ -86,6 +87,66 @@ describe('adaptive window regions', () => {
     const g = window({ regions: [{ kind: 'division', x: 950, y: 0, width: 20, height: 700 }] });
     expect(windowDivision(g)).toBeNull();
     expect(controlRegion(window())).toEqual({ x: 0, y: 0, width: 840, height: 680 });
+  });
+});
+
+// Unit: owner decision 2026-11-29 (ios-native-design.md §8). Android flexible displays opened
+// flat report a non-separating crease. Existing cases only cover separating divisions, so the
+// panes ignored the crease and used the 400dp default column. Minimal failing input: an 832dp
+// flat window with a crease at 416dp (old result 400). Half-fold divisions keep the cases above.
+describe('flat Android crease', () => {
+  const crease = (x: number, width = 0): ReservedRegion => ({ kind: 'crease', x, y: 0, width, height: 750 });
+  const flat = (patch: Partial<WindowGeometry> = {}) => window({ width: 832, height: 750, barEdge: 'none',
+    insets: { top: 24, bottom: 24, left: 0, right: 0 }, regions: [crease(416)], ...patch });
+  it('places the default task-list edge on the crease without a gap', () => {
+    for (const [g, edge] of [
+      [flat(), 416],
+      // Narrower than the ordinary 760dp column threshold: the crease still splits.
+      [flat({ width: 700, regions: [crease(350)] }), 350],
+      // A crease reported with thickness splits at its centre line.
+      [flat({ width: 884, regions: [crease(440, 4)] }), 442],
+    ] as const) {
+      const p = sessionPaneLayout(g);
+      expect(p.persistent).toBe(true);
+      expect(p.sidebarWidth).toBe(edge);
+      expect(p.sidebarGap).toBe(0);
+      expect(p.detail).toEqual({ x: edge, y: 24, width: g.width - edge, height: 702 });
+    }
+  });
+  it('keeps the dragged width and the crease position within reach', () => {
+    const wide = flat({ width: 884, regions: [crease(442)] });
+    for (const [requested, expected] of [[360, 360], [100, 300], [900, 442]]) {
+      const p = sessionPaneLayout(wide, requested);
+      expect(p.sidebarWidth).toBe(expected);
+      expect(p.detail.x).toBe(expected);
+    }
+    expect(sessionPaneLayout(flat(), 900).sidebarWidth).toBe(420);
+  });
+  it('returns to the ordinary layout when a side is too narrow or the crease is horizontal', () => {
+    // Too narrow a list side: the ordinary 400dp default column.
+    expect(sessionPaneLayout(flat({ regions: [crease(200)] })).sidebarWidth).toBe(400);
+    // Too narrow a conversation side, below the ordinary threshold: one pane.
+    expect(sessionPaneLayout(flat({ width: 600, regions: [crease(300)] })).persistent).toBe(false);
+    // Rotated inner display: the crease runs across; no stacked panes.
+    const rotated = flat({ width: 750, height: 832, regions: [{ kind: 'crease', x: 0, y: 416, width: 750, height: 0 }] });
+    expect(sessionPaneLayout(rotated)).toMatchObject({ persistent: false, sidebarWidth: 0 });
+  });
+  // Control: a crease must not become a reservation. These entries already ignore
+  // unknown kinds; the case pins that controls, sheets and the remote desktop cross it.
+  it('reserves nothing for controls, modals, the top row and the remote desktop', () => {
+    const rotated = (regions: ReservedRegion[]) => flat({ width: 750, height: 832, regions });
+    for (const [withCrease, without] of [
+      [flat(), flat({ regions: [] })],
+      [rotated([{ kind: 'crease', x: 0, y: 416, width: 750, height: 0 }]), rotated([])],
+    ]) {
+      expect(hasReservedRegions(withCrease)).toBe(false);
+      expect(windowDivision(withCrease)).toBeNull();
+      expect(controlRegion(withCrease)).toEqual(controlRegion(without));
+      expect(keyboardControlRegion(withCrease, 300)).toEqual(keyboardControlRegion(without, 300));
+      expect(modalLayout(withCrease, 300)).toEqual(modalLayout(without, 300));
+      expect(floatingTopRow(withCrease, 44)).toEqual(floatingTopRow(without, 44));
+      expect(foldDesktopLayout(withCrease, 0, 240, false)).toBeNull();
+    }
   });
 });
 

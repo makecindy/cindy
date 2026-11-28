@@ -39,7 +39,7 @@ import { HomeNewTaskButton } from '@/session/HomeNewTaskButton';
 import { RecentMessageHistories, MessageHistoryOverlay } from '@/session/RecentMessageHistories';
 import { rememberRecentTask } from '@/session/recentTasks';
 import { SystemNavigationBack, useSystemNavigationBack } from '@/platform/chrome/SystemNavigationBack';
-import { floatingTopRow, keyboardControlRegion, sharedStatusRowDrawerTop, sharedStatusRowTrailingReserve, type LayoutRect } from '@/platform/windowGeometry';
+import { floatingTopRow, hasReservedRegions, keyboardControlRegion, sharedStatusRowDrawerTop, sharedStatusRowTrailingReserve, type LayoutRect } from '@/platform/windowGeometry';
 import { sessionNavigationTitleMaxWidth } from '@/platform/chrome/navigationTitleWidth';
 import { useAdaptiveWindow, useAdaptiveWindowDimensions, PaneViewportProvider } from '@/platform/AdaptiveWindowContext';
 import { useSessionHeaderHeight } from '@/session/useSessionHeaderHeight';
@@ -10967,7 +10967,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
   const expandedPendingSurface = pendingInteractionFullHeight && activePendingKind !== 'issue_confirm';
   const pendingInteractionDock = sessionOperationLayout.composerSlot === 'pending-interaction';
   const dockKeyboardFollow = Platform.OS === 'ios' && composerDock.enabled && nativeComposerFrameAvailable
-    && adaptiveWindow.regions.length === 0
+    && !hasReservedRegions(adaptiveWindow)
     && (sessionOperationLayout.composerSlot === 'editable' || pendingInteractionDock)
     && !shareSelectionActive && !isSharedTaskAccessRevoked;
   const companionHeaderShown = companionChat && !!companionResource && !shareSelectionActive;
@@ -11884,7 +11884,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
             // Clip the complete touch tree at the usable region, not at the
             // measured composer height. Held cards can extend above the input
             // while neither cards nor oversized inputs can cross a reservation.
-            adaptiveWindow.regions.length > 0 && {
+            // A flat crease is not one: the input keeps the ordinary flow across it.
+            hasReservedRegions(adaptiveWindow) && {
               left: Math.max(0, composerRegion.x - paneLayout.detail.x),
               right: Math.max(0, paneLayout.detail.x + paneLayout.detail.width - composerRegion.x - composerRegion.width),
               top: composerRegion.y,
@@ -11902,7 +11903,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
             // The outer viewport owns reservation clipping; keep the held card
             // attached to its original responder for release/cancel delivery.
             sessionOperationLayout.composerSlot === 'editable' && { overflow: 'visible' },
-            adaptiveWindow.regions.length > 0 && {
+            hasReservedRegions(adaptiveWindow) && {
               maxHeight: composerRegion.height,
             },
             // Bound the whole dock, including the goal bar above the permission card.
@@ -11915,7 +11916,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
             shareSelectionActive && { overflow: 'visible' },
             // Region already excludes the keyboard. Its boundary clips only
             // the existing safe-area padding, without lifting the input twice.
-            { bottom: adaptiveWindow.regions.length > 0
+            { bottom: hasReservedRegions(adaptiveWindow)
               ? -insets.bottom : dockKeyboardFollow ? 0 : nativeShellLayout.keyboardBottomInset },
           ]}
           testID="session.bottomLayer"
@@ -11949,7 +11950,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
                                     // keyboard lift. Keep its safe-area compensation once.
                                     insets.bottom + composerDock.keyboardGap - spacing.xs
                       : composerBottomContentPadding(composerDock.restingBottom,
-                      adaptiveWindow.regions.length > 0
+                      hasReservedRegions(adaptiveWindow)
                         ? windowDimensions.height - composerRegion.y - composerRegion.height - insets.bottom
                         : nativeShellLayout.keyboardBottomInset,
                       spacing.xs)

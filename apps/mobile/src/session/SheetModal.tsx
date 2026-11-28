@@ -1,5 +1,6 @@
 import { useAdaptiveWindow, PaneViewportProvider, FloatingSheetContext } from '@/platform/AdaptiveWindowContext';
 import { modalLayout } from '@/platform/modalLayout';
+import { hasReservedRegions } from '@/platform/windowGeometry';
 import { NativeBottomSheet } from './NativeBottomSheet';
 /**
  * SheetModal —— 底部 sheet 共用的 Modal 外壳(背板淡入淡出 + 面板自底部滑入滑出)。
@@ -59,7 +60,7 @@ export function SheetModal(props: SheetModalProps) {
   const geometry = useAdaptiveWindow();
   const { floating } = modalLayout(geometry, 0);
   // Floating/hinged layouts retain pane placement rather than a full-window dialog.
-  if (Platform.OS === 'android' && props.nativePresentation && !floating && geometry.regions.length === 0) {
+  if (Platform.OS === 'android' && props.nativePresentation && !floating && !hasReservedRegions(geometry)) {
     return <NativeBottomSheet visible={props.visible} onClose={props.onBackdropPress} onClosed={props.onClosed}>{props.children}</NativeBottomSheet>;
   }
   return <CompatibleSheetModal {...props} />;
@@ -94,7 +95,7 @@ function CompatibleSheetModal({
   // Keep avoidance through the exit animation; Android uses native resize.
   const keyboard = useMobileKeyboardState(keyboardAvoiding && (visible || mounted) && Platform.OS !== 'android');
   const { region, floating } = modalLayout(geometry, keyboard.height);
-  const displaced = floating || geometry.regions.length > 0 || geometry.barEdge !== 'none'
+  const displaced = floating || hasReservedRegions(geometry) || geometry.barEdge !== 'none'
     || geometry.insets.left > 0 || geometry.insets.right > 0;
 
   // 快速重开的高度残留窗口:拖拽下拉 dismiss 会让 SheetSurface 内部 heightAnim 停在低位;

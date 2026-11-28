@@ -2,7 +2,12 @@ import { navigationChrome, spacing } from '@/theme/tokens';
 
 /** Geometry is local to the observed window container, in points, never pixels. */
 export interface LayoutRect { x: number; y: number; width: number; height: number }
-export interface ReservedRegion extends LayoutRect { kind: 'division' | 'occlusion' }
+/**
+ * `division` and `occlusion` reserve space. `crease` is the fold line of an Android
+ * flexible display opened flat: it only tells the pane layout where to split and
+ * reserves nothing, so controls, sheets and media may cross it.
+ */
+export interface ReservedRegion extends LayoutRect { kind: 'division' | 'occlusion' | 'crease' }
 export interface WindowGeometry {
   width: number;
   height: number;
@@ -20,11 +25,27 @@ export function safeWindowRect(g: WindowGeometry): LayoutRect {
     height: Math.max(0, g.height - g.insets.top - g.insets.bottom) };
 }
 
+/** Whether anything must be avoided. A flat crease alone keeps the ordinary full-window flow. */
+export function hasReservedRegions(g: Pick<WindowGeometry, 'regions'>): boolean {
+  return g.regions.some(r => r.kind !== 'crease');
+}
+
+export type WindowSplit = { axis: 'vertical' | 'horizontal'; first: LayoutRect; second: LayoutRect };
+
 /** Accept only divisions spanning the container; a clipped/offscreen fold is not a split. */
-export function windowDivision(g: WindowGeometry): { axis: 'vertical' | 'horizontal'; first: LayoutRect; second: LayoutRect } | null {
+export function windowDivision(g: WindowGeometry): WindowSplit | null {
+  return spanningLine(g, 'division');
+}
+
+/** The flat crease crossing the window, for pane placement only; never a reservation. */
+export function windowCrease(g: WindowGeometry): WindowSplit | null {
+  return spanningLine(g, 'crease');
+}
+
+function spanningLine(g: WindowGeometry, kind: 'division' | 'crease'): WindowSplit | null {
   const safe = safeWindowRect(g);
   for (const r of g.regions) {
-    if (r.kind !== 'division' || ![r.x, r.y, r.width, r.height].every(Number.isFinite) || r.width < 0 || r.height < 0) continue;
+    if (r.kind !== kind || ![r.x, r.y, r.width, r.height].every(Number.isFinite) || r.width < 0 || r.height < 0) continue;
     // Android flexible displays report a line, not an occluding rectangle.
     // Check the actual overlap as a feature may lie outside a resized window.
     const spanY = Math.min(r.y + r.height, safe.y + safe.height) - Math.max(r.y, safe.y);
@@ -98,7 +119,8 @@ export function floatingTopRow(g: WindowGeometry, rowHeight: number): {
   const sharedRight = Math.max(right, g.width - Math.min(...status.map(r => r.x)) + spacing.sm);
   const row = { x: left, y: top, width: g.width - left - sharedRight, height: rowHeight };
   // Close, title and menu must all fit beside the status area, clear of any other reservation.
-  if (row.width < rowHeight * 5 || avoidReservedRegions(row, g.regions.filter(r => !status.includes(r))) !== row) return ordinary;
+  if (row.width < rowHeight * 5
+    || avoidReservedRegions(row, g.regions.filter(r => r.kind !== 'crease' && !status.includes(r))) !== row) return ordinary;
   return { top, left, right: sharedRight, sharedStatusRow: true };
 }
 

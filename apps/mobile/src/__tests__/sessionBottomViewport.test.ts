@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
 import { expect, it } from 'vitest';
-import { keyboardControlRegion, type ReservedRegion } from '@/platform/windowGeometry';
+import { hasReservedRegions, keyboardControlRegion, type ReservedRegion } from '@/platform/windowGeometry';
 
 const source = ts.createSourceFile('session.tsx', readFileSync(
   resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8',
@@ -40,7 +40,7 @@ it('clips the input and held card at the selected region while measuring only th
       regions: reserved, regularWidth: true, regularHeight: true, barEdge: 'none' as const, reservedRegionsSupported: true };
     const region = keyboardControlRegion(geometry, keyboardHeight);
     const bindings = { StyleSheet: { absoluteFill: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0 } },
-      adaptiveWindow: geometry, composerRegion: region, paneLayout: { detail: { x: 0, width: 800 } },
+      hasReservedRegions, adaptiveWindow: geometry, composerRegion: region, paneLayout: { detail: { x: 0, width: 800 } },
       windowDimensions: geometry, insets: geometry.insets, styles: {}, nativeComposerFrameAvailable: true, androidFrostedComposer: false,
       sessionOperationLayout: { composerSlot: 'editable' }, shareSelectionActive: false, pendingInteractionDock: false,
       nativeShellLayout: { keyboardBottomInset: Math.max(0, keyboardHeight - 16) } };
@@ -57,6 +57,29 @@ it('clips the input and held card at the selected region while measuring only th
       sessionOperationLayout: { composerSlot: 'pending-interaction' }, topChromeHeight: 92, spacing: { sm: 8 } });
     expect(pinned.maxHeight).toBe(Math.max(0, region.height - Math.max(0, 100 - region.y)));
   }
+});
+
+// Unit: owner decision 2026-11-29 (ios-native-design.md §8). A flat Android crease reserves
+// nothing; the case above only covers real reservations. Minimal failing input: one vertical
+// crease, which `regions.length > 0` treated as a reservation and clipped the input to.
+it('keeps the ordinary composer flow across a flat crease', () => {
+  const viewport = element('session.bottomViewport');
+  const layer = element('session.bottomLayer');
+  const geometry = { width: 832, height: 750, insets: { top: 24, bottom: 16, left: 0, right: 0 },
+    regions: [{ kind: 'crease', x: 416, y: 0, width: 0, height: 750 }] as ReservedRegion[],
+    regularWidth: true, regularHeight: true, barEdge: 'none' as const, reservedRegionsSupported: true };
+  const bindings = { StyleSheet: { absoluteFill: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0 } },
+    hasReservedRegions, adaptiveWindow: geometry, composerRegion: keyboardControlRegion(geometry, 0),
+    paneLayout: { detail: { x: 416, width: 416 } }, windowDimensions: geometry, insets: geometry.insets, styles: {},
+    nativeComposerFrameAvailable: false, androidFrostedComposer: false, dockKeyboardFollow: false,
+    sessionOperationLayout: { composerSlot: 'editable' }, shareSelectionActive: false, pendingInteractionDock: false,
+    nativeShellLayout: { keyboardBottomInset: 0 } };
+  const clip = style(viewport, bindings);
+  const input = style(layer, bindings);
+  expect(clip.overflow).toBeUndefined();
+  expect(clip).toMatchObject({ left: 0, right: 0, top: 0, bottom: 0 });
+  expect(input.maxHeight).toBeUndefined();
+  expect(input.bottom).toBe(0);
 });
 
 it('keeps the newest row above the measured phone composer, including expanded input and safe area', async () => {
