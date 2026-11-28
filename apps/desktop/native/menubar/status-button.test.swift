@@ -102,6 +102,21 @@ enum StatusButtonTests {
       check(button.writes == ButtonWrites(), "repeated empty view is a no-op")
     }
     print("PASS: status button updates in Light and Dark")
+
+    // Native integration for #12560 and #13752: the usage list keeps an omitted
+    // amount even with zero tokens, and still lists pure token rows afterwards.
+    let listed = MBModelUsage.listed([
+      MBModelUsage(name: "Gemini", harness: "acp", money: 0, tokens: 29_000_000, excludedMoney: nil),
+      MBModelUsage(name: "Idle", harness: "codex", money: 0, tokens: 0, excludedMoney: nil),
+      MBModelUsage(name: "Claude", harness: "claude-code", money: 8, tokens: 1_000_000, excludedMoney: nil),
+      MBModelUsage(name: "GPT", harness: "codex", money: 0, tokens: 1_000_000, excludedMoney: nil),
+      MBModelUsage(name: "CNY model", harness: "pi", money: 0, tokens: 0, excludedMoney: [
+        MBExcludedMoney(amount: 2, currency: "CNY", kind: "value-estimate", approximate: true),
+      ]),
+    ])
+    check(listed.map(\.name) == ["Claude", "CNY model", "Gemini", "GPT"],
+          "valued and excluded-money models listed before token-only ones")
+    print("PASS: usage model list keeps excluded-money and token-only models")
   }
 
   static func check(_ condition: @autoclosure () -> Bool, _ message: String) {

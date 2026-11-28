@@ -115,6 +115,21 @@ struct MBExcludedMoney: Decodable, Hashable {
   let approximate: Bool
 }
 
+extension MBModelUsage {
+  private var hasExcludedMoney: Bool { !(excludedMoney ?? []).isEmpty }
+
+  /// Rank by chart money first, then keep omitted amounts visible before token-only rows.
+  static func listed(_ models: [MBModelUsage], limit: Int = 5) -> [MBModelUsage] {
+    Array(models.filter { $0.money > 0 || $0.hasExcludedMoney || $0.tokens > 0 }
+      .sorted {
+        if $0.money != $1.money { return $0.money > $1.money }
+        if $0.hasExcludedMoney != $1.hasExcludedMoney { return $0.hasExcludedMoney }
+        return $0.tokens > $1.tokens
+      }
+      .prefix(limit))
+  }
+}
+
 struct MBActivity: Decodable, Identifiable, Equatable {
   var id: String { sessionId }
   let sessionId: String
@@ -3502,7 +3517,7 @@ struct UsagePage: View {
 
   @ViewBuilder
   private func modelList(_ models: [MBModelUsage]) -> some View {
-    let rows = models.filter { $0.money > 0 || !($0.excludedMoney ?? []).isEmpty }.prefix(5)
+    let rows = MBModelUsage.listed(models)
     VStack(spacing: 0) {
       if rows.isEmpty {
         emptyRow(store.s("noUsage"))
@@ -3512,9 +3527,7 @@ struct UsagePage: View {
           HStack(spacing: 8) {
             Circle().fill(Palette.harness(model.harness)).frame(width: 6, height: 6)
             Text(model.name).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
-            if model.money > 0 {
-              Text(Fmt.money(model.money)).fontWeight(.semibold)
-            }
+            Text(model.money > 0 ? Fmt.money(model.money) : "—").fontWeight(.semibold)
           }
           excludedAmounts(model.excludedMoney ?? [])
             .padding(.leading, 14)
