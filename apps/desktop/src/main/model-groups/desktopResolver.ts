@@ -10,6 +10,7 @@ import { getAgentIslandService } from '../agent-island/service.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import { getPluginModelPickerAgents, isPluginRouteHarnessInstalled } from '../cindy-brain/ghostModelPicker.js';
 import { remoteBackgroundInvoke } from '../device-link/index.js';
+import { remoteModelAccess } from '../device-link/remoteModelAccess.js';
 import { isSessionSharedTaskActive } from '../device-link/sharedTaskDispatch.js';
 import { getGoalController } from '../goal-host/index.js';
 import { t } from '../i18n.desktop.js';
@@ -232,6 +233,12 @@ function ensurePluginEnginesSubscription(): void {
   });
 }
 
+/** A provider's effective group switch and exact model must both be open. */
+export function isDesktopRemoteModelSourceAllowed(providerId: string, model?: string): boolean {
+  return isRemoteProviderInvocationAllowed(providerId)
+    && (model === undefined || remoteModelAccess.allows(providerId, model));
+}
+
 export const desktopModelGroupRuntime = createModelGroupRuntime({
   scope: () => activeOwnerScopeKey(),
   localViews: () => {
@@ -259,7 +266,7 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
   runningSessions: () => runningSessions(),
   onCommitPick: (candidate) => autoUsageProfileStore.recordPick(candidate),
   onDispose: () => autoUsageProfileStore.dispose(),
-  remoteInvocable: (providerId) => isRemoteProviderInvocationAllowed(providerId),
+  remoteInvocable: isDesktopRemoteModelSourceAllowed,
   locations: () => readWorkerAgentLocations({ favoriteSources: true }),
   remoteViews: (agentDeviceId) => readDeviceProviderCatalog(remoteBackgroundInvoke, agentDeviceId),
   remotePluginEngines: (agentDeviceId) => readRemotePluginEngines(agentDeviceId),

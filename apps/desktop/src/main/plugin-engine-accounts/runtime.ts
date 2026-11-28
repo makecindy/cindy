@@ -252,14 +252,14 @@ async function readStatus(
   state: RuntimeState,
   ref: { engineKey: string; ghostId: string; harnessId: string },
   accountId: string,
-  mode: 'cached' | 'retry' | 'force' = 'cached',
+  force: boolean | 'retry' = false,
 ): Promise<StatusSnapshot> {
   const key = accountKey(ref.engineKey, accountId);
   const cached = state.status.get(key);
   const fresh = cached && Date.now() - cached.at < (cached.failed ? STATUS_FAILURE_FRESH_MS : STATUS_FRESH_MS);
-  if (mode === 'cached' && fresh) return cached;
+  if (!force && fresh) return cached;
   const flight = state.statusFlights.get(key);
-  if (flight && mode !== 'force') return flight;
+  if (flight && force !== true) return flight;
   const read: Promise<StatusSnapshot> = (async (): Promise<StatusSnapshot> => {
     try {
       const status = await readPluginHarnessAccountStatus(ref.engineKey, dirOf(ref, accountId));
@@ -1082,7 +1082,9 @@ function accountView(state: RuntimeState, ref: PluginEngineProviderRef, account:
 
 /** The pool of one provider of a plugin engine, in the built-in pool's view shape. */
 export async function readPluginEnginePoolView(
-  providerId: string, taskId?: string, force = false, retryStatusAccountId?: string,
+  providerId: string,
+  taskId?: string,
+  refresh: boolean | { retryStatus?: true | string } = false,
 ): Promise<SubscriptionPoolView> {
   const ref = resolvePluginEngineProvider(providerId);
   const engine = ref && liveEngine(ref.engineKey);
@@ -1091,10 +1093,13 @@ export async function readPluginEnginePoolView(
   const pool = effectivePluginEnginePool(ref.engineKey);
   // Identity-only engines (no methods) report just the original login.
   const accounts = engine.accounts.methods.length ? providerAccounts(pool, ref.suffix) : [DEFAULT_PLUGIN_ENGINE_ACCOUNT];
-  await Promise.all(accounts.map(account => Promise.all([
-    readStatus(state, ref, account.id, force ? 'force' : account.id === retryStatusAccountId ? 'retry' : 'cached'),
-    readUsage(state, ref, account.id, force),
-  ]).catch(() => {})));
+  await Promise.all(accounts.map(account => {
+    const retry = typeof refresh === 'object' && (refresh.retryStatus === true || refresh.retryStatus === account.id);
+    return Promise.all([
+      readStatus(state, ref, account.id, retry ? 'retry' : refresh === true),
+      readUsage(state, ref, account.id, refresh === true),
+    ]).catch(() => {});
+  }));
   assertOwner(state);
   const bound = taskId ? readPluginEngineBinding(ref.engineKey, `task:${taskId}`) : undefined;
   return {
@@ -1147,7 +1152,7 @@ async function runLogin(
     const result = await loginPluginHarnessAccount(ref.engineKey, dir, methodId, secret);
     assertOwner(state);
     if (!result.ok) throw new Error(result.error === 'cancelled' ? 'login_cancelled' : 'login_failed');
-    const confirmed = await readStatus(state, ref, accountId, 'force');
+    const confirmed = await readStatus(state, ref, accountId, true);
     assertOwner(state);
     // The plugin could not say whether the sign-in worked: not a failed login, not a success.
     if (confirmed.failed) throw new AccountServiceUnreachableError('plugin-unavailable');
@@ -1180,7 +1185,7 @@ export async function runPluginEngineAccountCommand(
     // Views refresh on every load change: reads use the plugin's cached answers (one minute, five
     // seconds after a failed read), like the built-in pool, instead of calling the plugin each time.
     case 'read':
-      return readPluginEnginePoolView(command.providerId, command.taskId, false, command.retryStatusAccountId);
+      return readPluginEnginePoolView(command.providerId, command.taskId, { retryStatus: command.retryStatus });
     case 'add': {
       if (!multi) throw new Error('Account not found');
       const pool = effectivePluginEnginePool(ref.engineKey);

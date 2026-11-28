@@ -81,7 +81,7 @@ export function parseSubscriptionSessionAccountQuery(
   };
 }
 
-export function parseSubscriptionAccountCommand(raw: unknown): SubscriptionAccountCommand {
+export function parseSubscriptionAccountCommand(raw: unknown, localSettings = false): SubscriptionAccountCommand {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw))
     throwIpcError('INVALID_PARAMS', 'Invalid account command');
   const value = raw as Record<string, unknown>;
@@ -95,13 +95,17 @@ export function parseSubscriptionAccountCommand(raw: unknown): SubscriptionAccou
   const loginKey = value.loginKey;
   const accountId = value.accountId;
   const validLoginKey = typeof loginKey === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(loginKey);
-  if (value.action === 'read') {
-    const { taskId, retryStatusAccountId } = value;
-    if (taskId !== undefined && (typeof taskId !== 'string' || !/^[A-Za-z0-9_-]{1,256}$/.test(taskId)))
+  if (value.action === 'read' && value.taskId !== undefined) {
+    if (typeof value.taskId !== 'string' || !/^[A-Za-z0-9_-]{1,256}$/.test(value.taskId))
       throwIpcError('INVALID_PARAMS', 'Invalid task');
-    if (retryStatusAccountId !== undefined && (!isPluginEngineProviderIdShape(providerId) || !accountIdValid(retryStatusAccountId)))
-      throwIpcError('INVALID_PARAMS', 'Invalid account');
-    return { action: 'read', providerId, ...(taskId ? { taskId } : {}), ...(retryStatusAccountId ? { retryStatusAccountId } : {}) };
+    return { action: 'read', providerId, taskId: value.taskId };
+  }
+  if (value.action === 'read') {
+    if (localSettings && isPluginEngineProviderIdShape(providerId)
+      && (value.retryStatus === true || accountIdValid(value.retryStatus))) {
+      return { action: 'read', providerId, retryStatus: value.retryStatus };
+    }
+    return { action: 'read', providerId };
   }
   if (value.action === 'preview' && isSubscriptionProvider(providerId)) return { action: 'preview', providerId };
   if (
