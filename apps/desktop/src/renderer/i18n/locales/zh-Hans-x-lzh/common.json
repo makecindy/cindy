@@ -1712,6 +1712,8 @@
       "pi": "Pi"
     },
     "usage": {
+      "recordedSpend": "所记支出 {{amount}}",
+      "subscriptionEstimate": "订阅估值 {{amount}}",
       "estimateNote": "订阅等值＝依 API 参考价折算订阅所耗之量，非帐单也。",
       "deviceSelf": "此 {{name}}（实时）",
       "deviceSynced": "{{name}}（同步至 {{date}}）",

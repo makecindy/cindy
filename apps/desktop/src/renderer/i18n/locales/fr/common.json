@@ -1768,6 +1768,8 @@
       "pi": "Pi"
     },
     "usage": {
+      "recordedSpend": "Dépenses enregistrées {{amount}}",
+      "subscriptionEstimate": "Valeur estimée de l’abonnement {{amount}}",
       "estimateNote": "Valeur de l'abonnement = ce que coûterait la consommation aux tarifs API de référence. Ce n'est pas une facture.",
       "deviceSelf": "ce {{name}} (en direct)",
       "deviceSynced": "{{name}} (synchronisé le {{date}})",
