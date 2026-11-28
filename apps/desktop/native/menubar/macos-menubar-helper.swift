@@ -2884,13 +2884,14 @@ struct MonthCard: View {
           Text(store.s(scope == "local" ? "monthScopeLocal" : "monthScopeAll"))
             .font(.system(size: 10.5))
             .foregroundStyle(Palette.ink3)
-            .lineLimit(1)
           ForEach(data?.monthSummary ?? [], id: \.self) { line in
             Text(line).font(.system(size: 12, weight: .medium)).monospacedDigit()
           }
         }
-        .fixedSize()
+        .fixedSize(horizontal: false, vertical: true)
+        .layoutPriority(1)
         UsageChart(days: days, daily: last, money: true, compact: true, selection: .constant(nil))
+          .frame(minWidth: 40)
           .frame(height: 28)
         HStack(spacing: 4) {
           Text(store.s("expand")).lineLimit(1)
