@@ -1,0 +1,156 @@
+{
+  "string": [
+    {
+      "name": "feedback_push_enabled",
+      "value": "任务通知已开启"
+    },
+    {
+      "name": "feedback_push_signature",
+      "value": "当前应用签名未通过华为推送身份校验"
+    },
+    {
+      "name": "feedback_push_unconfigured",
+      "value": "当前服务暂未支持华为通知投递"
+    },
+    {
+      "name": "feedback_push_code",
+      "value": "华为通知暂不可用（%1$s）"
+    },
+    {
+      "name": "feedback_push_unavailable",
+      "value": "通知暂不可用"
+    },
+    {
+      "name": "feedback_push_system",
+      "value": "请从系统设置打开 Cindy 的通知权限"
+    },
+    {
+      "name": "feedback_push_permission",
+      "value": "系统通知权限未开启"
+    },
+    {
+      "name": "feedback_push_token",
+      "value": "无法获取本设备的华为推送凭证"
+    },
+    {
+      "name": "feedback_push_server",
+      "value": "服务端尚未启用华为通知投递"
+    },
+    {
+      "name": "feedback_push_retry",
+      "value": "通知解绑待重试"
+    },
+    {
+      "name": "feedback_sso_region",
+      "value": "该组织不属于当前 CN 登录环境"
+    },
+    {
+      "name": "feedback_sso_disabled",
+      "value": "该组织尚未启用企业 SSO"
+    },
+    {
+      "name": "feedback_sso_choose",
+      "value": "请选择组织提供的登录方式"
+    },
+    {
+      "name": "feedback_sso_browser",
+      "value": "无法打开系统浏览器"
+    },
+    {
+      "name": "feedback_sso_denied",
+      "value": "企业授权已取消或被拒绝"
+    },
+    {
+      "name": "feedback_sso_callback",
+      "value": "授权回调缺少授权码"
+    },
+    {
+      "name": "feedback_login_digits",
+      "value": "请输入六位验证码"
+    },
+    {
+      "name": "feedback_login_phone_disabled",
+      "value": "当前环境未开放手机号登录"
+    },
+    {
+      "name": "feedback_login_captcha",
+      "value": "当前环境要求图形验证，暂未接入"
+    },
+    {
+      "name": "feedback_login_no_code",
+      "value": "验证码未发送"
+    },
+    {
+      "name": "feedback_login_verify",
+      "value": "请重新验证"
+    },
+    {
+      "name": "feedback_login_binding",
+      "value": "此账号还需要完成绑定或组织验证"
+    },
+    {
+      "name": "feedback_login_response",
+      "value": "登录响应不完整"
+    },
+    {
+      "name": "feedback_login_signed_out",
+      "value": "账号已退出"
+    },
+    {
+      "name": "feedback_login_again",
+      "value": "请重新登录"
+    },
+    {
+      "name": "feedback_relay_error",
+      "value": "Relay 连接异常"
+    },
+    {
+      "name": "feedback_relay_failed",
+      "value": "Relay 连接失败"
+    },
+    {
+      "name": "feedback_network_retry",
+      "value": "连接失败，请重试"
+    },
+    {
+      "name": "feedback_network_offline",
+      "value": "网络恢复后会自动连接"
+    },
+    {
+      "name": "feedback_host_disconnected",
+      "value": "电脑连接已断开"
+    },
+    {
+      "name": "feedback_http_error",
+      "value": "服务请求失败（HTTP %1$s）"
+    },
+    {
+      "name": "feedback_uploading",
+      "value": "正在上传"
+    },
+    {
+      "name": "feedback_picking",
+      "value": "正在选择"
+    },
+    {
+      "name": "feedback_edit_sending",
+      "value": "正在发送编辑后的消息"
+    },
+    {
+      "name": "feedback_edit_unconfirmed",
+      "value": "上次编辑尚未确认，可取回内容"
+    },
+    {
+      "name": "feedback_send_checking",
+      "value": "正在核对上次发送"
+    },
+    {
+      "name": "feedback_send_receipt",
+      "value": "发送结果待确认"
+    },
+    {
+      "name": "feedback_send_not_received",
+      "value": "电脑尚未收到原消息"
+    }
+  ]
+}

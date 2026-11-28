@@ -1,3 +1,4 @@
+import { feedbackError } from './interfaceFeedback';
 import systemShare from '@hms.collaboration.systemShare';
 import pushService from '@hms.core.push.pushService';
 import notification from '@ohos.notificationManager';
@@ -45,7 +46,7 @@ export function installInputs(workspace) {
     invalidateExternal() { sequence++; queued = null; },
     listen(fn) { listener = fn; if (queued) { const e = queued; queued = null; fn(e); } },
     async notificationSettings(context) {
-      if (typeof notification.openNotificationSettings !== 'function') throw new Error('请从系统设置打开 Cindy 的通知权限');
+      if (typeof notification.openNotificationSettings !== 'function') throw feedbackError('push_system');
       await notification.openNotificationSettings(context);
     },
     async restorePush(owner) { return !!await readSession(setting(owner)); },
@@ -54,16 +55,16 @@ export function installInputs(workspace) {
         try { await notification.requestEnableNotification(ws.context); }
         catch (error) { if (await notification.isNotificationEnabled()) throw error; }
       }
-      if (!await notification.isNotificationEnabled()) throw new Error('系统通知权限未开启');
+      if (!await notification.isNotificationEnabled()) throw feedbackError('push_permission');
       if (ws.session?.id !== owner) return;
       if (!await readSession(setting(owner))) await saveSession({ enabled: true }, setting(owner));
       const pushToken = typeof rotatedToken === 'string' && rotatedToken ? rotatedToken : await pushService.getToken();
-      if (!pushToken || ws.session?.id !== owner) throw new Error('无法获取本设备的华为推送凭证');
+      if (!pushToken || ws.session?.id !== owner) throw feedbackError('push_token');
       const access = await ws.token();
       if (ws.session?.id !== owner) return;
       await saveSession({ enabled: true, token: pushToken }, setting(owner));
       const result = await request(pushUrl, { token: pushToken, platform: 'harmonyos', provider: 'huawei', appVariant: 'cn' }, access, 'PUT');
-      if (!result.registered || !result.deliveryConfigured) throw new Error('服务端尚未启用华为通知投递');
+      if (!result.registered || !result.deliveryConfigured) throw feedbackError('push_server');
     },
     async disablePush(owner, access) {
       const stored = await readSession(setting(owner));
@@ -75,7 +76,7 @@ export function installInputs(workspace) {
       }
       let invalidated = false;
       try { await pushService.deleteToken(); invalidated = true; } catch {}
-      if (stored.token && !removed && !invalidated) throw new Error('通知解绑待重试');
+      if (stored.token && !removed && !invalidated) throw feedbackError('push_retry');
       await saveSession(null, setting(owner));
     }
   };

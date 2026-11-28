@@ -670,7 +670,7 @@
     },
     {
       "name": "settings_theme",
-      "value": "主题"
+      "value": "显示模式"
     },
     {
       "name": "settings_language",
@@ -678,7 +678,7 @@
     },
     {
       "name": "settings_app_language",
-      "value": "应用语言"
+      "value": "界面语言"
     },
     {
       "name": "settings_system_default",
@@ -1107,6 +1107,26 @@
     {
       "name": "room_send_uncertain",
       "value": "发送结果待确认。点发送可重试原消息。"
+    },
+    {
+      "name": "settings_light",
+      "value": "浅色"
+    },
+    {
+      "name": "settings_dark",
+      "value": "深色"
+    },
+    {
+      "name": "settings_chinese",
+      "value": "简体中文"
+    },
+    {
+      "name": "settings_english",
+      "value": "English"
+    },
+    {
+      "name": "settings_save_failed",
+      "value": "设置未能保存，请重试"
     }
   ]
 }

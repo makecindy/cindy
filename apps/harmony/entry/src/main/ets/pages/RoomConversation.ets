@@ -35,6 +35,7 @@ struct RoomAttachment {
 
 @Component
 export struct RoomConversation {
+  @StorageProp('interfaceLocale') private interfaceLocale: string = 'zh-CN';
   workspace?: Workspace;
   @Prop buddy: Companion;
   @Prop @Watch('rowsChanged') rows: Item[] = [];
@@ -148,7 +149,7 @@ export struct RoomConversation {
   rowMenu(row: Item) {
     Menu() {
       if (row.createdAt && Number.isFinite(Date.parse(row.createdAt))) {
-        MenuItem({ content: new Date(row.createdAt).toLocaleString() }).id('room-message-time').enabled(false)
+        MenuItem({ content: new Date(row.createdAt).toLocaleString(this.interfaceLocale) }).id('room-message-time').enabled(false)
       }
       if (!this.root && !this.buddy.host) {
         MenuItem({ content: row.replyCount ? $r('app.string.room_topic_open') : $r('app.string.room_topic_create') }).id('room-topic').onClick(() => this.run(() => this.workspace!.openRoomThread(row.id)))

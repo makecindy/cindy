@@ -121,7 +121,7 @@ test('restore login and delivery on relaunch, then open the bound host or cloud 
         return login;
       }
       if (url.endsWith('/providers')) return { region: 'cn', phone: true };
-      if (url.endsWith('/request-code')) return { status: 'sent' };
+      if (url.endsWith('/request-code')) { assert.equal(body.locale, 'zh-CN'); return { status: 'sent' }; }
       if (url.endsWith('/verify-code')) return login;
       if (url.endsWith('/refresh')) { assert.equal(body.refreshToken, 'fixture'); refreshes++; return login; }
       assert.equal(url, '/devices'); assert.equal(token, jwt);
@@ -213,6 +213,7 @@ test('restore login and delivery on relaunch, then open the bound host or cloud 
   let app = new Workspace(s => { state = s; });
   t.after(() => { app.client?.stop(); delete globalThis.harmonyPorts; });
   await app.init({});
+  app.setLocale('zh-Hans');
   await app.code('fixture');
   await assert.rejects(app.login('fixture', '12345'), /六位/);
   await app.login('fixture','123456');
@@ -409,7 +410,9 @@ test('restore login and delivery on relaunch, then open the bound host or cloud 
   // Cold-start callback: same native launch event and a newly created page owner.
   app = new Workspace(s => { state = s; });
   await app.init({ startAbility: async want => { authorizeUrl = new URL(want.uri); } });
+  app.setLocale('en-US');
   await app.discover('fixture');
+  assert.equal(authorizeUrl.searchParams.get('ui_locale'), 'en');
   const stateKey = authorizeUrl.searchParams.get('client_state');
   assert.equal(authorizeUrl.searchParams.get('redirect_uri'), 'cindycn://auth');
   assert.equal(authorizeUrl.searchParams.get('code_challenge_method'), 'S256');

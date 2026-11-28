@@ -670,7 +670,7 @@
     },
     {
       "name": "settings_theme",
-      "value": "Theme"
+      "value": "Display mode"
     },
     {
       "name": "settings_language",
@@ -1107,6 +1107,26 @@
     {
       "name": "room_send_uncertain",
       "value": "Delivery is unconfirmed. Tap Send to retry the original message."
+    },
+    {
+      "name": "settings_light",
+      "value": "Light"
+    },
+    {
+      "name": "settings_dark",
+      "value": "Dark"
+    },
+    {
+      "name": "settings_chinese",
+      "value": "简体中文"
+    },
+    {
+      "name": "settings_english",
+      "value": "English"
+    },
+    {
+      "name": "settings_save_failed",
+      "value": "Couldn’t save this setting. Try again."
     }
   ]
 }

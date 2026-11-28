@@ -1,3 +1,4 @@
+import { feedbackError, feedbackText, setFeedbackResources } from './interfaceFeedback';
 import { conversationRows } from './companionTimeline';
 import { editAttachments, updateEditRanges } from './messageEdit';
 import { Companions, resolveCompanion } from './companions';
@@ -99,9 +100,16 @@ export class Workspace {
     this.show({});
     if (this.directoryReady) this.home.sync();
   }
-  async init(context) {
+  setLocale(locale) {
+    if (!locale || locale === this.locale) return;
+    this.locale = locale;
+    if (this.state.taskCompanion) this.show({ messages: this.state.messages });
+    if (this.companions?.open) this.companions.present(this.companions.open);
+  }
+  async init(context, locale) {
     this.context = context;
-    this.locale = context.config?.language || 'zh-CN';
+    setFeedbackResources(context.resourceManager);
+    this.locale = locale || context.config?.language || 'zh-CN';
     this.cache = await openCache(context);
     this.id = await deviceIdentity(context);
     const session = await readSession();
@@ -122,17 +130,17 @@ export class Workspace {
   clearMethods() { this.show({ ssoMethods: [], error: '' }); }
   async discover(org) {
     const reply = await request(accountUrl + '/api/auth/sso/discovery', { org: org.trim() });
-    if (reply.region !== 'cn') throw new Error('该组织不属于当前 CN 登录环境');
+    if (reply.region !== 'cn') throw feedbackError('sso_region');
     const methods = (reply.connections || []).filter(c => typeof c.connectionId === 'string' && c.connectionId);
-    if (!methods.length) throw new Error('该组织尚未启用企业 SSO');
+    if (!methods.length) throw feedbackError('sso_disabled');
     this.show({ ssoMethods: methods.map(c => ({ id: c.connectionId, title: c.connectionName || reply.orgName })), error: '' });
     if (methods.length === 1) await this.startSSO(methods[0].connectionId);
   }
   async startSSO(id) {
-    if (!this.state.ssoMethods.some(row => row.id === id)) throw new Error('请选择组织提供的登录方式');
+    if (!this.state.ssoMethods.some(row => row.id === id)) throw feedbackError('sso_choose');
     this.ssoEpoch = (this.ssoEpoch || 0) + 1;
     this.show({ ssoWaiting: true, error: '' });
-    try { await authorize(this.context, this.id, id); }
+    try { await authorize(this.context, this.id, id, this.authLocale()); }
     catch (error) { this.show({ ssoWaiting: false }); throw error; }
   }
   async cancelSSO() {
@@ -159,27 +167,30 @@ export class Workspace {
     await request(accountUrl + '/api/auth/sso/verification/request-code', { verificationTicket: this.verificationTicket, deviceId: this.id });
   }
   async verifyOrganization(code) {
-    if (!/^[0-9]{6}$/.test(code)) throw new Error('请输入六位验证码');
+    if (!/^[0-9]{6}$/.test(code)) throw feedbackError('login_digits');
     await this.completeLogin(await request(accountUrl + '/api/auth/sso/verification/verify', {
       verificationTicket: this.verificationTicket, code, deviceId: this.id
     }));
   }
+  authLocale() {
+    return /^zh(?:-|$)/i.test(this.locale) ? 'zh-CN' : 'en';
+  }
   async code(phone) {
     const config = await request(accountUrl + '/api/auth/providers');
-    if (config.region !== 'cn' || !config.phone) throw new Error('当前环境未开放手机号登录');
-    if (config.captcha?.requiredFor?.includes('phone_request_code')) throw new Error('当前环境要求图形验证，暂未接入');
-    const response = await request(accountUrl + '/api/auth/phone/request-code', { phone, locale: 'zh-CN' });
-    if (response.status !== 'sent') throw new Error('验证码未发送');
+    if (config.region !== 'cn' || !config.phone) throw feedbackError('login_phone_disabled');
+    if (config.captcha?.requiredFor?.includes('phone_request_code')) throw feedbackError('login_captcha');
+    const response = await request(accountUrl + '/api/auth/phone/request-code', { phone, locale: this.authLocale() });
+    if (response.status !== 'sent') throw feedbackError('login_no_code');
   }
   async login(phone, code) {
-    if (!/^[0-9]{6}$/.test(code)) throw new Error('请输入六位验证码');
+    if (!/^[0-9]{6}$/.test(code)) throw feedbackError('login_digits');
     const reply = await request(accountUrl + '/api/auth/phone/verify-code', {
-      phone, code, deviceId: this.id, clientType: 'mobile', locale: 'zh-CN'
+      phone, code, deviceId: this.id, clientType: 'mobile', locale: this.authLocale()
     });
     await this.completeLogin(reply);
   }
   async choose(id) {
-    if (!this.ticket || !this.state.accounts.some(row => row.id === id)) throw new Error('请重新验证');
+    if (!this.ticket || !this.state.accounts.some(row => row.id === id)) throw feedbackError('login_verify');
     await this.completeLogin(await request(accountUrl + '/api/auth/select-account', {
       loginTicket: this.ticket, accountId: id, deviceId: this.id
     }));
@@ -197,18 +208,18 @@ export class Workspace {
       this.show({ accounts: reply.accounts.map(row => ({ id: row.id, title: row.orgName || row.displayName || '个人账号' })) });
       return;
     }
-    if (reply.status !== 'ok') throw new Error('此账号还需要完成绑定或组织验证');
+    if (reply.status !== 'ok') throw feedbackError('login_binding');
     this.ticket = null;
     this.show({ accounts: [] });
     await this.accept(reply);
     this.start();
   }
   async accept(reply) {
-    if (!reply.membership?.id || !reply.accessToken || !reply.refreshToken) throw new Error('登录响应不完整');
+    if (!reply.membership?.id || !reply.accessToken || !reply.refreshToken) throw feedbackError('login_response');
     const session = { id: reply.membership.id, name: reply.membership.displayName || 'Cindy', refresh: reply.refreshToken };
     const epoch = this.authEpoch;
     await this.storeSession(session);
-    if (epoch !== this.authEpoch) throw new Error('账号已退出');
+    if (epoch !== this.authEpoch) throw feedbackError('login_signed_out');
     this.session = session;
     this.access = reply.accessToken;
     const { email, avatarUrl } = reply.membership;
@@ -237,7 +248,7 @@ export class Workspace {
   }
   async refresh() {
     const owner = this.session;
-    if (!owner) throw new Error('请重新登录');
+    if (!owner) throw feedbackError('login_again');
     let reply;
     try { reply = await request(accountUrl + '/api/auth/refresh', { refreshToken: owner.refresh, deviceId: this.id }); }
     catch (error) {
@@ -317,7 +328,7 @@ export class Workspace {
           this.version++;
           this.ready = false;
           this.cancelVoice(); this.cancelTransfer(); this.discardFailed();
-          this.show({ linked: false, cards: [], running: false, paused: false, activity: '', live: '', error: '电脑连接已断开' });
+          this.show({ linked: false, cards: [], running: false, paused: false, activity: '', live: '', error: feedbackText('host_disconnected') });
           if (env.payload?.reason === 'transport-timeout' && !this.reopening) {
             this.reopening = this.recover().catch(e => { if (this.client === client) this.report(e); }).finally(() => { this.reopening = null; });
           }
@@ -337,7 +348,7 @@ export class Workspace {
     client.start();
     this.refreshPush();
   }
-  report(error) { this.show({ error: error.message || '连接失败，请重试' }); }
+  report(error) { this.show({ error: error.message || feedbackText('network_retry') }); }
   key(name, host = this.state.device, task = this.state.task) {
     return [this.session.id, host, task, name];
   }
@@ -505,7 +516,7 @@ export class Workspace {
   }
   async reconnect() {
     if (this.state.relay === 'online') await this.recover();
-    else throw new Error('网络恢复后会自动连接');
+    else throw feedbackError('network_offline');
   }
   resetTask() {
     this.editing = null;
@@ -659,7 +670,7 @@ export class Workspace {
       this.guard(version);
       this.pending = replacement;
       this.restoreEditStash();
-      this.show({ delivery: '正在发送编辑后的消息', pendingLabel: text });
+      this.show({ delivery: feedbackText('edit_sending'), pendingLabel: text });
       this.validateSendSession(task, updated);
       await this.enqueuePending(task, version, updated, replacement);
     } catch (error) {
@@ -671,7 +682,7 @@ export class Workspace {
           this.pending = null;
         } else {
           this.restoreEditStash();
-          this.show({ editRecoverable: true, delivery: '上次编辑尚未确认，可取回内容', pendingLabel: text });
+          this.show({ editRecoverable: true, delivery: feedbackText('edit_unconfirmed'), pendingLabel: text });
         }
       }
       throw error;
@@ -797,7 +808,7 @@ export class Workspace {
     this.pending = pending;
     this.hydrated = true;
     this.cachedCount = cached?.messages?.length || 0;
-    this.show({ attachments: attachments || [], draft: this.dirtyDraft ? this.state.draft : (draft || ''), pendingLabel: pending?.text || pending?.attachments?.[0]?.name || '', delivery: pending ? '正在核对上次发送' : '' });
+    this.show({ attachments: attachments || [], draft: this.dirtyDraft ? this.state.draft : (draft || ''), pendingLabel: pending?.text || pending?.attachments?.[0]?.name || '', delivery: pending ? feedbackText('send_checking') : '' });
     return cached;
   }
   async validateCompanion(version) {
@@ -1328,7 +1339,7 @@ export class Workspace {
     const pending = this.pending;
     const task = this.state.task;
     if (pending?.awaitingRewind) {
-      if (!this.state.editSubmitting) this.show({ delivery: '上次编辑尚未确认，可取回内容', pendingLabel: pending.text,
+      if (!this.state.editSubmitting) this.show({ delivery: feedbackText('edit_unconfirmed'), pendingLabel: pending.text,
         editRecoverable: true, retryable: false });
       return false;
     }
@@ -1353,7 +1364,7 @@ export class Workspace {
       }
     }
     const retryable = receipt?.state === 'unknown' && pending.retrySafe === true;
-    this.show({ retryable, delivery: retryable ? '电脑尚未收到原消息' : '发送结果待确认' });
+    this.show({ retryable, delivery: retryable ? feedbackText('send_not_received') : feedbackText('send_receipt') });
     return retryable;
   }
   async acknowledge(pending, version) {
@@ -1477,7 +1488,7 @@ export class Workspace {
     try {
       await this.invoke('maker:input:enqueue', [task, item, { sendAtMs: Date.now() }], version);
     } catch (error) {
-      if (version === this.version) this.show({ retryable: false, delivery: '发送结果待确认', pendingLabel: pending.text || pending.attachments?.[0]?.name || '附件' });
+      if (version === this.version) this.show({ retryable: false, delivery: feedbackText('send_receipt'), pendingLabel: pending.text || pending.attachments?.[0]?.name || '附件' });
       throw error;
     }
     await this.acknowledge(pending, version);
@@ -1563,14 +1574,15 @@ export class Workspace {
         if (enable && !prompt && !await this.native.restorePush(owner)) return;
         if (enable) await this.native.enablePush(this, owner, prompt, rotatedToken);
         else await this.native.disablePush(owner, this.access);
-        if (owner === this.session?.id) this.show({ pushEnabled: enable, pushStatus: enable ? '任务通知已开启' : '' });
+        if (owner === this.session?.id) this.show({ pushEnabled: enable, pushStatus: enable ? 'push_enabled' : '', pushDetail: '' });
       } catch (e) {
         if (owner !== this.session?.id) return;
         const enabled = await this.native.restorePush(owner);
-        const status = e.code === 1000900010 ? '当前应用签名未通过华为推送身份校验' :
-          e.httpStatus === 400 || e.httpStatus === 503 ? '当前服务暂未支持华为通知投递' :
-          (typeof e.code === 'number' ? '华为通知暂不可用（' + e.code + '）' : e.message);
-        this.show({ pushEnabled: enabled, pushStatus: status || '通知暂不可用' });
+        const status = e.code === 1000900010 ? 'push_signature' :
+          e.httpStatus === 400 || e.httpStatus === 503 ? 'push_unconfigured' :
+          typeof e.code === 'number' ? 'push_code' : e.feedbackKey?.startsWith('push_') ? e.feedbackKey :
+          e.message ? 'detail' : 'push_unavailable';
+        this.show({ pushEnabled: enabled, pushStatus: status, pushDetail: e.code?.toString() || e.message || '' });
       }
     };
     return this.pushQueue = (this.pushQueue || Promise.resolve()).then(run, run);
@@ -1647,7 +1659,7 @@ export class Workspace {
       .map(item => ({ id: item.id, title: item.name, previewUri: item.previewUri, failed: !!item.error, uploading: !!item.active }));
     const uploadPending = pendingUploads.some(item => !item.failed) || batch.items.some(item => item.active && !item.removed && !item.error);
     return { pendingUploads, pickingFiles: batch.picking, uploadPending,
-      transfer: uploadPending ? '正在上传' : batch.picking ? '正在选择' : '',
+      transfer: uploadPending ? feedbackText('uploading') : batch.picking ? feedbackText('picking') : '',
       failedFile: pendingUploads.find(item => item.failed)?.title || '' };
   }
   beginUploads(batch) {
@@ -1799,7 +1811,7 @@ export class Workspace {
     const transfer = { cancelled: false, tickets: this.uploadTickets, share };
     if (share.uris.length) {
       this.transfer = transfer;
-      this.show({ transfer: '正在上传' });
+      this.show({ transfer: feedbackText('uploading') });
       try {
         share.prepared ||= new Map();
         for (const uri of share.uris) {

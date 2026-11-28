@@ -2,6 +2,7 @@ import { window, FrameCallback, LengthMetrics, KeyboardAvoidMode as WindowKeyboa
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { filePreview } from '@kit.PreviewKit';
 import { common } from '@kit.AbilityKit';
+import { followSystemLanguage } from '../services/interfacePreferences';
 import { installInputs } from '../services/nativeEntry';
 import { ModelBrandIcon } from './ModelBrandIcon';
 import { GroupProfilePage } from './GroupProfilePage';
@@ -56,6 +57,9 @@ struct Index {
     shareLabel: '', cards: [], activity: '', delivery: '', draft: '', linked: false, paused: false, moreTasks: false,
     hasOlder: false, running: false, ssoWaiting: false, ssoMethods: [], verification: '', accounts: [], account: '',
     relay: '', devices: [], tasks: [], messages: [], live: '', device: '', task: '', error: '' };
+  @StorageProp('interfaceLocale') @Watch('localeChanged') private interfaceLocale: string = 'zh-CN';
+  private localeChanged(): void { this.workspace.setLocale(this.interfaceLocale); }
+
   @State loginWidth: number = 375;
   @State loginHeight: number = 740;
   @State phone: string = '';
@@ -227,14 +231,17 @@ struct Index {
 
   aboutToAppear(): void {
     this.environmentListener = this.getUIContext().getHostContext()?.getApplicationContext().on('environment', {
-      onConfigurationUpdated: () => { this.updateBars(); },
+      onConfigurationUpdated: () => {
+        followSystemLanguage(this.getUIContext().getHostContext() as common.UIAbilityContext);
+        this.updateBars();
+      },
       onMemoryLevel: () => {}
     });
     this.updateBars();
     installInputs(this.workspace);
     this.getUIContext().setKeyboardAvoidMode(WindowKeyboardAvoidMode.RESIZE);
     this.run(async () => {
-      try { await this.workspace.init(this.getUIContext().getHostContext() as common.UIAbilityContext); }
+      try { await this.workspace.init(this.getUIContext().getHostContext() as common.UIAbilityContext, this.interfaceLocale); }
       finally { this.initializing = false; }
     });
   }
@@ -2016,7 +2023,7 @@ struct Index {
         else if (this.view.task) { this.taskContent() }
       } else if (page === 'settings') {
         SettingsPage({ scroller: this.settingsScroller, account: this.view.account, email: this.view.accountEmail || '', avatar: this.view.accountAvatar || '',
-            relay: this.view.relay, pushEnabled: this.view.pushEnabled, pushStatus: this.view.pushStatus, busy: this.busy,
+            relay: this.view.relay, pushEnabled: this.view.pushEnabled, pushStatus: this.view.pushStatus, pushDetail: this.view.pushDetail || '', busy: this.busy,
             changePush: (enabled: boolean) => this.run(() => this.workspace.changePush(enabled)),
             openNotifications: () => this.run(() => this.workspace.notificationSettings()),
             openPrivacy: () => this.run(() => this.openPolicy(PRIVACY_URL)), openTerms: () => this.run(() => this.openPolicy(TERMS_URL)),

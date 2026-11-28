@@ -94,6 +94,7 @@ struct HistoryAttachment {
 
 @Component
 struct VoiceCallHistory {
+  @StorageProp('interfaceLocale') private interfaceLocale: string = 'zh-CN';
   @Prop record: CallTranscript;
   @State expanded: boolean = false;
 
@@ -122,7 +123,7 @@ struct VoiceCallHistory {
           Text($r('app.string.call_history')).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
           Text(this.duration()).fontSize(13).fontColor($r('app.color.muted'))
           Blank()
-          Text(new Date(this.record.startedAt).toLocaleString(undefined, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }))
+          Text(new Date(this.record.startedAt).toLocaleString(this.interfaceLocale, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }))
             .fontSize(12).fontColor($r('app.color.muted')).maxLines(1)
           SymbolGlyph(this.expanded ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_right'))
             .fontSize(13).fontColor([$r('app.color.muted')])

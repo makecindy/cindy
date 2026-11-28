@@ -1,3 +1,4 @@
+import { feedbackError } from './interfaceFeedback';
 import http from '@ohos.net.http';
 import webSocket from '@ohos.net.webSocket';
 import asset from '@ohos.security.asset';
@@ -22,7 +23,7 @@ export async function request(url, body, token, method) {
       maxRedirects: 0, usingCache: false, maxLimit: 2 * 1024 * 1024
     });
     if (response.responseCode < 200 || response.responseCode >= 300) {
-      const error = new Error('服务请求失败（HTTP ' + response.responseCode + '）');
+      const error = feedbackError('http_error', String(response.responseCode));
       error.httpStatus = response.responseCode;
       try {
         const body = JSON.parse(response.result);
@@ -104,9 +105,9 @@ export function createSocket(url, headers) {
   socket.on('open', () => emit('open'));
   socket.on('message', (_, data) => { if (typeof data === 'string') emit('message', data); });
   socket.on('close', (_, result) => finish(result?.code, result?.reason));
-  socket.on('error', () => emit('error', new Error('Relay 连接异常')));
+  socket.on('error', () => emit('error', feedbackError('relay_error')));
   socket.connect(url, { header: headers }).catch(() => {
-    emit('error', new Error('Relay 连接失败'));
+    emit('error', feedbackError('relay_failed'));
     finish(1006, 'connection failed');
   });
   return {

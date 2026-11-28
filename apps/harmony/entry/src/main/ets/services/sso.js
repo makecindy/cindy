@@ -1,3 +1,4 @@
+import { feedbackError } from './interfaceFeedback';
 import cryptoFramework from '@ohos.security.cryptoFramework';
 import util from '@ohos.util';
 import url from '@ohos.url';
@@ -40,7 +41,7 @@ export function cancelAuthorization() {
   return saveSession(null, pendingKey);
 }
 
-export async function authorize(context, deviceId, connectionId) {
+export async function authorize(context, deviceId, connectionId, locale) {
   const random = cryptoFramework.createRandom();
   const verifier = base64url(random.generateRandomSync(32).data);
   const state = base64url(random.generateRandomSync(32).data);
@@ -50,7 +51,7 @@ export async function authorize(context, deviceId, connectionId) {
   const params = new url.URLParams();
   for (const [key, value] of Object.entries({
     client_type: 'mobile', device_id: deviceId, redirect_uri: redirect,
-    code_challenge: challenge, code_challenge_method: 'S256', client_state: state, ui_locale: 'zh-CN'
+    code_challenge: challenge, code_challenge_method: 'S256', client_state: state, ui_locale: locale
   })) params.set(key, value);
   await saveSession({ state, verifier, deviceId, createdAt: Date.now() }, pendingKey);
   try {
@@ -60,7 +61,7 @@ export async function authorize(context, deviceId, connectionId) {
     });
   } catch {
     await cancelAuthorization();
-    throw new Error('无法打开系统浏览器');
+    throw feedbackError('sso_browser');
   }
 }
 
@@ -72,7 +73,7 @@ export async function consumeAuthorization(uri, deviceId) {
   const query = value.searchParams;
   if (!flow || query.getAll('state').length !== 1 || query.get('state') !== flow.state) return null;
   await cancelAuthorization();
-  if (query.has('error')) throw new Error('企业授权已取消或被拒绝');
-  if (query.getAll('code').length !== 1 || !query.get('code')) throw new Error('授权回调缺少授权码');
+  if (query.has('error')) throw feedbackError('sso_denied');
+  if (query.getAll('code').length !== 1 || !query.get('code')) throw feedbackError('sso_callback');
   return { grantType: 'authorization_code', code: query.get('code'), codeVerifier: flow.verifier, deviceId };
 }

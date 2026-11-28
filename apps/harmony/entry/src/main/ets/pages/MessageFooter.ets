@@ -8,6 +8,7 @@ import { Row as Message, UsagePart } from '../services/workspace';
 
 @Component
 export struct MessageFooter {
+  @StorageProp('interfaceLocale') private interfaceLocale: string = 'zh-CN';
   @Prop row: Message = { id: '', title: '' };
   @Prop task: string = '';
   @Prop companion: boolean = false;
@@ -83,7 +84,7 @@ export struct MessageFooter {
   time() {
     if (this.row.createdAt && Number.isFinite(Date.parse(this.row.createdAt))) {
       Text(this.timeLabel()).id('message-time').fontSize(12).lineHeight(24).maxLines(1).fontColor($r('app.color.faint'))
-        .accessibilityDescription(new Date(this.row.createdAt).toLocaleString())
+        .accessibilityDescription(new Date(this.row.createdAt).toLocaleString(this.interfaceLocale))
     }
   }
 
@@ -115,7 +116,7 @@ export struct MessageFooter {
         }) }
       }
       if (this.row.createdAt && Number.isFinite(Date.parse(this.row.createdAt))) {
-        MenuItem({ content: new Date(this.row.createdAt).toLocaleString() }).enabled(false)
+        MenuItem({ content: new Date(this.row.createdAt).toLocaleString(this.interfaceLocale) }).enabled(false)
       }
     }
   }

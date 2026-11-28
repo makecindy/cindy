@@ -1,6 +1,7 @@
-import { bundleManager } from '@kit.AbilityKit';
+import { bundleManager, common } from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
-import { OptionRow } from './Controls';
+import { changeDisplayMode, changeInterfaceLanguage, DisplayMode, InterfaceLanguage } from '../services/interfacePreferences';
+import { ChoiceRow, OptionRow } from './Controls';
 
 @Component
 export struct SettingsPage {
@@ -11,10 +12,18 @@ export struct SettingsPage {
   @Prop relay: string = '';
   @Prop pushEnabled: boolean = false;
   @Prop pushStatus: string = '';
+  @Prop pushDetail: string = '';
   @Prop busy: boolean = false;
   @State private version: string = '';
   @State private failedAvatar: string = '';
   @State private toggleRevision: number = 0;
+  @StorageProp('displayMode') private mode: DisplayMode = 'system';
+  @StorageProp('interfaceLanguage') private language: InterfaceLanguage = 'system';
+  @State private picker: string = '';
+  @State private saving: boolean = false;
+  private modes: DisplayMode[] = ['system', 'light', 'dark'];
+  private languages: InterfaceLanguage[] = ['system', 'zh-CN', 'en-US'];
+
   changePush: (enabled: boolean) => Promise<void> = async () => {};
   openNotifications: () => void = () => {};
   openPrivacy: () => void = () => {};
@@ -76,6 +85,21 @@ export struct SettingsPage {
     }.id('settings-identity').width('100%').padding(16).backgroundColor($r('app.color.panel')).borderRadius(14)
   }
 
+  private notificationStatus(): ResourceStr {
+    switch (this.pushStatus) {
+      case 'push_enabled': return $r('app.string.feedback_push_enabled');
+      case 'push_signature': return $r('app.string.feedback_push_signature');
+      case 'push_unconfigured': return $r('app.string.feedback_push_unconfigured');
+      case 'push_code': return $r('app.string.feedback_push_code', this.pushDetail);
+      case 'push_permission': return $r('app.string.feedback_push_permission');
+      case 'push_token': return $r('app.string.feedback_push_token');
+      case 'push_server': return $r('app.string.feedback_push_server');
+      case 'push_retry': return $r('app.string.feedback_push_retry');
+      case 'detail': return this.pushDetail;
+      default: return $r('app.string.feedback_push_unavailable');
+    }
+  }
+
   @Builder
   notifications() {
     ListItemGroup({ header: this.heading($r('app.string.settings_notifications_group')), style: ListItemGroupStyle.CARD }) {
@@ -96,7 +120,7 @@ export struct SettingsPage {
       ListItem() { OptionRow({ label: $r('app.string.settings_notifications'), action: this.openNotifications, control: 'system-notifications' }) }
       if (this.pushStatus) {
         ListItem() {
-          Text(this.pushStatus).id('settings-push-status').fontSize(14).lineHeight(20).fontColor($r('app.color.muted'))
+          Text(this.notificationStatus()).id('settings-push-status').fontSize(14).lineHeight(20).fontColor($r('app.color.muted'))
             .width('100%').padding(12)
         }
       }
@@ -110,6 +134,42 @@ export struct SettingsPage {
     }
   }
 
+  private choiceLabel(value: string): Resource {
+    switch (value) {
+      case 'light': return $r('app.string.settings_light');
+      case 'dark': return $r('app.string.settings_dark');
+      case 'zh-CN': return $r('app.string.settings_chinese');
+      case 'en-US': return $r('app.string.settings_english');
+      default: return $r('app.string.settings_system_default');
+    }
+  }
+
+  private async select(value: DisplayMode | InterfaceLanguage): Promise<void> {
+    if (this.saving || !this.picker) return;
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    this.saving = true;
+    try {
+      if (this.picker === 'theme') await changeDisplayMode(context, value as DisplayMode);
+      else await changeInterfaceLanguage(context, value as InterfaceLanguage);
+      this.picker = '';
+    } catch {
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.settings_save_failed') });
+    } finally { this.saving = false; }
+  }
+
+  @Builder
+  choices() {
+    Column({ space: 4 }) {
+      Text(this.picker === 'theme' ? $r('app.string.settings_theme') : $r('app.string.settings_app_language'))
+        .fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).margin({ bottom: 8 })
+      ForEach(this.picker === 'theme' ? this.modes : this.languages, (value: DisplayMode | InterfaceLanguage) => {
+        ChoiceRow({ label: this.choiceLabel(value), group: this.picker, control: 'settings-choice-' + value,
+          selected: value === (this.picker === 'theme' ? this.mode : this.language), available: !this.saving,
+          action: () => { this.select(value); } })
+      }, (value: string) => value)
+    }.width('100%').padding({ left: 16, right: 16, top: 8, bottom: 16 })
+  }
+
   build() {
     List({ space: 12, scroller: this.scroller }) {
       ListItem() { this.identity() }.padding({ left: 16, right: 16 })
@@ -121,8 +181,14 @@ export struct SettingsPage {
         }
       }
       this.notifications()
-      this.valueGroup($r('app.string.settings_appearance'), $r('app.string.settings_theme'), $r('app.string.settings_system_default'), 'settings-theme')
-      this.valueGroup($r('app.string.settings_language'), $r('app.string.settings_language'), $r('app.string.settings_system_default'), 'settings-language')
+      ListItemGroup({ header: this.heading($r('app.string.settings_appearance')), style: ListItemGroupStyle.CARD }) {
+        ListItem() { OptionRow({ label: $r('app.string.settings_theme'), value: this.choiceLabel(this.mode),
+          control: 'settings-theme', action: () => { this.picker = 'theme'; } }) }
+      }
+      ListItemGroup({ header: this.heading($r('app.string.settings_language')), style: ListItemGroupStyle.CARD }) {
+        ListItem() { OptionRow({ label: $r('app.string.settings_app_language'), value: this.choiceLabel(this.language),
+          control: 'settings-language', action: () => { this.picker = 'language'; } }) }
+      }
       ListItemGroup({ header: this.heading($r('app.string.settings_about')), style: ListItemGroupStyle.CARD }) {
         if (deviceInfo.marketName || deviceInfo.productModel) {
           ListItem() { this.valueRow($r('app.string.settings_phone_model'), deviceInfo.marketName || deviceInfo.productModel, 'settings-phone') }
@@ -139,6 +205,8 @@ export struct SettingsPage {
           .borderRadius(12).enabled(!this.busy).onClick(this.logout)
       }.padding({ left: 16, right: 16 })
     }.id('settings-scroll').width('100%').height('100%').scrollBar(BarState.Auto).contentStartOffset(4).contentEndOffset(12)
+      .bindSheet(!!this.picker, this.choices(), { height: SheetSize.FIT_CONTENT, dragBar: true, showClose: false,
+        backgroundColor: $r('app.color.panel'), onWillDismiss: (event: DismissSheetAction) => { this.picker = ''; event.dismiss(); } })
   }
 }
 

@@ -1,0 +1,156 @@
+{
+  "string": [
+    {
+      "name": "feedback_push_enabled",
+      "value": "Task notifications are on"
+    },
+    {
+      "name": "feedback_push_signature",
+      "value": "Huawei Push could not verify this app’s signature"
+    },
+    {
+      "name": "feedback_push_unconfigured",
+      "value": "Huawei notification delivery is unavailable on this server"
+    },
+    {
+      "name": "feedback_push_code",
+      "value": "Huawei notifications are unavailable (%1$s)"
+    },
+    {
+      "name": "feedback_push_unavailable",
+      "value": "Notifications are unavailable"
+    },
+    {
+      "name": "feedback_push_system",
+      "value": "Allow notifications for Cindy in system settings"
+    },
+    {
+      "name": "feedback_push_permission",
+      "value": "System notification permission is off"
+    },
+    {
+      "name": "feedback_push_token",
+      "value": "Couldn’t get a Huawei Push token for this device"
+    },
+    {
+      "name": "feedback_push_server",
+      "value": "The server hasn’t enabled Huawei notification delivery"
+    },
+    {
+      "name": "feedback_push_retry",
+      "value": "Couldn’t unregister notifications. Try again."
+    },
+    {
+      "name": "feedback_sso_region",
+      "value": "This organization uses a different sign-in region"
+    },
+    {
+      "name": "feedback_sso_disabled",
+      "value": "This organization hasn’t enabled enterprise SSO"
+    },
+    {
+      "name": "feedback_sso_choose",
+      "value": "Choose a sign-in method provided by your organization"
+    },
+    {
+      "name": "feedback_sso_browser",
+      "value": "Couldn’t open the system browser"
+    },
+    {
+      "name": "feedback_sso_denied",
+      "value": "Enterprise authorization was canceled or denied"
+    },
+    {
+      "name": "feedback_sso_callback",
+      "value": "The sign-in response is missing an authorization code"
+    },
+    {
+      "name": "feedback_login_digits",
+      "value": "Enter the six-digit verification code"
+    },
+    {
+      "name": "feedback_login_phone_disabled",
+      "value": "Phone sign-in is unavailable in this region"
+    },
+    {
+      "name": "feedback_login_captcha",
+      "value": "This sign-in flow requires an unsupported CAPTCHA"
+    },
+    {
+      "name": "feedback_login_no_code",
+      "value": "The verification code wasn’t sent"
+    },
+    {
+      "name": "feedback_login_verify",
+      "value": "Verify your identity again"
+    },
+    {
+      "name": "feedback_login_binding",
+      "value": "This account needs linking or organization verification"
+    },
+    {
+      "name": "feedback_login_response",
+      "value": "The sign-in response was incomplete"
+    },
+    {
+      "name": "feedback_login_signed_out",
+      "value": "You’ve signed out"
+    },
+    {
+      "name": "feedback_login_again",
+      "value": "Sign in again"
+    },
+    {
+      "name": "feedback_relay_error",
+      "value": "Relay connection interrupted"
+    },
+    {
+      "name": "feedback_relay_failed",
+      "value": "Couldn’t connect to the relay"
+    },
+    {
+      "name": "feedback_network_retry",
+      "value": "Couldn’t connect. Try again."
+    },
+    {
+      "name": "feedback_network_offline",
+      "value": "Cindy will reconnect when the network is available"
+    },
+    {
+      "name": "feedback_host_disconnected",
+      "value": "Your computer disconnected"
+    },
+    {
+      "name": "feedback_http_error",
+      "value": "The request failed (HTTP %1$s)"
+    },
+    {
+      "name": "feedback_uploading",
+      "value": "Uploading"
+    },
+    {
+      "name": "feedback_picking",
+      "value": "Selecting files"
+    },
+    {
+      "name": "feedback_edit_sending",
+      "value": "Sending the edited message"
+    },
+    {
+      "name": "feedback_edit_unconfirmed",
+      "value": "The last edit hasn’t been confirmed. You can recover its contents."
+    },
+    {
+      "name": "feedback_send_checking",
+      "value": "Checking the last send"
+    },
+    {
+      "name": "feedback_send_receipt",
+      "value": "Waiting for delivery confirmation"
+    },
+    {
+      "name": "feedback_send_not_received",
+      "value": "The computer hasn’t received the original message"
+    }
+  ]
+}
