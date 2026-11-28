@@ -37,7 +37,7 @@ const h = vi.hoisted(() => ({
   root: '',
   files: new Map<string, unknown>(),
   cooling: {} as Record<string, Record<string, unknown>>,
-  status: new Map<string, { state: 'signed-in' | 'signed-out'; identity?: { email?: string }; fingerprint?: string; models?: string[] }>(),
+  status: new Map<string, { state: 'signed-in' | 'signed-out'; identity?: { email?: string }; fingerprint?: string; models?: string[]; verification?: { url: string } }>(),
   usage: new Map<string, { updatedAt: number; windows?: Array<{ label: string; remainingPercent: number; resetsAt?: number; windowMinutes?: number }> } | null>(),
   login: vi.fn(),
   harnesses: [] as Array<Record<string, unknown>>,
@@ -293,6 +293,51 @@ describe('plugin engine account pool', () => {
       .rejects.toThrow('login_failed');
     const after = await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
     expect(after.accounts).toHaveLength(4);
+  });
+
+  // 2026-11-29 (unit): a Google account added to Antigravity signed in fine, but Google refused its
+  // quota until the account was verified in a browser; the row showed no quota and no reason, and
+  // tasks still went to it. Minimal input: the plugin learns "verify first" only from the quota read
+  // that follows the sign-in. Observable: the added account's row, task assignment, and recovery.
+  it('shows the verification step of an account added before the provider allows it, and recovers once verified', async () => {
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+    const page = 'https://accounts.google.com/v3/signin/continue?plt=example';
+    let added = '';
+    let verified = false;
+    const readQuota = h.usage.get.bind(h.usage);
+    vi.spyOn(h.usage, 'get').mockImplementation((id: string) => {
+      if (id !== added) return readQuota(id);
+      // The plugin finds out from this read; its next status answer carries the page.
+      h.status.set(id, { state: 'signed-in', identity: { email: 'c@example.com' }, ...(verified ? {} : { verification: { url: page } }) });
+      return verified ? { updatedAt: 1, windows: [{ label: 'Quota', remainingPercent: 60 }] } : null;
+    });
+    h.login.mockImplementationOnce(async (_key: string, dir: string) => {
+      added = path.basename(dir);
+      h.status.set(added, { state: 'signed-in', identity: { email: 'c@example.com' } });
+      return { ok: true };
+    });
+    await runPluginEngineAccountCommand({ action: 'add', providerId: PROVIDER, loginKey: 'k1', methodId: 'api-key', secret: 'sk-test' });
+    const row = async () => (await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER })).accounts.find(account => account.id === added);
+    await vi.waitFor(async () => expect(await row()).toMatchObject({
+      status: 'unavailable', authIssue: 'verification-required', verificationUrl: page, identity: 'c@example.com',
+    }));
+
+    // No task goes to it while it waits for verification.
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool, accounts: pool.accounts.map(account => account.id === added ? account : { ...account, paused: true }),
+    }));
+    await expect(acquirePluginEngineAccount(PROVIDER, undefined, ['task:t1'])).rejects.toThrow();
+
+    // Verified in the browser: coming back rechecks the account and its quota appears without waiting.
+    verified = true;
+    h.status.set(added, { state: 'signed-in', identity: { email: 'c@example.com' } });
+    await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: added });
+    await vi.waitFor(async () => {
+      const ready = await row();
+      expect(ready).toMatchObject({ status: 'ready', usage: { plugin: { windows: [{ remainingPercent: 60 }] } } });
+      expect(ready?.authIssue).toBeUndefined();
+    });
+    expect((await acquirePluginEngineAccount(PROVIDER, undefined, ['task:t1']))!.accountId).toBe(added);
   });
 
   // Review of #12242: before any account setting is saved, the original login's identity was not
