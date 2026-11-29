@@ -9,6 +9,8 @@ export function ghostInstallErrorKey(code: string | undefined): string {
       return 'settings.ghosts.errors.fileInvalid';
     case 'GHOST_HOST_UNSUPPORTED':
       return 'settings.ghosts.errors.hostUnsupported';
+    case 'GHOST_REINSTALL_CLEANUP_PENDING':
+      return 'settings.ghosts.errors.reinstallCleanupPending';
     case 'ALREADY_EXISTS':
       return 'settings.ghosts.errors.alreadyInstalled';
     case 'GHOST_COMMAND_CONFLICT':

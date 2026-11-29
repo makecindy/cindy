@@ -48,6 +48,7 @@ export type GhostInstallConsentPolicy =
       prompt: GhostInstallConsentPrompt;
       initiator: GhostInstallConsentInitiator;
       origin: GhostInstallConsentOrigin;
+      communityMarket?: GhostInstallConsentRequest['communityMarket'];
       originLabel?: string;
       trust?: GhostInstallConsentRequest['trust'];
       target?: GhostInstallConsentRequest['target'];
@@ -122,6 +123,20 @@ export function confirmedHarnesses(
   const facts = evaluateGhostInstallConsent(installed, next);
   const shown = facts?.kind === 'install' ? facts.permissions : facts?.added;
   return shown?.some(item => item.key === 'harnesses') ? declared : [];
+}
+
+/** Approved extensions shown in the install or update confirmation. */
+export function confirmedFileOpenerExtensions(
+  decision: GhostInstallConsentDecision,
+  installed: InstalledGhost | null | undefined,
+  next: GhostManifest,
+): string[] {
+  const declared = next.fileOpener?.extensions ?? [];
+  if (decision.mode === 'exempt') return declared;
+  if (decision.mode !== 'confirmed') return [];
+  const facts = evaluateGhostInstallConsent(installed, next);
+  const shown = facts?.kind === 'install' ? facts.permissions : facts?.added;
+  return shown?.some(item => item.key === 'file-opener') ? declared : [];
 }
 
 /**
@@ -199,6 +214,7 @@ export async function obtainGhostInstallConsent(
     confirmed = await policy.prompt({
       initiator: policy.initiator,
       origin: policy.origin,
+      ...(policy.communityMarket ? { communityMarket: policy.communityMarket } : {}),
       installationSource: policy.origin === 'custom-market' ? { kind: 'third-party' }
         : policy.origin === 'local-file' || policy.origin === 'forge' ? { kind: 'local' }
         : policy.target?.namespace && policy.target.namespace !== 'local' ? { kind: 'organization', namespace: policy.target.namespace }
@@ -271,4 +287,29 @@ export function confirmedUiCapability(decision: GhostInstallConsentDecision, ins
   const facts = evaluateGhostInstallConsent(installed, next);
   const shown = facts?.kind === 'install' ? facts.permissions : facts?.added;
   return shown?.some(item => item.key === 'ui:pages') ? decision.uiCapabilityUnsupported !== true : undefined;
+}
+
+/** Bind the commit options to the same package and receiver that were approved. */
+export function verifyGhostPackageApproval(
+  decision: GhostInstallConsentDecision,
+  receiver: InstalledGhost | null | undefined,
+  manifest: GhostManifest,
+  packageSha256: string,
+) {
+  assertGhostInstallConsent(decision, receiver, manifest, packageSha256);
+  return {
+    expectedPackageSha256: packageSha256,
+    taskCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest),
+    targetCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'targets'),
+    uiCapabilityApproved: confirmedUiCapability(decision, receiver, manifest),
+    delegationCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'delegation'),
+    approvedControlPoints: confirmedControlPoints(decision, receiver, manifest),
+    approvedAutoTools: confirmedAutoTools(decision, receiver, manifest),
+    approvedCindyModelActions: confirmedCindyModelActions(decision, receiver, manifest),
+    approvedHarnesses: confirmedHarnesses(decision, receiver, manifest),
+    approvedFileOpenerExtensions: confirmedFileOpenerExtensions(decision, receiver, manifest),
+    observeCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'observe'),
+    companionsCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'companions'),
+    checksCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'checks'),
+  };
 }

@@ -30,6 +30,7 @@ const helper = (key: string, domain: string, title: string, summary: string, too
   ({ key, domain, title, summary, tools, aliases, notes, server: 'cindy_helper' });
 const nativeSearchPhrases: Record<string, readonly string[] | undefined> = {
   'native.send_to_session': [
+    '给共享任务发消息', '向共享任务发送消息', '发给别人共享的任务', 'message a shared task', 'send to shared task',
     '发消息给另一个任务会话', '发消息给另一个任务', '发消息给另一个会话',
     '给另一个任务发消息', '给已有任务发消息', '向另一个任务发送消息', '向另一个会话发送消息',
     '任务发消息', '会话发消息', '跨任务发送', '跨会话发送',
@@ -55,13 +56,14 @@ export const CONTROL_CATALOG: readonly Control[] = [
   helper('models.configuration', 'models', '模型与供应商配置', '本机 API 连接、媒体能力声明与调用 Guide、安全密钥输入、型号发现；型号参数、供应商启停及 Claude/Codex 多订阅账号。', ['list_model_providers', 'get_model_configuration', 'set_model_configuration', 'configure_model_provider', 'configure_model_connection', 'manage_media_guide'], ['model', 'provider', '模型', '供应商', '媒体', '图片', '视频', 'guide', '上下文', '压缩', '价格', '订阅', '账号', 'Claude', 'Codex', '负载均衡']),
   helper('models.provider-state', 'models', '供应商用量与供应组状态', '原样读取已记录用量、截断范围、组成员状态与已知额度；筛选和汇总由调用方处理。device 可指定同账号已授权电脑，缺省为本机；插件需声明 usage 组。', ['get_provider_usage_history', 'get_provider_group'], ['供应组', '用量', '额度', '成员用量', 'usage', 'quota', 'provider group']),
   helper('models.default', 'models', '默认模型', '普通任务的新任务默认选择；伙伴调用时依其原默认模型语义。', ['get_app_default_model', 'set_app_default_model'], ['default model', '默认模型'], '单个伙伴覆盖请查 teammates.profile；不要把新任务默认和伙伴默认混为同一设置。'),
-  helper('teammates.profile', 'teammates', '当前伙伴资料与模型', '修改当前调用任务绑定的伙伴资料和模型链。', ['get_teammate_state', 'update_teammate_profile'], ['teammate', 'companion', 'bot', '伙伴', '人设', '伙伴模型', '伙伴默认模型'], '仅绑定该伙伴的任务可用；不是任意 botId 管理接口。使用 expectedVersion；运行中切模遵循原安全边界。'),
-  helper('teammates.capabilities', 'teammates', '伙伴能力与技能', '查询并选择当前伙伴的 Skill、MCP、工具和特性。', ['find_teammate_capabilities', 'set_teammate_capability', 'list_teammate_skills', 'read_teammate_skill', 'save_teammate_skill'], ['伙伴能力', '伙伴技能', 'capability']),
-  helper('teammates.management', 'teammates', '伙伴创建与管理入口', '发现伙伴与主力电脑；创建及管理能力依当前身份。', ['create_teammate', 'list_agents', 'get_teammate_home', 'move_teammate_home'], ['创建伙伴', '主力电脑', '伙伴设置']),
+  helper('teammates.profile', 'teammates', '当前伙伴资料与模型', '修改当前调用任务绑定的伙伴资料和模型链。', ['get_teammate_state', 'update_teammate_profile', 'configure_teammate_voice', 'configure_teammate_imessage_group'], ['teammate', 'companion', 'bot', '伙伴', '人设', '伙伴模型', '伙伴默认模型', '语音', '音色', 'iMessage', '消息平台', '接管群'], '仅绑定该伙伴的任务可用；不是任意 botId 管理接口。使用 expectedVersion；运行中切模遵循原安全边界。'),
+  helper('teammates.capabilities', 'teammates', '伙伴能力与技能', '查询并选择当前伙伴的 Skill、MCP、工具和特性。', ['find_teammate_capabilities', 'set_teammate_capability', 'list_teammate_skills', 'restore_teammate_standard_skills', 'remove_teammate_personal_skill', 'read_teammate_skill', 'save_teammate_skill'], ['伙伴能力', '伙伴技能', 'capability']),
+  helper('teammates.management', 'teammates', '伙伴创建与管理入口', '发现伙伴与主力电脑；本机工作区可再次迁移或搬回默认位置；创建及管理能力依当前身份。', ['create_teammate', 'list_agents', 'get_teammate_home', 'move_teammate_home', 'teammate_workspace_migration'], ['创建伙伴', '主力电脑', '伙伴设置', '迁移', '工作区', '磁盘']),
   { key: 'automations.schedule', domain: 'automations', title: '自动化设置与运行', summary: '时间、时区、模型、脚本、位置、暂停与恢复。', aliases: ['automation', 'schedule', 'cron', '自动化', '定时', '时间'], server: 'cindy_scheduler', tools: ['schedule_list', 'schedule_get', 'schedule_update', 'schedule_create', 'schedule_pause', 'schedule_resume', 'schedule_run_now', 'schedule_list_models'], notes: 'intervalMs 非空时优先于 cronExpr；改时间需同时核对时区和 nextFireAt。保存不会立即运行；run_now 是独立动作。' },
   helper('projects.management', 'projects', '项目管理', '查询、创建、修改和删除项目；可跨电脑按名称自动分配目录、从 GitHub/GitLab 链接克隆，设置名称、图标与项目目录，并查询自动图标与来源。', ['list_projects', 'create_project', 'rename_project', 'get_project_icon', 'get_project_info', 'update_project_info', 'remove_project'], ['project', '项目', '工作目录']),
   helper('tasks.shared-progress', 'groups-and-sharing', '查看共享任务进度', '使用已加入的共享任务链接，读取同事任务的最新运行状态和对话记录。', ['get_shared_task_progress'], ['共享任务', '同事共享', '复制任务链接', '分析任务', '监控进度', '跟进进度', 'shared task', 'monitor progress']),
   helper('tasks.runtime', 'tasks', '任务运行设置', '本机当前/指定任务的 Harness、模型、权限、运行状态及暂停、恢复、重试、压缩。', ['get_session_runtime', 'set_session_runtime', 'get_current_session_id', 'control_session'], ['task', 'session', '任务', '思考', '权限', 'harness', '暂停', '恢复', '重试', '压缩', 'pause', 'resume', 'retry', 'compact']),
+  helper('tasks.organization', 'tasks', '归档、置顶与稍后处理', '批量归档与取消归档、置顶与取消置顶、稍后处理与取回任务；均可逆、不删数据。默认本机，也可操作同账号另一台电脑上的任务。', ['archive_sessions', 'unarchive_sessions', 'pin_sessions', 'unpin_sessions', 'snooze_sessions'], ['归档', '取消归档', '恢复归档', '置顶', '取消置顶', '稍后处理', '取回', '任务', '会话', 'archive', 'unarchive', 'restore', 'pin', 'unpin', 'snooze', 'task', 'session'], '每批最多 50 个，一次只接受一台电脑的任务；跨电脑传 deviceId::sessionId（来自 list_sessions）。远程按顺序写入，结果不明时先查询状态，不自动重发。闲置任务的自动归档设置见 tasks.auto-archive。'),
   helper('tasks.lifecycle', 'tasks', '删除、分叉与回退', '删除明确任务，从指定消息分叉或恢复检查点，沿用宿主历史与运行清理。', ['delete_session', 'fork_session', 'rewind_session'], ['删除任务', '分叉', '回退', '检查点', 'delete task', 'fork', 'rewind'], '删除与回退风险固定为逐次确认；跨电脑使用 deviceId::sessionId，结果不明时先查询，不能自动重发。'),
   { key: 'devices.ssh', domain: 'devices', title: 'SSH 连接与设备名字', summary: 'SSH 主机的查询、创建、改名、修改和移除。', aliases: ['ssh', '主机', '设备名字', '设备名', '改名'], server: 'cindy_ssh', tools: ['ssh_list_hosts', 'ssh_add_host', 'ssh_update_host', 'ssh_remove_host', 'ssh_reload_config'], notes: '显示名与连接 alias 区分；改名不修改远端机器 hostname。' },
   { key: 'tools.plugins', domain: 'tools-and-extensions', title: '插件及插件自身设置', summary: '按插件实时详情、手册和工具查询；保留 namespace 与实例身份。', aliases: ['plugin', '插件'], delegate: { server: 'cindy', tool: 'ghost_list', args: {} } },
@@ -81,6 +83,71 @@ export const CONTROL_CATALOG: readonly Control[] = [
     ['accounts.settings', 'accounts-and-mobile', '账号资料与连接', '账号设置与安全连接流程', '账号 登录 account login'],
   ].map(([key, domain, title, summary, words]): Control => ({ key, domain, title, summary, aliases: words.split(' ') })),
 ];
+
+const EXACT_KEY_SCORE = 1_000_000;
+const EXACT_TOOL_SCORE = 900_000;
+const PHRASE_SCORE = 1_000;
+/** Rows scoring below this share of the best row are dropped from a query's results. */
+const WEAK_MATCH_RATIO = 0.2;
+const NAME_WEIGHT = 3;
+/** A Han query word found inside a longer name (“归档” in “自动归档”): that name is about something narrower. */
+const PARTIAL_NAME_WEIGHT = 2;
+const SUMMARY_WEIGHT = 1;
+const HAN = /[\u3400-\u4dbf\u4e00-\u9fff]/u;
+/** Latin words and Han runs; `_`, `.`, `-`, spaces and punctuation all separate. */
+const wordsOf = (text: string): string[] => text.toLowerCase().match(/[a-z0-9]+|[\u3400-\u4dbf\u4e00-\u9fff]+/gu) ?? [];
+/** `sessions` / `session`, `archived` / `archive`: one form for both sides of a comparison. */
+const stem = (word: string): string => {
+  if (HAN.test(word)) return word;
+  let out = word;
+  if (out.length > 3 && out.endsWith('s') && !out.endsWith('ss')) out = out.slice(0, -1);
+  if (out.length > 5 && out.endsWith('ing')) out = out.slice(0, -3);
+  else if (out.length > 4 && out.endsWith('ed')) out = out.slice(0, -2);
+  if (out.length > 3 && out.endsWith('e')) out = out.slice(0, -1);
+  return out;
+};
+
+/**
+ * Relevance of each item to a free-text query, by words rather than by the whole string.
+ *
+ * 2026-11-28: “archive session task” and “归档任务 archive session” both returned only
+ * tasks.runtime, so an agent told the user Cindy had no archive tool. The whole query was
+ * compared as one string: `archive_sessions` neither contains it nor is contained by it, and
+ * the common words “task” / “session” / “任务” outscored everything else.
+ *
+ * Latin words compare by stem. A Han run has no spaces, so it is read as the catalog words it
+ * contains (“归档任务” = “归档” + “任务”) plus itself. Each query word counts by how few items
+ * carry it, so a word every task tool shares cannot outrank the one word that names the action.
+ */
+function rankByQuery(items: readonly Control[], term: string): Map<Control, number> {
+  const indexed = items.map(item => {
+    const names = wordsOf([item.key, item.title, ...item.aliases, ...(item.tools ?? [])].join(' '));
+    return { item, latin: new Set(names.filter(word => !HAN.test(word)).map(stem)),
+      han: names.filter(word => HAN.test(word)), summary: item.summary.toLowerCase(),
+      summaryLatin: new Set(wordsOf(item.summary).filter(word => !HAN.test(word)).map(stem)) };
+  });
+  const vocabulary = new Set(indexed.flatMap(entry => entry.han));
+  const units = new Set<string>();
+  for (const word of wordsOf(term)) {
+    if (!HAN.test(word)) { if (word.length > 1) units.add(stem(word)); continue; }
+    units.add(word);
+    for (const known of vocabulary) if (word.includes(known)) units.add(known);
+  }
+  const scores = new Map<Control, number>();
+  for (const unit of units) {
+    const han = HAN.test(unit);
+    const hits = indexed.map(entry => (han ? entry.han.includes(unit) : entry.latin.has(unit)) ? NAME_WEIGHT
+      : han && entry.han.some(word => word.includes(unit)) ? PARTIAL_NAME_WEIGHT
+      : (han ? entry.summary.includes(unit) : entry.summaryLatin.has(unit)) ? SUMMARY_WEIGHT : 0);
+    const carriers = hits.filter(Boolean).length;
+    if (!carriers) continue;
+    const rarity = Math.log(1 + items.length / carriers);
+    hits.forEach((weight, index) => {
+      if (weight) scores.set(indexed[index]!.item, (scores.get(indexed[index]!.item) ?? 0) + weight * rarity);
+    });
+  }
+  return scores;
+}
 
 export const controlQueryShape = {
   key: z.string().min(1).max(160).optional(),
@@ -180,19 +247,21 @@ export function createControlReader(deps: Deps) {
     const actionPhrase = term
       ?.replace(/^(?:请(?:\s*帮我)?[\s,，]*|please[\s,，]+)/u, '')
       .replace(/[\s.!?。！？．…]+$/u, '') ?? '';
+    const scoped = catalog.filter(item => !query.category || item.domain === query.category);
+    const relevance = term ? rankByQuery(scoped, term) : undefined;
     const score = (item: Control) => {
       if (!term) return 1;
-      if (item.key === term) return 100;
+      if (item.key === term) return EXACT_KEY_SCORE;
       // Agents often search with the exact tool name a prompt gave them.
-      if (item.tools?.includes(term)) return 90;
+      if (item.tools?.includes(term)) return EXACT_TOOL_SCORE;
       // Match the whole action after trimming only polite prefixes and end punctuation.
       const matchesPhrase = nativeSearchPhrases[item.key]?.includes(actionPhrase);
-      const words = [item.key, item.title, ...item.aliases].map(word => word.toLowerCase());
-      return (matchesPhrase ? 20 : 0) + (item.summary.toLowerCase().includes(term) ? 1 : 0)
-        + words.reduce((n, word) => n + (word.includes(term) || term.includes(word) ? Math.min(word.length, 20) : 0), 0);
+      return (matchesPhrase ? PHRASE_SCORE : 0) + (relevance?.get(item) ?? 0);
     };
-    const matching = catalog.filter(item => !query.category || item.domain === query.category)
-      .map(item => ({ item, score: score(item) })).filter(row => row.score > 0)
+    const scored = scoped.map(item => ({ item, score: score(item) })).filter(row => row.score > 0);
+    // A long tail that only shares a common word (“任务”, “session”) is not an answer to the query.
+    const floor = term ? Math.max(...scored.map(row => row.score), 0) * WEAK_MATCH_RATIO : 0;
+    const matching = scored.filter(row => row.score >= floor)
       .sort((a, b) => b.score - a.score || a.item.key.localeCompare(b.item.key)).map(row => row.item);
     const fingerprint = hash([deps.scopeKey(), query.category, term, catalog]);
     let offset = 0;
@@ -211,6 +280,9 @@ export function createControlReader(deps: Deps) {
     return { ok: true, items, total: matching.length, complete: offset + items.length >= matching.length,
       nextCursor: offset + items.length < matching.length ? Buffer.from(JSON.stringify({ fingerprint, offset: offset + items.length })).toString('base64url') : null,
       scope: '当前任务工具面；离线或未接通不等于产品不支持。',
+      ...(term && matching.length === 0 ? {
+        hint: '查询未命中。可缩短关键词，或省略 query 查看可用类目；用 list_tools({category}) 浏览已知类目，或用 list_tools({name}) 查精确工具名。',
+      } : {}),
     };
   };
 }
