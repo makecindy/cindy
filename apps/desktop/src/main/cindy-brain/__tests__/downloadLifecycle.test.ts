@@ -1,10 +1,39 @@
-import { it, expect, onTestFinished } from 'vitest';
+import { it, expect, onTestFinished, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import ts from 'typescript';
+import { activeOwnerScopeKey, commitVolatileAppSession, ownerScopedUserDataPath } from '../../appSessionState.js';
+import { dataOwnerStorageKey } from '../../dataOwnerPath.js';
+import { configureUserDataDir } from '../../userDataPath.js';
+import { throwIpcError } from '../../utils/ipcValidate.js';
+import { PluginMarketLedger } from '../../plugin-market/ledger.js';
+import { ghostSecretStorageKey } from '../../../shared/providerSecrets.js';
+import type { InstalledGhost } from '../../../shared/ghost.js';
+import { installedGhostPhysicalRelId, installedGhostStoragePart, parsePluginInstanceId } from '../../../shared/pluginIdentity.js';
+import { GhostManager, type GhostManagerOptions } from '../GhostManager.js';
+import { readConfirmedGhostUninstall } from '../confirmedGhostUninstall.js';
+import { PluginDownloadSlot } from '../downloadSlot.js';
+import { GhostInstallReceiptStore } from '../ghostInstallReceipt.js';
+import { withGhostInstallLock } from '../ghostInstallLock.js';
+import { createGhostKvStore } from '../ghostKvStore.js';
+import { runGhostSnapshotWorkerRequest } from '../ghostSnapshotWorkerProcess.js';
+import { createDesktopGhostUninstallDataCleanup } from '../ghostUninstallData.desktop.js';
 import { createGhostUninstallDataCleanup } from '../ghostUninstallDataCore.js';
+import { GhostHandoffStore } from '../handoffStore.js';
+import { projectPluginInstallationSource, projectPluginPublishingSource } from '../pluginPublishingSource.js';
+import { writeTestCindyPackage } from './cindyPackageFixture.js';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
+
+const electron = vi.hoisted(() => ({ profile: '' }));
+vi.mock('electron', () => ({
+  app: { getPath(name: string) {
+    if (name !== 'userData' || !electron.profile) throw new Error('Unexpected test path lookup');
+    return electron.profile;
+  } },
+  safeStorage: { isEncryptionAvailable: () => false },
+}));
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn() {}, info() {} }) }));
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'index.ts'), 'utf8');
 
@@ -136,4 +165,130 @@ it.each([false, true])('uninstall cannot delete private data before MCP exits (f
   finish(); await result;
   expect(fs.existsSync(privateDir)).toBe(failed);
   expect(events).toEqual(failed ? [] : ['ui-revoked', 'downloads-removed', 'handoff-removed', 'engine-accounts-removed', 'package-removed']);
+});
+
+const createDesktopUninstall = createGhostProductionCallbacks<{
+  getGhostManager(): GhostManager;
+  uninstall(event: unknown, id: string): Promise<{ ok: true }>;
+}>({
+  functions: ['getGhostManager', 'uninstallGhostAndCleanup', 'uninstallGhostAndCleanupLocked', 'throwUninstallError'],
+  variables: ['publishedModelsStore', 'publishedHarnessesStore', 'cleanupUninstalledGhostData'],
+  callbacks: { uninstall: ['ipcMain.handle', 'ghosts:uninstall'] },
+  initialize: 'let managerSingleton = null;',
+});
+
+// #13809 D1 / §3.2, unit. The old fixture substitutes the manager and its
+// state callback. Run the real IPC handler, manager assembly and Desktop store
+// cleanup here. A single blocked KV unlink or vault unlink separates the two
+// results and exercises startup replay using a second production manager.
+it.each(['kv', 'credential'] as const)('Desktop uninstall recovers a blocked %s unlink after restart', async failure => {
+  const profile = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'cindy-uninstall-desktop-')));
+  onTestFinished(async () => {
+    electron.profile = '';
+    await fs.promises.rm(profile, { recursive: true, force: true });
+  });
+  electron.profile = profile;
+  configureUserDataDir(profile);
+  const owner = 'uninstall-fixture-owner';
+  commitVolatileAppSession('cloud', owner, true);
+  const scope = activeOwnerScopeKey();
+  const noop = () => {};
+  const log = { warn: noop, info: noop };
+  const stop = { clearGhost: noop, dropGhost: noop, disposeGhost: async () => {} };
+  const download = new PluginDownloadSlot({
+    root: id => ownerScopedUserDataPath('plugin-downloads', id), scope: activeOwnerScopeKey,
+    getGhost: () => null, send: noop,
+    download: async () => { throw new Error('Unexpected download'); },
+    guardedFetch: async () => { throw new Error('Unexpected request'); },
+  });
+  const handoff = new GhostHandoffStore({ root: () => ownerScopedUserDataPath('ghost-handoff') });
+  const marketLedger = new PluginMarketLedger(ownerScopedUserDataPath('plugin-market', 'ledger.v1.json'));
+  const boot = () => {
+    const desktop = createDesktopUninstall({
+      GhostManager: class extends GhostManager {
+        constructor(options: GhostManagerOptions) {
+          super({ ...options, mutateSnapshot: ({ parentDir, ...request }) => runGhostSnapshotWorkerRequest(request, parentDir) });
+        }
+      },
+      createDesktopGhostUninstallDataCleanup, createGhostKvStore, ownerScopedUserDataPath, activeOwnerScopeKey,
+      brainRootDir: () => ownerScopedUserDataPath('cindy-brain'), getResolvedMainLocale: () => 'en',
+      loadGhostTrustRegistry: () => ({}), isTrustedBundledSource: () => false,
+      listBuiltinSeedIds: () => [], builtinSeedRootDirs: () => [], readBuiltinSeededIds: () => [],
+      getPluginMarketLedger: () => marketLedger, projectPluginInstallationSource, projectPluginPublishingSource,
+      getGhostSetupManifestTracker: () => ({ seed: noop }), log,
+      pluginDownloads: download, getGhostHandoffStore: () => handoff,
+      captureGhostMutationOwner: activeOwnerScopeKey, isSameGhostMutationOwner: (ownerScope: string) => ownerScope === scope,
+      beginGhostMutation: () => noop, withActiveOwnerGhostOauthMutationLock: async (_id: string, run: () => void) => run(),
+      relocateGhostAccountReuseReferences: async () => {},
+      assertTrustedAppRendererEvent: noop, readConfirmedGhostUninstall, throwIpcError, withGhostInstallLock, parsePluginInstanceId,
+      requireGhostAvailableForActiveSession: noop,
+      findGhostForInstanceId: (id: string): InstalledGhost | undefined => desktop.getGhostManager().findInstalledInstance(id),
+      getBotAuthorizationService: () => null, prepareGhostUninstallLedgerCompletion: null,
+      getGhostRuntime: () => ({ stop: noop }), pluginDeviceSync: { beginMutation: () => noop },
+      stopPluginAppInstance: async () => {}, getGhostNodeRuntimeBroker: () => ({ stopAndWait: async () => {} }),
+      getGhostAgentSlot: () => stop, getGhostErrandSlot: () => stop, getGhostSubscriptionGateway: () => stop,
+      pluginTaskUninstaller: async (_id: string, run: () => Promise<void>) => run(), currentPluginUsageService: () => null,
+      getGhostLibrarySlot: () => stop, refreshMivoLibraryExtraDirGrant: async () => {},
+      LibraryVault: class { async open() {} async markOrphaned() {} }, ledger: { removeRefs: async () => 0 },
+      forgetGhostRecentUsage: () => null, forgetGhostRecommendations: noop, extinguishGhostUnread: noop,
+      badgeSlotSingleton: null, broadcastGhostsChanged: noop,
+    });
+    const manager = desktop.getGhostManager();
+    onTestFinished(() => manager.disposeNotificationIndex());
+    return { ...desktop, manager };
+  };
+  const desktop = boot();
+  const packageFile = await writeTestCindyPackage(path.join(profile, 'fixture.cindy'), {
+    schemaVersion: 2, id: 'fixture', kind: 'chip', name: 'Fixture', version: '1.0.0',
+    entry: 'main.js', slots: ['tool'], tools: [{ name: 'noop', description: 'No-op' }],
+  });
+  const installed = await desktop.manager.install(packageFile, { namespace: 'test' });
+  const neighbor = await desktop.manager.install(packageFile, { namespace: 'neighbor' });
+  if (!('ghost' in installed) || !('ghost' in neighbor)) throw new Error('Plugin fixture install failed');
+  const { ghost } = installed;
+  const part = installedGhostStoragePart(ghost);
+  const relId = installedGhostPhysicalRelId(ghost);
+  const receipts = new GhostInstallReceiptStore(() => desktop.manager.approvalStateRoot());
+  const kv = ownerScopedUserDataPath('ghost-kv', `${part}.json`);
+  const secret = path.join(profile, 'safe-storage', `owner_${dataOwnerStorageKey(owner)}_${ghostSecretStorageKey(part, 'sample')}.enc`);
+  const blocked = failure === 'kv' ? kv : secret;
+  const privateFiles = ['ghost-fs', 'plugin-downloads', 'ghost-handoff', 'plugin-engine-accounts']
+    .map(dir => ownerScopedUserDataPath(dir, part, 'fixture.txt'));
+  const retained = [ownerScopedUserDataPath('libraries', part, 'work.txt'),
+    ownerScopedUserDataPath('ghost-kv', `${installedGhostStoragePart(neighbor.ghost)}.json`)];
+  for (const file of [kv, secret, ...privateFiles, ...retained]) {
+    await fs.promises.mkdir(path.dirname(file), { recursive: true });
+    if (file === blocked) await fs.promises.mkdir(file); // The file-only deletion rejects a directory.
+    else await fs.promises.writeFile(file, 'fixture');
+  }
+
+  const removal = desktop.uninstall({}, part);
+  if (failure === 'kv') {
+    await expect(removal).resolves.toEqual({ ok: true });
+    expect(fs.existsSync(ghost.dir)).toBe(false);
+    expect(fs.existsSync(secret)).toBe(false);
+    expect(privateFiles.every(file => !fs.existsSync(file))).toBe(true);
+  } else {
+    await expect(removal).rejects.toMatchObject({ code: 'INTERNAL', message: expect.stringContaining('Plugin credential removal failed') });
+    expect(fs.existsSync(ghost.dir)).toBe(true);
+    expect(fs.existsSync(kv)).toBe(true);
+    await expect(desktop.manager.install(packageFile, { namespace: 'test' })).resolves.toHaveProperty('rejection');
+  }
+  expect(receipts.readPendingMutationSync(relId)).toEqual({
+    state: 'valid', mutation: { kind: 'uninstall', privateStateStoragePart: part },
+  });
+  await fs.promises.rmdir(blocked);
+  await fs.promises.writeFile(blocked, 'fixture');
+  desktop.manager.disposeNotificationIndex();
+  const restarted = boot().manager;
+  await restarted.retryInterruptedMutationsAfterDbReady();
+  expect(receipts.readPendingMutationSync(relId)).toEqual({ state: 'missing' });
+  expect(restarted.findInstalledInstance(part)).toBeUndefined();
+  expect([ghost.dir, kv, secret, ...privateFiles].every(file => !fs.existsSync(file))).toBe(true);
+  for (const file of retained) expect(await fs.promises.readFile(file, 'utf8')).toBe('fixture');
+  expect(restarted.findInstalledInstance(installedGhostStoragePart(neighbor.ghost)))
+    .toMatchObject({ approval: neighbor.ghost.approval, enabled: true });
+  if (failure === 'credential') {
+    await expect(restarted.install(packageFile, { namespace: 'test' })).resolves.toHaveProperty('ghost');
+  }
 });

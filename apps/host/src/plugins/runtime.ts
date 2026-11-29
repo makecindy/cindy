@@ -767,10 +767,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       try {
         await authorization.cleanupSourceReferences(part, check);
         check();
-        if (context.cleanupPrivateState) {
-          await cleanupUninstalledData(part, check);
-          return;
-        }
+        if (context.cleanupPrivateState) return await cleanupUninstalledData(part, check);
         // Older journals had no explicit request to clear the user's data.
         removeGhostKvBestEffort(harnesses, part, log);
         await forgetPluginEngineAccountsOfPlugin(part, check).catch(error =>
