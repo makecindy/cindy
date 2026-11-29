@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { PROJECT_ALIASES_CHANGED_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
 import type { ProjectScheduleConfig } from '../../scheduler-host/project-automation-loader.js';
 
 import { MEMORY_STORAGE_MIGRATION_RECEIPT } from '@cindy/maker-core';
@@ -15,18 +16,29 @@ const loader = vi.hoisted(() => ({
 const aliases = vi.hoisted(() => ({
   rows: [] as Array<{ projectKey: string; alias: string }>,
   upsert: vi.fn(async (projectKey: string, alias: string) => ({ projectKey, alias })),
+  send: vi.fn(),
+  tap: vi.fn(),
+  ownerStamp: { dataOwnerId: 'fixture', ownerGeneration: 1 },
 }));
 
 const snapshot = vi.hoisted(() => vi.fn(async () => ({})));
 
-vi.mock('electron', () => ({ app: { getPath: () => '/tmp' }, BrowserWindow: { getAllWindows: () => [] } }));
+vi.mock('electron', () => ({ app: { getPath: () => '/tmp' },
+  BrowserWindow: { getAllWindows: () => [{ webContents: { send: aliases.send } }] } }));
 vi.mock('../../git-snapshot/gitSnapshotService.js', () => ({ createSnapshotDetailed: snapshot }));
 vi.mock('../../scheduler-host/index.desktop.js', () => ({ getProjectAutomationLoader: () => loader }));
 vi.mock('../../i18n.desktop.js', () => ({ t: () => '{{name}} · Review memory' }));
-vi.mock('../../localDb/ipc/projectAliases.js', () => ({
+vi.mock('../../localDb/ipc/projectAliasesCore.js', () => ({
   listProjectAliases: async () => aliases.rows,
   upsertProjectAlias: aliases.upsert,
 }));
+vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({}) }));
+vi.mock('../../device-link/broadcast-tap.js', () => ({
+  captureDataOwnerBroadcastScope: () => ({ ownerStamp: aliases.ownerStamp }),
+  isDataOwnerBroadcastScopeCurrent: () => true,
+  tapWindowBroadcast: aliases.tap,
+}));
+vi.mock('../../security/trustedAppRenderer.js', () => ({ isTrustedAppRendererWindow: () => true }));
 vi.mock('../../localDb/ipc/recentWorkdirs.js', () => ({ normalizeRecentWorkdirPath: (p: string) => p, upsertRecentWorkdir: async () => false }));
 vi.mock('../../worktree/WorktreeManager.js', () => ({ detectCwd: async () => ({ gitInstalled: false }) }));
 
@@ -101,6 +113,16 @@ describe('nameBotProject', () => {
     aliases.rows = [{ projectKey: 'local:/w', alias: 'My notes' }];
     await nameBotProject('bot-1', '/w', 'Mimi', 'Cindy');
     expect(aliases.upsert).not.toHaveBeenCalled();
+  });
+
+  // §3.2 unit: the real Desktop project namer must invalidate the local sidebar
+  // and the remote projection on a rename, even though the DB write alone succeeds.
+  it('broadcasts a saved teammate alias to the desktop sidebar and remote subscribers', async () => {
+    aliases.rows = [{ projectKey: 'local:/w', alias: 'Buddy Cindy' }];
+    await nameBotProject('bot-1', '/w', 'Mimi', 'Cindy');
+    expect(aliases.upsert).toHaveBeenCalledWith('local:/w', 'Buddy Mimi');
+    expect(aliases.send).toHaveBeenCalledExactlyOnceWith(PROJECT_ALIASES_CHANGED_CHANNEL, {}, aliases.ownerStamp);
+    expect(aliases.tap).toHaveBeenCalledExactlyOnceWith(PROJECT_ALIASES_CHANGED_CHANNEL, {}, aliases.ownerStamp);
   });
 });
 

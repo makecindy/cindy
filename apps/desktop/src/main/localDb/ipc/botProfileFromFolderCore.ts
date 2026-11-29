@@ -64,5 +64,6 @@ export async function reconcileBotProfileFolderCore(
     owner.assertCurrent();
     warn('reconcile bot profile folder failed', { botId, error: String(cause) });
   }
+  owner.assertCurrent();
   return derived;
 }

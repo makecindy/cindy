@@ -136,12 +136,16 @@ function queueBotInvitation(botId: string, retry = false): void {
 }
 
 /** Bind async profile work to the account that initiated it. */
-function captureBotOperationOwner() {
+function captureBotOperationOwner(intent?: 'create') {
+  if (intent === 'create' && isAppSessionBoundaryPending()) {
+    throwIpcError('PRECONDITION_FAILED', '账号正在切换，请稍后重试');
+  }
   const scopeKey = activeOwnerScopeKey();
   const userDataDir = ownerScopedUserDataPath();
   const assertCurrent = () => {
     if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== scopeKey) {
-      throwIpcError('PRECONDITION_FAILED', '账号已切换，请在当前账号重试');
+      throwIpcError('PRECONDITION_FAILED', intent === 'create'
+        ? '账号已切换，请在当前账号重新创建伙伴' : '账号已切换，请在当前账号重试');
     }
   };
   assertCurrent();
@@ -1560,7 +1564,7 @@ export async function setBotProfileAvatar(botId: string, image: { buffer: Buffer
 }
 
 const profileWriter = createBotProfileWriter({
-  captureOwner: () => ({ ...captureBotOperationOwner(), client: getDbClient() }),
+  captureOwner: intent => ({ ...captureBotOperationOwner(intent), client: getDbClient() }),
   legacyUserDataDir: () => app.getPath('userData'),
   readProfile,
   readBotCreationDraft,

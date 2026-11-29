@@ -75,8 +75,10 @@ import { botGroupRuntimeFailureCode, botGroupRuntimeFailureDetail } from './botG
 import { chatGroupMemberName, chatGroupOwnerName, botGroupExecutionFailureBatches, latestBotGroupMessage, extractBotGroupThreadCodeRefsFromMessages, describeBotGroupThreadRootFallback } from '@cindy/maker-shared/botGroupPresentation';
 import { createThreadProjection, isShareableThreadReply, threadPreviewAttachments, threadPreviewText } from './chatServerThreads.js';
 import { companionSnapshot, registerCompanionHomes } from '../companion-cloud/homes.js';
+import { publishCompanionActorProfile, readCompanionActorProfile } from '../companion-cloud/actorProfile.js';
 import { startCompanionCloud, type CompanionCloudRuntime } from '../companion-cloud/runtime.js';
 import { DIRECT_ROOM_COMPLETION, deliverDirectRoomMessage, directRoomClientId } from '../companion-cloud/directRoom.js';
+import { downloadTaskAttachments as readTaskAttachments, settleBounded, TURN_DOWNLOAD_CONCURRENCY } from './chatTaskAttachments.js';
 import { createChatHistory, type ChatHistory } from '@cindy/maker-shared/chat-history';
 import { createOthersReadOverlay, isReadByOthers, parseReadReceiptFrame, projectMessageReaders } from '@cindy/maker-shared/chat-read-receipts';
 import { readAllRoomMessages } from '../companion-cloud/room.js';
@@ -298,21 +300,6 @@ const SUMMARY_REUSE_MS = 60_000;
 const FAILURE_BATCH_CONCURRENCY = 4;
 /** Sidebar summaries read at once. */
 const SUMMARY_CONCURRENCY = 8;
-/** Attachment downloads at once while a Bot prepares its turn. */
-const TURN_DOWNLOAD_CONCURRENCY = 4;
-/** Settles every item a few at a time, in input order; never rejects. */
-async function settleBounded<T, R>(items: readonly T[], limit: number, run: (item: T) => Promise<R>): Promise<Array<PromiseSettledResult<R>>> {
-  const results: Array<PromiseSettledResult<R>> = new Array(items.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const index = next++;
-      results[index] = await run(items[index]!).then(value => ({ status: 'fulfilled' as const, value }), reason => ({ status: 'rejected' as const, reason }));
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-  return results;
-}
 /** The values in order, or the first failure in input order (the former serial order). */
 function settledValues<R>(results: Array<PromiseSettledResult<R>>): R[] {
   const failed = results.find(result => result.status === 'rejected');
@@ -1245,42 +1232,18 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     // Only the confirmed home installation publishes (same predicate as claiming work).
     if (companionHome && (found.homeDeviceId !== selfDeviceId || !!companion?.isShadowed(profile.id)
       || !companion?.installConfirmed(profile.id))) return;
-    // A take-over that could not read the cloud image stores a default locally. Publishing that
-    // default would replace the address; a later real image is the first one allowed back up.
-    let keepCloudAvatar = false;
-    if (companionHome) {
-      // Reconciliation may have materialized a newer profile after registration
-      // read the roster. Read the avatar and its provenance from one DB snapshot.
-      const [saved] = await getDbClient().drizzle.select({ profile: botProfiles, capabilitiesJson: botProfileVersions.capabilitiesJson })
-        .from(botProfiles).innerJoin(botProfileVersions, and(eq(botProfileVersions.botId, botProfiles.id),
-          eq(botProfileVersions.version, botProfiles.currentVersion))).where(eq(botProfiles.id, profile.id)).limit(1);
-      // Missing/unreadable profile data must not turn a stand-in into a cloud edit.
-      if (!saved) throw new Error('PROFILE_UNAVAILABLE');
-      profile = saved.profile;
-      if (profile.status !== 'active') return;
-      keepCloudAvatar = JSON.parse(saved.capabilitiesJson).cloudAvatarFallback === true;
-      if (!current()) throw new Error('OWNER_CHANGED');
-    }
-    if (keepCloudAvatar) {
-      if (found.name === profile.displayName) return;
-      await request(`/actors/${found.id}/profile`, 'POST', { name: profile.displayName, avatar: found.avatar ?? null, avatarSource: found.avatarSource ?? null });
-      found.name = profile.displayName;
-      return;
-    }
-    const source = profile.avatar?.startsWith('cindy-media://') ? createHash('sha256').update(profile.avatar).digest('hex') : null;
-    let avatar = source && found.avatarSource === source ? found.avatar ?? null : profile.avatar || null;
-    if (source && found.avatarSource !== source) {
-      const media = await readMedia(profile.avatar!);
-      if (media.buffer.length > 5 * 1024 * 1024 || !['image/png', 'image/jpeg', 'image/webp'].includes(media.mimeType)) throw new Error('INVALID_AVATAR');
-      if (!current()) throw new Error('OWNER_CHANGED');
-      const uploaded = await uploadPublicAsset({ fetchImpl: net.fetch, getBaseUrl: () => getClientEndpoint('ossApiBaseUrl'), getToken: getAccessToken },
-        { scene: 'avatar', contentType: media.mimeType, body: media.buffer });
-      if (!uploaded.ok) throw new Error('AVATAR_UPLOAD_FAILED');
-      avatar = uploaded.publicUrl;
-    }
-    if (found.name === profile.displayName && (found.avatar ?? null) === avatar && (found.avatarSource ?? null) === source) return;
-    await request(`/actors/${found.id}/profile`, 'POST', { name: profile.displayName, avatar, avatarSource: source });
-    Object.assign(found, { name: profile.displayName, avatar, avatarSource: source });
+    const saved = companionHome ? await readCompanionActorProfile(profile.id) : { profile, keepCloudAvatar: false };
+    if (saved.profile.status !== 'active') return;
+    const assertCurrent = () => { if (!current()) throw new Error('OWNER_CHANGED'); };
+    await publishCompanionActorProfile({
+      actor: found, ...saved, assertCurrent, api: request, readAvatar: readMedia,
+      async uploadAvatar(media) {
+        const uploaded = await uploadPublicAsset({ fetchImpl: net.fetch, getBaseUrl: () => getClientEndpoint('ossApiBaseUrl'), getToken: getAccessToken },
+          { scene: 'avatar', contentType: media.mimeType, body: media.buffer });
+        if (!uploaded.ok) throw new Error('AVATAR_UPLOAD_FAILED');
+        return uploaded.publicUrl;
+      },
+    });
   }
   /**
    * Read and send paths use the registration they already have and refresh it in the background
@@ -3166,14 +3129,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     if (limitReached) return 'ATTACHMENTS_LIMIT_REACHED';
     return undefined;
   }
-  async function downloadTaskAttachments(roomId: string, messages: Pick<Message, 'content'>[]) {
-    const mediaIds = [...new Set(messages.flatMap(message => message.content.flatMap(block =>
-      block.type === 'media' && block.mediaId ? [block.mediaId] : [])))];
-    const downloads = await settleBounded(mediaIds.slice(0, BOT_GROUP_ATTACHMENTS_MAX), TURN_DOWNLOAD_CONCURRENCY,
-      mediaId => media.download(roomId, id.parse(mediaId)));
-    const attachments = downloads.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
-    return { attachments, downloadFailed: attachments.length < downloads.length, limitReached: downloads.length < mediaIds.length };
-  }
+  const downloadTaskAttachments = (roomId: string, messages: Pick<Message, 'content'>[]) =>
+    readTaskAttachments(messages.map(message => message.content), mediaId => media.download(roomId, id.parse(mediaId)));
   /**
    * The requester's own words in the Thread under a task card go into the card's task as one
    * ordinary message, when this computer runs that task (bot-group-chat.md §10). It is this

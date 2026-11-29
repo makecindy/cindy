@@ -30,10 +30,14 @@ import type { BotModelRoute } from '../../../desktop/src/shared/botModelChain.js
 import type { BotGroupAttachment } from '../../../desktop/src/shared/botGroupChat.js';
 import type { createHostMemoryManager } from './memory.mjs';
 import { hostBlobStore, hostChatAttachments } from '../media-store.js';
+import type { HostCompanionHome } from './companion-entry.js';
+import { publishCompanionActorProfile, readCompanionActorProfile } from '../../../desktop/src/main/companion-cloud/actorProfile.js';
+import type { CompanionRuntimeActor } from '../../../desktop/src/main/companion-cloud/runtime.js';
+import type { CompanionApi } from '../../../desktop/src/main/companion-cloud/types.js';
 
 type InputOptions = { clientId: string; text: string; files?: Array<{ name: string; mimeType: string; path?: string; url?: string }> };
 
-export function createHostCompanionProjectNamer(owner: { client: DbClient; assertCurrent(): void }) {
+export function createHostCompanionProjectNamer(owner: { client: DbClient; assertCurrent(): void }, changed: () => void) {
   return createBotProjectNamer({
     list: async () => {
       owner.assertCurrent();
@@ -41,7 +45,9 @@ export function createHostCompanionProjectNamer(owner: { client: DbClient; asser
     },
     upsert: async (key, alias) => {
       await upsertProjectAlias(key, alias, process.platform, owner);
+      owner.assertCurrent();
       emitProjectCatalogChanged();
+      changed();
     },
   });
 }
@@ -55,14 +61,22 @@ export function createHostCompanionLocal(ports: {
   projectIo: CompanionCloudHostPorts['projectIo'];
   memory(): ReturnType<typeof createHostMemoryManager> | null;
   remoteControlEnabled(): boolean;
-  captureDelivery(botId: string): Promise<(() => void) | null>;
+  captureDelivery(botId: string): Promise<HostCompanionHome | null>;
   enqueue(id: string, item: InputOptions, assertHome: () => void): Promise<{ ok: true } | { ok: false; errorCode: string }>;
   readDelivery(id: string, clientId: string): Promise<boolean>;
-  isTurnActive(id: string): boolean;
+  isTurnActive: NonNullable<CompanionCloudHostPorts['isTurnActive']>;
+  coordination?: {
+    hasClaimedInput(botId: string): boolean;
+    stopTurn(sessionId: string): Promise<void>;
+    listDevices: CompanionCloudHostPorts['listDevices'];
+    receiveVersion: NonNullable<CompanionCloudHostPorts['receiveCompanionVersion']>;
+    uploadAvatar(image: { buffer: Buffer; mimeType: string }, assertCurrent: () => void): Promise<string>;
+  };
   rebuildContext: CompanionCloudHostPorts['rebuildContext'];
   closeSession(id: string): Promise<unknown>;
   onSessionCreated(id: string): void;
   onChanged(botId: string): void;
+  onProjectAliasesChanged(): void;
   localChanges?: CompanionCloudHostPorts['onLocalChange'];
   insertHistory: CompanionCloudHostPorts['insertHistory'];
   log: NonNullable<CompanionCloudHostPorts['log']>;
@@ -125,18 +139,18 @@ export function createHostCompanionLocal(ports: {
         .from(botProfiles).where(eq(botProfiles.id, id)).limit(1);
       owner.assertCurrent();
       if (profile) await prepareBotProjectWorkspace({ botId: id, displayName: profile.name, ownerRoot: owner.userDataDir },
-        createHostCompanionProjectNamer(owner));
+        createHostCompanionProjectNamer(owner, ports.onProjectAliasesChanged));
     },
     async onProjectModeChanged(id, displayName, _config, owner) {
       owner.assertCurrent();
       await prepareBotProjectWorkspace({ botId: id, displayName, ownerRoot: owner.userDataDir },
-        createHostCompanionProjectNamer(owner));
+        createHostCompanionProjectNamer(owner, ports.onProjectAliasesChanged));
     },
     async onProjectRenamed(id, name, oldName, owner) {
       owner.assertCurrent();
       const dir = await ensureBotWorkspaceDir(owner.userDataDir, id);
       owner.assertCurrent();
-      await createHostCompanionProjectNamer(owner)(id, dir, name, oldName);
+      await createHostCompanionProjectNamer(owner, ports.onProjectAliasesChanged)(id, dir, name, oldName);
     },
     coordinateBotModelSelection,
     withPermissionChange: (id, sessionId, commit) => withBotPermissionChangeForBot(id, () =>
@@ -171,11 +185,15 @@ export function createHostCompanionLocal(ports: {
     requestRefresh: async () => {},
   });
 
-  async function deliverToCanonical(botId: string, message: string, clientId: string, attachments?: BotGroupAttachment[]) {
+  async function deliverToCanonical(botId: string, message: string, clientId: string, attachments?: BotGroupAttachment[], home?: HostCompanionHome) {
     if (!ports.remoteControlEnabled()) return { ok: false as const, errorCode: 'REMOTE_CONTROL_DISABLED' };
-    const authorize = await ports.captureDelivery(botId);
-    if (!authorize) return { ok: false as const, errorCode: 'MEMBER_UNAVAILABLE' };
-    const ensure = await ensureCanonical(botId, authorize);
+    let proof = home ?? await ports.captureDelivery(botId);
+    if (!proof) return { ok: false as const, errorCode: 'MEMBER_UNAVAILABLE' };
+    proof.assertCurrent();
+    const ensure = await ensureCanonical(botId, proof.assertCurrent);
+    if (!proof.isFresh()) proof = await ports.captureDelivery(botId);
+    if (!proof) return { ok: false as const, errorCode: 'MEMBER_UNAVAILABLE' };
+    const authorize = proof.assertCurrent;
     authorize();
     const files = attachments?.map(file => ({ name: file.name, mimeType: file.mimeType, path: file.path ?? undefined, url: file.url ?? undefined }));
     return ports.enqueue(ensure.sessionId, { clientId, text: message, files }, () => {
@@ -221,13 +239,26 @@ export function createHostCompanionLocal(ports: {
     ensureCanonicalSession: async (botId, fence, opts) => ensureCanonical(botId, fence.assertCurrent, opts?.allowMissingModel),
     rebuildContext: ports.rebuildContext,
     isTurnActive: ports.isTurnActive,
-    listDevices: async () => [],
+    hasClaimedInput: ports.coordination?.hasClaimedInput,
+    stopTurn: ports.coordination?.stopTurn,
+    listDevices: ports.coordination?.listDevices ?? (async () => []),
+    receiveCompanionVersion: ports.coordination?.receiveVersion,
     selfDeviceId: ports.selfDeviceId,
     log: ports.log,
   });
 
   return {
     host,
+    syncProfile: ports.coordination ? async (actor: CompanionRuntimeActor, api: CompanionApi, assertCurrent: () => void) => {
+      const saved = await readCompanionActorProfile(actor.externalId);
+      assertCurrent();
+      if (saved.profile.status !== 'active') throw new Error('PROFILE_UNAVAILABLE');
+      await publishCompanionActorProfile({ actor, ...saved, api, assertCurrent,
+        readAvatar: hostBlobStore.readFile,
+        uploadAvatar: image => ports.coordination!.uploadAvatar(image, assertCurrent) });
+    } : undefined,
+    deliverClaimed: (home: HostCompanionHome, botId: string, message: string, clientId: string, files?: BotGroupAttachment[]) =>
+      deliverToCanonical(botId, message, clientId, files, home),
     reconcile,
     async readDelivery(botId: string, clientId: string) {
       const canonical = await resolveBotCanonicalSession(botId);

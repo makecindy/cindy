@@ -97,9 +97,11 @@ export interface CompanionCloudHostPorts {
   ensureCanonicalSession: CompanionMaterializeHost['ensureCanonicalSession'];
   discardInvitationWelcome?: (sessionId: string) => Promise<boolean>;
   rebuildContext: CompanionMaterializeHost['rebuildContext'];
-  isTurnActive?: (sessionId: string) => boolean;
+  isTurnActive?: (sessionId: string) => boolean | Promise<boolean>;
   listDevices: () => Promise<DeviceLinkDeviceView[]>;
   probeCompanionCloud?: (deviceId: string) => Promise<boolean>;
+  receiveCompanionVersion?: CompanionCloudHost['receiveCompanionVersion'];
+  hasClaimedInput?: (botId: string) => boolean;
   homeLink?: CompanionCloudHost['homeLink'];
   selfDeviceId?: () => string | null;
   stopTurn?: (sessionId: string) => Promise<void>;
@@ -511,16 +513,22 @@ export function createCompanionCloudHostCore(input: CompanionCloudHostPorts): Co
       ...(input.log ? { log: input.log } : {}),
     }),
     deliverToCanonical: input.deliverToCanonical,
+    ...(input.onLocalChange ? { onLocalChange: input.onLocalChange } : {}),
     materializer: createMaterializer(input),
     upgradeArrived: input.upgradeArrived,
     listDevices: input.listDevices,
-    ...(input.isTurnActive ? { isBotBusy: async (botId: string) =>
-      (await companionSessionIds(botId)).some(sessionId => input.isTurnActive!(sessionId)) } : {}),
+    ...(input.isTurnActive || input.hasClaimedInput ? { isBotBusy: async (botId: string) => {
+      if (input.hasClaimedInput?.(botId)) return true;
+      const active = input.isTurnActive;
+      return !!active && (await Promise.all((await companionSessionIds(botId)).map(active))).some(Boolean);
+    } } : {}),
     ...(input.isTurnActive && input.stopTurn ? { stopBotTurns: async (botId: string) => {
-      const busy = (await companionSessionIds(botId)).filter(sessionId => input.isTurnActive!(sessionId));
-      await Promise.all(busy.map(sessionId => input.stopTurn!(sessionId)));
+      await Promise.all((await companionSessionIds(botId)).map(async sessionId => {
+        if (await input.isTurnActive!(sessionId)) await input.stopTurn!(sessionId);
+      }));
     } } : {}),
     ...(input.probeCompanionCloud ? { probeCompanionCloud: input.probeCompanionCloud } : {}),
+    ...(input.receiveCompanionVersion ? { receiveCompanionVersion: input.receiveCompanionVersion } : {}),
     ...(input.homeLink ? { homeLink: input.homeLink } : {}),
     installationId: companionInstallationId,
     shadows: companionShadowStore(),

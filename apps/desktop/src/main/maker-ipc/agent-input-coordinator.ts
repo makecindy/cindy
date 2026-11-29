@@ -383,7 +383,7 @@ export interface AgentInputCoordinatorDeps {
    */
   sendToSessionHint?: (sessionId: string, receiver: 'live' | 'send') => AgentSendToSessionHint | undefined;
   /** The run owner can stop admitting new turns while existing work settles. */
-  mayStartQueuedDispatch?: () => boolean;
+  mayStartQueuedDispatch?: (sessionId: string) => boolean;
   /** Recheck a restored Orca assignment at the same gate as other host-owned inputs. */
   assertQueuedOrcaAuthority?(sessionId: string, item: AgentInputQueuedMessage): Promise<void>;
   /** Revalidate a saved report against the current account's active Orca link. */
@@ -6169,7 +6169,7 @@ export class AgentInputCoordinator {
   }
 
   private async drain(sessionId: string, reason: string): Promise<void> {
-    if (this.deps.mayStartQueuedDispatch?.() === false) return;
+    if (this.deps.mayStartQueuedDispatch?.(sessionId) === false) return;
     const state = this.getState(sessionId);
     const compact = this.getDrainableCompact(sessionId, state);
     if (compact) {

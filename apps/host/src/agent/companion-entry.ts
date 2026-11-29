@@ -23,6 +23,11 @@ export interface HostCompanionHome {
   humanActorId: string;
   deviceId: string;
   assertCurrent(): void;
+  isFresh(): boolean;
+}
+
+export class CompanionDeviceIdentityMismatch extends RemoteResourceRegistryError {
+  constructor() { super('NOT_FOUND', 'Companion identity is not available'); }
 }
 
 interface HomeSnapshot {
@@ -35,6 +40,7 @@ interface HomeSnapshot {
 }
 
 const HOME_SNAPSHOT_TTL_MS = 60_000;
+const HOME_WRITE_PROOF_MS = 5_000;
 type HomeActors = ReadonlyMap<string, ReturnType<typeof companionSnapshot>['actors'][number]>;
 
 interface ReadScope {
@@ -49,6 +55,7 @@ interface HomeRead {
   scope: ReadScope;
   abort: AbortController;
   expiresAt: number | null;
+  startedAt: number;
   revision: number;
   result: Promise<HomeSnapshot>;
 }
@@ -72,7 +79,7 @@ export function createHostCompanionEntry(ports: {
   now?(): number;
 }): RemoteResourceProvider & {
   verifyLocalHome(botId: string): Promise<HostCompanionHome | null>;
-  readRegistry(): Promise<(HomeSnapshot & { assertCurrent(): void }) | null>;
+  readRegistry(): Promise<(HomeSnapshot & { assertCurrent(): void; isFresh(): boolean }) | null>;
   invalidate(): void;
   dispose(): void;
 } {
@@ -108,16 +115,16 @@ export function createHostCompanionEntry(ports: {
   function readHomes(scope: ReadScope & { self: string }, forWrite = false): HomeRead {
     const startedAt = now();
     if ((cached && !sameScope(cached.scope, scope)) || (liveRead && !sameScope(liveRead.scope, scope))) invalidate();
-    // Concurrent writes can join the current server read but never an older roster snapshot.
+    // Concurrent writes can join the same read and briefly reuse a newly checked home.
     if (liveRead) return liveRead;
-    if (!forWrite && cached && (cached.expiresAt === null || startedAt < cached.expiresAt)) return cached;
+    if (cached && startedAt < cached.startedAt + (forWrite ? HOME_WRITE_PROOF_MS : HOME_SNAPSHOT_TTL_MS)) return cached;
     const abort = new AbortController();
-    const entry: HomeRead = { scope, abort, revision, expiresAt: null, result: Promise.resolve().then(async () => {
+    const entry: HomeRead = { scope, abort, revision, startedAt, expiresAt: null, result: Promise.resolve().then(async () => {
       assertCurrent(entry);
       const me = await ports.request<ChatMe>('/me', abort.signal);
       assertCurrent(entry);
       if (!me || typeof me.actor?.id !== 'string' || !me.actor.id || me.deviceId !== scope.self)
-        throw new RemoteResourceRegistryError('NOT_FOUND', 'Companion identity is not available');
+        throw new CompanionDeviceIdentityMismatch();
       const enabled = me.capabilities?.companionHome === true;
       const capabilities = { enabled, directRoomClaim: enabled && me.capabilities?.directRoomClaim === true,
         companionStore: enabled && me.capabilities?.companionStore === 1 };
@@ -176,15 +183,15 @@ export function createHostCompanionEntry(ports: {
       || right.activityAt - left.activityAt || left.id.localeCompare(right.id));
   }
   async function verifyLocalHome(botId: string): Promise<HostCompanionHome | null> {
-    // A roster snapshot may be up to one TTL old. A write needs a fresh server home
-    // answer, including the server's proof of this signed-in device and account.
+    // The read-only roster's 60-second cache cannot authorize a write.
     const scope = readScope();
     if (!scope.self || scope.held) return null;
     const entry = readHomes({ ...scope, self: scope.self }, true);
     const { humanActorId, actors } = await entry.result;
     assertCurrent(entry);
     const actor = actors.get(botId);
-    return actor ? { actorId: actor.id, humanActorId, deviceId: scope.self, assertCurrent: () => assertCurrent(entry) } : null;
+    return actor ? { actorId: actor.id, humanActorId, deviceId: scope.self, assertCurrent: () => assertCurrent(entry),
+      isFresh: () => now() < entry.startedAt + HOME_WRITE_PROOF_MS } : null;
   }
   return {
     collection: { id: TEAMMATES_REMOTE_COLLECTION_ID, resourceKind: BOT_REMOTE_RESOURCE_KIND,
@@ -210,7 +217,8 @@ export function createHostCompanionEntry(ports: {
       const entry = readHomes({ ...scope, self: scope.self });
       const snapshot = await entry.result;
       assertCurrent(entry);
-      return { ...snapshot, assertCurrent: () => assertCurrent(entry) };
+      return { ...snapshot, assertCurrent: () => assertCurrent(entry),
+        isFresh: () => entry.expiresAt !== null && now() < entry.expiresAt };
     },
     invalidate: invalidateRegistry,
     dispose() { disposed = true; unsubscribe(); invalidate(); },

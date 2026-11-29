@@ -392,7 +392,7 @@ export function createInputQueue(deps) {
     // The coordinator's ports (coordinator-deps.ts, every optional port written out).
     const coordinator = new AgentInputCoordinator(hostCoordinatorDeps({
       deps, executor, coordinator: () => coordinator, scheduleBridge: () => scheduleBridge, assertCurrent,
-      mayStartQueuedDispatch: () => !closing && !ownerStopping && !profileHold,
+      mayStartQueuedDispatch: id => !closing && !ownerStopping && !profileHold && deps.mayStartCompanionDispatch?.(id) !== false,
       noteAborting: (id, aborting) => { stateFor(id).aborting = aborting; },
       publish, persist, flushed, afterSnapshot, attachmentOwnership, acceptedCallbacks,
       schedulePreparations, scheduleDiscardWatchers, autoResume, rollover: () => rollover,
@@ -490,11 +490,13 @@ export function createInputQueue(deps) {
         return project(result);
       });
     }
-    async function stop(id, options = { keepQueue: true, pauseQueue: true }, lifecycle) {
+    async function stop(id, options = { keepQueue: true, pauseQueue: true }, lifecycle, assertAuthority) {
+      assertAuthority?.();
       if (lifecycle !== 'service-shutdown' && isKnownOrcaWorkerSession(id)) markManualInterrupt(id, 'input_stop');
       const state = stateFor(id);
       state.admission += 1;
       await coordinator.ensureQueueRestored(id);
+      assertAuthority?.();
       holdIfHeld(id);
       // Abort is urgent. A pending steer/send command may itself need this
       // cancellation to settle, so never serialize Stop behind that promise.
@@ -669,6 +671,8 @@ export function createInputQueue(deps) {
         return known?.has(clientId) ? 'recorded' : 'unknown';
       }),
       async enqueueCompanion(id, item, assertHome) {
+        if (getDeviceLinkInvokeContext()?.sharedTask)
+          throwIpcError('PERMISSION_DENIED', 'Companion input requires a same-account device');
         let started = false;
         try {
           return await api.enqueue(id, item, {
@@ -923,6 +927,7 @@ export function createInputQueue(deps) {
         });
       },
       stop,
+      stopCompanion: (id, assertAuthority) => stop(id, { keepQueue: false }, undefined, assertAuthority),
       async resume(id) {
         if (stateFor(id).closed) return api.projection(id);
         return command(id, async (state, admission) => {

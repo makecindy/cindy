@@ -568,8 +568,9 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.equal(detail.result.display.lastReadAt, undefined, 'Host does not claim the Desktop read-receipt action');
     assert.equal(roster.result.items[0].display.teammateActivity, undefined, 'the identity projection does not report live activity');
     assert.deepEqual(chatRoutes, ['/me', '/actors'], 'concurrent callers and a later get share one identity snapshot');
-    const { assertCurrent, ...home } = await companionEntry.verifyLocalHome('home-bot');
+    const { assertCurrent, isFresh, ...home } = await companionEntry.verifyLocalHome('home-bot');
     assert.doesNotThrow(assertCurrent);
+    assert.equal(isFresh(), true);
     assert.deepEqual(home, {
       actorId: 'actor-home', humanActorId: 'human', deviceId: 'host',
     }, 'write admission verifies the server home and account');
@@ -1387,6 +1388,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
             ['Continue the buddy task', 'Acknowledge this only once']);
 
           homeBotDeviceId = 'laptop';
+          companionEntry.invalidate();
           const remote = await send({ deviceId: 'host', sessionId }, {
             sender, message: 'Do not run the other home’s buddy',
           });
@@ -1394,11 +1396,13 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
           assert.equal(persisted.length, afterDelivery);
 
           homeBotDeviceId = 'host';
+          companionEntry.invalidate();
           let validations = 0;
           beforeReceiptValidation = target => {
             if (target === sessionId && ++validations === 2) {
               // The second proof is requested after target validation and before enqueue.
               homeBotDeviceId = 'laptop';
+              companionEntry.invalidate();
             }
           };
           const moved = await send({ deviceId: 'host', sessionId }, {
@@ -1409,6 +1413,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
           assert.ok(releases.some(release => release.target === sessionId && release.valid), 'refusal releases the receipt');
 
           homeBotDeviceId = 'host';
+          companionEntry.invalidate();
           validations = 0;
           beforeReceiptValidation = target => {
             if (target === sessionId && ++validations === 2) companionProfileHoldGeneration++;
@@ -1420,6 +1425,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
           assert.equal(persisted.length, afterDelivery);
 
           beforeReceiptValidation = () => {};
+          companionEntry.invalidate();
           onChatActors = () => { beginAppSessionBoundary()(); };
           const retired = await send({ deviceId: 'host', sessionId }, {
             sender, message: 'Account boundary invalidates the in-flight home check',

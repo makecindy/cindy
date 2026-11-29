@@ -35,16 +35,15 @@ import { resolveSessionDevice, canRegisterHostDevice } from './auth/device-ident
 import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.js';
 import { createHostDeviceLink } from './device-link.js';
 import { createHostCompanionEntry } from './agent/companion-entry.js';
-import { startHostCompanionRuntime } from './agent/companion-runtime.js';
+import { createHostCompanionAssembly, createHostCompanionUserInput, createHostSessionReader, holdHostCompanionProfile } from './agent/companion-assembly.js';
 import { createHostCompanionStart } from './agent/companion-start.js';
-import { createHostCompanionLocal, createHostCompanionProjectNamer } from './agent/companion-local.js';
-import { createHostCompanionMedia } from './agent/companion-media.js';
+import { createHostCompanionProjectNamer } from './agent/companion-local.js';
 import { createCompanionProjectIo } from '../../desktop/src/main/companion-cloud/projectHostCore.js';
 import { prepareBotProjectWorkspace } from '../../desktop/src/main/maker-ipc/botProjectMode.js';
 import { createBotModelChainStore } from '../../desktop/src/main/maker-host/bot-model-chain-settingsCore.js';
-import { readInputDeliveryReceipts } from '../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
 import { ServerApiError } from '../../desktop/src/main/serverApiClient.js';
-import { COMPANION_CLOUD_VERSION } from '@cindy/device-link';
+import { COMPANION_CLOUD_TEAMMATE_PROJECT_VERSION, type DeviceView } from '@cindy/device-link';
+import { uploadPublicAsset } from '../../desktop/src/main/ossPublicUpload.js';
 import { nodeSshAccessMachine } from './ssh-access.js';
 import { AGENT_NET_UDP_PORT_ENV, parseAgentNetUdpPort } from '../../desktop/src/main/device-link/agentNetStunDiscovery.js';
 import { createHostSessionHandoff } from './agent/session-handoff.js';
@@ -232,7 +231,7 @@ import { createHostAttachments } from './attachments.js';
 import { createSubagentReadService } from '../../desktop/src/main/localDb/ipc/subagentReadService.js';
 import { createHostPiSubagentControl } from './agent/pi-subagent-control.js';
 import { configureUserDataDir, configureAppDataDir, getUserDataDir } from '../../desktop/src/main/userDataPath.js';
-import { botProfiles, botSessionLinks, messages as messageTable, projectAliases as projectAliasTable, sessions as sessionTable } from '../../desktop/src/main/localDb/schema.js';
+import { botProfiles, messages as messageTable, projectAliases as projectAliasTable, sessions as sessionTable } from '../../desktop/src/main/localDb/schema.js';
 import { describeHostOutboundProxy, describeOutboundProxyLine, startHostSystemProxySettings, stopHostSystemProxySettings } from './outbound-proxy.ts';
 import { and, eq, isNull } from 'drizzle-orm';
 import { projectHistoryView } from '@cindy/maker-shared/message-window';
@@ -493,10 +492,8 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
     input: {
       isHeldForDesktop: () => inputQueue.isHeldForDesktop(),
       holdForDesktop: message => {
-        const newlyHeld = !inputQueue.isHeldForDesktop();
-        inputQueue.holdForDesktop(message);
-        if (newlyHeld) {
-          stopCompanionRuntime();
+        if (holdHostCompanionProfile({ holdForDesktop: inputQueue.holdForDesktop, isHeldForDesktop: inputQueue.isHeldForDesktop },
+          message, stopCompanionRuntime)) {
           hostWorktreeProvisioning?.onOwnerChanged();
         }
       },
@@ -585,15 +582,11 @@ let currentSessionToken: string | null = null;
 let remoteIdentityReady = false;
 let currentDeviceId: string | null = null;
 let deviceLink: ReturnType<typeof createHostDeviceLink> | null = null;
-let companionRuntime: ReturnType<typeof startHostCompanionRuntime> | null = null;
-let companionLocal: ReturnType<typeof createHostCompanionLocal> | null = null;
-let refreshCompanionRuntime: (() => void) | undefined;
+let companionAssembly: ReturnType<typeof createHostCompanionAssembly> | null = null;
+let refreshCompanionRuntime: ((authChanged?: boolean) => void) | undefined;
 let unsubscribeCompanionAuth: (() => void) | undefined;
 function stopCompanionRuntime() {
-  const previous = companionRuntime;
-  companionRuntime = null;
-  companionLocal = null;
-  previous?.dispose();
+  companionAssembly?.stop();
 }
 
 let activeOwner: string | null = null;
@@ -1258,10 +1251,11 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         managedSkills: gatewayOwner.managedSkills,
         builtinNames: gatewayOwner.customMcp.getBuiltinMcpServerNames,
         customServers: gatewayOwner.customMcp.listRuntimeGenerations,
-        authority: botId => companionRuntime?.canRun(botId) === true,
+        authority: botId => companionAssembly?.runtime()?.canRun(botId) === true,
         reconcile: (botId, check) => {
-          if (!companionLocal) throw new Error('Companion runtime is unavailable');
-          return companionLocal.reconcile(botId, check);
+          const local = companionAssembly?.local();
+          if (!local) throw new Error('Companion runtime is unavailable');
+          return local.reconcile(botId, check);
         },
       }),
       orca: ownerOrca,
@@ -1419,44 +1413,7 @@ const hostProviderGroups = createProviderGroupStore({
 const hostProviderBindings = createProviderGroupBindings(hostProviderGroups);
 // The send path and the Device Link create entry refuse provider group tasks with this one check.
 const assertProviderExecutionSupported = createHostProviderExecutionCheck({ hostProviderBindings, hostProviderGroups });
-const readSessionForRun = async (sessionId: string, { forHandoff = false, forUserInput = false } = {}) => {
-  const db = getDbClient();
-  const rows = await db.drizzle.select().from(sessionTable)
-    .where(eq(sessionTable.id, sessionId)).limit(1);
-  const row = rows[0];
-  if (forHandoff && (!row || row.status !== 'active' || row.hiddenAt != null)) return null;
-  if (forUserInput && (!row || row.status === 'deleted' || (row.status === 'archived' && row.hiddenAt != null))) {
-    throwIpcError('NOT_FOUND', `Session ${sessionId} not found`);
-  }
-  if (!row || (row.status !== 'active' && !(forUserInput && row.status === 'archived'))) {
-    throw new Error('session is not active');
-  }
-  const [botLink] = await db.drizzle.select({ botId: botSessionLinks.botId, role: botSessionLinks.role, archivedAt: botSessionLinks.archivedAt,
-    profileStatus: botProfiles.status, profileHidden: botProfiles.hiddenAt })
-    .from(botSessionLinks).leftJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
-    .where(eq(botSessionLinks.sessionId, sessionId)).limit(1);
-  const companionReady = row.source === 'bot' && botLink?.role === 'canonical' && botLink.archivedAt == null
-    && botLink.profileStatus === 'active' && botLink.profileHidden == null && row.hiddenAt == null && row.status === 'active'
-    && companionRuntime?.canRun(botLink.botId) === true;
-  if (forHandoff && (row.source === 'bot' || botLink) && !companionReady) return null;
-  const storedKind = row.agentKind;
-  const agentKind: EngineKind = storedKind === 'acp'
-    ? 'acp'
-    : storedKind === 'codex' ? 'codex' : storedKind === 'pi' ? 'pi' : 'claude-code';
-  return {
-    id: row.id,
-    status: row.status, source: row.source, botId: botLink?.botId ?? null, companionReady,
-    remoteHostId: row.remoteHostId, agentDeviceId: row.agentDeviceId,
-    orcaRole: row.orcaRole, orcaRemoteLead: row.orcaRemoteLead,
-    agentKind,
-    model: row.model,
-    workingDir: row.workingDir,
-    providerId: row.providerId,
-    sdkSessionId: row.sdkSessionId,
-    effort: row.effort, permissionMode: row.permissionMode,
-    fastMode: row.fastMode, planModeEnabled: row.planModeEnabled,
-  };
-};
+const readSessionForRun = createHostSessionReader(botId => companionAssembly?.runtime()?.canRun(botId) === true);
 const interactionBroker = createInteractionBroker({ hub: eventHub });
 const fileConfirmation = new GhostGrantConfirmBridge({
   broadcast: (channel, payload) => eventHub.publish({
@@ -1501,7 +1458,7 @@ const insertSessionMessage = createHostMessageStore({ getOwner: getCurrentDbClie
     eventHub.publish(event);
     const message = event as { type?: string; sessionId?: string; message?: { role?: string } };
     if (message?.type === 'message_created' && message.sessionId && ['assistant', 'user'].includes(message.message?.role ?? ''))
-      companionRuntime?.onMessage(message.sessionId);
+      companionAssembly?.runtime()?.onMessage(message.sessionId);
   },
 });
 // Codex generated images, stored and delivered as on the desktop (agent/generated-images.ts).
@@ -1626,6 +1583,7 @@ const inputQueue = createInputQueue({
   hub: eventHub,
   reportAgentCindyGatewayKeyRejected: () => modelAccess?.reportCurrentKeyRejected(),
   readSession: readSessionForRun,
+  mayStartCompanionDispatch: (id: string) => companionAssembly?.mayDispatch(id) !== false,
   assertProviderExecutionSupported,
   readSessionExtraDirs: readSessionExtraDirsFromDb,
   readSessionWritableDirs: readSessionWritableDirsFromDb,
@@ -1736,14 +1694,11 @@ const hostHistoryReader = createHostHistoryReader({
 // as the desktop's maker:send and INPUT_ENQUEUE (agent/user-input.ts).
 const enqueueUserInput = createUserInputEnqueue({
   getOwner: getCurrentDbClientSnapshot,
-  enqueue: async (sessionId: string, input: unknown, options: unknown) => {
-    const row = await readSessionForRun(sessionId, { forUserInput: true });
-    if (!row || (!row.botId && row.source !== 'bot'))
-      return inputQueue.enqueue(sessionId, input, undefined, options);
-    const authority = row.companionReady && row.botId ? await companionRuntime?.captureHome(row.botId) : null;
-    if (!authority) throwIpcError('UNSUPPORTED_CAPABILITY', 'Companion is unavailable on this computer');
-    return inputQueue.enqueue(sessionId, input, undefined, options, undefined, authority.assertCurrent);
-  },
+  enqueue: createHostCompanionUserInput({
+    readSession: readSessionForRun,
+    runtime: () => companionAssembly?.runtime() ?? null,
+    enqueue: inputQueue.enqueue,
+  }),
 });
 
 // A task's model and engine changes, with the desktop's steps (runtime-selection.ts): the shared
@@ -2502,6 +2457,7 @@ async function disposeOwnerRuntime(): Promise<void> {
   unsubscribeCompanionAuth?.();
   unsubscribeCompanionAuth = undefined;
   stopCompanionRuntime();
+  companionAssembly = null;
   hostWorktreeProvisioning?.onOwnerChanged();
   const remote = deviceLink;
   deviceLink = null;
@@ -2822,7 +2778,13 @@ function startDeviceLink(): void {
       hostLog.warn('deferred Worktree safe.directory cleanup failed', { error }));
   }
   const chatRealm = () => (account.realm ?? resolveHostRegion()) as 'cn' | 'global';
-  const chatEndpoint = () => readAuthEndpoints(chatRealm()).chatApiBaseUrl;
+  const manifests = new Map<'cn' | 'global', ReturnType<typeof readAuthEndpoints>>();
+  const chatEndpoints = (realm: 'cn' | 'global') => {
+    const known = manifests.get(realm) ?? readAuthEndpoints(realm);
+    manifests.set(realm, known);
+    return known;
+  };
+  const chatEndpoint = () => chatEndpoints(chatRealm()).chatApiBaseUrl;
   const chatRequest = async <T>(baseUrl: string, route: string, signal: AbortSignal, method = 'GET', body?: unknown, actorId?: string): Promise<T> => {
     try {
       return await serverApi<T>(`/v1${route}`, { baseUrl, method, body, cache: 'no-store', redactErrorDetails: true,
@@ -2852,31 +2814,28 @@ function startDeviceLink(): void {
     availableAgents: () => new Set((agentGraph?.agents ?? []).map(kind => kind === 'claude-code' ? 'cc' : kind)),
     modelVisibilityOverride: () => undefined, log: hostLog,
   });
-  let bound: { owner: string; device: string; endpoint: string } | undefined;
-  refreshCompanionRuntime = () => {
-    const owner = activeOwnerScopeKey();
-    const realm = chatRealm();
-    const endpoint = readAuthEndpoints(realm).chatApiBaseUrl;
-    const device = currentDeviceId;
-    const snapshot = getCurrentDbClientSnapshot();
-    if (!remoteIdentityReady || !account.authenticated || !device || !endpoint || !snapshot || !agentGraph
-        || runtime.state !== 'ready' || isAppSessionBoundaryPending() || inputQueue.isHeldForDesktop()) {
-      stopCompanionRuntime();
-      return;
-    }
-    if (companionRuntime && bound?.owner === owner && bound.device === device && bound.endpoint === endpoint) {
-      void companionRuntime.refresh();
-      return;
-    }
-    stopCompanionRuntime();
-    bound = { owner, device, endpoint };
-    const holdGeneration = inputQueue.profileHoldGeneration();
-    const current = () => remoteIdentityReady && account.authenticated && !authClosed
-      && currentDeviceId === device && (account.realm ?? realm) === realm && getCurrentDbClientSnapshot() === snapshot
-      && activeOwnerScopeKey() === owner && !isAppSessionBoundaryPending() && !inputQueue.isHeldForDesktop()
-      && inputQueue.profileHoldGeneration() === holdGeneration;
-    const local = companionLocal = createHostCompanionLocal({
-      current, profileDir,
+  const onProjectAliasesChanged = () => eventHub.publish({ type: 'project_aliases_changed' });
+  companionAssembly = createHostCompanionAssembly({
+    facts: () => ({
+      owner: activeOwnerScopeKey(), realm: chatRealm(), endpoint: chatEndpoint(), device: currentDeviceId,
+      snapshot: getCurrentDbClientSnapshot(), remoteIdentityReady, authenticated: account.authenticated, authClosed,
+      graphReady: agentGraph !== null, runtimeReady: runtime.state === 'ready', boundaryPending: isAppSessionBoundaryPending(),
+    }),
+    input: {
+      enqueueCompanion: inputQueue.enqueueCompanion, stopCompanion: inputQueue.stopCompanion,
+      isTurnRunning: inputQueue.isTurnRunning, isTurnRecovering: inputQueue.isTurnRecovering,
+      hasPendingQueuedWork: inputQueue.hasPendingQueuedWork, rebuildCompanionContext: inputQueue.rebuildCompanionContext,
+      closeRuntime: inputQueue.closeRuntime, wakeSession: inputQueue.wakeSession,
+      profileHoldGeneration: inputQueue.profileHoldGeneration, isHeldForDesktop: inputQueue.isHeldForDesktop,
+    },
+    entry: companionEntry,
+    request: (scope, ...args) => chatRequest(scope.endpoint, ...args),
+    token: () => currentSessionToken,
+    refreshToken: () => refreshAuthSession({ serverRejectedToken: true }),
+    openSocket: async url => new WebSocket(url, { handshakeTimeout: 10_000, maxPayload: 1024 * 1024,
+      agent: await createHostWebSocketAgent(url.href) }),
+    local: ({ snapshot }, current) => ({
+      profileDir,
       readEffectiveBotModelChain: config => modelChain.readEffectiveBotModelChain(config),
       validateTaskModel: async route => {
         if (route.harness === 'acp') return false;
@@ -2896,51 +2855,42 @@ function startDeviceLink(): void {
           assertOwner();
           if (!profile) throw new Error('OWNER_CHANGED');
           return (await prepareBotProjectWorkspace({ botId, displayName: profile.name, ownerRoot: ownerScopedUserDataPath() },
-            createHostCompanionProjectNamer({ client: snapshot.client, assertCurrent: assertOwner }))).workingDir;
+            createHostCompanionProjectNamer({ client: snapshot.client, assertCurrent: assertOwner }, onProjectAliasesChanged))).workingDir;
         },
         loader: hostScheduler.companionAutomationLoader,
         scheduler: hostScheduler.companionAutomationScheduler,
       }),
       memory: () => makerMemory,
       remoteControlEnabled: () => deviceLink?.state().enabled === true,
-      captureDelivery: async botId => (await companionRuntime?.captureHome(botId))?.assertCurrent ?? null,
-      enqueue: inputQueue.enqueueCompanion,
-      readDelivery: async (id, clientId) => {
-        const [receipt] = await readInputDeliveryReceipts(id, [clientId], { readOnly: true });
-        return current() && !!receipt && receipt.state !== 'unknown';
-      },
-      isTurnActive: id => inputQueue.isTurnRunning(id) || inputQueue.hasPendingQueuedWork(id),
-      async rebuildContext(id, fence) {
-        fence.assertCurrent();
-        if (inputQueue.isTurnRunning(id)) return 'busy';
-        return inputQueue.rebuildCompanionContext(id, fence.assertCurrent);
-      },
-      closeSession: id => inputQueue.closeRuntime(id),
+      onProjectAliasesChanged,
       onSessionCreated: sessionDraftPorts.emitSessionCreated,
-      onChanged: botId => { companionRuntime?.onLocalChange(botId); },
       insertHistory: (id, body, fence) => { fence.assertCurrent(); return insertSessionMessage(id, body); },
-      selfDeviceId: () => device,
-      log: companionLog,
-    });
-    companionRuntime = startHostCompanionRuntime({
-      entry: companionEntry, endpoint, selfDeviceId: device, current,
-      request: (...args) => chatRequest(endpoint, ...args),
-      token: () => currentSessionToken, refreshToken: () => refreshAuthSession({ serverRejectedToken: true }),
-      openSocket: async url => new WebSocket(url, { handshakeTimeout: 10_000, maxPayload: 1024 * 1024,
-        agent: await createHostWebSocketAgent(url.href) }),
-      readProfiles: () => snapshot.client.drizzle.select({
-        id: botProfiles.id, status: botProfiles.status, canonicalSessionId: botProfiles.canonicalSessionId,
-      }).from(botProfiles),
-      host: local.host,
-      media: (api, isCurrent) => createHostCompanionMedia(api, isCurrent, endpoint),
-      readDelivery: local.readDelivery,
-      changed: () => { if (current()) eventHub.publish({ type: 'companion_roster_changed' }); },
-      log: companionLog,
-    });
-  };
+    }),
+    coordination: {
+      listDevices: async () => await deviceLink?.listCompanionDevices() ?? [],
+      receiveVersion: async id => await deviceLink?.getCompanionReceiveVersion(id) ?? 0,
+      async uploadAvatar(image, assertCurrent) {
+        assertCurrent();
+        const base = chatEndpoints(chatRealm()).ossApiBaseUrl;
+        if (!base) throw new Error('AVATAR_UPLOAD_FAILED');
+        const result = await uploadPublicAsset({
+          getBaseUrl: () => base, getToken: () => currentSessionToken,
+          fetchImpl: (url, init) => {
+            assertCurrent();
+            return hostOutbound.outboundFetch(url, init);
+          },
+        }, { scene: 'avatar', contentType: image.mimeType, body: image.buffer });
+        if (!result.ok) throw new Error('AVATAR_UPLOAD_FAILED');
+        return result.publicUrl;
+      },
+    },
+    changed: () => eventHub.publish({ type: 'companion_roster_changed' }),
+    log: companionLog,
+  });
+  refreshCompanionRuntime = companionAssembly.refresh;
   const sessionHandoff = (isSelfDeviceId: (id: string) => boolean) => createHostSessionHandoff({
     input: inputQueue, worktree, provisioning: hostWorktreeProvisioning ?? undefined, isSelfDeviceId, assertProviderExecutionSupported,
-    captureCompanionDelivery: async botId => (await companionRuntime?.captureHome(botId))?.assertCurrent ?? null,
+    captureCompanionDelivery: async botId => (await companionAssembly?.runtime()?.captureHome(botId))?.assertCurrent ?? null,
     readProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
     agents: () => agentGraph?.agents ?? [],
     hasCindyAiApiKey: () => currentGateway() !== null,
@@ -2948,7 +2898,17 @@ function startDeviceLink(): void {
   });
   deviceLink = createHostDeviceLink({
     companionEntry,
-    companionCloudReceiveVersion: () => companionRuntime?.ready() ? COMPANION_CLOUD_VERSION : 0,
+    companionCloudReceiveVersion: () => companionAssembly?.runtime()?.ready() ? COMPANION_CLOUD_TEAMMATE_PROJECT_VERSION : 0,
+    companionControl: {
+      active: access => companionAssembly?.runtime()?.control(access) ?? null,
+      holdGeneration: inputQueue.profileHoldGeneration,
+      async directory() {
+        const response = await serverApi<{ devices?: DeviceView[] }>('/api/device-link/devices', {
+          baseUrl: endpoint, timeoutMs: 10_000, cache: 'no-store', redactErrorDetails: true,
+        });
+        return Array.isArray(response?.devices) ? response.devices.filter(device => typeof device?.deviceId === 'string') : [];
+      },
+    },
     sessionHandoff,
     getOrca: () => orca,
     remoteWorker: request => orca && agentGraph ? createHostRemoteWorker({
@@ -3053,7 +3013,7 @@ function startDeviceLink(): void {
     },
   });
   unsubscribeCompanionAuth = eventHub.subscribe((event: { type?: string }) => {
-    if (event.type === 'auth_changed') refreshCompanionRuntime?.();
+    if (event.type === 'auth_changed') refreshCompanionRuntime?.(true);
   });
   refreshCompanionRuntime?.();
 }

@@ -72,6 +72,7 @@ export interface CompanionCloudHost {
   listDevices?: () => Promise<DeviceLinkDeviceView[]>;
   /** Does that computer's Cindy support cloud companions (`maker:companion-cloud:caps`)? */
   probeCompanionCloud?: (deviceId: string) => Promise<boolean>;
+  receiveCompanionVersion?: (deviceId: string) => Promise<number>;
   /**
    * Ask a companion's home on another computer (device-link): its cloud-companion version (0 when
    * it cannot be reached), the computers it can hand the companion to, and the hand-over itself.
@@ -99,7 +100,7 @@ export interface CompanionCloudHost {
 export interface CompanionCloudBot { botId: string; actorId: string; name: string }
 /** Live actor record owned by chatServer.ts; home changes are written back in place. */
 export interface CompanionRuntimeActor {
-  id: string; kind: string; externalId: string; name: string; avatar?: string | null; homeDeviceId?: string | null;
+  id: string; kind: string; externalId: string; name: string; avatar?: string | null; avatarSource?: string | null; homeDeviceId?: string | null;
   /** Retired in the cloud (deleted on its home); ignored everywhere. */
   disabled?: boolean;
 }
@@ -930,6 +931,7 @@ export function startCompanionCloud(input: {
 
   // Legacy hosts assume v4 when the probe is absent or succeeds, and 0 when it fails.
   async function targetVersion(deviceId: string): Promise<number> {
+    if (input.host.receiveCompanionVersion) return input.host.receiveCompanionVersion(deviceId).catch(() => 0);
     if (input.host.homeLink) return (input.host.homeLink.receiveVersion ?? input.host.homeLink.version)(deviceId).catch(() => 0);
     const probe = input.host.probeCompanionCloud;
     if (!probe) return COMPANION_CLOUD_TEAMMATE_PROJECT_VERSION;
@@ -964,7 +966,8 @@ export function startCompanionCloud(input: {
       await input.api(`/actors/${actor.id}`, 'PATCH', { homeDeviceId: targetDeviceId, expectedHomeDeviceId: input.selfDeviceId });
     } catch (error) {
       const failure = homeActionFailure('transfer', actor.externalId, error);
-      if (!failure.ok && failure.code === 'HOME_CONFLICT') await refreshForeground?.().catch(() => undefined);
+      // The compare-and-set might have committed even when no reply was received.
+      await refreshForeground?.().catch(() => undefined);
       return failure;
     }
     actor.homeDeviceId = targetDeviceId;
@@ -1357,7 +1360,7 @@ export function startCompanionCloud(input: {
       if (!input.selfDeviceId || !live()) return { ok: false, code: 'NOT_ENABLED' };
       // Asked by another computer merging Cindy: it may be an older version that reads only the
       // preferences (the request does not say), so a value only the store holds still refuses.
-      return flushOwn(botId, { preferencesOnly: true });
+      return mirrors.exclusive(() => uploads.exclusive(() => flushOwn(botId, { preferencesOnly: true })));
     },
 
     arrivalNotices: botId => state.bot(botId)?.arrivalNotices ?? [],

@@ -24,7 +24,7 @@ type Client = ReturnType<typeof getDbClient>;
 interface ProfileOwner { client: Client; userDataDir: string; assertCurrent(): void }
 
 interface BotProfileWriterPorts<T> {
-  captureOwner(): ProfileOwner;
+  captureOwner(intent?: 'create'): ProfileOwner;
   legacyUserDataDir(): string;
   readProfile(client: Client, id: string): Promise<T>;
   readBotCreationDraft?: typeof import('../../maker-ipc/botCreationDraft.js').readBotCreationDraft;
@@ -154,8 +154,8 @@ export async function findExistingCindyRow(client: Client) {
 }
 
 export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
-  const ownerFor = (restored?: RestoredBotOrigin) => {
-    const owner = ports.captureOwner();
+  const ownerFor = (restored?: RestoredBotOrigin, intent?: 'create') => {
+    const owner = ports.captureOwner(intent);
     return { ...owner, assertCurrent() { owner.assertCurrent(); restored?.assertCurrent?.(); } };
   };
   const ensureBotProfileFolderSeeded = async (botId: string, identitySource: string, config: Record<string, unknown>, owner: ProfileOwner) => {
@@ -170,11 +170,11 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
       return false;
     }
   };
-  const syncBotProfileFolder = async (botId: string, patch: { identitySource?: string; userContextSource?: string }, owner: ProfileOwner, strict: boolean) => {
+  const syncBotProfileFolder = async (botId: string, patch: { identitySource?: string; userContextSource?: string }, owner: ProfileOwner) => {
     owner.assertCurrent();
     try { await writeBotProfileFolder(owner.userDataDir, botId, patch); }
     catch (error) {
-      if (strict) throw error;
+      owner.assertCurrent();
       ports.warn('write bot profile folder failed', { botId, error: String(error) });
     }
   };
@@ -222,7 +222,7 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
     if (templateId !== undefined && !isBotTemplatePresetId(templateId)) {
       throwIpcError('INVALID_PARAMS', '未知的伙伴模板');
     }
-    const owner = ownerFor(restored);
+    const owner = ownerFor(restored, 'create');
     owner.assertCurrent();
     const persistedCapabilities = normalizeBotModelCapabilitiesOrThrow({
       permissions: 'auto',
@@ -320,7 +320,7 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
     await syncBotProfileFolder(
       id,
       { identitySource, userContextSource: botUserContextSource(persistedCapabilities) },
-      owner, Boolean(restored?.assertCurrent),
+      owner,
     );
     owner.assertCurrent();
     const profile = await ports.readProfile(client, id);
@@ -597,7 +597,7 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
       if (!unchangedAtWriteBoundary) delete finalFolderPatch.identitySource;
     }
     if (Object.keys(finalFolderPatch).length > 0) {
-      await syncBotProfileFolder(id, finalFolderPatch, owner, Boolean(restored?.assertCurrent));
+      await syncBotProfileFolder(id, finalFolderPatch, owner);
       owner.assertCurrent();
     }
     // Project mode (experimental): turning it on makes the workspace a registered,
