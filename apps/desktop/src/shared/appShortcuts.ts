@@ -864,6 +864,17 @@ export function normalizeAppShortcutOverrides(raw: unknown, platform: string): A
  *    快捷键) —— 由知道该体系的消费端传入; 无此类消费的调用点 (如 main 的
  *    菜单 accelerator, 这些隐藏槽位本就不进菜单) 不传即可, 行为不变。
  */
+/**
+ * Defaults that give way to bindings users already made. Besides the hidden
+ * batch slots (yieldsToUserBindings), a linuxX11Only default is new on Linux:
+ * users could legally bind the same keys there before it existed (or while on
+ * Wayland), and a new default must not take a global key away from them. New
+ * writes still treat it as occupied, so findAppShortcutConflict stays strict.
+ */
+function defaultYieldsToUserBindings(def: AppShortcutDefinition, platform: string): boolean {
+  return def.yieldsToUserBindings === true || (def.linuxX11Only === true && platform === 'linux');
+}
+
 export function getEffectiveAppShortcuts(
   overrides: AppShortcutOverrides,
   platform: string,
@@ -889,7 +900,7 @@ export function getEffectiveAppShortcuts(
       continue;
     }
     let combos = def.getDefaultCombos(platform);
-    if (def.yieldsToUserBindings) {
+    if (defaultYieldsToUserBindings(def, platform)) {
       combos = combos.filter(
         (c) =>
           !overrideEntries.some(

@@ -126,7 +126,9 @@ export class AppShortcutStore {
     const override = this.load()[id];
     if (override === null) return []; // 用户删除了绑定
     if (override) return [override];
-    return getAppShortcutDefinition(id).getDefaultCombos(this.options.platform);
+    // Same result as the settings page, including defaults that yield to
+    // existing user bindings (e.g. the Linux X11 region screenshot key).
+    return this.getEffectiveMap().get(id) ?? [];
   }
 
   getEffectiveMap(yieldToCombos?: readonly AppShortcutCombo[]): Map<AppShortcutId, AppShortcutCombo[]> {

@@ -149,6 +149,31 @@ describe('AppShortcutStore', () => {
     ).toBe('platform-unavailable');
   });
 
+  // Review P1 (#13932): a key the user bound before the Linux screenshot
+  // default existed (or while on Wayland) keeps working; the new default gives
+  // way in both the registered global shortcut and the settings page.
+  it('lets the new Linux screenshot default yield to an existing binding of the same keys', () => {
+    const defaultCombo = combo('KeyA', { ctrl: true, alt: true, shift: true });
+    const wayland = makeStore('linux');
+    expect(wayland.setOverride('browser-focus-url', defaultCombo)).toBeNull();
+
+    const x11 = new AppShortcutStore({ getFilePath: filePath, platform: 'linux', linuxX11: true });
+    expect(x11.getEffectiveCombos('browser-focus-url')).toEqual([defaultCombo]);
+    expect(x11.getEffectiveCombos('region-screenshot')).toEqual([]);
+    expect(x11.getEffectiveMap().get('region-screenshot')).toEqual([]);
+    // The user can still give the screenshot another key.
+    const other = combo('KeyS', { ctrl: true, alt: true, shift: true });
+    expect(x11.setOverride('region-screenshot', other)).toBeNull();
+    expect(x11.getEffectiveCombos('region-screenshot')).toEqual([other]);
+  });
+
+  it('still reports a conflict when a new binding would take the active screenshot default', () => {
+    const x11 = new AppShortcutStore({ getFilePath: filePath, platform: 'linux', linuxX11: true });
+    const defaultCombo = combo('KeyA', { ctrl: true, alt: true, shift: true });
+    expect(x11.getEffectiveCombos('region-screenshot')).toEqual([defaultCombo]);
+    expect(x11.setOverride('browser-focus-url', defaultCombo)).toBe('conflict');
+  });
+
   it('enables the Linux screenshot shortcut on X11 and preserves overrides across sessions', () => {
     const x11 = new AppShortcutStore({ getFilePath: filePath, platform: 'linux', linuxX11: true });
     const defaultCombo = combo('KeyA', { ctrl: true, alt: true, shift: true });
