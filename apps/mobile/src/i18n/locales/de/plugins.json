@@ -117,6 +117,7 @@
   "automationInvalid": "Prüfe Name, Inhalt und Zeitplan.",
   "automationRemoteAgentLocationUnsupported": "Dieses Gerät kann den Agenten einer geplanten Aufgabe noch nicht auf einem anderen Gerät ausführen.",
   "automationDesktopNotificationUnsupported": "Dieses Gerät unterstützt noch keine Desktop-Benachrichtigungen.",
+  "automationBoundModelSelectionUnsupported": "Dieses Gerät kann Modell, Anbieter oder Denkeinstellungen einer geplanten Aufgabe, die mit einer bestehenden Aufgabe verknüpft ist, noch nicht überschreiben.",
   "automationUnconfirmed": "Das Speicherergebnis ist unbestätigt. Prüfe die Automatisierungsliste auf deinem Computer. Dieses Formular erstellt die Automatisierung nicht erneut.",
   "returnToPlugin": "Zurück zum Plugin",
   "computerPreview": "Webvorschau von deinem Computer",

@@ -118,6 +118,7 @@
   "automationInvalid": "Revisa el nombre, el contenido y la programación.",
   "automationRemoteAgentLocationUnsupported": "Este dispositivo todavía no puede ejecutar el agente de una tarea programada en otro dispositivo.",
   "automationDesktopNotificationUnsupported": "Este dispositivo aún no admite notificaciones de escritorio.",
+  "automationBoundModelSelectionUnsupported": "Este dispositivo todavía no puede cambiar el modelo, el proveedor ni los ajustes de razonamiento de una tarea programada vinculada a una tarea existente.",
   "automationUnconfirmed": "No se pudo confirmar el resultado del guardado. Revisa la lista de automatizaciones en tu computadora; este formulario no volverá a crearla.",
   "returnToPlugin": "Volver al complemento",
   "computerPreview": "Vista previa web desde tu computadora",
