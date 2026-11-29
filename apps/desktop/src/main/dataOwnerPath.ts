@@ -6,12 +6,10 @@
  * derive it from this module. No Electron imports.
  */
 
-import crypto from 'node:crypto';
 import path from 'node:path';
+import { dataOwnerStorageKey } from '../shared/ownerScopeKey.js';
 
-export function dataOwnerStorageKey(ownerId: string): string {
-  return crypto.createHash('sha256').update(ownerId).digest('hex').slice(0, 20);
-}
+export { dataOwnerStorageKey } from '../shared/ownerScopeKey.js';
 
 /** `<userData>/owners/<key>/<parts...>` for an explicit owner (no ambient session). */
 export function ownerScopedPath(userDataDir: string, ownerId: string, ...parts: string[]): string {
