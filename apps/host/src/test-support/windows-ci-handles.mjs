@@ -1,80 +1,93 @@
-// Temporary, Windows-CI-only follow-up for the companion fixture. Node's
-// full native report produced heap-corruption failures in otherwise passing
-// files, so observe these resources without calling the report API.
-import { ChildProcess, execFileSync } from 'node:child_process';
-import { writeSync } from 'node:fs';
-import { createRequire, register } from 'node:module';
-import { MessageChannel } from 'node:worker_threads';
+// Temporary Windows CI probe. Run the same test child with different output
+// streams, without changing its assertions or using a forced test-runner exit.
+import { spawn } from 'node:child_process';
+import { appendFileSync, closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 
-const { stop: stopEsbuild } = createRequire(import.meta.url)('esbuild');
+const probeReceipt = 'CINDY_COMPANION_TEST_STDIO_PROBE';
 
 function line(phase, extra = {}) {
-  writeSync(2, '[host-ci-handles] ' + JSON.stringify({ phase, pid: process.pid, ...extra }) + '\n');
+  writeSync(2, '[host-ci-handles] ' + JSON.stringify({ phase, ...extra }) + '\n');
 }
 
-export function initialize({ port }) {
-  const spawn = ChildProcess.prototype.spawn;
-  ChildProcess.prototype.spawn = function (options) {
-    const result = spawn.call(this, options);
-    if (!this.pid || !/esbuild\.exe$/i.test(this.spawnfile)
-        || !this.spawnargs.some(arg => /^--service=\d+\.\d+\.\d+$/.test(arg))) return result;
-    const childPid = this.pid;
-    line('loader-esbuild-spawned', { childPid });
-    this.once('exit', (exitCode, signal) => line('loader-esbuild-exited', { childPid, exitCode, signal }));
-    this.once('close', () => line('loader-esbuild-closed', { childPid }));
-    return result;
-  };
-
-  port.once('message', async () => {
-    await stopEsbuild();
-    line('loader-esbuild-stop-returned');
-  });
-  port.unref();
-}
-
-function observe(phase) {
-  const command = '$rows = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = ' + process.pid
-    + '" -Property ProcessId,Name | Where-Object { $_.ProcessId -ne $PID }); '
-    + '$rows | Select-Object ProcessId,Name | ConvertTo-Json -Compress';
-  let children;
+function runProbe(root, name, output) {
+  const receipt = path.join(root, name + '.receipt');
+  const descriptors = [];
+  const stdio = ['pipe', ...output.map((stream, index) => {
+    if (stream === 'pipe') return stream;
+    const fd = openSync(path.join(root, name + '-' + index), 'w');
+    descriptors.push(fd);
+    return fd;
+  })];
+  const started = Date.now();
+  let child;
   try {
-    const output = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command],
-      { encoding: 'utf8', timeout: 3000, maxBuffer: 4096, windowsHide: true }).trim();
-    children = output ? [JSON.parse(output)].flat() : [];
-  } catch (error) {
-    children = { error: typeof error.code === 'string' ? error.code : 'probe failed' };
+    child = spawn(process.execPath, [...process.execArgv, process.argv[1]], {
+      env: { ...process.env, [probeReceipt]: receipt }, stdio,
+    });
+  } finally {
+    for (const fd of descriptors) closeSync(fd);
   }
-  line(phase, { children, resources: process.getActiveResourcesInfo() });
+  child.stdout?.resume();
+  child.stderr?.resume();
+  return new Promise(resolve => {
+    let exit = null;
+    let settled = false;
+    const timer = setTimeout(() => {
+      // This bound is for the duplicate diagnostic child, not the actual test.
+      finish(true);
+      if (!exit && child.pid) child.kill();
+      child.stdin?.destroy();
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+    }, 105_000);
+    child.once('exit', (code, signal) => { exit = { code, signal }; });
+    child.once('close', () => finish(false));
+    child.once('error', error => finish(false, error.code));
+
+    function finish(timedOut, error) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      let stages = [];
+      try { stages = readFileSync(receipt, 'utf8').trimEnd().split('\n'); } catch { /* child did not reach the preload */ }
+      const result = { name, pid: child.pid, exit, timedOut, stages, error, elapsedMs: Date.now() - started };
+      line('stdio-probe', result);
+      resolve(result);
+    }
+  });
 }
 
 export async function installFileDiagnostics() {
   const { after } = await import('node:test');
-  const { port1, port2 } = new MessageChannel();
-  register(import.meta.url, { data: { port: port2 }, transferList: [port2] });
-  port1.unref();
-  const later = (fn, delay = 6_000) => setTimeout(fn, delay).unref();
-
+  const receipt = process.env[probeReceipt];
+  if (receipt) {
+    appendFileSync(receipt, 'preload\n');
+    after(() => appendFileSync(receipt, 'hooks-finished\n'));
+    process.once('beforeExit', code => appendFileSync(receipt, 'before-exit=' + code + '\n'));
+    return;
+  }
   after(() => {
-    line('file-end');
-    later(() => {
-      observe('stalled');
-      port1.postMessage('stop-loader-esbuild');
-      later(async () => {
-        observe('after-loader-stop');
-        await stopEsbuild();
-        line('test-esbuild-stop-returned');
-        later(() => {
-          observe('after-test-esbuild-stop');
-          const input = process.stdin;
-          if (!input.destroyed) {
-            input.once('close', () => line('stdin-closed'));
-            line('stdin-close-requested', { flowing: input.readableFlowing });
-            input.destroy();
-          }
-          later(() => observe('after-stdin-close'));
-        });
-      });
-    }, 45_000);
+    line('file-end', { pid: process.pid });
+    setTimeout(async () => {
+      line('stalled', { pid: process.pid, resources: process.getActiveResourcesInfo() });
+      const root = mkdtempSync(path.join(tmpdir(), 'cindy-companion-stdio-'));
+      try {
+        const [pipes, files] = await Promise.all([
+          runProbe(root, 'pipes', ['pipe', 'pipe']),
+          runProbe(root, 'files', ['file', 'file']),
+        ]);
+        if (pipes.timedOut && files.exit?.code === 0) {
+          await Promise.all([
+            runProbe(root, 'stdout-file', ['file', 'pipe']),
+            runProbe(root, 'stderr-file', ['pipe', 'file']),
+          ]);
+        }
+      } finally {
+        try { rmSync(root, { recursive: true, force: true }); } catch { /* CI-only scratch */ }
+      }
+    }, 45_000).unref();
   });
-  process.once('beforeExit', exitCode => line('before-exit', { exitCode }));
+  process.once('beforeExit', code => line('before-exit', { pid: process.pid, code }));
 }
