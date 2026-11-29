@@ -543,3 +543,135 @@ it('releases consumed receipts without allowing replay for quoted owner requests
   }
   expect(await handle('target-device', lastWire)).toMatchObject({ ok: false });
 });
+
+// 测试价值
+// - 生产入口与可观察结果：registerSessionHandoffIpc 的 sessionControlVersion: 1 接收端动作
+//   （get-runtime / set-runtime / stop-turn / control-session / list-queue / steer / queue-*）。
+//   验证能力探针声明、agentDeviceId:'local' 归一、steer/queue-update 回执认领与防重放、队列操作身份盖章。
+// - Bug／规则依据：docs/dev-rules/protocol-compatibility/cross-computer-task-action-receipt.md（跨电脑任务运行控制协议）。
+// - 现有覆盖缺口：既有测试仅覆盖发消息与新建普通任务，未覆盖运行控制与队列动作。
+// - 最小失败输入：缺 sessionControl 时不宣称能力位并拒绝请求；带 sessionControl 时重放 steer 回执被拒；
+//   set-runtime 的 agentDeviceId:'local' 归一为 null；queue-cancel/move 绑定 controllerDeviceId::callerSessionId。
+// - tier：unit（内存 IPC handler，无网络与数据库）。
+describe('maker:session:handoff sessionControlVersion: 1 (receiving computer)', () => {
+  it('omits sessionControlVersion and rejects control actions when sessionControl is not wired', async () => {
+    registerSessionHandoffIpc({
+      send: vi.fn(async () => ({ ok: true as const, agentKind: 'codex', wakeKind: 'queued' as const, targetTitle: null, targetLastUserSendAt: null })),
+      validate: async () => true,
+    });
+    const handler = handlers.get(DL_SESSION_HANDOFF_CHANNEL)!;
+    const within = (value: unknown) =>
+      runDeviceLinkInvokeContext({ controllerDeviceId: 'device-A', channel: DL_SESSION_HANDOFF_CHANNEL } as DeviceLinkInvokeContext, () => handler({}, value));
+    setRemoteBotSessionLookup(async () => 'ordinary');
+    try {
+      const caps = await within({ action: 'task-action-capability' }) as Record<string, unknown>;
+      expect(caps.sessionControlVersion).toBeUndefined();
+      await expect(within({ action: 'get-runtime', sessionId: 's1' })).rejects.toThrow('[UNSUPPORTED_CAPABILITY]');
+    } finally {
+      setRemoteBotSessionLookup(null);
+    }
+  });
+
+  it('handles runtime, control, steer, and queue actions with receipt validation and device-scoped actor identity', async () => {
+    const getSessionRuntime = vi.fn(async () => ({
+      ok: true as const,
+      runtime: {
+        sessionId: 's1', phase: 'running' as const, recordStatus: 'active' as const, attention: false, workflow: null,
+        source: 'live' as const, turnGeneration: 3, startedAtMs: 1000, lastActivityAtMs: 2000, currentActionSummary: null,
+        gracefulStopState: 'none' as const, runtimeGeneration: 4,
+        baselineProfile: { agentKind: 'codex' as const, model: 'gpt-5', providerId: 'openai', effort: 'high' as const, fastMode: false },
+        effectiveProfile: { agentKind: 'codex' as const, model: 'gpt-5', providerId: 'openai', effort: 'high' as const, fastMode: false },
+        pendingMutation: null, fallbackEnabled: false,
+      },
+    }));
+    const setSessionRuntime = vi.fn(async () => ({
+      ok: true as const, status: 'applied' as const, generation: 5,
+      effectiveProfile: { agentKind: 'codex' as const, model: 'gpt-5', providerId: 'openai', effort: 'low' as const, fastMode: false },
+      pendingMutation: null, permissionMode: 'auto' as const,
+    }));
+    const stopSessionTurn = vi.fn(async () => ({ ok: true as const, status: 'waiting-for-safe-point' as const, turnGeneration: 3 }));
+    const controlSession = vi.fn(async () => ({ ok: true as const, result: { executionPaused: true } }));
+    const listSessionQueue = vi.fn(async () => ({ ok: true as const, messages: [] }));
+    const steerSession = vi.fn(async () => ({ ok: true as const, queuedMessageId: 'remote-task-action:r-steer' }));
+    const updateQueuedMessage = vi.fn(async () => ({ ok: true as const, queuedMessageId: 'q-1' }));
+    const cancelQueuedMessage = vi.fn(async () => ({ ok: true as const, queuedMessageId: 'q-1' }));
+    const steerQueuedMessage = vi.fn(async () => ({ ok: true as const, queuedMessageId: 'q-1', delivery: 'steered' as const }));
+    const moveQueuedMessage = vi.fn(async () => ({ ok: true as const, queuedMessageId: 'q-1', position: 0 }));
+    const validate = vi.fn(async () => true);
+
+    registerSessionHandoffIpc({
+      send: vi.fn(async () => ({ ok: true as const, agentKind: 'codex', wakeKind: 'queued' as const, targetTitle: null, targetLastUserSendAt: null })),
+      validate,
+      sessionControl: {
+        getSessionRuntime, setSessionRuntime, stopSessionTurn, controlSession, listSessionQueue,
+        steerSession, updateQueuedMessage, cancelQueuedMessage, steerQueuedMessage, moveQueuedMessage,
+        isSelfDeviceId: (id) => id === 'this-studio',
+      },
+    });
+    const handler = handlers.get(DL_SESSION_HANDOFF_CHANNEL)!;
+    const within = (value: unknown) =>
+      runDeviceLinkInvokeContext({ controllerDeviceId: 'macbook-1', channel: DL_SESSION_HANDOFF_CHANNEL } as DeviceLinkInvokeContext, () => handler({}, value));
+    setRemoteBotSessionLookup(async () => 'ordinary');
+    try {
+      expect(await within({ action: 'task-action-capability' })).toMatchObject({ sessionControlVersion: 1 });
+      expect(await within({ action: 'get-runtime', sessionId: 's1' })).toMatchObject({ ok: true, runtime: { runtimeGeneration: 4 } });
+      expect(await within({ action: 'list-queue', sessionId: 's1' })).toEqual({ ok: true, messages: [] });
+      expect(await within({
+        action: 'set-runtime', sessionId: 's1', expectedGeneration: 4,
+        patch: { effort: 'low', permissionMode: 'auto', agentDeviceId: 'local' },
+      })).toMatchObject({ ok: true, generation: 5, permissionMode: 'auto' });
+      expect(setSessionRuntime).toHaveBeenCalledWith(expect.objectContaining({
+        targetSessionId: 's1', expectedGeneration: 4,
+        patch: { effort: 'low', permissionMode: 'auto', agentDeviceId: null },
+      }));
+      expect(await within({ action: 'stop-turn', sessionId: 's1' })).toMatchObject({ ok: true, status: 'waiting-for-safe-point' });
+      expect(await within({ action: 'control-session', sessionId: 's1', control: { action: 'pause' } })).toMatchObject({ ok: true, result: { executionPaused: true } });
+
+      // steer 校验并释放回执，且防重放
+      const steerReq = {
+        action: 'steer', sessionId: 's1', message: 'change direction',
+        sender: { sessionId: 'lead-1', title: 'Main' }, taskActionReceipt: 'r-steer',
+      };
+      expect(await within(steerReq)).toEqual({ ok: true, queuedMessageId: 'remote-task-action:r-steer' });
+      expect(steerSession).toHaveBeenCalledWith(expect.objectContaining({
+        targetSessionId: 's1',
+        message: 'change direction',
+        queuedMessageId: 'remote-task-action:r-steer',
+        remoteSender: expect.objectContaining({ kind: 'session', senderSessionId: 'macbook-1::lead-1', senderSessionTitle: 'Main' }),
+      }));
+      expect(validate).toHaveBeenCalledWith('macbook-1', expect.objectContaining({ receiptId: 'r-steer', operation: 'steer', release: true }), undefined);
+
+      // 队列写操作均以服务端认证的 controllerDeviceId 拼出归属身份
+      expect(await within({
+        action: 'queue-update', sessionId: 's1', queuedMessageId: 'q-1', message: 'revised',
+        sender: { sessionId: 'lead-1' }, taskActionReceipt: 'r-upd',
+      })).toEqual({ ok: true, queuedMessageId: 'q-1' });
+      expect(updateQueuedMessage).toHaveBeenCalledWith(expect.objectContaining({
+        callerSessionId: 'macbook-1::lead-1', targetSessionId: 's1', queuedMessageId: 'q-1', message: 'revised',
+      }));
+      // 同一 queue-update 回执在释放前不能重放
+      expect(await within({
+        action: 'queue-update', sessionId: 's1', queuedMessageId: 'q-1', message: 'revised',
+        sender: { sessionId: 'lead-1' }, taskActionReceipt: 'r-upd',
+      })).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+
+      expect(await within({ action: 'queue-cancel', sessionId: 's1', queuedMessageId: 'q-1', sender: { sessionId: 'lead-1' } }))
+        .toEqual({ ok: true, queuedMessageId: 'q-1' });
+      expect(cancelQueuedMessage).toHaveBeenCalledWith(expect.objectContaining({ callerSessionId: 'macbook-1::lead-1' }));
+
+      expect(await within({ action: 'queue-steer', sessionId: 's1', queuedMessageId: 'q-1', sender: { sessionId: 'lead-1' } }))
+        .toEqual({ ok: true, queuedMessageId: 'q-1', delivery: 'steered' });
+      expect(await within({ action: 'queue-move', sessionId: 's1', queuedMessageId: 'q-1', position: 0, sender: { kind: 'plugin', pluginId: 'ops' } }))
+        .toEqual({ ok: true, queuedMessageId: 'q-1', position: 0 });
+      expect(moveQueuedMessage).toHaveBeenCalledWith(expect.objectContaining({
+        callerSessionId: undefined,
+        remotePluginCaller: expect.objectContaining({ source: { pluginId: 'macbook-1::ops' } }),
+      }));
+
+      // 禁止二次转发带 :: 的目标任务
+      await expect(within({ action: 'get-runtime', sessionId: 'other::s1' })).rejects.toThrow('[INVALID_PARAMS]');
+    } finally {
+      setRemoteBotSessionLookup(null);
+    }
+  });
+});

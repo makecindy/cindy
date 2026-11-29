@@ -103,6 +103,7 @@ function setup(opts: {
     remoteInvoke,
     listDevices: async () => ({ devices }),
     getTeamService: opts.getTeamService ?? (() => null),
+    notifyBlockedInput: vi.fn(),
     broadcastOrcaWorkerChanged: vi.fn(),
     readLeadTitle: async () => '访谈整理',
     log: { info: vi.fn(), warn: vi.fn() },
@@ -1686,7 +1687,7 @@ describe('remote open recovery', () => {
     let first = true;
     const workers = createOrcaRemoteWorkers({ getOwnerToken: () => owner, remoteInvoke: invoke,
       listDevices: async () => { if (first) { first = false; entered(); await gate; } return { devices: [device({})] }; },
-      getTeamService: () => null, broadcastOrcaWorkerChanged: vi.fn(), readLeadTitle: async () => 'Old Lead',
+      getTeamService: () => null, notifyBlockedInput: vi.fn(), broadcastOrcaWorkerChanged: vi.fn(), readLeadTitle: async () => 'Old Lead',
       log: { info: vi.fn(), warn: vi.fn() } });
     const opening = workers.openRemoteWorker(openInput);
     // Attach the rejection assertion before allowing the old asynchronous request to resume.
