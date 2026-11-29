@@ -107,7 +107,7 @@ function Specimen() {
         onRename={noop}
         onTogglePin={noop}
         onScheduleAction={noop}
-        onAction={(id, action) =>
+        onAction={(id, action) => {
           setItems((previous) =>
             previous.map((s) =>
               s.id === id
@@ -118,8 +118,9 @@ function Specimen() {
                   }
                 : s,
             ),
-          )
-        }
+          );
+          return action === 'complete' || action === 'archive' || action === 'archive-now' ? 'handled' : undefined;
+        }}
       />
     </div>
   );

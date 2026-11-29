@@ -364,8 +364,8 @@ describe('clearing Pending', () => {
   });
 
   it('celebrates from the Done click once the last task is actually archived', async () => {
-    let finish!: () => void;
-    const props = base([task('a')], () => new Promise<void>(resolve => { finish = resolve; }));
+    let finish!: (result: 'handled') => void;
+    const props = base([task('a')], () => new Promise<'handled'>(resolve => { finish = resolve; }));
     const view = render(<TaskInbox {...props} />);
     const done = screen.getByRole('button', { name: 'complete:a' });
     fireEvent.pointerDown(done, { clientX: 120, clientY: 340 });
@@ -374,18 +374,49 @@ describe('clearing Pending', () => {
     expect(view.container.querySelector('[data-inbox-cleared]')).not.toBeNull();
     expect(screen.queryByTestId('confetti')).toBeNull();
     view.rerender(<TaskInbox {...props} sessions={[task('a', { status: 'archived' })]} />);
-    await act(async () => finish());
+    expect(screen.queryByTestId('confetti')).toBeNull();
+    await act(async () => finish('handled'));
     expect(screen.getByTestId('confetti').getAttribute('data-origin')).toBe('120,340');
   });
 
   it('stays quiet when the completion is cancelled or blocked', async () => {
     let cancel!: () => void;
     const props = base([task('a')], () => new Promise<void>(resolve => { cancel = resolve; }));
-    render(<TaskInbox {...props} />);
+    const view = render(<TaskInbox {...props} />);
     fireEvent.click(screen.getByRole('button', { name: 'complete:a' }));
+    view.rerender(<TaskInbox {...props} sessions={[task('a', { status: 'archived' })]} />);
+    expect(screen.queryByTestId('confetti')).toBeNull();
     await act(async () => cancel());
+    view.rerender(<TaskInbox {...props} />);
     expect(screen.getByTestId('row').textContent).toBe('a');
     expect(screen.queryByTestId('confetti')).toBeNull();
+    view.rerender(<TaskInbox {...props} priorityContext={{ ...props.priorityContext, runningSessionIds: new Set(['a']) }} />);
+    expect(screen.queryByTestId('confetti')).toBeNull();
+  });
+
+  it('uses the section header for a keyboard completion after a previous pointer press', async () => {
+    const props = base([task('a')], async () => 'handled' as const);
+    const view = render(<TaskInbox {...props} />);
+    fireEvent.pointerDown(document.body, { clientX: 120, clientY: 340 });
+    const done = screen.getByRole('button', { name: 'complete:a' });
+    fireEvent.keyDown(done, { key: 'Enter' });
+    fireEvent.click(done);
+    await act(async () => {});
+    view.rerender(<TaskInbox {...props} sessions={[task('a', { status: 'archived' })]} />);
+    expect(screen.getByTestId('confetti').getAttribute('data-origin')).toBe('0,0');
+  });
+
+  it('uses the header when archive confirmation is accepted with the keyboard', async () => {
+    let finish!: (result: 'handled') => void;
+    const props = base([task('a')], () => new Promise<'handled'>(resolve => { finish = resolve; }));
+    const view = render(<TaskInbox {...props} />);
+    const done = screen.getByRole('button', { name: 'complete:a' });
+    fireEvent.pointerDown(done, { clientX: 120, clientY: 340 });
+    fireEvent.click(done);
+    view.rerender(<TaskInbox {...props} sessions={[task('a', { status: 'archived' })]} />);
+    fireEvent.keyDown(document.body, { key: 'Enter' });
+    await act(async () => finish('handled'));
+    expect(screen.getByTestId('confetti').getAttribute('data-origin')).toBe('0,0');
   });
 
   it('celebrates a snooze that empties Pending, but not a device switch', async () => {
@@ -406,6 +437,45 @@ describe('clearing Pending', () => {
     other.rerender(<TaskInbox {...base([])} />);
     expect(other.container.querySelector('[data-inbox-cleared]')).not.toBeNull();
     expect(screen.queryByTestId('confetti')).toBeNull();
+  });
+
+  it('does not reuse a failed snooze when a background change later clears Pending', async () => {
+    const a = task('a');
+    const props = base([a]);
+    const view = render(<TaskInbox {...props} />);
+    const { result } = renderHook(() => useSessionSnooze(a));
+    patchMeta.mockRejectedValueOnce(new Error('write failed'));
+    await act(() => result.current.snooze(new Date(Date.now() + 3_600_000).toISOString()));
+    view.rerender(<TaskInbox {...props} priorityContext={{ ...props.priorityContext, runningSessionIds: new Set(['a']) }} />);
+    expect(screen.queryByTestId('confetti')).toBeNull();
+  });
+
+  it('stays quiet when a background move removed an earlier Pending task', async () => {
+    const a = task('a');
+    const b = task('b');
+    const props = base([a, b], async () => 'handled' as const);
+    const view = render(<TaskInbox {...props} />);
+    const backgroundContext = { ...props.priorityContext, runningSessionIds: new Set(['a']) };
+    view.rerender(<TaskInbox {...props} priorityContext={backgroundContext} />);
+    fireEvent.click(screen.getByRole('button', { name: 'complete:b' }));
+    await act(async () => {});
+    view.rerender(<TaskInbox {...props} priorityContext={backgroundContext} sessions={[a, { ...b, status: 'archived' }]} />);
+    expect(screen.queryByTestId('confetti')).toBeNull();
+  });
+
+  it('celebrates after both Pending tasks are explicitly handled', async () => {
+    const a = task('a');
+    const b = task('b');
+    const props = base([a, b], async () => 'handled' as const);
+    const view = render(<TaskInbox {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: 'complete:a' }));
+    await act(async () => {});
+    view.rerender(<TaskInbox {...props} sessions={[{ ...a, status: 'archived' }, b]} />);
+    expect(screen.queryByTestId('confetti')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'complete:b' }));
+    await act(async () => {});
+    view.rerender(<TaskInbox {...props} sessions={[{ ...a, status: 'archived' }, { ...b, status: 'archived' }]} />);
+    expect(screen.queryByTestId('confetti')).not.toBeNull();
   });
 });
 

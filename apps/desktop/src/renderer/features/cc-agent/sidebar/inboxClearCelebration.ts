@@ -1,61 +1,70 @@
-/**
- * 收件箱「待处理」清空礼花的触发依据（task-inbox.md「清空待处理」）。
- *
- * 只有用户亲手把任务移出待处理（完成、归档、稍后处理）才算清空；切换设备、筛选或后台状态
- * 变化让列表变空不算。行操作在发起时登记任务，TaskInbox 按任务数据观察到待处理从有到无时
- * （写入成功之后，取消或被拦截的操作不会走到这一步），只有离开的每一行都登记过才放礼花。
- * 礼花从用户最后一次按下鼠标的位置发出（完成按钮、稍后处理菜单项或确认弹窗的按钮），
- * 键盘操作由调用方回退到分区标题。
- */
-
-/** 归档确认、远端写入都可能让任务稍后才离开待处理；超过这段时间的登记不再算数。 */
+/** 收件箱清空礼花：只有明确操作写入成功，且所有离开的行都属于这次操作，才放。 */
 export const INBOX_DISPOSITION_TTL_MS = 30_000;
-/** 按下鼠标后到登记之间允许的间隔；更早的按下属于别的操作（例如键盘完成）。 */
-const POINTER_LEAD_MS = 2_000;
 
-export interface InboxClearOrigin {
-  x: number;
-  y: number;
+export interface InboxClearOrigin { x: number; y: number }
+export type InboxDisposition = { at: number; status: 'pending' | 'success'; origin: InboxClearOrigin | null };
+const dispositions = new Map<string, InboxDisposition>();
+let lastInputOrigin: InboxClearOrigin | null = null;
+const listeners = new Set<() => void>();
+
+export function recordInboxPointer(x: number, y: number): void {
+  lastInputOrigin = { x, y };
 }
 
-const dispositions = new Map<string, number>();
-let lastPointer: (InboxClearOrigin & { at: number }) | null = null;
+/** A keyboard action explicitly invalidates any earlier pointer position. */
+export function recordInboxKeyboard(): void {
+  lastInputOrigin = null;
+}
 
-/** 用户显式把这一行移出待处理时登记（只在发起操作的那一刻调用）。 */
-export function markInboxDisposition(rowKey: string, now = Date.now()): void {
-  for (const [key, at] of dispositions) {
-    if (now - at > INBOX_DISPOSITION_TTL_MS) dispositions.delete(key);
+/** Start before optimistic row movement. A pending disposition never permits celebration. */
+export function markInboxDisposition(rowKey: string, now = Date.now()): InboxDisposition {
+  for (const [key, entry] of dispositions) {
+    if (now - entry.at > INBOX_DISPOSITION_TTL_MS) dispositions.delete(key);
   }
-  dispositions.set(rowKey, now);
+  const disposition: InboxDisposition = { at: now, status: 'pending', origin: lastInputOrigin };
+  dispositions.set(rowKey, disposition);
+  return disposition;
 }
 
-/** 记录视口坐标下最近一次按下的位置；收件箱挂载期间由 window 捕获阶段监听调用。 */
-export function recordInboxPointer(x: number, y: number, now = Date.now()): void {
-  lastPointer = { x, y, at: now };
+/** Called for both success and every cancel, block and failure path. */
+export function settleInboxDisposition(rowKey: string, attempt: InboxDisposition, succeeded: boolean): void {
+  const disposition = dispositions.get(rowKey);
+  if (disposition !== attempt) return;
+  if (succeeded) {
+    disposition.status = 'success';
+    disposition.origin = lastInputOrigin;
+  } else {
+    dispositions.delete(rowKey);
+  }
+  for (const listener of listeners) listener();
 }
 
-/**
- * 待处理刚从这些行变为空时调用。离开的每一行都是用户显式处理的才返回结果，并消费这些登记；
- * `origin` 为 null 表示没有可用的鼠标位置（键盘操作）。
- */
+export function subscribeInboxDispositions(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+/** A row returning to Pending starts a new lifecycle and cannot reuse an old success. */
+export function forgetInboxDisposition(rowKey: string): void {
+  dispositions.delete(rowKey);
+}
+
+/** Called while Pending is empty. Wait for in-flight writes; reject any unrelated departure. */
 export function takeInboxClear(
   departedKeys: readonly string[],
   now = Date.now(),
-): { origin: InboxClearOrigin | null } | null {
-  if (departedKeys.length === 0) return null;
-  let latest = -Infinity;
-  for (const key of departedKeys) {
-    const at = dispositions.get(key);
-    if (at === undefined || now - at > INBOX_DISPOSITION_TTL_MS) return null;
-    latest = Math.max(latest, at);
-  }
+): { status: 'waiting' | 'invalid' } | { status: 'success'; origin: InboxClearOrigin | null } {
+  if (departedKeys.length === 0) return { status: 'invalid' };
+  const entries = departedKeys.map(key => dispositions.get(key));
+  if (entries.some(entry => !entry || now - entry.at > INBOX_DISPOSITION_TTL_MS)) return { status: 'invalid' };
+  if (entries.some(entry => entry?.status === 'pending')) return { status: 'waiting' };
+  const last = entries.reduce((latest, entry) => entry!.at >= latest!.at ? entry : latest)!;
   for (const key of departedKeys) dispositions.delete(key);
-  const pointer = lastPointer && lastPointer.at >= latest - POINTER_LEAD_MS && lastPointer.at <= now ? lastPointer : null;
-  return { origin: pointer ? { x: pointer.x, y: pointer.y } : null };
+  return { status: 'success', origin: last.origin };
 }
 
-/** 测试专用：清空模块状态。 */
 export function resetInboxClearCelebrationForTest(): void {
   dispositions.clear();
-  lastPointer = null;
+  lastInputOrigin = null;
+  listeners.clear();
 }

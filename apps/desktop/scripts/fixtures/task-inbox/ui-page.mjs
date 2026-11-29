@@ -62,6 +62,13 @@ export default {
       await page.locator('[data-inbox-cleared]').waitFor();
       await page.waitForFunction(() => window.__confettiSeen === true);
       await page.locator('[data-confetti-burst]').waitFor({ state: 'detached', timeout: 10_000 });
+      const mood = await page.locator('[data-inbox-cleared]').getAttribute('data-inbox-cleared');
+      const pendingHeader = page.locator('[data-task-inbox-section="inbox"] > button');
+      await pendingHeader.click();
+      await page.locator('[data-inbox-cleared]').waitFor({ state: 'detached' });
+      await pendingHeader.click();
+      await page.locator('[data-inbox-cleared]').waitFor();
+      assert.equal(await page.locator('[data-inbox-cleared]').getAttribute('data-inbox-cleared'), mood);
       await page.mouse.move(1, 639);
       await ui.capture('cleared');
       return;

@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import { Armchair, Coffee, Headphones, MoonStar, Sprout, Sun, type LucideIcon } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -15,10 +14,13 @@ const CLEARED_MOODS = [
   { id: 'music', Icon: Headphones },
 ] as const satisfies readonly { id: string; Icon: LucideIcon }[];
 
-export function TaskInboxClearedState({ random = Math.random }: { random?: () => number }) {
+export function randomClearedMood(random = Math.random): string {
+  return CLEARED_MOODS[Math.floor(random() * CLEARED_MOODS.length) % CLEARED_MOODS.length].id;
+}
+
+export function TaskInboxClearedState({ moodId }: { moodId: string }) {
   const { t } = useTranslation();
-  // 挂载时挑定：同一次清空里展开收起、重新渲染都不换；下一次清空重新挂载才换一套。
-  const [mood] = useState(() => CLEARED_MOODS[Math.floor(random() * CLEARED_MOODS.length) % CLEARED_MOODS.length]);
+  const mood = CLEARED_MOODS.find(item => item.id === moodId) ?? CLEARED_MOODS[0];
   const { Icon } = mood;
   return (
     <div data-inbox-cleared={mood.id} className="flex flex-col items-center gap-2 px-4 pt-4 pb-5 text-center">
