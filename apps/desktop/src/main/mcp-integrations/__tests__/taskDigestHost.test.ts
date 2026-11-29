@@ -322,11 +322,12 @@ it('reports the pause of a stopped ordinary task in its registered digest', asyn
 //   maker:input:get-projection 回填 runtime_generation、queued_count 与 queue_paused；队列投影失败时不拖垮摘要。
 // - Bug／规则依据：docs/product-rules/agent-user-parity.md（跨电脑任务摘要闭环 set_session_runtime）。
 // - 现有覆盖缺口：既有测试仅验证本机 queue_paused 与远端 route，未覆盖远端 runtime_generation 与队列投影容错。
-// - 最小失败输入：远端 session 行带 runtimeGeneration=6 + maker:input:get-projection 返回 2 条排队与 queuePaused=true；以及投影失败回退 null。
+// - 最小失败输入：远端返回轻量 queuedCount=2 + queuePaused=true，旧端返回完整 pendingQueue，以及投影失败回退 null。
 // - tier：unit（内存 mock，无网络与数据库）。
 it('populates remote runtime_generation, queued_count, and queue_paused via existing read channels with graceful fallback', async () => {
   const { host, read } = setup();
   let projectionFails = false;
+  let legacyProjection = false;
   vi.mocked(host.invokeRemote).mockImplementation(async (_device, channel) => {
     if (channel === 'local-db:sessions:get') {
       return { ok: true, result: { ...row, runtimeGeneration: 6 } };
@@ -336,7 +337,9 @@ it('populates remote runtime_generation, queued_count, and queue_paused via exis
     }
     if (channel === 'maker:input:get-projection') {
       if (projectionFails) return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'old host' } };
-      return { ok: true, result: { pendingQueue: [{ clientId: 'a' }, { clientId: 'b' }], queuePaused: true } };
+      return { ok: true, result: legacyProjection
+        ? { pendingQueue: [{ clientId: 'a' }, { clientId: 'b' }], queuePaused: true }
+        : { queuedCount: 2, queuePaused: true } };
     }
     return { ok: true, result: [] };
   });
@@ -349,6 +352,14 @@ it('populates remote runtime_generation, queued_count, and queue_paused via exis
       queued_count: 2,
       queue_paused: true,
     },
+  });
+  expect(vi.mocked(host.invokeRemote).mock.calls).toContainEqual([
+    'studio', 'maker:input:get-projection', ['r-1', { summary: true }],
+  ]);
+
+  legacyProjection = true;
+  expect(await read({ sessionId: 'studio::r-1' })).toMatchObject({
+    ok: true, digest: { queued_count: 2, queue_paused: true },
   });
 
   projectionFails = true;

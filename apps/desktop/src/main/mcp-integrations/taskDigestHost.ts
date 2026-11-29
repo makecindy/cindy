@@ -427,13 +427,15 @@ export function createDesktopTaskDigestDeps(host: DesktopTaskDigestHost): TaskDi
         return result.ok ? lastExchange(result.items) : { lastUserAsk: null, lastAssistantLine: null };
       },
       readQueueState: async (deviceId, sessionId) => {
-        const projection = await unwrap(host.invokeRemote, deviceId, 'maker:input:get-projection', [sessionId]);
+        const projection = await unwrap(host.invokeRemote, deviceId, 'maker:input:get-projection', [sessionId, { summary: true }]);
         if (!projection || typeof projection !== 'object' || Array.isArray(projection)) {
           return { queuedCount: null };
         }
-        const record = projection as { pendingQueue?: unknown; queuePaused?: unknown };
+        // Older hosts ignore summary and still return the full projection.
+        const record = projection as { queuedCount?: unknown; pendingQueue?: unknown; queuePaused?: unknown };
         return {
-          queuedCount: Array.isArray(record.pendingQueue) ? record.pendingQueue.length : null,
+          queuedCount: typeof record.queuedCount === 'number' && Number.isSafeInteger(record.queuedCount) && record.queuedCount >= 0
+            ? record.queuedCount : Array.isArray(record.pendingQueue) ? record.pendingQueue.length : null,
           ...(typeof record.queuePaused === 'boolean' ? { queuePaused: record.queuePaused } : {}),
         };
       },

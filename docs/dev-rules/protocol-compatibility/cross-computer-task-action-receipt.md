@@ -147,5 +147,5 @@ Host 在此阶段仍不声明 Worker 执行能力。共享任务访客不获准�
 - `action: 'queue-cancel'` / `'queue-steer'` / `'queue-move'`：以服务端认证的 `controllerDeviceId` 构造任务身份 `deviceId::callerSessionId` 或插件身份 `deviceId::pluginId` 校验队列项归属。
 - 写操作在探测阶段发现缺 `sessionControlVersion: 1` 时明确返回 `REMOTE_UNSUPPORTED`（覆盖旧版 Desktop 与未装配 `sessionControlService` 的 Node Host）；在途超时、断连或账号切换后返回 `REMOTE_RESULT_UNKNOWN`（`steer` 返回 `DELIVERY_UNKNOWN`），不自动重试。
 - `get_subscription_usage(device)`（Agent 工具、插件与自动化脚本 `usage.get_subscription_usage` 共用）复用既有白名单通道 `maker:subscription-accounts` 新增只读 `action: 'usage'`（仅同账号电脑 `isOwnComputerContext`，拒绝共享访客与供应商分享受邀者），在目标电脑直接执行 `readSubscriptionUsage` 返回已脱敏白名单投影（敏感字段永不上网线），旧端报 `INVALID_PARAMS` / `CHANNEL_NOT_ALLOWED` 时映射为 `REMOTE_UNSUPPORTED`。
-- `get_task_digest` 跨电脑摘要复用既有的 `local-db:sessions:get`（`runtimeGeneration`）与 `maker:input:get-projection`（`queued_count`、`queue_paused`），兼容现有旧端，读取失败时仍优雅回退为 `null` / 省略。
+- `get_task_digest` 跨电脑摘要复用既有的 `local-db:sessions:get`（`runtimeGeneration`）与 `maker:input:get-projection`。后者可选请求 `{ summary: true }`，新版接收端只返回 `queuedCount` 与 `queuePaused`，不在共享连接上传排队正文；旧端忽略选项并返回完整投影，发送端仍能从 `pendingQueue.length` 读取队列数。读取失败时优雅回退为 `null` / 省略。无新增 channel、relay kind 或自建中转改动。
 - 无新增 Device Link channel、relay kind、allowlist 变更、服务端变更或数据库 migration；自建中转继续透传既有加密 invoke，无需升级。
