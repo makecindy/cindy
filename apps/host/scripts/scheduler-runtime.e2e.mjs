@@ -6,12 +6,15 @@
  * Tier: acceptance (real migrated SQLite, local child, 1s tick).
  */
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHostScheduler } from '../src/agent/scheduler.ts';
+import { createHostSchedulerScriptBroker } from '../src/agent/scheduler-script-broker.ts';
 import { createHostQuietRunArchive } from '../src/agent/scheduler-quiet-archive.ts';
+import { createHostWorktreeLifecycle } from '../src/agent/worktree-lifecycle.ts';
 import { createInputQueue } from '../src/agent/input-queue.mjs';
 import { Maker } from '@cindy/maker-core';
 import { createSchedulerMcpServer } from '@cindy/mcps';
@@ -30,6 +33,7 @@ import { createSchedulerHost } from '../../desktop/src/main/scheduler-host/index
 import { DrizzleScheduleStorage } from '../../desktop/src/main/scheduler-host/storage.ts';
 import { MakerScheduleRunner } from '../../desktop/src/main/scheduler-host/runner.ts';
 import { ScriptScheduleRunner } from '../../desktop/src/main/scheduler-host/script-runner.ts';
+import { recordScheduleRunCostDirect } from '../../desktop/src/main/scheduler-host/runCostLedger.ts';
 import { SchedulerScriptCapabilityBroker } from '../../desktop/src/main/scheduler-host/script-capability-broker.ts';
 import { isManagedScheduledTarget } from '../../desktop/src/main/scheduler-host/restore-target.ts';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
@@ -49,11 +53,13 @@ try {
     drizzleDir: layout.drizzleDir, sqliteVecExtPath: process.env.CINDY_HOST_SQLITE_VEC_PATH || layout.sqliteVecPath });
   database = createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle, dispose: async () => opened.db.close() });
   setCurrentDbClient(database, ownerId);
+  createHostWorktreeLifecycle(profile);
   const file = path.join(profile, 'automation.mjs');
   await fs.writeFile(file, `
 import readline from 'node:readline';
 const protocol = 'cindy-script/1';
 const send = value => process.stdout.write(JSON.stringify({ protocol, ...value }) + '\\n');
+if (process.env.CINDY_HOST_OWNER_TOKEN || process.env.GNOME_KEYRING_CONTROL) process.exit(3);
 send({ type: 'call', id: 'blocked', method: 'jira.get', params: { issue_key: 'TEST-1' } });
 readline.createInterface({ input: process.stdin }).on('line', line => {
   const frame = JSON.parse(line);
@@ -199,9 +205,26 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   let hold = null;
   let holdAfterClaimRead = 0;
   let providerReads = 0;
+  const groupPreparations = [];
   hostScheduler = createHostScheduler({
     readyWaitMs: 50,
     schedulerQueue: queue.schedulerQueue(),
+    scriptBroker: new SchedulerScriptCapabilityBroker({}, {
+      findTrustedXdGhostForScript: unexpected, getGhostCardService: unexpected,
+      getGhostPipeDispatcher: unexpected, tryGetOrcaCollabService: unexpected,
+      getSessionRowSnapshotStrict: unexpected, restoreArchivedSessionForSend: unexpected,
+    }),
+    modelGroupStart: {
+      async prepare(groupId) {
+        groupPreparations.push(groupId);
+        return { token: 'fixture-group-token', route: {
+          agentKind: 'claude-code', model: 'fixture-model', providerId: 'fixture-source', agentDeviceId: null,
+        } };
+      },
+      canRoute: async () => true,
+      exists: async () => true,
+    },
+    restoreArchivedSessionForSend: async () => {},
     profileHold: () => {
       if (holdAfterClaimRead > 0) {
         holdAfterClaimRead--;
@@ -240,12 +263,181 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     workingDir: profile, agentKind: 'claude-code',
     useWorktree: false, notify: { desktop: false, feishu: false },
   };
-  await assert.rejects(invoke('create', { ...input, preRunHook: { command: 'exit 1' } }),
-    { code: 'INVALID_PARAMS' });
+  const hostBroker = createHostSchedulerScriptBroker({ plugins: () => null,
+    listProviders: async () => providers, restoreArchivedSessionForSend: async () => {} });
+  const advertised = await hostBroker.call({ method: 'host.capabilities', params: {} },
+    new Set(['sessions.dispatch', 'settings.read', 'usage.read']), { schedule: input });
+  for (const method of ['sessions.dispatch', 'settings.list_provider_share_members', 'usage.get_subscription_usage']) {
+    assert.equal(advertised.methods.find(entry => entry.method === method)?.available, false);
+  }
+  const hookFile = path.join(profile, 'schedule-hook.mjs');
+  await fs.writeFile(hookFile, `console.log(JSON.stringify({ hostToken: process.env.CINDY_HOST_OWNER_TOKEN ?? null,
+    keyring: process.env.GNOME_KEYRING_CONTROL ?? null, path: process.env.PATH ? 'present' : 'missing',
+    httpsProxy: process.env.HTTPS_PROXY ?? null, httpProxy: process.env.http_proxy ?? null,
+    malformedProxy: process.env.All_Proxy === undefined ? 'absent' : 'present',
+    databaseUrl: process.env.DATABASE_URL === undefined ? 'absent' : 'present',
+    sentryDsn: process.env.SENTRY_DSN === undefined ? 'absent' : 'present',
+    endpointList: process.env.HOOK_ENDPOINTS === undefined ? 'absent' : 'present',
+    publicUrl: process.env.HOOK_PUBLIC_URL ?? null }));`);
+  const priorHostToken = process.env.CINDY_HOST_OWNER_TOKEN;
+  const priorKeyring = process.env.GNOME_KEYRING_CONTROL;
+  // Real child-process regression: names alone do not identify URL credentials.
+  const hookEnvFixture = {
+    CINDY_HOST_OWNER_TOKEN: 'fixture-not-a-secret',
+    GNOME_KEYRING_CONTROL: '/fixture/keyring/socket',
+    HTTPS_PROXY: 'https://fixture-user:fake-proxy-password@proxy.example.invalid:8443',
+    http_proxy: 'http://fixture-user:fake-proxy-password@proxy.example.invalid:8080',
+    All_Proxy: 'http://fixture-user:fake-proxy-password@[invalid',
+    DATABASE_URL: 'postgresql://fixture-user:fake-db-password@db.example.invalid/db',
+    SENTRY_DSN: 'https://fixture-identifier@errors.example.invalid/1',
+    HOOK_ENDPOINTS: 'https://public.example.invalid https://fixture-user:fake-password@service.example.invalid',
+    HOOK_PUBLIC_URL: 'https://public.example.invalid/path/@fixture',
+  };
+  const priorHookEnv = Object.entries(hookEnvFixture).map(([name]) => [name, process.env[name]]);
+  Object.assign(process.env, hookEnvFixture);
+  let boundTargetSessionId;
+  try {
+    const hookPlan = await invoke('create', {
+      ...input, name: 'Host hook plan',
+      preRunHook: { command: `${quote(process.execPath)} ${quote(hookFile)}` },
+    });
+    const hookFire = await invoke('run-now', hookPlan.id);
+    const hookRun = (await invoke('list-runs', hookPlan.id, 10)).find(row => row.id === hookFire.runId);
+    assert.equal(hookRun?.status, 'success', JSON.stringify(hookRun));
+    assert.deepEqual(JSON.parse(hookRun.preRunHookResult.stdout.trim()), {
+      hostToken: null, keyring: null, path: 'present',
+      httpsProxy: 'https://proxy.example.invalid:8443/', httpProxy: 'http://proxy.example.invalid:8080/',
+      malformedProxy: 'absent', databaseUrl: 'absent', sentryDsn: 'absent', endpointList: 'absent',
+      publicUrl: hookEnvFixture.HOOK_PUBLIC_URL,
+    });
+    boundTargetSessionId = hookRun.sessionId;
+    await invoke('delete', hookPlan.id);
+  } finally {
+    for (const [name, value] of priorHookEnv) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+  const noisyHook = path.join(profile, 'noisy-hook.mjs');
+  const privateTail = 'FIXTURE_PRIVATE_TAIL';
+  await fs.writeFile(noisyHook, `process.stderr.write('x'.repeat(10000) + ${JSON.stringify(privateTail)}); process.exit(1);`);
+  const noisyPlan = await invoke('create', { ...input, name: 'Host bounded hook output',
+    preRunHook: { command: `${quote(process.execPath)} ${quote(noisyHook)}` } });
+  await invoke('run-now', noisyPlan.id);
+  const [noisyRun] = await invoke('list-runs', noisyPlan.id, 1);
+  assert.equal(noisyRun.status, 'failed');
+  assert.equal(JSON.stringify(noisyRun).includes(privateTail), false,
+    'a late private tail must not enter the run record or failure summary');
+  assert.equal(noisyRun.preRunHookResult.stderr.length <= 8192, true);
+  await invoke('delete', noisyPlan.id);
   await assert.rejects(invoke('create', { ...input, notify: { desktop: true, feishu: false } }),
+    { code: 'INVALID_PARAMS' });
+  await assert.rejects(invoke('create', { ...input, agentDeviceId: 'other-device',
+    model: 'fixture-model', providerId: 'fixture-source' }),
     { code: 'INVALID_PARAMS' });
   await assert.rejects(invoke('create', { ...input, workingDir: path.join(profile, 'missing') }),
     { code: 'INVALID_PARAMS' });
+  // Advanced execution must pass the same Host schedule admission and real
+  // scheduler tick as an Agent plan. This fails on the basic-runtime branch,
+  // where Host rejects script execution before writing the plan.
+  const scriptPlan = await invoke('create', {
+    ...input, name: 'Host script plan', prompt: '', workspaceKind: 'project',
+    executionMode: 'script',
+    scriptConfig: { command: `${quote(process.execPath)} ${quote(file)}`, capabilities: [] },
+  });
+  process.env.CINDY_HOST_OWNER_TOKEN = 'fixture-not-a-secret';
+  process.env.GNOME_KEYRING_CONTROL = '/fixture/keyring/socket';
+  try {
+    const scriptFire = await invoke('run-now', scriptPlan.id);
+    assert.equal((await invoke('list-runs', scriptPlan.id, 10)).find(row => row.id === scriptFire.runId)?.status, 'success');
+  } finally {
+    if (priorHostToken === undefined) delete process.env.CINDY_HOST_OWNER_TOKEN;
+    else process.env.CINDY_HOST_OWNER_TOKEN = priorHostToken;
+    if (priorKeyring === undefined) delete process.env.GNOME_KEYRING_CONTROL;
+    else process.env.GNOME_KEYRING_CONTROL = priorKeyring;
+  }
+  await invoke('delete', scriptPlan.id);
+  await assert.rejects(invoke('create', { ...input, name: 'Unavailable Host script capability', prompt: '',
+    workspaceKind: 'project', executionMode: 'script',
+    scriptConfig: { command: `${quote(process.execPath)} ${quote(file)}`, capabilities: ['sessions.dispatch'] },
+  }), { code: 'INVALID_PARAMS' });
+  // A timed-out Host script or hook must stop its child process as well as the
+  // shell. The grandchild would leave a marker after the parent has timed out.
+  const treeScript = path.join(profile, 'spawn-grandchild.mjs');
+  const startedMarker = path.join(profile, 'spawned-child');
+  const lateMarker = path.join(profile, 'late-child-write');
+  await fs.writeFile(treeScript, `
+import { spawn } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+const child = spawn(process.execPath, ['-e', 'setTimeout(() => require("node:fs").writeFileSync(process.argv[1], "late"), 2500); setInterval(() => {}, 1000)', ${JSON.stringify(lateMarker)}], { stdio: 'ignore' });
+writeFileSync(${JSON.stringify(startedMarker)}, String(child.pid));
+setInterval(() => {}, 1000);
+`);
+  const timedScript = await invoke('create', {
+    ...input, name: 'Host script tree timeout', prompt: '', workspaceKind: 'project',
+    executionMode: 'script', scriptConfig: {
+      command: `${quote(process.execPath)} ${quote(treeScript)}`, capabilities: [], timeoutMs: 1500,
+    },
+  });
+  const timedScriptFire = await invoke('run-now', timedScript.id);
+  assert.equal((await invoke('list-runs', timedScript.id, 1))[0]?.status, 'failed');
+  assert.ok(timedScriptFire.runId);
+  assert.ok((await fs.stat(startedMarker)).isFile(), 'script spawned its grandchild before timing out');
+  await invoke('delete', timedScript.id);
+  await fs.rm(startedMarker);
+  const timedHook = await invoke('create', {
+    ...input, name: 'Host hook tree timeout', preRunHook: {
+      command: `${quote(process.execPath)} ${quote(treeScript)}`, timeoutMs: 1500,
+    },
+  });
+  const timedHookFire = await invoke('run-now', timedHook.id);
+  assert.equal((await invoke('list-runs', timedHook.id, 1))[0]?.status, 'failed');
+  assert.ok(timedHookFire.runId);
+  assert.ok((await fs.stat(startedMarker)).isFile(), 'hook spawned its grandchild before timing out');
+  await invoke('delete', timedHook.id);
+  await delay(1200);
+  await assert.rejects(fs.stat(lateMarker), { code: 'ENOENT' }, 'timed-out descendants cannot write later');
+  const beforeBoundSessions = opened.db.prepare('SELECT count(*) AS n FROM sessions').get().n;
+  const boundPlan = await invoke('create', {
+    ...input, name: 'Bound Host plan', prompt: 'bound followup',
+    targetSessionId: boundTargetSessionId, persistentSession: true,
+  });
+  const boundFire = await invoke('run-now', boundPlan.id);
+  const boundRun = (await invoke('list-runs', boundPlan.id, 10)).find(row => row.id === boundFire.runId);
+  assert.equal(boundRun?.status, 'success', JSON.stringify(boundRun));
+  assert.equal(boundRun.sessionId, boundTargetSessionId);
+  assert.equal(opened.db.prepare('SELECT count(*) AS n FROM sessions').get().n, beforeBoundSessions);
+  assert.equal(opened.db.prepare('SELECT count(*) AS n FROM messages WHERE session_id = ? AND role = ? AND content = ?')
+    .get(boundTargetSessionId, 'user', 'bound followup').n, 1);
+  await invoke('delete', boundPlan.id);
+  const baseRepo = path.join(profile, 'fixture-repo');
+  await fs.mkdir(baseRepo);
+  execFileSync('git', ['init', '-b', 'main', baseRepo]);
+  await fs.writeFile(path.join(baseRepo, 'README.md'), 'scheduler worktree fixture\n');
+  execFileSync('git', ['-C', baseRepo, 'add', 'README.md']);
+  execFileSync('git', ['-C', baseRepo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    'commit', '-m', 'fixture base']);
+  const worktreePlan = await invoke('create', {
+    ...input, name: 'Host worktree plan', workingDir: baseRepo, useWorktree: true,
+  });
+  const worktreeFire = await invoke('run-now', worktreePlan.id);
+  const worktreeRun = (await invoke('list-runs', worktreePlan.id, 10)).find(row => row.id === worktreeFire.runId);
+  assert.equal(worktreeRun?.status, 'success', JSON.stringify(worktreeRun));
+  const worktreeDir = opened.db.prepare('SELECT working_dir AS dir FROM sessions WHERE id = ?')
+    .get(worktreeRun.sessionId)?.dir;
+  assert.ok(worktreeDir && worktreeDir !== baseRepo && (await fs.stat(worktreeDir)).isDirectory());
+  assert.equal(execFileSync('git', ['-C', worktreeDir, 'rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8' }).trim()
+    .startsWith('cindy/sched-'), true);
+  await invoke('delete', worktreePlan.id);
+  const groupPlan = await invoke('create', { ...input, name: 'Host model group plan', modelGroup: 'fixture-group' });
+  const groupFire = await invoke('run-now', groupPlan.id);
+  const groupRun = (await invoke('list-runs', groupPlan.id, 10)).find(row => row.id === groupFire.runId);
+  assert.equal(groupRun?.status, 'success', JSON.stringify(groupRun));
+  assert.deepEqual(groupPreparations, ['fixture-group']);
+  assert.equal(bootstrapped.at(-1)?.model, 'fixture-model');
+  await invoke('delete', groupPlan.id);
+  sent.length = 0;
+  bootstrapped.length = 0;
   const timer = await invoke('create', input);
   assert.equal((await invoke('list')).filter(row => row.id === timer.id).length, 1);
   await invoke('update', timer.id, { name: 'Updated timer' });
@@ -284,6 +476,12 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     { role: 'assistant', content: 'scheduled result' },
   ]);
   assert.equal(events.filter(event => event.type === 'completed' && event.scheduleId === timer.id).length, 1);
+  assert.equal(await recordScheduleRunCostDirect({ runId: run.id,
+    money: { amount: 0.125, currency: 'USD', approximate: false, kind: 'actual-cost' } }), timer.id);
+  const [costRun] = await invoke('list-runs', timer.id, 1);
+  assert.equal(costRun.costMoney?.amount, 0.125);
+  assert.equal(costRun.costMoney?.currency, 'USD');
+  assert.equal(costRun.costAttribution, 'exact', 'the shared history reader reconciles the direct segment');
 
   const mcp = createSchedulerMcpServer(hostScheduler.mcp).hostTools;
   try {

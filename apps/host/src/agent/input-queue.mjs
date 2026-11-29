@@ -761,7 +761,12 @@ export function createInputQueue(deps) {
           // wake microtask can dispatch and finish it.
           if (schedulerContinuation && !coordinator.hasQueuedItemWhere(id, pending =>
             pending.clientId === item.clientId && pending.origin?.kind === 'scheduler'
-              && pending.origin.runId === schedulerContinuation.origin.runId)) continuationNotQueued();
+              && pending.origin.runId === schedulerContinuation.origin.runId)) {
+            // enqueue can accept an already-known ID without retaining an item.
+            // The continuation is rejected, so its callback has no dispatch.
+            acceptedCallbacks.discard(item.clientId);
+            continuationNotQueued();
+          }
           return api.projection(id);
         };
         const enqueue = async (state, routeSignal) => {

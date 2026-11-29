@@ -117,6 +117,8 @@
   "automationCron": "Agendamento (Cron)",
   "automationTimezone": "Fuso horário",
   "automationInvalid": "Verifique o nome, o conteúdo e o agendamento.",
+  "automationRemoteAgentLocationUnsupported": "Este dispositivo ainda não pode executar o agente de uma tarefa agendada em outro dispositivo.",
+  "automationDesktopNotificationUnsupported": "Este dispositivo ainda não oferece suporte a notificações na área de trabalho.",
   "automationUnconfirmed": "O resultado do salvamento não foi confirmado. Verifique a lista de automações no seu computador; este formulário não a criará novamente.",
   "returnToPlugin": "Voltar ao plugin",
   "computerPreview": "Prévia web do seu computador",

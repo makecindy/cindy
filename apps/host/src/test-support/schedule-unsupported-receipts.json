@@ -1,0 +1,4 @@
+{
+  "desktop-notifications": "[INVALID_PARAMS] [SCHEDULE_UNSUPPORTED:desktop-notifications] Scheduled tasks on this device cannot use desktop notifications.",
+  "agent-location": "[INVALID_PARAMS] [SCHEDULE_UNSUPPORTED:agent-location] Scheduled tasks on this device cannot run an Agent on another device."
+}
