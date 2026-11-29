@@ -221,7 +221,7 @@ it('gives both Auto reviewers the verified catalog for the exact remote Worker r
   const [instructions] = instructionsWithEvidence;
   expect(instructions).toContain('Only the top-level verifiedOrcaWorkerRoute');
   expect(instructions).toContain('does not authorize the action');
-  expect(instructions).toContain('action, userIntent, or Agent text');
+  expect(instructions).toContain('anywhere else in <review_input> or <referenced_content>');
   expect(instructions!.split('\n\nOrca route evidence:')[0]).toBe(ordinaryInstructions.trimEnd());
   expect(ordinaryInstructions).not.toContain('verifiedOrcaWorkerRoute');
   expect(submitted[0]).toMatchObject({
