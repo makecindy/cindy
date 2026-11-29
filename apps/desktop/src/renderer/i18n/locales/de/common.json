@@ -10217,6 +10217,7 @@
         "integrity": "Backup-Prüfung fehlgeschlagen",
         "storage": "Speicherplatz und Berechtigungen prüfen",
         "identity": "Verzeichnisidentität muss geprüft werden",
+        "conflict": "Ungelöste Merge-Konflikte",
         "failed": "Bereinigung konnte nicht abgeschlossen werden",
         "pending": "In der Warteschlange"
       },
@@ -18138,6 +18139,7 @@
         "title": "Sitzung archivieren",
         "description": "Diese Sitzung archivieren? Sie wird aus der Liste entfernt.",
         "dirtyWorktreeWarning": "Diese Aufgabe enthält noch nicht committete Dateiänderungen. Beim Archivieren werden sie standardmäßig gespeichert. Du kannst sie später in der Aufgabe wiederherstellen.",
+        "unmergedWorktreeWarning": "Diese Aufgabe enthält ungelöste Git-Merge-Konflikte. Beim Archivieren wird das Worktree-Verzeichnis beibehalten, damit du sie später lösen kannst, oder wähle unten aus, nicht committete Änderungen zu verwerfen.",
         "discardChanges": "Nicht committete Änderungen verwerfen",
         "discardWarning": "Nicht committete Änderungen und neue Dateien gehen verloren.",
         "discardAndArchive": "Verwerfen und archivieren",
@@ -18469,6 +18471,15 @@
           "automationMultiTitle_one": "{{count}} Automatisierung erfordert Aufmerksamkeit",
           "automationMultiTitle_other": "{{count}} Automatisierungen erfordern Aufmerksamkeit",
           "automationMultiDesc": "Betroffen: {{names}}.",
+          "worktreeRecycleSingleTitle": "Bereinigung für Worktree „{{name}}“ pausiert",
+          "worktreeRecycleConflictDesc": "Ungelöste Git-Merge-Konflikte haben die automatische Bereinigung gestoppt. Löse sie oder behalte das Verzeichnis.",
+          "worktreeRecycleIdentityDesc": "Die Verzeichnisidentität muss geprüft werden, bevor die automatische Bereinigung fortgesetzt werden kann.",
+          "worktreeRecycleStorageDesc": "Speicherplatz oder Berechtigungen haben die automatische Bereinigung blockiert.",
+          "worktreeRecycleIntegrityDesc": "Die Sicherungsprüfung ist fehlgeschlagen; das Verzeichnis wurde unverändert behalten.",
+          "worktreeRecycleFailedDesc": "Die automatische Bereinigung konnte nicht abgeschlossen werden. Versuche es in den Speichereinstellungen erneut oder behalte das Verzeichnis.",
+          "worktreeRecycleMultiTitle_one": "{{count}} Worktree-Bereinigung pausiert",
+          "worktreeRecycleMultiTitle_other": "{{count}} Worktree-Bereinigungen pausiert",
+          "worktreeRecycleMultiDesc": "Betroffen: {{names}}. In den Speichereinstellungen prüfen.",
           "actions": {
             "reconnect": "Neu verbinden",
             "openProviders": "Anbieter öffnen",
@@ -18477,7 +18488,8 @@
             "inspectAutomation": "Anzeigen",
             "viewAutomations": "Automatisierungen anzeigen",
             "connectGithub": "GitHub verbinden",
-            "openGithubPlugin": "GitHub-Plugin öffnen"
+            "openGithubPlugin": "GitHub-Plugin öffnen",
+            "openWorktreeCleanup": "Bereinigung verwalten"
           }
         }
       },
