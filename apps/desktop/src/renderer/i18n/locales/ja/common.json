@@ -15904,7 +15904,6 @@
       "localGroupHint": "この PC のブランチ",
       "remoteOptionSub": "最新のマージ済みコードから新しく開始",
       "footerGuideCta": "ブランチと worktree の 30 秒ガイド",
-      "kbdSwitchHint": "↑↓ 移動",
       "guideTitle": "ブランチと worktree ガイド",
       "guideBranchTitle": "1.「ブランチ」とは？",
       "guideBranchDesc": "プロジェクトの並行ドラフトです。本流コードに影響を与えずに新機能や実験を進められます。",

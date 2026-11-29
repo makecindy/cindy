@@ -15972,7 +15972,6 @@
       "localGroupHint": "Lokale Branches",
       "remoteOptionSub": "Frisch vom neuesten zusammengeführten Remote-Code starten",
       "footerGuideCta": "Neu bei Branches & worktree? 30-Sek.-Guide",
-      "kbdSwitchHint": "↑↓ wählen",
       "guideTitle": "Branches & worktree Kurzguide",
       "guideBranchTitle": "1. Was ist ein Branch?",
       "guideBranchDesc": "Ein paralleler Entwurf deines Projekts — du kannst gefahrlos testen, ohne die Hauptlinie zu verändern.",
