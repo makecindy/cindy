@@ -442,6 +442,31 @@ describe('collectMenubarInputs', () => {
     if (location === 'remote') expect(calls).not.toContain('maker:usage:account');
   });
 
+  // Owner request 2026-11-29, unit: names chosen on the computer that owns a subscription were
+  // dropped on the user's other computers, which showed only the machine name. Real entries:
+  // readRemoteSubscriptions -> collectMenubarInputs -> buildMenubarView. Minimal failing input:
+  // a peer catalog with a renamed single-account connection and a pool with one named account.
+  it('keeps names chosen on the owning computer when its subscriptions are shown elsewhere', async () => {
+    const renamed = provider({ id: 'openai-work', source: 'user', name: 'OpenAI · 工作', customName: true,
+      subscriptionAccountPool: 'openai', auth: { method: 'oauth', native: 'codex' }, remoteInvocationEnabled: true,
+      agents: ['codex'], models: { codex: [] } } as never);
+    const single: SubscriptionPoolView = { ...pool, providerId: renamed.id, kind: 'openai', accounts: [pool.accounts[0]!] };
+    const named: SubscriptionPoolView = { ...pool, providerId: 'openai', kind: 'openai',
+      accounts: pool.accounts.map((account, index) => index === 1 ? { ...account, label: '主力账号' } : account) };
+    const remote = (await readRemoteSubscriptions(remoteDeps(async (_device, _channel, args) => {
+      const providerId = (args[0] as { providerId?: string } | undefined)?.providerId;
+      return { ok: true, result: providerId === renamed.id ? single : named };
+    }, [renamed]))).sources;
+    const collected = await collectMenubarInputs(deps({ listProviders: async () => [], readRemoteSubscriptions: async () => remote }));
+    const raw = (key: string) => rawMainString(key, 'en');
+    const view = buildMenubarView({ ...collected, nowMs: NOW, locale: 'en', moneySymbol: '$',
+      settings: { ...DEFAULT_MENUBAR_SETTINGS, privacy: false }, harnessLogos: MENUBAR_HARNESS_LOGOS,
+      uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'), t: createMenubarTranslate('en', raw) });
+    const names = view.sources.map(source => source.name);
+    expect(names).toContain('OpenAI · 工作 · Peer');
+    expect(names).toContain('主力账号 · Peer');
+  });
+
   // #10110 review: email is not a Codex workspace identity. Previous fixtures
   // only covered different emails; two legal pool entries sharing an email lost
   // one quota and transferred its running marker. Unit, real collector/peer reader.

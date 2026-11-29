@@ -568,6 +568,8 @@ class Builder {
       const shared = this.sharedIdentity(source)?.label;
       if (shared) return shared;
       const custom = this.customLabel(source);
+      // A name chosen on the computer that owns the account follows it to other computers.
+      if (custom && source.device) return `${custom} · ${source.device.name}`;
       if (source.pooled) return custom ?? this.handle(source) ?? source.device?.name ?? source.brand;
       return source.device?.name ?? custom ?? this.handle(source) ?? source.brand;
     }
