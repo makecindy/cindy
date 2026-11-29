@@ -15833,6 +15833,8 @@
       "carryConfirm": "変更を持って切り替え",
       "stashConfirm": "保存して切り替え",
       "startWorktree": "worktree で開始",
+      "remoteAutoWorktreeSub": "最新のマージ済みコードから新しい worktree で開始",
+      "autoWorktreeEnabled": "worktree を有効にしました（{{branch}} から開始）",
       "showFiles": "表示",
       "hideFiles": "閉じる",
       "running": "実行中",

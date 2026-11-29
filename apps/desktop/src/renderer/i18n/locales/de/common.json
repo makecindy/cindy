@@ -15901,6 +15901,8 @@
       "carryConfirm": "Mit Änderungen wechseln",
       "stashConfirm": "Speichern und wechseln",
       "startWorktree": "Mit worktree starten",
+      "remoteAutoWorktreeSub": "Startet ein neues Worktree vom neuesten zusammengeführten Code",
+      "autoWorktreeEnabled": "Worktree aktiviert – Start von {{branch}}",
       "showFiles": "Ansehen",
       "hideFiles": "Zuklappen",
       "running": "Läuft",

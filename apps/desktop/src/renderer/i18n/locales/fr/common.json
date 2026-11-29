@@ -16037,6 +16037,8 @@
       "carryConfirm": "Changer avec les modifications",
       "stashConfirm": "Enregistrer et changer",
       "startWorktree": "Démarrer avec worktree",
+      "remoteAutoWorktreeSub": "Démarre un nouveau worktree depuis le dernier code fusionné",
+      "autoWorktreeEnabled": "Worktree activé : démarrage depuis {{branch}}",
       "showFiles": "Voir",
       "hideFiles": "Masquer",
       "running": "En cours",

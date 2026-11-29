@@ -15833,6 +15833,8 @@
       "carryConfirm": "帶著變更切換",
       "stashConfirm": "儲存後切換",
       "startWorktree": "用 worktree 開始",
+      "remoteAutoWorktreeSub": "將在新 worktree 中基於最新程式碼開始",
+      "autoWorktreeEnabled": "已開啟 worktree，將基於 {{branch}} 開始",
       "showFiles": "查看",
       "hideFiles": "收起",
       "running": "執行中",

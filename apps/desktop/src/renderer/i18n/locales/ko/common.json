@@ -15833,6 +15833,8 @@
       "carryConfirm": "변경 사항과 함께 전환",
       "stashConfirm": "저장하고 전환",
       "startWorktree": "worktree로 시작",
+      "remoteAutoWorktreeSub": "최신 병합 코드에서 새 worktree로 시작",
+      "autoWorktreeEnabled": "worktree를 켰습니다({{branch}}에서 시작)",
       "showFiles": "보기",
       "hideFiles": "접기",
       "running": "실행 중",
