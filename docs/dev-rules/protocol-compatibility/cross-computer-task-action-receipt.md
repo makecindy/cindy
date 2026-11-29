@@ -136,3 +136,16 @@ Host 在此阶段仍不声明 Worker 执行能力。共享任务访客不获准�
 未新增 wire 字段或中转处理，自建中转继续透传同样的 invoke 和 invoke-result。
 回归覆盖 `apps/host/src/device-link.test.mjs` 的真实回环连接、伙伴拒绝、创建后未送达与回执释放，
 以及队列写后结果不明时保留认领。`apps/host/src/agent/input-queue.test.mjs` 覆盖排队撤销。
+
+## 跨电脑任务运行控制、队列管理与订阅用量（2026-11-28）
+
+同一 `maker:session:handoff` 通道增量声明 `sessionControlVersion: 1` 能力位，覆盖任务运行探针与控制面：
+
+- `action: 'get-runtime'` / `'list-queue'`：只读查询目标电脑任务的完整运行时状态与输入队列，目标任务 ID 位于顶层 `sessionId`，由 `dispatch` 的隐藏伙伴边界统一拦截。
+- `action: 'set-runtime'` / `'stop-turn'` / `'control-session'`：在目标电脑直调 `sessionControlService`，保留 `expectedGeneration` CAS、原子补丁、可选 `agentDeviceId`（`local` 或目标本机 ID 归一为 `null`）、`permissionMode` 权限提交回滚与优雅停止语义；绝不静默降级为 UI 通道。`control-session` 且 `control.action === 'compact'` 时，`resolveRemoteInvokeTimeoutMs` 沿用 11 分钟预算（同 `maker:compact-session`），其余动作保持 65 秒。
+- `action: 'steer'` / `'queue-update'`：携带正文、`sender`、可选 `requestSource` 与发送端签发的 `taskActionReceipt`（`operation` 分别为 `'steer'` 与 `'queue-update:<queuedMessageId>'`），与原投递共用认领表与回执复核。`steer` 为同轮同步注入，结束后立即释放回执；`queue-update` 成功后将新回执绑定到替换后的排队项并释放旧排队项回执，失败时立即释放新回执。
+- `action: 'queue-cancel'` / `'queue-steer'` / `'queue-move'`：以服务端认证的 `controllerDeviceId` 构造任务身份 `deviceId::callerSessionId` 或插件身份 `deviceId::pluginId` 校验队列项归属。
+- 写操作在探测阶段发现缺 `sessionControlVersion: 1` 时明确返回 `REMOTE_UNSUPPORTED`（覆盖旧版 Desktop 与未装配 `sessionControlService` 的 Node Host）；在途超时、断连或账号切换后返回 `REMOTE_RESULT_UNKNOWN`（`steer` 返回 `DELIVERY_UNKNOWN`），不自动重试。
+- `get_subscription_usage(device)`（Agent 工具、插件与自动化脚本 `usage.get_subscription_usage` 共用）复用既有白名单通道 `maker:subscription-accounts` 新增只读 `action: 'usage'`（仅同账号电脑 `isOwnComputerContext`，拒绝共享访客与供应商分享受邀者），在目标电脑直接执行 `readSubscriptionUsage` 返回已脱敏白名单投影（敏感字段永不上网线），旧端报 `INVALID_PARAMS` / `CHANNEL_NOT_ALLOWED` 时映射为 `REMOTE_UNSUPPORTED`。
+- `get_task_digest` 跨电脑摘要复用既有的 `local-db:sessions:get`（`runtimeGeneration`）与 `maker:input:get-projection`。后者可选请求 `{ summary: true }`，新版接收端只返回 `queuedCount` 与 `queuePaused`，不在共享连接上传排队正文；旧端忽略选项并返回完整投影，发送端仍能从 `pendingQueue.length` 读取队列数。读取失败时优雅回退为 `null` / 省略。无新增 channel、relay kind 或自建中转改动。
+- 无新增 Device Link channel、relay kind、allowlist 变更、服务端变更或数据库 migration；自建中转继续透传既有加密 invoke，无需升级。
