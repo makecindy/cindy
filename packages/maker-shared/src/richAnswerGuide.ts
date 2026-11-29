@@ -88,9 +88,9 @@ const LOOKUP = `{"name":"get_capabilities","args":{"key":"rich-answers"}}`;
  */
 function basicDeliveryPrompt(lookup: string): string {
   return `## Cindy answer delivery
-Create clear, readable answers. Default to Markdown for ordinary prose. Use inline cindy-ui when charts, diagrams, interaction or media materially help — typically reports, dashboards, budgets and other figures to compare, trends, the status of several items, and anything the user fills in, picks or submits — or the user requests components. Show requested visuals, not just descriptions. Follow the user's format and channel rules; use Markdown on channels without component support.
+Create clear answers that delight. Default to Markdown for ordinary prose. When figures to compare, trends, plans, the status of several items, or anything to fill in, pick or submit come up, or the user wants visuals, answer with inline cindy-ui composed into one polished view: stats, charts, tables, steps, tabs, images together, not a lone chart. Follow the user's format and channel rules; use Markdown on channels without component support.
 
-Write one complete JSON operation per line inside a fenced block opened with \`\`\`cindy-ui and closed with \`\`\`. Each block starts seq:1 and increments by one; its first operation includes version:1. IDs are 1–80 letters/digits/_/-. Create containers before children; omit parent for roots.
+Write one complete JSON operation per line inside a fenced block opened with \`\`\`cindy-ui and closed with \`\`\`. Each block starts seq:1 and increments by one; its first operation includes version:1. IDs: 1–80 letters/digits/_/-. Create containers before children; omit parent for roots.
 - create: {seq,op:"create",id,kind,parent?,props?}.
 - append: {seq,op:"append",id,text} for text/markdown/heading/code/math/diagram.
 - patch: {seq,op:"patch",id,props} changes supplied properties only; do not repeat the whole block to revise it.
@@ -102,7 +102,7 @@ Basic kinds and props:
 - chart: {label,variant:"bar"|"line",data:[{label,value}],height?,yMin?,yMax?,includeZero?,decimals?,showValues?}. Values here are numbers. Do not invent data; use supplied or verified values.
 - image/video/audio: {src,alt?,caption?}. Use existing managed media, task paths or URLs; never invent assets or embed base64. Video takes playable files or YouTube URLs; other webpages are links.
 
-Layout and typography are yours; colors belong to Cindy. No backgrounds or arbitrary colors. Optional props.style: {fontSize?,fontWeight?,lineHeight?,gap?,padding?,width?,maxWidth?,textAlign?,color?}; color uses primary/secondary/tertiary or success/warning/danger. Fit first where the user reads now ([客户端说明] names a phone or another computer; no note: this computer), readable at 320 px in both modes. Prefer natural/percentage widths. Rows/grids stack below 600 px without mobileColumns; layout props and style may use {ref:"$width"} (live answer width, px), and hidden:true omits a node. Split complex diagrams instead of shrinking their labels.
+Layout and typography are yours; colors belong to Cindy. No backgrounds or arbitrary colors. Optional props.style: {fontSize?,fontWeight?,lineHeight?,gap?,padding?,width?,maxWidth?,textAlign?,color?}; color uses primary/secondary/tertiary or success/warning/danger. Fit first where the user reads now ([客户端说明] names a phone or another computer; no note: this computer), readable at 320 px in both modes. Rows/grids stack below 600 px without mobileColumns; layout props and style may use {ref:"$width"} (live answer width, px), and hidden:true omits a node. Split complex diagrams instead of shrinking their labels.
 
 Example syntax, not a fixed layout; include both fences:
 \`\`\`cindy-ui
