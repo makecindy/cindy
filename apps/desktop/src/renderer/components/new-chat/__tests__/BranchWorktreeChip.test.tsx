@@ -1758,3 +1758,52 @@ it('progressively reveals AI workspace cleanup by clutter tier, supports 7-day r
     protectedWorktreePaths: ['/repo/.cindy-worktrees/live'],
   });
 });
+
+it('keeps the origin/main capsule label stable while opening the popover refreshes branches', async () => {
+  setupCheckout(true, { current: 'main' });
+  let resolveRefresh!: (value: {
+    current: string;
+    branches: string[];
+    remoteDefaultBranch?: string;
+  }) => void;
+  const listBranches = vi.mocked(window.electronAPI.worktreeListBranches);
+  listBranches
+    .mockResolvedValueOnce({
+      current: 'main',
+      branches: ['main', 'feature'],
+      remoteDefaultBranch: 'refs/remotes/origin/main',
+    })
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRefresh = resolve;
+        }),
+    );
+
+  render(<CheckoutRow remembered="" />);
+  await waitFor(() => expect(branchName()).toBe('main'));
+  await toggleWorktreeSwitch();
+  await waitFor(() => expect(branchName()).toBe('origin/main'));
+
+  // Close first (toggleWorktreeSwitch opened the popover), then reopen to trigger background refresh
+  fireEvent.keyDown(document, { key: 'Escape' });
+  await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull());
+
+  fireEvent.click(branchButton());
+  await waitFor(() => expect(listBranches).toHaveBeenCalledTimes(2));
+
+  // Capsule label must remain `origin/main` (not collapse to `main`) and listbox stays visible
+  expect(branchName()).toBe('origin/main');
+  expect(screen.getByRole('listbox')).toBeTruthy();
+
+  await act(async () => {
+    resolveRefresh({
+      current: 'main',
+      branches: ['main', 'feature', 'next'],
+      remoteDefaultBranch: 'refs/remotes/origin/main',
+    });
+  });
+
+  expect(branchName()).toBe('origin/main');
+  expect(screen.getByRole('option', { name: 'next' })).toBeTruthy();
+});

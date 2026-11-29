@@ -21,6 +21,34 @@
       "completed": "結果已返回"
     }
   },
+  "piSubagentControl": {
+    "open": "控制 Subagent",
+    "title": "Subagent",
+    "loading": "正在讀取 Subagent…",
+    "unavailable": "Subagent 歷史暫時無法使用",
+    "loadFailed": "無法讀取 Subagent",
+    "refreshFailed": "無法讀取 Subagent",
+    "overview": "總覽",
+    "message": "傳送指令",
+    "status": {
+      "running": "執行中",
+      "completed": "已完成",
+      "failed": "失敗",
+      "stopped": "已停止",
+      "queued": "排隊中"
+    },
+    "resumeHint": "繼續這個 Subagent…",
+    "followUpHint": "排隊跟進，已完成的結果不會被覆蓋…",
+    "resume": "繼續 Subagent",
+    "followUp": "排入跟進",
+    "steer": "目前工具結束後修正",
+    "stop": "停止該任務",
+    "upgrade": "對方裝置的應用版本過舊，暫不支援在遠端任務使用此命令，請先升級遠端裝置的 {{appName}}",
+    "controlFailed": "指令未能送達。請確認 Subagent 仍可用後再試一次。",
+    "childEndedControlHint": "該 Subagent 已結束。請選擇「總覽」或仍在執行的 Subagent 再傳送指令。",
+    "remoteStopUnsupported": "遠端電腦上的 {{appName}} 版本過舊，暫不支援在這裡停止背景任務，請更新後重試",
+    "remoteStopUnreachable": "遠端電腦暫時無法回應，背景任務沒有停止，請稍後重試"
+  },
   "renderer": {
     "sourceLocalApp": "由本機應用程式「{{name}}」傳送",
     "sourceLocalAppId": "應用程式 ID：{{id}}",
@@ -286,6 +314,7 @@
     "pendingDelivery": "待送達",
     "pendingDeliveryHint": "訊息已儲存在手機上，正在等待電腦確認。",
     "waitingForComputer": "等電腦連上後傳送",
+    "waitingForPrevious": "等待前一則訊息",
     "waitingForNetwork": "等網路恢復後傳送",
     "queued": "排隊中",
     "retryImage": "重新上傳這張圖片",

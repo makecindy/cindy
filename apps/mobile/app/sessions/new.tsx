@@ -61,6 +61,7 @@ import {
   retractSubmittedDialogueCreation,
   type SubmittedDialogueTarget,
 } from '@/session/mobileDurableOutbox';
+import { seedOutboxSessionHandoff } from '@/session/mobileOutboxSessionAdapter';
 
 import { needsHostCreation, type DurableOutboxRecord } from '@/session/durableOutbox';
 import { stripTrailingPathSeparators } from '@cindy/maker-shared/path-text';
@@ -127,6 +128,7 @@ import {
   MessageCircle,
   Mic,
   Plus,
+  RotateCcw,
   Settings,
   Sparkles,
   Target,
@@ -174,7 +176,7 @@ import { useAutoResumeNewSessionDraft, useNewSessionDurableEdit } from '@/sessio
 import { goBackGuarded } from '@/utils/backGuard';
 import { useMobileLocalAttachments } from '@/session/useMobileLocalAttachments';
 import {
-  useIncomingShareBatch,
+  useIncomingShareBatchForDestination,
 } from '@/session/incomingShare';
 import {
   AT_RESOURCE_QUERY_DEBOUNCE_MS,
@@ -407,6 +409,10 @@ import { createMobileSpeakerGate, warmMobileSpeakerFilter } from '@/session/mobi
 import { useMobileFailedVoiceRetry } from '@/session/useMobileFailedVoiceRetry';
 import { useSpeakerFilterNotice } from '@/session/useSpeakerFilterNotice';
 import {
+  applyMobileVoiceRefinementUndoToDraft,
+  useMobileVoiceRefinementUndo,
+} from '@/session/useMobileVoiceRefinementUndo';
+import {
   createMobileVoiceDictionaryLearningTracker,
   type MobileVoiceDictionaryLearningTracker,
 } from '@/session/mobileVoiceDictionaryLearning';
@@ -425,7 +431,7 @@ import {
   buildHostModelGroupRouteNote,
   resolveHostModelGroup,
   useHostModelGroupPickerOptions,
-  useHostModelGroupsPayload,
+  useHostModelGroupsState,
   type HostModelGroupResult,
 } from '@/session/hostModelGroups';
 import { implicitMobileSourceRouteSelection } from '@/session/sourceRouteProviders';
@@ -458,12 +464,14 @@ import {
   resolveWorktreeEligibility,
   shouldAcceptWorktreeBranchListResult,
   settleWorktreeEligibilityForDisplay,
+  settleWorktreeSourceBranchForDisplay,
   shouldShowWorktreeToggle,
   worktreeEligibilityForTarget,
   worktreeEligibilityFromError,
   worktreeSourceBranchFromPreference,
   type NewSessionWorktreeEligibility,
   type NewSessionWorktreeProbeSnapshot,
+  type NewSessionWorktreeSettledBranchSnapshot,
   type NewSessionWorktreeSettledSnapshot,
 } from '@/session/newSessionWorktree';
 import { mobileAgentLabel, mobileAgentVendor } from '@/session/sessionAgentSwitch';
@@ -595,6 +603,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const auth = useAuth();
   const outboxOwner = useSyncExternalStore(subscribeMobileAuthOwner, getMobileAuthOwner, getMobileAuthOwner);
   const {
+    getConnectionEpoch,
+    getDevicePresenceEpoch,
     getPresenceAvailability,
     invoke,
     openLink,
@@ -779,7 +789,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   // 开启协同时同样给新建的 Lead 选路。旧电脑读不到模式时整段不出现。
   const [modelGroupChoice, setModelGroupChoice] = useState<{ controlledDeviceId: string; id: string } | null>(null);
   const [attachedSourceRouteChoice, setAttachedSourceRouteChoice] = useState<{ controlledDeviceId: string; id: string } | null>(null);
-  const hostModelGroupsPayload = useHostModelGroupsPayload(selectedDeviceId, maker, pluginEngineDraftEligible);
+  const { payload: hostModelGroupsPayload, unsupported: hostModelGroupsUnsupported } =
+    useHostModelGroupsState(selectedDeviceId, maker, pluginEngineDraftEligible);
   const hostModelGroups = hostModelGroupsPayload?.groups ?? null;
   const activeHostModelGroup = useMemo(
     () => (modelGroupChoice && modelGroupChoice.controlledDeviceId === selectedDeviceId
@@ -940,6 +951,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const worktreeBranchTargetRef = useRef({ deviceId: '', workingDir: '' });
   const worktreeEligibilityRef = useRef<NewSessionWorktreeEligibility>({ status: 'probing' });
   const worktreeSettledRef = useRef<NewSessionWorktreeSettledSnapshot | null>(null);
+  const worktreeSettledBranchRef = useRef<NewSessionWorktreeSettledBranchSnapshot | null>(null);
   const worktreeSourceBranchRef = useRef('HEAD');
   const [attachments, setAttachments] = useState<RemoteSerializedAttachment[]>([]);
   // create() 里 await 在途图片上传后闭包里的 attachments 已是旧值,经 ref 读最新列表。
@@ -1061,6 +1073,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     getUploadedAttachmentId,
     releaseUploadedSources,
   } = useMobileLocalAttachments({
+    deviceId: selectedDeviceId || undefined,
     getAccessToken: () => auth.getAccessToken(),
     getAttachmentCount: () => attachmentsRef.current.length,
     onUploaded: (rawAttachment, candidate) => {
@@ -1094,7 +1107,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     setMediaAssetAttachments({});
     setAttachmentError(null);
   }), [auth.getAccessToken, discardAllPendingUploads]);
-  const incomingShareBatch = useIncomingShareBatch();
+  const incomingShareBatch = useIncomingShareBatchForDestination('new');
   const incomingShareReceivedRef = useRef(false);
   markNewSessionIncomingShare(incomingShareBatch, incomingShareReceivedRef);
   const isShareTargetFocused = useIsFocused();
@@ -1127,6 +1140,15 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     show: showVoiceSpeakerFiltered,
     clear: clearVoiceSpeakerFiltered,
   } = useSpeakerFilterNotice();
+  const {
+    candidate: voiceRefinementUndoCandidate,
+    offer: offerVoiceRefinementUndo,
+    dismiss: dismissVoiceRefinementUndo,
+    inspectDraft: inspectVoiceRefinementUndoDraft,
+  } = useMobileVoiceRefinementUndo();
+  useEffect(() => {
+    inspectVoiceRefinementUndoDraft(draft.firstMessage);
+  }, [draft.firstMessage, inspectVoiceRefinementUndoDraft]);
   // 「语音结束保持展开」hold:语音真实收尾(busy → done/error)时布防,草稿仍有
   // 内容即生效、一行文字也不收(composerVoiceHoldActive);下拉收起 / 失焦 / 草稿清空解除。
   const [composerVoiceHoldArmed, setComposerVoiceHoldArmed] = useState(false);
@@ -1565,11 +1587,18 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const WorkspaceIcon = draft.workspaceKind === 'dialogue' ? MessageCircle : Folder;
   const agentLabel = mobileAgentLabel(draft.agentKind);
   // effect 在 commit 后才会把旧探测结果重置为 probing；render 期先按设备 + cwd +
-  // 连接代次同步对齐 target，切项目/设备或同目标重连后立即创建也拿不到旧结果。
+  // 当前目标设备的连接/可用性代次同步对齐 target，切项目/设备或目标重连后立即创建也拿不到旧结果，
+  // 同时避免其它设备的 presence、直连/中继切路径或本机在线态 busy 翻转触发无谓重探。
+  const worktreeConnectionEpoch = selectedDeviceId
+    ? (getConnectionEpoch?.(selectedDeviceId) ?? connectionEpoch)
+    : connectionEpoch;
+  const worktreePresenceEpoch = selectedDeviceId
+    ? (getDevicePresenceEpoch?.(selectedDeviceId) ?? presenceVersion)
+    : presenceVersion;
   const worktreeTarget = {
     deviceId: selectedDeviceId ?? '',
     workingDir: draft.workspaceKind === 'project' ? draft.workingDir.trim() : '',
-    probeGeneration: `${connectionEpoch}\u0000${presenceVersion}`,
+    probeGeneration: `${worktreeConnectionEpoch}\u0000${worktreePresenceEpoch}`,
   };
   worktreeBranchTargetRef.current = worktreeTarget;
   const worktreeEligibility = worktreeEligibilityForTarget(worktreeProbe, worktreeTarget);
@@ -1593,8 +1622,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     remoteWorktreeBranchPreference,
     worktreeEligibility,
   );
-  const worktreeSourceBranch = worktreeBranchCompatibilitySelection?.key
-    === worktreeBranchPreferenceKey
+  const hasExplicitWorktreeBranchSelection = worktreeBranchCompatibilitySelection?.key
+    === worktreeBranchPreferenceKey;
+  const worktreeSourceBranch = hasExplicitWorktreeBranchSelection
     ? worktreeBranchCompatibilitySelection.sourceBranch
     : authoritativeWorktreeSourceBranch;
   worktreeSourceBranchRef.current = worktreeSourceBranch;
@@ -1620,7 +1650,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   // host preference 虽然持久化，连接代次仍属于权威读取 identity：桌面重启/重连后
   // 即使 deviceId/repo 没变，也重新 GET，不能只相信手机内存里的旧快照。
   const worktreeBranchPreferenceSyncKey = worktreeBranchPreferenceKey
-    ? `${worktreeBranchPreferenceKey}\u0000${connectionEpoch}\u0000${presenceVersion}`
+    ? `${worktreeBranchPreferenceKey}\u0000${worktreeConnectionEpoch}\u0000${worktreePresenceEpoch}`
     : '';
   worktreeBranchPreferenceSyncKeyRef.current = worktreeBranchPreferenceSyncKey;
   const worktreeBranchPreferenceReady = worktreeBranchPreferenceSyncKey.length > 0
@@ -1633,6 +1663,26 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       worktreeBranchPreferenceSavingKey === worktreeBranchPreferenceKey
       || worktreeBranchPreferenceWriteTargetRef.current === worktreeBranchPreferenceKey
     );
+  // 分支胶囊与开关行同口径按「已有定论」展示：重探或重拉分支偏好期间保留上次定论分支，
+  // 避免从偏好分支跳到 HEAD / 主仓检出分支再跳回；创建门禁仍以实时 authoritative 值为准。
+  const worktreeSettledBranch = settleWorktreeSourceBranchForDisplay({
+    target: worktreeTarget,
+    eligibility: worktreeEligibility,
+    sourceBranch: worktreeSourceBranch,
+    preferenceReady: worktreeBranchPreferenceReady,
+    preferenceSaving: worktreeBranchPreferenceSaving,
+    hasExplicitSelection: hasExplicitWorktreeBranchSelection,
+    hasValidPreferenceSnapshot: worktreeEligibility.status === 'eligible'
+      && isValidWorktreeBranchPreferenceSnapshot(
+        remoteWorktreeBranchPreference,
+        worktreeEligibility.baseRepo,
+      ),
+    previous: worktreeSettledBranchRef.current,
+  });
+  useLayoutEffect(() => {
+    worktreeSettledBranchRef.current = worktreeSettledBranch;
+  }, [worktreeSettledBranch]);
+  const displayWorktreeSourceBranch = worktreeSettledBranch?.sourceBranch ?? worktreeSourceBranch;
   const {
     worktreeEnabled,
     worktreeApplicable,
@@ -1646,8 +1696,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     prepareWorktreeCreateIntent,
   } = useNewSessionWorktreeSync({
     selectedDeviceId,
-    connectionEpoch,
-    presenceVersion,
+    connectionEpoch: worktreeConnectionEpoch,
+    presenceVersion: worktreePresenceEpoch,
     deviceLinkStatus,
     deviceLinkStatusRef,
     creating,
@@ -1790,7 +1840,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   // 状态行只承载错误信息与声纹过滤提示(错误优先);「正在听 / 转写中」不再占一行,对齐桌面版——
   // 录音状态由输入框内的语音按钮形态(Mic / 红点计时胶囊 / spinner)表达。
   const voiceStatusText = voiceError ?? (voiceSpeakerFiltered ? t('composer.voice.speakerFiltered') : null);
-  const voiceStatusVisible = voiceUiAvailable && Boolean(voiceStatusText);
+  const voiceRefinementUndoVisible = voiceUiAvailable && !voiceStatusText && Boolean(voiceRefinementUndoCandidate);
+  const voiceStatusVisible = voiceUiAvailable && (Boolean(voiceStatusText) || voiceRefinementUndoVisible);
   const composerVoicePlacement = voiceUiAvailable
     ? resolveMobileComposerVoiceButtonPlacement({
       // 行尾有创建按钮时让位;附件-only(无文字)同样命中(composerShowCreateButton 含附件判定)。
@@ -1962,8 +2013,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     );
   }, [editRecoveredDraft]);
 
+  const incomingShareDeviceSettled = !!selectedDeviceId
+    && (userTouchedDeviceRef.current || !preferredDefaultDevice || selectedDeviceId === preferredDefaultDevice.deviceId);
   useIncomingShareComposer({
-    destination: 'new', ready: isShareTargetFocused && newSessionPreferencesLoaded && !creating,
+    destination: 'new',
+    ready: isShareTargetFocused && newSessionPreferencesLoaded && incomingShareDeviceSettled && !creating,
     appendText: (text) => appendNewSessionSharedText({ firstMessageRef, creatingRef, editRecoveredDraft,
       voiceDictionaryLearningTrackerRef, setDraft }, text),
     attachmentCount: attachments.length,
@@ -2742,9 +2796,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   }, [selectedDeviceId]);
   const draftModelGroupExtra = useMemo(() => ({
     sourceRoutesPayload: hostModelGroupsPayload,
+    unsupported: hostModelGroupsUnsupported,
     activeRouteId: activeDraftSourceRouteId,
     onAttach: attachSourceRouteForDraft,
-  }), [hostModelGroupsPayload, activeDraftSourceRouteId, attachSourceRouteForDraft]);
+  }), [hostModelGroupsPayload, hostModelGroupsUnsupported, activeDraftSourceRouteId, attachSourceRouteForDraft]);
   const draftModelGroupOptions = useHostModelGroupPickerOptions(
     hostModelGroups, activeHostModelGroup?.id ?? null, selectModelGroupForDraft, t, draftModelGroupExtra,
   );
@@ -2852,7 +2907,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     const target = {
       deviceId: selectedDeviceId ?? '',
       workingDir: cwd,
-      probeGeneration: `${connectionEpoch}\u0000${presenceVersion}`,
+      probeGeneration: `${worktreeConnectionEpoch}\u0000${worktreePresenceEpoch}`,
     };
     let cancelled = false;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -2908,9 +2963,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       if (retryTimer) clearTimeout(retryTimer);
     };
   }, [
-    connectionEpoch,
+    worktreeConnectionEpoch,
     deviceLinkStatus,
-    presenceVersion,
+    worktreePresenceEpoch,
     worktreeDetectRetryNonce,
     selectedDeviceId,
     draft.workspaceKind,
@@ -3077,9 +3132,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       if (retryTimer) clearTimeout(retryTimer);
     };
   }, [
-    connectionEpoch,
+    worktreeConnectionEpoch,
     deviceLinkStatus,
-    presenceVersion,
+    worktreePresenceEpoch,
     worktreeBranchPreferencePullRetryNonce,
     selectedDeviceId,
     draft.workspaceKind,
@@ -3372,6 +3427,24 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     setFirstMessageDraft,
   };
 
+  const undoVoiceRefinement = useCallback(() => {
+    if (!voiceRefinementUndoCandidate) return;
+    const result = applyMobileVoiceRefinementUndoToDraft(firstMessageRef.current, voiceRefinementUndoCandidate);
+    dismissVoiceRefinementUndo();
+    if (!result) return;
+    voiceDictionaryLearningTrackerRef.current?.noteRefinementUndone({
+      draft: result.nextDraft,
+      start: result.nextStart,
+      end: result.nextEnd,
+      rawTranscriptText: voiceRefinementUndoCandidate.rawTranscriptText,
+    });
+    const nextSelection = { start: result.nextEnd, end: result.nextEnd };
+    firstMessageSelectionRef.current = nextSelection;
+    setFirstMessageSelection(nextSelection);
+    setFirstMessageDraft(result.nextDraft);
+    voiceRefinementUndoCandidate.revertHistoryToRaw?.();
+  }, [dismissVoiceRefinementUndo, setFirstMessageDraft, voiceRefinementUndoCandidate]);
+
   const startVoiceRecording = useCallback(async () => {
     const requestedAt = Date.now();
     if (
@@ -3386,6 +3459,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     failedVoiceRetry.clear();
     setVoiceError(null);
     clearVoiceSpeakerFiltered();
+    dismissVoiceRefinementUndo();
     let permissionRequestSeq: number | null = null;
     let permissionRequestAbortController: AbortController | null = null;
     let startupSeq: number | null = null;
@@ -3511,6 +3585,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         refinerTargetProvider: (providerId: string, options?: { refreshAccessToken?: boolean }) =>
           voiceContext.createRefinerTarget(providerId, options),
         refineRequestBudget: () => voiceContext.refineRequestBudget(),
+        maxSessionMs: () => voiceContext.maxSessionMs(),
         warmRefiner: (input: { system: string; user: unknown; promptCacheKey: string;
         }) =>
           voiceContext.warmRefiner(input),
@@ -3557,6 +3632,14 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
               uiLanguage,
             ),
           });
+          offerVoiceRefinementUndo({
+            draft: input.draft,
+            rawTranscriptText: input.rawTranscriptText,
+            refinedText: input.refinedText,
+            start: input.start,
+            end: input.end,
+            revertHistoryToRaw: input.revertHistoryToRaw,
+          });
         },
       });
       createdController = controller;
@@ -3602,7 +3685,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       setVoiceState('error');
       setVoiceError(formatRemoteError(err));
     }
-  }, [clearVoiceSpeakerFiltered, failedVoiceRetry, openLink, selectedDeviceId, setFirstMessageDraft, showVoiceSpeakerFiltered, voiceIsProcessing, voiceState]);
+  }, [clearVoiceSpeakerFiltered, failedVoiceRetry, dismissVoiceRefinementUndo, offerVoiceRefinementUndo, openLink, selectedDeviceId, setFirstMessageDraft, showVoiceSpeakerFiltered, voiceIsProcessing, voiceState]);
 
   const finishVoiceRecording = useCallback(async (): Promise<string | null> => {
     return finishNewSessionVoiceRecording({ voiceStopInFlightRef, voiceControllerSessionRef, voiceRecordingActiveRef, voiceState, voiceStartupSeqRef, voiceStartupInFlightRef, firstMessageSelectionRef, firstMessageInputRef, setVoiceState, setVoiceError, requestAnimationFrame, formatRemoteError });
@@ -4815,11 +4898,22 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         ...(onModelGroupSessionCreated ? { onSessionCreated: onModelGroupSessionCreated } : {}),
         transport: {
           maker,
-          handoffFirstMessage: useDurableCreation ? async (item) => {
+          getConnectionEpoch,
+          handoffFirstMessage: useDurableCreation ? async (item, handoff) => {
             if (!isCurrentOwner()) throw new Error('OUTBOX_OWNER_CHANGED');
             const record = getCurrentMobileOutboxRecords().find((r) => r.item.sessionId === sessionId && r.item.clientId === firstMessageClientId);
             if (!record) throw new Error('OUTBOX_STALE_WRITE');
             await mobileDurableOutbox.update(record, { template: item, state: 'queued', suspended: false, error: undefined });
+            if (handoff?.session && handoff.connectionEpoch !== undefined && isCurrentOwner()) {
+              seedOutboxSessionHandoff({
+                accountKey: authOwnerAtCreate.accountKey,
+                deviceId: deviceIdSnapshot,
+                sessionId,
+                clientId: firstMessageClientId,
+                connectionEpoch: handoff.connectionEpoch,
+                session: handoff.session,
+              });
+            }
           } : undefined,
           openLink,
           subscribe,
@@ -4908,6 +5002,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     finishVoiceRecording,
     flushRecoveredDraft,
     leaveForeignOutboxRecovery,
+    getConnectionEpoch,
     getPresenceAvailability,
     maker,
     openLink,
@@ -5951,7 +6046,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                       />
                       <Pressable
                         accessibilityLabel={t('session.new.selectWorktreeBranchA11y', {
-                          branch: worktreeSourceBranch,
+                          branch: displayWorktreeSourceBranch,
                         })}
                         accessibilityRole="button"
                         accessibilityState={{
@@ -5974,7 +6069,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                           strokeWidth={iconStroke.regular}
                         />
                         <Text style={styles.worktreeBranchLabel} numberOfLines={1}>
-                          {worktreeSourceBranch}
+                          {displayWorktreeSourceBranch}
                         </Text>
                         {!worktreeBranchDisabled ? (
                           <ChevronDown
@@ -6248,19 +6343,38 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
               <SlowSendNotice startedAt={creating ? createStartedAt : null} phase={createPhase} />
               {voiceStatusVisible ? (
                 <View style={styles.voiceStatusRow}>
-                  <Text style={styles.voiceStatusText} testID="newSession.voiceStatus">
-                    {voiceStatusText}
-                  </Text>
-                  {canOpenVoiceSettings ? (
+                  {voiceStatusText ? (
+                    <>
+                      <Text style={styles.voiceStatusText} testID="newSession.voiceStatus">
+                        {voiceStatusText}
+                      </Text>
+                      {canOpenVoiceSettings ? (
+                        <Pressable
+                          accessibilityLabel={t('session.common.openMicPermission')}
+                          accessibilityRole="button"
+                          hitSlop={10}
+                          onPress={openVoiceSettings}
+                          style={({ pressed }) => [styles.voiceStatusButton, pressed && styles.pressed]}
+                          testID="newSession.voiceSettingsButton"
+                        >
+                          <Settings color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />
+                        </Pressable>
+                      ) : null}
+                    </>
+                  ) : voiceRefinementUndoVisible ? (
                     <Pressable
-                      accessibilityLabel={t('session.common.openMicPermission')}
+                      accessibilityLabel={t('composer.voice.undoRefinement')}
                       accessibilityRole="button"
                       hitSlop={10}
-                      onPress={openVoiceSettings}
-                      style={({ pressed }) => [styles.voiceStatusButton, pressed && styles.pressed]}
-                      testID="newSession.voiceSettingsButton"
+                      onPress={undoVoiceRefinement}
+                      style={({ pressed }) => [
+                        styles.voiceUndoRefinementPill,
+                        pressed && styles.voiceUndoRefinementPillPressed,
+                      ]}
+                      testID="newSession.voiceUndoRefinementButton"
                     >
-                      <Settings color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />
+                      <RotateCcw color={colors.textSecondary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+                      <Text style={styles.voiceUndoRefinementText}>{t('composer.voice.undoRefinement')}</Text>
                     </Pressable>
                   ) : failedVoiceRetry.canRetry && voiceError && !voiceIsBusy && !voiceStartPending ? (
                     <Pressable
@@ -6677,7 +6791,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             </Pressable>
           ) : (
             <MobileChoicePickerList
-              activeId={worktreeSourceBranch}
+              activeId={displayWorktreeSourceBranch}
               disabled={creating}
               onSelect={selectWorktreeSourceBranch}
               options={worktreeBranchOptions}
@@ -7554,6 +7668,27 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   voiceRetryButtonText: {
     color: colors.textPrimary,
     fontSize: typeScale.caption,
+    fontWeight: fontWeight.medium,
+    lineHeight: lineHeight.caption,
+  },
+  voiceUndoRefinementPill: {
+    alignItems: 'center',
+    backgroundColor: colors.surfaceChip,
+    borderColor: colors.border,
+    borderRadius: radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+    flexDirection: 'row',
+    gap: spacing.xs,
+    minHeight: 28,
+    paddingHorizontal: spacing.sm,
+  },
+  voiceUndoRefinementPillPressed: {
+    backgroundColor: colors.surfaceElevated,
+    borderColor: colors.borderStrong,
+  },
+  voiceUndoRefinementText: {
+    color: colors.textSecondary,
+    fontSize: typeScale.footnote,
     fontWeight: fontWeight.medium,
     lineHeight: lineHeight.caption,
   },

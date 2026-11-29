@@ -21,6 +21,34 @@
       "completed": "结果已返回"
     }
   },
+  "piSubagentControl": {
+    "open": "控制 Subagent",
+    "title": "Subagent",
+    "loading": "正在读取 Subagent…",
+    "unavailable": "Subagent 历史暂不可用",
+    "loadFailed": "无法读取 Subagent",
+    "refreshFailed": "无法读取 Subagent",
+    "overview": "总览",
+    "message": "发送指令",
+    "status": {
+      "running": "运行中",
+      "completed": "已完成",
+      "failed": "失败",
+      "stopped": "已停止",
+      "queued": "排队中"
+    },
+    "resumeHint": "继续这个 Subagent…",
+    "followUpHint": "排队跟进，已完成的结果不会被覆盖…",
+    "resume": "继续 Subagent",
+    "followUp": "排队跟进",
+    "steer": "当前工具结束后纠正",
+    "stop": "停止该任务",
+    "upgrade": "对方设备的应用版本过旧，暂不支持在远程任务中使用此命令，请先升级远程设备的 {{appName}}",
+    "controlFailed": "指令未能送达。请确认 Subagent 仍可用后重试。",
+    "childEndedControlHint": "该 Subagent 已结束。请选择“总览”或仍在运行的 Subagent 再发送指令。",
+    "remoteStopUnsupported": "远程电脑上的 {{appName}} 版本过旧，暂不支持在这里停止后台任务，请升级后重试",
+    "remoteStopUnreachable": "远程电脑暂时无法响应，后台任务没有停止，请稍后重试"
+  },
   "renderer": {
     "sourceLocalApp": "由本机应用「{{name}}」发送",
     "sourceLocalAppId": "应用 ID：{{id}}",
@@ -286,6 +314,7 @@
     "pendingDelivery": "待送达",
     "pendingDeliveryHint": "消息已保存在手机上，正在等待电脑确认。",
     "waitingForComputer": "等电脑连上后发送",
+    "waitingForPrevious": "等待前一条消息",
     "waitingForNetwork": "等网络恢复后发送",
     "queued": "排队中",
     "retryImage": "重新上传这张图片",

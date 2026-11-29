@@ -1178,7 +1178,7 @@
     "permissionMissing": "Não concedida",
     "openPermissionSettings": "Conceder permissão",
     "recheckPermissions": "Verificar novamente",
-    "permissionActionFailed": "Não foi possível abrir o guia de permissões. Tente novamente nas configurações de Controle remoto do computador.",
+    "permissionActionFailed": "Não foi possível abrir o guia de permissões. Tente novamente em Configurações → Conexão remota no computador.",
     "permissionCheckFailed": "Não foi possível verificar as permissões. Verifique se o computador está online e tente novamente.",
     "openGuideOnComputer": "Abrir guia no computador",
     "permissionGuideOpened": "O guia de permissões está aberto no computador. Continue por lá.",
@@ -1768,6 +1768,8 @@
       "pi": "Pi"
     },
     "usage": {
+      "recordedSpend": "Gasto registrado {{amount}}",
+      "subscriptionEstimate": "Valor estimado da assinatura {{amount}}",
       "estimateNote": "Valor da assinatura = quanto o uso custaria pelos preços de referência da API. Não é uma cobrança.",
       "deviceSelf": "este {{name}} (ao vivo)",
       "deviceSynced": "{{name}} (sincronizado {{date}})",
@@ -1848,7 +1850,7 @@
       "range90": "90 dias",
       "listModels_one": "Modelos · {{n}} dia",
       "listModels_other": "Modelos · {{n}} dias",
-      "listTasks": "Tarefas de hoje",
+      "listTasks": "Hoje neste PC",
       "today": "Hoje",
       "manageTitle": "Gerenciar",
       "done": "Concluído",
@@ -2031,7 +2033,8 @@
         "title": "Editar {{id}}",
         "submit": "Salvar alterações",
         "connectionFieldsReadOnly": "Os detalhes de conexão da configuração SSH são somente leitura aqui. O nome de exibição, a conexão automática e o Proxy do Agent continuam editáveis.",
-        "authenticationFromSshConfig": "A autenticação vem da configuração SSH."
+        "authenticationFromSshConfig": "A autenticação vem da configuração SSH.",
+        "deviceHostReadOnly": "O Cindy mantém os detalhes da conexão de acordo com o seu dispositivo, então eles são somente leitura aqui. O nome de exibição, a conexão automática e o Proxy do Agent continuam editáveis."
       },
       "keys": {
         "title": "Configurar chave SSH",
@@ -2247,7 +2250,10 @@
         "cancel": "Manter chave existente",
         "trust": "Confiar na nova chave e reconectar",
         "updateFailed": "Não foi possível atualizar a confiança do host. Os detalhes da conexão ou a chave salva podem ter mudado, ou não foi possível gravar o arquivo de confiança. Reconecte para atualizar as impressões digitais e verifique as permissões do arquivo."
-      }
+      },
+      "fromMyDevice": "Dos meus dispositivos",
+      "fromMyDeviceKeyPinned": "Dos meus dispositivos · Impressão digital do host verificada",
+      "deviceUnavailable": "Indisponível"
     },
     "appearance": {
       "chatLayout": {
@@ -2517,7 +2523,8 @@
         "loading": "Lendo configurações do sistema…",
         "loadFailed": "Não foi possível ler as configurações de inicialização. Reabra esta página de configurações para tentar novamente.",
         "saveFailed": "Não foi possível salvar as configurações de inicialização. Tente novamente ou verifique os itens de inicialização do sistema.",
-        "notApplied": "O sistema não aplicou esta configuração. Verifique os itens de inicialização do sistema e tente novamente."
+        "notApplied": "O sistema não aplicou esta configuração. Verifique os itens de inicialização do sistema e tente novamente.",
+        "installation": "Iniciar ao entrar está disponível quando o Cindy é instalado pelo pacote .deb ou no seu diretório de usuário."
       },
       "title": "Comportamento do aplicativo",
       "closeBehavior": {
@@ -2916,7 +2923,7 @@
       "autoUpdateDisabledToast": "Instalação de atualizações durante a inatividade desativada",
       "autoUpdateSaveFailed": "Não foi possível salvar as configurações de atualização automática",
       "analyticsLabel": "Estatísticas de uso",
-      "analyticsDescription": "Se você ativar esta opção, usaremos pseudônimos no lugar dos IDs da sua conta e do seu dispositivo. As visitas recorrentes e os totais de uso por modelo nos ajudam a melhorar o produto. Essas estatísticas não incluem suas conversas, arquivos ou prompts.",
+      "analyticsDescription": "Se você ativar esta opção, usaremos pseudônimos no lugar dos IDs da sua conta e do seu dispositivo para entender as visitas recorrentes e os totais de uso de modelos e melhorar o produto. Suas conversas, arquivos e prompts ficam de fora, e nomes de modelos, canais e endereços de serviço não públicos nunca são enviados.",
       "analyticsEnabledToast": "Estatísticas de uso ativadas",
       "analyticsDisabledToast": "Estatísticas de uso desativadas",
       "analyticsSaveFailed": "Não foi possível salvar as configurações de estatísticas de uso",
@@ -3140,7 +3147,8 @@
         "refinement": "Refinamento",
         "preferences": "Preferências",
         "usageData": "Uso",
-        "speakerFilter": "Filtro de impressão vocal"
+        "speakerFilter": "Filtro de impressão vocal",
+        "offlineAsr": "Reconhecimento offline"
       },
       "serviceSource": {
         "label": "Serviço de voz",
@@ -3194,7 +3202,7 @@
             "hint": "Escolha o formato de mensagem implementado pelo serviço ASR.",
             "ariaLabel": "Protocolo ASR em tempo real personalizado",
             "openai": "Transcrição OpenAI",
-            "qwen": "Qwen realtime ASR"
+            "qwen": "ASR em tempo real Qwen"
           },
           "websocketUrl": {
             "label": "WebSocket URL",
@@ -3381,7 +3389,8 @@
           "filters": {
             "all": "Todas",
             "automatic": "Automática",
-            "manual": "Manual"
+            "manual": "Manual",
+            "candidates": "Candidatos"
           },
           "sources": {
             "automatic": "Automática",
@@ -3394,6 +3403,14 @@
             "automaticAddedMultiple": "{{count}} termos adicionados automaticamente, incluindo {{term}}",
             "delete": "Excluir",
             "deleteAriaLabel": "Excluir termo adicionado automaticamente: {{term}}"
+          },
+          "candidates": {
+            "hint": "Termos observados nas suas correções manuais ainda não promovidos automaticamente. Promova agora ou remova.",
+            "evidenceCount": "Observado {{count}}×",
+            "promote": "Promover",
+            "promoteTooltip": "Promover este candidato ao dicionário agora",
+            "promotedToast": "“{{term}}” promovido ao dicionário",
+            "empty": "Ainda não há termos candidatos."
           }
         }
       },
@@ -3438,7 +3455,15 @@
         "toast": {
           "copied": "Copiado",
           "copyFailed": "Falha ao copiar"
-        }
+        },
+        "searchAriaLabel": "Pesquisar histórico de voz",
+        "searchPlaceholder": "Pesquisar transcrições ou texto bruto…",
+        "showRawComparison": "Comparar bruto e refinado",
+        "hideRawComparison": "Ocultar comparação",
+        "rawLabel": "Reconhecimento bruto",
+        "refinedLabel": "Refinado",
+        "loadMore": "Carregar mais ({{count}} restantes)",
+        "noSearchResults": "Nenhuma transcrição correspondente."
       },
       "speakerFilter": {
         "label": "Reconhecer minha voz",
@@ -3512,6 +3537,32 @@
             "failed": "Não foi possível criar a impressão vocal. Tente novamente.",
             "microphone": "Não é possível usar o microfone. Verifique a permissão do microfone e o dispositivo.",
             "noAudio": "Nenhum som foi captado pelo microfone. Verifique o dispositivo e tente novamente."
+          }
+        }
+      },
+      "offlineAsr": {
+        "label": "Reconhecimento de voz offline",
+        "hint": "Quando a rede ou o serviço de voz não estiverem disponíveis, sua fala é reconhecida neste computador.",
+        "ariaLabel": "Ativar ou desativar o reconhecimento de voz offline",
+        "unsupported": "O sistema deste computador ainda não oferece suporte ao reconhecimento de voz offline.",
+        "privacy": "O reconhecimento offline acontece neste computador e sua voz nunca é enviada. Modelo: SenseVoice-Small da FunAudioLLM.",
+        "actionFailed": "Algo deu errado. Tente novamente mais tarde.",
+        "alwaysLocal": {
+          "label": "Sempre reconhecer neste computador",
+          "hint": "Sua voz é sempre reconhecida neste computador e nunca passa pela nuvem. Com o serviço Cindy, o refinamento de voz fica desativado neste modo.",
+          "ariaLabel": "Ativar ou desativar sempre reconhecer neste computador"
+        },
+        "model": {
+          "needed": "É preciso baixar um modelo de reconhecimento de cerca de {{size}}.",
+          "download": "Baixar",
+          "downloading": "Baixando modelo de reconhecimento ({{done}} / {{total}})",
+          "cancel": "Cancelar",
+          "retry": "Tentar novamente",
+          "failed": {
+            "network": "Não foi possível baixar o modelo de reconhecimento. Verifique sua rede e tente novamente.",
+            "disk": "Não foi possível salvar o modelo de reconhecimento. Verifique o espaço em disco e tente novamente.",
+            "checksum": "O modelo de reconhecimento baixado não passou na verificação. Tente novamente.",
+            "unavailable": "O modelo de reconhecimento não está disponível agora. Tente novamente mais tarde."
           }
         }
       }
@@ -7439,6 +7490,98 @@
             "error": "Pontilhado vermelho: sem resposta ou pausado"
           }
         }
+      },
+      "sshAccess": {
+        "title": "Permitir que meus outros dispositivos se conectem a este computador por SSH",
+        "description": "Seus outros dispositivos recebem acesso automaticamente. Revogar o acesso de um dispositivo também remove o acesso SSH dele.",
+        "defaultOn": "Ativado por padrão em um computador na nuvem.",
+        "defaultOff": "Desativado por padrão.",
+        "descriptionWithDefault": "{{description}} {{defaultNote}}",
+        "aliasIntro": "Em um terminal dos seus outros dispositivos: <command>{{command}}</command>",
+        "recordUnreadable": "O Cindy não consegue ler o registro de acesso SSH deste computador, então não vai alterar nada por enquanto.",
+        "blocked": {
+          "REMOTE_LOGIN_OFF": "O Login Remoto do macOS está desativado, então seus outros dispositivos ainda não conseguem se conectar. Ative “Login Remoto” em Ajustes do Sistema → Geral → Compartilhamento.",
+          "SSHD_UNREACHABLE": "O servidor SSH não está em execução neste computador, então seus outros dispositivos ainda não conseguem se conectar. Para instalá-lo e iniciá-lo, execute este comando em um terminal:",
+          "AUTHORIZED_KEYS_UNSUPPORTED": "O Cindy não consegue alterar o arquivo de chaves SSH autorizadas deste computador. Verifique se ~/.ssh/authorized_keys é um link, se é grande demais ou se está danificado."
+        },
+        "otherDistributions": "Em outras distribuições Linux, instale o openssh-server e inicie o serviço sshd.",
+        "copyCommand": "Copiar comando",
+        "openSharingSettings": "Abrir ajustes de Compartilhamento",
+        "copied": "Copiado",
+        "copyFailed": "Não foi possível copiar",
+        "listHeading": "Dispositivos que podem usar SSH ({{count}})",
+        "listEmpty": "Ainda não há dispositivos. Seus outros dispositivos aparecem aqui quando ficarem online.",
+        "deviceMeta": "Meu dispositivo · Permitido automaticamente · {{time}}",
+        "manualMeta": "Chave pública adicionada · {{fingerprint}}",
+        "todayAt": "Hoje {{time}}",
+        "inactive": "Sem efeito",
+        "unknownDevice": "Dispositivo desconhecido",
+        "unnamedKey": "Chave pública sem nome",
+        "remove": "Remover",
+        "removedKey": "Chave pública removida",
+        "removeKeyFailed": "Não foi possível remover a chave pública",
+        "removeDeviceConfirm": {
+          "heading": "Remover o acesso SSH de {{name}}?",
+          "body": "Isso revoga o acesso de {{name}} a este computador. O controle remoto também é revogado e as sessões SSH dele são encerradas. Depois, você pode permitir “Controlar este dispositivo” de novo no cartão dele.",
+          "bodyKeepsSessions": "Isso revoga o acesso de {{name}} a este computador. O controle remoto também é revogado. As sessões SSH que ele já tiver abertas continuam abertas até você encerrá-las com “Encerrar todas as sessões SSH”. Depois, você pode permitir “Controlar este dispositivo” de novo no cartão dele."
+        },
+        "deviceRemoved": "Acesso de {{name}} revogado",
+        "deviceRemovedSessionsEnded": "Acesso de {{name}} revogado. Sessões SSH encerradas: {{count}}.",
+        "deviceRemovedSessionsLeft": "Acesso de {{name}} revogado. Sessões SSH encerradas: {{count}}. Sessões que continuam abertas porque não foi possível identificar a chave: {{unmapped}}. Para encerrá-las também, use “Encerrar todas as sessões SSH”.",
+        "deviceRemovedSessionsKept": "Acesso de {{name}} revogado. As sessões SSH que ele já tiver abertas continuam abertas.",
+        "removeDeviceFailed": "Não foi possível concluir a remoção do acesso SSH de {{name}}",
+        "addKey": "Adicionar chave pública",
+        "addKeyDialog": {
+          "heading": "Adicionar uma chave pública",
+          "body": "Cole uma linha de chave pública ssh-ed25519, por exemplo o conteúdo de ~/.ssh/id_ed25519.pub. Só há suporte para chaves ed25519 sem opções.",
+          "keyField": "Chave pública",
+          "noteField": "Observação (opcional)",
+          "notePlaceholder": "Por exemplo: servidor do escritório",
+          "submit": "Adicionar chave"
+        },
+        "addKeyErrors": {
+          "INVALID_PARAMS": "Esta não é uma chave pública ssh-ed25519 válida. Cole uma única linha de chave ed25519 sem opções.",
+          "ALREADY_EXISTS": "Esta chave pública já pode se conectar a este computador.",
+          "PRECONDITION_FAILED": "Não é possível adicionar a chave pública agora. Tente novamente mais tarde.",
+          "SSH_ACCESS_KEY_LIMIT": "Você atingiu o limite de {{max}} chaves públicas adicionadas. Remova uma para adicionar outra.",
+          "INTERNAL": "A chave pública não foi adicionada."
+        },
+        "addedKey": "Chave pública adicionada",
+        "endSessions": "Encerrar todas as sessões SSH",
+        "endSessionsConfirm": {
+          "heading": "Encerrar todas as sessões SSH?",
+          "body": "Isso encerra todas as sessões SSH do usuário atual neste computador, inclusive as que não foram permitidas pelo Cindy. Os comandos em execução são interrompidos.",
+          "action": "Encerrar todas as sessões"
+        },
+        "sessionsEnded": "Sessões SSH encerradas: {{count}}",
+        "sessionsUnsupported": "Este computador ainda não consegue encerrar sessões SSH",
+        "endSessionsFailed": "Não foi possível encerrar as sessões SSH",
+        "toggleFailed": "Não foi possível alterar o acesso SSH",
+        "device": {
+          "rowName": "SSH",
+          "copy": "Copiar comando do terminal",
+          "connect": "Conectar",
+          "connected": "Conectado a {{name}}",
+          "restore": "Adicionar aos hosts remotos SSH",
+          "restoreFailed": "Não foi possível adicionar {{name}} aos hosts remotos SSH",
+          "userDeleted": "Você o excluiu dos hosts remotos SSH.",
+          "needsUpdate": "É preciso atualizar o Cindy: o Cindy neste dispositivo ainda não oferece suporte ao acesso SSH.",
+          "controlOff": "“Controlá-lo” está desativado, então o Cindy não configura o SSH para este dispositivo.",
+          "refused": "Este dispositivo não aceitou a chave SSH deste computador.",
+          "pending": "Configurando o SSH…",
+          "unavailable": {
+            "off": "Indisponível: o acesso SSH está desativado nesse dispositivo.",
+            "blocked": {
+              "SSHD_UNREACHABLE": "Indisponível: o servidor SSH desse dispositivo não está em execução.",
+              "REMOTE_LOGIN_OFF": "Indisponível: o “Login Remoto” está desativado nesse Mac.",
+              "AUTHORIZED_KEYS_UNSUPPORTED": "Indisponível: o Cindy não consegue alterar o arquivo de chaves SSH autorizadas desse dispositivo.",
+              "PLATFORM_UNSUPPORTED": "Indisponível: o sistema desse dispositivo não oferece suporte ao acesso SSH.",
+              "UNKNOWN": "Indisponível: esse dispositivo não pode aceitar conexões SSH no momento."
+            },
+            "revoked": "Indisponível: esse dispositivo revogou o acesso deste computador.",
+            "removed": "Indisponível: esse dispositivo não está mais na sua conta."
+          }
+        }
       }
     },
     "tina": {
@@ -7619,16 +7762,24 @@
         "open": "Abrir plugin"
       },
       "replyTarget": {
-        "label": "Quem responde",
-        "cindy": "Tarefas comuns",
-        "cindyHint": "Atendido como tarefa comum na barra lateral usando o projeto e o modelo abaixo. Ou entregue a um parceiro para usar a memória e as configurações dele.",
-        "companionHint": "Mensagens diretas vão para sua conversa com {{name}}, e cada grupo corre separado sob {{name}}. Modelo, permissões e memória seguem {{name}}.",
-        "openCompanion": "Configurações de {{name}}",
-        "summary": "{{name}} responde",
+        "label": "Ao receber mensagens",
+        "cindy": "Abrir novas tarefas",
+        "cindyDescription": "Cada conversa ganha sua própria tarefa, sem a memória de um amigo",
+        "cindyHint": "Cada conversa ganha sua própria tarefa, como uma nova tarefa no Cindy. Entregue a um amigo e ele vai lembrar do que vocês conversaram.",
+        "companionHint": "As mensagens diretas são sua conversa com {{name}}, então dá para continuar no computador; {{name}} acompanha cada grupo separadamente. {{name}} lembra do que vocês conversaram em todo lugar.",
+        "companionHintOfficial": "{{name}} responde com a própria memória e configurações e lembra do que vocês conversaram. As conversas daqui ficam num registro separado da sua conversa com {{name}}.",
+        "openCompanion": "Memória e configurações de {{name}}",
+        "summary": "Entregue a {{name}}",
         "missingCompanion": "Amigo indisponível",
         "busy": "Este bot ainda tem mensagens na fila ou uma tarefa em andamento. Troque quando terminarem.",
         "updateFailed": "Não foi possível trocar. Verifique se o amigo ainda está disponível e tente novamente.",
-        "companionSettingsHint": "Modelo, permissões e memória"
+        "companionSettingsHint": "Lembranças, personalidade, modelo e permissões",
+        "group": "Entregar a um amigo · lembra do que vocês conversaram",
+        "searchPlaceholder_one": "Buscar entre {{count}} amigo",
+        "searchPlaceholder_other": "Buscar entre {{count}} amigos",
+        "searchPlaceholder_many": "Buscar entre {{count}} amigos",
+        "noMatch": "Nenhum amigo corresponde a “{{query}}”",
+        "newBuddy": "Novo amigo…"
       },
       "nav": {
         "back": "Voltar",
@@ -7639,7 +7790,7 @@
         "connected": "Conectados",
         "available": "Mais apps",
         "choose": "Escolha uma app de chat",
-        "cindyReplies": "Tarefas comuns",
+        "cindyReplies": "Abrir novas tarefas",
         "official": "Bot oficial: {{status}}",
         "projects": "Projetos e modelos",
         "projectsHint": "Modelo e permissões de cada projeto quando um app de chat ou plugin inicia uma tarefa nele",
@@ -9268,6 +9419,7 @@
       "errors": {
         "fileInvalid": "Não é um arquivo de plugin .cindy válido",
         "hostUnsupported": "Esta versão do Cindy não consegue ler o formato de manifesto deste plugin.",
+        "reinstallCleanupPending": "A desinstalação anterior do plugin não foi concluída. Tente instalá-lo novamente mais tarde.",
         "alreadyInstalled": "Este plugin já está instalado",
         "commandConflict": "O comando dele entra em conflito com um plugin instalado. Desinstale o outro ou renomeie o comando.",
         "idReserved": "{{reservedGhostIdPrefixes}} são reservados para plugins oficiais e não podem ser instalados arrastando um pacote, escolhendo um arquivo ou usando um marketplace de plugins personalizado. Instale o plugin oficial correspondente pelo marketplace de plugins do Cindy",
@@ -10139,11 +10291,13 @@
       },
       "reason": {
         "in-use": "Ainda em uso",
+        "pi-subagent-reference": "Mantido porque um registro de Subagent do Pi ainda faz referência a este worktree",
         "changed": "Conteúdo alterado",
         "kept": "Mantido por solicitação",
         "integrity": "Falha na verificação do backup",
         "storage": "Verifique o espaço em disco e as permissões",
         "identity": "A identidade do diretório precisa de revisão",
+        "conflict": "Conflitos de mesclagem não resolvidos",
         "failed": "Não foi possível concluir a limpeza",
         "pending": "Na fila"
       },
@@ -11121,12 +11275,14 @@
       "fileCount_other": "{{count}} arquivos",
       "emptyTitle": "Nenhuma alteração ainda",
       "emptyDesc": "Esta sessão ainda não editou nenhum arquivo. As alterações do Agent aparecerão aqui.",
+      "emptyDescSvn": "Os arquivos versionados correspondem à revisão base do SVN.",
+      "svnSelectFile": "Selecione um arquivo para ver as alterações.",
       "emptyDescGit": "O worktree git atual não tem alterações preparadas nem não preparadas.",
       "filterEmptyTitle": "Nenhuma alteração neste filtro",
-      "filterEmptyDesc": "Nenhuma alteração do git está visível com o filtro ou as configurações atuais.",
+      "filterEmptyDesc": "Nenhuma alteração está visível com o filtro ou as configurações atuais.",
       "noSessionTitle": "Nenhuma sessão",
       "noSessionDesc": "Selecione uma sessão local para revisar as alterações do worktree git.",
-      "loadingTitle": "Lendo alterações do git",
+      "loadingTitle": "Lendo alterações",
       "loadingDesc": "O painel mantém o conteúdo anterior até a atualização ser concluída.",
       "errorTitle": "Falha ao ler alterações",
       "refresh": "Atualizar",
@@ -11412,6 +11568,10 @@
         "non-git": {
           "title": "Não é um repositório Git",
           "desc": "O diretório de trabalho atual não contém um repositório Git utilizável."
+        },
+        "svn-unavailable": {
+          "title": "SVN indisponível",
+          "desc": "Instale o cliente de linha de comando do Subversion para revisar esta cópia de trabalho."
         },
         "git-unavailable": {
           "title": "Git indisponível",
@@ -15270,6 +15430,7 @@
         "removeFavorite": "Remover dos favoritos",
         "favoriteConfig": "Configuração salva",
         "recommended": "Recomendado",
+        "deviceCatalog": "Modelos em {{device}}",
         "recommendedConfig": "Configuração recomendada",
         "customized": "Personalizado",
         "reset": "Restaurar configuração recomendada",
@@ -15369,7 +15530,7 @@
           },
           "auto": {
             "label": "Revisão automática",
-            "description": "O agente decide o que precisa de confirmação; você confirma as solicitações que ele fizer."
+            "description": "O agente decide o que precisa de revisão e um modelo de IA aprova suas solicitações de permissão; você confirma quando necessário."
           },
           "plan": {
             "label": "Modo de planejamento",
@@ -15433,6 +15594,24 @@
       "retryRemoteProjects": "Recarregar projetos",
       "removeFromList": "Remover da lista",
       "missingDir": "Pasta não encontrada"
+    },
+    "remoteOutbox": {
+      "notSent": "Não enviado",
+      "retry": "Tentar novamente",
+      "delete": "Excluir",
+      "deliveryUnconfirmed": "Envio não confirmado",
+      "recheckDelivery": "Verificar novamente",
+      "waitingForPrevious": "Aguardando a mensagem anterior",
+      "taskInactive": "Esta tarefa não pode receber mensagens no momento.",
+      "inputNotSupported": "Este computador não oferece suporte ao envio deste tipo de mensagem para a tarefa.",
+      "taskClearedBeforeSend": "A tarefa foi limpa ou está sendo limpa. A mensagem continua salva neste dispositivo.",
+      "invalidInput": "O computador recusou a mensagem porque o conteúdo é inválido.",
+      "profileInUseByDesktop": "Estes dados estão sendo usados pelo aplicativo para desktop da Cindy, que está rodando sozinho. Feche-o e envie novamente.",
+      "other": "Esta ação não foi concluída. Tente novamente em instantes.",
+      "deleteConfirmTitle": "Excluir esta mensagem?",
+      "deleteConfirmBody": "Esta mensagem não foi enviada. Sua exclusão não pode ser desfeita.",
+      "deleteUnconfirmedBody": "O computador pode já ter recebido esta mensagem. Excluí-la remove apenas a mensagem pendente deste dispositivo. Se o computador a recebeu, ela continuará aparecendo no histórico da conversa.",
+      "cancel": "Cancelar"
     },
     "pendingQueue": {
       "waitingForDevice": "Não enviada · Será enviada quando o outro computador se reconectar",
@@ -15941,7 +16120,6 @@
       "localGroupHint": "Branches neste computador",
       "remoteOptionSub": "Começar pelo código mais recente da equipe",
       "footerGuideCta": "Novo em branches e worktree? Guia em 30 s",
-      "kbdSwitchHint": "↑↓ navegar",
       "guideTitle": "Guia rápido de branches e worktree",
       "guideBranchTitle": "1. O que é uma branch?",
       "guideBranchDesc": "Um rascunho paralelo do projeto para testar e desenvolver sem afetar a versão principal.",
@@ -17537,6 +17715,7 @@
       "limited": "A conta de assinatura desta tarefa atingiu o limite de uso. Aguarde a redefinição ou escolha outra origem de modelos.",
       "limitedUntil": "A conta de assinatura desta tarefa atingiu o limite de uso. Redefinição prevista: {{resetAt}}. Aguarde até lá ou escolha outra origem de modelos.",
       "loginRequired": "A conta de assinatura desta tarefa exige um novo login. Entre novamente no computador que executa a tarefa e tente de novo.",
+      "verificationRequired": "A conta do Google desta tarefa precisa ser verificada. Entre no Google com essa conta em um navegador, conclua a verificação e tente de novo. Você também pode trocar para outra conta nas configurações do provedor de modelos.",
       "signingIn": "O login na conta de assinatura desta tarefa está em andamento. Tente de novo quando terminar.",
       "unavailable": "A conta de assinatura atribuída a esta tarefa não pode ser usada nesta solicitação. Verifique a conta nas configurações do provedor de modelos no computador que executa a tarefa ou escolha outra origem de modelos.",
       "legacy": "A conta de assinatura atribuída a esta tarefa não está disponível. Verifique o login e o uso no computador que executa a tarefa ou escolha outra origem de modelos. A conta não muda automaticamente."
@@ -18138,6 +18317,7 @@
         "title": "Arquivar sessão",
         "description": "Arquivar esta sessão? Ela será removida da lista.",
         "dirtyWorktreeWarning": "Esta tarefa contém alterações em arquivos que ainda não foram incluídas em um commit. Por padrão, elas são salvas ao arquivar a tarefa e podem ser restauradas depois na própria tarefa.",
+        "unmergedWorktreeWarning": "Esta tarefa tem conflitos de mesclagem do Git não resolvidos. O arquivamento preserva o diretório do worktree para você resolvê-los, ou marque abaixo para descartar as alterações não confirmadas.",
         "discardChanges": "Descartar alterações sem commit",
         "discardWarning": "As alterações sem commit e os arquivos novos serão perdidos.",
         "discardAndArchive": "Descartar e arquivar",
@@ -18413,7 +18593,32 @@
         "wake": "Mostrar agora",
         "restore": "Restaurar tarefa",
         "process": "Marcar como tratada (arquivar)",
-        "empty": "A caixa de entrada está vazia",
+        "cleared": {
+          "coffee": {
+            "title": "Tudo pronto",
+            "body": "Nada pendente. Pegue um café e descanse um pouco."
+          },
+          "sun": {
+            "title": "Bom trabalho hoje",
+            "body": "Tudo o que precisava de você está resolvido. Saia para pegar um pouco de sol."
+          },
+          "moon": {
+            "title": "Hora de descansar",
+            "body": "Nada está esperando por você. Novos resultados aparecerão aqui."
+          },
+          "sprout": {
+            "title": "Tudo limpo",
+            "body": "Respire fundo, alongue-se e reserve um pouco de espaço para você."
+          },
+          "armchair": {
+            "title": "Caixa vazia",
+            "body": "Fique à vontade e relaxe. Você merece."
+          },
+          "music": {
+            "title": "Ouça uma música",
+            "body": "Seu trabalho está encerrado por enquanto. Coloque os fones e aproveite."
+          }
+        },
         "snoozeFailed": "Não foi possível salvar o horário. Verifique a conexão e atualize o computador que hospeda esta tarefa.",
         "hours": "Em {{count}} horas",
         "hours_one": "Em {{count}} hora",
@@ -18459,15 +18664,26 @@
           "automationMultiTitle_one": "{{count}} automação precisa de atenção",
           "automationMultiTitle_other": "{{count}} automações precisam de atenção",
           "automationMultiDesc": "Afetadas: {{names}}.",
+          "worktreeRecycleSingleTitle": "Limpeza do worktree “{{name}}” pausada",
+          "worktreeRecycleConflictDesc": "Conflitos de mesclagem do Git não resolvidos interromperam a limpeza automática. Resolva-os ou mantenha o diretório.",
+          "worktreeRecycleIdentityDesc": "A identidade do diretório precisa de revisão antes de continuar a limpeza automática.",
+          "worktreeRecycleStorageDesc": "Espaço em disco ou permissões bloquearam a limpeza automática.",
+          "worktreeRecycleIntegrityDesc": "A verificação do backup falhou; o diretório foi mantido intacto.",
+          "worktreeRecycleFailedDesc": "A limpeza automática não pôde ser concluída. Tente novamente ou mantenha o diretório nas configurações de armazenamento.",
+          "worktreeRecycleMultiTitle_one": "{{count}} limpeza de worktree pausada",
+          "worktreeRecycleMultiTitle_many": "{{count}} limpezas de worktree pausadas",
+          "worktreeRecycleMultiTitle_other": "{{count}} limpezas de worktree pausadas",
+          "worktreeRecycleMultiDesc": "Afetados: {{names}}. Revise nas configurações de armazenamento.",
           "actions": {
             "reconnect": "Reconectar",
             "openProviders": "Abrir provedores",
             "configureGitlab": "Configurar GitLab",
             "openSettings": "Abrir configurações",
-            "inspectAutomation": "Revisar e corrigir",
+            "inspectAutomation": "Ver",
             "viewAutomations": "Ver automações",
             "connectGithub": "Conectar GitHub",
-            "openGithubPlugin": "Abrir plugin GitHub"
+            "openGithubPlugin": "Abrir plugin GitHub",
+            "openWorktreeCleanup": "Gerenciar limpeza"
           }
         }
       },
@@ -21155,6 +21371,9 @@
     },
     "errors": {
       "piStartupCloudFile": "Um arquivo de instruções disponível apenas na nuvem pode estar atrasando a inicialização do Pi: {{path}}. Baixe este arquivo no Finder, espere até que esteja disponível localmente e tente novamente. O tempo limite excedido pode ter outra causa.",
+      "remoteEngineMissing": "O computador remoto não tem um mecanismo disponível. Instale um mecanismo nesse computador, reinicie a Cindy e tente novamente.",
+      "remoteCapabilityUnavailable": "O servidor ou computador atual ainda não oferece suporte a esta ação.",
+      "scheduleDesktopNotificationUnsupported": "Este dispositivo ainda não oferece suporte a notificações na área de trabalho",
       "hostProfileInUseByDesktop": "Estes dados estão sendo usados pelo aplicativo para desktop da Cindy, que está rodando sozinho. Feche-o e envie novamente.",
       "hostProfileInUseByDesktopAtStart": "Estes dados estão sendo usados pelo aplicativo para desktop da Cindy, que está rodando sozinho, então o serviço em segundo plano da Cindy não foi iniciado. Feche-o, reinicie o serviço em segundo plano da Cindy e abra esta janela da Cindy novamente.",
       "hostProfileInUseByDesktopRetry": "Estes dados estão sendo usados pelo aplicativo para desktop da Cindy, que está rodando sozinho, então não dá para alterar agora. Feche-o e tente novamente.",
@@ -23900,10 +24119,10 @@
   },
   "openAiAccountGroup": {
     "removeDescription": "Esta conexão deixará de receber novas tarefas do grupo. As tarefas em execução continuarão nesta conexão.",
-    "mergeDescription": "Novas tarefas iniciadas em {{target}} podem usar os dois fornecedores. Logins, chaves e tarefas existentes permanecem como estão. Cindy testará a chave de API de {{apiKey}} antes de vincular os fornecedores.",
+    "mergeDescription": "Novas tarefas iniciadas em {{target}} serão atribuídas aos membros disponíveis. Logins, chaves e tarefas existentes permanecem como estão. Cindy testará a chave de API de {{apiKey}}. Saldo insuficiente ou limite de cobrança não impedem sua inclusão, mas ela não receberá atribuições automáticas até voltar a ficar disponível.",
     "modelUnavailable": "Esta conexão não pode usar o modelo escolhido para o teste. Teste novamente para tentar outro candidato.",
     "noTestModel": "Nenhum modelo configurado está disponível para teste. Confira quais modelos seu projeto da OpenAI pode usar e atualize ou edite a lista de modelos desta conexão.",
-    "billingPaused": "Atribuição pausada por saldo insuficiente ou limite de cobrança.",
+    "billingPaused": "Atribuição automática pausada por saldo insuficiente ou limite de cobrança.",
     "title": "Grupo de contas",
     "testPassed": "Teste concluído com sucesso",
     "refresh": "Atualizar cota"
@@ -23980,7 +24199,13 @@
     },
     "loginAccountAria": "Entrar novamente em {{name}}",
     "loginIdentityMismatchStatus": "A conta não corresponde",
+    "verificationRequiredStatus": "Requer verificação",
+    "verifyAccount": "Verificar",
+    "verifyAccountAria": "Verificar {{name}} no navegador",
+    "verifyAccountDetail": "O serviço pede que você verifique esta conta no navegador antes de usá-la. A cota aparece quando você terminar e voltar.",
     "loginIdentityMismatch": "Você entrou em outra conta. Entre novamente e escolha a conta exibida nesta linha.",
+    "loginSignedInAs": "A conta não corresponde · agora {{identity}}",
+    "loginSignedInElsewhere": "A linha de comando ainda está conectada a outra conta, então entrar novamente não vai trocá-la. Saia primeiro na linha de comando e depois escolha Entrar novamente. Se você adicionou a conta separadamente, remova-a e adicione-a de novo.",
     "unassigned": "Conta não atribuída",
     "boundUnavailable": "Conta indisponível",
     "providerManagedAuth": "O provedor atual do Codex não disponibiliza informações da conta do ChatGPT. Ao adicionar o provedor, selecione “$t(subscriptionAccounts.signIn.anotherAccount)” para usar uma pasta separada.",
@@ -24071,7 +24296,7 @@
     "title": "Roteamento inteligente",
     "description": "Combine fontes que você já tem em Provedores em uma única opção. Escolha-a em Roteamento inteligente no seletor de modelos e a Cindy decide qual fonte usar.",
     "routes": "Rotas",
-    "routesDescription": "Combine várias fontes em uma única opção. Uma fonte pode ser um provedor inteiro (escolha um modelo como sempre e a rota decide qual deles o executa) ou um modelo específico. Provedores da mesma marca são combinados automaticamente.",
+    "routesDescription": "Combine várias fontes em uma única opção. Uma rota personalizada reúne vários modelos específicos e escolhe um para usar. Um provedor combinado une várias contas ou computadores do mesmo provedor: escolha um modelo como sempre e a rota decide qual deles o executa. Provedores da mesma marca são combinados automaticamente.",
     "sourceCount_one": "{{count}} fonte",
     "sourceCount_many": "{{count}} fontes",
     "sourceCount_other": "{{count}} fontes",
@@ -24147,7 +24372,15 @@
       "exceptionImage": "A mensagem tem imagens, então só foram consideradas as fontes que conseguem vê-las",
       "exceptionImageFallback": "A mensagem tem imagens, mas nenhuma fonte consegue vê-las, então escolheu como de costume",
       "exceptionHours": "Neste horário, usa “{{name}}” no lugar",
-      "separator": "; "
+      "separator": "; ",
+      "usageHabit": "Escolhida primeiro com base no seu uso habitual",
+      "usageHabitQuota": "Escolhida primeiro com base no seu uso habitual ({{left}}% de cota restante)",
+      "autoBalance": "Assumindo a carga enquanto outras fontes estão apertadas ou ocupadas",
+      "autoBalanceQuota": "Balanceada por folga de cota e carga ({{left}}% de cota restante)",
+      "lessBusy": "Outras fontes estão executando tarefas, então esta livre vai primeiro",
+      "paygFallback": "Assinaturas e fontes compartilhadas indisponíveis; usando pagamento por uso",
+      "paygReserve": "Reserva de pagamento por uso; usada apenas quando outras fontes não estiverem disponíveis",
+      "standbyQuotaNeutral": "Restam {{left}}% da cota, redefinida {{reset}}; não escolhida desta vez"
     },
     "settings": {
       "autoSwitch": {
@@ -24162,14 +24395,15 @@
       "name": "Nome",
       "nameHint": "Aparece no seletor de modelos.",
       "routeType": "Tipo de rota",
-      "routeTypeModel": "Rota de modelos",
-      "routeTypeProvider": "Rota de provedores",
+      "routeTypeModel": "Rota personalizada",
+      "routeTypeProvider": "Provedor combinado",
       "switchTypeConfirmTitle": "Trocar o tipo de rota?",
       "switchTypeConfirmDescription": "As fontes já adicionadas serão removidas. O nome, a regra de escolha e as exceções permanecem.",
       "switchTypeConfirmTargetWarning": "As exceções de horário de outras rotas que apontam para esta rota também serão removidas.",
       "switchTypeConfirmAction": "Trocar tipo",
       "pick": "Qual usar",
       "moreStrategies": "Mais opções",
+      "retiredStrategies": "Não é mais oferecido",
       "effort": "Esforço de raciocínio",
       "effortUnset": "Não definido",
       "effortHint": "Se o modelo escolhido não oferecer suporte a este nível, ele roda com o próprio padrão.",
@@ -24180,11 +24414,11 @@
       "sourcesEmpty": "Modelos diferentes podem ficar juntos · A tarefa mostra qual foi usado · Adicione abaixo um modelo conectado",
       "sourcesEmptyMerged": "Ainda não há fontes. Adicione abaixo um provedor conectado.",
       "sourcesFull": "Uma rota aceita até {{count}} fontes.",
-      "addSource": "Adicionar rota de modelos",
+      "addSource": "Adicionar modelo",
       "chooseModel": "Escolher um modelo",
+      "editSource": "Editar origem",
+      "duplicateSource": "Esta rota já contém esta combinação de origem, modelo e mecanismo.",
       "notConnected": "Sem conexão",
-      "moveUp": "Mover para cima",
-      "moveDown": "Mover para baixo",
       "remove": "Remover desta rota",
       "useSource": "Permitir que esta rota use {{name}}",
       "try": {
@@ -24231,10 +24465,22 @@
     },
     "overview": {
       "mapTitle": "Como as novas tarefas escolhem um modelo",
-      "mapDescription": "Da esquerda para a direita: a rota que uma nova tarefa segue e a fonte em que ela termina. Clique em uma rota para alterá-la.",
+      "mapDescription": "Da esquerda para a direita: a rota que uma nova tarefa segue, a fonte em que ela termina e, quando essa fonte abrange vários computadores ou contas, o computador e a conta que ela recebe. Clique em uma rota para alterá-la.",
       "columnSources": "Fontes",
+      "columnComputers": "Computadores",
+      "columnAccounts": "Contas",
       "columnEmpty": "Nenhuma ainda",
       "openRoute": "Abrir a rota “{{name}}”",
+      "openProvider": "Abrir as configurações do provedor {{name}}",
+      "balance": {
+        "average": "{{percent}}% restante em média",
+        "left": "Cota restante",
+        "payg": "Por uso",
+        "paygNote": "Cobrança por uso, sem cota de assinatura",
+        "unreadable": "Não é possível ler a cota",
+        "off": "Fora de uso",
+        "memberNote": "{{name}}: {{note}}"
+      },
       "recentTitle": "Escolhas recentes",
       "recentEmpty": "Nenhuma tarefa usou uma rota ainda.",
       "keptOriginal": "Nada nela estava disponível, então a tarefa manteve o modelo que você tinha escolhido.",
@@ -24242,7 +24488,8 @@
       "latest": "O caminho que a última tarefa seguiu"
     },
     "switchOffer": {
-      "action": "Continuar com {{model}}"
+      "action": "Continuar com {{model}}",
+      "failed": "Não foi possível trocar para {{model}}. A tarefa continua no modelo atual."
     },
     "auto": {
       "accounts_one": "{{count}} conta",
@@ -24251,11 +24498,10 @@
       "computers_one": "{{count}} computador",
       "computers_many": "{{count}} computadores",
       "computers_other": "{{count}} computadores",
-      "pickFor": "Estratégia de {{name}}",
       "hiddenTag": "Oculta",
       "show": "Mostrar no seletor de modelos",
-      "assignedBy": "Novas tarefas são atribuídas por “{{strategy}}”",
-      "adjust": "Ajustar em Roteamento inteligente"
+      "routedAccounts": "Cada uma destas contas é uma fonte própria na rota “{{route}}” do roteamento inteligente: qual é usada e em que ordem se define lá.",
+      "viewInRouting": "Ver em Roteamento inteligente"
     },
     "sources": {
       "models_one": "{{count}} modelo",
@@ -24265,16 +24511,24 @@
       "chooseProvider": "Escolher um provedor",
       "removeAria": "Remover {{name}} desta rota",
       "note": "As rotas automáticas acompanham seus provedores conectados. Não é possível adicionar nem remover membros, mas você pode reordená-los, definir pesos, desativar um deles, mudar a estratégia ou ocultar a rota.",
-      "providers_one": "{{count}} provedor",
-      "providers_many": "{{count}} provedores",
-      "providers_other": "{{count}} provedores",
-      "addWhole": "Adicionar rota de provedores",
-      "addWholeHint": "Todos os modelos dele entram nesta rota. No seletor de modelos, a rota funciona como um provedor: escolha um modelo como sempre e a rota decide qual membro o executa.",
-      "addModelHint": "Adicione um modelo de um provedor. Ao escolher esta rota, uma dessas fontes é escolhida pela estratégia."
+      "addWhole": "Adicionar provedor",
+      "addWholeHint": "Combine vários provedores, contas ou computadores em um só: escolha um modelo como sempre e a rota decide qual deles o executa.",
+      "addModelHint": "Reúna vários modelos específicos; a rota escolhe um para usar.",
+      "shownModels": "Modelos exibidos",
+      "shownModelsNote": "Estes interruptores só decidem se um modelo aparece no seletor de modelos. Por padrão, seguem os membros: se algum membro exibe o modelo, ele é exibido aqui. As mudanças feitas aqui valem só para esta rota e as configurações dos membros não mudam; as tarefas que já usam um modelo não exibido continuam funcionando.",
+      "showModel": "Exibir {{name}} nesta rota",
+      "memberHidden": "Não exibido no provedor",
+      "stoppedModels": "Modelos desativados",
+      "stoppedModelsNote": "Estes modelos estão desativados nas páginas de provedor dos membros, então esta rota não pode usá-los. Para recuperar um, ative-o na página desse provedor.",
+      "stoppedTag": "Desativado",
+      "sameModelsNamed": "Somente {{models}}",
+      "sameModelsCount_one": "Somente {{count}} modelo correspondente",
+      "sameModelsCount_many": "Somente {{count}} modelos correspondentes",
+      "sameModelsCount_other": "Somente {{count}} modelos correspondentes"
     },
     "kinds": {
-      "byModel": "Por modelo",
-      "byProvider": "Por provedor"
+      "byModel": "Rotas personalizadas",
+      "byProvider": "Provedores combinados"
     },
     "buddies": {
       "title": "Modelos dos parceiros",
@@ -24301,7 +24555,7 @@
     "turnSwitch": {
       "preflightUnavailable": "Fonte atual indisponível ou sem cota; trocada antes de enviar",
       "imageInput": "A mensagem tem imagens; trocado para uma fonte com visão",
-      "cacheExpired": "Janela de cache expirada; fonte reescolhida pela estratégia da rota"
+      "cacheExpired": "Tarefa retomada após uma longa pausa; fonte reescolhida pela rota"
     }
   },
   "projectSettings": {

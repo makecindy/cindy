@@ -64,7 +64,7 @@ import {
   botGroupQuoteAttachmentName, botGroupQuoteExcerpt, botGroupQuoteFromMessage, buildBotGroupQuoteCard, readBotGroupQuote, readBotGroupQuoteCard, type BotGroupQuoteView,
   readBotGroupTaskCard, readBotGroupLiveTaskCard, botGroupMessageSummaryText, botGroupProcessCard, readBotGroupProcessCard,
   readBotGroupCapabilityNotice, buildBotGroupCapabilityNotice, type BotGroupCapabilityNoticeCode,
-  BOT_GROUP_ASSISTANT_AVATAR, BOT_GROUP_ASSISTANT_NAME, botGroupAssistantClientId, botGroupCardTaskClientId, readBotGroupAssistantNotice, groupAssistantNoticeCode,
+  BOT_GROUP_ASSISTANT_AVATAR, BOT_GROUP_ASSISTANT_NAME, botGroupAssistantClientId, botGroupCardTaskClientId, readBotGroupAssistantNotice, groupAssistantNoticeCode, groupAssistantNoticeReason,
   isBotGroupAssistantNoticeHidden, isBotGroupAssistantWaitPrivate, isBotGroupAssistantDeviceWait, type BotGroupAssistantDeviceWait,
 } from '../../shared/botGroupChat.js';
 import type { BotGroupChatService, BotGroupChatServiceDeps, BotGroupLaneTerminal, BotGroupPreparedAttachments } from './botGroupChatService.js';
@@ -163,6 +163,8 @@ interface Running {
   /** The conversation this turn answers in (see executionLane); unknown until its source is read. */
   lane?: string;
   laneLookup?: Promise<void>;
+  laneLookupFailures?: number;
+  laneLookupAfter?: number;
   replyQuote?: { messageId: string; members: Member[]; multiple: boolean };
   attachmentAfter?: string;
   /** The group's Cindy answered with this computer's model instead of the selected one: said once, before the reply. */
@@ -735,6 +737,23 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   const queuedHints = new Map<string, Map<string, WorkHint>>();
   /** When each busy companion's own rooms are next re-read for work its realtime notices missed. */
   const laneSweeps = new Map<string, number>();
+  /**
+   * The group's Cindy only (bot-group-chat.md §9): every computer of the account hears of its work,
+   * but the server hands each group's requests only to that member's chosen computer, so an empty
+   * claim by execution ID is common and tells neither "not yet" nor "never". Such an execution keeps
+   * its notice and is asked again on the work-request failure ladder (2 s doubling to 60 s, as in
+   * `chatWorkPolling`), from notices and room sweeps alike. Companions claim only on their home
+   * computer, where an empty claim is rare, and keep the immediate retry. `lane` is the conversation
+   * found when it was refused, so the order check below needs no extra reads.
+   */
+  const emptyAssistantClaims = new Map<string, { failures: number; retryAt: number; roomId: string; lane: string }>();
+  /**
+   * The group's Cindy's claims by execution ID still on their way. A notice for the room, or naming
+   * the execution, that arrives meanwhile is newer than the answer may be (the member may have chosen
+   * this computer since): an empty answer then counts as a refusal but leaves the execution due.
+   * Entries live only while the request does.
+   */
+  const assistantClaimsInFlight = new Map<string, { roomId: string; noticed: boolean }>();
   const metadata = new Map<string, Promise<void>>();
   /**
    * Followed room scopes, each with the newest cursor this process has read or acked. It only
@@ -1594,6 +1613,15 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
               for (const change of changes) {
                 const value = change as { entityId?: unknown; data?: { botId?: unknown } };
                 if (!queuedForThisDevice(change) || typeof value.entityId !== 'string' || typeof value.data?.botId !== 'string') continue;
+                // The group's Cindy adds no hint from the room stream (it carries other members' requests too),
+                // but its own execution waiting out an empty claim is asked again at once, without restarting the ladder.
+                if (value.data.botId === assistantActorId) {
+                  const backoff = emptyAssistantClaims.get(value.entityId);
+                  if (backoff) backoff.retryAt = 0;
+                  const flight = assistantClaimsInFlight.get(value.entityId);
+                  if (flight) flight.noticed = true;
+                  continue;
+                }
                 // Only companions this installation claims for: other notices would never be read.
                 const botActor = actors.find(a => a.id === value.data!.botId);
                 if (!botActor || !claimable(botActor)) continue;
@@ -1613,8 +1641,21 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
                 for (const hint of change.data.work) {
                   if (!id.safeParse(hint?.botId).success || !id.safeParse(hint?.conversationId).success) continue;
                   noteUnresolvedWork(hint.botId, hint.conversationId);
-                  // The group's Cindy has no actor of ours: a notice for it just looks for work now.
-                  if (hint.botId === assistantActorId) { targets.push(hint.botId); continue; }
+                  // The group's Cindy has no actor of ours. This stream carries only this account's own
+                  // requests, so its room is noted as a companion's is: while Cindy is busy in another
+                  // conversation only noted rooms are read (#10454). Noted only while it is polled here.
+                  if (hint.botId === assistantActorId) {
+                    if (boundAssistantDevice && selfId) {
+                      const hints = queuedHints.get(hint.botId) ?? new Map<string, WorkHint>();
+                      hints.set(`room:${hint.conversationId}`, { roomId: hint.conversationId });
+                      queuedHints.set(hint.botId, hints);
+                      // A new notice (such as after the member chose this computer) asks again at once,
+                      // without restarting the ladder: repeated notices cost one claim each.
+                      for (const entry of emptyAssistantClaims.values()) if (entry.roomId === hint.conversationId) entry.retryAt = 0;
+                      for (const flight of assistantClaimsInFlight.values()) if (flight.roomId === hint.conversationId) flight.noticed = true;
+                    }
+                    targets.push(hint.botId); continue;
+                  }
                   const bot = actors.find(actor => actor.id === hint.botId);
                   if (!bot || !claimable(bot)) continue;
                   const hints = queuedHints.get(bot.id) ?? new Map<string, WorkHint>();
@@ -1844,17 +1885,23 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
    * What this account sees of a room's messages: the group Cindy's computer notices speak only to
    * their requester, who gets an unbound one as a card above the composer (bot-group-chat.md 第 9 节).
    */
-  function shownMessages<T extends Message>(messages: T[], members: readonly Member[]): T[] {
+  function shownMessages<T extends Message>(messages: T[], members: readonly Member[], assistantDeviceId?: string | null): T[] {
     return messages.filter(m => {
       const notice = assistantNoticeOf(m, members);
-      return !notice || !isBotGroupAssistantNoticeHidden(notice, selfId);
+      if (!notice) return true;
+      if (!isBotGroupAssistantNoticeHidden({ ...notice, reason: groupAssistantNoticeReason(notice, assistantDeviceId) }, selfId)) return true;
+      // A notice the server marked unbound is always the requester's card. A reason inferred from
+      // the room is only kept visible for its own requester, and only when this client cannot offer
+      // the choice: someone else's notice never enters this account's view, and a server that
+      // advertises the capability gets the composer card instead.
+      return notice.requesterId === selfId && notice.reason === undefined && !boundAssistantDevice;
     });
   }
   function shownSnapshot<T extends Snapshot>(s: T): T {
-    const messages = shownMessages(s.messages, s.members);
+    const messages = shownMessages(s.messages, s.members, s.room.assistant_device_id ?? null);
     return messages.length === s.messages.length ? s : { ...s, messages };
   }
-  function messageView(m: Message, members: Member[], ownerMembers: readonly Member[] = members): BotGroupMessageView {
+  function messageView(m: Message, members: Member[], ownerMembers: readonly Member[] = members, assistantDeviceId?: string | null): BotGroupMessageView {
     // Only the server-owned origin establishes a system event. A user-supplied
     // card with the same namespace must remain an ordinary chat message.
     if (m.origin === 'system') {
@@ -1877,12 +1924,14 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const member = members.find(member => member.id === m.authorId);
     // The server's notice that the requester had no computer online for the group's Cindy.
     const assistantNotice = member && isAssistant(member) ? readBotGroupAssistantNotice(m) : null;
+    // An older server omits `reason`; the room's own binding says whether a choice is needed.
+    const noticeReason = assistantNotice ? groupAssistantNoticeReason(assistantNotice, assistantDeviceId) : undefined;
     const spokeFor = (actorId: string | null | undefined, fallback?: string) => {
       const person = actorId ? members.find(candidate => candidate.id === actorId) : undefined;
       return person ? memberName(person, ownerMembers) : fallback?.trim() || '';
     };
     // An unbound notice never reaches a view (shownMessages): its requester gets the composer card instead.
-    if (assistantNotice) return { id: m.id, sequence: Number(m.seq), serverSequence: m.seq, kind: 'notice', capabilityNoticeCode: groupAssistantNoticeCode(assistantNotice.reason),
+    if (assistantNotice) return { id: m.id, sequence: Number(m.seq), serverSequence: m.seq, kind: 'notice', capabilityNoticeCode: groupAssistantNoticeCode(noticeReason),
       authorKind: 'bot', isSelf: false, authorBotId: m.authorId,
       authorName: spokeFor(assistantNotice.requesterId ?? m.actingFor?.actorId, m.actingFor?.name),
       content: displayText(m), threadRootId: m.threadRootId, replyCount: m.replyCount ?? 0, reactions: m.reactions ?? [], mentions: { all: false, botIds: [] },
@@ -1963,7 +2012,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       const existing = knownById.get(m.id);
       if (!existing || (m.revision ?? 0) >= (existing.revision ?? 0)) knownById.set(m.id, m);
     }
-    const known = shownMessages([...knownById.values()], s.members);
+    const known = shownMessages([...knownById.values()], s.members, s.room.assistant_device_id ?? null);
     const rootIds = new Set<string>();
     const priorityRootIds = new Set<string>();
     const repliesByRoot = new Map<string, Map<string, Message>>();
@@ -2299,9 +2348,9 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     for (const view of views) if (view.isSelf && view.kind !== 'notice' && !view.deleted && view.serverSequence)
       view.readByOthers = isReadByOthers(view.serverSequence, view.threadRootId, positions);
   }
-  async function messageViews(roomId: string, messages: Message[], members: Member[], ownerMembers: readonly Member[] = members) {
+  async function messageViews(roomId: string, messages: Message[], members: Member[], ownerMembers: readonly Member[] = members, assistantDeviceId?: string | null) {
     return messages.map(message => {
-      const view = messageView(message, members, ownerMembers);
+      const view = messageView(message, members, ownerMembers, assistantDeviceId);
       for (const block of message.content) if (!message.deleted && block.type === 'media' && block.mediaId) {
         const name = attachmentName(block);
         const parsed = id.safeParse(block.mediaId);
@@ -2370,7 +2419,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     });
     if (!messages.length) return;
     const threadVersion = threads.version(roomId);
-    const views = await messageViews(roomId, messages, snapshot.members);
+    const assistantDeviceId = snapshot.room.assistant_device_id ?? null;
+    const views = await messageViews(roomId, shownMessages(messages, snapshot.members, assistantDeviceId), snapshot.members, snapshot.members, assistantDeviceId);
     // The check belongs to the message as it is pushed, not to a later full read of the room.
     markReadByOthers(views, readPositions(roomId, snapshot, messages));
     await decorateThreads(roomId, views, messages, [...known, ...snapshot.messages], snapshot.members, false);
@@ -2458,10 +2508,10 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       const page = await pageRead;
       const executionFailures = await failureSnapshot(i.groupId, members, [...(i.sourceMessageIds ?? []), root.id, ...page.map(m => m.id)]);
       const projection = await cache?.projection<Message>(i.groupId, i.sourceMessageIds ?? []);
-      const rootViews = await messageViews(i.groupId, [root], members);
+      const rootViews = await messageViews(i.groupId, [root], members, members, s.room.assistant_device_id ?? null);
       await decorateThreads(i.groupId, rootViews, [root], page, members, false);
-      const replies = await messageViews(i.groupId, shownMessages([...page].reverse(), members), members);
-      const messageUpdates = projection ? await messageViews(i.groupId, shownMessages(projection.messages.filter(m => m.threadRootId === i.rootId), members), members) : undefined;
+      const replies = await messageViews(i.groupId, shownMessages([...page].reverse(), members, s.room.assistant_device_id ?? null), members, members, s.room.assistant_device_id ?? null);
+      const messageUpdates = projection ? await messageViews(i.groupId, shownMessages(projection.messages.filter(m => m.threadRootId === i.rootId), members, s.room.assistant_device_id ?? null), members, members, s.room.assistant_device_id ?? null) : undefined;
       const positions = readPositions(i.groupId, s, [root, ...page, ...(projection?.messages ?? [])]);
       for (const views of [rootViews, replies, messageUpdates ?? []]) markReadByOthers(views, positions);
       const retry = () => {
@@ -2541,7 +2591,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const savedPage = previous?.revision === revision && previous.page?.query === query.toString() ? previous.page : undefined;
     // The server's page, for its cursor and length; `page` is what this account sees of it.
     const fullPage = summaryOnly ? s.messages : savedPage?.messages ?? await (messagesRead ?? readMessages());
-    const page = shownMessages(fullPage, s.members);
+    const page = shownMessages(fullPage, s.members, s.room.assistant_device_id ?? null);
     // Start downloading authorized page media immediately instead of waiting for executions/plans/failures.
     if (!summaryOnly) prefetchMessageMedia(roomId, page);
     const ownerMembers = direct ? [] : s.members;
@@ -2639,9 +2689,9 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const deciding = planning.get(roomId);
     if (deciding) speakers.push({ botId: deciding.botId, sessionId: null, activity: 'planning', isSelfRequested: true, sourceMessageId: deciding.sourceMessageId, threadRootId: null, timelineAt: deciding.timelineAt, ...speakerRequesterName(deciding.botId, selfId) });
     // Sidebar refresh must not download every attachment in every group's history.
-    const messages = summaryOnly ? [] : await messageViews(roomId, page, s.members, ownerMembers);
+    const messages = summaryOnly ? [] : await messageViews(roomId, page, s.members, ownerMembers, s.room.assistant_device_id ?? null);
     const projection = !summaryOnly ? await history()?.projection<Message>(roomId, o.sourceMessageIds ?? []) : undefined;
-    const messageUpdates = projection ? await messageViews(roomId, shownMessages(projection.messages, s.members), s.members, ownerMembers) : undefined;
+    const messageUpdates = projection ? await messageViews(roomId, shownMessages(projection.messages, s.members, s.room.assistant_device_id ?? null), s.members, ownerMembers, s.room.assistant_device_id ?? null) : undefined;
     // The messages on screen, not only the snapshot's newest 100, so a receipt for an older one still refreshes it.
     const positions = readPositions(roomId, s, [...page, ...(projection?.messages ?? [])]);
     for (const views of [messages, messageUpdates ?? []]) markReadByOthers(views, positions);
@@ -2668,11 +2718,15 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     // The sidebar never resolves shares: it names the sharer and never quotes the card's text.
     const lastIsShare = !!last && !!readBotGroupThreadShareCard(last);
     const mainRead = s.reads?.find(read => read.thread_key === 'main');
-    const assistantComputers = s.assistantComputers?.map(device =>
+    // The snapshot's list is server-authoritative, but a server that has the group's Cindy may still
+    // omit it (mixed replicas / staged rollout). That group still needs a computer: start from the
+    // server's list, or from this one, so the choice never becomes a dead end.
+    const listed = s.assistantComputers ?? ((assistantActorId || s.members.some(isAssistant)) ? [] : undefined);
+    const assistantComputers = listed?.map(device =>
       device.id === selfDeviceId && device.name === device.id ? { ...device, name: hostname() || device.name } : device);
     if (assistantComputers && selfDeviceId && !assistantComputers.some(device => device.id === selfDeviceId))
       assistantComputers.unshift({ id: selfDeviceId, name: hostname() || selfDeviceId });
-    return { ...(!direct && boundAssistantDevice && assistantComputers ? { assistantComputers, assistantDeviceId: s.room.assistant_device_id ?? null } : {}), conversationKind: direct ? 'direct' : 'group', serverBacked: true, supportsPersonalMentionHistory: !direct && supportsPersonalMentionHistory, reactionRevision: reactionRevisions.get(roomId)?.room ?? runtimeReactionRevision, reactionRevisions: { ...reactionRevisions.get(roomId)?.messages }, supportsGroupLeave: !direct, supportsDissolve: !direct && supportsDissolve, supportsListRemoval, supportsMemberAvatar: !direct && supportsMemberAvatar, ...(!direct && supportsMessageReaders ? { supportsMessageReaders: true } : {}), supportsNotificationSettings: !direct && supportsNotificationSettings, ...(!direct && supportsNotificationSettings && s.reads ? chatGroupNotificationPreference(s.room, mainRead) : {}), supportsMemberInvites: !direct && supportsMemberInvites, allowMemberInvites: !direct && s.room.allow_member_invites === true, supportsMemberMentionAll: !direct && supportsMemberMentionAll, allowMemberMentionAll: !direct && s.room.allow_member_mention_all === true, supportsMentionAudiences: !direct && supportsMentionAudiences, allowMentionAllBots: !direct && s.room.allow_mention_all_bots === true, dissolvedAt: s.room.dissolved_at ?? null, migrationPending: [...upgradeErrors.keys()].some(source => upgradedGroups.get(source) === roomId), archived: s.room.archived, selfActorId: selfId, topic: s.room.topic, description: s.room.description, revision: s.room.revision, canInvite: !direct && !s.room.archived && !s.room.dissolved_at && !!invitationActor(s), canStopAll: false, supportsOwnedStop: true, ...(!direct && independentReplies ? { independentReplies: true } : {}), ...(!direct && singleSpeaker ? { singleSpeaker: true, ...(!independentReplies ? { supportsDivision: true } : {}) } : {}), id: s.room.id, name: direct ? s.members.filter(m => m.state === 'joined' && m.id !== selfId).map(member => memberName(member, [])).join(', ') || s.room.name : s.room.name, ...(!direct && s.room.org_name ? { orgName: s.room.org_name } : {}), ...(!direct && s.room.external === true ? { external: true } : {}), replyMode: s.room.response_mode, speakingMode: s.room.speaking_mode,
+    return { ...(!direct && boundAssistantDevice && assistantComputers?.length ? { assistantComputers, assistantDeviceId: s.room.assistant_device_id ?? null } : {}), conversationKind: direct ? 'direct' : 'group', serverBacked: true, supportsPersonalMentionHistory: !direct && supportsPersonalMentionHistory, reactionRevision: reactionRevisions.get(roomId)?.room ?? runtimeReactionRevision, reactionRevisions: { ...reactionRevisions.get(roomId)?.messages }, supportsGroupLeave: !direct, supportsDissolve: !direct && supportsDissolve, supportsListRemoval, supportsMemberAvatar: !direct && supportsMemberAvatar, ...(!direct && supportsMessageReaders ? { supportsMessageReaders: true } : {}), supportsNotificationSettings: !direct && supportsNotificationSettings, ...(!direct && supportsNotificationSettings && s.reads ? chatGroupNotificationPreference(s.room, mainRead) : {}), supportsMemberInvites: !direct && supportsMemberInvites, allowMemberInvites: !direct && s.room.allow_member_invites === true, supportsMemberMentionAll: !direct && supportsMemberMentionAll, allowMemberMentionAll: !direct && s.room.allow_member_mention_all === true, supportsMentionAudiences: !direct && supportsMentionAudiences, allowMentionAllBots: !direct && s.room.allow_mention_all_bots === true, dissolvedAt: s.room.dissolved_at ?? null, migrationPending: [...upgradeErrors.keys()].some(source => upgradedGroups.get(source) === roomId), archived: s.room.archived, selfActorId: selfId, topic: s.room.topic, description: s.room.description, revision: s.room.revision, canInvite: !direct && !s.room.archived && !s.room.dissolved_at && !!invitationActor(s), canStopAll: false, supportsOwnedStop: true, ...(!direct && independentReplies ? { independentReplies: true } : {}), ...(!direct && singleSpeaker ? { singleSpeaker: true, ...(!independentReplies ? { supportsDivision: true } : {}) } : {}), id: s.room.id, name: direct ? s.members.filter(m => m.state === 'joined' && m.id !== selfId).map(member => memberName(member, [])).join(', ') || s.room.name : s.room.name, ...(!direct && s.room.org_name ? { orgName: s.room.org_name } : {}), ...(!direct && s.room.external === true ? { external: true } : {}), replyMode: s.room.response_mode, speakingMode: s.room.speaking_mode,
       // Another member's private wait is not this account's to answer; its own still asks for attention.
       teammateActivity: teammateChatActivity({ executions: executions.filter(e => !isBotGroupAssistantWaitPrivate(waitInput(e), selfId)), plans: serverPlans, planning: !!deciding,
         archived: s.room.archived, lastMessageAt: last ? Date.parse(last.createdAt) : 0 }),
@@ -4302,11 +4356,13 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const source = await readMessage(room, execution.source_message_id, work);
     return source?.threadRootId ? `${room}:thread:${source.threadRootId}` : `${room}:main`;
   }
-  /** Reads a turn's conversation once at a time; a failed read is tried again on the next claim pass. */
+  /** Keep a failed lane lookup local to this turn and retry with bounded backoff. */
   function resolveLane(run: Running) {
-    if (run.lane || run.laneLookup) return;
-    run.laneLookup = executionLane(run.execution).then(value => { run.lane = value; }, () => undefined)
-      .finally(() => { run.laneLookup = undefined; });
+    if (run.lane || run.laneLookup || Date.now() < (run.laneLookupAfter ?? 0)) return;
+    run.laneLookup = executionLane(run.execution).then(value => { run.lane = value; }, () => {
+      const failures = run.laneLookupFailures = (run.laneLookupFailures ?? 0) + 1;
+      run.laneLookupAfter = Date.now() + Math.min(60_000, 2_000 * 2 ** Math.min(failures - 1, 5));
+    }).finally(() => { run.laneLookup = undefined; });
   }
   const runsOf = (botId: string) => [...running.values()].filter(run => run.execution.bot_id === botId);
   /**
@@ -4348,22 +4404,44 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     return claimed;
   }
 
+  /** Drops the empty-claim backoff of a room's executions, except those still queued in `keep`. */
+  function forgetEmptyAssistantClaims(roomId: string, keep?: ReadonlySet<string>) {
+    for (const [executionId, entry] of emptyAssistantClaims)
+      if (entry.roomId === roomId && !keep?.has(executionId)) emptyAssistantClaims.delete(executionId);
+  }
+  function noteEmptyAssistantClaim(executionId: string, roomId: string, lane: string, noticed: boolean) {
+    const failures = (emptyAssistantClaims.get(executionId)?.failures ?? 0) + 1;
+    // Re-inserted, so the first entry is the one longest without a new refusal.
+    emptyAssistantClaims.delete(executionId);
+    emptyAssistantClaims.set(executionId, { failures, roomId, lane,
+      retryAt: noticed ? 0 : Date.now() + Math.min(60_000, 2_000 * 2 ** Math.min(failures - 1, 5)) });
+    if (emptyAssistantClaims.size <= 1000) return;
+    // Over the bound, the evicted execution loses its notice as well. It is asked again only when its
+    // room is read for another reason (a notice, a sweep), once, and then starts the ladder anew.
+    const evicted = emptyAssistantClaims.keys().next().value!;
+    emptyAssistantClaims.delete(evicted);
+    queuedHints.get(assistantActorId!)?.delete(evicted);
+  }
   /**
    * A busy companion takes only work in its other conversations: a turn in a Thread never waits for
    * one in the main timeline or another Thread, while turns in one conversation stay in order. The
    * server offers the oldest work first, so this names each execution it may take.
    */
   async function claimBesideRuns(actorId: string, runs: Running[], mayRequest: () => boolean = () => true) {
+    const assistant = !!assistantActorId && actorId === assistantActorId;
     const lanes = new Set(runs.map(run => run.lane));
     const hints = queuedHints.get(actorId) ?? new Map<string, WorkHint>();
     const rooms = new Set([...hints.values()].map(hint => hint.roomId));
+    const swept = new Set<string>();
     if (Date.now() >= (laneSweeps.get(actorId) ?? 0)) {
       laneSweeps.set(actorId, Date.now() + LANE_SWEEP_MS);
-      for (const run of runs) rooms.add(run.execution.conversation_id);
+      for (const run of runs) { rooms.add(run.execution.conversation_id); swept.add(run.execution.conversation_id); }
     }
     for (const room of [...rooms].sort()) {
       if (!mayRequest()) return;
       const observed = [...hints].filter(([, hint]) => hint.roomId === room);
+      // Only notices still waiting out an empty claim: nothing to ask this room yet.
+      if (assistant && !swept.has(room) && observed.every(([key]) => Date.now() < (emptyAssistantClaims.get(key)?.retryAt ?? 0))) continue;
       const retireHint = (key: string, hint: WorkHint) => { if (hints.get(key) === hint) hints.delete(key); };
       let rows: Execution[];
       try {
@@ -4372,12 +4450,14 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         // Left or removed from the room: its notices can never be taken, and the next rooms still are.
         if (!(error instanceof ChatResponseError) || ![403, 404, 410].includes(error.status)) throw error;
         for (const [key, hint] of observed) retireHint(key, hint);
+        if (assistant) forgetEmptyAssistantClaims(room);
         continue;
       }
       // The group's Cindy runs here only for this account's own requests; others' are not ours to claim.
       const queued = rows.filter(row => row.bot_id === actorId && row.status === 'queued'
         && (actorId !== assistantActorId || row.requester_id === selfId))
         .sort((a, b) => (a.created_at ?? '').localeCompare(b.created_at ?? '') || a.id.localeCompare(b.id));
+      if (assistant) forgetEmptyAssistantClaims(room, new Set(queued.map(row => row.id)));
       // A notice is dropped once its work is no longer queued, or once it waits behind a turn in
       // its own conversation (that room is re-read anyway). A failed read or claim keeps it for the next pass.
       // Convert a room hint to actual pending executions before dropping it.
@@ -4385,18 +4465,34 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       if (observed.some(([key]) => key === `room:${room}`))
         for (const row of queued) if (!hints.has(row.id)) hints.set(row.id, { roomId: room });
       for (const [key, hint] of observed) if (!queued.some(row => row.id === key)) retireHint(key, hint);
+      // The group's Cindy waits out an earlier empty claim and keeps the notice (see `emptyAssistantClaims`),
+      // but never lets a newer request of the same conversation go first: an older one still waiting is
+      // asked just before it, as without the backoff.
+      const checkedAt = Date.now();
+      const waiting: Execution[] = [];
       for (const row of queued) {
         if (!mayRequest()) return;
+        if (assistant && checkedAt < (emptyAssistantClaims.get(row.id)?.retryAt ?? 0)) { waiting.push(row); continue; }
         let lane: string;
         try { lane = await executionLane(row, true); } catch { continue; }
         if (lanes.has(lane)) { hints.delete(row.id); continue; }
-        // A claim failure (such as a rate limit) is reported to the poll, and keeps the notice.
-        if (!mayRequest()) return;
-        const execution = await claim(actorId, row.id);
-        if (!execution) continue;
-        hints.delete(row.id);
-        lanes.add(lane);
-        void runExecution(execution, lane);
+        for (const candidate of [...waiting.filter(older => emptyAssistantClaims.get(older.id)?.lane === lane), row]) {
+          if (lanes.has(lane)) { if (candidate === row) hints.delete(row.id); break; }
+          // Each execution is asked at most once per pass.
+          if (candidate !== row) waiting.splice(waiting.indexOf(candidate), 1);
+          // A claim failure (such as a rate limit) is reported to the poll, and keeps the notice.
+          if (!mayRequest()) return;
+          const flight = { roomId: room, noticed: false };
+          if (assistant) assistantClaimsInFlight.set(candidate.id, flight);
+          let execution: Execution | null;
+          try { execution = await claim(actorId, candidate.id); }
+          finally { if (assistantClaimsInFlight.get(candidate.id) === flight) assistantClaimsInFlight.delete(candidate.id); }
+          if (!execution) { if (assistant) noteEmptyAssistantClaim(candidate.id, room, lane, flight.noticed); continue; }
+          emptyAssistantClaims.delete(candidate.id);
+          hints.delete(candidate.id);
+          lanes.add(lane);
+          void runExecution(execution, lane);
+        }
       }
     }
     if (!hints.size && queuedHints.get(actorId) === hints) queuedHints.delete(actorId);
@@ -4435,6 +4531,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     accept: execution => {
       laneSweeps.delete(execution.bot_id);
       queuedHints.get(execution.bot_id)?.delete(execution.id);
+      emptyAssistantClaims.delete(execution.id);
       void runExecution(execution);
     },
     empty: actorId => { queuedHints.delete(actorId); },
@@ -4732,7 +4829,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         return {};
       }
       if (action.type === 'assistantDevice') {
-        if (!boundAssistantDevice) throw new Error('CHAT_UNAVAILABLE');
+        // The server validates the binding and the account's device; a stale /me capability must
+        // not turn the one action that unblocks the request into a client-side refusal.
         await api(`/conversations/${target}/assistant-device`, 'POST', { operationId: randomUUID(), deviceId: action.deviceId });
         membershipChanged(target);
         return {};

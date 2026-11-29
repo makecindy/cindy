@@ -35,6 +35,7 @@ import { readTaskResultsForReply } from '../botTaskReplyResults.js';
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { AutoResumeBookkeeping } from '../maker-ipc/autoResumeBookkeeping.js';
 import { createSessionBindingLifecycle } from '../maker-ipc/sessionBindingLifecycle.js';
 
 it.each([false, true])('retires old native items on same-kind instance replacement (buffered=%s)', async buffered => {
@@ -3863,6 +3864,46 @@ describe('consumeLastAssistantPersistId(per-turn 费用挂载的目标消息追�
 });
 
 describe('onTurnErrorEvent — terminal error 持久化', () => {
+  it.each([
+    ['immediate', 'turn_no_event_timeout'],
+    ['provider-switch', 'bridge_turn_no_event_timeout'],
+    ['auto-resume', 'turn_no_event_timeout'],
+    ['auto-resume', 'turn-failed'],
+    ['immediate', 'turn-failed'],
+  ])('persists bounded watchdog diagnostics through %s for %s', async (path, reason) => {
+    const data = {
+      message: 'interrupted', reason, turnStallMs: 2700000, msSinceLastEvent: 2700004,
+      lastEventType: 'status', activeToolCount: 8,
+      activeToolIds: ['call_1', 'sk-syntheticexample', '/private/file', 'x'.repeat(1024), 'call_5', 'call_6'],
+      toolInput: 'private prompt',
+    };
+    const expected = reason === 'turn-failed' ? { message: data.message, reason } : {
+      message: data.message, reason, turnStallMs: 2700000, msSinceLastEvent: 2700004,
+      lastEventType: 'status', activeToolCount: 8,
+      activeToolIds: ['call_1', '[REDACTED_KEY]', 'call_5'],
+    };
+    if (path === 'auto-resume') {
+      const persist = vi.fn(onTurnErrorEvent);
+      const book = new AutoResumeBookkeeping({
+        persistSuppressedError: persist, markOutcome: vi.fn(),
+        rollbackGuardPendingResume: vi.fn(), abandonTakeover: vi.fn(),
+      });
+      book.stashSuppressedError(SESSION, data);
+      data.activeToolIds[0] = 'new turn';
+      book.finalizeSuppressedError(SESSION, { surfaceError: false });
+      expect(persist).toHaveBeenCalledWith(SESSION, expected);
+    } else if (path === 'provider-switch') {
+      const row = captureDeferredTurnError(SESSION, data)!;
+      data.activeToolIds[0] = 'new turn';
+      persistDeferredTurnError(SESSION, row);
+    } else {
+      onTurnErrorEvent(SESSION, data);
+    }
+    await flushWrites();
+    const [, body] = vi.mocked(createMessage).mock.calls[0];
+    expect(body.content).toEqual(expected);
+  });
+
   it('persists only bounded output-limit usage for later history rendering', async () => {
     onTurnErrorEvent(SESSION, { message: 'limit', reason: 'output-limit',
       outputLimit: { outputTokens: 131072, reasoningTokens: 131064, raw: 'discard' } });
@@ -4024,6 +4065,41 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
       expect.objectContaining({ clientId: persistId, role: 'error', content: expect.objectContaining(detail) }),
       expect.anything(),
     );
+  });
+
+  // #10700 / main's stall diagnostics: existing tests cover each separately.
+  // Unit: after a 403 and accepted switch, a backup timeout must persist both
+  // details and the captured diagnostics; the full file ran in 8.67s in this cloud.
+  it('persists model fallback details together with the final timeout diagnostics', async () => {
+    const book = new AutoResumeBookkeeping({
+      persistSuppressedError: onTurnErrorEvent, markOutcome: vi.fn(),
+      rollbackGuardPendingResume: vi.fn(), abandonTakeover: vi.fn(),
+    });
+    book.beginAttempt(SESSION, 1);
+    book.stashSuppressedError(SESSION, { message: 'HTTP 403: sk-syntheticexample' }, 1);
+    book.noteModelGroupSwitch(SESSION, 1, { fromModel: 'Primary', toModel: 'Backup' });
+    book.bindSuppressedErrorToClient(SESSION, 1, 'replacement');
+    expect(book.discardSuppressedErrorForRetry(SESSION, 'replacement')).toBe(true);
+
+    book.beginAttempt(SESSION, 2, 'replacement');
+    const timeout = {
+      message: 'No response', reason: 'turn_no_event_timeout',
+      turnStallMs: 2700000, activeToolCount: 1, activeToolIds: ['call_1'],
+    };
+    book.stashSuppressedError(SESSION, timeout, 2);
+    timeout.activeToolIds[0] = 'later_call';
+    book.finalizeSuppressedError(SESSION, 2, { surfaceBanner: true });
+    await flushWrites();
+
+    expect(createMessage).toHaveBeenCalledOnce();
+    expect(vi.mocked(createMessage).mock.calls[0][1]).toMatchObject({
+      role: 'error',
+      content: {
+        message: 'No response', reason: 'turn_no_event_timeout',
+        turnStallMs: 2700000, activeToolCount: 1, activeToolIds: ['call_1'],
+        modelFallbackDetails: 'Primary: HTTP 403: [REDACTED_KEY]\n\nBackup: No response',
+      },
+    });
   });
 
   it('不同 message 不受 dedup 影响', async () => {

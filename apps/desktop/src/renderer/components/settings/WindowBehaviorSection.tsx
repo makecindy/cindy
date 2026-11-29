@@ -109,6 +109,8 @@ export function WindowBehaviorSection() {
                 <p role="alert">{t(`settings.windowBehavior.loginItem.${loginItem.error}`)}</p>
               ) : loginItem.state?.requiresApproval ? (
                 <p>{t('settings.windowBehavior.loginItem.requiresApproval')}</p>
+              ) : loginItem.state?.unavailableReason === 'installation' ? (
+                <p>{t('settings.windowBehavior.loginItem.installation')}</p>
               ) : loginItem.busy && !loginItem.state ? (
                 <p>{t('settings.windowBehavior.loginItem.loading')}</p>
               ) : null}

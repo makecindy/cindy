@@ -21,6 +21,34 @@
       "completed": "結果を受信しました"
     }
   },
+  "piSubagentControl": {
+    "open": "サブエージェントを操作",
+    "title": "サブエージェント",
+    "loading": "サブエージェントを読み込み中…",
+    "unavailable": "サブエージェント履歴を利用できません",
+    "loadFailed": "サブエージェントを読み込めませんでした",
+    "refreshFailed": "サブエージェントを読み込めませんでした",
+    "overview": "概要",
+    "message": "指示を送る",
+    "status": {
+      "running": "実行中",
+      "completed": "完了",
+      "failed": "失敗",
+      "stopped": "停止済み",
+      "queued": "待機中"
+    },
+    "resumeHint": "このサブエージェントを続行…",
+    "followUpHint": "フォローアップを送る — 完了した結果は上書きされません…",
+    "resume": "サブエージェントを再開",
+    "followUp": "フォローアップを追加",
+    "steer": "現在のツール完了後に修正",
+    "stop": "このタスクを停止",
+    "upgrade": "リモートデバイスのアプリのバージョンが古いため、リモートセッションでこのコマンドは使用できません。対象デバイスの {{appName}} をアップデートしてください。",
+    "controlFailed": "指示を送信できませんでした。サブエージェントが利用可能か確認して再試行してください。",
+    "childEndedControlHint": "このサブエージェントは終了しました。概要または実行中のサブエージェントを選んで指示を送ってください。",
+    "remoteStopUnsupported": "リモートのパソコンの {{appName}} のバージョンが古いため、ここからバックグラウンドタスクを停止できません。アップデート後にもう一度お試しください",
+    "remoteStopUnreachable": "リモートのパソコンが現在応答していないため、バックグラウンドタスクを停止できませんでした。しばらくしてからもう一度お試しください"
+  },
   "renderer": {
     "sourceLocalApp": "ローカルアプリ「{{name}}」から送信",
     "sourceLocalAppId": "アプリ ID：{{id}}",
@@ -286,6 +314,7 @@
     "pendingDelivery": "配信待ち",
     "pendingDeliveryHint": "この端末に保存しました。パソコンからの確認を待っています。",
     "waitingForComputer": "パソコンにつながったら送信",
+    "waitingForPrevious": "前のメッセージを待機中",
     "waitingForNetwork": "ネットワークが戻ったら送信",
     "queued": "順番待ち",
     "retryImage": "この画像を再アップロード",

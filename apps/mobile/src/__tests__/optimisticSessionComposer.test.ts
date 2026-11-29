@@ -27,7 +27,9 @@ describe('mobile optimistic composer while session is not ready', () => {
     const remove = source.slice(source.indexOf('const removeOutboxItem ='), source.indexOf('return { findDurableOutboxRecord'));
     expect(remove).toContain('if (isDurableOutboxUnsent(record))');
     expect(remove).toContain("cleanupOutcome: 'cancelled'");
-    expect(remove).toContain("else await mobileDurableOutbox.update(record, { cancelRequested: true, state: 'confirming' })");
+    expect(remove).toContain('if (unconfirmed) {');
+    expect(remove).toContain('await mobileDurableOutbox.discardUnconfirmed(record)');
+    expect(remove).toContain("await mobileDurableOutbox.update(record, { cancelRequested: true, state: 'confirming' })");
   });
 
   it('waits for committed draft ownership recovery before submitting the visible draft', () => {
@@ -117,14 +119,12 @@ describe('mobile optimistic composer while session is not ready', () => {
 
     expect(helper).toContain('const before = availabilityByDevice.get(deviceId) ?? null;');
     expect(helper).toContain('const after = availabilityByDevice.get(deviceId) ?? null;');
-    expect(helper).toContain('if (before !== after) setPresenceVersion((version) => version + 1);');
     expect(source).not.toContain('presenceAvailableByDeviceRef.current.set');
     // Transport notification behavior is exercised through the real Provider in
     // historyViewProvider.test.tsx, including a reconnect before its reply arrives.
     // The number of mutation callers is not a stable cross-file contract.
     expect(source).toContain('connectionEpochRef.current = ++nextDeviceLinkConnectionEpoch;');
     expect(source).toContain('setConnectionEpoch(connectionEpochRef.current);');
-    expect(source).toContain('setPresenceVersion((n) => n + 1);\n      const presence = updatePresenceAvailability(');
   });
 
   it('lets the app owner obtain authoritative parameters before dispatch, independently of the page', () => {

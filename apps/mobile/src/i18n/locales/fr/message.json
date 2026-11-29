@@ -21,6 +21,34 @@
       "completed": "Résultat reçu"
     }
   },
+  "piSubagentControl": {
+    "open": "Contrôler le sous-Agent",
+    "title": "Sous-Agent",
+    "loading": "Chargement des sous-Agents…",
+    "unavailable": "Historique des sous-Agents indisponible",
+    "loadFailed": "Impossible de charger les sous-Agents",
+    "refreshFailed": "Impossible de charger les sous-Agents",
+    "overview": "Vue d'ensemble",
+    "message": "Envoyer une consigne",
+    "status": {
+      "running": "En cours",
+      "completed": "Terminé",
+      "failed": "Échec",
+      "stopped": "Arrêté",
+      "queued": "En file d'attente"
+    },
+    "resumeHint": "Poursuivre ce sous-Agent…",
+    "followUpHint": "Mettre une suite en file (le résultat renvoyé reste intact)…",
+    "resume": "Reprendre le sous-Agent",
+    "followUp": "Mettre une suite en file",
+    "steer": "Réorienter après les outils en cours",
+    "stop": "Arrêter cette tâche",
+    "upgrade": "La version de l'application sur l'appareil distant est trop ancienne pour prendre en charge cette commande dans les sessions à distance. Veuillez mettre à jour {{appName}} sur cet appareil.",
+    "controlFailed": "Impossible de transmettre la consigne. Vérifiez que le sous-Agent est toujours disponible, puis réessayez.",
+    "childEndedControlHint": "Ce sous-Agent est terminé. Choisissez Vue d'ensemble ou un sous-Agent en cours d'exécution pour envoyer une autre consigne.",
+    "remoteStopUnsupported": "La version de {{appName}} sur l'ordinateur distant est trop ancienne pour arrêter les tâches en arrière-plan depuis ici. Mettez-la à jour et réessayez",
+    "remoteStopUnreachable": "L'ordinateur distant ne répond pas pour le moment : la tâche en arrière-plan n'a donc pas été arrêtée. Réessayez plus tard"
+  },
   "renderer": {
     "sourceLocalApp": "Envoyé par l'app locale « {{name}} »",
     "sourceLocalAppId": "ID de l'app : {{id}}",
@@ -286,6 +314,7 @@
     "pendingDelivery": "En attente de livraison",
     "pendingDeliveryHint": "Message enregistré sur ce téléphone. En attente de confirmation de l’ordinateur.",
     "waitingForComputer": "Envoi au retour de l'ordinateur",
+    "waitingForPrevious": "En attente du message précédent",
     "waitingForNetwork": "Envoi au retour du réseau",
     "queued": "En file d'attente",
     "retryImage": "Renvoyer cette image",

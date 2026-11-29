@@ -21,6 +21,34 @@
       "completed": "Result received"
     }
   },
+  "piSubagentControl": {
+    "open": "Control Subagent",
+    "title": "Subagent",
+    "loading": "Loading Subagents…",
+    "unavailable": "Subagent history is unavailable",
+    "loadFailed": "Could not load Subagents",
+    "refreshFailed": "Could not load Subagents",
+    "overview": "Overview",
+    "message": "Send instruction",
+    "status": {
+      "running": "Running",
+      "completed": "Completed",
+      "failed": "Failed",
+      "stopped": "Stopped",
+      "queued": "Queued"
+    },
+    "resumeHint": "Continue this Subagent…",
+    "followUpHint": "Queue a follow-up — the returned result stays intact…",
+    "resume": "Resume Subagent",
+    "followUp": "Queue follow-up",
+    "steer": "Steer after current tools",
+    "stop": "Stop this task",
+    "upgrade": "The remote device's app version is too old to support this command in remote sessions. Update {{appName}} on that device.",
+    "controlFailed": "The instruction could not be delivered. Check that the Subagent is still available and try again.",
+    "childEndedControlHint": "This child has ended. Choose Overview or a running child to send another instruction.",
+    "remoteStopUnsupported": "The {{appName}} version on the remote computer is too old to stop background tasks from here. Update it and try again",
+    "remoteStopUnreachable": "The remote computer isn't responding right now, so the background task wasn't stopped. Try again later"
+  },
   "renderer": {
     "sourceLocalApp": "Sent by local app “{{name}}”",
     "sourceLocalAppId": "App ID: {{id}}",
@@ -286,6 +314,7 @@
     "pendingDelivery": "Pending delivery",
     "pendingDeliveryHint": "Saved on this phone. Waiting for confirmation from the computer.",
     "waitingForComputer": "Sends when your computer is back",
+    "waitingForPrevious": "Waiting for the previous message",
     "waitingForNetwork": "Sends when you’re back online",
     "queued": "Queued",
     "retryImage": "Upload this image again",
