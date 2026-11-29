@@ -19,7 +19,9 @@ test('checks the release digest before launch and caches one sandbox probe', asy
   }));
   let launches = 0;
   let closes = 0;
-  const inputs = { executablePath, release: { inventory, entry: 'resources/chromium/chrome' } };
+  // A Windows release embeds backslashes in its layout, while its manifest
+  // always records portable paths.
+  const inputs = { executablePath, release: { inventory, entry: String.raw`resources\chromium\chrome` } };
   const deps = {
     launch: async options => {
       assert.equal(options.executablePath, executablePath);

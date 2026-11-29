@@ -45,7 +45,8 @@ export function resolveHostChromiumExecutable(packaged: boolean, bundled: string
 
 async function matchesRelease(executable: string, { inventory, entry }: NonNullable<ChromiumProbeOptions['release']>) {
   try {
-    const expected = JSON.parse(await readFile(inventory, 'utf8'))[entry];
+    // The release builder always writes POSIX separators in the inventory.
+    const expected = JSON.parse(await readFile(inventory, 'utf8'))[entry.replaceAll('\\', '/')];
     if (typeof expected !== 'string' || !/^[a-f0-9]{64}$/.test(expected)) return false;
     if (!(await stat(executable)).isFile()) return false;
     const digest = createHash('sha256');
