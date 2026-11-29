@@ -120,6 +120,10 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     },
     createRunners(deps) {
       const assertOwner = captureScheduledOwnerGuard();
+      const assertFireWritable = () => {
+        assertOwner();
+        if (ports.profileHold()) throw new ProfileHeldBeforeSession();
+      };
       // Run history and Device Link events are emitted by the engine. System and IM
       // notification delivery is wired separately from the scheduler runtime.
       const notifier = { async notify() {} };
@@ -129,13 +133,26 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           ...deps,
           hookEnv: buildHostScheduleHookEnv,
           modelGroupStart: ports.modelGroupStart,
-          applyPiModelSelectionUnderLock: ports.applyPiModelSelectionUnderLock,
+          async applyPiModelSelectionUnderLock(...args) {
+            assertFireWritable();
+            const result = await ports.applyPiModelSelectionUnderLock(...args);
+            assertFireWritable();
+            return result;
+          },
           readAutoReviewHistory: ports.readAutoReviewHistory,
           async acquirePendingAgentSwitch(sessionId, signal, selection) {
             if (selection) {
               throw new Error('Bound scheduled model selection must be rejected before saving');
             }
-            return acquireSendToSessionLock(sessionId, undefined, () => 'scheduler:bound-send', signal);
+            assertFireWritable();
+            const release = await acquireSendToSessionLock(sessionId, undefined, () => 'scheduler:bound-send', signal);
+            try {
+              assertFireWritable();
+              return release;
+            } catch (error) {
+              release();
+              throw error;
+            }
           },
           schedulerQueue: ports.schedulerQueue,
           notifier,

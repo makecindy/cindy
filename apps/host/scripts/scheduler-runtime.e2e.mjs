@@ -36,6 +36,7 @@ import { ScriptScheduleRunner } from '../../desktop/src/main/scheduler-host/scri
 import { recordScheduleRunCostDirect } from '../../desktop/src/main/scheduler-host/runCostLedger.ts';
 import { SchedulerScriptCapabilityBroker } from '../../desktop/src/main/scheduler-host/script-capability-broker.ts';
 import { isManagedScheduledTarget } from '../../desktop/src/main/scheduler-host/restore-target.ts';
+import { acquireSendToSessionLock, sendToSessionLocks } from '../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
 
 const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-scheduler-e2e-')));
@@ -216,6 +217,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   resetHostDraftPreferencesReadCacheForTest();
   let hold = null;
   let holdAfterClaimRead = 0;
+  let piTransactions = 0;
   let providerReads = 0;
   const groupPreparations = [];
   hostScheduler = createHostScheduler({
@@ -237,6 +239,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       exists: async () => true,
     },
     async applyPiModelSelectionUnderLock(id, model, providerId, previousRoute, options) {
+      piTransactions++;
       assert.equal((await storage.get(id))?.agentKind, 'pi');
       assert.equal(options?.refreshPiConfiguration, true);
       assert.equal(options?.source, 'agent');
@@ -694,6 +697,44 @@ setInterval(() => {}, 1000);
   assert.equal(opened.db.prepare('SELECT count(*) AS n FROM sessions WHERE title = ?')
     .get('[Schedule] Availability hold timer').n, 0);
   await invoke('delete', availabilityOnce.id);
+  // Test value: a claimed bound Pi run waits for its real send lock; Desktop
+  // takes the profile during that wait. The old Host composition entered the
+  // Pi write transaction after acquisition, consuming a Once while held.
+  // The observable boundary is zero session writes and a deferred run.
+  const heldPiId = 'bound-pi-held-after-lock';
+  await storage.create({ id: heldPiId, title: heldPiId, agentKind: 'pi',
+    model: 'fixture-model', providerId: 'fixture-source', workDir: profile,
+    sdkSessionId: 'fixture-native-resume-before-bootstrap' });
+  const heldPi = await invoke('create', { ...input, name: 'Bound Pi hold while waiting for lock',
+    prompt: 'must not dispatch while held', agentKind: 'pi', targetSessionId: heldPiId,
+    manual: false, recurring: false, intervalMs: 150 });
+  const releaseHeldPiLock = await acquireSendToSessionLock(heldPiId);
+  const firstLockEntry = sendToSessionLocks.get(heldPiId);
+  const piTransactionsBeforeHold = piTransactions;
+  let heldPiTick;
+  try {
+    await delay(Math.max(0, heldPi.nextFireAt - Date.now()) + 20);
+    heldPiTick = engine.tick();
+    for (let remaining = 300; remaining > 0 && sendToSessionLocks.get(heldPiId) === firstLockEntry; remaining--) {
+      await delay(10);
+    }
+    assert.notEqual(sendToSessionLocks.get(heldPiId), firstLockEntry,
+      'the claimed run must queue behind the held session send lock');
+    hold = 'HOST_PROFILE_IN_USE_BY_DESKTOP: while waiting for send lock';
+  } finally {
+    releaseHeldPiLock();
+  }
+  await heldPiTick;
+  assert.equal(piTransactions, piTransactionsBeforeHold,
+    'no Pi route write may start after the profile becomes held');
+  assert.deepEqual(opened.db.prepare('SELECT model, provider_id AS providerId FROM sessions WHERE id = ?')
+    .get(heldPiId), { model: 'fixture-model', providerId: 'fixture-source' });
+  hold = null;
+  assert.deepEqual(await invoke('list-runs', heldPi.id, 5), [],
+    'the claimed Once is deferred rather than recorded as a failed run');
+  const resumedHeldPi = await invoke('run-now', heldPi.id);
+  assert.equal((await invoke('list-runs', heldPi.id, 5)).find(run => run.id === resumedHeldPi.runId)?.status, 'success');
+  await invoke('delete', heldPi.id);
   await queue.drainHistories();
   await queue.dispose();
   queue = null;
