@@ -318,7 +318,8 @@ export async function evaluateModelGroupBeforeSend(
     // 正在用的和最好的不相上下就留下；只是时段例外把路由改走时，只换到同引擎、同电脑的来源，没有就留在原来源。
     const sameSeat = (c: ModelGroupCandidate) => isSameEngine(c, current)
       && (c.agentDeviceId || undefined) === currentLocation;
-    const pool = makeFilteredRoute((c, i) => fitsContext(i) && (staleAndHeavy || sameSeat(c)));
+    // 预留窗口余量是给接手方的准入条件，当前来源继续原线程无需通过这项检查。
+    const pool = makeFilteredRoute((c, i) => i === currentIdx || (fitsContext(i) && (staleAndHeavy || sameSeat(c))));
     if (!pool.candidates.some((c) => !c.off)) return { action: 'keep', reason: 'current-optimal' };
     picked = usablePick(pickModelGroupCandidate(pool, facts, {
       now,

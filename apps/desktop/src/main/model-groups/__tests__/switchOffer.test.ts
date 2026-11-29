@@ -859,17 +859,43 @@ describe('evaluateModelGroupBeforeSend', () => {
       const remote: ModelGroupCandidate = { agentKind: 'acp', providerId: 'acp-plugin:agy:agy', model: 'gemini', agentDeviceId: 'dev-2' };
       const d = turnDeps({
         config: { routes: [{ id: 'r1', name: '主力', strategy, candidates: [local, remote, sameSeat] }] },
-        facts: [fact('Relay', null), fact('Antigravity', null), fact('Relay 2', null)].map(sized),
+        facts: [
+          sized(fact('Relay', null)),
+          { ...fact('Antigravity', null), contextWindow: 256_000 },
+          { ...fact('Relay 2', null), contextWindow: 256_000 },
+        ],
         pickedKey: modelGroupCandidateKey(local),
       });
       for (const idleMs of [10 * 60_000, 30 * HOUR]) {
         expect(await evaluateModelGroupBeforeSend(d, 's1', {
           source: 'desktop', agentKind: 'cc', providerId: 'relay', model: 'opus',
-          sdkSessionId: 'thread', lastTurnEndedAt: NOW - idleMs, contextTokens: HEAVY,
+          // §4.4 regression: a 184k native thread on a 200k source can stay even without 10% headroom.
+          sdkSessionId: 'thread', lastTurnEndedAt: NOW - idleMs, contextTokens: 184_000,
         }, { hasImages: false })).toMatchObject({ action: 'keep' });
       }
     },
   );
+
+  // §4.4 unit regression through the send evaluator. The equal-quota test above misses the case
+  // where a busy source qualifies for a switch but an idle source with no quota gain wins.
+  it.each([
+    { bestUsed: 89, idleUsed: 95 },
+    { bestUsed: 10, idleUsed: 12 },
+  ])('picks the quota winner despite concurrent work ($bestUsed% used)', async ({ bestUsed, idleUsed }) => {
+    const d = turnDeps({
+      config: { routes: [{ ...route('expiring'), candidates: [CANDIDATES[0], CANDIDATES[2], CANDIDATES[3]] }] },
+      facts: [
+        { ...sized(fact('A', used(95))), running: 1 },
+        { ...sized(fact('Claude', used(bestUsed))), running: 4 },
+        sized(fact('B', used(idleUsed))),
+      ],
+    });
+    expect(await evaluateModelGroupBeforeSend(d, 's1', {
+      ...ROW, lastTurnEndedAt: NOW - 25 * HOUR, contextTokens: HEAVY,
+    }, { hasImages: false })).toMatchObject({
+      action: 'switch', cause: 'cache-expired', target: { providerId: 'anthropic' },
+    });
+  });
 
   it('changes engine on a long idle only when the context is already heavy', async () => {
     const claude = CANDIDATES[2];

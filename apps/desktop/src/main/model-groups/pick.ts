@@ -209,7 +209,9 @@ function pickAutoCandidate<T extends AutoRowInput>(
         urgency: row.urgency ?? AUTO_UNKNOWN_QUOTA_SCORE,
       }));
       const best = scored.reduce((top, cur) => {
-        if (cur.row.running !== top.row.running) return cur.row.running < top.row.running ? cur : top;
+        if (!options.keepKey && cur.row.running !== top.row.running) {
+          return cur.row.running < top.row.running ? cur : top;
+        }
         return cur.urgency > top.urgency ? cur : top;
       });
       const why: ModelGroupTraceWhy = best.row.urgency !== null ? 'expiring' : 'autoBalance';
@@ -238,11 +240,13 @@ function pickAutoCandidate<T extends AutoRowInput>(
   if (expiring.length > 0) {
     const topUrgency = Math.max(...expiring.map((item) => item.effectiveUrgency!));
     const band = expiring.filter((item) => item.effectiveUrgency! >= topUrgency * PROVIDER_GROUP_SIMILAR_URGENCY);
+    const byUrgency = [...band].sort((a, b) => b.effectiveUrgency! - a.effectiveUrgency! || a.row.index - b.row.index)[0];
+    if (options.keepKey) {
+      const kept = band.find((item) => item.row === keep);
+      return { picked: (kept ?? byUrgency).row, why: 'expiring' };
+    }
     const minRunning = Math.min(...band.map((item) => item.row.running));
     const idleBand = band.filter((item) => item.row.running === minRunning);
-    const byUrgency = [...band].sort((a, b) => b.effectiveUrgency! - a.effectiveUrgency! || a.row.index - b.row.index)[0];
-    // 正在用的本身就在快作废的这一档里：接着用它，不为分摊而挪走进行中的任务。
-    if (keep && band.some((item) => item.row === keep)) return { picked: keep, why: 'expiring' };
 
     // 只在并发相同、用量权重接近的候选之间轮转。
     const topUsage = Math.max(...idleBand.map((item) => item.usageWeight));
@@ -280,9 +284,12 @@ function pickAutoCandidate<T extends AutoRowInput>(
     return { ...item, quotaScore, usageBonus, busyPenalty, baseScore, totalScore };
   });
 
-  const kept = keep ? scored.find((item) => item.row === keep) : undefined;
-  if (kept && Math.max(...scored.map((item) => item.quotaScore)) - kept.quotaScore <= AUTO_KEEP_QUOTA_GAP) {
-    return { picked: kept.row, why: kept.effectiveUrgency === null ? 'autoBalance' : 'expiring' };
+  // 中途重评用同一份额度分决定是否换以及由谁接手，避免并发或用量习惯选出没有额度优势的来源。
+  if (options.keepKey) {
+    const best = scored.reduce((top, item) => item.quotaScore > top.quotaScore ? item : top);
+    const kept = scored.find((item) => item.row === keep);
+    const winner = kept && best.quotaScore - kept.quotaScore <= AUTO_KEEP_QUOTA_GAP ? kept : best;
+    return { picked: winner.row, why: winner.effectiveUrgency === null ? 'autoBalance' : 'expiring' };
   }
 
   const sorted = [...scored].sort((a, b) => b.totalScore - a.totalScore || a.row.index - b.row.index);
