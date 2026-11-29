@@ -42,7 +42,10 @@ import { createCompanionProjectIo } from '../../desktop/src/main/companion-cloud
 import { prepareBotProjectWorkspace } from '../../desktop/src/main/maker-ipc/botProjectMode.js';
 import { createBotModelChainStore } from '../../desktop/src/main/maker-host/bot-model-chain-settingsCore.js';
 import { ServerApiError } from '../../desktop/src/main/serverApiClient.js';
-import { COMPANION_CLOUD_TEAMMATE_PROJECT_VERSION, type DeviceView } from '@cindy/device-link';
+import {
+  COMPANION_CLOUD_TEAMMATE_PROJECT_VERSION, REMOTE_DESKTOP_ICE_CONFIG_PATH,
+  REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS, resolveDesktopIceServers, type DeviceView,
+} from '@cindy/device-link';
 import { uploadPublicAsset } from '../../desktop/src/main/ossPublicUpload.js';
 import { nodeSshAccessMachine } from './ssh-access.js';
 import { AGENT_NET_UDP_PORT_ENV, parseAgentNetUdpPort } from '../../desktop/src/main/device-link/agentNetStunDiscovery.js';
@@ -1089,6 +1092,10 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     // Coexistence plan A: plugin OAuth renews and writes nothing while held (plugins/authorization.ts).
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
     hostToolRequest: hostTools.request, onPluginStopped: hostTools.stopPlugin,
+    onTaskRevealed: (sessionId, time) => {
+      eventHub.publish({ type: 'session_changed', sessionId, patch: { hiddenAt: null, updatedAt: time } });
+      eventHub.publish({ type: 'session_changed', action: 'create', sessionId });
+    },
     getLoginEmail: () => accountUser?.email ?? null,
     getUser: () => accountUser,
     account: {
@@ -3032,6 +3039,16 @@ function startDeviceLink(): void {
     piSubagent: piSubagentControl,
     profileDir, worktree, version: layout.version,
     mcpApps: pluginGateway ?? undefined,
+    remotePlugins: plugins ? {
+      runtime: plugins,
+      transfer: layout.chromiumExecutable || !layout.packaged ? {
+        executablePath: layout.chromiumExecutable ?? undefined,
+        iceServers: () => resolveDesktopIceServers(() => serverApi(REMOTE_DESKTOP_ICE_CONFIG_PATH, {
+          baseUrl: endpoint, timeoutMs: REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS,
+          cache: 'no-store', redactErrorDetails: true,
+        })),
+      } : undefined,
+    } : undefined,
     autoTitle: {
       generateTitle: rawRequest => hostAutoTitle.generateTitle(rawRequest),
       regenerateTitle: rawRequest => hostAutoTitle.regenerateTitle(rawRequest),

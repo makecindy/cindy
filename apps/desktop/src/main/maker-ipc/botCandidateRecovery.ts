@@ -209,6 +209,8 @@ export interface ModelGroupRecovery {
   retrySameSource?: boolean;
   accountUnavailable: boolean;
   hasImages: boolean;
+  /** Runtime route keys for sources that recently failed in this task. */
+  coolingRoutes?: readonly string[];
   /** The user clicked the banner offer (§6.1): switch to the offered source even when the route's auto-switch is off. */
   manual?: true;
   /** A verified banner click must apply this exact offer, independent of automatic fallback history. */

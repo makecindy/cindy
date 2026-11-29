@@ -18676,9 +18676,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const currentRoute: Pick<BotModelRoute, 'harness' | 'model' | 'providerId' | 'agentDeviceId'> = {
       harness: currentHarness, model: current.model, providerId: current.providerId, agentDeviceId: current.agentDeviceId,
     };
-    const { route, routeLocked } = selectBotFallbackRoute(
-      chain, currentRoute, control.visitedRoutes, controlSession?.remoteHostId, readMergedProviderAccount, eligibleForSchedule,
+    // A route that failed this task a few minutes ago is tried last (model-groups.md §4.2).
+    const select = (visited: readonly string[]) => selectBotFallbackRoute(
+      chain, currentRoute, visited, controlSession?.remoteHostId, readMergedProviderAccount, eligibleForSchedule,
     );
+    const fresh = control.coolingRoutes.length > 0 ? select([...control.visitedRoutes, ...control.coolingRoutes]) : null;
+    const { route, routeLocked } = fresh?.route ? fresh : select(control.visitedRoutes);
     return {
       isBot: true,
       routeLocked,

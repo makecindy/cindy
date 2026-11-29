@@ -75,6 +75,7 @@ import * as broadcastTap from '../../desktop/src/main/device-link/broadcast-tap.
 import { PHASE1_UNFORWARDED_USAGE_CHANNELS } from './agent/usage-push-channels.ts';
 import { redactEventForRenderer } from '../../desktop/src/main/maker-ipc/rendererEventRedaction.ts';
 import { ServerApiError } from '../../desktop/src/main/serverApiClient.ts';
+import { startClassicDeviceLinkRelay } from './test-support/classic-device-link-relay.mjs';
 
 const waitFor = async condition => {
   const deadline = Date.now() + 5000;
@@ -156,9 +157,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   };
   setCurrentDbClient(db, 'test-headless-owner');
   const hub = createEventHub();
-  const sockets = new Map();
-  const platforms = new Map();
-  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
   const clients = [];
   let host, hold, release, writes = 0, duplicateNext = false;
   let hostHello;
@@ -193,40 +191,17 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     clients.forEach(client => client.stop());
     await host?.stop();
     await scheduleRuntime.stop();
-    for (const socket of wss.clients) socket.terminate();
-    await new Promise(resolve => wss.close(resolve));
+    await relay.close();
     clearCurrentDbClient(db); sqlite.close();
     commitVolatileAppSession('signed-out', null, true);
     fs.rmSync(profile, { recursive: true, force: true });
   });
-  wss.on('connection', (socket, request) => {
-    const match = /^Bearer synthetic-(host|legacy-host|ios|android|desktop)$/.exec(request.headers.authorization ?? '');
-    if (!match) { socket.close(1008); return; }
-    const id = match[1]; sockets.set(id, socket);
-    socket.on('message', raw => {
-      const frame = JSON.parse(raw.toString());
-      if (frame.kind === 'hello') {
-        if (id === 'host') hostHello = frame.payload;
-        platforms.set(id, frame.payload.platform);
-        socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'hello-ack', payload: {
-          serverProtocolVersion: PROTOCOL_VERSION, deviceId: id, userId: 'synthetic-user', capabilities: [],
-        } }));
-        for (const [peer, target] of sockets) for (const [deviceId, platform] of platforms) {
-          if (peer !== deviceId && target.readyState === WebSocket.OPEN) target.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { deviceId, platform, online: true, remoteControlEnabled: true } }));
-        }
-      } else if (frame.kind === 'ping') socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'pong' }));
-      else if (frame.dst && sockets.get(frame.dst)?.readyState === WebSocket.OPEN) {
-        sockets.get(frame.dst).send(JSON.stringify({ ...frame, src: id }));
-        if (duplicateNext && frame.kind === 'invoke') {
-          duplicateNext = false;
-          sockets.get(frame.dst).send(JSON.stringify({ ...frame, src: id }));
-        }
-      }
-    });
-    socket.once('close', () => { if (sockets.get(id) === socket) sockets.delete(id); });
+  const relay = await startClassicDeviceLinkRelay({
+    devices: ['host', 'legacy-host', 'ios', 'android', 'desktop'],
+    onHello: (id, payload) => { if (id === 'host') hostHello = payload; },
+    duplicateInvoke: () => { if (!duplicateNext) return false; duplicateNext = false; return true; },
   });
-  await once(wss, 'listening');
-  const url = `ws://127.0.0.1:${wss.address().port}`;
+  const { sockets, url } = relay;
   const closedSessions = [];
   const metaPatches = [];
   const titleCalls = [];
@@ -2299,12 +2274,12 @@ const PINNED_DISPATCH_PORTS = {
     'sharedTaskMetadataTopic', 'sharedTaskAccessFailure', 'MAX_SHARED_TASK_TOPICS', 'refreshSharedTaskPeer',
     'releaseSharedTaskWatchesOnWorkdirChange', 'admitSharedTaskFsWatchTopics', 'setBroadcastTapListener', 'broadcastTap',
     'RECOVERY_CHECKPOINT_MARKER', 'sanitizeBotAuthorizationMetaForRemote', 'projectInteractionDismissedForRemote',
-    'projectInteractionRequestForRemote', 'remoteWorkingDirRejectionToIpcError', 'readTelegramRemoteStatus'],
+    'projectInteractionRequestForRemote', 'remoteWorkingDirRejectionToIpcError', 'readTelegramRemoteStatus', 'stopFilePeers'],
   'service-gate': ['executeTaskTags', 'dispatchLocalInvoke'],
-  'refused-at-entry': ['requestPluginOauth', 'sshAccessTarget', 'setTelegramRemoteOnline'],
+  'refused-at-entry': ['requestPluginOauth', 'requestFilePeer', 'sshAccessTarget', 'setTelegramRemoteOnline'],
   unbound: ['readUsageWidgetSnapshot', 'configureStandbyGuestCleanup', 'prepareShareAvailability',
     'readZhipuCodingPlanAccountUsage', 'isRemoteProviderInvocationAllowed',
-    'readKimiCodingAccountUsage', 'readOpenCodeGoAccountUsage', 'requestFilePeer', 'stopFilePeers', 'requestTaskMigration',
+    'readKimiCodingAccountUsage', 'readOpenCodeGoAccountUsage', 'requestTaskMigration',
     'delegatedProviderShareGuestAccess', 'locallyProvenProviderShareDelegation',
     'delegatedProviderShareLeases', 'invalidateProviderShareDelegation',
     'remoteDesktop', 'requestRemoteDesktop', 'remoteCredentialHost', 'fetchLocalMediaToOss', 'transcribeRemoteVoiceInput',
