@@ -29,6 +29,7 @@ import {
   pluginEngineKeyFromProviderId,
   type PluginEngineView,
 } from '../../shared/pluginEngines.js';
+import { isPayAsYouGoProvider } from '../../shared/providerQuotaSource.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { GHOST_REMOTE_AGENT_MODELS } from '../cindy-brain/ghostAgentModels.js';
 import { isGhostCardModelRouteAvailable, isPluginModelPickerRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
@@ -37,6 +38,7 @@ import { autoUsageSourceKey, type AutoUsageProfileSnapshot } from './autoUsagePr
 import {
   pickModelGroupCandidate,
   type ModelGroupCandidateFacts,
+  type ModelGroupCandidateFactsOptions,
   type ModelGroupInnerQuota,
 } from './pick.js';
 import { modelGroupRouteFor } from './routeFor.js';
@@ -61,7 +63,7 @@ export interface ModelGroupResolverDeps {
    * 这台电脑的连接是否开了「允许被远程调用」。主进程的供应商列表不带这个开关(它在下发界面时才合进去)，
    * 由调用方注入；不注入时看列表自带的字段。
    */
-  remoteInvocable?(providerId: string): boolean;
+  remoteInvocable?(providerId: string, model?: string): boolean;
   /** 本机可用的引擎。 */
   agents(): readonly string[];
   /**
@@ -298,6 +300,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     remoteInvocableOnly = false,
     sshHostId?: string,
     dryRun = false,
+    continuingSourceKey?: string,
   ): Promise<ModelGroupCandidateFacts[]> {
     const agents = deps.agents();
     // 供应商路由展开出来的路由在选择器里是普通模型行：思考深度与 Fast 用用户在那里选的；路由自己设了思考深度时以它为准。
@@ -343,6 +346,12 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     return Promise.all(route.candidates.map(async (candidate) => {
       const { agentDeviceId } = candidate;
       const running = runningSourceCounts?.get(autoUsageSourceKey(agentDeviceId, candidate.providerId)) ?? 0;
+      // The catalogs of other execution devices and SSH supply their own access
+      // decision. For a local candidate, check the live grant including its model.
+      const remoteAllowed = !remoteInvocableOnly || !!agentDeviceId || !!sshHostId
+        || (deps.remoteInvocable
+          ? deps.remoteInvocable(candidate.providerId, candidate.model)
+          : views.some(view => view.id === candidate.providerId && view.remoteInvocationEnabled === true));
       if (candidate.agentKind === 'acp') {
         const key = pluginEngineKeyFromProviderId(candidate.providerId);
         const remoteEngines = agentDeviceId ? (await remote?.pluginEngines.get(agentDeviceId)) ?? null : null;
@@ -367,7 +376,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
           && !(engine.defaultModelAllowed === false
             && (candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL || !modelEntry))
           && (candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL || engine.models.length === 0 || !!modelEntry);
-        const available = !sshHostId && locationAllowed && engineAvailable && modelAllowed;
+        const available = remoteAllowed && !sshHostId && locationAllowed && engineAvailable && modelAllowed;
         const effortSupported = available
           && !!wantedEffort
           && isPluginEngineEffort(wantedEffort)
@@ -396,6 +405,10 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
           ? { views: sshCodex ?? [], agents: ['codex'] }
           : { views, agents };
       const view = catalog.views.find((item) => item.id === candidate.providerId);
+      // 本机归并旧入口不参加新选路（也不能作为发前接手来源）；仅允许原线程继续用当前旧入口。
+      // 远程授权目录仍沿用既有判据，归并标记不能覆盖已开放的旧入口。
+      const mergedAlias = !agentDeviceId && !sshHostId && !remoteInvocableOnly
+        && view?.subscriptionPoolAlias === true && modelGroupCandidateKey(candidate) !== continuingSourceKey;
       const model = view?.models[agent]?.find((item) => item.id === candidate.model);
       const modelName = model?.name ?? candidate.model;
       const accountFact = !agentDeviceId && candidate.accountId && deps.localAccount
@@ -407,7 +420,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         .map(({ usedPercent, resetAtMs, windowMs }) => ({ usedPercent, resetAtMs, windowMs }));
       const exact = { agentKind: candidate.agentKind, providerId: candidate.providerId, model: candidate.model, effort: '', fastMode: false as const };
       // 拆平后的单账号候选与供应商路由（route.parent）不再套第二层内层自动选路。
-      const inner = !agentDeviceId && !sshHostId && !candidate.accountId && !route.parent && deps.innerQuota
+      const inner = remoteAllowed && !mergedAlias && !agentDeviceId && !sshHostId && !candidate.accountId && !route.parent && deps.innerQuota
         ? await deps.innerQuota({ providerId: candidate.providerId, model: candidate.model, agentKind: candidate.agentKind }).catch(() => null)
         : null;
       const sshAllowed = !sshHostId
@@ -427,13 +440,13 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
           // SSH 原生 Codex 以远端 SSH 主机目录与远端就绪态为准，不要求本机登录 openai 或安装本机 codex。
           ? !!sshCodex && isPluginModelPickerRouteAvailable(exact, sshCodex, ['codex'])
           : installed.get(agent) === true && isPluginModelPickerRouteAvailable(exact, views, agents));
-      const available = baseAvailable && (!candidate.accountId || !deps.localAccount || accountFact?.available === true);
+      const available = remoteAllowed && !mergedAlias && baseAvailable && (!candidate.accountId || !deps.localAccount || accountFact?.available === true);
       const baseSourceName = view?.name ?? candidate.providerId;
       const sourceName = accountFact?.label && accountFact.label !== baseSourceName
         ? `${baseSourceName} · ${accountFact.label}`
         : baseSourceName;
       const isShare = !!agentDeviceId && isProviderShareAgentDeviceId(agentDeviceId);
-      const payAsYouGo = accountFact?.payAsYouGo ?? (!isShare && (view?.access?.kind === 'api' || view?.id === 'xd'));
+      const payAsYouGo = accountFact?.payAsYouGo ?? (!isShare && isPayAsYouGoProvider(view));
       const sourceRunning = candidate.accountId
         ? (route.strategy === 'expiring' && !sshHostId ? accountFact?.running ?? 0 : 0)
         : running;
@@ -481,9 +494,10 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         }
       : target.route;
     const needsImage = request.context?.hasImages === true && !!route.exceptions?.some((item) => item.when.type === 'image');
-    // 为另一台电脑跑 Agent 时只认允许被远程调用的连接：别的连接在这次选路里按没有连接处理。
-    const remoteInvocable = (view: ProviderView) => (deps.remoteInvocable ? deps.remoteInvocable(view.id) : view.remoteInvocationEnabled === true);
-    const views = request.remoteInvocableOnly ? allViews.filter(remoteInvocable) : allViews;
+    // The remote result must not use details from a closed local connection.
+    const views = request.remoteInvocableOnly ? allViews.filter(view =>
+      deps.remoteInvocable ? deps.remoteInvocable(view.id) : view.remoteInvocationEnabled === true,
+    ) : allViews;
     const [facts, usageProfile] = await Promise.all([
       inspect(
         route,
@@ -533,9 +547,9 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
   async function candidateFacts(
     route: ModelGroupRoute,
     context?: ModelGroupResolveRequest['context'],
-    options?: { sshHostId?: string; cachedQuota?: boolean },
+    options?: ModelGroupCandidateFactsOptions,
   ): Promise<ModelGroupCandidateFacts[]> {
-    return inspect(route, await deps.views(), context, options?.cachedQuota === true, false, options?.sshHostId);
+    return inspect(route, await deps.views(), context, options?.cachedQuota === true, options?.remoteInvocableOnly === true, options?.sshHostId, false, options?.continuingSourceKey);
   }
 
   function dispose(): void {

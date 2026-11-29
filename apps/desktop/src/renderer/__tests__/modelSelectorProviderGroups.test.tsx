@@ -19,7 +19,7 @@ import type { ModelGroupsConfig } from '../../shared/modelGroups';
 import { followedAccountSourceProvider } from '../components/new-chat/sourceSwitch';
 
 // The shared-quota rail observes auth; this component fixture has no auth host.
-vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => null }));
+vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => null, useOptionalDataOwnerGeneration: () => 0 }));
 
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
@@ -1313,4 +1313,41 @@ it('applies late Auto priorities on the next opening without moving visible rows
   view.unmount();
   render(picker(warmConfig));
   expect(rowLabels()).toEqual(['Model B', 'Model A']);
+});
+
+/**
+ * 用户建的路由：保存下来的选择显示路由名与推理强度，不被预览命中的插件引擎盖掉。
+ * 回归(2026-11-29)：设置里选「大神」后，路由此刻挑中插件引擎里的模型，按钮被引擎那一支盖成
+ * 「Gemini 4 Neon · 高」，看起来像选的是具体模型。
+ * unit：真实 ModelSelector 入口，按钮文字是用户直接看到的结果。
+ */
+describe('saved user routes', () => {
+  const routeConfig: ModelGroupsConfig = {
+    routes: [{
+      id: 'dashen',
+      name: '大神',
+      strategy: 'expiring',
+      effort: 'high',
+      candidates: [
+        { agentKind: 'acp', providerId: 'acp-plugin:antigravity', model: 'gemini-4-neon' },
+        { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-4-8' },
+      ],
+    }],
+  };
+
+  it('labels a saved route by its name and effort even when it currently resolves to a plugin engine', () => {
+    renderSelector({
+      triggerVariant: 'field',
+      modelGroups: { config: routeConfig, active: { type: 'route', id: 'dashen' }, onSelect: vi.fn() },
+      pluginEngines: {
+        engines: [],
+        active: { providerId: 'acp-plugin:antigravity', modelId: 'gemini-4-neon' },
+        onSelect: vi.fn(),
+      },
+    });
+    const trigger = screen.getByRole('button', { name: /大神/ });
+    expect(trigger.textContent).toContain('大神');
+    expect(trigger.querySelector('[data-model-group-trigger-effort]')?.textContent).toBeTruthy();
+    expect(trigger.textContent).not.toContain('gemini-4-neon');
+  });
 });

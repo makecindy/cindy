@@ -185,6 +185,7 @@ export interface MenubarUsageDeviceInput {
 }
 
 export interface MenubarUsageScopeInput {
+  monthAmounts?: { recorded: number; estimated: number };
   currency?: 'USD' | 'CNY';
   daily: MenubarUsageScopeData['daily'];
   models: MenubarUsageScopeData['models'];
@@ -1219,7 +1220,15 @@ class Builder {
     const scopes = {} as Record<MenubarUsageScope, MenubarUsageScopeData>;
     for (const scope of ['local', 'all'] as const) {
       const data = this.input.usage.scopes[scope];
-      scopes[scope] = { daily: data.daily, models: data.models, note: this.usageNote(scope, data.devices) };
+      const amount = (value: number | undefined) => value === undefined ? '—'
+        : this.exactMoney(value, data.currency ?? (this.input.moneySymbol === '¥' ? 'CNY' : 'USD'));
+      scopes[scope] = {
+        daily: data.daily, models: data.models, note: this.usageNote(scope, data.devices),
+        monthSummary: [
+          this.t('usage.recordedSpend', { amount: amount(data.monthAmounts?.recorded) }),
+          this.t('usage.subscriptionEstimate', { amount: amount(data.monthAmounts?.estimated) }),
+        ],
+      };
     }
     return { days: this.input.usage.days, scopes };
   }

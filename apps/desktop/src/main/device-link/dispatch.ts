@@ -24,6 +24,8 @@ import {
   REMOTE_AGENT_CHANNEL,
   SETUP_SNAPSHOT_CHANNEL,
   SETUP_TRANSFER_CHANNEL,
+  SSH_ACCESS_CHANNEL,
+  sshAccessErrorCode,
   TASK_MIGRATION_CHANNEL,
   encodeSessionTagCatalog,
   decodeSessionTagCatalog,
@@ -170,7 +172,7 @@ import type {
   assertRemoteBotInvocationAllowed, projectRemoteSessionResult, projectRemoteBotPush,
   hasRemoteBotSessionLookup, setRemoteBotSessionLookup,
 } from './remoteBotSessionBoundary.js';
-import { getControllerPlatform } from './controllerPlatform';
+import { getControllerPlatform, isMobilePlatform } from './controllerPlatform';
 import { getDeviceLinkInvokeContext, runDeviceLinkInvokeContext } from './invoke-context';
 import {
   redactInputProjectionForSharedGuest,
@@ -516,7 +518,7 @@ export interface InboundDispatchPorts {
   admitSharedTaskFsWatchTopics: typeof admitSharedTaskFsWatchTopics;
   transcribeRemoteVoiceInput?: typeof transcribeRemoteVoiceInput;
   readTelegramRemoteStatus?: typeof readTelegramRemoteStatus;
-  setTelegramRemoteOnline?: typeof setTelegramRemoteOnline;
+  setTelegramRemoteOnline?: (request: unknown, controllerDeviceId: string) => ReturnType<typeof setTelegramRemoteOnline>;
   adviseAndRecordVoiceInputDictionaryLearning?: typeof adviseAndRecordVoiceInputDictionaryLearning;
   buildMobileDictionarySnapshot?: typeof buildMobileDictionarySnapshot;
   mutateMobileDictionary?: typeof mutateMobileDictionary;
@@ -527,6 +529,16 @@ export interface InboundDispatchPorts {
   projectInteractionDismissedForRemote: typeof projectInteractionDismissedForRemote;
   projectInteractionRequestForRemote: typeof projectInteractionRequestForRemote;
   remoteWorkingDirRejectionToIpcError: typeof remoteWorkingDirRejectionToIpcError;
+  /**
+   * The running SSH access target (ssh-access/sshAccessTargetCore.ts), read per request because it starts and stops
+   * with the signed-in account. Absent or null: `device-link:ssh-access:v1` answers [SSH_ACCESS_UNAVAILABLE].
+   */
+  sshAccessTarget?: () => SshAccessDispatchTarget | null;
+}
+
+/** What the dispatcher needs from the SSH access target: one admitted same-account desktop's request. */
+export interface SshAccessDispatchTarget {
+  handleRemote(controller: string, raw: unknown): Promise<unknown>;
 }
 
 /**
@@ -599,6 +611,7 @@ export function createInboundDispatch(ports: InboundDispatchPorts) {
     projectInteractionDismissedForRemote,
     projectInteractionRequestForRemote,
     remoteWorkingDirRejectionToIpcError,
+    sshAccessTarget,
   } = ports;
 
 
@@ -1179,6 +1192,16 @@ function projectInvokeResultForTunnel(
         isTurnRunning: row.isTurnRunning,
         ...(typeof row.activityPhase === 'string' && typeof row.activityAttention === 'boolean'
           ? { activityPhase: row.activityPhase, activityAttention: row.activityAttention } : {}),
+        ...(row.worktreeProvisioningStatus === 'provisioning' || row.worktreeProvisioningStatus === 'failed'
+          ? {
+              worktreeProvisioningStatus: row.worktreeProvisioningStatus,
+              ...(row.worktreeProvisioningStage === 'queued' || row.worktreeProvisioningStage === 'creating'
+                ? { worktreeProvisioningStage: row.worktreeProvisioningStage } : {}),
+              ...(typeof row.worktreeProvisioningStartedAt === 'number'
+                ? { worktreeProvisioningStartedAt: row.worktreeProvisioningStartedAt } : {}),
+              ...(typeof row.worktreeProvisioningError === 'string'
+                ? { worktreeProvisioningError: row.worktreeProvisioningError.slice(0, 300) } : {}),
+            } : {}),
       };
     });
     return complete ? { format: 'active-sessions-v2', sessions: projected } : projected;
@@ -5417,6 +5440,24 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       return { ok: false, error: { code: 'IPC_ERROR', message: `[${code}] agent-net switch failed` } };
     }
   }
+  if (payload.channel === SSH_ACCESS_CHANNEL) {
+    // 只给同账号电脑(device-link-ssh-access.md)：共享任务访客与供应商分享受邀者是其他账号；手机不登记 SSH 公钥。
+    // 平台来自对端自报的 presence，只做这一层分流；远控开关与撤销名单已在上面拦过。
+    if (!isSameAccountController(src) || isMobilePlatform(getControllerPlatform(src))) return channelNotAllowed(payload.channel);
+    const target = sshAccessTarget?.() ?? null;
+    if (!target) return { ok: false, error: { code: 'IPC_ERROR', message: '[SSH_ACCESS_UNAVAILABLE] ssh access is not available on this computer' } };
+    try {
+      const result = await runDeviceLinkInvokeContext(
+        { controllerDeviceId: src, channel: payload.channel },
+        () => timing.measure('handler', () => target.handleRemote(src, payload.args?.[0])),
+      );
+      return { ok: true, result };
+    } catch (error) {
+      // Only the protocol's own codes cross the wire; anything else (an owner change, a held Host profile) is UNAVAILABLE.
+      const code = sshAccessErrorCode(error instanceof Error ? error.message : '') ?? 'SSH_ACCESS_UNAVAILABLE';
+      return { ok: false, error: { code: 'IPC_ERROR', message: `[${code}] ssh access request failed` } };
+    }
+  }
   if (payload.channel === PEER_APP_UPDATE_CHANNEL) {
     // 只给同账号电脑：共享任务访客与供应商分享受邀者无权检查或触发这台电脑的应用更新。
     if (!isSameAccountController(src)) {
@@ -5598,7 +5639,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
   }
   if (payload.channel === DL_TELEGRAM_SET_ONLINE_CHANNEL) {
     try {
-      const result = await setTelegramRemoteOnline((payload.args ?? [])[0]);
+      const result = await setTelegramRemoteOnline((payload.args ?? [])[0], src);
       return { ok: true, result };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);

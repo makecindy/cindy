@@ -108,6 +108,8 @@ export interface ScriptScheduleRunnerDeps {
   getDb?: () => SchedulerDrizzleDb;
   /** 检查脚本失败时识别「所属插件未安装或未启用」。 */
   diagnosePreRunHookFailure?: DiagnosePreRunHookFailure;
+  /** Node Host injects a per-fire environment without its service credentials. */
+  hookEnv?: () => NodeJS.ProcessEnv;
 }
 
 interface CompleteFrame {
@@ -253,6 +255,7 @@ export class ScriptScheduleRunner {
         timeoutMs: schedule.preRunHook.timeoutMs,
         cwd: schedule.workingDir,
         signal: ctx.signal,
+        env: this.deps.hookEnv?.(),
         stdinPayload: {
           event: 'schedule-pre-run',
           scheduleId: schedule.id,

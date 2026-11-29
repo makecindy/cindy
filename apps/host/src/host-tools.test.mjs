@@ -159,10 +159,9 @@ test('Node history provider reads the current owner database and refuses a stale
   } finally { service.close(); confirmations.close(); clearCurrentDbClient(database); }
 });
 
-// Unit: §29 only exposes services supplied by this execution host. Unlike a
-// temporarily unready Desktop, Node has no production scheduler. One approved
-// scheduler invocation must report unsupported rather than invite retry; the
-// existing gateway still rejects disabled installations before this result.
+// Unit: §29 only exposes services supplied by this execution host. A Node
+// launcher without the scheduler port must report unsupported rather than
+// invite retry. The gateway still checks whether the plugin is enabled first.
 test('Node reports an unavailable scheduler as unsupported by the execution environment', async () => {
   const ghost = { enabled: true, dir: '/fixture/scheduler', approvedHostToolGroups: ['scheduler'],
     approval: { state: 'approved', revision: 'r1' }, manifest: { schemaVersion: 3,

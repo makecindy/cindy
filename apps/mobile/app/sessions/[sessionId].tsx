@@ -3492,11 +3492,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
     applyComposerDraft(value, queueEditingRef.current || messageEditingRef.current ? { persist: false } : undefined);
   }, [applyComposerDraft]);
 
-  useIncomingShareComposer({
-    destination: [incomingShareDestination(deviceId, sessionId), incomingShareDestination(deviceId, sessionId, {
+  const incomingShareDestinations = useMemo(() => [
+    incomingShareDestination(deviceId, sessionId),
+    incomingShareDestination(deviceId, sessionId, {
       collectionId: readRouteParam(params.resourceCollectionId) ?? '',
-      kind: readRouteParam(params.resourceKind) ?? '', id: readRouteParam(params.resourceId) ?? '',
-    })],
+      kind: readRouteParam(params.resourceKind) ?? '',
+      id: readRouteParam(params.resourceId) ?? '',
+    }),
+  ], [deviceId, sessionId, params.resourceCollectionId, params.resourceKind, params.resourceId]);
+
+  useIncomingShareComposer({
+    destination: incomingShareDestinations,
     ready: composerDraftHydrated && canUseComposer && companionEntry.ready && !queueEditingRef.current && !messageEditingRef.current,
     appendText: (text) =>
       setComposerDraft((current) => [current, text].filter(Boolean).join('\n\n')),
@@ -8045,6 +8051,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
         disabledStyle={voiceProcessingIndicator.stopping && !sending ? null : undefined}
         delayLongPress={320}
         hitSlop={COMPOSER_CONTROL_HIT_SLOP}
+        // Android retains the original touch target across the recording pill transition.
+        pointerEvents={Platform.OS === 'android' ? 'box-only' : undefined}
         onPressIn={handleVoiceButtonPressIn}
         onLongPress={() => {
           voiceLongPressActiveRef.current = true;
@@ -11685,7 +11693,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
 
                 <SessionQuickSendProvider value={canUseComposer ? async (text) => (await send({ independentText: text })) === true : null}>
                 <ChatFilePathContext.Provider value={chatFilePathContextValue}>
-                  <SessionMessageHistory companion={companionChat} companionQuote={companionQuoteOptions}
+                  <SessionMessageHistory sessionId={sessionId} parentIsPi={currentSession?.agentKind === 'pi'}
+                    companion={companionChat} companionQuote={companionQuoteOptions}
                     companionThreadOptions={companionThreadOptions} conversationHeader={companionThreadRoot}
                     onOpenCompanionSettings={openCompanionSettings} onCompanionReadThrough={companionChat ? companionEntry.markReadThrough : undefined} companionWorkingLabel={companionWorkGroupLabel}
                     companionAttentionLabel={activePendingKind ? (companionWorkGroupLabel ?? undefined)
@@ -14153,6 +14162,7 @@ interface RouteActionButtonProps {
   pressInFallback?: boolean;
   /** responder 被系统/滚动终止时的回调(正常松手不触发);语音按钮用它撤销按下即录。 */
   onTouchCancel?: PressableProps['onTouchCancel'];
+  pointerEvents?: PressableProps['pointerEvents'];
   pressedStyle?: StyleProp<ViewStyle>;
   style?: StyleProp<ViewStyle>;
   testID?: string;
@@ -14176,6 +14186,7 @@ const RouteActionButton = forwardRef<ViewInstance, RouteActionButtonProps>(funct
   onPressOut,
   onResponderMove,
   onTouchCancel,
+  pointerEvents,
   pressInFallback = false,
   pressedStyle,
   style,
@@ -14229,6 +14240,7 @@ const RouteActionButton = forwardRef<ViewInstance, RouteActionButtonProps>(funct
       onPressOut={interactionDisabled ? undefined : onPressOut}
       onResponderMove={interactionDisabled ? undefined : onResponderMove}
       onTouchCancel={interactionDisabled ? undefined : onTouchCancel}
+      pointerEvents={pointerEvents}
       style={({ pressed }) => [
         style,
         pressed && resolvedPressedStyle,

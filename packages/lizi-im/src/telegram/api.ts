@@ -32,24 +32,43 @@ export interface TelegramApiClient {
   callForm<T = unknown>(method: string, form: FormData, signal?: AbortSignal): Promise<T>;
   /** getFile 返回的 file_path → 直链下载地址(含 token, 不入日志)。 */
   fileUrl(filePath: string): string;
+  fetchFile?(filePath: string, signal: AbortSignal): Promise<Response>;
 }
 
-export function createTelegramApiClient(token: string): TelegramApiClient {
+export function createTelegramApiClient(
+  token: string,
+  fetcher: typeof fetch = (input, init) => fetch(input, init),
+): TelegramApiClient {
   const base = `${API_BASE}/bot${token}`;
+  const fileUrl = (filePath: string) => `${API_BASE}/file/bot${token}/${filePath}`;
+  const redact = (value: string) => token
+    ? value.replaceAll(token, '[redacted]').replaceAll(encodeURIComponent(token), '[redacted]')
+    : value;
+
+  async function request(url: string, init: RequestInit): Promise<Response> {
+    try {
+      return await fetcher(url, init);
+    } catch (error) {
+      if (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError'))
+        throw new DOMException(redact(error.message), error.name);
+      throw new Error(error instanceof Error ? redact(error.message) : 'Telegram request failed');
+    }
+  }
 
   async function parseResponse<T>(method: string, res: Response): Promise<T> {
     const body = (await res.json().catch(() => null)) as
       | { ok?: boolean; result?: T; error_code?: number; description?: string; parameters?: { retry_after?: number } }
       | null;
     if (body?.ok === true) return body.result as T;
-    const errorCode = body?.error_code ?? res.status;
-    const description = body?.description ?? `HTTP ${res.status}`;
-    throw new TelegramApiError(method, errorCode, description, body?.parameters?.retry_after);
+    const errorCode = typeof body?.error_code === 'number' ? body.error_code : res.status;
+    const description = typeof body?.description === 'string' ? redact(body.description) : `HTTP ${res.status}`;
+    const retryAfter = body?.parameters?.retry_after;
+    throw new TelegramApiError(method, errorCode, description, typeof retryAfter === 'number' ? retryAfter : undefined);
   }
 
   return {
     async call<T>(method: string, params?: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
-      const res = await fetch(`${base}/${method}`, {
+      const res = await request(`${base}/${method}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(params ?? {}),
@@ -58,17 +77,20 @@ export function createTelegramApiClient(token: string): TelegramApiClient {
       return parseResponse<T>(method, res);
     },
     async callForm<T>(method: string, form: FormData, signal?: AbortSignal): Promise<T> {
-      const res = await fetch(`${base}/${method}`, {
+      const res = await request(`${base}/${method}`, {
         method: 'POST',
         body: form,
         ...(signal ? { signal } : {}),
       });
       return parseResponse<T>(method, res);
     },
-    fileUrl(filePath: string): string {
-      return `${API_BASE}/file/bot${token}/${filePath}`;
-    },
+    fileUrl,
+    fetchFile: (filePath, signal) => request(fileUrl(filePath), { signal }),
   };
+}
+
+export function fetchTelegramDownload(api: TelegramApiClient, filePath: string, signal: AbortSignal): Promise<Response> {
+  return api.fetchFile ? api.fetchFile(filePath, signal) : fetch(api.fileUrl(filePath), { signal });
 }
 
 // ── Bot API 对象子集(只声明用到的字段) ─────────────────────────────────────
