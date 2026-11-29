@@ -23,10 +23,10 @@ const PRELOAD_PATH = path.resolve(
   'src/preload/sidebarWindowPreload.ts',
 );
 
-const bridge = vi.hoisted(() => ({ expose: vi.fn(), invoke: vi.fn() }));
+const bridge = vi.hoisted(() => ({ expose: vi.fn(), invoke: vi.fn(), sendSync: vi.fn() }));
 vi.mock('electron', () => ({
   contextBridge: { exposeInMainWorld: bridge.expose },
-  ipcRenderer: { invoke: bridge.invoke, on: vi.fn(), sendSync: vi.fn() },
+  ipcRenderer: { invoke: bridge.invoke, on: vi.fn(), sendSync: bridge.sendSync },
   webUtils: { getPathForFile: vi.fn() },
 }));
 
@@ -80,6 +80,16 @@ function exposedNestedKeys(src: string, parent: string): string[] {
 // 纯跨窗口协议契约（guard）；缺口是无插件时 Host 订阅也会调用缺失方法，具名页面无法打开。
 it('exposes the same bound plugin App operations to the detached renderer', () => {
   expect(exposedNestedKeys(source, 'maker')).toEqual(expect.arrayContaining(['mcpApps', 'onPluginUiAction', 'onPluginUiState']));
+});
+
+// Guard the real detached preload: this is the same panel that renders CreateWorkerPopover.
+it('derives Worker preference scope through the detached preload', async () => {
+  bridge.sendSync.mockImplementation(channel => channel === 'worker-prefs:owner-scope-key' ? 'a'.repeat(20) : null);
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  expect(api.workerPrefsOwnerScopeKey('detached-owner')).toBe('a'.repeat(20));
+  expect(bridge.sendSync).toHaveBeenCalledWith('worker-prefs:owner-scope-key', 'detached-owner');
+  expect(topLevel).toContain('workerPrefsOwnerScopeKey');
 });
 
 function extractBlock(src: string, key: string): string | null {

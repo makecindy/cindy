@@ -117,6 +117,8 @@
   "automationCron": "実行時刻（Cron）",
   "automationTimezone": "タイムゾーン",
   "automationInvalid": "名前、内容、実行時刻を確認してください。",
+  "automationRemoteAgentLocationUnsupported": "このデバイスでは、スケジュールされたタスクの Agent を別のデバイスで実行できません。",
+  "automationDesktopNotificationUnsupported": "このデバイスはまだデスクトップ通知に対応していません。",
   "automationUnconfirmed": "保存結果を確認できません。パソコンの自動化一覧を確認してください。このフォームでは重複作成しません。",
   "returnToPlugin": "プラグインに戻る",
   "computerPreview": "パソコンからのウェブプレビュー",

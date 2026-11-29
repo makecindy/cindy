@@ -117,6 +117,8 @@
   "automationCron": "Zeitplan (Cron)",
   "automationTimezone": "Zeitzone",
   "automationInvalid": "Prüfe Name, Inhalt und Zeitplan.",
+  "automationRemoteAgentLocationUnsupported": "Dieses Gerät kann den Agenten einer geplanten Aufgabe noch nicht auf einem anderen Gerät ausführen.",
+  "automationDesktopNotificationUnsupported": "Dieses Gerät unterstützt noch keine Desktop-Benachrichtigungen.",
   "automationUnconfirmed": "Das Speicherergebnis ist unbestätigt. Prüfe die Automatisierungsliste auf deinem Computer. Dieses Formular erstellt die Automatisierung nicht erneut.",
   "returnToPlugin": "Zurück zum Plugin",
   "computerPreview": "Webvorschau von deinem Computer",

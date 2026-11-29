@@ -1,9 +1,15 @@
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import fs from 'node:fs/promises';
+import { formatScheduleUnsupportedMessage } from '@cindy/maker-shared/schedule-errors';
 import type { SchedulerMcpDeps } from '@cindy/mcps';
 import type { Schedule, SchedulerEvent } from '@cindy/maker-scheduler';
 import { createSchedulerHost, type SchedulerHostStartDeps } from '../../../desktop/src/main/scheduler-host/index.js';
 import { MakerScheduleRunner, type SchedulerRunnerRuntime } from '../../../desktop/src/main/scheduler-host/runner.js';
+import { ScriptScheduleRunner, type ScriptCapabilityBroker } from '../../../desktop/src/main/scheduler-host/script-runner.js';
+import { assertPreRunHookCommandSyntax } from '../../../desktop/src/main/scheduler-host/pre-run-hook.js';
+import { stabilizeHookCommand } from '../../../desktop/src/main/scheduler-host/hookCommandCore.js';
+import { isManagedScheduledTarget, createScheduledTargetRestorer } from '../../../desktop/src/main/scheduler-host/restore-target.js';
 import { withQuietRunArchive } from '../../../desktop/src/main/scheduler-host/quietRunArchive.js';
 import { DrizzleScheduleStorage } from '../../../desktop/src/main/scheduler-host/storage.js';
 import { projectForNewTask } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
@@ -18,11 +24,14 @@ import { createTurnRetryNotices } from '../../../desktop/src/main/im/shared/turn
 import { createMainI18n } from '../../../desktop/src/main/i18n.js';
 import { dialogueWorkspaceRoots } from '../../../desktop/src/main/localDb/dialogueWorkspace.js';
 import { getSessionRowSnapshot } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
+import { getSessionRowSnapshotStrict } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
 import { getSessionFsSnapshot } from '../../../desktop/src/main/localDb/sessionFsSnapshot.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { holdError, type ProfileHold } from './profile-hold.js';
 import { getHostNewTaskDraftSelection } from './remote-draft-preferences.js';
 import { createHostQuietRunArchive } from './scheduler-quiet-archive.js';
+import { buildHostScheduleHookEnv } from './scheduler-environment.js';
+import { resolveScheduledWorkingDir, releaseCancelledScheduledWorktree } from './scheduler-worktree.js';
 
 type TaskPorts = Pick<SchedulerRunnerRuntime,
   'createMessage' | 'rewindPersistedUserMessageAfterClear' | 'touchUserSendInDb' | 'wireSessionToIpc'
@@ -39,6 +48,9 @@ export interface HostSchedulerPorts extends TaskPorts {
   logger: SchedulerHostStartDeps['logger'];
   quietArchive: Omit<Parameters<typeof createHostQuietRunArchive>[0], 'assertOwner'>;
   schedulerQueue: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['schedulerQueue']>;
+  modelGroupStart: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['modelGroupStart']>;
+  scriptBroker: ScriptCapabilityBroker;
+  restoreArchivedSessionForSend: Parameters<typeof createScheduledTargetRestorer>[0]['restoreArchivedSessionForSend'];
   /** Tests use a short bound; the production controller waits at most 30 seconds. */
   readyWaitMs?: number;
 }
@@ -49,18 +61,17 @@ const unsupported = (feature: string): never =>
 // Older Desktop has no capability flag, so omission must retain its desktop default.
 const supportsScheduleDesktopNotification = false;
 
-function unsupportedScheduleFeature(schedule: Schedule): string | undefined {
-  if (schedule.executionMode === 'script' || schedule.scriptConfig) return 'script execution';
-  if (schedule.targetSessionId || schedule.persistentSession) return 'existing task targets';
-  if (schedule.agentDeviceId || schedule.modelAgentDeviceId) return 'Agents on other devices';
-  if (schedule.agentKind === 'acp' || schedule.modelAgentKind === 'acp') return 'plugin engines';
-  if (schedule.modelGroup) return 'model groups';
-  if (schedule.useWorktree) return 'worktree creation';
-  if (schedule.preRunHook || schedule.preRunPlugin || schedule.primaryHostKey) return 'pre-run hooks or plugin-owned tasks';
+function scheduleUnavailableMessage(schedule: Schedule): string | undefined {
+  if (schedule.agentDeviceId || schedule.modelAgentDeviceId) return formatScheduleUnsupportedMessage('agent-location');
+  if (schedule.agentKind === 'acp' || schedule.modelAgentKind === 'acp') return unsupportedScheduleMessage('plugin engines');
+  if (schedule.scriptConfig?.capabilities.some(capability =>
+    capability === 'sessions.dispatch' || capability === 'settings.read' || capability === 'usage.read'))
+    return unsupportedScheduleMessage('Desktop-only script capabilities');
+  if (schedule.preRunPlugin || schedule.primaryHostKey) return unsupportedScheduleMessage('plugin-owned tasks');
   if (schedule.prTrigger || schedule.webhookTrigger || schedule.source === 'project' || schedule.source === 'bot')
-    return 'event triggers or project and teammate automations';
-  if (schedule.notify?.desktop) return 'desktop notifications';
-  if (schedule.notify?.feishu || schedule.notify?.wecomGroup) return 'notifications';
+    return unsupportedScheduleMessage('event triggers or project and teammate automations');
+  if (schedule.notify?.desktop) return formatScheduleUnsupportedMessage('desktop-notifications');
+  if (schedule.notify?.feishu || schedule.notify?.wecomGroup) return unsupportedScheduleMessage('notifications');
 }
 
 /** The Node composition of the same scheduler, SQLite storage, runner and invoke handlers as Desktop. */
@@ -76,13 +87,17 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
   let isRunQuietFailure = (_runId: string): boolean => false;
   class ProfileHeldBeforeSession extends Error {}
   const i18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
-  const rejectUnsupportedSchedule = (feature: string): never =>
-    // This admission rule runs before a schedule is written. INVALID_PARAMS is a
-    // definite rejection on existing controllers as well as current ones.
-    throwIpcError('INVALID_PARAMS', feature === 'desktop notifications'
-      ? i18n.t('logic.errors.scheduleDesktopNotificationUnsupported')
-      : unsupportedScheduleMessage(feature));
   const { terminalErrorText } = createTurnRetryNotices(createImText(i18n.t, i18n.tCount));
+  const restoreScheduledTarget = createScheduledTargetRestorer({
+    getSessionRowSnapshotStrict,
+    restoreArchivedSessionForSend: ports.restoreArchivedSessionForSend,
+    // The Host does not have Desktop's managed-worktree recovery. Existing
+    // directories are usable; a missing managed worktree fails closed.
+    async getManagedWorktreeReadinessForSession(_id, workingDir) {
+      try { return (await fs.stat(workingDir)).isDirectory() ? 'ready' : 'retry'; }
+      catch { return 'retry'; }
+    },
+  });
   const assertActive = () => {
     if (stopping) throwIpcError('PRECONDITION_FAILED', 'Host scheduler is not ready');
     const held = ports.profileHold();
@@ -105,6 +120,8 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         notifier,
         promptRunner: new MakerScheduleRunner({
           ...deps,
+          hookEnv: buildHostScheduleHookEnv,
+          modelGroupStart: ports.modelGroupStart,
           schedulerQueue: ports.schedulerQueue,
           notifier,
           projectForNewTask,
@@ -158,17 +175,14 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           noteSilentStopUserSend: ports.noteSilentStopUserSend,
           onSilentStopSettled: ports.onSilentStopSettled,
           agentHandoffPending: ports.agentHandoffPending,
-          // Excluded by the schedule capability guard before the shared runner can dispatch.
-          resolveWorkingDir: async () => unsupported('worktree creation'),
-          releaseWorktree: async () => unsupported('worktree creation'),
-          isManagedScheduledTarget: () => false,
-          // A manual Continue reuses the interrupted run's already-active task.
-          // Persisted schedules with targetSessionId remain unsupported at admission.
-          restoreScheduledTarget: async (_id, target) => {
-            if (target.status !== 'active') unsupported('existing task targets');
-          },
+          resolveWorkingDir: resolveScheduledWorkingDir,
+          releaseWorktree: releaseCancelledScheduledWorktree,
+          isManagedScheduledTarget,
+          restoreScheduledTarget,
         }),
-        scriptRunner: { attachScheduler() {}, fire: async () => unsupported('script execution') },
+        scriptRunner: new ScriptScheduleRunner({
+          ...deps, broker: ports.scriptBroker, notifier, hookEnv: buildHostScheduleHookEnv,
+        }, { isManagedScheduledTarget, restoreScheduledTarget }),
       };
     },
     isPassive: () => false,
@@ -195,7 +209,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         warn: (message, meta) => ports.logger.warn?.(message, meta),
       });
     },
-    canManageAutomaticSchedule: schedule => !unsupportedScheduleFeature(schedule),
+    canManageAutomaticSchedule: schedule => !scheduleUnavailableMessage(schedule),
     assertScheduleAvailable(schedule) {
       // The shared runner checks availability again after the claim, before
       // bootstrap. A hold at that edge must use the same deferred receipt as a
@@ -204,8 +218,9 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         if (stopping) throwIpcError('PRECONDITION_FAILED', 'Host scheduler is not ready');
         if (ports.profileHold()) throw new ProfileHeldBeforeSession();
       } else assertActive();
-      const feature = unsupportedScheduleFeature(schedule);
-      if (feature) rejectUnsupportedSchedule(feature);
+      // Existing controllers recognize INVALID_PARAMS as a denial before writing.
+      const message = scheduleUnavailableMessage(schedule);
+      if (message) throwIpcError('INVALID_PARAMS', message);
     },
     captureFireContext() {
       const assertOwner = captureScheduledOwnerGuard();
@@ -281,8 +296,11 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     isRemoteInvoke: () => true,
     captureRequestGuard: captureScheduledOwnerGuard,
     hookPathDeps: {
-      resolveSessionWorkDir: async () => undefined,
-      stabilizeCommand: async () => rejectUnsupportedSchedule('pre-run hooks'),
+      resolveSessionWorkDir: async sessionId => (await getSessionRowSnapshot(sessionId))?.workingDir ?? undefined,
+      stabilizeCommand: async input => {
+        await assertPreRunHookCommandSyntax(input.command);
+        return stabilizeHookCommand(input.command, input.workingDir);
+      },
     },
     broadcast: ports.publish,
     warn: message => ports.logger.warn?.(message),
@@ -314,6 +332,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         // Local model resets use the same null and empty-string fields as Desktop.
         // Keep the separate remote-location capability off for Host.
         supportsScheduleLocalModelSelection: ready,
+        supportsScheduleModelGroup: ready,
         supportsScheduleDesktopNotification,
       };
     },

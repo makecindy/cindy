@@ -117,6 +117,8 @@
   "automationCron": "执行时间（Cron）",
   "automationTimezone": "时区",
   "automationInvalid": "请检查名称、内容和执行时间。",
+  "automationRemoteAgentLocationUnsupported": "这台设备暂不支持在其他设备上运行定时任务的 Agent",
+  "automationDesktopNotificationUnsupported": "这台设备暂不支持桌面通知",
   "automationUnconfirmed": "保存结果尚未确认。请在电脑上查看自动化列表；这里不会重复创建。",
   "returnToPlugin": "返回插件",
   "computerPreview": "来自电脑的网页预览",

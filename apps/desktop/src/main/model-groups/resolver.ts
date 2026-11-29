@@ -29,6 +29,7 @@ import {
   pluginEngineKeyFromProviderId,
   type PluginEngineView,
 } from '../../shared/pluginEngines.js';
+import { isPayAsYouGoProvider } from '../../shared/providerQuotaSource.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { GHOST_REMOTE_AGENT_MODELS } from '../cindy-brain/ghostAgentModels.js';
 import { isGhostCardModelRouteAvailable, isPluginModelPickerRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
@@ -445,7 +446,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         ? `${baseSourceName} · ${accountFact.label}`
         : baseSourceName;
       const isShare = !!agentDeviceId && isProviderShareAgentDeviceId(agentDeviceId);
-      const payAsYouGo = accountFact?.payAsYouGo ?? (!isShare && (view?.access?.kind === 'api' || view?.id === 'xd'));
+      const payAsYouGo = accountFact?.payAsYouGo ?? (!isShare && isPayAsYouGoProvider(view));
       const sourceRunning = candidate.accountId
         ? (route.strategy === 'expiring' && !sshHostId ? accountFact?.running ?? 0 : 0)
         : running;

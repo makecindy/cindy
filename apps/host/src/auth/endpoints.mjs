@@ -13,7 +13,7 @@ import { hostRuntimeLayout } from '../runtime-layout.mjs';
 /**
  * @param {'cn' | 'global'} region
  * @param {string} [overrideDir]
- * @returns {{ authApiBaseUrl: string, authDesktopCallbackUrl?: string, deviceLinkApiBaseUrl?: string, oauthBrokerApiBaseUrl?: string, modelAccessApiBaseUrl?: string, agentNetApiBaseUrl?: string, chatApiBaseUrl?: string }}
+ * @returns {{ authApiBaseUrl: string, authDesktopCallbackUrl?: string, deviceLinkApiBaseUrl?: string, oauthBrokerApiBaseUrl?: string, modelAccessApiBaseUrl?: string, agentNetApiBaseUrl?: string, chatApiBaseUrl?: string, telegramHookWsUrl?: string }}
  */
 export function readAuthEndpoints(region, overrideDir = process.env.CINDY_HOST_ENDPOINT_DIR) {
   const dir = overrideDir?.trim() || hostRuntimeLayout().configDir;
@@ -24,8 +24,18 @@ export function readAuthEndpoints(region, overrideDir = process.env.CINDY_HOST_E
     throw new Error(`endpoint manifest has no usable authApiBaseUrl: ${file}`);
   }
   const callback = manifest.authDesktopCallbackUrl;
+  let telegramHookWsUrl;
+  if (typeof manifest.telegramHookWsUrl === 'string' && manifest.telegramHookWsUrl) {
+    try {
+      const url = new URL(manifest.telegramHookWsUrl);
+      if (url.protocol === 'wss:' && !url.username && !url.password && !url.search && !url.hash) {
+        telegramHookWsUrl = url.href;
+      }
+    } catch { /* An invalid optional hook endpoint remains unavailable. */ }
+  }
   return {
     authApiBaseUrl: base,
+    ...(telegramHookWsUrl ? { telegramHookWsUrl } : {}),
     ...(typeof manifest.chatApiBaseUrl === 'string' && /^https:\/\//.test(manifest.chatApiBaseUrl)
       ? { chatApiBaseUrl: manifest.chatApiBaseUrl.replace(/\/+$/, '') } : {}),
     ...(typeof manifest.oauthBrokerApiBaseUrl === 'string' && /^https:\/\//.test(manifest.oauthBrokerApiBaseUrl)
