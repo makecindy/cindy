@@ -59,8 +59,8 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_START_TIMEOUT_MS = 10_000;
 /** 停止后先给进程自行收尾的窗口；到点再 SIGKILL。 */
 const PROCESS_STOP_GRACE_MS = 2_000;
-/** 原位更新绝不能无限等退出；给 SIGKILL 的 exit 事件留一个小缓冲。 */
-const PROCESS_STOP_WAIT_TIMEOUT_MS = PROCESS_STOP_GRACE_MS + 500;
+/** 原位更新绝不能无限等退出；给 SIGKILL 的 exit 事件留足缓冲，避免高负载下误判超时。 */
+const PROCESS_STOP_WAIT_TIMEOUT_MS = PROCESS_STOP_GRACE_MS + 1_000;
 /**
  * 启动失败重试(2026-07-24):Windows 上杀软实时扫描刚写入的 .vite 产物 /
  * 刚更新的 app.asar 时,子进程读引导入口会瞬时 ACCESS_DENIED(表现为

@@ -1768,6 +1768,8 @@
       "pi": "Pi"
     },
     "usage": {
+      "recordedSpend": "Gasto registrado {{amount}}",
+      "subscriptionEstimate": "Valor estimado da assinatura {{amount}}",
       "estimateNote": "Valor da assinatura = quanto o uso custaria pelos preços de referência da API. Não é uma cobrança.",
       "deviceSelf": "este {{name}} (ao vivo)",
       "deviceSynced": "{{name}} (sincronizado {{date}})",
@@ -3144,7 +3146,8 @@
         "refinement": "Refinamento",
         "preferences": "Preferências",
         "usageData": "Uso",
-        "speakerFilter": "Filtro de impressão vocal"
+        "speakerFilter": "Filtro de impressão vocal",
+        "offlineAsr": "Reconhecimento offline"
       },
       "serviceSource": {
         "label": "Serviço de voz",
@@ -3198,7 +3201,7 @@
             "hint": "Escolha o formato de mensagem implementado pelo serviço ASR.",
             "ariaLabel": "Protocolo ASR em tempo real personalizado",
             "openai": "Transcrição OpenAI",
-            "qwen": "Qwen realtime ASR"
+            "qwen": "ASR em tempo real Qwen"
           },
           "websocketUrl": {
             "label": "WebSocket URL",
@@ -3226,8 +3229,7 @@
           "gatewayKey": "Requer que seu gateway de IA ofereça suporte a esta rota ASR em tempo real",
           "codexLogin": "Usa seu login do Codex",
           "elevenlabsKey": "Usa sua chave do ElevenLabs (variável de ambiente)",
-          "codexRealtimeUnsupported": "Indisponível: o login do Codex não é uma credencial da API Realtime da OpenAI",
-          "localOffline": "Executa offline neste dispositivo (sem conta nem chave de API)"
+          "codexRealtimeUnsupported": "Indisponível: o login do Codex não é uma credencial da API Realtime da OpenAI"
         },
         "credentialError": {
           "gatewayMissing": "Nenhuma chave de gateway de IA encontrada; este modelo está indisponível.",
@@ -3235,24 +3237,10 @@
           "elevenlabsMissing": "Nenhuma chave do ElevenLabs configurada (variável de ambiente); este modelo está indisponível.",
           "customAsrConfigMissing": "Conclua e salve as configurações do serviço ASR em tempo real antes de iniciar a entrada por voz.",
           "customAsrKeyMissing": "Adicione e salve uma chave de API para o serviço ASR em tempo real personalizado.",
-          "codexRealtimeUnsupported": "O login do Codex não pode ser usado para reconhecimento de fala em tempo real. Escolha um serviço ASR compatível.",
-          "localAsrModelMissing": "Selecione uma pasta de modelo ASR sherpa-onnx local antes de iniciar a entrada de voz offline.",
-          "localAsrUnsupported": "O reconhecimento de voz offline local não é compatível com esta arquitetura."
+          "codexRealtimeUnsupported": "O login do Codex não pode ser usado para reconhecimento de fala em tempo real. Escolha um serviço ASR compatível."
         },
         "manageProviders": "Abrir provedores de modelos",
-        "reset": "Restaurar padrão",
-        "localAsr": {
-          "optionLabel": "Reconhecimento local offline (sherpa-onnx)",
-          "optionDescription": "Reconhecimento ONNX no dispositivo; funciona totalmente offline sem conta ou chave de API",
-          "notice": "Escolha uma pasta local de modelo sherpa-onnx (SenseVoice, Paraformer, Whisper ou Transducer com tokens.txt e arquivos .onnx). O áudio permanece neste computador.",
-          "modelDirLabel": "Pasta do modelo local",
-          "readyStatus": "Pronto · {{kind}} ({{folder}})",
-          "unsupportedStatus": "Não compatível nesta plataforma",
-          "notConfiguredStatus": "Nenhuma pasta de modelo selecionada",
-          "clearFolder": "Limpar",
-          "chooseFolder": "Escolher pasta do modelo",
-          "invalidFolder": "Esta pasta não contém um modelo sherpa-onnx compatível (tokens.txt e arquivos .onnx)."
-        }
+        "reset": "Restaurar padrão"
       },
       "historyToggle": {
         "show": "Mostrar histórico recente",
@@ -3401,8 +3389,7 @@
             "all": "Todas",
             "automatic": "Automática",
             "manual": "Manual",
-            "candidates": "Candidatos",
-            "suppressed": "Suprimidos"
+            "candidates": "Candidatos"
           },
           "sources": {
             "automatic": "Automática",
@@ -3416,12 +3403,6 @@
             "delete": "Excluir",
             "deleteAriaLabel": "Excluir termo adicionado automaticamente: {{term}}"
           },
-          "export": {
-            "csv": "Exportar CSV",
-            "json": "Exportar JSON",
-            "successCsv": "Dicionário exportado em CSV",
-            "successJson": "Dicionário exportado em JSON"
-          },
           "candidates": {
             "hint": "Termos observados nas suas correções manuais ainda não promovidos automaticamente. Promova agora ou remova.",
             "evidenceCount": "Observado {{count}}×",
@@ -3429,14 +3410,6 @@
             "promoteTooltip": "Promover este candidato ao dicionário agora",
             "promotedToast": "“{{term}}” promovido ao dicionário",
             "empty": "Ainda não há termos candidatos."
-          },
-          "suppressed": {
-            "hint": "Termos automáticos excluídos ficam suprimidos para não voltarem sozinhos. Restaure o aprendizado ou adicione novamente.",
-            "restore": "Permitir aprendizado",
-            "addToDictionary": "Adicionar novamente",
-            "restoredToast": "Aprendizado automático restaurado para “{{term}}”",
-            "addedToast": "“{{term}}” adicionado novamente ao dicionário",
-            "empty": "Nenhum termo suprimido."
           }
         }
       },
@@ -3563,6 +3536,32 @@
             "failed": "Não foi possível criar a impressão vocal. Tente novamente.",
             "microphone": "Não é possível usar o microfone. Verifique a permissão do microfone e o dispositivo.",
             "noAudio": "Nenhum som foi captado pelo microfone. Verifique o dispositivo e tente novamente."
+          }
+        }
+      },
+      "offlineAsr": {
+        "label": "Reconhecimento de voz offline",
+        "hint": "Quando a rede ou o serviço de voz não estiverem disponíveis, sua fala é reconhecida neste computador.",
+        "ariaLabel": "Ativar ou desativar o reconhecimento de voz offline",
+        "unsupported": "O sistema deste computador ainda não oferece suporte ao reconhecimento de voz offline.",
+        "privacy": "O reconhecimento offline acontece neste computador e sua voz nunca é enviada. Modelo: SenseVoice-Small da FunAudioLLM.",
+        "actionFailed": "Algo deu errado. Tente novamente mais tarde.",
+        "alwaysLocal": {
+          "label": "Sempre reconhecer neste computador",
+          "hint": "Sua voz é sempre reconhecida neste computador e nunca passa pela nuvem. Com o serviço Cindy, o refinamento de voz fica desativado neste modo.",
+          "ariaLabel": "Ativar ou desativar sempre reconhecer neste computador"
+        },
+        "model": {
+          "needed": "É preciso baixar um modelo de reconhecimento de cerca de {{size}}.",
+          "download": "Baixar",
+          "downloading": "Baixando modelo de reconhecimento ({{done}} / {{total}})",
+          "cancel": "Cancelar",
+          "retry": "Tentar novamente",
+          "failed": {
+            "network": "Não foi possível baixar o modelo de reconhecimento. Verifique sua rede e tente novamente.",
+            "disk": "Não foi possível salvar o modelo de reconhecimento. Verifique o espaço em disco e tente novamente.",
+            "checksum": "O modelo de reconhecimento baixado não passou na verificação. Tente novamente.",
+            "unavailable": "O modelo de reconhecimento não está disponível agora. Tente novamente mais tarde."
           }
         }
       }
@@ -15721,11 +15720,7 @@
           "description": "Permita o acesso ao microfone e clique novamente na entrada por voz.",
           "confirm": "Conceder permissão",
           "cancel": "Cancelar"
-        },
-        "rewriteSelected": "Reescrever por voz",
-        "rewriteSelectedTooltip": "Fale uma instrução para reescrever o texto selecionado (o original é preservado em caso de falha)",
-        "rewriteSelectedAria": "Reescrever texto selecionado por voz",
-        "rewriteFailed": "A reescrita por voz não foi concluída; o texto selecionado foi mantido intacto."
+        }
       },
       "remoteSwitchFailed": "Falha ao alterar configuração remota; não aplicada",
       "switchFailed": "Falha ao alterar configuração; não aplicada",
@@ -17708,6 +17703,7 @@
       "limited": "A conta de assinatura desta tarefa atingiu o limite de uso. Aguarde a redefinição ou escolha outra origem de modelos.",
       "limitedUntil": "A conta de assinatura desta tarefa atingiu o limite de uso. Redefinição prevista: {{resetAt}}. Aguarde até lá ou escolha outra origem de modelos.",
       "loginRequired": "A conta de assinatura desta tarefa exige um novo login. Entre novamente no computador que executa a tarefa e tente de novo.",
+      "verificationRequired": "A conta do Google desta tarefa precisa ser verificada. Entre no Google com essa conta em um navegador, conclua a verificação e tente de novo. Você também pode trocar para outra conta nas configurações do provedor de modelos.",
       "signingIn": "O login na conta de assinatura desta tarefa está em andamento. Tente de novo quando terminar.",
       "unavailable": "A conta de assinatura atribuída a esta tarefa não pode ser usada nesta solicitação. Verifique a conta nas configurações do provedor de modelos no computador que executa a tarefa ou escolha outra origem de modelos.",
       "legacy": "A conta de assinatura atribuída a esta tarefa não está disponível. Verifique o login e o uso no computador que executa a tarefa ou escolha outra origem de modelos. A conta não muda automaticamente."
@@ -24153,6 +24149,10 @@
     },
     "loginAccountAria": "Entrar novamente em {{name}}",
     "loginIdentityMismatchStatus": "A conta não corresponde",
+    "verificationRequiredStatus": "Requer verificação",
+    "verifyAccount": "Verificar",
+    "verifyAccountAria": "Verificar {{name}} no navegador",
+    "verifyAccountDetail": "O serviço pede que você verifique esta conta no navegador antes de usá-la. A cota aparece quando você terminar e voltar.",
     "loginIdentityMismatch": "Você entrou em outra conta. Entre novamente e escolha a conta exibida nesta linha.",
     "unassigned": "Conta não atribuída",
     "boundUnavailable": "Conta indisponível",

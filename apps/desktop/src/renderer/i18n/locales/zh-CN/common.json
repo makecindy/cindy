@@ -1712,6 +1712,8 @@
       "pi": "Pi"
     },
     "usage": {
+      "recordedSpend": "已记录支出 {{amount}}",
+      "subscriptionEstimate": "订阅估值 {{amount}}",
       "estimateNote": "订阅等值 = 按 API 参考价折算订阅里用掉的量，不是账单。",
       "deviceSelf": "这台 {{name}}（实时）",
       "deviceSynced": "{{name}}（同步到 {{date}}）",
@@ -3076,7 +3078,8 @@
         "refinement": "润色",
         "preferences": "偏好",
         "usageData": "用量",
-        "speakerFilter": "声纹过滤"
+        "speakerFilter": "声纹过滤",
+        "offlineAsr": "离线识别"
       },
       "serviceSource": {
         "label": "语音服务",
@@ -3158,8 +3161,7 @@
           "gatewayKey": "需要 AI 网关支持所选实时 ASR 路由",
           "codexLogin": "使用 Codex 登录",
           "elevenlabsKey": "使用 ElevenLabs Key（环境变量）",
-          "codexRealtimeUnsupported": "不可用：Codex 登录不是 OpenAI API Realtime 凭证",
-          "localOffline": "本机离线运行（无需账号或 API Key）"
+          "codexRealtimeUnsupported": "不可用：Codex 登录不是 OpenAI API Realtime 凭证"
         },
         "credentialError": {
           "gatewayMissing": "未找到可用的 AI 网关 Key，当前模型无法使用。",
@@ -3167,24 +3169,10 @@
           "elevenlabsMissing": "未配置 ElevenLabs Key（环境变量），当前模型无法使用。",
           "customAsrConfigMissing": "请先完整填写并保存实时 ASR 服务配置，再开始语音输入。",
           "customAsrKeyMissing": "请为自定义实时 ASR 服务填写并保存 API Key。",
-          "codexRealtimeUnsupported": "Codex 登录不能用于实时语音识别，请选择受支持的 ASR 服务。",
-          "localAsrModelMissing": "请先选择本地 sherpa-onnx 语音识别模型目录，再开始离线语音输入。",
-          "localAsrUnsupported": "当前电脑平台暂不支持本地离线语音识别。"
+          "codexRealtimeUnsupported": "Codex 登录不能用于实时语音识别，请选择受支持的 ASR 服务。"
         },
         "manageProviders": "前往模型供应商",
-        "reset": "恢复默认",
-        "localAsr": {
-          "optionLabel": "本地离线识别（sherpa-onnx）",
-          "optionDescription": "本机 ONNX 离线转写，无需云账号与 API Key",
-          "notice": "请选择本地 sherpa-onnx 离线模型目录（支持 SenseVoice、Paraformer、Whisper 或 Transducer，需包含 tokens.txt 与 .onnx 权重）。音频全程留在本机。",
-          "modelDirLabel": "本地模型目录",
-          "readyStatus": "已就绪 · {{kind}}（{{folder}}）",
-          "unsupportedStatus": "当前平台暂不支持",
-          "notConfiguredStatus": "尚未选择模型目录",
-          "clearFolder": "清除",
-          "chooseFolder": "选择模型目录",
-          "invalidFolder": "所选目录未找到受支持的 sherpa-onnx 模型文件（需包含 tokens.txt 与 .onnx）。"
-        }
+        "reset": "恢复默认"
       },
       "historyToggle": {
         "show": "展开近期历史",
@@ -3333,8 +3321,7 @@
             "all": "全部",
             "automatic": "自动添加",
             "manual": "手动添加",
-            "candidates": "候选词",
-            "suppressed": "已抑制"
+            "candidates": "候选词"
           },
           "sources": {
             "automatic": "自动",
@@ -3348,12 +3335,6 @@
             "delete": "删除",
             "deleteAriaLabel": "删除自动加入的词：{{term}}"
           },
-          "export": {
-            "csv": "导出 CSV",
-            "json": "导出 JSON",
-            "successCsv": "已导出 CSV 词典文件",
-            "successJson": "已导出 JSON 词典文件"
-          },
           "candidates": {
             "hint": "自动学习从你的手动修正中观察到的候选词，尚未达到自动转正阈值。可一键加入词典或删除。",
             "evidenceCount": "已观察 {{count}} 次",
@@ -3361,14 +3342,6 @@
             "promoteTooltip": "一键将该候选词加入个人词典",
             "promotedToast": "已将「{{term}}」加入词典",
             "empty": "暂无自动学习候选词。"
-          },
-          "suppressed": {
-            "hint": "你曾删除的自动学习词会被抑制，避免再次自动加入。可恢复自动学习资格，或直接重新加入词典。",
-            "restore": "恢复自动学习",
-            "addToDictionary": "重新加入词典",
-            "restoredToast": "已恢复「{{term}}」的自动学习资格",
-            "addedToast": "已将「{{term}}」重新加入词典",
-            "empty": "暂无已抑制词条。"
           }
         }
       },
@@ -3495,6 +3468,32 @@
             "failed": "生成声纹失败，请重试。",
             "microphone": "无法使用麦克风，请检查麦克风权限和设备。",
             "noAudio": "麦克风没有传来声音，请检查设备后重试。"
+          }
+        }
+      },
+      "offlineAsr": {
+        "label": "离线语音识别",
+        "hint": "网络断开或语音服务不可用时，改用这台电脑识别你说的话。",
+        "ariaLabel": "切换离线语音识别",
+        "unsupported": "这台电脑的系统暂不支持离线语音识别。",
+        "privacy": "离线识别在这台电脑上完成，语音不会上传。识别模型为 FunAudioLLM 的 SenseVoice-Small。",
+        "actionFailed": "操作失败，请稍后重试。",
+        "alwaysLocal": {
+          "label": "始终用本机识别",
+          "hint": "语音始终在这台电脑上识别，不经过云端。使用 Cindy 官方服务时不做语音润色。",
+          "ariaLabel": "切换始终用本机识别"
+        },
+        "model": {
+          "needed": "需要下载约 {{size}} 的识别模型。",
+          "download": "下载",
+          "downloading": "正在下载识别模型（{{done}} / {{total}}）",
+          "cancel": "取消",
+          "retry": "重试",
+          "failed": {
+            "network": "识别模型下载失败，请检查网络后重试。",
+            "disk": "识别模型无法保存，请检查磁盘空间后重试。",
+            "checksum": "下载的识别模型校验未通过，请重试。",
+            "unavailable": "暂时无法获取识别模型，请稍后重试。"
           }
         }
       }
@@ -4055,7 +4054,7 @@
           "codexDesc": "Codex 使用 OpenAI Responses 协议。上游可选择原生 Responses，或由 Cindy 桥接 Chat Completions、Anthropic Messages。填该来源用于 Codex 的 baseURL、密钥与模型，留空则此来源不提供 Codex。",
           "codexUpstream": "当前上游协议：",
           "pi": "Pi",
-          "piDesc": "Pi 是多协议 harness：你的自定义或本机模型（Ollama、vLLM、自建端点）原生直连，不经 Cindy 的兼容 Proxy。先在下方选 API 类型，再填该来源给 Pi 用的 base URL、密钥与模型；留空则本来源不配置 Pi。"
+          "piDesc": "Pi 是多协议 Harness：你的自定义或本机模型（Ollama、vLLM、自建端点）原生直连，不经 Cindy 的兼容 Proxy。先在下方选 API 类型，再填该来源给 Pi 用的 base URL、密钥与模型；留空则本来源不配置 Pi。"
         },
         "errors": {
           "nameRequired": "请填写显示名称",
@@ -5733,7 +5732,7 @@
       "title": "个性化",
       "subtitle": "自定义提示词",
       "description": "为你的助手提供额外的指令和上下文。",
-      "placeholder": "在这里输入自定义指令，会追加到 Claude / Codex 的系统提示词末尾。\n\n· 仅对 {{appName}} 内嵌的 Agent 会话生效；已有会话维持启动时快照，修改后下一个新会话才应用。\n· 想让所有 Claude Code 会话（含终端直跑、其他 IDE）硬性生效：在 ~/.claude/settings.json 里配 SessionStart hook（harness 级强制）。\n· Codex CLI 可在 ~/.codex/hooks.json 配 SessionStart hook 强制注入（harness 级，和 CC 同款）；或通过 ~/.codex/AGENTS.md 自动加载（软约束，模型可能忽略）。",
+      "placeholder": "在这里输入自定义指令，会追加到 Claude / Codex 的系统提示词末尾。\n\n· 仅对 {{appName}} 内嵌的 Agent 会话生效；已有会话维持启动时快照，修改后下一个新会话才应用。\n· 想让所有 Claude Code 会话（含终端直跑、其他 IDE）硬性生效：在 ~/.claude/settings.json 里配 SessionStart hook（Harness 级强制）。\n· Codex CLI 可在 ~/.codex/hooks.json 配 SessionStart hook 强制注入（Harness 级，和 CC 同款）；或通过 ~/.codex/AGENTS.md 自动加载（软约束，模型可能忽略）。",
       "ariaLabel": "自定义指令",
       "save": "保存",
       "overLimit": " — 已超出长度限制",
@@ -10809,10 +10808,10 @@
       }
     },
     "byAgent": {
-      "title": "按 Agent / harness",
+      "title": "按 Agent / Harness",
       "subtitle": "近 30 天",
       "col": {
-        "agent": "Agent / harness",
+        "agent": "Agent / Harness",
         "total": "近 30 天 token",
         "totalInRange": "{{range}} token",
         "share": "占比",
@@ -15536,11 +15535,7 @@
           "description": "请开启麦克风权限，再点击语音输入",
           "confirm": "去授权",
           "cancel": "取消"
-        },
-        "rewriteSelected": "语音改写",
-        "rewriteSelectedTooltip": "口述指令改写选中文字（如翻译、精简、换语气；失败时保留原文）",
-        "rewriteSelectedAria": "语音改写选中文字",
-        "rewriteFailed": "语音改写未完成，已保留选中的原文。"
+        }
       },
       "remoteSwitchFailed": "远程设置切换失败，未生效",
       "switchFailed": "设置切换失败，未生效",
@@ -17456,6 +17451,7 @@
       "limited": "此任务使用的订阅账号用量已达上限。可等用量重置后重试，或选择其他模型来源。",
       "limitedUntil": "此任务使用的订阅账号用量已达上限，预计于 {{resetAt}} 重置。可等重置后重试，或选择其他模型来源。",
       "loginRequired": "此任务使用的订阅账号需要重新登录。请在执行任务的电脑上重新登录该账号，再重试。",
+      "verificationRequired": "此任务使用的 Google 账号需要验证。请在浏览器中用该账号登录 Google 完成验证，再重试；也可以在模型供应商设置中换用其他账号。",
       "signingIn": "此任务使用的订阅账号正在登录，请完成登录后重试。",
       "unavailable": "此任务绑定的订阅账号无法用于本次请求。请在执行任务的电脑上检查模型供应商中的账号设置，或选择其他模型来源。",
       "legacy": "此任务绑定的订阅账号暂不可用。请在执行任务的电脑上检查该账号的登录与用量状态，或选择其他模型来源。此任务不会自动换号。"
@@ -23812,6 +23808,10 @@
     },
     "loginAccountAria": "重新登录 {{name}}",
     "loginIdentityMismatchStatus": "登录账号不符",
+    "verificationRequiredStatus": "需要验证账号",
+    "verifyAccount": "去验证",
+    "verifyAccountAria": "在浏览器中验证 {{name}}",
+    "verifyAccountDetail": "服务方要求先在浏览器里验证这个账号才能使用。验证完回到 Cindy，就能看到它的余额。",
     "loginIdentityMismatch": "登录的账号与所选账号不一致。请重新登录，选择列表中的这个账号。",
     "unassigned": "账号待分配",
     "boundUnavailable": "账号已不可用",

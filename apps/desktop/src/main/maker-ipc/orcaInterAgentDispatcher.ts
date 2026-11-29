@@ -68,6 +68,8 @@ export interface DispatchOrcaInterAgentMessageParams {
   workerId?: string;
   /** Persisted by the remote report owner before handoff; never taken from tool arguments. */
   reportClientId?: string;
+  /** Nonterminal host notice. Retain it under its stable ID while the assignment is current. */
+  queueNoticeIfCurrent?: () => boolean;
   /** 宿主盖章：仅系统兜底回报可进入 Lead 队列合批；主动回报/派单不设置。 */
   autoBridge?: true;
   /** 发送方显式选择；缺省排队。steer 只在目标正在运行时插进当前 turn。 */
@@ -231,7 +233,7 @@ export interface OrcaInterAgentDispatcherDeps<TSessionMeta> {
     meta: TSessionMeta,
   ) => Promise<AgentInputCreateOpts>;
   /** Queue-owned callbacks settle with the item, even if its admission receipt later fails. */
-  enqueueQueuedMessage: (sessionId: string, item: AgentInputQueuedMessage, onQueueOwned?: () => void) => void | Promise<void>;
+  enqueueQueuedMessage: (sessionId: string, item: AgentInputQueuedMessage, onQueueOwned?: () => void, isNoticeCurrent?: () => boolean) => void | Promise<void>;
   /** Restore first, then synchronously reserve the item at the live queue head. */
   reserveNextQueuedMessage: (
     sessionId: string,
@@ -519,7 +521,12 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
       let queueOwnsAccepted = false;
       try {
         deliveryAttempt.started = true;
-        await deps.enqueueQueuedMessage(params.targetSessionId, queued, () => { queueOwnsAccepted = true; });
+        const onQueueOwned = () => { queueOwnsAccepted = true; };
+        if (params.queueNoticeIfCurrent) {
+          await deps.enqueueQueuedMessage(params.targetSessionId, queued, onQueueOwned, params.queueNoticeIfCurrent);
+        } else {
+          await deps.enqueueQueuedMessage(params.targetSessionId, queued, onQueueOwned);
+        }
       } catch (error) {
         if (!queueOwnsAccepted) releaseAccepted?.();
         throw error;
@@ -540,6 +547,8 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         ...dispatchReceipt,
       };
     };
+
+    if (params.queueNoticeIfCurrent) return enqueueQueuedMessage('orca blocked input notice queued');
 
     // 插话只由发送方显式选择（delivery=steer），且只对正在运行的目标尝试；空闲目标照常直发。
     const liveTurn = deps.getLiveSession(params.targetSessionId);
