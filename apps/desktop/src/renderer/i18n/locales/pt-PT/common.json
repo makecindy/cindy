@@ -2922,7 +2922,7 @@
       "autoUpdateDisabledToast": "Instalação de atualizações durante a inatividade desativada",
       "autoUpdateSaveFailed": "Não foi possível guardar as definições de atualização automática",
       "analyticsLabel": "Estatísticas de utilização",
-      "analyticsDescription": "Se ativar esta opção, usaremos pseudónimos em vez dos identificadores da sua conta e do seu dispositivo. As visitas recorrentes e os totais de utilização por modelo ajudam-nos a melhorar o produto. Estas estatísticas não incluem as suas conversas, ficheiros ou instruções.",
+      "analyticsDescription": "Se ativar esta opção, usaremos pseudónimos em vez dos identificadores da sua conta e do seu dispositivo para compreender as visitas recorrentes e os totais de utilização de modelos e melhorar o produto. As suas conversas, ficheiros e instruções ficam excluídos, e os nomes de modelos, fornecedores e endereços de serviço não públicos nunca são carregados.",
       "analyticsEnabledToast": "Estatísticas de utilização ativadas",
       "analyticsDisabledToast": "Estatísticas de utilização desativadas",
       "analyticsSaveFailed": "Não foi possível guardar as definições das estatísticas de utilização",
@@ -18588,7 +18588,32 @@
         "wake": "Mostrar agora",
         "restore": "Restaurar tarefa",
         "process": "Marcar como tratada (arquivar)",
-        "empty": "A caixa de entrada está vazia",
+        "cleared": {
+          "coffee": {
+            "title": "Tudo feito",
+            "body": "Nada pendente. Tome um café e descanse um pouco."
+          },
+          "sun": {
+            "title": "Bom trabalho hoje",
+            "body": "Tudo o que precisava de si está tratado. Saia e apanhe um pouco de sol."
+          },
+          "moon": {
+            "title": "Pode descansar à vontade",
+            "body": "Nada está à sua espera. Os novos resultados aparecerão aqui."
+          },
+          "sprout": {
+            "title": "Tudo limpo",
+            "body": "Respire fundo, espreguice-se e reserve um pouco de espaço para si."
+          },
+          "armchair": {
+            "title": "Caixa vazia",
+            "body": "Ponha-se à vontade e relaxe. Merece-o."
+          },
+          "music": {
+            "title": "Ofereça-se uma música",
+            "body": "O seu trabalho está concluído por agora. Ponha os auscultadores e aproveite."
+          }
+        },
         "snoozeFailed": "Não foi possível guardar a hora. Verifique a ligação e atualize o computador onde está a tarefa.",
         "hours": "Daqui a {{count}} horas",
         "hours_one": "Daqui a {{count}} hora",
