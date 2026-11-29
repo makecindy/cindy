@@ -5,5 +5,5 @@ export function createPersonalFeishuTransport(
   host: IMHost,
   options: Pick<FeishuIMOptions, 'guests' | 'shouldAnnounceLifecycle'>,
 ) {
-  return createFeishuIM(host, { ...options, ipc: false });
+  return createFeishuIM(host, { ...options, ipc: false, redactRestErrors: true });
 }
