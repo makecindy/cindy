@@ -172,7 +172,7 @@ export function createOrcaWorkerApprovalContext(ports: {
           scope.state.models.set(key, lookup);
         }
         const result = await deps.listAvailableModels(query);
-        const isCurrent = scope.isCurrent() && result.ok &&
+        const isCurrent = scope.isCurrent() && result.ok && result.modelCatalogInvalidations === true &&
           (result.agentDeviceId === null || result.agentDeviceId === target) && bindTarget(target);
         if (isCurrent && result.ok) {
           // One set per engine so identically named models cannot borrow each other's facts.

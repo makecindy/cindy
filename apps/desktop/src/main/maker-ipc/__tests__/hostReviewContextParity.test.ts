@@ -133,7 +133,8 @@ function catalogFixture(launcher: 'desktop' | 'host' = 'desktop') {
     : createHostReviewContextResolver({ acceptedInput, orcaWorkerApproval: approval });
 
   let catalogReads = 0;
-  const modelResult = { ok: true as const, agentDeviceId: null, codex: [{ id: workerArgs.model, label: 'Fixture model',
+  const modelResult = { ok: true as const, agentDeviceId: null, modelCatalogInvalidations: true as const,
+    codex: [{ id: workerArgs.model, label: 'Fixture model',
     providers: [{ id: workerArgs.provider_id, name: 'Fixture source' }] }] };
   const deps = {
     async getWorkspaceInfo({ leadSessionId }: Parameters<OrcaMcpDeps['getWorkspaceInfo']>[0]) {
@@ -177,7 +178,9 @@ function catalogFixture(launcher: 'desktop' | 'host' = 'desktop') {
         const models = await mcp.callTool({ name: 'list_available_models', arguments: {
           execution_device_id: target, agent_device_id: 'local', agent: 'codex',
         } });
-        expect(JSON.stringify(models.content)).toContain(workerArgs.provider_id);
+        const modelBody = JSON.stringify(models.content);
+        expect(modelBody).toContain(workerArgs.provider_id);
+        expect(modelBody).not.toContain('modelCatalogInvalidations');
       } finally {
         await mcp.close();
         await server.close();
@@ -274,6 +277,17 @@ it('keeps the directory visible when it cannot prove current membership', async 
   const f = catalogFixture();
   f.runtime.directoryFresh = false;
   await f.queryThroughMcp();
+  expect((await f.prepareRequest(workerReview)).verifiedOrcaWorkerRoute).toBeUndefined();
+});
+
+it('keeps model discovery available without proof from a peer that does not report catalog changes', async () => {
+  const f = catalogFixture('host');
+  await f.catalog.getWorkspaceInfo({ leadSessionId: 'task' });
+  const lookup = f.approval.catalogLookups({
+    ...f.deps,
+    listAvailableModels: async () => ({ ...f.modelResult, modelCatalogInvalidations: undefined }),
+  });
+  expect(await lookup.listAvailableModels(modelQuery)).toMatchObject({ ok: true, codex: f.modelResult.codex });
   expect((await f.prepareRequest(workerReview)).verifiedOrcaWorkerRoute).toBeUndefined();
 });
 

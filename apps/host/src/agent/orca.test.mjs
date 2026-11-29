@@ -391,6 +391,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     });
     const catalog = await call(desktop, ORCA_REMOTE_WORKER_MODELS_CHANNEL, { agent: 'codex' });
     assert.ok(catalog.codex.some(item => item.id === model.id));
+    assert.equal(catalog.modelCatalogInvalidations, undefined);
     for (const [id, options, reason] of [
       ['invalid-directory', { workingDir: path.join(profile, 'missing') }, /directory|路径|目录/i],
       ['external-agent', { agentDeviceId: 'ios' }, /UNSUPPORTED_CAPABILITY/],
@@ -806,7 +807,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
         case ORCA_REMOTE_WORKER_CAPS_CHANNEL:
           result = { version: 1, workerBridge: true, modelGroup: true, pluginEngines: true }; break;
         case ORCA_REMOTE_WORKER_MODELS_CHANNEL:
-          result = { agentDeviceId: null, codex: [{ id: model.id, label: model.name,
+          result = { agentDeviceId: null, modelCatalogInvalidations: true, codex: [{ id: model.id, label: model.name,
             providers: [{ id: provider.id, name: provider.name }] }] }; break;
         case ORCA_REMOTE_WORKER_OPEN_CHANNEL:
           desktopWorker.sessionId = args[0].sessionId;
