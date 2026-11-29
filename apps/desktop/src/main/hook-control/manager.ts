@@ -3698,6 +3698,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       }
       const lane = neutralLaneFor(provider);
       if (lane === null) return;
+      const explicitBinding = explicitFeishuBinding && provider === 'feishu';
       lane.config.setEnabled(enabled);
       if (!enabled) {
         lane.autoBindIntent = false;
@@ -3707,6 +3708,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         const attemptId = lane.binding?.attemptId;
         if (
           attemptId &&
+          !explicitBinding &&
           lane.transport !== null &&
           lane.status === 'connected' &&
           laneCapabilityReady(lane)
@@ -3723,10 +3725,9 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         notifyStatus(toView());
         return;
       }
-      // Cached state is presentation-only until the server's authoritative
-      // snapshot arrives. Always arm explicit enable; a confirmed snapshot
-      // clears the intent, while none starts a fresh one-time bind.
-      lane.autoBindIntent = !(explicitFeishuBinding && provider === 'feishu');
+      // The desktop toggle arms binding after the authoritative snapshot;
+      // the explicit CLI sends its own start and cancel frames.
+      lane.autoBindIntent = !explicitBinding;
       if (lane.transport === null) {
         startLane(lane);
       } else if (lane.autoBindIntent && lane.status === 'connected' && laneCapabilityReady(lane)) {

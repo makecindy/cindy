@@ -873,8 +873,11 @@ test('local Telegram management validates, receives, resumes and removes the enc
     await cli('connect', storeApp.appId);
     assert.equal(feishuFrames.findLast(frame => frame.type === 'provider.bind.start').payload.scopeId, undefined);
     assert.equal((await cli('list')).coverage, 'single-binding');
+    const cancels = () => feishuFrames.filter(frame => frame.type === 'provider.bind.cancel').length;
+    const cancelled = cancels();
     assert.deepEqual(await cli('cancel'), { cancelled: true });
     await until(() => feishuRelay.clients.size === 0, readTestLog);
+    assert.equal(cancels(), cancelled + 1);
     await cli('connect', storeApp.appId);
     sendFeishu(makeProviderBindUpdate({
       ...pendingFeishu, replyTo: null, state: 'expired', connectUrl: null, bindCode: null, expiresAt: null,
