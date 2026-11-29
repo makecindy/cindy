@@ -241,10 +241,11 @@ it('reports the pause of a stopped ordinary task in its registered digest', asyn
   const send = vi.fn(async () => { throw new Error('Unexpected synthetic dispatch'); });
   const save = vi.fn();
   const load = vi.fn(async () => []);
+  const abortSession = async () => { running = false; };
   const coordinator = new AgentInputCoordinator({
     sendToAgent: send,
     steerToAgent: async () => {},
-    abortSession: async () => { running = false; },
+    abortSession,
     isTurnRunning: () => running,
     hasPendingInteraction: () => false,
     getAgentKind: () => 'codex',
@@ -306,11 +307,12 @@ it('reports the pause of a stopped ordinary task in its registered digest', asyn
   });
   const duringTurn = await readDigestWithProjection('running', 1, false);
 
-  await createInputStopHarness(coordinator, { remote: false })(sessionId, { keepQueue: true, pauseQueue: true });
+  const stop = createInputStopHarness({ coordinator, abortSession }, { remote: false });
+  await stop(sessionId, { keepQueue: true, pauseQueue: true });
   const stopped = await readDigestWithProjection('finished', 1, true);
   coordinator.resume(sessionId);
   const resumed = await readDigestWithProjection('finished', 1, false);
-  await createInputStopHarness(coordinator, { remote: false })(sessionId);
+  await stop(sessionId);
   const empty = await readDigestWithProjection('finished', 0, false);
   expect({ duringTurn, stopped, resumed, empty }).toEqual({
     duringTurn: false, stopped: true, resumed: false, empty: false,
