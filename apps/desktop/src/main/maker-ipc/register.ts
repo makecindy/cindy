@@ -1209,7 +1209,7 @@ import {
   installInteractionLifecycleObserver,
   noteInteractionRouteSteer,
 } from './interactionRouter.js';
-import { createSharedPermission, type SharedPermission } from './sharedPermission';
+import { createSharedPermission, guardSharedPermissionAnswer, type SharedPermission } from './sharedPermission';
 import { registerMakerMessageDeleteHandler } from './messageDeleteHandler.js';
 import {
   cleanupOrphanedTempAttachments,
@@ -4178,15 +4178,8 @@ function bindSharedPermission(requestId: string, entry: PendingInteractionEntry,
     shared.settle(decision);
     originalResolve(shared.decision ?? decision);
   };
-  shared.decide = (decision) => {
-    if (decision.kind !== 'permission' || shared.decision || entry.deferredDecision
-      || pendingInteractionResolvers.get(requestId) !== entry) return false;
-    if (agentInputCoordinatorHolder?.isExecutionPaused(entry.sessionId)) {
-      entry.deferredDecision = decision;
-      return true;
-    }
-    return shared.settle(decision);
-  };
+  guardSharedPermissionAnswer(shared, entry, () => pendingInteractionResolvers.get(requestId) === entry,
+    () => agentInputCoordinatorHolder?.isExecutionPaused(entry.sessionId) === true);
   void shared.result.then((decision) => {
     if (pendingInteractionResolvers.get(requestId) === entry) {
       resolvePendingInteraction(requestId, decision, true);

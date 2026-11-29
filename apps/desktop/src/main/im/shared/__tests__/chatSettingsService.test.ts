@@ -23,8 +23,9 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('electron', () => ({ app: { getPath: () => '/tmp/never-used-here' } }));
-vi.mock('../../ownerScopedStorage', () => ({
-  ownerScopedImUserDataPath: (...parts: string[]) => path.join(h.root, 'owners', 'owner-1', ...parts),
+vi.mock('../../../appSessionState', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../../appSessionState')>()),
+  ownerScopedUserDataPath: (...parts: string[]) => path.join(h.root, 'owners', 'owner-1', ...parts),
 }));
 vi.mock('../controlProjects', () => ({
   listProjectsForControl: vi.fn(async () => h.projects),
@@ -36,6 +37,11 @@ vi.mock('../../../logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
   maskPath: (p: string) => p,
 }));
+
+import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
+import { readImDefaultSettings } from '../../defaultSettingsStore';
+
+bindImRuntimeFixture({ readDefaults: readImDefaultSettings });
 
 let db: ReturnType<typeof drizzle>;
 vi.mock('../../../localDb/client/current', () => ({ getDbClient: () => ({ drizzle: db }) }));

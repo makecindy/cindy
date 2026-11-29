@@ -4,7 +4,7 @@ import { mergeChatReplyAttachments } from '../../maker-ipc/chatServerReplyAttach
 import { prepareChatReplyImages } from '../../maker-ipc/chatServerReplyImages';
 import { createHookRequestLedger, HOOK_TERMINAL_DELIVERY_TTL_MS } from '../../hook-control/requestLedger';
 import type { TurnEndPayload } from '@cindy/slack-hook-protocol';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -31,6 +31,8 @@ import { dataOwnerStorageKey } from '../../dataOwnerPath';
 import { ingestMedia } from '../ingest';
 import { reconcileMediaRefCompensationsForOwner } from '../refCompensationJournal.desktop';
 import { materializeLocalMarkdownImages } from '../../im/shared/localMarkdownImages';
+import { bindImRuntimeFixture } from '../../im/__tests__/bindImRuntimeFixture';
+import { resolveSafe as resolveCachedImage } from '../../imageCacheStore.desktop';
 import { collectOutboundAttachments } from '../../hook-control/outbound';
 import {
   materializeTaskImageMarkdown,
@@ -69,6 +71,10 @@ const sdk = '11111111-1111-4111-8111-111111111111';
 let raw: Database.Database;
 let client: DbClient;
 let work: string;
+beforeAll(() => bindImRuntimeFixture({
+  materializeTaskImageText,
+  resolveImageUrl: url => (url.startsWith('cindy-media://') ? resolveSafe(url) : resolveCachedImage(url)).absPath,
+}));
 beforeEach(async () => {
   state.root = await fs.mkdtemp(path.join(os.tmpdir(), 'task-image-'));
   work = path.join(state.root, 'work');
