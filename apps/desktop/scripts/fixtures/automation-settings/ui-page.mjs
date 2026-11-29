@@ -11,6 +11,7 @@ export default {
     default: { about: 'All settings loaded' },
     'custom-browser': { about: 'Selected Chromium app in a nonstandard location, with a dedicated profile' },
     'custom-browser-missing': { about: 'An unavailable selection can be changed or reset without silently switching browsers' },
+    'host-client': { about: 'Host-managed external browser; the Desktop app picker and reset are hidden' },
     'mac-control-permission': { about: 'macOS 27.3 opens the missing control permission for CuaDriver.' },
     'driver-rate-limited': {
       about:
@@ -51,6 +52,13 @@ export default {
       name: await ui.t('settings.computerUse.realProfile.toggleAria'),
     });
     if (ui.case === 'default') await loginCopy.waitFor();
+    if (ui.case === 'host-client') {
+      await loginCopy.waitFor();
+      await page.getByRole('button', { name: await ui.t('settings.computerUse.browser.openForLogin') }).waitFor();
+      for (const action of ['choose', 'reset']) {
+        assert.equal(await page.getByRole('button', { name: await ui.t(`settings.computerUse.customBrowser.${action}`) }).count(), 0);
+      }
+    }
     if (ui.case.startsWith('custom-browser')) {
       await page.getByRole('button', { name: await ui.t('settings.computerUse.customBrowser.reset') }).waitFor();
       assert.equal(await loginCopy.count(), 0);

@@ -351,6 +351,7 @@ function SettingsViewContent() {
       ),
     [canAccessBilling, canAccessUsage, isMac],
   );
+  const isHostClientMode = window.electronAPI?.isHostClientMode;
   const searchContext = useMemo<SettingsSearchContext>(() => ({
     locale,
     wallpaperMotionAvailable,
@@ -358,6 +359,7 @@ function SettingsViewContent() {
     mode,
     membershipKind: user?.membershipKind ?? null,
     platform: window.electronAPI?.platform ?? '',
+    isHostClientMode,
     supportsBetaUpdateChannel: window.electronAPI?.supportsBetaUpdateChannel,
     voiceRefinementEnabled,
     speakerFilter: speakerFilterStatus ? {
@@ -376,7 +378,7 @@ function SettingsViewContent() {
     } : undefined,
     canAccessCloudInstances,
     managedCloudInstance,
-  }), [locale, wallpaperMotionAvailable, mode, user?.membershipKind, voiceModelSelection.ready, voiceModelSelection.selection, voiceRefinementEnabled, speakerFilterStatus?.supported, speakerFilterStatus?.enrolled, agentIslandEnabled, agentIslandSupported, agentIslandSoundEnabled, agentIslandLiveActivitySupported, agentIslandLiveActivity, canAccessCloudInstances]);
+  }), [locale, wallpaperMotionAvailable, mode, user?.membershipKind, isHostClientMode, voiceModelSelection.ready, voiceModelSelection.selection, voiceRefinementEnabled, speakerFilterStatus?.supported, speakerFilterStatus?.enrolled, agentIslandEnabled, agentIslandSupported, agentIslandSoundEnabled, agentIslandLiveActivitySupported, agentIslandLiveActivity, canAccessCloudInstances]);
   const requestedEntry = selectedPluginPage
     ? pluginSearchDocuments.find(document => document.page.id === selectedPluginPage.id && document.entry.id === rawSection)?.entry ?? null
     : resolveSettingsSearchEntry(activeTab, searchParams.get('section'));

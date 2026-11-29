@@ -7,6 +7,7 @@ void mountPage({
   // The section links to the plugin page, so it renders inside the app router.
   route: '/settings',
   host: (ctx) => ({
+    isHostClientMode: ctx.case === 'host-client',
     ...(ctx.case === 'mac-control-permission' && {
       platform: 'darwin',
       osRelease: '27.3.0',

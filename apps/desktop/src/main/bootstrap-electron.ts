@@ -860,6 +860,7 @@ import {
 } from './maker-host/built-in-skills.js';
 import { isCindyLearnSkillEnabled, isCindyLearnSkillEnabledForCommandListing } from './skillhub/activationPreferences';
 import { setHostClientMode } from './host-client-mode.js';
+import { HOST_CLIENT_MODE_ARG } from '../shared/hostClientMode.js';
 // Maker Core 一阶段重构（新链路）—— 静态 import 避免 dynamic import 触发 vite chunking
 // 让 imageProtocol 等需要 app.ready 前注册的模块跑在错误时机。getMaker() 是 lazy 的，
 // 静态 import 不会触发 Maker / Agent 的实例化。
@@ -4842,6 +4843,7 @@ const createWindow = () => {
       additionalArguments: [
         createWindowBackdropMaterialArgument(winBackdropConfig.backgroundMaterial ?? 'none'),
         ...(gpuFallback ? [createGpuFallbackArgument()] : []),
+        ...(hostClientMode ? [HOST_CLIENT_MODE_ARG] : []),
         ...cloudWindowArguments(),
       ],
       spellcheck: false,

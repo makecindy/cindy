@@ -1236,6 +1236,8 @@ type ElectronLocalDbSessionListUsageOptions = Omit<
 
 interface ElectronAPI {
   hostConnection?: import('@cindy/maker-shared/host-event-stream').HostConnectionApi;
+  /** The Node Host owns task execution for this Desktop process. */
+  isHostClientMode?: boolean;
   performanceTrace: import('../shared/performanceTrace').PerformanceTraceAPI;
   localAgent: import('../shared/localAgent').LocalAgentSettingsApi;
   botMarket: import('../shared/botMarket').BotMarketApi;

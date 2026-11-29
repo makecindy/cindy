@@ -33,6 +33,7 @@ export const computerUseSettings = defineSettings({
     descriptionKey: 'settings.computerUse.customBrowser.description',
     keywordKeys: ['settings.computerUse.customBrowser.choose', 'settings.computerUse.customBrowser.reset'],
     aliases: ['Chromium'],
+    isVisible: ({ isHostClientMode }) => !isHostClientMode,
   },
   directControlTitle: {
     id: 'settings.computerUse.directControl.title',

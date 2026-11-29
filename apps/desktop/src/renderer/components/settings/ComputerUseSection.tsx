@@ -481,7 +481,8 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
     null,
   );
   const useRealProfile = backendConfig?.useRealProfile ?? false;
-  const customBrowser = backendConfig?.customBrowser;
+  const isHostClientMode = window.electronAPI?.isHostClientMode === true;
+  const customBrowser = isHostClientMode ? undefined : backendConfig?.customBrowser;
   const setUseRealProfile = useCallback(
     (enabled: boolean) => {
       setBackendConfig((current) => (current ? { ...current, useRealProfile: enabled } : current));
@@ -744,7 +745,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
   );
 
   const handleCustomBrowserChange = useCallback(async (reset: boolean) => {
-    if (browserBackendPending || useRealProfilePending) return;
+    if (isHostClientMode || browserBackendPending || useRealProfilePending) return;
     setBrowserBackendPending(true);
     try {
       if (reset) {
@@ -762,7 +763,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
     } finally {
       setBrowserBackendPending(false);
     }
-  }, [browserBackendPending, refreshBrowserAvailability, setBackendConfig, t, useRealProfilePending]);
+  }, [isHostClientMode, browserBackendPending, refreshBrowserAvailability, setBackendConfig, t, useRealProfilePending]);
 
   const handleToggleRealProfile = useCallback(
     async (next: boolean) => {
@@ -1634,7 +1635,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
               onSetUpUserBrowser={() => void handleSetUpUserBrowser()}
             />
           ) : null}
-          {browserBackendKind === 'external' && typeof window.electronAPI.browserBackend?.pickCustomBrowser === 'function' ? (
+          {!isHostClientMode && browserBackendKind === 'external' && typeof window.electronAPI.browserBackend?.pickCustomBrowser === 'function' ? (
             <SettingsRow
               id={computerUseSettings.customBrowser.targetId}
               wrap

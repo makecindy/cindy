@@ -192,6 +192,21 @@ describe('ComputerUseSection browser backend health loading', () => {
     expect(screen.getByRole('switch', { name: 'settings.computerUse.realProfile.toggleAria' })).toBeTruthy();
   });
 
+  // #13668, unit/jsdom: an external Host backend still has ordinary controls,
+  // but the Desktop picker bridge and a stale local selection must not surface.
+  it('does not show or use a local choice when Host owns automation', async () => {
+    window.electronAPI.isHostClientMode = true;
+    const executablePath = '/fixture/Local Chromium.app';
+    api.getBackendState.mockResolvedValue({ active: 'external', useRealProfile: true, customBrowser: { executablePath } });
+    api.getBrowserStatus.mockResolvedValue({ detected: true, browserKind: 'chrome', executablePath: '/fixture/host-chrome' });
+    render(<ComputerUseSection workingDir="/tmp/project" />);
+    expect(await screen.findByRole('switch', { name: 'settings.computerUse.realProfile.toggleAria' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'settings.computerUse.browser.openForLogin' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'settings.computerUse.customBrowser.choose' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'settings.computerUse.customBrowser.reset' })).toBeNull();
+    expect(screen.queryByText(executablePath)).toBeNull();
+  });
+
   // Regression: the four base reads used to gate the entire page via Promise.all.
   // Existing tests cover slow runtime probes only. A never-settling base read
   // must leave the other cards and their loaded controls usable (unit/jsdom).

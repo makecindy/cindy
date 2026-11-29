@@ -15,6 +15,7 @@ import { getActiveRsbSessionId, setActiveRsbSessionId } from '../rsb-browser-bri
 import type { RsbBrowserBridgeTabOp } from '../../shared/rsbBrowserBridge.js';
 import { requireObject, optionalNullableString, throwIpcError } from '../utils/ipcValidate.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
+import { isHostClientMode } from '../host-client-mode.js';
 import { createLogger } from '../logger.js';
 import { uiText } from '../uiText.js';
 import { createCustomBrowserStore, resolvePickedCustomBrowserExecutable } from './browser-backend/custom-browser.js';
@@ -60,7 +61,14 @@ let registered = false;
 export function registerBrowserBackendIpc() {
   if (registered) return;
   registered = true;
-  const handlers = runtime.createBrowserSettingsHandlers(assertTrustedAppRendererEvent, pickCustomBrowser);
+  const handlers = runtime.createBrowserSettingsHandlers((event: IpcMainInvokeEvent) => {
+    assertTrustedAppRendererEvent(event);
+    // Host-owned settings are already claimed by the proxy. The Desktop-only
+    // picker and reset reuse this guard after the dialog and before saving.
+    if (isHostClientMode()) {
+      throwIpcError('PERMISSION_DENIED', 'Local browser settings are unavailable in Host client mode.');
+    }
+  }, pickCustomBrowser);
   ipcMain.handle('browser-backend:get-state', handlers.getState);
   ipcMain.handle('browser-backend:set-kind', handlers.setKind);
   ipcMain.handle('browser-backend:set-use-real-profile', handlers.setUseRealProfile);

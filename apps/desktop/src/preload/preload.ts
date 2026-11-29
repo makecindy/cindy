@@ -83,6 +83,7 @@ import type {
   CustomProviderUpdateResult,
 } from '../shared/customProviderUpdate';
 import { supportsBetaUpdateChannel } from '../shared/updateChannelCapability';
+import { HOST_CLIENT_MODE_ARG } from '../shared/hostClientMode';
 import { macPermissionAppPath } from '../shared/macControlPermission';
 import {
   isWindowsBackdropMaterial,
@@ -1327,6 +1328,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     status: (requestId: string) => ipcRenderer.invoke('companion-import', 'status', requestId),
   } satisfies CompanionImportApi,
   platform: process.platform,
+  isHostClientMode: process.argv.includes(HOST_CLIENT_MODE_ARG),
   accessibilitySupport: createAccessibilitySupportBridge(),
   liveScreenEmbed: createLiveScreenEmbedBridge(),
   liveScreenRelay: createLiveScreenRelayBridge(),
