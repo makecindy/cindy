@@ -4441,6 +4441,7 @@ function ModelSelectorContentView({
               : {})}
             {...(quickConfig ? {
               quickConfig: {
+                open: pickerOpen,
                 // 远程控制另一台电脑:左侧写那台的名字(那台的供应商要到那台上改,「配置模型」本来也不显示)。
                 leading: quickConfig.device && deviceId
                   ? { kind: 'device' as const, deviceId: quickConfig.device.deviceId, name: quickConfig.device.name }

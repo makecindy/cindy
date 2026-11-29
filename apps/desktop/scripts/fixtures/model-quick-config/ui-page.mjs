@@ -88,6 +88,11 @@ export default {
       await engine.click();
       await page.getByRole('menuitemradio', { name: /Claude Code/ }).waitFor();
       await ui.capture('engine-menu');
+      await page.keyboard.press('Escape');
+      await page.getByRole('menu').waitFor({ state: 'hidden' });
+      assert.equal(await page.locator('[data-quick-trigger] button').first().getAttribute('aria-expanded'), 'true', 'Escape keeps the model selector open');
+      assert.equal(await engine.evaluate((el) => el === document.activeElement), true, 'Escape restores focus to the Harness trigger');
+      await engine.click();
       await page.getByRole('menuitemradio', { name: /Claude Code/ }).click();
       await page.waitForFunction(() => document.querySelector('[data-model-quick-config] [data-quick-config-engine]')?.getAttribute('data-quick-config-engine') === 'cc');
       assert.ok(await panel.isVisible(), 'engine switch keeps the panel open');
@@ -95,6 +100,15 @@ export default {
     }
     if (ui.case === 'default') {
       const speed = footer.locator('[data-quick-config-speed]');
+      await speed.click();
+      await page.getByRole('menu').waitFor();
+      await page.keyboard.press('Escape');
+      await page.getByRole('menu').waitFor({ state: 'hidden' });
+      assert.equal(await page.locator('[data-quick-trigger] button').first().getAttribute('aria-expanded'), 'true', 'Escape keeps the model selector open');
+      assert.equal(await speed.evaluate((el) => el === document.activeElement), true, 'Escape restores focus to the speed trigger');
+      await page.keyboard.press('Escape');
+      await panel.waitFor({ state: 'detached' });
+      await page.locator('[data-quick-trigger] button').first().click();
       await speed.click();
       await page.getByRole('menuitemradio', { name: await ui.t('newChat.modelSelector.speed.ultrafast'), exact: true }).click();
       await page.waitForFunction(() => document.querySelector('[data-quick-config-speed]')?.getAttribute('data-quick-config-speed') === 'ultrafast');

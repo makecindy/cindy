@@ -6117,6 +6117,58 @@ describe('统一面板 · 快速配置底栏', () => {
     await waitFor(() => expect(dismiss).toHaveBeenCalledTimes(dismissed));
   });
 
+  // #13878 review, unit: real session selector with a controllable save. Existing
+  // double-click coverage uses synchronous writes, so it cannot detect early dismissal.
+  it.each([true, false])('排队的双击在第二个模型保存后才决定是否收起 (成功=%s)', async (applied) => {
+    let finishFirst!: (value: boolean) => void;
+    let finishSecond!: (value: boolean) => void;
+    const change = vi.fn()
+      .mockReturnValueOnce(new Promise<boolean>((resolve) => { finishFirst = resolve; }))
+      .mockReturnValueOnce(new Promise<boolean>((resolve) => { finishSecond = resolve; }));
+    const dismiss = vi.fn();
+    renderPanel({
+      vendorKey: 'codex', currentProviderId: 'openai', modelId: 'gpt-5.6', actualRoute: true,
+      sessionEngineFilter: { currentAgent: 'codex', runtimeAgent: 'codex', onCrossEngineSelect: vi.fn() },
+      onProviderChange: change, onDismiss: dismiss, quickConfig: {},
+    });
+    const row = rowFor('GPT-5.6');
+    await act(async () => {
+      fireEvent.click(rowFor('GPT-5.5'), { detail: 1 });
+      fireEvent.click(row, { detail: 1 });
+      fireEvent.click(row, { detail: 2 });
+      fireEvent.doubleClick(row, { detail: 2 });
+    });
+    expect(change).toHaveBeenCalledTimes(1);
+    expect(dismiss).not.toHaveBeenCalled();
+    await act(async () => finishFirst(true));
+    expect(change).toHaveBeenCalledTimes(2);
+    expect(change).toHaveBeenLastCalledWith('openai', expect.stringContaining('gpt-5.6'), expect.anything(), false);
+    expect(dismiss).not.toHaveBeenCalled();
+    await act(async () => finishSecond(applied));
+    expect(dismiss).toHaveBeenCalledTimes(applied ? 1 : 0);
+  });
+
+  // #13878 review, unit: a recent row retains its saved effort after a live edit.
+  // Existing Enter coverage has no prior click, so it misses reuse of that old result.
+  it('先单击最近记录再改档，Enter 重新应用最近记录的档位', async () => {
+    recordRecentModel({ providerId: 'openai', modelId: 'gpt-5.6', agent: 'codex', effort: 'high' }, 1000);
+    const select = vi.fn();
+    const dismiss = vi.fn();
+    render(<QuickDraft select={select} dismiss={dismiss} />);
+    const recent = document.querySelector('[data-rail-item="recent"]') as HTMLElement;
+    await act(async () => fireEvent.click(recent));
+    await act(async () => fireEvent.click(rowFor('GPT-5.6'), { detail: 1 }));
+    expect(select).toHaveBeenLastCalledWith(expect.objectContaining({ effort: 'high' }));
+    const high = footerSlider().getAttribute('aria-valuenow');
+    await act(async () => fireEvent.keyDown(footerSlider(), { key: 'Home' }));
+    expect(footerSlider().getAttribute('aria-valuenow')).not.toBe(high);
+    select.mockClear();
+    await act(async () => fireEvent.keyDown(rowFor('GPT-5.6'), { key: 'Enter' }));
+    expect(select).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ effort: 'high' }));
+    expect(footerSlider().getAttribute('aria-valuenow')).toBe(high);
+    expect(dismiss).toHaveBeenCalledTimes(1);
+  });
+
   it('其它入口不传 quickConfig:没有底栏,单击即选中收起', async () => {
     const select = vi.fn();
     const dismiss = vi.fn();

@@ -47,6 +47,7 @@ function Fixture({ data }: { data: Record<string, unknown> }) {
     <main className="flex h-screen items-end justify-end p-6">
       <div data-quick-trigger>
         <ModelSelector
+          useMorphPopover
           modelId={current.modelId} currentProviderId={current.providerId} effort={current.effort}
           fastMode={current.fast} vendorKey={current.engine}
           onModelChange={() => {}}

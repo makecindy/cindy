@@ -479,6 +479,7 @@ export interface UnifiedModelPanelProps {
    * 不传 = 既有行为(单击即选中收起),其它入口(定时任务 / IM / 设置…)一律不传。
    */
   quickConfig?: {
+    open: boolean;
     leading: UnifiedQuickConfigLeading | null;
     controls: boolean;
     onClose: () => void;
@@ -1323,6 +1324,7 @@ function UnifiedModelPanelContent({
     addFavorite,
     removeFavorite,
     selectRow,
+    hasPendingActions,
     pending: actionPending,
     optimistic: optimisticConfig,
     runExternal,
@@ -2070,30 +2072,43 @@ function UnifiedModelPanelContent({
     return { anchor, target };
   })();
 
-  // ── 快速配置:单击选中留面板、双击 / Enter 选中并收起 ────────────────────────
-  // 双击的第一下已经发出了「选中」;第二下只需等它写完再收起,不重复写一遍。
-  const lastPickRef = useRef<{ key: string; result: Promise<void | boolean> } | null>(null);
-  const pickRow = (row: UnifiedListRow, config: UnifiedRowConfig, favorite?: ModelFavoriteItem) => {
-    // 点的就是正在用的那一行(模型本体、同引擎、不涉及收藏锚点):什么都不用写。
-    const alreadyLive = row.anchor.kind === 'model' && !favorite && activeFavoriteUid === null &&
-      isLiveRow(row.entry, config);
-    const result = alreadyLive ? true : selectRow(row.anchor, config, favorite, row.entry, true);
-    lastPickRef.current = {
-      key: anchorKey(row.anchor),
-      result: Promise.resolve(result).catch(() => false as const),
-    };
+  // 双击只等待同一手势的首次点击。Enter 始终重新应用该行显示的配置。
+  const quickPickRef = useRef<{
+    pointerRow: HTMLElement | null;
+    result: Promise<void | boolean>;
+  } | null>(null);
+  useLayoutEffect(() => {
+    if (!quickConfig?.open) quickPickRef.current = null;
+  }, [quickConfig?.open]);
+  const closeAfterPick = (pick: NonNullable<typeof quickPickRef.current>) => {
+    void pick.result.then((applied) => {
+      if (applied !== false && quickPickRef.current === pick && listRef.current && !hasPendingActions()) {
+        quickConfig?.onClose();
+      }
+    });
   };
-  const commitRow = (row: UnifiedListRow, config: UnifiedRowConfig, favorite?: ModelFavoriteItem) => {
-    const last = lastPickRef.current;
-    lastPickRef.current = null;
-    if (last && last.key === anchorKey(row.anchor)) {
-      void last.result.then((applied) => {
-        if (applied !== false) quickConfig?.onClose();
-      });
-      return;
-    }
-    // 没有先单击(键盘 Enter):照旧选中即收起。
-    return selectRow(row.anchor, config, favorite, row.entry);
+  const pickRow = (
+    row: UnifiedListRow,
+    config: UnifiedRowConfig,
+    favorite: ModelFavoriteItem | undefined,
+    pointerRow: HTMLElement | null,
+    dismiss: boolean,
+  ) => {
+    // 一笔在途的选择可能马上换走当前模型。这时不能把选回它的点击当作无操作。
+    const unchanged = !dismiss && !hasPendingActions() &&
+      row.anchor.kind === 'model' && !favorite && activeFavoriteUid === null && isLiveRow(row.entry, config);
+    const pick = {
+      pointerRow,
+      result: Promise.resolve(unchanged ? true : selectRow(row.anchor, config, favorite, row.entry, true)),
+    };
+    quickPickRef.current = pick;
+    if (dismiss) closeAfterPick(pick);
+  };
+  const finishDoubleClick = (pointerRow: HTMLElement) => {
+    const pick = quickPickRef.current;
+    if (!pick || pick.pointerRow !== pointerRow) return;
+    pick.pointerRow = null;
+    closeAfterPick(pick);
   };
 
   const renderOption = (row: UnifiedListRow, navigation?: RowNavigationProps) => {
@@ -2191,11 +2206,14 @@ function UnifiedModelPanelContent({
         onRevealForKeyboard={recentRow ? noop : revealFlyoutForKeyboard}
         onSelect={() =>
           quickConfig
-            ? commitRow(row, config, starredFavorite)
+            ? pickRow(row, config, starredFavorite, null, true)
             : // 星标行的点击与收藏行同构:带上命中的那条收藏,选中态才不只停在「配置像」上。
               selectRow(row.anchor, config, starredFavorite, row.entry)
         }
-        {...(quickConfig ? { onPick: () => pickRow(row, config, starredFavorite) } : {})}
+        {...(quickConfig ? {
+          onPick: (pointerRow: HTMLElement | null) => pickRow(row, config, starredFavorite, pointerRow, false),
+          onDoublePick: finishDoubleClick,
+        } : {})}
         onStar={
           selectionPolicy === 'personalized'
             ? recentRow
