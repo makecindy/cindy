@@ -589,6 +589,8 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     [ORCA_REMOTE_WORKER_CAPS_CHANNEL, []],
     [ORCA_REMOTE_WORKER_OPEN_CHANNEL, [{ sessionId: 'guest-worker', agentKind: 'codex',
       lead: { leadSessionId: 'lead', workerLabel: 'guest', leadDeviceId: 'desktop' } }]],
+    [ORCA_REMOTE_WORKER_BRIDGE_CHANNEL, [{ sessionId: 'guest-worker', leadSessionId: 'lead',
+      tool: 'lead_status', args: { worker_id: second.workerId } }]],
   ]) {
     const refused = await guest.invoke(channel, ...args);
     assert.equal(refused.error?.code, 'ACCESS_REVOKED', JSON.stringify(refused));
