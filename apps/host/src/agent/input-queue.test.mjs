@@ -196,6 +196,31 @@ function createHarness(overrides = {}) {
   return { maker, events, persisted, queue, onHubEvent };
 }
 
+// v1 control must invoke the engine's actual compaction capability. The relay
+// test covers the wire; this test covers the Host runtime boundary it delegates to.
+test('session control compaction uses native Pi capability and rejects unsupported engines', async () => {
+  const h = createHarness();
+  try {
+    const live = await h.maker.createSession({ id: 'compact-control', agentKind: 'pi',
+      model: 'stored-model', workingDir: os.tmpdir() });
+    const calls = [];
+    live.capabilities.manualCompact = { supported: true };
+    live.compactSession = async (instructions, beforeDelivery) => {
+      calls.push(instructions);
+      await beforeDelivery();
+      return { noop: false, tokensBefore: 120 };
+    };
+    const result = await h.queue.compactControl('compact-control', 'Keep the decision',
+      async () => calls.push('admitted'), async () => calls.push('delivered'));
+    assert.deepEqual(result, { noop: false, tokensBefore: 120 });
+    assert.deepEqual(calls, ['admitted', 'admitted', 'Keep the decision', 'delivered', 'admitted']);
+    live.capabilities.manualCompact = { supported: false };
+    await assert.rejects(h.queue.compactControl('compact-control', undefined,
+      async () => {}), { code: 'UNSUPPORTED_CAPABILITY' });
+    assert.deepEqual(calls, ['admitted', 'admitted', 'Keep the decision', 'delivered', 'admitted']);
+  } finally { await h.queue.dispose(); }
+});
+
 // Unit: preparation of a cold remote Pi task must use the stored route and never create a user turn.
 test('remote Pi skill preparation uses the stored session without sending input', async () => {
   const dir = os.tmpdir();

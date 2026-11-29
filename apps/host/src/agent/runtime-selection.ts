@@ -914,6 +914,12 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
 
   return {
     readSessionRuntimeProfiles,
+    readSessionRuntimeFallbackSettings: () => fallbackSettings.read(),
+    setSessionRuntimeForControl(input: Parameters<ReturnType<typeof createSessionControlRuntimeWriter>>[0], check: () => void) {
+      return writeTaskRuntime(input, captureRouteOwner(), check);
+    },
+    commitSessionPermissionModeForControl: (sessionId: string, mode: string, beforeMutation?: () => Promise<void>) =>
+      commitSessionPermissionMode(sessionId, mode, false, beforeMutation),
     assertReviewSettingsUnlocked,
     async applyPluginRoute(id: string, route: GhostModelRoute, assertVerdict: () => void, assertTurn: () => void) {
       const sameOwner = captureRouteOwner();

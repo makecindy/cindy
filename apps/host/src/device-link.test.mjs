@@ -33,6 +33,7 @@ import { createHostDeviceLink, HOST_DISPATCH_PORTS_WHILE_HELD } from './device-l
 import { createHostCompanionEntry } from './agent/companion-entry.ts';
 import { createHostPiSubagentControl } from './agent/pi-subagent-control.ts';
 import { createHostSessionHandoff } from './agent/session-handoff.ts';
+import { createHostSessionControl } from './agent/session-control.ts';
 import { createInputQueue } from './agent/input-queue.mjs';
 import { createHostScheduler } from './agent/scheduler.ts';
 import { createIpcError } from '../../desktop/src/shared/ipc-errors.ts';
@@ -42,6 +43,7 @@ import { configureUiText } from '../../desktop/src/main/uiText.ts';
 import { setSessionOpeningModelAdmission } from '../../desktop/src/main/localDb/sessionOpening.ts';
 import { readChatHistoryMessages } from '../../desktop/src/main/mcp-integrations/remoteChatHistory.ts';
 import { createRemoteSessionHandoff } from '../../desktop/src/main/mcp-integrations/sessionHandoffRemote.ts';
+import { createRemoteSessionControl } from '../../desktop/src/main/mcp-integrations/sessionControlRemote.ts';
 import { createSchedulerRemoteDeps } from '../../desktop/src/main/mcp-integrations/schedulerDevices.ts';
 import { validateRemoteTaskActionReceipt } from '../../desktop/src/main/maker-ipc/remoteTaskActionReceipt.ts';
 import { createHostWorktreeLifecycle } from './agent/worktree-lifecycle.ts';
@@ -57,7 +59,7 @@ import { getCurrentDbClientSnapshot, setCurrentDbClient, clearCurrentDbClient } 
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { messageToCamel } from '../../desktop/src/main/localDb/mapper.ts';
 import { startHostEventBridge } from '../../desktop/src/main/host-delegation.ts';
-import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns } from '../../desktop/src/main/localDb/schema.ts';
+import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, botDelegations, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns } from '../../desktop/src/main/localDb/schema.ts';
 import { readHostSessionList, readHostSession } from './session-reads.ts';
 import { publishAgentEvent } from './agent/turn-executor.mjs';
 import { createHostContextRecoveryRollover } from './agent/context-recovery-assembly.ts';
@@ -113,15 +115,15 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   configureAppDataDir(profile);
   configureHostOwner({ userDataDir: profile, ownerId: 'test-headless-owner' });
   const sqlite = new Database(':memory:');
-  for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns]) {
+  for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, botDelegations, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns]) {
     sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table)).map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
   }
   sqlite.exec(`CREATE TABLE im_bindings (target_session_id TEXT);
     CREATE TABLE shared_task_events (shared_task_id TEXT, session_id TEXT, revision INTEGER,
       kind TEXT, terminal INTEGER, snapshot TEXT, recorded_at INTEGER,
       PRIMARY KEY (shared_task_id, kind, revision));
-    INSERT INTO sessions(id,title,source,status,working_dir,workspace_kind,created_at,updated_at)
-    VALUES ('task','Shared task','desktop','active','/project','project',1,1)`);
+    INSERT INTO sessions(id,title,source,status,agent_kind,model,working_dir,workspace_kind,created_at,updated_at)
+    VALUES ('task','Shared task','desktop','active','pi','fixture-model','/project','project',1,1)`);
   sqlite.exec(`INSERT INTO bot_profiles(id,display_name,description,avatar,avatar_color,status,current_version,created_at,updated_at)
     VALUES ('home-bot','Local label','','🤖','violet','active',1,1,2),
       ('away-bot','Away copy','','🤖','violet','active',1,1,2),
@@ -270,6 +272,75 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       sourceBranch: request.sourceBranch } };
   } };
   const handoffQueue = [];
+  // The production Host control factory is deliberately mounted on the real relay.
+  // Its runtime and coordinator ports are deterministic, while task identity and
+  // admission still come from the same SQLite row the Host uses in production.
+  const controlItems = [];
+  const controlMutations = [];
+  let controlGeneration = 0;
+  let controlPaused = false;
+  let controlTurnRunning = true;
+  let controlProfile = { agentKind: 'pi', agentDeviceId: null, model: 'fixture-model',
+    providerId: null, effort: null, fastMode: false };
+  const controlLive = {
+    agentKind: 'pi', capabilities: { sameTurnSteer: { supported: true } },
+    isTurnRunning: () => controlTurnRunning, getTurnGeneration: () => 1,
+    requestGracefulStop: async () => { controlMutations.push('stop-turn'); return { status: 'requested', turnGeneration: 1 }; },
+    getTurnControlSnapshot: () => ({ turnGeneration: 1, gracefulStopState: 'none' }),
+  };
+  const controlCoordinator = {
+    ensureQueueRestored: async () => {}, isQueueRestored: () => true,
+    getQueueControlSnapshot: () => ({ pendingQueue: [...controlItems] }),
+    getQueueInspection: () => controlItems.map((item, position) => ({ queuedMessageId: item.clientId, position,
+      source: 'session', sourceLabel: null, enqueuedAtMs: null, content: item.text, consuming: false })),
+    getAcceptedInputProvenance: () => null, isActiveInputOwnerContinuation: () => false,
+    hasQueuedItemWhere: (_id, match) => controlItems.some(match),
+    replaceQueuedMessage: (_id, clientId, next) => { const index = controlItems.findIndex(item => item.clientId === clientId);
+      if (index < 0) return false; controlItems[index] = next; controlMutations.push('queue-update'); return true; },
+    updateText: (_id, clientId, text, _a, _b, _c, finalize) => { const index = controlItems.findIndex(item => item.clientId === clientId);
+      if (index >= 0) controlItems[index] = finalize({ ...controlItems[index], text, persistedContent: text }); },
+    remove: (_id, clientId) => { const index = controlItems.findIndex(item => item.clientId === clientId);
+      if (index >= 0) { controlItems.splice(index, 1); controlMutations.push('queue-cancel'); } },
+    getProjection: () => ({ queueEditLocks: [], steeringQueueClientIds: [] }),
+    isQueuePaused: () => false,
+    steerControlInput: async () => { controlMutations.push('queue-steer'); return 'steered'; },
+    move: (_id, clientId, targetIndex) => { const index = controlItems.findIndex(item => item.clientId === clientId);
+      if (index >= 0) { controlItems.splice(targetIndex, 0, controlItems.splice(index, 1)[0]); controlMutations.push('queue-move'); } },
+    setExecutionPaused: (_id, paused) => { controlPaused = paused; controlMutations.push(paused ? 'pause' : 'resume'); },
+    isExecutionPaused: () => controlPaused, getWorkdirBlockedQueueHead: () => undefined,
+    resume: () => {}, retryLastError: async () => { controlMutations.push('retry'); },
+  };
+  const controlInput = {
+    profileHoldReason: () => held, profileHoldGeneration: () => 0,
+    assertOrcaDispatchAllowed: () => { if (held) throw holdError(held); },
+    orcaCoordinator: () => controlCoordinator,
+    sessionControlCommand: (_id, operation) => operation(controlCoordinator),
+    compactControl: async () => { controlMutations.push('compact'); return { noop: false }; },
+    steer: async (_id, item) => { controlMutations.push('steer'); return true; },
+  };
+  const controlRuntime = {
+    readSessionRuntimeProfiles: async () => ({ baseline: controlProfile, effective: controlProfile,
+      control: { generation: controlGeneration, lastRouteChange: null }, pendingMutation: null }),
+    readSessionRuntimeFallbackSettings: () => ({ enabled: false }),
+    commitSessionPermissionModeForControl: async () => {},
+    setSessionRuntimeForControl: async ({ patch, expectedGeneration, beforeMutation }, check) => {
+      check(); await beforeMutation?.(); check();
+      if (expectedGeneration !== undefined && expectedGeneration !== controlGeneration)
+        return { ok: false, errorCode: 'CONFLICT', message: 'Runtime generation changed' };
+      controlProfile = { ...controlProfile, ...patch };
+      controlGeneration++;
+      controlMutations.push('set-runtime');
+      return { ok: true, status: 'applied', generation: controlGeneration,
+        effectiveProfile: controlProfile, pendingMutation: null };
+    },
+  };
+  const control = createHostSessionControl({ input: controlInput, runtime: controlRuntime,
+    getMaker: () => ({ getSessionMeta: async id => ['task', 'worker-control'].includes(id) ? { ...controlProfile, permissionMode: 'ask' } : null,
+      getSession: id => id === 'task' ? controlLive : null }),
+    getLiveActivity: id => host?.getSessionActivitySnapshot(id) ?? null,
+    isSelfDeviceId: id => id === 'host',
+    assertLocalOrcaExecution: async () => {},
+  });
   const piSubagentControls = [];
   const piResumes = [];
   const piLiveStops = [];
@@ -356,6 +427,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
         enqueue: (...args) => enqueueHandoff(...args),
       },
       worktree: worktreeLifecycle, isSelfDeviceId, readProviders: async () => handoffProviders,
+      sessionControl: control,
       agents: () => ['claude-code'], hasCindyAiApiKey: () => false,
       assertProviderExecutionSupported() {},
       broadcastCreated: sessionId => {
@@ -422,6 +494,12 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     return client;
   }
   for (const id of ['ios', 'android', 'desktop']) clients.push(await connect(id));
+  // The real desktop controller probes this capability before every runtime/queue action.
+  // The old Host has the handoff channel but omitted the complete control service.
+  const controlCapability = await clients[2].invoke('host', {
+    channel: DL_SESSION_HANDOFF_CHANNEL, args: [{ action: 'task-action-capability' }],
+  });
+  assert.equal(controlCapability.result?.sessionControlVersion, 1);
   // Production entry: both controller platforms invoke Host handlers over Device Link.
   // Without the Node registration even listing the new definition was denied.
   const scheduleCall = (peer, action, ...args) => peer.invoke('host', { channel: 'maker:schedule:' + action, args });
@@ -1165,6 +1243,95 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       assert.equal(support.result.ordinaryCreatePluginEngine, undefined);
       assert.equal(support.result.projectCatalogVersion, 1);
       assert.equal(support.result.taskActionVersion, 1);
+      assert.equal(support.result.sessionControlVersion, 1);
+
+      await t.test('Desktop Agent controls all ten Host v1 actions through Device Link', async () => {
+        const directRuntime = await handoff([{ action: 'get-runtime', sessionId: 'task' }]);
+        assert.equal(directRuntime.ok, true, JSON.stringify(directRuntime));
+        const remote = createRemoteSessionControl({
+          captureAccess: () => () => {},
+          resolveSender: async () => ({ sessionId: 'source-task', title: 'Desktop task' }),
+          invoke: (_deviceId, channel, args, options) => {
+            options?.preSend?.();
+            return desktop.invoke('host', { channel, args });
+          },
+        });
+        const read = await remote.getSessionRuntime('host', 'task');
+        assert.equal(read.ok, true, JSON.stringify(read));
+        assert.equal(read.runtime.effectiveProfile.model, 'fixture-model');
+        const written = await remote.setSessionRuntime({ deviceId: 'host', sessionId: 'task',
+          expectedGeneration: read.runtime.runtimeGeneration, patch: { model: 'fixture-next', agentDeviceId: 'host' } });
+        assert.equal(written.ok, true, JSON.stringify(written));
+        assert.equal((await remote.getSessionRuntime('host', 'task')).runtime.effectiveProfile.model, 'fixture-next');
+        assert.equal(controlProfile.agentDeviceId, null, 'the Host device ID normalizes to local execution');
+        assert.equal((await remote.stopSessionTurn('host', 'task')).status, 'requested');
+        for (const action of ['pause', 'resume', 'retry', 'compact']) {
+          const result = await remote.controlSession({ deviceId: 'host', sessionId: 'task', action });
+          assert.equal(result.ok, true, `${action}: ${JSON.stringify(result)}`);
+        }
+        const queued = { clientId: 'control-q1', text: 'First queued input', persistedContent: 'First queued input',
+          origin: { kind: 'session', senderSessionId: 'desktop::source-task', displayText: 'First queued input' },
+          chatMessage: { clientId: 'control-q1', role: 'user', content: 'First queued input', createdAt: new Date().toISOString() } };
+        controlItems.push(queued);
+        const listed = await remote.listSessionQueue('host', 'task');
+        assert.equal(listed.ok, true, JSON.stringify(listed));
+        assert.deepEqual(listed.messages.map(row => row.queuedMessageId), ['control-q1']);
+        assert.equal((await remote.updateQueuedMessage({ deviceId: 'host', sessionId: 'task', callerSessionId: 'source-task',
+          queuedMessageId: 'control-q1', message: 'Edited queued input' })).ok, true);
+        assert.equal(controlItems[0].text, 'Edited queued input');
+        assert.equal((await remote.moveQueuedMessage({ deviceId: 'host', sessionId: 'task', callerSessionId: 'source-task',
+          queuedMessageId: 'control-q1', position: 0 })).ok, true);
+        assert.equal((await remote.steerQueuedMessage({ deviceId: 'host', sessionId: 'task', callerSessionId: 'source-task',
+          queuedMessageId: 'control-q1' })).delivery, 'steered');
+        assert.equal((await remote.cancelQueuedMessage({ deviceId: 'host', sessionId: 'task', callerSessionId: 'source-task',
+          queuedMessageId: 'control-q1' })).ok, true);
+        assert.equal(controlItems.length, 0);
+        const steered = await remote.steerSession({ deviceId: 'host', sessionId: 'task', callerSessionId: 'source-task',
+          message: 'Current-turn intervention' });
+        assert.equal(steered.ok, true, JSON.stringify(steered));
+        assert.deepEqual(controlMutations, ['set-runtime', 'stop-turn', 'pause', 'resume', 'retry', 'compact',
+          'queue-update', 'queue-move', 'queue-steer', 'queue-cancel', 'steer']);
+        await db.drizzle.insert(sessions).values({ id: 'worker-control', source: 'desktop', status: 'active',
+          orcaRole: 'worker', agentKind: 'pi', model: 'fixture-model', title: 'Worker fixture',
+          workingDir: '/project', createdAt: 1, updatedAt: 1 }).run();
+        const workerRead = await remote.getSessionRuntime('host', 'worker-control');
+        assert.equal(workerRead.ok, true, JSON.stringify(workerRead));
+        const workerWrite = await remote.setSessionRuntime({ deviceId: 'host', sessionId: 'worker-control',
+          expectedGeneration: workerRead.runtime.runtimeGeneration, patch: { effort: 'high' } });
+        assert.equal(workerWrite.ok, true, JSON.stringify(workerWrite));
+      });
+
+      await t.test('a held profile rejects v1 control before mutation', async () => {
+        const before = controlMutations.length;
+        held = projectHold;
+        try {
+          const result = await handoff([{ action: 'control-session', sessionId: 'task', control: { action: 'pause' } }]);
+          assert.equal(result.result?.ok, false, JSON.stringify(result));
+          assert.equal(result.result.errorCode, 'TASK_ACTION_AUTHORIZATION_EXPIRED');
+          assert.equal(controlMutations.length, before);
+        } finally { held = null; }
+      });
+
+      await t.test('a lost v1 write reply remains unknown and never replays', async () => {
+        let submitted = 0;
+        const remote = createRemoteSessionControl({ captureAccess: () => () => {},
+          resolveSender: async () => ({ sessionId: 'source-task' }),
+          invoke: async (_deviceId, channel, args, options) => {
+            options?.preSend?.();
+            const result = await desktop.invoke('host', { channel, args });
+            if (args[0].action === 'control-session') {
+              submitted++;
+              assert.equal(result.ok, true, JSON.stringify(result));
+              throw Object.assign(new DeviceLinkError('INVOKE_TIMEOUT', 'reply lost after Host commit'), { inFlight: true });
+            }
+            return result;
+          },
+        });
+        const result = await remote.controlSession({ deviceId: 'host', sessionId: 'task', action: 'pause' });
+        assert.equal(result.errorCode, 'REMOTE_RESULT_UNKNOWN');
+        assert.equal(submitted, 1);
+        assert.equal(controlPaused, true, 'the committed state is recovered by reading rather than resending');
+      });
 
       await db.drizzle.insert(recentWorkdirs).values({ path: profile, lastUsedAt: 1 }).run();
       const projects = await handoff([{ action: 'list-projects', options: { limit: 1 } }]);
@@ -1665,6 +1832,9 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.equal(count(next), 1);
   });
   await host.revoke('ios');
+  const revokedControl = await clients[0].invoke('host', { channel: DL_SESSION_HANDOFF_CHANNEL,
+    args: [{ action: 'get-runtime', sessionId: 'task' }] }).catch(error => ({ denied: error }));
+  assert.ok(revokedControl.denied || revokedControl.ok === false, 'revoked controllers cannot read v1 runtime');
   const denied = await clients[0].invoke('host', { channel: 'local-db:sessions:get', args: ['task'] }).catch(error => ({ denied: error }));
   assert.ok(denied.denied || denied.ok === false);
   const neighbor = await clients[1].invoke('host', { channel: 'local-db:sessions:get', args: ['task'] });

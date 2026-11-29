@@ -1517,6 +1517,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         { preSend: assertOwner, background: true });
     },
     getSessionActivityMap: () => (current() ? activityTracker.getSessionActivityMap() : new Map()),
+    getSessionActivitySnapshot: (sessionId: string) =>
+      current() ? activityTracker.getSessionActivitySnapshots().find(item => item.sessionId === sessionId) ?? null : null,
     acknowledgeSessionRead: (sessionId: string, intent?: 'passive' | 'explicit') => (
       current() ? activityTracker.acknowledgeRead(sessionId, intent === 'explicit' ? 'explicit' : 'passive') : Promise.resolve()
     ),

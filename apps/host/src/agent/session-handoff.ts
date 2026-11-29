@@ -15,6 +15,7 @@ import { prepareHandoffWorktree, resolveHandoffBaseRepo } from '../../../desktop
 import type { HandoffProvisioningService } from '../../../desktop/src/main/worktree/handoffProvisioning.js';
 import { createRemoteSessionOpener } from '../../../desktop/src/main/maker-ipc/remoteSessionCreation.js';
 import type { SessionHandoffSendParams, SessionHandoffSendResult } from '../../../desktop/src/main/maker-ipc/sessionHandoffCore.js';
+import type { createHostSessionControl } from './session-control.js';
 import { resolveSessionExecutionSelection } from '../../../desktop/src/main/maker-ipc/sessionExecutionSelection.js';
 import { buildLocalProviderRoutingContext, deviceAvailableModelCatalog } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
 import { pluginEngineDescriptors } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
@@ -42,6 +43,7 @@ export function createHostSessionHandoff(ports: {
   isSelfDeviceId(id: string): boolean;
   assertProviderExecutionSupported(id: string, providerId?: string | null): void;
   broadcastCreated(id: string): void;
+  sessionControl?: ReturnType<typeof createHostSessionControl>;
 }) {
   function captureOwner(write = false) {
     const owner = getCurrentDbClientSnapshot();
@@ -215,6 +217,7 @@ export function createHostSessionHandoff(ports: {
   });
   return {
     send, create, listProjects,
+    ...(ports.sessionControl ? { sessionControl: ports.sessionControl } : {}),
     ...(ports.provisioning ? { supportsAsyncWorktreeCreate: true as const } : {}),
     async readModels(request: OrcaRemoteWorkerModelsRequest) {
       const assertOwner = captureOwner();
