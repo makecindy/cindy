@@ -10295,6 +10295,7 @@
         "integrity": "Échec de la vérification de la sauvegarde",
         "storage": "Vérifiez l'espace disque et les autorisations",
         "identity": "Identité du répertoire à vérifier",
+        "conflict": "Conflits de fusion non résolus",
         "failed": "Le nettoyage n'a pas pu aboutir",
         "pending": "En file d'attente"
       },
@@ -18314,6 +18315,7 @@
         "title": "Archiver la session",
         "description": "Archiver cette session ? Elle sera retirée de la liste.",
         "dirtyWorktreeWarning": "Cette tâche contient des modifications de fichiers non validées. Par défaut, elles sont enregistrées lors de l’archivage. Vous pourrez les restaurer depuis la tâche.",
+        "unmergedWorktreeWarning": "Cette tâche contient des conflits de fusion Git non résolus. L’archivage conserve le répertoire du worktree pour vous permettre de les résoudre, ou cochez ci-dessous pour ignorer les modifications non validées.",
         "discardChanges": "Ignorer les modifications non validées",
         "discardWarning": "Les modifications non validées et les nouveaux fichiers seront perdus.",
         "discardAndArchive": "Ignorer et archiver",
@@ -18660,6 +18662,16 @@
           "automationMultiTitle_one": "{{count}} automatisation en anomalie",
           "automationMultiTitle_other": "{{count}} automatisations en anomalie",
           "automationMultiDesc": "Concernées : {{names}}.",
+          "worktreeRecycleSingleTitle": "Nettoyage du worktree « {{name}} » en pause",
+          "worktreeRecycleConflictDesc": "Des conflits de fusion Git non résolus ont arrêté le nettoyage automatique. Résolvez-les ou conservez le répertoire.",
+          "worktreeRecycleIdentityDesc": "L’identité du répertoire doit être vérifiée avant de poursuivre le nettoyage automatique.",
+          "worktreeRecycleStorageDesc": "L’espace disque ou les autorisations ont bloqué le nettoyage automatique.",
+          "worktreeRecycleIntegrityDesc": "La vérification de la sauvegarde a échoué ; le répertoire a été conservé intact.",
+          "worktreeRecycleFailedDesc": "Le nettoyage automatique n’a pas pu se terminer. Réessayez ou conservez le répertoire dans les paramètres de stockage.",
+          "worktreeRecycleMultiTitle_one": "{{count}} nettoyage de worktree en pause",
+          "worktreeRecycleMultiTitle_many": "{{count}} nettoyages de worktree en pause",
+          "worktreeRecycleMultiTitle_other": "{{count}} nettoyages de worktree en pause",
+          "worktreeRecycleMultiDesc": "Concernés : {{names}}. Vérifiez dans les paramètres de stockage.",
           "actions": {
             "reconnect": "Reconnecter",
             "openProviders": "Ouvrir les fournisseurs",
@@ -18668,7 +18680,8 @@
             "inspectAutomation": "Voir",
             "viewAutomations": "Voir les automatisations",
             "connectGithub": "Connecter GitHub",
-            "openGithubPlugin": "Ouvrir le plugin GitHub"
+            "openGithubPlugin": "Ouvrir le plugin GitHub",
+            "openWorktreeCleanup": "Gérer le nettoyage"
           }
         }
       },

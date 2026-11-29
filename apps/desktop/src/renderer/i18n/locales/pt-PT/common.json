@@ -10295,6 +10295,7 @@
         "integrity": "Falha na verificação da cópia de segurança",
         "storage": "Verificar o espaço em disco e as permissões",
         "identity": "A identidade do diretório precisa de revisão",
+        "conflict": "Conflitos de fusão por resolver",
         "failed": "Não foi possível concluir a limpeza",
         "pending": "Em fila"
       },
@@ -18314,6 +18315,7 @@
         "title": "Arquivar sessão",
         "description": "Arquivar esta sessão? Será removida da lista.",
         "dirtyWorktreeWarning": "Esta tarefa contém alterações em ficheiros que ainda não foram incluídas num commit. Por predefinição, são guardadas ao arquivar a tarefa e podem ser restauradas mais tarde na própria tarefa.",
+        "unmergedWorktreeWarning": "Esta tarefa tem conflitos de fusão do Git por resolver. O arquivamento preserva o diretório do worktree para os poder resolver, ou selecione abaixo para descartar as alterações por confirmar.",
         "discardChanges": "Descartar alterações sem commit",
         "discardWarning": "As alterações sem commit e os ficheiros novos serão perdidos.",
         "discardAndArchive": "Descartar e arquivar",
@@ -18660,6 +18662,16 @@
           "automationMultiTitle_one": "{{count}} automatização precisa de atenção",
           "automationMultiTitle_other": "{{count}} automatizações precisam de atenção",
           "automationMultiDesc": "Afetadas: {{names}}.",
+          "worktreeRecycleSingleTitle": "Limpeza do worktree «{{name}}» em pausa",
+          "worktreeRecycleConflictDesc": "Conflitos de fusão do Git por resolver interromperam a limpeza automática. Resolva-os ou mantenha o diretório.",
+          "worktreeRecycleIdentityDesc": "A identidade do diretório precisa de revisão antes de continuar a limpeza automática.",
+          "worktreeRecycleStorageDesc": "Espaço em disco ou permissões bloquearam a limpeza automática.",
+          "worktreeRecycleIntegrityDesc": "A verificação da cópia de segurança falhou; o diretório foi mantido intacto.",
+          "worktreeRecycleFailedDesc": "A limpeza automática não pôde ser concluída. Tente novamente ou mantenha o diretório nas definições de armazenamento.",
+          "worktreeRecycleMultiTitle_one": "{{count}} limpeza de worktree em pausa",
+          "worktreeRecycleMultiTitle_many": "{{count}} limpezas de worktree em pausa",
+          "worktreeRecycleMultiTitle_other": "{{count}} limpezas de worktree em pausa",
+          "worktreeRecycleMultiDesc": "Afetados: {{names}}. Reveja nas definições de armazenamento.",
           "actions": {
             "reconnect": "Voltar a ligar",
             "openProviders": "Abrir fornecedores",
@@ -18668,7 +18680,8 @@
             "inspectAutomation": "Ver",
             "viewAutomations": "Ver automatizações",
             "connectGithub": "Ligar GitHub",
-            "openGithubPlugin": "Abrir plugin GitHub"
+            "openGithubPlugin": "Abrir plugin GitHub",
+            "openWorktreeCleanup": "Gerir limpeza"
           }
         }
       },
