@@ -26,9 +26,13 @@ import { observePluginEngineContextWindow, observePluginEngineModelDetails, reme
 import {
   getPluginHarnessRegistry,
   recordPluginHarnessActivity,
+  trackPluginEngineSession,
   type PluginHarness,
 } from '../cindy-brain/pluginHarnesses.js';
-import { getDesktopMcpToolApprovalPolicy } from './mcp-tool-approval-policy.js';
+import {
+  getDesktopMcpToolApprovalEvidence,
+  getDesktopMcpToolApprovalPolicy,
+} from './mcp-tool-approval-policy.js';
 import type { NodeWorkerProcess } from '../cindy-brain/nodeRuntimeBroker.js';
 import { createAcpProcessTransport } from './acp-transport.js';
 import { withPluginEngineAccounts } from '../plugin-engine-accounts/agent.js';
@@ -52,7 +56,9 @@ export interface BuildAcpAgentCoreOpts {
   mcpProviders?: AgentDeps['mcpProviders'];
   makerMemory?: AgentDeps['makerMemory'];
   turnChangeCapture?: AgentDeps['turnChangeCapture'];
+  reviewAutoPermissionAction?: AgentDeps['reviewAutoPermissionAction'];
   getMcpToolApprovalPolicy?: AgentDeps['getMcpToolApprovalPolicy'];
+  getMcpToolApprovalEvidence?: AgentDeps['getMcpToolApprovalEvidence'];
   /** The installed-plugin roster, the same text the built-in engines get (briefing ahead of the first message). */
   getGhostRosterPrompt?: AgentDeps['getGhostRosterPrompt'];
   /** The Skills a task can use, with the built-in Pi engine's discovery and enablement. */
@@ -129,7 +135,9 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
     ...(opts.mcpProviders ? { mcpProviders: opts.mcpProviders } : {}),
     ...(opts.makerMemory ? { makerMemory: opts.makerMemory } : {}),
     ...(opts.turnChangeCapture ? { turnChangeCapture: opts.turnChangeCapture } : {}),
+    ...(opts.reviewAutoPermissionAction ? { reviewAutoPermissionAction: opts.reviewAutoPermissionAction } : {}),
     ...(opts.getMcpToolApprovalPolicy ? { getMcpToolApprovalPolicy: opts.getMcpToolApprovalPolicy } : {}),
+    ...(opts.getMcpToolApprovalEvidence ? { getMcpToolApprovalEvidence: opts.getMcpToolApprovalEvidence } : {}),
     ...(opts.getGhostRosterPrompt ? { getGhostRosterPrompt: opts.getGhostRosterPrompt } : {}),
     ...(opts.listSessionSkills ? { listSessionSkills: opts.listSessionSkills } : {}),
     preparePiExtraSpawnConfig: opts.preparePiExtraSpawnConfig,
@@ -151,7 +159,71 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
     observeModelDetails: observePluginEngineModelDetails,
     observeContextWindow: observePluginEngineContextWindow,
   });
-  return opts.onActivity ? withPluginHarnessActivityTracking(agent, opts.onActivity) : agent;
+  const tracked = withPluginEngineTurnTracking(agent);
+  return opts.onActivity ? withPluginHarnessActivityTracking(tracked, opts.onActivity) : tracked;
+}
+
+/**
+ * 把每个引擎任务会话登记到插件实例名下,直到它关闭。后台自动更新据此在有回合运行时延后,
+ * 不再停掉插件进程打断正在跑的任务。
+ */
+function withPluginEngineTurnTracking(agent: AcpAgent): AcpAgent {
+  return new Proxy(agent, {
+    get(target, property) {
+      if (property === 'startSession') {
+        return async (options: StartSessionOptions) => {
+          const ref = parsePluginEngineProviderId(options.providerId);
+          if (!ref) return target.startSession(options);
+          let handle: AgentSessionHandle | null = null;
+          let opening = true;
+          let preparingSends = 0;
+          const untrack = trackPluginEngineSession(ref.ghostId, {
+            isTurnRunning: () =>
+              opening
+              || preparingSends > 0
+              || handle?.isTurnRunning?.() === true
+              || handle?.hasActiveBackgroundWork?.() === true,
+          });
+          try {
+            handle = await target.startSession(options);
+          } catch (error) {
+            untrack();
+            throw error;
+          } finally {
+            opening = false;
+          }
+          const sessionHandle = handle;
+          return new Proxy(handle, {
+            get(session, sessionProperty) {
+              if (sessionProperty === 'send') {
+                return async (...args: Parameters<AgentSessionHandle['send']>) => {
+                  preparingSends++;
+                  try {
+                    return await sessionHandle.send(...args);
+                  } finally {
+                    preparingSends--;
+                  }
+                };
+              }
+              if (sessionProperty === 'close') {
+                return async () => {
+                  try {
+                    return await session.close();
+                  } finally {
+                    untrack();
+                  }
+                };
+              }
+              const value = Reflect.get(session, sessionProperty, session);
+              return typeof value === 'function' ? value.bind(session) : value;
+            },
+          });
+        };
+      }
+      const value = Reflect.get(target, property, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
 }
 
 export interface InstallPluginEnginesCoreOpts {
@@ -163,7 +235,9 @@ export interface InstallPluginEnginesCoreOpts {
   turnChangeCapture?: AgentDeps['turnChangeCapture'];
   getGhostRosterPrompt?: AgentDeps['getGhostRosterPrompt'];
   listSessionSkills?: AcpAgentDeps['listSessionSkills'];
+  reviewAutoPermissionAction?: AgentDeps['reviewAutoPermissionAction'];
   getMcpToolApprovalPolicy?: AgentDeps['getMcpToolApprovalPolicy'];
+  getMcpToolApprovalEvidence?: AgentDeps['getMcpToolApprovalEvidence'];
   preparePiExtraSpawnConfig: NonNullable<AgentDeps['preparePiExtraSpawnConfig']>;
   verificationForTask?: AcpAgentDeps['verificationForTask'];
   wrapAgent?: (agent: AcpAgent) => AcpAgent;
@@ -188,7 +262,11 @@ export function installPluginEnginesCore(opts: InstallPluginEnginesCoreOpts): ()
       ...(opts.turnChangeCapture ? { turnChangeCapture: opts.turnChangeCapture } : {}),
       ...(opts.getGhostRosterPrompt ? { getGhostRosterPrompt: opts.getGhostRosterPrompt } : {}),
       ...(opts.listSessionSkills ? { listSessionSkills: opts.listSessionSkills } : {}),
+      ...(opts.reviewAutoPermissionAction ? { reviewAutoPermissionAction: opts.reviewAutoPermissionAction } : {}),
       getMcpToolApprovalPolicy: opts.getMcpToolApprovalPolicy ?? getDesktopMcpToolApprovalPolicy,
+      getMcpToolApprovalEvidence: 'getMcpToolApprovalEvidence' in opts
+        ? opts.getMcpToolApprovalEvidence
+        : getDesktopMcpToolApprovalEvidence,
       preparePiExtraSpawnConfig: opts.preparePiExtraSpawnConfig,
       ...(opts.verificationForTask ? { verificationForTask: opts.verificationForTask } : {}),
       spawnHarness: (key, options) => (options ? registry.spawn(key, options) : registry.spawn(key)),
