@@ -302,14 +302,14 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
   const queue = useRef(new Map<string, {
     name: ActionName;
     args: unknown[];
-    complete: (result: ActionResult) => void;
+    complete?: (result: ActionResult) => void;
   }>());
   // 排队的只是参数:上一笔落定后等一次渲染再提交,走最新一次渲染的动作,拿到上一笔
   // 刚写入的实时值,而不是点击那一刻闭包里的旧值。
   const latestRuns = useRef<Partial<Record<ActionName, (args: unknown[]) => ActionResult>>>({});
   const [drainSignal, setDrainSignal] = useState(0);
   const discardQueue = useCallback(() => {
-    for (const item of queue.current.values()) item.complete(false);
+    for (const item of queue.current.values()) item.complete?.(false);
     queue.current.clear();
   }, []);
   useEffect(() => {
@@ -337,7 +337,7 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
       queue.current.delete(key);
       busy.current = false;
       const result = latestRuns.current[next.name]?.(next.args);
-      next.complete(result);
+      next.complete?.(result);
       if (result === false) discardQueue();
       if (busy.current) return;
     }
@@ -401,10 +401,14 @@ export function useUnifiedRowActions(options: UnifiedRowActionsOptions): Unified
         ? `${target.effort !== undefined ? 'effort' : 'fast'}:${target.anchorKey}`
         : 'other';
       // 先删再插:被替换的项移到队尾,排队顺序始终等于最后一次点击的先后。
-      queue.current.get(key)?.complete(false);
+      queue.current.get(key)?.complete?.(false);
       queue.current.delete(key);
       if (target) mergeOptimistic(target);
-      // 排队不等于写入成功：需要收起面板的调用方等实际结果。
+      if (name !== 'selectRow') {
+        queue.current.set(key, { name, args });
+        return;
+      }
+      // 选模需要等实际保存结果才收起面板。调档等其它操作保持既有的排队返回值。
       return new Promise<void | boolean>((complete) => {
         queue.current.set(key, { name, args, complete });
       });
