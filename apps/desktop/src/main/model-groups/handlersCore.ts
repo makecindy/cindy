@@ -36,6 +36,7 @@ import { readModelGroupsConfig, readModelGroupsConfigForSelected, writeModelGrou
 export interface ModelGroupHandlersPorts {
   runtime(): ModelGroupRuntime;
   isDeviceLink(): boolean;
+  restrictDeviceLinkModelSources?: boolean;
   deviceLinkOrigin(): 'owner' | 'scoped' | undefined;
   readSessionTarget(sessionId: string): Promise<ModelGroupSessionTarget | null>;
   readPendingSessionTarget?(sessionId: string): PendingModelGroupTarget | null;
@@ -113,6 +114,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
       const sshHostId = typeof value.sshHostId === 'string' && value.sshHostId.trim() && value.sshHostId.trim().length <= 256
         ? value.sshHostId.trim()
         : undefined;
+      const remote = ports.isDeviceLink();
       const request: ModelGroupResolveRequest = {
         selection,
         dryRun: value.dryRun === true,
@@ -123,11 +125,9 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
           ...(context.fastMode === true || context.fastMode === 'ultrafast' ? { fastMode: context.fastMode } : {}),
         } } : {}),
         ...(rawLocation ? { location: { agentDeviceId: locationId } } : {}),
-        ...(value.remoteInvocableOnly === true ? { remoteInvocableOnly: true } : {}),
+        ...(value.remoteInvocableOnly === true || (remote && ports.restrictDeviceLinkModelSources) ? { remoteInvocableOnly: true } : {}),
         ...(sshHostId ? { sshHostId } : {}),
       };
-      // 在 await 之前读：调用来源只在同步段里可靠。
-      const remote = ports.isDeviceLink();
       const result = await ports.runtime().resolver.resolve(request);
       return remote ? modelGroupResolveResultForRemote(result) : result;
     },
