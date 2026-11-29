@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { release } from 'node:os';
 import { beforeEach, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({ windows: [] as any[], displays: [] as any[], confirm: vi.fn() }));
@@ -15,8 +16,8 @@ const away = vi.hoisted(() => ({
 }));
 // 此窗口 fixture 验证锁屏失败恢复；全局按键与用户设置由 awayGuardShortcut.test.ts 独立验证。
 vi.mock('../awayGuardShortcut', () => ({ installAwayGuardShortcut: () => () => {} }));
-// 集成用例模拟 macOS 15；内核版本也应属于模拟平台，而非运行测试的宿主。
-vi.mock('node:os', async (original) => ({ ...await original<typeof import('node:os')>(), release: () => '24.0.0' }));
+// 默认模拟 macOS 15；保留可改写的 mock，让 Windows 用例提供对应的内核版本。
+vi.mock('node:os', async (original) => ({ ...await original<typeof import('node:os')>(), release: vi.fn(() => '24.0.0') }));
 vi.mock('../../i18n.desktop', () => ({ t: (key: string) => key }));
 vi.mock('../../logger', () => ({
   createLogger: () => ({ debug: vi.fn(), warn: vi.fn(), info: vi.fn(), error: vi.fn() }),
@@ -72,6 +73,7 @@ vi.mock('electron', () => ({
     async loadURL(url: string) { this.page = decodeURIComponent(url); }
     setContentProtection() {}
     setIgnoreMouseEvents = vi.fn();
+    setOpacity = vi.fn();
     setFocusable = vi.fn();
     setVisibleOnAllWorkspaces() {}
     setAlwaysOnTop() {}
@@ -205,6 +207,28 @@ function fixture(heldInput?: () => void) {
 const settle = async () => {
   for (let i = 0; i < 12; i++) await Promise.resolve();
 };
+
+// Unit: keep the Win32 layer opaque and excluded once build 26300 uses an
+// alpha-capable surface to let the covered taskbar receive pointer input.
+it('keeps the Windows 26300 taskbar-compatible mask opaque and capture-excluded', async () => {
+  vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }));
+  vi.mocked(release).mockReturnValueOnce('10.0.26300');
+  excludeMask.mockClear();
+  const f = fixture();
+  try {
+    await f.masks.set(true, () => true);
+    const window = state.windows[0];
+    expect(window.options).toMatchObject({ transparent: true, backgroundColor: '#000000' });
+    expect(window.setOpacity).toHaveBeenCalledWith(1);
+    expect(window.setOpacity).toHaveBeenCalledBefore(excludeMask);
+    expect(excludeMask).toHaveBeenCalledWith(window.getNativeWindowHandle());
+    expect(window.getBounds()).toEqual(state.displays[0].bounds);
+    expect(window.setIgnoreMouseEvents).toHaveBeenLastCalledWith(true);
+  } finally {
+    f.masks.stop();
+    vi.unstubAllGlobals();
+  }
+});
 
 it('keeps the full-display mask passive so injected input reaches underlying apps', async () => {
   const f = fixture();
