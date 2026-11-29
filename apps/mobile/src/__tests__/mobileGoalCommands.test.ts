@@ -343,6 +343,79 @@ describe('existing task /goal send boundary', () => {
     expect(h.bindings.mobileDurableOutbox.add).not.toHaveBeenCalled();
   });
 
+  // PR #13772 review P1 (discussion_r4730584798 / r4730584801), unit: sends already
+  // released for attachment uploads or paste placeholders must never re-arm the
+  // navigation guard after rebalance or remote session-link hydration.
+  it.each([
+    ['pending-upload', 'rebalance'],
+    ['pending-upload', 'reference-hydration'],
+    ['paste-placeholder', 'rebalance'],
+    ['paste-placeholder', 'reference-hydration'],
+  ] as const)(
+    'does not re-arm navigation guard for %s sends after %s',
+    async (attachmentKind, remoteWaitKind) => {
+      const h = existingHarness();
+      h.bindings.composerDocumentRef.current = remoteWaitKind === 'reference-hydration'
+        ? {
+            version: 1,
+            nodes: [
+              { type: 'text', text: 'check ' },
+              {
+                type: 'session-link',
+                href: 'xdt-maker://session/other-task?message=msg-1',
+                label: 'other-task',
+                titled: false,
+                sessionId: 'other-task',
+                messageClientId: 'msg-1',
+              },
+            ],
+          } as unknown as ReturnType<typeof textComposerDocument>
+        : textComposerDocument('message with attachment');
+      let holding = false;
+      let armCount = 0;
+      let finishAttachmentWait!: () => void;
+      Object.assign(h.bindings, {
+        beginSendHandoff: () => {
+          armCount += 1;
+          holding = true;
+          return () => { holding = false; return false; };
+        },
+        ...(attachmentKind === 'pending-upload'
+          ? { getPendingUploadCount: () => 1 }
+          : {
+              hasPastePlaceholders: () => true,
+              waitForPastePlaceholdersSettled: vi.fn(async () => {
+                expect(holding).toBe(false);
+              }),
+            }),
+        ...(remoteWaitKind === 'rebalance'
+          ? {
+              offerMobileSessionRebalance: vi.fn(async (input: { beforeWait?: () => boolean }) => {
+                expect(holding).toBe(false);
+                expect(input.beforeWait?.()).toBe(true);
+                expect(holding).toBe(false);
+              }),
+            }
+          : {}),
+        beginOutboxAttachmentHandoff: vi.fn(async () => {
+          expect(holding).toBe(false);
+          await new Promise<void>((resolve) => { finishAttachmentWait = resolve; });
+          return { prepare: async () => [], release: vi.fn() };
+        }),
+      });
+      const send = h.run();
+      await vi.waitFor(() => expect(finishAttachmentWait).toBeTypeOf('function'));
+      expect(holding).toBe(false);
+      expect(armCount).toBe(1);
+      h.bindings.outboxSessionAliveRef.current = 'task-b';
+      finishAttachmentWait();
+      await send;
+      expect(holding).toBe(false);
+      expect(armCount).toBe(1);
+      expect(h.bindings.mobileDurableOutbox.add).not.toHaveBeenCalled();
+    },
+  );
+
   it('sets the associated task Goal and projects its real status', async () => {
     const h = existingHarness(); await h.run();
     expect(h.bindings.maker.goal.set).toHaveBeenCalledExactlyOnceWith({ sessionId: 'existing-task', objective: 'target' });

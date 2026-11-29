@@ -7181,7 +7181,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       && !isRemoteSessionMissing(readSessionRowNow())
     ) {
       let leftBeforeRebalance = false;
-      let releasedForRebalance = false;
+      let rearmAfterRebalance = false;
       await offerMobileSessionRebalance({
         invoke,
         hostDeviceId: deviceId,
@@ -7189,10 +7189,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         clientId: outboxClientId!,
         beforeWait: () => {
           // Both interactive prompts and auto-switch decisions wait on user input
-          // or a remote host RPC. Release any navigation hold before waiting so
-          // Back / session switches stay responsive and cancel this send safely.
-          releasedForRebalance = true;
-          if (finishHandoff?.()) {
+          // or a remote host RPC. Release any active plain-text handoff hold before
+          // waiting, without re-arming sends already released for attachments/placeholders.
+          if (!finishHandoff) return true;
+          rearmAfterRebalance = true;
+          if (finishHandoff()) {
             leftBeforeRebalance = true;
             return false;
           }
@@ -7203,7 +7204,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       });
       // 弹窗或远端换号请求期间离开了这个任务：草稿还没清空，留在原处，不发。
       if (leftBeforeRebalance || outboxSessionAliveRef.current !== sessionId || !isMobileAuthOwnerCurrent(ownerAtSend)) return;
-      if (releasedForRebalance && !independent && !options.messageEditResend) {
+      if (rearmAfterRebalance && !willHaveAttachments && !hasPastePlaceholders()) {
         finishHandoff = beginSendHandoff();
       }
     }
@@ -7317,7 +7318,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const needsRemoteReferenceHydration = documentAtSend.nodes.some(
       (node) => node.type === 'session-link' && !!node.messageClientId && !node.agentText,
     );
+    let rearmAfterReferenceHydration = false;
     if (needsRemoteReferenceHydration && finishHandoff) {
+      rearmAfterReferenceHydration = true;
       if (finishHandoff()) return;
       finishHandoff = undefined;
     }
@@ -7332,7 +7335,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setSending(false);
       return;
     }
-    if (needsRemoteReferenceHydration && useDurableOutbox && !independent && !options.messageEditResend) {
+    if (rearmAfterReferenceHydration && !willHaveAttachments && !hasPastePlaceholders()) {
       finishHandoff = beginSendHandoff();
     }
     if (!composerDocumentsEqual(hydratedDocumentAtSend, documentAtSend)) {
