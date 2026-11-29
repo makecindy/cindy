@@ -16,7 +16,7 @@ import {
   quotaFailureNoticePrefix,
   terminalErrorText,
   turnRetryNotice,
-} from '../turnRetryNotice';
+} from '../turnRetryNotice.desktop';
 
 
 // 这些用例断言中文控制文案：显式切到 zh-CN，结束后复位为 en。
