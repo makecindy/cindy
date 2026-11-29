@@ -24156,6 +24156,8 @@
     "loginAccountAria": "Entrar novamente em {{name}}",
     "loginIdentityMismatchStatus": "A conta não corresponde",
     "loginIdentityMismatch": "Você entrou em outra conta. Entre novamente e escolha a conta exibida nesta linha.",
+    "loginSignedInAs": "A conta não corresponde · agora {{identity}}",
+    "loginSignedInElsewhere": "A linha de comando ainda está conectada a outra conta, então entrar novamente não vai trocá-la. Saia primeiro na linha de comando e depois escolha Entrar novamente. Se você adicionou a conta separadamente, remova-a e adicione-a de novo.",
     "unassigned": "Conta não atribuída",
     "boundUnavailable": "Conta indisponível",
     "providerManagedAuth": "O provedor atual do Codex não disponibiliza informações da conta do ChatGPT. Ao adicionar o provedor, selecione “$t(subscriptionAccounts.signIn.anotherAccount)” para usar uma pasta separada.",

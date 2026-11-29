@@ -45,7 +45,7 @@ const log = desktopMakerLogger.child('subscription-accounts');
 // paths parse credential files, whose parse errors may quote file contents.
 const KNOWN_FAILURE_REASONS = new Set([
   'login_cancelled', 'login_failed', 'login_in_progress', 'not_a_subscription',
-  'codex_provider_managed_auth', 'account_mismatch', 'account_identity_unknown',
+  'codex_provider_managed_auth', 'account_mismatch', 'account_identity_unknown', 'account_signed_in_elsewhere',
   'timeout', 'local_unavailable', 'not_signed_in', 'token_not_permitted', 'token_unsupported',
   'Account is in use', 'Account not found', 'Too many subscription accounts',
   'Subscription accounts changed', 'Codex CLI unavailable',
@@ -195,6 +195,11 @@ export function registerSubscriptionAccountsIpc(): void {
         throwIpcError(
           'SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH',
           'Sign in again with the selected Claude account',
+        );
+      if (reason === 'account_signed_in_elsewhere')
+        throwIpcError(
+          'SUBSCRIPTION_ACCOUNT_SIGNED_IN_ELSEWHERE',
+          'The CLI is still signed in as another account; sign it out before signing in again',
         );
       if (reason === 'account_identity_unknown')
         throwIpcError(

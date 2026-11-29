@@ -23815,6 +23815,8 @@
     "loginAccountAria": "重新登入 {{name}}",
     "loginIdentityMismatchStatus": "登入帳號不符",
     "loginIdentityMismatch": "登入的帳號與所選帳號不一致。請重新登入，選擇列表中的這個帳號。",
+    "loginSignedInAs": "登入帳號不符 · 目前是 {{identity}}",
+    "loginSignedInElsewhere": "命令列仍登入著另一個帳號，重新登入不會切換帳號。請先在命令列裡登出，再點「重新登入」；單獨新增的帳號可以移出後重新新增。",
     "unassigned": "帳號待分配",
     "boundUnavailable": "帳號已無法使用",
     "providerManagedAuth": "Codex 目前的供應商未提供 ChatGPT 帳號資訊。請在新增供應商時選擇「$t(subscriptionAccounts.signIn.anotherAccount)」，使用獨立目錄。",

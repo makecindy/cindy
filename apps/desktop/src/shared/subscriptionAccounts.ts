@@ -178,6 +178,11 @@ export interface SubscriptionAccountView extends Omit<SubscriptionAccountConfig,
   authIssue?: 'codex-provider-managed-auth' | 'claude-account-mismatch' | 'account-mismatch'
     /** 2026-11-24: the long-lived token appears to belong to another account than this one. */
     | 'claude-token-account-mismatch';
+  /**
+   * 2026-11-29, plugin engines: with `account-mismatch`, the account the CLI is signed in as now;
+   * `identity` then stays the account this row stands for. Older hosts omit it.
+   */
+  signedInIdentity?: string;
   running: number;
   usage?: SubscriptionAccountUsage;
 }

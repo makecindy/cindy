@@ -23815,6 +23815,8 @@
     "loginAccountAria": "{{name}} に再ログイン",
     "loginIdentityMismatchStatus": "ログインアカウントが異なります",
     "loginIdentityMismatch": "選択したアカウントとは別のアカウントにログインしました。もう一度ログインし、この行に表示されているアカウントを選択してください。",
+    "loginSignedInAs": "ログインアカウントが異なります · 現在は {{identity}}",
+    "loginSignedInElsewhere": "コマンドラインがまだ別のアカウントでログインしているため、再ログインしても切り替わりません。先にコマンドラインでログアウトしてから「再ログイン」を選んでください。個別に追加したアカウントは、削除してから追加し直してください。",
     "unassigned": "アカウント未割り当て",
     "boundUnavailable": "アカウントを利用できません",
     "providerManagedAuth": "現在の Codex プロバイダーでは ChatGPT アカウント情報を取得できません。プロバイダーの追加時に「$t(subscriptionAccounts.signIn.anotherAccount)」を選ぶと、別のフォルダーを使用できます。",

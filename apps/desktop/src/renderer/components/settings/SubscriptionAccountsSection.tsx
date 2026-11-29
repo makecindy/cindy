@@ -546,7 +546,9 @@ export function SubscriptionAccountsSection({
                   );
                 // As in provider groups, a usable account reports its load; other states add it.
                 const running = t('providerGroup.member.runningCount', { count: account.running });
-                const state = account.authIssue === 'claude-account-mismatch' || account.authIssue === 'account-mismatch'
+                const state = account.authIssue === 'account-mismatch' && account.signedInIdentity
+                  ? t('subscriptionAccounts.loginSignedInAs', { identity: account.signedInIdentity })
+                  : account.authIssue === 'claude-account-mismatch' || account.authIssue === 'account-mismatch'
                   ? t('subscriptionAccounts.loginIdentityMismatchStatus')
                   : account.authIssue === 'claude-token-account-mismatch'
                   ? t('subscriptionAccounts.longLivedToken.mismatchStatus')

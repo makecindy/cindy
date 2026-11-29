@@ -1059,7 +1059,10 @@ function accountStatus(
 function accountView(state: RuntimeState, ref: PluginEngineProviderRef, account: PluginEngineAccountConfig): SubscriptionAccountView {
   const key = accountKey(ref.engineKey, account.id);
   const snapshot = state.status.get(key);
-  const identity = displayIdentity(snapshot?.status) ?? account.lastConfirmedIdentity;
+  const live = displayIdentity(snapshot?.status);
+  // Signed in as someone else: the row keeps naming the account it stands for, beside the current one.
+  const mismatch = !!account.reloginIdentity && snapshot?.status?.state === 'signed-in' && !signedInFor(snapshot, account);
+  const identity = mismatch ? account.reloginIdentity : live ?? account.lastConfirmedIdentity;
   const usage = state.usage.get(key)?.usage;
   let directory = '';
   try { directory = dirOf(ref, account.id) ?? ''; } catch { /* another owner's id: shown without a folder */ }
@@ -1073,8 +1076,7 @@ function accountView(state: RuntimeState, ref: PluginEngineProviderRef, account:
     ...(snapshot?.status?.plan ? { plan: snapshot.status.plan } : {}),
     directory,
     status: accountStatus(state, ref.engineKey, account),
-    ...(account.reloginIdentity && snapshot?.status?.state === 'signed-in' && !signedInFor(snapshot, account)
-      ? { authIssue: 'account-mismatch' as const } : {}),
+    ...(mismatch ? { authIssue: 'account-mismatch' as const, ...(live ? { signedInIdentity: live } : {}) } : {}),
     running: state.running.get(key)?.size ?? 0,
     ...(usage ? { usage: { plugin: usage } } : {}),
   };
@@ -1226,6 +1228,14 @@ export async function runPluginEngineAccountCommand(
         ...current,
         accounts: current.accounts.map(entry => entry.id === account.id ? { ...entry, reloginIdentity: original } : entry),
       }));
+      // A CLI still signed in as someone else answers a sign-in with "already signed in" and opens no
+      // browser, so the login could never switch it: say so instead of failing the same way again.
+      if (original) {
+        const before = await readStatus(state, ref, account.id, true);
+        assertOwner(state);
+        const current = before.status?.state === 'signed-in' ? displayIdentity(before.status) : undefined;
+        if (current && current.toLowerCase() !== original.toLowerCase()) throw new Error('account_signed_in_elsewhere');
+      }
       await runLogin(state, ref, command.loginKey, account.id, false, method.id, command.secret);
       const identity = displayIdentity(state.status.get(accountKey(ref.engineKey, account.id))?.status);
       // No identity back cannot show it is the same account: the guard stays until it is.
