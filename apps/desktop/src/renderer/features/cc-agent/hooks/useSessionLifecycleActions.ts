@@ -318,16 +318,15 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
       // An explicitly scoped remote action can share its ID with another open chat.
       // The host patch owns remote cleanup. The controller's ID-only cache is unsafe here.
       if (!rowTarget || !isDeviceLinkSession) makerChatStore.purgeSession(sessionId);
-      if (action === 'delete' && (!rowTarget || !isDeviceLinkSession)) {
-        // 未发送草稿(正文 + 附件暂存副本)只随删除丢弃。归档可恢复且不弹草稿确认，
-        // 草稿必须留在 composerDraftStore：恢复或直接打开归档任务时输入框照常回填。
-        discardComposerDraft(sessionId);
-        void window.electronAPI.cleanupSessionImages(sessionId).catch((err: unknown) => {
-          log.warn('[session delete] cleanup images failed', err);
-        });
-        // RSB 布局偏好(fraction / treeWidth / collapsed)按 sessionId 持久化在
-        // localStorage,删 session 时一起清掉,避免僵尸数据堆积。
-        cleanupSessionLayoutPrefs(sessionId);
+      if (action === 'delete') {
+        if (!rowTarget || !isDeviceLinkSession) {
+          // 未发送草稿和图片缓存随删除清理。归档可恢复，保留草稿和历史图片。
+          discardComposerDraft(sessionId);
+          void window.electronAPI.cleanupSessionImages(sessionId).catch((err: unknown) => {
+            log.warn('[session delete] cleanup images failed', err);
+          });
+          cleanupSessionLayoutPrefs(sessionId);
+        }
       }
       if (action === 'archive' && schedulesToDelete.length > 0) {
         // 仅在归档写库确认成功后才删除关联自动化，避免归档被拦截或失败时误删自动化。
