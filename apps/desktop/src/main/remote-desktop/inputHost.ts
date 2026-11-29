@@ -2,6 +2,7 @@ import { getInstanceConfig } from '../instance-runtime/config.js';
 import { openLinuxDesktopInput } from './linuxInputHost';
 import type { LinuxDesktopInput } from './linuxX11Input';
 import { app, screen } from 'electron';
+import { linuxX11Modes } from './linuxX11Modes';
 import { spawn, execFile, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -725,7 +726,10 @@ export async function isEditableDesktopPoint(displayId: string, x: number, y: nu
 export async function readDesktopDisplayModes(
   displayId: string,
 ): Promise<RemoteDesktopDisplayMode[]> {
-  if (process.platform === 'linux') return readLinuxDisplayModes(displayId);
+  if (process.platform === 'linux') {
+    const display = isX11Desktop() && screen.getAllDisplays().find(({ id }) => String(id) === displayId);
+    return display ? linuxX11Modes.read(display.bounds) : readLinuxDisplayModes(displayId);
+  }
   if (process.platform !== 'darwin' || !/^[0-9]{1,10}$/.test(displayId))
     throw new Error('DESKTOP_DISPLAY_MODES_UNAVAILABLE');
   const { stdout } = await exec(await resolveBinary(), ['--display-modes', displayId], {
@@ -761,8 +765,12 @@ export async function setDesktopDisplayMode(
   if (changingResolution) throw new Error('DESKTOP_DISPLAY_BUSY');
   changingResolution = true;
   try {
-    if (process.platform === 'linux')
-      return await setLinuxDisplayMode(displayId, modeId, beforeChange);
+    if (process.platform === 'linux') {
+      const display = isX11Desktop() && screen.getAllDisplays().find(({ id }) => String(id) === displayId);
+      return await (display
+        ? linuxX11Modes.set(display.bounds, modeId, beforeChange)
+        : setLinuxDisplayMode(displayId, modeId, beforeChange));
+    }
     if (
       process.platform !== 'darwin' ||
       !/^[0-9]{1,10}$/.test(displayId) ||

@@ -1,4 +1,5 @@
 import { supportsX11Clipboard } from './linuxX11Clipboard';
+import { linuxX11Modes } from './linuxX11Modes';
 import { readLinuxInputSupport } from './linuxInputHost';
 import { getInstanceConfig } from '../instance-runtime/config.js';
 import {
@@ -1098,6 +1099,11 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       enabled && gnomeWayland()
         ? (await gnomeMonitors().catch(() => [])).map(gnomeDisplay)
         : null;
+    const x11Modes =
+      enabled &&
+      isX11Desktop() &&
+      (await linuxX11Modes.available(screen.getAllDisplays().map((display) => display.bounds))
+        .catch(() => false));
     return {
       version: 1,
       windowActions: Boolean(linuxDisplays),
@@ -1135,7 +1141,7 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
         process.platform === 'darwin' ||
         (process.platform === 'win32' && windowsAvailable) ||
         Boolean(enabled && (nativeWayland() || gnomeWayland())),
-      displayModes: process.platform === 'darwin' || Boolean(linuxDisplays?.length),
+      displayModes: process.platform === 'darwin' || Boolean(linuxDisplays?.length) || x11Modes,
       enabled,
       canControl:
         process.platform === 'darwin' ||
