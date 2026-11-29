@@ -1028,6 +1028,14 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     readClaudeApiKey: () => currentGateway()?.credential ?? null,
     admitPluginEngine: input => admitDispatchedPluginEngineTarget(input, listPluginEngineViews()),
     selfDeviceId: () => currentDeviceId,
+    remoteInvoke: async (peer, channel, args, assertRequestCurrent) => {
+      if (!deviceLink) throw new Error('[DEVICE_LINK_NOT_CONNECTED] Worker execution computer is unavailable');
+      return deviceLink.invokeRemoteWorker(peer, channel, args, assertRequestCurrent);
+    },
+    listDevices: async () => {
+      if (!deviceLink) throw new Error('[DEVICE_LINK_NOT_CONNECTED] Device directory is unavailable');
+      return deviceLink.listAccountDevices();
+    },
     hasConfirmationChannel: id => deviceLink?.hasOrcaConfirmationChannel(id) === true,
     t: i18n.t, publish: event => eventHub.publish(event),
   });
@@ -1054,6 +1062,9 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       type: 'orca_worker_changed', sessionId: leadSessionId, leadSessionId,
     }),
   });
+  ownerOrca.bindRemoteWorkerBridge((ctx, tool, args, reportClientId, onReportRejected) =>
+    orcaMcp.bridge.invokeTool(ctx, tool, args, { manageWorkerStatus: false,
+      ...(reportClientId ? { reportClientId } : {}), onReportRejected }));
   const confirmations = createHostConfirmations({ current: toolOwnerCurrent });
   hostConfirmations = confirmations;
   hostTools = profileServices.tools({ profileDir: dataDir, ownerId,
@@ -2641,12 +2652,17 @@ const server = createHostServer({ ...serverDeps, service, platformClient: () => 
 
 /** The account's device ids in the official Device Link device list; null when they cannot be read now. */
 async function readDeviceLinkDeviceIds(realm: 'cn' | 'global' = account.realm === 'cn' ? 'cn' : 'global'): Promise<string[] | null> {
-  const baseUrl = readAuthEndpoints(realm).deviceLinkApiBaseUrl;
-  if (!baseUrl || !account.authenticated) return null;
-  const listed = await serverApi<{ devices?: Array<{ deviceId?: unknown }> }>('/api/device-link/devices', {
-    baseUrl, timeoutMs: 10_000, cache: 'no-store', redactErrorDetails: true });
+  const listed = await readDeviceLinkDeviceViews(realm);
   return Array.isArray(listed?.devices)
     ? listed.devices.map(device => device?.deviceId).filter((id): id is string => typeof id === 'string') : null;
+}
+
+async function readDeviceLinkDeviceViews(realm: 'cn' | 'global'):
+  Promise<{ devices?: DeviceView[]; partial?: boolean } | null> {
+  const baseUrl = readAuthEndpoints(realm).deviceLinkApiBaseUrl;
+  if (!baseUrl || !account.authenticated) return null;
+  return serverApi<{ devices?: DeviceView[]; partial?: boolean }>('/api/device-link/devices', {
+    baseUrl, timeoutMs: 10_000, cache: 'no-store', redactErrorDetails: true });
 }
 
 /**
@@ -2737,7 +2753,8 @@ async function setSessionExtraDirs(sessionId: string, requestedDirs: string[]): 
 
 function startDeviceLink(): void {
   if (deviceLink) return;
-  const endpoint = readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').deviceLinkApiBaseUrl;
+  const realm = (account.realm ?? resolveHostRegion()) as 'cn' | 'global';
+  const endpoint = readAuthEndpoints(realm).deviceLinkApiBaseUrl;
   if (!endpoint) throw new Error('The endpoint manifest does not contain a Device Link relay');
   const worktree = hostWorktreeLifecycle ?? (hostWorktreeLifecycle = createHostWorktreeLifecycle(profileDir));
   if (!hostWorktreeProvisioning) {
@@ -3000,6 +3017,7 @@ function startDeviceLink(): void {
     agentNet: hostAgentNetPorts(),
     // SSH access (ssh-access.ts): the same device list as Agent-Net's membership, read on the same schedule.
     deviceDirectory: () => readDeviceLinkDeviceIds(),
+    listAccountDeviceViews: () => readDeviceLinkDeviceViews(realm),
     sshAccessMachine: nodeSshAccessMachine(),
     // 「重新加入」 (`cindy-host remote rejoin`): the same official Device Link service and account token as the device list.
     officialDeviceLinkFetch: (route, opts) => serverApi(route, { ...opts, baseUrl: endpoint, cache: 'no-store', redactErrorDetails: true }),
@@ -3150,6 +3168,8 @@ server.listen(PORT, '127.0.0.1', () => {
     }
     await ensureRuntime(owner);
     startDeviceLink();
+    void orca?.startRemoteWorkers().catch(error =>
+      console.warn('[host] Orca remote Worker restore deferred:', error instanceof Error ? error.message : String(error)));
     if (account.authenticated) { scheduleAuthRefresh(); return; }
     const state = await readAdoptedSessionState({
       userDataDir: resolveHostDataDir(),

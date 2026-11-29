@@ -1,5 +1,5 @@
 import { COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_FLUSH_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL,
-  COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION, companionCloudReceiveVersion, REMOTE_RESOURCE_CHANGED_CHANNEL, type DeviceView } from '@cindy/device-link';
+  COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION, companionCloudReceiveVersion, REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/device-link';
 import { registerCompanionCloudControl, type CompanionCloudControl } from '../../desktop/src/main/companion-cloud/control.js';
 import type { HostOrca } from './agent/orca.js';
 import { getControllersForTopic } from '../../desktop/src/main/device-link/subscriptions.js';
@@ -19,7 +19,7 @@ import {
   readInputDeliveryClientIds,
   REMOTE_AGENT_PLUGIN_ENGINE_KIND, SESSION_ACTIVITY_CHANNEL, TASK_ACTIVITY_SNAPSHOT,
   DeviceLinkClient, RoutedDeviceLinkClient, isProviderSharePeer, isScopedPeer, resolveRemoteInvokeTimeoutMs, SSH_ACCESS_ANNOUNCE_CHANNEL,
-  type DeviceInfo, type DeviceLinkClientOptions, type DeviceLinkPeerRouteStateChanged, type LinkAcceptPayload, type MachineStatus,
+  type DeviceInfo, type DeviceLinkClientOptions, type DeviceLinkPeerRouteStateChanged, type DeviceView, type LinkAcceptPayload, type MachineStatus,
   REMOTE_RESOURCE_MANIFEST_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL,
   parseRemoteResourceManifestRequest, parseRemoteCollectionListRequest, parseRemoteResourceGetRequest, parseRemoteActionInvokeRequest,
 } from '@cindy/device-link';
@@ -86,6 +86,7 @@ import type { IpcHandlerRegistry } from '../../desktop/src/main/maker-ipc/ipcHan
 import { registerSessionHandoffHandlers } from '../../desktop/src/main/maker-ipc/sessionHandoffCore.js';
 import { createRemoteWorkerModelsHandler, type OrcaRemoteWorkerHost, type OrcaRemoteWorkerHostDeps } from '../../desktop/src/main/maker-ipc/orcaRemoteWorkerHost.js';
 import type { HostRemoteWorkerRequest } from './agent/orca-remote-worker.js';
+import type { DeviceLinkDeviceView } from '../../desktop/src/shared/deviceLinkIpc.js';
 import { assertBackgroundLinkAccepted, linkOpenCapabilities } from '../../desktop/src/main/device-link/backgroundLink.js';
 import type { CreateWorktreeReq } from '../../desktop/src/main/worktree/types.js';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
@@ -269,6 +270,8 @@ export interface HostDeviceLinkPorts {
    * the shared membership schedule; absent or null: removed devices are only dropped once a list can be read.
    */
   deviceDirectory?(): Promise<readonly string[] | null>;
+  /** Fresh same-account directory, used to choose an execution computer. */
+  listAccountDeviceViews?(): Promise<{ devices?: DeviceView[]; partial?: boolean } | null>;
   /**
    * The machine SSH access manages (ssh-access.ts `nodeSshAccessMachine`). Absent: this Host does not offer SSH access
    * (requests answer [SSH_ACCESS_UNAVAILABLE]) and never touches ~/.ssh.
@@ -709,6 +712,18 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         return result;
       });
     },
+  });
+  registry.register(ORCA_REMOTE_WORKER_BRIDGE_CHANNEL, async ([raw]) => {
+    const caller = getDeviceLinkInvokeContext();
+    if (!caller || caller.sharedTask || isScopedPeer(caller.controllerDeviceId))
+      throwIpcError('PERMISSION_DENIED', 'Same-account execution device required');
+    const assertAccess = captureControllerAccess(caller.controllerDeviceId, true);
+    assertAccess();
+    const orca = deps.getOrca?.();
+    if (!orca) throwIpcError('PRECONDITION_FAILED', 'Collaboration is unavailable');
+    return orca.controllerInvoke(assertAccess, () => orca.handleRemoteWorkerBridge(raw, {
+      controllerDeviceId: caller.controllerDeviceId,
+    }));
   });
   const handoff = deps.sessionHandoff?.(id => id === client.getSelfDeviceId());
   if (handoff) {
@@ -1617,6 +1632,35 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         resolveRemoteInvokeTimeoutMs(COMPANION_CLOUD_CAPS_CHANNEL, [], 'desktop'), { preSend: check, background: true });
       check();
       return response.ok ? companionCloudReceiveVersion(response.result) : 0;
+    },
+    async listAccountDevices(): Promise<{ devices: DeviceLinkDeviceView[] }> {
+      assertCurrent();
+      if (!deps.canRegister() || !deps.listAccountDeviceViews)
+        throwIpcError('PRECONDITION_FAILED', 'Device directory is unavailable');
+      const result = await deps.listAccountDeviceViews();
+      assertCurrent();
+      if (!result || !Array.isArray(result.devices) || result.partial === true)
+        throwIpcError('PRECONDITION_FAILED', 'Device directory is incomplete');
+      const disabled = new Set(settings.readDeviceLinkSettings().disabledControlDeviceIds);
+      return { devices: result.devices.map(device => ({ ...device,
+        name: device.name?.trim() || device.selfName?.trim() || device.deviceId.slice(0, 8),
+        controlEnabled: !disabled.has(device.deviceId),
+        isSelf: device.deviceId === client.getSelfDeviceId(),
+      })) };
+    },
+    async invokeRemoteWorker(peer: string, channel: string, args: unknown[], assertRequestCurrent?: () => void) {
+      const assertOutbound = () => {
+        assertCurrent();
+        if (!deps.canRegister() || isScopedPeer(peer) || peer === client.getSelfDeviceId() ||
+            settings.readDeviceLinkSettings().disabledControlDeviceIds.includes(peer))
+          throwIpcError('PERMISSION_DENIED', 'Worker execution computer is unavailable');
+        assertRequestCurrent?.();
+      };
+      assertOutbound();
+      await openReceiptLink(peer);
+      assertOutbound();
+      return client.invoke(peer, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
+        { preSend: assertOutbound, background: true });
     },
     async invokeOrcaWorkerBridge(peer: string, args: unknown[]) {
       const assertOwner = () => {
