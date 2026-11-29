@@ -1726,7 +1726,9 @@
       "deviceSynced": "{{name}} (disinkronkan {{date}})",
       "deviceNotSynced": "{{name}} (belum disinkronkan)",
       "deviceJoiner": " + ",
-      "allDevices": "Semua perangkat = {{list}}."
+      "allDevices": "Semua perangkat = {{list}}.",
+      "recordedSpend": "Pengeluaran tercatat {{amount}}",
+      "subscriptionEstimate": "Perkiraan langganan {{amount}}"
     },
     "manage": {
       "balance": "Saldo · tidak terisi penuh otomatis",
@@ -1973,7 +1975,8 @@
         "title": "Ubah {{id}}",
         "submit": "Simpan perubahan",
         "connectionFieldsReadOnly": "Detail koneksi dari konfigurasi SSH bersifat hanya-baca di sini. Nama tampilan, sambung otomatis, dan Agent Proxy tetap dapat diubah.",
-        "authenticationFromSshConfig": "Informasi autentikasi berasal dari konfigurasi SSH."
+        "authenticationFromSshConfig": "Informasi autentikasi berasal dari konfigurasi SSH.",
+        "deviceHostReadOnly": "Cindy menjaga detail koneksi tetap sesuai perangkatmu, jadi hanya-baca di sini. Nama tampilan, sambung otomatis, dan Agent Proxy tetap bisa diubah."
       },
       "keys": {
         "title": "Siapkan kunci SSH",
@@ -2189,7 +2192,10 @@
         "cancel": "Pertahankan kunci lama",
         "trust": "Percayai kunci baru dan sambungkan lagi",
         "updateFailed": "Gagal memperbarui catatan kepercayaan host. Detail koneksi atau kunci yang tersimpan mungkin sudah berubah, atau berkas catatan tidak dapat ditulis. Sambungkan ulang untuk menyegarkan fingerprint dan periksa izin berkas."
-      }
+      },
+      "fromMyDevice": "Dari perangkat saya",
+      "fromMyDeviceKeyPinned": "Dari perangkat saya · Sidik jari terverifikasi",
+      "deviceUnavailable": "Tidak tersedia"
     },
     "appearance": {
       "chatLayout": {
@@ -3083,7 +3089,8 @@
         "refinement": "Penyempurnaan",
         "preferences": "Preferensi",
         "usageData": "Penggunaan",
-        "speakerFilter": "Filter sidik suara"
+        "speakerFilter": "Filter sidik suara",
+        "offlineAsr": "Pengenalan offline"
       },
       "serviceSource": {
         "label": "Layanan suara",
@@ -3324,7 +3331,8 @@
           "filters": {
             "all": "Semua",
             "automatic": "Ditambahkan otomatis",
-            "manual": "Manual"
+            "manual": "Manual",
+            "candidates": "Kandidat"
           },
           "sources": {
             "automatic": "Otomatis",
@@ -3337,6 +3345,14 @@
             "automaticAddedMultiple": "{{count}} kata ditambahkan otomatis, termasuk {{term}}",
             "delete": "Hapus",
             "deleteAriaLabel": "Hapus kata yang ditambahkan otomatis: {{term}}"
+          },
+          "candidates": {
+            "hint": "Istilah yang teramati dari editan manualmu tetapi belum dipromosikan otomatis. Promosikan segera atau hapus.",
+            "evidenceCount": "Teramati {{count}}×",
+            "promote": "Promosikan",
+            "promoteTooltip": "Promosikan kandidat ke kamus aktif sekarang",
+            "promotedToast": "“{{term}}” dipromosikan ke kamus",
+            "empty": "Belum ada istilah kandidat."
           }
         }
       },
@@ -3381,7 +3397,15 @@
         "toast": {
           "copied": "Disalin",
           "copyFailed": "Gagal menyalin"
-        }
+        },
+        "searchAriaLabel": "Cari riwayat suara",
+        "searchPlaceholder": "Cari transkrip atau hasil pengenalan mentah…",
+        "showRawComparison": "Bandingkan mentah vs hasil olahan",
+        "hideRawComparison": "Sembunyikan perbandingan",
+        "rawLabel": "ASR mentah",
+        "refinedLabel": "Hasil olahan",
+        "loadMore": "Muat lebih banyak ({{count}} tersisa)",
+        "noSearchResults": "Tidak ada transkrip yang cocok."
       },
       "speakerFilter": {
         "label": "Kenali suaramu",
@@ -3455,6 +3479,32 @@
             "failed": "Sidik suara gagal dibuat. Coba lagi.",
             "microphone": "Mikrofon tidak bisa dipakai. Periksa izin mikrofon dan perangkatnya.",
             "noAudio": "Tidak ada suara yang masuk dari mikrofon. Periksa perangkat lalu coba lagi."
+          }
+        }
+      },
+      "offlineAsr": {
+        "label": "Pengenalan suara offline",
+        "hint": "Saat jaringan atau layanan suara tidak tersedia, kenali ucapanmu di komputer ini.",
+        "ariaLabel": "Aktifkan atau matikan pengenalan suara offline",
+        "unsupported": "Pengenalan suara offline belum didukung di sistem komputer ini.",
+        "privacy": "Pengenalan offline berjalan di komputer ini dan suaramu tidak pernah diunggah. Model: SenseVoice-Small dari FunAudioLLM.",
+        "actionFailed": "Terjadi masalah. Coba lagi nanti.",
+        "alwaysLocal": {
+          "label": "Selalu kenali di komputer ini",
+          "hint": "Suaramu selalu dikenali di komputer ini dan tidak pernah ke cloud. Dengan layanan Cindy, penyempurnaan suara dimatikan dalam mode ini.",
+          "ariaLabel": "Aktifkan atau matikan selalu kenali di komputer ini"
+        },
+        "model": {
+          "needed": "Perlu mengunduh model pengenalan sekitar {{size}}.",
+          "download": "Unduh",
+          "downloading": "Mengunduh model pengenalan ({{done}} / {{total}})",
+          "cancel": "Batal",
+          "retry": "Coba lagi",
+          "failed": {
+            "network": "Model pengenalan tidak dapat diunduh. Periksa jaringanmu lalu coba lagi.",
+            "disk": "Model pengenalan tidak dapat disimpan. Periksa ruang disk lalu coba lagi.",
+            "checksum": "Model pengenalan yang diunduh gagal diverifikasi. Coba lagi.",
+            "unavailable": "Model pengenalan tidak tersedia saat ini. Coba lagi nanti."
           }
         }
       }
@@ -4286,7 +4336,10 @@
             "title": "Pemadatan otomatis",
             "hint": "Padatkan konteks ketika pemakaian mencapai persentase yang dipilih. Semakin rendah nilainya, semakin awal pemadatan; waktu sebenarnya tetap dibatasi engine.",
             "default": "{{pct}}% (Default)",
-            "timing": "Berlaku untuk semua engine yang tersedia untuk model dan sumber ini pada pemakaian berikutnya, tanpa menghentikan balasan yang sedang berjalan."
+            "timing": "Berlaku untuk semua engine yang tersedia untuk model dan sumber ini pada pemakaian berikutnya, tanpa menghentikan balasan yang sedang berjalan.",
+            "defaultBadge": "Default",
+            "sliderAria": "Sesuaikan ambang pemadatan otomatis",
+            "restoreAria": "Pulihkan rasio pemadatan otomatis default"
           },
           "contextLimitRoute": "Sekarang {{tokens}} token",
           "contextLimitOverWindow": "Melebihi jendela konteks yang dinyatakan penyedia; permintaan bisa gagal.",
@@ -4343,7 +4396,9 @@
           },
           "codexContextUnknown": "Konfigurasi CLI tidak terbaca",
           "codexContextValues": "Total jendela {{total}} · bisa dipakai {{usable}} · pemadatan otomatis {{compact}} token",
-          "contextLimitGptHint": "GPT default memakai paling banyak 272K; di sini bisa diatur sampai 1M. Codex menerapkan jendela dan ambang pemadatan otomatis bersamaan, menyisakan 5% ruang cadangan; kapasitas sebenarnya bergantung pada layanan model."
+          "contextLimitGptHint": "GPT default memakai paling banyak 272K; di sini bisa diatur sampai 1M. Codex menerapkan jendela dan ambang pemadatan otomatis bersamaan, menyisakan 5% ruang cadangan; kapasitas sebenarnya bergantung pada layanan model.",
+          "ultrafastDeclaredUnavailable": "Dinyatakan oleh penyedia · Tidak tersedia di koneksi Codex ini",
+          "antigravityHydrogenDescription": "Dirancang untuk pengkodean sehari-hari dan eksekusi cepat."
         },
         "kindFilter": {
           "all": "Semua",
@@ -4647,7 +4702,16 @@
         "disableProvider": "Nonaktifkan penyedia ini",
         "enableProvider": "Aktifkan penyedia ini",
         "hideProvider": "Sembunyikan di pemilih model",
-        "showProvider": "Tampilkan di pemilih model"
+        "showProvider": "Tampilkan di pemilih model",
+        "icon": "Ikon koneksi",
+        "appearance": "Nama dan ikon",
+        "ownImage": "Pilih gambar",
+        "imageError": "Pilih gambar PNG, JPG, atau WebP di bawah 10 MB.",
+        "connectionIcon": {
+          "default": "Default",
+          "personal": "Pribadi",
+          "work": "Kantor"
+        }
       },
       "plugin": {
         "title": "Penyedia dari plugin",
@@ -4735,7 +4799,8 @@
         "fetchFailed": "Katalog model tidak tersedia. Kamu tetap bisa menambahkan model referensi.",
         "saveFailed": "Gagal menambahkan model. Buka lagi halaman ini lalu coba lagi.",
         "manualSource": "Manual",
-        "manualHint": "Masukkan ID model suara yang diberikan penyediamu."
+        "manualHint": "Masukkan ID model suara yang diberikan penyediamu.",
+        "realtimeConfirmed": "Endpoint real-time terkonfirmasi"
       },
       "detection": {
         "keyRequired": "Masukkan API key untuk melanjutkan.",
@@ -5479,6 +5544,14 @@
           "description": "Ini akan menghapus permanen semua memori yang dikumpulkan {{label}} di semua proyek. Tindakan ini tidak dapat dibatalkan.",
           "confirm": "Reset",
           "cancel": "Batal"
+        }
+      },
+      "tidy": {
+        "label": "Perapian memori & skill",
+        "description": "Secara berkala menghapus duplikat dan merapatkan memori serta skill buddy di latar belakang. Hanya berjalan saat ada cukup aktivitas baru, tidak memakan biaya saat menganggur, dan tidak meninggalkan tugas.",
+        "cadenceLabel": "Irama perapian",
+        "cadences": {
+          "weekly": "Mingguan"
         }
       }
     },
@@ -23044,5 +23117,10 @@
     "review": "$t(macControlPermission.selectApp)\nJika sistem menyediakan “Pilih App”, kamu bisa membatasi cakupan kendali. Kendali seluruh mesin memberi akses ke semua aplikasi dan data. Jika setuju, baca setiap butir dan klik “OK” untuk mengonfirmasi, lalu klik tombol izinkan di bagian bawah jendela.",
     "reviewWholeMac": "$t(macControlPermission.selectApp) Papan tombol dan mouse jarak jauh berlaku di seluruh Mac ini, jadi perlu kendali atas seluruh Mac: saat menambahkan dengan +, pilih Ganti Perlindungan Sistem; untuk aplikasi yang sudah terdaftar, aktifkan Kendalikan Seluruh Mac dan Semua Aplikasi di bawah ⓘ. Dengan hanya aplikasi terpilih, macOS memblokir semua masukan papan tombol dan mouse jarak jauh. Tinjau akses yang didaftar macOS sebelum mengizinkannya.",
     "chosenAppsOnly": "{{app}} hanya bisa mengendalikan aplikasi yang kamu pilih, jadi macOS memblokir semua masukan papan tombol dan mouse jarak jauh. Untuk mengendalikan Mac ini dari jarak jauh, klik ⓘ di samping {{app}} di Penggantian Perlindungan Sistem & Aplikasi lalu aktifkan Kendalikan Seluruh Mac dan Semua Aplikasi."
+  },
+  "antigravityVerification": {
+    "title": "Verifikasi akun Google-mu",
+    "note": "Pindai kode atau buka halaman Google. Tugas ini berlanjut setelah Antigravity mengonfirmasi akses.",
+    "refresh": "Segarkan kode verifikasi"
   }
 }
