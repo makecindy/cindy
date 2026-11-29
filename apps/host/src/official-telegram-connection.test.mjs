@@ -4,6 +4,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { WebSocketServer } from 'ws';
 import {
   HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS,
@@ -12,6 +13,7 @@ import {
 } from '../../../packages/slack-hook-protocol/src/index.ts';
 import { readAuthEndpoints } from './auth/endpoints.mjs';
 import { createHostOfficialTelegramConnection } from './official-telegram-connection.ts';
+import { createSlackHookStore } from '../../desktop/src/main/hook-control/store.ts';
 
 const CANARY = 'synthetic_telegram_one_time_canary'.padEnd(43, '_');
 const LINK = 'https://t.me/cindy_fixture_bot?start=' + CANARY;
@@ -23,7 +25,19 @@ const CURRENT = {
 
 async function hookRelay(t, options = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'cindy-host-official-telegram-'));
-  const relay = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  let upgrades = 0;
+  let refreshes = 0;
+  const relay = new WebSocketServer({
+    host: '127.0.0.1', port: 0,
+    verifyClient(_info, accept) { accept(++upgrades > (options.unauthorizedUpgrades ?? 0), 401); },
+  });
+  const accountFingerprint = 'host-fixture-account';
+  if (options.enabled) {
+    createSlackHookStore({
+      filePath: path.join(root, 'official-hook-settings.json'), defaultUrl: () => '',
+      getAccountFingerprint: () => accountFingerprint, log: { warn() {} },
+    }).setProviderEnabled('telegram', true);
+  }
   const frames = [];
   const send = (socket, frame) => {
     const payload = serializeHookMessage(frame);
@@ -67,13 +81,13 @@ async function hookRelay(t, options = {}) {
   });
   await once(relay, 'listening');
   const host = createHostOfficialTelegramConnection({
-    accountFingerprint: 'host-fixture-account',
+    accountFingerprint,
     ownerRoot: root,
     isCurrent: () => true,
     assertWritable() {},
     getTelegramUrl: () => 'ws://127.0.0.1:' + relay.address().port,
     getAuthToken: async () => 'synthetic-cindy-hook-account',
-    refreshAuthToken: async () => false,
+    refreshAuthToken: async () => ++refreshes > 1 && options.refreshRecovers === true,
     deviceInfo: () => ({ deviceId: 'fixture-cloud-host', deviceName: 'Fixture device' }),
     agents: ['codex'],
   });
@@ -84,7 +98,7 @@ async function hookRelay(t, options = {}) {
     await rm(root, { force: true, recursive: true });
   });
   host.start();
-  return { host, root, frames, cancelled };
+  return { host, root, frames, cancelled, relay, refreshes: () => refreshes };
 }
 
 // Integration: the local Host control handler uses the real shared manager and
@@ -145,4 +159,35 @@ test('hello identity rejection retains the stage and code without the close reas
   assert.deepEqual(status.rejection, { stage: 'hello', code: 4001 });
   assert.ok(!JSON.stringify(status).includes(CANARY));
   assert.equal(frames.filter(frame => frame.type === 'hello').length, 1);
+});
+
+// Integration: one missed token refresh on an already enabled Host used to
+// strand the bot. A later explicit identity refusal is reported separately,
+// and an owner can explicitly reconnect the same binding.
+test('an enabled Host retries a temporary refresh failure and allows an explicit reconnect', { timeout: 8_000 }, async t => {
+  const binding = {
+    ...CURRENT, state: 'confirmed', bindingId: 'saved-binding', principalId: 'fixture-user',
+    scopeId: 'fixture-scope', scopeName: 'cindy_fixture_bot', actions: ['revoke'],
+  };
+  const { host, relay, refreshes } = await hookRelay(t, {
+    enabled: true, unauthorizedUpgrades: 2, refreshRecovers: true, binding,
+  });
+  const waitFor = async predicate => {
+    for (let i = 0; i < 160; i++) {
+      const status = await host.control('official-list');
+      if (predicate(status)) return status;
+      await delay(20);
+    }
+    assert.fail('Official Telegram did not reach the expected status');
+  };
+  const connected = status => status.status === 'connected' && status.bindingId === binding.bindingId;
+  const first = await waitFor(status => connected(status) || status.rejection);
+  assert.equal(first.rejection, undefined);
+  assert.equal(refreshes(), 2);
+  for (const socket of relay.clients) socket.close(4001, CANARY);
+  const rejected = await waitFor(status => status.rejection);
+  assert.deepEqual(rejected.rejection, { stage: 'hello', code: 4001 });
+  await host.control('official-online');
+  const final = await waitFor(connected);
+  assert.equal(final.rejection, undefined);
 });

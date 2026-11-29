@@ -9,6 +9,7 @@ import { readImProjectCatalog } from '../../desktop/src/main/hook-control/projec
 import { createProjectWorkspaceSync, type ProjectWorkspaceSync } from '../../desktop/src/main/hook-control/projectWorkspaceSync.js';
 import { lookupWorkspaces } from '../../desktop/src/main/hook-control/projectWorkspaces.js';
 import { buildOfficialBotCommandMenus } from '../../desktop/src/main/im/shared/botCommands.js';
+import { imAttachmentsRoot } from '../../desktop/src/main/im/shared/inboundFileStaging.js';
 import { buildGroupContextPrefix } from '../../desktop/src/main/hook-control/groupWindow.js';
 import { resolveHookInteraction } from '../../desktop/src/main/hook-control/interactions.js';
 import { listRecentHookSessions } from '../../desktop/src/main/hook-control/recentSessions.js';
@@ -43,7 +44,6 @@ interface OfficialTelegramRuntimePorts extends Omit<Parameters<typeof createHost
   'assemble' | 'listAgentModels'> {
   owner: CurrentDbClientSnapshot;
   input: ReturnType<typeof createInputQueue>;
-  profileDir: string;
   createDraft: HookSessionRunnerPorts['createDraft'];
   createMessage: ReturnType<typeof createHostMessageStore>;
   worktree?(): HostWorktreeLifecycle;
@@ -66,6 +66,8 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
   const i18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
   const cache = createIntegrationCache({ blobStore: hostBlobStore, ingestMedia: hostMediaIngest.ingestMedia });
   const delivery = createTaskImageDelivery({ ...hostMediaJournal, ingestMedia: hostMediaIngest.ingestMedia });
+  // Keep official files in the owner-scoped tree used by Host task deletion.
+  const attachmentRoot = path.join(imAttachmentsRoot(), 'telegram-official', 'sessions');
   const writeTaskColumns = async (id: string, patch: Partial<typeof sessions.$inferInsert>) => {
     assertCurrent();
     await ports.owner.client.drizzle.update(sessions).set(patch).where(eq(sessions.id, id));
@@ -120,7 +122,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
           terminalLedger: createHookRequestLedger({ filePath: path.join(ports.ownerRoot, 'hook-request-ledger.json'), log }),
           runner: createMakerHookSessionRunner({
             log, assertCurrent,
-            attachmentRoot: () => path.join(ports.profileDir, 'hook-attachments'),
+            attachmentRoot: () => attachmentRoot,
             async prepareNewSession(options) {
               assertCurrent();
               const id = options.id;

@@ -45,7 +45,7 @@ import { createHostOfficialTelegramRuntime } from './official-telegram-runtime.j
 import { createLogger } from '../../desktop/src/main/logger.js';
 
 type OfficialTelegramPorts = Omit<Parameters<typeof createHostOfficialTelegramRuntime>[0],
-  'owner' | 'ownerRoot' | 'profileDir' | 'input' | 'accountFingerprint' | 'createMessage' |
+  'owner' | 'ownerRoot' | 'input' | 'accountFingerprint' | 'createMessage' |
   'emitSessionCreated' | 'assertWritable' | 'publish' | 'agents'>;
 
 interface HostTelegramRuntimePorts extends Pick<HostTelegramPorts,

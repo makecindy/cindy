@@ -35,6 +35,8 @@ import { drainSessionActiveTurnWrites, markSessionTurnEnded, markSessionTurnStar
 import { messages, sessions } from '../../desktop/src/main/localDb/schema.ts';
 import { initLogger } from '../../desktop/src/main/logger.ts';
 import { configureAppDataDir } from '../../desktop/src/main/userDataPath.ts';
+import { getSharedProjectPref } from '../../desktop/src/main/hook-control/sharedProjectPrefs.ts';
+import { imAttachmentsRoot, removeImSessionAttachmentDirs } from '../../desktop/src/main/im/shared/inboundFileStaging.ts';
 
 async function listen(server) {
   server.listen(0, '127.0.0.1');
@@ -189,8 +191,17 @@ test('local Telegram management validates, receives, resumes and removes the enc
     });
   };
   await fs.writeFile(path.join(profile, 'host-api-token'), 'synthetic-local-bearer', { mode: 0o600 });
-  const server = createHostServer({ token: 'synthetic-local-bearer', instanceId: 'telegram-fixture',
-    telegramControl: body => telegram.control(body) });
+  const server = createHostServer({
+    token: 'synthetic-local-bearer', instanceId: 'telegram-fixture',
+    telegramControl: body => telegram.control(body),
+    async deleteSession(id) {
+      const root = imAttachmentsRoot();
+      await queue.disposeSession(id);
+      await new OwnerSessionStorage({ db: () => client }).delete(id);
+      await removeImSessionAttachmentDirs(id, root);
+      return { deleted: true, sessionId: id };
+    },
+  });
   const addr = await listen(server);
   const removeEndpoint = publishHostEndpoint(profile, addr, 'telegram-fixture');
   let telegram, queue;
@@ -219,6 +230,15 @@ test('local Telegram management validates, receives, resumes and removes the enc
     maker.getCapabilities = () => ({ permissionModes: [{ id: 'auto' }] });
     maker.getAgentAuthState = async () => ({ authenticated: true });
     maker.recyclePiRuntimeIfResourcesDrifted = async () => false;
+    const getSessionMeta = maker.getSessionMeta;
+    maker.getSessionMeta = async id => {
+      const live = maker.getSession(id);
+      if (!live) return getSessionMeta(id);
+      return {
+        id, workDir: live.workDir, agentKind: live.agentKind, model: live.model,
+        permissionMode: live.options.permissionMode, effort: live.options.effort,
+      };
+    };
     const createSession = maker.createSession;
     maker.createSession = async options => {
       const session = await createSession(options);
@@ -429,27 +449,29 @@ test('local Telegram management validates, receives, resumes and removes the enc
     hookBinding = hookConfirmed;
     sendHook(makeProviderBindUpdate(hookConfirmed));
     await until(async () => (await officialCli('list')).bindingId === hookConfirmed.bindingId);
-    const prefsPath = path.join(ownerRoot, 'hook-workspace-prefs.json');
-    const sharedEffort = async () => {
-      const prefs = await fs.readFile(prefsPath, 'utf8').catch(error => {
-        if (error.code !== 'ENOENT') throw error;
-        return '{"entries":[]}';
-      });
-      return JSON.parse(prefs).entries.find(row => row.channel === 'shared' && row.workspace === 'chat')?.effort;
-    };
-    await until(async () => await sharedEffort() === 'high', readTestLog);
+    // Use the same synchronous read as dispatch. An overlapping fixture file
+    // handle can block the atomic rename when a snapshot arrives on Windows.
+    const sharedEffort = () => getSharedProjectPref('chat').effort;
+    await until(() => sharedEffort() === 'high', readTestLog);
     hookPrefs = hookPrefs.map(row => ({ ...row, effort: 'xhigh' }));
     sendHook(prefsFrame());
-    await until(async () => await sharedEffort() === 'xhigh', readTestLog);
-    sendHook(makeTaskDispatch({
-      requestId: 'official-hook-turn', externalKey: 'telegram:dm:fixture-app:845:g1',
+    await until(() => sharedEffort() === 'xhigh', readTestLog);
+    const dispatch = {
+      externalKey: 'telegram:dm:fixture-app:845:g1',
       workspace: 'chat', prompt: 'hello from the official hook',
       options: { agentKind: 'claude-code', model: 'claude-opus-4-8', permissionMode: 'ask' },
       source: { im: 'telegram', userText: 'hello from the official hook' },
+    };
+    const finish = async requestId => {
+      const received = () => hookFrames.find(frame => frame.type === 'turn.end' && frame.payload.requestId === requestId);
+      await until(received, async () => JSON.stringify(hookFrames.filter(frame => frame.type === 'task.ack')));
+      return received();
+    };
+    const attachment = Buffer.from('Synthetic attachment content');
+    sendHook(makeTaskDispatch({ ...dispatch, requestId: 'official-hook-turn',
+      attachments: [{ name: 'proof.txt', mimeType: 'text/plain', dataBase64: attachment.toString('base64') }],
     }));
-    await until(() => hookFrames.some(frame => frame.type === 'turn.end'), async () =>
-      JSON.stringify(hookFrames.filter(frame => frame.type === 'task.ack')));
-    const completion = hookFrames.find(frame => frame.type === 'turn.end');
+    const completion = await finish('official-hook-turn');
     assert.equal(completion.payload.status, 'ok', JSON.stringify(completion));
     assert.match(completion.payload.finalText, /Fixture reply/);
     const ack = hookFrames.find(frame => frame.type === 'task.ack' && frame.payload.sessionId);
@@ -458,6 +480,13 @@ test('local Telegram management validates, receives, resumes and removes the enc
     assert.equal(row.source, 'telegram');
     assert.equal((await client.drizzle.select().from(messages).where(eq(messages.sessionId, row.id)))
       .filter(message => message.role === 'user').length, 1);
+    sendFailure = 'reject';
+    sendHook(makeTaskDispatch({ ...dispatch, sessionId: row.id, requestId: 'official-hook-rejected' }));
+    assert.equal((await finish('official-hook-rejected')).payload.status, 'error');
+    assert.equal(sendFailure, null);
+    assert.equal(queue.isTurnRunning(row.id), false);
+    sendHook(makeTaskDispatch({ ...dispatch, sessionId: row.id, requestId: 'official-hook-next' }));
+    assert.equal((await finish('official-hook-next')).payload.status, 'ok');
     assert.equal((await officialCli('offline')).status, 'disabled');
     assert.equal((await officialCli('list')).bindingId, hookConfirmed.bindingId);
     await officialCli('online');
@@ -472,6 +501,17 @@ test('local Telegram management validates, receives, resumes and removes the enc
     await officialCli('remove', hookConfirmed.bindingId);
     assert.equal((await officialCli('list')).bindingId, null);
     assert.equal(hookFrames.filter(frame => frame.type === 'provider.bind.revoke').length, 1);
+    const attachments = path.join(imAttachmentsRoot(), 'telegram-official', 'sessions', row.id);
+    const [leaf] = await fs.readdir(attachments);
+    assert.match(leaf, /-proof\.txt$/);
+    assert.deepEqual(await fs.readFile(path.join(attachments, leaf)), attachment);
+    const deleted = await fetch(addr + '/api/sessions/delete', {
+      method: 'POST', headers: { Authorization: 'Bearer synthetic-local-bearer', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId: row.id }),
+    });
+    assert.equal(deleted.status, 200);
+    assert.deepEqual(await deleted.json(), { deleted: true, sessionId: row.id });
+    await assert.rejects(fs.stat(attachments), { code: 'ENOENT' });
     const logFiles = (await fs.readdir(logDir)).filter(file => file.endsWith('.log'));
     for (const file of logFiles) {
       assert.ok(!(await fs.readFile(path.join(logDir, file), 'utf8')).includes(hookCanary), 'Hook link leaked into logs');

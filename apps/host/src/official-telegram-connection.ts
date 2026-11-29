@@ -92,6 +92,7 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
       } catch { log.warn(); }
     },
     notifyStatus({ telegram: view }) {
+      if (view.status === 'connected') identityRejection = null;
       const current = attempt;
       // The shared manager creates an optimistic pending row with no attempt
       // ID only when it actually writes a local start frame.
@@ -271,11 +272,13 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
           manager.setProviderEnabled(telegram, false);
           return projectOfficialTelegramStatus(snapshot());
         case 'official-online': {
-          if (snapshot().binding?.state !== 'confirmed') {
+          const current = snapshot();
+          if (current.binding?.state !== 'confirmed') {
             throwIpcError('PRECONDITION_FAILED', 'Connect and authenticate official Telegram first');
           }
-          if (!snapshot().enabled) {
-            store.setProviderEnabled(telegram, true);
+          if (!current.enabled || identityRejection) {
+            if (!current.enabled) store.setProviderEnabled(telegram, true);
+            identityRejection = null;
             manager.sync();
           }
           return projectOfficialTelegramStatus(snapshot());

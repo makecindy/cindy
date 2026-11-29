@@ -39,8 +39,8 @@ export interface HookTransportOpts {
    */
   getAuthToken: () => Promise<string | null>;
   /**
-   * WS upgrade 被 401 拒绝时强制刷新一次登录凭证。单个 transport 生命周期内
-   * 最多调用一次，避免坏凭证形成 refresh 风暴；成功后立即用新 token 重连。
+   * WS upgrade 被 401 拒绝时强制刷新登录凭证。成功后立即用新 token 重连。
+   * 需要区分明确身份拒绝的宿主在刷新暂时失败时才随既有退避重试。
    */
   refreshAuthToken: () => Promise<boolean>;
   /** 每次连接成功后发送的 hello 内容(重读配置, 别名变更即时生效)。 */
@@ -243,7 +243,9 @@ export function createHookTransport(opts: HookTransportOpts, ports: HookTranspor
           connect();
           return;
         }
-        if (identityRejected({ stage: 'upgrade', code: 401 })) return;
+        // An unsuccessful refresh may be a network outage or account backoff.
+        // Only a 401 after a successful refresh confirms device rejection.
+        if (opts.onIdentityRejected) authRefreshAttempted = false;
         lastError = 'Unexpected server response: 401';
         setStatus('error');
         scheduleRetry();

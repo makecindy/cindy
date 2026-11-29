@@ -185,27 +185,32 @@ type HookSession = NonNullable<ReturnType<ReturnType<ImRuntimePorts['maker']>['g
 async function sendHookTurn(
   session: HookSession,
   message: UserMessage,
+  connectionId: string,
   options: NonNullable<Parameters<HookSession['send']>[1]>,
 ) {
   const prepare = readImRuntimePorts().prepareDirectTurn;
-  if (!prepare) return session.send(message, options);
   const provisional: { abandon?: () => Promise<void> } = {};
-  let accepted = false;
+  const sendOptions: typeof options = prepare ? {
+    ...options,
+    async beforeProviderStart(...args) {
+      await options.beforeProviderStart?.(...args);
+      const abandon = await prepare(session.id);
+      if (abandon) provisional.abandon = abandon;
+    },
+  } : options;
+  let dispatched = false;
   try {
-    const result = await session.send(message, {
-      ...options,
-      async beforeProviderStart(...args) {
-        await options.beforeProviderStart?.(...args);
-        const abandon = await prepare(session.id);
-        if (abandon) provisional.abandon = abandon;
-      },
+    const result = await session.send(message, sendOptions);
+    const outcome = toDesktopSessionDispatchOutcome(result, {
+      source: 'hook-dispatcher',
+      context: `hook:${connectionId}`,
     });
-    accepted = result.accepted;
-    return result;
+    dispatched = outcome.dispatched;
+    return outcome;
   } finally {
     // A throw means maker-core did not accept dispatch. The reservation
     // cleanup compares the exact session and generation before clearing it.
-    if (!accepted) await provisional.abandon?.();
+    if (!dispatched) await provisional.abandon?.();
   }
 }
 
@@ -2002,7 +2007,7 @@ export function createMakerHookSessionRunner(
             releaseSendLock = await readImRuntimePorts().sessionControl.acquirePendingAgentSwitchForDirectSend(session.id);
             assertAccount?.();
           }
-          const sendResult = await sendHookTurn(session, outgoingMessage, {
+          const outcome = await sendHookTurn(session, outgoingMessage, req.origin.connectionId, {
             origin,
             planMode: false,
             ...(trustedChannelOrigin
@@ -2071,13 +2076,9 @@ export function createMakerHookSessionRunner(
               void ports.touchUserSendInDb(session.id).catch(() => undefined);
             },
           });
-          if (pendingHandoff && sendResult.accepted) {
+          if (pendingHandoff && outcome.dispatched) {
             readImRuntimePorts().pendingHandoff.consume(session.id);
           }
-          const outcome = toDesktopSessionDispatchOutcome(sendResult, {
-            source: 'hook-dispatcher',
-            context: `hook:${req.origin.connectionId}`,
-          });
           if (!outcome.dispatched) {
             if (turnChangeSetStarted) clearPendingTurnChangeSets(session.id);
             observer.stop();
@@ -2248,7 +2249,7 @@ export function createMakerHookSessionRunner(
                 : { type: 'user', content: retryBaseContent };
               assertAccount?.();
               const retryClientId = randomUUID();
-              const retrySendResult = await sendHookTurn(session, retryMessage, {
+              const retryOutcome = await sendHookTurn(session, retryMessage, req.origin.connectionId, {
                 origin,
                 planMode: false,
                 ...(trustedChannelOrigin
@@ -2284,13 +2285,9 @@ export function createMakerHookSessionRunner(
                   retryTurnChangeSetStarted = true;
                 },
               });
-              if (retryPendingHandoff && retrySendResult.accepted) {
+              if (retryPendingHandoff && retryOutcome.dispatched) {
                 readImRuntimePorts().pendingHandoff.consume(session.id);
               }
-              const retryOutcome = toDesktopSessionDispatchOutcome(retrySendResult, {
-                source: 'hook-dispatcher',
-                context: `hook:${req.origin.connectionId}`,
-              });
               if (!retryOutcome.dispatched) {
                 if (retryTurnChangeSetStarted) clearPendingTurnChangeSets(session.id);
                 observer.stop();
