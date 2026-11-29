@@ -454,7 +454,27 @@ describe('nodeRuntimeBroker · Electron utilityProcess 适配', () => {
       expect(env).toMatchObject({ NODE_OPTIONS: '--require synthetic-preload.cjs',
         HTTPS_PROXY: 'http://probe:synthetic-pass@127.0.0.1:8080', NO_PROXY: 'original-bypass.test',
         CUSTOM_PLUGIN_ENV: 'synthetic-custom-value', CINDY_GHOST_ID: 'demo' });
-    } finally { worker.kill(); }
+    } finally {
+      child.pid = undefined;
+      worker.kill();
+    }
+  });
+
+  // #13744, unit: fake broker processes already expose off(), so exercise
+  // cancellation through the shared production adapter with a late native exit.
+  it('removes a cancelled exit listener while still reporting the process exit', () => {
+    const native = new FakeUtilityProcess();
+    const proc = adaptPluginNodeProcess(native, true);
+    const cancelled = vi.fn();
+    const remaining = vi.fn();
+    proc.once('exit', cancelled);
+    proc.once('exit', remaining);
+
+    proc.off?.('exit', cancelled);
+    native.emit('exit', 0);
+
+    expect(cancelled).not.toHaveBeenCalled();
+    expect(remaining).toHaveBeenCalledExactlyOnceWith(0, null);
   });
 
   // #10189, unit: exercise the real adapter with OS outcomes injected. Native-event
@@ -462,7 +482,8 @@ describe('nodeRuntimeBroker · Electron utilityProcess 适配', () => {
   it.each(['EPERM', 'EACCES', 'unknown', 'alive'])('retains quota on %s until a real exit', code => {
     const native = new FakeUtilityProcess();
     const probe = vi.fn(() => { if (code !== 'alive') throw Object.assign(new Error('probe'), { code }); });
-    const proc = adaptPluginNodeProcess(native, true, probe);
+    const signal = vi.fn();
+    const proc = adaptPluginNodeProcess(native, true, probe, signal);
     const exit = vi.fn();
     proc.on('exit', exit);
     proc.kill();
@@ -471,6 +492,64 @@ describe('nodeRuntimeBroker · Electron utilityProcess 适配', () => {
     native.emit('exit', 0);
     expect(proc.reconcileExit!()).toBe(true);
     expect(exit).toHaveBeenCalledExactlyOnceWith(0, null);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：adaptPluginNodeProcess.kill 在 macOS/Linux 上直接通过 process.kill
+  //   发 SIGTERM/SIGKILL（避免 Electron utilityProcess.kill() 同步阻塞主线程导致 stopAndWait
+  //   串行卡死并误判超时），Windows 常规停止保留 child.kill()，ESRCH/非法 PID/已退出不误发信号。
+  // - Bug／规则依据：2026-11-28/29 实机故障（停多个 agy-acp 进程时 utilityProcess.kill() 将
+  //   主线程冻结 3.1s–12.4s，导致 stopAndWait 反复报“插件 Node 进程停止超时”）。
+  // - 现有覆盖缺口：既有 adapter 测试只验证 SIGTERM 落到 child.kill()，未覆盖 POSIX 直接发信号、
+  //   Windows 回退、ESRCH 语义与非正整数 PID 保护。
+  // - 最小失败输入：darwin/linux 上带有效 PID 的 adapter 调用 kill('SIGTERM') 却仍调 child.kill()。
+  // - tier：unit（纯内存进程假体与注入的 signalProcess）。
+  it.each([
+    { platform: 'darwin' as const, signal: undefined, expectedSignal: 'SIGTERM' as const, useChildKill: false },
+    { platform: 'darwin' as const, signal: 'SIGTERM' as const, expectedSignal: 'SIGTERM' as const, useChildKill: false },
+    { platform: 'linux' as const, signal: 'SIGTERM' as const, expectedSignal: 'SIGTERM' as const, useChildKill: false },
+    { platform: 'darwin' as const, signal: 'SIGKILL' as const, expectedSignal: 'SIGKILL' as const, useChildKill: false },
+    { platform: 'win32' as const, signal: undefined, expectedSignal: null, useChildKill: true },
+    { platform: 'win32' as const, signal: 'SIGTERM' as const, expectedSignal: null, useChildKill: true },
+    { platform: 'win32' as const, signal: 'SIGKILL' as const, expectedSignal: 'SIGKILL' as const, useChildKill: false },
+  ])('kill($signal) on $platform uses direct non-blocking signal when appropriate', ({ platform, signal, expectedSignal, useChildKill }) => {
+    const native = new FakeUtilityProcess();
+    const signalSpy = vi.fn();
+    const proc = adaptPluginNodeProcess(native, true, vi.fn(), signalSpy, platform);
+
+    expect(proc.kill(signal)).toBe(true);
+    if (expectedSignal) {
+      expect(signalSpy).toHaveBeenCalledExactlyOnceWith(4321, expectedSignal);
+      expect(native.kill).not.toHaveBeenCalled();
+    } else {
+      expect(signalSpy).not.toHaveBeenCalled();
+      expect(native.kill).toHaveBeenCalledTimes(useChildKill ? 1 : 0);
+    }
+  });
+
+  it.each([undefined, 0, -1, Number.NaN])('falls back to child.kill() without signaling OS when pid is %s', (badPid) => {
+    const native = new FakeUtilityProcess();
+    native.pid = badPid;
+    const signalSpy = vi.fn();
+    const proc = adaptPluginNodeProcess(native, true, vi.fn(), signalSpy, 'darwin');
+
+    expect(proc.kill('SIGTERM')).toBe(true);
+    expect(signalSpy).not.toHaveBeenCalled();
+    expect(native.kill).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns false without calling child.kill() on ESRCH and falls back on non-ESRCH signal errors', () => {
+    const gone = new FakeUtilityProcess();
+    const esrch = vi.fn(() => { throw Object.assign(new Error('gone'), { code: 'ESRCH' }); });
+    const goneProc = adaptPluginNodeProcess(gone, true, vi.fn(), esrch, 'darwin');
+    expect(goneProc.kill('SIGTERM')).toBe(false);
+    expect(gone.kill).not.toHaveBeenCalled();
+
+    const denied = new FakeUtilityProcess();
+    const eperm = vi.fn(() => { throw Object.assign(new Error('denied'), { code: 'EPERM' }); });
+    const deniedProc = adaptPluginNodeProcess(denied, true, vi.fn(), eperm, 'darwin');
+    expect(deniedProc.kill('SIGTERM')).toBe(true);
+    expect(denied.kill).toHaveBeenCalledTimes(1);
   });
 
   it('reconciles an observed PID once despite missing PID and late events', () => {
@@ -545,6 +624,7 @@ describe('nodeRuntimeBroker · Electron utilityProcess 适配', () => {
         }
       } finally {
         Object.defineProperty(process, 'platform', platformDescriptor);
+        child.pid = undefined;
         worker?.kill();
       }
     });
@@ -567,7 +647,8 @@ describe('nodeRuntimeBroker · Electron utilityProcess 适配', () => {
       https_proxy: 'http://demo:synthetic@localhost:8080',
       HTTPS_PROXY: 'http://localhost:18081',
     };
-    const fork = vi.fn((_entry: string, _args: string[], _options: { env: NodeJS.ProcessEnv }) => new FakeUtilityProcess());
+    const fakeChild = new FakeUtilityProcess();
+    const fork = vi.fn((_entry: string, _args: string[], _options: { env: NodeJS.ProcessEnv }) => fakeChild);
     const worker = createUtilityNodeWorkerProcess('demo.cjs', os.tmpdir(), 'demo', fork as never);
     try {
       const env = fork.mock.calls[0][2].env;
@@ -585,6 +666,7 @@ describe('nodeRuntimeBroker · Electron utilityProcess 适配', () => {
       expect(env.https_proxy).toBeUndefined();
       expect(env.HTTPS_PROXY).toBeUndefined();
     } finally {
+      fakeChild.pid = undefined;
       worker.kill();
       process.env = environment;
     }
@@ -671,8 +753,19 @@ describe('nodeRuntimeBroker · Electron utilityProcess 适配', () => {
     expect(processError.mock.calls[0][0]).toEqual(
       new Error('Node utilityProcess crashed at service'),
     );
-    expect(worker.kill('SIGTERM')).toBe(true);
-    expect(child.kill).toHaveBeenCalledTimes(1);
+    const processKillSpy = vi.spyOn(process, 'kill').mockImplementation(() => true);
+    try {
+      expect(worker.kill('SIGTERM')).toBe(true);
+      if (process.platform === 'win32') {
+        expect(child.kill).toHaveBeenCalledTimes(1);
+        expect(processKillSpy).not.toHaveBeenCalled();
+      } else {
+        expect(processKillSpy).toHaveBeenCalledExactlyOnceWith(4321, 'SIGTERM');
+        expect(child.kill).not.toHaveBeenCalled();
+      }
+    } finally {
+      processKillSpy.mockRestore();
+    }
   });
 
   it('native observation 只在正整数 PID 回放或真实 spawn 时发布一次', () => {
@@ -840,17 +933,21 @@ describe('nodeRuntimeBroker · 进程生命周期', () => {
     });
     await broker.startResident(ghost);
 
-    const stopping = expect(broker.stopAndWait('node-ghost')).rejects.toThrow(
+    let settled = false;
+    const stopPromise = broker.stopAndWait('node-ghost').finally(() => { settled = true; });
+    const stopping = expect(stopPromise).rejects.toThrow(
       '插件 Node 进程停止超时',
     );
     await vi.advanceTimersByTimeAsync(2_500);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(500);
     await stopping;
 
     // 第一次超时后 worker 已离开业务 map，但真实 exit 未到；重试不能把它漏掉。
     const retry = expect(broker.stopAndWait('node-ghost')).rejects.toThrow(
       '插件 Node 进程停止超时',
     );
-    await vi.advanceTimersByTimeAsync(2_500);
+    await vi.advanceTimersByTimeAsync(3_000);
     await retry;
   });
 
@@ -874,7 +971,7 @@ describe('nodeRuntimeBroker · 进程生命周期', () => {
     await broker.startResident(ghost);
 
     const stopping = expect(broker.stopAndWait('node-ghost')).rejects.toThrow('插件 Node 进程停止超时');
-    await vi.advanceTimersByTimeAsync(2_500);
+    await vi.advanceTimersByTimeAsync(3_000);
     await stopping;
     if (stoppedAgain) broker.stop('node-ghost');
 
@@ -900,10 +997,14 @@ describe('nodeRuntimeBroker · 进程生命周期', () => {
 
     child.emit('error', new Error('utility process channel broke'));
     expect(kill).toHaveBeenCalledWith('SIGTERM');
-    const stopping = expect(broker.stopAndWait('node-ghost')).rejects.toThrow(
+    let settled = false;
+    const stopPromise = broker.stopAndWait('node-ghost').finally(() => { settled = true; });
+    const stopping = expect(stopPromise).rejects.toThrow(
       '插件 Node 进程停止超时',
     );
     await vi.advanceTimersByTimeAsync(2_500);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(500);
     await stopping;
     expect(kill).toHaveBeenCalledWith('SIGKILL');
   });
@@ -926,7 +1027,7 @@ describe('nodeRuntimeBroker · 进程生命周期', () => {
       '插件 Node 进程停止失败',
     );
     child.emit('error', new Error('spawn transport broke'));
-    await vi.advanceTimersByTimeAsync(2_500);
+    await vi.advanceTimersByTimeAsync(3_000);
     await stopping;
     expect(kill).toHaveBeenCalledWith('SIGTERM');
     expect(kill).toHaveBeenCalledWith('SIGKILL');
@@ -2761,6 +2862,7 @@ describe('nodeRuntimeBroker · 长任务续命(maxTotalMs,2026-07-23)', () => {
     await vi.runAllTicks();
 
     await expect(pending).resolves.toMatchObject({ ok: true, result: { built: true } });
+    utilityChild.pid = undefined;
     broker.destroyAll();
   });
 
@@ -3172,15 +3274,21 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
   // children must block; one ESRCH must admit the next spawn without a restart.
   it('10189 reclaims a missing exit on the next spawn and before stop snapshot', async () => {
     const natives: FakeUtilityProcess[] = [];
+    const signalSpies: Array<ReturnType<typeof vi.fn>> = [];
     const dead = new Set<number>();
     const { broker, worker, spawned } = await bootWorker(childSpawnGhost(), () => {
       const native = new FakeUtilityProcess();
       native.pid = 8000 + natives.length;
       natives.push(native);
       native.kill.mockImplementation(() => { queueMicrotask(() => native.emit('exit', 0)); return true; });
+      const signalSpy = vi.fn((pid: number) => {
+        if (dead.has(pid)) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+        queueMicrotask(() => native.emit('exit', 0));
+      });
+      signalSpies.push(signalSpy);
       const proc = adaptPluginNodeProcess(native, true, pid => {
         if (dead.has(pid)) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
-      });
+      }, signalSpy);
       queueMicrotask(() => native.emit('message', { type: 'ready' }));
       return proc as unknown as FakeRawChild;
     }, false);
@@ -3200,6 +3308,8 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
       await broker.stopAndWait('node-ghost');
       expect(natives[0].kill).not.toHaveBeenCalled();
       expect(natives[1].kill).not.toHaveBeenCalled();
+      expect(signalSpies[0]).not.toHaveBeenCalled();
+      expect(signalSpies[1]).not.toHaveBeenCalled();
     } finally { broker.destroyAll(); }
   });
 
@@ -3287,10 +3397,14 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
     child.emit('error', new Error('child transport broke'));
     expect(kill).toHaveBeenCalledWith('SIGTERM');
 
-    const stopping = expect(broker.stopAndWait('node-ghost')).rejects.toThrow(
+    let settled = false;
+    const stopPromise = broker.stopAndWait('node-ghost').finally(() => { settled = true; });
+    const stopping = expect(stopPromise).rejects.toThrow(
       '插件 Node 进程停止超时',
     );
     await vi.advanceTimersByTimeAsync(2_500);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(500);
     await stopping;
     expect(kill).toHaveBeenCalledWith('SIGKILL');
   });
@@ -3310,10 +3424,14 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
 
     worker.emit('exit', 1, null);
     expect(kill).toHaveBeenCalledWith('SIGTERM');
-    const stopping = expect(broker.stopAndWait('node-ghost')).rejects.toThrow(
+    let settled = false;
+    const stopPromise = broker.stopAndWait('node-ghost').finally(() => { settled = true; });
+    const stopping = expect(stopPromise).rejects.toThrow(
       '插件 Node 进程停止超时',
     );
     await vi.advanceTimersByTimeAsync(2_500);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(500);
     await stopping;
     expect(kill).toHaveBeenCalledWith('SIGKILL');
   });
@@ -3337,7 +3455,7 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
       '插件 Node 进程停止失败',
     );
     startingChild.emit('error', new Error('child transport broke'));
-    await vi.advanceTimersByTimeAsync(2_500);
+    await vi.advanceTimersByTimeAsync(3_000);
     await stopping;
 
     expect(kill).toHaveBeenCalledWith('SIGTERM');
@@ -3362,10 +3480,14 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
     startingChild.emit('error', new Error('child transport broke'));
     await vi.waitFor(() => expect(kill).toHaveBeenCalledWith('SIGKILL'));
 
-    const stopping = expect(broker.stopAndWait('node-ghost')).rejects.toThrow(
+    let settled = false;
+    const stopPromise = broker.stopAndWait('node-ghost').finally(() => { settled = true; });
+    const stopping = expect(stopPromise).rejects.toThrow(
       '插件 Node 进程停止超时',
     );
     await vi.advanceTimersByTimeAsync(2_500);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(500);
     await stopping;
   });
 });
@@ -3604,35 +3726,72 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
     } finally { broker.destroyAll(); }
   });
 
-  // Regression (2026-11-28): an automatic update whose stop wait (2.5s) expired just before a
-  // SIGKILLed engine exited left the start gate closed until the next successful update, so every
-  // task on that engine failed with "The plugin is stopping or updating" for ~20 minutes.
-  // whenProcessesExited lets the update caller restore the old version once the process is gone,
-  // and stays silent when a newer stop (retry, disable, uninstall) owns the plugin again.
-  it.each([
-    { newerStop: false, restored: true },
-    { newerStop: true, restored: false },
-  ])('reports stuck engine exits after a failed stop wait (newer stop: $newerStop)', async ({ newerStop, restored }) => {
+  // 测试价值
+  // - 生产入口与可观察结果：GhostNodeRuntimeBroker.stopAndWait 超时放弃后通过 whenProcessesExited
+  //   在全部旧引擎进程真实 exit 时解除 harnessSpawnBlocked；期间收到新的 stop()/destroyAll() 必须作废旧等待者。
+  // - Bug／规则依据：2026-11-28 实机故障（插件市场自动更新 stopAndWait 2.5s 超时后 harnessSpawnBlocked 永不解锁，
+  //   导致后续任务持续报 LAZY_CREATE_FAILED: The plugin is stopping or updating）。
+  // - 现有覆盖缺口：上述 stopAndWait 用例只在立即退出后手动调 resumeHarnesses，未覆盖超时后延迟 exit 的自动恢复与串代取消。
+  // - 最小失败输入：忽略 SIGTERM/SIGKILL 超过 PROCESS_STOP_WAIT_TIMEOUT_MS 的引擎进程；以及退出前再次 stop()/destroyAll()。
+  // - tier：unit（vi.useFakeTimers + 进程假体）。
+  it('recovers harnessSpawnBlocked via whenProcessesExited after stopAndWait timeout only when not superseded', async () => {
     vi.useFakeTimers();
     const ghost = harnessGhost();
-    const { broker } = setupHarness(ghost);
+    const spawned: Array<FakeHarnessProcess & { holdExit: boolean }> = [];
+    const broker = new GhostNodeRuntimeBroker({
+      getGhost: () => ghost,
+      spawnProcess: () => { throw new Error('worker must not start'); },
+      spawnChildProcess: () => {
+        const proc = Object.assign(new FakeHarnessProcess(), { holdExit: true });
+        proc.kill = () => {
+          proc.killed = true;
+          if (!proc.holdExit) queueMicrotask(() => proc.emit('exit', null, 'SIGKILL'));
+          return true;
+        };
+        spawned.push(proc);
+        queueMicrotask(() => proc.emit('spawn'));
+        return proc as unknown as NodeWorkerProcess;
+      },
+      log: { info: vi.fn(), warn: vi.fn() },
+    });
     try {
-      const proc = await broker.spawnHarness('node-ghost', 'dsh') as unknown as FakeHarnessProcess;
-      // The engine takes the signals but only exits later.
-      vi.spyOn(proc, 'kill').mockImplementation(() => { proc.killed = true; return true; });
-      const stopping = expect(broker.stopAndWait('node-ghost')).rejects.toThrow('插件 Node 进程停止超时');
-      await vi.advanceTimersByTimeAsync(2_500);
-      await stopping;
+      await broker.spawnHarness('node-ghost', 'dsh');
+      const stopping = broker.stopAndWait('node-ghost');
+      const rejection = expect(stopping).rejects.toThrow('停止超时');
+      await vi.advanceTimersByTimeAsync(3_100);
+      await rejection;
 
-      const onExited = vi.fn(() => broker.resumeHarnesses('node-ghost'));
-      broker.whenProcessesExited('node-ghost', onExited);
-      if (newerStop) broker.stop('node-ghost');
-      proc.emit('exit', null, 'SIGKILL');
-      await vi.advanceTimersByTimeAsync(0);
+      // Old process is still alive: drain waiter must not fire yet, and spawn stays blocked.
+      const onDrained = vi.fn(() => broker.resumeHarnesses('node-ghost'));
+      broker.whenProcessesExited('node-ghost', onDrained);
+      expect(onDrained).not.toHaveBeenCalled();
+      await expect(broker.spawnHarness('node-ghost', 'dsh')).rejects.toThrow('stopping or updating');
 
-      expect(onExited).toHaveBeenCalledTimes(restored ? 1 : 0);
-      if (restored) await expect(broker.spawnHarness('node-ghost', 'dsh')).resolves.toBeDefined();
-      else await expect(broker.spawnHarness('node-ghost', 'dsh')).rejects.toThrow('stopping or updating');
-    } finally { broker.destroyAll(); }
+      // Once the stubborn old process finally exits, recovery fires and lifts the gate.
+      spawned[0].emit('exit', null, 'SIGKILL');
+      expect(onDrained).toHaveBeenCalledTimes(1);
+      await expect(broker.spawnHarness('node-ghost', 'dsh')).resolves.toBeDefined();
+
+      // If another stop (disable/uninstall/new update) happens before exit, prior waiter is cancelled.
+      const stopping2 = broker.stopAndWait('node-ghost');
+      const rejection2 = expect(stopping2).rejects.toThrow('停止超时');
+      await vi.advanceTimersByTimeAsync(3_100);
+      await rejection2;
+      const superseded = vi.fn(() => broker.resumeHarnesses('node-ghost'));
+      broker.whenProcessesExited('node-ghost', superseded);
+      broker.stop('node-ghost');
+      spawned[1].emit('exit', null, 'SIGKILL');
+      expect(superseded).not.toHaveBeenCalled();
+      await expect(broker.spawnHarness('node-ghost', 'dsh')).rejects.toThrow('stopping or updating');
+
+      // Already-drained fast path runs immediately when no live processes remain.
+      const immediate = vi.fn(() => broker.resumeHarnesses('node-ghost'));
+      broker.whenProcessesExited('node-ghost', immediate);
+      expect(immediate).toHaveBeenCalledTimes(1);
+      await expect(broker.spawnHarness('node-ghost', 'dsh')).resolves.toBeDefined();
+    } finally {
+      broker.destroyAll();
+      vi.useRealTimers();
+    }
   });
 });

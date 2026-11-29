@@ -66,11 +66,7 @@ import {
   type VoiceSpeakerEnrollResult,
   type VoiceSpeakerFilterStatus,
 } from '../shared/voiceSpeakerFilter';
-import {
-  VOICE_LOCAL_ASR_CHANNELS,
-  type VoiceLocalAsrChooseDirResult,
-  type VoiceLocalAsrStatus,
-} from '../shared/voiceLocalAsr';
+import { VOICE_LOCAL_ASR_CHANNELS, type VoiceLocalAsrStatus } from '../shared/voiceLocalAsr';
 import type { MobileCodexRateLimitsResult, MobileCodexRateLimitResetResult } from '@cindy/maker-shared/device-link-contract';
 import type { AppearanceSettings } from '../shared/appearanceSettings';
 import type { DialogueWorkspaceSettingsState } from '../shared/dialogueWorkspaceSettings';
@@ -449,12 +445,7 @@ type VoiceInputReadinessWire = {
   settingsTab: 'api-keys' | 'connections' | 'providers';
   error?: string;
   authErrorReason?: string;
-  failureReason?:
-    | 'custom-asr-config-missing'
-    | 'custom-asr-key-missing'
-    | 'codex-realtime-unsupported'
-    | 'local-asr-model-missing'
-    | 'local-asr-unsupported';
+  failureReason?: 'custom-asr-config-missing' | 'custom-asr-key-missing' | 'codex-realtime-unsupported';
 };
 type VoiceInputModelSelectionWire = {
   serviceMode: 'cindy' | 'byok';
@@ -2128,7 +2119,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('voice-input:open-settings', tab),
     start: (params?: {
       recordingId?: string;
-      mode?: 'dictation' | 'rewrite';
       sourceLanguage?: string;
       refinementEnabled?: boolean;
       refinementCacheScope?: string;
@@ -2174,20 +2164,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('voice-input:dictionary:delete-entries', entryIds),
     addDictionaryEntry: (text: string): Promise<unknown> =>
       ipcRenderer.invoke('voice-input:dictionary:add-entry', text),
-    importDictionaryEntries: (entries: Array<string | { text: string; aliases?: string[] }>): Promise<unknown> =>
-      ipcRenderer.invoke('voice-input:dictionary:import-entries', entries),
+    importDictionaryEntries: (texts: string[]): Promise<unknown> =>
+      ipcRenderer.invoke('voice-input:dictionary:import-entries', texts),
     promoteDictionaryCandidate: (text: string): Promise<unknown> =>
       ipcRenderer.invoke('voice-input:dictionary:promote-candidate', text),
     deleteDictionaryCandidate: (text: string): Promise<unknown> =>
       ipcRenderer.invoke('voice-input:dictionary:delete-candidate', text),
-    restoreSuppressedDictionaryTerm: (
-      text: string,
-      options?: { addToDictionary?: boolean },
-    ): Promise<unknown> =>
-      ipcRenderer.invoke('voice-input:dictionary:restore-suppressed', {
-        text,
-        addToDictionary: options?.addToDictionary === true,
-      }),
     renameDictionaryEntry: (entryId: string, text: string): Promise<unknown> =>
       ipcRenderer.invoke('voice-input:dictionary:rename-entry', { entryId, text }),
     editDictionaryEntry: (entryId: string, text: string, aliases: string[]): Promise<unknown> =>
@@ -2234,10 +2216,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     localAsr: {
       getStatus: (): Promise<VoiceLocalAsrStatus> =>
         ipcRenderer.invoke(VOICE_LOCAL_ASR_CHANNELS.getStatus),
-      chooseModelDir: (): Promise<VoiceLocalAsrChooseDirResult> =>
-        ipcRenderer.invoke(VOICE_LOCAL_ASR_CHANNELS.chooseModelDir),
-      clearModelDir: (): Promise<VoiceLocalAsrStatus> =>
-        ipcRenderer.invoke(VOICE_LOCAL_ASR_CHANNELS.clearModelDir),
+      downloadModel: (): Promise<VoiceLocalAsrStatus> =>
+        ipcRenderer.invoke(VOICE_LOCAL_ASR_CHANNELS.downloadModel),
+      cancelDownload: (): Promise<VoiceLocalAsrStatus> =>
+        ipcRenderer.invoke(VOICE_LOCAL_ASR_CHANNELS.cancelDownload),
       onStatusChanged: fanOutVoiceLocalAsrStatusChanged,
     },
     // options.suspend 表示「录制期挂起」这个意图。main 侧会丢掉与存盘不一致的同步请求
@@ -6271,6 +6253,34 @@ contextBridge.exposeInMainWorld('electronAPI', {
       syncBeforePush?: boolean;
     }): Promise<ReviewPushResult> => ipcRenderer.invoke('git-review:push', params),
   },
+
+  // 「允许我的其他设备 SSH 到这台电脑」(shared/sshAccess.ts):one request channel, validated and sender-checked in main.
+  sshAccess: {
+    read: () => ipcRenderer.invoke('ssh-access:request', { operation: 'read' }),
+    setEnabled: (enabled: boolean) => ipcRenderer.invoke('ssh-access:request', { operation: 'set-enabled', enabled }),
+    restoreDefault: () => ipcRenderer.invoke('ssh-access:request', { operation: 'set-enabled', enabled: null }),
+    addKey: (publicKey: string, label?: string) => ipcRenderer.invoke('ssh-access:request', label === undefined
+      ? { operation: 'add-key', publicKey } : { operation: 'add-key', publicKey, label }),
+    removeKey: (fingerprint: string) => ipcRenderer.invoke('ssh-access:request', { operation: 'remove-key', fingerprint }),
+    removeDevice: (deviceId: string) => ipcRenderer.invoke('ssh-access:request', { operation: 'remove-device', deviceId }),
+    endAllSessions: () => ipcRenderer.invoke('ssh-access:request', { operation: 'end-sessions' }),
+    onChanged: (callback: () => void) => {
+      const listener = () => callback();
+      ipcRenderer.on('ssh-access:changed', listener);
+      return () => ipcRenderer.removeListener('ssh-access:changed', listener);
+    },
+  } satisfies import('../shared/sshAccess').SshAccessApi,
+
+  // The hosts this computer keeps for the person's other devices (SSH access controller, shared/sshAccess.ts).
+  sshDeviceHosts: {
+    read: () => ipcRenderer.invoke('ssh-device-hosts:request', { operation: 'read' }),
+    restore: (deviceId: string) => ipcRenderer.invoke('ssh-device-hosts:request', { operation: 'restore', deviceId }),
+    onChanged: (callback: () => void) => {
+      const listener = () => callback();
+      ipcRenderer.on('ssh-device-hosts:changed', listener);
+      return () => ipcRenderer.removeListener('ssh-device-hosts:changed', listener);
+    },
+  } satisfies import('../shared/sshAccess').SshDeviceHostsApi,
 
   // Sidebar identity state is owner-scoped in main and every mutation/push is generation-fenced.
   taskManagement: {

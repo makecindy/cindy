@@ -62,7 +62,7 @@ export interface ModelGroupRuntimePorts {
   runningSessions(): readonly ModelGroupRunningSession[];
   onCommitPick?(candidate: { providerId: string; agentDeviceId?: string | null; model: string }): void;
   onDispose?(): void;
-  remoteInvocable?(providerId: string): boolean;
+  remoteInvocable?: ModelGroupResolverDeps['remoteInvocable'];
   locations?(): Promise<{
     status?: 'complete' | 'degraded';
     locations: readonly {
@@ -233,7 +233,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     recordDecision: recordModelGroupDecision,
     views: readLocalViews,
     pluginEngines: ports.pluginEngines ? () => ports.pluginEngines!() : undefined,
-    remoteInvocable: ports.remoteInvocable ? (providerId) => ports.remoteInvocable!(providerId) : undefined,
+    remoteInvocable: ports.remoteInvocable ? (providerId, model) => ports.remoteInvocable!(providerId, model) : undefined,
     agents: () => ports.localAgents(),
     harnessInstalled: (agent, agentDeviceId) => ports.harnessInstalled(agent, agentDeviceId),
     quotaWindows: (options) => ports.quotaWindows(options),

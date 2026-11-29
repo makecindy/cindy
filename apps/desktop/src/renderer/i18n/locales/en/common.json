@@ -1742,6 +1742,8 @@
       "pi": "Pi"
     },
     "usage": {
+      "recordedSpend": "Recorded spend {{amount}}",
+      "subscriptionEstimate": "Subscription estimate {{amount}}",
       "estimateNote": "Subscription value = what the usage would cost at API reference prices. It is not a bill.",
       "deviceSelf": "this {{name}} (live)",
       "deviceSynced": "{{name}} (synced {{date}})",
@@ -1999,7 +2001,8 @@
         "title": "Edit {{id}}",
         "submit": "Save changes",
         "connectionFieldsReadOnly": "Connection details from SSH configuration are read-only here. Display name, auto-connect, and Agent Proxy remain editable.",
-        "authenticationFromSshConfig": "Authentication comes from SSH configuration."
+        "authenticationFromSshConfig": "Authentication comes from SSH configuration.",
+        "deviceHostReadOnly": "Cindy keeps the connection details in line with your device, so they’re read-only here. Display name, auto-connect, and Agent Proxy remain editable."
       },
       "keys": {
         "title": "Set up SSH key",
@@ -2215,7 +2218,10 @@
         "cancel": "Keep Existing Key",
         "trust": "Trust New Key and Reconnect",
         "updateFailed": "Could not update host trust. The connection details or saved key may have changed, or the trust file could not be written. Reconnect to refresh the fingerprints and check the file permissions."
-      }
+      },
+      "fromMyDevice": "From my devices",
+      "fromMyDeviceKeyPinned": "From my devices · Fingerprint verified",
+      "deviceUnavailable": "Unavailable"
     },
     "appearance": {
       "chatLayout": {
@@ -3108,7 +3114,8 @@
         "refinement": "Refinement",
         "preferences": "Preferences",
         "usageData": "Usage",
-        "speakerFilter": "Voiceprint filter"
+        "speakerFilter": "Voiceprint filter",
+        "offlineAsr": "Offline recognition"
       },
       "serviceSource": {
         "label": "Voice service",
@@ -3190,8 +3197,7 @@
           "gatewayKey": "Requires your AI gateway to support this realtime ASR route",
           "codexLogin": "Uses your Codex sign-in",
           "elevenlabsKey": "Uses your ElevenLabs key (environment variable)",
-          "codexRealtimeUnsupported": "Unavailable: Codex sign-in is not an OpenAI API Realtime credential",
-          "localOffline": "Runs offline on this device (no account or API key required)"
+          "codexRealtimeUnsupported": "Unavailable: Codex sign-in is not an OpenAI API Realtime credential"
         },
         "credentialError": {
           "gatewayMissing": "No AI gateway key found; this model is unavailable.",
@@ -3199,24 +3205,10 @@
           "elevenlabsMissing": "No ElevenLabs key configured (environment variable); this model is unavailable.",
           "customAsrConfigMissing": "Complete and save the realtime ASR service settings before starting voice input.",
           "customAsrKeyMissing": "Add and save an API key for the custom realtime ASR service.",
-          "codexRealtimeUnsupported": "Codex sign-in cannot be used for realtime speech recognition. Choose a supported ASR service.",
-          "localAsrModelMissing": "Select a local sherpa-onnx ASR model folder before starting offline voice input.",
-          "localAsrUnsupported": "Local offline speech recognition is not supported on this computer architecture."
+          "codexRealtimeUnsupported": "Codex sign-in cannot be used for realtime speech recognition. Choose a supported ASR service."
         },
         "manageProviders": "Open model providers",
-        "reset": "Reset to default",
-        "localAsr": {
-          "optionLabel": "Local offline ASR (sherpa-onnx)",
-          "optionDescription": "On-device ONNX recognition; works completely offline without an account or API key",
-          "notice": "Choose a local sherpa-onnx offline model folder (SenseVoice, Paraformer, Whisper, or Transducer containing tokens.txt and .onnx weights). Audio stays on this computer.",
-          "modelDirLabel": "Local model folder",
-          "readyStatus": "Ready · {{kind}} ({{folder}})",
-          "unsupportedStatus": "Not supported on this platform",
-          "notConfiguredStatus": "No model folder selected yet",
-          "clearFolder": "Clear",
-          "chooseFolder": "Choose model folder",
-          "invalidFolder": "That folder does not contain a supported sherpa-onnx model (tokens.txt and .onnx files)."
-        }
+        "reset": "Reset to default"
       },
       "historyToggle": {
         "show": "Show recent history",
@@ -3365,8 +3357,7 @@
             "all": "All",
             "automatic": "Auto-added",
             "manual": "Manual",
-            "candidates": "Candidates",
-            "suppressed": "Suppressed"
+            "candidates": "Candidates"
           },
           "sources": {
             "automatic": "Auto",
@@ -3380,12 +3371,6 @@
             "delete": "Delete",
             "deleteAriaLabel": "Delete auto-added term: {{term}}"
           },
-          "export": {
-            "csv": "Export CSV",
-            "json": "Export JSON",
-            "successCsv": "Exported dictionary as CSV",
-            "successJson": "Exported dictionary as JSON"
-          },
           "candidates": {
             "hint": "Terms observed from your manual edits but not yet auto-promoted. Promote a term immediately or remove it.",
             "evidenceCount": "Observed {{count}}×",
@@ -3393,14 +3378,6 @@
             "promoteTooltip": "Promote candidate to active dictionary immediately",
             "promotedToast": "Promoted “{{term}}” to dictionary",
             "empty": "No candidate terms yet."
-          },
-          "suppressed": {
-            "hint": "Deleted auto-learned terms are suppressed so they will not be re-added automatically. Restore a term to allow learning again or add it back.",
-            "restore": "Allow learning",
-            "addToDictionary": "Add back",
-            "restoredToast": "Restored “{{term}}” for automatic learning",
-            "addedToast": "Added “{{term}}” back to dictionary",
-            "empty": "No suppressed terms."
           }
         }
       },
@@ -3527,6 +3504,32 @@
             "failed": "The voiceprint could not be created. Try again.",
             "microphone": "The microphone cannot be used. Check microphone permission and the device.",
             "noAudio": "No sound came from the microphone. Check the device and try again."
+          }
+        }
+      },
+      "offlineAsr": {
+        "label": "Offline voice recognition",
+        "hint": "When the network or voice service is unavailable, recognize your speech on this computer instead.",
+        "ariaLabel": "Toggle offline voice recognition",
+        "unsupported": "Offline voice recognition isn’t supported on this computer’s system yet.",
+        "privacy": "Offline recognition runs on this computer and your voice is never uploaded. Model: SenseVoice-Small by FunAudioLLM.",
+        "actionFailed": "Something went wrong. Try again later.",
+        "alwaysLocal": {
+          "label": "Always recognize on this computer",
+          "hint": "Your voice is always recognized on this computer and never goes to the cloud. With the Cindy service, voice refinement is off in this mode.",
+          "ariaLabel": "Toggle always recognize on this computer"
+        },
+        "model": {
+          "needed": "Requires downloading a recognition model of about {{size}}.",
+          "download": "Download",
+          "downloading": "Downloading recognition model ({{done}} / {{total}})",
+          "cancel": "Cancel",
+          "retry": "Retry",
+          "failed": {
+            "network": "Couldn’t download the recognition model. Check your network and try again.",
+            "disk": "Couldn’t save the recognition model. Check your disk space and try again.",
+            "checksum": "The downloaded recognition model failed verification. Try again.",
+            "unavailable": "The recognition model isn’t available right now. Try again later."
           }
         }
       }
@@ -7423,6 +7426,98 @@
             "ready": "Solid green: Agent-Net link ready",
             "busy": "Orange dot: task running / machine busy",
             "error": "Red dotted: unresponsive or paused"
+          }
+        }
+      },
+      "sshAccess": {
+        "title": "Allow my other devices to connect to this computer over SSH",
+        "description": "Your other devices get access automatically. Revoking a device’s access also removes its SSH access.",
+        "defaultOn": "On by default on a cloud computer.",
+        "defaultOff": "Off by default.",
+        "descriptionWithDefault": "{{description}} {{defaultNote}}",
+        "aliasIntro": "From a terminal on your other devices: <command>{{command}}</command>",
+        "recordUnreadable": "Cindy can’t read the SSH access record on this computer, so it won’t change anything for now.",
+        "blocked": {
+          "REMOTE_LOGIN_OFF": "Remote Login is off in macOS, so your other devices can’t connect yet. Turn on Remote Login in System Settings → General → Sharing.",
+          "SSHD_UNREACHABLE": "The SSH server isn’t running on this computer, so your other devices can’t connect yet. To install and start it, run this command in a terminal:",
+          "AUTHORIZED_KEYS_UNSUPPORTED": "Cindy can’t update this computer’s SSH authorized keys file. Check whether ~/.ssh/authorized_keys is a link, too large, or damaged."
+        },
+        "otherDistributions": "On other Linux distributions, install openssh-server and start the sshd service.",
+        "copyCommand": "Copy command",
+        "openSharingSettings": "Open Sharing settings",
+        "copied": "Copied",
+        "copyFailed": "Couldn’t copy",
+        "listHeading": "Devices that can use SSH ({{count}})",
+        "listEmpty": "No devices yet. Your other devices appear here once they come online.",
+        "deviceMeta": "My device · Allowed automatically · {{time}}",
+        "manualMeta": "Added public key · {{fingerprint}}",
+        "todayAt": "Today {{time}}",
+        "inactive": "Not in effect",
+        "unknownDevice": "Unknown device",
+        "unnamedKey": "Unnamed public key",
+        "remove": "Remove",
+        "removedKey": "Public key removed",
+        "removeKeyFailed": "Couldn’t remove the public key",
+        "removeDeviceConfirm": {
+          "heading": "Remove SSH access for {{name}}?",
+          "body": "This revokes {{name}}’s access to this computer. Remote control is revoked too, and its SSH sessions are ended. You can allow “Control this device” again on its device card later.",
+          "bodyKeepsSessions": "This revokes {{name}}’s access to this computer. Remote control is revoked too. SSH sessions it already has open stay open until you end them with “End all SSH sessions”. You can allow “Control this device” again on its device card later."
+        },
+        "deviceRemoved": "Revoked access for {{name}}",
+        "deviceRemovedSessionsEnded": "Revoked access for {{name}}. SSH sessions ended: {{count}}.",
+        "deviceRemovedSessionsLeft": "Revoked access for {{name}}. SSH sessions ended: {{count}}. Left running because their key couldn’t be identified: {{unmapped}}. To end those too, use “End all SSH sessions”.",
+        "deviceRemovedSessionsKept": "Revoked access for {{name}}. SSH sessions it already has open stay open.",
+        "removeDeviceFailed": "Couldn’t finish removing SSH access for {{name}}",
+        "addKey": "Add public key",
+        "addKeyDialog": {
+          "heading": "Add a public key",
+          "body": "Paste one ssh-ed25519 public key line, such as the contents of ~/.ssh/id_ed25519.pub. Only ed25519 keys without options are supported.",
+          "keyField": "Public key",
+          "noteField": "Note (optional)",
+          "notePlaceholder": "For example: office server",
+          "submit": "Add key"
+        },
+        "addKeyErrors": {
+          "INVALID_PARAMS": "This isn’t a valid ssh-ed25519 public key. Paste a single ed25519 key line without options.",
+          "ALREADY_EXISTS": "This public key can already connect to this computer.",
+          "PRECONDITION_FAILED": "The public key can’t be added right now. Try again later.",
+          "SSH_ACCESS_KEY_LIMIT": "You’ve reached the limit of {{max}} added public keys. Remove one to add another.",
+          "INTERNAL": "The public key wasn’t added."
+        },
+        "addedKey": "Public key added",
+        "endSessions": "End all SSH sessions",
+        "endSessionsConfirm": {
+          "heading": "End all SSH sessions?",
+          "body": "This ends every SSH session of the current user on this computer, including sessions not allowed through Cindy. Running commands are interrupted.",
+          "action": "End all sessions"
+        },
+        "sessionsEnded": "SSH sessions ended: {{count}}",
+        "sessionsUnsupported": "This computer can’t end SSH sessions yet",
+        "endSessionsFailed": "Couldn’t end SSH sessions",
+        "toggleFailed": "Couldn’t change SSH access",
+        "device": {
+          "rowName": "SSH",
+          "copy": "Copy terminal command",
+          "connect": "Connect",
+          "connected": "Connected to {{name}}",
+          "restore": "Add to SSH remote hosts",
+          "restoreFailed": "Couldn’t add {{name}} to SSH remote hosts",
+          "userDeleted": "You deleted it from SSH remote hosts.",
+          "needsUpdate": "Needs a Cindy update: Cindy on this device doesn’t support SSH access yet.",
+          "controlOff": "“Control it” is off, so Cindy doesn’t set up SSH for it.",
+          "refused": "This device didn’t accept this computer’s SSH key.",
+          "pending": "Setting up SSH…",
+          "unavailable": {
+            "off": "Unavailable: SSH access is off on that device.",
+            "blocked": {
+              "SSHD_UNREACHABLE": "Unavailable: the SSH server on that device isn’t running.",
+              "REMOTE_LOGIN_OFF": "Unavailable: Remote Login is off on that Mac.",
+              "AUTHORIZED_KEYS_UNSUPPORTED": "Unavailable: Cindy can’t update the SSH authorized keys file on that device.",
+              "PLATFORM_UNSUPPORTED": "Unavailable: that device’s system doesn’t support SSH access.",
+              "UNKNOWN": "Unavailable: that device can’t accept SSH connections right now."
+            },
+            "revoked": "Unavailable: that device revoked this computer’s access.",
+            "removed": "Unavailable: that device is no longer in your account."
           }
         }
       }
@@ -15505,11 +15600,7 @@
           "description": "Allow microphone access, then click voice input again.",
           "confirm": "Grant permission",
           "cancel": "Cancel"
-        },
-        "rewriteSelected": "Voice rewrite",
-        "rewriteSelectedTooltip": "Speak an instruction to rewrite the selected text (original text is kept on failure)",
-        "rewriteSelectedAria": "Voice rewrite selected text",
-        "rewriteFailed": "Voice rewrite did not complete; your selected text was kept unchanged."
+        }
       },
       "remoteSwitchFailed": "Remote setting change failed; not applied",
       "switchFailed": "Setting change failed; not applied",
@@ -17448,6 +17539,7 @@
       "limited": "The subscription account used by this task has reached its usage limit. Wait for the limit to reset or choose another model source.",
       "limitedUntil": "The subscription account used by this task has reached its usage limit. Expected reset: {{resetAt}}. Wait until then or choose another model source.",
       "loginRequired": "The subscription account used by this task needs sign-in. Sign in again on the computer running the task, then retry.",
+      "verificationRequired": "The Google account used by this task needs verification. Open Google in a browser, sign in with that account and complete the verification, then retry. You can also switch to another account in the model provider settings.",
       "signingIn": "The subscription account used by this task is signing in. Retry after sign-in finishes.",
       "unavailable": "The subscription account assigned to this task is unavailable for this request. Check the account in model provider settings on the computer running the task, or choose another model source.",
       "legacy": "The subscription account assigned to this task is unavailable. Check its sign-in and usage status on the computer running the task, or choose another model source. This task does not switch accounts automatically."
@@ -23823,6 +23915,10 @@
     },
     "loginAccountAria": "Sign in again to {{name}}",
     "loginIdentityMismatchStatus": "Sign-in account mismatch",
+    "verificationRequiredStatus": "Needs verification",
+    "verifyAccount": "Verify",
+    "verifyAccountAria": "Verify {{name}} in the browser",
+    "verifyAccountDetail": "The service asks you to verify this account in your browser before it can be used. Its quota appears once you finish and come back.",
     "loginIdentityMismatch": "You signed in to a different account. Sign in again and choose the account shown in this row.",
     "unassigned": "Account not assigned",
     "boundUnavailable": "Account unavailable",

@@ -32,6 +32,7 @@ import {
   readLegacySubscriptionPoolUsage,
   readSubscriptionSessionAccount,
   readSubscriptionSessionUsage,
+  readSubscriptionUsage,
 } from './runtime.js';
 import { broadcast } from '../device-link/index.js';
 import { setRemoteSubscriptionPoolQuotaReader } from '../device-link/dispatch.desktop.js';
@@ -131,6 +132,24 @@ export function registerSubscriptionAccountsIpc(): void {
         throwIpcError('SUBSCRIPTION_ACCOUNT_FAILED', 'Could not read the task account');
       }
     }
+    // Same-account cross-computer desensitized subscription usage projection.
+    // Sensitive fields (email, directory, account fingerprint, credentials) never leave this host.
+    if (raw && typeof raw === 'object' && !Array.isArray(raw) && (raw as { action?: unknown }).action === 'usage') {
+      if (context && !isOwnComputerContext(context))
+        throwIpcError('PERMISSION_DENIED', 'Subscription usage requires the owner');
+      const value = raw as Record<string, unknown>;
+      const providerId = value.providerId;
+      if (
+        !Object.keys(value).every((key) => key === 'action' || key === 'providerId')
+        || (providerId !== undefined && (typeof providerId !== 'string' || !/^[a-z0-9_-]{1,40}$/.test(providerId)))
+      ) {
+        throwIpcError('INVALID_PARAMS', 'Invalid subscription usage query');
+      }
+      const owner = activeOwnerScopeKey();
+      const result = await readSubscriptionUsage(providerId);
+      if (owner !== activeOwnerScopeKey()) throwIpcError('PERMISSION_DENIED', 'Account owner changed');
+      return result;
+    }
     if (raw && typeof raw === 'object' && 'action' in raw
       && (raw.action === 'discover-logins' || raw.action === 'attach-login' || raw.action === 'pick-login')) {
       if (context && !isOwnComputerContext(context)) throwIpcError('PERMISSION_DENIED', 'Existing logins require the owner');
@@ -161,7 +180,7 @@ export function registerSubscriptionAccountsIpc(): void {
         throwIpcError('SUBSCRIPTION_ACCOUNT_FAILED', 'Could not verify the selected subscription login');
       }
     }
-    const command = parseSubscriptionAccountCommand(raw);
+    const command = parseSubscriptionAccountCommand(raw, !context);
     // A secret (a plugin engine's API key) is typed into this computer's own window only: it never
     // travels between computers (plugin-security-and-authoring.md 内联凭证只走本机).
     if (context && 'secret' in command && command.secret !== undefined)

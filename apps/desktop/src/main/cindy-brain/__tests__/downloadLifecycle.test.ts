@@ -1,7 +1,10 @@
-import { it, expect } from 'vitest';
+import { it, expect, onTestFinished } from 'vitest';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import ts from 'typescript';
+import { createGhostUninstallDataCleanup } from '../ghostUninstallDataCore.js';
+import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'index.ts'), 'utf8');
 
@@ -13,7 +16,7 @@ it('uninstall waits for actual Node exit before removing plugin files and cache'
   expect(body.indexOf('runtime.stop(storagePart)')).toBeGreaterThan(0);
   expect(body.indexOf('runtime.stop(storagePart)')).toBeLessThan(wait);
   expect(body.indexOf('await mutation.uninstall(')).toBeGreaterThan(wait);
-  expect(body.indexOf('await pluginDownloads.removePlugin(')).toBeGreaterThan(wait);
+  expect(body.indexOf('cleanupPrivateState: true')).toBeGreaterThan(wait);
 });
 
 it('Node receipt handoff rechecks the original logic page identity after acquiring files', () => {
@@ -79,8 +82,6 @@ it('quit awaits download drain and Node exit before removing captured anonymous 
   expect(events).toEqual(['drained', 'mcp-stopped', 'stopping', 'removed']);
 });
 
-import { vi } from 'vitest';
-import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
 const createUninstall = createGhostProductionCallbacks<{
   uninstallGhostAndCleanupLocked(id: string, options: { skipMarketLedger: boolean }): Promise<void>;
 }>({ functions: ['uninstallGhostAndCleanupLocked'] });
@@ -93,9 +94,23 @@ it.each([false, true])('uninstall cannot delete private data before MCP exits (f
   const events: string[] = [];
   const noop = () => {};
   const clear = { clearGhost: noop, dropGhost: noop };
+  const privateDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'cindy-uninstall-private-'));
+  onTestFinished(() => fs.promises.rm(privateDir, { recursive: true, force: true }));
+  const cleanup = createGhostUninstallDataCleanup({
+    withCredentialMutation: async (_id, remove) => remove(), removeSecrets: noop, stores: () => [],
+    removeDownloads: async () => { events.push('downloads-removed'); },
+    privateFiles: () => privateDir,
+    removeHandoff: async () => { events.push('handoff-removed'); },
+    removeEngineAccounts: async () => { events.push('engine-accounts-removed'); },
+  });
   const ghost = { manifest: { id: 'fixture', name: 'Fixture' }, dir: '/plugins/fixture' };
   const manager = { list: () => [], runExclusiveMutation: async (run: (m: unknown) => Promise<void>) =>
-    run({ uninstall: async () => { events.push('package-removed'); return {}; } }) };
+    run({ uninstall: async (_id: string, options: { cleanupPrivateState?: boolean }) => {
+      expect(options.cleanupPrivateState).toBe(true);
+      await cleanup('fixture', noop);
+      events.push('package-removed');
+      return { ok: true };
+    } }) };
   const { uninstallGhostAndCleanupLocked } = createUninstall({
     beginGhostMutation: () => noop, requireGhostAvailableForActiveSession: noop,
     withActiveOwnerGhostOauthMutationLock: async (_id: string, task: () => unknown) => task(),
@@ -108,11 +123,7 @@ it.each([false, true])('uninstall cannot delete private data before MCP exits (f
     getGhostErrandSlot: () => clear, getGhostSubscriptionGateway: () => clear,
     ownerScopedUserDataPath: (...parts: string[]) => '/owner/' + parts.join('/'), activeOwnerScopeKey: () => 'owner',
     pluginTaskUninstaller: async (_id: string, run: () => Promise<void>) => run(), currentPluginUsageService: () => null,
-    pluginDownloads: { removePlugin: async () => {} }, removeGhostSecrets: noop,
-    removeGhostKvBestEffort: noop, createGhostKvStore: () => ({}), publishedModelsStore: () => ({}), publishedHarnessesStore: () => ({}), log: { warn: noop, info: noop },
-    forgetPluginEngineAccountsOfPlugin: async (id: string) => { expect(id).toBe('fixture'); events.push('engine-accounts-removed'); },
-    fs: { promises: { rm: vi.fn(async (dir: string) => { expect(dir).toBe('/owner/ghost-fs/fixture'); events.push('data-removed'); }) } },
-    getGhostHandoffStore: () => ({ removeInstance: async (id: string) => { expect(id).toBe('fixture'); events.push('handoff-removed'); } }),
+    log: { warn: noop, info: noop },
     getGhostLibrarySlot: () => { throw new Error('no library'); },
     ledger: { removeRefs: async () => 0 }, forgetGhostRecentUsage: () => null,
     forgetGhostRecommendations: noop, extinguishGhostUnread: noop, badgeSlotSingleton: null,
@@ -121,6 +132,8 @@ it.each([false, true])('uninstall cannot delete private data before MCP exits (f
   const work = uninstallGhostAndCleanupLocked('fixture', { skipMarketLedger: true });
   const result = failed ? expect(work).rejects.toThrow('stop failed') : expect(work).resolves.toBeUndefined();
   await Promise.resolve(); expect(events).toEqual([]);
+  expect(fs.existsSync(privateDir)).toBe(true);
   finish(); await result;
-  expect(events).toEqual(failed ? [] : ['ui-revoked', 'package-removed', 'engine-accounts-removed', 'data-removed', 'handoff-removed']);
+  expect(fs.existsSync(privateDir)).toBe(failed);
+  expect(events).toEqual(failed ? [] : ['ui-revoked', 'downloads-removed', 'handoff-removed', 'engine-accounts-removed', 'package-removed']);
 });
