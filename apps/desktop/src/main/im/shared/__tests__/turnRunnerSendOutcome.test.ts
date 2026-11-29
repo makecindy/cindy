@@ -1881,10 +1881,14 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
         turnPermissionPolicy: policy,
       });
       expect(h.session.send).toHaveBeenCalledTimes(1);
-      expect(h.session.send).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.objectContaining({ turnPermissionPolicy: policy }),
-      );
+      const sent = h.send.mock.calls[0]?.[1]?.turnPermissionPolicy;
+      expect(sent).toMatchObject({
+        origin: policy.origin,
+        autoReviewContext: policy.autoReviewContext,
+        confirmationSurface: policy.confirmationSurface,
+      });
+      expect(sent?.forceConfirmToolCall('mcp__cindy_memory__call_tool', { name: 'memory_read', args: {} })).toBe(true);
+      expect(sent?.forceConfirmToolCall('Read', {})).toBe(false);
 
       await localRunner.runAgentTurn({
         botContextId: 'cli_test_bot',
