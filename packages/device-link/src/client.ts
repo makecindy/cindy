@@ -46,6 +46,7 @@ import {
   backlogLabel,
   isBacklogChannel,
   summarizeBacklog,
+  summarizeQueuedChannels,
 } from './transportBacklog.js';
 import {
   PROTOCOL_VERSION,
@@ -107,6 +108,7 @@ import {
   type RetransmitEstimate,
 } from './transport.js';
 import { PLUGIN_SYNC_CHANNEL } from './pluginSyncProtocol.js';
+import { SSH_ACCESS_ANNOUNCE_CHANNEL } from './sshAccess.js';
 import { RELAY_AUTH_CHANNEL, relayAuthHandshake } from './selfHostedRelayAuth.js';
 import { DIRECT_LINK_CAPABILITY, DIRECT_LINK_SIGNAL, PROVIDER_SHARE_DIRECT_CAPABILITY, DirectLinkNegotiator, parseDirectSignal,
   type DirectRuntime, type DirectDiagnostic, type DirectDiagnosticReason } from './directNegotiation.js';
@@ -231,6 +233,11 @@ const SOCKET_DATA_HIGH_WATER_BYTES = 512 * 1024;
 const SOCKET_DATA_LOW_WATER_BYTES = 128 * 1024;
 const SOCKET_CONTROL_RESERVE_BYTES = 64 * 1024;
 const SOCKET_SEND_CREDIT_BYTES = 64 * 1024;
+// Normal relay traffic gets short, socket-wide bursts, independently of 1013
+// recovery and byte pressure. 64 frames fit every atomic message (<=64 segments)
+// without borrowing future credit; 25ms permits 2,560 frames/s on a healthy path.
+// Network buffering can still coalesce separate bursts; this is not relay credit.
+const RELAY_BURST_INTERVAL_MS = 25;
 /**
  * 接收端累计 ACK 的推进粒度。整批 drain 完成前完全不 ACK 会让发送端把
  * 已成功处理的前缀也等在慢 handler 后面。小批量 ACK 让发送端及时释放
@@ -791,8 +798,8 @@ interface PendingReliableMessage {
    * 发送(link 未就绪时排队),判断「对端有过 ACK 机会却没回」必须从首发算起。
    */
   firstSentAt?: number;
-  /** Last observed gate, diagnostics only; never controls transport scheduling. */
-  lastBlockedBy?: 'link' | 'receive-window' | 'recovery-ack' | 'relay-budget' | 'socket' | 'socket-budget' | 'pass-budget'
+  /** Last observed gate; unsent relay-burst waits also select the short drain cadence. */
+  lastBlockedBy?: 'link' | 'receive-window' | 'recovery-ack' | 'relay-budget' | 'relay-burst' | 'socket' | 'socket-budget' | 'pass-budget'
     | 'direct-buffer';
   /** 最近一次物理写出走的路径；直连失效时据此把仍未确认的帧改走 relay。 */
   path?: DeviceLinkPeerPath;
@@ -896,6 +903,7 @@ interface PeerTransportState {
   pending: Map<number, PendingReliableMessage>;
   pendingBytes: number;
   retryTimer: ReturnType<typeof setInterval> | null;
+  retryIntervalMs?: number;
   receive: Map<string, ReceiveStreamState>;
   highestAckSeq: number;
   lastReplayEpoch: number;
@@ -1044,6 +1052,9 @@ export class DeviceLinkClient {
   private relayRestartRecovery: 'waiting' | 'handshake' | number | null = null;
   private localSendPressure = false;
   private readonly localSendBudget = new CongestionSendBudget();
+  private readonly relayBurstBudget = new CongestionSendBudget(
+    64, RELAY_BURST_INTERVAL_MS, false, () => this.maxRelayBurstHeadFrames(),
+  );
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   /** 系统睡眠保持期：存在时不排重连(见 suspendForSystemSleep)。 */
   private systemSuspendHoldTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1599,6 +1610,7 @@ export class DeviceLinkClient {
     this.relayRestartRecovery = null;
     this.localSendPressure = false;
     this.localSendBudget.reset();
+    this.relayBurstBudget.reset();
     this.pendingInboundLinkOffers.clear();
     this.staleLinkNotifiedAt.clear();
     this.resetLegacyInboundQueue();
@@ -3176,6 +3188,7 @@ export class DeviceLinkClient {
     this.ws = ws;
     this.localSendPressure = false;
     this.localSendBudget.reset();
+    this.relayBurstBudget.reset();
     this.armHandshakeTimeout(epoch);
 
     ws.on('open', () => {
@@ -4566,6 +4579,37 @@ export class DeviceLinkClient {
     return replaced.length;
   }
 
+  private trimStalledReliableQueue(dst: string, peer: PeerTransportState, trigger: string): void {
+    this.retireExpiredInvokeResults(dst, peer);
+    if (peer.sendPhase === 'ready') return;
+    const oldest = peer.pending.values().next().value;
+    const cutoff = this.monotonicNow() - this.timing.stalledLinkPendingMaxAgeMs;
+    if (!oldest || oldest.enqueuedAt >= cutoff) return;
+
+    const context = () => `trigger=${trigger} sendPhase=${peer.sendPhase}`
+      + ` queue=[${summarizeQueuedChannels(peer.pending.values())}]`;
+    if (this.isDiscardablePending(oldest)) {
+      this.dropDiscardablePendingPrefix(dst, peer, false, `from stalled queue ${context()}`);
+    }
+
+    // An accept is already on the wire while awaiting confirmation. Age alone
+    // cannot invalidate that handshake or a reply the controller still awaits.
+    // Only a down link with a wholly stalled remainder and no live replies
+    // needs the old abandonment escape hatch. A reply without a negotiated
+    // deadline isn't known expired. The bare result bypass still works even
+    // when the retained replies fill the queue (see sendInvokeResult).
+    if (peer.sendPhase !== 'down' || peer.pending.size === 0) return;
+    for (const pending of peer.pending.values()) {
+      if (pending.enqueuedAt >= cutoff
+        || (pending.envelope.kind === 'invoke-result' && !isTransportSkipPayload(pending.envelope.payload))) return;
+    }
+    this.log.warn(
+      `abandoning ${peer.pending.size} stalled reliable frame(s) for peer ${shortDeviceRef(dst)}`
+      + ` (link down > ${this.timing.stalledLinkPendingMaxAgeMs}ms) ${context()}`,
+    );
+    this.abandonReliablePending(dst, 'reliable link stalled; pending abandoned');
+  }
+
   /** Name what fills a peer's reliable queue; rate-limited, never changes sending. */
   private warnSendBacklog(dst: string, peer: PeerTransportState, reason: 'high' | 'full'): void {
     if (reason === 'high' && peer.pending.size < BACKLOG_WARN_MESSAGES && peer.pendingBytes < BACKLOG_WARN_BYTES) return;
@@ -4744,23 +4788,9 @@ export class DeviceLinkClient {
       return false;
     }
 
-    // 死锁兜底:link 断开状态下 pending 冻结(不重试、不清理,只等 link 重建),
-    // 若 link-accept/link-open 丢失则永远等不到,满队列把所有新帧顶成 BACKPRESSURE。
-    // 队头滞留超过阈值即整队放弃 —— push 由重连 resync 补偿,invoke-result 的
-    // 原请求方早已超时;放弃后 baseSeq 前移,对端按新基线跳过这些 seq。
-    if (!this.isPeerSendReady(peer) && peer.pending.size > 0) {
-      const oldest = peer.pending.values().next().value as PendingReliableMessage | undefined;
-      if (
-        oldest
-        && this.monotonicNow() - oldest.enqueuedAt > this.timing.stalledLinkPendingMaxAgeMs
-      ) {
-        this.log.warn(
-          `abandoning ${peer.pending.size} stalled reliable frame(s) for peer ${shortDeviceRef(env.dst)} (link down > ${this.timing.stalledLinkPendingMaxAgeMs}ms)`,
-        );
-        this.abandonReliablePending(env.dst, 'reliable link stalled; pending abandoned');
-      }
-    }
-    this.retireExpiredInvokeResults(env.dst, peer);
+    const replyKey = routedEnv.kind === 'invoke-result' && env.id ? `${env.dst}\u0000${env.id}` : undefined;
+    const diagChannel = backlogLabel(routedEnv, replyKey ? this.inboundInvokeChannels.get(replyKey) : undefined);
+    this.trimStalledReliableQueue(env.dst, peer, diagChannel);
 
     const seq = peer.nextSeq;
     let frames: Envelope[];
@@ -4790,11 +4820,16 @@ export class DeviceLinkClient {
     const previousBaseSeq = this.getTransportBaseSeq(peer);
     // 走直连的帧不占 relay 的拥塞预算与 socket 缓冲。
     const viaDirect = this.directChannelForSend(env.dst, peer) !== null;
+    const burstBudget = this.relayBurstBudgetForSend();
+    const burstAllowed = viaDirect || !burstBudget || burstBudget.canTake(
+      env.dst, additionalFrames, this.getRelayBurstPeers(env.dst), this.monotonicNow(),
+    );
     const willSendNow = this.isPeerSendReady(peer)
       // Admission may evict a discardable prefix and move this message into
       // the window. Preserve the socket preflight before that mutation.
       && (!this.isOutsideReceiveWindow(peer, seq) || !hasPendingCapacity())
       && !this.shouldHoldRecoverySend(peer, additionalFrames)
+      && burstAllowed
       && (viaDirect || !this.isRelaySendPaced() || this.congestionSendBudget.canTake(
         env.dst, additionalFrames, this.getReadyReliablePeers(env.dst), this.monotonicNow(),
       ));
@@ -4854,13 +4889,8 @@ export class DeviceLinkClient {
       lastBlockedBy: willSendNow ? undefined : !this.isPeerSendReady(peer) ? 'link'
         : this.isOutsideReceiveWindow(peer, seq) ? 'receive-window'
         : this.shouldHoldRecoverySend(peer, additionalFrames) ? 'recovery-ack' : 'relay-budget',
-      diagChannel: backlogLabel(
-        routedEnv,
-        routedEnv.kind === 'invoke-result' && env.id ? this.inboundInvokeChannels.get(`${env.dst}\u0000${env.id}`) : undefined,
-      ),
-      expiresAt: routedEnv.kind === 'invoke-result' && env.id
-        ? this.inboundInvokeDeadlines.get(`${env.dst}\u0000${env.id}`)
-        : undefined,
+      diagChannel,
+      expiresAt: replyKey ? this.inboundInvokeDeadlines.get(replyKey) : undefined,
     };
     peer.pending.set(seq, pending);
     peer.pendingBytes += reservedBytes;
@@ -4868,6 +4898,10 @@ export class DeviceLinkClient {
     this.warnSendBacklog(env.dst, peer, 'high');
     if (reservedBytes >= 256 * 1024) this.stallDiagnostics.record('send', { outcome: 'queued', request: diagnosticRef(routedEnv.id),
       dst: diagnosticRef(env.dst), channel: pending.diagChannel, seq, bytes: reservedBytes, transport: this.transportDiagnostic(env.dst) });
+    if (!burstAllowed && pending.lastBlockedBy === 'relay-budget') {
+      pending.lastBlockedBy = 'relay-burst';
+      this.accelerateRelayBurstDrain(env.dst, peer);
+    }
     if (willSendNow) {
       try {
         const sentFrames = this.sendReliableFrames(peer, pending);
@@ -4912,6 +4946,8 @@ export class DeviceLinkClient {
     const congestionBudget = this.isRelaySendPaced() ? this.congestionSendBudget : null;
     const localBudget = this.localSendPressure ? this.localSendBudget : null;
     const credits = Math.ceil(bytes / SOCKET_SEND_CREDIT_BYTES);
+    const burstBudget = this.relayBurstBudgetForSend();
+    if (burstBudget && !burstBudget.canTake(dst, 1, this.getRelayBurstPeers(dst), now)) return false;
     if (congestionBudget && !congestionBudget.canTake(dst, 1, peers, now)) return false;
     if (localBudget && !localBudget.canTake(dst, credits, peers, now)) return false;
     if (congestionBudget && !congestionBudget.take(dst, 1, peers, now)) return false;
@@ -4920,6 +4956,11 @@ export class DeviceLinkClient {
       return false;
     }
     let written = false;
+    if (burstBudget && !burstBudget.take(dst, 1, this.getRelayBurstPeers(dst), now)) {
+      congestionBudget?.refund(dst, 1);
+      localBudget?.refund(dst, credits);
+      return false;
+    }
     try {
       // No reliable slot is retained here, so authentication queuing must not
       // count as delivery. Keep signing, scoped routing and socket hard caps.
@@ -4934,6 +4975,7 @@ export class DeviceLinkClient {
       throw error;
     } finally {
       if (!written) {
+        burstBudget?.refund(dst, 1);
         congestionBudget?.refund(dst, 1);
         localBudget?.refund(dst, credits);
       }
@@ -5015,6 +5057,13 @@ export class DeviceLinkClient {
     const peers = this.getReadyReliablePeers(pending.envelope.dst!);
     const budgetNow = this.monotonicNow();
     const congestionBudget = this.isRelaySendPaced() ? this.congestionSendBudget : null;
+    const burstBudget = this.relayBurstBudgetForSend();
+    const burstPeers = burstBudget ? this.getRelayBurstPeers(pending.envelope.dst!) : [];
+    if (burstBudget && !burstBudget.canTake(pending.envelope.dst!, frames.length, burstPeers, budgetNow)) {
+      pending.lastBlockedBy = 'relay-burst';
+      if (!pending.sent) this.accelerateRelayBurstDrain(pending.envelope.dst!, peer);
+      return 0;
+    }
     if (congestionBudget && !congestionBudget.canTake(
       pending.envelope.dst!, frames.length, peers, budgetNow,
     )) { pending.lastBlockedBy = 'relay-budget'; return 0; }
@@ -5037,6 +5086,13 @@ export class DeviceLinkClient {
       pending.lastBlockedBy = 'socket-budget';
       return 0;
     }
+    if (burstBudget && !burstBudget.take(pending.envelope.dst!, frames.length, burstPeers, budgetNow)) {
+      congestionBudget?.refund(pending.envelope.dst!, frames.length);
+      localBudget?.refund(pending.envelope.dst!, byteCredits);
+      pending.lastBlockedBy = 'relay-burst';
+      if (!pending.sent) this.accelerateRelayBurstDrain(pending.envelope.dst!, peer);
+      return 0;
+    }
     let sent = 0;
     let writtenBytes = 0;
     try {
@@ -5056,6 +5112,7 @@ export class DeviceLinkClient {
         err,
       );
     } finally {
+      burstBudget?.refund(pending.envelope.dst!, frames.length - sent);
       congestionBudget?.refund(pending.envelope.dst!, frames.length - sent);
       localBudget?.refund(pending.envelope.dst!, byteCredits - Math.ceil(writtenBytes / SOCKET_SEND_CREDIT_BYTES));
       this.noteReliableWrite(peer, pending, sent, 'relay');
@@ -5352,6 +5409,53 @@ export class DeviceLinkClient {
       .map(([id]) => id);
   }
 
+  private relayBurstBudgetForSend(): CongestionSendBudget | null {
+    // Agent-Net's virtual socket is a set of independently paced reliable peer
+    // streams, not the single physical WebSocket governed by this meter.
+    return this.opts.reliablePeerTransport?.() === true ? null : this.relayBurstBudget;
+  }
+
+  private getRelayBurstPeers(target: string): string[] {
+    const peers = this.getReadyReliablePeers(target).filter(id =>
+      id === target || !this.directChannelForSend(id, this.peerTransport.get(id)!));
+    if (!peers.includes(target)) peers.push(target);
+    const challenge = this.opts.frameAuth?.()?.peerChallenge;
+    for (const [dst, queue] of this.relayChallenges) {
+      if (queue.frames.size > 0 && challenge?.state(dst) === 'ready' && !peers.includes(dst)) peers.push(dst);
+    }
+    return peers;
+  }
+
+  private maxRelayBurstHeadFrames(): number {
+    let largest = 1;
+    for (const [dst, peer] of this.peerTransport) {
+      if (!peer.reliable || !this.isPeerSendReady(peer) || this.directChannelForSend(dst, peer)) continue;
+      const head = peer.pending.values().next().value;
+      for (const pending of peer.pending.values()) {
+        const frames = this.estimateReliableFrameCount(pending);
+        if (pending.sent) {
+          // A retry already admitted by its original deadline/interval also
+          // needs room after an earlier burst denial; no new retry is created.
+          if (pending.lastBlockedBy === 'relay-burst') largest = Math.max(largest, frames);
+          continue;
+        }
+        if (!this.isOutsideReceiveWindow(peer, pending.seq)
+          && (pending === head || !this.shouldHoldRecoverySend(peer, frames))) {
+          largest = Math.max(largest, frames);
+        }
+        break;
+      }
+    }
+    return largest;
+  }
+
+  private accelerateRelayBurstDrain(dst: string, peer: PeerTransportState): void {
+    if (peer.retryTimer && peer.retryIntervalMs !== undefined && peer.retryIntervalMs <= RELAY_BURST_INTERVAL_MS) return;
+    if (peer.retryTimer) clearInterval(peer.retryTimer);
+    peer.retryTimer = null;
+    this.ensureRetryTimer(dst);
+  }
+
   private measureReliableFrames(frames: readonly Envelope[]): number {
     // Budget the physical wire envelope, not the local scoped connection handle.
     return frames.reduce((sum, frame) => sum + byteLength(JSON.stringify(encodeScopedEnvelope(frame, ALL_SCOPES))), 0);
@@ -5452,9 +5556,15 @@ export class DeviceLinkClient {
         this.clearRelayChallenge(dst, new DeviceLinkError('BACKPRESSURE', 'relay authentication timed out before socket write'));
         return;
       }
-      try { this.probeRelayChallenge(dst, queue!); } catch { /* 有界预算内再试。 */ }
+      try {
+        if (current.peerChallenge?.state(dst) === 'ready') this.flushRelayChallenge(dst, current);
+        else this.probeRelayChallenge(dst, queue!);
+      } catch { /* 有界预算内再试。 */ }
       if (this.relayChallenges.get(dst) !== queue) return;
-      queue!.timer = setTimeout(retry, Math.min(1_000, Math.max(100, this.timing.transportRetryIntervalMs)));
+      const delay = current.peerChallenge?.state(dst) === 'ready'
+        ? Math.min(RELAY_BURST_INTERVAL_MS, this.timing.transportRetryIntervalMs)
+        : Math.min(1_000, Math.max(100, this.timing.transportRetryIntervalMs));
+      queue!.timer = setTimeout(retry, delay);
     };
     queue.timer = setTimeout(retry, Math.min(1_000, Math.max(100, this.timing.transportRetryIntervalMs)));
     return queue;
@@ -5508,13 +5618,32 @@ export class DeviceLinkClient {
       this.clearRelayChallenge(dst, new DeviceLinkError('NOT_CONNECTED', 'relay signing identity changed'));
       return;
     }
-    this.clearRelayChallenge(dst);
-    for (const { env, pending } of queue.frames.values()) {
+    const remove = (key: string, bytes: number) => {
+      if (!queue.frames.delete(key)) return;
+      this.relayChallengeBytes -= bytes;
+      this.relayChallengeFrames--;
+    };
+    for (const [key, { env, bytes, pending }] of queue.frames) {
+      if (this.relayChallenges.get(dst) !== queue) return;
+      if (this.opts.frameAuth?.()?.peerChallenge?.session !== queue.session) {
+        this.clearRelayChallenge(dst, new DeviceLinkError('NOT_CONNECTED', 'relay signing identity changed'));
+        return;
+      }
       // 超时的写请求绝不能因迟到的认证响应在后台继续发送。
-      if (pending && (this.pending.get(env.id!) !== pending || pending.expireIfOverdue?.())) continue;
+      if (pending && (this.pending.get(env.id!) !== pending || pending.expireIfOverdue?.())) {
+        remove(key, bytes);
+        continue;
+      }
       try {
-        if (this.sendEnvelope(env)) pending?.noteFirstWrite?.();
+        if (this.sendEnvelope(env)) {
+          remove(key, bytes);
+          pending?.noteFirstWrite?.();
+        }
       } catch (error) {
+        // Keep unsent data in this existing bounded authentication queue. Its
+        // existing timer resumes draining; controls later in the queue may pass.
+        if (error instanceof DeviceLinkError && error.code === 'BACKPRESSURE') continue;
+        remove(key, bytes);
         if (pending && this.pending.get(env.id!) === pending) {
           this.pending.delete(env.id!);
           this.settleOutboundRouteAttemptsForId(dst, env.id!);
@@ -5523,6 +5652,7 @@ export class DeviceLinkClient {
         }
       }
     }
+    if (queue.frames.size === 0) this.clearRelayChallenge(dst);
     this.retryPending(dst, { ignoreInterval: false, onlyUnsent: true });
   }
 
@@ -5575,7 +5705,22 @@ export class DeviceLinkClient {
     // 时提前拒绝，避免弱网下 native socket 持续吃内存。
     this.assertWebSocketCapacity(frameBytes);
     this.assertTransportAllowed();
-    ws.send(text);
+    // Reliable sends and the stalled-window escape already reserve their whole
+    // atomic message. Legacy data has no pending queue: preserve BACKPRESSURE so
+    // its existing caller/outbox can retry. ACK/auth and link controls stay live.
+    const data = isBusinessTraffic(env) && !parseTransportAck(env) && !relayAuthHandshake(env);
+    const burstBudget = data ? this.relayBurstBudgetForSend() : null;
+    const legacyData = allowAuthenticationQueue && data;
+    const peerId = env.dst ?? '';
+    if (legacyData && burstBudget && !burstBudget.take(peerId, 1, this.getRelayBurstPeers(peerId), this.monotonicNow())) {
+      throw new DeviceLinkError('BACKPRESSURE', 'relay frame burst budget is full');
+    }
+    try { ws.send(text); }
+    catch (error) {
+      if (legacyData) burstBudget?.refund(peerId, 1);
+      throw error;
+    }
+    if (data) burstBudget?.noteWrite(peerId, this.monotonicNow());
     return true;
   }
 
@@ -6591,18 +6736,27 @@ export class DeviceLinkClient {
     const peer = this.getPeerTransport(dst);
     if (peer.retryTimer) return;
     const fasterForRestart = this.congestionCloseStreak === 0 && this.isRelaySendPaced();
+    const burstDrain = [...peer.pending.values()].some(p => !p.sent && p.lastBlockedBy === 'relay-burst');
+    peer.retryIntervalMs = burstDrain ? Math.min(RELAY_BURST_INTERVAL_MS, this.timing.transportRetryIntervalMs)
+      : this.isRelaySendPaced() || this.localSendPressure
+        ? Math.min(250, this.timing.transportRetryIntervalMs)
+        : this.timing.transportRetryIntervalMs;
     peer.retryTimer = setInterval(
       () => {
         this.retryPending(dst, { ignoreInterval: false });
-        if (fasterForRestart && !this.isRelaySendPaced() && peer.retryTimer) {
+        // A short pass can send a small item, then leave an atomic result for
+        // the next pass. It still needs a first write, rather than an ACK or
+        // the normal retransmission timer, even though its last gate changed.
+        const burstDrainPending = burstDrain && [...peer.pending.values()].some(p => !p.sent
+          && (p.lastBlockedBy === 'relay-burst' || p.lastBlockedBy === 'pass-budget'));
+        if (((fasterForRestart && !this.isRelaySendPaced())
+          || (burstDrain && !burstDrainPending)) && peer.retryTimer) {
           clearInterval(peer.retryTimer);
           peer.retryTimer = null;
           this.ensureRetryTimer(dst);
         }
       },
-      this.isRelaySendPaced() || this.localSendPressure
-        ? Math.min(250, this.timing.transportRetryIntervalMs)
-        : this.timing.transportRetryIntervalMs,
+      peer.retryIntervalMs,
     );
   }
 
@@ -7668,6 +7822,10 @@ const UNLINKED_LEGACY_PUSH_CHANNELS = new Set([
   // The Desktop plugin-sync receiver still checks owner, revocation and capability.
   PLUGIN_SYNC_CHANNEL,
   'device-link:voice:dictionary:snapshot',
+  // SSH access state for the owner's other desktops (sshAccess.ts): the target tells a peer that its revision or that
+  // peer's authorization changed. The receiver acts only for same-account desktops; enrolment still goes through the
+  // allowlisted invoke and its admission checks.
+  SSH_ACCESS_ANNOUNCE_CHANNEL,
 ]);
 
 /** A push that needs no control link (same-account request or sync); every other push arrives only on an open link. */

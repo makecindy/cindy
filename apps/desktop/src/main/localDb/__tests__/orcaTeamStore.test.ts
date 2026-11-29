@@ -2,6 +2,7 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import '../orcaTeamStore.desktop.js';
 import type { DbClient } from '../client/DbClient.js';
 import { clearCurrentDbClient, setCurrentDbClient, getCurrentDbClientSnapshot } from '../client/current.js';
 import { tx as runInprocTx } from '../worker/opHandlers/tx.js';
@@ -662,7 +663,7 @@ describe('orcaTeamStore', () => {
         fast_mode INTEGER NOT NULL DEFAULT 0,
         plan_mode_enabled INTEGER NOT NULL DEFAULT 0,
         cleared_at INTEGER,
-        pinned_at INTEGER, snoozed_until INTEGER, snoozed_at INTEGER,
+        pinned_at INTEGER, snoozed_until INTEGER, snoozed_at INTEGER, archived_at INTEGER,
         hidden_at INTEGER,
       notifications_muted INTEGER NOT NULL DEFAULT 0,
         summary TEXT,
@@ -689,6 +690,7 @@ describe('orcaTeamStore', () => {
         remote_host_id TEXT,
         agent_device_id TEXT,
         orca_remote_lead TEXT,
+        created_by_session TEXT,
         provider_id TEXT,
         active_turn_started_at INTEGER,
         active_turn_pid INTEGER,

@@ -150,7 +150,8 @@ export interface PluginTaskServiceDeps {
     agentDeviceId?: string | null;
     inheritedDefault?: string;
   };
-  resolveRoute(pluginId: string, route?: PluginTaskRoute, callId?: string): Promise<PluginTaskRoute>;
+  resolveRoute(pluginId: string, route?: PluginTaskRoute, callId?: string, purpose?: 'switch'): Promise<PluginTaskRoute>;
+  readModelGroupId?(taskId: string): string | undefined;
   resolveImProjectPermission?(pluginId: string, project: string): Promise<Omit<PluginTaskProject, 'route'>>;
   resolveImProject?(pluginId: string, project: string, selectedRoute?: PluginTaskRoute): Promise<PluginTaskProject>;
   /** `granted` is a valid user-confirmed looser permission for this task's conversation, if any. */
@@ -214,6 +215,7 @@ export interface PluginTaskServiceDeps {
     taskId: string,
     inputClientIds: readonly string[],
     execution?: SessionExecutionIdentity,
+    mode?: 'withdraw-failed',
   ): Promise<'cancelled' | 'stopping' | 'stale'>;
   now?: () => number;
   id?: () => string;
@@ -636,7 +638,7 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
         return task;
       };
       if (!deps.resolveImProject) return fail('HOST_NOT_READY', 'Shared IM projects are unavailable');
-      const selectedRoute = request.imOverride?.route && await deps.resolveRoute(pluginId, request.imOverride.route);
+      const selectedRoute = request.imOverride?.route && await deps.resolveRoute(pluginId, request.imOverride.route, undefined, 'switch');
       const selected = await deps.resolveImProject(pluginId, request.imProject, selectedRoute);
       const override = await resolveImOverride(pluginId, request.imProject, selected, request.imOverride);
       Object.assign(effective, { route: override.route, permissionMode: override.permissionMode });
@@ -661,7 +663,8 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
         if (data.imProject !== next.imProject || previousGrant !== override.grant || imProjectTransition) await save(row, next);
       });
       const same = (['agentKind', 'providerId', 'model', 'effort', 'fastMode', 'agentDeviceId'] as const)
-        .every(key => task.resolvedConfig[key] === override.route[key]) && task.permissionMode === override.permissionMode;
+        .every(key => task.resolvedConfig[key] === override.route[key]) && task.permissionMode === override.permissionMode
+        && deps.readModelGroupId?.(task.taskId) === override.route.modelGroup;
       if (!same && !deps.setModel) return fail('HOST_NOT_READY', 'Task model service is unavailable');
       // Dispatch waits for the runtime and project receipt to agree.
       updatingImProjects.add(task.taskId);
@@ -736,6 +739,7 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
         if (preference) {
           const current = deps.readModelPreference(pluginId);
           if (modelFields.some(key => preference[key] !== current[key])
+            || preference.modelGroup !== current.modelGroup
             || preference.inheritedDefault !== current.inheritedDefault)
             return fail('STALE_REVISION', '插件模型设置已变化，请重试以使用当前设置');
         }
@@ -745,10 +749,10 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
       // Opt-in: persistent plugin workflows can re-read the user's current
       // plugin selection before each new input, using the same resolver as create.
       // Ordinary tasks and explicit routes retain their existing semantics.
-      const route = await deps.resolveRoute(pluginId, request.route === 'plugin-default' ? undefined : request.route);
+      const route = await deps.resolveRoute(pluginId, request.route === 'plugin-default' ? undefined : request.route, undefined, 'switch');
       const task = await exclusive(assertUnchanged);
-      if (followDefault && modelFields
-        .every(key => task.resolvedConfig[key] === route[key])) return { status: 'unchanged', task };
+      if (followDefault && modelFields.every(key => task.resolvedConfig[key] === route[key])
+        && deps.readModelGroupId?.(task.taskId) === route.modelGroup) return { status: 'unchanged', task };
       if (!deps.setModel) return fail('HOST_NOT_READY', '任务模型服务尚未就绪');
       const result = await deps.setModel(request.taskId, route, async () => { await exclusive(assertUnchanged); });
       return { ...result, task: await exclusive(() => ownTask(pluginId, request.taskId)) };
@@ -962,7 +966,12 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
         await save(row, run);
         return run;
       });
-      if (terminal(prepared)) return prepared;
+      if (terminal(prepared)) {
+        if (prepared.status === 'failed' && !prepared.execution && !prepared.followUpOf) {
+          await deps.cancel(pluginId, prepared.taskId, [prepared.inputMessageId], undefined, 'withdraw-failed');
+        }
+        return prepared;
+      }
       deps.assertAuthorized(pluginId);
       const outcome = await deps.cancel(
         pluginId,
@@ -1123,11 +1132,12 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
           await save(row, run);
         }
       }),
-    discard: (taskId: string, item: OwnedQueuedInput, status: 'cancelled' | 'failed') =>
+    discard: (taskId: string, item: OwnedQueuedInput, status: 'cancelled' | 'failed',
+      withdrawRejected?: () => Promise<void>) =>
       exclusive(async () => {
         for (const row of await deps.store.forSession(taskId)) {
           const run = JSON.parse(row.payload) as PluginTaskRun;
-          if (terminal(run) || !queuedInputBelongsTo(item, (value) => ownsInput(run, value)))
+          if (!queuedInputBelongsTo(item, (value) => ownsInput(run, value)))
             continue;
           // A late queue cleanup for an older accepted input cannot settle a
           // newer recovery attempt. Unknown aliases still represent rejection
@@ -1140,9 +1150,19 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
             item.clientId !== latestAccepted
           )
             continue;
-          run.status = status;
-          run.completedAt = now();
-          await save(row, run);
+          if (terminal(run)) {
+            // A previous host may have saved the failed receipt but retained its original input.
+            if (run.status !== 'failed' || item.clientId !== run.inputMessageId) continue;
+          } else {
+            run.status = status;
+            run.completedAt = now();
+            await save(row, run);
+          }
+          // Follow-ups only observe another task's message. Only the sender owns its queue row.
+          if (status === 'failed' && !run.followUpOf && withdrawRejected) {
+            deps.assertCurrent();
+            await withdrawRejected();
+          }
         }
       }),
   };

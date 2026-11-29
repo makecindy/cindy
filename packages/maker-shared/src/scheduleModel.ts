@@ -188,7 +188,7 @@ export function summarizeSchedule(
     detail: [
       describeScheduleTiming(schedule, localizer),
       describeRunSessionLabel(schedule, localizer),
-      humanizeAgentKind(schedule.agentKind),
+      humanizeAgentKind(schedule.agentKind, localizer),
       describeDestination(schedule, localizer),
     ].filter(Boolean).join(' · '),
     runSessionDetail: describeRunSessionDetail(schedule, localizer),
@@ -475,9 +475,15 @@ function formatRunDuration(ms: number, localizer?: PresentationLocalizer): strin
       });
 }
 
-function humanizeAgentKind(agentKind: RemoteSchedule['agentKind']): string {
+function humanizeAgentKind(
+  agentKind: RemoteSchedule['agentKind'],
+  localizer?: PresentationLocalizer,
+): string {
   if (agentKind === 'codex') return 'Codex';
   if (agentKind === 'pi') return 'Pi';
+  if (agentKind === 'acp') {
+    return presentationText(localizer, 'models.pluginEngines.genericName', '插件引擎');
+  }
   return 'Claude';
 }
 
@@ -745,6 +751,15 @@ export function classifyScheduleFailure(run: RemoteScheduleRun): ScheduleFailure
   return run.errorMsg?.startsWith('pre-run hook') ? 'precheck' : 'execution';
 }
 
+function canRecoverByHealthyCheck(run: RemoteScheduleRun): boolean {
+  if (classifyScheduleFailure(run) !== 'execution') return true;
+  // An unbound script run can already be executing. Agent runs start with
+  // unavailable cost attribution; scripts start with zero before dispatch.
+  return run.status === 'interrupted' && run.errorMsg === 'app restarted'
+    && !run.sessionId?.trim() && !run.preRunHookResult
+    && run.costAttribution === 'unavailable';
+}
+
 /** Full-history callers and lightweight host projections use the same recovery rule. */
 export function activeScheduleFailures(runs: readonly RemoteScheduleRun[]): Set<string> {
   const successes = new Map<string, FailedScheduleRunSnapshot>();
@@ -763,7 +778,7 @@ export function activeScheduleFailures(runs: readonly RemoteScheduleRun[]): Set<
   return new Set(runs.filter((run) => {
     if (!isFailedScheduleRun(run) || run.failureRecovered === true) return false;
     const success = successes.get(run.scheduleId);
-    const check = classifyScheduleFailure(run) !== 'execution' ? checks.get(run.scheduleId) : undefined;
+    const check = canRecoverByHealthyCheck(run) ? checks.get(run.scheduleId) : undefined;
     return ![success, check].some((recovered) => recovered
       && compareFailedScheduleRuns(recovered, { runId: run.id, firedAt: toMillis(run.firedAt) }) > 0);
   }).map((run) => run.id));

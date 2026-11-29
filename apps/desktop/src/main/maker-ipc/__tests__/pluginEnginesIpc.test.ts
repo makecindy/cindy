@@ -24,6 +24,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 
+import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
+import { hostSessionIdFor } from '../../remote-agent/host/sessionIdentity.js';
 import type { PluginHarness } from '../../cindy-brain/pluginHarnesses.js';
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-engines-ipc-test-'));
@@ -34,6 +36,7 @@ vi.mock('../../maker-host/logger-adapter.js', () => ({
   desktopMakerLogger: { child: () => ({ info: () => {}, warn: () => {}, error: () => {} }) },
 }));
 vi.mock('../../ownerContext.js', () => ({
+  configureOwnerContext: () => {},
   ownerScopedPath: (name: string) => path.join(tmpDir, host.owner, name),
 }));
 vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
@@ -41,10 +44,13 @@ vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
   requestPluginHarnessRefresh: () => {},
   readPluginHarnessUsage: () => null,
 }));
-vi.mock('../../maker-host/acp-host.js', () => ({
-  getCachedPluginHarnessModels: () => [],
-  onPluginHarnessModelsChanged: () => () => {},
-}));
+vi.mock('../../maker-host/pluginEngineModelCache.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../maker-host/pluginEngineModelCache.js')>();
+  return {
+    ...actual,
+    getCachedPluginHarnessModels: () => [],
+  };
+});
 const remoteAccess = vi.hoisted(() => ({ allowed: new Set<string>() }));
 vi.mock('../../maker-host/remote-provider-access-store.js', () => ({
   isRemoteProviderInvocationAllowed: (providerId: string) => remoteAccess.allowed.has(providerId),
@@ -75,7 +81,8 @@ import {
   pluginEngineRemoteUse,
   setPluginEngineRemoteUse,
 } from '../../maker-host/pluginEngineRemoteUse.js';
-import { pluginEngineDescriptors, pluginEngineSettingsOf, registerPluginEnginesIpc } from '../pluginEnginesIpc.js';
+import { observePluginEngineModelDetails } from '../../maker-host/pluginEngineModelCache.js';
+import { onPluginEnginesChanged, pluginEngineDescriptors, pluginEngineSettingsOf, registerPluginEnginesIpc } from '../pluginEnginesIpc.js';
 
 const KEY = '_ns__local__dsh-acp:dsh';
 const dsh = (extra: Partial<PluginHarness> = {}): PluginHarness => ({
@@ -116,9 +123,9 @@ function register(harnesses: PluginHarness[] = [dsh()]) {
   return {
     pushes,
     list: () => invoke(PLUGIN_ENGINES_INVOKE.LIST) as PluginEngineView[],
-    listFromAnotherDevice: () => {
+    listFromAnotherDevice: (input?: unknown) => {
       deviceLink = true;
-      try { return invoke(PLUGIN_ENGINES_INVOKE.LIST) as PluginEngineView[]; } finally { deviceLink = false; }
+      try { return invoke(PLUGIN_ENGINES_INVOKE.LIST, input) as PluginEngineView[]; } finally { deviceLink = false; }
     },
     set: (input: unknown) => Promise.resolve().then(() => invoke(PLUGIN_ENGINES_INVOKE.SET_PREFS, input)) as Promise<PluginEngineView | null>,
     setFromAnotherDevice: (input: unknown) => {
@@ -137,6 +144,24 @@ afterEach(() => {
 afterAll(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
 
 describe('plugin engines with the settings from Settings → Model providers', () => {
+  // The existing cross-device picker must never receive local settings observations.
+  it('publishes model details locally and removes them when the ACP endpoint ends', () => {
+    const ipc = register();
+    const catalogueChanged = vi.fn();
+    disposers.push(onPluginEnginesChanged(catalogueChanged));
+    const report = observePluginEngineModelDetails(`acp-plugin:${KEY}`);
+    expect(ipc.list()[0]?.reportedModelDetails).toBeUndefined();
+    const data = { modelId: 'deepseek-v4', imageInput: false, contextWindow: 64000 };
+    report(data);
+    expect(ipc.pushes.at(-1)?.[0]?.reportedModelDetails).toEqual([data]);
+    expect(ipc.list()[0]?.reportedModelDetails).toEqual([data]);
+    expect(ipc.listFromAnotherDevice()[0]?.reportedModelDetails).toBeUndefined();
+    report(undefined);
+    expect(ipc.list()[0]?.reportedModelDetails).toBeUndefined();
+    expect(ipc.pushes.at(-1)?.[0]?.reportedModelDetails).toBeUndefined();
+    expect(catalogueChanged).not.toHaveBeenCalled();
+  });
+
   it('lists an engine exactly as its plugin declares it until the user changes something', () => {
     const ipc = register();
     const unchanged: PluginEngineView = {
@@ -158,6 +183,18 @@ describe('plugin engines with the settings from Settings → Model providers', (
     expect(JSON.stringify(ipc.list())).toBe(JSON.stringify([unchanged]));
     expect(JSON.stringify(ipc.listFromAnotherDevice())).toBe(JSON.stringify([unchanged]));
     expect(fs.existsSync(ipc.prefsFile())).toBe(false);
+  });
+
+  // #13225, unit: build the actual LIST reply for one engine with an in-budget icon.
+  // Unlike the legacy picker reply, a dispatch catalog must serialize no artwork.
+  it('leaves artwork out of remote model-only replies without changing the picker catalog', () => {
+    const iconDataUrl = 'data:image/png;base64,AA==';
+    const ipc = register([dsh({ iconDataUrl })]);
+    const [picker] = ipc.listFromAnotherDevice();
+    expect(picker).toHaveProperty('iconDataUrl', iconDataUrl);
+    const { iconDataUrl: _icon, ...metadata } = picker!;
+    expect(ipc.listFromAnotherDevice({ includeIcons: false })).toStrictEqual([metadata]);
+    expect(ipc.listFromAnotherDevice()).toStrictEqual([picker]);
   });
 
   // Unit: real settings IPC and owner-scoped file, with the plugin publishing two levels.
@@ -382,8 +419,13 @@ describe('plugin engines with accounts', () => {
     deviceLink = true;
     await usage({}, KEY, { sessionId: 's1' });
     expect(readTaskUsage).toHaveBeenLastCalledWith(KEY, 's1', { fallbackToOriginal: true });
+    // Unit #13748: borrowing the engine uses the authenticated peer's hosted task, even
+    // when a task with the same original id exists here or a caller supplies a different peer.
+    await runDeviceLinkInvokeContext({ controllerDeviceId: 'desk', channel: PLUGIN_ENGINES_INVOKE.USAGE },
+      () => usage({}, KEY, { sessionId: 's1', hosted: true, controllerDeviceId: 'other' }));
+    expect(readTaskUsage).toHaveBeenLastCalledWith(KEY, hostSessionIdFor('desk', 's1'), { fallbackToOriginal: true });
     deviceLink = false;
     expect(await usage({}, KEY)).toBeNull();
-    expect(readTaskUsage).toHaveBeenCalledTimes(2);
+    expect(readTaskUsage).toHaveBeenCalledTimes(3);
   });
 });

@@ -2390,6 +2390,8 @@ interface PiSubagentResumeLaunch {
   }) => Promise<void>;
   env: NodeJS.ProcessEnv;
   runtimeOwnerId: string;
+  /** The caller's captured owner/hold generation; checked after async staging. */
+  assertWriteAuthority?: () => void;
   permissionSnapshot: unknown;
   runnerFallbackFile?: string;
   runtimeSnapshot?: {
@@ -2909,6 +2911,7 @@ async function resumeClaimedPiSubagentRun(
   const launchStartedAt = Date.now();
   try {
     await fs.mkdir(runDir, { recursive: true, mode: 0o700 });
+    launch.assertWriteAuthority?.();
     // Same ordering as the in-Pi launcher, for the same reason: publish a
     // record the relaunch's scan can see, *then* read the fence. A fence check
     // before this write could be overtaken by a relaunch that raises its fence
@@ -2934,6 +2937,7 @@ async function resumeClaimedPiSubagentRun(
         status: 'queued',
       })),
     });
+    launch.assertWriteAuthority?.();
     const agentHome = piSubagentAgentHomeFromRunRoot(root);
     if (isPiSubagentLaunchFenceActive(agentHome, process.pid)) {
       throw new Error('Cindy is restarting for an update; retry this resume shortly.');
@@ -2972,6 +2976,9 @@ async function resumeClaimedPiSubagentRun(
     if (isPiSubagentDeletedTombstonePresent(agentHome, path.basename(root))) {
       throw new Error('The parent task was deleted; this resume will not start.');
     }
+    // Staging awaited many filesystem operations. A Desktop takeover can land
+    // after queued was published; refuse before the runner's synchronous spawn.
+    launch.assertWriteAuthority?.();
   } catch (error) {
     await fs.rm(runDir, { recursive: true, force: true }).catch(() => undefined);
     throw error;

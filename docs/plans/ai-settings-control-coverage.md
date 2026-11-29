@@ -41,7 +41,7 @@ Pi 先 `cindy_mcp_list_tools({server:"cindy_helper",tool:"list_tools"})`，再�
 | `subagent-models` | Claude 子代理模型与来源、Codex 智能调配 | 保留原生软重启/空闲应用逻辑；reset 删除覆盖 |
 | `auxiliary-models` | 辅助模型优先与两级备用 | 使用原候选校验；空数组/reset 跟随自动选择 |
 | `get_app_default_model` / `set_app_default_model` | 默认模型、思考深度、Fast/Ultrafast | 可用目录校验并等待真实选择器保存回执；用于新任务，不替换当前运行任务 |
-| `list_model_providers` | 全量安全模型目录、顺序、停用状态与显示覆盖 | 包含已关闭型号；不返回凭证 |
+| `list_model_providers` | 供应商摘要、顺序与停用状态；传 `providerId` 分页读取该供应商的型号与显示状态 | 包含已关闭型号；不返回凭证；单次结果有体积上限 |
 | `get_model_configuration` / `set_model_configuration` | 单模型选择器显示、上下文上限、压缩比例、图片输入、价格估算 | 与设置页同一服务；null 删除对应覆盖；价格只影响本地估算 |
 | `configure_model_provider` | 改名、排序、停用/启用来源或型号、恢复默认开关、重新发现 | 组织管理与连接状态校验不变；remove/restore 仅管理已断开内置来源展示，不删除自定义连接或凭证 |
 | `get_pi_runtime` / `update_pi_runtime` | 托管 Pi 版本/检查/准确版本安装 | 与设置页共用 PiKernelManager；不修改 PATH Pi，不重启 Cindy；在途进程不变，失败重新读状态 |
