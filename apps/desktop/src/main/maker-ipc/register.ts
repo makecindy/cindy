@@ -17020,13 +17020,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await hydrateActiveOrcaSession(sessionId, createOpts as CreateOpts);
     },
     buildCreateOptsForQueuedSession,
-    enqueueQueuedMessage: async (sessionId, item, onQueueOwned) => {
+    enqueueQueuedMessage: async (sessionId, item, onQueueOwned, isNoticeCurrent) => {
       // 先 await 恢复再 enqueue:确保恢复的排队 prompt 在新消息之前,且恢复后
       // 队列处于 paused 态不会被新消息的 getDrainableHead 立刻 drain。
       const owner = activeOwnerScopeKey();
       const current = () => owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending();
       await inputCoordinator.ensureQueueRestored(sessionId);
-      if (!current()) throw new Error('Orca input owner changed');
+      if (!current() || isNoticeCurrent?.() === false) throw new Error('Orca input owner or assignment changed');
       if (item.orcaReportDelivery) await inputCoordinator.enqueueDurably(sessionId, item, current, onQueueOwned);
       else inputCoordinator.enqueue(sessionId, item);
     },
@@ -17566,6 +17566,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     remoteInvoke: (deviceId, channel, args) => invokeBotPeer(deviceId, channel, args),
     listDevices: () => handleListDevices(deviceDirectoryDeps()),
     getTeamService: () => orcaTeamServiceForEvents,
+    notifyBlockedInput: async (ref, clientId, message, isCurrent) => {
+      const result = await dispatchInterAgentMessage({
+        targetSessionId: ref.leadSessionId,
+        workerId: ref.workerId,
+        source: 'worker',
+        senderLabel: 'Worker',
+        rawContent: message,
+        reportClientId: clientId,
+        queueNoticeIfCurrent: isCurrent,
+        meta: { source: 'orca-remote-worker', context: 'blocked-input' },
+      });
+      return result.ok;
+    },
     broadcastOrcaWorkerChanged: (leadSessionId) => {
       broadcastToAllWindows(MAKER_PUSH.ORCA_WORKER_CHANGED, { leadSessionId });
     },
