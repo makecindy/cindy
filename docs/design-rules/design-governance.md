@@ -48,7 +48,7 @@ Cindy 的新界面大量由非设计师贡献。本合同要达成的状态：
 - CINDY 文字墨水阶梯（`DESIGN.md §15.16`；2026-10-22 用户裁决以它取代已退役的 U2 二级信息色
   例外 §15.5，原「never darken unilaterally」保护随之延续到整条阶梯）：任一档透明度改值须新的
   用户裁决，冻结测试 `cindyThemes.test.ts` 组⑦ 会在缺裁决或退回实色灰时拦下基线变更；
-- `annotation-accent`（`DESIGN.md §15.4`）：图片标注烧录墨色，exempt, do not change
+- `annotation-accent`（[exceptions/color.md](./exceptions/color.md#154-cross-theme-exemptions-not-covered-by-cindy-overrides) §15.4）：图片标注烧录墨色，exempt, do not change
   ——与烧进位图的笔迹恒一致，改它就是改已发布图片的外观合同。
 
 **守卫红灯不是禁令，是提醒走合法路径**：改数值真相源 → 同一 PR 更新对应守卫快照 /
@@ -332,7 +332,7 @@ ls apps/desktop/src/renderer/themes/builtin/*.ts | wc -l
 
 **DS-6 已批准、验收另记（2026-09-08）**：D1 soft/50% 输入焦点环，亮暗/错误/旧主题可辨识是验收前提；不通过须提供实际对照再讨论该项。D2 elevated 默认＋用途明确的 ivory，保留局部覆盖。D3 普通确认保留反相中性主按钮、轮廓次/第三按钮、主→第三→取消排列、默认 Cancel / 显式主按钮 / typed 输入优先分支及 default/destructive；仅指定两处删除入口 opt-in，授权不迁。D4 原必填/格式规则转字段错误并定位首错，服务失败保留 Toast。D5 仅实际保存禁止重复提交及 Cancel/Esc/遮罩关闭，成功关闭/失败恢复，不锁独立测试连接/获取模型，不改业务语义。实现与实际证据见 [DS-6 索引](../design-evidence/2026-09-08/ds6-forms.md)，未验证不记通过。D3 的按钮排列与「仅两处 opt-in」已被 2026-11-11 维护者裁决 C-01 / C-02 取代（取消在左、主操作在右，标准按钮为唯一呈现），现行规则见 `DESIGN.md §4`。
 
-**DS-9 Desktop Permission 已裁决（2026-09-11）**：真实组件对照后用户选择允许一次突出、保持中性、沿用当前密度；适用边界见 DESIGN §4「Desktop chat and operation authorization」及 decision-log 同日条目。下表 Permission 行保留来源比较：Desktop 已关闭，Mobile 保持后续待决。工程实现、用户最终视觉验收分别登记。
+**DS-9 Desktop Permission 已裁决（2026-09-11）**：真实组件对照后用户选择允许一次突出、保持中性、沿用当前密度；适用边界见 [chat-surfaces.md](./chat-surfaces.md#desktop-chat-and-operation-authorization)「Desktop chat and operation authorization」及 decision-log 同日条目。下表 Permission 行保留来源比较：Desktop 已关闭，Mobile 保持后续待决。工程实现、用户最终视觉验收分别登记。
 
 ### 待决与已关闭范围
 
