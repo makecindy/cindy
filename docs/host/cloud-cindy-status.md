@@ -30,7 +30,7 @@
 | [#12829](https://github.com/makecindy/cindy/pull/12829) | 云端设备补齐资源状态与 CPU、系统版本信息。后台缺引擎时明确记日志，并在写入前拒绝新建任务。企业 CLI 登录在未指定区域时同时查国内区、国际区，需消歧或只有一区可确认时给出提示。 |
 | [#13805](https://github.com/makecindy/cindy/pull/13805)、[#13847](https://github.com/makecindy/cindy/pull/13847) | 同账号的桌面和手机可以继续、追问、恢复、精确停止云端 Pi 子代理，手机控制入口由 #13847 补齐。四项操作经真实 Device Link 回环及 US Host 候选包实机验证；旧通道与能力拒绝的手机提示以回环用例覆盖。 |
 | [#13810](https://github.com/makecindy/cindy/pull/13810) | 云端本机 Orca 协同可创建 Worker、派活、查看回报和归档，US Host 候选包已通过独立桌面与手机双端验收；Orca Worker 显式权限偏好仍缺清除入口，列为后续项。 |
-| [#13864](https://github.com/makecindy/cindy/pull/13864) | 桌面 Lead 可以把 Worker 派到同账号云端。2026-11-29（UTC），主线 `d7ff3ece68` 的[发布包](https://github.com/makecindy/cindy/actions/runs/46259486230)通过 US Host 合并后验证。从独立桌面创建 Worker 并派活一次，云端只收到一条派活，Lead 只收到一条自动回报。归档后只读核对确认释放凭据已保存、运行时已关闭、没有活跃轮次或待派活。云端任务行按既有逻辑保持 `active`，工作目录仍保留。 |
+| [#13864](https://github.com/makecindy/cindy/pull/13864) | 桌面 Lead 可以把 Worker 派到同账号云端。2026-11-29（UTC），主线 `d7ff3ece68` 的[发布包](https://github.com/makecindy/cindy/actions/runs/46259486230)在无图形 Linux 云主机上通过合并后验证。从独立桌面创建 Worker 并派活一次，云端只收到一条派活，Lead 只收到一条自动回报。归档后只读核对确认释放凭据已保存、运行时已关闭、没有活跃轮次或待派活。云端任务行按既有逻辑保持 `active`，工作目录仍保留。 |
 | [#13806](https://github.com/makecindy/cindy/pull/13806) | 云端可在控制端离线时运行[普通定时任务](#定时任务的基础运行)并保存结果；US Host 候选包上的双端操作与单次执行已验，正式云主机的新包复验待做。 |
 | [#13855](https://github.com/makecindy/cindy/pull/13855) | 同账号控制端可从云端设备的远程资源入口看到伙伴并打开其主对话。设备必须是伙伴的主力设备，且本机已有可见伙伴资料和有效的主对话。已通过真实 Device Link 回环验证正向读取、主力设备不符时过滤，以及共享任务访客和供应商共享对端的拒绝；主力设备变更最多晚 60 秒反映。 |
 
@@ -165,8 +165,8 @@ Linux 验收时，在客户端现有 Agent 入口选择目标云端设备，新�
     macOS 自用验收中的重复告警在重启后消失，存量日志无法逐条确定当时的触发通道，尚待实际环境复验。
     见 [Device Link 发送路径](../../packages/device-link/src/client.ts)。
 10. **Agent 跨电脑查看和调整云端任务运行设置。** 桌面 Agent 经 `cindy_helper` 查询同账号云端任务时，
-    云端任务交接通道尚未声明 `sessionControlVersion`，`get_session_runtime` 和 `set_session_runtime`
-    都会在能力检查时返回 `REMOTE_UNSUPPORTED`。这会限制 Agent 查询有效运行路线或调整远端任务设置，
+    云端任务交接通道尚未声明 `sessionControlVersion`。`get_session_runtime`、`set_session_runtime`、
+    队列管理等会话控制动作都会在能力检查时返回 `REMOTE_UNSUPPORTED`。这会限制 Agent 查询有效运行路线或调整远端任务设置，
     包括 Orca Worker 的执行任务。Orca 的创建、派活、回报、归档，以及从团队列表查看 Worker 模型，
     均走各自已有的流程。云端 Agent 本机工具的装配缺口另见[个人版迁移放行表](personal-migration-release-table.md)第 22b 行。
     通用通道见[跨电脑任务运行控制](../dev-rules/protocol-compatibility/cross-computer-task-action-receipt.md#跨电脑任务运行控制队列管理与订阅用量2026-11-28)。
