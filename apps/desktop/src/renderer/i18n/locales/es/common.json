@@ -21374,6 +21374,7 @@
       "piStartupCloudFile": "Un archivo de instrucciones que solo está en la nube podría estar retrasando el inicio de Pi: {{path}}. Descarga este archivo en Finder, espera a que esté disponible localmente y vuelve a intentarlo. El tiempo de espera agotado podría tener otra causa.",
       "remoteEngineMissing": "El ordenador remoto no tiene ningún motor disponible. Instala un motor en ese ordenador, reinicia Cindy y vuelve a intentarlo.",
       "remoteCapabilityUnavailable": "El servidor o computadora actual aún no admite esta acción.",
+      "scheduleRemoteAgentLocationUnsupported": "Este dispositivo todavía no puede ejecutar el agente de una tarea programada en otro dispositivo.",
       "scheduleDesktopNotificationUnsupported": "Este dispositivo aún no admite notificaciones de escritorio",
       "hostProfileInUseByDesktop": "La aplicación de escritorio de Cindy, que se está ejecutando por su cuenta, está usando estos datos. Ciérrala y vuelve a enviar.",
       "hostProfileInUseByDesktopAtStart": "La aplicación de escritorio de Cindy, que se está ejecutando por su cuenta, está usando estos datos, así que el servicio en segundo plano de Cindy no se ha iniciado. Ciérrala, reinicia el servicio en segundo plano de Cindy y vuelve a abrir esta ventana de Cindy.",

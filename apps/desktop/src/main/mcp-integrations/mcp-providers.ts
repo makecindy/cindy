@@ -698,6 +698,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       ...(deps.historyRemote
         ? {
             remote: createSchedulerRemoteDeps({
+              translate: t,
               listDevices: deps.historyRemote.listDevices,
               captureAccess: deps.historyRemote.captureAccess,
               captureInvocationGuard: () => getPluginHostToolCaller()?.assertCurrent,
