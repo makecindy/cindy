@@ -25,6 +25,8 @@
   - `model-groups:unbind-session`（2026-11-27 新增）：`{ sessionId }` → `{ ok: true, unbound: boolean }`，显式解除任务的持续托管绑定并保留当前具体模型。旧被控端返回 `CHANNEL_NOT_ALLOWED` 时控制端静默降级。
   - `model-groups:get-session-binding`（2026-11-27 新增，后台读取）：`{ sessionId }` → `ModelGroupSessionBindingView | null`，供控制端查询任务当前托管路由与待生效状态。
   - `model-groups:switch-offer`（2026-11-27 新增，后台读取）：`{ sessionId }` → `ModelGroupSwitchOffer | null`，在关闭自动切换或自动接替受限时供错误横幅提供一键换源按钮。
+    2026-11-29 追加可选字段 `providerGroupExhausted: true`（这次错误是供应商组整组拒绝 `REMOTE_AGENT_GROUP_USAGE_LIMIT`）：新主机据此不再提议同一个供应商在其他自有电脑上的候选；旧主机忽略该字段、照旧提议，旧控制端不传时行为不变。
+  - `model-groups:apply-switch-offer`（2026-11-29 新增，仅本机）：`{ sessionId, offer, providerGroupExhausted? }` → `'switched' | 'stale' | 'failed'`。本机界面点横幅「换到 X 继续」时由 main 用自动接替同一条切换立即换过去；不进远程通道与 Node Host 契约，远程控制与 Host Client Mode 仍走选择器换模型路径。
   - `session.modelGroupBinding`（2026-11-27 新增，增补式会话投影字段）：任务读取与 `session_changed` 补丁中附带可选 `ModelGroupSessionBindingView | null`（仅对 owner 投影，访客/共享视图自动省略）；旧控制端忽略未知字段。
   - `model-groups:route-note`：`{ sessionId, note }`。远程不能裸写消息(`local-db:messages:create` 不放行)，说明由被控端代写，限制同前。
   - `model-groups:set`、`model-groups:decisions` 不放行 Device Link：改模式与读取完整决策日志只在本机/本地 Host 会话。

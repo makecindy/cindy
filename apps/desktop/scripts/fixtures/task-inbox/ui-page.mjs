@@ -42,6 +42,9 @@ export default {
     'health-multi': {
       about: 'Multiple environment health alerts aggregate into a collapsible summary card',
     },
+    'health-worktree': {
+      about: 'Paused worktree cleanup conflict surfaces in Inbox health strip with Storage settings action',
+    },
   },
   async check(page, ui) {
     if (ui.case === 'cleared') {
@@ -81,6 +84,17 @@ export default {
       assert.equal(
         await page.locator('[data-inbox-scroller]').getAttribute('data-last-health-action'),
         'github:connect',
+      );
+      return;
+    }
+    if (ui.case === 'health-worktree') {
+      const strip = page.getByTestId('inbox-environment-health');
+      await strip.waitFor();
+      await ui.capture('health-worktree');
+      await strip.getByRole('button', { name: await ui.t('ccAgent.sidebar.inbox.health.actions.openWorktreeCleanup'), exact: true }).click();
+      assert.equal(
+        await page.locator('[data-inbox-scroller]').getAttribute('data-last-health-action'),
+        '/settings?tab=storage',
       );
       return;
     }

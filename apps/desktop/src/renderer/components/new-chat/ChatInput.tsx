@@ -10381,6 +10381,16 @@ export function ChatInput({
                     // deviceLinkDeviceId 为 undefined = 归属尚未解析(冷启动) —— 宁可这一帧
                     // 不记,也不把远程选择写成本地记录。
                     recordRecentUsage={!remoteHostId && deviceLinkDeviceId === null}
+                    // 统一面板底栏的快速配置(Harness · 推理强度 · 速度);远程控制时左侧写那台电脑的名字。
+                    {...(unifiedPanelActive
+                      ? {
+                          quickConfig: {
+                            device: deviceLinkDeviceId
+                              ? { deviceId: deviceLinkDeviceId, name: deviceLinkDeviceName }
+                              : null,
+                          },
+                        }
+                      : {})}
                     // 联合列表只列**运行时已注册**的引擎(撤掉 AgentSelect 后接住它的
                     // hiddenVendors 门禁);未加载时不传 = 不隐藏任何引擎。会话内没有
                     // 跨引擎切换事务可走时锁定当前引擎(见 inSessionEngineLocked)。

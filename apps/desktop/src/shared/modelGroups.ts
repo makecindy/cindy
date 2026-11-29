@@ -21,6 +21,11 @@ export const MODEL_GROUPS_IPC = {
   /** 撞配额或来源不可用时同一条路线里还能接着用的下一个来源；没有为 null。 */
   SWITCH_OFFER: 'model-groups:switch-offer',
   /**
+   * 本机任务：用户点了横幅「换到 X 继续」(§6.1)，由 main 用自动接替同一条切换立即换到这个来源(含跨位置与账号槽位)，
+   * 不登记「下一条消息再换」。只给本机界面用，不进远程通道；远程控制的任务仍走选择器换模型。
+   */
+  APPLY_SWITCH_OFFER: 'model-groups:apply-switch-offer',
+  /**
    * 手机或另一台电脑经这台电脑的模式建了任务后，请这台电脑在任务里写那一行说明(model-groups.md §6.3)。
    * 本机界面自己写库，不走这里；远程不能裸写消息，所以由这台电脑代写。
    */
@@ -530,6 +535,9 @@ export interface ModelGroupSwitchOffer {
   /** 换到另一个运行位置(本机 ↔ 分享 / 另一台电脑)：走统一交接流程。 */
   crossLocation?: boolean;
 }
+
+/** model-groups:apply-switch-offer 的结果：switched = 已换到提议的来源；stale = 提议已变(没换)；failed = 没换成。 */
+export type ModelGroupApplySwitchOfferResult = 'switched' | 'stale' | 'failed';
 
 export interface ModelGroupResolveRequest {
   selection: ModelGroupSelection;

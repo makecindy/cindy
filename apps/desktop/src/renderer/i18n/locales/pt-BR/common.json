@@ -10295,6 +10295,7 @@
         "integrity": "Falha na verificação do backup",
         "storage": "Verifique o espaço em disco e as permissões",
         "identity": "A identidade do diretório precisa de revisão",
+        "conflict": "Conflitos de mesclagem não resolvidos",
         "failed": "Não foi possível concluir a limpeza",
         "pending": "Na fila"
       },
@@ -15427,6 +15428,7 @@
         "removeFavorite": "Remover dos favoritos",
         "favoriteConfig": "Configuração salva",
         "recommended": "Recomendado",
+        "deviceCatalog": "Modelos em {{device}}",
         "recommendedConfig": "Configuração recomendada",
         "customized": "Personalizado",
         "reset": "Restaurar configuração recomendada",
@@ -18313,6 +18315,7 @@
         "title": "Arquivar sessão",
         "description": "Arquivar esta sessão? Ela será removida da lista.",
         "dirtyWorktreeWarning": "Esta tarefa contém alterações em arquivos que ainda não foram incluídas em um commit. Por padrão, elas são salvas ao arquivar a tarefa e podem ser restauradas depois na própria tarefa.",
+        "unmergedWorktreeWarning": "Esta tarefa tem conflitos de mesclagem do Git não resolvidos. O arquivamento preserva o diretório do worktree para você resolvê-los, ou marque abaixo para descartar as alterações não confirmadas.",
         "discardChanges": "Descartar alterações sem commit",
         "discardWarning": "As alterações sem commit e os arquivos novos serão perdidos.",
         "discardAndArchive": "Descartar e arquivar",
@@ -18659,6 +18662,16 @@
           "automationMultiTitle_one": "{{count}} automação precisa de atenção",
           "automationMultiTitle_other": "{{count}} automações precisam de atenção",
           "automationMultiDesc": "Afetadas: {{names}}.",
+          "worktreeRecycleSingleTitle": "Limpeza do worktree “{{name}}” pausada",
+          "worktreeRecycleConflictDesc": "Conflitos de mesclagem do Git não resolvidos interromperam a limpeza automática. Resolva-os ou mantenha o diretório.",
+          "worktreeRecycleIdentityDesc": "A identidade do diretório precisa de revisão antes de continuar a limpeza automática.",
+          "worktreeRecycleStorageDesc": "Espaço em disco ou permissões bloquearam a limpeza automática.",
+          "worktreeRecycleIntegrityDesc": "A verificação do backup falhou; o diretório foi mantido intacto.",
+          "worktreeRecycleFailedDesc": "A limpeza automática não pôde ser concluída. Tente novamente ou mantenha o diretório nas configurações de armazenamento.",
+          "worktreeRecycleMultiTitle_one": "{{count}} limpeza de worktree pausada",
+          "worktreeRecycleMultiTitle_many": "{{count}} limpezas de worktree pausadas",
+          "worktreeRecycleMultiTitle_other": "{{count}} limpezas de worktree pausadas",
+          "worktreeRecycleMultiDesc": "Afetados: {{names}}. Revise nas configurações de armazenamento.",
           "actions": {
             "reconnect": "Reconectar",
             "openProviders": "Abrir provedores",
@@ -18667,7 +18680,8 @@
             "inspectAutomation": "Ver",
             "viewAutomations": "Ver automações",
             "connectGithub": "Conectar GitHub",
-            "openGithubPlugin": "Abrir plugin GitHub"
+            "openGithubPlugin": "Abrir plugin GitHub",
+            "openWorktreeCleanup": "Gerenciar limpeza"
           }
         }
       },
@@ -24472,7 +24486,8 @@
       "latest": "O caminho que a última tarefa seguiu"
     },
     "switchOffer": {
-      "action": "Continuar com {{model}}"
+      "action": "Continuar com {{model}}",
+      "failed": "Não foi possível trocar para {{model}}. A tarefa continua no modelo atual."
     },
     "auto": {
       "accounts_one": "{{count}} conta",

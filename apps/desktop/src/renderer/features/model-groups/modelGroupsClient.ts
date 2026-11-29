@@ -355,20 +355,24 @@ export function useModelGroupSwitchOffer(
   modelKey: string,
   /** 远程控制另一台电脑上的任务时传那台的 deviceId；本机任务省略/null。 */
   deviceId?: string | null,
+  /** 这次错误是供应商组整组拒绝(见 ModelGroupSwitchOfferHint)。 */
+  providerGroupExhausted = false,
 ): ModelGroupSwitchOffer | null {
   const [offer, setOffer] = useState<{ key: string; value: ModelGroupSwitchOffer } | null>(null);
-  const key = enabled && sessionId ? `${deviceId ?? ''}\u0000${sessionId}\u0000${errorKey ?? ''}\u0000${modelKey}` : null;
+  const key = enabled && sessionId
+    ? `${deviceId ?? ''}\u0000${sessionId}\u0000${errorKey ?? ''}\u0000${modelKey}\u0000${providerGroupExhausted ? 1 : 0}` : null;
   useEffect(() => {
     if (!key || !sessionId) return;
     let cancelled = false;
+    const hint = providerGroupExhausted ? { providerGroupExhausted: true } : {};
     const request = deviceId
-      ? getDeviceModelGroupSwitchOffer(deviceId, sessionId)
-      : window.electronAPI.modelGroups.switchOffer({ sessionId });
+      ? getDeviceModelGroupSwitchOffer(deviceId, sessionId, hint)
+      : window.electronAPI.modelGroups.switchOffer({ sessionId, ...hint });
     request
       .then((value) => { if (!cancelled) setOffer(value ? { key, value } : null); })
       .catch((err: unknown) => log.warn('model group switch offer unavailable', err));
     return () => { cancelled = true; };
-  }, [key, sessionId, deviceId]);
+  }, [key, sessionId, deviceId, providerGroupExhausted]);
   return offer && offer.key === key ? offer.value : null;
 }
 
@@ -377,11 +381,13 @@ export async function isModelGroupSwitchOfferCurrent(
   sessionId: string,
   offer: ModelGroupSwitchOffer,
   deviceId?: string | null,
+  providerGroupExhausted = false,
 ): Promise<boolean> {
   try {
+    const hint = providerGroupExhausted ? { providerGroupExhausted: true } : {};
     const latest = deviceId
-      ? await getDeviceModelGroupSwitchOffer(deviceId, sessionId)
-      : await window.electronAPI.modelGroups.switchOffer({ sessionId });
+      ? await getDeviceModelGroupSwitchOffer(deviceId, sessionId, hint)
+      : await window.electronAPI.modelGroups.switchOffer({ sessionId, ...hint });
     return !!latest && latest.agentKind === offer.agentKind && latest.providerId === offer.providerId && latest.model === offer.model
       && (latest.agentDeviceId ?? null) === (offer.agentDeviceId ?? null)
       && latest.selection.type === offer.selection.type && latest.selection.id === offer.selection.id;

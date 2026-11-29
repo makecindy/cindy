@@ -389,7 +389,10 @@ async function getWorktreeRestorePlan(sessionId: string): Promise<WorktreeRestor
     return { status: { state: 'present', worktreePath, hasSnapshot: false }, parsed };
   }
   if (hasRecordedRecovery(recovery) && ['removed', 'removing', 'restoring'].includes(recovery.phase)) {
-    return { status: { state: 'restorable', worktreePath, hasSnapshot: true }, parsed };
+    return {
+      status: { state: 'restorable', worktreePath, hasSnapshot: Boolean(recovery.archive || recovery.snapshot?.ref) },
+      parsed,
+    };
   }
 
   const registeredForPath =
