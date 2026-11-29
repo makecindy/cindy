@@ -510,7 +510,25 @@
       "current": "in Bearbeitung",
       "pending": "nicht begonnen",
       "failed": "abgelehnt"
-    }
+    },
+    "expand": "Im Vollbild ansehen",
+    "close": "Schließen",
+    "annotate": {
+      "select": "Auswählen",
+      "pan": "Ansicht verschieben",
+      "point": "Punkt",
+      "box": "Rahmen",
+      "brush": "Pinsel",
+      "arrow": "Pfeil",
+      "undo": "Rückgängig",
+      "redo": "Wiederholen",
+      "remove": "Markierung löschen",
+      "zoomIn": "Vergrößern",
+      "zoomOut": "Verkleinern",
+      "fit": "An Ansicht anpassen",
+      "imageUnavailable": "Dieses Bild ist nicht verfügbar."
+    },
+    "open": "Link öffnen"
   },
   "usageCost": {
     "title": "Kostendetails",

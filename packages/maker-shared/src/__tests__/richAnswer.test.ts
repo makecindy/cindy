@@ -770,3 +770,71 @@ describe('plugin data, tables and call actions', () => {
     expect(text).not.toContain('Submit\n\nSubmit');
   });
 });
+
+// Tier 1: protocol behavior reached through RichAnswerStream, the evaluator and the text
+// projection used for copy/IM. Gaps covered: per-record cards from plugin data, interactive
+// filtering without the model, links, data-driven media and annotation values (none existed).
+describe('repeat, filtering, links and annotations', () => {
+  const doc = (lines: Record<string, unknown>[]) =>
+    new RichAnswerStream().update(lines.map((l, i) => line(i + 1, i === 0 ? { version: 1, ...l } : l)).join(''), true);
+  const requests = [
+    { id: 'PR-1', title: 'Monitors', dept: 'Design', amount: 5697, url: 'https://example.com/1' },
+    { id: 'PR-2', title: 'Servers', dept: 'R&D', amount: 39200, url: 'https://example.com/2' },
+    { id: 'PR-3', title: 'Printer paper', dept: 'Ops', amount: 25, url: 'javascript:alert(1)' },
+  ];
+
+  it('draws one block per item and projects it to text with each item\'s fields', async () => {
+    const { richAnswerText } = await import('../richAnswer');
+    const source = '```cindy-ui\n' + [
+      line(1, { version: 1, op: 'create', id: 'dept', kind: 'select', props: { label: 'Dept', default: '', options: [{ label: 'All', value: '' }, { label: 'Design', value: 'Design' }] } }),
+      line(2, { op: 'create', id: 'list', kind: 'repeat', props: { items: { op: 'filter', args: [requests, 'dept', { ref: 'dept' }] } } }),
+      line(3, { op: 'create', id: 'title', kind: 'text', parent: 'list', props: { text: { op: 'concat', args: [{ ref: 'item.id' }, ' ', { ref: 'item.title' }] } } }),
+    ].join('') + '```';
+    expect(richAnswerText(source)).toContain('PR-1 Monitors');
+    expect(richAnswerText(source)).toContain('PR-3 Printer paper');
+    const parsed = doc([{ op: 'create', id: 'list', kind: 'repeat', props: { items: requests, as: 'req' } }]);
+    expect(parsed.issues).toBe(0);
+  });
+
+  it('filters, searches and sorts lists; an empty choice keeps everything', async () => {
+    const { richEvaluate } = await import('../richAnswer');
+    const ids = (v: unknown) => (v as { id: string }[]).map((r) => r.id);
+    expect(ids(richEvaluate({ op: 'filter', args: [requests, 'dept', 'Design'] }, {}))).toEqual(['PR-1']);
+    expect(ids(richEvaluate({ op: 'filter', args: [requests, 'dept', ''] }, {}))).toEqual(['PR-1', 'PR-2', 'PR-3']);
+    expect(ids(richEvaluate({ op: 'search', args: [requests, 'SERV', 'title'] }, {}))).toEqual(['PR-2']);
+    expect(ids(richEvaluate({ op: 'sort', args: [requests, 'amount', 'desc'] }, {}))).toEqual(['PR-2', 'PR-1', 'PR-3']);
+    expect(richEvaluate({ op: 'filter', args: ['not a list', 'dept', 'x'] }, {})).toBeUndefined();
+    expect(richEvaluate({ op: 'json', args: [[{ id: 'A1' }]] }, {})).toBe('[{"id":"A1"}]');
+  });
+
+  it('opens only web and mail links, from literals, data or table rows', async () => {
+    const { richOpenTarget, richTableMarkdown } = await import('../richAnswer');
+    const open = (v: unknown, values = {}) => richOpenTarget({ id: 'b', kind: 'button', props: { open: v }, children: [] }, values);
+    expect(open('https://example.com/a')).toBe('https://example.com/a');
+    expect(open({ ref: 'r.url' }, { r: requests[1] })).toBe('https://example.com/2');
+    expect(open('javascript:alert(1)')).toBeUndefined();
+    expect(open('file:///etc/passwd')).toBeUndefined();
+    const table = { id: 't', kind: 'table' as const, props: { columns: [{ key: 'id', label: 'ID', link: 'url' }], rows: requests }, children: [] };
+    const md = richTableMarkdown(table, {});
+    expect(md).toContain('[PR-1](https://example.com/1)');
+    expect(md).toContain('| PR-3 |');
+  });
+
+  it('reads media sources from data and keeps annotation marks within the image', async () => {
+    const { richMediaSource, richMarks, richNextMarkId } = await import('../richAnswer');
+    const image = { id: 'i', kind: 'image' as const, props: { src: { ref: 'result.image' } }, children: [] };
+    expect(richMediaSource(image, { result: { image: 'https://cdn.example.com/out.png' } })).toBe('https://cdn.example.com/out.png');
+    expect(richMediaSource(image, {})).toBeNull();
+    expect(richMediaSource({ ...image, props: { src: { ref: 'r' } } }, { r: 'javascript:alert(1)' })).toBeNull();
+    const marks = richMarks([
+      { id: 'A1', type: 'box', x: 0.1, y: 0.2, w: 0.3, h: 2 },
+      { id: 'A2', type: 'laser', x: 0.5, y: 0.5 },
+      { id: 'bad id', type: 'point', x: 0.5, y: 0.5 },
+      { id: 'A3', type: 'brush', x: 0.1, y: 0.1, points: [[0.1, 0.1], [1.5, -1], ['x', 0]] },
+    ]);
+    expect(marks.map((m) => m.id)).toEqual(['A1', 'A3']);
+    expect(marks[0].h).toBe(1);
+    expect(marks[1].points).toEqual([[0.1, 0.1], [1, 0]]);
+    expect(richNextMarkId(marks)).toBe('A2');
+  });
+});

@@ -23563,6 +23563,23 @@
       "current": "en cours",
       "pending": "pas commencé",
       "failed": "refusé"
+    },
+    "expand": "Afficher en plein écran",
+    "close": "Fermer",
+    "annotate": {
+      "select": "Sélectionner",
+      "pan": "Déplacer la vue",
+      "point": "Point",
+      "box": "Cadre",
+      "brush": "Pinceau",
+      "arrow": "Flèche",
+      "undo": "Annuler",
+      "redo": "Rétablir",
+      "remove": "Supprimer l'annotation",
+      "zoomIn": "Zoom avant",
+      "zoomOut": "Zoom arrière",
+      "fit": "Ajuster à la vue",
+      "imageUnavailable": "Cette image n'est pas disponible."
     }
   },
   "setupMigration": {

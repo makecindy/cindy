@@ -32,6 +32,8 @@ export const RICH_ANSWER_KINDS = [
   "table",
   "steps",
   "badge",
+  "repeat",
+  "annotate",
 ] as const;
 export type RichAnswerKind = (typeof RICH_ANSWER_KINDS)[number];
 export type RichValue = string | number | boolean;
@@ -69,6 +71,7 @@ const CONTAINER_KINDS = [
   "form",
   "details",
   "tabs",
+  "repeat",
 ];
 
 /** Kinds that render `props.text`; only these can carry a bare string. */
@@ -563,11 +566,11 @@ export function richDefaults(
       .filter((n) =>
         ["input", "range", "select", "check", "tabs", "details"].includes(
           n.kind,
-        ) || (n.kind === "table" && typeof n.props.bind === "string"),
+        ) || (n.kind === "table" && typeof n.props.bind === "string") || n.kind === "annotate",
       )
       .map((n) => [
         richString(n, "bind", n.id),
-        n.kind === "table"
+        n.kind === "table" || n.kind === "annotate"
           ? (isList(richData(n.props.default)) ? richData(n.props.default)! : [])
           : value(n.props.default)
           ? n.props.default
@@ -586,6 +589,8 @@ export interface RichTableColumn {
   input?: "text" | "number" | "date" | "select";
   options: { label: string; value: string }[];
   value?: unknown;
+  /** Row field holding a web address; the cell opens it. */
+  link?: string;
 }
 const MAX_TABLE_ROWS = 200;
 export function richTableColumns(node: RichNode): RichTableColumn[] {
@@ -601,6 +606,7 @@ export function richTableColumns(node: RichNode): RichTableColumn[] {
       ...(input ? { input } : {}),
       options: richOptions({ ...node, props: { options: column.options } }),
       ...(column.value !== undefined ? { value: column.value } : {}),
+      ...(typeof column.link === "string" && ID.test(column.link) ? { link: column.link } : {}),
     }];
   });
 }
@@ -700,6 +706,49 @@ function lookupRef(
   return current;
 }
 
+const MAX_LIST_ITEMS = 500;
+const scalarText = (v: RichData | undefined) => (value(v) ? String(v) : "");
+const field = (item: RichData, key: string): RichData | undefined =>
+  key === "" ? item : isObject(item) && own(item, key) && !UNSAFE_KEYS.includes(key) ? item[key] : undefined;
+/** Interactive narrowing without code: an empty choice or query keeps the whole list.
+ * - filter(list, field, value): items whose field equals value
+ * - search(list, text, ...fields): case-insensitive match in the given fields (all text fields if none)
+ * - sort(list, field, "desc"?): numbers numerically, text by locale */
+function listOperation(op: string, args: readonly RichData[]): RichData | undefined {
+  const [list, ...rest] = args;
+  if (!isList(list)) return undefined;
+  const items = list.slice(0, MAX_LIST_ITEMS);
+  if (op === "filter") {
+    const [key, wanted] = rest;
+    if (rest.length !== 2 || typeof key !== "string" || !value(wanted)) return undefined;
+    if (wanted === "") return items;
+    return items.filter((item) => scalarText(field(item, key)) === String(wanted));
+  }
+  if (op === "search") {
+    const [query, ...keys] = rest;
+    if (!value(query) || keys.some((key) => typeof key !== "string")) return undefined;
+    const needle = String(query).trim().toLocaleLowerCase();
+    if (!needle) return items;
+    return items.filter((item) => {
+      const fields = keys.length ? (keys as string[]).map((key) => field(item, key))
+        : isObject(item) ? Object.values(item) : [item];
+      return fields.some((v) => scalarText(v).toLocaleLowerCase().includes(needle));
+    });
+  }
+  if (op === "sort") {
+    const [key, order] = rest;
+    if (typeof key !== "string" || rest.length > 2 || (order !== undefined && order !== "asc" && order !== "desc")) return undefined;
+    const sign = order === "desc" ? -1 : 1;
+    return [...items].sort((a, b) => {
+      const x = field(a, key), y = field(b, key);
+      const nx = typeof x === "number" ? x : Number.NaN, ny = typeof y === "number" ? y : Number.NaN;
+      if (Number.isFinite(nx) && Number.isFinite(ny)) return (nx - ny) * sign;
+      return scalarText(x).localeCompare(scalarText(y)) * sign;
+    });
+  }
+  return undefined;
+}
+
 function evaluateRichExpression(
   expr: unknown,
   values: RichValues,
@@ -708,6 +757,8 @@ function evaluateRichExpression(
   reportIssue?: (issue: RichEvaluationIssue) => void,
 ): RichData | undefined {
   if (value(expr)) return expr;
+  // A literal list (e.g. static rows passed to filter) is data, not an expression.
+  if (Array.isArray(expr)) return richData(expr);
   if (!record(expr) || depth > 16) return undefined;
   if (typeof expr.ref === "string") {
     const result = lookupRef(expr.ref, values, resolve);
@@ -747,6 +798,12 @@ function evaluateRichExpression(
       total += n;
     }
     return total;
+  }
+  if (expr.op === "filter" || expr.op === "search" || expr.op === "sort") return listOperation(String(expr.op), listed as RichData[]);
+  if (expr.op === "json") {
+    if (listed.length !== 1) return undefined;
+    const text = JSON.stringify(listed[0]);
+    return text.length <= 16_000 ? text : undefined;
   }
   if (listed.some((x) => !value(x))) return undefined;
   const args = listed as RichValue[];
@@ -884,6 +941,83 @@ export function richSteps(node: RichNode, values: RichValues): RichStep[] {
       detail: text("detail") || [text("approver"), text("at"), text("comment")].filter(Boolean).join(" · "),
     };
   }).filter((step) => step.label);
+}
+
+const MAX_REPEAT = 100;
+/** `repeat` draws its children once per list item. Inside, `{ref:"item.field"}` reads the
+ * current item (or the name given in `as`) and `itemIndex` its position. Controls inside a
+ * repeat share one binding, so repeats are for showing data and per-item actions. */
+export function richRepeat(node: RichNode, values: RichValues): { items: RichData[]; as: string } {
+  const as = typeof node.props.as === "string" && ID.test(node.props.as) ? node.props.as : "item";
+  const source = Array.isArray(node.props.items) ? richData(node.props.items) : richEvaluate(node.props.items, values);
+  return { items: isList(source) ? source.slice(0, MAX_REPEAT) : [], as };
+}
+export function richRepeatScope(values: RichValues, as: string, item: RichData, index: number): RichValues {
+  return { ...values, [as]: item, [`${as}Index`]: index };
+}
+
+/** Web and mail links only; answers cannot open local paths or app URLs. */
+export function richSafeUrl(v: RichData | undefined): string | undefined {
+  if (typeof v !== "string") return undefined;
+  const url = v.trim();
+  return url.length <= 2048 && /^(https?:\/\/[^\s]+|mailto:[^\s]+)$/i.test(url) ? url : undefined;
+}
+/** `button` with `open`: opens the address in the browser. Nothing is sent or called. */
+export function richOpenTarget(node: RichNode, values: RichValues): string | undefined {
+  return node.props.open === undefined ? undefined : richSafeUrl(richEvaluate(node.props.open, values));
+}
+
+export type RichMarkType = "point" | "box" | "brush" | "arrow";
+/** One annotation in image coordinates normalized to 0–1. `id` (A1, A2, …) lets the user
+ * refer to it in text; the list is the annotate component's bound value. */
+export interface RichMark {
+  id: string;
+  type: RichMarkType;
+  x: number;
+  y: number;
+  w?: number;
+  h?: number;
+  x2?: number;
+  y2?: number;
+  points?: [number, number][];
+  note?: string;
+}
+export const RICH_MARK_TYPES: readonly RichMarkType[] = ["point", "box", "brush", "arrow"];
+const unit = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : undefined);
+export function richMarks(v: RichData | undefined): RichMark[] {
+  if (!isList(v)) return [];
+  return v.slice(0, 50).filter(isObject).flatMap((m): RichMark[] => {
+    const type = RICH_MARK_TYPES.find((t) => t === m.type);
+    const x = unit(m.x), y = unit(m.y);
+    if (!type || x === undefined || y === undefined || typeof m.id !== "string" || !ID.test(m.id)) return [];
+    const mark: RichMark = { id: m.id, type, x, y };
+    if (type === "box") { mark.w = unit(m.w) ?? 0; mark.h = unit(m.h) ?? 0; }
+    if (type === "arrow") { mark.x2 = unit(m.x2) ?? x; mark.y2 = unit(m.y2) ?? y; }
+    if (type === "brush" && isList(m.points))
+      mark.points = m.points.slice(0, 400).flatMap((pt) =>
+        isList(pt) && unit(pt[0]) !== undefined && unit(pt[1]) !== undefined ? [[unit(pt[0])!, unit(pt[1])!] as [number, number]] : []);
+    if (typeof m.note === "string" && m.note.trim()) mark.note = m.note.trim().slice(0, 500);
+    return [mark];
+  });
+}
+/** Marks are stored as the component's bound value. */
+const r3 = (n: number) => Math.round(n * 1000) / 1000;
+/** Stored as the component's bound value, rounded to 0.1% so sent text stays short. */
+export const richMarksValue = (marks: readonly RichMark[]): RichData => marks.map((m) => ({
+  ...m, x: r3(m.x), y: r3(m.y),
+  ...(m.w !== undefined ? { w: r3(m.w) } : {}), ...(m.h !== undefined ? { h: r3(m.h) } : {}),
+  ...(m.x2 !== undefined ? { x2: r3(m.x2) } : {}), ...(m.y2 !== undefined ? { y2: r3(m.y2) } : {}),
+  ...(m.points ? { points: m.points.map(([x, y]) => [r3(x), r3(y)]) } : {}),
+})) as unknown as RichData;
+/** Tools offered by an annotate component; all by default. */
+export function richMarkTools(node: RichNode): RichMarkType[] {
+  const tools = Array.isArray(node.props.tools) ? node.props.tools.filter((t): t is RichMarkType => RICH_MARK_TYPES.includes(t as RichMarkType)) : [];
+  return tools.length ? [...new Set(tools)] : [...RICH_MARK_TYPES];
+}
+/** Next free label, so ids stay stable when earlier marks are deleted. */
+export function richNextMarkId(marks: readonly RichMark[]): string {
+  const used = new Set(marks.map((m) => m.id));
+  for (let i = 1; ; i += 1) if (!used.has(`A${i}`)) return `A${i}`;
 }
 
 /** Chart points from literal data or from a list (`data:{ref:"budget.departments"}`). */
@@ -1429,7 +1563,10 @@ export function richTableMarkdown(node: RichNode, values: RichValues): string {
     richString(node, "label"),
     [`| ${columns.map((c) => cell(c.label)).join(" | ")} |`,
       `| ${columns.map(() => "---").join(" | ")} |`,
-      ...rows.map((row) => `| ${columns.map((c) => cell(row[c.key])).join(" | ")} |`)].join("\n"),
+      ...rows.map((row) => `| ${columns.map((c) => {
+        const url = c.link ? richSafeUrl(row[c.link]) : undefined;
+        return url ? `[${cell(row[c.key]) || url}](${url})` : cell(row[c.key]);
+      }).join(" | ")} |`)].join("\n"),
   ].filter(Boolean).join("\n\n");
 }
 
@@ -1439,10 +1576,24 @@ export function richAnswerText(source: string): string {
     .map((part) => {
       if (part.kind === "markdown") return part.source;
       const doc = new RichAnswerStream().update(part.source, true);
-      const values = richResolvedValues(doc);
-      const visit = (id: string): string => {
+      const rootValues = richResolvedValues(doc);
+      const visit = (id: string, values: RichValues = rootValues): string => {
         const node = doc.nodes.get(id);
         if (!node) return "";
+        if (node.kind === "repeat") {
+          const { items, as } = richRepeat(node, values);
+          return [richString(node, "label"), ...items.map((item, index) =>
+            node.children.map((child) => visit(child, richRepeatScope(values, as, item, index))).filter(Boolean).join("\n"))]
+            .filter(Boolean).join("\n\n");
+        }
+        if (node.kind === "annotate")
+          return [richString(node, "label", richString(node, "alt")),
+            ...richMarks(values[richString(node, "bind", node.id)]).map((m) => `${m.id}${m.note ? ` ${m.note}` : ""}`)]
+            .filter(Boolean).join("\n");
+        if (node.kind === "button") {
+          const url = richOpenTarget(node, values);
+          return url ? `[${richString(node, "label", richString(node, "text")) || url}](${url})` : "";
+        }
         const md = richMarkdown(node);
         if (md !== null)
           return (
@@ -1452,7 +1603,7 @@ export function richAnswerText(source: string): string {
               : "")
           );
         if (node.children.length)
-          return [richString(node, "label"), ...node.children.map(visit)]
+          return [richString(node, "label"), ...node.children.map((child) => visit(child, values))]
             .filter(Boolean)
             .join("\n\n");
         if (node.kind === "svg")
@@ -1478,7 +1629,6 @@ export function richAnswerText(source: string): string {
           return [richString(node, "label"), ...richSteps(node, values).map((step) =>
             `${STEP_MARK[step.status]} ${step.label}${step.detail ? ` · ${step.detail}` : ""}`)].filter(Boolean).join("\n");
         if (node.kind === "badge") return richLabel(node, values);
-        if (node.kind === "button") return "";
         const current = values[richString(node, "bind", node.id)];
         if (node.kind === "check")
           return `${current ? "☑" : "☐"} ${richString(node, "label", richString(node, "text"))}`;
@@ -1487,7 +1637,7 @@ export function richAnswerText(source: string): string {
           (current === undefined ? "" : `: ${current}`)
         );
       };
-      return doc.roots.map(visit).filter(Boolean).join("\n\n");
+      return doc.roots.map((id) => visit(id)).filter(Boolean).join("\n\n");
     })
     .join("\n\n");
 }
@@ -1520,8 +1670,9 @@ export function compactRichAnswer(source: string): string {
     .join("");
 }
 
-export function richMediaSource(node: RichNode): string | null {
-  const src = richString(node, "src").trim();
+export function richMediaSource(node: RichNode, values?: RichValues): string | null {
+  const raw = record(node.props.src) && values ? richEvaluate(node.props.src, values) : node.props.src;
+  const src = (typeof raw === "string" ? raw : "").trim();
   if (!src || /[\r\n]/.test(src)) return null;
   const allowed = /^(https?|file|xdt-(?:file|image|video|audio)|cindy-(?:remote-)?media):\/\//i.exec(src);
   if (

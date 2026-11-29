@@ -13,6 +13,8 @@ import {
   Star,
   Plus,
   X,
+  Maximize2,
+  ExternalLink,
 } from "lucide-react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
@@ -34,6 +36,9 @@ import {
   Pressable,
   Switch,
   StyleSheet,
+  Modal,
+  Linking,
+  ScrollView,
   type GestureResponderEvent,
   type ViewStyle,
   type TextStyle,
@@ -102,7 +107,14 @@ import {
   type RichNode,
   type RichPalette,
   richNumberInput,
+  richRepeat,
+  richRepeatScope,
+  richOpenTarget,
+  richSafeUrl,
+  richMediaSource,
+  richMarksValue,
 } from "@cindy/maker-shared/rich-answer";
+import { RichAnnotate } from './RichAnnotate';
 import { useSessionQuickSend } from './SessionQuickSendContext';
 import { useSessionPluginCall } from './SessionPluginCallContext';
 import type { ChatFilePathContextValue } from './chatFilePathContext';
@@ -223,6 +235,8 @@ type Props = {
   complete: boolean;
   stateKey: string;
   renderMedia?: (node: RichNode, visible: boolean) => ReactNode;
+  /** Turns an answer image source into a URL an Image can load (same rules as answer media). */
+  resolveImageUrl?: (raw: string) => string | null;
   renderMarkdown: (source: string, id: string, visible: boolean) => ReactNode;
 };
 export function RichAnswer(props: Props) {
@@ -236,6 +250,7 @@ function RichDocumentView({
   stateKey,
   renderMarkdown,
   renderMedia,
+  resolveImageUrl,
 }: Props) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -261,15 +276,17 @@ function RichDocumentView({
       void memory.flush();
     };
   }, []);
-  const values = richResolvedValues(doc, edited);
-  const awaited = richAwaitedResults(doc, values);
+  const rootValues = richResolvedValues(doc, edited);
+  const awaited = richAwaitedResults(doc, rootValues);
+  const [expanded, setExpanded] = useState<{ id: string; values: RichValues; path: string } | null>(null);
   const change = (key: string, value: RichData) => {
     memory.set(stateKey, { [key]: value });
   };
-  const apply = (node: RichNode) => {
+  const apply = (node: RichNode, values: RichValues) => {
     memory.set(stateKey, richAction(node, values));
   };
-  const render = (id: string, inherited: TextStyle = {}, visible = true): ReactNode => {
+  // `values` carries a repeat item's scope; `path` keeps per-item click receipts apart.
+  const render = (id: string, inherited: TextStyle = {}, visible = true, values: RichValues = rootValues, path = ""): ReactNode => {
     const node = doc.nodes.get(id);
     if (!node) return null;
     const visual = richVisualStyle(node, palette);
@@ -304,7 +321,17 @@ function RichDocumentView({
       viewStyle.minWidth = rootWidth
         ? Math.min(viewStyle.minWidth, rootWidth)
         : undefined;
-    const result = renderContent(id, textStyle, visible);
+    const content = renderContent(id, textStyle, visible, values, path);
+    const result = node.props.expand === true && isValidElement(content) ? (
+      <View>
+        {content}
+        <Pressable accessibilityRole="button" accessibilityLabel={t("message.richAnswer.expand")} hitSlop={8}
+          onPress={() => setExpanded({ id, values, path })} style={styles.expandButton}>
+          <Maximize2 size={iconSize.sm} strokeWidth={iconStroke.regular} color={colors.textSecondary} accessible={false} />
+          <Text style={styles.caption}>{t("message.richAnswer.expand")}</Text>
+        </Pressable>
+      </View>
+    ) : content;
     if (!isValidElement(result)) return result;
     const element = result as ReactElement<{
       style?: StyleProp<ViewStyle | TextStyle>;
@@ -313,7 +340,7 @@ function RichDocumentView({
       style: [element.props.style, viewStyle],
     });
   };
-  const renderContent = (id: string, textStyle: TextStyle, visible: boolean): ReactNode => {
+  const renderContent = (id: string, textStyle: TextStyle, visible: boolean, values: RichValues, path: string): ReactNode => {
     const styledText = (base: TextStyle): TextStyle => {
       const size = Number(textStyle.fontSize ?? base.fontSize);
       const line = textStyle.lineHeight;
@@ -368,17 +395,22 @@ function RichDocumentView({
     const childVisible = (child: string) => visible && (node.kind === "details"
       ? Boolean(values[bind]) : node.kind === "tabs" ? selected === child : true);
     const children = node.children.map((child) => (
-      <Fragment key={child}>{render(child, textStyle, childVisible(child))}</Fragment>
+      <Fragment key={child}>{render(child, textStyle, childVisible(child), values, path)}</Fragment>
     ));
-    if (["image", "video", "audio"].includes(node.kind) && renderMedia)
+    if (["image", "video", "audio"].includes(node.kind) && renderMedia) {
+      // A source read from data (e.g. a plugin's processed image) renders once it resolves.
+      const dynamic = node.props.src !== null && typeof node.props.src === "object";
+      const src = dynamic ? richMediaSource(node, values) : null;
+      if (dynamic && !src) return null;
       return (
         <View style={styles.content}>
-          {renderMedia(node, visible)}
+          {renderMedia(dynamic ? { ...node, props: { ...node.props, src } } : node, visible)}
           {richString(node, "caption") ? (
             <Text style={styles.caption}>{richString(node, "caption")}</Text>
           ) : null}
         </View>
       );
+    }
     const md = richMarkdown(node);
     if (md !== null)
       return (
@@ -518,20 +550,31 @@ function RichDocumentView({
           </View>
         );
       case "button":
+        if (Object.prototype.hasOwnProperty.call(node.props, "open")) {
+          const url = richOpenTarget(node, values);
+          return (
+            <Pressable accessibilityRole="link" accessibilityState={{ disabled: !url }} disabled={!url}
+              onPress={() => { if (url) void Linking.openURL(url).catch(() => undefined); }}
+              style={[styles.button, styles.linkButton, !url && styles.disabled]}>
+              <Text style={styles.buttonText}>{label || richString(node, "text") || t("message.richAnswer.open")}</Text>
+              <ExternalLink size={iconSize.sm} strokeWidth={iconStroke.regular} color={colors.textSecondary} accessible={false} />
+            </Pressable>
+          );
+        }
         if (Object.prototype.hasOwnProperty.call(node.props, "call"))
-          return <RichCallAction node={node} {...richCallPreview(node, values)} stateKey={stateKey} receiptKey={`${stateKey}:call:${id}`} ready={complete && !doc.issues} buttonTextStyle={styles.buttonText} />;
+          return <RichCallAction node={node} {...richCallPreview(node, values)} stateKey={stateKey} receiptKey={`${stateKey}:call:${id}${path}`} ready={complete && !doc.issues} buttonTextStyle={styles.buttonText} />;
         if (Object.prototype.hasOwnProperty.call(node.props, 'send'))
-          return <RichSendAction node={node} {...richSendPreview(node, values)} receiptKey={`${stateKey}:sent:${id}`} ready={complete && !doc.issues} buttonTextStyle={styles.buttonText} />;
-        return button(label || richString(node, "text"), () => apply(node));
+          return <RichSendAction node={node} {...richSendPreview(node, values)} receiptKey={`${stateKey}:sent:${id}${path}`} ready={complete && !doc.issues} buttonTextStyle={styles.buttonText} />;
+        return button(label || richString(node, "text"), () => apply(node, values));
       case "form":
         if (Object.prototype.hasOwnProperty.call(node.props, "call"))
-          return <View style={styles.stack}>{children}<RichCallAction node={node} {...richCallPreview(node, values)} stateKey={stateKey} receiptKey={`${stateKey}:call:${id}`} ready={complete && !doc.issues} buttonTextStyle={styles.buttonText} /></View>;
+          return <View style={styles.stack}>{children}<RichCallAction node={node} {...richCallPreview(node, values)} stateKey={stateKey} receiptKey={`${stateKey}:call:${id}${path}`} ready={complete && !doc.issues} buttonTextStyle={styles.buttonText} /></View>;
         if (Object.prototype.hasOwnProperty.call(node.props, 'send'))
-          return <View style={styles.stack}>{children}<RichSendAction node={node} {...richSendPreview(node, values)} receiptKey={`${stateKey}:sent:${id}`} ready={complete && !doc.issues} buttonTextStyle={styles.buttonText} /></View>;
+          return <View style={styles.stack}>{children}<RichSendAction node={node} {...richSendPreview(node, values)} receiptKey={`${stateKey}:sent:${id}${path}`} ready={complete && !doc.issues} buttonTextStyle={styles.buttonText} /></View>;
         return (
           <View style={styles.stack}>
             {children}
-            {label ? button(label, () => apply(node)) : null}
+            {label ? button(label, () => apply(node, values)) : null}
           </View>
         );
       case "details":
@@ -569,11 +612,35 @@ function RichDocumentView({
                 key={child}
                 style={selected !== child ? styles.hidden : undefined}
               >
-                {render(child, textStyle, childVisible(child))}
+                {render(child, textStyle, childVisible(child), values, path)}
               </View>
             ))}
           </View>
         );
+      }
+      case "repeat": {
+        const { items, as } = richRepeat(node, values);
+        if (!items.length) return label ? <Text style={styles.caption}>{richString(node, "empty") || label}</Text> : null;
+        return (
+          <View style={[styles.stack, styles.repeat]}>
+            {label ? <Text style={[styles.text, styles.medium]}>{label}</Text> : null}
+            {items.map((item, index) => {
+              const scope = richRepeatScope(values, as, item, index);
+              return (
+                <View key={index} style={styles.stack}>
+                  {node.children.map((child) => (
+                    <Fragment key={child}>{render(child, textStyle, visible, scope, `${path}#${index}`)}</Fragment>
+                  ))}
+                </View>
+              );
+            })}
+          </View>
+        );
+      }
+      case "annotate": {
+        const raw = richMediaSource(node, values);
+        return <RichAnnotate node={node} url={raw ? (resolveImageUrl ? resolveImageUrl(raw) : /^https?:\/\//i.test(raw) ? raw : null) : null}
+          value={values[bind]} onChange={(marks) => change(bind, richMarksValue(marks))} />;
       }
       case "badge":
         return (
@@ -587,6 +654,29 @@ function RichDocumentView({
           ? <Check size={iconSize.xs} strokeWidth={iconStroke.medium} color={colors.textSecondary} accessible={false} />
           : status === "failed" ? <X size={iconSize.xs} strokeWidth={iconStroke.medium} color={colors.statusError} accessible={false} />
           : status === "current" ? <View style={styles.stepDot} /> : null;
+        if (richString(node, "direction") === "row")
+          return (
+            <View style={styles.steps}>
+              {label ? <Text style={[styles.text, styles.medium]}>{label}</Text> : null}
+              <View style={styles.stepsRow}>
+                {steps.map((step, index) => (
+                  <View key={index} style={styles.stepColumn}
+                    accessible accessibilityLabel={`${step.label}, ${t(`message.richAnswer.step.${step.status}`)}${step.detail ? `, ${step.detail}` : ""}`}>
+                    <View style={styles.stepColumnRail}>
+                      <View style={[styles.stepRowLine, index === 0 && styles.transparent]} />
+                      <View style={[styles.stepMark, step.status === "done" && styles.stepDone,
+                        step.status === "current" && styles.stepCurrent, step.status === "failed" && styles.stepFailed]}>
+                        {mark(step.status)}
+                      </View>
+                      <View style={[styles.stepRowLine, index === steps.length - 1 && styles.transparent]} />
+                    </View>
+                    <Text numberOfLines={2} style={[styles.caption, styles.stepColumnLabel,
+                      step.status !== "pending" && { color: colors.textPrimary }]}>{step.label}</Text>
+                  </View>
+                ))}
+              </View>
+            </View>
+          );
         return (
           <View style={styles.steps}>
             {label ? <Text style={[styles.text, styles.medium]}>{label}</Text> : null}
@@ -629,7 +719,12 @@ function RichDocumentView({
                   return (
                     <View key={column.key} style={input ? styles.stack : styles.labelRow}>
                       <Text style={styles.caption}>{column.label}</Text>
-                      {!input ? <Text selectable style={[styles.text, styles.cellValue]}>{richDisplay(cell)}</Text>
+                      {!input ? (column.link && richSafeUrl(cellOf(row, column.link))
+                        ? <Text accessibilityRole="link" style={[styles.text, styles.cellValue, styles.link]}
+                            onPress={() => void Linking.openURL(richSafeUrl(cellOf(row, column.link!))!).catch(() => undefined)}>
+                            {richDisplay(cell) || richSafeUrl(cellOf(row, column.link))}
+                          </Text>
+                        : <Text selectable style={[styles.text, styles.cellValue]}>{richDisplay(cell)}</Text>)
                         : column.input === "select" ? (
                           <View style={styles.row}>
                             {column.options.map((option) => (
@@ -726,6 +821,23 @@ function RichDocumentView({
       {doc.issues ? (
         <Text style={styles.caption}>{t("message.richAnswer.incomplete")}</Text>
       ) : null}
+      {/* Full-screen view of a part marked `expand`: a sheet with its own close control. */}
+      {expanded ? <Modal visible animationType="slide" presentationStyle="pageSheet"
+        onRequestClose={() => setExpanded(null)}>
+        <View style={styles.sheet}>
+          <View style={styles.sheetHead}>
+            <Text style={[styles.text, styles.medium, styles.sheetTitle]} numberOfLines={1}>
+              {richString(doc.nodes.get(expanded.id) ?? { id: "", kind: "stack", props: {}, children: [] }, "label")}
+            </Text>
+            <Pressable accessibilityRole="button" onPress={() => setExpanded(null)} hitSlop={8} style={styles.sheetClose}>
+              <Text style={styles.buttonText}>{t("message.richAnswer.close")}</Text>
+            </Pressable>
+          </View>
+          <ScrollView contentContainerStyle={styles.sheetBody}>
+            {renderContent(expanded.id, {}, true, expanded.values, expanded.path)}
+          </ScrollView>
+        </View>
+      </Modal> : null}
     </View>
   );
 }
@@ -1082,6 +1194,22 @@ const makeStyles = (colors: ThemeColors) =>
       paddingHorizontal: spacing.lg,
     },
     hidden: { display: "none" },
+    transparent: { opacity: 0 },
+    repeat: { gap: spacing.lg },
+    link: { textDecorationLine: "underline" },
+    linkButton: { flexDirection: "row", alignItems: "center", gap: spacing.xs },
+    expandButton: { flexDirection: "row", alignItems: "center", gap: spacing.xs, alignSelf: "flex-end", minHeight: 44 },
+    sheet: { flex: 1, backgroundColor: colors.surface },
+    sheetHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: spacing.md,
+      paddingHorizontal: spacing.lg, paddingVertical: spacing.md, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
+    sheetTitle: { flex: 1 },
+    sheetClose: { minHeight: 44, justifyContent: "center" },
+    sheetBody: { padding: spacing.lg, gap: spacing.md },
+    stepsRow: { flexDirection: "row", alignItems: "flex-start" },
+    stepColumn: { flex: 1, minWidth: 0, alignItems: "center", gap: spacing.xs },
+    stepColumnRail: { flexDirection: "row", alignItems: "center", alignSelf: "stretch" },
+    stepRowLine: { flex: 1, height: StyleSheet.hairlineWidth, backgroundColor: colors.border },
+    stepColumnLabel: { textAlign: "center" },
     disabled: { opacity: 0.6 },
     medium: { fontWeight: fontWeight.medium },
     textarea: { borderRadius: radius.control, minHeight: 88, paddingVertical: spacing.sm, textAlignVertical: "top" },

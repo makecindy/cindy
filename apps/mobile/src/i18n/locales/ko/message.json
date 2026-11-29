@@ -510,7 +510,25 @@
       "current": "진행 중",
       "pending": "시작 전",
       "failed": "반려"
-    }
+    },
+    "expand": "전체 화면으로 보기",
+    "close": "닫기",
+    "annotate": {
+      "select": "선택",
+      "pan": "화면 이동",
+      "point": "점",
+      "box": "영역",
+      "brush": "브러시",
+      "arrow": "화살표",
+      "undo": "실행 취소",
+      "redo": "다시 실행",
+      "remove": "주석 삭제",
+      "zoomIn": "확대",
+      "zoomOut": "축소",
+      "fit": "창에 맞추기",
+      "imageUnavailable": "이 이미지를 표시할 수 없습니다."
+    },
+    "open": "링크 열기"
   },
   "usageCost": {
     "title": "비용 내역",

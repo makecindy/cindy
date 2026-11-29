@@ -511,7 +511,25 @@
       "current": "em curso",
       "pending": "não iniciado",
       "failed": "recusado"
-    }
+    },
+    "expand": "Ver em ecrã inteiro",
+    "close": "Fechar",
+    "annotate": {
+      "select": "Selecionar",
+      "pan": "Mover vista",
+      "point": "Ponto",
+      "box": "Caixa",
+      "brush": "Pincel",
+      "arrow": "Seta",
+      "undo": "Anular",
+      "redo": "Refazer",
+      "remove": "Eliminar marcação",
+      "zoomIn": "Ampliar",
+      "zoomOut": "Reduzir",
+      "fit": "Ajustar à vista",
+      "imageUnavailable": "Esta imagem não está disponível."
+    },
+    "open": "Abrir ligação"
   },
   "usageCost": {
     "title": "Detalhes dos custos",

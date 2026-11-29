@@ -510,7 +510,25 @@
       "current": "in progress",
       "pending": "not started",
       "failed": "failed"
-    }
+    },
+    "expand": "Open full view",
+    "close": "Close",
+    "annotate": {
+      "select": "Select",
+      "pan": "Move view",
+      "point": "Point",
+      "box": "Box",
+      "brush": "Brush",
+      "arrow": "Arrow",
+      "undo": "Undo",
+      "redo": "Redo",
+      "remove": "Delete mark",
+      "zoomIn": "Zoom in",
+      "zoomOut": "Zoom out",
+      "fit": "Fit to view",
+      "imageUnavailable": "This image isn't available."
+    },
+    "open": "Open link"
   },
   "usageCost": {
     "title": "Cost details",

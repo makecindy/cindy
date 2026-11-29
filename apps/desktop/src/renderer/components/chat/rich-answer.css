@@ -409,3 +409,182 @@
   align-self: flex-start;
   color: var(--rich-color, var(--text-secondary));
 }
+
+/* Horizontal steps: marks on one line joined by a rule; labels sit under each mark. */
+.rich-answer-steps[data-direction='row'] {
+  flex-direction: row;
+  align-items: flex-start;
+}
+.rich-answer-steps[data-direction='row'] li {
+  flex: 1 1 0;
+  min-width: 0;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding-bottom: 0;
+  gap: var(--space-1);
+}
+.rich-answer-steps[data-direction='row'] li:not(:last-child)::before {
+  left: calc(50% + 14px);
+  right: calc(-50% + 14px);
+  top: 11px;
+  bottom: auto;
+  border-left: 0;
+  border-top: 1px solid var(--border-default);
+}
+.rich-answer-steps[data-direction='row'] .rich-answer-step-body {
+  align-items: center;
+}
+@container (max-width: 480px) {
+  .rich-answer-steps[data-direction='row'] .rich-answer-step-body .rich-answer-caption {
+    display: none;
+  }
+}
+
+/* A repeat draws one block per list item; the answer chooses its own separators. */
+.rich-answer-repeat {
+  gap: var(--space-4);
+}
+
+.rich-answer-link {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+}
+
+/* Full-window view of a part marked `expand`. */
+.rich-answer-expandable {
+  position: relative;
+}
+.rich-answer-expand {
+  position: absolute;
+  top: 0;
+  right: 0;
+  opacity: 0;
+}
+.rich-answer-expandable:hover > .rich-answer-expand,
+.rich-answer-expand:focus-visible {
+  opacity: 1;
+}
+.rich-answer-expanded {
+  width: calc(100vw - 64px);
+  height: calc(100vh - 64px);
+  max-width: none;
+}
+.rich-answer-expanded-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding-bottom: var(--space-3);
+}
+.rich-answer-expanded-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+/* Image annotation. Marks use the text color over a surface halo so they read on any photo. */
+.rich-annotate {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  outline: none;
+}
+.rich-annotate:focus-visible .rich-annotate-stage {
+  border-color: var(--text-secondary);
+}
+.rich-annotate-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.rich-annotate-tools {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.rich-annotate-tools [aria-pressed='true'] {
+  border-color: var(--text-primary);
+}
+.rich-annotate-zoom {
+  min-width: 44px;
+  text-align: center;
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+.rich-annotate-stage {
+  position: relative;
+  height: 420px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xl);
+  background: var(--surface);
+  touch-action: none;
+  user-select: none;
+  cursor: crosshair;
+}
+.rich-annotate-stage[data-tool='pan'] {
+  cursor: grab;
+}
+.rich-annotate-stage[data-tool='select'] {
+  cursor: default;
+}
+.rich-answer-expanded-body .rich-annotate-stage {
+  height: calc(100vh - 200px);
+}
+.rich-annotate-image {
+  position: relative;
+  flex-shrink: 0;
+}
+.rich-annotate-image img,
+.rich-annotate-image svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.rich-annotate-image img {
+  object-fit: fill;
+  pointer-events: none;
+}
+.rich-annotate-image svg {
+  overflow: visible;
+}
+.rich-annotate-mark,
+.rich-annotate-mark line,
+.rich-annotate-mark polyline {
+  stroke: var(--text-primary);
+  stroke-width: 2px;
+  paint-order: stroke;
+  filter: drop-shadow(0 0 1.5px var(--surface));
+}
+circle.rich-annotate-mark {
+  fill: var(--text-primary);
+}
+.rich-annotate-mark[data-selected] {
+  stroke-width: 3px;
+}
+.rich-annotate-label {
+  position: absolute;
+  transform: translate(-50%, calc(-100% - 6px));
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-full);
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-default);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.rich-annotate-label[data-selected] {
+  border-color: var(--text-primary);
+}

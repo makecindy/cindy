@@ -23235,6 +23235,23 @@
       "current": "進行中",
       "pending": "未着手",
       "failed": "不承認"
+    },
+    "expand": "全画面で表示",
+    "close": "閉じる",
+    "annotate": {
+      "select": "選択",
+      "pan": "表示を移動",
+      "point": "点",
+      "box": "範囲",
+      "brush": "ブラシ",
+      "arrow": "矢印",
+      "undo": "元に戻す",
+      "redo": "やり直す",
+      "remove": "注釈を削除",
+      "zoomIn": "拡大",
+      "zoomOut": "縮小",
+      "fit": "ウィンドウに合わせる",
+      "imageUnavailable": "この画像は表示できません。"
     }
   },
   "setupMigration": {

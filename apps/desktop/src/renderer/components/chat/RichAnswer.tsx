@@ -14,7 +14,10 @@ import {
   Star,
   Plus,
   X,
+  Maximize2,
+  ExternalLink,
 } from 'lucide-react';
+import * as Dialog from '@radix-ui/react-dialog';
 import {
   Fragment,
   cloneElement,
@@ -67,7 +70,16 @@ import {
   type RichNode,
   type RichPalette,
   richNumberInput,
+  richRepeat,
+  richRepeatScope,
+  richOpenTarget,
+  richSafeUrl,
+  richMediaSource,
+  richMarksValue,
+  type RichValues,
 } from '@cindy/maker-shared/rich-answer';
+import { RichAnnotate, type RichImageResolver } from './RichAnnotate';
+import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { useAuth } from '@/contexts/AuthContext';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -163,6 +175,42 @@ const STEP_ICONS: Record<RichStepStatus, ReactNode> = {
   failed: <X size={12} strokeWidth={2.25} aria-hidden="true" />,
 };
 
+/** A part the answer marks `expand:true` can open over the window. It is a viewer: Esc,
+ * the close button or a click outside closes it (DESIGN.md §4 Dialog & Modal, media viewers). */
+function RichExpandable({ label, body, children }: { label: string; body: () => ReactNode; children: ReactNode }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="rich-answer-expandable">
+      {children}
+      <Dialog.Root open={open} onOpenChange={setOpen}>
+        <Dialog.Trigger asChild>
+          <Button type="button" variant="secondary" tone="quiet" size="md" compact className="rich-answer-expand"
+            aria-label={t('richAnswer.expand')} title={t('richAnswer.expand')}>
+            <Maximize2 size={14} aria-hidden="true" />
+          </Button>
+        </Dialog.Trigger>
+        <Dialog.Portal>
+          <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" style={WINDOW_DRAG_STYLE}>
+            <Dialog.Content className="modal-panel rich-answer-expanded fixed inset-0 z-modal m-auto flex flex-col p-4"
+              style={WINDOW_NO_DRAG_STYLE} aria-describedby={undefined}>
+              <div className="rich-answer-expanded-head">
+                <Dialog.Title className="rich-answer-heading">{label}</Dialog.Title>
+                <Dialog.Close asChild>
+                  <Button type="button" variant="secondary" tone="quiet" size="md" compact aria-label={t('richAnswer.close')} title={t('richAnswer.close')}>
+                    <X size={14} aria-hidden="true" />
+                  </Button>
+                </Dialog.Close>
+              </div>
+              <div className="rich-answer rich-answer-expanded-body">{open && body()}</div>
+            </Dialog.Content>
+          </Dialog.Overlay>
+        </Dialog.Portal>
+      </Dialog.Root>
+    </div>
+  );
+}
+
 function RichSendAction({ node, text, issue, receiptKey, ready, style }: {
   node: RichNode; text?: string; issue?: RichSendIssue; receiptKey: string; ready: boolean;
   style?: CSSProperties;
@@ -190,11 +238,14 @@ export function RichAnswer({
   stateKey,
   renderMarkdown,
   renderMedia,
+  resolveImage,
 }: {
   source: string;
   complete: boolean;
   stateKey: string;
   renderMedia?: (node: RichNode) => ReactNode;
+  /** Resolves an answer image source the same way Markdown images are resolved. */
+  resolveImage?: RichImageResolver;
   renderMarkdown: (source: string, id: string) => ReactNode;
 }) {
   const { user } = useAuth();
@@ -206,6 +257,7 @@ export function RichAnswer({
       stateKey={`${user?.id ?? 'signed-out'}:${stateKey}`}
       renderMarkdown={renderMarkdown}
       renderMedia={renderMedia}
+      resolveImage={resolveImage}
     />
   );
 }
@@ -215,11 +267,13 @@ function RichAnswerDocument({
   stateKey,
   renderMarkdown,
   renderMedia,
+  resolveImage,
 }: {
   source: string;
   complete: boolean;
   stateKey: string;
   renderMedia?: (node: RichNode) => ReactNode;
+  resolveImage?: RichImageResolver;
   renderMarkdown: (source: string, id: string) => ReactNode;
 }) {
   const { t } = useTranslation();
@@ -235,15 +289,19 @@ function RichAnswerDocument({
       void memory.flush();
     };
   }, []);
-  const values = richResolvedValues(doc, edited);
+  const rootValues = richResolvedValues(doc, edited);
   const change = (key: string, v: RichData) => memory.set(stateKey, { [key]: v });
-  const awaited = richAwaitedResults(doc, values);
-  const apply = (node: RichNode) => memory.set(stateKey, richAction(node, values));
-  const render = (id: string): ReactNode => {
+  const awaited = richAwaitedResults(doc, rootValues);
+  const apply = (node: RichNode, values: RichValues) => memory.set(stateKey, richAction(node, values));
+  // `values` carries a repeat item's scope; `path` keeps per-item click receipts apart.
+  const render = (id: string, values: RichValues = rootValues, path = ''): ReactNode => {
     const node = doc.nodes.get(id);
     if (!node) return null;
-    const result = renderContent(id),
-      visual = richVisualStyle(node, palette);
+    const content = renderContent(id, values, path);
+    const result = node.props.expand === true && isValidElement(content)
+      ? <RichExpandable label={richString(node, 'label')} body={() => renderContent(id, values, path)}>{content}</RichExpandable>
+      : content;
+    const visual = richVisualStyle(node, palette);
     if (!isValidElement(result) || !Object.keys(visual).length) return result;
     const element = result as ReactElement<{ style?: CSSProperties }>;
     const media = ['image', 'video', 'audio'].includes(node.kind);
@@ -272,7 +330,7 @@ function RichAnswerDocument({
       } as CSSProperties,
     });
   };
-  const renderContent = (id: string): ReactNode => {
+  const renderContent = (id: string, values: RichValues, path: string): ReactNode => {
     const node = doc.nodes.get(id);
     if (!node) return null;
     const imageSource = node.kind === 'image' ? richString(node, 'src').trim() : '';
@@ -301,16 +359,21 @@ function RichAnswerDocument({
       );
     const bind = richString(node, 'bind', id),
       label = richString(node, 'label');
-    const children = node.children.map((child) => <Fragment key={child}>{render(child)}</Fragment>);
-    if (['image', 'video', 'audio'].includes(node.kind) && renderMedia)
+    const children = node.children.map((child) => <Fragment key={child}>{render(child, values, path)}</Fragment>);
+    if (['image', 'video', 'audio'].includes(node.kind) && renderMedia) {
+      // A source read from data (e.g. a plugin's processed image) renders once it resolves.
+      const dynamic = node.props.src !== null && typeof node.props.src === 'object';
+      const src = dynamic ? richMediaSource(node, values) : null;
+      if (dynamic && !src) return null;
       return (
         <div className="rich-answer-content rich-answer-media">
-          {renderMedia(node)}
+          {renderMedia(dynamic ? { ...node, props: { ...node.props, src } } : node)}
           {richString(node, 'caption') && (
             <div className="rich-answer-caption">{richString(node, 'caption')}</div>
           )}
         </div>
       );
+    }
     const md = richMarkdown(node);
     if (md !== null)
       return (
@@ -468,9 +531,12 @@ function RichAnswerDocument({
               value={String(values[bind] ?? '')}
               onChange={(event) => change(bind, event.target.value)}
             >
-              <option value="" disabled>
-                {richString(node, 'placeholder', label)}
-              </option>
+              {/* An "" option (e.g. "All" for a filter) is a real choice, so no placeholder then. */}
+              {!richOptions(node).some((option) => option.value === '') && (
+                <option value="" disabled>
+                  {richString(node, 'placeholder', label)}
+                </option>
+              )}
               {richOptions(node).map((option) => (
                 <option key={option.value} value={option.value}>
                   {option.label}
@@ -480,26 +546,36 @@ function RichAnswerDocument({
           </label>
         );
       case 'button':
+        if (Object.prototype.hasOwnProperty.call(node.props, 'open')) {
+          const url = richOpenTarget(node, values);
+          return (
+            <Button type="button" variant="secondary" tone="quiet" disabled={!url} title={url}
+              onClick={() => { if (url) void window.electronAPI.openExternal(url); }}>
+              {label || richString(node, 'text')}
+              <ExternalLink size={14} aria-hidden="true" />
+            </Button>
+          );
+        }
         if (Object.prototype.hasOwnProperty.call(node.props, 'call'))
-          return <RichCallAction node={node} {...richCallPreview(node, values)} stateKey={stateKey} receiptKey={`${stateKey}:call:${id}`} ready={complete && !doc.issues} />;
+          return <RichCallAction node={node} {...richCallPreview(node, values)} stateKey={stateKey} receiptKey={`${stateKey}:call:${id}${path}`} ready={complete && !doc.issues} />;
         if (Object.prototype.hasOwnProperty.call(node.props, 'send'))
-          return <RichSendAction node={node} {...richSendPreview(node, values)} receiptKey={`${stateKey}:sent:${id}`} ready={complete && !doc.issues} />;
+          return <RichSendAction node={node} {...richSendPreview(node, values)} receiptKey={`${stateKey}:sent:${id}${path}`} ready={complete && !doc.issues} />;
         return (
-          <Button type="button" variant="secondary" tone="quiet" onClick={() => apply(node)}>
+          <Button type="button" variant="secondary" tone="quiet" onClick={() => apply(node, values)}>
             {label || richString(node, 'text')}
           </Button>
         );
       case 'form':
         if (Object.prototype.hasOwnProperty.call(node.props, 'call'))
-          return <div className="rich-answer-layout rich-answer-stack">{children}<RichCallAction node={node} {...richCallPreview(node, values)} stateKey={stateKey} receiptKey={`${stateKey}:call:${id}`} ready={complete && !doc.issues} /></div>;
+          return <div className="rich-answer-layout rich-answer-stack">{children}<RichCallAction node={node} {...richCallPreview(node, values)} stateKey={stateKey} receiptKey={`${stateKey}:call:${id}${path}`} ready={complete && !doc.issues} /></div>;
         if (Object.prototype.hasOwnProperty.call(node.props, 'send'))
-          return <div className="rich-answer-layout rich-answer-stack">{children}<RichSendAction node={node} {...richSendPreview(node, values)} receiptKey={`${stateKey}:sent:${id}`} ready={complete && !doc.issues} /></div>;
+          return <div className="rich-answer-layout rich-answer-stack">{children}<RichSendAction node={node} {...richSendPreview(node, values)} receiptKey={`${stateKey}:sent:${id}${path}`} ready={complete && !doc.issues} /></div>;
         return (
           <form
             className="rich-answer-layout rich-answer-stack"
             onSubmit={(event) => {
               event.preventDefault();
-              apply(node);
+              apply(node, values);
             }}
           >
             {children}
@@ -545,12 +621,32 @@ function RichAnswerDocument({
             </div>
             {node.children.map((child) => (
               <div key={child} role="tabpanel" hidden={selected !== child}>
-                {render(child)}
+                {render(child, values, path)}
               </div>
             ))}
           </div>
         );
       }
+      case 'repeat': {
+        const { items, as } = richRepeat(node, values);
+        if (!items.length) return label ? <p className="rich-answer-caption">{richString(node, 'empty') || label}</p> : null;
+        return (
+          <div data-rich-node={id} className="rich-answer-layout rich-answer-stack rich-answer-repeat">
+            {label && <div className="rich-answer-caption">{label}</div>}
+            {items.map((item, index) => {
+              const scope = richRepeatScope(values, as, item, index);
+              return (
+                <div key={index} className="rich-answer-layout rich-answer-stack rich-answer-repeat-item">
+                  {node.children.map((child) => <Fragment key={child}>{render(child, scope, `${path}#${index}`)}</Fragment>)}
+                </div>
+              );
+            })}
+          </div>
+        );
+      }
+      case 'annotate':
+        return <RichAnnotate node={node} src={richMediaSource(node, values)} value={values[bind]} resolveImage={resolveImage}
+          onChange={(marks) => change(bind, richMarksValue(marks))} />;
       case 'badge':
         return <Badge size="md" className="rich-answer-badge">{richLabel(node, values)}</Badge>;
       case 'steps': {
@@ -558,7 +654,7 @@ function RichAnswerDocument({
         return (
           <figure className="rich-answer-steps-figure">
             {label && <figcaption>{label}</figcaption>}
-            <ol className="rich-answer-steps">
+            <ol className="rich-answer-steps" data-direction={richString(node, 'direction') === 'row' ? 'row' : undefined}>
               {steps.map((step, index) => (
                 <li key={index} data-status={step.status} aria-current={step.status === 'current' ? 'step' : undefined}>
                   <span className="rich-answer-step-mark">{STEP_ICONS[step.status]}</span>
@@ -605,7 +701,12 @@ function RichAnswerDocument({
                       const input = editable && column.input && !computed.has(column.key);
                       return (
                         <td key={column.key} data-label={column.label} data-numeric={numeric.has(column.key) || undefined}>
-                          {!input ? richDisplay(cell) : column.input === 'select' ? (
+                          {!input ? (column.link && richSafeUrl(cellOf(row, column.link))
+                            ? <a href={richSafeUrl(cellOf(row, column.link))} className="rich-answer-link"
+                                onClick={(event) => { event.preventDefault(); void window.electronAPI.openExternal(richSafeUrl(cellOf(row, column.link!))!); }}>
+                                {richDisplay(cell) || richSafeUrl(cellOf(row, column.link))}
+                              </a>
+                            : richDisplay(cell)) : column.input === 'select' ? (
                             <select className="rich-answer-select" aria-label={column.label} value={richDisplayValue(cell)}
                               onChange={(event) => setCell(index, column.key, event.target.value)}>
                               <option value="" disabled>{column.label}</option>

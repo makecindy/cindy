@@ -510,7 +510,25 @@
       "current": "進行中",
       "pending": "未開始",
       "failed": "未通過"
-    }
+    },
+    "expand": "全螢幕檢視",
+    "close": "關閉",
+    "annotate": {
+      "select": "選取",
+      "pan": "移動畫面",
+      "point": "標點",
+      "box": "框選",
+      "brush": "畫筆",
+      "arrow": "箭頭",
+      "undo": "復原",
+      "redo": "重做",
+      "remove": "刪除標註",
+      "zoomIn": "放大",
+      "zoomOut": "縮小",
+      "fit": "符合視窗",
+      "imageUnavailable": "這張圖片無法顯示。"
+    },
+    "open": "開啟連結"
   },
   "usageCost": {
     "title": "費用明細",
