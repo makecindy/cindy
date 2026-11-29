@@ -21,6 +21,31 @@
       "completed": "결과를 받았습니다"
     }
   },
+  "piSubagentControl": {
+    "open": "Subagent 제어",
+    "title": "하위 에이전트",
+    "loading": "하위 에이전트 불러오는 중…",
+    "unavailable": "하위 에이전트 기록을 사용할 수 없습니다",
+    "loadFailed": "하위 에이전트를 불러올 수 없습니다",
+    "refreshFailed": "하위 에이전트를 불러올 수 없습니다",
+    "overview": "개요",
+    "message": "지시 보내기",
+    "status": {
+      "running": "실행 중",
+      "completed": "완료됨",
+      "failed": "실패",
+      "stopped": "중지됨",
+      "queued": "대기 중"
+    },
+    "resumeHint": "이 하위 에이전트 계속하기…",
+    "followUpHint": "후속 지시를 보내세요 — 완료된 결과는 덮어쓰지 않습니다…",
+    "resume": "하위 에이전트 재개",
+    "followUp": "후속 지시 추가",
+    "steer": "현재 도구 완료 후 수정",
+    "stop": "이 작업 중지",
+    "upgrade": "원격 기기의 앱 버전이 오래되어 원격 세션에서 이 명령을 사용할 수 없습니다. 해당 기기의 {{appName}}를 업데이트해 주세요.",
+    "controlFailed": "지시를 전달하지 못했습니다. 하위 에이전트를 계속 사용할 수 있는지 확인한 후 다시 시도하세요."
+  },
   "renderer": {
     "sourceLocalApp": "로컬 앱 “{{name}}”에서 전송",
     "sourceLocalAppId": "앱 ID: {{id}}",

@@ -21,6 +21,31 @@
       "completed": "結果を受信しました"
     }
   },
+  "piSubagentControl": {
+    "open": "Subagent を操作",
+    "title": "サブエージェント",
+    "loading": "サブエージェントを読み込み中…",
+    "unavailable": "サブエージェント履歴を利用できません",
+    "loadFailed": "サブエージェントを読み込めませんでした",
+    "refreshFailed": "サブエージェントを読み込めませんでした",
+    "overview": "概要",
+    "message": "指示を送る",
+    "status": {
+      "running": "実行中",
+      "completed": "完了",
+      "failed": "失敗",
+      "stopped": "停止済み",
+      "queued": "待機中"
+    },
+    "resumeHint": "このサブエージェントを続行…",
+    "followUpHint": "フォローアップを送る — 完了した結果は上書きされません…",
+    "resume": "サブエージェントを再開",
+    "followUp": "フォローアップを追加",
+    "steer": "現在のツール完了後に修正",
+    "stop": "このタスクを停止",
+    "upgrade": "リモートデバイスのアプリのバージョンが古いため、リモートセッションでこのコマンドは使用できません。対象デバイスの {{appName}} をアップデートしてください。",
+    "controlFailed": "指示を送信できませんでした。サブエージェントが利用可能か確認して再試行してください。"
+  },
   "renderer": {
     "sourceLocalApp": "ローカルアプリ「{{name}}」から送信",
     "sourceLocalAppId": "アプリ ID：{{id}}",

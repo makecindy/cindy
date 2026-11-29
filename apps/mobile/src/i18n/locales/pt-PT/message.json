@@ -21,6 +21,31 @@
       "completed": "Resultado recebido"
     }
   },
+  "piSubagentControl": {
+    "open": "Controlar Subagent",
+    "title": "Subagent",
+    "loading": "A carregar Subagents…",
+    "unavailable": "O histórico de Subagents está indisponível",
+    "loadFailed": "Não foi possível carregar os Subagents",
+    "refreshFailed": "Não foi possível carregar os Subagents",
+    "overview": "Visão geral",
+    "message": "Enviar orientação",
+    "status": {
+      "running": "Em execução",
+      "completed": "Concluído",
+      "failed": "Falhou",
+      "stopped": "Parado",
+      "queued": "Em fila"
+    },
+    "resumeHint": "Continuar este Subagent…",
+    "followUpHint": "Colocar seguimento em fila — o resultado devolvido mantém-se intacto…",
+    "resume": "Retomar Subagent",
+    "followUp": "Colocar seguimento em fila",
+    "steer": "Orientar após as ferramentas atuais",
+    "stop": "Parar esta tarefa",
+    "upgrade": "A versão da aplicação no dispositivo remoto é demasiado antiga para suportar este comando em sessões remotas. Atualize {{appName}} nesse dispositivo.",
+    "controlFailed": "Não foi possível entregar a instrução. Verifique se o Subagent ainda está disponível e tente novamente."
+  },
   "renderer": {
     "sourceLocalApp": "Enviado pela aplicação local «{{name}}»",
     "sourceLocalAppId": "ID da aplicação: {{id}}",

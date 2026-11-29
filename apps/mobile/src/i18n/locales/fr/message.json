@@ -21,6 +21,31 @@
       "completed": "Résultat reçu"
     }
   },
+  "piSubagentControl": {
+    "open": "Contrôler le Subagent",
+    "title": "Sous-Agent",
+    "loading": "Chargement des sous-Agents…",
+    "unavailable": "Historique des sous-Agents indisponible",
+    "loadFailed": "Impossible de charger les sous-Agents",
+    "refreshFailed": "Impossible de charger les sous-Agents",
+    "overview": "Vue d'ensemble",
+    "message": "Envoyer une consigne",
+    "status": {
+      "running": "En cours",
+      "completed": "Terminé",
+      "failed": "Échec",
+      "stopped": "Arrêté",
+      "queued": "En file d'attente"
+    },
+    "resumeHint": "Poursuivre ce sous-Agent…",
+    "followUpHint": "Mettre une suite en file (le résultat renvoyé reste intact)…",
+    "resume": "Reprendre le sous-Agent",
+    "followUp": "Mettre une suite en file",
+    "steer": "Réorienter après les outils en cours",
+    "stop": "Arrêter cette tâche",
+    "upgrade": "La version de l'application sur l'appareil distant est trop ancienne pour prendre en charge cette commande dans les sessions à distance. Veuillez mettre à jour {{appName}} sur cet appareil.",
+    "controlFailed": "Impossible de transmettre la consigne. Vérifiez que le sous-Agent est toujours disponible, puis réessayez."
+  },
   "renderer": {
     "sourceLocalApp": "Envoyé par l'app locale « {{name}} »",
     "sourceLocalAppId": "ID de l'app : {{id}}",
