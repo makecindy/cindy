@@ -52,6 +52,8 @@
   "notConnected": "未連",
   "loadFailed": "法器之資未能載，請稍後再試。",
   "actionFailed": "此舉未竟，請察連線後再試。",
+  "reinstallCleanupPending": "此法器尚未卸畢，請稍後再納",
+  "reinstallStartupCleanupPending": "此法器尚未卸畢。Cindy 下次啟動時續理，清畢可復納",
   "noResults": "無相合之法器。",
   "noPlugins": "此機尚未納法器。",
   "noComputer": "連一機，以用其所納之法器。",
