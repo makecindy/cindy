@@ -1914,9 +1914,30 @@ it('rechecks plugin defaults for the same task on every request without resettin
   expect(f.deps.setModel).toHaveBeenCalledTimes(3);
 });
 
+// #13866: tasks.setModel can change route ownership with identical concrete fields.
+// Existing plugin-default tests only changed model/provider/effort fields. Tier: unit.
+it('applies a different default smart route even when the concrete model matches', async () => {
+  const f = fixture();
+  const task = await f.create();
+  const modelGroup = 'route:new';
+  let binding = 'route:old';
+  f.deps.readModelGroupId = () => binding;
+  f.deps.readModelPreference = () => ({ ...f.route, modelGroup });
+  f.deps.resolveRoute = async () => ({ ...f.route, modelGroup });
+  f.deps.setModel = async (_, route, assertCurrent) => {
+    await assertCurrent();
+    binding = route.modelGroup!;
+    return { status: 'applied' };
+  };
+  const request = { taskId: task.taskId, expectedRevision: task.revision, route: 'plugin-default' as const };
+  expect((await f.service.setModel('p', request)).status).toBe('applied');
+  expect(binding).toBe(modelGroup);
+  expect((await f.service.setModel('p', request)).status).toBe('unchanged');
+});
+
 it.each([
   { model: 'new-model' }, { providerId: 'new-provider' },
-  { agentKind: 'pi' as const }, { effort: 'low' }, { fastMode: true },
+  { agentKind: 'pi' as const }, { effort: 'low' }, { fastMode: true }, { modelGroup: 'route:other' },
 ])('rejects preferences changed during async route admission: %j', async patch => {
   const f = fixture(), task = await f.create();
   const preference = { ...f.route };

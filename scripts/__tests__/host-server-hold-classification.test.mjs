@@ -31,6 +31,7 @@ test('every path server.mjs answers itself is classified for a desktop hold', ()
     'startsWith:HOST_IPC_PATH_PREFIX': 'none: the bound IPC channels read only (ipc-bindings)',
     '/chat': 'refused: a new task at the entry check before it is created; input to an existing task by the queue',
     '/control/remote': 'refused for enable and Agent-Net on/off; exception for disable and revoke; status reads',
+    '/control/telegram': 'refused: every action, list included, refuses with the hold reason (telegram.ts control → assertCurrent → assertWritable)',
     '/control/stop': 'exception: stopping finishes accepted work (queue drain, usage, error rows)',
     '/control/attachment': 'none', HOST_IPC_MANIFEST_PATH: 'none', '/control/platform': 'none',
     '/web/pair': 'none', '/web/session': 'none', '/events': 'none', '/health': 'none', '/me': 'none',
@@ -54,6 +55,8 @@ test('main binds all four profile writers and the installed memory MCP provider 
   assert.ok(/const runtimePluginSettings = profileServices\.plugins\(/.test(main), 'task plugin settings');
   assert.ok(!/\bcreateHost(?:ToolService|MemoryManager|MemoryMcpProviders|ProjectInfoUpdate|RuntimePluginSettings)\s*\(/.test(main),
     'main must obtain profile writers from the bound services');
-  const uninstall = main.match(/onUninstallSourceState:\s*async fromPart => \{([\s\S]*?)\n    \},/)?.[1] ?? '';
-  assert.match(uninstall, /await current\.cleanupUninstalledSource\(fromPart\)/, 'uninstall must use the scoped cleanup lease');
+  const uninstall = main.match(/onUninstallSourceState:\s*async \(fromPart, context\) => \{([\s\S]*?)\n    \},/)?.[1] ?? '';
+  assert.match(uninstall, /current\?\.manager !== ownerPluginManager/, 'uninstall must use the original plugin manager');
+  assert.match(uninstall, /return current\.cleanupUninstalledSource\(fromPart, context\)/,
+    'uninstall must pass the scoped cleanup result back to journal recovery');
 });

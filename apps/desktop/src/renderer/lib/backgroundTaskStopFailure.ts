@@ -9,20 +9,26 @@
  */
 
 import type { TFunction } from 'i18next';
-
-import { isTransientRemoteError } from '@/features/device-link/refreshRemoteSessions';
+import { isRemoteSubagentControlUpdateRequired, remoteSubagentStopFailureKind } from '@cindy/maker-shared/agent-task';
 import { extractIpcError } from '@/utils/ipcError';
 
 import { toast } from './toast';
 
-export function reportBackgroundTaskStopFailure(error: unknown, t: TFunction, scope?: 'task' | 'workflow' | 'workflow-agent'): void {
-  const code = extractIpcError(error)?.code;
-  if (code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED' || (scope === 'workflow-agent' && code === 'UNSUPPORTED_CAPABILITY')) {
+export const isRemoteControlUpdateRequired = isRemoteSubagentControlUpdateRequired;
+
+export function reportBackgroundTaskStopFailure(
+  error: unknown,
+  t: TFunction,
+  scope?: 'task' | 'workflow' | 'workflow-agent',
+): void {
+  const kind = remoteSubagentStopFailureKind(error);
+  const workflowStopUnsupported =
+    scope === 'workflow-agent' && extractIpcError(error)?.code === 'UNSUPPORTED_CAPABILITY';
+  if (kind === 'unsupported' || workflowStopUnsupported) {
     toast.warning(t('chat.backgroundActivity.remoteStopUnsupported'));
     return;
   }
-  const message = error instanceof Error ? error.message : String(error);
-  if (isTransientRemoteError(message) || code === 'DEVICE_LINK_BUSY') {
+  if (kind === 'unreachable') {
     toast.warning(t('chat.backgroundActivity.remoteStopUnreachable'));
   }
 }

@@ -244,7 +244,19 @@ export function providerGroupFailureSignals(error: unknown): InterruptedTurnErro
   if (error instanceof Error) {
     const code = (error as { code?: unknown }).code;
     const message = error.message || (typeof code === 'string' ? `[${code}]` : '');
-    return { message, ...(error instanceof AgentNotAuthenticatedError ? { sdkError: 'authentication_failed' } : {}) };
+    // Native send can reject with the same structured limit/rejection fields as a terminal event.
+    // Error.message is non-enumerable. Keep classifier inputs without copying arbitrary error details.
+    const detail = error as Error & InterruptedTurnErrorSignals;
+    return {
+      message,
+      ...(typeof detail.sdkError === 'string' ? { sdkError: detail.sdkError } : {}),
+      ...(typeof detail.codexErrorInfo === 'string' ? { codexErrorInfo: detail.codexErrorInfo } : {}),
+      ...(typeof detail.reason === 'string' ? { reason: detail.reason } : {}),
+      ...(typeof detail.errorStatus === 'number' ? { errorStatus: detail.errorStatus } : {}),
+      ...(detail.usageLimit === true ? { usageLimit: true } : {}),
+      ...(typeof detail.usageResetAt === 'number' ? { usageResetAt: detail.usageResetAt } : {}),
+      ...(error instanceof AgentNotAuthenticatedError ? { sdkError: 'authentication_failed' } : {}),
+    };
   }
   if (typeof error === 'string') return { message: error };
   if (error && typeof error === 'object') return error as InterruptedTurnErrorSignals;
