@@ -34,6 +34,7 @@ import { mapMembershipToAuthUser, type User as AccountUser } from '../../desktop
 import { resolveSessionDevice, canRegisterHostDevice } from './auth/device-identity.mjs';
 import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.js';
 import { createHostDeviceLink } from './device-link.js';
+import { createHostCompanionEntry } from './agent/companion-entry.js';
 import { nodeSshAccessMachine } from './ssh-access.js';
 import { AGENT_NET_UDP_PORT_ENV, parseAgentNetUdpPort } from '../../desktop/src/main/device-link/agentNetStunDiscovery.js';
 import { createHostSessionHandoff } from './agent/session-handoff.js';
@@ -2596,7 +2597,7 @@ async function setSessionExtraDirs(sessionId: string, requestedDirs: string[]): 
 
 function startDeviceLink(): void {
   if (deviceLink) return;
-  const endpoint = readAuthEndpoints(account.realm === 'cn' ? 'cn' : 'global').deviceLinkApiBaseUrl;
+  const endpoint = readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').deviceLinkApiBaseUrl;
   if (!endpoint) throw new Error('The endpoint manifest does not contain a Device Link relay');
   const worktree = createHostWorktreeLifecycle(profileDir);
   if (!inputQueue.profileHoldReason()) {
@@ -2611,6 +2612,20 @@ function startDeviceLink(): void {
     broadcastCreated: sessionDraftPorts.emitSessionCreated,
   });
   deviceLink = createHostDeviceLink({
+    companionEntry: createHostCompanionEntry({
+      selfDeviceId: () => remoteIdentityReady ? currentDeviceId : null,
+      profileHoldGeneration: inputQueue.profileHoldGeneration,
+      profileHeld: inputQueue.isHeldForDesktop,
+      request: (route, signal) => {
+        const baseUrl = () => {
+          const base = readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').chatApiBaseUrl;
+          if (!base) throw new Error('Chat Server endpoint is unavailable');
+          return base;
+        };
+        return serverApi(`/v1${route}`, { baseUrl, cache: 'no-store', redactErrorDetails: true,
+          logLabel: '/v1/companion-identity', timeoutMs: 10_000, signal });
+      },
+    }),
     sessionHandoff,
     getOrca: () => orca,
     piSubagent: piSubagentControl,

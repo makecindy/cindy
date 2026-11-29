@@ -15333,7 +15333,7 @@
           },
           "auto": {
             "label": "自審",
-            "description": "Agent 自斷何事須確認；其請權限，由君定之。"
+            "description": "Agent 自斷其事，所請權限由 AI 模型裁可；必要時仍請君確認。"
           },
           "plan": {
             "label": "謀定模式",
@@ -23814,6 +23814,8 @@
     "verifyAccountAria": "於瀏覽器中驗 {{name}}",
     "verifyAccountDetail": "服務方請先於瀏覽器中驗此號，方可用之。驗畢返 Cindy，即見其餘額。",
     "loginIdentityMismatch": "所登非所選帳號。請重登，選此列所示帳號。",
+    "loginSignedInAs": "登入帳號不符 · 今為 {{identity}}",
+    "loginSignedInElsewhere": "命令列猶登他號，重登不能易之。請先於命令列登出，復點「重登」；另增之號，可移出而復增。",
     "unassigned": "帳號待定",
     "boundUnavailable": "帳號已不可用",
     "providerManagedAuth": "Codex 目前供方未提供 ChatGPT 帳號資訊。請於新增供方時選「$t(subscriptionAccounts.signIn.anotherAccount)」，另用獨立目錄",

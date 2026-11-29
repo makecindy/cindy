@@ -16,7 +16,9 @@
  *      与 fetch 共享 NET_TOTAL_BUDGET_MS 一个总预算,离线最坏回退耗时以其为上限。
  *   4. 本地存在 <remote>/<默认分支> ref → 用它作 sourceBranch;fetch 未成功时先比较
  *      提交祖先关系,该 ref 已落后于 fallback(本地分支领先,如有未推送提交)则保留
- *      fallback,保证回退基底永远不比旧行为更旧;无该 ref 时回退 fallback。
+ *      fallback,保证回退基底永远不比旧行为更旧;无该 ref 时回退 fallback。fetch 成功
+ *      也不等于远端有新提交:主仓正好检出默认分支、且它严格领先刚 fetch 的远端 ref
+ *      (本地有未推送提交)时同样保留 fallback,否则会用更旧的远端 ref 静默绕过这些提交。
  */
 import { gitExec, KILL_CLEANUP_BUDGET_MS, type GitExecOpts } from './gitExec';
 import { createLogger } from '../logger';
@@ -43,9 +45,10 @@ export interface FreshSourceResolution {
   /** 建 worktree 用的 sourceBranch(commit-ish,如 `refs/remotes/upstream/main`
    * 完整远端引用,避免与同名本地分支歧义;回退时为 fallback)。 */
   sourceBranch: string;
-  /** true = 基于刚 fetch 成功的远端默认分支。 */
+  /** true = 基底不落后于远端默认分支:基于刚 fetch 成功的远端 ref,或本地默认分支
+   * 已包含该远端 ref(见 reason=local-default-ahead-of-remote)。 */
   fetched: boolean;
-  /** 非 fetched 时的原因,用于日志/排障。 */
+  /** 基底来源说明,用于日志/排障:非 fetched 时的回退原因,或 fetched 但取自本地默认分支。 */
   reason?: string;
 }
 
@@ -141,7 +144,20 @@ export async function resolveFreshSourceBranch(
       baseRepo,
     )) !== null
   ) {
-    if (fetched) return { sourceBranch: remoteRef, fetched: true };
+    if (fetched) {
+      // fetch 成功不代表远端有新提交:远端默认分支没动时 fetch 同样成功。主仓正好检出
+      // 默认分支本身、且它严格领先刚 fetch 的远端 ref(本地有未推送提交)时,用 remoteRef
+      // 会静默丢掉这些提交——与 fetch 失败分支同一判据,保留 fallback。停在 feature 分支
+      // 时 fallback !== defaultBranch,照旧用远端 ref,不影响多人协作/PR 工作流。
+      if (
+        fallback === defaultBranch &&
+        (await tryGit(['merge-base', '--is-ancestor', remoteRef, fallback], baseRepo)) !== null
+      ) {
+        // 同提交时两者等价,继续用本地分支名即可;fetched 仍为 true,基底没有落后远端。
+        return { sourceBranch: fallback, fetched: true, reason: 'local-default-ahead-of-remote' };
+      }
+      return { sourceBranch: remoteRef, fetched: true };
+    }
     // fetch 未成功时 remoteRef 可能陈旧:若它已是 fallback 的祖先(本地分支不落后于
     // 它,如本地 main 有未推送提交而 origin/main 较旧),用它会丢 fallback 上的提交,
     // 比旧行为还旧——此时保留 fallback。分叉或远端领先(非祖先)才值得用 stale ref。
