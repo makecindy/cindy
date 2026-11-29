@@ -161,7 +161,7 @@ test('startup retries an interrupted explicit uninstall without deleting library
   const manager = createHostGhostManager({ userDataDir: profile, ownerId: owner,
     onUninstallSourceState: async (id, context) => {
       if (!runtime) throw new Error('Plugin runtime is unavailable');
-      await runtime.cleanupUninstalledSource(id, context);
+      return runtime.cleanupUninstalledSource(id, context);
     } });
   t.after(() => manager.disposeNotificationIndex());
   let vaultBlocked = true;
@@ -181,7 +181,18 @@ test('startup retries an interrupted explicit uninstall without deleting library
     state: 'valid', mutation: { kind: 'uninstall', privateStateStoragePart: part },
   });
   assert.equal(await fs.readFile(kvFile, 'utf8'), '{"fixture":true}');
+  // A non-vault failure during startup should let the package go while the
+  // old instance remains journaled until its KV can be removed.
+  await fs.unlink(kvFile);
+  await fs.mkdir(kvFile);
   vaultBlocked = false;
+  await manager.retryInterruptedMutationsAfterDbReady();
+  await assert.rejects(fs.stat(ghost.dir), { code: 'ENOENT' });
+  assert.deepEqual(receipts.readPendingMutationSync(relativeId), {
+    state: 'valid', mutation: { kind: 'uninstall', privateStateStoragePart: part },
+  });
+  await fs.rmdir(kvFile);
+  await fs.writeFile(kvFile, '{"fixture":true}');
   await manager.retryInterruptedMutationsAfterDbReady();
   await runtime.reconcile();
   assert.equal(manager.findInstalledInstance(part), undefined);
@@ -203,7 +214,8 @@ async function writeLegacyPlugin(dir, id, overrides = {}) {
 
 // §5 upgrade contract, integration: a pre-namespace install with a v2
 // manifest and a historical receipt must stay enabled and expose its approved
-// Skill across startup, enable-state writes and a fresh runtime.
+// Skill across startup and enable-state writes. An explicit uninstall after
+// upgrade must still journal the original bare storage key for startup replay.
 test('an approved legacy plugin and its Skill survive the Host upgrade and restart', { timeout: TEST_TIMEOUT_MS }, async t => {
   t = lifoCleanup(t);
   const env = await profileFor(t, 'cloud', 'legacy-approved-fixture');
@@ -230,13 +242,18 @@ test('an approved legacy plugin and its Skill survive the Host upgrade and resta
   manager.disposeNotificationIndex();
 
   const start = async () => {
-    const fresh = createHostGhostManager({ userDataDir: profile, ownerId: owner });
+    let runtime;
+    const fresh = createHostGhostManager({ userDataDir: profile, ownerId: owner,
+      onUninstallSourceState: async (part, context) => {
+        if (!runtime) throw new Error('Plugin runtime is unavailable');
+        return runtime.cleanupUninstalledSource(part, context);
+      } });
     t.after(() => fresh.disposeNotificationIndex());
-    const runtime = await hostRuntime(t, { ...env, manager: fresh });
+    runtime = await hostRuntime(t, { ...env, manager: fresh });
     await fresh.retryInterruptedMutationsAfterDbReady();
     await runtime.reconcile();
     const invoke = createHostService({ ghosts: runtime.list, setPluginEnabled: runtime.setEnabled });
-    return { runtime, invoke };
+    return { manager: fresh, runtime, invoke };
   };
   const verifyUsable = async ({ runtime, invoke }) => {
     const { status, body } = await invoke('/api/ghosts');
@@ -263,13 +280,29 @@ test('an approved legacy plugin and its Skill survive the Host upgrade and resta
   }
   await first.runtime.close();
 
-  await verifyUsable(await start());
+  const upgraded = await start();
+  await verifyUsable(upgraded);
   assert.equal(await fs.readFile(path.join(dir, 'ghost.json'), 'utf8'), manifest);
   const written = receipts.readForRecovery(id);
   assert.equal(written.state, 'approved');
   assert.deepEqual({ schemaVersion: written.receipt.schemaVersion, namespace: written.receipt.namespace,
     revision: written.receipt.revision, skillContentSha256: written.receipt.skillContentSha256 },
   { schemaVersion, namespace, revision, skillContentSha256 });
+
+  const legacyKv = ownerScopedPath(profile, owner, 'ghost-kv', `${id}.json`);
+  await fs.mkdir(legacyKv, { recursive: true });
+  assert.deepEqual(await upgraded.manager.uninstall(id, { cleanupPrivateState: true }), { ok: true });
+  await assert.rejects(fs.stat(dir), { code: 'ENOENT' });
+  assert.deepEqual(receipts.readPendingMutationSync(id), {
+    state: 'valid', mutation: { kind: 'uninstall', privateStateStoragePart: id },
+  });
+  await upgraded.runtime.close();
+  await fs.rmdir(legacyKv);
+  await fs.writeFile(legacyKv, '{"fixture":true}');
+  const replayed = await start();
+  assert.deepEqual((await replayed.invoke('/api/ghosts')).body, []);
+  assert.deepEqual(receipts.readPendingMutationSync(id), { state: 'missing' });
+  await assert.rejects(fs.stat(legacyKv), { code: 'ENOENT' });
 });
 
 async function preflight(profile) {

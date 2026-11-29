@@ -938,7 +938,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       const current = plugins;
       if (current?.manager !== ownerPluginManager || activeOwnerScopeKey() !== pluginOwner)
         throw new Error('Plugin account cleanup is unavailable');
-      await current.cleanupUninstalledSource(fromPart, context);
+      return current.cleanupUninstalledSource(fromPart, context);
     },
     onChanged: ghosts => {
       if (activeOwnerScopeKey() !== pluginOwner || isAppSessionBoundaryPending()) return;
