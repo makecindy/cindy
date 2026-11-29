@@ -13,6 +13,11 @@
  * 调用方：拿到 { width, isDragging, handleDragStart, resetWidth } 自行渲染 handle，
  * 同时把 isDragging 透传给上层容器加 'select-none cursor-col-resize' 防止拖拽时
  * 误选中文字 / 鼠标 cursor 跳变。
+ *
+ * 拖拽期间给 body 挂 `resizing-pane`(globals.css 据此让 RSB 内置 webview wrapper
+ * pointer-events: none)。Electron `<webview>` 是独立 webContents,指针移进去后
+ * guest 接管 mousemove,document 上的 pointermove 收不到,分隔条就卡住——
+ * 例如文件浏览器打开 HTML 预览时,把树往左拉一经过预览区就拉不动。
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -51,6 +56,9 @@ export interface HorizontalResizeOptions {
 
 /** 磁吸停靠的吸附半径(px)——进入 ±此值就吸到停靠点;拖出此带即脱离自由拖。 */
 const SNAP_TOLERANCE = 16;
+
+/** 拖拽期间让内置 webview 指针穿透的 body class,样式见 globals.css。 */
+const RESIZING_PANE_CLASS = 'resizing-pane';
 
 export interface HorizontalResizeResult {
   width: number;
@@ -153,6 +161,7 @@ export function useHorizontalResize(opts: HorizontalResizeOptions): HorizontalRe
     if (!isDraggingRef.current) return;
     isDraggingRef.current = false;
     setIsDragging(false);
+    document.body.classList.remove(RESIZING_PANE_CLASS);
 
     if (railActiveRef.current) {
       // rail 定稿：不把 rail 宽度写进持久化——退出 rail 时要还原到上次的展开宽度
@@ -193,6 +202,7 @@ export function useHorizontalResize(opts: HorizontalResizeOptions): HorizontalRe
         currentWidthRef.current = rail.railWidth;
       }
       setIsDragging(true);
+      document.body.classList.add(RESIZING_PANE_CLASS);
 
       document.addEventListener('pointermove', handlePointerMove);
       document.addEventListener('pointerup', handlePointerUp);
@@ -242,6 +252,11 @@ export function useHorizontalResize(opts: HorizontalResizeOptions): HorizontalRe
       document.removeEventListener('pointerup', handlePointerUp);
     };
   }, [handlePointerMove, handlePointerUp]);
+
+  // 拖拽中卸载(切任务、关面板)不能把 webview 永久留在指针穿透状态。
+  useEffect(() => () => {
+    if (isDraggingRef.current) document.body.classList.remove(RESIZING_PANE_CLASS);
+  }, []);
 
   return { width, isDragging, handleDragStart, resetWidth, setWidth: setWidthClamped };
 }

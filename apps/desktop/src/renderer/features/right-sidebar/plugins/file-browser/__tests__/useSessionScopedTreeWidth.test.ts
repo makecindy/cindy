@@ -10,6 +10,7 @@
  */
 
 import { act, renderHook } from '@testing-library/react';
+import type { PointerEvent as ReactPointerEvent } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -170,5 +171,42 @@ describe('useSessionScopedTreeWidth per-session persistence', () => {
     cleanupSessionLayoutPrefs('A');
     expect(localStorage.getItem(kSession('A'))).toBeNull();
     expect(localStorage.getItem(RSB_TREE_WIDTH_LAST_KEY)).toBe('300');
+  });
+});
+
+/**
+ * 测试价值
+ * - 生产入口与可观察结果:FileBrowserBody 树分隔条用的 handleDragStart;拖拽期间 body 带
+ *   resizing-pane(globals.css 据此让 HTML 预览 / 浏览器 webview 指针穿透),树继续跟手变宽;
+ *   松手或拖拽中卸载后 class 清除,预览恢复可点。
+ * - Bug 依据:2026-11-29 用户反馈文件浏览器打开 HTML 预览时树“右边拉不开”——指针进入
+ *   webview 后 guest 吞掉 pointermove,树分隔条卡住;此前只有左栏拖宽会挂这个 class。
+ * - 现有覆盖缺口:本文件只测持久化,没有拖拽路径;MainLayout 旧 effect 不覆盖树分隔条。
+ * - 最小失败输入:pointerdown(button 0) 后读 body.classList,修复前不含 resizing-pane。
+ * - tier:unit(jsdom,纯内存)。实测耗时:整文件约 0.6s(vitest run 单文件)。
+ * class 名是与 globals.css 的契约:失效后果是拖到 webview 上分隔条卡死。
+ */
+describe('useSessionScopedTreeWidth drag over embedded webviews', () => {
+  afterEach(() => document.body.classList.remove('resizing-pane'));
+
+  it.each<[string, (hook: { unmount: () => void }) => void]>([
+    ['pointer release', () => act(() => { document.dispatchEvent(new MouseEvent('pointerup')); })],
+    ['unmount mid-drag', hook => hook.unmount()],
+  ])('makes webviews pointer-transparent while dragging and restores them after %s', (_label, finish) => {
+    const { result, unmount } = renderHook(() =>
+      useSessionScopedTreeWidth({ sessionId: 's1', dynamicTreeMax: TREE_MAX_DYN }),
+    );
+
+    act(() => {
+      result.current.handleDragStart({ button: 0, clientX: 600, preventDefault() {} } as unknown as ReactPointerEvent);
+    });
+    expect(document.body.classList.contains('resizing-pane')).toBe(true);
+
+    // 树分隔条在树左侧:指针左移 = 树变宽。
+    act(() => { document.dispatchEvent(new MouseEvent('pointermove', { clientX: 500 })); });
+    expect(result.current.width).toBe(TREE_DEFAULT_WIDTH + 100);
+
+    finish({ unmount });
+    expect(document.body.classList.contains('resizing-pane')).toBe(false);
   });
 });
