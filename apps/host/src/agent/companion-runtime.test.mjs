@@ -63,6 +63,13 @@ test('starts a handed-over companion with its canonical task and fences a move o
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await once(server, 'listening');
   const endpoint = `http://127.0.0.1:${server.address().port}`;
+  const clientSockets = new Set();
+  const openSocket = (url, headers) => {
+    const ws = new WebSocket(url, { headers });
+    clientSockets.add(ws);
+    ws.once('close', () => clientSockets.delete(ws));
+    return ws;
+  };
   let socket, subscribed = false, current = true, runtime;
   let cursor = 0;
   const devices = new Map();
@@ -253,7 +260,7 @@ test('starts a handed-over companion with its canonical task and fences a move o
     profileDir: home, version: 'fixture', worktree: createHostWorktreeLifecycle(home),
     sessionInTurn: id => input.isTurnRunning(id),
     getWsUrl: () => linkUrl, getToken: async () => 'synthetic-node-fixture', canRegister: () => current,
-    createWebSocket: (url, headers) => new WebSocket(url, { headers }),
+    createWebSocket: openSocket,
     subscribe: hub.subscribe, profileHold: () => input.profileHoldReason(),
     invoke: createHostService({ profileHold: () => input.profileHoldReason(), input: { enqueue: enqueueMobile } }),
     companionCloudReceiveVersion: () => assembly?.runtime()?.ready() ? COMPANION_CLOUD_TEAMMATE_PROJECT_VERSION : 0,
@@ -266,7 +273,7 @@ test('starts a handed-over companion with its canonical task and fences a move o
   });
   const controllers = ['next-device', 'phone-fixture'].map(id => new DeviceLinkClient({
     getWsUrl: () => linkUrl, getToken: async () => `synthetic-${id}`,
-    createWebSocket: (url, headers) => new WebSocket(url, { headers }),
+    createWebSocket: openSocket,
     getHello: () => ({ platform: id === 'next-device' ? 'darwin' : 'ios', deviceName: id,
       appVersion: 'fixture', remoteControlEnabled: id === 'next-device' }),
   }));
@@ -291,7 +298,7 @@ test('starts a handed-over companion with its canonical task and fences a move o
       authClosed: false, graphReady: true, runtimeReady: true, boundaryPending: isAppSessionBoundaryPending() }),
     input, entry, request: (_scope, ...args) => request(...args),
     token: () => 'synthetic-fixture-token', refreshToken: async () => {},
-    openSocket: async url => new WebSocket(url),
+    openSocket: async url => openSocket(url),
     local: () => ({
       profileDir: home, listMcpServers: async () => [],
       readEffectiveBotModelChain: async () => [{ harness: 'pi', providerId: 'fixture-provider', model: 'fixture-model' }],
@@ -330,16 +337,39 @@ test('starts a handed-over companion with its canonical task and fences a move o
   t.after(async () => {
     current = false;
     assembly?.stop();
-    await input.dispose().catch(() => undefined);
-    controllers.forEach(client => client.stop());
-    await deviceLink.stop();
-    entry.dispose();
-    for (const ws of server.clients) ws.terminate();
-    await new Promise(resolve => server.close(resolve));
-    clearCurrentDbClient(db);
-    commitVolatileAppSession('signed-out', null, true);
-    await db.dispose();
-    await rm(home, { recursive: true, force: true });
+    try {
+      await input.dispose();
+    } finally {
+      controllers.forEach(client => client.stop());
+      // The Device Link clients return before their WebSocket close handshakes.
+      // Wait for both ends of every fixture connection before retiring its database.
+      const sockets = [...clientSockets, ...server.clients];
+      const closeSockets = () => Promise.all(sockets.map(ws => {
+        if (ws.readyState === WebSocket.CLOSED) return;
+        return new Promise(resolve => {
+          ws.once('close', resolve);
+          ws.once('error', () => {}); // A CONNECTING socket reports termination as an error.
+          ws.terminate();
+        });
+      }));
+      try {
+        await Promise.all([deviceLink.stop(), closeSockets()]);
+      } finally {
+        entry.dispose();
+        await new Promise(resolve => server.close(resolve));
+        clearCurrentDbClient(db);
+        commitVolatileAppSession('signed-out', null, true);
+        await db.dispose();
+        await rm(home, { recursive: true, force: true });
+      }
+    }
+    // CI has printed a passing case and then stalled. This timer does not keep a
+    // clean test process alive. If that happens again, report its remaining handles.
+    // real-wait: diagnose a test process that stays alive after every assertion and cleanup.
+    const exitCheck = setTimeout(() => {
+      console.error('Companion fixture process is still active:', process.getActiveResourcesInfo());
+    }, 45_000);
+    exitCheck.unref();
   });
   assembly = createAssembly();
   commitHold = () => holdHostCompanionProfile(input, 'Fixture profile is held', assembly.stop);
