@@ -15312,21 +15312,47 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           keptModelName: requested?.model || defaults?.model || '',
         }).catch(() => null);
         assertPlugin(pluginId);
-        if (prepared?.route && prepared.route.agentKind !== 'acp') {
-          const picked: PluginTaskRoute = {
-            agentKind: prepared.route.agentKind,
-            providerId: prepared.route.providerId,
-            model: prepared.route.model,
-            effort: prepared.route.effort ?? requested?.effort ?? defaults?.effort ?? '',
-            fastMode: prepared.route.fastMode ?? requested?.fastMode ?? defaults?.fastMode ?? false,
-            ...(prepared.route.agentDeviceId ? { agentDeviceId: prepared.route.agentDeviceId } : {}),
-          };
-          pendingPluginGroupStarts.set(pluginGroupKey(pluginId, picked), { groupId: requestedGroupId, token: prepared.token });
-          if (pendingPluginGroupStarts.size > 64) {
-            const oldest = pendingPluginGroupStarts.keys().next().value;
-            if (oldest !== undefined) pendingPluginGroupStarts.delete(oldest);
+        if (prepared?.route) {
+          let picked: PluginTaskRoute | null = null;
+          if (prepared.route.agentKind === 'acp') {
+            const acpCandidate = {
+              agentKind: 'acp' as const,
+              providerId: prepared.route.providerId,
+              model: prepared.route.model || PLUGIN_ENGINE_DEFAULT_MODEL,
+              effort: prepared.route.effort ?? requested?.effort ?? defaults?.effort ?? '',
+              fastMode: false as const,
+              ...(prepared.route.agentDeviceId ? { agentDeviceId: prepared.route.agentDeviceId } : {}),
+            };
+            try {
+              picked = prepared.route.agentDeviceId
+                ? await resolveRemotePluginTaskRoute(acpCandidate, {
+                    readProviders: readPluginRouteProviders,
+                    readPluginEngines: readRemotePluginEngines,
+                    assertCurrent: () => assertPlugin(pluginId),
+                  })
+                : admitLocalPluginEngineTaskRoute(acpCandidate);
+              assertPlugin(pluginId);
+            } catch {
+              picked = null;
+            }
+          } else {
+            picked = {
+              agentKind: prepared.route.agentKind,
+              providerId: prepared.route.providerId,
+              model: prepared.route.model,
+              effort: prepared.route.effort ?? requested?.effort ?? defaults?.effort ?? '',
+              fastMode: prepared.route.fastMode ?? requested?.fastMode ?? defaults?.fastMode ?? false,
+              ...(prepared.route.agentDeviceId ? { agentDeviceId: prepared.route.agentDeviceId } : {}),
+            };
           }
-          return picked;
+          if (picked) {
+            pendingPluginGroupStarts.set(pluginGroupKey(pluginId, picked), { groupId: requestedGroupId, token: prepared.token });
+            if (pendingPluginGroupStarts.size > 64) {
+              const oldest = pendingPluginGroupStarts.keys().next().value;
+              if (oldest !== undefined) pendingPluginGroupStarts.delete(oldest);
+            }
+            return picked;
+          }
         }
       }
       // Without an explicit route the user's saved choice applies together with its run
@@ -15573,7 +15599,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           assertUnchanged,
           permissionMode,
         );
-        if (route.modelGroup && route.agentKind !== 'acp') {
+        if (route.modelGroup) {
           bindModelGroupSession(taskId, { type: 'route', id: route.modelGroup }, modelGroupCandidateKey({
             agentKind: route.agentKind, providerId: route.providerId, model: route.model,
             ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
