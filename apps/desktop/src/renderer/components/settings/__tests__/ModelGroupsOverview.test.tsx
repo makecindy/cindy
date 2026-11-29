@@ -148,14 +148,14 @@ it.each(['button', 'Escape'])('opens a route at the top and restores the model g
 // 最小输入：两条合并路由用同一个供应商，一条点名两个账号、一条只点名其中一个。Tier: unit。
 describe('ModelGroupsOverview providers split by account', () => {
   const account = (accountId: string) => ({ agentKind: 'cc', providerId: 'anthropic', model: 'opus', accountId }) as const;
-  const mapConfig = (workAccounts: string[]) => ({
+  const mapConfig = (workAccounts: string[], workOff: string[] = []) => ({
     sourceRoutes: [
       { id: 'auto:anthropic', name: 'Anthropic', strategy: 'expiring', auto: true, sources: ['a', 'b'].map((accountId) => ({ providerId: 'anthropic', accountId })) },
-      { id: 'work', name: 'Work', strategy: 'order', sources: workAccounts.map((accountId) => ({ providerId: 'anthropic', accountId })) },
+      { id: 'work', name: 'Work', strategy: 'order', sources: workAccounts.map((accountId) => ({ providerId: 'anthropic', accountId, ...(workOff.includes(accountId) ? { off: true } : {}) })) },
     ],
     routes: [
       { id: 'src:all', name: 'Opus', strategy: 'expiring', parent: { id: 'auto:anthropic', name: 'Anthropic' }, candidates: ['a', 'b'].map(account) },
-      { id: 'src:work', name: 'Opus', strategy: 'order', parent: { id: 'work', name: 'Work' }, candidates: workAccounts.map(account) },
+      { id: 'src:work', name: 'Opus', strategy: 'order', parent: { id: 'work', name: 'Work' }, candidates: workAccounts.map((accountId) => ({ ...account(accountId), ...(workOff.includes(accountId) ? { off: true } : {}) })) },
     ],
   }) as unknown as ModelGroupsConfig;
   const providerCells = () => [...document.querySelectorAll('[data-model-group-node^="source:provider"]')];
@@ -172,6 +172,15 @@ describe('ModelGroupsOverview providers split by account', () => {
     view.rerender(<ModelGroupsOverview config={mapConfig(['b', 'a'])} onOpenRoute={vi.fn()} />);
     await waitFor(() => expect(providerCells()).toHaveLength(1));
     view.unmount();
+  });
+
+  // 两条路由点名同一组账号，但开关不同：共用供应商格会把各自可用的账号合成并集，错画连线和余额。
+  // 真实入口为关系图；最小输入是 A、B 两个账号，一条路由关 A，另一条全开。Tier: unit。
+  it('separates provider cells when the same accounts have different route switches', async () => {
+    Object.assign(window, { electronAPI: { modelGroups: { resolve: vi.fn().mockResolvedValue(null), decisions: vi.fn().mockResolvedValue([]) } } });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    render(<ModelGroupsOverview config={mapConfig(['a', 'b'], ['a'])} onOpenRoute={vi.fn()} />);
+    await waitFor(() => expect(providerCells()).toHaveLength(2));
   });
 });
 

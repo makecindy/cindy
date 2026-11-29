@@ -87,6 +87,16 @@ describe('provider routes in the model picker', () => {
     expect(listed.isModelVisible('sroute:auto:openai', 'gpt-6-luna', 'codex', (member) => member.providerId === 'byok-1')).toBe(true);
   });
 
+  // 用户把最后一个模型也设为不显示后，成员仍属合并路由，不能在普通供应商里重新露出模型。
+  // 真实入口：桌面模型选择器的供应商折叠；此前没有覆盖零可见模型。最小输入：两成员一模型，child.hidden。Tier: unit。
+  it('keeps merged members folded when every child model is hidden', () => {
+    const hidden = { ...config(), routes: config().routes.map((child) => ({ ...child, hidden: true as const })) };
+    const listed = withSourceRouteProviders(PROVIDERS, hidden);
+    expect(listed.providers.map((item) => item.id)).toEqual(['sroute:auto:openai', 'xd']);
+    expect(listed.providers[0]?.models?.codex).toBeUndefined();
+    expect(listed.hit('sroute:auto:openai', 'gpt-6-luna')).toBeNull();
+  });
+
   // 2026-11-29 用户裁决：本机供应商的账号按账号进了一条没隐藏的合并路由时，经路由开的任务用哪个账号由路由定，
   // 供应商页不再放选法与账号排序(调了没用)。失效后果：路由隐藏了、账号被取消参与、或只是整个供应商参与时，
   // 供应商页的选法与排序也跟着消失，用户没有地方调。最小输入：一个供应商在路由里各种参与方式。
@@ -170,6 +180,12 @@ describe('provider routes in the model picker', () => {
     });
     expect(listed.shownAs('acp-plugin:antigravity:agy', null, 'share:dash-agy')).toBe('sroute:auto:antigravity');
     expect(listed.shownAs(null, 'src:neon')).toBe('sroute:auto:antigravity');
+    // 最后一个模型被隐藏时仍合成空格，不让本机和共享引擎以普通成员重新列出。Tier: unit。
+    const hidden = withSourceRoutePluginEngines([localAgy, sharedAgy, otherPlugin], {
+      ...acpConfig, routes: acpConfig.routes.map((child) => child.id === 'src:neon' ? { ...child, hidden: true } : child),
+    });
+    expect(hidden.engines.map((engine) => engine.providerId)).toEqual(['sroute:auto:antigravity', 'acp-plugin:dsh:dsh']);
+    expect(hidden.hit('sroute:auto:antigravity', 'gemini-4-neon')).toBeNull();
   });
 
   it('keeps a merged ACP route visible and selectable when the first member is unavailable or suspended while another member is available', () => {

@@ -220,7 +220,9 @@ export function withSourceRouteProviders(
       }
     }
     const agents = Object.keys(models) as AgentKind[];
-    if (members.length === 0 || agents.length === 0) continue;
+    // 全部模型被用户设为「不显示」时，仍保留这个空的合并条目并收起成员；否则成员会在普通供应商列表里重现。
+    const children = config.routes.filter((child) => child.parent?.id === route.id);
+    if (members.length === 0 || (agents.length === 0 && !(children.length > 0 && children.every((child) => child.hidden)))) continue;
     if (route.strategy === 'expiring' && config.autoModelPriorities) {
       for (const agent of agents) {
         const list = models[agent];
@@ -388,7 +390,8 @@ export function withSourceRoutePluginEngines(
       }
       byRoute.set(child.id, id);
     }
-    if (models.length === 0 && !allowDefault) continue;
+    const children = config.routes.filter((child) => child.parent?.id === route.id);
+    if (models.length === 0 && !allowDefault && !(children.length > 0 && children.every((child) => child.hidden))) continue;
     const orderedModels = route.strategy === 'expiring' && config.autoModelPriorities
       ? sortAutoModelsByPriority(models, config.autoModelPriorities)
       : models;

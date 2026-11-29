@@ -127,13 +127,13 @@ const memberKey = (item: { agentDeviceId?: string; providerId: string; accountId
 /**
  * 关系图里一个成员格的身份。本机有几个账号的供应商在合并路由里按账号拆成了几个来源(每个账号可以单独开关、排先后)，
  * 图上仍是一个供应商一格，它在这条路由里的那几个账号画在账号那一列：同一个东西整张图只画一格。
- * `accounts`：这条路由点名了这个供应商的哪几个账号。两条路由点名的账号不一样时各画各的一格(是两样东西：
- * 合成一格会让只用其中一个账号的路由看起来连到了全部账号)，一样时共用。
+ * `accounts`：这条路由点名了哪些账号，以及各账号是否被关掉。账号集合或开关不同的路由各画一格，
+ * 避免把两条路由的可用账号合成并集，连线与余额都按各自的开关计算。
  */
-const mapMemberKey = (item: { agentDeviceId?: string; providerId: string; accountId?: string }, accounts?: ReadonlySet<string>) => {
+const mapMemberKey = (item: { agentDeviceId?: string; providerId: string; accountId?: string }, accounts?: ReadonlyMap<string, boolean>) => {
   if (!item.accountId || item.agentDeviceId) return memberKey(item);
   const base = memberKey({ providerId: item.providerId });
-  return accounts ? `${base}\u0001${[...accounts].sort().join('\u0001')}` : base;
+  return accounts ? `${base}\u0001${[...accounts].sort(([a], [b]) => a.localeCompare(b)).map(([id, off]) => `${id}:${off ? 1 : 0}`).join('\u0001')}` : base;
 };
 
 /**
@@ -648,11 +648,13 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, providerGr
       const sameOnly = new Set(route.sources.filter((item) => item.sameModelsOnly).map(memberKey));
       const routeCandidates = children.flatMap((child) => child.candidates);
       // 这条路由点名了每个本机供应商的哪几个账号。
-      const routeAccounts = new Map<string, Set<string>>();
+      const routeAccounts = new Map<string, Map<string, boolean>>();
       for (const candidate of routeCandidates) {
         if (!candidate.accountId || candidate.agentDeviceId) continue;
         const provider = memberKey({ providerId: candidate.providerId });
-        routeAccounts.set(provider, (routeAccounts.get(provider) ?? new Set<string>()).add(candidate.accountId));
+        const accounts = routeAccounts.get(provider) ?? new Map<string, boolean>();
+        accounts.set(candidate.accountId, off.has(memberKey(candidate)) && accounts.get(candidate.accountId) !== false);
+        routeAccounts.set(provider, accounts);
       }
       const cellKey = (item: CandidateRef) => mapMemberKey(item, routeAccounts.get(memberKey({ providerId: item.providerId })));
       const seen = new Set<string>();

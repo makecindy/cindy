@@ -622,9 +622,33 @@ export function effectiveModelGroupsConfig(stored: ModelGroupsConfig, catalog: S
     ? buildAutoSourceRoutes(catalog, stored, true).flatMap((route) => expandSourceRoute(route, catalog))
       .slice(0, MODEL_GROUP_EXPANDED_LIMIT).map((route): ModelGroupRoute => ({ ...route, hidden: true }))
     : [];
+  // 一个品牌原本只有一条连接 + 别家插件引擎借出的同名模型时，连接断开后新任务不再列出该路由；
+  // 已绑定的任务仍应能接替到引擎。只在按已选路由解析时借断开的目录作模型身份锚点，展开后只保留真实可用的插件候选。
+  const anchors = options?.forSelected
+    ? catalog.views.filter((view) => !usable(view) && !view.removed && !view.subscriptionPoolAlias && providerFamily(view))
+    : [];
+  const anchorIds = new Set(anchors.map((view) => view.id));
+  const recoveryCatalog: SourceCatalog | null = anchors.length > 0 ? {
+    ...catalog,
+    views: catalog.views.map((view) => anchorIds.has(view.id) ? { ...view, connected: true, suspended: false } : view),
+    available: (candidate, views, agents) =>
+      (!candidate.agentDeviceId && anchorIds.has(candidate.providerId)) || catalog.available(candidate, views, agents),
+  } : null;
+  const recovered = recoveryCatalog
+    ? buildAutoSourceRoutes(recoveryCatalog, stored)
+      .filter((route) => !sourceRoutes.some((listed) => listed.id === route.id) && route.sources.some((source) => source.sameModelsOnly))
+      .flatMap((route) => {
+        const lending = new Set(route.sources.filter((source) => source.sameModelsOnly && !source.off).map(modelGroupSourceKey));
+        return expandSourceRoute(route, recoveryCatalog).map((child) => ({
+          ...child,
+          candidates: child.candidates.filter((candidate) => candidate.agentKind === 'acp' && lending.has(modelGroupSourceKey(candidate))),
+          hidden: true as const,
+        })).filter((child) => child.candidates.length > 0 && !kept.some((item) => item.id === child.id));
+      })
+    : [];
   return {
     ...stored,
-    routes: [...stored.routes, ...expanded, ...kept],
+    routes: [...stored.routes, ...expanded, ...kept, ...recovered.slice(0, MODEL_GROUP_EXPANDED_LIMIT)],
     ...(sourceRoutes.length > 0 ? { sourceRoutes } : {}),
   };
 }

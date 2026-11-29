@@ -416,6 +416,23 @@ describe('host model group strategies', () => {
     expect(listedWith(false).hit('sroute:auto:anthropic', 'claude-opus')?.candidate.providerId).toBe('anthropic');
   });
 
+  // 与桌面相同：路由只剩被隐藏的模型时，原成员不能重新列在手机选择器里。
+  // 真实入口为 withMobileSourceRouteProviders；此前没有零可见模型用例。最小输入：一个来源、一条 hidden child。Tier: unit。
+  it('keeps a merged member folded when all expanded models are hidden', () => {
+    const own = {
+      id: 'openai', name: 'OpenAI', source: 'builtin', agents: ['codex'], auth: { method: 'api-key' },
+      connected: true, routing: { codex: {} }, models: { codex: [{ id: 'gpt-6', name: 'GPT-6', efforts: [] }] },
+    } as unknown as import('@cindy/model-providers').ProviderView;
+    const payload = parseHostModelGroupsPayload({
+      routes: [], sourceRoutes: [{ id: 'auto:openai', name: 'OpenAI', sources: [{ providerId: 'openai' }] }],
+      expandedRoutes: [{ id: 'src:hidden', name: 'Hidden', parent: { id: 'auto:openai', name: 'OpenAI' }, hidden: true,
+        candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-6' }] }],
+    });
+    const listed = withMobileSourceRouteProviders([own], payload);
+    expect(listed.providers.map((item) => item.id)).toEqual(['sroute:auto:openai']);
+    expect(listed.hit('sroute:auto:openai', 'gpt-6')).toBeNull();
+  });
+
   // 测试价值
   // - 生产入口与可观察结果：parseHostModelGroupsPayload 与 withMobileSourceRouteProviders / isModelVisible。
   // - Bug／规则依据：2026-11-28 对齐桌面端 MODEL_GROUP_EXPANDED_LIMIT(512) 避免截断，并防止首成员 hidden/suspended

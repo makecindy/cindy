@@ -463,7 +463,7 @@ describe('provider routes', () => {
   // 失效后果：Antigravity 的 Gemini 混进 Anthropic 路由、或它的 Claude 没被用上；用户关掉它后又被自动打开；
   // 用户把它拖到最前面后路由改名叫 Antigravity；引擎里停用了 Claude 却仍被路由选中。
   // 最小输入：一个 Anthropic 连接 + 一个带 Gemini、Claude、GPT 的插件引擎 + OpenAI 的两个连接。
-  it('counts the same-named models of another brand\'s plugin engine as a source of the brand\'s route, and nothing else of it', () => {
+  it('counts the same-named models of another brand\'s plugin engine as a source of the brand\'s route, and nothing else of it', async () => {
     const agy = {
       key: 'antigravity:agy',
       providerId: 'acp-plugin:antigravity:agy',
@@ -517,6 +517,32 @@ describe('provider routes', () => {
     const stopped = effectiveModelGroupsConfig({ routes: [] },
       catalog([OTHER, SUBSCRIPTION, ORGANIZATION], { ...agy, disabledModels: [{ id: 'claude-opus-5', displayName: 'Claude Opus 5 (Thinking)' }] }));
     expect(stopped.sourceRoutes?.map((route) => [route.id, route.sources.length, route.stoppedModels])).toEqual([['auto:openai', 3, undefined]]);
+
+    // 只有一个 Anthropic 连接和借出 Claude 的引擎：连接断开后列表不再出现，已选任务仍按原展开 id 找到引擎接替。
+    // 真实入口 effectiveModelGroupsConfig(forSelected)；此前「只并同名模型」来源缺少品牌成员时不展开。Tier: unit。
+    const original = effectiveModelGroupsConfig({ routes: [] }, catalog([OTHER]));
+    const selectedId = childrenOf(original, 'auto:anthropic')[0]!.id;
+    const disconnected = catalog([{ ...OTHER, connected: false } as ProviderView]);
+    expect(effectiveModelGroupsConfig({ routes: [] }, disconnected).sourceRoutes).toBeUndefined();
+    const recover = effectiveModelGroupsConfig({ routes: [] }, disconnected, { forSelected: true });
+    expect(recover.routes.find((route) => route.id === selectedId)).toMatchObject({
+      hidden: true, parent: { id: 'auto:anthropic' },
+      candidates: [{ agentKind: 'acp', providerId: AGY, model: 'claude-opus-5' }],
+    });
+    const first = childrenOf(original, 'auto:anthropic')[0]!.candidates.find((candidate) => candidate.providerId === 'anthropic')!;
+    const replacement = await computeModelGroupSwitchOffer({
+      readBinding: () => ({ selection: { type: 'route', id: selectedId }, pickedKey: modelGroupCandidateKey(first) }) as never,
+      readSession: async () => ({ source: 'desktop', agentKind: first.agentKind, providerId: first.providerId, model: first.model }),
+      isShared: () => false,
+      hasGoal: async () => false,
+      config: () => recover,
+      candidateFacts: async (route) => route.candidates.map(() => ({ available: true, modelName: 'Opus', sourceName: 'Antigravity', windows: null })),
+      now: () => 0,
+    }, 'session-1', {
+      visited: new Set(), accountUnavailable: true, recordUnavailable: () => undefined,
+      current: { agentKind: first.agentKind, providerId: first.providerId, model: first.model },
+    });
+    expect(replacement).toMatchObject({ providerId: AGY, model: 'claude-opus-5' });
 
     // 这一家自己一个连接都没有：引擎里的同名模型不会凭空合出一条路由。
     expect(effectiveModelGroupsConfig({ routes: [] }, catalog([])).sourceRoutes).toBeUndefined();

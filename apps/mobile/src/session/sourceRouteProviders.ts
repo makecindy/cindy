@@ -243,7 +243,8 @@ export function withMobileSourceRouteProviders(
       }
     }
     const agents = Object.keys(models) as AgentKind[];
-    if (members.length === 0 || agents.length === 0) continue;
+    const children = payload.expandedRoutes.filter((child) => child.parent.id === route.id);
+    if (members.length === 0 || (agents.length === 0 && !(children.length > 0 && children.every((child) => child.hidden)))) continue;
     routeMembers.set(id, members);
     const usableMembers = members.filter((member) => isProviderMemberUsable(member.provider));
     const base = (usableMembers.find((member) => member.provider.hidden !== true)
