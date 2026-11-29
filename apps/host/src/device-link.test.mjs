@@ -13,14 +13,19 @@ import WebSocket, { WebSocketServer } from 'ws';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { eq, getTableColumns, getTableName } from 'drizzle-orm';
-import { SSH_ACCESS_CHANNEL } from '@cindy/device-link';
-import { REMOTE_RESOURCE_MANIFEST_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL,
-  REMOTE_RESOURCE_INVOKE_CHANNEL, SHARED_TASK_RELAY_CAPABILITY, sharedTaskHostPeer } from '@cindy/device-link';
+import {
+  DL_TELEGRAM_SET_ONLINE_CHANNEL, DL_TELEGRAM_STATUS_CHANNEL,
+  REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_MANIFEST_CHANNEL, REMOTE_RESOURCE_PROTOCOL_VERSION,
+  REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL, SSH_ACCESS_CHANNEL,
+} from '@cindy/device-link';
+import { BOT_SETTINGS_ACTION_ID, BOT_SETTINGS_PROTOCOL_VERSION } from '../../desktop/src/shared/botRemoteSettings.ts';
+import { CLOUD_IM_SETTINGS_CHANNEL } from '../../desktop/src/shared/cloudImSettings.ts';
 import { DeviceLinkClient, DeviceLinkError, PROTOCOL_VERSION, FILE_PEER_CHANNEL, REMOTE_AGENT_CHANNEL, REMOTE_DESKTOP_CHANNEL,
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, DL_HISTORY_MESSAGES_CHANNEL, DL_SESSION_HANDOFF_CHANNEL, ORCA_REMOTE_WORKER_MODELS_CHANNEL,
   CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1,
   ORCA_REMOTE_WORKER_CAPS_CHANNEL, MACHINE_STATUS_CHANNEL, parseMachineStatus,
-  PROVIDER_SHARE_RELAY_CAPABILITY, isProviderSharePeer, providerShareGuestPeer, providerShareHostPeer, PLUGIN_OAUTH_CHANNEL, SESSION_ACTIVITY_CHANNEL, TASK_ACTIVITY_SNAPSHOT } from '@cindy/device-link';
+  PROVIDER_SHARE_RELAY_CAPABILITY, isProviderSharePeer, providerShareGuestPeer, providerShareHostPeer, PLUGIN_OAUTH_CHANNEL, SESSION_ACTIVITY_CHANNEL, TASK_ACTIVITY_SNAPSHOT,
+  SHARED_TASK_CAPABILITY, SHARED_TASK_RELAY_CAPABILITY, sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import { isRemoteSubagentControlUpdateRequired } from '@cindy/maker-shared/agent-task';
 import { controlPiSubagent } from '../../mobile/src/device-link/piSubagentControl.ts';
 import { AgentNetWorkerSocket } from '@cindy/agent-net';
@@ -35,6 +40,7 @@ import { createHostPiSubagentControl } from './agent/pi-subagent-control.ts';
 import { createHostSessionHandoff } from './agent/session-handoff.ts';
 import { createInputQueue } from './agent/input-queue.mjs';
 import { createHostScheduler } from './agent/scheduler.ts';
+import scheduleUnsupportedReceipts from './test-support/schedule-unsupported-receipts.json' with { type: 'json' };
 import { createIpcError } from '../../desktop/src/shared/ipc-errors.ts';
 import { createMainI18n } from '../../desktop/src/main/i18n.ts';
 import { bindHostUiText } from './ui-text.ts';
@@ -101,6 +107,16 @@ function loadMobileOutbox() {
 // Real Node WebSockets + shared production client/dispatcher + SQLite. The local
 // relay authenticates synthetic tokens and stamps src; it is NOT official-relay
 // or physical iOS/Android acceptance, and does not make a model call.
+const personalTelegramInvokes = () => [
+  { channel: DL_TELEGRAM_STATUS_CHANNEL, args: [] },
+  { channel: DL_TELEGRAM_SET_ONLINE_CHANNEL, args: [{ online: false, expectedAppId: '123' }] },
+  { channel: REMOTE_RESOURCE_INVOKE_CHANNEL, args: [{
+    client: { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: [] },
+    collectionId: 'teammates', actionId: BOT_SETTINGS_ACTION_ID,
+    input: { v: BOT_SETTINGS_PROTOCOL_VERSION, op: 'channels.im.listAdoptable' },
+  }] },
+];
+
 test('headless dispatcher serves multiple clients and enforces owner and per-device revocation', async t => {
   const previousDeviceName = process.env.CINDY_HOST_DEVICE_NAME;
   const deviceName = 'Fixture cloud computer';
@@ -148,6 +164,8 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   let source;
   // Coexistence plan A: the refusal while a desktop uses the profile (null: not held).
   let held = null;
+  let telegramStatus = { kind: 'idle' };
+  let telegramOfflineCalls = 0;
   const projectHold = 'HOST_PROFILE_IN_USE_BY_DESKTOP: project profile held for this test';
   // This part exercises the actual scheduled CRUD over the same relay. The separate
   // runtime smoke fires an Agent turn; only manual definitions are saved here.
@@ -332,6 +350,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   let companionHome = true;
   let homeClock = 0;
   let companionProfileHoldGeneration = 0;
+  let officialTelegram;
   let homeBotDeviceId = 'host';
   let onChatActors = () => {};
   const chatRoutes = [];
@@ -350,6 +369,17 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       assert.fail(`unexpected synthetic Chat Server route ${route}`);
     } }),
     getToken: async () => 'synthetic-host', canRegister: () => true,
+    telegram: {
+      source: () => ({
+        getStatus: () => telegramStatus,
+        async goOffline() {
+          telegramOfflineCalls++;
+          telegramStatus = { ...telegramStatus, kind: 'offline' };
+        },
+      }),
+      listAdoptable: async () => ({ bots: [{ channel: 'telegram', identity: '@fixture_bot' }] }),
+      officialStatus: () => officialTelegram,
+    },
     sessionHandoff: isSelfDeviceId => createHostSessionHandoff({
       input: {
         profileHoldReason: () => held, profileHoldGeneration: () => 0,
@@ -438,21 +468,39 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   assert.deepEqual(scheduleHeld.error, { code: 'IPC_ERROR', message: `[PRECONDITION_FAILED] ${projectHold}` });
   held = null;
   assert.equal((await scheduleCall(clients[0], 'list')).result.some(row => row.name === 'Must not persist while held'), false);
-  const notificationDenied = await scheduleCall(clients[0], 'create', {
-    ...draft, notify: { desktop: true, feishu: false },
-  });
-  const refusalKey = 'logic.errors.scheduleDesktopNotificationUnsupported';
-  const notificationRefusal = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]).t(refusalKey);
-  assert.notEqual(notificationRefusal, refusalKey);
-  assert.deepEqual(notificationDenied, {
-    ok: false, error: { code: 'IPC_ERROR', message: `[INVALID_PARAMS] ${notificationRefusal}` },
-  });
   const scheduleId = scheduleCreated.result.id;
+  // Replayed by both controller suites. Pin the actual wire replies from
+  // Host CRUD so the clients cannot pass against an invented error message.
+  const notificationDenied = await scheduleCall(clients[0], 'create', {
+    ...draft, name: 'Must not persist desktop notifications', notify: { desktop: true, feishu: false },
+  });
+  const remoteAgentDenied = await scheduleCall(clients[0], 'update', scheduleId, {
+    agentDeviceId: 'other-device', model: 'fixture-model', providerId: 'fixture-provider',
+  });
+  const boundModelDenied = await scheduleCall(clients[0], 'create', {
+    ...draft, name: 'Must not persist bound model override', targetSessionId: 'task',
+    modelAgentKind: 'pi', model: 'fixture-model',
+  });
+  assert.deepEqual([notificationDenied, remoteAgentDenied, boundModelDenied], [
+    { ok: false, error: { code: 'IPC_ERROR', message: scheduleUnsupportedReceipts['desktop-notifications'] } },
+    { ok: false, error: { code: 'IPC_ERROR', message: scheduleUnsupportedReceipts['agent-location'] } },
+    { ok: false, error: { code: 'IPC_ERROR', message: scheduleUnsupportedReceipts['bound-model-selection'] } },
+  ]);
+  const { result: schedulesAfterRefusals } = await scheduleCall(clients[0], 'list');
+  assert.equal(schedulesAfterRefusals.some(row => row.name === 'Must not persist desktop notifications'), false);
+  assert.equal(schedulesAfterRefusals.some(row => row.name === 'Must not persist bound model override'), false);
+  assert.equal(schedulesAfterRefusals.find(row => row.id === scheduleId).agentDeviceId, undefined);
+
+  const refusalKey = 'logic.errors.scheduleDesktopNotificationUnsupported';
+  const controllerI18n = createMainI18n(() => ['zh-CN']);
+  const notificationRefusal = controllerI18n.t(refusalKey);
+  assert.notEqual(notificationRefusal, refusalKey);
   const scheduleUpdated = await scheduleCall(clients[2], 'update', scheduleId, { name: 'Updated cloud device timer' });
   assert.equal(scheduleUpdated.ok, true, JSON.stringify(scheduleUpdated));
   const desktopScheduler = createSchedulerRemoteDeps({
     captureAccess: () => () => {},
     listDevices: async () => [],
+    translate: key => controllerI18n.t(key),
     invoke: (deviceId, channel, args, options) => {
       options?.preSend?.();
       return clients[2].invoke(deviceId, { channel, args });
@@ -514,6 +562,78 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   assert.equal((await scheduleCall(clients[2], 'delete', scheduleId)).ok, true);
   assert.deepEqual(await scheduleCall(clients[0], 'get', scheduleId), { ok: true, result: null });
 
+  // Integration regression: exercise the public Telegram projection and the
+  // desktop's buddy management contract through a real Host relay connection.
+  // Before the Host implements either entry, no controller can discover them.
+  await t.test('personal Telegram status and offline have the same wire contract for phones and desktops', async () => {
+    const reply = await clients[0].invoke('host', { channel: DL_TELEGRAM_STATUS_CHANNEL, args: [] });
+    assert.deepEqual(reply, { ok: true, result: { kind: 'idle', appId: null, reason: null, code: null } });
+    const start = await clients[0].invoke('host', { channel: DL_TELEGRAM_SET_ONLINE_CHANNEL,
+      args: [{ online: true, expectedAppId: '123' }] });
+    assert.equal(start.ok, false);
+    assert.match(start.error.message, /^\[PERMISSION_DENIED\]/);
+    telegramStatus = { kind: 'connected', appId: '123', botUsername: 'private-user-id' };
+    const connected = { kind: 'connected', appId: '123', reason: null, code: null };
+    assert.deepEqual(await clients[2].invoke('host', { channel: DL_TELEGRAM_STATUS_CHANNEL, args: [] }),
+      { ok: true, result: connected });
+    const offline = expectedAppId => clients[0].invoke('host', { channel: DL_TELEGRAM_SET_ONLINE_CHANNEL,
+      args: [{ online: false, expectedAppId }] });
+    assert.match((await offline('456')).error.message, /^\[PRECONDITION_FAILED\]/);
+    assert.equal(telegramOfflineCalls, 0);
+    assert.deepEqual(await offline('123'), { ok: true, result: { ...connected, kind: 'offline' } });
+    assert.equal(telegramOfflineCalls, 1);
+  });
+  // Integration: Docked Desktop and Mobile peers both consume the Host's
+  // existing status channel. Old hosts omit the new field; native bind material
+  // must never appear even if an internal source has additional fields.
+  await t.test('same-account peers get the official status projection without authorization material', async t => {
+    t.after(() => { officialTelegram = undefined; });
+    const official = { enabled: true, status: 'connected', bindingState: 'confirmed', available: true };
+    officialTelegram = { ...official, link: 'synthetic-binding-link-canary',
+      bindingId: 'synthetic-private-binding-id' };
+    for (const controller of [clients[0], clients[2]]) {
+      const result = await controller.invoke('host', { channel: DL_TELEGRAM_STATUS_CHANNEL, args: [] });
+      assert.equal(result.ok, true);
+      assert.deepEqual(result.result.official, official);
+      assert.ok(!JSON.stringify(result).includes('synthetic-binding-link-canary'));
+      const caps = await controller.invoke('host', { channel: REMOTE_RESOURCE_INVOKE_CHANNEL, args: [{
+        client: { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: [], locale: 'zh-CN' },
+        collectionId: 'teammates', actionId: BOT_SETTINGS_ACTION_ID,
+        input: { v: BOT_SETTINGS_PROTOCOL_VERSION, op: 'caps' },
+      }] });
+      assert.equal(caps.ok, true);
+      assert.deepEqual(caps.result.result.value.officialTelegram, {
+        ...official, managementLabel: 'Cindy 官方 · 跟随本机启停',
+      });
+      assert.ok(!JSON.stringify(caps).includes('synthetic-private-binding-id'));
+    }
+  });
+  await t.test('ordinary Host denies the CIS-only IM settings route', async () => {
+    const reply = await clients[2].invoke('host', {
+      channel: CLOUD_IM_SETTINGS_CHANNEL, args: [{ call: 'maker:hook-control:get', args: [] }],
+    });
+    assert.equal(reply.ok, false);
+    assert.equal(reply.error.code, 'CHANNEL_NOT_ALLOWED');
+  });
+  await t.test('personal Telegram advertises the desktop host-wide IM discovery operation', async () => {
+    const client = { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: [] };
+    const manifest = await clients[2].invoke('host', { channel: REMOTE_RESOURCE_MANIFEST_CHANNEL, args: [{ client }] });
+    assert.equal(manifest.ok, true, JSON.stringify(manifest));
+    const teammates = manifest.result.collections.find(collection => collection.id === 'teammates');
+    assert.ok(teammates?.actions?.some(action => action.id === BOT_SETTINGS_ACTION_ID));
+    const ask = op => clients[0].invoke('host', { channel: REMOTE_RESOURCE_INVOKE_CHANNEL, args: [{
+      client, collectionId: 'teammates', actionId: BOT_SETTINGS_ACTION_ID,
+      input: { v: BOT_SETTINGS_PROTOCOL_VERSION, op },
+    }] });
+    const caps = await ask('caps');
+    assert.equal(caps.ok, true, JSON.stringify(caps));
+    assert.deepEqual(caps.result.result.value.ops, ['caps', 'channels.im.listAdoptable']);
+    assert.equal(Object.hasOwn(caps.result.result.value, 'officialTelegram'), false);
+    assert.deepEqual((await ask('channels.im.listAdoptable')).result.result, {
+      ok: true, value: { bots: [{ channel: 'telegram', identity: '@fixture_bot' }] },
+    });
+    assert.equal((await ask('channels.im.add')).result.result.code, 'INVALID_PARAMS');
+  });
   /*
    * Test value (engineering-conventions §3.2): the real Host Device Link entry must expose a
    * companion only when Chat Server's owner-scoped actor names this Host as home. The existing
@@ -1665,6 +1785,15 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.equal(count(next), 1);
   });
   await host.revoke('ios');
+  await t.test('the revoked controller cannot retry personal Telegram status, offline or discovery', async () => {
+    const calls = telegramOfflineCalls;
+    for (const request of personalTelegramInvokes()) {
+      const reply = await clients[0].invoke('host', request).catch(error => ({ ok: false, error }));
+      assert.equal(reply.ok, false, request.channel);
+      assert.equal(reply.error.code, 'ACCESS_REVOKED', request.channel);
+    }
+    assert.equal(telegramOfflineCalls, calls);
+  });
   const denied = await clients[0].invoke('host', { channel: 'local-db:sessions:get', args: ['task'] }).catch(error => ({ denied: error }));
   assert.ok(denied.denied || denied.ok === false);
   const neighbor = await clients[1].invoke('host', { channel: 'local-db:sessions:get', args: ['task'] });
@@ -1715,23 +1844,28 @@ test('Host device-link refuses provider-share guests and the platform features i
   configureHostOwner({ userDataDir: profile, ownerId: 'test-refusal-owner' });
   const hostKey = providerShareHostPeer('share-fixture', 'host');
   const guestKey = providerShareGuestPeer('share-fixture', 'member-fixture', 'guest');
-  const taskHostKey = sharedTaskHostPeer('task-fixture', 'host');
   assert.ok(isProviderSharePeer(guestKey));
+  const taskShare = 'task-fixture';
+  const taskHostKey = sharedTaskHostPeer(taskShare, 'host');
+  const taskGuest = sharedTaskGuestPeer(taskShare, 'member-fixture', 'guest');
+  setSharedTaskDispatchHost({
+    async refresh() {},
+    peerStatus: peer => peer === taskGuest ? 'available' : 'unavailable',
+    capturePeer: peer => peer === taskGuest ? {
+      author: { sharedTaskId: taskShare, sessionId: 'task', displayName: 'Fixture guest' },
+      isCurrent: () => true,
+      authorize: () => true,
+    } : null,
+  });
   const sockets = new Map();
   const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
   const reached = [];
   let chatReads = 0;
-  // Synthetic membership authority: a valid Shared Task grant must not imply full roster access.
-  setSharedTaskDispatchHost({
-    capturePeer: () => ({
-      author: { sharedTaskId: 'task-fixture', sessionId: 'task', displayName: 'Test guest' },
-      isCurrent: () => true, authorize: () => true,
-    }),
-    peerStatus: () => 'available',
-  });
+  // A valid Shared Task grant must not imply full roster access.
   // list_machines opens a background link with no subscriptions. Keep the
   // fixture's status reader explicit so a guest cannot reach the OS probes.
   let machineReads = 0;
+  let telegramCalls = 0;
   const machineStatus = {
     capturedAt: '2026-11-01T00:00:00.000Z',
     cpu: { logicalCores: 8, busyPercent: 2, loadAverage1m: 1 },
@@ -1779,6 +1913,11 @@ test('Host device-link refuses provider-share guests and the platform features i
   const url = `ws://127.0.0.1:${wss.address().port}`;
   host = createHostDeviceLink({ profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test', sessionInTurn: () => false, getWsUrl: () => url,
     getToken: async () => 'synthetic-host', canRegister: () => true,
+    telegram: {
+      source: () => ({ getStatus: () => { telegramCalls++; return { kind: 'connected', appId: '123' }; },
+        goOffline: async () => { telegramCalls++; }, goOnline: async () => false }),
+      listAdoptable: async () => { telegramCalls++; return { bots: [] }; },
+    },
     companionEntry: createHostCompanionEntry({ selfDeviceId: () => 'host', profileHoldGeneration: () => 0,
       profileHeld: () => false, request: async () => { chatReads++; throw new Error('No scoped caller may read Chat Server'); } }),
     invoke: async route => { reached.push(route); return { status: 404, body: { message: `unexpected ${route}` } }; },
@@ -1845,6 +1984,26 @@ test('Host device-link refuses provider-share guests and the platform features i
     assert.equal(reply.ok, false, `${channel}: ${JSON.stringify(reply)}`);
     assert.equal(reply.error.code, 'ACCESS_REVOKED', `${channel}: ${JSON.stringify(reply)}`);
   }
+  // Reach the real dispatcher with relay-authored scopes. A working shared-task
+  // link is deliberately not a same-account device-management link.
+  await t.test('a provider-scoped peer cannot manage personal Telegram', async () => {
+    for (const request of personalTelegramInvokes()) {
+      const reply = await guest.invoke(hostKey, request);
+      assert.equal(reply.ok, false, request.channel);
+      assert.equal(reply.error.code, 'ACCESS_REVOKED', request.channel);
+    }
+  });
+  await t.test('an admitted shared-task guest cannot manage personal Telegram', async () => {
+    const link = await guest.openLink(taskHostKey, { controllerName: 'guest', protocolVersion: PROTOCOL_VERSION,
+      appVersion: 'test', capabilities: [SHARED_TASK_CAPABILITY] });
+    assert.ok(link.capabilities?.includes(SHARED_TASK_CAPABILITY));
+    for (const request of personalTelegramInvokes()) {
+      const reply = await guest.invoke(taskHostKey, request);
+      assert.equal(reply.ok, false, request.channel);
+      assert.match(reply.error.message, /^\[PERMISSION_DENIED\]/, request.channel);
+    }
+  });
+  assert.equal(telegramCalls, 0, 'no scoped caller may reach the Telegram reader or writer');
   // A normal roster request must be denied on both scoped routes, including when a
   // Shared Task guest has current authority to read that task. Neither may see the manifest.
   const resourceClient = { protocolVersion: 1, primitives: [], locale: 'en' };
@@ -1994,16 +2153,16 @@ const PINNED_DISPATCH_PORTS = {
     'sharedTaskMetadataTopic', 'sharedTaskAccessFailure', 'MAX_SHARED_TASK_TOPICS', 'refreshSharedTaskPeer',
     'releaseSharedTaskWatchesOnWorkdirChange', 'admitSharedTaskFsWatchTopics', 'setBroadcastTapListener', 'broadcastTap',
     'RECOVERY_CHECKPOINT_MARKER', 'sanitizeBotAuthorizationMetaForRemote', 'projectInteractionDismissedForRemote',
-    'projectInteractionRequestForRemote', 'remoteWorkingDirRejectionToIpcError'],
+    'projectInteractionRequestForRemote', 'remoteWorkingDirRejectionToIpcError', 'readTelegramRemoteStatus'],
   'service-gate': ['executeTaskTags', 'dispatchLocalInvoke'],
-  'refused-at-entry': ['requestPluginOauth', 'sshAccessTarget'],
+  'refused-at-entry': ['requestPluginOauth', 'sshAccessTarget', 'setTelegramRemoteOnline'],
   unbound: ['readUsageWidgetSnapshot', 'configureStandbyGuestCleanup', 'prepareShareAvailability',
     'readZhipuCodingPlanAccountUsage', 'isRemoteProviderInvocationAllowed',
     'readKimiCodingAccountUsage', 'readOpenCodeGoAccountUsage', 'requestFilePeer', 'stopFilePeers', 'requestTaskMigration',
     'delegatedProviderShareGuestAccess', 'locallyProvenProviderShareDelegation',
     'delegatedProviderShareLeases', 'invalidateProviderShareDelegation',
     'remoteDesktop', 'requestRemoteDesktop', 'remoteCredentialHost', 'fetchLocalMediaToOss', 'transcribeRemoteVoiceInput',
-    'readTelegramRemoteStatus', 'setTelegramRemoteOnline', 'adviseAndRecordVoiceInputDictionaryLearning',
+    'adviseAndRecordVoiceInputDictionaryLearning',
     'buildMobileDictionarySnapshot', 'mutateMobileDictionary'],
 };
 

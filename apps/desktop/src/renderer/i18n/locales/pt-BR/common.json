@@ -2523,7 +2523,8 @@
         "loading": "Lendo configurações do sistema…",
         "loadFailed": "Não foi possível ler as configurações de inicialização. Reabra esta página de configurações para tentar novamente.",
         "saveFailed": "Não foi possível salvar as configurações de inicialização. Tente novamente ou verifique os itens de inicialização do sistema.",
-        "notApplied": "O sistema não aplicou esta configuração. Verifique os itens de inicialização do sistema e tente novamente."
+        "notApplied": "O sistema não aplicou esta configuração. Verifique os itens de inicialização do sistema e tente novamente.",
+        "installation": "Iniciar ao entrar está disponível quando o Cindy é instalado pelo pacote .deb ou no seu diretório de usuário."
       },
       "title": "Comportamento do aplicativo",
       "closeBehavior": {
@@ -10290,6 +10291,7 @@
       },
       "reason": {
         "in-use": "Ainda em uso",
+        "pi-subagent-reference": "Mantido porque um registro de Subagent do Pi ainda faz referência a este worktree",
         "changed": "Conteúdo alterado",
         "kept": "Mantido por solicitação",
         "integrity": "Falha na verificação do backup",
@@ -10910,6 +10912,9 @@
       },
       "partial": "Não foi possível ler alguns computadores agora, então os totais podem estar abaixo do real. Confira o status de cada dispositivo na lista de dispositivos."
     },
+    "referenceValue": "Valor estimado",
+    "partialEstimate": "Parte do uso sem estimativa",
+    "estimateUnavailable": "Sem estimativa",
     "cacheHitTooltip": "Leitura do cache / (entrada + leitura do cache + gravação do cache) — a mesma fórmula do cartão de mensagem.",
     "summary": {
       "title": "Visão geral"
@@ -21371,7 +21376,9 @@
       "piStartupCloudFile": "Um arquivo de instruções disponível apenas na nuvem pode estar atrasando a inicialização do Pi: {{path}}. Baixe este arquivo no Finder, espere até que esteja disponível localmente e tente novamente. O tempo limite excedido pode ter outra causa.",
       "remoteEngineMissing": "O computador remoto não tem um mecanismo disponível. Instale um mecanismo nesse computador, reinicie a Cindy e tente novamente.",
       "remoteCapabilityUnavailable": "O servidor ou computador atual ainda não oferece suporte a esta ação.",
+      "scheduleRemoteAgentLocationUnsupported": "Este dispositivo ainda não pode executar o agente de uma tarefa agendada em outro dispositivo.",
       "scheduleDesktopNotificationUnsupported": "Este dispositivo ainda não oferece suporte a notificações na área de trabalho",
+      "scheduleBoundModelSelectionUnsupported": "Este dispositivo ainda não pode substituir o modelo, o provedor ou as configurações de raciocínio de uma tarefa agendada vinculada a uma tarefa existente.",
       "hostProfileInUseByDesktop": "Estes dados estão sendo usados pelo aplicativo para desktop da Cindy, que está rodando sozinho. Feche-o e envie novamente.",
       "hostProfileInUseByDesktopAtStart": "Estes dados estão sendo usados pelo aplicativo para desktop da Cindy, que está rodando sozinho, então o serviço em segundo plano da Cindy não foi iniciado. Feche-o, reinicie o serviço em segundo plano da Cindy e abra esta janela da Cindy novamente.",
       "hostProfileInUseByDesktopRetry": "Estes dados estão sendo usados pelo aplicativo para desktop da Cindy, que está rodando sozinho, então não dá para alterar agora. Feche-o e tente novamente.",
@@ -24294,7 +24301,7 @@
     "title": "Roteamento inteligente",
     "description": "Combine fontes que você já tem em Provedores em uma única opção. Escolha-a em Roteamento inteligente no seletor de modelos e a Cindy decide qual fonte usar.",
     "routes": "Rotas",
-    "routesDescription": "Combine várias fontes em uma única opção. Uma fonte pode ser um provedor inteiro (escolha um modelo como sempre e a rota decide qual deles o executa) ou um modelo específico. Provedores da mesma marca são combinados automaticamente.",
+    "routesDescription": "Combine várias fontes em uma única opção. Uma rota personalizada reúne vários modelos específicos e escolhe um para usar. Um provedor combinado une várias contas ou computadores do mesmo provedor: escolha um modelo como sempre e a rota decide qual deles o executa. Provedores da mesma marca são combinados automaticamente.",
     "sourceCount_one": "{{count}} fonte",
     "sourceCount_many": "{{count}} fontes",
     "sourceCount_other": "{{count}} fontes",
@@ -24393,14 +24400,15 @@
       "name": "Nome",
       "nameHint": "Aparece no seletor de modelos.",
       "routeType": "Tipo de rota",
-      "routeTypeModel": "Rota de modelos",
-      "routeTypeProvider": "Rota de provedores",
+      "routeTypeModel": "Rota personalizada",
+      "routeTypeProvider": "Provedor combinado",
       "switchTypeConfirmTitle": "Trocar o tipo de rota?",
       "switchTypeConfirmDescription": "As fontes já adicionadas serão removidas. O nome, a regra de escolha e as exceções permanecem.",
       "switchTypeConfirmTargetWarning": "As exceções de horário de outras rotas que apontam para esta rota também serão removidas.",
       "switchTypeConfirmAction": "Trocar tipo",
       "pick": "Qual usar",
       "moreStrategies": "Mais opções",
+      "retiredStrategies": "Não é mais oferecido",
       "effort": "Esforço de raciocínio",
       "effortUnset": "Não definido",
       "effortHint": "Se o modelo escolhido não oferecer suporte a este nível, ele roda com o próprio padrão.",
@@ -24411,13 +24419,11 @@
       "sourcesEmpty": "Modelos diferentes podem ficar juntos · A tarefa mostra qual foi usado · Adicione abaixo um modelo conectado",
       "sourcesEmptyMerged": "Ainda não há fontes. Adicione abaixo um provedor conectado.",
       "sourcesFull": "Uma rota aceita até {{count}} fontes.",
-      "addSource": "Adicionar rota de modelos",
+      "addSource": "Adicionar modelo",
       "chooseModel": "Escolher um modelo",
       "editSource": "Editar origem",
       "duplicateSource": "Esta rota já contém esta combinação de origem, modelo e mecanismo.",
       "notConnected": "Sem conexão",
-      "moveUp": "Mover para cima",
-      "moveDown": "Mover para baixo",
       "remove": "Remover desta rota",
       "useSource": "Permitir que esta rota use {{name}}",
       "try": {
@@ -24464,10 +24470,22 @@
     },
     "overview": {
       "mapTitle": "Como as novas tarefas escolhem um modelo",
-      "mapDescription": "Da esquerda para a direita: a rota que uma nova tarefa segue e a fonte em que ela termina. Clique em uma rota para alterá-la.",
+      "mapDescription": "Da esquerda para a direita: a rota que uma nova tarefa segue, a fonte em que ela termina e, quando essa fonte abrange vários computadores ou contas, o computador e a conta que ela recebe. Clique em uma rota para alterá-la.",
       "columnSources": "Fontes",
+      "columnComputers": "Computadores",
+      "columnAccounts": "Contas",
       "columnEmpty": "Nenhuma ainda",
       "openRoute": "Abrir a rota “{{name}}”",
+      "openProvider": "Abrir as configurações do provedor {{name}}",
+      "balance": {
+        "average": "{{percent}}% restante em média",
+        "left": "Cota restante",
+        "payg": "Por uso",
+        "paygNote": "Cobrança por uso, sem cota de assinatura",
+        "unreadable": "Não é possível ler a cota",
+        "off": "Fora de uso",
+        "memberNote": "{{name}}: {{note}}"
+      },
       "recentTitle": "Escolhas recentes",
       "recentEmpty": "Nenhuma tarefa usou uma rota ainda.",
       "keptOriginal": "Nada nela estava disponível, então a tarefa manteve o modelo que você tinha escolhido.",
@@ -24485,11 +24503,10 @@
       "computers_one": "{{count}} computador",
       "computers_many": "{{count}} computadores",
       "computers_other": "{{count}} computadores",
-      "pickFor": "Estratégia de {{name}}",
       "hiddenTag": "Oculta",
       "show": "Mostrar no seletor de modelos",
-      "assignedBy": "Novas tarefas são atribuídas por “{{strategy}}”",
-      "adjust": "Ajustar em Roteamento inteligente"
+      "routedAccounts": "Cada uma destas contas é uma fonte própria na rota “{{route}}” do roteamento inteligente: qual é usada e em que ordem se define lá.",
+      "viewInRouting": "Ver em Roteamento inteligente"
     },
     "sources": {
       "models_one": "{{count}} modelo",
@@ -24499,16 +24516,24 @@
       "chooseProvider": "Escolher um provedor",
       "removeAria": "Remover {{name}} desta rota",
       "note": "As rotas automáticas acompanham seus provedores conectados. Não é possível adicionar nem remover membros, mas você pode reordená-los, definir pesos, desativar um deles, mudar a estratégia ou ocultar a rota.",
-      "providers_one": "{{count}} provedor",
-      "providers_many": "{{count}} provedores",
-      "providers_other": "{{count}} provedores",
-      "addWhole": "Adicionar rota de provedores",
-      "addWholeHint": "Todos os modelos dele entram nesta rota. No seletor de modelos, a rota funciona como um provedor: escolha um modelo como sempre e a rota decide qual membro o executa.",
-      "addModelHint": "Adicione um modelo de um provedor. Ao escolher esta rota, uma dessas fontes é escolhida pela estratégia."
+      "addWhole": "Adicionar provedor",
+      "addWholeHint": "Combine vários provedores, contas ou computadores em um só: escolha um modelo como sempre e a rota decide qual deles o executa.",
+      "addModelHint": "Reúna vários modelos específicos; a rota escolhe um para usar.",
+      "shownModels": "Modelos exibidos",
+      "shownModelsNote": "Estes interruptores só decidem se um modelo aparece no seletor de modelos. Por padrão, seguem os membros: se algum membro exibe o modelo, ele é exibido aqui. As mudanças feitas aqui valem só para esta rota e as configurações dos membros não mudam; as tarefas que já usam um modelo não exibido continuam funcionando.",
+      "showModel": "Exibir {{name}} nesta rota",
+      "memberHidden": "Não exibido no provedor",
+      "stoppedModels": "Modelos desativados",
+      "stoppedModelsNote": "Estes modelos estão desativados nas páginas de provedor dos membros, então esta rota não pode usá-los. Para recuperar um, ative-o na página desse provedor.",
+      "stoppedTag": "Desativado",
+      "sameModelsNamed": "Somente {{models}}",
+      "sameModelsCount_one": "Somente {{count}} modelo correspondente",
+      "sameModelsCount_many": "Somente {{count}} modelos correspondentes",
+      "sameModelsCount_other": "Somente {{count}} modelos correspondentes"
     },
     "kinds": {
-      "byModel": "Por modelo",
-      "byProvider": "Por provedor"
+      "byModel": "Rotas personalizadas",
+      "byProvider": "Provedores combinados"
     },
     "buddies": {
       "title": "Modelos dos parceiros",
