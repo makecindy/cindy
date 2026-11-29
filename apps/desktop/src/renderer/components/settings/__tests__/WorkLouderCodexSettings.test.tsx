@@ -46,7 +46,34 @@ const mocks = vi.hoisted(() => ({
   /** Which rule the six task keys follow; drives whether they are clickable. */
   agentSource: 'sidebar' as string,
   customAgentKeys: null as ReturnType<typeof createWorkLouderCodexDefaultSettings>['customAgentKeys'] | null,
-  profiles: [] as { id: string; name: string; enabled: boolean }[],
+  profiles: [] as Array<{
+    id: string;
+    name: string;
+    enabled: boolean;
+    status?: 'active' | 'paused' | 'error' | 'archived' | 'deleting';
+    pinnedAt?: number | null;
+    hiddenAt?: number | null;
+    lastMessageAt?: number | null;
+    createdAt?: number;
+    sessions?: Array<{ id: string; kind: string; updatedAt: number }>;
+  }>,
+  profileLoadState: 'ready' as 'pending' | 'ready' | 'error',
+  ensureBotProfilesLoaded: vi.fn().mockResolvedValue([]),
+  remoteBots: [] as Array<{
+    id: string;
+    deviceId: string;
+    deviceName: string;
+    name: string;
+    avatar: string;
+    avatarColor: string;
+    description: string;
+    preview: string;
+    activityAt: number;
+    sessionId: string | null;
+    online: boolean;
+    connectionKnown?: boolean;
+  }>,
+  devices: [] as Array<{ deviceId: string; name: string }>,
   layout: null as ReturnType<typeof createWorkLouderCodexDefaultSettings>['layout'] | null,
   deviceEnabled: true,
   connectionStatus: 'connected' as 'connected' | 'error',
@@ -55,7 +82,13 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => mocks.translate?.(key) ?? key }),
+  useTranslation: () => ({
+    t: (key: string, params?: Record<string, unknown>) => {
+      if (mocks.translate) return mocks.translate(key);
+      if (params && 'name' in params) return `${key}:${String(params.name)}`;
+      return key;
+    },
+  }),
 }));
 
 vi.mock('@/hooks/useCodexMicroGuard', () => ({
@@ -122,7 +155,22 @@ vi.mock('@/features/skillhub/hooks/useSkillhub', () => ({
 }));
 
 vi.mock('@/features/bots/botStore', () => ({
-  useBotProfiles: () => mocks.profiles,
+  useBotProfiles: () =>
+    mocks.profiles.map((profile, index) => ({
+      createdAt: profile.createdAt ?? index + 1,
+      sessions: profile.sessions ?? [],
+      ...profile,
+    })),
+  useBotProfilesLoadState: () => mocks.profileLoadState,
+  ensureBotProfilesLoaded: (...args: unknown[]) => mocks.ensureBotProfilesLoaded(...args),
+}));
+
+vi.mock('@/features/bots/useRemoteBots', () => ({
+  useRemoteBotsMirror: () => mocks.remoteBots,
+}));
+
+vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
+  useDeviceLinkDeviceList: () => mocks.devices,
 }));
 
 import { WorkLouderCodexEntry, WorkLouderCodexSettings } from '../WorkLouderCodexSettings';
@@ -144,6 +192,9 @@ describe('WorkLouderCodexSettings', () => {
     mocks.agentSource = 'sidebar';
     mocks.customAgentKeys = null;
     mocks.profiles = [];
+    mocks.profileLoadState = 'ready';
+    mocks.remoteBots = [];
+    mocks.devices = [];
     mocks.layout = createWorkLouderCodexDefaultSettings().layout;
     mocks.guardStatus = 'disabled';
     mocks.translate = null;
@@ -428,31 +479,57 @@ describe('WorkLouderCodexSettings', () => {
     mocks.agentSource = 'custom';
     render(<WorkLouderCodexSettings onBack={vi.fn()} />);
 
-    // Now each key is its own target, and its editor writes only that slot.
+    // Now each key is its own target, and its editor writes only that slot on Save.
     fireEvent.click(screen.getByRole('button', { name: /AG02/ }));
     await chooseSelectOption('settings.shortcuts.workLouderCodex.actions.choose', 'New Task');
+    expect(mocks.setSettings).not.toHaveBeenCalled();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'settings.shortcuts.workLouderCodex.layout.editor.save' }),
+    );
 
     expect(mocks.setSettings).toHaveBeenCalledWith({
       customAgentKeys: [null, null, { type: 'command', commandId: 'newTask' }, null, null, null],
     });
   });
 
-  // Unit, the real key editor. Verifies switching a key's role directly to "Open buddy"
-  // without changing task order, binding by stable ID, rename update, unavailable state, and unbinding.
-  it('switches a key to the Open buddy role directly, updates on rename, and unbinds an unavailable buddy', async () => {
+  // Unit, the unified programmable key editor. Verifies single-dialog keyboard role traversal
+  // without focus steal or premature writes, disabled Save until buddy picked, rename/paused/unavailable
+  // handling, 2U merge disabling task role & clearing covered bindings, and local/remote grouping + snapshot order.
+  it('switches roles in one dialog with keyboard focus intact, commits on Save, and handles rename/paused/unavailable', async () => {
     mocks.profiles = [{ id: 'bot_stable', name: 'Sample Buddy', enabled: true }];
     const { rerender } = render(<WorkLouderCodexSettings onBack={vi.fn()} />);
 
-    // Default agentSource is sidebar — no need to switch to custom.
     fireEvent.click(screen.getByRole('button', { name: /AG02/ }));
-    fireEvent.click(
-      screen.getByRole('radio', {
-        name: 'settings.shortcuts.workLouderCodex.agentKeys.role.bot',
-      }),
-    );
+    const taskRadio = screen.getByRole('radio', {
+      name: 'settings.shortcuts.workLouderCodex.agentKeys.role.task',
+    });
+    taskRadio.focus();
+    fireEvent.keyDown(taskRadio, { key: 'ArrowRight' });
+    const actionRadio = screen.getByRole('radio', {
+      name: 'settings.shortcuts.workLouderCodex.agentKeys.role.action',
+    });
+    expect(document.activeElement).toBe(actionRadio);
+    expect(mocks.setSettings).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(actionRadio, { key: 'ArrowRight' });
+    const botRadio = screen.getByRole('radio', {
+      name: 'settings.shortcuts.workLouderCodex.agentKeys.role.bot',
+    });
+    expect(document.activeElement).toBe(botRadio);
+    expect(mocks.setSettings).not.toHaveBeenCalled();
+
+    const saveButton = screen.getByRole('button', {
+      name: 'settings.shortcuts.workLouderCodex.layout.editor.save',
+    }) as HTMLButtonElement;
+    expect(saveButton.disabled).toBe(true);
 
     const selectName = 'settings.shortcuts.workLouderCodex.actions.chooseBot';
     await chooseSelectOption(selectName, 'Sample Buddy');
+    expect(mocks.setSettings).not.toHaveBeenCalled();
+    expect(saveButton.disabled).toBe(false);
+
+    fireEvent.click(saveButton);
+    expect(mocks.setSettings).toHaveBeenCalledTimes(1);
     const lastPatch = mocks.setSettings.mock.calls.at(-1)?.[0] as {
       layout?: ReturnType<typeof createWorkLouderCodexDefaultSettings>['layout'];
     };
@@ -460,19 +537,155 @@ describe('WorkLouderCodexSettings', () => {
     expect(lastPatch?.layout?.slots.AG02?.action).toEqual({ type: 'bot', botId: 'bot_stable' });
     mocks.layout = lastPatch.layout!;
 
-    const selected = () => screen.getByRole('combobox', { name: selectName }).textContent;
-    mocks.profiles = [{ ...mocks.profiles[0]!, name: 'Renamed Buddy' }];
+    // Reopen and verify live rename, paused name retention, and unavailable error + role release.
+    mocks.profiles = [{ id: 'bot_stable', name: 'Renamed Buddy', enabled: true }];
     rerender(<WorkLouderCodexSettings onBack={vi.fn()} />);
-    expect(selected()).toContain('Renamed Buddy');
+    fireEvent.click(screen.getByRole('button', { name: /AG02/ }));
+    const combobox = () => screen.getByRole('combobox', { name: selectName });
+    expect(combobox().textContent).toContain('Renamed Buddy');
+
+    mocks.profiles = [{ id: 'bot_stable', name: 'Renamed Buddy', enabled: false, status: 'paused' }];
+    rerender(<WorkLouderCodexSettings onBack={vi.fn()} />);
+    expect(combobox().textContent).toContain('botPausedNamed:Renamed Buddy');
+    expect(combobox().getAttribute('aria-invalid')).toBeNull();
 
     mocks.profiles = [];
     rerender(<WorkLouderCodexSettings onBack={vi.fn()} />);
-    expect(selected()).toContain('settings.shortcuts.workLouderCodex.actions.botUnavailable');
-    await chooseSelectOption(selectName, 'settings.shortcuts.workLouderCodex.actions.botNone');
-    const unboundPatch = mocks.setSettings.mock.calls.at(-1)?.[0] as {
+    expect(combobox().textContent).toContain('settings.shortcuts.workLouderCodex.actions.botUnavailable');
+    expect(combobox().getAttribute('aria-invalid')).toBe('true');
+    expect(
+      (screen.getByRole('button', {
+        name: 'settings.shortcuts.workLouderCodex.layout.editor.save',
+      }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+
+    // Release the unavailable buddy key by switching back to Task key and saving.
+    fireEvent.click(
+      screen.getByRole('radio', { name: 'settings.shortcuts.workLouderCodex.agentKeys.role.task' }),
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: 'settings.shortcuts.workLouderCodex.layout.editor.save' }),
+    );
+    const releasedPatch = mocks.setSettings.mock.calls.at(-1)?.[0] as {
       layout?: ReturnType<typeof createWorkLouderCodexDefaultSettings>['layout'];
     };
-    expect(unboundPatch?.layout?.slots.AG02?.action).toBeNull();
+    expect(releasedPatch?.layout?.taskKeys).toContain('AG02');
+    expect(releasedPatch?.layout?.slots.AG02?.action).toBeNull();
+  });
+
+  // Unit, 2U merge boundaries and buddy catalog states. Verifies merged keys cannot switch to task role,
+  // merging over a buddy key clears the covered slot, and grouped/snapshot/loading/error/empty states work.
+  it('enforces 2U merge buddy rules and grouped/stable/loading/error/empty buddy states', async () => {
+    const defaults = createWorkLouderCodexDefaultSettings();
+    mocks.layout = {
+      ...defaults.layout,
+      taskKeys: ['AG00', 'AG02', 'AG03', 'AG04', 'AG05'],
+      slots: {
+        ...defaults.layout.slots,
+        AG01: { keycapId: 'EMPT1', action: { type: 'bot', botId: 'bot_local_a' } },
+      },
+    };
+    mocks.profiles = [
+      { id: 'bot_local_b', name: 'Twin', enabled: true, createdAt: 20, lastMessageAt: 500 },
+      { id: 'bot_local_a', name: 'Twin', enabled: true, pinnedAt: 100, createdAt: 10, lastMessageAt: 100 },
+    ];
+    mocks.remoteBots = [
+      {
+        id: 'cindy-default',
+        deviceId: 'mac-studio',
+        deviceName: 'Mac Studio',
+        name: 'Cindy',
+        avatar: '',
+        avatarColor: 'violet',
+        description: '',
+        preview: '',
+        activityAt: 900,
+        sessionId: 's1',
+        online: true,
+        connectionKnown: true,
+      },
+    ];
+    mocks.devices = [{ deviceId: 'mac-studio', name: 'Mac Studio' }];
+    const { rerender } = render(<WorkLouderCodexSettings onBack={vi.fn()} />);
+
+    // 1. Default 2U MIC key disables Task key role.
+    fireEvent.click(screen.getByRole('button', { name: /^MIC/ }));
+    expect(
+      (screen.getByRole('radio', {
+        name: 'settings.shortcuts.workLouderCodex.agentKeys.role.task',
+      }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    fireEvent.click(
+      screen.getByRole('button', { name: 'settings.shortcuts.workLouderCodex.layout.editor.cancel' }),
+    );
+
+    // 2. Merging AG00 right over buddy key AG01 clears AG01 so splitting never resurrects it.
+    fireEvent.click(screen.getByRole('button', { name: /AG00/ }));
+    fireEvent.click(
+      screen.getByRole('button', { name: 'settings.shortcuts.workLouderCodex.layout.merge.right' }),
+    );
+    const mergePatch = mocks.setSettings.mock.calls.at(-1)?.[0] as {
+      layout?: ReturnType<typeof createWorkLouderCodexDefaultSettings>['layout'];
+    };
+    expect(mergePatch?.layout?.slots.AG01).toEqual({ keycapId: 'EMPT1', action: null });
+    fireEvent.click(
+      screen.getByRole('button', { name: 'settings.shortcuts.workLouderCodex.layout.editor.cancel' }),
+    );
+
+    // 3. Duplicate local names disambiguated, snapshot-on-open freezes order, remote deviceId saved.
+    fireEvent.click(screen.getByRole('button', { name: /AG02/ }));
+    fireEvent.click(
+      screen.getByRole('radio', { name: 'settings.shortcuts.workLouderCodex.agentKeys.role.bot' }),
+    );
+    const selectName = 'settings.shortcuts.workLouderCodex.actions.chooseBot';
+    // Background message updates bot_local_b activity while dialog is open; order stays frozen.
+    mocks.profiles = [
+      { id: 'bot_local_b', name: 'Twin', enabled: true, pinnedAt: 999, createdAt: 20, lastMessageAt: 999 },
+      { id: 'bot_local_a', name: 'Twin', enabled: true, pinnedAt: 100, createdAt: 10, lastMessageAt: 100 },
+    ];
+    rerender(<WorkLouderCodexSettings onBack={vi.fn()} />);
+    fireEvent.keyDown(screen.getByRole('combobox', { name: selectName }), { key: 'Enter' });
+    const options = (await screen.findAllByRole('option')).map((item) => item.textContent);
+    expect(options[0]).toContain('Twin · 1');
+    expect(options[1]).toContain('Twin · 2');
+    expect(options[2]).toContain('Cindy · Mac Studio');
+    fireEvent.click(screen.getByRole('option', { name: /Cindy · Mac Studio/ }));
+    fireEvent.click(
+      screen.getByRole('button', { name: 'settings.shortcuts.workLouderCodex.layout.editor.save' }),
+    );
+    const remotePatch = mocks.setSettings.mock.calls.at(-1)?.[0] as {
+      layout?: ReturnType<typeof createWorkLouderCodexDefaultSettings>['layout'];
+    };
+    expect(remotePatch?.layout?.slots.AG02?.action).toEqual({
+      type: 'bot',
+      botId: 'cindy-default',
+      deviceId: 'mac-studio',
+    });
+
+    // 4. Loading, error + retry, and empty states.
+    mocks.profiles = [];
+    mocks.remoteBots = [];
+    mocks.profileLoadState = 'pending';
+    rerender(<WorkLouderCodexSettings onBack={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: /AG03/ }));
+    fireEvent.click(
+      screen.getByRole('radio', { name: 'settings.shortcuts.workLouderCodex.agentKeys.role.bot' }),
+    );
+    expect((screen.getByRole('combobox', { name: selectName }) as HTMLButtonElement).disabled).toBe(true);
+
+    mocks.profileLoadState = 'error';
+    rerender(<WorkLouderCodexSettings onBack={vi.fn()} />);
+    fireEvent.click(
+      screen.getByRole('button', { name: 'settings.shortcuts.workLouderCodex.actions.botRetry' }),
+    );
+    expect(mocks.ensureBotProfilesLoaded).toHaveBeenCalledWith(true);
+
+    mocks.profileLoadState = 'ready';
+    rerender(<WorkLouderCodexSettings onBack={vi.fn()} />);
+    expect((screen.getByRole('combobox', { name: selectName }) as HTMLButtonElement).disabled).toBe(true);
+    expect(
+      screen.getByText('settings.shortcuts.workLouderCodex.actions.botEmptyNotice'),
+    ).toBeTruthy();
   });
 
   it('opens the analog stick and encoder editors from the board', async () => {
@@ -742,13 +955,7 @@ describe('WorkLouderCodexSettings', () => {
         name: 'settings.shortcuts.workLouderCodex.agentKeys.role.task',
       }),
     );
-    expect(mocks.setSettings).toHaveBeenCalledWith(
-      expect.objectContaining({
-        layout: expect.objectContaining({
-          taskKeys: expect.arrayContaining(['ACT06']),
-        }),
-      }),
-    );
+    expect(mocks.setSettings).not.toHaveBeenCalled();
     expect(
       screen.getByRole('radio', {
         name: 'settings.shortcuts.workLouderCodex.agentKeys.role.task',
@@ -756,10 +963,17 @@ describe('WorkLouderCodexSettings', () => {
     ).toBeTruthy();
     fireEvent.click(
       screen.getByRole('button', {
-        name: 'settings.shortcuts.workLouderCodex.layout.editor.done',
+        name: 'settings.shortcuts.workLouderCodex.layout.editor.save',
       }),
     );
-    expect(mocks.setSettings).toHaveBeenCalledTimes(2);
+    expect(mocks.setSettings).toHaveBeenCalledTimes(1);
+    expect(mocks.setSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        layout: expect.objectContaining({
+          taskKeys: expect.arrayContaining(['ACT06']),
+        }),
+      }),
+    );
   });
 
   it('promotes a Creator command key into the task-key set', () => {
@@ -778,6 +992,12 @@ describe('WorkLouderCodexSettings', () => {
         name: 'settings.shortcuts.workLouderCodex.agentKeys.role.task',
       }),
     );
+    expect(mocks.setSettings).not.toHaveBeenCalled();
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'settings.shortcuts.workLouderCodex.layout.editor.save',
+      }),
+    );
     expect(mocks.setSettings).toHaveBeenCalledWith(
       expect.objectContaining({
         layout: expect.objectContaining({
@@ -785,11 +1005,6 @@ describe('WorkLouderCodexSettings', () => {
         }),
       }),
     );
-    expect(
-      screen.getByRole('radio', {
-        name: 'settings.shortcuts.workLouderCodex.agentKeys.role.task',
-      }),
-    ).toBeTruthy();
   });
 
   it('describes Creator task order without the six-key AG limit', () => {
@@ -828,6 +1043,9 @@ describe('WorkLouderCodexSettings', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /AG01/ }));
     await chooseSelectOption('settings.shortcuts.workLouderCodex.actions.choose', 'New Task');
+    fireEvent.click(
+      screen.getByRole('button', { name: 'settings.shortcuts.workLouderCodex.layout.editor.save' }),
+    );
     expect(mocks.setSettings).toHaveBeenCalledWith({
       customAgentKeys: [{ type: 'command', commandId: 'newTask' }, null, null, null, null, null],
     });

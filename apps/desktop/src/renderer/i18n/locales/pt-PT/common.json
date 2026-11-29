@@ -8226,7 +8226,13 @@
             "description": "Uma tecla de tarefa muda de tarefa e mostra o respetivo estado com iluminação. Uma tecla de ação executa um atalho e pode ter uma capa de tecla. Abrir amigo abre a conversa principal de um amigo.",
             "task": "Tecla de tarefa",
             "action": "Tecla de ação",
-            "bot": "Abrir amigo"
+            "bot": "Abrir amigo",
+            "descriptions": {
+              "task": "Muda de tarefa pela ordem definida e mostra o estado com iluminação.",
+              "action": "Executa um atalho e permite escolher uma capa de tecla.",
+              "bot": "Prima para abrir a conversa principal do amigo selecionado."
+            },
+            "taskDisabledMerged": "Divida esta tecla antes de a definir como tecla de tarefa"
           },
           "taskHint": "Recomenda-se uma capa de tecla transparente para que o estado da tarefa possa ser mostrado em cores diferentes."
         },
@@ -8285,7 +8291,23 @@
           "voice": "Entrada de voz",
           "openBotDescription": "Prima esta tecla para abrir diretamente a conversa principal do amigo selecionado.",
           "chooseBot": "Escolher amigo",
-          "botNone": "Nenhum"
+          "botNone": "Nenhum",
+          "botGroups": {
+            "local": "Este computador",
+            "remote": "Outros computadores",
+            "hidden": "Ocultos"
+          },
+          "botLoading": "A carregar amigos…",
+          "botLoadError": "Não foi possível carregar os amigos",
+          "botRetry": "Tentar novamente",
+          "botEmpty": "Nenhum amigo disponível",
+          "botUnavailableNamed": "{{name}} (Indisponível)",
+          "botPausedNamed": "{{name}} (Em pausa)",
+          "botOffline": "Offline",
+          "botDeviceOffline": "{{device}} · Offline",
+          "botUnavailableNotice": "Este amigo está indisponível. Escolha outro amigo ou mude a função para Tecla de tarefa ou Tecla de ação.",
+          "botPausedNotice": "Este amigo está em pausa. Premir a tecla abre a conversa para o retomar.",
+          "botEmptyNotice": "Crie ou adicione um amigo na barra lateral antes de associar esta tecla."
         },
         "layout": {
           "editor": {
@@ -8299,13 +8321,14 @@
             "assignedShortcut": "Ação atribuída",
             "selectKeycap": "Selecionar capa de tecla {{keycap}}",
             "keyTitle": "Editar tecla",
-            "keyDescription": "As teclas de tarefa abrem tarefas e mostram luzes de estado. As teclas de ação executam atalhos e podem utilizar uma capa de tecla. Abrir amigo abre a conversa principal de um amigo.",
-            "blank": "Em branco"
+            "keyDescription": "Escolha a função e a ação desta tecla.",
+            "blank": "Em branco",
+            "keyTitleWithSlot": "Editar tecla · {{key}}"
           },
           "keyboard": {
             "indicator": "Luzes de estado",
             "title": "Disposição",
-            "description": "Clique numa tecla para escolher a respetiva designação e ação integrada.",
+            "description": "Clique em qualquer tecla, joystick ou seletor rotativo para alterar função, ação, amigo ou capa de tecla.",
             "analogStick": "Joystick",
             "encoder": "Codificador"
           },
