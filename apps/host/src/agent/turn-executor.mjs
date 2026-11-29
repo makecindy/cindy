@@ -365,7 +365,14 @@ export function createTurnExecutor(deps) {
     turn.silentStopPending = false;
     if (turn.resumeOf !== undefined) deps.resumeAnswered?.(sessionId, turn.resumeOf);
     void finish(sessionId, turn).then(() => {
-      silentStopSettled.emit('task:' + sessionId, sessionId, reason);
+      // A failing subscriber must not block the other subscribers or the receipt.
+      for (const listener of silentStopSettled.listeners('task:' + sessionId)) {
+        try {
+          listener.call(silentStopSettled, sessionId, reason);
+        } catch {
+          log.warn('Silent-stop settlement listener failed');
+        }
+      }
       // A turn the owner boundary interrupted gets no receipt from here (/api/chat ends on the boundary's).
       if (reason === 'exhausted' || turn.abortRequested || turn.interruptedByShutdown
         || typeof turn.clientId !== 'string' || !deps.isCurrent()) return;
