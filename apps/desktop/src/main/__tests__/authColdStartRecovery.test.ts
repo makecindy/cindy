@@ -171,7 +171,6 @@ return {
     vault.resources['["global","other"]'] = { realm: 'global', refreshToken: 'other-refresh' };
   },
   cancelRecovery: () => { loginFlowEpoch++; },
-  leaveColdStartRetryState: () => { coldStartRetryState = { refreshToken: 'revoked', realm: 'global', backoff: refreshBackoff }; },
   stop: stopColdStartRecovery,
   renewSavedAccount: (input) => refreshSavedResourceSession({ ...input, expectedLoginFlowEpoch: loginFlowEpoch }),
   logoutForTest: () => { stopColdStartRecovery(); authStateEpoch++; saved.session = null;
@@ -387,10 +386,6 @@ describe('saved login recovery after startup network failure', () => {
     const logout = vi.fn(async () => {});
     Object.assign(h.authClient, { exchangeAuthorizationCode: exchange, logout });
 
-    // A revoked session ends the startup signed out but leaves its retry state behind; that must not block asking.
-    h.leaveColdStartRetryState();
-    expect(options.prepare()).toEqual(expect.any(Function));
-
     // A grant that arrives after another sign-in started is dropped without being exchanged.
     const late = options.prepare();
     h.cancelRecovery();
@@ -411,6 +406,24 @@ describe('saved login recovery after startup network failure', () => {
     // Signed in, or with a saved session still to restore, it does not ask at all.
     h.activateRuntime();
     expect(options.prepare()).toBeNull();
+  });
+
+  // Unit tier: an actual rejected saved session must finish startup signed out and allow the signed-in guest marker
+  // to ask for reconnection. The earlier watcher test started with no saved session, so it missed the stale retry state.
+  it('allows cloud guest reconnect after a saved cold-start session is revoked', async () => {
+    const h = setup();
+    h.deps.readCloudGuest.mockResolvedValue({ requestId: 'pilot-order', membershipId: 'original' });
+    h.request.mockResolvedValue({
+      ok: false, status: 401, data: { error: { code: 'INVALID_REFRESH_TOKEN' } },
+    });
+    h.clear.mockImplementation(async () => { h.saved.session = null; });
+
+    const startup = h.start();
+    await vi.advanceTimersByTimeAsync(20_000);
+    await expect(startup).resolves.toMatchObject({ isAuthenticated: false });
+    await vi.waitFor(() => expect(h.deps.watchCloudGuestReconnect).toHaveBeenCalledOnce());
+    const options = h.deps.watchCloudGuestReconnect.mock.calls[0][5];
+    expect(options.prepare()).toEqual(expect.any(Function));
   });
 
   it('keeps slowly retrying beyond three failures and restores the original account after the startup fallback', async () => {
