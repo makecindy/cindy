@@ -2246,8 +2246,9 @@ const serverDeps = {
       persistSessionFields: (sessionId, patch) => runtimeSelection.persistSessionFields(sessionId, patch),
       move: sessionMove.move,
       onManualTitleWrite: sessionId => hostAutoTitle.markManuallyRenamed(sessionId),
-      onSoftDelete: async sessionId => {
-        await inputQueue.disposeSession(sessionId);
+      onSoftDelete: async (sessionId, owner) => {
+        await inputQueue.disposeSession(sessionId, { deleted: true });
+        if (getCurrentDbClientSnapshot() !== owner) return;
         runtimeSelection.clearIntent(sessionId);
         void recoverGeneratedImagesForHistory(sessionId).catch(() => undefined);
         try { removeSessionModelInterface(sessionId); } catch (error) {

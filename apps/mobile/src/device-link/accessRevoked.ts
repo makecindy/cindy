@@ -1,3 +1,4 @@
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import type { Envelope, LinkClosePayload } from '@cindy/device-link';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { evictDeviceProviders } from '@/device-link/deviceProvidersCache';
@@ -13,6 +14,14 @@ import { invalidateScheduleIndexForDevice } from '@/session/scheduleIndex';
 import {
   isAccessRevokedRemoteError,
 } from '@cindy/maker-shared/device-link-contract';
+
+/** A late operation cannot restore cached data after an account switch or revocation. */
+export function captureMobileRemoteControlScope(deviceId: string): () => boolean {
+  const owner = getMobileAuthOwner();
+  const revocation = revokedDevicesStore.getRevocationToken(deviceId);
+  return () => isMobileAuthOwnerCurrent(owner) && !revokedDevicesStore.has(deviceId)
+    && revokedDevicesStore.getRevocationToken(deviceId) === revocation;
+}
 
 export function markDeviceAccessRevoked(deviceId: string): void {
   revokedDevicesStore.markRevoked(deviceId);
