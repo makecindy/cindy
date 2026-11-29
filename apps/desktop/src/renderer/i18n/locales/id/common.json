@@ -7867,8 +7867,34 @@
         "widerConfirm": {
           "title": "Longgarkan izin di {{name}}?",
           "description": "Tugas baru di grup ini akan berubah dari {{current}} menjadi {{next}}, siapa pun yang @menyebut bot. Pesan grup dikendalikan anggotanya, jadi lakukan ini hanya jika kamu memercayai semua anggota grup.",
-          "confirm": "Tetap ubah"
-        }
+          "confirm": "Tetap ubah",
+          "cancel": "Batal"
+        },
+        "descriptionChannels": "Beri kanal tempat bot bekerja proyek, model, dan izin sendiri, serta pilih apakah anggota lain boleh bertanya.",
+        "kindGroup": "Grup",
+        "kindChannel": "Kanal",
+        "unnamedChannel": "Kanal tanpa nama ({{id}})",
+        "searchPlaceholderChannels": "Cari berdasarkan nama kanal",
+        "emptyLocal": "Belum ada grup tercatat. @sebut bot sekali di grup dan grup akan muncul di sini.",
+        "emptyChannels": "Belum ada kanal terbuka. Aktifkan kanal tempat bot bekerja di Kanal server dulu.",
+        "members": {
+          "label": "Anggota juga boleh bertanya",
+          "hint": "Saat aktif, anggota lain yang @menyebut bot juga mendapat jawaban memakai proyek dan model grup ini. Pertanyaan mereka berjalan paling tinggi di Tinjauan otomatis, jadi tindakan tetap butuh persetujuanmu; pertanyaanmu sendiri memakai izin grup ini.",
+          "guard": "Jika kamu tidak berbicara di grup, anggota dijeda setelah {{limit}} pertanyaan berturut-turut sampai kamu @menyebut bot di sana atau menekan Lanjutkan. Perintah hanya berlaku untukmu.",
+          "paused": "Dijeda untuk anggota: mereka bertanya {{limit}} kali berturut-turut saat kamu tidak ada.",
+          "resume": "Lanjutkan",
+          "chip": "Anggota boleh bertanya",
+          "pausedChip": "Anggota dijeda",
+          "resumeFailed": "Tidak dapat melanjutkan. Coba lagi nanti."
+        },
+        "statusCustom": "Pengaturan sendiri",
+        "shownHint": "Menampilkan {{shown}} dari {{total}}. Ketik nama untuk memfilter.",
+        "fieldsNote": "Perubahan proyek, model, dan izin berlaku saat tugas berikutnya dimulai di grup ini; tugas yang berjalan tidak dipindahkan."
+      },
+      "companionBots": {
+        "title": "Bot khusus buddy",
+        "description": "Diatur satu per satu di pengaturan buddy. Penyiapan yang ada tetap berjalan setelah pembaruan.",
+        "manage": "Kelola"
       }
     },
     "shortcuts": {
@@ -8397,6 +8423,10 @@
         "switch-session-9": {
           "label": "Ke sesi 9",
           "description": "Lompat ke sesi ke-9 yang terlihat di sidebar"
+        },
+        "copy-session-link": {
+          "label": "Salin tautan sesi",
+          "description": "Salin tautan sesi yang terbuka"
         }
       },
       "none": "Belum diatur",
@@ -9304,7 +9334,14 @@
             "user": "Pengguna",
             "assistant": "Asisten"
           }
-        }
+        },
+        "nodeInheritEnv": "Warisi lingkungan lokal",
+        "nodeInheritEnvDetail": "Risiko tinggi: program Node plugin dan proses anaknya menerima semua variabel lingkungan yang tersedia untuk Cindy, termasuk pengaturan proxy dan sertifikat serta kunci API atau token di dalamnya.",
+        "networkConnectionsGlabCli": "Dapat terhubung ke alamat {{label}} yang kamu tambahkan, dan memakai instans yang sudah masuk lewat glab lokal",
+        "networkConnectionsGlabCliDetail": "Kredensial yang kamu tambahkan di pengaturan plugin diprioritaskan; untuk instans lain, host membaca token login glab lokal sesuai kebutuhan dan hanya menyuntikkannya ke permintaan HTTPS ke instans itu. Kode plugin tidak dapat membaca atau menyimpan token.",
+        "agentChecks": "Dapat memeriksa apakah sumber punya konten baru",
+        "agentChecksDetail": "Hanya bertukar status berubah, tidak berubah, atau tidak diketahui dengan plugin lain yang disetujui, memakai akun terhubung milik tiap plugin sumber. Tidak ada konten pesan atau kredensial yang dibagikan. Pemeriksaan tidak memakai model. Juga memeriksa apakah percakapan Cindy lokal berubah, tanpa mengembalikan kontennya.",
+        "agentChecksRequest": "Tinjau izin pemeriksaan perubahan"
       },
       "connections": {
         "confirmTitle": "Tambah alamat koneksi",
@@ -10007,7 +10044,8 @@
         "createTitle": "Tambah server MCP",
         "editTitle": "Ubah server MCP",
         "desc": "Hanya MCP http / sse jarak jauh. Setelah disimpan, Sesi Agent yang baru dibuat atau dimulai ulang bisa memakainya; Sesi Agent yang sedang berjalan tidak terpengaruh.",
-        "teammateDesc": "Hanya MCP http / sse jarak jauh. Setelah disimpan, rekanmu menambahkannya ke alat miliknya dan bisa memakainya mulai pesan berikutnya di obrolan ini, tanpa perlu membuat tugas baru."
+        "teammateDesc": "Hanya MCP http / sse jarak jauh. Setelah disimpan, rekanmu menambahkannya ke alat miliknya dan bisa memakainya mulai pesan berikutnya di obrolan ini, tanpa perlu membuat tugas baru.",
+        "embeddedGuide": "Asistenmu membuka formulir ini untuk menyiapkan MCP bagi tugas saat ini. Ikuti petunjuk penyedia layanan untuk memeriksa detail yang sudah terisi, lengkapi yang kosong, lalu simpan konfigurasinya."
       },
       "fields": {
         "name": "Nama tampilan",
@@ -10191,6 +10229,49 @@
         "identity": "Identitas direktori perlu diperiksa",
         "failed": "Pembersihan tidak selesai",
         "pending": "Dalam antrean"
+      },
+      "remote": {
+        "title": "Worktree tertunda jarak jauh",
+        "description": "Worktree jarak jauh yang belum selesai menghalangi pembuatan worktree baru di perangkat yang sama sampai pembersihan berhasil atau kamu memilih menyimpan direktori jarak jauhnya.",
+        "storageUnreadable": "Catatan pembersihan worktree jarak jauh tidak dapat dibaca. Pembuatan worktree jarak jauh baru dijeda sampai penyimpanan lokal pulih.",
+        "sessionLabel": "Tugas {{id}}",
+        "keepUnblock": "Simpan direktori & buka blokir",
+        "confirmKeepTitle": "Simpan direktori worktree jarak jauh dan buka blokir?",
+        "confirmKeepDescription": "Ini menghapus catatan pembersihan lokal agar kamu bisa membuat worktree baru di {{device}} lagi. Direktori di perangkat jarak jauh tidak akan dihapus.",
+        "confirmKeepConfirm": "Simpan & buka blokir",
+        "retrySuccess": "Worktree jarak jauh dibersihkan.",
+        "keepSuccess": "Catatan pembersihan dihapus. Kamu bisa membuat worktree jarak jauh baru sekarang.",
+        "keepFailed": "Catatan pembersihan tidak dapat dihapus. Segarkan lalu coba lagi.",
+        "phase": {
+          "reserved": "Pembuatan belum terkonfirmasi",
+          "precreated": "Menunggu pembersihan",
+          "session-create-started": "Pembuatan tugas belum terkonfirmasi"
+        },
+        "failure": {
+          "offline": "Perangkat tidak terjangkau atau habis waktu",
+          "in-progress": "Masih membuat atau checkout",
+          "preserved": "Disimpan oleh perangkat jarak jauh",
+          "mismatch": "Kunci pembersihan tidak cocok",
+          "unsupported": "Versi Cindy jarak jauh tidak didukung",
+          "create-started": "Menunggu konfirmasi kepemilikan tugas",
+          "storage": "Catatan lokal tidak tersedia",
+          "unknown": "Pembersihan tidak dapat diselesaikan"
+        },
+        "preserveReason": {
+          "claimed": "Sudah dipakai tugas",
+          "in-progress": "Masih membuat atau checkout",
+          "dirty": "Ada perubahan yang belum di-commit",
+          "keep-sentinel": "Ditandai untuk disimpan (.worktree-keep)",
+          "live-reference": "Masih dipakai tugas atau proses lain",
+          "branch-mismatch": "Status branch atau direktori berubah",
+          "include-files-changed": "Berkas konfigurasi lokal berubah",
+          "ignored-files": "Berisi berkas terabaikan yang tidak dapat direproduksi",
+          "ephemeral": "Direktori pool terkelola",
+          "pending-transfer": "Transfer sedang berjalan",
+          "invalid-quarantine": "Status karantina tidak valid",
+          "quarantine-failed": "Direktori tidak dapat dikarantina",
+          "remove-failed": "Direktori tidak dapat dihapus"
+        }
       }
     },
     "awayFromComputer": {
@@ -10466,7 +10547,8 @@
       "INVALID_AUTH_CODE": "Otorisasi sudah kedaluwarsa. Masuk lagi",
       "INVALID_LOGIN_TICKET": "Sesi login sudah kedaluwarsa. Masuk lagi",
       "INVALID_BIND_TICKET": "Sesi penautan sudah kedaluwarsa. Masuk lagi",
-      "REGION_MISMATCH": "Wilayah layanan login tidak cocok dengan aplikasi ini"
+      "REGION_MISMATCH": "Wilayah layanan login tidak cocok dengan aplikasi ini",
+      "INVALID_SIGNUP_TICKET": "Konfirmasi pendaftaran kedaluwarsa. Masuk lagi."
     },
     "rateLimit": {
       "retryAt": "Coba lagi setelah {{time}} (waktu komputer ini).",
@@ -10474,6 +10556,15 @@
       "intro": "Layanan login sementara membatasi jumlah permintaan. Ini masalah berbeda dari error penyimpanan kredensial di komputer ini.",
       "guidance": "Tunggu dulu sebelum meminta kode lagi. Memulai ulang, memasang ulang, atau mengganti jaringan tidak menjamin batas tersebut dicabut.",
       "support": "Jika setelah menunggu masih tidak bisa masuk, kirim log secara privat ke feedback@cindy.app beserta sistem operasi, versi Cindy, waktu error, dan kode di bawah. Jangan membagikan log secara publik."
+    },
+    "signup": {
+      "title": "Belum ada akun Cindy",
+      "subtitle": "{{target}} belum terdaftar di Cindy. Sebelumnya masuk dengan cara lain? Kembali dan pilih cara itu.",
+      "subtitleSocial": "Akun {{provider}} ini belum terdaftar di Cindy. Sebelumnya masuk dengan cara lain? Kembali dan pilih cara itu.",
+      "create": "Buat akun baru",
+      "createDescEmail": "Daftar dengan email ini",
+      "createDescPhone": "Daftar dengan nomor telepon ini",
+      "createDescSocial": "Daftar dengan akun {{provider}} ini"
     }
   },
   "legalTermsUpdate": {
@@ -10613,7 +10704,8 @@
       "limitReached": "Batas tercapai: {{reason}}",
       "limitWindow": "Batas",
       "weekWindow": "Minggu",
-      "daysWindow": "{{days}} h"
+      "daysWindow": "{{days}} h",
+      "openAiApiLabel": "OpenAI API"
     },
     "claude": {
       "totalWeeklyLabel": "Total mingguan",
@@ -11317,7 +11409,12 @@
         "leaseExpired": "Remote berubah lagi setelah konfirmasi. Push dihentikan; muat ulang lalu konfirmasi lagi.",
         "noRemote": "Repositori ini belum punya remote git, jadi tidak bisa di-push.",
         "failedTitle": "Push gagal",
-        "successToast": "Commit sudah di-push"
+        "successToast": "Commit sudah di-push",
+        "divergedTitle": "Branch jarak jauh punya commit baru",
+        "syncAndPushConfirm": "Sinkronkan dan push",
+        "askAgentSyncConfirm": "Selesaikan dengan Agent",
+        "syncedAndPushedToast": "Tersinkron dengan jarak jauh dan sudah di-push",
+        "agentPromptFilled": "Instruksi sinkronisasi ditambahkan ke kotak input. Tekan Enter untuk menjalankan dengan Agent."
       },
       "changeStatus": {
         "renamed": "Diganti nama",
@@ -11394,13 +11491,19 @@
         "unknown": {
           "title": "Tidak tersedia",
           "desc": "Status git untuk sesi ini tidak bisa dibaca."
+        },
+        "svn-unavailable": {
+          "title": "SVN tidak tersedia",
+          "desc": "Pasang klien baris perintah Subversion untuk meninjau working copy ini."
         }
       },
       "revealInFolder": "Tampilkan di folder",
       "touchCountAria_one": "Diubah {{count}} kali",
       "touchCountAria_other": "Diubah {{count}} kali",
       "expandAllAria": "Bentangkan semua berkas",
-      "collapseAllAria": "Ciutkan semua berkas"
+      "collapseAllAria": "Ciutkan semua berkas",
+      "emptyDescSvn": "Berkas berversi cocok dengan revisi SVN BASE-nya.",
+      "svnSelectFile": "Pilih berkas untuk membaca perubahannya."
     },
     "subagents": {
       "running": "Berjalan",
@@ -11791,7 +11894,17 @@
         "enable": "Aktifkan",
         "enabled": "Aktif"
       },
-      "close": "Tutup"
+      "close": "Tutup",
+      "scanToLogin": "Pindai dengan aplikasi Cindy untuk masuk ke akun ini",
+      "approveTitle": "Izinkan ponselmu masuk?",
+      "approveBody": "{{device}} sedang masuk dengan memindai kodemu. Jika ini bukan kamu, ketuk Tolak.",
+      "approveBodyUnknown": "Sebuah ponsel sedang masuk dengan memindai kodemu. Jika ini bukan kamu, ketuk Tolak.",
+      "approve": "Izinkan",
+      "deny": "Tolak",
+      "loginApproved": "Ponsel sudah masuk",
+      "loginDenied": "Masuk ditolak",
+      "qrExpired": "Kode ini sudah kedaluwarsa",
+      "qrRefresh": "Segarkan"
     },
     "localNetwork": {
       "title": "Aktifkan izin Jaringan lokal",
@@ -12023,7 +12136,11 @@
     "model": {
       "description": "Pilih model yang dipakai Rekan ini.",
       "primary": "Model utama",
-      "restoreDefault": "Pulihkan model bawaan"
+      "restoreDefault": "Pulihkan model bawaan",
+      "followsDefault": "Memakai model default",
+      "ownModel": "Model sendiri",
+      "managedInSettings": "Model buddy diatur di Penyedia → Perutean pintar.",
+      "openSettings": "Buka pengaturan"
     },
     "modelChain": {
       "primary": "Model utama",
@@ -12224,7 +12341,8 @@
           "empty": "Tidak ada sebutan yang belum dibaca",
           "thread": "Topik",
           "main": "Obrolan grup",
-          "answered": "Sudah dibalas untukmu"
+          "answered": "Sudah dibalas untukmu",
+          "markReadFailed": "Sebutan tidak dapat ditandai sudah dibaca."
         },
         "title": "Mode balas AI",
         "settings": "Pengaturan balas AI",
