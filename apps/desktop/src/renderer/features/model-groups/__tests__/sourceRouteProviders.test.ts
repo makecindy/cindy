@@ -11,7 +11,7 @@
  * - 实测耗时：单独运行不到 1 秒（pnpm exec vitest run src/renderer/features/model-groups/__tests__/sourceRouteProviders.test.ts）。
  */
 import { describe, expect, it, vi } from 'vitest';
-import type { ProviderView } from '@cindy/model-providers';
+import type { AgentKind, ProviderView } from '@cindy/model-providers';
 
 import { visiblePluginEngineChoices, type PluginEngineChoice } from '@/lib/pluginEngineSelection';
 import type { ModelGroupsConfig } from '../../../../shared/modelGroups';
@@ -19,6 +19,8 @@ import { accountsRouteOf, refreshModelGroups, saveModelGroups } from '../modelGr
 import {
   filterRemoteDeviceModelGroupsConfig,
   implicitSourceRouteSelection,
+  sourceRouteMembersShow,
+  sourceRouteRowMember,
   userDefinedModelGroupRoutes,
   withSourceRoutePluginEngines,
   withSourceRouteProviders,
@@ -247,6 +249,40 @@ describe('provider routes in the model picker', () => {
     // 在引擎那一格里选的就是它自己；这一家自己的成员照旧经路由。
     expect(implicitSourceRouteSelection(lent(), { providerId: AGY, model: 'gpt-6-luna' })).toBeNull();
     expect(implicitSourceRouteSelection(lent(), { providerId: 'openai', model: 'gpt-6-luna' })).toEqual({ type: 'route', id: 'src:luna' });
+  });
+
+  // 2026-11-30 自审：选择器里一个模型只占一行、算在一个引擎下，只问用这个引擎的成员显不显示(#13641)；设置页「显示的模型」
+  // 的默认状态原来不分引擎地问全部成员。依据 model-groups.md §3.5「显示哪些模型」：默认跟着成员，与选择器同一条规则。
+  // 覆盖缺口：只测过成员都用同一个引擎。失效后果：设置里开关显示为开，选择器里这一行却没有，而且因为「与默认一致就不记」，
+  // 用户在路由里怎么拨都点不出来。最小输入：同一个模型，成员 A 用 codex 且自己不显示它，成员 B 用 pi 且显示它。
+  it('asks the members of the row\'s own engine whether a merged model is shown, as the picker does', () => {
+    const viaCodex = provider('openai', ['gpt-6-luna']);
+    const viaPi = { ...provider('byok-1', []), agents: ['pi'], routing: { pi: {} }, models: { pi: [{ id: 'gpt-6-luna', name: 'gpt-6-luna', efforts: [] }] } } as unknown as ProviderView;
+    const child = { candidates: [
+      { agentKind: 'codex' as const, providerId: 'openai', model: 'gpt-6-luna' },
+      { agentKind: 'pi' as const, providerId: 'byok-1', model: 'gpt-6-luna' },
+    ] };
+    const memberOf = (candidate: { providerId: string }) => {
+      const found = [viaCodex, viaPi].find((item) => item.id === candidate.providerId);
+      return found ? { provider: found } : undefined;
+    };
+    const row = sourceRouteRowMember(child, memberOf);
+    expect(row).toMatchObject({ agent: 'codex', candidate: { providerId: 'openai' } });
+    const shownBy = (agent?: AgentKind) => sourceRouteMembersShow(
+      child,
+      (candidate, candidateAgent) => memberOf(candidate)?.provider.models?.[candidateAgent]?.find((item) => item.id === candidate.model),
+      (member) => member.providerId === 'byok-1',
+      agent,
+    );
+    // 这一行算在 codex 下：用 codex 的成员没显示它，这一行就不显示——即使用 pi 的成员显示着。
+    expect(shownBy(row!.agent)).toBe(false);
+    expect(shownBy()).toBe(true);
+    // 排在前面的成员隐藏或停用时，代表换成后面能用的那个，引擎跟着换。
+    const hiddenFirst = sourceRouteRowMember(child, (candidate) => {
+      const found = memberOf(candidate);
+      return found && candidate.providerId === 'openai' ? { provider: { ...found.provider, hidden: true } as ProviderView } : found;
+    });
+    expect(hiddenFirst).toMatchObject({ agent: 'pi', candidate: { providerId: 'byok-1' } });
   });
 
   // 2026-11-27 回归：用户在供应商路由里把某个来源取消勾选(source.off=true)后，

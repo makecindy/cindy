@@ -19,6 +19,8 @@ export interface HostSourceRouteMember {
   providerId: string;
   agentDeviceId?: string;
   off?: boolean;
+  /** 别家的插件引擎，只在与这一家同名的模型上参与：算一个来源，但不并进合并条目(手机不列插件引擎成员)。 */
+  sameModelsOnly?: boolean;
 }
 
 export interface HostSourceRoute {
@@ -79,6 +81,7 @@ export function parseHostModelGroupsPayload(raw: unknown): HostModelGroupsPayloa
             providerId,
             ...(agentDeviceId ? { agentDeviceId } : {}),
             ...(member?.off === true ? { off: true } : {}),
+            ...(member?.sameModelsOnly === true ? { sameModelsOnly: true } : {}),
           }];
         });
         if (sources.length === 0) return [];
@@ -193,7 +196,7 @@ export function withMobileSourceRouteProviders(
   for (const route of routes) {
     // 已被用户取消参与路由的成员(source.off)不再并入合并条目，恢复在选择器里独立显示与选用。
     const members = route.sources
-      .filter((source) => !source.off)
+      .filter((source) => !source.off && !source.sameModelsOnly)
       .flatMap((source) =>
         viewsAt(source.agentDeviceId)
           .filter((provider) => provider.id === source.providerId)
@@ -252,7 +255,8 @@ export function withMobileSourceRouteProviders(
     virtual.push({
       ...base,
       id,
-      name: label ? label(route.name, members.length) : route.name,
+      // 来源数与电脑上写的相同：只并同名模型的来源没关掉的也算一个。
+      name: label ? label(route.name, members.length + route.sources.filter((source) => !source.off && source.sameModelsOnly).length) : route.name,
       agents,
       logoKind: base.logoKind ?? resolveProviderLogoKind(base.id, base.routing) ?? undefined,
       models: models as ProviderView['models'],

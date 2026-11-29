@@ -71,7 +71,7 @@ import { routeStrategySelectGroups } from '@/features/model-groups/routeStrategy
 import type { SubscriptionPoolView } from '../../../shared/subscriptionAccounts';
 import { RouteNameRow, RouteTypeSection, RowIconButton, WeightInput } from './ModelGroupRowControls';
 
-import { sourceRouteMembersShow } from '@/features/model-groups/sourceRouteProviders';
+import { sourceRouteMembersShow, sourceRouteRowMember } from '@/features/model-groups/sourceRouteProviders';
 import { isDeviceModelVisible } from '@/lib/providerModels';
 import { isModelEnabled, useModelVisibilityVersion } from '@/state/modelVisibilityPrefs';
 
@@ -410,6 +410,8 @@ export function ProviderAllocationRows({ config }: { config: ModelGroupsConfig }
 /**
  * 合并路由下的一个模型，成员们有没有在各自的模型选择器里显示它：与选择器同一条规则(sourceRouteMembersShow)，
  * 本机成员看这台电脑的显示开关，别的电脑上的看它随目录带来的那一份。一个成员也查不到时按显示。
+ * 选择器里这个模型只占一行、算在一个引擎下(sourceRouteRowMember)，只问用这个引擎的成员；这里按同一行问，
+ * 成员用的引擎不一样时两边才不会一个显示一个不显示。
  * 「显示的模型」里每个开关的默认状态跟着它(2026-11-29 用户裁决)。
  */
 function useMembersShow(options: readonly SourceOption[]): (child: ModelGroupRoute) => boolean {
@@ -419,12 +421,17 @@ function useMembersShow(options: readonly SourceOption[]): (child: ModelGroupRou
     void version;
     const optionAt = (providerId: string, agentDeviceId: string | null) =>
       options.find((item) => item.providerId === providerId && (item.agentDeviceId ?? null) === agentDeviceId && item.provider);
+    const row = sourceRouteRowMember(child, (candidate) => {
+      const provider = optionAt(candidate.providerId, candidate.agentDeviceId ?? null)?.provider;
+      return provider ? { provider } : undefined;
+    });
     return sourceRouteMembersShow(
       child,
       (candidate, agent) => optionAt(candidate.providerId, candidate.agentDeviceId ?? null)?.provider?.models?.[agent]?.find((item) => item.id === candidate.model),
       (member) => (member.agentDeviceId
         ? isDeviceModelVisible(optionAt(member.providerId, member.agentDeviceId)?.visibility, member.agent, member.providerId, member.model)
         : isModelEnabled(member.agent, member.providerId, member.model)),
+      row?.agent,
     ) ?? true;
   }, [options, version]);
 }

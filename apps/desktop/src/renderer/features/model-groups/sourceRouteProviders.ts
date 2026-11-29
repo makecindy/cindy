@@ -104,6 +104,29 @@ const memberKey = (agentDeviceId: string | null | undefined, providerId: string)
 const isProviderMemberUsable = (provider: ProviderView): boolean =>
   provider.connected !== false && provider.suspended !== true && provider.removed !== true;
 
+/**
+ * 合并路由下的一个模型在面板里是哪一行：草稿里记哪个真实成员、算在哪个引擎下。优先挑已连接、未停用且未隐藏的来源，
+ * 避免首个成员停用/隐藏时把坏成员当代表；取消参与的来源与插件引擎不当代表。选择器拼条目与设置页「显示的模型」
+ * 的默认状态共用这一条——两边按同一个引擎问成员的显示开关，才不会一边显示一边不显示。
+ */
+export function sourceRouteRowMember<M extends { provider: ProviderView }>(
+  route: Pick<ModelGroupRoute, 'candidates'>,
+  memberOf: (candidate: ModelGroupCandidate) => M | undefined,
+): { candidate: ModelGroupCandidate; agent: AgentKind; model: CatalogModel; member: M } | null {
+  let picked: { candidate: ModelGroupCandidate; agent: AgentKind; model: CatalogModel; member: M } | null = null;
+  for (const candidate of route.candidates) {
+    if (candidate.off || candidate.agentKind === 'acp') continue;
+    const agent = agentOf(candidate.agentKind);
+    const member = memberOf(candidate);
+    const model = member?.provider.models?.[agent]?.find((item) => item.id === candidate.model);
+    if (!member || !model) continue;
+    const usable = isProviderMemberUsable(member.provider);
+    if (usable && member.provider.hidden !== true) return { candidate, agent, model, member };
+    if (!picked || (usable && !isProviderMemberUsable(picked.member.provider))) picked = { candidate, agent, model, member };
+  }
+  return picked;
+}
+
 function canonicalAutoPriorityModelId(modelId: string): string {
   const trimmed = modelId.trim().toLowerCase();
   const slash = trimmed.lastIndexOf('/');
@@ -180,28 +203,9 @@ export function withSourceRouteProviders(
     const models: Partial<Record<AgentKind, CatalogModel[]>> = {};
     for (const child of config.routes) {
       if (child.parent?.id !== route.id || child.hidden) continue;
-      // 草稿里记的那个真实成员：优先挑已连接、未停用且未隐藏的来源，避免首个成员停用/隐藏时把坏成员当代表。
-      let picked: {
-        candidate: ModelGroupCandidate;
-        agent: AgentKind;
-        model: CatalogModel;
-        member: { provider: ProviderView; agentDeviceId: string | undefined };
-      } | null = null;
-      for (const candidate of child.candidates) {
-        if (candidate.off || candidate.agentKind === 'acp') continue;
-        const agent = agentOf(candidate.agentKind);
-        const member = members.find((item) => item.provider.id === candidate.providerId && (item.agentDeviceId ?? null) === (candidate.agentDeviceId ?? null));
-        const model = member?.provider.models?.[agent]?.find((item) => item.id === candidate.model);
-        if (!member || !model) continue;
-        const usable = isProviderMemberUsable(member.provider);
-        if (usable && member.provider.hidden !== true) {
-          picked = { candidate, agent, model, member };
-          break;
-        }
-        if (!picked || (usable && !isProviderMemberUsable(picked.member.provider))) {
-          picked = { candidate, agent, model, member };
-        }
-      }
+      // 草稿里记的那个真实成员(sourceRouteRowMember)。
+      const picked = sourceRouteRowMember(child, (candidate) => members.find((item) =>
+        item.provider.id === candidate.providerId && (item.agentDeviceId ?? null) === (candidate.agentDeviceId ?? null)));
       if (!picked) continue;
       (models[picked.agent] ??= []).push({ ...picked.model, name: child.name });
       hits.set(`${id}\u0000${picked.model.id}`, { route: child, candidate: picked.candidate });

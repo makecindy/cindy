@@ -140,8 +140,15 @@ export function useModelGroups(enabled = true, options: { includeHidden?: boolea
     void refreshModelGroups();
     // 供应商路由是按已连接的供应商合成和展开的：供应商连上、断开或模型目录变了就重新读一次(本机进程间调用)。
     // 桥接还没有这个接口的窗口(与读取失败一样)照常工作，只是不跟着刷新。
-    const unsubscribe = (window.electronAPI as typeof window.electronAPI | undefined)?.maker?.onProvidersChanged?.(() => { void refreshModelGroups(); });
-    return typeof unsubscribe === 'function' ? unsubscribe : undefined;
+    const maker = (window.electronAPI as typeof window.electronAPI | undefined)?.maker;
+    const offProviders = maker?.onProvidersChanged?.(() => { void refreshModelGroups(); });
+    // 插件引擎也是合并路由的来源(自己那一家的，以及别家路由里同名的模型)：引擎装卸、能不能用、模型或停用的模型变了同样重读。
+    // 主进程在同一个事件里先换好目录；同时挂着的几处共用一次读取(refreshModelGroups 自己去重)。
+    const offEngines = maker?.onPluginEnginesChanged?.(() => { void refreshModelGroups(); });
+    return () => {
+      if (typeof offProviders === 'function') offProviders();
+      if (typeof offEngines === 'function') offEngines();
+    };
   }, [enabled]);
   return { config: enabled ? config : MODEL_GROUPS_DEFAULTS, loaded: cached?.owner === ownerNow() };
 }

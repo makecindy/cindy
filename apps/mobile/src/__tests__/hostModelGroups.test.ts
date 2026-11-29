@@ -384,6 +384,39 @@ describe('host model group strategies', () => {
   });
 
   // 测试价值
+  // - 生产入口与可观察结果：parseHostModelGroupsPayload 与 withMobileSourceRouteProviders 拼出的合并条目名字里的来源数。
+  // - Bug／规则依据：2026-11-29 用户裁决，别家插件引擎里同名的模型自动算作这一家合并路由的一个来源(model-groups.md §3.5)；
+  //   2026-11-30 自审发现手机只数并进来的成员，同一条路由电脑上写 2 个来源、手机上写 1 个。
+  // - 现有覆盖缺口：手机端没有带 sameModelsOnly 来源的用例。
+  // - 最小失败输入：一个 Anthropic 连接 + 一个只并同名模型的插件引擎来源(开着 / 关掉)。
+  // - tier：unit（纯函数，Node 环境）。
+  it('counts a plugin engine that only lends its same-named models as a source, without merging it', () => {
+    const anthropic = {
+      id: 'anthropic', name: 'Anthropic', source: 'builtin', agents: ['claude-code'], auth: { method: 'api-key' },
+      connected: true, routing: { 'claude-code': {} },
+      models: { 'claude-code': [{ id: 'claude-opus', name: 'Opus', efforts: [] }] },
+    } as unknown as import('@cindy/model-providers').ProviderView;
+    const listedWith = (off: boolean) => withMobileSourceRouteProviders([anthropic], parseHostModelGroupsPayload({
+      routes: [],
+      sourceRoutes: [{ id: 'auto:anthropic', name: 'Anthropic', sources: [
+        { providerId: 'anthropic' },
+        { providerId: 'acp-plugin:antigravity:agy', sameModelsOnly: true, ...(off ? { off: true } : {}) },
+      ] }],
+      expandedRoutes: [{
+        id: 'src:opus', name: 'Opus', parent: { id: 'auto:anthropic', name: 'Anthropic' },
+        candidates: [
+          { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus' },
+          { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'claude-opus' },
+        ],
+      }],
+    }), undefined, undefined, (name, members) => `${name} · ${members}`);
+    expect(listedWith(false).providers.map((item) => item.name)).toEqual(['Anthropic · 2']);
+    expect(listedWith(true).providers.map((item) => item.name)).toEqual(['Anthropic · 1']);
+    // 选中的仍是这一家自己的成员；引擎那一项手机不列。
+    expect(listedWith(false).hit('sroute:auto:anthropic', 'claude-opus')?.candidate.providerId).toBe('anthropic');
+  });
+
+  // 测试价值
   // - 生产入口与可观察结果：parseHostModelGroupsPayload 与 withMobileSourceRouteProviders / isModelVisible。
   // - Bug／规则依据：2026-11-28 对齐桌面端 MODEL_GROUP_EXPANDED_LIMIT(512) 避免截断，并防止首成员 hidden/suspended
   //   污染合并供应商及按真实成员判定模型可见性。

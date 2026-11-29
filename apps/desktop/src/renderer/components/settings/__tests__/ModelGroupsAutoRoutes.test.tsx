@@ -77,8 +77,36 @@ vi.mock('../ModelGroupRoutePreview', async (importOriginal) => {
 import { ProviderAllocationRows, SourceRouteDetail, SourceRouteRow, useSourceOptions, WholeProviderAddRow } from '../ModelGroupsAutoRoutes';
 import { normalizeModelGroupsConfig, type ModelGroupsConfig } from '../../../../shared/modelGroups';
 import { ProviderOpenerContext } from '../ProviderLink';
+import { useModelGroups } from '@/features/model-groups/modelGroupsClient';
 
 afterEach(() => cleanup());
+
+// 2026-11-29 用户裁决后，别家插件引擎里同名的模型是 Anthropic、OpenAI 合并路由的来源(model-groups.md §3.5)；2026-11-30 自审：
+// 界面只在供应商变了时重读路由，引擎晚于界面就绪、或用户在引擎里停用了 Claude 之后，选择器和关系图一直停在旧的一份。
+// 生产入口：useModelGroups(选择器、设置页、关系图读路由的同一个 hook)。覆盖缺口：此前只有「供应商变了重读」这一条路。
+// 最小失败输入：挂着的界面收到一次「插件引擎变了」。卸载后不再读。
+it('reads the routes again when plugin engines change, and stops once unmounted', async () => {
+  const get = vi.fn(async () => ({ routes: [] }));
+  const engineListeners = new Set<() => void>();
+  const previous = window.electronAPI;
+  Object.assign(window, { electronAPI: { modelGroups: { get }, maker: {
+    onProvidersChanged: () => () => {},
+    onPluginEnginesChanged: (listener: () => void) => { engineListeners.add(listener); return () => { engineListeners.delete(listener); }; },
+  } } });
+  try {
+    const Probe = () => { useModelGroups(); return null; };
+    const view = render(<Probe />);
+    await act(async () => { await Promise.resolve(); });
+    const before = get.mock.calls.length;
+    expect(engineListeners.size).toBe(1);
+    await act(async () => { for (const listener of engineListeners) listener(); await Promise.resolve(); });
+    expect(get.mock.calls.length).toBe(before + 1);
+    view.unmount();
+    expect(engineListeners.size).toBe(0);
+  } finally {
+    Object.assign(window, { electronAPI: previous });
+  }
+});
 
 const mixed: ProviderGroupConfig = {
   strategy: 'order', autoSwitch: true,
