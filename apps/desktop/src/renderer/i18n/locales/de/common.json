@@ -2485,7 +2485,8 @@
         "loading": "Systemeinstellungen werden gelesen…",
         "loadFailed": "Autostart-Einstellungen konnten nicht gelesen werden. Öffne diese Einstellungsseite erneut, um es noch einmal zu versuchen.",
         "saveFailed": "Autostart-Einstellungen konnten nicht gespeichert werden. Versuche es erneut oder prüfe die Autostart-Einträge deines Systems.",
-        "notApplied": "Das System hat diese Einstellung nicht übernommen. Prüfe die Autostart-Einträge deines Systems und versuche es erneut."
+        "notApplied": "Das System hat diese Einstellung nicht übernommen. Prüfe die Autostart-Einträge deines Systems und versuche es erneut.",
+        "installation": "Der Start beim Anmelden ist nur mit dem .deb-Paket oder einer Installation im Benutzerverzeichnis verfügbar."
       },
       "title": "App-Verhalten",
       "closeBehavior": {
@@ -2884,7 +2885,7 @@
       "autoUpdateDisabledToast": "Updateinstallation im Leerlauf deaktiviert",
       "autoUpdateSaveFailed": "Einstellungen für automatische Updates konnten nicht gespeichert werden",
       "analyticsLabel": "Nutzungsstatistiken",
-      "analyticsDescription": "Wenn du diese Option aktivierst, verwenden wir Pseudonyme für deine Konto- und Geräte-ID. Wiederkehrende Besuche und die Gesamtnutzung je Modell helfen uns, das Produkt zu verbessern. Deine Chats, Dateien und Prompts sind in diesen Statistiken nicht enthalten.",
+      "analyticsDescription": "Wenn du diese Option aktivierst, verwenden wir Pseudonyme für deine Konto- und Geräte-ID, um wiederkehrende Besuche und die Gesamtnutzung von Modellen zur Verbesserung des Produkts auszuwerten. Deine Chats, Dateien und Prompts sind ausgeschlossen, und nicht öffentliche Modellnamen, Anbieterbezeichnungen sowie Dienstadressen werden nicht hochgeladen.",
       "analyticsEnabledToast": "Nutzungsstatistiken aktiviert",
       "analyticsDisabledToast": "Nutzungsstatistiken deaktiviert",
       "analyticsSaveFailed": "Einstellungen für Nutzungsstatistiken konnten nicht gespeichert werden",
@@ -10213,11 +10214,13 @@
       },
       "reason": {
         "in-use": "Noch in Verwendung",
+        "pi-subagent-reference": "Beibehalten, da ein Pi-Subagent-Eintrag noch auf diesen worktree verweist",
         "changed": "Inhalt geändert",
         "kept": "Auf Wunsch beibehalten",
         "integrity": "Backup-Prüfung fehlgeschlagen",
         "storage": "Speicherplatz und Berechtigungen prüfen",
         "identity": "Verzeichnisidentität muss geprüft werden",
+        "conflict": "Ungelöste Merge-Konflikte",
         "failed": "Bereinigung konnte nicht abgeschlossen werden",
         "pending": "In der Warteschlange"
       },
@@ -15302,6 +15305,7 @@
         "removeFavorite": "Aus Favoriten entfernen",
         "favoriteConfig": "Gespeicherte Konfiguration",
         "recommended": "Empfohlen",
+        "deviceCatalog": "Modelle auf {{device}}",
         "recommendedConfig": "Empfohlene Konfiguration",
         "customized": "Angepasst",
         "reset": "Auf Empfehlung zurücksetzen",
@@ -18138,6 +18142,7 @@
         "title": "Sitzung archivieren",
         "description": "Diese Sitzung archivieren? Sie wird aus der Liste entfernt.",
         "dirtyWorktreeWarning": "Diese Aufgabe enthält noch nicht committete Dateiänderungen. Beim Archivieren werden sie standardmäßig gespeichert. Du kannst sie später in der Aufgabe wiederherstellen.",
+        "unmergedWorktreeWarning": "Diese Aufgabe enthält ungelöste Git-Merge-Konflikte. Beim Archivieren wird das Worktree-Verzeichnis beibehalten, damit du sie später lösen kannst, oder wähle unten aus, nicht committete Änderungen zu verwerfen.",
         "discardChanges": "Nicht committete Änderungen verwerfen",
         "discardWarning": "Nicht committete Änderungen und neue Dateien gehen verloren.",
         "discardAndArchive": "Verwerfen und archivieren",
@@ -18404,7 +18409,32 @@
         "wake": "Jetzt zurückholen",
         "restore": "Aufgabe wiederherstellen",
         "process": "Als erledigt markieren (archivieren)",
-        "empty": "Der Posteingang ist leer",
+        "cleared": {
+          "coffee": {
+            "title": "Alles erledigt",
+            "body": "Nichts mehr ausstehend. Hol dir einen Kaffee und gönn dir eine Pause."
+          },
+          "sun": {
+            "title": "Gute Arbeit heute",
+            "body": "Alles, was dich brauchte, ist erledigt. Geh raus und tank etwas Sonne."
+          },
+          "moon": {
+            "title": "Zeit zum Durchatmen",
+            "body": "Nichts wartet auf dich. Neue Ergebnisse erscheinen hier."
+          },
+          "sprout": {
+            "title": "Frisch und klar",
+            "body": "Atme tief durch, streck dich und gönn dir ein wenig Freiraum."
+          },
+          "armchair": {
+            "title": "Posteingang leer",
+            "body": "Mach es dir bequem und entspann dich. Du hast es dir verdient."
+          },
+          "music": {
+            "title": "Gönn dir einen Song",
+            "body": "Deine Arbeit ist vorerst erledigt. Kopfhörer auf und genießen."
+          }
+        },
         "snoozeFailed": "Die Zeit konnte nicht gespeichert werden. Prüfe die Verbindung und aktualisiere den Computer mit dieser Aufgabe.",
         "hours": "In {{count}} Stunden",
         "hours_one": "In {{count}} Stunde",
@@ -18444,6 +18474,15 @@
           "automationMultiTitle_one": "{{count}} Automatisierung erfordert Aufmerksamkeit",
           "automationMultiTitle_other": "{{count}} Automatisierungen erfordern Aufmerksamkeit",
           "automationMultiDesc": "Betroffen: {{names}}.",
+          "worktreeRecycleSingleTitle": "Bereinigung für Worktree „{{name}}“ pausiert",
+          "worktreeRecycleConflictDesc": "Ungelöste Git-Merge-Konflikte haben die automatische Bereinigung gestoppt. Löse sie oder behalte das Verzeichnis.",
+          "worktreeRecycleIdentityDesc": "Die Verzeichnisidentität muss geprüft werden, bevor die automatische Bereinigung fortgesetzt werden kann.",
+          "worktreeRecycleStorageDesc": "Speicherplatz oder Berechtigungen haben die automatische Bereinigung blockiert.",
+          "worktreeRecycleIntegrityDesc": "Die Sicherungsprüfung ist fehlgeschlagen; das Verzeichnis wurde unverändert behalten.",
+          "worktreeRecycleFailedDesc": "Die automatische Bereinigung konnte nicht abgeschlossen werden. Versuche es in den Speichereinstellungen erneut oder behalte das Verzeichnis.",
+          "worktreeRecycleMultiTitle_one": "{{count}} Worktree-Bereinigung pausiert",
+          "worktreeRecycleMultiTitle_other": "{{count}} Worktree-Bereinigungen pausiert",
+          "worktreeRecycleMultiDesc": "Betroffen: {{names}}. In den Speichereinstellungen prüfen.",
           "actions": {
             "reconnect": "Neu verbinden",
             "openProviders": "Anbieter öffnen",
@@ -18452,7 +18491,8 @@
             "inspectAutomation": "Anzeigen",
             "viewAutomations": "Automatisierungen anzeigen",
             "connectGithub": "GitHub verbinden",
-            "openGithubPlugin": "GitHub-Plugin öffnen"
+            "openGithubPlugin": "GitHub-Plugin öffnen",
+            "openWorktreeCleanup": "Bereinigung verwalten"
           }
         }
       },
@@ -24015,7 +24055,7 @@
     "title": "Smartes Routing",
     "description": "Fasse Quellen, die du unter Modellanbieter bereits hast, zu einer Auswahl zusammen. Wähle sie in der Modellauswahl unter „Smartes Routing“, und Cindy entscheidet, welche Quelle verwendet wird.",
     "routes": "Routen",
-    "routesDescription": "Fasse mehrere Quellen zu einer Auswahl zusammen. Eine Quelle kann ein ganzer Anbieter sein (du wählst wie gewohnt ein Modell, und die Route entscheidet, wer es ausführt) oder ein bestimmtes Modell. Anbieter derselben Marke werden automatisch zusammengefasst.",
+    "routesDescription": "Fasse mehrere Quellen zu einer Auswahl zusammen. Eine eigene Route stellt mehrere bestimmte Modelle zusammen und wählt eines davon aus. Ein zusammengefasster Anbieter vereint mehrere Konten oder Computer desselben Anbieters: Du wählst wie gewohnt ein Modell, und die Route entscheidet, wer es ausführt. Anbieter derselben Marke werden automatisch zusammengefasst.",
     "sourceCount_one": "{{count}} Quelle",
     "sourceCount_other": "{{count}} Quellen",
     "strategy": {
@@ -24112,14 +24152,15 @@
       "name": "Name",
       "nameHint": "Wird in der Modellauswahl angezeigt.",
       "routeType": "Routentyp",
-      "routeTypeModel": "Modellroute",
-      "routeTypeProvider": "Anbieterroute",
+      "routeTypeModel": "Eigene Route",
+      "routeTypeProvider": "Zusammengefasster Anbieter",
       "switchTypeConfirmTitle": "Routentyp wechseln?",
       "switchTypeConfirmDescription": "Bereits hinzugefügte Quellen werden entfernt. Name, Auswahlregel und Ausnahmen bleiben erhalten.",
       "switchTypeConfirmTargetWarning": "Zeitregeln anderer Routen, die auf diese Route verweisen, werden ebenfalls entfernt.",
       "switchTypeConfirmAction": "Typ wechseln",
       "pick": "Welche verwendet wird",
       "moreStrategies": "Weitere Optionen",
+      "retiredStrategies": "Nicht mehr angeboten",
       "effort": "Denkintensität",
       "effortUnset": "Nicht festgelegt",
       "effortHint": "Unterstützt das gewählte Modell diese Stufe nicht, läuft es mit seinem Standard.",
@@ -24130,13 +24171,11 @@
       "sourcesEmpty": "Verschiedene Modelle können nebeneinander stehen · Die Aufgabe zeigt, welches verwendet wurde · Unten ein verbundenes Modell hinzufügen",
       "sourcesEmptyMerged": "Noch keine Quellen. Füge unten einen verbundenen Anbieter hinzu.",
       "sourcesFull": "Eine Route fasst bis zu {{count}} Quellen.",
-      "addSource": "Modellroute hinzufügen",
+      "addSource": "Modell hinzufügen",
       "chooseModel": "Modell auswählen",
       "editSource": "Quelle bearbeiten",
       "duplicateSource": "Diese Kombination aus Quelle, Modell und Ausführungsumgebung ist bereits in dieser Route vorhanden.",
       "notConnected": "Nicht verbunden",
-      "moveUp": "Nach oben",
-      "moveDown": "Nach unten",
       "remove": "Aus dieser Route entfernen",
       "useSource": "Diese Route {{name}} verwenden lassen",
       "try": {
@@ -24183,10 +24222,22 @@
     },
     "overview": {
       "mapTitle": "So wählen neue Aufgaben ein Modell",
-      "mapDescription": "Von links nach rechts: die Route, die eine neue Aufgabe nimmt, und die Quelle, bei der sie landet. Klicke auf eine Route, um sie zu ändern.",
+      "mapDescription": "Von links nach rechts: die Route, die eine neue Aufgabe nimmt, die Quelle, bei der sie landet, und – wenn diese Quelle mehrere Computer oder Konten umfasst – der Computer und das Konto, die sie bekommt. Klicke auf eine Route, um sie zu ändern.",
       "columnSources": "Quellen",
+      "columnComputers": "Computer",
+      "columnAccounts": "Konten",
       "columnEmpty": "Noch keine",
       "openRoute": "Route „{{name}}“ öffnen",
+      "openProvider": "Anbietereinstellungen für {{name}} öffnen",
+      "balance": {
+        "average": "Durchschnittlich {{percent}} % übrig",
+        "left": "Verbleibendes Kontingent",
+        "payg": "Nach Verbrauch",
+        "paygNote": "Abrechnung nach Verbrauch, kein Abo-Kontingent",
+        "unreadable": "Kontingent nicht lesbar",
+        "off": "Nicht in Verwendung",
+        "memberNote": "{{name}}: {{note}}"
+      },
       "recentTitle": "Letzte Auswahl",
       "recentEmpty": "Noch keine Aufgabe hat eine Route verwendet.",
       "keptOriginal": "Darin war kein Modell verfügbar, daher blieb die Aufgabe beim Modell, das du gewählt hattest.",
@@ -24194,18 +24245,18 @@
       "latest": "Der Weg der letzten Aufgabe"
     },
     "switchOffer": {
-      "action": "Mit {{model}} fortfahren"
+      "action": "Mit {{model}} fortfahren",
+      "failed": "Wechsel zu {{model}} nicht möglich. Die Aufgabe bleibt beim aktuellen Modell."
     },
     "auto": {
       "accounts_one": "{{count}} Konto",
       "accounts_other": "{{count}} Konten",
       "computers_one": "{{count}} Computer",
       "computers_other": "{{count}} Computer",
-      "pickFor": "Strategie für {{name}}",
       "hiddenTag": "Ausgeblendet",
       "show": "In der Modellauswahl anzeigen",
-      "assignedBy": "Neue Aufgaben werden nach „{{strategy}}“ verteilt",
-      "adjust": "Unter „Smartes Routing“ anpassen"
+      "routedAccounts": "Jedes dieser Konten ist in der Route „{{route}}“ des Smart Routings eine eigene Quelle: Welches genutzt wird und in welcher Reihenfolge, wird dort festgelegt.",
+      "viewInRouting": "Unter „Smartes Routing“ ansehen"
     },
     "sources": {
       "models_one": "{{count}} Modell",
@@ -24214,15 +24265,23 @@
       "chooseProvider": "Anbieter wählen",
       "removeAria": "{{name}} aus dieser Route entfernen",
       "note": "Automatische Routen folgen deinen verbundenen Anbietern. Mitglieder lassen sich nicht hinzufügen oder entfernen, aber du kannst sie umsortieren, Gewichte festlegen, einzelne ausschalten, die Strategie ändern oder die Route ausblenden.",
-      "providers_one": "{{count}} Anbieter",
-      "providers_other": "{{count}} Anbieter",
-      "addWhole": "Anbieterroute hinzufügen",
-      "addWholeHint": "Alle seine Modelle gehören dann zu dieser Route. In der Modellauswahl verhält sich die Route wie ein Anbieter: Wähle wie gewohnt ein Modell, und die Route entscheidet, welches Mitglied es ausführt.",
-      "addModelHint": "Füge ein Modell eines Anbieters hinzu. Wird diese Route gewählt, nimmt sie eine dieser Quellen nach ihrer Strategie."
+      "addWhole": "Anbieter hinzufügen",
+      "addWholeHint": "Mehrere Anbieter, Konten oder Computer zu einem zusammenfassen: Wähle wie gewohnt ein Modell, und die Route entscheidet, wer es ausführt.",
+      "addModelHint": "Mehrere bestimmte Modelle zusammenstellen; die Route wählt eines davon aus.",
+      "shownModels": "Angezeigte Modelle",
+      "shownModelsNote": "Diese Schalter bestimmen nur, ob ein Modell in der Modellauswahl aufgeführt wird. Standardmäßig richten sie sich nach den Mitgliedern: Zeigt ein Mitglied das Modell an, wird es auch hier angezeigt. Änderungen hier gelten nur für diese Route, die Einstellungen der Mitglieder bleiben unverändert; Aufgaben, die ein nicht angezeigtes Modell bereits nutzen, laufen weiter.",
+      "showModel": "{{name}} unter dieser Route anzeigen",
+      "memberHidden": "Beim Anbieter nicht angezeigt",
+      "stoppedModels": "Deaktivierte Modelle",
+      "stoppedModelsNote": "Diese Modelle sind auf den Anbieterseiten der Mitglieder deaktiviert, daher kann diese Route sie nicht nutzen. Um eines wieder zu nutzen, aktiviere es auf der Seite des jeweiligen Anbieters.",
+      "stoppedTag": "Deaktiviert",
+      "sameModelsNamed": "Nur {{models}}",
+      "sameModelsCount_one": "Nur {{count}} gleichnamiges Modell",
+      "sameModelsCount_other": "Nur {{count}} gleichnamige Modelle"
     },
     "kinds": {
-      "byModel": "Nach Modell",
-      "byProvider": "Nach Anbieter"
+      "byModel": "Eigene Routen",
+      "byProvider": "Zusammengefasste Anbieter"
     },
     "buddies": {
       "title": "Buddy-Modelle",

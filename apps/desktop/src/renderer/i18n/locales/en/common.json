@@ -2485,7 +2485,8 @@
         "loading": "Reading system settings…",
         "loadFailed": "Could not read startup settings. Reopen this settings page to retry.",
         "saveFailed": "Could not save startup settings. Retry or check your system startup items.",
-        "notApplied": "The system did not apply this setting. Check your system startup items and retry."
+        "notApplied": "The system did not apply this setting. Check your system startup items and retry.",
+        "installation": "Start at Login is available when Cindy is installed from the .deb package or into your user directory."
       },
       "title": "App Behavior",
       "closeBehavior": {
@@ -2884,7 +2885,7 @@
       "autoUpdateDisabledToast": "Idle update installation disabled",
       "autoUpdateSaveFailed": "Failed to save auto-update settings",
       "analyticsLabel": "Usage statistics",
-      "analyticsDescription": "When this is on, we use aliases in place of your account and device IDs. Return visits and usage totals by model help us improve the product. These statistics don’t include your chats, files or prompts.",
+      "analyticsDescription": "When this is on, we use aliases in place of your account and device IDs to understand return visits and model usage totals so we can improve the product. Your chats, files, and prompts are excluded, and unlisted model names, provider names, and endpoint addresses are never uploaded.",
       "analyticsEnabledToast": "Usage statistics enabled",
       "analyticsDisabledToast": "Usage statistics disabled",
       "analyticsSaveFailed": "Failed to save usage statistics settings",
@@ -10213,11 +10214,13 @@
       },
       "reason": {
         "in-use": "Still in use",
+        "pi-subagent-reference": "Kept because a Pi Subagent record still references this worktree",
         "changed": "Contents changed",
         "kept": "Kept by request",
         "integrity": "Backup verification failed",
         "storage": "Check disk space and permissions",
         "identity": "Directory identity needs review",
+        "conflict": "Unresolved merge conflicts",
         "failed": "Cleanup could not finish",
         "pending": "Queued"
       },
@@ -15302,6 +15305,7 @@
         "removeFavorite": "Remove from favorites",
         "favoriteConfig": "Saved setup",
         "recommended": "Recommended",
+        "deviceCatalog": "Models on {{device}}",
         "recommendedConfig": "Recommended setup",
         "customized": "Customized",
         "reset": "Reset to recommended",
@@ -18138,6 +18142,7 @@
         "title": "Archive session",
         "description": "Archive this session? It will be removed from the list.",
         "dirtyWorktreeWarning": "This task has uncommitted file changes. Archiving saves them by default so you can restore them from the task later.",
+        "unmergedWorktreeWarning": "This task has unresolved Git merge conflicts. Archiving preserves the worktree directory so you can resolve them, or check below to discard uncommitted changes.",
         "discardChanges": "Discard uncommitted changes",
         "discardWarning": "Uncommitted changes and new files will be lost.",
         "discardAndArchive": "Discard and archive",
@@ -18404,7 +18409,32 @@
         "wake": "Bring back now",
         "restore": "Restore task",
         "process": "Mark processed (archive)",
-        "empty": "Inbox is clear",
+        "cleared": {
+          "coffee": {
+            "title": "All done",
+            "body": "Pending is clear. Grab a coffee and take a breather."
+          },
+          "sun": {
+            "title": "Nice work today",
+            "body": "Everything that needed you is handled. Step outside and catch some sun."
+          },
+          "moon": {
+            "title": "Time to rest easy",
+            "body": "Nothing is waiting on you. New results will show up here."
+          },
+          "sprout": {
+            "title": "Fresh and clear",
+            "body": "Take a deep breath, stretch, and leave yourself a little space."
+          },
+          "armchair": {
+            "title": "Inbox zero",
+            "body": "Get comfortable and unwind. You earned it."
+          },
+          "music": {
+            "title": "Play yourself a song",
+            "body": "Your work is wrapped up for now. Put on your headphones and enjoy."
+          }
+        },
         "snoozeFailed": "Could not save the snooze time. Check the connection and update the computer hosting this task.",
         "hours": "In {{count}} hours",
         "hours_one": "In {{count}} hour",
@@ -18444,6 +18474,15 @@
           "automationMultiTitle_one": "{{count}} automation needs attention",
           "automationMultiTitle_other": "{{count}} automations need attention",
           "automationMultiDesc": "Affected: {{names}}.",
+          "worktreeRecycleSingleTitle": "Worktree “{{name}}” cleanup paused",
+          "worktreeRecycleConflictDesc": "Unresolved Git merge conflicts stopped automatic cleanup. Resolve them or keep the directory.",
+          "worktreeRecycleIdentityDesc": "Directory identity needs review before automatic cleanup can continue.",
+          "worktreeRecycleStorageDesc": "Disk space or permissions blocked automatic cleanup.",
+          "worktreeRecycleIntegrityDesc": "Backup verification failed; the directory was kept intact.",
+          "worktreeRecycleFailedDesc": "Automatic cleanup could not finish. Retry or keep the directory in Storage settings.",
+          "worktreeRecycleMultiTitle_one": "{{count}} worktree cleanup paused",
+          "worktreeRecycleMultiTitle_other": "{{count}} worktree cleanups paused",
+          "worktreeRecycleMultiDesc": "Affected: {{names}}. Review in Storage settings.",
           "actions": {
             "reconnect": "Reconnect",
             "openProviders": "Open providers",
@@ -18452,7 +18491,8 @@
             "inspectAutomation": "View",
             "viewAutomations": "View automations",
             "connectGithub": "Connect GitHub",
-            "openGithubPlugin": "Open GitHub plugin"
+            "openGithubPlugin": "Open GitHub plugin",
+            "openWorktreeCleanup": "Manage cleanup"
           }
         }
       },
@@ -24015,7 +24055,7 @@
     "title": "Smart routing",
     "description": "Combine sources you already have under Model providers into one choice. Pick it under Smart routing in the model picker and Cindy decides which source to use.",
     "routes": "Routes",
-    "routesDescription": "Combine several sources into one choice. A source can be a whole provider (pick a model as usual and the route decides which one runs it) or one specific model. Providers of the same brand are combined automatically.",
+    "routesDescription": "Combine several sources into one choice. A custom route puts several specific models together and picks one to use. A combined provider merges several accounts or computers of the same provider into one: pick a model as usual and the route decides which one runs it. Providers of the same brand are combined automatically.",
     "sourceCount_one": "{{count}} source",
     "sourceCount_other": "{{count}} sources",
     "strategy": {
@@ -24112,14 +24152,15 @@
       "name": "Name",
       "nameHint": "Shown in the model picker.",
       "routeType": "Route type",
-      "routeTypeModel": "Model route",
-      "routeTypeProvider": "Provider route",
+      "routeTypeModel": "Custom route",
+      "routeTypeProvider": "Combined provider",
       "switchTypeConfirmTitle": "Switch route type?",
       "switchTypeConfirmDescription": "Sources already added will be removed. The name, pick rule, and exceptions stay.",
       "switchTypeConfirmTargetWarning": "Time exceptions in other routes that point to this route will also be removed.",
       "switchTypeConfirmAction": "Switch type",
       "pick": "Which one to use",
       "moreStrategies": "More options",
+      "retiredStrategies": "No longer offered",
       "effort": "Reasoning effort",
       "effortUnset": "Not set",
       "effortHint": "If the chosen model does not support this level, it runs at its own default.",
@@ -24130,13 +24171,11 @@
       "sourcesEmpty": "Different models can sit together · The task shows which one was used · Add a connected model below",
       "sourcesEmptyMerged": "No sources yet. Add a connected provider below.",
       "sourcesFull": "A route can hold up to {{count}} sources.",
-      "addSource": "Add model route",
+      "addSource": "Add a model",
       "chooseModel": "Choose a model",
       "editSource": "Edit source",
       "duplicateSource": "This combination of source, model, and harness is already in the route.",
       "notConnected": "Not connected",
-      "moveUp": "Move up",
-      "moveDown": "Move down",
       "remove": "Remove from this route",
       "useSource": "Let this route use {{name}}",
       "try": {
@@ -24183,10 +24222,22 @@
     },
     "overview": {
       "mapTitle": "How new tasks pick a model",
-      "mapDescription": "Left to right: the route a new task takes and the source it lands on. Click a route to change it.",
+      "mapDescription": "Left to right: the route a new task takes, the source it lands on and, when that source spans several computers or accounts, the computer and account it gets. Click a route to change it.",
       "columnSources": "Sources",
+      "columnComputers": "Computers",
+      "columnAccounts": "Accounts",
       "columnEmpty": "None yet",
       "openRoute": "Open route “{{name}}”",
+      "openProvider": "Open {{name}} in Model providers",
+      "balance": {
+        "average": "{{percent}}% left on average",
+        "left": "Quota left",
+        "payg": "Pay as you go",
+        "paygNote": "Pay as you go, no subscription quota",
+        "unreadable": "Quota cannot be read",
+        "off": "Not in use",
+        "memberNote": "{{name}}: {{note}}"
+      },
       "recentTitle": "Recent choices",
       "recentEmpty": "No task has used a route yet.",
       "keptOriginal": "Nothing in it was available, so the task kept the model you had chosen.",
@@ -24194,18 +24245,18 @@
       "latest": "The path the latest task took"
     },
     "switchOffer": {
-      "action": "Continue with {{model}}"
+      "action": "Continue with {{model}}",
+      "failed": "Couldn't switch to {{model}}. The task is still on its current model."
     },
     "auto": {
       "accounts_one": "{{count}} account",
       "accounts_other": "{{count}} accounts",
       "computers_one": "{{count}} computer",
       "computers_other": "{{count}} computers",
-      "pickFor": "Strategy for {{name}}",
       "hiddenTag": "Hidden",
       "show": "Show in the model picker",
-      "assignedBy": "New tasks are assigned by “{{strategy}}”",
-      "adjust": "Adjust in Smart routing"
+      "routedAccounts": "Each of these accounts is its own source in the Smart routing route “{{route}}”: which one is used and in what order is set there.",
+      "viewInRouting": "View in Smart routing"
     },
     "sources": {
       "models_one": "{{count}} model",
@@ -24214,15 +24265,23 @@
       "chooseProvider": "Choose a provider",
       "removeAria": "Remove {{name}} from this route",
       "note": "Automatic routes follow your connected providers. Members cannot be added or removed, but you can reorder them, set weights, turn one off, change the strategy or hide the route.",
-      "providers_one": "{{count}} provider",
-      "providers_other": "{{count}} providers",
-      "addWhole": "Add provider route",
-      "addWholeHint": "All of its models join this route. In the model picker the route works like one provider: pick a model as usual and the route decides which member runs it.",
-      "addModelHint": "Add one model from one provider. Choosing this route picks one of these sources by its strategy."
+      "addWhole": "Add a provider",
+      "addWholeHint": "Combine several providers, accounts or computers into one. Pick a model as usual and the route decides which one runs it.",
+      "addModelHint": "Put several specific models together; the route picks one of them to use.",
+      "shownModels": "Models shown",
+      "shownModelsNote": "These switches only decide whether a model is listed in the model picker. By default each follows the members: if any member shows the model, it is shown here. Changes made here apply to this route only and leave the members' own settings as they are; tasks already using a model that is not shown keep running.",
+      "showModel": "Show {{name}} under this route",
+      "memberHidden": "Not shown in its provider",
+      "stoppedModels": "Disabled models",
+      "stoppedModelsNote": "These models are disabled in the members' provider pages, so this route cannot use them. To bring one back, enable it in that provider's page.",
+      "stoppedTag": "Disabled",
+      "sameModelsNamed": "Only its {{models}}",
+      "sameModelsCount_one": "Only {{count}} matching model",
+      "sameModelsCount_other": "Only {{count}} matching models"
     },
     "kinds": {
-      "byModel": "By model",
-      "byProvider": "By provider"
+      "byModel": "Custom routes",
+      "byProvider": "Combined providers"
     },
     "buddies": {
       "title": "Buddy models",

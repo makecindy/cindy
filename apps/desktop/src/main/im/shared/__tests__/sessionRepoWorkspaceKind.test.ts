@@ -71,6 +71,11 @@ vi.mock('../../../localDb/client/current', () => ({
   getCurrentDbClientSnapshot: () => account.current,
 }));
 
+import { broadcastSessionCreated, broadcastSessionPatched } from '../sessionBroadcast';
+import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
+
+bindImRuntimeFixture({ sessionCreated: broadcastSessionCreated, sessionPatched: broadcastSessionPatched });
+
 const { sessions } = await import('../../../localDb/schema');
 const { createImSessionRepo } = await import('../sessionRepo');
 const { switchSessionWorkingDir } = await import('../sessionRepo');
