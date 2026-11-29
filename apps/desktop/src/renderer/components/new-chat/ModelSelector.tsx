@@ -104,9 +104,12 @@ import {
 import { refreshModelGroups } from '@/features/model-groups/modelGroupsClient';
 import { buildModelGroupPickerRows, matchModelGroupRows, ModelGroupIcon, ModelGroupsPickerSection, useFavoriteModelGroupCount, useModelGroupPickerRows, type ModelGroupsPickerProps } from './ModelGroupsPickerSection';
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
+import { UnifiedQuickConfigFooter } from './UnifiedQuickConfigFooter';
+import { isPluginEngineEffort } from '../../../shared/pluginEngines';
 import {
   PluginEngineSessionPanel,
   usePluginEngineChoiceLabel,
+  usePluginEngineEffortLabel,
   type PluginEnginePendingSelection,
   type PluginEngineSessionPickerProps,
   type PluginEnginesPickerProps,
@@ -296,6 +299,12 @@ const MODEL_DISCOVERY_INDICATOR_DELAY_MS = 300;
 export const UNIFIED_COMPACT_PANEL_MAX_WIDTH_PX = 460;
 export const UNIFIED_COMPACT_PANEL_WIDTH_CLASS =
   'w-max min-w-[300px] max-w-[min(460px,calc(100vw-48px))]';
+/**
+ * 输入框入口(带快速配置底栏)的面板固定取上限宽度,不按内容伸缩:同一个输入框里,浏览分享来的
+ * 供应商、另一台电脑或插件引擎时行里没有价格,按内容算会缩到 300px,和草稿里的 460px 不一样宽,
+ * 底栏的「配置模型」也被挤成图标(2026-11-29 用户反馈「应该一样宽」)。视口不够时同样收窄。
+ */
+export const UNIFIED_COMPOSER_PANEL_WIDTH_CLASS = 'w-[min(460px,calc(100vw-48px))]';
 
 /**
  * 标签降级按选择器 pane 宽度生效。这里的 width 是整个 pane 宽度，不是模型名
@@ -4058,8 +4067,13 @@ function ModelSelectorContentView({
             // popover 裁掉超出部分,用户就翻不到最后几行(2026-08-13 实测)。列表侧配
             // min-h-0 + flex-1 收缩并内部滚动,搜索框与底部 footer 始终露着。
             'max-h-[min(560px,calc(100vh-120px))]',
-            // 紧凑宽度契约见 UNIFIED_COMPACT_PANEL_WIDTH_CLASS；field 入口仍绑 trigger。
-            fluidWidth ? 'w-full min-w-0' : UNIFIED_COMPACT_PANEL_WIDTH_CLASS,
+            // 紧凑宽度契约见 UNIFIED_COMPACT_PANEL_WIDTH_CLASS；field 入口仍绑 trigger；
+            // 输入框入口固定宽度(UNIFIED_COMPOSER_PANEL_WIDTH_CLASS)。
+            fluidWidth
+              ? 'w-full min-w-0'
+              : quickConfig
+                ? UNIFIED_COMPOSER_PANEL_WIDTH_CLASS
+                : UNIFIED_COMPACT_PANEL_WIDTH_CLASS,
           )}
         >
           {/* 设计稿 .search-wrap:无框平铺行 + 底部 hairline(不是独立的胶囊输入框)。 */}
@@ -4819,6 +4833,7 @@ export function ModelSelector({
   const { t, i18n } = useTranslation();
   // 插件引擎的显示名：在自己另一台电脑上的带电脑名。
   const pluginEngineChoiceLabel = usePluginEngineChoiceLabel();
+  const pluginEngineEffortLabel = usePluginEngineEffortLabel();
   const [open, setOpen] = useState(false);
   const openRef = useRef(false);
   const sshCodexRefresh = sshCodex?.refresh;
@@ -5975,6 +5990,34 @@ export function ModelSelector({
       usageScope={!deviceId && providersOverride ? null : { deviceId: deviceId ?? null }}
       selectionPolicy={unifiedSelectionPolicy}
       onPicked={() => setOpenWithoutAutoRefresh(false)}
+      // 输入框入口:与统一面板同宽,底栏只调这个模型的档位(插件引擎没有 Harness 可换,也没有 Fast)。
+      {...(quickConfig ? {
+        quick: {
+          widthClassName: UNIFIED_COMPOSER_PANEL_WIDTH_CLASS,
+          renderFooter: (level) => (
+            <UnifiedQuickConfigFooter
+              leading={null}
+              target={null}
+              levelTarget={level ? {
+                mark: <PluginEngineIcon size={14} iconDataUrl={level.engine.iconDataUrl} />,
+                title: `${t('newChat.agentSelect.label')} · ${pluginEngineChoiceLabel(level.engine)}`,
+                efforts: level.efforts,
+                effort: level.effort,
+                recommended: level.recommended,
+                labelOf: (value) => (isPluginEngineEffort(value) ? pluginEngineEffortLabel(value) : value),
+                disabled: level.disabled,
+                onChange: (value) => {
+                  if (isPluginEngineEffort(value)) level.onChange(value);
+                },
+              } : null}
+              effortLabelOf={(_agent, value) => value}
+              onEngineChange={() => {}}
+              onEffortChange={() => {}}
+              onFastChange={() => {}}
+            />
+          ),
+        },
+      } : {})}
     />
   ) : (
     <>
