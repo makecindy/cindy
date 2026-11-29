@@ -19,6 +19,8 @@ import { DeviceLinkClient, DeviceLinkError, PROTOCOL_VERSION, FILE_PEER_CHANNEL,
   CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1,
   ORCA_REMOTE_WORKER_CAPS_CHANNEL, MACHINE_STATUS_CHANNEL, parseMachineStatus,
   PROVIDER_SHARE_RELAY_CAPABILITY, isProviderSharePeer, providerShareGuestPeer, providerShareHostPeer, PLUGIN_OAUTH_CHANNEL, SESSION_ACTIVITY_CHANNEL, TASK_ACTIVITY_SNAPSHOT } from '@cindy/device-link';
+import { isRemoteSubagentControlUpdateRequired } from '@cindy/maker-shared/agent-task';
+import { controlPiSubagent } from '../../mobile/src/device-link/piSubagentControl.ts';
 import { AgentNetWorkerSocket } from '@cindy/agent-net';
 import { createPrivateNetwork, generateIdentity, issueCertificate } from '@cindy/agent-net-relay';
 import { readDeviceLinkInvokeSourceDevice, readDeviceLinkModelSelectionOrigin } from '../../desktop/src/main/device-link/invoke-context.ts';
@@ -373,7 +375,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
    * Test value (engineering-conventions §3.2): the production Device Link dispatcher must
    * send Pi child control and the task-card exact stop to this Host's runtime. Existing
    * subagent read tests do not exercise either write. The mobile-shaped same-account
-   * request is only a wire fixture; the Mobile app has no child-control UI. Tier:
+   * request is only a wire fixture; the Mobile production adapter is checked below. Tier:
    * integration, reusing this file's real relay, profile and controller fixture.
    */
   await t.test('routes remote Pi subagent control and exact stop to the owning Host', async () => {
@@ -433,6 +435,65 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       assert.equal(refused.ok, false);
       assert.equal(piSubagentControls.length, heldBeforeControl);
     } finally { held = null; }
+  });
+  /*
+   * Test value (engineering-conventions §3.2): the Mobile production adapter used by
+   * the Pi control sheet must route each action through a real loopback Device Link
+   * to Host's production piSubagentControlCore. The previous fixture hand-built the
+   * wire envelope, so a broken Mobile adapter stayed green. Minimal failure: a Pi
+   * child on the remote owner; an old peer returns CHANNEL_NOT_ALLOWED while a new
+   * peer can refuse an ineligible run with UNSUPPORTED_CAPABILITY. Tier: integration.
+   */
+  await t.test('mobile Pi control adapter routes four actions and separates old channel from capability refusal', async t => {
+    const target = { deviceId: 'host', sessionId: 'task', runIdOrAlias: 'child-run' };
+    const detail = { parentToolUseId: 'child-run', logicalAgentId: 'child-run' };
+    const mobileInvoke = async (deviceId, channel, args, options) => {
+      options?.preSend?.();
+      const reply = await clients[0].invoke(deviceId, { channel, args });
+      options?.preSend?.();
+      if (!reply.ok && reply.error.code === 'IPC_ERROR') throw new Error(reply.error.message);
+      if (!reply.ok) throw new DeviceLinkError(reply.error.code, reply.error.message);
+      return reply.result;
+    };
+    const before = piSubagentControls.length;
+    const resumedBefore = piResumes.length;
+    for (const action of ['steer', 'follow_up', 'stop']) {
+      assert.equal(await controlPiSubagent(mobileInvoke, target, detail, action,
+        action === 'stop' ? undefined : `${action} from mobile`, 'child-1', () => {}), true);
+    }
+    assert.deepEqual(piSubagentControls.slice(before).map(({ action, childId }) => [action, childId]),
+      [['steer', 'child-1'], ['follow_up', 'child-1'], ['stop', 'child-1']]);
+    piRun.state = 'completed';
+    try {
+      assert.equal(await controlPiSubagent(mobileInvoke, target, detail, 'resume',
+        'resume from mobile', 'child-1', () => {}), true);
+      assert.deepEqual(piResumes.slice(resumedBefore), [['child-run', 'resume from mobile', 'child-1']]);
+      await assert.rejects(controlPiSubagent(mobileInvoke, target, detail, 'steer',
+        'too late', 'child-1', () => {}), error =>
+        error.message.includes('UNSUPPORTED_CAPABILITY') && !isRemoteSubagentControlUpdateRequired(error));
+    } finally { piRun.state = 'running'; }
+
+    const old = new DeviceLinkClient({
+      getWsUrl: () => url, getToken: async () => 'synthetic-legacy-host',
+      getHello: () => ({ deviceName: 'legacy-host', platform: 'linux', appVersion: 'old', remoteControlEnabled: true }),
+      createWebSocket: (address, headers) => new WebSocket(address, { headers }),
+    });
+    t.after(() => old.stop());
+    const oldChannels = [];
+    old.onFrame(frame => {
+      if (frame.kind === 'link-open') old.sendLinkAccept(frame.src, frame.id, { appVersion: 'old', allowlistHash: '' });
+      if (frame.kind !== 'invoke') return;
+      oldChannels.push(frame.payload.channel);
+      old.sendInvokeResult(frame.src, frame.id, { ok: false,
+        error: { code: 'CHANNEL_NOT_ALLOWED', message: `channel '${frame.payload.channel}' not allowed remotely` } });
+    });
+    old.start();
+    await waitFor(() => old.getStatus() === 'online');
+    await clients[0].openLink('legacy-host', { controllerName: 'ios', protocolVersion: PROTOCOL_VERSION, appVersion: 'test' });
+    await assert.rejects(controlPiSubagent(mobileInvoke, { ...target, deviceId: 'legacy-host' }, detail,
+      'steer', 'old host', 'child-1', () => {}), error =>
+      error.code === 'CHANNEL_NOT_ALLOWED' && isRemoteSubagentControlUpdateRequired(error));
+    assert.deepEqual(oldChannels, ['maker:pi-subagent:control']);
   });
   /*
    * Production Host assembly: the same owner/generation capture that main.ts supplies
