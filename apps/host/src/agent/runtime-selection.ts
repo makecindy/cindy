@@ -877,6 +877,34 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     log: deps.log,
   }));
 
+  function writeTaskRuntime(
+    input: Parameters<ReturnType<typeof createSessionControlRuntimeWriter>>[0],
+    sameOwner: () => boolean,
+    check: () => void,
+  ) {
+    return recoverRejectedRoute(input.targetSessionId, sameOwner, check, async bindRehydrated => {
+        const applyRuntimeModel = createHandleSetModel(() => ({
+          ...ports(), rehydrateColdPiRuntimeForWindowVerification: bindColdPiRehydration(bindRehydrated),
+        }));
+        const write = createSessionControlRuntimeWriter(explicitPorts<Parameters<typeof createSessionControlRuntimeWriter>[0]>({
+          agentSwitchPending: pendingSwitches, agentSwitchDeps, assertModelRouteUsable, getDesktopProviderService: providerService,
+          reconcileBotModelRoute: { acceptTaskChoice: async () => {} }, updateScheduledPreference, readSessionRuntimeProfiles,
+          readUsableAgentDeviceProviders, shouldApplyExclusiveProviderRerouteLive,
+          applySessionRuntimeSelection: async (sessionId, model, provider, selection, options) => {
+            const result = await applyRuntimeModel(sessionId, model, provider, undefined, selection, { ...options, assertSelectionCurrent: check });
+            if (result.superseded && !sameOwner()) throw new HostRouteAdmissionError('Host account changed during plugin route selection');
+            return result;
+          },
+          runtimeSelectionRequiresModelWindowConfirmation: result =>
+            result.contextWindowConfirmationRequired !== undefined || result.contextTokensForConfirmation !== undefined,
+          // The Host never runs remote-agent sessions; explicit device IDs are never this computer.
+          isSelfDeviceId: () => false,
+          onExplicitRouteSelected: sessionId => deps.inputQueue.cancelUsageLimitWait(sessionId),
+        }));
+      return write(input);
+    });
+  }
+
   return {
     readSessionRuntimeProfiles,
     assertReviewSettingsUnlocked,
@@ -898,35 +926,18 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       const effective = profiles.pendingMutation?.profile ?? profiles.effective;
       const targetAgent = route.agentKind === 'cc' ? 'claude-code' : route.agentKind;
       const selectHarness = targetAgent !== effective.agentKind || !!effective.agentDeviceId;
-      await recoverRejectedRoute(id, sameOwner, check, async bindRehydrated => {
-        const applyPluginModel = createHandleSetModel(() => ({
-          ...ports(), rehydrateColdPiRuntimeForWindowVerification: bindColdPiRehydration(bindRehydrated),
-        }));
-        const write = createSessionControlRuntimeWriter(explicitPorts<Parameters<typeof createSessionControlRuntimeWriter>[0]>({
-          agentSwitchPending: pendingSwitches, agentSwitchDeps, assertModelRouteUsable, getDesktopProviderService: providerService,
-          reconcileBotModelRoute: { acceptTaskChoice: async () => {} }, updateScheduledPreference, readSessionRuntimeProfiles,
-          readUsableAgentDeviceProviders, shouldApplyExclusiveProviderRerouteLive,
-          applySessionRuntimeSelection: async (sessionId, model, provider, selection, options) => {
-            const result = await applyPluginModel(sessionId, model, provider, undefined, selection, { ...options, assertSelectionCurrent: check });
-            if (result.superseded && !sameOwner()) throw new HostRouteAdmissionError('Host account changed during plugin route selection');
-            return result;
-          },
-          runtimeSelectionRequiresModelWindowConfirmation: result =>
-            result.contextWindowConfirmationRequired !== undefined || result.contextTokensForConfirmation !== undefined,
-          // The Host never runs remote-agent sessions; explicit device IDs are never this computer.
-          isSelfDeviceId: () => false,
-          onExplicitRouteSelected: sessionId => deps.inputQueue.cancelUsageLimitWait(sessionId),
-        }));
-        const result = await write({ targetSessionId: id, expectedGeneration: generation,
+      const result = await writeTaskRuntime({ targetSessionId: id, expectedGeneration: generation,
           beforeMutation: async () => check(),
           patch: { ...(selectHarness ? { harness: targetAgent, agentDeviceId: null } : {}),
             model: route.model, providerId: route.providerId,
             ...(route.effort !== undefined ? { effort: route.effort as Effort } : {}),
             ...(route.fastMode !== undefined ? { fastMode: route.fastMode } : {}),
           },
-        });
-        if (!result.ok) throw new Error(result.errorCode);
-      });
+      }, sameOwner, check);
+      if (!result.ok) throw new Error(result.errorCode);
+    },
+    setOrcaWorkerRuntime(input: Parameters<ReturnType<typeof createSessionControlRuntimeWriter>>[0], check: () => void) {
+      return writeTaskRuntime(input, captureRouteOwner(), check);
     },
     pendingSwitches,
     agentSwitchDeps,

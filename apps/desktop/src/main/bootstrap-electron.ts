@@ -503,6 +503,8 @@ import { fetchReleaseNotes, fetchReleaseNotesIndex } from './releaseNotesService
 import { resolveWorkspacePathCached, resolveWorkspacePathBatchCached } from './pathResolver';
 import { registerLocalDbIpc } from './localDb/ipc/registerAll';
 import { getSessionProvider } from './maker-host/session-provider-store.js';
+// The Orca store's desktop ports depend on the account runtime. Load them after index.ts sets the profile.
+import './localDb/orcaTeamStore.desktop.js';
 import {
   claimProxiedChannels,
   createHostClient,

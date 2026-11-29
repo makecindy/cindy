@@ -265,13 +265,6 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 
 import {
-  canHostControlPiSubagentRun,
-  controlPiSubagentRuns,
-  isPiSubagentTerminal,
-  listPiSubagentRuns,
-  piSubagentRunRoot,
-} from '@cindy/maker-core/pi-subagent-runs';
-import {
   verifyPiResponsesCompletion, PI_CACHE_RECOVERY_EXPECTATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT,
   INHERITED_CAPABILITY_SELECTION, MAIN_OWNED_SEND_CONTEXT, ASYNC_QUESTION_ANSWER, SUPERSEDE_ASYNC_QUESTIONS, TurnDispatchRejectedError,
 } from '@cindy/maker-core';
@@ -281,7 +274,7 @@ import { getPluginEngineHandoffWindow } from '../maker-host/pluginEngineModelCac
 import { listPluginEngineViews, pluginEngineDescriptors, pluginEngineModelsOf, pluginEngineSettingsOf, registerPluginEnginesIpc } from './pluginEnginesIpc.js';
 import { pluginEngineRemoteUse, setPluginEngineRemoteUse } from '../maker-host/pluginEngineRemoteUse.js';
 import { onPluginEnginePrefsChanged, readPluginEnginePrefs, updatePluginEnginePrefs } from '../maker-host/plugin-engine-prefs-store.js';
-import { admitPluginEngineSession, admitPluginEngineSwitchTarget } from './pluginEngineSessionAdmission.js';
+import { admitDispatchedPluginEngineTarget, admitPluginEngineSession, admitPluginEngineSwitchTarget } from './pluginEngineSessionAdmission.js';
 import { getPluginHarnessRegistry } from '../cindy-brain/pluginHarnesses.js';
 import {
   isPluginEngineKind,
@@ -392,6 +385,11 @@ import { isRetainableProjectSession } from '../../shared/sessionSource.js';
 import { initializePluginOauthCards } from '../plugin-oauth/cards.js';
 import { currentOauthIdentityScope, loadOauthSigningKey } from '../plugin-oauth/desktopIdentity.js';
 import { readDeviceLinkSettings, readLastKnownDeviceNames } from '../device-link/settings-store.desktop.js';
+import {
+  deviceAccessGeneration,
+  isControllerAccessAllowed,
+  remoteControlAccessGeneration,
+} from '../device-link/remoteControlAccess.js';
 import { getDeviceLinkStatus, getMobileNotifyGeneration, sendMobileBotGroupNotify, sendMobileSessionNotify } from '../device-link/index.js';
 import { notifyRelayAccountPreferenceChanged } from '../device-link/selfHostedRelayRuntime.js';
 import type { AgentMeta, Session as RendererSession } from '../../renderer/lib/ccAgent.types';
@@ -903,7 +901,7 @@ import {
 import type { AppSettingsWriteGuard } from '../app-settings/service.js';
 import {
   assertCollabProjectEnabled,
-  resolveLocalCollabPolicyWorkingDir,
+  readCollabEnableState,
 } from './collabProjectPolicy.js';
 import type { GitSnapshotCoordinator } from '../git-snapshot/gitSnapshotCoordinator.js';
 import {
@@ -1208,8 +1206,10 @@ import {
 import { QueuedAttachmentOwnershipRegistry } from './queuedAttachmentOwnership.js';
 import { prepareRemoteReviewAttachments } from './reviewRemoteInput.js';
 import { getAgentIslandService } from '../agent-island/service.js';
+import { createOrcaTeamEnd } from './orcaTeamEnd.js';
+import { registerOrcaTeamUiHandlers } from './orcaTeamUiHandlers.js';
 import { createOrcaLifecycleService, ORCA_WORKER_READY_MESSAGE } from './orcaLifecycleService.js';
-import { buildUiAssignmentInitialTask } from './orcaUiAssignment.js';
+import { hasCurrentOrcaReportMembers, readOrcaReportMembers } from './orcaReportRestore.js';
 import {
   createOrcaUiAssignmentDispatchClaims,
   createOrcaUiAssignmentHistoryGate,
@@ -1237,7 +1237,6 @@ import {
   agentDeviceCatalogFailure,
   buildOrcaLeadSessionSnapshot,
   createOrcaWorkerCreationService,
-  pickWorkerAgentDeviceId,
 } from './orcaWorkerCreationService.js';
 import {
   resolveSendToSessionCreateRoute,
@@ -1342,7 +1341,7 @@ import {
   type HandoffWireMessage,
 } from './agentHandoff.js';
 import { captureMessageDispatchRoute, messageSourceSenderFromMeta, readMessageSourcePluginRelay, sanitizeSourceName, type MessageSourcePluginReply } from '@cindy/maker-shared/message-source';
-import { registerSessionHandoffIpc } from './sessionHandoffIpc.js';
+import { registerSessionHandoffIpc, type SessionHandoffControlDeps } from './sessionHandoffIpc.js';
 import {
   installLocalAgentVisibleSessionHost,
   hasLocalAgentVisibleRuntime,
@@ -1406,6 +1405,7 @@ import {
   type ReviewFailureReason,
 } from './reviewStartHandler.js';
 import { registerStopAgentTaskHandler } from './stopAgentTaskHandler.js';
+import { createPiSubagentControl } from './piSubagentControlCore.js';
 import { registerStopSessionBackgroundTasksHandler } from './stopSessionBackgroundTasksHandler.js';
 import { registerProviderHandlers } from './providerHandlers.js';
 import { readModelImageInputOverride, writeModelImageInputOverride } from '../maker-host/model-catalog-override-store.js';
@@ -1520,11 +1520,12 @@ import {
   setSessionEffort,
   setSessionFastMode,
 } from '../maker-host/session-effort-store.js';
-import { MODEL_GROUP_LIMITS, modelGroupAutoSwitchFor, modelGroupCandidateKey, type ModelGroupSelection } from '../../shared/modelGroups.js';
+import { modelGroupAutoSwitchFor, modelGroupCandidateKey, type ModelGroupSelection } from '../../shared/modelGroups.js';
 import { runModelGroupBeforeSend } from '../model-groups/applyTurnRouting.js';
 import { botModelGroupsSignature, expandBotModelGroups, modelGroupCandidateRoute } from '../model-groups/botRoutes.js';
 import {
   evaluateDesktopModelGroupBeforeSend,
+  isDesktopRemoteModelSourceAllowed,
   pickModelGroupRoute,
   readModelGroupRecoveryOffer,
   refreshAutoModelGroupRoutes,
@@ -1539,6 +1540,7 @@ import {
   peekModelGroupSessionBinding,
   projectModelGroupSessionBinding,
   readActiveModelGroupBindingForDispatch,
+  readModelGroupBindingForDispatch,
   readModelGroupSessionBinding,
   subscribeModelGroupSessionBindings,
   unbindModelGroupSession,
@@ -3048,7 +3050,7 @@ interface OrcaCollabService {
     /** create 分支可选:新 session 的工作目录覆盖(绝对路径,须已存在;jump 忽略)。#811 */
     workingDir?: string;
     /** create 分支可选:显式执行配置；未提供的字段继续继承 dispatcher。jump 忽略。 */
-    execution?: SendToSessionExecutionOverrides;
+    execution?: Omit<SendToSessionExecutionOverrides, 'agentKind'> & { agentKind?: EngineKind };
     /** create 分支可选:新任务的 Agent 所在电脑；null = 本机，省略 = 继承 dispatcher。jump 忽略。 */
     agentDeviceId?: string | null;
     /** Host-owned create defaults for non-session callers such as scheduler script tasks. */
@@ -3346,19 +3348,13 @@ interface OrcaCollabService {
           providers?: Array<{ id: string; name: string }>;
           defaultProviderId?: string | null;
         }>;
+        pluginEngineCatalogUnavailable?: true;
         pluginEngines?: ReturnType<typeof pluginEngineDescriptors>;
       }
     | { ok: false; errorCode: string; message: string }
   >;
 }
 
-function parseWorkerModelGroup(value: unknown): string | undefined {
-  if (value === undefined) return undefined;
-  if (typeof value !== 'string' || !value.trim() || value.length > MODEL_GROUP_LIMITS.id) {
-    throwIpcError('INVALID_PARAMS', 'modelGroup must be a model group id');
-  }
-  return value.trim();
-}
 
 interface EnableOrcaOptions {
   modelGroup?: string;
@@ -7455,110 +7451,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     notifyGoalStop: pauseGoalBeforeExplicitStop,
   });
 
-  // 单个后台任务的精确停止(消息流任务卡 / 状态栏停止按钮)。只停指定 taskId,
-  // 当前 turn 与其他后台任务不受影响 —— 与上面的会话级止损入口互补。
-  registerStopAgentTaskHandler(createElectronIpcHandlerRegistry(), {
-    getLiveSession: (sessionId) => maker.getSession(sessionId) ?? undefined,
-    stopDetachedTask: async (sessionId, taskId) => {
-      const agentHome = path.join(app.getPath('userData'), 'pi-agent-home');
-      const runRoot = piSubagentRunRoot(agentHome, sessionId);
-      // This fallback enumerates durable runs out of a `pi-agent-home` shared
-      // with any concurrent dev / packaged / --passive instance, so it reaches
-      // runs another live window is driving. Both Subagent stop buttons land
-      // here when no handle is loaded, so it needs the same gate as
-      // CONTROL_PI_SUBAGENT: discover first, refuse before writing anything.
-      const run = (await listPiSubagentRuns(runRoot)).find(
-        (candidate) => candidate.taskId === taskId || candidate.runId === taskId,
-      );
-      if (!run) return false;
-      // A terminal run has nothing to write, so gating it would only turn an
-      // idempotent stop into an error. Refuse only where a control would land.
-      if (!isPiSubagentTerminal(run.state) && !canHostControlPiSubagentRun(run, process.pid)) {
-        throwIpcError(
-          'PRECONDITION_FAILED',
-          'This Subagent run belongs to another running Cindy instance. Control it from that window.',
-        );
-      }
-      return (await controlPiSubagentRuns(runRoot, run.runId, 'stop')) > 0;
-    },
+  // 单个后台任务的精确停止与子代理控制：Desktop、Node Host 共用同一判据。
+  const piSubagentControl = createPiSubagentControl({
+    getUserDataDir: () => app.getPath('userData'),
+    getLiveSession: sessionId => maker.getSession(sessionId),
   });
-
-  ipcMain.handle(MAKER_INVOKE.CONTROL_PI_SUBAGENT, async (event, input: unknown) => {
+  registerStopAgentTaskHandler(createElectronIpcHandlerRegistry(), {
+    getLiveSession: sessionId => maker.getSession(sessionId),
+    stopDetachedTask: piSubagentControl.stopDetachedTask,
+  });
+  ipcMain.handle(MAKER_INVOKE.CONTROL_PI_SUBAGENT, (event, input: unknown) => {
     if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
-    if (!input || typeof input !== 'object' || Array.isArray(input)) {
-      throwIpcError('INVALID_PARAMS', 'PI Subagent control input required');
-    }
-    const body = input as Record<string, unknown>;
-    if (typeof body.sessionId !== 'string' || !body.sessionId) {
-      throwIpcError('INVALID_PARAMS', 'sessionId required');
-    }
-    if (typeof body.taskId !== 'string' || !body.taskId) {
-      throwIpcError('INVALID_PARAMS', 'taskId required');
-    }
-    if (
-      body.action !== 'stop' &&
-      body.action !== 'steer' &&
-      body.action !== 'follow_up' &&
-      body.action !== 'resume'
-    ) {
-      throwIpcError('INVALID_PARAMS', 'action must be stop, steer, follow_up, or resume');
-    }
-    if (
-      body.action !== 'stop' &&
-      (typeof body.message !== 'string' || !body.message.trim() || body.message.length > 32_000)
-    ) {
-      throwIpcError('INVALID_PARAMS', 'message must contain 1..32000 characters');
-    }
-    const agentHome = path.join(app.getPath('userData'), 'pi-agent-home');
-    const runRoot = piSubagentRunRoot(agentHome, body.sessionId);
-    const runs = await listPiSubagentRuns(runRoot);
-    const run = runs.find(
-      (candidate) => candidate.taskId === body.taskId || candidate.runId === body.taskId,
-    );
-    if (!run) throwIpcError('NOT_FOUND', 'PI Subagent run not found');
-    if (body.childId !== undefined && (typeof body.childId !== 'string' || !body.childId)) {
-      throwIpcError('INVALID_PARAMS', 'childId must be a non-empty string');
-    }
-    const childId = typeof body.childId === 'string' ? body.childId : undefined;
-    if (childId && !run.tasks.some((task) => task.childId === childId)) {
-      throwIpcError('NOT_FOUND', 'PI Subagent child not found');
-    }
-    const terminal = isPiSubagentTerminal(run.state);
-    if (body.action === 'resume') {
-      const live = maker.getSession(body.sessionId);
-      if (!terminal || live?.agentKind !== 'pi') {
-        throwIpcError(
-          'UNSUPPORTED_CAPABILITY',
-          'Resume requires a loaded parent PI task and a terminal run.',
-        );
-      }
-      await live.resumeBackgroundTask(run.taskId, body.message as string, childId);
-      return { ok: true, controlled: 1 };
-    }
-    if (terminal) {
-      throwIpcError('UNSUPPORTED_CAPABILITY', 'PI Subagent control requires an active run');
-    }
-    // `pi-agent-home` is shared with any concurrent dev / packaged / --passive
-    // instance, so this run may be driven by another live window. Stop, steer
-    // and follow-up all write into the runner's mailbox, so refuse before the
-    // write and tell the user where the run actually lives. Orphaned and
-    // unattributable runs stay controllable on purpose — that is the only way
-    // to stop work left behind by a crashed instance.
-    if (!canHostControlPiSubagentRun(run, process.pid)) {
-      throwIpcError(
-        'PRECONDITION_FAILED',
-        'This Subagent run belongs to another running Cindy instance. Control it from that window.',
-      );
-    }
-    const controlled = await controlPiSubagentRuns(
-      runRoot,
-      run.runId,
-      body.action,
-      body.action === 'stop'
-        ? { ...(childId ? { childId } : {}) }
-        : { message: body.message as string, ...(childId ? { childId } : {}) },
-    );
-    return { ok: controlled > 0, controlled };
+    return piSubagentControl.control(input);
   });
 
   // 会话仍在运行的后台任务快照(只读)。renderer 挂载 / reloadMessages 清空
@@ -9161,6 +9065,27 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   ): Promise<number | null> {
     const catalog = await readUsableAgentDeviceCatalog(deviceId, agent, model, providerId);
     return resolveDeviceHandoffWindow(catalog, deviceId, agent, model, providerId);
+  }
+
+  async function readDispatchedPluginEngines(deviceId: string | null) {
+    if (!deviceId) return listPluginEngineViews();
+    if (isProviderShareAgentDeviceId(deviceId) || deviceId.length > 128) throw new Error('Select a same-account computer for the plugin engine');
+    return readOfferedRemotePluginEngines(deviceId);
+  }
+
+  async function resolveDispatchedPluginEngine(target: {
+    providerId?: string | null; model?: string; effort?: unknown; permissionMode?: string | null;
+    agentDeviceId?: string | null; fastMode?: boolean | 'ultrafast';
+  }) {
+    try {
+      if (target.fastMode) throw new Error('Plugin engines do not support Fast');
+      const agentDeviceId = target.agentDeviceId && target.agentDeviceId !== getSelfDeviceId() ? target.agentDeviceId : null;
+      const engines = agentDeviceId ? await readOfferedRemotePluginEngines(agentDeviceId) : listPluginEngineViews();
+      const admitted = admitDispatchedPluginEngineTarget(target, engines);
+      return { ...admitted, agentKind: 'acp' as const, agentDeviceId, providerId: target.providerId!, fastMode: false as const };
+    } catch (error) {
+      throw Object.assign(error instanceof Error ? error : new Error('Plugin engine unavailable'), { code: 'PROVIDER_ROUTE_UNAVAILABLE' });
+    }
   }
 
   async function readUsableAgentDeviceProviders(
@@ -11105,7 +11030,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         status: row.status,
         workingDir: row.workingDir,
         model: row.model,
-        agentKind: row.agentKind === 'cc' ? 'claude-code' : (row.agentKind as 'codex' | 'pi' | 'acp'),
+        agentKind: dbToMakerEngineKind(row.agentKind),
         effort: row.effort,
         fastMode: row.fastMode,
         agentDeviceId: row.agentDeviceId,
@@ -11113,6 +11038,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       };
     },
     supportsModelGroup: true,
+    supportsPluginEngines: true,
     openSession: createOrcaRemoteWorkerSessionOpener({
       openSession,
       modelGroupStart: modelGroupSessionStart,
@@ -11123,16 +11049,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       },
       resolveAgentSelection: async request => {
         if (request.agentKind === 'acp') {
+          if (request.modelGroup) throwIpcError('INVALID_PARAMS', 'Plugin engines do not support model groups');
           try {
-            const admitted = admitPluginEngineSwitchTarget({
-              providerId: request.providerId ?? null,
-              model: request.model?.trim() || 'default',
-              effort: request.effort,
-              permissionMode: request.permissionMode,
-            }, await readOfferedRemotePluginEngines(request.agentDeviceId!));
-            return { ...request, model: admitted.model, effort: admitted.effort || undefined, fastMode: false };
+            const selected = await resolveDispatchedPluginEngine(request);
+            if (selected.permissionMode !== request.permissionMode) {
+              throw new Error('The selected plugin engine does not support the Worker permission mode');
+            }
+            return { ...request, ...selected, permissionMode: request.permissionMode };
           } catch (error) {
-            throwIpcError('INVALID_PARAMS', error instanceof Error ? error.message : 'Worker plugin engine is unavailable');
+            throwIpcError('PRECONDITION_FAILED', error instanceof Error ? error.message : 'Plugin engine unavailable');
           }
         }
         const views = await readDeviceProviderViews(remoteBackgroundInvoke, request.agentDeviceId!);
@@ -11161,9 +11086,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         await getDbClient().drizzle.insert(sessions).values(row).run();
       },
       bootstrapSession: async (opened, assertCurrent, modelGroupStart) => {
-        const agentKind = opened.agentKind === 'codex' || opened.agentKind === 'pi' || opened.agentKind === 'acp'
-          ? opened.agentKind
-          : 'claude-code';
+        const agentKind = dbToMakerEngineKind(opened.agentKind);
         await bootstrapSession(buildCreateOptsWithStderr({
           id: opened.id,
           ...(modelGroupStart ? { modelGroupStart } : {}),
@@ -13035,9 +12958,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const share = findReceivedShare(shareId);
       if (share && !pluginEngineKeyFromProviderId(share.providerId)) return [];
     }
-    const reply = await remoteBackgroundInvoke(deviceId, PLUGIN_ENGINES_INVOKE.LIST, []);
+    const assertCurrent = captureSessionOwner();
+    const reply = await remoteBackgroundInvoke(deviceId, PLUGIN_ENGINES_INVOKE.LIST, [{ includeIcons: false }]);
+    assertCurrent();
     if (!reply.ok) {
-      if (reply.error?.code === 'CHANNEL_NOT_ALLOWED') return [];
+      // Catalog tools distinguish an unsupported or failed read from a successful empty catalog.
       throw new Error(reply.error?.message || '[REMOTE_AGENT_UNAVAILABLE] Selected remote plugin engine is unavailable.');
     }
     return parseOfferedPluginEngines(reply.result);
@@ -13067,7 +12992,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     /** create 分支可选:新 session 的工作目录覆盖(绝对路径,须已存在;jump 忽略)。#811 */
     workingDir?: string;
     /** create 分支可选:显式执行配置；未提供的字段继续继承 dispatcher。jump 忽略。 */
-    execution?: SendToSessionExecutionOverrides;
+    execution?: Omit<SendToSessionExecutionOverrides, 'agentKind'> & { agentKind?: EngineKind };
     /** create 分支可选:新任务的 Agent 所在电脑；null = 本机，省略 = 继承 dispatcher。jump 忽略。 */
     agentDeviceId?: string | null;
     onAccepted?: () => void | Promise<void>;
@@ -14253,11 +14178,70 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (!result.ok) throw new Error(`Input handoff continuation not accepted: ${result.errorCode}`);
   };
 
-  // 同账号另一台电脑上的任务发来的消息（Agent 的 send_to_session 传 deviceId::sessionId）。
+  let handoffSessionControl: SessionHandoffControlDeps | null = null;
+  const notReadyControl = {
+    ok: false as const,
+    errorCode: 'HOST_NOT_READY' as const,
+    message: 'Session control service is not ready',
+  };
+
+  // 同账号另一台电脑上的任务发来的消息与运行控制（Agent 的 send_to_session / session control 传 deviceId::sessionId）。
   registerSessionHandoffIpc({
     supportsPluginEngineCreate: true,
     refineTitle: (id, subject, initial) => { void refineCreatedTaskTitle(id, subject, { initialTitle: initial }); },
     listProjects: options => listProjects({ ...options, callerSessionId: undefined }),
+    sessionControl: {
+      getSessionRuntime: (params) => handoffSessionControl
+        ? handoffSessionControl.getSessionRuntime(params)
+        : Promise.resolve(notReadyControl),
+      setSessionRuntime: (params) => handoffSessionControl
+        ? handoffSessionControl.setSessionRuntime(params)
+        : Promise.resolve(notReadyControl),
+      stopSessionTurn: (params) => handoffSessionControl
+        ? handoffSessionControl.stopSessionTurn(params)
+        : Promise.resolve(notReadyControl),
+      controlSession: (params) => handoffSessionControl
+        ? handoffSessionControl.controlSession(params)
+        : Promise.resolve(notReadyControl),
+      listSessionQueue: (sessionId) => handoffSessionControl
+        ? handoffSessionControl.listSessionQueue(sessionId)
+        : Promise.resolve(notReadyControl),
+      steerSession: (params) => handoffSessionControl
+        ? handoffSessionControl.steerSession(params)
+        : Promise.resolve(notReadyControl),
+      updateQueuedMessage: (params) => handoffSessionControl
+        ? handoffSessionControl.updateQueuedMessage(params)
+        : Promise.resolve(notReadyControl),
+      cancelQueuedMessage: (params) => handoffSessionControl
+        ? handoffSessionControl.cancelQueuedMessage(params)
+        : Promise.resolve(notReadyControl),
+      steerQueuedMessage: (params) => handoffSessionControl
+        ? handoffSessionControl.steerQueuedMessage(params)
+        : Promise.resolve(notReadyControl),
+      moveQueuedMessage: (params) => handoffSessionControl
+        ? handoffSessionControl.moveQueuedMessage(params)
+        : Promise.resolve(notReadyControl),
+      isSelfDeviceId: (id) => id === getSelfDeviceId(),
+    },
+    captureAccess: (controllerDeviceId) => {
+      const owner = captureDataOwnerBroadcastScope();
+      const generation = remoteControlAccessGeneration();
+      const deviceGeneration = deviceAccessGeneration(controllerDeviceId);
+      const assertAccess = () => {
+        if (
+          !isDataOwnerBroadcastScopeCurrent(owner)
+          || isAppSessionBoundaryPending()
+          || !readDeviceLinkSettings().remoteControlEnabled
+          || !isControllerAccessAllowed(controllerDeviceId)
+          || generation !== remoteControlAccessGeneration()
+          || deviceGeneration !== deviceAccessGeneration(controllerDeviceId)
+        ) {
+          throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
+        }
+      };
+      assertAccess();
+      return assertAccess;
+    },
     create: createRemoteSessionOpener({
       openSession,
       captureOwner: () => captureSessionOwner(),
@@ -16924,13 +16908,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await hydrateActiveOrcaSession(sessionId, createOpts as CreateOpts);
     },
     buildCreateOptsForQueuedSession,
-    enqueueQueuedMessage: async (sessionId, item, onQueueOwned) => {
+    enqueueQueuedMessage: async (sessionId, item, onQueueOwned, isNoticeCurrent) => {
       // 先 await 恢复再 enqueue:确保恢复的排队 prompt 在新消息之前,且恢复后
       // 队列处于 paused 态不会被新消息的 getDrainableHead 立刻 drain。
       const owner = activeOwnerScopeKey();
       const current = () => owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending();
       await inputCoordinator.ensureQueueRestored(sessionId);
-      if (!current()) throw new Error('Orca input owner changed');
+      if (!current() || isNoticeCurrent?.() === false) throw new Error('Orca input owner or assignment changed');
       if (item.orcaReportDelivery) await inputCoordinator.enqueueDurably(sessionId, item, current, onQueueOwned);
       else inputCoordinator.enqueue(sessionId, item);
     },
@@ -17014,143 +16998,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     log,
   });
 
-  ipcMain.handle(
-    MAKER_INVOKE.SESSION_ENABLE_ORCA,
-    async (_e, leadSessionId: unknown, opts: unknown) => {
-      if (typeof leadSessionId !== 'string')
-        throwIpcError('INVALID_PARAMS', 'leadSessionId required');
-      const body = (opts ?? {}) as {
-        modelGroup?: unknown;
-        workerAgent?: unknown;
-        delegateTask?: unknown;
-        role?: unknown;
-        label?: unknown;
-        model?: unknown;
-        effort?: unknown;
-        fast?: unknown;
-        providerId?: unknown;
-        workerPermissionMode?: unknown;
-        deferDelegateTask?: unknown;
-        executionDeviceId?: unknown;
-        workingDir?: unknown;
-        worktree?: unknown;
-        projectPath?: unknown;
-        agentDeviceId?: unknown;
-      };
-      // 'acp' = the first Worker runs on a plugin engine (docs/plans/acp-plugin-bridge.md).
-      const workerAgent: EngineKind =
-        body.workerAgent === 'codex' ? 'codex'
-          : body.workerAgent === 'pi' ? 'pi'
-            : body.workerAgent === 'acp' ? 'acp' : 'claude-code';
-      const delegateTask = typeof body.delegateTask === 'string' ? body.delegateTask : undefined;
-      if (
-        body.workerPermissionMode !== undefined &&
-        !isOrcaWorkerPermissionMode(body.workerPermissionMode)
-      ) {
-        throwIpcError('INVALID_PARAMS', 'workerPermissionMode must be auto or bypassPermissions');
-      }
-      if (body.deferDelegateTask !== undefined && typeof body.deferDelegateTask !== 'boolean') {
-        throwIpcError('INVALID_PARAMS', 'deferDelegateTask must be a boolean');
-      }
-      const project = await workerProjectHandlers.options(_e, leadSessionId, body);
-      const result = await enableOrcaInternal(leadSessionId, {
-        ...project.fields,
-        workerAgent,
-        delegateTask,
-        role: typeof body.role === 'string' ? body.role : undefined,
-        label: typeof body.label === 'string' ? body.label : undefined,
-        model: typeof body.model === 'string' ? body.model : undefined,
-        modelGroup: parseWorkerModelGroup(body.modelGroup),
-        effort: typeof body.effort === 'string' ? (body.effort as OrcaWorkerEffort) : undefined,
-        fast: (typeof body.fast === 'boolean' || body.fast === 'ultrafast') ? body.fast : undefined,
-        // 只认非空(trim 后)string 为显式来源;其余(null/空白/缺省/异型)一律按「未显式」处理。
-        providerId:
-          typeof body.providerId === 'string' && body.providerId.trim().length > 0
-            ? body.providerId.trim()
-            : undefined,
-        workerPermissionMode: body.workerPermissionMode,
-        deferDelegateTask: body.deferDelegateTask,
-        // 运行设备与那台上的目录(可选)；旧控制端不带，行为不变。
-        ...(typeof body.executionDeviceId === 'string' && body.executionDeviceId.trim()
-          ? {
-              executionDeviceId: body.executionDeviceId.trim(),
-              ...(typeof body.workingDir === 'string' && body.workingDir.trim()
-                ? { workingDir: body.workingDir.trim() }
-                : {}),
-            }
-          : {}),
-        // 首个 Worker 的 Agent 所在位置(远程供应商)；旧控制端不带 = 跟 Lead。
-        ...pickWorkerAgentDeviceId(body.agentDeviceId),
-      });
-      await project.remember();
-      return result;
-    },
-  );
-
-  ipcMain.handle(
-    MAKER_INVOKE.WORKER_DISPATCH_UI_ASSIGNMENT,
-    async (
-      _e,
-      leadSessionId: unknown,
-      workerSessionId: unknown,
-      initialTask: unknown,
-      snapshotBeforeMs: unknown,
-      waitForLeadHistory: unknown,
-    ) => {
-      if (typeof leadSessionId !== 'string' || leadSessionId.length === 0) {
-        throwIpcError('INVALID_PARAMS', 'leadSessionId required');
-      }
-      if (typeof workerSessionId !== 'string' || workerSessionId.length === 0) {
-        throwIpcError('INVALID_PARAMS', 'workerSessionId required');
-      }
-      if (typeof initialTask !== 'string' || initialTask.trim().length === 0) {
-        throwIpcError('INVALID_PARAMS', 'initialTask required');
-      }
-      if (
-        typeof snapshotBeforeMs !== 'number' ||
-        !Number.isFinite(snapshotBeforeMs) ||
-        snapshotBeforeMs < 0
-      ) {
-        throwIpcError('INVALID_PARAMS', 'snapshotBeforeMs must be a non-negative number');
-      }
-      if (typeof waitForLeadHistory !== 'boolean') {
-        throwIpcError('INVALID_PARAMS', 'waitForLeadHistory must be a boolean');
-      }
-      const { assertCurrent } = await captureOrcaTaskAuthority();
-      if (waitForLeadHistory) {
-        const queryable = await orcaUiAssignmentHistoryGate.waitUntilQueryable(
-          leadSessionId,
-          snapshotBeforeMs,
-        );
-        if (!queryable) {
-          throwIpcError(
-            'PRECONDITION_FAILED',
-            'Lead input was not queryable before the UI assignment deadline',
-          );
-        }
-      }
-      return orcaUiAssignmentDispatchClaims.runOnce(
-        { leadSessionId, workerSessionId, snapshotBeforeMs },
-        async () => {
-          const result = await orcaTeamService.sendToWorker({
-            callerLeadSessionId: leadSessionId,
-            targetSessionId: workerSessionId,
-            // 远端 Worker 在另一台电脑，没有读取 Lead 历史的 Worker 桥，只发任务原文。
-            message: orcaRemoteWorkersForHost?.runtime.isRemote(workerSessionId)
-              ? initialTask.trim()
-              : buildUiAssignmentInitialTask({
-                  leadSessionId,
-                  initialTask: initialTask.trim(),
-                  snapshotBeforeMs,
-                }),
-          }, assertCurrent);
-          if (!result.ok) throwOrcaServiceFailure(result);
-          return result;
-        },
-      );
-    },
-  );
-
   /**
    * clearLeadOrcaRoleState — 把一个 Lead session 的协同身份彻底清干净:DB orca_role=null
    * (setSessionOrcaRole 会同时广播 { orcaRole: null } patch,renderer 的 collabEnabled 翻 false)、
@@ -17182,145 +17029,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
   }
 
-  /**
-   * disableOrcaInternal — 关闭 lead session 当前的协同模式。
-   *   1. 查 active team;不存在则尝试兜底修复悬空 lead(见下),再返回
-   *   2. 对每个 Worker session:running 则 abort,然后 closeSession 释放 SDK
-   *   3. DB: team status='completed' + workers status='done' + sessions.status='archived'
-   *      (archived 让 sidebar 自动隐藏 Worker;orca_role 保留作历史识别)
-   *   4. Lead orca_role=null + clear knownNonOrca cache + 在线时 setVendorOptions 清空
-   *
-   * Worker 最后输出回传 Lead 的逻辑(用户认可的 Q1 方案 A: 直接读 Worker 最后一条
-   * assistant 消息注入 Lead)留作后续打磨 — 当前 MVP 只保证 SDK 进程被销毁、
-   * 数据库状态干净,renderer 收到 status='archived' patch 后自然收起 split pane。
-   *
-   * 共用 caller:
-   *   - SESSION_DISABLE_ORCA IPC handler (renderer 手动 toggle)
-   *   - cindy_helper end_team MCP tool (Lead agent 自动调)
-   */
-  async function disableOrcaInternal(leadSessionId: string, assertCurrent?: () => Promise<void>,
-    requireWorkerClosed = false): Promise<{ ok: true }> {
-    const team = await getActiveTeamByLead(leadSessionId);
-    await assertCurrent?.();
-    if (!team) {
-      // 没有 active team —— 但 Lead 的 orca_role 可能因为上一次关闭被中途打断而悬空成 'lead'
-      // (markTeamEnded / markWorkersStatusByTeam / archiveWorkersByTeam 已落库,setSessionOrcaRole(null)
-      // 还没落库就退出 / 崩溃)。renderer 的 collabEnabled 只看 orca_role,会把会话永久困在空
-      // split view;若这里继续无条件 no-op,再点 X 关闭也救不回来 —— 修复逻辑被门在「必须有
-      // active team」之后,坏态自锁。所以这里做幂等兜底:仍是 stranded lead 就把角色清掉,
-      // 让「关闭协同」成为可靠的逃生口。
-      const role = await getSessionOrcaRole(leadSessionId);
-      await assertCurrent?.();
-      if (role === 'lead') {
-        log.warn('disableOrca: no active team but lead orca_role stranded; reconciling', {
-          leadSessionId,
-        });
-        // 上一次关闭若在 archiveWorkersByTeam 之前被打断,team 已非 active 但 worker session 还停在
-        // active + hidden + unreachable —— 一并补齐归档,否则它们会成为永远触达不到的孤儿 worker。
-        const workerRecycleScope = captureSessionRecycleScope();
-        const orphanedWorkerSessionIds = await reconcileInactiveTeamWorkersForLead(leadSessionId, assertCurrent);
-        for (const sid of orphanedWorkerSessionIds) {
-          await assertCurrent?.();
-          await recycleSessionWorktreeForStatusChange(sid, 'archived', workerRecycleScope);
-          await assertCurrent?.();
-          cleanupPendingInteractionsForSession(sid, 'orca_disable');
-          forgetKnownOrcaWorkerSession(sid);
-        }
-        if (orphanedWorkerSessionIds.length > 0) {
-          log.warn('disableOrca: archived orphaned workers from non-active team(s)', {
-            leadSessionId,
-            count: orphanedWorkerSessionIds.length,
-          });
-        }
-        await clearLeadOrcaRoleState(leadSessionId, assertCurrent, !requireWorkerClosed);
-      } else {
-        log.info('disableOrca: no active team, no-op', { leadSessionId });
-      }
-      return { ok: true };
-    }
-
-    const workers = await listWorkersByLead(leadSessionId);
-    const activeWorkers = workers.filter((w) => w.teamId === team.id);
-    // 先取消尚未落地的后台预热：关闭流程不等待 sendToSession 锁，若不取消，等锁中或
-    // 冷启动中的 resume 会在归档之后把 worker 重新拉活（review P1）。
-    for (const w of workers) {
-      orcaWorkerResumeScheduler.cancel(w.sessionId);
-    }
-    const stopWorkers = async () => {
-      for (const w of activeWorkers) {
-        await assertCurrent?.();
-        orcaTeamService.clearAutoBridgeState(w.sessionId);
-        await assertCurrent?.();
-        const sess = maker.getSession(w.sessionId);
-        if (sess) {
-          try {
-            if (sess.isTurnRunning?.()) {
-              await sess.abort();
-            }
-          } catch (err) {
-            log.warn('disableOrca: abort failed (continuing to close)', {
-              sessionId: w.sessionId,
-              err: err instanceof Error ? err.message : String(err),
-            });
-          }
-          await assertCurrent?.();
-          try {
-            await maker.closeSession(w.sessionId);
-          } catch (err) {
-            if (requireWorkerClosed) throw err;
-            log.warn('disableOrca: closeSession failed', {
-              sessionId: w.sessionId,
-              err: err instanceof Error ? err.message : String(err),
-            });
-          }
-        }
-        await assertCurrent?.();
-        cleanupPendingInteractionsForSession(w.sessionId, 'orca_disable');
-        forgetKnownOrcaWorkerSession(w.sessionId);
-      }
-    };
-    const endTeam = async () => {
-      await assertCurrent?.();
-      await markTeamEnded(team.id, 'completed');
-      await assertCurrent?.();
-      await markWorkersStatusByTeam(team.id, 'done');
-      await assertCurrent?.();
-    };
-    if (!requireWorkerClosed) {
-      await stopWorkers();
-      await endTeam();
-    }
-    const workerRecycleScope = captureSessionRecycleScope();
-    const archivedWorkerSessionIds = await archiveWorkersByTeam(team.id, requireWorkerClosed ? async () => {
-      // Drain deliveries that passed admission before the durable archive.
-      // The Worker locks stay held from closing their handles through the DB write.
-      await stopWorkers();
-      await endTeam();
-    } : assertCurrent);
-    // 远端 Worker：停止那台的当前一轮并通知结束协同(任务与文件保留)；不可达的留待重连后补发。
-    void orcaRemoteWorkers.releaseEnded(archivedWorkerSessionIds);
-    await Promise.all(
-      archivedWorkerSessionIds.map(async (sessionId) => {
-        await assertCurrent?.();
-        await recycleSessionWorktreeForStatusChange(sessionId, 'archived', workerRecycleScope);
-      }),
-    );
-
-    // The confirmed archive clears its marker and role together before publishing.
-    await clearLeadOrcaRoleState(leadSessionId, assertCurrent, !requireWorkerClosed);
-
-    log.info('disableOrca done', {
-      leadSessionId,
-      teamId: team.id,
-      archivedCount: activeWorkers.length,
-    });
-    return { ok: true };
-  }
-
-  ipcMain.handle(MAKER_INVOKE.SESSION_DISABLE_ORCA, async (_e, leadSessionId: unknown) => {
-    if (typeof leadSessionId !== 'string')
-      throwIpcError('INVALID_PARAMS', 'leadSessionId required');
-    return disableOrcaInternal(leadSessionId);
+  const disableOrcaInternal = createOrcaTeamEnd({
+    getActiveTeamByLead, getSessionOrcaRole, listWorkersByLead,
+    clearAutoBridgeState: id => orcaTeamService.clearAutoBridgeState(id),
+    cancelWorkerResume: id => orcaWorkerResumeScheduler.cancel(id),
+    getSession: id => maker.getSession(id),
+    closeSession: id => maker.closeSession(id),
+    reconcileInactiveTeamWorkersForLead, captureSessionRecycleScope, recycleSessionWorktreeForStatusChange,
+    cleanupPendingInteractionsForSession, forgetKnownOrcaWorkerSession,
+    markTeamEnded, markWorkersStatusByTeam, archiveWorkersByTeam,
+    releaseEnded: ids => orcaRemoteWorkers.releaseEnded(ids),
+    clearLeadOrcaRoleState, log,
   });
 
   setSideChatArchiveCleanup(async (sessionId, assertCurrent) => {
@@ -17336,111 +17055,28 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   // ─── Orca worker IPC handlers ────────────────────────────────────────────
 
-  ipcMain.handle(MAKER_INVOKE.WORKER_CREATE, async (_e, body: unknown) => {
-    const b = body as Record<string, unknown> | null | undefined;
-    if (!b || typeof b.leadSessionId !== 'string')
-      throwIpcError('INVALID_PARAMS', 'leadSessionId required');
-    if (typeof b.role !== 'string' || b.role.length < 1 || b.role.length > 32)
-      throwIpcError('INVALID_PARAMS', 'role must be 1-32 chars');
-    if (typeof b.label !== 'string') throwIpcError('INVALID_PARAMS', 'label required');
-    const label = normalizeOrcaWorkerLabel(b.label);
-    if (!label.ok) throwIpcError('INVALID_PARAMS', label.message);
-    // 'acp' = a plugin engine Worker (docs/plans/acp-plugin-bridge.md); providerId names the engine.
-    const agent =
-      b.agent === 'codex'
-        ? ('codex' as const)
-        : b.agent === 'pi'
-          ? ('pi' as const)
-          : b.agent === 'acp'
-            ? ('acp' as const)
-            : ('claude-code' as const);
-    const model = typeof b.model === 'string' && b.model.length > 0 ? b.model : undefined;
-    if (
-      b.workerPermissionMode !== undefined &&
-      !isOrcaWorkerPermissionMode(b.workerPermissionMode)
-    ) {
-      throwIpcError('INVALID_PARAMS', 'workerPermissionMode must be auto or bypassPermissions');
-    }
-    const project = await workerProjectHandlers.options(_e, b.leadSessionId, b);
-    await assertLeadCollabProjectEnabled(b.leadSessionId);
-    const result = await orcaLifecycleService.createWorker({
-      ...project.fields,
-      leadSessionId: b.leadSessionId,
-      role: b.role,
-      agent,
-      model,
-      modelGroup: parseWorkerModelGroup(b.modelGroup),
-      effort: typeof b.effort === 'string' ? (b.effort as OrcaWorkerEffort) : undefined,
-      fast: (typeof b.fast === 'boolean' || b.fast === 'ultrafast') ? b.fast : undefined,
-      // 只认非空(trim 后)string 为显式来源;其余(null/空白/缺省/异型)一律按「未显式」处理。
-      providerId:
-        typeof b.providerId === 'string' && b.providerId.trim().length > 0
-          ? b.providerId.trim()
-          : undefined,
-      workerPermissionMode: b.workerPermissionMode,
-      label: label.value,
-      initialTask:
-        typeof b.initialTask === 'string' && b.initialTask.length > 0 ? b.initialTask : undefined,
-      // 运行设备与那台上的目录(可选)；旧控制端不带，行为不变。
-      ...(typeof b.executionDeviceId === 'string' && b.executionDeviceId.trim()
-        ? {
-            executionDeviceId: b.executionDeviceId.trim(),
-            ...(typeof b.workingDir === 'string' && b.workingDir.trim()
-              ? { workingDir: b.workingDir.trim() }
-              : {}),
-          }
-        : {}),
-      // Worker 的 Agent 所在位置(远程供应商)；旧控制端不带 = 跟 Lead。
-      ...pickWorkerAgentDeviceId(b.agentDeviceId),
-    });
-    if (!result.ok) throwOrcaServiceFailure(result);
-    await project.remember();
-    return {
-      ok: true,
-      workerId: result.workerId,
-      workerSessionId: result.workerSessionId,
-      softLimitExceeded: result.softLimitExceeded,
-      ...(result.dispatched !== undefined ? { dispatched: result.dispatched } : {}),
-      ...(result.dispatchOutcome ? { dispatchOutcome: result.dispatchOutcome } : {}),
-    };
-  });
-
-  ipcMain.handle(MAKER_INVOKE.WORKER_LIST, async (_e, leadSessionId: unknown) => {
-    if (typeof leadSessionId !== 'string')
-      throwIpcError('INVALID_PARAMS', 'leadSessionId required');
-    return listWorkersByLead(leadSessionId);
-  });
-
-  ipcMain.handle(MAKER_INVOKE.WORKER_SWITCH_FOCUS, async (_e, body: unknown) => {
-    const b = body as Record<string, unknown> | null | undefined;
-    if (!b || typeof b.leadSessionId !== 'string')
-      throwIpcError('INVALID_PARAMS', 'leadSessionId required');
-    if (typeof b.workerIdOrLabel !== 'string')
-      throwIpcError('INVALID_PARAMS', 'workerIdOrLabel required');
-
-    const workers = await listWorkersByLead(b.leadSessionId);
-    const target = findFocusTargetWorker(workers, b.workerIdOrLabel);
-    if (!target) throwIpcError('WORKER_NOT_FOUND', `no worker matching "${b.workerIdOrLabel}"`);
-
-    // focused 切换: clear 旧 + set 新, 原子化 (review F4)
-    await setWorkerFocus(target.teamId, target.id);
-
-    // idle worker → 后台预热 runtime(发送/派活时需要),但 focus 切换不等待冷启动:
-    // worker 历史来自 DB,切换立即生效;resume 失败只告警,不影响 focus 结果。
-    if (target.status === 'idle') {
-      orcaWorkerResumeScheduler.requestInBackground(target, (err) => {
-        log.warn('switchFocus: resume failed', {
-          workerId: target.id,
-          sessionId: target.sessionId,
-          err: err instanceof Error ? err.message : String(err),
-        });
+  registerOrcaTeamUiHandlers(createElectronIpcHandlerRegistry(), {
+    projectOptions: (event, id, body) => workerProjectHandlers.options(event as IpcMainInvokeEvent, id, body),
+    assertLead: assertLeadCollabProjectEnabled,
+    enableOrca: enableOrcaInternal,
+    disableOrca: disableOrcaInternal,
+    createWorker: params => orcaLifecycleService.createWorker(params),
+    sendToWorker: (params, assertCurrent) => orcaTeamService.sendToWorker(params, assertCurrent),
+    listWorkersByLead,
+    setWorkerFocus,
+    resumeFocusedWorker: target => orcaWorkerResumeScheduler.requestInBackground(target, err => {
+      log.warn('switchFocus: resume failed', {
+        workerId: target.id,
+        sessionId: target.sessionId,
+        err: err instanceof Error ? err.message : String(err),
       });
-    }
-
-    broadcastToAllWindows(MAKER_PUSH.ORCA_WORKER_CHANGED, {
-      leadSessionId: b.leadSessionId as string,
-    });
-    return { ok: true, workerId: target.id };
+    }),
+    broadcastWorkerChanged: leadSessionId =>
+      broadcastToAllWindows(MAKER_PUSH.ORCA_WORKER_CHANGED, { leadSessionId }),
+    captureAuthority: () => captureOrcaTaskAuthority(),
+    waitForLeadHistory: (...args) => orcaUiAssignmentHistoryGate.waitUntilQueryable(...args),
+    runAssignmentOnce: (...args) => orcaUiAssignmentDispatchClaims.runOnce(...args),
+    isRemoteWorker: id => orcaRemoteWorkersForHost?.runtime.isRemote(id) === true,
   });
 
   registerOrcaWorkerControlHandlers(createElectronIpcHandlerRegistry(), {
@@ -17448,16 +17084,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     archiveWorker: (params) => orcaTeamService.archiveWorker(params),
     updateWorker: (params) => orcaTeamService.updateWorker(params),
     logInfo: (message, fields) => log.info(message, fields),
-  });
-
-  ipcMain.handle(MAKER_INVOKE.TEAM_END, async (_e, leadSessionId: unknown) => {
-    if (typeof leadSessionId !== 'string')
-      throwIpcError('INVALID_PARAMS', 'leadSessionId required');
-    const result = await disableOrcaInternal(leadSessionId);
-    broadcastToAllWindows(MAKER_PUSH.ORCA_WORKER_CHANGED, {
-      leadSessionId: leadSessionId as string,
-    });
-    return result;
   });
 
   const hasPendingIdleReleaseInput = (sessionId: string): Promise<boolean> =>
@@ -17470,6 +17096,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     remoteInvoke: (deviceId, channel, args) => invokeBotPeer(deviceId, channel, args),
     listDevices: () => handleListDevices(deviceDirectoryDeps()),
     getTeamService: () => orcaTeamServiceForEvents,
+    notifyBlockedInput: async (ref, clientId, message, isCurrent) => {
+      const result = await dispatchInterAgentMessage({
+        targetSessionId: ref.leadSessionId,
+        workerId: ref.workerId,
+        source: 'worker',
+        senderLabel: 'Worker',
+        rawContent: message,
+        reportClientId: clientId,
+        queueNoticeIfCurrent: isCurrent,
+        meta: { source: 'orca-remote-worker', context: 'blocked-input' },
+      });
+      return result.ok;
+    },
     broadcastOrcaWorkerChanged: (leadSessionId) => {
       broadcastToAllWindows(MAKER_PUSH.ORCA_WORKER_CHANGED, { leadSessionId });
     },
@@ -17969,10 +17608,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await ensureRemoteReadyForSessionStart({ createOpts: params.createOpts });
     },
     bootstrapSession: (...args: Parameters<typeof bootstrapSession>) => bootstrapSession(...args),
-    admitPluginEngineWorker: async (target) => admitPluginEngineSwitchTarget(
-      target,
-      target.agentDeviceId ? await readOfferedRemotePluginEngines(target.agentDeviceId) : listPluginEngineViews(),
-    ),
+    admitPluginEngineWorker: resolveDispatchedPluginEngine,
     addOrUpdateWorker: async (worker) => {
       await addOrUpdateWorker(worker);
     },
@@ -18804,7 +18440,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const runDesktopModelGroupBeforeSend = (
     sessionId: string,
-    options: { hasImages?: boolean; autoResume?: boolean; bootstrapAfterSwitch?: boolean; scheduled?: boolean; signal?: AbortSignal } = {},
+    options: Parameters<typeof runModelGroupBeforeSend>[2] = {},
   ) =>
     runModelGroupBeforeSend(
       {
@@ -18819,6 +18455,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               fastMode: sessions.fastMode,
               agentDeviceId: sessions.agentDeviceId,
               remoteHostId: sessions.remoteHostId,
+              sdkSessionId: sessions.sdkSessionId,
               lastTurnEndedAt: sessions.lastTurnEndedAt,
               contextTokens: sessions.contextTokens,
               scheduledModelBaseline: sessions.scheduledModelBaseline,
@@ -18836,12 +18473,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             fastMode: row.fastMode === 'ultrafast' ? 'ultrafast' : row.fastMode === true,
             agentDeviceId: row.agentDeviceId,
             remoteHostId: row.remoteHostId,
+            sdkSessionId: row.sdkSessionId,
             lastTurnEndedAt: row.lastTurnEndedAt,
             contextTokens: row.contextTokens,
           };
         },
         readBotProfileModelGroup: readBotProfileModelGroupSelection,
-        evaluateTurnRouting: (sid, current, turn) => evaluateDesktopModelGroupBeforeSend(sid, current, turn),
+        evaluateTurnRouting: evaluateDesktopModelGroupBeforeSend,
         applySameEngineRoute: ({ sessionId: sid, model, providerId, effort, fastMode, cause }) =>
           applySessionRuntimeSelection(
             sid,
@@ -19118,7 +18756,30 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }),
     assertExternalInputAllowed: assertReviewExternalInputAllowed,
     captureRequest: (callerSessionId, message, target) => captureSessionAgentRequest(callerSessionId, message, target),
-    createQueuedMessage: async ({ targetSessionId, callerSessionId, queuedMessageId, message }) => {
+    createQueuedMessage: async ({ targetSessionId, callerSessionId, queuedMessageId, message, remoteSender, taskActionDeliveryGuard }) => {
+      if (remoteSender) {
+        const meta = await maker.getSessionMeta(targetSessionId);
+        if (!meta) throw new Error(`session ${targetSessionId} not found`);
+        return buildSessionControlInputItem({
+          targetSessionId,
+          message,
+          persistedContent: message,
+          clientId: queuedMessageId,
+          autoReviewUserText: remoteSender.autoReviewUserText,
+          taskActionDeliveryGuard,
+          ...(remoteSender.kind === 'plugin'
+            ? { sourcePlugin: remoteSender.sourcePlugin, inheritTargetPlanMode: true }
+            : {
+                origin: {
+                  kind: 'session',
+                  senderSessionId: remoteSender.senderSessionId,
+                  displayText: message,
+                  ...(remoteSender.senderSessionTitle ? { senderSessionTitle: remoteSender.senderSessionTitle } : {}),
+                },
+              }),
+          meta,
+        });
+      }
       const pluginSource = !callerSessionId ? hostPluginInputSource() : undefined;
       if (!callerSessionId && !pluginSource) throw new Error('NO_SESSION_CONTEXT');
       const request: CapturedAgentRequest = pluginSource ? { message, autoReviewUserText: { kind: 'agent-request' } } : await captureSessionAgentRequest(callerSessionId!, message, { sessionId: targetSessionId });
@@ -19184,35 +18845,59 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     createId,
   });
 
+  const listSessionQueueForControl: NonNullable<typeof orcaCollabServiceHolder>['listSessionQueue'] = async (sessionId) => {
+    try {
+      const meta = await maker.getSessionMeta(sessionId);
+      if (!meta) {
+        return { ok: false, errorCode: 'NOT_FOUND', message: `session ${sessionId} not found` };
+      }
+      await inputCoordinator.ensureQueueRestored(sessionId);
+      if (!inputCoordinator.isQueueRestored(sessionId)) {
+        return {
+          ok: false,
+          errorCode: 'INTERNAL',
+          message: `queue restore incomplete for ${sessionId}`,
+        };
+      }
+      return { ok: true, messages: inputCoordinator.getQueueInspection(sessionId) };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return {
+        ok: false,
+        errorCode: isDbClientNotReadyError(err) ? 'HOST_NOT_READY' : 'INTERNAL',
+        message,
+      };
+    }
+  };
+  const getSessionRuntimeForControl: NonNullable<typeof orcaCollabServiceHolder>['getSessionRuntime'] = async (params) => {
+    const result = await sessionControlService.getSessionRuntime(params);
+    // Agent reads also see a picker choice staged for the next send, as the task's own
+    // composer does; host callers keep reading sessionControlService directly.
+    if (!result.ok || result.runtime.pendingMutation) return result;
+    const staged = userStagedSelectionProjection(agentSwitchPending.get(params.targetSessionId),
+      result.runtime.runtimeGeneration, result.runtime.effectiveProfile.agentDeviceId);
+    return staged ? { ...result, runtime: { ...result.runtime, pendingMutation: staged } } : result;
+  };
+  handoffSessionControl = {
+    getSessionRuntime: getSessionRuntimeForControl,
+    setSessionRuntime: (params) => sessionControlService.setSessionRuntime(params),
+    stopSessionTurn: (params) => sessionControlService.stopSessionTurn(params),
+    controlSession: (params) => sessionControlService.controlSession(params),
+    listSessionQueue: listSessionQueueForControl,
+    steerSession: (params) => sessionControlService.steerSession(params),
+    updateQueuedMessage: (params) => sessionControlService.updateQueuedMessage(params),
+    cancelQueuedMessage: (params) => sessionControlService.cancelQueuedMessage(params),
+    steerQueuedMessage: (params) => sessionControlService.steerQueuedMessage(params),
+    moveQueuedMessage: (params) => sessionControlService.moveQueuedMessage(params),
+    isSelfDeviceId: (id) => id === getSelfDeviceId(),
+  };
+
   // ─── 把 internal 业务函数发布到 module-level holder ────────────────────
   // mcp-providers.ts 的 cindy_helper control deps 通过
   // tryGetOrcaCollabService() 拿到这些函数引用, 让 MCP tool
   // 走与 IPC handler 完全相同的业务路径。
   orcaCollabServiceHolder = {
-    listSessionQueue: async (sessionId) => {
-      try {
-        const meta = await maker.getSessionMeta(sessionId);
-        if (!meta) {
-          return { ok: false, errorCode: 'NOT_FOUND', message: `session ${sessionId} not found` };
-        }
-        await inputCoordinator.ensureQueueRestored(sessionId);
-        if (!inputCoordinator.isQueueRestored(sessionId)) {
-          return {
-            ok: false,
-            errorCode: 'INTERNAL',
-            message: `queue restore incomplete for ${sessionId}`,
-          };
-        }
-        return { ok: true, messages: inputCoordinator.getQueueInspection(sessionId) };
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        return {
-          ok: false,
-          errorCode: isDbClientNotReadyError(err) ? 'HOST_NOT_READY' : 'INTERNAL',
-          message,
-        };
-      }
-    },
+    listSessionQueue: listSessionQueueForControl,
     listSessionQueuedCounts: async (sessionIds) => {
       try {
         const counts = await resolveSessionQueueCounts(sessionIds, {
@@ -19236,15 +18921,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     moveSessionQueuedMessage: (params) => sessionControlService.moveQueuedMessage(params),
     steerSession: (params) => sessionControlService.steerSession(params),
     stopSessionTurn: (params) => sessionControlService.stopSessionTurn(params),
-    getSessionRuntime: async (params) => {
-      const result = await sessionControlService.getSessionRuntime(params);
-      // Agent reads also see a picker choice staged for the next send, as the task's own
-      // composer does; host callers keep reading sessionControlService directly.
-      if (!result.ok || result.runtime.pendingMutation) return result;
-      const staged = userStagedSelectionProjection(agentSwitchPending.get(params.targetSessionId),
-        result.runtime.runtimeGeneration, result.runtime.effectiveProfile.agentDeviceId);
-      return staged ? { ...result, runtime: { ...result.runtime, pendingMutation: staged } } : result;
-    },
+    getSessionRuntime: getSessionRuntimeForControl,
     setSessionRuntime: (params) => sessionControlService.setSessionRuntime(params),
     sendToSession: async (params, fromSessionTool) => {
       const ownerScope = captureDataOwnerBroadcastScope();
@@ -19609,6 +19286,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               ok: true,
               ...(result.agentDeviceId !== undefined ? { agentDeviceId: result.agentDeviceId } : {}),
               ...(result.locations ? { locations: result.locations } : {}),
+              ...(result.pluginEngineCatalogUnavailable ? { pluginEngineCatalogUnavailable: true as const } : {}),
               pluginEngines: result.pluginEngines ?? [],
             };
           }
@@ -19641,23 +19319,25 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               return agentDeviceCatalogFailure(err);
             }
           }
-          let pluginEngines: ReturnType<typeof pluginEngineDescriptors> = [];
+          let pluginEngines: ReturnType<typeof pluginEngineDescriptors> | null = [];
           if (wantPluginEngines && !sshLead) {
             try {
               pluginEngines = pluginEngineDescriptors(await readOfferedRemotePluginEngines(agentDeviceId));
             } catch (err) {
               if (agent === 'acp') return agentDeviceCatalogFailure(err);
+              pluginEngines = null;
             }
           }
           return {
             ok: true,
             agentDeviceId,
             ...(locations ? { locations } : {}),
+            ...(pluginEngines === null ? { pluginEngineCatalogUnavailable: true as const } :
+              agent === 'acp' || pluginEngines.length ? { pluginEngines } : {}),
             ...Object.fromEntries(agents.map((a) => [
               a === 'codex' ? 'codex' : a === 'pi' ? 'pi' : 'claude_code',
               deviceAvailableModels(views, a),
             ])),
-            ...(agent === 'acp' || pluginEngines.length ? { pluginEngines } : {}),
           };
         }
         if (agent === 'acp') {
@@ -19982,6 +19662,23 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       enqueueDurableWrite(`pi-entry-link:${sessionId}:${clientId}`, () =>
         patchMessageAgentMeta(sessionId, clientId, { piEntryId }),
       ),
+    prepareRemoteDispatchGuard: async (session) => {
+      // Do not infer authorization from a route's selected key, the old native
+      // thread, or the original preview. Check the source that will run now.
+      if (!await readModelGroupBindingForDispatch(session.id)) return undefined;
+      return () => {
+        if (maker.getSession(session.id) !== session) {
+          throwIpcError('PRECONDITION_FAILED', 'The task route changed before dispatch');
+        }
+        // Another execution device checks its live grant in the remote agent
+        // service. SSH providers use their own catalog, not this computer's.
+        if (session.agentDeviceId || session.remoteHostId) return;
+        const providerId = getSessionProvider(session.id);
+        if (!providerId || !session.model || !isDesktopRemoteModelSourceAllowed(providerId, session.model)) {
+          throwIpcError('PERMISSION_DENIED', 'The model source is not available for remote use');
+        }
+      };
+    },
     beforeDispatchDirectUserTurn: async (sessionId, signal) => {
       await awaitLocalAcpWorktreeCheckoutIfNeeded(sessionId, signal);
       await gitSnapshotCoordinator?.onTurnStart(sessionId, signal);
@@ -20134,6 +19831,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         await runDesktopModelGroupBeforeSend(sessionId, {
           hasImages: options?.hasImages === true,
           autoResume: options?.autoResume === true,
+          ownerRemoteInput: options?.ownerRemoteInput,
           bootstrapAfterSwitch: false,
           signal: options?.signal,
         });
@@ -20700,6 +20398,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       },
     },
     {
+      isOwnerRemoteInput: () => readDeviceLinkModelSelectionOrigin() === 'owner',
       sendToAgentAccepted: async (sessionId, message, createOpts, sendOpts) => {
         // Only fresh user IPC waits, before taking any send/restart fence.
         // Internal continuations and turn cleanup must remain able to finish.
@@ -21983,21 +21682,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     awaitQueuePersistence: awaitAgentInputQueueSnapshotPersistence,
     canRestoreOrcaReport: async (sessionId, item) => {
       const owner = activeOwnerScopeKey();
-      if (!owner || isAppSessionBoundaryPending() || !item.orcaReportDelivery || item.origin?.kind !== 'orca') return false;
+      const members = readOrcaReportMembers(item);
+      if (!owner || isAppSessionBoundaryPending() || !members) return false;
       const workers = await listWorkersByLead(sessionId);
-      const evidence = item.orcaReportDelivery.members ?? [{ clientId: item.clientId,
-        workerId: item.orcaReportDelivery.workerId, senderSessionId: item.origin.senderSessionId }];
-      if (!Array.isArray(evidence) || evidence.length === 0 || evidence.length > 8
-        || evidence.length !== (item.origin.autoBridgeBatchCount ?? 1)
-        || new Set(evidence.map(member => member?.clientId)).size !== evidence.length
-        || evidence[0]?.clientId !== item.clientId || evidence[0]?.workerId !== item.orcaReportDelivery.workerId
-        || evidence[0]?.senderSessionId !== item.origin.senderSessionId) return false;
       const row = await getSessionRowSnapshotStrict(sessionId);
       return owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending()
-        && evidence.every(member => member && typeof member.clientId === 'string' && !!member.clientId
-          && typeof member.senderSessionId === 'string' && !!member.senderSessionId
-          && workers.some(worker => worker.id === member.workerId && worker.sessionId === member.senderSessionId))
-        && row?.status === 'active';
+        && row?.status === 'active' && hasCurrentOrcaReportMembers(members, workers);
     },
     loadClearBoundary: async (sessionId) =>
       (await getSessionRowSnapshotStrict(sessionId))?.clearedAt,
@@ -22040,7 +21730,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     item = stampSharedTaskInput(item, sharedTask, item.createOpts);
     item = stampTrustedDeviceLinkQueuedOrigin(
       stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(item, isMobileControllerInvoke()), isDeviceLinkInvoke()),
-      isDeviceLinkInvoke(), readDeviceLinkInvokeSourceDevice(),
+      isDeviceLinkInvoke(), readDeviceLinkInvokeSourceDevice(), readDeviceLinkModelSelectionOrigin() === 'owner',
     );
     assertCurrent();
     const channelAnswer = !sharedTask && hasTelegramQuestionRoute(origin);
@@ -22715,8 +22405,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ? await readInputDeliveryReceipts(sid, deliveryClientIds)
       : undefined;
     assertRemoteInputClearNotInFlight(sid, remote);
+    const projection = inputCoordinator.getProjection(sid);
+    // Task digests only need queue metadata. Keep queued message bodies on the
+    // owning computer instead of serializing them over the shared connection.
+    if (!deliveryClientIds && options && typeof options === 'object'
+      && !Array.isArray(options) && (options as { summary?: unknown }).summary === true) {
+      return { queuedCount: projection.pendingQueue.length, queuePaused: projection.queuePaused };
+    }
     return {
-      ...inputCoordinator.getProjection(sid),
+      ...projection,
       inputDeliveryVersion: 1,
       ...(deliveryClientIds ? { deliveryReceipts, dispatchedInput: inputCoordinator.getDispatchedInput(sid, deliveryClientIds) } : {}),
     };
@@ -22735,6 +22432,21 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const inputOwner = getCurrentDbClientSnapshot();
       await withSessionPermissionChange(sid, async () => undefined);
       if (!inputOwner || inputOwner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
+      const pluginLink = deviceLinkInvoke ? getDeviceLinkInvokeContext() : null;
+      // Shared-task inputs are authorized separately and use the host task's
+      // route. The raw ACP tag selects Lead admission only on the owner link.
+      const isPluginInput = deviceLinkInvoke && !pluginLink?.sharedTask
+        && (item as Partial<AgentInputQueuedMessage> | null)?.createOpts?.agentKind === 'acp';
+      if (isPluginInput && !pluginLink) {
+        throwIpcError('PERMISSION_DENIED', 'Plugin engine input requires the Worker Lead computer');
+      }
+      const assertPluginEngineInput = (row: Awaited<ReturnType<typeof getInputSessionRow>> | undefined) => {
+        if (inputOwner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
+        const origin = parseOrcaRemoteLead(row?.orcaRemoteLead);
+        if (row?.agentKind !== 'acp' || !origin || origin.releasedAt !== undefined || origin.leadDeviceId !== pluginLink?.controllerDeviceId) {
+          throwIpcError('PERMISSION_DENIED', 'Plugin engine input requires the Worker Lead computer');
+        }
+      };
       const parsed = await prepareSharedTaskInput(sid, requireQueuedMessage(item));
       // debug 日志：远程发送在被控端各阶段的耗时，不影响任何判定。
       const sendTrace = deviceLinkInvoke ? beginRemoteSendTrace(sid, parsed.clientId) : undefined;
@@ -22755,6 +22467,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       // 已删除的远控任务必须在恢复队列、附件下载、引用水合和自动起名预检之前终止。
       // 入队前仍会再读一次，覆盖准备期间发生的删除竞态。
       let inputSessionRow = deviceLinkInvoke ? await getInputSessionRow(sid) : undefined;
+      // 复用记录清空代次后的首个会话快照，避免 ACP 准入时清空任务却接受旧输入。
+      if (isPluginInput) assertPluginEngineInput(inputSessionRow);
       if (deviceLinkInvoke) {
         inputCoordinator.observeClearBoundary(sid, inputSessionRow?.clearedAt);
         assertRemoteInputClearNotInFlight(sid, true);
@@ -22823,6 +22537,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             ),
             deviceLinkInvoke,
             readDeviceLinkInvokeSourceDevice(),
+            readDeviceLinkModelSelectionOrigin() === 'owner',
           ),
           {
             remote: deviceLinkInvoke,
@@ -22882,7 +22597,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           });
         };
         let projection: ReturnType<typeof enqueueInput> | undefined;
-        if (queued.text === CONTINUE_AFTER_APP_EXIT_PROMPT
+        if (!isPluginInput && queued.text === CONTINUE_AFTER_APP_EXIT_PROMPT
           && !(deviceLinkInvoke && isAutomaticInputOriginKind(parsed.origin?.kind))) {
           assertCurrentInputGeneration();
           if (inputOwner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
@@ -22938,7 +22653,21 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             await Promise.race([enqueued, completion]);
           }
         }
-        projection ??= enqueueInput(queued);
+        if (isPluginInput) {
+          // Share the release path’s lock, and recheck after all async preparation.
+          projection = await withSendToSessionLock(sid, async () => {
+            assertPluginEngineInput(await getInputSessionRow(sid));
+            // ACP identifies the remote request for admission. Persist the same
+            // built-in placeholder as local plugin input; dispatch reads the
+            // actual engine and its route from the Worker session.
+            return enqueueInput({
+              ...queued,
+              createOpts: { ...queued.createOpts, agentKind: 'claude-code' },
+            });
+          });
+        } else {
+          projection ??= enqueueInput(queued);
+        }
         if (duplicate) {
           if (attachmentOwnerId) {
             await materialized.cleanupBeforeAcceptance?.();
@@ -23139,6 +22868,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             ),
             deviceLinkInvoke,
             readDeviceLinkInvokeSourceDevice(),
+            readDeviceLinkModelSelectionOrigin() === 'owner',
           ),
           {
             remote: deviceLinkInvoke,
@@ -23413,8 +23143,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   function readQueuedEditorProvenance(): {
     sourceDevice: ReturnType<typeof readDeviceLinkInvokeSourceDevice>;
     isMobile: boolean;
+    ownerRemoteInput: boolean;
   } {
-    return { sourceDevice: readDeviceLinkInvokeSourceDevice(), isMobile: isMobileControllerInvoke() };
+    return {
+      sourceDevice: readDeviceLinkInvokeSourceDevice(),
+      isMobile: isMobileControllerInvoke(),
+      ownerRemoteInput: readDeviceLinkModelSelectionOrigin() === 'owner',
+    };
   }
   function stampQueuedEditProvenance(
     sessionId: string,
@@ -23437,6 +23172,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, editor.isMobile), remote, true),
       remote,
       editor.sourceDevice,
+      editor.ownerRemoteInput,
     );
   }
 
@@ -25027,30 +24763,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (typeof id !== 'string') {
         throwIpcError('INVALID_PARAMS', 'id (string) required');
       }
-      const wd = typeof workingDir === 'string' ? workingDir : undefined;
-      // collab 的 app 托管 dialogue cwd 只读取用户/全局级；显式真实目录仍读取项目覆盖。
-      // 这里与 mutation 最终授权共用「dialogue kind + Main 可信路径」判据，device-link
-      // 隧道到被控端后也由被控端自己的 dialogue root 解析，Renderer 无需知道或猜 userData。
-      const policyWorkingDir =
-        id === 'collab' && wd !== undefined
-          ? resolveLocalCollabPolicyWorkingDir(
-              wd,
-              typeof workspaceKind === 'string' ? workspaceKind : null,
-              (candidate) =>
-                isManagedDialogueWorkspace(candidate),
-            )
-          : wd;
-      const state = await getPluginRegistry().getEnableState(id, policyWorkingDir);
-      const acceptedWorkspaceKind =
-        id === 'collab' && (workspaceKind === 'project' || workspaceKind === 'dialogue')
-          ? workspaceKind
-          : undefined;
-      // 远端控制端不能只靠 channel 存在判断 dialogue 协同：旧被控端也已有这个 channel，
-      // 但它会忽略第三个参数，且最终授权不接受 dialogue。回显被 Main 接受的 kind 作为
-      // 同一次只读查询的向后兼容握手；旧端缺字段，新端即可 fail-closed。
-      return acceptedWorkspaceKind
-        ? { ...state, collabWorkspaceKind: acceptedWorkspaceKind }
-        : state;
+      return readCollabEnableState(id, workingDir, workspaceKind,
+        (pluginId, dir) => getPluginRegistry().getEnableState(pluginId, dir), isManagedDialogueWorkspace);
     },
   );
 

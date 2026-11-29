@@ -2,7 +2,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { holdError, holdRefusal, releaseFailure, type ProfileHold } from '../agent/profile-hold.js';
 import { createRequire } from 'node:module';
 import { setMaxListeners } from 'node:events';
-import { GhostManager } from '../../../desktop/src/main/cindy-brain/GhostManager.js';
+import type { GhostManager, GhostUninstallStateContext } from '../../../desktop/src/main/cindy-brain/GhostManager.js';
+import { createGhostUninstallDataCleanup } from '../../../desktop/src/main/cindy-brain/ghostUninstallDataCore.js';
 import { GhostBrowserExtensionSlot } from '../../../desktop/src/main/cindy-brain/browserExtensionSlot.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { GhostRuntime } from '../../../desktop/src/main/cindy-brain/runtime/GhostRuntime.js';
@@ -353,6 +354,16 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   });
   const download = new PluginDownloadSlot({ getGhost, root: id => root('plugin-downloads', id), scope: () => owner,
     send: (id, event) => { void sandbox.deliver(id, event); }, download: createDownloader(), guardedFetch: hostOutbound.guardedOutboundFetch });
+  const cleanupUninstalledData = createGhostUninstallDataCleanup({
+    withCredentialMutation: (id, remove) => authorization.withMutationLock(id, remove),
+    removeSecrets: id => secret.removeGhostSecrets(id, { requireRemoved: true }),
+    stores: () => [kv, models, harnesses],
+    removeDownloads: (id, check) => download.removePlugin(id, undefined, undefined, check),
+    privateFiles: id => root('ghost-fs', id),
+    removeHandoff: (id, check) => handoff.removeInstance(id, check),
+    removeEngineAccounts: (id, check) => forgetPluginEngineAccountsOfPlugin(id, check),
+    warn: (message, details) => log.warn(message, details),
+  });
   const notify = new GhostNotifySlot({ getGhost, broadcast: payload => publish('ghosts:notify', payload), log });
   const pipe = createGhostExecutionPipe({ dispatcher: () => dispatcher,
     hostTools: requestHostTool,
@@ -740,20 +751,27 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     /** Built-in and approved plugin Skills, as Desktop's listCindyManagedSkills. */
     listManagedSkills: () => managedSkills.listCindyManagedSkills(),
     identity,
-    async cleanupUninstalledSource(part: string) {
+    async cleanupUninstalledSource(part: string, context: GhostUninstallStateContext) {
       const pause = uninstallRecovery.getStore();
       const check = () => {
-        if (!pause) return assertPluginAvailable();
-        assertCurrent();
-        if (desktopPause) throw holdError(desktopPause.reason);
-        if (pause !== restoring || options.isProfileHeld?.()) throw new Error('Plugin recovery was superseded');
+        if (pause) {
+          assertCurrent();
+          if (desktopPause) throw holdError(desktopPause.reason);
+          if (pause !== restoring || options.isProfileHeld?.()) throw new Error('Plugin recovery was superseded');
+        } else {
+          assertPluginAvailable();
+        }
+        context.assertCurrent();
       };
       check();
       const release = mutation.acquire();
       try {
         await authorization.cleanupSourceReferences(part, check);
+        check();
+        if (context.cleanupPrivateState) return await cleanupUninstalledData(part, check);
+        // Older journals had no explicit request to clear the user's data.
         removeGhostKvBestEffort(harnesses, part, log);
-        await forgetPluginEngineAccountsOfPlugin(part).catch(error =>
+        await forgetPluginEngineAccountsOfPlugin(part, check).catch(error =>
           log.warn('plugin engine account cleanup failed', { part, error: error instanceof Error ? error.message : String(error) }));
         check();
       } finally { release(); }
