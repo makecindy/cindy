@@ -884,8 +884,8 @@ const actions = {
     }
     return true;
   },
-  getSessionScheduleInfo(sessionId: string): AutomationScheduleSessionInfo | undefined {
-    const deviceId = sessionDeviceIndex.get(sessionId);
+  getSessionScheduleInfo(sessionId: string, origin?: string | null): AutomationScheduleSessionInfo | undefined {
+    const deviceId = origin === undefined ? sessionDeviceIndex.get(sessionId) : origin;
     return deviceId ? shards.get(deviceId)?.scheduleIndex?.get(sessionId) : undefined;
   },
   /**
@@ -1855,10 +1855,11 @@ export function isRemoteDeviceMarkedDisconnected(deviceId: string): boolean {
 
 export function useRemoteSessionScheduleInfo(
   sessionId: string,
+  deviceId?: string | null,
 ): AutomationScheduleSessionInfo | undefined {
   return useSyncExternalStore(
     subscribe,
-    () => actions.getSessionScheduleInfo(sessionId),
+    () => actions.getSessionScheduleInfo(sessionId, deviceId),
     () => undefined,
   );
 }

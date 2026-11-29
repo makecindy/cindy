@@ -33,8 +33,68 @@ export default {
     offline: {
       about: 'Offline remote computer tasks support queueing Done, Snooze, pending-sync labels, and offline Undo',
     },
+    cleared: {
+      about: 'Done on the last pending task fires confetti once and shows an encouraging cleared state',
+    },
+    'health-single': {
+      about: 'Single environment health alert renders compact one-click fix card at top of Inbox',
+    },
+    'health-multi': {
+      about: 'Multiple environment health alerts aggregate into a collapsible summary card',
+    },
   },
   async check(page, ui) {
+    if (ui.case === 'cleared') {
+      await page.evaluate(() => {
+        window.__confettiSeen = false;
+        // Read the records: under reduced motion the canvas mounts and unmounts at once.
+        new MutationObserver((records) => {
+          for (const record of records) {
+            for (const node of record.addedNodes) {
+              if (node instanceof Element && node.matches('[data-confetti-burst]')) window.__confettiSeen = true;
+            }
+          }
+        }).observe(document.body, { childList: true, subtree: true });
+      });
+      const ready = page.locator('[data-session-id="ready"]');
+      await ready.hover();
+      await ready.getByRole('button', { name: await ui.t('ccAgent.sidebar.inbox.complete'), exact: true }).click();
+      await page.locator('[data-inbox-cleared]').waitFor();
+      await page.waitForFunction(() => window.__confettiSeen === true);
+      await page.locator('[data-confetti-burst]').waitFor({ state: 'detached', timeout: 10_000 });
+      const mood = await page.locator('[data-inbox-cleared]').getAttribute('data-inbox-cleared');
+      const pendingHeader = page.locator('[data-task-inbox-section="inbox"] > button');
+      await pendingHeader.click();
+      await page.locator('[data-inbox-cleared]').waitFor({ state: 'detached' });
+      await pendingHeader.click();
+      await page.locator('[data-inbox-cleared]').waitFor();
+      assert.equal(await page.locator('[data-inbox-cleared]').getAttribute('data-inbox-cleared'), mood);
+      await page.mouse.move(1, 639);
+      await ui.capture('cleared');
+      return;
+    }
+    if (ui.case === 'health-single') {
+      const strip = page.getByTestId('inbox-environment-health');
+      await strip.waitFor();
+      await ui.capture('health-single');
+      await strip.getByRole('button', { name: await ui.t('ccAgent.sidebar.inbox.health.actions.connectGithub'), exact: true }).click();
+      assert.equal(
+        await page.locator('[data-inbox-scroller]').getAttribute('data-last-health-action'),
+        'github:connect',
+      );
+      return;
+    }
+    if (ui.case === 'health-multi') {
+      const strip = page.getByTestId('inbox-environment-health');
+      await strip.waitFor();
+      const toggle = strip.locator('button[aria-expanded]');
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+      await ui.capture('health-multi-collapsed');
+      await toggle.click();
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+      await ui.capture('health-multi-expanded');
+      return;
+    }
     if (ui.case === 'offline') {
       const doneTarget = page.locator('[data-session-id="offline-done-target"]');
       const snoozeTarget = page.locator('[data-session-id="offline-snooze-target"]');

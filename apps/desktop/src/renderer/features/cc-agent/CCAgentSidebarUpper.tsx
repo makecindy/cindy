@@ -85,6 +85,7 @@ import { useOwnTopNavScrollableRows, useSidebarCollapsedState } from '../feature
 import { SidebarRailNavigation, SidebarTopNav } from '@/components/sidebar/SidebarTopNav';
 import { SidebarFilterPopover, type SidebarPluginHarness } from './sidebar/SidebarFilterPopover';
 import { MainListScopeHeader } from './sidebar/MainListScopeHeader';
+import { useEnvironmentHealthAlerts } from './sidebar/useEnvironmentHealthAlerts';
 import { SharedTasksSection } from '@/features/device-link/SharedTasksSection';
 import { TeammatesSection } from '@/features/bots/TeammatesSection';
 import { TeammateSearchResults, useTeammateSearchMatches } from '@/features/bots/TeammateSearchResults';
@@ -2314,9 +2315,42 @@ function ExpandedView({
   }, [inboxGroups, teammatesElsewhere, hiddenProjectKeys, localPlatform,
     inboxFilter]);
 
+  const inboxLocalUrgentSessionIds = useMemo(() => new Set(
+    [...scheduleSessionIndex].filter(([, info]) => info.hasUnreadFailedRun).map(([id]) => id),
+  ), [scheduleSessionIndex]);
+  const inboxPriorityContext = useMemo(() => {
+    const base = projectPriorityProjection.context;
+    const attention = new Set(mergeOrcaLeadNotifications(notifications, orcaLeadWorkerAttention));
+    const waiting = new Set(inboxLocalUrgentSessionIds);
+    for (const [id, kind] of attentionKinds) {
+      if (kind === 'awaiting' || kind === 'error') waiting.add(id);
+    }
+    for (const [id, info] of scheduleSessionIndex) {
+      if (info.hasUnreadRun) attention.add(id);
+    }
+    const seen = new Set<string>();
+    const held = new Map(base.heldPriorityRanks);
+    for (const { id } of inboxSessions) {
+      // A hold keyed only by task ID cannot identify a row when IDs collide.
+      if (seen.has(id)) held.delete(id);
+      seen.add(id);
+    }
+    return {
+      ...base,
+      runningSessionIds: displayRunningSessionIds,
+      attentionSessionIds: attention,
+      waitingSessionIds: waiting,
+      heldPriorityRanks: held,
+    };
+  }, [projectPriorityProjection.context, notifications, orcaLeadWorkerAttention,
+    attentionKinds, scheduleSessionIndex, inboxSessions, displayRunningSessionIds, inboxLocalUrgentSessionIds]);
   const { now: inboxNow, hasUnread } = useInboxUnread(
-    inboxSessions, projectPriorityProjection.base, isInboxTeammateTask,
+    inboxSessions, inboxPriorityContext, isInboxTeammateTask,
   );
+  const inboxEnvironmentHealth = useEnvironmentHealthAlerts({
+    enabled: taskListMode === 'inbox',
+    localSessions: inboxSessions,
+  });
   const reportUnread = useContext(InboxUnreadReporter);
   useLayoutEffect(() => {
     reportUnread?.(hasUnread);
@@ -3345,6 +3379,9 @@ function ExpandedView({
     ) => {
       const session = sessionOverride ?? sessionsByIdRef.current.get(sessionId);
       const offlineDeviceId = session?.deviceLinkDeviceId;
+      const statusWriteTarget: sessionService.SessionStatusWriteTarget | undefined = sessionOverride
+        ? (offlineDeviceId ? { kind: 'device-link', deviceId: offlineDeviceId } : { kind: 'local' })
+        : undefined;
       const canHandleOfflineInbox =
         Boolean(offlineDeviceId) &&
         isRemoteSessionWriteBlocked(session) &&
@@ -3392,6 +3429,7 @@ function ExpandedView({
         try {
           await queueOfflineInboxComplete(offlineDeviceId, sessionId, rawHostSession);
           advanceInbox();
+          return 'handled' as const;
         } catch {
           toast.error(t('ccAgent.sidebar.archiveFailed'));
         }
@@ -3445,6 +3483,7 @@ function ExpandedView({
       if (isArchiveLike) {
         const archived = await runSessionAction(sessionId, 'archive', {
           activeSessionId: inbox ? null : viewedSessionIdRef.current,
+          ...(statusWriteTarget && { statusWriteTarget }),
           prepareArchive: async (isCurrent) => {
             // 接管拦截先结算:被接管时不该弹任何归档确认。
             if (await blockedByAttachment()) return false;
@@ -3494,7 +3533,7 @@ function ExpandedView({
           },
         });
         if (archived) advanceInbox();
-        return;
+        return archived ? 'handled' as const : undefined;
       }
       if (action === 'delete') {
         // 删除不可逆,始终弹确认框 —— 所以这里用不到三态:预检失败时少一行警告文案,
@@ -3514,7 +3553,7 @@ function ExpandedView({
         }
         return;
       }
-      await unarchiveSession(sessionId);
+      await unarchiveSession(sessionId, statusWriteTarget);
     },
     [
       closeOwnedSharedTask,
@@ -3527,6 +3566,12 @@ function ExpandedView({
       unarchiveSession,
       t,
     ],
+  );
+
+  const handleInboxAction = useCallback(
+    (id: string, action: Parameters<typeof handleActionClick>[1], session: Session) =>
+      handleActionClick(id, action, undefined, session),
+    [handleActionClick],
   );
 
   useLayoutEffect(() => {
@@ -3575,6 +3620,9 @@ function ExpandedView({
         : null;
     await runSessionAction(sessionId, action, {
       activeSessionId: viewedSessionId,
+      ...(confirmSession && { statusWriteTarget: confirmSession.deviceLinkDeviceId
+        ? { kind: 'device-link', deviceId: confirmSession.deviceLinkDeviceId } as const
+        : { kind: 'local' } as const }),
       deleteRedirectRoute,
       deleteTarget:
         action === 'delete'
@@ -4138,7 +4186,13 @@ function ExpandedView({
                 <ProjectsSection
                   inboxSessions={inboxSessions}
                   inboxNow={inboxNow}
+                  inboxLocalUrgentSessionIds={inboxLocalUrgentSessionIds}
+                  inboxPriorityContext={inboxPriorityContext}
+                  onInboxAction={handleInboxAction}
                   isInboxTeammateTask={isInboxTeammateTask}
+                  inboxHealthAlerts={inboxEnvironmentHealth.alerts}
+                  onInboxHealthAlertAction={inboxEnvironmentHealth.onAction}
+                  onDismissInboxHealthAlert={inboxEnvironmentHealth.onDismiss}
                   unclassified={visibleUnclassified}
                   projects={visibleProjectsWithVendor}
                   dialogues={visibleDialogues}
@@ -4204,6 +4258,7 @@ function ExpandedView({
         }}
       />
 
+      {inboxEnvironmentHealth.githubSetupDialog}
       {newProjectSessionId && (
         <NewProjectFromTaskDialog
           sessionId={newProjectSessionId}

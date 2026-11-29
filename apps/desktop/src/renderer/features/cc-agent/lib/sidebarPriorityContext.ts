@@ -34,6 +34,7 @@ export function sidebarPriorityContext(
   ctx: MainListPriorityContext,
   sessions: Iterable<Session>,
   remotePhaseOf: (session: Session) => RemoteSessionActivityPhase | undefined,
+  { projectRemotePhasesById = true } = {},
 ): MainListPriorityContext {
   const starting = getStartingSessionIds();
   const running = new Set(ctx.runningSessionIds);
@@ -45,7 +46,7 @@ export function sidebarPriorityContext(
     if (session.deviceLinkDeviceId) {
       remotePriorityByRow.set(sessionRowKey(session), remoteSidebarPriorityRank(session, phase, ctx, starting));
     }
-    if (!phase) continue;
+    if (!phase || !projectRemotePhasesById) continue;
     if (phase === 'running') {
       running.add(session.id);
     } else {
