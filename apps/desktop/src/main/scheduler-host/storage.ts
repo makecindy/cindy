@@ -113,6 +113,7 @@ export interface ScheduleSidebarIndexRun {
   projectConfigId?: string;
   sessionId?: string;
   status: ScheduleRun['status'];
+  costAttribution?: ScheduleRun['costAttribution'];
   readAt?: number;
   firedAt?: number;
   finishedAt?: number;
@@ -899,7 +900,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
    * Sidebar 聚合索引用的轻量 run 列表：
    * - 每个 session 只返回最新的 run 映射，读取量不随同一任务的运行次数增长。
    * - 额外包含全部 running 与未读终态 run，供运行标记对账和未读计数。
-   * - 每个 session 保留最近一次尚未恢复的失败/中断；已读不等于恢复。
+   * - 每个 session 保留最近一次尚未恢复的失败/中断，以及最新的真实失败；已读不等于恢复。
    * - 未读旧 run 先返回以累计 session 红点，最新映射最后返回以裁决 Automation 归属。
    * - 非最新 running 不携带 sessionId，只参与运行标记对账。
    * - 内部例行任务在 SQL 内排除，避免未读历史随运行次数累积到公共侧栏内存中。
@@ -922,6 +923,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       projectConfigId: schedules.projectConfigId,
       sessionId: scheduleRuns.sessionId,
       status: scheduleRuns.status,
+      costAttribution: scheduleRuns.costAttribution,
       readAt: scheduleRuns.readAt,
       firedAt: scheduleRuns.firedAt,
       finishedAt: scheduleRuns.finishedAt,
@@ -938,7 +940,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       missingPlugin: sql<string | null>`CASE WHEN json_valid(schedule_runs.pre_run_hook_result)
         THEN json_extract(schedule_runs.pre_run_hook_result, '$.missingPlugin') END`,
     };
-    const [latestSessionRows, unreadRows, runningRows, latestFailedRows] = await Promise.all([
+    const [latestSessionRows, unreadRows, runningRows, latestFailedRows, latestRealFailedRows] = await Promise.all([
       db
         .select(projection)
         .from(scheduleSessionLatestRuns)
@@ -965,16 +967,29 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         )
         .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
         .where(publicScheduleRunWhere()),
+      db
+        .select(projection)
+        .from(scheduleSessionLatestRuns)
+        .innerJoin(
+          scheduleRuns,
+          eq(scheduleRuns.id, latestUnresolvedFailureId(scheduleSessionLatestRuns.sessionId, 'failed')),
+        )
+        .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
+        .where(publicScheduleRunWhere()),
     ]);
     const latestRunIds = new Set(latestSessionRows.map((row) => row.runId));
     // SQL 按 fired_at 新→旧截 200 条；组装仍把其中较旧的未读放前面，红点累计后再用尾部最新映射裁决归属。
     const unreadOldestFirst = unreadRows.slice().reverse();
     const unreadRunIds = new Set(unreadOldestFirst.map((row) => row.runId));
+    const retainedRunIds = new Set([...latestRunIds, ...unreadRunIds]);
+    const retainedFailureRows = [...latestFailedRows, ...latestRealFailedRows].filter((row) => {
+      if (retainedRunIds.has(row.runId)) return false;
+      retainedRunIds.add(row.runId);
+      return true;
+    });
     const rows = [
       ...unreadOldestFirst.filter((row) => !latestRunIds.has(row.runId)),
-      ...latestFailedRows.filter(
-        (row) => !latestRunIds.has(row.runId) && !unreadRunIds.has(row.runId),
-      ),
+      ...retainedFailureRows,
       ...runningRows
         .filter((row) => !latestRunIds.has(row.runId))
         .map((row) => ({ ...row, sessionId: null })),
@@ -992,6 +1007,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       projectConfigId: row.projectConfigId ?? undefined,
       sessionId: row.sessionId ?? undefined,
       status: row.status,
+      costAttribution: row.costAttribution ?? undefined,
       readAt: row.readAt ?? undefined,
       firedAt: row.firedAt ?? undefined,
       ...(row.canSwitchPluginEngine && row.sessionId ? { canSwitchPluginEngine: true as const } : {}),

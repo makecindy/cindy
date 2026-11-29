@@ -28,7 +28,7 @@ export function failureKindSql(alias: RunTable) {
     ELSE 'execution' END`;
 }
 
-/** A later success recovers any failure of that automation. A healthy check recovers only a precheck. */
+/** A healthy check also recovers an Agent interrupted before it could bind a session or finish its hook. */
 export function failureRecoveredSql(alias: RunTable) {
   const row = sql.raw(alias);
   return sql<boolean>`CASE WHEN ${row}.status IN ('failed', 'interrupted') THEN EXISTS (
@@ -41,7 +41,11 @@ export function failureRecoveredSql(alias: RunTable) {
         recovered.status IN ('skipped', 'failed')
         AND CASE WHEN json_valid(recovered.pre_run_hook_result)
           THEN json_extract(recovered.pre_run_hook_result, '$.checkSucceeded') = 1 ELSE 0 END
-        AND ${precheckSourceSql(alias)} IS NOT NULL
+        AND (${precheckSourceSql(alias)} IS NOT NULL OR (
+          ${row}.status = 'interrupted' AND ${row}.error_msg = 'app restarted'
+          AND (${row}.session_id IS NULL OR trim(${row}.session_id) = '')
+          AND ${row}.pre_run_hook_result IS NULL AND ${row}.cost_attribution = 'unavailable'
+        ))
       ))
   ) ELSE 0 END`;
 }
@@ -53,22 +57,23 @@ const publicRuns = sql`FROM schedule_runs JOIN schedules ON schedules.id = sched
 export const recentUnreadRunIds = sql`(SELECT schedule_runs.id ${publicRuns} AND ${unreadTerminalRunWhere()}
   ORDER BY schedule_runs.fired_at DESC, schedule_runs.id DESC LIMIT 200)`;
 
-export function latestUnresolvedFailureId(sessionId: SQLWrapper) {
+export function latestUnresolvedFailureId(sessionId: SQLWrapper, kind: 'failed' | 'failed-or-interrupted' = 'failed-or-interrupted') {
+  const eligible = kind === 'failed' ? sql`failed.status = 'failed'` : sql`failed.status IN ('failed', 'interrupted')`;
   return sql`(SELECT failed.id FROM schedule_runs AS failed
-    WHERE failed.session_id = ${sessionId} AND failed.status IN ('failed', 'interrupted')
+    WHERE failed.session_id = ${sessionId} AND ${eligible}
       AND NOT ${failureRecoveredSql('failed')}
     ORDER BY failed.fired_at DESC, failed.id DESC LIMIT 1)`;
 }
 
 // Only the newest eligible run of each kind can add a dot. If it misses the window,
-// every older one does too. The latest mapping and latest unresolved failure always qualify.
-function hasSidebarUnread(kind: 'failure' | 'success') {
-  const alwaysIncludedId = kind === 'success'
+// every older one does too. The native index separately retains the last real failure.
+function hasSidebarUnread(status: 'failed' | 'interrupted' | 'success') {
+  const alwaysIncludedId = status === 'success'
     ? sql`latest.run_id`
-    : latestUnresolvedFailureId(sql`latest.session_id`);
-  const eligible = kind === 'success'
+    : latestUnresolvedFailureId(sql`latest.session_id`, status === 'failed' ? 'failed' : 'failed-or-interrupted');
+  const eligible = status === 'success'
     ? sql`schedule_runs.status = 'success'`
-    : sql`schedule_runs.status IN ('failed', 'interrupted') AND NOT ${failureRecoveredSql('schedule_runs')}`;
+    : sql`schedule_runs.status = ${status} AND NOT ${failureRecoveredSql('schedule_runs')}`;
   // A zero legacy receipt is falsy in the renderer, but absent from the SQL unread window.
   return sql`EXISTS (SELECT 1 FROM (
     SELECT schedule_runs.id ${publicRuns} AND schedule_runs.session_id = latest.session_id
@@ -83,7 +88,7 @@ function hasSidebarUnread(kind: 'failure' | 'success') {
 export const scheduleUnreadSessionStatus = sql<'error' | 'done' | null>`(
   WITH recent(id) AS MATERIALIZED ${recentUnreadRunIds}
   SELECT CASE
-    WHEN ${hasSidebarUnread('failure')} THEN 'error'
+    WHEN ${hasSidebarUnread('failed')} OR ${hasSidebarUnread('interrupted')} THEN 'error'
     WHEN ${hasSidebarUnread('success')} THEN 'done'
   END
   FROM schedule_session_latest_runs AS latest WHERE latest.session_id = sessions.id
