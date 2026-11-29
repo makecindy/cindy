@@ -495,7 +495,42 @@
     "downloadVideo": "Video herunterladen",
     "openVideoSource": "Originalvideo öffnen",
     "calculationUnavailable": "Dieser Wert kann nicht berechnet werden.",
-    "incomplete": "Einige Inhalte konnten nicht angezeigt werden."
+    "incomplete": "Einige Inhalte konnten nicht angezeigt werden.",
+    "run": "Ausführen",
+    "calling": "Wird ausgeführt…",
+    "callDone": "Gesendet",
+    "callUnavailable": "Die Aktion dieser Schaltfläche ist nicht verfügbar. Bitte den Assistenten, sie zu prüfen.",
+    "callFailed": "Hat nicht geklappt. Deine Eingaben bleiben erhalten; versuche es erneut.",
+    "callNeedsDesktopUpdate": "Aktualisiere Cindy auf dem Computer, der diese Aufgabe ausführt, um diese Schaltfläche zu nutzen.",
+    "resultTooLarge": "Ausgeführt, aber das Ergebnis ist zu groß für diese Ansicht.",
+    "addRow": "Zeile hinzufügen",
+    "removeRow": "Zeile entfernen",
+    "step": {
+      "done": "erledigt",
+      "current": "in Bearbeitung",
+      "pending": "nicht begonnen",
+      "failed": "abgelehnt"
+    },
+    "expand": "Im Vollbild ansehen",
+    "close": "Schließen",
+    "showMore": "Alles anzeigen",
+    "showLess": "Weniger anzeigen",
+    "annotate": {
+      "select": "Auswählen",
+      "pan": "Ansicht verschieben",
+      "point": "Punkt",
+      "box": "Rahmen",
+      "brush": "Pinsel",
+      "arrow": "Pfeil",
+      "undo": "Rückgängig",
+      "redo": "Wiederholen",
+      "remove": "Markierung löschen",
+      "zoomIn": "Vergrößern",
+      "zoomOut": "Verkleinern",
+      "fit": "An Ansicht anpassen",
+      "imageUnavailable": "Dieses Bild ist nicht verfügbar."
+    },
+    "open": "Link öffnen"
   },
   "usageCost": {
     "title": "Kostendetails",

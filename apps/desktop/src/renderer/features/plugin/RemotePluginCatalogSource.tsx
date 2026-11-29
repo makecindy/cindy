@@ -20,6 +20,7 @@ import {
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { extractIpcError } from '@/utils/ipcError';
 import { toast } from '@/lib/toast';
+import { ghostReinstallCleanupErrorKey } from '@/cindy-brain/installErrorKey';
 import {
   GhostInstallConsentContent,
   ghostInstallConsentSourceLabel,
@@ -371,7 +372,8 @@ export function RemotePluginCatalogSource({
         installingRecommendation.current = null;
         operation.current = null;
         setStatus(null);
-        const message = t('settings.ghosts.remote.' + (
+        const recovery = next.phase === 'failed' ? ghostReinstallCleanupErrorKey(next.errorCode) : undefined;
+        const message = t(recovery ?? 'settings.ghosts.remote.' + (
           next.phase === 'succeeded' ? 'success' : next.phase === 'cancelled' ? 'cancelled' :
           next.errorCode === 'GHOST_ASLEEP' ? 'enableBeforeConfigure' : next.errorCode === 'NOT_FOUND' ? 'changed' : 'actionFailed'
         ));
