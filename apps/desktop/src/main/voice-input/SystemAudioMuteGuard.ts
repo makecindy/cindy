@@ -8,7 +8,7 @@ const log = createLogger('voice-input:system-audio');
 type AudioMuteOwner = number | 'remote-desktop' | symbol;
 
 /** Linux restores the exact output it muted, even if the default changes meanwhile. */
-type LinuxSink = { tool: 'wpctl'; id: string } | { tool: 'pactl'; name: string };
+type LinuxSink = { tool: 'wpctl'; id: string; name: string } | { tool: 'pactl'; name: string };
 
 type AudioSnapshot = {
   outputMuted: boolean;
@@ -78,9 +78,16 @@ export class SystemAudioMuteGuard {
     try {
       await this.enqueue(async () => {
         if (this.owners.has(ownerId)) return;
+        // An output unplugged during an earlier failed restore cannot be
+        // restored; read the current default instead of reasserting on it.
+        if (this.snapshot !== null && this.owners.size === 0) await this.dropRemovedOutput();
         if (this.snapshot === null) {
-          this.snapshot = await muteOutputAndReadSnapshot();
-          log.info('muted for voice input', { ownerId, wasMuted: this.snapshot.outputMuted });
+          // Recorded before the OS write: a mute that takes effect but reports
+          // failure (timeout) must still be restorable.
+          await muteOutputAndReadSnapshot((snapshot) => {
+            this.snapshot = snapshot;
+          });
+          log.info('muted for voice input', { ownerId, wasMuted: this.snapshot?.outputMuted });
         } else if (this.owners.size === 0) {
           // A rejected restore may still have reached the OS. Reassert mute for
           // the new owner without replacing the outstanding original snapshot.
@@ -103,6 +110,7 @@ export class SystemAudioMuteGuard {
       // has ended. A later restore or mute cycle must retain that original state.
       const snapshot = this.snapshot;
       if (!snapshot) return;
+      if (await this.dropRemovedOutput()) return;
       await setOutputMuted(snapshot.outputMuted, snapshot.linuxSink);
       this.snapshot = null;
       log.info('restored after voice input', { ownerId, muted: snapshot.outputMuted });
@@ -115,10 +123,21 @@ export class SystemAudioMuteGuard {
       this.owners.clear();
       const snapshot = this.snapshot;
       if (!snapshot) return;
+      if (await this.dropRemovedOutput()) return;
       await setOutputMuted(snapshot.outputMuted, snapshot.linuxSink);
       this.snapshot = null;
       log.info('restored all voice input owners', { muted: snapshot.outputMuted });
     });
+  }
+
+  /** Forgets a Linux output that is confirmed gone (or whose id now names a
+   * different device). Unknown presence keeps the snapshot for a later retry. */
+  private async dropRemovedOutput(): Promise<boolean> {
+    const sink = this.snapshot?.linuxSink;
+    if (!sink || (await linuxSinkPresence(sink)) !== 'gone') return false;
+    this.snapshot = null;
+    log.info('muted output was removed; nothing to restore', { tool: sink.tool });
+    return true;
   }
 
   private enqueue(job: () => Promise<void>): Promise<void> {
@@ -134,27 +153,30 @@ export class SystemAudioMuteGuard {
 
 export const systemAudioMuteGuard = new SystemAudioMuteGuard();
 
-async function muteOutputAndReadSnapshot(): Promise<AudioSnapshot> {
+async function muteOutputAndReadSnapshot(record: (snapshot: AudioSnapshot) => void): Promise<void> {
   if (process.platform === 'darwin') {
+    // One script reads and mutes, so there is no earlier point to record at.
     const out = await runOsascript([
       'set wasMuted to output muted of (get volume settings)',
       'if wasMuted is false then set volume with output muted',
       'return wasMuted',
     ]);
-    return { outputMuted: out.trim() === 'true' };
+    record({ outputMuted: out.trim() === 'true' });
+    return;
   }
   if (process.platform === 'linux') {
     const linuxSink = await readLinuxDefaultSink();
     const outputMuted = await readLinuxSinkMuted(linuxSink);
+    record({ outputMuted, linuxSink });
     if (!outputMuted) await setLinuxSinkMuted(linuxSink, true);
-    return { outputMuted, linuxSink };
+    return;
   }
 
   const outputMuted = await readOutputMuted();
+  record({ outputMuted });
   if (!outputMuted) {
     await setOutputMuted(true);
   }
-  return { outputMuted };
 }
 
 async function readOutputMuted(): Promise<boolean> {
@@ -210,11 +232,47 @@ export function setLinuxAudioToolRunnerForTesting(runner: RunTool | null): void 
 
 const WPCTL_DEFAULT_SINK = '@DEFAULT_AUDIO_SINK@';
 
+/** "id 52, type PipeWire:Interface:Node" followed by `  * node.name = "..."`. */
+function parseWpctlInspect(output: string): { id: string; name: string } | null {
+  const id = /^id (\d+),/.exec(output.trim())?.[1];
+  const name = /^\s*\*?\s*node\.name = "([^"]+)"\s*$/m.exec(output)?.[1];
+  return id && name ? { id, name } : null;
+}
+
+/**
+ * Whether the recorded output still exists as the same device. PipeWire reuses
+ * numeric ids after an unplug, so the node name must match too. A failing tool
+ * is "unknown", never "gone": dropping a live device's snapshot would leave it muted.
+ */
+export async function linuxSinkPresence(sink: LinuxSink): Promise<'present' | 'gone' | 'unknown'> {
+  if (sink.tool === 'wpctl') {
+    try {
+      const node = parseWpctlInspect(await runLinuxTool('wpctl', ['inspect', sink.id]));
+      return node?.id === sink.id && node.name === sink.name ? 'present' : 'gone';
+    } catch {
+      try {
+        // wpctl itself works, so the id is no longer there.
+        await runLinuxTool('wpctl', ['inspect', WPCTL_DEFAULT_SINK]);
+        return 'gone';
+      } catch {
+        return 'unknown';
+      }
+    }
+  }
+  try {
+    const names = (await runLinuxTool('pactl', ['list', 'short', 'sinks']))
+      .split(/\r?\n/)
+      .map((line) => line.split('\t')[1]);
+    return names.includes(sink.name) ? 'present' : 'gone';
+  } catch {
+    return 'unknown';
+  }
+}
+
 export async function readLinuxDefaultSink(): Promise<LinuxSink> {
   try {
-    // "id 52, type PipeWire:Interface:Node"
-    const match = /^id (\d+),/.exec((await runLinuxTool('wpctl', ['inspect', WPCTL_DEFAULT_SINK])).trim());
-    if (match) return { tool: 'wpctl', id: match[1] };
+    const node = parseWpctlInspect(await runLinuxTool('wpctl', ['inspect', WPCTL_DEFAULT_SINK]));
+    if (node) return { tool: 'wpctl', ...node };
   } catch {
     // Fall back to PulseAudio below.
   }
