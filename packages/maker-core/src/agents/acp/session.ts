@@ -22,6 +22,7 @@ import {
   type TurnChangeCaptureHooks,
   type TurnPermissionPolicy,
 } from '../base-agent.js';
+import { ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import { NotSupportedError, type Capabilities } from '../../types/capabilities.js';
 import type { Effort, PermissionMode, UserContentBlock, UserMessage } from '../../types/common.js';
 import type { ContextUsageData } from '../../types/context-usage.js';
@@ -1490,10 +1491,6 @@ export class AcpSession {
     const outcome = await recover(probe, controller.signal).catch(() => 'unavailable');
     if (this.turn !== turn || this.closing || controller.signal.aborted) return;
     delete turn.verification;
-    if (outcome === 'unconfirmed') {
-      this.finishTurn(turn.token, { stopReason: 'end_turn' });
-      return;
-    }
     if (outcome === 'ready') {
       // The role may have changed while verification was pending. Do not
       // continue in a runtime that was started without the newly required tools.
@@ -1509,7 +1506,9 @@ export class AcpSession {
         'Account verification succeeded. Continue the interrupted task from the existing conversation. Inspect prior tool results before acting. Never repeat completed actions.' }] }, false);
     } else {
       this.finishTurn(turn.token, outcome === 'cancelled' ? { stopReason: 'cancelled' }
-        : { error: 'Google account verification is required.', reason: 'acp-auth-required' });
+        // Unavailable or unconfirmed (no card for this account): still an account failure, so the
+        // pool can move the task and the user sees verification guidance rather than the warning.
+        : { error: ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE, reason: 'acp-auth-required' });
     }
   }
 
