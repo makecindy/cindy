@@ -12,6 +12,8 @@ import {
   Image,
   Users,
   Star,
+  Plus,
+  X,
 } from 'lucide-react';
 import {
   Fragment,
@@ -35,7 +37,20 @@ import {
   RichAnswerStream,
   RichInteractionMemory,
   RichSubmissionController,
+  RichCallController,
   richSendPreview,
+  richCallPreview,
+  richCallOptions,
+  richTableColumns,
+  richTableRows,
+  richSteps,
+  richDisplay,
+  richAwaitedResults,
+  richReadsAwaited,
+  type RichCallIssue,
+  type RichCallRequest,
+  type RichData,
+  type RichStepStatus,
   RICH_EXPRESSION_ARGUMENT_LIMIT,
   type RichSendIssue,
   richAction,
@@ -51,11 +66,11 @@ import {
   richString,
   type RichNode,
   type RichPalette,
-  type RichValue,
 } from '@cindy/maker-shared/rich-answer';
 import { useAuth } from '@/contexts/AuthContext';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
+import { Input, Textarea } from '@/components/ui/input';
 import { Slider } from '@/components/ui/slider';
 import { useSessionQuickSend } from './SessionQuickSendContext';
 import './rich-answer.css';
@@ -109,6 +124,43 @@ const memory = new RichInteractionMemory({
   },
 });
 const submissions = new RichSubmissionController(memory);
+const calls = new RichCallController(memory);
+
+/** Plugin call button: runs only on click, through the session's permissions. Read-only
+ * surfaces have no caller, so the button stays visible but disabled, like send. */
+function RichCallAction({ node, request, issue, stateKey, receiptKey, ready }: {
+  node: RichNode; request?: RichCallRequest; issue?: RichCallIssue; stateKey: string; receiptKey: string; ready: boolean;
+}) {
+  const { t } = useTranslation();
+  const caller = useSessionQuickSend()?.callPlugin;
+  const state = useSyncExternalStore(calls.subscribe, () => calls.state(receiptKey, request));
+  const { result, once } = richCallOptions(node);
+  const busy = state.status === 'calling';
+  const spent = once && state.status === 'done';
+  const disabled = !ready || !caller || !request || busy || spent;
+  return <div className="rich-answer-layout rich-answer-stack rich-answer-send">
+    <Button type="button" variant="secondary" loading={busy} disabled={disabled}
+      onClick={() => {
+        if (disabled || !request || !caller) return;
+        void calls.call(receiptKey, { stateKey, result, once }, request, caller);
+      }}>
+      {spent ? t('richAnswer.callDone') : richString(node, 'label', richString(node, 'text')) || t('richAnswer.run')}
+    </Button>
+    {ready && caller && issue && <p className="rich-answer-caption" role="status">
+      {t(`richAnswer.${issue}`, { limit: RICH_EXPRESSION_ARGUMENT_LIMIT })}
+    </p>}
+    {state.status === 'failed' && <p className="rich-answer-caption" role="alert">
+      {state.error ?? t(`richAnswer.${state.errorCode ?? 'callFailed'}`)}
+    </p>}
+  </div>;
+}
+
+const STEP_ICONS: Record<RichStepStatus, ReactNode> = {
+  done: <Check size={12} strokeWidth={2.25} aria-hidden="true" />,
+  current: <span className="rich-answer-step-dot" aria-hidden="true" />,
+  pending: null,
+  failed: <X size={12} strokeWidth={2.25} aria-hidden="true" />,
+};
 
 function RichSendAction({ node, text, issue, receiptKey, ready, style }: {
   node: RichNode; text?: string; issue?: RichSendIssue; receiptKey: string; ready: boolean;
@@ -183,7 +235,8 @@ function RichAnswerDocument({
     };
   }, []);
   const values = richResolvedValues(doc, edited);
-  const change = (key: string, v: RichValue) => memory.set(stateKey, { [key]: v });
+  const change = (key: string, v: RichData) => memory.set(stateKey, { [key]: v });
+  const awaited = richAwaitedResults(doc, values);
   const apply = (node: RichNode) => memory.set(stateKey, richAction(node, values));
   const render = (id: string): ReactNode => {
     const node = doc.nodes.get(id);
@@ -237,6 +290,8 @@ function RichAnswerDocument({
         {richString(node, 'caption') && <p className="rich-answer-caption">{richString(node, 'caption')}</p>}
       </div>;
     }
+    // Parts showing a plugin result appear once the user has run its call.
+    if (richReadsAwaited(node, awaited)) return null;
     if (richCalculationUnavailable(node, values))
       return (
         <p className="rich-answer-caption" role="status">
@@ -364,19 +419,34 @@ function RichAnswerDocument({
           </div>
         );
       }
-      case 'input':
+      case 'input': {
+        const type = richString(node, 'type');
+        const current = richDisplayValue(values[bind]);
         return (
           <label className="rich-answer-control">
             {label}
-            <Input
-              aria-label={label}
-              value={String(values[bind] ?? '')}
-              placeholder={richString(node, 'placeholder')}
-              maxLength={4096}
-              onChange={(value) => change(bind, value)}
-            />
+            {type === 'textarea' ? (
+              <Textarea
+                aria-label={label}
+                value={current}
+                placeholder={richString(node, 'placeholder')}
+                maxLength={4096}
+                rows={3}
+                onChange={(value) => change(bind, value)}
+              />
+            ) : (
+              <Input
+                aria-label={label}
+                type={type === 'number' || type === 'date' ? type : 'text'}
+                value={current}
+                placeholder={richString(node, 'placeholder')}
+                maxLength={4096}
+                onChange={(value) => change(bind, type === 'number' ? numberInput(value) : value)}
+              />
+            )}
           </label>
         );
+      }
       case 'check':
         return (
           <label className="rich-answer-check">
@@ -409,6 +479,8 @@ function RichAnswerDocument({
           </label>
         );
       case 'button':
+        if (Object.prototype.hasOwnProperty.call(node.props, 'call'))
+          return <RichCallAction node={node} {...richCallPreview(node, values)} stateKey={stateKey} receiptKey={`${stateKey}:call:${id}`} ready={complete && !doc.issues} />;
         if (Object.prototype.hasOwnProperty.call(node.props, 'send'))
           return <RichSendAction node={node} {...richSendPreview(node, values)} receiptKey={`${stateKey}:sent:${id}`} ready={complete && !doc.issues} />;
         return (
@@ -417,6 +489,8 @@ function RichAnswerDocument({
           </Button>
         );
       case 'form':
+        if (Object.prototype.hasOwnProperty.call(node.props, 'call'))
+          return <div className="rich-answer-layout rich-answer-stack">{children}<RichCallAction node={node} {...richCallPreview(node, values)} stateKey={stateKey} receiptKey={`${stateKey}:call:${id}`} ready={complete && !doc.issues} /></div>;
         if (Object.prototype.hasOwnProperty.call(node.props, 'send'))
           return <div className="rich-answer-layout rich-answer-stack">{children}<RichSendAction node={node} {...richSendPreview(node, values)} receiptKey={`${stateKey}:sent:${id}`} ready={complete && !doc.issues} /></div>;
         return (
@@ -473,6 +547,96 @@ function RichAnswerDocument({
                 {render(child)}
               </div>
             ))}
+          </div>
+        );
+      }
+      case 'badge':
+        return <Badge size="md" className="rich-answer-badge">{richLabel(node, values)}</Badge>;
+      case 'steps': {
+        const steps = richSteps(node, values);
+        return (
+          <figure className="rich-answer-steps-figure">
+            {label && <figcaption>{label}</figcaption>}
+            <ol className="rich-answer-steps">
+              {steps.map((step, index) => (
+                <li key={index} data-status={step.status} aria-current={step.status === 'current' ? 'step' : undefined}>
+                  <span className="rich-answer-step-mark">{STEP_ICONS[step.status]}</span>
+                  <div className="rich-answer-step-body">
+                    <span className="rich-answer-step-label">
+                      {step.label}
+                      <span className="sr-only">{`, ${t(`richAnswer.step.${step.status}`)}`}</span>
+                    </span>
+                    {step.detail && <span className="rich-answer-caption">{step.detail}</span>}
+                  </div>
+                </li>
+              ))}
+            </ol>
+          </figure>
+        );
+      }
+      case 'table': {
+        const columns = richTableColumns(node);
+        const rows = richTableRows(node, values);
+        const editable = typeof node.props.bind === 'string';
+        const computed = new Set(columns.filter((column) => column.value !== undefined).map((column) => column.key));
+        // Numbers align right only where they are read; an input fills its cell, so its header starts left.
+        const numeric = new Set(columns.filter((column) => !(editable && column.input) &&
+          rows.length > 0 && rows.every((row) => typeof cellOf(row, column.key) === 'number' || cellOf(row, column.key) === undefined)).map((column) => column.key));
+        // Edits keep the rows the user typed; calculated columns are always recomputed.
+        const raw = () => rows.map((row) => Object.fromEntries(Object.entries(row as Record<string, RichData>).filter(([key]) => !computed.has(key))));
+        const setCell = (index: number, key: string, v: RichData) =>
+          change(bind, raw().map((row, i) => (i === index ? { ...row, [key]: v } : row)));
+        return (
+          <div className="rich-answer-table-block">
+            {label && <div className="rich-answer-caption">{label}</div>}
+            <table className="rich-answer-table" data-editable={editable || undefined}>
+              <thead>
+                <tr>
+                  {columns.map((column) => <th key={column.key} data-numeric={numeric.has(column.key) || undefined} scope="col">{column.label}</th>)}
+                  {editable && <th aria-hidden="true" />}
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((row, index) => (
+                  <tr key={index}>
+                    {columns.map((column) => {
+                      const cell = cellOf(row, column.key);
+                      const input = editable && column.input && !computed.has(column.key);
+                      return (
+                        <td key={column.key} data-label={column.label} data-numeric={numeric.has(column.key) || undefined}>
+                          {!input ? richDisplay(cell) : column.input === 'select' ? (
+                            <select className="rich-answer-select" aria-label={column.label} value={richDisplayValue(cell)}
+                              onChange={(event) => setCell(index, column.key, event.target.value)}>
+                              <option value="" disabled>{column.label}</option>
+                              {column.options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                            </select>
+                          ) : (
+                            <Input size="sm" aria-label={column.label} type={column.input === 'number' || column.input === 'date' ? column.input : 'text'}
+                              value={richDisplayValue(cell)} maxLength={1024}
+                              onChange={(v) => setCell(index, column.key, column.input === 'number' ? numberInput(v) : v)} />
+                          )}
+                        </td>
+                      );
+                    })}
+                    {editable && (
+                      <td className="rich-answer-table-action">
+                        <Button type="button" variant="secondary" tone="quiet" size="md" compact aria-label={t('richAnswer.removeRow')}
+                          title={t('richAnswer.removeRow')} onClick={() => change(bind, raw().filter((_, i) => i !== index))}>
+                          <X size={14} aria-hidden="true" />
+                        </Button>
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {editable && rows.length < 200 && (
+              <Button type="button" variant="secondary" tone="quiet" className="rich-answer-table-add"
+                onClick={() => change(bind, [...raw(), {}])}>
+                <Plus size={14} aria-hidden="true" />
+                {richString(node, 'addLabel') || t('richAnswer.addRow')}
+              </Button>
+            )}
           </div>
         );
       }
@@ -624,4 +788,18 @@ function AnswerLineChart({
       </svg>
     </div>
   );
+}
+
+function cellOf(row: RichData, key: string): RichData | undefined {
+  return row && typeof row === 'object' && !Array.isArray(row) && Object.prototype.hasOwnProperty.call(row, key)
+    ? (row as Record<string, RichData>)[key] : undefined;
+}
+/** Controls show scalars as typed; lists and objects are data, not field text. */
+function richDisplayValue(v: RichData | undefined): string {
+  return typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' ? String(v) : '';
+}
+/** A number field keeps partial input ("", "-", "1.") as text until it is a number. */
+function numberInput(v: string): RichData {
+  const n = Number(v);
+  return v.trim() !== '' && Number.isFinite(n) ? n : v;
 }

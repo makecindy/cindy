@@ -1,6 +1,6 @@
 import { youtubeVideo } from '../richAnswer';
 import { describe, expect, it } from 'vitest';
-import { RichAnswerStream, RichInteractionMemory, hasRichAnswer, splitRichAnswer, richDefaults, richEvaluate, richLabel, richResolvedValues, richChart, richCalculationUnavailable, richVisualStyle, richVector, richLinePlot, richMediaSource, type RichPalette } from '../richAnswer';
+import { RichAnswerStream, RichInteractionMemory, hasRichAnswer, splitRichAnswer, richDefaults, richEvaluate, richLabel, richResolvedValues, richChart, richCalculationUnavailable, richVisualStyle, richVector, richLinePlot, richMediaSource, type RichPalette, type RichValues } from '../richAnswer';
 // Tier 1: actual stream reducer. Regression targets are partial transport, edits,
 // replay and preservation of user input; no DOM/source-string contracts.
 const line = (seq: number, op: Record<string, unknown>) => JSON.stringify({ seq, ...op }) + '\n';
@@ -628,5 +628,133 @@ describe('inline draft ids and text-only props', () => {
     );
     expect(doc.nodes.has('d')).toBe(false);
     expect(doc.issues).toBe(1);
+  });
+});
+
+/*
+ * 测试价值（plugin data, tables, steps and call actions）
+ * - 生产入口与可观察结果：RichAnswerStream + richResolvedValues / richTableRows / richSteps /
+ *   richChart / richCallPreview / RichCallController / richAnswerText，即两端渲染与 IM 投影读取的值。
+ * - 依据：本 PR 的组件协议（call、列表值、table/steps）；实测中模型把 result/once 写进 call，
+ *   以及提交前引用结果的节点显示「无法计算」。
+ * - 覆盖缺口：既有用例只有标量值和 send 按钮。
+ * - 最小失败输入：见各用例；tier：unit（纯内存，无 DOM）。
+ */
+describe('plugin data, tables and call actions', () => {
+  const parse = (...ops: Record<string, unknown>[]) =>
+    new RichAnswerStream().update(ops.map((op, i) => line(i + 1, op)).join(''), true);
+
+  it('totals an editable table through calculated columns and ignores a blank new row', async () => {
+    const { richTableRows } = await import('../richAnswer');
+    const doc = parse(
+      { op: 'create', id: 'items', kind: 'table', props: { bind: 'rows', columns: [
+        { key: 'name', label: 'Item', input: 'text' },
+        { key: 'qty', label: 'Qty', input: 'number' },
+        { key: 'price', label: 'Price', input: 'number' },
+        { key: 'amount', label: 'Amount', value: { op: 'mul', args: [{ ref: 'row.qty' }, { ref: 'row.price' }] } },
+      ], default: [{ name: 'Monitor', qty: 3, price: 1899 }] } },
+      { op: 'create', id: 'total', kind: 'stat', props: { label: 'Total', value: { op: 'sum', args: [{ ref: 'rows' }, 'amount'] } } },
+    );
+    expect(doc.issues).toBe(0);
+    expect(richResolvedValues(doc).total).toBe(5697);
+    // The user adds an empty row: the total is unchanged, not unavailable.
+    const edited: RichValues = { rows: [{ name: 'Monitor', qty: 3, price: 1899 }, {}] };
+    const values = richResolvedValues(doc, edited);
+    expect(values.total).toBe(5697);
+    expect(richTableRows(doc.nodes.get('items')!, values)).toEqual([{ name: 'Monitor', qty: 3, price: 1899, amount: 5697 }, {}]);
+  });
+
+  it('reads plugin results by dotted path for stats, tables, steps and charts', async () => {
+    const { richTableRows, richSteps, richChart } = await import('../richAnswer');
+    const doc = parse(
+      { op: 'create', id: 'left', kind: 'stat', props: { label: 'Left', value: { ref: 'budget.total.remaining' } } },
+      { op: 'create', id: 'count', kind: 'stat', props: { label: 'Departments', value: { op: 'len', args: [{ ref: 'budget.departments' }] } } },
+      { op: 'create', id: 'table', kind: 'table', props: { columns: [{ key: 'department', label: 'Dept' }, { key: 'remaining', label: 'Left' }], rows: { ref: 'budget.departments' } } },
+      { op: 'create', id: 'chart', kind: 'chart', props: { label: 'Left', variant: 'bar', data: { ref: 'budget.departments' }, labelKey: 'department', valueKey: 'remaining' } },
+      { op: 'create', id: 'steps', kind: 'steps', props: { items: { ref: 'request.steps' } } },
+    );
+    const values = richResolvedValues(doc, {
+      budget: { total: { remaining: 239200 }, departments: [{ department: 'R&D', remaining: 117600 }, { department: 'Ops', remaining: 21200 }] },
+      request: { steps: [{ name: 'Submit', status: 'done' }, { name: 'Finance', status: 'rejected', comment: 'No budget' }, { name: 'Buy', status: 'pending' }] },
+    });
+    expect([values.left, values.count]).toEqual([239200, 2]);
+    expect(richTableRows(doc.nodes.get('table')!, values)).toHaveLength(2);
+    expect(richChart(doc.nodes.get('chart')!, values)).toEqual([{ label: 'R&D', value: 117600 }, { label: 'Ops', value: 21200 }]);
+    expect(richSteps(doc.nodes.get('steps')!, values).map((step) => [step.status, step.detail])).toEqual([['done', ''], ['failed', 'No budget'], ['pending', '']]);
+    // Lists are data: shown as text they stay unavailable instead of "[object Object]".
+    expect(richLabel({ id: 't', kind: 'text', props: { text: { ref: 'budget' } }, children: [] }, values)).toBe('—');
+  });
+
+  it('builds a call from literal arguments holding expressions, wherever the model put result/once', async () => {
+    const { richCallPreview, richCallOptions, richAwaitedResults, richReadsAwaited } = await import('../richAnswer');
+    const doc = parse(
+      { op: 'create', id: 'qty', kind: 'input', props: { label: 'Qty', type: 'number', default: 3 } },
+      { op: 'create', id: 'go', kind: 'button', props: { label: 'Submit', call: {
+        plugin: 'procurement-budget-example', tool: 'submit_request', result: 'receipt', once: true,
+        args: { department: 'Design', items: [{ name: 'Monitor', quantity: { ref: 'qty' }, unitPrice: 1899 }] } } } },
+      { op: 'create', id: 'id', kind: 'stat', props: { label: 'Request', value: { ref: 'receipt.id' } } },
+    );
+    const values = richResolvedValues(doc);
+    const node = doc.nodes.get('go')!;
+    expect(richCallPreview(node, values).request).toEqual({ plugin: 'procurement-budget-example', tool: 'submit_request',
+      args: { department: 'Design', items: [{ name: 'Monitor', quantity: 3, unitPrice: 1899 }] } });
+    expect(richCallOptions(node)).toEqual({ result: 'receipt', once: true });
+    // Before the click the receipt stat waits silently instead of "unavailable".
+    const awaited = richAwaitedResults(doc, values);
+    expect(richReadsAwaited(doc.nodes.get('id')!, awaited)).toBe(true);
+    expect(richReadsAwaited(doc.nodes.get('id')!, richAwaitedResults(doc, { ...values, receipt: { id: 'PR-1' } }))).toBe(false);
+    // An unknown binding or an invalid tool name never produces a request.
+    expect(richCallPreview({ ...node, props: { call: { plugin: 'p', tool: 'submit', args: { n: { ref: 'missing' } } } } }, values))
+      .toEqual({ issue: 'sendValueUnavailable' });
+    expect(richCallPreview({ ...node, props: { call: { plugin: 'p', tool: 'rm -rf' } } }, values)).toEqual({ issue: 'callUnavailable' });
+  });
+
+  it('stores a result once, refuses a repeat submission and keeps failures retryable', async () => {
+    const { RichCallController } = await import('../richAnswer');
+    const memory = new RichInteractionMemory(), controller = new RichCallController(memory);
+    const request = { plugin: 'p', tool: 'submit_request', args: { qty: 3 } };
+    let calls = 0;
+    const ok = async () => { calls++; return { ok: true as const, result: { id: 'PR-1', steps: [{ name: 'Submit', status: 'done' }], empty: null } }; };
+    await controller.call('k', { stateKey: 's', result: 'receipt', once: true }, request, ok);
+    expect(memory.get('s').receipt).toEqual({ id: 'PR-1', steps: [{ name: 'Submit', status: 'done' }] });
+    expect(controller.state('k', request).status).toBe('done');
+    await controller.call('k', { stateKey: 's', result: 'receipt', once: true }, request, ok);
+    expect(calls).toBe(1);
+    // Changed values may be submitted again.
+    expect(controller.state('k', { ...request, args: { qty: 4 } }).status).toBe('idle');
+
+    await controller.call('f', { stateKey: 's', result: 'other', once: true }, request, async () => ({ ok: false, message: 'Over budget' }));
+    expect(controller.state('f', request)).toMatchObject({ status: 'failed', error: 'Over budget' });
+    expect(memory.get('s').other).toBeUndefined();
+    const huge = 'x'.repeat(70_000);
+    await controller.call('h', { stateKey: 's', result: 'big', once: false }, request, async () => ({ ok: true, result: { huge } }));
+    expect(controller.state('h', request)).toMatchObject({ status: 'failed', errorCode: 'resultTooLarge' });
+  });
+
+  it('restores stored plugin results after a restart', async () => {
+    let saved: string | null = null;
+    const storage = { read: async () => saved, write: async (v: string) => { saved = v; } };
+    const memory = new RichInteractionMemory(storage);
+    memory.set('s', { receipt: { id: 'PR-1', items: [1, 2] } });
+    await memory.flush();
+    const restored = new RichInteractionMemory(storage);
+    await restored.load();
+    expect(restored.get('s').receipt).toEqual({ id: 'PR-1', items: [1, 2] });
+  });
+
+  it('projects tables, steps and badges into readable text for channels without components', async () => {
+    const { richAnswerText } = await import('../richAnswer');
+    const source = '```cindy-ui\n' + [
+      line(1, { op: 'create', id: 't', kind: 'table', props: { label: 'Budget', columns: [{ key: 'd', label: 'Dept' }, { key: 'v', label: 'Left' }], rows: [{ d: 'R&D', v: 117600 }] } }),
+      line(2, { op: 'create', id: 's', kind: 'steps', props: { items: [{ label: 'Submit', status: 'done' }, { label: 'Finance', status: 'current' }] } }),
+      line(3, { op: 'create', id: 'b', kind: 'badge', props: { text: 'Pending' } }),
+      line(4, { op: 'create', id: 'go', kind: 'button', props: { label: 'Submit', call: { plugin: 'p', tool: 't' } } }),
+    ].join('') + '```\n';
+    const text = richAnswerText(source);
+    expect(text).toContain('| Dept | Left |');
+    expect(text).toContain(`| R&D | ${(117600).toLocaleString()} |`);
+    expect(text).toContain('✓ Submit\n● Finance');
+    expect(text).toContain('Pending');
+    expect(text).not.toContain('Submit\n\nSubmit');
   });
 });

@@ -495,7 +495,22 @@
     "downloadVideo": "下载视频",
     "openVideoSource": "打开原视频",
     "calculationUnavailable": "此项暂时无法计算。",
-    "incomplete": "部分内容未能显示。"
+    "incomplete": "部分内容未能显示。",
+    "run": "执行",
+    "calling": "正在处理…",
+    "callDone": "已提交",
+    "callUnavailable": "这个按钮的操作无法使用，请让助手检查。",
+    "callFailed": "没有成功，填写内容已保留，可以重试。",
+    "callNeedsDesktopUpdate": "请先更新运行这个任务的电脑上的 Cindy，再使用这个按钮。",
+    "resultTooLarge": "结果太大，这里显示不下。请让助手缩小范围。",
+    "addRow": "添加一行",
+    "removeRow": "删除这一行",
+    "step": {
+      "done": "已完成",
+      "current": "进行中",
+      "pending": "未开始",
+      "failed": "未通过"
+    }
   },
   "usageCost": {
     "title": "费用明细",

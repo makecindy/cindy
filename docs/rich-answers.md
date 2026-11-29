@@ -28,7 +28,7 @@ Desktop 使用原生 React 组件；Mobile 使用原生 View/Text 与既有媒�
 
 统一路径只有：**公共交付说明与已有用户偏好 → 当前模型生成 → Cindy 流式展示**。
 
-`ANSWER_DELIVERY_PROMPT` 在 `packages/maker-shared/src/richAnswerGuide.ts` 定义一次；Desktop Host 通过 runtime config 的 `answerDeliveryPrompt` 提供给三个适配器。Codex 使用现有 developer instructions，Claude Code 使用现有 system append（本地与远端），Pi 使用现有 `--append-system-prompt`。普通任务和伙伴都使用这一段，不因伙伴跳过普通 Cindy 身份说明而丢失交付能力。隔离 Reviewer 不注入这一段。
+`ANSWER_DELIVERY_PROMPT` 在 `packages/maker-shared/src/richAnswerGuide.ts` 定义一次；Desktop Host 通过 runtime config 的 `answerDeliveryPrompt` 提供给三个适配器。2026-11-29 起三个引擎都只常驻可直接执行的基础协议，完整协议经 `get_capabilities({key:"rich-answers"})` 按需读取（见文末「插件数据与按钮调用」）。Codex 使用现有 developer instructions，Claude Code 使用现有 system append（本地与远端），Pi 使用现有 `--append-system-prompt`。普通任务和伙伴都使用这一段，不因伙伴跳过普通 Cindy 身份说明而丢失交付能力。隔离 Reviewer 不注入这一段。
 
 这是一项明确的宿主提示词改动：直接告诉当前模型可用组件、流式操作格式与交互边界。无需先调用发现工具，也不增加第二次答案优化调用。能力查询仍返回同一份协议，避免两份规则。用户偏好沿用已有 userPrompt、伙伴用户档案与当轮请求，不新增偏好存储，不修改或覆盖 CLI 二进制、原生提示词和模型缓存。
 
@@ -190,3 +190,52 @@ Desktop 复用 `SessionQuickSend` → 当前任务 `handleSend`，Mobile 复用�
 协议为现有 `button` / `form` 的可选属性，不新增 IPC、数据库字段、服务端协议或 Mobile 原生指纹。旧渲染器忽略 `send`，不会发送；旧的本地计算、页签和视图切换保持兼容。模型说明在原 `RICH_ANSWER_GUIDE` 中更新，不修改任何 Harness 二进制或另加模型调用。
 
 本次验证：隔离 Desktop 的普通任务与 Cindy 伙伴均由模型生成卡片，修改目的地后点击，产生正常用户消息并收到模型续答，输入框草稿保留。iOS 27 原生测试版回放同一真实答案，浅／深色检查、修改输入、显式提交、普通持久队列接收与失败状态均已操作；回放数据源不支持真实远程派发，手机到电脑的完整续答、Android 实机仍须在合并／发布前补验，不能将回放视为跨设备通过。共享 14 项、Desktop 11 项、Mobile 2 项定向测试及三包类型检查通过；Desktop 单页五语双主题 10 项、窄屏与只读 8 项通过。
+
+## 插件数据与按钮调用（2026-11-29）
+
+2026-11-29 用户（Chris）确认方案 B：先把自带组件补到能完成「填写、提交、查进度、按条件重新查数据」
+的业务页面，插件只提供接口和数据，不再自写网页；插件开发指南默认推荐组件，交互页面 MCP Apps
+降为兜底，本次不删。约束原话大意：不往上下文塞大量编排 prompt，能力让 Agent 自己用来画答案，
+不限制输出标准；插件可在自己的编排里限定格式。随后认可浩博「常驻只留基础语法、用到时再加载」，
+并要求用不带格式提示的普通请求实测 AI 是否会自发用上富媒体。
+
+### 能力
+
+- 值可以是列表和对象；`ref` 支持点路径（`budget.departments.0.remaining`）；新增 `len`、`sum`、`round`。
+- `table`：`rows` 展示数据，或 `bind` 做可编辑清单（加行、删行、计算列 `row.<key>`）；`steps` 进度条；
+  `badge` 状态标签；`input.type` 支持 number / date / textarea；`chart.data` 可为列表表达式。
+- `button` / `form` 的 `call:{plugin,tool,args}` 在用户点击时调用插件工具，`result` 存结果供其他节点引用，
+  `once` 防止同样内容重复提交。只能调用当前 Agent 用 `ghost_call` 能调用的工具，每次点击走任务权限；
+  结果只回到点击的界面，不进模型上下文，不跨设备同步。引用尚未返回结果的节点先不显示。
+- 边界与跨端协议见[插件安全](dev-rules/plugin-security-and-authoring.md)与
+  [组件按钮调用插件](dev-rules/protocol-compatibility/plugin-answer-component-call.md)。
+
+### 常驻提示长度（字符）
+
+| | 改前 | 改后 |
+| --- | --- | --- |
+| Claude Code / Codex 常驻 `ANSWER_DELIVERY_PROMPT` | 10,829 | 3,482（−68%） |
+| Pi 常驻 `PI_ANSWER_DELIVERY_PROMPT` | 3,365 | 3,582 |
+| 按需完整协议 `RICH_ANSWER_GUIDE` | 10,502 | 12,606 |
+
+三者共用同一句「什么时候用组件」：普通交流仍默认 Markdown，报表、看板、预算等数字对比、趋势、
+多项状态以及需要用户填写、选择、提交的内容用组件。业务组件写法只在按需协议里。
+
+### 触发率实测
+
+Cindy 测试版，GPT-6.2-Sol，插件为随包示例「采购与预算」。7 个不带任何格式提示的
+请求各跑 2 次：看本月各部门预算、研发部申请到哪一步、帮我提采购申请、给我个数据报表（附数据）、
+30 万营销预算分配到各渠道，以及对照题「17 加 25」「一句话解释预算执行率」。
+
+| 变体 | Codex 报表类用组件 | Pi 报表类用组件 | 对照题误用 |
+| --- | --- | --- | --- |
+| 改前 | 0/10 | 2/10 | 0/8 |
+| 常驻完整协议 + 新的使用时机 | 2/10 | 10/10 | 0/8 |
+| **常驻基础协议 + 新的使用时机（采用）** | **6/10** | 10/10（Pi 两种写法相同） | 0/4 |
+
+Codex 未用组件的 4 次：查进度两次用 Markdown 表格；提申请两次直接替用户调用了提交工具。
+需要进度条、提交按钮的回答，模型都先读取了按需协议。「给我做一个采购与预算的页面，分三个页签」
+在 Codex 与 Pi 上都生成了三页签页面（表单、可编辑明细、图表、进度、查询与提交按钮）。
+
+未测：Claude Code（测试环境没有可用的 Claude 账号）。每组样本量小，比例不代表稳定成功率。
+

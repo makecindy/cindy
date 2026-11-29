@@ -21,6 +21,8 @@ import { snapshotRichAnswerValues } from '@/session/RichAnswer';
 import { PluginUiEnablePrompt } from '@/plugins/PluginUiEnablePrompt';
 import { deviceDisplayName } from '@/device-link/deviceName';
 import { SessionQuickSendProvider } from '@/session/SessionQuickSendContext';
+import { SessionPluginCallProvider } from '@/session/SessionPluginCallContext';
+import { RICH_ANSWER_CALL_CHANNEL, type RichPluginCaller, type RichPluginCallResult } from '@cindy/maker-shared/rich-answer';
 import { incomingShareSlotOrder } from '@/session/mobileLocalAttachmentUpload';
 import { useIncomingShareComposer } from '@/session/useIncomingShareComposer';
 import { incomingShareDestination } from '@/session/incomingShare';
@@ -2718,6 +2720,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
   // keeps the normal composer; stop further edits only during this handoff.
   const canUseComposer = sessionOperationLayout.canUseComposer && !sessionResourceCards.blocked && companionEntry.canCompose
     && creationTask?.status !== 'create-failed';
+  // Answer-component buttons run plugin tools on the computer that runs this task.
+  const callAnswerPlugin = useCallback<RichPluginCaller>(async (request) => {
+    try {
+      return await invoke(deviceId, RICH_ANSWER_CALL_CHANNEL, [sessionId, request], { noResultCache: true }) as RichPluginCallResult;
+    } catch (error) {
+      // An older desktop does not know this channel yet.
+      if (/CHANNEL_NOT_ALLOWED/.test(error instanceof Error ? error.message : String(error)))
+        return { ok: false, message: t('message.richAnswer.callNeedsDesktopUpdate') };
+      throw error;
+    }
+  }, [deviceId, invoke, sessionId, t]);
   const canUseRemoteSessionControls = canUseComposer
     && !sessionSettingsLocked
     && !remoteRealtimeControlsUnavailable;
@@ -11685,6 +11698,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
                   bottomInset={androidFrostedComposer ? 0 : bottomOverlayHeight}
                   interactive={!sessionListDrawerOverlayMounted}>
 
+                <SessionPluginCallProvider value={canUseComposer && !isSharedTaskPeer(deviceId) ? callAnswerPlugin : null}>
                 <SessionQuickSendProvider value={canUseComposer ? async (text) => (await send({ independentText: text })) === true : null}>
                 <ChatFilePathContext.Provider value={chatFilePathContextValue}>
                   <SessionMessageHistory sessionId={sessionId} parentIsPi={currentSession?.agentKind === 'pi'}
@@ -11842,6 +11856,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
                   />
                 </ChatFilePathContext.Provider>
                 </SessionQuickSendProvider>
+                </SessionPluginCallProvider>
                 </RecentMessageHistories>
               ) : null}
 

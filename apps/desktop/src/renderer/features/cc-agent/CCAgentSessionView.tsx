@@ -375,6 +375,7 @@ import {
 } from '@/lib/orcaSessionIdentity';
 import type { Effort, PermissionMode } from '@/lib/userPreferences.types';
 import { SessionQuickSendProvider, type SessionQuickSend } from '@/components/chat/SessionQuickSendContext';
+import { RICH_ANSWER_CALL_CHANNEL, type RichPluginCallResult } from '@cindy/maker-shared/rich-answer';
 import type { AttachedFile, ComposerBotMention, MentionedResource } from '@/lib/fileTypes';
 import { serializeAttachedFiles } from '@/lib/messageAttachmentPayload';
 import { startReviewOnDevice } from '@/lib/startReviewOnDevice';
@@ -6668,7 +6669,20 @@ function CCAgentSessionContent({
       if (!session) return false;
       return (await handleSend(text, session.model, session.effort as Effort, session.permissionMode as PermissionMode, undefined, undefined, { ...options, ...(options?.literalText ? { slashCommandRanges: [] } : {}) })) !== false;
     },
-  }), [handleSend, session]);
+    // Component buttons run plugin tools on the computer that runs this task.
+    callPlugin: async (request) => {
+      if (!session) return { ok: false, message: '' };
+      if (!remoteDeviceId) return window.electronAPI.maker.answerPluginCall(session.id, request);
+      try {
+        return await window.electronAPI.deviceLink.invoke(remoteDeviceId, RICH_ANSWER_CALL_CHANNEL, [session.id, request]) as RichPluginCallResult;
+      } catch (error) {
+        // The computer running this task has an older Cindy without this channel.
+        if (/CHANNEL_NOT_ALLOWED/.test(error instanceof Error ? error.message : String(error)))
+          return { ok: false, message: t('richAnswer.callNeedsDesktopUpdate') };
+        throw error;
+      }
+    },
+  }), [handleSend, session, remoteDeviceId, t]);
   const messageStreamWithQuickSend = (
     <SessionQuickSendProvider value={readOnly || cindyMakeInputLocked ? null : quickSend}>{messageStreamEl}</SessionQuickSendProvider>
   );

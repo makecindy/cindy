@@ -496,7 +496,22 @@
     "downloadVideo": "Transferir vídeo",
     "openVideoSource": "Abrir vídeo original",
     "calculationUnavailable": "Não foi possível calcular este valor.",
-    "incomplete": "Não foi possível apresentar algum conteúdo."
+    "incomplete": "Não foi possível apresentar algum conteúdo.",
+    "run": "Executar",
+    "calling": "A processar…",
+    "callDone": "Enviado",
+    "callUnavailable": "A ação deste botão não está disponível. Peça ao assistente para a verificar.",
+    "callFailed": "Não foi possível concluir. O que preencheu foi mantido; tente novamente.",
+    "callNeedsDesktopUpdate": "Atualize o Cindy no computador que executa esta tarefa para usar este botão.",
+    "resultTooLarge": "O resultado é demasiado grande para ser mostrado aqui. Peça ao assistente para o restringir.",
+    "addRow": "Adicionar linha",
+    "removeRow": "Remover linha",
+    "step": {
+      "done": "concluído",
+      "current": "em curso",
+      "pending": "não iniciado",
+      "failed": "recusado"
+    }
   },
   "usageCost": {
     "title": "Detalhes dos custos",

@@ -1,0 +1,79 @@
+{
+  "schemaVersion": 3,
+  "id": "procurement-budget-example",
+  "name": "采购与预算示例",
+  "description": "本地示例：查询部门预算、采购申请与审批进度，提交采购申请。全部为合成数据。",
+  "whenToUse": "查看部门预算、预算使用情况，提交采购申请，查询采购申请或审批进度时使用",
+  "version": "1.0.0",
+  "minCindyVersion": "0.0.0",
+  "entry": "main.js",
+  "command": "采购预算示例",
+  "tools": [
+    {
+      "name": "get_budget",
+      "description": "查询各部门某月预算、已用与剩余金额（单位：元），可按部门筛选。返回 month、departments[{department,budget,spent,committed,remaining}] 与合计 total。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "month": { "type": "string", "pattern": "^\\d{4}-\\d{2}$", "description": "月份，格式 YYYY-MM；省略为本月" },
+          "department": { "type": "string", "maxLength": 40, "description": "部门名称；省略返回全部部门" }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "list_requests",
+      "description": "列出采购申请，可按部门和状态筛选。返回 requests[{id,title,department,amount,status,submittedAt,currentStep}]。status 取值 pending（审批中）、approved（已通过）、rejected（已驳回）。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "department": { "type": "string", "maxLength": 40 },
+          "status": { "type": "string", "enum": ["pending", "approved", "rejected"] }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_request",
+      "description": "查询一笔采购申请的明细和审批进度。返回 request{id,title,department,reason,items[{name,quantity,unitPrice,amount}],amount,status,steps[{name,approver,status,at,comment}]}；steps.status 取值 done、current、pending、rejected。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "pattern": "^PR-\\d{4}$", "description": "申请编号，如 PR-1024" }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "submit_request",
+      "description": "提交一笔采购申请（写操作）。金额由插件按 quantity × unitPrice 计算并校验部门剩余预算；同一 idempotencyKey 只提交一次。返回新申请的 id、amount、status 与 steps。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+          "department": { "type": "string", "minLength": 1, "maxLength": 40 },
+          "reason": { "type": "string", "maxLength": 500 },
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 50,
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+                "quantity": { "type": "number", "exclusiveMinimum": 0 },
+                "unitPrice": { "type": "number", "minimum": 0 }
+              },
+              "required": ["name", "quantity", "unitPrice"],
+              "additionalProperties": false
+            }
+          },
+          "idempotencyKey": { "type": "string", "minLength": 1, "maxLength": 64, "description": "调用方生成的请求编号，重试时保持不变" }
+        },
+        "required": ["title", "department", "items", "idempotencyKey"],
+        "additionalProperties": false
+      }
+    }
+  ]
+}
