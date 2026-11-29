@@ -2455,7 +2455,8 @@
         "loading": "시스템 설정을 읽는 중…",
         "loadFailed": "시작 설정을 읽지 못했습니다. 이 설정 페이지를 다시 열어 재시도하세요.",
         "saveFailed": "시작 설정을 저장하지 못했습니다. 다시 시도하거나 시스템 시작 항목을 확인하세요.",
-        "notApplied": "시스템에 설정이 적용되지 않았습니다. 시스템 시작 항목을 확인한 후 다시 시도하세요."
+        "notApplied": "시스템에 설정이 적용되지 않았습니다. 시스템 시작 항목을 확인한 후 다시 시도하세요.",
+        "installation": "로그인 시 시작은 .deb 패키지나 사용자 디렉터리에 설치한 경우에 사용할 수 있습니다."
       },
       "title": "앱 동작",
       "closeBehavior": {
@@ -2854,7 +2855,7 @@
       "autoUpdateDisabledToast": "유휴 상태 자동 업데이트 설치가 꺼졌습니다",
       "autoUpdateSaveFailed": "자동 업데이트 설정을 저장하지 못했습니다",
       "analyticsLabel": "사용 통계",
-      "analyticsDescription": "이 설정을 켜면 계정 ID와 기기 ID 대신 가명을 사용합니다. 재방문 현황과 모델별 사용량 합계를 파악해 제품을 개선하는 데 활용합니다. 대화, 파일, 프롬프트는 이 통계에 포함되지 않습니다.",
+      "analyticsDescription": "이 설정을 켜면 계정 ID와 기기 ID 대신 가명을 사용하여 재방문 현황과 모델 사용량 합계를 파악하고 제품을 개선하는 데 활용합니다. 대화, 파일, 프롬프트는 통계에 포함되지 않으며 비공개 모델명, 채널명, 서비스 주소도 업로드되지 않습니다.",
       "analyticsEnabledToast": "사용 통계를 켰습니다",
       "analyticsDisabledToast": "사용 통계를 껐습니다",
       "analyticsSaveFailed": "사용 통계 설정을 저장하지 못했습니다",
@@ -9299,6 +9300,7 @@
         "fileInvalid": "유효한 .cindy 플러그인 파일이 아닙니다",
         "hostUnsupported": "이 Cindy 버전에서는 플러그인의 매니페스트 형식을 읽을 수 없습니다.",
         "reinstallCleanupPending": "이전 플러그인 제거가 완료되지 않았습니다. 잠시 후 다시 설치해 주세요.",
+        "reinstallStartupCleanupPending": "이전 플러그인 제거가 완료되지 않았습니다. Cindy가 다음에 시작할 때 정리를 계속합니다. 정리가 끝나면 플러그인을 다시 설치할 수 있습니다.",
         "alreadyInstalled": "이 플러그인은 이미 설치되어 있습니다",
         "commandConflict": "명령어가 설치된 플러그인과 충돌합니다. 다른 플러그인을 제거하거나 명령어 이름을 변경하세요.",
         "idReserved": "{{reservedGhostIdPrefixes}}는 공식 플러그인용 예약 접두사입니다. 끌어다 놓기, 파일 선택 또는 사용자 지정 플러그인 마켓으로는 설치할 수 없습니다. 해당 공식 플러그인은 Cindy 플러그인 마켓에서 설치하세요",
@@ -10168,11 +10170,13 @@
       },
       "reason": {
         "in-use": "사용 중",
+        "pi-subagent-reference": "Pi 하위 에이전트 기록이 이 worktree를 여전히 참조하고 있어 보존됨",
         "changed": "내용이 변경됨",
         "kept": "유지 요청됨",
         "integrity": "백업 검증 실패",
         "storage": "디스크 공간과 권한을 확인하세요",
         "identity": "디렉터리 확인 필요",
+        "conflict": "해결되지 않은 병합 충돌이 있습니다",
         "failed": "정리를 완료하지 못함",
         "pending": "대기 중"
       },
@@ -10787,6 +10791,9 @@
       },
       "partial": "일부 컴퓨터의 최신 사용량을 읽지 못해 합계가 적게 표시될 수 있습니다. 기기 목록에서 각 기기의 상태를 확인하세요."
     },
+    "referenceValue": "참고 추정액",
+    "partialEstimate": "일부 사용량 추정 불가",
+    "estimateUnavailable": "추정액 없음",
     "cacheHitTooltip": "캐시 읽기 ÷ (입력 + 캐시 읽기 + 캐시 쓰기) — 메시지 카드와 동일한 기준입니다.",
     "summary": {
       "title": "개요"
@@ -15242,6 +15249,7 @@
         "removeFavorite": "즐겨찾기 해제",
         "favoriteConfig": "저장된 설정",
         "recommended": "추천",
+        "deviceCatalog": "{{device}}의 모델 목록입니다",
         "recommendedConfig": "추천 설정",
         "customized": "사용자 지정됨",
         "reset": "추천으로 되돌리기",
@@ -15256,7 +15264,8 @@
         "providerGroupLabel": "{{provider}} · {{group}}",
         "providerGroupRunningOn": "현재 {{device}}에서 실행 중",
         "providerGroupRunningHere": "현재 이 컴퓨터에서 실행 중",
-        "providerGroupUnassigned": "시작하면 컴퓨터 그룹이 컴퓨터를 고르고, 사용량은 그 컴퓨터 기준으로 표시됩니다"
+        "providerGroupUnassigned": "시작하면 컴퓨터 그룹이 컴퓨터를 고르고, 사용량은 그 컴퓨터 기준으로 표시됩니다",
+        "routeTaskEffort": "추론 강도는 이 작업에만 적용됩니다(경로 “{{name}}”은 그대로)"
       },
       "speed": {
         "label": "속도",
@@ -15912,7 +15921,6 @@
       "localGroupHint": "이 PC의 브랜치",
       "remoteOptionSub": "최신 병합 코드에서 새 작업 시작",
       "footerGuideCta": "브랜치와 worktree가 처음인가요? 30초 가이드",
-      "kbdSwitchHint": "↑↓ 이동",
       "guideTitle": "브랜치 및 worktree 가이드",
       "guideBranchTitle": "1. ‘브랜치’란?",
       "guideBranchDesc": "프로젝트의 병렬 초안입니다. 메인 코드에 영향을 주지 않고 새 기능을 개발하거나 실험할 수 있습니다.",
@@ -18056,6 +18064,7 @@
         "title": "세션 보관",
         "description": "이 세션을 보관하시겠습니까? 보관 후 목록에서 사라집니다.",
         "dirtyWorktreeWarning": "이 작업에는 아직 커밋하지 않은 파일 변경 사항이 있습니다. 보관할 때 기본적으로 변경 사항이 저장되며, 나중에 작업에서 복원할 수 있습니다.",
+        "unmergedWorktreeWarning": "이 작업에는 해결되지 않은 Git 병합 충돌이 있습니다. 보관 시 나중에 해결할 수 있도록 worktree 디렉터리를 유지하며, 아래 옵션을 선택해 커밋하지 않은 변경 사항을 버릴 수도 있습니다.",
         "discardChanges": "커밋하지 않은 변경 사항 삭제",
         "discardWarning": "커밋하지 않은 변경 사항과 새 파일은 복원할 수 없습니다.",
         "discardAndArchive": "삭제하고 보관",
@@ -18322,7 +18331,32 @@
         "wake": "지금 다시 표시",
         "restore": "작업 복원",
         "process": "처리됨으로 표시(보관)",
-        "empty": "받은 편지함이 비었습니다",
+        "cleared": {
+          "coffee": {
+            "title": "모두 끝냈어요",
+            "body": "대기 중인 일이 없어요. 커피 한 잔 하며 잠시 쉬어 가세요."
+          },
+          "sun": {
+            "title": "오늘도 수고했어요",
+            "body": "직접 처리할 일은 모두 끝났어요. 잠깐 나가서 햇볕을 쬐어 보세요."
+          },
+          "moon": {
+            "title": "편히 쉬어도 돼요",
+            "body": "기다리는 작업이 없어요. 새 결과가 생기면 여기에 표시돼요."
+          },
+          "sprout": {
+            "title": "깔끔하게 비웠어요",
+            "body": "심호흡하고 기지개를 켜며 잠시 여유를 가져 보세요."
+          },
+          "armchair": {
+            "title": "받은 편지함이 비었어요",
+            "body": "편한 자세로 쉬어 가세요. 충분히 그럴 자격이 있어요."
+          },
+          "music": {
+            "title": "나를 위한 노래 한 곡",
+            "body": "하던 일이 일단락됐어요. 헤드폰을 쓰고 잠시 즐겨 보세요."
+          }
+        },
         "snoozeFailed": "나중에 처리할 시간을 저장하지 못했습니다. 연결을 확인하고 작업이 있는 컴퓨터를 업데이트하세요.",
         "hours": "{{count}}시간 후",
         "hours_one": "{{count}}시간 후",
@@ -18357,15 +18391,24 @@
           "automationFailedDesc": "최근 실행이 실패했습니다. 설정과 로그를 확인하세요.",
           "automationMultiTitle_other": "자동화 {{count}}건에 이상이 있습니다",
           "automationMultiDesc": "대상: {{names}}.",
+          "worktreeRecycleSingleTitle": "Worktree “{{name}}” 정리가 일시 중지됨",
+          "worktreeRecycleConflictDesc": "해결되지 않은 Git 병합 충돌로 인해 자동 정리가 중지되었습니다. 충돌을 해결하거나 디렉터리를 유지하세요.",
+          "worktreeRecycleIdentityDesc": "자동 정리를 계속하기 전에 디렉터리 확인이 필요합니다.",
+          "worktreeRecycleStorageDesc": "디스크 공간 또는 권한 문제로 자동 정리가 중단되었습니다.",
+          "worktreeRecycleIntegrityDesc": "백업 검증에 실패하여 디렉터리를 그대로 유지했습니다.",
+          "worktreeRecycleFailedDesc": "자동 정리를 완료하지 못했습니다. 저장소 설정에서 다시 시도하거나 디렉터리를 유지하세요.",
+          "worktreeRecycleMultiTitle_other": "{{count}}개의 worktree 정리가 일시 중지됨",
+          "worktreeRecycleMultiDesc": "대상: {{names}}. 저장소 설정에서 확인하세요.",
           "actions": {
             "reconnect": "다시 연결",
             "openProviders": "제공자 설정 열기",
             "configureGitlab": "GitLab 설정",
             "openSettings": "설정 열기",
-            "inspectAutomation": "확인 및 수정",
+            "inspectAutomation": "보기",
             "viewAutomations": "자동화 보기",
             "connectGithub": "GitHub 연결",
-            "openGithubPlugin": "GitHub 플러그인 열기"
+            "openGithubPlugin": "GitHub 플러그인 열기",
+            "openWorktreeCleanup": "정리 관리"
           }
         }
       },
@@ -21034,7 +21077,9 @@
       "piStartupCloudFile": "클라우드에만 있는 지침 파일 때문에 Pi 시작이 지연될 수 있습니다: {{path}}. Finder에서 이 파일을 다운로드하고 로컬에서 사용할 수 있는지 확인한 후 다시 시도하세요. 시간 초과의 원인이 다를 수도 있습니다.",
       "remoteEngineMissing": "원격 컴퓨터에 사용할 수 있는 엔진이 없습니다. 해당 컴퓨터에 엔진을 설치하고 Cindy를 다시 시작한 뒤 다시 시도하세요.",
       "remoteCapabilityUnavailable": "현재 서버 또는 컴퓨터에서 아직 이 작업을 지원하지 않습니다.",
+      "scheduleRemoteAgentLocationUnsupported": "이 기기에서는 예약된 작업의 Agent를 다른 기기에서 실행할 수 없습니다.",
       "scheduleDesktopNotificationUnsupported": "이 기기는 아직 데스크톱 알림을 지원하지 않습니다",
+      "scheduleBoundModelSelectionUnsupported": "이 기기에서는 기존 작업에 연결된 예약 작업의 모델, 제공자 또는 추론 설정을 아직 변경할 수 없습니다.",
       "hostProfileInUseByDesktop": "이 데이터는 단독으로 실행 중인 Cindy 데스크톱 앱이 사용하고 있습니다. 앱을 종료한 후 다시 보내세요.",
       "hostProfileInUseByDesktopAtStart": "이 데이터는 단독으로 실행 중인 Cindy 데스크톱 앱이 사용하고 있어 Cindy 백그라운드 서비스가 시작되지 않았습니다. 그 앱을 종료하고 Cindy 백그라운드 서비스를 다시 시작한 후 지금 이 Cindy 창을 다시 여세요.",
       "hostProfileInUseByDesktopRetry": "이 데이터는 단독으로 실행 중인 Cindy 데스크톱 앱이 사용하고 있어 지금은 변경할 수 없습니다. 앱을 종료한 후 다시 시도하세요.",
@@ -23182,7 +23227,40 @@
     "playVideo": "동영상 재생",
     "openVideoSource": "원본 동영상 열기",
     "calculationUnavailable": "이 값을 계산할 수 없습니다.",
-    "incomplete": "일부 내용을 표시하지 못했습니다."
+    "incomplete": "일부 내용을 표시하지 못했습니다.",
+    "run": "실행",
+    "callDone": "제출됨",
+    "callUnavailable": "이 버튼의 작업을 사용할 수 없습니다. 어시스턴트에게 확인을 요청하세요.",
+    "callFailed": "처리되지 않았습니다. 입력한 내용은 그대로 있으니 다시 시도하세요.",
+    "callNeedsDesktopUpdate": "이 버튼을 사용하려면 이 작업을 실행하는 컴퓨터의 Cindy를 업데이트하세요.",
+    "resultTooLarge": "실행했지만 결과가 너무 커서 여기에 표시할 수 없습니다.",
+    "addRow": "행 추가",
+    "removeRow": "이 행 삭제",
+    "step": {
+      "done": "완료",
+      "current": "진행 중",
+      "pending": "시작 전",
+      "failed": "반려"
+    },
+    "expand": "전체 화면으로 보기",
+    "close": "닫기",
+    "showMore": "모두 보기",
+    "showLess": "접기",
+    "annotate": {
+      "select": "선택",
+      "pan": "화면 이동",
+      "point": "점",
+      "box": "영역",
+      "brush": "브러시",
+      "arrow": "화살표",
+      "undo": "실행 취소",
+      "redo": "다시 실행",
+      "remove": "주석 삭제",
+      "zoomIn": "확대",
+      "zoomOut": "축소",
+      "fit": "창에 맞추기",
+      "imageUnavailable": "이 이미지를 표시할 수 없습니다."
+    }
   },
   "setupMigration": {
     "title": "마이그레이션 지원",
@@ -23914,7 +23992,7 @@
     "title": "스마트 라우팅",
     "description": "모델 제공자에 이미 있는 소스 몇 개를 하나의 선택지로 묶습니다. 모델 선택의 '스마트 라우팅'에서 고르면 어떤 소스를 쓸지는 Cindy가 정합니다.",
     "routes": "라우트",
-    "routesDescription": "여러 소스를 하나의 선택지로 묶습니다. 소스는 제공자 전체(평소처럼 모델을 고르면 어느 쪽이 실행할지는 라우트가 정합니다)일 수도, 특정 모델 하나일 수도 있습니다. 같은 브랜드의 제공자는 자동으로 묶입니다.",
+    "routesDescription": "여러 소스를 하나의 선택지로 묶습니다. 사용자 지정 라우트는 지정한 여러 모델을 한데 모으고 라우트가 그중 하나를 골라 씁니다. 묶은 제공자는 같은 제공자의 여러 계정이나 컴퓨터를 하나로 묶어, 평소처럼 모델을 고르면 어느 쪽이 실행할지는 라우트가 정합니다. 같은 브랜드의 제공자는 자동으로 묶입니다.",
     "sourceCount_one": "소스 {{count}}개",
     "sourceCount_other": "소스 {{count}}개",
     "strategy": {
@@ -24010,14 +24088,15 @@
       "name": "이름",
       "nameHint": "모델 선택에 표시되는 이름입니다.",
       "routeType": "라우트 유형",
-      "routeTypeModel": "모델 라우트",
-      "routeTypeProvider": "제공자 라우트",
+      "routeTypeModel": "사용자 지정 라우트",
+      "routeTypeProvider": "묶은 제공자",
       "switchTypeConfirmTitle": "라우트 유형을 전환할까요?",
       "switchTypeConfirmDescription": "이미 추가된 소스는 제거됩니다. 이름, 선택 규칙, 예외는 유지됩니다.",
       "switchTypeConfirmTargetWarning": "다른 경로에서 이 경로를 가리키는 시간대 예외도 삭제됩니다.",
       "switchTypeConfirmAction": "전환",
       "pick": "이번에 쓸 소스",
       "moreStrategies": "기타 방식",
+      "retiredStrategies": "더 이상 제공되지 않음",
       "effort": "추론 강도",
       "effortUnset": "지정 안 함",
       "effortHint": "선택된 모델이 이 단계를 지원하지 않으면 해당 모델의 기본값으로 실행합니다.",
@@ -24028,13 +24107,11 @@
       "sourcesEmpty": "서로 다른 모델을 함께 넣을 수 있습니다 · 실제로 쓴 모델은 작업에 표시됩니다 · 아래에서 연결된 모델 추가",
       "sourcesEmptyMerged": "아직 소스가 없습니다. 아래에서 연결된 제공자를 추가하세요.",
       "sourcesFull": "라우트 하나에 소스를 최대 {{count}}개까지 넣을 수 있습니다.",
-      "addSource": "모델 라우트 추가",
+      "addSource": "모델 추가",
       "chooseModel": "모델 선택",
       "editSource": "소스 편집",
       "duplicateSource": "이 소스, 모델, 실행 엔진 조합이 이미 이 경로에 있습니다.",
       "notConnected": "연결되지 않음",
-      "moveUp": "위로 이동",
-      "moveDown": "아래로 이동",
       "remove": "이 라우트에서 제외",
       "useSource": "이 라우트에서 {{name}} 사용",
       "try": {
@@ -24077,14 +24154,28 @@
         "sameHour": "시작과 종료는 같은 시각일 수 없습니다.",
         "full": "예외는 최대 {{count}}개입니다.",
         "needOtherRoute": "시간대별로 바꾸려면 라우트를 하나 더 만드세요."
-      }
+      },
+      "sourceEffortFollow": "경로 따르기",
+      "sourceEffort": "이 소스의 추론 강도"
     },
     "overview": {
       "mapTitle": "새 작업이 모델을 정하는 방식",
-      "mapDescription": "왼쪽에서 오른쪽으로: 새 작업이 거치는 라우트와 마지막에 도달하는 소스. 라우트를 클릭하면 변경할 수 있습니다.",
+      "mapDescription": "왼쪽에서 오른쪽으로: 새 작업이 거치는 라우트, 도달하는 소스, 그리고 소스가 여러 컴퓨터나 계정에 걸쳐 있을 때 배정되는 컴퓨터와 계정. 라우트를 클릭하면 변경할 수 있습니다.",
       "columnSources": "소스",
+      "columnComputers": "컴퓨터",
+      "columnAccounts": "계정",
       "columnEmpty": "아직 없음",
       "openRoute": "라우트 '{{name}}' 열기",
+      "openProvider": "{{name}}의 제공자 설정 열기",
+      "balance": {
+        "average": "평균 {{percent}}% 남음",
+        "left": "남은 할당량",
+        "payg": "종량제",
+        "paygNote": "종량제라 구독 잔여량이 없습니다",
+        "unreadable": "잔여량을 읽을 수 없습니다",
+        "off": "사용 안 함",
+        "memberNote": "{{name}}: {{note}}"
+      },
       "recentTitle": "최근 선택",
       "recentEmpty": "아직 라우트를 사용한 작업이 없습니다.",
       "keptOriginal": "라우트 안에 지금 쓸 수 있는 것이 없어 원래 선택한 모델을 그대로 사용했습니다.",
@@ -24092,18 +24183,18 @@
       "latest": "가장 최근 작업이 지나간 경로"
     },
     "switchOffer": {
-      "action": "{{model}}(으)로 바꿔 계속"
+      "action": "{{model}}(으)로 바꿔 계속",
+      "failed": "{{model}}(으)로 전환하지 못했습니다. 작업은 현재 모델을 계속 사용합니다."
     },
     "auto": {
       "accounts_one": "계정 {{count}}개",
       "accounts_other": "계정 {{count}}개",
       "computers_one": "컴퓨터 {{count}}대",
       "computers_other": "컴퓨터 {{count}}대",
-      "pickFor": "{{name}}의 선택 방식",
       "hiddenTag": "숨김",
       "show": "모델 선택에 표시",
-      "assignedBy": "새 작업은 “{{strategy}}” 방식으로 배정됩니다",
-      "adjust": "스마트 라우팅에서 조정"
+      "routedAccounts": "이 계정들은 스마트 라우팅의 라우트 ‘{{route}}’에서 각각 하나의 소스입니다. 어느 계정을 쓸지와 순서는 그곳에서 정합니다.",
+      "viewInRouting": "스마트 라우팅에서 보기"
     },
     "sources": {
       "models_one": "모델 {{count}}개",
@@ -24112,15 +24203,23 @@
       "chooseProvider": "제공자 선택",
       "removeAria": "이 라우트에서 {{name}} 제거",
       "note": "자동 라우트는 연결된 제공자를 따릅니다. 구성원을 추가하거나 제거할 수는 없지만 순서 변경, 가중치 설정, 개별 끄기, 선택 방식 변경, 라우트 숨기기는 할 수 있습니다.",
-      "providers_one": "제공자 {{count}}개",
-      "providers_other": "제공자 {{count}}개",
-      "addWhole": "제공자 라우트 추가",
-      "addWholeHint": "해당 제공자의 모든 모델이 이 라우트에 들어갑니다. 모델 선택에서 라우트는 하나의 제공자처럼 동작해, 평소처럼 모델을 고르면 어느 구성원이 실행할지는 라우트가 정합니다.",
-      "addModelHint": "한 제공자의 모델 하나를 추가합니다. 이 라우트를 고르면 선택 방식에 따라 이 소스 중 하나가 선택됩니다."
+      "addWhole": "제공자 추가",
+      "addWholeHint": "여러 제공자, 계정, 컴퓨터를 하나로 묶습니다. 평소처럼 모델을 고르면 어느 쪽이 실행할지는 라우트가 정합니다.",
+      "addModelHint": "지정한 여러 모델을 한데 모으고, 라우트가 그중 하나를 골라 씁니다.",
+      "shownModels": "표시할 모델",
+      "shownModelsNote": "여기의 스위치는 모델을 모델 선택에 나열할지만 정합니다. 기본적으로 구성원을 따릅니다. 구성원 중 하나라도 그 모델을 표시하면 여기에도 표시됩니다. 여기서 바꾼 내용은 이 라우트에만 적용되며 구성원의 설정은 그대로 유지됩니다. 표시하지 않는 모델을 이미 사용 중인 작업은 계속 실행됩니다.",
+      "showModel": "이 라우트에 {{name}} 표시",
+      "memberHidden": "제공자에서 표시 안 함",
+      "stoppedModels": "비활성화된 모델",
+      "stoppedModelsNote": "이 모델들은 구성원의 제공자 페이지에서 비활성화되어 있어 이 라우트에서 사용할 수 없습니다. 다시 사용하려면 해당 제공자 페이지에서 활성화하세요.",
+      "stoppedTag": "비활성화됨",
+      "sameModelsNamed": "{{models}}만 사용",
+      "sameModelsCount_one": "이름이 같은 모델 {{count}}개만 사용",
+      "sameModelsCount_other": "이름이 같은 모델 {{count}}개만 사용"
     },
     "kinds": {
-      "byModel": "모델별",
-      "byProvider": "제공자별"
+      "byModel": "사용자 지정 라우트",
+      "byProvider": "묶은 제공자"
     },
     "buddies": {
       "title": "버디 모델",
@@ -24143,7 +24242,7 @@
     "turnSwitch": {
       "preflightUnavailable": "현재 소스를 사용할 수 없거나 할당량이 소진되어 전송 전 자동 전환됨",
       "imageInput": "이미지가 포함되어 비전 지원 소스로 자동 전환됨",
-      "cacheExpired": "캐시 유지 시간이 지나 라우트 전략에 따라 소스를 다시 선택함"
+      "cacheExpired": "오래 쉬었다가 이어서 라우트에 따라 소스를 다시 선택함"
     }
   },
   "projectSettings": {

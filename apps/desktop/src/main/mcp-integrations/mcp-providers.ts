@@ -697,6 +697,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       ...(deps.historyRemote
         ? {
             remote: createSchedulerRemoteDeps({
+              translate: t,
               listDevices: deps.historyRemote.listDevices,
               captureAccess: deps.historyRemote.captureAccess,
               captureInvocationGuard: () => getPluginHostToolCaller()?.assertCurrent,
@@ -2032,8 +2033,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       archiveWorker: wrap((s, params) => s.archiveWorker(params)),
       updateWorker: wrap((s, params) => s.updateWorker(params)),
       setWorkerRuntime: wrap((s, params) => s.setWorkerRuntime(params)),
-      listAvailableModels: wrap((s, params) => s.listAvailableModels(params)),
-      getWorkspaceInfo: wrap((s, params) => s.getWorkspaceInfo(params)),
+      listAvailableModels: wrap((s, params) => (s.workerApprovalCatalog?.(s) ?? s).listAvailableModels(params)),
+      getWorkspaceInfo: wrap((s, params) => (s.workerApprovalCatalog?.(s) ?? s).getWorkspaceInfo(params)),
       getWorkerStatus: wrap((s, params) => s.getWorkerStatus(params)),
       readWorker: wrap((s, params) => s.readWorker(params)),
     } as OrcaMcpDeps,

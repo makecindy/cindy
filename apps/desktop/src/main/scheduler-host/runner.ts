@@ -383,6 +383,8 @@ export interface MakerScheduleRunnerDeps {
   logger: Logger;
   /** 检查脚本失败时识别「所属插件未安装或未启用」。 */
   diagnosePreRunHookFailure?: DiagnosePreRunHookFailure;
+  /** Node Host injects a per-fire environment without its service credentials. */
+  hookEnv?: () => NodeJS.ProcessEnv;
   readAutoReviewHistory?: (sessionId: string) => Promise<AutoReviewHistory>;
   beforeDispatchUserTurn?: (sessionId: string, signal?: AbortSignal) => void | Promise<void>;
   onUndispatchedUserTurn?: (sessionId: string) => void;
@@ -493,6 +495,9 @@ export interface MakerScheduleRunnerDeps {
  * (与 fire 主路径的准入拒绝同语义);其它路由同步失败仍按 non-fatal warn 处理。
  */
 class QueuedRouteDisabledError extends Error {}
+
+/** Host admission can defer a fire before dispatch. Preserve the signal for the host wrapper. */
+export class ScheduledFireDeferredError extends Error {}
 class ScheduledBillingWaitError extends QueuedRouteDisabledError {
   constructor(readonly providerId: string, message: string) { super(message); }
 }
@@ -1398,6 +1403,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         // pause/delete 的 abortInflightAndWait 只等几秒:信号透传进执行器,abort
         // 即树杀脚本进程立即返回,不让长 hook 拖住暂停/删除、也不在其后继续建会话。
         signal: ctx.signal,
+        env: this.deps.hookEnv?.(),
         stdinPayload: {
           event: 'schedule-pre-run',
           scheduleId: schedule.id,
@@ -2473,6 +2479,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           await session.setModel(model);
         }
       } catch (err) {
+        if (err instanceof ScheduledFireDeferredError) throw err;
         if (isModelSwitchRebuildRequiredError(err)) {
           const unsafeResume = new Error(
             `schedule model switch requires rebuilding the session before dispatch (model "${model}")` +
@@ -3729,27 +3736,29 @@ export class MakerScheduleRunner implements ScheduleRunner {
           await this.applyQueuedHeartbeatRouting(schedule, live, routingBaseline, preparedPiRoute);
           assertScheduledBillingAvailable(live, this.runtime.billingWaitMessage);
         } catch (err) {
+          const routeDeferred = err instanceof ScheduledFireDeferredError;
           if (
+            routeDeferred ||
             err instanceof QueuedRouteDisabledError ||
             err instanceof QueuedPiRouteSyncError ||
             err instanceof QueuedCodexThreadIdentityMismatchError ||
             err instanceof QueuedModelSwitchRebuildRequiredError
           ) {
-            // 停用轴拒绝、Pi 原生同步失败、Codex thread/store 错配、Codex context Host
-            // 需要重建都不能放行这次
-            // 新付费调用。此刻仍在 vendor dispatch 之前 —— 取消派发并让 run 以
-            // 明确错误失败收口(不含 abort 字样 ⇒ 引擎按 failed 记录)。
+            // 路由失败或 Host 顺延发生在 vendor dispatch 之前，必须取消这次发送。
+            // 保留原异常，让引擎区分失败和顺延。
             failAfterAccept(err);
             failDispatch(err);
             blockAcceptedDispatch(
               live,
-              err instanceof QueuedPiRouteSyncError
-                ? 'Pi route sync failed'
-                : err instanceof QueuedCodexThreadIdentityMismatchError
-                  ? 'Codex thread provider identity mismatch'
-                  : err instanceof QueuedModelSwitchRebuildRequiredError
-                    ? 'model switch requires session rebuild'
-                    : 'route disabled',
+              routeDeferred
+                ? 'scheduled route deferred'
+                : err instanceof QueuedPiRouteSyncError
+                  ? 'Pi route sync failed'
+                  : err instanceof QueuedCodexThreadIdentityMismatchError
+                    ? 'Codex thread provider identity mismatch'
+                    : err instanceof QueuedModelSwitchRebuildRequiredError
+                      ? 'model switch requires session rebuild'
+                      : 'route disabled',
             );
             return;
           }
@@ -5187,6 +5196,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     sessionId?: string | (() => Promise<string | undefined>),
   ): Promise<void> {
     if (
+      !(error instanceof ScheduledFireDeferredError) &&
       !ctx.signal.aborted &&
       !isAbortError(error) &&
       this.isFireOwnerStillCurrent(ctx, holder)

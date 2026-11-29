@@ -1,6 +1,6 @@
 # 云端 Cindy：验收结果与剩余缺口
 
-截至 2026-11-29。云端 Cindy 使用全新资料、单独登录。桌面和手机通过 Device Link 把它当作
+截至 2026-11-30。云端 Cindy 使用全新资料、单独登录。桌面和手机通过 Device Link 把它当作
 另一台电脑连接。推进顺序和各阶段的完成条件见[分阶段路线](headless-runtime-plan.md#分阶段路线2026-11-25-起)。
 
 ## 阶段 1：自用实例验收
@@ -28,6 +28,13 @@
 | [#12690](https://github.com/makecindy/cindy/pull/12690) | 常规远程调用通过授权检查，但后台尚未挂对应处理器时，返回旧被控端已有的 `CHANNEL_NOT_ALLOWED` 回执。桌面和手机可沿用各自原有的降级逻辑。真实桌面和手机上的「不支持」提示尚未实机验收。 |
 | [#12830](https://github.com/makecindy/cindy/pull/12830) | 同账号的桌面可以向云端 Cindy 派普通任务、追加消息、查目标机的项目和模型，并按完整任务 ID 读历史。macOS 实机验证了 Codex 任务创建、追加和历史读取。 |
 | [#12829](https://github.com/makecindy/cindy/pull/12829) | 云端设备补齐资源状态与 CPU、系统版本信息。后台缺引擎时明确记日志，并在写入前拒绝新建任务。企业 CLI 登录在未指定区域时同时查国内区、国际区，需消歧或只有一区可确认时给出提示。 |
+| [#13805](https://github.com/makecindy/cindy/pull/13805)、[#13847](https://github.com/makecindy/cindy/pull/13847) | 同账号的桌面和手机可以继续、追问、恢复、精确停止云端 Pi 子代理，手机控制入口由 #13847 补齐。四项操作经真实 Device Link 回环验证；桌面在云主机候选包上实机已验；手机（模拟器加载分支 JS）在含 #13805 的云主机候选包上实机验证了四项操作，原生构建上的交付验收待做；旧通道与能力拒绝的手机提示以回环用例覆盖。 |
+| [#13810](https://github.com/makecindy/cindy/pull/13810) | 云端本机 Orca 协同可创建 Worker、派活、查看回报和归档，云主机候选包已通过独立桌面与 iPhone 模拟器双端验收；Orca Worker 显式权限偏好仍缺清除入口，列为后续项。 |
+| [#13864](https://github.com/makecindy/cindy/pull/13864) | 桌面 Lead 可以把 Worker 派到同账号云端，创建、派活、回报和归档已通过真实 Device Link 回环。2026-11-29（UTC），主线 `d7ff3ece68` 的[发布包](https://github.com/makecindy/cindy/actions/runs/46259486230)在无图形 Linux 云主机上通过合并后验证。从独立桌面创建 Worker 并派活一次，云端只收到一条派活，Lead 只收到一条自动回报。归档后只读核对确认释放凭据已保存、运行时已关闭、没有活跃轮次或待派活。云端任务行按既有逻辑保持 `active`，工作目录仍保留。 |
+| [#13806](https://github.com/makecindy/cindy/pull/13806) | 云端可在控制端离线时运行[普通定时任务](#定时任务的基础运行)并保存结果；云主机候选包上的双端操作与单次执行已验，正式云主机的新包复验待做。 |
+| [#13855](https://github.com/makecindy/cindy/pull/13855) | 同账号控制端可从云端设备的远程资源入口看到伙伴并打开其主对话。设备必须是伙伴的主力设备，且本机已有可见伙伴资料和有效的主对话。已通过真实 Device Link 回环验证正向读取、主力设备不符时过滤，以及共享任务访客和供应商共享对端的拒绝；主力设备变更最多晚 60 秒反映。 |
+| [#13815](https://github.com/makecindy/cindy/pull/13815) | 云端可通过本机 CLI 接入个人 Telegram 机器人，桌面和手机可按既有远程管理能力读取状态。生产入口回环已覆盖，云上实机待做。 |
+| [#13938](https://github.com/makecindy/cindy/pull/13938) | 云端可通过本机 CLI 绑定和解绑官方 Telegram 机器人，并常驻接收、派发和回复消息。生产入口回环已覆盖，云上实机待做。 |
 
 以上后台改动沿用已有协议，现有桌面和手机可继续连接，无需随后台升级。较早的客户端仍会使用
 各自版本的错误提示。
@@ -100,7 +107,11 @@ Host 重启后按账号读回已保存的默认模型和供应商。Agent 可查
 本机模型目录。远程设置或清除本机模型仍用现有定时任务通道，新增可选能力标记以区分本机
 模型设置和跨电脑选择供应商。执行设备重启打断的单次运行沿用任务里的「继续」入口，只续跑原轮次。
 共用资料启动时先检测桌面占用；对已认领且心跳新鲜的周期运行，不再由另一引擎补排。
-跨进程认领租约仍是后续项。服务器接口和 Device Link 帧格式沿用现有版本。
+绑定 Pi 任务的定时提示词若在排队派发准备时遇到资料占用，Host 会取消旧队列项并顺延原计划。
+解除占用后，同一个计划重新认领、入队并派发，队列重建时不会恢复旧输入。
+认领后因资料被占用而顺延时，Host 会写两笔撤销认领：删除预插的 run，并恢复 `nextFireAt`。
+桌面重载排期后才会看到恢复的时间。后续在项目自动化之后处理：等同一账号解除占用再撤销认领，
+或让桌面接管时对账未完成的认领。跨进程认领租约仍是后续项。服务器接口和 Device Link 帧格式沿用现有版本。
 
 Linux 验收时，在客户端现有 Agent 入口选择目标云端设备，新建一个即将到点、到期后只执行
 一次的普通自动化，指令为「只回复 CLOUD-SCHEDULE-OK」。先确认目标设备和预计时间，再退出
@@ -112,10 +123,28 @@ Linux 验收时，在客户端现有 Agent 入口选择目标云端设备，新�
 
 按用户影响排序：
 
+**Agent-Net 测试设施（#13918）。** Host regressions 在 GitHub macOS runner 多文件并行运行时，
+`startAgentNetRelay` 加进程内 `AgentNetSocket` 的持证握手在建立 peer link 前关闭；改成
+`udp: false`、只走 WebSocket 中转后仍失败。2026-11-29 的
+[失败作业](https://github.com/makecindy/cindy/actions/runs/46265200962/job/141353572143)
+诊断原文（已剔除地址、证书和密钥）为：
+`code=OTHER message=connection closed; stage=transport-handshake relayConnected=true relayRoute=websocket rosterKnown=true certificatePresent=true dialing=false peerPath=none stun=not-attempted candidates=websocket-relay-only`。
+本机 Mac 与 GitHub Linux、Windows Host regressions 通过。插件管理另有经典 Device Link
+回环用例，在三平台验证准入、撤权和文件票据按传输层设备身份绑定；真实签名链用例继续在
+本机 Mac 和 Linux、Windows CI 验证持证准入、加密链路与撤权传播，仅在 `CI && darwin`
+跳过。真实文件交付和签发者绑定的子用例在 Chromium 可用时执行，本机 Mac 已通过。
+后续抓 Host 一侧 socket 的握手诊断，并对比单独、串行运行该测试文件。
+
 1. **macOS 常驻。** 目前提供源码运行、手工安装的模板，尚无 macOS 发布包。用户退出 macOS
    后重新登录时的自启，以及用本模板带真实账号运行时经 Electron 辅助进程访问钥匙串，均尚未实测。
-2. **伙伴任务。** 云端目前只接收普通任务。向可见伙伴任务投递时，发送方会收到「不支持」结果。
-   伙伴任务的执行链仍待阶段 2 接入。见[云端任务接收](../../apps/host/src/agent/session-handoff.ts)。
+2. **伙伴入口与投递（已接通，云端实机待验收）。** 伙伴列表和主对话入口已接入。
+   将主力设为云端设备后，云端可以接手伙伴资料和主任务，桌面和手机可以打开主任务并续发，
+   桌面的跨设备投递也沿用同一输入和回执。切号、资料占用或收到主力变更通知会使旧的写入
+   权限失效。在线的云端主力会先结算队列、同步资料，再交出主力。主力切换仍有 Chat Server
+   的旧租约窗口。项目自动化接通前，云端声明接收版本 3，桌面沿用旧版提示，V2 伙伴的完整
+   云端验收等到接收版本 4。保留副本由云端主力运行时，合并暂不可用，界面提示更新。
+   群数据、群入口和群执行后续接入。
+   见[伙伴执行与互通记录](../dev-rules/protocol-compatibility/cloud-companion-host-entry.md#主任务执行b2)。
 3. **模型可用性（复验未再现）。** 2026-11-25 10:54 UTC，使用 Claude Code 和
    `anthropic/claude-haiku-5-5` 建任务成功，执行时 Cindy AI 网关返回 HTTP 400，
    原因是网关判定该账号没有 Anthropic 模型权限。
@@ -138,7 +167,10 @@ Linux 验收时，在客户端现有 Agent 入口选择目标云端设备，新�
    收到明确的不支持结果时显示同一条本地化说明，其它失败显示「新建目标失败」。
    见[手机模型组读取](../../apps/mobile/src/session/hostModelGroups.ts)和
    [桌面新建目标](../../apps/desktop/src/renderer/components/new-chat/NewGoalDialog.tsx)。
-   用合成被控端回执和真实界面验证提示，尚未连接真实云端复测这两个拒绝路径。
+   2026-11-29（UTC）在运行 main `d7ff3ece68` 的云主机上实机验证：桌面在云端任务中新建目标时
+   明确提示暂不支持，只读核对确认云端未写入目标。手机在同一云主机上新建并运行任务、打开模型列表，
+   并在冷启动后重新打开任务，均通过。手机验收使用原生指纹匹配的开发包。
+   手机 `model-groups:get` 的旧端拒绝分支由本地夹具覆盖，云端当前包无法触发。
 7. **设备名（手动改名已验收，新开通实例待验收）。** 2026-11-29 在正式服务端手动改名后，
    重启云端服务名字仍保留。开通方应在启用云端 Host 前，把用户开通时起的名字写入
    镜像的设备名配置文件；用户在设备设置里手动改过的名字始终优先。没有开通名时，Host 沿用
@@ -157,6 +189,12 @@ Linux 验收时，在客户端现有 Agent 入口选择目标云端设备，新�
     对端重新建链时恢复定向补发。清理日志记录触发通道、积压通道计数和链路发送状态。
     macOS 自用验收中的重复告警在重启后消失，存量日志无法逐条确定当时的触发通道，尚待实际环境复验。
     见 [Device Link 发送路径](../../packages/device-link/src/client.ts)。
+10. **Agent 跨电脑查看和调整云端任务运行设置。** 桌面 Agent 经 `cindy_helper` 查询同账号云端任务时，
+    云端任务交接通道尚未声明 `sessionControlVersion`。`get_session_runtime`、`set_session_runtime`、
+    队列管理等会话控制动作都会在能力检查时返回 `REMOTE_UNSUPPORTED`。这会限制 Agent 查询有效运行路线或调整远端任务设置，
+    包括 Orca Worker 的执行任务。Orca 的创建、派活、回报、归档，以及从团队列表查看 Worker 模型，
+    均走各自已有的流程。云端 Agent 本机工具的装配缺口另见[个人版迁移放行表](personal-migration-release-table.md)第 22b 行。
+    通用通道见[跨电脑任务运行控制](../dev-rules/protocol-compatibility/cross-computer-task-action-receipt.md#跨电脑任务运行控制队列管理与订阅用量2026-11-28)。
 
 ## 从源码验收时的准备
 

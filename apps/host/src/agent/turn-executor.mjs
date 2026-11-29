@@ -88,7 +88,8 @@ export function createTurnExecutor(deps) {
   const bindings = new Map();
   const wireNotes = createWireNoteMemory();
   const log = createLogger('host-input');
-  const assertHostTaskExecutionSupported = facts => assertSupported(facts, Boolean(deps.getOrca?.()));
+  const assertHostTaskExecutionSupported = facts =>
+    assertSupported(facts, Boolean(deps.getOrca?.()), facts.companionReady === true);
   // Context recovery of a terminal error (context-recovery.ts); without a recovery factory the
   // listener behaves as before.
   const recovery = deps.getRecoveryRollover ? createHostContextRecovery({ getRollover: deps.getRecoveryRollover,
@@ -365,7 +366,17 @@ export function createTurnExecutor(deps) {
     turn.silentStopPending = false;
     if (turn.resumeOf !== undefined) deps.resumeAnswered?.(sessionId, turn.resumeOf);
     void finish(sessionId, turn).then(() => {
-      silentStopSettled.emit('task:' + sessionId, sessionId, reason);
+      if (deps.isCurrent()) {
+        // A failing subscriber must not block the other subscribers or the receipt.
+        // If once subscribers are added, use rawListeners() so their wrappers remove themselves.
+        for (const listener of silentStopSettled.listeners('task:' + sessionId)) {
+          try {
+            listener.call(silentStopSettled, sessionId, reason);
+          } catch {
+            log.warn('Silent-stop settlement listener failed');
+          }
+        }
+      }
       // A turn the owner boundary interrupted gets no receipt from here (/api/chat ends on the boundary's).
       if (reason === 'exhausted' || turn.abortRequested || turn.interruptedByShutdown
         || typeof turn.clientId !== 'string' || !deps.isCurrent()) return;
@@ -1402,6 +1413,15 @@ export function createTurnExecutor(deps) {
       })();
       try { await turn.preparing; }
       catch (error) { turn.running = false; throw error; }
+      // A failed Session.send rolls back its reserved generation. Compare our
+      // captured record instead of the Session's live generation after the send.
+      return async () => {
+        if (turns.get(id) !== turn || turn.session !== session || turn.generation !== generation
+          || !turn.running || turn.terminal) return;
+        const live = deps.getMaker()?.getSession(id);
+        if (live && live !== session) return;
+        await finish(id, turn);
+      };
     },
     steer,
     readExecutionSession,

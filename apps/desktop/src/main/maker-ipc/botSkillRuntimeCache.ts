@@ -37,6 +37,19 @@ function discard(root: string, entry: Entry) {
   entry.revision++;
 }
 
+/** After the owner runtime has drained, close its watches before releasing the profile. */
+export async function disposeBotSkillRuntimeCache(): Promise<number> {
+  const closures: Promise<void>[] = [];
+  for (const [root, entry] of entries) {
+    for (const watcher of entry.watchers) {
+      closures.push(new Promise<void>(resolve => watcher.once('close', resolve)));
+    }
+    discard(root, entry);
+  }
+  await Promise.all(closures);
+  return closures.length;
+}
+
 /** Constant-size directory identity checks also detect delete/recreate and moves. */
 async function sourceStamp(root: string, shelves: string[]): Promise<string> {
   const parent = await fs.stat(root).catch(() => null);

@@ -326,6 +326,53 @@ test('the Host cindy_helper serves the desktop product help to agents', async ()
   } finally { await agent.close(); service.close(); confirmations.close(); clearCurrentDbClient(database); sqlite.close(); }
 });
 
+// Test value (engineering-conventions §3.2): release-table 22b. The actual
+// Host cindy_helper provider must route a local Agent's runtime get/set through
+// the same control service used by Device Link. Without the assembly these two
+// calls fail with UNSUPPORTED_CAPABILITY before reaching the service.
+test('the Host cindy_helper uses its local session control service for runtime get and set', async () => {
+  const sqlite = new Database(':memory:');
+  for (const table of [sessions, botSessionLinks, botProfiles]) {
+    sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table)).map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
+  }
+  sqlite.exec("INSERT INTO sessions(id,title,source,status,created_at,updated_at) VALUES ('task','Task','desktop','active',1,1)");
+  const database = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
+  setCurrentDbClient(database, 'owner');
+  const confirmations = createHostConfirmations({ current: () => true });
+  const profile = { agentKind: 'pi', model: 'fixture', providerId: null, agentDeviceId: null, effort: null, fastMode: false };
+  const calls = [];
+  const sessionControl = {
+    getSessionRuntime: async params => {
+      calls.push(['get', params]);
+      return { ok: true, runtime: { sessionId: 'task', phase: 'waiting', recordStatus: 'active',
+        source: 'persisted', attention: false, workflow: null, turnGeneration: null,
+        startedAtMs: null, lastActivityAtMs: null, currentActionSummary: null,
+        gracefulStopState: 'none', runtimeGeneration: 0, baselineProfile: profile, effectiveProfile: profile,
+        pendingMutation: null, fallbackEnabled: false } };
+    },
+    setSessionRuntime: async params => {
+      calls.push(['set', params]);
+      return { ok: true, status: 'applied', generation: 1, effectiveProfile: { ...profile, model: params.patch.model }, pendingMutation: null };
+    },
+  };
+  const service = createHostToolService({ profileDir: '/fixture', ownerId: 'owner', current: () => true,
+    owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }), getGhost: () => null,
+    getSession: () => undefined, confirmations, t: key => key, sessionControl,
+    taskActions: { input: () => ({ key: 'owner-turn', ownerInput: true, boundary: 'fixture' }) } });
+  const agent = service.providers.find(p => p.name === 'cindy_helper').toHostTools({ agentKind: 'pi', workingDir: '', sessionId: 'task' });
+  const body = result => JSON.parse(result.content.find(item => item.type === 'text').text);
+  try {
+    const read = body(await agent.call('get_session_runtime', {}));
+    assert.equal(read.ok, true, JSON.stringify(read));
+    assert.equal(read.effective.model, 'fixture');
+    const write = body(await agent.call('set_session_runtime', { model: 'next', expected_generation: 0 }));
+    assert.equal(write.ok, true, JSON.stringify(write));
+    assert.equal(write.effective.model, 'next');
+    assert.deepEqual(calls.map(([kind, params]) => [kind, params.targetSessionId]), [['get', 'task'], ['set', 'task']]);
+    assert.equal(calls[1][1].expectedGeneration, 0);
+  } finally { await agent.close(); service.close(); confirmations.close(); clearCurrentDbClient(database); sqlite.close(); }
+});
+
 // Integration: the Node provider previously exposed no project callbacks. Exercise
 // its actual MCP dispatch, shared core, isolated SQLite and temporary directories;
 // no Electron shim, credentials, Git service or real user paths are involved.
