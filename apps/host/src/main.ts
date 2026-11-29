@@ -97,6 +97,7 @@ import { configureHostOwner, readClaudeSubscriptionState } from './agent/claude-
 import { attachAgentsToMakerMemory, type createHostMemoryManager } from './agent/memory.mjs';
 import { createHostAgentGraph } from './agent/runtime.js';
 import { createHostReviewContextResolver } from './agent/review-context.js';
+import { createOrcaWorkerApprovalContext, readOrcaWorkerApprovalInput } from '../../desktop/src/main/maker-ipc/orcaWorkerApprovalContext.js';
 import { createHostGitSnapshot, type HostGitSnapshot } from './agent/git-snapshot.js';
 import { removeTurnChangeSetsForSession } from '../../desktop/src/main/turn-change-set/store.js';
 import { removeSessionModelInterface } from '../../desktop/src/main/maker-host/session-model-interface.js';
@@ -1022,8 +1023,18 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   });
   await ownerOrca.initialize();
   orca = ownerOrca;
+  const orcaWorkerApproval = createOrcaWorkerApprovalContext({
+    readInput: id => readOrcaWorkerApprovalInput(
+      toolOwnerCurrent() && inputQueue.canSettleTurnControls() && inputQueue.isActiveInputAccountScoped(id)
+        ? getCurrentDbClientSnapshot() : null,
+      agentGraph?.maker.getSession(id),
+      inputQueue.acceptedInputProvenance(id), inputQueue.activeInputClientIds(id),
+    ),
+    captureTargetScope: () => deviceLink?.captureOrcaCatalogAuthority() ?? (() => null),
+  });
   const orcaMcp = createHostOrcaMcp({
     orca: ownerOrca,
+    approval: orcaWorkerApproval,
     getMaker: () => { if (!agentGraph) throw new Error('Agent runtime is unavailable'); return agentGraph.maker; },
     readProviderViews: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
     selection: runtimeSelection,
@@ -1287,6 +1298,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     // The desktop's Auto-review authorization context (review-context.ts).
     agentGraph.autoReview.setContextResolver(createHostReviewContextResolver({
       acceptedInput: (id: string) => inputQueue.acceptedInputProvenance(id),
+      orcaWorkerApproval,
     }));
     attachAgentsToMakerMemory(makerMemory, agentGraph.instances);
     // Every runtime close of a task, whichever path closed it (idle release, engine switch, rebuild,

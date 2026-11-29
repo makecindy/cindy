@@ -1,4 +1,4 @@
-import type { OrcaExecutionDeviceView } from '@cindy/device-link';
+import type { OrcaExecutionDirectory } from './orcaRemoteWorkers.js';
 import type { EngineKind } from '@cindy/maker-core';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import type { WorkerOwnedWorktree } from '../../shared/orca-worker-project';
@@ -239,8 +239,9 @@ async function findDiagnosticWorker(
 export async function getOrcaWorkspaceInfoReadOnly(
   deps: OrcaDiagnosticsDeps,
   leadSessionId: string,
-  listExecutionDevices?: () => Promise<OrcaExecutionDeviceView[]>,
-): Promise<OrcaDiagnosticResult<{
+  listExecutionDirectory?: () => Promise<OrcaExecutionDirectory>,
+): Promise<{
+  ok: true;
   workflow: {
     workflow_id: string;
     lead_session_id: string;
@@ -249,13 +250,16 @@ export async function getOrcaWorkspaceInfoReadOnly(
   ui_capacity: number;
   worker_count: number;
   workers: OrcaWorkerSummary[];
+  executionDirectoryAuthoritative?: true;
   execution_devices?: Array<{ device_id: string; name: string; platform: string | null; supported: boolean }>;
-}>> {
+}> {
   const active = await deps.readActiveTeam(leadSessionId);
   const workers = active ? await readDiagnosticWorkers(deps, leadSessionId) : [];
   // The directory is only used to choose an execution device. A failed probe
   // does not hide the team or its diagnostic state.
-  const devices = listExecutionDevices ? await listExecutionDevices().catch(() => []) : undefined;
+  const directory = listExecutionDirectory
+    ? await listExecutionDirectory().catch(() => ({ devices: [], authoritative: false }))
+    : undefined;
   return {
     ok: true,
     workflow: active ? {
@@ -266,7 +270,8 @@ export async function getOrcaWorkspaceInfoReadOnly(
     ui_capacity: 1,
     worker_count: workers.length,
     workers,
-    ...(devices ? { execution_devices: devices.map(device => ({
+    ...(directory?.authoritative ? { executionDirectoryAuthoritative: true } : {}),
+    ...(directory ? { execution_devices: directory.devices.map(device => ({
       device_id: device.deviceId,
       name: device.name,
       platform: device.platform,

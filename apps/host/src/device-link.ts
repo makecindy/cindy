@@ -37,6 +37,7 @@ import { RemoteResourceRegistry, RemoteResourceRegistryError, type RemoteResourc
 import { toLegacyUsdModelPricing } from '../../desktop/src/main/maker-ipc/usageHandlers.js';
 import { createDeviceLinkSettingsStore } from '../../desktop/src/main/device-link/settings-store.js';
 import { createRemoteControlAccess } from '../../desktop/src/main/device-link/remoteControlAccessCore.js';
+import { createOrcaCatalogAuthority } from '../../desktop/src/main/device-link/orcaCatalogAuthority.js';
 import { createAvailabilityPolicy } from '../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.js';
 import * as botBoundary from '../../desktop/src/main/device-link/remoteBotSessionBoundary.js';
 import * as sharedTasks from '../../desktop/src/main/device-link/sharedTaskDispatch.js';
@@ -1251,6 +1252,11 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   let compatibilityIssue: string | null = null;
   const compatibility: { watch: ((cb: (value: { kind: string } | null) => void) => () => void) | null } = { watch: null };
   const client: PeerLinks = agentNet ? agentNetClient(agentNet) : new DeviceLinkClient(relayOptions);
+  const orcaCatalogAuthority = createOrcaCatalogAuthority({
+    readClient: () => current() ? client : null,
+    targetAllowed: deviceId => deps.canRegister() && deviceId !== client.getSelfDeviceId() &&
+      !settings.readDeviceLinkSettings().disabledControlDeviceIds.includes(deviceId),
+  });
   /**
    * The same assembly as the Desktop (apps/desktop/src/main/device-link/index.ts): while Agent-Net is on, the main
    * connection is this Host's Agent-Net node and devices that are not on Agent-Net keep reaching it over the Device Link
@@ -1575,6 +1581,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   // only that file); runs whether or not remote control is on, since off means the file must be empty.
   void sshAccess?.activate();
   return {
+    captureOrcaCatalogAuthority: orcaCatalogAuthority.capture,
     async listAccountDevices(): Promise<{ devices: DeviceLinkDeviceView[] }> {
       assertCurrent();
       if (!deps.canRegister() || !deps.listAccountDeviceViews)

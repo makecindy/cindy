@@ -22,11 +22,13 @@ import { buildLocalProviderRoutingContext, localAvailableModels } from '../../..
 import { pluginEngineDescriptors } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { markKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.js';
 import { getSessionRuntimeControlSnapshot } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.js';
+import type { OrcaWorkerApprovalContext } from '../../../desktop/src/main/maker-ipc/orcaWorkerApprovalContext.js';
 import type { HostOrca } from './orca.js';
 import type { createHostRuntimeSelection } from './runtime-selection.js';
 
 interface OrcaMcpPorts {
   orca: HostOrca;
+  approval?: OrcaWorkerApprovalContext;
   getMaker(): Maker;
   readProviderViews(): Promise<ProviderView[]>;
   selection: Pick<ReturnType<typeof createHostRuntimeSelection>, 'setOrcaWorkerRuntime'>;
@@ -160,10 +162,8 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
               context.availability[kind], context.resolveDefaultProviderIdForModel, kind)])),
         };
       }),
-    getWorkspaceInfo: ({ leadSessionId }) => fromLead(leadSessionId, async () => {
-      const result = await getOrcaWorkspaceInfoReadOnly(diagnostics, leadSessionId, orca.remoteWorkers.listExecutionDevices);
-      return result.ok ? result : { ...result, errorCode: 'INTERNAL' as const };
-    }),
+    getWorkspaceInfo: ({ leadSessionId }) => fromLead(leadSessionId,
+      () => getOrcaWorkspaceInfoReadOnly(diagnostics, leadSessionId, orca.remoteWorkers.listExecutionDirectory)),
     getWorkerStatus: ({ leadSessionId, workerId }) =>
       fromLead(leadSessionId, () => getOrcaWorkerDiagnosticStatusReadOnly(diagnostics, leadSessionId, workerId)),
     readWorker: ({ leadSessionId, workerId }) =>
@@ -203,5 +203,5 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
     },
   });
   orca.bindRestoredReportAcceptance(bridge.prepareLeadReportAcceptance);
-  return { deps, bridge };
+  return { deps: { ...deps, ...ports.approval?.catalogLookups(deps) }, bridge };
 }
