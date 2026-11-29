@@ -2046,6 +2046,9 @@ export class AcpSession {
 
     let autoReviewDecision: AutoReviewDecision | undefined;
     if (inAutoReview || hostAutoApprove) {
+      // Path normalization awaits realpath. A directory grant revoked during that
+      // await must not be paired with the old writable roots and a new generation.
+      const normalizationGeneration = this.directoryGeneration;
       const primaryRoot = this.deviceHostedWorkingDir ?? this.cwd;
       const reviewInput = (mcpTarget && this.getMcpToolApprovalEvidence?.({
         ...mcpTarget,
@@ -2062,6 +2065,7 @@ export class AcpSession {
         deviceHosted: this.deviceHostedWorkingDir !== undefined,
       });
       if (signal.aborted || this.closing || this.turn?.cancelTimer) return { outcome: 'cancelled' };
+      if (normalizationGeneration !== this.directoryGeneration) return rejectDecision();
 
       const actionToReview = turnPolicyForcePrompt || nonOwnerImAction
         ? toolAutoReviewAction(toolName, reviewInput, undefined, normalizedAction)

@@ -520,7 +520,8 @@ export function getAutoReviewActionTextLength(action: ReviewableAction): number 
       return (action.path?.length ?? 0) + (action.resolvedPath?.length ?? 0)
         + (action.resolvedWritableRoots?.reduce((total, root) => total + root.length, 0) ?? 0);
     case 'network':
-      return (action.target?.length ?? 0) + (action.operation?.length ?? 0);
+      return (action.target?.length ?? 0) + (action.operation?.length ?? 0)
+        + (action.request?.length ?? 0);
     case 'other':
       return action.description?.length ?? 0;
     default:

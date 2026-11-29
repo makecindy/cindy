@@ -289,6 +289,9 @@ export async function normalizeAcpToolCallForAutoReview(
         kind: 'network',
         target,
         ...(operation ? { operation } : {}),
+        // Keep the destination separate for deterministic SSRF checks while giving
+        // the reviewer the method, headers, and body of the actual ACP request.
+        ...(rawInput !== undefined ? { request: JSON.stringify(rawInput) } : {}),
       };
     }
     if (inputRecord && Object.keys(inputRecord).length > 0) {

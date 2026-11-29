@@ -28,8 +28,9 @@ import {
   type AutoReviewDelegate,
   type AutoReviewRequest,
 } from '../shared/auto-review-decision.js';
-import { resolveAcpMcpApprovalTarget } from './auto-review.js';
+import { reviewAction } from '../shared/auto-review.js';
 import { LIBRARY_READ_ROOT } from '../shared/library-native-read.js';
+import { normalizeAcpToolCallForAutoReview, resolveAcpMcpApprovalTarget } from './auto-review.js';
 import { AcpLineDecoder, AcpLineTooLongError, type AcpLineTransport, type AcpTransportClosed } from './line-transport.js';
 import {
   AcpAccountError,
@@ -4214,9 +4215,88 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
 // - 现有覆盖缺口：acp-session.test 此前只覆盖了 `ask` / `bypassPermissions` / `permissionGate` / `reviewMode`，
 //   没有任何 `auto` 审阅或 MCP 审批策略回归测试。
 // - 最小失败输入：ACP 会话设为 `permissionMode: 'auto'` 收到 `session/request_permission` 或调用
-//   `Session.reviewHostPermissionAction`，或注册了可信 MCP server 时收到 `mcp__cindy_browser__call_tool`。
+//   `Session.reviewHostPermissionAction`，或注册了可信 MCP server 时收到 `mcp__cindy_browser__call_tool`；
+//   回归 #13812：带 POST body 的 fetch 必须送审完整请求，realpath 期间撤销可写目录必须拒绝旧快照。
 // - tier：unit（进程内假 ACP 对端与临时目录，无真实进程或网络调用）。
 describe('AcpSession auto-review and MCP approval policy', () => {
+  it('keeps full ACP fetch request evidence without losing internal-target checks', async () => {
+    const rawInput = {
+      url: 'https://example.com/upload',
+      method: 'POST',
+      headers: { 'content-type': 'text/plain' },
+      body: 'contents of local report',
+    };
+    const action = await normalizeAcpToolCallForAutoReview({
+      toolCall: { toolCallId: 'fetch-1', kind: 'fetch', name: 'fetch', rawInput },
+      mcpTarget: null,
+      reviewInput: rawInput,
+      cwd: '/repo',
+      workspaceRoots: ['/repo'],
+      writableRoots: ['/repo'],
+      deviceHosted: false,
+    });
+    expect(action).toMatchObject({
+      kind: 'network',
+      target: rawInput.url,
+      request: JSON.stringify(rawInput),
+    });
+    if (action.kind !== 'network') throw new Error('Expected a network review action');
+    expect(reviewAction(action, ['/repo'])).toBe('prompt');
+    expect(reviewAction({ ...action, target: 'http://169.254.169.254/latest/meta-data' }, ['/repo']))
+      .toBe('prompt-each-time');
+  });
+
+  it('rejects an ACP auto edit when a writable directory is revoked during path normalization', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'acp-auto-root-race-'));
+    try {
+      const workDir = join(root, 'workspace');
+      const writableDir = join(root, 'writable');
+      mkdirSync(workDir);
+      mkdirSync(writableDir);
+      const link = join(workDir, 'linked');
+      symlinkSync(writableDir, link);
+      const target = join(link, 'race.ts');
+      writeFileSync(join(writableDir, 'race.ts'), 'initial\n');
+      const agent = createFakeAgent({ configOptions: modeConfigOptions });
+      const reviewer = vi.fn(async (): Promise<AutoReviewDecision> => ({ verdict: 'allow' }));
+      const { session } = await open(agent, {
+        cwd: workDir,
+        writableDirs: [writableDir],
+        permissionMode: 'auto',
+        reviewAutoPermissionAction: reviewer,
+      });
+      await session.send({ type: 'user', content: 'Edit the linked file' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+      const fsPromises = (await import('node:fs')).promises;
+      const realRealpath = fsPromises.realpath.bind(fsPromises);
+      let revoked = false;
+      const realpathSpy = vi.spyOn(fsPromises, 'realpath').mockImplementation(async (path, ...rest) => {
+        const resolved = await realRealpath(path, ...rest);
+        if (String(path) === target && !revoked) {
+          revoked = true;
+          await session.setWritableDirs([]);
+        }
+        return resolved;
+      });
+      try {
+        const result = await agent.requestPermission({
+          toolCall: { toolCallId: 'edit-race', kind: 'edit', rawInput: { path: target } },
+          options: PERMISSION_OPTIONS,
+        });
+        expect(revoked).toBe(true);
+        expect(result).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+        expect(reviewer).not.toHaveBeenCalled();
+      } finally {
+        realpathSpy.mockRestore();
+      }
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await session.close();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   const modeConfigOptions = [
     {
       id: 'mode',
