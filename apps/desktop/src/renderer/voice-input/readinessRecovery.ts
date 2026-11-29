@@ -13,7 +13,7 @@ export type VoiceInputReadinessRecovery = {
 };
 
 type VoiceInputReadinessLike = {
-  auth: 'api-key' | 'codex';
+  auth: 'api-key' | 'codex' | 'local';
   provider: string;
   failureReason?: 'custom-asr-config-missing' | 'custom-asr-key-missing' | 'codex-realtime-unsupported';
 };

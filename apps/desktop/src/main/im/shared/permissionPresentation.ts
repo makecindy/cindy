@@ -1,4 +1,4 @@
-import { imText } from './imText';
+import { imText } from './imText.desktop';
 import type { InteractionDecision } from '@cindy/maker-core';
 import type { InteractiveCardSpec } from '@cindy/im';
 import {
