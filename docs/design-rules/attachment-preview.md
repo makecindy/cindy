@@ -1,5 +1,8 @@
 # 附件预览视觉与交互
 
+> **读取时机**：改动附件、文件预览窗口的外壳、顶栏或类型工具栏之前
+> **适用路径**：`apps/desktop/src/renderer/components/chat/ImageLightbox.tsx`、`apps/desktop/src/renderer/components/chat/TextLightbox.tsx`、`apps/desktop/src/renderer/features/cc-agent/workdir-browse/FileBodyView.tsx`、`apps/desktop/src/renderer/features/cc-agent/workdir-browse/PdfPreview.tsx`、`apps/mobile/src/session/PreviewChrome.tsx`、`apps/mobile/src/session/PreviewNativeChrome.ios.tsx`、`apps/mobile/src/session/PdfDocumentPreview.tsx`、`apps/mobile/src/session/pdfWebViewHtml.ts`
+
 依据 `DESIGN.md` §2 语义颜色、§3 字体、§4 Buttons / Dialog & Modal、§5 布局，以及 `design-governance.md` §13 点击目标。此文补充附件预览的固定结构，不创建另一套主题。
 
 ## 呈现方式（用户定稿 2026-11-03）

@@ -2,6 +2,8 @@
 
 > `DESIGN.md` 专题，规范效力相同。文中未注明文档的 `§N` 均指 [DESIGN.md](./DESIGN.md)。
 > 动效参数只在[开始引导](./first-run-guide.md#get-started-guide-entrance)「Get-started guide entrance」登记，本文不重复数值。
+> **读取时机**：新增或修改「第一次用到某个功能时」弹出的介绍页之前
+> **适用路径**：`apps/desktop/src/renderer/components/feature-intro/**`、`apps/desktop/src/renderer/features/cc-agent/sidebar/TaskInboxIntro.tsx`、`apps/desktop/src/renderer/features/cc-agent/sidebar/ProjectIntro.tsx`
 
 用户第一次用到某个功能时，弹出一页介绍：一个标识、一句标题、一句话说明、三张各带一段小动画的
 卡片，和一个开始按钮。它来自新装 Cindy 的开始引导欢迎页（2026-11-11 定稿），2026-11-18 用户

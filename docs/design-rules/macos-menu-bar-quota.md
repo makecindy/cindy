@@ -1,6 +1,8 @@
 # macOS 菜单栏额度面板
 
 > 迁自 `DESIGN.md` §4，规范效力不变。文中未注明文档的 `§N` 均指 [DESIGN.md](./DESIGN.md)。
+> **读取时机**：改动 macOS 菜单栏额度面板、Windows 托盘额度卡、手机抽屉用量卡的液柱或手机桌面用量小组件之前
+> **适用路径**：`apps/desktop/native/menubar/**`、`apps/desktop/src/main/menubar/**`、`apps/desktop/src/main/quota-overview/**`、`apps/desktop/src/shared/quotaPanelDesign.ts`、`apps/desktop/src/shared/quotaTray.ts`、`apps/desktop/src/renderer/quota-tray-*.tsx`、`apps/desktop/src/renderer/styles/quota-tray.css`、`apps/mobile/src/widgets/**`、`apps/mobile/plugins/usage-widgets/**`、`apps/mobile/modules/cindy-usage-widgets/**`、`packages/maker-shared/src/quotaLevel.ts`
 
 ### macOS menu bar quota panel (owner-approved v6 prototype, 2026-10-11)
 
