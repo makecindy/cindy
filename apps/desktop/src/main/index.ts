@@ -116,8 +116,6 @@ ensureSystemBinPathForMachineId();
 import { stripSensitiveAnthropicEnv } from '@cindy/maker-core';
 import { stripAnthropicEnvPreservingImportDirectory } from './provider-import/local/sourceEnvironment.js';
 
-import './localDb/orcaTeamStore.desktop.js';
-
 // device-link 远程控制:必须在任何 ipcMain.handle 调用之前 monkey-patch,
 // 才能捕获到全量 channel → handler 映射(供被控端 dispatch 远程 invoke)。
 // import 在 ESM 里被 hoist,patch 在 bootstrap-electron 动态 import(其内部注册

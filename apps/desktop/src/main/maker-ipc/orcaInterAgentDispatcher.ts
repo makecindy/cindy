@@ -138,6 +138,7 @@ export type OrcaInterAgentSendToSessionInternalResult =
         | 'LEAD_NOT_SUPPORTED'
         // create + useWorktree 专用;dispatcher 恒走 jump,不会收到,仅为镜像 register.ts 联合形状。
         | 'WORKTREE_UNAVAILABLE'
+        | 'DELIVERY_UNKNOWN'
         | 'INTERNAL';
       message: string;
     };
@@ -682,6 +683,15 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         if (deps.useHostSendTransaction && result.errorCode === 'BUSY') {
           // The adapter only returns BUSY for a refusal before the message write.
           return enqueueQueuedMessage('orca inter-agent message queued after SESSION_RUNNING race');
+        }
+        if (result.errorCode === 'DELIVERY_UNKNOWN') {
+          // Once the Host starts the input write, the target's completion may
+          // already be in flight. Keep the accepted Worker state for its report.
+          if (acceptedDidRun) await runAcceptedCallback(params.onAcceptedCommit, params.targetSessionId, clientId, log);
+          return { ok: false, dispatchOutcome: {
+            kind: 'host-send', accepted: false, code: 'DELIVERY_UNKNOWN', message: result.message,
+            source: params.meta.source, context: params.meta.context,
+          } };
         }
         return failureResult({
           ...createHostSendFailure(result.errorCode === 'BUSY' ? 'SESSION_RUNNING' : 'SEND_FAILED', result.message),

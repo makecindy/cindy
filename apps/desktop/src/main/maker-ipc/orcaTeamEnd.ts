@@ -73,12 +73,12 @@ export function createOrcaTeamEnd<RecycleScope>(ports: OrcaTeamEndPorts<RecycleS
 
     const workers = await listWorkersByLead(leadSessionId);
     const activeWorkers = workers.filter((w) => w.teamId === team.id);
-    await assertCurrent?.();
     // 先取消尚未落地的后台预热：关闭流程不等待 sendToSession 锁，若不取消，等锁中或
     // 冷启动中的 resume 会在归档之后把 worker 重新拉活（review P1）。
     for (const w of workers) {
       cancelWorkerResume(w.sessionId);
     }
+    await assertCurrent?.();
     const stopWorkers = async () => {
       for (const w of activeWorkers) {
         await assertCurrent?.();

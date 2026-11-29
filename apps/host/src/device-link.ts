@@ -489,6 +489,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   }
   deps.getOrca?.()?.register({
     handle(channel, handler) {
+      const readOnly = channel === MAKER_INVOKE.WORKER_LIST || channel.startsWith('local-db:orca-workflows:');
       registry.register(channel, async args => {
         const caller = getDeviceLinkInvokeContext();
         if (!caller || caller.sharedTask) throwIpcError('PERMISSION_DENIED', 'Same-account controller required');
@@ -497,7 +498,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         const deviceGeneration = access.deviceAccessGeneration(peer);
         const assertAccess = () => {
           assertPeerAccess(peer);
-          refuseWhileHeld();
+          if (!readOnly) refuseWhileHeld();
           if (access.remoteControlAccessGeneration() !== generation || access.deviceAccessGeneration(peer) !== deviceGeneration)
             throwIpcError('PERMISSION_DENIED', 'Remote control authorization changed');
         };

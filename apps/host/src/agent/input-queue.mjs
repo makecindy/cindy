@@ -901,6 +901,7 @@ export function createInputQueue(deps) {
       },
       settleAndWake, retryTurnSettlement,
       canSettleTurnControls: () => !ownerStopping && !closing && profileHold === null,
+      restoreOrcaReportQueue: id => command(id, () => {}),
       async dispose(canRetryPersistence) {
         // Report the initial drain failure before retrying history on a later clear scan.
         const retry = closing ? canRetryPersistence : undefined;

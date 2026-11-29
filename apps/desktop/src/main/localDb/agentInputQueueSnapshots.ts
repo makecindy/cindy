@@ -13,7 +13,6 @@
 
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
-import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import type { InputDeliveryReceipt } from '@cindy/device-link';
 
 import { getDbClient, getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from './client/current';
@@ -435,8 +434,7 @@ export function isRestorableQueuedMessage(value: unknown): value is AgentInputQu
     !!msg.createOpts && typeof msg.createOpts === 'object' &&
     (msg.createOpts.agentKind === 'claude-code' ||
       msg.createOpts.agentKind === 'codex' ||
-      msg.createOpts.agentKind === 'pi' ||
-      (msg.createOpts.agentKind === 'acp' && !!pluginEngineKeyFromProviderId(msg.createOpts.providerId)))
+      msg.createOpts.agentKind === 'pi')
   );
 }
 

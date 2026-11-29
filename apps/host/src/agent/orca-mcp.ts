@@ -79,7 +79,7 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
     startTeam: ({ leadSessionId, workerPermissionMode }) => fromLead(leadSessionId, () => orca.startTeam(leadSessionId, workerPermissionMode)),
     createWorker: params => fromLead(params.leadSessionId, async () => {
       orca.assertLocalWorkerOptions(params);
-      return orca.lifecycle.createWorker({ ...params, executionDeviceId: undefined, useCreationPrefs: true });
+      return orca.createWorker({ ...params, useCreationPrefs: true });
     }),
     listWorkers: ({ leadSessionId }) => fromLead(leadSessionId, async () => ({
       ok: true as const,

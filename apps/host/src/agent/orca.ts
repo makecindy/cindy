@@ -13,6 +13,7 @@ import type { AgentInputQueuedMessage } from '../../../desktop/src/shared/agentI
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { resolveOrcaWorkerPermissionMode } from '../../../desktop/src/shared/orca-worker-permission-mode.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import { listQueuedOrcaReportSessionIds } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
 import { isManagedDialogueWorkspace } from '../../../desktop/src/main/localDb/dialogueWorkspace.js';
 import { getSessionRowSnapshotStrict } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
 import * as store from '../../../desktop/src/main/localDb/orcaTeamStore.js';
@@ -28,7 +29,7 @@ import { createOrcaTeamEnd } from '../../../desktop/src/main/maker-ipc/orcaTeamE
 import { createOrcaLifecycleService, ORCA_WORKER_READY_MESSAGE } from '../../../desktop/src/main/maker-ipc/orcaLifecycleService.js';
 import { createOrcaWorkerReportQueue } from '../../../desktop/src/main/maker-ipc/orcaWorkerReportQueue.js';
 import { createOrcaInterAgentDispatcher, type DispatchOrcaInterAgentMessageResult } from '../../../desktop/src/main/maker-ipc/orcaInterAgentDispatcher.js';
-import { hasCurrentOrcaReportMembers } from '../../../desktop/src/main/maker-ipc/orcaReportRestore.js';
+import { hasCurrentOrcaReportMembers, readOrcaReportMembers } from '../../../desktop/src/main/maker-ipc/orcaReportRestore.js';
 import { resolveOrcaImageAttachment } from '../../../desktop/src/main/maker-ipc/orcaImageAttachmentsCore.js';
 import { createGhostAttachmentResolver } from '../../../desktop/src/main/mcp-integrations/ghostAttachmentResolveCore.js';
 import { createImageCacheStore } from '../../../desktop/src/main/imageCacheStore.js';
@@ -84,7 +85,7 @@ interface HostOrcaPorts {
   current(): boolean;
   getMaker(): Maker | undefined;
   input: InputQueue;
-  selection: Pick<ReturnType<typeof createHostRuntimeSelection>, 'admitLocalRoute' | 'assertReviewSettingsUnlocked'>;
+  selection: Pick<ReturnType<typeof createHostRuntimeSelection>, 'admitLocalRoute' | 'assertReviewSettingsUnlocked' | 'pendingSwitches'>;
   modelGroups: ReturnType<typeof createHostModelGroups>['sessionStart'];
   assertProviderExecutionSupported(sessionId: string, providerId?: string | null): void;
   readProviderViews(): Promise<ProviderView[]>;
@@ -92,6 +93,7 @@ interface HostOrcaPorts {
   admitPluginEngine: NonNullable<CreatePorts['admitPluginEngineWorker']>;
   selfDeviceId(): string | null;
   hasConfirmationChannel(sessionId: string): boolean;
+  confirmationTimeoutMs?: number;
   t(key: string): string;
   publish(event: Record<string, unknown>): void;
 }
@@ -100,8 +102,15 @@ export function createHostOrca(ports: HostOrcaPorts) {
   const owner = getCurrentDbClientSnapshot();
   const controllerAuthority = new AsyncLocalStorage<() => void>();
   const agentPreferenceChange = new AsyncLocalStorage<{ confirmedUpgrade: boolean }>();
+  const pendingTeamStarts = new Map<string, { count: number }>();
+  const closingTeams = new Map<string, Promise<{ ok: true }>>();
+  const workerCreations = new Set<Promise<unknown>>();
   let closed = false;
-  const current = () => !closed && !!owner && getCurrentDbClientSnapshot() === owner && ports.current();
+  const ownerDbIsCurrent = () => !!owner && getCurrentDbClientSnapshot() === owner;
+  const current = () => !closed && ownerDbIsCurrent() && ports.current();
+  function assertRollbackStorage() {
+    if (!ownerDbIsCurrent()) throwIpcError('PRECONDITION_FAILED', 'The Worker creation database is no longer open');
+  }
   function assertOwner() {
     if (!current()) throwIpcError('PRECONDITION_FAILED', 'Account changed');
     ports.input.assertOrcaDispatchAllowed();
@@ -128,6 +137,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
     ports.publish({ type: 'orca_worker_changed', sessionId: leadSessionId, leadSessionId });
   const publishCreated = (sessionId: string) => ports.publish({ type: 'session_created', sessionId });
   const confirm = new OrcaWorkerPermissionConfirmBridge({
+    timeoutMs: ports.confirmationTimeoutMs,
     broadcast: (channel, payload) => {
       if (current()) ports.publish({ ...(payload as Record<string, unknown>),
         type: channel === MAKER_PUSH.INTERACTION_REQUEST ? 'interaction_request' : 'interaction_dismissed' });
@@ -190,7 +200,8 @@ export function createHostOrca(ports: HostOrcaPorts) {
     const workerSessionId = row.orcaRole === 'worker' ? id : origin.senderSessionId;
     const leadSessionId = row.orcaRole === 'worker' ? origin.senderSessionId : id;
     const workers = (await store.listWorkersByLead(leadSessionId)).filter(worker => !worker.executionDevice);
-    if (item?.orcaReportDelivery ? !hasCurrentOrcaReportMembers(item, workers)
+    const members = item && readOrcaReportMembers(item);
+    if (item?.orcaReportDelivery ? !members || !hasCurrentOrcaReportMembers(members, workers)
       : !workers.some(worker => worker.sessionId === workerSessionId))
       throwIpcError('PERMISSION_DENIED', 'Collaboration assignment is no longer active');
     assertOwner();
@@ -220,19 +231,20 @@ export function createHostOrca(ports: HostOrcaPorts) {
     return hasRole;
   }
 
+  const hasPendingAgentSwitch = (id: string) => !!ports.selection.pendingSwitches.get(id);
   const resume = createOrcaWorkerResumeScheduler<store.OrcaWorkerRecord>({
     withSessionLock: withSessionRouteLock,
     async resume({ sessionId }, cancelled, assertCurrent) {
-      if (cancelled() || maker().getSession(sessionId)) return false;
+      if (cancelled() || hasPendingAgentSwitch(sessionId) || maker().getSession(sessionId)) return false;
       const opts = await readStartOptions(sessionId);
       await assertCurrent?.();
       assertOwner();
       if (cancelled()) return false;
       try {
-        await ports.input.startPorts().bootstrapSession(opts, () => {
+        await controllerAuthority.exit(() => ports.input.startPorts().bootstrapSession(opts, () => {
           assertOwner();
           if (cancelled()) throw new Error('Worker resume cancelled');
-        }, false, ports.input.profileRouteStartupSignal());
+        }, false, ports.input.profileRouteStartupSignal()));
         await assertCurrent?.();
         assertOwner();
         if (cancelled()) throw new Error('Worker resume cancelled');
@@ -258,7 +270,10 @@ export function createHostOrca(ports: HostOrcaPorts) {
     withSendToSessionLock: withSessionRouteLock,
     steerControlInput: (id, item, expectedTurn) => coordinator().steerControlInput(id, { item }, expectedTurn),
     buildCreateOptsForQueuedSession: readStartOptions,
-    enqueueQueuedMessage: (id, item, own) => ports.input.enqueueOrca(id, item, own, captureAuthority()),
+    enqueueQueuedMessage(id, item, own) {
+      const assertCurrent = captureAuthority();
+      return controllerAuthority.exit(() => ports.input.enqueueOrca(id, item, own, assertCurrent));
+    },
     async reserveNextQueuedMessage(id, item, onReserved, beforeReserve) {
       const assertCurrent = captureAuthority();
       const queue = coordinator();
@@ -266,7 +281,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
       if (!queue.isQueueRestored(id)) throw new Error('Worker input queue is unavailable');
       await beforeReserve?.();
       assertCurrent();
-      return queue.reserveNextInput(id, item, { onReserved }).reserved;
+      return controllerAuthority.exit(() => queue.reserveNextInput(id, item, { onReserved }).reserved);
     },
     useHostSendTransaction: true,
     async sendToSessionInternal(params) {
@@ -277,9 +292,10 @@ export function createHostOrca(ports: HostOrcaPorts) {
       assertCurrent();
       const wasLive = !!maker().getSession(id);
       let writeStarted = false;
-      let result;
+      const unknown = { ok: false as const, errorCode: 'DELIVERY_UNKNOWN' as const,
+        message: 'The message may have arrived. Check the task history and queue before sending again.' };
       try {
-        result = await ports.input.send(id, params.userMessage ?? { type: 'user', content: params.message }, opts, {
+        const result = await controllerAuthority.exit(() => ports.input.send(id, params.userMessage ?? { type: 'user', content: params.message }, opts, {
           assertOrcaAuthority: assertCurrent,
           persistUserMessage: {
             clientId, content: persistedContent, origin, delivery: 'turn',
@@ -287,21 +303,23 @@ export function createHostOrca(ports: HostOrcaPorts) {
             onPersisted: async () => { assertCurrent(); await onAccepted?.(); },
             autoReviewUserText: params.autoReviewUserText,
           },
-        });
+        }));
+        if (result?.kind !== 'session-dispatch' || !result.dispatched) {
+          if (writeStarted) return unknown;
+          return { ok: false, errorCode: result?.code === 'SESSION_RUNNING' ? 'BUSY' : 'INTERNAL',
+            message: result?.message ?? 'Orca message was not accepted' };
+        }
+        const row = await getSessionRowSnapshotStrict(id);
+        return { ok: true, targetSessionId: id, agentKind: opts.agentKind,
+          wakeKind: wasLive ? 'already-active' : 'resumed',
+          targetTitle: row?.title ?? null,
+          targetLastUserSendAt: row?.userSendAt == null ? null : new Date(row.userSendAt).toISOString() };
       } catch (error) {
-        if (!writeStarted && isIpcError(error) && error.code === 'SESSION_RUNNING')
+        if (writeStarted) return unknown;
+        if (isIpcError(error) && error.code === 'SESSION_RUNNING')
           return { ok: false, errorCode: 'BUSY', message: error.message };
         throw error;
       }
-      if (result?.kind !== 'session-dispatch' || !result.dispatched) {
-        return { ok: false, errorCode: !writeStarted && result?.code === 'SESSION_RUNNING' ? 'BUSY' : 'INTERNAL',
-          message: result?.message ?? 'Orca message was not accepted' };
-      }
-      const row = await getSessionRowSnapshotStrict(id);
-      return { ok: true, targetSessionId: id, agentKind: opts.agentKind,
-        wakeKind: wasLive ? 'already-active' : 'resumed',
-        targetTitle: row?.title ?? null,
-        targetLastUserSendAt: row?.userSendAt == null ? null : new Date(row.userSendAt).toISOString() };
     },
     // Live dispatch is owned by the Host send transaction above.
     async createDbMessage() { throw new Error('Orca dispatch must use the send transaction'); },
@@ -398,6 +416,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
     getWorkerLinkByWorkerId: workerId => store.getWorkerLink({ workerId }),
     listWorkersByLead: store.listWorkersByLead,
     getLiveSession: id => maker().getSession(id) ?? null,
+    hasPendingAgentSwitch,
     resumeWorkerSession: async (worker) => {
       const target = (await store.listWorkersByLead(worker.leadSessionId)).find(item => item.id === worker.id);
       if (target) await resume.request(target, { assertCurrent: async () => { assertOwner(); } });
@@ -443,7 +462,10 @@ export function createHostOrca(ports: HostOrcaPorts) {
       const result = await dispatch({ targetSessionId: id, rawContent: message, workerId, reportClientId,
         source: 'worker', senderLabel: 'Worker', autoBridge: true,
         meta: { source: 'maker-ipc/auto-bridge', context: `worker_auto_bridge/${id}/${workerId}` } });
-      return { accepted: result.ok, ...(!result.ok && result.reportRejected ? { reportRejected: true as const } : {}) };
+      if (result.ok) return { accepted: true };
+      if (result.dispatchOutcome.kind === 'host-send' && result.dispatchOutcome.code === 'DELIVERY_UNKNOWN')
+        return { accepted: false, deliveryUnknown: true as const };
+      return { accepted: false, ...(result.reportRejected ? { reportRejected: true as const } : {}) };
     },
     steerStoredQueuedMessage: queueReorder.steerStoredControlMessage,
     moveQueuedMessage: queueReorder.moveStoredControlMessage,
@@ -464,12 +486,12 @@ export function createHostOrca(ports: HostOrcaPorts) {
   });
   async function discardWorkerWorktree(id: string) {
     const meta = getWorkerOwnedWorktree(id);
-    if (!meta || !current()) return;
+    if (!meta || !ownerDbIsCurrent()) return;
     await cancelPrecreatedWorktree(id, { path: meta.path }, {
       canRemove: async () => {
-        if (!current() || ports.getMaker()?.getSession(id)) return false;
+        if (!ownerDbIsCurrent() || ports.getMaker()?.getSession(id)) return false;
         const row = await getSessionRowSnapshotStrict(id);
-        return current() && (!row || row.status === 'archived');
+        return ownerDbIsCurrent() && (!row || row.status === 'archived');
       },
     });
   }
@@ -478,6 +500,11 @@ export function createHostOrca(ports: HostOrcaPorts) {
     const row = await getSessionRowSnapshotStrict(id);
     return row && { ...row, clearedAt: row.clearedAt ?? null,
       permissionMode: row.permissionMode ?? '', planModeEnabled: row.planModeEnabled === true };
+  }
+
+  async function archiveFailedWorker(id: string) {
+    assertRollbackStorage();
+    await store.archiveSingleWorkerSession(id, async () => { assertRollbackStorage(); });
   }
 
   const creation = createOrcaWorkerCreationService({
@@ -531,8 +558,11 @@ export function createHostOrca(ports: HostOrcaPorts) {
       const startToken = opts.modelGroupStart;
       await ports.selection.admitLocalRoute(opts);
       assertCurrent();
-      const session = await maker().createSession(opts, ports.input.profileRouteStartupSignal());
+      const taskMaker = maker();
       try {
+        // Carry the caller's check to the write boundary, but do not let the
+        // Agent's callbacks inherit a controller grant from its creation.
+        const session = await controllerAuthority.exit(() => taskMaker.createSession(opts, ports.input.profileRouteStartupSignal()));
         assertCurrent();
         const worktree = getWorkerOwnedWorktree(id);
         if (worktree) {
@@ -541,11 +571,12 @@ export function createHostOrca(ports: HostOrcaPorts) {
           assertCurrent();
         }
         if (startToken) await ports.modelGroups.attach(session.id, startToken);
-        ports.input.startPorts().bindSession(id, session);
+        controllerAuthority.exit(() => ports.input.startPorts().bindSession(id, session));
         return { session, didInjectOrcaInstructions: true, didInjectProjectContext: false };
       } catch (error) {
-        await ports.getMaker()?.closeSessionIfCurrent(session).catch(() => {});
-        if (current()) await store.archiveSingleWorkerSession(id).catch(() => {});
+        const live = taskMaker.getSession(id);
+        if (live) await taskMaker.closeSessionIfCurrent(live).catch(() => {});
+        await archiveFailedWorker(id).catch(() => {});
         throw error;
       }
     },
@@ -557,7 +588,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
       markKnownOrcaWorkerSession(id);
     },
     closeWorkerSession: id => ports.input.closeRuntime(id),
-    archiveWorkerSession: store.archiveSingleWorkerSession,
+    archiveWorkerSession: archiveFailedWorker,
     forgetWorkerSession: forgetKnownOrcaWorkerSession,
     removeWorker: store.removeWorker,
     dispatchWorkerTask: params => team.dispatchWorkerTask(params),
@@ -604,14 +635,15 @@ export function createHostOrca(ports: HostOrcaPorts) {
       const assertOwnerCurrent = captureAuthority();
       const opts = await readStartOptions(id);
       await assertCurrent?.();
-      const result = await ports.input.send(id, { type: 'user', content: ORCA_WORKER_READY_MESSAGE }, opts, {
+      const result = await controllerAuthority.exit(() => ports.input.send(id, { type: 'user', content: ORCA_WORKER_READY_MESSAGE }, opts, {
         assertOrcaAuthority: assertOwnerCurrent,
-      });
+      }));
       if (result?.kind !== 'session-dispatch' || !result.dispatched) throw new Error('Worker ready turn was not accepted');
     },
     async rollbackCreatedWorker({ workerId, workerSessionId: id }) {
-      if (!current()) return;
+      if (!ownerDbIsCurrent()) return;
       await ports.input.closeRuntime(id).catch(() => {});
+      assertRollbackStorage();
       forgetKnownOrcaWorkerSession(id);
       await store.removeWorker(workerId);
       await discardWorkerWorktree(id);
@@ -619,6 +651,14 @@ export function createHostOrca(ports: HostOrcaPorts) {
     broadcastSessionCreated: publishCreated,
     broadcastOrcaWorkerChanged: publishWorkerChanged,
   });
+
+  function trackCreation<T>(start: () => Promise<T>): Promise<T> {
+    const work = start();
+    workerCreations.add(work);
+    return work.finally(() => { workerCreations.delete(work); });
+  }
+  const createWorker: typeof lifecycle.createWorker = params =>
+    trackCreation(() => lifecycle.createWorker({ ...params, executionDeviceId: undefined }));
 
   const end = createOrcaTeamEnd({
     getActiveTeamByLead: store.getActiveTeamByLead,
@@ -645,9 +685,30 @@ export function createHostOrca(ports: HostOrcaPorts) {
     },
     log,
   });
-  function endTeam(id: string) {
+  function cancelTeamStarts(id: string) {
+    pendingTeamStarts.delete(id);
+    confirm.cleanupForSession(id, 'session_closed');
+  }
+
+  async function endTeam(id: string) {
     const assertCurrent = captureAuthority();
-    return end(id, async () => { assertCurrent(); }, true);
+    const inProgress = closingTeams.get(id);
+    if (inProgress) {
+      const result = await inProgress;
+      assertCurrent();
+      return result;
+    }
+    cancelTeamStarts(id);
+    // Drain a start that already entered its write section. Close Workers only
+    // after releasing the Lead route lock, as their close can settle a report.
+    const finish = withSessionRouteLock(id, async () => { assertCurrent(); })
+      .then(() => end(id, async () => { assertCurrent(); }, true));
+    closingTeams.set(id, finish);
+    try {
+      return await finish;
+    } finally {
+      closingTeams.delete(id);
+    }
   }
 
   const historyGate = createOrcaUiAssignmentHistoryGate({
@@ -672,8 +733,8 @@ export function createHostOrca(ports: HostOrcaPorts) {
   }
   function resumeFocusedWorker(target: store.OrcaWorkerRecord) {
     const assertCurrent = captureAuthority();
-    if (target.status === 'idle') resume.requestInBackground(target, err =>
-      log.warn('Worker focus resume failed', { err: String(err) }), { assertCurrent: async () => { assertCurrent(); } });
+    if (target.status === 'idle') controllerAuthority.exit(() => resume.requestInBackground(target, err =>
+      log.warn('Worker focus resume failed', { err: String(err) }), { assertCurrent: async () => { assertCurrent(); } }));
   }
   function register(registry: IpcHandlerRegistry) {
     registry.handle(MAKER_INVOKE.PLUGINS_GET_STATE, (_event, id, dir, kind) => {
@@ -695,13 +756,13 @@ export function createHostOrca(ports: HostOrcaPorts) {
       assertLead: admitLead,
       async enableOrca(id, opts) {
         const admittedLeadAgentKind = await admitLead(id);
-        const result = await lifecycle.enableTeam({ ...opts, executionDeviceId: undefined, leadSessionId: id, admittedLeadAgentKind });
+        const result = await trackCreation(() => lifecycle.enableTeam({ ...opts, executionDeviceId: undefined, leadSessionId: id, admittedLeadAgentKind }));
         if (!result.ok) throwOrcaServiceFailure(result);
         const { ok: _ok, ...receipt } = result;
         return receipt;
       },
       disableOrca: endTeam,
-      createWorker: params => lifecycle.createWorker({ ...params, executionDeviceId: undefined }),
+      createWorker,
       sendToWorker: team.sendToWorker,
       listWorkersByLead: store.listWorkersByLead,
       async setWorkerFocus(teamId, id) { captureAuthority()(); await store.setWorkerFocus(teamId, id); },
@@ -742,7 +803,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
     }
   }
   return {
-    initialize, register, team, lifecycle, dispatcher, workerReportQueue, admitLead, assertLocalWorkerOptions, switchFocus, endTeam,
+    initialize, register, team, createWorker, dispatcher, workerReportQueue, admitLead, assertLocalWorkerOptions, switchFocus, endTeam,
     getSessionQueueSnapshot: queueTools.getSessionQueueSnapshot,
     bindRestoredReportAcceptance(prepare: typeof restoredReportAcceptance) { restoredReportAcceptance = prepare; },
     captureAuthority, assertLocalExecution, assertQueuedExecution, synthesize,
@@ -760,43 +821,72 @@ export function createHostOrca(ports: HostOrcaPorts) {
     },
     async startTeam(id: string, mode?: typeof permissionMode) {
       const assertCurrent = captureAuthority();
-      const admittedLeadAgentKind = await admitLead(id, assertCurrent);
+      if (closingTeams.has(id)) throwIpcError('PRECONDITION_FAILED', 'Collaboration is ending');
+      const scope = pendingTeamStarts.get(id) ?? { count: 0 };
+      pendingTeamStarts.set(id, scope);
+      scope.count += 1;
+      const assertStartCurrent = () => {
+        assertCurrent();
+        if (pendingTeamStarts.get(id) !== scope)
+          throwIpcError('PRECONDITION_FAILED', 'Collaboration ended before the Worker permission change');
+      };
       const approval = { confirmedUpgrade: false };
       let confirmationUnavailable = false;
-      const result = await startOrcaTeamWithPermissionGate({ leadSessionId: id, workerPermissionMode: mode }, {
-        getCurrentWorkerPermissionMode: () => permissionMode,
-        requestFullAccessConfirmation: async sessionId => {
-          if (!ports.hasConfirmationChannel(sessionId)) {
-            confirmationUnavailable = true;
-            return { confirmed: false, reason: 'cancelled' };
-          }
-          const decision = await confirm.request(sessionId, {
-            title: ports.t('newChat.chatInput.fullAccessConfirmation.title'),
-            description: `${ports.t('newChat.chatInput.fullAccessConfirmation.description')} ${ports.t('newChat.chatInput.fullAccessConfirmation.note')}`,
-          });
-          approval.confirmedUpgrade = decision.confirmed;
-          return decision;
-        },
-        startTeam: async params => {
-          await admitLead(id, assertCurrent);
-          return agentPreferenceChange.run(approval,
-            () => lifecycle.startTeam({ ...params, admittedLeadAgentKind }, async () => { assertCurrent(); }));
-        },
-      });
-      return confirmationUnavailable && !result.ok
-        ? { ...result, message: 'Open this task on a connected device to confirm the Worker permission change' }
-        : result;
+      try {
+        await admitLead(id, assertStartCurrent);
+        const result = await startOrcaTeamWithPermissionGate({ leadSessionId: id, workerPermissionMode: mode }, {
+          getCurrentWorkerPermissionMode: () => permissionMode,
+          requestFullAccessConfirmation: async sessionId => {
+            assertStartCurrent();
+            if (!ports.hasConfirmationChannel(sessionId)) {
+              confirmationUnavailable = true;
+              return { confirmed: false, reason: 'cancelled' };
+            }
+            const decision = await confirm.request(sessionId, {
+              title: ports.t('newChat.chatInput.fullAccessConfirmation.title'),
+              description: `${ports.t('newChat.chatInput.fullAccessConfirmation.description')} ${ports.t('newChat.chatInput.fullAccessConfirmation.note')}`,
+            });
+            approval.confirmedUpgrade = decision.confirmed;
+            return decision;
+          },
+          startTeam: params => withSessionRouteLock(id, async () => {
+            const admittedLeadAgentKind = await admitLead(id, assertStartCurrent);
+            assertStartCurrent();
+            return agentPreferenceChange.run(approval,
+              () => lifecycle.startTeam({ ...params, admittedLeadAgentKind }, async () => { assertCurrent(); }));
+          }),
+        });
+        return confirmationUnavailable && !result.ok
+          ? { ...result, message: 'Open this task on a connected device to confirm the Worker permission change' }
+          : result;
+      } finally {
+        scope.count -= 1;
+        if (scope.count === 0 && pendingTeamStarts.get(id) === scope) pendingTeamStarts.delete(id);
+      }
     },
     controllerInvoke<T>(assertAccess: () => void, run: () => T): T {
       return controllerAuthority.run(assertAccess, run);
     },
+    async restoreReportQueues() {
+      if (!current() || !ports.getMaker() || !ports.input.canSettleTurnControls()) return;
+      try {
+        const assertCurrent = captureAuthority();
+        for (const id of await listQueuedOrcaReportSessionIds()) {
+          assertCurrent();
+          await ports.input.restoreOrcaReportQueue(id);
+        }
+      } catch {
+        if (current() && ports.input.canSettleTurnControls()) log.warn('Orca report queue restore deferred');
+      }
+    },
     canRestoreReport: async (id: string, item: AgentInputQueuedMessage) => {
-      if (!current() || !item.orcaReportDelivery || item.origin?.kind !== 'orca') return false;
+      const members = readOrcaReportMembers(item);
+      if (!current() || !members) return false;
       const row = await getSessionRowSnapshotStrict(id);
       if (row?.status !== 'active' || row.orcaRole !== 'lead' || row.orcaRemoteLead || row.agentDeviceId || row.remoteHostId)
         return false;
       const workers = (await store.listWorkersByLead(id)).filter(worker => !worker.executionDevice);
-      return current() && hasCurrentOrcaReportMembers(item, workers);
+      return current() && hasCurrentOrcaReportMembers(members, workers);
     },
     discardQueued(id: string, item: AgentInputQueuedMessage) {
       dispatcher.discardQueuedOrcaInterAgentAcceptedCallback(item.clientId);
@@ -815,12 +905,13 @@ export function createHostOrca(ports: HostOrcaPorts) {
         && confirm.resolve(requestId, decision);
     },
     detach(id: string) {
-      confirm.cleanupForSession(id, 'session_closed');
+      cancelTeamStarts(id);
       clearOrcaMcpHydrated(id);
     },
-    close() {
-      for (const pending of confirm.pendingSnapshots()) confirm.cleanupForSession(pending.sessionId, 'session_closed');
+    async close() {
+      for (const id of pendingTeamStarts.keys()) cancelTeamStarts(id);
       closed = true;
+      await Promise.allSettled(workerCreations);
     },
   };
 }
