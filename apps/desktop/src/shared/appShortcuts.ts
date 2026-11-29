@@ -326,7 +326,9 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition> = [
     yieldsToUserBindings: true,
     getDefaultCombos: (platform) => [modCombo('Slash', platform)],
   },
-  // 全局框选截图: 保持既有键位与行为不动；Linux 仅在原生 X11 会话开放。
+  // 全局框选截图: 保持既有键位与行为不动；Linux 仅在原生 X11 会话开放, 默认键与 Windows
+  // 相同 (Alt+Shift+A): GNOME / 常见 IM 的 Linux 版不占用; Ctrl+Shift+A 被 Chrome 标签搜索、
+  // Firefox 附加组件、GNOME 终端全选、JetBrains Find Action、VS Code 块注释占用, 不宜全局注册。
   {
     id: 'region-screenshot',
     scope: 'global',
@@ -336,12 +338,10 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition> = [
     rebindable: true,
     platforms: ['darwin', 'win32', 'linux'],
     linuxX11Only: true,
-    getDefaultCombos: (platform) => {
-      if (platform === 'linux') return [combo('KeyA', { ctrl: true, alt: true, shift: true })];
-      return platform === 'darwin'
+    getDefaultCombos: (platform) =>
+      platform === 'darwin'
         ? [combo('KeyA', { ctrl: true, shift: true })]
-        : [combo('KeyA', { alt: true, shift: true })];
-    },
+        : [combo('KeyA', { alt: true, shift: true })],
   },
 
   // ── 任务管理 (task) ────────────────────────────────────────────────────
