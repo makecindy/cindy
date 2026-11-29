@@ -15,6 +15,7 @@ import {
   modelGroupCandidateKey,
   sanitizeModelGroupSelection,
   type ModelGroupAgentKind,
+  type ModelGroupDeferredChoice,
   type ModelGroupsConfig,
   type ModelGroupSelection,
   type ModelGroupSessionBindingView,
@@ -33,6 +34,8 @@ const PICKED_KEY_MAX = MODEL_GROUP_LIMITS.field * 4 + 32;
 
 export interface ModelGroupSessionBinding {
   selection: ModelGroupSelection;
+  /** This picked source was a preview of an explicit route choice, awaiting the next send. */
+  pendingSelection?: ModelGroupDeferredChoice;
   /** 当前用着的候选：modelGroupCandidateKey。 */
   pickedKey: string;
   at: number;
@@ -50,6 +53,15 @@ function validSessionId(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= SESSION_ID_MAX;
 }
 
+export function sanitizeModelGroupDeferredChoice(raw: unknown): ModelGroupDeferredChoice | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const { effort, fastMode } = raw as Record<string, unknown>;
+  return {
+    ...(typeof effort === 'string' && /^[a-z]{1,32}$/.test(effort) ? { effort } : {}),
+    ...(fastMode === true || fastMode === 'ultrafast' ? { fastMode } : {}),
+  };
+}
+
 function binding(value: unknown): ModelGroupSessionBinding | null {
   if (!value || typeof value !== 'object') return null;
   const raw = value as Record<string, unknown>;
@@ -58,7 +70,8 @@ function binding(value: unknown): ModelGroupSessionBinding | null {
     ? raw.pickedKey
     : null;
   const at = typeof raw.at === 'number' && Number.isFinite(raw.at) ? raw.at : null;
-  return selection && pickedKey && at !== null ? { selection, pickedKey, at } : null;
+  const pendingSelection = sanitizeModelGroupDeferredChoice(raw.pendingSelection);
+  return selection && pickedKey && at !== null ? { selection, pickedKey, at, ...(pendingSelection ? { pendingSelection } : {}) } : null;
 }
 
 type Bindings = Map<string, ModelGroupSessionBinding>;
@@ -214,9 +227,10 @@ export function bindModelGroupSession(
   selection: ModelGroupSelection,
   pickedKey: string,
   now: number = Date.now(),
+  pendingSelection?: ModelGroupDeferredChoice,
 ): boolean {
   const file = filePath();
-  const entry = binding({ selection, pickedKey, at: now });
+  const entry = binding({ selection, pickedKey, at: now, pendingSelection });
   if (!file || !validSessionId(sessionId) || !entry) return false;
   const state = readFrom(file);
   state.bindings.set(sessionId, entry);
@@ -293,7 +307,7 @@ export interface PendingModelGroupTarget extends ModelGroupSessionTarget {
   pickedKey?: string | null;
 }
 
-function targetMatchesPickedKey(pickedKey: string, target?: ModelGroupSessionTarget | null): boolean {
+export function targetMatchesPickedKey(pickedKey: string, target?: ModelGroupSessionTarget | null): boolean {
   if (!target || !target.providerId || !target.model) return false;
   const kind = target.agentKind === 'claude-code' ? 'cc' : target.agentKind;
   if (kind !== 'cc' && kind !== 'codex' && kind !== 'pi' && kind !== 'acp') return false;
@@ -361,11 +375,12 @@ export function projectModelGroupSessionBinding(params: {
       ...(!matchedCurrent ? { pendingSwitch: true as const } : {}),
     };
   }
-  if (!matchedCurrent) return null;
+  if (!matchedCurrent && !entry.pendingSelection) return null;
   return {
     selection: entry.selection,
     routeName: route.parent?.name ?? route.name,
     ...(route.parent ? { parentId: route.parent.id, parentName: route.parent.name, isSourceRoute: true as const } : {}),
     autoSwitch: modelGroupAutoSwitchOn(route),
+    ...(entry.pendingSelection && !matchedCurrent ? { pendingSwitch: true as const } : {}),
   };
 }

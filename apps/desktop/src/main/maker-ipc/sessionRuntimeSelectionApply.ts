@@ -254,6 +254,11 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
     if (typeof sessionId !== 'string' || typeof model !== 'string') {
       throwIpcError('INVALID_PARAMS', 'sessionId + model required');
     }
+    if (agentSwitchPending.restore) {
+      const owner = captureSessionRuntimeControlOwnerEpoch();
+      await agentSwitchPending.restore();
+      if (!sessionRuntimeControlOwnerEpochMatches(owner)) return { deferred: false, superseded: true };
+    }
     const requestedModelId = model;
     const normalizedWireArgs =
       internalOptions.source === 'user'
@@ -716,7 +721,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           ...(atomicSelection?.thinking !== undefined ? { thinking: atomicSelection.thinking } : {}),
           ...(acknowledgedWindow !== undefined ? { confirmedContextWindow: acknowledgedWindow } : {}),
         };
-        agentSwitchPending.set(sessionId, intent);
+        await agentSwitchPending.set(sessionId, intent);
         agentSwitchDeps.onPendingSwitchChanged?.(sessionId, projectPendingAgentSwitchIntent(intent));
         wakeSessionInputAfterCredentialSwitch(sessionId);
         const response = { deferred: true, superseded: false, pendingUntilSend: true };
@@ -1363,7 +1368,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           });
         }
         if (!internalOptions.applyingUserSelectionOnSend) {
-          agentSwitchPending.clear(sessionId);
+          await agentSwitchPending.clear(sessionId);
           broadcastSessionPatched(sessionId, {
             agentSwitchIntent: null,
             agentSwitchIntentCanceled: true,
@@ -1581,7 +1586,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           // effective projection and prevent Device Link's lock-free write-back.
           if (isDeviceLinkInvoke()) markRemoteSettingPersistedInsideHandler(response);
           const generation = recordUserSessionRuntimeMutation(sessionId, { preserveEffective: true });
-          agentSwitchPending.clear(sessionId);
+          await agentSwitchPending.clear(sessionId);
           broadcastSessionPatched(sessionId, {
             agentSwitchIntent: projectDeferredCredentialSwitchIntent(getPendingCredentialSwitchTarget(sessionId)),
           });
@@ -1832,7 +1837,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           }
         }
         if (!internalOptions.applyingUserSelectionOnSend) {
-          agentSwitchPending.clear(sessionId);
+          await agentSwitchPending.clear(sessionId);
           broadcastSessionPatched(sessionId, {
             agentSwitchIntent: null,
             agentSwitchIntentCanceled: true,

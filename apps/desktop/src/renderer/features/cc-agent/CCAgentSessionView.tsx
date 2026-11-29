@@ -3159,8 +3159,8 @@ function CCAgentSessionContent({
       if (!applied) return false;
       setDetachedBindingKey(null);
       // 记下是经哪个智能路由切入的：之后每轮按该路由持续托管(预检、图片切视觉、缓存过期重评、故障接替)。
-      if (modelGroupsTaskDeviceId) await bindDeviceModelGroupSession(modelGroupsTaskDeviceId, sessionId, selection, result);
-      else await bindModelGroupSession(sessionId, selection, result);
+      if (modelGroupsTaskDeviceId) await bindDeviceModelGroupSession(modelGroupsTaskDeviceId, sessionId, selection, result, context ?? {});
+      else await bindModelGroupSession(sessionId, selection, result, context ?? {});
       toast.success(t('modelGroups.picker.switched', { name: result.groupName, model: `${result.modelName} · ${result.sourceName}` }));
       return true;
     } finally {

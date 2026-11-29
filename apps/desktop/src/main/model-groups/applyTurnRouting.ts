@@ -11,12 +11,15 @@ import type { EngineKind } from '@cindy/maker-core';
 import { dbToMakerEngineKind, makerToDbEngineKind } from '../../shared/agentKindConversion.js';
 import {
   modelGroupCandidateKey,
+  type ModelGroupResolveRequest,
+  type ModelGroupResolveResult,
   type ModelGroupAgentKind,
   type ModelGroupRouteNote,
   type ModelGroupSelection,
 } from '../../shared/modelGroups.js';
 import { createLogger } from '../logger.js';
-import { bindModelGroupSession, isModelGroupSessionDetachedForDispatch } from './sessionBindings.js';
+import { bindModelGroupSession, isModelGroupSessionDetachedForDispatch, readModelGroupBindingForDispatch, targetMatchesPickedKey } from './sessionBindings.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
 import type {
   ModelGroupTurnContext,
   ModelGroupTurnCurrentRoute,
@@ -71,11 +74,14 @@ export interface RunModelGroupBeforeSendPorts {
   readSession(sessionId: string): Promise<RunModelGroupBeforeSendSessionRow | null>;
   /** 伙伴会话尚无会话级覆盖绑定时，可返回伙伴 profile 主槽配置的 modelGroup。 */
   readBotProfileModelGroup?(sessionId: string): Promise<ModelGroupSelection | null>;
+  readTaskAccount?(sessionId: string, providerId: string): string | undefined;
   evaluateTurnRouting(
     sessionId: string,
     current: ModelGroupTurnCurrentRoute,
     turn: ModelGroupTurnContext,
   ): Promise<ModelGroupTurnDecision>;
+  resolveDeferredSelection?(request: ModelGroupResolveRequest): Promise<ModelGroupResolveResult>;
+  commitDeferredSelection?(decisionId: string): void;
   applySameEngineRoute(params: {
     sessionId: string;
     model: string;
@@ -141,9 +147,12 @@ export async function runModelGroupBeforeSend(
 ): Promise<{ switched: boolean; decision?: ModelGroupTurnDecisionSwitch }> {
   if (options.signal?.aborted || options.scheduled) return { switched: false };
 
+  let applyingDeferredChoice = false;
   const execute = async (): Promise<{ switched: boolean; decision?: ModelGroupTurnDecisionSwitch }> => {
     const row = await ports.readSession(sessionId);
-    if (!row || !row.providerId || !row.model) return { switched: false };
+    const binding = ports.resolveDeferredSelection ? await readModelGroupBindingForDispatch(sessionId) : null;
+    applyingDeferredChoice = !!binding?.pendingSelection;
+    if (!row || !row.model || (!row.providerId && !applyingDeferredChoice)) return { switched: false };
     const agentKind = asModelGroupAgentKind(row.agentKind);
     if (!agentKind) return { switched: false };
 
@@ -156,7 +165,7 @@ export async function runModelGroupBeforeSend(
     const current: ModelGroupTurnCurrentRoute = {
       source: row.source,
       agentKind,
-      providerId: row.providerId,
+      providerId: row.providerId ?? '',
       model: row.model,
       agentDeviceId: row.agentDeviceId ?? null,
       effort: row.effort ?? null,
@@ -166,16 +175,50 @@ export async function runModelGroupBeforeSend(
       lastTurnEndedAt: row.lastTurnEndedAt ?? null,
       contextTokens: row.contextTokens ?? null,
     };
-    const decision = await ports.evaluateTurnRouting(
-      sessionId,
-      current,
-      {
+    let decision: ModelGroupTurnDecision;
+    let decisionId: string | undefined;
+    if (binding?.pendingSelection && ports.resolveDeferredSelection) {
+      const resolved = await ports.resolveDeferredSelection({
+        selection: binding.selection,
+        ...(row.remoteHostId ? { sshHostId: row.remoteHostId } : {}),
+        ...(options.ownerRemoteInput ? { remoteInvocableOnly: true } : {}),
+        context: { ...binding.pendingSelection, ...(options.hasImages ? { hasImages: true } : {}) },
+      });
+      options.signal?.throwIfAborted();
+      if (resolved.outcome !== 'routed') {
+        throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'The selected route has no available model');
+      }
+      const target = { ...resolved.route, agentDeviceId: resolved.route.agentDeviceId ?? null };
+      decisionId = resolved.decisionId;
+      const currentAccountId = current.providerId ? ports.readTaskAccount?.(sessionId, current.providerId) : undefined;
+      const pickedKey = modelGroupCandidateKey(resolved.route);
+      if (targetMatchesPickedKey(pickedKey, { ...current, accountId: currentAccountId }) &&
+          (target.accountId ?? null) === (currentAccountId ?? null) &&
+          (!target.effort || target.effort === current.effort) &&
+          (!target.fastMode || target.fastMode === current.fastMode)) {
+        if (!bindModelGroupSession(sessionId, binding.selection, pickedKey)) {
+          throwIpcError('PRECONDITION_FAILED', 'The selected route could not be saved');
+        }
+        if (decisionId) ports.commitDeferredSelection?.(decisionId);
+        return { switched: false };
+      }
+      const crossEngine = target.agentKind !== current.agentKind ||
+        (target.agentKind === 'acp' && target.providerId !== current.providerId);
+      const crossLocation = target.agentDeviceId !== current.agentDeviceId;
+      decision = {
+        action: 'switch', cause: 'preflight-unavailable', selection: binding.selection,
+        groupName: resolved.groupName, fromLabel: current.model, toLabel: resolved.modelName, target, crossEngine, crossLocation,
+        ...(target.accountId && !crossLocation && current.providerId === target.providerId &&
+          target.accountId !== currentAccountId ? { crossAccount: true } : {}),
+      };
+    } else {
+      decision = await ports.evaluateTurnRouting(sessionId, current, {
         ...(options.ownerRemoteInput === true ? { remoteInvocableOnly: true } : {}),
         hasImages: options.hasImages === true,
         autoResume: options.autoResume === true,
         overrideSelection,
-      },
-    );
+      });
+    }
 
     if (decision.action !== 'switch' || options.signal?.aborted) {
       return { switched: false };
@@ -261,9 +304,18 @@ export async function runModelGroupBeforeSend(
       switched = crossRes.switched;
     }
 
-    if (!switched) return { switched: false };
+    if (!switched) {
+      if (applyingDeferredChoice) throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'The selected route could not be applied');
+      return { switched: false };
+    }
 
     commitRoute();
+
+    if (applyingDeferredChoice) {
+      if (!routeCommitted) throwIpcError('PRECONDITION_FAILED', 'The selected route could not be saved');
+      if (decisionId) ports.commitDeferredSelection?.(decisionId);
+      return { switched: true, decision };
+    }
 
     if (ports.writeSwitchNote) {
       const reason = ports.describeCause?.(decision.cause) ?? DEFAULT_CAUSE_LABELS[decision.cause];
@@ -297,6 +349,7 @@ export async function runModelGroupBeforeSend(
   try {
     return ports.runAsOwner ? await ports.runAsOwner(execute) : await execute();
   } catch (error) {
+    if (applyingDeferredChoice) throw error;
     log.warn('model group pre-send evaluation skipped after error', {
       sessionId,
       error: error instanceof Error ? error.message : String(error),

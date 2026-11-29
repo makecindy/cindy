@@ -1,3 +1,4 @@
+import type { createPendingRemoteModelChoiceStore } from './pendingRemoteModelChoice.js';
 /**
  * session-agent-switch:同一会话的引擎／模型选择与发送时应用。
  *
@@ -43,7 +44,7 @@ import {
 } from '@cindy/device-link';
 import { createIpcError, isIpcError } from '../../shared/ipc-errors.js';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
-import { deviceLinkInvokeControllerSupports, getDeviceLinkInvokeContext, isDeviceLinkInvoke, runOutsideDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
+import { deviceLinkInvokeControllerSupports, getDeviceLinkInvokeContext, isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, runOutsideDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { parseOrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { createSharedTaskPendingSelectionGuard, createSharedTaskSettingGuard } from './sharedTaskSetting.js';
@@ -475,6 +476,7 @@ export interface MakerSessionAgentSwitchHandlerDeps {
    * SESSION_RUNNING 的旧语义。
    */
   pendingSwitches?: PendingAgentSwitchRegistry;
+  hidePendingModelChoice?(sessionId: string): boolean;
   /** pending intent 变化后广播给本机窗口与 device-link 控制端。 */
   onPendingSwitchChanged?(
     sessionId: string,
@@ -536,6 +538,8 @@ export interface PendingAgentSwitchIntent {
   configStaged?: boolean;
   /** Auto 跟随登记时验证的两端身份；仅内存使用，目录移除来源后仍可撤销/改登记。 */
   cindyAutoRelocation?: { fromProviderId: string; targetProviderId: string };
+  /** A manual choice whose target is a remote source on the current owner’s account. */
+  rememberRemoteSelection?: true;
   /** SET_MODEL intent: apply the route without a cross-engine handoff. */
   sameAgentSelection?: boolean;
   /** Keep a rejected pick as a send barrier until a new user selection replaces it. */
@@ -608,19 +612,15 @@ export interface PublicAgentSwitchIntent {
   agentDeviceId?: string | null;
 }
 
-/**
- * pending 切换意图注册表(内存;重启丢失可接受——与凭证 deferred 同级的轻量意图,
- * 用户重开后重新选择即可)。同 session 重复登记 = 覆盖(用户改主意)；同引擎
- * 模型选择同样暂存，实际发送才应用，不提前改变原生线程或持久路由。
- */
+/** Pending switch choices, consumed only at the send boundary. */
 export interface PendingAgentSwitchRegistry {
-  set(sessionId: string, intent: PendingAgentSwitchIntent): void;
+  set(sessionId: string, intent: PendingAgentSwitchIntent): void | Promise<void>;
   get(sessionId: string): PendingAgentSwitchIntent | undefined;
-  clear(sessionId: string): void;
-  /** session 级单调修订号；set / clear（含 ABA）都会推进。 */
+  clear(sessionId: string): void | Promise<void>;
+  restore?(): Promise<void>;
+  canRememberRemoteSelection?(): boolean;
   revision?(sessionId: string): number;
-  /** 修订号仍匹配才清除，成功返回清除后的新修订号，否则返回 null。 */
-  clearIfRevision?(sessionId: string, expectedRevision: number): number | null;
+  clearIfRevision?(sessionId: string, expectedRevision: number): number | null | Promise<number | null>;
 }
 
 /** 将 main 内部 intent 收窄成可跨 IPC / device-link 暴露的只读投影。 */
@@ -652,36 +652,87 @@ export function projectPendingModelGroupTarget(intent?: PendingAgentSwitchIntent
   };
 }
 
-export function createPendingAgentSwitchRegistry(): PendingAgentSwitchRegistry & {
+export function createPendingAgentSwitchRegistry(
+  persistence?: ReturnType<typeof createPendingRemoteModelChoiceStore>,
+  onChoiceChanged?: (sessionId: string, intent: PendingAgentSwitchIntent | undefined) => void,
+): PendingAgentSwitchRegistry & {
   markModelGroupPick(sessionId: string, pickedKey: string): void;
 } {
-  const pending = new Map<string, PendingAgentSwitchIntent>();
-  const revisions = new Map<string, number>();
-  const bump = (sessionId: string): number => {
-    const next = (revisions.get(sessionId) ?? 0) + 1;
-    revisions.set(sessionId, next);
-    return next;
-  };
+  function state(scope: string | null) {
+    return {
+      scope,
+      pending: new Map<string, PendingAgentSwitchIntent>(),
+      revisions: new Map<string, number>(),
+      writes: new Map<string, Promise<unknown>>(),
+      restored: undefined as Promise<void> | undefined,
+    };
+  }
+  let active = state(null);
+  function current() {
+    const scope = persistence?.scopeKey() ?? null;
+    if (active.scope !== scope) active = state(scope);
+    return active;
+  }
+  function restore(): Promise<void> {
+    const snapshot = current();
+    if (!persistence || !snapshot.scope) return Promise.resolve();
+    snapshot.restored ??= persistence.read().then((choices) => {
+      if (current() !== snapshot) return;
+      for (const [id, intent] of Object.entries(choices)) {
+        if (!snapshot.revisions.has(id)) snapshot.pending.set(id, { ...intent, rememberRemoteSelection: true });
+      }
+    }).catch(error => {
+      snapshot.restored = undefined;
+      throw error;
+    });
+    return snapshot.restored;
+  }
+  function change(sessionId: string, intent?: PendingAgentSwitchIntent, expectedRevision?: number) {
+    const snapshot = current();
+    const apply = () => {
+      const revision = snapshot.revisions.get(sessionId) ?? 0;
+      if (expectedRevision !== undefined && revision !== expectedRevision) return null;
+      if (intent) snapshot.pending.set(sessionId, intent);
+      else snapshot.pending.delete(sessionId);
+      snapshot.revisions.set(sessionId, revision + 1);
+      return revision + 1;
+    };
+    if (!persistence || !snapshot.scope) return apply();
+    const write = (snapshot.writes.get(sessionId) ?? Promise.resolve()).then(async () => {
+      const assertCurrent = () => {
+        if (current() !== snapshot) throwIpcError('PRECONDITION_FAILED', 'Account changed while saving the model choice');
+      };
+      assertCurrent();
+      await restore();
+      assertCurrent();
+      if (expectedRevision !== undefined && (snapshot.revisions.get(sessionId) ?? 0) !== expectedRevision) return null;
+      if (intent?.rememberRemoteSelection || snapshot.pending.get(sessionId)?.rememberRemoteSelection) {
+        await persistence.write(sessionId, intent?.rememberRemoteSelection ? intent : undefined, assertCurrent);
+        assertCurrent();
+      }
+      const revision = apply();
+      onChoiceChanged?.(sessionId, intent);
+      return revision;
+    });
+    const settled = write.then(() => {}, () => {});
+    snapshot.writes.set(sessionId, settled);
+    void settled.then(() => {
+      if (snapshot.writes.get(sessionId) === settled) snapshot.writes.delete(sessionId);
+    });
+    return write;
+  }
   return {
-    set: (sessionId, intent) => {
-      pending.set(sessionId, intent);
-      bump(sessionId);
-    },
-    get: (sessionId) => pending.get(sessionId),
+    restore: persistence ? restore : undefined,
+    canRememberRemoteSelection: persistence ? () => !!current().scope : undefined,
+    set: (sessionId, intent) => { const result = change(sessionId, intent); if (result instanceof Promise) return result.then(() => undefined); },
+    get: (sessionId) => current().pending.get(sessionId),
     markModelGroupPick: (sessionId, pickedKey) => {
-      const intent = pending.get(sessionId);
+      const intent = current().pending.get(sessionId);
       if (intent) intent.modelGroupPickedKey = pickedKey;
     },
-    clear: (sessionId) => {
-      pending.delete(sessionId);
-      bump(sessionId);
-    },
-    revision: (sessionId) => revisions.get(sessionId) ?? 0,
-    clearIfRevision: (sessionId, expectedRevision) => {
-      if ((revisions.get(sessionId) ?? 0) !== expectedRevision) return null;
-      pending.delete(sessionId);
-      return bump(sessionId);
-    },
+    clear: (sessionId) => { const result = change(sessionId); if (result instanceof Promise) return result.then(() => undefined); },
+    revision: (sessionId) => current().revisions.get(sessionId) ?? 0,
+    clearIfRevision: (sessionId, expectedRevision) => change(sessionId, undefined, expectedRevision),
   };
 }
 
@@ -693,7 +744,7 @@ export async function applySetModelThenCancelAgentSwitchIntent<T>(
   broadcastCanceled: (sessionId: string) => void,
 ): Promise<T> {
   const result = await applySetModel();
-  pendingSwitches.clear(sessionId);
+  await pendingSwitches.clear(sessionId);
   broadcastCanceled(sessionId);
   return result;
 }
@@ -1035,6 +1086,7 @@ export async function performSessionAgentSwitch(
   },
 ): Promise<SessionAgentSwitchResult> {
   const ownerGeneration = deps.readOwnerGeneration?.();
+  if (!params.applyNow && deps.pendingSwitches?.restore) await deps.pendingSwitches.restore();
   const { signal } = params;
   // Pi 跨引擎重建时同样要带上思考开关意图：不传就容易落到被控端镜像/默认值，
   // 与用户在意图期内刚改的开关不一致（device-link 远程场景最明显）。
@@ -1043,8 +1095,9 @@ export async function performSessionAgentSwitch(
   const { sessionId, targetAgentKind, model, providerId, confirmedContextWindow, builtinTarget, agentDeviceId } =
     validateAgentSwitchRequest(params);
   let requestedAgentDeviceId = agentDeviceId;
-  // 必须在第一个 await 前快照：跨窗口 / 跨设备写入即使 set→clear 回到同值，修订号也会变化。
+  // Capture after cold hydration, before route admission can await another computer.
   const pendingRevisionAtStart = deps.pendingSwitches?.revision?.(sessionId);
+  if (deps.readOwnerGeneration?.() !== ownerGeneration) throwIpcError('PRECONDITION_FAILED', 'Account changed while choosing a model');
   let normalizedProviderId =
     typeof providerId === 'string' ? providerId.trim() || null : providerId;
 
@@ -1291,7 +1344,7 @@ export async function performSessionAgentSwitch(
     // 顺带清 pending:用户先登记了跨引擎切换、又选回当前引擎 = 改主意取消。
     let sameEngineRevision: number | undefined;
     if (deps.pendingSwitches?.clearIfRevision && pendingRevisionAtStart !== undefined) {
-      const clearedRevision = deps.pendingSwitches.clearIfRevision(
+      const clearedRevision = await deps.pendingSwitches.clearIfRevision(
         sessionId,
         pendingRevisionAtStart,
       );
@@ -1307,7 +1360,7 @@ export async function performSessionAgentSwitch(
       sameEngineRevision = clearedRevision;
     } else {
       // 最小测试 harness / 旧内嵌调用方没有修订能力时维持原 no-op 清除语义。
-      deps.pendingSwitches?.clear(sessionId);
+      await deps.pendingSwitches?.clear(sessionId);
     }
     deps.onPendingSwitchChanged?.(sessionId, null);
     return {
@@ -1357,7 +1410,12 @@ export async function performSessionAgentSwitch(
       // 即使仍在同一台远端电脑，回放换引擎时也要知道读取哪台的插件目录。
       ...((agentDeviceChanges || (!builtinTarget && targetAgentDeviceId !== null)) ? { targetAgentDeviceId } : {}),
     };
-    deps.pendingSwitches.set(sessionId, intent);
+    if (deps.pendingSwitches.canRememberRemoteSelection?.() && targetAgentDeviceId && isUserPendingAgentSwitchIntent(intent) &&
+        (!isDeviceLinkInvoke() || readDeviceLinkModelSelectionOrigin() === 'owner') && !intent.localAutomationSwitch) {
+      intent.targetAgentDeviceId = targetAgentDeviceId;
+      intent.rememberRemoteSelection = true;
+    }
+    await deps.pendingSwitches.set(sessionId, intent);
     if (!params.configStaged && !params.providerGroupRelocation && !params.scheduledModelSwitch && !params.preserveModelGroupBinding) {
       unbindModelGroupSession(sessionId);
     }
@@ -1829,7 +1887,7 @@ export async function performSessionAgentSwitch(
             } catch (err2) {
               // 清 id 与改边界必须同成同败。失败后重新登记完整意图与恢复载荷,
               // 下一条消息先重试原子恢复尾段,而不是带半状态继续 lazy-create。
-              deps.pendingSwitches?.set(sessionId, {
+              await deps.pendingSwitches?.set(sessionId, {
                 ...(params.runtimeSource ? { runtimeSource: params.runtimeSource } : {}),
                 ...(params.configStaged === true ? { configStaged: true } : {}),
                 targetAgentKind,
@@ -1854,7 +1912,7 @@ export async function performSessionAgentSwitch(
           } else {
             // 边界插入失败时无法原子保证“清 id + 改边界”。保留意图自愈,
             // 避免只清 sdk id 后 DB pending 与实际注入内容分叉。
-            deps.pendingSwitches?.set(sessionId, {
+            await deps.pendingSwitches?.set(sessionId, {
               ...(params.runtimeSource ? { runtimeSource: params.runtimeSource } : {}),
               ...(params.configStaged === true ? { configStaged: true } : {}),
               targetAgentKind,
@@ -1972,7 +2030,7 @@ async function noteLandedUserRouteSelection(
     });
     // 保留可重试状态: 切换事务内部的同引擎 no-op 收口可能已把意图清掉, 重新登记,
     // 下一条消息重试立碑 —— 否则进程一退, 在世证据与落点双双丢失(PR #5155 review P2)。
-    if (!deps.pendingSwitches?.get(sessionId)) deps.pendingSwitches?.set(sessionId, intent);
+    if (!deps.pendingSwitches?.get(sessionId)) await deps.pendingSwitches?.set(sessionId, intent);
     throw new UserRouteSelectionMarkerError(err);
   }
 }
@@ -2021,9 +2079,20 @@ export function applyPendingAgentSwitchIfIdle(
   let run: Promise<void>;
   // eslint-disable-next-line prefer-const
   run = (async () => {
+    if (deps.pendingSwitches?.restore) {
+      const owner = deps.readOwnerGeneration?.();
+      await deps.pendingSwitches.restore();
+      if (deps.readOwnerGeneration?.() !== owner) throwIpcError('PRECONDITION_FAILED', 'Account changed before applying the model choice');
+    }
     throwIfAgentSwitchAborted(opts?.signal);
     const intent = deps.pendingSwitches?.get(sessionId);
     if (!intent) return;
+    if (intent.rememberRemoteSelection && deps.hidePendingModelChoice?.(sessionId)) {
+      // The route binding commits before retiring its concrete picker preview.
+      // After a restart in that gap the durable route is still the latest choice.
+      await deps.pendingSwitches?.clear(sessionId);
+      return;
+    }
     const live = deps.getLiveSession(sessionId);
     if (live?.isTurnRunning()) return;
     const preparation = new AbortController();
@@ -2056,6 +2125,20 @@ export function applyPendingAgentSwitchIfIdle(
         }, intent.modelGroupPickedKey);
       }
       if (intent.sameAgentSelection) {
+        if (intent.rememberRemoteSelection) {
+          const row = await deps.getSessionRow(sessionId);
+          assertSelectionCurrent();
+          if (!row || row.status === 'deleted' || row.agentDeviceId !== intent.targetAgentDeviceId ||
+              normalizeDbAgentKind(row.agentKind) !== makerToDbEngineKind(intent.targetAgentKind)) {
+            throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'The task location changed; select a model again');
+          }
+          if (row.agentDeviceId && intent.targetAgentKind !== 'acp') {
+            await readBeforeAgentSwitch(deps.assertAgentDeviceRouteUsable?.(
+              row.agentDeviceId, intent.targetAgentKind, intent.model, intent.providerId ?? null,
+            ), signal);
+          }
+          assertSelectionCurrent();
+        }
         if (!deps.selectSameAgentModel) throw new Error('model selection apply is unavailable');
         const sharedTask = getDeviceLinkInvokeContext()?.sharedTask;
         const access = sharedTask ? createSharedTaskPendingSelectionGuard(sharedTask, sessionId) : undefined;
@@ -2080,7 +2163,7 @@ export function applyPendingAgentSwitchIfIdle(
         }
         await noteLandedUserRouteSelection(deps, sessionId, intent);
         if (deps.pendingSwitches?.get(sessionId) === intent) {
-          deps.pendingSwitches.clear(sessionId);
+          await deps.pendingSwitches.clear(sessionId);
           deps.onPendingSwitchChanged?.(sessionId, null);
         }
         throwIfAgentSwitchAborted(opts?.signal);
@@ -2108,7 +2191,7 @@ export function applyPendingAgentSwitchIfIdle(
         deps.setPendingHandoff(sessionId, recovery.handoff, recoveryHandoffGeneration);
         await noteLandedUserRouteSelection(deps, sessionId, intent);
         if (deps.pendingSwitches?.get(sessionId) === intent) {
-          deps.pendingSwitches.clear(sessionId);
+          await deps.pendingSwitches.clear(sessionId);
           deps.onPendingSwitchChanged?.(sessionId, null);
         }
         return;
@@ -2150,7 +2233,7 @@ export function applyPendingAgentSwitchIfIdle(
         }
         // CAS 语义:执行期间用户可能又选了另一个目标,不能把新意图一起清掉。
         if (deps.pendingSwitches?.get(sessionId) === intent) {
-          deps.pendingSwitches.clear(sessionId);
+          await deps.pendingSwitches.clear(sessionId);
           deps.onPendingSwitchChanged?.(sessionId, null);
         }
       }
@@ -2274,10 +2357,12 @@ export function registerMakerSessionAgentSwitchHandler(
   );
   registry.handle(
     MAKER_INVOKE.GET_SESSION_AGENT_SWITCH_INTENT,
-    (_e, sessionId: unknown) => {
+    async (_e, sessionId: unknown) => {
       if (typeof sessionId !== 'string' || sessionId.length === 0) {
         throwIpcError('INVALID_PARAMS', 'sessionId required');
       }
+      await deps.pendingSwitches?.restore?.();
+      if (deps.hidePendingModelChoice?.(sessionId)) return null;
       const intent = projectPendingAgentSwitchIntent(deps.pendingSwitches?.get(sessionId))
         ?? deps.projectDeferredCredentialSwitchIntent?.(sessionId) ?? null;
       if (intent?.targetAgentKind === 'acp' && isDeviceLinkInvoke()

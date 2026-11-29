@@ -27,6 +27,8 @@ import {
   bindModelGroupSession,
   projectModelGroupSessionBinding,
   readModelGroupSessionBinding,
+  targetMatchesPickedKey,
+  sanitizeModelGroupDeferredChoice,
   unbindModelGroupSession,
   type ModelGroupSessionTarget,
   type PendingModelGroupTarget,
@@ -41,6 +43,9 @@ export interface ModelGroupHandlersPorts {
   readSessionTarget(sessionId: string): Promise<ModelGroupSessionTarget | null>;
   readPendingSessionTarget?(sessionId: string): PendingModelGroupTarget | null;
   markPendingModelGroupPick?(sessionId: string, pickedKey: string): void;
+  /** Desktop commits an explicit deferred route under the same lock as a model pick and send. */
+  withSelectionLock?<T>(sessionId: string, work: (assertCurrent: () => void) => Promise<T>): Promise<T>;
+  finishDeferredRouteChoice?(sessionId: string): Promise<void>;
   /** 绑定本机来源时固定到选中的账号槽位，并解除同供应商的旧电脑组二次选路。 */
   pinLocalSource?(sessionId: string, route: { providerId: string; accountId?: string }): Promise<void> | void;
   routeNotePorts: ModelGroupRouteNotePorts;
@@ -73,6 +78,16 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
     const selection = sanitizeModelGroupSelection(raw);
     return selection && ports.isDeviceLink() ? modelGroupSelectionForOwner(selection) : selection;
   };
+
+  const withSelectionLock = <T>(sessionId: string, work: (assertCurrent: () => void) => Promise<T>) =>
+    ports.withSelectionLock ? ports.withSelectionLock(sessionId, work) : work(() => {});
+  const detachSession = (sessionId: string) => withSelectionLock(sessionId, async (assertCurrent) => {
+    if (readModelGroupSessionBinding(sessionId)?.pendingSelection) {
+      await ports.finishDeferredRouteChoice?.(sessionId);
+    }
+    assertCurrent();
+    return { ok: true, unbound: unbindModelGroupSession(sessionId) };
+  });
 
   return {
     async get(rawOptions?: unknown, assertLocal?: () => void) {
@@ -144,7 +159,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
       const value = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
       const sessionId = sessionIdOf(value);
       if (value.selection === null) {
-        unbindModelGroupSession(sessionId);
+        await detachSession(sessionId);
         return;
       }
       const selection = remoteSafeSelection(value.selection);
@@ -165,19 +180,39 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
         || agentDeviceId === null || accountId === null) {
         throwIpcError('INVALID_PARAMS', 'model group selection and route are required');
       }
+      const deferredChoice = sanitizeModelGroupDeferredChoice(value.deferSelection);
       const pickedKey = modelGroupCandidateKey({ agentKind, providerId, model, agentDeviceId, accountId });
-      if (bindModelGroupSession(sessionId, selection, pickedKey)) {
-        ports.markPendingModelGroupPick?.(sessionId, pickedKey);
-      }
-      if (!agentDeviceId && ports.pinLocalSource) {
-        await ports.pinLocalSource(sessionId, { providerId, ...(accountId ? { accountId } : {}) });
-      }
+      return withSelectionLock(sessionId, async (assertCurrent) => {
+        const pending = ports.readPendingSessionTarget?.(sessionId);
+        const current = deferredChoice && ports.finishDeferredRouteChoice ? await ports.readSessionTarget(sessionId) : null;
+        assertCurrent();
+        if (deferredChoice && ports.finishDeferredRouteChoice && !current) throwIpcError('NOT_FOUND', 'Task not found');
+        const deferred = deferredChoice && !!ports.finishDeferredRouteChoice;
+        if (deferred && !targetMatchesPickedKey(pickedKey, pending ? {
+          ...pending,
+          agentDeviceId: pending.agentDeviceId === undefined ? current?.agentDeviceId : pending.agentDeviceId,
+        } : current)) {
+          throwIpcError('PRECONDITION_FAILED', 'The model choice changed before saving the route');
+        }
+        if (bindModelGroupSession(sessionId, selection, pickedKey, undefined, deferred ? deferredChoice : undefined)) {
+          if (deferred) {
+            await ports.finishDeferredRouteChoice?.(sessionId);
+            return { deferred: true as const };
+          }
+          ports.markPendingModelGroupPick?.(sessionId, pickedKey);
+        } else if (deferred) {
+          throwIpcError('PRECONDITION_FAILED', 'The selected route could not be saved');
+        }
+        if (!agentDeviceId && ports.pinLocalSource) {
+          await ports.pinLocalSource(sessionId, { providerId, ...(accountId ? { accountId } : {}) });
+        }
+      });
     },
 
     unbindSession(raw: unknown, assertLocal?: () => void) {
       assertCaller(assertLocal);
       const value = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
-      return { ok: true, unbound: unbindModelGroupSession(sessionIdOf(value)) };
+      return detachSession(sessionIdOf(value));
     },
 
     async getSessionBinding(raw: unknown, assertLocal?: () => void): Promise<ModelGroupSessionBindingView | null> {

@@ -1,3 +1,4 @@
+import type { ModelGroupBindSessionResult, ModelGroupDeferredChoice } from '../../../shared/modelGroups';
 /**
  * 模型组在界面这一侧的读写：设置页改完后，选择器不用重开就能看到；新任务发出前把选中的一项解析成具体模型，
  * 并在第一条消息下方写一行用了谁、为什么。配置的事实源在主进程(main/model-groups)。
@@ -197,14 +198,15 @@ export async function bindModelGroupSession(
   sessionId: string,
   selection: ModelGroupSelection,
   result: ModelGroupResolveResult | Pick<ModelGroupSwitchOffer, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId' | 'accountId'> | null,
+  deferSelection?: ModelGroupDeferredChoice,
 ): Promise<void> {
   const route: { agentKind: ModelGroupCandidate['agentKind']; providerId: string; model: string; agentDeviceId?: string; accountId?: string } | null =
     !result ? null : 'outcome' in result ? (result.outcome === 'routed' ? result.route : null) : result;
-  if (result && 'outcome' in result) commitModelGroupDecision(result);
   if (!route) return;
-  await window.electronAPI.modelGroups.bindSession({
+  const binding: ModelGroupBindSessionResult = await window.electronAPI.modelGroups.bindSession({
     sessionId,
     selection,
+    ...(deferSelection ? { deferSelection } : {}),
     route: {
       agentKind: route.agentKind, providerId: route.providerId, model: route.model,
       // 记录带上运行位置与本机账号槽位：同一个供应商下的不同电脑或拆平账号是不同来源。
@@ -212,6 +214,7 @@ export async function bindModelGroupSession(
       ...(route.accountId ? { accountId: route.accountId } : {}),
     },
   }).catch((err: unknown) => log.warn('model group session binding failed', err));
+  if (!binding?.deferred && result && 'outcome' in result) commitModelGroupDecision(result);
 }
 
 export async function unbindModelGroupSession(sessionId: string): Promise<boolean> {

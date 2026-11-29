@@ -1,3 +1,7 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { createPendingRemoteModelChoiceStore } from '../pendingRemoteModelChoice';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -89,6 +93,78 @@ const validParams = {
   model: 'gpt-5.5',
   providerId: null,
 };
+
+// Unit, double-Desktop restart reproduction: existing relocation tests keep one registry
+// alive. Exercise the registered pick/query handlers and send-time apply with a new
+// registry reading the same owner file. A second choice replaces the first across restart.
+it.each(['same-computer-new-model', 'another-computer', 'canceled'] as const)(
+  'restores only the last remote picker choice after restart (%s)',
+  async (change) => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-remote-model-choice-'));
+    let owner = 'owner-1';
+    const registry = () => createPendingAgentSwitchRegistry(createPendingRemoteModelChoiceStore({
+      scopeKey: () => owner,
+      filePath: () => path.join(root, owner, 'choices.json'),
+    }));
+    const row = makeRow({ agentKind: 'pi', model: 'model-a', providerId: 'a', agentDeviceId: 'computer-b', sdkSessionId: null });
+    const probe = vi.fn(async () => undefined);
+    const current = () => {
+      const pendingSwitches = registry();
+      const { deps } = makeDeps({
+        pendingSwitches, getSessionRow: async () => row,
+        assertAgentDeviceRouteUsable: probe,
+        selectSameAgentModel: async (sessionId, intent, apply) => {
+          if (apply) {
+            row.model = intent.model;
+            row.providerId = intent.providerId ?? null;
+          } else {
+            await pendingSwitches.set(sessionId, {
+              ...intent, targetAgentDeviceId: row.agentDeviceId!, rememberRemoteSelection: true,
+            });
+          }
+          return { deferred: !apply };
+        },
+      });
+      const ipc = new IpcHarness();
+      registerMakerSessionAgentSwitchHandler(ipc, deps);
+      return { ipc, deps, pendingSwitches };
+    };
+    const pick = (ipc: IpcHarness, deviceId: string, model: string, provider: string) =>
+      ipc.invoke(MAKER_INVOKE.SWITCH_SESSION_AGENT, row.id, 'pi', model, provider, undefined, undefined, { agentDeviceId: deviceId });
+    const read = (ipc: IpcHarness) => ipc.invoke(MAKER_INVOKE.GET_SESSION_AGENT_SWITCH_INTENT, row.id);
+    try {
+      const first = current();
+      await pick(first.ipc, 'computer-b', 'model-b1', 'b');
+      const deviceId = change === 'another-computer' ? 'computer-c' : 'computer-b';
+      await pick(first.ipc, deviceId, 'model-b2', 'b');
+      if (change === 'canceled') await first.pendingSwitches.clear(row.id);
+
+      owner = 'owner-2';
+      expect(await read(first.ipc)).toBeNull();
+      owner = 'owner-1';
+      const restarted = current();
+      expect(row.model).toBe('model-a');
+      if (change === 'canceled') {
+        expect(await read(restarted.ipc)).toBeNull();
+        return;
+      }
+      expect(await read(restarted.ipc)).toMatchObject({ model: 'model-b2', providerId: 'b', agentDeviceId: deviceId });
+      probe.mockRejectedValueOnce(new Error('remote access revoked'));
+      await expect(applyPendingAgentSwitchIfIdle(restarted.deps, row.id)).rejects.toThrow('remote access revoked');
+      expect(row.model).toBe('model-a');
+      await applyPendingAgentSwitchIfIdle(restarted.deps, row.id);
+      expect(probe).toHaveBeenLastCalledWith(deviceId, 'pi', 'model-b2', 'b');
+      if (change === 'another-computer') {
+        expect(restarted.deps.applyAgentSwitchToDb).toHaveBeenCalledOnce();
+      } else {
+        expect(row.model).toBe('model-b2');
+      }
+      expect(await read(current().ipc)).toBeNull();
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  },
+);
 
 describe('manual SWITCH_SESSION_AGENT takeover', () => {
   // Unit, PR #12422: the registered IPC handler must retire a reconnect before

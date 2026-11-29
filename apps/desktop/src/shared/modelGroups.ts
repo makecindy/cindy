@@ -48,6 +48,18 @@ export const MODEL_GROUPS_REMOTE_CHANNELS = [
   MODEL_GROUPS_IPC.ROUTE_NOTE,
 ] as const;
 
+export type ModelGroupDeferredChoice = { effort?: string; fastMode?: true | 'ultrafast' };
+
+export interface ModelGroupBindSessionRequest {
+  sessionId: string;
+  selection: ModelGroupSelection;
+  route: Pick<ModelGroupResolvedRoute, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId' | 'accountId'>;
+  /** Existing task picker. Older hosts ignore this and keep their original binding behavior. */
+  deferSelection?: ModelGroupDeferredChoice;
+}
+
+export type ModelGroupBindSessionResult = { deferred: true } | void;
+
 /** model-groups:get 的可选参数；旧主机忽略额外参数，旧控制端不传此参数。 */
 export interface ModelGroupGetOptions {
   /** 新版手机与远程控制端显式声明：需要以独立 append-only 字段附带按供应商合并的路由及其展开。 */

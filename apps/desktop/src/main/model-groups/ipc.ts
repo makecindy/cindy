@@ -19,7 +19,7 @@ import { desktopModelGroupRuntime, warmDesktopAutoUsageProfile } from './desktop
 import { createModelGroupHandlers, type ModelGroupHandlersPorts } from './handlersCore.js';
 import type { ModelGroupRouteNotePorts } from './routeNote.js';
 
-let pendingSelectionPorts: Pick<ModelGroupHandlersPorts, 'readPendingSessionTarget' | 'markPendingModelGroupPick'> = {};
+let pendingSelectionPorts: Pick<ModelGroupHandlersPorts, 'readPendingSessionTarget' | 'markPendingModelGroupPick' | 'withSelectionLock' | 'finishDeferredRouteChoice'> = {};
 
 export function registerModelGroupPendingSelection(ports: typeof pendingSelectionPorts): void {
   pendingSelectionPorts = ports;
@@ -91,6 +91,8 @@ export const desktopModelGroupHandlers = createModelGroupHandlers({
   readSessionTarget: (sessionId) => getSessionRowSnapshot(sessionId),
   readPendingSessionTarget: (sessionId) => pendingSelectionPorts.readPendingSessionTarget?.(sessionId) ?? null,
   markPendingModelGroupPick: (sessionId, pickedKey) => pendingSelectionPorts.markPendingModelGroupPick?.(sessionId, pickedKey),
+  withSelectionLock: (sessionId, work) => pendingSelectionPorts.withSelectionLock?.(sessionId, work) ?? work(() => {}),
+  finishDeferredRouteChoice: async (sessionId) => pendingSelectionPorts.finishDeferredRouteChoice?.(sessionId),
   pinLocalSource: async (sessionId, { providerId, accountId }) => {
     if (accountId) {
       await bindSessionSubscriptionAccount(sessionId, providerId, accountId).catch(() => undefined);

@@ -53,6 +53,7 @@ import {
   unbindModelGroupSession,
 } from '../sessionBindings.js';
 import { createModelGroupHandlers } from '../handlersCore.js';
+import { createPendingRemoteModelChoiceStore } from '../../maker-ipc/pendingRemoteModelChoice.js';
 import { getDeviceLinkInvokeContext, runDeviceLinkInvokeContext, runOutsideDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { runModelGroupBeforeSend, type RunModelGroupBeforeSendSessionRow } from '../applyTurnRouting.js';
 import { evaluateModelGroupBeforeSend } from '../turnRouting.js';
@@ -420,6 +421,104 @@ describe('model group session bindings', () => {
     expect(await send(false)).toMatchObject({ outcome: 'routed', route: old });
     modelAllowed = false;
     expect(await send(false)).toMatchObject({ outcome: 'routed', route: fallback });
+  });
+
+  // Unit, restart regression: existing matching tests keep the in-memory target.
+  // Go through the real bind, stored projection, resolver and send-time application
+  // with a new switch registry. Disable the previewed source before reopening.
+  it.each(['route-last', 'manual-last'] as const)('keeps the last explicit choice (%s)', async (last) => {
+    const sessionId = 'restart-choice';
+    const selection = { type: 'route' as const, id: 'r' };
+    const a = { agentKind: 'pi', providerId: 'a', model: 'model-a' } as const;
+    const b = { agentKind: 'pi', providerId: 'b', model: 'model-b', agentDeviceId: 'computer-b' } as const;
+    const currentRow = { ...a, source: 'desktop', agentDeviceId: null };
+    let bExcluded = false;
+    const config = () => ({ routes: [{ id: 'r', name: 'Route', strategy: 'order' as const,
+      candidates: [{ ...b, ...(bExcluded ? { off: true } : {}) }, a] }] });
+    const view = (id: string, model: string) => ({ id, name: id, connected: true, source: 'user',
+      agents: ['pi'], routing: { pi: { enabled: true } },
+      models: { pi: [{ id: model, name: model, efforts: [] }] },
+    }) as unknown as ProviderView;
+    const resolver = createModelGroupResolver({
+      config, views: async () => [view('a', a.model)], agents: () => ['pi'],
+      locations: async () => ({ status: 'ready', locations: [{ agentDeviceId: 'computer-b' }] }),
+      remoteViews: async () => ({ views: [view('b', b.model)], stale: false }),
+      harnessInstalled: async () => true, quotaWindows: async () => new Map(),
+      scope: () => 'owner-1', now: () => NOW,
+    });
+    const newRegistry = () => createPendingAgentSwitchRegistry(
+      createPendingRemoteModelChoiceStore({ scopeKey: () => 'owner-1', filePath: () => path.join(dir, 'pending.json') }),
+      (id, intent) => {
+        if (intent && readModelGroupSessionBinding(id)?.pendingSelection) unbindModelGroupSession(id);
+      },
+    );
+    const first = newRegistry();
+    const pickB = () => first.set(sessionId, {
+      targetAgentKind: 'pi', providerId: b.providerId, model: b.model, targetAgentDeviceId: b.agentDeviceId,
+      rememberRemoteSelection: true,
+    });
+    const handlers = createModelGroupHandlers({
+      isDeviceLink: () => false, deviceLinkOrigin: () => undefined, runtime: () => ({ resolver }),
+      readSessionTarget: async () => currentRow,
+      readPendingSessionTarget: (id: string) => projectPendingModelGroupTarget(first.get(id)),
+      finishDeferredRouteChoice: async (id: string) => first.clear(id),
+    } as unknown as Parameters<typeof createModelGroupHandlers>[0]);
+    await pickB();
+    const selected = await handlers.resolve({ selection });
+    expect(selected).toMatchObject({ outcome: 'routed', route: b });
+    await expect(handlers.bindSession({ sessionId, selection, route: b, deferSelection: {} })).resolves.toEqual({ deferred: true });
+    if (last === 'manual-last') await pickB();
+    bExcluded = true;
+
+    const reloaded = newRegistry();
+    await reloaded.restore?.();
+    const projection = () => projectModelGroupSessionBinding({
+      binding: readModelGroupSessionBinding(sessionId), config: config(), current: currentRow,
+      pending: projectPendingModelGroupTarget(reloaded.get(sessionId)),
+    });
+    if (last === 'manual-last') {
+      expect(projection()).toBeNull();
+      expect(reloaded.get(sessionId)).toMatchObject({ model: b.model, providerId: b.providerId, targetAgentDeviceId: b.agentDeviceId });
+      const dispatch = vi.fn();
+      await applyPendingAgentSwitchIfIdle({
+        pendingSwitches: reloaded,
+        getSessionRow: async () => ({
+          id: sessionId, ...currentRow, status: 'active', remoteHostId: null, orcaRole: null, sdkSessionId: null,
+        }),
+        getLiveSession: () => null,
+        closeSession: async () => {},
+        listMessagesForHandoff: async () => [],
+        applyAgentSwitchToDb: async (_id, change) => {
+          dispatch({ providerId: change.providerId, agentDeviceId: change.agentDeviceId });
+        },
+        setSessionProvider: () => {},
+        insertBoundaryMessage: async () => 'boundary-1',
+        applyResumeFallbackAtomically: async () => {},
+        setPendingHandoff: () => {},
+        bootstrapSwitchedSession: async () => {},
+        withCloseSuppressed: async (_id, run) => run(),
+        log: { info: vi.fn(), warn: vi.fn() },
+      }, sessionId);
+      expect(dispatch).toHaveBeenCalledExactlyOnceWith({ providerId: b.providerId, agentDeviceId: b.agentDeviceId });
+      expect(reloaded.get(sessionId)).toBeUndefined();
+      return;
+    }
+    expect(projection()).toMatchObject({ routeName: 'Route', selection, pendingSwitch: true });
+    expect(reloaded.get(sessionId)).toBeUndefined();
+    const performCrossSwitch = vi.fn(async () => ({ switched: true }));
+    const applySameEngineRoute = vi.fn(async () => ({}));
+    await runModelGroupBeforeSend({
+      readSession: async () => currentRow,
+      resolveDeferredSelection: resolver.resolve,
+      commitDeferredSelection: resolver.commit,
+      evaluateTurnRouting: async () => ({ action: 'keep', reason: 'unbound' }),
+      performCrossSwitch, applySameEngineRoute,
+    }, sessionId);
+    const bound = await readActiveModelGroupBindingForDispatch(sessionId, currentRow);
+    expect(bound).toMatchObject({ selection, pickedKey: modelGroupCandidateKey(a) });
+    expect(bound?.pendingSelection).toBeUndefined();
+    expect(performCrossSwitch).not.toHaveBeenCalled();
+    expect(applySameEngineRoute).not.toHaveBeenCalled();
   });
 
   it('keeps only the newest records', () => {
