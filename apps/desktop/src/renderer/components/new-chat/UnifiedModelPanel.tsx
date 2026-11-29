@@ -2082,10 +2082,14 @@ function UnifiedModelPanelContent({
   // ── 插件引擎:底栏只调档位 ─────────────────────────────────────────────────
   // 正在用(或草稿选中)的是插件引擎的模型时,没有目录行可调,底栏按该引擎给这个模型的档位表画滑杆;
   // 写入走引擎块里档位菜单同一个出口(onSelectEffort,缺省 onSelect),同一引擎在跑时按任务口径取值。
-  const [pluginLevelPending, setPluginLevelPending] = useState<{ key: string; effort: string } | null>(null);
-  const pluginLevelTarget = ((): UnifiedQuickConfigLevelTarget | null => {
+  const [pluginLevelPending, setPluginLevelPending] = useState<{
+    key: string;
+    stored: string | null;
+    effort: string;
+  } | null>(null);
+  const pluginLevel = (() => {
     const picker = pluginEngines;
-    // 选中(含待切换)的引擎优先;任务在插件引擎上跑而面板没有待切换项时,就是它此刻在跑的那个。
+    // 选中(含待切换)的引擎优先;没有待切换项时用当前运行的引擎。
     const selection = picker?.active ?? picker?.running ?? null;
     if (!quickConfig || configurationEnabled !== true || !picker || !selection) return null;
     const engine = picker.engines.find((choice) => isSamePluginEngineChoice(choice, selection));
@@ -2094,10 +2098,12 @@ function UnifiedModelPanelContent({
     const purpose = running ? 'session' as const : 'new-task' as const;
     const row = pluginEngineModelRows(engine, selection.modelId, purpose).find((item) => item.id === selection.modelId);
     if (!row || row.efforts.length < 2) return null;
-    const key = `${engine.deviceId ?? ''}\n${engine.providerId}\n${selection.modelId}`;
+    const key = `${engine.deviceId ?? ''}\n${engine.providerId}\n${selection.modelId}\n${purpose}`;
     const stored = resolvePluginEngineEffort(engine, selection.modelId, running ? running.effort : selection.effort, purpose);
-    const effort = pluginLevelPending?.key === key ? pluginLevelPending.effort : stored;
-    return {
+    const effort = pluginLevelPending?.key === key && pluginLevelPending.stored === stored
+      ? pluginLevelPending.effort
+      : stored;
+    const target: UnifiedQuickConfigLevelTarget = {
       mark: <PluginEngineIcon size={14} iconDataUrl={engine.iconDataUrl} />,
       title: `${t('newChat.agentSelect.label')} · ${pluginEngineChoiceLabel(engine)}`,
       efforts: row.efforts,
@@ -2107,7 +2113,9 @@ function UnifiedModelPanelContent({
       disabled: interactionDisabled || actionPending,
       onChange: (next) => {
         if (next === effort || !isPluginEngineEffort(next)) return;
-        setPluginLevelPending({ key, effort: next });
+        const pending = { key, stored, effort: next };
+        setPluginLevelPending(pending);
+        const clearPending = () => setPluginLevelPending((current) => current === pending ? null : current);
         const handler = picker.onSelectEffort ?? picker.onSelect;
         void Promise.resolve()
           .then(() => handler({
@@ -2117,14 +2125,18 @@ function UnifiedModelPanelContent({
             ...(engine.deviceId ? { deviceId: engine.deviceId } : {}),
           }))
           .then((applied) => {
-            if (applied === false) setPluginLevelPending(null);
-          }, () => setPluginLevelPending(null));
+            if (applied === false) clearPending();
+          }, clearPending);
       },
     };
+    return { key, stored, target };
   })();
-  // 任务 / 草稿报回新档位(或换了模型)后,乐观值让位给真实值。
-  const pluginLevelStored = pluginEngines?.running?.effort ?? pluginEngines?.active?.effort ?? null;
-  useEffect(() => setPluginLevelPending(null), [pluginLevelStored, pluginEngines?.active?.modelId, pluginEngines?.active?.providerId]);
+  // 只看底栏当前目标的档位；运行中的其他引擎变化不影响待切换目标。
+  const pluginLevelKey = pluginLevel?.key;
+  const pluginLevelStored = pluginLevel?.stored;
+  useEffect(() => setPluginLevelPending((current) =>
+    current?.key === pluginLevelKey && current?.stored === pluginLevelStored ? current : null,
+  ), [pluginLevelKey, pluginLevelStored]);
 
   // 双击只等待同一手势的首次点击。Enter 始终重新应用该行显示的配置。
   const quickPickRef = useRef<{
@@ -2772,7 +2784,7 @@ function UnifiedModelPanelContent({
     <UnifiedQuickConfigFooter
       leading={quickConfig.leading}
       target={quickTarget?.target ?? null}
-      levelTarget={pluginLevelTarget}
+      levelTarget={pluginLevel?.target ?? null}
       effortLabelOf={effortLabelOf}
       overlayClassName={overlayClassName}
       onEngineChange={(engine) => {
