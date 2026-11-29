@@ -402,8 +402,8 @@ export interface GhostManagerOptions {
   onNamespaceCommitted?: (ghostId: string, namespace: string | null) => void;
   beforeNamespaceCommit?: (ghostId: string, namespace: string | null) => void;
   onArchiveSourceState?: (fromPart: string, archivePart: string) => Promise<void>;
-  /** Revoke incoming account references while the existing uninstall journal isolates the source. */
-  onUninstallSourceState?: (fromPart: string) => Promise<void>;
+  /** Clean owner state while the uninstall journal isolates the source instance. */
+  onUninstallSourceState?: (fromPart: string, context: GhostUninstallStateContext) => Promise<void>;
   /** sourceDir 是否就是该 id 的随包只读种子目录，而非任意本机可变目录。 */
   isTrustedBundledSource?: (id: string, sourceDir: string) => boolean;
   /** Persist the user's builtin-uninstall intent before approval/content removal. */
@@ -483,12 +483,20 @@ export type UninstallResult = { ok: true } | { rejection: UninstallRejection };
 
 export interface GhostUninstallOptions {
   notify?: boolean;
+  /** Explicit uninstall discards private plugin data. Seed reconciliation retains it. */
+  cleanupPrivateState?: true;
   /**
    * User-initiated removal records a builtin tombstone by default. Host
    * reconciliation may explicitly skip it when removing a currently ineligible
    * seed; that is lifecycle cleanup, not a durable user uninstall decision.
    */
   recordBuiltinTombstone?: boolean;
+}
+
+export interface GhostUninstallStateContext {
+  readonly cleanupPrivateState: boolean;
+  /** Recheck the owner and journal after a wait, before removing state. */
+  assertCurrent(): void;
 }
 
 export interface LegacyGhostApprovalProjection {
@@ -1677,9 +1685,10 @@ export class GhostManager {
             }
             this.options.recordBuiltinTombstone(parsePluginInstallRelId(id)!.ghostId);
           }
-          const fromPart = this.options.onUninstallSourceState ? this.storageKeyForContent(id) : '';
+          const fromPart = marker.privateStateStoragePart ??
+            (this.options.onUninstallSourceState ? this.storageKeyForContent(id) : '');
           this.receiptStore.removeSync(id);
-          if (this.options.onUninstallSourceState) {
+          if (this.options.onUninstallSourceState || marker.privateStateStoragePart !== undefined) {
             const recoveryKey = this.isolationKey(id);
             if (!this.pendingMutationRecoveries.has(recoveryKey)) {
               const recoveryOwner = this.currentOwnerContextKey();
@@ -1694,7 +1703,7 @@ export class GhostManager {
                 this.forgetPendingNamespaceMigration(id);
                 this.receiptStore.clearPendingMutationSync(id);
                 this.untrustedApprovals.delete(recoveryKey);
-              }).catch(error => this.options.log?.warn('ghost uninstall reference cleanup failed; journal retained', {
+              }).catch(error => this.options.log?.warn('ghost uninstall state cleanup failed; journal retained', {
                 id, error: error instanceof Error ? error.message : String(error),
               }));
               this.pendingRecoverySideEffects.add(recovery);
@@ -5568,12 +5577,20 @@ export class GhostManager {
     const pending = this.receiptStore.readPendingMutationSync(relId);
     const approval = this.receiptStore.readForRecovery(relId);
     if (pending.state !== 'valid' || pending.mutation.kind !== 'uninstall') throw new Error('uninstall journal changed');
-    await this.options.onUninstallSourceState!(fromPart);
-    if (this.currentOwnerContextKey() !== owner ||
-        JSON.stringify(this.receiptStore.readPendingMutationSync(relId)) !== JSON.stringify(pending) ||
-        JSON.stringify(this.receiptStore.readForRecovery(relId)) !== JSON.stringify(approval)) {
-      throw new Error('uninstall recovery transaction superseded');
-    }
+    const cleanup = this.options.onUninstallSourceState;
+    if (!cleanup) throw new Error('Plugin uninstall cleanup is unavailable');
+    const journal = JSON.stringify(pending);
+    const approvalSnapshot = JSON.stringify(approval);
+    const assertCurrent = () => {
+      if (this.currentOwnerContextKey() !== owner ||
+          JSON.stringify(this.receiptStore.readPendingMutationSync(relId)) !== journal ||
+          JSON.stringify(this.receiptStore.readForRecovery(relId)) !== approvalSnapshot) {
+        throw new Error('uninstall recovery transaction superseded');
+      }
+    };
+    assertCurrent();
+    await cleanup(fromPart, { cleanupPrivateState: pending.mutation.privateStateStoragePart !== undefined, assertCurrent });
+    assertCurrent();
   }
 
   private async uninstallUnlocked(
@@ -5604,11 +5621,20 @@ export class GhostManager {
     const builtinTombstone = existingUninstall ? existingUninstall.builtinTombstone === true :
       options.recordBuiltinTombstone !== false && identity.namespace === null &&
       this.options.isTrustedBundledId?.(identity.ghostId) === true;
+    const cleanupPrivateState = options.cleanupPrivateState === true || existingUninstall?.privateStateStoragePart !== undefined;
+    if (cleanupPrivateState && !this.options.onUninstallSourceState) {
+      return { rejection: { code: 'io', reason: 'Plugin uninstall cleanup is unavailable' } };
+    }
+    // A renamed installation may keep the old storage key. Record it before
+    // removing the receipt so recovery needs neither the receipt nor the registry.
+    const fromPart = existingUninstall?.privateStateStoragePart ??
+      (this.options.onUninstallSourceState ? this.storageKeyForContent(relId) : '');
     const previouslyQuarantined = this.untrustedApprovals.has(this.isolationKey(relId));
-    if (!existingUninstall) {
+    if (!existingUninstall || (cleanupPrivateState && existingUninstall.privateStateStoragePart === undefined)) {
       await this.receiptStore.writePendingMutation(relId, {
         kind: 'uninstall',
         ...(builtinTombstone ? { builtinTombstone: true } : {}),
+        ...(cleanupPrivateState ? { privateStateStoragePart: fromPart } : {}),
       });
     }
     this.untrustedApprovals.add(this.isolationKey(relId));
@@ -5633,7 +5659,6 @@ export class GhostManager {
     }
     // 走同一个撤销入口:成功即清掉隔离记录,失败由该入口转进程内隔离并记日志。撤批准
     // 在删目录之前 —— 即便随后删目录失败/崩溃,也不会留下"目录在 + 旧 receipt 授权"。
-    const fromPart = this.options.onUninstallSourceState ? this.storageKeyForContent(relId) : '';
     const approvalRemoved = await this.removeInstallApprovalUnlocked(relId);
     if (this.options.onUninstallSourceState) this.untrustedApprovals.add(this.isolationKey(relId));
     try {

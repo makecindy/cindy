@@ -245,6 +245,9 @@ describe('official simulator identity migration', () => {
   });
 
   it('keeps the original bare storage key and existing task grants for a legacy root install', async () => {
+    manager = new GhostManager({ getRootDir: () => rootDir, onUninstallSourceState: async () => {
+      throw new Error('fixture cleanup interrupted');
+    } });
     const manifest = { ...goodManifest('baguette-simulator'), slots: ['tool', 'agent'], agent: { tasks: true, targets: true } };
     await installLegacyApproved(await makeCindy('legacy.cindy', manifest));
     const old = manager.list()[0]!;
@@ -262,9 +265,23 @@ describe('official simulator identity migration', () => {
     expect(installedGhostStoragePart(next)).toBe('baguette-simulator');
     const receipt = manager.readApprovedInstallReceipt(installedGhostStoragePart(next));
     expect(receipt).toMatchObject({ id: 'cindy-simulator', taskCapabilityApproved: true, targetCapabilityApproved: true });
-    await manager.setEnabled(installedGhostPhysicalRelId(next), false, ghostInstallApprovalToken(next.approval));
+    const relId = installedGhostPhysicalRelId(next);
+    await manager.setEnabled(relId, false, ghostInstallApprovalToken(next.approval));
     expect(manager.list()[0]!.enabled).toBe(false);
-    await manager.uninstall(installedGhostPhysicalRelId(manager.list()[0]!));
+    expect(await manager.uninstall(relId, { cleanupPrivateState: true })).toMatchObject({
+      rejection: { code: 'io', reason: 'fixture cleanup interrupted' },
+    });
+    expect(store.readForRecovery(relId).state).toBe('missing');
+    // Recovery must use the key from the uninstall, even if neither the old
+    // approval nor the registry is available to reconstruct that mapping.
+    fs.unlinkSync(path.join(manager.approvalStateRoot(), 'plugin-instances.v2.json'));
+    manager.disposeNotificationIndex();
+    const cleanup = vi.fn(async (_part: string) => {});
+    manager = new GhostManager({ getRootDir: () => rootDir, onUninstallSourceState: cleanup });
+    await manager.retryInterruptedMutationsAfterDbReady();
+    expect(cleanup).toHaveBeenCalledExactlyOnceWith('baguette-simulator', {
+      cleanupPrivateState: true, assertCurrent: expect.any(Function),
+    });
     expect(manager.list()).toHaveLength(0);
   });
 
@@ -4084,6 +4101,7 @@ describe('GhostManager · uninstall', () => {
       getResolvedMainLocale: () => 'en', loadGhostTrustRegistry: () => ({}), isTrustedBundledSource: () => false,
       log: { warn: vi.fn() }, getGhostSetupManifestTracker: () => ({ seed: vi.fn() }),
       captureGhostMutationOwner: () => owner,
+      isSameGhostMutationOwner: (candidate: unknown) => candidate === owner,
       beginGhostMutation: (expected: unknown) => { expect(expected).toBe(owner); held = true; return release; },
       withActiveOwnerGhostOauthMutationLock: async (_id: string, run: () => void) => {
         sourceHeld = true; started();
@@ -4091,7 +4109,7 @@ describe('GhostManager · uninstall', () => {
       },
       relocateGhostAccountReuseReferences: revoke,
     }).getGhostManager();
-    const pending = cleanup('source');
+    const pending = cleanup('source', { cleanupPrivateState: false, assertCurrent() {} });
     try { await entered; expect(held).toBe(true); }
     finally { finish(); await pending.catch(() => {}); }
     await pending;
