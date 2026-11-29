@@ -21,7 +21,7 @@ import { loadGhostFirstPartyFactsLoader } from '../ghostFirstPartyFacts.js';
 import { authorizeGhostTokenBroker } from '../ghostFirstPartyPrivilege.js';
 import { createGhostInstallReceipt, type GhostInstallReceipt } from '../ghostInstallReceipt.js';
 import { classifyGhostLocalUpdateSource } from '../ghostLocalUpdateSource.js';
-import { confirmedControlPoints, confirmedUiCapability, confirmedTaskCapability } from '../ghostInstallConsent.js';
+import { obtainGhostInstallConsent } from '../ghostInstallConsent.js';
 
 type Handler = (event: unknown, ...args: unknown[]) => Promise<unknown>;
 
@@ -31,7 +31,7 @@ const callbackChannels = {
 };
 const createCallbacks = createGhostProductionCallbacks<Record<keyof typeof callbackChannels, Handler>>({
   functions: [
-    'readLocalGhostUpdateSource', 'updateLocalGhostPackageLocked', 'rejectUnauthorizedTokenBroker',
+    'readLocalGhostUpdateSource', 'stopGhostNodeRuntimeForUpdate', 'updateLocalGhostPackageLocked', 'rejectUnauthorizedTokenBroker',
     'assertGhostRelocationIdle', 'findGhostForInstanceId',
   ],
   variables: ['updateLocalFile'],
@@ -269,23 +269,20 @@ function harness(
     classifyGhostLocalUpdateSource,
     getPluginMarketLedger: () => ledger,
     ownerScopedUserDataPath: () => '/owner/ledger.json',
-    obtainGhostInstallConsent: vi.fn(async () => ({ action: 'install' })),
-    createWindowGhostInstallConsentPrompt: vi.fn(),
-    assertGhostInstallConsent: vi.fn(),
-    confirmedUiCapability,
-    confirmedTaskCapability,
-    confirmedControlPoints,
+    obtainGhostInstallConsent,
+    createWindowGhostInstallConsentPrompt: () => async () => true,
     withGhostInstallLock: async (_id: string, task: () => unknown) => task(),
     withActiveOwnerGhostOauthMutationLock: async (_id: string, task: () => unknown) => task(),
     getGhostRuntime: () => runtime,
     hasPendingGhostCalls: () => false,
     hasRunningGhostErrand: () => false,
     hasRunningGhostCindyWork: () => false,
+    hasRunningPluginEngineTurn: () => false,
     fsSlotSingleton: { hasInFlightRequests: () => options.fsBusy === true },
     networkSlotSingleton: { hasInFlightRequests: () => options.networkBusy === true },
     isGhostHandoffBusy: () => false,
     stopPluginAppInstance: vi.fn(async () => {}),
-    getGhostNodeRuntimeBroker: () => ({ stopAndWait: vi.fn() }),
+    getGhostNodeRuntimeBroker: () => ({ stopAndWait: vi.fn(), whenProcessesExited: vi.fn() }),
     getGhostAgentSlot: () => ({ clearGhost: vi.fn() }),
     getGhostErrandSlot: () => ({ clearGhost: vi.fn() }),
     getGhostOauthAccountManager: () => ({ prepareAccountsForChangedClients: vi.fn() }),

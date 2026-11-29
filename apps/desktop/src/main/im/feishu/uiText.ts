@@ -19,7 +19,7 @@
 import type { IMUnsupportedEntry } from '@cindy/im';
 
 import { t } from '../../i18n.desktop';
-import { imText, type ImTextVars } from '../shared/imText';
+import { imText, type ImTextVars } from '../shared/imText.desktop';
 import type { ImUiTextPack } from '../shared/types';
 
 /** `imBot.text.feishu.<key>` 的当前语言文案。 */

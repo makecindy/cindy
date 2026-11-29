@@ -220,13 +220,24 @@ export function useBranches(
       baseRepo,
       deviceLinkDeviceId: deviceLinkDeviceId ?? null,
     };
+    const isSameTarget = (prev: BranchesSnapshot) =>
+      prev.target?.baseRepo === requestTarget.baseRepo &&
+      prev.target?.deviceLinkDeviceId === requestTarget.deviceLinkDeviceId;
     let cancelled = false;
-    setSnapshot({
-      target: requestTarget,
-      branches: [],
-      current: null,
-      loading: true,
-      failed: false,
+    setSnapshot((prev) => {
+      // Stale-while-revalidate: refreshing the same already-loaded repo (e.g. on
+      // popover open) must keep the resolved branch list and remoteDefaultBranch
+      // intact instead of flashing loading=true and collapsing `origin/main` to `main`.
+      if (isSameTarget(prev) && !prev.failed && !prev.loading) {
+        return prev;
+      }
+      return {
+        target: requestTarget,
+        branches: [],
+        current: null,
+        loading: true,
+        failed: false,
+      };
     });
     invokeListBranches(baseRepo, deviceLinkDeviceId)
       .then((res: ListBranchesResp) => {
@@ -243,12 +254,17 @@ export function useBranches(
       .catch((err: unknown) => {
         if (cancelled) return;
         log.warn('[useBranches] failed:', err);
-        setSnapshot({
-          target: requestTarget,
-          branches: [],
-          current: null,
-          loading: false,
-          failed: true,
+        setSnapshot((prev) => {
+          if (isSameTarget(prev) && !prev.failed && !prev.loading) {
+            return prev;
+          }
+          return {
+            target: requestTarget,
+            branches: [],
+            current: null,
+            loading: false,
+            failed: true,
+          };
         });
       });
     return () => {

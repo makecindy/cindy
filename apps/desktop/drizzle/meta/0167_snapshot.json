@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "08c7fa97-4efb-4461-b05b-9f1fb282b266",
+  "id": "012cc573-1d29-40b4-b994-229473254669",
   "prevId": "f5943513-2c8a-4f32-b7bb-4ab194fb4b0c",
   "tables": {
     "account_usage_snapshots": {
@@ -208,6 +208,14 @@
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false
+        },
+        "harness": {
+          "name": "harness",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'unknown'"
         },
         "session_id": {
           "name": "session_id",
@@ -2462,6 +2470,14 @@
           "notNull": true,
           "autoincrement": false
         },
+        "harness": {
+          "name": "harness",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'unknown'"
+        },
         "input_tokens": {
           "name": "input_tokens",
           "type": "integer",
@@ -2494,16 +2510,34 @@
       "indexes": {},
       "foreignKeys": {},
       "compositePrimaryKeys": {
-        "daily_token_attribution_day_provider_billing_source_model_pk": {
+        "daily_token_attribution_day_provider_billing_source_model_harness_pk": {
           "columns": [
             "day",
             "provider",
             "billing_source",
-            "model"
+            "model",
+            "harness"
           ],
-          "name": "daily_token_attribution_day_provider_billing_source_model_pk"
+          "name": "daily_token_attribution_day_provider_billing_source_model_harness_pk"
         }
       },
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "deleted_chat_vector_rows": {
+      "name": "deleted_chat_vector_rows",
+      "columns": {
+        "rowid": {
+          "name": "rowid",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "checkConstraints": {}
     },
@@ -4065,13 +4099,6 @@
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false
-        },
-        "latest_report": {
-          "name": "latest_report",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
         }
       },
       "indexes": {
@@ -5443,6 +5470,14 @@
           "notNull": true,
           "autoincrement": false
         },
+        "schedule_revision": {
+          "name": "schedule_revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
         "last_fired_at": {
           "name": "last_fired_at",
           "type": "integer",
@@ -6202,6 +6237,13 @@
           "notNull": false,
           "autoincrement": false
         },
+        "archived_at": {
+          "name": "archived_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "hidden_at": {
           "name": "hidden_at",
           "type": "integer",
@@ -6394,6 +6436,13 @@
         },
         "orca_remote_lead": {
           "name": "orca_remote_lead",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "created_by_session": {
+          "name": "created_by_session",
           "type": "text",
           "primaryKey": false,
           "notNull": false,
@@ -7408,6 +7457,14 @@
           "notNull": true,
           "autoincrement": false
         },
+        "harness": {
+          "name": "harness",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'unknown'"
+        },
         "generation": {
           "name": "generation",
           "type": "text",
@@ -7447,13 +7504,14 @@
       "indexes": {},
       "foreignKeys": {},
       "compositePrimaryKeys": {
-        "token_reporting_first_day_provider_billing_model_pk": {
+        "token_reporting_first_day_provider_billing_model_harness_pk": {
           "columns": [
             "provider",
             "billing",
-            "model"
+            "model",
+            "harness"
           ],
-          "name": "token_reporting_first_day_provider_billing_model_pk"
+          "name": "token_reporting_first_day_provider_billing_model_harness_pk"
         }
       },
       "uniqueConstraints": {},

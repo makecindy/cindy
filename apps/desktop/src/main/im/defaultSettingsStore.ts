@@ -116,7 +116,7 @@ function normalizeSettings(raw: unknown): ImDefaultSettings {
   const acp = normalizePluginEngineSettings(rawAgents.acp);
   const agentKind = rawAgentKind === 'acp' && !acp ? IM_DEFAULT_SETTINGS.agentKind : rawAgentKind;
   const modelGroup =
-    agentKind !== 'acp' && typeof r.modelGroup === 'string' && r.modelGroup.trim()
+    typeof r.modelGroup === 'string' && r.modelGroup.trim()
       ? r.modelGroup.trim().slice(0, 128)
       : undefined;
   return {

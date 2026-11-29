@@ -434,4 +434,232 @@ describe('cindy_helper session control tools', () => {
       session_id: 'target',
     }))).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：session_control.ts 全部 9 个工具通过真实 registry 归一化 local::、透传
+  //   deviceId::sessionId（并携带 callerSessionId 与 provider_device_id）、拒绝畸形嵌套前缀，并原样保留跨电脑错误码。
+  // - Bug／规则依据：docs/product-rules/agent-user-parity.md（跨电脑任务控制面同权与错误语义）。
+  // - 现有覆盖缺口：既有测试只覆盖本机裸 session_id，未覆盖 local:: / deviceId::sessionId / 嵌套前缀 / 远程错误码。
+  // - 最小失败输入：local::target、studio::remote-1、provider_device_id、a::b::c、无上下文跨机调用、REMOTE_UNSUPPORTED / REMOTE_RESULT_UNKNOWN。
+  // - tier：unit（内存 mock，无网络与数据库）。
+  it('supports local:: normalization, deviceId::sessionId forwarding, and remote error codes across session control tools', async () => {
+    const { deps, registry } = setup();
+    deps.controlSession = vi.fn(async () => ({ ok: true as const, result: { executionPaused: true } }));
+    registerControlSessionTool(registry, deps);
+
+    // local:: 归一为裸本机 id，不附带多余 callerSessionId
+    expect(parse(await registry.call('get_session_runtime', { session_id: 'local::target-local' }))).toMatchObject({
+      ok: true,
+      session_id: 'target-local',
+    });
+    expect(deps.getSessionRuntime).toHaveBeenLastCalledWith({ targetSessionId: 'target-local' });
+
+    // deviceId::sessionId 透传并附带 callerSessionId
+    expect(parse(await registry.call('get_session_runtime', { session_id: 'studio::r-1' }))).toMatchObject({
+      ok: true,
+      session_id: 'studio::r-1',
+    });
+    expect(deps.getSessionRuntime).toHaveBeenLastCalledWith({ callerSessionId: 'caller-session', targetSessionId: 'studio::r-1' });
+
+    expect(parse(await registry.call('set_session_runtime', {
+      session_id: 'studio::r-1', effort: 'high', provider_device_id: 'macbook-1', expected_generation: 2,
+    }))).toMatchObject({ ok: true, session_id: 'studio::r-1' });
+    expect(deps.setSessionRuntime).toHaveBeenLastCalledWith({
+      callerSessionId: 'caller-session',
+      targetSessionId: 'studio::r-1',
+      expectedGeneration: 2,
+      patch: { agentDeviceId: 'macbook-1', effort: 'high' },
+    });
+
+    // 跨电脑切回目标任务本机供应电脑：provider_device_id:"local" 归一为 null 交由目标电脑解释
+    expect(parse(await registry.call('set_session_runtime', {
+      session_id: 'studio::r-1', provider_device_id: 'local', expected_generation: 3,
+    }))).toMatchObject({ ok: true, session_id: 'studio::r-1' });
+    expect(deps.setSessionRuntime).toHaveBeenLastCalledWith({
+      callerSessionId: 'caller-session',
+      targetSessionId: 'studio::r-1',
+      expectedGeneration: 3,
+      patch: { agentDeviceId: null },
+    });
+
+    expect(parse(await registry.call('control_session', { session_id: 'studio::r-1', action: 'pause' }))).toMatchObject({
+      ok: true,
+      session_id: 'studio::r-1',
+      action: 'pause',
+    });
+    expect(deps.controlSession).toHaveBeenLastCalledWith({
+      callerSessionId: 'caller-session',
+      targetSessionId: 'studio::r-1',
+      action: 'pause',
+    });
+
+    expect(parse(await registry.call('stop_session_turn', { session_id: 'studio::r-1' }))).toMatchObject({
+      ok: true,
+      session_id: 'studio::r-1',
+    });
+    expect(deps.stopSessionTurn).toHaveBeenLastCalledWith({
+      callerSessionId: 'caller-session',
+      targetSessionId: 'studio::r-1',
+    });
+
+    // 非法嵌套或空段前缀在调用 host 前拦截
+    for (const badId of ['local::a::b', 'a::b::c', '::only', 'only::']) {
+      expect(parse(await registry.call('get_session_runtime', { session_id: badId }))).toMatchObject({
+        ok: false,
+        errorCode: 'INVALID_ARGS',
+      });
+    }
+
+    // 跨电脑错误码原样保留
+    vi.mocked(deps.setSessionRuntime).mockResolvedValueOnce({
+      ok: false,
+      errorCode: 'REMOTE_RESULT_UNKNOWN',
+      message: 'unknown outcome',
+    });
+    expect(parse(await registry.call('set_session_runtime', {
+      session_id: 'studio::r-1', effort: 'low', expected_generation: 2,
+    }))).toMatchObject({ ok: false, errorCode: 'REMOTE_RESULT_UNKNOWN' });
+
+    // 无任务与插件上下文时拒绝跨电脑调用
+    const unbound = setup({ sessionId: undefined });
+    expect(parse(await unbound.registry.call('get_session_runtime', { session_id: 'studio::r-1' }))).toMatchObject({
+      ok: false,
+      errorCode: 'NO_SESSION_CONTEXT',
+    });
+  });
+
+  // Value: production MCP contract for provider_device_id switching (plus agent_device_id alias),
+  // privacy-safe route_source projection, and last_route_change attribution.
+  // Gap: prior tests only exercised local model/harness switches without device or attribution fields.
+  // Minimal input: location-only patch, local normalization, alias conflict, share source + route change.
+  // Tier: unit.
+  it('supports provider_device_id switching and projects route_source and last_route_change', async () => {
+    const { deps, registry } = setup();
+    const baseProfile = {
+      agentDeviceId: null,
+      agentKind: 'claude-code' as const,
+      model: 'claude-opus-4-6',
+      providerId: 'anthropic',
+      effort: 'high' as const,
+      fastMode: false,
+    };
+    const remoteProfile = {
+      ...baseProfile,
+      agentDeviceId: 'mac-studio',
+      providerId: 'anthropic',
+    };
+    vi.mocked(deps.setSessionRuntime).mockResolvedValueOnce({
+      ok: true,
+      status: 'deferred',
+      effectiveBoundary: 'next_send',
+      generation: 3,
+      effectiveProfile: baseProfile,
+      pendingMutation: { generation: 3, source: 'agent', profile: remoteProfile },
+    });
+
+    const moved = parse(await registry.call('set_session_runtime', {
+      session_id: 'target',
+      provider_device_id: 'mac-studio',
+      expected_generation: 2,
+    }));
+    expect(moved).toMatchObject({
+      ok: true,
+      effective_boundary: 'next_send',
+      effective: { provider_device_id: 'local' },
+      pending: { profile: { provider_device_id: 'mac-studio', harness: 'claude-code' } },
+    });
+    expect(deps.setSessionRuntime).toHaveBeenCalledWith({
+      targetSessionId: 'target',
+      expectedGeneration: 2,
+      patch: { agentDeviceId: 'mac-studio' },
+    });
+
+    // Compat alias `agent_device_id: "local"` normalizes to null.
+    vi.mocked(deps.setSessionRuntime).mockResolvedValueOnce({
+      ok: true,
+      status: 'deferred',
+      effectiveBoundary: 'next_send',
+      generation: 4,
+      effectiveProfile: remoteProfile,
+      pendingMutation: { generation: 4, source: 'agent', profile: baseProfile },
+    });
+    const backLocal = parse(await registry.call('set_session_runtime', {
+      session_id: 'target',
+      agent_device_id: 'local',
+      expected_generation: 3,
+    }));
+    expect(backLocal).toMatchObject({
+      ok: true,
+      effective: { provider_device_id: 'mac-studio' },
+      pending: { profile: { provider_device_id: 'local' } },
+    });
+    expect(deps.setSessionRuntime).toHaveBeenLastCalledWith({
+      targetSessionId: 'target',
+      expectedGeneration: 3,
+      patch: { agentDeviceId: null },
+    });
+
+    // Conflicting aliases fail closed before reaching host.
+    expect(parse(await registry.call('set_session_runtime', {
+      session_id: 'target',
+      provider_device_id: 'mac-studio',
+      agent_device_id: 'mac-mini',
+      expected_generation: 4,
+    }))).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    expect(deps.setSessionRuntime).toHaveBeenCalledTimes(2);
+
+    // get_session_runtime exposes provider_device_id, privacy-safe route_source, and last_route_change.
+    vi.mocked(deps.getSessionRuntime).mockResolvedValueOnce({
+      ok: true,
+      runtime: {
+        sessionId: 'target',
+        phase: 'idle',
+        recordStatus: 'active',
+        attention: false,
+        workflow: null,
+        source: 'persisted',
+        turnGeneration: null,
+        startedAtMs: null,
+        lastActivityAtMs: null,
+        currentActionSummary: null,
+        gracefulStopState: 'none',
+        runtimeGeneration: 4,
+        baselineProfile: remoteProfile,
+        effectiveProfile: { ...baseProfile, agentDeviceId: 'share:team-1', agentKind: 'codex', model: 'gpt-5.6', providerId: 'openai' },
+        pendingMutation: null,
+        fallbackEnabled: true,
+        routeSource: {
+          kind: 'share',
+          providerDeviceId: 'share:team-1',
+          providerDeviceName: null,
+          managedBy: 'model-group',
+        },
+        lastRouteChange: {
+          at: '2026-11-28T10:00:00.000Z',
+          by: 'model-group',
+          reason: 'provider_safety_refusal',
+          from: { agentKind: 'claude-code', model: 'claude-opus-4-6', providerId: 'anthropic', agentDeviceId: null },
+          to: { agentKind: 'codex', model: 'gpt-5.6', providerId: 'openai', agentDeviceId: 'share:team-1' },
+        },
+      },
+    });
+    expect(parse(await registry.call('get_session_runtime', { session_id: 'target' }))).toMatchObject({
+      ok: true,
+      baseline: { provider_device_id: 'mac-studio' },
+      effective: { harness: 'codex', model: 'gpt-5.6', provider_device_id: 'share:team-1' },
+      route_source: {
+        kind: 'share',
+        provider_device_id: 'share:team-1',
+        provider_device_name: null,
+        managed_by: 'model-group',
+      },
+      last_route_change: {
+        at: '2026-11-28T10:00:00.000Z',
+        by: 'model-group',
+        reason: 'provider_safety_refusal',
+        from: { harness: 'claude-code', model: 'claude-opus-4-6', provider_id: 'anthropic', provider_device_id: 'local' },
+        to: { harness: 'codex', model: 'gpt-5.6', provider_id: 'openai', provider_device_id: 'share:team-1' },
+      },
+    });
+  });
 });

@@ -7,6 +7,7 @@ import type { VoicePreviewController } from './VoicePreviewController';
 import { RealtimeVoicePicker } from './RealtimeVoicePicker';
 import { voiceModelKey } from '@/../shared/voiceConversation';
 import {
+  CINDY_REALTIME_MODEL_ID,
   normalizeRealtimeVoiceSelection,
   realtimeSystemVoices,
   COMPATIBLE_REALTIME_PROTOCOLS,
@@ -14,6 +15,7 @@ import {
   type RealtimeVoiceSelection,
 } from '@/../shared/realtimeVoice';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { providerDisplayName } from '@/lib/providerDisplayName';
 
 /** Independent from TTS: changing call transport must not change message read-aloud. */
 export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisabled, beforeLeaveRef, children }: {
@@ -162,10 +164,29 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
                 { value: 'speech', label: t('bots.voiceMode.realtime.off') },
                 ...Array.from(visible.values(), (m) => ({
                   value: voiceModelKey(m),
-                  label: `${m.name} · ${m.providerName}`,
+                  label: [
+                    m.providerId === 'xd' && m.id === CINDY_REALTIME_MODEL_ID
+                      ? t('bots.voiceMode.realtime.title')
+                      : m.name,
+                    providerDisplayName({ id: m.providerId, name: m.providerName }, t),
+                  ]
+                    .filter(Boolean)
+                    .join(' · '),
                 })),
                 ...(selection && !selectedModel
-                  ? [{ value: voiceModelKey(selection), label: selection.modelId, disabled: true }]
+                  ? [{
+                      value: voiceModelKey(selection),
+                      label:
+                        selection.providerId === 'xd' && selection.modelId === CINDY_REALTIME_MODEL_ID
+                          ? [
+                              t('bots.voiceMode.realtime.title'),
+                              providerDisplayName({ id: 'xd', name: '' }, t),
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')
+                          : selection.modelId,
+                      disabled: true,
+                    }]
                   : []),
               ]}
               disabled={disabled || loading || saving}
@@ -185,7 +206,7 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
                 chooseRoute({
                   mode: 'realtime',
                   providerId: model.providerId,
-                  agent: model.agent,
+                  ...(model.agent ? { agent: model.agent } : {}),
                   modelId: model.id,
                   protocol,
                   voice: (model.systemVoices ?? realtimeSystemVoices(protocol, model.id))[0]?.id ?? '',
