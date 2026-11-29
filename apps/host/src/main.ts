@@ -1705,7 +1705,10 @@ const hostScheduler = createHostScheduler({
     listProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
   }),
   modelGroupStart: hostModelGroups.sessionStart,
-  applyPiModelSelectionUnderLock: (...args) => runtimeSelection.imSessionControl.applyPiImModelSelectionUnderLock(...args),
+  applyPiModelSelectionUnderLock: (assertSelectionCurrent, id, model, providerId, previousRoute, options) =>
+    runtimeSelection.imSessionControl.applyPiImModelSelectionUnderLock(id, model, providerId, previousRoute, {
+      ...options, assertSelectionCurrent,
+    }),
   readAutoReviewHistory: id => inputQueue.readAutoReviewHistory(id),
   quietArchive: {
     lastUserActionAt: id => inputQueue.schedulerQueue().getLastUserActionAt(id),
@@ -1717,7 +1720,7 @@ const hostScheduler = createHostScheduler({
         snoozedAt: null, snoozedUntil: null },
     }),
   },
-  schedulerQueue: inputQueue.schedulerQueue(),
+  schedulerQueue: inputQueue.schedulerQueue,
   agents: () => agentGraph?.agents ?? [],
   async listProviders() {
     return (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers;

@@ -495,6 +495,9 @@ export interface MakerScheduleRunnerDeps {
  * (与 fire 主路径的准入拒绝同语义);其它路由同步失败仍按 non-fatal warn 处理。
  */
 class QueuedRouteDisabledError extends Error {}
+
+/** Host admission can defer a fire before dispatch. Preserve the signal for the host wrapper. */
+export class ScheduledFireDeferredError extends Error {}
 class ScheduledBillingWaitError extends QueuedRouteDisabledError {
   constructor(readonly providerId: string, message: string) { super(message); }
 }
@@ -2476,6 +2479,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           await session.setModel(model);
         }
       } catch (err) {
+        if (err instanceof ScheduledFireDeferredError) throw err;
         if (isModelSwitchRebuildRequiredError(err)) {
           const unsafeResume = new Error(
             `schedule model switch requires rebuilding the session before dispatch (model "${model}")` +
@@ -3732,27 +3736,29 @@ export class MakerScheduleRunner implements ScheduleRunner {
           await this.applyQueuedHeartbeatRouting(schedule, live, routingBaseline, preparedPiRoute);
           assertScheduledBillingAvailable(live, this.runtime.billingWaitMessage);
         } catch (err) {
+          const routeDeferred = err instanceof ScheduledFireDeferredError;
           if (
+            routeDeferred ||
             err instanceof QueuedRouteDisabledError ||
             err instanceof QueuedPiRouteSyncError ||
             err instanceof QueuedCodexThreadIdentityMismatchError ||
             err instanceof QueuedModelSwitchRebuildRequiredError
           ) {
-            // 停用轴拒绝、Pi 原生同步失败、Codex thread/store 错配、Codex context Host
-            // 需要重建都不能放行这次
-            // 新付费调用。此刻仍在 vendor dispatch 之前 —— 取消派发并让 run 以
-            // 明确错误失败收口(不含 abort 字样 ⇒ 引擎按 failed 记录)。
+            // 路由失败或 Host 顺延发生在 vendor dispatch 之前，必须取消这次发送。
+            // 保留原异常，让引擎区分失败和顺延。
             failAfterAccept(err);
             failDispatch(err);
             blockAcceptedDispatch(
               live,
-              err instanceof QueuedPiRouteSyncError
-                ? 'Pi route sync failed'
-                : err instanceof QueuedCodexThreadIdentityMismatchError
-                  ? 'Codex thread provider identity mismatch'
-                  : err instanceof QueuedModelSwitchRebuildRequiredError
-                    ? 'model switch requires session rebuild'
-                    : 'route disabled',
+              routeDeferred
+                ? 'scheduled route deferred'
+                : err instanceof QueuedPiRouteSyncError
+                  ? 'Pi route sync failed'
+                  : err instanceof QueuedCodexThreadIdentityMismatchError
+                    ? 'Codex thread provider identity mismatch'
+                    : err instanceof QueuedModelSwitchRebuildRequiredError
+                      ? 'model switch requires session rebuild'
+                      : 'route disabled',
             );
             return;
           }
@@ -5190,6 +5196,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     sessionId?: string | (() => Promise<string | undefined>),
   ): Promise<void> {
     if (
+      !(error instanceof ScheduledFireDeferredError) &&
       !ctx.signal.aborted &&
       !isAbortError(error) &&
       this.isFireOwnerStillCurrent(ctx, holder)

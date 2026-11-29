@@ -118,6 +118,7 @@ vi.mock('../runners/_shared', async (importOriginal) => {
 
 import {
   MakerScheduleRunner,
+  ScheduledFireDeferredError,
   QUEUED_DISPATCH_MAX_WAIT_MS,
   QUEUED_DISPATCH_TRACK_POLL_MS,
   type MakerScheduleRunnerDeps,
@@ -3081,6 +3082,38 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       { model: 'old-model', providerId: 'byom-a' }, { refreshPiConfiguration: true, source: 'agent' });
     h.emit({ type: 'done', data: {}, source: 'pi' });
     await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+  });
+
+  // A host deferral can also arrive during the final route check, after preparation.
+  it('cancels queued acceptance when the final route check requests deferral', async () => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(h.session, { agentKind: 'pi', model: 'bound-model' });
+    mocks.getSessionProvider.mockReturnValue('byom-a');
+    const queue = createQueueHarness({ busy: true });
+    const deferred = new ScheduledFireDeferredError();
+    let prepared = false;
+    const { runner, notifier } = createRunnerHarness(h.session, queue.deps, {
+      metaModel: 'bound-model',
+      checkModelRoute: async () => {
+        if (prepared) throw deferred;
+        return { kind: 'pass' };
+      },
+      applyPiModelSelectionUnderLock: async () => {
+        prepared = true;
+        return { status: 'applied' };
+      },
+    });
+    const outcome = runner.fire(heartbeatSchedule({ agentKind: 'pi' }), createFireContext())
+      .catch((error: unknown) => error);
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    try {
+      await expect(queue.acceptRaw()).rejects.toBeInstanceOf(AcceptedCallbackDispatchCancelled);
+    } finally {
+      // Let the negative case settle, too, so its runner cannot leak across tests.
+      h.emit({ type: 'done', data: {}, source: 'pi' });
+    }
+    expect(await outcome).toBe(deferred);
+    expect(notifier.notify).not.toHaveBeenCalled();
   });
 
   it('允许 provider-thread relink 期间暂时没有 live session 的排队心跳继续派发', async () => {
