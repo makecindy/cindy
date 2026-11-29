@@ -3,6 +3,7 @@ import type {
   BrowserControlRuntime,
 } from '@cindy/browser-control-runtime';
 import type { AgentKind } from '@cindy/maker-core';
+import type { ScheduleUnsupportedReason } from '@cindy/maker-shared/schedule-errors';
 
 import type { Recipe, SiteGuide } from './browser/recipe-loader.js';
 
@@ -308,6 +309,7 @@ export interface SchedulerMcpDeps {
   getScheduler(): import('@cindy/maker-scheduler').Scheduler;
   /** A Host without a desktop notifier opts out of the local create default. */
   supportsScheduleDesktopNotification?: boolean;
+  describeUnsupportedReason?: (reason: ScheduleUnsupportedReason) => string;
   /** Host approval snapshot for the current schedule mutation, if one exists. */
   getApprovedScheduleGuard?: () => import('@cindy/maker-scheduler').ScheduleMutationGuard | undefined;
   /**

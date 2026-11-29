@@ -41,6 +41,7 @@ import { createCompanionProjectIo } from '../../desktop/src/main/companion-cloud
 import { applyProjectAutomations } from '../../desktop/src/main/companion-cloud/project.ts';
 import { teammateWorkspaceDir } from '../../desktop/src/main/maker-ipc/botProjectMemory.ts';
 import { createSchedulerHost } from '../../desktop/src/main/scheduler-host/index.ts';
+import { createMainI18n } from '../../desktop/src/main/i18n.ts';
 import { DrizzleScheduleStorage } from '../../desktop/src/main/scheduler-host/storage.ts';
 import { MakerScheduleRunner } from '../../desktop/src/main/scheduler-host/runner.ts';
 import { ScriptScheduleRunner } from '../../desktop/src/main/scheduler-host/script-runner.ts';
@@ -652,10 +653,11 @@ setInterval(() => {}, 1000);
   assert.equal(costRun.costAttribution, 'exact', 'the shared history reader reconciles the direct segment');
 
   const confirmations = createHostConfirmations({ current: () => true });
+  const localI18n = createMainI18n(() => ['zh-CN']);
   const tools = createHostToolService({
     profileDir: profile, ownerId, current: () => true, owner: getActiveDataOwnerPushStamp,
     getSession: id => maker.getSession(id), getGhost: () => null, confirmations,
-    profileHold: () => hold, scheduler: hostScheduler.mcp, t: key => key,
+    profileHold: () => hold, scheduler: hostScheduler.mcp, t: localI18n.t,
     taskActions: { input: () => ({ key: 'fixture-input', ownerInput: true, boundary: 'input' }) },
   });
   const mcp = tools.providers.find(provider => provider.name === 'cindy_scheduler')
@@ -669,6 +671,13 @@ setInterval(() => {}, 1000);
     assert.equal(created.ok, true, JSON.stringify(created));
     assert.equal((await invoke('get', created.data.id)).notify.desktop, false);
     await invoke('delete', created.data.id);
+    const unsupported = 'Unsupported notification from a local Agent';
+    const rejected = JSON.parse((await mcp.call('schedule_create', {
+      ...mcpInput, name: unsupported, notify: { desktop: true },
+    })).content[0].text);
+    assert.deepEqual(rejected, { ok: false, code: 'INVALID_PARAMS',
+      message: '[SCHEDULE_UNSUPPORTED:desktop-notifications] 这台设备暂不支持桌面通知' });
+    assert.equal(opened.db.prepare('SELECT count(*) AS n FROM schedules WHERE name = ?').get(unsupported).n, 0);
     const readModels = async args => JSON.parse((await mcp.call('schedule_list_models', args)).content[0].text);
     const catalog = await readModels({ agent: 'claude-code' });
     assert.equal(catalog.ok, true, JSON.stringify(catalog));
