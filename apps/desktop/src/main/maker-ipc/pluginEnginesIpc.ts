@@ -7,6 +7,8 @@
  * computer's engines; the change push stays local (controllers read the list on demand).
  */
 
+import { getDeviceLinkInvokeContext, readDeviceLinkModelSelectionOrigin } from '../device-link/invoke-context.js';
+import { hostSessionIdFor } from '../remote-agent/host/sessionIdentity.js';
 import type { IpcMainInvokeEvent } from 'electron';
 import { ACP_PERMISSION_MODES } from '@cindy/maker-core';
 import {
@@ -15,7 +17,12 @@ import {
   readPluginHarnessUsage,
   type PluginHarness,
 } from '../cindy-brain/pluginHarnesses.js';
-import { getCachedPluginHarnessModels, onPluginHarnessModelsChanged } from '../maker-host/acp-host.js';
+import {
+  getCachedPluginHarnessModels,
+  getReportedPluginEngineModelDetails,
+  onPluginHarnessModelsChanged,
+  onReportedPluginEngineModelDetailsChanged,
+} from '../maker-host/pluginEngineModelCache.js';
 import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   PLUGIN_ENGINE_NAME_MAX,
@@ -61,20 +68,22 @@ export function pluginEngineModelsOf(harness: PluginHarness): PluginEngineView['
 
 /** The engine without what only its own computer's settings page shows. */
 function withoutSettingsDetails(view: PluginEngineView): PluginEngineView {
-  if (view.declaredName === undefined && view.disabledModels === undefined && view.modelEfforts === undefined) return view;
+  if (view.declaredName === undefined && view.disabledModels === undefined && view.modelEfforts === undefined
+    && view.reportedModelDetails === undefined) return view;
   const offered = { ...view };
   delete offered.declaredName;
   delete offered.disabledModels;
   delete offered.modelEfforts;
+  delete offered.reportedModelDetails;
   return offered;
 }
 
 /** Names of the agent modes Cindy can show (the renderer localizes them by id). */
 const AGENT_MODE_NAMES: Record<NonNullable<PluginHarness['modes']>[number], string> = {
-  default: 'Default',
-  acceptEdits: 'Accept edits',
-  auto: 'Auto',
-  plan: 'Plan',
+  default: 'Default permissions',
+  acceptEdits: 'Auto accept edits',
+  auto: 'Auto-review',
+  plan: 'Plan mode',
 };
 
 function toModeView(mode: (typeof ACP_PERMISSION_MODES)[number]): PluginEnginePermissionMode {
@@ -212,6 +221,13 @@ export function listPluginEngineViews(): PluginEngineView[] {
   return getPluginHarnessRegistry().list().flatMap((harness) => [toView(harness), ...separateProviderViews(harness)]);
 }
 
+/** The live ACP details stay out of shared catalogues and quota refresh triggers. */
+function withReportedModelDetails(view: PluginEngineView): PluginEngineView {
+  if (view.availability.state === 'unavailable') return view;
+  const reportedModelDetails = getReportedPluginEngineModelDetails(view.providerId);
+  return reportedModelDetails.length ? { ...view, reportedModelDetails } : view;
+}
+
 const PREFS_FIELDS = new Set(['key', 'name', 'hidden', 'suspended', 'models', 'modelEffort', 'ownerStamp']);
 
 /** Shape and size check of a settings change; null = not a valid request. */
@@ -270,13 +286,13 @@ const REMOTE_PLUGIN_ENGINE_TOTAL_ICON_MAX_CHARS = 512 * 1024;
  * of plugin artwork, and leaves out what only this computer's settings page shows (the declared
  * name behind a display name, the models the user turned off).
  */
-export function remotePluginEngineViews(views: readonly PluginEngineView[]): PluginEngineView[] {
+export function remotePluginEngineViews(views: readonly PluginEngineView[], includeIcons = true): PluginEngineView[] {
   let remainingIconChars = REMOTE_PLUGIN_ENGINE_TOTAL_ICON_MAX_CHARS;
   return views.map((listed) => {
     const view = withoutSettingsDetails(listed);
     if (!view.iconDataUrl) return view;
     const size = view.iconDataUrl.length;
-    if (size <= REMOTE_PLUGIN_ENGINE_ICON_MAX_CHARS && size <= remainingIconChars) {
+    if (includeIcons && size <= REMOTE_PLUGIN_ENGINE_ICON_MAX_CHARS && size <= remainingIconChars) {
       remainingIconChars -= size;
       return view;
     }
@@ -365,10 +381,14 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
   remoteUseAccess = opts.remoteUse ?? null;
   settingsAccess = opts.settings ?? null;
   accountProvidersAccess = opts.accountProviders ?? null;
-  opts.handle(PLUGIN_ENGINES_INVOKE.LIST, (event) => {
-    if (remote()) return remotePluginEngineViews(listPluginEngineViews());
+  opts.handle(PLUGIN_ENGINES_INVOKE.LIST, (event, input) => {
+    if (remote()) {
+      const omitIcons = input && typeof input === 'object' && !Array.isArray(input)
+        && (input as { includeIcons?: unknown }).includeIcons === false;
+      return remotePluginEngineViews(listPluginEngineViews(), !omitIcons);
+    }
     opts.assertTrusted(event);
-    return listPluginEngineViews();
+    return listPluginEngineViews().map(withReportedModelDetails);
   });
   // Picker opened: ask engine plugins to republish their models (cooldown per plugin in the registry).
   opts.handle(PLUGIN_ENGINES_INVOKE.REFRESH, (event, targetGhostId) => {
@@ -389,10 +409,18 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
     // A task of this computer names itself (2026-11-23): its account's usage, not the original
     // login's. A phone or another computer may name a task this computer does not know (its Agent
     // runs elsewhere); that keeps the engine-level read. Older hosts ignore the argument.
-    const sessionId = task && typeof task === 'object' ? (task as { sessionId?: unknown }).sessionId : undefined;
+    const request = task && typeof task === 'object' ? task as { sessionId?: unknown; hosted?: unknown } : undefined;
+    const sessionId = request?.sessionId;
     if (typeof sessionId === 'string' && sessionId && sessionId.length <= 256 && opts.readTaskUsage) {
       const engine = getPluginHarnessRegistry().list().find((item) => item.key === key.replace(/~[a-z0-9]{8}$/, ''));
-      if (engine?.accounts?.methods.length) return opts.readTaskUsage(key, sessionId, { fallbackToOriginal: isRemote });
+      if (engine?.accounts?.methods.length) {
+        if (request?.hosted === true) {
+          const caller = getDeviceLinkInvokeContext();
+          if (!isRemote || !caller || readDeviceLinkModelSelectionOrigin() !== 'owner') return null;
+          return opts.readTaskUsage(key, hostSessionIdFor(caller.controllerDeviceId, sessionId), { fallbackToOriginal: true });
+        }
+        return opts.readTaskUsage(key, sessionId, { fallbackToOriginal: isRemote });
+      }
     }
     return readPluginHarnessUsage(key, undefined, { reportWorkerFailure: isRemote });
   });
@@ -450,15 +478,24 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
       throwIpcError('INTERNAL', 'Plugin engine settings could not be saved');
     }
     publish();
-    return harness ? listPluginEngineViews().find((view) => view.key === key) ?? null : null;
+    const updated = harness ? listPluginEngineViews().find((view) => view.key === key) : undefined;
+    return updated ? withReportedModelDetails(updated) : null;
   });
+  let lastWindowPayload = '';
+  const publishToWindows = (engines: PluginEngineView[]): void => {
+    const views = engines.map(withReportedModelDetails);
+    const payload = JSON.stringify(views);
+    if (payload === lastWindowPayload) return;
+    lastWindowPayload = payload;
+    opts.broadcast(PLUGIN_ENGINES_PUSH.CHANGED, views);
+  };
   let lastPayload = '';
   const publish = (): void => {
     const engines = listPluginEngineViews();
     const payload = JSON.stringify(engines);
     if (payload === lastPayload) return;
     lastPayload = payload;
-    opts.broadcast(PLUGIN_ENGINES_PUSH.CHANGED, engines);
+    publishToWindows(engines);
     for (const listener of [...viewListeners]) {
       try {
         listener();
@@ -469,6 +506,7 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
   };
   const offRegistry = getPluginHarnessRegistry().onChange(publish);
   const offModels = onPluginHarnessModelsChanged(publish);
+  const offDetails = onReportedPluginEngineModelDetailsChanged(() => publishToWindows(listPluginEngineViews()));
   const offRemoteUse = remoteUseAccess?.onChange(publish);
   const offSettings = settingsAccess?.onChange(publish);
   const offAccountProviders = accountProvidersAccess?.onChange(publish);
@@ -479,6 +517,7 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
     activeIpcPublishers = Math.max(0, activeIpcPublishers - 1);
     offRegistry();
     offModels();
+    offDetails();
     offRemoteUse?.();
     offSettings?.();
     offAccountProviders?.();

@@ -1,4 +1,6 @@
 import type { ProviderView } from '@cindy/model-providers';
+import { providerShareHostPeer } from '@cindy/device-link';
+import { buildUsageWidgetSnapshot } from '../../quota-overview/widgetSnapshot';
 import { codexAccountDisplayKey } from '../../maker-host/codex-auth-identity';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { remoteProviderDisableKey } from '@cindy/model-providers';
@@ -184,6 +186,83 @@ describe('collectMenubarInputs', () => {
     });
   }
 
+  it('shows recorded spend and subscription value independently on the 30-day card', async () => {
+    const input = usage([]);
+    const money = input.modelDaily[0].money;
+    input.days = [
+      { day: '2026-09-11', money: { ...money, amount: 90 }, tokens: 0 },
+      { day: '2026-10-11', money: { ...money, amount: 4.25 }, tokens: 0 },
+    ];
+    const estimate = { ...money, amount: 1.40, kind: 'value-estimate' } as const;
+    input.modelDaily = [{ ...input.modelDaily[0], money: estimate,
+      apiMoney: { ...money, amount: 0 }, subscriptionEstimateMoney: estimate }];
+    const view = await panel(deps({ readUsage: async scope =>
+      scope === 'local' ? { ...input, days: [] } : input }));
+    expect(view.usage.scopes.all.monthSummary).toEqual(['Recorded spend $4.25', 'Subscription estimate $1.40']);
+    expect(view.usage.scopes.local.monthSummary).toEqual(['Recorded spend $0.00', 'Subscription estimate $1.40']);
+  });
+
+  // Unit (#13768): the overview and widget consume the same account slots before
+  // and after a move; only same-owner, remotely offered pools enter peer reads.
+  it('projects eligible Antigravity accounts once across panel, widget and remote overview', async () => {
+    const engine = {
+      key: 'agy:agy', providerId: 'acp-plugin:agy:agy', ghostId: 'agy', harnessId: 'agy',
+      name: 'Antigravity', reportsUsage: true as const, availability: { state: 'available' as const },
+      models: [], permissionModes: [], defaultPermissionMode: 'ask' as const,
+      accounts: { methods: [{ id: 'oauth', label: 'Login', kind: 'browser' as const }] },
+      remoteUse: { supported: true, enabled: true },
+    };
+    const separate = { ...engine, key: engine.key + '~aaaaaaaa', providerId: engine.providerId + '~aaaaaaaa',
+      accountProviderOf: engine.key, name: 'Antigravity · bravo@example.test', remoteUse: { supported: false, enabled: false } };
+    const account = (id: string, remainingPercent: number) => ({
+      id, identity: id + '@example.test', plan: 'Pro', paused: id === 'default', running: 0,
+      status: 'ready' as const, limit: 1, weight: 1, directory: '',
+      usage: { plugin: { updatedAt: NOW, windows: [{ label: 'Weekly', remainingPercent, resetsAt: NOW + 86_400_000 }] } },
+    });
+    const original = account('default', 7);
+    const alpha = account('alpha', 61);
+    const bravo = account('bravo', 23);
+    const pool = (providerId: string, accounts: SubscriptionPoolView['accounts']): SubscriptionPoolView =>
+      ({ providerId, configured: true, strategy: 'rotate', accounts });
+    let split = false;
+    const list = () => split ? [engine, separate] : [engine];
+    const collectDeps = deps({
+      listProviders: async () => [], listPluginEngines: list,
+      readPluginEngineUsage: async key => key === engine.key ? original.usage.plugin : null,
+      readPluginEnginePool: async id => pool(id, id === separate.providerId ? [bravo] : split ? [original, alpha] : [original, alpha, bravo]),
+    });
+    const ids = [alpha, bravo].map(row => engine.providerId + ':account:' + row.id);
+    const readWidget = async (hidden: string[] = []) => {
+      const raw = (key: string) => rawMainString(key, 'en');
+      const view = buildMenubarView({ ...await collectMenubarInputs(collectDeps), nowMs: NOW, locale: 'en', moneySymbol: '$',
+        settings: { ...DEFAULT_MENUBAR_SETTINGS, privacy: true, hidden }, harnessLogos: MENUBAR_HARNESS_LOGOS,
+        uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'), t: createMenubarTranslate('en', raw) });
+      return buildUsageWidgetSnapshot(view, NOW, raw)!.sources;
+    };
+    for (const moved of [false, true]) {
+      split = moved;
+      const visible = await readWidget();
+      expect(visible.map(row => [row.id, row.value]).sort()).toEqual([[ids[0], '61'], [ids[1], '23']]);
+      expect(new Set(visible.map(row => row.name)).size).toBe(2);
+      expect(JSON.stringify(visible)).not.toContain('bravo@example.test');
+    }
+    expect((await readWidget([ids[0]!])).map(row => row.id)).toEqual([ids[1]]);
+    const peer = { deviceId: 'peer', name: 'Peer', platform: 'darwin', online: true, remoteControlEnabled: true,
+      isSelf: false, controlEnabled: true, appVersion: '9.0.0' };
+    const remote = await readRemoteSubscriptions({
+      nowMs: NOW, listDevices: async () => ({ devices: [peer, { ...peer, deviceId: providerShareHostPeer('share', 'other') }] as never }),
+      invoke: async (deviceId, channel, args) => {
+        expect(deviceId).toBe('peer');
+        if (channel === 'maker:provider:list') return { ok: true, result: { providers: [] } };
+        if (channel === 'maker:list-plugin-engines') return { ok: true, result: list() };
+        expect([channel, args]).toEqual(['maker:subscription-accounts', [{ action: 'read', providerId: engine.providerId }]]);
+        return { ok: true, result: pool(engine.providerId, [original, alpha]) };
+      },
+    });
+    expect(remote.incomplete).toBe(false);
+    expect(remote.sources.map(row => [row.id, row.account])).toEqual([['remote:peer:' + ids[0], alpha.identity]]);
+  });
+
   it.each([
     { label: 'a missing 5-hour reset', reading: ready(), value: '65', fills: [0.8, 0.65], resets: ['Weekly resets'], plan: '' },
     {
@@ -234,6 +313,22 @@ describe('collectMenubarInputs', () => {
     }));
     expect(view.sources[0]).toMatchObject({ id: 'glm', value: '80', resetsAtMs: null });
     expect(view.details.glm.facts.map(fact => fact.label)).not.toContain('Weekly resets');
+  });
+
+  // Tier 2: the same cached peer result is reused across a window reset.
+  it('drops expired remote GLM windows at each menu bar collection', async () => {
+    const peers = await readRemoteSubscriptions(remoteDeps(async () => ({ ok: true, result: ready({
+      ...glmQuota, fiveHour: { usedPercent: 20, resetsAt: NOW + 2 }, weekly: { usedPercent: 35, resetsAt: NOW + 1 },
+    }) }), [provider({ id: 'glm-peer', agents: ['pi'], models: { pi: [] }, remoteInvocationEnabled: true,
+      zhipuCodingPlanUsage: true } as never)], 'unrelated'));
+    let now = NOW;
+    const cached = deps({ listProviders: async () => [], readRemoteSubscriptions: async () => peers.sources, now: () => now });
+    expect((await collectMenubarInputs(cached)).sources).toMatchObject([{ windows: [{ kind: 'session' }, { kind: 'week' }] }]);
+    now += 1;
+    expect((await collectMenubarInputs(cached)).sources).toMatchObject([{ windows: [{ kind: 'session' }] }]);
+    now += 1;
+    expect((await collectMenubarInputs(cached)).sources).toEqual([]);
+    expect(peers.sources[0]?.windows).toHaveLength(2);
   });
 
   it('keeps existing providers’ amounts, resets, details and relative order with GLM connected', async () => {
@@ -296,7 +391,7 @@ describe('collectMenubarInputs', () => {
   // Existing coverage only deduplicated remote sources. Minimal failure: one provider,
   // two accounts; or two local providers pointing at the same account.
   const pool: SubscriptionPoolView = {
-    providerId: 'openai', configured: true, strategy: 'round',
+    providerId: 'openai', configured: true, strategy: 'rotate',
     accounts: ['default', 'extra'].map((id, index) => ({
       id, paused: false, limit: 4, weight: 1, directory: `/fixture/${id}`,
       identity: `${id}@example.com`, plan: index ? 'pro' : 'plus', status: 'ready', running: index,
@@ -476,6 +571,28 @@ describe('collectMenubarInputs', () => {
         : invoke(id, channel, args),
     };
   }
+
+  // Tier 2: a redacted catalog offers GLM via its host hint only. Old and
+  // disabled connections must not trigger a quota query or inherit a local account.
+  it('reads GLM windows only for an offered same-account connection', async () => {
+    const glm = { agents: ['pi'], models: { pi: [] }, remoteInvocationEnabled: true, zhipuCodingPlanUsage: true };
+    const read = vi.fn<RemoteSubscriptionDeps['invoke']>(async () => ({ ok: true, result: { status: 'ready', stale: false, snapshot: {
+      kind: 'zhipu-coding-plan-quota', level: 'pro', fetchedAt: NOW, noPlan: false,
+      fiveHour: { usedPercent: 42, resetsAt: null }, weekly: { usedPercent: 33, resetsAt: NOW + 1000 },
+    } } }));
+    const deps = remoteDeps(read, [
+      provider({ ...glm, id: 'offered' } as never),
+      provider({ ...glm, id: 'closed', remoteInvocationEnabled: false } as never),
+      provider({ ...glm, id: 'old', zhipuCodingPlanUsage: undefined } as never),
+    ], 'unrelated');
+    const result = await readRemoteSubscriptions(deps);
+    expect(read.mock.calls).toEqual([['peer', 'maker:usage:zhipu-coding-plan', [{ providerId: 'offered' }]]]);
+    expect(result.sources).toMatchObject([{ id: 'remote:peer:offered', family: 'zhipu', plan: 'PRO',
+      windows: [{ kind: 'session', usedPercent: 42 }, { kind: 'week', usedPercent: 33 }],
+    }]);
+    read.mockResolvedValue({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'unsupported' } });
+    expect(await readRemoteSubscriptions(deps)).toMatchObject({ sources: [], incomplete: false });
+  });
 
   it('removes locally stopped remote accounts from live quota and offline retention', async () => {
     const first = await readRemoteSubscriptions(remoteDeps(async () => ({ ok: true, result: pool })));

@@ -15,7 +15,7 @@ import { mergeClaudeSubscriptionUsageSnapshot, parseClaudeSdkRateLimitInfo, type
 import type { RateLimitSnapshot } from '@/hooks/useAccountUsage';
 import type { XaiSubscriptionUsageSnapshot } from '../../../../shared/xaiSubscriptionUsage';
 import type { ClaudeAccountUsageSnapshot } from '@/hooks/useClaudeAccountUsage';
-import type { RegionalMoney } from '../../../../shared/regionalMoney';
+import { DEFAULT_USAGE_CURRENCY, type RegionalMoney } from '../../../../shared/regionalMoney';
 import type { SessionUsageMoney } from '@/hooks/useSessionUsageMoney';
 import type { ProviderView } from '@cindy/model-providers';
 import type { ModelAccessCreditUsage } from '../../../../shared/modelAccess';
@@ -71,6 +71,9 @@ vi.mock('react-i18next', () => ({
         'todaySpend.codex.daysWindow': '{{days}}天',
         'todaySpend.codex.windowSegment': '{{label}} 剩余 {{remaining}}',
         'todaySpend.sessionCostLabel': '本任务 {{cost}}',
+        'todaySpend.creditLabel': '{{used}}/{{total}}',
+        'todaySpend.tooltip.creditUsed': '账号已用 {{used}} · 总额 {{total}}',
+        'quotaCard.balanceLabel': '余额',
         'todaySpend.tooltip.sessionUsed': '本任务已用 {{cost}}',
         'todaySpend.codex.sessionValueLabel': '本任务价值 {{cost}}',
         'todaySpend.unit.day': '天',
@@ -291,8 +294,12 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => {
-  cleanup();
+afterEach(async () => {
+  // Drain React work while jsdom is still alive; synchronous cleanup can leave
+  // scheduler callbacks accessing window after Vitest tears the environment down.
+  await act(async () => {
+    cleanup();
+  });
   vi.clearAllTimers();
   vi.useRealTimers();
   vi.clearAllMocks();
@@ -396,6 +403,36 @@ describe('TodaySpendChip credit snapshot time', () => {
     expect(Boolean(within(card).queryByText('quotaCard.dailyLabel'))).toBe(daily);
     expect(Boolean(within(card).queryByText('todaySpend.tooltip.dailyUnavailable'))).toBe(warning);
     expect(within(card).getByText('quotaCard.monthlyLabel')).toBeTruthy();
+  });
+
+  it('shows the exact used amount instead of rounding sub-unit usage up to a whole unit', () => {
+    // #13698：2.48/3.00 的余额，真实已用 0.52；按整数取整会显示成 1（之前一轮显示 0）。
+    mocks.creditSnapshot = {
+      ...creditSnapshot(new Date().toISOString()),
+      available: '2.48',
+      plan: { remaining: '2.48', used: '0.52', total: '3' },
+    };
+    render(gatewayChip());
+    const symbol = DEFAULT_USAGE_CURRENCY === 'CNY' ? '¥' : '$';
+    const trigger = screen.getByRole('button', { name: '用量明细' });
+    expect(trigger.textContent).toContain(`${symbol}0.52/${symbol}3`);
+    // 余额用量卡片里的「账号已用」与账单页同口径：小于一个货币单位也保留到分。
+    const card = openUsageCard();
+    expect(within(card).getByText(`账号已用 ${symbol}0.52 · 总额 ${symbol}3`)).toBeTruthy();
+  });
+
+  it('rounds half-cent ledger amounts the same way as the billing page', () => {
+    // 账本支持 9 位小数；2.675 在半分边界上应进位到 2.68（账单页按十进制字符串四舍五入）。
+    mocks.creditSnapshot = {
+      ...creditSnapshot(new Date().toISOString()),
+      available: '0.325',
+      plan: { remaining: '0.325', used: '2.675', total: '3' },
+    };
+    render(gatewayChip());
+    const symbol = DEFAULT_USAGE_CURRENCY === 'CNY' ? '¥' : '$';
+    expect(screen.getByRole('button', { name: '用量明细' }).textContent).toContain(
+      `${symbol}2.68/${symbol}3`,
+    );
   });
 
   it('shows the retained balance observation time and clears it after a fresh snapshot', () => {

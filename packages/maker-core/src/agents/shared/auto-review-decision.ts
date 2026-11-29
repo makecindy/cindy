@@ -1,6 +1,6 @@
 import { createAutoReviewIntentProjection, type AutoReviewUserIntent } from '@cindy/maker-shared/auto-review-intent';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
-import type { AgentKind, UserMessage } from '../../types/common.js';
+import type { EngineKind, UserMessage } from '../../types/common.js';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, MAIN_OWNED_SEND_CONTEXT, type SendOptions } from '../base-agent.js';
 
 import {
@@ -78,7 +78,7 @@ const AUTO_REVIEW_NO_AVAILABLE_MODEL_TEXT =
  *
  * IM 渠道（Slack / Telegram / 飞书）**不**读它 —— 渠道文案硬编码中文、不进 renderer
  * 的 locale（见 docs/dev-rules/engineering-conventions.md §5），映射在
- * apps/desktop/src/main/im/shared/turnRetryNotice.ts。
+ * apps/desktop/src/main/im/shared/turnRetryNotice.desktop.ts。
  */
 const AUTO_REVIEW_UNAVAILABLE_FALLBACK_TEXT =
   'Auto-review could not reach a decision, so actions that need review now need your '
@@ -331,7 +331,7 @@ export function annotatePermissionRequestForAutoReview<
  */
 export interface AutoReviewRequest {
   sessionId?: string;
-  agentKind: AgentKind;
+  agentKind: EngineKind;
   providerId?: string | null;
   model: string;
   userIntent: AutoReviewUserIntent;
@@ -520,7 +520,8 @@ export function getAutoReviewActionTextLength(action: ReviewableAction): number 
       return (action.path?.length ?? 0) + (action.resolvedPath?.length ?? 0)
         + (action.resolvedWritableRoots?.reduce((total, root) => total + root.length, 0) ?? 0);
     case 'network':
-      return (action.target?.length ?? 0) + (action.operation?.length ?? 0);
+      return (action.target?.length ?? 0) + (action.operation?.length ?? 0)
+        + (action.request?.length ?? 0);
     case 'other':
       return action.description?.length ?? 0;
     default:

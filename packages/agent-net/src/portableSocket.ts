@@ -228,6 +228,12 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         relayIdOf: (key) => socket.deviceForKey(key),
         admittedPeers: () => socket.peerIds().filter(id => socket.authorized(id))
           .map(id => ({ id: socket.transportKeyHex(id)!, relayId: id })),
+        onLocalPortChanged: (port, reason) => {
+          const currentDial = socket.transport?.dial as { udp?: { address: string; port: number } } | undefined;
+          if (currentDial?.udp) currentDial.udp = { ...currentDial.udp, port };
+          socket.lan?.updatePort?.(port);
+          options.onUdpRebound?.(reason);
+        },
         onIncoming: (channel) => socket.adopt(channel, false),
       });
       socket.uplink?.onDatagram((id, data) => socket.receive(id, data));
@@ -466,7 +472,11 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   pathTo(deviceId: string): 'direct' | 'relay' | null { return this.peers.get(this.sessionDevice(deviceId) ?? deviceId)?.channel.path?.() ?? null; }
   /** A local dial can be in progress even when the cached directory marks the peer offline. */
   isDialing(deviceId: string): boolean { return this.dialing.has(deviceId) && this.authorized(deviceId); }
-  peerSnapshot(deviceId: string): { path: 'direct' | 'relay'; rttMs: number | null; directRttMs?: number | null; relayRttMs?: number | null; pathPreference?: PathPreference } | null {
+  peerSnapshot(deviceId: string): {
+    path: 'direct' | 'relay'; rttMs: number | null; directRttMs?: number | null; relayRttMs?: number | null; pathPreference?: PathPreference;
+    /** How the peer's datagrams reach the relay, as it said (pathRouter.ts `relayVia`); null until it says. */
+    peerRelayVia?: 'udp' | 'websocket' | null;
+  } | null {
     const resolvedId = this.sessionDevice(deviceId) ?? deviceId;
     const channel = this.peers.get(resolvedId)?.channel, path = channel?.path?.();
     if (!channel || !path) return null;
@@ -479,6 +489,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         directRttMs: metrics.directRttMs,
         relayRttMs: metrics.relayRttMs,
         pathPreference: this.peerPathPreferences.get(resolvedId) ?? metrics.preference,
+        peerRelayVia: metrics.peerRelayVia ?? null,
       } : {}),
     };
   }
@@ -657,8 +668,10 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     }
     for (const [id, peer] of this.peers) if (peer.info && next.has(id)) {
       const view = next.get(id)!;
-      peer.info = { ...peer.info, app: view.app ?? peer.info.app,
-        deviceName: view.name, selfName: view.selfName ?? peer.info.selfName };
+      const nextApp = view.app ?? peer.info.app;
+      const nextSelfName = view.selfName ?? peer.info.selfName;
+      if (peer.info.app === nextApp && peer.info.deviceName === view.name && peer.info.selfName === nextSelfName) continue;
+      peer.info = { ...peer.info, app: nextApp, deviceName: view.name, selfName: nextSelfName };
       if (this.ready) this.deliver({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: peer.info });
     }
     this.transport?.admissionChanged?.();
@@ -853,6 +866,9 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
           this.replacedReconnectUntil = Date.now() + Math.round(floor * (0.7 + Math.random() * 0.3));
         }
       }
+      // Unexpected 1006 closure (not ended by this side) commonly accompanies a transparent proxy / VPN toggle or route
+      // drop: notify the transport once the relay reconnects so it can rebind a stale UDP socket and re-probe direct/UDP.
+      if (code === 1006 && !reason) this.resendWhenRelayBack = true;
       this.acknowledgeHello();
       // Existing direct connections remain alive; loss of one relay does not tear down the app socket.
       this.scheduleReconnect();

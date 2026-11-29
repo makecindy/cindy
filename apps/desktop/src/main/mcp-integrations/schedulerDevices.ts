@@ -1,4 +1,5 @@
 import { DeviceLinkError, type InvokeResultPayload } from '@cindy/device-link';
+import type { MobileAgentCapabilities } from '@cindy/maker-shared/agent-capabilities';
 import type { SchedulerDevice, SchedulerRemoteDeps, SchedulerRemoteOp } from '@cindy/mcps';
 import { classifyRemoteHistoryError } from './remoteChatHistory.js';
 
@@ -109,27 +110,43 @@ export function createSchedulerRemoteDeps(deps: {
       let response: InvokeResultPayload;
       let operationStarted = false;
       try {
+        let invokeArgs = args;
         const patch = op === 'update' ? args[1] as Record<string, unknown> | undefined : undefined;
         const input = op === 'create' ? args[0] as Record<string, unknown> | undefined : patch;
         const needsWebhook = input?.webhookTrigger !== undefined;
+        // Plugin events are handed over on the target computer itself: no account or receiver needed there.
+        const pluginEvents = (input?.webhookTrigger as { source?: { preset?: unknown } } | null | undefined)?.source?.preset === 'plugin';
         // 设模式要对方能存：旧端会丢掉未知字段后照样报成功，任务静默按具体模型运行。清除(null)不需要。
         const needsModelGroup = typeof input?.modelGroup === 'string' && input.modelGroup.trim() !== '';
         const needsModelSelection = patch?.modelAgentKind != null;
         const needsLocationSelection = patch && (Object.prototype.hasOwnProperty.call(patch, 'modelAgentDeviceId')
           || ['modelAgentKind', 'model', 'providerId', 'effort'].some((key) => patch[key] === null));
+        const selectsLocalModel = !patch?.modelAgentDeviceId && !patch?.agentDeviceId;
         if (op === 'create' || needsModelSelection || needsLocationSelection || needsWebhook || needsModelGroup || input?.prTrigger !== undefined) {
           const capabilities = await deps.invoke(deviceId, 'maker:get-capabilities', ['claude-code'], { preSend: assertCurrent });
           assertCurrent();
-          const supported = capabilities.ok ? capabilities.result as {
+          const supported = capabilities.ok ? capabilities.result as Pick<MobileAgentCapabilities, 'supportsScheduleDesktopNotification'> & {
             supportsScheduleModelSelection?: boolean;
             supportsScheduleAgentDeviceSelection?: boolean;
+            supportsScheduleLocalModelSelection?: boolean;
             supportsRemoteScheduleDirectoryCheck?: boolean;
             supportsSchedulePrTrigger?: boolean;
             supportsScheduleWebhookTrigger?: boolean;
+            supportsSchedulePluginEventTrigger?: boolean;
             supportsScheduleModelGroup?: boolean;
           } | null : null;
           if (op === 'create' && supported?.supportsRemoteScheduleDirectoryCheck !== true) {
             return { ok: false, code: 'REMOTE_UNSUPPORTED', message: '目标电脑的版本不支持远程创建定时任务，请先更新目标电脑' };
+          }
+          if (op === 'create' && input && typeof input === 'object' && !Array.isArray(input)) {
+            const notify = input.notify as { desktop?: boolean; feishu?: boolean } | undefined;
+            // Missing capability on older Desktop keeps its existing default. Only
+            // fill omitted values; the target must reject an explicit unsupported request.
+            invokeArgs = [{ ...input, notify: {
+              ...notify,
+              desktop: notify?.desktop ?? (supported?.supportsScheduleDesktopNotification !== false),
+              feishu: notify?.feishu ?? false,
+            } }, ...args.slice(1)];
           }
           if (input?.prTrigger !== undefined && !supported?.supportsSchedulePrTrigger) {
             return { ok: false, code: 'REMOTE_UNSUPPORTED', message: '目标电脑需要更新才能设置 PR 触发条件' };
@@ -137,17 +154,21 @@ export function createSchedulerRemoteDeps(deps: {
           if (needsWebhook && supported?.supportsScheduleWebhookTrigger !== true) {
             return { ok: false, code: 'REMOTE_UNSUPPORTED', message: '目标电脑的版本不支持 Webhook 触发，请先更新目标电脑' };
           }
+          if (pluginEvents && supported?.supportsSchedulePluginEventTrigger !== true) {
+            return { ok: false, code: 'REMOTE_UNSUPPORTED', message: '目标电脑的版本不支持插件事件触发，请先更新目标电脑' };
+          }
           if (needsModelGroup && supported?.supportsScheduleModelGroup !== true) {
             return { ok: false, code: 'REMOTE_UNSUPPORTED', message: '目标电脑的版本不支持自动化选择模型组，请先更新目标电脑' };
           }
           if (needsModelSelection && supported?.supportsScheduleModelSelection !== true) {
             return { ok: false, code: 'REMOTE_UNSUPPORTED', message: '目标电脑的版本不支持自动化完整模型选择，请先更新目标电脑' };
           }
-          if (needsLocationSelection && !supported?.supportsScheduleAgentDeviceSelection) {
+          if (needsLocationSelection && !supported?.supportsScheduleAgentDeviceSelection
+            && !(selectsLocalModel && supported?.supportsScheduleLocalModelSelection === true)) {
             return { ok: false, code: 'REMOTE_UNSUPPORTED', message: '目标电脑的版本不支持自动化选择远程或分享供应商，请先更新目标电脑' };
           }
         }
-        if (needsWebhook && input?.webhookTrigger !== null) {
+        if (needsWebhook && input?.webhookTrigger !== null && !pluginEvents) {
           const receiver = await deps.invoke(deviceId, 'maker:schedule:webhook-receiver', [], { preSend: assertCurrent });
           assertCurrent();
           if (!receiver.ok) return failure(receiver.error.code, receiver.error.message);
@@ -157,10 +178,10 @@ export function createSchedulerRemoteDeps(deps: {
           }
         }
         operationStarted = true;
-        response = await deps.invoke(deviceId, CHANNELS[op], args, { preSend: assertCurrent });
+        response = await deps.invoke(deviceId, CHANNELS[op], invokeArgs, { preSend: assertCurrent });
         if (op === 'get') {
           assertCurrent();
-          const schedule = response.ok ? response.result : null;
+          let schedule = response.ok ? response.result : null;
           if (schedule && typeof schedule === 'object' && !Array.isArray(schedule)
             && 'webhookTrigger' in schedule && schedule.webhookTrigger) {
             // Remote reads skip the local schedule_get callback, so enrich through
@@ -170,6 +191,27 @@ export function createSchedulerRemoteDeps(deps: {
             response = status.ok
               ? { ok: true, result: status.result ? { ...schedule, webhookStatus: status.result } : schedule }
               : status;
+            schedule = response.ok ? response.result : null;
+          }
+          if (schedule && typeof schedule === 'object' && !Array.isArray(schedule)
+            && 'targetSessionId' in schedule && schedule.targetSessionId) {
+            // The target's existing runtime-state channel contains transient
+            // deferrals; the persisted schedule returned above cannot contain them.
+            const runtime = await deps.invoke(deviceId, 'maker:schedule:get-runtime-state', [], { preSend: assertCurrent });
+            assertCurrent();
+            const snapshot = runtime.ok ? runtime.result as { deferredSchedules?: Array<{
+              scheduleId: string; count: number; firstAt: number; lastReason?: string;
+            }> } | null : null;
+            const deferred = Array.isArray(snapshot?.deferredSchedules)
+              ? snapshot.deferredSchedules.find(item => item?.scheduleId === args[0]
+                && Number.isFinite(item.count) && item.count > 0 && Number.isFinite(item.firstAt))
+              : undefined;
+            if (deferred && response.ok) {
+              response = { ok: true, result: { ...schedule, deferral: {
+                count: deferred.count, firstAt: deferred.firstAt,
+                ...(deferred.lastReason ? { lastReason: deferred.lastReason } : {}),
+              } } };
+            }
           }
         }
       } catch (error) {
