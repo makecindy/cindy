@@ -9286,6 +9286,7 @@
         "fileInvalid": "非合法之 .cindy 法器卷",
         "hostUnsupported": "当前 Cindy 不能识此法器之清单格式。",
         "reinstallCleanupPending": "此法器尚未卸毕，请稍后再纳",
+        "reinstallStartupCleanupPending": "此法器尚未卸毕。Cindy 下次启动时续理，清毕可复纳",
         "alreadyInstalled": "此法器已纳",
         "commandConflict": "其指令与已纳法器同名，请先卸除占用者，或请作者易名",
         "idReserved": "{{reservedGhostIdPrefixes}} 为官方法器保留前缀，不可经拖入、择档或自订法器坊纳之；请自 Cindy 法器坊纳相应之官方法器",
@@ -10790,6 +10791,9 @@
       },
       "partial": "部分之机暂读不得最新耗用，合计或偏少。可于设备清单观各台之状。"
     },
+    "referenceValue": "估值",
+    "partialEstimate": "部分用量未估",
+    "estimateUnavailable": "暂无估值",
     "cacheHitTooltip": "缓存读取 ÷（输入 + 缓存读取 + 缓存写入），与讯卡同一计法。",
     "summary": {
       "title": "综览"
@@ -15259,7 +15263,8 @@
         "providerGroupLabel": "{{provider}} · {{group}}",
         "providerGroupRunningOn": "今行于 {{device}}",
         "providerGroupRunningHere": "今行于此机",
-        "providerGroupUnassigned": "始后由机组择一机，耗用依彼机而示"
+        "providerGroupUnassigned": "始后由机组择一机，耗用依彼机而示",
+        "routeTaskEffort": "思之深浅，独施此务（路「{{name}}」不易）"
       },
       "modelListAria": "模型录",
       "speed": {
@@ -21075,6 +21080,7 @@
       "remoteCapabilityUnavailable": "当前服务器或电脑尚不支此操作。",
       "scheduleRemoteAgentLocationUnsupported": "此装置尚不支援使自运之 Agent 行于他机",
       "scheduleDesktopNotificationUnsupported": "此装置尚不支援桌面通知",
+      "scheduleBoundModelSelectionUnsupported": "此装置尚不可覆写所系差事之模型、供方及思之设定",
       "hostProfileInUseByDesktop": "这份数据正被单独运行的 Cindy 电脑端使用。请先退出它，再发送。",
       "hostProfileInUseByDesktopAtStart": "这份数据正被单独运行的 Cindy 电脑端使用，Cindy 后台服务没有启动。请先退出它，重新启动 Cindy 后台服务，然后重新打开当前这个 Cindy 窗口。",
       "hostProfileInUseByDesktopRetry": "这份数据正被单独运行的 Cindy 电脑端使用，暂时不能修改。请先退出它，再试一次。",
@@ -23222,7 +23228,40 @@
     "playVideo": "播影",
     "openVideoSource": "启原影",
     "calculationUnavailable": "此项暂不可计。",
-    "incomplete": "部分内容，未能示之。"
+    "incomplete": "部分内容，未能示之。",
+    "run": "行之",
+    "callDone": "已呈",
+    "callUnavailable": "此钮之事不可行，请助手察之。",
+    "callFailed": "未成，所填尚存，可再试。",
+    "callNeedsDesktopUpdate": "请先更行此务之机上 Cindy，乃用此钮。",
+    "resultTooLarge": "已行之，然所得过繁，此处不能尽列。",
+    "addRow": "增一行",
+    "removeRow": "去此行",
+    "step": {
+      "done": "已毕",
+      "current": "方行",
+      "pending": "未始",
+      "failed": "未准"
+    },
+    "expand": "满屏观之",
+    "close": "闭",
+    "showMore": "尽展",
+    "showLess": "收",
+    "annotate": {
+      "select": "择",
+      "pan": "移图",
+      "point": "点",
+      "box": "框",
+      "brush": "笔",
+      "arrow": "矢",
+      "undo": "复前",
+      "redo": "再行",
+      "remove": "去此注",
+      "zoomIn": "放大",
+      "zoomOut": "缩小",
+      "fit": "合窗",
+      "imageUnavailable": "此图不能示。"
+    }
   },
   "forwardedRequest": {
     "sourcePresent": "[来源] 用户原话由宿主原样保留，以为请求之背景；目前之请求见 Agent补充。",
@@ -24116,7 +24155,9 @@
         "sameHour": "起讫不可同时。",
         "full": "至多 {{count}} 条例外。",
         "needOtherRoute": "再立一路，方可依时段改行之。"
-      }
+      },
+      "sourceEffortFollow": "从路",
+      "sourceEffort": "此源之思深"
     },
     "overview": {
       "mapTitle": "今如何行",

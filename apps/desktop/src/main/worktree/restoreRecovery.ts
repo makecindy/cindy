@@ -1,4 +1,4 @@
-import { constants } from 'node:fs';
+import { constants, type BigIntStats } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,12 +14,14 @@ import { physicalWorktreeKey, withWorktreeResourceLock } from './resourceLock';
 import { hasLiveSessionReference, loadLiveSessionPathKeys } from './liveSessionRefs';
 import {
   assertManagedResourceLocation, assertManagedResourcePath, assertWorktreeGitIdentity,
-  formatDirectoryIdentity, gitMetadataUsable, isSameDirectoryIdentity,
+  formatDirectoryIdentity, formatLegacyDirectoryIdentity, gitMetadataUsable, isSameDirectoryIdentity,
+  isUnprovableLegacyDirectoryIdentity,
 } from './resourceSafety';
 import * as store from './worktreeStore';
 import { withLegacyWorktreeRuntimeGuard } from './legacyRuntimeGuard';
 import {
   checkoutMissingSnapshotFiles, presentFilesMatchSnapshotTree, readWorktreeHeadRef, releaseSnapshotRef,
+  worktreeContentMatches,
 } from './contentSnapshot';
 
 function restoreCheckoutPathIsSafe(value: string): boolean {
@@ -68,6 +70,12 @@ function recordedFilesMatch(record: RecycleRecord, worktreePath: string): Promis
       : undefined);
 }
 
+// An explicit restore may use the legacy comparison with content checks. A rounded
+// identity still cannot authorize deletion or automatic retry.
+function matchesLegacyRestoreIdentity(recorded: string, stat: BigIntStats): boolean {
+  return isUnprovableLegacyDirectoryIdentity(recorded) && recorded === formatLegacyDirectoryIdentity(stat);
+}
+
 /** Clone at the final path so Multibox's cache path relocation remains valid. Only Git
  * metadata changes afterwards; saved staged, unstaged and untracked files are not overwritten.
  * The journal marker and directory identity allow a retry after either metadata step. */
@@ -81,10 +89,12 @@ async function restoreMultiboxSnapshot(record: RecycleRecord, worktreePath: stri
     );
     logMultiboxAddResult(worktreePath, stdout);
   }
-  const identity = await fs.lstat(worktreePath);
+  const identity = await fs.lstat(worktreePath, { bigint: true });
+  const currentIdentity = formatDirectoryIdentity(identity);
   if (!identity.isDirectory() || identity.isSymbolicLink()
     || !record.directoryIdentity
-    || !(await isSameDirectoryIdentity(record.directoryIdentity, formatDirectoryIdentity(identity), record.meta.baseRepo))) {
+    || (!matchesLegacyRestoreIdentity(record.directoryIdentity, identity)
+      && !(await isSameDirectoryIdentity(record.directoryIdentity, currentIdentity, record.meta.baseRepo)))) {
     return false;
   }
   await assertWorktreeGitIdentity(record.meta);
@@ -114,7 +124,9 @@ async function restoreMultiboxSnapshot(record: RecycleRecord, worktreePath: stri
     await gitExec(['switch', '--no-guess', snapshot.headRef.slice('refs/heads/'.length)], worktreePath);
     headRef = await readWorktreeHeadRef(worktreePath);
   }
-  return snapshot.headRef === undefined || headRef === snapshot.headRef;
+  if (snapshot.headRef !== undefined && headRef !== snapshot.headRef) return false;
+  record.directoryIdentity = currentIdentity;
+  return true;
 }
 
 /**
@@ -150,15 +162,18 @@ export async function restoreRecordedWorktree(sessionId: string, worktreePath: s
     }
     await assertManagedResourceLocation(record.meta, [worktreePath]);
     let identity: string | null = null;
+    let legacyIdentityMatched = false;
     try {
-      const stat = await fs.lstat(worktreePath);
+      const stat = await fs.lstat(worktreePath, { bigint: true });
       if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
       identity = formatDirectoryIdentity(stat);
+      legacyIdentityMatched = !!record.directoryIdentity && matchesLegacyRestoreIdentity(record.directoryIdentity, stat);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
     const reservedRecoveryDirectory = record.phase === 'restoring' && record.directoryIdentity == null;
     if (identity !== null && !reservedRecoveryDirectory
+      && !legacyIdentityMatched
       && (!record.directoryIdentity || !(await isSameDirectoryIdentity(record.directoryIdentity, identity, record.meta.baseRepo)))) {
       return false;
     }
@@ -175,6 +190,14 @@ export async function restoreRecordedWorktree(sessionId: string, worktreePath: s
     if (identity !== null) {
       if (record.phase === 'snapshotted') {
         // Snapshotting never mutates the live checkout. Cancelling recycling needs no apply.
+        if (legacyIdentityMatched) {
+          // A rounded identity alone cannot authorize releasing the only saved copy.
+          await assertWorktreeGitIdentity(record.meta);
+          const sameContent = record.archive
+            ? sameWorktreeFiles(await inventoryWorktree(worktreePath), record.archive.files)
+            : await worktreeContentMatches(worktreePath, record.snapshot);
+          if (!sameContent || !legacyGuardHeld()) return false;
+        }
         record.phase = 'restored';
         await writeRecycleRecord(record);
         await releaseRestoredSnapshot(record);
@@ -215,7 +238,7 @@ export async function restoreRecordedWorktree(sessionId: string, worktreePath: s
       }
       await writeRecycleRecord(record);
       await fs.mkdir(worktreePath, { recursive: false });
-      const stat = await fs.lstat(worktreePath);
+      const stat = await fs.lstat(worktreePath, { bigint: true });
       record.directoryIdentity = formatDirectoryIdentity(stat);
     }
     record.phase = 'restoring';

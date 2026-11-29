@@ -204,6 +204,7 @@ it.each([true, false])("uses the cloud notification default and fences a refused
 it.each([
   ['desktop-notifications', 'automationDesktopNotificationUnsupported'],
   ['agent-location', 'automationRemoteAgentLocationUnsupported'],
+  ['bound-model-selection', 'automationBoundModelSelectionUnsupported'],
 ] as const)('renders a definite Host %s refusal in the controller language', async (reason, translationKey) => {
   h.capabilities = { supportsScheduleDesktopNotification: false };
   const expected = zhCnPlugins[translationKey];

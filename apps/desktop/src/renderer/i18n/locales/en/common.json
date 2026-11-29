@@ -9343,6 +9343,7 @@
         "fileInvalid": "Not a valid .cindy plugin file",
         "hostUnsupported": "This Cindy version cannot read this plugin's manifest format.",
         "reinstallCleanupPending": "The previous uninstall didn’t finish. Try installing the plugin again later.",
+        "reinstallStartupCleanupPending": "The previous uninstall didn’t finish. Cindy will resume cleanup the next time it starts. You can reinstall the plugin after cleanup is complete.",
         "alreadyInstalled": "This plugin is already installed",
         "commandConflict": "Its command conflicts with an installed plugin. Uninstall the other one or rename the command.",
         "idReserved": "{{reservedGhostIdPrefixes}} are reserved for official plugins and can’t be installed by dragging in a package, choosing a file, or using a custom plugin marketplace. Install the corresponding official plugin from the Cindy plugin market.",
@@ -10834,6 +10835,9 @@
       },
       "partial": "Some computers couldn't be read just now, so totals may be low. Check each device's status in the device list."
     },
+    "referenceValue": "Reference value",
+    "partialEstimate": "Some usage has no estimate",
+    "estimateUnavailable": "No estimate",
     "cacheHitTooltip": "Cache read / (input + cache read + cache write) — the same formula as the message card.",
     "summary": {
       "title": "Overview"
@@ -15319,7 +15323,8 @@
         "providerGroupLabel": "{{provider}} · {{group}}",
         "providerGroupRunningOn": "Running on {{device}}",
         "providerGroupRunningHere": "Running on this computer",
-        "providerGroupUnassigned": "The Computer Group picks a computer when the task starts; usage then shows for that computer"
+        "providerGroupUnassigned": "The Computer Group picks a computer when the task starts; usage then shows for that computer",
+        "routeTaskEffort": "Reasoning effort for this task only (route “{{name}}” stays as is)"
       },
       "speed": {
         "label": "Speed",
@@ -21164,6 +21169,7 @@
       "remoteCapabilityUnavailable": "The current server or computer does not support this action yet.",
       "scheduleRemoteAgentLocationUnsupported": "This device cannot run a scheduled task’s Agent on another device yet.",
       "scheduleDesktopNotificationUnsupported": "This device does not support desktop notifications yet",
+      "scheduleBoundModelSelectionUnsupported": "This device cannot override the model, provider, or reasoning settings of a scheduled task linked to an existing task yet.",
       "hostProfileInUseByDesktop": "This data is in use by the Cindy desktop app running on its own. Quit it, then send again.",
       "hostProfileInUseByDesktopAtStart": "This data is in use by the Cindy desktop app running on its own, so the Cindy background service did not start. Quit that app, restart the Cindy background service, then reopen this Cindy window.",
       "hostProfileInUseByDesktopRetry": "This data is in use by the Cindy desktop app running on its own, so this can’t be changed right now. Quit that app, then try again.",
@@ -23323,7 +23329,40 @@
     "playVideo": "Play video",
     "openVideoSource": "Open original video",
     "calculationUnavailable": "Unable to calculate this value.",
-    "incomplete": "Some content could not be displayed."
+    "incomplete": "Some content could not be displayed.",
+    "run": "Run",
+    "callDone": "Submitted",
+    "callUnavailable": "This button's action is unavailable. Ask the assistant to check it.",
+    "callFailed": "Didn't go through. Your entries are kept; try again.",
+    "callNeedsDesktopUpdate": "Update Cindy on the computer running this task to use this button.",
+    "resultTooLarge": "Done, but the result is too large to show here.",
+    "addRow": "Add row",
+    "removeRow": "Remove row",
+    "step": {
+      "done": "done",
+      "current": "in progress",
+      "pending": "not started",
+      "failed": "failed"
+    },
+    "expand": "Open full view",
+    "close": "Close",
+    "showMore": "Show all",
+    "showLess": "Show less",
+    "annotate": {
+      "select": "Select",
+      "pan": "Move view",
+      "point": "Point",
+      "box": "Box",
+      "brush": "Brush",
+      "arrow": "Arrow",
+      "undo": "Undo",
+      "redo": "Redo",
+      "remove": "Delete mark",
+      "zoomIn": "Zoom in",
+      "zoomOut": "Zoom out",
+      "fit": "Fit to view",
+      "imageUnavailable": "This image isn't available."
+    }
   },
   "setupMigration": {
     "title": "Migration Assistant",
@@ -24219,7 +24258,9 @@
         "sameHour": "Start and end cannot be the same time.",
         "full": "Up to {{count}} exceptions.",
         "needOtherRoute": "Create another route to switch to it by time of day."
-      }
+      },
+      "sourceEffortFollow": "Follow route",
+      "sourceEffort": "Reasoning effort for this source"
     },
     "overview": {
       "mapTitle": "How new tasks pick a model",

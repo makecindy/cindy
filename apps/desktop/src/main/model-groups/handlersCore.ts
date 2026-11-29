@@ -122,6 +122,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
           ...(context.hasImages === true ? { hasImages: true } : {}),
           ...(typeof context.effort === 'string' && /^[a-z]{1,32}$/.test(context.effort) ? { effort: context.effort } : {}),
           ...(context.fastMode === true || context.fastMode === 'ultrafast' ? { fastMode: context.fastMode } : {}),
+          ...(context.taskEffort === true ? { taskEffort: true } : {}),
         } } : {}),
         ...(rawLocation ? { location: { agentDeviceId: locationId } } : {}),
         ...(value.remoteInvocableOnly === true || (remote && ports.restrictDeviceLinkModelSources) ? { remoteInvocableOnly: true } : {}),
@@ -166,7 +167,8 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
         throwIpcError('INVALID_PARAMS', 'model group selection and route are required');
       }
       const pickedKey = modelGroupCandidateKey({ agentKind, providerId, model, agentDeviceId, accountId });
-      if (bindModelGroupSession(sessionId, selection, pickedKey)) {
+      // taskEffort：新建时底栏调过推理强度(只改这一个任务)；没带时沿用原有标记(见 bindModelGroupSession)。
+      if (bindModelGroupSession(sessionId, selection, pickedKey, undefined, value.taskEffort === true ? { taskEffort: true } : {})) {
         ports.markPendingModelGroupPick?.(sessionId, pickedKey);
       }
       if (!agentDeviceId && ports.pinLocalSource) {

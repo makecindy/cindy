@@ -219,6 +219,9 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   'maker:send',
   // Task-bound official MCP App bridge. No credentials or arbitrary endpoint selection.
   'maker:mcp-apps:v1',
+  // Answer-component plugin calls: the task's computer resolves the plugin, runs the
+  // task's own permission check and executes; a viewer cannot pick another computer.
+  'maker:answer-plugin-call:v1',
   DL_SESSION_HANDOFF_CHANNEL,
   'maker:steer',
   // 控制端输入框开始打字时，请被控端提前启动该任务的 Agent。被控端只对普通任务、
@@ -1046,6 +1049,10 @@ export const INVOKE_TIMEOUT_OVERRIDES_MS: Readonly<Record<string, number>> = {
   // Persist drain + credentials refresh + 12s model request + return delivery.
   // Shared by desktop/mobile; only this invoke gets the longer wait, no peer reset.
   'maker:predict-prompt': 45_000,
+  // A component call can wait for the user to confirm on any device, then for the
+  // plugin (the task's computer stops at 5 min); a shorter wait would report a
+  // delivered submission as failed and invite a duplicate click.
+  'maker:answer-plugin-call:v1': 5 * 60_000 + 30_000,
   // 被控端先等 Lead history 最多 30s，再 resume/queue Worker；默认 30s 会与服务端
   // deadline 对撞，把边沿成功误报成 DEVICE_LINK_TIMEOUT。留出派发和回程余量。
   'maker:worker:dispatch-ui-assignment': 65_000,

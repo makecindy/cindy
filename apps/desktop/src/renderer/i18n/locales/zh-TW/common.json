@@ -9300,6 +9300,7 @@
         "fileInvalid": "不是合法的 .cindy 插件檔案",
         "hostUnsupported": "目前 Cindy 無法識別此插件的清單格式。",
         "reinstallCleanupPending": "上次插件解除安裝未完成，請稍後重試安裝",
+        "reinstallStartupCleanupPending": "上次解除安裝尚未完成。Cindy 會在下次啟動時繼續清理，清理完成後即可重新安裝",
         "alreadyInstalled": "這個插件已經安裝",
         "commandConflict": "它的指令和已裝插件撞名了，先解除安裝佔用方或讓作者改名",
         "idReserved": "{{reservedGhostIdPrefixes}} 是官方插件保留字首，無法透過拖入、選取檔案或自訂插件市場安裝；請從 Cindy 插件市場安裝對應的官方插件",
@@ -10790,6 +10791,9 @@
       },
       "partial": "部分電腦暫時讀不到最新用量，合計可能偏少。可在裝置清單中查看各台狀態。"
     },
+    "referenceValue": "參考估值",
+    "partialEstimate": "部分用量暫無估值",
+    "estimateUnavailable": "暫無估值",
     "cacheHitTooltip": "快取讀取 ÷（輸入 + 快取讀取 + 快取寫入），與訊息卡片同口徑。",
     "summary": {
       "title": "概覽"
@@ -15259,7 +15263,8 @@
         "providerGroupLabel": "{{provider}} · {{group}}",
         "providerGroupRunningOn": "目前在 {{device}} 上執行",
         "providerGroupRunningHere": "目前在這台電腦上執行",
-        "providerGroupUnassigned": "開始後由電腦組選一台電腦，用量依那台顯示"
+        "providerGroupUnassigned": "開始後由電腦組選一台電腦，用量依那台顯示",
+        "routeTaskEffort": "推理強度只對這個任務生效（路由「{{name}}」本身不變）"
       },
       "modelListAria": "模型清單",
       "speed": {
@@ -21075,6 +21080,7 @@
       "remoteCapabilityUnavailable": "目前伺服器或電腦尚不支援此操作。",
       "scheduleRemoteAgentLocationUnsupported": "這台裝置暫不支援在其他裝置上執行排程任務的 Agent",
       "scheduleDesktopNotificationUnsupported": "這台裝置暫不支援桌面通知",
+      "scheduleBoundModelSelectionUnsupported": "這台裝置暫不支援覆寫已繫結任務的模型、供應商或推理設定",
       "hostProfileInUseByDesktop": "這份資料正被單獨執行的 Cindy 電腦端使用。請先結束它，再傳送。",
       "hostProfileInUseByDesktopAtStart": "這份資料正被單獨執行的 Cindy 電腦端使用，Cindy 後台服務沒有啟動。請先結束它，重新啟動 Cindy 後台服務，然後重新開啟目前這個 Cindy 視窗。",
       "hostProfileInUseByDesktopRetry": "這份資料正被單獨執行的 Cindy 電腦端使用，暫時不能修改。請先結束它，再試一次。",
@@ -23222,7 +23228,40 @@
     "playVideo": "播放影片",
     "openVideoSource": "開啟原影片",
     "calculationUnavailable": "此項暫時無法計算。",
-    "incomplete": "部分內容未能顯示。"
+    "incomplete": "部分內容未能顯示。",
+    "run": "執行",
+    "callDone": "已送出",
+    "callUnavailable": "這個按鈕的操作無法使用，請讓助理檢查。",
+    "callFailed": "沒有成功，填寫內容已保留，可以重試。",
+    "callNeedsDesktopUpdate": "請先更新執行這個任務的電腦上的 Cindy，再使用這個按鈕。",
+    "resultTooLarge": "已執行，但結果太大，這裡顯示不下。",
+    "addRow": "新增一列",
+    "removeRow": "刪除這一列",
+    "step": {
+      "done": "已完成",
+      "current": "進行中",
+      "pending": "未開始",
+      "failed": "未通過"
+    },
+    "expand": "全螢幕檢視",
+    "close": "關閉",
+    "showMore": "展開全部",
+    "showLess": "收合",
+    "annotate": {
+      "select": "選取",
+      "pan": "移動畫面",
+      "point": "標點",
+      "box": "框選",
+      "brush": "畫筆",
+      "arrow": "箭頭",
+      "undo": "復原",
+      "redo": "重做",
+      "remove": "刪除標註",
+      "zoomIn": "放大",
+      "zoomOut": "縮小",
+      "fit": "符合視窗",
+      "imageUnavailable": "這張圖片無法顯示。"
+    }
   },
   "setupMigration": {
     "title": "遷移助理",
@@ -24115,7 +24154,9 @@
         "sameHour": "開始和結束不能是同一個時刻。",
         "full": "最多 {{count}} 條例外。",
         "needOtherRoute": "再建一個路由，才能按時段改走它。"
-      }
+      },
+      "sourceEffortFollow": "跟隨路由",
+      "sourceEffort": "這個來源的推理強度"
     },
     "overview": {
       "mapTitle": "現在怎麼走",

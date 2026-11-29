@@ -36,6 +36,7 @@ import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.js';
 import { createHostDeviceLink } from './device-link.js';
 import type { DeviceView } from '@cindy/device-link';
 import { createHostCompanionEntry } from './agent/companion-entry.js';
+import { REMOTE_DESKTOP_ICE_CONFIG_PATH, REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS, resolveDesktopIceServers } from '@cindy/device-link';
 import { nodeSshAccessMachine } from './ssh-access.js';
 import { AGENT_NET_UDP_PORT_ENV, parseAgentNetUdpPort } from '../../desktop/src/main/device-link/agentNetStunDiscovery.js';
 import { createHostSessionHandoff } from './agent/session-handoff.js';
@@ -1069,6 +1070,10 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     // Coexistence plan A: plugin OAuth renews and writes nothing while held (plugins/authorization.ts).
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
     hostToolRequest: hostTools.request, onPluginStopped: hostTools.stopPlugin,
+    onTaskRevealed: (sessionId, time) => {
+      eventHub.publish({ type: 'session_changed', sessionId, patch: { hiddenAt: null, updatedAt: time } });
+      eventHub.publish({ type: 'session_changed', action: 'create', sessionId });
+    },
     getLoginEmail: () => accountUser?.email ?? null,
     getUser: () => accountUser,
     account: {
@@ -1686,6 +1691,8 @@ const hostScheduler = createHostScheduler({
     listProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
   }),
   modelGroupStart: hostModelGroups.sessionStart,
+  applyPiModelSelectionUnderLock: (...args) => runtimeSelection.imSessionControl.applyPiImModelSelectionUnderLock(...args),
+  readAutoReviewHistory: id => inputQueue.readAutoReviewHistory(id),
   quietArchive: {
     lastUserActionAt: id => inputQueue.schedulerQueue().getLastUserActionAt(id),
     isBusy: id => inputQueue.schedulerQueue().isSessionBusy(id),
@@ -2882,6 +2889,16 @@ function startDeviceLink(): void {
     piSubagent: piSubagentControl,
     profileDir, worktree, version: layout.version,
     mcpApps: pluginGateway ?? undefined,
+    remotePlugins: plugins ? {
+      runtime: plugins,
+      transfer: layout.chromiumExecutable || !layout.packaged ? {
+        executablePath: layout.chromiumExecutable ?? undefined,
+        iceServers: () => resolveDesktopIceServers(() => serverApi(REMOTE_DESKTOP_ICE_CONFIG_PATH, {
+          baseUrl: endpoint, timeoutMs: REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS,
+          cache: 'no-store', redactErrorDetails: true,
+        })),
+      } : undefined,
+    } : undefined,
     autoTitle: {
       generateTitle: rawRequest => hostAutoTitle.generateTitle(rawRequest),
       regenerateTitle: rawRequest => hostAutoTitle.regenerateTitle(rawRequest),
