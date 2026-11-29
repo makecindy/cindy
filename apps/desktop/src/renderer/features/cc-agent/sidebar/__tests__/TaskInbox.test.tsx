@@ -72,7 +72,7 @@ it('moves only the waiting or finished device’s task to Pending without a list
     act(() => applyRemoteSessionActivity(device, { sessionId: sharedId, phase, attention }));
   push('studio', 'running');
   push('other', 'running');
-  const local = { ...tasks[0], title: 'local', deviceLinkDeviceId: null };
+  const local: Session = { ...tasks[0], title: 'local', deviceLinkDeviceId: undefined };
   const onAction = vi.fn();
   const running = new Set<string>();
   const view = render(<TaskInbox sessions={[...tasks, local]} priorityContext={{ runningSessionIds: running, attentionSessionIds: new Set() }}
