@@ -34,6 +34,6 @@ jobs:
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
-      - name: Compare progress before the first delivery
+      - name: Compare queue admission and turn startup
         working-directory: apps/host
         run: node --import ./src/loaders/test-region.mjs --import tsx --import ./src/loaders/register-raw.mjs src/test-support/windows-ci-handles.mjs src/agent/companion-runtime.test.mjs

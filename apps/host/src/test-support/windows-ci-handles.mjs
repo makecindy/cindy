@@ -42,7 +42,9 @@ function runProbe(root, name, script) {
       clearTimeout(timer);
       let stages = [];
       try { stages = readFileSync(receipt, 'utf8').trimEnd().split('\n'); } catch { /* child did not reach the preload */ }
-      const result = { name, pid: child.pid, exit, timedOut, stages, error, elapsedMs: Date.now() - started };
+      let reached = false;
+      try { reached = readFileSync(receipt + '.checkpoint', 'utf8') === name; } catch { /* branch did not reach the selected assertion */ }
+      const result = { name, pid: child.pid, exit, timedOut, stages, reached, error, elapsedMs: Date.now() - started };
       line('prefix-probe', result);
       resolve(result);
     }
@@ -63,19 +65,34 @@ async function runPrefixes(fixture) {
   const scripts = [];
   try {
     const source = readFileSync(fixture, 'utf8');
+    function replace(text, line, value) {
+      if (!text.includes(line)) throw new Error('Missing fixture checkpoint');
+      return text.replace(line, value);
+    }
+    const start = '      await start.prepareStartOptions(opts.id, opts);';
+    const started = '      await companionStart.started(opts.id);';
+    const dispatch = '  changed([hint]);\n  await until(() => sourceReads > 0,';
+    const afterAccept = "  await until(() => sent.length === 1, 'accepted companion work did not start a Host turn');";
+    const afterStart = '  const live = maker.getSession(canonical);';
+    const closeStart = text => replace(text, '  const createSession = maker.createSession;',
+      '  const closeSession = maker.closeSession;\n'
+      + '  maker.closeSession = async id => {\n'
+      + '    const options = maker.getSession(id)?.options;\n'
+      + '    await closeSession(id);\n'
+      + '    await start.onClose(id, options);\n'
+      + '  };\n  const createSession = maker.createSession;');
     const stages = [
-      ['profile-change', "  executions = [{ id: 'direct-execution'"],
-      ['first-room-read', '  changed([hint]); // The deferred work keeps its original claim'],
-      ['first-turn-started', "  await invoke('maker:input:enqueue', [canonical, { clientId: 'mobile-queued'"],
-      ['phone-queued', '  assert.deepEqual(await invoke(COMPANION_CLOUD_CAPS_CHANNEL)'],
-      ['first-turn-settled', '  await runtime.refresh();'],
-      ['first-delivery', '  loseFailure = true;'],
+      ['queue-without-start', afterAccept, replace(source, dispatch,
+        "  await input.setInteractionLock(canonical, 'prefix-probe', true);\n" + dispatch)],
+      ['normal-start', afterStart, source],
+      ['dispatch-with-fake-start', afterStart, replace(replace(source, start, ''), started, '')],
+      ['start-with-close-hook', afterStart, closeStart(source)],
     ];
-    const probes = stages.map(([name, marker]) => {
-      const index = source.indexOf('\n' + marker);
-      if (index < 0) throw new Error('Missing diagnostic checkpoint ' + name);
+    const probes = stages.map(([name, marker, text]) => {
       const copy = path.join(path.dirname(fixture), '.companion-ci-' + process.pid + '-' + name + '.mjs');
-      writeFileSync(copy, source.slice(0, index) + '\n  return;\n' + source.slice(index + 1), { flag: 'wx' });
+      const checkpoint = "  await writeFile(process.env.CINDY_COMPANION_TEST_STDIO_PROBE + '.checkpoint', "
+        + JSON.stringify(name) + ");\n  return;\n  ";
+      writeFileSync(copy, replace(text, '\n' + marker, '\n' + checkpoint + marker.trimStart()), { flag: 'wx' });
       scripts.push(copy);
       return [name, copy];
     });
