@@ -377,8 +377,15 @@ describe('plugin-card-rich projection', () => {
     expect((data.items as Array<Record<string, unknown>>).slice(1)).toEqual([
       { id: 'pr:ready', label: '转为正式 PR', disabled: false, primary: true },
       { id: 'prset:rename', label: '关闭「自动改名」', disabled: false, toggle: { on: true, title: '自动改名', hint: '改成 PR 号' } },
-      { id: 'prset:model', label: '指定模型（当前）', disabled: false },
-      { id: 'prset:modelPick', label: '更换模型（当前：Opus）', disabled: false },
+      { id: 'prset:model', label: '指定模型（当前）', disabled: false, displayParts: ['指定模型'] },
+      { id: 'prset:modelPick', label: '更换模型（当前：Opus）', disabled: false, displayParts: ['Opus', '高'] },
+    ]);
+    // Redundant inner text identical to aria-label (e.g. an unselected segment) and empty icon spans omit displayParts.
+    const redundantHtml = '<button data-ghost-action="prset:modelTask" aria-label="跟随当前任务">跟随当前任务</button>'
+      + '<button data-ghost-action="prui:settings" aria-label="PR 设置"><span data-ghost-icon="settings"><span></span></span></button>';
+    expect(projectGhostCardActions(redundantHtml, false, projectRichCardParts(redundantHtml))).toEqual([
+      { id: 'prset:modelTask', label: '跟随当前任务', disabled: false },
+      { id: 'prui:settings', label: 'PR 设置', disabled: false },
     ]);
   });
 
