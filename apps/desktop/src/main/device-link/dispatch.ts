@@ -1,4 +1,7 @@
-import { TASK_ACTIVITY_CAPABILITY, TASK_ACTIVITY_SNAPSHOT, type ForegroundHostTaskActivity } from '@cindy/device-link';
+import {
+  parseSessionDeletionStatusRequest, SESSION_DELETE_STATUS_CHANNEL,
+  TASK_ACTIVITY_CAPABILITY, TASK_ACTIVITY_SNAPSHOT, type ForegroundHostTaskActivity,
+} from '@cindy/device-link';
 import type { readUsageWidgetSnapshot } from '../quota-overview/service.js';
 import type { configureStandbyGuestCleanup } from './providerShareAvailabilityGuests.js';
 import type { prepareShareAvailability } from './providerShareAvailability.js';
@@ -5395,6 +5398,12 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     } catch (error) {
       const code = /\bMIGRATION_[A-Z_]+\b/.exec(error instanceof Error ? error.message : '')?.[0] ?? 'MIGRATION_FAILED';
       return { ok: false, error: { code: 'IPC_ERROR', message: code } };
+    }
+  }
+  if (payload.channel === SESSION_DELETE_STATUS_CHANNEL) {
+    if (!isSameAccountController(src)) return channelNotAllowed(payload.channel);
+    if (parseSessionDeletionStatusRequest(payload.args) === undefined) {
+      return { ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] A task ID is required' } };
     }
   }
   if (payload.channel === TASK_ACTIVITY_SNAPSHOT && !isSameAccountController(src)) {

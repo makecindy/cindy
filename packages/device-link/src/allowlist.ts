@@ -24,6 +24,7 @@
  * 不接受 URL、不直接打开系统设置/请求 OS 授权、不修改开关;系统权限按钮仅本机可信
  * Renderer 可调用。它由业务 dispatch 拦截,绝不放行通用 UI / shell IPC。
  */
+import { SESSION_DELETE_STATUS_CHANNEL } from './sessionDeletion.js';
 import { FILE_PEER_CHANNEL } from './filePeer.js';
 import { MACHINE_STATUS_CHANNEL } from './machineStatus.js';
 import { AGENT_NET_SWITCH_CHANNEL, AGENT_NET_SWITCH_TIMEOUT_MS } from './agentNetSwitch.js';
@@ -393,6 +394,8 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   'local-db:sessions:list',
   'local-db:task-tags:execute',
   'local-db:sessions:get',
+  // Only authorized same-account controllers can check a committed deletion.
+  SESSION_DELETE_STATUS_CHANNEL,
   // Bounded metadata reconciliation. Old hosts reject this; controllers fall back to GET.
   'local-db:sessions:get-many',
   // Read-only indexed task search for the remote Composer @ palette and the
@@ -1073,6 +1076,7 @@ export const INVOKE_TIMEOUT_OVERRIDES_MS: Readonly<Record<string, number>> = {
   // 不吃满超时),不会误伤首拉重试。
   'local-db:sessions:list': 12_000,
   'local-db:sessions:get': 12_000,
+  [SESSION_DELETE_STATUS_CHANNEL]: 12_000,
   'local-db:sessions:get-many': 12_000,
 };
 
