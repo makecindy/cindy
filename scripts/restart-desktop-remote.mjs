@@ -605,8 +605,76 @@ async function waitForDesktopDevProcessesToExit(timeoutMs, filter = () => true) 
   return remaining;
 }
 
-function hasInteractiveTty() {
-  return Boolean(process.stdin.isTTY && process.stdout.isTTY);
+/**
+ * 标记当前 shell 属于 AI Agent 工具执行环境的环境变量。
+ * 部分 Agent（如 Antigravity `agy`、带 PTY 的 Codex / ACP 引擎）会给命令分配伪终端，
+ * 使 `stdin.isTTY && stdout.isTTY` 同时为 true；如果据此把开发版作为前台子进程挂在
+ * 当前命令下，`restart:desktop:remote` 在打印 `DESKTOP_DEV_VERDICT=ready` 后仍不会退出，
+ * 会卡住等待命令结束的 Agent 回合，并在关停任务时连带杀掉开发版窗口。
+ */
+const NON_INTERACTIVE_AGENT_ENV_KEYS = Object.freeze([
+  'ANTIGRAVITY_AGENT',
+  'CLAUDECODE',
+  'CODEX_CI',
+  'CODEX_THREAD_ID',
+  'CINDY_GHOST_ID',
+]);
+const NON_INTERACTIVE_AGENT_ENV_KEY_SET = new Set(NON_INTERACTIVE_AGENT_ENV_KEYS);
+
+function readEnvIgnoreCase(env, targetKey) {
+  if (!env || typeof env !== 'object') return undefined;
+  if (Object.prototype.hasOwnProperty.call(env, targetKey)) return env[targetKey];
+  const upper = targetKey.toUpperCase();
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === upper) return env[key];
+  }
+  return undefined;
+}
+
+function isTruthyEnvFlag(value) {
+  if (typeof value !== 'string') return false;
+  const normalized = value.trim().toLowerCase();
+  return normalized !== '' && normalized !== '0' && normalized !== 'false';
+}
+
+export function hasInteractiveTty({
+  stdinIsTTY = process.stdin.isTTY,
+  stdoutIsTTY = process.stdout.isTTY,
+  env = process.env,
+} = {}) {
+  if (!stdinIsTTY || !stdoutIsTTY) return false;
+  const term = readEnvIgnoreCase(env, 'TERM');
+  if (typeof term === 'string' && term.trim().toLowerCase() === 'dumb') {
+    return false;
+  }
+  if (NON_INTERACTIVE_AGENT_ENV_KEYS.some((key) => isTruthyEnvFlag(readEnvIgnoreCase(env, key)))) {
+    return false;
+  }
+  return true;
+}
+
+export function shouldLaunchInSystemTerminal({
+  reuseTerminal = false,
+  platform = process.platform,
+  stdinIsTTY = process.stdin.isTTY,
+  stdoutIsTTY = process.stdout.isTTY,
+  env = process.env,
+} = {}) {
+  return !reuseTerminal
+    && !hasInteractiveTty({ stdinIsTTY, stdoutIsTTY, env })
+    && (platform === 'win32' || platform === 'darwin');
+}
+
+/** 清理不该透传给独立系统终端与 Electron 开发进程的 Agent 环境标记。 */
+export function stripNonInteractiveAgentEnv(env = process.env) {
+  const cleaned = {};
+  for (const [key, value] of Object.entries(env ?? {})) {
+    const upper = key.toUpperCase();
+    if (NON_INTERACTIVE_AGENT_ENV_KEY_SET.has(upper)) continue;
+    if (upper === 'TERM' && typeof value === 'string' && value.trim().toLowerCase() === 'dumb') continue;
+    cleaned[key] = value;
+  }
+  return cleaned;
 }
 
 // A supervised personal launch has a live input terminal, but redirects the
@@ -1238,6 +1306,7 @@ function launchInSystemTerminal(mode, startupArgs) {
     const result = run('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script], {
       stdio: 'inherit',
       windowsHide: false,
+      env: stripNonInteractiveAgentEnv(process.env),
     });
     if (result.status !== 0) {
       throw new Error(`Failed to open cmd window (exit ${result.status ?? 1})`);
@@ -1288,7 +1357,7 @@ function launchInSystemTerminal(mode, startupArgs) {
 function startDesktopDev(mode, reuseTerminal = false, startupArgs = []) {
   console.log(`==> Starting desktop ${mode} dev...`);
 
-  if (!reuseTerminal && !hasInteractiveTty() && (process.platform === 'win32' || process.platform === 'darwin')) {
+  if (shouldLaunchInSystemTerminal({ reuseTerminal })) {
     return launchInSystemTerminal(mode, startupArgs) ?? null;
   }
 

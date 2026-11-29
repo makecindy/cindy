@@ -16,7 +16,10 @@ import {
 	desktopDevCacheDirs,
 	devEnvPrefix,
 	darwinStaleDevEnvUnset,
+	hasInteractiveTty,
 	hasIsolationIntent,
+	shouldLaunchInSystemTerminal,
+	stripNonInteractiveAgentEnv,
 	isTrustedIsolatedAuthUserDataDir,
 	ISOLATED_AUTH_LAUNCH_PROOF_FILE,
 	isOfficialProductionUserDataDir,
@@ -2083,4 +2086,67 @@ test("desktop restart rejects conflicting private endpoint flags before process 
     "/repo/cindy", (step) => steps.push(step), () => {},
   ), /cannot be combined/);
   assert.deepEqual(steps, []);
+});
+
+// Regression: Antigravity (`agy`) and PTY-backed agent harnesses allocate a real PTY
+// (stdin.isTTY && stdout.isTTY === true) with TERM=dumb and/or agent env markers.
+// Treating that PTY as an interactive human terminal keeps desktop-dev-runner attached
+// to the agent command forever after DESKTOP_DEV_VERDICT=ready, blocking the ACP turn.
+// Minimal input: PTY flags true + TERM=dumb or agent markers. Tier: unit.
+test("agent PTYs launch desktop dev in an independent system terminal instead of hanging the command", () => {
+  const pty = { stdinIsTTY: true, stdoutIsTTY: true };
+
+  // Human interactive terminals keep inline launch on both macOS and Windows (where TERM is unset).
+  assert.equal(hasInteractiveTty({ ...pty, env: { TERM: "xterm-256color" } }), true);
+  assert.equal(hasInteractiveTty({ ...pty, env: {} }), true);
+  assert.equal(hasInteractiveTty({ ...pty, env: { ANTIGRAVITY_AGENT: "0", CLAUDECODE: "false" } }), true);
+  assert.equal(shouldLaunchInSystemTerminal({ ...pty, platform: "darwin", env: { TERM: "xterm-256color" } }), false);
+  assert.equal(shouldLaunchInSystemTerminal({ ...pty, platform: "win32", env: {} }), false);
+
+  // Dumb PTYs and agent-hosted PTYs must detach into Terminal.app / cmd.exe.
+  assert.equal(hasInteractiveTty({ ...pty, env: { TERM: "dumb" } }), false);
+  assert.equal(hasInteractiveTty({ ...pty, env: { Term: " DUMB " } }), false);
+  for (const env of [
+    { TERM: "xterm-256color", ANTIGRAVITY_AGENT: "1" },
+    { TERM: "xterm-256color", CLAUDECODE: "1" },
+    { TERM: "xterm-256color", CODEX_CI: "1" },
+    { TERM: "xterm-256color", CODEX_THREAD_ID: "thread-123" },
+    { TERM: "xterm-256color", CINDY_GHOST_ID: "_root__cindy-antigravity-acp" },
+    { antigravity_agent: "1" },
+  ]) {
+    assert.equal(hasInteractiveTty({ ...pty, env }), false, `expected non-interactive for ${JSON.stringify(env)}`);
+    assert.equal(shouldLaunchInSystemTerminal({ ...pty, platform: "darwin", env }), true);
+    assert.equal(shouldLaunchInSystemTerminal({ ...pty, platform: "win32", env }), true);
+    assert.equal(shouldLaunchInSystemTerminal({ ...pty, platform: "linux", env }), false);
+  }
+
+  // Explicit --reuse-terminal still owns the current terminal instead of opening another window.
+  assert.equal(
+    shouldLaunchInSystemTerminal({
+      ...pty,
+      reuseTerminal: true,
+      platform: "darwin",
+      env: { TERM: "dumb", ANTIGRAVITY_AGENT: "1" },
+    }),
+    false,
+  );
+
+  // Detached Windows cmd.exe must not inherit caller agent markers or TERM=dumb.
+  assert.deepEqual(
+    stripNonInteractiveAgentEnv({
+      PATH: "/usr/bin",
+      TERM: "dumb",
+      ANTIGRAVITY_AGENT: "1",
+      claudecode: "1",
+      CODEX_CI: "1",
+      CODEX_THREAD_ID: "t-1",
+      CINDY_GHOST_ID: "_root__cindy-antigravity-acp",
+      XDT_ISOLATED: "1",
+    }),
+    { PATH: "/usr/bin", XDT_ISOLATED: "1" },
+  );
+  assert.deepEqual(
+    stripNonInteractiveAgentEnv({ TERM: "xterm-256color", FOO: "bar" }),
+    { TERM: "xterm-256color", FOO: "bar" },
+  );
 });
