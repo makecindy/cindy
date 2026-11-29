@@ -18,6 +18,15 @@ import {
   readSidebarErrorTailIds,
   type SessionTerminalHint,
 } from '../localDb/sessionTerminal.js';
+import type { WorktreeProvisioningSnapshot } from '../../shared/worktreeProvisioning.js';
+
+type ProvisioningLookup = (sessionId: string) => WorktreeProvisioningSnapshot | null;
+let provisioningSnapshotLookup: ProvisioningLookup | null = null;
+
+/** Desktop and Node Host supply their owner-scoped worktree service at startup. */
+export function setSessionActivityProvisioningLookup(lookup: ProvisioningLookup | null): void {
+  provisioningSnapshotLookup = lookup;
+}
 
 interface PersistedTurnFacts {
   status: SessionRecordStatus;
@@ -38,6 +47,7 @@ export type ReadSessionActivityFlags = (ids: Iterable<string>) =>
 
 export interface SessionActivityReaderDeps {
   getLiveSnapshot(sessionId: string): SessionActivitySnapshot | null;
+  getProvisioningSnapshot?(sessionId: string): WorktreeProvisioningSnapshot | null;
   getPersistedFacts(sessionId: string): Promise<PersistedTurnFacts | null>;
   getLatestTerminal(
     sessionId: string,
@@ -53,6 +63,30 @@ export function createSessionActivityReader(deps: SessionActivityReaderDeps) {
   return async (sessionId: string): Promise<SessionActivitySnapshot> => {
     const live = deps.getLiveSnapshot(sessionId);
     if (live) return live;
+
+    const provisioning = deps.getProvisioningSnapshot?.(sessionId) ?? null;
+    if (provisioning) {
+      const row = await deps.getPersistedFacts(sessionId);
+      if (row && row.status !== 'deleted' && row.status !== 'archived') {
+        const failed = provisioning.status === 'failed';
+        return projectSessionActivity({
+          sessionId,
+          recordStatus: row.status,
+          title: row.title,
+          source: 'live',
+          livePhase: failed ? 'error' : 'provisioning',
+          terminal: failed ? 'error' : null,
+          startedAtMs: provisioning.startedAt,
+          lastActivityAtMs: provisioning.startedAt,
+          currentActionSummary: failed
+            ? 'Worktree 创建失败'
+            : provisioning.stage === 'queued'
+              ? '排队等待创建 worktree'
+              : '正在创建 worktree',
+          attention: failed,
+        });
+      }
+    }
 
     const row = await deps.getPersistedFacts(sessionId);
     if (!row) return projectSessionActivity({ sessionId, source: 'fallback' });
@@ -106,6 +140,7 @@ async function readPersistedSessionActivityFacts(
 const readDefaultSessionActivity = createSessionActivityReader({
   getLiveSnapshot: (sessionId) =>
     getAgentIslandService()?.getSessionActivitySnapshot(sessionId) ?? null,
+  getProvisioningSnapshot: (sessionId) => provisioningSnapshotLookup?.(sessionId) ?? null,
   getPersistedFacts: readPersistedSessionActivityFacts,
   getLatestTerminal: readLatestSessionTerminal,
 });
@@ -135,13 +170,14 @@ export function createCanonicalSessionRightStatusBatchReader(
     const row = persisted.get(id);
     if (!row) return 'time';
     const activity = live?.get(id);
+    const provisioning = row.status === 'active' ? provisioningSnapshotLookup?.(id)?.status : undefined;
     const interrupted = getHostInterruptedTurnStartedAt(row.source, {
       status: row.status,
       activeTurnStartedAt: row.startedAt,
       lastTurnEndedAt: row.endedAt,
       clearedAt: row.clearedAt == null ? null : new Date(row.clearedAt).toISOString(),
     });
-    let error = interrupted !== null || row.scheduleUnread === 'error';
+    let error = interrupted !== null || row.scheduleUnread === 'error' || provisioning === 'failed';
     if (!error && !activity && row.status === 'active') {
       // Live-only reads skip messages. Archived rows have no unresolved native error-tail alert.
       errorTailIds ??= readSidebarErrorTailIds(db, [...persisted]
@@ -154,6 +190,7 @@ export function createCanonicalSessionRightStatusBatchReader(
     return resolveSessionRightStatus(projectSessionActivity({
       sessionId: id,
       livePhase: activity?.phase,
+      running: provisioning === 'provisioning',
       waitingForUser: !row.remoteHostId && pendingIssues?.has(id),
       terminal: error ? 'error' : row.scheduleUnread === 'done' ? 'completed' : null,
       attention: error || !!row.scheduleUnread || activity?.attention,

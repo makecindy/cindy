@@ -14,19 +14,22 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { eq, getTableColumns, getTableName } from 'drizzle-orm';
 import { SSH_ACCESS_CHANNEL } from '@cindy/device-link';
+import { REMOTE_RESOURCE_MANIFEST_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL,
+  REMOTE_RESOURCE_INVOKE_CHANNEL, SHARED_TASK_RELAY_CAPABILITY, sharedTaskHostPeer } from '@cindy/device-link';
 import { DeviceLinkClient, DeviceLinkError, PROTOCOL_VERSION, FILE_PEER_CHANNEL, REMOTE_AGENT_CHANNEL, REMOTE_DESKTOP_CHANNEL,
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, DL_HISTORY_MESSAGES_CHANNEL, DL_SESSION_HANDOFF_CHANNEL, ORCA_REMOTE_WORKER_MODELS_CHANNEL,
   CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1,
   ORCA_REMOTE_WORKER_CAPS_CHANNEL, MACHINE_STATUS_CHANNEL, parseMachineStatus,
-  PROVIDER_SHARE_RELAY_CAPABILITY, isProviderSharePeer, providerShareGuestPeer, providerShareHostPeer, PLUGIN_OAUTH_CHANNEL,
-  SESSION_ACTIVITY_CHANNEL, TASK_ACTIVITY_SNAPSHOT, SHARED_TASK_RELAY_CAPABILITY, sharedTaskHostPeer } from '@cindy/device-link';
+  PROVIDER_SHARE_RELAY_CAPABILITY, isProviderSharePeer, providerShareGuestPeer, providerShareHostPeer, PLUGIN_OAUTH_CHANNEL, SESSION_ACTIVITY_CHANNEL, TASK_ACTIVITY_SNAPSHOT } from '@cindy/device-link';
 import { AgentNetWorkerSocket } from '@cindy/agent-net';
 import { createPrivateNetwork, generateIdentity, issueCertificate } from '@cindy/agent-net-relay';
 import { readDeviceLinkInvokeSourceDevice, readDeviceLinkModelSelectionOrigin } from '../../desktop/src/main/device-link/invoke-context.ts';
 import { setRemoteBotSessionLookup } from '../../desktop/src/main/device-link/remoteBotSessionBoundary.ts';
 import { readRemoteBotSessionAccess, readRemoteBotSessionAccessBatch } from '../../desktop/src/main/localDb/ipc/botRemoteSessionAccess.ts';
+import { setSharedTaskDispatchHost } from '../../desktop/src/main/device-link/sharedTaskDispatch.ts';
 import { getOfficialAgentNetPeerBase, parseAgentNetUdpPort } from '../../desktop/src/main/device-link/agentNetStunDiscovery.ts';
 import { createHostDeviceLink, HOST_DISPATCH_PORTS_WHILE_HELD } from './device-link.ts';
+import { createHostCompanionEntry } from './agent/companion-entry.ts';
 import { createHostPiSubagentControl } from './agent/pi-subagent-control.ts';
 import { createHostSessionHandoff } from './agent/session-handoff.ts';
 import { createInteractionBroker } from './agent/interactions.mjs';
@@ -122,6 +125,11 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       PRIMARY KEY (shared_task_id, kind, revision));
     INSERT INTO sessions(id,title,source,status,working_dir,workspace_kind,created_at,updated_at)
     VALUES ('task','Shared task','desktop','active','/project','project',1,1)`);
+  sqlite.exec(`INSERT INTO bot_profiles(id,display_name,description,avatar,avatar_color,status,current_version,created_at,updated_at)
+    VALUES ('home-bot','Local label','','🤖','violet','active',1,1,2),
+      ('away-bot','Away copy','','🤖','violet','active',1,1,2),
+      ('unclaimed-bot','Unclaimed copy','','🤖','violet','active',1,1,2),
+      ('disabled-bot','Disabled copy','','🤖','violet','active',1,1,2)`);
   const db = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
   // The in-memory fixture has no database filename for the production all-database scan.
   // Project the same current-database rows explicitly for the Worktree live-reference guard.
@@ -322,11 +330,32 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   // Model-service IO is synthetic. The Host adapter still performs repository
   // model checks, real session opening, SQLite writes and queue admission.
   setSessionOpeningModelAdmission(async body => body);
+  let chatDeviceId = 'host';
+  let companionDeviceId = 'host';
+  let companionHome = true;
+  let homeClock = 0;
+  let companionProfileHoldGeneration = 0;
+  let homeBotDeviceId = 'host';
+  let onChatActors = () => {};
+  const chatRoutes = [];
   host = createHostDeviceLink({ profileDir: profile, worktree: worktreeLifecycle, version: 'test', getWsUrl: () => url,
     readMachineStatus: () => assert.fail('Session status must not query machine status'),
     sessionInTurn: (id, options) => activeTurns.has(id) && !(options?.excludeSettling && settlingTurns.has(id)),
     hasPendingInteraction: id => interactions.hasPending(id) || fileConfirmation.pendingSnapshots(id).length > 0
       || setupBridge.pendingSnapshots(id).length > 0,
+    companionEntry: createHostCompanionEntry({ selfDeviceId: () => companionDeviceId,
+      profileHoldGeneration: () => companionProfileHoldGeneration, profileHeld: () => held !== null, now: () => homeClock,
+      request: async route => {
+      chatRoutes.push(route);
+      if (route === '/me') return { actor: { id: 'human' }, deviceId: chatDeviceId, capabilities: { companionHome } };
+      if (route === '/actors') { await onChatActors(); return [
+        { id: 'actor-home', kind: 'bot', externalId: 'home-bot', name: 'Home buddy', homeDeviceId: homeBotDeviceId },
+        { id: 'actor-away', kind: 'bot', externalId: 'away-bot', name: 'Away buddy', homeDeviceId: 'laptop' },
+        { id: 'actor-unclaimed', kind: 'bot', externalId: 'unclaimed-bot', name: 'Unclaimed buddy', homeDeviceId: null },
+        { id: 'actor-disabled', kind: 'bot', externalId: 'disabled-bot', name: 'Disabled buddy', homeDeviceId: 'host', disabled: true },
+      ]; }
+      assert.fail(`unexpected synthetic Chat Server route ${route}`);
+    } }),
     getToken: async () => 'synthetic-host', canRegister: () => true,
     sessionHandoff: isSelfDeviceId => createHostSessionHandoff({
       input: {
@@ -493,6 +522,89 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     }
   });
   for (const id of ['ios', 'android', 'desktop']) clients.push(await connect(id));
+  /*
+   * Test value (engineering-conventions §3.2): the real Host Device Link entry must expose a
+   * companion only when Chat Server's owner-scoped actor names this Host as home. The existing
+   * Desktop roster tests never enter the Node Host. Minimal failure: one local profile whose
+   * actor is homed here, beside an identical profile homed elsewhere. Tier: integration; this
+   * file already owns the real loopback relay and isolated SQLite fixture.
+   */
+  await t.test('advertises the owner-bound teammate collection through the Host relay', async t => {
+    t.after(() => { chatDeviceId = 'host'; companionDeviceId = 'host'; companionHome = true;
+      homeBotDeviceId = 'host'; onChatActors = () => {}; held = null; });
+    for (const id of ['home', 'away', 'unclaimed', 'disabled']) {
+      sqlite.prepare(`INSERT INTO sessions(id,title,source,status,working_dir,workspace_kind,created_at,updated_at)
+        VALUES (?, 'Conversation', 'bot', 'active', '/project', 'project', 1, 1)`).run(`${id}-session`);
+      sqlite.prepare(`INSERT INTO bot_session_links(id,bot_id,session_id,role,created_at)
+        VALUES (?, ?, ?, 'canonical', 1)`).run(`${id}-link`, `${id}-bot`, `${id}-session`);
+      t.after(() => {
+        sqlite.prepare('DELETE FROM bot_session_links WHERE id=?').run(`${id}-link`);
+        sqlite.prepare('DELETE FROM sessions WHERE id=?').run(`${id}-session`);
+      });
+    }
+    const client = { protocolVersion: 1, primitives: [], locale: 'en' };
+    const list = (i = 2) => clients[i].invoke('host', { channel: REMOTE_RESOURCE_LIST_CHANNEL,
+      args: [{ client, collectionId: 'teammates' }] });
+    const get = () => clients[1].invoke('host', { channel: REMOTE_RESOURCE_GET_CHANNEL,
+      args: [{ client, ref: { collectionId: 'teammates', kind: 'bot', id: 'home-bot' } }] });
+    const manifest = await clients[2].invoke('host', { channel: REMOTE_RESOURCE_MANIFEST_CHANNEL, args: [{ client }] });
+    assert.equal(manifest.ok, true, JSON.stringify(manifest));
+    assert.ok(manifest.result.collections.some(collection => collection.id === 'teammates'));
+    assert.deepEqual(chatRoutes, [], 'manifest does not need a Chat Server read');
+    const sidebar = await clients[2].invoke('host', { channel: 'local-db:sessions:get-many',
+      args: [{ projection: 'sidebar-status', ids: ['home-session', 'away-session', 'task'] }] });
+    assert.deepEqual(sidebar, { ok: true, result: { sessions: [{ id: 'task', status: 'idle' }] } });
+    assert.deepEqual(chatRoutes, [], 'sidebar status does not need a Chat Server read');
+    // Delay the actor response so simultaneous requests from two controllers share one refresh.
+    onChatActors = () => new Promise(resolve => setTimeout(resolve, 20));
+    const [roster, concurrentDetail] = await Promise.all([list(), get()]);
+    onChatActors = () => {};
+    assert.equal(roster.ok, true, JSON.stringify(roster));
+    assert.deepEqual(roster.result.items.map(item => item.ref.id), ['home-bot']);
+    assert.equal(concurrentDetail.ok, true, JSON.stringify(concurrentDetail));
+    const detail = await get();
+    assert.equal(detail.ok, true, JSON.stringify(detail));
+    assert.equal(detail.result.display.title, 'Home buddy');
+    assert.deepEqual(detail.result.links, [{ rel: 'conversation', target: { kind: 'session', sessionId: 'home-session' } }]);
+    assert.equal(detail.result.display.lastReadAt, undefined, 'Host does not claim the Desktop read-receipt action');
+    assert.equal(roster.result.items[0].display.teammateActivity, undefined, 'the identity projection does not report live activity');
+    assert.deepEqual(chatRoutes, ['/me', '/actors'], 'concurrent callers and a later get share one identity snapshot');
+    homeBotDeviceId = 'laptop';
+    homeClock += 59_999;
+    assert.equal((await list()).result.items.length, 1, 'reuse the snapshot before its deadline');
+    homeClock++;
+    const moved = await list();
+    assert.deepEqual(moved.result.items, [], 'the next read after expiry observes the new home');
+    companionDeviceId = 'different-device';
+    const wrongIdentity = await list();
+    assert.equal(wrongIdentity.ok, false, 'a mismatched signed-in device cannot claim a home');
+    assert.equal(chatRoutes.at(-1), '/me', 'identity mismatch does not read actor details');
+    const beforeRetry = chatRoutes.length;
+    chatDeviceId = homeBotDeviceId = 'different-device';
+    companionHome = false;
+    assert.deepEqual((await list()).result.items, [], 'no companion-home capability means no roster even with matching actors');
+    assert.deepEqual(chatRoutes.slice(beforeRetry), ['/me'], 'a failed identity read is not cached');
+    chatDeviceId = companionDeviceId = homeBotDeviceId = 'host';
+    companionHome = true;
+    assert.equal((await list()).result.items.length, 1);
+    homeBotDeviceId = 'laptop';
+    beginAppSessionBoundary()();
+    assert.deepEqual((await list()).result.items, [], 'the owner boundary clears a fresh snapshot immediately');
+    homeBotDeviceId = 'host';
+    setCurrentDbClient(db, 'test-headless-owner');
+    assert.equal((await list()).result.items.length, 1, 'a replacement DB lease does not reuse the expired owner projection');
+    homeBotDeviceId = 'laptop';
+    held = projectHold;
+    companionProfileHoldGeneration++;
+    assert.deepEqual((await list()).result.items, [], 'profile hold invalidates the pre-hold snapshot');
+    held = null;
+    homeBotDeviceId = 'host';
+    onChatActors = () => { beginAppSessionBoundary()(); };
+    const retired = await list();
+    assert.equal(retired.ok, false, 'a boundary that completes during actor read cannot publish the retired result');
+    onChatActors = () => {};
+    assert.equal((await list()).result.items.length, 1, 'the next read uses a fresh snapshot');
+  });
   // Task tags have a dedicated dispatch port, separate from the ordinary IPC registry.
   const tags = await clients[2].invoke('host', { channel: 'local-db:task-tags:execute', args: [{ action: 'list' }] });
   assert.deepEqual(tags, { ok: true, result: { tags: [], sessions: [] } });
@@ -1556,10 +1668,20 @@ test('Host device-link refuses provider-share guests and the platform features i
   configureHostOwner({ userDataDir: profile, ownerId: 'test-refusal-owner' });
   const hostKey = providerShareHostPeer('share-fixture', 'host');
   const guestKey = providerShareGuestPeer('share-fixture', 'member-fixture', 'guest');
+  const taskHostKey = sharedTaskHostPeer('task-fixture', 'host');
   assert.ok(isProviderSharePeer(guestKey));
   const sockets = new Map();
   const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
   const reached = [];
+  let chatReads = 0;
+  // Synthetic membership authority: a valid Shared Task grant must not imply full roster access.
+  setSharedTaskDispatchHost({
+    capturePeer: () => ({
+      author: { sharedTaskId: 'task-fixture', sessionId: 'task', displayName: 'Test guest' },
+      isCurrent: () => true, authorize: () => true,
+    }),
+    peerStatus: () => 'available',
+  });
   // list_machines opens a background link with no subscriptions. Keep the
   // fixture's status reader explicit so a guest cannot reach the OS probes.
   let machineReads = 0;
@@ -1572,6 +1694,7 @@ test('Host device-link refuses provider-share guests and the platform features i
   };
   let host, desktop, guest, hostDeviceInfo;
   t.after(async () => {
+    setSharedTaskDispatchHost(null);
     desktop?.stop(); guest?.stop();
     await host?.stop();
     for (const socket of wss.clients) socket.terminate();
@@ -1596,12 +1719,12 @@ test('Host device-link refuses provider-share guests and the platform features i
           payload: { deviceId: 'desktop', platform: 'darwin', online: true, remoteControlEnabled: true } }));
       } else if (frame.kind === 'ping') socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'pong' }));
       else if (frame.dst && sockets.get(frame.dst)?.readyState === WebSocket.OPEN) {
-        // Like the relay, author the share source from the sender's identity; never trust the client's.
+        // Like the relay, author scoped identities from the sender's authenticated identity.
         const source = id === 'guest' ? { role: 'guest', memberId: 'member-fixture' } : { role: 'host' };
+        const providerShare = frame.providerShare && { ...frame.providerShare, source };
+        const sharedTask = frame.sharedTask && { ...frame.sharedTask, source };
         sockets.get(frame.dst).send(JSON.stringify({ ...frame, src: id,
-          ...(frame.providerShare && { providerShare: { ...frame.providerShare, source } }),
-          ...(frame.sharedTask && { sharedTask: { ...frame.sharedTask, source } }),
-        }));
+          ...(providerShare ? { providerShare } : {}), ...(sharedTask ? { sharedTask } : {}) }));
       }
     });
   });
@@ -1609,6 +1732,8 @@ test('Host device-link refuses provider-share guests and the platform features i
   const url = `ws://127.0.0.1:${wss.address().port}`;
   host = createHostDeviceLink({ profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test', sessionInTurn: () => false, getWsUrl: () => url,
     getToken: async () => 'synthetic-host', canRegister: () => true,
+    companionEntry: createHostCompanionEntry({ selfDeviceId: () => 'host', profileHoldGeneration: () => 0,
+      profileHeld: () => false, request: async () => { chatReads++; throw new Error('No scoped caller may read Chat Server'); } }),
     invoke: async route => { reached.push(route); return { status: 404, body: { message: `unexpected ${route}` } }; },
     readMachineStatus: async () => { machineReads++; return machineStatus; },
     subscribe: () => () => {},
@@ -1672,11 +1797,28 @@ test('Host device-link refuses provider-share guests and the platform features i
     assert.equal(reply.ok, false, `${channel}: ${JSON.stringify(reply)}`);
     assert.equal(reply.error.code, 'ACCESS_REVOKED', `${channel}: ${JSON.stringify(reply)}`);
   }
-  const statusRequest = { channel: 'local-db:sessions:get-many', args: [{ projection: 'sidebar-status', ids: ['task'] }] };
-  for (const [target, refusal] of [[hostKey, 'ACCESS_REVOKED'], [sharedTaskHostPeer('shared-task', 'host'), 'NOT_CONNECTED']]) {
-    const reply = await guest.invoke(target, statusRequest);
-    assert.equal(reply.error?.code, refusal, JSON.stringify(reply));
+  // Even a current grant for this task cannot read account-wide resources or the sidebar projection.
+  const statusChannel = 'local-db:sessions:get-many';
+  const statusRequest = { projection: 'sidebar-status', ids: ['task'] };
+  const resourceClient = { protocolVersion: 1, primitives: [], locale: 'en' };
+  const resourceRef = { collectionId: 'teammates', kind: 'bot', id: 'home-bot' };
+  for (const [channel, request] of [
+    [statusChannel, statusRequest],
+    [REMOTE_RESOURCE_MANIFEST_CHANNEL, { client: resourceClient }],
+    [REMOTE_RESOURCE_LIST_CHANNEL, { client: resourceClient, collectionId: 'teammates' }],
+    [REMOTE_RESOURCE_GET_CHANNEL, { client: resourceClient, ref: resourceRef }],
+    [REMOTE_RESOURCE_INVOKE_CHANNEL, { client: resourceClient, collectionId: 'teammates', actionId: 'read', resourceRef }],
+  ]) {
+    const providerGuest = await guest.invoke(hostKey, { channel, args: [request] });
+    assert.equal(providerGuest.error?.code, 'ACCESS_REVOKED', channel);
+    const taskGuest = await guest.invoke(taskHostKey, { channel, args: [request] });
+    assert.equal(taskGuest.ok, false, channel);
+    assert.match(taskGuest.error.message, /PERMISSION_DENIED/, channel);
   }
+  setSharedTaskDispatchHost(null);
+  const unavailable = await guest.invoke(taskHostKey, { channel: statusChannel, args: [statusRequest] });
+  assert.equal(unavailable.error?.code, 'NOT_CONNECTED', JSON.stringify(unavailable));
+  assert.equal(chatReads, 0, 'scoped requests cannot refresh the companion identity cache');
   assert.equal(machineReads, 1, 'only the same-account machine status request reached the reader');
   assert.deepEqual(reached, [], 'no refused channel may reach the Host service');
 });

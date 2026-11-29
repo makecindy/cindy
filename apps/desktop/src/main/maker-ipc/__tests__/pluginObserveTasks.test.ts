@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { DbClient } from '../../localDb/client/DbClient.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
@@ -17,6 +17,7 @@ vi.mock('../../agent-island/current.js', () => ({
 }));
 
 import { assertPluginObservableTask, listPluginObserveTasks, listPluginSessionStatuses } from '../pluginObserveTasks.js';
+import { setSessionActivityProvisioningLookup } from '../sessionActivityProjection.js';
 
 let db: Database.Database;
 let client: DbClient;
@@ -132,6 +133,26 @@ it('lists registered project metadata and looks up known ordinary session IDs ac
     expect.stringContaining('SEARCH tail USING INDEX idx_messages_session_created'),
     expect.stringContaining('SEARCH messages USING INTEGER PRIMARY KEY'),
   ]));
+});
+
+// The sidebar shows worktree creation before an Agent turn starts. Both plugin reads use that same state.
+it('projects worktree creation and failure only for active records', async () => {
+  insert('queued', '/repo', 1);
+  insert('failed', '/repo', 2);
+  insert('archived', '/repo', 3, "status = 'archived'");
+  mocks.phases.set('failed', { phase: 'needs-interaction', attention: true });
+  setSessionActivityProvisioningLookup(id => id === 'queued'
+    ? { sessionId: id, startedAt: 1, status: 'provisioning', stage: 'queued' }
+    : { sessionId: id, startedAt: 1, status: 'failed', error: 'fixture worktree failure' });
+  onTestFinished(() => setSessionActivityProvisioningLookup(null));
+  const expected = [{ id: 'archived', status: 'idle' }, { id: 'failed', status: 'error' }, { id: 'queued', status: 'running' }];
+  const ids = expected.map(row => row.id);
+  expect(await listPluginSessionStatuses(ids)).toEqual(expected);
+  expect((await listPluginObserveTasks('/repo')).map(({ id, status }) => ({ id, status }))).toEqual(expected);
+  setSessionActivityProvisioningLookup(null);
+  expect(await listPluginSessionStatuses(ids)).toEqual([
+    { id: 'archived', status: 'idle' }, { id: 'failed', status: 'awaiting' }, { id: 'queued', status: 'idle' },
+  ]);
 });
 
 it('returns only still-visible local rows after reading their sidebar activity', async () => {
