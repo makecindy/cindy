@@ -8614,7 +8614,7 @@
       },
       "installConsent": {
         "installTitle": "¿Instalar el complemento “{{name}}”?",
-        "updateTitle": "¿Actualizar el complemento \"{{name}}\"?",
+        "updateTitle": "¿Actualizar el complemento “{{name}}”?",
         "installMeta": "Versión {{version}} · {{source}}",
         "updateMeta": "Versión {{from}} → {{to}} · {{source}}",
         "installDescription": "No se instala nada hasta que confirmes. El complemento se activa justo después de instalarse y puedes desactivarlo o desinstalarlo cuando quieras en la página Complementos.",
@@ -9262,7 +9262,7 @@
         "legacyReattachUnknownSource": "Estos datos de trabajo no tienen registro de origen. Es posible que se hayan copiado manualmente o mediante un script. Asegúrate de que pertenezcan a este complemento."
       },
       "updateConfirm": {
-        "title": "¿Actualizar el complemento \"{{name}}\"?",
+        "title": "¿Actualizar el complemento “{{name}}”?",
         "body": "Versión {{from}} → {{to}}. Esto reemplaza la versión instalada; se conservan el estado de activación y la posición del panel.",
         "oauthClientChanged": "Esta actualización cambia el cliente OAuth. Las cuentas conectadas que usan la autorización integrada del complemento caducarán tras la actualización y deberás volver a conectarlas.",
         "confirm": "Actualizar",

@@ -8614,7 +8614,7 @@
       },
       "installConsent": {
         "installTitle": "Instalar o plugin “{{name}}”?",
-        "updateTitle": "Atualizar o plugin \"{{name}}\"?",
+        "updateTitle": "Atualizar o plugin “{{name}}”?",
         "installMeta": "Versão {{version}} · {{source}}",
         "updateMeta": "Versão {{from}} → {{to}} · {{source}}",
         "installDescription": "Nada é instalado até você confirmar. O plugin é ativado logo após a instalação, e você pode desativá-lo ou desinstalá-lo a qualquer momento na página Plugins.",
@@ -9262,7 +9262,7 @@
         "legacyReattachUnknownSource": "Estes dados de trabalho não têm registro de origem. Eles podem ter sido copiados manualmente ou por um script. Verifique se pertencem a este plugin."
       },
       "updateConfirm": {
-        "title": "Atualizar o plugin \"{{name}}\"?",
+        "title": "Atualizar o plugin “{{name}}”?",
         "body": "Versão {{from}} → {{to}}. Isso substitui a versão instalada; o estado de ativação e a posição do painel serão preservados.",
         "oauthClientChanged": "Esta atualização altera o cliente OAuth. As contas conectadas que usam a autorização integrada do plugin expirarão após a atualização e precisarão ser reconectadas.",
         "confirm": "Atualizar",
