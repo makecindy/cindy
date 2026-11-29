@@ -14,6 +14,8 @@ import {
   REMOTE_AGENT_PLUGIN_ENGINE_KIND, SESSION_ACTIVITY_CHANNEL, TASK_ACTIVITY_SNAPSHOT,
   DeviceLinkClient, RoutedDeviceLinkClient, isProviderSharePeer, isScopedPeer, resolveRemoteInvokeTimeoutMs, SSH_ACCESS_ANNOUNCE_CHANNEL,
   type DeviceInfo, type DeviceLinkClientOptions, type DeviceLinkPeerRouteStateChanged, type LinkAcceptPayload, type MachineStatus,
+  REMOTE_RESOURCE_MANIFEST_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL,
+  parseRemoteResourceManifestRequest, parseRemoteCollectionListRequest, parseRemoteResourceGetRequest, parseRemoteActionInvokeRequest,
 } from '@cindy/device-link';
 import type { Maker } from '@cindy/maker-core';
 import { createRemoteAgentHost, type RemoteAgentHost } from '../../desktop/src/main/remote-agent/host/runHost.js';
@@ -27,6 +29,7 @@ import { HOST_CONTRACT_CHANNELS } from '@cindy/maker-shared/host-channel-contrac
 import type { TaskTagRequest } from '@cindy/maker-shared';
 import { createInboundDispatch, type InboundDispatchPorts } from '../../desktop/src/main/device-link/dispatch.js';
 import { createInvokeRegistry } from '../../desktop/src/main/device-link/invokeRegistryCore.js';
+import { RemoteResourceRegistry, RemoteResourceRegistryError, type RemoteResourceProvider } from '../../desktop/src/main/device-link/remoteResourceRegistry.js';
 import { toLegacyUsdModelPricing } from '../../desktop/src/main/maker-ipc/usageHandlers.js';
 import { createDeviceLinkSettingsStore } from '../../desktop/src/main/device-link/settings-store.js';
 import { createRemoteControlAccess } from '../../desktop/src/main/device-link/remoteControlAccessCore.js';
@@ -260,6 +263,8 @@ export interface HostDeviceLinkPorts {
     onAccessChanged?(listener: () => void): () => void;
     managedSkills?(): Promise<Array<{ command: string; dir: string }>>;
   };
+  /** Owner-bound Chat Server identity projected as a read-only remote teammate collection. */
+  companionEntry?: RemoteResourceProvider & { dispose(): void };
 }
 
 function readGitSafetyWire() {
@@ -282,6 +287,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const settings = createDeviceLinkSettingsStore({ getUserDataDir: () => deps.profileDir, ...policy });
   const access = createRemoteControlAccess(settings);
   const registry = createInvokeRegistry();
+  const resources = new RemoteResourceRegistry();
+  if (deps.companionEntry) resources.register(deps.companionEntry);
   const pending = new Set<Promise<unknown>>();
   const appCallers = new Set<string>();
   function releaseApps(ids: Iterable<string> = appCallers) {
@@ -312,6 +319,49 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     if (result.status >= 400) throw new Error(result.body?.message ?? result.body?.error ?? 'Host operation failed');
     return result.body;
   };
+  const remoteResourceContext = (channel: string) => {
+    assertCurrent();
+    const source = getDeviceLinkInvokeContext();
+    if (!source || source.channel !== channel || source.sharedTask || isScopedPeer(source.controllerDeviceId))
+      throwIpcError('PERMISSION_DENIED', 'An authorized same-account device link is required');
+    return { controllerDeviceId: source.controllerDeviceId };
+  };
+  const resourceResult = async <T>(run: () => Promise<T>): Promise<T> => {
+    let result: T;
+    try { result = await run(); }
+    catch (error) {
+      if (error instanceof RemoteResourceRegistryError && error.code !== 'INTERNAL')
+        throwIpcError(error.code, error.message);
+      log.warn('remote resource provider failed', { error: error instanceof Error ? error.name : typeof error });
+      throwIpcError('INTERNAL', 'Remote resource is unavailable');
+    }
+    assertCurrent();
+    return result;
+  };
+  registry.register(REMOTE_RESOURCE_MANIFEST_CHANNEL, ([raw]) => {
+    const context = remoteResourceContext(REMOTE_RESOURCE_MANIFEST_CHANNEL);
+    const request = parseRemoteResourceManifestRequest(raw);
+    if (!request) throwIpcError('INVALID_PARAMS', 'Invalid remote resource manifest request');
+    return resources.manifest(context, request);
+  });
+  registry.register(REMOTE_RESOURCE_LIST_CHANNEL, ([raw]) => {
+    const context = remoteResourceContext(REMOTE_RESOURCE_LIST_CHANNEL);
+    const request = parseRemoteCollectionListRequest(raw);
+    if (!request) throwIpcError('INVALID_PARAMS', 'Invalid remote resource list request');
+    return resourceResult(() => resources.list(context, request));
+  });
+  registry.register(REMOTE_RESOURCE_GET_CHANNEL, ([raw]) => {
+    const context = remoteResourceContext(REMOTE_RESOURCE_GET_CHANNEL);
+    const request = parseRemoteResourceGetRequest(raw);
+    if (!request) throwIpcError('INVALID_PARAMS', 'Invalid remote resource get request');
+    return resourceResult(() => resources.get(context, request));
+  });
+  registry.register(REMOTE_RESOURCE_INVOKE_CHANNEL, ([raw]) => {
+    const context = remoteResourceContext(REMOTE_RESOURCE_INVOKE_CHANNEL);
+    const request = parseRemoteActionInvokeRequest(raw);
+    if (!request) throwIpcError('INVALID_PARAMS', 'Invalid remote resource action request');
+    return resourceResult(() => resources.invoke(context, request));
+  });
   for (const contract of HOST_CONTRACT_CHANNELS) {
     registry.register(contract.desktopChannel, async args => {
       const result = await call(contract.hostPath, contract.body?.(args) ?? {});
@@ -1485,6 +1535,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     async stop() {
       if (closed) return;
       closed = true; cancelPluginOauth(); sshAccess?.deactivate();
+      deps.companionEntry?.dispose();
       offRemoteAgentAccess?.(); offRemoteAgentAccess = null;
       dispatch.setRemoteAgentHandler(null);
       clearInterval(poll); offSettings(); offEvents(); offPresence(); offPeerRoute(); offIssue(); offCompatibilityIssue?.(); offStatus(); unbind();
