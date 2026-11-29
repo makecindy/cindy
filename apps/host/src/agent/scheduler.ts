@@ -1,16 +1,18 @@
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { SchedulerMcpDeps } from '@cindy/mcps';
 import type { Schedule, SchedulerEvent } from '@cindy/maker-scheduler';
 import { createSchedulerHost, type SchedulerHostStartDeps } from '../../../desktop/src/main/scheduler-host/index.js';
 import { MakerScheduleRunner, type SchedulerRunnerRuntime } from '../../../desktop/src/main/scheduler-host/runner.js';
+import { withQuietRunArchive } from '../../../desktop/src/main/scheduler-host/quietRunArchive.js';
 import { DrizzleScheduleStorage } from '../../../desktop/src/main/scheduler-host/storage.js';
 import { projectForNewTask } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
-import { createScheduleOperations, rewrapSchedulerError, subscribeSchedulerEvents } from '../../../desktop/src/main/maker-ipc/scheduleOperations.js';
+import { createScheduleOperations, rewrapSchedulerError, subscribeSchedulerEvents } from '../../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
 import { resolveScheduledModelSelection } from '../../../desktop/src/main/maker-ipc/scheduledModelSelection.js';
 import { deviceAvailableModelCatalog } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
 import { captureScheduledOwnerGuard } from '../../../desktop/src/main/maker-ipc/scheduledSessionBootstrap.js';
 import { shouldApplyExclusiveProviderRerouteLive, verdictForModelRouteWithProviders } from '../../../desktop/src/main/maker-host/model-route-guard-catalog.js';
-import { readScheduleRouteCopyCapabilities, resolveDefaultScheduleRouteFromProviders } from '../../../desktop/src/main/maker-host/schedulerModelRoute.js';
+import { readScheduleRouteCopyCapabilities, resolveDefaultScheduleRouteFromProviders } from '../../../desktop/src/main/maker-host/schedulerModelRouteCore.js';
 import { createImText } from '../../../desktop/src/main/im/shared/imTextCore.js';
 import { createTurnRetryNotices } from '../../../desktop/src/main/im/shared/turnRetryNoticeCore.js';
 import { createMainI18n } from '../../../desktop/src/main/i18n.js';
@@ -20,6 +22,7 @@ import { getSessionFsSnapshot } from '../../../desktop/src/main/localDb/sessionF
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { holdError, type ProfileHold } from './profile-hold.js';
 import { getHostNewTaskDraftSelection } from './remote-draft-preferences.js';
+import { createHostQuietRunArchive } from './scheduler-quiet-archive.js';
 
 type TaskPorts = Pick<SchedulerRunnerRuntime,
   'createMessage' | 'rewindPersistedUserMessageAfterClear' | 'touchUserSendInDb' | 'wireSessionToIpc'
@@ -34,6 +37,10 @@ export interface HostSchedulerPorts extends TaskPorts {
   broadcastSessionPatched: ConstructorParameters<typeof DrizzleScheduleStorage>[1];
   publish(event: SchedulerEvent): void;
   logger: SchedulerHostStartDeps['logger'];
+  quietArchive: Omit<Parameters<typeof createHostQuietRunArchive>[0], 'assertOwner'>;
+  schedulerQueue: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['schedulerQueue']>;
+  /** Tests use a short bound; the production controller waits at most 30 seconds. */
+  readyWaitMs?: number;
 }
 
 const unsupported = (feature: string): never =>
@@ -49,12 +56,21 @@ function unsupportedScheduleFeature(schedule: Schedule): string | undefined {
   if (schedule.preRunHook || schedule.preRunPlugin || schedule.primaryHostKey) return 'pre-run hooks or plugin-owned tasks';
   if (schedule.prTrigger || schedule.webhookTrigger || schedule.source === 'project' || schedule.source === 'bot')
     return 'event triggers or project and teammate automations';
-  if (schedule.notify?.feishu || schedule.notify?.wecomGroup) return 'IM notifications';
+  if (schedule.notify?.desktop || schedule.notify?.feishu || schedule.notify?.wecomGroup) return 'notifications';
 }
 
 /** The Node composition of the same scheduler, SQLite storage, runner and invoke handlers as Desktop. */
 export function createHostScheduler(ports: HostSchedulerPorts) {
   let stopping = true;
+  const fireProviders = new AsyncLocalStorage<{ views?: Promise<ProviderView[]> }>();
+  const listProvidersForFire = () => {
+    const scope = fireProviders.getStore();
+    if (!scope) return ports.listProviders();
+    return scope.views ??= ports.listProviders();
+  };
+  let isRunSilenced = (_runId: string): boolean => false;
+  let isRunQuietFailure = (_runId: string): boolean => false;
+  class ProfileHeldBeforeSession extends Error {}
   const i18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
   const { terminalErrorText } = createTurnRetryNotices(createImText(i18n.t, i18n.tCount));
   const assertActive = () => {
@@ -79,9 +95,13 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         notifier,
         promptRunner: new MakerScheduleRunner({
           ...deps,
+          schedulerQueue: ports.schedulerQueue,
           notifier,
           projectForNewTask,
-          bootstrapSession: ports.bootstrapSession,
+          bootstrapSession: (...args) => {
+            if (ports.profileHold()) throw new ProfileHeldBeforeSession();
+            return ports.bootstrapSession(...args);
+          },
           async beforeDispatchUserTurn(id, signal) {
             assertOwner();
             assertActive();
@@ -90,17 +110,17 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           resolveModelSelection: async selection => {
             const { agentKind } = selection;
             if (agentKind === 'acp') return unsupported('plugin engines');
-            return resolveScheduledModelSelection({ ...selection, agentKind }, await ports.listProviders());
+            return resolveScheduledModelSelection({ ...selection, agentKind }, await listProvidersForFire());
           },
-          checkModelRoute: (...args) => verdictForModelRouteWithProviders(ports.listProviders, ...args),
+          checkModelRoute: (...args) => verdictForModelRouteWithProviders(listProvidersForFire, ...args),
           async resolveDefaultModelRoute(agent, provider, model) {
-            const views = await ports.listProviders();
+            const views = await listProvidersForFire();
             const draft = model?.trim() ? null : await getHostNewTaskDraftSelection(agent);
             assertOwner();
             return resolveDefaultScheduleRouteFromProviders(views, () => draft, agent, provider, model);
           },
           async resolveRouteCopyCapabilities(agent, provider, model) {
-            const views = await ports.listProviders().catch(() => null);
+            const views = await listProvidersForFire().catch(() => null);
             return views && readScheduleRouteCopyCapabilities(views, agent, provider, model);
           },
           onSessionCreated: ports.onSessionCreated,
@@ -132,22 +152,59 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           resolveWorkingDir: async () => unsupported('worktree creation'),
           releaseWorktree: async () => unsupported('worktree creation'),
           isManagedScheduledTarget: () => false,
-          restoreScheduledTarget: async () => unsupported('existing task targets'),
+          // A manual Continue reuses the interrupted run's already-active task.
+          // Persisted schedules with targetSessionId remain unsupported at admission.
+          restoreScheduledTarget: async (_id, target) => {
+            if (target.status !== 'active') unsupported('existing task targets');
+          },
         }),
         scriptRunner: { attachScheduler() {}, fire: async () => unsupported('script execution') },
       };
     },
     isPassive: () => false,
     canTick: () => !stopping && !ports.profileHold(),
+    wrapRunner: runner => {
+      const assertOwner = captureScheduledOwnerGuard();
+      return withQuietRunArchive({
+        async fire(schedule, ctx) {
+          return fireProviders.run({}, async () => {
+            if (ports.profileHold()) return { sessionId: '', deferred: true, deferRetryMs: 60_000, deferReason: 'profile-held' };
+            try { return await runner.fire(schedule, ctx); }
+            catch (error) {
+              if (error instanceof ProfileHeldBeforeSession) {
+                return { sessionId: '', deferred: true, deferRetryMs: 60_000, deferReason: 'profile-held' };
+              }
+              throw error;
+            }
+          });
+        },
+      }, {
+        ...createHostQuietRunArchive({ ...ports.quietArchive, assertOwner }),
+        isRunSilenced: runId => isRunSilenced(runId),
+        isRunQuietFailure: runId => isRunQuietFailure(runId),
+        warn: (message, meta) => ports.logger.warn?.(message, meta),
+      });
+    },
     canManageAutomaticSchedule: schedule => !unsupportedScheduleFeature(schedule),
     assertScheduleAvailable(schedule) {
-      assertActive();
+      // The shared runner checks availability again after the claim, before
+      // bootstrap. A hold at that edge must use the same deferred receipt as a
+      // hold observed in bootstrap; CRUD still reports the ordinary hold error.
+      if (fireProviders.getStore()) {
+        if (stopping) throwIpcError('PRECONDITION_FAILED', 'Host scheduler is not ready');
+        if (ports.profileHold()) throw new ProfileHeldBeforeSession();
+      } else assertActive();
       const feature = unsupportedScheduleFeature(schedule);
       if (feature) unsupported(feature);
     },
     captureFireContext() {
       const assertOwner = captureScheduledOwnerGuard();
-      return () => { assertOwner(); assertActive(); };
+      // A profile hold that appears after claim is deferred by the runner,
+      // before a task exists. Throwing here would finalize this Once as failed.
+      return () => {
+        assertOwner();
+        if (stopping) throwIpcError('PRECONDITION_FAILED', 'Host scheduler is not ready');
+      };
     },
     dialogueWorkspaceRoots: () => dialogueWorkspaceRoots(),
     projectAutomations: false,
@@ -162,6 +219,8 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     },
     async beforeReset() {},
   });
+  isRunSilenced = runId => host.getSchedulerIfInitialized()?.isRunSilenced(runId) ?? false;
+  isRunQuietFailure = runId => host.getSchedulerIfInitialized()?.isRunQuietFailure(runId) ?? false;
 
   function getScheduler() {
     const scheduler = host.getScheduler();
@@ -186,6 +245,15 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     async withScheduler(operation) {
       const assertOwner = captureScheduledOwnerGuard();
       try {
+        // A remote controller can arrive while this owner's scheduler is starting or
+        // stopping. Match Desktop's bounded readiness wait, then return a retryable code.
+        const deadline = Date.now() + (ports.readyWaitMs ?? 30_000);
+        while ((stopping || !host.getSchedulerIfInitialized()) && Date.now() < deadline) {
+          assertOwner();
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        if (stopping || !host.getSchedulerIfInitialized())
+          throwIpcError('PRECONDITION_FAILED', 'Host scheduler is not ready');
         const result = await operation({
           scheduler: getScheduler(),
           storage: host.getScheduleStorage(),
@@ -213,6 +281,11 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
   return {
     operations,
     mcp: { getScheduler, listModels } satisfies Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels'>,
+    resumeInterruptedScheduleRun(sessionId: string, enqueuePrompt: Parameters<typeof host.resumeInterruptedScheduleRun>[1]) {
+      if (stopping || !host.getSchedulerIfInitialized()) return null;
+      assertActive();
+      return host.resumeInterruptedScheduleRun(sessionId, enqueuePrompt);
+    },
     start(deps: Omit<SchedulerHostStartDeps, 'logger'>) {
       stopping = false;
       return host.startScheduler({ ...deps, logger: ports.logger });

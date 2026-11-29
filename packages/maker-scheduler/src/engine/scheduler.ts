@@ -1021,6 +1021,13 @@ export class Scheduler extends EventEmitter {
       // not recreate its initial prompt while preserving the active schedule
       // and original lastFiredAt ownership used by recovery completion.
       const unfinishedOnce = await this.hasUnfinishedOnceClaim(current);
+      // A second instance must not turn another owner's in-flight claim into a
+      // fresh periodic slot merely because claimDueFire cleared nextFireAt.
+      if (current.recurring && current.nextFireAt === undefined &&
+        await this.storage.hasFreshRunningRuns(current.id, now - RUN_HEARTBEAT_STALE_MS)) {
+        this.activeSchedules.set(current.id, current);
+        continue;
+      }
       try {
         next = unfinishedOnce ? undefined : computeNextFireAt(current, now);
         this.invalidScheduleIds.delete(current.id);
@@ -3273,7 +3280,9 @@ export class Scheduler extends EventEmitter {
     const existing = await this.get(id);
     if (!existing) throw new Error(`Schedule not found: ${id}`);
     assertScheduleMutationGuard(expected, existing);
-    this.assertScheduleAvailable?.(existing);
+    // A host that cannot execute a desktop-only definition may still change
+    // its paused state. Automatic dispatch remains gated by canManageAutomaticSchedule.
+    if (this.canManageAutomaticSchedule?.(existing) !== false) this.assertScheduleAvailable?.(existing);
     const now = this.clock.now();
     // 与 create/update 对齐：恢复 interval 任务前也验证它保留的 cron 元数据，不能
     // 重新激活一条未来清 interval 后必坏的记录。

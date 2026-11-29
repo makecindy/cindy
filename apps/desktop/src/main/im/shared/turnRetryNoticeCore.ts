@@ -1,6 +1,6 @@
 import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy/maker-shared';
 /**
- * main/im/shared/turnRetryNotice.ts
+ * main/im/shared/turnRetryNotice.desktop.ts
  * ---------------------------------------------------------------------------
  * 把「agent 正在自动重试」这类**非终止** error 事件翻成一行渠道可读的状态说明,
  * 供 Slack / Telegram hook 与飞书 / Discord 的进度区共用。

@@ -139,7 +139,10 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   // runtime smoke fires an Agent turn; only manual definitions are saved here.
   const cannotRun = () => { throw new Error('This fixture does not run an Agent'); };
   const scheduleRuntime = createHostScheduler({
+    readyWaitMs: 50,
+    schedulerQueue: { isSessionBusy: () => false, hasQueuedPrompt: () => false, enqueuePrompt: cannotRun },
     profileHold: () => held, listProviders: async () => handoffProviders, agents: () => ['claude-code'],
+    quietArchive: { lastUserActionAt: () => null, isBusy: () => false, publish: cannotRun },
     bootstrapSession: cannotRun,
     logger: {}, publish: event => hub.publish({ type: 'schedule_event', event }),
     onSessionCreated: cannotRun, broadcastSessionPatched: cannotRun,
@@ -352,10 +355,22 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const draft = {
     name: 'Cloud device timer', prompt: 'Test only', kind: 'cron', cronExpr: '0 9 * * *', timezone: 'UTC',
     recurring: true, manual: true, agentKind: 'claude-code', workingDir: profile,
-    useWorktree: false, notify: { desktop: true, feishu: false },
+    useWorktree: false, notify: { desktop: false, feishu: false },
   };
   const scheduleCreated = await scheduleCall(clients[0], 'create', draft);
   assert.equal(scheduleCreated.ok, true, JSON.stringify(scheduleCreated));
+  held = projectHold;
+  const scheduleHeld = await scheduleCall(clients[0], 'create', { ...draft, name: 'Must not persist while held' });
+  assert.equal(scheduleHeld.ok, false);
+  assert.deepEqual(scheduleHeld.error, { code: 'IPC_ERROR', message: `[PRECONDITION_FAILED] ${projectHold}` });
+  held = null;
+  assert.equal((await scheduleCall(clients[0], 'list')).result.some(row => row.name === 'Must not persist while held'), false);
+  const notificationDenied = await scheduleCall(clients[0], 'create', {
+    ...draft, notify: { desktop: true, feishu: false },
+  });
+  assert.equal(notificationDenied.ok, false);
+  assert.equal(notificationDenied.error?.code, 'IPC_ERROR');
+  assert.match(notificationDenied.error?.message ?? '', /UNSUPPORTED_CAPABILITY.*notifications/);
   const scheduleId = scheduleCreated.result.id;
   const scheduleUpdated = await scheduleCall(clients[2], 'update', scheduleId, { name: 'Updated cloud device timer' });
   assert.equal(scheduleUpdated.ok, true, JSON.stringify(scheduleUpdated));
@@ -1408,6 +1423,7 @@ test('Host device-link refuses provider-share guests and the platform features i
     createRuntimeSession: async () => { throw new Error('Not part of this test'); },
     closeRuntimeSession: async () => { throw new Error('Not part of this test'); },
     disableShareAvailability: async () => { throw new Error('This fixture owns no standby grants'); },
+    schedules: { 'maker:schedule:list': async () => { throw new Error('a scoped peer reached schedule CRUD'); } },
   });
   await host.setEnabled(true);
   await waitFor(() => host.state().status === 'online');
@@ -1459,7 +1475,7 @@ test('Host device-link refuses provider-share guests and the platform features i
   assert.match(remoteDesktop.error.message, /^\[NOT_SUPPORTED\] requestRemoteDesktop /);
 
   for (const channel of [REMOTE_AGENT_CHANNEL, MACHINE_STATUS_CHANNEL, DL_HISTORY_MESSAGES_CHANNEL,
-    'local-db:messages:around-client-id', 'local-db:sessions:list',
+    'local-db:messages:around-client-id', 'local-db:sessions:list', 'maker:schedule:list',
     'model-groups:get', 'model-groups:resolve', 'host:execute-arbitrary']) {
     const reply = await guest.invoke(hostKey, { channel, args: [] });
     assert.equal(reply.ok, false, `${channel}: ${JSON.stringify(reply)}`);

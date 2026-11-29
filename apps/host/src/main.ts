@@ -458,7 +458,7 @@ let resumeGeneratedImageRecovery: () => Promise<void>;
  * queue (new sends refused, nothing queued starts); once it is gone, the queue opens again after the
  * running turns end, rebuilt from the database (input-queue.mjs releaseDesktopHold).
  */
-function startProfileCoexistence(dataDir: string, scan: () => Promise<number[]>): void {
+async function startProfileCoexistence(dataDir: string, scan: () => Promise<number[]>): Promise<void> {
   coexistenceMonitor?.stop();
   const monitor = createHostProfileCoexistenceMonitor({
     scan, registryDir: path.join(dataDir, '.dev-instances'), log: hostLog,
@@ -480,6 +480,8 @@ function startProfileCoexistence(dataDir: string, scan: () => Promise<number[]>)
   coexistenceMonitor = monitor;
   runtime.coexistence = { state: 'clear', desktops: [] };
   monitor.start();
+  // Close the shared-profile gate before the scheduler may replan an unclaimed fire.
+  await monitor.scanNow();
 }
 
 /**
@@ -1215,25 +1217,45 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   await plugins.reconcile();
   if (agentGraph) runtime.agents = [...agentGraph.maker.listAvailableAgents()];
   await pluginGateway.refresh();
-  if (agentGraph && !isAppSessionBoundaryPending()) {
-    await hostScheduler.start({
-      maker: agentGraph.maker,
-      getDb: () => {
-        if (getCurrentDbClientSnapshot()?.client !== client) throw new Error('Host account changed');
-        return client.drizzle;
-      },
-      beforeDispatchUserTurn: async (id, signal) => {
-        signal?.throwIfAborted();
-        await inputQueue.beginHostTurn(id);
-      },
-      onUndispatchedUserTurn: id => {
-        void inputQueue.cancelUndispatchedHostTurn(id).catch((error: unknown) =>
-          hostLog.warn('scheduled task cancellation settlement failed', { sessionId: id, error }));
-      },
-    });
+  await startProfileCoexistence(dataDir, scanProfile);
+  if (agentGraph) {
+    const schedulerOwner = client;
+    const startScheduler = async (): Promise<void> => {
+      if (getCurrentDbClientSnapshot()?.client !== schedulerOwner || !agentGraph) return;
+      if (isAppSessionBoundaryPending()) {
+        const retry = setTimeout(() => { void startScheduler(); }, 250);
+        retry.unref();
+        return;
+      }
+      try {
+        await hostScheduler.start({
+          maker: agentGraph.maker,
+          getDb: () => {
+            if (getCurrentDbClientSnapshot()?.client !== client) throw new Error('Host account changed');
+            return client.drizzle;
+          },
+          beforeDispatchUserTurn: async (id, signal) => {
+            signal?.throwIfAborted();
+            await inputQueue.beginHostTurn(id);
+          },
+          onUndispatchedUserTurn: id => {
+            void inputQueue.cancelUndispatchedHostTurn(id).catch((error: unknown) =>
+              hostLog.warn('scheduled task cancellation settlement failed', { sessionId: id, error }));
+          },
+        });
+      } catch (error) {
+        hostLog.warn('scheduler startup failed; Host remains available', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        if (getCurrentDbClientSnapshot()?.client !== schedulerOwner) return;
+        await hostScheduler.stop().catch((stopError: unknown) => hostLog.warn('scheduler startup cleanup failed', {
+          error: stopError instanceof Error ? stopError.message : String(stopError),
+        }));
+      }
+    };
+    await startScheduler();
   }
   void hostModelGroups.refresh();
-  startProfileCoexistence(dataDir, scanProfile);
   runtime.state = 'ready';
   runtime.unavailable = null;
 }
@@ -1426,6 +1448,8 @@ const touchUserSend = createHostTouchUserSend({
   broadcastRecentWorkdirsChanged: createRecentWorkdirsChangedPush(event => eventHub.publish(event)),
 });
 const inputQueue = createInputQueue({
+  resumeInterruptedScheduleRun: (id: string, enqueue: Parameters<typeof hostScheduler.resumeInterruptedScheduleRun>[1]) =>
+    hostScheduler.resumeInterruptedScheduleRun(id, enqueue),
   readModelGroupAutoSwitchMode: hostModelGroups.readAutoSwitchMode,
   onModelGroupSessionAttached: hostModelGroups.sessionStart.attach,
   onModelGroupDispatched: hostModelGroups.sessionStart.dispatched,
@@ -1500,6 +1524,13 @@ const inputQueue = createInputQueue({
 });
 const hostScheduler = createHostScheduler({
   profileHold: inputQueue.profileHoldReason,
+  quietArchive: {
+    lastUserActionAt: id => inputQueue.schedulerQueue().getLastUserActionAt(id),
+    isBusy: id => inputQueue.schedulerQueue().isSessionBusy(id) || inputQueue.schedulerQueue().hasPendingInput(id),
+    publish: id => eventHub.publish({ type: 'session_changed', action: 'update', sessionId: id,
+      patch: { status: 'archived' }, status: 'archived' }),
+  },
+  schedulerQueue: inputQueue.schedulerQueue(),
   agents: () => agentGraph?.agents ?? [],
   async listProviders() {
     return (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers;

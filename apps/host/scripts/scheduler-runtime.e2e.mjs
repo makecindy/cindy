@@ -23,18 +23,20 @@ import { hostRuntimeLayout } from '../src/runtime-layout.mjs';
 import { openOwnerDatabase } from '../../desktop/src/main/localDb/startupCore.ts';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { setCurrentDbClient, clearCurrentDbClient, getCurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.ts';
+import { commitVolatileAppSession, getActiveAppSession } from '../../desktop/src/main/appSessionState.ts';
 import { createSchedulerHost } from '../../desktop/src/main/scheduler-host/index.ts';
 import { DrizzleScheduleStorage } from '../../desktop/src/main/scheduler-host/storage.ts';
 import { MakerScheduleRunner } from '../../desktop/src/main/scheduler-host/runner.ts';
 import { ScriptScheduleRunner } from '../../desktop/src/main/scheduler-host/script-runner.ts';
 import { SchedulerScriptCapabilityBroker } from '../../desktop/src/main/scheduler-host/script-capability-broker.ts';
 import { isManagedScheduledTarget } from '../../desktop/src/main/scheduler-host/restore-target.ts';
+import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
 
 const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-scheduler-e2e-')));
 const inherited = process.env.XDT_OFFICIAL_SHARED_PROFILE;
 delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
 const ownerId = 'scheduler-fixture-owner';
-let database, host, hostScheduler, queue, maker;
+let database, host, secondHost, hostScheduler, queue, maker;
 const unexpected = () => { throw new Error('This script fixture must not access a desktop or external service'); };
 const quote = value => process.platform === 'win32' ? `"${value.replaceAll('"', '""')}"`
   : `'${value.replaceAll("'", "'\\''")}'`;
@@ -100,6 +102,22 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   assert.equal((await host.getScheduleStorage().get(schedule.id)).id, schedule.id);
   assert.equal((await host.getScheduleStorage().listRuns(schedule.id, 10)).length, 1);
   assert.equal(notices.length, 1, 'restart must not replay the completed manual run');
+  // Two engines use the same migrated SQLite database. The second starter must
+  // leave a periodic slot claimed by a fresh running owner alone.
+  const sharedPeriodic = await host.getScheduleStorage().insert({ ...schedule,
+    id: 'shared-periodic-running', manual: false, recurring: true, nextFireAt: undefined,
+  });
+  await host.getScheduleStorage().insertRun({
+    id: 'shared-periodic-run', scheduleId: sharedPeriodic.id,
+    firedAt: Date.now(), heartbeatAt: Date.now(), status: 'running',
+  });
+  secondHost = create();
+  await secondHost.startScheduler(deps);
+  assert.equal((await secondHost.getScheduleStorage().get(sharedPeriodic.id)).nextFireAt, undefined,
+    'another engine must not replan the running owner into a second fire');
+  assert.equal((await secondHost.getScheduleStorage().listRuns(sharedPeriodic.id, 10)).length, 1);
+  await secondHost.resetScheduler();
+  secondHost = null;
   // An already-due, desktop-created one-shot exists when the Node Host starts.
   const desktopOnly = await host.getScheduleStorage().insert({ ...schedule,
     id: 'desktop-only-once', recurring: false, manual: false, intervalMs: 150, nextFireAt: Date.now() - 1_000,
@@ -116,23 +134,31 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     capabilities: Object.fromEntries(['switchModel', 'effort', 'setPermissionModeMidSession', 'rewind', 'memory']
       .map(key => [key, { supported: false, reason: 'not-implemented' }]).concat([['permissionModes', []]])),
     async startSession(opts) {
-      const send = Promise.withResolvers();
       const close = Promise.withResolvers();
+      const pending = [];
+      let wake = null;
+      let closed = false;
       return {
         id: 'fixture-native-' + opts.sessionId, agentKind: 'claude-code', model: opts.model,
         async send(prompt) {
           sent.push(prompt);
-          send.resolve(true);
+          pending.push(true);
+          wake?.resolve();
         },
         async *events() {
-          const dispatched = await Promise.race([send.promise, close.promise]);
-          if (!dispatched) return;
-          yield { type: 'text', source: 'claude-code', data: { text: 'scheduled result', isFinal: true } };
-          yield { type: 'done', source: 'claude-code', data: { result: 'scheduled result' } };
-          await close.promise;
+          while (!closed) {
+            if (!pending.length) {
+              wake = Promise.withResolvers();
+              await Promise.race([wake.promise, close.promise]);
+              wake = null;
+            }
+            if (!pending.shift()) continue;
+            yield { type: 'text', source: 'claude-code', data: { text: 'scheduled result', isFinal: true } };
+            yield { type: 'done', source: 'claude-code', data: { result: 'scheduled result' } };
+          }
         },
-        async close() { close.resolve(); },
-        async abort() { close.resolve(); },
+        async close() { closed = true; close.resolve(); },
+        async abort() { closed = true; close.resolve(); },
         setInteractionResolver() {},
         getUsageSnapshot: () => undefined,
       };
@@ -145,10 +171,12 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   const createMessage = createHostMessageStore({ getOwner: getCurrentDbClientSnapshot,
     publish: event => hub.publish(event), commitMediaRefs: async () => {} });
   queue = createInputQueue({ getMaker: () => maker, getOwner: getCurrentDbClientSnapshot,
+    resumeInterruptedScheduleRun: (id, enqueue) => hostScheduler.resumeInterruptedScheduleRun(id, enqueue),
     async readSession(id) {
       const meta = await storage.get(id);
       if (!meta) throw new Error('Scheduled fixture task is missing');
-      return { ...meta, status: 'active', workingDir: meta.workDir };
+      const row = opened.db.prepare('SELECT permission_mode AS permissionMode, plan_mode_enabled AS planModeEnabled FROM sessions WHERE id = ?').get(id);
+      return { ...meta, ...row, planModeEnabled: Boolean(row?.planModeEnabled), status: 'active', workingDir: meta.workDir };
     },
     hub, persistMessage: createMessage, admitLocalRoute: async () => {},
   });
@@ -166,8 +194,23 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   });
   resetHostDraftPreferencesReadCacheForTest();
   let hold = null;
+  let holdAfterClaimRead = 0;
+  let providerReads = 0;
   hostScheduler = createHostScheduler({
-    profileHold: () => hold, listProviders: async () => providers, agents: () => ['claude-code'],
+    readyWaitMs: 50,
+    schedulerQueue: queue.schedulerQueue(),
+    profileHold: () => {
+      if (holdAfterClaimRead > 0) {
+        holdAfterClaimRead--;
+        if (holdAfterClaimRead === 0) hold = 'HOST_PROFILE_IN_USE_BY_DESKTOP: availability edge';
+      }
+      return hold;
+    }, listProviders: async () => { providerReads++; return providers; }, agents: () => ['claude-code'],
+    quietArchive: {
+      lastUserActionAt: id => queue.schedulerQueue().getLastUserActionAt(id),
+      isBusy: id => queue.schedulerQueue().isSessionBusy(id) || queue.schedulerQueue().hasPendingInput(id),
+      publish: id => events.push({ type: 'quiet_archived', sessionId: id }),
+    },
     bootstrapSession(opts, signal, assertOwner) {
       assertOwner();
       bootstrapped.push({ model: opts.model, providerId: opts.providerId });
@@ -195,6 +238,8 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   };
   await assert.rejects(invoke('create', { ...input, preRunHook: { command: 'exit 1' } }),
     { code: 'UNSUPPORTED_CAPABILITY' });
+  await assert.rejects(invoke('create', { ...input, notify: { desktop: true, feishu: false } }),
+    { code: 'UNSUPPORTED_CAPABILITY' });
   await assert.rejects(invoke('create', { ...input, workingDir: path.join(profile, 'missing') }),
     { code: 'INVALID_PARAMS' });
   const timer = await invoke('create', input);
@@ -206,6 +251,10 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   await assert.rejects(invoke('resume', timer.id), { code: 'PRECONDITION_FAILED' });
   hold = null;
   assert.equal((await invoke('resume', timer.id)).status, 'active');
+  providerReads = 0;
+  // A desktop-only saved plan remains manageable without becoming runnable on Host.
+  assert.equal((await invoke('pause', desktopOnly.id)).status, 'paused');
+  assert.equal((await invoke('resume', desktopOnly.id)).status, 'active');
 
   // No controller remains connected or invokes run-now. The ordinary engine clock
   // must run the persisted schedule and publish the resulting task and run once.
@@ -217,14 +266,14 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     await delay(100);
   }
   assert.equal(run?.status, 'success', JSON.stringify(run));
+  assert.equal(providerReads, 1, 'one fire reads the model catalog once');
   await queue.drainHistories();
   assert.match(run.resultText, /scheduled result/);
   assert.equal(sent.length, 1);
   assert.deepEqual(bootstrapped, [{ model: 'chosen-model', providerId: 'chosen-source' }]);
   assert.deepEqual(await invoke('list-runs', desktopOnly.id, 10), []);
   const persistedDesktopOnly = await invoke('get', desktopOnly.id);
-  assert.equal(persistedDesktopOnly.status, 'active');
-  assert.equal(persistedDesktopOnly.nextFireAt, desktopOnly.nextFireAt);
+  assert.equal(persistedDesktopOnly.status, 'active', 'unsupported saved plan can be resumed without execution');
   assert.deepEqual(opened.db.prepare('SELECT role, content FROM messages WHERE session_id = ? ORDER BY created_at, rowid')
     .all(run.sessionId), [
     { role: 'user', content: 'fixture prompt' },
@@ -244,15 +293,99 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   } finally { await mcp.close(); }
 
   await hostScheduler.stop();
-  await assert.rejects(invoke('list'), { code: 'INTERNAL' });
+  await assert.rejects(invoke('list'), { code: 'PRECONDITION_FAILED' });
+  // A saved interrupted one-shot is only reclaimable through the user's Continue input.
+  // Keep its original user row (origin.runId) and active-turn marker, as a real restart does.
+  opened.db.prepare("UPDATE schedules SET status = 'active', next_fire_at = NULL WHERE id = ?").run(timer.id);
+  opened.db.prepare("UPDATE schedule_runs SET status = 'interrupted', error_msg = 'app restarted', finished_at = ? WHERE id = ?")
+    .run(Date.now(), run.id);
+  opened.db.prepare('UPDATE sessions SET active_turn_started_at = ?, last_turn_ended_at = ? WHERE id = ?')
+    .run(Date.now(), Date.now() - 1_000, run.sessionId);
   await hostScheduler.start(startup);
+  const beforeContinue = opened.db.prepare("SELECT count(*) AS n FROM messages WHERE session_id = ? AND role = 'user'")
+    .get(run.sessionId).n;
+  await queue.enqueue(run.sessionId, { clientId: 'host-continue-once', text: CONTINUE_AFTER_APP_EXIT_PROMPT }, undefined, {});
+  let continued;
+  for (let remaining = 100; remaining > 0; remaining--) {
+    [continued] = await invoke('list-runs', timer.id, 10);
+    if (continued?.status === 'success') break;
+    await delay(100);
+  }
+  assert.equal(continued?.status, 'success', JSON.stringify(continued));
+  await queue.drainHistories();
+  assert.equal(opened.db.prepare("SELECT count(*) AS n FROM messages WHERE session_id = ? AND role = 'user'")
+    .get(run.sessionId).n, beforeContinue + 1, 'Continue adds exactly one original-clientId instruction');
   assert.equal((await invoke('list-runs', timer.id, 10)).length, 1);
   assert.equal((await invoke('get', timer.id)).name, 'Updated timer');
   await invoke('delete', timer.id);
   assert.equal(await invoke('get', timer.id), null);
+  const quiet = await invoke('create', { ...input, name: 'Quiet Host timer', prompt: 'quiet fixture',
+    silentWhenIdle: true });
+  await invoke('run-now', quiet.id);
+  const [quietRun] = await invoke('list-runs', quiet.id, 1);
+  assert.equal(quietRun.status, 'success');
+  assert.equal(opened.db.prepare('SELECT status FROM sessions WHERE id = ?').get(quietRun.sessionId)?.status,
+    'archived', 'a silent Host round archives its otherwise unused task');
+  await invoke('delete', quiet.id);
+  const deferredOnce = await invoke('create', { ...input, name: 'Claim hold timer',
+    manual: false, recurring: false, intervalMs: 150 });
+  const engine = hostScheduler.mcp.getScheduler();
+  const claim = engine.storage.claimDueFire.bind(engine.storage);
+  engine.storage.claimDueFire = async (...args) => {
+    const row = await claim(...args);
+    if (row?.id === deferredOnce.id) hold = 'HOST_PROFILE_IN_USE_BY_DESKTOP: after claim';
+    return row;
+  };
+  await delay(Math.max(0, deferredOnce.nextFireAt - Date.now()) + 20);
+  await engine.tick();
+  engine.storage.claimDueFire = claim;
+  hold = null;
+  assert.equal((await invoke('list-runs', deferredOnce.id, 5)).length, 0,
+    'a profile hold after claim defers the Once without a failed record');
+  assert.equal(opened.db.prepare('SELECT count(*) AS n FROM sessions WHERE title = ?').get('[Schedule] Claim hold timer').n,
+    0, 'no task is created while the shared profile is held');
+  await invoke('run-now', deferredOnce.id);
+  assert.equal((await invoke('list-runs', deferredOnce.id, 5))[0]?.status, 'success');
+  await invoke('delete', deferredOnce.id);
+  const availabilityOnce = await invoke('create', { ...input, name: 'Availability hold timer',
+    manual: false, recurring: false, intervalMs: 150 });
+  engine.storage.claimDueFire = async (...args) => {
+    const row = await claim(...args);
+    if (row?.id === availabilityOnce.id) holdAfterClaimRead = 2;
+    return row;
+  };
+  await delay(Math.max(0, availabilityOnce.nextFireAt - Date.now()) + 20);
+  await engine.tick();
+  engine.storage.claimDueFire = claim;
+  hold = null;
+  assert.deepEqual(await invoke('list-runs', availabilityOnce.id, 5), [],
+    'a hold entering the shared availability check also defers the claimed Once');
+  assert.equal(opened.db.prepare('SELECT count(*) AS n FROM sessions WHERE title = ?')
+    .get('[Schedule] Availability hold timer').n, 0);
+  await invoke('delete', availabilityOnce.id);
+  await queue.drainHistories();
+  await queue.dispose();
+  queue = null;
+  const previousSession = getActiveAppSession();
+  const readEntered = Promise.withResolvers();
+  const finishRead = Promise.withResolvers();
+  const ownerStorage = hostScheduler.mcp.getScheduler().storage;
+  const listBeforeSwitch = ownerStorage.list.bind(ownerStorage);
+  ownerStorage.list = async (...args) => {
+    readEntered.resolve();
+    await finishRead.promise;
+    return listBeforeSwitch(...args);
+  };
+  const staleRead = invoke('list');
+  await readEntered.promise;
+  commitVolatileAppSession('cloud', 'switched-fixture-owner');
+  finishRead.resolve();
+  await assert.rejects(staleRead, /Scheduled session owner changed/);
+  commitVolatileAppSession(previousSession.mode, previousSession.dataOwnerId);
   console.log('PASS Node Host scheduler: CRUD, headless execution with saved defaults, preserved desktop schedule, model catalog, restart');
 } finally {
   await hostScheduler?.stop();
+  await secondHost?.resetScheduler();
   await queue?.dispose();
   await maker?.shutdown();
   await host?.resetScheduler();

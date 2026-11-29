@@ -30,7 +30,7 @@ import {
   verdictForModelRouteWithProviders,
 } from './model-route-guard-catalog.js';
 import { getNewTaskDraftSelection } from './newMakerDefaultsCache.js';
-import { resolveDefaultScheduleRouteFromProviders, readScheduleRouteCopyCapabilities } from './schedulerModelRoute.js';
+import { resolveDefaultScheduleRouteFromProviders, readScheduleRouteCopyCapabilities } from './schedulerModelRouteCore.js';
 import type { ModelRouteVerdict } from './model-route-guard.js';
 
 /**

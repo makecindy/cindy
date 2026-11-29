@@ -84,7 +84,7 @@ import { getSessionProvider } from '../maker-host/session-provider-store.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { isPluginEngineTask } from '../maker-host/engineKind.js';
 import { MAKER_INVOKE, MAKER_PUSH } from './channels.js';
-import { createScheduleOperations, normalizeNullableIntervalMs, pauseSchedule, rewrapSchedulerError, subscribeSchedulerEvents } from './scheduleOperations.js';
+import { createScheduleOperations, normalizeNullableIntervalMs, pauseSchedule, rewrapSchedulerError, subscribeSchedulerEvents } from './scheduleOperationsCore.js';
 import {
   resolveBoundSessionGenerationRoute,
   shouldResolveBoundSessionGenerationRoute,
@@ -94,7 +94,7 @@ export {
   normalizeLegacyDeviceLinkIntervalClear,
   normalizeLegacyDeviceLinkModelSelection,
   normalizeNullableIntervalMs,
-} from './scheduleOperations.js';
+} from './scheduleOperationsCore.js';
 
 const log = createLogger('maker-ipc:schedule');
 const operationEvents = {

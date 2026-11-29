@@ -1,6 +1,8 @@
 import { holdError, releaseFailure } from './profile-hold.ts';
 import { withSessionRouteLock } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
+import { markManualSchedulerContinuation } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
+import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '../../../desktop/src/shared/interruptedTurn.ts';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, isMobileControllerInvoke, readDeviceLinkInvokeSourceDevice } from '../../../desktop/src/main/device-link/invoke-context.ts';
 import { stampTrustedDeviceLinkQueuedOrigin, stampTrustedDesktopQueuedOrigin } from '../../../desktop/src/main/maker-ipc/queuedInputOrigin.ts';
 import { createTurnExecutor } from './turn-executor.mjs';
@@ -611,7 +613,28 @@ export function createInputQueue(deps) {
       }),
       // The optional third argument is supplied only by the in-process handoff adapter.
       // HTTP/IPC input still goes through composeInput's untrusted-field filter.
-      async enqueue(id, item, handoff, userInputOptions) {
+      async enqueue(id, item, handoff, userInputOptions, schedulerContinuation) {
+        if (!handoff && !schedulerContinuation && item?.text === CONTINUE_AFTER_APP_EXIT_PROMPT
+          && userInputOptions !== undefined && deps.resumeInterruptedScheduleRun) {
+          let accepted = () => {};
+          const enqueued = new Promise(resolve => { accepted = resolve; });
+          const resumed = await deps.resumeInterruptedScheduleRun(id, async req => {
+            scheduleBridge.trackPrompt(item.clientId, req);
+            try {
+              await api.enqueue(id, item, undefined, userInputOptions, req);
+              accepted();
+              return { clientId: item.clientId };
+            } catch (error) {
+              scheduleBridge.releasePrompt(id, item.clientId);
+              throw error;
+            }
+          });
+          if (resumed) {
+            void resumed.completion.catch(error => log.warn('manual scheduled continuation failed', { sessionId: id, error: errorText(error) }));
+            await Promise.race([enqueued, resumed.completion]);
+            return api.projection(id);
+          }
+        }
         const admission = stateFor(id).admission;
         const ordinaryInput = !handoff && userInputOptions !== undefined && !getDeviceLinkInvokeContext()?.sharedTask;
         const generation = ordinaryInput || handoff ? coordinator.getGeneration(id) : undefined;
@@ -655,6 +678,17 @@ export function createInputQueue(deps) {
           const queued = composeInput(item, stored, handoff);
           if (handoff) bindTaskActionInput(id, queued, handoff.taskActionDeliveryGuard);
           const prepared = await prepareAttachments(id, queued, admission);
+          if (schedulerContinuation) {
+            prepared.item.origin = schedulerContinuation.origin;
+            if (schedulerContinuation.inheritTargetPlanMode) {
+              prepared.item.createOpts.planMode = Boolean(stored.planModeEnabled);
+            }
+            markManualSchedulerContinuation(prepared.item);
+            acceptedCallbacks.register(item.clientId, () => schedulerContinuation.onAccepted({
+              permissionMode: prepared.item.createOpts.permissionMode,
+              planMode: prepared.item.createOpts.planMode,
+            }), schedulerContinuation.onAcceptedRollback);
+          }
           let accepted = false;
           try {
             if (handoff) await handoff.taskActionDeliveryGuard();
@@ -685,6 +719,7 @@ export function createInputQueue(deps) {
             }
             return api.projection(id);
           } finally {
+            if (!accepted && schedulerContinuation) acceptedCallbacks.discard(item.clientId);
             if (!accepted && prepared.ownerId) await attachmentOwnership.discardSpecific(id, item.clientId, prepared.ownerId);
           }
         };

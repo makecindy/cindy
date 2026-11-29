@@ -78,6 +78,8 @@ export interface ScheduleStorage {
    * runNow/终态行挤出窗口时会漏判（codex review P2）。
    */
   hasRunningRuns(scheduleId?: string): Promise<boolean>;
+  /** A claimed run whose owner still refreshes its heartbeat blocks startup re-planning. */
+  hasFreshRunningRuns(scheduleId: string, staleBefore: number): Promise<boolean>;
   /** A running owner or an interrupted run with persisted accepted input
    * consumes a Once trigger. An interrupted pre-accept attempt does not.
    * Query without a history-display row limit; later user input must not

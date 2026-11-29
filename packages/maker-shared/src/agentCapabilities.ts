@@ -51,6 +51,8 @@ export interface MobileAgentCapabilities {
   supportsOrcaRemoteWorkerAgentRelocation?: boolean;
   /** host 是否支持定时任务保存模型的运行位置(`modelAgentDeviceId`)；旧 host 缺省 false，会静默丢掉该字段。 */
   supportsScheduleAgentDeviceSelection?: boolean;
+  /** Host supports setting or clearing the schedule model on this execution device. */
+  supportsScheduleLocalModelSelection?: boolean;
   /** host 是否在 set-model 内执行强制模型窗口保护；旧 host 缺省 false。 */
   supportsModelWindowSwitchGuard?: boolean;
   /** Owner Device Link selections can rebuild at dispatch using the host's verified window. */
@@ -194,6 +196,7 @@ export function normalizeMobileAgentCapabilities(value: unknown): MobileAgentCap
     supportsOrcaAgentRelocation: value.supportsOrcaAgentRelocation === true,
     supportsOrcaRemoteWorkerAgentRelocation: value.supportsOrcaRemoteWorkerAgentRelocation === true,
     supportsScheduleAgentDeviceSelection: value.supportsScheduleAgentDeviceSelection === true,
+    supportsScheduleLocalModelSelection: value.supportsScheduleLocalModelSelection === true,
   };
 }
 

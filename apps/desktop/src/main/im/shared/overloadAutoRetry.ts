@@ -25,7 +25,7 @@ import { UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
 import { classifyTurnOverload } from '../../goal-host/usageLimit.js';
 import { readInterruptedTurnAutoResumeSettings } from '../../maker-host/interrupted-turn-auto-resume-store.js';
 import { interruptedTurnResumeDelayMs } from '../../maker-ipc/interruptedTurnAutoResume.js';
-import { imText } from './imText.js';
+import { imText } from './imText.desktop.js';
 
 /** 渠道外层过载自动重试上限（与 maker-core 过载退避同量级）。 */
 export const CHANNEL_OVERLOAD_RETRY_MAX_ATTEMPTS = 4;

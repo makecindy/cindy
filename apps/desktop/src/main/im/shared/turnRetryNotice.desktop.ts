@@ -1,4 +1,4 @@
-import { imText } from './imText';
+import { imText } from './imText.desktop';
 import { createTurnRetryNotices } from './turnRetryNoticeCore';
 
 export { isQuotaExhaustionFailure, type QuotaFailureNoticeOptions } from './turnRetryNoticeCore';
