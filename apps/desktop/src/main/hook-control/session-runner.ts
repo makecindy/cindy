@@ -183,7 +183,7 @@ import {
 import { collectOutboundAttachments, buildHookPromptNote, hasOutboundRefs, resolveRelativeImageRefs } from './outbound.js';
 import { compressInlineImage } from '../mcp-integrations/inlineImageCompressor.js';
 import { getResolvedMainLocale, t } from '../i18n.desktop.js';
-import { imText } from '../im/shared/imText.js';
+import { imText } from '../im/shared/imText.desktop.js';
 import { modernLocaleOf } from '../../shared/locale.js';
 
 type MainOwnedImChannel = Extract<TurnPermissionOrigin, { kind: 'im' }>['channel'];

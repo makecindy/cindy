@@ -1,30 +1,40 @@
-import { pcm16ToFloat, type AsrEvent, type AsrProvider, type AudioTrace } from '@cindy/voice-input-core';
+import { pcm16ToFloat, type AsrEvent, type AsrProvider } from '@cindy/voice-input-core';
 
 import type { LocalAsrDecodeEngine } from './localAsrEngineHost.js';
+import { joinDecodedPieces, quietestCut } from './localAsrSegments.js';
 
 const DEFAULT_SAMPLE_RATE = 16_000;
 const DEFAULT_PARTIAL_INTERVAL_MS = 700;
 const DEFAULT_MIN_PARTIAL_AUDIO_MS = 400;
-const MAX_BUFFERED_AUDIO_SECONDS = 180;
-const MAX_PARTIAL_AUDIO_SECONDS = 8;
+/** Recording memory bound: 30 minutes of 16 kHz PCM16 is about 58 MB. */
+const MAX_BUFFERED_AUDIO_SECONDS = 30 * 60;
+/**
+ * Once the not-yet-final audio reaches this length, the part up to a quiet
+ * moment is decoded once and kept as final text. Previews then only decode
+ * the short remainder, so their cost stays flat however long the user talks.
+ */
+const COMMIT_AFTER_SECONDS = 12;
+/** The commit cut is searched after this point, so committed pieces carry context. */
+const COMMIT_MIN_SECONDS = 6;
 
 export type LocalSherpaAsrProviderOptions = {
   engine: LocalAsrDecodeEngine;
   language?: string;
   sampleRate?: number;
-  /** Interval between bounded-window preview decodes; set <= 0 to disable partials. */
+  /** Interval between preview decodes; set <= 0 to disable partials. */
   partialIntervalMs?: number;
   minPartialAudioMs?: number;
 };
 
 /**
- * Local on-device ASR provider backed by sherpa-onnx-node in an isolated worker.
+ * On-device recognition backed by sherpa-onnx in an isolated worker.
  *
- * Works completely offline with no Cindy account, no cloud endpoint, and no API key:
- * - Warms the local ONNX recognizer in `start()`.
- * - Buffers 16 kHz PCM16 audio and decodes only the recent eight seconds for
- *   live previews, while the final decode uses the complete recording.
- * - Runs an authoritative final decode on `flushAudio()` and emits `stable`.
+ * Works with no network, no Cindy account and no API key:
+ * - Warms the recognizer in `start()`.
+ * - Buffers 16 kHz PCM16 audio. Every preview tick decodes either the next
+ *   finished piece (cut at a quiet moment) or the open remainder, and emits the
+ *   whole transcript so far, as the controller expects from every provider.
+ * - `flushAudio()` decodes what is left and emits the full text as `stable`.
  */
 export class LocalSherpaAsrProvider implements AsrProvider {
   private readonly listeners: Array<(event: AsrEvent) => void> = [];
@@ -34,11 +44,14 @@ export class LocalSherpaAsrProvider implements AsrProvider {
   private readonly maxBytes: number;
   private chunks: Uint8Array[] = [];
   private totalBytes = 0;
+  /** Bytes already decoded into `committedPieces`. */
+  private committedBytes = 0;
+  private committedPieces: string[] = [];
   private running = false;
   private dirty = false;
   private lastEmittedPartial = '';
   private partialTimer: ReturnType<typeof setInterval> | null = null;
-  private inFlightPartial: Promise<void> | null = null;
+  private inFlight: Promise<void> | null = null;
 
   constructor(private readonly options: LocalSherpaAsrProviderOptions) {
     this.sampleRate = options.sampleRate ?? DEFAULT_SAMPLE_RATE;
@@ -55,6 +68,8 @@ export class LocalSherpaAsrProvider implements AsrProvider {
     await this.options.engine.warm(this.options.language);
     this.chunks = [];
     this.totalBytes = 0;
+    this.committedBytes = 0;
+    this.committedPieces = [];
     this.dirty = false;
     this.lastEmittedPartial = '';
     this.running = true;
@@ -62,22 +77,17 @@ export class LocalSherpaAsrProvider implements AsrProvider {
 
     if (this.partialIntervalMs > 0) {
       this.partialTimer = setInterval(() => {
-        this.maybeRunPartialDecode();
+        this.runBackgroundDecode();
       }, this.partialIntervalMs);
       this.partialTimer.unref?.();
     }
   }
 
-  appendAudio(chunk: ArrayBuffer, _trace?: AudioTrace): void {
+  appendAudio(chunk: ArrayBuffer): void {
     if (!this.running || chunk.byteLength === 0) return;
-    if (this.totalBytes + chunk.byteLength > this.maxBytes) {
-      this.running = false;
-      this.stopPartialTimer();
-      this.chunks = [];
-      this.totalBytes = 0;
-      this.emit({ type: 'error', message: 'Local voice recording exceeded the three-minute limit.', at: Date.now() });
-      return;
-    }
+    // Past the memory bound, keep what was said and ignore further audio so the
+    // final text still arrives; an error here would discard the whole recording.
+    if (this.totalBytes + chunk.byteLength > this.maxBytes) return;
     const copy = new Uint8Array(chunk.slice(0));
     this.chunks.push(copy);
     this.totalBytes += copy.byteLength;
@@ -86,14 +96,19 @@ export class LocalSherpaAsrProvider implements AsrProvider {
 
   async flushAudio(): Promise<void> {
     this.stopPartialTimer();
-    if (this.inFlightPartial) {
-      await this.inFlightPartial.catch(() => undefined);
+    if (this.inFlight) {
+      await this.inFlight.catch(() => undefined);
     }
-    if (!this.running || this.totalBytes === 0) return;
-    const samples = this.buildFloatSamples();
-    if (samples.length === 0) return;
-    const text = (await this.options.engine.transcribe(samples, this.sampleRate, this.options.language)).trim();
     if (!this.running) return;
+    const remainder = this.totalBytes > this.committedBytes
+      ? (await this.options.engine.transcribe(
+          this.buildFloatSamples(this.committedBytes, this.totalBytes),
+          this.sampleRate,
+          this.options.language,
+        )).trim()
+      : '';
+    if (!this.running) return;
+    const text = joinDecodedPieces([...this.committedPieces, remainder]);
     if (text) {
       this.emit({ type: 'stable', text, at: Date.now() });
     }
@@ -103,54 +118,88 @@ export class LocalSherpaAsrProvider implements AsrProvider {
     this.stopPartialTimer();
     const wasRunning = this.running;
     this.running = false;
-    if (this.inFlightPartial) {
-      await this.inFlightPartial.catch(() => undefined);
+    if (this.inFlight) {
+      await this.inFlight.catch(() => undefined);
     }
     this.chunks = [];
     this.totalBytes = 0;
+    this.committedBytes = 0;
+    this.committedPieces = [];
     this.dirty = false;
     if (wasRunning) {
       this.emit({ type: 'disconnected', at: Date.now() });
     }
   }
 
-  private maybeRunPartialDecode(): void {
-    if (!this.running || !this.dirty || this.inFlightPartial) return;
-    const durationMs = (this.totalBytes / (this.sampleRate * 2)) * 1000;
-    if (durationMs < this.minPartialAudioMs) return;
+  /** One decode per tick at most: commit a finished piece, or refresh the preview. */
+  private runBackgroundDecode(): void {
+    if (!this.running || this.inFlight) return;
+    const bytesPerSecond = this.sampleRate * 2;
+    const openBytes = this.totalBytes - this.committedBytes;
+    if (openBytes >= COMMIT_AFTER_SECONDS * bytesPerSecond) {
+      this.track(this.commitPiece());
+      return;
+    }
+    if (!this.dirty) return;
+    if ((this.totalBytes / bytesPerSecond) * 1000 < this.minPartialAudioMs) return;
     this.dirty = false;
-    const samples = this.buildFloatSamples(this.sampleRate * 2 * MAX_PARTIAL_AUDIO_SECONDS);
-    const run = this.options.engine
-      .transcribe(samples, this.sampleRate, this.options.language)
-      .then((raw) => {
-        if (!this.running) return;
-        const text = raw.trim();
-        if (text && text !== this.lastEmittedPartial) {
-          this.lastEmittedPartial = text;
-          this.emit({ type: 'partial', text, at: Date.now() });
-        }
-      })
-      .catch(() => {
-        // Non-fatal during incremental preview; flushAudio() surfaces authoritative errors.
-      })
-      .finally(() => {
-        if (this.inFlightPartial === run) this.inFlightPartial = null;
-      });
-    this.inFlightPartial = run;
+    this.track(this.previewOpenAudio());
   }
 
-  private buildFloatSamples(maxBytes = this.totalBytes): Float32Array {
-    const keptBytes = Math.min(this.totalBytes, maxBytes);
-    const merged = new Uint8Array(keptBytes - (keptBytes % 2));
-    let skip = this.totalBytes - merged.byteLength;
+  private async commitPiece(): Promise<void> {
+    const start = this.committedBytes;
+    const open = this.buildFloatSamples(start, this.totalBytes);
+    const cutSample = quietestCut(open, this.sampleRate, COMMIT_MIN_SECONDS * this.sampleRate, open.length);
+    const piece = open.subarray(0, cutSample);
+    const text = (await this.options.engine.transcribe(piece, this.sampleRate, this.options.language)).trim();
+    // A restart between ticks resets the buffer; drop results from the old run.
+    if (!this.running || this.committedBytes !== start) return;
+    this.committedPieces.push(text);
+    this.committedBytes = start + cutSample * 2;
+    this.dirty = true;
+  }
+
+  private async previewOpenAudio(): Promise<void> {
+    const start = this.committedBytes;
+    const openText = this.totalBytes > start
+      ? (await this.options.engine.transcribe(
+          this.buildFloatSamples(start, this.totalBytes),
+          this.sampleRate,
+          this.options.language,
+        )).trim()
+      : '';
+    if (!this.running || this.committedBytes !== start) return;
+    const text = joinDecodedPieces([...this.committedPieces, openText]);
+    if (text && text !== this.lastEmittedPartial) {
+      this.lastEmittedPartial = text;
+      this.emit({ type: 'partial', text, at: Date.now() });
+    }
+  }
+
+  private track(run: Promise<void>): void {
+    const tracked = run
+      .catch(() => {
+        // Non-fatal while previewing; flushAudio() surfaces authoritative errors.
+      })
+      .finally(() => {
+        if (this.inFlight === tracked) this.inFlight = null;
+      });
+    this.inFlight = tracked;
+  }
+
+  /** PCM16 bytes [fromByte, toByte) of the recording as float samples. */
+  private buildFloatSamples(fromByte: number, toByte: number): Float32Array {
+    const length = Math.max(0, toByte - fromByte);
+    const merged = new Uint8Array(length - (length % 2));
+    let skip = fromByte;
     let offset = 0;
     for (const chunk of this.chunks) {
+      if (offset >= merged.byteLength) break;
       if (skip >= chunk.byteLength) {
         skip -= chunk.byteLength;
         continue;
       }
       const len = Math.min(chunk.byteLength - skip, merged.byteLength - offset);
-      if (len <= 0) break;
       merged.set(chunk.subarray(skip, skip + len), offset);
       offset += len;
       skip = 0;

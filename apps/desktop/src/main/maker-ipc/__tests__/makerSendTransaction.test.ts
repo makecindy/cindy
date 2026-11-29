@@ -4876,6 +4876,24 @@ describe('session-agent-switch handoff injection', () => {
     expect(deps.readAutoReviewHistory).not.toHaveBeenCalled();
   });
 
+  // #13900 / unit: a recovered direct turn must not acquire broader native permissions
+  // during an asynchronous send. Existing cancellation coverage only fences scheduled turns.
+  it('fences a direct quota recovery if permission changes immediately before dispatch', async () => {
+    const { deps, session } = createDeps();
+    const vendor = vi.fn();
+    vi.mocked(session.send).mockImplementation(async (_message, opts) => {
+      await opts?.onAccepted?.();
+      Object.assign(session, { stablePermissionModeState: { mode: 'bypassPermissions', generation: 1 } });
+      opts?.onDispatching?.();
+      vendor();
+      return { accepted: true };
+    });
+    await expect(createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'Inspect', undefined, {
+      directSessionRecovery: { permissionMode: 'ask', planMode: false },
+    })).rejects.toThrow('Task permissions changed');
+    expect(vendor).not.toHaveBeenCalled();
+  });
+
   it.each(['plan-disabled', 'plan-enabled', 'plan-switching', 'permission-switching', 'missing-snapshot', 'replaced-session', 'final-boundary'])(
     'rejects scheduled vendor dispatch after authorization refresh: %s', async (change) => {
       const { deps, session } = createDeps();

@@ -26,11 +26,19 @@ export interface LocalAsrDecodeEngine {
 
 /** Stop the idle inference worker after 10 minutes to free model RAM. */
 const IDLE_SHUTDOWN_MS = 10 * 60_000;
+/** Loading the 240 MB model from a slow disk can take a while on first use. */
+const INIT_TIMEOUT_MS = 60_000;
+/**
+ * Final decodes cover the whole recording. Allow half the audio length on top
+ * of the base timeout: far above the model's real-time factor even on slow
+ * CPUs, while a hung worker is still restarted.
+ */
+const TRANSCRIBE_TIMEOUT_PER_AUDIO_SECOND_MS = 500;
 
 /**
  * Owns the dedicated sherpa-onnx offline ASR worker thread.
  * Mirrors SpeakerEngineHost: lazy start, idle memory reclamation, clean crash
- * recovery, and automatic reload when the user switches local model folders.
+ * recovery, and automatic reload when the model files or language change.
  */
 export class LocalAsrEngineHost implements LocalAsrDecodeEngine {
   private worker: Worker | null = null;
@@ -53,7 +61,11 @@ export class LocalAsrEngineHost implements LocalAsrDecodeEngine {
   async transcribe(samples: Float32Array, sampleRate: number, language?: string): Promise<string> {
     await this.ensureReady(language);
     const copy = samples.slice();
-    const response = await this.send({ op: 'transcribe', samples: copy, sampleRate });
+    const audioSeconds = sampleRate > 0 ? copy.length / sampleRate : 0;
+    const response = await this.send(
+      { op: 'transcribe', samples: copy, sampleRate },
+      this.requestTimeoutMs + Math.ceil(audioSeconds * TRANSCRIBE_TIMEOUT_PER_AUDIO_SECOND_MS),
+    );
     return response.text ?? '';
   }
 
@@ -70,7 +82,7 @@ export class LocalAsrEngineHost implements LocalAsrDecodeEngine {
   private ensureReady(language?: string): Promise<void> {
     const spec = this.resolveModel();
     if (!spec) {
-      return Promise.reject(new Error('Select a local sherpa-onnx ASR model folder to enable offline voice input.'));
+      return Promise.reject(new Error('The offline voice model is not downloaded yet.'));
     }
     const normalizedLang = (language ?? '').trim().toLowerCase();
     const key = localAsrModelSpecKey(spec, normalizedLang === 'auto' ? '' : normalizedLang.split(/[-_]/)[0] ?? '');
@@ -81,7 +93,7 @@ export class LocalAsrEngineHost implements LocalAsrDecodeEngine {
       this.shutdown('model_changed');
     }
     this.loadedKey = key;
-    const ready = this.send({ op: 'init', spec, language }).then(() => undefined);
+    const ready = this.send({ op: 'init', spec, language }, Math.max(this.requestTimeoutMs, INIT_TIMEOUT_MS)).then(() => undefined);
     this.readyPromise = ready;
     ready.catch(() => {
       if (this.readyPromise === ready) this.shutdown('init_failed');
@@ -89,7 +101,7 @@ export class LocalAsrEngineHost implements LocalAsrDecodeEngine {
     return ready;
   }
 
-  private send(body: RequestBody): Promise<OkResponse> {
+  private send(body: RequestBody, timeoutMs = this.requestTimeoutMs): Promise<OkResponse> {
     let worker: Worker;
     try {
       worker = this.ensureWorker();
@@ -101,7 +113,7 @@ export class LocalAsrEngineHost implements LocalAsrDecodeEngine {
     return new Promise<OkResponse>((resolve, reject) => {
       const timer = setTimeout(() => {
         if (this.worker === worker) this.shutdown('request_timeout');
-      }, this.requestTimeoutMs);
+      }, timeoutMs);
       timer.unref?.();
       this.pending.set(id, { resolve, reject, timer });
       const request = { ...body, id } as LocalAsrWorkerRequest;

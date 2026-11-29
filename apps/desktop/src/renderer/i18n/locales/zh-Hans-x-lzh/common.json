@@ -2854,7 +2854,7 @@
       "autoUpdateDisabledToast": "已阖闲时自装更新",
       "autoUpdateSaveFailed": "自更新之设未能存",
       "analyticsLabel": "使用统计",
-      "analyticsDescription": "启此项，则以匿名代号代账号与设备 ID，察回访之况，汇各模型之用量，以改进本品。君之言谈、卷册与提示词皆不在所报之列。",
+      "analyticsDescription": "启此项，则以匿名代号代账号与设备 ID，察回访之况，汇模型之用量，以改进本品。君之言谈、卷册与提示词皆不在统计之列，未公开之模型名、渠道名与服务地址亦不上传。",
       "analyticsEnabledToast": "已启使用统计",
       "analyticsDisabledToast": "已阖使用统计",
       "analyticsSaveFailed": "使用统计之设未能存",
@@ -3078,7 +3078,8 @@
         "refinement": "润色",
         "preferences": "所好",
         "usageData": "耗用",
-        "speakerFilter": "声纹滤别"
+        "speakerFilter": "声纹滤别",
+        "offlineAsr": "离线辨识"
       },
       "serviceSource": {
         "label": "语音服务",
@@ -3160,8 +3161,7 @@
           "gatewayKey": "须 AI 网关支持所择实时 ASR 路由",
           "codexLogin": "用 Codex 登门",
           "elevenlabsKey": "用 ElevenLabs Key（环境变量）",
-          "codexRealtimeUnsupported": "不可用：Codex 登门非 OpenAI API Realtime 凭证",
-          "localOffline": "本机离线而行，无需账号与密钥"
+          "codexRealtimeUnsupported": "不可用：Codex 登门非 OpenAI API Realtime 凭证"
         },
         "credentialError": {
           "gatewayMissing": "未见可用之 AI 网关 Key，今模型不可用。",
@@ -3169,24 +3169,10 @@
           "elevenlabsMissing": "未设 ElevenLabs Key（环境变量），今模型不可用。",
           "customAsrConfigMissing": "请先完填并存实时 ASR 服务之设，再始语音输入。",
           "customAsrKeyMissing": "请为自定实时 ASR 服务填并存 API Key。",
-          "codexRealtimeUnsupported": "Codex 登门不可用于实时语音识别，请择受支持之 ASR 服务。",
-          "localAsrModelMissing": "请先择本机 sherpa-onnx 语音识别模型目录，乃可离线语音输入。",
-          "localAsrUnsupported": "此机平台暂未支持本机离线语音识别。"
+          "codexRealtimeUnsupported": "Codex 登门不可用于实时语音识别，请择受支持之 ASR 服务。"
         },
         "manageProviders": "往模型供方",
-        "reset": "复预设",
-        "localAsr": {
-          "optionLabel": "本机离线识别（sherpa-onnx）",
-          "optionDescription": "端侧 ONNX 离线转写，无需云端账号与密钥",
-          "notice": "请择本机 sherpa-onnx 离线模型目录（支持 SenseVoice、Paraformer、Whisper 或 Transducer，须含 tokens.txt 及 .onnx 权重）。音频尽留本机。",
-          "modelDirLabel": "本机模型目录",
-          "readyStatus": "已备 · {{kind}}（{{folder}}）",
-          "unsupportedStatus": "此平台暂未支持",
-          "notConfiguredStatus": "尚未择模型目录",
-          "clearFolder": "清除",
-          "chooseFolder": "择模型目录",
-          "invalidFolder": "所择目录未见受支持之 sherpa-onnx 模型文件（须含 tokens.txt 与 .onnx）。"
-        }
+        "reset": "复预设"
       },
       "historyToggle": {
         "show": "展近期历史",
@@ -3335,8 +3321,7 @@
             "all": "全",
             "automatic": "自增",
             "manual": "手增",
-            "candidates": "候选",
-            "suppressed": "已抑"
+            "candidates": "候选"
           },
           "sources": {
             "automatic": "自增",
@@ -3350,12 +3335,6 @@
             "delete": "删",
             "deleteAriaLabel": "删自入之词：{{term}}"
           },
-          "export": {
-            "csv": "出 CSV",
-            "json": "出 JSON",
-            "successCsv": "已出 CSV 词典",
-            "successJson": "已出 JSON 词典"
-          },
           "candidates": {
             "hint": "自手改中察得之候选词，尚未自动收录；可一键收之或删去。",
             "evidenceCount": "察得 {{count}} 次",
@@ -3363,14 +3342,6 @@
             "promoteTooltip": "一键将此候选词收为正式词条",
             "promotedToast": "已收录「{{term}}」入词典",
             "empty": "尚无候选词。"
-          },
-          "suppressed": {
-            "hint": "前删之自学习词已抑止，免其复入；可复其自习之格，或径收还词典。",
-            "restore": "复允许自习",
-            "addToDictionary": "复入词典",
-            "restoredToast": "已复「{{term}}」自习之格",
-            "addedToast": "已将「{{term}}」复入词典",
-            "empty": "无已抑词条。"
           }
         }
       },
@@ -3497,6 +3468,32 @@
             "failed": "声纹生成未成，请再试。",
             "microphone": "麦克风不可用，请察麦克风权限与设备。",
             "noAudio": "麦克风无声传来，请察设备后再试。"
+          }
+        }
+      },
+      "offlineAsr": {
+        "label": "离线辨声",
+        "hint": "网断或语音之服不可用时，改以此机辨君之言。",
+        "ariaLabel": "切换离线辨声",
+        "unsupported": "此机之系统暂不支离线辨声。",
+        "privacy": "离线辨识成于此机，语音不上呈。辨识模型乃 FunAudioLLM 之 SenseVoice-Small。",
+        "actionFailed": "事不成，稍后再试。",
+        "alwaysLocal": {
+          "label": "恒以此机辨之",
+          "hint": "语音恒于此机辨之，不经云端。用 Cindy 官方之服时，不为语音润色。",
+          "ariaLabel": "切换恒以此机辨之"
+        },
+        "model": {
+          "needed": "须取下约 {{size}} 之辨识模型。",
+          "download": "取下",
+          "downloading": "方取辨识模型（{{done}} / {{total}}）",
+          "cancel": "罢",
+          "retry": "再试",
+          "failed": {
+            "network": "辨识模型取下未成，请察网络后再试。",
+            "disk": "辨识模型不能存，请察磁盘余地后再试。",
+            "checksum": "所取辨识模型校验未合，请再试。",
+            "unavailable": "暂不能得辨识模型，稍后再试。"
           }
         }
       }
@@ -7654,16 +7651,23 @@
         "open": "启法器"
       },
       "replyTarget": {
-        "label": "孰为应答",
-        "cindy": "常务",
-        "cindyHint": "于侧栏任务录中处置，依下文项目与模型而行；亦可委诸伙伴，循其记忆与设定答复。",
-        "companionHint": "私语入 {{name}} 之对谈，群议由 {{name}} 各自料理；模型、权限与记忆皆从 {{name}}。",
-        "openCompanion": "{{name}} 之设置",
-        "summary": "{{name}} 应答",
+        "label": "得讯之后",
+        "cindy": "另开差事",
+        "cindyDescription": "每谈各开一差事，不携同伴之记忆",
+        "cindyHint": "每谈各开一差事，如于 Cindy 中新建差事。若委诸同伴，则能记往来所谈。",
+        "companionHint": "私语即汝与 {{name}} 之对谈，于电脑亦可续谈；每群由 {{name}} 各自料理。{{name}} 记汝等各处所谈。",
+        "companionHintOfficial": "{{name}} 以其记忆与设定答复，能记往来所谈。此处之谈另成一录，不入汝与 {{name}} 之对谈。",
+        "openCompanion": "{{name}} 之记忆与设置",
+        "summary": "委诸 {{name}}",
         "missingCompanion": "已不可用之同伴",
         "busy": "此机器人尚有待发之言或行中之差事，待其毕再易。",
         "updateFailed": "未能更易。请察同伴尚可用，再试之。",
-        "companionSettingsHint": "模型、权限与记忆"
+        "companionSettingsHint": "所记之事、性情、模型与权限",
+        "group": "委诸同伴 · 能记所谈",
+        "searchPlaceholder_one": "搜 {{count}} 位同伴",
+        "searchPlaceholder_other": "搜 {{count}} 位同伴",
+        "noMatch": "无「{{query}}」之同伴",
+        "newBuddy": "新建同伴…"
       },
       "nav": {
         "back": "返",
@@ -7674,7 +7678,7 @@
         "connected": "已连",
         "available": "尚可连者",
         "choose": "择一传讯之器",
-        "cindyReplies": "常务",
+        "cindyReplies": "另开差事",
         "official": "官方机器人：{{status}}",
         "projects": "项目与模型",
         "projectsHint": "传讯之器或法器于项目中启新差事时，各项目所用之模型与权柄",
@@ -9280,6 +9284,7 @@
       "errors": {
         "fileInvalid": "非合法之 .cindy 法器卷",
         "hostUnsupported": "当前 Cindy 不能识此法器之清单格式。",
+        "reinstallCleanupPending": "此法器尚未卸毕，请稍后再纳",
         "alreadyInstalled": "此法器已纳",
         "commandConflict": "其指令与已纳法器同名，请先卸除占用者，或请作者易名",
         "idReserved": "{{reservedGhostIdPrefixes}} 为官方法器保留前缀，不可经拖入、择档或自订法器坊纳之；请自 Cindy 法器坊纳相应之官方法器",
@@ -10168,6 +10173,7 @@
         "integrity": "备份验证未成",
         "storage": "请查磁盘空间与权柄",
         "identity": "目录身分需查",
+        "conflict": "尚有未解之合并冲突",
         "failed": "回收未能毕",
         "pending": "已入队列"
       },
@@ -15236,6 +15242,7 @@
         "removeFavorite": "除珍藏",
         "favoriteConfig": "珍藏之设",
         "recommended": "荐",
+        "deviceCatalog": "此列「{{device}}」之模型",
         "recommendedConfig": "所荐之设",
         "customized": "已自择",
         "reset": "复所荐",
@@ -15336,7 +15343,7 @@
           },
           "auto": {
             "label": "自审",
-            "description": "Agent 自断何事须确认；其请权限，由君定之。"
+            "description": "Agent 自断其事，所请权限由 AI 模型裁可；必要时仍请君确认。"
           },
           "plan": {
             "label": "谋定模式",
@@ -15538,11 +15545,7 @@
           "description": "请开麦克风权柄，再点语音输入",
           "confirm": "往授权",
           "cancel": "罢"
-        },
-        "rewriteSelected": "语音改写",
-        "rewriteSelectedTooltip": "口授意旨以改写所选之文；若不成则仍存原文",
-        "rewriteSelectedAria": "语音改写所选之文",
-        "rewriteFailed": "语音改写未竟，所选原文无损。"
+        }
       },
       "remoteSwitchFailed": "远程之设切换未成，未生效",
       "switchFailed": "设置切换未成，未生效",
@@ -15911,7 +15914,6 @@
       "localGroupHint": "本机既有之枝",
       "remoteOptionSub": "自众已合之新本起役",
       "footerGuideCta": "未谙分支与 worktree？三十息图解",
-      "kbdSwitchHint": "↑↓ 移选",
       "guideTitle": "分支与工坊浅识",
       "guideBranchTitle": "一、何谓「分支」？",
       "guideBranchDesc": "犹并行草稿也。于新枝修缮试探，随时可归主本，纵有差池亦无伤主干。",
@@ -17458,6 +17460,7 @@
       "limited": "此差事所用订阅账号，用量已尽。可待用量重设后再试，或另选模型来源。",
       "limitedUntil": "此差事所用订阅账号，用量已尽，预计 {{resetAt}} 重设。可待重设后再试，或另选模型来源。",
       "loginRequired": "此差事所用订阅账号需要重新登录。请在执行差事的电脑上重新登录该账号，再重试。",
+      "verificationRequired": "此差事所用 Google 账号需要验证。请在浏览器中以该账号登录 Google 完成验证，再重试；亦可在模型供应商设置中改用他号。",
       "signingIn": "此差事所用订阅账号正在登录，请完成登录后重试。",
       "unavailable": "此差事所系订阅账号，无法用于本次请求。请于执行差事的电脑检查模型供方的账号设置，或另选模型来源。",
       "legacy": "此差事所系订阅账号，暂不可用。请于执行差事的电脑检查登录与用量，或另选模型来源。此差事不自动更换账号。"
@@ -18054,6 +18057,7 @@
         "title": "封存差事",
         "description": "确欲封存此差事乎？封存后将自录中除去。",
         "dirtyWorktreeWarning": "此差事有文件改动尚未提交。封存时照例存之，日后可于差事中复原。",
+        "unmergedWorktreeWarning": "此差事尚有未解之 Git 合并冲突。封存时将留存该 worktree 目录以待处治，亦可勾选下项弃去未提交之改动。",
         "discardChanges": "弃未提交之改动",
         "discardWarning": "未提交之改动及新档，将不可复原。",
         "discardAndArchive": "弃而归档",
@@ -18320,7 +18324,32 @@
         "wake": "即刻取回",
         "restore": "恢复任务",
         "process": "标记已处理（归档）",
-        "empty": "箱中已清",
+        "cleared": {
+          "coffee": {
+            "title": "诸事毕矣",
+            "body": "待理已清，烹茶一盏，少憩可也。"
+          },
+          "sun": {
+            "title": "今日劳矣",
+            "body": "当亲为者皆已理毕，出户行行，沐日之光。"
+          },
+          "moon": {
+            "title": "可安寝矣",
+            "body": "暂无待君之务，新果既至，复见于此。"
+          },
+          "sprout": {
+            "title": "清朗无事",
+            "body": "深息伸腰，留白于己。"
+          },
+          "armchair": {
+            "title": "箱中空矣",
+            "body": "择安适之姿，舒怀片刻，君所宜得也。"
+          },
+          "music": {
+            "title": "赏己一曲",
+            "body": "手中之事已告一段，戴耳机而乐之。"
+          }
+        },
         "snoozeFailed": "未能保存稍后处理时间，请检查连接并确认任务所属电脑已更新。",
         "hours": "{{count}} 小时后",
         "hours_one": "{{count}} 小时后",
@@ -18355,15 +18384,24 @@
           "automationFailedDesc": "近番行而未成，请核设置与志。",
           "automationMultiTitle_other": "{{count}} 桩自动差事有异",
           "automationMultiDesc": "涉：{{names}}。",
+          "worktreeRecycleSingleTitle": "Worktree「{{name}}」回收已停",
+          "worktreeRecycleConflictDesc": "尚有未解之 Git 合并冲突，自动回收已停。请解冲突或留存目录。",
+          "worktreeRecycleIdentityDesc": "目录身分需查，自动回收已停。",
+          "worktreeRecycleStorageDesc": "磁盘余量或权限不足，自动回收已停。",
+          "worktreeRecycleIntegrityDesc": "备份校验未过，原目录已留存待查。",
+          "worktreeRecycleFailedDesc": "自动回收未能成事，请赴存储设置重试或留存目录。",
+          "worktreeRecycleMultiTitle_other": "{{count}} 处 worktree 回收已停",
+          "worktreeRecycleMultiDesc": "涉及：{{names}}。请赴存储设置处治。",
           "actions": {
             "reconnect": "重新连接",
             "openProviders": "前往供应商设置",
             "configureGitlab": "配置 GitLab",
             "openSettings": "往设置",
-            "inspectAutomation": "察而修之",
+            "inspectAutomation": "览视",
             "viewAutomations": "览自动差事",
             "connectGithub": "连接 GitHub",
-            "openGithubPlugin": "启 GitHub 法器"
+            "openGithubPlugin": "启 GitHub 法器",
+            "openWorktreeCleanup": "前往处治"
           }
         }
       },
@@ -21032,6 +21070,7 @@
       "piStartupCloudFile": "发现仅在云端的指令文件：{{path}}。它可能使 Pi 启动等待。请在访达中下载该文件，确认已保存在本机后重试；超时也可能另有原因。",
       "remoteEngineMissing": "彼端电脑无可用之引擎。请于彼端安装引擎，重启 Cindy 后再试。",
       "remoteCapabilityUnavailable": "当前服务器或电脑尚不支此操作。",
+      "scheduleDesktopNotificationUnsupported": "此装置尚不支援桌面通知",
       "hostProfileInUseByDesktop": "这份数据正被单独运行的 Cindy 电脑端使用。请先退出它，再发送。",
       "hostProfileInUseByDesktopAtStart": "这份数据正被单独运行的 Cindy 电脑端使用，Cindy 后台服务没有启动。请先退出它，重新启动 Cindy 后台服务，然后重新打开当前这个 Cindy 窗口。",
       "hostProfileInUseByDesktopRetry": "这份数据正被单独运行的 Cindy 电脑端使用，暂时不能修改。请先退出它，再试一次。",
@@ -23814,7 +23853,13 @@
     },
     "loginAccountAria": "重登 {{name}}",
     "loginIdentityMismatchStatus": "登入账号不符",
+    "verificationRequiredStatus": "待验此号",
+    "verifyAccount": "往验",
+    "verifyAccountAria": "于浏览器中验 {{name}}",
+    "verifyAccountDetail": "服务方请先于浏览器中验此号，方可用之。验毕返 Cindy，即见其余额。",
     "loginIdentityMismatch": "所登非所选账号。请重登，选此列所示账号。",
+    "loginSignedInAs": "登入账号不符 · 今为 {{identity}}",
+    "loginSignedInElsewhere": "命令行犹登他号，重登不能易之。请先于命令行登出，复点「重登」；另增之号，可移出而复增。",
     "unassigned": "账号待定",
     "boundUnavailable": "账号已不可用",
     "providerManagedAuth": "Codex 目前供方未提供 ChatGPT 账号资讯。请于新增供方时选「$t(subscriptionAccounts.signIn.anotherAccount)」，另用独立目录",
@@ -24083,7 +24128,8 @@
       "latest": "近一差事所行之路"
     },
     "switchOffer": {
-      "action": "易用 {{model}} 续之"
+      "action": "易用 {{model}} 续之",
+      "failed": "未能改用 {{model}}，任务仍用原模型。"
     },
     "auto": {
       "accounts_one": "{{count}} 账号",
@@ -24134,7 +24180,7 @@
     "turnSwitch": {
       "preflightUnavailable": "今源暂不可用或额已满，发前自易他源",
       "imageInput": "此轮夹图，自易善观图之源",
-      "cacheExpired": "缓存既逾，依路法重择其源"
+      "cacheExpired": "久置复续，依路法重择其源"
     }
   },
   "projectSettings": {
