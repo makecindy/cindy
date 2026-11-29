@@ -204,7 +204,7 @@
 }
 
 /* 移动端下载卡：只有二维码本身，不加品牌描边、阴影与 3D 倾斜（曾经登记在
-   DESIGN.md §14.4 / §15.7 的旋转折射边已按用户要求撤除）。唯一动效是设备
+   exceptions/motion.md 与 exceptions/brand-surfaces.md 的旋转折射边已按用户要求撤除）。唯一动效是设备
    列表刷新驱动的尺寸补间（132 ↔ 228）。 */
 .mobile-download-qr-card {
   transition:
@@ -1476,7 +1476,7 @@ body.resizing-pane [data-ghost-webview] {
 /* 流式正文分段淡入(§14.4 第五个 sanctioned motion class,2026-08-07):
    每个新词与 inline-code 原子以 --motion-stream-word(500ms,linear)从透明「浮现」。
    匀速放出(streamingReveal.ts)每帧只交出几个词,较长的线性淡入让最新一行形成
-   连续的渐显前沿,而不是逐批闪现(2026-11-25,§14.4 Stream pacing)。高速输出时
+   连续的渐显前沿,而不是逐批闪现(2026-11-25,chat-surfaces.md「Stream pacing」)。高速输出时
    rehypeStreamWordFade 按出字密度写入较短的 --wf-duration(最短 150ms),限制同时
    淡入的段数。词段沿消息级
    连续时间线错峰进入；已见段 remount 时可用负 delay 恢复原动画进度。
@@ -1789,7 +1789,7 @@ body.resizing-pane [data-ghost-webview] {
   font-weight: bold;
 }
 
-/* CINDY dark hljs 整改(D 裁决 2026-07-17,§15.4 双门槛):
+/* CINDY dark hljs 整改(D 裁决 2026-07-17,exceptions/color.md §15.4 双门槛):
    github-dark .hljs-section #1f6feb × CINDY surface-elevated #312F2F = 2.87 <3:1(语法色门槛);
    保持色相(蓝 H212 S84%),仅提亮度 L52%→53.5% → #2573ec × #312F2F = 3.00 ≥3:1。
    -punctuation/-tag dark 无单独选择器,继承 .dark .hljs text #c9d1d9(× #312F2F=8.62 ≥3,无需整改)。

@@ -2922,7 +2922,7 @@
       "autoUpdateDisabledToast": "Installation des mises à jour en période d'inactivité désactivée",
       "autoUpdateSaveFailed": "Impossible d'enregistrer les paramètres de mise à jour automatique",
       "analyticsLabel": "Statistiques d'utilisation",
-      "analyticsDescription": "Si vous activez cette option, nous remplaçons les identifiants de votre compte et de votre appareil par des pseudonymes. Les visites récurrentes et les totaux d’utilisation par modèle nous aident à améliorer le produit. Ces statistiques ne contiennent ni vos conversations, ni vos fichiers, ni vos instructions.",
+      "analyticsDescription": "Si vous activez cette option, nous remplaçons les identifiants de votre compte et de votre appareil par des pseudonymes afin de comprendre les visites récurrentes et les totaux d’utilisation des modèles pour améliorer le produit. Vos conversations, fichiers et instructions sont exclus, et les noms de modèles, de fournisseurs ainsi que les adresses de service non publics ne sont jamais envoyés.",
       "analyticsEnabledToast": "Statistiques d'utilisation activées",
       "analyticsDisabledToast": "Statistiques d'utilisation désactivées",
       "analyticsSaveFailed": "Impossible d'enregistrer les paramètres des statistiques d'utilisation",
@@ -18588,7 +18588,32 @@
         "wake": "Réafficher maintenant",
         "restore": "Restaurer la tâche",
         "process": "Marquer comme traitée (archiver)",
-        "empty": "La boîte de réception est vide",
+        "cleared": {
+          "coffee": {
+            "title": "Tout est fait",
+            "body": "Plus rien en attente. Prenez un café et soufflez un peu."
+          },
+          "sun": {
+            "title": "Beau travail aujourd’hui",
+            "body": "Tout ce qui vous attendait est réglé. Sortez profiter du soleil."
+          },
+          "moon": {
+            "title": "Reposez-vous l’esprit tranquille",
+            "body": "Rien ne vous attend. Les nouveaux résultats apparaîtront ici."
+          },
+          "sprout": {
+            "title": "Tout est clair",
+            "body": "Respirez profondément, étirez-vous et accordez-vous un peu d’espace."
+          },
+          "armchair": {
+            "title": "Boîte vide",
+            "body": "Installez-vous confortablement et détendez-vous. Vous l’avez bien mérité."
+          },
+          "music": {
+            "title": "Offrez-vous une chanson",
+            "body": "Votre travail est bouclé pour l’instant. Mettez votre casque et profitez."
+          }
+        },
         "snoozeFailed": "Impossible de conserver l’heure du report. Vérifiez la connexion et mettez à jour l’ordinateur hébergeant cette tâche.",
         "hours": "Dans {{count}} heures",
         "hours_one": "Dans {{count}} heure",
@@ -24494,7 +24519,7 @@
     "turnSwitch": {
       "preflightUnavailable": "Source actuelle indisponible ou quota épuisé ; bascule avant envoi",
       "imageInput": "Le message contient des images ; bascule vers une source compatible vision",
-      "cacheExpired": "Fenêtre de cache expirée ; source réévaluée selon la stratégie de la route"
+      "cacheExpired": "Tâche reprise après une longue pause ; source réévaluée selon la route"
     }
   },
   "projectSettings": {

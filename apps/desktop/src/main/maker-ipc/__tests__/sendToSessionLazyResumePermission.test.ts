@@ -35,7 +35,8 @@ import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
-import { AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, AUTO_REVIEW_DELEGATED_CONTINUATION, TurnDispatchRejectedError, type SendOptions } from '@cindy/maker-core';
+import { AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, AUTO_REVIEW_DELEGATED_CONTINUATION, TurnDispatchRejectedError, toSessionDispatchOutcome, type SendOptions, type SessionSendOptions } from '@cindy/maker-core';
+import { assertDesktopSendDispatched } from '../../maker-host/send-outcome.js';
 import { restoreAutoReviewUserIntent } from '../autoReviewUserIntent.js';
 import { verifiedOwnerRequestText } from '../../../shared/forwardedRequest.js';
 import { createWireNoteMemory } from '../wireNoteMemory.js';
@@ -237,7 +238,7 @@ function botTaskDispatchHarness(
     gitSnapshotCoordinator: null,
     deferredProductTurnFailureGate: { clearSession: noop },
     withCindyMakeProjectUse: (_root: string, _workdir: string, dispatch: () => Promise<unknown>) => dispatch(),
-    assertTaskActionCurrent, hasTaskActionAuthorization, TurnDispatchRejectedError,
+    assertTaskActionCurrent, hasTaskActionAuthorization, TurnDispatchRejectedError, toSessionDispatchOutcome,
     AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, AUTO_REVIEW_DELEGATED_CONTINUATION,
     restoreAutoReviewUserIntent, readAutoReviewHistory, verifiedOwnerRequestText,
     maker: {
@@ -1009,6 +1010,61 @@ it('creates a plugin-engine standalone task through sendToSessionInternal and re
 // Existing cold-start tests omitted the receipt. Execute the actual production dispatch closure
 // for both idle branches; guard tier because register.ts has no separately exported entry.
 describe('idle forwarded request authorization', () => {
+  // #13900, guard: exercise both real direct dispatch closures. A coordinator-only
+  // test cannot detect a missing receipt at the new-task or idle send boundary.
+  it.each([
+    ['created', 'accepted'], ['already-active', 'accepted'], ['already-active', 'rejected'],
+  ] as const)('retains quota recovery only for dispatched input (%s, %s)', async (wakeKind, outcome) => {
+    const id = 'child';
+    const row = { id, permissionMode: 'auto', planModeEnabled: false };
+    const origin = { kind: 'session', senderSessionId: 'parent', displayText: 'inspect fixtures' };
+    const userText = { kind: 'agent-request' };
+    const runtime = { id, agentKind: 'codex', getTurnGeneration: () => 4, isTurnRunning: () => false,
+      getStatus: () => 'active', stablePermissionModeState: { mode: 'auto' }, stablePlanModeState: { enabled: false } };
+    if (outcome === 'rejected') {
+      Object.assign(runtime, {
+        agentKind: 'pi',
+        hasRecyclableProjectResourceDrift: () => false,
+        send: async (_message: unknown, opts: SessionSendOptions) => {
+          await opts.onAccepted?.();
+          opts.onDispatching?.();
+          return { accepted: false, reason: 'provider-rejected-before-dispatch',
+            diagnostic: 'pi-retry-history-unavailable', upstreamStatus: 503 };
+        },
+      });
+    }
+    const events: string[] = [];
+    const revoke = vi.fn(() => { events.push('revoke'); });
+    const capture = vi.fn(() => { events.push('dispatch'); return revoke; });
+    const h = botTaskDispatchHarness({ child: row }, { child: runtime }, {
+      assertDesktopSendDispatched,
+      openSession: async () => ({ row, value: { session: runtime } }),
+      getSessionRowSnapshotStrict: async () => row,
+      broadcastSessionCreated: () => {},
+      sessionQueueOriginForDispatcher: () => origin,
+      inputCoordinator: { ensureQueueRestored: async () => {}, shouldQueueNewTurn: () => false,
+        getInputAbortSignal: () => new AbortController().signal, rememberDirectSessionInput: capture },
+      persistUserTurnMessage: async () => { events.push('persist'); },
+      buildSessionControlInputItem: async (input: object) => ({ ...input, createOpts: {} }),
+    });
+    const result = await h.sendToSessionInternal({ message: 'inspect fixtures', autoReviewUserText: userText,
+      ...(wakeKind === 'created' ? { createDefaults: { agentKind: 'codex', model: 'fixture',
+        workingDir: '/tmp/fixture', permissionMode: 'auto' } } : { targetSessionId: id }),
+    });
+    if (outcome === 'rejected') {
+      expect(result).toMatchObject({ ok: false, errorCode: 'INTERNAL',
+        message: expect.stringMatching(/\[PI_RETRY_HISTORY_UNAVAILABLE\].*status 503/) });
+      expect(events).toEqual(['persist', 'dispatch', 'revoke']);
+      expect(h.touchSessionActivityInDb).not.toHaveBeenCalled();
+    } else {
+      expect(result).toMatchObject({ ok: true, wakeKind });
+      expect(events).toEqual(['persist', 'dispatch']);
+    }
+    expect(capture).toHaveBeenCalledWith(runtime, 4, expect.objectContaining({
+      origin, autoReviewUserText: userText, targetSessionId: id, message: 'inspect fixtures',
+    }), expect.any(AbortSignal), { permissionMode: 'auto', planMode: false });
+  });
+
   // 2026-10-27 / unit: a new recipient must accept the same durable provenance as
   // an existing one; direct send previously left its next handoff without a source.
   it('queues the first verified request of a newly created task', async () => {

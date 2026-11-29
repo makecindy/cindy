@@ -668,8 +668,10 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     }
     for (const [id, peer] of this.peers) if (peer.info && next.has(id)) {
       const view = next.get(id)!;
-      peer.info = { ...peer.info, app: view.app ?? peer.info.app,
-        deviceName: view.name, selfName: view.selfName ?? peer.info.selfName };
+      const nextApp = view.app ?? peer.info.app;
+      const nextSelfName = view.selfName ?? peer.info.selfName;
+      if (peer.info.app === nextApp && peer.info.deviceName === view.name && peer.info.selfName === nextSelfName) continue;
+      peer.info = { ...peer.info, app: nextApp, deviceName: view.name, selfName: nextSelfName };
       if (this.ready) this.deliver({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: peer.info });
     }
     this.transport?.admissionChanged?.();

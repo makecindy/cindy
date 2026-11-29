@@ -73,9 +73,12 @@ declare global {
   interface Window { __replyToReady?: () => void }
 }
 // The reply case has more pending tasks, so Working starts below the fold.
+// The cleared case starts with one pending task, so its Done empties Pending.
 const replySessions = ctx.case === 'reply'
   ? [...sessions, ...[1, 2, 3, 4, 5].map((n) => ({ ...sessions[0], id: `note-${n}`, title: `待看的结果 ${n}` }))]
-  : sessions;
+  : ctx.case === 'cleared'
+    ? sessions.filter((s) => s.id === 'ready' || s.id === 'done')
+    : sessions;
 function Specimen() {
   const [items, setItems] = useState(replySessions);
   const [selected, setSelected] = useState<string>();
@@ -104,7 +107,7 @@ function Specimen() {
         onRename={noop}
         onTogglePin={noop}
         onScheduleAction={noop}
-        onAction={(id, action) =>
+        onAction={(id, action) => {
           setItems((previous) =>
             previous.map((s) =>
               s.id === id
@@ -115,8 +118,9 @@ function Specimen() {
                   }
                 : s,
             ),
-          )
-        }
+          );
+          return action === 'complete' || action === 'archive' || action === 'archive-now' ? 'handled' : undefined;
+        }}
       />
     </div>
   );
