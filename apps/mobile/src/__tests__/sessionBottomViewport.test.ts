@@ -59,7 +59,7 @@ it('clips the input and held card at the selected region while measuring only th
   }
 });
 
-// Unit: owner decision 2026-11-29 (ios-native-design.md §8). A flat Android crease reserves
+// Unit: proposal 2026-11-29 for #6994 (ios-native-design.md §8, pending maintainer confirmation). A flat Android crease reserves
 // nothing; the case above only covers real reservations. Minimal failing input: one vertical
 // crease, which `regions.length > 0` treated as a reservation and clipped the input to.
 it('keeps the ordinary composer flow across a flat crease', () => {

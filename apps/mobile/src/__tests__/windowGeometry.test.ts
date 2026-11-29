@@ -90,7 +90,7 @@ describe('adaptive window regions', () => {
   });
 });
 
-// Unit: owner decision 2026-11-29 (ios-native-design.md §8). Android flexible displays opened
+// Unit: proposal 2026-11-29 for #6994 (ios-native-design.md §8, pending maintainer confirmation). Android flexible displays opened
 // flat report a non-separating crease. Existing cases only cover separating divisions, so the
 // panes ignored the crease and used the 400dp default column. Minimal failing input: an 832dp
 // flat window with a crease at 416dp (old result 400). Half-fold divisions keep the cases above.
