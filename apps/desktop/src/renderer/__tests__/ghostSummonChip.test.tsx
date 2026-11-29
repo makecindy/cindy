@@ -96,6 +96,53 @@ afterEach(() => {
   delete (window as { matchMedia?: unknown }).matchMedia;
 });
 
+// 被拦消息没有落库，编辑重发不回退历史；旧覆盖未测后面已有另一条消息。
+// 最小输入：非最后一条被拦消息，点击编辑；真实气泡应保留编辑框。tier: unit。
+it('keeps an older blocked message open for editing', async () => {
+  stubMatchMedia(true);
+  render(
+    <ConfirmDialogProvider><MemoryRouter><Tooltip.Provider>
+      <UserMessage
+        pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+        workingDir="/synthetic/blocked-edit"
+        sessionId="blocked-edit-session"
+        messageClientId="blocked-message"
+        content="Blocked input"
+        isLastUserMessage={false}
+        blockedByGhost={{ ghostId: 'test', ghostName: 'Test', reason: 'Blocked' }}
+      />
+    </Tooltip.Provider></MemoryRouter></ConfirmDialogProvider>,
+  );
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('chat.messageActionBar.edit') }));
+  });
+  expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('Blocked input');
+});
+
+// 普通消息重发依赖回退，新消息出现后继续编辑可能回退掉那条消息。tier: unit。
+it('closes an ordinary message editor when a newer user message appears', async () => {
+  stubMatchMedia(true);
+  const bubble = (isLast: boolean) => (
+    <ConfirmDialogProvider><MemoryRouter><Tooltip.Provider>
+      <UserMessage
+        pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+        workingDir="/synthetic/ordinary-edit"
+        sessionId="ordinary-edit-session"
+        messageClientId="ordinary-message"
+        content="Original input"
+        isLastUserMessage={isLast}
+      />
+    </Tooltip.Provider></MemoryRouter></ConfirmDialogProvider>
+  );
+  const view = render(bubble(true));
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('chat.messageActionBar.edit') }));
+  });
+  expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('Original input');
+  view.rerender(bubble(false));
+  expect(screen.queryByRole('textbox')).toBeNull();
+});
+
 const ROOT_ICON = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR4nGOwbvpGEmIY1TCqYfhqAACHB7MQtEO1oAAAAABJRU5ErkJggg==';
 const ORG_ICON = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR4nGOYbPyKJMQwqmFUw/DVAABSy7AQ0SGg2gAAAABJRU5ErkJggg==';
 

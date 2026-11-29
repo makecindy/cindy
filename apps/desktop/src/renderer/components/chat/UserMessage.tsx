@@ -1284,13 +1284,11 @@ export function UserMessage({
     return shareSelectionStore.subscribe(exitWhenSharing);
   }, [editing, exitEditing, sessionId]);
 
-  // 编辑期间会话来了新消息(自动化任务注入等) → 本条不再是最后一条,继续
-  // 发送会把那条新消息一起回退掉。直接退出编辑态(文本是从原消息预填的,
-  // 退出无内容损失风险 —— 用户改到一半的文本被放弃,但这是极罕见路径,
-  // 保数据正确性优先)。
+  // 普通消息编辑会回退历史，出现更新的用户消息时必须退出，避免一并回退。
+  // 被拦消息从未落库，编辑走普通重发，不受最后一条消息的限制。
   useEffect(() => {
-    if (editing && !isLastUserMessage) setEditing(false);
-  }, [editing, isLastUserMessage]);
+    if (editing && !isBlocked && !isLastUserMessage) setEditing(false);
+  }, [editing, isBlocked, isLastUserMessage]);
 
   // 伙伴对话：其他任务转来的消息不占主人在右侧的位置，收成左侧一行来信，点开看全文
   // （2026-11-10 主人裁决；普通任务页不变）。
