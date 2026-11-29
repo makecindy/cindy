@@ -1,7 +1,7 @@
-// Temporary Windows CI probe. Run the same test child with different output
-// streams, without changing its assertions or using a forced test-runner exit.
+// Temporary Windows CI probe. Run disposable copies of successively longer
+// prefixes. The required companion test still executes every assertion.
 import { spawn } from 'node:child_process';
-import { appendFileSync, closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeSync } from 'node:fs';
+import { appendFileSync, closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -11,26 +11,18 @@ function line(phase, extra = {}) {
   writeSync(2, '[host-ci-handles] ' + JSON.stringify({ phase, ...extra }) + '\n');
 }
 
-function runProbe(root, name, output) {
+function runProbe(root, name, script) {
   const receipt = path.join(root, name + '.receipt');
-  const descriptors = [];
-  const stdio = ['pipe', ...output.map((stream, index) => {
-    if (stream === 'pipe') return stream;
-    const fd = openSync(path.join(root, name + '-' + index), 'w');
-    descriptors.push(fd);
-    return fd;
-  })];
+  const output = openSync(path.join(root, name + '.output'), 'w');
   const started = Date.now();
   let child;
   try {
-    child = spawn(process.execPath, [...process.execArgv, process.argv[1]], {
-      env: { ...process.env, [probeReceipt]: receipt }, stdio,
+    child = spawn(process.execPath, [...process.execArgv, script], {
+      env: { ...process.env, [probeReceipt]: receipt }, stdio: ['pipe', output, output],
     });
   } finally {
-    for (const fd of descriptors) closeSync(fd);
+    closeSync(output);
   }
-  child.stdout?.resume();
-  child.stderr?.resume();
   return new Promise(resolve => {
     let exit = null;
     let settled = false;
@@ -39,8 +31,6 @@ function runProbe(root, name, output) {
       finish(true);
       if (!exit && child.pid) child.kill();
       child.stdin?.destroy();
-      child.stdout?.destroy();
-      child.stderr?.destroy();
     }, 105_000);
     child.once('exit', (code, signal) => { exit = { code, signal }; });
     child.once('close', () => finish(false));
@@ -53,7 +43,7 @@ function runProbe(root, name, output) {
       let stages = [];
       try { stages = readFileSync(receipt, 'utf8').trimEnd().split('\n'); } catch { /* child did not reach the preload */ }
       const result = { name, pid: child.pid, exit, timedOut, stages, error, elapsedMs: Date.now() - started };
-      line('stdio-probe', result);
+      line('prefix-probe', result);
       resolve(result);
     }
   });
@@ -72,19 +62,35 @@ export async function installFileDiagnostics() {
     line('file-end', { pid: process.pid });
     setTimeout(async () => {
       line('stalled', { pid: process.pid, resources: process.getActiveResourcesInfo() });
-      const root = mkdtempSync(path.join(tmpdir(), 'cindy-companion-stdio-'));
+      const root = mkdtempSync(path.join(tmpdir(), 'cindy-companion-prefix-'));
+      const scripts = [];
       try {
-        const [pipes, files] = await Promise.all([
-          runProbe(root, 'pipes', ['pipe', 'pipe']),
-          runProbe(root, 'files', ['file', 'file']),
-        ]);
-        if (pipes.timedOut && files.exit?.code === 0) {
-          await Promise.all([
-            runProbe(root, 'stdout-file', ['file', 'pipe']),
-            runProbe(root, 'stderr-file', ['pipe', 'file']),
-          ]);
+        const fixture = path.resolve(process.argv[1]);
+        const source = readFileSync(fixture, 'utf8');
+        const stages = [
+          ['imports', "  const home = await mkdtemp(path.join(os.tmpdir(), 'cindy-companion-runtime-'));"],
+          ['assembly', '  assembly = createAssembly();'],
+          ['online', "  assert.equal(projectEvents.length, 1, 'the installed project alias emits the same event used by remote sidebars');"],
+          ['first-delivery', '  loseFailure = true;'],
+          ['before-handover', '  const afterHold = await runtime.captureHome(actor.externalId);'],
+        ];
+        const probes = stages.map(([name, marker]) => {
+          const index = source.indexOf('\n' + marker);
+          if (index < 0) throw new Error('Missing diagnostic checkpoint ' + name);
+          const copy = path.join(path.dirname(fixture), '.companion-ci-' + process.pid + '-' + name + '.mjs');
+          writeFileSync(copy, source.slice(0, index) + '\n  return;\n' + source.slice(index + 1), { flag: 'wx' });
+          scripts.push(copy);
+          return [name, copy];
+        });
+        for (let index = 0; index < probes.length; index += 2) {
+          await Promise.all(probes.slice(index, index + 2).map(([name, copy]) => runProbe(root, name, copy)));
         }
+      } catch (error) {
+        line('prefix-probe-error', { name: error.name, code: error.code });
       } finally {
+        for (const script of scripts) {
+          try { rmSync(script, { force: true }); } catch { /* CI-only scratch */ }
+        }
         try { rmSync(root, { recursive: true, force: true }); } catch { /* CI-only scratch */ }
       }
     }, 45_000).unref();

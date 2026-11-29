@@ -8,7 +8,8 @@ delete process.env.VITE_CINDY_AUTH_REGION;
 
 if (process.platform === 'win32' && process.env.GITHUB_ACTIONS === 'true'
     && process.env.NODE_TEST_CONTEXT === 'child-v8'
-    && /(?:^|[\\/])companion-runtime\.test\.mjs$/.test(process.argv[1] ?? '')) {
+    && (process.env.CINDY_COMPANION_TEST_STDIO_PROBE
+      || /(?:^|[\\/])companion-runtime\.test\.mjs$/.test(process.argv[1] ?? ''))) {
   const { installFileDiagnostics } = await import('../test-support/windows-ci-handles.mjs');
   await installFileDiagnostics();
 }
