@@ -263,6 +263,32 @@ describe('desktop scheduler cross-device transport', () => {
     expect(result.ok).toBe(supported);
     if (!supported) expect(result).toMatchObject({ code: 'REMOTE_UNSUPPORTED' });
   });
+  it('rejects a Host plan that places its Agent elsewhere before writing, with a local reason', async () => {
+    const s = setup();
+    const remote = createSchedulerRemoteDeps({
+      invoke: s.invoke, captureAccess: () => () => {}, listDevices: async () => [],
+      translate: key => key === 'logic.errors.scheduleRemoteAgentLocationUnsupported'
+        ? 'LOCAL_REMOTE_AGENT_UNSUPPORTED' : key,
+    });
+    s.invoke.mockResolvedValueOnce({ ok: true, result: {
+      supportsRemoteScheduleDirectoryCheck: true, supportsScheduleLocalModelSelection: true,
+    } });
+    const result = await remote.invoke('host', 'create', [{ agentDeviceId: 'desktop', name: 'test' }]);
+    expect(result).toMatchObject({ ok: false, code: 'REMOTE_UNSUPPORTED', message: 'LOCAL_REMOTE_AGENT_UNSUPPORTED' });
+    expect(s.invoke.mock.calls.map(([, channel]) => channel)).toEqual(['maker:get-capabilities']);
+  });
+  it('localizes a definite Host refusal without turning it into an unknown write', async () => {
+    const s = setup();
+    const remote = createSchedulerRemoteDeps({
+      invoke: s.invoke, captureAccess: () => () => {}, listDevices: async () => [],
+      translate: key => key === 'logic.errors.scheduleDesktopNotificationUnsupported'
+        ? 'LOCAL_DESKTOP_NOTIFICATION_UNSUPPORTED' : key,
+    });
+    s.invoke.mockResolvedValueOnce({ ok: false, error: { code: 'IPC_ERROR',
+      message: '[INVALID_PARAMS] This Host does not yet support desktop notifications in scheduled tasks.' } });
+    expect(await remote.invoke('host', 'update', ['plan', { notify: { desktop: true } }]))
+      .toMatchObject({ ok: false, code: 'INVALID_PARAMS', message: 'LOCAL_DESKTOP_NOTIFICATION_UNSUPPORTED' });
+  });
   // PR #6830, unit: route clearing needs the same new-host capability as setting
   // a location, including partial clears that omit the location field entirely.
   it.each([

@@ -223,8 +223,13 @@ export function PluginScheduleDraft({
           : '';
         const reason = suffix.trimStart();
         const refusal = reason && reason.length < suffix.length ? reason : undefined;
+        const localizedRefusal = refusal?.includes('This Host does not yet support desktop notifications in scheduled tasks.')
+          ? t('plugins.automationDesktopNotificationUnsupported')
+          : refusal?.includes('This Host does not yet support Agents on other devices in scheduled tasks.')
+            ? t('plugins.automationRemoteAgentLocationUnsupported')
+            : refusal;
         if (refusal) sent.current = false;
-        setSaveError(refusal ?? t("plugins.automationUnconfirmed"));
+        setSaveError(localizedRefusal ?? t("plugins.automationUnconfirmed"));
       }
     } finally {
       if (alive.current) setBusy(false);

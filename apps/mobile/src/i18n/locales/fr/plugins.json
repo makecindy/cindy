@@ -117,6 +117,8 @@
   "automationCron": "Planification (Cron)",
   "automationTimezone": "Fuseau horaire",
   "automationInvalid": "Vérifiez le nom, le contenu et la planification.",
+  "automationRemoteAgentLocationUnsupported": "Cet appareil ne peut pas encore exécuter l’agent d’une tâche planifiée sur un autre appareil.",
+  "automationDesktopNotificationUnsupported": "Cet appareil ne prend pas encore en charge les notifications de bureau.",
   "automationUnconfirmed": "Le résultat de l'enregistrement n'est pas confirmé. Vérifiez la liste des automatisations sur votre ordinateur ; ce formulaire ne recréera pas l'automatisation.",
   "returnToPlugin": "Retour au plugin",
   "computerPreview": "Aperçu web depuis votre ordinateur",

@@ -195,6 +195,19 @@ it.each([true, false])("uses the cloud notification default and fences a refused
   expect(host.textContent).not.toContain(sameOwner ? unconfirmed : refusal);
 });
 
+it.each([
+  ['desktop notifications', 'plugins.automationDesktopNotificationUnsupported'],
+  ['Agents on other devices', 'plugins.automationRemoteAgentLocationUnsupported'],
+] as const)('localizes a definite Host refusal for %s', async (feature, expected) => {
+  h.capabilities = { supportsScheduleDesktopNotification: false };
+  h.invoke.mockRejectedValueOnce(new Error(`[INVALID_PARAMS] This Host does not yet support ${feature} in scheduled tasks.`));
+  await renderDraft();
+  await act(async () => h.picker.unified.onSelect(configuration, { deviceId: null }));
+  await clickButton('plugins.saveConfiguration');
+  expect(host.textContent).toContain(expected);
+  expect(host.textContent).not.toContain('plugins.automationUnconfirmed');
+});
+
 // The Save action receives uncontrolled peer errors. Empty or unrelated codes
 // must keep the draft in its unknown-result state instead of inventing a refusal.
 it.each([

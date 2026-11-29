@@ -72,12 +72,20 @@ function unknownOutcome(op: SchedulerRemoteOp): { ok: false; code: string; messa
     : { ok: false, code: 'REMOTE_UNAVAILABLE', message: '暂时无法取得目标电脑的结果' };
 }
 
-function failure(code: string, message: string): { ok: false; code: string; message: string } {
+function failure(code: string, message: string, translate?: (key: string) => string): { ok: false; code: string; message: string } {
   const classified = classifyRemoteHistoryError(code, message);
   // Scheduler 工具沿用 IPC 层的 INVALID_PARAMS 命名。
   const errorCode =
     classified.errorCode === 'INVALID_ARGS' ? 'INVALID_PARAMS' : classified.errorCode;
-  return { ok: false, code: errorCode, message: MESSAGES[errorCode] ?? classified.message };
+  const hostReason = classified.message;
+  const localized = errorCode === 'INVALID_PARAMS' && translate
+    ? hostReason.includes('This Host does not yet support desktop notifications in scheduled tasks.')
+      ? translate('logic.errors.scheduleDesktopNotificationUnsupported')
+      : hostReason.includes('This Host does not yet support Agents on other devices in scheduled tasks.')
+        ? translate('logic.errors.scheduleRemoteAgentLocationUnsupported')
+        : undefined
+    : undefined;
+  return { ok: false, code: errorCode, message: localized ?? MESSAGES[errorCode] ?? classified.message };
 }
 
 export function createSchedulerRemoteDeps(deps: {
@@ -85,6 +93,8 @@ export function createSchedulerRemoteDeps(deps: {
   captureAccess(): () => void;
   /** Plugin approval must remain current after connection setup, at the wire boundary. */
   captureInvocationGuard?(): (() => void) | undefined;
+  /** Main-process i18n; omitted by existing unit fixtures. */
+  translate?(key: string): string;
   invoke(
     deviceId: string,
     channel: string,
@@ -121,6 +131,7 @@ export function createSchedulerRemoteDeps(deps: {
         const needsModelSelection = patch?.modelAgentKind != null;
         const needsLocationSelection = patch && (Object.prototype.hasOwnProperty.call(patch, 'modelAgentDeviceId')
           || ['modelAgentKind', 'model', 'providerId', 'effort'].some((key) => patch[key] === null));
+        const needsRemoteAgent = !!input?.agentDeviceId || !!input?.modelAgentDeviceId;
         const selectsLocalModel = !patch?.modelAgentDeviceId && !patch?.agentDeviceId;
         if (op === 'create' || needsModelSelection || needsLocationSelection || needsWebhook || needsModelGroup || input?.prTrigger !== undefined) {
           const capabilities = await deps.invoke(deviceId, 'maker:get-capabilities', ['claude-code'], { preSend: assertCurrent });
@@ -137,6 +148,11 @@ export function createSchedulerRemoteDeps(deps: {
           } | null : null;
           if (op === 'create' && supported?.supportsRemoteScheduleDirectoryCheck !== true) {
             return { ok: false, code: 'REMOTE_UNSUPPORTED', message: '目标电脑的版本不支持远程创建定时任务，请先更新目标电脑' };
+          }
+          if (needsRemoteAgent && supported?.supportsScheduleAgentDeviceSelection !== true) {
+            return { ok: false, code: 'REMOTE_UNSUPPORTED',
+              message: deps.translate?.('logic.errors.scheduleRemoteAgentLocationUnsupported')
+                ?? '这台设备暂不支持在其他设备上运行定时任务的 Agent' };
           }
           if (op === 'create' && input && typeof input === 'object' && !Array.isArray(input)) {
             const notify = input.notify as { desktop?: boolean; feishu?: boolean } | undefined;
@@ -171,7 +187,7 @@ export function createSchedulerRemoteDeps(deps: {
         if (needsWebhook && input?.webhookTrigger !== null && !pluginEvents) {
           const receiver = await deps.invoke(deviceId, 'maker:schedule:webhook-receiver', [], { preSend: assertCurrent });
           assertCurrent();
-          if (!receiver.ok) return failure(receiver.error.code, receiver.error.message);
+          if (!receiver.ok) return failure(receiver.error.code, receiver.error.message, deps.translate);
           if (receiver.result !== 'cloud' && receiver.result !== 'local') {
             return { ok: false, code: 'INVALID_PARAMS', message: receiver.result === 'signed-out'
               ? '目标电脑需要登录 Cindy 账号才能配置 Webhook' : '目标电脑没有可用的 Webhook 接收服务' };
@@ -218,13 +234,13 @@ export function createSchedulerRemoteDeps(deps: {
         if (error instanceof DeviceLinkError) {
           // inFlight = 请求已发出、回执丢失。
           if (error.inFlight) return operationStarted ? unknownOutcome(op) : unknownOutcome('get');
-          return failure(error.code, error.message);
+          return failure(error.code, error.message, deps.translate);
         }
         const message = error instanceof Error ? error.message : '';
         if (/\[DEVICE_LINK_CONTROL_DISABLED]/.test(message))
-          return failure('REMOTE_DISABLED', message);
+          return failure('REMOTE_DISABLED', message, deps.translate);
         // 发送前的本机拒绝以 [CODE] 前缀抛出，与对端 IPC 错误共用同一解析。
-        const classified = failure('IPC_ERROR', message);
+        const classified = failure('IPC_ERROR', message, deps.translate);
         return classified.code === 'INTERNAL'
           ? { ok: false, code: 'REMOTE_UNAVAILABLE', message: '暂时无法连接目标电脑' }
           : classified;
@@ -243,7 +259,7 @@ export function createSchedulerRemoteDeps(deps: {
         ) {
           return unknownOutcome(op);
         }
-        return failure(response.error.code, response.error.message);
+        return failure(response.error.code, response.error.message, deps.translate);
       }
       if (op === 'list' || op === 'list-runs') {
         if (!Array.isArray(response.result)) {
