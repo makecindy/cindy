@@ -41,6 +41,8 @@ void mountPage({
       customizedKeys: [],
       defaults: IM_DEFAULT_SETTINGS,
     };
+    // 伙伴名单(botStore 的 useBotProfiles 被替换成读这里); 不写时用 ui-page.mjs 里的两位伙伴。
+    if (ctx.data.buddies) (globalThis as { __imBotFixtureBuddies?: unknown }).__imBotFixtureBuddies = ctx.data.buddies;
     let telegramCompanion: string | null = ctx.data.telegramCompanion ?? null;
     // 侧栏里的本机项目; data.telegramProject 是 Telegram 选中的项目目录(null = 对话)。
     const projects = [{ dir: '/Users/me/Projects/demo-shop', name: 'demo-shop' }, { dir: '/Users/me/Projects/notes', name: 'notes' }];

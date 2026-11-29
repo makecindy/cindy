@@ -12,7 +12,7 @@ const FILE_ERROR_CODES = new Set([
 export function createGhostUninstallDataCleanup(ports: {
   withCredentialMutation(id: string, remove: () => void): Promise<void>;
   removeSecrets(id: string): void;
-  stores(): readonly Pick<GhostKvStore, 'remove'>[];
+  stores(): Readonly<Record<'kv' | 'published-models' | 'published-harnesses', Pick<GhostKvStore, 'remove'>>>;
   removeDownloads(id: string, assertCurrent: () => void): Promise<void>;
   privateFiles(id: string): string;
   removeHandoff(id: string, assertCurrent: () => void): Promise<void>;
@@ -48,9 +48,8 @@ export function createGhostUninstallDataCleanup(ports: {
       check();
     };
     await attempt('downloads', () => ports.removeDownloads(id, check));
-    const storeStages = ['kv', 'published-models', 'published-harnesses'];
-    for (const [index, store] of ports.stores().entries()) {
-      await attempt(storeStages[index] ?? `store-${index}`, () => store.remove(id));
+    for (const [stage, store] of Object.entries(ports.stores())) {
+      await attempt(stage, () => store.remove(id));
     }
     await attempt('private-files', () => fs.rm(ports.privateFiles(id), { recursive: true, force: true }));
     await attempt('handoff', () => ports.removeHandoff(id, check));

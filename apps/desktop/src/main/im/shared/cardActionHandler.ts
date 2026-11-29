@@ -14,7 +14,7 @@
  * 兼容已发出的旧卡片, 见 cardBuilders 头注释)。
  */
 
-import { imText } from './imText';
+import { imText } from './imText.desktop';
 import fs from 'node:fs';
 
 import type { ChannelIM, IMCardActionEvent } from '@cindy/im';
