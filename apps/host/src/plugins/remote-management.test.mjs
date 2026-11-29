@@ -78,6 +78,19 @@ test('Host serves plugin management to certified controllers and binds package c
   ));
   const hostApi = new AgentNetClient(relay.url, hostIdentity, bootstrap.ownerCertificate, bootstrap.rootPublicKey);
   const openSocket = api => AgentNetSocket.open({ client: api, userId: ownerId, module, udp: false, lanDiscovery: false });
+  async function enroll(name) {
+    const member = generateIdentity(name);
+    const { joinCode } = await hostApi.request('POST', '/join-codes');
+    const join = createJoinRequest(member, bootstrap.networkId, joinCode, name, 'fixture-secret');
+    await submitJoin(relay.url, join);
+    const cert = approveJoin(root, join, 'fixture-secret', ownerId);
+    await hostApi.request('POST', '/join-requests/' + join.requestId + '/approve', { certificate: cert });
+    return new AgentNetClient(relay.url, member, cert, bootstrap.rootPublicKey);
+  }
+  // Give all three nodes the same authenticated roster at startup. This test
+  // exercises plugin admission and revocation once the peer link is ready.
+  const desktopApi = await enroll('plugin-desktop');
+  const phoneApi = await enroll('plugin-phone');
   const sqlite = new Database(':memory:');
   for (const table of [sessions, pluginTaskRequests]) {
     sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table)).map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
@@ -146,20 +159,16 @@ test('Host serves plugin management to certified controllers and binds package c
   await host.setEnabled(true);
   await until(() => host.state().status === 'online');
 
-  async function controller(name, platform) {
-    const member = generateIdentity(name);
-    const { joinCode } = await hostApi.request('POST', '/join-codes');
-    const join = createJoinRequest(member, bootstrap.networkId, joinCode, name, 'fixture-secret');
-    await submitJoin(relay.url, join);
-    const cert = approveJoin(root, join, 'fixture-secret', ownerId);
-    await hostApi.request('POST', '/join-requests/' + join.requestId + '/approve', { certificate: cert });
-    const api = new AgentNetClient(relay.url, member, cert, bootstrap.rootPublicKey);
+  async function controller(api, name, platform) {
+    const target = hostIdentity.deviceId;
     let suppress = () => false;
+    let socketForLink;
     const client = new DeviceLinkClient({
       getWsUrl: () => 'ws://127.0.0.1', getToken: async () => 'local-test',
       getHello: () => ({ deviceName: name, platform, appVersion: 'test', remoteControlEnabled: false, busy: false }),
       createWebSocket: async () => {
         const socket = await openSocket(api);
+        socketForLink = socket;
         const emit = socket.emit;
         // Drop an application response only after the production encrypted transport verified it.
         socket.emit = function(event, ...args) {
@@ -172,7 +181,7 @@ test('Host serves plugin management to certified controllers and binds package c
     cleanup.after(() => client.stop());
     client.start();
     await client.waitUntilOnline(4_000);
-    const target = hostIdentity.deviceId;
+    await socketForLink.dial(target);
     await client.openLink(target, { controllerName: name, protocolVersion: PROTOCOL_VERSION, appVersion: 'test' }, 5_000);
     const invoke = (channel, arg) => client.invoke(target, { channel, args: [arg] });
     const management = (action, input, id) => invoke(REMOTE_RESOURCE_INVOKE_CHANNEL, {
@@ -181,8 +190,8 @@ test('Host serves plugin management to certified controllers and binds package c
     });
     return { invoke, management, suppress: fn => { suppress = fn; } };
   }
-  const desk = await controller('plugin-desktop', 'darwin');
-  const phone = await controller('plugin-phone', 'ios');
+  const desk = await controller(desktopApi, 'plugin-desktop', 'darwin');
+  const phone = await controller(phoneApi, 'plugin-phone', 'ios');
   const read = async (controller, name, input, id) => {
     const response = await controller.management(name, input, id);
     assert.equal(response.ok, true, JSON.stringify(response.error));
