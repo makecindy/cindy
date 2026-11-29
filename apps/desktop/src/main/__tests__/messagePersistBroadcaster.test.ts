@@ -3863,6 +3863,31 @@ describe('consumeLastAssistantPersistId(per-turn 费用挂载的目标消息追�
 });
 
 describe('onTurnErrorEvent — terminal error 持久化', () => {
+  it.each(['turn_no_event_timeout', 'bridge_turn_no_event_timeout', 'turn-failed'])(
+    'persists bounded watchdog diagnostics only for stall errors (%s)', async (reason) => {
+      const data = {
+        message: 'interrupted', reason, turnStallMs: 2700000, msSinceLastEvent: 2700004,
+        lastEventType: 'status', activeToolCount: 8,
+        activeToolIds: ['call_1', 'sk-syntheticexample', '/private/file', 'x'.repeat(1024), 'call_5', 'call_6'],
+        toolInput: 'private prompt',
+      };
+      if (reason === 'bridge_turn_no_event_timeout') {
+        const row = captureDeferredTurnError(SESSION, data)!;
+        data.activeToolIds[0] = 'new turn';
+        persistDeferredTurnError(SESSION, row);
+      } else {
+        onTurnErrorEvent(SESSION, data);
+      }
+      await flushWrites();
+      const [, body] = vi.mocked(createMessage).mock.calls[0];
+      expect(body.content).toEqual(reason === 'turn-failed' ? { message: data.message, reason } : {
+        message: data.message, reason, turnStallMs: 2700000, msSinceLastEvent: 2700004,
+        lastEventType: 'status', activeToolCount: 8,
+        activeToolIds: ['call_1', '[REDACTED_KEY]', 'call_5'],
+      });
+    },
+  );
+
   it('persists only bounded output-limit usage for later history rendering', async () => {
     onTurnErrorEvent(SESSION, { message: 'limit', reason: 'output-limit',
       outputLimit: { outputTokens: 131072, reasoningTokens: 131064, raw: 'discard' } });

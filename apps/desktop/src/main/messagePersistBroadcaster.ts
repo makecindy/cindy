@@ -110,6 +110,12 @@ export interface MessagePersistencePorts {
   ) => void;
 }
 
+type TurnErrorData = Partial<Record<
+  | 'message' | 'reason' | 'sdkError' | 'toolLoop' | 'outputLimit' | 'reconnectHandoff'
+  | 'turnStallMs' | 'msSinceLastEvent' | 'lastEventType' | 'activeToolCount' | 'activeToolIds',
+  unknown
+>>;
+
 export interface DeferredTurnErrorRow {
   content: Record<string, unknown>;
   agentMeta: AgentMeta | null;
@@ -3345,17 +3351,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
 
   function onTurnErrorEvent(
     sessionId: string,
-    data:
-      | {
-          message?: unknown;
-          reason?: unknown;
-          sdkError?: unknown;
-          toolLoop?: unknown;
-          outputLimit?: unknown;
-          reconnectHandoff?: unknown;
-        }
-      | null
-      | undefined,
+    data: TurnErrorData | null | undefined,
     agentMeta: AgentMeta | null = null,
     reservedPersistId?: string,
   ): string | undefined {
@@ -3419,13 +3415,10 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     return persistId;
   }
 
-  /** error 行 content：{ message, reason?, sdkError?, toolLoop?, providerId? }，在入队前同步取值。 */
+  /** 在入队前同步捕获错误内容及适用于该原因的诊断字段。 */
   function buildTurnErrorContent(
     sessionId: string,
-    data:
-      | { reason?: unknown; sdkError?: unknown; toolLoop?: unknown; outputLimit?: unknown; reconnectHandoff?: unknown }
-      | null
-      | undefined,
+    data: TurnErrorData | null | undefined,
     message: string,
   ): Record<string, unknown> {
     const content: Record<string, unknown> = { message };
@@ -3435,6 +3428,23 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     }
     if (data?.reason === 'codex_reconnect_stalled' && (data.reconnectHandoff === 'disabled' || data.reconnectHandoff === 'exhausted')) {
       content.reconnectHandoff = data.reconnectHandoff;
+    }
+    if (data?.reason === 'turn_no_event_timeout' || data?.reason === 'bridge_turn_no_event_timeout') {
+      for (const key of ['turnStallMs', 'msSinceLastEvent', 'activeToolCount'] as const) {
+        const value = data[key];
+        if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) content[key] = value;
+      }
+      const eventType = data.lastEventType;
+      if (typeof eventType === 'string' && eventType.length <= 64 && /^[a-z][a-z0-9_]*$/.test(eventType)) {
+        content.lastEventType = redactSensitiveText(eventType);
+      }
+      if (Array.isArray(data.activeToolIds)) {
+        // 与 watchdog 的五个样本对齐。只收标识符，整项丢弃命令、路径或超长输入。
+        const ids = data.activeToolIds.slice(0, 5)
+          .filter((id): id is string => typeof id === 'string' && id.length <= 256 && /^[A-Za-z0-9_:.|-]+$/.test(id))
+          .map(redactSensitiveText);
+        if (ids.length) content.activeToolIds = ids;
+      }
     }
     const toolLoop = parseToolLoopErrorDetails(data?.toolLoop);
     const outputLimit = parseOutputLimitDetails(data?.outputLimit);
@@ -3528,16 +3538,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   /** 在失败那一轮里(错误到达时)同步调用，取好补落要用的 error 行；没有错误文案时返回 null。 */
   function captureDeferredTurnError(
     sessionId: string,
-    data:
-      | {
-          message?: unknown;
-          reason?: unknown;
-          sdkError?: unknown;
-          toolLoop?: unknown;
-          outputLimit?: unknown;
-        }
-      | null
-      | undefined,
+    data: TurnErrorData | null | undefined,
     agentMeta: AgentMeta | null = null,
   ): DeferredTurnErrorRow | null {
     const message = typeof data?.message === 'string' ? redactSensitiveText(data.message) : '';
