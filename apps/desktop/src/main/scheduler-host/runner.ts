@@ -3736,27 +3736,29 @@ export class MakerScheduleRunner implements ScheduleRunner {
           await this.applyQueuedHeartbeatRouting(schedule, live, routingBaseline, preparedPiRoute);
           assertScheduledBillingAvailable(live, this.runtime.billingWaitMessage);
         } catch (err) {
+          const routeDeferred = err instanceof ScheduledFireDeferredError;
           if (
+            routeDeferred ||
             err instanceof QueuedRouteDisabledError ||
             err instanceof QueuedPiRouteSyncError ||
             err instanceof QueuedCodexThreadIdentityMismatchError ||
             err instanceof QueuedModelSwitchRebuildRequiredError
           ) {
-            // 停用轴拒绝、Pi 原生同步失败、Codex thread/store 错配、Codex context Host
-            // 需要重建都不能放行这次
-            // 新付费调用。此刻仍在 vendor dispatch 之前 —— 取消派发并让 run 以
-            // 明确错误失败收口(不含 abort 字样 ⇒ 引擎按 failed 记录)。
+            // 路由失败或 Host 顺延发生在 vendor dispatch 之前，必须取消这次发送。
+            // 保留原异常，让引擎区分失败和顺延。
             failAfterAccept(err);
             failDispatch(err);
             blockAcceptedDispatch(
               live,
-              err instanceof QueuedPiRouteSyncError
-                ? 'Pi route sync failed'
-                : err instanceof QueuedCodexThreadIdentityMismatchError
-                  ? 'Codex thread provider identity mismatch'
-                  : err instanceof QueuedModelSwitchRebuildRequiredError
-                    ? 'model switch requires session rebuild'
-                    : 'route disabled',
+              routeDeferred
+                ? 'scheduled route deferred'
+                : err instanceof QueuedPiRouteSyncError
+                  ? 'Pi route sync failed'
+                  : err instanceof QueuedCodexThreadIdentityMismatchError
+                    ? 'Codex thread provider identity mismatch'
+                    : err instanceof QueuedModelSwitchRebuildRequiredError
+                      ? 'model switch requires session rebuild'
+                      : 'route disabled',
             );
             return;
           }

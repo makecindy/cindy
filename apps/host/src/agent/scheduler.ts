@@ -50,7 +50,7 @@ export interface HostSchedulerPorts extends TaskPorts {
   publish(event: SchedulerEvent): void;
   logger: SchedulerHostStartDeps['logger'];
   quietArchive: Omit<Parameters<typeof createHostQuietRunArchive>[0], 'assertOwner'>;
-  schedulerQueue: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['schedulerQueue']>;
+  schedulerQueue(): NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['schedulerQueue']>;
   modelGroupStart: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['modelGroupStart']>;
   applyPiModelSelectionUnderLock(assertWritable: () => void, ...args: Parameters<ApplyPiModelSelection>): ReturnType<ApplyPiModelSelection>;
   readAutoReviewHistory: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['readAutoReviewHistory']>;
@@ -156,7 +156,9 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
               throw error;
             }
           },
-          schedulerQueue: ports.schedulerQueue,
+          // Profile release rebuilds the input runtime. A later fire must not
+          // retain the coordinator or callback registry from before the hold.
+          get schedulerQueue() { return ports.schedulerQueue(); },
           notifier,
           projectForNewTask,
           bootstrapSession: (...args) => {

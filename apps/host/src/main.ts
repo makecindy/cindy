@@ -1706,7 +1706,7 @@ const hostScheduler = createHostScheduler({
         snoozedAt: null, snoozedUntil: null },
     }),
   },
-  schedulerQueue: inputQueue.schedulerQueue(),
+  schedulerQueue: inputQueue.schedulerQueue,
   agents: () => agentGraph?.agents ?? [],
   async listProviders() {
     return (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers;

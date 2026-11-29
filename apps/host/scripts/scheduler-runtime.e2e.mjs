@@ -28,7 +28,11 @@ import { applyHostNewMakerDraftPref, resetHostDraftPreferencesReadCacheForTest }
 import { hostRuntimeLayout } from '../src/runtime-layout.mjs';
 import { openOwnerDatabase } from '../../desktop/src/main/localDb/startupCore.ts';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
-import { getPersistedInputClientIds } from '../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
+import {
+  getPersistedInputClientIds,
+  loadAgentInputQueueSnapshotState,
+  saveAgentInputQueueSnapshot,
+} from '../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
 import { setCurrentDbClient, clearCurrentDbClient, getCurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.ts';
 import { commitVolatileAppSession, getActiveAppSession } from '../../desktop/src/main/appSessionState.ts';
 import { createSchedulerHost } from '../../desktop/src/main/scheduler-host/index.ts';
@@ -140,6 +144,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   // Agent underneath the runner is replaced, so the test runs in CI without an engine or account.
   const storage = new OwnerSessionStorage({ db: () => database });
   const sent = [];
+  let nativeCompletionBarrier;
   const bootstrapped = [];
   const nativeStarts = [];
   const fixtureAgent = agentKind => ({
@@ -166,6 +171,10 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
               wake = null;
             }
             if (!pending.shift()) continue;
+            if (nativeCompletionBarrier?.sessionId === opts.sessionId) {
+              scheduleEvents.emit('event', { type: 'fixture-native-busy', sessionId: opts.sessionId });
+              await nativeCompletionBarrier.resume.promise;
+            }
             yield { type: 'text', source: agentKind, data: { text: 'scheduled result', isFinal: true } };
             yield { type: 'done', source: agentKind, data: { result: 'scheduled result' } };
           }
@@ -186,6 +195,8 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   queue = createInputQueue({ getMaker: () => maker, getOwner: getCurrentDbClientSnapshot,
     resumeInterruptedScheduleRun: (id, enqueue) => hostScheduler.resumeInterruptedScheduleRun(id, enqueue),
     getPersistedClientIds: getPersistedInputClientIds,
+    loadQueueSnapshot: loadAgentInputQueueSnapshotState,
+    persistQueueSnapshot: saveAgentInputQueueSnapshot,
     async readSession(id) {
       const meta = await storage.get(id);
       if (!meta) throw new Error('Scheduled fixture task is missing');
@@ -228,7 +239,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   const groupPreparations = [];
   hostScheduler = createHostScheduler({
     readyWaitMs: 50,
-    schedulerQueue: queue.schedulerQueue(),
+    schedulerQueue: queue.schedulerQueue,
     scriptBroker: new SchedulerScriptCapabilityBroker({}, {
       findTrustedXdGhostForScript: unexpected, getGhostCardService: unexpected,
       getGhostPipeDispatcher: unexpected, tryGetOrcaCollabService: unexpected,
@@ -266,7 +277,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
         holdAfterClaimRead--;
         if (holdAfterClaimRead === 0) hold = 'HOST_PROFILE_IN_USE_BY_DESKTOP: availability edge';
       }
-      return hold;
+      return hold ?? queue?.profileHoldReason() ?? null;
     }, listProviders: async () => { providerReads++; return providers; }, agents: () => ['claude-code', 'codex', 'pi'],
     quietArchive: {
       lastUserActionAt: id => queue.schedulerQueue().getLastUserActionAt(id),
@@ -710,13 +721,14 @@ setInterval(() => {}, 1000);
     .get('[Schedule] Availability hold timer').n, 0);
   await invoke('delete', availabilityOnce.id);
   // A bound Once must defer without stamping activity or reporting failure
-  // when Desktop takes the profile during lock acquisition or live Pi preparation.
-  for (const boundary of ['send-lock', 'live-pi']) {
+  // when Desktop takes the profile during lock acquisition or Pi preparation,
+  // including a queued run whose coordinator is rebuilt on profile release.
+  for (const boundary of ['send-lock', 'live-pi', 'queued-pi']) {
     const targetId = `bound-pi-hold-${boundary}`;
     await storage.create({ id: targetId, title: targetId, agentKind: 'pi',
       model: 'fixture-model', providerId: 'fixture-source', workDir: profile,
       sdkSessionId: `fixture-native-${targetId}` });
-    if (boundary === 'live-pi') {
+    if (boundary !== 'send-lock') {
       await maker.createSession({ id: targetId, agentKind: 'pi',
         model: 'fixture-model', providerId: 'fixture-source', workDir: profile });
       assert.ok(maker.getSession(targetId), 'Pi runtime must be live before the fire');
@@ -725,7 +737,7 @@ setInterval(() => {}, 1000);
     const releaseLock = boundary === 'send-lock' ? await acquireSendToSessionLock(targetId) : () => {};
     const firstLockEntry = sendToSessionLocks.get(targetId);
     const piTransactionsBeforeHold = piTransactions;
-    const sendsBeforeHold = sent.length;
+    let sendsBeforeHold = sent.length;
     const readTask = opened.db.prepare('SELECT * FROM sessions WHERE id = ?');
     const updateRun = engine.storage.updateRun.bind(engine.storage);
     const heldRunUpdates = [];
@@ -741,20 +753,39 @@ setInterval(() => {}, 1000);
         if (match(event)) return event;
       }
     };
-    let plan;
     let lockReleased = false;
     try {
-      plan = await invoke('create', { ...input, name: `Bound Pi hold at ${boundary}`,
+      if (boundary === 'queued-pi') {
+        nativeCompletionBarrier = { sessionId: targetId, resume: Promise.withResolvers() };
+        await queue.enqueue(targetId, { clientId: 'hold-fixture-busy-turn', text: 'fixture busy turn' }, undefined, {});
+        await nextEvent(e => e.type === 'fixture-native-busy' && e.sessionId === targetId);
+        assert.ok(queue.isTurnRunning(targetId));
+        sendsBeforeHold = sent.length;
+      }
+      const plan = await invoke('create', { ...input, name: `Bound Pi hold at ${boundary}`,
         prompt: `only dispatch after release at ${boundary}`, agentKind: 'pi', targetSessionId: targetId,
         manual: false, recurring: false, intervalMs: 150 });
       const fired = await nextEvent(e => e.scheduleId === plan.id && e.type === 'fired');
+      let oldClientId;
       if (boundary === 'send-lock') {
         while (sendToSessionLocks.get(targetId) === firstLockEntry) await delay(10, undefined, { signal });
       } else {
+        if (boundary === 'queued-pi') {
+          while (!oldClientId) {
+            oldClientId = queue.projection(targetId).pendingQueue
+              .find(item => item.origin?.runId === fired.runId)?.clientId;
+            if (!oldClientId) await delay(10, undefined, { signal });
+          }
+          assert.ok(queue.schedulerQueue().isPromptTracked(targetId, oldClientId));
+          nativeCompletionBarrier.resume.resolve();
+          nativeCompletionBarrier = undefined;
+        }
         await nextEvent(e => e.type === 'fixture-pi-preparing' && e.sessionId === targetId);
+        if (boundary === 'queued-pi') await queue.drainHistories();
       }
       const taskBefore = readTask.get(targetId);
       hold = `HOST_PROFILE_IN_USE_BY_DESKTOP: ${boundary}`;
+      if (boundary === 'queued-pi') queue.holdForDesktop(hold);
       releaseLock();
       lockReleased = true;
       piSelectionBarrier?.resume.resolve();
@@ -775,19 +806,58 @@ setInterval(() => {}, 1000);
       assert.equal(scheduling.status, 'active');
       assert.equal(scheduling.last_fired_at, null);
       assert.ok(scheduling.next_fire_at > plan.nextFireAt, 'the Once remains scheduled after deferral');
+
+      let retried;
+      if (boundary === 'queued-pi') {
+        while (queue.schedulerQueue().isPromptTracked(targetId, oldClientId)) await delay(10, undefined, { signal });
+        assert.equal((await loadAgentInputQueueSnapshotState(targetId)).items
+          .some(item => item.clientId === oldClientId), false, 'scheduler inputs are not persisted in queue snapshots');
+        assert.equal(await queue.releaseDesktopHold(), true);
+        const projection = await queue.getProjection(targetId);
+        assert.equal(projection.pendingQueue.some(item => item.clientId === oldClientId), false);
+        assert.equal(queue.schedulerQueue().isPromptTracked(targetId, oldClientId), false,
+          'the old input is not restored across the profile boundary');
+        hold = null;
+        piSelectionBarrier = undefined;
+        assert.deepEqual(await invoke('list-runs', plan.id, 5), [], 'the old deferred run is gone');
+        // Advance only the scheduler clock to its persisted retry time.
+        const realNow = engine.clock.now;
+        engine.clock.now = () => Math.max(scheduling.next_fire_at, realNow());
+        try {
+          await engine.tick();
+          const retry = await nextEvent(e => e.scheduleId === plan.id && e.type === 'fired' && e.runId !== fired.runId);
+          await nextEvent(e => e.runId === retry.runId && ['completed', 'failed', 'skipped', 'deferred'].includes(e.type));
+          retried = retry;
+        } finally {
+          engine.clock.now = realNow;
+        }
+        await queue.drainHistories();
+        const userMessages = opened.db.prepare(
+          "SELECT client_id AS clientId FROM messages WHERE session_id = ? AND role = 'user' AND content = ?",
+        ).all(targetId, plan.prompt);
+        assert.equal(userMessages.length, 1, 'the re-claimed prompt is persisted once');
+        assert.notEqual(userMessages[0].clientId, oldClientId);
+      } else {
+        hold = null;
+        piSelectionBarrier = undefined;
+        assert.deepEqual(await invoke('list-runs', plan.id, 5), [], 'a deferred Once has no visible run');
+        retried = await invoke('run-now', plan.id);
+      }
+      const runs = await invoke('list-runs', plan.id, 5);
+      assert.deepEqual(runs.map(run => [run.id, run.status]), [[retried.runId, 'success']],
+        `${boundary}: ${JSON.stringify(runs)}`);
+      assert.equal(sent.length, sendsBeforeHold + 1, 'the prompt is dispatched once after release');
+      await invoke('delete', plan.id);
     } finally {
       hold = null;
+      nativeCompletionBarrier?.resume.resolve();
+      nativeCompletionBarrier = undefined;
       engine.storage.updateRun = updateRun;
       if (!lockReleased) releaseLock();
       piSelectionBarrier?.resume.resolve();
       piSelectionBarrier = undefined;
       await stream.return();
     }
-    assert.deepEqual(await invoke('list-runs', plan.id, 5), [], 'a deferred Once has no visible run');
-    const retried = await invoke('run-now', plan.id);
-    assert.equal((await invoke('list-runs', plan.id, 5)).find(run => run.id === retried.runId)?.status, 'success');
-    assert.equal(sent.length, sendsBeforeHold + 1, 'the prompt is dispatched once after release');
-    await invoke('delete', plan.id);
   }
   await queue.drainHistories();
   await queue.dispose();
