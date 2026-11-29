@@ -233,6 +233,7 @@ import { findInstalledGhostByInstanceId, installedGhostStoragePart } from '../..
 import { filterGhostsForWorkdir, useWorkdirDisabledGhostIds } from '@/cindy-brain/ghostWorkdirFilter';
 import { pluginSuggestionComposerText } from '@/features/cc-agent/pluginHomeSuggestions';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
+import { getSessionUltracode, setSessionUltracode, subscribeSessionUltracode } from '@/state/sessionUltracode';
 import { useRemoteComposerGhosts } from '@/cindy-brain/useRemoteComposerGhosts';
 import { projectGhostComposerEntries, type GhostCommandSource } from '../../../shared/ghostComposer';
 import {
@@ -569,6 +570,8 @@ interface ChatInputProps {
       pastedTextRanges?: PastedTextRange[];
       /** Exact local display ranges for slash commands confirmed by this composer. */
       slashCommandRanges?: SlashCommandRange[];
+      /** Session-scoped Claude Code ultracode orchestration. */
+      ultracode?: boolean;
       /**
        * New Maker 会异步创建会话并自己清理草稿，onSend 为保留编辑器
        * 始终返回 false。它在消息真正移交给新会话后调本回调，与
@@ -1836,6 +1839,12 @@ export function ChatInput({
     setPendingRemoteSwitch(null);
     setRemoteSwitchInFlight(false);
   }, [sessionId]);
+
+  const ultracode = useSyncExternalStore(
+    subscribeSessionUltracode,
+    () => getSessionUltracode(sessionId),
+    () => false,
+  );
 
   // Only a new draft inherits application defaults. A missing existing-task
   // snapshot must never become an implicit model switch on the next send.
@@ -6604,6 +6613,7 @@ export function ChatInput({
               ...(agentReferences.length > 0 ? { agentReferences } : {}),
               ...(pastedTextRanges.length > 0 ? { pastedTextRanges } : {}),
               slashCommandRanges,
+              ...(ultracode && currentModelAgentKind === 'claude-code' ? { ultracode: true } : {}),
               ...(usedGhost ? { onAccepted: markRecentPluginUsage } : {}),
               ...(onRemoteOptimisticFailure ? { onRemoteOptimisticFailure } : {}),
               onDeferredAccepted,
@@ -10240,6 +10250,24 @@ export function ChatInput({
                     fastMode={composerSelection.display.fastMode}
                     currentSelection={sessionId && runtimeAgentKind ? composerSelection.current : undefined}
                     onFastModeChange={handleFastModeChange}
+                    ultracode={ultracode && currentModelAgentKind === 'claude-code'}
+                    onUltracodeChange={async (enabled) => {
+                      if (settingsLocked || currentModelAgentKind !== 'claude-code') return false;
+                      if (sessionId) {
+                        try {
+                          const api = deviceLinkDeviceId
+                            ? makerApiForDevice(deviceLinkDeviceId)
+                            : window.electronAPI.maker;
+                          await api.setUltracode?.(sessionId, enabled);
+                        } catch (err) {
+                          log.warn('setUltracode failed:', err);
+                          return false;
+                        }
+                        if (!isSessionScopeCurrent(sessionId, currentSessionIdRef.current)) return false;
+                      }
+                      setSessionUltracode(sessionId, enabled);
+                      return true;
+                    }}
                     thinkingEnabled={
                       currentModelAgentKind && effectiveSourceId
                         ? (modelMemory?.getThinking?.(

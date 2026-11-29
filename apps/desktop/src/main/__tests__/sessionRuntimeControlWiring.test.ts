@@ -2247,4 +2247,30 @@ describe('Desktop recovery assembly ordering and fences', () => {
     const cancelled = new AbortController(); cancelled.abort();
     expect(await deps.replayUserMessage('s', 'continue', undefined, { signal: cancelled.signal })).toEqual({ accepted: false });
   });
+
+  // Unit: createSetSessionUltracode routes boolean toggle only to claude-code sessions and rejects invalid args.
+  // Coverage gap: new SET_ULTRACODE main handler had no wiring test.
+  // Minimal failing input: non-boolean enabled or non-claude-code session; tier: unit.
+  it('wires SET_ULTRACODE only for claude-code sessions and rejects invalid params', async () => {
+    const { createSetSessionUltracode } = await import('../maker-ipc/sessionRuntimeAxisSettings');
+    const setUltracode = vi.fn(async () => {});
+    let currentKind = 'claude-code';
+    const handler = createSetSessionUltracode({
+      maker: {
+        getSession: (id: string) =>
+          id === 'sess-1' ? ({ agentKind: currentKind, setUltracode } as never) : undefined,
+      },
+      assertReviewSettingsUnlocked: vi.fn(async () => {}),
+      captureSharedTaskSettingGuard: () => Object.assign(() => {}, { admit: () => {} }) as never,
+    });
+
+    await handler('sess-1', true);
+    expect(setUltracode).toHaveBeenCalledExactlyOnceWith(true);
+
+    currentKind = 'codex';
+    await handler('sess-1', false);
+    expect(setUltracode).toHaveBeenCalledTimes(1);
+
+    await expect(handler('sess-1', 'yes')).rejects.toThrow('sessionId + enabled required');
+  });
 });

@@ -15667,7 +15667,7 @@ export function buildCreateOptsForCurrentSession(
   effort: string,
   permissionMode: string,
   workingDir: string,
-  opts?: { vendorOptions?: Record<string, unknown> },
+  opts?: { vendorOptions?: Record<string, unknown>; ultracode?: boolean },
 ): AgentInputCreateOpts {
   const current = getOrCreateState(sessionId);
   const deviceLinkRemote = isRemoteSessionSticky(sessionId);
@@ -15679,6 +15679,7 @@ export function buildCreateOptsForCurrentSession(
     effort,
     permissionMode,
     fastMode: current.fastMode,
+    ...(opts?.ultracode ? { ultracode: true } : {}),
     planMode: current.planModeEnabled,
     displayReasoning: 'summarized',
     userPrompt: getUserPrompt(),
@@ -16473,6 +16474,8 @@ type SendMessageOpts = {
   /** Reuse the bubble already displayed during remote creation. */
   firstMessageIdentity?: { clientId: string; createdAt: string };
   vendorOptions?: Record<string, unknown>;
+  /** Session-scoped Claude Code ultracode orchestration. */
+  ultracode?: boolean;
   /** 本条消息正文前缀含「选中引用」编码块,渲染侧据此启用胶囊化解析。 */
   quotesEncoded?: boolean;
   agentReferences?: AgentInputReference[];

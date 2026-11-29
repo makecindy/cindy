@@ -41,6 +41,7 @@ import {
   ChevronDown,
   CircleAlert,
   Clock3,
+  Layers,
   Loader2,
   PlugZap,
   Plus,
@@ -961,6 +962,9 @@ export interface ModelSelectorBaseProps {
   fastMode?: boolean | 'ultrafast';
   /** 语义同 onEffortChange(含返回值口径)。 */
   onFastModeChange?: (enabled: boolean | 'ultrafast') => void | boolean | Promise<void | boolean>;
+  /** 会话级 Ultracode 多代理编排开关（仅 Claude Code 生效，不持久化全局）。 */
+  ultracode?: boolean;
+  onUltracodeChange?: (enabled: boolean) => void | boolean | Promise<void | boolean>;
   thinkingEnabled?: boolean;
   onThinkingChange?: (enabled: boolean) => void | boolean | Promise<void | boolean>;
   /** 非选中模型行的 effort/fast 全局预设读写器(按本机 / 被控设备隔离)。 */
@@ -1143,6 +1147,9 @@ export interface ModelSelectorContentBaseProps {
   fastMode?: boolean | 'ultrafast';
   /** 语义同 onEffortChange(含返回值口径)。 */
   onFastModeChange?: (enabled: boolean | 'ultrafast') => void | boolean | Promise<void | boolean>;
+  /** 会话级 Ultracode 多代理编排开关（仅 Claude Code 生效，不持久化全局）。 */
+  ultracode?: boolean;
+  onUltracodeChange?: (enabled: boolean) => void | boolean | Promise<void | boolean>;
   thinkingEnabled?: boolean;
   onThinkingChange?: (enabled: boolean) => void | boolean | Promise<void | boolean>;
   modelMemory?: ModelMemoryAccessors;
@@ -1428,6 +1435,8 @@ function ModelSelectorContentView({
   onEffortChange,
   fastMode = false,
   onFastModeChange,
+  ultracode = false,
+  onUltracodeChange,
   thinkingEnabled = true,
   onThinkingChange,
   modelMemory: modelMemoryProp,
@@ -3884,24 +3893,55 @@ function ModelSelectorContentView({
     />
   );
 
+  const footerUltracodeToggle = (() => {
+    if (!onUltracodeChange || !configurationEnabled || unifiedSelectionPolicy === 'official') return null;
+    if (pluginModels?.active || modelGroups?.active || pluginEngines?.active) return null;
+    if (currentAgentKind !== 'claude-code') return null;
+    return (
+      <button
+        type="button"
+        role="switch"
+        aria-checked={ultracode}
+        data-footer-ultracode-toggle
+        title={ultracode ? t('newChat.modelSelector.ultracode.onTip') : t('newChat.modelSelector.ultracode.offTip')}
+        disabled={interactionDisabled}
+        onPointerDown={(event) => event.stopPropagation()}
+        onClick={(event) => {
+          event.stopPropagation();
+          void onUltracodeChange(!ultracode);
+        }}
+        className={cn(
+          'inline-flex h-6 shrink-0 items-center gap-1 rounded-full border px-2 text-12 font-medium transition-colors',
+          ultracode
+            ? 'border-[var(--text-primary)] bg-[var(--surface-hover)] text-[var(--text-primary)]'
+            : 'border-[var(--model-dropdown-border)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]',
+          interactionDisabled && 'cursor-not-allowed opacity-50',
+        )}
+      >
+        <Layers size={12} className="shrink-0" />
+        <span>Ultracode</span>
+      </button>
+    );
+  })();
+
   const footerEffortSlider = (() => {
     if (!configurationEnabled || unifiedSelectionPolicy === 'official') return null;
     if (pluginModels?.active || modelGroups?.active) return null;
-    if (visiblePluginEngines?.active) {
-      const activeEngine = visiblePluginEngines.engines.find((engine) =>
-        isSamePluginEngineChoice(engine, visiblePluginEngines.active),
+    if (pluginEngines?.active) {
+      const activeEngine = pluginEngines.engines.find((engine) =>
+        isSamePluginEngineChoice(engine, pluginEngines.active),
       );
       const activeRow =
         activeEngine && isPluginEngineSelectable(activeEngine)
-          ? pluginEngineModelRows(activeEngine, visiblePluginEngines.active.modelId).find(
-              (row) => row.id === visiblePluginEngines.active?.modelId,
+          ? pluginEngineModelRows(activeEngine, pluginEngines.active.modelId).find(
+              (row) => row.id === pluginEngines.active?.modelId,
             )
           : undefined;
       if (!activeEngine || !activeRow || activeRow.efforts.length < 2) return null;
       const activeEffort = resolvePluginEngineEffort(
         activeEngine,
         activeRow.id,
-        visiblePluginEngines.active.effort,
+        pluginEngines.active.effort,
       );
       return (
         <div
@@ -3919,7 +3959,7 @@ function ModelSelectorContentView({
             labelOf={(level) => t(`effortLevels.${level}`, { defaultValue: level })}
             disabled={interactionDisabled}
             onChange={(next) => {
-              void visiblePluginEngines.onSelect({
+              void pluginEngines.onSelect({
                 providerId: activeEngine.providerId,
                 modelId: activeRow.id,
                 effort: next as PluginEngineEffort,
@@ -4591,7 +4631,7 @@ function ModelSelectorContentView({
               : {})}
           />
           {/* 「配置模型」只对本机目录与分享来的供应商展示(见 showProvidersEntry)。 */}
-          {(showProvidersEntry || footerEffortSlider) && (
+          {(showProvidersEntry || footerUltracodeToggle || footerEffortSlider) && (
             <div
               data-model-selector-footer
               className="flex min-h-[40px] shrink-0 items-center justify-between gap-3 border-t border-[var(--model-dropdown-border)] px-3.5 py-2"
@@ -4611,6 +4651,7 @@ function ModelSelectorContentView({
                   <span className="truncate">{t('newChat.modelSelector.source.connect')}</span>
                 </button>
               )}
+              {footerUltracodeToggle}
               {footerEffortSlider}
             </div>
           )}
@@ -4774,7 +4815,7 @@ function ModelSelectorContentView({
       )}
 
       {/* 「配置模型」只对本机目录与分享来的供应商展示(见 showProvidersEntry)。 */}
-      {(showProvidersEntry || footerEffortSlider) && (
+      {(showProvidersEntry || footerUltracodeToggle || footerEffortSlider) && (
         <>
           <div className="mx-1 h-px bg-[var(--model-dropdown-border)]" />
           <div
@@ -4798,6 +4839,7 @@ function ModelSelectorContentView({
                 </span>
               </button>
             )}
+            {footerUltracodeToggle}
             {footerEffortSlider}
           </div>
         </>
@@ -4905,6 +4947,8 @@ export function ModelSelector({
   onEffortChange,
   fastMode,
   onFastModeChange,
+  ultracode,
+  onUltracodeChange,
   thinkingEnabled,
   onThinkingChange,
   modelMemory,
@@ -5359,6 +5403,7 @@ export function ModelSelector({
       ? modelSupportsFastMode(triggerActiveProvider, modelId, currentAgentKind)
       : !!currentModel?.supportsFastMode;
   const triggerFastOn = triggerFastSupported ? fastMode ?? false : false;
+  const triggerUltracodeOn = Boolean(ultracode) && currentAgentKind === 'claude-code';
   // Saved partner routes have no task binding. Inspect the picker catalog once
   // it is ready, preserving the saved identity when its source disconnects.
   const canCheckSavedSource = checkSavedSource && !deviceId && !localModelLoading
@@ -6069,6 +6114,15 @@ export function ModelSelector({
               )}
             />
           )}
+          {triggerUltracodeOn && showTriggerTailContent && (
+            <span
+              data-trigger-ultracode-badge
+              className="ml-1 inline-flex shrink-0 items-center gap-0.5 rounded-full bg-[var(--surface-hover)] px-1.5 py-0.5 text-10 font-medium text-[var(--text-primary)]"
+            >
+              <Layers size={10} className="shrink-0" />
+              <span>Ultracode</span>
+            </span>
+          )}
           {currentModel && remoteModelLoading && (
             <span className="ml-0.5 inline-flex shrink-0 animate-spinner text-[var(--text-tertiary)] motion-reduce:animate-none">
               <Loader2 size={dense ? 11 : 12} />
@@ -6157,6 +6211,8 @@ export function ModelSelector({
       onNavigateToProviders={onNavigateToProviders}
       configurationEnabled={configurationEnabled}
       fastModeConfigurable={fastModeConfigurable}
+      ultracode={ultracode}
+      onUltracodeChange={onUltracodeChange}
       providersOverride={providersOverride}
       providersOverrideState={providersOverrideState}
       {...(taskSourceProvider ? { taskSourceProvider } : {})}

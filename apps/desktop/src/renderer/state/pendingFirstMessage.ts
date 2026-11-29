@@ -59,6 +59,8 @@ export interface PendingPayload {
   agentReferences?: AgentInputReference[];
   pastedTextRanges?: PastedTextRange[];
   slashCommandRanges?: SlashCommandRange[];
+  /** Session-scoped Claude Code ultracode orchestration. */
+  ultracode?: boolean;
   /** 非空 = 发首轮之前先在被控端开协同(见 PendingRemoteCollab)。 */
   remoteCollab?: PendingRemoteCollab;
   /** 本机 Worker 已创建但尚未派单；首条消息 accepted 后再派。 */

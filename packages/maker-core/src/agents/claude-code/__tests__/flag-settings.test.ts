@@ -138,4 +138,13 @@ describe('buildClaudeFlagSettings', () => {
       'incident-response': 'off',
     });
   });
+
+  // Unit: ultracode is only emitted into Claude flag settings when explicitly enabled.
+  // Coverage gap: new ultracode session-scoped flag had no test coverage.
+  // Minimal failing input: { showThinkingSummaries: false, fastMode: false, ultracode: true }; tier: unit.
+  it('emits ultracode: true only when enabled and omits it otherwise', () => {
+    expect(buildClaudeFlagSettings({ showThinkingSummaries: false, fastMode: false, ultracode: true }).ultracode).toBe(true);
+    expect('ultracode' in buildClaudeFlagSettings({ showThinkingSummaries: false, fastMode: false, ultracode: false })).toBe(false);
+    expect('ultracode' in buildClaudeFlagSettings({ showThinkingSummaries: false, fastMode: false })).toBe(false);
+  });
 });

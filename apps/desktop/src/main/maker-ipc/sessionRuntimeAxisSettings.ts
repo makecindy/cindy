@@ -500,6 +500,27 @@ export function createSetSessionThinkingEnabled(ports: {
   };
 }
 
+/** register.ts's SET_ULTRACODE handler body, after its sender check. */
+export function createSetSessionUltracode(ports: {
+  maker: Pick<Maker, 'getSession'>;
+  assertReviewSettingsUnlocked: (sessionId: string, sendLockHeld?: boolean) => Promise<void>;
+  captureSharedTaskSettingGuard: (sessionId: string) => ReturnType<typeof createSharedTaskSettingGuard>;
+}) {
+  const { maker, assertReviewSettingsUnlocked, captureSharedTaskSettingGuard } = ports;
+  return async (sessionId: unknown, enabled: unknown) => {
+    if (typeof sessionId !== 'string' || typeof enabled !== 'boolean') {
+      throwIpcError('INVALID_PARAMS', 'sessionId + enabled required');
+    }
+    const assertSharedTaskCurrent = captureSharedTaskSettingGuard(sessionId);
+    await assertReviewSettingsUnlocked(sessionId);
+    assertSharedTaskCurrent();
+    const sess = maker.getSession(sessionId);
+    if (!sess || sess.agentKind !== 'claude-code') return;
+    assertSharedTaskCurrent.admit();
+    await sess.setUltracode?.(enabled);
+  };
+}
+
 /** register.ts's SET_FAST_MODE handler body, after its sender check. */
 export function createSetSessionFastMode(ports: {
   readSessionRuntimeProfiles: ReturnType<typeof createReadSessionRuntimeProfiles>;

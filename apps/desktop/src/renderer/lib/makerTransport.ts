@@ -190,6 +190,7 @@ export interface RoutableMaker {
   setEffort: FullMaker['setEffort'];
   setPermissionMode: FullMaker['setPermissionMode'];
   setFastMode: FullMaker['setFastMode'];
+  setUltracode?: FullMaker['setUltracode'];
   setThinkingEnabled: FullMaker['setThinkingEnabled'];
   setPlanMode: FullMaker['setPlanMode'];
   getSessionTree: FullMaker['getSessionTree'];
@@ -303,6 +304,7 @@ function remoteMakerApi(deviceId: string): RoutableMaker {
     setEffort: t('maker:set-effort') as FullMaker['setEffort'],
     setPermissionMode: t('maker:set-permission-mode') as FullMaker['setPermissionMode'],
     setFastMode: t('maker:set-fast-mode') as FullMaker['setFastMode'],
+    setUltracode: t('maker:set-ultracode') as FullMaker['setUltracode'],
     setThinkingEnabled: t('maker:set-thinking-enabled') as FullMaker['setThinkingEnabled'],
     setPlanMode: t('maker:set-plan-mode') as FullMaker['setPlanMode'],
     getSessionTree: t('maker:get-session-tree') as FullMaker['getSessionTree'],

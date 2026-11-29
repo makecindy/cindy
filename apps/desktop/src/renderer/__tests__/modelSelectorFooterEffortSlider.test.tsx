@@ -255,4 +255,33 @@ describe('ModelSelector footer compact EffortSlider', () => {
     });
     expect(onDismiss).not.toHaveBeenCalled();
   });
+
+  // Unit: footer Ultracode toggle appears only for claude-code, isolates clicks, and toggles state.
+  // Coverage gap: new footer Ultracode toggle had no rendering/interaction tests.
+  // Minimal failing input: vendorKey='cc' vs vendorKey='codex' with onUltracodeChange; tier: unit(jsdom).
+  it('renders footer Ultracode toggle only for claude-code and toggles on click', () => {
+    const onUltracodeChange = vi.fn();
+    const { onDismiss, onParentClick } = renderSelector({
+      ultracode: false,
+      onUltracodeChange,
+    });
+    const toggle = document.querySelector('[data-footer-ultracode-toggle]') as HTMLButtonElement | null;
+    expect(toggle).toBeTruthy();
+    expect(toggle?.getAttribute('aria-checked')).toBe('false');
+
+    fireEvent.click(toggle!);
+    expect(onUltracodeChange).toHaveBeenCalledWith(true);
+    expect(onDismiss).not.toHaveBeenCalled();
+    expect(onParentClick).not.toHaveBeenCalled();
+
+    cleanup();
+    renderSelector({
+      modelId: 'gpt-5',
+      currentProviderId: 'openai',
+      vendorKey: 'codex',
+      ultracode: false,
+      onUltracodeChange,
+    });
+    expect(document.querySelector('[data-footer-ultracode-toggle]')).toBeNull();
+  });
 });

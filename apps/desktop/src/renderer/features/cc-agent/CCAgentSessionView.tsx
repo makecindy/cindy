@@ -1999,6 +1999,7 @@ function CCAgentSessionContent({
     vendorOptions?: Record<string, unknown>;
     /** 正文前缀含「选中引用」编码块——补选目录后的派发同样要携带,否则该消息持久化后渲染不出胶囊。 */
     quotesEncoded?: boolean;
+    ultracode?: boolean;
     agentReferences?: AgentInputReference[];
     pastedTextRanges?: PastedTextRange[];
     slashCommandRanges?: SlashCommandRange[];
@@ -4631,6 +4632,7 @@ function CCAgentSessionContent({
             pending.files,
             pending.mentions,
             pending.quotesEncoded ||
+              pending.ultracode ||
               pending.vendorOptions !== undefined ||
               pendingAgentReferences?.length ||
               pendingPastedTextRanges?.length ||
@@ -4640,6 +4642,7 @@ function CCAgentSessionContent({
               ? {
                   ...(pending.vendorOptions ? { vendorOptions: pending.vendorOptions } : {}),
                   ...(pending.quotesEncoded ? { quotesEncoded: true } : {}),
+                  ...(pending.ultracode ? { ultracode: true } : {}),
                   ...(pendingAgentReferences?.length
                     ? { agentReferences: pendingAgentReferences }
                     : {}),
@@ -4874,6 +4877,7 @@ function CCAgentSessionContent({
         agentReferences?: AgentInputReference[];
         pastedTextRanges?: PastedTextRange[];
         slashCommandRanges?: SlashCommandRange[];
+        ultracode?: boolean;
         onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
         onDeferredAccepted?: () => void;
         annotationBurnFailure?: 'abort';
@@ -5177,6 +5181,7 @@ function CCAgentSessionContent({
           mentions,
           ...orcaLeadVendorOptions,
           ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),
+          ...(opts?.ultracode ? { ultracode: true } : {}),
           ...(opts?.agentReferences?.length ? { agentReferences: opts.agentReferences } : {}),
           ...(opts?.pastedTextRanges?.length ? { pastedTextRanges: opts.pastedTextRanges } : {}),
           ...(opts?.slashCommandRanges !== undefined
@@ -5273,6 +5278,7 @@ function CCAgentSessionContent({
         } : opts?.onInputCreated,
         ...orcaLeadVendorOptions,
         ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),
+        ...(opts?.ultracode ? { ultracode: true } : {}),
         ...(opts?.agentReferences?.length ? { agentReferences: opts.agentReferences } : {}),
         ...(opts?.pastedTextRanges?.length ? { pastedTextRanges: opts.pastedTextRanges } : {}),
         ...(opts?.slashCommandRanges !== undefined
@@ -6026,6 +6032,7 @@ function CCAgentSessionContent({
             pending.mentions,
             creationPreview || pending.vendorOptions ||
               pending.quotesEncoded ||
+              pending.ultracode ||
               pendingAgentReferences?.length ||
               pendingPastedTextRanges?.length ||
               pendingSlashCommandRanges !== undefined
@@ -6033,6 +6040,7 @@ function CCAgentSessionContent({
                   ...(creationPreview ? { firstMessageIdentity: { clientId: creationPreview.message.clientId, createdAt: creationPreview.row.createdAt } } : {}),
                   ...(pending.vendorOptions ? { vendorOptions: pending.vendorOptions } : {}),
                   ...(pending.quotesEncoded ? { quotesEncoded: true } : {}),
+                  ...(pending.ultracode ? { ultracode: true } : {}),
                   ...(pendingAgentReferences?.length
                     ? { agentReferences: pendingAgentReferences }
                     : {}),

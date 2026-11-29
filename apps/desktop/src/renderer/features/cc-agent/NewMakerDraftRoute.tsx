@@ -1,4 +1,5 @@
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
+import { setSessionUltracode } from '@/state/sessionUltracode';
 import { isComposerAttachmentDrag } from '@/lib/composerDrop';
 import { applyAlternateDraftModel, useAlternateDraftModel } from './alternateDraftModel';
 import { useProjectInfo } from './hooks/useProjectInfo';
@@ -5715,6 +5716,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       opts?: {
         providerId?: string | null;
         quotesEncoded?: boolean;
+        ultracode?: boolean;
         agentReferences?: AgentInputReference[];
         pastedTextRanges?: PastedTextRange[];
         slashCommandRanges?: SlashCommandRange[];
@@ -6544,6 +6546,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             // 计划模式是一次性选择:随本次发送被消耗,草稿勾选同步熄灭,
             // 下一次 New Maker 不延续。
             if (effectivePlanMode) patchActivePrefs({ planMode: false });
+            if (opts?.ultracode) {
+              setSessionUltracode(newSession.id, true);
+              setSessionUltracode(null, false);
+            }
 
             // 先把真实 session 收进项目列表，让用户可以切走、再开 New Maker。
             const sendAt = new Date();
@@ -6796,6 +6802,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   {
                     firstMessageIdentity,
                     ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),
+                    ...(opts?.ultracode ? { ultracode: true } : {}),
                     ...(opts?.agentReferences?.length
                       ? { agentReferences: rebaseRanges(opts.agentReferences) }
                       : {}),
@@ -6867,6 +6874,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           }
           // 计划模式是一次性选择:随本次发送被消耗,草稿勾选同步熄灭。
           if (effectivePlanMode) patchActivePrefs({ planMode: false });
+          if (opts?.ultracode) {
+            setSessionUltracode(newSession.id, true);
+            setSessionUltracode(null, false);
+          }
           // 本机/SSH 首条在下面直接 sendMessage,createOpts 读 chat store 的
           // planModeEnabled / remoteHostId —— ensureInitialMessages 的行水合是异步的,
           // 必须先确定性 seed store,否则勾了计划模式的首条可能以 planMode:false 发出,
@@ -6997,6 +7008,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 files: rehydratedFiles,
                 mentions,
                 ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),
+                ...(opts?.ultracode ? { ultracode: true } : {}),
                 ...(opts?.agentReferences?.length ? { agentReferences: opts.agentReferences } : {}),
                 ...(opts?.pastedTextRanges?.length
                   ? { pastedTextRanges: opts.pastedTextRanges }
@@ -7038,6 +7050,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               mentions,
               {
                 ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),
+                ...(opts?.ultracode ? { ultracode: true } : {}),
                 ...(opts?.agentReferences?.length
                   ? { agentReferences: rebaseRanges(opts.agentReferences) }
                   : {}),

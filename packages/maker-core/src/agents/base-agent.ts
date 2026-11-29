@@ -2197,6 +2197,8 @@ export interface StartSessionOptions {
    * Undefined means do not override the agent/server default.
    */
   fastMode?: boolean | 'ultrafast';
+  /** Enable Claude Code session-scoped ultracode (standing dynamic-workflow orchestration). */
+  ultracode?: boolean;
   /** Trusted host restriction for this subscription run, including live policy changes. */
   fastModePolicy?: import('./shared/fast-mode-policy.js').FastModePolicy;
   /**
@@ -2995,6 +2997,8 @@ export interface AgentSessionHandle {
 
   /** 运行时切换 Fast mode；不支持的 agent 不实现。 */
   setFastMode?(enabled: boolean | 'ultrafast'): Promise<void>;
+  /** Toggle Claude Code session-scoped ultracode mode. */
+  setUltracode?(enabled: boolean): Promise<void>;
   /** Pi thinking-toggle 模型：运行时开关思考。 */
   setThinkingEnabled?(enabled: boolean): Promise<void>;
 
@@ -3024,6 +3028,8 @@ export interface AgentSessionHandle {
 
   /** 当前 maker 进程内记录的 Fast mode 状态；不支持的 agent 不实现。 */
   getFastMode?(): boolean | 'ultrafast';
+  /** Read current session-scoped ultracode state. */
+  getUltracode?(): boolean;
   /** 当前 maker 进程内记录的思考强度；固定强度模型可返回 null。 */
   getEffort?(): Effort | null;
 

@@ -552,16 +552,23 @@ async function applyClaudeEffortFlagSettings(
   q: Query,
   effort: ClaudeSdkEffort,
   maxFallback: Exclude<ClaudeSdkEffort, 'max'>,
+  keepUltracode = false,
 ): Promise<ClaudeSdkEffort> {
   // Claude Code 2.1.219 accepts session-scoped `max` through apply_flag_settings.
-  // Only an explicit effort-level rejection is compatibility evidence; transport
-  // and process failures must keep their original failure semantics.
+  // An effortLevel change without `ultracode` turns ultracode off (SDK contract),
+  // so preserve `ultracode: true` when it is active for this session.
   try {
-    await q.applyFlagSettings({ effortLevel: effort } as Settings);
+    await q.applyFlagSettings({
+      effortLevel: effort,
+      ...(keepUltracode ? { ultracode: true } : {}),
+    } as Settings);
     return effort;
   } catch (error) {
     if (effort !== 'max' || !isUnsupportedClaudeEffortError(error)) throw error;
-    await q.applyFlagSettings({ effortLevel: maxFallback } as Settings);
+    await q.applyFlagSettings({
+      effortLevel: maxFallback,
+      ...(keepUltracode ? { ultracode: true } : {}),
+    } as Settings);
     return maxFallback;
   }
 }
@@ -3032,6 +3039,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         // agent 层不重复硬判(规则 9:确定性逻辑就近,但 fast 的最终门槛是二进制 + 配置门控)。
         fastMode: opts.fastModePolicy?.isAllowed() === false ? false : mutableFastMode,
         fastModeAllowed: opts.fastModePolicy?.isRequestAllowed?.() ?? opts.fastModePolicy?.isAllowed(),
+        ultracode: !reviewMode && mutableUltracode,
         botSkillPolicy: reviewMode ? undefined : isolatedBotProfile(opts.botRuntimeProfile)?.skillPolicy,
         capabilityRouting: reviewMode ? undefined : capabilityRouting,
       });
@@ -3332,6 +3340,7 @@ export class ClaudeCodeAgent extends BaseAgent {
     // Fast 模式运行时态:启动取 opts.fastMode 快照,setFastMode 覆盖。buildSettings 每次读最新值;
     // host 只在「该 model 支持 + 走官方供应商」时才传 true(renderer 配置门控),agent 忠实消费。
     let mutableFastMode = opts.fastMode === true && opts.fastModePolicy?.isAllowed() !== false;
+    let mutableUltracode = !reviewMode && opts.ultracode === true;
     // 附加只读引用目录: 启动时取 opts.extraDirs 快照, setExtraDirs 覆盖。
     // SDK additionalDirectories 在 Query 创建时冻结;代际不一致时下一次 send
     // 走 rewind 同款 resume+fork 重建,下一 turn 生效,不用 fresh:true。
@@ -6582,6 +6591,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         providerId: mutableProviderId,
         effort: mutableEffort,
         fastMode: mutableFastMode,
+        ultracode: mutableUltracode,
         sdkPermissionMode: currentTurnSdkPermissionMode(),
       };
       // 只有真正重放一个 turn 时才登记 turn 状态;idle 重建(无 replay)绝不能置
@@ -6692,6 +6702,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       providerId: string | null;
       effort: Effort;
       fastMode: boolean;
+      ultracode: boolean;
       sdkPermissionMode: SdkPermissionMode;
     };
     /**
@@ -6703,7 +6714,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       const sdkEffort = getSdkEffortForModel(model, effort, providerId);
       if (!sdkEffort) return;
       const appliedEffort = await applyClaudeEffortFlagSettings(
-        q, sdkEffort, getSdkMaxEffortFallbackForModel(model, providerId),
+        q, sdkEffort, getSdkMaxEffortFallbackForModel(model, providerId), mutableUltracode,
       );
       log.debug('applied route effort', { model, effort, sdk: appliedEffort, downgraded: appliedEffort !== sdkEffort });
     }
@@ -6757,6 +6768,17 @@ export class ClaudeCodeAgent extends BaseAgent {
           }
           snapshot.fastMode = targetFastMode;
         }
+        if (mutableUltracode !== snapshot.ultracode) {
+          replayed = true;
+          const targetUltracode = mutableUltracode;
+          try {
+            await q.applyFlagSettings({ ultracode: targetUltracode } as Settings);
+            log.debug(`${label}: replayed setUltracode`, { ultracode: targetUltracode });
+          } catch (e) {
+            log.warn(`${label}: replay setUltracode failed`, { error: String(e) });
+          }
+          snapshot.ultracode = targetUltracode;
+        }
         const sdkMode = currentTurnSdkPermissionMode();
         if (sdkMode !== snapshot.sdkPermissionMode) {
           replayed = true;
@@ -6794,6 +6816,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           providerId: mutableProviderId,
           effort: mutableEffort,
           fastMode: mutableFastMode,
+          ultracode: mutableUltracode,
           sdkPermissionMode: currentTurnSdkPermissionMode(),
         };
         acceptingRebuiltSend = true;
@@ -7124,6 +7147,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           const snapProviderId = mutableProviderId;
           const snapEffort = mutableEffort;
           const snapFastMode = mutableFastMode;
+          const snapUltracode = mutableUltracode;
           // 用 turn-scoped 档快照 (planTurnActive + mutablePermissionMode), 不含 mutablePlanMode
           // arm 态。await buildQuery 期间到达的 setPlanMode(arm) 不会影响本 turn — arm 是下一次
           // send 的意图, 本 send 已在头部按 requestedPlanTurn 决定了自己的 SDK 档 (Codex review
@@ -7203,6 +7227,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             providerId: snapProviderId,
             effort: snapEffort,
             fastMode: snapFastMode,
+            ultracode: snapUltracode,
             sdkPermissionMode: snapSdkPermissionMode,
           };
           await replayRuntimeDrift(runtimeReplaySnapshot, 'rewind rebuild');
@@ -8166,6 +8191,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             q,
             sdkEffort,
             getSdkMaxEffortFallbackForModel(mutableModel, mutableProviderId),
+            mutableUltracode,
           );
           if (appliedEffort !== sdkEffort) {
             log.warn('setEffort: runtime rejected max; applied model-compatible fallback', {
@@ -8197,12 +8223,27 @@ export class ClaudeCodeAgent extends BaseAgent {
         mutableFastMode = enabled;
       },
 
+      async setUltracode(enabled: boolean) {
+        if (reviewMode) return;
+        const next = Boolean(enabled);
+        const isControlBlocked = controlRequestsBlocked();
+        log.debug('setUltracode', { from: mutableUltracode, to: next, controlRequestsBlocked: isControlBlocked });
+        if (!isControlBlocked) {
+          await q.applyFlagSettings({ ultracode: next } as Settings);
+        }
+        mutableUltracode = next;
+      },
+
       getEffort() {
         return mutableEffort;
       },
 
       getFastMode() {
         return mutableFastMode;
+      },
+
+      getUltracode() {
+        return mutableUltracode;
       },
 
       async setPermissionMode(newMode) {

@@ -343,6 +343,7 @@ import {
   createSetSessionEffort,
   createSetSessionFastMode,
   createSetSessionThinkingEnabled,
+  createSetSessionUltracode,
   createStagePendingUserRuntimeAxis,
   createUpdateSavedScheduledAxis,
 } from './sessionRuntimeAxisSettings.js';
@@ -24088,6 +24089,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const handleSetSessionThinkingEnabled = createSetSessionThinkingEnabled({
     maker, assertReviewSettingsUnlocked, captureSharedTaskSettingGuard,
   });
+  const handleSetSessionUltracode = createSetSessionUltracode({
+    maker, assertReviewSettingsUnlocked, captureSharedTaskSettingGuard,
+  });
 
   ipcMain.handle(MAKER_INVOKE.SET_EFFORT, async (event, sessionId: unknown, effort: unknown) => {
     // 轮 24-I3 HIGH:会话变更型 IPC 统一 sender 校验(对齐 SET_PERMISSION_MODE)——
@@ -24547,6 +24551,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]);
       }
       return handleSetSessionThinkingEnabled(sessionId, enabled);
+    },
+  );
+
+  ipcMain.handle(
+    MAKER_INVOKE.SET_ULTRACODE,
+    async (event, sessionId: unknown, enabled: unknown) => {
+      if (!isDeviceLinkInvoke()) {
+        assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]);
+      }
+      return handleSetSessionUltracode(sessionId, enabled);
     },
   );
 

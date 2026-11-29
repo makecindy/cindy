@@ -15010,6 +15010,10 @@
         "preparing": "Preparing…",
         "failed": "Switch failed",
         "usingPrevious": "This message uses {{actual}}; {{target}} is not ready."
+      },
+      "ultracode": {
+        "onTip": "Ultracode is on: multi-agent workflow orchestration for this session",
+        "offTip": "Enable Ultracode: multi-agent workflow orchestration (session-only)"
       }
     },
     "permissionSelector": {

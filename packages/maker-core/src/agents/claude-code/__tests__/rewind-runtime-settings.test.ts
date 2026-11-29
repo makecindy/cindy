@@ -207,6 +207,7 @@ async function startRewindableSession(
     idleTimeoutMs?: number;
     remoteHostId?: string;
     fastMode?: boolean;
+    ultracode?: boolean;
     fastModePolicy?: StartSessionOptions['fastModePolicy'];
     model?: string;
     effort?: Effort;
@@ -264,6 +265,7 @@ async function startRewindableSession(
     workingDir,
     permissionMode: 'acceptEdits',
     ...(options.fastMode !== undefined ? { fastMode: options.fastMode } : {}),
+    ...(options.ultracode !== undefined ? { ultracode: options.ultracode } : {}),
     ...(options.fastModePolicy ? { fastModePolicy: options.fastModePolicy } : {}),
     ...(options.remoteHostId ? { remoteHostId: options.remoteHostId } : {}),
   });
@@ -3384,5 +3386,34 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
       ).toBe(true);
     });
     expect(handle.isTurnRunning?.()).toBe(false);
+  });
+
+  // Unit: ultracode passes through initial settings and setEffort preserves active ultracode.
+  // Coverage gap: Claude Code SDK clears ultracode when effortLevel changes without ultracode:true.
+  // Minimal failing input: setUltracode(true) followed by setEffort('low'); tier: unit.
+  it('passes initial ultracode flag and preserves ultracode when effort changes', async () => {
+    const { handle: initialHandle } = await startRewindableSession({ ultracode: true });
+    expect(sdkMock.query.mock.calls[0][0].options.settings).toMatchObject({ ultracode: true });
+    expect(initialHandle.getUltracode?.()).toBe(true);
+    await initialHandle.close();
+
+    sdkMock.query.mockClear();
+    const { handle, firstQuery } = await startRewindableSession({ effort: 'medium' });
+    expect(sdkMock.query.mock.calls[0][0].options.settings).not.toHaveProperty('ultracode');
+
+    await handle.setUltracode?.(true);
+    expect(firstQuery.applyFlagSettings).toHaveBeenCalledWith({ ultracode: true });
+    expect(handle.getUltracode?.()).toBe(true);
+
+    await handle.setEffort?.('low');
+    expect(firstQuery.applyFlagSettings).toHaveBeenLastCalledWith({ effortLevel: 'low', ultracode: true });
+
+    await handle.setUltracode?.(false);
+    expect(firstQuery.applyFlagSettings).toHaveBeenLastCalledWith({ ultracode: false });
+    expect(handle.getUltracode?.()).toBe(false);
+
+    await handle.setEffort?.('high');
+    expect(firstQuery.applyFlagSettings).toHaveBeenLastCalledWith({ effortLevel: 'high' });
+    await handle.close();
   });
 });

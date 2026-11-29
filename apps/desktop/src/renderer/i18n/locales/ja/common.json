@@ -14955,6 +14955,10 @@
         "preparing": "準備中…",
         "failed": "切り替えに失敗",
         "usingPrevious": "このメッセージは {{actual}} を使用します。{{target}} はまだ準備ができていません。"
+      },
+      "ultracode": {
+        "onTip": "Ultracode is on: multi-agent workflow orchestration for this session",
+        "offTip": "Enable Ultracode: multi-agent workflow orchestration (session-only)"
       }
     },
     "permissionSelector": {

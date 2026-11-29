@@ -14955,6 +14955,10 @@
         "preparing": "正備…",
         "failed": "切換未成",
         "usingPrevious": "此則用 {{actual}}，{{target}} 尚未備"
+      },
+      "ultracode": {
+        "onTip": "已開啟 Ultracode：目前工作階段使用多代理動態編排（僅本工作階段有效）",
+        "offTip": "開啟 Ultracode：為目前工作階段啟用多代理動態編排（僅本工作階段有效）"
       }
     },
     "permissionSelector": {

@@ -14955,6 +14955,10 @@
         "preparing": "准备中…",
         "failed": "切换失败",
         "usingPrevious": "本次使用 {{actual}}，{{target}} 尚未就绪"
+      },
+      "ultracode": {
+        "onTip": "已开启 Ultracode：当前会话使用多代理动态编排（仅本会话有效）",
+        "offTip": "开启 Ultracode：为当前会话启用多代理动态编排（仅本会话有效）"
       }
     },
     "permissionSelector": {

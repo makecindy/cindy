@@ -2396,6 +2396,13 @@ export class Session {
     await this.handle.setThinkingEnabled(enabled);
   }
 
+  /** Toggle Claude Code session-scoped ultracode orchestration. */
+  async setUltracode(enabled: boolean): Promise<void> {
+    this.ensureActive();
+    if (!this.handle.setUltracode) return;
+    await this.handle.setUltracode(enabled);
+  }
+
   /** 运行时开关计划模式（capability 见 Capabilities.planMode）。 */
   async setPlanMode(enabled: boolean): Promise<void> {
     this.ensureActive();

@@ -119,6 +119,9 @@ export function readCreateSessionOpts(
   if (body.planMode !== undefined && typeof body.planMode !== 'boolean') {
     throwIpcError('INVALID_PARAMS', 'planMode must be a boolean');
   }
+  if (body.ultracode !== undefined && typeof body.ultracode !== 'boolean') {
+    throwIpcError('INVALID_PARAMS', 'ultracode must be a boolean');
+  }
   if (Array.isArray(body.extraDirs) && body.extraDirs.some((dir) =>
     typeof dir === 'string' && isLibraryExtraDirSlot(dir.trim()))) {
     throwIpcError('INVALID_PARAMS', 'extraDirs must not contain Host-owned library slots');
