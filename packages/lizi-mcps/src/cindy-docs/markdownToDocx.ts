@@ -22,6 +22,7 @@ import {
   Packer,
   PageBreak,
   Paragraph,
+  ShadingType,
   Table,
   TableRow,
   TextRun,
@@ -110,7 +111,7 @@ function inlineRuns(
           new TextRun({
             text: (token as Tokens.Codespan).text,
             font: MONO_FONT,
-            shading: { fill: theme.surface },
+            shading: { type: ShadingType.CLEAR, fill: theme.surface },
             ...style,
           }),
         );
@@ -243,7 +244,7 @@ function codeParagraphs(code: Tokens.Code, theme: DocsTheme): Paragraph[] {
             size: 20,
           }),
         ],
-        shading: { fill: theme.surface },
+        shading: { type: ShadingType.CLEAR, fill: theme.surface },
         spacing: {
           before: index === 0 ? 120 : 0,
           after: index === lines.length - 1 ? 120 : 0,

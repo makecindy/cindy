@@ -79,3 +79,48 @@ export function resolveModelSwitchContextTokens(
     : (persistedContextTokens ?? 0);
   return { contextTokensKnown, contextTokens };
 }
+
+/**
+ * Why the destructive-rebuild window gate refused a remote owner model change. Report every
+ * missing window or usage reading while keeping the first failing check as the category.
+ * Return null when the gate passes.
+ */
+export function describeModelWindowGateFailure(input: {
+  contextTokensKnown: boolean;
+  verifiedCurrentWindow: number | undefined;
+  targetContextWindow: number | undefined;
+  runtimeAgentKind: string | null | undefined;
+  model: string;
+  targetRouteProviderId: string | null | undefined;
+  rebuildLiveOrcaWorker: boolean;
+  piPreview: { action?: string; reason?: string } | null | undefined;
+}): { category: string; detail: string } | null {
+  // Claude can try the selected route with its existing native history. Missing
+  // catalog metadata is not evidence of overflow; the shared pressure planner
+  // and the existing overflow recovery handle an actual capacity problem.
+  if (input.runtimeAgentKind !== 'pi') return null;
+  const route = input.targetRouteProviderId ? `${input.targetRouteProviderId}/${input.model}` : input.model;
+  const missingChecks: { category: string; detail: string }[] = [];
+  if (!input.contextTokensKnown) {
+    missingChecks.push({ category: 'context-usage-unknown', detail: 'the task has no context usage reading' });
+  }
+  if (!input.verifiedCurrentWindow) {
+    missingChecks.push({ category: 'current-window-unverified', detail: 'the current context window could not be verified' });
+  }
+  if (!input.targetContextWindow) {
+    missingChecks.push({ category: 'target-window-unverified', detail: `target model ${route} has no verified context window` });
+  }
+  const firstMissingCheck = missingChecks[0];
+  if (firstMissingCheck) {
+    return { category: firstMissingCheck.category, detail: missingChecks.map(check => check.detail).join(', ') };
+  }
+  if (input.rebuildLiveOrcaWorker) {
+    return { category: 'orca-worker-rebuild', detail: 'a live Orca worker would have to be rebuilt' };
+  }
+  const { action, reason } = input.piPreview ?? {};
+  if (action === 'hot' || action === 'refresh') return null;
+  if (action !== 'rebuild' && action !== 'unavailable') {
+    return { category: 'pi-preview-missing', detail: `Pi reported neither a hot switch nor a refresh for ${route}` };
+  }
+  return { category: `pi-preview-${action}`, detail: reason ?? `Pi cannot switch to ${route}` };
+}
