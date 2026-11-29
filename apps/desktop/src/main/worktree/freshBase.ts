@@ -14,7 +14,8 @@
  *   3. fetch <remote> <默认分支>。超时经 gitExec timeoutMs 真正终止子进程,不会留下
  *      后台 fetch 与紧随其后的 createWorktree/acquireWorktree 争抢仓库锁;ls-remote
  *      与 fetch 共享 NET_TOTAL_BUDGET_MS 一个总预算,离线最坏回退耗时以其为上限。
- *   4. 本地存在 <remote>/<默认分支> ref → 用它作 sourceBranch;fetch 未成功时先比较
+ *   4. fetch 成功且当前本地默认分支严格领先远端时保留本地提交,否则用远端 ref;
+ *      fetch 未成功时先比较
  *      提交祖先关系,该 ref 已落后于 fallback(本地分支领先,如有未推送提交)则保留
  *      fallback,保证回退基底永远不比旧行为更旧;无该 ref 时回退 fallback。
  */
@@ -43,7 +44,7 @@ export interface FreshSourceResolution {
   /** 建 worktree 用的 sourceBranch(commit-ish,如 `refs/remotes/upstream/main`
    * 完整远端引用,避免与同名本地分支歧义;回退时为 fallback)。 */
   sourceBranch: string;
-  /** true = 基于刚 fetch 成功的远端默认分支。 */
+  /** true = 成功刷新远端默认分支。 */
   fetched: boolean;
   /** 非 fetched 时的原因,用于日志/排障。 */
   reason?: string;
@@ -141,7 +142,30 @@ export async function resolveFreshSourceBranch(
       baseRepo,
     )) !== null
   ) {
-    if (fetched) return { sourceBranch: remoteRef, fetched: true };
+    if (fetched) {
+      // 只保留当前检出的默认分支,且必须严格领先:相等、落后、分叉以及其他
+      // 工作分支仍沿用远端基线。完整本地引用避免与同名 tag 或远端引用歧义。
+      if (
+        fallback === defaultBranch &&
+        (await tryGit(['symbolic-ref', '--quiet', '--short', 'HEAD'], baseRepo)) === defaultBranch
+      ) {
+        const localRef = `refs/heads/${defaultBranch}`;
+        const localHead = await tryGit(['rev-parse', '--verify', `${localRef}^{commit}`], baseRepo);
+        const remoteHead = await tryGit(
+          ['rev-parse', '--verify', `${remoteRef}^{commit}`],
+          baseRepo,
+        );
+        if (
+          localHead &&
+          remoteHead &&
+          localHead !== remoteHead &&
+          (await tryGit(['merge-base', '--is-ancestor', remoteHead, localHead], baseRepo)) !== null
+        ) {
+          return { sourceBranch: localRef, fetched: true };
+        }
+      }
+      return { sourceBranch: remoteRef, fetched: true };
+    }
     // fetch 未成功时 remoteRef 可能陈旧:若它已是 fallback 的祖先(本地分支不落后于
     // 它,如本地 main 有未推送提交而 origin/main 较旧),用它会丢 fallback 上的提交,
     // 比旧行为还旧——此时保留 fallback。分叉或远端领先(非祖先)才值得用 stale ref。
