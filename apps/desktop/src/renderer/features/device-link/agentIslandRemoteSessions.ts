@@ -248,7 +248,7 @@ export function useAgentIslandRemoteSessionsSync(): void {
   }, [taskListMode, localSessions, remoteSessions, snoozeTick]);
 
   const visibilityContext = useMemo<SidebarVisibilityContext>(() => {
-    // filterRevision / snoozeTick 驱动重读 localStorage 筛选配置与当前时钟。
+    // filterRevision / snoozeTick 驱动重读 localStorage 筛选配置。
     void filterRevision;
     void snoozeTick;
     const ownerId = ownerStamp.dataOwnerId;
@@ -288,7 +288,7 @@ export function useAgentIslandRemoteSessionsSync(): void {
   useEffect(() => {
     const setRemoteSessions = window.electronAPI?.agentIsland?.setRemoteSessions;
     if (!setRemoteSessions) return;
-    const isHidden = createSidebarVisibilityMatcher(visibilityContext);
+    const isHidden = createSidebarVisibilityMatcher({ ...visibilityContext, now: Date.now() });
     const inputs = buildAgentIslandRemoteSessionInputs(
       remoteSessions,
       selection,
@@ -308,7 +308,11 @@ export function useAgentIslandRemoteSessionsSync(): void {
   useEffect(() => {
     const setSidebarVisibility = window.electronAPI?.agentIsland?.setSidebarVisibility;
     if (!setSidebarVisibility) return;
-    const snapshot = buildAgentIslandSidebarVisibilityInput(localSessions, visibilityContext, ownerStamp);
+    const snapshot = buildAgentIslandSidebarVisibilityInput(
+      localSessions,
+      { ...visibilityContext, now: Date.now() },
+      ownerStamp,
+    );
     const signature = JSON.stringify(snapshot);
     if (signature === lastVisibilitySignatureRef.current) return;
     lastVisibilitySignatureRef.current = signature;

@@ -40,6 +40,7 @@ import { createSessionActivityReader } from '../../maker-ipc/sessionActivityProj
 import type { AgentIslandNativeFrame } from '../MacAgentIslandNativeHost.js';
 import { markAppContentWindow } from '../../windowFocusClassifier.js';
 import type { AgentIslandService } from '../service.js';
+import type { AgentIslandSessionSidebarFacts } from '../sidebarFacts.js';
 import type { AgentIslandCompanionIdentity } from '../companionIdentity.js';
 import { setDeepLinkMainWindow, takePendingDeepLink } from '../../deepLink.js';
 import { registerSecondaryAppWindow, unregisterSecondaryAppWindow } from '../../secondaryWindowRegistry.js';
@@ -8681,17 +8682,14 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
   it('uses sidebar fallbackRules for brand-new local tasks not yet synced from renderer while exempting pinned tasks', async () => {
     const { AgentIslandService } = await import('../service.js');
     const published: AgentIslandDisplayState[] = [];
+    const playSound = vi.fn<(sound: AgentIslandSoundChoice) => boolean>(() => true);
+    let resolveChildFacts!: (facts: AgentIslandSessionSidebarFacts) => void;
+    const childFacts = new Promise<AgentIslandSessionSidebarFacts>((resolve) => {
+      resolveChildFacts = resolve;
+    });
     const readSessionSidebarFacts = vi.fn(async (sessionId: string) => {
       if (sessionId === 'new-child') {
-        return {
-          source: 'desktop',
-          title: 'Child task',
-          pinnedAt: null,
-          hasCreatedBySession: true,
-          workingDir: '/repo',
-          projectDir: '/repo',
-          companionRole: null,
-        };
+        return childFacts;
       }
       if (sessionId === 'new-pinned-child') {
         return {
@@ -8717,10 +8715,15 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
           published.push(display);
           return true;
         },
+        playSound,
         suspend: () => undefined,
       },
     });
     service.setEnabled(true);
+    service.setSoundSettings({
+      enabled: true,
+      sounds: { ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds, complete: customSound('complete.wav') },
+    });
     service.setSidebarVisibility({
       hiddenSessionIds: [],
       knownSessionIds: [],
@@ -8734,10 +8737,17 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
     service.handleAgentEvent({ sessionId: 'new-pinned-child', agentKind: 'codex' }, {
       type: 'status', source: 'codex', data: { isRunning: true, status: 'Running' },
     });
-    await Promise.resolve();
-    await Promise.resolve();
-
+    playSound.mockClear();
     service.handleAgentEvent({ sessionId: 'new-child', agentKind: 'codex' }, doneEvent());
+    expect(published.at(-1)?.sessions.map((s) => s.sessionId)).not.toContain('new-child');
+    expect(playSound).not.toHaveBeenCalledWith(customSound('complete.wav'));
+
+    resolveChildFacts({
+      source: 'desktop', title: 'Child task', pinnedAt: null, hasCreatedBySession: true,
+      workingDir: '/repo', projectDir: '/repo', companionRole: null,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
     service.handleAgentEvent({ sessionId: 'new-pinned-child', agentKind: 'codex' }, doneEvent());
 
     // Unpinned task-created session is suppressed on completion; pinned one stays visible.

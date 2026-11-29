@@ -2500,6 +2500,10 @@ export class AgentIslandService {
       return isLocalSessionHiddenByFallbackRules(facts, visibility.fallbackRules);
     }
     this.ensureSidebarFacts(sessionId);
+    // Until the persisted source/creator/pin facts arrive, a quick completion or
+    // permission request must not flash a card or play a sound. Running and
+    // ask_user_question still pass through the display state's phase exception.
+    if (this.sidebarFactsLoading.has(sessionId)) return true;
     const cached = this.metadataCache.get(sessionId);
     if (!cached) return false;
     return isLocalSessionHiddenByFallbackRules(
@@ -2522,8 +2526,10 @@ export class AgentIslandService {
     const epoch = this.sidebarFactsEpoch;
     this.sidebarFactsLoading.add(sessionId);
     void reader(sessionId)
+      .catch(() => null)
       .then((facts) => {
         if (epoch !== this.sidebarFactsEpoch || !this.state.sessions.has(sessionId)) return;
+        this.sidebarFactsLoading.delete(sessionId);
         const wasSuppressed = isAgentIslandSessionDisplaySuppressed(this.state, sessionId);
         this.sidebarFacts.set(sessionId, facts);
         const changed = this.syncSidebarVisibilityState();
@@ -2531,12 +2537,6 @@ export class AgentIslandService {
           this.baselineSoundSessionIds.add(sessionId);
         }
         if (changed) this.publish();
-      })
-      .catch(() => undefined)
-      .finally(() => {
-        if (epoch === this.sidebarFactsEpoch) {
-          this.sidebarFactsLoading.delete(sessionId);
-        }
       });
   }
 
