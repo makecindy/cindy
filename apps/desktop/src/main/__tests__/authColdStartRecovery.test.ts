@@ -171,6 +171,7 @@ return {
     vault.resources['["global","other"]'] = { realm: 'global', refreshToken: 'other-refresh' };
   },
   cancelRecovery: () => { loginFlowEpoch++; },
+  leaveColdStartRetryState: () => { coldStartRetryState = { refreshToken: 'revoked', realm: 'global', backoff: refreshBackoff }; },
   stop: stopColdStartRecovery,
   renewSavedAccount: (input) => refreshSavedResourceSession({ ...input, expectedLoginFlowEpoch: loginFlowEpoch }),
   logoutForTest: () => { stopColdStartRecovery(); authStateEpoch++; saved.session = null;
@@ -385,6 +386,10 @@ describe('saved login recovery after startup network failure', () => {
     const exchange = vi.fn(async () => ({ status: 'ok', accessToken: 'test-access', membership: { kind: 'org', id: 'original', orgId: 'org' } }));
     const logout = vi.fn(async () => {});
     Object.assign(h.authClient, { exchangeAuthorizationCode: exchange, logout });
+
+    // A revoked session ends the startup signed out but leaves its retry state behind; that must not block asking.
+    h.leaveColdStartRetryState();
+    expect(options.prepare()).toEqual(expect.any(Function));
 
     // A grant that arrives after another sign-in started is dropped without being exchanged.
     const late = options.prepare();

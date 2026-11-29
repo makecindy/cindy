@@ -32,7 +32,15 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { machineIdSync } from 'node-machine-id';
 import { writeDeviceLinkSetting } from './device-link/settings-store.desktop';
-import {readCloudGuest,cloudGuestSaved,cloudGuestAuthorization,cloudGuestFailureReason,markCloudGuestSaved,confirmCloudGuestWhenOnline,watchCloudGuestReconnect} from '@cindy/auth-client/linux-cloud';
+import {
+  cloudGuestAuthorization,
+  cloudGuestFailureReason,
+  cloudGuestSaved,
+  confirmCloudGuestWhenOnline,
+  markCloudGuestSaved,
+  readCloudGuest,
+  watchCloudGuestReconnect,
+} from '@cindy/auth-client/linux-cloud';
 import { enrollTestCloudDesktop } from './cloudDesktopTestEnrollment';
 import {
   AuthApiError,
@@ -5445,8 +5453,10 @@ function cloudGuestStore() {
  * startup recovery, guest enrollment or sign-in under way, and not a deliberate account-free session.
  */
 function cloudGuestSignedOut(): boolean {
+  // A saved session still waiting for a startup retry keeps its credential on disk (checked below). The retry state
+  // itself is left behind when a revoked session ends the startup signed out, so it must not count here.
   return !currentUser && !accessToken && !pendingAuthRealm && !enterpriseGuestSignIn && !coldStartAuthInFlight &&
-    !coldStartRetryState && !isAuthFlowBusy() && !isOwnerChangeShellPending() && !credentialStoreHealth.unavailable &&
+    !isAuthFlowBusy() && !isOwnerChangeShellPending() && !credentialStoreHealth.unavailable &&
     getActiveAppSession().mode !== 'local' &&
     isPersistedSecretAbsent(AUTH_SESSION_KEY) && isPersistedSecretAbsent(LEGACY_RESOURCE_REFRESH_TOKEN_KEY);
 }
