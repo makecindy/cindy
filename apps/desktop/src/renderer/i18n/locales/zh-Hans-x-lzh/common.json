@@ -10173,6 +10173,7 @@
         "integrity": "备份验证未成",
         "storage": "请查磁盘空间与权柄",
         "identity": "目录身分需查",
+        "conflict": "尚有未解之合并冲突",
         "failed": "回收未能毕",
         "pending": "已入队列"
       },
@@ -18055,6 +18056,7 @@
         "title": "封存差事",
         "description": "确欲封存此差事乎？封存后将自录中除去。",
         "dirtyWorktreeWarning": "此差事有文件改动尚未提交。封存时照例存之，日后可于差事中复原。",
+        "unmergedWorktreeWarning": "此差事尚有未解之 Git 合并冲突。封存时将留存该 worktree 目录以待处治，亦可勾选下项弃去未提交之改动。",
         "discardChanges": "弃未提交之改动",
         "discardWarning": "未提交之改动及新档，将不可复原。",
         "discardAndArchive": "弃而归档",
@@ -18381,6 +18383,14 @@
           "automationFailedDesc": "近番行而未成，请核设置与志。",
           "automationMultiTitle_other": "{{count}} 桩自动差事有异",
           "automationMultiDesc": "涉：{{names}}。",
+          "worktreeRecycleSingleTitle": "Worktree「{{name}}」回收已停",
+          "worktreeRecycleConflictDesc": "尚有未解之 Git 合并冲突，自动回收已停。请解冲突或留存目录。",
+          "worktreeRecycleIdentityDesc": "目录身分需查，自动回收已停。",
+          "worktreeRecycleStorageDesc": "磁盘余量或权限不足，自动回收已停。",
+          "worktreeRecycleIntegrityDesc": "备份校验未过，原目录已留存待查。",
+          "worktreeRecycleFailedDesc": "自动回收未能成事，请赴存储设置重试或留存目录。",
+          "worktreeRecycleMultiTitle_other": "{{count}} 处 worktree 回收已停",
+          "worktreeRecycleMultiDesc": "涉及：{{names}}。请赴存储设置处治。",
           "actions": {
             "reconnect": "重新连接",
             "openProviders": "前往供应商设置",
@@ -18389,7 +18399,8 @@
             "inspectAutomation": "览视",
             "viewAutomations": "览自动差事",
             "connectGithub": "连接 GitHub",
-            "openGithubPlugin": "启 GitHub 法器"
+            "openGithubPlugin": "启 GitHub 法器",
+            "openWorktreeCleanup": "前往处治"
           }
         }
       },
