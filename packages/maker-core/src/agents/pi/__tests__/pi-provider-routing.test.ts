@@ -337,10 +337,9 @@ describe("Pi provider-aware model routing", () => {
     }
   });
 
-  // #12920, unit: the existing switch tests only cover a running task. At
-  // startup an inherited Codex model missing from both Pi catalogs must fail
-  // before spawning Pi, while the same saved route may still open.
-  it('rejects an unsupported inherited model only for a new Maker task', async () => {
+  // #13899, unit: #12920 covered new tasks only. An existing task whose
+  // OpenAI model is absent and whose gateway is empty must also fail before spawn.
+  it.each([undefined, 'openai'])('rejects a missing subscription model with an empty gateway (saved source: %s)', async (providerId) => {
     const agent = new PiAgent({
       auth: {
         getState: async () => ({ authenticated: true }),
@@ -352,22 +351,35 @@ describe("Pi provider-aware model routing", () => {
       binaryPath: path.join(agentHome, 'pi'),
       logger: noopLogger,
       resolvePiAgentHome: () => agentHome,
+      resolvePiRuntimeModels: () => [],
       resolvePiNativeProviders: async () => ({
         providers: [{
           id: 'openai-codex', sourceProviderId: 'openai', name: 'OpenAI',
           baseUrl: 'http://127.0.0.1:9', api: 'openai-codex-responses',
-          models: [{ id: 'gpt-6-sol' }],
+          models: [{ id: 'gpt-6.1-sol' }],
+          modelIdAliases: { 'chatgpt/gpt-6.1-sol': 'gpt-6.1-sol' },
         }],
         env: {},
       }),
     });
-    const options = { workingDir: cwd, model: 'chatgpt/gpt-6.2-sol', providerId: 'openai' };
+    const options = { workingDir: cwd, model: 'chatgpt/gpt-6.2-sol', providerId };
 
     await expect(agent.startSession({ ...options, isNewMakerTask: async () => true }))
       .rejects.toThrow("Model 'chatgpt/gpt-6.2-sol' is unavailable in the current Pi catalog.");
     expect(captured.spawnBinaryPath).toBeUndefined();
 
-    const existing = await agent.startSession({ ...options, isNewMakerTask: async () => false });
+    await expect(agent.startSession({ ...options, isNewMakerTask: async () => false }))
+      .rejects.toThrow("Model 'chatgpt/gpt-6.2-sol' is unavailable in the current Pi catalog.");
+    expect(captured.spawnBinaryPath).toBeUndefined();
+
+    const resumeSessionId = 'saved-pi-session';
+    await expect(agent.startSession({ ...options, resumeSessionId }))
+      .rejects.toThrow("Model 'chatgpt/gpt-6.2-sol' is unavailable in the current Pi catalog.");
+    expect(captured.spawnBinaryPath).toBeUndefined();
+
+    const existing = await agent.startSession({ ...options, resumeSessionId, model: 'chatgpt/gpt-6.1-sol' });
+    expect(captured.initialProvider).toBe('openai-codex');
+    expect(captured.initialModel).toBe('gpt-6.1-sol');
     await existing.close();
   });
 

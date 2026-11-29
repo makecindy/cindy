@@ -3474,15 +3474,15 @@ export class PiAgent extends BaseAgent {
       },
     );
     const explicitlyRequestedGateway = isExplicitPiGatewayProviderId(opts.providerId);
-    // An inherited Codex model can have no entry in either of Pi's model
-    // catalogs. Pi would treat it as a custom Cindy model and send the first
-    // request without the selected subscription's provider identity.
+    // With no configured gateway models, Pi cannot launch the cindy provider
+    // at all. This also applies when an existing ChatGPT task starts a new
+    // process. Keep the stricter catalog check for new tasks with a gateway.
     if (
-      !remote && !hosted && !reviewMode && !opts.resumeSessionId &&
-      !explicitlyRequestedGateway && !nativeResolveFailed &&
+      !remote && !hosted && !reviewMode && !explicitlyRequestedGateway &&
       initialProvider === PI_PROVIDER_ID && !gatewayApiByModel.has(opts.model) &&
       authProviderId === 'openai' &&
-      await opts.isNewMakerTask?.()
+      (gatewayApiByModel.size === 0 ||
+        (!opts.resumeSessionId && !nativeResolveFailed && await opts.isNewMakerTask?.()))
     ) {
       throw new Error(`Model '${opts.model}' is unavailable in the current Pi catalog. Choose a different model for this task.`);
     }
