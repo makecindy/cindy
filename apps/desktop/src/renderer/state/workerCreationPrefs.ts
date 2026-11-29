@@ -83,7 +83,12 @@ function isPredefinedWorkerRole(role: string): boolean {
 }
 
 export function workerRoleOwnerKey(ownerId: string | null): string {
-  return JSON.stringify([ownerId]);
+  return JSON.stringify(['v2', ownerId === null ? null : window.electronAPI.workerPrefsOwnerScopeKey(ownerId)]);
+}
+
+/** Versioned account scope shared by local and remote model-selection memories. */
+export function workerModelSelectionScope(ownerId: string | null, host: string): string {
+  return JSON.stringify(['v2', ownerId === null ? null : window.electronAPI.workerPrefsOwnerScopeKey(ownerId), host]);
 }
 
 /** 当前账号的角色预设记忆；没有时返回空表。 */
@@ -203,7 +208,7 @@ export function forgetWorkerRole(
 
 /** 这台电脑上本机任务的模型路线在 modelSelectionByHost 里的 key。 */
 function localModelScope(ownerId: string | null): string {
-  return JSON.stringify([ownerId, 'local']);
+  return workerModelSelectionScope(ownerId, 'local');
 }
 
 /**
@@ -326,11 +331,66 @@ function defaultPrefs(): WorkerCreationPrefs {
   };
 }
 
+/** Re-key the one legacy localStorage document before any read or write. New
+ * entries win if a previous migration was interrupted after adding them. */
+function migrateStoredScopes<T extends Partial<WorkerCreationPrefs>>(value: T): { prefs: T; changed: boolean } {
+  let changed = false;
+  const validOwner = (owner: unknown): owner is string | null =>
+    owner === null || (typeof owner === 'string' && /^[a-f0-9]{20}$/.test(owner));
+  const keyFor = (key: string, kind: 'role' | 'model'): string | null => {
+    let parts: unknown;
+    try { parts = JSON.parse(key); } catch { return null; }
+    if (!Array.isArray(parts)) return null;
+    if (kind === 'role') {
+      if (parts.length === 2 && parts[0] === 'v2' && validOwner(parts[1])) return key;
+      if (parts.length === 1 && (parts[0] === null || typeof parts[0] === 'string')) {
+        try { return workerRoleOwnerKey(parts[0]); } catch { return null; }
+      }
+    } else {
+      if (parts.length === 3 && parts[0] === 'v2' && validOwner(parts[1])
+        && typeof parts[2] === 'string' && parts[2]) return key;
+      if (parts.length === 2 && (parts[0] === null || typeof parts[0] === 'string')
+        && typeof parts[1] === 'string' && parts[1]) {
+        try { return workerModelSelectionScope(parts[0], parts[1]); } catch { return null; }
+      }
+    }
+    return null;
+  };
+  const rekey = (raw: unknown, kind: 'role' | 'model'): Record<string, unknown> | undefined => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+    const entries = Object.entries(raw).map(([key, item]) => ({ key, item, next: keyFor(key, kind) }));
+    const result = Object.fromEntries(entries
+      .sort((a, b) => Number(a.key === a.next) - Number(b.key === b.next))
+      .flatMap(({ key, item, next }) => {
+        if (next !== key) changed = true;
+        return next === null ? [] : [[next, item]];
+      }));
+    return result;
+  };
+  const modelSelectionByHost = rekey(value.modelSelectionByHost, 'model');
+  const rawRoles = rekey(value.rolesByOwner, 'role');
+  const rolesByOwner = rawRoles && Object.fromEntries(Object.entries(rawRoles).map(([key, raw]) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return [key, raw];
+    const role = raw as Record<string, unknown>;
+    const memory = role.memory && typeof role.memory === 'object' && !Array.isArray(role.memory)
+      ? Object.fromEntries(Object.entries(role.memory).map(([name, entry]) => {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return [name, entry];
+        const item = entry as Record<string, unknown>;
+        return [name, { ...item, modelSelectionByHost: rekey(item.modelSelectionByHost, 'model') }];
+      }))
+      : role.memory;
+    return [key, { ...role, memory }];
+  }));
+  return { prefs: { ...value, ...(modelSelectionByHost ? { modelSelectionByHost } : {}),
+    ...(rolesByOwner ? { rolesByOwner } : {}) } as T, changed };
+}
+
 export function readWorkerCreationPrefs(): WorkerCreationPrefs {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return defaultPrefs();
-    const parsed = JSON.parse(raw) as Partial<WorkerCreationPrefs>;
+    const migrated = migrateStoredScopes(JSON.parse(raw) as Partial<WorkerCreationPrefs>);
+    const parsed = migrated.prefs;
     const agentPrefs = (agent: WorkerAgentKind): WorkerAgentPrefs => {
       const fallback = DEFAULT_WORKER_CREATION_PREFS[agent];
       const value = parsed[agent];
@@ -344,7 +404,7 @@ export function readWorkerCreationPrefs(): WorkerCreationPrefs {
             : null,
       };
     };
-    return {
+    const prefs: WorkerCreationPrefs = {
       lastAgent:
         parsed.lastAgent === 'claude-code'
           ? 'claude-code'
@@ -358,6 +418,11 @@ export function readWorkerCreationPrefs(): WorkerCreationPrefs {
       modelSelectionByHost: readModelSelections(parsed.modelSelectionByHost),
       ...readRolesByOwner(parsed.rolesByOwner),
     };
+    if (migrated.changed) {
+      try { window.localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs)); }
+      catch { /* Keep the readable in-memory migration if storage is temporarily unavailable. */ }
+    }
+    return prefs;
   } catch {
     return defaultPrefs();
   }
@@ -435,7 +500,7 @@ function readModelSelections(value: unknown): Record<string, WorkerModelSelectio
 
 export function writeWorkerCreationPrefs(prefs: WorkerCreationPrefs): void {
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(migrateStoredScopes(prefs).prefs));
     window.dispatchEvent(new Event(CHANGE_EVENT));
   } catch {
     // localStorage 在受限上下文中可能不可用；偏好保存是 best-effort。
@@ -464,7 +529,6 @@ export function subscribeWorkerCreationPrefs(listener: () => void): () => void {
 /** Only the current owner's local, submitted route is eligible for tool defaults. */
 export function readLocalWorkerCreationSelection(owner: string | null): WorkerCreationSelection | null {
   try {
-    const raw = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? 'null');
-    return normalizeWorkerCreationSelection(raw?.modelSelectionByHost?.[JSON.stringify([owner, 'local'])]);
+    return normalizeWorkerCreationSelection(readWorkerCreationPrefs().modelSelectionByHost?.[localModelScope(owner)]);
   } catch { return null; }
 }
