@@ -1621,6 +1621,42 @@ describe('WorkLouderCodexLightingController', () => {
     expect(dispatch).toHaveBeenCalledWith({ type: 'voice', phase: 'release' });
   });
 
+  // Unit, the production HID callback. Adjacent tests cover task focus and microphone only.
+  // A bot on either physical role must reach the renderer, with task-key focus behavior retained.
+  it('dispatches companion bindings from task and command HID presses', async () => {
+    const hidRef: { current: ((event: { key: string; act: number }) => void) | null } = {
+      current: null,
+    };
+    const sink = {
+      update: vi.fn(),
+      setAgentKeyPressHandler: vi.fn(),
+      setDeviceActivityHandler: vi.fn(),
+      setConnectionStatusHandler: vi.fn(),
+      setHidInputHandler: vi.fn((handler: typeof hidRef.current) => { hidRef.current = handler; }),
+      dispose: vi.fn(async () => undefined),
+    };
+    const activateSession = vi.fn();
+    const dispatch = vi.fn();
+    const controller = new WorkLouderCodexLightingController(sink, activateSession, undefined, dispatch);
+    const configured = settings({ deviceEnabled: true, agentSource: 'custom', singleTapAgentKeys: false });
+    configured.customAgentKeys[0] = { type: 'bot', botId: 'task-bot' };
+    configured.layout.slots.ACT06.action = { type: 'bot', botId: 'command-bot' };
+    controller.applySettings(configured);
+    controller.start();
+    await controller.resumeTaskSlots();
+    hidRef.current?.({ key: 'AG00', act: 1 });
+    hidRef.current?.({ key: 'AG00', act: 0 });
+    hidRef.current?.({ key: 'AG00', act: 1 });
+    hidRef.current?.({ key: 'ACT06', act: 1 });
+    expect(dispatch.mock.calls).toEqual([
+      [{ type: 'bot', botId: 'task-bot' }, false],
+      [{ type: 'bot', botId: 'task-bot' }, true],
+      [{ type: 'bot', botId: 'command-bot' }, true],
+    ]);
+    expect(activateSession).not.toHaveBeenCalled();
+    await controller.dispose();
+  });
+
   it('keeps empty custom slots as new-task and only fills extra keys from the catalog', async () => {
     const sink = {
       update: vi.fn(),

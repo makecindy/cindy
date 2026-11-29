@@ -21,7 +21,7 @@ const SYSTEM_FRONTMOST_COMMANDS = new Set(['composer.submit']);
 export function workLouderCodexActionWindowTarget(
   action: WorkLouderCodexRendererAction,
 ): WorkLouderCodexActionWindowTarget {
-  if (action.type === 'command' && TASK_SWITCH_COMMANDS.has(action.commandId)) {
+  if (action.type === 'bot' || (action.type === 'command' && TASK_SWITCH_COMMANDS.has(action.commandId))) {
     return 'task-switch';
   }
   if (

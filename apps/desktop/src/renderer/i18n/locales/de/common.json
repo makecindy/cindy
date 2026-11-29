@@ -8202,6 +8202,7 @@
         },
         "actions": {
           "choose": "Aktion wählen",
+          "botUnavailable": "Freund nicht verfügbar",
           "none": "Keine Aktion",
           "tasks": "Aufgaben",
           "commands": "Befehle",

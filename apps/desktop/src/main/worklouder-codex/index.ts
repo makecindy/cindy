@@ -8,6 +8,7 @@ import { createWorkLouderSdkResolver, queryWorkLouderStoreInstallRoots } from '.
 import { WindowsMicroHost, WINDOWS_MICRO_NATIVE_ENTRY } from './WindowsMicroHost.js';
 import type { WorkLouderCodexChildLike } from './WorkLouderCodexHostClient.js';
 import {
+  focusMainWindow,
   getDeepLinkMainWindow,
   openMainWindowSession,
   sendMainWindowMessage,
@@ -63,6 +64,7 @@ import {
 } from './windowReveal.js';
 import {
   activeOwnerScopeKey,
+  getActiveDataOwnerPushStamp,
   isAppSessionBoundaryPending,
   ownerScopedUserDataPath,
 } from '../appSessionState.js';
@@ -344,7 +346,17 @@ function sendWindowMessage(win: BrowserWindow, channel: string, payload: unknown
   return true;
 }
 
-function dispatchRendererAction(action: WorkLouderCodexRendererAction): void {
+function dispatchRendererAction(action: WorkLouderCodexRendererAction, focus = true): void {
+  if (action.type === 'bot') {
+    if (!currentTaskCatalogScope()) return;
+    const win = actionWindowRouter.resolve(action);
+    if (!win) return;
+    const ownerStamp = getActiveDataOwnerPushStamp();
+    if (sendWindowMessage(win, WORKLOUDER_CODEX_ACTION_CHANNEL, { ...action, ownerStamp }) && focus) {
+      focusMainWindow();
+    }
+    return;
+  }
   if (action.type === 'external-url') {
     void shell.openExternal(action.url).catch((error: unknown) => {
       log.warn('failed to open Codex Micro external action', {

@@ -8274,6 +8274,7 @@
         },
         "actions": {
           "choose": "Choisir une action",
+          "botUnavailable": "Ami indisponible",
           "none": "Aucune action",
           "tasks": "Tâches",
           "commands": "Commandes",

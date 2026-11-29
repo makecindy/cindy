@@ -2,7 +2,7 @@ import { useRightSidebarMaximizeEscape } from './useRightSidebarMaximizeEscape';
 import { toast } from '@/lib/toast';
 import { openSettingsNavigation } from '@/lib/settingsNavigation';
 import { FirstRunGuide } from '@/features/first-run-guide/FirstRunGuide';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
 import { PerformanceTrace, openPerformanceTrace } from '@/components/performance-trace/PerformanceTrace';
 import { readInstalledGhostsSnapshot } from '@/cindy-brain/useInstalledGhosts';
 import { usePluginUiWindowCandidates, PluginUiSlotControls } from '@/cindy-brain/PluginUiContributions';
@@ -143,6 +143,9 @@ import { FloatingUpdateBanner } from '@/components/sidebar/UpdateBanner';
 import { checkForUpdateWithToast } from '@/lib/checkForUpdateWithToast';
 import { createLogger } from '@/lib/logger';
 import { subscribeWorkLouderCodexAction } from '@/lib/workLouderCodexActions';
+import { botOpenRoute, canBindBotConversation } from '@/features/bots/botNavigation';
+import { withoutShadowedBots } from '@/features/bots/companionCloudPresentation';
+import { getCompanionCloudSnapshot } from '@/features/bots/companionCloudStore';
 import { cleanupLegacyGlobalKeys } from '@/lib/sessionLayoutPrefs';
 import {
   onRequestRightSidebarVisibility,
@@ -1581,8 +1584,28 @@ export function MainLayout() {
   useAppShortcut('open-terminal', openTerminalForCurrentTask);
 
   useEffect(() => {
-    return subscribeWorkLouderCodexAction((action) => {
+    let latestBotPress = 0;
+    const unsubscribe = subscribeWorkLouderCodexAction((action) => {
       if (isAppInteractionLocked()) return true;
+      if (action.type === 'bot') {
+        if (!action.ownerStamp || !isDataOwnerPushStampCurrent(action.ownerStamp)) return true;
+        const press = ++latestBotPress;
+        const owner = getDataOwnerGeneration();
+        const previousPath = currentPathRef.current;
+        void ensureBotProfilesLoaded().then(() => {
+          if (press !== latestBotPress || !isDataOwnerGenerationCurrent(owner)
+            || isAppInteractionLocked() || currentPathRef.current !== previousPath) return;
+          const bot = withoutShadowedBots(getBotProfiles(), getCompanionCloudSnapshot())
+            .find((profile) => profile.id === action.botId && canBindBotConversation(profile));
+          if (!bot) {
+            toast.error(t('settings.shortcuts.workLouderCodex.actions.botUnavailable'));
+            return;
+          }
+          const { to, state } = botOpenRoute(bot);
+          if (currentPathRef.current !== to) navigate(to, { state });
+        }).catch((error) => applicationMenuLog.warn('Work Louder companion navigation failed', error));
+        return true;
+      }
       if (action.type === 'keyboard') {
         const target =
           document.activeElement instanceof HTMLElement ? document.activeElement : document.body;
@@ -1678,7 +1701,11 @@ export function MainLayout() {
           return false;
       }
     });
-  }, [handleToggleRightSidebar, handleToggleSidebar, navigate, openTerminalForCurrentTask]);
+    return () => {
+      latestBotPress += 1;
+      unsubscribe();
+    };
+  }, [handleToggleRightSidebar, handleToggleSidebar, navigate, openTerminalForCurrentTask, t]);
 
   // ⌘W / Ctrl+W ('close-tab-or-window', 不可改绑): 用户"在右侧栏内"且有激活
   // tab → 只关那个 tab (与点 tab 上的 × 同路径, terminal 走 onBeforeClose

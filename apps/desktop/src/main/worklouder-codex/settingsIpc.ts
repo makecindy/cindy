@@ -238,6 +238,10 @@ function parseAction(value: unknown, nullable: boolean): WorkLouderCodexAction |
     rejectUnknownKeys(record, ['type', 'sessionId'], 'task action field');
     return { type: 'task', sessionId: requireBoundedString(record.sessionId, 512, 'sessionId') };
   }
+  if (record.type === 'bot') {
+    rejectUnknownKeys(record, ['type', 'botId'], 'bot action field');
+    return { type: 'bot', botId: requireBoundedString(record.botId, 512, 'botId') };
+  }
   if (record.type === 'keycap') {
     rejectUnknownKeys(record, ['type', 'keycapId'], 'keycap action field');
     if (!isWorkLouderCodexKeycapId(record.keycapId)) {

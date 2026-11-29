@@ -56,6 +56,13 @@ export function shouldDeferCanonicalBotSessionNavigation(input: {
   return input.settingsOpen || input.addRequested;
 }
 
+/** Hardware binds ready profiles from the local roster, including legacy profiles. */
+export function canBindBotConversation(bot: BotProfile): boolean {
+  return bot.enabled
+    && (bot.status === undefined || bot.status === 'active')
+    && (!bot.invitation || bot.invitation.stage === 'ready' || !!bot.canonicalSessionId);
+}
+
 const DEFAULT_CANONICAL_CREATE_RETRY_DELAYS_MS = [150, 400, 900] as const;
 const DEFAULT_CANONICAL_CREATE_ATTEMPT_TIMEOUT_MS = 8_000;
 

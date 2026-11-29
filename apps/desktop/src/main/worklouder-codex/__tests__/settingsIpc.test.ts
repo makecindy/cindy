@@ -169,6 +169,22 @@ describe('Work Louder Codex settings IPC business body', () => {
     });
   });
 
+  // Unit, trusted settings IPC. Existing action cases do not cover stable companion IDs.
+  // A bot action carrying just its ID must be saved, and cannot carry a route or session ID.
+  it('validates companion assignments before writing device settings', () => {
+    const { ipc, writeSettings } = makeIpc();
+    const action = { type: 'bot', botId: 'bot_stable' } as const;
+    const customAgentKeys = [action, null, null, null, null, null];
+    ipc.set(EVENT, 'codex-micro', { customAgentKeys });
+    expect(writeSettings).toHaveBeenCalledWith('codex-micro', { customAgentKeys });
+    for (const invalid of [{ ...action, botId: '' }, { ...action, sessionId: 'unsafe' }]) {
+      expect(() => ipc.set(EVENT, 'codex-micro', {
+        customAgentKeys: [invalid, ...customAgentKeys.slice(1)],
+      })).toThrow();
+    }
+    expect(writeSettings).toHaveBeenCalledOnce();
+  });
+
   it('accepts extra Codex task keys on the layout patch', () => {
     const { ipc, writeSettings } = makeIpc();
     const layout = cloneWorkLouderCodexLayout(DEFAULT_SETTINGS.layout);

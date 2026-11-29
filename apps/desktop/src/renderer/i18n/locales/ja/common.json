@@ -8159,6 +8159,7 @@
         },
         "actions": {
           "choose": "アクションを選択",
+          "botUnavailable": "仲間を利用できません",
           "none": "アクションなし",
           "tasks": "タスク",
           "commands": "コマンド",

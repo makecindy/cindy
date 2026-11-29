@@ -1451,6 +1451,8 @@ function actionLabel(
       return action.text;
     case 'external-url':
       return action.url;
+    case 'bot':
+      return t?.('settings.shortcuts.workLouderCodex.actions.botUnavailable') ?? null;
     case 'task':
       return (
         state?.taskOptions.find((task) => task.id === action.sessionId)?.title ?? action.sessionId
@@ -1465,6 +1467,8 @@ function actionValue(action: WorkLouderCodexAction | null): string {
       return `command:${action.commandId}`;
     case 'voice':
       return 'voice';
+    case 'bot':
+      return 'bot:' + action.botId;
     case 'task':
       return `task:${action.sessionId}`;
     case 'keycap':

@@ -8202,6 +8202,7 @@
         },
         "actions": {
           "choose": "Choose an action",
+          "botUnavailable": "Buddy unavailable",
           "none": "No action",
           "tasks": "Tasks",
           "commands": "Commands",

@@ -1,3 +1,5 @@
+import type { DataOwnerPushStamp } from './dataOwnerPush';
+
 /** Device-neutral input actions and capability cards for hardware adapters. */
 
 export const INPUT_DEVICE_COMMAND_IDS = [
@@ -41,12 +43,14 @@ export type InputDeviceCommandId = (typeof INPUT_DEVICE_COMMAND_IDS)[number];
 export type InputDeviceAction =
   | { type: 'command'; commandId: InputDeviceCommandId }
   | { type: 'task'; sessionId: string }
+  | { type: 'bot'; botId: string }
   | { type: 'skill'; skillId: string; name: string }
   | { type: 'composer-text'; text: string }
   | { type: 'external-url'; url: string };
 
 export type InputDeviceRendererAction =
-  | Exclude<InputDeviceAction, { type: 'task' }>
+  | Exclude<InputDeviceAction, { type: 'task' | 'bot' }>
+  | (Extract<InputDeviceAction, { type: 'bot' }> & { ownerStamp?: DataOwnerPushStamp })
   | { type: 'voice'; phase: 'press' | 'release' }
   | {
       type: 'scroll';

@@ -119,6 +119,29 @@ describe('Work Louder Codex settings store', () => {
     });
   });
 
+  // Unit, hardware binding contract. The existing patch round-trip only covers scalar settings.
+  // The smallest lost binding is a custom slot with a bot ID beside a legacy task action.
+  it('round-trips companion bindings for both models alongside legacy task and command actions', () => {
+    electronMock.userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'worklouder-settings-'));
+    const bot = { type: 'bot', botId: 'bot_stable' } as const;
+    const task = { type: 'task', sessionId: 'legacy-task' } as const;
+    for (const model of ['codex-micro', 'creator-micro-2'] as const) {
+      const defaults = createWorkLouderCodexDefaultSettings(model);
+      const layout = cloneWorkLouderCodexLayout(defaults.layout);
+      layout.slots.ACT06.action = bot;
+      writeWorkLouderCodexSettingsPatch(model, { customAgentKeys: [bot, task, null, null, null, null], layout });
+      const saved = readWorkLouderCodexSettings(model);
+      expect(saved.customAgentKeys).toEqual([bot, task, null, null, null, null]);
+      expect(saved.layout.slots.ACT06.action).toEqual(bot);
+      expect(saved.layout.slots.ACT12.action).toEqual(defaults.layout.slots.ACT12.action);
+      layout.slots.ACT06.action = null;
+      writeWorkLouderCodexSettingsPatch(model, { customAgentKeys: [null, task, null, null, null, null], layout });
+      const unbound = readWorkLouderCodexSettings(model);
+      expect(unbound.customAgentKeys.slice(0, 2)).toEqual([null, task]);
+      expect(unbound.layout.slots.ACT06.action).toBeNull();
+    }
+  });
+
   it('keeps the keyboard enabled when restoring other defaults', () => {
     electronMock.userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'worklouder-settings-'));
 

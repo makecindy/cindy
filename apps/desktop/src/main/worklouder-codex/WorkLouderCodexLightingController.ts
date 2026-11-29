@@ -146,8 +146,10 @@ export class WorkLouderCodexLightingController {
     private readonly sink: WorkLouderCodexLightingSink,
     private readonly activateSession: (sessionId: string, focus?: boolean) => void,
     private readonly loadTaskCatalog: TaskCatalogLoader = async () => [],
-    private readonly dispatchRendererAction: (action: WorkLouderCodexRendererAction) => void = () =>
-      undefined,
+    private readonly dispatchRendererAction: (
+      action: WorkLouderCodexRendererAction,
+      focus?: boolean,
+    ) => void = () => undefined,
     private readonly dispatchPreviewInput: (input: WorkLouderCodexPreviewInput) => void = () =>
       undefined,
   ) {}
@@ -406,12 +408,12 @@ export class WorkLouderCodexLightingController {
       void this.refreshTaskSlots().catch(() => undefined);
       return;
     }
-    if (action.type === 'task') {
+    if (action.type === 'task' || action.type === 'bot') {
       const now = Date.now();
       const previous = this.pendingAgentKeyTap;
       const isDoubleTap = previous?.slot === slot && now - previous.at <= AGENT_KEY_DOUBLE_TAP_MS;
       this.pendingAgentKeyTap = isDoubleTap ? null : { slot, at: now };
-      this.activateSession(action.sessionId, this.settings.singleTapAgentKeys || isDoubleTap);
+      this.executeAction(action, this.settings.singleTapAgentKeys || isDoubleTap);
     } else {
       this.pendingAgentKeyTap = null;
       this.executeAction(action, true);
@@ -669,6 +671,8 @@ export class WorkLouderCodexLightingController {
   private executeAction(action: WorkLouderCodexAction, focusTask: boolean): void {
     if (action.type === 'task') {
       this.activateSession(action.sessionId, focusTask);
+    } else if (action.type === 'bot') {
+      this.dispatchRendererAction(action, focusTask);
     } else if (action.type === 'keycap') {
       const resolved = WORKLOUDER_CODEX_KEYCAP_ACTIONS[action.keycapId];
       if (resolved) this.executeAction(resolved, focusTask);
@@ -1039,6 +1043,7 @@ function actionTitle(action: WorkLouderCodexAction | null): string | null {
     case 'external-url':
       return action.url;
     case 'voice':
+    case 'bot':
       return null;
     case 'task':
       return action.sessionId;

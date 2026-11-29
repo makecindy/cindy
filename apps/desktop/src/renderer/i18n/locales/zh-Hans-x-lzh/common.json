@@ -8159,6 +8159,7 @@
         },
         "actions": {
           "choose": "择动作",
+          "botUnavailable": "同伴暂不可用",
           "none": "无所为",
           "tasks": "差事",
           "commands": "令",

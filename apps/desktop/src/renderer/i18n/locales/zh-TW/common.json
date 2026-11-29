@@ -8159,6 +8159,7 @@
         },
         "actions": {
           "choose": "選擇動作",
+          "botUnavailable": "夥伴無法使用",
           "none": "無動作",
           "tasks": "任務",
           "commands": "命令",
