@@ -298,6 +298,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   // Its runtime and coordinator ports are deterministic, while task identity and
   // admission still come from the same SQLite row the Host uses in production.
   const controlItems = [];
+  let controlQueueRestored = true;
   const controlMutations = [];
   let controlGeneration = 0;
   let controlPaused = false;
@@ -313,11 +314,12 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     getTurnControlSnapshot: () => ({ turnGeneration: 1, gracefulStopState: 'none' }),
   };
   const controlCoordinator = {
-    ensureQueueRestored: async () => {}, isQueueRestored: () => true,
+    ensureQueueRestored: async () => { controlQueueRestored = true; },
+    isQueueRestored: () => controlQueueRestored,
     getQueueControlSnapshot: () => ({ pendingQueue: [...controlItems] }),
     getQueueInspection: () => controlItems.map((item, position) => ({ queuedMessageId: item.clientId, position,
       source: 'session', sourceLabel: null, enqueuedAtMs: null, content: item.text, consuming: false })),
-    getQueueInspectionIfRestored: () => controlCoordinator.getQueueInspection(),
+    getQueueInspectionIfRestored: () => controlQueueRestored ? controlCoordinator.getQueueInspection() : null,
     getAcceptedInputProvenance: () => null, isActiveInputOwnerContinuation: () => false,
     hasQueuedItemWhere: (_id, match) => controlItems.some(match),
     replaceQueuedMessage: (_id, clientId, next) => { const index = controlItems.findIndex(item => item.clientId === clientId);
@@ -1446,7 +1448,12 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       await t.test('a held profile serves v1 reads without restoring or writing the queue', async () => {
         const item = { clientId: 'held-item', text: 'Saved queue input', persistedContent: 'Saved queue input',
           createOpts: { agentKind: 'pi' }, chatMessage: { role: 'user', content: 'Saved queue input' } };
-        await db.drizzle.insert(agentInputQueueSnapshots).values({ sessionId: 'task', payload: JSON.stringify([item]), updatedAt: 1 }).run();
+        const legacyItems = ['bot-dm:old', 'bot-delegation-start:old', 'bot-delegation-resume:old',
+          'bot-delegation-unpause:old', 'bot-delegation-interject:old', 'bot-delegation-completion:valid']
+          .map(clientId => ({ ...item, clientId }));
+        await db.drizzle.insert(agentInputQueueSnapshots).values({
+          sessionId: 'task', payload: JSON.stringify([item, ...legacyItems]), updatedAt: 1,
+        }).run();
         await writeAccountBindings(['task:task'], 'openai', 'default');
         const previousProfile = controlProfile;
         controlProfile = { ...controlProfile, providerId: 'openai' };
@@ -1457,18 +1464,26 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
         const sqliteChanges = () => sqlite.prepare('SELECT total_changes() AS count').get().count;
         const beforeSql = sqliteChanges();
         const before = controlMutations.length;
-        held = projectHold;
+        controlQueueRestored = false;
         try {
+          const assertSnapshotQueue = async () => {
+            const queue = await handoff([{ action: 'list-queue', sessionId: 'task' }]);
+            assert.equal(queue.result?.ok, true, JSON.stringify(queue));
+            assert.deepEqual(queue.result.messages.map(({ queuedMessageId, content }) => [queuedMessageId, content]),
+              [['held-item', 'Saved queue input'], ['bot-delegation-completion:valid', 'Saved queue input']]);
+            assert.equal(controlQueueRestored, false, 'the read does not restore the cold coordinator');
+          };
+          // A cold read uses the durable snapshot even with the write gate open.
+          await assertSnapshotQueue();
+          assert.equal(sqliteChanges(), beforeSql);
+          held = projectHold;
           const runtime = await handoff([{ action: 'get-runtime', sessionId: 'task' }]);
           assert.equal(runtime.result?.ok, true, JSON.stringify(runtime));
           assert.equal(runtime.result.runtime.routeSource.accountId, 'default');
           assert.equal(runtime.result.runtime.routeSource.managedBy, 'model-group', 'model group takes precedence');
           assert.equal(fs.existsSync(modelBindings), false, 'the read does not restore the model binding file');
           assert.equal(fs.existsSync(`${modelBindings}.bak`), true);
-          const queue = await handoff([{ action: 'list-queue', sessionId: 'task' }]);
-          assert.equal(queue.result?.ok, true, JSON.stringify(queue));
-          assert.deepEqual(queue.result.messages.map(({ queuedMessageId, content }) => [queuedMessageId, content]),
-            [['held-item', 'Saved queue input']]);
+          await assertSnapshotQueue();
           const result = await handoff([{ action: 'control-session', sessionId: 'task', control: { action: 'pause' } }]);
           assert.equal(result.result?.ok, false, JSON.stringify(result));
           assert.equal(result.result.errorCode, 'TASK_ACTION_AUTHORIZATION_EXPIRED');
@@ -1476,6 +1491,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
           assert.equal(sqliteChanges(), beforeSql);
         } finally {
           held = null;
+          controlQueueRestored = true;
           controlProfile = previousProfile;
           controlProviderGroupBound = false;
           await db.drizzle.delete(agentInputQueueSnapshots).where(eq(agentInputQueueSnapshots.sessionId, 'task')).run();

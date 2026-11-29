@@ -9,7 +9,7 @@ import { getSessionRowSnapshotStrict } from '../../../desktop/src/main/localDb/s
 import { readLatestSessionTerminal } from '../../../desktop/src/main/localDb/sessionTerminal.js';
 import { getPersistedInputClientIds, loadAgentInputQueueSnapshotState } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
 import { getRemoteWorkerByProxySession } from '../../../desktop/src/main/localDb/orcaTeamStore.js';
-import { projectSessionQueueForInspection } from '../../../desktop/src/main/maker-ipc/sessionQueueInspection.js';
+import { isUnrestorableLegacyBotQueueClientId, projectSessionQueueForInspection } from '../../../desktop/src/main/maker-ipc/sessionQueueInspection.js';
 import { hasExplicitSessionTaskModel } from '../../../desktop/src/main/maker-ipc/botDelegationHistory.js';
 import { listMessagesForAgentHandoff } from '../../../desktop/src/main/localDb/agentHandoffHistory.js';
 import { captureAgentRequest } from '../../../desktop/src/main/maker-ipc/forwardedRequest.js';
@@ -298,8 +298,8 @@ export function createHostSessionControl(ports: {
     listSessionQueue: (id: string) => read(id, async check => {
       if (!await deps.sessionExists(id)) return { ok: false as const, errorCode: 'NOT_FOUND' as const, message: 'Session does not exist' };
       check();
-      // The attached desktop may own the queue now. Reading it must not restore
-      // Host input state, settle discarded items, or repair the durable snapshot.
+      // Read-only inspection never restores Host input state, settles discarded
+      // items, or repairs a snapshot, even when the Host owns the profile.
       const liveQueue = () => ports.input.profileHoldReason()
         ? null : coordinator().getQueueInspectionIfRestored(id);
       const live = liveQueue();
@@ -313,6 +313,7 @@ export function createHostSessionControl(ports: {
       check();
       const clearedAt = row?.clearedAt ?? null;
       const pending = items.filter(item => !committed.has(item.clientId)
+        && !isUnrestorableLegacyBotQueueClientId(item.clientId)
         && (clearedAt === null || (item.hostAcceptedAtMs ?? 0) > clearedAt));
       return { ok: true as const, messages: liveQueue() ?? projectSessionQueueForInspection(pending, []) };
     }),
