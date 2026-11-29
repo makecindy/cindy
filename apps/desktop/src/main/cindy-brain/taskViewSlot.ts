@@ -18,6 +18,7 @@
 import type { BrowserWindow } from 'electron';
 
 import type { GhostPipeTaskViewResult, InstalledGhost } from '../../shared/ghost.js';
+import { getApprovedGhostHostUi } from '../../shared/ghost.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { isMainShellWindowUrl } from './scheduleSlot.js';
 
@@ -26,6 +27,7 @@ export interface GhostTaskViewOpenPush {
   instanceId: string;
   sessionId: string;
   focus?: true;
+  viewId?: string;
 }
 
 /** Electron 投递适配器；保留在槽旁边以便免启动 Electron 验证窗口生命周期。 */
@@ -56,6 +58,8 @@ export interface TaskViewSlotDeps {
   /** 把开页请求推给主窗口;false = 没有可接收的主 Renderer(HOST_NOT_READY)。 */
   broadcast(payload: GhostTaskViewOpenPush): boolean;
   /** 台前任务快照(请求缺省 sessionId 时的落点;非任务页为 null)。 */
+  ownsSessionCall?(ghostId: string, callId: string, sessionId: string): boolean;
+  ownsUserMessageHook?(ghostId: string, hookId: string, sessionId: string): boolean;
   focusedSessionId(): string | null;
   /** 消费 Host 观察到的该实例真实点击，不信任插件自报 focus。 */
   consumeUserGesture(ghostId: string): boolean;
@@ -82,7 +86,7 @@ export class GhostTaskViewSlot {
 
   handleRequest(ghostId: string, payload: unknown): GhostPipeTaskViewResult {
     const ghost = this.deps.getGhost(ghostId);
-    if (!ghost?.enabled || !ghost.manifest.taskView) {
+    if (!ghost?.enabled) {
       return fail('PERMISSION_DENIED', '插件未声明任务页(taskView),或当前未启用');
     }
     if (payload !== undefined && (!payload || typeof payload !== 'object' || Array.isArray(payload))) {
@@ -103,6 +107,20 @@ export class GhostTaskViewSlot {
     const sessionId =
       typeof request.sessionId === 'string' ? request.sessionId : this.deps.focusedSessionId();
     if (!sessionId) return fail('HOST_NOT_READY', '当前没有任务可承载任务页');
+    let viewId: string | undefined;
+    if (request.viewId !== undefined || request.hookId !== undefined || request.callId !== undefined) {
+      const ownsSource = typeof request.hookId === 'string' && request.callId === undefined
+        ? this.deps.ownsUserMessageHook?.(ghostId, request.hookId, sessionId)
+        : typeof request.callId === 'string' && request.hookId === undefined
+          && this.deps.ownsSessionCall?.(ghostId, request.callId, sessionId);
+      if (typeof request.viewId !== 'string' || request.sessionId !== sessionId || request.peek || request.focus || !ownsSource)
+        return fail('PERMISSION_DENIED', '请求来源与目标任务不匹配');
+      const view = getApprovedGhostHostUi(ghost)?.views?.find(v => v.id === request.viewId && v.scope === 'task');
+      if (!view) return fail('PERMISSION_DENIED', '未批准该任务页面');
+      viewId = view.id;
+    } else if (!ghost.manifest.taskView) {
+      return fail('PERMISSION_DENIED', '插件未声明 taskView');
+    }
     if (request.peek === true) return { ok: true, sessionId };
     if (request.focus === true && !this.revealSession)
       return fail('HOST_NOT_READY', '任务导航尚未就绪');
@@ -110,6 +128,7 @@ export class GhostTaskViewSlot {
       return fail('PERMISSION_DENIED', '切换任务需要用户当次点击');
     const delivered = this.deps.broadcast({
       instanceId: installedGhostStoragePart(ghost),
+      ...(viewId ? { viewId } : {}),
       sessionId,
       ...(request.focus === true ? { focus: true as const } : {}),
     });
@@ -119,6 +138,7 @@ export class GhostTaskViewSlot {
     return {
       ok: true,
       sessionId,
+      ...(viewId ? { viewId } : {}),
       ...(request.focus === true ? { focusRequested: true as const } : {}),
     };
   }

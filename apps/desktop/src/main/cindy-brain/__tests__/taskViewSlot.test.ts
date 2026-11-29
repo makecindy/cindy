@@ -43,6 +43,23 @@ function makeSlot(overrides: Partial<TaskViewSlotDeps> = {}) {
 }
 
 describe('taskViewSlot', () => {
+  it('routes an approved hook-owned task view and rejects a different session or view', () => {
+    const ghost = taskGhost({ taskView: false });
+    ghost.approval = { state: 'approved', revision: 'test' };
+    ghost.manifest.mcpApps = {
+      ui: { resources: [{ uri: 'ui://sim/panel', file: 'panel.html' }], tools: {} },
+      host: { views: [{ id: 'panel', title: 'Panel', scope: 'task', resourceUri: 'ui://sim/panel' }], capabilities: ['draft'] },
+    };
+    const { slot, pushes } = makeSlot({ getGhost: () => ghost,
+      ownsUserMessageHook: (id, hook, session) => id === 'sim' && hook === 'hook' && session === 'task-1' });
+    const request = { sessionId: 'task-1', hookId: 'hook', viewId: 'panel' };
+    expect(slot.handleRequest('sim', request)).toEqual({ ok: true, sessionId: 'task-1', viewId: 'panel' });
+    for (const change of [{ sessionId: 'task-2' }, { viewId: 'missing' }, { hookId: 'expired' }]) {
+      expect(slot.handleRequest('sim', { ...request, ...change })).toMatchObject({ ok: false });
+    }
+    expect(pushes).toEqual([{ instanceId: 'sim', sessionId: 'task-1', viewId: 'panel' }]);
+  });
+
   // PR #6939 discussion_r4357789335：focus 不能把插件自报布尔值当作真实点击。
   // unit：复用派活手势账本，最小输入为无手势/过期/其他实例/已消费票据。
   it('requires a fresh, one-shot host gesture for the requesting plugin instance', () => {
