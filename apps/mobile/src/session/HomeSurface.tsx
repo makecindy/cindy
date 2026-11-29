@@ -2337,9 +2337,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const discoveryDevicesRef = useRef(deviceModels);
   discoveryDevicesRef.current = deviceModels;
   const discoveryDevicesKey = remoteResourceDiscoveryKey(deviceModels);
+  const hasSyncedOnce = lastSyncedAt !== null;
   useEffect(() => {
     const discoveryDevices = discoveryDevicesRef.current;
-    if (resourceCacheAccount !== accountGeneration || !homeListCacheHydrated || (discoveryDevices.length === 0 && lastSyncedAt === null)) return;
+    if (resourceCacheAccount !== accountGeneration || !homeListCacheHydrated || (discoveryDevices.length === 0 && !hasSyncedOnce)) return;
     if (!screenFocused || !active) return;
     const targets = remoteResourceDiscoveryTargets(discoveryDevices, remoteHomeCollectionsRef.current);
     if (targets.length === 0) {
@@ -2393,7 +2394,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     accountGeneration,
     connectionEpoch,
     resourceCacheAccount,
-    lastSyncedAt,
+    hasSyncedOnce,
     homeListCacheHydrated,
     homeCacheUserId,
     discoveryDevicesKey,

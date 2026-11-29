@@ -534,7 +534,10 @@ import {
   finalizeSessionClose,
   runSessionCloseCleanup,
 } from './sessionBindingLifecycle.js';
-import { readCanonicalSessionActivity } from './sessionActivityProjection.js';
+import {
+  readCanonicalSessionActivity,
+  setSessionActivityProvisioningLookup,
+} from './sessionActivityProjection.js';
 import { snapshotSessionBackgroundTasks } from './sessionBackgroundTasksSnapshot.js';
 import {
   listAtBrowserTabs,
@@ -1117,8 +1120,22 @@ import { consumeWritableDirectoryPickerGrants } from './writableDirectoryPickerG
 import { createTaskWritableDirsUpdater } from '../projectDirectoryRuntime.js';
 import {
   prepareHandoffWorktree,
+  resolveHandoffBaseRepo,
   shouldRecycleHandoffWorktreeOnFailure,
 } from './handoffWorktree.js';
+import { deleteUnsentSessionRow } from '../localDb/provisionalSessions.js';
+import { withSessionRouteLock } from '../localDb/sessionRouteLock.js';
+import { shouldUseMultibox } from '../worktree/multibox.js';
+import { isWorktreeCreationQueueBusy } from '../worktree/worktreeConcurrency.js';
+import {
+  createHandoffProvisioningService,
+  WORKTREE_PROVISIONING_LOCK_ID,
+  type HandoffProvisioningService,
+} from '../worktree/handoffProvisioning.js';
+import {
+  WORKTREE_PROVISIONING_CHANNELS,
+  type WorktreeProvisioningSnapshot,
+} from '../../shared/worktreeProvisioning.js';
 import { validateHandoffWorkingDir } from './handoffWorkingDir.js';
 import { registerPluginEnableHandlers } from './pluginEnableHandlers.js';
 import { registerProjectPluginPolicyHandlers } from './projectPluginPolicyHandlers.js';
@@ -1600,6 +1617,7 @@ import { runSchedulerQueuedPreparation } from './schedulerQueuedPreparation.js';
 import {
   acceptSessionRuntimeMutation,
   captureSessionRuntimeControlOwnerEpoch,
+  deferSessionRuntimeAxisMutation,
   clearSessionRuntimeRouteChange,
   recordFailedSessionRuntimeFallbackCandidate,
   getPendingSessionRuntimeMutation,
@@ -1610,7 +1628,9 @@ import {
   recordUserSessionRuntimeMutation,
   remapSessionRuntimeProvider,
   resolveCompatibleSessionRuntimeEffort,
+  resolveSessionRuntimeAxes,
   sessionRuntimeControlOwnerEpochMatches,
+  settlePendingSessionRuntimeMutation,
   startSessionRuntimeFallbackTurn,
   type FallbackRouteProfile,
   type SessionRuntimeProfile,
@@ -2837,13 +2857,13 @@ type SendToSessionInternalResult =
       targetSessionId: string;
       /** 'acp' 只出现在协同内部的派发(插件引擎 Worker)；普通 send_to_session 仍拒绝插件引擎目标。 */
       agentKind: EngineKind;
-      /** created = 本次新建并投递;resumed = 既有 session 被唤醒;already-active = 已在线直送;queued = 目标繁忙时进入输入队列。 */
-      wakeKind: 'resumed' | 'already-active' | 'created' | 'queued';
+      /** created = 本次新建并投递;provisioning = 新建任务且 worktree 后台异步准备中;resumed = 既有 session 被唤醒;already-active = 已在线直送;queued = 目标繁忙时进入输入队列。 */
+      wakeKind: 'resumed' | 'already-active' | 'created' | 'provisioning' | 'queued';
       targetTitle: string | null;
       targetLastUserSendAt: string | null;
       /** jump 排队时的可寻址句柄；直发 / create 时省略。 */
       queuedMessageId?: string;
-      /** create + useWorktree 成功时为新 session 的 worktree 绝对路径;其余情况 undefined。 */
+      /** create + useWorktree 成功时为新 session 的 worktree 绝对路径;异步准备中时为 null;其余情况 undefined。 */
       worktreePath?: string | null;
       /** create + useWorktree:worktree 实际切出的基线(commit-ish)。 */
       worktreeBaseRef?: string;
@@ -2853,6 +2873,8 @@ type SendToSessionInternalResult =
       providerDeviceId?: string | null;
       /** create:供应电脑继承自来源任务,而不是调用方点名的。 */
       providerDeviceInherited?: true;
+      /** create + useWorktree 后台异步准备中时为 'provisioning'。 */
+      worktreeStatus?: 'provisioning';
       projectDir?: string | null;
       /** The project was chosen because the requested execution directory is inside it. */
       projectFromWorkingDir?: true;
@@ -4791,6 +4813,15 @@ async function syncLibraryReadonlyExtraDir(
 }
 
 let agentInputCoordinatorHolder: AgentInputCoordinator | null = null;
+let handoffProvisioningHolder: HandoffProvisioningService | null = null;
+
+export function getHandoffProvisioningService(): HandoffProvisioningService | null {
+  return handoffProvisioningHolder;
+}
+
+onAppSessionInvalidated(() => {
+  handoffProvisioningHolder?.onOwnerChanged();
+});
 export function readLocalTaskQueuePaused(sessionId: string): boolean | undefined {
   return agentInputCoordinatorHolder?.getQueuePausedIfRestored(sessionId);
 }
@@ -7135,9 +7166,102 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return projected ?? undefined;
     },
   }));
+  const broadcastWorktreeProvisioningChanged = (
+    sessionId: string,
+    snapshot: WorktreeProvisioningSnapshot | null,
+  ): void => {
+    const payload = { sessionId, snapshot };
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+        win.webContents.send(WORKTREE_PROVISIONING_CHANNELS.CHANGED, payload);
+      }
+    }
+  };
+  handoffProvisioningHolder = createHandoffProvisioningService({
+    getUserDataDir: () => {
+      try {
+        return app.getPath('userData');
+      } catch {
+        return null;
+      }
+    },
+    getOwnerScopeKey: () => getActiveAppSession().dataOwnerId,
+    captureOwnerToken: () => getCurrentDbClientSnapshot(),
+    isOwnerTokenCurrent: (token) =>
+      token !== null &&
+      getCurrentDbClientSnapshot() === token &&
+      !isAppSessionBoundaryPending(),
+    readSessionLifecycle: async (sessionId) => {
+      const [row] = await getDbClient()
+        .drizzle.select({ status: sessions.status, workingDir: sessions.workingDir, worktreePath: sessions.worktreePath })
+        .from(sessions)
+        .where(eq(sessions.id, sessionId))
+        .limit(1);
+      if (!row) return { state: 'missing' };
+      if (row.status === 'deleted' || row.status === 'archived') return { state: 'terminal' };
+      return {
+        state: 'active',
+        boundWorktreePath: row.worktreePath && row.workingDir === row.worktreePath ? row.worktreePath : null,
+      };
+    },
+    getRegisteredWorktree: (sessionId) => worktreeManager.getForSession(sessionId),
+    bindWorktreeToSession: async (sessionId, meta) => {
+      await withSessionRouteLock(sessionId, async () => {
+        await getDbClient()
+          .drizzle.update(sessions)
+          .set({ workingDir: meta.path, worktreePath: meta.path, updatedAt: Date.now() })
+          .where(and(eq(sessions.id, sessionId), eq(sessions.status, 'active')))
+          .run();
+      });
+    },
+    updateQueuedWorkingDir: (sessionId, worktreePath) => {
+      agentInputCoordinatorHolder?.updateQueuedWorkingDir(sessionId, worktreePath);
+    },
+    setProvisioningLock: (sessionId, locked) => {
+      agentInputCoordinatorHolder?.setInteractionLock(
+        sessionId,
+        WORKTREE_PROVISIONING_LOCK_ID,
+        locked,
+        locked ? { preserveOnStop: true } : undefined,
+      );
+    },
+    createWorktree: ({ sessionId, workingDir, dispatcherSessionId, sourceRef, signal, onStageChange, onNameSelected }) =>
+      prepareHandoffWorktree(
+        {
+          getForSession: worktreeManager.getForSession,
+          listAll: worktreeManager.listAll,
+          detectCwd: worktreeManager.detectCwd,
+          suggestName: worktreeManager.suggestName,
+          listBranches: worktreeManager.listBranches,
+          resolveCommit: worktreeManager.revParseCommit,
+          createWorktree: (req, opts) => worktreeManager.createWorktree(req, opts),
+          createId: () => sessionId,
+          resolveFreshSource: resolveFreshSourceBranch,
+        },
+        dispatcherSessionId,
+        workingDir,
+        {
+          ...(sourceRef ? { sourceRef } : {}),
+          signal,
+          onStageChange,
+          onNameSelected,
+        },
+      ),
+    discardOrphanWorktree: async (sessionId) => {
+      await worktreeManager.removeWorktreeForSession(sessionId);
+    },
+    isQueueBusy: async (baseRepo) =>
+      isWorktreeCreationQueueBusy(baseRepo, await shouldUseMultibox(baseRepo)),
+    onWorktreeBound: (sessionId, meta) => {
+      broadcastSessionPatched(sessionId, { workingDir: meta.path, worktreePath: meta.path });
+    },
+    onChanged: broadcastWorktreeProvisioningChanged,
+  });
+  setSessionActivityProvisioningLookup((sessionId) => handoffProvisioningHolder?.getSnapshot(sessionId) ?? null);
   setSessionRuntimeCleanup(createSessionRuntimeCleanup({
     clearDeferredCredentialSelection: sessionId => pendingCredentialSwitchHolder?.clearDeferredSelection(sessionId),
     cancelPendingRemoteStart,
+    cancelWorktreeProvisioning: (sessionId) => handoffProvisioningHolder?.cancelProvisioning(sessionId),
     discardWorkingDirectoryRecovery: (sessionId) => workingDirectoryRecovery.discard(sessionId),
     broadcastSessionRuntimeProjection,
     log,
@@ -7601,6 +7725,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       supportsScheduleIntervalNullClear: true,
       // New mobile editors only expose/save pre-run commands when the host can persist them.
       supportsSchedulePreRunHook: true,
+      supportsScheduleDesktopNotification: true,
       // Full scheduled model selection, including bound Harness changes and template overrides.
       supportsScheduleModelSelection: true,
       supportsScheduleAgentDeviceSelection: true,
@@ -13273,39 +13398,202 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           // id 必须用预生成的那个(worktree 绑定已按它登记)。失败硬报 WORKTREE_UNAVAILABLE
           // ——调用方显式要隔离,静默降级会让新 session 落在共享工作树里(dispatcher 若在
           // ephemeral worktree 里跑,新 session 还会随那个 worktree 一起被回收)。
+          let asyncWorktreePreflight: { baseRepo: string; dispatcherSessionId: string | undefined; workingDir: string } | null = null;
           if (useWorktree) {
             if (!resolvedWorkDir) return { ok: false, errorCode: 'INVALID_ARGS',
               message: '不绑项目的任务使用 use_worktree 时需要指定 working_dir。' };
-            const prep = await prepareHandoffWorktree(
-              {
-                getForSession: worktreeManager.getForSession,
-                listAll: worktreeManager.listAll,
-                detectCwd: worktreeManager.detectCwd,
-                suggestName: worktreeManager.suggestName,
-                listBranches: worktreeManager.listBranches,
-                resolveCommit: worktreeManager.revParseCommit,
-                createWorktree: worktreeManager.createWorktree,
-                createId: () => randomUUID(),
-                resolveFreshSource: resolveFreshSourceBranch,
-                resolveExplicitSource: resolveExplicitSourceRef,
-              },
-              // working_dir 覆盖时不带 dispatcherSessionId:resolveHandoffBaseRepo
-              // 的「dispatcher 自身 worktree」捷径按路径包含判定——覆盖目录若指向
-              // dispatcher worktree 树内的**嵌套独立仓库**,捷径会跳过 detectCwd、
-              // 误用 dispatcher 的 baseRepo。去掉捷径后 detectCwd 按目录自身探测
-              // git 根;覆盖目录落在登记过的 worktree 内时,listAll 反查分支仍生效。
-              workingDirOverride !== undefined ? undefined : dispatcherSessionId,
-              resolvedWorkDir,
-              // 显式基线压过「跟随来源任务在途分支」与远端默认分支两种推导。
-              baseRef ? { sourceRef: baseRef } : undefined,
-            );
-            if (!prep.ok) {
-              // 基线解析不了就在这里失败,不回退默认分支。
-              return { ok: false, errorCode: 'WORKTREE_UNAVAILABLE', message: baseRef
-                ? `Could not create the worktree from base_ref "${baseRef}": ${prep.message}` : prep.message };
+            const effectiveDispatcherId =
+              workingDirOverride !== undefined ? undefined : dispatcherSessionId;
+            if (handoffProvisioningHolder && !baseRef) {
+              // Phase 1 轻量预检：非 git / 未装 git / 未登记 worktree 直接同步报错，不建 DB 行。
+              const preflight = await resolveHandoffBaseRepo(
+                {
+                  getForSession: worktreeManager.getForSession,
+                  listAll: worktreeManager.listAll,
+                  detectCwd: worktreeManager.detectCwd,
+                },
+                effectiveDispatcherId,
+                resolvedWorkDir,
+              );
+              if (preflight.baseRepo === null) {
+                return { ok: false, errorCode: 'WORKTREE_UNAVAILABLE', message: preflight.message };
+              }
+              asyncWorktreePreflight = {
+                baseRepo: preflight.baseRepo,
+                dispatcherSessionId: effectiveDispatcherId,
+                workingDir: resolvedWorkDir,
+              };
+            } else {
+              const prep = await prepareHandoffWorktree(
+                {
+                  getForSession: worktreeManager.getForSession,
+                  listAll: worktreeManager.listAll,
+                  detectCwd: worktreeManager.detectCwd,
+                  suggestName: worktreeManager.suggestName,
+                  listBranches: worktreeManager.listBranches,
+                  resolveCommit: worktreeManager.revParseCommit,
+                  createWorktree: worktreeManager.createWorktree,
+                  createId: () => randomUUID(),
+                  resolveFreshSource: resolveFreshSourceBranch,
+                  resolveExplicitSource: resolveExplicitSourceRef,
+                },
+                // working_dir 覆盖时不带 dispatcherSessionId:resolveHandoffBaseRepo
+                // 的「dispatcher 自身 worktree」捷径按路径包含判定——覆盖目录若指向
+                // dispatcher worktree 树内的**嵌套独立仓库**,捷径会跳过 detectCwd、
+                // 误用 dispatcher 的 baseRepo。去掉捷径后 detectCwd 按目录自身探测
+                // git 根;覆盖目录落在登记过的 worktree 内时,listAll 反查分支仍生效。
+                effectiveDispatcherId,
+                resolvedWorkDir,
+                // 显式基线压过「跟随来源任务在途分支」与远端默认分支两种推导。
+                baseRef ? { sourceRef: baseRef } : undefined,
+              );
+              if (!prep.ok) {
+                // 基线解析不了就在这里失败,不回退默认分支。
+                return { ok: false, errorCode: 'WORKTREE_UNAVAILABLE', message: baseRef
+                  ? `Could not create the worktree from base_ref "${baseRef}": ${prep.message}` : prep.message };
+              }
+              handoffWorktree = { sessionId: prep.sessionId, meta: prep.meta,
+                ...(prep.staleBaseReason ? { staleBaseReason: prep.staleBaseReason } : {}) };
             }
-            handoffWorktree = { sessionId: prep.sessionId, meta: prep.meta,
-              ...(prep.staleBaseReason ? { staleBaseReason: prep.staleBaseReason } : {}) };
+          }
+          if (asyncWorktreePreflight && handoffProvisioningHolder) {
+            const titleOwner = getCurrentDbClientSnapshot();
+            const newTitle = title?.trim() || normalizeAutoTitle(message);
+            const provisionedSessionId = randomUUID();
+            await assertTaskActionCurrent();
+            const { row: openedRow } = await openSession({
+              id: provisionedSessionId,
+              deferGitInit: true,
+              body: {
+                title: newTitle,
+                agentKind: inherited.agentKind === 'claude-code' ? 'cc' : inherited.agentKind,
+                model: inherited.model,
+                providerId: inherited.providerId,
+                effort: inherited.effort,
+                fastMode: (inherited.fastMode ?? false),
+                permissionMode: inherited.permissionMode ?? 'bypassPermissions',
+                workspaceKind: inherited.workspaceKind,
+                projectDir: inherited.projectDir,
+                workingDir: asyncWorktreePreflight.workingDir,
+                ...(inheritedAgentDeviceId ? { agentDeviceId: inheritedAgentDeviceId } : {}),
+                ...(createdBySession ? { createdBySession } : {}),
+              },
+            });
+            const provOutcome = await handoffProvisioningHolder.beginProvisioning({
+              sessionId: provisionedSessionId,
+              baseRepo: asyncWorktreePreflight.baseRepo,
+              workingDir: asyncWorktreePreflight.workingDir,
+              dispatcherSessionId: asyncWorktreePreflight.dispatcherSessionId,
+            });
+            if (provOutcome.state === 'failed') {
+              await deleteUnsentSessionRow(provisionedSessionId).catch(() => undefined);
+              return { ok: false, errorCode: 'WORKTREE_UNAVAILABLE', message: provOutcome.message };
+            }
+            const clientId = createId();
+            try {
+              if (!inheritedAgentDeviceId && params.beforeLocalTaskDispatch) {
+                await params.beforeLocalTaskDispatch(provisionedSessionId);
+              }
+              const targetMeta = await maker.getSessionMeta(provisionedSessionId);
+              const targetRow = await getSessionRowSnapshot(provisionedSessionId);
+              if (!targetMeta || !targetRow) {
+                throw new Error('Created session metadata unavailable');
+              }
+              if (provOutcome.state === 'provisioning') {
+                await enqueueSendToSessionMessage({
+                  targetSessionId: provisionedSessionId,
+                  message,
+                  persistedContent: persistedContent ?? message,
+                  clientId,
+                  meta: targetMeta,
+                  dbRow: targetRow,
+                  origin: queuedOrigin,
+                  sourcePlugin,
+                  autoReviewUserText: params.autoReviewUserText,
+                  taskActionDeliveryGuard: params.taskActionDeliveryGuard,
+                });
+                await awaitAgentInputQueueSnapshotPersistence(provisionedSessionId).catch(() => undefined);
+                broadcastSessionCreated(provisionedSessionId);
+                if (!params.sourcePlugin && !title?.trim() && titleOwner === getCurrentDbClientSnapshot()) {
+                  void refineCreatedTaskTitle(provisionedSessionId, message, { initialTitle: newTitle });
+                }
+                log.info('sendToSession created task with async worktree provisioning', {
+                  dispatcherSessionId,
+                  newSessionId: provisionedSessionId,
+                  agentKind: inherited.agentKind,
+                });
+                return {
+                  ok: true,
+                  targetSessionId: provisionedSessionId,
+                  agentKind: inherited.agentKind,
+                  wakeKind: 'provisioning',
+                  worktreeStatus: 'provisioning',
+                  targetTitle: newTitle,
+                  targetLastUserSendAt: null,
+                  queuedMessageId: clientId,
+                  worktreePath: null,
+                  providerDeviceId: openedRow.agentDeviceId ?? null,
+                  ...(openedRow.agentDeviceId && requestedAgentDeviceId === undefined ? { providerDeviceInherited: true as const } : {}),
+                  projectDir: inherited.projectDir ?? null,
+                  workspaceKind: openedRow.workspaceKind,
+                  workingDir: openedRow.workingDir ?? asyncWorktreePreflight.workingDir,
+                  model: openedRow.model,
+                  effort: openedRow.effort || null,
+                  fastMode: openedRow.fastMode,
+                  providerId: openedRow.providerId ?? null,
+                };
+              }
+              // Fast path (<3s): worktree is already created, bound in DB, and unlocked.
+              // Enqueue drains immediately on the bound worktree via lazy-create without
+              // re-inserting the already-committed session row.
+              await enqueueSendToSessionMessage({
+                targetSessionId: provisionedSessionId,
+                message,
+                persistedContent: persistedContent ?? message,
+                clientId,
+                meta: targetMeta,
+                dbRow: targetRow,
+                origin: queuedOrigin,
+                sourcePlugin,
+                autoReviewUserText: params.autoReviewUserText,
+                taskActionDeliveryGuard: params.taskActionDeliveryGuard,
+              });
+              broadcastSessionCreated(provisionedSessionId);
+              if (!params.sourcePlugin && !title?.trim() && titleOwner === getCurrentDbClientSnapshot()) {
+                void refineCreatedTaskTitle(provisionedSessionId, message, { initialTitle: newTitle });
+              }
+              log.info('sendToSession created new session (worktree fast-path)', {
+                dispatcherSessionId,
+                newSessionId: provisionedSessionId,
+                agentKind: inherited.agentKind,
+                worktreePath: provOutcome.meta.path,
+              });
+              return {
+                ok: true,
+                targetSessionId: provisionedSessionId,
+                agentKind: inherited.agentKind,
+                wakeKind: 'created',
+                targetTitle: newTitle,
+                targetLastUserSendAt: null,
+                worktreePath: provOutcome.meta.path,
+                worktreeBaseRef: provOutcome.meta.sourceBranch,
+                ...(provOutcome.staleBaseReason ? { worktreeBaseStaleReason: provOutcome.staleBaseReason } : {}),
+                providerDeviceId: openedRow.agentDeviceId ?? null,
+                  ...(openedRow.agentDeviceId && requestedAgentDeviceId === undefined ? { providerDeviceInherited: true as const } : {}),
+                  projectDir: inherited.projectDir ?? null,
+                workspaceKind: openedRow.workspaceKind,
+                workingDir: provOutcome.meta.path,
+                model: openedRow.model,
+                effort: openedRow.effort || null,
+                fastMode: openedRow.fastMode,
+                providerId: openedRow.providerId ?? null,
+              };
+            } catch (provErr) {
+              if (provOutcome.state === 'provisioning') {
+                handoffProvisioningHolder.cancelProvisioning(provisionedSessionId);
+              }
+              throw provErr;
+            }
           }
         } else {
           if (useWorktree) {
@@ -13557,6 +13845,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       // 失败时 shouldQueueNewTurn 仍返回 true(未恢复即入队),消息不丢。
       lockStage = 'queue-restore';
       await inputCoordinator.ensureQueueRestored(targetSessionId).catch(() => undefined);
+      handoffProvisioningHolder?.enforceLockIfBlocked(targetSessionId);
       // Hand-over can finish while restoration/reconciliation awaits, before any
       // turn is running. Recheck before either queue admission or idle dispatch.
       const rejectedAfterRestore = await rejectUnsupportedTarget(targetSessionId);
@@ -13570,7 +13859,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       // Only Claude Code takes the queued shared reconnect path. Other engines keep the direct failure and manual retry.
       const sharedReconnectTarget = targetAgentKind === 'claude-code' && reconnectTarget?.agentKind === 'claude-code'
         && reconnectTarget.hasReclaimedSharedRun() && !reconnectTarget.isTurnRunning() ? reconnectTarget : undefined;
-      if (sharedReconnectTarget || params.files?.length || params.contextFiles?.length || params.forceQueue || verifiedOwnerRequestText(params.autoReviewUserText) !== undefined || explicitClientId?.startsWith('bot-dm:') || explicitClientId?.startsWith(BOT_GROUP_CLIENT_ID_PREFIX) || explicitClientId?.startsWith('bot-authorization-resume:') || inputCoordinator.shouldQueueNewTurn(targetSessionId) || agentSwitchPending.get(targetSessionId)) {
+      if (sharedReconnectTarget || params.files?.length || params.contextFiles?.length || params.forceQueue || verifiedOwnerRequestText(params.autoReviewUserText) !== undefined || explicitClientId?.startsWith('bot-dm:') || explicitClientId?.startsWith(BOT_GROUP_CLIENT_ID_PREFIX) || explicitClientId?.startsWith('bot-authorization-resume:') || inputCoordinator.shouldQueueNewTurn(targetSessionId) || agentSwitchPending.get(targetSessionId) || handoffProvisioningHolder?.isBlocked(targetSessionId)) {
         lockStage = 'enqueue-queued-message';
         const qClientId = explicitClientId ?? createId();
         const durableScriptDelivery = qClientId.startsWith('schedule-delivery:');
@@ -14188,6 +14477,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   // 同账号另一台电脑上的任务发来的消息与运行控制（Agent 的 send_to_session / session control 传 deviceId::sessionId）。
   registerSessionHandoffIpc({
     supportsPluginEngineCreate: true,
+    supportsAsyncWorktreeCreate: true,
     refineTitle: (id, subject, initial) => { void refineCreatedTaskTitle(id, subject, { initialTitle: initial }); },
     listProjects: options => listProjects({ ...options, callerSessionId: undefined }),
     sessionControl: {
@@ -14275,13 +14565,50 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           : { ok: false, errorCode: 'WORKTREE_UNAVAILABLE', message: prepared.message };
       },
       discardWorktree: id => worktreeManager.removeWorktreeForSession(id),
+      preflightWorktree: async (directory) => {
+        const res = await resolveHandoffBaseRepo(
+          {
+            getForSession: worktreeManager.getForSession,
+            listAll: worktreeManager.listAll,
+            detectCwd: worktreeManager.detectCwd,
+          },
+          undefined,
+          directory,
+        );
+        return res.baseRepo !== null
+          ? { ok: true, baseRepo: res.baseRepo }
+          : { ok: false, errorCode: 'WORKTREE_UNAVAILABLE', message: res.message };
+      },
+      beginAsyncWorktree: async ({ sessionId, baseRepo, workingDir }) => {
+        if (!handoffProvisioningHolder) {
+          return { state: 'failed', message: 'Worktree provisioning service is unavailable' };
+        }
+        const outcome = await handoffProvisioningHolder.beginProvisioning({
+          sessionId,
+          baseRepo,
+          workingDir,
+        });
+        if (outcome.state === 'ready') return { state: 'ready', path: outcome.meta.path, baseRef: outcome.meta.sourceBranch, staleBaseReason: outcome.staleBaseReason };
+        if (outcome.state === 'failed') return { state: 'failed', message: outcome.message };
+        return { state: 'provisioning' };
+      },
+      rollbackUnsentSession: async (id) => {
+        await deleteUnsentSessionRow(id);
+      },
       openSessionCommit: async (row, assertCurrent) => {
         const db = getDbClient(); assertCurrent();
         await db.drizzle.insert(sessions).values(row).run();
       },
       broadcastCreated: broadcastSessionCreated,
     }),
-    send: (params) => sendToSessionInternal(params),
+    send: async (params) => {
+      const res = await sendToSessionInternal(params);
+      if (!res.ok) return res;
+      return {
+        ...res,
+        wakeKind: res.wakeKind === 'provisioning' ? 'queued' as const : res.wakeKind,
+      };
+    },
     validate: async (deviceId, input) => {
       const response = await invokeBotPeer(deviceId, 'maker:session:handoff', [{ action: 'validate-task-action', ...input }]);
       const result = response.ok ? response.result as { valid?: unknown; released?: unknown } | null : null;
@@ -15290,7 +15617,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const pendingPluginGroupStarts = new Map<string, { groupId: string; token: string }>();
     const pluginGroupKey = (pluginId: string, route: PluginTaskRoute) =>
       `${pluginId}\u0000${route.agentKind}\u0000${route.providerId}\u0000${route.model}\u0000${route.agentDeviceId ?? ''}`;
-    const resolveRoute = async (pluginId: string, requested?: PluginTaskRoute, callId?: string): Promise<PluginTaskRoute> => {
+    const resolveRoute = async (
+      pluginId: string,
+      requested?: PluginTaskRoute,
+      callId?: string,
+      purpose?: 'switch',
+    ): Promise<PluginTaskRoute> => {
       assertPlugin(pluginId);
       const defaults = getPluginTaskDefaults(pluginId);
       // 智能路由(2026-11-27)：显式路由带 modelGroup 或插件默认配了 modelGroup 时，由智能路由动态挑源并准备启动凭据；
@@ -15301,26 +15633,55 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           keptModelName: requested?.model || defaults?.model || '',
         }).catch(() => null);
         assertPlugin(pluginId);
-        if (prepared?.route && prepared.route.agentKind !== 'acp') {
-          const picked: PluginTaskRoute = {
-            agentKind: prepared.route.agentKind,
-            providerId: prepared.route.providerId,
-            model: prepared.route.model,
-            effort: prepared.route.effort ?? requested?.effort ?? defaults?.effort ?? '',
-            fastMode: prepared.route.fastMode ?? requested?.fastMode ?? defaults?.fastMode ?? false,
-            ...(prepared.route.agentDeviceId ? { agentDeviceId: prepared.route.agentDeviceId } : {}),
-          };
-          pendingPluginGroupStarts.set(pluginGroupKey(pluginId, picked), { groupId: requestedGroupId, token: prepared.token });
-          if (pendingPluginGroupStarts.size > 64) {
-            const oldest = pendingPluginGroupStarts.keys().next().value;
-            if (oldest !== undefined) pendingPluginGroupStarts.delete(oldest);
+        if (prepared?.route) {
+          let picked: PluginTaskRoute | null = null;
+          if (prepared.route.agentKind === 'acp') {
+            const acpCandidate = {
+              agentKind: 'acp' as const,
+              providerId: prepared.route.providerId,
+              model: prepared.route.model || PLUGIN_ENGINE_DEFAULT_MODEL,
+              effort: prepared.route.effort ?? '',
+              fastMode: false as const,
+              ...(prepared.route.agentDeviceId ? { agentDeviceId: prepared.route.agentDeviceId } : {}),
+            };
+            try {
+              picked = prepared.route.agentDeviceId
+                ? await resolveRemotePluginTaskRoute(acpCandidate, {
+                    readProviders: readPluginRouteProviders,
+                    readPluginEngines: readRemotePluginEngines,
+                    assertCurrent: () => assertPlugin(pluginId),
+                  })
+                : admitLocalPluginEngineTaskRoute(acpCandidate);
+              assertPlugin(pluginId);
+            } catch {
+              picked = null;
+            }
+          } else {
+            picked = {
+              agentKind: prepared.route.agentKind,
+              providerId: prepared.route.providerId,
+              model: prepared.route.model,
+              effort: prepared.route.effort ?? requested?.effort ?? defaults?.effort ?? '',
+              fastMode: prepared.route.fastMode ?? requested?.fastMode ?? defaults?.fastMode ?? false,
+              ...(prepared.route.agentDeviceId ? { agentDeviceId: prepared.route.agentDeviceId } : {}),
+            };
           }
-          return picked;
+          if (picked) {
+            // Existing tasks bind after the switch is accepted. Creation separately consumes its start token.
+            if (purpose === 'switch') return { ...picked, modelGroup: requestedGroupId };
+            pendingPluginGroupStarts.set(pluginGroupKey(pluginId, picked), { groupId: requestedGroupId, token: prepared.token });
+            if (pendingPluginGroupStarts.size > 64) {
+              const oldest = pendingPluginGroupStarts.keys().next().value;
+              if (oldest !== undefined) pendingPluginGroupStarts.delete(oldest);
+            }
+            return picked;
+          }
         }
       }
       // Without an explicit route the user's saved choice applies together with its run
       // location; an explicit route (local or remote) replaces the whole saved choice.
-      const remote = requested ? (requested.agentDeviceId ? requested : null) : savedPluginTaskRemoteRoute(defaults ?? {});
+      const { modelGroup: _reqGroup, ...requestedConcrete } = requested ?? ({} as PluginTaskRoute);
+      const remote = requested ? (requestedConcrete.agentDeviceId ? requestedConcrete : null) : savedPluginTaskRemoteRoute(defaults ?? {});
       if (remote) {
         return resolveRemotePluginTaskRoute(remote, {
           readProviders: readPluginRouteProviders,
@@ -15329,7 +15690,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         });
       }
       const { agentDeviceId: _savedLocation, modelGroup: _savedGroup, ...localDefaults } = defaults ?? {};
-      const { modelGroup: _reqGroup, ...requestedConcrete } = requested ?? ({} as PluginTaskRoute);
       const selection = { ...localDefaults, ...(requested ? requestedConcrete : {}) };
       const sourceSessionId = getPluginTaskSourceSessionId(pluginId, callId);
       if (callId && !sourceSessionId && !(selection.agentKind && selection.model && selection.providerId)) throw new PluginTaskError('ROUTE_UNAVAILABLE', '发起任务已不可用，请重新调用，或在面板选择模型后创建任务');
@@ -15504,6 +15864,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return config ? clampPluginTaskPermissionMode(config.permissionMode) : undefined;
       },
       readLiveSession: taskId => maker.getSession(taskId),
+      readModelGroupId: taskId => {
+        const selection = peekModelGroupSessionBinding(taskId)?.selection;
+        return selection?.type === 'route' ? selection.id : undefined;
+      },
       setModel: async (taskId, route, assertUnchanged, permissionMode) => {
         const outcome = await applyPluginTaskModelRoute(
           {
@@ -15562,11 +15926,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           assertUnchanged,
           permissionMode,
         );
-        if (route.modelGroup && route.agentKind !== 'acp') {
-          bindModelGroupSession(taskId, { type: 'route', id: route.modelGroup }, modelGroupCandidateKey({
-            agentKind: route.agentKind, providerId: route.providerId, model: route.model,
-            ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
-          }));
+        if (route.modelGroup) {
+          assertCurrent();
+          const pickedKey = modelGroupCandidateKey(route);
+          if (bindModelGroupSession(taskId, { type: 'route', id: route.modelGroup }, pickedKey)) {
+            agentSwitchPending.markModelGroupPick(taskId, pickedKey);
+          }
         }
         return outcome;
       },
@@ -18355,7 +18720,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     };
   };
 
-  const resolvePendingRuntimeAxisPatch = createResolvePendingRuntimeAxisPatch({ getDesktopProviderService, log });
+  const resolvePendingRuntimeAxisPatch = createResolvePendingRuntimeAxisPatch({
+    getDesktopProviderService,
+    readAgentDeviceProviders: readUsableAgentDeviceProviders,
+    log,
+  });
 
   async function readBotProfileModelGroupSelection(sessionId: string): Promise<ModelGroupSelection | null> {
     const [row] = await getDbClient()
@@ -18746,6 +19115,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       reconcileBotModelRoute, updateScheduledPreference, readSessionRuntimeProfiles, readUsableAgentDeviceProviders,
       shouldApplyExclusiveProviderRerouteLive, applySessionRuntimeSelection: (...args) => applySessionRuntimeSelection(...args),
       runtimeSelectionRequiresModelWindowConfirmation,
+      settlePendingRuntimeControlIfIdle: (sessionId) => {
+        if (!isSessionInTurn(sessionId)) settlePendingSessionRuntimeControl(sessionId, 'agent-change-after-turn-end');
+      },
       isSelfDeviceId: (deviceId) => deviceId === getSelfDeviceId(),
       onExplicitRouteSelected: (sessionId) => {
         usageLimitAutoResume.noteUserAction(sessionId);
@@ -20400,6 +20772,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     {
       isOwnerRemoteInput: () => readDeviceLinkModelSelectionOrigin() === 'owner',
       sendToAgentAccepted: async (sessionId, message, createOpts, sendOpts) => {
+        if (handoffProvisioningHolder?.isBlocked(sessionId)) {
+          throwIpcError('PRECONDITION_FAILED', 'Worktree is not ready yet; wait or retry worktree creation first');
+        }
         // Only fresh user IPC waits, before taking any send/restart fence.
         // Internal continuations and turn cleanup must remain able to finish.
         const owner = getCurrentDbClientSnapshot();
@@ -20432,6 +20807,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       // 契约与 maker:send 一致(sessionSendHandler 同样在 IPC 边界剥):**该字段只由 main
       // 盖章**。coordinator 的内部 steerToAgent 调用不经过这里,透传值不受影响。
       if (typeof sessionId !== 'string') throwIpcError('INVALID_PARAMS', 'sessionId required');
+      if (handoffProvisioningHolder?.isBlocked(sessionId)) {
+        throwIpcError('PRECONDITION_FAILED', 'Worktree is not ready yet; wait or retry worktree creation first');
+      }
       const deviceLinkInvoke = isDeviceLinkInvoke();
       if (!deviceLinkInvoke) assertTrustedAppRendererEvent(event);
       const boundaryStamp = await assertRemoteInputControlBoundary(
@@ -22497,6 +22875,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       } else {
         await restoreQueue.catch(() => undefined);
       }
+      handoffProvisioningHolder?.enforceLockIfBlocked(sid);
       assertCurrentInputGeneration();
       sendTrace?.stage('restore');
       // A concurrent weak-link resend may already own this clientId in the
@@ -22777,6 +23156,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         });
       } else {
         await restoreQueue.catch(() => undefined);
+      }
+      if (handoffProvisioningHolder?.isBlocked(sid)) {
+        handoffProvisioningHolder.enforceLockIfBlocked(sid);
+        throwIpcError('PRECONDITION_FAILED', 'Worktree is not ready yet; wait or retry worktree creation first');
       }
       assertCurrentInputGeneration();
       const isKnownSteerDuplicate = (): boolean => {
@@ -23365,7 +23748,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     async (_e, sessionId: unknown, lockId: unknown, locked: unknown, opts?: unknown) => {
       const sid = requireSessionId(sessionId);
       await assertRemoteInputControlBoundary(sid, isDeviceLinkInvoke(), opts);
-      return inputCoordinator.setInteractionLock(sid, requireClientId(lockId), locked === true);
+      const normalizedLockId = requireClientId(lockId);
+      if (normalizedLockId === WORKTREE_PROVISIONING_LOCK_ID) {
+        throwIpcError('PERMISSION_DENIED', 'Worktree provisioning lock is host-managed');
+      }
+      return inputCoordinator.setInteractionLock(sid, normalizedLockId, locked === true);
     },
   );
 
@@ -23401,6 +23788,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         });
         const projection = inputCoordinator.clearSession(sid, clearBoundary);
         clearSessionRuntimeRouteChange(sid);
+        handoffProvisioningHolder?.enforceLockIfBlocked(sid);
         cindyMakeManager.cancelTasksForSession(sid);
         workingDirectoryRecovery.discard(sid);
         resetAutomaticRecoveryForExplicitStop(sid);
@@ -23526,8 +23914,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const activityService = getAgentIslandService();
     const activityById = new Map(activityService?.getSessionActivitySnapshots()
       .map((activity) => [activity.sessionId, activity] as const) ?? []);
-    const sessions = maker.listActiveSessions().map((s) => {
+    const provisioningById = new Map(
+      (handoffProvisioningHolder?.listSnapshots() ?? []).map((snap) => [snap.sessionId, snap] as const),
+    );
+    const activeIds = new Set<string>();
+    const sessionsList: Array<Record<string, unknown>> = maker.listActiveSessions().map((s) => {
+      activeIds.add(s.id);
       const activity = activityById.get(s.id);
+      const prov = provisioningById.get(s.id);
       return {
         sessionId: s.id,
         agentKind: s.agentKind,
@@ -23535,19 +23929,43 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         capabilities: s.capabilities,
         isTurnRunning: s.isTurnRunning(),
         ...(activityService ? {
-          activityPhase: activity?.phase ?? 'idle',
-          activityAttention: activity?.attention ?? false,
+          activityPhase: prov
+            ? (prov.status === 'provisioning' ? 'running' : 'error')
+            : (activity?.phase ?? 'idle'),
+          activityAttention: prov ? prov.status === 'failed' : (activity?.attention ?? false),
+        } : {}),
+        ...(prov ? {
+          worktreeProvisioningStatus: prov.status,
+          ...(prov.stage ? { worktreeProvisioningStage: prov.stage } : {}),
+          worktreeProvisioningStartedAt: prov.startedAt,
+          ...(prov.error ? { worktreeProvisioningError: prov.error } : {}),
         } : {}),
       };
     });
+    for (const [sessionId, prov] of provisioningById) {
+      if (activeIds.has(sessionId)) continue;
+      sessionsList.push({
+        sessionId,
+        agentKind: 'claude-code',
+        workDir: '',
+        capabilities: undefined,
+        isTurnRunning: false,
+        activityPhase: prov.status === 'provisioning' ? 'running' : 'error',
+        activityAttention: prov.status === 'failed',
+        worktreeProvisioningStatus: prov.status,
+        ...(prov.stage ? { worktreeProvisioningStage: prov.stage } : {}),
+        worktreeProvisioningStartedAt: prov.startedAt,
+        ...(prov.error ? { worktreeProvisioningError: prov.error } : {}),
+      });
+    }
     // Only an opted-in controller may treat an absent runtime as idle. Legacy
     // callers keep the array response and its original absence semantics.
     if (options && typeof options === 'object' && !Array.isArray(options)
       && (options as Record<string, unknown>).summary === true
       && (options as Record<string, unknown>).snapshotVersion === 2) {
-      return { format: 'active-sessions-v2', sessions };
+      return { format: 'active-sessions-v2', sessions: sessionsList };
     }
-    return sessions;
+    return sessionsList;
   });
 
   ipcMain.handle(
@@ -23774,6 +24192,96 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return response;
     }
     if (supersededByOwnerBoundary()) return { deferred: false, superseded: true };
+    // An Agent tool (set_session_runtime) changing a task that is working: queue the change for the
+    // turn boundary, as a task whose Agent runs on this computer does. 2026-11-28: this path
+    // ignored deferWhileRunning and answered "superseded", which the tool reported as a generation
+    // conflict although nothing had changed; four running tasks refused an effort-only change.
+    if (internalOptions.source !== 'user' && internalOptions.deferWhileRunning &&
+        internalOptions.applyingPendingGeneration === undefined &&
+        (isSessionInTurn(sessionId) ||
+          (internalOptions.routeExplicit === false && getPendingSessionRuntimeMutation(sessionId) !== null))) {
+      const axisOnly = internalOptions.routeExplicit === false;
+      // An effort or Fast change lands on the route already waiting for the boundary, if there is one.
+      const waiting = axisOnly ? getPendingSessionRuntimeMutation(sessionId) : null;
+      const routeModel = waiting?.profile.model ?? model;
+      const routeProviderId = waiting ? waiting.profile.providerId : targetProviderId;
+      // That computer's catalog rules on the model and its effort / Fast values now, so the caller
+      // hears a refusal here instead of the task showing a cancelled change after its turn. A new
+      // route must be offered there. An effort / Fast change stays on the route the task already
+      // runs: when the catalog cannot be read, that computer's Agent rules as the change applies.
+      const catalogViews = await readUsableAgentDeviceCatalog(runtimeStatus.agentDeviceId!, agentKind, routeModel, routeProviderId)
+        .then((catalog) => catalog.views, (error: unknown) => {
+          if (!axisOnly) throw error;
+          log.debug('agent-device catalog unavailable for a deferred axis change', {
+            sessionId, error: error instanceof Error ? error.message : String(error),
+          });
+          return [] as ProviderView[];
+        });
+      if (supersededByOwnerBoundary()) return { deferred: false, superseded: true };
+      const catalogModel = findCatalogModel(
+        catalogViews.find((view) => view.id === (routeProviderId ?? effectiveSourceIdForModel(catalogViews, null, routeModel, agentKind))),
+        routeModel, agentKind, { exact: true });
+      const axes = catalogModel && atomicSelection ? resolveSessionRuntimeAxes({
+        model: catalogModel, effort: targetEffort, fastMode: targetFastMode,
+        effortExplicit: internalOptions.effortExplicit === true, fastExplicit: internalOptions.fastExplicit === true,
+      }) : undefined;
+      if (axes && !axes.ok) {
+        throwIpcError('INVALID_PARAMS', axes.reason === 'effort-unavailable'
+          ? `effort "${targetEffort}" is unavailable for model "${routeModel}"`
+          : `Fast is unavailable for model "${routeModel}"`);
+      }
+      const deferredEffort = axes?.ok ? axes.effort : targetEffort;
+      const deferredFastMode = axes?.ok ? axes.fastMode : targetFastMode;
+      if (internalOptions.beforeMutation) await internalOptions.beforeMutation();
+      if (supersededByOwnerBoundary()) return { deferred: false, superseded: true };
+      assertRuntimeOwnerCurrent();
+      // The values above were ruled on for the route waiting when this call began. If that route
+      // was replaced, applied or cancelled during either await, they describe a route that will not
+      // land: the caller reads the task again.
+      const stillWaiting = axisOnly ? getPendingSessionRuntimeMutation(sessionId) : null;
+      if (waiting !== stillWaiting) return { deferred: false, superseded: true };
+      // The turn may have ended during either await above. With nothing waiting, the idle path
+      // below applies the change now; registering it would miss the turn-end settlement. With a
+      // route still waiting, the change joins it and lands with it: applying it here instead would
+      // put a value ruled on for that route onto the current one and discard the route the caller
+      // was already told would take effect (PR #13828 review, 2026-11-29).
+      if (isSessionInTurn(sessionId) || stillWaiting) {
+        assertSharedTaskCurrent.admit();
+        const generation = axisOnly
+          ? deferSessionRuntimeAxisMutation({
+              sessionId,
+              source: internalOptions.source,
+              effectiveProfile: {
+                ...(internalOptions.effectiveProfile ?? {
+                  agentKind, model: runtimeStatus.model ?? model, providerId: currentProviderId,
+                  effort: (runtimeStatus.effort ?? null) as SessionRuntimeProfile['effort'], fastMode: runtimeStatus.fastMode,
+                }),
+                agentDeviceId: runtimeStatus.agentDeviceId,
+              },
+              pendingPatch: {
+                ...(internalOptions.effortExplicit === true && atomicSelection ? { effort: deferredEffort } : {}),
+                ...(internalOptions.fastExplicit === true && atomicSelection ? { fastMode: deferredFastMode } : {}),
+              },
+            })
+          : acceptSessionRuntimeMutation({
+              sessionId,
+              source: internalOptions.source,
+              previousProfile: internalOptions.previousProfile,
+              deferred: true,
+              profile: {
+                agentKind, agentDeviceId: runtimeStatus.agentDeviceId, model, providerId: targetProviderId,
+                effort: deferredEffort, fastMode: deferredFastMode,
+              },
+            });
+        await broadcastSessionRuntimeProjection(sessionId).catch((error) => {
+          log.debug('deferred agent-device runtime projection broadcast failed', {
+            sessionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+        return { deferred: true, superseded: false, generation, effectiveModelId: model, effectiveProviderId: targetProviderId };
+      }
+    }
     const ownerWindowRebuild = internalOptions.deviceLinkModelSelectionOrigin === 'owner' &&
       !isProviderShareAgentDeviceId(runtimeStatus.agentDeviceId) &&
       (runtimeStatus.model !== model || currentProviderId !== targetProviderId);
@@ -23851,7 +24359,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (live && !rebuiltForWindow) {
       // 那台的 Agent 认为需要换进程(跨来源等)时关掉本次连接，下一次发送按新路由重新启动
       // 并接上原来的对话；否则直接在那台的会话里切换。
-      const rebuild = await live.requiresModelSwitchRebuild?.(model, { providerId: targetProviderId }) ?? false;
+      const axisOnly = internalOptions.routeExplicit === false &&
+        runtimeStatus.model === model && currentProviderId === targetProviderId;
+      const rebuild = axisOnly ? false
+        : await live.requiresModelSwitchRebuild?.(model, { providerId: targetProviderId }) ?? false;
       if (internalOptions.beforeMutation) await internalOptions.beforeMutation();
       assertRuntimeOwnerCurrent();
       // Remote preflight may outlive guest membership. Admit only once the first
@@ -23860,11 +24371,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (rebuild) {
         await withRehydrateCloseSuppressed(sessionId, () => maker.closeSession(sessionId, 'runtime-refresh'));
       } else {
-        await live.setModel?.(model, {
+        if (!axisOnly) await live.setModel?.(model, {
           providerId: targetProviderId,
           ...(targetEffort ? { effort: targetEffort } : {}),
         });
-        if (atomicSelection) await live.setFastMode?.(targetFastMode);
+        if (atomicSelection) {
+          // Codex setModel changes only the route. Axis-only updates need setEffort for every
+          // harness; on a route change the other harnesses already apply effort in setModel.
+          if (targetEffort && (axisOnly || agentKind === 'codex')) await live.setEffort?.(targetEffort);
+          await live.setFastMode?.(targetFastMode);
+        }
       }
     }
     // A cold runtime can reach persistence without setModel or a window rebuild.
@@ -23900,15 +24416,23 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       effort: targetEffort ?? (getSessionEffort(sessionId) as SessionRuntimeProfile['effort']) ?? null,
       fastMode: targetFastMode,
     };
-    const generation = internalOptions.source === 'user'
-      ? recordUserSessionRuntimeMutation(sessionId)
-      : acceptSessionRuntimeMutation({
-          sessionId,
-          source: internalOptions.source,
-          previousProfile: internalOptions.previousProfile,
-          deferred: false,
-          profile,
-        });
+    let generation: number;
+    if (internalOptions.source === 'user') {
+      generation = recordUserSessionRuntimeMutation(sessionId);
+    } else if (internalOptions.applyingPendingGeneration !== undefined) {
+      // The queued change keeps the generation its caller was given; a second number here would
+      // turn that caller's next change into a conflict.
+      settlePendingSessionRuntimeMutation(sessionId, internalOptions.applyingPendingGeneration);
+      generation = getSessionRuntimeControlSnapshot(sessionId).generation;
+    } else {
+      generation = acceptSessionRuntimeMutation({
+        sessionId,
+        source: internalOptions.source,
+        previousProfile: internalOptions.previousProfile,
+        deferred: false,
+        profile,
+      });
+    }
     const remoteCommitActor: SessionRuntimeRouteChangeActor =
       internalOptions.routeChangeAttribution?.by ??
       (internalOptions.source === 'fallback'

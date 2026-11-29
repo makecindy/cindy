@@ -51,6 +51,8 @@ export async function openSession<T = void>(input: {
   /** Unsent task opened while the user types: project git bootstrap waits for the first send. */
   deferGitInit?: boolean;
   assertCurrent?: () => void;
+  /** Host may check the selected runtime before creating the workspace or row. */
+  admitRuntime?(id: string, selection: SessionOpenBody): Promise<SessionOpenBody>;
   /** Sample effective authority after async preparation, directly before committing. */
   finalize?: () => Pick<SessionOpenBody, 'permissionMode' | 'parentSessionId'>;
   onPersistenceStarted?: () => void;
@@ -69,11 +71,15 @@ export async function openSession<T = void>(input: {
   // Agent 在另一台电脑运行的任务同理：模型与来源来自那台，由那台启动时按它的目录校验。
   // 插件引擎是例外：它不是供应商，哪些位置能用(SSH、分享来的供应商都不行)要在建任务时就判清楚，
   // 所以仍交给宿主的准入(pluginEngineSessionAdmission)，那台是否开放这个引擎照旧由那台在启动时核对。
-  const selected = (input.body.remoteHostId || agentRunsOnOtherDevice(input.body)) && !isPluginEngineKind(input.body.agentKind)
+  let selected = (input.body.remoteHostId || agentRunsOnOtherDevice(input.body)) && !isPluginEngineKind(input.body.agentKind)
     ? input.body
     // Companions have their own saved route, even when its provider or effort is unset.
     : await admitModel({ ...input.body }, input.source === 'bot' ? null : undefined);
   assertCurrent();
+  if (input.admitRuntime) {
+    selected = await input.admitRuntime(id, selected);
+    assertCurrent();
+  }
   const workspaceKind = selected.workspaceKind ?? 'project';
   const explicitDir = normalizeWorkingDirForStorage(selected.workingDir) ?? undefined;
   const workingDir = workspaceKind === 'dialogue' && !explicitDir

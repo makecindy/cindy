@@ -9,7 +9,10 @@ import { useSidebarFilter } from '../../../src/renderer/features/cc-agent/hooks/
 import { filterSidebarTasks } from '../../../src/renderer/features/cc-agent/lib/sidebarTaskFilters';
 import { groupSessions } from '../../../src/renderer/features/cc-agent/lib/projectGrouping';
 import { TaskInbox } from '../../../src/renderer/features/cc-agent/sidebar/TaskInbox';
-import type { EnvironmentHealthAlert } from '../../../src/renderer/features/cc-agent/sidebar/environmentHealth';
+import {
+  shouldDismissEnvironmentHealthAlertOnAction,
+  type EnvironmentHealthAlert,
+} from '../../../src/renderer/features/cc-agent/sidebar/environmentHealth';
 import { useInboxUnread } from '../../../src/renderer/features/cc-agent/sidebar/useInboxUnread';
 import { TaskListModeToggle } from '../../../src/renderer/components/sidebar/TaskListModeToggle';
 import type { Session } from '../../../src/renderer/lib/ccAgent.types';
@@ -70,9 +73,12 @@ declare global {
   interface Window { __replyToReady?: () => void }
 }
 // The reply case has more pending tasks, so Working starts below the fold.
+// The cleared case starts with one pending task, so its Done empties Pending.
 const replySessions = ctx.case === 'reply'
   ? [...sessions, ...[1, 2, 3, 4, 5].map((n) => ({ ...sessions[0], id: `note-${n}`, title: `待看的结果 ${n}` }))]
-  : sessions;
+  : ctx.case === 'cleared'
+    ? sessions.filter((s) => s.id === 'ready' || s.id === 'done')
+    : sessions;
 function Specimen() {
   const [items, setItems] = useState(replySessions);
   const [selected, setSelected] = useState<string>();
@@ -101,7 +107,7 @@ function Specimen() {
         onRename={noop}
         onTogglePin={noop}
         onScheduleAction={noop}
-        onAction={(id, action) =>
+        onAction={(id, action) => {
           setItems((previous) =>
             previous.map((s) =>
               s.id === id
@@ -112,8 +118,9 @@ function Specimen() {
                   }
                 : s,
             ),
-          )
-        }
+          );
+          return action === 'complete' || action === 'archive' || action === 'archive-now' ? 'handled' : undefined;
+        }}
       />
     </div>
   );
@@ -420,9 +427,12 @@ function HealthSpecimen({ multi }: { multi: boolean }) {
         onTogglePin={noop}
         onScheduleAction={noop}
         healthAlerts={visibleAlerts}
-        onHealthAlertAction={(action) =>
-          setLastAction(action.type === 'navigate' ? action.path : 'github:connect')
-        }
+        onHealthAlertAction={(action, alert) => {
+          if (shouldDismissEnvironmentHealthAlertOnAction(alert)) {
+            setDismissed((prev) => new Set(prev).add(alert.fingerprint));
+          }
+          setLastAction(action.type === 'navigate' ? action.path : 'github:connect');
+        }}
         onDismissHealthAlert={(fp) => setDismissed((prev) => new Set(prev).add(fp))}
       />
     </div>

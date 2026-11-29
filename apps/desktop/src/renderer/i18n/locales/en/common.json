@@ -2884,7 +2884,7 @@
       "autoUpdateDisabledToast": "Idle update installation disabled",
       "autoUpdateSaveFailed": "Failed to save auto-update settings",
       "analyticsLabel": "Usage statistics",
-      "analyticsDescription": "When this is on, we use aliases in place of your account and device IDs. Return visits and usage totals by model help us improve the product. These statistics don’t include your chats, files or prompts.",
+      "analyticsDescription": "When this is on, we use aliases in place of your account and device IDs to understand return visits and model usage totals so we can improve the product. Your chats, files, and prompts are excluded, and unlisted model names, provider names, and endpoint addresses are never uploaded.",
       "analyticsEnabledToast": "Usage statistics enabled",
       "analyticsDisabledToast": "Usage statistics disabled",
       "analyticsSaveFailed": "Failed to save usage statistics settings",
@@ -7694,16 +7694,23 @@
         "open": "Open plugin"
       },
       "replyTarget": {
-        "label": "Who replies",
-        "cindy": "Ordinary tasks",
-        "cindyHint": "Handled as ordinary tasks in the sidebar using the project and model below. You can also assign a buddy to use their memory and settings.",
-        "companionHint": "Direct messages go to your chat with {{name}}, and each group runs separately under {{name}}. Model, permissions, and memory follow {{name}}.",
-        "openCompanion": "{{name}}’s settings",
-        "summary": "{{name}} replies",
+        "label": "When messages arrive",
+        "cindy": "Start new tasks",
+        "cindyDescription": "Each chat gets its own task, without a buddy's memory",
+        "cindyHint": "Each chat gets its own task, just like a new task in Cindy. Hand it to a buddy and they'll remember what you've talked about.",
+        "companionHint": "Direct messages are your chat with {{name}}, so you can pick it up on your computer; {{name}} follows each group separately. {{name}} remembers what you've talked about everywhere.",
+        "companionHintOfficial": "{{name}} replies with their own memory and settings and remembers what you've talked about. Chats here are kept as a separate record, apart from your chat with {{name}}.",
+        "openCompanion": "{{name}}’s memory and settings",
+        "summary": "Handed to {{name}}",
         "missingCompanion": "Unavailable buddy",
         "busy": "This bot still has queued messages or a running task. Switch once they finish.",
         "updateFailed": "Couldn’t switch. Make sure the buddy is still available and try again.",
-        "companionSettingsHint": "Model, permissions and memory"
+        "companionSettingsHint": "Memories, personality, model and permissions",
+        "group": "Hand to a buddy · remembers your chats",
+        "searchPlaceholder_one": "Search {{count}} buddy",
+        "searchPlaceholder_other": "Search {{count}} buddies",
+        "noMatch": "No buddy matches “{{query}}”",
+        "newBuddy": "New buddy…"
       },
       "nav": {
         "back": "Back",
@@ -7714,7 +7721,7 @@
         "connected": "Connected",
         "available": "More apps",
         "choose": "Choose a chat app",
-        "cindyReplies": "Ordinary tasks",
+        "cindyReplies": "Start new tasks",
         "official": "Official bot: {{status}}",
         "projects": "Projects and models",
         "projectsHint": "Model and permissions for each project when a chat app or plugin starts a task in it",
@@ -9334,6 +9341,7 @@
       "errors": {
         "fileInvalid": "Not a valid .cindy plugin file",
         "hostUnsupported": "This Cindy version cannot read this plugin's manifest format.",
+        "reinstallCleanupPending": "The previous uninstall didn’t finish. Try installing the plugin again later.",
         "alreadyInstalled": "This plugin is already installed",
         "commandConflict": "Its command conflicts with an installed plugin. Uninstall the other one or rename the command.",
         "idReserved": "{{reservedGhostIdPrefixes}} are reserved for official plugins and can’t be installed by dragging in a package, choosing a file, or using a custom plugin marketplace. Install the corresponding official plugin from the Cindy plugin market.",
@@ -15392,7 +15400,7 @@
           },
           "auto": {
             "label": "Auto-review",
-            "description": "The agent decides what needs confirmation; you confirm the requests it makes."
+            "description": "The agent decides what needs review, and an AI model approves its permission requests; you confirm when needed."
           },
           "plan": {
             "label": "Plan mode",
@@ -15972,7 +15980,6 @@
       "localGroupHint": "Branches on this computer",
       "remoteOptionSub": "Start fresh from the latest merged remote code",
       "footerGuideCta": "New to branches & worktree? 30s guide",
-      "kbdSwitchHint": "↑↓ navigate",
       "guideTitle": "Branches & worktree guide",
       "guideBranchTitle": "1. What is a branch?",
       "guideBranchDesc": "Think of it as a parallel draft of your project. You can build features or experiment safely without affecting the main version.",
@@ -18396,7 +18403,32 @@
         "wake": "Bring back now",
         "restore": "Restore task",
         "process": "Mark processed (archive)",
-        "empty": "Inbox is clear",
+        "cleared": {
+          "coffee": {
+            "title": "All done",
+            "body": "Pending is clear. Grab a coffee and take a breather."
+          },
+          "sun": {
+            "title": "Nice work today",
+            "body": "Everything that needed you is handled. Step outside and catch some sun."
+          },
+          "moon": {
+            "title": "Time to rest easy",
+            "body": "Nothing is waiting on you. New results will show up here."
+          },
+          "sprout": {
+            "title": "Fresh and clear",
+            "body": "Take a deep breath, stretch, and leave yourself a little space."
+          },
+          "armchair": {
+            "title": "Inbox zero",
+            "body": "Get comfortable and unwind. You earned it."
+          },
+          "music": {
+            "title": "Play yourself a song",
+            "body": "Your work is wrapped up for now. Put on your headphones and enjoy."
+          }
+        },
         "snoozeFailed": "Could not save the snooze time. Check the connection and update the computer hosting this task.",
         "hours": "In {{count}} hours",
         "hours_one": "In {{count}} hour",
@@ -18441,7 +18473,7 @@
             "openProviders": "Open providers",
             "configureGitlab": "Configure GitLab",
             "openSettings": "Open Settings",
-            "inspectAutomation": "Inspect and fix",
+            "inspectAutomation": "View",
             "viewAutomations": "View automations",
             "connectGithub": "Connect GitHub",
             "openGithubPlugin": "Open GitHub plugin"
@@ -21114,6 +21146,7 @@
       "piStartupCloudFile": "A cloud-only instruction file may be delaying Pi startup: {{path}}. Download this file in Finder, wait until it is available locally, then retry. The timeout may have another cause.",
       "remoteEngineMissing": "The remote computer has no available engine. Install an engine on that computer, restart Cindy, and try again.",
       "remoteCapabilityUnavailable": "The current server or computer does not support this action yet.",
+      "scheduleDesktopNotificationUnsupported": "This device does not support desktop notifications yet",
       "hostProfileInUseByDesktop": "This data is in use by the Cindy desktop app running on its own. Quit it, then send again.",
       "hostProfileInUseByDesktopAtStart": "This data is in use by the Cindy desktop app running on its own, so the Cindy background service did not start. Quit that app, restart the Cindy background service, then reopen this Cindy window.",
       "hostProfileInUseByDesktopRetry": "This data is in use by the Cindy desktop app running on its own, so this can’t be changed right now. Quit that app, then try again.",
@@ -23914,6 +23947,8 @@
     "verifyAccountAria": "Verify {{name}} in the browser",
     "verifyAccountDetail": "The service asks you to verify this account in your browser before it can be used. Its quota appears once you finish and come back.",
     "loginIdentityMismatch": "You signed in to a different account. Sign in again and choose the account shown in this row.",
+    "loginSignedInAs": "Sign-in account mismatch · now {{identity}}",
+    "loginSignedInElsewhere": "The command line is still signed in to another account, so signing in again won't switch it. Sign out in the command line first, then choose Sign in again. For an account you added separately, remove it and add it again.",
     "unassigned": "Account not assigned",
     "boundUnavailable": "Account unavailable",
     "providerManagedAuth": "The current Codex provider does not expose a ChatGPT account. When adding the provider, choose “$t(subscriptionAccounts.signIn.anotherAccount)” to use a separate folder.",
@@ -24251,7 +24286,7 @@
     "turnSwitch": {
       "preflightUnavailable": "Current source unavailable or out of quota; switched before sending",
       "imageInput": "Message includes images; switched to a vision-capable source",
-      "cacheExpired": "Prompt cache window expired; re-selected source by route strategy"
+      "cacheExpired": "Task resumed after a long break; re-selected source by route"
     }
   },
   "projectSettings": {

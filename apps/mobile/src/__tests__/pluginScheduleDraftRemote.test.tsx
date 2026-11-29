@@ -14,6 +14,7 @@ const h = vi.hoisted(() => ({
   picker: null as any,
   sheet: null as any,
   capabilities: { supportsScheduleAgentDeviceSelection: true } as any,
+  ownerCurrent: true,
 }));
 vi.mock("react-native", () => ({
   ActivityIndicator: () => null,
@@ -60,10 +61,7 @@ vi.mock("@/device-link/useMobileMakerTransport", () => ({
 }));
 vi.mock("@/auth/authOwnerGeneration", () => ({
   getMobileAuthOwner: () => ({ accountKey: "owner" }),
-  isMobileAuthOwnerCurrent: () => true,
-}));
-vi.mock("@/session/agentCapabilities", () => ({
-  normalizeMobileAgentCapabilities: (value: any) => value,
+  isMobileAuthOwnerCurrent: () => h.ownerCurrent,
 }));
 vi.mock("@/session/useRemoteAgentCatalogs", () => ({
   useRemoteAgentCatalogs: () => h.catalogs,
@@ -130,6 +128,7 @@ beforeEach(() => {
   h.pluginEngines = [];
   h.remotePluginEngines = [];
   h.capabilities = { supportsScheduleAgentDeviceSelection: true };
+  h.ownerCurrent = true;
   h.catalogs = [
     {
       deviceId: "studio",
@@ -172,7 +171,44 @@ it("lists remote catalogs and creates the schedule with the selected location", 
     modelAgentKind: "codex",
     model: "remote-model",
     providerId: "remote-provider",
+    notify: { desktop: true, feishu: false },
   });
+});
+
+// #13806, component unit: the native plugin draft had no notification switch
+// but always sent desktop=true. Exercise the Save action with a cloud peer
+// and ensure an expired owner scope cannot expose the peer's refusal.
+it.each([true, false])("uses the cloud notification default and fences a refused save (same owner: %s)", async sameOwner => {
+  h.capabilities = { supportsScheduleDesktopNotification: false };
+  h.invoke.mockImplementationOnce(async () => {
+    h.ownerCurrent = sameOwner;
+    throw new Error("[INVALID_PARAMS] The chosen folder does not exist");
+  });
+  await renderDraft();
+  await act(async () => h.picker.unified.onSelect(configuration, { deviceId: null }));
+  await clickButton("plugins.saveConfiguration");
+  const [, , [input]] = h.invoke.mock.calls[0] as unknown as [string, string, [any]];
+  expect(input.notify).toMatchObject({ desktop: false, feishu: false });
+  const refusal = "The chosen folder does not exist";
+  const unconfirmed = "plugins.automationUnconfirmed";
+  expect(host.textContent).toContain(sameOwner ? refusal : unconfirmed);
+  expect(host.textContent).not.toContain(sameOwner ? unconfirmed : refusal);
+});
+
+// The Save action receives uncontrolled peer errors. Empty or unrelated codes
+// must keep the draft in its unknown-result state instead of inventing a refusal.
+it.each([
+  ["empty reason", "[INVALID_PARAMS]  "],
+  ["other prefix", "[OTHER] The chosen folder does not exist"],
+  ["long empty reason", `[INVALID_PARAMS]${"\t".repeat(250_000)}`],
+] as const)("keeps an unconfirmed plugin draft for %s", async (_case, diagnostic) => {
+  h.capabilities = { supportsScheduleDesktopNotification: false };
+  h.invoke.mockRejectedValueOnce(new Error(diagnostic));
+  await renderDraft();
+  await act(async () => h.picker.unified.onSelect(configuration, { deviceId: null }));
+  await clickButton("plugins.saveConfiguration");
+  expect(host.textContent).toContain("plugins.automationUnconfirmed");
+  expect(host.textContent).not.toContain("The chosen folder does not exist");
 });
 
 it("waits for each native modal to close before opening the next and keeps the draft", async () => {

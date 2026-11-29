@@ -214,8 +214,9 @@ async function writeLegacyPlugin(dir, id, overrides = {}) {
 
 // §5 upgrade contract, integration: a pre-namespace install with a v2
 // manifest and a historical receipt must stay enabled and expose its approved
-// Skill across startup and enable-state writes. An explicit uninstall after
-// upgrade must still journal the original bare storage key for startup replay.
+// Skill across startup and enable-state writes. When a KV unlink is blocked,
+// reinstall on the original bare storage key must finish the journal without a
+// restart. The other uninstall case covers startup replay of a strict failure.
 test('an approved legacy plugin and its Skill survive the Host upgrade and restart', { timeout: TEST_TIMEOUT_MS }, async t => {
   t = lifoCleanup(t);
   const env = await profileFor(t, 'cloud', 'legacy-approved-fixture');
@@ -296,13 +297,26 @@ test('an approved legacy plugin and its Skill survive the Host upgrade and resta
   assert.deepEqual(receipts.readPendingMutationSync(id), {
     state: 'valid', mutation: { kind: 'uninstall', privateStateStoragePart: id },
   });
-  await upgraded.runtime.close();
   await fs.rmdir(legacyKv);
   await fs.writeFile(legacyKv, '{"fixture":true}');
-  const replayed = await start();
-  assert.deepEqual((await replayed.invoke('/api/ghosts')).body, []);
+  const part = await install(upgraded.manager, profile, { id, namespace: null, manifest: { version: '2.0.0' } });
+  assert.equal(part, id);
   assert.deepEqual(receipts.readPendingMutationSync(id), { state: 'missing' });
   await assert.rejects(fs.stat(legacyKv), { code: 'ENOENT' });
+  await upgraded.runtime.close();
+
+  const restarted = await start();
+  const { status, body: [replacement] } = await restarted.invoke('/api/ghosts');
+  assert.equal(status, 200);
+  assert.equal(installedGhostPhysicalRelId(replacement), id);
+  assert.equal(replacement.manifest.version, '2.0.0');
+  assert.equal(replacement.enabled, true);
+  assert.equal(replacement.approval.state, 'approved');
+  assert.notEqual(replacement.approval.revision, revision);
+  const replacementSkill = (await restarted.runtime.listManagedSkills())
+    .find(item => item.claudeCommandName === `cindy-plugin-${id}:demo`);
+  assert.equal(replacementSkill?.enabled, true);
+  assert.match(await fs.readFile(replacementSkill.path, 'utf8'), /Approved body/);
 });
 
 async function preflight(profile) {

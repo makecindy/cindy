@@ -357,7 +357,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   const cleanupUninstalledData = createGhostUninstallDataCleanup({
     withCredentialMutation: (id, remove) => authorization.withMutationLock(id, remove),
     removeSecrets: id => secret.removeGhostSecrets(id, { requireRemoved: true }),
-    stores: () => [kv, models, harnesses],
+    stores: () => ({ kv, 'published-models': models, 'published-harnesses': harnesses }),
     removeDownloads: (id, check) => download.removePlugin(id, undefined, undefined, check),
     privateFiles: id => root('ghost-fs', id),
     removeHandoff: (id, check) => handoff.removeInstance(id, check),

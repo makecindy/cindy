@@ -654,6 +654,25 @@ describe('SubscriptionAccountsSection for plugin engines', () => {
     })));
   });
 
+  // 2026-11-29: a plugin login signed in as someone else showed that other account as the row's name,
+  // and 「重新登录」 repeated the same mismatch message. Minimal input: an account-mismatch row with
+  // the account currently signed in, whose re-login is refused as signed in elsewhere.
+  it('names the expected account beside the signed-in one and explains a sign-in that cannot switch', async () => {
+    const error = vi.spyOn(toast, 'error').mockImplementation(() => '');
+    const mismatch = pluginView([{ id: 'zai', label: 'Z.ai', kind: 'browser' }]);
+    mismatch.accounts[0] = { ...mismatch.accounts[0], status: 'signed-out', authIssue: 'account-mismatch', signedInIdentity: 'other@z.ai' };
+    (window.electronAPI.subscriptionAccounts as { command: unknown }).command = vi.fn(async (request: { action: string }) => {
+      if (request.action === 'login') throw new Error('[SUBSCRIPTION_ACCOUNT_SIGNED_IN_ELSEWHERE] Sign out first');
+      return mismatch;
+    });
+    render(<SubscriptionAccountsSection providerId={providerId} />);
+    const row = await screen.findByTestId('subscription-account');
+    expect(within(row).getByText('me@z.ai')).toBeTruthy();
+    expect(within(row).getByText('subscriptionAccounts.loginSignedInAs')).toBeTruthy();
+    fireEvent.click(within(row).getByRole('button', { name: 'Sign in again to me@z.ai' }));
+    await waitFor(() => expect(error).toHaveBeenCalledWith('subscriptionAccounts.loginSignedInElsewhere'));
+  });
+
   // 2026-11-29: a Google account Google wants verified showed no quota and no reason. Observable: the
   // row names the step, opens the page on click, and checks the account again on return.
   it('names the verification step, opens its page and checks the account again on return', async () => {

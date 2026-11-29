@@ -84,8 +84,9 @@ per-host 转发槽位。实际可用性仍受协同开关与桥接状态约束�
 桌面和手机经现有 Device Link 控制云端 Cindy。权威服务、Lead、Worker、任务资料和派活队列都在云端这台电脑。Node 入口
 `apps/host/src/agent/orca.ts` 装配桌面共用的生命周期、Worker 创建、团队和派活服务。控制端沿用原 IPC
 handler，Agent 沿用 `cindy_orca` 与 Worker 回报桥。Worker 的目录在云端解析，图片按云端可读附件校验。
-模型组解析后核对运行位置，ACP 模型按本机引擎目录校验。跨电脑 Worker 的入站与出站各自有独立的能力协商，
-当前云端只开放本机成员。
+模型组解析后核对运行位置，ACP 模型按本机引擎目录校验。桌面 Lead 可把 Worker 派到同账号的云端 Cindy，
+Worker 任务及 Agent 在云端运行，云端用接收时的来源标记完成派活、回报和释放。云端发起团队时仍使用本机成员。
+入站能力、回执和恢复边界见[跨电脑 Worker 协议](protocol-compatibility/orca-remote-worker.md)。
 
 Worker 权限偏好由云端在当前账号下存储。Lead 主动将偏好从 Auto 提升到 Full access 时，沿用
 `start_team` 的显式授权。至少一个已订阅该任务的同账号控制端在线时，确认通过现有任务交互通道投递。

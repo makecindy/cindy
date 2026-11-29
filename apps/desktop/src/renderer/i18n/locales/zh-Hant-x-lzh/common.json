@@ -2854,7 +2854,7 @@
       "autoUpdateDisabledToast": "已闔閒時自裝更新",
       "autoUpdateSaveFailed": "自更新之設未能存",
       "analyticsLabel": "使用統計",
-      "analyticsDescription": "啟此項，則以匿名代號代帳號與裝置 ID，察回訪之況，彙各模型之用量，以改進本品。君之言談、卷冊與提示詞皆不在所報之列。",
+      "analyticsDescription": "啟此項，則以匿名代號代帳號與裝置 ID，察回訪之況，彙模型之用量，以改進本品。君之言談、卷冊與提示詞皆不在統計之列，未公開之模型名、渠道名與服務位址亦不上傳。",
       "analyticsEnabledToast": "已啟使用統計",
       "analyticsDisabledToast": "已闔使用統計",
       "analyticsSaveFailed": "使用統計之設未能存",
@@ -7651,16 +7651,23 @@
         "open": "啟法器"
       },
       "replyTarget": {
-        "label": "孰為應答",
-        "cindy": "常務",
-        "cindyHint": "於側欄任務錄中處置，依下文專案與模型而行；亦可委諸夥伴，循其記憶與設定答覆。",
-        "companionHint": "私語入 {{name}} 之對談，群議由 {{name}} 各自料理；模型、權限與記憶皆從 {{name}}。",
-        "openCompanion": "{{name}} 之設定",
-        "summary": "{{name}} 應答",
+        "label": "得訊之後",
+        "cindy": "另開差事",
+        "cindyDescription": "每談各開一差事，不攜同伴之記憶",
+        "cindyHint": "每談各開一差事，如於 Cindy 中新建差事。若委諸同伴，則能記往來所談。",
+        "companionHint": "私語即汝與 {{name}} 之對談，於電腦亦可續談；每群由 {{name}} 各自料理。{{name}} 記汝等各處所談。",
+        "companionHintOfficial": "{{name}} 以其記憶與設定答覆，能記往來所談。此處之談另成一錄，不入汝與 {{name}} 之對談。",
+        "openCompanion": "{{name}} 之記憶與設定",
+        "summary": "委諸 {{name}}",
         "missingCompanion": "已不可用之同伴",
         "busy": "此機器人尚有待發之言或行中之差事，待其畢再易。",
         "updateFailed": "未能更易。請察同伴尚可用，再試之。",
-        "companionSettingsHint": "模型、權限與記憶"
+        "companionSettingsHint": "所記之事、性情、模型與權限",
+        "group": "委諸同伴 · 能記所談",
+        "searchPlaceholder_one": "搜 {{count}} 位同伴",
+        "searchPlaceholder_other": "搜 {{count}} 位同伴",
+        "noMatch": "無「{{query}}」之同伴",
+        "newBuddy": "新建同伴…"
       },
       "nav": {
         "back": "返",
@@ -7671,7 +7678,7 @@
         "connected": "已連",
         "available": "尚可連者",
         "choose": "擇一傳訊之器",
-        "cindyReplies": "常務",
+        "cindyReplies": "另開差事",
         "official": "官方機器人：{{status}}",
         "projects": "項目與模型",
         "projectsHint": "傳訊之器或法器於項目中啟新差事時，各項目所用之模型與權柄",
@@ -9277,6 +9284,7 @@
       "errors": {
         "fileInvalid": "非合法之 .cindy 法器卷",
         "hostUnsupported": "當前 Cindy 不能識此法器之清單格式。",
+        "reinstallCleanupPending": "此法器尚未卸畢，請稍後再納",
         "alreadyInstalled": "此法器已納",
         "commandConflict": "其指令與已納法器同名，請先卸除佔用者，或請作者易名",
         "idReserved": "{{reservedGhostIdPrefixes}} 為官方法器保留字首，不可經拖入、擇檔或自訂法器坊納之；請自 Cindy 法器坊納相應之官方法器",
@@ -15333,7 +15341,7 @@
           },
           "auto": {
             "label": "自審",
-            "description": "Agent 自斷何事須確認；其請權限，由君定之。"
+            "description": "Agent 自斷其事，所請權限由 AI 模型裁可；必要時仍請君確認。"
           },
           "plan": {
             "label": "謀定模式",
@@ -15904,7 +15912,6 @@
       "localGroupHint": "本機既有之枝",
       "remoteOptionSub": "自眾已合之新本起役",
       "footerGuideCta": "未諳分支與 worktree？三十息圖解",
-      "kbdSwitchHint": "↑↓ 移選",
       "guideTitle": "分支與工坊淺識",
       "guideBranchTitle": "一、何謂「分支」？",
       "guideBranchDesc": "猶並行草稿也。於新枝修繕試探，隨時可歸主本，縱有差池亦無傷主幹。",
@@ -18314,7 +18321,32 @@
         "wake": "即刻取回",
         "restore": "恢復任務",
         "process": "標記已處理（封存）",
-        "empty": "匣中已清",
+        "cleared": {
+          "coffee": {
+            "title": "諸事畢矣",
+            "body": "待理已清，烹茶一盞，少憩可也。"
+          },
+          "sun": {
+            "title": "今日勞矣",
+            "body": "當親為者皆已理畢，出戶行行，沐日之光。"
+          },
+          "moon": {
+            "title": "可安寢矣",
+            "body": "暫無待君之務，新果既至，復見於此。"
+          },
+          "sprout": {
+            "title": "清朗無事",
+            "body": "深息伸腰，留白於己。"
+          },
+          "armchair": {
+            "title": "匣中空矣",
+            "body": "擇安適之姿，舒懷片刻，君所宜得也。"
+          },
+          "music": {
+            "title": "賞己一曲",
+            "body": "手中之事已告一段，戴耳機而樂之。"
+          }
+        },
         "snoozeFailed": "無法儲存稍後處理時間，請檢查連線並確認任務所在電腦已更新。",
         "hours": "{{count}} 小時後",
         "hours_one": "{{count}} 小時後",
@@ -18354,7 +18386,7 @@
             "openProviders": "前往供應商設定",
             "configureGitlab": "設定 GitLab",
             "openSettings": "往設定",
-            "inspectAutomation": "察而修之",
+            "inspectAutomation": "覽視",
             "viewAutomations": "覽自動差事",
             "connectGithub": "連線 GitHub",
             "openGithubPlugin": "啟 GitHub 法器"
@@ -21026,6 +21058,7 @@
       "piStartupCloudFile": "發現僅在雲端的指令檔案：{{path}}。它可能使 Pi 啟動等待。請在 Finder 中下載該檔案，確認已儲存在本機後重試；逾時也可能另有原因。",
       "remoteEngineMissing": "彼端電腦無可用之引擎。請於彼端安裝引擎，重啟 Cindy 後再試。",
       "remoteCapabilityUnavailable": "當前伺服器或電腦尚不支此操作。",
+      "scheduleDesktopNotificationUnsupported": "此裝置尚不支援桌面通知",
       "hostProfileInUseByDesktop": "這份資料正被單獨執行的 Cindy 電腦端使用。請先結束它，再傳送。",
       "hostProfileInUseByDesktopAtStart": "這份資料正被單獨執行的 Cindy 電腦端使用，Cindy 後臺服務沒有啟動。請先結束它，重新啟動 Cindy 後臺服務，然後重新開啟目前這個 Cindy 視窗。",
       "hostProfileInUseByDesktopRetry": "這份資料正被單獨執行的 Cindy 電腦端使用，暫時不能修改。請先結束它，再試一次。",
@@ -23813,6 +23846,8 @@
     "verifyAccountAria": "於瀏覽器中驗 {{name}}",
     "verifyAccountDetail": "服務方請先於瀏覽器中驗此號，方可用之。驗畢返 Cindy，即見其餘額。",
     "loginIdentityMismatch": "所登非所選帳號。請重登，選此列所示帳號。",
+    "loginSignedInAs": "登入帳號不符 · 今為 {{identity}}",
+    "loginSignedInElsewhere": "命令列猶登他號，重登不能易之。請先於命令列登出，復點「重登」；另增之號，可移出而復增。",
     "unassigned": "帳號待定",
     "boundUnavailable": "帳號已不可用",
     "providerManagedAuth": "Codex 目前供方未提供 ChatGPT 帳號資訊。請於新增供方時選「$t(subscriptionAccounts.signIn.anotherAccount)」，另用獨立目錄",
@@ -24147,7 +24182,7 @@
     "turnSwitch": {
       "preflightUnavailable": "今源暫不可用或額已滿，發前自易他源",
       "imageInput": "此輪夾圖，自易善觀圖之源",
-      "cacheExpired": "快取既逾，依路法重擇其源"
+      "cacheExpired": "久置復續，依路法重擇其源"
     }
   },
   "projectSettings": {
