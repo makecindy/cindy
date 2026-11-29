@@ -29,6 +29,7 @@ function userInstall(home: string, ...dirs: string[]) {
   return { prefix: fs.realpathSync(prefix), execPath: path.join(prefix, 'current', 'Cindy') };
 }
 
+// symlink-platform-skip: Linux-only feature; it checks POSIX uid ownership and the user-install symlink layout, which Windows lacks.
 describe.skipIf(process.platform === 'win32')('Linux login startup', () => {
   let home: string;
   let config: string;
