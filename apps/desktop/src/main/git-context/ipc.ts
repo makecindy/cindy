@@ -671,10 +671,12 @@ export async function readSessionPrStatuses(
 /**
  * 手机查看插件卡片的 PR 状态位用：只查该任务已记录的 PR(与远程 PR_STATUS 同一过滤),
  * 走同一服务与缓存。查不到或失败返回 undefined,卡片保留插件写的快照。
+ * nonBlocking=true 时冷缓存不阻塞卡片回包，先立即返回快照并后台预热，拿到变化结果后经 onWarmed 推送刷新。
  */
 export async function readSessionPrStatus(
   sessionId: string,
   key: string,
+  options?: { nonBlocking?: boolean; onWarmed?: () => void },
 ): Promise<PrStatusResult | undefined> {
   if (!prStatusService) return undefined;
   try {
@@ -682,6 +684,18 @@ export async function readSessionPrStatus(
       (item) => prStatusKey(item) === (key.includes(':') ? key : `github:github.com/${key}`),
     );
     if (!ref) return undefined;
+    if (options?.nonBlocking) {
+      const [entry] = await prStatusService.getCachedOrWarmStatuses([ref], { remote: true });
+      if (entry?.warmed && options.onWarmed) {
+        const notify = options.onWarmed;
+        void entry.warmed
+          .then(({ result, changed }) => {
+            if (result.ok && changed) notify();
+          })
+          .catch(() => undefined);
+      }
+      return entry?.status;
+    }
     const [status] = await prStatusService.getStatuses([ref], { remote: true });
     return status;
   } catch {
@@ -696,12 +710,44 @@ const PR_STATUS_BATCH = 10;
 /**
  * 手机读插件卡片的归档按钮用：任务记录的每个 PR 都确认已合并才算完成(与电脑端任务页同一判据)。
  * 没有关联 PR、超过上限、任一 PR 查不到或失败都返回 false,卡片上不露出归档。
+ * nonBlocking=true 时不阻塞等待冷 PR，后台补查若确认全部已合并则经 onWarmed 通知刷新。
  */
-export async function readSessionPrsAllMerged(sessionId: string): Promise<boolean> {
+export async function readSessionPrsAllMerged(
+  sessionId: string,
+  options?: { nonBlocking?: boolean; onWarmed?: () => void },
+): Promise<boolean> {
   if (!prStatusService) return false;
   try {
     const refs = await listPrRefs(sessionId);
     if (refs.length === 0 || refs.length > MAX_TASK_ARCHIVE_PRS) return false;
+    if (options?.nonBlocking) {
+      let allMergedNow = true;
+      let definiteUnmerged = false;
+      const pendingWarms: Array<Promise<{ result: PrStatusResult; changed: boolean }>> = [];
+      for (let i = 0; i < refs.length; i += PR_STATUS_BATCH) {
+        const batch = refs.slice(i, i + PR_STATUS_BATCH);
+        const entries = await prStatusService.getCachedOrWarmStatuses(batch, { remote: true });
+        if (entries.length !== batch.length) return false;
+        for (const entry of entries) {
+          const mergedNow = entry.status?.ok === true && entry.status.status === 'merged';
+          if (!mergedNow) {
+            allMergedNow = false;
+            if (entry.warmed) pendingWarms.push(entry.warmed);
+            else definiteUnmerged = true;
+          }
+        }
+      }
+      if (allMergedNow) return true;
+      if (!definiteUnmerged && pendingWarms.length > 0 && options.onWarmed) {
+        const notify = options.onWarmed;
+        void Promise.all(pendingWarms)
+          .then((results) => {
+            if (results.every(({ result }) => result.ok && result.status === 'merged')) notify();
+          })
+          .catch(() => undefined);
+      }
+      return false;
+    }
     for (let i = 0; i < refs.length; i += PR_STATUS_BATCH) {
       const batch = refs.slice(i, i + PR_STATUS_BATCH);
       const statuses = await prStatusService.getStatuses(batch, { remote: true });
