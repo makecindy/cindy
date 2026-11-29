@@ -74,7 +74,7 @@ renderer `scheduleFormLogic.test.ts`「plugin engine selection」。
 Lead 的工具可显式选择同账号工作电脑和模型来源电脑，按[跨电脑 Worker](orca-remote-worker.md)能力协商；SSH Lead 仍不支持插件引擎 Worker（`INVALID_PARAMS`）；2026-11-25 起接受 `worktree`（旧版拒绝）。`maker:worker:list` 与团队快照里这种 Worker 的 `session.agentKind = acp`，并追加可选
 `session.providerId`；`list_workers` / `get_workspace_info` 的 agent 字段同样可为 `acp`。共享解析器 `parseOrcaTeamWorkers` 给手机追加可选
 `pluginEngineProviderId`，`agentKind` 仍是旧端可用的占位值；已发布的手机把它显示为 Claude Code，查看与派活不受影响，新版手机按 `pluginEngineProviderId` 解析真实插件引擎名与模型名。2026-11-27 起（#13001 / #13331）插件引擎任务当 Lead 在新版电脑端与手机端均已放开（同时补齐 ACP `elicitation/create` 问题卡、plan 更新、分叉／回退与手动压缩），旧版被控端仍以 `[PLUGIN_ENGINE_CANNOT_LEAD]` 拒绝并由手机端给出场景化提示；`set_worker_runtime` 对插件引擎 Worker 仍返回 UNSUPPORTED_CAPABILITY，远端 Worker
-主动回报通道（`orcaRemoteWorkerBridge`）仍拒绝插件引擎 Worker，跨电脑 Worker 继续使用现有的完成后自动回报。maker-core 内部新增 `StartSessionOptions.pluginEngineBriefing` /
+主动回报使用 `orcaRemoteWorkerBridge`。Lead 核对调用设备与当前成员绑定，执行设备从活跃的来源绑定恢复本机 ACP Worker 的调用者证明。完成后也沿用自动回报。maker-core 内部新增 `StartSessionOptions.pluginEngineBriefing` /
 `pluginEngineTrustedCaller`（只 acp 引擎读取，不跨端）。回归见 `orcaWorkerCreationService.test.ts`「plugin engine Worker」、maker-core
 `acp-session.test.ts`（briefing / trusted caller / elicitation）、renderer `CreateWorkerPopover.test.tsx` 与 maker-shared `orcaTeam.test.ts`。
 

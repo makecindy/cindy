@@ -100,6 +100,31 @@ export function modelGroupHeadroom(
   return tightest;
 }
 
+/**
+ * 任务中途重评：选法挑出了别的来源时，正在用的是否仍然留下。轮流、按权重、用完再换是分配新任务的方式，
+ * 进行中的任务能用就不动；按顺序要回到用户排在前面的；最省钱与余量最多只在明显更好时才换。
+ */
+function keepsCurrent(
+  strategy: ModelGroupRoute['strategy'],
+  keep: { index: number; headroom: number | null },
+  picked: { index: number; headroom: number | null },
+  facts: readonly ModelGroupCandidateFacts[],
+): boolean {
+  switch (strategy) {
+    case 'rotate':
+    case 'weighted':
+    case 'drain':
+      return true;
+    case 'cheapest':
+      return costOf(facts[keep.index]) <= costOf(facts[picked.index]);
+    case 'headroom':
+      if (picked.headroom === null) return true;
+      return keep.headroom !== null && picked.headroom - keep.headroom < KEEP_HEADROOM_GAP;
+    default:
+      return false;
+  }
+}
+
 /** 还有配额的订阅不另外花钱；其余按标价，没有标价的排在有标价的后面。 */
 function costOf(fact: ModelGroupCandidateFacts | undefined): number {
   if (fact?.windows) return 0;
@@ -123,6 +148,13 @@ const AUTO_USAGE_FULL_CONFIDENCE = 2.5;
 const AUTO_RUNNING_PENALTY = 0.30;
 /** 主力池候选与最高分的差在此范围内时，可以轮转分摊。 */
 const AUTO_SOFT_ROTATE_GAP = 0.06;
+/**
+ * 任务中途重评时，正在用的来源余量分比最好的低不到这么多就留下(只比余量，不比用量习惯和并发：
+ * 那两项是分散新任务用的，不是把进行中的任务挪走的理由)。
+ */
+const AUTO_KEEP_QUOTA_GAP = 0.25;
+/** 「余量最多的先用」任务中途重评：别的来源剩余占比多出不到这么多(百分点)就留在正在用的来源上。 */
+const KEEP_HEADROOM_GAP = 20;
 
 interface AutoRowInput {
   candidate: ModelGroupRoute['candidates'][number];
@@ -158,28 +190,35 @@ function pickAutoCandidate<T extends AutoRowInput>(
     now: number;
     lastPickedKey?: string | null;
     usageProfile?: AutoUsageProfileSnapshot | null;
+    keepKey?: string | null;
   },
 ): { picked: T; why: ModelGroupTraceWhy } {
   const { now, lastPickedKey, usageProfile } = options;
+  const keep = options.keepKey ? ready.find((row) => row.key === options.keepKey) : undefined;
   const nonPayg = ready.filter((row) => !row.payAsYouGo);
   const nonTightNonPayg = nonPayg.filter((row) => !row.tight);
 
   // 兜底池：所有主力（订阅/共享/插件）都不可用或 5h 快满
   if (nonTightNonPayg.length === 0) {
     if (nonPayg.length > 0) {
+      // 正在用的也是非按量来源：大家都快满，换走省不下什么。
+      if (keep && !keep.payAsYouGo) return { picked: keep, why: 'autoBalance' };
       // 还有非按量来源（只是 5h 快满）：先从非按量里挑，不轻易烧按量钱包
       const scored = nonPayg.map((row) => ({
         row,
         urgency: row.urgency ?? AUTO_UNKNOWN_QUOTA_SCORE,
       }));
       const best = scored.reduce((top, cur) => {
-        if (cur.row.running !== top.row.running) return cur.row.running < top.row.running ? cur : top;
+        if (!options.keepKey && cur.row.running !== top.row.running) {
+          return cur.row.running < top.row.running ? cur : top;
+        }
         return cur.urgency > top.urgency ? cur : top;
       });
       const why: ModelGroupTraceWhy = best.row.urgency !== null ? 'expiring' : 'autoBalance';
       return { picked: best.row, why };
     }
     // 只剩按量付费来源可用：若路由里原本存在非按量成员，明确标注兜底
+    if (keep) return { picked: keep, why: 'paygFallback' };
     const bestPayg = ready.reduce((top, cur) => (cur.running < top.running ? cur : top));
     const hadNonPayg = usable.some((row) => !row.payAsYouGo);
     return { picked: bestPayg, why: hadNonPayg ? 'paygFallback' : 'order' };
@@ -201,9 +240,13 @@ function pickAutoCandidate<T extends AutoRowInput>(
   if (expiring.length > 0) {
     const topUrgency = Math.max(...expiring.map((item) => item.effectiveUrgency!));
     const band = expiring.filter((item) => item.effectiveUrgency! >= topUrgency * PROVIDER_GROUP_SIMILAR_URGENCY);
+    const byUrgency = [...band].sort((a, b) => b.effectiveUrgency! - a.effectiveUrgency! || a.row.index - b.row.index)[0];
+    if (options.keepKey) {
+      const kept = band.find((item) => item.row === keep);
+      return { picked: (kept ?? byUrgency).row, why: 'expiring' };
+    }
     const minRunning = Math.min(...band.map((item) => item.row.running));
     const idleBand = band.filter((item) => item.row.running === minRunning);
-    const byUrgency = [...band].sort((a, b) => b.effectiveUrgency! - a.effectiveUrgency! || a.row.index - b.row.index)[0];
 
     // 只在并发相同、用量权重接近的候选之间轮转。
     const topUsage = Math.max(...idleBand.map((item) => item.usageWeight));
@@ -240,6 +283,14 @@ function pickAutoCandidate<T extends AutoRowInput>(
     const totalScore = baseScore - busyPenalty;
     return { ...item, quotaScore, usageBonus, busyPenalty, baseScore, totalScore };
   });
+
+  // 中途重评用同一份额度分决定是否换以及由谁接手，避免并发或用量习惯选出没有额度优势的来源。
+  if (options.keepKey) {
+    const best = scored.reduce((top, item) => item.quotaScore > top.quotaScore ? item : top);
+    const kept = scored.find((item) => item.row === keep);
+    const winner = kept && best.quotaScore - kept.quotaScore <= AUTO_KEEP_QUOTA_GAP ? kept : best;
+    return { picked: winner.row, why: winner.effectiveUrgency === null ? 'autoBalance' : 'expiring' };
+  }
 
   const sorted = [...scored].sort((a, b) => b.totalScore - a.totalScore || a.row.index - b.row.index);
   const [leader] = sorted;
@@ -287,6 +338,11 @@ export function pickModelGroupCandidate(
     weightCounters?: ReadonlyMap<string, number>;
     /** 「自动」模式用的近 14 天本机用量画像（纯内存快照，省略时自动退化为中性规则）。 */
     usageProfile?: AutoUsageProfileSnapshot | null;
+    /**
+     * 任务中途重评时正在用的来源：它还能用、又和选法挑出的不相上下时留在它上面，
+     * 不为轮流、分摊或打平而换走(新任务选来源时不传)。
+     */
+    keepKey?: string | null;
   },
 ): ModelGroupPick {
   const { now } = options;
@@ -331,6 +387,7 @@ export function pickModelGroupCandidate(
         now,
         lastPickedKey: options.lastPickedKey,
         usageProfile: options.usageProfile,
+        keepKey: options.keepKey,
       });
       picked = auto.picked;
       strategyWhy = auto.why;
@@ -348,6 +405,11 @@ export function pickModelGroupCandidate(
       }), route.strategy, { lastPicked: options.lastPickedKey ?? null, weightCounters: options.weightCounters });
       picked = ready.find((row) => row.key === result.key) ?? ready[0];
       weightStep = result.weightStep;
+      const keep = options.keepKey ? ready.find((row) => row.key === options.keepKey) : undefined;
+      if (keep && keep !== picked && keepsCurrent(route.strategy, keep, picked, facts)) {
+        picked = keep;
+        weightStep = undefined;
+      }
       // 谁都读不到额度／谁都没有标价时只是按列表顺序取了第一个，不说它余量最多、最省钱。
       if (result.plain) strategyWhy = 'order';
       else if (route.strategy === 'drain' && last >= 0 && picked.index !== last) strategyWhy = 'drainNext';

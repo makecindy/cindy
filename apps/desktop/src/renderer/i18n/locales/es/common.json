@@ -2922,7 +2922,7 @@
       "autoUpdateDisabledToast": "Instalación de actualizaciones en inactividad deshabilitada",
       "autoUpdateSaveFailed": "No se pudo guardar la configuración de actualización automática",
       "analyticsLabel": "Estadísticas de uso",
-      "analyticsDescription": "Si activas esta opción, usaremos alias en lugar de los identificadores de tu cuenta y tu dispositivo. Las visitas recurrentes y los totales de uso por modelo nos ayudan a mejorar el producto. Estas estadísticas no incluyen tus conversaciones, archivos ni instrucciones.",
+      "analyticsDescription": "Si activas esta opción, usaremos alias en lugar de los identificadores de tu cuenta y tu dispositivo para conocer las visitas recurrentes y los totales de uso de los modelos y mejorar el producto. Se excluyen tus conversaciones, archivos e instrucciones, y nunca se suben nombres de modelos, canales ni direcciones de servicio que no sean públicos.",
       "analyticsEnabledToast": "Estadísticas de uso habilitadas",
       "analyticsDisabledToast": "Estadísticas de uso deshabilitadas",
       "analyticsSaveFailed": "No se pudo guardar la configuración de estadísticas de uso",
@@ -18588,7 +18588,32 @@
         "wake": "Mostrar ahora",
         "restore": "Restaurar tarea",
         "process": "Marcar como procesada (archivar)",
-        "empty": "La bandeja está vacía",
+        "cleared": {
+          "coffee": {
+            "title": "Todo listo",
+            "body": "No queda nada pendiente. Tómate un café y descansa un rato."
+          },
+          "sun": {
+            "title": "Buen trabajo hoy",
+            "body": "Todo lo que te necesitaba está resuelto. Sal a tomar un poco de sol."
+          },
+          "moon": {
+            "title": "Hora de descansar",
+            "body": "Nada te está esperando. Los nuevos resultados aparecerán aquí."
+          },
+          "sprout": {
+            "title": "Todo despejado",
+            "body": "Respira hondo, estírate y date un poco de espacio."
+          },
+          "armchair": {
+            "title": "Bandeja vacía",
+            "body": "Ponte cómodo y relájate. Te lo has ganado."
+          },
+          "music": {
+            "title": "Regálate una canción",
+            "body": "Tu trabajo está terminado por ahora. Ponte los auriculares y disfruta."
+          }
+        },
         "snoozeFailed": "No se pudo guardar la hora. Comprueba la conexión y actualiza el equipo que aloja esta tarea.",
         "hours": "En {{count}} horas",
         "hours_one": "En {{count}} hora",
@@ -24494,7 +24519,7 @@
     "turnSwitch": {
       "preflightUnavailable": "Fuente actual no disponible o sin cuota; cambiado antes de enviar",
       "imageInput": "El mensaje incluye imágenes; cambiado a una fuente con visión",
-      "cacheExpired": "Ventana de caché expirada; fuente reelegida según la estrategia de ruta"
+      "cacheExpired": "Tarea retomada tras una pausa larga; fuente reelegida según la ruta"
     }
   },
   "projectSettings": {

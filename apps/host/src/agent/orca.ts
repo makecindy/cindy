@@ -12,6 +12,7 @@ import { dbToMakerEngineKind } from '../../../desktop/src/shared/agentKindConver
 import type { AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { resolveOrcaWorkerPermissionMode } from '../../../desktop/src/shared/orca-worker-permission-mode.js';
+import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { listQueuedOrcaReportSessionIds } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
 import { isManagedDialogueWorkspace } from '../../../desktop/src/main/localDb/dialogueWorkspace.js';
@@ -177,7 +178,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
     const row = await getSessionRowSnapshotStrict(id);
     if (!row || row.status !== 'active') throwIpcError('NOT_FOUND', 'Lead task is unavailable');
     await assertLocalExecution(id, row);
-    if (row.orcaRole === 'worker')
+    if (row.orcaRole === 'worker' || row.orcaRemoteLead)
       throwIpcError('PRECONDITION_FAILED', '[WORKER_CANNOT_NEST] a worker task cannot start collaboration');
     assertCollabProjectEnabled(row, isPluginEnabled, isManagedDialogueWorkspace);
     await ports.selection.assertReviewSettingsUnlocked(id);
@@ -193,6 +194,15 @@ export function createHostOrca(ports: HostOrcaPorts) {
     item?: AgentInputQueuedMessage) {
     assertOwner();
     const row = await getSessionRowSnapshotStrict(id);
+    if (row?.orcaRemoteLead) {
+      const lead = parseOrcaRemoteLead(row.orcaRemoteLead);
+      if (row.status !== 'active' || !lead || lead.releasedAt !== undefined ||
+          lead.leadSessionId !== origin.senderSessionId || item?.fromDeviceLinkClient !== true)
+        throwIpcError('PERMISSION_DENIED', 'Collaboration assignment is no longer active');
+      await assertLocalExecution(id, row);
+      assertOwner();
+      return;
+    }
     if (!row || row.status !== 'active' || !origin.senderSessionId ||
         (row.orcaRole !== 'lead' && row.orcaRole !== 'worker'))
       throwIpcError('PERMISSION_DENIED', 'Collaboration assignment is no longer active');
