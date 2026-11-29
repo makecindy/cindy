@@ -570,7 +570,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
     }
   });
 
-  // The external socket is synthetic; CLI, owner storage, shared Feishu
+  // FeishuIM is a test double; CLI, owner storage, shared Feishu
   // orchestrator, Host queue, SQLite and Maker all use production entrypoints.
   await t.test('personal Lark dispatches a Host turn and resumes without another CLI connect', async () => {
     const secret = 'synthetic_feishu_dispatch_canary';
@@ -591,7 +591,9 @@ test('local Telegram management validates, receives, resumes and removes the enc
     // The fake Maker echoes the input it received from the production turn runner.
     assert.match(firstReply(), /\[渠道说明\].*oc_feishu_owner/);
     assert.doesNotMatch(firstReply(), /cindy_feishu_bot/);
-    assert.equal(opened.db.prepare("SELECT count(*) AS count FROM sessions WHERE source = 'feishu'").get().count, 1);
+    const feishuSessions = opened.db.prepare("SELECT working_dir FROM sessions WHERE source = 'feishu'").all();
+    assert.equal(feishuSessions.length, 1);
+    assert.equal(feishuSessions[0].working_dir, path.join(ownerRoot, 'im-working-dir', 'cli_test_app'));
     await shutdownRuntime();
     const connections = feishuConnected;
     await boot();

@@ -26,6 +26,7 @@ import { readTelegramBehavior } from '../../desktop/src/main/im/telegram/behavio
 import { wireFeishuOrchestrator } from '../../desktop/src/main/im/feishu/index.js';
 import { FEISHU_ORCHESTRATOR_CONFIG } from '../../desktop/src/main/im/shared/feishuOrchestratorConfig.js';
 import { createFeishuUiText } from '../../desktop/src/main/im/feishu/uiTextCore.js';
+import { feishuWorkingDirectory } from '../../desktop/src/main/im/feishu/workingDirectory.js';
 import { imText } from '../../desktop/src/main/im/shared/imText.js';
 import '../../desktop/src/main/im/transportText.js';
 import type { CurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.js';
@@ -71,7 +72,7 @@ interface HostTelegramRuntimePorts extends Pick<HostTelegramPorts,
   sessionCreated: ImRuntimePorts['sessionCreated'];
   publish(event: Record<string, unknown>): void;
   official?: OfficialTelegramPorts;
-  /** Replace only the external Feishu socket in production-entry loopback tests. */
+  /** Replace FeishuIM in production-entry loopback tests. */
   createFeishuIm?: HostFeishuPorts['createIm'];
 }
 
@@ -296,7 +297,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
                 if (!/^[A-Za-z0-9_.:-]{1,128}$/.test(appId) || appId === '.' || appId === '..') {
                   throwIpcError('INVALID_PARAMS', 'Invalid Feishu app id');
                 }
-                const dir = path.join(ports.ownerRoot, 'im-working-dir', `feishu-${appId}`);
+                const dir = feishuWorkingDirectory(ports.ownerRoot, appId);
                 fs.mkdirSync(dir, { recursive: true });
                 return dir;
               },

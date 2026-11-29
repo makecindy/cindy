@@ -22,7 +22,7 @@ export interface HostFeishuPorts {
   files: ImHost['files'];
   attach(im: Feishu): { drain(): Promise<void>; unregister(): void };
   onDisconnect?(): void;
-  /** Test seam: the production FeishuIM still owns validation and storage. */
+  /** Test seam replacing FeishuIM. The Host entry points and owner vault still run. */
   createIm?: typeof createPersonalFeishuTransport;
 }
 
