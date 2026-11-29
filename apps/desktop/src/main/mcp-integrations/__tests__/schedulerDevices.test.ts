@@ -307,7 +307,7 @@ describe('desktop scheduler cross-device transport', () => {
     const remote = createSchedulerRemoteDeps({
       invoke: s.invoke, captureAccess: () => () => {}, listDevices: async () => [],
     });
-    s.invoke.mockResolvedValueOnce({ ok: false, error: { code: 'REMOTE_DEVICE_OFFLINE', message: 'offline' } });
+    s.invoke.mockResolvedValueOnce({ ok: false, error: { code: 'DEVICE_OFFLINE', message: 'offline' } });
     expect(await remote.invoke('host', 'update', ['plan', { notify: { desktop: true } }]))
       .toMatchObject({ ok: false });
     expect(s.invoke.mock.calls.map(([, channel]) => channel)).toEqual(['maker:get-capabilities']);
