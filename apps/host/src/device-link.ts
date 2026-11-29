@@ -264,7 +264,7 @@ export interface HostDeviceLinkPorts {
     managedSkills?(): Promise<Array<{ command: string; dir: string }>>;
   };
   /** Owner-bound Chat Server identity projected as a read-only remote teammate collection. */
-  companionEntry?: RemoteResourceProvider;
+  companionEntry?: RemoteResourceProvider & { dispose(): void };
 }
 
 function readGitSafetyWire() {
@@ -1535,6 +1535,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     async stop() {
       if (closed) return;
       closed = true; cancelPluginOauth(); sshAccess?.deactivate();
+      deps.companionEntry?.dispose();
       offRemoteAgentAccess?.(); offRemoteAgentAccess = null;
       dispatch.setRemoteAgentHandler(null);
       clearInterval(poll); offSettings(); offEvents(); offPresence(); offPeerRoute(); offIssue(); offCompatibilityIssue?.(); offStatus(); unbind();

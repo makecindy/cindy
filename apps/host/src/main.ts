@@ -2500,7 +2500,7 @@ async function setSessionExtraDirs(sessionId: string, requestedDirs: string[]): 
 
 function startDeviceLink(): void {
   if (deviceLink) return;
-  const endpoint = readAuthEndpoints(account.realm === 'cn' ? 'cn' : 'global').deviceLinkApiBaseUrl;
+  const endpoint = readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').deviceLinkApiBaseUrl;
   if (!endpoint) throw new Error('The endpoint manifest does not contain a Device Link relay');
   const worktree = createHostWorktreeLifecycle(profileDir);
   if (!inputQueue.profileHoldReason()) {
@@ -2517,14 +2517,16 @@ function startDeviceLink(): void {
   deviceLink = createHostDeviceLink({
     companionEntry: createHostCompanionEntry({
       selfDeviceId: () => remoteIdentityReady ? currentDeviceId : null,
-      request: (route) => {
+      profileHoldGeneration: inputQueue.profileHoldGeneration,
+      profileHeld: inputQueue.isHeldForDesktop,
+      request: (route, signal) => {
         const baseUrl = () => {
-          const base = readAuthEndpoints(account.realm === 'cn' ? 'cn' : 'global').chatApiBaseUrl;
+          const base = readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').chatApiBaseUrl;
           if (!base) throw new Error('Chat Server endpoint is unavailable');
           return base;
         };
         return serverApi(`/v1${route}`, { baseUrl, cache: 'no-store', redactErrorDetails: true,
-          logLabel: '/v1/companion-identity', timeoutMs: 10_000 });
+          logLabel: '/v1/companion-identity', timeoutMs: 10_000, signal });
       },
     }),
     sessionHandoff,
