@@ -71,13 +71,18 @@ test('Host serves plugin management to certified controllers and binds package c
   const ownerId = bootstrap.ownerCertificate.subject;
   configureHostOwner({ userDataDir: profile, ownerId });
   cleanup.after(() => commitVolatileAppSession('signed-out', null, true));
-  const relay = await startAgentNetRelay({ dataDir: path.join(profile, 'relay'), bootstrap });
+  const relay = await startAgentNetRelay({ dataDir: path.join(profile, 'relay'), bootstrap, udpPort: 0 });
   cleanup.after(() => relay.close());
   const module = await WebAssembly.compile(await fs.readFile(
     new URL('../../../../packages/agent-net-core/prebuilt/core.wasm', import.meta.url),
   ));
   const hostApi = new AgentNetClient(relay.url, hostIdentity, bootstrap.ownerCertificate, bootstrap.rootPublicKey);
-  const openSocket = api => AgentNetSocket.open({ client: api, userId: ownerId, module, udp: false, lanDiscovery: false });
+  // Use the loopback relay's UDP endpoint, as the Agent-Net integration
+  // fixture does, so the signed link can establish over either relay carrier.
+  const openSocket = api => AgentNetSocket.open({
+    client: api, userId: ownerId, module, bindAddress: '127.0.0.1', lanDiscovery: false,
+    stunServers: [`127.0.0.1:${relay.udpAddress.port}`], portMapping: false,
+  });
   async function enroll(name) {
     const member = generateIdentity(name);
     const { joinCode } = await hostApi.request('POST', '/join-codes');
