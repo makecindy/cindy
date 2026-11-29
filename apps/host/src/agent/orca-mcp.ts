@@ -79,7 +79,7 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
   const deps: OrcaMcpDeps = {
     startTeam: ({ leadSessionId, workerPermissionMode }) => fromLead(leadSessionId, () => orca.startTeam(leadSessionId, workerPermissionMode)),
     createWorker: params => fromLead(params.leadSessionId, async () => {
-      orca.assertLocalWorkerOptions(params);
+      orca.assertWorkerOptions(params);
       return orca.createWorker({ ...params, useCreationPrefs: true });
     }),
     listWorkers: ({ leadSessionId }) => fromLead(leadSessionId, async () => ({
@@ -121,10 +121,13 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
         if (!found.ok) return found;
         const row = await getSessionRowSnapshotStrict(found.sessionId);
         if (!row) return { ok: false as const, errorCode: 'WORKER_NOT_FOUND' as const, message: 'Worker not found' };
+        if (await orca.remoteWorkers.isRemoteWorker(found.sessionId))
+          return { ok: false as const, errorCode: 'REMOTE_WORKER_NOT_SUPPORTED' as const,
+            message: 'This Worker runs on another computer; change its model on that computer.' };
         await orca.assertLocalExecution(found.sessionId, row);
         if (row.agentKind === 'acp') return { ok: false as const, errorCode: 'UNSUPPORTED_CAPABILITY' as const,
           message: "Change the plugin engine's model in the Worker's own task" };
-        orca.assertLocalWorkerOptions(patch);
+        orca.assertWorkerOptions(patch);
         check();
         const result = await ports.selection.setOrcaWorkerRuntime({
           targetSessionId: found.sessionId,
@@ -136,7 +139,18 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
       }),
     listAvailableModels: ({ callerSessionId, agent, executionDeviceId, agentDeviceId }) =>
       fromLead(callerSessionId!, async () => {
-        orca.assertLocalWorkerOptions({ executionDeviceId, agentDeviceId });
+        orca.assertWorkerOptions({ executionDeviceId, agentDeviceId });
+        if (executionDeviceId && executionDeviceId !== 'local' && executionDeviceId !== orca.selfDeviceId()) {
+          const result = await orca.remoteWorkers.readModels(executionDeviceId, {
+            ...(agent && agent !== 'acp' ? { agent } : {}), agentDeviceId: agentDeviceId ?? null,
+          });
+          if (agent === 'acp') return { ok: true as const,
+            ...(result.agentDeviceId !== undefined ? { agentDeviceId: result.agentDeviceId } : {}),
+            ...(result.locations ? { locations: result.locations } : {}),
+            ...(result.pluginEngineCatalogUnavailable ? { pluginEngineCatalogUnavailable: true as const } : {}),
+            pluginEngines: result.pluginEngines ?? [] };
+          return { ok: true as const, ...result };
+        }
         const kinds: AgentKind[] = agent === 'acp' ? [] : agent ? [agent] : ['codex', 'claude-code', 'pi'];
         const context = buildLocalProviderRoutingContext(await ports.readProviderViews());
         return {

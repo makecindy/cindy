@@ -77,6 +77,7 @@ Lead 的工具可显式选择同账号工作电脑和模型来源电脑，按[�
 主动回报使用 `orcaRemoteWorkerBridge`。Lead 核对调用设备与当前成员绑定，执行设备从活跃的来源绑定恢复本机 ACP Worker 的调用者证明。完成后也沿用自动回报。maker-core 内部新增 `StartSessionOptions.pluginEngineBriefing` /
 `pluginEngineTrustedCaller`（只 acp 引擎读取，不跨端）。回归见 `orcaWorkerCreationService.test.ts`「plugin engine Worker」、maker-core
 `acp-session.test.ts`（briefing / trusted caller / elicitation）、renderer `CreateWorkerPopover.test.tsx` 与 maker-shared `orcaTeam.test.ts`。
+旧桌面 Lead 遇到 ACP Worker 主动回报时沿旧准入拒绝，Worker 完成后走既有自动回报，仍按派活身份去重。
 
 ## 免装远程调用与跨账号分享插件引擎（2026-11-21）
 

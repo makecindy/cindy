@@ -20,6 +20,7 @@
 电脑的选择会在创建前拒绝。明确选择运行设备自己的 Agent 仍可创建。派活附件沿用桌面对跨电脑 Worker 的限制。
 Worker 的权限沿用 Lead 创建时给出的档位，云端的本机 Worker 创建偏好独立保存。
 本机 ACP Worker 首次启动和恢复时均凭活跃的来源绑定为工具调用盖章，主动回报复用桌面 Lead 的桥接。
+旧桌面 Lead 对 ACP Worker 的主动回报仍会拒绝；Worker 随后按原有流程在完成时自动回报，回报去重保持恰好一次。
 
 云端保存 Lead 来源与派活输入的关联。相同输入 ID 回读既有回执。已释放的来源拒绝新的派活，
 排队中的同类输入在执行前复核归属，用户输入队列保留。归档先停止 Worker 运行，再保存关闭回执。
@@ -29,6 +30,24 @@ Worker 的权限沿用 Lead 创建时给出的档位，云端的本机 Worker �
 旧执行端对 `caps` 返回 `CHANNEL_NOT_ALLOWED`，桌面沿现有流程提示更新。
 请求、回包和 relay 帧沿用已发布协议。自建中转可继续按现有 invoke、reply、push 转发。
 两端生产接收处理器、桌面自动回报及反向桥接回归见 [云端 Orca 回环](../../../apps/host/src/agent/orca.test.mjs)。
+
+## 云端 Cindy 作为 Lead
+
+云端 Lead 选择另一台同账号电脑作为 Worker 运行设备时，复用桌面的
+`orcaRemoteWorkers` 创建、派活、历史核对、回报与释放流程。控制端仍向 Lead 所在的云端
+发送已有协同请求；云端再以自己的 Device Link 身份调用运行设备，不让控制端自报来源设备号。
+反向 `maker:orca:remote-worker:bridge` 只认传输层盖章的调用设备：它必须对应云端 active team
+中的 Worker、远端任务 ID 与 Lead ID。共享任务访客、scoped peer 和载荷里伪造的设备号均不能授权。
+
+设备目录读取不完整时不开放新的运行设备选择；选定后仍按目标 `caps` 核验旧端能力。
+新云端 Lead 连旧桌面执行端，缺少 `caps` 或 `open` 时明确提示更新，不借普通新建任务通道降级。
+旧控制端连新云端 Lead 继续使用既有能力位和请求字段。工作目录、附件、模型组、Agent 位置与
+插件引擎沿桌面的逐项协商；不额外修改协议版本、invoke 载荷外壳或 relay 帧，自建中转无须更新。
+远端写入后断联时保留原 clientId 和 `DELIVERY_UNKNOWN`，只查询投递回执及历史，不自动重派。
+归档先取得运行设备的停止回执，再保存释放状态；任务记录和目录保留。
+云端生产入口回归见 `apps/host/src/agent/orca.test.mjs`，投递不明与恢复细节回归见
+`apps/desktop/src/main/maker-ipc/__tests__/orcaRemoteWorkers.test.ts` 和
+`orcaRemoteWorkerRuntime.test.ts`。
 
 `read_lead_history` 通过已有 Worker bridge 的 `args` 接受可选 `order`，显式指定时由支持的 Lead
 原样返回该字段。省略仍按时间正序。旧 Lead 会忽略新参数并返回原有正序分页，响应没有
