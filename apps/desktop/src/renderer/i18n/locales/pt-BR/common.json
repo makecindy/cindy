@@ -18305,6 +18305,7 @@
       "pinFailed": "Falha na operação",
       "muteNotificationsFailed": "Falha ao atualizar as configurações de notificação",
       "deleteFailed": "Falha ao excluir. Tente novamente",
+      "deleteUnconfirmed": "A exclusão ainda não foi confirmada. Atualize a lista de tarefas mais tarde para verificar.",
       "archiveFailed": "Falha ao arquivar. Tente novamente",
       "unarchiveFailed": "Falha ao restaurar. Tente novamente",
       "archiveBlocked": {

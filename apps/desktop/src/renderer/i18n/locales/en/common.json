@@ -18129,6 +18129,7 @@
       "pinFailed": "Operation failed",
       "muteNotificationsFailed": "Failed to update notification settings",
       "deleteFailed": "Delete failed. Try again.",
+      "deleteUnconfirmed": "Deletion has not been confirmed yet. Refresh the task list later to check.",
       "archiveFailed": "Archive failed. Try again.",
       "unarchiveFailed": "Restore failed. Try again.",
       "archiveBlocked": {

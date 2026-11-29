@@ -18047,6 +18047,7 @@
       "pinFailed": "작업 실패",
       "muteNotificationsFailed": "알림 설정 변경 실패",
       "deleteFailed": "삭제 실패, 다시 시도하세요",
+      "deleteUnconfirmed": "아직 삭제를 확인하지 못했어요. 잠시 후 세션 목록을 새로고침해 확인해 주세요.",
       "archiveFailed": "보관 실패, 다시 시도하세요",
       "unarchiveFailed": "복원 실패, 다시 시도하세요",
       "archiveBlocked": {
