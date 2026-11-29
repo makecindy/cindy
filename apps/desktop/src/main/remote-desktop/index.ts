@@ -71,7 +71,7 @@ import { encodeDesktopFrame, encodeNativeRelayFrame } from './frame';
 import { transferDesktopClipboard, transferDesktopClipboardContent } from './clipboard';
 import { NativeDesktopCapture, x11CaptureDisplay } from './nativeCapture';
 import { HyprlandCapture, supportsHyprlandCapture } from './hyprlandCapture';
-import { readLinuxDesktopInputSupport, isX11Desktop } from './linuxInput';
+import { readLinuxDesktopInputSupport, isX11Desktop, x11PhysicalBounds } from './linuxInput';
 import { LinuxDesktopAudio, supportsLinuxAudio } from './linuxAudio';
 import {
   isLinuxDesktopUnlocked,
@@ -415,7 +415,7 @@ function watchX11AudioLock(current: () => boolean, resume: (unlocked: boolean) =
   let pending: Promise<boolean> | null = null;
   let stopped = false;
   let revision = 0;
-  const desktopSession = resolveLinuxGraphicalSession();
+  let desktopSession = resolveLinuxGraphicalSession();
   const apply = (next: boolean) => {
     if (stopped || !current()) return false;
     lastCheck = Date.now();
@@ -435,7 +435,14 @@ function watchX11AudioLock(current: () => boolean, resume: (unlocked: boolean) =
       return unlocked;
     const probeRevision = revision;
     pending ??= (async () => {
-      const original = await desktopSession;
+      let original = await desktopSession;
+      if (original.kind === 'unavailable') {
+        // Discovery fails while the session is switched away (Active=no) or
+        // logind is briefly unreachable. Keep audio off and look again, so a
+        // later unlock resumes sound without a new video offer.
+        desktopSession = resolveLinuxGraphicalSession();
+        original = await desktopSession;
+      }
       // A login session must remain active and unlocked. Isolated X11 displays
       // have no logind session, and are checked again before samples leave.
       const checked = original.kind === 'session'
@@ -1102,7 +1109,16 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
     const x11Modes =
       enabled &&
       isX11Desktop() &&
-      (await linuxX11Modes.available(screen.getAllDisplays().map((display) => display.bounds))
+      (await linuxX11Modes
+        .available(
+          screen.getAllDisplays().flatMap((display, _index, displays) => {
+            try {
+              return [x11PhysicalBounds(displays, String(display.id))];
+            } catch {
+              return [];
+            }
+          }),
+        )
         .catch(() => false));
     return {
       version: 1,

@@ -84,8 +84,15 @@ export class LinuxX11Modes {
     }
   }
 
+  /** `bounds` are X11 pixels relative to the screen's top-left output (see
+   * x11PhysicalBounds); RandR positions are normalized the same way. */
   private matching(outputs: Output[], bounds: Bounds): Output | undefined {
-    const matches = outputs.filter((output) => sameBounds(output.bounds, bounds));
+    if (!outputs.length) return undefined;
+    const x = Math.min(...outputs.map((output) => output.bounds.x));
+    const y = Math.min(...outputs.map((output) => output.bounds.y));
+    const matches = outputs.filter((output) =>
+      sameBounds({ ...output.bounds, x: output.bounds.x - x, y: output.bounds.y - y }, bounds),
+    );
     if (matches.length !== 1) return undefined;
     const output = matches[0];
     const modes = output.modes.filter((mode) => mode.width > 0 && mode.height > 0);

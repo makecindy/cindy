@@ -22,7 +22,7 @@ const h = vi.hoisted(() => ({
   linuxAudio: false,
   unlocked: vi.fn(async () => true),
   logindUnlocked: vi.fn(async () => true),
-  graphicalSession: false,
+  graphicalSession: false as boolean | 'unavailable',
   powerHandlers: new Map<string, () => void>(),
   audioRead: vi.fn(() => new Uint8Array(8)),
   audioStart: vi.fn(),
@@ -88,7 +88,12 @@ vi.mock('../linuxCapture', () => ({
 vi.mock('../linuxSessionLock', () => ({
   isLinuxDesktopUnlocked: h.unlocked,
   isLogindSessionUnlocked: h.logindUnlocked,
-  resolveLinuxGraphicalSession: async () => h.graphicalSession ? { kind: 'session', id: '2' } : { kind: 'none' },
+  resolveLinuxGraphicalSession: async () =>
+    h.graphicalSession === 'unavailable'
+      ? { kind: 'unavailable' }
+      : h.graphicalSession
+        ? { kind: 'session', id: '2' }
+        : { kind: 'none' },
 }));
 vi.mock('../linuxAudio', () => ({
   supportsLinuxAudio: () => h.linuxAudio,
@@ -1519,4 +1524,29 @@ it('stops and resumes X11 audio on logind lock transitions without Electron lock
   const checks = h.logindUnlocked.mock.calls.length;
   await vi.advanceTimersByTimeAsync(1000);
   expect(h.logindUnlocked).toHaveBeenCalledTimes(checks);
+});
+
+// Review P1: the session was switched away when the offer started, so logind
+// discovery failed. Audio must stay off, then resume once the session returns.
+it('keeps X11 audio off while session discovery fails and resumes after it succeeds', async () => {
+  Object.defineProperty(process, 'platform', { value: 'linux' });
+  h.linuxAudio = true;
+  h.graphicalSession = 'unavailable';
+  const pending = h.deps.offer(
+    { lease: 'lease', display: { id: '1' } }, 'sdp', { audio: true }, false, 'x11-audio-rediscover',
+  );
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await flush();
+  const command = h.owner.send.mock.calls.at(-1)[1];
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), command.id, 'answer');
+  await pending;
+  expect(h.audioStart).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(500);
+  expect(h.audioStart).not.toHaveBeenCalled();
+  h.graphicalSession = true;
+  await vi.advanceTimersByTimeAsync(250);
+  expect(h.logindUnlocked).toHaveBeenCalledWith({ XDG_SESSION_ID: '2' }, true);
+  expect(h.audioStart).toHaveBeenCalledOnce();
+  expect(h.owner.send.mock.calls.at(-1)[1]).toMatchObject({ op: 'capture-reset', nativeAudio: true });
+  h.deps.stopVideo();
 });
