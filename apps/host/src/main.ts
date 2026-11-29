@@ -72,7 +72,7 @@ import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/c
 import { OwnerSessionStorage } from '../../desktop/src/main/localDb/sessionStorageAdapter.js';
 import { getDbClient, setCurrentDbClient, clearCurrentDbClient, getCurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.ts';
 import { waitForRetainedDbClient } from '../../desktop/src/main/localDb/client/pendingOperations.ts';
-import { loadAgentInputQueueSnapshot, saveAgentInputQueueSnapshot, getPersistedInputClientIds } from '../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
+import { loadAgentInputQueueSnapshotState, saveAgentInputQueueSnapshot, getPersistedInputClientIds } from '../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
 import { markSessionTurnStartedDurable, markSessionTurnEnded, drainSessionActiveTurnWrites, ackSessionTurnEndedDurable,
   hasAssistantProgressAfterMessage, getRecoveryContextSnapshot, setOnSessionTurnEndedPersisted,
 } from '../../desktop/src/main/localDb/sessionActiveTurn.ts';
@@ -101,6 +101,12 @@ import { removeSessionModelInterface } from '../../desktop/src/main/maker-host/s
 import { cleanupSessionRuntimeForTerminalStatus } from '../../desktop/src/main/localDb/sessionRuntimeCleanup.js';
 import { reconcileSavepointRefsForDeletedSessions } from '../../desktop/src/main/git-snapshot/savepointCleanup.js';
 import { createHostMcpRuntime } from './agent/mcp-runtime.js';
+import { createHostOrcaMcp } from './agent/orca-mcp.js';
+import { admitDispatchedPluginEngineTarget, admitPluginEngineSession } from '../../desktop/src/main/maker-ipc/pluginEngineSessionAdmission.js';
+import { listPluginEngineViews } from '../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
+import { createHostOrca, type HostOrca } from './agent/orca.js';
+import { bindOrcaTeamStoreOutput } from '../../desktop/src/main/localDb/orcaTeamStore.js';
+import { compactSessionToolResults } from '../../desktop/src/main/localDb/toolResultCompactionCore.js';
 import { createHostAgentAuth } from './agent/auth-service.js';
 import { createLogger, initLogger, setCcDebugTailingEnabled } from '../../desktop/src/main/logger.js';
 import { reapCodexToolTreesSync } from '../../desktop/src/main/codex-tool-tree-reaper.js';
@@ -136,7 +142,6 @@ import { createHostPluginRuntime } from './plugins/runtime.js';
 import { createHostPluginEngines } from './plugins/plugin-engines.js';
 import { createHostPluginGateway } from './plugins/gateway.js';
 import { getPluginHarnessRegistry } from '../../desktop/src/main/cindy-brain/pluginHarnesses.js';
-import { admitPluginEngineSession } from '../../desktop/src/main/maker-ipc/pluginEngineSessionAdmission.js';
 import { pluginEngineModelsOf, pluginEngineSettingsOf } from '../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { isPluginEngineKind } from '../../desktop/src/shared/pluginEngines.js';
 import type { createHostToolService } from './agent/host-tools.js';
@@ -474,6 +479,7 @@ function startProfileCoexistence(dataDir: string, scan: () => Promise<number[]>)
       // A Pi receipt retry held while the desktop used the profile runs now (agent/usage-recording.ts).
       usageRecording.onProfileReleased();
       void resumeGeneratedImageRecovery();
+      void orca?.restoreReportQueues();
       hostLog.info('the desktop left this profile; sends are accepted again');
     },
   });
@@ -707,6 +713,7 @@ const hostLog = createLogger('host');
 let providerConfig: ReturnType<typeof createHostProviderConfig> | null = null;
 let codexRuntime: ReturnType<typeof createHostCodexRuntime> | null = null;
 let claudeProxy: ReturnType<typeof createHostClaudeProxyRuntime> | null = null;
+let orca: HostOrca | null = null;
 let mcpRuntime: ReturnType<typeof createHostMcpRuntime> | null = null;
 let agentAuth: ReturnType<typeof createHostAgentAuth> | null = null;
 /** The XD gateway prices and reference prices of this process's account (release table row 13, 3a). */
@@ -950,13 +957,38 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   pluginManager = ownerPluginManager;
   const toolOwnerCurrent = () => activeOwnerScopeKey() === pluginOwner && !isAppSessionBoundaryPending();
   const i18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
+  const ownerOrca = createHostOrca({
+    profileDir: dataDir, ownerDir: ownerScopedPath(dataDir, ownerId), current: toolOwnerCurrent,
+    getMaker: () => agentGraph?.maker, input: inputQueue, selection: runtimeSelection,
+    modelGroups: hostModelGroups.sessionStart,
+    assertProviderExecutionSupported,
+    readProviderViews: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
+    readClaudeApiKey: () => currentGateway()?.credential ?? null,
+    admitPluginEngine: input => admitDispatchedPluginEngineTarget(input, listPluginEngineViews()),
+    selfDeviceId: () => currentDeviceId,
+    hasConfirmationChannel: id => deviceLink?.hasOrcaConfirmationChannel(id) === true,
+    t: i18n.t, publish: event => eventHub.publish(event),
+  });
+  await ownerOrca.initialize();
+  orca = ownerOrca;
+  const orcaMcp = createHostOrcaMcp({
+    orca: ownerOrca,
+    getMaker: () => { if (!agentGraph) throw new Error('Agent runtime is unavailable'); return agentGraph.maker; },
+    readProviderViews: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
+    selection: runtimeSelection,
+    persistUserMessage: async (id, message) => { await insertSessionMessage(id, { ...message, role: 'user' }); },
+    wireSession: session => inputQueue.startPorts().bindSession(session.id, session),
+    broadcastWorkerChanged: leadSessionId => eventHub.publish({
+      type: 'orca_worker_changed', sessionId: leadSessionId, leadSessionId,
+    }),
+  });
   const confirmations = createHostConfirmations({ current: toolOwnerCurrent });
   hostConfirmations = confirmations;
   hostTools = profileServices.tools({ profileDir: dataDir, ownerId,
     deviceId: () => currentDeviceId ?? 'local',
     onProjectsChanged: catalogChanged => eventHub.publish({ type: 'project_aliases_changed', catalogChanged }),
     owner: () => ({ dataOwnerId: getActiveAppSession().dataOwnerId, ownerGeneration: getActiveAppSession().generation }),
-    current: toolOwnerCurrent, getGhost: id => plugins?.getGhost(id) ?? null,
+    current: toolOwnerCurrent, orca: orcaMcp.deps, getGhost: id => plugins?.getGhost(id) ?? null,
     files: () => { if (!plugins) throw new Error('UNSUPPORTED_CAPABILITY'); return plugins.fsSlot; },
     storage: () => { if (!plugins) throw new Error('UNSUPPORTED_CAPABILITY'); return plugins.storage; },
     getSession: id => agentGraph?.maker.getSession(id), confirmations: hostConfirmations, t: i18n.t,
@@ -1154,6 +1186,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       claudeProxy,
       providerConfig,
       mcpRuntime,
+      orca: ownerOrca,
       isSessionInTurn: (id: string) => inputQueue.isTurnRunning(id),
       wakeSession: (id: string, reason: string) => inputQueue.wakeSession(id, reason),
       // Coexistence plan A: reading a login state writes nothing the desktop shares (agent/runtime.ts).
@@ -1182,7 +1215,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       sharedGlobalSkills,
       expandRouteRef: hostModelGroups.expandAuxiliaryRouteRef,
       subagentRouteMembers: hostModelGroups.subagentRouteMembers,
-      mcpProviders: await pluginGateway.prepareMcpProviders([...hostTools.providers, ...memory.providers({ readsAccountHistory: hostTools.readsAccountHistory, deviceId: () => currentDeviceId ?? '', searchProviders: taskPlugins.searchGhostRuntimeMemories }), pluginGateway.provider]),
+      mcpProviders: await pluginGateway.prepareMcpProviders([...hostTools.providers, ...memory.providers({ readsAccountHistory: hostTools.readsAccountHistory, deviceId: () => currentDeviceId ?? '', searchProviders: taskPlugins.searchGhostRuntimeMemories }), orcaMcp.bridge, pluginGateway.provider]),
       userDataDir: dataDir,
     });
     memoryReview = agentGraph.autoReview.memoryReview(memory.profileHold);
@@ -1220,6 +1253,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   startProfileCoexistence(dataDir, scanProfile);
   runtime.state = 'ready';
   runtime.unavailable = null;
+  if (agentGraph && toolOwnerCurrent()) void ownerOrca.restoreReportQueues();
 }
 
 const eventHub = createEventHub();
@@ -1313,9 +1347,12 @@ const fileConfirmation = new GhostGrantConfirmBridge({
 const interactions = {
   ...interactionBroker,
   pending: (sessionId: string) => [...interactionBroker.pending(sessionId),
+    ...(orca?.pendingConfirmations(sessionId) ?? []).map(({ request }) => ({ requestId: request.requestId, request })),
     ...fileConfirmation.pendingSnapshots(sessionId).map(({ request }) => ({ requestId: request.requestId, request })),
     ...(plugins?.authorization.bridge.pendingSnapshots(sessionId) ?? []).map(({ request }) => ({ requestId: request.requestId, request }))],
   respond: (sessionId: string | null, requestId: string, decision: unknown) => {
+    const orcaDecision = orca?.respond(sessionId, requestId, decision);
+    if (orcaDecision !== undefined) return orcaDecision;
     const pending = fileConfirmation.pendingSnapshots().find(item => item.request.requestId === requestId);
     if (pending) return (!sessionId || sessionId === pending.sessionId) && !isAppSessionBoundaryPending()
       && fileConfirmation.resolve(requestId, decision);
@@ -1328,11 +1365,13 @@ const interactions = {
     return interactionBroker.respond(sessionId, requestId, decision);
   },
   detach: (id: string, reason?: string) => {
+    orca?.detach(id);
     fileConfirmation.cleanupForSession(id, 'session_aborted');
     plugins?.authorization.bridge.cleanupForSession(id, 'session_aborted');
     interactionBroker.detach(id, reason);
   },
   cancelHostWaits: (id: string) => {
+    orca?.detach(id);
     fileConfirmation.cleanupForSession(id, 'session_aborted');
     plugins?.authorization.bridge.cleanupForSession(id, 'session_aborted');
   },
@@ -1404,6 +1443,7 @@ const hostModelGroups = createHostModelGroups({
   onBindingChanged: (sessionId) => runtimeSelection.broadcastBindingProjection(sessionId),
 });
 const inputQueue = createInputQueue({
+  getOrca: () => orca,
   readModelGroupAutoSwitchMode: hostModelGroups.readAutoSwitchMode,
   onModelGroupSessionAttached: hostModelGroups.sessionStart.attach,
   onModelGroupDispatched: hostModelGroups.sessionStart.dispatched,
@@ -1458,7 +1498,7 @@ const inputQueue = createInputQueue({
   persistMessage: insertSessionMessage,
   deliverCodexGeneratedImage: generatedImages.deliverCodexGeneratedImage,
   persistQueueSnapshot: saveAgentInputQueueSnapshot,
-  loadQueueSnapshot: loadAgentInputQueueSnapshot,
+  loadQueueSnapshot: loadAgentInputQueueSnapshotState,
   getPersistedClientIds: getPersistedInputClientIds,
   markStarted: markSessionTurnStartedDurable,
   markEnded: async (sessionId: string, endedAt: number) => {
@@ -1480,6 +1520,10 @@ const inputQueue = createInputQueue({
     broadcastRecentWorkdirsChanged: createRecentWorkdirsChangedPush(event => eventHub.publish(event)),
   }),
   sent: (sessionId: string) => commitProvisionalSession(sessionId, sessionDraftPorts),
+});
+bindOrcaTeamStoreOutput({
+  broadcastSessionPatch: (sessionId, patch) => eventHub.publish({ type: 'session_changed', sessionId, patch }),
+  compactSessionToolResults: input => compactSessionToolResults({ ...input, drainWrites: () => inputQueue.drainHistories() }),
 });
 // The first step of every owner boundary: logout, session invalidation, shutdown (agent/owner-boundary.ts).
 const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => inputQueue.beginStop() });
@@ -2170,8 +2214,9 @@ const serverDeps = {
       supportsModelWindowSwitchGuard: true,
       supportsSessionAgentSwitchCas: true,
       supportsRemoteModelWindowRebuild: kind === 'claude-code' || kind === 'pi',
-      supportsOrcaWorkerPermissionMode: false,
-      supportsOrcaWorkerUpdate: false,
+      supportsOrcaWorkerPermissionMode: orca !== null,
+      supportsOrcaWorkerUpdate: orca !== null,
+      supportsOrcaWorkerModelGroup: orca !== null,
     };
   },
   createMessage: insertSessionMessage,
@@ -2253,6 +2298,8 @@ async function disposeOwnerRuntime(): Promise<void> {
   try {
     // Keep storage alive until all execution and memory writers have settled,
     // but still release every resource when any individual teardown fails.
+    const drainingOrca = orca?.close();
+    orca = null;
     fileConfirmation.cleanupAll('session_closed');
     hostConfirmations?.close(); hostTools?.close();
     stopPluginAuthorization?.(); stopPluginAuthorization = null;
@@ -2274,6 +2321,7 @@ async function disposeOwnerRuntime(): Promise<void> {
     // Settle disconnected platform calls before Maker awaits task-close hooks.
     // Client-owned OS sessions are released by its authenticated socket teardown.
     platformClient?.close();
+    await attempt(() => drainingOrca);
     await attempt(() => inputQueue.dispose());
     await attempt(() => (agentGraph?.maker as { shutdown?: () => Promise<void> } | undefined)?.shutdown?.());
     // Stop watching this profile's Pi packages once Maker no longer runs Pi.
@@ -2467,6 +2515,7 @@ function startDeviceLink(): void {
   });
   deviceLink = createHostDeviceLink({
     sessionHandoff,
+    getOrca: () => orca,
     piSubagent: piSubagentControl,
     profileDir, worktree, version: layout.version,
     mcpApps: pluginGateway ?? undefined,
