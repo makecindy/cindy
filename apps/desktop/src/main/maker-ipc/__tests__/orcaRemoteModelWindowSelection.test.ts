@@ -367,7 +367,8 @@ describe('an Agent tool changing a working task whose Agent runs on another comp
     const state = { inTurn: true };
     const row = { status: 'active', orcaRole: 'worker', agentKind: 'codex', model: 'old', providerId: 'provider',
       agentDeviceId: 'executor', effort: 'high', fastMode: false, remoteHostId: null, sdkSessionId: 'native' };
-    const runtime = { setModel: vi.fn(), setFastMode: vi.fn(), requiresModelSwitchRebuild: vi.fn(async () => false) };
+    const runtime = { setModel: vi.fn(), setEffort: vi.fn(), setFastMode: vi.fn(),
+      requiresModelSwitchRebuild: vi.fn(async () => false) };
     const persist = vi.fn(async () => {});
     const catalog = vi.fn(async (): Promise<DeviceProviderCatalogRead> => ({ stale: false, views: [{
       id: 'provider', connected: true, routing: { codex: {} },
@@ -414,7 +415,7 @@ describe('an Agent tool changing a working task whose Agent runs on another comp
       })('s1', 'event:done');
       await work;
     };
-    return { set, turnEnds, runtime, persist, catalog, onTurnErrorEvent };
+    return { set, turnEnds, runtime, persist, catalog, onTurnErrorEvent, state };
   }
 
   it('queues an effort change for the turn boundary and lands it under the generation it reported', async () => {
@@ -429,7 +430,8 @@ describe('an Agent tool changing a working task whose Agent runs on another comp
     expect(h.persist).not.toHaveBeenCalled();
 
     await h.turnEnds();
-    expect(h.runtime.setModel).toHaveBeenCalledExactlyOnceWith('old', { providerId: 'provider', effort: 'medium' });
+    expect(h.runtime.setModel).not.toHaveBeenCalled();
+    expect(h.runtime.setEffort).toHaveBeenCalledExactlyOnceWith('medium');
     expect(h.onTurnErrorEvent).not.toHaveBeenCalled();
     expect(getSessionRuntimeControlSnapshot('s1')).toMatchObject({ generation: 1, pending: null,
       effectiveOverride: { agentDeviceId: 'executor', model: 'old', effort: 'medium' } });
@@ -445,17 +447,45 @@ describe('an Agent tool changing a working task whose Agent runs on another comp
     expect(getSessionRuntimeControlSnapshot('s1')).toMatchObject({ generation: 0, pending: null });
   });
 
-  // The picker's effort change reads the pending route's capabilities. This computer's catalog does
-  // not list the other computer's models, so the lookup found nothing and kept the queued value.
-  it('lets the user’s later effort choice replace the queued one', async () => {
+  // The picker's effort change must use the pending route's capabilities on its execution computer.
+  it('lets a compatible later effort choice replace the queued one', async () => {
     const h = setupTool();
     await h.set({ effort: 'medium' });
     const localCatalog = vi.fn(() => { throw new Error('this computer does not list that model'); });
     const resolve = createResolvePendingRuntimeAxisPatch({ getDesktopProviderService: localCatalog as never,
+      readAgentDeviceProviders: async () => [{ id: 'provider', connected: true, routing: { codex: {} },
+        models: { codex: [{ id: 'old', efforts: ['medium', 'high'], defaultEffort: 'high' }] } } as unknown as ProviderView],
       log: { debug: vi.fn() } as never });
 
     expect(await resolve('s1', { effort: 'high' })).toEqual({ effort: 'high' });
     expect(localCatalog).not.toHaveBeenCalled();
+  });
+
+  it('applies immediately when the turn ends during the remote catalog read', async () => {
+    const h = setupTool();
+    h.catalog.mockImplementationOnce(async () => {
+      h.state.inTurn = false;
+      return { stale: false, views: [{ id: 'provider', connected: true, routing: { codex: {} },
+        models: { codex: [{ id: 'old', efforts: ['medium', 'high'], defaultEffort: 'high' }] } } as unknown as ProviderView] };
+    });
+
+    expect(await h.set({ effort: 'medium' })).toMatchObject({ ok: true, status: 'applied' });
+    expect(h.runtime.setEffort).toHaveBeenCalledWith('medium');
+    expect(getPendingSessionRuntimeMutation('s1')).toBeNull();
+  });
+
+  it('keeps a queued remote model switch compatible with a later effort choice', async () => {
+    const h = setupTool();
+    acceptSessionRuntimeMutation({ sessionId: 's1', source: 'agent', deferred: true,
+      profile: { agentKind: 'codex', agentDeviceId: 'executor', model: 'new', providerId: 'provider',
+        effort: 'ultra', fastMode: false } });
+    const resolve = createResolvePendingRuntimeAxisPatch({ getDesktopProviderService: vi.fn() as never,
+      readAgentDeviceProviders: async () => [{ id: 'provider', connected: true, routing: { codex: {} },
+        models: { codex: [{ id: 'new', efforts: ['ultra'], defaultEffort: 'ultra' }] } } as unknown as ProviderView],
+      log: { debug: vi.fn() } as never });
+
+    expect(await resolve('s1', { effort: 'max' })).toEqual({ effort: 'ultra' });
+    expect(h.runtime.setModel).not.toHaveBeenCalled();
   });
 
   it('still queues an effort change when that computer’s catalog cannot be read', async () => {
