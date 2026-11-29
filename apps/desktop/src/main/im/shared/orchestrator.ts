@@ -37,7 +37,7 @@ import { personalChannelProjectDefaults, personalChannelProjectDir } from './imP
 import { isPersonalChannel, type PersonalChannel } from './personalChannelStore';
 import { withImChatOverrides } from './chatOverrides';
 import { createPersonalGuestGate } from './guestGate';
-import { imText } from './imText';
+import { imText } from './imText.desktop';
 import { IM_CHAT_MEMBER_QUEUE_LIMIT, isImChatSettingsChannel } from '../../../shared/imChatSettings';
 
 const log = createLogger('im:orchestrator');

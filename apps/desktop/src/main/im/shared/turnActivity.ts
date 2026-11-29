@@ -8,7 +8,7 @@
  * of flooding the card with raw stream events.
  */
 
-import { imText } from './imText';
+import { imText } from './imText.desktop';
 import { summarizeToolUseText } from '@cindy/maker-shared/message-presentation';
 import { tokenizeThinkingText } from '@cindy/maker-shared/thinking-text';
 import { RATE_SAMPLE_FRESH_MS, readTokenSpeedSnapshot, tokenSpeedSampleAt } from '@cindy/maker-shared/usage-format';

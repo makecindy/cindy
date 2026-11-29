@@ -316,7 +316,7 @@ import {
   applyHostModelGroupResult,
   resolveHostModelGroup,
   useHostModelGroupPickerOptions,
-  useHostModelGroupsPayload,
+  useHostModelGroupsState,
   useHostModelGroupSwitchOffer,
   type HostModelGroupSwitchOffer,
 } from '@/session/hostModelGroups';
@@ -8127,6 +8127,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         disabledStyle={voiceProcessingIndicator.stopping && !sending ? null : undefined}
         delayLongPress={320}
         hitSlop={COMPOSER_CONTROL_HIT_SLOP}
+        // Android retains the original touch target across the recording pill transition.
+        pointerEvents={Platform.OS === 'android' ? 'box-only' : undefined}
         onPressIn={handleVoiceButtonPressIn}
         onLongPress={() => {
           voiceLongPressActiveRef.current = true;
@@ -9908,7 +9910,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const activeSessionModelGroupBinding = sessionModelGroupsEligible
     ? (currentSession?.modelGroupBinding ?? null)
     : null;
-  const sessionHostModelGroupsPayload = useHostModelGroupsPayload(deviceId, maker, sessionModelGroupsEligible && modelSheetOpen);
+  const { payload: sessionHostModelGroupsPayload, unsupported: sessionHostModelGroupsUnsupported } =
+    useHostModelGroupsState(deviceId, maker, sessionModelGroupsEligible && modelSheetOpen);
   const sessionHostModelGroups = sessionHostModelGroupsPayload?.groups ?? null;
   const switchSessionByModelGroup = useCallback(async (
     id: string,
@@ -9977,10 +9980,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       : null,
     onDetach: activeSessionModelGroupBinding ? detachSessionModelGroup : undefined,
     sourceRoutesPayload: sessionHostModelGroupsPayload,
+    unsupported: sessionHostModelGroupsUnsupported,
     activeRouteId: activeSessionModelGroupBinding?.selection.id ?? null,
     onPickMerged: (routeId: string, config: MobileModelConfiguration) =>
       switchSessionByModelGroup(routeId, { effort: config.effort, fast: config.fast }),
-  }), [activeSessionModelGroupBinding, detachSessionModelGroup, sessionHostModelGroupsPayload, switchSessionByModelGroup]);
+  }), [activeSessionModelGroupBinding, detachSessionModelGroup, sessionHostModelGroupsPayload, sessionHostModelGroupsUnsupported, switchSessionByModelGroup]);
   const composerModelGroupOptions = useHostModelGroupPickerOptions(
     sessionModelGroupsEligible ? sessionHostModelGroups : null,
     activeSessionModelGroupBinding?.isSourceRoute ? null : (activeSessionModelGroupBinding?.selection.id ?? null),
@@ -11768,7 +11772,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
 
                 <SessionQuickSendProvider value={canUseComposer ? async (text) => (await send({ independentText: text })) === true : null}>
                 <ChatFilePathContext.Provider value={chatFilePathContextValue}>
-                  <SessionMessageHistory companion={companionChat} companionQuote={companionQuoteOptions}
+                  <SessionMessageHistory sessionId={sessionId} parentIsPi={currentSession?.agentKind === 'pi'}
+                    companion={companionChat} companionQuote={companionQuoteOptions}
                     companionThreadOptions={companionThreadOptions} conversationHeader={companionThreadRoot}
                     onOpenCompanionSettings={openCompanionSettings} onCompanionReadThrough={companionChat ? companionEntry.markReadThrough : undefined} companionWorkingLabel={companionWorkGroupLabel}
                     companionAttentionLabel={activePendingKind ? (companionWorkGroupLabel ?? undefined)
@@ -14236,6 +14241,7 @@ interface RouteActionButtonProps {
   pressInFallback?: boolean;
   /** responder 被系统/滚动终止时的回调(正常松手不触发);语音按钮用它撤销按下即录。 */
   onTouchCancel?: PressableProps['onTouchCancel'];
+  pointerEvents?: PressableProps['pointerEvents'];
   pressedStyle?: StyleProp<ViewStyle>;
   style?: StyleProp<ViewStyle>;
   testID?: string;
@@ -14259,6 +14265,7 @@ const RouteActionButton = forwardRef<ViewInstance, RouteActionButtonProps>(funct
   onPressOut,
   onResponderMove,
   onTouchCancel,
+  pointerEvents,
   pressInFallback = false,
   pressedStyle,
   style,
@@ -14312,6 +14319,7 @@ const RouteActionButton = forwardRef<ViewInstance, RouteActionButtonProps>(funct
       onPressOut={interactionDisabled ? undefined : onPressOut}
       onResponderMove={interactionDisabled ? undefined : onResponderMove}
       onTouchCancel={interactionDisabled ? undefined : onTouchCancel}
+      pointerEvents={pointerEvents}
       style={({ pressed }) => [
         style,
         pressed && resolvedPressedStyle,

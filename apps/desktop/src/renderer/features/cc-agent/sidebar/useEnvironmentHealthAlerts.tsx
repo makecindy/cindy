@@ -24,6 +24,7 @@ import {
   GITHUB_PLUGIN_SETTINGS_PATH,
   buildEnvironmentHealthAlerts,
   filterDismissedEnvironmentHealthAlerts,
+  shouldDismissEnvironmentHealthAlertOnAction,
   type EnvironmentHealthAction,
   type EnvironmentHealthAlert,
 } from './environmentHealth';
@@ -247,14 +248,17 @@ export function useEnvironmentHealthAlerts({
   }, []);
 
   const onAction = useCallback(
-    (action: EnvironmentHealthAction) => {
+    (action: EnvironmentHealthAction, alert: EnvironmentHealthAlert) => {
       if (action.type === 'open-github-connect') {
         setGithubConnectOpen(true);
         return;
       }
+      if (shouldDismissEnvironmentHealthAlertOnAction(alert)) {
+        onDismiss(alert.fingerprint);
+      }
       navigate(action.path);
     },
-    [navigate],
+    [navigate, onDismiss],
   );
 
   // Plugin-first GitHub connection dialog: surfaces Cindy's GitHub App / plugin connection

@@ -40,6 +40,7 @@ import { restoreAutoReviewUserIntent } from '../autoReviewUserIntent.js';
 import { verifiedOwnerRequestText } from '../../../shared/forwardedRequest.js';
 import { createWireNoteMemory } from '../wireNoteMemory.js';
 import { resolveSendToSessionCreateRoute } from '../sendToSessionExecutionConfig.js';
+import { checkWorktreeBaseRefArg } from '../../worktree/sourceRef.js';
 import { builtinAgentKindOrNull, hasBuiltinAgentKind, requireBuiltinAgentKind } from '../../maker-host/engineKind.js';
 import { createGhostAgentTurnRunner, type GhostAgentTurnRunnerDeps } from '../ghostAgentTurnRunner.js';
 import { sanitizeSourceName, buildMessageSourceNote, messageSourceSenderFromMeta } from '@cindy/maker-shared/message-source';
@@ -86,10 +87,13 @@ describe('sendToSessionInternal lazy-resume permission mode', () => {
     expect(registerSource.slice(call, close)).toContain('resumeWithStoredPermissionMode: true,');
   });
 
-  it('reads the persisted permission mode in the row snapshot used by lazy resume', () => {
+  it('reads the persisted permission mode, effort, and fastMode in the row snapshot used by lazy resume', () => {
     const sessionsSource = readFileSync(resolve(__dirname, '..', '..', 'localDb', 'sessionDispatchSnapshot.ts'), 'utf8');
     const select = sessionsSource.slice(sessionsSource.indexOf('async function selectSessionRowSnapshot('));
-    expect(select.slice(0, select.indexOf('.from(sessions)'))).toContain('permissionMode: sessions.permissionMode,');
+    const fields = select.slice(0, select.indexOf('.from(sessions)'));
+    expect(fields).toContain('permissionMode: sessions.permissionMode,');
+    expect(fields).toContain('effort: sessions.effort,');
+    expect(fields).toContain('fastMode: sessions.fastMode,');
   });
 
   it('refreshes permissionMode from DB before a queued follow-up starts the harness', async () => {
@@ -168,7 +172,7 @@ const loadBotTaskDispatch = new Function(
 };
 
 function botTaskDispatchHarness(
-  rows: Record<string, { permissionMode: string | null; planModeEnabled: boolean }>,
+  rows: Record<string, { permissionMode: string | null; planModeEnabled: boolean; effort?: string | null; fastMode?: boolean | string | null; providerId?: string | null }>,
   live: Record<string, object> = {},
   overrides: Record<string, unknown> = {},
 ) {
@@ -255,6 +259,9 @@ function botTaskDispatchHarness(
     buildSessionCreatedBy,
     serializeSessionCreatedBy,
     normalizeAutoTitle,
+    // The real argument check: a malformed or misplaced base must be refused by production code.
+    checkWorktreeBaseRefArg,
+    resolveExplicitSourceRef: asyncNoop,
     refineCreatedTaskTitle: asyncNoop,
     messages: {},
     sessions: {},
@@ -281,6 +288,7 @@ function botTaskDispatchHarness(
     sendToSessionLocks: new Map(),
     waitForSendToSessionLock: async () => undefined,
     trackSendToSessionLockRun: (_id: string, run: Promise<unknown>) => run,
+    handoffProvisioningHolder: null,
     inputCoordinator: { ensureQueueRestored: asyncNoop, shouldQueueNewTurn: () => false },
     enqueueSendToSessionMessage: vi.fn(asyncNoop),
     BOT_GROUP_CLIENT_ID_PREFIX: 'bot-group:',
@@ -434,6 +442,62 @@ it.each(['continue', 'fork'] as const)('preserves stored permissions through plu
     expect(h.bootstrapped[0]).toMatchObject({ id: target, permissionMode, planMode: rows[target]!.planModeEnabled });
     expect(h.sentTo).toEqual([{ sessionId: target, planMode: false }]);
   }
+});
+
+// Regression (guard): clicking Publish on a PR card (`cindy.agent.run` mode='continue') or
+// any `sendToSessionInternal` lazy-resume previously omitted `effort` and `fastMode`, silently
+// downgrading ACP tasks (e.g. gemini-4-neon xhigh -> high) and wiping prompt cache twice.
+// Minimal failing input: cold ACP/built-in row with stored effort='xhigh' resumed via continue. tier: guard.
+it.each([
+  { agentKind: 'acp' as const, storedEffort: 'xhigh', storedFastMode: true, expectedFastMode: false },
+  { agentKind: 'codex' as const, storedEffort: 'xhigh', storedFastMode: true, expectedFastMode: true },
+])('preserves stored effort and fastMode on $agentKind lazy resume via plugin continue', async ({ agentKind, storedEffort, storedFastMode, expectedFastMode }) => {
+  const rows = {
+    source: {
+      permissionMode: 'bypassPermissions',
+      planModeEnabled: false,
+      effort: storedEffort,
+      fastMode: storedFastMode,
+      providerId: agentKind === 'acp' ? 'acp-plugin:_root__cindy-antigravity-acp:agy' : 'openai',
+    },
+  };
+  const getSessionMeta = async (id: string) => ({
+    id,
+    agentKind,
+    workDir: '/tmp/fixture/source',
+    model: agentKind === 'acp' ? 'gemini-4-neon' : 'gpt-6.2-sol',
+    providerId: rows.source.providerId,
+    agentDeviceId: undefined,
+    remoteHostId: undefined,
+    sdkSessionId: `sdk-${id}`,
+  });
+  const h = botTaskDispatchHarness(rows, {}, {
+    maker: { getSession: () => undefined, getSessionMeta },
+  });
+  const runner = createGhostAgentTurnRunner({
+    readSessionMeta: getSessionMeta,
+    admitLocalSession: async () => undefined,
+    readPluginName: () => 'GitHub',
+    send: h.sendToSessionInternal,
+    readLatestAssistant: async () => undefined,
+    forkSessionAtMessage: async () => { throw new Error('Not a fork'); },
+    broadcastSessionCreated: () => {},
+  });
+  expect(await runner({
+    ghostId: 'cindy-github',
+    ghostVersion: '1.5.5',
+    sourceSessionId: 'source',
+    mode: 'continue',
+    prompt: 'Publish PR',
+    persistedContent: 'Publish PR',
+  })).toEqual({ ok: true, sessionId: 'source', disposition: 'resumed' });
+  expect(h.bootstrapped).toHaveLength(1);
+  expect(h.bootstrapped[0]).toMatchObject({
+    id: 'source',
+    agentKind,
+    effort: storedEffort,
+    fastMode: expectedFastMode,
+  });
 });
 
 // #9489 acceptance gap (guard): a mocked runner send result cannot prove that
@@ -825,6 +889,51 @@ it.each([
   expect(h.bootstrapped[0]).toMatchObject({ projectDir, workingDir: executionDir });
 });
 
+// 2026-11-28 multi-computer retrospective: a project whose work branch is not the default one had
+// every new task start from the default branch, and the receipt named neither the base nor the
+// provider computer. This runs the production create closure: the tool test mocks the host, and
+// no other case sends a base through it. Minimal input: one create per outcome. Unit tier.
+it.each([
+  { label: 'explicit base', params: { useWorktree: true, baseRef: ' origin/release/2.x ' }, ok: true },
+  { label: 'default base', params: { useWorktree: true }, ok: true },
+  { label: 'base without a worktree', params: { baseRef: 'release/2.x' }, ok: false },
+  { label: 'malformed base', params: { useWorktree: true, baseRef: '--upload-pack=evil' }, ok: false },
+  { label: 'unresolvable base', params: { useWorktree: true, baseRef: 'origin/gone' }, ok: false },
+])('creates a local task worktree from the requested base and reports what took effect: $label', async ({ label, params, ok }) => {
+  const prepare = vi.fn(async (_deps: unknown, _dispatcher: unknown, _dir: unknown, options?: { sourceRef?: string }) =>
+    options?.sourceRef === 'origin/gone'
+      ? { ok: false as const, message: 'no such ref' }
+      : { ok: true as const, sessionId: 'new-child', staleBaseReason: options?.sourceRef ? 'fetch-failed' : undefined,
+        meta: { path: '/repo/.cindy-worktrees/child',
+          sourceBranch: options?.sourceRef ? `refs/remotes/${options.sourceRef}` : 'refs/remotes/origin/main' } });
+  const open = vi.fn(async (input: { body: Record<string, unknown> }, create: (row: object, guard: () => Promise<void>) => Promise<unknown>) => {
+    const row = { ...input.body, id: 'new-child', workspaceKind: 'project' };
+    return { row, value: await create(row, async () => {}) };
+  });
+  const h = botTaskDispatchHarness({}, {}, {
+    openSession: open, broadcastSessionCreated: vi.fn(), worktreeManager: {}, resolveFreshSourceBranch: vi.fn(),
+    prepareHandoffWorktree: prepare,
+  });
+  const result = await h.sendToSessionInternal({ dispatcherSessionId: 'source', message: 'Work', forceQueue: true, ...params });
+  if (!ok) {
+    expect(result).toMatchObject({ ok: false, errorCode: label === 'unresolvable base' ? 'WORKTREE_UNAVAILABLE' : 'INVALID_ARGS' });
+    if (label === 'unresolvable base') expect((result as { message: string }).message).toContain('base_ref "origin/gone"');
+    else expect(prepare).not.toHaveBeenCalled();
+    // Nothing is created for a refused base, and it never falls back to the default branch.
+    expect(prepare).toHaveBeenCalledTimes(label === 'unresolvable base' ? 1 : 0);
+    expect(open).not.toHaveBeenCalled();
+    return;
+  }
+  const explicit = label === 'explicit base';
+  expect(prepare.mock.calls[0]?.[3]).toEqual(explicit ? { sourceRef: 'origin/release/2.x' } : undefined);
+  expect(result).toMatchObject({ ok: true, wakeKind: 'created', worktreePath: '/repo/.cindy-worktrees/child',
+    worktreeBaseRef: explicit ? 'refs/remotes/origin/release/2.x' : 'refs/remotes/origin/main',
+    // The source task runs on this computer's own provider, so the new task does too.
+    providerDeviceId: null });
+  expect((result as { worktreeBaseStaleReason?: string }).worktreeBaseStaleReason).toBe(explicit ? 'fetch-failed' : undefined);
+  expect(result).not.toHaveProperty('providerDeviceInherited');
+});
+
 // 2026-11-27: real sendToSessionInternal create closure with plugin engine (agentKind="acp").
 // Validates before worktree creation and passes acp + providerId + model + effort into openSession/bootstrapSession.
 it('creates a plugin-engine standalone task through sendToSessionInternal and rejects invalid config before worktree allocation', async () => {
@@ -1204,6 +1313,49 @@ describe('unbound Codex pre-send history wiring', () => {
     expect(order).toEqual(['durable-handoff', 'cancel-wait']);
     expect(failover).not.toHaveBeenCalled();
   });
+
+  // 2026-11-28 regression: plugin engine account handoffs must forward `retry` (so zero-progress
+  // auto-retries do not duplicate the user message in context handoff) and `invokeRemote` (remote Agent).
+  it('forwards retry context and invokeRemote to plugin engine account handoffs before cancelling the usage wait', async () => {
+    const start = registerSource.indexOf('export async function prepareUnhealthySessionForSend(');
+    const end = registerSource.indexOf('let runtimePluginBudgetClearer:', start);
+    const body = ts.transpileModule(registerSource.slice(start, end).replace('export ', ''), {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+    }).outputText;
+    const assertCurrent = vi.fn();
+    const prepareNativeSessionRecovery = vi.fn(async (_id: string, _mode: string, check: () => void) => { check(); });
+    const cancelUsageLimitWait = vi.fn();
+    const invokeRemote = vi.fn();
+    const retry = { clientId: 'retry-1', text: 'continue' };
+    const pluginPrepare = vi.fn(async (id: string, deps: {
+      invokeRemote?: unknown;
+      rebuild(id: string, check: () => void): Promise<void>;
+    }) => {
+      expect(deps.invokeRemote).toBe(invokeRemote);
+      await deps.rebuild(id, assertCurrent);
+      return true;
+    });
+    const prepare = vi.fn();
+    const failover = vi.fn();
+    const ports = {
+      withRemoteAccountReads,
+      subscriptionAccountRecoveryDeps: { rebuild: vi.fn(), invokeRemote, isRunning: vi.fn(), log: vi.fn() },
+      readCodexThreadStorageReadOnly: vi.fn(),
+      preparePluginEngineAccountForSend: pluginPrepare,
+      readSubscriptionRuntimeSession: vi.fn(),
+      prepareSubscriptionAccountForSend: prepare,
+      prepareSubscriptionAccountFailover: failover,
+      agentInputCoordinatorHolder: { cancelUsageLimitWait, getInputAbortSignal: () => undefined },
+      contextOverflowRolloverHolder: { prepareNativeSessionRecovery },
+    };
+    const run = new Function(...Object.keys(ports), `${body}; return prepareUnhealthySessionForSend;`)(...Object.values(ports));
+    expect(await run('acp-task', retry)).toBe(true);
+    expect(pluginPrepare).toHaveBeenCalledOnce();
+    expect(prepareNativeSessionRecovery).toHaveBeenCalledExactlyOnceWith('acp-task', 'retain-route', assertCurrent, undefined, retry);
+    expect(cancelUsageLimitWait).toHaveBeenCalledExactlyOnceWith('acp-task');
+    expect(prepare).not.toHaveBeenCalled();
+    expect(failover).not.toHaveBeenCalled();
+  });
 });
 
 // 依据：send_to_session create 分支在省略 working_dir 时此前缺省落到 bypassPermissions，
@@ -1259,4 +1411,150 @@ describe('sendToSessionInternal create non-escalating permission inheritance', (
       expect(h.bootstrapped[0]?.permissionMode).toBe(sourceMode);
     },
   );
+});
+
+// P1-1 guard tier: execute the real sendToSessionInternal closure with an injected
+// handoffProvisioningHolder to verify preflight rejection, fast-path ready/rollback,
+// async provisioning handoff, and jump-to-blocked queueing (never bypassing to base repo).
+describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
+  it('handles preflight rejection, fast-path rollback, fast-path ready, async provisioning, and blocked follow-up sends', async () => {
+    const dbRows = new Map<string, Record<string, unknown>>();
+    const deletedRows: string[] = [];
+    const broadcasted: string[] = [];
+    const enqueue = vi.fn(async () => undefined);
+    let uuidSeq = 0;
+
+    const makeHarness = (overrides: Record<string, unknown>) =>
+      botTaskDispatchHarness(
+        {},
+        {},
+        {
+          randomUUID: () => `prov-sess-${++uuidSeq}`,
+          openSession: vi.fn(async (input: { id?: string; body: Record<string, unknown> }) => {
+            const id = input.id ?? `prov-sess-${++uuidSeq}`;
+            const row = { ...input.body, id, status: 'active', userSendAt: null, planModeEnabled: false };
+            dbRows.set(id, row);
+            return { row, value: undefined };
+          }),
+          deleteUnsentSessionRow: vi.fn(async (id: string) => {
+            deletedRows.push(id);
+            dbRows.delete(id);
+          }),
+          getSessionRowSnapshot: async (id: string) => dbRows.get(id) ?? null,
+          maker: {
+            getSession: () => undefined,
+            getSessionMeta: async (id: string) => {
+              const row = dbRows.get(id);
+              if (row) {
+                return {
+                  id,
+                  agentKind: row.agentKind === 'cc' ? 'claude-code' : row.agentKind,
+                  workDir: row.workingDir,
+                  model: row.model,
+                };
+              }
+              return { id, agentKind: 'claude-code', workDir: '/repo', model: 'claude-opus-fixture' };
+            },
+          },
+          broadcastSessionCreated: (id: string) => broadcasted.push(id),
+          awaitAgentInputQueueSnapshotPersistence: async () => undefined,
+          enqueueSendToSessionMessage: enqueue,
+          worktreeManager: {
+            getForSession: () => null,
+            listAll: () => [],
+            detectCwd: async () => ({ gitInstalled: true, isGitRepo: true, repoRoot: '/repo', isWorktree: false }),
+          },
+          resolveHandoffBaseRepo: vi.fn(async () => ({ baseRepo: '/repo' })),
+          ...overrides,
+        },
+      );
+
+    // 1. Preflight failure rejects before creating any DB row.
+    {
+      const holder = { beginProvisioning: vi.fn(), cancelProvisioning: vi.fn(), enforceLockIfBlocked: vi.fn(), isBlocked: () => false };
+      const h = makeHarness({
+        handoffProvisioningHolder: holder,
+        resolveHandoffBaseRepo: vi.fn(async () => ({ baseRepo: null, message: 'Not a git repo' })),
+      });
+      const res = await h.sendToSessionInternal({ dispatcherSessionId: 'source', message: 'Work', useWorktree: true });
+      expect(res).toMatchObject({ ok: false, errorCode: 'WORKTREE_UNAVAILABLE', message: 'Not a git repo' });
+      expect(holder.beginProvisioning).not.toHaveBeenCalled();
+      expect(dbRows.size).toBe(0);
+    }
+
+    // 2. Fast-path failure rolls back the unsent DB row and never enqueues or broadcasts.
+    {
+      const holder = {
+        beginProvisioning: vi.fn(async () => ({ state: 'failed' as const, message: 'git worktree failed' })),
+        cancelProvisioning: vi.fn(),
+        enforceLockIfBlocked: vi.fn(),
+        isBlocked: () => false,
+      };
+      const h = makeHarness({ handoffProvisioningHolder: holder });
+      const res = await h.sendToSessionInternal({ dispatcherSessionId: 'source', message: 'Work', useWorktree: true });
+      expect(res).toMatchObject({ ok: false, errorCode: 'WORKTREE_UNAVAILABLE', message: 'git worktree failed' });
+      expect(deletedRows).toHaveLength(1);
+      expect(dbRows.size).toBe(0);
+      expect(enqueue).not.toHaveBeenCalled();
+      expect(broadcasted).toEqual([]);
+    }
+
+    // 3. Fast-path ready returns wakeKind='created', worktreePath, enqueues, and broadcasts once.
+    {
+      const holder = {
+        beginProvisioning: vi.fn(async ({ sessionId }: { sessionId: string }) => {
+          const r = dbRows.get(sessionId);
+          if (r) r.workingDir = '/repo/.cindy-worktrees/fast-wt';
+          return { state: 'ready' as const, meta: { path: '/repo/.cindy-worktrees/fast-wt' } };
+        }),
+        cancelProvisioning: vi.fn(),
+        enforceLockIfBlocked: vi.fn(),
+        isBlocked: () => false,
+      };
+      const h = makeHarness({ handoffProvisioningHolder: holder });
+      const res = await h.sendToSessionInternal({ dispatcherSessionId: 'source', message: 'Fast work', useWorktree: true });
+      expect(res).toMatchObject({
+        ok: true,
+        wakeKind: 'created',
+        worktreePath: '/repo/.cindy-worktrees/fast-wt',
+        workingDir: '/repo/.cindy-worktrees/fast-wt',
+      });
+      expect(enqueue).toHaveBeenCalledTimes(1);
+      expect(broadcasted).toHaveLength(1);
+    }
+
+    // 4. Slow/queued repo returns wakeKind='provisioning', worktreeStatus='provisioning',
+    //    queues first message, and a follow-up jump send queues behind the lock (no direct bootstrap).
+    {
+      const blockedIds = new Set<string>();
+      const enforceLockIfBlocked = vi.fn();
+      const holder = {
+        beginProvisioning: vi.fn(async ({ sessionId }: { sessionId: string }) => {
+          blockedIds.add(sessionId);
+          return { state: 'provisioning' as const };
+        }),
+        cancelProvisioning: vi.fn(),
+        enforceLockIfBlocked,
+        isBlocked: (id: string) => blockedIds.has(id),
+      };
+      const h = makeHarness({ handoffProvisioningHolder: holder });
+      const res = await h.sendToSessionInternal({ dispatcherSessionId: 'source', message: 'Slow repo work', useWorktree: true });
+      expect(res).toMatchObject({
+        ok: true,
+        wakeKind: 'provisioning',
+        worktreeStatus: 'provisioning',
+        worktreePath: null,
+      });
+      const createdId = (res as { targetSessionId: string }).targetSessionId;
+      expect(enqueue).toHaveBeenCalledTimes(2);
+
+      // Follow-up jump to the provisioning session (even when shouldQueueNewTurn() is false)
+      // MUST enqueue behind the lock instead of bootstrapping directly in the base repo.
+      const followUp = await h.sendToSessionInternal({ targetSessionId: createdId, message: 'Extra context' });
+      expect(followUp).toMatchObject({ ok: true, wakeKind: 'queued' });
+      expect(enforceLockIfBlocked).toHaveBeenCalledWith(createdId);
+      expect(enqueue).toHaveBeenCalledTimes(3);
+      expect(h.bootstrapped).toEqual([]);
+    }
+  });
 });

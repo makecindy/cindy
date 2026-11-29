@@ -4,7 +4,7 @@ import { escapeWecomMarkdown, type IMMessageEvent, type WecomIM } from '@cindy/i
 
 import { autoReviewUnavailablePromptLine, permissionOperationPreview, permissionPromptDescription } from '../shared/autoReviewUnavailablePrompt';
 import { isStopCommand } from '../shared/controlCommands';
-import { imText } from '../shared/imText';
+import { imText } from '../shared/imText.desktop';
 import { localizedReplyWords, matchesReplyWord, type ReplyWords } from '../shared/replyWords';
 import type { SharedPermission } from '../../maker-ipc/sharedPermission';
 import { interactionChoiceReceivedText, permissionOutcomeText } from '../shared/permissionPresentation';
