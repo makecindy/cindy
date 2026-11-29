@@ -21077,6 +21077,7 @@
       "remoteCapabilityUnavailable": "현재 서버 또는 컴퓨터에서 아직 이 작업을 지원하지 않습니다.",
       "scheduleRemoteAgentLocationUnsupported": "이 기기에서는 예약된 작업의 Agent를 다른 기기에서 실행할 수 없습니다.",
       "scheduleDesktopNotificationUnsupported": "이 기기는 아직 데스크톱 알림을 지원하지 않습니다",
+      "scheduleBoundModelSelectionUnsupported": "이 기기에서는 기존 작업에 연결된 예약 작업의 모델, 제공자 또는 추론 설정을 아직 변경할 수 없습니다.",
       "hostProfileInUseByDesktop": "이 데이터는 단독으로 실행 중인 Cindy 데스크톱 앱이 사용하고 있습니다. 앱을 종료한 후 다시 보내세요.",
       "hostProfileInUseByDesktopAtStart": "이 데이터는 단독으로 실행 중인 Cindy 데스크톱 앱이 사용하고 있어 Cindy 백그라운드 서비스가 시작되지 않았습니다. 그 앱을 종료하고 Cindy 백그라운드 서비스를 다시 시작한 후 지금 이 Cindy 창을 다시 여세요.",
       "hostProfileInUseByDesktopRetry": "이 데이터는 단독으로 실행 중인 Cindy 데스크톱 앱이 사용하고 있어 지금은 변경할 수 없습니다. 앱을 종료한 후 다시 시도하세요.",

@@ -117,6 +117,7 @@
   "automationInvalid": "Check the name, content and schedule.",
   "automationRemoteAgentLocationUnsupported": "This device cannot run a scheduled task’s Agent on another device yet.",
   "automationDesktopNotificationUnsupported": "This device does not support desktop notifications yet.",
+  "automationBoundModelSelectionUnsupported": "This device cannot override the model, provider, or reasoning settings of a scheduled task linked to an existing task yet.",
   "automationUnconfirmed": "The save result is unconfirmed. Check the automation list on your computer; this form will not create it again.",
   "returnToPlugin": "Return to plugin",
   "computerPreview": "Web preview from your computer",

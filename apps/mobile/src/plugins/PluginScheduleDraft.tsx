@@ -64,6 +64,7 @@ import {
 const SCHEDULE_REFUSAL_KEYS = {
   'agent-location': 'plugins.automationRemoteAgentLocationUnsupported',
   'desktop-notifications': 'plugins.automationDesktopNotificationUnsupported',
+  'bound-model-selection': 'plugins.automationBoundModelSelectionUnsupported',
 } as const satisfies Record<ScheduleUnsupportedReason, string>;
 
 /** Opening this draft never writes a schedule. Only the native Save gesture may create one. */

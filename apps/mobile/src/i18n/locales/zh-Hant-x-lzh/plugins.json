@@ -117,6 +117,7 @@
   "automationInvalid": "請察名、內容與行時。",
   "automationRemoteAgentLocationUnsupported": "此裝置尚不支援使自運之 Agent 行於他機",
   "automationDesktopNotificationUnsupported": "此裝置尚不支援桌面通知",
+  "automationBoundModelSelectionUnsupported": "此裝置尚不可覆寫所繫差事之模型、供方及思之設定",
   "automationUnconfirmed": "存之結果尚未確認。請於機上察自運錄；此處不重立。",
   "returnToPlugin": "歸法器",
   "computerPreview": "來自機上之網頁先覽",

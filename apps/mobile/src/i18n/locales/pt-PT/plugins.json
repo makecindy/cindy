@@ -119,6 +119,7 @@
   "automationInvalid": "Verifique o nome, o conteúdo e o agendamento.",
   "automationRemoteAgentLocationUnsupported": "Este dispositivo ainda não pode executar o agente de uma tarefa agendada noutro dispositivo.",
   "automationDesktopNotificationUnsupported": "Este dispositivo ainda não suporta notificações no ambiente de trabalho.",
+  "automationBoundModelSelectionUnsupported": "Este dispositivo ainda não pode substituir o modelo, o fornecedor ou as definições de raciocínio de uma tarefa agendada associada a uma tarefa existente.",
   "automationUnconfirmed": "O resultado da gravação não está confirmado. Verifique a lista de automatizações no computador; este formulário não voltará a criá-la.",
   "returnToPlugin": "Voltar ao plugin",
   "computerPreview": "Pré-visualização Web a partir do seu computador",
