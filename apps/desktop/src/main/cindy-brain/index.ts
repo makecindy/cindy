@@ -6273,8 +6273,6 @@ function getPluginOneshotModelSelection(
   ghostId: string,
 ): { providerId?: string; agentKind: AgentKind; model: string } | null {
   const config = getPluginTaskDefaults(ghostId) ?? {};
-  // 插件引擎任务与远程任务一样不用于本机一次性快问快答：快问快答回落系统辅助模型链。
-  if (config.agentKind === 'acp') return null;
   if (config.modelGroup) {
     for (const candidate of localRouteCandidatesInPickOrder(config.modelGroup)) {
       if (candidate.agentKind === 'pi') {
@@ -6295,6 +6293,8 @@ function getPluginOneshotModelSelection(
       };
     }
   }
+  // 插件引擎任务与远程任务一样不用于本机一次性快问快答：快问快答回落系统辅助模型链。
+  if (config.agentKind === 'acp') return null;
   if (!config.model || config.agentDeviceId) return null;
   if (!config.agentKind || config.agentKind === 'pi') {
     // 两种情况按目录解析一条快问快答可路由的 供应商×agent×模型:
