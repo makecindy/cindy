@@ -6002,6 +6002,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       turnInFlight = false;
       if (lastSteerTurnGeneration !== null && turnState.generation > lastSteerTurnGeneration) {
         lastSteerTurnGeneration = null;
+        unconsumedSteeredMessageUuids = [];
       }
       startPendingBashContinuationGrace();
       clearUpstreamResponseIdle();
@@ -6224,7 +6225,6 @@ export class ClaudeCodeAgent extends BaseAgent {
                       ? streamEvent.message.id
                       : null;
                   if (msgId) lastTopLevelApiMessageId = msgId;
-                  if (unconsumedSteeredMessageUuids.length > 0) unconsumedSteeredMessageUuids = [];
                 }
               } else {
                 const rawAssistantMsgId = (rawMsg as { message?: { id?: unknown } } | null)?.message?.id;
@@ -6235,10 +6235,7 @@ export class ClaudeCodeAgent extends BaseAgent {
                 if (msgId) {
                   if (msgId !== lastTopLevelApiMessageId) {
                     lastTopLevelApiMessageId = msgId;
-                    if (unconsumedSteeredMessageUuids.length > 0) unconsumedSteeredMessageUuids = [];
                   }
-                } else if (unconsumedSteeredMessageUuids.length > 0) {
-                  unconsumedSteeredMessageUuids = [];
                 }
               }
             }
@@ -6310,6 +6307,13 @@ export class ClaudeCodeAgent extends BaseAgent {
                 sdkSessionId,
               });
               beginNewTurn(mutableFastMode ? 'priority' : 'standard');
+              // A new top-level provider turn is the consumption boundary for
+              // same-turn steer input. A message_start from the previous
+              // request is not evidence that a buffered steer was consumed.
+              if (lastSteerTurnGeneration !== null && turnState.generation > lastSteerTurnGeneration) {
+                lastSteerTurnGeneration = null;
+                unconsumedSteeredMessageUuids = [];
+              }
               resetToolLoopGuards();
               turnInFlight = true;
               // An API-error envelope produces no text/thinking/tool event. Tell
@@ -7383,6 +7387,10 @@ export class ClaudeCodeAgent extends BaseAgent {
         // 兜底重置 currentTurn —— 上一 turn 异常 / abort 时 endTurn 可能没跑,
         // 防止 currentTurn 残留累加到下一 turn (lastApi / contextWindow / cost 跨 turn 保留)
         beginNewTurn(mutableFastMode ? 'priority' : 'standard');
+        if (lastSteerTurnGeneration !== null && turnState.generation > lastSteerTurnGeneration) {
+          lastSteerTurnGeneration = null;
+          unconsumedSteeredMessageUuids = [];
+        }
         lastExplicitSendGeneration = turnState.generation;
         if (hasPendingBashContinuation()) {
           pendingBashContinuationBehindTurn = true;
@@ -7768,10 +7776,13 @@ export class ClaudeCodeAgent extends BaseAgent {
             source: 'claude-code',
           });
         };
-        // 本 Query 曾推入 steer 且没有需要发 stopTask 的后台 wake 任务时，必须直接关闭 Query
+        // 本 Query 曾推入 steer 时，必须直接关闭 Query，即使同时有后台 wake 任务，
         // 而非先 await q.interrupt()：Claude CLI 收到 interrupt 结束当前 turn 后会在 q.close()
         // 到达前立刻消费 stdin 缓冲里的 steer 发起新一轮模型调用，违背 Stop 全部停下的语义。
-        if (hasPendingSteeredInput && stopRequests.length === 0) {
+        if (hasPendingSteeredInput) {
+          // stopTask 已经按顺序发出，但不能等待它或 q.interrupt() 再关闭 Query。
+          // 关闭旧 Query 先阻断 provider 消费缓冲 steer，stopTask 继续完成其后台清理。
+          void settleWakeStopRequests(stopRequests);
           const cancelledQuery = q;
           const cancelledContinuation = cancelActiveContinuation('user_stop');
           const steerDoneData = takeDiscardedSteerDoneData();
