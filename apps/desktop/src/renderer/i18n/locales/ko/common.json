@@ -1712,6 +1712,8 @@
       "pi": "Pi"
     },
     "usage": {
+      "recordedSpend": "기록된 지출 {{amount}}",
+      "subscriptionEstimate": "구독 추정 가치 {{amount}}",
       "estimateNote": "구독 환산 = 구독에서 쓴 양을 API 참고 가격으로 환산한 금액이며, 청구서가 아니에요.",
       "deviceSelf": "이 {{name}}(실시간)",
       "deviceSynced": "{{name}}({{date}}까지 동기화)",
@@ -1786,7 +1788,7 @@
       "range30": "30일",
       "range90": "90일",
       "listModels_other": "최근 {{n}}일 모델",
-      "listTasks": "오늘의 작업",
+      "listTasks": "이 기기 오늘",
       "today": "오늘",
       "manageTitle": "관리",
       "done": "완료",
@@ -1963,7 +1965,8 @@
         "title": "{{id}} 편집",
         "submit": "변경 저장",
         "connectionFieldsReadOnly": "SSH 설정에서 가져온 연결 정보는 여기서 읽기 전용입니다. 표시 이름, 자동 연결, Agent Proxy는 수정할 수 있습니다.",
-        "authenticationFromSshConfig": "인증 정보는 SSH 설정에서 가져옵니다."
+        "authenticationFromSshConfig": "인증 정보는 SSH 설정에서 가져옵니다.",
+        "deviceHostReadOnly": "연결 정보는 Cindy가 기기에 맞춰 자동으로 관리하므로 여기서는 읽기 전용입니다. 표시 이름, 자동 연결, Agent Proxy는 수정할 수 있습니다."
       },
       "keys": {
         "title": "SSH 키 설정",
@@ -2179,7 +2182,10 @@
         "cancel": "기존 키 유지",
         "trust": "새 키 신뢰 및 다시 연결",
         "updateFailed": "호스트 신뢰 기록을 업데이트할 수 없습니다. 연결 정보나 저장된 키가 변경되었거나 기록 파일에 쓸 수 없을 수 있습니다. 다시 연결하여 지문을 새로 확인하고 파일 권한을 확인하세요."
-      }
+      },
+      "fromMyDevice": "내 기기에서",
+      "fromMyDeviceKeyPinned": "내 기기에서 · 호스트 지문 확인됨",
+      "deviceUnavailable": "사용 불가"
     },
     "appearance": {
       "chatLayout": {
@@ -3154,7 +3160,8 @@
           "gatewayKey": "AI 게이트웨이가 선택한 실시간 ASR 경로를 지원해야 합니다",
           "codexLogin": "Codex 로그인 사용",
           "elevenlabsKey": "ElevenLabs 키 사용(환경 변수)",
-          "codexRealtimeUnsupported": "사용 불가: Codex 로그인은 OpenAI API Realtime 인증 정보가 아닙니다"
+          "codexRealtimeUnsupported": "사용 불가: Codex 로그인은 OpenAI API Realtime 인증 정보가 아닙니다",
+          "localOffline": "이 기기에서 오프라인 실행(계정·API 키 불필요)"
         },
         "credentialError": {
           "gatewayMissing": "사용 가능한 AI 게이트웨이 키가 없어 이 모델을 사용할 수 없습니다.",
@@ -3162,10 +3169,24 @@
           "elevenlabsMissing": "ElevenLabs 키(환경 변수)가 설정되지 않아 이 모델을 사용할 수 없습니다.",
           "customAsrConfigMissing": "음성 입력을 시작하기 전에 실시간 ASR 서비스 설정을 모두 입력하고 저장하세요.",
           "customAsrKeyMissing": "사용자 지정 실시간 ASR 서비스의 API 키를 입력하고 저장하세요.",
-          "codexRealtimeUnsupported": "Codex 로그인은 실시간 음성 인식에 사용할 수 없습니다. 지원되는 ASR 서비스를 선택하세요."
+          "codexRealtimeUnsupported": "Codex 로그인은 실시간 음성 인식에 사용할 수 없습니다. 지원되는 ASR 서비스를 선택하세요.",
+          "localAsrModelMissing": "오프라인 음성 입력을 시작하기 전에 로컬 sherpa-onnx ASR 모델 폴더를 선택하세요.",
+          "localAsrUnsupported": "이 컴퓨터 아키텍처에서는 로컬 오프라인 음성 인식을 지원하지 않습니다."
         },
         "manageProviders": "모델 제공자 열기",
-        "reset": "기본값으로 복원"
+        "reset": "기본값으로 복원",
+        "localAsr": {
+          "optionLabel": "로컬 오프라인 인식(sherpa-onnx)",
+          "optionDescription": "온디바이스 ONNX 인식. 계정·API 키 없이 완전 오프라인 작동",
+          "notice": "로컬 sherpa-onnx 오프라인 모델 폴더(tokens.txt 및 .onnx 가중치가 포함된 SenseVoice, Paraformer, Whisper 또는 Transducer)를 선택하세요. 오디오는 이 컴퓨터 밖으로 전송되지 않습니다.",
+          "modelDirLabel": "로컬 모델 폴더",
+          "readyStatus": "준비됨 · {{kind}}({{folder}})",
+          "unsupportedStatus": "이 플랫폼에서는 지원되지 않습니다",
+          "notConfiguredStatus": "모델 폴더가 선택되지 않았습니다",
+          "clearFolder": "지우기",
+          "chooseFolder": "모델 폴더 선택",
+          "invalidFolder": "선택한 폴더에 지원되는 sherpa-onnx 모델(tokens.txt 및 .onnx 파일)이 없습니다."
+        }
       },
       "historyToggle": {
         "show": "최근 기록 펼치기",
@@ -3313,7 +3334,9 @@
           "filters": {
             "all": "전체",
             "automatic": "자동 추가",
-            "manual": "수동 추가"
+            "manual": "수동 추가",
+            "candidates": "후보",
+            "suppressed": "제외됨"
           },
           "sources": {
             "automatic": "자동",
@@ -3326,6 +3349,28 @@
             "automaticAddedMultiple": "사전에 자동 추가됨: {{term}} 외 {{count}}개",
             "delete": "삭제",
             "deleteAriaLabel": "자동 추가된 단어 삭제: {{term}}"
+          },
+          "export": {
+            "csv": "CSV 내보내기",
+            "json": "JSON 내보내기",
+            "successCsv": "사전을 CSV로 내보냈습니다",
+            "successJson": "사전을 JSON으로 내보냈습니다"
+          },
+          "candidates": {
+            "hint": "수동 수정에서 감지되었지만 아직 자동 승격되지 않은 후보 용어입니다. 바로 사전에 추가하거나 삭제할 수 있습니다.",
+            "evidenceCount": "{{count}}회 감지됨",
+            "promote": "사전에 추가",
+            "promoteTooltip": "이 후보를 사전에 즉시 추가합니다",
+            "promotedToast": "“{{term}}”을(를) 사전에 추가했습니다",
+            "empty": "후보 용어가 아직 없습니다."
+          },
+          "suppressed": {
+            "hint": "삭제한 자동 학습 용어는 다시 자동 추가되지 않도록 제외됩니다. 학습을 다시 허용하거나 사전에 바로 추가할 수 있습니다.",
+            "restore": "자동 학습 허용",
+            "addToDictionary": "사전에 다시 추가",
+            "restoredToast": "“{{term}}”의 자동 학습을 다시 허용했습니다",
+            "addedToast": "“{{term}}”을(를) 사전에 다시 추가했습니다",
+            "empty": "제외된 용어가 없습니다."
           }
         }
       },
@@ -3370,7 +3415,15 @@
         "toast": {
           "copied": "복사되었습니다",
           "copyFailed": "복사에 실패했습니다"
-        }
+        },
+        "searchAriaLabel": "음성 기록 검색",
+        "searchPlaceholder": "받아쓰기 또는 원본 인식 텍스트 검색…",
+        "showRawComparison": "원본 인식 비교",
+        "hideRawComparison": "비교 접기",
+        "rawLabel": "원본 인식",
+        "refinedLabel": "다듬기 후",
+        "loadMore": "더 보기({{count}}개 남음)",
+        "noSearchResults": "일치하는 음성 기록이 없습니다."
       },
       "speakerFilter": {
         "label": "내 목소리 인식",
@@ -7327,6 +7380,98 @@
             "ready": "초록 실선: Agent-Net 연결 준비됨",
             "busy": "주황 점: 작업 실행 중 / 기기 사용 중",
             "error": "빨간 점선: 응답 없음 또는 일시 중지"
+          }
+        }
+      },
+      "sshAccess": {
+        "title": "내 다른 기기에서 SSH로 이 컴퓨터에 연결하도록 허용",
+        "description": "다른 기기에는 자동으로 권한이 부여됩니다. 기기의 액세스 권한을 철회하면 그 기기의 SSH도 함께 회수됩니다.",
+        "defaultOn": "클라우드 컴퓨터에서는 기본적으로 켜져 있습니다.",
+        "defaultOff": "기본적으로 꺼져 있습니다.",
+        "descriptionWithDefault": "{{description}} {{defaultNote}}",
+        "aliasIntro": "다른 기기의 터미널에서 연결: <command>{{command}}</command>",
+        "recordUnreadable": "이 컴퓨터에 저장된 SSH 접근 기록을 읽을 수 없어 Cindy가 당분간 아무것도 변경하지 않습니다.",
+        "blocked": {
+          "REMOTE_LOGIN_OFF": "macOS의 ‘원격 로그인’이 꺼져 있어 다른 기기에서 아직 연결할 수 없습니다. ‘시스템 설정 → 일반 → 공유’에서 ‘원격 로그인’을 켜세요.",
+          "SSHD_UNREACHABLE": "이 컴퓨터에서 SSH 서버가 실행 중이 아니어서 다른 기기에서 아직 연결할 수 없습니다. 터미널에서 다음 명령을 실행하면 설치하고 시작할 수 있습니다:",
+          "AUTHORIZED_KEYS_UNSUPPORTED": "Cindy가 이 컴퓨터의 SSH 인증 키 파일을 수정할 수 없습니다. ~/.ssh/authorized_keys가 링크이거나 너무 크거나 손상되지 않았는지 확인하세요."
+        },
+        "otherDistributions": "다른 Linux 배포판에서는 openssh-server를 설치하고 sshd 서비스를 시작하세요.",
+        "copyCommand": "명령 복사",
+        "openSharingSettings": "공유 설정 열기",
+        "copied": "복사됨",
+        "copyFailed": "복사하지 못했습니다",
+        "listHeading": "SSH로 연결할 수 있는 기기({{count}})",
+        "listEmpty": "아직 기기가 없습니다. 다른 기기가 온라인이 되면 여기에 자동으로 표시됩니다.",
+        "deviceMeta": "내 기기 · 자동 허용 · {{time}}",
+        "manualMeta": "직접 추가한 공개 키 · {{fingerprint}}",
+        "todayAt": "오늘 {{time}}",
+        "inactive": "적용되지 않음",
+        "unknownDevice": "알 수 없는 기기",
+        "unnamedKey": "이름 없는 공개 키",
+        "remove": "제거",
+        "removedKey": "공개 키를 제거했습니다",
+        "removeKeyFailed": "공개 키를 제거하지 못했습니다",
+        "removeDeviceConfirm": {
+          "heading": "{{name}}의 SSH 접근을 제거할까요?",
+          "body": "{{name}}의 이 컴퓨터 액세스 권한이 철회됩니다. 원격 제어도 함께 회수되고 그 기기의 SSH 세션이 종료됩니다. 나중에 그 기기 카드에서 ‘본 기기 제어’를 다시 허용할 수 있습니다.",
+          "bodyKeepsSessions": "{{name}}의 이 컴퓨터 액세스 권한이 철회됩니다. 원격 제어도 함께 회수됩니다. 이미 열려 있는 SSH 세션은 자동으로 종료되지 않으니 필요하면 ‘모든 SSH 세션 종료’로 종료하세요. 나중에 그 기기 카드에서 ‘본 기기 제어’를 다시 허용할 수 있습니다."
+        },
+        "deviceRemoved": "{{name}}의 액세스 권한을 철회했습니다",
+        "deviceRemovedSessionsEnded": "{{name}}의 액세스 권한을 철회하고 그 기기의 SSH 세션 {{count}}개를 종료했습니다",
+        "deviceRemovedSessionsLeft": "{{name}}의 액세스 권한을 철회하고 그 기기의 SSH 세션 {{count}}개를 종료했습니다. 어떤 키로 로그인했는지 확인할 수 없는 세션 {{unmapped}}개는 아직 연결되어 있습니다. 필요하면 ‘모든 SSH 세션 종료’로 종료하세요.",
+        "deviceRemovedSessionsKept": "{{name}}의 액세스 권한을 철회했습니다. 이미 열려 있는 SSH 세션은 자동으로 종료되지 않습니다.",
+        "removeDeviceFailed": "{{name}}의 SSH 접근 제거를 완료하지 못했습니다",
+        "addKey": "공개 키 추가",
+        "addKeyDialog": {
+          "heading": "공개 키 추가",
+          "body": "ssh-ed25519 공개 키 한 줄을 붙여 넣으세요. 예: ~/.ssh/id_ed25519.pub의 내용. 옵션이 없는 ed25519 공개 키만 지원합니다.",
+          "keyField": "공개 키",
+          "noteField": "메모(선택)",
+          "notePlaceholder": "예: 사무실 서버",
+          "submit": "공개 키 추가"
+        },
+        "addKeyErrors": {
+          "INVALID_PARAMS": "올바른 ssh-ed25519 공개 키가 아닙니다. 옵션이 없는 한 줄짜리 ed25519 공개 키만 지원합니다.",
+          "ALREADY_EXISTS": "이 공개 키는 이미 이 컴퓨터에 연결할 수 있습니다.",
+          "PRECONDITION_FAILED": "지금은 공개 키를 추가할 수 없습니다. 잠시 후 다시 시도하세요.",
+          "SSH_ACCESS_KEY_LIMIT": "추가할 수 있는 공개 키 한도({{max}}개)에 도달했습니다. 하나를 제거하면 다른 공개 키를 추가할 수 있습니다.",
+          "INTERNAL": "공개 키를 추가하지 못했습니다."
+        },
+        "addedKey": "공개 키를 추가했습니다",
+        "endSessions": "모든 SSH 세션 종료",
+        "endSessionsConfirm": {
+          "heading": "모든 SSH 세션을 종료할까요?",
+          "body": "이 컴퓨터에서 현재 사용자의 모든 SSH 세션을 종료합니다. Cindy를 통해 허용되지 않은 세션도 포함되며 실행 중인 명령은 중단됩니다.",
+          "action": "모든 세션 종료"
+        },
+        "sessionsEnded": "SSH 세션 {{count}}개를 종료했습니다",
+        "sessionsUnsupported": "이 컴퓨터에서는 아직 SSH 세션을 종료할 수 없습니다",
+        "endSessionsFailed": "SSH 세션을 종료하지 못했습니다",
+        "toggleFailed": "SSH 접근 설정을 변경하지 못했습니다",
+        "device": {
+          "rowName": "SSH",
+          "copy": "터미널 명령 복사",
+          "connect": "연결",
+          "connected": "{{name}}에 연결했습니다",
+          "restore": "SSH 원격 호스트에 추가",
+          "restoreFailed": "SSH 원격 호스트에 {{name}}을(를) 추가하지 못했습니다",
+          "userDeleted": "SSH 원격 호스트에서 삭제했습니다.",
+          "needsUpdate": "Cindy 업데이트 필요: 이 기기의 Cindy는 아직 SSH 접근을 지원하지 않습니다.",
+          "controlOff": "‘제어하기’가 꺼져 있어 Cindy가 이 기기의 SSH를 설정하지 않습니다.",
+          "refused": "이 기기가 본 기기의 SSH 공개 키를 받아들이지 않았습니다.",
+          "pending": "SSH 설정 중…",
+          "unavailable": {
+            "off": "사용 불가: 상대 기기에서 SSH 접근이 꺼져 있습니다.",
+            "blocked": {
+              "SSHD_UNREACHABLE": "사용 불가: 상대 기기의 SSH 서버가 실행 중이 아닙니다.",
+              "REMOTE_LOGIN_OFF": "사용 불가: 상대 Mac에서 ‘원격 로그인’이 꺼져 있습니다.",
+              "AUTHORIZED_KEYS_UNSUPPORTED": "사용 불가: Cindy가 상대 기기의 SSH 인증 키 파일을 수정할 수 없습니다.",
+              "PLATFORM_UNSUPPORTED": "사용 불가: 상대 기기의 시스템이 SSH 접근을 지원하지 않습니다.",
+              "UNKNOWN": "사용 불가: 상대 기기가 지금은 SSH 연결을 받을 수 없습니다."
+            },
+            "revoked": "사용 불가: 상대 기기가 본 기기의 액세스 권한을 철회했습니다.",
+            "removed": "사용 불가: 이 기기는 더 이상 내 계정에 없습니다."
           }
         }
       }
@@ -15393,7 +15538,11 @@
           "description": "마이크 접근을 허용한 뒤 음성 입력을 다시 클릭하세요.",
           "confirm": "권한 허용",
           "cancel": "취소"
-        }
+        },
+        "rewriteSelected": "음성으로 다시 쓰기",
+        "rewriteSelectedTooltip": "선택한 텍스트를 다시 쓰도록 음성으로 지시합니다(실패 시 원본 유지)",
+        "rewriteSelectedAria": "선택한 텍스트 음성으로 다시 쓰기",
+        "rewriteFailed": "음성 다시 쓰기를 완료하지 못했습니다. 선택한 원본 텍스트는 그대로 유지되었습니다."
       },
       "remoteSwitchFailed": "원격 설정 변경 실패: 적용되지 않음",
       "switchFailed": "설정 변경 실패: 적용되지 않음",
@@ -23585,10 +23734,10 @@
   },
   "openAiAccountGroup": {
     "removeDescription": "이 연결은 그룹의 새 작업을 받지 않습니다. 실행 중인 작업은 이 연결에 그대로 남습니다.",
-    "mergeDescription": "{{target}}에서 시작한 새 작업은 두 제공자를 모두 사용할 수 있습니다. 로그인, 키, 기존 작업은 그대로 유지됩니다. 연결하기 전에 Cindy가 {{apiKey}}의 API 키를 테스트합니다.",
+    "mergeDescription": "{{target}}에서 시작한 새 작업은 사용 가능한 구성원에게 배정됩니다. 로그인, 키, 기존 작업은 그대로 유지됩니다. Cindy가 {{apiKey}}의 API 키를 테스트합니다. 잔액 부족이나 결제 한도에 도달해도 추가할 수 있지만, 다시 사용할 수 있을 때까지 자동으로 작업을 배정하지 않습니다.",
     "modelUnavailable": "이 연결에서는 테스트에 선택된 모델을 사용할 수 없습니다. 다시 테스트하면 다른 후보를 시도할 수 있습니다.",
     "noTestModel": "테스트에 사용할 수 있는 설정된 모델이 없습니다. OpenAI 프로젝트에서 사용할 수 있는 모델을 확인한 뒤 이 연결의 모델 목록을 새로 고치거나 수정하세요.",
-    "billingPaused": "잔액 부족 또는 결제 한도로 그룹 배정이 일시 중지되었습니다.",
+    "billingPaused": "잔액 부족 또는 결제 한도로 자동 배정이 일시 중지되었습니다.",
     "title": "계정 그룹",
     "testPassed": "테스트 성공",
     "refresh": "할당량 새로고침"
@@ -23872,6 +24021,8 @@
       "sourcesFull": "라우트 하나에 소스를 최대 {{count}}개까지 넣을 수 있습니다.",
       "addSource": "모델 라우트 추가",
       "chooseModel": "모델 선택",
+      "editSource": "소스 편집",
+      "duplicateSource": "이 소스, 모델, 실행 엔진 조합이 이미 이 경로에 있습니다.",
       "notConnected": "연결되지 않음",
       "moveUp": "위로 이동",
       "moveDown": "아래로 이동",
