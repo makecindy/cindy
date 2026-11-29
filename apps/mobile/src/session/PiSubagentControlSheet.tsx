@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { AppState, Pressable, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import type { SubagentChildRun, SubagentRunDetail } from '@cindy/maker-shared/subagent-workspace';
 import { isRemoteSubagentControlUpdateRequired } from '@cindy/maker-shared/agent-task';
@@ -42,34 +42,58 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
   const [loadError, setLoadError] = useState<'upgrade' | 'failed' | null>(null);
   const [error, setError] = useState<'upgrade' | 'failed' | null>(null);
   const [busy, setBusy] = useState(false);
+  const [foreground, setForeground] = useState(AppState.currentState === 'active');
   const [selectedChildId, setSelectedChildId] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const scope = useRef(0);
   const alive = useRef(false);
   const busyRef = useRef(false);
+  const readEpoch = useRef(0);
+  const inFlightRead = useRef<{ generation: number; promise: Promise<void> } | null>(null);
 
-  const read = useCallback(async () => {
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', state => setForeground(state === 'active'));
+    return () => subscription.remove();
+  }, []);
+
+  const read = useCallback((afterCurrent = false): Promise<void> => {
     const generation = scope.current;
-    const isCurrent = () => alive.current && scope.current === generation;
-    try {
-      const detail = await readPiSubagentDetail(invoke, target, () => {
-        if (!isCurrent()) throw new Error('Subagent view changed');
-      });
-      if (!isCurrent()) return;
-      setRun(detail);
-      setLoadError(null);
-    } catch (cause) {
-      if (isCurrent()) setLoadError(isRemoteSubagentControlUpdateRequired(cause) ? 'upgrade' : 'failed');
-    } finally {
-      if (isCurrent()) setLoading(false);
+    const isCurrent = () => alive.current && scope.current === generation && AppState.currentState === 'active';
+    if (!isCurrent()) return Promise.resolve();
+    const active = inFlightRead.current;
+    if (active?.generation === generation) {
+      return afterCurrent ? active.promise.then(() => isCurrent() ? read(false) : undefined) : active.promise;
     }
+    const epoch = readEpoch.current;
+    const promise = (async () => {
+      try {
+        const detail = await readPiSubagentDetail(invoke, target, () => {
+          if (!isCurrent()) throw new Error('Subagent view changed');
+        });
+        if (!isCurrent() || readEpoch.current !== epoch) return;
+        setRun(detail);
+        setLoadError(null);
+      } catch (cause) {
+        if (isCurrent() && readEpoch.current === epoch) {
+          setLoadError(isRemoteSubagentControlUpdateRequired(cause) ? 'upgrade' : 'failed');
+        }
+      } finally {
+        if (isCurrent()) setLoading(false);
+      }
+    })();
+    inFlightRead.current = { generation, promise };
+    void promise.finally(() => {
+      if (inFlightRead.current?.promise === promise) inFlightRead.current = null;
+    });
+    return promise;
   }, [invoke, target]);
 
   useEffect(() => {
     scope.current++;
-    alive.current = visible;
-    if (!visible) return () => { alive.current = false; scope.current++; };
+    alive.current = visible && foreground;
+    if (!visible || !foreground) return () => { alive.current = false; scope.current++; };
     setLoading(true);
+    setRun(null);
     // Chained reads keep one request in flight and stop when the sheet closes.
     let timer: ReturnType<typeof setTimeout> | undefined;
     let cancelled = false;
@@ -85,14 +109,14 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
       alive.current = false;
       scope.current++;
     };
-  }, [visible, target.deviceId, target.sessionId, target.runIdOrAlias, accountGeneration, read]);
+  }, [visible, foreground, target.deviceId, target.sessionId, target.runIdOrAlias, accountGeneration, read]);
 
   const child = run ? currentChild(run, selectedChildId) : undefined;
   const actions = run ? piSubagentAvailableActions(run, child, parentIsPi) : null;
   const draftKey = child?.id ?? 'all';
   const draft = drafts[draftKey] ?? '';
   const send = async (action: PiSubagentControlAction) => {
-    if (!run || busyRef.current || !actions) return;
+    if (!run || !foreground || AppState.currentState !== 'active' || busyRef.current || !actions) return;
     if ((action === 'steer' && !actions.steer)
       || (action === 'follow_up' && !actions.followUp)
       || (action === 'resume' && !actions.resume)
@@ -103,7 +127,7 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
     setBusy(true);
     setError(null);
     const generation = scope.current;
-    const isCurrent = () => alive.current && scope.current === generation;
+    const isCurrent = () => alive.current && scope.current === generation && AppState.currentState === 'active';
     try {
       const ok = await controlPiSubagent(invoke, target, run, action, message, child?.id, () => {
         if (!isCurrent()) throw new Error('Subagent view changed');
@@ -113,14 +137,15 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
         setError('failed');
         return;
       }
+      readEpoch.current++;
       if (action !== 'stop') setDrafts(current => ({ ...current, [draftKey]: '' }));
       // No optimistic stopped status: the data-owning device supplies the next state.
-      await read();
+      await read(true);
     } catch (cause) {
       if (isCurrent()) setError(isRemoteSubagentControlUpdateRequired(cause) ? 'upgrade' : 'failed');
     } finally {
       busyRef.current = false;
-      if (isCurrent()) setBusy(false);
+      setBusy(false);
     }
   };
 
@@ -133,7 +158,7 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
       {!loading && !run && !loadError ? <Text style={styles.note}>{t('message.piSubagentControl.unavailable')}</Text> : null}
       {loadError && !run ? <ErrorNotice message={t(loadError === 'upgrade'
         ? 'message.piSubagentControl.upgrade' : 'message.piSubagentControl.loadFailed')}
-        actions={<MainWindowActionButton action={{ label: t('chat.retry'), onPress: () => void read() }} />} /> : null}
+        actions={<MainWindowActionButton action={{ label: t('chat.retry'), onPress: () => void read(true) }} />} /> : null}
       {run ? <>
         <Text style={styles.note}>{t(`message.renderer.status${run.status[0].toUpperCase()}${run.status.slice(1)}`)}</Text>
         {childOptions.length > 1 ? <View style={styles.children}>

@@ -10,7 +10,11 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { SubagentRunDetail } from '@cindy/maker-shared/subagent-workspace';
 
-const state = vi.hoisted(() => ({ invoke: vi.fn<(...args: unknown[]) => Promise<unknown>>() }));
+const state = vi.hoisted(() => ({
+  invoke: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
+  appState: 'active',
+  appStateListeners: new Set<(next: string) => void>(),
+}));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ invoke: state.invoke }) }));
@@ -27,6 +31,13 @@ vi.mock('@/components/AppText', async () => {
 vi.mock('react-native', async () => {
   const React = await import('react');
   return {
+    AppState: {
+      get currentState() { return state.appState; },
+      addEventListener: (_event: string, listener: (next: string) => void) => {
+        state.appStateListeners.add(listener);
+        return { remove: () => state.appStateListeners.delete(listener) };
+      },
+    },
     StyleSheet: { create: (styles: unknown) => styles },
     View: ({ children }: { children: React.ReactNode }) => React.createElement('div', null, children),
     Pressable: ({ children, onPress, testID }: { children: React.ReactNode; onPress(): void; testID?: string }) =>
@@ -77,6 +88,8 @@ beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   host = document.createElement('div');
   root = createRoot(host);
+  state.appState = 'active';
+  state.appStateListeners.clear();
   state.invoke.mockReset();
   state.invoke.mockImplementation(async (_device, channel) => channel === 'local-db:subagent-runs:detail'
     ? { supported: true, run } : { ok: true, controlled: 1 });
@@ -90,6 +103,15 @@ function button(testId: string) {
   const found = host.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`);
   if (!found) throw new Error(`Missing ${testId}`);
   return found;
+}
+function detailReads() {
+  return state.invoke.mock.calls.filter(call => call[1] === 'local-db:subagent-runs:detail').length;
+}
+async function changeAppState(next: string) {
+  await act(async () => {
+    state.appState = next;
+    for (const listener of state.appStateListeners) listener(next);
+  });
 }
 
 it('preserves the running status and exact stop control after a failed receipt', async () => {
@@ -126,4 +148,68 @@ it('does not clear a direction while the Host has not accepted it', async () => 
   await act(async () => button('piSubagent.followUp').click());
   expect(host.querySelector<HTMLTextAreaElement>('[data-testid="piSubagent.draft"]')?.value).toBe('Follow this up');
   expect(host.textContent).toContain('message.piSubagentControl.controlFailed');
+});
+
+it('stops detail reads in the background and refreshes on return', async () => {
+  let releaseSlowRead: ((value: unknown) => void) | undefined;
+  let readCount = 0;
+  state.invoke.mockImplementation(async (_device, channel) => {
+    if (channel !== 'local-db:subagent-runs:detail') return { ok: true, controlled: 1 };
+    readCount++;
+    if (readCount === 2) return new Promise(resolve => { releaseSlowRead = resolve; });
+    return { supported: true, run };
+  });
+  await mount();
+  expect(detailReads()).toBe(1);
+  // real-wait: let the production one-second poll enter its slow Device Link read.
+  await new Promise(resolve => setTimeout(resolve, 1_100));
+  expect(detailReads()).toBe(2);
+  await changeAppState('background');
+  await act(async () => { releaseSlowRead?.({ supported: true, run: { ...run, status: 'completed' } }); });
+  expect(host.textContent).toContain('message.renderer.statusRunning');
+  // real-wait: prove the actual timer stays stopped for a full poll interval in the background.
+  await new Promise(resolve => setTimeout(resolve, 1_100));
+  expect(detailReads()).toBe(2);
+  await changeAppState('active');
+  expect(detailReads()).toBe(3);
+});
+
+it('waits for an in-flight poll before refreshing after a control write', async () => {
+  let releaseSlowRead: ((value: unknown) => void) | undefined;
+  let readCount = 0;
+  state.invoke.mockImplementation(async (_device, channel) => {
+    if (channel !== 'local-db:subagent-runs:detail') return { ok: true, controlled: 1 };
+    readCount++;
+    if (readCount === 2) return new Promise(resolve => { releaseSlowRead = resolve; });
+    return { supported: true, run: readCount === 3 ? { ...run, status: 'completed' } : run };
+  });
+  await mount();
+  // real-wait: let the production poll begin before sending a concurrent control write.
+  await new Promise(resolve => setTimeout(resolve, 1_100));
+  expect(detailReads()).toBe(2);
+  await act(async () => button('piSubagent.stop').click());
+  expect(detailReads()).toBe(2);
+  await act(async () => { releaseSlowRead?.({ supported: true, run }); });
+  await vi.waitFor(() => expect(detailReads()).toBe(3));
+  expect(host.textContent).toContain('message.renderer.statusCompleted');
+});
+
+it('coalesces retries while a detail read is still in flight', async () => {
+  let releaseSlowRead: ((value: unknown) => void) | undefined;
+  let readCount = 0;
+  state.invoke.mockImplementation(async (_device, channel) => {
+    if (channel !== 'local-db:subagent-runs:detail') return { ok: true, controlled: 1 };
+    readCount++;
+    if (readCount === 1) throw new Error('temporary read failure');
+    if (readCount === 2) return new Promise(resolve => { releaseSlowRead = resolve; });
+    return { supported: true, run };
+  });
+  await mount();
+  const retry = [...host.querySelectorAll('button')].find(item => item.textContent === 'chat.retry');
+  expect(retry).toBeTruthy();
+  await act(async () => { retry?.click(); retry?.click(); });
+  expect(detailReads()).toBe(2);
+  await act(async () => { releaseSlowRead?.({ supported: true, run }); });
+  await vi.waitFor(() => expect(detailReads()).toBe(3));
+  expect(host.textContent).toContain('message.renderer.statusRunning');
 });
