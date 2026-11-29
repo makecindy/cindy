@@ -33,6 +33,7 @@ interface OrcaMcpPorts {
   selection: Pick<ReturnType<typeof createHostRuntimeSelection>, 'setOrcaWorkerRuntime'>;
   persistUserMessage(id: string, message: { clientId: string; content: string }): Promise<void>;
   wireSession: Parameters<typeof createOrcaWorkerBridgeMcpProvider>[0]['wireSession'];
+  forwardRemoteWorkerTool?: Parameters<typeof createOrcaWorkerBridgeMcpProvider>[0]['forwardRemoteWorkerTool'];
   broadcastWorkerChanged(id: string): void;
 }
 
@@ -161,6 +162,7 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
     logger: log,
     persistUserMessage: ports.persistUserMessage,
     wireSession: ports.wireSession,
+    forwardRemoteWorkerTool: ports.forwardRemoteWorkerTool,
     orcaTeamStore: createOrcaTeamStoreAdapter({
       getWorkerLink: store.getWorkerLink,
       updateWorkerStatus: store.updateWorkerStatus,
