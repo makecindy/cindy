@@ -113,6 +113,13 @@ import {
 import { createDeviceCatalogRefresh } from '@/device-link/deviceCatalogRefresh';
 import { evictComposerPaletteCacheForDevice, resetComposerPaletteCache } from '@/session/composerPaletteCache';
 import {
+  clearPluginResultCardCache,
+  evictPluginResultCardCacheForDevice,
+  invalidatePluginResourceCache,
+  markPluginResultCardCacheStaleForDevice,
+  markPluginResultCardCacheStaleForReleasedTopics,
+} from '@/session/pluginResultCardCache';
+import {
   evictTaskTagCatalog,
   resetTaskTagCatalogCache,
   writeTaskTagCatalog,
@@ -755,6 +762,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     clearAllDeviceModelMeta();
     resetAgentCapabilitiesCache();
     resetComposerPaletteCache();
+    void clearPluginResultCardCache().catch(() => undefined);
     resetTaskTagCatalogCache();
     setLastPresenceSnapshot(null);
     setProviderShareCatalogVersions({});
@@ -1141,6 +1149,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       },
       onDeviceUnavailable: (deviceId) => {
         suspendRemoteProjectAliases(deviceId);
+        markPluginResultCardCacheStaleForDevice(deviceId);
         if (isSharedTaskPeer(deviceId)) {
           // Logical peers have no same-account presence entry. Preserve the
           // existing bounded peer retry instead of waiting for an impossible
@@ -1768,6 +1777,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       } else {
         // Relay presence 是权威 availability verdict,普通目标应答不能推翻。
         suspendRemoteProjectAliases(snap.deviceId);
+        markPluginResultCardCacheStaleForDevice(snap.deviceId);
         presenceUnavailableVerdictsRef.current.set(snap.deviceId, {
           kind: explicitControlOff || wasDisabledVerdict ? 'disabled' : 'presence',
           responseEvidenceEpoch: capturePresenceAvailabilityEpoch(
@@ -1894,6 +1904,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         catalogRefresh.cancel(deviceId);
         resetRemoteProjectOrderPushFence(deviceId);
         suspendRemoteProjectAliases(deviceId);
+        markPluginResultCardCacheStaleForDevice(deviceId);
         updateRehydrateSuppressionOnLinkClose(
           rehydrateSuppressedDeviceIds,
           deviceId,
@@ -2111,6 +2122,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       backgroundReleaseInFlightRef.current = true;
       backgroundReleaseGenerationRef.current += 1;
       suspendRemoteProjectAliases();
+      markPluginResultCardCacheStaleForDevice();
       // App 生命周期暂停全部恢复执行，但各 peer 状态仍彼此独立；回前台统一
       // 重新排队，旧代请求的迟到结果不会创建重试。
       peerRecoverySchedulerRef.current?.pause();
@@ -2389,6 +2401,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     // the last owner so a replacement cannot reuse the obsolete acquisition.
     remoteSubscribedTopicsRef.current.release(deviceId, released);
     suspendRemoteProjectAliasesForReleasedTopics(deviceId, toSend);
+    markPluginResultCardCacheStaleForReleasedTopics(deviceId, toSend);
     noteSessionLiveStreamsInterrupted(toSend);
     if (toSend.length === 0 || presenceAvailableByDeviceRef.current.get(deviceId) === false) return;
     const client = requireClient(clientRef.current);
@@ -2595,6 +2608,7 @@ export function routeFrame(env: Envelope, handlers: RouteFrameHandlers = {}): vo
   if (push.channel === REMOTE_RESOURCE_CHANGED_CHANNEL) {
     const payload = parseRemoteResourceChangedPayload(push.payload);
     if (!payload) return;
+    invalidatePluginResourceCache(env.src, payload);
     for (const listener of remoteResourceChangedListeners) listener(env.src, payload);
     return;
   }
@@ -3129,6 +3143,7 @@ function markOfflineDeviceMirrors(deviceIds: readonly string[]): void {
     evictDeviceModelMeta(deviceId);
     evictAgentCapabilitiesForDevice(deviceId);
     evictComposerPaletteCacheForDevice(deviceId);
+    markPluginResultCardCacheStaleForDevice(deviceId);
   }
   remoteScheduleEventStore.invalidateDeviceMirrors(deviceIds);
 }
@@ -3150,6 +3165,7 @@ function wipeUnavailableDeviceMirror(deviceId: string): void {
   // 否则模型 / 权限 / plan 支持度会先按旧能力渲染并接受点击。
   evictAgentCapabilitiesForDevice(deviceId);
   evictComposerPaletteCacheForDevice(deviceId);
+  evictPluginResultCardCacheForDevice(deviceId);
 }
 
 const basePresenceWipeTimerDeps = {
