@@ -28,6 +28,7 @@ import { marketDetailAccessRejected, marketDetailCacheFor, retainMarketDetailIco
 
 import {
   useCallback,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -38,7 +39,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from 'react';
-import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { UNSAFE_DataRouterContext, useBlocker, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Activity,
   ArrowDownToLine,
@@ -483,6 +484,26 @@ export function GhostPluginPage(props: { embedded?: boolean; active?: boolean; o
     : device
     ? <RemotePluginCatalogSource key={`${generation}:${device.deviceId}`} device={device} online={online} deviceControl={deviceControl} {...props} />
     : <LocalPluginCatalogSource deviceControl={deviceControl} {...props} />}</CatalogDeviceScope>;
+}
+
+// Component previews can use a declarative router; production uses the data router.
+function PluginDetailHistoryBack({ onBack, active }: { onBack: () => void; active: boolean }) {
+  const router = useContext(UNSAFE_DataRouterContext);
+  return router && active ? <PluginDetailHistoryBlocker onBack={onBack} /> : null;
+}
+
+function PluginDetailHistoryBlocker({ onBack }: { onBack: () => void }) {
+  const blocker = useBlocker(({ historyAction }) => historyAction === 'POP');
+  const handled = useRef(false);
+  useEffect(() => {
+    if (blocker.state !== 'blocked') { handled.current = false; return; }
+    if (handled.current) return;
+    handled.current = true;
+    // Keep the catalog route mounted, then use its existing detail return stack.
+    blocker.reset();
+    onBack();
+  }, [blocker, onBack]);
+  return null;
 }
 
 function LocalPluginCatalogSource({
@@ -2170,6 +2191,16 @@ function LocalPluginCatalogSource({
     setSelectedId(null);
   };
 
+  const backFromSelectedDetail = () => {
+    if (relatedMarketTrail.current.items.length) {
+      setSelectedId(null);
+      handleMarketBack();
+    } else {
+      cancelPendingPluginSuggestion(recommendationNonce ?? undefined);
+      backFromInstalledDetail();
+    }
+  };
+
   if (showMyPlugins) return <MyPluginsPage
     key={contributionOwner}
     cache={contributionCache.current}
@@ -2191,6 +2222,8 @@ function LocalPluginCatalogSource({
 
 
   if (marketDetail) return (
+    <>
+    <PluginDetailHistoryBack active={active} onBack={handleMarketBack} />
     <PluginCatalogView aside={panelAside} notice={recommendationNotice} detail={{ market: {
       detail: marketDetail,
       error: marketDetailError,
@@ -2209,6 +2242,7 @@ function LocalPluginCatalogSource({
       onInstall: canOfferMarketInstall(mode, marketDetail.ghostId) ? handleInstallFromMarket : undefined,
       onIconLoadError: handleMarketIconLoadError,
     } }} />
+    </>
   );
 
   if (selectedGhost?.retirement) {
@@ -2232,6 +2266,8 @@ function LocalPluginCatalogSource({
   }
 
   if (selectedDetail) return (
+    <>
+    <PluginDetailHistoryBack active={active} onBack={backFromSelectedDetail} />
     <PluginCatalogView aside={panelAside} notice={recommendationNotice} overlay={publicationDialogView} detail={{ installed: {
       ghost: selectedGhost,
       sharePluginId: selectedMarketInstall?.sourceType === 'server' && selectedMarketInstall.scope === 'public' ? selectedMarketInstall.pluginId : undefined,
@@ -2241,15 +2277,7 @@ function LocalPluginCatalogSource({
       panelStatus,
       enabledOverride: selectedGhost ? effectiveEnabled(installedGhostStoragePart(selectedGhost), selectedGhost.enabled) : undefined,
       backLabel: relatedMarketTrail.current.items.length ? t('settings.back') : undefined,
-      onBack: () => {
-        if (relatedMarketTrail.current.items.length) {
-          setSelectedId(null);
-          handleMarketBack();
-        } else {
-          cancelPendingPluginSuggestion(recommendationNonce ?? undefined);
-          backFromInstalledDetail();
-        }
-      },
+      onBack: backFromSelectedDetail,
       relatedCatalog,
       onOpenRelated: item => {
         if (marketBusyLockRef.current) return;
@@ -2284,6 +2312,7 @@ function LocalPluginCatalogSource({
       toggleDisabled: scopeDir !== null && selectedGhost !== null && !selectedGhost.enabled,
       onIconLoadError: handleMarketIconLoadError,
     } }} />
+    </>
   );
 
   const unreadReviewTone = reviewUnread.length === 0
