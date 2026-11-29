@@ -17,7 +17,7 @@ const waitingReasons = new Set([
   'git-baseline-changed-before-removal', 'residual-files-changed',
 ]);
 const permanentReasons = new Set([
-  'legacy-quarantine-needs-review', 'directory-replaced', 'unmanaged-path',
+  'legacy-quarantine-needs-review', 'legacy-identity-unprovable', 'directory-replaced', 'unmanaged-path',
   'redirected-worktree-parent', 'recovery-evidence-missing', 'archive-integrity',
   'unmerged-conflict', 'ENOSPC', 'EACCES', 'EPERM',
 ]);
