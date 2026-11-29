@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
+import { createSocket } from 'node:dgram';
+import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -77,11 +79,19 @@ test('Host serves plugin management to certified controllers and binds package c
     new URL('../../../../packages/agent-net-core/prebuilt/core.wasm', import.meta.url),
   ));
   const hostApi = new AgentNetClient(relay.url, hostIdentity, bootstrap.ownerCertificate, bootstrap.rootPublicKey);
-  // Use the loopback relay's UDP endpoint, as the Agent-Net integration
-  // fixture does, so the signed link can establish over either relay carrier.
+  const udpRelay = `127.0.0.1:${relay.udpAddress.port}`;
+  const hostPortProbe = createSocket('udp4');
+  hostPortProbe.bind(0, '127.0.0.1');
+  await once(hostPortProbe, 'listening');
+  const hostPort = hostPortProbe.address().port;
+  await new Promise(resolve => hostPortProbe.close(resolve));
+  // Use the production remembered-address path to reach the same loopback
+  // endpoint deterministically. The relay still certifies and enrolls peers.
+  const hostAddress = new Map([[hostIdentity.deviceId, { address: '127.0.0.1', port: hostPort }]]);
   const openSocket = api => AgentNetSocket.open({
     client: api, userId: ownerId, module, bindAddress: '127.0.0.1', lanDiscovery: false,
-    stunServers: [`127.0.0.1:${relay.udpAddress.port}`], portMapping: false,
+    stunServers: [udpRelay], relayUdpServer: udpRelay, portMapping: false,
+    ...(api === hostApi ? { bindPort: hostPort } : { initialCandidates: hostAddress }),
   });
   async function enroll(name) {
     const member = generateIdentity(name);
@@ -186,7 +196,8 @@ test('Host serves plugin management to certified controllers and binds package c
     cleanup.after(() => client.stop());
     client.start();
     await client.waitUntilOnline(4_000);
-    await socketForLink.dial(target);
+    try { await socketForLink.dial(target); }
+    catch (cause) { throw new Error(`${name} did not establish its signed test link`, { cause }); }
     await client.openLink(target, { controllerName: name, protocolVersion: PROTOCOL_VERSION, appVersion: 'test' }, 5_000);
     const invoke = (channel, arg) => client.invoke(target, { channel, args: [arg] });
     const management = (action, input, id) => invoke(REMOTE_RESOURCE_INVOKE_CHANNEL, {
