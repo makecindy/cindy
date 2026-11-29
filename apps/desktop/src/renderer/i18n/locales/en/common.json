@@ -15903,6 +15903,7 @@
       "startWorktree": "Start with worktree",
       "remoteAutoWorktreeSub": "Starts a new worktree from the latest merged code",
       "autoWorktreeEnabled": "Worktree enabled — starting from {{branch}}",
+      "autoWorktreeSaveFailed": "Could not save worktree settings",
       "showFiles": "View",
       "hideFiles": "Hide",
       "running": "Running",

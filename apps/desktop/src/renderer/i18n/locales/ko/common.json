@@ -15835,6 +15835,7 @@
       "startWorktree": "worktree로 시작",
       "remoteAutoWorktreeSub": "최신 병합 코드에서 새 worktree로 시작",
       "autoWorktreeEnabled": "worktree를 켰습니다({{branch}}에서 시작)",
+      "autoWorktreeSaveFailed": "worktree 설정을 저장하지 못했습니다",
       "showFiles": "보기",
       "hideFiles": "접기",
       "running": "실행 중",

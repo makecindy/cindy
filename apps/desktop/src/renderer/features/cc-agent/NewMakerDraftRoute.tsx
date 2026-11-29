@@ -8587,6 +8587,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   onEnabledChange={handleWtEnabledChange}
                   sourceBranch={wtSourceBranch}
                   onSourceBranchChange={handleWtSourceBranchChange}
+                  preferenceSaving={wtPreferenceSaving}
+                  branchPreferenceSaving={wtBranchPreferenceSaving}
+                  branchPreferenceError={wtBranchPreferenceError}
                   onDefaultSourceBranchChange={setWtDefaultSource}
                   onCheckoutBranchViewChange={handleWtCheckoutBranchViewChange}
                   onCheckoutBusyChange={handleWtCheckoutBusyChange}

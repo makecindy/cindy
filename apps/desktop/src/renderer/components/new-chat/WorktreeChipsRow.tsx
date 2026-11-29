@@ -141,6 +141,10 @@ export interface WorktreeChipsRowProps {
   onEnabledChange: (v: boolean) => void;
   sourceBranch: string;
   onSourceBranchChange: (v: string) => void;
+  /** Parent's authoritative preference write state, including remote reconciliation. */
+  preferenceSaving?: boolean;
+  branchPreferenceSaving?: boolean;
+  branchPreferenceError?: boolean;
   onDefaultSourceBranchChange?: (value: WorktreeDefaultSource) => void;
   onCheckoutBranchViewChange?: (value: CheckoutBranchView | null) => void;
   onCheckoutBusyChange?: (busy: boolean) => void;
@@ -201,6 +205,9 @@ export function WorktreeChipsRow({
   onEnabledChange,
   sourceBranch,
   onSourceBranchChange,
+  preferenceSaving = false,
+  branchPreferenceSaving = false,
+  branchPreferenceError = false,
   onDefaultSourceBranchChange,
   onCheckoutBusyChange,
   onCheckoutBranchViewChange,
@@ -392,21 +399,53 @@ export function WorktreeChipsRow({
   const canAutoWorktreeFromPreflight =
     !switchDisabled && !environmentDisabled && !effectiveWorktreeEnabled && !branchDisabled;
   const canFallbackToWorktree = canUseWorktree && !branchDisabled;
+  const [pendingAutoWorktree, setPendingAutoWorktree] = useState<{
+    branch: string;
+    repo: string | null;
+    deviceId: string | null;
+  } | null>(null);
+  useEffect(() => {
+    if (!pendingAutoWorktree) return;
+    if (
+      pendingAutoWorktree.repo !== baseRepo ||
+      pendingAutoWorktree.deviceId !== (deviceLinkDeviceId ?? null)
+    ) {
+      setPendingAutoWorktree(null);
+      return;
+    }
+    if (preferenceSaving || branchPreferenceSaving) return;
+    if (enabled && sourceBranch === pendingAutoWorktree.branch && !branchPreferenceError) {
+      toast.info(
+        t('newChat.checkout.autoWorktreeEnabled', {
+          branch: pendingAutoWorktree.branch.replace(/^refs\/remotes\//, ''),
+        }),
+        { duration: 4000 },
+      );
+    } else {
+      toast.error(t('newChat.checkout.autoWorktreeSaveFailed'));
+    }
+    setPendingAutoWorktree(null);
+  }, [
+    pendingAutoWorktree,
+    baseRepo,
+    deviceLinkDeviceId,
+    preferenceSaving,
+    branchPreferenceSaving,
+    branchPreferenceError,
+    enabled,
+    sourceBranch,
+    t,
+  ]);
   const useWorktree = useCallback(
     (branch?: string, opts?: { notify?: boolean }) => {
       if (branch) onSourceBranchChange(branch);
       onEnabledChange(true);
       checkout.usedWorktree();
       if (opts?.notify && branch) {
-        toast.info(
-          t('newChat.checkout.autoWorktreeEnabled', {
-            branch: branch.replace(/^refs\/remotes\//, ''),
-          }),
-          { duration: 4000 },
-        );
+        setPendingAutoWorktree({ branch, repo: baseRepo, deviceId: deviceLinkDeviceId ?? null });
       }
     },
-    [onSourceBranchChange, onEnabledChange, checkout.usedWorktree, t],
+    [onSourceBranchChange, onEnabledChange, checkout.usedWorktree, baseRepo, deviceLinkDeviceId],
   );
   autoWorktreeFallbackRef.current = (branch: string) => {
     if (!canAutoWorktreeFromPreflight) return false;

@@ -15835,6 +15835,7 @@
       "startWorktree": "用 worktree 开始",
       "remoteAutoWorktreeSub": "将在新 worktree 中基于最新代码开始",
       "autoWorktreeEnabled": "已开启 worktree，将基于 {{branch}} 开始",
+      "autoWorktreeSaveFailed": "未能保存 worktree 设置",
       "showFiles": "查看",
       "hideFiles": "收起",
       "running": "运行中",

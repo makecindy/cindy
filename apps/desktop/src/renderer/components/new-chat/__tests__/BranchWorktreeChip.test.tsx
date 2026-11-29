@@ -777,6 +777,58 @@ it('falls back to worktree when fresh checkout preflight discovers busy, operati
   }
 });
 
+// Regression for review #13974: a device-link preference write can finish after
+// the menu closes. The toast must describe the confirmed result, not the click.
+it.each([true, false])('waits for both preference writes before reporting auto-worktree (saved=%s)', async (saved) => {
+  setupCheckout(true, { blocked: 'busy' });
+  let finishSave!: () => void;
+  function DelayedSaveRow() {
+    const [enabled, setEnabled] = React.useState(false);
+    const [source, setSource] = React.useState('remembered-source');
+    const [saving, setSaving] = React.useState(false);
+    const [error, setError] = React.useState(false);
+    finishSave = () => {
+      if (saved) {
+        setSource('refs/remotes/origin/main');
+        setEnabled(true);
+      } else {
+        setError(true);
+      }
+      setSaving(false);
+    };
+    return (
+      <WorktreeChipsRow
+        cwd="/repo"
+        enabled={enabled}
+        sourceBranch={source}
+        onEnabledChange={() => setSaving(true)}
+        onSourceBranchChange={() => setSaving(true)}
+        preferenceSaving={saving}
+        branchPreferenceSaving={saving}
+        branchPreferenceError={error}
+        variant="advancedOnly"
+      />
+    );
+  }
+  render(<DelayedSaveRow />);
+  await waitFor(() => expect(branchName()).toBe('main'));
+  await openPopover();
+  await act(async () => fireEvent.click(await screen.findByRole('option', { name: /^origin\/main/ })));
+  expect(mocks.info).not.toHaveBeenCalled();
+  expect(mocks.toast).not.toHaveBeenCalled();
+  await act(async () => finishSave());
+  if (saved) {
+    expect(mocks.info).toHaveBeenCalledWith(
+      mocks.t('newChat.checkout.autoWorktreeEnabled', { branch: 'origin/main' }),
+      { duration: 4000 },
+    );
+    expect(mocks.toast).not.toHaveBeenCalled();
+  } else {
+    expect(mocks.info).not.toHaveBeenCalled();
+    expect(mocks.toast).toHaveBeenCalledWith('newChat.checkout.autoWorktreeSaveFailed');
+  }
+});
+
 it('keeps explicit startWorktree menu open and still disables choices when worktree toggle is disabled', async () => {
   const checkout = setupCheckout(true, {
     blocked: 'busy',

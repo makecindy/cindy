@@ -16039,6 +16039,7 @@
       "startWorktree": "Começar com worktree",
       "remoteAutoWorktreeSub": "Inicia um novo worktree a partir do código mais recente",
       "autoWorktreeEnabled": "Worktree ativado — iniciando a partir de {{branch}}",
+      "autoWorktreeSaveFailed": "Não foi possível salvar as configurações do worktree",
       "showFiles": "Ver",
       "hideFiles": "Recolher",
       "running": "Em execução",

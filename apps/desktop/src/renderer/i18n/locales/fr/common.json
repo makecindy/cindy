@@ -16039,6 +16039,7 @@
       "startWorktree": "Démarrer avec worktree",
       "remoteAutoWorktreeSub": "Démarre un nouveau worktree depuis le dernier code fusionné",
       "autoWorktreeEnabled": "Worktree activé : démarrage depuis {{branch}}",
+      "autoWorktreeSaveFailed": "Impossible d’enregistrer les paramètres du worktree",
       "showFiles": "Voir",
       "hideFiles": "Masquer",
       "running": "En cours",
