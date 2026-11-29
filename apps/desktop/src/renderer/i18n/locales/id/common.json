@@ -7444,7 +7444,101 @@
           },
           "legend": {
             "live": "Garis putus-putus biru: sedang bertukar pesan",
-            "ready": "Hijau solid: tautan Agent-Net siap"
+            "ready": "Hijau solid: tautan Agent-Net siap",
+            "busy": "Titik oranye: tugas berjalan / mesin sibuk",
+            "error": "Garis putus-putus merah: tidak merespons atau dijeda"
+          }
+        }
+      },
+      "sshAccess": {
+        "title": "Izinkan perangkat lain terhubung ke komputer ini lewat SSH",
+        "description": "Perangkat lainmu mendapat akses otomatis. Mencabut akses sebuah perangkat juga menghapus akses SSH-nya.",
+        "defaultOn": "Aktif secara default di komputer cloud.",
+        "defaultOff": "Nonaktif secara default.",
+        "descriptionWithDefault": "{{description}} {{defaultNote}}",
+        "aliasIntro": "Dari terminal di perangkat lainmu: <command>{{command}}</command>",
+        "recordUnreadable": "Cindy tidak dapat membaca catatan akses SSH di komputer ini, jadi untuk sementara tidak ada yang diubah.",
+        "blocked": {
+          "REMOTE_LOGIN_OFF": "Login Jarak Jauh mati di macOS, jadi perangkat lainmu belum bisa terhubung. Aktifkan Login Jarak Jauh di Pengaturan Sistem → Umum → Berbagi.",
+          "SSHD_UNREACHABLE": "Server SSH tidak berjalan di komputer ini, jadi perangkat lainmu belum bisa terhubung. Untuk memasang dan menjalankannya, jalankan perintah ini di terminal:",
+          "AUTHORIZED_KEYS_UNSUPPORTED": "Cindy tidak dapat memperbarui berkas authorized keys SSH komputer ini. Periksa apakah ~/.ssh/authorized_keys berupa tautan, terlalu besar, atau rusak."
+        },
+        "otherDistributions": "Di distribusi Linux lain, pasang openssh-server dan jalankan layanan sshd.",
+        "copyCommand": "Salin perintah",
+        "openSharingSettings": "Buka pengaturan Berbagi",
+        "copied": "Disalin",
+        "copyFailed": "Tidak dapat menyalin",
+        "listHeading": "Perangkat yang bisa memakai SSH ({{count}})",
+        "listEmpty": "Belum ada perangkat. Perangkat lainmu muncul di sini setelah online.",
+        "deviceMeta": "Perangkat saya · Diizinkan otomatis · {{time}}",
+        "manualMeta": "Kunci publik ditambahkan · {{fingerprint}}",
+        "todayAt": "Hari ini {{time}}",
+        "inactive": "Tidak berlaku",
+        "unknownDevice": "Perangkat tidak dikenal",
+        "unnamedKey": "Kunci publik tanpa nama",
+        "remove": "Hapus",
+        "removedKey": "Kunci publik dihapus",
+        "removeKeyFailed": "Kunci publik tidak dapat dihapus",
+        "removeDeviceConfirm": {
+          "heading": "Hapus akses SSH untuk {{name}}?",
+          "body": "Ini mencabut akses {{name}} ke komputer ini. Kontrol jarak jauh juga dicabut, dan sesi SSH-nya diakhiri. Kamu bisa mengizinkan “Kendalikan perangkat ini” lagi di kartu perangkatnya nanti.",
+          "bodyKeepsSessions": "Ini mencabut akses {{name}} ke komputer ini. Kontrol jarak jauh juga dicabut. Sesi SSH yang sudah terbuka tetap terbuka sampai kamu mengakhirinya dengan “Akhiri semua sesi SSH”. Kamu bisa mengizinkan “Kendalikan perangkat ini” lagi di kartu perangkatnya nanti."
+        },
+        "deviceRemoved": "Akses untuk {{name}} dicabut",
+        "deviceRemovedSessionsEnded": "Akses untuk {{name}} dicabut. Sesi SSH diakhiri: {{count}}.",
+        "deviceRemovedSessionsLeft": "Akses untuk {{name}} dicabut. Sesi SSH diakhiri: {{count}}. Dibiarkan berjalan karena kuncinya tidak dapat dikenali: {{unmapped}}. Untuk mengakhirinya juga, pakai “Akhiri semua sesi SSH”.",
+        "deviceRemovedSessionsKept": "Akses untuk {{name}} dicabut. Sesi SSH yang sudah terbuka tetap terbuka.",
+        "removeDeviceFailed": "Pencabutan akses SSH untuk {{name}} tidak selesai",
+        "addKey": "Tambah kunci publik",
+        "addKeyDialog": {
+          "heading": "Tambahkan kunci publik",
+          "body": "Tempel satu baris kunci publik ssh-ed25519, misalnya isi ~/.ssh/id_ed25519.pub. Hanya kunci ed25519 tanpa opsi yang didukung.",
+          "keyField": "Kunci publik",
+          "noteField": "Catatan (opsional)",
+          "notePlaceholder": "Contoh: server kantor",
+          "submit": "Tambah kunci"
+        },
+        "addKeyErrors": {
+          "INVALID_PARAMS": "Ini bukan kunci publik ssh-ed25519 yang valid. Tempel satu baris kunci ed25519 tanpa opsi.",
+          "ALREADY_EXISTS": "Kunci publik ini sudah bisa terhubung ke komputer ini.",
+          "PRECONDITION_FAILED": "Kunci publik belum bisa ditambahkan saat ini. Coba lagi nanti.",
+          "SSH_ACCESS_KEY_LIMIT": "Kamu sudah mencapai batas {{max}} kunci publik tambahan. Hapus satu untuk menambah lagi.",
+          "INTERNAL": "Kunci publik tidak ditambahkan."
+        },
+        "addedKey": "Kunci publik ditambahkan",
+        "endSessions": "Akhiri semua sesi SSH",
+        "endSessionsConfirm": {
+          "heading": "Akhiri semua sesi SSH?",
+          "body": "Ini mengakhiri semua sesi SSH pengguna saat ini di komputer ini, termasuk sesi yang tidak lewat Cindy. Perintah yang berjalan akan terputus.",
+          "action": "Akhiri semua sesi"
+        },
+        "sessionsEnded": "Sesi SSH diakhiri: {{count}}",
+        "sessionsUnsupported": "Komputer ini belum bisa mengakhiri sesi SSH",
+        "endSessionsFailed": "Sesi SSH tidak dapat diakhiri",
+        "toggleFailed": "Akses SSH tidak dapat diubah",
+        "device": {
+          "rowName": "SSH",
+          "copy": "Salin perintah terminal",
+          "connect": "Hubungkan",
+          "connected": "Terhubung ke {{name}}",
+          "restore": "Tambahkan ke host SSH jarak jauh",
+          "restoreFailed": "{{name}} tidak dapat ditambahkan ke host SSH jarak jauh",
+          "userDeleted": "Kamu menghapusnya dari host SSH jarak jauh.",
+          "needsUpdate": "Perlu pembaruan Cindy: Cindy di perangkat ini belum mendukung akses SSH.",
+          "controlOff": "“Kendalikan” mati, jadi Cindy tidak menyiapkan SSH untuknya.",
+          "refused": "Perangkat ini tidak menerima kunci SSH komputer ini.",
+          "pending": "Menyiapkan SSH…",
+          "unavailable": {
+            "off": "Tidak tersedia: akses SSH mati di perangkat itu.",
+            "blocked": {
+              "SSHD_UNREACHABLE": "Tidak tersedia: server SSH di perangkat itu tidak berjalan.",
+              "REMOTE_LOGIN_OFF": "Tidak tersedia: Login Jarak Jauh mati di Mac itu.",
+              "AUTHORIZED_KEYS_UNSUPPORTED": "Tidak tersedia: Cindy tidak dapat memperbarui berkas authorized keys SSH di perangkat itu.",
+              "PLATFORM_UNSUPPORTED": "Tidak tersedia: sistem perangkat itu tidak mendukung akses SSH.",
+              "UNKNOWN": "Tidak tersedia: perangkat itu belum bisa menerima koneksi SSH saat ini."
+            },
+            "revoked": "Tidak tersedia: perangkat itu mencabut akses komputer ini.",
+            "removed": "Tidak tersedia: perangkat itu tidak lagi ada di akunmu."
           }
         }
       }
@@ -7574,7 +7668,8 @@
       "localNetwork": {
         "label": "Jaringan lokal",
         "deniedHint": "Tanpa izin ini, komputer dan ponsel di jaringan yang sama tidak bisa terhubung langsung ke komputer ini; koneksi harus lewat relay dan jadi lebih lambat.",
-        "settingsHint": "Aktifkan Cindy di “Pengaturan Sistem › Privasi & Keamanan › Jaringan lokal”. Setelah kembali ke sini, pengaturan berlaku otomatis."
+        "settingsHint": "Aktifkan Cindy di “Pengaturan Sistem › Privasi & Keamanan › Jaringan lokal”. Setelah kembali ke sini, pengaturan berlaku otomatis.",
+        "promptedHint": "Klik Izinkan pada dialog macOS. Jika tidak ada dialog, buka Pengaturan Sistem untuk mengaktifkannya manual."
       }
     },
     "imBot": {
@@ -7582,7 +7677,8 @@
       "groups": {
         "cindy": "Resmi",
         "personal": "Pribadi",
-        "plugins": "Plugin"
+        "plugins": "Plugin",
+        "shared": "Bersama"
       },
       "tips": {
         "cindy": "Disediakan dan dipelihara oleh Cindy. Tidak perlu membuat bot atau menyiapkan kredensial sendiri; ikuti langkah penautan lalu langsung pakai.",
@@ -7623,6 +7719,36 @@
       "plugins": {
         "rowHint": "Login, pairing, dan pengaturan khusus setiap grup serta chat pribadi ada di halaman Plugin.",
         "open": "Buka Plugin"
+      },
+      "replyTarget": {
+        "label": "Siapa yang membalas",
+        "cindy": "Tugas biasa",
+        "cindyHint": "Ditangani sebagai tugas biasa di bilah samping memakai proyek dan model di bawah. Kamu juga bisa menetapkan buddy agar memori dan pengaturannya dipakai.",
+        "companionHint": "Pesan langsung masuk ke obrolanmu dengan {{name}}, dan setiap grup berjalan terpisah di bawah {{name}}. Model, izin, dan memori mengikuti {{name}}.",
+        "openCompanion": "Pengaturan {{name}}",
+        "summary": "{{name}} membalas",
+        "missingCompanion": "Buddy tidak tersedia",
+        "busy": "Bot ini masih punya pesan antre atau tugas berjalan. Beralih setelah selesai.",
+        "updateFailed": "Tidak dapat beralih. Pastikan buddy masih tersedia lalu coba lagi.",
+        "companionSettingsHint": "Model, izin, dan memori"
+      },
+      "nav": {
+        "back": "Kembali",
+        "backTo": "Kembali ke {{page}}"
+      },
+      "pageDescription": "Kirim pesan ke Cindy atau buddy-mu dari aplikasi obrolan seperti WeChat, Feishu, dan Telegram.",
+      "list": {
+        "connected": "Terhubung",
+        "available": "Aplikasi lain",
+        "choose": "Pilih aplikasi obrolan",
+        "cindyReplies": "Tugas biasa",
+        "official": "Bot resmi: {{status}}",
+        "projects": "Proyek dan model",
+        "projectsHint": "Model dan izin tiap proyek saat aplikasi obrolan atau plugin memulai tugas di sana",
+        "hint": {
+          "both": "Bot resmi, atau bot yang kamu buat",
+          "slack": "Pakai bot resmi Cindy. Masuk ke Slack dan siap dipakai"
+        }
       }
     },
     "shortcuts": {
