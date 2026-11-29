@@ -271,6 +271,19 @@ export async function refreshSchedulePr(url: string, schedule?: Schedule): Promi
   }
 }
 
+/** Merge time of a followed PR/MR, read through the shared status cache; null while open or unknown. */
+export async function readPrMergedAt(url: string): Promise<number | null> {
+  if (!prStatusService) return null;
+  const ref = parseSessionPrUrl(url);
+  if (!ref) return null;
+  const { url: link, ...query } = ref;
+  void link;
+  const [result] = await prStatusService.getStatuses([query]);
+  if (!result?.ok || result.status !== 'merged') return null;
+  const mergedAt = Date.parse(String(result.metadata?.merged_at ?? ''));
+  return Number.isFinite(mergedAt) ? mergedAt : null;
+}
+
 export async function githubPrHeads(urls: readonly string[]): Promise<Record<string, string>> {
   if (!prStatusService) throw new Error('HOST_NOT_READY');
   return cachedGithubPrHeads(prStatusService, urls);

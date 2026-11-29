@@ -22,11 +22,14 @@ import { setSilencedRunProbe } from './silent-output';
 import { deliverForcedFailureNotification, deliverScheduleRunNotification } from './forcedFailureRun';
 import { screenScheduleRun } from '../cindy-brain/scheduleControlPointGate.js';
 import { withScheduleLock } from './scheduleLock';
+import { endMergedPrFollow } from './prFollowEnd';
 import { runSchedulerStartup } from './scheduler-startup-lifecycle';
 
 export interface SchedulerHostStartDeps {
   /** Reconcile a timed PR check through this host’s status observer. */
   refreshSchedulePr?(url: string, schedule?: Schedule): Promise<void>;
+  /** Merge time of a followed PR/MR from the shared status cache; null while open or unknown. */
+  readPrMergedAt?(url: string): Promise<number | null>;
   maker: Maker;
   getDb: () => SchedulerDrizzleDb;
   logger: Logger;
@@ -131,6 +134,21 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
         withScheduleLock(schedule.id, ctx.signal, async () => {
           ctx.assertFireContext?.();
           runtime.assertScheduleAvailable?.(schedule);
+          // A follow-up whose PRs have all merged ends here instead of running against them forever.
+          if (ctx.timed && deps.readPrMergedAt) {
+            const readPrMergedAt = deps.readPrMergedAt;
+            const ended = await endMergedPrFollow(schedule, {
+              readPrMergedAt: (url) => readPrMergedAt(url).catch(() => null),
+              hasSuccessfulRunSince: (id, since) => storage.hasSuccessfulRunSince(id, since),
+              get: (id) => storage.get(id),
+              update: (id, patch, expected) => storage.update(id, patch, expected),
+            });
+            if (ended) {
+              deps.logger.info?.('[scheduler-host] PR follow-up ended after merge', { scheduleId: schedule.id, runId: ctx.runId });
+              return { sessionId: '', skipped: true, resultText: ended };
+            }
+            ctx.assertFireContext?.();
+          }
           // A timed reconciliation samples the same observer as App and foreground updates.
           // GitHub follow scripts already do their own polling. MR timers sample status
           // even with a pre-run hook; the hook runs when the observer dispatches work.

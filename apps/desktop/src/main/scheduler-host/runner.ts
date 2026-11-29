@@ -3997,7 +3997,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
         failDispatch(
           new Error(
             pendingRecoveryFailure !== undefined ? formatAutoResumeFailure(pendingRecoveryFailure)
-              : 'queued heartbeat prompt was dropped before dispatch (queue cleared or recovery abandoned)',
+              // Nothing failed: the user's own input or Stop took the queue over. "aborted" is how the
+              // engine records an interruption (no unread mark), same as onDiscarded.
+              : 'queued heartbeat prompt was dropped before dispatch (aborted: queue cleared or taken over by new input)',
           ),
         );
         return;
