@@ -15449,7 +15449,8 @@
         "providerGroupLabel": "{{provider}} · {{group}}",
         "providerGroupRunningOn": "Em execução em {{device}}",
         "providerGroupRunningHere": "Em execução neste computador",
-        "providerGroupUnassigned": "O Grupo de computadores escolhe um computador quando a tarefa começa; o uso passa a ser exibido para esse computador"
+        "providerGroupUnassigned": "O Grupo de computadores escolhe um computador quando a tarefa começa; o uso passa a ser exibido para esse computador",
+        "routeTaskEffort": "Esforço de raciocínio só para esta tarefa (a rota “{{name}}” não muda)"
       },
       "speed": {
         "label": "Velocidade",
@@ -23554,7 +23555,40 @@
     "playVideo": "Reproduzir vídeo",
     "openVideoSource": "Abrir vídeo original",
     "calculationUnavailable": "Não foi possível calcular este valor.",
-    "incomplete": "Parte do conteúdo não pôde ser exibida."
+    "incomplete": "Parte do conteúdo não pôde ser exibida.",
+    "run": "Executar",
+    "callDone": "Enviado",
+    "callUnavailable": "A ação deste botão não está disponível. Peça ao assistente para verificá-la.",
+    "callFailed": "Não deu certo. O que você preencheu foi mantido; tente de novo.",
+    "callNeedsDesktopUpdate": "Atualize o Cindy no computador que executa esta tarefa para usar este botão.",
+    "resultTooLarge": "Concluído, mas o resultado é grande demais para aparecer aqui.",
+    "addRow": "Adicionar linha",
+    "removeRow": "Remover linha",
+    "step": {
+      "done": "concluído",
+      "current": "em andamento",
+      "pending": "não iniciado",
+      "failed": "recusado"
+    },
+    "expand": "Ver em tela cheia",
+    "close": "Fechar",
+    "showMore": "Ver tudo",
+    "showLess": "Ver menos",
+    "annotate": {
+      "select": "Selecionar",
+      "pan": "Mover visualização",
+      "point": "Ponto",
+      "box": "Caixa",
+      "brush": "Pincel",
+      "arrow": "Seta",
+      "undo": "Desfazer",
+      "redo": "Refazer",
+      "remove": "Excluir marcação",
+      "zoomIn": "Ampliar",
+      "zoomOut": "Reduzir",
+      "fit": "Ajustar à tela",
+      "imageUnavailable": "Esta imagem não está disponível."
+    }
   },
   "setupMigration": {
     "title": "Assistente de migração",
@@ -24467,7 +24501,9 @@
         "sameHour": "O início e o fim não podem ser o mesmo horário.",
         "full": "Até {{count}} exceções.",
         "needOtherRoute": "Crie outra rota para poder trocar para ela por horário."
-      }
+      },
+      "sourceEffortFollow": "Seguir a rota",
+      "sourceEffort": "Esforço de raciocínio desta fonte"
     },
     "overview": {
       "mapTitle": "Como as novas tarefas escolhem um modelo",

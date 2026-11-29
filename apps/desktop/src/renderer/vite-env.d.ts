@@ -1414,6 +1414,7 @@ interface ElectronAPI {
       sessionId: string;
       selection: import('../shared/modelGroups').ModelGroupSelection;
       route: Pick<import('../shared/modelGroups').ModelGroupResolvedRoute, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId'>;
+      taskEffort?: true;
     }) => Promise<void>;
     unbindSession: (request: { sessionId: string }) => Promise<{ ok: boolean; unbound: boolean }>;
     getSessionBinding: (request: { sessionId: string }) => Promise<import('../shared/modelGroups').ModelGroupSessionBindingView | null>;
@@ -6321,6 +6322,7 @@ interface ElectronAPI {
     onProvidersChanged: (cb: () => void) => () => void;
 
     mcpApps: (sessionId: string | null, input: unknown) => Promise<unknown>;
+    answerPluginCall: (sessionId: string, request: import('@cindy/maker-shared/rich-answer').RichCallRequest) => Promise<import('@cindy/maker-shared/rich-answer').RichPluginCallResult>;
     redeemComposerAttachmentDrag: (input: { sessionId: string; ticket: string }) => Promise<void>;
     onMcpAppComposerAttachment: (cb: (input: import('../shared/mcpApps').McpAppComposerAttachment) => void) => () => void;
     onPluginUiAction: (callback: (input: unknown) => void) => () => void;
@@ -7106,7 +7108,8 @@ interface ElectronAPI {
       fastMode?: boolean | 'ultrafast';
     } | null>;
     // effort/mode 透传 string —— 合法值由 maker capabilities 决定, vite-env 不重复枚举
-    setEffort: (sessionId: string, effort: string) => Promise<void>;
+    /** options.taskChoice：用户在输入框里自己调的深度(托管中的任务之后换来源沿用)。 */
+    setEffort: (sessionId: string, effort: string, options?: { taskChoice?: true }) => Promise<void>;
     /** 输入框开始打字时提前启动 Agent；尽力而为。 */
     prewarmSession?: (sessionId: string, createOpts: unknown) => Promise<{ accepted: boolean; piRuntimePrepared?: true }>;
     /** 新建页的未发送任务：清空输入时删除 / 第一次发送前转为普通任务（仅本机）。 */

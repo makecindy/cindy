@@ -843,6 +843,33 @@ describe('分享模型收藏', () => {
     expect(listModelFavorites()).toEqual([]);
   });
 
+  // 2026-11-29 Daily 回归(Chris):任务在分享来的供应商上跑时,面板打开就停在那份目录,底栏的
+  // Harness / 推理强度 / 速度整组不出现。旧代码只要停在远程目录就不给底栏;最小失败输入:草稿落在
+  // share:s1、选中 Opus 5、带 quickConfig。另一支:草稿在本机、只是去看分享目录,底栏仍不给控件。
+  // tier: unit(真 ModelSelectorContent → UnifiedModelPanel → 底栏,写入是内存回调)。
+  it.each([
+    ['草稿就落在分享上', 'share:s1', true],
+    ['只是在看分享目录', null, false],
+  ] as const)('底栏快速配置:%s(草稿位置 %s,有控件 %s)', async (_label, selectedDeviceId, live) => {
+    const onEffortChange = vi.fn();
+    renderPanel({
+      remoteAgent: { devices: [{ deviceId: 'share:s1', name: '来自 Owner 的分享' }], selectedDeviceId },
+      onUnifiedSelect: vi.fn(),
+      onEffortChange,
+      quickConfig: {},
+    });
+    if (!selectedDeviceId) {
+      await act(async () => fireEvent.click(document.querySelector('[data-rail-item="remote:share:s1:anthropic"]')!));
+    }
+    await screen.findAllByText('Opus 5');
+    const footer = document.querySelector('[data-model-quick-config]') as HTMLElement;
+    const slider = footer.querySelector('[role="slider"]') as HTMLElement | null;
+    expect(!!slider).toBe(live);
+    if (!slider) return;
+    await act(async () => fireEvent.keyDown(slider, { key: 'ArrowRight' }));
+    expect(onEffortChange).toHaveBeenLastCalledWith('high', FROM_PANEL);
+  });
+
   it('从分享供应商切到收藏侧栏仍保留分享来源，选择回传完整路由', async () => {
     const onUnifiedSelect = vi.fn();
     renderPanel({
@@ -6234,5 +6261,18 @@ describe('统一面板 · 快速配置底栏', () => {
     expect(label.getAttribute('title')).toBe('newChat.modelSelector.unified.deviceCatalog');
     expect(label.textContent?.includes('taskMove.offline')).toBe(!online);
     expect(footer()!.textContent).not.toContain('newChat.modelSelector.source.connect');
+  });
+
+  // 2026-11-30 实机核对：Agent 在自己另一台电脑上(不是远程控制)时，底栏左侧原来留空；和远程控制一样写那台的名字。
+  it('names the other computer when the draft runs its agent there', async () => {
+    remoteProvidersRef.providers = providersRef.providers.map((provider) => ({ ...provider as object, remoteInvocationEnabled: true }));
+    linkedDevices.list = [{ deviceId: 'desk-2', name: 'Studio Mac', online: true }];
+    onTestFinished(() => { remoteProvidersRef.providers = []; linkedDevices.list = null; });
+    renderPanel({
+      remoteAgent: { devices: [{ deviceId: 'desk-2', name: 'Studio Mac' }], selectedDeviceId: 'desk-2' },
+      onUnifiedSelect: vi.fn(),
+      quickConfig: {},
+    });
+    await waitFor(() => expect(footer()!.querySelector('[data-quick-config-device]')?.textContent).toContain('Studio Mac'));
   });
 });

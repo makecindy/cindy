@@ -446,6 +446,13 @@ owner、电子脑和安装批准代次。不新增权限组或批准记录，不
     CLI 仍由已有 Node 工作进程执行，不新增 Host 进程协议或具体命令登记。
   - 插件脱离当前 Agent 调用的自主 Host 能力，必须先在 manifest 以对应顶层字段
     直接声明，通过校验，在插件详情中如实展示，再由 Host 代码强制守门。
+  - **对话组件按钮（2026-11-29）**：用户点击回答里 `call` 按钮时，由运行任务的电脑以该任务
+    身份调用插件工具。只接受当前 Agent 用 `ghost_call` 本就能调用的工具：任务工作目录可见、
+    已批准实例、对模型可见（`audience: 'model'`；只对页面可见的工具不行）。不新增 manifest
+    字段、能力声明或批准记录，存量插件无需重装。每次点击复用交互页面的同一授权路径
+    （`mcp-apps/service.ts` 的 `authorizeCall`），执行复用页面执行器并以 `PluginPageCall.audience`
+    区分可见范围；不借用 Agent 在途 `callId`。SSH 远程任务和共享任务旁观者拒绝。协议见
+    [组件按钮调用插件](protocol-compatibility/plugin-answer-component-call.md)。
 - Agent 调用必须同时满足：`callId` 尚在途、绑定同一插件、绑定本地会话。已交卷、
   他插件、scheduler 脚本、Panel 和后台调用都不得借此绕过自主能力声明。
   对未声明公网目标，Host 必须在每一跳完成代理选择与 DNS/IP 守门后、真正 dispatch

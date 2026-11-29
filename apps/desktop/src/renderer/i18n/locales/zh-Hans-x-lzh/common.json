@@ -15263,7 +15263,8 @@
         "providerGroupLabel": "{{provider}} · {{group}}",
         "providerGroupRunningOn": "今行于 {{device}}",
         "providerGroupRunningHere": "今行于此机",
-        "providerGroupUnassigned": "始后由机组择一机，耗用依彼机而示"
+        "providerGroupUnassigned": "始后由机组择一机，耗用依彼机而示",
+        "routeTaskEffort": "思之深浅，独施此务（路「{{name}}」不易）"
       },
       "modelListAria": "模型录",
       "speed": {
@@ -23226,7 +23227,40 @@
     "playVideo": "播影",
     "openVideoSource": "启原影",
     "calculationUnavailable": "此项暂不可计。",
-    "incomplete": "部分内容，未能示之。"
+    "incomplete": "部分内容，未能示之。",
+    "run": "行之",
+    "callDone": "已呈",
+    "callUnavailable": "此钮之事不可行，请助手察之。",
+    "callFailed": "未成，所填尚存，可再试。",
+    "callNeedsDesktopUpdate": "请先更行此务之机上 Cindy，乃用此钮。",
+    "resultTooLarge": "已行之，然所得过繁，此处不能尽列。",
+    "addRow": "增一行",
+    "removeRow": "去此行",
+    "step": {
+      "done": "已毕",
+      "current": "方行",
+      "pending": "未始",
+      "failed": "未准"
+    },
+    "expand": "满屏观之",
+    "close": "闭",
+    "showMore": "尽展",
+    "showLess": "收",
+    "annotate": {
+      "select": "择",
+      "pan": "移图",
+      "point": "点",
+      "box": "框",
+      "brush": "笔",
+      "arrow": "矢",
+      "undo": "复前",
+      "redo": "再行",
+      "remove": "去此注",
+      "zoomIn": "放大",
+      "zoomOut": "缩小",
+      "fit": "合窗",
+      "imageUnavailable": "此图不能示。"
+    }
   },
   "forwardedRequest": {
     "sourcePresent": "[来源] 用户原话由宿主原样保留，以为请求之背景；目前之请求见 Agent补充。",
@@ -24120,7 +24154,9 @@
         "sameHour": "起讫不可同时。",
         "full": "至多 {{count}} 条例外。",
         "needOtherRoute": "再立一路，方可依时段改行之。"
-      }
+      },
+      "sourceEffortFollow": "从路",
+      "sourceEffort": "此源之思深"
     },
     "overview": {
       "mapTitle": "今如何行",

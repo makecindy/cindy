@@ -15323,7 +15323,8 @@
         "providerGroupLabel": "{{provider}} · {{group}}",
         "providerGroupRunningOn": "Läuft auf {{device}}",
         "providerGroupRunningHere": "Läuft auf diesem Computer",
-        "providerGroupUnassigned": "Die Computergruppe wählt beim Start der Aufgabe einen Computer; die Nutzung wird dann für diesen Computer angezeigt"
+        "providerGroupUnassigned": "Die Computergruppe wählt beim Start der Aufgabe einen Computer; die Nutzung wird dann für diesen Computer angezeigt",
+        "routeTaskEffort": "Denkaufwand nur für diese Aufgabe (Route „{{name}}“ bleibt unverändert)"
       },
       "speed": {
         "label": "Geschwindigkeit",
@@ -23327,7 +23328,40 @@
     "playVideo": "Video abspielen",
     "openVideoSource": "Originalvideo öffnen",
     "calculationUnavailable": "Dieser Wert kann nicht berechnet werden.",
-    "incomplete": "Einige Inhalte konnten nicht angezeigt werden."
+    "incomplete": "Einige Inhalte konnten nicht angezeigt werden.",
+    "run": "Ausführen",
+    "callDone": "Gesendet",
+    "callUnavailable": "Die Aktion dieser Schaltfläche ist nicht verfügbar. Bitte den Assistenten, sie zu prüfen.",
+    "callFailed": "Hat nicht geklappt. Deine Eingaben bleiben erhalten; versuche es erneut.",
+    "callNeedsDesktopUpdate": "Aktualisiere Cindy auf dem Computer, der diese Aufgabe ausführt, um diese Schaltfläche zu nutzen.",
+    "resultTooLarge": "Ausgeführt, aber das Ergebnis ist zu groß für diese Ansicht.",
+    "addRow": "Zeile hinzufügen",
+    "removeRow": "Zeile entfernen",
+    "step": {
+      "done": "erledigt",
+      "current": "in Bearbeitung",
+      "pending": "nicht begonnen",
+      "failed": "abgelehnt"
+    },
+    "expand": "Im Vollbild ansehen",
+    "close": "Schließen",
+    "showMore": "Alles anzeigen",
+    "showLess": "Weniger anzeigen",
+    "annotate": {
+      "select": "Auswählen",
+      "pan": "Ansicht verschieben",
+      "point": "Punkt",
+      "box": "Rahmen",
+      "brush": "Pinsel",
+      "arrow": "Pfeil",
+      "undo": "Rückgängig",
+      "redo": "Wiederholen",
+      "remove": "Markierung löschen",
+      "zoomIn": "Vergrößern",
+      "zoomOut": "Verkleinern",
+      "fit": "An Ansicht anpassen",
+      "imageUnavailable": "Dieses Bild ist nicht verfügbar."
+    }
   },
   "setupMigration": {
     "title": "Migrationsassistent",
@@ -24223,7 +24257,9 @@
         "sameHour": "Beginn und Ende dürfen nicht gleich sein.",
         "full": "Bis zu {{count}} Ausnahmen.",
         "needOtherRoute": "Erstelle eine weitere Route, um nach Tageszeit zu ihr zu wechseln."
-      }
+      },
+      "sourceEffortFollow": "Route folgen",
+      "sourceEffort": "Denkaufwand dieser Quelle"
     },
     "overview": {
       "mapTitle": "So wählen neue Aufgaben ein Modell",

@@ -15323,7 +15323,8 @@
         "providerGroupLabel": "{{provider}} · {{group}}",
         "providerGroupRunningOn": "Running on {{device}}",
         "providerGroupRunningHere": "Running on this computer",
-        "providerGroupUnassigned": "The Computer Group picks a computer when the task starts; usage then shows for that computer"
+        "providerGroupUnassigned": "The Computer Group picks a computer when the task starts; usage then shows for that computer",
+        "routeTaskEffort": "Reasoning effort for this task only (route “{{name}}” stays as is)"
       },
       "speed": {
         "label": "Speed",
@@ -23327,7 +23328,40 @@
     "playVideo": "Play video",
     "openVideoSource": "Open original video",
     "calculationUnavailable": "Unable to calculate this value.",
-    "incomplete": "Some content could not be displayed."
+    "incomplete": "Some content could not be displayed.",
+    "run": "Run",
+    "callDone": "Submitted",
+    "callUnavailable": "This button's action is unavailable. Ask the assistant to check it.",
+    "callFailed": "Didn't go through. Your entries are kept; try again.",
+    "callNeedsDesktopUpdate": "Update Cindy on the computer running this task to use this button.",
+    "resultTooLarge": "Done, but the result is too large to show here.",
+    "addRow": "Add row",
+    "removeRow": "Remove row",
+    "step": {
+      "done": "done",
+      "current": "in progress",
+      "pending": "not started",
+      "failed": "failed"
+    },
+    "expand": "Open full view",
+    "close": "Close",
+    "showMore": "Show all",
+    "showLess": "Show less",
+    "annotate": {
+      "select": "Select",
+      "pan": "Move view",
+      "point": "Point",
+      "box": "Box",
+      "brush": "Brush",
+      "arrow": "Arrow",
+      "undo": "Undo",
+      "redo": "Redo",
+      "remove": "Delete mark",
+      "zoomIn": "Zoom in",
+      "zoomOut": "Zoom out",
+      "fit": "Fit to view",
+      "imageUnavailable": "This image isn't available."
+    }
   },
   "setupMigration": {
     "title": "Migration Assistant",
@@ -24223,7 +24257,9 @@
         "sameHour": "Start and end cannot be the same time.",
         "full": "Up to {{count}} exceptions.",
         "needOtherRoute": "Create another route to switch to it by time of day."
-      }
+      },
+      "sourceEffortFollow": "Follow route",
+      "sourceEffort": "Reasoning effort for this source"
     },
     "overview": {
       "mapTitle": "How new tasks pick a model",

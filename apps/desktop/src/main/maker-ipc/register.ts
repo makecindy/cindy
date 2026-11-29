@@ -1558,6 +1558,7 @@ import { readModelGroupsConfigForSelected } from '../model-groups/store.js';
 import {
   bindModelGroupSession,
   isModelGroupSessionDetachedForDispatch,
+  markModelGroupSessionTaskEffort,
   peekModelGroupSessionBinding,
   projectModelGroupSessionBinding,
   readActiveModelGroupBindingForDispatch,
@@ -18667,9 +18668,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const currentRoute: Pick<BotModelRoute, 'harness' | 'model' | 'providerId' | 'agentDeviceId'> = {
       harness: currentHarness, model: current.model, providerId: current.providerId, agentDeviceId: current.agentDeviceId,
     };
-    const { route, routeLocked } = selectBotFallbackRoute(
-      chain, currentRoute, control.visitedRoutes, controlSession?.remoteHostId, readMergedProviderAccount, eligibleForSchedule,
+    // A route that failed this task a few minutes ago is tried last (model-groups.md §4.2).
+    const select = (visited: readonly string[]) => selectBotFallbackRoute(
+      chain, currentRoute, visited, controlSession?.remoteHostId, readMergedProviderAccount, eligibleForSchedule,
     );
+    const fresh = control.coolingRoutes.length > 0 ? select([...control.visitedRoutes, ...control.coolingRoutes]) : null;
+    const { route, routeLocked } = fresh?.route ? fresh : select(control.visitedRoutes);
     return {
       isBot: true,
       routeLocked,
@@ -24606,11 +24610,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     maker, assertReviewSettingsUnlocked, captureSharedTaskSettingGuard,
   });
 
-  ipcMain.handle(MAKER_INVOKE.SET_EFFORT, async (event, sessionId: unknown, effort: unknown) => {
+  ipcMain.handle(MAKER_INVOKE.SET_EFFORT, async (event, sessionId: unknown, effort: unknown, options?: unknown) => {
     // 轮 24-I3 HIGH:会话变更型 IPC 统一 sender 校验(对齐 SET_PERMISSION_MODE)——
     // 任意 WebView/受污染页面不得修改活会话偏好。device-link 远程控制端已授权。
     if (!isDeviceLinkInvoke()) {
       assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]);
+    }
+    // 输入框里用户自己调的深度(taskChoice)：托管中的任务之后换来源沿用它，不退回来源 / 路由的推理强度。
+    // 换模型、换路由时顺带写的深度不带这个标记。旧版控制端不传，行为不变。
+    if (typeof sessionId === 'string' && options && typeof options === 'object'
+      && (options as { taskChoice?: unknown }).taskChoice === true) {
+      markModelGroupSessionTaskEffort(sessionId);
     }
     return handleSetSessionEffort(sessionId, effort);
   });

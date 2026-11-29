@@ -495,7 +495,42 @@
     "downloadVideo": "下載影片",
     "openVideoSource": "開啟原影片",
     "calculationUnavailable": "此項暫時無法計算。",
-    "incomplete": "部分內容未能顯示。"
+    "incomplete": "部分內容未能顯示。",
+    "run": "執行",
+    "calling": "正在處理…",
+    "callDone": "已送出",
+    "callUnavailable": "這個按鈕的操作無法使用，請讓助理檢查。",
+    "callFailed": "沒有成功，填寫內容已保留，可以重試。",
+    "callNeedsDesktopUpdate": "請先更新執行這個任務的電腦上的 Cindy，再使用這個按鈕。",
+    "resultTooLarge": "已執行，但結果太大，這裡顯示不下。",
+    "addRow": "新增一列",
+    "removeRow": "刪除這一列",
+    "step": {
+      "done": "已完成",
+      "current": "進行中",
+      "pending": "未開始",
+      "failed": "未通過"
+    },
+    "expand": "全螢幕檢視",
+    "close": "關閉",
+    "showMore": "展開全部",
+    "showLess": "收合",
+    "annotate": {
+      "select": "選取",
+      "pan": "移動畫面",
+      "point": "標點",
+      "box": "框選",
+      "brush": "畫筆",
+      "arrow": "箭頭",
+      "undo": "復原",
+      "redo": "重做",
+      "remove": "刪除標註",
+      "zoomIn": "放大",
+      "zoomOut": "縮小",
+      "fit": "符合視窗",
+      "imageUnavailable": "這張圖片無法顯示。"
+    },
+    "open": "開啟連結"
   },
   "usageCost": {
     "title": "費用明細",
