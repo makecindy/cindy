@@ -2922,7 +2922,7 @@
       "autoUpdateDisabledToast": "Instalación de actualizaciones en inactividad deshabilitada",
       "autoUpdateSaveFailed": "No se pudo guardar la configuración de actualización automática",
       "analyticsLabel": "Estadísticas de uso",
-      "analyticsDescription": "Si activas esta opción, usaremos alias en lugar de los identificadores de tu cuenta y tu dispositivo. Las visitas recurrentes y los totales de uso por modelo nos ayudan a mejorar el producto. Estas estadísticas no incluyen tus conversaciones, archivos ni instrucciones.",
+      "analyticsDescription": "Si activas esta opción, usaremos alias en lugar de los identificadores de tu cuenta y tu dispositivo para conocer las visitas recurrentes y los totales de uso de los modelos y mejorar el producto. Se excluyen tus conversaciones, archivos e instrucciones, y nunca se suben nombres de modelos, canales ni direcciones de servicio que no sean públicos.",
       "analyticsEnabledToast": "Estadísticas de uso habilitadas",
       "analyticsDisabledToast": "Estadísticas de uso deshabilitadas",
       "analyticsSaveFailed": "No se pudo guardar la configuración de estadísticas de uso",
@@ -7771,16 +7771,24 @@
         "open": "Abrir complemento"
       },
       "replyTarget": {
-        "label": "Quién responde",
-        "cindy": "Tareas normales",
-        "cindyHint": "Se atiende como tarea normal en la barra lateral con el proyecto y modelo de abajo. También puedes asignarlo a un buddy.",
-        "companionHint": "Los mensajes directos van a tu chat con {{name}} y cada grupo se gestiona aparte bajo {{name}}. Modelo, permisos y memoria siguen a {{name}}.",
-        "openCompanion": "Ajustes de {{name}}",
-        "summary": "Responde {{name}}",
+        "label": "Al recibir mensajes",
+        "cindy": "Abrir tareas nuevas",
+        "cindyDescription": "Cada conversación tiene su propia tarea, sin la memoria de un amigo",
+        "cindyHint": "Cada conversación tiene su propia tarea, igual que una tarea nueva en Cindy. Si se la pasas a un amigo, recordará lo que han hablado.",
+        "companionHint": "Los mensajes directos son tu conversación con {{name}}, así que puedes seguir en la computadora; {{name}} atiende cada grupo por separado. {{name}} recuerda lo que han hablado en todas partes.",
+        "companionHintOfficial": "{{name}} responde con su propia memoria y ajustes y recuerda lo que han hablado. Las conversaciones de aquí se guardan aparte de tu conversación con {{name}}.",
+        "openCompanion": "Memoria y ajustes de {{name}}",
+        "summary": "Pasado a {{name}}",
         "missingCompanion": "Amigo no disponible",
         "busy": "Este bot aún tiene mensajes en cola o una tarea en curso. Cambia cuando terminen.",
         "updateFailed": "No se pudo cambiar. Comprueba que el amigo siga disponible e inténtalo de nuevo.",
-        "companionSettingsHint": "Modelo, permisos y memoria"
+        "companionSettingsHint": "Recuerdos, personalidad, modelo y permisos",
+        "group": "Pasar a un amigo · recuerda lo que han hablado",
+        "searchPlaceholder_one": "Buscar entre {{count}} amigo",
+        "searchPlaceholder_other": "Buscar entre {{count}} amigos",
+        "searchPlaceholder_many": "Buscar entre {{count}} amigos",
+        "noMatch": "Ningún amigo coincide con «{{query}}»",
+        "newBuddy": "Nuevo amigo…"
       },
       "nav": {
         "back": "Volver",
@@ -7791,7 +7799,7 @@
         "connected": "Conectadas",
         "available": "Más apps",
         "choose": "Elige una app de chat",
-        "cindyReplies": "Tareas normales",
+        "cindyReplies": "Abrir tareas nuevas",
         "official": "Bot oficial: {{status}}",
         "projects": "Proyectos y modelos",
         "projectsHint": "Modelo y permisos de cada proyecto cuando una app de chat o un plugin inicia una tarea en él",
@@ -10297,6 +10305,7 @@
         "integrity": "Falló la verificación de la copia de seguridad",
         "storage": "Revisa el espacio en disco y los permisos",
         "identity": "Es necesario revisar la identidad del directorio",
+        "conflict": "Conflictos de fusión sin resolver",
         "failed": "No se pudo completar la limpieza",
         "pending": "En cola"
       },
@@ -15429,6 +15438,7 @@
         "removeFavorite": "Quitar de favoritos",
         "favoriteConfig": "Configuración guardada",
         "recommended": "Recomendado",
+        "deviceCatalog": "Modelos en {{device}}",
         "recommendedConfig": "Configuración recomendada",
         "customized": "Personalizado",
         "reset": "Volver a lo recomendado",
@@ -16118,7 +16128,6 @@
       "localGroupHint": "Ramas en este equipo",
       "remoteOptionSub": "Empezar desde lo último fusionado del equipo",
       "footerGuideCta": "¿Nuevo en ramas y worktree? Guía en 30 s",
-      "kbdSwitchHint": "↑↓ mover",
       "guideTitle": "Guía rápida de ramas y worktree",
       "guideBranchTitle": "1. ¿Qué es una rama?",
       "guideBranchDesc": "Un borrador paralelo de tu proyecto para desarrollar o experimentar sin alterar la versión principal.",
@@ -18316,6 +18325,7 @@
         "title": "Archivar sesión",
         "description": "¿Archivar esta sesión? Se quitará de la lista.",
         "dirtyWorktreeWarning": "Esta tarea contiene cambios en archivos que aún no se han confirmado. Al archivar la tarea, estos cambios se guardan de forma predeterminada y podrás restaurarlos más adelante desde la tarea.",
+        "unmergedWorktreeWarning": "Esta tarea tiene conflictos de fusión de Git sin resolver. Al archivar se conservará el directorio del worktree para que puedas resolverlos, o marca abajo para descartar los cambios sin confirmar.",
         "discardChanges": "Descartar cambios sin confirmar",
         "discardWarning": "Los cambios sin confirmar y los archivos nuevos se perderán.",
         "discardAndArchive": "Descartar y archivar",
@@ -18591,7 +18601,32 @@
         "wake": "Mostrar ahora",
         "restore": "Restaurar tarea",
         "process": "Marcar como procesada (archivar)",
-        "empty": "La bandeja está vacía",
+        "cleared": {
+          "coffee": {
+            "title": "Todo listo",
+            "body": "No queda nada pendiente. Tómate un café y descansa un rato."
+          },
+          "sun": {
+            "title": "Buen trabajo hoy",
+            "body": "Todo lo que te necesitaba está resuelto. Sal a tomar un poco de sol."
+          },
+          "moon": {
+            "title": "Hora de descansar",
+            "body": "Nada te está esperando. Los nuevos resultados aparecerán aquí."
+          },
+          "sprout": {
+            "title": "Todo despejado",
+            "body": "Respira hondo, estírate y date un poco de espacio."
+          },
+          "armchair": {
+            "title": "Bandeja vacía",
+            "body": "Ponte cómodo y relájate. Te lo has ganado."
+          },
+          "music": {
+            "title": "Regálate una canción",
+            "body": "Tu trabajo está terminado por ahora. Ponte los auriculares y disfruta."
+          }
+        },
         "snoozeFailed": "No se pudo guardar la hora. Comprueba la conexión y actualiza el equipo que aloja esta tarea.",
         "hours": "En {{count}} horas",
         "hours_one": "En {{count}} hora",
@@ -18637,15 +18672,26 @@
           "automationMultiTitle_one": "{{count}} automatización requiere atención",
           "automationMultiTitle_other": "{{count}} automatizaciones requieren atención",
           "automationMultiDesc": "Afectadas: {{names}}.",
+          "worktreeRecycleSingleTitle": "Limpieza del worktree «{{name}}» en pausa",
+          "worktreeRecycleConflictDesc": "Los conflictos de fusión de Git sin resolver detuvieron la limpieza automática. Resuélvelos o conserva el directorio.",
+          "worktreeRecycleIdentityDesc": "Es necesario revisar la identidad del directorio antes de continuar con la limpieza automática.",
+          "worktreeRecycleStorageDesc": "El espacio en disco o los permisos bloquearon la limpieza automática.",
+          "worktreeRecycleIntegrityDesc": "La verificación de la copia de seguridad falló; el directorio se conservó intacto.",
+          "worktreeRecycleFailedDesc": "No se pudo completar la limpieza automática. Reintenta o conserva el directorio en la configuración de almacenamiento.",
+          "worktreeRecycleMultiTitle_one": "{{count}} limpieza de worktree en pausa",
+          "worktreeRecycleMultiTitle_many": "{{count}} limpiezas de worktree en pausa",
+          "worktreeRecycleMultiTitle_other": "{{count}} limpiezas de worktree en pausa",
+          "worktreeRecycleMultiDesc": "Afectados: {{names}}. Revísalos en la configuración de almacenamiento.",
           "actions": {
             "reconnect": "Reconectar",
             "openProviders": "Abrir proveedores",
             "configureGitlab": "Configurar GitLab",
             "openSettings": "Abrir ajustes",
-            "inspectAutomation": "Revisar y reparar",
+            "inspectAutomation": "Ver",
             "viewAutomations": "Ver automatizaciones",
             "connectGithub": "Conectar GitHub",
-            "openGithubPlugin": "Abrir complemento de GitHub"
+            "openGithubPlugin": "Abrir complemento de GitHub",
+            "openWorktreeCleanup": "Gestionar limpieza"
           }
         }
       },
@@ -21335,6 +21381,7 @@
       "piStartupCloudFile": "Un archivo de instrucciones que solo está en la nube podría estar retrasando el inicio de Pi: {{path}}. Descarga este archivo en Finder, espera a que esté disponible localmente y vuelve a intentarlo. El tiempo de espera agotado podría tener otra causa.",
       "remoteEngineMissing": "El ordenador remoto no tiene ningún motor disponible. Instala un motor en ese ordenador, reinicia Cindy y vuelve a intentarlo.",
       "remoteCapabilityUnavailable": "El servidor o computadora actual aún no admite esta acción.",
+      "scheduleDesktopNotificationUnsupported": "Este dispositivo aún no admite notificaciones de escritorio",
       "hostProfileInUseByDesktop": "La aplicación de escritorio de Cindy, que se está ejecutando por su cuenta, está usando estos datos. Ciérrala y vuelve a enviar.",
       "hostProfileInUseByDesktopAtStart": "La aplicación de escritorio de Cindy, que se está ejecutando por su cuenta, está usando estos datos, así que el servicio en segundo plano de Cindy no se ha iniciado. Ciérrala, reinicia el servicio en segundo plano de Cindy y vuelve a abrir esta ventana de Cindy.",
       "hostProfileInUseByDesktopRetry": "La aplicación de escritorio de Cindy, que se está ejecutando por su cuenta, está usando estos datos, así que ahora no se puede cambiar. Ciérrala y vuelve a intentarlo.",
@@ -24496,7 +24543,7 @@
     "turnSwitch": {
       "preflightUnavailable": "Fuente actual no disponible o sin cuota; cambiado antes de enviar",
       "imageInput": "El mensaje incluye imágenes; cambiado a una fuente con visión",
-      "cacheExpired": "Ventana de caché expirada; fuente reelegida según la estrategia de ruta"
+      "cacheExpired": "Tarea retomada tras una pausa larga; fuente reelegida según la ruta"
     }
   },
   "projectSettings": {

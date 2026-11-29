@@ -21,7 +21,10 @@ import { DeviceLinkClient, DeviceLinkError, PROTOCOL_VERSION, FILE_PEER_CHANNEL,
   CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1,
   ORCA_REMOTE_WORKER_CAPS_CHANNEL, MACHINE_STATUS_CHANNEL, parseMachineStatus,
   PROVIDER_SHARE_RELAY_CAPABILITY, isProviderSharePeer, providerShareGuestPeer, providerShareHostPeer, PLUGIN_OAUTH_CHANNEL, SESSION_ACTIVITY_CHANNEL, TASK_ACTIVITY_SNAPSHOT } from '@cindy/device-link';
+import { isRemoteSubagentControlUpdateRequired } from '@cindy/maker-shared/agent-task';
+import { controlPiSubagent } from '../../mobile/src/device-link/piSubagentControl.ts';
 import { AgentNetWorkerSocket } from '@cindy/agent-net';
+import { createSchedulerMcpServer } from '@cindy/mcps';
 import { createPrivateNetwork, generateIdentity, issueCertificate } from '@cindy/agent-net-relay';
 import { readDeviceLinkInvokeSourceDevice, readDeviceLinkModelSelectionOrigin } from '../../desktop/src/main/device-link/invoke-context.ts';
 import { setSharedTaskDispatchHost } from '../../desktop/src/main/device-link/sharedTaskDispatch.ts';
@@ -31,12 +34,15 @@ import { createHostCompanionEntry } from './agent/companion-entry.ts';
 import { createHostPiSubagentControl } from './agent/pi-subagent-control.ts';
 import { createHostSessionHandoff } from './agent/session-handoff.ts';
 import { createInputQueue } from './agent/input-queue.mjs';
+import { createHostScheduler } from './agent/scheduler.ts';
 import { createIpcError } from '../../desktop/src/shared/ipc-errors.ts';
+import { createMainI18n } from '../../desktop/src/main/i18n.ts';
 import { bindHostUiText } from './ui-text.ts';
 import { configureUiText } from '../../desktop/src/main/uiText.ts';
 import { setSessionOpeningModelAdmission } from '../../desktop/src/main/localDb/sessionOpening.ts';
 import { readChatHistoryMessages } from '../../desktop/src/main/mcp-integrations/remoteChatHistory.ts';
 import { createRemoteSessionHandoff } from '../../desktop/src/main/mcp-integrations/sessionHandoffRemote.ts';
+import { createSchedulerRemoteDeps } from '../../desktop/src/main/mcp-integrations/schedulerDevices.ts';
 import { validateRemoteTaskActionReceipt } from '../../desktop/src/main/maker-ipc/remoteTaskActionReceipt.ts';
 import { createHostWorktreeLifecycle } from './agent/worktree-lifecycle.ts';
 import { createHostService } from './service.mjs';
@@ -51,7 +57,7 @@ import { getCurrentDbClientSnapshot, setCurrentDbClient, clearCurrentDbClient } 
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { messageToCamel } from '../../desktop/src/main/localDb/mapper.ts';
 import { startHostEventBridge } from '../../desktop/src/main/host-delegation.ts';
-import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, recentWorkdirs, projectAliases } from '../../desktop/src/main/localDb/schema.ts';
+import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns } from '../../desktop/src/main/localDb/schema.ts';
 import { readHostSessionList, readHostSession } from './session-reads.ts';
 import { publishAgentEvent } from './agent/turn-executor.mjs';
 import { createHostContextRecoveryRollover } from './agent/context-recovery-assembly.ts';
@@ -107,7 +113,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   configureAppDataDir(profile);
   configureHostOwner({ userDataDir: profile, ownerId: 'test-headless-owner' });
   const sqlite = new Database(':memory:');
-  for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, recentWorkdirs, projectAliases]) {
+  for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns]) {
     sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table)).map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
   }
   sqlite.exec(`CREATE TABLE im_bindings (target_session_id TEXT);
@@ -143,6 +149,23 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   // Coexistence plan A: the refusal while a desktop uses the profile (null: not held).
   let held = null;
   const projectHold = 'HOST_PROFILE_IN_USE_BY_DESKTOP: project profile held for this test';
+  // This part exercises the actual scheduled CRUD over the same relay. The separate
+  // runtime smoke fires an Agent turn; only manual definitions are saved here.
+  const cannotRun = () => { throw new Error('This fixture does not run an Agent'); };
+  const scheduleRuntime = createHostScheduler({
+    readyWaitMs: 50,
+    schedulerQueue: { isSessionBusy: () => false, hasQueuedPrompt: () => false, enqueuePrompt: cannotRun },
+    profileHold: () => held, listProviders: async () => handoffProviders, agents: () => ['claude-code'],
+    quietArchive: { lastUserActionAt: () => null, isBusy: () => false, hasPendingInput: () => false, publish: cannotRun },
+    bootstrapSession: cannotRun,
+    logger: {}, publish: event => hub.publish({ type: 'schedule_event', event }),
+    onSessionCreated: cannotRun, broadcastSessionPatched: cannotRun,
+    createMessage: cannotRun, rewindPersistedUserMessageAfterClear: cannotRun,
+    touchUserSendInDb: cannotRun, wireSessionToIpc: cannotRun, isSessionInTurn: () => false,
+    noteSilentStopUserSend: cannotRun, onSilentStopSettled: cannotRun,
+    agentHandoffPending: { peek: cannotRun, consume: cannotRun },
+  });
+  await scheduleRuntime.start({ maker: {}, getDb: () => db.drizzle });
   let holdBeforeProjectWrite = false;
   let created = 0, appCalls = 0, oauthCalls = 0, piPrewarms = 0;
   const oauthCancelled = [];
@@ -150,6 +173,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   t.after(async () => {
     clients.forEach(client => client.stop());
     await host?.stop();
+    await scheduleRuntime.stop();
     for (const socket of wss.clients) socket.terminate();
     await new Promise(resolve => wss.close(resolve));
     clearCurrentDbClient(db); sqlite.close();
@@ -194,6 +218,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const outboxPending = [];
   const service = createHostService({
     profileHold: () => held,
+    capabilities: async agentKind => ({ agentKind, ...scheduleRuntime.capabilities() }),
     historyView: (id, before, opts) => readHostHistoryView(outboxHistory, id, before, opts),
     // One USD and one CNY quote: the device-link v1 projection keeps only USD (usageHandlers.ts).
     modelPricing: async () => ({ xd: {
@@ -339,6 +364,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       },
     }),
     invoke: service, subscribe: hub.subscribe,
+    schedules: scheduleRuntime.operations,
     piSubagent: piSubagentControl,
     send: async (sessionId, message, createOpts, sendOpts) => ({ accepted: true, sessionId, message, createOpts, sendOpts }),
     assertRemoteInputControlBoundary: async () => ({ expectedClearBoundaryMs: null, expectedInputGeneration: 0 }),
@@ -396,6 +422,98 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     return client;
   }
   for (const id of ['ios', 'android', 'desktop']) clients.push(await connect(id));
+  // Production entry: both controller platforms invoke Host handlers over Device Link.
+  // Without the Node registration even listing the new definition was denied.
+  const scheduleCall = (peer, action, ...args) => peer.invoke('host', { channel: 'maker:schedule:' + action, args });
+  const draft = {
+    name: 'Cloud device timer', prompt: 'Test only', kind: 'cron', cronExpr: '0 9 * * *', timezone: 'UTC',
+    recurring: true, manual: true, agentKind: 'claude-code', workingDir: profile,
+    useWorktree: false, notify: { desktop: false, feishu: false },
+  };
+  const scheduleCreated = await scheduleCall(clients[0], 'create', draft);
+  assert.equal(scheduleCreated.ok, true, JSON.stringify(scheduleCreated));
+  held = projectHold;
+  const scheduleHeld = await scheduleCall(clients[0], 'create', { ...draft, name: 'Must not persist while held' });
+  assert.equal(scheduleHeld.ok, false);
+  assert.deepEqual(scheduleHeld.error, { code: 'IPC_ERROR', message: `[PRECONDITION_FAILED] ${projectHold}` });
+  held = null;
+  assert.equal((await scheduleCall(clients[0], 'list')).result.some(row => row.name === 'Must not persist while held'), false);
+  const notificationDenied = await scheduleCall(clients[0], 'create', {
+    ...draft, notify: { desktop: true, feishu: false },
+  });
+  const refusalKey = 'logic.errors.scheduleDesktopNotificationUnsupported';
+  const notificationRefusal = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]).t(refusalKey);
+  assert.notEqual(notificationRefusal, refusalKey);
+  assert.deepEqual(notificationDenied, {
+    ok: false, error: { code: 'IPC_ERROR', message: `[INVALID_PARAMS] ${notificationRefusal}` },
+  });
+  const scheduleId = scheduleCreated.result.id;
+  const scheduleUpdated = await scheduleCall(clients[2], 'update', scheduleId, { name: 'Updated cloud device timer' });
+  assert.equal(scheduleUpdated.ok, true, JSON.stringify(scheduleUpdated));
+  const desktopScheduler = createSchedulerRemoteDeps({
+    captureAccess: () => () => {},
+    listDevices: async () => [],
+    invoke: (deviceId, channel, args, options) => {
+      options?.preSend?.();
+      return clients[2].invoke(deviceId, { channel, args });
+    },
+  });
+  // Regression from #13806 US Host acceptance. Exercise the real Desktop Agent
+  // tool and adapter over the existing Device Link WebSocket/SQLite fixture.
+  // Raw Host CRUD above could not catch a bad MCP default or a misclassified receipt.
+  const desktopSchedulerTools = createSchedulerMcpServer({
+    getScheduler: () => assert.fail('a remote call must not use the local scheduler'),
+    remote: desktopScheduler,
+  }).hostTools;
+  t.after(() => desktopSchedulerTools.close());
+  const { notify: _notify, ...toolDraft } = draft;
+  const createFromDesktopAgent = async input => {
+    const result = await desktopSchedulerTools.call('schedule_create', { ...toolDraft, ...input, device: 'host' });
+    return JSON.parse(result.content[0].text);
+  };
+  await t.test('Desktop Agent defaults can create a one-shot on a cloud device', async () => {
+    const created = await createFromDesktopAgent({
+      name: 'Remote default notifications', recurring: false, manual: false, intervalMs: 600_000,
+    });
+    assert.equal(created.ok, true, JSON.stringify(created));
+    const stored = await scheduleCall(clients[2], 'get', created.data.id);
+    assert.equal(stored.result?.notify.desktop, false);
+    assert.equal(stored.result?.notify.feishu, false);
+    assert.equal(stored.result?.recurring, false);
+    assert.equal((await scheduleCall(clients[2], 'delete', created.data.id)).ok, true);
+  });
+  await t.test('Desktop Agent gets a definite refusal for explicit desktop notifications', async () => {
+    const name = 'Unsupported desktop notification';
+    const refused = await createFromDesktopAgent({ name, notify: { desktop: true, feishu: false } });
+    assert.deepEqual(refused, {
+      ok: false, code: 'INVALID_PARAMS', message: notificationRefusal,
+    });
+    const listed = await scheduleCall(clients[2], 'list');
+    assert.equal(listed.result.some(row => row.name === name), false);
+  });
+  const modelChoice = { modelAgentKind: 'claude-code', modelAgentDeviceId: '',
+    model: 'fixture-model', providerId: 'fixture-provider' };
+  const selected = await desktopScheduler.invoke('host', 'update', [scheduleId, modelChoice]);
+  assert.equal(selected.ok, true, JSON.stringify(selected));
+  assert.equal(selected.data.model, modelChoice.model);
+  assert.equal(selected.data.providerId, modelChoice.providerId);
+  const rejected = await desktopScheduler.invoke('host', 'update', [scheduleId, { modelAgentDeviceId: 'other-device' }]);
+  assert.equal(rejected.code, 'REMOTE_UNSUPPORTED');
+  assert.equal((await scheduleCall(clients[2], 'get', scheduleId)).result.modelAgentDeviceId, '');
+  const reset = await desktopScheduler.invoke('host', 'update', [scheduleId, {
+    modelAgentKind: null, modelAgentDeviceId: null, model: null, providerId: null, effort: null,
+  }]);
+  assert.equal(reset.ok, true, JSON.stringify(reset));
+  assert.equal(reset.data.model, undefined);
+  assert.equal(reset.data.providerId, undefined);
+  const scheduleListed = await scheduleCall(clients[0], 'list');
+  assert.equal(scheduleListed.ok, true, JSON.stringify(scheduleListed));
+  assert.equal(scheduleListed.result.find(row => row.id === scheduleId)?.name, 'Updated cloud device timer');
+  assert.equal((await scheduleCall(clients[2], 'pause', scheduleId)).result?.status, 'paused');
+  assert.deepEqual(await scheduleCall(clients[0], 'list-runs', scheduleId, 5), { ok: true, result: [] });
+  assert.equal((await scheduleCall(clients[2], 'delete', scheduleId)).ok, true);
+  assert.deepEqual(await scheduleCall(clients[0], 'get', scheduleId), { ok: true, result: null });
+
   /*
    * Test value (engineering-conventions §3.2): the real Host Device Link entry must expose a
    * companion only when Chat Server's owner-scoped actor names this Host as home. The existing
@@ -482,7 +600,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
    * Test value (engineering-conventions §3.2): the production Device Link dispatcher must
    * send Pi child control and the task-card exact stop to this Host's runtime. Existing
    * subagent read tests do not exercise either write. The mobile-shaped same-account
-   * request is only a wire fixture; the Mobile app has no child-control UI. Tier:
+   * request is only a wire fixture; the Mobile production adapter is checked below. Tier:
    * integration, reusing this file's real relay, profile and controller fixture.
    */
   await t.test('routes remote Pi subagent control and exact stop to the owning Host', async () => {
@@ -542,6 +660,65 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       assert.equal(refused.ok, false);
       assert.equal(piSubagentControls.length, heldBeforeControl);
     } finally { held = null; }
+  });
+  /*
+   * Test value (engineering-conventions §3.2): the Mobile production adapter used by
+   * the Pi control sheet must route each action through a real loopback Device Link
+   * to Host's production piSubagentControlCore. The previous fixture hand-built the
+   * wire envelope, so a broken Mobile adapter stayed green. Minimal failure: a Pi
+   * child on the remote owner; an old peer returns CHANNEL_NOT_ALLOWED while a new
+   * peer can refuse an ineligible run with UNSUPPORTED_CAPABILITY. Tier: integration.
+   */
+  await t.test('mobile Pi control adapter routes four actions and separates old channel from capability refusal', async t => {
+    const target = { deviceId: 'host', sessionId: 'task', runIdOrAlias: 'child-run' };
+    const detail = { parentToolUseId: 'child-run', logicalAgentId: 'child-run' };
+    const mobileInvoke = async (deviceId, channel, args, options) => {
+      options?.preSend?.();
+      const reply = await clients[0].invoke(deviceId, { channel, args });
+      options?.preSend?.();
+      if (!reply.ok && reply.error.code === 'IPC_ERROR') throw new Error(reply.error.message);
+      if (!reply.ok) throw new DeviceLinkError(reply.error.code, reply.error.message);
+      return reply.result;
+    };
+    const before = piSubagentControls.length;
+    const resumedBefore = piResumes.length;
+    for (const action of ['steer', 'follow_up', 'stop']) {
+      assert.equal(await controlPiSubagent(mobileInvoke, target, detail, action,
+        action === 'stop' ? undefined : `${action} from mobile`, 'child-1', () => {}), true);
+    }
+    assert.deepEqual(piSubagentControls.slice(before).map(({ action, childId }) => [action, childId]),
+      [['steer', 'child-1'], ['follow_up', 'child-1'], ['stop', 'child-1']]);
+    piRun.state = 'completed';
+    try {
+      assert.equal(await controlPiSubagent(mobileInvoke, target, detail, 'resume',
+        'resume from mobile', 'child-1', () => {}), true);
+      assert.deepEqual(piResumes.slice(resumedBefore), [['child-run', 'resume from mobile', 'child-1']]);
+      await assert.rejects(controlPiSubagent(mobileInvoke, target, detail, 'steer',
+        'too late', 'child-1', () => {}), error =>
+        error.message.includes('UNSUPPORTED_CAPABILITY') && !isRemoteSubagentControlUpdateRequired(error));
+    } finally { piRun.state = 'running'; }
+
+    const old = new DeviceLinkClient({
+      getWsUrl: () => url, getToken: async () => 'synthetic-legacy-host',
+      getHello: () => ({ deviceName: 'legacy-host', platform: 'linux', appVersion: 'old', remoteControlEnabled: true }),
+      createWebSocket: (address, headers) => new WebSocket(address, { headers }),
+    });
+    t.after(() => old.stop());
+    const oldChannels = [];
+    old.onFrame(frame => {
+      if (frame.kind === 'link-open') old.sendLinkAccept(frame.src, frame.id, { appVersion: 'old', allowlistHash: '' });
+      if (frame.kind !== 'invoke') return;
+      oldChannels.push(frame.payload.channel);
+      old.sendInvokeResult(frame.src, frame.id, { ok: false,
+        error: { code: 'CHANNEL_NOT_ALLOWED', message: `channel '${frame.payload.channel}' not allowed remotely` } });
+    });
+    old.start();
+    await waitFor(() => old.getStatus() === 'online');
+    await clients[0].openLink('legacy-host', { controllerName: 'ios', protocolVersion: PROTOCOL_VERSION, appVersion: 'test' });
+    await assert.rejects(controlPiSubagent(mobileInvoke, { ...target, deviceId: 'legacy-host' }, detail,
+      'steer', 'old host', 'child-1', () => {}), error =>
+      error.code === 'CHANNEL_NOT_ALLOWED' && isRemoteSubagentControlUpdateRequired(error));
+    assert.deepEqual(oldChannels, ['maker:pi-subagent:control']);
   });
   /*
    * Production Host assembly: the same owner/generation capture that main.ts supplies
@@ -1610,6 +1787,7 @@ test('Host device-link refuses provider-share guests and the platform features i
     createRuntimeSession: async () => { throw new Error('Not part of this test'); },
     closeRuntimeSession: async () => { throw new Error('Not part of this test'); },
     disableShareAvailability: async () => { throw new Error('This fixture owns no standby grants'); },
+    schedules: { 'maker:schedule:list': async () => { throw new Error('a scoped peer reached schedule CRUD'); } },
   });
   await host.setEnabled(true);
   await waitFor(() => host.state().status === 'online');
@@ -1661,7 +1839,7 @@ test('Host device-link refuses provider-share guests and the platform features i
   assert.match(remoteDesktop.error.message, /^\[NOT_SUPPORTED\] requestRemoteDesktop /);
 
   for (const channel of [REMOTE_AGENT_CHANNEL, MACHINE_STATUS_CHANNEL, DL_HISTORY_MESSAGES_CHANNEL,
-    'local-db:messages:around-client-id', 'local-db:sessions:list',
+    'local-db:messages:around-client-id', 'local-db:sessions:list', 'maker:schedule:list',
     'model-groups:get', 'model-groups:resolve', 'host:execute-arbitrary']) {
     const reply = await guest.invoke(hostKey, { channel, args: [] });
     assert.equal(reply.ok, false, `${channel}: ${JSON.stringify(reply)}`);

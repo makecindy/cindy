@@ -406,12 +406,21 @@ export async function archiveScheduleWarningMany(
 /** 单个任务归档确认的完整说明:基础句 + worktree 警告 + 自动化提醒。 */
 export function archiveConfirmDescription(
   t: TFunction,
-  { dirtyWorktree, scheduleNames }: { dirtyWorktree: boolean; scheduleNames: readonly string[] },
+  {
+    dirtyWorktree,
+    unmergedWorktree = false,
+    scheduleNames,
+  }: { dirtyWorktree: boolean; unmergedWorktree?: boolean; scheduleNames: readonly string[] },
   baseDescription = t('ccAgent.sidebar.confirmArchive.description'),
 ): string {
+  const worktreeWarning = unmergedWorktree
+    ? t('ccAgent.sidebar.confirmArchive.unmergedWorktreeWarning')
+    : dirtyWorktree
+      ? t('ccAgent.sidebar.confirmArchive.dirtyWorktreeWarning')
+      : '';
   return [
     baseDescription,
-    dirtyWorktree ? t('ccAgent.sidebar.confirmArchive.dirtyWorktreeWarning') : '',
+    worktreeWarning,
     archiveScheduleWarning(t, scheduleNames),
   ]
     .filter(Boolean)

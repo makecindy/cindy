@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { getActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
 import { createMakerSteerTransaction } from '../../../desktop/src/main/maker-ipc/makerSteerTransaction.ts';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION } from '../../../desktop/src/main/maker-ipc/autoReviewUserIntent.ts';
@@ -359,10 +360,19 @@ export function createTurnExecutor(deps) {
   // hands the coordinator its done and runs the settled-turn hooks. Host-only (/api/chat, chat.mjs): a
   // stream that followed the silent stop ends with the recorded receipt (skipped, or its decision failed);
   // an exhausted one already ended on its banner's error, a stopped one on its interrupted receipt.
+  const silentStopSettled = new EventEmitter();
   function endSilentStopTurn(sessionId, turn, reason) {
     turn.silentStopPending = false;
     if (turn.resumeOf !== undefined) deps.resumeAnswered?.(sessionId, turn.resumeOf);
     void finish(sessionId, turn).then(() => {
+      // A failing subscriber must not block the other subscribers or the receipt.
+      for (const listener of silentStopSettled.listeners('task:' + sessionId)) {
+        try {
+          listener.call(silentStopSettled, sessionId, reason);
+        } catch {
+          log.warn('Silent-stop settlement listener failed');
+        }
+      }
       // A turn the owner boundary interrupted gets no receipt from here (/api/chat ends on the boundary's).
       if (reason === 'exhausted' || turn.abortRequested || turn.interruptedByShutdown
         || typeof turn.clientId !== 'string' || !deps.isCurrent()) return;
@@ -1365,6 +1375,18 @@ export function createTurnExecutor(deps) {
       deps.assertCurrent();
       if (deps.getMaker()?.getSession(session.id) !== session) throw new Error('Host Session was replaced');
       listen(session.id, session);
+    },
+    noteSilentStopUserSend(id) {
+      deps.getAutoResume?.()?.silentStopAutoResumeGuard.noteUserSend(id);
+    },
+    onSilentStopSettled(id, listener) {
+      const event = 'task:' + id;
+      silentStopSettled.on(event, listener);
+      return () => silentStopSettled.off(event, listener);
+    },
+    async cancelUndispatchedHostTurn(id) {
+      const turn = turns.get(id);
+      if (turn?.direct && turn.running) await finish(id, turn);
     },
     async beginHostTurn(id) {
       deps.assertCurrent();

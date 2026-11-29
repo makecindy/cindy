@@ -2,9 +2,10 @@ import { RealtimeProtocolAdapter, type RealtimeToolRequest } from './realtimePro
 import { nativeVoiceCallInstructions } from '@cindy/maker-core';
 import WebSocket from 'ws';
 import type { AudioGate, AudioTrace } from '@cindy/voice-input-core';
-import type {
-  RealtimeVoiceSelection,
-  RealtimePlaybackPosition,
+import {
+  CINDY_TRANSCRIPTION_MODEL_ID,
+  type RealtimeVoiceSelection,
+  type RealtimePlaybackPosition,
 } from '../../shared/realtimeVoice.js';
 import type { VoiceConversationEvent } from '../../shared/voiceConversation.js';
 import type { RealtimeConnection } from './realtimeModels.js';
@@ -119,6 +120,9 @@ export class RealtimeVoiceSession {
           this.send(this.adapter.start({
             kind: 'call', model: this.deps.selection.modelId, voice: this.deps.selection.voice,
             instructions: nativeVoiceCallInstructions(this.deps.reference),
+            ...(this.deps.selection.providerId === 'xd'
+              ? { transcriptionModel: CINDY_TRANSCRIPTION_MODEL_ID }
+              : {}),
           }));
         } catch {
           this.fail();

@@ -97,6 +97,13 @@ Cindy 应用更新（2026-11-11）：`list_tools({query:"更新 Cindy"})`（含�
 确认并执行；没有安装工具时明确列为缺失，并提示在运行 Cindy 的电脑上使用设置中的
 “检查更新”。步骤与不可用时的处理写在工具说明及回执，不再占用所有任务的 system prompt。
 
+工具搜索按词匹配（2026-11-28）：`list_tools({query})` 把请求拆成词再比对能力的名称、别名、
+工具名和说明，英文按词形归一，中文按目录里已有的词切分，词序和中英混写不影响结果；越少能力
+带有的词权重越高，所以「任务」「session」这类人人都有的词压不过点名动作的那个词。没有手写
+条目的已注册工具同样按工具名里的词被搜到。此前整句当作一个字符串比对，`archive session task`
+与「归档任务 archive session」都只返回任务运行设置，主控据此告诉用户没有归档工具。归档／取消
+归档、置顶／取消置顶、稍后处理收在 `tasks.organization`，条目写明默认本机、可跨电脑。
+
 「跨电脑」一列写 Agent 工具的现状，不是用户界面的现状。改动对应能力时把这张表写回去。
 
 | 对象     | 操作                                                       | 本机 | 跨电脑           |
@@ -104,7 +111,7 @@ Cindy 应用更新（2026-11-11）：`list_tools({query:"更新 Cindy"})`（含�
 | Discord | 发现当前连接、白名单频道/thread、读取/搜索、发送/回复/表情、自己的消息编辑/撤回与附件发送（`cindy_discord`） | 有（普通主人任务用个人 bot；公开轮次仅当前 lane，伙伴仅触发 transport） | 工具在执行电脑使用其已配置连接；手机/同账号远控继续操作同一任务，不新增指定其它电脑或 SSH 文件读取 |
 | 原生工具目录 | `get_session_tool_catalog` / `set_session_tool_catalog` 按需直转引擎 MCP／active tools；通过现有工具 registry 第一层搜索发现 | 有（Desktop 本机已有运行实例；Agent 与声明 control 的插件同入口，添加 MCP 限已批准 node 插件自带 HTTP/SSE；原生新方法不向访客／Review 开放，既有 MCP 读取不加新隔离规则） | 无；不启动远程运行时，不新增控制通道 |
 | 供应商分享 | 列出自己分享的成员、暂停／恢复、读改成员模型范围（`list_provider_share_members`、`set_provider_share_member_status`、`get_provider_share_model_access`、`set_provider_share_model_access`）；名单沿原 owned 跳过用量与页面轮询，写入与界面共用处理器，暂停立即关停运行中任务，回执不等待全部实例关停 | 有（Agent 与声明 `settings` 的插件共用；受邀者无管理权） | 有（`device` 指定同账号已授权电脑，沿现有 `provider-group:remote` 管理通道；旧端缺轻读取回执时明确报错） |
-| 模型目录 | `configure_model_provider` 的 `rediscover`：内置供应商复用设置页真实刷新，等待发现完成后返回目录 | 有（2026-11-10；Claude 订阅通过内置 CLI 的 SDK 发现） | 在执行电脑的任务中调用；同账号远控 UI 复用原有刷新 IPC |
+| 模型目录 | `list_model_providers` 先返回全部供应商的摘要（准确 ID、连接与启停状态、顺序、各引擎与媒体类别的型号数量），传 `providerId` 再读取该供应商的型号，可按引擎、名称筛选并分页；单次结果有体积上限，不再一次返回设置页的整份目录（2026-11-28，此前一次 320 KB）。`configure_model_provider` 的 `rediscover`：内置供应商复用设置页真实刷新，等待发现完成后返回该供应商的摘要与型号首页。插件代码调用时保持原有的完整目录结构 | 有（2026-11-10；Claude 订阅通过内置 CLI 的 SDK 发现） | 在执行电脑的任务中调用；同账号远控 UI 复用原有刷新 IPC |
 | 模型供应商 | `configure_model_connection`：查询预设、读取／添加／编辑／删除 API 与免密本机连接、安全填写或更换密钥、发现与设置型号、验证连接 | 有（2026-11-07；复用设置页事务，保存、目录获取与推理验证分别报告） | 在执行电脑的任务中调用；手机及同账号电脑沿原有加密代输入卡填写密钥，不支持指定另一台电脑或 SSH |
 | 媒体模型 | `configure_model_connection` 声明 mode/modalities 与 imageApi/videoApi，读取时保留这些字段；`manage_media_guide` 按需 get、validate、save 自定义调用说明；`media` prepare/request/poll 使用指定连接 | 有（未发布；沿用任务权限，各连接保留自己的 API 声明和凭证，图片／视频各按其来源读取显示开关；保存或校验不等于真实出片，错误原因与后备由 Agent 判断） | 在媒体连接所在电脑的本机任务执行；不新增跨电脑 Guide 同步或 SSH 管理 |
 | 订阅账号 | `configure_model_provider` 的 `subscriptionAccounts`：查看、官方 CLI 登录、暂停、限额、权重与调度策略；2026-11-13 起另含登录为单独供应商（`create`）或加入指定供应商（`add`）、移动／拿出（`place`）、整体并入（`merge`）、删除新建的订阅供应商（`remove-provider`），与设置页共用校验和执行服务 | 有（Claude / Codex；任意同类供应商，每个供应商只用自己的账号；2026-11-16 起所有账号均可移除／移动，读取包含上游已知的 planTier / planType；2026-11-23 起含声明了账号的插件引擎，`add`/`login` 用 `methodId` 选浏览器登录方式，需填 Key 的方式只在设置页由主人填写，没有 `create`） | 工具按目标电脑的本机任务执行；同账号远控 UI 复用管理 IPC，执行电脑版本过旧时拒绝新操作 |
@@ -144,6 +151,7 @@ Cindy 应用更新（2026-11-11）：`list_tools({query:"更新 Cindy"})`（含�
 | 任务运行 | `control_session` 暂停 / 恢复 / 重试 / 压缩，Agent 与插件共用执行暂停锁、错误恢复与原生压缩事务；送达未知不自动重放 | 有（执行电脑本机；Claude 原 `/compact` 队列、Codex/Pi 原生手动压缩；不打断在途模型和工具） | 有（2026-11-28：`deviceId::sessionId`，经 `maker:session:handoff` 的 `sessionControlVersion: 1`；`compact` 沿用 11 分钟超时预算；结果不明报 `REMOTE_RESULT_UNKNOWN` 不重发，旧端或未接入 Node Host 报 `REMOTE_UNSUPPORTED`） |
 | 任务     | 模型、供应电脑（`provider_device_id`／兼容 `agent_device_id`）、推理强度、Fast、插话（`steer_session`）、优雅停止（`stop_session_turn`）、运行探针与路由切换归因（`get_session_runtime` / `set_session_runtime`） | 有（2026-11-28：`get_session_runtime` 暴露 `provider_device_id`、脱敏 `route_source` 与 `last_route_change`；`set_session_runtime` 支持单换供应电脑或联合切换，接受后撤销陈旧额度等待） | 有（2026-11-28：`deviceId::sessionId`，经 `maker:session:handoff` 的 `sessionControlVersion: 1` 直调目标电脑 `sessionControlService`，保留 `expected_generation` CAS、原子补丁、`provider_device_id` 供应电脑切换与脱敏来源/切换归因回读、`steer` 行动回执与优雅停止语义，绝不静默降级为 UI 通道） |
 | 任务     | `fork_session` 按指定消息分叉；`rewind_session` 恢复指定 user 消息前的历史与检查点 | 有（整体安装授予的 control 声明；共用界面入口的屏障、锁与清理） | 有（既有 fork / rewind 通道，不自动重试） |
+| 任务     | `set_session_runtime` 只改推理强度或 Fast：任务正在运行时登记到这一轮结束后生效（`deferred` / `next_turn`），不打断当前一轮；Agent 在另一台电脑运行的任务同样如此（2026-11-28，此前这类任务运行中一律报 `CONFLICT`），取值在登记时按那台电脑的目录核对，不支持的档位当场拒绝。`CONFLICT` 的说明区分「generation 已变化」与「任务已归档或已有等待下一条消息的选择」 | 有 | 有（随 `set_session_runtime` 的 `deviceId::sessionId` 入口） |
 | 任务     | `get_session_runtime` 读权限档；`set_session_runtime(permission_mode)` 复用界面权限提交与回滚 | 有（整体安装授予的 control 声明；持有 admission 的任务修改自身权限含混合请求，在所有写入前返回 `UNSUPPORTED_CAPABILITY`，其余原判定保持） | 有（2026-11-28：`deviceId::sessionId`，沿用调用方任务权限档与 `commitSessionPermissionMode` 提交回滚，修改自身权限仍在本机路径拦截） |
 | 任务     | 代用户确认权限或回答提问   | 无   | 无               |
 | 协同 / Worker | 单个 / 批量创建、指定已有目录、查询实际目录与自有 worktree | 有 | 有（运行设备；新建 worktree 仅本机） |

@@ -197,13 +197,14 @@ jobs:
           pnpm_config_cache_dir: ${{ runner.temp }}/pnpm-cache
         run: pnpm install --frozen-lockfile
 
+      # 主进程分两片依次检查，每片都远离堆上限；上限由 typecheck-shard.mjs 统一给定，
+      # 它会报出每片堆用量，超过 85% 打 warning（拆分原因见 tsconfig.main.json 开头）。
       - name: Typecheck desktop (main)
         working-directory: apps/desktop
-        env:
-          NODE_OPTIONS: '--max-old-space-size=10240'
         run: |
           node scripts/check-typecheck-shards.mjs
-          pnpm exec tsc --noEmit -p tsconfig.main.json
+          node scripts/typecheck-shard.mjs tsconfig.main.json
+          node scripts/typecheck-shard.mjs tsconfig.main-tests.json
 
   typecheck-desktop-renderer:
     name: Typecheck (Desktop renderer)
@@ -246,11 +247,9 @@ jobs:
 
       - name: Typecheck desktop (renderer)
         working-directory: apps/desktop
-        env:
-          NODE_OPTIONS: '--max-old-space-size=10240'
         run: |
           node scripts/check-typecheck-shards.mjs
-          pnpm exec tsc --noEmit -p tsconfig.renderer.json
+          node scripts/typecheck-shard.mjs tsconfig.renderer.json
 
   typecheck-mobile:
     name: Typecheck (Mobile)
@@ -549,10 +548,12 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         working-directory: apps/host
         run: node scripts/check-e2e-imports.mjs
-      # These three need no engine, browser, account or network.
+      # These acceptances use isolated profiles with no real account or vendor calls.
       - name: Host acceptance - provider configuration
         working-directory: apps/host
         run: node --import tsx --import ./src/loaders/register-raw.mjs scripts/provider-config.e2e.mjs
+      - name: Host acceptance - scheduler runtime
+        run: pnpm --filter @cindy/host test:scheduler
       - name: Host acceptance - IPC route
         run: pnpm --filter @cindy/host test:ipc-route
       # Not on Windows: stopping the background Host is refused there (ECONNREFUSED in the

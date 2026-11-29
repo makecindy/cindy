@@ -55,6 +55,7 @@ import { getActiveAppSession } from '../../../desktop/src/main/appSessionState.t
 import { configureHostOwner } from './claude-auth.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
+import { buildDialogueWorkspaceDir } from '../../../desktop/src/main/localDb/dialogueWorkspace.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.ts';
 import { OwnerSessionStorage } from '../../../desktop/src/main/localDb/sessionStorageAdapter.ts';
@@ -4569,6 +4570,31 @@ test('Device Link create: a retried id reuses its stored task row instead of ins
     /\[PRECONDITION_FAILED\] This task id already belongs to a different task/);
   assert.equal(other.rows.length, 0);
   assert.equal(other.started.length, 0);
+});
+
+// Unit through the ordinary Device Link create. Only Orca open may establish
+// or bootstrap a cross-device Worker. A marker on one request or a Worker id
+// on a folderless request must leave the task store, runtime and directory alone.
+test('Device Link create refuses a supplied or persisted remote Worker before allocation', { timeout: 30_000 }, async t => {
+  const r = await modelChangeRuntime(t);
+  const id = 'reserved-remote-worker';
+  const dir = buildDialogueWorkspaceDir(id, Date.now());
+  const row = { status: 'active', workingDir: dir, agentKind: 'cc', model: 'big', providerId: 'prov-a',
+    orcaRemoteLead: '{"leadDeviceId":"lead-device","leadSessionId":"lead-task"}' };
+  const { ports, rows, started, input } = deviceLinkCreate(r, {}, { [id]: row });
+  for (const marker of [{ orcaRemoteLead: {} }, { vendorOptions: { orcaRemoteWorker: {} } }]) {
+    await assert.rejects(createHostRuntimeSession(ports, { ...input('prov-a'), ...marker }),
+      { code: 'INVALID_PARAMS' });
+  }
+  await assert.rejects(createHostRuntimeSession(ports, {
+    ...input('prov-a'), id, workingDir: undefined, workspaceKind: 'dialogue',
+  }), /This Worker must be opened from its Lead/);
+  await assert.rejects(createHostRuntimeSession(ports, {
+    ...input('prov-a'), id, workingDir: dir,
+  }), /This Worker must be opened from its Lead/);
+  assert.deepEqual(rows, []);
+  assert.deepEqual(started, []);
+  assert.equal(existsSync(dir), false);
 });
 
 // Rule (send-preflight.ts createHostProviderExecutionCheck: the Host has no provider group assignment, so
@@ -9807,6 +9833,31 @@ test('silent stop: with the continuation switched off in the profile, the turn e
   assert.deepEqual(r.rows('error'), []);
   assert.deepEqual(r.turnEnds(), [doneAt]);
   assert.equal(r.session.continuationClaim, null, 'the claim is released');
+});
+
+// #13806 regression (unit): the real queue and /api/chat must settle even when
+// the first of two subscribers throws. Existing settle cases have no failing
+// listener. node:test fails this test on any unhandled rejection.
+test('silent stop: a throwing subscriber cannot block the next subscriber or the input receipt', async t => {
+  const r = await silentStopHarness(t, { disabled: true });
+  const notifications = [];
+  const offFirst = r.h.queue.onSilentStopSettled('s', () => {
+    throw new Error('fixture silent-stop subscriber failure');
+  });
+  const offSecond = r.h.queue.onSilentStopSettled('s', (id, reason) => notifications.push([id, reason]));
+  try {
+    await r.turn('half done');
+    await r.decide();
+    await r.ended();
+
+    assert.deepEqual(notifications, [['s', 'skip']]);
+    assert.deepEqual(r.streamed().filter(event => event.type === 'input_receipt')
+      .map(({ sessionId, clientId, status }) => ({ sessionId, clientId, status })),
+      [{ sessionId: 's', clientId: 'a', status: 'recorded' }]);
+  } finally {
+    offSecond();
+    offFirst();
+  }
 });
 
 test('silent stop: a resumed turn that stops silently continues too; the stream of the input it resumed ends with it', async t => {

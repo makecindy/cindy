@@ -1414,6 +1414,12 @@ describe('PR follow watch', () => {
           (r) => r.status === 'running' && (scheduleId === undefined || r.scheduleId === scheduleId),
         );
       },
+      async hasFreshRunningRuns(scheduleId: string, staleBefore: number) {
+        return [...runsMap.values()].some(
+          (r) => r.status === 'running' && r.scheduleId === scheduleId
+            && (r.heartbeatAt ?? r.firedAt) >= staleBefore,
+        );
+      },
       async hasUnfinishedRuns(scheduleId: string) {
         return [...runsMap.values()].some(
           (r) => r.scheduleId === scheduleId && (r.status === 'running' || r.status === 'interrupted'),

@@ -2854,7 +2854,7 @@
       "autoUpdateDisabledToast": "アイドル時の更新インストールを無効にしました",
       "autoUpdateSaveFailed": "自動更新設定を保存できませんでした",
       "analyticsLabel": "利用統計",
-      "analyticsDescription": "オンにすると、アカウント ID と端末 ID の代わりに仮名を使います。再訪の状況とモデルごとの使用量の集計を、製品の改善に役立てます。会話、ファイル、プロンプトは統計に含まれません。",
+      "analyticsDescription": "オンにすると、アカウント ID と端末 ID の代わりに仮名を使い、再訪の状況とモデルの利用量集計を製品の改善に役立てます。会話、ファイル、プロンプトは統計に含まれず、非公開のモデル名、チャネル名、エンドポイントアドレスも送信されません。",
       "analyticsEnabledToast": "利用統計を有効にしました",
       "analyticsDisabledToast": "利用統計を無効にしました",
       "analyticsSaveFailed": "利用統計の設定を保存できませんでした",
@@ -7661,16 +7661,23 @@
         "open": "プラグインを開く"
       },
       "replyTarget": {
-        "label": "返信する相手",
-        "cindy": "通常のタスク",
-        "cindyHint": "サイドバーのタスクとして下のプロジェクトとモデルで処理します。バディに任せて記憶や設定を使うこともできます。",
-        "companionHint": "DM は {{name}} との会話に入り、グループは {{name}} が個別に処理します。モデル・権限・記憶は {{name}} に従います。",
-        "openCompanion": "{{name}} の設定",
-        "summary": "{{name}} が返信",
+        "label": "メッセージを受け取ったら",
+        "cindy": "新しいタスクを開く",
+        "cindyDescription": "会話ごとにタスクを開きます。仲間の記憶は使いません",
+        "cindyHint": "会話ごとにタスクを開きます。Cindy で新しいタスクを作るのと同じです。仲間に任せると、これまでの話を覚えています。",
+        "companionHint": "DM は {{name}} との会話そのものなので、パソコンでも続きを話せます。グループは {{name}} がそれぞれ担当します。{{name}} はあちこちで話したことを覚えています。",
+        "companionHintOfficial": "{{name}} が自分の記憶と設定で返信し、これまでの話を覚えています。ここでのやり取りは {{name}} との会話とは別の記録になります。",
+        "openCompanion": "{{name}} の記憶と設定",
+        "summary": "{{name}} に任せる",
         "missingCompanion": "利用できない仲間",
         "busy": "このボットには待機中のメッセージか実行中のタスクがあります。終わってから切り替えてください。",
         "updateFailed": "切り替えられませんでした。仲間が利用可能か確認して、もう一度お試しください。",
-        "companionSettingsHint": "モデル、権限、記憶"
+        "companionSettingsHint": "覚えていること、性格、モデル、権限",
+        "group": "仲間に任せる · 話したことを覚えています",
+        "searchPlaceholder_one": "{{count}} 人の仲間を検索",
+        "searchPlaceholder_other": "{{count}} 人の仲間を検索",
+        "noMatch": "「{{query}}」に一致する仲間はいません",
+        "newBuddy": "新しい仲間…"
       },
       "nav": {
         "back": "戻る",
@@ -7681,7 +7688,7 @@
         "connected": "接続済み",
         "available": "ほかに接続できるアプリ",
         "choose": "チャットアプリを選ぶ",
-        "cindyReplies": "通常のタスク",
+        "cindyReplies": "新しいタスクを開く",
         "official": "公式ボット：{{status}}",
         "projects": "プロジェクトとモデル",
         "projectsHint": "チャットアプリやプラグインがプロジェクトでタスクを始めるときの、プロジェクトごとのモデルと権限",
@@ -10176,6 +10183,7 @@
         "integrity": "バックアップ検証に失敗",
         "storage": "空き容量と権限を確認してください",
         "identity": "ディレクトリの確認が必要",
+        "conflict": "未解決のマージ競合があります",
         "failed": "クリーンアップ未完了",
         "pending": "待機中"
       },
@@ -11156,7 +11164,7 @@
       "svnSelectFile": "ファイルを選んで差分を表示します。",
       "emptyDescGit": "現在の git worktree には staged / unstaged の変更がありません。",
       "filterEmptyTitle": "このフィルターに変更はありません",
-      "filterEmptyDesc": "現在のフィルターまたは設定で表示できる 変更はありません。",
+      "filterEmptyDesc": "現在のフィルターまたは設定で表示できる変更はありません。",
       "noSessionTitle": "セッションがありません",
       "noSessionDesc": "ローカルセッションを選択すると git worktree の変更を確認できます。",
       "loadingTitle": "変更を読み込み中",
@@ -15245,6 +15253,7 @@
         "removeFavorite": "お気に入りから削除",
         "favoriteConfig": "保存した設定",
         "recommended": "推奨",
+        "deviceCatalog": "{{device}} のモデルを表示しています",
         "recommendedConfig": "推奨設定",
         "customized": "カスタム済み",
         "reset": "推奨に戻す",
@@ -15915,7 +15924,6 @@
       "localGroupHint": "この PC のブランチ",
       "remoteOptionSub": "最新のマージ済みコードから新しく開始",
       "footerGuideCta": "ブランチと worktree の 30 秒ガイド",
-      "kbdSwitchHint": "↑↓ 移動",
       "guideTitle": "ブランチと worktree ガイド",
       "guideBranchTitle": "1.「ブランチ」とは？",
       "guideBranchDesc": "プロジェクトの並行ドラフトです。本流コードに影響を与えずに新機能や実験を進められます。",
@@ -18059,6 +18067,7 @@
         "title": "セッションをアーカイブ",
         "description": "このセッションをアーカイブしますか？アーカイブ後はリストから消えます。",
         "dirtyWorktreeWarning": "このタスクには未コミットのファイル変更があります。アーカイブ時には既定で変更が保存され、後からタスク内で復元できます。",
+        "unmergedWorktreeWarning": "このタスクには未解決の Git マージ競合があります。アーカイブ時は worktree ディレクトリを保持するため後から解決できます。未コミットの変更を破棄する場合は下のオプションを選択してください。",
         "discardChanges": "未コミットの変更を破棄",
         "discardWarning": "未コミットの変更と新しいファイルは復元できなくなります。",
         "discardAndArchive": "破棄してアーカイブ",
@@ -18325,7 +18334,32 @@
         "wake": "今すぐ戻す",
         "restore": "タスクを復元",
         "process": "処理済みにする（アーカイブ）",
-        "empty": "受信トレイは空です",
+        "cleared": {
+          "coffee": {
+            "title": "ぜんぶ片づきました",
+            "body": "未処理はもうありません。コーヒーでも飲んでひと息つきましょう。"
+          },
+          "sun": {
+            "title": "今日もおつかれさま",
+            "body": "あなたの対応が必要なものはすべて終わりました。少し外の空気を吸ってきましょう。"
+          },
+          "moon": {
+            "title": "ゆっくり休めます",
+            "body": "あなたを待っているタスクはありません。新しい結果はここに届きます。"
+          },
+          "sprout": {
+            "title": "すっきり",
+            "body": "深呼吸して、のびをして、少しだけ余白をつくりましょう。"
+          },
+          "armchair": {
+            "title": "受信トレイは空っぽ",
+            "body": "楽な姿勢でリラックスしてください。がんばった自分へのごほうびです。"
+          },
+          "music": {
+            "title": "ごほうびに一曲",
+            "body": "ひと区切りつきました。ヘッドホンをつけて楽しみましょう。"
+          }
+        },
         "snoozeFailed": "後で処理する時刻を保存できませんでした。接続を確認し、タスクがあるコンピューターを更新してください。",
         "hours": "{{count}} 時間後",
         "hours_one": "{{count}} 時間後",
@@ -18360,15 +18394,24 @@
           "automationFailedDesc": "直近の実行が失敗しました。設定とログを確認してください。",
           "automationMultiTitle_other": "{{count}} 件の自動化で異常が発生しています",
           "automationMultiDesc": "対象: {{names}}。",
+          "worktreeRecycleSingleTitle": "Worktree「{{name}}」のクリーンアップが一時停止しています",
+          "worktreeRecycleConflictDesc": "未解決の Git マージ競合のため自動クリーンアップを停止しました。競合を解決するかディレクトリを保持してください。",
+          "worktreeRecycleIdentityDesc": "自動クリーンアップを続行する前にディレクトリの確認が必要です。",
+          "worktreeRecycleStorageDesc": "ディスク容量または権限の問題により自動クリーンアップが停止しました。",
+          "worktreeRecycleIntegrityDesc": "バックアップの検証に失敗したため、ディレクトリをそのまま保持しました。",
+          "worktreeRecycleFailedDesc": "自動クリーンアップを完了できませんでした。ストレージ設定で再試行するかディレクトリを保持してください。",
+          "worktreeRecycleMultiTitle_other": "{{count}} 件の worktree クリーンアップが一時停止しています",
+          "worktreeRecycleMultiDesc": "対象: {{names}}。ストレージ設定で確認してください。",
           "actions": {
             "reconnect": "再接続",
             "openProviders": "プロバイダー設定を開く",
             "configureGitlab": "GitLab を設定",
             "openSettings": "設定を開く",
-            "inspectAutomation": "確認して修正",
+            "inspectAutomation": "表示",
             "viewAutomations": "自動化を見る",
             "connectGithub": "GitHub を接続",
-            "openGithubPlugin": "GitHub プラグインを開く"
+            "openGithubPlugin": "GitHub プラグインを開く",
+            "openWorktreeCleanup": "クリーンアップを管理"
           }
         }
       },
@@ -21037,6 +21080,7 @@
       "piStartupCloudFile": "クラウド上にのみある指示ファイルが Pi の起動を遅らせている可能性があります：{{path}}。Finder でこのファイルをダウンロードし、ローカルで利用できることを確認してから再試行してください。タイムアウトには別の原因がある可能性もあります。",
       "remoteEngineMissing": "リモートのコンピューターに利用できるエンジンがありません。そのコンピューターにエンジンをインストールし、Cindy を再起動してから再試行してください。",
       "remoteCapabilityUnavailable": "現在のサーバーまたはコンピューターは、この操作にまだ対応していません。",
+      "scheduleDesktopNotificationUnsupported": "このデバイスはまだデスクトップ通知に対応していません",
       "hostProfileInUseByDesktop": "このデータは単独で起動している Cindy デスクトップアプリが使用中です。アプリを終了してから、もう一度送信してください。",
       "hostProfileInUseByDesktopAtStart": "このデータは単独で起動している Cindy デスクトップアプリが使用中のため、Cindy バックグラウンドサービスは起動しませんでした。そのアプリを終了し、Cindy バックグラウンドサービスを再起動してから、この Cindy ウィンドウを開き直してください。",
       "hostProfileInUseByDesktopRetry": "このデータは単独で起動している Cindy デスクトップアプリが使用中のため、今は変更できません。アプリを終了してから、もう一度お試しください。",
@@ -24145,7 +24189,7 @@
     "turnSwitch": {
       "preflightUnavailable": "現在のソースが利用不可または上限のため、送信前に自動で切り替えました",
       "imageInput": "画像が含まれているため、画像対応ソースへ自動で切り替えました",
-      "cacheExpired": "キャッシュ有効期限が切れたため、ルート戦略でソースを再選択しました"
+      "cacheExpired": "しばらく間が空いたため、ルートに沿ってソースを選び直しました"
     }
   },
   "projectSettings": {
