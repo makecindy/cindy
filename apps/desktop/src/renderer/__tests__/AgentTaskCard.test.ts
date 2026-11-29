@@ -62,7 +62,7 @@ const { stopAgentTaskForMock, reportStopFailureMock, canManageMock } = vi.hoiste
   reportStopFailureMock: vi.fn(),
 }));
 vi.mock('@/lib/makerTransport', () => ({
-  isRemoteSessionSticky: () => false,
+  isRemoteSessionSticky: (sessionId: string) => sessionId === 'remote-session',
   getWorkflowProgressFor: getWorkflowProgressForMock,
   readBackgroundTaskOutputTailFor: vi.fn().mockResolvedValue({ ok: false, reason: 'unavailable' }),
 }));
@@ -419,7 +419,7 @@ describe('AgentTaskCard', () => {
       await Promise.resolve();
     });
     expect(stopAgentTaskForMock).toHaveBeenCalledWith('remote-session', 'bash-remote');
-    expect(reportStopFailureMock).toHaveBeenCalledWith(failure, expect.any(Function));
+    expect(reportStopFailureMock).toHaveBeenCalledWith(failure, expect.any(Function), true);
   });
 
   it.each(['cc', 'codex'] as const)(

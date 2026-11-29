@@ -1399,7 +1399,7 @@ import {
   type ReviewFailureReason,
 } from './reviewStartHandler.js';
 import { registerStopAgentTaskHandler } from './stopAgentTaskHandler.js';
-import { createPiSubagentControl } from './piSubagentControl.desktop.js';
+import { createPiSubagentControl } from './piSubagentControlCore.js';
 import { registerStopSessionBackgroundTasksHandler } from './stopSessionBackgroundTasksHandler.js';
 import { registerProviderHandlers } from './providerHandlers.js';
 import { readModelImageInputOverride, writeModelImageInputOverride } from '../maker-host/model-catalog-override-store.js';

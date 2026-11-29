@@ -268,6 +268,7 @@ describe('account provider readiness wiring', () => {
   it('delegates both Subagent control entries to the shared owner-checked service', () => {
     // Detailed ownership and account-switch behavior is exercised through the
     // shared control service in stopAgentTaskHandler.test.ts.
+    expect(makerIpcSource).toContain("from './piSubagentControlCore.js'");
     expect(makerIpcSource).toContain('const piSubagentControl = createPiSubagentControl({');
     expect(makerIpcSource).toContain('return piSubagentControl.control(input)');
     expect(makerIpcSource).toContain('stopDetachedTask: piSubagentControl.stopDetachedTask');

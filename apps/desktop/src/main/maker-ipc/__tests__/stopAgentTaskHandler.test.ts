@@ -4,7 +4,7 @@ import { piSubagentRuntimeOwnerId, type PiSubagentRunStatus } from '@cindy/maker
 import { createIpcError } from '../../../shared/ipc-errors';
 import { MAKER_INVOKE } from '../channels';
 import { registerStopAgentTaskHandler } from '../stopAgentTaskHandler';
-import { createPiSubagentControl } from '../piSubagentControl.desktop';
+import { createPiSubagentControl } from '../piSubagentControlCore';
 import { IpcHarness } from './helpers/ipcHarness';
 
 describe('stop agent task IPC handler', () => {

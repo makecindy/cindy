@@ -93,7 +93,7 @@ export interface SubagentDetailViewProps {
     action: SubagentControlIntent,
     message: string,
     childId?: string,
-  ) => Promise<boolean>;
+  ) => Promise<'ok' | 'upgrade' | 'failed'>;
 }
 
 function LegacyDetailView({
@@ -286,7 +286,7 @@ function PiDurableDetailView({
   const [controlBusy, setControlBusy] = useState(false);
   const [stoppingVoice, setStoppingVoice] = useState(false);
   const [dragOverSend, setDragOverSend] = useState(false);
-  const [controlError, setControlError] = useState(false);
+  const [controlError, setControlError] = useState<'upgrade' | 'failed' | null>(null);
   const [technicalOpen, setTechnicalOpen] = useState(false);
   const controlInputRef = useRef<HTMLTextAreaElement | null>(null);
   const sendButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -421,10 +421,10 @@ function PiDurableDetailView({
     const message = nextMessage.trim();
     if (!message) return;
     setControlBusy(true);
-    setControlError(false);
-    void onControl(detail, action, message, selectedChild?.id).then((ok) => {
-      if (ok) setControlDrafts((current) => ({ ...current, [controlDraftKey]: '' }));
-      else setControlError(true);
+    setControlError(null);
+    void onControl(detail, action, message, selectedChild?.id).then((result) => {
+      if (result === 'ok') setControlDrafts((current) => ({ ...current, [controlDraftKey]: '' }));
+      else setControlError(result);
     }).finally(() => setControlBusy(false));
   };
   const displayedStatus = selectedChild
@@ -795,7 +795,9 @@ function PiDurableDetailView({
             </div>
             <FieldVoiceInputNotice {...controlVoice.noticeProps} />
             {controlError ? (
-              <ErrorNotice role="alert" message={t('rightSidebar.subagents.controlFailed')} />
+              <ErrorNotice role="alert" message={controlError === 'upgrade'
+                ? t('commands.toast.remoteUnsupported', { appName: 'Cindy' })
+                : t('rightSidebar.subagents.controlFailed')} />
             ) : null}
           </div>
         </div>

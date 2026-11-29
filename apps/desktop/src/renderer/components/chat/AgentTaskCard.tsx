@@ -427,7 +427,7 @@ export function AgentTaskCard({
     void stopBackgroundTask(sessionId, update.taskId)
       .catch((error: unknown) => {
         // 失败时卡片仍显示 running,用户可重试;只有远程电脑版本过旧时提示升级。
-        reportBackgroundTaskStopFailure(error, t);
+        reportBackgroundTaskStopFailure(error, t, isRemoteSessionSticky(sessionId));
       })
       .finally(() => setStopping(false));
   }, [sessionId, update?.taskId, t]);

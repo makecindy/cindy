@@ -56,6 +56,9 @@ vi.mock('@/components/chat/AssistantMessage', () => ({
 
 import { SubagentsBody } from '../SubagentsBody';
 import { prefillErrorDiagnosisDraft } from '@/lib/errorDiagnosisPrompt';
+import { toast } from '@/lib/toast';
+
+vi.mock('@/lib/toast', () => ({ toast: { warning: vi.fn() } }));
 
 vi.mock('@/lib/errorDiagnosisPrompt', () => ({
   buildErrorDiagnosisPrompt: (_t: unknown, url: string, source: { details: string }) => `${url}\n${source.details}`,
@@ -2069,6 +2072,56 @@ describe('SubagentsBody', () => {
     });
     expect(stopAgentTask).not.toHaveBeenCalled();
   });
+
+  /*
+   * Production entry: the real panel sends to a pre-S1 Host over Device Link.
+   * The old channel refusal used to become a generic failure (control) or
+   * disappear (stop); the run must remain running and the stop retryable.
+   * Minimal input: one remote running Pi run and one unsupported write.
+   * Tier: renderer integration, with the production panel and transport stub.
+   */
+  it.each(['CHANNEL_NOT_ALLOWED', 'DEVICE_LINK_CHANNEL_NOT_ALLOWED', 'UNSUPPORTED_CAPABILITY'])(
+    'explains old Host Pi control refusal (%s) without clearing the draft', async code => {
+      currentDetail = { ...detail('still running'),
+        capabilities: { ...detail('unused').capabilities, viewFullTranscript: true, steer: true, stop: true } };
+      deviceInvoke.mockImplementation(async (_deviceId, channel) => {
+        if (channel === 'maker:pi-subagent:control') throw new Error(`[${code}] unavailable`);
+        return defaultDeviceInvoke(_deviceId, channel);
+      });
+      render(<SubagentsBody state={{ selectedRunId: 'run-1', selectedProvider: 'pi' }} ctx={{
+        tabId: 'tab-1', sessionId: 'session-1', workdir: '/workspace', remoteHostId: null,
+        deviceLinkDeviceId: 'device-1', patchState: vi.fn(), onVisibilityChange: vi.fn(),
+        setCloseInterceptor: vi.fn(() => () => undefined),
+      }} />);
+      const input = await screen.findByPlaceholderText('rightSidebar.subagents.composerPlaceholders.runningWithSteer');
+      fireEvent.change(input, { target: { value: 'keep this draft' } });
+      fireEvent.click(screen.getByLabelText('rightSidebar.subagents.controlActions.follow_up'));
+      expect((await screen.findByRole('alert')).textContent).toContain('commands.toast.remoteUnsupported');
+      expect((input as HTMLTextAreaElement).value).toBe('keep this draft');
+      expect(screen.getByText(/chat.agentTask.status.running · Pi/)).toBeTruthy();
+    },
+  );
+
+  it.each(['CHANNEL_NOT_ALLOWED', 'DEVICE_LINK_CHANNEL_NOT_ALLOWED', 'UNSUPPORTED_CAPABILITY'])(
+    'explains old Host Pi stop refusal (%s) and keeps the run retryable', async code => {
+      currentDetail = { ...detail('still running'),
+        capabilities: { ...detail('unused').capabilities, viewFullTranscript: true, stop: true } };
+      deviceInvoke.mockImplementation(async (_deviceId, channel) => {
+        if (channel === 'maker:pi-subagent:control') throw new Error(`[${code}] unavailable`);
+        return defaultDeviceInvoke(_deviceId, channel);
+      });
+      render(<SubagentsBody state={{ selectedRunId: 'run-1', selectedProvider: 'pi' }} ctx={{
+        tabId: 'tab-1', sessionId: 'session-1', workdir: '/workspace', remoteHostId: null,
+        deviceLinkDeviceId: 'device-1', patchState: vi.fn(), onVisibilityChange: vi.fn(),
+        setCloseInterceptor: vi.fn(() => () => undefined),
+      }} />);
+      await screen.findByText('still running');
+      fireEvent.click(screen.getByLabelText('chat.agentTask.stop'));
+      await waitFor(() => expect(toast.warning).toHaveBeenCalledWith('chat.backgroundActivity.remoteStopUnsupported'));
+      expect(screen.getByText(/chat.agentTask.status.running · Pi/)).toBeTruthy();
+      await waitFor(() => expect((screen.getByLabelText('chat.agentTask.stop') as HTMLButtonElement).disabled).toBe(false));
+    },
+  );
 
   it('removes stale list and detail content after a session boundary invalidation', async () => {
     render(
