@@ -15392,7 +15392,7 @@
           },
           "auto": {
             "label": "Automatische Prüfung",
-            "description": "Der Agent entscheidet, was eine Bestätigung braucht; seine Anfragen bestätigst du."
+            "description": "Der Agent entscheidet, was geprüft wird, und ein KI-Modell genehmigt seine Berechtigungsanfragen; bei Bedarf bestätigst du."
           },
           "plan": {
             "label": "Planmodus",
@@ -23914,6 +23914,8 @@
     "verifyAccountAria": "{{name}} im Browser bestätigen",
     "verifyAccountDetail": "Der Dienst verlangt, dieses Konto im Browser zu bestätigen, bevor es genutzt werden kann. Das Kontingent erscheint, sobald du fertig bist und zurückkehrst.",
     "loginIdentityMismatch": "Du hast dich mit einem anderen Konto angemeldet. Melde dich erneut mit dem Konto in dieser Zeile an.",
+    "loginSignedInAs": "Angemeldetes Konto stimmt nicht überein · aktuell {{identity}}",
+    "loginSignedInElsewhere": "Die Befehlszeile ist noch mit einem anderen Konto angemeldet, daher wechselt eine erneute Anmeldung das Konto nicht. Melde dich zuerst in der Befehlszeile ab und wähle dann „Erneut anmelden“. Ein separat hinzugefügtes Konto entfernst du und fügst es erneut hinzu.",
     "unassigned": "Konto nicht zugewiesen",
     "boundUnavailable": "Konto nicht verfügbar",
     "providerManagedAuth": "Der aktuelle Codex-Anbieter stellt keine ChatGPT-Kontoinformationen bereit. Wähle beim Hinzufügen des Anbieters „$t(subscriptionAccounts.signIn.anotherAccount)“, um einen separaten Ordner zu verwenden.",
