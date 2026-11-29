@@ -178,6 +178,7 @@ import { executeConversationSearch } from '../../desktop/src/main/localDb/ipc/se
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from '../../desktop/src/main/device-link/broadcast-tap.js';
 import { createInputQueue } from './agent/input-queue.mjs';
 import { createHostScheduler } from './agent/scheduler.js';
+import { createHostSchedulerScriptBroker } from './agent/scheduler-script-broker.js';
 import { createHostSessionActivity } from './agent/session-activity.ts';
 import { readClaudeIdleMinutesFrom } from '../../desktop/src/main/maker-host/claudeIdleReleaseSettingsCore.js';
 import { createHostAgentHandoffPending } from './agent/handoff-pending.ts';
@@ -1597,6 +1598,13 @@ const inputQueue = createInputQueue({
 });
 const hostScheduler = createHostScheduler({
   profileHold: inputQueue.profileHoldReason,
+  restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend,
+  scriptBroker: createHostSchedulerScriptBroker({
+    plugins: () => plugins,
+    restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend,
+    listProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
+  }),
+  modelGroupStart: hostModelGroups.sessionStart,
   quietArchive: {
     lastUserActionAt: id => inputQueue.schedulerQueue().getLastUserActionAt(id),
     isBusy: id => inputQueue.schedulerQueue().isSessionBusy(id),
