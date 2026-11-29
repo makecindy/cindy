@@ -186,18 +186,19 @@ function normalizeLayout(raw: unknown, model: WorkLouderModel): WorkLouderCodexL
     }
   }
   const analogStick = Object.fromEntries(
-    WORKLOUDER_CODEX_ANALOG_DIRECTIONS.map((direction) => [
-      direction,
-      rawAnalog[direction] === null
-        ? null
-        : (normalizeAction(rawAnalog[direction]) ?? defaults.analogStick[direction]),
-    ]),
+    WORKLOUDER_CODEX_ANALOG_DIRECTIONS.map((direction) => {
+      if (rawAnalog[direction] === null) return [direction, null];
+      const normalized = normalizeAction(rawAnalog[direction]);
+      if (normalized?.type === 'bot') return [direction, null];
+      return [direction, normalized ?? defaults.analogStick[direction]];
+    }),
   ) as WorkLouderCodexLayout['analogStick'];
   const encoder = Object.fromEntries(
-    (['left', 'right', 'click', 'longPress'] as const).map((action) => [
-      action,
-      rawEncoder[action] === null ? null : normalizeAction(rawEncoder[action]),
-    ]),
+    (['left', 'right', 'click', 'longPress'] as const).map((action) => {
+      if (rawEncoder[action] === null) return [action, null];
+      const normalized = normalizeAction(rawEncoder[action]);
+      return [action, normalized?.type === 'bot' ? null : normalized];
+    }),
   ) as WorkLouderCodexLayout['encoder'];
   return {
     version: 1,

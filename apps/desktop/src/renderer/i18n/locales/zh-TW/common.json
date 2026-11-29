@@ -8174,7 +8174,7 @@
           "keycaps": "鍵帽",
           "skills": "技能",
           "voice": "語音輸入",
-          "openBotDescription": "按下這顆按鍵，直接開啟所選夥伴的主對話。",
+          "openBotDescription": "直接開啟所選夥伴的主對話。",
           "chooseBot": "選擇夥伴",
           "botGroups": {
             "local": "這台電腦",
@@ -8566,7 +8566,8 @@
           "voiceDescription": "按住進行語音輸入，鬆開結束。",
           "commands": "命令",
           "skills": "技能",
-          "choose": "選擇功能"
+          "choose": "選擇功能",
+          "botUnavailableNotice": "原夥伴已無法使用，請選擇其他夥伴，或將功能改為其他操作。"
         },
         "errors": {
           "load": "無法讀取手把設定",

@@ -310,7 +310,7 @@ export function XboxGamepadSettings({ family, onBack }: { family: GamepadFamily;
         name: resolved.label ?? t('settings.shortcuts.workLouderCodex.actions.botUnavailable'),
         description:
           resolved.status === 'unavailable'
-            ? t('settings.shortcuts.workLouderCodex.actions.botUnavailableNotice')
+            ? t('settings.shortcuts.xboxGamepad.actions.botUnavailableNotice')
             : resolved.status === 'paused'
               ? t('settings.shortcuts.workLouderCodex.actions.botPausedNotice')
               : t('settings.shortcuts.workLouderCodex.actions.openBotDescription'),
@@ -692,7 +692,11 @@ function GamepadButtonBindingEditor({
               />
             }
           />
-          <InputDeviceBotStatusNotice botTarget={botTarget} catalog={catalog} />
+          <InputDeviceBotStatusNotice
+            botTarget={botTarget}
+            catalog={catalog}
+            unavailableText={t('settings.shortcuts.xboxGamepad.actions.botUnavailableNotice')}
+          />
         </>
       ) : null}
     </>

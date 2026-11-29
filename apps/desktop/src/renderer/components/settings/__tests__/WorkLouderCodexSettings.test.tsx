@@ -173,6 +173,10 @@ vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceList: () => mocks.devices,
 }));
 
+import {
+  buildWorkLouderBotCatalog,
+  resolveWorkLouderBotBinding,
+} from '../WorkLouderCodexActionSelect';
 import { WorkLouderCodexEntry, WorkLouderCodexSettings } from '../WorkLouderCodexSettings';
 
 async function chooseSelectOption(
@@ -1129,5 +1133,133 @@ describe('WorkLouderCodexSettings', () => {
         name: 'settings.shortcuts.workLouderCodex.actions.choose',
       }),
     ).toBeNull();
+  });
+
+  it('places hidden remote buddies in the Hidden group as available, avoids duplicate device descriptions, and sorts multiple pinned buddies by activity', () => {
+    const t = (key: string) => key;
+    const catalog = buildWorkLouderBotCatalog({
+      profiles: [
+        {
+          id: 'pin-older-active',
+          name: 'PinOlderActive',
+          enabled: true,
+          status: 'active',
+          pinnedAt: 900,
+          lastMessageAt: 100,
+          createdAt: 1,
+          sessions: [],
+        } as never,
+        {
+          id: 'pin-more-active',
+          name: 'PinMoreActive',
+          enabled: true,
+          status: 'active',
+          pinnedAt: 500,
+          lastMessageAt: 400,
+          createdAt: 2,
+          sessions: [],
+        } as never,
+      ],
+      loadState: 'ready',
+      remoteBots: [
+        {
+          id: 'remote-visible',
+          deviceId: 'mac-studio',
+          deviceName: 'Mac Studio',
+          name: 'VisiblePal',
+          avatar: 'bot',
+          avatarColor: '#000',
+          description: '',
+          preview: '',
+          activityAt: 300,
+          sessionId: null,
+          online: true,
+          connectionKnown: true,
+        },
+        {
+          id: 'remote-hidden',
+          deviceId: 'mac-studio',
+          deviceName: 'Mac Studio',
+          name: 'HiddenPal',
+          avatar: 'bot',
+          avatarColor: '#000',
+          description: '',
+          preview: '',
+          activityAt: 200,
+          sessionId: null,
+          online: false,
+          connectionKnown: true,
+        },
+      ],
+      cloud: {
+        enabled: false,
+        selfDeviceId: null,
+        actors: [],
+      } as never,
+      devices: [{ deviceId: 'mac-studio', name: 'Mac Studio' }],
+      hiddenRemoteKeys: new Set(['mac-studio:remote-hidden']),
+      revokedDeviceIds: new Set(),
+      t: t as never,
+    });
+
+    // Multiple pinned buddies sort by activity (matching sidebar sortBotRoster), not pinnedAt order.
+    expect(catalog.localVisible.map((entry) => entry.target.botId)).toEqual([
+      'pin-more-active',
+      'pin-older-active',
+    ]);
+    // Online remote buddy omits redundant second-line device description.
+    expect(catalog.remoteVisible).toHaveLength(1);
+    expect(catalog.remoteVisible[0]?.label).toBe('VisiblePal · Mac Studio');
+    expect(catalog.remoteVisible[0]?.description).toBeUndefined();
+    // Hidden remote buddy stays selectable in the Hidden group and resolves as available (not unavailable).
+    expect(catalog.remoteHidden).toHaveLength(1);
+    expect(catalog.remoteHidden[0]?.label).toBe('HiddenPal · Mac Studio');
+    expect(catalog.remoteHidden[0]?.description).toBe(
+      'settings.shortcuts.workLouderCodex.actions.botOffline',
+    );
+    const resolvedHidden = resolveWorkLouderBotBinding(
+      { botId: 'remote-hidden', deviceId: 'mac-studio' },
+      catalog,
+      t as never,
+    );
+    expect(resolvedHidden.status).toBe('available');
+    expect(resolvedHidden.selectable).toBe(true);
+    expect(resolvedHidden.label).toBe('HiddenPal · Mac Studio');
+  });
+
+  it('omits bot options from Work Louder analogStick and encoder editors even if raw layout contains a bot', () => {
+    const layout = createWorkLouderCodexDefaultSettings().layout;
+    layout.analogStick.up = { type: 'bot', botId: 'bad-stick-bot' };
+    layout.encoderMode = 'custom';
+    layout.encoder.click = { type: 'bot', botId: 'bad-encoder-bot' };
+    mocks.layout = layout;
+    render(<WorkLouderCodexSettings onBack={vi.fn()} />);
+
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: /settings\.shortcuts\.workLouderCodex\.layout\.keyboard\.analogStick/,
+      }),
+    );
+    const stickCombos = screen.getAllByRole('combobox', {
+      name: 'settings.shortcuts.workLouderCodex.actions.choose',
+    });
+    expect(stickCombos[0]?.textContent).toBe('settings.shortcuts.workLouderCodex.actions.none');
+    fireEvent.click(
+      screen.getByRole('button', { name: 'settings.shortcuts.workLouderCodex.layout.editor.done' }),
+    );
+
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: /settings\.shortcuts\.workLouderCodex\.layout\.keyboard\.encoder/,
+      }),
+    );
+    const encoderCombos = screen.getAllByRole('combobox', {
+      name: 'settings.shortcuts.workLouderCodex.actions.choose',
+    });
+    expect(
+      encoderCombos.some((combo) =>
+        combo.textContent?.includes('settings.shortcuts.workLouderCodex.actions.botUnavailable'),
+      ),
+    ).toBe(false);
   });
 });

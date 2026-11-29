@@ -8174,7 +8174,7 @@
           "keycaps": "キーキャップ",
           "skills": "スキル",
           "voice": "音声入力",
-          "openBotDescription": "このキーを押すと、選んだ仲間とのメイン会話を直接開きます。",
+          "openBotDescription": "選んだ仲間とのメイン会話を直接開きます。",
           "chooseBot": "仲間を選択",
           "botGroups": {
             "local": "このコンピュータ",
@@ -8566,7 +8566,8 @@
           "voiceDescription": "押している間は音声入力し、離すと終了します。",
           "commands": "コマンド",
           "skills": "スキル",
-          "choose": "機能を選択"
+          "choose": "機能を選択",
+          "botUnavailableNotice": "この仲間は利用できません。別の仲間を選ぶか、別の機能に変更してください。"
         },
         "errors": {
           "load": "コントローラー設定を読み込めませんでした",

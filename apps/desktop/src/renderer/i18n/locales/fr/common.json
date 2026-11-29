@@ -8289,7 +8289,7 @@
           "keycaps": "Keycaps",
           "skills": "Skills",
           "voice": "Saisie vocale",
-          "openBotDescription": "Appuyez sur cette touche pour ouvrir directement la conversation principale de l'ami sélectionné.",
+          "openBotDescription": "Ouvre directement la conversation principale de l’ami sélectionné.",
           "chooseBot": "Choisir un ami",
           "botGroups": {
             "local": "Cet ordinateur",
@@ -8681,7 +8681,8 @@
           "voiceDescription": "Maintenez pour la saisie vocale, relâchez pour arrêter.",
           "commands": "Commandes",
           "skills": "Skills",
-          "choose": "Choisir une action"
+          "choose": "Choisir une action",
+          "botUnavailableNotice": "Cet ami est indisponible. Choisissez un autre ami ou sélectionnez une autre action."
         },
         "errors": {
           "load": "Impossible de charger les paramètres de la manette",

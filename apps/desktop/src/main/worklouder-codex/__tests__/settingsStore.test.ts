@@ -389,4 +389,36 @@ describe('Work Louder Codex settings store', () => {
     );
     expect(next.layout.slots.ACT10.action).toEqual({ type: 'voice' });
   });
+
+  it('strips bot actions from analogStick and encoder during normalization while keeping slot bot actions', () => {
+    const next = __testing.normalize(
+      {
+        layout: {
+          version: 1,
+          slots: {
+            ACT06: { keycapId: 'EMPT1', action: { type: 'bot', botId: 'bot-slot' } },
+          },
+          analogStick: {
+            up: { type: 'bot', botId: 'bot-stick' },
+            left: { type: 'command', commandId: 'toggleSidebar' },
+          },
+          encoder: {
+            left: { type: 'bot', botId: 'bot-enc-left' },
+            right: { type: 'bot', botId: 'bot-enc-right' },
+            click: { type: 'bot', botId: 'bot-enc-click' },
+            longPress: { type: 'command', commandId: 'settings' },
+          },
+          encoderMode: 'custom',
+        },
+      },
+      'codex-micro',
+    );
+    expect(next.layout.slots.ACT06.action).toEqual({ type: 'bot', botId: 'bot-slot' });
+    expect(next.layout.analogStick.up).toBeNull();
+    expect(next.layout.analogStick.left).toEqual({ type: 'command', commandId: 'toggleSidebar' });
+    expect(next.layout.encoder.left).toBeNull();
+    expect(next.layout.encoder.right).toBeNull();
+    expect(next.layout.encoder.click).toBeNull();
+    expect(next.layout.encoder.longPress).toEqual({ type: 'command', commandId: 'settings' });
+  });
 });

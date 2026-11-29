@@ -170,19 +170,25 @@ function parseLayout(value: unknown): WorkLouderCodexLayout {
   const analogRecord = requireRecord(record.analogStick, 'analogStick must be an object');
   rejectUnknownKeys(analogRecord, WORKLOUDER_CODEX_ANALOG_DIRECTIONS, 'analogStick direction');
   const analogStick = Object.fromEntries(
-    WORKLOUDER_CODEX_ANALOG_DIRECTIONS.map((direction) => [
-      direction,
-      parseAction(analogRecord[direction] ?? null, true),
-    ]),
+    WORKLOUDER_CODEX_ANALOG_DIRECTIONS.map((direction) => {
+      const action = parseAction(analogRecord[direction] ?? null, true);
+      if (action?.type === 'bot') {
+        throwIpcError('INVALID_PARAMS', `analogStick ${direction} cannot use bot`);
+      }
+      return [direction, action];
+    }),
   ) as WorkLouderCodexLayout['analogStick'];
 
   const encoderRecord = requireRecord(record.encoder, 'encoder must be an object');
   rejectUnknownKeys(encoderRecord, WORKLOUDER_CODEX_ENCODER_ACTIONS, 'encoder action');
   const encoder = Object.fromEntries(
-    WORKLOUDER_CODEX_ENCODER_ACTIONS.map((action) => [
-      action,
-      parseAction(encoderRecord[action] ?? null, true),
-    ]),
+    WORKLOUDER_CODEX_ENCODER_ACTIONS.map((gesture) => {
+      const action = parseAction(encoderRecord[gesture] ?? null, true);
+      if (action?.type === 'bot') {
+        throwIpcError('INVALID_PARAMS', `encoder ${gesture} cannot use bot`);
+      }
+      return [gesture, action];
+    }),
   ) as WorkLouderCodexLayout['encoder'];
 
   if (!isWorkLouderCodexEncoderMode(record.encoderMode)) {

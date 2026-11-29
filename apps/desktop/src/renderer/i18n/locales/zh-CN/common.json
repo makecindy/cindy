@@ -8168,7 +8168,7 @@
           "keycaps": "键帽",
           "skills": "技能",
           "voice": "语音输入",
-          "openBotDescription": "按下这颗按键，直接打开所选伙伴的主对话。",
+          "openBotDescription": "直接打开所选伙伴的主对话。",
           "chooseBot": "选择伙伴",
           "botGroups": {
             "local": "这台电脑",
@@ -8566,7 +8566,8 @@
           "voiceDescription": "按住进行语音输入，松开结束。",
           "commands": "命令",
           "skills": "技能",
-          "choose": "选择功能"
+          "choose": "选择功能",
+          "botUnavailableNotice": "原伙伴已不可用，请选择其他伙伴，或将功能改为其他操作。"
         },
         "errors": {
           "load": "无法读取手柄设置",

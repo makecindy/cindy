@@ -571,7 +571,14 @@ export function WorkLouderCodexKeycapPicker({
               </Dialog.Description>
             </div>
           </div>
-          {header ? <div className="px-6 pb-2">{header}</div> : null}
+          {header ? (
+            <div className={cn('px-6', showKeycapLibrary ? 'pb-2' : 'pb-0')}>
+              {header}
+              {!showKeycapLibrary ? (
+                <div className="h-px bg-[var(--settings-theme-card-border)]" aria-hidden="true" />
+              ) : null}
+            </div>
+          ) : null}
           {showKeycapLibrary ? (
             <>
               <div className="px-6 pb-4 pt-2">

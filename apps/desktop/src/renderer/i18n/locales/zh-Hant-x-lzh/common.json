@@ -8174,7 +8174,7 @@
           "keycaps": "鍵帽",
           "skills": "技藝",
           "voice": "聲入",
-          "openBotDescription": "按此鍵，直啟所選同伴之主談。",
+          "openBotDescription": "直啟所選同伴之主談。",
           "chooseBot": "擇同伴",
           "botGroups": {
             "local": "此機",
@@ -8566,7 +8566,8 @@
           "voiceDescription": "按住以聲入，鬆手即止。",
           "commands": "令",
           "skills": "技藝",
-          "choose": "擇其功"
+          "choose": "擇其功",
+          "botUnavailableNotice": "原同伴已不可用，另擇他位，或改設他用。"
         },
         "errors": {
           "load": "手把之設讀取未成",

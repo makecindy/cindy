@@ -43,6 +43,36 @@ export const WORKLOUDER_DEVICES: Record<WorkLouderModel, InputDeviceDescriptor> 
   'creator-micro-2': WORKLOUDER_CREATOR_MICRO_2_DEVICE,
 };
 
+export type WorkLouderControlKind =
+  | 'programmable-key'
+  | 'analog-stick-direction'
+  | 'encoder-gesture';
+
+export interface WorkLouderControlCapability {
+  kind: WorkLouderControlKind;
+  supportsBot: boolean;
+  supportsVoice: boolean;
+}
+
+/**
+ * Explicit capability boundary for Work Louder controls.
+ * Only discrete programmable physical keys (including 2U merged keys) support
+ * "Open buddy" (`bot`) and hold-to-talk voice; analog stick tilt directions
+ * and encoder turns/gestures intentionally forbid `bot`.
+ */
+export const WORKLOUDER_CONTROL_CAPABILITIES: Record<
+  WorkLouderControlKind,
+  WorkLouderControlCapability
+> = {
+  'programmable-key': { kind: 'programmable-key', supportsBot: true, supportsVoice: true },
+  'analog-stick-direction': {
+    kind: 'analog-stick-direction',
+    supportsBot: false,
+    supportsVoice: false,
+  },
+  'encoder-gesture': { kind: 'encoder-gesture', supportsBot: false, supportsVoice: false },
+};
+
 export function isWorkLouderModel(value: unknown): value is WorkLouderModel {
   return typeof value === 'string' && (WORKLOUDER_MODELS as readonly string[]).includes(value);
 }

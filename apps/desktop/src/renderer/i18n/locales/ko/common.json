@@ -8174,7 +8174,7 @@
           "keycaps": "키캡",
           "skills": "스킬",
           "voice": "음성 입력",
-          "openBotDescription": "이 키를 누르면 선택한 동반자의 메인 대화를 바로 엽니다.",
+          "openBotDescription": "선택한 동반자의 메인 대화를 바로 엽니다.",
           "chooseBot": "동반자 선택",
           "botGroups": {
             "local": "이 컴퓨터",
@@ -8566,7 +8566,8 @@
           "voiceDescription": "누르고 있는 동안 음성 입력하고, 떼면 끝납니다.",
           "commands": "명령",
           "skills": "스킬",
-          "choose": "기능 선택"
+          "choose": "기능 선택",
+          "botUnavailableNotice": "이 동반자를 사용할 수 없습니다. 다른 동반자를 선택하거나 다른 기능으로 바꾸세요."
         },
         "errors": {
           "load": "컨트롤러 설정을 불러올 수 없습니다",

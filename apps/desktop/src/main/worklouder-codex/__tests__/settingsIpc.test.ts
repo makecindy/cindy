@@ -323,6 +323,32 @@ describe('Work Louder Codex settings IPC business body', () => {
     expect(openInputMonitoringSettings).toHaveBeenCalledOnce();
   });
 
+  it('rejects bot actions on analogStick directions and encoder gestures', () => {
+    const { ipc, writeSettings } = makeIpc();
+    const analogBot = {
+      ...DEFAULT_SETTINGS.layout,
+      analogStick: {
+        ...DEFAULT_SETTINGS.layout.analogStick,
+        up: { type: 'bot' as const, botId: 'bot-1' },
+      },
+    };
+    expect(() => ipc.set(EVENT, 'codex-micro', { layout: analogBot })).toThrow('[INVALID_PARAMS]');
+
+    for (const gesture of ['left', 'right', 'click', 'longPress'] as const) {
+      const encoderBot = {
+        ...DEFAULT_SETTINGS.layout,
+        encoder: {
+          ...DEFAULT_SETTINGS.layout.encoder,
+          [gesture]: { type: 'bot' as const, botId: 'bot-1' },
+        },
+      };
+      expect(() => ipc.set(EVENT, 'creator-micro-2', { layout: encoderBot })).toThrow(
+        '[INVALID_PARAMS]',
+      );
+    }
+    expect(writeSettings).not.toHaveBeenCalled();
+  });
+
   it('converts persistence failures to INTERNAL without leaking file paths', () => {
     const { ipc, applySettings } = makeIpc({ writeThrows: true });
     let caught: Error | null = null;

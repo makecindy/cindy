@@ -1744,4 +1744,51 @@ describe('WorkLouderCodexLightingController', () => {
       sessionId: 'task-6',
     });
   });
+
+  it('never dispatches bot actions from analogStick or encoder even on an injected layout', async () => {
+    const hidRef: { current: ((event: { key: string; act: number }) => void) | null } = {
+      current: null,
+    };
+    const joystickRef: { current: ((event: { angle: number; distance: number }) => void) | null } = {
+      current: null,
+    };
+    const dispatch = vi.fn();
+    const sink = {
+      update: vi.fn(),
+      setAgentKeyPressHandler: vi.fn(),
+      setDeviceActivityHandler: vi.fn(),
+      setConnectionStatusHandler: vi.fn(),
+      setHidInputHandler: vi.fn((handler: typeof hidRef.current) => {
+        hidRef.current = handler;
+      }),
+      setJoystickInputHandler: vi.fn((handler: typeof joystickRef.current) => {
+        joystickRef.current = handler;
+      }),
+      dispose: vi.fn(async () => undefined),
+    };
+    const layout = createWorkLouderCodexDefaultSettings().layout;
+    layout.analogStick.right = { type: 'bot', botId: 'forbidden-stick' };
+    layout.encoderMode = 'custom';
+    layout.encoder.right = { type: 'bot', botId: 'forbidden-cw' };
+    layout.encoder.left = { type: 'bot', botId: 'forbidden-ccw' };
+    layout.encoder.click = { type: 'bot', botId: 'forbidden-click' };
+
+    const controller = new WorkLouderCodexLightingController(sink, vi.fn(), undefined, dispatch);
+    controller.applySettings(settings({ deviceEnabled: true, layout }));
+    controller.start();
+    await controller.resumeTaskSlots();
+
+    joystickRef.current?.({ angle: 0, distance: 1 });
+    hidRef.current?.({ key: 'ENC_CW', act: 2 });
+    hidRef.current?.({ key: 'ENC_CC', act: 2 });
+    hidRef.current?.({ key: 'ENC', act: 1 });
+    hidRef.current?.({ key: 'ENC', act: 0 });
+
+    expect(dispatch).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'bot' }),
+      expect.anything(),
+    );
+    expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'bot' }));
+    await controller.dispose();
+  });
 });

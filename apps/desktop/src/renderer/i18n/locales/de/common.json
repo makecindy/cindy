@@ -8217,7 +8217,7 @@
           "keycaps": "Tastenkappen",
           "skills": "Skills",
           "voice": "Spracheingabe",
-          "openBotDescription": "Drücke diese Taste, um den Hauptchat des ausgewählten Freundes direkt zu öffnen.",
+          "openBotDescription": "Öffnet direkt den Hauptchat des ausgewählten Freundes.",
           "chooseBot": "Freund wählen",
           "botGroups": {
             "local": "Dieser Computer",
@@ -8609,7 +8609,8 @@
           "voiceDescription": "Für Spracheingabe gedrückt halten, zum Beenden loslassen.",
           "commands": "Befehle",
           "skills": "Skills",
-          "choose": "Aktion auswählen"
+          "choose": "Aktion auswählen",
+          "botUnavailableNotice": "Dieser Freund ist nicht verfügbar. Wähle einen anderen Freund oder eine andere Aktion."
         },
         "errors": {
           "load": "Controller-Einstellungen konnten nicht geladen werden",

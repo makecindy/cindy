@@ -68,6 +68,7 @@ import {
   WORKLOUDER_CODEX_ENCODER_MODES,
   WORKLOUDER_CODEX_KEYCAP_ACTIONS,
   WORKLOUDER_CODEX_KEYCAP_IDS,
+  WORKLOUDER_CONTROL_CAPABILITIES,
   WORKLOUDER_CREATOR_PROGRAMMABLE_KEYS,
   canonicalizeWorkLouderCodexKeycapId,
   cloneWorkLouderCodexLayout,
@@ -931,6 +932,7 @@ export function WorkLouderCodexSettings({
                             emptyLabel={t('settings.shortcuts.workLouderCodex.agentKeys.newTask')}
                             allowTasks
                             allowKeycaps
+                            allowBot={WORKLOUDER_CONTROL_CAPABILITIES['programmable-key'].supportsBot}
                             botCatalog={editorBotCatalog}
                             onChange={(customTaskAction) =>
                               setKeyEditor((current) =>
@@ -1012,6 +1014,7 @@ export function WorkLouderCodexSettings({
                       state={state}
                       skills={enabledSkills}
                       disabled={!state || saving}
+                      allowBot={WORKLOUDER_CONTROL_CAPABILITIES['analog-stick-direction'].supportsBot}
                       emptyLabel={t('settings.shortcuts.workLouderCodex.actions.none')}
                       onChange={(action) =>
                         patchLayout((layout) => {
@@ -1072,6 +1075,7 @@ export function WorkLouderCodexSettings({
                         state={state}
                         skills={enabledSkills}
                         disabled={!state || saving}
+                        allowBot={WORKLOUDER_CONTROL_CAPABILITIES['encoder-gesture'].supportsBot}
                         emptyLabel={t('settings.shortcuts.workLouderCodex.actions.none')}
                         onChange={(action) =>
                           patchLayout((layout) => {

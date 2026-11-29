@@ -467,7 +467,7 @@ export class WorkLouderCodexLightingController {
       const clockwise = event.key === 'ENC_CW';
       switch (this.settings.layout.encoderMode) {
         case 'custom':
-          this.executeNullableAction(
+          this.executeNonBotNullableAction(
             this.settings.layout.encoder[clockwise ? 'right' : 'left'],
             true,
           );
@@ -515,7 +515,7 @@ export class WorkLouderCodexLightingController {
         if (!this.encoderPressed) return;
         this.encoderLongPressed = true;
         if (this.settings.layout.encoderMode === 'custom') {
-          this.executeNullableAction(this.settings.layout.encoder.longPress, true);
+          this.executeNonBotNullableAction(this.settings.layout.encoder.longPress, true);
         } else {
           this.dispatchRendererAction({ type: 'command', commandId: 'settings' });
         }
@@ -532,7 +532,7 @@ export class WorkLouderCodexLightingController {
     }
     switch (this.settings.layout.encoderMode) {
       case 'custom':
-        this.executeNullableAction(this.settings.layout.encoder.click, true);
+        this.executeNonBotNullableAction(this.settings.layout.encoder.click, true);
         break;
       case 'conversation-scroll':
         this.dispatchRendererAction({ type: 'command', commandId: 'conversation.scrollBottom' });
@@ -577,7 +577,7 @@ export class WorkLouderCodexLightingController {
     if (direction === this.joystickDirection) return;
     this.joystickDirection = direction;
     if (!direction) return;
-    this.executeNullableAction(this.settings.layout.analogStick[direction], true);
+    this.executeNonBotNullableAction(this.settings.layout.analogStick[direction], true);
   }
 
   /**
@@ -662,6 +662,14 @@ export class WorkLouderCodexLightingController {
     if (!this.scrollActive) return;
     this.scrollActive = false;
     this.dispatchRendererAction({ type: 'scroll-stop' });
+  }
+
+  private executeNonBotNullableAction(
+    action: WorkLouderCodexAction | null,
+    focusTask: boolean,
+  ): void {
+    if (!action || action.type === 'bot') return;
+    this.executeAction(action, focusTask);
   }
 
   private executeNullableAction(action: WorkLouderCodexAction | null, focusTask: boolean): void {

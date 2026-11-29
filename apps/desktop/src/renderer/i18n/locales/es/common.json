@@ -8289,7 +8289,7 @@
           "keycaps": "Cubiertas de teclas",
           "skills": "Habilidades",
           "voice": "Entrada de voz",
-          "openBotDescription": "Pulsa esta tecla para abrir directamente la conversación principal del amigo seleccionado.",
+          "openBotDescription": "Abre directamente la conversación principal del amigo seleccionado.",
           "chooseBot": "Elegir amigo",
           "botGroups": {
             "local": "Este equipo",
@@ -8681,7 +8681,8 @@
           "voiceDescription": "Mantén presionado para usar la entrada de voz; suelta para detenerla.",
           "commands": "Comandos",
           "skills": "Habilidades",
-          "choose": "Elegir acción"
+          "choose": "Elegir acción",
+          "botUnavailableNotice": "Este amigo no está disponible. Elige otro amigo o selecciona otra acción."
         },
         "errors": {
           "load": "No se pudo cargar la configuración del control",

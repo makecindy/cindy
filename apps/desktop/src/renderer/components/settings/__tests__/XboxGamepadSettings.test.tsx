@@ -426,7 +426,7 @@ describe('XboxGamepadSettings', () => {
       }),
     );
     expect(
-      screen.getByText('settings.shortcuts.workLouderCodex.actions.botUnavailableNotice'),
+      screen.getByText('settings.shortcuts.xboxGamepad.actions.botUnavailableNotice'),
     ).toBeTruthy();
   });
 });

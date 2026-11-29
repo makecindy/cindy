@@ -123,6 +123,7 @@ export function WorkLouderCodexActionSelect({
   allowTasks = false,
   allowKeycaps = false,
   allowVoice = false,
+  allowBot = false,
   botCatalog,
   onChange,
   className,
@@ -136,11 +137,14 @@ export function WorkLouderCodexActionSelect({
   allowKeycaps?: boolean;
   /** Only physical keys can hold-to-talk; stick, encoder, and task editors omit it. */
   allowVoice?: boolean;
+  /** Analog stick directions and encoder gestures explicitly forbid bot bindings. */
+  allowBot?: boolean;
   botCatalog?: WorkLouderBotCatalog;
   onChange(action: WorkLouderCodexAction | null): void;
   className?: string;
 }) {
   const { t } = useTranslation();
+  const effectiveAction = !allowBot && action?.type === 'bot' ? null : action;
   const groups: NonNullable<SelectProps['groups']>[number][] = [
     {
       options: [
@@ -153,10 +157,13 @@ export function WorkLouderCodexActionSelect({
     },
   ];
   // Preserve display/unbinding if a legacy saved custom task slot already holds a bot action.
-  if (action?.type === 'bot') {
+  if (allowBot && effectiveAction?.type === 'bot') {
     const resolved = botCatalog
       ? resolveWorkLouderBotBinding(
-          { botId: action.botId, ...(action.deviceId ? { deviceId: action.deviceId } : {}) },
+          {
+            botId: effectiveAction.botId,
+            ...(effectiveAction.deviceId ? { deviceId: effectiveAction.deviceId } : {}),
+          },
           botCatalog,
           t,
         )
@@ -165,7 +172,7 @@ export function WorkLouderCodexActionSelect({
       label: t('settings.shortcuts.workLouderCodex.actions.openBot'),
       options: [
         {
-          value: actionValue(action),
+          value: actionValue(effectiveAction),
           label:
             resolved?.label ?? t('settings.shortcuts.workLouderCodex.actions.botUnavailable'),
           disabled: !resolved?.selectable,
@@ -213,9 +220,11 @@ export function WorkLouderCodexActionSelect({
     <Select
       data-settings-search-action="Choose the action bound to this device input"
       label={t('settings.shortcuts.workLouderCodex.actions.choose')}
-      value={actionValue(action)}
+      value={actionValue(effectiveAction)}
       disabled={disabled}
-      onValueChange={(value) => onChange(parseActionValue(value, state, skills, botCatalog))}
+      onValueChange={(value) =>
+        onChange(parseActionValue(value, state, skills, botCatalog, allowBot))
+      }
       width="sm"
       className={className}
       groups={groups}
@@ -250,6 +259,7 @@ function parseActionValue(
   state: WorkLouderCodexState | null,
   skills: SkillhubSkill[],
   botCatalog?: WorkLouderBotCatalog,
+  allowBot = false,
 ): WorkLouderCodexAction | null {
   if (value === 'none') return null;
   if (value === 'voice') return { type: 'voice' };
@@ -257,6 +267,7 @@ function parseActionValue(
     return { type: 'command', commandId: value.slice(8) as WorkLouderCodexCommandId };
   }
   if (value.startsWith('bot:')) {
+    if (!allowBot) return null;
     const encoded = value.slice(4);
     const entry = botCatalog?.selectableByValue.get(encoded);
     if (!entry) return null;

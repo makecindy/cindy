@@ -8289,7 +8289,7 @@
           "keycaps": "Capas de teclas",
           "skills": "Skills",
           "voice": "Entrada de voz",
-          "openBotDescription": "Prima esta tecla para abrir diretamente a conversa principal do amigo selecionado.",
+          "openBotDescription": "Abre diretamente a conversa principal do amigo selecionado.",
           "chooseBot": "Escolher amigo",
           "botGroups": {
             "local": "Este computador",
@@ -8681,7 +8681,8 @@
           "voiceDescription": "Manter premido para entrada de voz; soltar para parar.",
           "commands": "Comandos",
           "skills": "Skills",
-          "choose": "Escolher ação"
+          "choose": "Escolher ação",
+          "botUnavailableNotice": "Este amigo está indisponível. Escolha outro amigo ou selecione outra ação."
         },
         "errors": {
           "load": "Não foi possível carregar as definições do comando",

@@ -8217,7 +8217,7 @@
           "keycaps": "Keycaps",
           "skills": "Skills",
           "voice": "Voice input",
-          "openBotDescription": "Press this key to open the selected buddy’s main chat.",
+          "openBotDescription": "Opens the selected buddy’s main chat.",
           "chooseBot": "Choose a buddy",
           "botGroups": {
             "local": "This computer",
@@ -8609,7 +8609,8 @@
           "voiceDescription": "Hold for voice input, release to stop.",
           "commands": "Commands",
           "skills": "Skills",
-          "choose": "Choose action"
+          "choose": "Choose action",
+          "botUnavailableNotice": "This buddy is unavailable. Pick another buddy, or choose a different action."
         },
         "errors": {
           "load": "Could not load controller settings",

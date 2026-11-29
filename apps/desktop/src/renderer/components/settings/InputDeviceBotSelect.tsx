@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 
@@ -27,7 +27,10 @@ import {
 } from '@/features/bots/botStore';
 import { useCompanionCloud } from '@/features/bots/companionCloudStore';
 import { remoteBotKey, type RemoteBot } from '@/features/bots/remoteBotRoster';
-import { readHiddenRemoteBotKeys } from '@/features/bots/teammatesSectionPrefs';
+import {
+  isHiddenRemoteBotsStorageEvent,
+  readHiddenRemoteBotKeys,
+} from '@/features/bots/teammatesSectionPrefs';
 import { useRemoteBotsMirror } from '@/features/bots/useRemoteBots';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
@@ -43,6 +46,7 @@ export interface InputDeviceBotOrderSnapshot {
   localIds: string[];
   hiddenLocalIds: string[];
   remoteKeys: string[];
+  hiddenRemoteKeys?: string[];
 }
 
 export interface InputDeviceBotCatalogEntry {
@@ -58,6 +62,7 @@ export interface InputDeviceBotCatalog {
   localVisible: InputDeviceBotCatalogEntry[];
   remoteVisible: InputDeviceBotCatalogEntry[];
   localHidden: InputDeviceBotCatalogEntry[];
+  remoteHidden: InputDeviceBotCatalogEntry[];
   selectableByValue: Map<string, InputDeviceBotCatalogEntry>;
   totalSelectable: number;
   profiles: readonly BotProfile[];
@@ -104,8 +109,8 @@ function finiteTimestamp(value: unknown): number {
 
 function sortLocalBuddies(bots: readonly BotProfile[]): BotProfile[] {
   return [...bots].sort((left, right) => {
-    const leftPinned = finiteTimestamp(left.pinnedAt);
-    const rightPinned = finiteTimestamp(right.pinnedAt);
+    const leftPinned = finiteTimestamp(left.pinnedAt) > 0 ? 1 : 0;
+    const rightPinned = finiteTimestamp(right.pinnedAt) > 0 ? 1 : 0;
     if (leftPinned !== rightPinned) return rightPinned - leftPinned;
     const activity = botRosterActivityAt(right) - botRosterActivityAt(left);
     if (activity !== 0) return activity;
@@ -146,12 +151,18 @@ function applyOrderSnapshot<T>(
 }
 
 export function captureInputDeviceBotOrderSnapshot(
-  catalog: Pick<InputDeviceBotCatalog, 'localVisible' | 'localHidden' | 'remoteVisible'>,
+  catalog: Pick<
+    InputDeviceBotCatalog,
+    'localVisible' | 'localHidden' | 'remoteVisible' | 'remoteHidden'
+  >,
 ): InputDeviceBotOrderSnapshot {
   return {
     localIds: catalog.localVisible.map((entry) => entry.target.botId),
     hiddenLocalIds: catalog.localHidden.map((entry) => entry.target.botId),
     remoteKeys: catalog.remoteVisible.map((entry) =>
+      remoteBotKey({ deviceId: entry.target.deviceId ?? '', id: entry.target.botId }),
+    ),
+    hiddenRemoteKeys: catalog.remoteHidden.map((entry) =>
       remoteBotKey({ deviceId: entry.target.deviceId ?? '', id: entry.target.botId }),
     ),
   };
@@ -221,16 +232,24 @@ export function buildInputDeviceBotCatalog(input: {
       !revokedDeviceIds.has(bot.deviceId) &&
       (bot.deviceId !== cloud.selfDeviceId || localCompanionNeedsRecovery(cloud, bot.id)),
   );
-  const remoteVisibleRaw = sortRemoteBuddies(
-    partitionRemoteBotRoster(allCloudRemote, hiddenRemoteKeys).visible,
-  );
+  const partitionedRemote = partitionRemoteBotRoster(allCloudRemote, hiddenRemoteKeys);
+  const remoteVisibleRaw = sortRemoteBuddies(partitionedRemote.visible);
+  const remoteHiddenRaw = sortRemoteBuddies(partitionedRemote.hidden);
   const remoteVisibleBots = applyOrderSnapshot(
     remoteVisibleRaw,
     (bot) => remoteBotKey(bot),
     orderSnapshot?.remoteKeys,
   );
+  const remoteHiddenBots = applyOrderSnapshot(
+    remoteHiddenRaw,
+    (bot) => remoteBotKey(bot),
+    orderSnapshot?.hiddenRemoteKeys,
+  );
   const offlineLabel = t('settings.shortcuts.workLouderCodex.actions.botOffline');
-  const remoteVisible: InputDeviceBotCatalogEntry[] = remoteVisibleBots.map((bot) => {
+  const mapRemoteEntry = (
+    bot: RemoteBot,
+    group: 'remote' | 'hidden',
+  ): InputDeviceBotCatalogEntry => {
     const target: InputDeviceBotTarget = { botId: bot.id, deviceId: bot.deviceId };
     const deviceLabel = botDeviceLabel({ deviceId: bot.deviceId, name: bot.deviceName }, devices);
     const label = `${bot.name} · ${deviceLabel}`;
@@ -240,15 +259,19 @@ export function buildInputDeviceBotCatalog(input: {
       target,
       label,
       title: offline ? `${label} (${offlineLabel})` : label,
-      description: offline
-        ? t('settings.shortcuts.workLouderCodex.actions.botDeviceOffline', { device: deviceLabel })
-        : deviceLabel,
-      group: 'remote',
+      description: offline ? offlineLabel : undefined,
+      group,
     };
-  });
+  };
+  const remoteVisible: InputDeviceBotCatalogEntry[] = remoteVisibleBots.map((bot) =>
+    mapRemoteEntry(bot, 'remote'),
+  );
+  const remoteHidden: InputDeviceBotCatalogEntry[] = remoteHiddenBots.map((bot) =>
+    mapRemoteEntry(bot, 'hidden'),
+  );
 
   const selectableByValue = new Map<string, InputDeviceBotCatalogEntry>();
-  for (const entry of [...localVisible, ...remoteVisible, ...localHidden]) {
+  for (const entry of [...localVisible, ...remoteVisible, ...localHidden, ...remoteHidden]) {
     selectableByValue.set(entry.value, entry);
   }
 
@@ -256,6 +279,7 @@ export function buildInputDeviceBotCatalog(input: {
     localVisible,
     remoteVisible,
     localHidden,
+    remoteHidden,
     selectableByValue,
     totalSelectable: selectableByValue.size,
     profiles,
@@ -413,9 +437,19 @@ export function useInputDeviceBotCatalog(
     revokedDevicesStore.getSnapshot,
   );
   const dataOwnerId = getDataOwnerGeneration().dataOwnerId;
+  const [hiddenRemoteVersion, setHiddenRemoteVersion] = useState(0);
+  useEffect(() => {
+    const handleStorage = (event: StorageEvent) => {
+      if (isHiddenRemoteBotsStorageEvent(event, dataOwnerId)) {
+        setHiddenRemoteVersion((version) => version + 1);
+      }
+    };
+    window.addEventListener('storage', handleStorage);
+    return () => window.removeEventListener('storage', handleStorage);
+  }, [dataOwnerId]);
   const hiddenRemoteKeySet = useMemo(
     () => new Set(readHiddenRemoteBotKeys(dataOwnerId)),
-    [dataOwnerId, remoteBots],
+    [dataOwnerId, remoteBots, orderSnapshot, hiddenRemoteVersion],
   );
 
   useEffect(() => {
@@ -550,10 +584,11 @@ export function InputDeviceBotSelect({
     });
   }
 
+  const hiddenEntries = [...catalog.localHidden, ...catalog.remoteHidden];
   const hasMultipleGroups =
     Number(catalog.localVisible.length > 0) +
       Number(catalog.remoteVisible.length > 0) +
-      Number(catalog.localHidden.length > 0) >
+      Number(hiddenEntries.length > 0) >
     1;
 
   if (catalog.localVisible.length > 0) {
@@ -581,13 +616,14 @@ export function InputDeviceBotSelect({
     });
   }
 
-  if (catalog.localHidden.length > 0) {
+  if (hiddenEntries.length > 0) {
     groups.push({
       label: t('settings.shortcuts.workLouderCodex.actions.botGroups.hidden'),
-      options: catalog.localHidden.map((entry) => ({
+      options: hiddenEntries.map((entry) => ({
         value: entry.value,
         label: entry.label,
         title: entry.title,
+        ...(entry.description ? { description: entry.description } : {}),
       })),
     });
   }
@@ -623,16 +659,19 @@ export function InputDeviceBotSelect({
 export function InputDeviceBotStatusNotice({
   botTarget,
   catalog,
+  unavailableText,
 }: {
   botTarget: InputDeviceBotTarget | null;
   catalog: InputDeviceBotCatalog;
+  /** Optional device-specific unavailable guidance (defaults to Work Louder wording). */
+  unavailableText?: string;
 }) {
   const { t } = useTranslation();
   const resolved = resolveInputDeviceBotBinding(botTarget, catalog, t);
   if (resolved.status === 'unavailable') {
     return (
       <p className="pb-3 text-12 leading-[1.45] text-[var(--error-fg)]">
-        {t('settings.shortcuts.workLouderCodex.actions.botUnavailableNotice')}
+        {unavailableText ?? t('settings.shortcuts.workLouderCodex.actions.botUnavailableNotice')}
       </p>
     );
   }
