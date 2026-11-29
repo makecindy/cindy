@@ -37,7 +37,7 @@ vi.mock('@/hooks/useSwallowActivationClickSettings', () => ({
   useSwallowActivationClickSettings: () => ({ enabled: false, setEnabled: vi.fn() }),
 }));
 
-function installWindowBehaviorApi(platform: 'darwin' | 'linux' | 'win32') {
+function installWindowBehaviorApi(platform: 'darwin' | 'linux' | 'win32', hostOwned = false) {
   const getLoginItem = vi.fn(async (): Promise<LoginItemState> => ({
     available: true,
     enabled: false,
@@ -56,6 +56,7 @@ function installWindowBehaviorApi(platform: 'darwin' | 'linux' | 'win32') {
     configurable: true,
     value: {
       platform,
+      hostSettings: { hostOwned },
       windowBehavior: {
         getLoginItem,
         setLoginItem,
@@ -100,7 +101,7 @@ describe('WindowBehaviorSection login startup', () => {
     }
   });
 
-  it.each(['win32', 'darwin'] as const)(
+  it.each(['win32', 'darwin', 'linux'] as const)(
     'starts off on %s and saves explicit on/off choices',
     async (platform) => {
       const api = installWindowBehaviorApi(platform);
@@ -118,8 +119,8 @@ describe('WindowBehaviorSection login startup', () => {
     },
   );
 
-  it('does not expose or query login startup on Linux', async () => {
-    const api = installWindowBehaviorApi('linux');
+  it('does not expose or query login startup on a managed Linux cloud instance', async () => {
+    const api = installWindowBehaviorApi('linux', true);
     render(<WindowBehaviorSection />);
     expect(screen.queryByRole('switch', { name: label })).toBeNull();
     expect(api.getLoginItem).not.toHaveBeenCalled();
