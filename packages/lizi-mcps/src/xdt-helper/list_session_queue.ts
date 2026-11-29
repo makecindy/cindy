@@ -10,7 +10,7 @@
 import { z } from "zod";
 
 import type { XdtHelperToolRegistry } from "../lizi_xdtHelperToolRegistry.js";
-import type { ControlResult } from "../types.js";
+import type { ControlResult, LiziMcpSessionContext } from "../types.js";
 import { errorPayload, okPayload } from "./_payload.js";
 
 const MAX_CONTENT_SUMMARY_CHARS = 500;
@@ -25,11 +25,22 @@ export interface SessionQueuedMessageEntry {
   consuming: boolean;
 }
 
+export type SessionQueueListErrorCode =
+  | "NOT_FOUND"
+  | "INVALID_ARGS"
+  | "NOT_AUTHORIZED"
+  | "REMOTE_UNSUPPORTED"
+  | "REMOTE_DEVICE_OFFLINE"
+  | "REMOTE_DISABLED"
+  | "REMOTE_ACCESS_REVOKED"
+  | "REMOTE_UNAVAILABLE";
+
 export interface SessionQueueDeps {
   listSessionQueue: (
     sessionId: string,
+    callerSessionId?: string,
   ) => Promise<
-    ControlResult<{ messages: SessionQueuedMessageEntry[] }, "NOT_FOUND">
+    ControlResult<{ messages: SessionQueuedMessageEntry[] }, SessionQueueListErrorCode>
   >;
   listSessionQueuedCounts: (
     sessionIds: string[],
@@ -37,13 +48,37 @@ export interface SessionQueueDeps {
 }
 
 const DESCRIPTION =
-  "只读列出本机任意 session 当前尚未消费的输入队列。每条返回队列位置、来源、入队时间、" +
+  "只读列出本机或同账号已授权电脑上任意 session 当前尚未消费的输入队列。本机传 session_id（或 local::sessionId），" +
+  "跨电脑传 deviceId::sessionId（来自 list_sessions）。每条返回队列位置、来源、入队时间、" +
   "正文摘要与 consuming 状态；consuming=true 表示该条正在投递。修改、撤回、转插话或调整顺序用 update / cancel / steer / move_session_queued_message。" +
-  "session_id 建议来自 list_sessions。失败码: NOT_FOUND / HOST_NOT_READY / INTERNAL。";
+  "失败码: NOT_FOUND / HOST_NOT_READY / REMOTE_UNSUPPORTED / REMOTE_DEVICE_OFFLINE / REMOTE_DISABLED / REMOTE_UNAVAILABLE / INVALID_ARGS / INTERNAL。";
+
+function normalizeQueueSessionId(
+  raw: string,
+): { ok: true; sessionId: string; remote: boolean } | { ok: false; message: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: false, message: "session_id 不能为空。" };
+  if (trimmed.startsWith("local::")) {
+    const localId = trimmed.slice(7);
+    if (!localId || localId.includes("::")) {
+      return { ok: false, message: "local:: 后必须是本机任务 ID，不能嵌套设备前缀。" };
+    }
+    return { ok: true, sessionId: localId, remote: false };
+  }
+  const parts = trimmed.split("::");
+  if (parts.length > 2 || parts.some((part) => !part)) {
+    return {
+      ok: false,
+      message: "session_id 格式无效：本机传任务 ID（或 local::sessionId），跨电脑传 deviceId::sessionId。",
+    };
+  }
+  return { ok: true, sessionId: trimmed, remote: parts.length === 2 };
+}
 
 export function registerListSessionQueueTool(
   registry: XdtHelperToolRegistry,
   deps: SessionQueueDeps,
+  getSessionContext?: () => LiziMcpSessionContext,
 ): void {
   registry.register({
     name: "list_session_queue",
@@ -53,27 +88,39 @@ export function registerListSessionQueueTool(
       session_id: z
         .string()
         .min(1)
-        .describe("目标 session id，建议来自 list_sessions。"),
+        .describe("目标 session id，建议来自 list_sessions；跨电脑传 deviceId::sessionId。"),
     },
     handler: async ({ session_id }) => {
-      const result = await deps.listSessionQueue(session_id);
+      const normalized = normalizeQueueSessionId(session_id);
+      if (!normalized.ok) {
+        return errorPayload("INVALID_ARGS", normalized.message);
+      }
+      const ctx = getSessionContext?.();
+      const callerSessionId = ctx?.sessionId;
+      if (normalized.remote && ctx && !callerSessionId && ctx.hostCaller?.kind !== "plugin") {
+        return errorPayload("NO_SESSION_CONTEXT", "当前 MCP 调用没有绑定 session，无法跨电脑查询队列。");
+      }
+      const result =
+        normalized.remote && callerSessionId
+          ? await deps.listSessionQueue(normalized.sessionId, callerSessionId)
+          : await deps.listSessionQueue(normalized.sessionId);
       if (!result.ok) {
         if (result.errorCode === "NOT_FOUND") {
           return errorPayload(
             "NOT_FOUND",
-            `找不到 session ${session_id}，请先用 list_sessions 核对 id。`,
+            `找不到 session ${normalized.sessionId}，请先用 list_sessions 核对 id。`,
           );
         }
         if (result.errorCode === "HOST_NOT_READY") {
           return errorPayload(
             "HOST_NOT_READY",
-            "本机 session 队列服务尚未就绪，请稍后重试。",
+            "session 队列服务尚未就绪，请稍后重试。",
           );
         }
-        return errorPayload("INTERNAL", result.message);
+        return errorPayload(result.errorCode, result.message);
       }
       return okPayload({
-        session_id,
+        session_id: normalized.sessionId,
         queued_count: result.messages.length,
         queue: result.messages.map((entry) => {
           const summary = summarizeContent(entry.content);

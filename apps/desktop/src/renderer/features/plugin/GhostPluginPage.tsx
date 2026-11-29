@@ -11,8 +11,9 @@ import { PluginPublishDialog, type PluginPublishDialogRequest } from './PluginPu
 import { featureRetirementById, type FeatureRetirement } from '../../../shared/featureRetirements';
 import { RetiredFeatureDetail } from './RetiredFeatureDetail';
 import { Button } from '@/components/ui/button';
+import { UnderlineTabs } from '@/components/ui/underline-tabs';
 import { PLUGIN_PAGE_SIZE, type PluginMarketRowMetric } from './PluginCatalogBrowser';
-import { pluginCatalogMemory, pluginCatalogOwnerKey, pluginInstalledGrid, readLocalPluginSnapshot, readPluginRecommendations, usePluginCatalogState } from './lib/pluginCatalogMemory';
+import { usePluginCatalogMemory, pluginCatalogOwnerKey, pluginInstalledGrid, readLocalPluginSnapshot, readPluginRecommendations, usePluginCatalogState } from './lib/pluginCatalogMemory';
 import { selectPluginRecommendationBatch, type PluginRecommendationDeck } from './lib/PluginRecommendationSlots';
 import { marketDetailAccessRejected, marketDetailCacheFor, retainMarketDetailIcon, marketItemSummary } from './lib/marketDetailCache';
 /**
@@ -27,6 +28,7 @@ import { marketDetailAccessRejected, marketDetailCacheFor, retainMarketDetailIco
 
 import {
   useCallback,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -37,7 +39,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from 'react';
-import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { UNSAFE_DataRouterContext, useBlocker, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Activity,
   ArrowDownToLine,
@@ -289,38 +291,26 @@ export function MyPublishesSectionVisibilityGate({
 
   return (
     <>
-      <div
-        role="tablist"
+      <UnderlineTabs
         aria-label={tabsAriaLabel}
-        className="mt-5 flex items-end gap-6 border-b border-[var(--border-default)]"
-      >
-        {([
-          ['overview', overviewLabel, overviewTabId, overviewPanelId],
-          ['publishes', publishesLabel, publishesTabId, publishesPanelId],
-        ] as const).map(([tab, label, tabId, panelId]) => {
-          const active = activeTab === tab;
-          return (
-            <button
-              key={tab}
-              id={tabId}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              aria-controls={panelId}
-              onClick={() => setActiveTab(tab)}
-              className={cn(
-                '-mb-px select-none border-b-2 px-0.5 pb-2.5 pt-1 text-13 font-medium transition-colors',
-                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-                active
-                  ? 'border-[var(--text-primary)] text-[var(--text-primary)]'
-                  : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
-              )}
-            >
-              {label}
-            </button>
-          );
-        })}
-      </div>
+        className="mt-5"
+        value={activeTab}
+        onValueChange={setActiveTab}
+        items={[
+          {
+            value: 'overview',
+            label: overviewLabel,
+            id: overviewTabId,
+            'aria-controls': overviewPanelId,
+          },
+          {
+            value: 'publishes',
+            label: publishesLabel,
+            id: publishesTabId,
+            'aria-controls': publishesPanelId,
+          },
+        ]}
+      />
       <div
         id={overviewPanelId}
         role="tabpanel"
@@ -496,6 +486,39 @@ export function GhostPluginPage(props: { embedded?: boolean; active?: boolean; o
     : <LocalPluginCatalogSource deviceControl={deviceControl} {...props} />}</CatalogDeviceScope>;
 }
 
+// Component previews can use a declarative router; production uses the data router.
+function PluginDetailHistoryBack({ onBack, active }: { onBack: () => void; active: boolean }) {
+  const router = useContext(UNSAFE_DataRouterContext);
+  return router && active ? <PluginDetailHistoryBlocker onBack={onBack} /> : null;
+}
+
+function PluginDetailHistoryBlocker({ onBack }: { onBack: () => void }) {
+  const location = useLocation();
+  // Hash history has already moved when the blocker runs. Retain the index of
+  // the displayed route so POP toward a newer entry remains normal forward.
+  const displayedIndex = useRef<unknown>(window.history.state?.idx);
+  useLayoutEffect(() => {
+    displayedIndex.current = window.history.state?.idx;
+  }, [location.key]);
+  const blocker = useBlocker(({ historyAction }) => {
+    const destinationIndex: unknown = window.history.state?.idx;
+    return historyAction === 'POP'
+      && typeof displayedIndex.current === 'number'
+      && typeof destinationIndex === 'number'
+      && destinationIndex < displayedIndex.current;
+  });
+  const handled = useRef(false);
+  useEffect(() => {
+    if (blocker.state !== 'blocked') { handled.current = false; return; }
+    if (handled.current) return;
+    handled.current = true;
+    // Keep the catalog route mounted, then use its existing detail return stack.
+    blocker.reset();
+    onBack();
+  }, [blocker, onBack]);
+  return null;
+}
+
 function LocalPluginCatalogSource({
   embedded = false,
   active = true,
@@ -634,7 +657,7 @@ function LocalPluginCatalogSource({
     .join('\0');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const catalogOwnerKey = pluginCatalogOwnerKey(mode, dataOwnerId, dataOwnerGeneration, marketLocale);
-  const catalogMemory = pluginCatalogMemory(catalogOwnerKey, 'local');
+  const catalogMemory = usePluginCatalogMemory(catalogOwnerKey, 'local');
   const catalogMemoryRef = useRef(catalogMemory);
   catalogMemoryRef.current = catalogMemory;
   const [query, setQuery] = usePluginCatalogState(catalogMemory, 'query');
@@ -673,6 +696,7 @@ function LocalPluginCatalogSource({
     setIgnoredRound(readIgnoredRound(ignoredRoundKey));
   }, [ignoredRoundKey]);
   const [originFilter, setOriginFilter] = usePluginCatalogState(catalogMemory, 'originFilter');
+  const [searchScope, setSearchScope] = usePluginCatalogState(catalogMemory, 'searchScope');
   const [marketDetail, setMarketDetail] = useState<PluginMarketItem | PluginMarketDetail | null>(null);
   const [marketDetailError, setMarketDetailError] = useState<string | null>(null);
   const [marketDetailRefreshing, setMarketDetailRefreshing] = useState(false);
@@ -2180,6 +2204,16 @@ function LocalPluginCatalogSource({
     setSelectedId(null);
   };
 
+  const backFromSelectedDetail = () => {
+    if (relatedMarketTrail.current.items.length) {
+      setSelectedId(null);
+      handleMarketBack();
+    } else {
+      cancelPendingPluginSuggestion(recommendationNonce ?? undefined);
+      backFromInstalledDetail();
+    }
+  };
+
   if (showMyPlugins) return <MyPluginsPage
     key={contributionOwner}
     cache={contributionCache.current}
@@ -2201,6 +2235,8 @@ function LocalPluginCatalogSource({
 
 
   if (marketDetail) return (
+    <>
+    <PluginDetailHistoryBack active={active} onBack={handleMarketBack} />
     <PluginCatalogView aside={panelAside} notice={recommendationNotice} detail={{ market: {
       detail: marketDetail,
       error: marketDetailError,
@@ -2219,6 +2255,7 @@ function LocalPluginCatalogSource({
       onInstall: canOfferMarketInstall(mode, marketDetail.ghostId) ? handleInstallFromMarket : undefined,
       onIconLoadError: handleMarketIconLoadError,
     } }} />
+    </>
   );
 
   if (selectedGhost?.retirement) {
@@ -2242,6 +2279,8 @@ function LocalPluginCatalogSource({
   }
 
   if (selectedDetail) return (
+    <>
+    <PluginDetailHistoryBack active={active} onBack={backFromSelectedDetail} />
     <PluginCatalogView aside={panelAside} notice={recommendationNotice} overlay={publicationDialogView} detail={{ installed: {
       ghost: selectedGhost,
       sharePluginId: selectedMarketInstall?.sourceType === 'server' && selectedMarketInstall.scope === 'public' ? selectedMarketInstall.pluginId : undefined,
@@ -2251,15 +2290,7 @@ function LocalPluginCatalogSource({
       panelStatus,
       enabledOverride: selectedGhost ? effectiveEnabled(installedGhostStoragePart(selectedGhost), selectedGhost.enabled) : undefined,
       backLabel: relatedMarketTrail.current.items.length ? t('settings.back') : undefined,
-      onBack: () => {
-        if (relatedMarketTrail.current.items.length) {
-          setSelectedId(null);
-          handleMarketBack();
-        } else {
-          cancelPendingPluginSuggestion(recommendationNonce ?? undefined);
-          backFromInstalledDetail();
-        }
-      },
+      onBack: backFromSelectedDetail,
       relatedCatalog,
       onOpenRelated: item => {
         if (marketBusyLockRef.current) return;
@@ -2294,6 +2325,7 @@ function LocalPluginCatalogSource({
       toggleDisabled: scopeDir !== null && selectedGhost !== null && !selectedGhost.enabled,
       onIconLoadError: handleMarketIconLoadError,
     } }} />
+    </>
   );
 
   const unreadReviewTone = reviewUnread.length === 0
@@ -2335,6 +2367,8 @@ function LocalPluginCatalogSource({
         onSelectCatalogTab,
         query,
         onQueryChange: setQuery,
+        searchScope,
+        onSearchScope: setSearchScope,
         scrollRef: pluginCatalogListRef,
         onScroll: onPluginCatalogScroll,
         tabsRef: secondaryTabs,
