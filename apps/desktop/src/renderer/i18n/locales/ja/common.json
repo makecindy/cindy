@@ -3078,7 +3078,8 @@
         "refinement": "整え方",
         "preferences": "設定",
         "usageData": "使用量",
-        "speakerFilter": "声紋フィルター"
+        "speakerFilter": "声紋フィルター",
+        "offlineAsr": "オフライン認識"
       },
       "serviceSource": {
         "label": "音声サービス",
@@ -3160,8 +3161,7 @@
           "gatewayKey": "AI ゲートウェイが選択したリアルタイム ASR ルートに対応している必要があります",
           "codexLogin": "Codex ログインを使用",
           "elevenlabsKey": "ElevenLabs キーを使用（環境変数）",
-          "codexRealtimeUnsupported": "利用不可：Codex ログインは OpenAI API Realtime の認証情報ではありません",
-          "localOffline": "このデバイスでオフライン実行（アカウント・API キー不要）"
+          "codexRealtimeUnsupported": "利用不可：Codex ログインは OpenAI API Realtime の認証情報ではありません"
         },
         "credentialError": {
           "gatewayMissing": "利用可能な AI ゲートウェイキーが見つからないため、このモデルは使用できません。",
@@ -3169,24 +3169,10 @@
           "elevenlabsMissing": "ElevenLabs キー（環境変数）が未設定のため、このモデルは使用できません。",
           "customAsrConfigMissing": "音声入力を開始する前に、リアルタイム ASR サービスの設定をすべて入力して保存してください。",
           "customAsrKeyMissing": "カスタムリアルタイム ASR サービスの API キーを入力して保存してください。",
-          "codexRealtimeUnsupported": "Codex ログインはリアルタイム音声認識には使用できません。対応する ASR サービスを選択してください。",
-          "localAsrModelMissing": "オフライン音声入力を開始する前に、ローカルの sherpa-onnx ASR モデルフォルダを選択してください。",
-          "localAsrUnsupported": "このコンピューターのアーキテクチャではローカルオフライン音声認識はサポートされていません。"
+          "codexRealtimeUnsupported": "Codex ログインはリアルタイム音声認識には使用できません。対応する ASR サービスを選択してください。"
         },
         "manageProviders": "モデルプロバイダーを開く",
-        "reset": "既定に戻す",
-        "localAsr": {
-          "optionLabel": "ローカルオフライン認識（sherpa-onnx）",
-          "optionDescription": "端末内 ONNX 認識。アカウントや API キーなしで完全オフライン動作",
-          "notice": "ローカルの sherpa-onnx オフラインモデルフォルダ（tokens.txt と .onnx を含む SenseVoice / Paraformer / Whisper / Transducer）を選択してください。音声はこのコンピューターから送信されません。",
-          "modelDirLabel": "ローカルモデルフォルダ",
-          "readyStatus": "準備完了 · {{kind}}（{{folder}}）",
-          "unsupportedStatus": "このプラットフォームでは非対応です",
-          "notConfiguredStatus": "モデルフォルダが未選択です",
-          "clearFolder": "クリア",
-          "chooseFolder": "モデルフォルダを選択",
-          "invalidFolder": "選択したフォルダにサポート対象の sherpa-onnx モデル（tokens.txt および .onnx ファイル）が見つかりません。"
-        }
+        "reset": "既定に戻す"
       },
       "historyToggle": {
         "show": "履歴を表示",
@@ -3335,8 +3321,7 @@
             "all": "すべて",
             "automatic": "自動追加",
             "manual": "手動追加",
-            "candidates": "候補",
-            "suppressed": "除外済み"
+            "candidates": "候補"
           },
           "sources": {
             "automatic": "自動",
@@ -3350,12 +3335,6 @@
             "delete": "削除",
             "deleteAriaLabel": "自動追加された語を削除：{{term}}"
           },
-          "export": {
-            "csv": "CSV 書き出し",
-            "json": "JSON 書き出し",
-            "successCsv": "辞書を CSV で書き出しました",
-            "successJson": "辞書を JSON で書き出しました"
-          },
           "candidates": {
             "hint": "手動修正から検出され、まだ自動追加されていない候補語です。今すぐ辞書へ昇格するか削除できます。",
             "evidenceCount": "検出 {{count}} 回",
@@ -3363,14 +3342,6 @@
             "promoteTooltip": "この候補をすぐに辞書へ追加します",
             "promotedToast": "「{{term}}」を辞書に追加しました",
             "empty": "候補語はまだありません。"
-          },
-          "suppressed": {
-            "hint": "削除された自動学習語は再追加されないよう除外されています。学習対象へ戻すか、辞書へ再追加できます。",
-            "restore": "学習を許可",
-            "addToDictionary": "辞書に戻す",
-            "restoredToast": "「{{term}}」の自動学習を再許可しました",
-            "addedToast": "「{{term}}」を辞書に戻しました",
-            "empty": "除外済みの用語はありません。"
           }
         }
       },
@@ -3497,6 +3468,32 @@
             "failed": "声紋を作成できませんでした。もう一度お試しください。",
             "microphone": "マイクを使用できません。マイクの許可とデバイスを確認してください。",
             "noAudio": "マイクから音が届いていません。デバイスを確認してもう一度お試しください。"
+          }
+        }
+      },
+      "offlineAsr": {
+        "label": "オフライン音声認識",
+        "hint": "ネットワークや音声サービスが使えないときは、このパソコンで音声を認識します。",
+        "ariaLabel": "オフライン音声認識を切り替え",
+        "unsupported": "このパソコンのシステムはオフライン音声認識にまだ対応していません。",
+        "privacy": "オフライン認識はこのパソコン上で行われ、音声はアップロードされません。認識モデル：FunAudioLLM の SenseVoice-Small。",
+        "actionFailed": "操作に失敗しました。しばらくしてからもう一度お試しください。",
+        "alwaysLocal": {
+          "label": "常にこのパソコンで認識",
+          "hint": "音声は常にこのパソコンで認識され、クラウドを経由しません。Cindy の公式サービス利用時、このモードでは音声の整形を行いません。",
+          "ariaLabel": "常にこのパソコンで認識を切り替え"
+        },
+        "model": {
+          "needed": "約 {{size}} の認識モデルのダウンロードが必要です。",
+          "download": "ダウンロード",
+          "downloading": "認識モデルをダウンロード中（{{done}} / {{total}}）",
+          "cancel": "キャンセル",
+          "retry": "再試行",
+          "failed": {
+            "network": "認識モデルをダウンロードできませんでした。ネットワークを確認してもう一度お試しください。",
+            "disk": "認識モデルを保存できませんでした。ディスクの空き容量を確認してもう一度お試しください。",
+            "checksum": "ダウンロードした認識モデルの検証に失敗しました。もう一度お試しください。",
+            "unavailable": "現在、認識モデルを取得できません。しばらくしてからもう一度お試しください。"
           }
         }
       }
@@ -15538,11 +15535,7 @@
           "description": "マイクへのアクセスを許可してから、もう一度音声入力をクリックしてください。",
           "confirm": "権限を許可",
           "cancel": "キャンセル"
-        },
-        "rewriteSelected": "音声で書き換え",
-        "rewriteSelectedTooltip": "選択中のテキストを書き換える指示を音声で伝えます（失敗時は元のテキストを保持）",
-        "rewriteSelectedAria": "選択テキストを音声で書き換え",
-        "rewriteFailed": "音声による書き換えを完了できませんでした。選択中のテキストはそのまま保持されています。"
+        }
       },
       "remoteSwitchFailed": "リモート設定の変更に失敗しました(未適用)",
       "switchFailed": "設定の変更に失敗しました(未適用)",
@@ -23814,6 +23807,10 @@
     },
     "loginAccountAria": "{{name}} に再ログイン",
     "loginIdentityMismatchStatus": "ログインアカウントが異なります",
+    "verificationRequiredStatus": "アカウントの確認が必要",
+    "verifyAccount": "確認する",
+    "verifyAccountAria": "ブラウザで {{name}} を確認",
+    "verifyAccountDetail": "このアカウントを使うには、サービス側がブラウザでの確認を求めています。確認して Cindy に戻るとクォータが表示されます。",
     "loginIdentityMismatch": "選択したアカウントとは別のアカウントにログインしました。もう一度ログインし、この行に表示されているアカウントを選択してください。",
     "unassigned": "アカウント未割り当て",
     "boundUnavailable": "アカウントを利用できません",

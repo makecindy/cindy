@@ -3078,7 +3078,8 @@
         "refinement": "潤色",
         "preferences": "所好",
         "usageData": "耗用",
-        "speakerFilter": "聲紋濾別"
+        "speakerFilter": "聲紋濾別",
+        "offlineAsr": "離線辨識"
       },
       "serviceSource": {
         "label": "語音服務",
@@ -3160,8 +3161,7 @@
           "gatewayKey": "須 AI 閘道器支援所擇即時 ASR 路由",
           "codexLogin": "用 Codex 登門",
           "elevenlabsKey": "用 ElevenLabs Key（環境變數）",
-          "codexRealtimeUnsupported": "不可用：Codex 登門非 OpenAI API Realtime 憑證",
-          "localOffline": "本機離線而行，無需帳號與密鑰"
+          "codexRealtimeUnsupported": "不可用：Codex 登門非 OpenAI API Realtime 憑證"
         },
         "credentialError": {
           "gatewayMissing": "未見可用之 AI 閘道器 Key，今模型不可用。",
@@ -3169,24 +3169,10 @@
           "elevenlabsMissing": "未設 ElevenLabs Key（環境變數），今模型不可用。",
           "customAsrConfigMissing": "請先完填並存即時 ASR 服務之設，再始語音輸入。",
           "customAsrKeyMissing": "請為自定即時 ASR 服務填並存 API Key。",
-          "codexRealtimeUnsupported": "Codex 登門不可用於即時語音識別，請擇受支援之 ASR 服務。",
-          "localAsrModelMissing": "請先擇本機 sherpa-onnx 語音辨識模型目錄，乃可離線語音輸入。",
-          "localAsrUnsupported": "此機平台暫未支援本機離線語音辨識。"
+          "codexRealtimeUnsupported": "Codex 登門不可用於即時語音識別，請擇受支援之 ASR 服務。"
         },
         "manageProviders": "往模型供方",
-        "reset": "復預設",
-        "localAsr": {
-          "optionLabel": "本機離線辨識（sherpa-onnx）",
-          "optionDescription": "端側 ONNX 離線轉寫，無需雲端帳號與密鑰",
-          "notice": "請擇本機 sherpa-onnx 離線模型目錄（支援 SenseVoice、Paraformer、Whisper 或 Transducer，須含 tokens.txt 及 .onnx 權重）。音訊盡留本機。",
-          "modelDirLabel": "本機模型目錄",
-          "readyStatus": "已備 · {{kind}}（{{folder}}）",
-          "unsupportedStatus": "此平台暫未支援",
-          "notConfiguredStatus": "尚未擇模型目錄",
-          "clearFolder": "清除",
-          "chooseFolder": "擇模型目錄",
-          "invalidFolder": "所擇目錄未見受支援之 sherpa-onnx 模型檔案（須含 tokens.txt 與 .onnx）。"
-        }
+        "reset": "復預設"
       },
       "historyToggle": {
         "show": "展近期歷史",
@@ -3335,8 +3321,7 @@
             "all": "全",
             "automatic": "自增",
             "manual": "手增",
-            "candidates": "候選",
-            "suppressed": "已抑"
+            "candidates": "候選"
           },
           "sources": {
             "automatic": "自增",
@@ -3350,12 +3335,6 @@
             "delete": "刪",
             "deleteAriaLabel": "刪自入之詞：{{term}}"
           },
-          "export": {
-            "csv": "出 CSV",
-            "json": "出 JSON",
-            "successCsv": "已出 CSV 詞典",
-            "successJson": "已出 JSON 詞典"
-          },
           "candidates": {
             "hint": "自手改中察得之候選詞，尚未自動收錄；可一鍵收之或刪去。",
             "evidenceCount": "察得 {{count}} 次",
@@ -3363,14 +3342,6 @@
             "promoteTooltip": "一鍵將此候選詞收為正式詞條",
             "promotedToast": "已收錄「{{term}}」入詞典",
             "empty": "尚無候選詞。"
-          },
-          "suppressed": {
-            "hint": "前刪之自學習詞已抑止，免其復入；可復其自習之格，或徑收還詞典。",
-            "restore": "復允許自習",
-            "addToDictionary": "復入詞典",
-            "restoredToast": "已復「{{term}}」自習之格",
-            "addedToast": "已將「{{term}}」復入詞典",
-            "empty": "無已抑詞條。"
           }
         }
       },
@@ -3497,6 +3468,32 @@
             "failed": "聲紋生成未成，請再試。",
             "microphone": "麥克風不可用，請察麥克風權限與裝置。",
             "noAudio": "麥克風無聲傳來，請察裝置後再試。"
+          }
+        }
+      },
+      "offlineAsr": {
+        "label": "離線辨聲",
+        "hint": "網斷或語音之服不可用時，改以此機辨君之言。",
+        "ariaLabel": "切換離線辨聲",
+        "unsupported": "此機之系統暫不支離線辨聲。",
+        "privacy": "離線辨識成於此機，語音不上呈。辨識模型乃 FunAudioLLM 之 SenseVoice-Small。",
+        "actionFailed": "事不成，稍後再試。",
+        "alwaysLocal": {
+          "label": "恆以此機辨之",
+          "hint": "語音恆於此機辨之，不經雲端。用 Cindy 官方之服時，不為語音潤色。",
+          "ariaLabel": "切換恆以此機辨之"
+        },
+        "model": {
+          "needed": "須取下約 {{size}} 之辨識模型。",
+          "download": "取下",
+          "downloading": "方取辨識模型（{{done}} / {{total}}）",
+          "cancel": "罷",
+          "retry": "再試",
+          "failed": {
+            "network": "辨識模型取下未成，請察網路後再試。",
+            "disk": "辨識模型不能存，請察磁碟餘地後再試。",
+            "checksum": "所取辨識模型校驗未合，請再試。",
+            "unavailable": "暫不能得辨識模型，稍後再試。"
           }
         }
       }
@@ -15538,11 +15535,7 @@
           "description": "請開麥克風權柄，再點語音輸入",
           "confirm": "往授權",
           "cancel": "罷"
-        },
-        "rewriteSelected": "語音改寫",
-        "rewriteSelectedTooltip": "口授意旨以改寫所選之文；若不成則仍存原文",
-        "rewriteSelectedAria": "語音改寫所選之文",
-        "rewriteFailed": "語音改寫未竟，所選原文無損。"
+        }
       },
       "remoteSwitchFailed": "遠端之設切換未成，未生效",
       "switchFailed": "設定切換未成，未生效",
@@ -23814,6 +23807,10 @@
     },
     "loginAccountAria": "重登 {{name}}",
     "loginIdentityMismatchStatus": "登入帳號不符",
+    "verificationRequiredStatus": "待驗此號",
+    "verifyAccount": "往驗",
+    "verifyAccountAria": "於瀏覽器中驗 {{name}}",
+    "verifyAccountDetail": "服務方請先於瀏覽器中驗此號，方可用之。驗畢返 Cindy，即見其餘額。",
     "loginIdentityMismatch": "所登非所選帳號。請重登，選此列所示帳號。",
     "unassigned": "帳號待定",
     "boundUnavailable": "帳號已不可用",
