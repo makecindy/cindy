@@ -2854,7 +2854,7 @@
       "autoUpdateDisabledToast": "已關閉空閒時自動安裝更新",
       "autoUpdateSaveFailed": "儲存自動更新設定失敗",
       "analyticsLabel": "使用統計",
-      "analyticsDescription": "開啟後，我們會用匿名代號取代你的帳號和裝置 ID，了解回訪情形和各模型的用量彙總，幫助我們改善產品。你的對話、檔案和提示詞都不在統計範圍內。",
+      "analyticsDescription": "開啟後，我們會用匿名代號取代你的帳號和裝置 ID，了解回訪情形和模型的用量彙總，幫助我們改善產品。你的對話、檔案和提示詞都不在統計範圍內，未公開的模型名稱、管道名稱和服務位址也不會上傳。",
       "analyticsEnabledToast": "已開啟使用統計",
       "analyticsDisabledToast": "已關閉使用統計",
       "analyticsSaveFailed": "儲存使用統計設定失敗",
@@ -7651,16 +7651,23 @@
         "open": "打開插件"
       },
       "replyTarget": {
-        "label": "誰來回覆",
-        "cindy": "普通任務",
-        "cindyHint": "在側欄任務列表裡處理，使用下方的專案和模型。也可以交給夥伴，按夥伴的記憶與設定回覆。",
-        "companionHint": "私訊進 {{name}} 的對話，群組由 {{name}} 獨立跟進。模型、權限和記憶均跟隨 {{name}}。",
-        "openCompanion": "{{name}} 的設定",
-        "summary": "由 {{name}} 回覆",
+        "label": "收到訊息後",
+        "cindy": "開新任務",
+        "cindyDescription": "每個對話開一個任務，不帶夥伴的記憶",
+        "cindyHint": "每個對話開一個任務，和你在 Cindy 裡新建任務一樣。交給夥伴的話，它會記得你們聊過的事。",
+        "companionHint": "私訊直接進你和 {{name}} 的對話，電腦上也能接著聊；每個群組 {{name}} 各自跟進。{{name}} 記得你們在各處聊過的事。",
+        "companionHintOfficial": "{{name}} 用自己的記憶和設定回覆，記得你們在各處聊過的事。這裡的對話單獨記錄，和你與 {{name}} 的私訊分開。",
+        "openCompanion": "{{name}} 的記憶和設定",
+        "summary": "交給 {{name}}",
         "missingCompanion": "已無法使用的夥伴",
         "busy": "這個機器人還有訊息在排隊或任務在執行，結束後再切換。",
         "updateFailed": "無法切換。請確認夥伴仍可使用後再試一次。",
-        "companionSettingsHint": "模型、權限和記憶"
+        "companionSettingsHint": "記得的事、個性、模型和權限都在這裡改",
+        "group": "交給夥伴 · 記得你們聊過的事",
+        "searchPlaceholder_one": "搜尋 {{count}} 位夥伴",
+        "searchPlaceholder_other": "搜尋 {{count}} 位夥伴",
+        "noMatch": "找不到「{{query}}」",
+        "newBuddy": "新增夥伴…"
       },
       "nav": {
         "back": "返回",
@@ -7671,7 +7678,7 @@
         "connected": "已連線",
         "available": "還可以連線",
         "choose": "選一個訊息應用",
-        "cindyReplies": "普通任務",
+        "cindyReplies": "開新任務",
         "official": "官方機器人：{{status}}",
         "projects": "專案與模型",
         "projectsHint": "訊息應用或插件在專案裡開新任務時，每個專案使用的模型與權限",
@@ -9291,6 +9298,7 @@
       "errors": {
         "fileInvalid": "不是合法的 .cindy 插件檔案",
         "hostUnsupported": "目前 Cindy 無法識別此插件的清單格式。",
+        "reinstallCleanupPending": "上次插件解除安裝未完成，請稍後重試安裝",
         "alreadyInstalled": "這個插件已經安裝",
         "commandConflict": "它的指令和已裝插件撞名了，先解除安裝佔用方或讓作者改名",
         "idReserved": "{{reservedGhostIdPrefixes}} 是官方插件保留字首，無法透過拖入、選取檔案或自訂插件市場安裝；請從 Cindy 插件市場安裝對應的官方插件",
@@ -15905,7 +15913,6 @@
       "localGroupHint": "本機已有分支",
       "remoteOptionSub": "基於團隊已合併的最新程式碼開始",
       "footerGuideCta": "不熟悉分支與 worktree？30 秒圖解",
-      "kbdSwitchHint": "↑↓ 切換",
       "guideTitle": "分支與 worktree 小指南",
       "guideBranchTitle": "1. 什麼是「分支」？",
       "guideBranchDesc": "可以把它理解成專案的平行草稿線。你在新分支上改功能、做實驗，隨時可以合併回主版本，改壞了也不會影響主線程式碼。",
@@ -18315,7 +18322,32 @@
         "wake": "立即取回",
         "restore": "恢復任務",
         "process": "標記已處理（封存）",
-        "empty": "收件匣已清空",
+        "cleared": {
+          "coffee": {
+            "title": "全部搞定啦",
+            "body": "待處理都清空了，泡杯咖啡，歇一會兒吧。"
+          },
+          "sun": {
+            "title": "今天辛苦了",
+            "body": "需要你動手的事都處理完了，起來走走，曬曬太陽。"
+          },
+          "moon": {
+            "title": "可以安心休息了",
+            "body": "暫時沒有等你處理的任務，有新進展會再出現在這裡。"
+          },
+          "sprout": {
+            "title": "清清爽爽",
+            "body": "深呼吸，伸個懶腰，給自己留一點空白。"
+          },
+          "armchair": {
+            "title": "收件匣空啦",
+            "body": "找個舒服的姿勢放鬆一下，這是你應得的。"
+          },
+          "music": {
+            "title": "獎勵自己一首歌",
+            "body": "手邊的事都告一段落了，戴上耳機享受一會兒。"
+          }
+        },
         "snoozeFailed": "無法儲存稍後處理時間，請檢查連線並確認任務所在電腦已更新。",
         "hours": "{{count}} 小時後",
         "hours_one": "{{count}} 小時後",
@@ -18355,7 +18387,7 @@
             "openProviders": "前往供應商設定",
             "configureGitlab": "設定 GitLab",
             "openSettings": "前往設定",
-            "inspectAutomation": "檢視並修復",
+            "inspectAutomation": "檢視",
             "viewAutomations": "檢視自動化",
             "connectGithub": "連線 GitHub",
             "openGithubPlugin": "開啟 GitHub 插件"
@@ -21027,6 +21059,7 @@
       "piStartupCloudFile": "發現僅在雲端的指令檔案：{{path}}。它可能使 Pi 啟動等待。請在 Finder 中下載該檔案，確認已儲存在本機後重試；逾時也可能另有原因。",
       "remoteEngineMissing": "遠端電腦沒有可用的引擎。請在那台電腦上安裝引擎並重新啟動 Cindy 後再試一次。",
       "remoteCapabilityUnavailable": "目前伺服器或電腦尚不支援此操作。",
+      "scheduleDesktopNotificationUnsupported": "這台裝置暫不支援桌面通知",
       "hostProfileInUseByDesktop": "這份資料正被單獨執行的 Cindy 電腦端使用。請先結束它，再傳送。",
       "hostProfileInUseByDesktopAtStart": "這份資料正被單獨執行的 Cindy 電腦端使用，Cindy 後台服務沒有啟動。請先結束它，重新啟動 Cindy 後台服務，然後重新開啟目前這個 Cindy 視窗。",
       "hostProfileInUseByDesktopRetry": "這份資料正被單獨執行的 Cindy 電腦端使用，暫時不能修改。請先結束它，再試一次。",
@@ -24130,7 +24163,7 @@
     "turnSwitch": {
       "preflightUnavailable": "目前來源暫不可用或配額已滿，傳送前自動切換",
       "imageInput": "本輪包含圖片，自動切換至支援視覺的來源",
-      "cacheExpired": "快取視窗已過，依路由策略重新挑選來源"
+      "cacheExpired": "任務隔了較久才繼續，依路由重新挑選來源"
     }
   },
   "projectSettings": {

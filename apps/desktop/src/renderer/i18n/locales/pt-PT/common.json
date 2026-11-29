@@ -2922,7 +2922,7 @@
       "autoUpdateDisabledToast": "Instalação de atualizações durante a inatividade desativada",
       "autoUpdateSaveFailed": "Não foi possível guardar as definições de atualização automática",
       "analyticsLabel": "Estatísticas de utilização",
-      "analyticsDescription": "Se ativar esta opção, usaremos pseudónimos em vez dos identificadores da sua conta e do seu dispositivo. As visitas recorrentes e os totais de utilização por modelo ajudam-nos a melhorar o produto. Estas estatísticas não incluem as suas conversas, ficheiros ou instruções.",
+      "analyticsDescription": "Se ativar esta opção, usaremos pseudónimos em vez dos identificadores da sua conta e do seu dispositivo para compreender as visitas recorrentes e os totais de utilização de modelos e melhorar o produto. As suas conversas, ficheiros e instruções ficam excluídos, e os nomes de modelos, fornecedores e endereços de serviço não públicos nunca são carregados.",
       "analyticsEnabledToast": "Estatísticas de utilização ativadas",
       "analyticsDisabledToast": "Estatísticas de utilização desativadas",
       "analyticsSaveFailed": "Não foi possível guardar as definições das estatísticas de utilização",
@@ -7761,16 +7761,24 @@
         "open": "Abrir plugin"
       },
       "replyTarget": {
-        "label": "Quem responde",
-        "cindy": "Tarefas comuns",
-        "cindyHint": "Tratado como tarefa comum na barra lateral usando o projeto e o modelo abaixo. Ou entregue a um parceiro para usar a memória e definições dele.",
-        "companionHint": "As mensagens diretas vão para a sua conversa com {{name}} e cada grupo decorre em separado sob {{name}}. Modelo, permissões e memória seguem {{name}}.",
-        "openCompanion": "Definições de {{name}}",
-        "summary": "{{name}} responde",
+        "label": "Ao receber mensagens",
+        "cindy": "Abrir novas tarefas",
+        "cindyDescription": "Cada conversa tem a sua própria tarefa, sem a memória de um amigo",
+        "cindyHint": "Cada conversa tem a sua própria tarefa, como uma nova tarefa no Cindy. Entregue-a a um amigo e ele vai lembrar-se do que conversaram.",
+        "companionHint": "As mensagens diretas são a sua conversa com {{name}}, por isso pode continuar no computador; {{name}} acompanha cada grupo em separado. {{name}} lembra-se do que conversaram em todo o lado.",
+        "companionHintOfficial": "{{name}} responde com a própria memória e definições e lembra-se do que conversaram. As conversas daqui ficam num registo à parte da sua conversa com {{name}}.",
+        "openCompanion": "Memória e definições de {{name}}",
+        "summary": "Entregue a {{name}}",
         "missingCompanion": "Amigo indisponível",
         "busy": "Este bot ainda tem mensagens em fila ou uma tarefa em curso. Mude quando terminarem.",
         "updateFailed": "Não foi possível mudar. Confirme que o amigo continua disponível e tente novamente.",
-        "companionSettingsHint": "Modelo, permissões e memória"
+        "companionSettingsHint": "Memórias, personalidade, modelo e permissões",
+        "group": "Entregar a um amigo · lembra-se do que conversaram",
+        "searchPlaceholder_one": "Pesquisar entre {{count}} amigo",
+        "searchPlaceholder_other": "Pesquisar entre {{count}} amigos",
+        "searchPlaceholder_many": "Pesquisar entre {{count}} amigos",
+        "noMatch": "Nenhum amigo corresponde a «{{query}}»",
+        "newBuddy": "Novo amigo…"
       },
       "nav": {
         "back": "Voltar",
@@ -7781,7 +7789,7 @@
         "connected": "Ligados",
         "available": "Mais apps",
         "choose": "Escolha uma app de chat",
-        "cindyReplies": "Tarefas comuns",
+        "cindyReplies": "Abrir novas tarefas",
         "official": "Bot oficial: {{status}}",
         "projects": "Projetos e modelos",
         "projectsHint": "Modelo e permissões de cada projeto quando uma app de chat ou plugin inicia uma tarefa nele",
@@ -9410,6 +9418,7 @@
       "errors": {
         "fileInvalid": "Não é um ficheiro de plugin .cindy válido",
         "hostUnsupported": "Esta versão de Cindy não consegue ler o formato do manifesto deste plugin.",
+        "reinstallCleanupPending": "A desinstalação anterior do plugin não foi concluída. Tente instalá-lo novamente mais tarde.",
         "alreadyInstalled": "Este plugin já está instalado",
         "commandConflict": "O seu comando entra em conflito com um plugin instalado. Desinstale o outro ou mude o nome do comando.",
         "idReserved": "{{reservedGhostIdPrefixes}} estão reservados para plugins oficiais e não podem ser instalados ao arrastar um pacote, escolher um ficheiro ou utilizar um mercado de plugins personalizado. Instale o plugin oficial correspondente a partir do mercado de plugins de Cindy",
@@ -16108,7 +16117,6 @@
       "localGroupHint": "Branches neste computador",
       "remoteOptionSub": "Começar pelo código mais recente da equipe",
       "footerGuideCta": "Novo em branches e worktree? Guia em 30 s",
-      "kbdSwitchHint": "↑↓ navegar",
       "guideTitle": "Guia rápido de branches e worktree",
       "guideBranchTitle": "1. O que é uma branch?",
       "guideBranchDesc": "Um rascunho paralelo do projeto para testar e desenvolver sem afetar a versão principal.",
@@ -18581,7 +18589,32 @@
         "wake": "Mostrar agora",
         "restore": "Restaurar tarefa",
         "process": "Marcar como tratada (arquivar)",
-        "empty": "A caixa de entrada está vazia",
+        "cleared": {
+          "coffee": {
+            "title": "Tudo feito",
+            "body": "Nada pendente. Tome um café e descanse um pouco."
+          },
+          "sun": {
+            "title": "Bom trabalho hoje",
+            "body": "Tudo o que precisava de si está tratado. Saia e apanhe um pouco de sol."
+          },
+          "moon": {
+            "title": "Pode descansar à vontade",
+            "body": "Nada está à sua espera. Os novos resultados aparecerão aqui."
+          },
+          "sprout": {
+            "title": "Tudo limpo",
+            "body": "Respire fundo, espreguice-se e reserve um pouco de espaço para si."
+          },
+          "armchair": {
+            "title": "Caixa vazia",
+            "body": "Ponha-se à vontade e relaxe. Merece-o."
+          },
+          "music": {
+            "title": "Ofereça-se uma música",
+            "body": "O seu trabalho está concluído por agora. Ponha os auscultadores e aproveite."
+          }
+        },
         "snoozeFailed": "Não foi possível guardar a hora. Verifique a ligação e atualize o computador onde está a tarefa.",
         "hours": "Daqui a {{count}} horas",
         "hours_one": "Daqui a {{count}} hora",
@@ -18632,7 +18665,7 @@
             "openProviders": "Abrir fornecedores",
             "configureGitlab": "Configurar GitLab",
             "openSettings": "Abrir definições",
-            "inspectAutomation": "Rever e corrigir",
+            "inspectAutomation": "Ver",
             "viewAutomations": "Ver automatizações",
             "connectGithub": "Ligar GitHub",
             "openGithubPlugin": "Abrir plugin GitHub"
@@ -21325,6 +21358,7 @@
       "piStartupCloudFile": "Um ficheiro de instruções disponível apenas na nuvem pode estar a atrasar o arranque do Pi: {{path}}. Descarrega este ficheiro no Finder, espera até estar disponível localmente e tenta novamente. O tempo limite excedido pode ter outra causa.",
       "remoteEngineMissing": "O computador remoto não tem nenhum motor disponível. Instala um motor nesse computador, reinicia a Cindy e tenta novamente.",
       "remoteCapabilityUnavailable": "O servidor ou computador atual ainda não suporta esta ação.",
+      "scheduleDesktopNotificationUnsupported": "Este dispositivo ainda não suporta notificações no ambiente de trabalho",
       "hostProfileInUseByDesktop": "Estes dados estão a ser usados pela aplicação de computador da Cindy, que está a ser executada sozinha. Fecha-a e envia novamente.",
       "hostProfileInUseByDesktopAtStart": "Estes dados estão a ser usados pela aplicação de computador da Cindy, que está a ser executada sozinha, por isso o serviço em segundo plano da Cindy não arrancou. Fecha-a, reinicia o serviço em segundo plano da Cindy e volta a abrir esta janela da Cindy.",
       "hostProfileInUseByDesktopRetry": "Estes dados estão a ser usados pela aplicação de computador da Cindy, que está a ser executada sozinha, por isso não é possível alterar agora. Fecha-a e tenta novamente.",
@@ -24486,7 +24520,7 @@
     "turnSwitch": {
       "preflightUnavailable": "Fonte atual indisponível ou sem quota; alterada antes de enviar",
       "imageInput": "A mensagem inclui imagens; alterado para uma fonte com visão",
-      "cacheExpired": "Janela de cache expirada; fonte reavaliada pela estratégia da rota"
+      "cacheExpired": "Tarefa retomada após uma longa pausa; fonte reavaliada pela rota"
     }
   },
   "projectSettings": {

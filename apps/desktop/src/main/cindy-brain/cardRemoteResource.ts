@@ -367,12 +367,21 @@ export function createGhostCardRemoteProvider(deps: {
   captureScope: () => () => boolean;
   interactions?: CardInteractions;
   /** Same session-scoped PR status the task's title bar shows; undefined keeps the plugin's snapshot. */
-  prStatus?: (sessionId: string, key: string) => Promise<PrStatusResult | undefined>;
+  prStatus?: (
+    sessionId: string,
+    key: string,
+    options?: { onWarmed?: () => void },
+  ) => Promise<PrStatusResult | undefined>;
   /**
    * The desktop task page's archive facts: every PR linked to the task is merged (areAllTaskPrsMerged), and whether
    * an IM channel has taken the task over (only this computer can tell, so it is decided here for the phone).
    */
-  taskArchive?: (sessionId: string) => Promise<{ allMerged: boolean; attached: boolean }>;
+  taskArchive?: (
+    sessionId: string,
+    options?: { onWarmed?: () => void },
+  ) => Promise<{ allMerged: boolean; attached: boolean }>;
+  /** Emitted once when a cold/stale background PR status warm produces updated state for this card. */
+  notifyChanged?: (sessionId: string, callId: string) => void;
 }): RemoteResourceProvider {
   const read = async (id: string) => {
     const valid = deps.captureScope();
@@ -392,13 +401,31 @@ export function createGhostCardRemoteProvider(deps: {
     collection: { id: COLLECTION, resourceKind: KIND, title: 'Plugin results' },
     async list() { return { collectionId: COLLECTION, revision: '1', items: [] }; },
     async get(_context, request) {
-      const { card, revision } = await read(request.ref.id);
+      const { card, callId, valid, revision } = await read(request.ref.id);
+      const supportsForms = Boolean(deps.interactions) && request.client.primitives.includes('plugin-card-actions') && request.client.primitives.includes('plugin-card-forms');
+      // Link addresses leave the text only when an actions block will carry them as controls; a client
+      // without that primitive keeps the address in the text.
+      const linksAsActions = Boolean(deps.interactions) && request.client.primitives.includes('plugin-card-actions');
+      // A replaced card keeps its fallback text for older phones; newer phones hide it through supersededBy.
+      const supersededBy = readGhostCardSupersededBy(card.html);
+      let warmedNotified = false;
+      const onWarmed = deps.notifyChanged && !supersededBy
+        ? () => {
+          if (warmedNotified || !valid()) return;
+          warmedNotified = true;
+          deps.notifyChanged!(card.sessionId!, callId);
+        }
+        : undefined;
+      // Modern clients hide superseded cards immediately; skip PR lookups/warming for them.
       const prStatusCache = new Map<string, Promise<PrStatusResult | undefined>>();
-      const readPrStatus = deps.prStatus
+      const readPrStatus = deps.prStatus && (!supersededBy || !linksAsActions)
         ? (key: string) => {
           let pending = prStatusCache.get(key);
           if (!pending) {
-            pending = deps.prStatus!(card.sessionId!, key).catch(() => undefined);
+            pending = (onWarmed
+              ? deps.prStatus!(card.sessionId!, key, { onWarmed })
+              : deps.prStatus!(card.sessionId!, key)
+            ).catch(() => undefined);
             prStatusCache.set(key, pending);
           }
           return pending;
@@ -418,13 +445,7 @@ export function createGhostCardRemoteProvider(deps: {
         if (status.status !== 'open' || status.mergeState !== undefined) return 'hide';
         return 'fallback';
       });
-      const supportsForms = Boolean(deps.interactions) && request.client.primitives.includes('plugin-card-actions') && request.client.primitives.includes('plugin-card-forms');
-      // Link addresses leave the text only when an actions block will carry them as controls; a client
-      // without that primitive keeps the address in the text.
-      const linksAsActions = Boolean(deps.interactions) && request.client.primitives.includes('plugin-card-actions');
       const mail = readMailCard(card.html), legacyMail = isLegacyMailCard(card.html);
-      // A replaced card keeps its fallback text for older phones; newer phones hide it through supersededBy.
-      const supersededBy = readGhostCardSupersededBy(card.html);
       const obsolete = !!supersededBy || legacyMail;
       const externalLinks = deps.interactions?.externalLinks(card.ghostId) ?? false;
       const rich = Boolean(deps.interactions) && request.client.primitives.includes('plugin-card-actions') && request.client.primitives.includes('plugin-card-rich')
@@ -441,7 +462,10 @@ export function createGhostCardRemoteProvider(deps: {
       const taskArchive = archiveButton ? await (async () => {
         const status = await readPrStatus?.(archiveButton.key);
         if (status?.ok !== true || status.status !== 'merged') return undefined;
-        const facts = await deps.taskArchive!(card.sessionId!).catch(() => undefined);
+        const facts = await (onWarmed
+          ? deps.taskArchive!(card.sessionId!, { onWarmed })
+          : deps.taskArchive!(card.sessionId!)
+        ).catch(() => undefined);
         return facts?.allMerged ? { auto: archiveButton.auto && !facts.attached } : undefined;
       })() : undefined;
       const items = obsolete ? [] : await Promise.all(projectGhostCardActions(html, externalLinks, rich,
@@ -506,8 +530,15 @@ let registered = false;
 export function registerGhostCardRemoteProvider(
   readIdentity: (id: string) => { name: string; iconDataUrl?: string } | undefined,
   interactions?: CardInteractions,
-  prStatus?: (sessionId: string, key: string) => Promise<PrStatusResult | undefined>,
-  taskArchive?: (sessionId: string) => Promise<{ allMerged: boolean; attached: boolean }>,
+  prStatus?: (
+    sessionId: string,
+    key: string,
+    options?: { onWarmed?: () => void },
+  ) => Promise<PrStatusResult | undefined>,
+  taskArchive?: (
+    sessionId: string,
+    options?: { onWarmed?: () => void },
+  ) => Promise<{ allMerged: boolean; attached: boolean }>,
 ): void {
   if (registered) return;
   remoteResourceRegistry.register(createGhostCardRemoteProvider({
@@ -515,6 +546,7 @@ export function registerGhostCardRemoteProvider(
     interactions,
     prStatus,
     taskArchive,
+    notifyChanged: notifyGhostCardRemoteChanged,
     authorize: (sessionId) => assertRemoteBotInvocationAllowed([sessionId]),
     captureScope: () => { const scope = captureDataOwnerBroadcastScope(); return () => isDataOwnerBroadcastScopeCurrent(scope); },
   }));

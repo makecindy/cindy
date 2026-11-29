@@ -11,7 +11,7 @@
  * 都能 open()。所以 pool 只存"实例本体 + addons + 上次 fit 的尺寸",不存 DOM。
  *
  * Terminal 实例首次创建时,主题色取 `TERMINAL_CANVAS`(./terminalCanvasColors):
- * 终端是固定深色画布,不跟随 Light / Dark,见 DESIGN.md §2「Terminal canvas」。
+ * 终端是固定深色画布,不跟随 Light / Dark,见 exceptions/color.md「Terminal canvas」。
  */
 
 // xterm.js 自带的样式表 —— 必须 import,否则 xterm 内部用来接键盘/IME 输入的
@@ -56,7 +56,7 @@ const DEFAULT_OPTIONS: ITerminalOptions = {
   scrollback: 5000,
   // 允许 OSC 8 超链接(WebLinksAddon 也会处理裸 URL)
   allowProposedApi: false,
-  // 固定深色画布,不跟随主题;取值与面板底色同源(DESIGN.md §2「Terminal canvas」)。
+  // 固定深色画布,不跟随主题;取值与面板底色同源(exceptions/color.md「Terminal canvas」)。
   theme: { ...TERMINAL_CANVAS },
 };
 

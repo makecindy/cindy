@@ -21,6 +21,34 @@
       "completed": "Ergebnis erhalten"
     }
   },
+  "piSubagentControl": {
+    "open": "Subagent steuern",
+    "title": "Subagent",
+    "loading": "Subagents werden geladen…",
+    "unavailable": "Subagent-Verlauf ist nicht verfügbar",
+    "loadFailed": "Subagents konnten nicht geladen werden",
+    "refreshFailed": "Subagents konnten nicht geladen werden",
+    "overview": "Übersicht",
+    "message": "Anweisung senden",
+    "status": {
+      "running": "Wird ausgeführt",
+      "completed": "Abgeschlossen",
+      "failed": "Fehlgeschlagen",
+      "stopped": "Angehalten",
+      "queued": "In der Warteschlange"
+    },
+    "resumeHint": "Diesen Subagent fortsetzen…",
+    "followUpHint": "Folgeanweisung einreihen – das zurückgegebene Ergebnis bleibt erhalten…",
+    "resume": "Subagent fortsetzen",
+    "followUp": "Folgeanweisung einreihen",
+    "steer": "Nach aktuellen Tools steuern",
+    "stop": "Diese Aufgabe stoppen",
+    "upgrade": "Die App-Version auf dem Remote-Gerät ist zu alt, um diesen Befehl in Remote-Sitzungen zu unterstützen. Aktualisiere {{appName}} auf diesem Gerät.",
+    "controlFailed": "Die Anweisung konnte nicht zugestellt werden. Prüfe, ob der Subagent noch verfügbar ist, und versuche es erneut.",
+    "childEndedControlHint": "Dieser Subagent ist beendet. Wähle „Übersicht“ oder einen laufenden Subagent, um eine weitere Anweisung zu senden.",
+    "remoteStopUnsupported": "Die Version von {{appName}} auf dem Remote-Rechner ist zu alt, um Hintergrundaufgaben von hier aus zu stoppen. Aktualisiere sie und versuche es erneut",
+    "remoteStopUnreachable": "Der Remote-Rechner antwortet gerade nicht. Die Hintergrundaufgabe wurde daher nicht gestoppt. Versuche es später erneut"
+  },
   "renderer": {
     "sourceLocalApp": "Von lokaler App „{{name}}“ gesendet",
     "sourceLocalAppId": "App-ID: {{id}}",
