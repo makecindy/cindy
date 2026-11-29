@@ -1617,6 +1617,7 @@ import { runSchedulerQueuedPreparation } from './schedulerQueuedPreparation.js';
 import {
   acceptSessionRuntimeMutation,
   captureSessionRuntimeControlOwnerEpoch,
+  deferSessionRuntimeAxisMutation,
   clearSessionRuntimeRouteChange,
   recordFailedSessionRuntimeFallbackCandidate,
   getPendingSessionRuntimeMutation,
@@ -1627,7 +1628,9 @@ import {
   recordUserSessionRuntimeMutation,
   remapSessionRuntimeProvider,
   resolveCompatibleSessionRuntimeEffort,
+  resolveSessionRuntimeAxes,
   sessionRuntimeControlOwnerEpochMatches,
+  settlePendingSessionRuntimeMutation,
   startSessionRuntimeFallbackTurn,
   type FallbackRouteProfile,
   type SessionRuntimeProfile,
@@ -18679,7 +18682,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     };
   };
 
-  const resolvePendingRuntimeAxisPatch = createResolvePendingRuntimeAxisPatch({ getDesktopProviderService, log });
+  const resolvePendingRuntimeAxisPatch = createResolvePendingRuntimeAxisPatch({
+    getDesktopProviderService,
+    readAgentDeviceProviders: readUsableAgentDeviceProviders,
+    log,
+  });
 
   async function readBotProfileModelGroupSelection(sessionId: string): Promise<ModelGroupSelection | null> {
     const [row] = await getDbClient()
@@ -19070,6 +19077,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       reconcileBotModelRoute, updateScheduledPreference, readSessionRuntimeProfiles, readUsableAgentDeviceProviders,
       shouldApplyExclusiveProviderRerouteLive, applySessionRuntimeSelection: (...args) => applySessionRuntimeSelection(...args),
       runtimeSelectionRequiresModelWindowConfirmation,
+      settlePendingRuntimeControlIfIdle: (sessionId) => {
+        if (!isSessionInTurn(sessionId)) settlePendingSessionRuntimeControl(sessionId, 'agent-change-after-turn-end');
+      },
       isSelfDeviceId: (deviceId) => deviceId === getSelfDeviceId(),
       onExplicitRouteSelected: (sessionId) => {
         usageLimitAutoResume.noteUserAction(sessionId);
@@ -24144,6 +24154,96 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return response;
     }
     if (supersededByOwnerBoundary()) return { deferred: false, superseded: true };
+    // An Agent tool (set_session_runtime) changing a task that is working: queue the change for the
+    // turn boundary, as a task whose Agent runs on this computer does. 2026-11-28: this path
+    // ignored deferWhileRunning and answered "superseded", which the tool reported as a generation
+    // conflict although nothing had changed; four running tasks refused an effort-only change.
+    if (internalOptions.source !== 'user' && internalOptions.deferWhileRunning &&
+        internalOptions.applyingPendingGeneration === undefined &&
+        (isSessionInTurn(sessionId) ||
+          (internalOptions.routeExplicit === false && getPendingSessionRuntimeMutation(sessionId) !== null))) {
+      const axisOnly = internalOptions.routeExplicit === false;
+      // An effort or Fast change lands on the route already waiting for the boundary, if there is one.
+      const waiting = axisOnly ? getPendingSessionRuntimeMutation(sessionId) : null;
+      const routeModel = waiting?.profile.model ?? model;
+      const routeProviderId = waiting ? waiting.profile.providerId : targetProviderId;
+      // That computer's catalog rules on the model and its effort / Fast values now, so the caller
+      // hears a refusal here instead of the task showing a cancelled change after its turn. A new
+      // route must be offered there. An effort / Fast change stays on the route the task already
+      // runs: when the catalog cannot be read, that computer's Agent rules as the change applies.
+      const catalogViews = await readUsableAgentDeviceCatalog(runtimeStatus.agentDeviceId!, agentKind, routeModel, routeProviderId)
+        .then((catalog) => catalog.views, (error: unknown) => {
+          if (!axisOnly) throw error;
+          log.debug('agent-device catalog unavailable for a deferred axis change', {
+            sessionId, error: error instanceof Error ? error.message : String(error),
+          });
+          return [] as ProviderView[];
+        });
+      if (supersededByOwnerBoundary()) return { deferred: false, superseded: true };
+      const catalogModel = findCatalogModel(
+        catalogViews.find((view) => view.id === (routeProviderId ?? effectiveSourceIdForModel(catalogViews, null, routeModel, agentKind))),
+        routeModel, agentKind, { exact: true });
+      const axes = catalogModel && atomicSelection ? resolveSessionRuntimeAxes({
+        model: catalogModel, effort: targetEffort, fastMode: targetFastMode,
+        effortExplicit: internalOptions.effortExplicit === true, fastExplicit: internalOptions.fastExplicit === true,
+      }) : undefined;
+      if (axes && !axes.ok) {
+        throwIpcError('INVALID_PARAMS', axes.reason === 'effort-unavailable'
+          ? `effort "${targetEffort}" is unavailable for model "${routeModel}"`
+          : `Fast is unavailable for model "${routeModel}"`);
+      }
+      const deferredEffort = axes?.ok ? axes.effort : targetEffort;
+      const deferredFastMode = axes?.ok ? axes.fastMode : targetFastMode;
+      if (internalOptions.beforeMutation) await internalOptions.beforeMutation();
+      if (supersededByOwnerBoundary()) return { deferred: false, superseded: true };
+      assertRuntimeOwnerCurrent();
+      // The values above were ruled on for the route waiting when this call began. If that route
+      // was replaced, applied or cancelled during either await, they describe a route that will not
+      // land: the caller reads the task again.
+      const stillWaiting = axisOnly ? getPendingSessionRuntimeMutation(sessionId) : null;
+      if (waiting !== stillWaiting) return { deferred: false, superseded: true };
+      // The turn may have ended during either await above. With nothing waiting, the idle path
+      // below applies the change now; registering it would miss the turn-end settlement. With a
+      // route still waiting, the change joins it and lands with it: applying it here instead would
+      // put a value ruled on for that route onto the current one and discard the route the caller
+      // was already told would take effect (PR #13828 review, 2026-11-29).
+      if (isSessionInTurn(sessionId) || stillWaiting) {
+        assertSharedTaskCurrent.admit();
+        const generation = axisOnly
+          ? deferSessionRuntimeAxisMutation({
+              sessionId,
+              source: internalOptions.source,
+              effectiveProfile: {
+                ...(internalOptions.effectiveProfile ?? {
+                  agentKind, model: runtimeStatus.model ?? model, providerId: currentProviderId,
+                  effort: (runtimeStatus.effort ?? null) as SessionRuntimeProfile['effort'], fastMode: runtimeStatus.fastMode,
+                }),
+                agentDeviceId: runtimeStatus.agentDeviceId,
+              },
+              pendingPatch: {
+                ...(internalOptions.effortExplicit === true && atomicSelection ? { effort: deferredEffort } : {}),
+                ...(internalOptions.fastExplicit === true && atomicSelection ? { fastMode: deferredFastMode } : {}),
+              },
+            })
+          : acceptSessionRuntimeMutation({
+              sessionId,
+              source: internalOptions.source,
+              previousProfile: internalOptions.previousProfile,
+              deferred: true,
+              profile: {
+                agentKind, agentDeviceId: runtimeStatus.agentDeviceId, model, providerId: targetProviderId,
+                effort: deferredEffort, fastMode: deferredFastMode,
+              },
+            });
+        await broadcastSessionRuntimeProjection(sessionId).catch((error) => {
+          log.debug('deferred agent-device runtime projection broadcast failed', {
+            sessionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+        return { deferred: true, superseded: false, generation, effectiveModelId: model, effectiveProviderId: targetProviderId };
+      }
+    }
     const ownerWindowRebuild = internalOptions.deviceLinkModelSelectionOrigin === 'owner' &&
       !isProviderShareAgentDeviceId(runtimeStatus.agentDeviceId) &&
       (runtimeStatus.model !== model || currentProviderId !== targetProviderId);
@@ -24221,7 +24321,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (live && !rebuiltForWindow) {
       // 那台的 Agent 认为需要换进程(跨来源等)时关掉本次连接，下一次发送按新路由重新启动
       // 并接上原来的对话；否则直接在那台的会话里切换。
-      const rebuild = await live.requiresModelSwitchRebuild?.(model, { providerId: targetProviderId }) ?? false;
+      const axisOnly = internalOptions.routeExplicit === false &&
+        runtimeStatus.model === model && currentProviderId === targetProviderId;
+      const rebuild = axisOnly ? false
+        : await live.requiresModelSwitchRebuild?.(model, { providerId: targetProviderId }) ?? false;
       if (internalOptions.beforeMutation) await internalOptions.beforeMutation();
       assertRuntimeOwnerCurrent();
       // Remote preflight may outlive guest membership. Admit only once the first
@@ -24230,11 +24333,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (rebuild) {
         await withRehydrateCloseSuppressed(sessionId, () => maker.closeSession(sessionId, 'runtime-refresh'));
       } else {
-        await live.setModel?.(model, {
+        if (!axisOnly) await live.setModel?.(model, {
           providerId: targetProviderId,
           ...(targetEffort ? { effort: targetEffort } : {}),
         });
-        if (atomicSelection) await live.setFastMode?.(targetFastMode);
+        if (atomicSelection) {
+          // Codex setModel changes only the route. Axis-only updates need setEffort for every
+          // harness; on a route change the other harnesses already apply effort in setModel.
+          if (targetEffort && (axisOnly || agentKind === 'codex')) await live.setEffort?.(targetEffort);
+          await live.setFastMode?.(targetFastMode);
+        }
       }
     }
     // A cold runtime can reach persistence without setModel or a window rebuild.
@@ -24270,15 +24378,23 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       effort: targetEffort ?? (getSessionEffort(sessionId) as SessionRuntimeProfile['effort']) ?? null,
       fastMode: targetFastMode,
     };
-    const generation = internalOptions.source === 'user'
-      ? recordUserSessionRuntimeMutation(sessionId)
-      : acceptSessionRuntimeMutation({
-          sessionId,
-          source: internalOptions.source,
-          previousProfile: internalOptions.previousProfile,
-          deferred: false,
-          profile,
-        });
+    let generation: number;
+    if (internalOptions.source === 'user') {
+      generation = recordUserSessionRuntimeMutation(sessionId);
+    } else if (internalOptions.applyingPendingGeneration !== undefined) {
+      // The queued change keeps the generation its caller was given; a second number here would
+      // turn that caller's next change into a conflict.
+      settlePendingSessionRuntimeMutation(sessionId, internalOptions.applyingPendingGeneration);
+      generation = getSessionRuntimeControlSnapshot(sessionId).generation;
+    } else {
+      generation = acceptSessionRuntimeMutation({
+        sessionId,
+        source: internalOptions.source,
+        previousProfile: internalOptions.previousProfile,
+        deferred: false,
+        profile,
+      });
+    }
     const remoteCommitActor: SessionRuntimeRouteChangeActor =
       internalOptions.routeChangeAttribution?.by ??
       (internalOptions.source === 'fallback'
