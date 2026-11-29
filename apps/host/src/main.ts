@@ -157,6 +157,7 @@ import { createHostGhostManager } from './plugins-installed.ts';
 import { initializeHostPluginRemoteAuthorization } from './plugins/remote-authorization.js';
 import { ownerScopedPath } from '../../desktop/src/main/dataOwnerPath.js';
 import { createHostPluginRuntime } from './plugins/runtime.js';
+import { createHostChromiumProbe, resolveHostChromiumExecutable, type HostChromiumReadiness } from './plugins/chromium-readiness.js';
 import { createHostPluginEngines } from './plugins/plugin-engines.js';
 import { createHostPluginGateway } from './plugins/gateway.js';
 import { getPluginHarnessRegistry } from '../../desktop/src/main/cindy-brain/pluginHarnesses.js';
@@ -347,6 +348,8 @@ if (command === '--help' || command === '-h') {
         console.log(`legacy plugins missing approval receipts: ${report ? report.count : 'unchecked'}`);
         for (const id of report?.installIds ?? []) console.log(`  ${id}`);
       }
+      if ('pluginChromium' in state && state.pluginChromium)
+        console.log(state.pluginChromium.available ? 'Chromium sandbox: ready' : state.pluginChromium.message);
       if (state.error) console.error(state.error);
       // Row 25 (25b): an install signed in before the login published the projection owner.
       if (state.authenticated && (state.skillProjectionBoundary === 'missing-or-invalid' || state.skillProjectionBoundary === 'other-owner')) {
@@ -443,6 +446,9 @@ const releaseService = () => {
 };
 process.once('exit', releaseService);
 const layout = hostRuntimeLayout();
+const chromiumExecutable = resolveHostChromiumExecutable(layout.packaged, layout.chromiumExecutable);
+const probeChromium = createHostChromiumProbe({ executablePath: chromiumExecutable, release: layout.chromiumInventory });
+let chromiumReadiness: HostChromiumReadiness | undefined;
 
 interface RuntimeState {
   state: 'uninitialized' | 'ready' | 'error' | 'blocked';
@@ -1098,7 +1104,9 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       input: id => inputQueue.taskActionInput(id),
     },
   });
+  chromiumReadiness = await probeChromium();
   plugins = await createHostPluginRuntime({ profileDir: dataDir, ownerId, manager: pluginManager, credentials,
+    chromium: chromiumReadiness, chromiumExecutable: chromiumExecutable ?? undefined,
     modelRouteSources: () => ({
       localViews: () => providerConfig?.publicViews(Boolean(currentGateway()?.credential)) ?? Promise.resolve([]),
       localAgents: () => agentGraph?.maker.listAvailableAgents() ?? [],
@@ -1954,6 +1962,7 @@ const runtimePluginSettings = profileServices.plugins({
 });
 const serverDeps = {
   runtimePluginSettings,
+  pluginChromium: () => chromiumReadiness,
   legacyPluginApprovals: () => plugins?.legacyPluginApprovals() ?? null,
   ipcRoute,
   // The HTTP logout's first step, before it closes the platform client and drains requests (server.mjs).
@@ -3075,8 +3084,8 @@ function startDeviceLink(): void {
     mcpApps: pluginGateway ?? undefined,
     remotePlugins: plugins ? {
       runtime: plugins,
-      transfer: layout.chromiumExecutable || !layout.packaged ? {
-        executablePath: layout.chromiumExecutable ?? undefined,
+      transfer: chromiumReadiness?.available && chromiumExecutable ? {
+        executablePath: chromiumExecutable,
         iceServers: () => resolveDesktopIceServers(() => serverApi(REMOTE_DESKTOP_ICE_CONFIG_PATH, {
           baseUrl: endpoint, timeoutMs: REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS,
           cache: 'no-store', redactErrorDetails: true,

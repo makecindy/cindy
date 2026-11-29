@@ -587,7 +587,7 @@ export function RemotePluginCatalogSource({
     }
   };
   const installFile = async (target?: InstalledGhost) => {
-    if (!writable() || operation.current || preparing.current) return;
+    if (snapshot?.installFile === false || !writable() || operation.current || preparing.current) return;
     preparing.current = true;
     setPreparingUi(true);
     try {
@@ -946,7 +946,7 @@ export function RemotePluginCatalogSource({
         updateVersion: update?.version,
         onUpdate: () => { if (update) void install(update); },
         onUpdateFromFile: () => void installFile(ghost),
-        remoteFileUpdate: (ghost.namespace === null || ghost.namespace === 'local') && !ghost.builtin,
+        remoteFileUpdate: snapshot?.installFile !== false && (ghost.namespace === null || ghost.namespace === 'local') && !ghost.builtin,
         onUninstall: () => void uninstall(ghost),
         onContribute: publicationSupported && publishableGhosts.includes(ghost)
           ? () => setPublicationDialog({ instanceId: installedGhostStoragePart(ghost) }) : undefined,
@@ -1014,7 +1014,7 @@ export function RemotePluginCatalogSource({
           disabled: !online || publicationPending,
         } : undefined,
         notice: publicationUnavailable || publicationProgress ? <>{publicationUnavailable}{publicationProgress}</> : undefined,
-        headerActions: unsupported ? undefined : (
+        headerActions: unsupported || snapshot?.installFile === false ? undefined : (
           <GhostPluginActions disabled={busy} installTarget={device.name} onInstall={() => void installFile()} />
         ),
         installedTotal: snapshot?.ghosts.length ?? 0,

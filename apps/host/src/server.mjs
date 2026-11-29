@@ -377,9 +377,13 @@ export function createHostServer(input) {
         }
         const health = await deps.probe();
         // Plugin identities are local diagnostics. Browser pairing does not grant this read.
-        const legacyPluginApprovals = request.headers.origin === undefined && isAuthorized(request.headers.authorization, deps.token)
-          ? deps.legacyPluginApprovals?.() : undefined;
-        send(response, 200, legacyPluginApprovals === undefined ? health : { ...health, legacyPluginApprovals });
+        const localClient = request.headers.origin === undefined && isAuthorized(request.headers.authorization, deps.token);
+        const legacyPluginApprovals = localClient ? deps.legacyPluginApprovals?.() : undefined;
+        const pluginChromium = localClient ? deps.pluginChromium?.() : undefined;
+        send(response, 200, { ...health,
+          ...(legacyPluginApprovals === undefined ? {} : { legacyPluginApprovals }),
+          ...(pluginChromium === undefined ? {} : { pluginChromium }),
+        });
         return;
       }
 
