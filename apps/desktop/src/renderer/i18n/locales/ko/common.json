@@ -2854,7 +2854,7 @@
       "autoUpdateDisabledToast": "유휴 상태 자동 업데이트 설치가 꺼졌습니다",
       "autoUpdateSaveFailed": "자동 업데이트 설정을 저장하지 못했습니다",
       "analyticsLabel": "사용 통계",
-      "analyticsDescription": "이 설정을 켜면 계정 ID와 기기 ID 대신 가명을 사용합니다. 재방문 현황과 모델별 사용량 합계를 파악해 제품을 개선하는 데 활용합니다. 대화, 파일, 프롬프트는 이 통계에 포함되지 않습니다.",
+      "analyticsDescription": "이 설정을 켜면 계정 ID와 기기 ID 대신 가명을 사용하여 재방문 현황과 모델 사용량 합계를 파악하고 제품을 개선하는 데 활용합니다. 대화, 파일, 프롬프트는 통계에 포함되지 않으며 비공개 모델명, 채널명, 서비스 주소도 업로드되지 않습니다.",
       "analyticsEnabledToast": "사용 통계를 켰습니다",
       "analyticsDisabledToast": "사용 통계를 껐습니다",
       "analyticsSaveFailed": "사용 통계 설정을 저장하지 못했습니다",

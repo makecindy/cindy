@@ -5,18 +5,26 @@ import { getActiveAuthRealm, getCurrentUserId, isLocalMode } from '../authManage
 import { isAnalyticsAllowed } from '../analytics-settings-store.js';
 import { getClientEndpointForRealm } from '../clientEndpointsService.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import {
+  getBaseOfficialCatalog,
+  getMagpieDiscoveredProviderIds,
+} from '../maker-host/active-catalog.js';
 import { serverApiFetch } from '../serverApiClient.desktop.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 import { createLogger } from '../logger.js';
 import {
   contribution,
+  inferPublicModelFamily,
+  KNOWN_MODEL_FAMILIES,
   newGrant,
   normalizeHarness,
   publicModel,
   readAccountFirstDay,
   readLedger,
+  resolveModelFamily,
   type Grant,
   type Harness,
+  type ModelFamily,
 } from './ledger.js';
 
 const log = createLogger('product-token-usage');
@@ -123,18 +131,39 @@ export function prepareTokenReporting() {
   void ensureBaseline().catch(() => log.warn('Model usage baseline deferred'));
 }
 
-function encodeChoiceEntry(model: string, harness: Harness) {
-  return harness === 'unknown' ? model : `h:${harness}:${model}`;
+function encodeChoiceEntry(model: string, harness: Harness, modelFamily?: ModelFamily) {
+  const base = harness === 'unknown' ? model : `h:${harness}:${model}`;
+  // Preserve legacy entry keys for public/auto/unknown choices so upgrades never replay them;
+  // only distinguish custom ('other') choices by their closed public modelFamily.
+  return model === 'other' && modelFamily && modelFamily !== 'other' && modelFamily !== 'unknown'
+    ? `${base}:f:${modelFamily}`
+    : base;
 }
-function decodeChoiceEntry(entry: string): { model: string; harness: Harness } {
-  const match = /^h:(claude-code|codex|pi|auxiliary):(.+)$/.exec(entry);
-  return match
-    ? { harness: match[1] as Harness, model: match[2]! }
-    : { harness: 'unknown', model: entry };
+function decodeChoiceEntry(entry: string): {
+  model: string;
+  harness: Harness;
+  modelFamily: ModelFamily;
+} {
+  let raw = entry;
+  let explicitFamily: ModelFamily | undefined;
+  const familyMatch = /^(.+):f:([a-z0-9_-]+)$/.exec(raw);
+  if (familyMatch && KNOWN_MODEL_FAMILIES.has(familyMatch[2]!)) {
+    raw = familyMatch[1]!;
+    explicitFamily = familyMatch[2] as ModelFamily;
+  }
+  const match = /^h:(claude-code|codex|pi|auxiliary):(.+)$/.exec(raw);
+  const harness = match ? (match[1] as Harness) : 'unknown';
+  const model = match ? match[2]! : raw;
+  const modelFamily = explicitFamily ?? inferPublicModelFamily(model);
+  return { model, harness, modelFamily };
 }
 
 // Capture permission and owner at dispatch. Keep just one public choice per UTC day and harness.
-export function captureModelChoice(rawModel: string, rawHarness?: string) {
+export function captureModelChoice(
+  rawModel: string,
+  rawHarness?: string,
+  rawProviderId?: string | null,
+) {
   const owner = identity();
   const version = revision;
   const snapshot = getCurrentDbClientSnapshot();
@@ -143,12 +172,19 @@ export function captureModelChoice(rawModel: string, rawHarness?: string) {
   const usageDay = day(Date.now());
   const harness = normalizeHarness(rawHarness);
   const choice = rawModel?.trim() || 'unknown';
+  const officialCatalog = getBaseOfficialCatalog();
   const dispatchModel = ['auto', 'automatic', 'default'].includes(choice.toLowerCase())
     ? 'auto'
-    : publicModel(choice);
+    : publicModel(choice, officialCatalog);
+  const magpieOwners =
+    dispatchModel === 'other'
+      ? getMagpieDiscoveredProviderIds(rawProviderId).get(choice.toLowerCase())
+      : undefined;
+  const dispatchFamily = resolveModelFamily(choice, dispatchModel, magpieOwners);
   return async (automatic = false) => {
     const model = automatic ? 'auto' : dispatchModel;
-    const entry = encodeChoiceEntry(model, harness);
+    const modelFamily: ModelFamily = automatic ? 'cindy' : dispatchFamily;
+    const entry = encodeChoiceEntry(model, harness, modelFamily);
     if (version !== revision || !isAnalyticsAllowed() || owner !== identity()) return;
     if (
       seenChoices?.owner === owner &&
@@ -233,6 +269,10 @@ export async function reportTokenUsage() {
             windowId(grant.account.secret),
           )
         : [];
+    const contributionOpts = {
+      officialCatalog: getBaseOfficialCatalog(),
+      magpieHints: getMagpieDiscoveredProviderIds(),
+    };
     for (const version of [1, 2] as const) {
       const stream = version === 1 ? grant : grant.account;
       if (!stream) continue;
@@ -240,7 +280,7 @@ export async function reportTokenUsage() {
         version === 1 ? rows : [...partialDay, ...rows.filter((row) => row.day > stream.day)];
       const dirty = streamRows.flatMap((row) => {
         if (row.day < stream.day || row.day > today) return [];
-        const c = contribution(stream, row);
+        const c = contribution(stream, row, contributionOpts);
         return c && stream.acknowledged[c.day + ':' + c.cell] !== c.counts.join(',') ? [c] : [];
       });
       const choices =
