@@ -286,6 +286,22 @@ it('keeps current-epoch evidence through a failed refresh, retries only failures
   expect(h.list).toHaveBeenCalledTimes(before + 1);
 });
 
+// Regression: a retry of one transient peer must not erase an unrelated old peer's refusal.
+// Unit: real roster hook, one non-retryable error and one retryable timeout.
+it('retains an unselected computer error across a retry of another computer', async () => {
+  vi.useFakeTimers();
+  await render();
+  h.list.mockImplementation(async (_invoke, host) => {
+    throw new Error(host.deviceId === 'mac' ? 'CHANNEL_NOT_ALLOWED' : 'INVOKE_TIMEOUT');
+  });
+  await act(async () => { void result.refresh(); });
+  await act(async () => vi.advanceTimersByTimeAsync(7750));
+  await act(async () => vi.advanceTimersByTimeAsync(900));
+  expect(h.list.mock.calls.filter(([, host]) => host.deviceId === 'mac')).toHaveLength(2);
+  expect(h.list.mock.calls.filter(([, host]) => host.deviceId === 'pc').length).toBeGreaterThan(2);
+  expect(result.errorForDevice('mac')).toContain('CHANNEL_NOT_ALLOWED');
+});
+
 it('does not authorize an old epoch while a new read is pending and cancels retry when hidden', async () => {
   vi.useFakeTimers(); await render();
   h.link.connectionEpoch++;

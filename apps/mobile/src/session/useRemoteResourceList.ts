@@ -113,10 +113,19 @@ export function useRemoteResourceList(collectionId: string, targets: readonly Re
     const signal = focusController.current.signal;
     const current = () => !run.isStale() && !signal.aborted && generation.current === expected
       && bindingRef.current === binding && active.current && AppState.currentState === 'active';
-    const selected = run.reasons.every(reason => reason === 'retry')
+    const retryOnly = run.reasons.every(reason => reason === 'retry');
+    const selected = retryOnly
       ? targets.filter(host => failedHosts.current.has(host.deviceId)) : targets;
+    const selectedIds = new Set(selected.map(host => host.deviceId));
+    const targetIds = new Set(targets.map(host => host.deviceId));
+    const untouchedErrors = (errors: Record<string, string> | null) => retryOnly && errors
+      ? Object.fromEntries(Object.entries(errors).filter(([id]) => targetIds.has(id) && !selectedIds.has(id))) : {};
     failedHosts.current.clear();
-    setState((old) => ({ ...old, loading: true, refreshing: run.reasons.includes('visible'), error: null, deviceErrors: {} }));
+    setState((old) => {
+      const deviceErrors = untouchedErrors(old.deviceErrors);
+      return { ...old, loading: true, refreshing: run.reasons.includes('visible'),
+        error: Object.values(deviceErrors).slice(0, 2).join('\n') || null, deviceErrors };
+    });
     const failures: Array<{ deviceId: string; error: unknown }> = [];
     let offset = 0;
     // Two workers, committing each host as it answers. A slow peer does not
@@ -152,13 +161,17 @@ export function useRemoteResourceList(collectionId: string, targets: readonly Re
     };
     await Promise.all([worker(), worker()]);
     if (!current()) return;
-    setState((old) => ({ ...old, binding,
-      items: mergeRemoteCollectionHostShards(old.items, [], new Set(), targets),
-      replies: Object.fromEntries(Object.entries(old.replies).filter(([id]) => targets.some(host => host.deviceId === id))),
-      settled: true, loading: false, refreshing: false,
-      error: failures.length ? failures.slice(0, 2).map(({ error }) => formatRemoteError(error)).join('\n') : targets.length ? null : t('devices.resources.noHosts'),
-      deviceErrors: failures.length ? Object.fromEntries(failures.map(({ deviceId, error }) => [deviceId, formatRemoteError(error)])) : targets.length ? {} : null,
-    }));
+    setState((old) => {
+      const deviceErrors = { ...untouchedErrors(old.deviceErrors),
+        ...Object.fromEntries(failures.map(({ deviceId, error }) => [deviceId, formatRemoteError(error)])) };
+      return { ...old, binding,
+        items: mergeRemoteCollectionHostShards(old.items, [], new Set(), targets),
+        replies: Object.fromEntries(Object.entries(old.replies).filter(([id]) => targetIds.has(id))),
+        settled: true, loading: false, refreshing: false,
+        error: Object.values(deviceErrors).slice(0, 2).join('\n') || (targets.length ? null : t('devices.resources.noHosts')),
+        deviceErrors: targets.length ? deviceErrors : null,
+      };
+    });
     if (!failures.length) {
       validatedRead.current = readKey; validatedChanges.current = changeAtStart; validatedAt.current = Date.now(); validatedSubscription.current = subscriptionAtStart === subscriptionStamp() ? subscriptionAtStart : null;
       recovery.current?.succeeded();
