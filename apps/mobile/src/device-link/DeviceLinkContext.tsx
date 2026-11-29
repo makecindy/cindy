@@ -207,6 +207,7 @@ import {
   resetPresenceAvailabilityEpochs,
   resetPresenceAvailabilityForConnection,
   schedulePresenceWipeTimer,
+  shouldAdvanceDeviceAvailabilityEpoch,
   updatePresenceAvailability,
 } from '@/device-link/presenceRecovery';
 import { createOfflineMirrorWipeQueue } from '@/device-link/offlineMirrorWipeQueue';
@@ -267,6 +268,8 @@ export interface DeviceLinkContextValue {
   lastPresenceSnapshot: PresenceSnapshot | null;
   /** 当前 relay 连接代内的逐设备 availability；null = 本代尚无权威 verdict。 */
   getPresenceAvailability(deviceId: string): boolean | null;
+  /** 逐设备的可用性/重连代次：忽略其它设备 presence、直连/中继切路径与在线态 busy/改名抖动。 */
+  getDevicePresenceEpoch?(deviceId: string): number;
   /**
    * Read the account device roster. `fresh` starts a new REST snapshot instead of
    * joining a request that may have started before the caller's reconciliation fence.
@@ -593,6 +596,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   const rosterGenerationRef = useRef(0);
   const rosterDeniedRef = useRef(false);
   const presenceAvailabilityEpochsRef = useRef(createPresenceAvailabilityEpochs());
+  const deviceAvailabilityEpochsRef = useRef(createPresenceAvailabilityEpochs());
   const presencePendingRecoveryDeviceIdsRef = useRef(new Set<string>());
   const presenceUnavailableVerdictsRef = useRef(
     new Map<string, PresenceUnavailableVerdict>(),
@@ -758,6 +762,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     resetTaskTagCatalogCache();
     setLastPresenceSnapshot(null);
     setProviderShareCatalogVersions({});
+    resetPresenceAvailabilityEpochs(deviceAvailabilityEpochsRef.current);
     setPresenceVersion((version) => version + 1);
     setRosterVersion((version) => version + 1);
   }, [rosterContinuity]);
@@ -775,7 +780,10 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     const before = availabilityByDevice.get(deviceId) ?? null;
     const result = mutate(availabilityByDevice);
     const after = availabilityByDevice.get(deviceId) ?? null;
-    if (before !== after) setPresenceVersion((version) => version + 1);
+    if (before !== after) {
+      markPresenceAvailabilityEpoch(deviceAvailabilityEpochsRef.current, deviceId);
+      setPresenceVersion((version) => version + 1);
+    }
     return result;
   }, []);
 
@@ -1147,6 +1155,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           // physical-presence transition. Never restart the shared relay.
           remoteSubscribedTopicsRef.current.delete(deviceId);
           clearDeviceResponsivenessTrackingFor(deviceId);
+          markPresenceAvailabilityEpoch(deviceAvailabilityEpochsRef.current, deviceId);
           setPresenceVersion((version) => version + 1);
           return;
         }
@@ -1308,6 +1317,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       openLinkInFlightRef.current.clear();
       presenceAvailableByDeviceRef.current.clear();
       resetPresenceAvailabilityEpochs(presenceAvailabilityEpochsRef.current);
+      resetPresenceAvailabilityEpochs(deviceAvailabilityEpochsRef.current);
       resetPresenceAvailabilityEpochs(remoteResponseEvidenceEpochs);
       presencePendingRecoveryDeviceIdsRef.current.clear();
       presenceUnavailableVerdictsRef.current.clear();
@@ -1581,6 +1591,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       invalidatePeerLinkState(deviceId, openLinkInFlightRef.current,
         remoteSubscribedTopicsRef.current, noteSessionLiveStreamsInterrupted);
       peerRecoverySchedulerRef.current?.cancel(deviceId);
+      markPresenceAvailabilityEpoch(deviceAvailabilityEpochsRef.current, deviceId);
     };
     const pauseRecoveryWithoutRoute = (connection: PeerLinks) => {
       if (!client.hasOnlineConnection()
@@ -1752,17 +1763,25 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         : explicitControlOff ? { ...snap, remoteControlEnabled: false } : snap;
       if (retained) retainedOfflinePeers.add(snap.deviceId); else retainedOfflinePeers.delete(snap.deviceId);
       markPresenceAvailabilityEpoch(presenceAvailabilityEpochsRef.current, snap.deviceId);
+      const presence = updatePresenceAvailability(
+        presenceAvailableByDeviceRef.current,
+        effectiveSnap,
+        presencePendingRecoveryDeviceIdsRef.current,
+      );
+      if (shouldAdvanceDeviceAvailabilityEpoch({
+        previousAvailable,
+        nextAvailable: presence.available,
+        recovered: presence.recovered,
+        source,
+      })) {
+        markPresenceAvailabilityEpoch(deviceAvailabilityEpochsRef.current, snap.deviceId);
+      }
       // presence 变化代表目标链路代际变化(offline / remote-disabled / 恢复都一样):
       // 上一代成功 link 不能跨代复用,下一次请求必须重新 link-open 确认。
       if (!retained || explicitControlOff) openLinkInFlightRef.current.delete(snap.deviceId);
       recordPresenceUpdate();
       setLastPresenceSnapshot(effectiveSnap);
       setPresenceVersion((n) => n + 1);
-      const presence = updatePresenceAvailability(
-        presenceAvailableByDeviceRef.current,
-        effectiveSnap,
-        presencePendingRecoveryDeviceIdsRef.current,
-      );
       if (presence.available) {
         presenceUnavailableVerdictsRef.current.delete(snap.deviceId);
       } else {
@@ -1881,7 +1900,10 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       currentDataOwnerId: currentDataOwnerIdRef.current,
       onAccessRevoked: (deviceId) => {
         clearOnePresenceWipeTimer(presenceWipeTimersRef.current, deviceId);
-        if (isSharedTaskPeer(deviceId)) setPresenceVersion((version) => version + 1);
+        if (isSharedTaskPeer(deviceId)) {
+          markPresenceAvailabilityEpoch(deviceAvailabilityEpochsRef.current, deviceId);
+          setPresenceVersion((version) => version + 1);
+        }
         catalogRefresh.cancel(deviceId);
         removeRemoteProjectAliases(deviceId);
         remoteSubscribedTopicsRef.current.delete(deviceId);
@@ -2216,6 +2238,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       forcedPeerRecoveryIntentRef.current.clear();
       presenceAvailableByDeviceRef.current.clear();
       resetPresenceAvailabilityEpochs(presenceAvailabilityEpochsRef.current);
+      resetPresenceAvailabilityEpochs(deviceAvailabilityEpochsRef.current);
       resetPresenceAvailabilityEpochs(remoteResponseEvidenceEpochs);
       presencePendingRecoveryDeviceIdsRef.current.clear();
       presenceUnavailableVerdictsRef.current.clear();
@@ -2405,6 +2428,10 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       : presenceAvailableByDeviceRef.current.get(deviceId) ?? null
   ), []);
 
+  const getDevicePresenceEpoch = useCallback((deviceId: string): number => (
+    capturePresenceAvailabilityEpoch(deviceAvailabilityEpochsRef.current, deviceId)
+  ), []);
+
   const sharedTaskConnection = useMemo<DeviceLinkConnectionState>(() => (
     clientRef.current && clientRef.current.crossAccountConnection() !== clientRef.current
       ? crossAccountState : { status, connectionEpoch, connectionIssue }
@@ -2435,6 +2462,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     lastPresenceSnapshot,
     getSubscriptionIdentity: (deviceId, topics) => remoteSubscribedTopicsRef.current.identity(deviceId, sharedTaskTopics(deviceId, topics)),
     getPresenceAvailability,
+    getDevicePresenceEpoch,
     readDeviceList,
     openLink,
     recoverWaitingPeer,
@@ -2459,6 +2487,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     rosterVersion,
     providerShareCatalogVersions,
     getPresenceAvailability,
+    getDevicePresenceEpoch,
     readDeviceList,
     invoke,
     lastPresenceSnapshot,
