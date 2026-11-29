@@ -260,6 +260,47 @@ function leftTone(left: number): string {
 
 interface Point { l: number; r: number; y: number }
 
+interface TipPlace { side: 'top' | 'bottom' | 'left' | 'right'; align: 'start' | 'center' | 'end' }
+const TIP_GAP = 8;
+const TIP_EDGE = 12;
+/**
+ * 余额卡弹在哪(2026-11-30 用户反馈：卡片弹在旁边，正好盖住这一格连出去的那几格)：悬停一格时要看的是它连到谁，而连到的
+ * 格子一定在别的列。所以卡片放在这一格的正下方，下面放不下放正上方，尽量留在它自己那一列里——同一列的别的格子与它无关。
+ * 卡片比这一列宽时会伸到旁边的列里：在放得下的几种放法(下方或上方 × 三种对齐)里挑盖住高亮格子最少的，一样多时先下方、
+ * 往图的外侧伸(最左一列往左、最右一列往右)。
+ * 上下都放不下(窗口很矮、卡片很长)才放到旁边。按卡片实际量到的大小算，不靠估。
+ * 为了总能放得下，窗口多的卡片(TIP_ROWS_FROM 个起)改成一行一个窗口，见 MapNodeButton。
+ */
+const TIP_ROWS_FROM = 3;
+function tipPlace(trigger: HTMLElement, content: HTMLElement, kind: NodeKind): TipPlace {
+  const box = trigger.getBoundingClientRect();
+  const width = content.offsetWidth;
+  const height = content.offsetHeight;
+  const sides = ([
+    ['bottom', window.innerHeight - box.bottom - TIP_GAP - TIP_EDGE, box.bottom + TIP_GAP],
+    ['top', box.top - TIP_GAP - TIP_EDGE, box.top - TIP_GAP - height],
+  ] as const).filter(([, room]) => height <= room);
+  if (sides.length === 0) return { side: kind === 'account' ? 'left' : 'right', align: 'center' };
+  const related = [...(trigger.closest('[data-testid="model-groups-map"]')?.querySelectorAll<HTMLElement>('[data-model-group-related]') ?? [])]
+    .filter((element) => element !== trigger)
+    .map((element) => element.getBoundingClientRect());
+  const leftAt: Record<TipPlace['align'], number> = { start: box.left, center: box.left + (box.width - width) / 2, end: box.right - width };
+  const order: TipPlace['align'][] = kind === 'route' ? ['end', 'center', 'start'] : kind === 'account' ? ['start', 'center', 'end'] : ['center', 'start', 'end'];
+  let best: TipPlace = { side: sides[0]![0], align: order[0]! };
+  let least = Infinity;
+  for (const [side, , top] of sides) {
+    for (const align of order) {
+      // 贴到窗口边上时浮层会被推回来：按推回来之后的位置算。
+      const left = Math.min(Math.max(leftAt[align], TIP_EDGE), Math.max(TIP_EDGE, window.innerWidth - TIP_EDGE - width));
+      const covered = related.reduce((sum, rect) => sum
+        + Math.max(0, Math.min(rect.right, left + width) - Math.max(rect.left, left))
+        * Math.max(0, Math.min(rect.bottom, top + height) - Math.max(rect.top, top)), 0);
+      if (covered < least) { best = { side, align }; least = covered; }
+    }
+  }
+  return best;
+}
+
 function MapNodeButton({ node, active, latest, enterDelayMs, nowMs, onHover, register, providers, paygLabel }: {
   node: MapNode;
   /** 按量计费的格子上写的字。 */
@@ -275,6 +316,13 @@ function MapNodeButton({ node, active, latest, enterDelayMs, nowMs, onHover, reg
   providers: CandidateNames;
 }) {
   const names = node.candidate ? providers(node.candidate) : null;
+  const cell = useRef<HTMLElement | null>(null);
+  const [tip, setTip] = useState<TipPlace>({ side: 'bottom', align: 'center' });
+  // 卡片挂上来时量一次再定位置(同一次提交里完成，不会先闪在别处)。
+  const kind = node.kind;
+  const placeTip = useCallback((content: HTMLElement | null) => {
+    if (content && cell.current) setTip(tipPlace(cell.current, content, kind));
+  }, [kind]);
   const icon = node.icon ?? (node.kind === 'route' && !node.candidate
     ? <Sparkles size={14} aria-hidden className="shrink-0 text-[var(--text-secondary)]" />
     : node.candidate?.agentKind === 'acp'
@@ -288,9 +336,10 @@ function MapNodeButton({ node, active, latest, enterDelayMs, nowMs, onHover, reg
   const full = node.detail ? `${node.name} · ${node.detail}` : node.name;
   const button = (
     <button
-      ref={(element) => register(node.id, element)}
+      ref={(element) => { cell.current = element; register(node.id, element); }}
       type="button"
       data-model-group-node={node.id}
+      data-model-group-related={active ? '' : undefined}
       data-settings-search-action="Opens the route or account allocation behind a map node, or highlights the paths reaching it; changes no setting"
       title={node.usageCard ? undefined : full}
       aria-label={node.openLabel ?? full}
@@ -333,13 +382,26 @@ function MapNodeButton({ node, active, latest, enterDelayMs, nowMs, onHover, reg
     <Tooltip.Root>
       <Tooltip.Trigger asChild>{button}</Tooltip.Trigger>
       <Tooltip.Content
-        // 账号在最右一列，卡片放左边；别的格子放右边，不盖住它自己连出去的那几格以外的内容太多。
-        side={node.kind === 'account' ? 'left' : 'right'}
-        sideOffset={10}
-        collisionPadding={12}
+        ref={placeTip}
+        side={tip.side}
+        align={tip.align}
+        sideOffset={TIP_GAP}
+        collisionPadding={TIP_EDGE}
         className="pointer-events-none max-w-none break-normal border-0 bg-transparent p-0 text-inherit shadow-none"
       >
-        <QuotaHoverCard account={node.usageCard} nowMs={nowMs} />
+        {node.usageCard.windows.length >= TIP_ROWS_FROM ? (
+          // 窗口多的(额度按模型分了几组的账号、有几个成员的路由)：一行一个窗口，与供应商页账号列表同一种写法。
+          // 照完整卡片的排法它有四五百像素高，格子上下都放不下，只能弹到旁边盖住连着的格子。
+          <div
+            data-model-group-tip-rows
+            className="w-max min-w-[300px] max-w-[min(460px,calc(100vw-24px))] rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] pt-1.5"
+            style={{ boxShadow: 'var(--shadow-menu)' }}
+          >
+            <QuotaHoverCard variant="embedded" account={node.usageCard} nowMs={nowMs} />
+          </div>
+        ) : (
+          <QuotaHoverCard account={node.usageCard} nowMs={nowMs} />
+        )}
       </Tooltip.Content>
     </Tooltip.Root>
   );

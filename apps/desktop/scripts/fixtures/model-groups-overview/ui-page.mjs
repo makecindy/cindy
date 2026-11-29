@@ -185,10 +185,23 @@ export default {
     const accountCell = page.locator('[data-model-group-node^="account:"]').filter({ hasText: 'lin@example.com' });
     await accountCell.hover();
     // Radix Tooltip keeps a visually hidden accessible clone inside span[role="tooltip"]; inspect the visible card.
-    const tip = page.locator('[data-side] > [data-testid="quota-hover-card"]');
+    // The card sits straight in the tip, or inside the frame of the one-window-per-row form.
+    const VISIBLE_CARD = '[data-side] > [data-testid="quota-hover-card"], [data-side] > [data-model-group-tip-rows] > [data-testid="quota-hover-card"]';
+    const tip = page.locator(VISIBLE_CARD);
     await tip.waitFor();
     assert.match(await tip.textContent(), /lin@example\.com/);
     assert.match(await tip.textContent(), /8%/);
+    // The tip never covers what the hovered cell is connected to (2026-11-30 user feedback: it opened beside the cell,
+    // right over the highlighted cells). Those are always in other columns, so it opens below or above its own cell.
+    const coversRelated = () => page.evaluate((selector) => {
+      const card = document.querySelector(selector).closest('[data-side]').getBoundingClientRect();
+      const cells = [...document.querySelectorAll('[data-model-group-related]')];
+      return cells.length < 2 || cells.some((cell) => {
+        const box = cell.getBoundingClientRect();
+        return box.left < card.right && box.right > card.left && box.top < card.bottom && box.bottom > card.top;
+      });
+    }, VISIBLE_CARD);
+    assert.equal(await coversRelated(), false);
     await ui.capture('account-tip');
     // Moving off the account closes the tip immediately.
     await page.mouse.move(4, 4);
@@ -202,6 +215,7 @@ export default {
     assert.match(await tip.textContent(), /ada@example\.com/);
     assert.match(await tip.textContent(), /lin@example\.com/);
     assert.match(await tip.textContent(), /37%/);
+    assert.equal(await coversRelated(), false);
     await ui.capture('provider-tip');
     await page.mouse.move(4, 4);
     await tip.waitFor({ state: 'detached' });
@@ -212,7 +226,27 @@ export default {
     // Each member is listed with the same number its own cell shows (OpenAI: 37%), not an earlier reading.
     assert.match(await tip.textContent(), /37%/);
     assert.match(await tip.textContent(), /60%/);
+    assert.equal(await coversRelated(), false);
     await ui.capture('route-tip');
+    await page.mouse.move(4, 4);
+    await tip.waitFor({ state: 'detached' });
+    // A card with many windows (a route with four sources here; an account whose quota comes in several model groups)
+    // would be too tall to sit above or below its cell, so it is written one window per row, as on the provider page.
+    // (This bare page has no room left of the map, where the settings page has its provider list, so here the card of
+    // a route cannot clear every source of it; the account below can, and must.)
+    await cell('route:auto:anthropic').hover();
+    await tip.waitFor();
+    assert.equal(await page.locator('[data-side] > [data-model-group-tip-rows]').count(), 1);
+    assert.match(await tip.textContent(), /Antigravity/);
+    await ui.capture('route-tip-rows');
+    await page.mouse.move(4, 4);
+    await tip.waitFor({ state: 'detached' });
+    await page.locator('[data-model-group-node^="account:"]', { hasText: 'kai@example.com' }).hover();
+    await tip.waitFor();
+    assert.equal(await page.locator('[data-side] > [data-model-group-tip-rows]').count(), 1);
+    assert.match(await tip.textContent(), /Gemini Models/);
+    assert.equal(await coversRelated(), false);
+    await ui.capture('account-tip-rows');
     await page.mouse.move(4, 4);
     await tip.waitFor({ state: 'detached' });
     // A combined route opens its own page.

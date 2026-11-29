@@ -85,6 +85,7 @@ const claudeUsage = (fiveHour: number, weekly: number) => ({ claude: {
 // cell states the tightest of them all.
 const pluginUsage = (remainingPercent: number) => ({ plugin: { updatedAt: Date.now(), windows: [
   { label: 'Gemini Models · weekly', remainingPercent, resetsAt: Date.now() + 2 * 86_400_000, models: ['gemini-4-neon'] },
+  { label: 'Claude and GPT models · 5 h', remainingPercent: 100, resetsAt: Date.now() + 3_600_000, models: ['claude-opus'] },
   { label: 'Claude and GPT models · weekly', remainingPercent: 100, resetsAt: Date.now() + 2 * 86_400_000, models: ['claude-opus'] },
 ] } });
 const account = (id: string, identity: string, usage: unknown, extra: Record<string, unknown> = {}) => ({
