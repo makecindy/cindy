@@ -67,6 +67,84 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
     sqlite.close();
   });
 
+  // Test value (unit): createSessionRuntimeFallback must attempt the banner's verified source even when a prior
+  // automatic attempt put it in visitedRoutes; failure must not advance to another configured source (§6.1).
+  // Existing tests had an empty visited set. This one fails before the fix with the minimal nonempty set.
+  it('applies the verified manual banner source despite visitedRoutes and never advances on failure', async () => {
+    sqlite.prepare(
+      `INSERT INTO sessions (id, source, status, agent_kind, model, provider_id, effort)
+       VALUES (?, 'desktop', 'active', 'codex', 'gpt-a', 'acct-a', '')`,
+    ).run('s-manual');
+    const current: FallbackRouteProfile = {
+      agentKind: 'codex', agentDeviceId: null, model: 'gpt-a', providerId: 'acct-a', effort: null, fastMode: false,
+    };
+    const offered: ModelGroupCandidate = { agentKind: 'cc', providerId: 'anthropic', model: 'opus' };
+    const next: ModelGroupCandidate = { agentKind: 'codex', providerId: 'acct-b', model: 'gpt-b' };
+    const selection = { type: 'route', id: 'r1' } as const;
+    const offerDeps = {
+      readBinding: () => ({ selection, pickedKey: modelGroupCandidateKey({
+        agentKind: 'codex', providerId: 'acct-a', model: 'gpt-a',
+      }), at: 1 }),
+      readSession: async () => ({ source: 'desktop' as const, agentKind: 'codex' as const,
+        providerId: 'acct-a', model: 'gpt-a', agentDeviceId: null, remoteHostId: null, orcaRole: null }),
+      isShared: () => false,
+      hasGoal: async () => false,
+      config: () => ({ routes: [{ id: 'r1', name: 'route', strategy: 'order' as const,
+        candidates: [{ agentKind: 'codex' as const, providerId: 'acct-a', model: 'gpt-a' }, offered, next] }] }),
+      candidateFacts: async () => [
+        { available: true, modelName: 'A', sourceName: 'A', windows: null },
+        { available: true, modelName: 'Opus', sourceName: 'Claude', windows: null },
+        { available: true, modelName: 'B', sourceName: 'B', windows: null },
+      ],
+      now: () => 1,
+    };
+    const banner = await computeModelGroupSwitchOffer(offerDeps, 's-manual');
+    expect(banner).toMatchObject(offered);
+    const generation = getSessionRuntimeControlSnapshot('s-manual').generation;
+    recordFailedSessionRuntimeFallbackCandidate('s-manual', generation, {
+      ...offered, agentKind: 'claude-code', agentDeviceId: null,
+    });
+    expect(getSessionRuntimeControlSnapshot('s-manual').visitedRoutes).toContain('claude-code\u0000anthropic\u0000opus');
+    const readCandidate = vi.fn(async (sessionId: string, _current: FallbackRouteProfile, visited: readonly string[]) => {
+      const picked = await computeModelGroupSwitchOffer(offerDeps, sessionId, {
+        current: { agentKind: 'codex', providerId: 'acct-a', model: 'gpt-a' },
+        visited: new Set(visited), accountUnavailable: true, manual: true, recordUnavailable: vi.fn(),
+      });
+      return picked ? { candidate: { agentKind: dbToMakerEngineKind(picked.agentKind),
+        providerId: picked.providerId, model: picked.model, agentDeviceId: picked.agentDeviceId ?? null,
+        effort: null, fastMode: false } } : { candidate: null };
+    });
+    const performSwitch = vi.fn(async () => ({ switched: false, engineReady: false }));
+    const fallback = createSessionRuntimeFallback({
+      maker: { getSession: () => undefined, closeSession: vi.fn(async () => {}) },
+      readSessionRuntimeProfiles: async () => ({ effective: current, control: getSessionRuntimeControlSnapshot('s-manual') }),
+      canApplyAutomaticRuntimeSelection: () => true,
+      readBotFallbackCandidate: async () => ({ isBot: false, candidate: null }),
+      readModelGroupFallbackCandidate: readCandidate,
+      readSessionAgentDeviceId: async () => null,
+      readSessionRuntimeFallbackSettings: () => ({ enabled: false }),
+      getDesktopProviderService: vi.fn() as never,
+      pendingSessionRuntimeFallbackRebuilds: new Map(),
+      applySessionRuntimeSelection: vi.fn() as never,
+      getPendingCredentialSwitchTarget: () => null,
+      clearPendingCredentialSwitchForSession: vi.fn(),
+      broadcastSessionRuntimeProjection: vi.fn(async () => {}),
+      agentSwitchDeps: {} as never,
+      performSessionAgentSwitch: performSwitch as never,
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+    });
+    const result = await fallback('s-manual', 1, 1, true, () => true, {
+      accountUnavailable: true, hasImages: false, manual: true, manualOffer: banner!,
+    });
+    expect(result.outcome).toBe('exhausted');
+    expect(readCandidate).toHaveBeenCalledTimes(1);
+    expect(readCandidate.mock.calls[0]?.[2]).toEqual([]);
+    expect(performSwitch).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      targetAgentKind: 'claude-code', model: 'opus', providerId: 'anthropic',
+    }));
+  });
+
   it('switches a built-in model-group session onto a plugin engine candidate and updates group binding', async () => {
     const committed: FallbackRouteProfile[] = [];
     const performSessionAgentSwitch = vi.fn(async () => ({ switched: true, engineReady: true }));
