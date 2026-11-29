@@ -392,6 +392,11 @@ import { isRetainableProjectSession } from '../../shared/sessionSource.js';
 import { initializePluginOauthCards } from '../plugin-oauth/cards.js';
 import { currentOauthIdentityScope, loadOauthSigningKey } from '../plugin-oauth/desktopIdentity.js';
 import { readDeviceLinkSettings, readLastKnownDeviceNames } from '../device-link/settings-store.desktop.js';
+import {
+  deviceAccessGeneration,
+  isControllerAccessAllowed,
+  remoteControlAccessGeneration,
+} from '../device-link/remoteControlAccess.js';
 import { getDeviceLinkStatus, getMobileNotifyGeneration, sendMobileBotGroupNotify, sendMobileSessionNotify } from '../device-link/index.js';
 import { notifyRelayAccountPreferenceChanged } from '../device-link/selfHostedRelayRuntime.js';
 import type { AgentMeta, Session as RendererSession } from '../../renderer/lib/ccAgent.types';
@@ -1343,7 +1348,7 @@ import {
   type HandoffWireMessage,
 } from './agentHandoff.js';
 import { captureMessageDispatchRoute, messageSourceSenderFromMeta, readMessageSourcePluginRelay, sanitizeSourceName, type MessageSourcePluginReply } from '@cindy/maker-shared/message-source';
-import { registerSessionHandoffIpc } from './sessionHandoffIpc.js';
+import { registerSessionHandoffIpc, type SessionHandoffControlDeps } from './sessionHandoffIpc.js';
 import {
   installLocalAgentVisibleSessionHost,
   hasLocalAgentVisibleRuntime,
@@ -14271,11 +14276,70 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (!result.ok) throw new Error(`Input handoff continuation not accepted: ${result.errorCode}`);
   };
 
-  // 同账号另一台电脑上的任务发来的消息（Agent 的 send_to_session 传 deviceId::sessionId）。
+  let handoffSessionControl: SessionHandoffControlDeps | null = null;
+  const notReadyControl = {
+    ok: false as const,
+    errorCode: 'HOST_NOT_READY' as const,
+    message: 'Session control service is not ready',
+  };
+
+  // 同账号另一台电脑上的任务发来的消息与运行控制（Agent 的 send_to_session / session control 传 deviceId::sessionId）。
   registerSessionHandoffIpc({
     supportsPluginEngineCreate: true,
     refineTitle: (id, subject, initial) => { void refineCreatedTaskTitle(id, subject, { initialTitle: initial }); },
     listProjects: options => listProjects({ ...options, callerSessionId: undefined }),
+    sessionControl: {
+      getSessionRuntime: (params) => handoffSessionControl
+        ? handoffSessionControl.getSessionRuntime(params)
+        : Promise.resolve(notReadyControl),
+      setSessionRuntime: (params) => handoffSessionControl
+        ? handoffSessionControl.setSessionRuntime(params)
+        : Promise.resolve(notReadyControl),
+      stopSessionTurn: (params) => handoffSessionControl
+        ? handoffSessionControl.stopSessionTurn(params)
+        : Promise.resolve(notReadyControl),
+      controlSession: (params) => handoffSessionControl
+        ? handoffSessionControl.controlSession(params)
+        : Promise.resolve(notReadyControl),
+      listSessionQueue: (sessionId) => handoffSessionControl
+        ? handoffSessionControl.listSessionQueue(sessionId)
+        : Promise.resolve(notReadyControl),
+      steerSession: (params) => handoffSessionControl
+        ? handoffSessionControl.steerSession(params)
+        : Promise.resolve(notReadyControl),
+      updateQueuedMessage: (params) => handoffSessionControl
+        ? handoffSessionControl.updateQueuedMessage(params)
+        : Promise.resolve(notReadyControl),
+      cancelQueuedMessage: (params) => handoffSessionControl
+        ? handoffSessionControl.cancelQueuedMessage(params)
+        : Promise.resolve(notReadyControl),
+      steerQueuedMessage: (params) => handoffSessionControl
+        ? handoffSessionControl.steerQueuedMessage(params)
+        : Promise.resolve(notReadyControl),
+      moveQueuedMessage: (params) => handoffSessionControl
+        ? handoffSessionControl.moveQueuedMessage(params)
+        : Promise.resolve(notReadyControl),
+      isSelfDeviceId: (id) => id === getSelfDeviceId(),
+    },
+    captureAccess: (controllerDeviceId) => {
+      const owner = captureDataOwnerBroadcastScope();
+      const generation = remoteControlAccessGeneration();
+      const deviceGeneration = deviceAccessGeneration(controllerDeviceId);
+      const assertAccess = () => {
+        if (
+          !isDataOwnerBroadcastScopeCurrent(owner)
+          || isAppSessionBoundaryPending()
+          || !readDeviceLinkSettings().remoteControlEnabled
+          || !isControllerAccessAllowed(controllerDeviceId)
+          || generation !== remoteControlAccessGeneration()
+          || deviceGeneration !== deviceAccessGeneration(controllerDeviceId)
+        ) {
+          throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
+        }
+      };
+      assertAccess();
+      return assertAccess;
+    },
     create: createRemoteSessionOpener({
       openSession,
       captureOwner: () => captureSessionOwner(),
@@ -16942,13 +17006,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await hydrateActiveOrcaSession(sessionId, createOpts as CreateOpts);
     },
     buildCreateOptsForQueuedSession,
-    enqueueQueuedMessage: async (sessionId, item, onQueueOwned) => {
+    enqueueQueuedMessage: async (sessionId, item, onQueueOwned, isNoticeCurrent) => {
       // 先 await 恢复再 enqueue:确保恢复的排队 prompt 在新消息之前,且恢复后
       // 队列处于 paused 态不会被新消息的 getDrainableHead 立刻 drain。
       const owner = activeOwnerScopeKey();
       const current = () => owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending();
       await inputCoordinator.ensureQueueRestored(sessionId);
-      if (!current()) throw new Error('Orca input owner changed');
+      if (!current() || isNoticeCurrent?.() === false) throw new Error('Orca input owner or assignment changed');
       if (item.orcaReportDelivery) await inputCoordinator.enqueueDurably(sessionId, item, current, onQueueOwned);
       else inputCoordinator.enqueue(sessionId, item);
     },
@@ -17130,6 +17194,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     remoteInvoke: (deviceId, channel, args) => invokeBotPeer(deviceId, channel, args),
     listDevices: () => handleListDevices(deviceDirectoryDeps()),
     getTeamService: () => orcaTeamServiceForEvents,
+    notifyBlockedInput: async (ref, clientId, message, isCurrent) => {
+      const result = await dispatchInterAgentMessage({
+        targetSessionId: ref.leadSessionId,
+        workerId: ref.workerId,
+        source: 'worker',
+        senderLabel: 'Worker',
+        rawContent: message,
+        reportClientId: clientId,
+        queueNoticeIfCurrent: isCurrent,
+        meta: { source: 'orca-remote-worker', context: 'blocked-input' },
+      });
+      return result.ok;
+    },
     broadcastOrcaWorkerChanged: (leadSessionId) => {
       broadcastToAllWindows(MAKER_PUSH.ORCA_WORKER_CHANGED, { leadSessionId });
     },
@@ -18777,7 +18854,30 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }),
     assertExternalInputAllowed: assertReviewExternalInputAllowed,
     captureRequest: (callerSessionId, message, target) => captureSessionAgentRequest(callerSessionId, message, target),
-    createQueuedMessage: async ({ targetSessionId, callerSessionId, queuedMessageId, message }) => {
+    createQueuedMessage: async ({ targetSessionId, callerSessionId, queuedMessageId, message, remoteSender, taskActionDeliveryGuard }) => {
+      if (remoteSender) {
+        const meta = await maker.getSessionMeta(targetSessionId);
+        if (!meta) throw new Error(`session ${targetSessionId} not found`);
+        return buildSessionControlInputItem({
+          targetSessionId,
+          message,
+          persistedContent: message,
+          clientId: queuedMessageId,
+          autoReviewUserText: remoteSender.autoReviewUserText,
+          taskActionDeliveryGuard,
+          ...(remoteSender.kind === 'plugin'
+            ? { sourcePlugin: remoteSender.sourcePlugin, inheritTargetPlanMode: true }
+            : {
+                origin: {
+                  kind: 'session',
+                  senderSessionId: remoteSender.senderSessionId,
+                  displayText: message,
+                  ...(remoteSender.senderSessionTitle ? { senderSessionTitle: remoteSender.senderSessionTitle } : {}),
+                },
+              }),
+          meta,
+        });
+      }
       const pluginSource = !callerSessionId ? hostPluginInputSource() : undefined;
       if (!callerSessionId && !pluginSource) throw new Error('NO_SESSION_CONTEXT');
       const request: CapturedAgentRequest = pluginSource ? { message, autoReviewUserText: { kind: 'agent-request' } } : await captureSessionAgentRequest(callerSessionId!, message, { sessionId: targetSessionId });
@@ -18843,35 +18943,59 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     createId,
   });
 
+  const listSessionQueueForControl: NonNullable<typeof orcaCollabServiceHolder>['listSessionQueue'] = async (sessionId) => {
+    try {
+      const meta = await maker.getSessionMeta(sessionId);
+      if (!meta) {
+        return { ok: false, errorCode: 'NOT_FOUND', message: `session ${sessionId} not found` };
+      }
+      await inputCoordinator.ensureQueueRestored(sessionId);
+      if (!inputCoordinator.isQueueRestored(sessionId)) {
+        return {
+          ok: false,
+          errorCode: 'INTERNAL',
+          message: `queue restore incomplete for ${sessionId}`,
+        };
+      }
+      return { ok: true, messages: inputCoordinator.getQueueInspection(sessionId) };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return {
+        ok: false,
+        errorCode: isDbClientNotReadyError(err) ? 'HOST_NOT_READY' : 'INTERNAL',
+        message,
+      };
+    }
+  };
+  const getSessionRuntimeForControl: NonNullable<typeof orcaCollabServiceHolder>['getSessionRuntime'] = async (params) => {
+    const result = await sessionControlService.getSessionRuntime(params);
+    // Agent reads also see a picker choice staged for the next send, as the task's own
+    // composer does; host callers keep reading sessionControlService directly.
+    if (!result.ok || result.runtime.pendingMutation) return result;
+    const staged = userStagedSelectionProjection(agentSwitchPending.get(params.targetSessionId),
+      result.runtime.runtimeGeneration, result.runtime.effectiveProfile.agentDeviceId);
+    return staged ? { ...result, runtime: { ...result.runtime, pendingMutation: staged } } : result;
+  };
+  handoffSessionControl = {
+    getSessionRuntime: getSessionRuntimeForControl,
+    setSessionRuntime: (params) => sessionControlService.setSessionRuntime(params),
+    stopSessionTurn: (params) => sessionControlService.stopSessionTurn(params),
+    controlSession: (params) => sessionControlService.controlSession(params),
+    listSessionQueue: listSessionQueueForControl,
+    steerSession: (params) => sessionControlService.steerSession(params),
+    updateQueuedMessage: (params) => sessionControlService.updateQueuedMessage(params),
+    cancelQueuedMessage: (params) => sessionControlService.cancelQueuedMessage(params),
+    steerQueuedMessage: (params) => sessionControlService.steerQueuedMessage(params),
+    moveQueuedMessage: (params) => sessionControlService.moveQueuedMessage(params),
+    isSelfDeviceId: (id) => id === getSelfDeviceId(),
+  };
+
   // ─── 把 internal 业务函数发布到 module-level holder ────────────────────
   // mcp-providers.ts 的 cindy_helper control deps 通过
   // tryGetOrcaCollabService() 拿到这些函数引用, 让 MCP tool
   // 走与 IPC handler 完全相同的业务路径。
   orcaCollabServiceHolder = {
-    listSessionQueue: async (sessionId) => {
-      try {
-        const meta = await maker.getSessionMeta(sessionId);
-        if (!meta) {
-          return { ok: false, errorCode: 'NOT_FOUND', message: `session ${sessionId} not found` };
-        }
-        await inputCoordinator.ensureQueueRestored(sessionId);
-        if (!inputCoordinator.isQueueRestored(sessionId)) {
-          return {
-            ok: false,
-            errorCode: 'INTERNAL',
-            message: `queue restore incomplete for ${sessionId}`,
-          };
-        }
-        return { ok: true, messages: inputCoordinator.getQueueInspection(sessionId) };
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        return {
-          ok: false,
-          errorCode: isDbClientNotReadyError(err) ? 'HOST_NOT_READY' : 'INTERNAL',
-          message,
-        };
-      }
-    },
+    listSessionQueue: listSessionQueueForControl,
     listSessionQueuedCounts: async (sessionIds) => {
       try {
         const counts = await resolveSessionQueueCounts(sessionIds, {
@@ -18895,15 +19019,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     moveSessionQueuedMessage: (params) => sessionControlService.moveQueuedMessage(params),
     steerSession: (params) => sessionControlService.steerSession(params),
     stopSessionTurn: (params) => sessionControlService.stopSessionTurn(params),
-    getSessionRuntime: async (params) => {
-      const result = await sessionControlService.getSessionRuntime(params);
-      // Agent reads also see a picker choice staged for the next send, as the task's own
-      // composer does; host callers keep reading sessionControlService directly.
-      if (!result.ok || result.runtime.pendingMutation) return result;
-      const staged = userStagedSelectionProjection(agentSwitchPending.get(params.targetSessionId),
-        result.runtime.runtimeGeneration, result.runtime.effectiveProfile.agentDeviceId);
-      return staged ? { ...result, runtime: { ...result.runtime, pendingMutation: staged } } : result;
-    },
+    getSessionRuntime: getSessionRuntimeForControl,
     setSessionRuntime: (params) => sessionControlService.setSessionRuntime(params),
     sendToSession: async (params, fromSessionTool) => {
       const ownerScope = captureDataOwnerBroadcastScope();
@@ -22387,8 +22503,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ? await readInputDeliveryReceipts(sid, deliveryClientIds)
       : undefined;
     assertRemoteInputClearNotInFlight(sid, remote);
+    const projection = inputCoordinator.getProjection(sid);
+    // Task digests only need queue metadata. Keep queued message bodies on the
+    // owning computer instead of serializing them over the shared connection.
+    if (!deliveryClientIds && options && typeof options === 'object'
+      && !Array.isArray(options) && (options as { summary?: unknown }).summary === true) {
+      return { queuedCount: projection.pendingQueue.length, queuePaused: projection.queuePaused };
+    }
     return {
-      ...inputCoordinator.getProjection(sid),
+      ...projection,
       inputDeliveryVersion: 1,
       ...(deliveryClientIds ? { deliveryReceipts, dispatchedInput: inputCoordinator.getDispatchedInput(sid, deliveryClientIds) } : {}),
     };
