@@ -581,6 +581,7 @@ export function ModelGroupsSection({ scrollRef, focusProvider }: {
                         <span className="flex shrink-0 items-center gap-1">
                           <span className="mr-2 flex items-center" data-model-group-candidate-effort={candidate.effort ?? ''}>
                             <Select
+                              data-setting-id={modelGroupsSettings.routes.id}
                               label={`${t('modelGroups.settings.sourceEffort')} · ${label}`}
                               value={candidate.effort ?? UNSET_EFFORT}
                               options={sourceEffortOptions}

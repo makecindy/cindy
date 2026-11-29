@@ -3010,9 +3010,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const routeTaskEffortKey = effectiveDisplayModelGroup
     ? `${effectiveDisplayModelGroup.deviceId ?? ''}\n${effectiveDisplayModelGroup.id}`
     : null;
-  const routeTaskEffortValue = routeTaskEffort && routeTaskEffort.key === routeTaskEffortKey ? routeTaskEffort.effort : null;
-  const routeTaskEffortRef = useRef(routeTaskEffort);
-  routeTaskEffortRef.current = routeTaskEffort;
+  const activeRouteTaskEffort = routeTaskEffort?.key === routeTaskEffortKey ? routeTaskEffort : null;
+  if (routeTaskEffort && !activeRouteTaskEffort) setRouteTaskEffort(null);
+  const routeTaskEffortValue = activeRouteTaskEffort?.effort ?? null;
+  const routeTaskEffortRef = useRef(activeRouteTaskEffort);
+  routeTaskEffortRef.current = activeRouteTaskEffort;
   const modelGroupsProps = useMemo(
     () => modelGroupsAllowed
       ? {
