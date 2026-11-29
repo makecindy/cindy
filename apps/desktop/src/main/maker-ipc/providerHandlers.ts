@@ -3069,7 +3069,14 @@ export function registerProviderHandlers(
               });
               assertProviderMutationOwner(ownerAtIngress);
             }
-            if (readProviderPresentation(runtimeProviderId, { allowSideEffects: false }).name !== undefined) {
+            // 展示配置损坏或不可读时只记录，不能阻断删除后的目录刷新与供应商组清理。
+            let hasCustomName = false;
+            try {
+              hasCustomName = readProviderPresentation(runtimeProviderId, { allowSideEffects: false }).name !== undefined;
+            } catch {
+              log.warn('Failed to read presentation name after provider deletion', { providerId });
+            }
+            if (hasCustomName) {
               await setProviderPresentation(runtimeProviderId, { name: null }).catch(() => {
                 log.warn('Failed to clear presentation name after provider deletion', { providerId });
               });
