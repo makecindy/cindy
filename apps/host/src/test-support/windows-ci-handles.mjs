@@ -44,7 +44,9 @@ function runProbe(root, name, script) {
       try { stages = readFileSync(receipt, 'utf8').trimEnd().split('\n'); } catch { /* child did not reach the preload */ }
       let reached = false;
       try { reached = readFileSync(receipt + '.checkpoint', 'utf8') === name; } catch { /* branch did not reach the selected assertion */ }
-      const result = { name, pid: child.pid, exit, timedOut, stages, reached, error, elapsedMs: Date.now() - started };
+      let watchers;
+      try { watchers = JSON.parse(readFileSync(receipt + '.watchers', 'utf8')); } catch { /* no watcher receipt */ }
+      const result = { name, pid: child.pid, exit, timedOut, stages, reached, watchers, error, elapsedMs: Date.now() - started };
       line('prefix-probe', result);
       resolve(result);
     }
@@ -69,30 +71,44 @@ async function runPrefixes(fixture) {
       if (!text.includes(line)) throw new Error('Missing fixture checkpoint');
       return text.replace(line, value);
     }
-    const start = '      await start.prepareStartOptions(opts.id, opts);';
-    const started = '      await companionStart.started(opts.id);';
-    const dispatch = '  changed([hint]);\n  await until(() => sourceReads > 0,';
-    const afterAccept = "  await until(() => sent.length === 1, 'accepted companion work did not start a Host turn');";
-    const afterStart = '  const live = maker.getSession(canonical);';
-    const closeStart = text => replace(text, '  const createSession = maker.createSession;',
-      '  const closeSession = maker.closeSession;\n'
-      + '  maker.closeSession = async id => {\n'
-      + '    const options = maker.getSession(id)?.options;\n'
-      + '    await closeSession(id);\n'
-      + '    await start.onClose(id, options);\n'
-      + '  };\n  const createSession = maker.createSession;');
-    const stages = [
-      ['queue-without-start', afterAccept, replace(source, dispatch,
-        "  await input.setInteractionLock(canonical, 'prefix-probe', true);\n" + dispatch)],
-      ['normal-start', afterStart, source],
-      ['dispatch-with-fake-start', afterStart, replace(replace(source, start, ''), started, '')],
-      ['start-with-close-hook', afterStart, closeStart(source)],
-    ];
-    const probes = stages.map(([name, marker, text]) => {
+    const header = "import diagnosticFs from 'node:fs';\nimport { syncBuiltinESMExports } from 'node:module';\n";
+    const watcherProbe = `  const watched = new Map();
+  const originalWatch = diagnosticFs.watch;
+  diagnosticFs.watch = (file, ...args) => {
+    const watcher = originalWatch(file, ...args);
+    if (typeof file === 'string') {
+      const relative = path.relative(home, file);
+      if (!relative.startsWith('..') && !path.isAbsolute(relative)) {
+        watched.set(watcher, { relative, recursive: args[0]?.recursive === true });
+        watcher.once('close', () => watched.delete(watcher));
+      }
+    }
+    return watcher;
+  };
+  syncBuiltinESMExports();
+`;
+    const observed = header + replace(source, "  const owner = 'companion-start-fixture';", watcherProbe
+      + "  const owner = 'companion-start-fixture';");
+    const marker = '        await rm(home, { recursive: true, force: true });';
+    const variants = [['watchers-open', false], ['watchers-closed', true]];
+    const probes = variants.map(([name, close]) => {
+      const cleanup = `        diagnosticFs.watch = originalWatch;
+        syncBuiltinESMExports();
+        const before = watched.size;
+        const directories = [...watched.values()];
+        assert.ok(before > 0, 'the real startup installed directory watchers');
+        if (${close}) await Promise.all([...watched.keys()].map(async watcher => {
+          const closed = once(watcher, 'close');
+          watcher.close();
+          await closed;
+        }));
+        if (${close}) assert.equal(watched.size, 0);
+        const receipt = process.env.CINDY_COMPANION_TEST_STDIO_PROBE;
+        await writeFile(receipt + '.watchers', JSON.stringify({ before, after: watched.size, directories }));
+        await writeFile(receipt + '.checkpoint', ${JSON.stringify(name)});
+`;
       const copy = path.join(path.dirname(fixture), '.companion-ci-' + process.pid + '-' + name + '.mjs');
-      const checkpoint = "  await writeFile(process.env.CINDY_COMPANION_TEST_STDIO_PROBE + '.checkpoint', "
-        + JSON.stringify(name) + ");\n  return;\n  ";
-      writeFileSync(copy, replace(text, '\n' + marker, '\n' + checkpoint + marker.trimStart()), { flag: 'wx' });
+      writeFileSync(copy, replace(observed, marker, cleanup + marker), { flag: 'wx' });
       scripts.push(copy);
       return [name, copy];
     });
