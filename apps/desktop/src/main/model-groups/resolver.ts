@@ -13,6 +13,7 @@ import { getModelPriceQuote } from '../../shared/modelPriceQuote.js';
 import { USD_TO_CNY_FIXED_RATE, type ModelPricingCatalog } from '../../shared/regionalMoney.js';
 import {
   modelGroupCandidateKey,
+  modelGroupEffortChain,
   modelGroupWeight,
   type ModelGroupAppliedException,
   type ModelGroupCandidate,
@@ -303,8 +304,8 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     continuingSourceKey?: string,
   ): Promise<ModelGroupCandidateFacts[]> {
     const agents = deps.agents();
-    // 供应商路由展开出来的路由在选择器里是普通模型行：思考深度与 Fast 用用户在那里选的；路由自己设了思考深度时以它为准。
-    const wantedEffort = route.effort ?? (route.parent ? context?.effort : undefined);
+    // 推理强度逐个来源定(modelGroupEffortChain)：任务自己选的 → 来源的 → 路由的；供应商路由展开出来的路由最后看用户在
+    // 模型行上选的。取选中模型支持的第一档，都不支持时不带。Fast 只有展开路由用用户选的。
     const wantedFast = route.parent ? context?.fastMode : undefined;
     // 远程读取、SSH Codex 目录读取与读额度同时进行，整体仍在额度等待的时限内。
     const remote = remoteReads(route);
@@ -377,15 +378,15 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
             && (candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL || !modelEntry))
           && (candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL || engine.models.length === 0 || !!modelEntry);
         const available = remoteAllowed && !sshHostId && locationAllowed && engineAvailable && modelAllowed;
-        const effortSupported = available
-          && !!wantedEffort
-          && isPluginEngineEffort(wantedEffort)
-          && !!modelEntry?.efforts?.includes(wantedEffort);
+        const effort = available
+          ? modelGroupEffortChain(route, candidate, context)
+            .find((value) => isPluginEngineEffort(value) && !!modelEntry?.efforts?.includes(value))
+          : undefined;
         const detail = engine?.reportedModelDetails?.find((item) => item.modelId === candidate.model);
         const acceptsImage = detail?.imageInput === true;
         return {
           available,
-          ...(effortSupported ? { effort: wantedEffort } : {}),
+          ...(effort ? { effort } : {}),
           modelName,
           sourceName,
           windows: windows && windows.length > 0 ? windows : null,
@@ -452,9 +453,13 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         : running;
       return {
         available,
-        ...(available && wantedEffort && isPluginModelPickerRouteAvailable(
-          { ...exact, effort: wantedEffort }, catalog.views, catalog.agents,
-        ) ? { effort: wantedEffort } : {}),
+        ...(() => {
+          const effort = available
+            ? modelGroupEffortChain(route, candidate, context)
+              .find((value) => isPluginModelPickerRouteAvailable({ ...exact, effort: value }, catalog.views, catalog.agents))
+            : undefined;
+          return effort ? { effort } : {};
+        })(),
         ...(available && wantedFast && isPluginModelPickerRouteAvailable(
           { ...exact, fastMode: wantedFast }, catalog.views, catalog.agents,
         ) ? { fastMode: wantedFast } : {}),

@@ -6315,4 +6315,17 @@ describe('统一面板 · 快速配置底栏', () => {
     expect(label.textContent?.includes('taskMove.offline')).toBe(!online);
     expect(footer()!.textContent).not.toContain('newChat.modelSelector.source.connect');
   });
+
+  // 2026-11-30 实机核对：Agent 在自己另一台电脑上(不是远程控制)时，底栏左侧原来留空；和远程控制一样写那台的名字。
+  it('names the other computer when the draft runs its agent there', async () => {
+    remoteProvidersRef.providers = providersRef.providers.map((provider) => ({ ...provider as object, remoteInvocationEnabled: true }));
+    linkedDevices.list = [{ deviceId: 'desk-2', name: 'Studio Mac', online: true }];
+    onTestFinished(() => { remoteProvidersRef.providers = []; linkedDevices.list = null; });
+    renderPanel({
+      remoteAgent: { devices: [{ deviceId: 'desk-2', name: 'Studio Mac' }], selectedDeviceId: 'desk-2' },
+      onUnifiedSelect: vi.fn(),
+      quickConfig: {},
+    });
+    await waitFor(() => expect(footer()!.querySelector('[data-quick-config-device]')?.textContent).toContain('Studio Mac'));
+  });
 });

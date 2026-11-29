@@ -92,7 +92,7 @@ import {
 } from './UnifiedModelPanel';
 import { matchPluginModels, PluginModelIcon, PluginModelsSection, type PluginModelsPickerProps } from './PluginModelsSection';
 import { useFavoritePluginModelCount } from '@/features/cc-agent/pluginModelFavorites';
-import { MODEL_GROUPS_DEFAULTS } from '../../../shared/modelGroups';
+import { MODEL_GROUPS_DEFAULTS, modelGroupUniformEffort } from '../../../shared/modelGroups';
 import { isSourceRouteProviderId } from '@/features/model-groups/sourceRouteProviders';
 import {
   buildPanelModelGroups,
@@ -102,7 +102,7 @@ import {
   useModelSelectorSmartRouting,
 } from './modelSelectorSmartRouting';
 import { refreshModelGroups } from '@/features/model-groups/modelGroupsClient';
-import { buildModelGroupPickerRows, matchModelGroupRows, ModelGroupIcon, ModelGroupsPickerSection, useFavoriteModelGroupCount, useModelGroupPickerRows, type ModelGroupsPickerProps } from './ModelGroupsPickerSection';
+import { buildModelGroupPickerRows, matchModelGroupRows, MODEL_GROUP_EFFORTS, ModelGroupIcon, ModelGroupsPickerSection, useFavoriteModelGroupCount, useModelGroupPickerRows, type ModelGroupsPickerProps } from './ModelGroupsPickerSection';
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { UnifiedQuickConfigFooter } from './UnifiedQuickConfigFooter';
 import { isPluginEngineEffort } from '../../../shared/pluginEngines';
@@ -3919,6 +3919,27 @@ function ModelSelectorContentView({
     // 在别的电脑上或是分享来的时，那一行列在任务所在电脑的目录里(见 selectionCatalogDeviceId)：只按运行位置判断的话，
     // 选中行读不到实际档位，滑杆显示推荐档，松手写进去了却弹回(2026-11-27 用户录屏)。
     const browsingLiveCatalog = browsingSelectedCatalog || browsingSelectionCatalog || browsingBoundGroupEntry;
+    // 草稿选中智能路由(不是供应商路由、不是托管中的任务)：底栏拉杆只改这个任务的推理强度。路由没定档又没调过时
+    // 拉杆停在「中」只作起点，不发出去；选中的模型不支持某一档时按它自己的默认档(主进程核对)。
+    const routeTaskEffortControl = modelGroups?.taskEffort;
+    const activeRouteForTask = routeTaskEffortControl && modelGroups?.active && effectiveModelGroupsActive && !activeSourceRoute && !modelGroups.managedMeta
+      ? (modelGroups.active.deviceId
+          ? modelGroups.devices?.find((device) => device.deviceId === modelGroups.active?.deviceId)?.config
+          : modelGroups.config
+        )?.routes.find((route) => route.id === modelGroups.active?.id) ?? null
+      : null;
+    const routeTaskLevel = activeRouteForTask && routeTaskEffortControl && configurationEnabled === true
+      ? {
+          mark: <ModelGroupIcon size={14} />,
+          title: t('newChat.modelSelector.unified.routeTaskEffort', { name: activeRouteForTask.name }),
+          efforts: MODEL_GROUP_EFFORTS,
+          effort: routeTaskEffortControl.value ?? modelGroupUniformEffort(activeRouteForTask) ?? 'medium',
+          recommended: modelGroupUniformEffort(activeRouteForTask),
+          labelOf: (value: string) => t(`effortLevels.${value}`, { defaultValue: value }),
+          disabled: interactionDisabled,
+          onChange: (value: string) => routeTaskEffortControl.onChange(value),
+        }
+      : null;
     // 归组的任务在组那一项里选模型:留在此刻运行的那台(换成那台上这个供应商的 id),只换模型,不挪 Agent。
     const currentAgentDevice: UnifiedSelectionAgentDevice = remoteAgentDeviceId
       ? {
@@ -4457,13 +4478,21 @@ function ModelSelectorContentView({
               quickConfig: {
                 open: pickerOpen,
                 // 远程控制另一台电脑:左侧写那台的名字(那台的供应商要到那台上改,「配置模型」本来也不显示)。
+                // 正在看自己另一台电脑上的目录(Agent 在那台运行)时同样写那台的名字，不留空；分享来的供应商照旧给「配置模型」。
                 leading: quickConfig.device && deviceId
                   ? { kind: 'device' as const, deviceId: quickConfig.device.deviceId, name: quickConfig.device.name }
                   : showProvidersEntry
                     ? { kind: 'connect' as const, disabled: interactionDisabled, onClick: navigateToProviders }
-                    : null,
+                    : remoteBrowse && !isProviderShareAgentDeviceId(remoteBrowse.deviceId)
+                      ? {
+                          kind: 'device' as const,
+                          deviceId: remoteBrowse.deviceId,
+                          name: remoteAgentDevices?.find((device) => device.deviceId === remoteBrowse.deviceId)?.name ?? null,
+                        }
+                      : null,
                 // 右侧控件只调「正在用的那一行」:浏览别的目录、官方推荐口径、只选 Harness 的入口都不给。
                 controls: browsingLiveCatalog && unifiedSelectionPolicy === 'personalized' && configurationEnabled === true,
+                level: routeTaskLevel,
                 onClose: () => {
                   closeOptionsPanel();
                   onDismiss?.();
@@ -5265,6 +5294,11 @@ export function ModelSelector({
     activeRouteBadgeName,
     shownModelGroupRow,
   } = triggerRouting;
+  // 草稿在底栏给这个任务单独调过推理强度时，按钮写它，不写路由自己的。
+  const routeTaskEffort = shownModelGroupRow ? modelGroups?.taskEffort?.value ?? null : null;
+  const shownModelGroupEffortLabel = routeTaskEffort
+    ? t(`effortLevels.${routeTaskEffort}`, { defaultValue: routeTaskEffort })
+    : shownModelGroupRow?.effortLabel;
   // 已建任务的断开态保留模型身份；菜单同时提供重新连接与改选其他来源。
   // 草稿处于未隐藏的供应商路由下时，单个成员断开由路由在发送时改走其他可用成员，不误报整条断连。
   const showSourceDisconnected = !noSource && !!currentProviderId &&
@@ -5723,7 +5757,7 @@ export function ModelSelector({
           <span ref={pillLabelRef} className={cn('min-w-0 truncate font-medium text-[var(--text-primary)]', dense ? 'text-12' : 'text-13')}>
             {shownModelGroupRow.name}
           </span>
-          {shownModelGroupRow.effortLabel && showTriggerTailContent && (
+          {shownModelGroupEffortLabel && showTriggerTailContent && (
             <>
               <span className={cn('shrink-0 font-normal text-[var(--model-trigger-meta)]', dense ? 'text-12' : 'text-13')} aria-hidden="true">
                 ·
@@ -5732,7 +5766,7 @@ export function ModelSelector({
                 data-model-group-trigger-effort
                 className={cn('shrink-0 whitespace-nowrap font-normal text-[var(--text-primary)]', dense ? 'text-12' : 'text-13')}
               >
-                {shownModelGroupRow.effortLabel}
+                {shownModelGroupEffortLabel}
               </span>
             </>
           )}
