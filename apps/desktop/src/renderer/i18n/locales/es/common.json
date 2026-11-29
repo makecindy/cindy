@@ -18640,7 +18640,7 @@
             "openProviders": "Abrir proveedores",
             "configureGitlab": "Configurar GitLab",
             "openSettings": "Abrir ajustes",
-            "inspectAutomation": "Revisar y reparar",
+            "inspectAutomation": "Ver",
             "viewAutomations": "Ver automatizaciones",
             "connectGithub": "Conectar GitHub",
             "openGithubPlugin": "Abrir complemento de GitHub"

@@ -18362,7 +18362,7 @@
             "openProviders": "前往供应商设置",
             "configureGitlab": "配置 GitLab",
             "openSettings": "前往设置",
-            "inspectAutomation": "查看并修复",
+            "inspectAutomation": "查看",
             "viewAutomations": "查看自动化",
             "connectGithub": "连接 GitHub",
             "openGithubPlugin": "打开 GitHub 插件"

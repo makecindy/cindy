@@ -18362,7 +18362,7 @@
             "openProviders": "プロバイダー設定を開く",
             "configureGitlab": "GitLab を設定",
             "openSettings": "設定を開く",
-            "inspectAutomation": "確認して修正",
+            "inspectAutomation": "表示",
             "viewAutomations": "自動化を見る",
             "connectGithub": "GitHub を接続",
             "openGithubPlugin": "GitHub プラグインを開く"
