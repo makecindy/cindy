@@ -45,6 +45,7 @@ export function createPeerFileResumeStore(options: PeerFileResumeStoreOptions = 
 
   const entries = new Map<string, PartialPeerDownload>();
   let totalBytes = 0;
+  let expiryTimer: ReturnType<typeof setTimeout> | undefined;
 
   const safeDispose = (entry: PartialPeerDownload) => {
     try {
@@ -68,6 +69,18 @@ export function createPeerFileResumeStore(options: PeerFileResumeStoreOptions = 
     for (const [key, entry] of [...entries]) {
       if (entry.savedAt <= cutoff) removeEntry(key, true);
     }
+  };
+
+  const scheduleExpiry = (): void => {
+    if (expiryTimer !== undefined) clearTimeout(expiryTimer);
+    expiryTimer = undefined;
+    if (entries.size === 0) return;
+    const nextExpiry = Math.min(...[...entries.values()].map(entry => entry.savedAt + ttlMs));
+    expiryTimer = setTimeout(() => {
+      expiryTimer = undefined;
+      pruneExpired();
+      scheduleExpiry();
+    }, Math.max(0, nextExpiry - now()));
   };
 
   return {
@@ -105,39 +118,47 @@ export function createPeerFileResumeStore(options: PeerFileResumeStoreOptions = 
         savedAt: input.savedAt ?? now(),
       });
       totalBytes += input.received;
+      scheduleExpiry();
       return true;
     },
 
     take(owner: string, device: string, url: string): PartialPeerDownload | null {
       pruneExpired();
       const key = partialDownloadKey(owner, device, url);
-      return removeEntry(key, false);
+      const entry = removeEntry(key, false);
+      scheduleExpiry();
+      return entry;
     },
 
     discard(owner: string, device: string, url: string): void {
       pruneExpired();
       removeEntry(partialDownloadKey(owner, device, url), true);
+      scheduleExpiry();
     },
 
     clearForDevice(device: string): void {
       for (const [key, entry] of [...entries]) {
         if (entry.device === device) removeEntry(key, true);
       }
+      scheduleExpiry();
     },
 
     clearAll(): void {
       for (const key of [...entries.keys()]) {
         removeEntry(key, true);
       }
+      scheduleExpiry();
     },
 
     size(): number {
       pruneExpired();
+      scheduleExpiry();
       return entries.size;
     },
 
     bytes(): number {
       pruneExpired();
+      scheduleExpiry();
       return totalBytes;
     },
   };

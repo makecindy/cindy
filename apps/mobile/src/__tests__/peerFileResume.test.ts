@@ -94,4 +94,28 @@ describe('createPeerFileResumeStore', () => {
     expect(store.save({ owner: 'o', device: 'd', url: '/a', uri: 'u', received: 1001, totalSize: 2000, mimeType: 'text/plain', version: 'v1', dispose })).toBe(false);
     expect(store.size()).toBe(0);
   });
+
+  // Review regression: no later file access occurs, yet an abandoned staging file
+  // must be removed at TTL; previous tests expired entries only on take(). Unit.
+  it('disposes an abandoned partial at expiry and cancels the timer when cleared', () => {
+    vi.useFakeTimers();
+    try {
+      const store = createPeerFileResumeStore({ ttlMs: 60_000, now: () => Date.now() });
+      const dispose = vi.fn();
+      store.save({ owner: 'o', device: 'd', url: '/a', uri: 'u', received: 100, totalSize: 500,
+        mimeType: 'text/plain', version: 'v1', dispose });
+      vi.advanceTimersByTime(60_000);
+      expect(dispose).toHaveBeenCalledOnce();
+      expect(store.size()).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+
+      store.save({ owner: 'o', device: 'd', url: '/b', uri: 'u', received: 100, totalSize: 500,
+        mimeType: 'text/plain', version: 'v1', dispose });
+      store.clearAll();
+      expect(vi.getTimerCount()).toBe(0);
+      expect(dispose).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -140,12 +140,12 @@ export function updateMobileAgentNetNotificationTrust(
   }
   const value = active;
   void (async () => {
-    const { readPushEnabled } = await import('@/notifications/pushNotifications');
+    const { readPushEnabled, shouldDeferAutomaticPushRegistration, noteAutomaticPushRegistrationFailure } = await import('@/notifications/pushNotifications');
     if (!await readPushEnabled()) return;
     assertCurrent(value);
     await persist(value);
     // No permission prompt on reconnect. The Settings workflow owns first-time permission.
-    if (registeringFor === value || value.registered) return;
+    if (registeringFor === value || value.registered || shouldDeferAutomaticPushRegistration()) return;
     registeringFor = value;
     try {
       if ((await Notifications.getPermissionsAsync()).status !== 'granted') return;
@@ -155,6 +155,10 @@ export function updateMobileAgentNetNotificationTrust(
       const body = buildPushTokenRegistrationBody({ token: typeof token.data === 'string' ? token.data : '',
         platform: Platform.OS === 'android' ? 'android' : 'ios', region: AUTH_REGION, apnsEnvironment });
       if (body) await mutateMobileAgentNetNotificationRegistration('PUT', body);
+    } catch (error) {
+      // An old account's late response must not cool down the replacement owner.
+      try { assertCurrent(value); noteAutomaticPushRegistrationFailure(error); } catch { /* Superseded owner. */ }
+      throw error;
     } finally { if (registeringFor === value) registeringFor = null; }
   })().catch(() => undefined);
 }

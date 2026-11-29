@@ -144,6 +144,28 @@ function extractAllowedPushFailureCode(error: unknown): string | undefined {
   return undefined;
 }
 
+function rememberPersistentPushConfigFailure(error: unknown, generation: number, owner: MobileAuthOwnerGeneration): void {
+  const code = extractAllowedPushFailureCode(error);
+  if (code && PERSISTENT_PUSH_CONFIG_FAILURE_CODES.has(code)
+    && generation === pushLifecycleGeneration && isMobileAuthOwnerCurrent(owner)) {
+    persistentConfigFailure = {
+      generation, owner, code, until: Date.now() + PERSISTENT_PUSH_CONFIG_FAILURE_COOLDOWN_MS,
+    };
+  }
+}
+
+/** Directory refresh is automatic recovery too; Settings retries intentionally bypass this check. */
+export function shouldDeferAutomaticPushRegistration(): boolean {
+  return !!persistentConfigFailure
+    && persistentConfigFailure.generation === pushLifecycleGeneration
+    && isMobileAuthOwnerCurrent(persistentConfigFailure.owner)
+    && Date.now() < persistentConfigFailure.until;
+}
+
+export function noteAutomaticPushRegistrationFailure(error: unknown): void {
+  rememberPersistentPushConfigFailure(error, pushLifecycleGeneration, getMobileAuthOwner());
+}
+
 function runPushMutation<T>(operation: () => Promise<T>): Promise<T> {
   const result = pushMutationTail.then(operation, operation);
   pushMutationTail = result.then(
@@ -619,10 +641,7 @@ export function syncPushRegistration(opts: {
         && eventRegistration?.generation === lifecycleGeneration && isMobileAuthOwnerCurrent(eventRegistration.owner)) {
         return 'registered';
       }
-      if (persistentConfigFailure
-        && persistentConfigFailure.generation === lifecycleGeneration
-        && isMobileAuthOwnerCurrent(persistentConfigFailure.owner)
-        && Date.now() < persistentConfigFailure.until) {
+      if (shouldDeferAutomaticPushRegistration()) {
         return 'skipped';
       }
     }
@@ -643,15 +662,7 @@ export function syncPushRegistration(opts: {
       advanced ||= registration.stage !== 'starting';
       const status = httpErrorStatus(error);
       const code = extractAllowedPushFailureCode(error);
-      if (opts.enabled && code && PERSISTENT_PUSH_CONFIG_FAILURE_CODES.has(code)
-        && lifecycleGeneration === pushLifecycleGeneration && isMobileAuthOwnerCurrent(owner)) {
-        persistentConfigFailure = {
-          generation: lifecycleGeneration,
-          owner,
-          code,
-          until: Date.now() + PERSISTENT_PUSH_CONFIG_FAILURE_COOLDOWN_MS,
-        };
-      }
+      if (opts.enabled) rememberPersistentPushConfigFailure(error, lifecycleGeneration, owner);
       registration.stage = `failed:${registration.stage}`;
       // Only structured, non-secret diagnostics. Never log a token, request body or raw error.
       mobileDebugLog('warn', 'network', 'push registration', { stage: 'failed',
