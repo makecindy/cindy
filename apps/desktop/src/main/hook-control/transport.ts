@@ -29,8 +29,6 @@ import {
   type WelcomePayload,
 } from '@cindy/slack-hook-protocol';
 
-import { createOutboundHttpAgent } from '../maker-host/outbound-fetch.desktop.js';
-
 /** transport 对外状态(manager 映射为 HookConnectionStatus)。 */
 export type HookTransportStatus = 'connecting' | 'connected' | 'standby' | 'error' | 'stopped';
 
@@ -65,6 +63,10 @@ export interface HookTransportOpts {
 export interface HookTransport {
   send(msg: HookMessage): boolean;
   dispose(): void;
+}
+
+export interface HookTransportPorts {
+  resolveOutboundAgent(url: string): Promise<WebSocket.ClientOptions['agent']>;
 }
 
 /**
@@ -116,7 +118,7 @@ const PING_INTERVAL_MS = 25_000;
 /** 空闲看门狗: 超过该时长没收到任何帧视为死链, 主动断开触发重连。 */
 const IDLE_TIMEOUT_MS = 65_000;
 
-export function createHookTransport(opts: HookTransportOpts): HookTransport {
+export function createHookTransport(opts: HookTransportOpts, ports: HookTransportPorts): HookTransport {
   const { url, getAuthToken, refreshAuthToken, buildHello, onMessage, onStatus, log } = opts;
   const standbyRetryMs = opts.timing?.standbyRetryMs ?? STANDBY_RETRY_MS;
   const retry = new ConnectionRetry({
@@ -237,7 +239,7 @@ export function createHookTransport(opts: HookTransportOpts): HookTransport {
     let socket: WebSocket;
     try {
       // `ws` 不吃系统代理;直连时 agent 为 undefined,行为与不传一致。
-      const agent = await createOutboundHttpAgent(url);
+      const agent = await ports.resolveOutboundAgent(url);
       // 代理解析是一次异步往返,期间可能已 stop 或又发起了一次 connect —— 都不再建连。
       if (stopped || epoch !== connectEpoch) return;
       socket = new WebSocket(url, {
@@ -280,7 +282,8 @@ export function createHookTransport(opts: HookTransportOpts): HookTransport {
       lastFrameAt = Date.now();
       const parsed = parseHookMessage(typeof data === 'string' ? data : data.toString('utf-8'));
       if (!parsed.ok) {
-        log.warn(`bad frame dropped: ${parsed.error}`);
+        // Parser diagnostics may contain fields from an invalid envelope.
+        log.warn('Invalid hook frame dropped');
         return;
       }
       const msg = parsed.message;

@@ -25,6 +25,7 @@ import { acceptSessionRuntimeMutation, captureSessionRuntimeControlOwnerEpoch, c
   getSessionRuntimeControlSnapshot, remapSessionRuntimeProvider } from '../../maker-ipc/sessionRuntimeControl';
 afterEach(() => clearSessionRuntimeControlState('sess-new'));
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import * as taskImages from '../../cindy-media/taskImageDelivery';
 import { rewriteTaskImageReferences } from '../../cindy-media/taskImageMarkdown';
@@ -455,7 +456,7 @@ vi.mock('../../im/shared/sessionProviderLabel.js', () => ({
   resolveSessionErrorContext: vi.fn(async () => ({ providerLabel: 'OpenAI', modelLabel: 'GPT-6 Astra', taskLabel: '测试任务（sess-new）' })),
 }));
 
-import { createMakerHookSessionRunner, extractToolResultMediaUrls, resolveSharedImProjectConfig } from '../session-runner.js';
+import { createMakerHookSessionRunner as createSessionRunner, extractToolResultMediaUrls, resolveSharedImProjectConfig } from '../session-runner.js';
 import { MAIN_OWNED_SEND_CONTEXT, Session, type AgentSessionHandle, type Capabilities } from '@cindy/maker-core';
 import { observeHookTurn } from '../turnObserver.js';
 import { buildHookPromptNote, SLACK_HOOK_PROMPT_NOTE } from '../outbound.js';
@@ -466,6 +467,13 @@ import { clearAllSessionRuntimeAxes, setSessionEffort, setSessionFastMode } from
 import { registerModelGroupStartBridge } from '../../model-groups/startBridge.js';
 
 const log = { info: vi.fn(), warn: vi.fn() };
+
+function createMakerHookSessionRunner(options: { log: typeof log }) {
+  return createSessionRunner({
+    ...options,
+    attachmentRoot: () => { throw new Error('No plain-file attachments in this fixture'); },
+  });
+}
 
 /** 喂给 agent 的文本 = 用户原话 + 渠道说明(教模型用 xdt-file 回传文件)。 */
 const HELLO_WITH_NOTE = `hello\n\n${SLACK_HOOK_PROMPT_NOTE}`;
@@ -1631,6 +1639,28 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
         quotedMessages: [{ author: '群友', text: '看这个新闻' }],
       },
     });
+  });
+
+  // Unit. The runner must use the execution host's attachment root for plain
+  // files. The media tests above only exercise the shared blob store.
+  it('stages a plain file under the injected host attachment root', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-hook-attachment-'));
+    try {
+      const runner = createSessionRunner({ log, attachmentRoot: () => root });
+      const outcome = await runner.run(baseReq({
+        source: { im: 'telegram', userText: 'read the file' },
+        attachments: [{ name: 'example.txt', mimeType: 'text/plain', dataBase64: Buffer.from('example').toString('base64') }],
+      }));
+      expect(outcome.status).toBe('ok');
+      const session = await fakeMaker.createSession.mock.results[0].value;
+      const { content } = session.send.mock.calls[0][0] as { content: Array<{ type: string; path?: string }> };
+      const file = content.find(block => block.type === 'file');
+      if (!file?.path) throw new Error('The runner did not attach the file');
+      expect(path.dirname(file.path)).toBe(path.join(root, 'sess-new'));
+      expect(await fs.readFile(file.path, 'utf8')).toBe('example');
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
   });
 
   it('官方 Telegram 传递托管视频路径给 Auto 审阅，并把近期群图仅送模型不落持久化用户消息', async () => {

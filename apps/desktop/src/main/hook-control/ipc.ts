@@ -130,7 +130,7 @@ import {
   HookPrefsTimeoutError,
   type HookControlManager,
 } from './manager.js';
-import { createHookTransport } from './transport.js';
+import { createDesktopHookTransport } from './transport.desktop.js';
 import { registerSlackToolBridge, unregisterSlackToolBridge } from './slackToolBridge.js';
 import { createHookBindingStore } from './bindings.js';
 import { createHookRequestLedger } from './requestLedger.js';
@@ -749,7 +749,10 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
         log,
       }),
       mediaStore,
-      runner: createMakerHookSessionRunner({ log }),
+      runner: createMakerHookSessionRunner({
+        log,
+        attachmentRoot: () => path.join(app.getPath('userData'), 'hook-attachments'),
+      }),
       resolveCompanionTarget: (botId, externalKey, subject, provider) =>
         resolveOfficialCompanionTarget(provider, botId, externalKey, subject),
       buildContextPrefix: buildGroupContextPrefix,
@@ -841,7 +844,7 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
     manager = createHookControlManager({
       store,
       isAvailable: hookControlAvailable,
-      createTransport: createHookTransport,
+      createTransport: createDesktopHookTransport,
       getTelegramUrl: () => getClientEndpoint('telegramHookWsUrl'),
       getXUrl: () => getClientEndpoint('xHookWsUrl'),
       getFeishuUrl: () => getClientEndpoint('feishuHookWsUrl'),

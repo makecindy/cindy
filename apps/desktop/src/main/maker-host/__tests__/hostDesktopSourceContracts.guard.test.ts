@@ -52,6 +52,17 @@ function call(source: string, start: string): string {
 }
 
 describe('Host main.ts wiring', () => {
+  // #13877: if reconciliation rejects inside input.releaseDesktopHold, the
+  // monitor skips every release callback, including IM and scheduler recovery.
+  it('leaves worktree reconciliation to the profile monitor after input release', () => {
+    const main = read(path.join(hostSrc, 'main.ts'));
+    const monitor = call(main, 'createHostProfileCoexistenceMonitor(');
+    const input = call(monitor, 'input:{');
+    assert.match(input, /releaseDesktopHold/);
+    assert.doesNotMatch(input, /reconcileForCurrentOwner/);
+    assert.match(monitor, /reconcileWorktreesAfterRelease:\(\)=>hostWorktreeProvisioning\?\.reconcileForCurrentOwner\(\)/);
+  });
+
   // 放行表第 33 项：两端必须共享同一个裁决、超时和熔断工厂。行为测试能证明单个输入的
   // 结果相同，不能隔离“另一端改用独立工厂”的结构变化。
   it('builds the desktop and Host plugin controls from the same factory', () => {

@@ -5,7 +5,7 @@
  * 未登录不发起连接、setEnabled(false) 停线。依赖全部注入, 不需要 Electron。
  */
 
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { Agent, createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { once } from 'node:events';
 import type { Duplex } from 'node:stream';
 
@@ -66,10 +66,22 @@ import {
   telegramGroupMessageOwner,
   type HookControlManagerDeps,
 } from '../manager';
-import { computeBackoffDelayMs, createHookTransport, type HookTransportOpts } from '../transport';
+import {
+  computeBackoffDelayMs,
+  createHookTransport as createTransport,
+  type HookTransportOpts,
+  type HookTransportPorts,
+} from '../transport';
 import type { SlackHookStore, SlackHookConfigState } from '../store';
 
 const noopLog = { info: () => {}, warn: () => {} };
+
+function createHookTransport(
+  options: HookTransportOpts,
+  ports: HookTransportPorts = { resolveOutboundAgent: async () => undefined },
+) {
+  return createTransport(options, ports);
+}
 
 /** 内存版单配置 store。 */
 function memoryStore(initial: Partial<SlackHookConfigState> & { url: string }): SlackHookStore {
@@ -479,6 +491,24 @@ function transportOpts(url: string, overrides: Partial<HookTransportOpts> = {}):
 }
 
 describe('hook-control transport handshake recovery', () => {
+  // Real socket and parser, integration tier. An invalid envelope must not
+  // copy server-controlled fields into logs while dropping the frame.
+  it('drops invalid frames without logging a binding link', async () => {
+    const { wss, url } = await startServer();
+    const warnings: string[] = [];
+    const transport = createHookTransport(transportOpts(url, {
+      log: { info() {}, warn: message => warnings.push(message) },
+    }));
+    cleanups.push(() => transport.dispose());
+
+    const [socket] = (await once(wss, 'connection')) as [ServerSocket];
+    const bindingLink = 'https://t.me/SyntheticTestBot?start=' + 'X'.repeat(43);
+    socket.send(JSON.stringify({ ...makePing(), type: bindingLink }));
+
+    await expect.poll(() => warnings.length).toBe(1);
+    expect(warnings[0]).not.toContain(bindingLink);
+  });
+
   it('upgrade 401 只刷新一次凭证，并立即用新 token 重连', async () => {
     let upgrades = 0;
     const authHeaders: Array<string | undefined> = [];
@@ -499,6 +529,10 @@ describe('hook-control transport handshake recovery', () => {
     let token = 'stale-token';
     let refreshes = 0;
     const statuses: string[] = [];
+    const agent = new Agent();
+    cleanups.push(() => agent.destroy());
+    const createConnection = vi.spyOn(agent, 'createConnection');
+    const resolveOutboundAgent = vi.fn(async (_url: string) => agent);
     const transport = createHookTransport(
       transportOpts(url, {
         getAuthToken: async () => token,
@@ -509,6 +543,7 @@ describe('hook-control transport handshake recovery', () => {
         },
         onStatus: (status) => statuses.push(status),
       }),
+      { resolveOutboundAgent },
     );
     cleanups.push(() => transport.dispose());
 
@@ -517,6 +552,9 @@ describe('hook-control transport handshake recovery', () => {
     await expect.poll(() => statuses.at(-1), { timeout: 3000 }).toBe('connected');
     expect(refreshes).toBe(1);
     expect(authHeaders).toEqual(['Bearer stale-token', 'Bearer fresh-token']);
+    // The Host needs its own proxy policy on both upgrades through the real transport.
+    expect(resolveOutboundAgent.mock.calls).toEqual([[url], [url]]);
+    expect(createConnection).toHaveBeenCalledTimes(2);
   });
 
   it('服务端 close 4000 进入 standby，且仅按低频周期探测接管', async () => {

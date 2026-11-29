@@ -36,7 +36,6 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-import { app } from 'electron';
 import { materializeTaskImageTextResult, TASK_IMAGE_MAX_BYTES } from '../cindy-media/taskImageDelivery';
 import { isUnsafeLocalTaskImagePath, localTaskImagePath, rewriteTaskImageReferences } from '../cindy-media/taskImageMarkdown';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
@@ -936,6 +935,7 @@ function refineHookTaskTitle(req: HookRunRequest, subject: string): void {
 
 export function createMakerHookSessionRunner(deps: {
   log: { info(msg: string): void; warn(msg: string): void };
+  attachmentRoot(): string;
 }): HookSessionRunner {
   const { log } = deps;
 
@@ -1696,7 +1696,7 @@ export function createMakerHookSessionRunner(deps: {
         }
       }
       if (plainFiles.length > 0) {
-        const attachRoot = path.join(app.getPath('userData'), 'hook-attachments');
+        const attachRoot = deps.attachmentRoot();
         const attachDir = path.join(attachRoot, session.id);
         if (!attachDir.startsWith(attachRoot + path.sep)) {
           inboundAttachmentFailures += plainFiles.length;
