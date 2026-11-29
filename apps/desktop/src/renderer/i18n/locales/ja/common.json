@@ -8176,7 +8176,6 @@
           "voice": "音声入力",
           "openBotDescription": "このキーを押すと、選んだ仲間とのメイン会話を直接開きます。",
           "chooseBot": "仲間を選択",
-          "botNone": "未選択",
           "botGroups": {
             "local": "このコンピュータ",
             "remote": "他のコンピュータ",
@@ -8207,8 +8206,7 @@
             "selectKeycap": "キーキャップ {{keycap}} を選択",
             "keyTitle": "キーを編集",
             "keyDescription": "このキーの役割と動作を設定します。",
-            "blank": "ブランク",
-            "keyTitleWithSlot": "キーを編集 · {{key}}"
+            "blank": "ブランク"
           },
           "keyboard": {
             "indicator": "ステータスライト",

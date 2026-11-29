@@ -8176,7 +8176,6 @@
           "voice": "声入",
           "openBotDescription": "按此键，直启所选同伴之主谈。",
           "chooseBot": "择同伴",
-          "botNone": "未择",
           "botGroups": {
             "local": "此机",
             "remote": "他机",
@@ -8207,8 +8206,7 @@
             "selectKeycap": "择键帽 {{keycap}}",
             "keyTitle": "修按键",
             "keyDescription": "定此键之用与所行之事。",
-            "blank": "空",
-            "keyTitleWithSlot": "修按键 · {{key}}"
+            "blank": "空"
           },
           "keyboard": {
             "indicator": "状态灯",

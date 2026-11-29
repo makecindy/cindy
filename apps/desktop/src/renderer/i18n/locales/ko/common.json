@@ -8176,7 +8176,6 @@
           "voice": "음성 입력",
           "openBotDescription": "이 키를 누르면 선택한 동반자의 메인 대화를 바로 엽니다.",
           "chooseBot": "동반자 선택",
-          "botNone": "선택 안 함",
           "botGroups": {
             "local": "이 컴퓨터",
             "remote": "다른 컴퓨터",
@@ -8207,8 +8206,7 @@
             "selectKeycap": "키캡 {{keycap}} 선택",
             "keyTitle": "키 편집",
             "keyDescription": "이 키의 역할과 동작을 설정합니다.",
-            "blank": "빈 키캡",
-            "keyTitleWithSlot": "키 편집 · {{key}}"
+            "blank": "빈 키캡"
           },
           "keyboard": {
             "indicator": "상태 표시등",

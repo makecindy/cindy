@@ -1029,11 +1029,7 @@ export function WorkLouderCodexSettings({
               ) : null
             }
             copy={{
-              title: keyEditor
-                ? t('settings.shortcuts.workLouderCodex.layout.editor.keyTitleWithSlot', {
-                    key: keyEditor.key,
-                  })
-                : t('settings.shortcuts.workLouderCodex.layout.editor.keyTitle'),
+              title: t('settings.shortcuts.workLouderCodex.layout.editor.keyTitle'),
               description: t('settings.shortcuts.workLouderCodex.layout.editor.keyDescription'),
               searchPlaceholder: t(
                 'settings.shortcuts.workLouderCodex.layout.editor.searchPlaceholder',

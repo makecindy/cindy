@@ -8291,7 +8291,6 @@
           "voice": "Saisie vocale",
           "openBotDescription": "Appuyez sur cette touche pour ouvrir directement la conversation principale de l'ami sélectionné.",
           "chooseBot": "Choisir un ami",
-          "botNone": "Aucun",
           "botGroups": {
             "local": "Cet ordinateur",
             "remote": "Autres ordinateurs",
@@ -8322,8 +8321,7 @@
             "selectKeycap": "Sélectionner le keycap {{keycap}}",
             "keyTitle": "Modifier la touche",
             "keyDescription": "Choisissez le rôle et l’action de cette touche.",
-            "blank": "Vierge",
-            "keyTitleWithSlot": "Modifier la touche · {{key}}"
+            "blank": "Vierge"
           },
           "keyboard": {
             "indicator": "Voyants de statut",

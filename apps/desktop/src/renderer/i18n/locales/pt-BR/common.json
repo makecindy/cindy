@@ -8291,7 +8291,6 @@
           "voice": "Entrada por voz",
           "openBotDescription": "Pressione esta tecla para abrir diretamente a conversa principal do amigo selecionado.",
           "chooseBot": "Escolher amigo",
-          "botNone": "Nenhum",
           "botGroups": {
             "local": "Este computador",
             "remote": "Outros computadores",
@@ -8322,8 +8321,7 @@
             "selectKeycap": "Selecionar capa de tecla {{keycap}}",
             "keyTitle": "Editar tecla",
             "keyDescription": "Escolha a função e a ação desta tecla.",
-            "blank": "Em branco",
-            "keyTitleWithSlot": "Editar tecla · {{key}}"
+            "blank": "Em branco"
           },
           "keyboard": {
             "indicator": "Luzes de status",

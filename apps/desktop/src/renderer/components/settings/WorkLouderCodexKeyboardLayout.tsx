@@ -559,10 +559,7 @@ export function WorkLouderCodexKeycapPicker({
         <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
         <Dialog.Content
           onPointerDownOutside={(event) => event.preventDefault()}
-          className={cn(
-            'modal-panel fixed left-1/2 top-1/2 z-modal flex max-h-[min(760px,calc(100vh-48px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden text-[var(--text-primary)] focus:outline-none',
-            header ? 'w-[min(640px,calc(100vw-48px))]' : 'w-[min(720px,calc(100vw-48px))]',
-          )}
+          className="modal-panel fixed left-1/2 top-1/2 z-modal flex max-h-[min(760px,calc(100vh-48px))] w-[min(720px,calc(100vw-48px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden text-[var(--text-primary)] focus:outline-none"
         >
           <div className="flex items-start justify-between gap-4 px-6 pb-4 pt-6">
             <div className="min-w-0">

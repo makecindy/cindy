@@ -8219,7 +8219,6 @@
           "voice": "Spracheingabe",
           "openBotDescription": "Drücke diese Taste, um den Hauptchat des ausgewählten Freundes direkt zu öffnen.",
           "chooseBot": "Freund wählen",
-          "botNone": "Keine Auswahl",
           "botGroups": {
             "local": "Dieser Computer",
             "remote": "Andere Computer",
@@ -8250,8 +8249,7 @@
             "selectKeycap": "Tastenkappe {{keycap}} auswählen",
             "keyTitle": "Taste bearbeiten",
             "keyDescription": "Funktion und Aktion dieser Taste festlegen.",
-            "blank": "Leer",
-            "keyTitleWithSlot": "Taste bearbeiten · {{key}}"
+            "blank": "Leer"
           },
           "keyboard": {
             "indicator": "Statusleuchten",

@@ -8176,7 +8176,6 @@
           "voice": "語音輸入",
           "openBotDescription": "按下這顆按鍵，直接開啟所選夥伴的主對話。",
           "chooseBot": "選擇夥伴",
-          "botNone": "未選擇",
           "botGroups": {
             "local": "這台電腦",
             "remote": "其他電腦",
@@ -8207,8 +8206,7 @@
             "selectKeycap": "選擇鍵帽 {{keycap}}",
             "keyTitle": "編輯按鍵",
             "keyDescription": "設定這顆按鍵的用途與動作。",
-            "blank": "空白",
-            "keyTitleWithSlot": "編輯按鍵 · {{key}}"
+            "blank": "空白"
           },
           "keyboard": {
             "indicator": "狀態指示燈",

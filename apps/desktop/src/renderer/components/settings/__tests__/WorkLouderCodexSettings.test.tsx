@@ -1051,6 +1051,71 @@ describe('WorkLouderCodexSettings', () => {
     });
   });
 
+  // Unit, modal entry consistency across both Work Louder models. Verifies all programmable
+  // keys (task, action, buddy, 2U) share the baseline "Edit key" title without visible slot IDs
+  // and consistent Cancel/Save footer, while non-key controls (analog/encoder) keep Done.
+  it.each(['codex-micro', 'creator-micro-2'] as const)(
+    'uses baseline Edit key title without slot IDs and consistent footer buttons per entry category for %s',
+    (model) => {
+      mocks.deviceType = model;
+      const defaults = createWorkLouderCodexDefaultSettings(model).layout;
+      defaults.taskKeys = ['AG00', 'AG01', 'AG03', 'AG04', 'AG05'];
+      defaults.slots.AG02 = { keycapId: 'EMPT1', action: { type: 'bot', botId: 'bot_1' } };
+      mocks.layout = defaults;
+      mocks.profiles = [{ id: 'bot_1', name: 'Sample Buddy', enabled: true }];
+      render(<WorkLouderCodexSettings model={model} onBack={vi.fn()} />);
+
+      const assertKeyEntry = (buttonMatcher: RegExp) => {
+        fireEvent.click(screen.getByRole('button', { name: buttonMatcher }));
+        const heading = screen.getByRole('heading', { level: 2 });
+        expect(heading.textContent).toBe('settings.shortcuts.workLouderCodex.layout.editor.keyTitle');
+        expect(heading.textContent).not.toMatch(/AG0|ACT/);
+        expect(
+          screen.getByRole('button', { name: 'settings.shortcuts.workLouderCodex.layout.editor.cancel' }),
+        ).toBeTruthy();
+        expect(
+          screen.getByRole('button', { name: 'settings.shortcuts.workLouderCodex.layout.editor.save' }),
+        ).toBeTruthy();
+        expect(
+          screen.queryByRole('button', { name: 'settings.shortcuts.workLouderCodex.layout.editor.done' }),
+        ).toBeNull();
+        fireEvent.click(
+          screen.getByRole('button', { name: 'settings.shortcuts.workLouderCodex.layout.editor.cancel' }),
+        );
+      };
+
+      // Task key, buddy key, action key, and (on Codex) 2U merged MIC key.
+      assertKeyEntry(/^AG00/);
+      assertKeyEntry(/^AG02/);
+      assertKeyEntry(model === 'codex-micro' ? /^FAST/ : /Toggle Fast Mode/);
+      if (model === 'codex-micro') assertKeyEntry(/^MIC/);
+
+      // Non-key hardware parts keep baseline WorkLouderCodexPartEditor title + single Done button.
+      for (const [partButton, expectedTitle] of [
+        [
+          /settings\.shortcuts\.workLouderCodex\.layout\.keyboard\.analogStick/,
+          'settings.shortcuts.workLouderCodex.analog.title',
+        ],
+        [
+          /settings\.shortcuts\.workLouderCodex\.layout\.keyboard\.encoder/,
+          'settings.shortcuts.workLouderCodex.encoder.title',
+        ],
+      ] as const) {
+        fireEvent.click(screen.getByRole('button', { name: partButton }));
+        expect(screen.getByRole('heading', { level: 2 }).textContent).toBe(expectedTitle);
+        expect(
+          screen.getByRole('button', { name: 'settings.shortcuts.workLouderCodex.layout.editor.done' }),
+        ).toBeTruthy();
+        expect(
+          screen.queryByRole('button', { name: 'settings.shortcuts.workLouderCodex.layout.editor.save' }),
+        ).toBeNull();
+        fireEvent.click(
+          screen.getByRole('button', { name: 'settings.shortcuts.workLouderCodex.layout.editor.done' }),
+        );
+      }
+    },
+  );
+
   it('does not offer a custom assignment for extra task keys', () => {
     mocks.agentSource = 'custom';
     const layout = createWorkLouderCodexDefaultSettings().layout;

@@ -8170,7 +8170,6 @@
           "voice": "语音输入",
           "openBotDescription": "按下这颗按键，直接打开所选伙伴的主对话。",
           "chooseBot": "选择伙伴",
-          "botNone": "未选择",
           "botGroups": {
             "local": "这台电脑",
             "remote": "其他电脑",
@@ -8201,8 +8200,7 @@
             "selectKeycap": "选择键帽 {{keycap}}",
             "keyTitle": "编辑按键",
             "keyDescription": "设置这颗按键的用途和动作。",
-            "blank": "空白",
-            "keyTitleWithSlot": "编辑按键 · {{key}}"
+            "blank": "空白"
           },
           "keyboard": {
             "indicator": "状态指示灯",

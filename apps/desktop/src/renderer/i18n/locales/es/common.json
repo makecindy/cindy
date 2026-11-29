@@ -8291,7 +8291,6 @@
           "voice": "Entrada de voz",
           "openBotDescription": "Pulsa esta tecla para abrir directamente la conversación principal del amigo seleccionado.",
           "chooseBot": "Elegir amigo",
-          "botNone": "Sin selección",
           "botGroups": {
             "local": "Este equipo",
             "remote": "Otros equipos",
@@ -8322,8 +8321,7 @@
             "selectKeycap": "Seleccionar cubierta {{keycap}}",
             "keyTitle": "Editar tecla",
             "keyDescription": "Elige la función y acción de esta tecla.",
-            "blank": "En blanco",
-            "keyTitleWithSlot": "Editar tecla · {{key}}"
+            "blank": "En blanco"
           },
           "keyboard": {
             "indicator": "Luces de estado",
