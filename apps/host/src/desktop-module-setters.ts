@@ -80,7 +80,7 @@ export const DESKTOP_MODULE_SETTERS: Readonly<Record<string, DesktopModuleSetter
   'apps/desktop/src/main/localDb/mapper.ts#setSessionRuntimeProjector': { status: 'bound', where: 'apps/host/src/agent/runtime-selection.ts' },
   'apps/desktop/src/main/localDb/migrationRuntime.ts#configureMigrationRuntime': { status: 'internal', reason: 'Called by localDb/startupCore.ts when the owner database opens' },
   'apps/desktop/src/main/localDb/orcaTeamStore.ts#bindOrcaTeamStoreOutput': { status: 'bound', where: 'apps/host/src/main.ts' },
-  'apps/desktop/src/main/localDb/orcaTeamStore.ts#setRemoteWorkerStatusProvider': { status: 'not-applicable', reason: 'The Host runs local Orca Workers, without a cross-computer status bridge.' },
+  'apps/desktop/src/main/localDb/orcaTeamStore.ts#setRemoteWorkerStatusProvider': { status: 'bound', where: 'apps/host/src/agent/orca.ts' },
   'apps/desktop/src/main/localDb/provisionalSessions.ts#configureProvisionalSessions': { status: 'bound', where: 'apps/host/src/main.ts' },
   'apps/desktop/src/main/localDb/sessionActiveTurn.ts#setOnSessionTurnEndedPersisted': { status: 'bound', where: 'apps/host/src/main.ts' },
   'apps/desktop/src/main/localDb/sessionArchiveSync.ts#setSessionArchiveSyncRequester': { status: 'pending', reason: '乙 11 (release table section 二, items 恢复已归档任务 and 手动归档): native Codex archive sync is not on the Host; unbound, requestSessionArchiveSync from the shared cleanup is a no-op (sessionArchiveSync.ts)' },
