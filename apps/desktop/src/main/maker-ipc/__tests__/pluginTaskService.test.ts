@@ -1676,6 +1676,7 @@ it.each([false, true])('team start drain excludes confirmation and includes nati
  const source = readFileSync(new URL('../register.ts',import.meta.url),'utf8');
  const helper = source.slice(source.indexOf('  const startOrcaTeamForCaller ='),source.indexOf('  const pluginPermissionRequests ='));
  const deps = {assertLeadCollabProjectEnabled:async()=>{},getWorkerPermissionModeFromCreationPrefs:()=> 'auto',
+  getCurrentDbClientSnapshot: () => ({ clientEpoch: 1 }),
   t:(key:string)=>key,orcaWorkerPermissionConfirmBridge:{request:()=>dialog},
   startOrcaTeamWithPermissionGate:async (params:unknown, handlers:{startTeam:(params:unknown)=>Promise<unknown>})=>{await dialog;return handlers.startTeam(params);},
   orcaLifecycleService:{startTeam:async()=>{entered();await native;await f.create();if(fails)throw new Error('failed');return {ok:true};}}};

@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { DbClient } from '../../localDb/client/DbClient.js';
-import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
+import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../localDb/client/current.js';
 import type { DbTransport } from '../../localDb/client/DbTransport.js';
 import { createDrizzleProxy } from '../../localDb/client/drizzleProxy.js';
 
@@ -17,7 +17,8 @@ vi.mock('../../agent-island/current.js', () => ({
 }));
 
 import { assertPluginObservableTask, listPluginObserveTasks, listPluginSessionStatuses } from '../pluginObserveTasks.js';
-import { setSessionActivityProvisioningLookup } from '../sessionActivityProjection.js';
+import { OrcaWorkerPermissionConfirmBridge } from '../orcaWorkerPermissionConfirmBridge.js';
+import { setSessionActivityProvisioningLookup, setSessionActivityWorkerPermissionLookup } from '../sessionActivityProjection.js';
 
 let db: Database.Database;
 let client: DbClient;
@@ -157,6 +158,42 @@ it('projects worktree creation and failure only for active records', async () =>
   expect(await listPluginSessionStatuses(ids)).toEqual([
     { id: 'archived', status: 'idle' }, { id: 'failed', status: 'awaiting' }, { id: 'queued', status: 'idle' },
   ]);
+});
+
+// SQLite regression: Desktop owns a Worker permission card separately from the Lead's turn.
+// Checking Agent Island alone returned running or done while the card still awaited a decision.
+it('reads a pending Desktop Worker permission until its owner changes or the card settles', async () => {
+  insert('lead', '/repo', 1);
+  const bridge = new OrcaWorkerPermissionConfirmBridge({ broadcast: () => {} });
+  setSessionActivityWorkerPermissionLookup(id => bridge.hasPendingForSession(id));
+  onTestFinished(() => {
+    bridge.cleanupForSession('lead', 'session_closed');
+    setSessionActivityWorkerPermissionLookup(null);
+  });
+  const request = () => {
+    const owner = getCurrentDbClientSnapshot();
+    return bridge.request('lead', { title: 'Worker permission', description: 'Fixture' },
+      () => owner !== null && getCurrentDbClientSnapshot() === owner);
+  };
+  const read = () => listPluginSessionStatuses(['lead']);
+  const waiting = [{ id: 'lead', status: 'awaiting' }];
+  const completed = [{ id: 'lead', status: 'done' }];
+  const confirmation = request();
+  mocks.phases.set('lead', { phase: 'running', attention: false });
+  expect(await read()).toEqual(waiting);
+  mocks.phases.set('lead', { phase: 'error', attention: true });
+  expect(await read()).toEqual([{ id: 'lead', status: 'error' }]);
+  mocks.phases.set('lead', { phase: 'completed', attention: true });
+  expect(await listPluginSessionStatuses(['lead'], 'device-link')).toEqual(waiting);
+  expect((await listPluginObserveTasks('/repo'))[0].status).toBe('awaiting');
+  expect(await listPluginSessionStatuses(['lead'], 'device-link', () => new Map())).toEqual([{ id: 'lead', status: 'idle' }]);
+  bridge.resolve(bridge.pendingSnapshots('lead')[0].request.requestId, { kind: 'permission', behavior: 'deny' });
+  await expect(confirmation).resolves.toMatchObject({ confirmed: false });
+  expect(await read()).toEqual(completed);
+
+  void request();
+  setCurrentDbClient(client, 'next-owner');
+  expect(await read()).toEqual(completed);
 });
 
 it('returns only still-visible local rows after reading their sidebar activity', async () => {

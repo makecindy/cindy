@@ -28,6 +28,13 @@ export function setSessionActivityProvisioningLookup(lookup: ProvisioningLookup 
   provisioningSnapshotLookup = lookup;
 }
 
+let hasPendingWorkerPermission: ((sessionId: string) => boolean) | null = null;
+
+/** Desktop owns this confirmation independently of the Lead's current Agent turn. */
+export function setSessionActivityWorkerPermissionLookup(lookup: typeof hasPendingWorkerPermission): void {
+  hasPendingWorkerPermission = lookup;
+}
+
 interface PersistedTurnFacts {
   status: SessionRecordStatus;
   title: string | null;
@@ -165,6 +172,7 @@ export function createCanonicalSessionRightStatusBatchReader(
     ? readLive(persisted.keys())
     : getAgentIslandService()?.getSessionActivityFlags(persisted.keys());
   const pendingIssues = readLive ? undefined : getIssueConfirmBridge()?.pendingSessionIds(persisted.keys());
+  const workerPermission = readLive ? null : hasPendingWorkerPermission;
   let errorTailIds: Promise<Set<string>> | undefined;
   return async (id: string) => {
     const row = persisted.get(id);
@@ -191,7 +199,7 @@ export function createCanonicalSessionRightStatusBatchReader(
       sessionId: id,
       livePhase: activity?.phase,
       running: provisioning === 'provisioning',
-      waitingForUser: !row.remoteHostId && pendingIssues?.has(id),
+      waitingForUser: workerPermission?.(id) || (!row.remoteHostId && pendingIssues?.has(id)),
       terminal: error ? 'error' : row.scheduleUnread === 'done' ? 'completed' : null,
       attention: error || !!row.scheduleUnread || activity?.attention,
     }));

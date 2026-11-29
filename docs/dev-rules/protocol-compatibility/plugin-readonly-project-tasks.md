@@ -7,7 +7,7 @@ agent.observe 为可选独立能力，不依赖 tasks/targets，只有 Host 确�
 新包严格校验布尔值；已安装快照中的非布尔历史值原样保留但不授予，不因新校验停用。
 逻辑页管道 `observe-request` 由本机 Desktop Main 消费。`project-tasks`、`open-task` 仍限已登记的本机项目。`open-session` 和 `session-status` 复用 observe 与 history 工具组批准，设备 ID 指向记录所属电脑。
 
-`session-status` 按已知 ID 请求，每台电脑每批 1–200 个。远程沿用同账号后台 Device Link 以及 `local-db:sessions:get-many` 的既有准入。Desktop 和无界面 Host 均可作为源端，对首参 `{projection:'sidebar-status',ids}` 返回 `{sessions:[{id,status}]}`。无界面 Host 按 ID 读取原生侧栏的活动、未读终态和仍待用户处理的确认。Orca 的 Worker 权限卡在 Lead 当前轮次结束后仍可等待决定，此时显示 `awaiting`。缺少实时记录时，运行状态取自仍在执行或恢复的轮次。普通任务的未读完成显示 `done`，已读后回到 `idle`，历史写入收尾不延长运行状态。Desktop 与无界面 Host 均读取所属账号的 worktree 创建状态。活跃记录的 worktree 排队或创建中显示 `running`，等待用户确认时优先显示 `awaiting`，创建失败显示 `error`。本机在向逻辑页返回状态前、Device Link 在每次投递回包前，均按首次读取的可见性条件批量复查 ID。读取或排队期间删除、隐藏或移出普通任务范围的记录会被省略。普通数组首参保持各端原有行为。旧端在读取预览前拒绝对象首参，调用端返回 `UNSUPPORTED_CAPABILITY`。账号、插件授权或设备链路变更时丢弃在途成功结果。
+`session-status` 按已知 ID 请求，每台电脑每批 1–200 个。远程沿用同账号后台 Device Link 以及 `local-db:sessions:get-many` 的既有准入。Desktop 和无界面 Host 均可作为源端，对首参 `{projection:'sidebar-status',ids}` 返回 `{sessions:[{id,status}]}`。无界面 Host 按 ID 读取原生侧栏的活动、未读终态和仍待用户处理的确认。Desktop 和无界面 Host 上，Lead 发起的 Worker 权限确认在当前轮次结束后仍可等待决定。同一账号的确认卡待处理时，Lead 显示 `awaiting`，出错仍优先。确认结束后按原有活动和未读提醒计算。缺少实时记录时，运行状态取自仍在执行或恢复的轮次。普通任务的未读完成显示 `done`，已读后回到 `idle`，历史写入收尾不延长运行状态。Desktop 与无界面 Host 均读取所属账号的 worktree 创建状态。活跃记录的 worktree 排队或创建中显示 `running`，等待用户确认时优先显示 `awaiting`，创建失败显示 `error`。本机在向逻辑页返回状态前、Device Link 在每次投递回包前，均按首次读取的可见性条件批量复查 ID。读取或排队期间删除、隐藏或移出普通任务范围的记录会被省略。普通数组首参保持各端原有行为。旧端在读取预览前拒绝对象首参，调用端返回 `UNSUPPORTED_CAPABILITY`。账号、插件授权或设备链路变更时丢弃在途成功结果。
 
 Worker 在 Lead 所属电脑以 `orcaRole` 标记，在接受派活的电脑以 `orcaRemoteLead` 标记。插件在两端均省略 Worker，包括已释放但仍保留记录的 Worker。仅将 Agent 放在另一台电脑执行的普通任务仍可按所属电脑查询。
 
