@@ -15,7 +15,11 @@ vi.mock('../../logger.js', () => ({
 }));
 
 import { AppShortcutStore } from '../AppShortcutStore';
-import type { AppShortcutCombo } from '../../../shared/appShortcuts';
+import {
+  findInteractiveAppShortcutConflict,
+  findYieldedAppShortcutReason,
+  type AppShortcutCombo,
+} from '../../../shared/appShortcuts';
 
 let dir: string;
 
@@ -161,10 +165,51 @@ describe('AppShortcutStore', () => {
     expect(x11.getEffectiveCombos('browser-focus-url')).toEqual([defaultCombo]);
     expect(x11.getEffectiveCombos('region-screenshot')).toEqual([]);
     expect(x11.getEffectiveMap().get('region-screenshot')).toEqual([]);
+    expect(
+      findYieldedAppShortcutReason('region-screenshot', x11.getOverrides(), 'linux', [], true),
+    ).toEqual({ kind: 'shortcut', ownerId: 'browser-focus-url' });
+    expect(
+      findYieldedAppShortcutReason('region-screenshot', {}, 'linux', [defaultCombo], true),
+    ).toEqual({ kind: 'voice' });
     // The user can still give the screenshot another key.
     const other = combo('KeyS', { alt: true, shift: true });
     expect(x11.setOverride('region-screenshot', other)).toBeNull();
     expect(x11.getEffectiveCombos('region-screenshot')).toEqual([other]);
+  });
+
+  // Review P1 (#13932, PRRT_kwDOTgdRUs69SplN): a custom screenshot key saved
+  // on X11 is retained but inactive on Wayland. It must still block a Wayland
+  // write of the same keys, and a stored pair must never fire both on X11.
+  it('treats a retained X11 screenshot key as occupied while on Wayland', () => {
+    const key = combo('KeyA', { ctrl: true, alt: true, shift: true });
+    const x11 = new AppShortcutStore({ getFilePath: filePath, platform: 'linux', linuxX11: true });
+    expect(x11.setOverride('region-screenshot', key)).toBeNull();
+
+    const wayland = makeStore('linux');
+    expect(wayland.getEffectiveMap().has('region-screenshot')).toBe(false);
+    expect(wayland.setOverride('browser-focus-url', key)).toBe('conflict');
+    expect(
+      findInteractiveAppShortcutConflict('browser-focus-url', key, wayland.getOverrides(), 'linux', [], false),
+    ).toBe('region-screenshot');
+    // The screenshot default is not active on Wayland, so it still may be taken.
+    expect(wayland.setOverride('browser-focus-url', combo('KeyA', { alt: true, shift: true }))).toBeNull();
+
+    const back = new AppShortcutStore({ getFilePath: filePath, platform: 'linux', linuxX11: true });
+    expect(back.getEffectiveCombos('region-screenshot')).toEqual([key]);
+  });
+
+  it('never lets a stored duplicate fire both actions when returning to X11', () => {
+    const key = combo('KeyA', { ctrl: true, alt: true, shift: true });
+    fs.writeFileSync(
+      filePath(),
+      JSON.stringify({ version: 1, overrides: { 'region-screenshot': key, 'browser-focus-url': key } }),
+    );
+    const x11 = new AppShortcutStore({ getFilePath: filePath, platform: 'linux', linuxX11: true });
+    const holders = [...x11.getEffectiveMap()].filter(([, combos]) =>
+      combos.some((c) => c.code === key.code && c.ctrl && c.alt && c.shift && !c.meta),
+    );
+    expect(holders.map(([id]) => id)).toEqual(['browser-focus-url']);
+    expect(x11.getEffectiveCombos('region-screenshot')).toEqual([]);
   });
 
   it('still reports a conflict when a new binding would take the active screenshot default', () => {

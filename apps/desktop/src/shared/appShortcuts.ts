@@ -881,11 +881,11 @@ export function getEffectiveAppShortcuts(
   yieldToCombos: ReadonlyArray<AppShortcutCombo> = [],
   linuxX11 = false,
 ): Map<AppShortcutId, AppShortcutCombo[]> {
-  const overrideEntries: Array<{ scope: AppShortcutScope; combo: AppShortcutCombo }> = [];
+  const overrideEntries: Array<{ id: AppShortcutId; scope: AppShortcutScope; combo: AppShortcutCombo }> = [];
   for (const def of APP_SHORTCUT_DEFINITIONS) {
     if (!isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11)) continue;
     const override = overrides[def.id];
-    if (override) overrideEntries.push({ scope: def.scope, combo: override });
+    if (override) overrideEntries.push({ id: def.id, scope: def.scope, combo: override });
   }
   const result = new Map<AppShortcutId, AppShortcutCombo[]>();
   for (const def of APP_SHORTCUT_DEFINITIONS) {
@@ -896,7 +896,19 @@ export function getEffectiveAppShortcuts(
       continue;
     }
     if (override) {
-      result.set(def.id, [override]);
+      // A linuxX11Only key saved on X11 is invisible to writes made on Wayland
+      // by older builds. If another id now holds the same keys, that binding is
+      // the newer choice: never let one key press trigger both.
+      const shadowed =
+        def.linuxX11Only === true &&
+        platform === 'linux' &&
+        overrideEntries.some(
+          (o) =>
+            o.id !== def.id &&
+            appShortcutScopesOverlap(def.scope, o.scope) &&
+            appShortcutCombosEqual(o.combo, override),
+        );
+      result.set(def.id, shadowed ? [] : [override]);
       continue;
     }
     let combos = def.getDefaultCombos(platform);
@@ -1220,6 +1232,27 @@ export function appShortcutScopesOverlap(a: AppShortcutScope, b: AppShortcutScop
 }
 
 /**
+ * A custom key kept for a session type that is not active now (an X11-only
+ * shortcut while on Wayland) still owns its keys: it becomes active again when
+ * the user returns to X11. Its default does not, so it may yield.
+ */
+function matchesRetainedSessionOverride(
+  def: AppShortcutDefinition,
+  overrides: AppShortcutOverrides,
+  platform: string,
+  linuxX11: boolean,
+  comboValue: AppShortcutCombo,
+): boolean {
+  const retained = overrides[def.id];
+  return Boolean(
+    retained &&
+      !isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11) &&
+      isAppShortcutAvailableOnPlatform(def.id, platform, true) &&
+      appShortcutCombosEqual(retained, comboValue),
+  );
+}
+
+/**
  * 跨 id 冲突检测: 给 id 绑 comboValue 时, 是否与其它 id 在重叠 scope 域内的
  * 生效组合 (默认 + overrides 合并后) 撞键。返回占用者 id, 无冲突返回 null。
  * renderer 设置页预检与 main store 写入兜底共用本函数, 校验口径不漂移。
@@ -1245,14 +1278,15 @@ export function findAppShortcutConflict(
     if (def.yieldsToUserBindings && overrides[def.id] === undefined) continue;
     const combos = effective.get(def.id);
     if (combos?.some((c) => appShortcutCombosEqual(c, comboValue))) return def.id;
+    if (matchesRetainedSessionOverride(def, overrides, platform, linuxX11, comboValue)) return def.id;
   }
   return null;
 }
 
 /**
  * 设置页交互式冲突检测：检查所有当前实际生效的快捷键（包含可见的新增默认项与
- * 已展开的 switch-session-*），用于给出「已被 XXX 占用，可一键替换」引导，避免
- * 静默吞掉另一个可见快捷键。
+ * 已展开的 switch-session-*），以及在当前会话保留但未激活的自定义键（如 Wayland
+ * 下的 X11 截图自定义键），用于给出「已被 XXX 占用，可一键替换」或冲突拦截提示。
  */
 export function findInteractiveAppShortcutConflict(
   id: AppShortcutId,
@@ -1270,6 +1304,7 @@ export function findInteractiveAppShortcutConflict(
     if (!appShortcutScopesOverlap(selfDef.scope, def.scope)) continue;
     const combos = effective.get(def.id);
     if (combos?.some((c) => appShortcutCombosEqual(c, comboValue))) return def.id;
+    if (matchesRetainedSessionOverride(def, overrides, platform, linuxX11, comboValue)) return def.id;
   }
   return null;
 }
@@ -1279,8 +1314,8 @@ export type YieldedAppShortcutReason =
   | { kind: 'voice' };
 
 /**
- * 若某新增默认键因 yieldsToUserBindings 对老用户已有改绑或语音快捷键让位导致生效
- * 组合为空，返回让位对象，便于设置页给出清晰提示而非只显示「未设置」。
+ * 若某新增默认键因 yieldsToUserBindings（或 Linux X11 新增默认）对老用户已有改绑或
+ * 语音快捷键让位导致生效组合为空，返回让位对象，便于设置页给出清晰提示而非只显示「未设置」。
  */
 export function findYieldedAppShortcutReason(
   id: AppShortcutId,
@@ -1290,7 +1325,7 @@ export function findYieldedAppShortcutReason(
   linuxX11 = false,
 ): YieldedAppShortcutReason | null {
   const def = DEFINITION_MAP.get(id);
-  if (!def || !def.yieldsToUserBindings || overrides[id] !== undefined) return null;
+  if (!def || !defaultYieldsToUserBindings(def, platform) || overrides[id] !== undefined) return null;
   if (!isAppShortcutAvailableOnPlatform(id, platform, linuxX11)) return null;
   const defaults = def.getDefaultCombos(platform);
   if (defaults.length === 0) return null;

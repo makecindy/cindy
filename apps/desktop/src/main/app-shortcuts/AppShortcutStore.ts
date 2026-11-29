@@ -123,11 +123,8 @@ export class AppShortcutStore {
   /** main 消费端 (菜单 accelerator / before-input-event) 实时取某 id 的生效组合。 */
   getEffectiveCombos(id: AppShortcutId): AppShortcutCombo[] {
     if (!isAppShortcutAvailableOnPlatform(id, this.options.platform, this.options.linuxX11)) return [];
-    const override = this.load()[id];
-    if (override === null) return []; // 用户删除了绑定
-    if (override) return [override];
-    // Same result as the settings page, including defaults that yield to
-    // existing user bindings (e.g. the Linux X11 region screenshot key).
+    // Same result as the settings page: deleted bindings, overrides, and keys
+    // that yield to other bindings (e.g. the Linux X11 region screenshot key).
     return this.getEffectiveMap().get(id) ?? [];
   }
 
