@@ -63,7 +63,7 @@ export interface SessionRuntimeFallbackPorts<RuntimeSession extends { agentKind:
   maker: { getSession(sessionId: string): RuntimeSession | undefined; closeSession(sessionId: string): Promise<void> };
   readSessionRuntimeProfiles(sessionId: string): Promise<{
     effective: SessionRuntimeProfile;
-    control: { pending: unknown; generation: number; visitedRoutes: FallbackPick['visitedRoutes']; fallbackHop: number };
+    control: { pending: unknown; generation: number; visitedRoutes: FallbackPick['visitedRoutes']; coolingRoutes?: readonly string[]; fallbackHop: number };
   } | null>;
   canApplyAutomaticRuntimeSelection(sessionId: string, generation: number): boolean;
   readBotFallbackCandidate(sessionId: string, current: FallbackRouteProfile): Promise<{
@@ -129,7 +129,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
     try {
       let profiles: {
         effective: FallbackRouteProfile;
-        control: { pending: unknown; generation: number; visitedRoutes: FallbackPick['visitedRoutes']; fallbackHop: number };
+        control: { pending: unknown; generation: number; visitedRoutes: FallbackPick['visitedRoutes']; coolingRoutes?: readonly string[]; fallbackHop: number };
       } | null = await readSessionRuntimeProfiles(sessionId);
       if (!profiles) {
         const [pluginRow] = await getDbClient()
@@ -177,9 +177,23 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
       let candidate: FallbackRouteProfile | null = botFallback.candidate;
       // 智能路由接替优先于静态伙伴链：当伙伴配置了智能路由或在对话中间切入了智能路由，先按智能路由实时配额与策略接替，
       // 只有整个智能路由耗尽后才回落到伙伴兜底模型(2026-11-27 全面接替；含插件引擎任务)。
+      // Pass cooldown separately so the group can evaluate image capability across all eligible sources.
+      // A banner click names its source and ignores both lists.
+      const readGroupCandidate = (
+        current: FallbackRouteProfile,
+        control: { generation: number; visitedRoutes: readonly string[]; coolingRoutes?: readonly string[] },
+        recovery: ModelGroupRecovery,
+      ) => {
+        return readModelGroupFallbackCandidate?.(
+          sessionId,
+          current,
+          recovery.manual ? [] : control.visitedRoutes,
+          recovery.manual ? recovery : { ...recovery, coolingRoutes: control.coolingRoutes },
+          control.generation,
+        );
+      };
       const group = groupRecovery
-        ? await readModelGroupFallbackCandidate?.(sessionId, profiles.effective,
-          groupRecovery.manual ? [] : profiles.control.visitedRoutes, groupRecovery, profiles.control.generation)
+        ? await readGroupCandidate(profiles.effective, profiles.control, groupRecovery)
         : null;
       if (!isCurrent()) return { session: null, outcome: 'superseded' };
       if (groupRecovery?.manualOffer && !group?.candidate) return { session: null, outcome: 'exhausted' };
@@ -274,8 +288,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
             : (await readSessionRuntimeProfiles(sessionId))?.control ?? null;
           if (!latestControl || latestControl.pending || latestControl.generation !== profiles.control.generation ||
               !canApplyAutomaticRuntimeSelection(sessionId, latestControl.generation)) return false;
-          const next = await readModelGroupFallbackCandidate?.(sessionId, currentForFallback,
-            latestControl.visitedRoutes, groupRecovery, latestControl.generation);
+          const next = await readGroupCandidate(currentForFallback, latestControl, groupRecovery);
           candidate = next?.candidate ?? null;
           groupLabels = next?.labels;
           groupStep = next ?? null;
