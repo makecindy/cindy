@@ -2884,7 +2884,7 @@
       "autoUpdateDisabledToast": "Idle update installation disabled",
       "autoUpdateSaveFailed": "Failed to save auto-update settings",
       "analyticsLabel": "Usage statistics",
-      "analyticsDescription": "When this is on, we use aliases in place of your account and device IDs. Return visits and usage totals by model help us improve the product. These statistics don’t include your chats, files or prompts.",
+      "analyticsDescription": "When this is on, we use aliases in place of your account and device IDs to understand return visits and model usage totals so we can improve the product. Your chats, files, and prompts are excluded, and unlisted model names, provider names, and endpoint addresses are never uploaded.",
       "analyticsEnabledToast": "Usage statistics enabled",
       "analyticsDisabledToast": "Usage statistics disabled",
       "analyticsSaveFailed": "Failed to save usage statistics settings",
