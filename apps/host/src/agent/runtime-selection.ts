@@ -917,6 +917,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
             result.contextWindowConfirmationRequired !== undefined || result.contextTokensForConfirmation !== undefined,
           // The Host never runs remote-agent sessions; explicit device IDs are never this computer.
           isSelfDeviceId: () => false,
+          // This writer lands a recovered route under the Host's own turn settlement (applyControl).
+          settlePendingRuntimeControlIfIdle: undefined,
           onExplicitRouteSelected: sessionId => deps.inputQueue.cancelUsageLimitWait(sessionId),
         }));
         const result = await write({ targetSessionId: id, expectedGeneration: generation,

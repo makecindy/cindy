@@ -19220,6 +19220,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       reconcileBotModelRoute, updateScheduledPreference, readSessionRuntimeProfiles, readUsableAgentDeviceProviders,
       shouldApplyExclusiveProviderRerouteLive, applySessionRuntimeSelection: (...args) => applySessionRuntimeSelection(...args),
       runtimeSelectionRequiresModelWindowConfirmation,
+      settlePendingRuntimeControlIfIdle: (sessionId) => {
+        if (!isSessionInTurn(sessionId)) settlePendingSessionRuntimeControl(sessionId, 'agent-change-after-turn-end');
+      },
       isSelfDeviceId: (deviceId) => deviceId === getSelfDeviceId(),
       onExplicitRouteSelected: (sessionId) => {
         usageLimitAutoResume.noteUserAction(sessionId);
@@ -24298,9 +24301,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (internalOptions.beforeMutation) await internalOptions.beforeMutation();
       if (supersededByOwnerBoundary()) return { deferred: false, superseded: true };
       assertRuntimeOwnerCurrent();
-      // The turn may have ended during either await above. The idle path below then applies the
-      // change immediately; registering it as pending would miss the turn-end settlement event.
-      if (isSessionInTurn(sessionId)) {
+      // The values above were ruled on for the route waiting when this call began. If that route
+      // was replaced, applied or cancelled during either await, they describe a route that will not
+      // land: the caller reads the task again.
+      const stillWaiting = axisOnly ? getPendingSessionRuntimeMutation(sessionId)?.profile : undefined;
+      const sameWaitingRoute = waiting && stillWaiting
+        ? waiting.model === stillWaiting.model && waiting.providerId === stillWaiting.providerId
+        : !waiting && !stillWaiting;
+      if (!sameWaitingRoute) return { deferred: false, superseded: true };
+      // The turn may have ended during either await above. With nothing waiting, the idle path
+      // below applies the change now; registering it would miss the turn-end settlement. With a
+      // route still waiting, the change joins it and lands with it: applying it here instead would
+      // put a value ruled on for that route onto the current one and discard the route the caller
+      // was already told would take effect (PR #13828 review, 2026-11-29).
+      if (isSessionInTurn(sessionId) || stillWaiting) {
         assertSharedTaskCurrent.admit();
         const generation = axisOnly
           ? deferSessionRuntimeAxisMutation({

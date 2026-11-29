@@ -395,27 +395,31 @@ describe('an Agent tool changing a working task whose Agent runs on another comp
     });
     const effective = (): SessionRuntimeProfile => getSessionRuntimeControlSnapshot('s1').effectiveOverride ??
       { agentKind: 'codex', agentDeviceId: 'executor', model: 'old', providerId: 'provider', effort: 'high', fastMode: false };
+    const onTurnErrorEvent = vi.fn();
+    let work: Promise<void> | undefined;
+    const settle = createPendingSessionRuntimeControlSettlement({
+      applySessionRuntimeSelection: applySessionRuntimeSelection as never,
+      runtimeSelectionRequiresModelWindowConfirmation: () => false, broadcastSessionRuntimeProjection: async () => {},
+      onTurnErrorEvent, getSessionDbAgentKind: () => 'codex', broadcastToAllWindows: vi.fn(), log,
+      onSettlementWork: (_id, settling) => { work = settling; },
+    });
     const write = createSessionControlRuntimeWriter({
       agentSwitchPending: createPendingAgentSwitchRegistry(), applySessionRuntimeSelection,
       readSessionRuntimeProfiles: async () => ({ effective: effective(), control: getSessionRuntimeControlSnapshot('s1') }),
       runtimeSelectionRequiresModelWindowConfirmation: () => false,
       updateScheduledPreference: async () => true, reconcileBotModelRoute: { acceptTaskChoice: async () => {} },
+      // As register.ts binds it.
+      settlePendingRuntimeControlIfIdle: (id: string) => { if (!state.inTurn) settle(id, 'agent-change-after-turn-end'); },
     } as unknown as Parameters<typeof createSessionControlRuntimeWriter>[0]);
-    const set = (patch: { effort: 'medium' | 'high' | 'max' }) =>
+    const set = (patch: { effort: 'medium' | 'high' | 'max' | 'ultra' }) =>
       write({ targetSessionId: 's1', expectedGeneration: getSessionRuntimeControlSnapshot('s1').generation, patch });
-    const onTurnErrorEvent = vi.fn();
+    const settled = async () => { await work; };
     const turnEnds = async () => {
       state.inTurn = false;
-      let work: Promise<void> | undefined;
-      createPendingSessionRuntimeControlSettlement({
-        applySessionRuntimeSelection: applySessionRuntimeSelection as never,
-        runtimeSelectionRequiresModelWindowConfirmation: () => false, broadcastSessionRuntimeProjection: async () => {},
-        onTurnErrorEvent, getSessionDbAgentKind: () => 'codex', broadcastToAllWindows: vi.fn(), log,
-        onSettlementWork: (_id, settling) => { work = settling; },
-      })('s1', 'event:done');
-      await work;
+      settle('s1', 'event:done');
+      await settled();
     };
-    return { set, turnEnds, runtime, persist, catalog, onTurnErrorEvent, state };
+    return { set, turnEnds, settled, runtime, persist, catalog, onTurnErrorEvent, state };
   }
 
   it('queues an effort change for the turn boundary and lands it under the generation it reported', async () => {
@@ -472,6 +476,47 @@ describe('an Agent tool changing a working task whose Agent runs on another comp
     expect(await h.set({ effort: 'medium' })).toMatchObject({ ok: true, status: 'applied' });
     expect(h.runtime.setEffort).toHaveBeenCalledWith('medium');
     expect(getPendingSessionRuntimeMutation('s1')).toBeNull();
+  });
+
+  // PR #13828 review, 2026-11-29: the turn ended during the catalog read while a model switch was
+  // already queued. The effort went to the idle path: it cleared the queued switch, whose caller
+  // had been told it would take effect, and wrote a value ruled on for the new model onto the old
+  // one. Minimal failing input: a queued route, then { effort } whose catalog read outlives the turn.
+  const newModelCatalog = (): DeviceProviderCatalogRead => ({ stale: false, views: [{
+    id: 'provider', connected: true, routing: { codex: {} },
+    models: { codex: [{ id: 'new', efforts: ['ultra'], defaultEffort: 'ultra' }] } } as unknown as ProviderView] });
+  const queueModelSwitch = (model: string) => acceptSessionRuntimeMutation({ sessionId: 's1', source: 'agent', deferred: true,
+    profile: { agentKind: 'codex', agentDeviceId: 'executor', model, providerId: 'provider', effort: 'ultra', fastMode: false } });
+
+  it('keeps a queued model switch when an effort change arrives as the turn ends, and lands both', async () => {
+    const h = setupTool();
+    queueModelSwitch('new');
+    h.catalog.mockImplementationOnce(async () => { h.state.inTurn = false; return newModelCatalog(); });
+
+    const receipt = await h.set({ effort: 'ultra' });
+    expect(receipt).toMatchObject({ ok: true, status: 'deferred',
+      pendingMutation: { profile: { model: 'new', providerId: 'provider', effort: 'ultra' } } });
+    // Nothing ruled on for the new model reached the old one.
+    expect(h.runtime.setEffort).not.toHaveBeenCalled();
+    expect(h.persist).not.toHaveBeenCalledWith('s1', expect.objectContaining({ model: 'old' }));
+
+    await h.settled();
+    expect(h.runtime.setModel).toHaveBeenCalledExactlyOnceWith('new', { providerId: 'provider', effort: 'ultra' });
+    expect(h.persist).toHaveBeenCalledWith('s1', expect.objectContaining({ model: 'new', effort: 'ultra' }));
+    expect(h.onTurnErrorEvent).not.toHaveBeenCalled();
+    expect(getSessionRuntimeControlSnapshot('s1')).toMatchObject({ pending: null,
+      generation: (receipt as { generation: number }).generation });
+  });
+
+  it('refuses an effort change when the queued route was replaced while that computer was being read', async () => {
+    const h = setupTool();
+    queueModelSwitch('new');
+    h.catalog.mockImplementationOnce(async () => { queueModelSwitch('other'); return newModelCatalog(); });
+
+    expect(await h.set({ effort: 'ultra' })).toMatchObject({ ok: false, errorCode: 'CONFLICT',
+      message: expect.stringContaining('generation changed') });
+    expect(getPendingSessionRuntimeMutation('s1')).toMatchObject({ profile: { model: 'other', effort: 'ultra' } });
+    expect(h.runtime.setEffort).not.toHaveBeenCalled();
   });
 
   it('keeps a queued remote model switch compatible with a later effort choice', async () => {
