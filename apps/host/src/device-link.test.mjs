@@ -1,6 +1,7 @@
 import { holdError, releaseFailure } from './agent/profile-hold.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,6 +13,7 @@ import WebSocket, { WebSocketServer } from 'ws';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { eq, getTableColumns, getTableName } from 'drizzle-orm';
+import { SSH_ACCESS_CHANNEL } from '@cindy/device-link';
 import { DeviceLinkClient, DeviceLinkError, PROTOCOL_VERSION, FILE_PEER_CHANNEL, REMOTE_AGENT_CHANNEL, REMOTE_DESKTOP_CHANNEL,
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, DL_HISTORY_MESSAGES_CHANNEL, DL_SESSION_HANDOFF_CHANNEL, ORCA_REMOTE_WORKER_MODELS_CHANNEL,
   CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1,
@@ -25,6 +27,7 @@ import { setRemoteBotSessionLookup } from '../../desktop/src/main/device-link/re
 import { readRemoteBotSessionAccess, readRemoteBotSessionAccessBatch } from '../../desktop/src/main/localDb/ipc/botRemoteSessionAccess.ts';
 import { getOfficialAgentNetPeerBase, parseAgentNetUdpPort } from '../../desktop/src/main/device-link/agentNetStunDiscovery.ts';
 import { createHostDeviceLink, HOST_DISPATCH_PORTS_WHILE_HELD } from './device-link.ts';
+import { createHostPiSubagentControl } from './agent/pi-subagent-control.ts';
 import { createHostSessionHandoff } from './agent/session-handoff.ts';
 import { createInteractionBroker } from './agent/interactions.mjs';
 import { GhostGrantConfirmBridge } from '../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.ts';
@@ -45,7 +48,8 @@ import { MCP_APPS_INVOKE } from '../../desktop/src/shared/mcpApps.ts';
 import { createEventHub } from './events.mjs';
 import { configureHostOwner } from './agent/claude-auth.mjs';
 import { configureAppDataDir } from '../../desktop/src/main/userDataPath.ts';
-import { commitVolatileAppSession } from '../../desktop/src/main/appSessionState.ts';
+import { beginAppSessionBoundary, commitVolatileAppSession } from '../../desktop/src/main/appSessionState.ts';
+import { getControllerPlatform } from '../../desktop/src/main/device-link/controllerPlatform.ts';
 import { getCurrentDbClientSnapshot, setCurrentDbClient, clearCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { messageToCamel } from '../../desktop/src/main/localDb/mapper.ts';
@@ -238,7 +242,8 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const worktreeCreates = [];
   const worktreeLifecycle = { ...createHostWorktreeLifecycle(profile), createWorktree: async (request, options) => {
     worktreeCreates.push({ request, options });
-    return { ok: true, meta: { sessionId: request.sessionId, path: path.join(profile, 'created-worktree') } };
+    return { ok: true, meta: { sessionId: request.sessionId, path: path.join(profile, 'created-worktree'),
+      sourceBranch: request.sourceBranch } };
   } };
   const activeTurns = new Set(['status-running', 'status-waiting']);
   const settlingTurns = new Set();
@@ -260,6 +265,43 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   t.after(() => interactions.dispose());
 
   const handoffQueue = [];
+  const piSubagentControls = [];
+  const piResumes = [];
+  const piLiveStops = [];
+  let holdDuringPiResume = false;
+  let piOwner = { id: 'first-account' };
+  let piHoldGeneration = 0;
+  let changePiOwnerAfterDiscovery = false;
+  let changePiGenerationAfterDiscovery = false;
+  let hidePiRunAfterDiscovery = false;
+  const piRun = { version: 1, runId: 'child-run', taskId: 'child-run', parentSessionId: 'task',
+    runnerInstanceId: 'fixture-runner', state: 'running', startedAt: 1, updatedAt: 1,
+    tasks: [{ childId: 'child-1', status: 'running' }] };
+  const piSubagentControl = createHostPiSubagentControl({
+    getUserDataDir: () => profile,
+    getLiveSession: () => ({ agentKind: 'pi',
+      resumeBackgroundTask: async (taskId, message, childId, assertWriteAuthority) => {
+        if (holdDuringPiResume) held = projectHold;
+        assertWriteAuthority?.();
+        piResumes.push([taskId, message, childId]);
+      },
+      stopBackgroundTask: async taskId => { piLiveStops.push(taskId); } }),
+    currentOwner: () => piOwner,
+    profileHoldGeneration: () => piHoldGeneration,
+    profileHoldReason: () => held,
+    runtimeReady: () => true,
+    boundaryPending: () => false,
+    listRuns: async () => {
+      if (changePiOwnerAfterDiscovery) piOwner = { id: 'changed-account' };
+      if (changePiGenerationAfterDiscovery) piHoldGeneration++;
+      return hidePiRunAfterDiscovery ? [] : [piRun];
+    },
+    controlRuns: async (root, runId, action, options) => {
+      options.beforeMailboxWrite();
+      piSubagentControls.push({ root, runId, action, message: options.message, childId: options.childId });
+      return 1;
+    },
+  });
   let enqueueHandoff = async (id, item, handoff) => {
     const target = await handoff.validateTarget();
     if (!target.ok) return target;
@@ -300,6 +342,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       },
     }),
     invoke: service, subscribe: hub.subscribe,
+    piSubagent: piSubagentControl,
     send: async (sessionId, message, createOpts, sendOpts) => ({ accepted: true, sessionId, message, createOpts, sendOpts }),
     assertRemoteInputControlBoundary: async () => ({ expectedClearBoundaryMs: null, expectedInputGeneration: 0 }),
     setExtraDirs: async (sessionId, dirs) => ({ dirs, rejectedCount: 0, changed: true }),
@@ -453,6 +496,108 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   // Task tags have a dedicated dispatch port, separate from the ordinary IPC registry.
   const tags = await clients[2].invoke('host', { channel: 'local-db:task-tags:execute', args: [{ action: 'list' }] });
   assert.deepEqual(tags, { ok: true, result: { tags: [], sessions: [] } });
+  /*
+   * Test value (engineering-conventions §3.2): the production Device Link dispatcher must
+   * send Pi child control and the task-card exact stop to this Host's runtime. Existing
+   * subagent read tests do not exercise either write. The mobile-shaped same-account
+   * request is only a wire fixture; the Mobile app has no child-control UI. Tier:
+   * integration, reusing this file's real relay, profile and controller fixture.
+   */
+  await t.test('routes remote Pi subagent control and exact stop to the owning Host', async () => {
+    const command = { sessionId: 'task', taskId: 'child-run', action: 'steer', message: 'continue here' };
+    const controlled = await clients[0].invoke('host', {
+      channel: 'maker:pi-subagent:control', args: [command],
+    });
+    assert.deepEqual(controlled, { ok: true, result: { ok: true, controlled: 1 } });
+    assert.deepEqual(piSubagentControls.map(({ runId, action, message }) => ({ runId, action, message })),
+      [{ runId: 'child-run', action: 'steer', message: 'continue here' }]);
+    const stopped = await clients[0].invoke('host', {
+      channel: 'maker:agent-task:stop', args: ['task', 'child-run'],
+    });
+    assert.deepEqual(stopped, { ok: true, result: { ok: true } });
+    assert.deepEqual(piLiveStops, []);
+    assert.deepEqual(piSubagentControls.map(({ runId, action }) => ({ runId, action })),
+      [{ runId: 'child-run', action: 'steer' }, { runId: 'child-run', action: 'stop' }]);
+    // When no detached run remains, the same Device Link channel reaches the
+    // Host's live exact-stop wrapper rather than reporting a false success.
+    hidePiRunAfterDiscovery = true;
+    try {
+      const liveStopped = await clients[0].invoke('host', {
+        channel: 'maker:agent-task:stop', args: ['task', 'child-run'],
+      });
+      assert.deepEqual(liveStopped, { ok: true, result: { ok: true } });
+      assert.deepEqual(piLiveStops, ['child-run']);
+    } finally { hidePiRunAfterDiscovery = false; }
+    const followed = await clients[0].invoke('host', { channel: 'maker:pi-subagent:control',
+      args: [{ sessionId: 'task', taskId: 'child-run', childId: 'child-1', action: 'follow_up', message: 'one more' }] });
+    assert.deepEqual(followed, { ok: true, result: { ok: true, controlled: 1 } });
+    assert.equal(piSubagentControls.at(-1).childId, 'child-1');
+    piRun.state = 'completed';
+    try {
+      const resumed = await clients[0].invoke('host', { channel: 'maker:pi-subagent:control',
+        args: [{ sessionId: 'task', taskId: 'child-run', childId: 'child-1', action: 'resume', message: 'resume here' }] });
+      assert.deepEqual(resumed, { ok: true, result: { ok: true, controlled: 1 } });
+      assert.deepEqual(piResumes, [['child-run', 'resume here', 'child-1']]);
+      // The real Device Link entry must carry its captured hold generation
+      // through the shared control into the async Pi resume path. A Desktop
+      // takeover after dispatch must return a refusal, not a success receipt.
+      holdDuringPiResume = true;
+      try {
+        const takeover = await clients[0].invoke('host', { channel: 'maker:pi-subagent:control',
+          args: [{ sessionId: 'task', taskId: 'child-run', action: 'resume', message: 'too late' }] });
+        assert.equal(takeover.ok, false);
+        assert.match(JSON.stringify(takeover.error), /PRECONDITION_FAILED.*HOST_PROFILE_IN_USE_BY_DESKTOP/);
+        assert.deepEqual(piResumes, [['child-run', 'resume here', 'child-1']]);
+      } finally {
+        holdDuringPiResume = false;
+        held = null;
+      }
+    } finally { piRun.state = 'running'; }
+    const heldBeforeControl = piSubagentControls.length;
+    held = projectHold;
+    try {
+      const refused = await clients[0].invoke('host', { channel: 'maker:pi-subagent:control', args: [command] });
+      assert.equal(refused.ok, false);
+      assert.equal(piSubagentControls.length, heldBeforeControl);
+    } finally { held = null; }
+  });
+  /*
+   * Production Host assembly: the same owner/generation capture that main.ts supplies
+   * protects both the detached mailbox and the exact-stop live-session fallback.
+   * Switching either boundary after the awaited run lookup was previously untested;
+   * mutation of the capture or exact-stop wrapper must permit a write here.
+   * Tier: integration, using the real loopback Device Link and Host assembly.
+   */
+  await t.test('refuses Pi control and exact stop after an owner or hold generation change', async () => {
+    const command = { sessionId: 'task', taskId: 'child-run', action: 'steer', message: 'must not write' };
+    for (const boundary of ['account', 'profile']) {
+      const beforeMailbox = piSubagentControls.length;
+      const beforeLive = piLiveStops.length;
+      changePiOwnerAfterDiscovery = boundary === 'account';
+      changePiGenerationAfterDiscovery = boundary === 'profile';
+      try {
+        const control = await clients[0].invoke('host', { channel: 'maker:pi-subagent:control', args: [command] });
+        assert.equal(control.ok, false, JSON.stringify(control));
+        assert.equal(piSubagentControls.length, beforeMailbox);
+        // The exact-stop wrapper is captured during Host assembly before the
+        // detached lookup's await. Change the boundary after that capture and
+        // assert the live session never sees the stop.
+        changePiOwnerAfterDiscovery = false;
+        changePiGenerationAfterDiscovery = false;
+        const liveStop = piSubagentControl.getLiveSession('task');
+        assert.ok(liveStop);
+        if (boundary === 'account') piOwner = { id: 'another-account' };
+        else piHoldGeneration++;
+        assert.throws(() => liveStop.stopBackgroundTask('child-run'), /Host (account|profile ownership) changed/);
+        assert.equal(piLiveStops.length, beforeLive);
+      } finally {
+        changePiOwnerAfterDiscovery = false;
+        changePiGenerationAfterDiscovery = false;
+        piOwner = { id: 'first-account' };
+        piHoldGeneration = 0;
+      }
+    }
+  });
   /*
    * Test value (engineering-conventions §3.2)
    * - Production entry and observable result: createHostDeviceLink over the real loopback relay;
@@ -1026,6 +1171,59 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
         assert.equal((await handoff([lastWrite])).result?.errorCode, 'UNSUPPORTED_CAPABILITY');
       });
 
+      // Integration (2026-11-28): `create.baseRef` over the real relay. The opener is shared with
+      // Desktop, so this loopback is where the key crosses the wire into the Host's own worktree
+      // preparation; the cases above never ask for a worktree. A project whose work branch is not
+      // the default one otherwise starts every new task from the default branch. Minimal input: a
+      // real repository and one create per outcome; createWorktree only records its request.
+      await t.test('creates the task worktree from the requested base and reports what took effect', async () => {
+        assert.equal(support.result.ordinaryCreateBaseRef, 1);
+        const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-base-')));
+        const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args], {
+          cwd: repo, stdio: 'ignore', env: { ...process.env,
+            GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : os.devNull,
+            GIT_CONFIG_NOSYSTEM: '1' },
+        });
+        fs.mkdirSync(path.join(profile, 'created-worktree'), { recursive: true });
+        try {
+          git('init', '--initial-branch=main');
+          git('commit', '--allow-empty', '-m', 'base');
+          git('branch', 'release/2.x');
+          const sessionId = randomUUID();
+          const created = await send({ deviceId: 'host', sessionId }, {
+            sender, message: 'Work on the release branch',
+            create: async () => ({ permissionMode: 'ask', projectDir: null, workingDir: repo, useWorktree: true, baseRef: 'release/2.x' }),
+          });
+          assert.equal(created.ok, true, JSON.stringify(created));
+          assert.equal(created.wakeKind, 'created');
+          assert.equal(worktreeCreates.at(-1).request.sourceBranch, 'release/2.x');
+          assert.equal(worktreeCreates.at(-1).request.sessionId, sessionId);
+          assert.equal(created.worktreeBaseRef, 'release/2.x');
+          assert.equal(created.worktreePath, path.join(profile, 'created-worktree'));
+          // null = the Host's own provider; a caller must be able to tell it from "not reported".
+          assert.equal(created.agentDeviceId, null);
+          const [stored] = await db.drizzle.select().from(sessions).where(eq(sessions.id, sessionId));
+          assert.equal(stored.worktreePath, path.join(profile, 'created-worktree'));
+
+          const attempts = worktreeCreates.length;
+          for (const create of [
+            { useWorktree: true, baseRef: '--upload-pack=evil' },
+            { baseRef: 'release/2.x' },
+          ]) {
+            const refusedId = randomUUID();
+            const refused = await send({ deviceId: 'host', sessionId: refusedId }, {
+              sender, message: 'Refused base',
+              create: async () => ({ permissionMode: 'ask', projectDir: null, workingDir: repo, ...create }),
+            });
+            assert.equal(refused.errorCode, 'INVALID_ARGS', JSON.stringify(refused));
+            assert.equal((await db.drizzle.select().from(sessions).where(eq(sessions.id, refusedId))).length, 0);
+          }
+          assert.equal(worktreeCreates.length, attempts);
+        } finally {
+          fs.rmSync(repo, { recursive: true, force: true });
+        }
+      });
+
       // This also uses the actual Node queue. The hold case does not reach it;
       // inject one failing boundary at a time after the task row exists.
       await t.test('settles pre-acceptance rejections but retains receipts after uncertain queue writes', async () => {
@@ -1483,6 +1681,112 @@ test('Host device-link refuses provider-share guests and the platform features i
   assert.deepEqual(reached, [], 'no refused channel may reach the Host service');
 });
 
+// Test value (engineering-conventions §3.2)
+// - Production entry: createHostDeviceLink with a fake machine (temporary home, sshd answering, fixed endpoint): a
+//   same-account desktop's device-link:ssh-access:v1 through the loopback relay, and the `cindy-host remote ssh-access` /
+//   `ssh-key` commands (deviceLink.sshAccess). Observable: replies, device-link-settings.json, ~/.ssh/authorized_keys.
+// - Rule: spec item 4 (only the person's choice is stored; "default" deletes it), the Host wires the same shared target
+//   (architecture-invariants §5), coexistence plan A (writes refused while a desktop holds the profile).
+// - Coverage gap: the target core tests run without the Host assembly; nothing checked the Host's dispatch port, its
+//   settings store binding or the hold.
+// - Minimal failing input: `ssh-access-default` leaving sshAccessEnabled in the file; an enrolment accepted while held.
+// - Tier: unit with loopback sockets in-process, as the tests above (no real ~/.ssh, no sshd, no network).
+test('Host SSH access: same-account enrolment, the remote commands and the profile hold', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-ssh-access-'));
+  const home = path.join(profile, 'home');
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: 'test-ssh-owner' });
+  const KEY_A = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJfYPtO9L0UmsOJcs+BJ3iMNHFGtQIONiQHLRdZfuvr7';
+  const KEY_B = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMaGP9ZBWsUOAER5H5Zf4eYmzMBURk1Zj2heBDSMKSOi';
+  const sockets = new Map();
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  let host, desktop, held = null;
+  t.after(async () => {
+    desktop?.stop();
+    await host?.stop();
+    for (const socket of wss.clients) socket.terminate();
+    await new Promise(resolve => wss.close(resolve));
+    commitVolatileAppSession('signed-out', null, true);
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  wss.on('connection', (socket, request) => {
+    const id = /^Bearer synthetic-(host|desktop)$/.exec(request.headers.authorization ?? '')?.[1];
+    if (!id) { socket.close(1008); return; }
+    sockets.set(id, socket);
+    socket.on('message', raw => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.kind === 'hello') {
+        socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'hello-ack', payload: {
+          serverProtocolVersion: PROTOCOL_VERSION, deviceId: id, userId: 'synthetic-same-user', capabilities: [] } }));
+        if (id === 'desktop') sockets.get('host')?.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'presence-changed',
+          payload: { deviceId: 'desktop', platform: 'darwin', online: true, remoteControlEnabled: true } }));
+      } else if (frame.kind === 'ping') socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'pong' }));
+      else if (frame.dst && sockets.get(frame.dst)?.readyState === WebSocket.OPEN) {
+        sockets.get(frame.dst).send(JSON.stringify({ ...frame, src: id }));
+      }
+    });
+  });
+  await once(wss, 'listening');
+  const url = `ws://127.0.0.1:${wss.address().port}`;
+  host = createHostDeviceLink({ profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test', sessionInTurn: () => false,
+    getWsUrl: () => url, getToken: async () => 'synthetic-host', canRegister: () => true,
+    invoke: async route => ({ status: 404, body: { message: `unexpected ${route}` } }),
+    subscribe: () => () => {},
+    createRuntimeSession: async () => { throw new Error('Not part of this test'); },
+    closeRuntimeSession: async () => { throw new Error('Not part of this test'); },
+    disableShareAvailability: async () => { throw new Error('This fixture owns no standby grants'); },
+    profileHold: () => held,
+    deviceDirectory: async () => ['desktop', 'host'],
+    sshAccessMachine: {
+      platform: 'linux', homeDir: () => home, detectCloudGuest: async () => false, probeSshd: async () => true,
+      readEndpointFacts: async () => ({ user: 'tester', port: 22, lanAddresses: [{ kind: 'lan', host: '10.0.0.9' }], mdnsName: null, hostKeys: [KEY_B] }),
+      readPublicIpv4: async () => null,
+      terminator: { endsKeySessions: true, terminateFingerprints: async () => ({ supported: true, terminated: 0, unmapped: 0 }),
+        terminateAll: async () => ({ supported: true, terminated: 0, unmapped: 0 }) },
+    },
+  });
+  await host.setEnabled(true);
+  await waitFor(() => host.state().status === 'online');
+  desktop = new DeviceLinkClient({ getWsUrl: () => url, getToken: async () => 'synthetic-desktop',
+    getHello: () => ({ deviceName: 'desktop', platform: 'darwin', appVersion: 'test', remoteControlEnabled: false }),
+    createWebSocket: (address, headers) => new WebSocket(address, { headers }) });
+  desktop.start();
+  await waitFor(() => desktop.getStatus() === 'online');
+  await desktop.openLink('host', { controllerName: 'desktop', protocolVersion: PROTOCOL_VERSION, appVersion: 'test', capabilities: [] });
+  const ssh = request => desktop.invoke('host', { channel: SSH_ACCESS_CHANNEL, args: [request] });
+  const settingsFile = () => JSON.parse(fs.readFileSync(path.join(profile, 'device-link-settings.json'), 'utf8'));
+  const authorizedKeys = () => fs.readFileSync(path.join(home, '.ssh', 'authorized_keys'), 'utf8');
+
+  // Off by default on an ordinary machine: the desktop is told so and cannot enrol.
+  const { revision: _revision, ...off } = (await ssh({ action: 'status' })).result;
+  assert.deepEqual(off, { version: 1, enabled: false, blocked: null, authorized: false, endpoint: null });
+  const enroll = { action: 'enroll', requestId: 'host-test-0001', publicKey: KEY_A };
+  assert.match((await ssh(enroll)).error.message, /^\[SSH_ACCESS_DISABLED\]/);
+
+  assert.deepEqual((await host.sshAccess('ssh-access-on', {})).setting, true);
+  assert.equal(settingsFile().sshAccessEnabled, true);
+  const enrolled = await ssh(enroll);
+  assert.deepEqual({ ok: enrolled.ok, authorized: enrolled.result.authorized, endpoint: enrolled.result.endpoint },
+    { ok: true, authorized: true, endpoint: { user: 'tester', port: 22, addresses: [{ kind: 'lan', host: '10.0.0.9' }], hostKeys: [KEY_B] } });
+  assert.ok(authorizedKeys().includes(`${KEY_A} cindy-device:desktop\n`));
+  const added = await host.sshAccess('ssh-key-add', { publicKey: `${KEY_B} me@laptop\n`, label: 'work' });
+  assert.equal(added.state.manualKeys[0].label, 'work');
+  assert.match(authorizedKeys(), /cindy-manual:work/);
+  await assert.rejects(host.sshAccess('ssh-key-remove', { fingerprint: 'not-a-fingerprint' }), /SHA256 fingerprint/);
+
+  // A desktop holding the profile owns the files: the Host refuses changes but still answers status.
+  held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: The desktop window is using this profile.';
+  assert.match((await ssh({ action: 'withdraw', requestId: 'host-test-0002' })).error.message, /^\[SSH_ACCESS_UNAVAILABLE\]/);
+  await assert.rejects(host.sshAccess('ssh-access-off', {}));
+  assert.equal((await ssh({ action: 'status' })).result.authorized, true);
+  held = null;
+
+  const restored = await host.sshAccess('ssh-access-default', {});
+  assert.deepEqual({ setting: restored.setting, customized: restored.customized, enabled: restored.enabled }, { setting: false, customized: false, enabled: false });
+  assert.equal('sshAccessEnabled' in settingsFile(), false);
+  assert.equal(authorizedKeys(), '');
+});
+
 /*
  * Test value (engineering-conventions §3.2)
  * - Production entry: createHostDeviceLink checks, before it creates the shared inbound dispatch, that
@@ -1507,7 +1811,7 @@ const PINNED_DISPATCH_PORTS = {
     'RECOVERY_CHECKPOINT_MARKER', 'sanitizeBotAuthorizationMetaForRemote', 'projectInteractionDismissedForRemote',
     'projectInteractionRequestForRemote', 'remoteWorkingDirRejectionToIpcError'],
   'service-gate': ['executeTaskTags', 'dispatchLocalInvoke'],
-  'refused-at-entry': ['requestPluginOauth'],
+  'refused-at-entry': ['requestPluginOauth', 'sshAccessTarget'],
   unbound: ['readUsageWidgetSnapshot', 'configureStandbyGuestCleanup', 'prepareShareAvailability',
     'readZhipuCodingPlanAccountUsage', 'isRemoteProviderInvocationAllowed',
     'readKimiCodingAccountUsage', 'readOpenCodeGoAccountUsage', 'requestFilePeer', 'stopFilePeers', 'requestTaskMigration',
@@ -1515,7 +1819,7 @@ const PINNED_DISPATCH_PORTS = {
     'delegatedProviderShareLeases', 'invalidateProviderShareDelegation',
     'remoteDesktop', 'requestRemoteDesktop', 'remoteCredentialHost', 'fetchLocalMediaToOss', 'transcribeRemoteVoiceInput',
     'readTelegramRemoteStatus', 'setTelegramRemoteOnline', 'adviseAndRecordVoiceInputDictionaryLearning',
-    'buildMobileDictionarySnapshot'],
+    'buildMobileDictionarySnapshot', 'mutateMobileDictionary'],
 };
 
 test('every port the Host passes the inbound dispatch has the class pinned here', () => {
@@ -1609,6 +1913,124 @@ test('keeps compatibility app callers alive when only the Agent-Net connection d
   assert.deepEqual(releasedApps, ['device:desktop', 'device:phone']);
   assert.deepEqual(releasedAuth, ['device:desktop', 'device:phone']);
 });
+
+// §3.2 integration: drive the Host's real dispatch over one simulated relay.
+// A backpressured reply must stay in the outbox while its route is known offline.
+// Removing either offline notification wiring allows the next full sweep to
+// write to that peer. Another controller and the directed relink flush stay live.
+for (const offlineSignal of ['presence', 'relay error']) {
+  test(`Host outbox skips an offline controller after ${offlineSignal} and flushes it on relink`, async t => {
+    const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-offline-outbox-'));
+    configureAppDataDir(profile);
+    configureHostOwner({ userDataDir: profile, ownerId: 'test-offline-outbox' });
+    const sockets = [];
+    const attempts = [];
+    const released = [];
+    class Wire extends EventEmitter {
+      sent = [];
+      bufferedAmount = 0;
+      send(data) {
+        const frame = JSON.parse(data);
+        if (frame.kind === 'invoke-result') {
+          attempts.push(frame.id);
+          if ((frame.id === 'waiting-a' || frame.id === 'waiting-b')
+            && attempts.filter(id => id === frame.id).length === 1)
+            throw new DeviceLinkError('BACKPRESSURE', 'fixture write is full');
+        }
+        this.sent.push(frame);
+        if (frame.kind === 'hello') queueMicrotask(() => this.push({ kind: 'hello-ack',
+          payload: { serverProtocolVersion: PROTOCOL_VERSION, deviceId: 'host', userId: 'test-offline-outbox' } }));
+      }
+      push(frame) { this.emit('message', JSON.stringify({ v: PROTOCOL_VERSION, ...frame })); }
+      close(code = 1000) { this.emit('close', code); }
+    }
+    const host = createHostDeviceLink({
+      profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test',
+      getWsUrl: () => 'ws://127.0.0.1:9', getToken: async () => 'synthetic-host', canRegister: () => true,
+      invoke: async () => ({ status: 200, body: {} }), subscribe: () => () => {},
+      createRuntimeSession: async () => ({}), closeRuntimeSession: async () => {}, disableShareAvailability: async () => {},
+      releaseAuthCaller: caller => released.push(caller),
+      createWebSocket: () => {
+        const socket = new Wire();
+        sockets.push(socket);
+        setImmediate(() => socket.emit('open'));
+        return socket;
+      },
+    });
+    t.after(async () => {
+      await host.stop();
+      commitVolatileAppSession('signed-out', null, true);
+      fs.rmSync(profile, { recursive: true, force: true });
+    });
+
+    await host.setEnabled(true);
+    await waitFor(() => host.state().status === 'online');
+    const [relay] = sockets;
+    const open = (src, id) => relay.push({ kind: 'link-open', src, id,
+      payload: { controllerName: src, protocolVersion: PROTOCOL_VERSION, appVersion: 'test' } });
+    const subscribe = (src, id, topics = ['sessions']) => relay.push({ kind: 'invoke', src, id,
+      payload: { channel: 'device-link:subscribe', args: [{ topics }] } });
+    const reply = id => relay.sent.find(frame => frame.kind === 'invoke-result' && frame.id === id);
+    const settle = () => new Promise(resolve => setImmediate(resolve));
+    open('peer-a', 'a-open');
+    open('peer-b', 'b-open');
+    await waitFor(() => relay.sent.filter(frame => frame.kind === 'link-accept').length === 2);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    subscribe('peer-a', 'a-probe');
+    subscribe('peer-a', 'waiting-a');
+    await settle();
+    assert.equal(reply('a-probe')?.payload.ok, true);
+    assert.deepEqual(attempts, ['a-probe', 'waiting-a']);
+
+    if (offlineSignal === 'presence') {
+      relay.push({ kind: 'presence-changed', payload: { deviceId: 'peer-a', online: false } });
+    } else {
+      relay.push({ kind: 'relay-error', id: 'a-probe',
+        payload: { dst: 'peer-a', code: 'DEVICE_OFFLINE', message: 'device offline' } });
+    }
+    t.mock.timers.tick(500);
+    await settle();
+    assert.equal(attempts.filter(id => id === 'waiting-a').length, 1, 'no blind outbox write while offline');
+    assert.deepEqual(released, ['device:peer-a']);
+    subscribe('peer-b', 'b-live');
+    await settle();
+    assert.equal(reply('b-live')?.payload.ok, true);
+
+    open('peer-a', 'a-reopen');
+    await settle();
+    assert.equal(reply('waiting-a')?.payload.ok, true);
+    t.mock.timers.tick(500);
+    assert.deepEqual(attempts, ['a-probe', 'waiting-a', 'b-live', 'waiting-a']);
+    assert.deepEqual(sockets, [relay]);
+    assert.equal(relay.sent.filter(frame => frame.kind === 'link-accept' && frame.dst === 'peer-b').length, 1);
+
+    if (offlineSignal === 'presence') {
+      // §3.2: the production presence handler must still clear the controller's
+      // platform, App caller, and accepted subscription during an owner boundary.
+      // This is distinct from recording a new offline outbox gate for that owner.
+      relay.push({ kind: 'presence-changed', payload: { deviceId: 'peer-b', online: true, platform: 'ios' } });
+      assert.equal(getControllerPlatform('peer-b'), 'ios');
+      subscribe('peer-b', 'waiting-b', ['session:task']);
+      await settle();
+      assert.equal(attempts.filter(id => id === 'waiting-b').length, 1);
+      assert.equal(host.state().controllers.some(controller => controller.deviceId === 'peer-b'), true);
+      const endBoundary = beginAppSessionBoundary();
+      try {
+        relay.push({ kind: 'presence-changed', payload: { deviceId: 'peer-b', online: false } });
+        await settle();
+        assert.equal(getControllerPlatform('peer-b'), undefined);
+        assert.deepEqual(released, ['device:peer-a', 'device:peer-b']);
+        assert.equal(host.state().controllers.some(controller => controller.deviceId === 'peer-b'), false);
+      } finally {
+        endBoundary();
+      }
+      t.mock.timers.tick(500);
+      await settle();
+      assert.equal(attempts.filter(id => id === 'waiting-b').length, 2,
+        'a pending owner boundary must not record an offline outbox gate');
+    }
+  });
+}
 
 // Unit: the authenticated transport determines who can ask Desktop Main for project
 // evidence. Persisted profile fields never select the privileged write adapter.

@@ -115,6 +115,19 @@ export interface PluginEngineSwitchTarget {
   engineName: string;
 }
 
+/** Dispatch must honor an explicit model from the destination's advertised catalog. */
+export function admitDispatchedPluginEngineTarget(
+  target: { providerId?: string | null; model?: string; effort?: unknown; permissionMode?: string | null },
+  engines: readonly PluginEngineView[],
+): PluginEngineSwitchTarget {
+  const model = target.model?.trim() || PLUGIN_ENGINE_DEFAULT_MODEL;
+  const engine = engines.find(item => item.key === pluginEngineKeyFromProviderId(target.providerId));
+  if (model !== PLUGIN_ENGINE_DEFAULT_MODEL && !engine?.models.some(item => item.id === model)) {
+    throw new Error('The selected plugin engine does not offer this model');
+  }
+  return admitPluginEngineSwitchTarget({ ...target, model, providerId: target.providerId }, engines);
+}
+
 /**
  * Admission for an existing task switching onto a plugin engine (sessionAgentSwitchHandler).
  * Same rules as opening a task on it: the engine must be offered on this computer right now; the

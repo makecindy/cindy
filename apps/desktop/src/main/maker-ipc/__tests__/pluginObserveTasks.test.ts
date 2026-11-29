@@ -134,6 +134,18 @@ it('lists registered project metadata and looks up known ordinary session IDs ac
   ]));
 });
 
+it('returns only still-visible local rows after reading their sidebar activity', async () => {
+  for (const id of ['first', 'hidden', 'companion', 'last']) insert(id, '/repo', 1);
+  mocks.snapshots.mockImplementationOnce(() => {
+    db.prepare('UPDATE sessions SET hidden_at = 1 WHERE id = ?').run('hidden');
+    db.prepare('INSERT INTO bot_session_links VALUES (?, ?)').run('link', 'companion');
+    return new Map();
+  });
+  await expect(listPluginSessionStatuses(['last', 'companion', 'hidden', 'first'])).resolves.toEqual([
+    { id: 'last', status: 'idle' }, { id: 'first', status: 'idle' },
+  ]);
+});
+
 // unit: sidebar parity for Orca leads (orcaLeadWorkerAttention.ts) — a lead must not look idle while its worker waits or failed.
 it('lifts local worker error and awaiting onto the lead with one batched activity read', async () => {
   for (const id of ['lead-wait', 'lead-error', 'lead-remote', 'lead-done']) insert(id, '/repo', 1, "orca_role = 'lead'");
@@ -206,14 +218,18 @@ it('batches visible terminal hints and preserves native completion, interruption
   db.exec(`ALTER TABLE messages RENAME TO stored_messages;
     CREATE VIEW messages AS SELECT rowid, session_id, role, error_content(role, content) AS content,
       created_at, rewind_at FROM stored_messages;`);
-  const statuses = await listPluginSessionStatuses([...errors.map(([id]) => id), 'completed', 'cleared', 'interrupted', 'unread']);
+  const ids = [...errors.map(([id]) => id), 'completed', 'cleared', 'interrupted', 'unread'];
+  const statuses = await listPluginSessionStatuses(ids);
   expect(statuses).toEqual([
     ...errors.map(([id, , status]) => ({ id, status })),
     { id: 'completed', status: 'idle' }, { id: 'cleared', status: 'idle' },
     { id: 'interrupted', status: 'error' }, { id: 'unread', status: 'done' },
   ]);
-  expect(readDb.mock.calls.length).toBeLessThanOrEqual(2);
+  expect(readDb.mock.calls).toHaveLength(3); // facts, cold error hints, final IDs for the local page
   expect(JSON.stringify(readDb.mock.results)).not.toContain('private-');
+  readDb.mockClear();
+  await expect(listPluginSessionStatuses(ids, 'device-link')).resolves.toEqual(statuses);
+  expect(readDb.mock.calls).toHaveLength(2); // remote delivery checks IDs in the dispatcher
 });
 
 it('combines unread schedule results with live waiting and running states', async () => {

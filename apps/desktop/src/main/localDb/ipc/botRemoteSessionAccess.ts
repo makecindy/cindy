@@ -1,8 +1,8 @@
-import { eq, inArray, sql } from 'drizzle-orm';
+import { inArray, sql } from 'drizzle-orm';
 import { SESSION_STATUS_PROJECTION } from '../../../shared/pluginObserve.js';
 import { getDbClient } from '../client/current.js';
-import { botProfiles, botSessionLinks, sessions } from '../schema.js';
-import { pluginSessionStatusFilter } from '../sessionVisibility.js';
+import { botProfiles, sessions } from '../schema.js';
+import { selectVisiblePluginSessionStatusIds } from '../sessionVisibility.js';
 import { isBotVisibleRemotely, remoteVisibleSessionSql } from './botRemoteVisibility.js';
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from '../../device-link/broadcast-tap.js';
 import type { RemoteBotSessionAccess, RemoteSessionLookupKind } from '../../device-link/remoteBotSessionBoundary.js';
@@ -25,9 +25,7 @@ export async function readRemoteBotSessionAccessBatch(
     const chunk = uniqueIds.slice(offset, offset + ACCESS_BATCH_SIZE);
     for (const id of chunk) access.set(id, 'missing');
     if (kind === SESSION_STATUS_PROJECTION) {
-      const rows = await db.select({ id: sessions.id }).from(sessions)
-        .leftJoin(botSessionLinks, eq(botSessionLinks.sessionId, sessions.id))
-        .where(pluginSessionStatusFilter(chunk));
+      const rows = await selectVisiblePluginSessionStatusIds(db, chunk);
       if (!isDataOwnerBroadcastScopeCurrent(owner)) return denyAll();
       for (const row of rows) access.set(row.id, 'ordinary');
     } else if (kind === 'bot') {

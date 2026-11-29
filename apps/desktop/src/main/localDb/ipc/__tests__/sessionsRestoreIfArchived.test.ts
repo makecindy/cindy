@@ -463,6 +463,11 @@ describe('bounded reconciliation read', () => {
     const result = await runDeviceLinkInvokeContext({ controllerDeviceId: 'phone', channel: 'local-db:sessions:get-many' },
       () => batch({}, ['target', 'missing', 'target']));
     expect(result).toEqual([expected]);
+    // A controller that missed the clear push must still drop any cached route attribution.
+    h.sqlite!.prepare("UPDATE sessions SET cleared_at = 100 WHERE id = 'target'").run();
+    const afterClear = await runDeviceLinkInvokeContext({ controllerDeviceId: 'phone', channel: 'local-db:sessions:get-many' },
+      () => batch({}, ['target'])) as Array<Record<string, unknown>>;
+    expect(afterClear[0]).toHaveProperty('runtimeLastRouteChange', null);
   });
   // DB tier, engineering-conventions §8.1. The legacy array exercises the preview path only.
   it('reads tagged batches of up to 200 ids over an account-owned link without querying previews', async () => {

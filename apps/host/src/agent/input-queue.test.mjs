@@ -946,8 +946,8 @@ test('production startup marker failure prevents dispatch and leaves input recov
   assert.equal(typeof sqlite.prepare('SELECT active_turn_started_at AS started FROM sessions').get().started, 'number');
 });
 
-// Host has no remote/teammate/Orca/group launcher yet. Persisted task facts,
-// not a forgeable wire field, must reject before runtime creation (unit).
+// Runtime admission uses persisted task facts. This fixture does not bind an
+// Orca authority, and all of these routes must fail before runtime creation.
 for (const facts of [{ remoteHostId: 'ssh-host' }, { agentDeviceId: 'another-device' },
   { orcaRole: 'lead' }, { botId: 'teammate' }, { source: 'review' }, { grouped: true }]) {
   test(`shared send refuses an unsupported stored task: ${JSON.stringify(facts)}`, async t => {
@@ -961,7 +961,7 @@ for (const facts of [{ remoteHostId: 'ssh-host' }, { agentDeviceId: 'another-dev
     t.after(() => h.queue.dispose());
     await h.queue.enqueue('unsupported', { clientId: 'one', text: 'do work' });
     await waitFor(() => Boolean(h.queue.projection('unsupported').error));
-    assert.match(h.queue.projection('unsupported').error, /Host does not yet support/);
+    assert.match(h.queue.projection('unsupported').error, /\[UNSUPPORTED_CAPABILITY\]/);
     assert.equal(h.maker.getSession('unsupported'), null);
     assert.equal(h.persisted.length, 0);
   });

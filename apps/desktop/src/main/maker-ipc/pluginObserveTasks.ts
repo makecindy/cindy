@@ -3,7 +3,7 @@ import { getSessionListActivityAt, type SessionRightStatus } from '@cindy/maker-
 import { getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../localDb/client/current.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { botSessionLinks, orcaTeams, orcaWorkers, sessions } from '../localDb/schema.js';
-import { pluginObservableSessionFilter, pluginSessionStatusFilter } from '../localDb/sessionVisibility.js';
+import { pluginObservableSessionFilter, pluginSessionStatusFilter, selectVisiblePluginSessionStatusIds } from '../localDb/sessionVisibility.js';
 import { scheduleUnreadSessionStatus } from '../scheduler-host/scheduleUnread.js';
 import { listRecentWorkdirs } from '../localDb/ipc/recentWorkdirsCore.js';
 import { projectKeyComparisonKey } from '../../shared/projectKeys.js';
@@ -118,7 +118,9 @@ export async function listPluginObserveTasks(project: string): Promise<PluginObs
 }
 
 /** The record owner is the selected database. SSH and agent-device fields describe execution. */
-export async function listPluginSessionStatuses(ids: string[], readLive?: ReadSessionActivityFlags): Promise<PluginSessionStatus[]> {
+export async function listPluginSessionStatuses(
+  ids: string[], delivery: 'local' | 'device-link' = 'local', readLive?: ReadSessionActivityFlags,
+): Promise<PluginSessionStatus[]> {
   const snapshot = getCurrentDbClientSnapshot();
   if (!snapshot) throw new Error('HOST_NOT_READY');
   if (ids.length === 0) return [];
@@ -130,10 +132,16 @@ export async function listPluginSessionStatuses(ids: string[], readLive?: ReadSe
     .where(pluginSessionStatusFilter(requested));
   const statuses = await readObserveStatuses(db, rows, readLive);
   if (getCurrentDbClientSnapshot() !== snapshot) throw new Error('PERMISSION_DENIED');
-  return requested.flatMap(id => {
+  const result = requested.flatMap(id => {
     const status = statuses.get(id);
     return status ? [{ id, status }] : [];
   });
+  // Device Link rechecks these IDs when it sends the reply, including queued deliveries.
+  if (delivery === 'device-link' || result.length === 0) return result;
+  const visible = await selectVisiblePluginSessionStatusIds(db, [...statuses.keys()]);
+  if (getCurrentDbClientSnapshot() !== snapshot) throw new Error('PERMISSION_DENIED');
+  const visibleIds = new Set(visible.map(row => row.id));
+  return result.filter(row => visibleIds.has(row.id));
 }
 
 /** Only a visible task of a registered local project may be opened. */
