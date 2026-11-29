@@ -55,6 +55,7 @@ import {
 } from './directoryThrottle.js';
 import { requireString, throwIpcError } from '../utils/ipcValidate';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer';
+import { registerSshAccessIpc } from '../ssh-access/ipc.desktop.js';
 import { createIpcError, isIpcError, type IpcErrorCode } from '../../shared/ipc-errors';
 import { ReviewArtifactAuthorizationError } from '../reviewer/reviewArtifactAuthorization.js';
 import { decodeRemoteHistory } from '../../shared/remoteHistoryCache';
@@ -1126,7 +1127,16 @@ export async function handleInvoke(
   // 被控端透传回来的错误:IPC_ERROR 的 message 已是 `[CODE] message` 形态,
   // 直接抛原样 Error 让 renderer extractIpcError 解码;其余隧道码走映射
   if (result.error.code === 'IPC_ERROR') {
+    if (channel === 'local-db:messages:around-client-id' && scheduling && typeof scheduling === 'object'
+        && 'requireStructuredHistoryMiss' in scheduling && scheduling.requireStructuredHistoryMiss === true) {
+      // The renderer must distinguish an exact wire miss from a legacy error
+      // containing the same prefix before using it as resend evidence.
+      throwIpcError('INTERNAL', result.error.message);
+    }
     throw new Error(result.error.message);
+  }
+  if (channel === 'local-db:messages:around-client-id' && result.error.code === 'NOT_FOUND') {
+    throwIpcError('NOT_FOUND', result.error.message.replace(/^\[NOT_FOUND\]\s*/, ''));
   }
   throwIpcError(DEVICE_LINK_CODE_MAP[result.error.code] ?? 'INTERNAL', result.error.message);
 }
@@ -1808,6 +1818,8 @@ export async function retryUnsubscribeAfterWindowGone(
 // ─── 注册(Electron adapter)──────────────────────────────────────────────────
 
 export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): void {
+  // 「允许我的其他设备 SSH 到这台电脑」的设置入口(ssh-access/ipc.desktop.ts)，与远程连接设置同一页。
+  registerSshAccessIpc();
   const diagnosticsLog = createLogger('device-link:ipc-diagnostics');
   const diagnostics = createDeviceLinkIpcDiagnostics((event, fields, level) =>
     level === 'debug' ? diagnosticsLog.debug(event, fields) : diagnosticsLog.info(event, fields),

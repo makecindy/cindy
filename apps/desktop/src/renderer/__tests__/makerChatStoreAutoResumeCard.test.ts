@@ -463,6 +463,7 @@ describe('applyInputProjection 自愈进行中提示', () => {
         composer: resolveComposerRuntimeStatus({
           pendingPlanReview: Boolean(state.pendingPlanReview),
           isRunning,
+          reconnecting: false,
           waitingRemoteStart: false,
           backgroundTasksActive: false,
           hasRunningWorkflow: false,

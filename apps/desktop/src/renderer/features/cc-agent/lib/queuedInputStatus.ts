@@ -33,6 +33,7 @@ export function hasUnpausedQueuedInput(input: {
 type ComposerRuntimeInput = {
   pendingPlanReview: boolean;
   isRunning: boolean;
+  reconnecting: boolean;
   waitingRemoteStart: boolean;
   backgroundTasksActive: boolean;
   hasRunningWorkflow: boolean;
@@ -41,6 +42,7 @@ type ComposerRuntimeInput = {
 
 export function resolveComposerRuntimeStatus(input: ComposerRuntimeInput) {
   const runtimeActive = input.isRunning
+    || input.reconnecting
     || input.waitingRemoteStart
     || input.backgroundTasksActive
     || input.hasRunningWorkflow;

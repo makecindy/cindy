@@ -33,6 +33,7 @@ describe('resolveComposerRuntimeStatus', () => {
   const idle = {
     pendingPlanReview: false,
     isRunning: false,
+    reconnecting: false,
     waitingRemoteStart: false,
     backgroundTasksActive: false,
     hasRunningWorkflow: false,
@@ -48,5 +49,12 @@ describe('resolveComposerRuntimeStatus', () => {
     expect(resolveComposerRuntimeStatus({ ...idle, hasRunningWorkflow: true }).visible).toBe(true);
     // 计划审阅有自己的接管界面，状态栏整体让位。
     expect(resolveComposerRuntimeStatus({ ...idle, pendingPlanReview: true, hasQueuedInput: true }).visible).toBe(false);
+  });
+
+  // #11299, unit: an active recovery alongside a second queued message must
+  // keep the recovery presentation, including its elapsed clock.
+  it('keeps the recovery status when another input is queued', () => {
+    expect(resolveComposerRuntimeStatus({ ...idle, reconnecting: true, hasQueuedInput: true }))
+      .toEqual({ visible: true, queuedWaiting: false });
   });
 });

@@ -11,7 +11,15 @@ import type { CollabDraft } from '@/state/newMakerDraft';
 import { resolveSessionExecutionSelection } from '../../../../main/maker-ipc/sessionExecutionSelection';
 import * as draftEffort from '../newMakerDraftModelPrefs';
 import { resolveDeviceLinkSubmission } from '../deviceLinkCreateArgs';
-import { parseRemoteWorktreeCreateResult, precreateRemoteDraftWorktree, RemotePrecreatedWorktreeOwnerChangedError, isRemotePrecreatedWorktreeOwnerChangedError, __testing as precreatedWorktreeTesting } from '../remotePrecreatedWorktree';
+import {
+  classifyRemoteWorktreeDiscardFailure,
+  getRemoteWorktreeCleanupPendingMessage,
+  parseRemoteWorktreeCreateResult,
+  precreateRemoteDraftWorktree,
+  RemotePrecreatedWorktreeOwnerChangedError,
+  isRemotePrecreatedWorktreeOwnerChangedError,
+  __testing as precreatedWorktreeTesting,
+} from '../remotePrecreatedWorktree';
 import { prepareLocalGoalWorktree } from '../localGoalWorktree';
 import { create as createSessionViaIpc } from '@/lib/sessionService';
 import type { Effort } from '@/lib/userPreferences.types';
@@ -23,6 +31,7 @@ import { isSharedTaskPeer } from '@cindy/device-link';
 import { controlledComputerSupportsRemoteAgent, selectControlledTaskAgentDevices } from '@/lib/controlledTaskAgentLocation';
 import { modelCatalogKey } from '../../../../shared/controlledModelCatalog';
 import { DraftDirectoryRecovery, type DraftDirectoryRecoveryContext } from '../draftDirectoryRecovery';
+import { isRemoteEngineMissing } from '@/lib/remoteCapabilityNotices';
 import { extractIpcError } from '@/utils/ipcError';
 import { createIpcError } from '../../../../shared/ipc-errors';
 import { dbToMakerAgentKind } from '../../../../shared/agentKindConversion';
@@ -42,7 +51,7 @@ import {
 } from '@/lib/pluginEngineSelection';
 import { checkDraftBranchBeforeStart } from '../newMakerDraftBranchCheck';
 import { applyAlternateDraftModel } from '../alternateDraftModel';
-import { modelGroupOwnerDevice } from '../../model-groups/draftModelGroupRouting';
+import { isExcludedDraftFallback, modelGroupOwnerDevice } from '../../model-groups/draftModelGroupRouting';
 import { implicitSourceRouteSelection } from '../../model-groups/sourceRouteProviders';
 
 vi.mock('@/lib/makerTransport', () => ({ makerApiFor: vi.fn() }));
@@ -81,7 +90,7 @@ function visit(node: ts.Node) {
   }
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)) {
     const name = ts.isIdentifier(node.name) ? node.name.text : '';
-    if (['createSession', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders'].includes(name)) {
+    if (['createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders'].includes(name)) {
       callbacks[name] = node.initializer.arguments[0];
     }
   }
@@ -121,6 +130,39 @@ function executable(name: string) {
   executableCache.set(name, code);
   return code;
 }
+
+// 补足首页输入阶段：真实 typing callback 建本地临时任务，但尚未选路时不能调用预热。
+it.each(['direct', 'saved route', 'implicit route', 'changed during create'] as const)(
+  'respects the current routing selection before provisional prewarm (%s)', async (kind) => {
+    const args = { id: 'draft', agentKind: 'codex', model: 'gpt', effort: '', permissionMode: 'default', providerId: 'old-b' };
+    const renderedDraft = { modelGroup: null as null | { type: 'route'; id: string } };
+    let currentDraft = renderedDraft;
+    const provisionalDraftRoutingRef = { current: { draft: renderedDraft, awaitingRoute: kind === 'saved route' || kind === 'implicit route' } };
+    let finishCreate!: (row: { id: string; workingDir: string }) => void;
+    const created = new Promise<{ id: string; workingDir: string }>(resolve => { finishCreate = resolve; });
+    const ensureProvisionalDraftTask = vi.fn(() => created);
+    const prewarmSession = vi.fn();
+    const setSessionRuntime = vi.fn();
+    const open = runInNewContext(executable('openProvisionalDraftTask'), {
+      provisionalDraftArgsRef: { current: args }, provisionalDraftRoutingRef,
+      getDraft: () => currentDraft,
+      canOpenProvisionalDraftTask: () => true,
+      ensureProvisionalDraftTask, provisionalDraftTaskId: () => args.id,
+      provisionalDraftTaskGeneration: () => 1, provisionalSeededKeyRef: { current: null },
+      makerChatStore: { setSessionRuntime, prewarmSession }, dbToMakerAgentKind,
+      refreshProvisionalTitle: vi.fn(), getComposerDraftPresence: () => true,
+      armProvisionalEmptyCheck: vi.fn(), NEW_MAKER_DRAFT_KEY: 'draft',
+    });
+    open();
+    if (kind === 'changed during create') currentDraft = { modelGroup: { type: 'route', id: 'new-choice' } };
+    finishCreate({ id: args.id, workingDir: '/virtual/project' });
+    await created;
+    expect(ensureProvisionalDraftTask).toHaveBeenCalledWith(args);
+    expect(setSessionRuntime).toHaveBeenCalledOnce();
+    expect(prewarmSession.mock.calls).toEqual(kind === 'direct'
+      ? [[args.id, args.model, args.effort, args.permissionMode, '/virtual/project']] : []);
+  },
+);
 
 // #7395: execute the actual route wrapper with its real recovery controller.
 // Other cases inject createSession, so they cannot observe this error handoff.
@@ -370,7 +412,7 @@ async function submit(options: {
     modelGroupsConfig: options.sourceRoutes ?? { routes: [] },
     implicitSourceRouteSelection,
     // 远程控制草稿由被控那台选；这里直接给出那台(或本机)的选路结果。
-    modelGroupOwnerDevice, resolveDraftModelGroup: vi.fn(async () => options.modelGroupRoute ?? null), writeModelGroupRouteNote: noop,
+    isExcludedDraftFallback, modelGroupOwnerDevice, resolveDraftModelGroup: vi.fn(async () => options.modelGroupRoute ?? null), writeModelGroupRouteNote: noop,
     bindModelGroupSession: vi.fn(), commitModelGroupDecision: vi.fn(), modelGroupLocationName: () => '', keptModelNameForGroupNote: () => '', i18n: { language: 'en' },
     bindDeviceModelGroupSession: vi.fn(async () => undefined), commitDeviceModelGroupDecision: vi.fn(),
     writeDeviceModelGroupRouteNote: vi.fn(), buildModelGroupRouteNote: vi.fn(() => ({ pluginName: 'g', outcome: 'routed', modelName: 'm', source: 'model-group' })),
@@ -407,7 +449,7 @@ async function submit(options: {
           }
         : null,
     }),
-    ...draftEffort, getModel, reconcileInvocationEffort, recallAgentDeviceSelection, window,
+    ...draftEffort, getModel, reconcileInvocationEffort, recallAgentDeviceSelection, window, setTimeout, clearTimeout,
     localProviders: providers, draftLocalProviders: providers, localProvidersLoading: false, providers,
     sshCodexDraftHostId: agentKind === 'codex' ? options.remoteHostId : null,
     sshDraftSelection: { model: selectedModel, effort: options.effort ?? 'medium', fastMode: false },
@@ -490,10 +532,12 @@ async function submit(options: {
     dispatchDeferredUiAssignment: async () => {},
     isRemotePrecreatedWorktreeOwnerChangedError,
     isRemotePrecreatedWorktreeCleanupPendingError: () => false,
+    classifyRemoteWorktreeDiscardFailure,
+    getRemoteWorktreeCleanupPendingMessage,
     // The real two-step precreation, over an in-memory cleanup ledger.
     precreateRemoteDraftWorktree, makeRemoteWorktreeProgress: () => ({ start: noop, named: noop, end: noop }),
     showWorktreeError: (error: unknown) => errors.push(error),
-    getRemoteWorkingDirErrorMessage: () => null,
+    getRemoteWorkingDirErrorMessage: () => null, isRemoteEngineMissing,
     emitAutoTitlePreviewCleared: noop, restoreRemoteOptimisticDraft: vi.fn(),
     normalizeAutoTitle: () => options.titlePreview ?? null,
     isLocalGoalWorktreeCleanupPendingError: () => false,
@@ -597,6 +641,19 @@ describe('homepage submission to Main admission and first-message handoff', () =
     const result = await submit({ entry, deviceId: 'task-computer', rememberedPluginEngineDeviceId: 'engine-computer' });
     expect(result.invokeRemote).toHaveBeenCalledWith('task-computer', 'maker:create-session', [expect.objectContaining({ agentKind: 'pi' })]);
   });
+  // Cloud status gap 6 / unit: a controlled computer refuses create-session
+  // before committing a task. The real submit callbacks must show install guidance.
+  it.each(['send', 'goal'] as const)('localizes the missing remote engine during %s', async (entry) => {
+    const result = await submit({
+      entry, deviceId: 'task-computer',
+      createRemote: async () => { throw new Error('[PRECONDITION_FAILED] binary_not_ready: No Agent engine is available'); },
+    });
+    expect(result.sendMessage).not.toHaveBeenCalled();
+    expect(result.setGoal).not.toHaveBeenCalled();
+    if (entry === 'send') expect(result.toastError).toHaveBeenCalledWith('logic.errors.remoteEngineMissing');
+    else expect(result.errors.at(-1)).toMatchObject({ message: 'logic.errors.remoteEngineMissing' });
+  });
+
   // Choosing a one-task alternate model (for example a built-in model on another
   // agent computer) must mask any stale remote plugin engine stored on savedDraft,
   // instead of blocking submission with newChat.pluginEngines.unavailable.
@@ -1108,7 +1165,7 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(result.errors).toEqual([]);
     expect(result.checkAndConfirm).toHaveBeenCalledWith('pi', { deviceId: 'dev-2' });
     expect(result.ipcCreate.mock.calls[0][0]).toMatchObject({ agentDeviceId: 'dev-2', providerId, model: modelId });
-    expect(result.environment.bindModelGroupSession).toHaveBeenCalledWith(expect.any(String), { type: 'route', id: 'r1' }, modelGroupRoute);
+    expect(result.environment.bindModelGroupSession).toHaveBeenCalledWith(expect.any(String), { type: 'route', id: 'r1' }, modelGroupRoute.route);
   });
   // 2026-11-24 用户裁决(供应商路由在面板里是一个普通供应商，成员不单列) / unit：草稿直接选着某个成员的模型、没记路由
   // (升级前的草稿、最近、收藏)时，发送仍按那条路由选成员并记下来。失效后果：面板显示在合并条目下，任务却固定用
@@ -1125,9 +1182,26 @@ describe('homepage submission to Main admission and first-message handoff', () =
     const result = await submit({ entry, modelGroupRoute, sourceRoutes });
     expect(result.errors).toEqual([]);
     expect(result.environment.resolveDraftModelGroup).toHaveBeenCalledWith({ type: 'route', id: 'src:1' }, expect.anything());
-    // 本机发送在派发前就记下选中的来源(派发可能先失败)；目标在建好任务后记下整份选路结果。
-    expect(result.environment.bindModelGroupSession).toHaveBeenCalledWith(expect.any(String), { type: 'route', id: 'src:1' },
-      entry === 'send' ? modelGroupRoute.route : modelGroupRoute);
+    // 发送与目标都在首轮派发前先记下选中的路由(首轮失败也能立即接替)。
+    expect(result.environment.bindModelGroupSession).toHaveBeenCalledWith(expect.any(String), { type: 'route', id: 'src:1' }, modelGroupRoute.route);
+  });
+
+  // #13483 / unit：草稿选着 ACP 成员，混合路由实际选中内置引擎时，建任务和绑定都必须用同一次结果。
+  it('creates and binds the routed builtin model when the draft points at an ACP member', async () => {
+    const candidate = { agentKind: 'acp' as const, providerId: syntheticPluginEngine.engine.providerId, model: syntheticPluginEngine.modelId };
+    const route = { agentKind: 'pi' as const, providerId, model: modelId };
+    const result = await submit({
+      activePluginEngine: syntheticPluginEngine,
+      sourceRoutes: { routes: [{
+        id: 'src:mixed', name: 'Mixed', strategy: 'order', parent: { id: 'merged', name: 'Merged' },
+        candidates: [candidate, route],
+      }] },
+      modelGroupRoute: { outcome: 'routed', groupName: 'Mixed', modelName: modelId, sourceName: 'Builtin',
+        route, why: 'order', quota: null, trace: [] },
+    });
+    expect(result.errors).toEqual([]);
+    expect(result.ipcCreate.mock.calls[0][0]).toMatchObject(route);
+    expect(result.environment.bindModelGroupSession).toHaveBeenCalledWith(expect.any(String), { type: 'route', id: 'src:mixed' }, route);
   });
 
   it.each(['send', 'goal'] as const)('keeps the model group when opening a collaboration Lead via %s', async (entry) => {
@@ -1139,7 +1213,7 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(result.errors).toEqual([]);
     expect(result.ipcCreate.mock.calls[0][0]).toMatchObject({ model: modelId, providerId });
     expect(result.environment.bindModelGroupSession).toHaveBeenCalledWith(
-      expect.any(String), { type: 'route', id: 'r1' }, entry === 'send' ? modelGroupRoute.route : modelGroupRoute,
+      expect.any(String), { type: 'route', id: 'r1' }, modelGroupRoute.route,
     );
   });
 
@@ -1158,6 +1232,20 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(env.writeDeviceModelGroupRouteNote).toHaveBeenCalledWith('host', expect.any(String), expect.objectContaining({ source: 'model-group' }));
     expect(env.bindModelGroupSession).not.toHaveBeenCalled();
     expect(env.commitModelGroupDecision).not.toHaveBeenCalled();
+  });
+  // #13787, unit: the controlled computer reports no authorized route.
+  // A ready original model is not evidence of a permitted remote source.
+  it.each(['send', 'goal'] as const)('does not create a remote %s when the route has no authorized source', async entry => {
+    const result = await submit({
+      entry, deviceId: 'host', providers: [provider(providerId, ['medium'])],
+      modelGroupRoute: { outcome: 'unavailable', groupName: 'Host', trace: [] },
+    });
+    expect(result.invokeRemote.mock.calls.some(([, channel]) => channel === 'maker:create-session')).toBe(false);
+    expect(result.ipcCreate).not.toHaveBeenCalled();
+    expect(result.clearDraft).not.toHaveBeenCalled();
+    expect(result.sendMessage).not.toHaveBeenCalled();
+    if (entry === 'send') expect(result.toastError).toHaveBeenCalledWith('newChat.modelSelector.source.emptyTitle');
+    else expect(String(result.errors.at(-1))).toContain('newChat.modelSelector.source.emptyTitle');
   });
   // #10240 / unit: real creation callbacks must not commit a model-group choice
   // after a cancelled auth gate or a rejected create. Success-only coverage missed both.
@@ -1190,6 +1278,32 @@ describe('homepage submission to Main admission and first-message handoff', () =
     if (entry === 'send') expect(kept.toastError).toHaveBeenCalledWith('newChat.modelSelector.remoteLoadFailed');
     else expect(String(kept.errors.at(-1))).toContain('newChat.modelSelector.remoteLoadFailed');
   });
+  // 旧草稿记着并入前的账号，或记着已逐账号停用的池。同模型还有连接时首发曾绕过选路。
+  // 经真实发送和新建目标入口验证，在创建任务前保留输入；其它独立的原模型仍可兜底。
+  describe.each(['send', 'goal'] as const)('%s with no eligible route accounts', entry => {
+    const providers: ProviderView[] = [
+      provider(), { ...provider('old-b'), subscriptionPoolAlias: true, subscriptionPoolTarget: providerId }, provider('independent'),
+    ];
+    const modelGroupRoute: ModelGroupResolveResult = {
+      outcome: 'unavailable', groupName: 'Saved', trace: [{
+        agentKind: 'pi', providerId, accountId: 'b', model: modelId,
+        modelName: modelId, sourceName: 'B', state: 'skipped', why: 'off', quota: null,
+      }],
+    };
+    it.each(['old-b', providerId])('rejects fallback to %s and retains the draft', async fallbackId => {
+      const result = await submit({ entry, providerId: fallbackId, providers, modelGroupRoute });
+      expect(result.ipcCreate).not.toHaveBeenCalled();
+      expect(result.clearDraft).not.toHaveBeenCalled();
+      expect(result.sendMessage).not.toHaveBeenCalled();
+      if (entry === 'send') expect(result.toastError).toHaveBeenCalledWith('newChat.modelSelector.source.emptyTitle');
+      else expect(String(result.errors.at(-1))).toContain('newChat.modelSelector.source.emptyTitle');
+    });
+    it('retains the original independent provider when it can run the model', async () => {
+      const result = await submit({ entry, providerId: 'independent', providers, modelGroupRoute });
+      expect(result.ipcCreate).toHaveBeenCalledOnce();
+    });
+  });
+
   // #10084 / unit：输入框为模型组、插件模型让出了「原模型没有已连接来源」的检查；选路沿用原模型时，
   // 发送与新建目标都要补上它：不建任务、提示先连接，输入保留。选路选到别处时不受原模型来源影响。
   // PR #10193 review：新建目标一开始漏了这道检查。Tier: unit。
