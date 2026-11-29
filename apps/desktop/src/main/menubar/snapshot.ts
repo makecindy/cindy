@@ -984,7 +984,7 @@ class Builder {
   private subscriptionDetail(source: MenubarSubscriptionInput): MenubarDetail {
     const state = this.state(source);
     const ownerName = this.sharedIdentity(source)?.ownerName;
-    const title = ownerName ? `${ownerName} · ${source.brand}` : source.brand;
+    const title = ownerName ? `${ownerName} · ${source.brand}` : source.device && !source.shared ? this.who(source) : source.brand;
     // The detail page is about what actually limits the account, not the tube's weekly view.
     const limit = state.tightest;
     const handle = this.handle(source);

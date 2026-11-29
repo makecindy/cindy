@@ -253,6 +253,8 @@ describe('buildMenubarView', () => {
     ];
     const view = buildMenubarView(input(sources, { settings: { privacy: false } }));
     expect(view.sources.map(source => source.name).sort()).toEqual(['Antigravity · Studio', 'alpha · Studio', 'beta · Studio']);
+    expect(view.details['remote:dev-2:openai'].title).toBe('alpha · Studio');
+    expect(view.details['remote:dev-2:plugin'].title).toBe('Antigravity · Studio');
     const privateView = buildMenubarView(input(sources, { settings: { privacy: true } }));
     expect(privateView.sources.find(source => source.id === 'remote:dev-2:openai')?.name).toBe('a•••a · Studio');
     expect(JSON.stringify(privateView)).not.toContain('alpha@example.com');
