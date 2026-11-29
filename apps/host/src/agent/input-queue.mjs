@@ -593,11 +593,18 @@ export function createInputQueue(deps) {
       startPorts: () => executor.startPorts,
       orcaCoordinator: () => coordinator,
       /** Keep a remote control operation inside this owner's serialized queue command. */
-      sessionControlCommand(id, work) {
+      sessionControlCommand(id, work, options) {
         return command(id, async () => {
           refuseWhileHeld();
           const result = await work(coordinator);
           await flushed(id);
+          // The Host broker keeps answered permission/question cards deferred
+          // while execution is paused. Deliver them only after resume is durable.
+          if (options?.resumeInteractions && result?.ok === true) {
+            assertCurrent();
+            refuseWhileHeld();
+            deps.interactions?.resume?.(id);
+          }
           return result;
         });
       },

@@ -221,6 +221,21 @@ test('session control compaction uses native Pi capability and rejects unsupport
   } finally { await h.queue.dispose(); }
 });
 
+// A remote resume must release Host interaction answers deferred while paused.
+// The previous v1 assembly resumed only the queue, leaving answered cards stuck.
+test('session control resume delivers deferred Host interactions after its queue command', async () => {
+  const delivered = [];
+  const h = createHarness({ interactions: { pending: () => [], resume: id => delivered.push(id), detach: () => {} } });
+  try {
+    const result = await h.queue.sessionControlCommand('resume-control', () => ({ ok: true }),
+      { resumeInteractions: true });
+    assert.deepEqual(result, { ok: true });
+    assert.deepEqual(delivered, ['resume-control']);
+    await h.queue.sessionControlCommand('resume-control', () => ({ ok: false }), { resumeInteractions: true });
+    assert.deepEqual(delivered, ['resume-control'], 'a failed resume cannot deliver a deferred answer');
+  } finally { await h.queue.dispose(); }
+});
+
 // Unit: preparation of a cold remote Pi task must use the stored route and never create a user turn.
 test('remote Pi skill preparation uses the stored session without sending input', async () => {
   const dir = os.tmpdir();

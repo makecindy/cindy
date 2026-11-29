@@ -331,7 +331,11 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     profileHoldReason: () => held, profileHoldGeneration: () => 0,
     assertOrcaDispatchAllowed: () => { if (held) throw holdError(held); },
     orcaCoordinator: () => controlCoordinator,
-    sessionControlCommand: (_id, operation) => operation(controlCoordinator),
+    sessionControlCommand: async (_id, operation, options) => {
+      const result = await operation(controlCoordinator);
+      if (options?.resumeInteractions && result?.ok === true) controlMutations.push('interaction-resume');
+      return result;
+    },
     compactControl: async () => { controlMutations.push('compact'); return { noop: false }; },
     steer: async (_id, item) => { controlMutations.push('steer'); return true; },
   };
@@ -1362,7 +1366,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
         const steered = await remote.steerSession({ deviceId: 'host', sessionId: 'task', callerSessionId: 'source-task',
           message: 'Current-turn intervention' });
         assert.equal(steered.ok, true, JSON.stringify(steered));
-        assert.deepEqual(controlMutations, ['set-runtime', 'stop-turn', 'pause', 'resume', 'retry', 'compact',
+        assert.deepEqual(controlMutations, ['set-runtime', 'stop-turn', 'pause', 'resume', 'interaction-resume', 'retry', 'compact',
           'queue-update', 'queue-move', 'queue-steer', 'queue-cancel', 'steer']);
         await db.drizzle.insert(sessions).values({ id: 'worker-control', source: 'desktop', status: 'active',
           orcaRole: 'worker', agentKind: 'pi', model: 'fixture-model', title: 'Worker fixture',

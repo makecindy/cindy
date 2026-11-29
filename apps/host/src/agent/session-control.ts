@@ -108,7 +108,7 @@ export function createHostSessionControl(ports: {
         coordinator: coordinator(),
         persist: async () => undefined, // sessionControlCommand flushes the queue before its reply.
         compact: () => { throw new Error('compact uses the native Host route lock'); },
-      }));
+      }), { resumeInteractions: params.action === 'resume' });
     },
     sessionExists: async id => Boolean(await ports.getMaker()?.getSessionMeta(id)),
     getLiveSession: getLive,
