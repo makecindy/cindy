@@ -33,6 +33,8 @@
 | [#13864](https://github.com/makecindy/cindy/pull/13864) | 桌面 Lead 可以把 Worker 派到同账号云端，创建、派活、回报和归档已通过真实 Device Link 回环。2026-11-29（UTC），主线 `d7ff3ece68` 的[发布包](https://github.com/makecindy/cindy/actions/runs/46259486230)在无图形 Linux 云主机上通过合并后验证。从独立桌面创建 Worker 并派活一次，云端只收到一条派活，Lead 只收到一条自动回报。归档后只读核对确认释放凭据已保存、运行时已关闭、没有活跃轮次或待派活。云端任务行按既有逻辑保持 `active`，工作目录仍保留。 |
 | [#13806](https://github.com/makecindy/cindy/pull/13806) | 云端可在控制端离线时运行[普通定时任务](#定时任务的基础运行)并保存结果；云主机候选包上的双端操作与单次执行已验，正式云主机的新包复验待做。 |
 | [#13855](https://github.com/makecindy/cindy/pull/13855) | 同账号控制端可从云端设备的远程资源入口看到伙伴并打开其主对话。设备必须是伙伴的主力设备，且本机已有可见伙伴资料和有效的主对话。已通过真实 Device Link 回环验证正向读取、主力设备不符时过滤，以及共享任务访客和供应商共享对端的拒绝；主力设备变更最多晚 60 秒反映。 |
+| [#13815](https://github.com/makecindy/cindy/pull/13815) | 云端可通过本机 CLI 接入个人 Telegram 机器人，桌面和手机可按既有远程管理能力读取状态。生产入口回环已覆盖，云上实机待做。 |
+| [#13938](https://github.com/makecindy/cindy/pull/13938) | 云端可通过本机 CLI 绑定和解绑官方 Telegram 机器人，并常驻接收、派发和回复消息。生产入口回环已覆盖，云上实机待做。 |
 
 以上后台改动沿用已有协议，现有桌面和手机可继续连接，无需随后台升级。较早的客户端仍会使用
 各自版本的错误提示。
@@ -116,6 +118,18 @@ Linux 验收时，在客户端现有 Agent 入口选择目标云端设备，新�
 ## 剩余缺口
 
 按用户影响排序：
+
+**Agent-Net 测试设施（#13918）。** Host regressions 在 GitHub macOS runner 多文件并行运行时，
+`startAgentNetRelay` 加进程内 `AgentNetSocket` 的持证握手在建立 peer link 前关闭；改成
+`udp: false`、只走 WebSocket 中转后仍失败。2026-11-29 的
+[失败作业](https://github.com/makecindy/cindy/actions/runs/46265200962/job/141353572143)
+诊断原文（已剔除地址、证书和密钥）为：
+`code=OTHER message=connection closed; stage=transport-handshake relayConnected=true relayRoute=websocket rosterKnown=true certificatePresent=true dialing=false peerPath=none stun=not-attempted candidates=websocket-relay-only`。
+本机 Mac 与 GitHub Linux、Windows Host regressions 通过。插件管理另有经典 Device Link
+回环用例，在三平台验证准入、撤权和文件票据按传输层设备身份绑定；真实签名链用例继续在
+本机 Mac 和 Linux、Windows CI 验证持证准入、加密链路与撤权传播，仅在 `CI && darwin`
+跳过。真实文件交付和签发者绑定的子用例在 Chromium 可用时执行，本机 Mac 已通过。
+后续抓 Host 一侧 socket 的握手诊断，并对比单独、串行运行该测试文件。
 
 1. **macOS 常驻。** 目前提供源码运行、手工安装的模板，尚无 macOS 发布包。用户退出 macOS
    后重新登录时的自启，以及用本模板带真实账号运行时经 Electron 辅助进程访问钥匙串，均尚未实测。

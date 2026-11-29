@@ -9420,6 +9420,7 @@
         "fileInvalid": "Ce n'est pas un fichier de plugin .cindy valide",
         "hostUnsupported": "Cette version de Cindy ne peut pas lire le format de manifeste de ce plugin.",
         "reinstallCleanupPending": "La désinstallation précédente du plugin est incomplète. Réessayez de l’installer plus tard.",
+        "reinstallStartupCleanupPending": "La désinstallation précédente du plugin est incomplète. Cindy reprendra le nettoyage au prochain démarrage. Vous pourrez réinstaller le plugin une fois le nettoyage terminé.",
         "alreadyInstalled": "Ce plugin est déjà installé",
         "commandConflict": "Sa commande entre en conflit avec un plugin installé. Désinstallez l'autre plugin ou renommez la commande.",
         "idReserved": "{{reservedGhostIdPrefixes}} sont réservés aux plugins officiels et ne peuvent pas être installés par glisser-déposer d'un paquet, par sélection d'un fichier ou via un marketplace de plugins personnalisé. Installez le plugin officiel correspondant depuis le marketplace de plugins Cindy",
@@ -10912,6 +10913,9 @@
       },
       "partial": "Certains ordinateurs n'ont pas pu être lus pour l'instant ; les totaux peuvent donc être sous-estimés. Vérifiez l'état de chaque appareil dans la liste des appareils."
     },
+    "referenceValue": "Valeur estimée",
+    "partialEstimate": "Utilisation partiellement estimée",
+    "estimateUnavailable": "Estimation indisponible",
     "cacheHitTooltip": "Lecture du cache / (entrée + lecture du cache + écriture du cache), soit la même formule que sur la carte du message.",
     "summary": {
       "title": "Vue d'ensemble"
@@ -15445,7 +15449,8 @@
         "providerGroupLabel": "{{provider}} · {{group}}",
         "providerGroupRunningOn": "S'exécute sur {{device}}",
         "providerGroupRunningHere": "S'exécute sur cet ordinateur",
-        "providerGroupUnassigned": "Le groupe d'ordinateurs choisit un ordinateur au démarrage de la tâche ; la consommation s'affiche ensuite pour cet ordinateur"
+        "providerGroupUnassigned": "Le groupe d'ordinateurs choisit un ordinateur au démarrage de la tâche ; la consommation s'affiche ensuite pour cet ordinateur",
+        "routeTaskEffort": "Effort de raisonnement pour cette tâche uniquement (la route « {{name}} » ne change pas)"
       },
       "speed": {
         "label": "Vitesse",
@@ -21373,7 +21378,9 @@
       "piStartupCloudFile": "Un fichier d’instructions uniquement dans le cloud peut retarder le démarrage de Pi : {{path}}. Téléchargez ce fichier dans le Finder, attendez qu’il soit disponible en local, puis réessayez. Le délai dépassé peut avoir une autre cause.",
       "remoteEngineMissing": "Aucun moteur n’est disponible sur l’ordinateur distant. Installez un moteur sur cet ordinateur, redémarrez Cindy, puis réessayez.",
       "remoteCapabilityUnavailable": "Le serveur ou l'ordinateur actuel ne prend pas encore en charge cette action.",
+      "scheduleRemoteAgentLocationUnsupported": "Cet appareil ne peut pas encore exécuter l’Agent d’une tâche planifiée sur un autre appareil.",
       "scheduleDesktopNotificationUnsupported": "Cet appareil ne prend pas encore en charge les notifications de bureau",
+      "scheduleBoundModelSelectionUnsupported": "Cet appareil ne peut pas encore remplacer le modèle, le fournisseur ou les paramètres de raisonnement d’une tâche planifiée liée à une tâche existante.",
       "hostProfileInUseByDesktop": "Ces données sont utilisées par l’application de bureau Cindy qui s’exécute seule. Quittez-la, puis renvoyez le message.",
       "hostProfileInUseByDesktopAtStart": "Ces données sont utilisées par l’application de bureau Cindy qui s’exécute seule ; le service d’arrière-plan Cindy n’a donc pas démarré. Quittez-la, redémarrez le service d’arrière-plan Cindy, puis rouvrez cette fenêtre Cindy.",
       "hostProfileInUseByDesktopRetry": "Ces données sont utilisées par l’application de bureau Cindy qui s’exécute seule ; cette modification n’est donc pas possible pour le moment. Quittez-la, puis réessayez.",
@@ -23548,7 +23555,40 @@
     "playVideo": "Lire la vidéo",
     "openVideoSource": "Ouvrir la vidéo d'origine",
     "calculationUnavailable": "Impossible de calculer cette valeur.",
-    "incomplete": "Une partie du contenu n'a pas pu être affichée."
+    "incomplete": "Une partie du contenu n'a pas pu être affichée.",
+    "run": "Exécuter",
+    "callDone": "Envoyé",
+    "callUnavailable": "L'action de ce bouton n'est pas disponible. Demandez à l'assistant de la vérifier.",
+    "callFailed": "Échec. Vos saisies sont conservées ; réessayez.",
+    "callNeedsDesktopUpdate": "Mettez à jour Cindy sur l'ordinateur qui exécute cette tâche pour utiliser ce bouton.",
+    "resultTooLarge": "Terminé, mais le résultat est trop volumineux pour s'afficher ici.",
+    "addRow": "Ajouter une ligne",
+    "removeRow": "Supprimer la ligne",
+    "step": {
+      "done": "terminé",
+      "current": "en cours",
+      "pending": "pas commencé",
+      "failed": "refusé"
+    },
+    "expand": "Afficher en plein écran",
+    "close": "Fermer",
+    "showMore": "Tout afficher",
+    "showLess": "Afficher moins",
+    "annotate": {
+      "select": "Sélectionner",
+      "pan": "Déplacer la vue",
+      "point": "Point",
+      "box": "Cadre",
+      "brush": "Pinceau",
+      "arrow": "Flèche",
+      "undo": "Annuler",
+      "redo": "Rétablir",
+      "remove": "Supprimer l'annotation",
+      "zoomIn": "Zoom avant",
+      "zoomOut": "Zoom arrière",
+      "fit": "Ajuster à la vue",
+      "imageUnavailable": "Cette image n'est pas disponible."
+    }
   },
   "setupMigration": {
     "title": "Assistant de migration",
@@ -24460,7 +24500,9 @@
         "sameHour": "Le début et la fin ne peuvent pas être identiques.",
         "full": "Jusqu'à {{count}} exceptions.",
         "needOtherRoute": "Créez une autre route pour pouvoir y basculer selon l'heure."
-      }
+      },
+      "sourceEffortFollow": "Suivre la route",
+      "sourceEffort": "Effort de raisonnement de cette source"
     },
     "overview": {
       "mapTitle": "Comment les nouvelles tâches choisissent un modèle",

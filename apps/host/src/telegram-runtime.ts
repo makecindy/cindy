@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { and, eq, isNull } from 'drizzle-orm';
+import { dataOwnerStorageKey } from '../../desktop/src/main/appSessionState.js';
 import type { Maker } from '@cindy/maker-core';
 import { createMainI18n } from '../../desktop/src/main/i18n.js';
 import { captureDataOwnerBroadcastScope } from '../../desktop/src/main/device-link/broadcast-tap.js';
@@ -40,6 +41,12 @@ import type { createInteractionBroker } from './agent/interactions.mjs';
 import type { createHostMessageStore } from './message-store.js';
 import { hostBlobStore, hostMediaIngest, hostMediaJournal } from './media-store.js';
 import { createHostTelegram, type HostTelegramPorts } from './telegram.js';
+import { createHostOfficialTelegramRuntime } from './official-telegram-runtime.js';
+import { createLogger } from '../../desktop/src/main/logger.js';
+
+type OfficialTelegramPorts = Omit<Parameters<typeof createHostOfficialTelegramRuntime>[0],
+  'owner' | 'ownerRoot' | 'input' | 'accountFingerprint' | 'createMessage' |
+  'emitSessionCreated' | 'assertWritable' | 'publish' | 'agents'>;
 
 interface HostTelegramRuntimePorts extends Pick<HostTelegramPorts,
   'profileDir' | 'ownerId' | 'credentials' | 'isCurrent' | 'assertWritable' | 'fetch'> {
@@ -57,11 +64,29 @@ interface HostTelegramRuntimePorts extends Pick<HostTelegramPorts,
   createMessage: ReturnType<typeof createHostMessageStore>;
   sessionCreated: ImRuntimePorts['sessionCreated'];
   publish(event: Record<string, unknown>): void;
+  official?: OfficialTelegramPorts;
 }
 
 const unsupportedRemote = async (): Promise<never> => {
   throwIpcError('UNSUPPORTED_CAPABILITY', 'Remote execution is unavailable');
 };
+
+function safeInitializationFailure(error: unknown): string {
+  return error instanceof TypeError ? 'TypeError'
+    : error instanceof RangeError ? 'RangeError' : error instanceof Error ? 'Error' : 'Unknown';
+}
+
+export async function initializeHostTelegramRuntime(
+  ports: HostTelegramRuntimePorts,
+  logger: Pick<ReturnType<typeof createLogger>, 'warn'>,
+): Promise<Awaited<ReturnType<typeof createHostTelegramRuntime>> | null> {
+  try {
+    return await createHostTelegramRuntime(ports);
+  } catch (error) {
+    logger.warn('Telegram runtime initialization failed', { type: safeInitializationFailure(error) });
+    return null;
+  }
+}
 
 export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts) {
   const { input, selection, maker, owner } = ports;
@@ -193,10 +218,27 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
     sessionCreated: id => ports.sessionCreated(id),
     sessionPatched: (sessionId, patch) => ports.publish({ type: 'session_changed', sessionId, patch }),
   });
+  const log = createLogger('host:telegram-runtime');
+  let official: ReturnType<typeof createHostOfficialTelegramRuntime> | null = null;
+  if (ports.official) {
+    try {
+      official = createHostOfficialTelegramRuntime({
+        ...ports,
+        ...ports.official,
+        accountFingerprint: dataOwnerStorageKey(ports.ownerId),
+        agents: maker.listAvailableAgents(),
+        emitSessionCreated: ports.sessionCreated,
+      });
+    } catch (error) {
+      log.warn('Official Telegram runtime initialization failed', { type: safeInitializationFailure(error) });
+    }
+  }
+  let officialPause: Promise<void> | null = null;
   let closingGeneration: number | null = null;
   const stopIngress = () => {
     closingGeneration ??= captureImAccountGeneration();
     deactivateImAccountBoundary();
+    officialPause ??= official?.pause().catch(() => log.warn('Official Telegram could not drain')) ?? null;
   };
   try {
     const telegram = createHostTelegram({
@@ -232,18 +274,39 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
     });
     return {
       ...telegram,
+      control(input: Record<string, unknown>) {
+        if (typeof input.action === 'string' && input.action.startsWith('official-')) {
+          if (!official) throwIpcError('PRECONDITION_FAILED', 'Official Telegram is unavailable');
+          return official.control(input.action, input.bindingId);
+        }
+        return telegram.control(input);
+      },
+      officialStatus() {
+        return ports.official?.isCurrent() ? official?.status() : undefined;
+      },
       start() {
         // A profile-release callback may run after sign-out begins or the hold returns.
         if (!ports.isCurrent()) return;
         try { ports.assertWritable(); } catch { return; }
         activateImAccountBoundary();
         telegram.start();
+        officialPause = null;
+        official?.start();
       },
       stopIngress,
-      pause() { stopIngress(); return telegram.pause(); },
-      close() { stopIngress(); return telegram.close(); },
+      async pause() {
+        stopIngress();
+        await Promise.all([telegram.pause(), officialPause]);
+      },
+      async close() {
+        stopIngress();
+        await officialPause;
+        try { official?.close(); }
+        finally { await telegram.close(); }
+      },
     };
   } catch (error) {
+    try { official?.close(); } catch { log.warn('Official Telegram could not close'); }
     unbind();
     bindingStore.resetRuntime();
     throw error;

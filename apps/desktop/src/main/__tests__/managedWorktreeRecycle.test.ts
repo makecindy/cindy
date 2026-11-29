@@ -5,6 +5,7 @@ import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 
 import type { WorktreeMeta } from '../worktree/types';
+import { formatDirectoryIdentity } from '../worktree/resourceSafety';
 import type { LocalWorktreeReference } from '../localDb/worker/worktreeReferences';
 
 const state = vi.hoisted(() => ({ root: '', userData: '', refs: [] as LocalWorktreeReference[], runtimes: new Set<string>(), registry: new Map<string, WorktreeMeta>() }));
@@ -418,6 +419,16 @@ describe('shared worktree recycling', () => {
     expect(await recycle()).toBe(false);
     expect((await readRecycleRecord(meta.path))?.reason).toBe('directory-replaced');
   });
+  it('pauses and preserves a directory when the old inode was rounded', async () => {
+    await requestWorktreeRecycle(meta.sessionId);
+    const record = (await readRecycleRecord(meta.path))!;
+    await writeRecycleRecord({ ...record, directoryIdentity: '1:19140298416496220:1700000000000' });
+    expect(await recycle()).toBe(false);
+    expect(await readRecycleRecord(meta.path)).toMatchObject({
+      reason: 'legacy-identity-unprovable', retryPolicy: { state: 'paused' },
+    });
+    expect(await fs.readFile(path.join(meta.path, 'draft.txt'), 'utf8')).toBe('uncommitted contents');
+  });
   it('partial EBUSY deletion retries unchanged surviving bytes', async () => {
     const actual = await vi.importActual<typeof import('../worktree/runtimeLeases')>('../worktree/runtimeLeases');
     vi.mocked(readWorktreeRuntimePaths).mockImplementation(actual.readWorktreeRuntimePaths);
@@ -514,10 +525,10 @@ describe('shared worktree recycling', () => {
 
   it('tolerates cross-reboot stat.dev drift on the same volume when inode and birthtime match', async () => {
     await requestWorktreeRecycle(meta.sessionId);
-    const stat = await fs.lstat(meta.path);
+    const stat = await fs.lstat(meta.path, { bigint: true });
     const record = (await readRecycleRecord(meta.path))!;
     // Simulate a prior boot whose APFS volume had a different numeric dev ID.
-    await writeRecycleRecord({ ...record, directoryIdentity: `${Number(stat.dev) + 77}:${stat.ino}:${stat.birthtimeMs}` });
+    await writeRecycleRecord({ ...record, directoryIdentity: formatDirectoryIdentity({ ...stat, dev: stat.dev + 77n }) });
     expect(await recycle()).toBe(true);
     expect((await readRecycleRecord(meta.path))?.phase).toBe('removed');
   });

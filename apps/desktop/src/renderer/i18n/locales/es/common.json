@@ -9420,6 +9420,7 @@
         "fileInvalid": "No es un archivo de complemento .cindy válido",
         "hostUnsupported": "Esta versión de Cindy no puede leer el formato del manifiesto de este complemento.",
         "reinstallCleanupPending": "La desinstalación anterior del complemento no se completó. Vuelve a intentar instalarlo más tarde.",
+        "reinstallStartupCleanupPending": "La desinstalación anterior del complemento no se completó. Cindy reanudará la limpieza la próxima vez que se inicie. Podrás reinstalar el complemento cuando termine.",
         "alreadyInstalled": "Este complemento ya está instalado",
         "commandConflict": "Su comando entra en conflicto con un complemento instalado. Desinstala el otro o cambia el nombre del comando.",
         "idReserved": "{{reservedGhostIdPrefixes}} están reservados para complementos oficiales y no se pueden instalar arrastrando un paquete, eligiendo un archivo ni usando un mercado de complementos personalizado. Instala el complemento oficial correspondiente desde el mercado de complementos de Cindy",
@@ -10912,6 +10913,9 @@
       },
       "partial": "No se pudieron consultar algunas computadoras en este momento, por lo que los totales pueden ser menores que los reales. Revisa el estado de cada dispositivo en la lista de dispositivos."
     },
+    "referenceValue": "Valor estimado",
+    "partialEstimate": "Parte del uso sin estimar",
+    "estimateUnavailable": "Sin estimación",
     "cacheHitTooltip": "Lectura de caché / (entrada + lectura de caché + escritura de caché): la misma fórmula que en la tarjeta del mensaje.",
     "summary": {
       "title": "Descripción general"
@@ -15445,7 +15449,8 @@
         "providerGroupLabel": "{{provider}} · {{group}}",
         "providerGroupRunningOn": "Se ejecuta en {{device}}",
         "providerGroupRunningHere": "Se ejecuta en esta computadora",
-        "providerGroupUnassigned": "El grupo de equipos elige una computadora al iniciar la tarea; luego, el uso se muestra para esa computadora"
+        "providerGroupUnassigned": "El grupo de equipos elige una computadora al iniciar la tarea; luego, el uso se muestra para esa computadora",
+        "routeTaskEffort": "Esfuerzo de razonamiento solo para esta tarea (la ruta «{{name}}» no cambia)"
       },
       "speed": {
         "label": "Velocidad",
@@ -21373,7 +21378,9 @@
       "piStartupCloudFile": "Un archivo de instrucciones que solo está en la nube podría estar retrasando el inicio de Pi: {{path}}. Descarga este archivo en Finder, espera a que esté disponible localmente y vuelve a intentarlo. El tiempo de espera agotado podría tener otra causa.",
       "remoteEngineMissing": "El ordenador remoto no tiene ningún motor disponible. Instala un motor en ese ordenador, reinicia Cindy y vuelve a intentarlo.",
       "remoteCapabilityUnavailable": "El servidor o computadora actual aún no admite esta acción.",
+      "scheduleRemoteAgentLocationUnsupported": "Este dispositivo todavía no puede ejecutar el agente de una tarea programada en otro dispositivo.",
       "scheduleDesktopNotificationUnsupported": "Este dispositivo aún no admite notificaciones de escritorio",
+      "scheduleBoundModelSelectionUnsupported": "Este dispositivo todavía no puede cambiar el modelo, el proveedor ni los ajustes de razonamiento de una tarea programada vinculada a una tarea existente.",
       "hostProfileInUseByDesktop": "La aplicación de escritorio de Cindy, que se está ejecutando por su cuenta, está usando estos datos. Ciérrala y vuelve a enviar.",
       "hostProfileInUseByDesktopAtStart": "La aplicación de escritorio de Cindy, que se está ejecutando por su cuenta, está usando estos datos, así que el servicio en segundo plano de Cindy no se ha iniciado. Ciérrala, reinicia el servicio en segundo plano de Cindy y vuelve a abrir esta ventana de Cindy.",
       "hostProfileInUseByDesktopRetry": "La aplicación de escritorio de Cindy, que se está ejecutando por su cuenta, está usando estos datos, así que ahora no se puede cambiar. Ciérrala y vuelve a intentarlo.",
@@ -23548,7 +23555,40 @@
     "playVideo": "Reproducir vídeo",
     "openVideoSource": "Abrir vídeo original",
     "calculationUnavailable": "No se puede calcular este valor.",
-    "incomplete": "Algunos contenidos no se pudieron mostrar."
+    "incomplete": "Algunos contenidos no se pudieron mostrar.",
+    "run": "Ejecutar",
+    "callDone": "Enviado",
+    "callUnavailable": "La acción de este botón no está disponible. Pide al asistente que la revise.",
+    "callFailed": "No se completó. Lo que escribiste se conserva; vuelve a intentarlo.",
+    "callNeedsDesktopUpdate": "Actualiza Cindy en el ordenador que ejecuta esta tarea para usar este botón.",
+    "resultTooLarge": "Hecho, pero el resultado es demasiado grande para mostrarlo aquí.",
+    "addRow": "Añadir fila",
+    "removeRow": "Quitar fila",
+    "step": {
+      "done": "completado",
+      "current": "en curso",
+      "pending": "sin empezar",
+      "failed": "rechazado"
+    },
+    "expand": "Ver a pantalla completa",
+    "close": "Cerrar",
+    "showMore": "Ver todo",
+    "showLess": "Ver menos",
+    "annotate": {
+      "select": "Seleccionar",
+      "pan": "Mover vista",
+      "point": "Punto",
+      "box": "Recuadro",
+      "brush": "Pincel",
+      "arrow": "Flecha",
+      "undo": "Deshacer",
+      "redo": "Rehacer",
+      "remove": "Eliminar marca",
+      "zoomIn": "Acercar",
+      "zoomOut": "Alejar",
+      "fit": "Ajustar a la vista",
+      "imageUnavailable": "Esta imagen no está disponible."
+    }
   },
   "setupMigration": {
     "title": "Asistente de migración",
@@ -24460,7 +24500,9 @@
         "sameHour": "El inicio y el fin no pueden ser la misma hora.",
         "full": "Hasta {{count}} excepciones.",
         "needOtherRoute": "Crea otra ruta para poder cambiar a ella por horario."
-      }
+      },
+      "sourceEffortFollow": "Seguir la ruta",
+      "sourceEffort": "Esfuerzo de razonamiento de esta fuente"
     },
     "overview": {
       "mapTitle": "Cómo eligen modelo las tareas nuevas",
