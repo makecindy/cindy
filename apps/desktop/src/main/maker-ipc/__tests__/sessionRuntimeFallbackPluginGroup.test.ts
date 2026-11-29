@@ -148,6 +148,56 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
     }));
   });
 
+  // §4.1, unit: B commits its route then refuses bootstrap for quota. The previous startup
+  // coverage refused a send before the switch committed. Resume only after C accepts the switch.
+  it.each([true, false])('reaches the third companion source after the second hits its limit (bound=%s)', async bound => {
+    const id = `companion-quota-${bound}`;
+    sqlite.prepare('INSERT INTO sessions (id, source) VALUES (?, ?)').run(id, 'bot');
+    const first: FallbackRouteProfile = {
+      agentKind: 'claude-code', providerId: 'claude', agentDeviceId: 'first', model: 'opus', effort: null, fastMode: false,
+    };
+    const second = { ...first, agentDeviceId: 'second' };
+    const third: FallbackRouteProfile = { ...first, agentKind: 'codex', providerId: 'openai', agentDeviceId: null, model: 'gpt' };
+    const control = () => getSessionRuntimeControlSnapshot(id);
+    const eligible = () => [second, third].find(route => !control().visitedRoutes.includes(modelGroupCandidateKey({
+      ...route, providerId: route.providerId ?? '',
+    }))) ?? null;
+    const switchAgent = vi.fn<typeof switchImplementation>(async (_deps, target) => ({
+      switched: true,
+      agentKind: target.model === second.model ? second.agentKind : third.agentKind,
+      model: String(target.model),
+      engineReady: target.model === third.model,
+      ...(target.model === second.model ? { bootstrapError: '[REMOTE_AGENT_GROUP_USAGE_LIMIT] exhausted' } : {}),
+    }));
+    const readGroup = vi.fn(async () => ({ candidate: eligible() }));
+    const fallback = createSessionRuntimeFallback({
+      maker: { getSession: () => undefined, closeSession: vi.fn() },
+      readSessionRuntimeProfiles: async () => ({ effective: first, control: control() }),
+      canApplyAutomaticRuntimeSelection: (_id, generation) => control().generation === generation,
+      readBotFallbackCandidate: async () => ({ isBot: true, candidate: eligible() }),
+      readModelGroupFallbackCandidate: readGroup,
+      readSessionAgentDeviceId: async () => null,
+      readSessionRuntimeFallbackSettings: () => ({ enabled: false }),
+      getDesktopProviderService: vi.fn() as never,
+      pendingSessionRuntimeFallbackRebuilds: new Map(),
+      applySessionRuntimeSelection: vi.fn(),
+      getPendingCredentialSwitchTarget: () => null,
+      clearPendingCredentialSwitchForSession: vi.fn(),
+      broadcastSessionRuntimeProjection: vi.fn(),
+      agentSwitchDeps: {} as never,
+      performSessionAgentSwitch: switchAgent,
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+    });
+    expect(await fallback(id, 1, 1, true, () => true, bound ? { accountUnavailable: true, hasImages: false } : undefined))
+      .toMatchObject({ outcome: 'switched' });
+    expect(switchAgent.mock.calls.map(([, target]) => [target.model, target.agentDeviceId]))
+      .toEqual([['opus', 'second'], ['gpt', null]]);
+    if (bound) expect(readGroup).toHaveBeenLastCalledWith(id, second, expect.any(Array),
+      expect.objectContaining({ providerGroupExhausted: true }), 1);
+    expect(control().effectiveOverride).toMatchObject({ model: 'gpt', providerId: 'openai' });
+  });
+
   it('switches a built-in model-group session onto a plugin engine candidate and updates group binding', async () => {
     const committed: FallbackRouteProfile[] = [];
     const performSessionAgentSwitch = vi.fn(async () => ({ switched: true, engineReady: true }));
