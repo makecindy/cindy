@@ -1764,6 +1764,8 @@ const hostSessionControl = createHostSessionControl({
   getMaker: () => agentGraph?.maker ?? null,
   getLiveActivity: id => deviceLink?.getSessionActivitySnapshot(id) ?? null,
   isSelfDeviceId: id => id === currentDeviceId,
+  getKnownDeviceName: id => deviceLink?.getKnownDeviceName(id) ?? null,
+  readProviderGroupBinding: id => hostProviderBindings.readProviderGroupBinding(id),
   assertLocalOrcaExecution: async (id, row) => {
     if (!orca) throw new Error('Collaboration runtime is unavailable');
     await orca.assertLocalExecution(id, row);

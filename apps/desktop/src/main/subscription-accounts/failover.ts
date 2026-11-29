@@ -30,7 +30,8 @@ import {
   readSubscriptionAccountBlockReason,
   type RemoteSubscriptionInvoke,
 } from './runtime.js';
-import { taskPoolRouteAllowsModel, readTaskPoolAccount, type TaskPoolAccount } from './taskAccount.js';
+import { readTaskPoolAccount, type TaskPoolAccount } from './taskAccount.js';
+import { subscriptionRouteAllowsModel } from './legacyAccountAccess.js';
 import { readModelGroupRoutedAccount } from '../model-groups/sessionBindings.js';
 
 export interface AccountFailoverSession {
@@ -80,7 +81,7 @@ function boundAccount(sessionId: string, row: AccountFailoverSession): BoundAcco
 
 /** A task leaving a merged connection id also needs the merged route to allow its model. */
 async function routeAdmits(bound: BoundAccount): Promise<boolean> {
-  return taskPoolRouteAllowsModel(bound, bound.model);
+  return subscriptionRouteAllowsModel(bound.providerId, bound.model);
 }
 
 function hasMultiAccountPool(): boolean {

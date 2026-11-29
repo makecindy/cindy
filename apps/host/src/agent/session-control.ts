@@ -7,7 +7,9 @@ import { sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { getSessionRowSnapshotStrict } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
 import { readLatestSessionTerminal } from '../../../desktop/src/main/localDb/sessionTerminal.js';
-import { getSessionRuntimeControlSnapshot } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.js';
+import { getPersistedInputClientIds, loadAgentInputQueueSnapshotState } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
+import { getRemoteWorkerByProxySession } from '../../../desktop/src/main/localDb/orcaTeamStore.js';
+import { projectSessionQueueForInspection } from '../../../desktop/src/main/maker-ipc/sessionQueueInspection.js';
 import { hasExplicitSessionTaskModel } from '../../../desktop/src/main/maker-ipc/botDelegationHistory.js';
 import { listMessagesForAgentHandoff } from '../../../desktop/src/main/localDb/agentHandoffHistory.js';
 import { captureAgentRequest } from '../../../desktop/src/main/maker-ipc/forwardedRequest.js';
@@ -19,10 +21,17 @@ import { getPluginHostToolCaller } from '../../../desktop/src/main/mcp-integrati
 import { hasSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { bindTaskActionInput, type TaskActionDeliveryGuard } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.js';
 import { revokeTrustedDesktopQueuedOrigin } from '../../../desktop/src/main/maker-ipc/queuedInputOrigin.js';
-import { canEditQueuedMessage, type AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.js';
+import type { AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.js';
+import { isProviderShareAgentDeviceId } from '../../../desktop/src/shared/providerShare.js';
+import { makerToDbAgentKind } from '../../../desktop/src/shared/agentKindConversion.js';
+import { readModelGroupSessionBinding } from '../../../desktop/src/main/model-groups/sessionBindings.js';
+import { readSessionSubscriptionAccountBinding } from '../../../desktop/src/main/subscription-accounts/session.js';
+import { accountIdValid } from '../../../desktop/src/main/subscription-accounts/store.js';
+import { readTaskPoolAccount } from '../../../desktop/src/main/subscription-accounts/taskAccount.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { assertHostTaskExecutionSupported } from './send-preflight.js';
 import { holdError } from './profile-hold.js';
+import { readHostDeviceName } from '../platform/machine-status.js';
 import type { createInputQueue } from './input-queue.mjs';
 import type { createHostRuntimeSelection } from './runtime-selection.js';
 
@@ -36,6 +45,8 @@ export function createHostSessionControl(ports: {
   getMaker(): Maker | null;
   getLiveActivity(sessionId: string): SessionActivitySnapshot | null;
   isSelfDeviceId(deviceId: string): boolean;
+  getKnownDeviceName(deviceId: string): string | null;
+  readProviderGroupBinding(sessionId: string): unknown;
   assertLocalOrcaExecution?(sessionId: string, row: NonNullable<Awaited<ReturnType<typeof getSessionRowSnapshotStrict>>>): Promise<void>;
 }) {
   const guards = new WeakMap<AgentInputQueuedMessage, TaskActionDeliveryGuard>();
@@ -120,6 +131,16 @@ export function createHostSessionControl(ports: {
         activity(id), ports.getMaker()?.getSessionMeta(id), hasExplicitSessionTaskModel(id),
       ]);
       const effectiveDeviceId = profiles.effective.agentDeviceId ?? null;
+      const locationKind = !effectiveDeviceId ? 'local' : isProviderShareAgentDeviceId(effectiveDeviceId) ? 'share' : 'device';
+      const accountId = locationKind === 'local' && !meta?.remoteHostId
+        ? readSessionSubscriptionAccountBinding(id)?.poolAccountId ?? readTaskPoolAccount(id, {
+          status: state.recordStatus ?? 'active',
+          agentKind: makerToDbAgentKind(profiles.effective.agentKind),
+          providerId: profiles.effective.providerId,
+        })?.accountId
+        : null;
+      const managedBy = readModelGroupSessionBinding(id, { repair: false }) ? 'model-group'
+        : ports.readProviderGroupBinding(id) ? 'provider-group' : null;
       return {
         ...state,
         permissionMode: meta?.permissionMode,
@@ -128,8 +149,14 @@ export function createHostSessionControl(ports: {
         effectiveProfile: profiles.effective,
         pendingMutation: profiles.pendingMutation,
         fallbackEnabled: !hasExplicitModel && ports.runtime.readSessionRuntimeFallbackSettings().enabled,
-        routeSource: { kind: effectiveDeviceId ? 'device' : 'local',
-          providerDeviceId: effectiveDeviceId ?? 'local', providerDeviceName: null },
+        routeSource: {
+          kind: locationKind,
+          providerDeviceId: effectiveDeviceId ?? 'local',
+          providerDeviceName: !effectiveDeviceId ? readHostDeviceName()
+            : locationKind === 'share' ? null : ports.getKnownDeviceName(effectiveDeviceId),
+          ...(accountIdValid(accountId) ? { accountId } : {}),
+          managedBy,
+        },
         lastRouteChange: profiles.control.lastRouteChange,
       };
     },
@@ -233,15 +260,25 @@ export function createHostSessionControl(ports: {
     createId: randomUUID,
   };
   const service = createSessionControlService(deps);
-  const read = async <T>(work: () => Promise<T>): Promise<T> => {
-    const check = captureScope(true);
-    const result = await work();
+  async function assertExecutionTarget(id: string, check: () => void): Promise<void> {
+    const proxy = await getRemoteWorkerByProxySession(id);
+    check();
+    if (proxy) throwIpcError('UNSUPPORTED_CAPABILITY', 'This Worker runs on another computer');
+  }
+  const read = async <T>(id: string, work: (check: () => void) => Promise<T>): Promise<T> => {
+    const check = captureScope(false);
+    await assertExecutionTarget(id, check);
+    const result = await work(check);
     check();
     return result;
   };
   const write = async <T>(id: string, work: (check: () => void) => Promise<T>, serialized = false): Promise<T> => {
     const check = captureScope(true);
-    const operation = () => work(check);
+    await assertExecutionTarget(id, check);
+    const operation = () => {
+      check();
+      return work(check);
+    };
     const result = serialized ? await ports.input.sessionControlCommand(id, operation) : await operation();
     check();
     return result;
@@ -251,18 +288,33 @@ export function createHostSessionControl(ports: {
   };
   const controlled = {
     getSessionRuntime: (params: Parameters<typeof service.getSessionRuntime>[0]) =>
-      read(() => service.getSessionRuntime(params)),
+      read(params.targetSessionId, () => service.getSessionRuntime(params)),
     setSessionRuntime: (params: Parameters<typeof service.setSessionRuntime>[0]) =>
       write(params.targetSessionId, check => service.setSessionRuntime({ ...params, beforeMutation: before(check, params.beforeMutation) })),
     stopSessionTurn: (params: Parameters<typeof service.stopSessionTurn>[0]) =>
       write(params.targetSessionId, check => service.stopSessionTurn({ ...params, beforeMutation: before(check, params.beforeMutation) })),
     controlSession: (params: Parameters<typeof service.controlSession>[0]) =>
       write(params.targetSessionId, check => service.controlSession({ ...params, beforeMutation: before(check, params.beforeMutation) })),
-    listSessionQueue: (id: string) => read(async () => {
+    listSessionQueue: (id: string) => read(id, async check => {
       if (!await deps.sessionExists(id)) return { ok: false as const, errorCode: 'NOT_FOUND' as const, message: 'Session does not exist' };
-      await coordinator().ensureQueueRestored(id);
-      if (!coordinator().isQueueRestored(id)) throwIpcError('PRECONDITION_FAILED', 'Queue restoration is incomplete');
-      return { ok: true as const, messages: coordinator().getQueueInspection(id) };
+      check();
+      // The attached desktop may own the queue now. Reading it must not restore
+      // Host input state, settle discarded items, or repair the durable snapshot.
+      const liveQueue = () => ports.input.profileHoldReason()
+        ? null : coordinator().getQueueInspectionIfRestored(id);
+      const live = liveQueue();
+      if (live) return { ok: true as const, messages: live };
+      const [{ items }, row] = await Promise.all([
+        loadAgentInputQueueSnapshotState(id, { repair: false }),
+        getSessionRowSnapshotStrict(id),
+      ]);
+      check();
+      const committed = await getPersistedInputClientIds(id, items.map(item => item.clientId));
+      check();
+      const clearedAt = row?.clearedAt ?? null;
+      const pending = items.filter(item => !committed.has(item.clientId)
+        && (clearedAt === null || (item.hostAcceptedAtMs ?? 0) > clearedAt));
+      return { ok: true as const, messages: liveQueue() ?? projectSessionQueueForInspection(pending, []) };
     }),
     steerSession: (params: Parameters<typeof service.steerSession>[0]) =>
       write(params.targetSessionId, check => service.steerSession({ ...params, beforeMutation: before(check, params.beforeMutation) })),

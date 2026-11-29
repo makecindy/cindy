@@ -179,6 +179,15 @@ Node Host 把同一份 `SessionControlService` 接入 `maker:session:handoff`，
 `steer`、`queue-update`、`queue-cancel`、`queue-steer`、`queue-move`。普通任务和实际在 Host 上执行的
 Orca Worker 均以目标设备限定 ID 进入发送端，接收端只接受本机任务 ID；不代理转发到第三台电脑。
 同账号 Device Link、控制端授权代次、账号和资料占用代次仍逐次核验；共享访客和供应商共享对端没有此权限。
+已有 Worker 代理行不能当成本机执行任务，即使任务自身没有远端设备标记。
+
+资料被桌面占用时，Host 继续响应 `get-runtime` 与 `list-queue`，仍核对账号和控制端授权。
+此时队列从持久快照投影，排除清空前和已落库的输入，不触发恢复、修复或消费。八项写操作仍拒绝。
+`get-runtime` 使用桌面已有的 `routeSource` 字段。有效模型由本机提供时，在能够证明账号绑定时返回
+`accountId`。设备名取本机名称或同账号链路已知名称，分享来源或未知名称为 `null`。
+`managedBy` 优先报告现有模型组绑定，其次是供应商组绑定，没有绑定时为 `null`。
+云端定时任务的模型组装配随 [#13934](https://github.com/makecindy/cindy/pull/13934) 接入，
+此前由这条路径生成的任务暂缺模型组绑定。已有绑定的任务可直接读回这项数据。
 
 Host 的模型回读复用与桌面相同的运行时投影：已有控制覆盖优先于当前有效资料；写入沿用
 `expectedGeneration` 比较交换，目标 Host 自身设备号归一为本机。`control-session: compact` 只能调用

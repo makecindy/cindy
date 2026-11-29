@@ -672,9 +672,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   if (handoff) {
     registerSessionHandoffHandlers(ipcRegistry, {
       ...handoff,
-      captureAccess: peer => {
+      captureAccess: (peer, write = true) => {
         assertPeerAccess(peer);
-        refuseWhileHeld();
+        if (write) refuseWhileHeld();
         const generation = access.remoteControlAccessGeneration();
         const deviceGeneration = access.deviceAccessGeneration(peer);
         return () => {
@@ -1568,6 +1568,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         resolveRemoteInvokeTimeoutMs(ORCA_REMOTE_WORKER_BRIDGE_CHANNEL, args, 'desktop'),
         { preSend: assertOwner, background: true });
     },
+    getKnownDeviceName: (id: string) => current() ? dispatch.getControllerDisplayName(id) ?? null : null,
     getSessionActivityMap: () => (current() ? activityTracker.getSessionActivityMap() : new Map()),
     getSessionActivitySnapshot: (sessionId: string) =>
       current() ? activityTracker.getSessionActivitySnapshots().find(item => item.sessionId === sessionId) ?? null : null,

@@ -58,13 +58,17 @@ import { MCP_APPS_INVOKE } from '../../desktop/src/shared/mcpApps.ts';
 import { createEventHub } from './events.mjs';
 import { configureHostOwner } from './agent/claude-auth.mjs';
 import { configureAppDataDir } from '../../desktop/src/main/userDataPath.ts';
+import { ownerScopedPath } from '../../desktop/src/main/ownerContext.ts';
+import { bindModelGroupSession } from '../../desktop/src/main/model-groups/sessionBindings.ts';
+import { writeAccountBindings } from '../../desktop/src/main/subscription-accounts/store.ts';
 import { beginAppSessionBoundary, commitVolatileAppSession } from '../../desktop/src/main/appSessionState.ts';
 import { getControllerPlatform } from '../../desktop/src/main/device-link/controllerPlatform.ts';
 import { getCurrentDbClientSnapshot, setCurrentDbClient, clearCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { messageToCamel } from '../../desktop/src/main/localDb/mapper.ts';
 import { startHostEventBridge } from '../../desktop/src/main/host-delegation.ts';
-import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, botDelegations, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns } from '../../desktop/src/main/localDb/schema.ts';
+import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, botDelegations, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns, agentInputQueueSnapshots } from '../../desktop/src/main/localDb/schema.ts';
+import { readHostDeviceName } from './platform/machine-status.ts';
 import { readHostSessionList, readHostSession } from './session-reads.ts';
 import { publishAgentEvent } from './agent/turn-executor.mjs';
 import { createHostContextRecoveryRollover } from './agent/context-recovery-assembly.ts';
@@ -130,7 +134,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   configureAppDataDir(profile);
   configureHostOwner({ userDataDir: profile, ownerId: 'test-headless-owner' });
   const sqlite = new Database(':memory:');
-  for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, botDelegations, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns]) {
+  for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, botDelegations, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns, agentInputQueueSnapshots]) {
     sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table)).map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
   }
   sqlite.exec(`CREATE TABLE im_bindings (target_session_id TEXT);
@@ -297,6 +301,8 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   let controlGeneration = 0;
   let controlPaused = false;
   let controlTurnRunning = true;
+  let beforeControlMetaRead;
+  let controlProviderGroupBound = false;
   let controlProfile = { agentKind: 'pi', agentDeviceId: null, model: 'fixture-model',
     providerId: null, effort: null, fastMode: false };
   const controlLive = {
@@ -310,6 +316,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     getQueueControlSnapshot: () => ({ pendingQueue: [...controlItems] }),
     getQueueInspection: () => controlItems.map((item, position) => ({ queuedMessageId: item.clientId, position,
       source: 'session', sourceLabel: null, enqueuedAtMs: null, content: item.text, consuming: false })),
+    getQueueInspectionIfRestored: () => controlCoordinator.getQueueInspection(),
     getAcceptedInputProvenance: () => null, isActiveInputOwnerContinuation: () => false,
     hasQueuedItemWhere: (_id, match) => controlItems.some(match),
     replaceQueuedMessage: (_id, clientId, next) => { const index = controlItems.findIndex(item => item.clientId === clientId);
@@ -356,10 +363,15 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     },
   };
   const control = createHostSessionControl({ input: controlInput, runtime: controlRuntime,
-    getMaker: () => ({ getSessionMeta: async id => ['task', 'worker-control'].includes(id) ? { ...controlProfile, permissionMode: 'ask' } : null,
+    getMaker: () => ({ getSessionMeta: async id => {
+      beforeControlMetaRead?.();
+      return ['task', 'worker-control', 'proxy-control'].includes(id) ? { ...controlProfile, permissionMode: 'ask' } : null;
+    },
       getSession: id => id === 'task' ? controlLive : null }),
     getLiveActivity: id => host?.getSessionActivitySnapshot(id) ?? null,
     isSelfDeviceId: id => id === 'host',
+    getKnownDeviceName: id => host?.getKnownDeviceName(id) ?? null,
+    readProviderGroupBinding: () => controlProviderGroupBound,
     assertLocalOrcaExecution: async () => {},
   });
   const piSubagentControls = [];
@@ -1376,17 +1388,87 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
         const workerWrite = await remote.setSessionRuntime({ deviceId: 'host', sessionId: 'worker-control',
           expectedGeneration: workerRead.runtime.runtimeGeneration, patch: { effort: 'high' } });
         assert.equal(workerWrite.ok, true, JSON.stringify(workerWrite));
+        assert.deepEqual(read.runtime.routeSource, {
+          kind: 'local', providerDeviceId: 'local', providerDeviceName: readHostDeviceName(), managedBy: null,
+        });
       });
 
-      await t.test('a held profile rejects v1 control before mutation', async () => {
+      // Integration on the existing live relay: the earlier v1 matrix exercised only
+      // an open write gate. Hold a profile with a durable queue, switch owner mid-call,
+      // or target a local-looking Worker with a remote execution row.
+      await t.test('a held profile serves v1 reads without restoring or writing the queue', async () => {
+        const item = { clientId: 'held-item', text: 'Saved queue input', persistedContent: 'Saved queue input',
+          createOpts: { agentKind: 'pi' }, chatMessage: { role: 'user', content: 'Saved queue input' } };
+        await db.drizzle.insert(agentInputQueueSnapshots).values({ sessionId: 'task', payload: JSON.stringify([item]), updatedAt: 1 }).run();
+        await writeAccountBindings(['task:task'], 'openai', 'default');
+        const previousProfile = controlProfile;
+        controlProfile = { ...controlProfile, providerId: 'openai' };
+        controlProviderGroupBound = true;
+        const modelBindings = ownerScopedPath('model-group-session-bindings.json');
+        assert.equal(bindModelGroupSession('task', { type: 'route', id: 'fixture-route' }, 'fixture-model'), true);
+        fs.renameSync(modelBindings, `${modelBindings}.bak`);
+        const sqliteChanges = () => sqlite.prepare('SELECT total_changes() AS count').get().count;
+        const beforeSql = sqliteChanges();
         const before = controlMutations.length;
         held = projectHold;
         try {
+          const runtime = await handoff([{ action: 'get-runtime', sessionId: 'task' }]);
+          assert.equal(runtime.result?.ok, true, JSON.stringify(runtime));
+          assert.equal(runtime.result.runtime.routeSource.accountId, 'default');
+          assert.equal(runtime.result.runtime.routeSource.managedBy, 'model-group', 'model group takes precedence');
+          assert.equal(fs.existsSync(modelBindings), false, 'the read does not restore the model binding file');
+          assert.equal(fs.existsSync(`${modelBindings}.bak`), true);
+          const queue = await handoff([{ action: 'list-queue', sessionId: 'task' }]);
+          assert.equal(queue.result?.ok, true, JSON.stringify(queue));
+          assert.deepEqual(queue.result.messages.map(({ queuedMessageId, content }) => [queuedMessageId, content]),
+            [['held-item', 'Saved queue input']]);
           const result = await handoff([{ action: 'control-session', sessionId: 'task', control: { action: 'pause' } }]);
           assert.equal(result.result?.ok, false, JSON.stringify(result));
           assert.equal(result.result.errorCode, 'TASK_ACTION_AUTHORIZATION_EXPIRED');
           assert.equal(controlMutations.length, before);
-        } finally { held = null; }
+          assert.equal(sqliteChanges(), beforeSql);
+        } finally {
+          held = null;
+          controlProfile = previousProfile;
+          controlProviderGroupBound = false;
+          await db.drizzle.delete(agentInputQueueSnapshots).where(eq(agentInputQueueSnapshots.sessionId, 'task')).run();
+        }
+      });
+
+      await t.test('a v1 runtime change admitted under an old owner cannot write after account switch', async () => {
+        const before = controlGeneration;
+        const storedEffort = () => sqlite.prepare('SELECT effort FROM sessions WHERE id = ?').get('worker-control').effort;
+        const beforeEffort = storedEffort();
+        beforeControlMetaRead = () => {
+          beforeControlMetaRead = undefined;
+          setCurrentDbClient(db, 'switched-owner');
+        };
+        try {
+          const reply = await handoff([{ action: 'set-runtime', sessionId: 'worker-control', patch: { effort: 'low' } }]);
+          assert.equal(reply.result?.errorCode, 'PRECONDITION_FAILED', JSON.stringify(reply));
+          assert.equal(controlGeneration, before);
+          assert.equal(storedEffort(), beforeEffort);
+        } finally {
+          beforeControlMetaRead = undefined;
+          setCurrentDbClient(db, 'test-headless-owner');
+        }
+      });
+
+      await t.test('a Worker proxy cannot accept v1 settings as a local execution task', async () => {
+        await db.drizzle.insert(sessions).values({ id: 'proxy-control', source: 'desktop', status: 'active',
+          orcaRole: 'worker', agentKind: 'pi', model: 'fixture-model', title: 'Worker proxy fixture',
+          workingDir: '/project', createdAt: 1, updatedAt: 1 }).run();
+        await db.drizzle.insert(orcaTeams).values({ id: 'proxy-control-team', leadSessionId: 'task', createdAt: 1, updatedAt: 1 }).run();
+        await db.drizzle.insert(orcaWorkers).values({ id: 'proxy-control-worker', teamId: 'proxy-control-team',
+          sessionId: 'proxy-control', executionDeviceId: 'another-device', remoteSessionId: 'actual-worker',
+          createdAt: 1, updatedAt: 1 }).run();
+        const before = controlGeneration;
+        const storedEffort = () => sqlite.prepare('SELECT effort FROM sessions WHERE id = ?').get('proxy-control').effort;
+        const beforeEffort = storedEffort();
+        const reply = await handoff([{ action: 'set-runtime', sessionId: 'proxy-control', patch: { effort: 'low' } }]);
+        assert.equal(reply.result?.errorCode, 'UNSUPPORTED_CAPABILITY', JSON.stringify(reply));
+        assert.equal(controlGeneration, before);
+        assert.equal(storedEffort(), beforeEffort);
       });
 
       await t.test('a lost v1 write reply remains unknown and never replays', async () => {
