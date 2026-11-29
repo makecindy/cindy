@@ -1,8 +1,8 @@
-import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 const require = createRequire(import.meta.url);
@@ -50,6 +50,25 @@ afterEach(() => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// 在进程内读出 Expo 模板归档里的 Android 清单:默认单测不启动外部程序(如 tar)。
+// 模板是 gzip 压缩的 tar,每个条目是 512 字节的头部加按 512 字节对齐的内容。
+function readExpoTemplateManifest() {
+  const tar = gunzipSync(
+    readFileSync(resolve(dirname(require.resolve('expo/package.json')), 'template.tgz')),
+  );
+  for (let offset = 0; offset + 512 <= tar.length; ) {
+    const header = tar.subarray(offset, offset + 512);
+    const name = header.subarray(0, 100).toString('utf8').replace(/\0[\s\S]*$/, '');
+    if (!name) break;
+    const size = Number.parseInt(header.subarray(124, 136).toString('utf8').trim(), 8) || 0;
+    if (name === 'package/android/app/src/main/AndroidManifest.xml') {
+      return tar.subarray(offset + 512, offset + 512 + size).toString('utf8');
+    }
+    offset += 512 + Math.ceil(size / 512) * 512;
+  }
+  throw new Error('AndroidManifest.xml not found in the Expo template archive');
+}
 
 describe('mobile native app config', () => {
   // Unit: OS permission sheets bypass i18next. Resolve the real Expo config
@@ -674,15 +693,7 @@ describe('mobile native app config', () => {
         format: (xml: unknown) => string;
       };
     };
-    const template = execFileSync(
-      'tar',
-      [
-        '-xOf',
-        resolve(dirname(require.resolve('expo/package.json')), 'template.tgz'),
-        'package/android/app/src/main/AndroidManifest.xml',
-      ],
-      { encoding: 'utf8' },
-    );
+    const template = readExpoTemplateManifest();
     const buildConfig = require(resolve(process.cwd(), 'app.config.js'));
     // 插件必须真的登记进配置,否则 prebuild 不会执行它。
     expect(buildConfig().plugins).toContain(
