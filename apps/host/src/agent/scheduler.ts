@@ -86,6 +86,7 @@ function scheduleUnavailableMessage(schedule: Schedule): string | undefined {
 /** The Node composition of the same scheduler, SQLite storage, runner and invoke handlers as Desktop. */
 export function createHostScheduler(ports: HostSchedulerPorts) {
   let stopping = true;
+  const importingCompanionAutomation = new AsyncLocalStorage<boolean>();
   const fireProviders = new AsyncLocalStorage<{ views?: Promise<ProviderView[]> }>();
   const listProvidersForFire = () => {
     const scope = fireProviders.getStore();
@@ -253,7 +254,10 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
       if (fireProviders.getStore()) {
         if (stopping) throwIpcError('PRECONDITION_FAILED', 'Host scheduler is not ready');
         if (ports.profileHold()) throw new ProfileHeldBeforeSession();
-      } else assertActive();
+      } else {
+        assertActive();
+        if (schedule.source === 'project' && importingCompanionAutomation.getStore() === true) return;
+      }
       // Existing controllers recognize INVALID_PARAMS as a denial before writing.
       const message = scheduleUnavailableMessage(schedule);
       if (message) throwIpcError('INVALID_PARAMS', message);
@@ -268,7 +272,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
       };
     },
     dialogueWorkspaceRoots: () => dialogueWorkspaceRoots(),
-    projectAutomations: false,
+    projectAutomations: 'explicit',
     touchUserSendInDb: ports.touchUserSendInDb,
     onStarted(scheduler) {
       const assertOwner = captureScheduledOwnerGuard();
@@ -344,6 +348,27 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
 
   return {
     operations,
+    supportsProjectAutomation(): boolean { return false; },
+    companionAutomationLoader() {
+      const loader = host.getProjectAutomationLoader();
+      return {
+        loadProjectSchedules: loader.loadProjectSchedules.bind(loader),
+        // Preserve moved teammate project definitions and pause state. The regular
+        // Host scheduler's admission still governs running and RPC edits.
+        upsertSchedule: (...args: Parameters<typeof loader.upsertSchedule>) =>
+          importingCompanionAutomation.run(true, () => loader.upsertSchedule(...args)),
+        removeSchedule: (...args: Parameters<typeof loader.removeSchedule>) =>
+          importingCompanionAutomation.run(true, () => loader.removeSchedule(...args)),
+      };
+    },
+    companionAutomationScheduler() {
+      const scheduler = getScheduler();
+      return {
+        list: scheduler.list.bind(scheduler),
+        pause: (id: string) => importingCompanionAutomation.run(true, () => scheduler.pause(id)),
+        resume: (id: string) => importingCompanionAutomation.run(true, () => scheduler.resume(id)),
+      };
+    },
     mcp: { getScheduler, listModels, supportsScheduleDesktopNotification } satisfies
       Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification'>,
     resumeInterruptedScheduleRun(sessionId: string, enqueuePrompt: Parameters<typeof host.resumeInterruptedScheduleRun>[1]) {
