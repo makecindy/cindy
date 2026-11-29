@@ -154,7 +154,7 @@ interface ComputerRowModel {
   current: boolean;
   online: boolean;
   unread?: boolean;
-  /** An older Cindy: still selectable, labelled so the owner knows the teammate runs there the older way. */
+  /** Selectable target where project rules and automations do not apply. */
   outdated?: boolean;
   /**
    * Taking the companion over here although its home's state could not be confirmed: named as
@@ -183,9 +183,9 @@ function ComputerRows({ rows }: { rows: ComputerRowModel[] }) {
       title={row.force ? t('bots.cloud.forceHere') : row.name}
       muted={!row.current && !row.online}
       danger={row.force}
-      meta={row.force || row.unconfirmed ? undefined : row.current ? t('bots.glance.runningHere') : row.outdated ? t('bots.cloud.targetOutdatedMeta')
+      meta={row.force || row.unconfirmed ? undefined : row.current ? t('bots.glance.runningHere') : row.outdated ? t('bots.cloud.projectUnavailableMeta')
         : row.online ? t('bots.glance.online') : t('bots.glance.offline')}
-      inlineMeta
+      inlineMeta={!row.outdated}
       trailing={
         row.current ? (
           <Check size={14} className="text-[var(--text-primary)]" aria-label={t('bots.glance.current')} />

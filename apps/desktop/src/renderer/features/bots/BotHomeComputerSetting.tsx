@@ -47,7 +47,7 @@ const SWITCH_ERROR_KEYS: Record<CompanionCloudFailureCode, string> = {
   BUSY: 'bots.cloud.transferBusy',
   HOME_OUTDATED: 'bots.cloud.homeOutdated',
   PAUSED: 'bots.cloud.resumeToMove',
-  TARGET_OUTDATED: 'bots.cloud.targetOutdated',
+  TARGET_OUTDATED: 'bots.cloud.projectMoveRefused',
   SKILL_TARGET_OUTDATED: 'bots.cloud.skillTargetOutdated',
   PROFILE_SNAPSHOT_MISSING: 'bots.cloud.missingProfileFailed',
   // Answered with the force-take-over dialog instead (`forceTarget`); kept for completeness.
@@ -316,10 +316,9 @@ function HomeMenuItems({ bot, state }: { bot: CompanionHomeBot; state: HomeSwitc
     <>
       {choices.targets.map((target) => (
         <DropdownMenuItem key={target.deviceId} onSelect={() => { state.setError(null); state.setPending(target); }}>
-          <span className="min-w-0 truncate">
+          <span className={target.outdated ? 'min-w-0 whitespace-normal break-words' : 'min-w-0 truncate'}>
             {target.isSelf ? t('bots.cloud.switchHere')
-              // An older Cindy: it can take the teammate, which then runs there the older way.
-              : t(target.outdated ? 'bots.cloud.targetOutdatedItem' : 'bots.cloud.switchTo', { device: state.targetName(target) })}
+              : t(target.outdated ? 'bots.cloud.projectUnavailableItem' : 'bots.cloud.switchTo', { device: state.targetName(target) })}
           </span>
         </DropdownMenuItem>
       ))}
@@ -387,10 +386,9 @@ export function HomeSwitchConfirm({ bot, state }: { bot: CompanionHomeBot; state
       onOpenChange={(open) => { if (!open && !state.inFlight.current) state.setPending(null); }}
       title={t('bots.cloud.switchTitle', { name: bot.name, device })}
       description={t('bots.cloud.switchDescription', { name: bot.name, device })}
-      // An older Cindy there: say what the teammate keeps and what does not apply.
       content={state.pending?.outdated || checkingNote(false) ? (
         <div className="space-y-2">
-          {state.pending?.outdated ? <p className="text-base text-[var(--confirm-desc)]">{t('bots.cloud.olderTargetNote', { name: bot.name, device })}</p> : null}
+          {state.pending?.outdated ? <p className="text-base text-[var(--confirm-desc)]">{t('bots.cloud.projectUnavailableNote', { device })}</p> : null}
           {checkingNote(false)}
         </div>
       ) : undefined}
