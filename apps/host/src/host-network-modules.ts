@@ -83,6 +83,11 @@ export const HOST_NETWORK_MODULES: Readonly<Record<string, { uses: readonly stri
   'packages/browser-control-runtime/src/shim/_local/ports.ts': { uses: ['imports net', 'network API calls ×1'], route: 'loopback', reason: 'Takes free local ports' },
   'packages/browser-control-runtime/src/shim/ssrf-runtime.ts': { uses: ['fetch ×1', 'imports undici', 'network API calls ×2'], route: 'loopback', reason: 'The guarded fetch of the control client and DevTools helper, which target loopback control planes' },
   'packages/embedding-client/src/client.ts': { uses: ['fetch ×1'], route: 'no-connection', reason: 'The shared embedding implementation is imported; only the desktop starts the embedding host and supplies its outbound fetch' },
+  'packages/lizi-im/src/bluebubbles/api.ts': { uses: ['fetch ×1'], route: 'no-connection', reason: 'Loaded by the IM package barrel, but only Telegram starts on the Host.' },
+  'packages/lizi-im/src/dingtalk/api.ts': { uses: ['fetch ×1'], route: 'no-connection', reason: 'Loaded by the IM package barrel, but only Telegram starts on the Host.' },
+  'packages/lizi-im/src/discord/index.ts': { uses: ['fetch ×1'], route: 'no-connection', reason: 'Loaded by the IM package barrel, but only Telegram starts on the Host.' },
+  'packages/lizi-im/src/localWebhook.ts': { uses: ['imports http', 'imports net', 'network API calls ×5'], route: 'no-connection', reason: 'Loaded by the IM package barrel. The Host does not instantiate the IM LocalWebhookReceiver.' },
+  'packages/lizi-im/src/telegram/api.ts': { uses: ['fetch ×2'], route: 'injected', reason: 'telegram.ts supplies hostOutbound for Bot API calls and downloads with redirects refused; only desktop and legacy fixture clients take the global fetch defaults.' },
   'packages/responses-anthropic-bridge/src/handler.ts': { uses: ['fetch ×1'], route: 'injected', reason: 'Global fetch only as the default of fetchImpl; the Host\'s bridges pass outboundFetch' },
   'packages/responses-chat-bridge/src/handler.ts': { uses: ['fetch ×1'], route: 'injected', reason: 'Global fetch only as the default of fetchImpl; anthropicCompatProxyHostCore.ts passes outboundFetch (hostOutbound on the Host)' },
 };

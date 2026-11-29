@@ -13,7 +13,7 @@ import type { CompanionProjectIo } from './project.js';
 import { backupTeammateProject, teammateStoreMemoryDirs } from './projectHostCore.js';
 import { botProfileVersions, botProfiles, botSessionLinks, messages, sessions } from '../localDb/schema.js';
 import { sessionCanRead } from '../cindy-media/ledger.js';
-import { taskImageRoots } from '../cindy-media/taskImageRoots.js';
+import { taskImageRoots } from '../cindy-media/taskImageDeliveryCore.js';
 import { inferBotTemplatePresetId } from '../../shared/botTemplatePreset.js';
 import { resolveBotCanonicalSession } from '../maker-ipc/botCanonicalSessionRegistry.js';
 import { botProfileDir, readBotProfileFolder, writeBotProfileFolder } from '../maker-ipc/botProfileFolder.js';

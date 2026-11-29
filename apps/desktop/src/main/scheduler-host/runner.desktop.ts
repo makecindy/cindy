@@ -1,4 +1,4 @@
-import { terminalErrorText } from '../im/shared/turnRetryNotice.desktop.js';
+import { terminalErrorText } from '../im/shared/turnRetryNotice.js';
 import { t } from '../i18n.desktop.js';
 import { shouldApplyExclusiveProviderRerouteLive } from '../maker-host/model-route-guard-live.js';
 import { createMessage, rewindPersistedUserMessageAfterClear } from '../localDb/ipc/messages.js';

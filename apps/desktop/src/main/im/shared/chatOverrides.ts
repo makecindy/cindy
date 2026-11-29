@@ -12,13 +12,13 @@
  * 「项目与模型」的项目名表与解析经 `imProjectPorts` 取用（装配时由 bootstrap 接上）。
  */
 
+import { readImDefaults as readImDefaultSettings } from './runtimePorts.js';
 import type { PermissionMode } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
 
 import type { ImChatRoute, ImChatSettingsChannel } from '../../../shared/imChatSettings.js';
 import { normalizeWorkingDirForStorage } from '../../../shared/workingDir.js';
 import { createLogger } from '../../logger.js';
-import { readImDefaultSettings } from '../defaultSettingsStore.js';
 import { imChatIdOfLane } from './chatLanes.js';
 import { readImChatSettings } from './chatSettingsStore.js';
 import {

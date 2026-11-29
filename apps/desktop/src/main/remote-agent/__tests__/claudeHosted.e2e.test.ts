@@ -63,7 +63,7 @@ import { startRemoteAgentSession } from '../controller/startRemote';
 import { createRemoteAgentHost } from '../host/runHost';
 import { hostedStartOptions } from '../host/service';
 import { MakerScheduleRunner, type SchedulerRunnerRuntime } from '../../scheduler-host/runner';
-import { terminalErrorText } from '../../im/shared/turnRetryNotice.desktop.js';
+import { terminalErrorText } from '../../im/shared/turnRetryNotice.js';
 import { createSchedulerQueueBridge, type SchedulerQueueBridge } from '../../maker-ipc/schedulerQueueBridge';
 import { createQueuedAcceptedCallbacks } from '../../maker-ipc/queuedAcceptedCallbacks';
 import { MAKER_INVOKE } from '../../maker-ipc/channels';

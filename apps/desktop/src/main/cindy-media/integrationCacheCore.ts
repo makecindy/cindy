@@ -60,11 +60,10 @@ export interface IntegrationCacheWrite extends IntegrationCacheHit {
   rollbackRef(): Promise<void>;
 }
 
-export function createIntegrationCache(ports: {
-  blobStore: Pick<ReturnType<typeof createBlobStore>, 'resolveHashRef' | 'blobUrl' | 'supportedMime'>;
+export function createIntegrationCache({ blobStore, ingestMedia }: {
+  blobStore: Pick<ReturnType<typeof createBlobStore>, 'resolveHashRef' | 'blobUrl'>;
   ingestMedia: ReturnType<typeof createMediaIngest>['ingestMedia'];
 }) {
-  const { blobStore, ingestMedia } = ports;
   /** 查缓存:命中返回文件坐标并刷 LRU 时间;未登记 / 文件缺失(坏账)返回 null。 */
   async function integrationCacheGet(
     cacheKey: string,
@@ -153,7 +152,5 @@ export function createIntegrationCache(ports: {
       },
     };
   }
-
-
-  return { integrationCacheGet, integrationCachePut, supportedMime: blobStore.supportedMime };
+  return { integrationCacheGet, integrationCachePut };
 }
