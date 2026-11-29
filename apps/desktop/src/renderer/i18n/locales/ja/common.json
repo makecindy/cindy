@@ -1983,7 +1983,7 @@
         "unlockButton": "アンロック",
         "unlockTip": "この鍵を ssh-agent にロードして、以降の SSH 接続で passphrase 入力を不要にします。",
         "unlockTitle": "{{name}} をアンロック",
-        "unlockHint": "passphrase を入力すると `ssh-add` に渡して agent にロードします。{{appName}} 側は使用後すぐに破棄します。",
+        "unlockHint": "passphrase を入力すると `ssh-add` に渡して agent にロードします。渡した後はすぐに破棄します。",
         "unlockSubmit": "アンロック",
         "generateTitle": "新しい SSH 鍵を生成",
         "nameLabel": "名前(省略可)",
@@ -15333,7 +15333,7 @@
           },
           "auto": {
             "label": "自動レビュー",
-            "description": "確認が必要な操作は Agent が判断します。要求された権限はあなたが確認します。"
+            "description": "Agent が確認要否を判断し、要求された権限は AI モデルが承認します。必要に応じてあなたが確認します。"
           },
           "plan": {
             "label": "計画モード",
@@ -23813,6 +23813,8 @@
     "verifyAccountAria": "ブラウザで {{name}} を確認",
     "verifyAccountDetail": "このアカウントを使うには、サービス側がブラウザでの確認を求めています。確認して Cindy に戻るとクォータが表示されます。",
     "loginIdentityMismatch": "選択したアカウントとは別のアカウントにログインしました。もう一度ログインし、この行に表示されているアカウントを選択してください。",
+    "loginSignedInAs": "ログインアカウントが異なります · 現在は {{identity}}",
+    "loginSignedInElsewhere": "コマンドラインがまだ別のアカウントでログインしているため、再ログインしても切り替わりません。先にコマンドラインでログアウトしてから「再ログイン」を選んでください。個別に追加したアカウントは、削除してから追加し直してください。",
     "unassigned": "アカウント未割り当て",
     "boundUnavailable": "アカウントを利用できません",
     "providerManagedAuth": "現在の Codex プロバイダーでは ChatGPT アカウント情報を取得できません。プロバイダーの追加時に「$t(subscriptionAccounts.signIn.anotherAccount)」を選ぶと、別のフォルダーを使用できます。",

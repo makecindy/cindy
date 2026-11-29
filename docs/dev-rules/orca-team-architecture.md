@@ -12,6 +12,7 @@
 > `apps/desktop/src/renderer/features/cc-agent/**/*{Orca,orca}*`、
 > `apps/desktop/src/renderer/features/right-sidebar/plugins/orca-workers/**`、
 > `apps/desktop/src/shared/orca*`、`apps/mobile/src/session/*{Orca,orca}*`、
+> `apps/host/src/agent/orca*`、
 > `packages/orca-workflow/**`、`packages/lizi-mcps/src/orca/**`、
 > `packages/lizi-mcps/src/xdt-helper/*worker*`、`packages/{maker-shared,device-link}/src/orca*`
 
@@ -42,7 +43,7 @@
 
 ### 目标与边界
 
-Orca 是 Cindy Desktop 内的多 agent 协同能力：一个 **Lead session** 负责拆任务、派活、验收与汇总，多个 **Worker session** 负责并行或串行执行。Worker 是完整会话，不是一次性 subagent；它有自己的模型、effort、工具调用流、上下文与可见历史。
+Orca 是 Cindy 的多 Agent 协同能力。一个 **Lead session** 负责拆任务、派活、验收与汇总，多个 **Worker session** 负责并行或串行执行。每个 Worker 都是完整会话，有自己的模型、effort、工具调用流、上下文与可见历史。
 
 当前已经实现的能力：
 
@@ -77,6 +78,25 @@ per-host 转发槽位。实际可用性仍受协同开关与桥接状态约束�
 - Worker 创建：[orcaWorkerCreationService.ts](../../apps/desktop/src/main/maker-ipc/orcaWorkerCreationService.ts)；
   [对应测试](../../apps/desktop/src/main/maker-ipc/__tests__/orcaWorkerCreationService.test.ts)中的
   `allows Pi workers for a remote lead` 验证 Pi Worker 继承远端主机、工作目录与 Worker 角色。
+
+### 云端 Cindy 上的本机协同
+
+桌面和手机经现有 Device Link 控制云端 Cindy。权威服务、Lead、Worker、任务资料和派活队列都在云端这台电脑。Node 入口
+`apps/host/src/agent/orca.ts` 装配桌面共用的生命周期、Worker 创建、团队和派活服务。控制端沿用原 IPC
+handler，Agent 沿用 `cindy_orca` 与 Worker 回报桥。Worker 的目录在云端解析，图片按云端可读附件校验。
+模型组解析后核对运行位置，ACP 模型按本机引擎目录校验。跨电脑 Worker 的入站与出站各自有独立的能力协商，
+当前云端只开放本机成员。
+
+Worker 权限偏好由云端在当前账号下存储。Lead 主动将偏好从 Auto 提升到 Full access 时，沿用
+`start_team` 的显式授权。至少一个已订阅该任务的同账号控制端在线时，确认通过现有任务交互通道投递。
+没有这样的控制端、被拒绝、超时或任务结束时，确认失败，保留原权限与团队状态。
+
+服务停止时拒绝新派活，已开始的回合按云端已有的中断规则处理。队列快照保留已接收但尚未发送的回报。
+重启后，云端在运行时就绪时主动扫描有待发回报的队列。桌面占用同一资料期间暂停派发，占用解除并重建输入运行时后重新扫描。
+无需控制端打开任务才恢复。恢复只接收仍有有效团队与成员关系、前次未触达发送边界的回报，并在发送前复核归属。
+用户显式停止任务会暂停自动回报。Worker 归档保留会话历史以及仍在磁盘上的工作目录。
+本地回环覆盖桌面、手机控制端及真实 SQLite 快照，见
+[`orca.test.mjs`](../../apps/host/src/agent/orca.test.mjs)。
 
 ### 核心概念与数据模型
 

@@ -114,6 +114,46 @@ describe('resolveFreshSourceBranch', () => {
     expect(res.fetched).toBe(true);
   });
 
+  it('fetch 成功但远端默认分支没有新提交、本地默认分支已领先 → 以本地默认分支为基底', async () => {
+    mocks.impl = (args) => {
+      const key = args.join(' ');
+      if (key === 'remote get-url origin') return 'git@github.com:me/repo.git';
+      if (key === 'ls-remote --symref origin HEAD') return 'ref: refs/heads/main\tHEAD\nabc123\tHEAD';
+      // fetch 成功并不代表远端有新提交：远端 main 停在 abc123，本地 main 还有未推送提交。
+      if (key === 'fetch --quiet origin +refs/heads/main:refs/remotes/origin/main') return '';
+      if (key === 'rev-parse --verify refs/remotes/origin/main') return 'abc123';
+      if (key === 'symbolic-ref --quiet --short HEAD') return 'main';
+      if (key === 'rev-parse --verify refs/heads/main^{commit}') return 'def456';
+      if (key === 'rev-parse --verify refs/remotes/origin/main^{commit}') return 'abc123';
+      if (key === 'merge-base --is-ancestor abc123 def456') return '';
+      return undefined;
+    };
+    const res = await resolveFreshSourceBranch(REPO, 'main');
+    // 回归：用 origin/main 切出的工作区会静默丢掉本地 main 上未推送的提交。
+    expect(res).toEqual({
+      sourceBranch: 'refs/heads/main',
+      fetched: true,
+    });
+  });
+
+  it('fetch 成功且本地默认分支未领先（落后/分叉）→ 仍用刚 fetch 的远端 ref', async () => {
+    mocks.impl = (args) => {
+      const key = args.join(' ');
+      if (key === 'remote get-url origin') return 'git@github.com:me/repo.git';
+      if (key === 'ls-remote --symref origin HEAD') return 'ref: refs/heads/main\tHEAD\nabc123\tHEAD';
+      if (key === 'fetch --quiet origin +refs/heads/main:refs/remotes/origin/main') return '';
+      if (key === 'rev-parse --verify refs/remotes/origin/main') return 'abc123';
+      // merge-base --is-ancestor 失败 = 非祖先：本地 main 落后或与远端分叉。
+      return undefined;
+    };
+    const res = await resolveFreshSourceBranch(REPO, 'main');
+    expect(res).toEqual({
+      sourceBranch: 'refs/remotes/origin/main',
+      fetched: true,
+      reason: undefined,
+    });
+  });
+
   it('fetch 失败但本地已有远端 ref 且 fallback 未领先 → 退用 stale ref', async () => {
     mocks.impl = (args) => {
       const key = args.join(' ');

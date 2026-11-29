@@ -17,7 +17,9 @@
  *   4. fetch 成功且当前本地默认分支严格领先远端时保留本地提交,否则用远端 ref;
  *      fetch 未成功时先比较
  *      提交祖先关系,该 ref 已落后于 fallback(本地分支领先,如有未推送提交)则保留
- *      fallback,保证回退基底永远不比旧行为更旧;无该 ref 时回退 fallback。
+ *      fallback,保证回退基底永远不比旧行为更旧;无该 ref 时回退 fallback。fetch 成功
+ *      也不等于远端有新提交:主仓正好检出默认分支、且它严格领先刚 fetch 的远端 ref
+ *      (本地有未推送提交)时同样保留 fallback,否则会用更旧的远端 ref 静默绕过这些提交。
  */
 import { gitExec, KILL_CLEANUP_BUDGET_MS, type GitExecOpts } from './gitExec';
 import { createLogger } from '../logger';
@@ -46,7 +48,7 @@ export interface FreshSourceResolution {
   sourceBranch: string;
   /** true = 成功刷新远端默认分支。 */
   fetched: boolean;
-  /** 非 fetched 时的原因,用于日志/排障。 */
+  /** 基底来源说明,用于日志/排障:非 fetched 时的回退原因,或 fetched 但取自本地默认分支。 */
   reason?: string;
 }
 

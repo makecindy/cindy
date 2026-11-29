@@ -185,6 +185,11 @@ export interface SubscriptionAccountView extends Omit<SubscriptionAccountConfig,
     | 'verification-required';
   /** https page that finishes `verification-required`; opened only by an explicit click. */
   verificationUrl?: string;
+  /**
+   * 2026-11-29, plugin engines: with `account-mismatch`, the account the CLI is signed in as now;
+   * `identity` then stays the account this row stands for. Older hosts omit it.
+   */
+  signedInIdentity?: string;
   running: number;
   usage?: SubscriptionAccountUsage;
 }
