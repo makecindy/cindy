@@ -9,6 +9,7 @@ import {
   type ProviderMediaModel,
 } from '@cindy/model-providers';
 import {
+  CINDY_REALTIME_MODEL_ID,
   isOpenAiConversationalRealtimeModel,
   officialRealtimeProtocol,
   realtimeSystemVoices,
@@ -62,13 +63,40 @@ function bindings(deps: SpeechCatalogDeps, selection?: RealtimeRoute) {
       if (!deps.gatewayAllowed) continue;
       const connection = deps.gatewayConnection();
       const base = apiBase(connection.baseUrl);
-      if (!connection.apiKey || !base) continue;
+      const apiKey = connection.apiKey.trim();
+      if (!apiKey || !base) continue;
       // Server credentials carry the deployment base shared by chat/media.
       // Version only Gateway Realtime; BYOK keeps its explicitly configured API prefix.
       const trimmedPath = base.pathname.replace(/\/+$/, '');
       base.pathname = trimmedPath.endsWith('/v1') ? trimmedPath : `${trimmedPath}/v1`;
+      const addGatewayBinding = (id: string, name: string, pickerVisible: boolean) => {
+        if (selection && (selection.agent !== undefined || selection.modelId !== id)) return;
+        result.push({
+          model: {
+            id,
+            name,
+            providerId: 'xd',
+            providerName: provider.name,
+            protocol: 'openai-realtime',
+            protocolLocked: true,
+            pickerVisible,
+          },
+          connection: {
+            url: realtimeSocketUrl(base, id, 'openai-realtime'),
+            headers: realtimeHeaders(apiKey),
+            protocol: 'openai-realtime',
+          },
+        });
+      };
+      // Dedicated hidden Gateway alias (like cindy/auto-review): filtered out of
+      // /api/model-access/models, so expose it directly whenever Gateway access
+      // is active and neither Cindy AI nor this model is disabled.
+      if (!deps.disabled('xd', CINDY_REALTIME_MODEL_ID)) {
+        addGatewayBinding(CINDY_REALTIME_MODEL_ID, 'Cindy Realtime', true);
+      }
       for (const media of provider.audioModels ?? []) {
         if (
+          media.id === CINDY_REALTIME_MODEL_ID ||
           media.mode !== 'realtime' ||
           media.disabled ||
           deps.disabled('xd', media.id) ||
@@ -88,24 +116,7 @@ function bindings(deps: SpeechCatalogDeps, selection?: RealtimeRoute) {
         // or known OpenAI conversational realtime IDs.
         if (declared !== 'openai-realtime' && !isOpenAiConversationalRealtimeModel(media.id, true))
           continue;
-        if (selection && (selection.agent !== undefined || selection.modelId !== media.id))
-          continue;
-        result.push({
-          model: {
-            id: media.id,
-            name: media.name,
-            providerId: 'xd',
-            providerName: provider.name,
-            protocol: 'openai-realtime',
-            protocolLocked: true,
-            pickerVisible: isModelVisible(undefined, media.defaultEnabled),
-          },
-          connection: {
-            url: realtimeSocketUrl(base, media.id, 'openai-realtime'),
-            headers: realtimeHeaders(connection.apiKey),
-            protocol: 'openai-realtime',
-          },
-        });
+        addGatewayBinding(media.id, media.name, isModelVisible(undefined, media.defaultEnabled));
       }
       continue;
     }

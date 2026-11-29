@@ -15517,7 +15517,7 @@
           },
           "auto": {
             "label": "Revue auto",
-            "description": "L’Agent décide de ce qui nécessite une confirmation ; vous confirmez les demandes qu’il fait."
+            "description": "L’Agent décide de ce qui nécessite une vérification et un modèle d’IA approuve ses demandes d’autorisation ; vous confirmez si nécessaire."
           },
           "plan": {
             "label": "Mode plan",
@@ -17703,6 +17703,7 @@
       "limited": "Le compte avec abonnement utilisé par cette tâche a atteint sa limite d’utilisation. Attendez sa réinitialisation ou choisissez une autre source de modèles.",
       "limitedUntil": "Le compte avec abonnement utilisé par cette tâche a atteint sa limite d’utilisation. Réinitialisation prévue : {{resetAt}}. Attendez cette date ou choisissez une autre source de modèles.",
       "loginRequired": "Le compte avec abonnement utilisé par cette tâche nécessite une nouvelle connexion. Reconnectez-vous sur l’ordinateur qui exécute la tâche, puis réessayez.",
+      "verificationRequired": "Le compte Google utilisé par cette tâche doit être validé. Connectez-vous à Google avec ce compte dans un navigateur, terminez la validation, puis réessayez. Vous pouvez aussi passer à un autre compte dans les réglages du fournisseur de modèles.",
       "signingIn": "La connexion au compte avec abonnement utilisé par cette tâche est en cours. Réessayez une fois la connexion terminée.",
       "unavailable": "Le compte avec abonnement affecté à cette tâche ne peut pas être utilisé pour cette demande. Vérifiez le compte dans les paramètres du fournisseur de modèles sur l’ordinateur d’exécution, ou choisissez une autre source de modèles.",
       "legacy": "Le compte avec abonnement affecté à cette tâche est indisponible. Vérifiez sa connexion et son utilisation sur l’ordinateur d’exécution, ou choisissez une autre source de modèles. Le compte n’est pas changé automatiquement."
@@ -24152,6 +24153,8 @@
     "verifyAccountAria": "Vérifier {{name}} dans le navigateur",
     "verifyAccountDetail": "Le service demande de vérifier ce compte dans votre navigateur avant de l’utiliser. Son quota s’affiche une fois la vérification terminée.",
     "loginIdentityMismatch": "Vous avez utilisé un autre compte. Reconnectez-vous avec le compte affiché sur cette ligne.",
+    "loginSignedInAs": "Le compte ne correspond pas · actuellement {{identity}}",
+    "loginSignedInElsewhere": "La ligne de commande est toujours connectée à un autre compte : se reconnecter ne le changera pas. Déconnectez-vous d’abord dans la ligne de commande, puis choisissez Se reconnecter. Pour un compte ajouté séparément, retirez-le puis ajoutez-le à nouveau.",
     "unassigned": "Compte non attribué",
     "boundUnavailable": "Compte indisponible",
     "providerManagedAuth": "Le fournisseur actuel de Codex ne permet pas de consulter le compte ChatGPT. Lors de l’ajout du fournisseur, choisissez « $t(subscriptionAccounts.signIn.anotherAccount) » pour utiliser un dossier séparé.",

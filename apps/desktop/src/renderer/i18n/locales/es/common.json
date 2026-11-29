@@ -15517,7 +15517,7 @@
           },
           "auto": {
             "label": "Revisión automática",
-            "description": "El agente decide qué necesita confirmación; tú confirmas las solicitudes que haga."
+            "description": "El agente decide qué requiere revisión y un modelo de IA aprueba sus solicitudes de permiso; tú confirmas cuando es necesario."
           },
           "plan": {
             "label": "Modo de plan",
@@ -17703,6 +17703,7 @@
       "limited": "La cuenta de suscripción de esta tarea ha alcanzado su límite de uso. Espera a que se restablezca o elige otra fuente de modelos.",
       "limitedUntil": "La cuenta de suscripción de esta tarea ha alcanzado su límite de uso. Restablecimiento previsto: {{resetAt}}. Espera hasta entonces o elige otra fuente de modelos.",
       "loginRequired": "La cuenta de suscripción de esta tarea requiere iniciar sesión de nuevo. Hazlo en el ordenador que ejecuta la tarea y vuelve a intentarlo.",
+      "verificationRequired": "La cuenta de Google de esta tarea necesita verificación. Inicia sesión con esa cuenta en Google desde un navegador, completa la verificación y vuelve a intentarlo. También puedes cambiar a otra cuenta en los ajustes del proveedor de modelos.",
       "signingIn": "Se está iniciando sesión en la cuenta de suscripción de esta tarea. Vuelve a intentarlo cuando termine.",
       "unavailable": "La cuenta de suscripción asignada a esta tarea no se puede usar para esta solicitud. Revisa la cuenta en los ajustes del proveedor de modelos del ordenador que ejecuta la tarea o elige otra fuente de modelos.",
       "legacy": "La cuenta de suscripción asignada a esta tarea no está disponible. Revisa el inicio de sesión y el uso en el ordenador que ejecuta la tarea o elige otra fuente de modelos. La cuenta no cambia automáticamente."
@@ -24152,6 +24153,8 @@
     "verifyAccountAria": "Verificar {{name}} en el navegador",
     "verifyAccountDetail": "El servicio pide verificar esta cuenta en el navegador antes de usarla. Su cuota aparecerá cuando termines y vuelvas.",
     "loginIdentityMismatch": "Has iniciado sesión en otra cuenta. Vuelve a iniciar sesión y elige la cuenta que aparece en esta fila.",
+    "loginSignedInAs": "La cuenta no coincide · ahora {{identity}}",
+    "loginSignedInElsewhere": "La línea de comandos sigue con la sesión iniciada en otra cuenta, así que volver a iniciar sesión no la cambiará. Cierra primero la sesión en la línea de comandos y luego elige Iniciar sesión nuevamente. Si añadiste la cuenta por separado, quítala y vuelve a añadirla.",
     "unassigned": "Cuenta sin asignar",
     "boundUnavailable": "Cuenta no disponible",
     "providerManagedAuth": "El proveedor actual de Codex no permite consultar la cuenta de ChatGPT. Al añadir el proveedor, elige «$t(subscriptionAccounts.signIn.anotherAccount)» para usar una carpeta independiente.",

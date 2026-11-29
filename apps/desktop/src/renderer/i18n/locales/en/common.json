@@ -15392,7 +15392,7 @@
           },
           "auto": {
             "label": "Auto-review",
-            "description": "The agent decides what needs confirmation; you confirm the requests it makes."
+            "description": "The agent decides what needs review, and an AI model approves its permission requests; you confirm when needed."
           },
           "plan": {
             "label": "Plan mode",
@@ -17533,6 +17533,7 @@
       "limited": "The subscription account used by this task has reached its usage limit. Wait for the limit to reset or choose another model source.",
       "limitedUntil": "The subscription account used by this task has reached its usage limit. Expected reset: {{resetAt}}. Wait until then or choose another model source.",
       "loginRequired": "The subscription account used by this task needs sign-in. Sign in again on the computer running the task, then retry.",
+      "verificationRequired": "The Google account used by this task needs verification. Open Google in a browser, sign in with that account and complete the verification, then retry. You can also switch to another account in the model provider settings.",
       "signingIn": "The subscription account used by this task is signing in. Retry after sign-in finishes.",
       "unavailable": "The subscription account assigned to this task is unavailable for this request. Check the account in model provider settings on the computer running the task, or choose another model source.",
       "legacy": "The subscription account assigned to this task is unavailable. Check its sign-in and usage status on the computer running the task, or choose another model source. This task does not switch accounts automatically."
@@ -23913,6 +23914,8 @@
     "verifyAccountAria": "Verify {{name}} in the browser",
     "verifyAccountDetail": "The service asks you to verify this account in your browser before it can be used. Its quota appears once you finish and come back.",
     "loginIdentityMismatch": "You signed in to a different account. Sign in again and choose the account shown in this row.",
+    "loginSignedInAs": "Sign-in account mismatch · now {{identity}}",
+    "loginSignedInElsewhere": "The command line is still signed in to another account, so signing in again won't switch it. Sign out in the command line first, then choose Sign in again. For an account you added separately, remove it and add it again.",
     "unassigned": "Account not assigned",
     "boundUnavailable": "Account unavailable",
     "providerManagedAuth": "The current Codex provider does not expose a ChatGPT account. When adding the provider, choose “$t(subscriptionAccounts.signIn.anotherAccount)” to use a separate folder.",

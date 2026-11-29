@@ -3733,7 +3733,7 @@
         "restart": "Neu starten und Modelle aktualisieren",
         "stop": "Dienst beenden",
         "cancel": "Vorgang abbrechen",
-        "repository": "Hugging Face Repository",
+        "repository": "Hugging Face-Repository",
         "findFiles": "Modelldateien suchen",
         "file": "GGUF-Datei",
         "shards": "Bei Split-Modellen lädt Cindy alle Teile herunter. Die obige Größe gilt für das ausgewählte Teil. Textmodelle werden unterstützt; Vision-Projektoren werden nicht heruntergeladen.",
@@ -15392,7 +15392,7 @@
           },
           "auto": {
             "label": "Automatische Prüfung",
-            "description": "Der Agent entscheidet, was eine Bestätigung braucht; seine Anfragen bestätigst du."
+            "description": "Der Agent entscheidet, was geprüft wird, und ein KI-Modell genehmigt seine Berechtigungsanfragen; bei Bedarf bestätigst du."
           },
           "plan": {
             "label": "Planmodus",
@@ -17533,6 +17533,7 @@
       "limited": "Das Abonnementkonto dieser Aufgabe hat sein Nutzungslimit erreicht. Warte auf die Zurücksetzung oder wähle eine andere Modellquelle.",
       "limitedUntil": "Das Abonnementkonto dieser Aufgabe hat sein Nutzungslimit erreicht. Voraussichtliche Zurücksetzung: {{resetAt}}. Warte bis dahin oder wähle eine andere Modellquelle.",
       "loginRequired": "Das Abonnementkonto dieser Aufgabe erfordert eine erneute Anmeldung. Melde dich auf dem Computer, der die Aufgabe ausführt, erneut an und versuche es dann noch einmal.",
+      "verificationRequired": "Das Google-Konto dieser Aufgabe muss bestätigt werden. Melde dich im Browser mit diesem Konto bei Google an, schließe die Bestätigung ab und versuche es dann noch einmal. Du kannst in den Modellanbieter-Einstellungen auch zu einem anderen Konto wechseln.",
       "signingIn": "Die Anmeldung für das Abonnementkonto dieser Aufgabe läuft. Versuche es nach Abschluss der Anmeldung erneut.",
       "unavailable": "Das dieser Aufgabe zugewiesene Abonnementkonto kann für diese Anfrage nicht verwendet werden. Prüfe das Konto in den Modellanbieter-Einstellungen auf dem ausführenden Computer oder wähle eine andere Modellquelle.",
       "legacy": "Das dieser Aufgabe zugewiesene Abonnementkonto ist nicht verfügbar. Prüfe Anmeldung und Nutzung auf dem ausführenden Computer oder wähle eine andere Modellquelle. Das Konto wird nicht automatisch gewechselt."
@@ -23913,6 +23914,8 @@
     "verifyAccountAria": "{{name}} im Browser bestätigen",
     "verifyAccountDetail": "Der Dienst verlangt, dieses Konto im Browser zu bestätigen, bevor es genutzt werden kann. Das Kontingent erscheint, sobald du fertig bist und zurückkehrst.",
     "loginIdentityMismatch": "Du hast dich mit einem anderen Konto angemeldet. Melde dich erneut mit dem Konto in dieser Zeile an.",
+    "loginSignedInAs": "Angemeldetes Konto stimmt nicht überein · aktuell {{identity}}",
+    "loginSignedInElsewhere": "Die Befehlszeile ist noch mit einem anderen Konto angemeldet, daher wechselt eine erneute Anmeldung das Konto nicht. Melde dich zuerst in der Befehlszeile ab und wähle dann „Erneut anmelden“. Ein separat hinzugefügtes Konto entfernst du und fügst es erneut hinzu.",
     "unassigned": "Konto nicht zugewiesen",
     "boundUnavailable": "Konto nicht verfügbar",
     "providerManagedAuth": "Der aktuelle Codex-Anbieter stellt keine ChatGPT-Kontoinformationen bereit. Wähle beim Hinzufügen des Anbieters „$t(subscriptionAccounts.signIn.anotherAccount)“, um einen separaten Ordner zu verwenden.",

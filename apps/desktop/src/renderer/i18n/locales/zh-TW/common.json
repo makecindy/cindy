@@ -4054,7 +4054,7 @@
           "codexDesc": "Codex 使用 OpenAI Responses 協定。上游可選擇原生 Responses，或由 Cindy 橋接 Chat Completions、Anthropic Messages。填該來源用於 Codex 的 baseURL、金鑰與模型，留空則此來源不提供 Codex。",
           "codexUpstream": "目前上游協定：",
           "pi": "Pi",
-          "piDesc": "Pi 是多協定 harness：你的自訂或本機模型（Ollama、vLLM、自建端點）原生直連，不經 Cindy 的相容 Proxy。先在下方選 API 類型，再填該來源給 Pi 用的 base URL、金鑰與模型；留空則本來源不設定 Pi。"
+          "piDesc": "Pi 是多協定 Harness：你的自訂或本機模型（Ollama、vLLM、自建端點）原生直連，不經 Cindy 的相容 Proxy。先在下方選 API 類型，再填該來源給 Pi 用的 base URL、金鑰與模型；留空則本來源不設定 Pi。"
         },
         "errors": {
           "nameRequired": "請填寫顯示名稱",
@@ -5732,7 +5732,7 @@
       "title": "個人化",
       "subtitle": "自訂提示詞",
       "description": "為你的助手提供額外的指令和上下文。",
-      "placeholder": "在這裡輸入自訂指令，會追加到 Claude / Codex 的系統提示詞末尾。\n\n· 僅對 {{appName}} 內嵌的 Agent 會話生效；已有會話維持啟動時快照，修改後下一個新會話才套用。\n· 想讓所有 Claude Code 會話（含終端機直接執行、其他 IDE）硬性生效：在 ~/.claude/settings.json 裡設定 SessionStart hook（harness 級強制）。\n· Codex CLI 可在 ~/.codex/hooks.json 設定 SessionStart hook 強制注入（harness 級，和 CC 同款）；或透過 ~/.codex/AGENTS.md 自動載入（軟約束，模型可能忽略）。",
+      "placeholder": "在這裡輸入自訂指令，會追加到 Claude / Codex 的系統提示詞末尾。\n\n· 僅對 {{appName}} 內嵌的 Agent 會話生效；已有會話維持啟動時快照，修改後下一個新會話才套用。\n· 想讓所有 Claude Code 會話（含終端機直接執行、其他 IDE）硬性生效：在 ~/.claude/settings.json 裡設定 SessionStart hook（Harness 級強制）。\n· Codex CLI 可在 ~/.codex/hooks.json 設定 SessionStart hook 強制注入（Harness 級，和 CC 同款）；或透過 ~/.codex/AGENTS.md 自動載入（軟約束，模型可能忽略）。",
       "ariaLabel": "自訂指令",
       "save": "儲存",
       "overLimit": " — 已超出長度限制",
@@ -10808,10 +10808,10 @@
       }
     },
     "byAgent": {
-      "title": "按 Agent / harness",
+      "title": "按 Agent / Harness",
       "subtitle": "近 30 天",
       "col": {
-        "agent": "Agent / harness",
+        "agent": "Agent / Harness",
         "total": "近 30 天 token",
         "totalInRange": "{{range}} token",
         "share": "佔比",
@@ -15333,7 +15333,7 @@
           },
           "auto": {
             "label": "自動審核",
-            "description": "由 Agent 自行判斷哪些操作需要確認；它請求權限時由你確認。"
+            "description": "由 Agent 自動判斷，其權限請求由 AI 模型審核；必要時由你確認。"
           },
           "plan": {
             "label": "計畫模式",
@@ -17451,6 +17451,7 @@
       "limited": "此任務使用的訂閱帳號用量已達上限。可等用量重設後重試，或選擇其他模型來源。",
       "limitedUntil": "此任務使用的訂閱帳號用量已達上限，預計於 {{resetAt}} 重設。可等重設後重試，或選擇其他模型來源。",
       "loginRequired": "此任務使用的訂閱帳號需要重新登入。請在執行任務的電腦上重新登入該帳號，再重試。",
+      "verificationRequired": "此任務使用的 Google 帳號需要驗證。請在瀏覽器中用該帳號登入 Google 完成驗證，再重試；也可以在模型供應商設定中換用其他帳號。",
       "signingIn": "此任務使用的訂閱帳號正在登入，請完成登入後重試。",
       "unavailable": "此任務繫結的訂閱帳號無法用於本次請求。請在執行任務的電腦上檢查模型供應商中的帳號設定，或選擇其他模型來源。",
       "legacy": "此任務繫結的訂閱帳號暫不可用。請在執行任務的電腦上檢查該帳號的登入與用量狀態，或選擇其他模型來源。此任務不會自動換號。"
@@ -21232,7 +21233,7 @@
     "split": {
       "leadLabel": "Lead ({{agent}})",
       "workerLabel": "Worker ({{agent}})",
-      "leadNotFound": "找不到 Orca lead 任務",
+      "leadNotFound": "找不到 Orca Lead 任務",
       "waitingForWorker": "等待 Worker",
       "workerHiddenInSeparateWindow": "獨立視窗中不顯示 Worker 對話",
       "viewWorkerInMainWindow": "在主視窗查看",
@@ -23812,6 +23813,8 @@
     "verifyAccountAria": "在瀏覽器中驗證 {{name}}",
     "verifyAccountDetail": "服務方要求先在瀏覽器裡驗證這個帳號才能使用。驗證完回到 Cindy，就能看到它的餘額。",
     "loginIdentityMismatch": "登入的帳號與所選帳號不一致。請重新登入，選擇列表中的這個帳號。",
+    "loginSignedInAs": "登入帳號不符 · 目前是 {{identity}}",
+    "loginSignedInElsewhere": "命令列仍登入著另一個帳號，重新登入不會切換帳號。請先在命令列裡登出，再點「重新登入」；單獨新增的帳號可以移出後重新新增。",
     "unassigned": "帳號待分配",
     "boundUnavailable": "帳號已無法使用",
     "providerManagedAuth": "Codex 目前的供應商未提供 ChatGPT 帳號資訊。請在新增供應商時選擇「$t(subscriptionAccounts.signIn.anotherAccount)」，使用獨立目錄。",

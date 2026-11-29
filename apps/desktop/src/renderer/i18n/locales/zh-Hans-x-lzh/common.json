@@ -15333,7 +15333,7 @@
           },
           "auto": {
             "label": "自审",
-            "description": "Agent 自断何事须确认；其请权限，由君定之。"
+            "description": "Agent 自断其事，所请权限由 AI 模型裁可；必要时仍请君确认。"
           },
           "plan": {
             "label": "谋定模式",
@@ -17451,6 +17451,7 @@
       "limited": "此差事所用订阅账号，用量已尽。可待用量重设后再试，或另选模型来源。",
       "limitedUntil": "此差事所用订阅账号，用量已尽，预计 {{resetAt}} 重设。可待重设后再试，或另选模型来源。",
       "loginRequired": "此差事所用订阅账号需要重新登录。请在执行差事的电脑上重新登录该账号，再重试。",
+      "verificationRequired": "此差事所用 Google 账号需要验证。请在浏览器中以该账号登录 Google 完成验证，再重试；亦可在模型供应商设置中改用他号。",
       "signingIn": "此差事所用订阅账号正在登录，请完成登录后重试。",
       "unavailable": "此差事所系订阅账号，无法用于本次请求。请于执行差事的电脑检查模型供方的账号设置，或另选模型来源。",
       "legacy": "此差事所系订阅账号，暂不可用。请于执行差事的电脑检查登录与用量，或另选模型来源。此差事不自动更换账号。"
@@ -23812,6 +23813,8 @@
     "verifyAccountAria": "于浏览器中验 {{name}}",
     "verifyAccountDetail": "服务方请先于浏览器中验此号，方可用之。验毕返 Cindy，即见其余额。",
     "loginIdentityMismatch": "所登非所选账号。请重登，选此列所示账号。",
+    "loginSignedInAs": "登入账号不符 · 今为 {{identity}}",
+    "loginSignedInElsewhere": "命令行犹登他号，重登不能易之。请先于命令行登出，复点「重登」；另增之号，可移出而复增。",
     "unassigned": "账号待定",
     "boundUnavailable": "账号已不可用",
     "providerManagedAuth": "Codex 目前供方未提供 ChatGPT 账号资讯。请于新增供方时选「$t(subscriptionAccounts.signIn.anotherAccount)」，另用独立目录",
