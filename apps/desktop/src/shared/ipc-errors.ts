@@ -305,6 +305,7 @@ export type IpcErrorCode =
   | 'GHOST_DOWNLOAD_TIMEOUT' // 市场包下载总时限或无进展超时
   | 'GHOST_DOWNLOAD_FAILED' // 市场包下载网络失败
   | 'GHOST_HOST_UNSUPPORTED' // 插件包使用了当前 Cindy 不认识的未来 schema
+  | 'GHOST_REINSTALL_CLEANUP_PENDING' // 插件上次卸载未完成，可再次尝试安装
   | 'GHOST_COMMAND_CONFLICT' // 显式指令与已装意识撞名(装入拒绝)
   | 'GHOST_ID_RESERVED' // id 属 shared/ghost.ts 登记的官方保留前缀,用户通道拒装(防抢注蹭凭证别名)
   | 'GHOST_BROKER_MANUAL_INSTALL_NOT_AUTHORIZED' // 本地 .cindy 来源无权使用授权 broker
@@ -558,6 +559,7 @@ const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set<IpcErrorCode>([
   'GHOST_DOWNLOAD_TIMEOUT',
   'GHOST_DOWNLOAD_FAILED',
   'GHOST_HOST_UNSUPPORTED',
+  'GHOST_REINSTALL_CLEANUP_PENDING',
   'GHOST_COMMAND_CONFLICT',
   'GHOST_ID_RESERVED',
   'GHOST_BROKER_MANUAL_INSTALL_NOT_AUTHORIZED',

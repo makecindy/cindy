@@ -9291,6 +9291,7 @@
       "errors": {
         "fileInvalid": "不是合法的 .cindy 插件檔案",
         "hostUnsupported": "目前 Cindy 無法識別此插件的清單格式。",
+        "reinstallCleanupPending": "上次插件解除安裝未完成，請稍後重試安裝",
         "alreadyInstalled": "這個插件已經安裝",
         "commandConflict": "它的指令和已裝插件撞名了，先解除安裝佔用方或讓作者改名",
         "idReserved": "{{reservedGhostIdPrefixes}} 是官方插件保留字首，無法透過拖入、選取檔案或自訂插件市場安裝；請從 Cindy 插件市場安裝對應的官方插件",
