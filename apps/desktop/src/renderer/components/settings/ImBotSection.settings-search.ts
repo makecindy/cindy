@@ -17,6 +17,7 @@ export const imBotSettings = defineSettings({
       'settings.imBot.replyTarget.label',
       'settings.imBot.replyTarget.companionHint',
       'settings.imBot.replyTarget.cindyHint',
+      'settings.imBot.replyTarget.cindyDescription',
       'settings.imBot.replyTarget.companionSettingsHint',
       'settings.imBot.rows.projectFullAccessTitle',
       'settings.imBot.rows.projectFullAccessDescription',

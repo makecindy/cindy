@@ -2,6 +2,13 @@ import assert from 'node:assert/strict';
 
 const MEI = { id: 'bot-mei', name: '小美', status: 'active', avatar: '', avatarColor: '', enabled: true, skills: [], capabilities: {}, createdAt: 0, sessions: [], description: '' };
 const DASH = { ...MEI, id: 'bot-dash', name: 'Dash' };
+// 伙伴多的用户(主人反馈「有的用户伙伴十几个」): 14 位, 各带一句自我介绍。
+const MANY = [
+  ['Cindy', '什么都可以先问我'], ['ivy', '帮你盯日程和邮件'], ['小满', '写周报、整理会议纪要'], ['阿哲', '盯 PR 和 CI，坏了先告诉你'],
+  ['Momo', '陪你练英语口语'], ['老周', '记账和报销'], ['Nova', '找资料、读论文，读完给你一页摘要和出处链接'], ['七七', '管家里的智能设备'],
+  ['阿布', '帮你订行程'], ['Leo', '游戏数据日报'], ['木木', '整理照片和相册'], ['小鹿', '健身和饮食打卡'], ['Kai', '客服工单初筛'], ['栗子', '写小红书文案'],
+].map(([name, description], index) => ({ ...MEI, id: `bot-many-${index}`, name, description }));
+const BUDDIES = { few: [MEI, DASH], many: MANY, none: [] };
 
 export default {
   name: 'im-bot-pages',
@@ -13,7 +20,8 @@ export default {
     // Local mode: no official group, so the official hook view is not needed here.
     'src/renderer/contexts/AuthContext': { partial: `export const useAuth = () => ({ mode: 'local', dataOwnerId: 'fixture-account', user: null });` },
     // Teammate roster comes from the main-process profile store; the page only reads it.
-    'src/renderer/features/bots/botStore': { partial: `export const useBotProfiles = () => ${JSON.stringify([MEI, DASH])};` },
+    // 每个场景的伙伴名单由 fixture 按 data.buddies 放到 globalThis.__imBotFixtureBuddies。
+    'src/renderer/features/bots/botStore': { partial: `const fallback = ${JSON.stringify(BUDDIES.few)}; export const useBotProfiles = () => globalThis.__imBotFixtureBuddies ?? fallback;` },
     'src/renderer/components/settings/TelegramRemoteDevices': 'export const TelegramRemoteDevices = () => null;',
     'src/renderer/components/settings/ImPluginEntrances': `export const useImEntrancePlugins = () => []; export const ImPluginEntrancesCard = () => null; export const isImEntrancePlugin = () => false;`,
   },
@@ -45,6 +53,12 @@ export default {
     'telegram-persona': { about: 'One level deeper: name and personality page', data: { telegramCompanion: null, open: 'telegram', deeper: 'persona' } },
     'wechat-cindy': { about: 'WeChat page, connected', data: { telegramCompanion: null, open: 'wechat' } },
     'telegram-narrow': { about: 'Telegram page at 320px', data: { telegramCompanion: null, open: 'telegram' }, viewport: { width: 320, height: 900 } },
+    'picker-few': { about: '「收到消息后」下拉: 开新任务 / 交给伙伴(头像 + 自我介绍) / 新建伙伴…; 两位伙伴时没有搜索框', data: { telegramCompanion: null, open: 'telegram', picker: 'open', buddies: BUDDIES.few } },
+    'picker-many': { about: '14 位伙伴: 列表顶上出搜索框, 可以滚动', data: { telegramCompanion: 'bot-many-0', open: 'telegram', picker: 'open', buddies: BUDDIES.many }, viewport: { width: 800, height: 1000 } },
+    'picker-search': { about: '14 位伙伴里搜「小」: 只剩名字或介绍里有「小」的伙伴', data: { telegramCompanion: null, open: 'telegram', picker: 'search', buddies: BUDDIES.many }, viewport: { width: 800, height: 1000 } },
+    'picker-none': { about: '一个伙伴都没有: 下拉里仍有「交给伙伴」组与「新建伙伴…」, 不是只剩一项', data: { telegramCompanion: null, open: 'telegram', picker: 'open', buddies: BUDDIES.none } },
+    'picker-handed': { about: '交给 Cindy 后: 触发器带头像「交给 Cindy」, 说明换成伙伴说明, 下面一行「Cindy 的记忆和设置」', data: { telegramCompanion: 'bot-many-0', open: 'telegram', buddies: BUDDIES.many } },
+    'picker-narrow': { about: '320px 宽: 下拉换到标题下一行, 列表与触发器等宽', data: { telegramCompanion: null, open: 'telegram', picker: 'open', buddies: BUDDIES.many }, viewport: { width: 320, height: 1000 } },
   },
   async ready(page) {
     await page.locator('[data-im-bot-app]').first().waitFor();
@@ -75,6 +89,24 @@ export default {
     if (ui.data.deeper === 'persona') {
       await page.getByRole('button', { name: await ui.t('settings.imBot.rows.persona') }).click();
       await page.getByRole('heading', { name: await ui.t('settings.imBot.rows.persona') }).waitFor();
+      return;
+    }
+    if (ui.data.picker) {
+      const label = await ui.t('settings.imBot.replyTarget.label');
+      const trigger = page.getByRole('combobox', { name: label });
+      await trigger.click();
+      const list = page.getByRole('listbox');
+      await list.waitFor();
+      await list.getByText(await ui.t('settings.imBot.replyTarget.newBuddy'), { exact: true }).waitFor();
+      await list.getByText(await ui.t('settings.imBot.replyTarget.group'), { exact: true }).waitFor();
+      const buddies = ui.data.buddies ?? [];
+      const search = page.getByRole('textbox', { name: await ui.t('settings.imBot.replyTarget.searchPlaceholder', { count: buddies.length }) });
+      assert.equal(await search.count(), buddies.length > 8 ? 1 : 0);
+      if (ui.data.picker === 'search') {
+        await search.fill('小');
+        await list.getByText('小满', { exact: true }).waitFor();
+        assert.equal(await list.getByText('ivy', { exact: true }).count(), 0);
+      }
       return;
     }
     if (ui.data.open === 'telegram') {
