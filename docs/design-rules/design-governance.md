@@ -3,7 +3,8 @@
 > 状态：治理正本（2026-08-29 起生效）
 > 角色：本文件规定设计系统的**治理流程**——真相源边界、兼容红线、证据要求、PR 风险分类与
 > 存量门禁处置。**视觉规则本身**（颜色、排版、组件、交互）一律以
-> [`DESIGN.md`](./DESIGN.md) 为准；两者冲突时，视觉判断以 `DESIGN.md` 为准，流程判断以本文为准。
+> [`DESIGN.md`](./DESIGN.md) 及其专题文件、例外登记为准（三者的关系见 §2「规则真相」）；与本文冲突时，
+> 视觉判断以它们为准，流程判断以本文为准。
 > 方法论先例：同套治理已在 `xindong/mivo-canvas-plugin` 仓完整试点并被 review 流程接受
 > （治理合同 #191、单一台账 #233/#237、Token 单一权威 #332/#341、最小试点 #343）。
 >
@@ -63,10 +64,18 @@ Process gates 要求）仍走 §11 登记的 `hardcoded-color-exemptions.json` �
 
 | 真相 | 载体 | 负责 | 不负责 |
 | --- | --- | --- | --- |
-| 规则真相 | [`DESIGN.md`](./DESIGN.md) | 设计原则、MUST/SHOULD/NEVER、组件使用时机、豁免登记 | 不再人工维护精确数值总表（见 §11 处置表对 `DESIGN.md §10 Tier-1` 表与 `§16.1` 表的过渡安排） |
+| 规则真相 | [`DESIGN.md`](./DESIGN.md)，及阅读路由列出的专题文件与 [`exceptions/`](./exceptions/) 下的例外登记 | 设计原则、MUST/SHOULD/NEVER、组件使用时机、豁免登记 | 不再人工维护精确数值总表（见 §11 处置表对 `DESIGN.md §10 Tier-1` 表与 `§16.1` 表的过渡安排） |
 | 数值真相 | Desktop 已接管族：`packages/design-tokens/src/{reference,semantic,component,themes}` DTCG；`desktop-bindings.json` 登记输出与保留边界。Mobile 未接管族、运行期计算和用户主题仍沿原权威 | Terrazzo 2.7.1 生成颜色/内置覆盖、通用排版/间距/圆角/尺寸/动效、shared 默认字号与背板、DESIGN 精确摘要 | 不决定新观感、不改变用户配置或 Mobile 方案 |
 | 台账真相 | `docs/design-rules/design-inventory.md`（DS-2a 已建立，schema 见 §2.1；Mobile 入口已由 DS-7 纳入） | 生产可达 UI 范围、每个 surface 的迁移状态与保护标签 | 不保存截图与历史日志（证据外置，见 §6） |
 | 视觉真相 | 真实运行的 Desktop / Mobile 截图 | 视觉验收的唯一依据 | SSR / 静态渲染样张（含 UI 设计哨兵产物）不得充当 |
+
+规则真相分三类文件，规范效力相同，按范围分工、不互相覆盖：
+
+- **`DESIGN.md`**：所有界面都适用的全局规则，以及指向下面两类文件的阅读路由。
+- **专题文件**：只对某一个功能成立的界面规格（某个弹窗、页面或动效），由阅读路由列出。`DESIGN.md` 原位置只留一行入口。
+- **例外登记**（`exceptions/*.md`）：只对某个组件或位置成立、偏离全局规则的窄例外（颜色、排版、间距与内容形状、动效、品牌界面）。例外只在它点名的范围内成立，范围以外仍按 `DESIGN.md`。
+
+同一条参数只写在其中一处，其他地方用一句话加链接指过去。如果发现两处写的取值不一样，这是登记错误，不按文件先后取舍：先对照代码和[决策日志](./design-decision-log.md)确认哪处对，定不了的交给负责人裁决，再改成只留一处。
 
 Desktop 颜色的数值编辑源是 `packages/design-tokens`（DTCG）；`colors.ts` 是注册 API 与
 生成默认值的消费入口，不再手改数值。已合并的 DS-8 已建立 DTCG→Terrazzo→Desktop 生产链；fixture 仅作独立预期。实际范围、保留项与验证状态见 Token README 和唯一主计划。接管按族登记：DS-8 交付 Desktop 的颜色与非颜色生成消费链，Mobile 独立阶段再接管；未切换族继续沿用原权威，不可提前宣称已统一。完整转换与双端样本合同见 [Token README](../../packages/design-tokens/README.md)。
