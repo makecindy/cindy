@@ -184,9 +184,10 @@ it('restores pre-boot interruptions and visible error tails only while the nativ
 });
 
 // Unit regression: the Issue bridge owns these confirmations outside Agent Island's live phase.
-// Exercise a real pending card and its dismissal without reading a draft or querying messages.
+// A real pending card outlives a turn. A native error tail takes precedence until the user dismisses it.
 it('shows an owner-local Issue confirmation above running and below error until dismissed', async () => {
   const sqlite = new Database(':memory:');
+  sqlite.exec('CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT, created_at INTEGER, rewind_at INTEGER)');
   const db = drizzle(sqlite, { schema });
   const bridge = new IssueConfirmBridge({ broadcast: () => {} });
   const previous = getIssueConfirmBridge();
@@ -212,6 +213,10 @@ it('shows an owner-local Issue confirmation above running and below error until 
   await expect(readHost('waiting')).resolves.toBe('running');
   bridge.cleanupForSession('waiting', 'session_aborted');
   await expect(createCanonicalSessionRightStatusBatchReader(rows, db)('waiting')).resolves.toBe('running');
+  sqlite.exec(`INSERT INTO messages VALUES ('switched', 'error', '{}', 1, NULL)`);
+  await expect(createCanonicalSessionRightStatusBatchReader(rows, db)('switched')).resolves.toBe('error');
+  sqlite.exec(`UPDATE messages SET content = '{"dismissed":true}' WHERE session_id = 'switched'`);
+  await expect(createCanonicalSessionRightStatusBatchReader(rows, db)('switched')).resolves.toBe('awaiting');
   sameOwner = false;
   await expect(createCanonicalSessionRightStatusBatchReader(rows, db)('switched')).resolves.toBe('running');
 });

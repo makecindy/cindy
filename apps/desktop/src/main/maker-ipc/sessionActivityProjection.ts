@@ -186,11 +186,10 @@ export function createCanonicalSessionRightStatusBatchReader(
       clearedAt: row.clearedAt == null ? null : new Date(row.clearedAt).toISOString(),
     });
     let error = interrupted !== null || row.scheduleUnread === 'error' || provisioning === 'failed';
-    if (!error && !activity && row.status === 'active') {
-      // Live-only reads skip messages. Archived rows have no unresolved native error-tail alert.
+    if (!error && row.status === 'active') {
+      // The native sidebar keeps an unresolved error visible even when the session has live activity.
       errorTailIds ??= readSidebarErrorTailIds(db, [...persisted]
-        .filter(([key, facts]) =>
-          !live?.has(key) && facts.status === 'active' && facts.scheduleUnread !== 'error'
+        .filter(([, facts]) => facts.status === 'active' && facts.scheduleUnread !== 'error'
           && DESKTOP_TASK_LIST_SESSION_SOURCES.includes(facts.source))
         .map(([key, facts]) => [key, facts.clearedAt]));
       error = (await errorTailIds).has(id);

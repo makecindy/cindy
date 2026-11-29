@@ -285,13 +285,17 @@ it('batches visible terminal hints and preserves native completion, interruption
   expect(statuses).toEqual([
     ...errors.map(([id, , status]) => ({ id, status })),
     { id: 'completed', status: 'idle' }, { id: 'cleared', status: 'idle' },
-    { id: 'interrupted', status: 'error' }, { id: 'unread', status: 'done' },
+    { id: 'interrupted', status: 'error' }, { id: 'unread', status: 'error' },
   ]);
-  expect(readDb.mock.calls).toHaveLength(3); // facts, cold error hints, final IDs for the local page
+  expect(readDb.mock.calls).toHaveLength(3); // facts, batched error hints, final IDs for the local page
   expect(JSON.stringify(readDb.mock.results)).not.toContain('private-');
   readDb.mockClear();
   await expect(listPluginSessionStatuses(ids, 'device-link')).resolves.toEqual(statuses);
   expect(readDb.mock.calls).toHaveLength(2); // remote delivery checks IDs in the dispatcher
+
+  // Dismissing the error exposes the still-unread completion on the same session.
+  db.prepare('UPDATE stored_messages SET content = ? WHERE session_id = ?').run('{"dismissed":true}', 'unread');
+  await expect(listPluginSessionStatuses(['unread'])).resolves.toEqual([{ id: 'unread', status: 'done' }]);
 });
 
 it('combines unread schedule results with live waiting and running states', async () => {
