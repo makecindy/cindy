@@ -179,6 +179,8 @@ export interface MenubarUsageScopeData {
     subscriptionEstimate?: number;
     /** Model value (API and subscription) by harness: claude-code, codex, pi. */
     money: [number, number, number];
+    acpEstimate?: number;
+    acpMissingPrice?: boolean;
     /** Actually paid (API) part of `money`, summed across harnesses. */
     paid: number;
     tokens: [number, number, number, ...number[]];

@@ -282,6 +282,7 @@ import {
   type SidebarSettingsSnapshot,
 } from '../shared/sidebarSettings';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwnerPush';
+import { workerPrefsOwnerScopeKey } from './workerPrefsOwnerScope';
 import type { VoiceInputSyncErrorResult } from '../shared/voiceInputData';
 import type { UtilityTextFailure } from '../shared/utilityTextResult';
 import { DB_SLIMMING_STARTUP_PROGRESS_CHANGED_CHANNEL } from '../shared/localDbMaintenance';
@@ -1226,6 +1227,8 @@ const voiceInputDataSnapshot = createVoiceInputDataSnapshot();
 
 const remoteReads = createRemoteReadBridge(ipcRenderer);
 contextBridge.exposeInMainWorld('electronAPI', {
+  /** Same opaque owner key as owners/<scope>; never persist the raw account id in renderer preferences. */
+  workerPrefsOwnerScopeKey: (ownerId: string): string => workerPrefsOwnerScopeKey(ownerId),
   hostConnection: {
     client: 'desktop',
     onStateChanged: (callback: (state: HostConnectionState) => void): (() => void) => {

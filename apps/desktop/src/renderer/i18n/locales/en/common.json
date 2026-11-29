@@ -10835,6 +10835,9 @@
       },
       "partial": "Some computers couldn't be read just now, so totals may be low. Check each device's status in the device list."
     },
+    "referenceValue": "Reference value",
+    "partialEstimate": "Some usage has no estimate",
+    "estimateUnavailable": "No estimate",
     "cacheHitTooltip": "Cache read / (input + cache read + cache write) — the same formula as the message card.",
     "summary": {
       "title": "Overview"
@@ -21164,6 +21167,7 @@
       "remoteCapabilityUnavailable": "The current server or computer does not support this action yet.",
       "scheduleRemoteAgentLocationUnsupported": "This device cannot run a scheduled task’s Agent on another device yet.",
       "scheduleDesktopNotificationUnsupported": "This device does not support desktop notifications yet",
+      "scheduleBoundModelSelectionUnsupported": "This device cannot override the model, provider, or reasoning settings of a scheduled task linked to an existing task yet.",
       "hostProfileInUseByDesktop": "This data is in use by the Cindy desktop app running on its own. Quit it, then send again.",
       "hostProfileInUseByDesktopAtStart": "This data is in use by the Cindy desktop app running on its own, so the Cindy background service did not start. Quit that app, restart the Cindy background service, then reopen this Cindy window.",
       "hostProfileInUseByDesktopRetry": "This data is in use by the Cindy desktop app running on its own, so this can’t be changed right now. Quit that app, then try again.",

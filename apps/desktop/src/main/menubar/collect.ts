@@ -727,7 +727,7 @@ export function usageScope(
     const daily = scope.daily[index];
     // History uses zero as its placeholder for rows without a priced subscription.
     const estimate = finite(row.subscriptionEstimateMoney?.amount);
-    if (estimate > 0) daily.subscriptionEstimate = (daily.subscriptionEstimate ?? 0) + estimate;
+    if (estimate > 0 || row.acpHasEstimate) daily.subscriptionEstimate = (daily.subscriptionEstimate ?? 0) + estimate;
     if (row.agentKind === 'auxiliary') {
       daily.tokens[3] = (daily.tokens[3] ?? 0) + finite(row.tokens);
       continue;
@@ -736,6 +736,8 @@ export function usageScope(
     const money = finite(row.money?.amount);
     if (harness === 'acp') {
       // Keep the three built-in slots and the existing auxiliary slot stable for older clients.
+      if (row.acpHasEstimate) daily.acpEstimate = (daily.acpEstimate ?? 0) + money;
+      if (row.acpMissingPrice || !row.acpHasEstimate) daily.acpMissingPrice = true;
       daily.tokens[3] ??= 0;
       daily.tokens[4] = (daily.tokens[4] ?? 0) + finite(row.tokens);
     } else {
