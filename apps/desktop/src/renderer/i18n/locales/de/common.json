@@ -24246,7 +24246,7 @@
     "turnSwitch": {
       "preflightUnavailable": "Aktuelle Quelle nicht verfügbar oder Kontingent erschöpft; vor dem Senden gewechselt",
       "imageInput": "Nachricht enthält Bilder; auf eine bildfähige Quelle gewechselt",
-      "cacheExpired": "Prompt-Cache abgelaufen; Quelle nach Routenstrategie neu gewählt"
+      "cacheExpired": "Aufgabe nach längerer Pause fortgesetzt; Quelle nach Route neu gewählt"
     }
   },
   "projectSettings": {

@@ -24142,7 +24142,7 @@
     "turnSwitch": {
       "preflightUnavailable": "현재 소스를 사용할 수 없거나 할당량이 소진되어 전송 전 자동 전환됨",
       "imageInput": "이미지가 포함되어 비전 지원 소스로 자동 전환됨",
-      "cacheExpired": "캐시 유지 시간이 지나 라우트 전략에 따라 소스를 다시 선택함"
+      "cacheExpired": "오래 쉬었다가 이어서 라우트에 따라 소스를 다시 선택함"
     }
   },
   "projectSettings": {

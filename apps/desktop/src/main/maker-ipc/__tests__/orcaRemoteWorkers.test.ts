@@ -1739,6 +1739,19 @@ describe('remote open recovery', () => {
     workers.stop();
   });
 
+  // The cloud receiver returns this envelope after it may have written the
+  // remote row. It is enough to retain the receipt without making a new open.
+  it('keeps the receipt and does not replay an open that may have persisted', async () => {
+    const { workers, remoteInvoke } = setup({ handle: (_device, channel) =>
+      channel === 'maker:orca:remote-worker:open'
+        ? fail('IPC_ERROR', '[DELIVERY_UNKNOWN] Worker creation was not confirmed') : undefined });
+    await expect(workers.openRemoteWorker(openInput)).resolves.toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
+    expect(remoteInvoke.mock.calls.filter(([, channel]) => channel === 'maker:orca:remote-worker:open')).toHaveLength(1);
+    expect(store.saveRemoteWorkerOpen).toHaveBeenCalledOnce();
+    expect(store.removeRemoteWorkerOpen).not.toHaveBeenCalled();
+    workers.stop();
+  });
+
   it.each(['ALREADY_EXISTS', 'REMOTE_AGENT_SHARE_PAUSED'])('retains an uncertain open when reconciliation receives %s', async code => {
     let opens = 0;
     const { workers } = setup({ handle: (_device, channel) =>
