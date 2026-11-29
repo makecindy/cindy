@@ -142,7 +142,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     readyWaitMs: 50,
     schedulerQueue: { isSessionBusy: () => false, hasQueuedPrompt: () => false, enqueuePrompt: cannotRun },
     profileHold: () => held, listProviders: async () => handoffProviders, agents: () => ['claude-code'],
-    quietArchive: { lastUserActionAt: () => null, isBusy: () => false, publish: cannotRun },
+    quietArchive: { lastUserActionAt: () => null, isBusy: () => false, hasPendingInput: () => false, publish: cannotRun },
     bootstrapSession: cannotRun,
     logger: {}, publish: event => hub.publish({ type: 'schedule_event', event }),
     onSessionCreated: cannotRun, broadcastSessionPatched: cannotRun,

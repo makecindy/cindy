@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHostScheduler } from '../src/agent/scheduler.ts';
+import { createHostQuietRunArchive } from '../src/agent/scheduler-quiet-archive.ts';
 import { createInputQueue } from '../src/agent/input-queue.mjs';
 import { Maker } from '@cindy/maker-core';
 import { createSchedulerMcpServer } from '@cindy/mcps';
@@ -22,6 +23,7 @@ import { applyHostNewMakerDraftPref, resetHostDraftPreferencesReadCacheForTest }
 import { hostRuntimeLayout } from '../src/runtime-layout.mjs';
 import { openOwnerDatabase } from '../../desktop/src/main/localDb/startupCore.ts';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
+import { getPersistedInputClientIds } from '../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
 import { setCurrentDbClient, clearCurrentDbClient, getCurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.ts';
 import { commitVolatileAppSession, getActiveAppSession } from '../../desktop/src/main/appSessionState.ts';
 import { createSchedulerHost } from '../../desktop/src/main/scheduler-host/index.ts';
@@ -172,6 +174,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     publish: event => hub.publish(event), commitMediaRefs: async () => {} });
   queue = createInputQueue({ getMaker: () => maker, getOwner: getCurrentDbClientSnapshot,
     resumeInterruptedScheduleRun: (id, enqueue) => hostScheduler.resumeInterruptedScheduleRun(id, enqueue),
+    getPersistedClientIds: getPersistedInputClientIds,
     async readSession(id) {
       const meta = await storage.get(id);
       if (!meta) throw new Error('Scheduled fixture task is missing');
@@ -208,7 +211,8 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     }, listProviders: async () => { providerReads++; return providers; }, agents: () => ['claude-code'],
     quietArchive: {
       lastUserActionAt: id => queue.schedulerQueue().getLastUserActionAt(id),
-      isBusy: id => queue.schedulerQueue().isSessionBusy(id) || queue.schedulerQueue().hasPendingInput(id),
+      isBusy: id => queue.schedulerQueue().isSessionBusy(id),
+      hasPendingInput: id => queue.schedulerQueue().hasPendingInput(id),
       publish: id => events.push({ type: 'quiet_archived', sessionId: id }),
     },
     bootstrapSession(opts, signal, assertOwner) {
@@ -304,6 +308,16 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   await hostScheduler.start(startup);
   const beforeContinue = opened.db.prepare("SELECT count(*) AS n FROM messages WHERE session_id = ? AND role = 'user'")
     .get(run.sessionId).n;
+  const { clientId: knownClientId } = opened.db.prepare(
+    "SELECT client_id AS clientId FROM messages WHERE session_id = ? AND role = 'user'",
+  ).get(run.sessionId);
+  assert.ok(knownClientId);
+  await assert.rejects(queue.enqueue(run.sessionId, {
+    clientId: knownClientId, text: CONTINUE_AFTER_APP_EXIT_PROMPT,
+  }, undefined, {}), { code: 'PRECONDITION_FAILED', message: /Interrupted scheduled continuation was not queued/ });
+  assert.equal((await invoke('list-runs', timer.id, 10))[0]?.status, 'interrupted',
+    'a duplicate Continue leaves the interrupted run available for an explicit retry');
+  assert.equal(sent.length, 1, 'a duplicate Continue must not dispatch a new instruction');
   await queue.enqueue(run.sessionId, { clientId: 'host-continue-once', text: CONTINUE_AFTER_APP_EXIT_PROMPT }, undefined, {});
   let continued;
   for (let remaining = 100; remaining > 0; remaining--) {
@@ -324,8 +338,34 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   await invoke('run-now', quiet.id);
   const [quietRun] = await invoke('list-runs', quiet.id, 1);
   assert.equal(quietRun.status, 'success');
-  assert.equal(opened.db.prepare('SELECT status FROM sessions WHERE id = ?').get(quietRun.sessionId)?.status,
-    'archived', 'a silent Host round archives its otherwise unused task');
+  const quietTask = opened.db.prepare('SELECT status, archived_at AS archivedAt FROM sessions WHERE id = ?');
+  assert.deepEqual(quietTask.get(quietRun.sessionId), { status: 'archived', archivedAt: null },
+    'a silent Host round archives its otherwise unused task without stamping it as manually archived');
+
+  // The Host does not yet run bound plans. Exercise its production archive
+  // adapter against the real task row with the timestamp of a prior archive.
+  await database.tx('sessions.setStatus', { sessionIds: [quietRun.sessionId], status: 'active' });
+  const archiveSince = Date.now() + 1;
+  const priorArchivedAt = quietRun.firedAt - 1_000;
+  let lastUserActionAt = null;
+  const archive = createHostQuietRunArchive({
+    assertOwner() {}, lastUserActionAt: () => lastUserActionAt,
+    isBusy: () => false, hasPendingInput: () => false, publish() {},
+  });
+  const readOne = database.queryOne;
+  database.queryOne = async (sql, params) => {
+    const row = await readOne(sql, params);
+    if (params?.[0] === quietRun.sessionId && params[1] === archiveSince) lastUserActionAt = archiveSince;
+    return row;
+  };
+  try { await archive.archiveIfUntouched(quietRun.sessionId, archiveSince, priorArchivedAt); }
+  finally { database.queryOne = readOne; }
+  assert.equal(lastUserActionAt, archiveSince, 'the fixture supplied activity after the preparation read');
+  assert.deepEqual(quietTask.get(quietRun.sessionId), { status: 'active', archivedAt: null },
+    'activity arriving at the write boundary keeps the task active');
+  lastUserActionAt = null;
+  await archive.archiveIfUntouched(quietRun.sessionId, archiveSince, priorArchivedAt);
+  assert.deepEqual(quietTask.get(quietRun.sessionId), { status: 'archived', archivedAt: priorArchivedAt });
   await invoke('delete', quiet.id);
   const deferredOnce = await invoke('create', { ...input, name: 'Claim hold timer',
     manual: false, recurring: false, intervalMs: 150 });

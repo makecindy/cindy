@@ -1528,9 +1528,13 @@ const hostScheduler = createHostScheduler({
   profileHold: inputQueue.profileHoldReason,
   quietArchive: {
     lastUserActionAt: id => inputQueue.schedulerQueue().getLastUserActionAt(id),
-    isBusy: id => inputQueue.schedulerQueue().isSessionBusy(id) || inputQueue.schedulerQueue().hasPendingInput(id),
-    publish: id => eventHub.publish({ type: 'session_changed', action: 'update', sessionId: id,
-      patch: { status: 'archived' }, status: 'archived' }),
+    isBusy: id => inputQueue.schedulerQueue().isSessionBusy(id),
+    hasPendingInput: id => inputQueue.schedulerQueue().hasPendingInput(id),
+    publish: (id, archivedAt) => eventHub.publish({
+      type: 'session_changed', action: 'update', sessionId: id, status: 'archived',
+      patch: { status: 'archived', archivedAt: archivedAt === null ? null : new Date(archivedAt).toISOString(),
+        snoozedAt: null, snoozedUntil: null },
+    }),
   },
   schedulerQueue: inputQueue.schedulerQueue(),
   agents: () => agentGraph?.agents ?? [],

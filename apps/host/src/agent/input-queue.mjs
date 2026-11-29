@@ -614,15 +614,19 @@ export function createInputQueue(deps) {
       // The optional third argument is supplied only by the in-process handoff adapter.
       // HTTP/IPC input still goes through composeInput's untrusted-field filter.
       async enqueue(id, item, handoff, userInputOptions, schedulerContinuation) {
+        const continuationNotQueued = () => throwIpcError(
+          'PRECONDITION_FAILED', 'Interrupted scheduled continuation was not queued; please continue again',
+        );
         if (!handoff && !schedulerContinuation && item?.text === CONTINUE_AFTER_APP_EXIT_PROMPT
           && userInputOptions !== undefined && deps.resumeInterruptedScheduleRun) {
-          let accepted = () => {};
-          const enqueued = new Promise(resolve => { accepted = resolve; });
+          const enqueued = Promise.withResolvers();
+          let didEnqueue = false;
           const resumed = await deps.resumeInterruptedScheduleRun(id, async req => {
             scheduleBridge.trackPrompt(item.clientId, req);
             try {
               await api.enqueue(id, item, undefined, userInputOptions, req);
-              accepted();
+              didEnqueue = true;
+              enqueued.resolve();
               return { clientId: item.clientId };
             } catch (error) {
               scheduleBridge.releasePrompt(id, item.clientId);
@@ -630,8 +634,11 @@ export function createInputQueue(deps) {
             }
           });
           if (resumed) {
-            void resumed.completion.catch(error => log.warn('manual scheduled continuation failed', { sessionId: id, error: errorText(error) }));
-            await Promise.race([enqueued, resumed.completion]);
+            const completion = resumed.completion.then(() => {
+              if (!didEnqueue) continuationNotQueued();
+            });
+            void completion.catch(error => log.warn('manual scheduled continuation failed', { sessionId: id, error: errorText(error) }));
+            await Promise.race([enqueued.promise, completion]);
             return api.projection(id);
           }
         }
@@ -649,17 +656,26 @@ export function createInputQueue(deps) {
           }
           assertExpectedClearBoundary(id, expectedClearBoundary);
         };
+        const finishEnqueue = () => {
+          // A known ID or a Continue of a failed queue head can return without
+          // inserting this input. Confirm retention in the command before the
+          // wake microtask can dispatch and finish it.
+          if (schedulerContinuation && !coordinator.hasQueuedItemWhere(id, pending =>
+            pending.clientId === item.clientId && pending.origin?.kind === 'scheduler'
+              && pending.origin.runId === schedulerContinuation.origin.runId)) continuationNotQueued();
+          return api.projection(id);
+        };
         const enqueue = async (state, routeSignal) => {
           if (coordinator.hasKnownClientId(id, item?.clientId)) {
             handoff?.onQueueAcceptanceStarted?.();
             await flushed(id);
-            return api.projection(id);
+            return finishEnqueue();
           }
           const known = await deps.getPersistedClientIds?.(id, [item?.clientId]);
           assertCurrent();
           if (known?.has(item?.clientId)) {
             handoff?.onQueueAcceptanceStarted?.();
-            return api.projection(id);
+            return finishEnqueue();
           }
           const check = () => assertAdmitted(state);
           check();
@@ -717,7 +733,7 @@ export function createInputQueue(deps) {
               if (routeSignal) wakeAfterRouteLock = true;
               else unpause(id);
             }
-            return api.projection(id);
+            return finishEnqueue();
           } finally {
             if (!accepted && schedulerContinuation) acceptedCallbacks.discard(item.clientId);
             if (!accepted && prepared.ownerId) await attachmentOwnership.discardSpecific(id, item.clientId, prepared.ownerId);
