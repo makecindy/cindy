@@ -533,10 +533,13 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
   const attachSourceRoute = modelGroupsProp?.onAttach;
   const pickMerged = modelGroupsProp?.onPickMerged;
 
+  // 存下的选择是用户建的路由(不是托管中的任务，也不是供应商合并路由)：引擎那一格不点亮路由此刻挑中的成员，
+  // 否则面板里同时亮着路由和一个具体模型，看起来像是自己选的那个模型。内置模型行在面板体里同样处理。
+  const savedUserRouteActive = !!modelGroupsProp?.active && !modelGroupsProp.managedMeta && !activeSourceRoute;
   const effectivePluginEngines = useMemo<PluginEnginesPickerProps | undefined>(() => {
     if (!pluginEngines) return undefined;
     const mapSelection = (sel: PluginEnginesPickerProps['active']): PluginEnginesPickerProps['active'] => {
-      if (!sel) return null;
+      if (!sel || savedUserRouteActive) return null;
       const shown = sourceRoutePluginEngines.shownAs(sel.providerId, effectiveModelGroupsActive?.id, sel.deviceId);
       if (!shown) return sel;
       return { ...sel, providerId: shown, deviceId: undefined };
@@ -565,7 +568,7 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
         return applyDraftSourceRouteAttach(applied, hit.route.id, attachSourceRoute);
       },
     };
-  }, [pluginEngines, sourceRoutePluginEngines, effectiveModelGroupsActive?.id, pickMerged, attachSourceRoute]);
+  }, [pluginEngines, sourceRoutePluginEngines, effectiveModelGroupsActive?.id, pickMerged, attachSourceRoute, savedUserRouteActive]);
 
   const resolveStoredProviderAlias = useCallback(
     (providerId: string, storedModelId: string) =>

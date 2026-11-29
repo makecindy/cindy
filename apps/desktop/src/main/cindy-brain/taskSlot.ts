@@ -182,7 +182,7 @@ export function validPluginTaskRequest(value: unknown): value is PluginTaskReque
       (r.modelGroup !== undefined && !text(r.modelGroup, 128)) ||
       !['cc', 'codex', 'pi', 'acp'].includes(String(r.agentKind)) ||
       !text(r.providerId, 128) ||
-      (r.agentKind === 'acp' && (!(r.providerId as string).startsWith('acp-plugin:') || r.fastMode !== false || r.modelGroup !== undefined)) ||
+      (r.agentKind === 'acp' && (!(r.providerId as string).startsWith('acp-plugin:') || r.fastMode !== false)) ||
       !text(r.model, 256) ||
       (typeof r.effort !== 'string' || r.effort.length > 32) ||
       (typeof r.fastMode !== 'boolean' && r.fastMode !== 'ultrafast')

@@ -7,6 +7,7 @@ import { parseMediaInvocationGuide } from '../../shared/mediaInvocation.js';
 import { getMediaGuide, fetchMediaInvocationGuide, localMediaGuides, resetExecutableMediaModelCache, supportsMediaCapability } from '../model-access/mediaModels.js';
 import { providerMediaGuideScope, providerMediaGuideTarget } from '../cindy-media/providerMediaRuntime.js';
 import { mediaGuideModel } from '../cindy-brain/customMediaConnection.js';
+import { fullModelCatalog, projectModelCatalog } from './modelCatalogProjection.js';
 
 type Actions = ReturnType<typeof registerProviderHandlers>;
 let actions: Actions | undefined;
@@ -202,6 +203,7 @@ export async function manageAppModels(input: AppModelsRequest, assertCurrent: ()
   await guard();
   const providerId = input.operation === 'list' ? input.providerId
     : 'providerId' in input.change ? input.change.providerId : undefined;
-  return { scope: 'local', ...state,
-    providers: providerId ? state.providers.filter(provider => provider.id === providerId) : state.providers };
+  // Plugin code keeps the catalog shape it was written against; an Agent reads the compact form.
+  if (input.catalog === 'full') return { scope: 'local', ...fullModelCatalog(state, providerId) };
+  return { scope: 'local', ...projectModelCatalog(state, input.operation === 'list' ? input : { providerId }) };
 }
