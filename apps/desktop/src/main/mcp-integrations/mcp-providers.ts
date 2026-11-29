@@ -185,6 +185,8 @@ import {
 import { botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
 import { createSchedulerRemoteDeps } from './schedulerDevices.js';
 import { createRemoteSessionHandoff } from './sessionHandoffRemote.js';
+import { createRemoteSessionControl } from './sessionControlRemote.js';
+import { runSubscriptionUsageRequest } from './subscriptionUsageRemote.js';
 import { createRemoteSessionsPatcher, createRemoteSessionsSnoozeSetter, createRemoteSessionsStatusSetter, remoteSessionMutationFailure } from './sessionStatusRemote.js';
 import { DeviceLinkError } from '@cindy/device-link';
 import { asWechatIlinkError } from '@cindy/wechat-ilink';
@@ -322,6 +324,65 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         .where(eq(sessions.id, dispatcherSessionId)).limit(1).catch(() => [])
       : [];
     return { sessionId: dispatcherSessionId, ...(row?.title ? { title: row.title } : {}) };
+  };
+  const remoteSessionControl = deps.historyRemote
+    ? createRemoteSessionControl({
+        captureRequest: async (id, text, target) => (await import('../maker-ipc/register.js')).captureSessionAgentRequest(id, text, target),
+        captureAccess: deps.historyRemote.captureAccess,
+        resolveSender: remoteHandoffSender,
+        invoke: deps.invokeRemote,
+      })
+    : null;
+  const splitControlTarget = (
+    raw: string,
+  ): { ok: true; remote: false; sessionId: string } | { ok: true; remote: true; deviceId: string; sessionId: string } | { ok: false; message: string } => {
+    const trimmed = raw.trim();
+    const parts = trimmed.split('::');
+    if (!trimmed || parts.length > 2 || parts.some((part) => !part)) {
+      return { ok: false, message: 'session_id 格式无效：本机传任务 ID，跨电脑传 deviceId::sessionId。' };
+    }
+    if (parts.length === 1) return { ok: true, remote: false, sessionId: trimmed };
+    const [deviceId, sessionId] = parts as [string, string];
+    if (deviceId === 'local' || deviceId === getDeviceId()) {
+      return { ok: true, remote: false, sessionId };
+    }
+    return { ok: true, remote: true, deviceId, sessionId };
+  };
+  const runRemoteControl = async <T>(
+    callerSessionId: string | undefined,
+    fn: (remote: NonNullable<typeof remoteSessionControl>) => Promise<T>,
+    unknownErrorCode?: 'REMOTE_RESULT_UNKNOWN' | 'DELIVERY_UNKNOWN',
+  ): Promise<T> => {
+    if (!remoteSessionControl) {
+      return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: '当前宿主不支持跨电脑任务控制。' } as T;
+    }
+    let settledResult: T | undefined;
+    try {
+      return await withAccountDataAccess(callerSessionId, async () => {
+        settledResult = await fn(remoteSessionControl);
+        return settledResult;
+      });
+    } catch (error) {
+      if (settledResult !== undefined && unknownErrorCode) {
+        const res = settledResult as { ok?: unknown; errorCode?: unknown };
+        if (res.ok === true || res.errorCode === 'REMOTE_RESULT_UNKNOWN' || res.errorCode === 'DELIVERY_UNKNOWN') {
+          return {
+            ok: false,
+            errorCode: unknownErrorCode,
+            message: unknownErrorCode === 'DELIVERY_UNKNOWN'
+              ? '账号或会话状态已变化，无法确认插话结果；重发前请先核对目标任务。'
+              : '账号或会话状态已变化，无法确认远端操作结果；请先核对目标任务状态再决定是否重试。',
+          } as T;
+        }
+        return settledResult;
+      }
+      const msg = error instanceof Error ? error.message : String(error);
+      return {
+        ok: false,
+        errorCode: /Account data is unavailable/.test(msg) ? 'NOT_AUTHORIZED' : 'HOST_NOT_READY',
+        message: msg,
+      } as T;
+    }
   };
 
   const readTaskDigest = createTaskDigestReader(createDesktopTaskDigestDeps({
@@ -817,10 +878,35 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           pluginCall: getPluginHostToolCaller, getGhost: findGhostForInstanceId,
         })(request, assertCurrent)) },
       subscriptionUsage: {
-        read: (context, providerId) => withAccountDataAccess(context.sessionId, async assertCurrent => {
-          const result = await readSubscriptionUsage(providerId);
-          await assertCurrent();
-          return result;
+        read: (context, providerId, device) => withAccountDataAccess(context.sessionId, async assertCurrent => {
+          const plugin = !context.sessionId ? getPluginHostToolCaller() : undefined;
+          const owner = activeOwnerScopeKey();
+          const assertSync = () => {
+            plugin?.assertCurrent();
+            if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) throw new Error('OWNER_SCOPE_CHANGED');
+          };
+          const normalizedDevice = device === getDeviceId() ? 'local' : device;
+          return runSubscriptionUsageRequest(
+            { providerId, device: normalizedDevice },
+            {
+              local: readSubscriptionUsage,
+              ...(deps.historyRemote
+                ? {
+                    remote: (deviceId, payload, preSend) => {
+                      const assertRemoteAccess = deps.historyRemote!.captureAccess();
+                      return deps.invokeRemote(deviceId, SUBSCRIPTION_ACCOUNTS_CHANNEL, [payload], {
+                        preSend: () => {
+                          assertRemoteAccess();
+                          preSend();
+                        },
+                      });
+                    },
+                  }
+                : {}),
+            },
+            assertCurrent,
+            assertSync,
+          );
         }),
         readSession: (context, sessionId) => withAccountDataAccess(context.sessionId, async assertCurrent => {
           const preSend = captureTaskActionSyncGuard();
@@ -1072,20 +1158,144 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         return surface;
       },
       sessionQueue: {
-        listSessionQueue: wrap((service, sessionId: string) => service.listSessionQueue(sessionId)),
+        listSessionQueue: async (sessionId: string, callerSessionId?: string) => {
+          const target = splitControlTarget(sessionId);
+          if (!target.ok) return { ok: false as const, errorCode: 'INVALID_ARGS' as const, message: target.message };
+          if (target.remote) {
+            return runRemoteControl(callerSessionId, (remote) =>
+              remote.listSessionQueue(target.deviceId, target.sessionId)) as ReturnType<NonNullable<XdtHelperMcpDeps['sessionQueue']>['listSessionQueue']>;
+          }
+          return wrap((service, id: string) => service.listSessionQueue(id))(target.sessionId);
+        },
         listSessionQueuedCounts: wrap((service, sessionIds: string[]) =>
           service.listSessionQueuedCounts(sessionIds)),
       },
       sessionControl: {
-        controlSession: wrap((service, params) => service.controlSession(params)),
-        updateQueuedMessage: wrap((service, params) => service.updateSessionQueuedMessage(params)),
-        cancelQueuedMessage: wrap((service, params) => service.cancelSessionQueuedMessage(params)),
-        steerQueuedMessage: wrap((service, params) => service.steerSessionQueuedMessage(params)),
-        moveQueuedMessage: wrap((service, params) => service.moveSessionQueuedMessage(params)),
-        steerSession: wrap((service, params) => service.steerSession(params)),
-        stopSessionTurn: wrap((service, params) => service.stopSessionTurn(params)),
-        getSessionRuntime: wrap((service, params) => service.getSessionRuntime(params)),
-        setSessionRuntime: wrap((service, params) => service.setSessionRuntime(params)),
+        controlSession: async (params) => {
+          const target = splitControlTarget(params.targetSessionId);
+          if (!target.ok) return { ok: false as const, errorCode: 'INVALID_ARGS' as const, message: target.message };
+          if (target.remote) {
+            return runRemoteControl(params.callerSessionId, (remote) =>
+              remote.controlSession({
+                deviceId: target.deviceId,
+                sessionId: target.sessionId,
+                callerSessionId: params.callerSessionId,
+                action: params.action,
+                instructions: params.instructions,
+              }), 'REMOTE_RESULT_UNKNOWN');
+          }
+          return wrap((service, p: { targetSessionId: string; action: 'pause' | 'resume' | 'retry' | 'compact'; instructions?: string }) =>
+            service.controlSession(p))({ targetSessionId: target.sessionId, action: params.action, ...(params.instructions !== undefined ? { instructions: params.instructions } : {}) });
+        },
+        updateQueuedMessage: async (params) => {
+          const target = splitControlTarget(params.targetSessionId);
+          if (!target.ok) return { ok: false as const, errorCode: 'INVALID_ARGS' as const, message: target.message };
+          if (target.remote) {
+            return runRemoteControl(params.callerSessionId, (remote) =>
+              remote.updateQueuedMessage({
+                deviceId: target.deviceId,
+                sessionId: target.sessionId,
+                callerSessionId: params.callerSessionId,
+                queuedMessageId: params.queuedMessageId,
+                message: params.message,
+              }), 'REMOTE_RESULT_UNKNOWN') as ReturnType<NonNullable<XdtHelperMcpDeps['sessionControl']>['updateQueuedMessage']>;
+          }
+          return wrap((service, p: typeof params) => service.updateSessionQueuedMessage(p))({ ...params, targetSessionId: target.sessionId });
+        },
+        cancelQueuedMessage: async (params) => {
+          const target = splitControlTarget(params.targetSessionId);
+          if (!target.ok) return { ok: false as const, errorCode: 'INVALID_ARGS' as const, message: target.message };
+          if (target.remote) {
+            return runRemoteControl(params.callerSessionId, (remote) =>
+              remote.cancelQueuedMessage({
+                deviceId: target.deviceId,
+                sessionId: target.sessionId,
+                callerSessionId: params.callerSessionId,
+                queuedMessageId: params.queuedMessageId,
+              }), 'REMOTE_RESULT_UNKNOWN') as ReturnType<NonNullable<XdtHelperMcpDeps['sessionControl']>['cancelQueuedMessage']>;
+          }
+          return wrap((service, p: typeof params) => service.cancelSessionQueuedMessage(p))({ ...params, targetSessionId: target.sessionId });
+        },
+        steerQueuedMessage: async (params) => {
+          const target = splitControlTarget(params.targetSessionId);
+          if (!target.ok) return { ok: false as const, errorCode: 'INVALID_ARGS' as const, message: target.message };
+          if (target.remote) {
+            return runRemoteControl(params.callerSessionId, (remote) =>
+              remote.steerQueuedMessage({
+                deviceId: target.deviceId,
+                sessionId: target.sessionId,
+                callerSessionId: params.callerSessionId,
+                queuedMessageId: params.queuedMessageId,
+              }), 'REMOTE_RESULT_UNKNOWN') as ReturnType<NonNullable<XdtHelperMcpDeps['sessionControl']>['steerQueuedMessage']>;
+          }
+          return wrap((service, p: typeof params) => service.steerSessionQueuedMessage(p))({ ...params, targetSessionId: target.sessionId });
+        },
+        moveQueuedMessage: async (params) => {
+          const target = splitControlTarget(params.targetSessionId);
+          if (!target.ok) return { ok: false as const, errorCode: 'INVALID_ARGS' as const, message: target.message };
+          if (target.remote) {
+            return runRemoteControl(params.callerSessionId, (remote) =>
+              remote.moveQueuedMessage({
+                deviceId: target.deviceId,
+                sessionId: target.sessionId,
+                callerSessionId: params.callerSessionId,
+                queuedMessageId: params.queuedMessageId,
+                position: params.position,
+              }), 'REMOTE_RESULT_UNKNOWN') as ReturnType<NonNullable<XdtHelperMcpDeps['sessionControl']>['moveQueuedMessage']>;
+          }
+          return wrap((service, p: typeof params) => service.moveSessionQueuedMessage(p))({ ...params, targetSessionId: target.sessionId });
+        },
+        steerSession: async (params) => {
+          const target = splitControlTarget(params.targetSessionId);
+          if (!target.ok) return { ok: false as const, errorCode: 'INVALID_ARGS' as const, message: target.message };
+          if (target.remote) {
+            return runRemoteControl(params.callerSessionId, (remote) =>
+              remote.steerSession({
+                deviceId: target.deviceId,
+                sessionId: target.sessionId,
+                callerSessionId: params.callerSessionId,
+                message: params.message,
+              }), 'DELIVERY_UNKNOWN') as ReturnType<NonNullable<XdtHelperMcpDeps['sessionControl']>['steerSession']>;
+          }
+          return wrap((service, p: typeof params) => service.steerSession(p))({ ...params, targetSessionId: target.sessionId });
+        },
+        stopSessionTurn: async (params) => {
+          const target = splitControlTarget(params.targetSessionId);
+          if (!target.ok) return { ok: false as const, errorCode: 'INVALID_ARGS' as const, message: target.message };
+          if (target.remote) {
+            return runRemoteControl(params.callerSessionId, (remote) =>
+              remote.stopSessionTurn(target.deviceId, target.sessionId), 'REMOTE_RESULT_UNKNOWN') as ReturnType<NonNullable<XdtHelperMcpDeps['sessionControl']>['stopSessionTurn']>;
+          }
+          return wrap((service, p: { targetSessionId: string }) => service.stopSessionTurn(p))({ targetSessionId: target.sessionId });
+        },
+        getSessionRuntime: async (params) => {
+          const target = splitControlTarget(params.targetSessionId);
+          if (!target.ok) return { ok: false as const, errorCode: 'INVALID_ARGS' as const, message: target.message };
+          if (target.remote) {
+            return runRemoteControl(params.callerSessionId, (remote) =>
+              remote.getSessionRuntime(target.deviceId, target.sessionId)) as ReturnType<NonNullable<XdtHelperMcpDeps['sessionControl']>['getSessionRuntime']>;
+          }
+          return wrap((service, p: { targetSessionId: string }) => service.getSessionRuntime(p))({ targetSessionId: target.sessionId });
+        },
+        setSessionRuntime: async (params) => {
+          const target = splitControlTarget(params.targetSessionId);
+          if (!target.ok) return { ok: false as const, errorCode: 'INVALID_ARGS' as const, message: target.message };
+          if (target.remote) {
+            return runRemoteControl(params.callerSessionId, (remote) =>
+              remote.setSessionRuntime({
+                deviceId: target.deviceId,
+                sessionId: target.sessionId,
+                expectedGeneration: params.expectedGeneration,
+                patch: params.patch,
+              }), 'REMOTE_RESULT_UNKNOWN') as ReturnType<NonNullable<XdtHelperMcpDeps['sessionControl']>['setSessionRuntime']>;
+          }
+          return wrap((service, p: { targetSessionId: string; expectedGeneration?: number; patch: typeof params.patch }) =>
+            service.setSessionRuntime(p))({
+            targetSessionId: target.sessionId,
+            expectedGeneration: params.expectedGeneration,
+            patch: params.patch,
+          });
+        },
       },
       setCurrentSessionTitle: async ({ sessionId, title }) => {
         if (!tryGetDbClient()) {

@@ -332,6 +332,17 @@ export function createDesktopTaskDigestDeps(host: DesktopTaskDigestHost): TaskDi
         const result = await readRemoteMessageItems(host.invokeRemote, deviceId, sessionId, 20);
         return result.ok ? lastExchange(result.items) : { lastUserAsk: null, lastAssistantLine: null };
       },
+      readQueueState: async (deviceId, sessionId) => {
+        const projection = await unwrap(host.invokeRemote, deviceId, 'maker:input:get-projection', [sessionId]);
+        if (!projection || typeof projection !== 'object' || Array.isArray(projection)) {
+          return { queuedCount: null };
+        }
+        const record = projection as { pendingQueue?: unknown; queuePaused?: unknown };
+        return {
+          queuedCount: Array.isArray(record.pendingQueue) ? record.pendingQueue.length : null,
+          ...(typeof record.queuePaused === 'boolean' ? { queuePaused: record.queuePaused } : {}),
+        };
+      },
       prStatus: async (deviceId, sessionId) => {
         const refs = (await unwrap(host.invokeRemote, deviceId, 'git-context:pr-refs:list', [
           sessionId,
