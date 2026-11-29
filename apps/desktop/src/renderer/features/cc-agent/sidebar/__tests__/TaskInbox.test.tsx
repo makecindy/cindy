@@ -10,7 +10,16 @@ import type { Session } from '@/lib/ccAgent.types';
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (s: string) => s, i18n: { language: 'en' } }) }));
 import { applyRemoteSessionActivity, clearRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 const following = vi.hoisted(() => new Set<Session>());
-vi.mock('@/features/scheduler/lib/scheduleSessionBinding', () => ({ useActiveFollowUpSessions: () => following }));
+const mockNavigate = vi.hoisted(() => vi.fn());
+vi.mock('react-router-dom', () => ({ useNavigate: () => mockNavigate }));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ dataOwnerId: 'test', dataOwnerGeneration: 1 }) }));
+vi.mock('@/contexts/PrRefsContext', () => ({ useLocalPrAuthAlerts: () => ({}) }));
+vi.mock('@/hooks/useProviders', () => ({ useProviders: () => ({ providers: [] }) }));
+vi.mock('@/features/cc-agent/GithubAccountCard', () => ({ GithubAccountCard: () => null }));
+vi.mock('@/features/scheduler/lib/scheduleSessionBinding', () => ({
+  useActiveFollowUpSessions: () => following,
+  scheduleFocusPath: (scheduleId: string) => `/cc-agent/scheduled?focus=${encodeURIComponent(scheduleId)}`,
+}));
 vi.mock('../SectionCollapse', () => ({ SectionCollapse: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock('../SessionEntryList', () => ({ SessionEntryRows: ({ entries, onAction }: {
   entries: { session: Session }[]; onAction: (id: string, action: 'complete') => unknown;
@@ -18,6 +27,7 @@ vi.mock('../SessionEntryList', () => ({ SessionEntryRows: ({ entries, onAction }
   onClick={() => { void onAction(entries[0].session.id, 'complete'); }} /></div> }));
 import { markSessionStarting, clearSessionStarting } from '@/lib/sessionStartingStore';
 import { TaskInbox } from '../TaskInbox';
+import { useEnvironmentHealthAlerts } from '../useEnvironmentHealthAlerts';
 import { useInboxUnread } from '../useInboxUnread';
 beforeEach(() => following.clear());
 afterEach(() => { cleanup(); clearRemoteSessionActivity(); });
@@ -266,5 +276,146 @@ it('lights for a due remote result and clears as soon as the host acknowledges i
     expect(view.result.current.hasUnread).toBe(false);
   } finally {
     vi.useRealTimers();
+  }
+});
+
+// Feature: Desktop Inbox aggregated environment health strip.
+// Unit tier: verifies zero footprint when healthy, collapsible multi-alert aggregation,
+// direct repair action callback, and per-alert dismissal without disturbing Inbox section DOM.
+it('renders EnvironmentHealthStrip only when alerts exist, supports expand, action, and dismiss', () => {
+  const onAction = vi.fn();
+  const onDismiss = vi.fn();
+  const baseProps: Parameters<typeof TaskInbox>[0] = {
+    sessions: [{ id: 't1', title: 'Task 1', status: 'active' } as Session],
+    priorityContext: { runningSessionIds: new Set(), attentionSessionIds: new Set(['t1']) },
+    runningSessionIds: new Set(),
+    attachedSessionIds: new Set(),
+    notifications: new Set(),
+    onSessionClick: () => {},
+    onAction: () => {},
+    onRename: () => {},
+    onTogglePin: () => {},
+    onScheduleAction: () => {},
+    onHealthAlertAction: onAction,
+    onDismissHealthAlert: onDismiss,
+  };
+
+  const view = render(<TaskInbox {...baseProps} healthAlerts={[]} />);
+  expect(screen.queryByTestId('inbox-environment-health')).toBeNull();
+
+  const alerts = [
+    {
+      id: 'provider-auth',
+      kind: 'provider-auth' as const,
+      severity: 'error' as const,
+      fingerprint: 'provider-auth:openai',
+      titleKey: 'ccAgent.sidebar.inbox.health.providerAuthSingleTitle',
+      titleParams: { name: 'Codex' },
+      descriptionKey: 'ccAgent.sidebar.inbox.health.providerAuthSingleDesc',
+      actionLabelKey: 'ccAgent.sidebar.inbox.health.actions.reconnect',
+      action: { type: 'navigate' as const, path: '/settings?tab=providers&connect=openai' },
+    },
+    {
+      id: 'github-auth',
+      kind: 'github-auth' as const,
+      severity: 'warning' as const,
+      fingerprint: 'github-auth:gh-not-logged-in:3',
+      titleKey: 'ccAgent.sidebar.inbox.health.githubNotLoggedInTitle',
+      descriptionKey: 'ccAgent.sidebar.inbox.health.prAffectedDesc',
+      descriptionParams: { count: 3 },
+      actionLabelKey: 'ccAgent.sidebar.inbox.health.actions.connectGithub',
+      action: { type: 'open-github-connect' as const },
+    },
+  ];
+
+  view.rerender(<TaskInbox {...baseProps} healthAlerts={alerts} />);
+  // Does not pollute Inbox <section> list.
+  expect(view.container.querySelectorAll('section')).toHaveLength(4);
+  const strip = screen.getByTestId('inbox-environment-health');
+  const toggle = strip.querySelector('button[aria-expanded]')!;
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+
+  fireEvent.click(screen.getByRole('button', { name: 'ccAgent.sidebar.inbox.health.actions.connectGithub' }));
+  expect(onAction).toHaveBeenCalledWith(alerts[1].action, alerts[1]);
+
+  const dismissButtons = screen.getAllByRole('button', { name: 'ccAgent.sidebar.inbox.health.dismiss' });
+  fireEvent.click(dismissButtons[0]);
+  expect(onDismiss).toHaveBeenCalledWith('provider-auth:openai');
+});
+
+// Unit regression: clicking View on an automation-stalled alert navigates to the automation
+// and immediately dismisses the inbox banner, while ignoring app-restart interruptions.
+it('dismisses the automation alert box after clicking View and skips app-restart interruptions', async () => {
+  mockNavigate.mockReset();
+  const prevElectronApi = (window as unknown as { electronAPI?: unknown }).electronAPI;
+  (window as unknown as { electronAPI?: unknown }).electronAPI = {
+    maker: {
+      schedule: {
+        listSidebarIndexRuns: vi.fn().mockResolvedValue({
+          runs: [
+            {
+              runId: 'run-restarted',
+              scheduleId: 'sched-restart',
+              scheduleName: 'PR #13855',
+              scheduleStatus: 'active',
+              status: 'interrupted',
+              failureKind: 'execution',
+              errorMsg: 'app restarted',
+              firedAt: 200,
+            },
+            {
+              runId: 'run-failed',
+              scheduleId: 'sched-broken',
+              scheduleName: 'Daily Check',
+              scheduleStatus: 'active',
+              status: 'failed',
+              failureKind: 'execution',
+              firedAt: 100,
+            },
+          ],
+          inflightRunIds: [],
+          inflightPolicies: [],
+        }),
+        onEvent: () => () => {},
+      },
+    },
+  };
+  try {
+    function Harness() {
+      const health = useEnvironmentHealthAlerts({ enabled: true, localSessions: [] });
+      return (
+        <TaskInbox
+          sessions={[]}
+          priorityContext={{ runningSessionIds: new Set(), attentionSessionIds: new Set() }}
+          runningSessionIds={new Set()}
+          attachedSessionIds={new Set()}
+          notifications={new Set()}
+          onSessionClick={() => {}}
+          onAction={() => {}}
+          onRename={() => {}}
+          onTogglePin={() => {}}
+          onScheduleAction={() => {}}
+          healthAlerts={health.alerts}
+          onHealthAlertAction={health.onAction}
+          onDismissHealthAlert={health.onDismiss}
+        />
+      );
+    }
+
+    render(<Harness />);
+    const viewButton = await screen.findByRole('button', {
+      name: 'ccAgent.sidebar.inbox.health.actions.inspectAutomation',
+    });
+    expect(screen.getByTestId('inbox-environment-health')).toBeTruthy();
+
+    fireEvent.click(viewButton);
+    expect(mockNavigate).toHaveBeenCalledWith('/cc-agent/scheduled?focus=sched-broken');
+    await waitFor(() => {
+      expect(screen.queryByTestId('inbox-environment-health')).toBeNull();
+    });
+  } finally {
+    (window as unknown as { electronAPI?: unknown }).electronAPI = prevElectronApi;
   }
 });
