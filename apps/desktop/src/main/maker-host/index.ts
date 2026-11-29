@@ -10,7 +10,8 @@ import { readCodexCompactionState } from './compaction-settings-store.js';
 import { configureSessionModelInterfaceStorage, sessionModelInterface } from './session-model-interface.js';
 import { readGeneratedImageEpoch } from '../cindy-media/generatedImageStorage';
 import { resolveHelperSurface } from '../mcp-integrations/helperSurface.js';
-import { readAgentCapabilityCatalog, RUNTIME_MCP_NAMES_KEY, type AgentCapabilityQuery } from './agentCapabilityCatalog.js';
+import { applyBotRuntimeToolPolicy } from './botRuntimeToolPolicy.js';
+import { readAgentCapabilityCatalog, type AgentCapabilityQuery } from './agentCapabilityCatalog.js';
 import { listCindyManagedSkills, prepareCindyCodexSkills, markCindyOfficialSkills } from './managed-skills.js';
 import { scanLocalCustomizations } from '../skillhub/customizationScanHost';
 import { createCompanionImportProvider } from '../bot-import/importProvider.js';
@@ -39,6 +40,7 @@ import { createMediaDownloadContext } from '../cindy-media/mediaDownloadApproval
 import { setPluginModelPickerAgentProvider, setPluginRouteAgentStatusProvider } from '../cindy-brain/ghostModelPicker.js';
 import { isCodexAccountProvider, setCodexAccountRetirement } from './codex-account-auth.desktop.js';
 import { withSubscriptionAccounts } from '../subscription-accounts/agent.js';
+import { readModelGroupRoutedAccount } from '../model-groups/sessionBindings.js';
 import { prepareLegacyOpenAiPool } from '../subscription-accounts/openAiPoolMerge.js';
 import { onSubscriptionPoolCodexModelsChanged, onSubscriptionPoolClaudeModelsChanged } from '../subscription-accounts/runtime.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT } from '@cindy/maker-core';
@@ -67,7 +69,6 @@ import path from 'node:path';
 import {
   Maker,
   type Session,
-  isBotMcpServerAllowed,
   ClaudeCodeAgent,
   CodexAgent,
   configureDefaultImageResizer,
@@ -122,7 +123,7 @@ import { setAgentAppUpdateSessionHost } from '../agent-app-update/index.js';
 import { isAppUpdateOwnerTurn } from '../agent-app-update/callerAuthority.js';
 import { markKnownOrcaWorkerSession } from '../maker-ipc/orcaManualInterrupt.js';
 import { markOrcaMcpHydratedIfNeeded } from '../maker-ipc/orcaMcpHydrationCache.js';
-import { appendOrcaDiscoveryPrompt, preparePersistedOrcaSessionStart } from '../maker-ipc/orcaSessionStartOptions.js';
+import { acpOrcaDiscoveryHandoff, appendOrcaDiscoveryPrompt, isLocalAcpOrcaDiscoveryStartup, preparePersistedOrcaSessionStart } from '../maker-ipc/orcaSessionStartOptions.js';
 import {
   hydrateBotProfileRuntime,
   markBotProfileRuntimeApplied,
@@ -145,6 +146,7 @@ import {
   listBotTeammates,
 } from '../localDb/botHistoryScope.js';
 import { prepareBotWorkspaceRuntime } from '../maker-ipc/botWorkspaceRuntime.js';
+import { broadcastBotRemoteResourceChanged } from '../maker-ipc/botRemoteResourceInvalidation.js';
 import type { MakerSessionCreateOpts } from '../maker-ipc/sessionRequest.js';
 import {
   dispatchInterAgentMessage,
@@ -177,7 +179,7 @@ import { t } from '../i18n.desktop.js';
 import { MACHINE_STATUS_CHANNEL } from '@cindy/device-link';
 import { invokeDeviceValue } from '../maker-ipc/orcaRemoteWorkers.js';
 import { createHistoryRemoteDeps } from '../mcp-integrations/historyDevices.js';
-import { WorktreePool } from '../worktree/index.js';
+import { WorktreeManager, WorktreePool } from '../worktree/index.js';
 import { getReadyBinaryPath, getCachedBinaryStatus } from '../agent-binaries/index.js';
 import {
   ownerScopedUserDataPath,
@@ -290,6 +292,7 @@ import {
 import { ensureCurrentAccountProviderReadiness } from './account-provider-readiness-ensure.js';
 import { ACCOUNT_PROVIDER_NOT_READY_CODE } from '../../shared/accountProviderReadiness.js';
 import { listBotImConnectionsForBot } from '../im/shared/botImConnectionStore.js';
+import { listPersonalChannelsForCompanion } from '../im/shared/personalChannelStore.js';
 import {
   getRejectedCodexDownshiftModel,
   getObservedCodexUpstreamCapacity,
@@ -336,7 +339,6 @@ import {
 } from '../mcp-integrations/custom-mcp-registry.desktop.js';
 import {
   ESSENTIAL_PLUGIN_IDS,
-  resolveBotAllowedBuiltinPluginIds,
 } from './plugins/types.js';
 import { cleanupComputerDriverSession } from '../mcp-integrations/computer.desktop.js';
 import { createPluginRegistry, resetPluginRegistry } from './plugins/index.js';
@@ -379,7 +381,6 @@ import {
   maybeDetachStaleRemoteCcQuery,
 } from './remote-codex-mcp-recovery.js';
 import {
-  CODEX_ALLOWED_BUILTIN_PLUGIN_IDS_KEY,
   CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY,
   readDisabledBuiltinPluginIds,
 } from '../mcp-integrations/codexBuiltinToolPolicy.js';
@@ -428,7 +429,7 @@ import {
   hydrateSessionProvider,
 } from './session-provider-store.js';
 import { CodexCredentialModeSwitchBusyError, prepareLocalCodexCredentialModeSwitch } from './codex-credential-switch.js';
-import { createDesktopOrcaTeamStoreAdapter } from './orcaTeamStoreAdapter.js';
+import { createOrcaTeamStoreAdapter } from './orcaTeamStoreAdapter.js';
 import { broadcastOrcaWorkerChanged } from './orcaWorkerBroadcast.js';
 import {
   getDesktopClaudeReadOnlyAllowedTools,
@@ -1246,7 +1247,7 @@ export function getMaker(): Maker {
         }
       },
     });
-    const orcaTeamStoreAdapter = createDesktopOrcaTeamStoreAdapter({
+    const orcaTeamStoreAdapter = createOrcaTeamStoreAdapter({
       getWorkerLink,
       updateWorkerStatus,
       markKnownOrcaWorkerSession,
@@ -2076,12 +2077,16 @@ export function getMaker(): Maker {
     // 装配第二步: 把 agents 引用挂回 manager (manager.enable() 时遍历 setMemory(false))。
     // 保留同一份可变 map，供可选 Pi runtime 在 Maker 构造后动态注册。
     const makerAgents: ConstructorParameters<typeof Maker>[0]['agents'] = {
-      'claude-code': withSubscriptionAccounts(claudeAgent, desktopClaudeAuthAdapter),
+      'claude-code': withSubscriptionAccounts(claudeAgent, {
+        getState: desktopClaudeAuthAdapter.getState.bind(desktopClaudeAuthAdapter),
+        routedAccount: readModelGroupRoutedAccount,
+      }),
       codex: withSubscriptionAccounts(codexAgent, {
         getState: desktopCodexAuthAdapter.getState.bind(desktopCodexAuthAdapter),
         resolveCodexHistoryHome: async threadId => (await readCodexThreadStorageReadOnly(threadId))?.historyHome,
         resolveDefaultProvider: model => model ? resolveConnectedDefaultProviderIdForModel(model, 'codex') : null,
         preparePool: prepareLegacyOpenAiPool,
+        routedAccount: readModelGroupRoutedAccount,
       }),
     };
     attachAgentsToMakerMemory(makerMemoryManager, makerAgents);
@@ -2484,6 +2489,7 @@ export function getMaker(): Maker {
     const piAgent = buildPiAgentForDesktop();
     if (piAgent) makerAgents.pi = withSubscriptionAccounts(piAgent, {
       getState: desktopPiAuthAdapter.getState, preparePool: prepareLegacyOpenAiPool,
+      routedAccount: readModelGroupRoutedAccount,
     });
 
     const buildBotRuntimeDeps = (skillLinksChanged = false): BotProfileRuntimeDeps => ({
@@ -2504,8 +2510,13 @@ export function getMaker(): Maker {
         agentKind: companionToolAgentKind(input.agentKind),
       }),
       // 伙伴绑了哪些平台的机器人(不含凭证): 主任务据此挂渠道原生 API 工具(见 hydrate 内注释)。
-      listBotImChannels: ({ botId }) =>
-        [...new Set(listBotImConnectionsForBot(botId).map((connection) => connection.channel))],
+      // 同时覆盖伙伴自有连接(bot-im-connections)与设置里通过「谁来回复」交给这位伙伴的个人机器人。
+      listBotImChannels: ({ botId }) => [
+        ...new Set([
+          ...listBotImConnectionsForBot(botId).map((connection) => connection.channel),
+          ...listPersonalChannelsForCompanion(botId),
+        ]),
+      ],
       listToolsets: async ({ botId, agentKind, workingDir, remoteHostId }) => {
         const registry = getPluginRegistry();
         return Promise.all(
@@ -2587,6 +2598,8 @@ export function getMaker(): Maker {
         readImageDeliveryEpoch: readGeneratedImageEpoch,
         attachmentPreservation: sessionId => attachmentPreservation(sessionId),
         attachmentStorageRoots: sessionId => attachmentStorageRoots(sessionId),
+        ensureWorktreeReady: (sessionId, signal) =>
+          WorktreeManager.ensureBackgroundCheckoutReady(sessionId, signal),
         remoteInvoke: remoteBackgroundInvoke,
         renewSharedProviderLink: (peer) => isCrossRegionProviderShareTarget(peer)
           ? renewCrossRegionProviderShareLink(peer) : openRemoteLink(peer),
@@ -2627,7 +2640,15 @@ export function getMaker(): Maker {
       // Desktop-specific session 生命周期副作用钩子。maker-core 不知道文件系统细节，
       // 启动前的 Skill 共享与关闭后的清理都由 desktop host 注入。
       lifecycleHooks: {
-        beforeTurn: applyProjectDirectoriesForTurn,
+        beforeTurn: async (session, signal) => {
+          // 所有入口（桌面、IM turnRunner、自动化、Orca 等）的本机 ACP 发送共用此边界，
+          // 确保受管 worktree 后台 full checkout 完成后再派发 session/prompt；
+          // 远程/共享 ACP（agentDeviceId 非空）延后到 RemoteExecutor 首个工作树工具前等待。
+          if (session.agentKind === 'acp' && !session.agentDeviceId && !session.remoteHostId) {
+            await WorktreeManager.ensureBackgroundCheckoutReady(session.id, signal);
+          }
+          await applyProjectDirectoriesForTurn(session);
+        },
         prepareStartOptions: async (sessionId, opts) => {
           pendingBotRuntimeSnapshots.delete(sessionId);
           // Agent 在另一台电脑上运行的任务：所有入口(界面、定时任务、IM、协同等)恢复时都以任务
@@ -2690,15 +2711,21 @@ export function getMaker(): Maker {
             opts.vendorOptions = { ...opts.vendorOptions };
             delete opts.vendorOptions[STARTUP_GHOST_TOOLS_OWNER_KEY];
           }
-          if (['claude-code', 'codex', 'pi'].includes(opts.agentKind) && !opts.reviewMode && !opts.vendorOptions?.orcaRole) {
+          const builtinDiscovery = ['claude-code', 'codex', 'pi'].includes(opts.agentKind) && !opts.reviewMode && !opts.vendorOptions?.orcaRole;
+          if (opts.agentKind === 'acp' && !opts.agentDeviceId && !opts.deviceHosted && opts.vendorOptions?.orcaRole) {
+            acpOrcaDiscoveryHandoff.consume(sessionId);
+          }
+          const localAcpDiscovery = isLocalAcpOrcaDiscoveryStartup(opts) &&
+            (!opts.resumeSessionId || acpOrcaDiscoveryHandoff.hasPending(sessionId));
+          if (builtinDiscovery || localAcpDiscovery) {
             const owner = activeOwnerScopeKey();
             const row = await getSessionRowSnapshotStrict(sessionId).catch(error => {
               desktopMakerLogger.warn('Session startup source lookup failed', { sessionId, error: String(error) });
               return undefined;
             });
             if (owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending()) {
-              appendOrcaDiscoveryPrompt(opts, row, (id, dir) => getPluginRegistry().isEnabled(id, dir), isManagedDialogueWorkspace);
-              if (!opts.remoteHostId && !opts.agentDeviceId && row?.source === 'desktop') {
+              appendOrcaDiscoveryPrompt(opts, row, (id, dir) => getPluginRegistry().isEnabled(id, dir), isManagedDialogueWorkspace, sessionId);
+              if (builtinDiscovery && !opts.remoteHostId && !opts.agentDeviceId && row?.source === 'desktop') {
                 opts.vendorOptions = { ...opts.vendorOptions, [STARTUP_GHOST_TOOLS_OWNER_KEY]: owner };
               }
             }
@@ -2768,30 +2795,9 @@ export function getMaker(): Maker {
               skills: botRuntimeSnapshot.unavailableSkills,
             });
           }
-          const disabledPluginIds = [
-            ...new Set([
-              ...getPluginRegistry().getDisabledRuntimePluginIds(opts.workingDir),
-              ...(botRuntimeSnapshot?.disabledToolsets ?? []),
-            ]),
-          ];
-          opts.vendorOptions = {
-            ...(opts.vendorOptions ?? {}),
-            [CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY]: disabledPluginIds,
-            // V2 teammates (projectContext) get the ordinary task's MCP and plugin surface.
-            ...(botRuntimeSnapshot && !createOpts.botRuntimeProfile?.projectContext
-              ? {
-                  [RUNTIME_MCP_NAMES_KEY]: (_mcpProviders[companionToolAgentKind(createOpts.agentKind)] ?? [])
-                    .filter((provider) => isBotMcpServerAllowed(createOpts.botRuntimeProfile?.mcpPolicy, provider.name))
-                    .map((provider) => provider.name),
-                  [CODEX_ALLOWED_BUILTIN_PLUGIN_IDS_KEY]: [
-                    ...resolveBotAllowedBuiltinPluginIds(
-                      createOpts.botRuntimeProfile?.toolsetPolicy.catalog ?? [],
-                      createOpts.botRuntimeProfile?.toolsetPolicy.configured ?? [],
-                    ),
-                  ],
-                }
-              : {}),
-          };
+          applyBotRuntimeToolPolicy(createOpts, botRuntimeSnapshot,
+            getPluginRegistry().getDisabledRuntimePluginIds(opts.workingDir),
+            _mcpProviders[companionToolAgentKind(createOpts.agentKind)] ?? []);
         },
         onBeforeStart: async ({ agentKind, workingDir, remoteHostId }) => {
           // 延迟记忆重启 pending 时,本地 Codex 新会话加入 shared host 前先尝试
@@ -2824,7 +2830,7 @@ export function getMaker(): Maker {
           const snapshot = pendingBotRuntimeSnapshots.get(sessionId);
           if (snapshot) {
             try {
-              const transitioned = await markBotProfileRuntimeApplied(snapshot);
+              const transitioned = await markBotProfileRuntimeApplied(snapshot, id => broadcastBotRemoteResourceChanged(id));
               if (!transitioned) {
                 desktopMakerLogger.warn('Bot runtime snapshot was not prepared at success boundary', {
                   sessionId,
@@ -2846,7 +2852,7 @@ export function getMaker(): Maker {
           const snapshot = pendingBotRuntimeSnapshots.get(sessionId);
           if (!snapshot) return;
           try {
-            const transitioned = await markBotProfileRuntimeFailed(snapshot, { stage, error });
+            const transitioned = await markBotProfileRuntimeFailed(snapshot, { stage, error }, id => broadcastBotRemoteResourceChanged(id));
             if (!transitioned) {
               desktopMakerLogger.warn('Bot runtime snapshot was not prepared at failure boundary', {
                 sessionId,
@@ -2929,6 +2935,9 @@ export function getMaker(): Maker {
       appVersion: app.getVersion(),
       mcpProviders: piMcpProviders,
       makerMemory: makerMemoryManager,
+      reviewAutoPermissionAction,
+      getMcpToolApprovalPolicy: getDesktopMcpToolApprovalPolicy,
+      getMcpToolApprovalEvidence: getDesktopMcpToolApprovalEvidence,
       turnChangeCapture: {
         beforeKnownFileWrite: captureKnownFileBefore,
         recordKnownFilePreimage,
@@ -2955,6 +2964,7 @@ export function getMaker(): Maker {
       if (!next) return false;
       const registered = _maker.registerAgent('pi', withSubscriptionAccounts(next, {
         getState: desktopPiAuthAdapter.getState, preparePool: prepareLegacyOpenAiPool,
+        routedAccount: readModelGroupRoutedAccount,
       }));
       if (!registered) {
         void next.dispose().catch((error) => {

@@ -73,6 +73,7 @@ import {
   fromRemoteWorkerRoles,
   listedWorkerRoles,
   readWorkerCreationPrefs,
+  workerModelSelectionScope,
   readWorkerRolePrefs,
   rememberWorkerRoleSubmission,
   workerRoleMemory,
@@ -285,7 +286,7 @@ export function CreateWorkerPopover({
   // Worker 的 Agent 所在电脑(远程供应商)；null = 任务所在电脑。没有手动记忆时跟 Lead。
   const [agentDeviceId, setAgentDeviceId] = useState<string | null>(null);
   const dataOwnerId = getDataOwnerGeneration().dataOwnerId;
-  const modelSelectionScope = JSON.stringify([dataOwnerId, leadDeviceId ?? 'local']);
+  const modelSelectionScope = workerModelSelectionScope(dataOwnerId, leadDeviceId ?? 'local');
   // 模型、供应商与能力按 Worker 的 Agent 实际运行的电脑读取：选了远程供应商读那台(或分享)，
   // 远程控制的 Lead 读它所在的电脑，选了运行设备则读运行设备。权限档始终跟 Lead 所在电脑走。
   const workerHostDeviceId = executionDeviceId ?? leadDeviceId;
@@ -1443,15 +1444,20 @@ export function CreateWorkerPopover({
               </Dialog.Description>
             ) : null}
           </div>
-          <button
-            type="button"
-            aria-label={t('orca.createWorker.closeAria')}
-            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-[var(--text-tertiary)] hover:text-[var(--text-primary)]"
-            disabled={isSubmitting}
-            onClick={handleClose}
-          >
-            <X size={15} />
-          </button>
+          {/* 28px 方形图标按钮;-m-0.5 让它在排版里仍只占原来的 24px,图标中心和标题行高度不变。 */}
+          <Tip text={t('orca.createWorker.closeAria')}>
+            <Button
+              size="sm"
+              variant="secondary"
+              tone="quiet"
+              aria-label={t('orca.createWorker.closeAria')}
+              className="-m-0.5 w-7 px-0"
+              disabled={isSubmitting}
+              onClick={handleClose}
+            >
+              <X size={15} aria-hidden />
+            </Button>
+          </Tip>
         </div>
 
         {/* 角色:先选让 Worker 做哪类事,选中即带回这个角色上次用的任务文字、模型和权限;内置的检查类
@@ -1595,6 +1601,7 @@ export function CreateWorkerPopover({
                 fastModeConfigurable={['codex', 'pi']}
                 unifiedAgents={pickerAgents}
                 modelGroups={workerModelGroups}
+                readModelGroupDevices={modelGroupsAllowed && workerHostDeviceId ? remoteModelGroups.read : undefined}
                 onUnifiedSelect={deviceId && remoteProviders.unsupported ? undefined : (selection) => {
                   if (selection.agentDevice !== undefined && executionDeviceId && !agentLocationSelectable) return;
                   setPluginEngine(null);
@@ -1676,8 +1683,7 @@ export function CreateWorkerPopover({
           </div>
         </div>
         <FieldVoiceInputNotice
-          error={taskVoice.lastError}
-          speakerFiltered={taskVoice.speakerFiltered}
+          {...taskVoice.noticeProps}
           className="-mt-2 mb-4"
         />
         {activePluginEngine || modelGroup ? null : noAvailableLocalModels ? (
@@ -1791,6 +1797,8 @@ export function CreateWorkerPopover({
 
 const FIELD_LABEL_CLASS =
   'mb-2 text-12 font-medium uppercase tracking-[0.5px] text-[var(--text-tertiary)]';
+/** 标签里带用户起的名字(如设备名)时不转大写,和「让 Worker 做什么」同理:专有名词保持原样。 */
+const NAMED_FIELD_LABEL_CLASS = 'mb-2 text-12 font-medium text-[var(--text-tertiary)]';
 
 /** 弹窗内的单选胶囊(预设、其他电脑上的目录方式)。 */
 function choiceChipClass(checked: boolean): string {
@@ -1858,7 +1866,7 @@ function ExecutionDeviceField({
       </div>
       {selected ? (
         <div>
-          <div className={FIELD_LABEL_CLASS}>
+          <div className={NAMED_FIELD_LABEL_CLASS}>
             {t('orca.createWorker.remoteDirLabel', { device: selected.name })}
           </div>
           <div

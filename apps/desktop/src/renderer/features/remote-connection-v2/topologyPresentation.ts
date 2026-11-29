@@ -80,7 +80,11 @@ export function pathLabel(node: TopologyNode, relayName: string, t: T): string {
   if (node.attention === 'unresponsive') return t('settings.remoteControl.v2.attention.unresponsive');
   if (node.attention === 'peer-control-off') return t('settings.remoteControl.myDevices.peerControlOff');
   if (node.path === 'direct') return t('settings.remoteControl.v2.path.direct');
-  if (node.path === 'relay') return t('settings.remoteControl.v2.path.relay', { name: relayName });
+  if (node.path === 'relay') {
+    return t('settings.remoteControl.v2.path.relay', {
+      name: node.transport === 'webrtc' ? 'TURN' : relayName,
+    });
+  }
   if (node.status === 'connecting') return t('settings.devices.linkStatus.connecting');
   return t('settings.remoteControl.v2.path.unlinked');
 }

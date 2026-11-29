@@ -3,6 +3,7 @@ import { requireObject, requireString, throwIpcError } from '../../../desktop/sr
 import {
   getRemoteNewMakerDefaults,
   getRemoteNewMakerDefaultsByVendor,
+  getNewTaskDraftSelection,
   setNewMakerDraftCache,
   setProviderModelMemoryCache,
   type NewMakerDraftSnapshot,
@@ -130,6 +131,11 @@ export async function getHostNewMakerDefaults(agent: 'claude-code' | 'codex' | '
 export async function getHostNewMakerDefaultsByVendor() {
   await loadSnapshot();
   return getRemoteNewMakerDefaultsByVendor();
+}
+
+export async function getHostNewTaskDraftSelection(agent: 'claude-code' | 'codex' | 'pi') {
+  await loadSnapshot();
+  return getNewTaskDraftSelection(currentScope(), agent);
 }
 
 /**

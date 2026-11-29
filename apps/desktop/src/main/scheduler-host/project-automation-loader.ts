@@ -578,7 +578,6 @@ export class ProjectAutomationLoader {
     for (const key of temporaryDirs) {
       if (protectedKeys.has(workingDirKey(key))) continue;
       if (queueBlocked) {
-        found.delete(key);
         continue;
       }
       try {
@@ -589,8 +588,7 @@ export class ProjectAutomationLoader {
           linkedCandidates.set(key, identity);
         }
       } catch (error) {
-        // History is not proof of project ownership. Retry on the next scan.
-        found.delete(key);
+        // Keep candidates whose identity could not be determined.
         queueBlocked = error instanceof MainProcessWorkdirProbeError && error.waitingForSlot;
       }
     }
@@ -616,8 +614,8 @@ export class ProjectAutomationLoader {
       let deferred = 0;
       for (const [key, identity] of linkedCandidates) {
         if (protectedKeys.has(identity)) continue;
-        found.delete(key);
         if (incomplete) deferred++;
+        else found.delete(key);
       }
       if (deferred) this.deps.logger.debug?.('[project-automation] candidate ownership pending next scan', { count: deferred });
     }

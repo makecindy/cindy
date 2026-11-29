@@ -72,10 +72,10 @@ it('preserves direct registrations and retries deferred aliases on the next disc
       }) as unknown as ReturnType<ConstructorParameters<typeof ProjectAutomationLoader>[0]['getDb']>,
       logger: {},
     });
-    expect((await loader.listPendingImports()).map(item => item.workingDir)).toEqual([direct]);
+    expect((await loader.listPendingImports()).map(item => item.workingDir)).toEqual([review, registered, saved, unknown, unknownGit, direct]);
     aliasBlocked = false;
     realpath.mockClear();
-    expect((await loader.listPendingImports()).map(item => item.workingDir)).toEqual([registered, saved, direct]);
+    expect((await loader.listPendingImports()).map(item => item.workingDir)).toEqual([review, registered, saved, unknown, unknownGit, direct]);
     const probed = realpath.mock.calls.map(([dir]) => dir);
     expect(probed.indexOf(registeredAlias)).toBeLessThan(probed.indexOf(stalled));
   } finally {
