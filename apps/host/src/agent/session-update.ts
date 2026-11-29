@@ -1,3 +1,4 @@
+import { types as utilTypes } from 'node:util';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { eq } from 'drizzle-orm';
 import { INDEFINITE_SNOOZE_UNTIL } from '@cindy/maker-shared/live-task-priority';
@@ -26,8 +27,16 @@ import { getDeviceLinkInvokeContext, runOutsideDeviceLinkInvokeContext } from '.
 
 const log = createLogger('host-session-update');
 
+const DELETE_CLEANUP_ERROR_CODES = new Set([
+  'EACCES', 'EBUSY', 'EIO', 'ENOENT', 'ENOSPC', 'EPERM', 'EROFS',
+  'SQLITE_BUSY', 'SQLITE_IOERR', 'SQLITE_LOCKED', 'SQLITE_READONLY',
+]);
+
 function logDeleteCleanupFailure(sessionId: string, error: unknown): void {
-  log.warn('committed task deletion cleanup failed', { sessionId, error: error instanceof Error ? error.message : String(error) });
+  // Cleanup errors may contain local paths or SQL. Read only a native Error's own code without invoking getters.
+  const candidate = utilTypes.isNativeError(error) ? Object.getOwnPropertyDescriptor(error, 'code')?.value : undefined;
+  const code = typeof candidate === 'string' && DELETE_CLEANUP_ERROR_CODES.has(candidate) ? candidate : 'UNKNOWN';
+  log.warn('committed task deletion cleanup failed', { sessionId, code });
 }
 
 /** The fields this entry writes; anything else is INVALID_PARAMS, naming the fields. */

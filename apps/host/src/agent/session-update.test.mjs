@@ -23,6 +23,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import util from 'node:util';
 import { eq } from 'drizzle-orm';
 import { INDEFINITE_SNOOZE_UNTIL } from '@cindy/maker-shared/live-task-priority';
 import { randomUUID } from 'node:crypto';
@@ -1116,8 +1117,15 @@ test('archive and soft-delete use terminal transaction, guard deleteTarget, stop
 
 // PR 12316, SQLite integration: a queued send needs the route lock while parent cleanup
 // fails. Both committed deletions must reach observers and the child must still stop.
+// The diagnostic must retain a known code while keeping path/SQL text out of the log.
 test('soft delete releases the route lock before draining and isolates parent cleanup failure', { timeout: 10_000 }, async t => {
   const cleaned = [];
+  const diagnostics = [];
+  const format = util.format;
+  t.mock.method(util, 'format', (...args) => {
+    if (args[0] === 'committed task deletion cleanup failed') diagnostics.push(args.slice(1));
+    return format(...args);
+  });
   let releaseSend;
   const sendReady = new Promise(resolve => { releaseSend = resolve; });
   const send = sendReady.then(() => withSendToSessionLock('parent', async () => {}));
@@ -1126,7 +1134,11 @@ test('soft delete releases the route lock before draining and isolates parent cl
     if (id === 'parent') {
       releaseSend();
       await send;
-      throw new Error('parent abort failed');
+      const error = new Error('fixture cleanup failed at /private/fixture.db: DELETE FROM test_sessions');
+      throw Object.assign(error, { code: 'EIO' });
+    }
+    if (id === 'unknown-cleanup') {
+      throw Object.assign(new Error('fixture cleanup failed'), { code: 'untrusted /private/fixture.db' });
     }
   } });
   await f.task('parent');
@@ -1136,6 +1148,12 @@ test('soft delete releases the route lock before draining and isolates parent cl
   assert.deepEqual({ id: result.id, status: result.status }, { id: 'parent', status: 'deleted' });
   assert.deepEqual(cleaned.sort(), ['child', 'parent']);
   for (const id of cleaned) assert.equal(movedEvents(f, id).at(-1).status, 'deleted');
+  await f.task('unknown-cleanup');
+  assert.equal((await f.update('unknown-cleanup', { status: 'deleted' })).status, 'deleted');
+  assert.deepEqual(diagnostics, [
+    [{ sessionId: 'parent', code: 'EIO' }],
+    [{ sessionId: 'unknown-cleanup', code: 'UNKNOWN' }],
+  ]);
 });
 
 // SQLite and Device Link integration: the real patch-meta transaction on a

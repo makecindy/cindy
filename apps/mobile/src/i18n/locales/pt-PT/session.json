@@ -365,7 +365,7 @@
     "resetResultTitle": "Resultado da reposição",
     "resetFailedTitle": "Falha na reposição",
     "operationFailed": "Falha na operação",
-    "deleteUnconfirmed": "A eliminação ainda não foi confirmada.",
+    "deleteUnconfirmed": "A eliminação ainda não foi confirmada. Atualize a lista de tarefas mais tarde para verificar.",
     "sessionDeviceNotFound": "Não foi possível encontrar o dispositivo a que esta sessão pertence; certifique-se de que o dispositivo está ligado e tente novamente.",
     "deleteMessageTitle": "Eliminar esta mensagem?",
     "deleteMessageBody": "Eliminar uma mensagem do utilizador remove apenas essa mensagem; eliminar uma mensagem da IA remove todo o turno gerado após a entrada anterior do utilizador. As mensagens posteriores são mantidas. No próximo envio, o contexto da IA é reconstruído a partir dos registos restantes.",

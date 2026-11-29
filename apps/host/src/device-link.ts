@@ -889,7 +889,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     await deps.closeRuntimeSession(sessionId, opts);
     assertCurrent();
   });
-  registry.register(SESSION_DELETE_STATUS_CHANNEL, args => readRemoteSessionDeletionStatus(args));
+  registry.register(SESSION_DELETE_STATUS_CHANNEL, async args => {
+    assertCurrent();
+    const result = await readRemoteSessionDeletionStatus(args);
+    assertCurrent();
+    return result;
+  });
   registry.register('local-db:sessions:patch-meta', async ([id, rawPatch]) => {
     assertCurrent();
     const sessionId = requireString(id, 'id');

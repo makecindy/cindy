@@ -365,7 +365,7 @@
     "resetResultTitle": "Réinitialisation",
     "resetFailedTitle": "Échec de la réinitialisation",
     "operationFailed": "Échec de l'opération",
-    "deleteUnconfirmed": "La suppression n’a pas encore été confirmée.",
+    "deleteUnconfirmed": "La suppression n’a pas encore été confirmée. Actualisez la liste des tâches un peu plus tard pour vérifier.",
     "sessionDeviceNotFound": "Impossible de trouver l'appareil auquel appartient cette session ; assurez-vous que l'appareil est connecté et réessayez.",
     "deleteMessageTitle": "Supprimer ce message ?",
     "deleteMessageBody": "Supprimer un message utilisateur ne supprime que ce message ; supprimer un message de l'IA supprime tout le tour généré après la saisie précédente de l'utilisateur. Les messages suivants sont conservés. Lors de votre prochain envoi, le contexte de l'IA est reconstruit à partir des éléments restants.",

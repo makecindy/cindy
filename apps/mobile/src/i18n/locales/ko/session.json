@@ -365,7 +365,7 @@
     "resetResultTitle": "재설정 결과",
     "resetFailedTitle": "재설정 실패",
     "operationFailed": "작업 실패",
-    "deleteUnconfirmed": "아직 삭제를 확인하지 못했어요.",
+    "deleteUnconfirmed": "아직 삭제를 확인하지 못했어요. 잠시 후 세션 목록을 새로고침해 확인해 주세요.",
     "sessionDeviceNotFound": "이 세션이 속한 기기를 찾을 수 없습니다. 해당 기기가 연결되어 있는지 확인하고 다시 시도하세요.",
     "deleteMessageTitle": "이 메시지를 삭제할까요?",
     "deleteMessageBody": "사용자 메시지는 이 항목만 삭제됩니다. AI 메시지의 경우 이전 사용자 입력 이후 생성된 전체 턴이 삭제됩니다. 이후 메시지는 유지됩니다. 다음 전송 시 남은 기록에서 AI 컨텍스트가 다시 구성됩니다.",

@@ -18305,7 +18305,7 @@
       "pinFailed": "Échec de l'opération",
       "muteNotificationsFailed": "Échec de la mise à jour des paramètres de notification",
       "deleteFailed": "Échec de la suppression, veuillez réessayer",
-      "deleteUnconfirmed": "La suppression n’a pas encore été confirmée.",
+      "deleteUnconfirmed": "La suppression n’a pas encore été confirmée. Actualisez la liste des tâches un peu plus tard pour vérifier.",
       "archiveFailed": "Échec de l'archivage, veuillez réessayer",
       "unarchiveFailed": "Échec de la restauration, veuillez réessayer",
       "archiveBlocked": {

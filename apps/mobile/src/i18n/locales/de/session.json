@@ -365,7 +365,7 @@
     "resetResultTitle": "Ergebnis des Zurücksetzens",
     "resetFailedTitle": "Zurücksetzen fehlgeschlagen",
     "operationFailed": "Vorgang fehlgeschlagen",
-    "deleteUnconfirmed": "Die Löschung wurde noch nicht bestätigt.",
+    "deleteUnconfirmed": "Die Löschung wurde noch nicht bestätigt. Aktualisiere die Aufgabenliste später, um den Status zu prüfen.",
     "sessionDeviceNotFound": "Das Gerät dieser Sitzung wurde nicht gefunden. Stelle sicher, dass es verbunden ist, und versuch es erneut.",
     "deleteMessageTitle": "Diese Nachricht löschen?",
     "deleteMessageBody": "Wenn du eine Nutzernachricht löschst, wird nur diese Nachricht entfernt. Wenn du eine KI-Nachricht löschst, wird die gesamte nach der vorherigen Nutzereingabe generierte Antwort entfernt. Spätere Nachrichten bleiben erhalten. Beim nächsten Senden wird der KI-Kontext aus den verbleibenden Einträgen neu aufgebaut.",

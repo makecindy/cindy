@@ -365,7 +365,7 @@
     "resetResultTitle": "Reset Result",
     "resetFailedTitle": "Reset Failed",
     "operationFailed": "Operation Failed",
-    "deleteUnconfirmed": "Deletion has not been confirmed yet.",
+    "deleteUnconfirmed": "Deletion has not been confirmed yet. Refresh the task list later to check.",
     "sessionDeviceNotFound": "Couldn't find the device this session belongs to; make sure the device is connected and try again.",
     "deleteMessageTitle": "Delete this message?",
     "deleteMessageBody": "Deleting a user message removes only that message; deleting an AI message removes the entire turn generated after the previous user input. Later messages are kept. On your next send, the AI context is rebuilt from the remaining records.",

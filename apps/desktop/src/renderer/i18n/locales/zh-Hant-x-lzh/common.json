@@ -18047,7 +18047,7 @@
       "pinFailed": "操作未成",
       "muteNotificationsFailed": "設訊免擾未成",
       "deleteFailed": "刪除未成，請再試",
-      "deleteUnconfirmed": "刪否未明。",
+      "deleteUnconfirmed": "刪否未明，請稍候重整差事錄查看",
       "archiveFailed": "封存未成，請再試",
       "unarchiveFailed": "復原未成，請再試",
       "archiveBlocked": {

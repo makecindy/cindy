@@ -18047,7 +18047,7 @@
       "pinFailed": "操作失败",
       "muteNotificationsFailed": "更新通知设置失败",
       "deleteFailed": "删除失败，请重试",
-      "deleteUnconfirmed": "暂未确认删除。",
+      "deleteUnconfirmed": "暂未确认删除，请稍后刷新任务列表查看",
       "archiveFailed": "归档失败，请重试",
       "unarchiveFailed": "恢复失败，请重试",
       "archiveBlocked": {

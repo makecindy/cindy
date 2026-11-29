@@ -365,7 +365,7 @@
     "resetResultTitle": "重置結果",
     "resetFailedTitle": "重置失敗",
     "operationFailed": "操作失敗",
-    "deleteUnconfirmed": "暫未確認刪除。",
+    "deleteUnconfirmed": "暫未確認刪除，請稍後重新整理任務列表查看",
     "sessionDeviceNotFound": "未找到這個任務所屬的裝置，請確認對應裝置已連線後重試。",
     "deleteMessageTitle": "刪除本條訊息？",
     "deleteMessageBody": "使用者訊息只刪除本條；AI 訊息會刪除上一次使用者輸入之後產生的整輪輸出。之後的訊息繼續保留。下次傳送時，AI 上下文會從剩餘記錄重建。",
