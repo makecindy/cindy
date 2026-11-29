@@ -953,13 +953,23 @@ const MAX_REPEAT = 100;
 /** `repeat` draws its children once per list item. Inside, `{ref:"item.field"}` reads the
  * current item (or the name given in `as`) and `itemIndex` its position. Controls inside a
  * repeat share one binding, so repeats are for showing data and per-item actions. */
+/** Copies a chain of nested lists may produce in total. Each level records how many
+ * copies its ancestors made (`$repeat` in the scope), so four nested 100-item lists stop
+ * at this total instead of multiplying to 100 million — the same in every re-render and
+ * in copied text. */
+const MAX_REPEAT_TOTAL = 1000;
+const REPEAT_LOAD = "$repeat";
 export function richRepeat(node: RichNode, values: RichValues): { items: RichData[]; as: string } {
   const as = typeof node.props.as === "string" && ID.test(node.props.as) ? node.props.as : "item";
   const source = Array.isArray(node.props.items) ? richData(node.props.items) : richEvaluate(node.props.items, values);
-  return { items: isList(source) ? source.slice(0, MAX_REPEAT) : [], as };
+  const ancestors = Math.max(1, Number(values[REPEAT_LOAD]) || 1);
+  const room = Math.floor(MAX_REPEAT_TOTAL / ancestors);
+  return { items: isList(source) ? source.slice(0, Math.min(MAX_REPEAT, room)) : [], as };
 }
-export function richRepeatScope(values: RichValues, as: string, item: RichData, index: number): RichValues {
-  return { ...values, [as]: item, [`${as}Index`]: index };
+/** Scope of one copy; pass the list's length so nested lists know how many copies exist. */
+export function richRepeatScope(values: RichValues, as: string, item: RichData, index: number, count = 1): RichValues {
+  const ancestors = Math.max(1, Number(values[REPEAT_LOAD]) || 1);
+  return { ...values, [as]: item, [`${as}Index`]: index, [REPEAT_LOAD]: ancestors * Math.max(1, count) };
 }
 
 /** The answer's current width in px, readable as `{ref:"$width"}`. Hosts set it from the
@@ -1000,6 +1010,15 @@ export function richLaidOut(node: RichNode, values: RichValues): RichNode {
 /** `hidden: true` (usually an expression of $width) leaves a node out, so an answer can
  * offer a wide and a narrow version of the same part. */
 export const richHidden = (node: RichNode): boolean => node.props.hidden === true;
+/** A container as shown now: hidden children give up their column, tab and (when ratios
+ * are given per child) their width ratio. Children not streamed in yet keep their slot. */
+export function richShownLayout(node: RichNode, isHidden: (id: string) => boolean): RichNode {
+  const keep = node.children.map((id) => !isHidden(id));
+  if (keep.every(Boolean)) return node;
+  const weights = Array.isArray(node.props.weights) && node.props.weights.length === node.children.length
+    ? node.props.weights.filter((_, i) => keep[i]) : node.props.weights;
+  return { ...node, children: node.children.filter((_, i) => keep[i]), props: { ...node.props, weights } };
+}
 
 /** Web and mail links only; answers cannot open local paths or app URLs. */
 export function richSafeUrl(v: RichData | undefined): string | undefined {
@@ -1058,11 +1077,14 @@ function simplifyStroke(points: readonly (readonly [number, number])[], toleranc
   while (stack.length) {
     const [first, last] = stack.pop()!;
     const [ax, ay] = points[first], [bx, by] = points[last];
-    const length = Math.hypot(bx - ax, by - ay);
+    const dx = bx - ax, dy = by - ay, lengthSquared = dx * dx + dy * dy;
     let far = -1, distance = tolerance;
     for (let i = first + 1; i < last; i += 1) {
       const [px, py] = points[i];
-      const d = length ? Math.abs((bx - ax) * (ay - py) - (ax - px) * (by - ay)) / length : Math.hypot(px - ax, py - ay);
+      // Distance to the segment, not the infinite line: a stroke that runs out and back
+      // keeps its far end.
+      const t = lengthSquared ? Math.min(1, Math.max(0, ((px - ax) * dx + (py - ay) * dy) / lengthSquared)) : 0;
+      const d = Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
       if (d > distance) { distance = d; far = i; }
     }
     if (far > 0) { keep[far] = true; stack.push([first, far], [far, last]); }
@@ -1285,7 +1307,7 @@ export class RichCallController {
       ? { status: "calling" }
       : this.errors.has(key)
         ? { status: "failed", ...this.errors.get(key) }
-        : request && this.memory.get(key).request === JSON.stringify(request)
+        : request && this.memory.get(key).request === requestDigest(request)
           ? this.oversized.has(key) ? { status: "done", errorCode: "resultTooLarge" } : { status: "done" }
           : { status: "idle" };
     const previous = this.snapshots.get(key);
@@ -1316,7 +1338,7 @@ export class RichCallController {
       }
       // The plugin accepted the call: record that first so a display limit can never
       // reopen the same write for another click.
-      this.memory.set(key, { request: JSON.stringify(request) });
+      this.memory.set(key, { request: requestDigest(request) });
       if (target.result && ID.test(target.result)) {
         const data = richData(outcome.result) ?? {};
         const saved = this.memory.set(target.stateKey, { [target.result]: data });
@@ -1407,6 +1429,18 @@ export interface RichStateStorage {
 }
 /** One answer fragment's local state, including plugin results kept for display. */
 export const MAX_ENTRY_CHARS = 65536;
+/** A call receipt stores this short fingerprint, not the request itself, so a request
+ * near the argument limit still records "done" and a `once` button cannot fire again. */
+function requestDigest(request: RichCallRequest): string {
+  const text = JSON.stringify(request);
+  let a = 0x811c9dc5, b = 0x9747b28c ^ text.length;
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text.charCodeAt(i);
+    a = Math.imul(a ^ c, 0x01000193);
+    b = Math.imul(b ^ c, 0x5bd1e995);
+  }
+  return `${text.length}:${(a >>> 0).toString(36)}:${(b >>> 0).toString(36)}`;
+}
 export class RichInteractionMemory {
   private entries = new Map<string, RichValues>();
   private empty: RichValues = Object.freeze({});
@@ -1660,7 +1694,7 @@ export function richAnswerText(source: string): string {
         if (node.kind === "repeat") {
           const { items, as } = richRepeat(node, values);
           return [richString(node, "label"), ...items.map((item, index) =>
-            node.children.map((child) => visit(child, richRepeatScope(values, as, item, index))).filter(Boolean).join("\n"))]
+            node.children.map((child) => visit(child, richRepeatScope(values, as, item, index, items.length))).filter(Boolean).join("\n"))]
             .filter(Boolean).join("\n\n");
         }
         if (node.kind === "annotate")

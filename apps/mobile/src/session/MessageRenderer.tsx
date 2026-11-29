@@ -10833,7 +10833,13 @@ export function MarkdownBody(props: Parameters<typeof MarkdownBodyBase>[0]) {
   );
   const nativeProps = { ...props, androidTableSelection: false };
   const renderMedia = (node: RichNode, visible: boolean) => withVisibility(<RichAnswerMedia node={node} body={nativeProps} />, visible);
-  // The annotation canvas loads its image with the same rules as answer images.
+  // The annotation canvas loads its image with the same rules as answer images: task
+  // files and managed media are fetched from the computer like any answer image.
+  const resolveRemoteMedia = useContext(MarkdownRemoteMediaContext);
+  const loadImage = useCallback(async (url: string, signal: AbortSignal) => {
+    if (!resolveRemoteMedia) throw new Error('remote media unavailable');
+    return (await resolveRemoteMedia({ kind: 'image', url, previewable: true }, { signal })).url;
+  }, [resolveRemoteMedia]);
   const resolveImageUrl = (raw: string): string | null => {
     if (nativeProps.publicMediaOnly && !/^https?:\/\//i.test(raw)) return null;
     return /^(?:https?|cindy-media):\/\//.test(raw) ? raw
@@ -10844,7 +10850,7 @@ export function MarkdownBody(props: Parameters<typeof MarkdownBodyBase>[0]) {
   return (
     <View style={{ gap: spacing.lg }}>{parts.map((part) => part.kind === 'rich'
     ? (
-          <RichAnswer renderMedia={renderMedia} resolveImageUrl={resolveImageUrl} key={part.key} source={part.source} complete={part.complete || !props.streaming}
+          <RichAnswer renderMedia={renderMedia} resolveImageUrl={resolveImageUrl} loadImage={loadImage} key={part.key} source={part.source} complete={part.complete || !props.streaming}
         stateKey={`${origin?.deviceId ?? ''}:${origin?.sessionId ?? ''}:${props.richStateKey ?? props.markdownImageCacheKey ?? instanceKey}:${part.key}`}
         renderMarkdown={(text, id, visible) => withVisibility(<MarkdownBodyBase {...nativeProps} text={text} markdownImageCacheKey={`${props.markdownImageCacheKey}:${part.key}:${id}`} />, visible)} />
         ) : (

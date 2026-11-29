@@ -101,6 +101,7 @@ import {
   richLinePlot,
   richWithWidth,
   richLaidOut,
+  richShownLayout,
   richHidden,
   richResolvedValues,
   richCalculationUnavailable,
@@ -257,6 +258,7 @@ function RichSendAction({ node, text, issue, receiptKey, ready, style, buttonTex
   </View>;
 }
 // The canvas (and its gesture library) loads only when an answer actually contains one.
+const SHOWN_LAYOUT_KINDS = new Set(["stack", "row", "grid", "group", "tabs"]);
 const RichAnnotate = lazy(async () => ({ default: (await import("./RichAnnotate")).RichAnnotate }));
 // The select menu needs the native menu module; it loads only when an answer has a select.
 const RichSelectMenu = lazy(async () => ({ default: (await import("./RichSelectMenu")).RichSelectMenu }));
@@ -267,6 +269,8 @@ type Props = {
   renderMedia?: (node: RichNode, visible: boolean) => ReactNode;
   /** Turns an answer image source into a URL an Image can load (same rules as answer media). */
   resolveImageUrl?: (raw: string) => string | null;
+  /** Fetches a task file or managed image from the computer; returns a loadable address. */
+  loadImage?: (url: string, signal: AbortSignal) => Promise<string>;
   renderMarkdown: (source: string, id: string, visible: boolean) => ReactNode;
 };
 export function RichAnswer(props: Props) {
@@ -281,6 +285,7 @@ function RichDocumentView({
   renderMarkdown,
   renderMedia,
   resolveImageUrl,
+  loadImage,
 }: Props) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -315,7 +320,9 @@ function RichDocumentView({
     const found = doc.nodes.get(id);
     return found && richLaidOut(found, values);
   };
-  const [expanded, setExpanded] = useState<{ id: string; values: RichValues; path: string } | null>(null);
+  // The full-screen copy keeps only which part (and which list item) it shows; values are
+  // rebuilt from the live answer state each render, so edits there and inline stay in step.
+  const [expanded, setExpanded] = useState<{ id: string; scope: RichValues; path: string } | null>(null);
   const change = (key: string, value: RichData) => {
     memory.set(stateKey, { [key]: value });
   };
@@ -363,7 +370,7 @@ function RichDocumentView({
       <View>
         {content}
         <Pressable accessibilityRole="button" accessibilityLabel={t("message.richAnswer.expand")} hitSlop={8}
-          onPress={() => setExpanded({ id, values, path })} style={styles.expandButton}>
+          onPress={() => setExpanded({ id, path, scope: Object.fromEntries(Object.entries(values).filter(([key, v]) => rootValues[key] !== v)) })} style={styles.expandButton}>
           <Maximize2 size={iconSize.sm} strokeWidth={iconStroke.regular} color={colors.textSecondary} accessible={false} />
           <Text style={styles.caption}>{t("message.richAnswer.expand")}</Text>
         </Pressable>
@@ -412,8 +419,13 @@ function RichDocumentView({
         <Text style={styles.buttonText}>{label}</Text>
       </Pressable>
     );
-    const node = nodeAt(id, values);
-    if (!node || richHidden(node)) return null;
+    const found = nodeAt(id, values);
+    if (!found || richHidden(found)) return null;
+    // Hidden children give up their column, tab and width ratio.
+    const node = SHOWN_LAYOUT_KINDS.has(found.kind) ? richShownLayout(found, (child) => {
+      const shown = nodeAt(child, values);
+      return !!shown && richHidden(shown);
+    }) : found;
     // Parts showing a plugin result appear once the user has run its call.
     if (richReadsAwaited(node, awaited)) return null;
     if (richCalculationUnavailable(node, values))
@@ -670,7 +682,7 @@ function RichDocumentView({
           <View style={[styles.stack, styles.repeat]}>
             {label ? <Text style={[styles.text, styles.medium]}>{label}</Text> : null}
             {items.map((item, index) => {
-              const scope = richRepeatScope(values, as, item, index);
+              const scope = richRepeatScope(values, as, item, index, items.length);
               return (
                 <View key={index} style={styles.stack}>
                   {node.children.map((child) => (
@@ -684,7 +696,7 @@ function RichDocumentView({
       }
       case "annotate": {
         const raw = richMediaSource(node, values);
-        return <Suspense fallback={null}><RichAnnotate node={node} url={raw ? (resolveImageUrl ? resolveImageUrl(raw) : /^https?:\/\//i.test(raw) ? raw : null) : null}
+        return <Suspense fallback={null}><RichAnnotate node={node} load={loadImage} url={raw ? (resolveImageUrl ? resolveImageUrl(raw) : /^https?:\/\//i.test(raw) ? raw : null) : null}
           value={values[bind]} onChange={(marks) => change(bind, richMarksValue(marks))} /></Suspense>;
       }
       case "badge":
@@ -885,7 +897,7 @@ function RichDocumentView({
           <ScrollView contentContainerStyle={styles.sheetBody}>
             {/* The full-screen copy lays itself out for the sheet's width. */}
             <View onLayout={(e) => setSheetWidth(e.nativeEvent.layout.width)}>
-              {renderContent(expanded.id, {}, true, richWithWidth(expanded.values, sheetWidth), expanded.path)}
+              {renderContent(expanded.id, {}, true, richWithWidth({ ...rootValues, ...expanded.scope }, sheetWidth), expanded.path)}
             </View>
           </ScrollView>
         </View>

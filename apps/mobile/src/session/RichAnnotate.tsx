@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Image, Pressable, View, useWindowDimensions, type LayoutChangeEvent } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Svg, { Circle, Line, Polyline, Rect } from "react-native-svg";
@@ -20,9 +20,11 @@ const ZOOM_STEPS = [0.5, 0.75, 1, 1.5, 2, 3, 4];
 
 /** Touch version of the desktop annotation canvas: the same marks (normalized 0–1) are
  * bound like any input, so a button can send or submit them. */
-export function RichAnnotate({ node, url, value, onChange }: {
+export function RichAnnotate({ node, url, load, value, onChange }: {
   node: RichNode;
   url: string | null;
+  /** Fetches task files and managed images from the computer (web images load directly). */
+  load?: (url: string, signal: AbortSignal) => Promise<string>;
   value: RichData | undefined;
   onChange: (marks: RichMark[]) => void;
 }) {
@@ -144,7 +146,22 @@ export function RichAnnotate({ node, url, value, onChange }: {
     .onUpdate((e) => move(e.x, e.y, e.translationX, e.translationY))
     .onFinalize(() => { lock?.(false); finish(); });
 
-  if (!url) return <Text style={styles.caption}>{t("message.richAnswer.annotate.imageUnavailable")}</Text>;
+  // Web images load directly; task files and managed media come through the computer
+  // like any answer image.
+  const direct = !!url && /^(?:https?|file|data):/i.test(url);
+  const [fetched, setFetched] = useState<{ from: string; src: string | null } | null>(null);
+  useEffect(() => {
+    if (!url || direct || !load) return;
+    const controller = new AbortController();
+    load(url, controller.signal).then(
+      (src) => { if (!controller.signal.aborted) setFetched({ from: url, src }); },
+      () => { if (!controller.signal.aborted) setFetched({ from: url, src: null }); },
+    );
+    return () => controller.abort();
+  }, [url, direct, load]);
+  const src = !url ? null : direct || !load ? url : fetched?.from === url ? fetched.src : undefined;
+
+  if (src === null) return <Text style={styles.caption}>{t("message.richAnswer.annotate.imageUnavailable")}</Text>;
   const shown = draft ? [...marks, draft] : marks;
   const icon = (name: Tool | "undo" | "redo" | "remove" | "zoomIn" | "zoomOut" | "fit"): ReactNode => {
     const props = { size: iconSize.sm, strokeWidth: iconStroke.regular, color: colors.textPrimary, accessible: false } as const;
@@ -186,8 +203,8 @@ export function RichAnnotate({ node, url, value, onChange }: {
       <GestureDetector gesture={pan}>
       <View style={[styles.stage, { height: stageHeight }]} onLayout={(e: LayoutChangeEvent) => setStageWidth(e.nativeEvent.layout.width)}>
         <View pointerEvents="box-none" style={{ width, height, transform: [{ translateX: offset.x }, { translateY: offset.y }] }}>
-          <Image source={{ uri: url }} style={{ width, height }} accessibilityLabel={richString(node, "alt")}
-            onLoad={(e) => setNatural({ w: e.nativeEvent.source.width || 1, h: e.nativeEvent.source.height || 1 })} />
+          {src ? <Image source={{ uri: src }} style={{ width, height }} accessibilityLabel={richString(node, "alt")}
+            onLoad={(e) => setNatural({ w: e.nativeEvent.source.width || 1, h: e.nativeEvent.source.height || 1 })} /> : null}
           {natural ? (
             <Svg style={{ position: "absolute", left: 0, top: 0 }} width={width} height={height} viewBox={`0 0 ${w} ${h}`}>
               {shown.map((mark) => <Shape key={mark.id} mark={mark} w={w} h={h} scale={scale} color={colors.textPrimary} halo={colors.surface} />)}

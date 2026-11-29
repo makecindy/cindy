@@ -203,6 +203,8 @@ function AnnotateCanvas({ node, url, value, onChange }: {
             onLoad={(event) => setNatural({ w: event.currentTarget.naturalWidth || 1, h: event.currentTarget.naturalHeight || 1 })} />
           {natural && (
             <svg viewBox={`0 0 ${natural.w} ${natural.h}`} preserveAspectRatio="none" aria-hidden="true">
+              {/* A light underlay keeps marks readable on dark and light photos alike. */}
+              {shown.map((mark) => <MarkShape key={`${mark.id}-halo`} halo mark={mark} w={natural.w} h={natural.h} scale={scale} selected={mark.id === selected} />)}
               {shown.map((mark) => <MarkShape key={mark.id} mark={mark} w={natural.w} h={natural.h} scale={scale} selected={mark.id === selected} />)}
             </svg>
           )}
@@ -218,21 +220,21 @@ function AnnotateCanvas({ node, url, value, onChange }: {
 }
 
 /** Drawn in image pixels; strokes keep their on-screen width at any zoom. */
-function MarkShape({ mark, w, h, scale, selected }: { mark: RichMark; w: number; h: number; scale: number; selected: boolean }) {
-  const common = { 'data-mark': mark.id, 'data-selected': selected || undefined, vectorEffect: 'non-scaling-stroke' as const };
-  if (mark.type === 'point') return <circle {...common} className="rich-annotate-mark" cx={mark.x * w} cy={mark.y * h} r={5 / scale} />;
+function MarkShape({ mark, w, h, scale, selected, halo = false }: { mark: RichMark; w: number; h: number; scale: number; selected: boolean; halo?: boolean }) {
+  const common = { 'data-mark': mark.id, 'data-selected': selected || undefined, vectorEffect: 'non-scaling-stroke' as const, className: halo ? 'rich-annotate-halo' : 'rich-annotate-mark' };
+  if (mark.type === 'point') return <circle {...common} cx={mark.x * w} cy={mark.y * h} r={(halo ? 7 : 5) / scale} />;
   if (mark.type === 'box') {
     const bw = mark.w ?? 0, bh = mark.h ?? 0;
-    return <rect {...common} className="rich-annotate-mark" fill="none" x={(bw < 0 ? mark.x + bw : mark.x) * w}
+    return <rect {...common} fill="none" x={(bw < 0 ? mark.x + bw : mark.x) * w}
       y={(bh < 0 ? mark.y + bh : mark.y) * h} width={Math.abs(bw) * w} height={Math.abs(bh) * h} />;
   }
   if (mark.type === 'brush')
-    return <polyline {...common} className="rich-annotate-mark" fill="none" points={(mark.points ?? []).map(([x, y]) => `${x * w},${y * h}`).join(' ')} />;
+    return <polyline {...common} fill="none" points={(mark.points ?? []).map(([x, y]) => `${x * w},${y * h}`).join(' ')} />;
   const x1 = mark.x * w, y1 = mark.y * h, x2 = (mark.x2 ?? mark.x) * w, y2 = (mark.y2 ?? mark.y) * h;
   const angle = Math.atan2(y2 - y1, x2 - x1), head = 12 / scale;
   const wing = (side: 1 | -1) => `${x2 - head * Math.cos(angle - side * 0.45)},${y2 - head * Math.sin(angle - side * 0.45)}`;
   return (
-    <g {...common} className="rich-annotate-mark">
+    <g {...common}>
       <line x1={x1} y1={y1} x2={x2} y2={y2} vectorEffect="non-scaling-stroke" />
       <polyline fill="none" points={`${wing(1)} ${x2},${y2} ${wing(-1)}`} vectorEffect="non-scaling-stroke" />
     </g>

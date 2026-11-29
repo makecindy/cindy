@@ -903,3 +903,59 @@ it('lays out answers from their live width and hides parts the answer chooses to
   expect(text).toContain('Wide');
   expect(text).not.toContain('Slim');
 });
+
+// Review fixes (#13954). Each case failed before its fix:
+// - nested lists multiplied without a total (4 × 100 items = 100 million copies);
+// - a request near the argument limit could not be recorded, so `once` fired again;
+// - an out-and-back stroke lost its far end;
+// - a hidden child kept its column and width ratio.
+describe('limits and layout found in review', () => {
+  it('caps nested list copies along the whole chain, in copied text too', async () => {
+    const { richAnswerText } = await import('../richAnswer');
+    const hundred = Array.from({ length: 100 }, (_, i) => i);
+    const lines = [
+      { id: 'a', kind: 'repeat', props: { items: hundred, as: 'a' } },
+      { id: 'b', kind: 'repeat', parent: 'a', props: { items: hundred, as: 'b' } },
+      { id: 'c', kind: 'repeat', parent: 'b', props: { items: hundred, as: 'c' } },
+      { id: 'd', kind: 'repeat', parent: 'c', props: { items: hundred, as: 'd' } },
+      { id: 'leaf', kind: 'text', parent: 'd', props: { text: 'x' } },
+    ];
+    const source = '```cindy-ui\n' + lines.map((n, i) => JSON.stringify({ seq: i + 1, ...(i ? {} : { version: 1 }), op: 'create', ...n })).join('\n') + '\n```';
+    const started = Date.now();
+    const copies = (richAnswerText(source).match(/^x$/gm) ?? []).length;
+    expect(copies).toBeGreaterThan(0);
+    expect(copies).toBeLessThanOrEqual(1000);
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  it('records a large accepted request so a once button stays done', async () => {
+    const { RichCallController } = await import('../richAnswer');
+    const memory = new RichInteractionMemory(), controller = new RichCallController(memory);
+    const request = { plugin: 'p', tool: 'submit', args: { note: '"'.repeat(60_000) } }; // escapes twice when stored
+    let calls = 0;
+    const ok = async () => { calls += 1; return { ok: true as const, result: { id: 'R-1' } }; };
+    await controller.call('big', { stateKey: 's', once: true }, request, ok);
+    await controller.call('big', { stateKey: 's', once: true }, request, ok);
+    expect(controller.state('big', request).status).toBe('done');
+    expect(calls).toBe(1);
+    expect(controller.state('big', { ...request, args: { note: 'other' } }).status).toBe('idle');
+  });
+
+  it('keeps the far end of an out-and-back stroke', async () => {
+    const { richMarksValue } = await import('../richAnswer');
+    const stroke = { id: 'A1', type: 'brush' as const, x: 0.1, y: 0.2, points: [[0.1, 0.2], [0.8, 0.2], [0.3, 0.2]] as [number, number][] };
+    expect((richMarksValue([stroke]) as { points: number[][] }[])[0].points).toEqual([[0.1, 0.2], [0.8, 0.2], [0.3, 0.2]]);
+  });
+
+  it('lets hidden children give up their column and width ratio', async () => {
+    const { richShownLayout } = await import('../richAnswer');
+    const row = { id: 'r', kind: 'row' as const, children: ['wide', 'narrow', 'side'], props: { weights: [3, 2, 1] } };
+    const shown = richShownLayout(row, (id) => id === 'narrow');
+    expect(shown.children).toEqual(['wide', 'side']);
+    expect(shown.props.weights).toEqual([3, 1]);
+    expect(richShownLayout(row, () => false)).toBe(row);
+    // Ratios given per column (fewer than children) are left alone.
+    const grid = { ...row, children: ['a', 'b', 'c', 'd'], props: { weights: [1, 1] } };
+    expect(richShownLayout(grid, (id) => id === 'b').props.weights).toEqual([1, 1]);
+  });
+});

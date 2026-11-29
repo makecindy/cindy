@@ -62,6 +62,7 @@ import {
   richLinePlot,
   richWithWidth,
   richLaidOut,
+  richShownLayout,
   richHidden,
   richResolvedValues,
   richCalculationUnavailable,
@@ -179,6 +180,8 @@ const STEP_ICONS: Record<RichStepStatus, ReactNode> = {
   failed: <X size={12} strokeWidth={2.25} aria-hidden="true" />,
 };
 
+const SHOWN_LAYOUT_KINDS = new Set(['stack', 'row', 'grid', 'group', 'tabs']);
+
 /** The width an answer actually has, kept current as the window, split view or dialog
  * changes size; answers read it as `$width`. */
 function useAnswerWidth(): [number | undefined, (element: HTMLDivElement | null) => void] {
@@ -196,8 +199,8 @@ function useAnswerWidth(): [number | undefined, (element: HTMLDivElement | null)
   return [width, setElement];
 }
 
-/** A part the answer marks `expand:true` can open over the window. It is a viewer: Esc,
- * the close button or a click outside closes it (DESIGN.md §4 Dialog & Modal, media viewers). */
+/** A part the answer marks `expand:true` can open over the window. Like every modal it
+ * closes with its close button or Esc, not a click outside (DESIGN.md §4 Dialog & Modal). */
 function RichExpandable({ label, body, children }: { label: string; body: (width?: number) => ReactNode; children: ReactNode }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -216,7 +219,8 @@ function RichExpandable({ label, body, children }: { label: string; body: (width
         <Dialog.Portal>
           <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" style={WINDOW_DRAG_STYLE}>
             <Dialog.Content className="modal-panel rich-answer-expanded fixed inset-0 z-modal m-auto flex flex-col p-4"
-              style={WINDOW_NO_DRAG_STYLE} aria-describedby={undefined}>
+              style={WINDOW_NO_DRAG_STYLE} aria-describedby={undefined}
+              onPointerDownOutside={(event) => event.preventDefault()}>
               <div className="rich-answer-expanded-head">
                 <Dialog.Title className="rich-answer-heading">{label}</Dialog.Title>
                 <Dialog.Close asChild>
@@ -386,8 +390,13 @@ function RichAnswerDocument({
     });
   };
   const renderContent = (id: string, values: RichValues, path: string): ReactNode => {
-    const node = nodeAt(id, values);
-    if (!node || richHidden(node)) return null;
+    const found = nodeAt(id, values);
+    if (!found || richHidden(found)) return null;
+    // Hidden children give up their column, tab and width ratio.
+    const node = SHOWN_LAYOUT_KINDS.has(found.kind) ? richShownLayout(found, (child) => {
+      const shown = nodeAt(child, values);
+      return !!shown && richHidden(shown);
+    }) : found;
     const imageSource = node.kind === 'image' ? richString(node, 'src').trim() : '';
     if (isInvalidRichImageSource(imageSource)) {
       const message = t('richAnswer.requestImageAgainMessage', {
@@ -689,7 +698,7 @@ function RichAnswerDocument({
           <div data-rich-node={id} className="rich-answer-layout rich-answer-stack rich-answer-repeat">
             {label && <div className="rich-answer-caption">{label}</div>}
             {items.map((item, index) => {
-              const scope = richRepeatScope(values, as, item, index);
+              const scope = richRepeatScope(values, as, item, index, items.length);
               return (
                 <div key={index} className="rich-answer-layout rich-answer-stack rich-answer-repeat-item">
                   {node.children.map((child) => <Fragment key={child}>{render(child, scope, `${path}#${index}`)}</Fragment>)}

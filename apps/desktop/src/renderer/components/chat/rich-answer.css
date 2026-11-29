@@ -562,8 +562,22 @@
 .rich-annotate-mark polyline {
   stroke: var(--text-primary);
   stroke-width: 2px;
-  paint-order: stroke;
-  filter: drop-shadow(0 0 1.5px var(--surface));
+}
+/* Drawn first under each mark, so lines stay visible on any photo (no shadow effects). */
+.rich-annotate-halo,
+.rich-annotate-halo line,
+.rich-annotate-halo polyline {
+  fill: none;
+  stroke: var(--surface);
+  stroke-width: 5px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+circle.rich-annotate-halo {
+  fill: var(--surface);
+}
+.rich-annotate-halo[data-selected] {
+  stroke-width: 6px;
 }
 circle.rich-annotate-mark {
   fill: var(--text-primary);
