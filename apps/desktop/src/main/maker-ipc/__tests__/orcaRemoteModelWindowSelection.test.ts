@@ -508,16 +508,35 @@ describe('an Agent tool changing a working task whose Agent runs on another comp
       generation: (receipt as { generation: number }).generation });
   });
 
-  it('refuses an effort change when the queued route was replaced while that computer was being read', async () => {
+  it('keeps the queued route when an effort change starts after the turn ended but before settlement', async () => {
     const h = setupTool();
     queueModelSwitch('new');
-    h.catalog.mockImplementationOnce(async () => { queueModelSwitch('other'); return newModelCatalog(); });
+    h.state.inTurn = false;
+    h.catalog.mockResolvedValueOnce(newModelCatalog());
 
-    expect(await h.set({ effort: 'ultra' })).toMatchObject({ ok: false, errorCode: 'CONFLICT',
-      message: expect.stringContaining('generation changed') });
-    expect(getPendingSessionRuntimeMutation('s1')).toMatchObject({ profile: { model: 'other', effort: 'ultra' } });
+    const receipt = await h.set({ effort: 'ultra' });
+    expect(receipt).toMatchObject({ ok: true, status: 'deferred',
+      pendingMutation: { profile: { model: 'new', effort: 'ultra' } } });
     expect(h.runtime.setEffort).not.toHaveBeenCalled();
+    await h.settled();
+    expect(h.runtime.setModel).toHaveBeenCalledExactlyOnceWith('new', { providerId: 'provider', effort: 'ultra' });
+    expect(h.persist).toHaveBeenCalledWith('s1', expect.objectContaining({ model: 'new', effort: 'ultra' }));
+    expect(getSessionRuntimeControlSnapshot('s1')).toMatchObject({ pending: null });
   });
+
+  it.each(['new', 'other'] as const)(
+    'refuses an effort change when the queued route was replaced by %s while that computer was being read',
+    async (replacement) => {
+      const h = setupTool();
+      queueModelSwitch('new');
+      h.catalog.mockImplementationOnce(async () => { queueModelSwitch(replacement); return newModelCatalog(); });
+
+      expect(await h.set({ effort: 'ultra' })).toMatchObject({ ok: false, errorCode: 'CONFLICT',
+        message: expect.stringContaining('generation changed') });
+      expect(getPendingSessionRuntimeMutation('s1')).toMatchObject({ profile: { model: replacement, effort: 'ultra' } });
+      expect(h.runtime.setEffort).not.toHaveBeenCalled();
+    },
+  );
 
   it('keeps a queued remote model switch compatible with a later effort choice', async () => {
     const h = setupTool();

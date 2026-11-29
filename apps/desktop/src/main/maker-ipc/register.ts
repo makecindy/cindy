@@ -23789,12 +23789,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     // ignored deferWhileRunning and answered "superseded", which the tool reported as a generation
     // conflict although nothing had changed; four running tasks refused an effort-only change.
     if (internalOptions.source !== 'user' && internalOptions.deferWhileRunning &&
-        internalOptions.applyingPendingGeneration === undefined && isSessionInTurn(sessionId)) {
+        internalOptions.applyingPendingGeneration === undefined &&
+        (isSessionInTurn(sessionId) ||
+          (internalOptions.routeExplicit === false && getPendingSessionRuntimeMutation(sessionId) !== null))) {
       const axisOnly = internalOptions.routeExplicit === false;
       // An effort or Fast change lands on the route already waiting for the boundary, if there is one.
-      const waiting = axisOnly ? getPendingSessionRuntimeMutation(sessionId)?.profile : undefined;
-      const routeModel = waiting?.model ?? model;
-      const routeProviderId = waiting ? waiting.providerId : targetProviderId;
+      const waiting = axisOnly ? getPendingSessionRuntimeMutation(sessionId) : null;
+      const routeModel = waiting?.profile.model ?? model;
+      const routeProviderId = waiting ? waiting.profile.providerId : targetProviderId;
       // That computer's catalog rules on the model and its effort / Fast values now, so the caller
       // hears a refusal here instead of the task showing a cancelled change after its turn. A new
       // route must be offered there. An effort / Fast change stays on the route the task already
@@ -23828,11 +23830,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       // The values above were ruled on for the route waiting when this call began. If that route
       // was replaced, applied or cancelled during either await, they describe a route that will not
       // land: the caller reads the task again.
-      const stillWaiting = axisOnly ? getPendingSessionRuntimeMutation(sessionId)?.profile : undefined;
-      const sameWaitingRoute = waiting && stillWaiting
-        ? waiting.model === stillWaiting.model && waiting.providerId === stillWaiting.providerId
-        : !waiting && !stillWaiting;
-      if (!sameWaitingRoute) return { deferred: false, superseded: true };
+      const stillWaiting = axisOnly ? getPendingSessionRuntimeMutation(sessionId) : null;
+      if (waiting !== stillWaiting) return { deferred: false, superseded: true };
       // The turn may have ended during either await above. With nothing waiting, the idle path
       // below applies the change now; registering it would miss the turn-end settlement. With a
       // route still waiting, the change joins it and lands with it: applying it here instead would
