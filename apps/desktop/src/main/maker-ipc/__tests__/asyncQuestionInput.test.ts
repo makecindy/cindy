@@ -39,6 +39,7 @@ function harness() {
   const identityDeps = { hasTelegramQuestionRoute, stampTelegramQuestionAnswer, getDeviceLinkInvokeContext: () => undefined, stampSharedTaskInput: (item: unknown) => item,
     stampTrustedDeviceLinkQueuedOrigin: (item: unknown) => item, stampTrustedDesktopQueuedOrigin: (item: unknown) => item,
     stampMobileClientOrigin: (item: unknown) => item, isMobileControllerInvoke: () => false, isDeviceLinkInvoke: () => false,
+    readDeviceLinkModelSelectionOrigin: () => undefined,
     readDeviceLinkInvokeSourceDevice: () => undefined };
   const run = new Function('maker', 'inputCoordinator', 'buildSessionControlInputItem', 'createHash', 'ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX', ...Object.keys(identityDeps), compiled)(
     { getSessionMeta: async () => ({}), getSession: () => session }, coordinator, build, createHash, ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX, ...Object.values(identityDeps),

@@ -15,6 +15,9 @@ const h = vi.hoisted(() => ({
   availability: vi.fn(),
   scheduling: vi.fn(),
   sessionRead: vi.fn(),
+  pluginSessionRead: vi.fn(),
+  pluginOfferedRemotely: new Set<string>(),
+  pluginModelTurnedOff: new Set<string>(),
   owner: 'owner-a',
   generation: 1,
   bindings: {} as Record<string, { providerId: 'anthropic' | 'openai'; accountId: string; via?: string }>,
@@ -115,6 +118,14 @@ vi.mock('../../device-link/remoteModelAccess.js', () => ({
   remoteModelAccess: { allows: (_id: string, model: string) => !!model && (h.remoteModels === null || h.remoteModels.includes(model)) },
 }));
 vi.mock('../service.js', () => ({ executeSubscriptionAccountCommand: h.execute }));
+vi.mock('../../plugin-engine-accounts/runtime.js', () => ({
+  onPluginEngineAccountsChanged: vi.fn(),
+  readPluginEngineSessionAccount: h.pluginSessionRead,
+}));
+vi.mock('../../maker-host/pluginEngineRemoteUse.js', () => ({
+  isPluginEngineOfferedRemotely: (providerId: string) => h.pluginOfferedRemotely.has(providerId),
+  isPluginEngineModelTurnedOff: (providerId: string, model?: string) => h.pluginModelTurnedOff.has(`${providerId}:${model ?? 'default'}`),
+}));
 vi.mock('../runtime.js', () => ({
   onSubscriptionAccountsChanged: vi.fn(),
   readSubscriptionPoolUsage: vi.fn(async () => undefined),
@@ -128,7 +139,7 @@ import { registerSubscriptionAccountsIpc } from '../ipc.js';
 import { onSubscriptionAccountsChanged } from '../runtime.js';
 import { broadcast } from '../../device-link/index.js';
 import { accountDirectory, accountOwnerPrefix, migrateLegacyCodexAccounts, readBoundClaudeConfigDir, readLegacyCodexAccountId, normalizePoolFile,
-  readProviderBoundAccountIds, writeAccountBindings } from '../store.js';
+  readProviderBoundAccountIds, updatePool, writeAccountBindings } from '../store.js';
 import { SUBSCRIPTION_ACCOUNTS_CHANNEL } from '../../../shared/subscriptionAccounts.js';
 import { mapIpcErrorToI18nKey } from '../../../shared/ipcError.js';
 import { AccountServiceUnreachableError } from '../accountServiceError.js';
@@ -194,6 +205,9 @@ beforeEach(() => {
   h.execute.mockReset().mockResolvedValue({ accounts: [] });
   h.availability.mockReset().mockResolvedValue(true);
   h.sessionRead.mockReset().mockResolvedValue({ providerId: 'anthropic', state: 'legacy' });
+  h.pluginSessionRead.mockReset().mockResolvedValue({ providerId: 'acp-plugin:antigravity:agy', state: 'legacy' });
+  h.pluginOfferedRemotely.clear();
+  h.pluginModelTurnedOff.clear();
 });
 
 // Unit, duplicate-account regression: one account can retain two native homes. The production
@@ -295,7 +309,7 @@ describe('legacy Codex account upgrade', () => {
   });
 
   it('leaves excess and invalid connections unmapped instead of hiding accounts it cannot import', async () => {
-    h.pools.openai = { strategy: 'least', accounts: Array.from({ length: 32 }, (_, i) => ({
+    h.pools.openai = { strategy: 'expiring', accounts: Array.from({ length: 32 }, (_, i) => ({
       id: `fixture-${i}`, paused: false, limit: 4, weight: 1,
     })) };
     await migrateLegacyCodexAccounts([{ providerId: 'openai-excess' }, { providerId: '../escape' }], {
@@ -318,12 +332,12 @@ describe('legacy Codex account upgrade', () => {
     expect(firstId).not.toBe(secondId);
     expect(accountDirectory('openai', firstId)).toBe(path.join(homedir(), 'fake-cindy-data', 'codex-accounts', createHash('sha256').update(h.owner).digest('hex'), 'openai-a'));
     expect(pool.accounts.find(account => account.id === secondId)?.paused).toBe(true);
-    pool.strategy = 'round';
+    pool.strategy = 'rotate';
     pool.accounts = pool.accounts.filter(account => account.id !== firstId);
     await migrateLegacyCodexAccounts([{ providerId: 'openai-a' }, { providerId: 'openai-b' }], {
       preserveDefault: true, legacyDefault: true,
     });
-    expect(h.pools.openai?.strategy).toBe('round');
+    expect(h.pools.openai?.strategy).toBe('rotate');
     expect(h.pools.openai?.accounts.map(account => account.id)).toEqual([secondId]);
     expect(readLegacyCodexAccountId('openai-a')).toBe(firstId);
   });
@@ -417,7 +431,7 @@ describe('upgrade split repair', () => {
   const split = (kind: 'openai' | 'anthropic') => {
     const id = pooledId();
     const providerId = splitId(kind, id);
-    h.pools[kind] = { strategy: 'least', accounts: [account('default', true), account(id)] };
+    h.pools[kind] = { strategy: 'expiring', accounts: [account('default', true), account(id)] };
     h.placement[`${kind}:${id}`] = providerId;
     h.created[providerId] = { kind, name: 'Claude · someone', account: id };
     return { id, providerId };
@@ -492,6 +506,28 @@ describe('upgrade split repair', () => {
 });
 
 describe('subscription management boundary', () => {
+  // #13769, unit: exercise the settings IPC, including its caller context and input parser.
+  // The runtime cache test alone cannot catch a remote read being upgraded to an explicit retry.
+  it('forwards valid plugin status retries only for local settings reads', async () => {
+    const read = { action: 'read', providerId: 'acp-plugin:antigravity:agy' };
+    const accountId = 'cindy-0123456789ab-00000000-0000-4000-8000-000000000001';
+    for (const retryStatus of [true, 'default', accountId]) {
+      const retry = { ...read, retryStatus };
+      await invoke(retry);
+      expect(h.execute).toHaveBeenLastCalledWith(retry);
+    }
+    for (const retryStatus of [false, 7, 'invalid-id']) {
+      await invoke({ ...read, retryStatus });
+      expect(h.execute).toHaveBeenLastCalledWith(read);
+    }
+    const taskRead = { ...read, taskId: 'task-1' };
+    await invoke({ ...taskRead, retryStatus: true });
+    expect(h.execute).toHaveBeenLastCalledWith(taskRead);
+    h.context = { controllerDeviceId: 'own-mac' };
+    await invoke({ ...read, retryStatus: true });
+    expect(h.execute).toHaveBeenLastCalledWith(read);
+  });
+
   // Unit: the optional query is additive and owner-only, including named pools;
   // old quota and availability replies were covered, anonymous scheduling was not.
   it('scopes anonymous scheduling to the owner and never accepts a path as a pool', async () => {
@@ -543,7 +579,7 @@ describe('subscription management boundary', () => {
   ])('preserves Claude identity metadata and the owner-facing %s error', async (reason, code) => {
     const account = { id: 'default', paused: false, limit: 4, weight: 1,
       reloginIdentity: 'original@example.test', lastConfirmedIdentity: 'original@example.test' };
-    const normalized = normalizePoolFile({ pools: { anthropic: { strategy: 'least', accounts: [account] } } });
+    const normalized = normalizePoolFile({ pools: { anthropic: { strategy: 'expiring', accounts: [account] } } });
     expect(normalized.pools.anthropic?.accounts[0]).toEqual(account);
     h.execute.mockRejectedValue(new Error(reason));
     const error = await invoke({ action: 'login', providerId: 'anthropic', accountId: 'default', loginKey: 'renew' }).catch(error => error);
@@ -634,6 +670,44 @@ describe('subscription management boundary', () => {
     await expect(invoke(query)).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_FAILED]');
     expect(h.sessionRead).toHaveBeenCalledTimes(6);
     expect(h.execute).not.toHaveBeenCalled();
+
+    // 2026-11-28 (plugin-harnesses.md §6): plugin engine `session` probe enforces owner-only /
+    // own-computer boundaries, rejects provider-share peers and alias fields, and binds remote admission.
+    const pluginProvider = 'acp-plugin:antigravity:agy';
+    const pluginQuery = { action: 'session', providerId: pluginProvider, nativeSessionId: 'acp-sess-1', model: 'gemini-4-neon' };
+    h.context = { controllerDeviceId: 'own-mac' };
+    h.pluginOfferedRemotely.add(pluginProvider);
+    await expect(invoke(pluginQuery)).resolves.toEqual({ providerId: pluginProvider, state: 'legacy' });
+    const [calledProvider, calledQuery, calledOptions] = h.pluginSessionRead.mock.calls[0] as [
+      string,
+      unknown,
+      { remote: boolean; ownComputer: boolean; isRemoteOffered(pid: string, model?: string): boolean },
+    ];
+    expect(calledProvider).toBe(pluginProvider);
+    expect(calledQuery).toEqual(pluginQuery);
+    expect(calledOptions.remote).toBe(true);
+    expect(calledOptions.ownComputer).toBe(true);
+    expect(calledOptions.isRemoteOffered(pluginProvider, 'gemini-4-neon')).toBe(true);
+    h.pluginModelTurnedOff.add(`${pluginProvider}:gemini-4-neon`);
+    expect(calledOptions.isRemoteOffered(pluginProvider, 'gemini-4-neon')).toBe(false);
+    h.pluginModelTurnedOff.clear();
+    h.remoteModels = ['other-model'];
+    expect(calledOptions.isRemoteOffered(pluginProvider, 'gemini-4-neon')).toBe(false);
+    h.remoteModels = null;
+
+    h.context = { controllerDeviceId: providerShareGuestPeer('share', 'member', 'device') };
+    await expect(invoke(pluginQuery)).rejects.toThrow('PERMISSION_DENIED');
+    h.context = { sharedTask: {} };
+    await expect(invoke(pluginQuery)).rejects.toThrow('PERMISSION_DENIED');
+    h.context = null;
+    for (const badPlugin of [
+      { action: 'session', providerId: pluginProvider },
+      { ...pluginQuery, legacyProviderId: 'old-codex' },
+      { ...pluginQuery, routeProviderId: 'openai-sub-12345678' },
+    ])
+      await expect(invoke(badPlugin)).rejects.toThrow('INVALID_PARAMS');
+    expect(h.pluginSessionRead).toHaveBeenCalledTimes(1);
+    expect(h.execute).not.toHaveBeenCalled();
   });
   it('rejects invalid account paths, settings and login keys before any native operation', async () => {
     for (const command of [
@@ -678,6 +752,26 @@ describe('subscription management boundary', () => {
       }
     },
   );
+  // #12999, unit: transfer/export must still find native history after removal and reload,
+  // without making the external login usable or exposing discovery to a provider-sharing guest.
+  it('keeps linked native history in its chosen directory and hides discovery from guests', async () => {
+    const id = `cindy-${accountOwnerPrefix()}-12345678-1234-4123-8123-123456789abc`;
+    const directory = path.join(homedir(), '.claude-person');
+    h.pools = normalizePoolFile({ pools: { anthropic: { accounts: [
+      { id, linkedLogin: { directory, identity: 'personal@example.test' } },
+    ] } } }).pools;
+    h.bindings = { 'anthropic:native:linked': { providerId: 'anthropic', accountId: id } };
+    expect(readBoundClaudeConfigDir('linked')).toBe(directory);
+    await updatePool('anthropic', pool => ({ ...pool, accounts: [] }));
+    h.pools = normalizePoolFile({ pools: h.pools }).pools;
+    expect(h.pools.anthropic?.accounts).toEqual([]);
+    expect(accountDirectory('anthropic', id)).not.toBe(directory);
+    expect(readBoundClaudeConfigDir('linked')).toBe(directory);
+    h.owner = 'owner-b';
+    expect(() => readBoundClaudeConfigDir('linked')).toThrow('unavailable');
+    h.context = { controllerDeviceId: providerShareGuestPeer('share', 'member', 'device') };
+    await expect(invoke({ action: 'discover-logins', providerId: 'anthropic' })).rejects.toThrow('PERMISSION_DENIED');
+  });
   it('derives stable directories from the owner, refusing another owner’s account id', () => {
     const id = `cindy-${accountOwnerPrefix()}-12345678-1234-4123-8123-123456789abc`;
     const directory = accountDirectory('anthropic', id);
