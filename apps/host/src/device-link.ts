@@ -67,6 +67,8 @@ import { readGitSafetySettingsState } from '../../desktop/src/main/maker-host/gi
 import { stampDirectSendSourceDevice } from '../../desktop/src/main/maker-ipc/mobileClientPromptNote.js';
 import type { MainOwnedInputBoundaryStamp } from '../../desktop/src/main/maker-ipc/mobileClientPromptNote.js';
 import { registerMakerSessionSendHandler } from '../../desktop/src/main/maker-ipc/sessionSendHandler.js';
+import { registerStopAgentTaskHandler, type StopAgentTaskHandlerDeps } from '../../desktop/src/main/maker-ipc/stopAgentTaskHandler.js';
+import type { createPiSubagentControl } from '../../desktop/src/main/maker-ipc/piSubagentControlCore.js';
 import type { HostWorktreeLifecycle } from './agent/worktree-lifecycle.js';
 import { registerNewMakerWorktreeBranchPreferenceHandler } from '../../desktop/src/main/maker-ipc/newMakerWorktreeBranchPreferenceHandler.js';
 import { registerPrecreatedWorktreeDiscardHandler } from '../../desktop/src/main/maker-ipc/precreatedWorktreeDiscardHandler.js';
@@ -175,6 +177,7 @@ const TRANSPORT_STATEMENT_WAIT_MS = 2_000;
 export interface HostDeviceLinkPorts {
   getOrca?(): HostOrca | null;
   profileDir: string;
+  piSubagent: ReturnType<typeof createPiSubagentControl> & Pick<StopAgentTaskHandlerDeps, 'getLiveSession'>;
   /** Assembled by Host startup; Device Link only validates and forwards requests. */
   worktree: HostWorktreeLifecycle;
   version: string;
@@ -457,6 +460,24 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const ipcRegistry: IpcHandlerRegistry = {
     handle: (channel, handler) => registry.register(channel, args => handler(undefined, ...args)),
   };
+  // Both the Subagents panel and the message-card stop target this data owner.
+  // The shared service owns run/child validation and runner ownership; the
+  // transport only admits the authenticated controller and checks profile hold.
+  if (deps.piSubagent) {
+    registry.register(MAKER_INVOKE.CONTROL_PI_SUBAGENT, ([input]) => {
+      refuseWhileHeld();
+      assertCurrent();
+      return deps.piSubagent.control(input);
+    });
+    registerStopAgentTaskHandler({ handle: (channel, handler) => registry.register(channel, args => {
+      refuseWhileHeld();
+      assertCurrent();
+      return handler(undefined, ...args);
+    }) }, {
+      getLiveSession: deps.piSubagent.getLiveSession,
+      stopDetachedTask: deps.piSubagent.stopDetachedTask,
+    });
+  }
   // Reverse receipt validation uses the same Device Link client and target as inbound
   // admission. One open per peer, only while a handoff actually needs it.
   const receiptLinks = new Map<string, Promise<void>>();
