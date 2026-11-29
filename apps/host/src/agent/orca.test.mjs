@@ -779,7 +779,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   // receiver and shared remote Worker runtime. A mobile controller cannot
   // impersonate the desktop execution identity on the reverse bridge.
   const tablet = await open('tablet', ['session:lead']);
-  const desktopWorker = { sessionId: null, input: null, enqueueCount: 0, inTurn: false, released: false, runtimeClosed: false };
+  const desktopWorker = { sessionId: null, input: null, openCount: 0, enqueueCount: 0, inTurn: false, released: false, runtimeClosed: false };
   const stopExecutionPeer = desktop.client.onFrame(frame => {
     if (frame.kind === 'link-open') {
       desktop.client.sendLinkAccept(frame.src, frame.id, { appVersion: 'test', allowlistHash: '' });
@@ -796,6 +796,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
           result = { codex: [{ id: model.id, label: model.name }] }; break;
         case ORCA_REMOTE_WORKER_OPEN_CHANNEL:
           desktopWorker.sessionId = args[0].sessionId;
+          desktopWorker.openCount++;
           result = { sessionId: desktopWorker.sessionId, workingDir: profile, model: model.id,
             agentKind: 'codex', providerId: provider.id, effort: 'medium', fastMode: false }; break;
         case 'local-db:sessions:get':
@@ -832,10 +833,11 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   });
   try {
     assert.ok((await call(phone, ORCA_EXECUTION_DEVICES_CHANNEL)).devices.some(item => item.deviceId === 'desktop' && item.supported));
-    const created = await call(tablet, MAKER_INVOKE.WORKER_CREATE, {
+    const createOptions = {
       leadSessionId: 'lead', executionDeviceId: 'desktop', agent: 'codex', model: model.id,
-      providerId: provider.id, role: 'tester', label: 'remote-desktop',
-    });
+      providerId: provider.id, role: 'tester',
+    };
+    const created = await call(tablet, MAKER_INVOKE.WORKER_CREATE, { ...createOptions, label: 'remote-desktop' });
     assert.equal(sql.prepare('SELECT execution_device_id FROM orca_workers WHERE id = ?').get(created.workerId).execution_device_id, 'desktop');
     assert.equal(runtime.maker.getSession(created.workerSessionId), null);
     assert.equal(sql.prepare('SELECT count(*) AS count FROM orca_workers WHERE id = ?').get(created.workerId).count, 1);
@@ -869,7 +871,51 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       if (typeof last === 'string' && last.includes('desktop Worker completed')) reportSent.resolve(true);
     });
     try {
-      await runtime.host.revoke('tablet');
+      // Revoke after the Host has admitted both requests. The real client must
+      // recheck before creating either outbound frame. The earlier accepted
+      // assignment exercises the independent background report below.
+      await t.test('a controller revoked before send cannot create or dispatch to a desktop Worker', async t => {
+        const waiting = new Map([
+          [ORCA_REMOTE_WORKER_OPEN_CHANNEL, Promise.withResolvers()],
+          [MAKER_INVOKE.INPUT_ENQUEUE, Promise.withResolvers()],
+        ]);
+        const release = Promise.withResolvers();
+        const invoke = DeviceLinkClient.prototype.invoke;
+        t.mock.method(DeviceLinkClient.prototype, 'invoke', function (peer, payload, ...options) {
+          const barrier = peer === 'desktop' ? waiting.get(payload.channel) : undefined;
+          if (!barrier) return invoke.call(this, peer, payload, ...options);
+          const send = release.promise.then(() => invoke.call(this, peer, payload, ...options));
+          barrier.resolve({ send });
+          return send;
+        });
+        const before = { open: desktopWorker.openCount, enqueue: desktopWorker.enqueueCount };
+        const requests = [
+          [ORCA_REMOTE_WORKER_OPEN_CHANNEL, tablet.invoke(MAKER_INVOKE.WORKER_CREATE, {
+            ...createOptions, label: 'revoked-create',
+          })],
+          [MAKER_INVOKE.INPUT_ENQUEUE, tablet.invoke(MAKER_INVOKE.WORKER_DISPATCH_UI_ASSIGNMENT,
+            'lead', created.workerSessionId, 'revoked controller dispatch', Date.now(), false)],
+        ];
+        const settled = Promise.allSettled(requests.map(([, reply]) => reply));
+        try {
+          const writes = await Promise.all(requests.map(([channel, reply]) => Promise.race([
+            waiting.get(channel).promise,
+            reply.then(result => assert.fail(`${channel} replied before reaching outbound transport: ${JSON.stringify(result)}`)),
+          ])));
+          await runtime.host.revoke('tablet');
+          release.resolve();
+          const results = await Promise.allSettled(writes.map(({ send }) => send));
+          assert.deepEqual({ open: desktopWorker.openCount - before.open, enqueue: desktopWorker.enqueueCount - before.enqueue },
+            { open: 0, enqueue: 0 });
+          for (const result of results) {
+            assert.equal(result.status, 'rejected');
+            assert.equal(result.reason.message, 'TASK_ACTION_AUTHORIZATION_EXPIRED');
+          }
+        } finally {
+          release.resolve();
+          await settled;
+        }
+      });
       assert.equal(runtime.host.canAuthorize('tablet'), false);
       assert.equal(runtime.host.canAuthorize('desktop'), true);
       desktopWorker.inTurn = false;
