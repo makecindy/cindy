@@ -3900,7 +3900,13 @@ export async function runSubscriptionAccountCommand(
       ...pool,
       accounts: pool.accounts.filter((a) => !managed.has(a.id)),
     }));
-    await writeSubscriptionAccountName(provider, [...managed], null);
+    // The removal is already committed; a broken placement file must not skip the cleanup below.
+    await writeSubscriptionAccountName(provider, [...managed], null).catch((error: unknown) => {
+      log.warn('failed to clear removed subscription account names', {
+        provider,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
     for (const id of managed) {
       assertOwner(state);
       state.cache.delete(keyOf(provider, id));

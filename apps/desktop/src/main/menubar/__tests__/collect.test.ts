@@ -515,6 +515,28 @@ describe('collectMenubarInputs', () => {
     expect(collected.sources[0]).toMatchObject({ id: 'openai', account: identity });
   });
 
+  // PR #13558 review (P2), unit: when two local providers read the same account, the kept source
+  // starts tasks on the first provider but borrowed the dropped provider's custom name for its
+  // action label. Real entries: collectMenubarInputs -> buildMenubarView. Minimal failing input:
+  // built-in OpenAI plus a renamed legacy connection on the same account. Tier: unit.
+  it('labels a deduplicated account action with the provider it actually starts', async () => {
+    const collected = await collectMenubarInputs(deps({
+      listProviders: async () => [
+        provider({ id: 'openai', auth: { method: 'oauth', native: 'codex' }, openAiAccount: { identity: 'same@example.com' } } as never),
+        provider({ id: 'openai-work', source: 'user', name: '工作连接', customName: true,
+          auth: { method: 'oauth', native: 'codex' }, openAiAccount: { identity: 'same@example.com' } } as never),
+      ],
+      readCodex: async () => ({ accountId: 'workspace', primary: { usedPercent: 20, windowMinutes: 10_080, resetsAt: nowSec + 86_400 } }) as never,
+    }));
+    expect(collected.sources.map(source => source.id)).toEqual(['openai']);
+    const raw = (key: string) => rawMainString(key, 'en');
+    const view = buildMenubarView({ ...collected, nowMs: NOW, locale: 'en', moneySymbol: '$',
+      settings: { ...DEFAULT_MENUBAR_SETTINGS, privacy: false }, harnessLogos: MENUBAR_HARNESS_LOGOS,
+      uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'), t: createMenubarTranslate('en', raw) });
+    expect(view.details.openai.action).toEqual({ kind: 'new-task', providerId: 'openai' });
+    expect(view.details.openai.actionLabel).not.toContain('工作连接');
+  });
+
   it('deduplicates local accounts while retaining different people in one workspace', async () => {
     const collected = await collectMenubarInputs(deps({
       listProviders: async () => ['openai', 'legacy', 'other'].map((id) => provider({

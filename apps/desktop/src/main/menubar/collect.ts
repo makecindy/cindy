@@ -344,8 +344,12 @@ function distinctLocalSubscriptions(sources: MenubarSourceInput[]): MenubarSourc
     if (!duplicate) kept.push(source);
     else {
       if (source.consuming) duplicate.consuming = true;
-      if (!duplicate.label && source.label) duplicate.label = source.label;
-      if (!duplicate.providerName && source.providerName) duplicate.providerName = source.providerName;
+      // The kept source starts tasks on its own provider; a name chosen for another provider would
+      // label that action wrongly, so names only carry over within the same provider.
+      if (source.providerId === duplicate.providerId) {
+        if (!duplicate.label && source.label) duplicate.label = source.label;
+        if (!duplicate.providerName && source.providerName) duplicate.providerName = source.providerName;
+      }
     }
   }
   return kept;
