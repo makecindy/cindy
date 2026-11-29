@@ -21375,6 +21375,7 @@
       "remoteCapabilityUnavailable": "O servidor ou computador atual ainda não oferece suporte a esta ação.",
       "scheduleRemoteAgentLocationUnsupported": "Este dispositivo ainda não pode executar o agente de uma tarefa agendada em outro dispositivo.",
       "scheduleDesktopNotificationUnsupported": "Este dispositivo ainda não oferece suporte a notificações na área de trabalho",
+      "scheduleBoundModelSelectionUnsupported": "Este dispositivo ainda não pode substituir o modelo, o provedor ou as configurações de raciocínio de uma tarefa agendada vinculada a uma tarefa existente.",
       "hostProfileInUseByDesktop": "Estes dados estão sendo usados pelo aplicativo para desktop da Cindy, que está rodando sozinho. Feche-o e envie novamente.",
       "hostProfileInUseByDesktopAtStart": "Estes dados estão sendo usados pelo aplicativo para desktop da Cindy, que está rodando sozinho, então o serviço em segundo plano da Cindy não foi iniciado. Feche-o, reinicie o serviço em segundo plano da Cindy e abra esta janela da Cindy novamente.",
       "hostProfileInUseByDesktopRetry": "Estes dados estão sendo usados pelo aplicativo para desktop da Cindy, que está rodando sozinho, então não dá para alterar agora. Feche-o e tente novamente.",
