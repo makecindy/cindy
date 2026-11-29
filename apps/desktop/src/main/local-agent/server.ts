@@ -161,7 +161,7 @@ function deviceTask(value: unknown): LocalAgentDeviceTask | undefined {
     agentKind: typeof agentKind === 'string' && agentKind.length <= 64 ? agentKind : '',
     status: status as LocalAgentDeviceTask['status'],
     lastActivityAt: timestamp(task.lastActivityAt) ?? 0,
-    startedAt: timestamp(task.startedAt),
+    startedAt: status === 'running' ? timestamp(task.startedAt) : null,
   };
 }
 function record(value: unknown): Record<string, unknown> {
@@ -461,6 +461,7 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
   let deviceQueued: Promise<void> | undefined;
   let deviceSettle: ReturnType<typeof setTimeout> | undefined;
   const deviceWaiters = new Map<() => void, string>();
+  const lastDeviceIds = new WeakMap<Grant, ReadonlySet<string>>();
   const wakeDevice = (owner?: string) => {
     for (const [wake, id] of [...deviceWaiters]) if (owner === undefined || id === owner) wake();
   };
@@ -524,7 +525,7 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
     p: Record<string, unknown>,
     grant: Grant,
     res: ServerResponse,
-  ): Promise<unknown> => {
+  ): Promise<void> => {
     if (!device || (method === 'device/session/focus' && !device.focus))
       throw new LocalAgentError('METHOD_UNSUPPORTED', '此 Cindy 版本不支持该操作。');
     assertObserver(grant);
@@ -535,10 +536,11 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
       await refreshDevice();
       assertObserver(grant);
       // Only a task this grant can already see may be opened; ids are never probed blindly.
-      if (!deviceTasks.some((task) => task.id === sessionId))
+      if (!lastDeviceIds.get(grant)?.has(sessionId) || !deviceTasks.some((task) => task.id === sessionId))
         throw new LocalAgentError('TARGET_UNAVAILABLE', '该任务不存在或不可查看。');
       await device.focus!(sessionId, p.focus !== false);
-      return {};
+      json(res, 200, { result: {} });
+      return;
     }
     const cursor = p.cursor ?? 0,
       waitMs = p.waitMs ?? DEVICE_WAIT_DEFAULT;
@@ -576,7 +578,10 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
         assertObserver(grant);
       }
     }
-    return { cursor: deviceRevision, tasks: deviceTasks };
+    if (res.destroyed || res.writableEnded) return;
+    json(res, 200, { result: { cursor: deviceRevision, tasks: deviceTasks } });
+    // Focus authority comes only from what this grant itself last received, never from live reads.
+    lastDeviceIds.set(grant, new Set(deviceTasks.map((task) => task.id)));
   };
   const setPreference = (key: GrantPreference, connectionId: string, enabled: boolean) => {
     const operation = preferenceChanges.then(async () => {
@@ -585,7 +590,10 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
       const previous = grant[key];
       if (enabled) grant[key] = true;
       else delete grant[key];
-      if (key === 'observeLocalTasks' && !enabled) wakeDevice(grant.id);
+      if (key === 'observeLocalTasks' && !enabled) {
+        lastDeviceIds.delete(grant);
+        wakeDevice(grant.id);
+      }
       try {
         await persist();
       } catch (error) {
@@ -1082,7 +1090,7 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
         return;
       }
       if (method === 'device/activity' || method === 'device/session/focus') {
-        json(res, 200, { result: await deviceOperation(method, params, grant, res) });
+        await deviceOperation(method, params, grant, res);
         return;
       }
       const id = text(rpc.id, 128);

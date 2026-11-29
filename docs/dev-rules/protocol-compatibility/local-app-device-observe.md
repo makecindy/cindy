@@ -21,5 +21,8 @@ invoke 白名单，RPC 参数不能开启。未开启时两个 method 返回 HTT
 `status` 取值 `running`、`awaiting`、`error`、`done`、`idle`，客户端遇到不认识的值按 `idle`
 显示。后续只追加可选字段。`cursor` 是不透明的单调整数，跨实例不复用。
 
+`device/session/focus` 只接受该应用上一次通过 `device/activity` 收到、且目前仍可见的任务；
+宿主重启后内存中的已读记录不保留，应用必须重新读取后才能打开任务。
+
 本项只读：发送、中断、回答交互属于另一项独立授权，不随此开关开放。协议与验证入口见
 [本机 Agent API](../../local-agent-api.md)。

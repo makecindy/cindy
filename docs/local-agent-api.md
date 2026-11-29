@@ -110,7 +110,7 @@ Cindy 启动初期或正在切换账号时，`device/activity` 可能返回 `LOC
 
 任务范围是这台电脑侧栏里的普通任务（含未归属项目的对话），按最近活动排序，最多 100 条；不含已归档、隐藏、审查、追问、伙伴任务、SSH 或其他电脑上的任务，也不含团队成员任务（成员的报错与等待会体现在负责人任务的 `status` 上）。`agentKind` 是执行引擎，取值为 `claude-code`、`codex`、`pi`、`acp`（插件提供的引擎），与 `models[].engine` 拼写一致；客户端对未知值原样显示。`status` 为 `running`、`awaiting`（等待用户处理）、`error`、`done`（已完成未读）或 `idle`，与侧栏一致；不认识的值按 `idle` 显示。`title` 最长 200 字符并去除控制字符，可能为空。`lastActivityAt`、`startedAt`（仅运行中，否则 null）为毫秒时间戳。结果不含消息正文、工具参数、当前动作摘要或任何路径。
 
-`device/session/focus` 只接受最近快照里的任务，其他编号返回 `TARGET_UNAVAILABLE`。此授权只读：发送、中断与回答交互不随它开放。
+`device/session/focus` 只接受该应用上一次通过 `device/activity` 收到、且目前仍可见的任务；首次读取前、重新开启权限后尚未读取、或任务已移出列表时返回 `TARGET_UNAVAILABLE`。此授权只读：发送、中断与回答交互不随它开放。
 Windows 由系统决定是否允许 Cindy 切到前台；当 Cindy 没有收到最近的键盘或鼠标输入时，任务仍会切换，但窗口可能留在后台且只有任务栏按钮闪烁，调用仍返回 `{}`。
 
 ## 目录和会话操作

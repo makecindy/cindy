@@ -1127,7 +1127,7 @@ describe('external device task observation', () => {
       raw,
       { ...raw, id: 'task-2', status: 'thinking' },
       { ...raw, id: 'task-1', title: 'duplicate' },
-      { ...raw, id: 'task-3', title: null, status: 'idle', startedAt: null },
+      { ...raw, id: 'task-3', title: null, status: 'idle' },
       null,
     );
     const { f, secret } = await observer(port);
@@ -1155,7 +1155,7 @@ describe('external device task observation', () => {
     port.signal();
     const changed = (await waiting).result;
     expect(changed.cursor).toBeGreaterThan(first.cursor);
-    expect(changed.tasks).toEqual([{ ...clean, status: 'awaiting' }]);
+    expect(changed.tasks).toEqual([{ ...clean, status: 'awaiting', startedAt: null }]);
 
     for (const params of [{ cursor: -1 }, { cursor: 'x' }, { waitMs: 60_000 }])
       expect((await f.rpc('device/activity', params, secret)).error).toBeDefined();
@@ -1174,6 +1174,15 @@ describe('external device task observation', () => {
       (await f.rpc('device/session/focus', { sessionId: 'task-1', focus: 'yes' }, secret)).error,
     ).toBeDefined();
     expect(port.focus).not.toHaveBeenCalled();
+    // Focus authority is per grant: one application's own snapshot never authorizes another grant.
+    const other = await f.connect({ id: 'org.example.second', name: 'Other' });
+    const otherId = f.server().connections().find((g) => g.clientId === 'org.example.second')!.id;
+    expect(await f.server().setObserveLocalTasks(otherId, true)).toBe(true);
+    await f.rpc('device/activity', {}, other);
+    expect((await f.rpc('device/session/focus', { sessionId: 'task-1' }, secret)).error.code).toBe(
+      'TARGET_UNAVAILABLE',
+    );
+    await f.rpc('device/activity', {}, secret);
     expect((await f.rpc('device/session/focus', { sessionId: 'task-1' }, secret)).result).toEqual(
       {},
     );
@@ -1182,6 +1191,20 @@ describe('external device task observation', () => {
       ['task-1', true],
       ['task-1', false],
     ]);
+    port.list = [];
+    expect((await f.rpc('device/session/focus', { sessionId: 'task-1' }, secret)).error.code).toBe(
+      'TARGET_UNAVAILABLE',
+    );
+    await f.rpc('device/activity', {}, secret);
+    port.list = [raw];
+    expect((await f.rpc('device/session/focus', { sessionId: 'task-1' }, secret)).error.code).toBe(
+      'TARGET_UNAVAILABLE',
+    );
+    expect(await f.server().setObserveLocalTasks(otherId, false)).toBe(true);
+    expect(await f.server().setObserveLocalTasks(otherId, true)).toBe(true);
+    expect((await f.rpc('device/session/focus', { sessionId: 'task-1' }, other)).error.code).toBe(
+      'TARGET_UNAVAILABLE',
+    );
     scope = 'other';
     expect((await f.rpc('device/activity', {}, secret)).error.code).toBe('UNAUTHORIZED');
   });

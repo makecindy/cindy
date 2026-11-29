@@ -86,9 +86,11 @@ async function readTaskActivity(snapshot: CurrentDbClientSnapshot, matched: Task
   const result = new Map<string, { status: SessionRightStatus; startedAt: number | null }>();
   for (const row of matched) {
     const own = await readActivity(row.id);
+    const status = withWorkerAttention(resolveSessionRightStatus(own), workerStatuses.get(row.id) ?? []);
     result.set(row.id, {
-      status: withWorkerAttention(resolveSessionRightStatus(own), workerStatuses.get(row.id) ?? []),
-      startedAt: own.phase === 'running' ? (own.startedAtMs ?? null) : null,
+      status,
+      // A lead rolled up to awaiting/error by a worker is not running even while its own turn is.
+      startedAt: status === 'running' ? (own.startedAtMs ?? null) : null,
     });
   }
   return result;

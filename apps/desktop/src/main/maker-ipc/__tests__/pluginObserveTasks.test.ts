@@ -149,6 +149,7 @@ it('lists local sidebar tasks for devices, dialogues included, as metadata witho
   mocks.phases.set('project', { phase: 'running', attention: false, startedAtMs: 25 });
   mocks.phases.set('dialogue', { phase: 'completed', attention: true, startedAtMs: 5 });
   mocks.phases.set('worker', { phase: 'needs-interaction', attention: true });
+  mocks.phases.set('lead', { phase: 'running', attention: false, startedAtMs: 7 });
 
   expect(await listDeviceObserveTasks()).toEqual([
     { id: 'dialogue', title: 'title dialogue', agentKind: 'claude-code', status: 'done', lastActivityAt: 40, startedAt: null },
@@ -158,4 +159,20 @@ it('lists local sidebar tasks for devices, dialogues included, as metadata witho
 
   mocks.onRead = () => setCurrentDbClient({} as DbClient, 'other-user');
   await expect(listDeviceObserveTasks()).rejects.toThrow('PERMISSION_DENIED');
+});
+
+// makecindy/cindy#11188: the SQL cap must apply after filtering, or hidden/archived rows crowd out
+// visible ones. Gap: the case above never exceeds the cap. Minimal failing input: 100 visible rows
+// plus one hidden row newer than all of them. tier: unit.
+it('filters before the SQL cap, breaks ties by id, and prefers activity over fallback timestamps', async () => {
+  for (let i = 0; i < 99; i += 1) insert(`recent-${String(i).padStart(2, '0')}`, '/repo', 200 + i);
+  insert('edge-b', '/repo', 999, 'last_activity_at = 100, user_send_at = 998');
+  insert('edge-a', '/repo', 999, 'user_send_at = 100');
+  insert('hidden', '/repo', 9999, 'hidden_at = 1');
+  insert('ancient', '/repo', 1);
+
+  const ids = (await listDeviceObserveTasks()).map((task) => task.id);
+
+  const recents = Array.from({ length: 99 }, (_, i) => `recent-${String(98 - i).padStart(2, '0')}`);
+  expect(ids).toEqual([...recents, 'edge-a']);
 });
