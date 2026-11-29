@@ -71,6 +71,7 @@ import type * as broadcastTap from './device-link/broadcast-tap.js';
 import type { commitMessageMediaRefs } from './cindy-media/chatAttachments.js';
 import { takeMediaToolResult } from './mcp-integrations/mediaToolResultFallback.js';
 import { capToolResultTextForPersist } from '../shared/toolResultPersistCap.js';
+import { snapshotTurnStallDiagnostics, type TurnStallDiagnostics } from './turnStallDiagnostics.js';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { redactToolInputForUntrustedBoundary } from './toolInputRedaction.js';
 import {
@@ -112,7 +113,7 @@ export interface MessagePersistencePorts {
 
 type TurnErrorData = Partial<Record<
   | 'message' | 'reason' | 'sdkError' | 'toolLoop' | 'outputLimit' | 'reconnectHandoff'
-  | 'turnStallMs' | 'msSinceLastEvent' | 'lastEventType' | 'activeToolCount' | 'activeToolIds',
+  | keyof TurnStallDiagnostics,
   unknown
 >>;
 
@@ -3429,23 +3430,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     if (data?.reason === 'codex_reconnect_stalled' && (data.reconnectHandoff === 'disabled' || data.reconnectHandoff === 'exhausted')) {
       content.reconnectHandoff = data.reconnectHandoff;
     }
-    if (data?.reason === 'turn_no_event_timeout' || data?.reason === 'bridge_turn_no_event_timeout') {
-      for (const key of ['turnStallMs', 'msSinceLastEvent', 'activeToolCount'] as const) {
-        const value = data[key];
-        if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) content[key] = value;
-      }
-      const eventType = data.lastEventType;
-      if (typeof eventType === 'string' && eventType.length <= 64 && /^[a-z][a-z0-9_]*$/.test(eventType)) {
-        content.lastEventType = redactSensitiveText(eventType);
-      }
-      if (Array.isArray(data.activeToolIds)) {
-        // 与 watchdog 的五个样本对齐。只收标识符，整项丢弃命令、路径或超长输入。
-        const ids = data.activeToolIds.slice(0, 5)
-          .filter((id): id is string => typeof id === 'string' && id.length <= 256 && /^[A-Za-z0-9_:.|-]+$/.test(id))
-          .map(redactSensitiveText);
-        if (ids.length) content.activeToolIds = ids;
-      }
-    }
+    Object.assign(content, snapshotTurnStallDiagnostics(data));
     const toolLoop = parseToolLoopErrorDetails(data?.toolLoop);
     const outputLimit = parseOutputLimitDetails(data?.outputLimit);
     if (toolLoop) content.toolLoop = toolLoop satisfies ToolLoopErrorDetails;
