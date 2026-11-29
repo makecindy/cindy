@@ -56,5 +56,6 @@ test('main binds all four profile writers and the installed memory MCP provider 
     'main must obtain profile writers from the bound services');
   const uninstall = main.match(/onUninstallSourceState:\s*async \(fromPart, context\) => \{([\s\S]*?)\n    \},/)?.[1] ?? '';
   assert.match(uninstall, /current\?\.manager !== ownerPluginManager/, 'uninstall must use the original plugin manager');
-  assert.match(uninstall, /await current\.cleanupUninstalledSource\(fromPart, context\)/, 'uninstall must use the scoped cleanup lease');
+  assert.match(uninstall, /return current\.cleanupUninstalledSource\(fromPart, context\)/,
+    'uninstall must pass the scoped cleanup result back to journal recovery');
 });
