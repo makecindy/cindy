@@ -4,7 +4,7 @@ import { withSessionRouteLock } from '../../../desktop/src/main/localDb/sessionR
 import { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { markManualSchedulerContinuation } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '../../../desktop/src/shared/interruptedTurn.ts';
-import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, isMobileControllerInvoke, readDeviceLinkInvokeSourceDevice } from '../../../desktop/src/main/device-link/invoke-context.ts';
+import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, isMobileControllerInvoke, readDeviceLinkInvokeSourceDevice, runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.ts';
 import { stampTrustedDeviceLinkQueuedOrigin, stampTrustedDesktopQueuedOrigin } from '../../../desktop/src/main/maker-ipc/queuedInputOrigin.ts';
 import { createTurnExecutor } from './turn-executor.mjs';
 import { assertHostTaskExecutionSupported } from './send-preflight.ts';
@@ -24,6 +24,9 @@ import { QueuedAttachmentOwnershipRegistry } from '../../../desktop/src/main/mak
 import { createLogger } from '../../../desktop/src/main/logger.ts';
 import { isSessionErrorSuppressed } from '../../../desktop/src/main/maker-ipc/sessionErrorSuppression.ts';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.ts';
+import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.ts';
+import { readInputDeliveryReceipts } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
+import { getRemoteOrcaSession } from '../../../desktop/src/main/localDb/orcaTeamStore.ts';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
 import { normalizeAgentInputClearBoundaryMs } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { WORKTREE_PROVISIONING_LOCK_ID } from '../../../desktop/src/shared/worktreeProvisioning.ts';
@@ -59,9 +62,24 @@ export function holdTaskForProfile(coordinator, id) {
 const errorText = error => error instanceof Error ? error.message : String(error);
 const NEEDS_ARCHIVE_RESTORE_LOCK = Symbol('needs archive restore lock');
 
+/** Resolve the Lead from the saved assignment, with the transport's caller. */
+function readRemoteWorkerAssignment(item, stored) {
+  const lead = parseOrcaRemoteLead(stored?.orcaRemoteLead);
+  const caller = getDeviceLinkInvokeContext();
+  if (!lead || lead.releasedAt !== undefined || stored.status !== 'active' || !caller ||
+      caller.sharedTask || caller.controllerDeviceId !== lead.leadDeviceId || !caller.assertWorkerAssignmentAccess)
+    throwIpcError('PERMISSION_DENIED', 'Only the current Lead device can assign this Worker');
+  if (Array.isArray(item.files) && item.files.length)
+    throwIpcError('UNSUPPORTED_CAPABILITY', 'Collaboration attachments require a Worker on the Lead computer');
+  caller.assertWorkerAssignmentAccess();
+  return { assertAccess: caller.assertWorkerAssignmentAccess,
+    origin: { kind: 'orca', senderSessionId: lead.leadSessionId, senderLabel: 'Lead',
+      displayText: typeof item.origin.displayText === 'string' ? item.origin.displayText : item.text } };
+}
+
 /** Only composition fields cross the browser trust boundary. Host receipts,
  * scheduler origins, hook bypasses and remote-device identity never do. */
-function composeInput(item, stored, handoff) {
+function composeInput(item, stored, handoff, remoteAssignment) {
   if (!item || typeof item.clientId !== 'string' || !item.clientId.trim()) throwIpcError('INVALID_PARAMS', 'clientId is required');
   const text = typeof item.text === 'string' ? item.text : item.content;
   if (typeof text !== 'string' || !text.trim()) throwIpcError('INVALID_PARAMS', 'message text is required');
@@ -122,6 +140,11 @@ function composeInput(item, stored, handoff) {
     remote, readDeviceLinkInvokeSourceDevice(),
   );
   if (fromApp) stamped.sourcePlugin = result.sourcePlugin;
+  if (remoteAssignment) {
+    stamped.origin = remoteAssignment.origin;
+    stamped.autoReviewUserText = { kind: 'delegated-continuation' };
+    stamped.createOpts = { ...stamped.createOpts, planMode: false };
+  }
   return stamped;
 }
 
@@ -670,6 +693,7 @@ export function createInputQueue(deps) {
         }
         const admission = stateFor(id).admission;
         const ordinaryInput = !handoff && userInputOptions !== undefined && !getDeviceLinkInvokeContext()?.sharedTask;
+        const claimsRemoteAssignment = !handoff && item?.origin?.kind === 'orca';
         const generation = ordinaryInput || handoff ? coordinator.getGeneration(id) : undefined;
         const expectedClearBoundary = readExpectedClearBoundary(userInputOptions);
         let wakeAfterRouteLock = false;
@@ -692,21 +716,33 @@ export function createInputQueue(deps) {
           return api.projection(id);
         };
         const enqueue = async (state, routeSignal) => {
+          const readOptions = handoff ? { forHandoff: true } : ordinaryInput ? { forUserInput: true } : undefined;
+          const candidate = claimsRemoteAssignment ? await deps.readSession(id, readOptions) : undefined;
+          let remoteAssignment;
+          if (claimsRemoteAssignment) {
+            assertAdmitted(state);
+            remoteAssignment = readRemoteWorkerAssignment(item, candidate);
+            // A rejected remote assignment must not wake a persisted queue.
+            await runOutsideDeviceLinkInvokeContext(() => coordinator.ensureQueueRestored(id));
+            assertAdmitted(state);
+            remoteAssignment.assertAccess();
+          }
           if (coordinator.hasKnownClientId(id, item?.clientId)) {
             handoff?.onQueueAcceptanceStarted?.();
             await flushed(id);
+            remoteAssignment?.assertAccess();
             return finishEnqueue();
           }
           const known = await deps.getPersistedClientIds?.(id, [item?.clientId]);
           assertCurrent();
+          remoteAssignment?.assertAccess();
           if (known?.has(item?.clientId)) {
             handoff?.onQueueAcceptanceStarted?.();
             return finishEnqueue();
           }
           const check = () => assertAdmitted(state);
           check();
-          const stored = await deps.readSession(id, handoff ? { forHandoff: true }
-            : ordinaryInput ? { forUserInput: true } : undefined);
+          const stored = candidate ?? await deps.readSession(id, readOptions);
           if (handoff && !stored) {
             assertCurrent();
             return { ok: false, errorCode: 'NOT_FOUND', message: 'Session does not exist' };
@@ -718,7 +754,7 @@ export function createInputQueue(deps) {
             await deps.getOrca?.()?.assertLocalExecution(id, stored);
             deps.assertProviderExecutionSupported?.(id, stored.providerId, stored.sdkSessionId);
           }
-          const queued = composeInput(item, stored, handoff);
+          const queued = composeInput(item, stored, handoff, remoteAssignment);
           if (handoff) bindTaskActionInput(id, queued, handoff.taskActionDeliveryGuard);
           const prepared = await prepareAttachments(id, queued, admission);
           if (schedulerContinuation) {
@@ -733,9 +769,11 @@ export function createInputQueue(deps) {
             }), schedulerContinuation.onAcceptedRollback);
           }
           let accepted = false;
+          let writeStarted = false;
           try {
             if (handoff) await handoff.taskActionDeliveryGuard();
             check();
+            remoteAssignment?.assertAccess();
             const commitAutoTitle = deps.prepareDeviceLinkAutoTitle?.(id, prepared.item);
             if (restore) {
               await deps.restoreArchivedSessionForSend(id, {
@@ -753,24 +791,33 @@ export function createInputQueue(deps) {
             coordinator.setExecutionPaused(id, true);
             // The coordinator may mutate the queue before reporting a failure.
             handoff?.onQueueAcceptanceStarted?.();
+            writeStarted = true;
             coordinator.enqueue(id, prepared.item);
             accepted = true;
             if (prepared.ownerId) attachmentOwnership.activateCurrentOwner(id, item.clientId, prepared.ownerId);
             await flushed(id);
+            if (remoteAssignment && state.persistenceError) throw state.persistenceError;
             await attachmentOwnership.markDurable(id, item.clientId, prepared.ownerId ?? undefined);
             commitAutoTitle?.();
             if (!state.persistenceError) {
               if (routeSignal) wakeAfterRouteLock = true;
+              else if (remoteAssignment) runOutsideDeviceLinkInvokeContext(() => unpause(id));
               else unpause(id);
             }
-            return finishEnqueue();
+            const projection = await finishEnqueue();
+            remoteAssignment?.assertAccess();
+            return projection;
+          } catch (error) {
+            if (remoteAssignment && writeStarted)
+              throw new Error('[DELIVERY_UNKNOWN] Worker assignment was not confirmed. Check this input before retrying.');
+            throw error;
           } finally {
             if (!accepted && schedulerContinuation) acceptedCallbacks.discard(item.clientId);
             if (!accepted && prepared.ownerId) await attachmentOwnership.discardSpecific(id, item.clientId, prepared.ownerId);
           }
         };
         if (!handoff) {
-          const result = await command(id, state => enqueue(state));
+          const result = await command(id, state => enqueue(state), { restoreQueue: !claimsRemoteAssignment });
           if (result !== NEEDS_ARCHIVE_RESTORE_LOCK) return result;
         }
         // Handoff, runtime starts, and direct sends take command -> route lock.
@@ -944,6 +991,19 @@ export function createInputQueue(deps) {
       clearSession: id => stop(id, { keepQueue: false }),
       /** The running turn's accepted input, as the desktop's Auto-review context reads it. */
       acceptedInputProvenance: id => coordinator.getAcceptedInputProvenance(id),
+      activeInputClientIds: id => coordinator.getActiveInputClientIds(id),
+      async remoteWorkerDelivery(id, deliveryClientIds) {
+        const row = await getRemoteOrcaSession(id);
+        assertCurrent();
+        if (!row?.orcaRemoteLead) return undefined;
+        await coordinator.ensureQueueRestored(id);
+        await flushed(id);
+        assertCurrent();
+        const deliveryReceipts = await readInputDeliveryReceipts(id, deliveryClientIds);
+        assertCurrent();
+        return { inputDeliveryVersion: 1, deliveryReceipts,
+          dispatchedInput: coordinator.getDispatchedInput(id, deliveryClientIds) };
+      },
       whenTurnErrorPersisted: (id, persistId) => executor.whenTurnErrorPersisted?.(id, persistId) ?? Promise.resolve(),
       getHistoryToolName: (id, toolUseId) => executor.getHistoryToolName?.(id, toolUseId) ?? '',
       hasPendingQueuedWork: id => coordinator.hasPendingQueuedWork(id),
