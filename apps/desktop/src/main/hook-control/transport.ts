@@ -53,12 +53,17 @@ export interface HookTransportOpts {
    */
   onWelcome?: (payload: WelcomePayload) => void;
   onStatus: (status: HookTransportStatus, lastError: string | null) => void;
+  /** When supplied, definitive device rejection is terminal for this transport. */
+  onIdentityRejected?(failure: HookIdentityRejection): void;
   /** 测试注入重连时间参数；生产缺省 1s → 30s。 */
   timing?: { backoffBaseMs?: number; backoffMaxMs?: number; standbyRetryMs?: number };
   /** 测试注入退避抖动的随机源（返回 [0,1)）；生产缺省 Math.random。 */
   random?: () => number;
   log: { info(msg: string): void; warn(msg: string): void; debug?(msg: string): void };
 }
+
+export type HookIdentityRejection = { stage: 'upgrade'; code: 401 | 403 }
+  | { stage: 'hello'; code: 4001 };
 
 export interface HookTransport {
   send(msg: HookMessage): boolean;
@@ -212,8 +217,17 @@ export function createHookTransport(opts: HookTransportOpts, ports: HookTranspor
       });
   }
 
+  function identityRejected(failure: HookIdentityRejection): boolean {
+    if (!opts.onIdentityRejected) return false;
+    opts.onIdentityRejected(failure);
+    lastError = 'Device identity rejected';
+    setStatus('error');
+    return true;
+  }
+
   function handleUnauthorized(): void {
     if (authRefreshAttempted) {
+      if (identityRejected({ stage: 'upgrade', code: 401 })) return;
       lastError = 'Unexpected server response: 401';
       setStatus('error');
       scheduleRetry();
@@ -229,6 +243,7 @@ export function createHookTransport(opts: HookTransportOpts, ports: HookTranspor
           connect();
           return;
         }
+        if (identityRejected({ stage: 'upgrade', code: 401 })) return;
         lastError = 'Unexpected server response: 401';
         setStatus('error');
         scheduleRetry();
@@ -333,6 +348,10 @@ export function createHookTransport(opts: HookTransportOpts, ports: HookTranspor
         scheduleRetry(standbyRetryMs);
         return;
       }
+      // The hook relay uses 4001 when hello.deviceId differs from
+      // the authenticated device claim. Never expose the reason string.
+      if (code === 4001 && identityRejected({ stage: 'hello', code: 4001 })) return;
+      if (unexpectedHttpStatus === 403 && identityRejected({ stage: 'upgrade', code: 403 })) return;
       if (unexpectedHttpStatus === 401) {
         unexpectedHttpStatus = null;
         handleUnauthorized();

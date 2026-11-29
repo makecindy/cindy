@@ -2161,6 +2161,32 @@ describe('Telegram provider capability, binding and prefs', () => {
     expect(manager.snapshot().telegram.status).toBe('connected');
   });
 
+  // The local Host binding command must wait for the authority on the live
+  // socket. A welcome alone does not retire a previous binding cache.
+  it('only reports current Telegram binding authority after its live snapshot', async () => {
+    const { wss, url } = await startServer();
+    const store = memoryStore({ url, enabled: false, telegramEnabled: true });
+    const manager = makeManager(store);
+    cleanups.push(() => manager.dispose());
+    const connected = once(wss, 'connection');
+    manager.sync();
+    const [socket] = await connected as [ServerSocket];
+    const server = collectFrames(socket);
+    await server.waitFor('hello');
+    socket.send(serializeHookMessage(
+      makeWelcome({ serverName: 'telegram-server', features: TELEGRAM_FEATURES }),
+    ));
+    await expect.poll(() => manager.snapshot().telegram.status).toBe('connected');
+    expect(manager.providerBindingIsCurrent('telegram')).toBe(false);
+    expect(server.frames.some(frame => frame.type === 'provider.bind.start')).toBe(false);
+
+    socket.send(serializeHookMessage(makeProviderBindState(TELEGRAM_CONFIRMED)));
+    await expect.poll(() => manager.providerBindingIsCurrent('telegram')).toBe(true);
+    expect(manager.snapshot().telegram.binding?.state).toBe('confirmed');
+    manager.setProviderEnabled('telegram', false);
+    expect(manager.providerBindingIsCurrent('telegram')).toBe(false);
+  });
+
   it('Telegram 服务能力不匹配时保留用户开关，Slack 连接与帧边界保持独立', async () => {
     const { wss, url } = await startServer();
     const store = memoryStore({ url, enabled: true, telegramEnabled: true });
