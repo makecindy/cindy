@@ -412,9 +412,11 @@ describe('AcpSession turns', () => {
   });
 
   // Tier 1, #13373: a user may stop while the QR is on screen, or verification may fail after a billed edit.
-  it.each(['stop', 'unavailable'] as const)('keeps the first usage report when verification ends with %s', async (action) => {
+  // November 29: 'unconfirmed' (the plugin returned no link for this account) settled as a reply
+  // reading "⚠ Verification Required"; it now fails like 'unavailable' so the pool can move the task.
+  it.each(['stop', 'unavailable', 'unconfirmed'] as const)('keeps the first usage report when verification ends with %s', async (action) => {
     const agent = createFakeAgent({ configOptions: modelOptions(quote) });
-    const outcome = deferred<'ready' | 'unavailable'>();
+    const outcome = deferred<'ready' | 'unavailable' | 'unconfirmed'>();
     const recoverVerification = vi.fn(() => outcome.promise);
     const { session, events } = await open(agent, { recoverVerification });
     await session.send({ type: 'user', content: 'edit-once' });
@@ -423,12 +425,13 @@ describe('AcpSession turns', () => {
     agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn', usage: { inputTokens: 20, outputTokens: 5 } });
     await vi.waitFor(() => expect(recoverVerification).toHaveBeenCalledOnce());
     if (action === 'stop') await session.abort();
-    outcome.resolve(action === 'stop' ? 'ready' : 'unavailable');
+    outcome.resolve(action === 'stop' ? 'ready' : action);
     const terminalType = action === 'stop' ? 'done' : 'error';
     await vi.waitFor(() => expect(events.at(-1)?.type).toBe(terminalType));
     expect(events.at(-1)?.data).toMatchObject({
       type: 'acp/prompt_end', usagePrice: quote, usage: { inputTokens: 20, outputTokens: 5, cacheReadTokens: 0, cacheCreationTokens: 0 },
-      ...(action === 'stop' ? { stopReason: 'cancelled' } : { isTerminal: true, reason: 'acp-auth-required' }),
+      ...(action === 'stop' ? { stopReason: 'cancelled' }
+        : { isTerminal: true, reason: 'acp-auth-required', message: 'Google account verification is required.' }),
     });
     expect(agent.prompts).toHaveLength(1);
     await session.close();
@@ -679,6 +682,7 @@ describe('AcpSession turns', () => {
     agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
     await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
     expect(events.some((event) => event.type === 'tool_result')).toBe(false);
+    expect(session.hasActiveBackgroundWork()).toBe(true);
     await expect(session.hasLiveBackgroundWork()).resolves.toBe(true);
 
     agent.update({
@@ -692,8 +696,10 @@ describe('AcpSession turns', () => {
     expect(events.slice(-2).map((event) => [event.type, event.turnScope, (event.data as AcpRecord).summary]))
       .toEqual([['tool_result_full', 'background', undefined], ['tool_result', 'background', 'done']]);
     // Background output keeps the runtime busy for the quiet window, then it is idle.
+    expect(session.hasActiveBackgroundWork()).toBe(true);
     await expect(session.hasLiveBackgroundWork()).resolves.toBe(true);
     now += 30_001;
+    expect(session.hasActiveBackgroundWork()).toBe(false);
     await expect(session.hasLiveBackgroundWork()).resolves.toBe(false);
   });
 
@@ -3816,7 +3822,35 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
     const { session: unresumableSession } = await open(nonResumable, { extraDirs: ['/extra/a'] });
     await expect(unresumableSession.setExtraDirs(['/extra/a'])).resolves.toBeUndefined();
     await expect(unresumableSession.setExtraDirs(['/extra/b'])).rejects.toThrow();
+    // Host-owned library-slot grant/revoke does not alter handshake additionalDirectories,
+    // so it stays in-process even on non-resumable engines.
+    await expect(unresumableSession.setExtraDirs(['/extra/a', '/lib/mivo'], '/lib/mivo')).resolves.toBeUndefined();
+    await expect(unresumableSession.setExtraDirs(['/extra/a'], null)).resolves.toBeUndefined();
     await unresumableSession.close();
+
+    // Handshake additionalDirectories omits the single host-owned library slot while preserving
+    // user dirs (including an explicit user grant targeting the same directory as the library root).
+    const libOnlyAgent = createFakeAgent({
+      agentCapabilities: { sessionCapabilities: { additionalDirectories: {}, resume: {} } },
+    });
+    const { session: libOnlySession } = await open(libOnlyAgent, {
+      extraDirs: ['/lib/mivo'],
+      libraryRoot: '/lib/mivo',
+    });
+    const libOnlyNew = libOnlyAgent.sent.find((m) => m.method === 'session/new');
+    expect((libOnlyNew?.params as AcpRecord).additionalDirectories).toBeUndefined();
+    await libOnlySession.close();
+
+    const sharedDirAgent = createFakeAgent({
+      agentCapabilities: { sessionCapabilities: { additionalDirectories: {}, resume: {} } },
+    });
+    const { session: sharedDirSession } = await open(sharedDirAgent, {
+      extraDirs: ['/extra/user', '/lib/shared', '/lib/shared'],
+      libraryRoot: '/lib/shared',
+    });
+    const sharedDirNew = sharedDirAgent.sent.find((m) => m.method === 'session/new');
+    expect((sharedDirNew?.params as AcpRecord).additionalDirectories).toEqual(['/extra/user', '/lib/shared']);
+    await sharedDirSession.close();
 
     // Context usage is unavailable before the agent reports a context window, then reflects `usage_update` + turn usage.
     await expect(session.getContextUsage()).rejects.toThrow();
