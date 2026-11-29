@@ -71,3 +71,26 @@ it('keeps two accounts isolated without storing either raw account id', () => {
   expect(saved).not.toContain(ownerA);
   expect(saved).not.toContain(ownerB);
 });
+
+// Regression: a detached or stale preload may temporarily lack the scope bridge.
+// Reading it must leave the one shared localStorage document byte-for-byte intact.
+it.each(['missing', 'throwing'] as const)('leaves legacy preferences untouched when scope derivation is %s', mode => {
+  const owner = 'owner-before-bridge';
+  const legacy = JSON.stringify({
+    ...DEFAULT_WORKER_CREATION_PREFS,
+    rolesByOwner: { [JSON.stringify([owner])]: {
+      recentRoles: ['tester'], removedBuiltinRoles: [], memory: { tester: { task: 'Keep me' } },
+    } },
+  });
+  window.localStorage.setItem('workerCreationPrefs', legacy);
+  if (mode === 'missing') delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+  else (window as unknown as { electronAPI: unknown }).electronAPI = {
+    workerPrefsOwnerScopeKey: () => { throw new Error('bridge unavailable'); },
+  };
+
+  const prefs = readWorkerCreationPrefs();
+  expect(prefs.lastAgent).toBe(DEFAULT_WORKER_CREATION_PREFS.lastAgent);
+  expect(window.localStorage.getItem('workerCreationPrefs')).toBe(legacy);
+  writeWorkerCreationPrefs(prefs);
+  expect(window.localStorage.getItem('workerCreationPrefs')).toBe(legacy);
+});
