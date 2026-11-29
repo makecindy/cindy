@@ -66,6 +66,7 @@ import {
   type BotGroupSendResult,
   type BotGroupSpeaker,
   type BotGroupSpeakingMode,
+  type BotGroupSummaryResult,
   type BotGroupSummary,
 } from '../../shared/botGroupChat.js';
 import type { GroupRepository } from '../../shared/botGroupChat.js';
@@ -1876,6 +1877,17 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
     return { ok: true, groups };
   };
 
+  // One row's summary, the same projection listGroups builds for it: a burst of pushes
+  // makes the sidebar re-read only the rows that changed, not the whole table.
+  // A missing row answers NOT_FOUND, which the renderer answers with a full list read.
+  const groupSummary = async (groupIdInput: unknown): Promise<BotGroupSummaryResult> => {
+    const groupId = readId(groupIdInput);
+    if (!groupId) return failure('INVALID_PARAMS', 'groupId 无效');
+    const group = await readGroup(groupId);
+    if (!group) return failure('NOT_FOUND', '群聊不存在');
+    return { ok: true, group: await summarize(group) };
+  };
+
   const getGroup = async (groupIdInput: unknown, options?: unknown): Promise<BotGroupGetResult> => {
     const groupId = readId(groupIdInput);
     if (!groupId) return failure('INVALID_PARAMS', 'groupId 无效');
@@ -2319,6 +2331,7 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
 
   return {
     listGroups,
+    groupSummary,
     getGroup,
     createGroup,
     updateGroup,

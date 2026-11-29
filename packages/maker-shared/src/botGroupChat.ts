@@ -935,6 +935,8 @@ export interface BotGroupFailure {
 
 export type BotGroupListResult = { ok: true; groups: BotGroupSummary[] } | BotGroupFailure;
 export type BotGroupGetResult = { ok: true; group: BotGroupDetail } | (BotGroupFailure & { retryAt?: number });
+/** One row's summary, the same shape `listBotGroups` returns for it. */
+export type BotGroupSummaryResult = { ok: true; group: BotGroupSummary } | BotGroupFailure;
 export type BotGroupCreateResult = { ok: true; groupId: string } | BotGroupFailure;
 export type BotGroupMutationResult = {
   ok: true;

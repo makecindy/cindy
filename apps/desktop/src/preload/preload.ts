@@ -7180,6 +7180,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
     listBotGroups: (): Promise<import('../shared/botGroupChat').BotGroupListResult> =>
       ipcRenderer.invoke('maker:bot-group:list'),
+    getBotGroupSummary: (groupId: string): Promise<import('../shared/botGroupChat').BotGroupSummaryResult> =>
+      ipcRenderer.invoke('maker:bot-group:summary', groupId),
     getBotGroup: (
       groupId: string,
       options?: import('../shared/botGroupChat').BotGroupGetOptions,

@@ -6040,6 +6040,7 @@ interface ElectronAPI {
     ) => Promise<import('../shared/botDirectMessage').BotDirectMessageThreadResult>;
     chatServer: import('../shared/botGroupChat').ChatServerApi;
     listBotGroups: () => Promise<import('../shared/botGroupChat').BotGroupListResult>;
+    getBotGroupSummary: (groupId: string) => Promise<import('../shared/botGroupChat').BotGroupSummaryResult>;
     getBotGroup: (
       groupId: string,
       options?: import('../shared/botGroupChat').BotGroupGetOptions,

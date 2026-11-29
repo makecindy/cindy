@@ -272,3 +272,82 @@ describe('group list mirror', () => {
     stop();
   });
 });
+
+describe('row-level push refresh', () => {
+  // The hosts the earlier suite simulates (no getBotGroupSummary on the bridge) keep the
+  // whole-table path; these tests give the bridge the single-row read.
+  const row = (id: string, name: string): BotGroupSummary => ({ ...summary(name), id });
+  let getBotGroupSummary: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    getBotGroupSummary = vi.fn();
+    Object.assign(window.electronAPI.maker, { getBotGroupSummary });
+    listBotGroups.mockReset().mockResolvedValue({ ok: true, groups: [row('g1', '周末出游'), row('g2', '读书会')] });
+  });
+
+  it('answers row-level pushes with one summary read per changed group, not a whole-table read', async () => {
+    // Three listed rows, a burst touching two of them: fewer row reads than a whole-table read.
+    listBotGroups.mockResolvedValueOnce({ ok: true, groups: [row('g1', '周末出游'), row('g2', '读书会'), row('g3', '夜跑团')] });
+    const stop = startBotGroupSync();
+    await vi.runAllTimersAsync();
+    expect(listBotGroups).toHaveBeenCalledTimes(1);
+    getBotGroupSummary.mockImplementation(async (id: string) => ({
+      ok: true,
+      group: id === 'g1' ? { ...row('g1', '周末出游'), updatedAt: 5 } : row(id, id === 'g2' ? '读书会' : '夜跑团'),
+    }));
+    const listener = vi.fn();
+    const unsubscribe = subscribeBotGroups(listener);
+    for (let index = 0; index < 4; index += 1) push({ groupId: 'g1', change: 'messages' });
+    push({ groupId: 'g1', change: 'round' });
+    push({ groupId: 'g2', change: 'plan' });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(getBotGroupSummary.mock.calls.map(([id]) => id).sort()).toEqual(['g1', 'g2']);
+    expect(listBotGroups).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(getBotGroupListSnapshot().groups.map(group => group.updatedAt)).toEqual([5, 1, 1]);
+    unsubscribe();
+    stop();
+  });
+
+  it('keeps the snapshot when the re-read rows are unchanged', async () => {
+    const stop = startBotGroupSync();
+    await vi.runAllTimersAsync();
+    const first = getBotGroupListSnapshot();
+    const listener = vi.fn();
+    const unsubscribe = subscribeBotGroups(listener);
+    getBotGroupSummary.mockResolvedValue({ ok: true, group: row('g1', '周末出游') });
+    push({ groupId: 'g1', change: 'messages' });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(getBotGroupSummary).toHaveBeenCalledTimes(1);
+    expect(listener).not.toHaveBeenCalled();
+    expect(getBotGroupListSnapshot()).toBe(first);
+    unsubscribe();
+    stop();
+  });
+
+  it.each([
+    ['a group is created or deleted', ['created', 'deleted'] as const],
+    ['the burst touches every listed row', ['messages', 'messages'] as const],
+  ])('reads the whole list when %s', async (_label, changes) => {
+    const stop = startBotGroupSync();
+    await vi.runAllTimersAsync();
+    push({ groupId: 'g1', change: changes[0] });
+    push({ groupId: 'g2', change: changes[1] });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(getBotGroupSummary).not.toHaveBeenCalled();
+    expect(listBotGroups).toHaveBeenCalledTimes(2);
+    stop();
+  });
+
+  it.each(['not found', 'failed'] as const)('answers a %s row read with the whole-table read', async failure => {
+    const stop = startBotGroupSync();
+    await vi.runAllTimersAsync();
+    if (failure === 'not found') getBotGroupSummary.mockResolvedValueOnce({ ok: false, errorCode: 'NOT_FOUND', message: '群聊不存在' });
+    else getBotGroupSummary.mockRejectedValueOnce(new Error('disconnected'));
+    push({ groupId: 'g1', change: 'messages' });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(getBotGroupSummary).toHaveBeenCalledTimes(1);
+    expect(listBotGroups).toHaveBeenCalledTimes(2);
+    stop();
+  });
+});

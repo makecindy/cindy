@@ -848,6 +848,7 @@ export const MAKER_INVOKE = {
   CHAT_SERVER_PREVIEWINVITE: 'maker:chat-server:previewInvite',
   CHAT_SERVER_ACCEPTINVITE: 'maker:chat-server:acceptInvite',
   BOT_GROUP_LIST: 'maker:bot-group:list',
+  BOT_GROUP_SUMMARY: 'maker:bot-group:summary',
   BOT_GROUP_GET: 'maker:bot-group:get',
   BOT_GROUP_CREATE: 'maker:bot-group:create',
   BOT_GROUP_UPDATE: 'maker:bot-group:update',

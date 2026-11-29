@@ -3,9 +3,10 @@
  *
  * 权威数据在 main（当前账号本地库的 bot_groups / members / messages），这里只缓存
  * `listBotGroups()` 的最新一份摘要，供统一侧栏与群设置抽屉读取。main 每次
- * 变更都会推 `onBotGroupChanged`，收到后整表重取（IPC 没有单群摘要读取）：推送先攒
- * 300ms 再读一次，一段对话里连发的推送只读一两次；同一时刻只有一个请求在飞，期间再来的
- * 合并成一次补取；读回的摘要与当前一致时不通知订阅者，侧栏与角标不重绘。账号（data
+ * 变更都会推 `onBotGroupChanged`，收到后先攒 300ms 再读：一段对话里连发的推送只读
+ * 一两次。行级变更（messages／round／plan／updated）只重读变化的群（`getBotGroupSummary`），
+ * 单群在飞期间再来的合并成一次补取；建群／删群、触及全部行的突发或旧宿主没有单群读取时
+ * 整表重取。读回的摘要与当前一致时不通知订阅者，侧栏与角标不重绘。账号（data
  * owner）切换时立即清空，旧账号的迟到响应一律丢弃（electron-security-and-process-boundaries
  * §4–5：renderer 不持有真相）。
  */
@@ -53,6 +54,16 @@ let hydratedOwner = '';
 let listReadVersion = 0;
 /** Pushes within this window collapse into one list read. */
 const PUSH_REFRESH_DELAY_MS = 300;
+/**
+ * Row-level changes within a push burst are answered with one summary read per
+ * changed group instead of the whole-table read: a burst from one chatting group
+ * no longer re-summarizes every group in main. Create/delete, an older host
+ * without the single-row read, or a burst touching every listed row falls back
+ * to the whole-table read.
+ */
+const ROW_SUMMARY_CHANGES = new Set(['messages', 'round', 'plan', 'updated']);
+let pendingSummaryIds = new Set<string>();
+let pendingNeedsFullRead = false;
 let unsubscribePush: (() => void) | null = null;
 const listeners = new Set<() => void>();
 
@@ -79,6 +90,8 @@ function ensureOwner(): void {
   cancelPushRefresh();
   cancelRetryRefresh();
   readFailures = 0;
+  pendingSummaryIds = new Set();
+  pendingNeedsFullRead = false;
   snapshot = EMPTY_SNAPSHOT;
   personalList.clear();
 }
@@ -106,13 +119,81 @@ function scheduleRetryRefresh(): void {
   }, delay);
 }
 
-/** A push changed something: read the list once the burst has settled. */
+/** A push changed something: read once the burst has settled. */
 function schedulePushRefresh(): void {
   if (pushTimer !== null) return;
   pushTimer = setTimeout(() => {
     pushTimer = null;
+    const ids = pendingSummaryIds;
+    const needsFullRead = pendingNeedsFullRead;
+    pendingSummaryIds = new Set();
+    pendingNeedsFullRead = false;
+    if (!needsFullRead && ids.size > 0 && refreshRowsViaSummaries(ids)) return;
     refreshBotGroups();
   }, PUSH_REFRESH_DELAY_MS);
+}
+
+/**
+ * Answer a burst of row-level changes with one summary read per changed group.
+ * Returns false when the fast path does not apply — no single-row API on this
+ * host, the list has not loaded yet, another read is in flight, or the burst
+ * touches every listed row (then k requests would cost more than one
+ * whole-table read) — and the caller falls back to `refreshBotGroups`.
+ */
+function refreshRowsViaSummaries(ids: Set<string>): boolean {
+  const api = botGroupApi();
+  if (!api || typeof api.getBotGroupSummary !== 'function') return false;
+  if (!snapshot.loaded || inFlight) return false;
+  // A locally hidden group has no visible row; its activity needs no read.
+  const targetIds = [...ids].filter(id => !personalList.get(id)?.hidden);
+  if (targetIds.length === 0) return true;
+  if (targetIds.length >= snapshot.groups.length) return false;
+  ensureOwner();
+  const requestOwner = owner;
+  const requestGeneration = generation;
+  const isCurrent = () =>
+    requestGeneration === generation && isDataOwnerGenerationCurrent(requestOwner);
+  const request = (async () => {
+    try {
+      const rows = await Promise.all(
+        targetIds.map(async (id) => [id, await api.getBotGroupSummary(id)] as const),
+      );
+      if (!isCurrent()) return;
+      const groups = snapshot.groups.slice();
+      for (const [id, row] of rows) {
+        // A missing row (deleted meanwhile) or a failed read is answered by the whole list.
+        if (!row.ok) {
+          refreshBotGroups();
+          return;
+        }
+        const index = groups.findIndex(group => group.id === id);
+        if (index === -1) {
+          refreshBotGroups();
+          return;
+        }
+        groups[index] = row.group;
+      }
+      const visible = visibleGroups(groups);
+      const targets = new Set(targetIds);
+      seedBotGroupReadState(visible.filter(group => targets.has(group.id)));
+      // An unchanged row keeps its snapshot: subscribers (sidebar, Dock badge) do not re-render.
+      if (JSON.stringify(visible) === JSON.stringify(snapshot.groups)) return;
+      applySnapshot({ groups: visible, loaded: true });
+      persistList();
+    } catch {
+      if (isCurrent()) refreshBotGroups();
+    }
+  })();
+  inFlight = request;
+  void request.finally(() => {
+    if (inFlight !== request) return;
+    inFlight = null;
+    if (refreshQueued) {
+      refreshQueued = false;
+      refreshBotGroups();
+    }
+  });
+  return true;
 }
 
 function applySnapshot(next: BotGroupListSnapshot): void {
@@ -207,6 +288,8 @@ export function startBotGroupSync(): () => void {
           applySnapshot({ ...snapshot, groups });
           persistList();
         }
+        if (ROW_SUMMARY_CHANGES.has(payload.change)) pendingSummaryIds.add(payload.groupId);
+        else pendingNeedsFullRead = true;
         schedulePushRefresh();
       });
     }
@@ -308,6 +391,8 @@ export function resetBotGroupStoreForTests(): void {
   cancelPushRefresh();
   cancelRetryRefresh();
   readFailures = 0;
+  pendingSummaryIds = new Set();
+  pendingNeedsFullRead = false;
   owner = getDataOwnerGeneration();
   snapshot = EMPTY_SNAPSHOT;
   personalList.clear();

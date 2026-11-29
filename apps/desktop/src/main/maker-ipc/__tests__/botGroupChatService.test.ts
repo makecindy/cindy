@@ -244,6 +244,18 @@ describe('botGroupChatService', () => {
     ]);
   });
 
+  // Unit: the single-row read is the projection listGroups builds for that row, and a
+  // missing row answers NOT_FOUND so the sidebar falls back to the whole list.
+  it('returns one row with the same projection as the list, and NOT_FOUND for a missing row', async () => {
+    const harness = createHarness(() => 'NO_REPLY');
+    const groupId = await createGroup(harness);
+    const listed = await harness.service.listGroups();
+    if (!listed.ok) throw new Error(listed.message);
+    expect(await harness.service.groupSummary(groupId)).toEqual({ ok: true, group: listed.groups[0] });
+    expect(await harness.service.groupSummary('missing')).toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
+    expect(await harness.service.groupSummary(undefined)).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+  });
+
   // #6671 / bot-group-chat §4.3–4.4 (unit): a held done-only turn can have
   // streamed text still queued for persistence. Existing tests covered the
   // ordinary event path, not release/handback through the real recovery stores.
