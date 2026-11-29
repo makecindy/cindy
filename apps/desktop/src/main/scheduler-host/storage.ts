@@ -106,7 +106,7 @@ function transientPrecheckFailureSql(alias: 'failed' | 'schedule_runs') {
   )`;
 }
 
-/** A success only recovers failures belonging to the same automation. */
+/** A success only recovers failures belonging to the same automation; pre-session restart interruptions also recover after a healthy check. */
 function failureRecoveredSql(alias: 'failed' | 'schedule_runs') {
   const row = sql.raw(alias);
   return sql<boolean>`CASE WHEN ${row}.status IN ('failed', 'interrupted') THEN EXISTS (
@@ -114,7 +114,10 @@ function failureRecoveredSql(alias: 'failed' | 'schedule_runs') {
     WHERE recovered.schedule_id = ${row}.schedule_id
       AND recovered.fired_at >= ${row}.fired_at
       AND (recovered.status = 'success' OR (
-        ${failureKindSql(alias)} != 'execution'
+        (
+          ${failureKindSql(alias)} != 'execution'
+          OR (${row}.status = 'interrupted' AND (${row}.session_id IS NULL OR trim(${row}.session_id) = ''))
+        )
         AND recovered.status IN ('skipped', 'success', 'failed')
         AND CASE WHEN json_valid(recovered.pre_run_hook_result)
           THEN json_extract(recovered.pre_run_hook_result, '$.checkSucceeded') = 1 ELSE 0 END

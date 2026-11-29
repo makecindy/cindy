@@ -751,6 +751,11 @@ export function classifyScheduleFailure(run: RemoteScheduleRun): ScheduleFailure
   return run.errorMsg?.startsWith('pre-run hook') ? 'precheck' : 'execution';
 }
 
+function canRecoverByHealthyCheck(run: RemoteScheduleRun): boolean {
+  if (classifyScheduleFailure(run) !== 'execution') return true;
+  return run.status === 'interrupted' && !run.sessionId?.trim();
+}
+
 /** Full-history callers and lightweight host projections use the same recovery rule. */
 export function activeScheduleFailures(runs: readonly RemoteScheduleRun[]): Set<string> {
   const successes = new Map<string, FailedScheduleRunSnapshot>();
@@ -769,7 +774,7 @@ export function activeScheduleFailures(runs: readonly RemoteScheduleRun[]): Set<
   return new Set(runs.filter((run) => {
     if (!isFailedScheduleRun(run) || run.failureRecovered === true) return false;
     const success = successes.get(run.scheduleId);
-    const check = classifyScheduleFailure(run) !== 'execution' ? checks.get(run.scheduleId) : undefined;
+    const check = canRecoverByHealthyCheck(run) ? checks.get(run.scheduleId) : undefined;
     return ![success, check].some((recovered) => recovered
       && compareFailedScheduleRuns(recovered, { runId: run.id, firedAt: toMillis(run.firedAt) }) > 0);
   }).map((run) => run.id));

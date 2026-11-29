@@ -31,16 +31,23 @@ describe('historical schedule failure notice', () => {
     expect([...activeScheduleFailures(rows)]).toEqual(['old-a', 'new-b']);
     expect([...activeScheduleFailures([...rows].reverse())].sort()).toEqual(['new-b', 'old-a']);
   });
-  it('only an explicitly healthy check can recover a precheck failure, never an execution failure', () => {
+  it('only an explicitly healthy check can recover a precheck failure or pre-session restart interruption, never a failed or in-session run', () => {
     const rows: RemoteScheduleRun[] = [
       { id: 'execution', scheduleId: 'a', status: 'failed', firedAt: 1 },
       { id: 'check', scheduleId: 'a', status: 'failed', firedAt: 2, preRunHookResult: { decision: 'block' } },
+      { id: 'pre-session-restart', scheduleId: 'a', status: 'interrupted', firedAt: 2, errorMsg: 'app restarted' },
+      { id: 'in-session-restart', scheduleId: 'a', sessionId: 'sess-1', status: 'interrupted', firedAt: 2, errorMsg: 'app restarted' },
       { id: 'backoff', scheduleId: 'a', status: 'skipped', firedAt: 3 },
     ];
-    expect([...activeScheduleFailures(rows)]).toEqual(['execution', 'check']);
+    expect([...activeScheduleFailures(rows)]).toEqual([
+      'execution',
+      'check',
+      'pre-session-restart',
+      'in-session-restart',
+    ]);
     rows.push({ id: 'healthy', scheduleId: 'a', status: 'skipped', firedAt: 4,
       preRunHookResult: { decision: 'skip', checkSucceeded: true } });
-    expect([...activeScheduleFailures(rows)]).toEqual(['execution']);
+    expect([...activeScheduleFailures(rows)]).toEqual(['execution', 'in-session-restart']);
   });
   it('uses the displayed classification to recover legacy and projected checks only', () => {
     const variants: Partial<RemoteScheduleRun>[] = [

@@ -18441,7 +18441,7 @@
             "openProviders": "Anbieter öffnen",
             "configureGitlab": "GitLab einrichten",
             "openSettings": "Einstellungen öffnen",
-            "inspectAutomation": "Prüfen und beheben",
+            "inspectAutomation": "Anzeigen",
             "viewAutomations": "Automatisierungen anzeigen",
             "connectGithub": "GitHub verbinden",
             "openGithubPlugin": "GitHub-Plugin öffnen"

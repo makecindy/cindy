@@ -18441,7 +18441,7 @@
             "openProviders": "Open providers",
             "configureGitlab": "Configure GitLab",
             "openSettings": "Open Settings",
-            "inspectAutomation": "Inspect and fix",
+            "inspectAutomation": "View",
             "viewAutomations": "View automations",
             "connectGithub": "Connect GitHub",
             "openGithubPlugin": "Open GitHub plugin"

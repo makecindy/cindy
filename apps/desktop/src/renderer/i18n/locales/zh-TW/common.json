@@ -18354,7 +18354,7 @@
             "openProviders": "前往供應商設定",
             "configureGitlab": "設定 GitLab",
             "openSettings": "前往設定",
-            "inspectAutomation": "檢視並修復",
+            "inspectAutomation": "檢視",
             "viewAutomations": "檢視自動化",
             "connectGithub": "連線 GitHub",
             "openGithubPlugin": "開啟 GitHub 插件"

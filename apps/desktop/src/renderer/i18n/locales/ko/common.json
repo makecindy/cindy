@@ -18354,7 +18354,7 @@
             "openProviders": "제공자 설정 열기",
             "configureGitlab": "GitLab 설정",
             "openSettings": "설정 열기",
-            "inspectAutomation": "확인 및 수정",
+            "inspectAutomation": "보기",
             "viewAutomations": "자동화 보기",
             "connectGithub": "GitHub 연결",
             "openGithubPlugin": "GitHub 플러그인 열기"
