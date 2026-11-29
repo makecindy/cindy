@@ -50,7 +50,7 @@ import { registerRecordingAudioIpc } from './recordingAudio';
  * 定格所有显示器 (同时拍下窗口列表) → 每块屏一个按需创建、隐藏复用的框选浮层 → 选区、标注后
  * 复制 / 保存 / 贴图, 或交给 Cindy 新任务 (问 / 翻译 / 解释 / 提取文字)。
  *
- * 只在 macOS / Windows 启用 (registry 的 platforms 决定)。快捷键在设置页录制
+ * 仅在 macOS / Windows / Linux X11 启用。快捷键在设置页录制
  * 期间暂时注销, 让录制能收到当前组合; 注册失败 (多为被其它应用占用) 上报给
  * app-shortcuts, 设置页在该行提示。
  */

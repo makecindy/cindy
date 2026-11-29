@@ -143,10 +143,26 @@ describe('AppShortcutStore', () => {
     expect(
       store.setOverride('browser-focus-url', combo('KeyA', { ctrl: true, alt: true })),
     ).toBe('conflict');
-    // 暂不支持 Linux
+    // Linux 会话未提供 X11 能力时不开放。
     expect(
       makeStore('linux').setOverride('region-screenshot', combo('KeyA', { ctrl: true, alt: true })),
     ).toBe('platform-unavailable');
+  });
+
+  it('enables the Linux screenshot shortcut on X11 and preserves overrides across sessions', () => {
+    const x11 = new AppShortcutStore({ getFilePath: filePath, platform: 'linux', linuxX11: true });
+    const defaultCombo = combo('KeyA', { ctrl: true, alt: true, shift: true });
+    expect(x11.getEffectiveCombos('region-screenshot')).toEqual([defaultCombo]);
+    expect(x11.getEffectiveMap().get('region-screenshot')).toEqual([defaultCombo]);
+    expect(x11.setOverride('browser-focus-url', defaultCombo)).toBe('conflict');
+    expect(x11.setOverride('region-screenshot', null)).toBeNull();
+
+    const wayland = makeStore('linux');
+    expect(wayland.getEffectiveMap().has('region-screenshot')).toBe(false);
+    expect(wayland.setOverride('browser-focus-url', defaultCombo)).toBeNull();
+    const reopened = new AppShortcutStore({ getFilePath: filePath, platform: 'linux', linuxX11: true });
+    expect(reopened.getOverrides()['region-screenshot']).toBeNull();
+    expect(reopened.getEffectiveCombos('region-screenshot')).toEqual([]);
   });
 
   it('setOverride(null) deletes the binding: effective combos become empty', () => {

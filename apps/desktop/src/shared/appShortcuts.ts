@@ -168,6 +168,8 @@ export interface AppShortcutDefinition {
   menuBacked?: boolean;
   /** 缺省 = 全平台可用。 */
   platforms?: ReadonlyArray<'darwin' | 'win32' | 'linux'>;
+  /** On Linux this shortcut requires a native X11 session. */
+  linuxX11Only?: boolean;
   /**
    * 平台默认组合, 支持多默认 (如 reload = mod+R 与 F5)。用户 override 时以
    * 单个 combo 整体替换整个默认列表。
@@ -324,7 +326,7 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition> = [
     yieldsToUserBindings: true,
     getDefaultCombos: (platform) => [modCombo('Slash', platform)],
   },
-  // 全局框选截图: 保持既有键位与行为不动。
+  // 全局框选截图: 保持既有键位与行为不动；Linux 仅在原生 X11 会话开放。
   {
     id: 'region-screenshot',
     scope: 'global',
@@ -332,11 +334,14 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition> = [
     labelKey: 'settings.shortcuts.items.region-screenshot.label',
     descriptionKey: 'settings.shortcuts.items.region-screenshot.description',
     rebindable: true,
-    platforms: ['darwin', 'win32'],
-    getDefaultCombos: (platform) =>
-      platform === 'darwin'
+    platforms: ['darwin', 'win32', 'linux'],
+    linuxX11Only: true,
+    getDefaultCombos: (platform) => {
+      if (platform === 'linux') return [combo('KeyA', { ctrl: true, alt: true, shift: true })];
+      return platform === 'darwin'
         ? [combo('KeyA', { ctrl: true, shift: true })]
-        : [combo('KeyA', { alt: true, shift: true })],
+        : [combo('KeyA', { alt: true, shift: true })];
+    },
   },
 
   // ── 任务管理 (task) ────────────────────────────────────────────────────
@@ -758,9 +763,14 @@ export function getAppShortcutDefinition(id: AppShortcutId): AppShortcutDefiniti
   return def;
 }
 
-export function isAppShortcutAvailableOnPlatform(id: AppShortcutId, platform: string): boolean {
+export function isAppShortcutAvailableOnPlatform(
+  id: AppShortcutId,
+  platform: string,
+  linuxX11 = false,
+): boolean {
   const def = DEFINITION_MAP.get(id);
   if (!def) return false;
+  if (platform === 'linux' && def.linuxX11Only && !linuxX11) return false;
   if (!def.platforms) return true;
   return (def.platforms as readonly string[]).includes(platform);
 }
@@ -823,7 +833,8 @@ export function normalizeAppShortcutOverrides(raw: unknown, platform: string): A
     if (!isAppShortcutId(key)) continue;
     const def = DEFINITION_MAP.get(key);
     if (!def || !def.rebindable) continue;
-    if (!isAppShortcutAvailableOnPlatform(key, platform)) continue;
+    // Keep X11 overrides when the same profile is opened on Wayland.
+    if (!isAppShortcutAvailableOnPlatform(key, platform, true)) continue;
     if (value === null) {
       result[key] = null;
       continue;
@@ -857,16 +868,17 @@ export function getEffectiveAppShortcuts(
   overrides: AppShortcutOverrides,
   platform: string,
   yieldToCombos: ReadonlyArray<AppShortcutCombo> = [],
+  linuxX11 = false,
 ): Map<AppShortcutId, AppShortcutCombo[]> {
   const overrideEntries: Array<{ scope: AppShortcutScope; combo: AppShortcutCombo }> = [];
   for (const def of APP_SHORTCUT_DEFINITIONS) {
-    if (!isAppShortcutAvailableOnPlatform(def.id, platform)) continue;
+    if (!isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11)) continue;
     const override = overrides[def.id];
     if (override) overrideEntries.push({ scope: def.scope, combo: override });
   }
   const result = new Map<AppShortcutId, AppShortcutCombo[]>();
   for (const def of APP_SHORTCUT_DEFINITIONS) {
-    if (!isAppShortcutAvailableOnPlatform(def.id, platform)) continue;
+    if (!isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11)) continue;
     const override = overrides[def.id];
     if (override === null) {
       result.set(def.id, []);
@@ -1206,10 +1218,11 @@ export function findAppShortcutConflict(
   comboValue: AppShortcutCombo,
   overrides: AppShortcutOverrides,
   platform: string,
+  linuxX11 = false,
 ): AppShortcutId | null {
   const selfDef = DEFINITION_MAP.get(id);
   if (!selfDef) return null;
-  const effective = getEffectiveAppShortcuts(overrides, platform);
+  const effective = getEffectiveAppShortcuts(overrides, platform, [], linuxX11);
   for (const def of APP_SHORTCUT_DEFINITIONS) {
     if (def.id === id) continue;
     if (!appShortcutScopesOverlap(selfDef.scope, def.scope)) continue;
@@ -1236,10 +1249,11 @@ export function findInteractiveAppShortcutConflict(
   overrides: AppShortcutOverrides,
   platform: string,
   yieldToCombos: ReadonlyArray<AppShortcutCombo> = [],
+  linuxX11 = false,
 ): AppShortcutId | null {
   const selfDef = DEFINITION_MAP.get(id);
   if (!selfDef) return null;
-  const effective = getEffectiveAppShortcuts(overrides, platform, yieldToCombos);
+  const effective = getEffectiveAppShortcuts(overrides, platform, yieldToCombos, linuxX11);
   for (const def of APP_SHORTCUT_DEFINITIONS) {
     if (def.id === id) continue;
     if (!appShortcutScopesOverlap(selfDef.scope, def.scope)) continue;
@@ -1262,18 +1276,19 @@ export function findYieldedAppShortcutReason(
   overrides: AppShortcutOverrides,
   platform: string,
   yieldToCombos: ReadonlyArray<AppShortcutCombo> = [],
+  linuxX11 = false,
 ): YieldedAppShortcutReason | null {
   const def = DEFINITION_MAP.get(id);
   if (!def || !def.yieldsToUserBindings || overrides[id] !== undefined) return null;
-  if (!isAppShortcutAvailableOnPlatform(id, platform)) return null;
+  if (!isAppShortcutAvailableOnPlatform(id, platform, linuxX11)) return null;
   const defaults = def.getDefaultCombos(platform);
   if (defaults.length === 0) return null;
-  const effective = getEffectiveAppShortcuts(overrides, platform, yieldToCombos).get(id) ?? [];
+  const effective = getEffectiveAppShortcuts(overrides, platform, yieldToCombos, linuxX11).get(id) ?? [];
   if (effective.length > 0) return null;
   for (const c of defaults) {
     for (const other of APP_SHORTCUT_DEFINITIONS) {
       if (other.id === id) continue;
-      if (!isAppShortcutAvailableOnPlatform(other.id, platform)) continue;
+      if (!isAppShortcutAvailableOnPlatform(other.id, platform, linuxX11)) continue;
       const otherOverride = overrides[other.id];
       if (
         otherOverride &&

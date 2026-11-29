@@ -68,6 +68,7 @@ vi.mock('@/lib/appShortcutStore', async () => {
       shared.getEffectiveAppShortcuts({}, 'darwin').get(id) ?? [],
     getAppShortcutOverrides: () => ({}),
     getAppShortcutPlatform: () => 'darwin',
+    getAppShortcutLinuxX11: () => false,
     subscribeAppShortcuts: () => () => {},
   };
 });

@@ -15,7 +15,7 @@ import { voiceInputShortcutToAppShortcutCombo } from '../voice-input/appShortcut
 /**
  * renderer 侧应用级快捷键状态单例。
  *
- * 启动时同步拉一次 main 的 overrides + platform (sendSync, 数据极小),
+ * 启动时同步拉一次 main 的 overrides 与平台能力 (sendSync, 数据极小),
  * 用 shared/appShortcuts 的 getEffectiveAppShortcuts 在本端合并出生效表 ——
  * 与 main 消费端跑同一份 registry 代码, 判定不漂移。之后订阅
  * app-shortcuts:changed 广播热更新, 设置页改绑立即对所有监听生效。
@@ -29,6 +29,7 @@ import { voiceInputShortcutToAppShortcutCombo } from '../voice-input/appShortcut
  */
 
 let platform = 'darwin';
+let linuxX11 = false;
 let effective = new Map<AppShortcutId, AppShortcutCombo[]>();
 let overridesSnapshot: AppShortcutOverrides = {};
 let voiceYieldCombos: AppShortcutCombo[] = [];
@@ -41,7 +42,7 @@ function readGlobalFailures(raw: unknown): AppShortcutId[] {
 }
 
 function recomputeEffective(): void {
-  effective = getEffectiveAppShortcuts(overridesSnapshot, platform, voiceYieldCombos);
+  effective = getEffectiveAppShortcuts(overridesSnapshot, platform, voiceYieldCombos, linuxX11);
 }
 
 function readVoiceYieldCombos(): AppShortcutCombo[] {
@@ -58,11 +59,14 @@ function readVoiceYieldCombos(): AppShortcutCombo[] {
 function ensureInitialized(): void {
   if (initialized) return;
   initialized = true;
-  const api = window.electronAPI?.appShortcuts;
+  const electronAPI = window.electronAPI;
+  platform = electronAPI?.platform ?? platform;
+  const api = electronAPI?.appShortcuts;
   if (api) {
     try {
       const state = api.getState();
       platform = state.platform;
+      linuxX11 = state.linuxX11 === true;
       overridesSnapshot = normalizeAppShortcutOverrides(state.overrides, platform);
       globalFailures = readGlobalFailures(state.globalFailures);
     } catch {
@@ -84,7 +88,7 @@ function ensureInitialized(): void {
     } catch {
       // 语音订阅不可用时保持启动快照, 不影响其余快捷键。
     }
-  } else if (typeof navigator !== 'undefined' && !/Mac|iPhone|iPad/.test(navigator.platform)) {
+  } else if (!electronAPI?.platform && typeof navigator !== 'undefined' && !/Mac|iPhone|iPad/.test(navigator.platform)) {
     platform = 'win32';
   }
   recomputeEffective();
@@ -105,6 +109,11 @@ export function getAppShortcutOverrides(): AppShortcutOverrides {
 export function getAppShortcutGlobalFailures(): AppShortcutId[] {
   ensureInitialized();
   return [...globalFailures];
+}
+
+export function getAppShortcutLinuxX11(): boolean {
+  ensureInitialized();
+  return linuxX11;
 }
 
 export function getAppShortcutPlatform(): string {
