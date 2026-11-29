@@ -15392,7 +15392,7 @@
           },
           "auto": {
             "label": "Automatische Prüfung",
-            "description": "Der Agent entscheidet, was eine Bestätigung braucht; seine Anfragen bestätigst du."
+            "description": "Der Agent entscheidet, was geprüft wird, und ein KI-Modell genehmigt seine Berechtigungsanfragen; bei Bedarf bestätigst du."
           },
           "plan": {
             "label": "Planmodus",
