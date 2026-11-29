@@ -17,7 +17,6 @@ import {
   ExternalLink,
   ChevronDown,
 } from "lucide-react-native";
-import { NativePullDownMenu, usesNativePullDownMenu } from "@/platform/chrome/NativePullDownMenu";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
   Fragment,
@@ -259,6 +258,8 @@ function RichSendAction({ node, text, issue, receiptKey, ready, style, buttonTex
 }
 // The canvas (and its gesture library) loads only when an answer actually contains one.
 const RichAnnotate = lazy(async () => ({ default: (await import("./RichAnnotate")).RichAnnotate }));
+// The select menu needs the native menu module; it loads only when an answer has a select.
+const RichSelectMenu = lazy(async () => ({ default: (await import("./RichSelectMenu")).RichSelectMenu }));
 type Props = {
   source: string;
   complete: boolean;
@@ -569,41 +570,25 @@ function RichDocumentView({
           </View>
         );
       case "select": {
-        // A compact menu like the desktop dropdown; installs without the native menu keep
-        // the option chips.
-        if (usesNativePullDownMenu()) {
-          const options = richOptions(node);
-          const current = options.find((option) => option.value === values[bind]);
-          return (
-            <View style={styles.stack}>
-              {label ? <Text style={styles.text}>{label}</Text> : null}
-              <NativePullDownMenu style={styles.selectAnchor}
-                actions={options.map((option, index) => ({ id: String(index), title: option.label, state: option.value === values[bind] ? "on" : "off" }))}
-                onAction={(index) => { const option = options[Number(index)]; if (option) change(bind, option.value); }}>
-                <Pressable accessibilityRole="button" accessibilityLabel={label || undefined} accessibilityValue={{ text: current?.label }}
-                  style={styles.selectTrigger}>
-                  <Text style={[styles.buttonText, styles.shrink]} numberOfLines={1}>{current?.label ?? richString(node, "placeholder", label)}</Text>
-                  <ChevronDown size={iconSize.sm} strokeWidth={iconStroke.regular} color={colors.textSecondary} accessible={false} />
-                </Pressable>
-              </NativePullDownMenu>
-            </View>
-          );
-        }
-        return (
+        const options = richOptions(node);
+        const chips = (
           <View style={styles.stack}>
             <Text style={styles.text}>{label}</Text>
             <View style={styles.row}>
-              {richOptions(node).map((option) => (
+              {options.map((option) => (
                 <Fragment key={option.value}>
-                  {button(
-                    option.label,
-                    () => change(bind, option.value),
-                    values[bind] === option.value,
-                  )}
+                  {button(option.label, () => change(bind, option.value), values[bind] === option.value)}
                 </Fragment>
               ))}
             </View>
           </View>
+        );
+        return (
+          <Suspense fallback={null}>
+            <RichSelectMenu label={label} placeholder={richString(node, "placeholder", label)} options={options}
+              value={values[bind]} onChange={(value) => change(bind, value)}
+              textStyle={styles.text} buttonTextStyle={styles.buttonText} fallback={chips} />
+          </Suspense>
         );
       }
       case "button":
@@ -1250,17 +1235,6 @@ const makeStyles = (colors: ThemeColors) =>
     selected: { borderWidth: 1, borderColor: colors.borderStrong },
     disclosure: { minHeight: 44, flexDirection: "row", alignItems: "center", alignSelf: "flex-start", gap: spacing.xs },
     disclosureOpen: { transform: [{ rotate: "180deg" }] },
-    shrink: { flexShrink: 1 },
-    selectAnchor: { alignSelf: "flex-start", maxWidth: "100%" },
-    selectTrigger: {
-      minHeight: 44,
-      flexDirection: "row",
-      alignItems: "center",
-      gap: spacing.xs,
-      paddingHorizontal: spacing.lg,
-      backgroundColor: colors.surfaceElevated,
-      borderRadius: radius.pill,
-    },
     buttonText: {
       ...textStyles.body,
       color: colors.textPrimary,
