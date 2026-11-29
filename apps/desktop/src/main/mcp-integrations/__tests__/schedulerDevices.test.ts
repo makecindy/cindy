@@ -288,6 +288,7 @@ describe('desktop scheduler cross-device transport', () => {
   it.each([
     ['desktop-notifications', { notify: { desktop: true } }, '这台设备暂不支持桌面通知'],
     ['agent-location', { agentDeviceId: 'other-device' }, '这台设备暂不支持在其他设备上运行定时任务的 Agent'],
+    ['bound-model-selection', { modelAgentKind: 'pi', model: 'chosen-model' }, '这台设备暂不支持覆盖绑定任务的模型、供应商或推理设置'],
   ] as const)('renders the Host %s refusal in the controller language', async (reason, patch, message) => {
     const s = setup();
     const remote = createSchedulerRemoteDeps({
@@ -298,6 +299,7 @@ describe('desktop scheduler cross-device transport', () => {
     // can definitively reject the write and supply the canonical reason.
     s.invoke.mockResolvedValueOnce({ ok: true, result: {
       supportsScheduleDesktopNotification: true, supportsScheduleAgentDeviceSelection: true,
+      supportsScheduleModelSelection: true, supportsScheduleLocalModelSelection: true,
     } });
     s.invoke.mockResolvedValueOnce({ ok: false, error: { code: 'IPC_ERROR',
       message: scheduleUnsupportedReceipts[reason] } });

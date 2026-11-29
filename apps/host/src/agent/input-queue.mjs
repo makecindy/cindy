@@ -1053,6 +1053,7 @@ export function createInputQueue(deps) {
       clearSession: id => stop(id, { keepQueue: false }),
       /** The running turn's accepted input, as the desktop's Auto-review context reads it. */
       acceptedInputProvenance: id => coordinator.getAcceptedInputProvenance(id),
+      readAutoReviewHistory: id => executor.readAutoReviewHistory(id),
       activeInputClientIds: id => coordinator.getActiveInputClientIds(id),
       async remoteWorkerDelivery(id, deliveryClientIds) {
         const row = await getRemoteOrcaSession(id);

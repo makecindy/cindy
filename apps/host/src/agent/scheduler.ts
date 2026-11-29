@@ -30,6 +30,7 @@ import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { holdError, type ProfileHold } from './profile-hold.js';
 import { getHostNewTaskDraftSelection } from './remote-draft-preferences.js';
 import { createHostQuietRunArchive } from './scheduler-quiet-archive.js';
+import { acquireSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { buildHostScheduleHookEnv } from './scheduler-environment.js';
 import { resolveScheduledWorkingDir, releaseCancelledScheduledWorktree } from './scheduler-worktree.js';
 
@@ -49,6 +50,8 @@ export interface HostSchedulerPorts extends TaskPorts {
   quietArchive: Omit<Parameters<typeof createHostQuietRunArchive>[0], 'assertOwner'>;
   schedulerQueue: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['schedulerQueue']>;
   modelGroupStart: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['modelGroupStart']>;
+  applyPiModelSelectionUnderLock: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['applyPiModelSelectionUnderLock']>;
+  readAutoReviewHistory: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['readAutoReviewHistory']>;
   scriptBroker: ScriptCapabilityBroker;
   restoreArchivedSessionForSend: Parameters<typeof createScheduledTargetRestorer>[0]['restoreArchivedSessionForSend'];
   /** Tests use a short bound; the production controller waits at most 30 seconds. */
@@ -64,6 +67,10 @@ const supportsScheduleDesktopNotification = false;
 function scheduleUnavailableMessage(schedule: Schedule): string | undefined {
   if (schedule.agentDeviceId || schedule.modelAgentDeviceId) return formatScheduleUnsupportedMessage('agent-location');
   if (schedule.agentKind === 'acp' || schedule.modelAgentKind === 'acp') return unsupportedScheduleMessage('plugin engines');
+  // A persistent schedule will acquire a bound task on its first run. Reject
+  // the temporary model scope up front, including before that binding exists.
+  if ((schedule.targetSessionId || schedule.persistentSession) && schedule.modelAgentKind)
+    return formatScheduleUnsupportedMessage('bound-model-selection');
   if (schedule.scriptConfig?.capabilities.some(capability =>
     capability === 'sessions.dispatch' || capability === 'settings.read' || capability === 'usage.read'))
     return unsupportedScheduleMessage('Desktop-only script capabilities');
@@ -123,6 +130,14 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           ...deps,
           hookEnv: buildHostScheduleHookEnv,
           modelGroupStart: ports.modelGroupStart,
+          applyPiModelSelectionUnderLock: ports.applyPiModelSelectionUnderLock,
+          readAutoReviewHistory: ports.readAutoReviewHistory,
+          async acquirePendingAgentSwitch(sessionId, signal, selection) {
+            if (selection) {
+              throw new Error('Bound scheduled model selection must be rejected before saving');
+            }
+            return acquireSendToSessionLock(sessionId, undefined, () => 'scheduler:bound-send', signal);
+          },
           schedulerQueue: ports.schedulerQueue,
           notifier,
           projectForNewTask,

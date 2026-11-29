@@ -486,12 +486,18 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const remoteAgentDenied = await scheduleCall(clients[0], 'update', scheduleId, {
     agentDeviceId: 'other-device', model: 'fixture-model', providerId: 'fixture-provider',
   });
-  assert.deepEqual([notificationDenied, remoteAgentDenied], [
+  const boundModelDenied = await scheduleCall(clients[0], 'create', {
+    ...draft, name: 'Must not persist bound model override', targetSessionId: 'task',
+    modelAgentKind: 'pi', model: 'fixture-model',
+  });
+  assert.deepEqual([notificationDenied, remoteAgentDenied, boundModelDenied], [
     { ok: false, error: { code: 'IPC_ERROR', message: scheduleUnsupportedReceipts['desktop-notifications'] } },
     { ok: false, error: { code: 'IPC_ERROR', message: scheduleUnsupportedReceipts['agent-location'] } },
+    { ok: false, error: { code: 'IPC_ERROR', message: scheduleUnsupportedReceipts['bound-model-selection'] } },
   ]);
   const { result: schedulesAfterRefusals } = await scheduleCall(clients[0], 'list');
   assert.equal(schedulesAfterRefusals.some(row => row.name === 'Must not persist desktop notifications'), false);
+  assert.equal(schedulesAfterRefusals.some(row => row.name === 'Must not persist bound model override'), false);
   assert.equal(schedulesAfterRefusals.find(row => row.id === scheduleId).agentDeviceId, undefined);
 
   const refusalKey = 'logic.errors.scheduleDesktopNotificationUnsupported';

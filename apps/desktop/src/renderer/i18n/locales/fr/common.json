@@ -10912,6 +10912,9 @@
       },
       "partial": "Certains ordinateurs n'ont pas pu être lus pour l'instant ; les totaux peuvent donc être sous-estimés. Vérifiez l'état de chaque appareil dans la liste des appareils."
     },
+    "referenceValue": "Valeur estimée",
+    "partialEstimate": "Utilisation partiellement estimée",
+    "estimateUnavailable": "Estimation indisponible",
     "cacheHitTooltip": "Lecture du cache / (entrée + lecture du cache + écriture du cache), soit la même formule que sur la carte du message.",
     "summary": {
       "title": "Vue d'ensemble"
@@ -21375,6 +21378,7 @@
       "remoteCapabilityUnavailable": "Le serveur ou l'ordinateur actuel ne prend pas encore en charge cette action.",
       "scheduleRemoteAgentLocationUnsupported": "Cet appareil ne peut pas encore exécuter l’Agent d’une tâche planifiée sur un autre appareil.",
       "scheduleDesktopNotificationUnsupported": "Cet appareil ne prend pas encore en charge les notifications de bureau",
+      "scheduleBoundModelSelectionUnsupported": "Cet appareil ne peut pas encore remplacer le modèle, le fournisseur ou les paramètres de raisonnement d’une tâche planifiée liée à une tâche existante.",
       "hostProfileInUseByDesktop": "Ces données sont utilisées par l’application de bureau Cindy qui s’exécute seule. Quittez-la, puis renvoyez le message.",
       "hostProfileInUseByDesktopAtStart": "Ces données sont utilisées par l’application de bureau Cindy qui s’exécute seule ; le service d’arrière-plan Cindy n’a donc pas démarré. Quittez-la, redémarrez le service d’arrière-plan Cindy, puis rouvrez cette fenêtre Cindy.",
       "hostProfileInUseByDesktopRetry": "Ces données sont utilisées par l’application de bureau Cindy qui s’exécute seule ; cette modification n’est donc pas possible pour le moment. Quittez-la, puis réessayez.",

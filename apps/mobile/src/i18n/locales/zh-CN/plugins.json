@@ -117,6 +117,7 @@
   "automationInvalid": "请检查名称、内容和执行时间。",
   "automationRemoteAgentLocationUnsupported": "这台设备暂不支持在其他设备上运行定时任务的 Agent",
   "automationDesktopNotificationUnsupported": "这台设备暂不支持桌面通知",
+  "automationBoundModelSelectionUnsupported": "这台设备暂不支持覆盖绑定任务的模型、供应商或推理设置",
   "automationUnconfirmed": "保存结果尚未确认。请在电脑上查看自动化列表；这里不会重复创建。",
   "returnToPlugin": "返回插件",
   "computerPreview": "来自电脑的网页预览",

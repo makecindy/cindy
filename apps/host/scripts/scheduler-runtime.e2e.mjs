@@ -138,16 +138,18 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   const storage = new OwnerSessionStorage({ db: () => database });
   const sent = [];
   const bootstrapped = [];
-  const agent = {
+  const nativeStarts = [];
+  const fixtureAgent = agentKind => ({
     capabilities: Object.fromEntries(['switchModel', 'effort', 'setPermissionModeMidSession', 'rewind', 'memory']
       .map(key => [key, { supported: false, reason: 'not-implemented' }]).concat([['permissionModes', []]])),
     async startSession(opts) {
+      nativeStarts.push({ sessionId: opts.sessionId, agentKind, model: opts.model });
       const close = Promise.withResolvers();
       const pending = [];
       let wake = null;
       let closed = false;
       return {
-        id: 'fixture-native-' + opts.sessionId, agentKind: 'claude-code', model: opts.model,
+        id: 'fixture-native-' + opts.sessionId, agentKind, model: opts.model,
         async send(prompt) {
           sent.push(prompt);
           pending.push(true);
@@ -161,8 +163,8 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
               wake = null;
             }
             if (!pending.shift()) continue;
-            yield { type: 'text', source: 'claude-code', data: { text: 'scheduled result', isFinal: true } };
-            yield { type: 'done', source: 'claude-code', data: { result: 'scheduled result' } };
+            yield { type: 'text', source: agentKind, data: { text: 'scheduled result', isFinal: true } };
+            yield { type: 'done', source: agentKind, data: { result: 'scheduled result' } };
           }
         },
         async close() { closed = true; close.resolve(); },
@@ -172,9 +174,9 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       };
     },
     async dispose() {},
-  };
+  });
   const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
-  maker = new Maker({ agents: { 'claude-code': agent }, storage, logger });
+  maker = new Maker({ agents: Object.fromEntries(['claude-code', 'codex', 'pi'].map(kind => [kind, fixtureAgent(kind)])), storage, logger });
   const hub = createEventHub();
   const createMessage = createHostMessageStore({ getOwner: getCurrentDbClientSnapshot,
     publish: event => hub.publish(event), commitMediaRefs: async () => {} });
@@ -192,15 +194,25 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   const events = [];
   const providers = [{ id: 'fixture-source', name: 'Fixture source', source: 'user', connected: true,
     auth: { method: 'apiKey' },
-    agents: ['claude-code'], routing: { 'claude-code': { authStrategy: 'api-key' } },
-    models: { 'claude-code': [{ id: 'fixture-model', name: 'Fixture model', efforts: [] }] } },
+    agents: ['claude-code', 'codex', 'pi'], routing: {
+      'claude-code': { authStrategy: 'api-key' }, codex: { authStrategy: 'api-key' }, pi: { authStrategy: 'api-key' },
+    },
+    models: Object.fromEntries(['claude-code', 'codex', 'pi'].map(kind => [kind,
+      [{ id: 'fixture-model', name: 'Fixture model', efforts: [] }]])) },
   { id: 'chosen-source', name: 'Chosen source', source: 'user', connected: true,
     auth: { method: 'apiKey' },
-    agents: ['claude-code'], routing: { 'claude-code': { authStrategy: 'api-key' } },
-    models: { 'claude-code': [{ id: 'chosen-model', name: 'Chosen model', efforts: [] }] } }];
-  await applyHostNewMakerDraftPref({
-    agent: 'claude-code', modelId: 'chosen-model', providerId: 'chosen-source', active: true,
-  });
+    agents: ['claude-code', 'codex', 'pi'], routing: {
+      'claude-code': { authStrategy: 'api-key' }, codex: { authStrategy: 'api-key' }, pi: { authStrategy: 'api-key' },
+    },
+    models: Object.fromEntries(['claude-code', 'codex', 'pi'].map(kind => [kind,
+      [{ id: 'chosen-model', name: 'Chosen model', efforts: [] }]])) }];
+  // An unbound run has a different default on every harness. Bound runs below
+  // must use their task's existing model and source even when that default is available.
+  for (const agent of ['claude-code', 'codex', 'pi']) {
+    await applyHostNewMakerDraftPref({
+      agent, modelId: 'chosen-model', providerId: 'chosen-source', active: true,
+    });
+  }
   resetHostDraftPreferencesReadCacheForTest();
   let hold = null;
   let holdAfterClaimRead = 0;
@@ -224,6 +236,16 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       canRoute: async () => true,
       exists: async () => true,
     },
+    async applyPiModelSelectionUnderLock(id, model, providerId, previousRoute, options) {
+      assert.equal((await storage.get(id))?.agentKind, 'pi');
+      assert.equal(options?.refreshPiConfiguration, true);
+      assert.equal(options?.source, 'agent');
+      assert.ok(previousRoute);
+      assert.equal(model, 'fixture-model');
+      assert.equal(providerId, 'fixture-source');
+      return { status: 'applied' };
+    },
+    readAutoReviewHistory: id => queue.readAutoReviewHistory(id),
     restoreArchivedSessionForSend: async () => {},
     profileHold: () => {
       if (holdAfterClaimRead > 0) {
@@ -231,7 +253,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
         if (holdAfterClaimRead === 0) hold = 'HOST_PROFILE_IN_USE_BY_DESKTOP: availability edge';
       }
       return hold;
-    }, listProviders: async () => { providerReads++; return providers; }, agents: () => ['claude-code'],
+    }, listProviders: async () => { providerReads++; return providers; }, agents: () => ['claude-code', 'codex', 'pi'],
     quietArchive: {
       lastUserActionAt: id => queue.schedulerQueue().getLastUserActionAt(id),
       isBusy: id => queue.schedulerQueue().isSessionBusy(id),
@@ -410,6 +432,69 @@ setInterval(() => {}, 1000);
   assert.equal(opened.db.prepare('SELECT count(*) AS n FROM messages WHERE session_id = ? AND role = ? AND content = ?')
     .get(boundTargetSessionId, 'user', 'bound followup').n, 1);
   await invoke('delete', boundPlan.id);
+  const scheduleCountBeforeUnsupportedOverride = (await invoke('list')).length;
+  for (const binding of [{ targetSessionId: boundTargetSessionId }, { persistentSession: true }]) {
+    await assert.rejects(invoke('create', { ...input, name: 'Unsupported bound model override',
+      ...binding, model: 'fixture-model', modelAgentKind: 'pi',
+    }), /SCHEDULE_UNSUPPORTED:bound-model-selection/);
+  }
+  assert.equal((await invoke('list')).length, scheduleCountBeforeUnsupportedOverride,
+    'an unsupported bound model override must fail before a schedule is stored');
+  // Acceptance regression from the cloud: a saved Pi task and a persistent Pi
+  // plan were accepted, then failed at the timed fire because Host omitted the
+  // runner's Pi route transaction. Claude/Codex use the same production entry.
+  for (const agentKind of ['pi', 'claude-code', 'codex']) {
+    const targetId = `bound-${agentKind}-fixture`;
+    const sentBefore = sent.length;
+    await storage.create({ id: targetId, title: targetId, agentKind,
+      model: 'fixture-model', providerId: 'fixture-source', workDir: profile });
+    const plan = await invoke('create', { ...input, name: `Timed bound ${agentKind}`,
+      prompt: `timed bound ${agentKind}`, agentKind, targetSessionId: targetId,
+      manual: false, recurring: false, intervalMs: 150 });
+    let observed;
+    for (let remaining = 100; remaining > 0; remaining--) {
+      [observed] = await invoke('list-runs', plan.id, 1);
+      if (observed?.status === 'success' || observed?.status === 'failed') break;
+      await delay(100);
+    }
+    assert.equal(observed?.status, 'success', `${agentKind}: ${JSON.stringify(observed)}`);
+    await queue.drainHistories();
+    assert.equal(sent.length - sentBefore, 1, `${agentKind}: one native dispatch`);
+    assert.equal(observed.sessionId, targetId);
+    assert.equal(opened.db.prepare("SELECT count(*) AS n FROM messages WHERE session_id = ? AND role = 'user' AND content = ?")
+      .get(targetId, `timed bound ${agentKind}`).n, 1);
+    assert.equal(opened.db.prepare("SELECT count(*) AS n FROM messages WHERE session_id = ? AND role = 'assistant'")
+      .get(targetId).n, 1);
+    assert.deepEqual(opened.db.prepare('SELECT model, provider_id AS providerId FROM sessions WHERE id = ?')
+      .get(targetId), { model: 'fixture-model', providerId: 'fixture-source' });
+    assert.ok(nativeStarts.some(start => start.sessionId === targetId && start.agentKind === agentKind
+      && start.model === 'fixture-model'), `${agentKind}: native runtime kept the bound model`);
+    await invoke('delete', plan.id);
+  }
+  const sentBeforePersistent = sent.length;
+  const persistentPi = await invoke('create', { ...input, name: 'Timed persistent Pi',
+    prompt: 'timed persistent pi', agentKind: 'pi', model: 'fixture-model',
+    providerId: 'fixture-source', persistentSession: true,
+    manual: false, recurring: false, intervalMs: 150 });
+  let persistentRun;
+  for (let remaining = 100; remaining > 0; remaining--) {
+    [persistentRun] = await invoke('list-runs', persistentPi.id, 1);
+    if (persistentRun?.status === 'success' || persistentRun?.status === 'failed') break;
+    await delay(100);
+  }
+  assert.equal(persistentRun?.status, 'success', JSON.stringify(persistentRun));
+  await queue.drainHistories();
+  assert.equal(sent.length - sentBeforePersistent, 1, 'persistent Pi: one native dispatch');
+  assert.equal((await invoke('get', persistentPi.id)).targetSessionId, persistentRun.sessionId);
+  assert.equal(opened.db.prepare("SELECT count(*) AS n FROM messages WHERE session_id = ? AND role = 'user' AND content = ?")
+    .get(persistentRun.sessionId, 'timed persistent pi').n, 1);
+  assert.equal(opened.db.prepare("SELECT count(*) AS n FROM messages WHERE session_id = ? AND role = 'assistant'")
+    .get(persistentRun.sessionId).n, 1);
+  assert.deepEqual(opened.db.prepare('SELECT model, provider_id AS providerId FROM sessions WHERE id = ?')
+    .get(persistentRun.sessionId), { model: 'fixture-model', providerId: 'fixture-source' });
+  assert.ok(nativeStarts.some(start => start.sessionId === persistentRun.sessionId
+    && start.agentKind === 'pi' && start.model === 'fixture-model'));
+  await invoke('delete', persistentPi.id);
   const baseRepo = path.join(profile, 'fixture-repo');
   await fs.mkdir(baseRepo);
   execFileSync('git', ['init', '-b', 'main', baseRepo]);
