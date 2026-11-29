@@ -51,6 +51,7 @@ import {
 } from './orcaWorkerCreationService.js';
 import {
   createOrcaRemoteWorkerRuntime,
+  type OrcaRemoteWorkerRuntimeDeps,
   type OrcaRemoteWorkerRuntime,
   type RemoteWorkerTurnEnd,
 } from './orcaRemoteWorkerRuntime.js';
@@ -73,6 +74,7 @@ export interface OrcaRemoteWorkersDeps {
   listDevices(): Promise<{ devices: DeviceLinkDeviceView[] }>;
   /** 事件回调需要的团队服务；创建顺序上晚于本模块，按需取。 */
   getTeamService(): OrcaTeamService | null;
+  notifyBlockedInput: OrcaRemoteWorkerRuntimeDeps['notifyBlockedInput'];
   broadcastOrcaWorkerChanged(leadSessionId: string): void;
   readLeadTitle(leadSessionId: string): Promise<string>;
   log: {
@@ -174,6 +176,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     deviceName: nameOf,
     saveReport: saveWorkerRemoteReport,
     isOwnerCurrent: ownerCurrent,
+    notifyBlockedInput: deps.notifyBlockedInput,
     onTurnStarted: async (proxySessionId) => {
       await deps.getTeamService()?.handleWorkerTurnStarted(proxySessionId);
     },
