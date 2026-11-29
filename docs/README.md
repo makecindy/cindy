@@ -7,6 +7,9 @@
 | 文档 | 类型 | 状态 | 治理/相关代码 | owner |
 |---|---|---|---|---|
 | [README.md](./README.md) | 索引 | — | `docs/` 文档目录 | — |
+| [comparison.md](./comparison.md) · [comparison.zh-CN.md](./comparison.zh-CN.md) | 产品对比 | 参考 | 根 README「How Cindy compares」的详细对比、来源与核对日期；竞品信息需定期复核 | — |
+| [privacy-and-telemetry.md](./privacy-and-telemetry.md) · [privacy-and-telemetry.zh-CN.md](./privacy-and-telemetry.zh-CN.md) | 隐私说明 | authoritative | 使用统计、心跳、日志上传与源码构建行为的完整公开说明（根 README 只留摘要） | — |
+| [offline-buddy-setup.md](./offline-buddy-setup.md) · [offline-buddy-setup.zh-CN.md](./offline-buddy-setup.zh-CN.md) | 使用说明 | 参考 | 跳过登录与离线建立伙伴的边界 | — |
 | [native-plugins-troubleshooting.md](./native-plugins-troubleshooting.md) | 排障说明 | 参考 | Desktop 原生插件、Skill 与 Cindy 插件的加载核对 | — |
 | [product-rules/README.md](./product-rules/README.md) | 产品规则索引 | authoritative | Cindy 产品行为、体验与边界 | — |
 | [core-product-principles.md](./product-rules/core-product-principles.md) | 产品原则 | authoritative | Cindy Core、Agent、Skill、插件与多端产品边界 | — |

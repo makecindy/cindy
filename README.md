@@ -19,9 +19,56 @@
   <a href=".github/assets/star-history/trending-2026-10-26.png">★ GitHub Trending #1 · 2026.10.26</a>
 </p>
 
-Cindy is an **open-source AI agent, ready out of the box and yours to shape**.
-Connect your computers and phone, bring the models and subscriptions you already
-use, and build a companion that knows how you like to work.
+Cindy is a **free, open-source (Apache-2.0) AI agent app for desktop and phone**.
+It runs **Claude Code, Codex and Pi** for you — on your existing subscriptions,
+your own API keys, local models or Cindy's model service — and adds what a single
+agent doesn't: **parallel agent teams in isolated Git worktrees, PR follow-up,
+computer and browser control, chat-app access, automations, memory, and full
+remote control of your computers from your phone**.
+
+## At a glance
+
+| | What Cindy does |
+| --- | --- |
+| **Agents** | Claude Code, Codex and Pi are installed for you; more engines through ACP plugins. Switch engines within a task — the new engine receives a handoff. |
+| **Models** | Existing Claude and ChatGPT/Codex plans, your own API keys, local models (Cindy can set up Ollama or llama.cpp, or use LM Studio), or Cindy's model service. **Use a provider configured on another of your computers.** |
+| **Parallel coding** | A lead agent splits the work across Workers, each in **its own Git worktree**, with mixed engines and models, and reviewer and tester roles. Workers can also run on your other computers or SSH hosts. See [team architecture](docs/dev-rules/orca-team-architecture.md). |
+| **Pull requests** | Open a PR, then let Cindy follow it in the background: failing CI, review comments, merge conflicts and merge state. GitHub and GitLab. |
+| **Developer tools** | Diff review, terminal and file editor in the app; per-task worktrees cleaned up when the task is archived. |
+| **Beyond code** | Operate desktop apps (computer use), a built-in browser or your own Chrome, and Android devices. Create Word, PowerPoint and Excel files, generate images and video, and talk by voice. |
+| **Reach it from chat** | WeChat, Feishu/Lark, DingTalk, WeCom, Slack, Telegram and Discord. |
+| **Phone** | iOS and Android apps: continue any task, browse its files, start long-running goals, and use **built-in remote desktop** to operate a connected computer. |
+| **Automations** | Cron, interval and webhook schedules; long-running goals that keep working toward an outcome. |
+| **Memory & extensions** | Persistent memory, reusable Skills, SkillHub, sandboxed plugins, MCP and [MCP Apps](docs/mcp-apps.md). Companions with their own role, skills and routines. |
+| **Answers** | Charts, tables and interactive controls rendered in the conversation, on desktop and mobile. |
+| **Availability** | macOS · Windows · Linux · iOS · Android. Free client, with global and Mainland China editions. |
+
+## How Cindy compares
+
+**Cindy vs Codex or Claude Code.** Cindy doesn't replace them — it runs them.
+Sign in with the plan you already have, keep their native agent loop, and get
+parallel teams, PR follow-up, phone access, chat channels, automations and memory
+around them. Use both in the same project, or switch engines mid-task.
+
+**Cindy vs T3 Code.** Both are open-source apps that drive coding agents from
+desktop and phone, with worktrees and PR follow-up. Cindy also works without an
+existing subscription (Cindy's model service or local models), does non-coding work
+— desktop apps, your own Chrome, Office documents, images and video — takes tasks
+from WeChat, Feishu, DingTalk, Slack, Telegram or Discord, and gives you full
+remote desktop on your phone.
+
+**Cindy vs Orca.** Both run parallel agents in isolated worktrees under a
+coordinating lead and follow PRs. Cindy adds full remote desktop from your phone,
+sharing a model provider between your computers, Chinese work chat (WeChat,
+Feishu, DingTalk, WeCom) alongside Slack, Telegram and Discord, a built-in model
+service, and a Mainland China edition.
+
+**Is Cindy only for developers?** No. The same agent that writes code also
+researches, edits documents, operates apps and runs routines, and companions
+can take on roles such as reviewer, researcher or project partner.
+
+Details, sources and the date each product was checked:
+[How Cindy compares](docs/comparison.md).
 
 ## All your devices. One Cindy.
 
@@ -65,9 +112,12 @@ Choose a supported harness and model combination, and change it as the work
 evolves. Your session stays in Cindy; switching harnesses hands off or rebuilds
 the engine context rather than making their internal states identical.
 
-**One agent not enough? Let her lead a team.** Use different agents for planning,
-parallel implementation and independent review, with a shared goal and clear
-acceptance criteria.
+**One agent not enough? Let her lead a team.** A lead agent plans the work and
+hands parts to Workers that build **in parallel, each in its own Git worktree**,
+then sends the result to an independent reviewer — all toward a shared goal and
+clear acceptance criteria. Mix Claude Code, Codex and Pi in the same team. When
+the work becomes a pull request, Cindy keeps following it: fixing failing CI,
+answering review comments and resolving merge conflicts until it's ready.
 
 ## Real work, in your actual tools
 
@@ -107,26 +157,7 @@ billing still apply; the free client does not mean unlimited model usage.
 Linux users: see the [Ubuntu, Arch Linux and Omarchy installation guide](docs/linux.md)
 for installation, updates, keyring setup and migration from a manual install.
 
-<details>
-<summary>Can I set up a buddy offline, before any model inference?</summary>
-
-**Skip Sign-In** opens the desktop interface offline without a Cindy account.
-Cindy account-backed services require sign-in; connected third-party API models can still be used.
-
-- **Creating a named buddy needs an available model.** Choose one in **Buddies → + → New buddy**.
-  Preparation automatically starts its first hello, before you send a message.
-  It is marked ready when the runtime accepts that turn, not when the full reply appears.
-- **The built-in Cindy can be listed while waiting for a model.** During pending or failed initial
-  preparation, name, self-introduction, personality and **What you know about me** remain read-only.
-  Model settings stay available: use **Change Model** or retry preparation for the same buddy.
-- **There is no supported hand-authored declaration / zero-inference setup route**, including in
-  Linux Global **0.1.143**, to create a named buddy, edit its profile, personality and preferences,
-  save, and verify them after restart before any inference.
-- **Import is not a general declaration-text format.** Hermes / OpenClaw import can save recognized
-  source application data before setup finishes; native packages are limited to the bundled, validated catalog.
-- **Compatible, available local models still infer**, including the ordinary first hello: offline is not zero-inference setup.
-
-</details>
+Setting up offline? See [offline buddy setup](docs/offline-buddy-setup.md).
 
 <h3 align="center">A few people noticed.</h3>
 
@@ -229,7 +260,7 @@ the legacy field when the new endpoint is absent.
 - [`docs/auth-realm-routing.md`](docs/auth-realm-routing.md) — organization SSO region discovery and session endpoint routing
 - [`CONTRIBUTING.en.md`](CONTRIBUTING.en.md) — contributor setup, validation, and submission workflow
 - [`AGENTS.md`](AGENTS.md) — engineering rules, launch/runtime contracts, and module boundaries
-- [`docs/dev-rules/`](docs/dev-rules/) — deep-dive architecture docs (e.g. Orca multi-agent orchestration)
+- [`docs/dev-rules/`](docs/dev-rules/) — deep-dive architecture docs (e.g. multi-agent team orchestration, code-named Orca internally; unrelated to the Orca IDE by Stably)
 
 ## Contributing
 
@@ -253,65 +284,21 @@ privately rather than opening a public issue.
 
 ## Privacy & telemetry
 
-**Official distribution builds** include [TapDB](https://www.taptap.io/tapdb)
-usage analytics for app launches and return visits, including a device identifier
-and OS / app version. After sign-in, visits use a regional account alias. The same
-alias links daily model choices and token totals from participating desktop
-devices. Payment statistics use a separate alias. Desktop uses a fresh device
-identifier. On mobile, someone with older records may be able to link the new
-alias to the original account ID through the existing device identifier.
-These statistics exclude chats, prompts, files, working-directory data, and unlisted
-model names, custom provider names, or endpoint addresses. Custom or opaque models are
-collapsed to a generic bucket (`other`) plus a closed public model-family category when
-locally identifiable.
+- **Official builds** include [TapDB](https://www.taptap.io/tapdb) usage analytics
+  (launches, return visits, device identifier, OS and app version; after sign-in, a
+  regional account alias with daily model choices and token totals). They **exclude
+  chats, prompts, files and working-directory data**.
+- **Turn it off without editing code:** Settings → About → Usage statistics on
+  Desktop, or Usage statistics in Settings on Mobile. Local mode (Skip sign-in)
+  does not report to TapDB, and Desktop development builds don't initialize it by default.
+- Online heartbeats and diagnostic logs are separate. Native crash dumps stay
+  local; log upload is manual unless you turn on the default-off automatic option.
+- **Known Mobile exception:** when an enterprise SSO sign-in is restored after a
+  restart, analytics can start without explicit policy acceptance. Turning off
+  Usage statistics prevents this.
 
-**You can disable usage analytics without editing code**: on Desktop, use
-Settings → About → Usage statistics; on Mobile, use Usage statistics in Settings.
-The SDK checks the stored privacy-consent state and the statistics preference,
-which defaults to on. Accepting the Privacy Policy records consent; a one-time
-migration also records consent for eligible existing signed-in users.
-Upgrading keeps the current setting. Per-account model usage starts at upgrade
-and enrollment on each desktop. Earlier usage is not uploaded as account history.
-
-**Known Mobile exception:** enterprise SSO skips the policy-acceptance step. If no
-analytics consent record exists and that sign-in is restored after restarting the
-app, the current migration can mark even a new installation as consented. With
-TapDB configured and statistics enabled, reporting can then start without explicit
-policy acceptance. See [Mobile sign-in restoration](apps/mobile/src/auth/AuthContext.tsx)
-and the [consent migration](apps/mobile/src/analytics/analyticsConsentStore.ts).
-Turning off Usage statistics prevents reporting from being enabled by this migration.
-
-- Desktop stops subsequent analytics reporting immediately when disabled. Local
-  mode (Skip sign-in) does not report to TapDB.
-- Mobile immediately unlinks the account and stops reports explicitly triggered
-  by Cindy. An already initialized native SDK cannot be uninitialized; fully quit
-  and relaunch the app to keep the SDK uninitialized.
-
-Implementation: [Desktop consent and settings](apps/desktop/src/main/analyticsSettingsService.ts),
-[Desktop SDK](apps/desktop/src/renderer/analytics/tapdbClient.ts),
-[Mobile consent](apps/mobile/src/analytics/analyticsConsentStore.ts), and
-[Mobile SDK](apps/mobile/src/analytics/mobileTapdb.ts).
-
-Online heartbeats and diagnostic logs are separate mechanisms, unaffected by the
-usage statistics switch. Desktop sends heartbeats to Cindy services only during a
-verified cloud sign-in (account ID, platform, and version); local mode sends none.
-Desktop native crash dumps stay local and are never uploaded automatically.
-Diagnostic logs can be uploaded manually; a separate, default-off automatic crash
-log upload option is also available. Log uploads require privacy consent. See the
-[heartbeat implementation](apps/desktop/src/main/heartbeatService.ts) and
-[log upload rules](docs/dev-rules/log-upload-and-redaction.md).
-
-**Building from source?** You are not required to keep analytics:
-
-- Desktop development builds do not initialize TapDB by default. Explicitly setting
-  `XDT_TAPDB_DEV=1` lifts the build gate but still requires consent and the statistics
-  preference. Self-packaged Desktop builds use the same analytics gates as official
-  builds; you can disable analytics in Settings.
-- Mobile does not initialize the SDK without injected TapDB configuration
-  (`clientId` / `clientToken`). This does not mean all source builds default to off:
-  the self-hosted release pipeline requires nonempty configuration, while local
-  development permits empty values. See the
-  [Mobile build guide](apps/mobile/docs/simulator-debugging.md).
+Full details, the known exception, source-build behavior and implementation links:
+[Privacy & telemetry](docs/privacy-and-telemetry.md).
 
 ## License / 许可证
 
