@@ -81,7 +81,7 @@ async function restoreMultiboxSnapshot(record: RecycleRecord, worktreePath: stri
     );
     logMultiboxAddResult(worktreePath, stdout);
   }
-  const identity = await fs.lstat(worktreePath);
+  const identity = await fs.lstat(worktreePath, { bigint: true });
   if (!identity.isDirectory() || identity.isSymbolicLink()
     || !record.directoryIdentity
     || !(await isSameDirectoryIdentity(record.directoryIdentity, formatDirectoryIdentity(identity), record.meta.baseRepo))) {
@@ -151,7 +151,7 @@ export async function restoreRecordedWorktree(sessionId: string, worktreePath: s
     await assertManagedResourceLocation(record.meta, [worktreePath]);
     let identity: string | null = null;
     try {
-      const stat = await fs.lstat(worktreePath);
+      const stat = await fs.lstat(worktreePath, { bigint: true });
       if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
       identity = formatDirectoryIdentity(stat);
     } catch (error) {
@@ -215,7 +215,7 @@ export async function restoreRecordedWorktree(sessionId: string, worktreePath: s
       }
       await writeRecycleRecord(record);
       await fs.mkdir(worktreePath, { recursive: false });
-      const stat = await fs.lstat(worktreePath);
+      const stat = await fs.lstat(worktreePath, { bigint: true });
       record.directoryIdentity = formatDirectoryIdentity(stat);
     }
     record.phase = 'restoring';

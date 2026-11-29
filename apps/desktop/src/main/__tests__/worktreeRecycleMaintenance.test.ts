@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import type { WorktreeRecycleRecord } from '../worktree/recycleJournal';
+import { formatDirectoryIdentity, isSameDirectoryIdentity } from '../worktree/resourceSafety';
 import type { LocalWorktreeReference } from '../localDb/worker/worktreeReferences';
 
 const state = vi.hoisted(() => ({
@@ -437,12 +438,17 @@ describe('durable worktree maintenance', () => {
       const replacedPath = path.join(repoDir, '.cindy-worktrees', 'replaced');
       await fs.mkdir(driftedPath, { recursive: true });
       await fs.mkdir(replacedPath, { recursive: true });
-      const driftedStat = await fs.lstat(driftedPath);
-      const replacedStat = await fs.lstat(replacedPath);
+      const driftedStat = await fs.lstat(driftedPath, { bigint: true });
+      const replacedStat = await fs.lstat(replacedPath, { bigint: true });
+      if (process.platform === 'win32' && process.env.GITHUB_ACTIONS === 'true') {
+        // Evidence from a synthetic directory on the same Windows runner as #13916's failure.
+        const { ino } = await fs.lstat(replacedPath);
+        console.info(`directory identity fixture: exact inode=${replacedStat.ino}, Number inode=${ino}, Number + 1=${ino + 1}`);
+      }
       const driftedRecord: WorktreeRecycleRecord = {
         ...record('drifted'),
         meta: { ...record('drifted').meta, baseRepo: repoDir, path: driftedPath },
-        directoryIdentity: `${Number(driftedStat.dev) + 99}:${driftedStat.ino}:${driftedStat.birthtimeMs}`,
+        directoryIdentity: formatDirectoryIdentity({ ...driftedStat, dev: driftedStat.dev + 99n }),
         reason: 'directory-replaced',
         attempts: 1,
         retryPolicy: { state: 'paused', failures: 1, failedWorkMs: 10 },
@@ -450,7 +456,7 @@ describe('durable worktree maintenance', () => {
       const replacedRecord: WorktreeRecycleRecord = {
         ...record('replaced'),
         meta: { ...record('replaced').meta, baseRepo: repoDir, path: replacedPath },
-        directoryIdentity: `${Number(replacedStat.dev) + 99}:${Number(replacedStat.ino) + 1}:${replacedStat.birthtimeMs}`,
+        directoryIdentity: formatDirectoryIdentity({ ...replacedStat, dev: replacedStat.dev + 99n, ino: replacedStat.ino + 1n }),
         reason: 'directory-replaced',
         attempts: 1,
         retryPolicy: { state: 'paused', failures: 1, failedWorkMs: 10 },
@@ -464,7 +470,7 @@ describe('durable worktree maintenance', () => {
       await maintenance.start();
       expect(closeAndRecycle).toHaveBeenCalledExactlyOnceWith('drifted', 'archived');
       expect(state.records[0].deviceIdDriftRetry).toBe(true);
-      expect(state.records[0].directoryIdentity).toBe(`${driftedStat.dev}:${driftedStat.ino}:${driftedStat.birthtimeMs}`);
+      expect(state.records[0].directoryIdentity).toBe(formatDirectoryIdentity(driftedStat));
       expect(state.records[1].deviceIdDriftRetry).toBeUndefined();
       expect(state.records[1].retryPolicy?.state).toBe('paused');
 
@@ -476,6 +482,24 @@ describe('durable worktree maintenance', () => {
     } finally {
       await fs.rm(tmp, { recursive: true, force: true });
     }
+  });
+
+  // Unit: the recovery admission check must distinguish adjacent NTFS IDs
+  // that Node's legacy Number stats collapse, while accepting safe journal entries.
+  it('keeps ambiguous legacy directory identities out of recovery', async () => {
+    const ino = 2n ** 53n;
+    const birthtimeNs = 1_700_000_000_000_000_000n;
+    const legacy = `1:${Number(ino)}:1700000000000`;
+    const exact = formatDirectoryIdentity({ dev: 1n, ino, birthtimeNs });
+    const replacement = formatDirectoryIdentity({ dev: 1n, ino: ino + 1n, birthtimeNs });
+    expect(Number(ino)).toBe(Number(ino + 1n));
+    expect(await isSameDirectoryIdentity(legacy, legacy, '.')).toBe(false);
+    expect(await isSameDirectoryIdentity(legacy, exact, '.')).toBe(false);
+    expect(await isSameDirectoryIdentity(exact, replacement, '.')).toBe(false);
+    expect(await isSameDirectoryIdentity(exact, exact, '.')).toBe(true);
+    const safeLegacy = '1:42:1700000000000.125';
+    const safeCurrent = formatDirectoryIdentity({ dev: 1n, ino: 42n, birthtimeNs: birthtimeNs + 125_000n });
+    expect(await isSameDirectoryIdentity(safeLegacy, safeCurrent, '.')).toBe(true);
   });
   it('sweeps a clean record discardedSnapshot ref even when record.snapshot remains present for restore', async () => {
     const cleanRef = 'refs/cindy/worktree-recovery/clean/1';

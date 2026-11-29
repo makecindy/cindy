@@ -5,6 +5,7 @@ import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 
 import type { WorktreeMeta } from '../worktree/types';
+import { formatDirectoryIdentity } from '../worktree/resourceSafety';
 import type { LocalWorktreeReference } from '../localDb/worker/worktreeReferences';
 
 const state = vi.hoisted(() => ({ root: '', userData: '', refs: [] as LocalWorktreeReference[], runtimes: new Set<string>(), registry: new Map<string, WorktreeMeta>() }));
@@ -514,10 +515,10 @@ describe('shared worktree recycling', () => {
 
   it('tolerates cross-reboot stat.dev drift on the same volume when inode and birthtime match', async () => {
     await requestWorktreeRecycle(meta.sessionId);
-    const stat = await fs.lstat(meta.path);
+    const stat = await fs.lstat(meta.path, { bigint: true });
     const record = (await readRecycleRecord(meta.path))!;
     // Simulate a prior boot whose APFS volume had a different numeric dev ID.
-    await writeRecycleRecord({ ...record, directoryIdentity: `${Number(stat.dev) + 77}:${stat.ino}:${stat.birthtimeMs}` });
+    await writeRecycleRecord({ ...record, directoryIdentity: formatDirectoryIdentity({ ...stat, dev: stat.dev + 77n }) });
     expect(await recycle()).toBe(true);
     expect((await readRecycleRecord(meta.path))?.phase).toBe('removed');
   });

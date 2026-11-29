@@ -77,7 +77,7 @@ export async function checkpointWorktreeForReuse(meta: WorktreeMeta): Promise<vo
 
 async function directoryIdentity(value: string): Promise<string | null> {
   try {
-    const stat = await fs.lstat(value);
+    const stat = await fs.lstat(value, { bigint: true });
     if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('worktree directory identity is unsafe');
     return formatDirectoryIdentity(stat);
   } catch (error) {

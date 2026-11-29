@@ -15,6 +15,7 @@ import { piSubagentRunRoot } from '@cindy/maker-core/pi-subagent-runs';
 import { CINDY_SUBAGENT_RUNNER_SOURCE } from '../../../../../packages/maker-core/src/agents/pi/cindy-subagent-runner-source';
 
 import type { WorktreeMeta } from '../worktree/types';
+import { formatDirectoryIdentity } from '../worktree/resourceSafety';
 
 const state = vi.hoisted(() => ({ root: '', refs: [] as unknown[], runtimePaths: new Set<string>(), registry: new Map<string, WorktreeMeta>() }));
 const managerMocks = vi.hoisted(() => ({ copy: vi.fn(), create: vi.fn() }));
@@ -743,8 +744,8 @@ process.stdin.on('end', () => process.exit(0));
     const meta = await createFixture('dangling-link');
     const record = await newRecycleRecord(meta);
     record.snapshot = await captureWorktreeContent(meta.path, `refs/cindy/worktree-recovery/${record.id}/dangling`, { includeUntracked: true });
-    const directory = await fs.lstat(meta.path);
-    record.directoryIdentity = `${directory.dev}:${directory.ino}:${directory.birthtimeMs}`;
+    const directory = await fs.lstat(meta.path, { bigint: true });
+    record.directoryIdentity = formatDirectoryIdentity(directory);
     record.phase = 'removing';
     record.removingSince = Date.now();
     await writeRecycleRecord(record);

@@ -253,7 +253,7 @@ export class WorktreeRecycleMaintenance {
           if (!record || record.id !== candidate.id || record.generation !== candidate.generation
             || !candidateForDeviceIdDriftRetry(record)) return;
           let stat;
-          try { stat = await fs.lstat(record.meta.path); } catch { return; }
+          try { stat = await fs.lstat(record.meta.path, { bigint: true }); } catch { return; }
           if (!stat.isDirectory() || stat.isSymbolicLink()) return;
           const currentIdentity = formatDirectoryIdentity(stat);
           if (!(await isSameDirectoryIdentity(record.directoryIdentity!, currentIdentity, record.meta.baseRepo))) {

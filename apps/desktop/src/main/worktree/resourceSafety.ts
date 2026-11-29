@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import type { BigIntStats } from 'node:fs';
 import path from 'node:path';
 
 import { gitExec } from './gitExec';
@@ -7,28 +8,47 @@ import { physicalWorktreeKey } from './resourceLock';
 import { isManagedWorktreeDirectoryName } from '../../shared/managedWorktreePaths';
 import type { WorktreeMeta } from './types';
 
-export interface DirectoryIdentityParts {
-  dev: string;
-  ino: string;
+interface DirectoryIdentityParts {
+  dev: bigint;
+  ino: bigint;
   birthtimeMs: number;
+  birthtimeNs?: bigint;
 }
 
-export function formatDirectoryIdentity(stat: {
-  dev: number | bigint;
-  ino: number | bigint;
-  birthtimeMs: number;
-}): string {
-  return `${stat.dev}:${stat.ino}:${stat.birthtimeMs}`;
+const maxSafeId = BigInt(Number.MAX_SAFE_INTEGER);
+const nsPerSecond = 1_000_000_000n;
+
+function birthtimeMilliseconds(ns: bigint): number {
+  // Use the same conversion as the old Node Stats, including fractional milliseconds.
+  return Number(ns / nsPerSecond) * 1000 + Number(ns % nsPerSecond) / 1_000_000;
 }
 
-export function parseDirectoryIdentity(value: string): DirectoryIdentityParts | null {
-  const parts = value.split(':');
+export function formatDirectoryIdentity(stat: Pick<BigIntStats, 'dev' | 'ino' | 'birthtimeNs'>): string {
+  const { dev, ino, birthtimeNs } = stat;
+  if (dev <= maxSafeId && ino <= maxSafeId) {
+    return `${dev}:${ino}:${birthtimeMilliseconds(birthtimeNs)}`;
+  }
+  return `bigint:${dev}:${ino}:${birthtimeNs}`;
+}
+
+function parseDirectoryIdentity(value: string): DirectoryIdentityParts | null {
+  const exact = value.startsWith('bigint:');
+  const parts = (exact ? value.slice('bigint:'.length) : value).split(':');
   if (parts.length !== 3) return null;
-  const [dev, ino, rawBirth] = parts;
-  if (!dev || !ino || !rawBirth) return null;
+  const [rawDev, rawIno, rawBirth] = parts;
+  if (!/^\d+$/.test(rawDev) || !/^\d+$/.test(rawIno)) return null;
+  const dev = BigInt(rawDev);
+  const ino = BigInt(rawIno);
+  if (ino === 0n) return null;
+  if (exact) {
+    if (!/^\d+$/.test(rawBirth)) return null;
+    const birthtimeNs = BigInt(rawBirth);
+    return birthtimeNs > 0n ? { dev, ino, birthtimeNs, birthtimeMs: birthtimeMilliseconds(birthtimeNs) } : null;
+  }
+  // An old numeric ID outside the safe range cannot prove which directory was recorded.
+  if (dev > maxSafeId || ino > maxSafeId) return null;
   const birthtimeMs = Number(rawBirth);
-  if (!Number.isFinite(birthtimeMs) || birthtimeMs <= 0) return null;
-  return { dev, ino, birthtimeMs };
+  return Number.isFinite(birthtimeMs) && birthtimeMs > 0 ? { dev, ino, birthtimeMs } : null;
 }
 
 /**
@@ -41,16 +61,17 @@ export async function isSameDirectoryIdentity(
   current: string,
   baseRepo: string,
 ): Promise<boolean> {
-  if (recorded === current) return true;
   const prev = parseDirectoryIdentity(recorded);
   const next = parseDirectoryIdentity(current);
   if (!prev || !next) return false;
+  if (recorded === current) return true;
   if (prev.dev === next.dev) return false;
-  if (prev.ino === '0' || prev.ino !== next.ino) return false;
-  if (Math.abs(prev.birthtimeMs - next.birthtimeMs) >= 1) return false;
+  if (prev.ino !== next.ino) return false;
+  if (prev.birthtimeNs !== undefined && next.birthtimeNs !== undefined
+    ? prev.birthtimeNs !== next.birthtimeNs : Math.abs(prev.birthtimeMs - next.birthtimeMs) >= 1) return false;
   try {
-    const baseStat = await fs.stat(baseRepo);
-    return String(baseStat.dev) === next.dev;
+    const baseStat = await fs.stat(baseRepo, { bigint: true });
+    return baseStat.dev === next.dev;
   } catch {
     return false;
   }
