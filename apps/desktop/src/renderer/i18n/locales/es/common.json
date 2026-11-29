@@ -10295,6 +10295,7 @@
         "integrity": "Falló la verificación de la copia de seguridad",
         "storage": "Revisa el espacio en disco y los permisos",
         "identity": "Es necesario revisar la identidad del directorio",
+        "conflict": "Conflictos de fusión sin resolver",
         "failed": "No se pudo completar la limpieza",
         "pending": "En cola"
       },
@@ -15427,6 +15428,7 @@
         "removeFavorite": "Quitar de favoritos",
         "favoriteConfig": "Configuración guardada",
         "recommended": "Recomendado",
+        "deviceCatalog": "Modelos en {{device}}",
         "recommendedConfig": "Configuración recomendada",
         "customized": "Personalizado",
         "reset": "Volver a lo recomendado",
@@ -18313,6 +18315,7 @@
         "title": "Archivar sesión",
         "description": "¿Archivar esta sesión? Se quitará de la lista.",
         "dirtyWorktreeWarning": "Esta tarea contiene cambios en archivos que aún no se han confirmado. Al archivar la tarea, estos cambios se guardan de forma predeterminada y podrás restaurarlos más adelante desde la tarea.",
+        "unmergedWorktreeWarning": "Esta tarea tiene conflictos de fusión de Git sin resolver. Al archivar se conservará el directorio del worktree para que puedas resolverlos, o marca abajo para descartar los cambios sin confirmar.",
         "discardChanges": "Descartar cambios sin confirmar",
         "discardWarning": "Los cambios sin confirmar y los archivos nuevos se perderán.",
         "discardAndArchive": "Descartar y archivar",
@@ -18659,6 +18662,16 @@
           "automationMultiTitle_one": "{{count}} automatización requiere atención",
           "automationMultiTitle_other": "{{count}} automatizaciones requieren atención",
           "automationMultiDesc": "Afectadas: {{names}}.",
+          "worktreeRecycleSingleTitle": "Limpieza del worktree «{{name}}» en pausa",
+          "worktreeRecycleConflictDesc": "Los conflictos de fusión de Git sin resolver detuvieron la limpieza automática. Resuélvelos o conserva el directorio.",
+          "worktreeRecycleIdentityDesc": "Es necesario revisar la identidad del directorio antes de continuar con la limpieza automática.",
+          "worktreeRecycleStorageDesc": "El espacio en disco o los permisos bloquearon la limpieza automática.",
+          "worktreeRecycleIntegrityDesc": "La verificación de la copia de seguridad falló; el directorio se conservó intacto.",
+          "worktreeRecycleFailedDesc": "No se pudo completar la limpieza automática. Reintenta o conserva el directorio en la configuración de almacenamiento.",
+          "worktreeRecycleMultiTitle_one": "{{count}} limpieza de worktree en pausa",
+          "worktreeRecycleMultiTitle_many": "{{count}} limpiezas de worktree en pausa",
+          "worktreeRecycleMultiTitle_other": "{{count}} limpiezas de worktree en pausa",
+          "worktreeRecycleMultiDesc": "Afectados: {{names}}. Revísalos en la configuración de almacenamiento.",
           "actions": {
             "reconnect": "Reconectar",
             "openProviders": "Abrir proveedores",
@@ -18667,7 +18680,8 @@
             "inspectAutomation": "Ver",
             "viewAutomations": "Ver automatizaciones",
             "connectGithub": "Conectar GitHub",
-            "openGithubPlugin": "Abrir complemento de GitHub"
+            "openGithubPlugin": "Abrir complemento de GitHub",
+            "openWorktreeCleanup": "Gestionar limpieza"
           }
         }
       },
@@ -24460,7 +24474,8 @@
       "latest": "El camino que siguió la última tarea"
     },
     "switchOffer": {
-      "action": "Continuar con {{model}}"
+      "action": "Continuar con {{model}}",
+      "failed": "No se pudo cambiar a {{model}}. La tarea sigue con su modelo actual."
     },
     "auto": {
       "accounts_one": "{{count}} cuenta",

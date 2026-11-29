@@ -47,10 +47,12 @@ import { withCrossProcessLock } from '../device-link/crossProcessLock';
 import { applyWorktreeIncludeFile, listChangedWorktreeIncludeFiles } from './includePatternsEngine';
 import { hasKeepSentinel } from './safety';
 import {
+  inspectWorktreeDirtyState,
   isIncompleteCheckoutWorktreeDirty,
   isWorktreeDirty,
   listNonReproducibleIgnoredFiles,
 } from './dirty';
+import { listRecycleRecords } from './recycleJournal';
 import { hasLiveSessionReference, loadLiveSessionPathKeys } from './liveSessionRefs';
 import { withWorktreeRestoreMutation } from './restoreLock';
 import { worktreeManagerPorts } from './WorktreeManagerPorts.js';
@@ -511,6 +513,20 @@ async function getTakenNames(baseRepo: string): Promise<string[]> {
     if (meta.baseRepo === baseRepo || path.resolve(meta.baseRepo) === path.resolve(baseRepo)) {
       taken.add(meta.name);
     }
+  }
+  // Reserve names of in-progress/paused recycles and restorable removed snapshots so a new
+  // worktree does not collide with an archived worktree whose zero-commit branch was cleaned up.
+  try {
+    const resolvedBaseRepo = path.resolve(baseRepo);
+    for (const record of await listRecycleRecords()) {
+      if (record.phase === 'restored' || record.meta.ephemeral) continue;
+      if (record.meta.baseRepo !== baseRepo && path.resolve(record.meta.baseRepo) !== resolvedBaseRepo) continue;
+      if (record.phase !== 'removed' || Boolean(record.snapshot && (record.archive || record.snapshot.untracked))) {
+        taken.add(record.meta.name);
+      }
+    }
+  } catch {
+    // ignore — journal unavailable must not block worktree creation
   }
   // 本地与 origin tracking 分支都纳入占用判定：否则本地无 xdt/foo、
   // 远端尚有 origin/xdt/foo 时又新建 cindy/foo，回收后会出现双候选歧义。
@@ -1520,7 +1536,7 @@ async function createWorktreeInner(
  */
 export async function getRemovalPreview(
   sessionId: string,
-): Promise<{ hasWorktree: boolean; dirty: boolean; canDiscardChanges?: true }> {
+): Promise<{ hasWorktree: boolean; dirty: boolean; unmerged?: true; canDiscardChanges?: true }> {
   const meta = store.get(sessionId);
   if (!meta || meta.ephemeral) return { hasWorktree: false, dirty: false };
   const worktreePath = activeWorktreePath(meta);
@@ -1529,9 +1545,11 @@ export async function getRemovalPreview(
   } catch {
     return { hasWorktree: false, dirty: false };
   }
+  const { dirty, unmerged } = await inspectWorktreeDirtyState(worktreePath);
   return {
     hasWorktree: true,
-    dirty: await isWorktreeDirty(worktreePath),
+    dirty,
+    ...(unmerged ? { unmerged: true as const } : {}),
     ...(meta.quarantinePath ? {} : { canDiscardChanges: true as const }),
   };
 }

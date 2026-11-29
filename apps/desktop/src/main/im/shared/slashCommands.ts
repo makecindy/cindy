@@ -11,10 +11,8 @@
  * detach source 标记为 `${channel}-slash`。
  */
 
-import { imText } from './imText.desktop';
-import { getDesktopProviderService } from '../../maker-host/createDesktopProviderService';
-import { readDeviceProviderViews } from '../../remote-agent/controller/deviceCatalog';
-import { getModelVisibilityOverride, waitForModelVisibilityMirror } from '../../maker-host/model-visibility-mirror';
+import { listImProviders, readImRuntimePorts } from './runtimePorts.js';
+import { imText } from './imText';
 import { getSessionProvider } from '../../maker-host/session-provider-store';
 import {
   buildProviderSections,
@@ -410,9 +408,9 @@ export function createSlashHandlers(
         const agentKind = row.agentKind;
         const currentProviderId = getSessionProvider(row.id) ?? row.providerId;
         const providers = row.agentDeviceId
-          ? await readDeviceProviderViews((await import('../../device-link')).remoteBackgroundInvoke, row.agentDeviceId)
-          : await getDesktopProviderService().listProviders({ allowSideEffects: true });
-        if (!row.agentDeviceId) await waitForModelVisibilityMirror();
+          ? await readImRuntimePorts().readRemoteProviderViews(row.agentDeviceId)
+          : await listImProviders();
+        const visibilityOverride = row.agentDeviceId ? undefined : await readImRuntimePorts().prepareModelVisibility();
         const connected = connectedProvidersForAgent(providers, agentKind);
         const sections = buildProviderSections({
           providers: connected,
@@ -423,7 +421,7 @@ export function createSlashHandlers(
             const provider = connected.find((p) => p.id === pid);
             const model = provider ? getModel(provider, mid, agentKind) : undefined;
             return isModelVisible(
-              row.agentDeviceId ? undefined : getModelVisibilityOverride(agentKind, pid, mid),
+              visibilityOverride?.(agentKind, pid, mid),
               model?.defaultEnabled,
             );
           },
