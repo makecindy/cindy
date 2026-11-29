@@ -138,7 +138,17 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
       check();
       return session;
     },
-    async prepareDirectTurn(id) { assertCurrent(); await input.beginImTurnUnderSendLock(id); assertCurrent(); },
+    async prepareDirectTurn(id) {
+      assertCurrent();
+      const abandon = await input.beginImTurnUnderSendLock(id);
+      try {
+        assertCurrent();
+        return abandon;
+      } catch (error) {
+        await abandon?.();
+        throw error;
+      }
+    },
     listProviders: allowSideEffects => ports.listProviders(allowSideEffects),
     // Headless tasks only have the catalog and their native provider settings.
     // There is no browser's local model-picker preference mirror to await.
@@ -222,7 +232,13 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
     });
     return {
       ...telegram,
-      start() { assertCurrent(); activateImAccountBoundary(); telegram.start(); },
+      start() {
+        // A profile-release callback may run after sign-out begins or the hold returns.
+        if (!ports.isCurrent()) return;
+        try { ports.assertWritable(); } catch { return; }
+        activateImAccountBoundary();
+        telegram.start();
+      },
       stopIngress,
       pause() { stopIngress(); return telegram.pause(); },
       close() { stopIngress(); return telegram.close(); },

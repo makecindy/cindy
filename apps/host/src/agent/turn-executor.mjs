@@ -1391,6 +1391,15 @@ export function createTurnExecutor(deps) {
       })();
       try { await turn.preparing; }
       catch (error) { turn.running = false; throw error; }
+      // A failed Session.send rolls back its reserved generation. Compare our
+      // captured record instead of the Session's live generation after the send.
+      return async () => {
+        if (turns.get(id) !== turn || turn.session !== session || turn.generation !== generation
+          || !turn.running || turn.terminal) return;
+        const live = deps.getMaker()?.getSession(id);
+        if (live && live !== session) return;
+        await finish(id, turn);
+      };
     },
     steer,
     readExecutionSession,

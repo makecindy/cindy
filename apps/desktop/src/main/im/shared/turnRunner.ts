@@ -847,6 +847,28 @@ export function createTurnRunner(
   const cardExpirations = new Set<{ done: Promise<void>; cancel(): void }>();
   const richIm = output.kind === 'rich-card' ? output.im : null;
 
+  async function sendWithDirectTurn<T extends { accepted: boolean }>(
+    sessionId: string,
+    send: (prepare: () => Promise<void>) => Promise<T>,
+  ): Promise<T> {
+    const prepared: { abandon?: () => Promise<void> } = {};
+    let accepted = false;
+    try {
+      const result = await send(async () => {
+        prepared.abandon = (await runtime.prepareDirectTurn?.(sessionId)) || undefined;
+      });
+      accepted = result.accepted;
+      return result;
+    } finally {
+      // Core sends no terminal when the provider did not take this attempt.
+      // Settle before the caller handles rejection or releases the send lock.
+      if (!accepted && prepared.abandon) {
+        try { await prepared.abandon(); }
+        catch { log.warn('Could not settle an undispatched IM turn'); }
+      }
+    }
+  }
+
   function sendTextClaimingOpener(
     userId: string,
     text: string,
@@ -2165,7 +2187,7 @@ export function createTurnRunner(
       }
 
       failureSource = 'session.send';
-      const sendResult = await state.makerSession.send(outgoingMessage as typeof item.userMessage, {
+      const sendResult = await sendWithDirectTurn(rowId, prepare => state.makerSession.send(outgoingMessage as typeof item.userMessage, {
         planMode: false,
         // IM owns successful replies, including turns in an attached desktop task.
         origin: channel === 'telegram' && ownsChannelOutput(state) && !item.turn.notificationReply
@@ -2298,7 +2320,7 @@ export function createTurnRunner(
                     ),
                 });
           await item.beforeProviderStart?.();
-          await runtime.prepareDirectTurn?.(rowId);
+          await prepare();
           acceptedAt = Date.now();
         },
         // B' 阶段: 把渠道用户消息也写本地 messages 表 — 跟 desktop renderer
@@ -2326,7 +2348,7 @@ export function createTurnRunner(
             turnChangeSetStarted = true;
           }
         },
-      });
+      }));
       if (pendingHandoff && sendResult.accepted) {
         agentHandoffPending.consume(rowId);
       }
@@ -4577,7 +4599,7 @@ export function createTurnRunner(
       if (!isStillCurrent()) return;
       // 即将真正发出新一轮 attempt：清除 pending 标志，使新轮若再次过载仍可继续进入退避判断。
       turn.overloadRetryPending = false;
-      const sendResult = await state.makerSession.send(retryOutgoing as typeof item.userMessage, {
+      const sendResult = await sendWithDirectTurn(rowId, prepare => state.makerSession.send(retryOutgoing as typeof item.userMessage, {
         planMode: false,
         origin: channel === 'telegram' && ownsChannelOutput(state) && !turn.notificationReply
           ? telegramOriginForTurn(state, userId, turn.scopeKey, item.requesterIsOwner === true, effectiveTurnPolicy)
@@ -4685,7 +4707,7 @@ export function createTurnRunner(
                         : 'interaction_route_released',
                     ),
                 });
-          await runtime.prepareDirectTurn?.(rowId);
+          await prepare();
         },
         onAccepted: async () => {
           if (!markAttachedImTurnHeadlessDispatched(turn, rowId, turn.reusesExistingSession === true)) return;
@@ -4711,7 +4733,7 @@ export function createTurnRunner(
             retryTurnChangeSetStarted = true;
           }
         },
-      });
+      }));
       if (retryPendingHandoff && sendResult.accepted) {
         agentHandoffPending.consume(rowId);
       }

@@ -508,7 +508,7 @@ export function createInputQueue(deps) {
         refuseWhileHeld();
         assertCurrent();
         if (closing || stateFor(id).closed) throw new Error('session is closed');
-        await executor.beginHostTurn(id);
+        return executor.beginHostTurn(id);
       },
       noteSilentStopUserSend: id => autoResume.silentStopAutoResumeGuard.noteUserSend(id),
       onSilentStopSettled: (...args) => executor.onSilentStopSettled(...args),

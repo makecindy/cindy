@@ -23,6 +23,7 @@ import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } 
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { openOwnerDatabase } from '../../desktop/src/main/localDb/startupCore.ts';
 import { setSessionOpeningModelAdmission } from '../../desktop/src/main/localDb/sessionOpening.ts';
+import { drainSessionActiveTurnWrites, markSessionTurnEnded, markSessionTurnStartedDurable } from '../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { sessions } from '../../desktop/src/main/localDb/schema.ts';
 import { initLogger } from '../../desktop/src/main/logger.ts';
 import { configureAppDataDir } from '../../desktop/src/main/userDataPath.ts';
@@ -72,6 +73,8 @@ test('local Telegram management validates, receives, resumes and removes the enc
   const incoming = [];
   const delivered = [];
   let conflict = false;
+  let sendFailure = null;
+  let runtimeCurrent = true;
   let updateId = 0;
   const fake = createServer(async (request, response) => {
     const match = /^\/bot([^/]+)\/([A-Za-z]+)$/.exec(request.url);
@@ -145,6 +148,23 @@ test('local Telegram management validates, receives, resumes and removes the enc
       session.setInteractionListener = () => {};
       session.getStatus = () => 'active';
       session.hasStartedClosing = () => false;
+      const send = session.send;
+      session.send = async (message, options) => {
+        const failure = sendFailure;
+        if (!failure) return send(message, options);
+        sendFailure = null;
+        const previous = session.generation;
+        // Session.send reserves a generation, then rolls it back if no provider accepts the turn.
+        try {
+          options.onTurnReserved?.(++session.generation);
+          await options.beforeProviderStart();
+          assert.equal(queue.isTurnRunning(session.id), true);
+          if (failure === 'throw') throw new Error('Synthetic pre-dispatch error');
+          return { accepted: false, reason: 'provider-rejected-before-dispatch' };
+        } finally {
+          session.generation = previous;
+        }
+      };
       return session;
     };
     maker.onSent(id => {
@@ -163,10 +183,15 @@ test('local Telegram management validates, receives, resumes and removes the enc
       readSession: async id => (await client.drizzle.select().from(sessions).where(eq(sessions.id, id)).limit(1))[0],
       admitLocalRoute: async () => {},
       persistMessage: createMessage,
+      markStarted: markSessionTurnStartedDurable,
+      async markEnded(id, endedAt) {
+        markSessionTurnEnded(id, endedAt);
+        await drainSessionActiveTurnWrites(id);
+      },
     });
     telegram = await createHostTelegramRuntime({
       profileDir: profile, ownerId, owner: dbScope, ownerRoot: path.dirname(opened.dbPath), credentials,
-      isCurrent: () => getCurrentDbClientSnapshot() === dbScope,
+      isCurrent: () => runtimeCurrent && getCurrentDbClientSnapshot() === dbScope,
       assertWritable() {}, maker, input: queue, interactions,
       selection: {
         imSessionControl: {
@@ -239,6 +264,23 @@ test('local Telegram management validates, receives, resumes and removes the enc
   await until(() => delivered.some(text => text.includes('Fixture reply for') && text.includes('first')), readTestLog);
   assert.equal(opened.db.prepare("SELECT count(*) AS count FROM sessions WHERE source = 'telegram'").get().count, 1);
   assert.equal(opened.db.prepare("SELECT count(*) AS count FROM messages WHERE role = 'user'").get().count, 1);
+  const { id: taskId } = opened.db.prepare("SELECT id FROM sessions WHERE source = 'telegram'").get();
+  // Same production ingress and queue as above. A provider rejection or a
+  // throw after the start marker, with no terminal event, must release this task.
+  // Without cleanup, the failure reaches Telegram but the next input waits forever.
+  for (const failure of ['reject', 'throw']) {
+    await until(() => !queue.isTurnRunning(taskId), readTestLog);
+    const before = delivered.length;
+    sendFailure = failure;
+    push(`rejected ${failure}`);
+    await until(() => sendFailure === null && delivered.length > before, readTestLog);
+    assert.equal(queue.isTurnRunning(taskId), false, `a rejected ${failure} left the Host task running`);
+    const { active_turn_started_at: started, last_turn_ended_at: ended } = opened.db
+      .prepare('SELECT active_turn_started_at, last_turn_ended_at FROM sessions WHERE id=?').get(taskId);
+    assert.ok(started > 0 && ended >= started, 'the durable turn end must cover the abandoned start');
+    push(`next accepted ${failure}`);
+    await until(() => delivered.some(text => text.includes('Fixture reply for') && text.includes(`next accepted ${failure}`)), readTestLog);
+  }
   await shutdownRuntime();
   await boot();
   await until(async () => (await cli(['list'])).status.kind === 'connected');
@@ -261,6 +303,11 @@ test('local Telegram management validates, receives, resumes and removes the enc
   await delay(75);
   assert.equal(methods.length, before);
   assert.ok(delivered.every(text => !text.includes('after removal')));
+  // A pending profile-release callback can arrive after sign-out retires the owner.
+  await telegram.pause();
+  runtimeCurrent = false;
+  assert.doesNotThrow(() => telegram.start());
+  runtimeCurrent = true;
   for (const filename of await fs.readdir(logDir)) {
     if (!filename.endsWith('.log') && !filename.endsWith('.ndjson')) continue;
     assert.ok(hasNoCanary(await fs.readFile(path.join(logDir, filename), 'utf8')), 'Log includes a Telegram credential');

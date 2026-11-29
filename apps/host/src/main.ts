@@ -1242,25 +1242,30 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   const telegramGraph = agentGraph;
   if (telegramOwner && telegramGraph) {
     const stamp = activeOwnerScopeKey();
-    telegram = await createHostTelegramRuntime({
-      profileDir: dataDir, ownerId, credentials, owner: telegramOwner,
-      ownerRoot: ownerScopedPath(dataDir, ownerId), maker: telegramGraph.maker, input: inputQueue,
-      selection: runtimeSelection, autoReview: telegramGraph.autoReview, interactions,
-      isCurrent: () => getCurrentDbClientSnapshot() === telegramOwner && agentGraph === telegramGraph
-        && activeOwnerScopeKey() === stamp && !isAppSessionBoundaryPending() && !authClosed,
-      assertWritable() {
-        const held = inputQueue.profileHoldReason();
-        if (held) throw holdError(held);
-      },
-      listProviders: async withSideEffects => withSideEffects
-        ? (await listProviders({ gateway: currentGateway(), ownerId })).providers
-        : providerConfig?.publicViews(Boolean(currentGateway())) ?? [],
-      listPluginEngineViews: () => pluginEngines?.list() ?? [],
-      readGatewayKey: () => currentGateway()?.credential ?? null,
-      pendingHandoff, createMessage: insertSessionMessage,
-      sessionCreated: sessionDraftPorts.emitSessionCreated,
-      publish: event => eventHub.publish(event),
-    });
+    try {
+      telegram = await createHostTelegramRuntime({
+        profileDir: dataDir, ownerId, credentials, owner: telegramOwner,
+        ownerRoot: ownerScopedPath(dataDir, ownerId), maker: telegramGraph.maker, input: inputQueue,
+        selection: runtimeSelection, autoReview: telegramGraph.autoReview, interactions,
+        isCurrent: () => getCurrentDbClientSnapshot() === telegramOwner && agentGraph === telegramGraph
+          && activeOwnerScopeKey() === stamp && !isAppSessionBoundaryPending() && !authClosed,
+        assertWritable() {
+          const held = inputQueue.profileHoldReason();
+          if (held) throw holdError(held);
+        },
+        listProviders: async withSideEffects => withSideEffects
+          ? (await listProviders({ gateway: currentGateway(), ownerId })).providers
+          : providerConfig?.publicViews(Boolean(currentGateway())) ?? [],
+        listPluginEngineViews: () => pluginEngines?.list() ?? [],
+        readGatewayKey: () => currentGateway()?.credential ?? null,
+        pendingHandoff, createMessage: insertSessionMessage,
+        sessionCreated: sessionDraftPorts.emitSessionCreated,
+        publish: event => eventHub.publish(event),
+      });
+    } catch {
+      telegram = null;
+      hostLog.warn('Telegram runtime initialization failed');
+    }
   }
   startProfileCoexistence(dataDir, scanProfile);
   runtime.state = 'ready';
