@@ -365,6 +365,7 @@
     "resetResultTitle": "Resultado da redefinição",
     "resetFailedTitle": "Falha na redefinição",
     "operationFailed": "Falha na operação",
+    "deleteUnconfirmed": "A exclusão ainda não foi confirmada.",
     "sessionDeviceNotFound": "Não foi possível encontrar o dispositivo desta sessão; verifique se ele está conectado e tente novamente.",
     "deleteMessageTitle": "Excluir esta mensagem?",
     "deleteMessageBody": "Excluir uma mensagem do usuário remove apenas essa mensagem; excluir uma mensagem da IA remove todo o turno gerado após a entrada anterior do usuário. As mensagens posteriores são mantidas. No próximo envio, o contexto da IA será reconstruído a partir dos registros restantes.",

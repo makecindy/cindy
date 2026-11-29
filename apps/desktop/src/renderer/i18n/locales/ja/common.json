@@ -18042,6 +18042,7 @@
       "pinFailed": "操作に失敗しました",
       "muteNotificationsFailed": "通知設定の変更に失敗しました",
       "deleteFailed": "削除に失敗しました。再試行してください",
+      "deleteUnconfirmed": "削除はまだ確認できていません。",
       "archiveFailed": "アーカイブに失敗しました。再試行してください",
       "unarchiveFailed": "復元に失敗しました。再試行してください",
       "archiveBlocked": {

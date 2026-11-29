@@ -1698,6 +1698,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
         // 撤权后在途请求会陆续超时——那不是「设备无响应」,是访问被收回。清熔断并
         // 作废在途结果(翻代),避免 unresponsive 状态与撤权状态并存(对齐 mobile 语义)。
         revokedByRemote.add(env.src);
+        openLinkCloseEpochs.set(env.src, getRemoteLinkCloseEpoch(env.src) + 1);
         // That device's SSH host here stays listed but is marked unavailable.
         sshAccessController?.revokedBy(env.src);
         pluginSyncAccess.invalidate(env.src);
@@ -2668,6 +2669,19 @@ const remoteLinkCloseListeners = new Map<string, Set<() => void>>();
 /** Long-lived consumers bind to this generation so later reads cannot undo an explicit close. */
 export function getRemoteLinkCloseEpoch(deviceId: string): number {
   return openLinkCloseEpochs.get(deviceId) ?? 0;
+}
+
+/** Bind a multi-call operation to the original target's control grant. */
+export function captureRemoteControlTargetAccess(deviceId: string): () => void {
+  const originalClient = client;
+  const closeEpoch = getRemoteLinkCloseEpoch(deviceId);
+  return () => {
+    assertRemoteControlTargetEnabled(deviceId);
+    if (revokedByRemote.has(deviceId)) throw new DeviceLinkError('ACCESS_REVOKED', 'access revoked by target device');
+    if (client !== originalClient || getRemoteLinkCloseEpoch(deviceId) !== closeEpoch) {
+      throw new DeviceLinkError('NOT_CONNECTED', 'Remote task link changed');
+    }
+  };
 }
 
 /** Notify pending consumers of an explicit local close, even if their remote wait never settles. */

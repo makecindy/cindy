@@ -18300,6 +18300,7 @@
       "pinFailed": "Falha na operação",
       "muteNotificationsFailed": "Falha ao atualizar as definições de notificações",
       "deleteFailed": "Falha ao eliminar. Tente novamente.",
+      "deleteUnconfirmed": "A eliminação ainda não foi confirmada.",
       "archiveFailed": "Falha ao arquivar. Tente novamente.",
       "unarchiveFailed": "Falha ao restaurar. Tente novamente.",
       "archiveBlocked": {

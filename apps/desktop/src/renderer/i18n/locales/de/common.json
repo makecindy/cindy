@@ -18124,6 +18124,7 @@
       "pinFailed": "Vorgang fehlgeschlagen",
       "muteNotificationsFailed": "Benachrichtigungseinstellungen konnten nicht aktualisiert werden",
       "deleteFailed": "Löschen fehlgeschlagen, bitte erneut versuchen",
+      "deleteUnconfirmed": "Die Löschung wurde noch nicht bestätigt.",
       "archiveFailed": "Archivieren fehlgeschlagen, bitte erneut versuchen",
       "unarchiveFailed": "Wiederherstellen fehlgeschlagen, bitte erneut versuchen",
       "archiveBlocked": {

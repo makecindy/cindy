@@ -12,6 +12,13 @@
  *   from fixture ports.
  */
 import { test } from 'node:test';
+import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
+import { WebSocket, WebSocketServer } from 'ws';
+import {
+  confirmRemoteSessionDeletion, DeviceLinkClient, DeviceLinkError, PROTOCOL_VERSION, SESSION_DELETE_STATUS_CHANNEL,
+  unwrapSessionDeletionInvoke,
+} from '@cindy/device-link';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -26,13 +33,20 @@ import { configureHostOwner } from './claude-auth.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
-import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
+import { getCurrentDbClientSnapshot, setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { OwnerSessionStorage } from '../../../desktop/src/main/localDb/sessionStorageAdapter.ts';
 import { sessions, messages } from '../../../desktop/src/main/localDb/schema.ts';
 import { estimateHandoffTokens } from '../../../desktop/src/main/maker-ipc/agentHandoff.ts';
 import { setSessionProvider, getSessionProvider, clearSessionProvider } from '../../../desktop/src/main/maker-host/session-provider-store.ts';
 import { createHostSessionUpdate } from './session-update.ts';
 import { createHostService } from '../service.mjs';
+import { createInputQueue } from './input-queue.mjs';
+import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
+import { createEventHub } from '../events.mjs';
+import { createHostDeviceLink } from '../device-link.ts';
+import { createHostWorktreeLifecycle } from './worktree-lifecycle.ts';
+import { readHostSession } from '../session-reads.ts';
+import { loadAgentInputQueueSnapshotState, saveAgentInputQueueSnapshot } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
 import { lockSessionRoute } from './session-route-lock.mjs';
 import { createHostSessionMovePorts, createRecentWorkdirsChangedPush } from './session-move.ts';
 import { createHostTouchUserSend } from './touch-user-send.ts';
@@ -1118,7 +1132,211 @@ test('soft delete releases the route lock before draining and isolates parent cl
   await f.task('parent');
   await f.task('child');
   await f.database.drizzle.update(sessions).set({ parentSessionId: 'parent', source: 'side-chat', sideChatPromoted: false }).where(eq(sessions.id, 'child'));
-  await assert.rejects(f.update('parent', { status: 'deleted' }), /parent abort failed/);
+  const result = await f.update('parent', { status: 'deleted' });
+  assert.deepEqual({ id: result.id, status: result.status }, { id: 'parent', status: 'deleted' });
   assert.deepEqual(cleaned.sort(), ['child', 'parent']);
   for (const id of cleaned) assert.equal(movedEvents(f, id).at(-1).status, 'deleted');
+});
+
+// SQLite and Device Link integration: the real patch-meta transaction on a
+// migrated profile used to write a Stop marker after deletion and leave live
+// tasks open. Cold ordinary tasks, an active turn with queued work, and a Worker
+// mirror use the same production handler. Only the relay, models and data are fixtures.
+test('soft delete receipts settle through the Host and Device Link without replay', { timeout: 15_000 }, async t => {
+  const hub = createEventHub();
+  let input;
+  let enteringUpdate;
+  const f = await fixture(t, { onSoftDelete: id => input.disposeSession(id, { deleted: true }) });
+  const maker = createFakeMaker();
+  const loaded = [];
+  const saved = [];
+  input = createInputQueue({
+    getMaker: () => maker, getOwner: getCurrentDbClientSnapshot, readSession: f.row, hub,
+    persistMessage: async () => {},
+    loadQueueSnapshot(id) {
+      loaded.push(id);
+      return loadAgentInputQueueSnapshotState(id);
+    },
+    persistQueueSnapshot(id, ...args) {
+      saved.push(id);
+      return saveAgentInputQueueSnapshot(id, ...args);
+    },
+  });
+  const ids = ['cold-delete', 'live-delete', 'worker-mirror', 'invalid-delete', 'lost-reply', 'revoked-delete', 'owner-delete'];
+  for (const id of ids) await f.task(id);
+  await f.database.drizzle.update(sessions).set({ status: 'archived', orcaRole: 'worker',
+    orcaRemoteLead: 'desktop::fixture-lead' }).where(eq(sessions.id, 'worker-mirror'));
+  const live = await maker.createSession({ id: 'live-delete', agentKind: 'claude-code', workingDir: f.root, model: 'big' });
+  input.wireHostSession(live);
+  await input.beginHostTurn(live.id);
+  live.running = true;
+  assert.equal(input.isTurnRunning(live.id), true);
+  await input.enqueue(live.id, { clientId: 'pending', text: 'Queued behind active turn' });
+  assert.equal(input.hasPendingQueuedWork(live.id), true);
+  assert.ok((await loadAgentInputQueueSnapshotState(live.id)).items.some(item => item.clientId === 'pending'));
+  loaded.length = 0;
+  saved.length = 0;
+
+  const service = createHostService({
+    updateSession: (...args) => { enteringUpdate?.(); return f.update(...args); },
+    getSession: id => readHostSession(f.database.drizzle, id),
+  });
+  const relay = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  const peers = new Map();
+  relay.on('connection', (socket, request) => {
+    const id = /^Bearer delete-fixture-(host|desktop|ios|legacy)$/.exec(request.headers.authorization ?? '')?.[1];
+    if (!id) { socket.close(1008); return; }
+    peers.set(id, socket);
+    socket.on('message', raw => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.kind === 'hello') {
+        socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'hello-ack', payload: {
+          deviceId: id, userId: 'owner-session-update', serverProtocolVersion: PROTOCOL_VERSION,
+        } }));
+      } else if (frame.kind === 'ping') {
+        socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'pong' }));
+      } else if (peers.get(frame.dst)?.readyState === WebSocket.OPEN) {
+        peers.get(frame.dst).send(JSON.stringify({ ...frame, src: id }));
+      }
+    });
+  });
+  let host;
+  const clients = [];
+  t.after(async () => {
+    clients.forEach(client => client.stop());
+    await host?.stop();
+    for (const socket of relay.clients) socket.terminate();
+    await new Promise(resolve => relay.close(resolve));
+  });
+  await once(relay, 'listening');
+  const url = `ws://127.0.0.1:${relay.address().port}`;
+  const createWebSocket = (address, headers) => new WebSocket(address, { headers });
+  host = createHostDeviceLink({
+    profileDir: f.profile, version: 'fixture', getWsUrl: () => url, getToken: async () => 'delete-fixture-host',
+    canRegister: () => true, invoke: service, subscribe: hub.subscribe, publish: hub.publish,
+    sessionInTurn: input.isTurnRunning, isBusyForProjectArchive: () => false,
+    hasPendingQueuedWork: input.hasPendingQueuedWork, worktree: createHostWorktreeLifecycle(f.profile), createWebSocket,
+  });
+  const waitOnline = async isOnline => {
+    // real-wait: the actual WebSocket handshake supplies the ready state in this integration.
+    for (let remaining = 300; remaining && !isOnline(); remaining -= 1) await delay(10);
+    assert.equal(isOnline(), true);
+  };
+  const peer = async (id, platform) => {
+    const client = new DeviceLinkClient({
+      getWsUrl: () => url, getToken: async () => `delete-fixture-${id}`,
+      getHello: () => ({ deviceName: id, platform, appVersion: 'fixture' }), createWebSocket,
+    });
+    clients.push(client);
+    client.start();
+    await waitOnline(() => client.getStatus() === 'online');
+    return client;
+  };
+  const open = (client, deviceId) => client.openLink(deviceId, {
+    controllerName: 'fixture', protocolVersion: PROTOCOL_VERSION, appVersion: 'fixture',
+  });
+  await host.setEnabled(true);
+  await waitOnline(() => host.state().status === 'online');
+  const desktop = await peer('desktop', 'darwin');
+  const ios = await peer('ios', 'ios');
+  await Promise.all([open(desktop, 'host'), open(ios, 'host')]);
+
+  const patch = 'local-db:sessions:patch-meta';
+  const trace = [];
+  let lostWriteReply;
+  const remove = (client, id, { target = 'host', changes = {}, assertCurrent = () => {}, timeout = 3500, loseReceipt = false } = {}) => {
+    const invoke = async (channel, args) => {
+      trace.push({ target, channel, args });
+      const result = await client.invoke(target, { channel, args }, timeout, { preSend: assertCurrent });
+      // Drop a real response at the controller boundary after the reliable
+      // delivery window has received it. The read is a fresh production RPC.
+      if (loseReceipt && channel === patch) {
+        lostWriteReply = result;
+        throw Object.assign(new DeviceLinkError('INVOKE_TIMEOUT', 'Fixture lost the write receipt'), { inFlight: true });
+      }
+      return unwrapSessionDeletionInvoke(result);
+    };
+    return confirmRemoteSessionDeletion(id, {
+      write: () => invoke(patch, [id, { status: 'deleted', ...changes }]),
+      readStatus: () => invoke(SESSION_DELETE_STATUS_CHANNEL, [id]),
+      assertCurrent,
+    });
+  };
+  for (const [client, id] of [[desktop, 'cold-delete'], [ios, 'live-delete'], [desktop, 'worker-mirror']]) {
+    trace.length = 0;
+    const result = await remove(client, id);
+    assert.equal(result.id, id);
+    assert.equal(result.status, 'deleted');
+    assert.equal((await f.row(id)).status, 'deleted');
+    assert.deepEqual(trace, [{ target: 'host', channel: patch, args: [id, { status: 'deleted' }] }]);
+  }
+  assert.deepEqual(loaded, []);
+  assert.deepEqual(saved, []);
+  assert.equal(maker.getSession(live.id), null);
+  assert.equal(input.isTurnRunning(live.id), false);
+  assert.equal(input.hasPendingQueuedWork(live.id), false);
+  assert.equal((await loadAgentInputQueueSnapshotState(live.id)).items.length, 0);
+  const missing = await desktop.invoke('host', { channel: SESSION_DELETE_STATUS_CHANNEL, args: ['no-such-task'] }, 3500);
+  assert.deepEqual(missing, { ok: true, result: null });
+
+  trace.length = 0;
+  await assert.rejects(remove(ios, 'invalid-delete', { changes: { workingDir: '/fixture-forbidden' } }), /INVALID_PARAMS/);
+  assert.equal((await f.row('invalid-delete')).status, 'active');
+  assert.deepEqual(trace.map(request => request.channel), [patch]);
+
+  trace.length = 0;
+  assert.deepEqual(await remove(ios, 'lost-reply', { loseReceipt: true }), { id: 'lost-reply', status: 'deleted' });
+  assert.ok(lostWriteReply?.ok);
+  assert.equal(lostWriteReply.result.id, 'lost-reply');
+  assert.equal(lostWriteReply.result.status, 'deleted');
+  assert.deepEqual(trace, [
+    { target: 'host', channel: patch, args: ['lost-reply', { status: 'deleted' }] },
+    { target: 'host', channel: SESSION_DELETE_STATUS_CHANNEL, args: ['lost-reply'] },
+  ]);
+  assert.equal((await f.row('lost-reply')).status, 'deleted');
+
+  const old = await peer('legacy', 'linux');
+  old.onFrame(frame => {
+    if (frame.kind === 'link-open') old.sendLinkAccept(frame.src, frame.id, { appVersion: 'old', allowlistHash: '' });
+    if (frame.kind !== 'invoke') return;
+    if (frame.payload.channel === patch) return; // This reply was lost.
+    old.sendInvokeResult(frame.src, frame.id, { ok: false,
+      error: { code: 'CHANNEL_NOT_ALLOWED', message: 'unknown channel on the legacy peer' } });
+  });
+  await open(desktop, 'legacy');
+  trace.length = 0;
+  // real-wait: the old peer supplies no write receipt, then rejects the probe.
+  await assert.rejects(remove(desktop, 'legacy-task', { target: 'legacy', timeout: 1000 }), /REMOTE_RESULT_UNKNOWN/);
+  assert.deepEqual(trace, [
+    { target: 'legacy', channel: patch, args: ['legacy-task', { status: 'deleted' }] },
+    { target: 'legacy', channel: SESSION_DELETE_STATUS_CHANNEL, args: ['legacy-task'] },
+  ]);
+
+  // A delete already waiting for its route lock cannot cross a revoke or a
+  // data-owner generation change. An attempted read-back cannot send under it.
+  const assertBlockedAfterBoundary = async (client, id, boundary) => {
+    let entered;
+    const ready = new Promise(resolve => { entered = resolve; });
+    enteringUpdate = entered;
+    trace.length = 0;
+    let current = true;
+    const removeWhileWaiting = await withSendToSessionLock(id, async () => {
+      const attempt = remove(client, id, { assertCurrent: () => {
+        if (!current) throw new Error('Original controller scope ended');
+      } });
+      const outcome = assert.rejects(attempt, /REMOTE_RESULT_UNKNOWN/);
+      await ready;
+      current = false;
+      await boundary();
+      return { outcome };
+    });
+    await removeWhileWaiting.outcome;
+    assert.equal((await f.row(id)).status, 'active');
+    assert.deepEqual(trace.map(request => request.channel), [patch]);
+    enteringUpdate = undefined;
+  };
+  await assertBlockedAfterBoundary(ios, 'revoked-delete', () => host.revoke('ios'));
+  await assertBlockedAfterBoundary(desktop, 'owner-delete', async () => {
+    configureHostOwner({ userDataDir: f.profile, ownerId: 'other-owner-fixture' });
+  });
 });

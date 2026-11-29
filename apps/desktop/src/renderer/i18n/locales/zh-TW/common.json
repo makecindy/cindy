@@ -18042,6 +18042,7 @@
       "pinFailed": "操作失敗",
       "muteNotificationsFailed": "設定訊息免打擾失敗",
       "deleteFailed": "刪除失敗，請重試",
+      "deleteUnconfirmed": "暫未確認刪除。",
       "archiveFailed": "歸檔失敗，請重試",
       "unarchiveFailed": "恢復失敗，請重試",
       "archiveBlocked": {

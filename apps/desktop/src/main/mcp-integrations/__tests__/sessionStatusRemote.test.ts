@@ -212,3 +212,29 @@ it('preserves a remote pin and reports a missing mutation receipt', async () => 
     ['local-db:sessions:patch-meta', ['s2', { pinnedAt }]],
   ]);
 });
+
+// Unit: the Agent uses the same exact receipt as the desktop/mobile flows.
+// Its prior GET only picks the side-chat intent; a missing or foreign receipt
+// cannot confirm the delete after the tunnel acknowledges an in-flight error.
+it.each(['exact', 'foreign', 'owner changed'] as const)('handles an uncertain delete with %s evidence', async outcome => {
+  let current = true;
+  const invoke = vi.fn(async (_device: string, channel: string, _args: unknown[]) => {
+    if (channel === 'local-db:sessions:get') return row('s1');
+    if (channel === 'local-db:sessions:patch-meta') {
+      throw Object.assign(new DeviceLinkError('INVOKE_TIMEOUT', 'lost reply'), { inFlight: true });
+    }
+    if (outcome === 'owner changed') current = false;
+    return { ok: true as const, result: { id: outcome === 'foreign' ? 's2' : 's1', status: 'deleted' } };
+  });
+  const setStatus = createRemoteSessionsStatusSetter({ invoke, captureAccess: () => () => {
+    if (!current) throw new Error('Account changed');
+  } });
+  const answer = await setStatus({ ...request, sessionIds: ['s1'], status: 'deleted' });
+  if (outcome === 'exact') expect(answer).toMatchObject({ ok: true, changed: [{ sessionId: 's1', status: 'deleted' }] });
+  else expect(answer).toMatchObject({ ok: false, errorCode: 'REMOTE_RESULT_UNKNOWN', changed: [] });
+  expect(invoke.mock.calls).toEqual([
+    ['studio', 'local-db:sessions:get', ['s1'], { preSend: expect.any(Function) }],
+    ['studio', 'local-db:sessions:patch-meta', ['s1', { status: 'deleted' }], { preSend: expect.any(Function) }],
+    ['studio', 'local-db:sessions:delete-status:v1', ['s1'], { preSend: expect.any(Function) }],
+  ]);
+});

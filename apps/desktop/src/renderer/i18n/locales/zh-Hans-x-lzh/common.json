@@ -18042,6 +18042,7 @@
       "pinFailed": "操作未成",
       "muteNotificationsFailed": "设讯免扰未成",
       "deleteFailed": "删除未成，请再试",
+      "deleteUnconfirmed": "删否未明。",
       "archiveFailed": "封存未成，请再试",
       "unarchiveFailed": "复原未成，请再试",
       "archiveBlocked": {

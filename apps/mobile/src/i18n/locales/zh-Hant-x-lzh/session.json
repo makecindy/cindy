@@ -365,6 +365,7 @@
     "resetResultTitle": "重置之果",
     "resetFailedTitle": "重置未成",
     "operationFailed": "操作未成",
+    "deleteUnconfirmed": "刪否未明。",
     "sessionDeviceNotFound": "未得此差事所屬之裝置，請確認該裝置已連線後再試。",
     "deleteMessageTitle": "刪此訊？",
     "deleteMessageBody": "刪使用者之訊，僅刪此則；刪 AI 之訊，則刪上一次使用者輸入後所生之整輪輸出。其後之訊仍存。下次遣訊時，AI 上下文將據餘下之錄重建。",

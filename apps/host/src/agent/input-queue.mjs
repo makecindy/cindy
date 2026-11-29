@@ -251,7 +251,7 @@ export function createInputQueue(deps) {
     }
     function stateFor(id) {
       if (!states.has(id)) states.set(id, { commands: Promise.resolve(), writing: Promise.resolve(),
-        admission: 0, closed: false, snapshot: [], persistenceError: null });
+        admission: 0, closed: false, deleted: false, snapshot: [], persistenceError: null });
       return states.get(id);
     }
     function project(value) {
@@ -267,7 +267,9 @@ export function createInputQueue(deps) {
       if (isCurrent()) deps.hub?.publish({ type: 'input_projection', sessionId: value.sessionId, projection: project(value) });
     }
     function persistenceFailed(id, error) {
-      stateFor(id).persistenceError = errorText(error);
+      const state = stateFor(id);
+      if (state.deleted) return;
+      state.persistenceError = errorText(error);
       coordinator.setExecutionPaused(id, true);
       publish(coordinator.getProjection(id));
     }
@@ -275,10 +277,14 @@ export function createInputQueue(deps) {
       const state = stateFor(id);
       // A held runtime being replaced must not publish its old queue over the
       // desktop's snapshot. Writes already in flight still have to settle.
-      if (closing && profileHold && !ownerStopping) return state.writing;
+      if (state.deleted || (closing && profileHold && !ownerStopping)) return state.writing;
       state.snapshot = snapshot;
       state.orcaReportsStopped = orcaReportsStopped;
-      const writing = state.writing.catch(() => {}).then(() => { assertCurrent(); return deps.persistQueueSnapshot?.(id, snapshot, orcaReportsStopped); });
+      const writing = state.writing.catch(() => {}).then(() => {
+        if (state.deleted) return;
+        assertCurrent();
+        return deps.persistQueueSnapshot?.(id, snapshot, orcaReportsStopped);
+      });
       state.writing = writing;
       void writing.catch(error => persistenceFailed(id, error));
       return writing;
@@ -286,7 +292,10 @@ export function createInputQueue(deps) {
     async function flushed(id) {
       const state = stateFor(id);
       let writing;
-      do { writing = state.writing; await writing; } while (writing !== state.writing);
+      do {
+        writing = state.writing;
+        try { await writing; } catch (error) { if (!state.deleted) throw error; }
+      } while (writing !== state.writing);
     }
     // Context recovery (context-recovery-assembly.ts): one rollover per runtime, so its memory of
     // continued inputs lasts as long as this owner's runtime; a new owner's runtime gets a new one.
@@ -1023,8 +1032,24 @@ export function createInputQueue(deps) {
       whenTurnErrorPersisted: (id, persistId) => executor.whenTurnErrorPersisted?.(id, persistId) ?? Promise.resolve(),
       getHistoryToolName: (id, toolUseId) => executor.getHistoryToolName?.(id, toolUseId) ?? '',
       hasPendingQueuedWork: id => coordinator.hasPendingQueuedWork(id),
-      async disposeSession(id) {
-        stateFor(id).closed = true;
+      async disposeSession(id, options) {
+        assertCurrent();
+        const state = stateFor(id);
+        state.closed = true;
+        if (options?.deleted) {
+          // The delete transaction already purged the durable queue. As on
+          // Desktop, close the runtime itself, without recording an explicit Stop.
+          state.deleted = true;
+          state.admission += 1;
+          state.snapshot = [];
+          state.orcaReportsStopped = false;
+          state.persistenceError = null;
+          coordinator.clearSession(id);
+          coordinator.onSessionClosed(id);
+          const close = executor.close(id, undefined, { deleted: true }).then(() => attachments?.closeSession(id));
+          await Promise.all([close, state.commands.catch(() => {}), flushed(id)]);
+          return;
+        }
         await stop(id);
         coordinator.clearSession(id);
         coordinator.onSessionClosed(id);
@@ -1069,6 +1094,11 @@ export function createInputQueue(deps) {
         // before their tasks are stopped; a stop would read as the user's and drop the error.
         await executor.drainRecoveriesForShutdown();
         const settled = await Promise.allSettled([...states].map(async ([id, state]) => {
+          if (state.deleted) {
+            await executor.close(id, undefined, { deleted: true });
+            await attachments?.closeSession(id);
+            return;
+          }
           // A failed snapshot was already reported. Wait for it, but do not replay the
           // old queue over the desktop's durable snapshot when rebuilding after a hold.
           if (retry) state.writing = state.writing.catch(() => {});
