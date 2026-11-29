@@ -3,6 +3,11 @@ import type { Client } from '@larksuiteoapi/node-sdk';
 type HttpInstance = NonNullable<ConstructorParameters<typeof Client>[0]['httpInstance']>;
 
 const platformFailure = 'Feishu platform request failed';
+const transportCodes = new Set([
+  'ECONNABORTED', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT',
+  'ENOTFOUND', 'EAI_AGAIN', 'EPIPE', 'ERR_NETWORK',
+]);
+const transportNames = new Set(['AbortError', 'TimeoutError']);
 
 function safeCode(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) ? value : undefined;
@@ -14,9 +19,23 @@ async function redactFailure<R>(request: Promise<R>): Promise<R> {
     result = await request;
   } catch (error) {
     // Axios errors carry the original request body and authorization headers.
-    // Keep only the numeric status and business code used for fallback decisions.
-    const response = (error as { response?: { status?: unknown; data?: { code?: unknown } } } | null)?.response;
-    throw Object.assign(new Error(platformFailure), {
+    const failure = error as {
+      code?: unknown;
+      name?: unknown;
+      response?: { status?: unknown; data?: { code?: unknown } };
+    } | null;
+    const response = failure?.response;
+    const safeError = new Error(platformFailure);
+    if (!response) {
+      // The thread opener uses these signals to retry with the same UUID
+      // instead of treating an uncertain delivery as definitely unsent.
+      const { code, name } = failure ?? {};
+      if (typeof name === 'string' && transportNames.has(name)) safeError.name = name;
+      throw typeof code === 'string' && transportCodes.has(code)
+        ? Object.assign(safeError, { code })
+        : safeError;
+    }
+    throw Object.assign(safeError, {
       response: {
         status: safeCode(response?.status),
         data: { code: safeCode(response?.data?.code), msg: platformFailure },

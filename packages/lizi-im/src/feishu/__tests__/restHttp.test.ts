@@ -1,7 +1,8 @@
 /**
  * The real FeishuIM send path uses the SDK to acquire a token, then to send or read history.
  * Existing Host loopbacks replace FeishuIM and cannot observe SDK errors.
- * Minimal inputs are a rejected token exchange and a rejected group history read;
+ * Minimal inputs are a rejected token exchange, a rejected history read and
+ * an uncertain thread opener;
  * SDK HTTP uses an in-memory Axios adapter (unit tier, no network).
  */
 import { inspect } from 'node:util';
@@ -9,7 +10,7 @@ import { defaultHttpInstance } from '@larksuiteoapi/node-sdk';
 import { expect, it, vi } from 'vitest';
 import { createFeishuIM } from '../index.js';
 import { runInScope } from '../moduleScope.js';
-import { bindClient } from '../outbound.js';
+import { bindClient, openThread } from '../outbound.js';
 
 it('keeps the App Secret and bearer out of SDK logs and errors returned by the Host transport', async () => {
   const secret = 'synthetic_rest_app_secret_canary';
@@ -28,6 +29,7 @@ it('keeps the App Secret and bearer out of SDK logs and errors returned by the H
 
   let rejectToken = true;
   let rejectSend = true;
+  const replyUuids: string[] = [];
   const originalAdapter = defaultHttpInstance.defaults.adapter;
   defaultHttpInstance.defaults.adapter = async config => {
     const tokenRoute = config.url?.endsWith('/tenant_access_token/internal');
@@ -37,6 +39,13 @@ it('keeps the App Secret and bearer out of SDK logs and errors returned by the H
       throw Object.assign(new Error(secret), {
         config,
         response: { status: 403, data: { code: 10001, msg: secret } },
+      });
+    }
+    if (config.url?.endsWith('/reply')) {
+      const { uuid, reply_in_thread: replyInThread } = JSON.parse(config.data);
+      if (replyInThread) replyUuids.push(uuid);
+      throw Object.assign(new Error('timeout of 1000ms exceeded: ' + bearer), {
+        code: 'ECONNABORTED', config,
       });
     }
     const data = tokenRoute
@@ -60,6 +69,15 @@ it('keeps the App Secret and bearer out of SDK logs and errors returned by the H
     );
     rejectSend = false;
     await expect(im.sendText('ou_receiver', 'test')).resolves.toMatchObject({ messageId: 'om_safe' });
+    // The SDK may have sent the opener before timing out. Do not fall back
+    // into the group channel while the outcome of that write is unknown.
+    await expect(runInScope(im.scope, () => openThread('om_uncertain'))).resolves.toEqual({ kind: 'unconfirmed' });
+    expect(replyUuids).toEqual(['om_uncertain', 'om_uncertain', 'om_uncertain']);
+    const timeout = await im.replyText('om_uncertain', 'test').catch((error: unknown) => error);
+    expect(timeout).toMatchObject({ code: 'ECONNABORTED', message: 'Feishu platform request failed' });
+    expect(timeout).not.toHaveProperty('config');
+    expect(timeout).not.toHaveProperty('response');
+    expect(inspect(timeout, { depth: 8 })).not.toContain(bearer);
     const logs = inspect(appendLog.mock.calls, { depth: 8 });
     expect(logs).not.toContain(secret);
     expect(logs).not.toContain(bearer);
