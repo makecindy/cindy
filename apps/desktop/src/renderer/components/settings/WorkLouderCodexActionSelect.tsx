@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next';
 
+import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Select, type SelectOption, type SelectProps } from '@/components/ui/select';
 import type { BotProfile } from '@/features/bots/botStore';
 import {
@@ -10,11 +11,97 @@ import {
   type WorkLouderCodexCommandId,
   type WorkLouderCodexKeycapId,
   type WorkLouderCodexState,
+  type WorkLouderKeyRole,
 } from '../../../shared/workLouderCodex';
 import { keyboardShortcutsSettings } from './KeyboardShortcutsSection.settings-search';
 import { workLouderCodexCommandName } from './workLouderCodexCommandCopy';
 
 export const workLouderLayoutSearchTarget = keyboardShortcutsSettings.workLouderBotBinding.targetId;
+
+export function CreatorKeyRoleChoice({
+  role,
+  disabled,
+  taskLabel,
+  actionLabel,
+  botLabel,
+  ariaLabel,
+  onChange,
+}: {
+  role: WorkLouderKeyRole;
+  disabled: boolean;
+  taskLabel: string;
+  actionLabel: string;
+  botLabel: string;
+  ariaLabel: string;
+  onChange: (role: WorkLouderKeyRole) => void;
+}) {
+  return (
+    <SegmentedControl
+      data-setting-id={keyboardShortcutsSettings.workLouderBotBinding.id}
+      aria-label={ariaLabel}
+      value={role}
+      onValueChange={(next) => {
+        if (next !== role) onChange(next);
+      }}
+      options={[
+        { value: 'task', label: taskLabel },
+        { value: 'action', label: actionLabel },
+        { value: 'bot', label: botLabel },
+      ]}
+      disabled={disabled}
+    />
+  );
+}
+
+export function WorkLouderCodexBotSelect({
+  botId,
+  availableBots,
+  disabled,
+  onChange,
+  className,
+}: {
+  botId: string | null;
+  availableBots: readonly BotProfile[];
+  disabled: boolean;
+  onChange(botId: string | null): void;
+  className?: string;
+}) {
+  const { t } = useTranslation();
+  const options: SelectOption[] = [
+    { value: 'none', label: t('settings.shortcuts.workLouderCodex.actions.botNone') },
+  ];
+  if (botId && !availableBots.some((bot) => bot.id === botId)) {
+    options.push({
+      value: `bot:${botId}`,
+      label: t('settings.shortcuts.workLouderCodex.actions.botUnavailable'),
+      disabled: true,
+    });
+  }
+  for (const bot of availableBots) {
+    options.push({ value: `bot:${bot.id}`, label: bot.name });
+  }
+  return (
+    <Select
+      data-setting-id={keyboardShortcutsSettings.workLouderBotBinding.id}
+      label={t('settings.shortcuts.workLouderCodex.actions.chooseBot')}
+      value={botId ? `bot:${botId}` : 'none'}
+      disabled={disabled}
+      onValueChange={(value) => {
+        if (value === 'none') {
+          onChange(null);
+          return;
+        }
+        if (value.startsWith('bot:')) {
+          const nextId = value.slice(4);
+          if (availableBots.some((bot) => bot.id === nextId)) onChange(nextId);
+        }
+      }}
+      width="sm"
+      className={className}
+      options={options}
+    />
+  );
+}
 
 export function WorkLouderCodexActionSelect({
   action,
@@ -54,24 +141,19 @@ export function WorkLouderCodexActionSelect({
       ],
     },
   ];
-  if (availableBots) {
-    const botOptions: SelectOption[] = availableBots.map((bot) => ({
-      value: 'bot:' + bot.id,
-      label: bot.name,
-    }));
-    if (action?.type === 'bot' && !availableBots.some((bot) => bot.id === action.botId)) {
-      botOptions.unshift({
-        value: actionValue(action),
-        label: t('settings.shortcuts.workLouderCodex.actions.botUnavailable'),
-        disabled: true,
-      });
-    }
-    if (botOptions.length > 0) {
-      groups.push({
-        label: t(keyboardShortcutsSettings.workLouderBotBinding.titleKey),
-        options: botOptions,
-      });
-    }
+  // Preserve display/unbinding if a legacy saved custom task slot already holds a bot action.
+  if (action?.type === 'bot') {
+    const bound = availableBots?.find((bot) => bot.id === action.botId);
+    groups.push({
+      label: t('settings.shortcuts.workLouderCodex.actions.openBot'),
+      options: [
+        {
+          value: actionValue(action),
+          label: bound?.name ?? t('settings.shortcuts.workLouderCodex.actions.botUnavailable'),
+          disabled: !bound,
+        },
+      ],
+    });
   }
   if (allowTasks && state && state.taskOptions.length > 0) {
     groups.push({
@@ -111,7 +193,7 @@ export function WorkLouderCodexActionSelect({
   }
   return (
     <Select
-      data-setting-id={keyboardShortcutsSettings.workLouderBotBinding.id}
+      data-settings-search-action="Choose the action bound to this device input"
       label={t('settings.shortcuts.workLouderCodex.actions.choose')}
       value={actionValue(action)}
       disabled={disabled}

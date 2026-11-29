@@ -8151,9 +8151,10 @@
           "slotAria": "AG{{slot}} opens recent task {{position}}",
           "role": {
             "label": "Key role",
-            "description": "A task key switches tasks and shows their status with lighting. An action key runs a shortcut and can wear a keycap.",
+            "description": "A task key switches tasks and shows their status with lighting. An action key runs a shortcut and can wear a keycap. Open buddy opens a buddy’s main chat.",
             "task": "Task key",
-            "action": "Action key"
+            "action": "Action key",
+            "bot": "Open buddy"
           },
           "taskHint": "A clear keycap is recommended so task status can show in different colors."
         },
@@ -8202,14 +8203,17 @@
         },
         "actions": {
           "choose": "Choose an action",
-          "openBot": "Open buddy chat",
+          "openBot": "Open buddy",
           "botUnavailable": "Buddy unavailable",
           "none": "No action",
           "tasks": "Tasks",
           "commands": "Commands",
           "keycaps": "Keycaps",
           "skills": "Skills",
-          "voice": "Voice input"
+          "voice": "Voice input",
+          "openBotDescription": "Press this key to open the selected buddy’s main chat.",
+          "chooseBot": "Choose a buddy",
+          "botNone": "None"
         },
         "layout": {
           "editor": {
@@ -8223,7 +8227,7 @@
             "assignedShortcut": "Assigned action",
             "selectKeycap": "Select keycap {{keycap}}",
             "keyTitle": "Edit key",
-            "keyDescription": "Task keys open tasks and show status lights. Action keys run shortcuts and can use a keycap.",
+            "keyDescription": "Task keys open tasks and show status lights. Action keys run shortcuts and can use a keycap. Open buddy opens a buddy’s main chat.",
             "blank": "Blank"
           },
           "keyboard": {

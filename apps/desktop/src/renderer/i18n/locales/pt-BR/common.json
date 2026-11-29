@@ -8223,9 +8223,10 @@
           "slotAria": "AG{{slot}} abre a tarefa recente {{position}}",
           "role": {
             "label": "Função da tecla",
-            "description": "Uma tecla de tarefa alterna tarefas e mostra seus status com iluminação. Uma tecla de ação executa um atalho e pode usar uma capa de tecla.",
+            "description": "Uma tecla de tarefa alterna tarefas e mostra seus status com iluminação. Uma tecla de ação executa um atalho e pode usar uma capa de tecla. Abrir amigo abre a conversa principal de um amigo.",
             "task": "Tecla de tarefa",
-            "action": "Tecla de ação"
+            "action": "Tecla de ação",
+            "bot": "Abrir amigo"
           },
           "taskHint": "Recomenda-se uma capa de tecla transparente para que o status da tarefa possa aparecer em cores diferentes."
         },
@@ -8274,14 +8275,17 @@
         },
         "actions": {
           "choose": "Escolher uma ação",
-          "openBot": "Abrir conversa com um amigo",
+          "openBot": "Abrir amigo",
           "botUnavailable": "Amigo indisponível",
           "none": "Nenhuma ação",
           "tasks": "Tarefas",
           "commands": "Comandos",
           "keycaps": "Capas de tecla",
           "skills": "Skills",
-          "voice": "Entrada por voz"
+          "voice": "Entrada por voz",
+          "openBotDescription": "Pressione esta tecla para abrir diretamente a conversa principal do amigo selecionado.",
+          "chooseBot": "Escolher amigo",
+          "botNone": "Nenhum"
         },
         "layout": {
           "editor": {
@@ -8295,7 +8299,7 @@
             "assignedShortcut": "Ação atribuída",
             "selectKeycap": "Selecionar capa de tecla {{keycap}}",
             "keyTitle": "Editar tecla",
-            "keyDescription": "Teclas de tarefa abrem tarefas e mostram luzes de status. Teclas de ação executam atalhos e podem usar uma capa de tecla.",
+            "keyDescription": "Teclas de tarefa abrem tarefas e mostram luzes de status. Teclas de ação executam atalhos e podem usar uma capa de tecla. Abrir amigo abre a conversa principal de um amigo.",
             "blank": "Em branco"
           },
           "keyboard": {

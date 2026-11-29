@@ -12,6 +12,7 @@ import {
   canonicalizeWorkLouderCodexKeycapId,
   creatorCommandAssignment,
   isCreatorTaskKey,
+  isWorkLouderBotKey,
   isWorkLouderCodexBlankKeycap,
   isWorkLouderCodexDoubleKeycap,
   isWorkLouderCodexDuplicateBlankKeycap,
@@ -128,6 +129,24 @@ export function WorkLouderCodexKeyboardLayout({
     </BoardPart>
   );
 
+  const renderBotKey = (slot: WorkLouderCreatorProgrammableKey) => (
+    <BoardPart
+      key={slot}
+      part={slot}
+      hint={hintFor?.(slot) ?? { legend: slot }}
+      disabled={disabled}
+      pressed={pressedParts?.has(slot) ?? false}
+      onEdit={editHandlerFor(slot)}
+      className={
+        isCreator
+          ? 'bg-[var(--wl-command-cap)]'
+          : 'bg-[var(--wl-agent-cap)]'
+      }
+    >
+      <span aria-hidden="true" className="block size-3 rounded-full bg-[var(--wl-agent-dot)]" />
+    </BoardPart>
+  );
+
   const renderCommandKey = (
     slot: WorkLouderCodexCommandSlot | WorkLouderCreatorProgrammableKey,
     className?: string,
@@ -157,7 +176,11 @@ export function WorkLouderCodexKeyboardLayout({
     if (merge?.cover === slot) return null;
     const index = taskKeys.indexOf(slot);
     const key =
-      index >= 0 ? renderAgentKey(slot, index) : renderCommandKey(slot);
+      index >= 0
+        ? renderAgentKey(slot, index)
+        : isWorkLouderBotKey(layout, slot)
+          ? renderBotKey(slot)
+          : renderCommandKey(slot);
     return (
       <div key={slot} style={workLouderGridItemStyle(slot, merge)}>
         {key}

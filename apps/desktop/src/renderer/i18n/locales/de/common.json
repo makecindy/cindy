@@ -8151,9 +8151,10 @@
           "slotAria": "AG{{slot}} öffnet die {{position}}. zuletzt verwendete Aufgabe",
           "role": {
             "label": "Tastenfunktion",
-            "description": "Eine Aufgabentaste wechselt zwischen Aufgaben und zeigt deren Status durch Beleuchtung an. Eine Aktionstaste führt eine Schnellaktion aus und kann eine Tastenkappe tragen.",
+            "description": "Eine Aufgabentaste wechselt zwischen Aufgaben und zeigt deren Status durch Beleuchtung an. Eine Aktionstaste führt eine Schnellaktion aus und kann eine Tastenkappe tragen. Freund öffnen öffnet den Hauptchat eines Freundes.",
             "task": "Aufgabentaste",
-            "action": "Aktionstaste"
+            "action": "Aktionstaste",
+            "bot": "Freund öffnen"
           },
           "taskHint": "Eine transparente Tastenkappe wird empfohlen, damit der Aufgabenstatus in verschiedenen Farben angezeigt werden kann."
         },
@@ -8202,14 +8203,17 @@
         },
         "actions": {
           "choose": "Aktion wählen",
-          "openBot": "Chat mit Freund öffnen",
+          "openBot": "Freund öffnen",
           "botUnavailable": "Freund nicht verfügbar",
           "none": "Keine Aktion",
           "tasks": "Aufgaben",
           "commands": "Befehle",
           "keycaps": "Tastenkappen",
           "skills": "Skills",
-          "voice": "Spracheingabe"
+          "voice": "Spracheingabe",
+          "openBotDescription": "Drücke diese Taste, um den Hauptchat des ausgewählten Freundes direkt zu öffnen.",
+          "chooseBot": "Freund wählen",
+          "botNone": "Keine Auswahl"
         },
         "layout": {
           "editor": {
@@ -8223,7 +8227,7 @@
             "assignedShortcut": "Zugewiesene Aktion",
             "selectKeycap": "Tastenkappe {{keycap}} auswählen",
             "keyTitle": "Taste bearbeiten",
-            "keyDescription": "Aufgabentasten öffnen Aufgaben und zeigen Statuslichter an. Aktionstasten führen Schnellaktionen aus und können eine Tastenkappe verwenden.",
+            "keyDescription": "Aufgabentasten öffnen Aufgaben und zeigen Statuslichter an. Aktionstasten führen Schnellaktionen aus und können eine Tastenkappe verwenden. Freund öffnen öffnet den Hauptchat eines Freundes.",
             "blank": "Leer"
           },
           "keyboard": {

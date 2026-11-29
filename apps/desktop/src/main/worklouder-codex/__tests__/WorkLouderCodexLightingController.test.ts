@@ -1657,6 +1657,62 @@ describe('WorkLouderCodexLightingController', () => {
     await controller.dispose();
   });
 
+  // Unit, the production HID callback. Covers a top AG key switched to the "Open buddy" role
+  // (removed from taskKeys, stored in layout.slots.AG00) on a factory-keymap Codex Micro board.
+  it('dispatches Open buddy role bindings on top AG keys without requiring custom agentSource', async () => {
+    const hidRef: { current: ((event: { key: string; act: number }) => void) | null } = {
+      current: null,
+    };
+    const deviceRef: {
+      current:
+        | ((device: {
+            deviceType: 'codex-micro';
+            isUsbConnection: true;
+            firmwareVersion: null;
+            batteryPercentage: null;
+            isCharging: null;
+            inputMonitoringPermission: 'granted';
+            factoryKeymap: boolean;
+          }) => void)
+        | null;
+    } = { current: null };
+    const sink = {
+      update: vi.fn(),
+      setAgentKeyPressHandler: vi.fn(),
+      setDeviceActivityHandler: vi.fn(),
+      setConnectionStatusHandler: vi.fn(),
+      setDeviceStateHandler: vi.fn((handler: typeof deviceRef.current) => {
+        deviceRef.current = handler;
+      }),
+      setHidInputHandler: vi.fn((handler: typeof hidRef.current) => {
+        hidRef.current = handler;
+      }),
+      dispose: vi.fn(async () => undefined),
+    };
+    const activateSession = vi.fn();
+    const dispatch = vi.fn();
+    const controller = new WorkLouderCodexLightingController(sink, activateSession, undefined, dispatch);
+    const configured = settings({ deviceEnabled: true, agentSource: 'last-sent', singleTapAgentKeys: false });
+    configured.layout.taskKeys = ['AG05'];
+    configured.layout.slots.AG00 = { keycapId: 'EMPT1', action: { type: 'bot', botId: 'buddy-top' } };
+    controller.applySettings(configured);
+    controller.start();
+    deviceRef.current?.({
+      deviceType: 'codex-micro',
+      isUsbConnection: true,
+      firmwareVersion: null,
+      batteryPercentage: null,
+      isCharging: null,
+      inputMonitoringPermission: 'granted',
+      factoryKeymap: true,
+    });
+    await controller.resumeTaskSlots();
+    hidRef.current?.({ key: 'AG00', act: 1 });
+    expect(dispatch).toHaveBeenCalledWith({ type: 'bot', botId: 'buddy-top' }, true);
+    expect(activateSession).not.toHaveBeenCalled();
+    await controller.dispose();
+  });
+
   it('keeps empty custom slots as new-task and only fills extra keys from the catalog', async () => {
     const sink = {
       update: vi.fn(),

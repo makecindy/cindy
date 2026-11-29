@@ -8223,9 +8223,10 @@
           "slotAria": "AG{{slot}} ouvre la tâche récente {{position}}",
           "role": {
             "label": "Rôle de la touche",
-            "description": "Une touche de tâche change de tâche et affiche son statut par l'éclairage. Une touche d'action exécute un raccourci et peut recevoir un keycap.",
+            "description": "Une touche de tâche change de tâche et affiche son statut par l'éclairage. Une touche d'action exécute un raccourci et peut recevoir un keycap. Ouvrir un ami ouvre la conversation principale d'un ami.",
             "task": "Touche de tâche",
-            "action": "Touche d'action"
+            "action": "Touche d'action",
+            "bot": "Ouvrir un ami"
           },
           "taskHint": "Un keycap transparent est recommandé pour que le statut des tâches s'affiche en différentes couleurs."
         },
@@ -8274,14 +8275,17 @@
         },
         "actions": {
           "choose": "Choisir une action",
-          "openBot": "Ouvrir la conversation avec l’ami",
+          "openBot": "Ouvrir un ami",
           "botUnavailable": "Ami indisponible",
           "none": "Aucune action",
           "tasks": "Tâches",
           "commands": "Commandes",
           "keycaps": "Keycaps",
           "skills": "Skills",
-          "voice": "Saisie vocale"
+          "voice": "Saisie vocale",
+          "openBotDescription": "Appuyez sur cette touche pour ouvrir directement la conversation principale de l'ami sélectionné.",
+          "chooseBot": "Choisir un ami",
+          "botNone": "Aucun"
         },
         "layout": {
           "editor": {
@@ -8295,7 +8299,7 @@
             "assignedShortcut": "Action attribuée",
             "selectKeycap": "Sélectionner le keycap {{keycap}}",
             "keyTitle": "Modifier la touche",
-            "keyDescription": "Les touches de tâche ouvrent des tâches et affichent des voyants de statut. Les touches d'action exécutent des raccourcis et peuvent utiliser un keycap.",
+            "keyDescription": "Les touches de tâche ouvrent des tâches et affichent des voyants de statut. Les touches d'action exécutent des raccourcis et peuvent utiliser un keycap. Ouvrir un ami ouvre la conversation principale d'un ami.",
             "blank": "Vierge"
           },
           "keyboard": {

@@ -818,11 +818,33 @@ export function creatorTaskKeySet(
   return new Set(normalizeWorkLouderCreatorTaskKeys(layout.taskKeys));
 }
 
+export type WorkLouderKeyRole = 'task' | 'action' | 'bot';
+
 export function isCreatorTaskKey(
   layout: Pick<WorkLouderCodexLayout, 'taskKeys'>,
   key: string,
 ): boolean {
   return isWorkLouderCreatorProgrammableKey(key) && creatorTaskKeySet(layout).has(key);
+}
+
+export function isWorkLouderBotKey(
+  layout: WorkLouderCodexLayout,
+  key: string,
+): boolean {
+  return (
+    isWorkLouderCreatorProgrammableKey(key) &&
+    !isCreatorTaskKey(layout, key) &&
+    creatorCommandAssignment(layout, key).action?.type === 'bot'
+  );
+}
+
+export function workLouderKeyRole(
+  layout: WorkLouderCodexLayout,
+  key: WorkLouderCreatorProgrammableKey,
+): WorkLouderKeyRole {
+  if (isCreatorTaskKey(layout, key)) return 'task';
+  if (creatorCommandAssignment(layout, key).action?.type === 'bot') return 'bot';
+  return 'action';
 }
 
 export function assignCreatorHidCodes(

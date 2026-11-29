@@ -8108,9 +8108,10 @@
           "slotAria": "AG{{slot}} 開啟最近第 {{position}} 個任務",
           "role": {
             "label": "按鍵用途",
-            "description": "任務鍵用來切換任務，並用燈光顯示狀態。動作鍵用來執行快捷操作，還可以更換鍵帽。",
+            "description": "任務鍵用來切換任務，並用燈光顯示狀態；動作鍵用來執行快捷操作並可更換鍵帽；喚起夥伴直接開啟對應夥伴的主對話。",
             "task": "任務鍵",
-            "action": "動作鍵"
+            "action": "動作鍵",
+            "bot": "喚起夥伴"
           },
           "taskHint": "建議使用透明鍵帽，任務狀態會以不同顏色的燈效顯示。"
         },
@@ -8159,14 +8160,17 @@
         },
         "actions": {
           "choose": "選擇動作",
-          "openBot": "開啟夥伴對話",
+          "openBot": "喚起夥伴",
           "botUnavailable": "夥伴無法使用",
           "none": "無動作",
           "tasks": "任務",
           "commands": "命令",
           "keycaps": "鍵帽",
           "skills": "技能",
-          "voice": "語音輸入"
+          "voice": "語音輸入",
+          "openBotDescription": "按下這顆按鍵，直接開啟所選夥伴的主對話。",
+          "chooseBot": "選擇夥伴",
+          "botNone": "未選擇"
         },
         "layout": {
           "editor": {
@@ -8180,7 +8184,7 @@
             "assignedShortcut": "已分配動作",
             "selectKeycap": "選擇鍵帽 {{keycap}}",
             "keyTitle": "編輯按鍵",
-            "keyDescription": "任務鍵開啟任務並顯示狀態燈；動作鍵執行快捷操作，並可以選擇鍵帽。",
+            "keyDescription": "任務鍵開啟任務並顯示狀態燈；動作鍵執行快捷操作並可選擇鍵帽；喚起夥伴直接開啟對應夥伴的主對話。",
             "blank": "空白"
           },
           "keyboard": {

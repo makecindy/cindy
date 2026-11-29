@@ -437,18 +437,28 @@ describe('WorkLouderCodexSettings', () => {
     });
   });
 
-  // Unit, the real picker. Existing action tests do not cover the stable-ID
-  // assignment or the retained selection after a roster rename and removal.
-  it('binds a buddy by ID, reads their new name, and allows unbinding an unavailable buddy', async () => {
-    mocks.agentSource = 'custom';
+  // Unit, the real key editor. Verifies switching a key's role directly to "Open buddy"
+  // without changing task order, binding by stable ID, rename update, unavailable state, and unbinding.
+  it('switches a key to the Open buddy role directly, updates on rename, and unbinds an unavailable buddy', async () => {
     mocks.profiles = [{ id: 'bot_stable', name: 'Sample Buddy', enabled: true }];
     const { rerender } = render(<WorkLouderCodexSettings onBack={vi.fn()} />);
+
+    // Default agentSource is sidebar — no need to switch to custom.
     fireEvent.click(screen.getByRole('button', { name: /AG02/ }));
-    const selectName = 'settings.shortcuts.workLouderCodex.actions.choose';
+    fireEvent.click(
+      screen.getByRole('radio', {
+        name: 'settings.shortcuts.workLouderCodex.agentKeys.role.bot',
+      }),
+    );
+
+    const selectName = 'settings.shortcuts.workLouderCodex.actions.chooseBot';
     await chooseSelectOption(selectName, 'Sample Buddy');
-    const assignment = { type: 'bot', botId: 'bot_stable' } as const;
-    mocks.customAgentKeys = [null, null, assignment, null, null, null];
-    expect(mocks.setSettings).toHaveBeenLastCalledWith({ customAgentKeys: mocks.customAgentKeys });
+    const lastPatch = mocks.setSettings.mock.calls.at(-1)?.[0] as {
+      layout?: ReturnType<typeof createWorkLouderCodexDefaultSettings>['layout'];
+    };
+    expect(lastPatch?.layout?.taskKeys).not.toContain('AG02');
+    expect(lastPatch?.layout?.slots.AG02?.action).toEqual({ type: 'bot', botId: 'bot_stable' });
+    mocks.layout = lastPatch.layout!;
 
     const selected = () => screen.getByRole('combobox', { name: selectName }).textContent;
     mocks.profiles = [{ ...mocks.profiles[0]!, name: 'Renamed Buddy' }];
@@ -458,10 +468,11 @@ describe('WorkLouderCodexSettings', () => {
     mocks.profiles = [];
     rerender(<WorkLouderCodexSettings onBack={vi.fn()} />);
     expect(selected()).toContain('settings.shortcuts.workLouderCodex.actions.botUnavailable');
-    await chooseSelectOption(selectName, 'settings.shortcuts.workLouderCodex.agentKeys.newTask');
-    expect(mocks.setSettings).toHaveBeenLastCalledWith({
-      customAgentKeys: [null, null, null, null, null, null],
-    });
+    await chooseSelectOption(selectName, 'settings.shortcuts.workLouderCodex.actions.botNone');
+    const unboundPatch = mocks.setSettings.mock.calls.at(-1)?.[0] as {
+      layout?: ReturnType<typeof createWorkLouderCodexDefaultSettings>['layout'];
+    };
+    expect(unboundPatch?.layout?.slots.AG02?.action).toBeNull();
   });
 
   it('opens the analog stick and encoder editors from the board', async () => {

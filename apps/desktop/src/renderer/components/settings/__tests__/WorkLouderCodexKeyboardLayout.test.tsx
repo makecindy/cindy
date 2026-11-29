@@ -245,6 +245,27 @@ describe('WorkLouderCodexKeyboardLayout — Creator Micro 2', () => {
     expect(screen.queryByRole('button', { name: /^FAST/ })).toBeNull();
   });
 
+  // Unit, the board renderer. Adjacent tests cover task and command keys; a buddy key
+  // removed from taskKeys must keep the translucent agent cap + dot style instead of a dark keycap.
+  it('draws an Open buddy key with the translucent dot cap style and no lettering', () => {
+    const settings = createWorkLouderCodexDefaultSettings();
+    settings.layout.taskKeys = ['AG05'];
+    settings.layout.slots.AG00 = { keycapId: 'EMPT1', action: { type: 'bot', botId: 'bot_1' } };
+    const { container } = render(
+      <WorkLouderCodexKeyboardLayout
+        layout={settings.layout}
+        agentSlots={agentSlots(['最近任务'])}
+        labels={LABELS}
+        onEditKeycap={vi.fn()}
+      />,
+    );
+
+    const key = screen.getByRole('button', { name: /^AG00/ });
+    expect(key.className).toContain('bg-[var(--wl-agent-cap)]');
+    expect(key.querySelector('svg')).toBeNull();
+    expect(container.textContent).toBe('');
+  });
+
   it('draws a promoted command key as a task slot and a demoted agent key as a blank cap', () => {
     const settings = createWorkLouderCodexDefaultSettings('creator-micro-2');
     settings.layout.taskKeys = ['ACT06', 'AG01', 'AG02', 'AG03', 'AG04', 'AG05'];

@@ -8223,9 +8223,10 @@
           "slotAria": "AG{{slot}} abre la tarea reciente {{position}}",
           "role": {
             "label": "Función de la tecla",
-            "description": "Una tecla de tarea cambia de tarea y muestra su estado con iluminación. Una tecla de acción ejecuta un atajo y puede llevar una cubierta.",
+            "description": "Una tecla de tarea cambia de tarea y muestra su estado con iluminación. Una tecla de acción ejecuta un atajo y puede llevar una cubierta. Abrir amigo abre la conversación principal de un amigo.",
             "task": "Tecla de tarea",
-            "action": "Tecla de acción"
+            "action": "Tecla de acción",
+            "bot": "Abrir amigo"
           },
           "taskHint": "Se recomienda una cubierta transparente para mostrar el estado de la tarea en distintos colores."
         },
@@ -8274,14 +8275,17 @@
         },
         "actions": {
           "choose": "Elige una acción",
-          "openBot": "Abrir chat con un amigo",
+          "openBot": "Abrir amigo",
           "botUnavailable": "Amigo no disponible",
           "none": "Sin acción",
           "tasks": "Tareas",
           "commands": "Comandos",
           "keycaps": "Cubiertas de teclas",
           "skills": "Habilidades",
-          "voice": "Entrada de voz"
+          "voice": "Entrada de voz",
+          "openBotDescription": "Pulsa esta tecla para abrir directamente la conversación principal del amigo seleccionado.",
+          "chooseBot": "Elegir amigo",
+          "botNone": "Sin selección"
         },
         "layout": {
           "editor": {
@@ -8295,7 +8299,7 @@
             "assignedShortcut": "Acción asignada",
             "selectKeycap": "Seleccionar cubierta {{keycap}}",
             "keyTitle": "Editar tecla",
-            "keyDescription": "Las teclas de tarea abren tareas y muestran luces de estado. Las teclas de acción ejecutan atajos y pueden usar una cubierta.",
+            "keyDescription": "Las teclas de tarea abren tareas y muestran luces de estado. Las teclas de acción ejecutan atajos y pueden usar una cubierta. Abrir amigo abre la conversación principal de un amigo.",
             "blank": "En blanco"
           },
           "keyboard": {
