@@ -1302,6 +1302,14 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
       expect(await harness.storage.claimDueFire('sch-claim', due + 1)).toBeNull();
       expect((await harness.storage.get('sch-claim'))?.nextFireAt).toBe(due);
 
+      // An execution edit retains the slot but invalidates the Host's prior capability check.
+      const beforeEdit = await harness.storage.get('sch-claim');
+      await harness.storage.update('sch-claim', {
+        preRunHook: { command: 'exit 1' }, updatedAt: beforeEdit!.updatedAt + 1,
+      });
+      expect(await harness.storage.claimDueFire('sch-claim', due, beforeEdit!.updatedAt)).toBeNull();
+      expect((await harness.storage.get('sch-claim'))?.nextFireAt).toBe(due);
+
       // 期望值精确匹配 → 赢,next_fire_at 被置空
       const claimed = await harness.storage.claimDueFire('sch-claim', due);
       expect(claimed?.id).toBe('sch-claim');

@@ -28,6 +28,7 @@ import { AgentNetSessionLinks, agentNetSessionLane, routeSessionPeers, type Peer
 import { HOST_CONTRACT_CHANNELS } from '@cindy/maker-shared/host-channel-contract';
 import type { TaskTagRequest } from '@cindy/maker-shared';
 import { createInboundDispatch, type InboundDispatchPorts } from '../../desktop/src/main/device-link/dispatch.js';
+import type { createScheduleOperations } from '../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
 import { createInvokeRegistry } from '../../desktop/src/main/device-link/invokeRegistryCore.js';
 import { RemoteResourceRegistry, RemoteResourceRegistryError, type RemoteResourceProvider } from '../../desktop/src/main/device-link/remoteResourceRegistry.js';
 import { toLegacyUsdModelPricing } from '../../desktop/src/main/maker-ipc/usageHandlers.js';
@@ -191,6 +192,7 @@ export interface HostDeviceLinkPorts {
   canRegister(): boolean;
   refreshToken?(): Promise<void>;
   invoke(path: string, body?: any, context?: { caller: string }): Promise<ServiceResult>;
+  schedules?: ReturnType<typeof createScheduleOperations>;
   readMachineStatus?(): Promise<MachineStatus>;
   releaseAuthCaller?(caller: string): void;
   isBusyForProjectArchive(sessionId: string): boolean;
@@ -428,6 +430,20 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     const held = deps.profileHold?.();
     if (held) throw holdError(held);
   };
+  if (deps.schedules) {
+    for (const [channel, handler] of Object.entries(deps.schedules)) {
+      registry.register(channel, async args => {
+        const source = getDeviceLinkInvokeContext();
+        if (!source || source.sharedTask || isScopedPeer(source.controllerDeviceId))
+          throwIpcError('PERMISSION_DENIED', 'An authorized device link is required');
+        assertCurrent();
+        refuseWhileHeld();
+        const result = await Reflect.apply(handler, undefined, args);
+        assertCurrent();
+        return result;
+      });
+    }
+  }
   // Project-directory browsing uses the same pure helpers as the desktop. The Device Link
   // allowlist admits these channels only for same-account controllers, and the paths always
   // refer to this Host's filesystem, never the controller's.
@@ -1370,6 +1386,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       case 'interaction_dismissed': emit(MAKER_PUSH.INTERACTION_DISMISSED, { sessionId: id, requestId: event.requestId,
         reason: event.reason, ...(event.resolvedAs ? { resolvedAs: event.resolvedAs } : {}) }); break;
       case 'input_projection': emit(MAKER_PUSH.INPUT_PROJECTION, event.projection); break;
+      case 'schedule_event': emit(MAKER_PUSH.SCHEDULE_EVENT, event.event); break;
       case 'message_created':
         // Existing user rows can consume a pending reply's position on older controllers.
         if (event[MESSAGE_METADATA_REFRESH] !== true) {

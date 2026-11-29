@@ -1,4 +1,4 @@
-import { imText } from './imText';
+import { imText } from './imText.desktop';
 import { describePermissionAction } from '@cindy/maker-shared/interaction';
 import {
   AUTO_REVIEW_UNAVAILABLE_PROMPT_TEXT,
