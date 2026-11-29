@@ -87,6 +87,7 @@ import { registerNewMakerWorktreeBranchPreferenceHandler } from '../../desktop/s
 import { registerPrecreatedWorktreeDiscardHandler } from '../../desktop/src/main/maker-ipc/precreatedWorktreeDiscardHandler.js';
 import type { IpcHandlerRegistry } from '../../desktop/src/main/maker-ipc/ipcHandlerRegistry.js';
 import { registerSessionHandoffHandlers } from '../../desktop/src/main/maker-ipc/sessionHandoffCore.js';
+import { verifyTaskActionReceiptRemotely } from '../../desktop/src/main/maker-ipc/remoteTaskActionReceipt.js';
 import { createRemoteWorkerModelsHandler, type OrcaRemoteWorkerHost, type OrcaRemoteWorkerHostDeps } from '../../desktop/src/main/maker-ipc/orcaRemoteWorkerHost.js';
 import type { HostRemoteWorkerRequest } from './agent/orca-remote-worker.js';
 import type { DeviceLinkDeviceView } from '../../desktop/src/shared/deviceLinkIpc.js';
@@ -755,7 +756,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           }
         };
       },
-      validate: async (peer, input, assertAccess) => {
+      validate: (peer, input, assertAccess, explainSourceControlDisabled) => {
         const assertValidationAccess = () => {
           assertAccess?.();
           // Releasing an existing receipt changes no task data on this computer.
@@ -763,14 +764,15 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           if (!input.release) refuseWhileHeld();
         };
         assertValidationAccess();
-        await openReceiptLink(peer);
-        const args = [{ action: 'validate-task-action', ...input }];
-        const response = await client.invoke(peer, { channel: DL_SESSION_HANDOFF_CHANNEL, args },
-          resolveRemoteInvokeTimeoutMs(DL_SESSION_HANDOFF_CHANNEL, args, 'desktop'),
-          { preSend: assertValidationAccess, background: true });
-        assertValidationAccess();
-        const result = response.ok ? response.result as { valid?: unknown; released?: unknown } | null : null;
-        return result?.valid === true && (!input.release || result.released === true);
+        return verifyTaskActionReceiptRemotely(async () => {
+          await openReceiptLink(peer);
+          const args = [{ action: 'validate-task-action', ...input }];
+          const response = await client.invoke(peer, { channel: DL_SESSION_HANDOFF_CHANNEL, args },
+            resolveRemoteInvokeTimeoutMs(DL_SESSION_HANDOFF_CHANNEL, args, 'desktop'),
+            { preSend: assertValidationAccess, background: true });
+          assertValidationAccess();
+          return response;
+        }, input.release, explainSourceControlDisabled);
       },
     });
     const readWorkerModels: NonNullable<OrcaRemoteWorkerHostDeps['readModels']> = async request => {
