@@ -367,6 +367,7 @@ export function createTurnExecutor(deps) {
     void finish(sessionId, turn).then(() => {
       if (deps.isCurrent()) {
         // A failing subscriber must not block the other subscribers or the receipt.
+        // If once subscribers are added, use rawListeners() so their wrappers remove themselves.
         for (const listener of silentStopSettled.listeners('task:' + sessionId)) {
           try {
             listener.call(silentStopSettled, sessionId, reason);
