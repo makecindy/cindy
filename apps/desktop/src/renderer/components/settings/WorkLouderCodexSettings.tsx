@@ -18,12 +18,17 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
-import { Select, type SelectProps } from '@/components/ui/select';
+import { Select } from '@/components/ui/select';
 import { SETTINGS_ROW_LABEL_CLASS, SettingsCard, SettingsPageHeader, SettingsPageScope, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { Switch } from '@/components/ui/switch';
 import { useCodexMicroGuard } from '@/hooks/useCodexMicroGuard';
 import { useWorkLouderCodex } from '@/hooks/useWorkLouderCodex';
 import { useSkillhub } from '@/features/skillhub/hooks/useSkillhub';
+import { useBotProfiles, type BotProfile } from '@/features/bots/botStore';
+import { canBindBotConversation } from '@/features/bots/botNavigation';
+import { withoutShadowedBots } from '@/features/bots/companionCloudPresentation';
+import { useCompanionCloud } from '@/features/bots/companionCloudStore';
+import { WorkLouderCodexActionSelect, workLouderLayoutSearchTarget } from './WorkLouderCodexActionSelect';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import {
   WorkLouderCodexKeyboardLayout,
@@ -49,7 +54,6 @@ import {
   WORKLOUDER_CODEX_AGENT_SOURCES,
   WORKLOUDER_CODEX_ANALOG_DIRECTIONS,
   WORKLOUDER_CODEX_AUTO_DIM_OPTIONS,
-  WORKLOUDER_CODEX_COMMAND_IDS,
   WORKLOUDER_CODEX_COMMAND_SLOTS,
   WORKLOUDER_CODEX_ENCODER_ACTIONS,
   WORKLOUDER_CODEX_ENCODER_MODES,
@@ -73,11 +77,11 @@ import {
   workLouderMicrophoneKeysSeparate,
   isWorkLouderCodexDoubleKeycap,
   isWorkLouderCodexMicrophoneKeycap,
+  isWorkLouderCodexVoiceAssignment,
   type WorkLouderMergeDirection,
   type WorkLouderCodexAction,
   type WorkLouderCodexAgentSource,
   type WorkLouderCodexAutoDim,
-  type WorkLouderCodexCommandId,
   type WorkLouderCodexCommandSlot,
   type WorkLouderCodexConnectionStatus,
   type WorkLouderCodexKeycapId,
@@ -227,6 +231,12 @@ export function WorkLouderCodexSettings({
   const [encoderTurns, setEncoderTurns] = useState(0);
   const [analogStick, setAnalogStick] = useState<{ angle: number; distance: number } | null>(null);
   const settings = state?.settings ?? createWorkLouderCodexDefaultSettings(model);
+  const profiles = useBotProfiles();
+  const companionCloud = useCompanionCloud();
+  const availableBots = useMemo(
+    () => withoutShadowedBots(profiles, companionCloud).filter(canBindBotConversation),
+    [profiles, companionCloud],
+  );
   const enabledSkills = useMemo(
     () => skills.filter((skill) => skill.kind === 'skill' && !skill.parseError),
     [skills],
@@ -465,7 +475,7 @@ export function WorkLouderCodexSettings({
         legend: key,
         name: custom
           ? index >= 0 && index < settings.customAgentKeys.length
-            ? (actionLabel(settings.customAgentKeys[index] ?? null, t, state) ??
+            ? (actionLabel(settings.customAgentKeys[index] ?? null, t, state, availableBots) ??
               t('settings.shortcuts.workLouderCodex.agentKeys.newTask'))
             : slot?.title || t('settings.shortcuts.workLouderCodex.agentKeys.newTask')
           : slot?.title || t('settings.shortcuts.workLouderCodex.agentKeys.newTask'),
@@ -496,7 +506,7 @@ export function WorkLouderCodexSettings({
       : settings.layout.slots[key as WorkLouderCodexCommandSlot];
     const action =
       assignment.action ?? WORKLOUDER_CODEX_KEYCAP_ACTIONS[assignment.keycapId] ?? null;
-    if (isWorkLouderCodexMicrophoneKeycap(assignment.keycapId)) {
+    if (isWorkLouderCodexVoiceAssignment(assignment)) {
       return {
         legend: assignment.keycapId,
         name: t('settings.shortcuts.workLouderCodex.actions.voice'),
@@ -507,7 +517,7 @@ export function WorkLouderCodexSettings({
       return {
         legend: blankKeycapLegend(assignment.keycapId, t),
         name:
-          actionLabel(action, t, state) ??
+          actionLabel(action, t, state, availableBots) ??
           t('settings.shortcuts.workLouderCodex.commandKeys.builtIn'),
         description:
           action.type === 'command'
@@ -599,7 +609,10 @@ export function WorkLouderCodexSettings({
             />
           </SettingsCard>
 
-          <SettingsCard className="flex flex-col gap-3 p-4">
+          <SettingsCard
+            id={workLouderLayoutSearchTarget}
+            className="flex flex-col gap-3 p-4"
+          >
             <div className="flex items-start justify-between gap-3">
               <div className="flex min-w-0 flex-col gap-1">
                 <h3 className={SETTINGS_ROW_LABEL_CLASS}>
@@ -740,12 +753,13 @@ export function WorkLouderCodexSettings({
                 title={t('settings.shortcuts.workLouderCodex.layout.editor.assignedShortcut')}
                 hint={t('settings.shortcuts.workLouderCodex.commandKeys.builtInDescription')}
                 trailing={
-                  <ActionSelect
+                  <WorkLouderCodexActionSelect
                     action={editingAction}
                     state={state}
                     skills={enabledSkills}
                     disabled={!state || saving || !editingSlot}
                     allowVoice
+                    availableBots={availableBots}
                     emptyLabel={t('settings.shortcuts.workLouderCodex.commandKeys.builtIn')}
                     onChange={setEditingAction}
                   />
@@ -824,7 +838,7 @@ export function WorkLouderCodexSettings({
                           'settings.shortcuts.workLouderCodex.agentKeys.customDescription',
                         )}
                         trailing={
-                          <ActionSelect
+                          <WorkLouderCodexActionSelect
                             action={settings.customAgentKeys[editingTaskIndex] ?? null}
                             state={state}
                             skills={enabledSkills}
@@ -832,6 +846,7 @@ export function WorkLouderCodexSettings({
                             emptyLabel={t('settings.shortcuts.workLouderCodex.agentKeys.newTask')}
                             allowTasks
                             allowKeycaps
+                            availableBots={availableBots}
                             onChange={(action) => {
                               if (
                                 editingTaskIndex < 0 ||
@@ -871,7 +886,7 @@ export function WorkLouderCodexSettings({
                   title={t(`settings.shortcuts.workLouderCodex.analog.directions.${direction}`)}
                   hint={t('settings.shortcuts.workLouderCodex.analog.description')}
                   trailing={
-                    <ActionSelect
+                    <WorkLouderCodexActionSelect
                       action={settings.layout.analogStick[direction]}
                       state={state}
                       skills={enabledSkills}
@@ -931,7 +946,7 @@ export function WorkLouderCodexSettings({
                     title={t(`settings.shortcuts.workLouderCodex.encoder.gestures.${gesture}`)}
                     hint={t('settings.shortcuts.workLouderCodex.encoder.customDescription')}
                     trailing={
-                      <ActionSelect
+                      <WorkLouderCodexActionSelect
                         action={settings.layout.encoder[gesture]}
                         state={state}
                         skills={enabledSkills}
@@ -1157,92 +1172,6 @@ function KeyMergeControls({
   );
 }
 
-function ActionSelect({
-  action,
-  state,
-  skills,
-  disabled,
-  emptyLabel,
-  allowTasks = false,
-  allowKeycaps = false,
-  allowVoice = false,
-  onChange,
-  className,
-}: {
-  action: WorkLouderCodexAction | null;
-  state: WorkLouderCodexState | null;
-  skills: SkillhubSkill[];
-  disabled: boolean;
-  emptyLabel: string;
-  allowTasks?: boolean;
-  allowKeycaps?: boolean;
-  /** Only physical keys can hold-to-talk; stick, encoder, and task editors omit it. */
-  allowVoice?: boolean;
-  onChange(action: WorkLouderCodexAction | null): void;
-  className?: string;
-}) {
-  const { t } = useTranslation();
-  const groups: NonNullable<SelectProps['groups']>[number][] = [
-    {
-      options: [
-        { value: 'none', label: emptyLabel },
-        // Hold-to-talk voice on a physical key — how blank-cap boards bind it.
-        ...(allowVoice
-          ? [{ value: 'voice', label: t('settings.shortcuts.workLouderCodex.actions.voice') }]
-          : []),
-      ],
-    },
-  ];
-  if (allowTasks && state && state.taskOptions.length > 0) {
-    groups.push({
-      label: t('settings.shortcuts.workLouderCodex.actions.tasks'),
-      options: state.taskOptions.map((task) => ({
-        value: `task:${task.id}`,
-        label: task.title || t('ccAgent.common.unnamedSession'),
-      })),
-    });
-  }
-  groups.push({
-    label: t('settings.shortcuts.workLouderCodex.actions.commands'),
-    options: WORKLOUDER_CODEX_COMMAND_IDS.map((commandId) => ({
-      value: `command:${commandId}`,
-      label: workLouderCodexCommandName(t, commandId),
-    })),
-  });
-  if (allowKeycaps) {
-    groups.push({
-      label: t('settings.shortcuts.workLouderCodex.actions.keycaps'),
-      options: WORKLOUDER_CODEX_KEYCAP_IDS.filter(
-        (keycapId) => WORKLOUDER_CODEX_KEYCAP_ACTIONS[keycapId],
-      ).map((keycapId) => ({
-        value: `keycap:${keycapId}`,
-        label: keycapId,
-      })),
-    });
-  }
-  if (skills.length > 0) {
-    groups.push({
-      label: t('settings.shortcuts.workLouderCodex.actions.skills'),
-      options: skills.map((skill) => ({
-        value: `skill:${skill.id}`,
-        label: skill.name,
-      })),
-    });
-  }
-  return (
-    <Select
-      data-settings-search-action="Choose the action bound to this device input"
-      label={t('settings.shortcuts.workLouderCodex.actions.choose')}
-      value={actionValue(action)}
-      disabled={disabled}
-      onValueChange={(value) => onChange(parseActionValue(value, state, skills))}
-      width="sm"
-      className={className}
-      groups={groups}
-    />
-  );
-}
-
 function CreatorKeyRoleChoice({
   isTask,
   disabled,
@@ -1434,15 +1363,16 @@ function workLouderCodexSettingsMatchRestoreDefaults(
  */
 function actionLabel(
   action: WorkLouderCodexAction | null,
-  t?: ReturnType<typeof useTranslation>['t'],
-  state?: WorkLouderCodexState | null,
+  t: ReturnType<typeof useTranslation>['t'],
+  state: WorkLouderCodexState | null,
+  availableBots: readonly BotProfile[],
 ): string | null {
   if (!action) return null;
   switch (action.type) {
     case 'command':
-      return t ? workLouderCodexCommandName(t, action.commandId) : action.commandId;
+      return workLouderCodexCommandName(t, action.commandId);
     case 'voice':
-      return t ? t('settings.shortcuts.workLouderCodex.actions.voice') : 'voice';
+      return t('settings.shortcuts.workLouderCodex.actions.voice');
     case 'skill':
       return action.name;
     case 'keycap':
@@ -1452,74 +1382,13 @@ function actionLabel(
     case 'external-url':
       return action.url;
     case 'bot':
-      return t?.('settings.shortcuts.workLouderCodex.actions.botUnavailable') ?? null;
+      return availableBots.find((bot) => bot.id === action.botId)?.name
+        ?? t('settings.shortcuts.workLouderCodex.actions.botUnavailable');
     case 'task':
       return (
         state?.taskOptions.find((task) => task.id === action.sessionId)?.title ?? action.sessionId
       );
   }
-}
-
-function actionValue(action: WorkLouderCodexAction | null): string {
-  if (!action) return 'none';
-  switch (action.type) {
-    case 'command':
-      return `command:${action.commandId}`;
-    case 'voice':
-      return 'voice';
-    case 'bot':
-      return 'bot:' + action.botId;
-    case 'task':
-      return `task:${action.sessionId}`;
-    case 'keycap':
-      return `keycap:${action.keycapId}`;
-    case 'skill':
-      return `skill:${action.skillId}`;
-    case 'composer-text':
-      return `text:${action.text}`;
-    case 'external-url':
-      return `url:${action.url}`;
-  }
-}
-
-function parseActionValue(
-  value: string,
-  state: WorkLouderCodexState | null,
-  skills: SkillhubSkill[],
-): WorkLouderCodexAction | null {
-  if (value === 'none') return null;
-  if (value === 'voice') return { type: 'voice' };
-  if (value.startsWith('command:')) {
-    return { type: 'command', commandId: value.slice(8) as WorkLouderCodexCommandId };
-  }
-  if (value.startsWith('task:')) {
-    const sessionId = value.slice(5);
-    return state?.taskOptions.some((task) => task.id === sessionId)
-      ? { type: 'task', sessionId }
-      : null;
-  }
-  if (value.startsWith('keycap:')) {
-    return { type: 'keycap', keycapId: value.slice(7) as WorkLouderCodexKeycapId };
-  }
-  if (value.startsWith('skill:')) {
-    const skillId = value.slice(6);
-    const skill = skills.find((item) => item.id === skillId);
-    return skill ? { type: 'skill', skillId, name: skill.name } : null;
-  }
-  if (value.startsWith('text:')) {
-    return { type: 'composer-text', text: value.slice(5) };
-  }
-  if (value.startsWith('url:')) {
-    const url = value.slice(4);
-    try {
-      const parsed = new URL(url);
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-    } catch {
-      return null;
-    }
-    return { type: 'external-url', url };
-  }
-  return null;
 }
 
 export type { WorkLouderCodexSettingsPatch };

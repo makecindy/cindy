@@ -8202,6 +8202,7 @@
         },
         "actions": {
           "choose": "Aktion wählen",
+          "openBot": "Chat mit Freund öffnen",
           "botUnavailable": "Freund nicht verfügbar",
           "none": "Keine Aktion",
           "tasks": "Aufgaben",

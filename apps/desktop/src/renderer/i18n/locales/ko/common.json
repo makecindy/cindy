@@ -8159,6 +8159,7 @@
         },
         "actions": {
           "choose": "동작 선택",
+          "openBot": "동반자 대화 열기",
           "botUnavailable": "동반자를 사용할 수 없음",
           "none": "동작 없음",
           "tasks": "작업",

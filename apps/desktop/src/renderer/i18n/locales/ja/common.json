@@ -8159,6 +8159,7 @@
         },
         "actions": {
           "choose": "アクションを選択",
+          "openBot": "仲間との会話を開く",
           "botUnavailable": "仲間を利用できません",
           "none": "アクションなし",
           "tasks": "タスク",

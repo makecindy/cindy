@@ -8202,6 +8202,7 @@
         },
         "actions": {
           "choose": "Choose an action",
+          "openBot": "Open buddy chat",
           "botUnavailable": "Buddy unavailable",
           "none": "No action",
           "tasks": "Tasks",

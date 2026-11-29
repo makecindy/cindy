@@ -45,6 +45,8 @@ const mocks = vi.hoisted(() => ({
   >,
   /** Which rule the six task keys follow; drives whether they are clickable. */
   agentSource: 'sidebar' as string,
+  customAgentKeys: null as ReturnType<typeof createWorkLouderCodexDefaultSettings>['customAgentKeys'] | null,
+  profiles: [] as { id: string; name: string; enabled: boolean }[],
   layout: null as ReturnType<typeof createWorkLouderCodexDefaultSettings>['layout'] | null,
   deviceEnabled: true,
   connectionStatus: 'connected' as 'connected' | 'error',
@@ -89,6 +91,7 @@ vi.mock('@/hooks/useWorkLouderCodex', () => ({
         deviceEnabled: mocks.deviceEnabled,
         lightingBrightness: 70,
         agentSource: mocks.agentSource,
+        customAgentKeys: mocks.customAgentKeys ?? createWorkLouderCodexDefaultSettings().customAgentKeys,
         layout: mocks.layout ?? createWorkLouderCodexDefaultSettings(mocks.deviceType).layout,
       },
       agentSlots: Array.from({ length: 6 }, (_, slot) => ({
@@ -118,6 +121,10 @@ vi.mock('@/features/skillhub/hooks/useSkillhub', () => ({
   }),
 }));
 
+vi.mock('@/features/bots/botStore', () => ({
+  useBotProfiles: () => mocks.profiles,
+}));
+
 import { WorkLouderCodexEntry, WorkLouderCodexSettings } from '../WorkLouderCodexSettings';
 
 async function chooseSelectOption(
@@ -135,6 +142,8 @@ describe('WorkLouderCodexSettings', () => {
     vi.clearAllMocks();
     Element.prototype.scrollIntoView = vi.fn();
     mocks.agentSource = 'sidebar';
+    mocks.customAgentKeys = null;
+    mocks.profiles = [];
     mocks.layout = createWorkLouderCodexDefaultSettings().layout;
     mocks.guardStatus = 'disabled';
     mocks.translate = null;
@@ -425,6 +434,33 @@ describe('WorkLouderCodexSettings', () => {
 
     expect(mocks.setSettings).toHaveBeenCalledWith({
       customAgentKeys: [null, null, { type: 'command', commandId: 'newTask' }, null, null, null],
+    });
+  });
+
+  // Unit, the real picker. Existing action tests do not cover the stable-ID
+  // assignment or the retained selection after a roster rename and removal.
+  it('binds a buddy by ID, reads their new name, and allows unbinding an unavailable buddy', async () => {
+    mocks.agentSource = 'custom';
+    mocks.profiles = [{ id: 'bot_stable', name: 'Sample Buddy', enabled: true }];
+    const { rerender } = render(<WorkLouderCodexSettings onBack={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: /AG02/ }));
+    const selectName = 'settings.shortcuts.workLouderCodex.actions.choose';
+    await chooseSelectOption(selectName, 'Sample Buddy');
+    const assignment = { type: 'bot', botId: 'bot_stable' } as const;
+    mocks.customAgentKeys = [null, null, assignment, null, null, null];
+    expect(mocks.setSettings).toHaveBeenLastCalledWith({ customAgentKeys: mocks.customAgentKeys });
+
+    const selected = () => screen.getByRole('combobox', { name: selectName }).textContent;
+    mocks.profiles = [{ ...mocks.profiles[0]!, name: 'Renamed Buddy' }];
+    rerender(<WorkLouderCodexSettings onBack={vi.fn()} />);
+    expect(selected()).toContain('Renamed Buddy');
+
+    mocks.profiles = [];
+    rerender(<WorkLouderCodexSettings onBack={vi.fn()} />);
+    expect(selected()).toContain('settings.shortcuts.workLouderCodex.actions.botUnavailable');
+    await chooseSelectOption(selectName, 'settings.shortcuts.workLouderCodex.agentKeys.newTask');
+    expect(mocks.setSettings).toHaveBeenLastCalledWith({
+      customAgentKeys: [null, null, null, null, null, null],
     });
   });
 

@@ -8153,6 +8153,7 @@
         },
         "actions": {
           "choose": "选择动作",
+          "openBot": "打开伙伴对话",
           "botUnavailable": "伙伴不可用",
           "none": "无动作",
           "tasks": "任务",

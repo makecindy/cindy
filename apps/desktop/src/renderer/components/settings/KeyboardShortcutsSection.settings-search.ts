@@ -14,6 +14,14 @@ export const keyboardShortcutsSettings = defineSettings({
     titleKey: TAB_LABEL_KEY['shortcuts'],
     sectionKey: 'settings.sections.shortcuts',
   },
+  workLouderBotBinding: {
+    id: 'settings.shortcuts.workLouderCodex.actions.openBot',
+    tab: 'shortcuts',
+    targetId: 'settings-search-work-louder-layout',
+    fallbackTargetId: 'settings-search-settings-shortcuts-accessories-title',
+    titleKey: 'settings.shortcuts.workLouderCodex.actions.openBot',
+    sectionKey: 'settings.tabs.shortcuts',
+  },
   shortcutsAccessoriesTitle: {
     id: 'settings.shortcuts.accessories.title',
     fallbackTargetId: 'settings-panel-shortcuts',
