@@ -114,6 +114,55 @@ function safeStorage(): Storage | null {
   return null;
 }
 
+const SIDEBAR_CONTENT_FILTER_KEY_FRAGMENTS = [
+  PROJECTS_KEY,
+  CREATORS_KEY,
+  VENDOR_KEY,
+  LAST_ACTIVITY_KEY,
+  'cc-agent.sidebar.filter.hideAutomations',
+  'cc-agent.sidebar.filter.inbox.hideAutomations',
+  'cc-agent.sidebar.filter.hideTaskCreated',
+  'cc-agent.sidebar.filter.inbox.hideTaskCreated',
+] as const;
+
+let sidebarFilterChangeVersion = 0;
+let sidebarFilterStorageBound = false;
+const sidebarFilterChangeListeners = new Set<() => void>();
+
+function notifySidebarFilterChange(): void {
+  sidebarFilterChangeVersion += 1;
+  for (const listener of sidebarFilterChangeListeners) {
+    listener();
+  }
+}
+
+/**
+ * Subscribe to same-window and cross-window sidebar content-filter changes
+ * (projects, creators, vendor, lastActivity, hideAutomations, hideTaskCreated).
+ */
+export function subscribeSidebarFilterChanges(listener: () => void): () => void {
+  sidebarFilterChangeListeners.add(listener);
+  if (!sidebarFilterStorageBound && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    sidebarFilterStorageBound = true;
+    window.addEventListener('storage', (event) => {
+      if (
+        event.key !== null
+        && !SIDEBAR_CONTENT_FILTER_KEY_FRAGMENTS.some((fragment) => event.key!.includes(fragment))
+      ) {
+        return;
+      }
+      notifySidebarFilterChange();
+    });
+  }
+  return () => {
+    sidebarFilterChangeListeners.delete(listener);
+  };
+}
+
+export function getSidebarFilterChangeSnapshot(): number {
+  return sidebarFilterChangeVersion;
+}
+
 /* ============================== load ============================== */
 
 /**
@@ -176,6 +225,7 @@ export function loadCreators(ownerId: string | null, mode: TaskListMode = 'tasks
 
 export function persistCreators(value: FilterCreators, ownerId: string | null, mode: TaskListMode = 'tasks'): void {
   writeSidebarOwnerStorage(sidebarModeKey(CREATORS_KEY, mode), ownerId, JSON.stringify(value));
+  notifySidebarFilterChange();
 }
 
 /** Canonicalize both per-device and older cloud-companion selections after discovery. */
@@ -212,6 +262,7 @@ export function persistProjects(p: FilterProjects, ownerId: string | null, mode:
   if (!writeSidebarOwnerStorage(sidebarModeKey(PROJECTS_KEY, mode), ownerId, JSON.stringify(p))) {
     log.warn('[useSidebarFilter] failed to persist projects');
   }
+  notifySidebarFilterChange();
 }
 
 /* ============================== reducers ============================== */
@@ -363,6 +414,7 @@ export function persistVendor(v: FilterVendor, mode: TaskListMode = 'tasks'): vo
     v === 'all' ? 'all' : v.length === 1 && BUILTIN_HARNESS_KEY_SET.has(v[0]) ? v[0] : JSON.stringify(v);
   try {
     storage.setItem(sidebarModeKey(VENDOR_KEY, mode), value);
+    notifySidebarFilterChange();
   } catch (err) {
     log.warn('[useSidebarFilter] failed to persist vendor:', err);
   }
@@ -512,6 +564,7 @@ export function persistHideAutomations(hide: boolean, mode: TaskListMode): void 
   try {
     if (hide) safeStorage()?.setItem(HIDE_AUTOMATIONS_KEYS[mode], 'true');
     else safeStorage()?.removeItem(HIDE_AUTOMATIONS_KEYS[mode]);
+    notifySidebarFilterChange();
   } catch (err) {
     log.warn('[useSidebarFilter] failed to persist inbox automation filter:', err);
   }
@@ -530,6 +583,7 @@ export function persistHideTaskCreated(hide: boolean, mode: TaskListMode): void 
   try {
     if (hide) safeStorage()?.setItem(HIDE_TASK_CREATED_KEYS[mode], 'true');
     else safeStorage()?.removeItem(HIDE_TASK_CREATED_KEYS[mode]);
+    notifySidebarFilterChange();
   } catch (err) {
     log.warn('[useSidebarFilter] failed to persist task-created filter:', err);
   }
@@ -694,6 +748,7 @@ export function persistLastActivity(lastActivity: FilterLastActivity, mode: Task
   if (!storage) return;
   try {
     storage.setItem(sidebarModeKey(LAST_ACTIVITY_KEY, mode), lastActivity);
+    notifySidebarFilterChange();
   } catch (err) {
     log.warn('[useSidebarFilter] failed to persist lastActivity:', err);
   }

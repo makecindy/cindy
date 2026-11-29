@@ -460,6 +460,18 @@ export class AcpAgent extends BaseAgent {
           ...(!reviewMode && !hosted && opts.sessionId && this.deps.turnChangeCapture
             ? { captureSessionId: opts.sessionId, turnChangeCapture: this.deps.turnChangeCapture }
             : {}),
+          ...(opts.sessionId ? { cindySessionId: opts.sessionId } : {}),
+          ...(opts.providerId !== undefined ? { providerId: opts.providerId } : {}),
+          ...(hosted?.workingDir ? { deviceHostedWorkingDir: hosted.workingDir } : {}),
+          ...(this.deps.reviewAutoPermissionAction
+            ? { reviewAutoPermissionAction: this.deps.reviewAutoPermissionAction }
+            : {}),
+          ...(this.deps.getMcpToolApprovalPolicy
+            ? { getMcpToolApprovalPolicy: this.deps.getMcpToolApprovalPolicy }
+            : {}),
+          ...(this.deps.getMcpToolApprovalEvidence
+            ? { getMcpToolApprovalEvidence: this.deps.getMcpToolApprovalEvidence }
+            : {}),
           ...(personalSystemPrompt ? { personalSystemPrompt } : {}),
           briefing,
           bindOrcaDiscoveryBriefing: !reviewMode && !hosted && !opts.botRuntimeProfile && !opts[LOCAL_AGENT_CLIENT] &&

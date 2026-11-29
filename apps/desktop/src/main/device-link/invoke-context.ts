@@ -48,6 +48,8 @@ export interface DeviceLinkInvokeContext {
   controllerName?: string;
   /** Captured before asynchronous dispatch checks; cannot mutate a replacement subscription. */
   historyView?: ReturnType<typeof subscriptions.prepareHistoryView>;
+  /** In-process check captured by the Worker input handler before async queue preparation. */
+  assertWorkerAssignmentAccess?: () => void;
 }
 
 const storage = new AsyncLocalStorage<DeviceLinkInvokeContext>();

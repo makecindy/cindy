@@ -38,6 +38,8 @@ export default {
     loading: { about: 'First read still pending: a static placeholder in the collapsed summary line instead of a spinner' },
     'plugin-engine': { about: 'A plugin engine provider: identity, plan and usage the plugin reports, with the same account controls' },
     'plugin-engine-narrow': { about: 'Plugin engine accounts at 320-pixel content width', viewport: { width: 320, height: 850 } },
+    'plugin-engine-verification': { about: 'An added plugin engine account the provider wants verified in a browser: the step and its button' },
+    'plugin-engine-verification-narrow': { about: 'The verification step at 320-pixel content width', viewport: { width: 320, height: 850 } },
     'plugin-engine-sign-in': { about: 'Adding a plugin engine account: choose the sign-in method and type the key in Cindy' },
   },
   async check(page, ui) {
@@ -77,6 +79,12 @@ export default {
     if (ui.case.startsWith('plugin-engine')) {
       const rows = page.getByTestId('subscription-account');
       await rows.nth(0).getByText('me@z.ai', { exact: true }).waitFor();
+      if (ui.case.startsWith('plugin-engine-verification')) {
+        await rows.nth(1).getByText(await ui.t('subscriptionAccounts.verificationRequiredStatus'), { exact: true }).waitFor();
+        await rows.nth(1).getByRole('button', { name: await ui.t('subscriptionAccounts.verifyAccountAria', { name: 'new.account@example.com' }) }).waitFor();
+        await ui.capture('accounts');
+        return;
+      }
       await rows.nth(1).getByText('BigModel API Key ····a1b2', { exact: true }).waitFor();
       await rows.nth(0).getByText('GLM Coding Plan Pro', { exact: true }).waitFor();
       assert.equal(await page.getByRole('switch').count(), 2);

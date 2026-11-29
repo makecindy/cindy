@@ -241,10 +241,11 @@ it('reports the pause of a stopped ordinary task in its registered digest', asyn
   const send = vi.fn(async () => { throw new Error('Unexpected synthetic dispatch'); });
   const save = vi.fn();
   const load = vi.fn(async () => []);
+  const abortSession = async () => { running = false; };
   const coordinator = new AgentInputCoordinator({
     sendToAgent: send,
     steerToAgent: async () => {},
-    abortSession: async () => { running = false; },
+    abortSession,
     isTurnRunning: () => running,
     hasPendingInteraction: () => false,
     getAgentKind: () => 'codex',
@@ -306,15 +307,74 @@ it('reports the pause of a stopped ordinary task in its registered digest', asyn
   });
   const duringTurn = await readDigestWithProjection('running', 1, false);
 
-  await createInputStopHarness(coordinator, { remote: false })(sessionId, { keepQueue: true, pauseQueue: true });
+  const stop = createInputStopHarness({ coordinator, abortSession }, { remote: false });
+  await stop(sessionId, { keepQueue: true, pauseQueue: true });
   const stopped = await readDigestWithProjection('finished', 1, true);
   coordinator.resume(sessionId);
   const resumed = await readDigestWithProjection('finished', 1, false);
-  await createInputStopHarness(coordinator, { remote: false })(sessionId);
+  await stop(sessionId);
   const empty = await readDigestWithProjection('finished', 0, false);
   expect({ duringTurn, stopped, resumed, empty }).toEqual({
     duringTurn: false, stopped: true, resumed: false, empty: false,
   });
+});
+
+// 测试价值
+// - 生产入口与可观察结果：createDesktopTaskDigestDeps 的跨电脑读路径通过既有 local-db:sessions:get 与
+//   maker:input:get-projection 回填 runtime_generation、queued_count 与 queue_paused；队列投影失败时不拖垮摘要。
+// - Bug／规则依据：docs/product-rules/agent-user-parity.md（跨电脑任务摘要闭环 set_session_runtime）。
+// - 现有覆盖缺口：既有测试仅验证本机 queue_paused 与远端 route，未覆盖远端 runtime_generation 与队列投影容错。
+// - 最小失败输入：远端返回轻量 queuedCount=2 + queuePaused=true，旧端返回完整 pendingQueue，以及投影失败回退 null。
+// - tier：unit（内存 mock，无网络与数据库）。
+it('populates remote runtime_generation, queued_count, and queue_paused via existing read channels with graceful fallback', async () => {
+  const { host, read } = setup();
+  let projectionFails = false;
+  let legacyProjection = false;
+  vi.mocked(host.invokeRemote).mockImplementation(async (_device, channel) => {
+    if (channel === 'local-db:sessions:get') {
+      return { ok: true, result: { ...row, runtimeGeneration: 6 } };
+    }
+    if (channel === 'maker:list-active') {
+      return { ok: true, result: { format: 'active-sessions-v2', sessions: [{ sessionId: 'r-1', isTurnRunning: true }] } };
+    }
+    if (channel === 'maker:input:get-projection') {
+      if (projectionFails) return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'old host' } };
+      return { ok: true, result: legacyProjection
+        ? { pendingQueue: [{ clientId: 'a' }, { clientId: 'b' }], queuePaused: true }
+        : { queuedCount: 2, queuePaused: true } };
+    }
+    return { ok: true, result: [] };
+  });
+
+  expect(await read({ sessionId: 'studio::r-1' })).toMatchObject({
+    ok: true,
+    digest: {
+      session_id: 'studio::r-1',
+      runtime_generation: 6,
+      queued_count: 2,
+      queue_paused: true,
+    },
+  });
+  expect(vi.mocked(host.invokeRemote).mock.calls).toContainEqual([
+    'studio', 'maker:input:get-projection', ['r-1', { summary: true }],
+  ]);
+
+  legacyProjection = true;
+  expect(await read({ sessionId: 'studio::r-1' })).toMatchObject({
+    ok: true, digest: { queued_count: 2, queue_paused: true },
+  });
+
+  projectionFails = true;
+  const fallback = await read({ sessionId: 'studio::r-1' });
+  expect(fallback).toMatchObject({
+    ok: true,
+    digest: {
+      session_id: 'studio::r-1',
+      runtime_generation: 6,
+      queued_count: null,
+    },
+  });
+  if (fallback.ok) expect(fallback.digest).not.toHaveProperty('queue_paused');
 });
 
 // Value: local and remote host paths project provider_device_id, privacy-safe device name,
@@ -409,4 +469,102 @@ it('hides persisted route attribution after a clear boundary before the database
   const explicitlyCleared = await read({ sessionId: 'local-task' });
   expect(explicitlyCleared).toMatchObject({ ok: true });
   expect((explicitlyCleared as { digest?: Record<string, unknown> }).digest).not.toHaveProperty('last_route_change');
+});
+
+// P1-1 unit: local and remote get_task_digest must surface phase='provisioning' during
+// background worktree creation and phase='errored' with redacted error + no model route
+// suggestion when worktree provisioning fails.
+describe('desktop task digest worktree provisioning visibility', () => {
+  it('reports local provisioning phase and failed provisioning error without suggesting a model switch', async () => {
+    const { host, deps, read } = setup('completed', null);
+    const suggestRoute = vi.spyOn(deps.local, 'suggestRoute').mockReturnValue({
+      harness: 'codex', providerId: 'alt', model: 'alt-model', reason: 'should-not-run',
+    } as never);
+    const startedAt = Date.now() - 120_000;
+    host.readWorktreeProvisioning = () => ({
+      sessionId: 'task',
+      status: 'provisioning',
+      stage: 'creating',
+      startedAt,
+      updatedAt: startedAt,
+    });
+    const prov = await read({ sessionId: 'task' });
+    expect(prov).toMatchObject({
+      ok: true,
+      digest: { phase: 'provisioning', error: null, suggested_route: null },
+    });
+    if (prov.ok) {
+      expect(prov.digest.elapsed_minutes).toBeGreaterThanOrEqual(2);
+    }
+    expect(host.readRuntimeFacts).not.toHaveBeenCalled();
+    expect(suggestRoute).not.toHaveBeenCalled();
+
+    host.readWorktreeProvisioning = () => ({
+      sessionId: 'task',
+      status: 'failed',
+      startedAt,
+      updatedAt: Date.now(),
+      error: 'git multibox add failed Authorization: Bearer secret-tok /Users/test/repo',
+    });
+    const failed = await read({ sessionId: 'task' });
+    expect(failed).toMatchObject({
+      ok: true,
+      digest: { phase: 'errored', suggested_route: null },
+    });
+    if (failed.ok) {
+      expect(failed.digest.error).toContain('git multibox add failed');
+      expect(failed.digest.error).not.toContain('secret-tok');
+      expect(failed.digest.error).not.toContain('/Users/test');
+    }
+    expect(suggestRoute).not.toHaveBeenCalled();
+  });
+
+  it('reports remote provisioning and failed provisioning from maker:list-active additive fields', async () => {
+    const { host, read } = setup('completed', null);
+    const startedAt = Date.now() - 180_000;
+    vi.mocked(host.invokeRemote).mockImplementation(async (_device, channel) => ({
+      ok: true,
+      result: channel === 'local-db:sessions:get' ? row :
+        channel === 'maker:list-active' ? {
+          format: 'active-sessions-v2',
+          sessions: [{
+            sessionId: 'task',
+            isTurnRunning: false,
+            activityPhase: 'running',
+            worktreeProvisioningStatus: 'provisioning',
+            worktreeProvisioningStage: 'creating',
+            worktreeProvisioningStartedAt: startedAt,
+          }],
+        } : [],
+    }));
+    const prov = await read({ sessionId: 'mac-mini::task' });
+    expect(prov).toMatchObject({
+      ok: true,
+      digest: { phase: 'provisioning', error: null, suggested_route: null },
+    });
+    if (prov.ok) {
+      expect(prov.digest.elapsed_minutes).toBeGreaterThanOrEqual(3);
+    }
+
+    vi.mocked(host.invokeRemote).mockImplementation(async (_device, channel) => ({
+      ok: true,
+      result: channel === 'local-db:sessions:get' ? row :
+        channel === 'maker:list-active' ? {
+          format: 'active-sessions-v2',
+          sessions: [{
+            sessionId: 'task',
+            isTurnRunning: false,
+            activityPhase: 'error',
+            worktreeProvisioningStatus: 'failed',
+            worktreeProvisioningStartedAt: startedAt,
+            worktreeProvisioningError: 'multibox failed: disk full',
+          }],
+        } : [],
+    }));
+    const failed = await read({ sessionId: 'mac-mini::task' });
+    expect(failed).toMatchObject({
+      ok: true,
+      digest: { phase: 'errored', error: 'multibox failed: disk full', suggested_route: null },
+    });
+  });
 });

@@ -1414,6 +1414,12 @@ describe('PR follow watch', () => {
           (r) => r.status === 'running' && (scheduleId === undefined || r.scheduleId === scheduleId),
         );
       },
+      async hasFreshRunningRuns(scheduleId: string, staleBefore: number) {
+        return [...runsMap.values()].some(
+          (r) => r.status === 'running' && r.scheduleId === scheduleId
+            && (r.heartbeatAt ?? r.firedAt) >= staleBefore,
+        );
+      },
       async hasUnfinishedRuns(scheduleId: string) {
         return [...runsMap.values()].some(
           (r) => r.scheduleId === scheduleId && (r.status === 'running' || r.status === 'interrupted'),
@@ -2044,5 +2050,71 @@ describe('PR follow watch', () => {
       expect.objectContaining({ id: 'follow-85' }),
       undefined,
     );
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果: PrStatusService.getCachedOrWarmStatuses;冷缓存时立即返回 undefined 不阻塞卡片首屏,
+  //   后台预热完成后报告 changed=true 供宿主推送一次刷新;命中新鲜缓存不发 GitHub 请求;stale 仅在可见字段变化时报告 changed=true;
+  //   失败或切账号(scope 变化)后 changed=false,绝不制造无限推送循环。
+  // - Bug/规则依据: 手机首次加载冷 PR 卡被同步 GitHub 查询阻塞 1~2s;server-channel-review.md 防止失败/无变化推送循环。
+  // - 现有覆盖缺口: 原有测试只覆盖同步阻塞等待的 getStatuses,未覆盖非阻塞冷路径与可见变更判定。
+  // - 最小失败输入: 空缓存发起非阻塞读取,fetchPr 挂起时调用必须立即返回且 warmed 落定后才触发一次更新。
+  // - tier: unit (纯内存 fake,无外网)。
+  it('getCachedOrWarmStatuses answers cold/stale reads immediately and only flags changed ok updates', async () => {
+    let now = 0;
+    let scope = 'account-1';
+    let resolveCold!: (value: PrRemoteState) => void;
+    const fetchPr = vi.fn<() => Promise<PrRemoteState>>()
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveCold = resolve; }));
+    const svc = new PrStatusService({
+      readToken: TOKEN_OK,
+      fetchPr,
+      now: () => now,
+      cacheTtlMs: 60_000,
+      staleTtlMs: 10 * 60_000,
+      scope: async () => scope,
+    });
+
+    // Cold miss: returns immediately without awaiting GitHub, while warming in background.
+    const [cold] = await svc.getCachedOrWarmStatuses([Q], { remote: true });
+    expect(cold.status).toBeUndefined();
+    expect(cold.warmed).toBeDefined();
+    expect(fetchPr).toHaveBeenCalledTimes(1);
+
+    resolveCold(remote({ state: 'open', checks: { total: 2, passed: 1, failed: 0, pending: 1, skipped: 0 } }));
+    expect(await cold.warmed).toMatchObject({ result: { ok: true, status: 'open' }, changed: true });
+
+    // Fresh hit: returns status immediately with zero background fetch or push trigger.
+    const [fresh] = await svc.getCachedOrWarmStatuses([Q], { remote: true });
+    expect(fresh.status).toMatchObject({ ok: true, status: 'open' });
+    expect(fresh.warmed).toBeUndefined();
+    expect(fetchPr).toHaveBeenCalledTimes(1);
+
+    // Stale hit with unchanged visual fields: answers stale immediately, background warm reports changed=false.
+    now = 90_000;
+    fetchPr.mockResolvedValueOnce(remote({ state: 'open', checks: { total: 2, passed: 1, failed: 0, pending: 1, skipped: 0 } }));
+    const [staleSame] = await svc.getCachedOrWarmStatuses([Q], { remote: true });
+    expect(staleSame.status).toMatchObject({ ok: true, status: 'open' });
+    expect(await staleSame.warmed).toMatchObject({ result: { ok: true, status: 'open' }, changed: false });
+
+    // Stale hit where PR merged: answers stale immediately, background warm reports changed=true.
+    now = 180_000;
+    fetchPr.mockResolvedValueOnce(remote({ state: 'closed', merged: true }));
+    const [staleMerged] = await svc.getCachedOrWarmStatuses([Q], { remote: true });
+    expect(staleMerged.status).toMatchObject({ ok: true, status: 'open' });
+    expect(await staleMerged.warmed).toMatchObject({ result: { ok: true, status: 'merged' }, changed: true });
+
+    // Cold fetch failure / scope change never reports changed=true (prevents push loops and cross-account leaks).
+    now = 2_000_000;
+    fetchPr.mockRejectedValueOnce(new Error('network down'));
+    const [coldFail] = await svc.getCachedOrWarmStatuses([Q], { remote: true });
+    expect(await coldFail.warmed).toEqual({ result: { ok: false, ...Q, reason: 'fetch-failed' }, changed: false });
+
+    let resolveScoped!: (value: PrRemoteState) => void;
+    fetchPr.mockImplementationOnce(() => new Promise((resolve) => { resolveScoped = resolve; }));
+    const [coldScoped] = await svc.getCachedOrWarmStatuses([Q], { remote: true });
+    scope = 'account-2';
+    resolveScoped(remote({ state: 'closed', merged: true }));
+    expect(await coldScoped.warmed).toMatchObject({ result: { ok: false, reason: 'no-token' }, changed: false });
   });
 });

@@ -103,6 +103,7 @@ function setup(opts: {
     remoteInvoke,
     listDevices: async () => ({ devices }),
     getTeamService: opts.getTeamService ?? (() => null),
+    notifyBlockedInput: vi.fn(),
     broadcastOrcaWorkerChanged: vi.fn(),
     readLeadTitle: async () => '访谈整理',
     log: { info: vi.fn(), warn: vi.fn() },
@@ -1686,7 +1687,7 @@ describe('remote open recovery', () => {
     let first = true;
     const workers = createOrcaRemoteWorkers({ getOwnerToken: () => owner, remoteInvoke: invoke,
       listDevices: async () => { if (first) { first = false; entered(); await gate; } return { devices: [device({})] }; },
-      getTeamService: () => null, broadcastOrcaWorkerChanged: vi.fn(), readLeadTitle: async () => 'Old Lead',
+      getTeamService: () => null, notifyBlockedInput: vi.fn(), broadcastOrcaWorkerChanged: vi.fn(), readLeadTitle: async () => 'Old Lead',
       log: { info: vi.fn(), warn: vi.fn() } });
     const opening = workers.openRemoteWorker(openInput);
     // Attach the rejection assertion before allowing the old asynchronous request to resume.
@@ -1733,6 +1734,19 @@ describe('remote open recovery', () => {
     const { workers } = setup({ handle: (_device, channel) =>
       channel === 'maker:orca:remote-worker:open' ? fail('INVOKE_TIMEOUT', 'reply lost') : undefined });
     await expect(workers.openRemoteWorker(openInput)).resolves.toMatchObject({ ok: false });
+    expect(store.saveRemoteWorkerOpen).toHaveBeenCalledOnce();
+    expect(store.removeRemoteWorkerOpen).not.toHaveBeenCalled();
+    workers.stop();
+  });
+
+  // The cloud receiver returns this envelope after it may have written the
+  // remote row. It is enough to retain the receipt without making a new open.
+  it('keeps the receipt and does not replay an open that may have persisted', async () => {
+    const { workers, remoteInvoke } = setup({ handle: (_device, channel) =>
+      channel === 'maker:orca:remote-worker:open'
+        ? fail('IPC_ERROR', '[DELIVERY_UNKNOWN] Worker creation was not confirmed') : undefined });
+    await expect(workers.openRemoteWorker(openInput)).resolves.toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
+    expect(remoteInvoke.mock.calls.filter(([, channel]) => channel === 'maker:orca:remote-worker:open')).toHaveLength(1);
     expect(store.saveRemoteWorkerOpen).toHaveBeenCalledOnce();
     expect(store.removeRemoteWorkerOpen).not.toHaveBeenCalled();
     workers.stop();
