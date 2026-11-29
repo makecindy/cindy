@@ -25,7 +25,7 @@ describe('Forge OIDC install entry wiring', () => {
     expect(mutation).toBeGreaterThan(confirm);
     expect(body).toContain("throwIpcError('MUTATION_CANCELLED'");
     const beforeMutation = body.slice(0, mutation);
-    expect(beforeMutation).not.toContain('installAndDockLocked(');
+    expect(beforeMutation).not.toContain('installAndDock(');
     expect(beforeMutation).not.toContain('updateLocalGhostPackageLocked(');
   });
 

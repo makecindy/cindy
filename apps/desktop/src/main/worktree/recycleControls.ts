@@ -4,7 +4,7 @@ import type { WorktreeRecycleAction, WorktreeRecycleStatus } from '../../shared/
 import { listRecycleRecords, readRecycleRecord, writeRecycleRecord, worktreeGeneration } from './recycleJournal';
 import { isWorktreeRecycleRetrySuspended } from './recycleMaintenance';
 import { loadWorktreeReferenceDiagnostics } from './liveSessionRefs';
-import { recyclePolicy } from './recyclePolicy';
+import { isReferenceWaitReason, recyclePolicy } from './recyclePolicy';
 import { withWorktreeResourceLock, physicalWorktreeKey } from './resourceLock';
 import { notifyWorktreeRecycleOpportunity } from './recycleEvents';
 import * as store from './worktreeStore';
@@ -16,6 +16,7 @@ function visibleReason(reason?: string): WorktreeRecycleStatus['reason'] {
   if (reason.includes('changed')) return 'changed';
   if (reason === 'keep-sentinel' || reason === 'user-kept') return 'kept';
   if (reason === 'archive-integrity') return 'integrity';
+  if (reason === 'unmerged-conflict') return 'conflict';
   if (['ENOSPC', 'EACCES', 'EPERM'].includes(reason)) return 'storage';
   if (['directory-replaced', 'unmanaged-path', 'redirected-worktree-parent', 'legacy-quarantine-needs-review'].includes(reason)) return 'identity';
   return 'failed';
@@ -27,11 +28,11 @@ async function listWorktreeRecycleStatusInner(): Promise<WorktreeRecycleStatus[]
     const current = store.get(record.meta.sessionId);
     return !current || worktreeGeneration(current) === record.generation;
   });
-  const diagnostics = records.some((record) => record.reason === 'referenced-or-runtime-unavailable')
+  const diagnostics = records.some((record) => isReferenceWaitReason(record.reason))
     ? await loadWorktreeReferenceDiagnostics() : null;
   const statuses: WorktreeRecycleStatus[] = [];
   for (const record of records) {
-    const reason = record.reason === 'referenced-or-runtime-unavailable' && diagnostics?.hasPiReferences
+    const reason = isReferenceWaitReason(record.reason) && diagnostics?.hasPiReferences
       ? (await diagnostics.inspect(record.meta, true)).retentionReason ?? 'in-use'
       : isWorktreeRecycleRetrySuspended(record) && !record.reason ? 'failed' : visibleReason(record.reason);
     const policy = recyclePolicy(record);
