@@ -1,5 +1,5 @@
 import type WebSocket from 'ws';
-import { and, eq, isNull } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import type { EngineKind } from '@cindy/maker-core';
 import {
   getCurrentDbClientSnapshot, type CurrentDbClientSnapshot,
@@ -180,9 +180,9 @@ export function createHostSessionReader(companionCanRun: (botId: string) => bool
     const [botLink] = await db.select({ botId: botSessionLinks.botId, role: botSessionLinks.role, archivedAt: botSessionLinks.archivedAt,
       profileStatus: botProfiles.status, profileHidden: botProfiles.hiddenAt })
       .from(botSessionLinks).leftJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
-      .where(and(eq(botSessionLinks.sessionId, sessionId), isNull(botSessionLinks.archivedAt))).limit(1);
+      .where(eq(botSessionLinks.sessionId, sessionId)).limit(1);
     if (getCurrentDbClientSnapshot() !== snapshot) throwIpcError('PRECONDITION_FAILED', 'Host account changed');
-    const companionReady = row.source === 'bot' && botLink?.role === 'canonical' && botLink.profileStatus === 'active'
+    const companionReady = row.source === 'bot' && botLink?.role === 'canonical' && botLink.archivedAt == null && botLink.profileStatus === 'active'
       && botLink.profileHidden == null && row.hiddenAt == null && row.status === 'active' && companionCanRun(botLink.botId);
     if (forHandoff && (row.source === 'bot' || botLink) && !companionReady) return null;
     const storedKind = row.agentKind;
