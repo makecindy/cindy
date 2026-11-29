@@ -112,6 +112,8 @@ interface LoginState {
   dir: string | undefined;
   /** A fresh account: removed again when the sign-in does not finish. */
   created: boolean;
+  cancelled?: boolean;
+  started?: boolean;
 }
 
 interface RuntimeState {
@@ -1179,20 +1181,28 @@ async function runLogin(
   created: boolean,
   methodId: string,
   secret: string | undefined,
+  beforeLogin?: () => Promise<void>,
 ): Promise<void> {
   const fullKey = `${ref.engineKey}|${loginKey}`;
   if (state.logins.has(fullKey) || [...state.logins.values()].some(login => login.engineKey === ref.engineKey && login.accountId === accountId))
     throw new Error('login_in_progress');
   const dir = dirOf(ref, accountId);
-  state.logins.set(fullKey, { engineKey: ref.engineKey, accountId, dir, created });
+  const login: LoginState = { engineKey: ref.engineKey, accountId, dir, created };
+  state.logins.set(fullKey, login);
   changed(ref.engineKey);
   try {
     if (dir) await ensurePluginEngineAccountDir(dir);
+    await beforeLogin?.();
+    assertOwner(state);
+    if (login.cancelled) throw new Error('login_cancelled');
+    login.started = true;
     const result = await loginPluginHarnessAccount(ref.engineKey, dir, methodId, secret);
     assertOwner(state);
+    if (login.cancelled) throw new Error('login_cancelled');
     if (!result.ok) throw new Error(result.error === 'cancelled' ? 'login_cancelled' : 'login_failed');
     const confirmed = await readStatus(state, ref, accountId, true);
     assertOwner(state);
+    if (login.cancelled) throw new Error('login_cancelled');
     // The plugin could not say whether the sign-in worked: not a failed login, not a success.
     if (confirmed.failed) throw new AccountServiceUnreachableError('plugin-unavailable');
     if (confirmed.status?.state !== 'signed-in') throw new Error('login_failed');
@@ -1261,19 +1271,19 @@ export async function runPluginEngineAccountCommand(
       // The identity shown last stands in when its saving has not happened yet.
       const shown = state.status.get(accountKey(ref.engineKey, account.id))?.status;
       const original = account.lastConfirmedIdentity ?? (shown?.state === 'signed-in' ? displayIdentity(shown) : undefined);
-      if (original) await withPool(ref, current => ({
-        ...current,
-        accounts: current.accounts.map(entry => entry.id === account.id ? { ...entry, reloginIdentity: original } : entry),
-      }));
-      // A CLI still signed in as someone else answers a sign-in with "already signed in" and opens no
-      // browser, so the login could never switch it: say so instead of failing the same way again.
-      if (original) {
+      await runLogin(state, ref, command.loginKey, account.id, false, method.id, command.secret, async () => {
+        if (!original) return;
+        await withPool(ref, current => ({
+          ...current,
+          accounts: current.accounts.map(entry => entry.id === account.id ? { ...entry, reloginIdentity: original } : entry),
+        }));
+        // A CLI still signed in as someone else answers a sign-in with "already signed in" and opens no
+        // browser, so the login could never switch it: say so instead of failing the same way again.
         const before = await readStatus(state, ref, account.id, true);
         assertOwner(state);
         const current = before.status?.state === 'signed-in' ? displayIdentity(before.status) : undefined;
         if (current && current.toLowerCase() !== original.toLowerCase()) throw new Error('account_signed_in_elsewhere');
-      }
-      await runLogin(state, ref, command.loginKey, account.id, false, method.id, command.secret);
+      });
       const identity = displayIdentity(state.status.get(accountKey(ref.engineKey, account.id))?.status);
       // No identity back cannot show it is the same account: the guard stays until it is.
       if (original && identity?.toLowerCase() !== original.toLowerCase()) throw new Error('account_mismatch');
@@ -1288,7 +1298,10 @@ export async function runPluginEngineAccountCommand(
     }
     case 'cancel': {
       const login = state.logins.get(`${ref.engineKey}|${command.loginKey}`);
-      if (login) await cancelPluginHarnessAccountLogin(ref.engineKey, login.dir).catch(() => {});
+      if (login) {
+        login.cancelled = true;
+        if (login.started) await cancelPluginHarnessAccountLogin(ref.engineKey, login.dir).catch(() => {});
+      }
       return readPluginEnginePoolView(command.providerId);
     }
     case 'remove': {
