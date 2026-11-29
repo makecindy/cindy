@@ -1286,6 +1286,7 @@ import {
 } from './orcaManualInterrupt.js';
 import { tryInjectProjectContext } from './projectContextInject.js';
 import { registerMakerSessionCreateHandler } from './sessionCreateHandler.js';
+import { receiveExplicitStop, observeExplicitAbort, type StopDiagnostic } from './explicitStopDiagnostics.js';
 import { createSessionStartTimer, logSessionStartTiming, type SessionStartOutcome } from './sessionStartTiming.js';
 import {
   createOrcaRemoteWorkerHost,
@@ -21501,6 +21502,25 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     await awaitQueuedSnapshotWrite(sessionId);
   }
 
+  const abortInputSession = async (sessionId: string, record?: StopDiagnostic) => {
+    resetAutomaticRecoveryForExplicitStop(sessionId);
+    markWorkerManualInterruptIfKnown(sessionId, 'input_stop');
+    const lookup = lookupStableSessionForTurnBoundary(sessionId);
+    record?.(`lookup-${lookup.status}`);
+    if (lookup.status !== 'found') return;
+    const sess = lookup.session;
+    handleAgentIslandSessionStopped(sess);
+    try {
+      if (record) await observeExplicitAbort(sess, record);
+      else await sess.abort();
+    } finally {
+      // The coordinator owns idle reconciliation after this promise settles,
+      // so its boolean result is not consumed twice. Interaction waiters are
+      // still always released even when the vendor abort rejects.
+      cleanupPendingInteractionsForSession(sessionId, 'session_aborted');
+    }
+  };
+
   const inputCoordinator: AgentInputCoordinator = new AgentInputCoordinator({
     sendToSessionHint: confirmedSendToSessionHint,
     workerInputs,
@@ -21669,21 +21689,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           : attachTrustedDesktopSendContext(message, sendOpts, expectedText),
       );
     },
-    abortSession: async (sessionId) => {
-      resetAutomaticRecoveryForExplicitStop(sessionId);
-      markWorkerManualInterruptIfKnown(sessionId, 'input_stop');
-      const sess = getStableSessionForTurnBoundary(sessionId);
-      if (!sess) return;
-      handleAgentIslandSessionStopped(sess);
-      try {
-        await sess.abort();
-      } finally {
-        // The coordinator owns idle reconciliation after this promise settles,
-        // so its boolean result is not consumed twice. Interaction waiters are
-        // still always released even when the vendor abort rejects.
-        cleanupPendingInteractionsForSession(sessionId, 'session_aborted');
-      }
-    },
+    abortSession: abortInputSession,
     isTurnRunning: (sessionId) => {
       const sess = getStableSessionForTurnBoundary(sessionId);
       return isSessionTurnDispatchBoundaryBusy(sessionTurnActivityTracker, sessionId, sess);
@@ -23384,6 +23390,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   ipcMain.handle(MAKER_INVOKE.INPUT_STOP, async (_e, sessionId: unknown, opts?: unknown) => {
     const sid = requireSessionId(sessionId);
     const remote = isDeviceLinkInvoke();
+    const record = receiveExplicitStop(sid, remote, opts);
     await assertRemoteInputControlBoundary(sid, remote, opts, 'stop');
     // Some providers acknowledge Stop without emitting another terminal event.
     // Close the native build's wait at this authorized, shared Stop boundary.
@@ -23410,6 +23417,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             expectedClearBoundaryMs?: number | null;
           })
         : undefined,
+      undefined,
+      (id) => abortInputSession(id, record),
     );
     // Thread 1 fix: stop() clears pendingCompacts (and optionally pendingQueue)
     // without calling notifyQueueEmptied. A compact-only queue stopped here would

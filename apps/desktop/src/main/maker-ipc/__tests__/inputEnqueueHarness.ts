@@ -104,7 +104,7 @@ export function createInputRetryHarness(coordinator: AgentInputCoordinator) {
   return (sessionId: string, options: unknown) => handler({}, sessionId, options);
 }
 
-export function createInputStopHarness(coordinator: AgentInputCoordinator, options: {
+export function createInputStopHarness(harness: { coordinator: AgentInputCoordinator; abortSession: (id: string) => Promise<void> }, options: {
   remote?: boolean;
   awaitQueuePersistence?: (sid: string) => Promise<void>;
   savedQuotaWait?: { id: string; sessionId: string };
@@ -116,10 +116,12 @@ export function createInputStopHarness(coordinator: AgentInputCoordinator, optio
   const bindings = {
     ipcMain: { handle: (_name: string, fn: typeof stop) => { stop = fn; } },
     MAKER_INVOKE: { INPUT_STOP: 'maker:input:stop' },
-    inputCoordinator: coordinator,
+    inputCoordinator: harness.coordinator,
     requireSessionId: (sid: string) => sid,
     isDeviceLinkInvoke: () => options.remote ?? true,
     assertRemoteInputControlBoundary: async () => {},
+    receiveExplicitStop: () => noop,
+    abortInputSession: harness.abortSession,
     interruptUpstreamMergeTurn: async () => {},
     reviewRunControl: { noteReviewerStopRequested: noop },
     notePromptPredictionSessionStopped: noop,
