@@ -613,6 +613,40 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
   return adapter;
 }
 
+export function createHostMakerLifecycleHooks(
+  startOptions: ReturnType<typeof createHostStartOptions>,
+  options: Pick<HostAgentGraphOptions, 'orca' | 'companion' | 'claudeProxy' | 'codexRuntime' | 'onSessionClose'>,
+) {
+  return explicitPorts<MakerDeps['lifecycleHooks']>({
+    beforeTurn: applyProjectDirectoriesForTurn,
+    prepareStartOptions: async (id, opts) => {
+      await options.orca?.prepareStart(id, opts as import('../../../desktop/src/main/maker-ipc/sessionRequest.js').MakerSessionCreateOpts);
+      await startOptions.prepareStartOptions(id, opts);
+    },
+    onBeforeStart: startOptions.onBeforeStart,
+    onStartFailed: startOptions.onStartFailed,
+    onStartCleanupSucceeded: startOptions.onStartCleanupSucceeded,
+    // Codex product prompt delivery, persisted on the task row as on the desktop.
+    getCodexHistoryHasProductPrompt: sessionId => readCodexHistoryHasProductPrompt(sessionId),
+    onCodexProductPromptDelivery: async ({ sessionId, historyHasProductPrompt }) => {
+      await writeCodexHistoryHasProductPrompt(sessionId, historyHasProductPrompt);
+    },
+    onClose: async (id, startOptionsSnapshot, close) => {
+      await startOptions.onClose(id, startOptionsSnapshot);
+      options.claudeProxy?.closeSession(id);
+      try { await options.codexRuntime?.closeSession(id); }
+      finally { await options.onSessionClose?.(id, close); }
+    },
+    onStartSucceeded: options.orca || options.companion ? async (id, opts) => {
+      await options.companion?.started(id);
+      await options.orca?.started(id, opts as import('../../../desktop/src/main/maker-ipc/sessionRequest.js').MakerSessionCreateOpts);
+    } : undefined,
+    // Lets onClose skip what a transient rebuild must keep (temporary attachments, the worktree pool);
+    // the Host's onClose has none of those (it clears pricing and releases the lease, which the desktop
+    // also does on every close), and those rebuilds still close with the reason runtime-refresh.
+    isTransientCloseRequest: undefined,
+  });
+}
 
 export function createHostAgentGraph(options: HostAgentGraphOptions) {
   const mcpProviders = options.mcpProviders ?? [];
@@ -1014,35 +1048,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     storage: options.storage,
     // Starting the agent on another computer of the account (B5): the Host refuses device tasks at entry.
     startDeviceAgentSession: undefined,
-    lifecycleHooks: explicitPorts<MakerDeps['lifecycleHooks']>({
-      beforeTurn: applyProjectDirectoriesForTurn,
-      prepareStartOptions: async (id, opts) => {
-        await options.orca?.prepareStart(id, opts as import('../../../desktop/src/main/maker-ipc/sessionRequest.js').MakerSessionCreateOpts);
-        await startOptions.prepareStartOptions(id, opts);
-      },
-      onBeforeStart: startOptions.onBeforeStart,
-      onStartFailed: startOptions.onStartFailed,
-      onStartCleanupSucceeded: startOptions.onStartCleanupSucceeded,
-      // Codex product prompt delivery, persisted on the task row as on the desktop.
-      getCodexHistoryHasProductPrompt: sessionId => readCodexHistoryHasProductPrompt(sessionId),
-      onCodexProductPromptDelivery: async ({ sessionId, historyHasProductPrompt }) => {
-        await writeCodexHistoryHasProductPrompt(sessionId, historyHasProductPrompt);
-      },
-      onClose: async (id, startOptionsSnapshot, close) => {
-        await startOptions.onClose(id, startOptionsSnapshot);
-        options.claudeProxy?.closeSession(id);
-        try { await options.codexRuntime?.closeSession(id); }
-        finally { await options.onSessionClose?.(id, close); }
-      },
-      onStartSucceeded: options.orca || options.companion ? async (id, opts) => {
-        await options.companion?.started(id);
-        await options.orca?.started(id, opts as import('../../../desktop/src/main/maker-ipc/sessionRequest.js').MakerSessionCreateOpts);
-      } : undefined,
-      // Lets onClose skip what a transient rebuild must keep (temporary attachments, the worktree pool);
-      // the Host's onClose has none of those (it clears pricing and releases the lease, which the desktop
-      // also does on every close), and those rebuilds still close with the reason runtime-refresh.
-      isTransientCloseRequest: undefined,
-    }),
+    lifecycleHooks: createHostMakerLifecycleHooks(startOptions, options),
     logger: LOGGER,
     // Pi and Codex sessions read the tool-loop reviewer from Maker, as on the desktop.
     toolLoopReviewer: autoReview.toolLoopReviewer,

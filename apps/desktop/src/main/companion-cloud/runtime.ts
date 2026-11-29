@@ -6,7 +6,10 @@
 import type { DeliverToCanonical } from './directRoom.js';
 import { isMissingBotModelError } from '../../shared/ipc-errors.js';
 import { randomUUID } from 'node:crypto';
-import { COMPANION_CLOUD_LEGACY_SKILL_MAX_BODY_BYTES, COMPANION_CLOUD_SKILL_SOURCE_VERSION, type CompanionOversizedSkill } from '@cindy/device-link';
+import {
+  COMPANION_CLOUD_LEGACY_SKILL_MAX_BODY_BYTES, COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION, COMPANION_CLOUD_SKILL_SOURCE_VERSION,
+  COMPANION_CLOUD_STORE_READ_VERSION, COMPANION_CLOUD_TEAMMATE_PROJECT_VERSION, type CompanionOversizedSkill,
+} from '@cindy/device-link';
 import { parseBotSkillFile } from '../maker-ipc/botSkillStore.js';
 import { correctedProfile, profileRepairFields, profileRepairVersion, CompanionProfileRepairError, type ProfileCorrection } from './profileRepair.js';
 import type {
@@ -209,19 +212,6 @@ const TRANSCRIPT_CACHE_MS = 5 * 60_000;
 /** How long a companion's profile snapshot answers "is this a copy of Cindy". */
 const PROFILE_CACHE_MS = 5 * 60_000;
 
-/** Home versions that accept a hand-over request from another computer (device-link caps). */
-const REMOTE_HAND_OVER_VERSION = 2;
-/**
- * Targets that also read the companion store when taking over (device-link caps). Older targets
- * still refuse values only the store holds; a computer taking over itself reads the store directly.
- */
-const COMPANION_CLOUD_STORE_READ_VERSION = 3;
-/**
- * Targets that run a V2 teammate (a project with rules, automations and project memory). An older
- * computer is listed as outdated but can still take one (2026-11-10 owner): it runs there as before,
- * with the chat history; the project rules and automations apply again back on a newer computer.
- */
-const COMPANION_CLOUD_TEAMMATE_PROJECT_VERSION = 4;
 /** How long a move waits for the companion to finish its turn (the device-link budget is larger). */
 export const COMPANION_BUSY_WAIT_MS = 4 * 60_000;
 /** After asking the turn to stop, how long it may take to settle. */
@@ -907,7 +897,7 @@ export function startCompanionCloud(input: {
     const link = input.host.homeLink;
     if (!link?.flush) return { ok: true };
     const version = await link.version(home).catch(() => 0);
-    if (version < REMOTE_HAND_OVER_VERSION) return { ok: true };
+    if (version < COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION) return { ok: true };
     try { return await link.flush(home, actor.externalId); }
     catch (error) { return actionFailure(error, 'OFFLINE'); }
   }
@@ -1240,7 +1230,7 @@ export function startCompanionCloud(input: {
       const version = home && homeDevice?.online && input.host.homeLink
         ? await input.host.homeLink.version(home).catch(() => 0) : 0;
       if (!home || version === 0) return { homeDeviceId: home, homeName, mode: 'takeOver', targets: [here] };
-      if (version < REMOTE_HAND_OVER_VERSION) return { homeDeviceId: home, homeName, mode: 'unavailable', reason: 'HOME_OUTDATED', targets: [] };
+      if (version < COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION) return { homeDeviceId: home, homeName, mode: 'unavailable', reason: 'HOME_OUTDATED', targets: [] };
       // The home's own view: it decides which computers can receive the companion (this one included).
       const targets = await input.host.homeLink!.targets(home);
       return { homeDeviceId: home, homeName, mode: 'remote',
@@ -1338,7 +1328,7 @@ export function startCompanionCloud(input: {
       if (!link?.merge) return { ok: false, code: 'HOME_OUTDATED' };
       const version = await link.version(keep.homeDeviceId).catch(() => 0);
       if (version === 0) return { ok: false, code: 'OFFLINE' };
-      if (version < REMOTE_HAND_OVER_VERSION) return { ok: false, code: 'HOME_OUTDATED' };
+      if (version < COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION) return { ok: false, code: 'HOME_OUTDATED' };
       try {
         const result = await link.merge(keep.homeDeviceId, keepBotId, fromBotIds);
         await refreshForeground?.().catch(() => undefined);

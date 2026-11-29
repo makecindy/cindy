@@ -79,11 +79,13 @@ export function createHostCompanionEntry(ports: {
   now?(): number;
 }): RemoteResourceProvider & {
   verifyLocalHome(botId: string): Promise<HostCompanionHome | null>;
-  readRegistry(): Promise<(HomeSnapshot & { assertCurrent(): void; isFresh(): boolean }) | null>;
+  readRegistry(maxAgeMs?: number): Promise<(HomeSnapshot & { assertCurrent(): void; ageMs(): number; isFresh(): boolean }) | null>;
+  setIdentityBlocked(blocked: boolean): void;
   invalidate(): void;
   dispose(): void;
 } {
   let disposed = false;
+  let blockedScope: ReadScope | undefined;
   let cached: HomeRead | undefined;
   let liveRead: HomeRead | undefined;
   const now = ports.now ?? (() => performance.now());
@@ -112,19 +114,22 @@ export function createHostCompanionEntry(ports: {
       throw new RemoteResourceRegistryError('NOT_FOUND', 'Companion identity changed');
   }
 
-  function readHomes(scope: ReadScope & { self: string }, forWrite = false): HomeRead {
+  const isBlocked = (scope: ReadScope) => !!blockedScope && sameScope(blockedScope, scope);
+
+  function readHomes(scope: ReadScope & { self: string }, maxAgeMs = HOME_SNAPSHOT_TTL_MS): HomeRead {
     const startedAt = now();
     if ((cached && !sameScope(cached.scope, scope)) || (liveRead && !sameScope(liveRead.scope, scope))) invalidate();
     // Concurrent writes can join the same read and briefly reuse a newly checked home.
     if (liveRead) return liveRead;
-    if (cached && startedAt < cached.startedAt + (forWrite ? HOME_WRITE_PROOF_MS : HOME_SNAPSHOT_TTL_MS)) return cached;
+    if (cached && startedAt < cached.startedAt + maxAgeMs) return cached;
     const abort = new AbortController();
     const entry: HomeRead = { scope, abort, revision, startedAt, expiresAt: null, result: Promise.resolve().then(async () => {
       assertCurrent(entry);
       const me = await ports.request<ChatMe>('/me', abort.signal);
       assertCurrent(entry);
-      if (!me || typeof me.actor?.id !== 'string' || !me.actor.id || me.deviceId !== scope.self)
-        throw new CompanionDeviceIdentityMismatch();
+      if (!me || typeof me.actor?.id !== 'string' || !me.actor.id)
+        throw new RemoteResourceRegistryError('INTERNAL', 'Companion identity is unavailable');
+      if (me.deviceId !== scope.self) throw new CompanionDeviceIdentityMismatch();
       const enabled = me.capabilities?.companionHome === true;
       const capabilities = { enabled, directRoomClaim: enabled && me.capabilities?.directRoomClaim === true,
         companionStore: enabled && me.capabilities?.companionStore === 1 };
@@ -153,6 +158,7 @@ export function createHostCompanionEntry(ports: {
   async function localSources(): Promise<BotRemoteResourceSource[]> {
     const scope = readScope();
     if (!scope.self) { invalidate(); return []; }
+    if (isBlocked(scope)) return [];
     const entry = readHomes({ ...scope, self: scope.self });
     const { actors: ownActors } = await entry.result;
     assertCurrent(entry);
@@ -185,8 +191,8 @@ export function createHostCompanionEntry(ports: {
   async function verifyLocalHome(botId: string): Promise<HostCompanionHome | null> {
     // The read-only roster's 60-second cache cannot authorize a write.
     const scope = readScope();
-    if (!scope.self || scope.held) return null;
-    const entry = readHomes({ ...scope, self: scope.self }, true);
+    if (!scope.self || scope.held || isBlocked(scope)) return null;
+    const entry = readHomes({ ...scope, self: scope.self }, HOME_WRITE_PROOF_MS);
     const { humanActorId, actors } = await entry.result;
     assertCurrent(entry);
     const actor = actors.get(botId);
@@ -211,14 +217,19 @@ export function createHostCompanionEntry(ports: {
       return omitConversationActivity(botRemoteResourceFromSource(source));
     },
     verifyLocalHome,
-    async readRegistry() {
+    async readRegistry(maxAgeMs) {
       const scope = readScope();
-      if (!scope.self || scope.held) return null;
-      const entry = readHomes({ ...scope, self: scope.self });
+      if (!scope.self || scope.held || isBlocked(scope)) return null;
+      const entry = readHomes({ ...scope, self: scope.self }, maxAgeMs);
       const snapshot = await entry.result;
       assertCurrent(entry);
       return { ...snapshot, assertCurrent: () => assertCurrent(entry),
+        ageMs: () => now() - entry.startedAt,
         isFresh: () => entry.expiresAt !== null && now() < entry.expiresAt };
+    },
+    setIdentityBlocked(blocked) {
+      blockedScope = blocked ? readScope() : undefined;
+      invalidateRegistry();
     },
     invalidate: invalidateRegistry,
     dispose() { disposed = true; unsubscribe(); invalidate(); },

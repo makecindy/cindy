@@ -35,7 +35,7 @@ import { resolveSessionDevice, canRegisterHostDevice } from './auth/device-ident
 import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.js';
 import { createHostDeviceLink } from './device-link.js';
 import { createHostCompanionEntry } from './agent/companion-entry.js';
-import { createHostCompanionAssembly, createHostCompanionUserInput, createHostSessionReader, holdHostCompanionProfile } from './agent/companion-assembly.js';
+import { createHostCompanionAssembly, createHostCompanionUserInput, createHostSessionReader, holdHostCompanionProfile, subscribeHostCompanionAuth } from './agent/companion-assembly.js';
 import { createHostCompanionStart } from './agent/companion-start.js';
 import { disposeBotSkillRuntimeCache } from '../../desktop/src/main/maker-ipc/botSkillRuntimeCache.js';
 import { createHostCompanionProjectNamer } from './agent/companion-local.js';
@@ -44,7 +44,7 @@ import { prepareBotProjectWorkspace } from '../../desktop/src/main/maker-ipc/bot
 import { createBotModelChainStore } from '../../desktop/src/main/maker-host/bot-model-chain-settingsCore.js';
 import { ServerApiError } from '../../desktop/src/main/serverApiClient.js';
 import {
-  COMPANION_CLOUD_TEAMMATE_PROJECT_VERSION, REMOTE_DESKTOP_ICE_CONFIG_PATH,
+  REMOTE_DESKTOP_ICE_CONFIG_PATH,
   REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS, resolveDesktopIceServers, type DeviceView,
 } from '@cindy/device-link';
 import { uploadPublicAsset } from '../../desktop/src/main/ossPublicUpload.js';
@@ -2906,7 +2906,7 @@ function startDeviceLink(): void {
       return await serverApi<T>(`/v1${route}`, { baseUrl, method, body, cache: 'no-store', redactErrorDetails: true,
         logLabel: '/v1/companion', timeoutMs: 10_000, signal,
         allowedRedactedErrorCodes: ['HOME_DEVICE_CONFLICT', 'REVISION_CONFLICT', 'STALE_EXECUTOR', 'ACCOUNT_UNAVAILABLE',
-          'OPERATION_CONFLICT', 'UPLOAD_EXPIRED', 'NOT_FOUND', 'INVALID_INPUT', 'PERMISSION_DENIED', 'STALE_REVISION'],
+          'OPERATION_CONFLICT', 'UPLOAD_EXPIRED', 'NOT_FOUND', 'INVALID_INPUT', 'PERMISSION_DENIED', 'STALE_REVISION', 'IDENTITY_MISMATCH'],
         headers: { 'X-Chat-Desktop': '1', ...(actorId ? { 'X-Chat-Actor': actorId } : {}) },
       });
     } catch (error) {
@@ -3000,6 +3000,7 @@ function startDeviceLink(): void {
         return result.publicUrl;
       },
     },
+    supportsProjectAutomation: hostScheduler.supportsProjectAutomation,
     changed: () => eventHub.publish({ type: 'companion_roster_changed' }),
     log: companionLog,
   });
@@ -3014,8 +3015,8 @@ function startDeviceLink(): void {
   });
   deviceLink = createHostDeviceLink({
     companionEntry,
-    companionCloudReceiveVersion: () => companionAssembly?.runtime()?.ready() ? COMPANION_CLOUD_TEAMMATE_PROJECT_VERSION : 0,
     companionControl: {
+      receiveVersion: () => companionAssembly?.receiveVersion() ?? 0,
       active: access => companionAssembly?.runtime()?.control(access) ?? null,
       holdGeneration: inputQueue.profileHoldGeneration,
       async directory() {
@@ -3144,9 +3145,7 @@ function startDeviceLink(): void {
         skill.path ? [{ command: skill.claudeCommandName, dir: path.dirname(skill.path) }] : []),
     },
   });
-  unsubscribeCompanionAuth = eventHub.subscribe((event: { type?: string }) => {
-    if (event.type === 'auth_changed') refreshCompanionRuntime?.(true);
-  });
+  unsubscribeCompanionAuth = subscribeHostCompanionAuth(eventHub, companionAssembly.refresh);
   refreshCompanionRuntime?.();
 }
 

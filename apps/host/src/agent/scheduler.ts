@@ -327,6 +327,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
 
   return {
     operations,
+    supportsProjectAutomation(): boolean { return false; },
     companionAutomationLoader() {
       const loader = host.getProjectAutomationLoader();
       return {

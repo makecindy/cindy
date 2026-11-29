@@ -14,7 +14,6 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { eq, getTableColumns, getTableName } from 'drizzle-orm';
 import {
-  COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_VERSION,
   DL_TELEGRAM_SET_ONLINE_CHANNEL, DL_TELEGRAM_STATUS_CHANNEL,
   REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_MANIFEST_CHANNEL, REMOTE_RESOURCE_PROTOCOL_VERSION,
   REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL, SSH_ACCESS_CHANNEL,
@@ -344,7 +343,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       assert.fail(`unexpected synthetic Chat Server route ${route}`);
     } });
   host = createHostDeviceLink({ profileDir: profile, worktree: worktreeLifecycle, version: 'test', sessionInTurn: () => false, getWsUrl: () => url,
-    companionEntry, companionCloudReceiveVersion: () => COMPANION_CLOUD_VERSION,
+    companionEntry,
     getToken: async () => 'synthetic-host', canRegister: () => true,
     telegram: {
       source: () => ({
@@ -647,9 +646,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.equal(manifest.ok, true, JSON.stringify(manifest));
     assert.ok(manifest.result.collections.some(collection => collection.id === 'teammates'));
     assert.deepEqual(chatRoutes, [], 'manifest does not need a Chat Server read');
-    const caps = await clients[2].invoke('host', { channel: COMPANION_CLOUD_CAPS_CHANNEL, args: [] });
-    assert.equal(caps.ok, true, JSON.stringify(caps));
-    assert.deepEqual(caps.result, { companionCloud: 0, companionCloudReceive: COMPANION_CLOUD_VERSION });
     // Delay the actor response so simultaneous requests from two controllers share one refresh.
     onChatActors = () => new Promise(resolve => setTimeout(resolve, 20));
     const [roster, concurrentDetail] = await Promise.all([list(), get()]);

@@ -1,6 +1,6 @@
 import {
   COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_FLUSH_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL,
-  COMPANION_CLOUD_MERGE_CHANNEL, COMPANION_CLOUD_TARGETS_CHANNEL, type CompanionCloudCaps,
+  COMPANION_CLOUD_MERGE_CHANNEL, COMPANION_CLOUD_TARGETS_CHANNEL, type CompanionCloudCaps, type CompanionCloudRemoteActionResult,
 } from '@cindy/device-link';
 import type { CompanionSwitchOptions } from '../../shared/companionCloud.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -31,7 +31,9 @@ export function registerCompanionCloudControl(registry: Registry, ports: {
   caps(): CompanionCloudCaps;
   control(): CompanionCloudControl | null | undefined;
   mergeSupported?: boolean;
+  inactiveFailure?: Extract<CompanionCloudRemoteActionResult, { ok: false }>;
 }) {
+  const inactiveFailure = ports.inactiveFailure ?? { ok: false, code: 'NOT_ENABLED' };
   registry.handle(COMPANION_CLOUD_CAPS_CHANNEL, () => ports.caps());
   registry.handle(COMPANION_CLOUD_TARGETS_CHANNEL, () => ports.control()?.transferTargets() ?? []);
   registry.handle(COMPANION_CLOUD_MERGE_CHANNEL, (_event, keepBotId, fromBotIds) => {
@@ -41,11 +43,11 @@ export function registerCompanionCloudControl(registry: Registry, ports: {
   });
   registry.handle(COMPANION_CLOUD_FLUSH_CHANNEL, (_event, botId) => {
     if (typeof botId !== 'string' || !botId.trim() || botId.length > 200) throwIpcError('INVALID_PARAMS', 'botId required');
-    return ports.control()?.flushHere(botId) ?? { ok: false, code: 'NOT_ENABLED' };
+    return ports.control()?.flushHere(botId) ?? inactiveFailure;
   });
   registry.handle(COMPANION_CLOUD_HAND_OVER_CHANNEL, (_event, botId, targetDeviceId, options) => {
     if (typeof botId !== 'string' || !botId.trim() || botId.length > 200) throwIpcError('INVALID_PARAMS', 'botId required');
     if (typeof targetDeviceId !== 'string' || !targetDeviceId || targetDeviceId.length > 200) throwIpcError('INVALID_PARAMS', 'targetDeviceId required');
-    return ports.control()?.transfer(botId, targetDeviceId, companionSwitchOptions(options)) ?? { ok: false, code: 'NOT_ENABLED' };
+    return ports.control()?.transfer(botId, targetDeviceId, companionSwitchOptions(options)) ?? inactiveFailure;
   });
 }

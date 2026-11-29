@@ -16,12 +16,11 @@ type Profiles = Array<{ id: string; status: string; canonicalSessionId?: string 
 type Registry = NonNullable<Awaited<ReturnType<ReturnType<typeof createHostCompanionEntry>['readRegistry']>>>;
 type RoomMedia = ReturnType<typeof createChatMediaCore>;
 
-const REGISTRY_REFRESH_MS = 60_000;
+const REGISTRY_REFRESH_MS = 45_000;
 const SOCKET_PING_MS = 30_000;
 const RECONNECT_MIN_MS = 500;
 const RECONNECT_MAX_MS = 60_000;
-const isIdentityFailure = (code: unknown) =>
-  code === 'IDENTITY_MISMATCH' || code === 'FORBIDDEN' || code === 'PERMISSION_DENIED';
+const isIdentityFailure = (code: unknown) => code === 'IDENTITY_MISMATCH';
 const identityReadFailed = (error: unknown) =>
   error instanceof CompanionDeviceIdentityMismatch || (error instanceof Error && isIdentityFailure(error.message));
 
@@ -55,6 +54,7 @@ export function startHostCompanionRuntime(ports: {
   let retry: ReturnType<typeof setTimeout> | undefined;
   let reconnectDelay = RECONNECT_MIN_MS;
   let identityBlocked = false;
+  let registeredHuman: string | undefined;
   let refreshTimer: ReturnType<typeof setTimeout> | undefined;
   let refreshFlight: Promise<void> | undefined;
   let revision = 0;
@@ -63,7 +63,7 @@ export function startHostCompanionRuntime(ports: {
   let lastProjection = '';
   const actionAccess = new AsyncLocalStorage<{ assertAccess(): void; active: boolean }>();
   const current = () => !shutdown.signal.aborted && ports.current();
-  const check = () => { if (!current()) throw new Error('OWNER_CHANGED'); };
+  const check = () => { if (!current() || identityBlocked) throw new Error('OWNER_CHANGED'); };
   const assertActionAccess = () => {
     const action = actionAccess.getStore();
     if (action?.active) action.assertAccess();
@@ -86,7 +86,7 @@ export function startHostCompanionRuntime(ports: {
   const i18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
   const work = createHostCompanionWork({
     api, current, rooms, retryNotBefore: () => gate.until,
-    captureHome, deliver: ports.deliverClaimed,
+    captureHome: captureWorkHome, deliver: ports.deliverClaimed,
     readDelivery: ports.readDelivery,
     download: media.download,
     attachmentNotice: name => i18n.t('bots.groupChat.notice.capability.ATTACHMENTS_UNAVAILABLE').replaceAll('{{name}}', () => name),
@@ -94,13 +94,17 @@ export function startHostCompanionRuntime(ports: {
     log: ports.log,
   });
 
+  const registryFresh = () => registry?.isFresh() === true;
+
   function canRun(botId: string) {
     const actor = registry?.actors.get(botId);
-    return current() && !identityBlocked && registry?.isFresh() === true
+    return current() && !identityBlocked && registryFresh()
       && !!actor && !!runtime?.installConfirmed(botId) && !runtime.isShadowed(botId);
   }
 
   async function captureHome(botId: string) {
+    if (!current() || identityBlocked) return null;
+    if (!registryFresh()) await refreshAndConnect();
     if (!canRun(botId)) return null;
     const version = revision;
     const actor = registry?.actors.get(botId);
@@ -110,21 +114,36 @@ export function startHostCompanionRuntime(ports: {
       if (identityReadFailed(error) && version === revision) blockIdentity();
       throw error;
     });
-    if (!home || home.actorId !== actor?.id || home.deviceId !== ports.selfDeviceId) {
+    if (!home || home.actorId !== actor?.id || home.deviceId !== ports.selfDeviceId
+        || home.humanActorId !== registry?.humanActorId) {
       if (current() && version === revision) {
         invalidate();
         void refreshAndConnect();
       }
       return null;
     }
+    if (version === revision && !registryFresh()) await refreshAndConnect();
     const assertCurrent = () => {
       try { home.assertCurrent(); }
       catch { throwIpcError('PRECONDITION_FAILED', 'Companion home changed before delivery'); }
-      if (revision !== version || !canRun(botId))
+      if (revision !== version || !canRun(botId) || registry?.actors.get(botId)?.id !== home.actorId
+          || registry?.humanActorId !== home.humanActorId)
         throwIpcError('PRECONDITION_FAILED', 'Companion home changed before delivery');
     };
     assertCurrent();
     return { ...home, assertCurrent };
+  }
+
+  async function captureWorkHome(botId: string) {
+    // A failed recheck pauses the original lease. A fresh snapshot that excludes
+    // this home (or a revoked owner) is a distinct, definitive outcome.
+    const proof = await captureHome(botId).catch(error => {
+      if (current() && !identityBlocked && (error as { status?: number })?.status === 403)
+        throw new WorkRequestDeferred(gate.until);
+      throw error;
+    });
+    if (!proof && current() && !identityBlocked && !registryFresh()) throw new WorkRequestDeferred(gate.until);
+    return proof;
   }
 
   function rooms(): CompanionRoom[] {
@@ -145,9 +164,9 @@ export function startHostCompanionRuntime(ports: {
   }
 
   function publish() {
-    if (!current() || !registry) return;
-    ports.host.homes.update(companionSnapshot({ enabled: registry.enabled, selfDeviceId: ports.selfDeviceId,
-      humanActorId: registry.humanActorId, actors: registry.registeredActors, demotedBotIds: runtime?.shadowIds() ?? [] }));
+    if (!current()) return;
+    ports.host.homes.update(companionSnapshot({ enabled: registry?.enabled === true, selfDeviceId: registry ? ports.selfDeviceId : null,
+      humanActorId: registry?.humanActorId ?? null, actors: registry?.registeredActors ?? [], demotedBotIds: runtime?.shadowIds() ?? [] }));
     const projection = JSON.stringify([ports.host.homes.snapshot(), profiles]);
     if (projection !== lastProjection) {
       lastProjection = projection;
@@ -158,26 +177,34 @@ export function startHostCompanionRuntime(ports: {
   }
 
   function invalidate() {
-    // An actor change or reset invalidates even a completed server read which is
-    // between the queue's lock and its first write.
+    // Stop new claims and invalidate pre-write proofs until the new homes are
+    // known. The next snapshot decides which outstanding leases to retire.
     revision += 1;
     registry = null;
-    work.invalidate();
     ports.entry.invalidate();
   }
 
-  async function refresh(): Promise<void> {
+  async function refresh(maxAgeMs?: number): Promise<void> {
     if (!current() || identityBlocked) return;
     if (refreshFlight) return refreshFlight;
     const version = revision;
+    let refreshed = false;
     refreshFlight = (async () => {
       gate.check();
-      const next = await ports.entry.readRegistry();
-      if (!next || !current() || version !== revision) return;
+      const next = await ports.entry.readRegistry(maxAgeMs);
+      if (!next?.isFresh() || !current() || version !== revision) return;
       next.assertCurrent();
+      if (registeredHuman && next.humanActorId !== registeredHuman) {
+        blockIdentity();
+        return;
+      }
+      registeredHuman = next.humanActorId;
+      work.retireChangedHomes(room => next.actors.get(room.botId)?.id === room.actorId);
       if (!next.enabled) {
         runtime?.dispose(); runtime = null;
-        registry = next; publish();
+        registry = next;
+        refreshed = true;
+        publish();
         return;
       }
       const localProfiles = await ports.readProfiles();
@@ -222,6 +249,8 @@ export function startHostCompanionRuntime(ports: {
         log: ports.log,
       });
       await runtime.reconcile(localProfiles);
+      if (!current() || version !== revision) return;
+      refreshed = true;
       publish();
     })().catch(error => {
       if (current() && version === revision) {
@@ -235,24 +264,32 @@ export function startHostCompanionRuntime(ports: {
     }).finally(() => {
       refreshFlight = undefined;
       if (current() && version !== revision) void refresh();
-      scheduleRefresh();
+      else scheduleRefresh(refreshed);
     });
     return refreshFlight;
   }
 
-  function scheduleRefresh() {
+  function scheduleRefresh(refreshed: boolean) {
     if (refreshTimer || !current() || identityBlocked) return;
-    // The existing actor refresh also serves as the low-frequency fallback for a missed push.
+    // Spread Hosts after a restart. The due time follows the start of the
+    // successful read, so time spent waiting on the server does not add to it.
+    const refreshAge = Math.round(REGISTRY_REFRESH_MS * (0.9 + Math.random() * 0.2));
+    const age = refreshed ? registry?.ageMs() ?? 0 : 0;
     refreshTimer = setTimeout(() => {
       refreshTimer = undefined;
-      void refreshAndConnect().then(() => work.wake());
-    }, Math.min(2_147_483_647, Math.max(REGISTRY_REFRESH_MS, gate.until - Date.now())));
+      void refreshAndConnect(refreshAge).then(() => work.wake());
+    }, Math.min(2_147_483_647, Math.max(0, refreshAge - age, gate.until - Date.now())));
     refreshTimer.unref?.();
   }
 
   function blockIdentity() {
     identityBlocked = true;
-    invalidate();
+    revision += 1;
+    registry = null;
+    ports.entry.setIdentityBlocked(true);
+    work.invalidate();
+    runtime?.dispose(); runtime = null;
+    publish();
     clearTimeout(retry); retry = undefined;
     clearTimeout(refreshTimer); refreshTimer = undefined;
     socket?.terminate();
@@ -306,7 +343,6 @@ export function startHostCompanionRuntime(ports: {
         clearInterval(ping);
         if (socket !== ws) return;
         socket = null;
-        invalidate();
         disconnected();
       });
       let subscribe: string | null = null;
@@ -320,7 +356,7 @@ export function startHostCompanionRuntime(ports: {
             authorized = true;
             catchUp = true;
             void refresh().then(() => {
-              const human = registry?.humanActorId;
+              const human = registryFresh() ? registry?.humanActorId : undefined;
               if (!human) { ws.terminate(); return; }
               subscribe = `actor:${human}`;
               send(ws, { type: 'subscribe', scope: subscribe, after: actorCursor });
@@ -328,8 +364,10 @@ export function startHostCompanionRuntime(ports: {
             return;
           }
           if (event.type === 'error' && !subscribe) {
-            if (isIdentityFailure(event.error?.code ?? event.code)) { blockIdentity(); return; }
-            if (lastToken === ports.token()) void ports.refreshToken().catch(() => undefined);
+            const code = event.error?.code ?? event.code;
+            if (isIdentityFailure(code)) { blockIdentity(); return; }
+            if (code !== 'FORBIDDEN' && code !== 'PERMISSION_DENIED' && lastToken === ports.token())
+              void ports.refreshToken().catch(() => undefined);
             ws.terminate();
             return;
           }
@@ -346,7 +384,10 @@ export function startHostCompanionRuntime(ports: {
             else { ws.terminate(); return; }
             recoveredCursor = true;
             invalidate(); catchUp = true;
-            void refresh().then(() => send(ws, { type: 'subscribe', scope: subscribe, after: actorCursor }));
+            void refresh().then(() => {
+              if (!registryFresh()) { ws.terminate(); return; }
+              send(ws, { type: 'subscribe', scope: subscribe, after: actorCursor });
+            });
             return;
           }
           // A server can acknowledge first and then repeatedly send malformed data.
@@ -381,13 +422,13 @@ export function startHostCompanionRuntime(ports: {
     } finally { connecting = false; }
   }
 
-  async function refreshAndConnect() {
-    await refresh();
+  async function refreshAndConnect(maxAgeMs?: number) {
+    await refresh(maxAgeMs);
     if (registry?.enabled && !socket && !retry) void connect();
   }
   void refreshAndConnect();
 
-  const coordinationReady = () => current() && runtime !== null && !!ports.syncProfile && !!ports.host.receiveCompanionVersion
+  const coordinationReady = () => current() && !identityBlocked && runtime !== null && !!ports.syncProfile && !!ports.host.receiveCompanionVersion
     && !!ports.host.stopBotTurns && !!ports.host.isBotBusy;
   const withAccess = async <T>(assertAccess: () => void, run: () => Promise<T>): Promise<T> => {
     assertAccess();
@@ -418,6 +459,8 @@ export function startHostCompanionRuntime(ports: {
     authChanged() {
       if (identityBlocked) {
         identityBlocked = false;
+        registeredHuman = undefined;
+        ports.entry.setIdentityBlocked(false);
         actorCursor = '0';
         reconnectDelay = RECONNECT_MIN_MS;
       }
@@ -431,13 +474,7 @@ export function startHostCompanionRuntime(ports: {
       }
     },
     /** Only advertise take-over once the owner and execution adapter are active. */
-    ready: () => current() && registry?.enabled === true && runtime !== null,
-    onLocalChange(botId: string) {
-      if (!current()) return;
-      runtime?.kickMirror(botId);
-      runtime?.kickUploads(botId);
-      queueNewRooms();
-    },
+    ready: () => current() && registryFresh() && registry?.enabled === true && runtime !== null,
     dispose() {
       shutdown.abort();
       clearTimeout(retry); clearTimeout(refreshTimer);

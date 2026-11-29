@@ -299,8 +299,8 @@ export interface HostDeviceLinkPorts {
   };
   /** Owner-bound Chat Server identity projected as a read-only remote teammate collection. */
   companionEntry?: RemoteResourceProvider & { dispose(): void };
-  companionCloudReceiveVersion?(): number;
   companionControl?: {
+    receiveVersion(): number;
     active(assertAccess: () => void): CompanionCloudControl | null;
     holdGeneration(): number;
     directory(): Promise<readonly DeviceView[]>;
@@ -392,7 +392,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   }, {
     caps: () => ({
       companionCloud: COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION,
-      companionCloudReceive: deps.companionCloudReceiveVersion?.() ?? 0,
+      companionCloudReceive: companionControl.receiveVersion(),
     }),
     control: () => {
       const source = getDeviceLinkInvokeContext();
@@ -409,10 +409,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return companionControl.active(assertAccess);
     },
     mergeSupported: false,
-  });
-  else if (deps.companionCloudReceiveVersion) registry.register(COMPANION_CLOUD_CAPS_CHANNEL, () => {
-    remoteResourceContext(COMPANION_CLOUD_CAPS_CHANNEL);
-    return { companionCloud: 0, companionCloudReceive: deps.companionCloudReceiveVersion!() };
+    inactiveFailure: { ok: false, code: 'FAILED', handOverFailure: 'HOME_NOT_READY' },
   });
   registry.register(REMOTE_RESOURCE_MANIFEST_CHANNEL, ([raw]) => {
     const context = remoteResourceContext(REMOTE_RESOURCE_MANIFEST_CHANNEL);

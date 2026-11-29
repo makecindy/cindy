@@ -41,11 +41,11 @@ interface ClaimedRoomWork {
   heartbeat?: ReturnType<typeof setTimeout>;
   renewalFailures: number;
   retired: boolean;
+  settlement?: Settlement;
 }
 
 interface PendingRoomWork {
   room: CompanionRoom;
-  revision: number;
   readyAt: number;
   failures: number;
   dirty: boolean;
@@ -109,7 +109,6 @@ export function createHostCompanionWork(ports: DirectWorkPorts) {
   const pending = new Map<string, PendingRoomWork>();
   const unresolved = new Map<string, UnconfirmedWork>();
   let running = false;
-  let revision = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   const assertHome = (home: HostCompanionHome) => {
@@ -135,6 +134,30 @@ export function createHostCompanionWork(ports: DirectWorkPorts) {
     clearTimeout(claim.heartbeat);
   }
 
+  function assertLease(claim: ClaimedRoomWork) {
+    if (claim.retired || Date.now() >= claim.leaseUntil) throw new Error('STALE_EXECUTOR');
+  }
+
+  function assertClaimCurrent(claim: ClaimedRoomWork) {
+    assertLease(claim);
+    assertHome(claim.home);
+  }
+
+  async function ensureClaimHome(room: CompanionRoom, claim: ClaimedRoomWork, refreshProof = false) {
+    assertLease(claim);
+    try {
+      assertHome(claim.home);
+      if (!refreshProof || claim.home.isFresh()) return;
+    } catch { /* A new registry may confirm the same home. */ }
+    if (!ports.current()) throw new Error('OWNER_CHANGED');
+    const home = await readWork(() => ports.captureHome(room.botId));
+    assertLease(claim);
+    if (!home || home.actorId !== room.actorId || home.humanActorId !== claim.home.humanActorId
+        || home.deviceId !== claim.home.deviceId) throw new Error('OWNER_CHANGED');
+    assertHome(home);
+    claim.home = home;
+  }
+
   function scheduleHeartbeat(room: CompanionRoom, claim: ClaimedRoomWork, when: number) {
     clearTimeout(claim.heartbeat);
     if (claim.retired || when >= claim.leaseUntil) return;
@@ -149,12 +172,12 @@ export function createHostCompanionWork(ports: DirectWorkPorts) {
   function renew(room: CompanionRoom, claim: ClaimedRoomWork) {
     if (claim.renewal) return claim.renewal;
     claim.renewal = (async () => {
-      assertHome(claim.home);
-      if (claim.retired || Date.now() >= claim.leaseUntil) throw new Error('STALE_EXECUTOR');
-      const started = Date.now();
       try {
+        await ensureClaimHome(room, claim);
+        assertClaimCurrent(claim);
+        const started = Date.now();
         await update(room, claim.execution, 'heartbeat');
-        assertHome(claim.home);
+        if (claim.retired || !ports.current()) throw new Error('OWNER_CHANGED');
         claim.leaseUntil = started + CLAIM_LEASE_MS;
         claim.renewalFailures = 0;
         scheduleHeartbeat(room, claim, started + RENEW_LEASE_MS);
@@ -172,30 +195,32 @@ export function createHostCompanionWork(ports: DirectWorkPorts) {
   }
 
   async function settle(room: CompanionRoom, claim: ClaimedRoomWork, result: Settlement) {
-    retireClaim(claim);
-    const { execution, home } = claim;
+    clearTimeout(claim.heartbeat);
+    const { execution } = claim;
     try {
       await claim.renewal;
-      assertHome(home);
-      if (Date.now() >= claim.leaseUntil) throw new Error('STALE_EXECUTOR');
+      clearTimeout(claim.heartbeat);
+      await ensureClaimHome(room, claim);
+      assertClaimCurrent(claim);
       await update(room, execution, result.action,
         result.action === 'complete' ? DIRECT_ROOM_COMPLETION : { detail: result.detail });
     } catch {
       if (ports.current()) remember(room, execution, 'settlement', claim.leaseUntil, result);
+    } finally {
+      retireClaim(claim);
     }
   }
 
-  async function deliver(work: PendingRoomWork, claim: ClaimedRoomWork, recoveredSettlement?: Settlement) {
+  async function deliver(work: PendingRoomWork, claim: ClaimedRoomWork) {
     const { room } = work;
     const { execution } = claim;
     const clientId = directRoomClientId(execution.id, execution.source_message_id);
     let queueCalled = false;
     let result: Settlement;
     try {
-      assertHome(claim.home);
-      if (claim.retired || Date.now() >= claim.leaseUntil) throw new Error('STALE_EXECUTOR');
-      if (recoveredSettlement) {
-        result = recoveredSettlement;
+      await ensureClaimHome(room, claim);
+      if (claim.settlement) {
+        result = claim.settlement;
       } else if (await readWork(() => ports.readDelivery(room.botId, clientId))) {
         // Durable client IDs cover restart and re-claim without re-entering the queue.
         result = { action: 'complete' };
@@ -205,6 +230,7 @@ export function createHostCompanionWork(ports: DirectWorkPorts) {
           roomId: room.roomId, executionId: execution.id, sourceMessageId: execution.source_message_id,
           humanActorId: claim.home.humanActorId, botId: room.botId,
           deliver: (...args) => {
+            assertClaimCurrent(claim);
             queueCalled = true;
             return ports.deliver(claim.home, ...args);
           },
@@ -216,21 +242,24 @@ export function createHostCompanionWork(ports: DirectWorkPorts) {
           },
           beforeDeliver: async () => {
             await renew(room, claim);
-            assertHome(claim.home);
-            if (!claim.home.isFresh()) {
-              const proof = await readWork(() => ports.captureHome(room.botId));
-              if (!proof || proof.actorId !== room.actorId) throw new Error('OWNER_CHANGED');
-              claim.home = proof;
-            }
-            assertHome(claim.home);
-            if (claim.retired || Date.now() >= claim.leaseUntil) throw new Error('STALE_EXECUTOR');
+            await ensureClaimHome(room, claim, true);
           },
         });
         result = { action: 'complete' };
       }
     } catch (error) {
-      if (!queueCalled && error instanceof WorkRequestDeferred && !claim.retired && error.retryAt < claim.leaseUntil) throw error;
       if (!ports.current()) { retireClaim(claim); return; }
+      if (!queueCalled && error instanceof WorkRequestDeferred && !claim.retired) {
+        const retryAt = Math.max(error.retryAt, ports.retryNotBefore());
+        if (retryAt >= claim.leaseUntil) {
+          // There is no queue side effect to settle. Leave the old lease to
+          // expire and recover this same execution ahead of newer work.
+          remember(room, execution, claim.settlement ? 'settlement' : 'claim', claim.leaseUntil, claim.settlement);
+          retireClaim(claim);
+          work.claim = undefined;
+        }
+        throw new WorkRequestDeferred(retryAt);
+      }
       if (error instanceof Error && error.message === 'DELIVERY_UNKNOWN') {
         if (!(await ports.readDelivery(room.botId, clientId).catch(() => false))) {
           remember(room, execution, 'delivery', claim.leaseUntil);
@@ -239,12 +268,12 @@ export function createHostCompanionWork(ports: DirectWorkPorts) {
         }
         result = { action: 'complete' };
       } else {
-        try { assertHome(claim.home); } catch { retireClaim(claim); return; }
         if (claim.retired || Date.now() >= claim.leaseUntil || (error instanceof Error && error.message === 'STALE_EXECUTOR')) {
-          remember(room, execution, 'claim', claim.leaseUntil);
+          remember(room, execution, claim.settlement ? 'settlement' : 'claim', claim.leaseUntil, claim.settlement);
           retireClaim(claim);
           return;
         }
+        try { assertHome(claim.home); } catch { retireClaim(claim); return; }
         result = { action: 'fail', detail: botGroupRuntimeFailureDetail(botGroupRuntimeFailureCode(error)) };
       }
     }
@@ -254,7 +283,7 @@ export function createHostCompanionWork(ports: DirectWorkPorts) {
 
   async function scan(work: PendingRoomWork) {
     const { room } = work;
-    const current = () => ports.current() && work.revision === revision;
+    const current = () => ports.current() && pending.get(room.roomId) === work;
     if (work.claim) {
       await deliver(work, work.claim);
       work.claim = undefined;
@@ -301,20 +330,19 @@ export function createHostCompanionWork(ports: DirectWorkPorts) {
       } finally {
         work.claiming = false;
       }
+      if (!current()) return;
       if (!execution) throw new WorkRequestDeferred(0);
-      assertHome(home);
       if (execution.id !== row.id || execution.source_message_id !== row.source_message_id
           || execution.bot_id !== room.actorId || execution.conversation_id !== room.roomId
           || execution.requester_id !== home.humanActorId) {
         remember(room, row, 'claim', leaseUntil);
         throw new WorkRequestDeferred(0);
       }
-      const claim = work.claim = { execution, home, leaseUntil, renewalFailures: 0, retired: false };
+      const claim = work.claim = { execution, home, leaseUntil, renewalFailures: 0, retired: false, settlement: recovery?.details };
       scheduleHeartbeat(room, claim, Date.now() + RENEW_LEASE_MS);
-      const recovered = recovery?.details;
       // Keep the prior outcome while an already-accepted new lease is waiting
       // on a temporary read. Never let that retry re-enter a lost delivery.
-      await deliver(work, claim, recovered);
+      await deliver(work, claim);
       work.claim = undefined;
       work.failures = 0;
       if (recovery && unresolved.get(room.roomId) === recovery) unresolved.delete(room.roomId);
@@ -338,7 +366,7 @@ export function createHostCompanionWork(ports: DirectWorkPorts) {
           await scan(work);
           if (pending.get(work.room.roomId) === work && !work.dirty) pending.delete(work.room.roomId);
         } catch (error) {
-          if (pending.get(work.room.roomId) !== work || work.revision !== revision || !ports.current()) continue;
+          if (pending.get(work.room.roomId) !== work || !ports.current()) continue;
           work.readyAt = Math.max(backoff(++work.failures), retryTime(error), ports.retryNotBefore());
           if (!(error instanceof WorkRequestDeferred))
             ports.log.warn('Companion room work interrupted', { status: serverStatus(error) ?? 0 });
@@ -362,12 +390,18 @@ export function createHostCompanionWork(ports: DirectWorkPorts) {
         if (hints && hints.get(room.roomId) !== room.actorId) continue;
         const work = pending.get(room.roomId);
         if (work) work.dirty = true;
-        else pending.set(room.roomId, { room, revision, readyAt: 0, failures: 0, dirty: false });
+        else pending.set(room.roomId, { room, readyAt: 0, failures: 0, dirty: false });
       }
       if (pending.size) void drain();
     },
+    retireChangedHomes(stillHome: (room: CompanionRoom) => boolean) {
+      for (const [id, work] of pending) {
+        if (stillHome(work.room)) continue;
+        if (work.claim) retireClaim(work.claim);
+        pending.delete(id);
+      }
+    },
     invalidate() {
-      revision += 1;
       clearTimeout(timer);
       timer = undefined;
       for (const work of pending.values()) if (work.claim) retireClaim(work.claim);

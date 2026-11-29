@@ -1,6 +1,7 @@
 import type WebSocket from 'ws';
 import { eq } from 'drizzle-orm';
 import type { EngineKind } from '@cindy/maker-core';
+import { COMPANION_CLOUD_STORE_READ_VERSION, COMPANION_CLOUD_TEAMMATE_PROJECT_VERSION } from '@cindy/device-link';
 import {
   getCurrentDbClientSnapshot, type CurrentDbClientSnapshot,
 } from '../../../desktop/src/main/localDb/client/current.js';
@@ -10,6 +11,7 @@ import { getDeviceLinkInvokeContext } from '../../../desktop/src/main/device-lin
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { CompanionLog } from '../../../desktop/src/main/companion-cloud/types.js';
 import type { createInputQueue } from './input-queue.mjs';
+import type { createEventHub } from '../events.mjs';
 import type { createHostCompanionEntry } from './companion-entry.js';
 import { createHostCompanionLocal } from './companion-local.js';
 import { startHostCompanionRuntime } from './companion-runtime.js';
@@ -40,6 +42,12 @@ export function holdHostCompanionProfile(input: Pick<InputQueue, 'holdForDesktop
   return newlyHeld;
 }
 
+export function subscribeHostCompanionAuth(hub: Pick<ReturnType<typeof createEventHub>, 'subscribe'>, refresh: (authChanged: true) => void) {
+  return hub.subscribe((event: { type?: string }) => {
+    if (event.type === 'auth_changed') refresh(true);
+  });
+}
+
 export function createHostCompanionAssembly(ports: {
   facts(): AuthorityFacts;
   input: Pick<InputQueue, 'enqueueCompanion' | 'stopCompanion' | 'isTurnRunning' | 'isTurnRecovering' | 'hasPendingQueuedWork'
@@ -52,6 +60,7 @@ export function createHostCompanionAssembly(ports: {
   local(scope: Scope, current: () => boolean): Omit<LocalPorts, 'current' | 'captureDelivery' | 'enqueue' | 'readDelivery' | 'isTurnActive'
     | 'rebuildContext' | 'closeSession' | 'selfDeviceId' | 'coordination' | 'onChanged' | 'localChanges' | 'log'>;
   coordination: Pick<NonNullable<LocalPorts['coordination']>, 'listDevices' | 'receiveVersion' | 'uploadAvatar'>;
+  supportsProjectAutomation(): boolean;
   changed(): void;
   log: CompanionLog;
   media?: RuntimePorts['media'];
@@ -82,6 +91,10 @@ export function createHostCompanionAssembly(ports: {
     stop,
     runtime: () => bound?.runtime ?? null,
     local: () => bound?.local ?? null,
+    receiveVersion() {
+      if (!bound?.runtime.ready()) return 0;
+      return ports.supportsProjectAutomation() ? COMPANION_CLOUD_TEAMMATE_PROJECT_VERSION : COMPANION_CLOUD_STORE_READ_VERSION;
+    },
     mayDispatch(id: string) {
       const botId = knownSessions.get(id);
       return !botId || bound?.runtime.canRun(botId) === true;
@@ -182,14 +195,15 @@ export function createHostSessionReader(companionCanRun: (botId: string) => bool
       .from(botSessionLinks).leftJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
       .where(eq(botSessionLinks.sessionId, sessionId)).limit(1);
     if (getCurrentDbClientSnapshot() !== snapshot) throwIpcError('PRECONDITION_FAILED', 'Host account changed');
-    const companionReady = row.source === 'bot' && botLink?.role === 'canonical' && botLink.archivedAt == null && botLink.profileStatus === 'active'
-      && botLink.profileHidden == null && row.hiddenAt == null && row.status === 'active' && companionCanRun(botLink.botId);
+    const companionEligible = row.source === 'bot' && botLink?.role === 'canonical' && botLink.archivedAt == null && botLink.profileStatus === 'active'
+      && botLink.profileHidden == null && row.hiddenAt == null && row.status === 'active';
+    const companionReady = companionEligible && companionCanRun(botLink.botId);
     if (forHandoff && (row.source === 'bot' || botLink) && !companionReady) return null;
     const storedKind = row.agentKind;
     const agentKind: EngineKind = storedKind === 'acp' ? 'acp'
       : storedKind === 'codex' ? 'codex' : storedKind === 'pi' ? 'pi' : 'claude-code';
     return {
-      id: row.id, status: row.status, source: row.source, botId: botLink?.botId ?? null, companionReady,
+      id: row.id, status: row.status, source: row.source, botId: botLink?.botId ?? null, companionEligible, companionReady,
       remoteHostId: row.remoteHostId, agentDeviceId: row.agentDeviceId, orcaRole: row.orcaRole, orcaRemoteLead: row.orcaRemoteLead,
       agentKind, model: row.model, workingDir: row.workingDir, providerId: row.providerId, sdkSessionId: row.sdkSessionId,
       effort: row.effort, permissionMode: row.permissionMode, fastMode: row.fastMode, planModeEnabled: row.planModeEnabled,
@@ -206,7 +220,9 @@ export function createHostCompanionUserInput(ports: {
     const row = await ports.readSession(sessionId, { forUserInput: true });
     if (!row || (!row.botId && row.source !== 'bot')) return ports.enqueue(sessionId, input, undefined, options);
     if (getDeviceLinkInvokeContext()?.sharedTask) throwIpcError('PERMISSION_DENIED', 'Companion input requires a same-account device');
-    const authority = row.companionReady && row.botId ? await ports.runtime()?.captureHome(row.botId) : null;
+    // Eligibility comes from the local task. Refresh an expired home before
+    // entering the queue; its locked validation can then remain synchronous.
+    const authority = row.companionEligible && row.botId ? await ports.runtime()?.captureHome(row.botId) : null;
     if (!authority) throwIpcError('UNSUPPORTED_CAPABILITY', 'Companion is unavailable on this computer');
     return ports.enqueue(sessionId, input, undefined, options, undefined, authority.assertCurrent);
   };
