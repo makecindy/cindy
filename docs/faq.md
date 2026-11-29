@@ -9,11 +9,13 @@ is out of date, please open an issue or pull request.
 
 ## What is Cindy?
 
-A free, open-source (Apache-2.0) AI agent for desktop and phone. Cindy runs the Claude
-Code, Codex and Pi agent harnesses on your existing subscriptions, your own API keys,
-local models or Cindy's model service. She also runs parallel agent teams, follows
-pull requests, operates your computer and browser, takes work from chat apps, runs
-automations, keeps memory, and lets you control your computers from your phone. See
+A free, open-source (Apache-2.0) AI agent for your computers and phone. Start a
+task on your computer and keep going from your phone, with built-in remote desktop
+when you need the whole screen. Switch from Claude Code to Codex or Pi halfway through
+a task, on your existing subscriptions, your own API keys, local models or Cindy's
+model service. She also leads parallel agent teams, follows pull requests, operates
+your computer and browser, takes work from chat apps, runs automations and keeps
+memory. See
 [At a glance](../README.md#at-a-glance).
 
 ## How is Cindy different from Codex or Claude Code?
@@ -43,7 +45,7 @@ follow PRs. Cindy adds:
 - using a model provider set up on another of your computers;
 - Chinese work chat (WeChat, Feishu, DingTalk, WeCom) alongside Slack, Telegram and Discord;
 - a built-in model service;
-- a Mainland China edition.
+- a China edition.
 
 > Name clash: Cindy's own multi-agent component is code-named **Orca** in this
 > repository (for example `docs/dev-rules/orca-team-architecture.md` and the
@@ -69,6 +71,32 @@ No. The client is free. Use a Claude or ChatGPT/Codex plan you already have, you
 API keys, local models, or Cindy's model service. Provider limits and billing still
 apply.
 
+## Does Cindy use the Claude Code and Codex I already installed?
+
+Cindy runs its own bundled copies of Claude Code, Codex and Pi, so it doesn't depend
+on the versions on your PATH. It still picks up your setup:
+
+- **Claude Code** reads your `~/.claude` settings, `CLAUDE.md`, hooks, commands and MCP
+  servers, and keeps using your existing Claude subscription login.
+- **Codex** brings in your skills, global `AGENTS.md` and plugins from `~/.codex`, and
+  you can sign in with your local Codex account.
+- **Relays and custom base URLs** set through environment variables (for example by
+  cc-switch) aren't picked up automatically. Import them from **Settings → Providers**, under
+  **Detected on this computer** in the add-provider wizard (cc-switch, Claude Code,
+  Codex, OpenCode and more), or add a custom endpoint.
+- **Existing sessions** from Claude Code and Codex can be imported from **Settings →
+  Session Import** and continued in Cindy.
+
+## Why can't my phone see my computer?
+
+Cindy has two editions, Global (cindy.app) and China (cindy.cn), with separate accounts
+and data. Sign in on both devices with the same account on the same edition, and allow
+device control on the computer. Remote desktop needs its own switch too, plus Screen
+Recording and Accessibility permissions on macOS. The edition is decided by which app
+you install; there is no switch in settings. If your phone scans the sign-in QR code
+shown on a computer running the other edition, the phone offers to switch to that
+edition.
+
 ## Is Cindy only for developers?
 
 No. The agent that writes code also researches, edits documents, operates apps and
@@ -93,7 +121,7 @@ prove the feature is missing.
 | **Chat channels** | WeChat, Feishu/Lark, DingTalk, WeCom, Slack, Telegram, Discord | Not documented | Slack, Linear, GitHub | Slack, Linear, GitHub |
 | **Automations** | Cron, interval and webhook schedules; long-running goals | Schedules and webhooks (Labs) | Schedules and triggers | Scheduled tasks |
 | **Memory and companions** | Persistent memory; companions with their own role, skills and routines | Not documented | Bot memory files | Memories |
-| **Mainland China** | Dedicated edition (cindy.cn) | Not documented | Not documented | Not documented |
+| **China edition** | Yes (cindy.cn) | Not documented | Not documented | Not documented |
 | **Price** | Free client; optional paid model service | Free | Free | Included in ChatGPT plans |
 
 ## What else Cindy does

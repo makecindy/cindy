@@ -19,29 +19,35 @@
   <a href=".github/assets/star-history/trending-2026-10-26.png">★ GitHub Trending #1 · 2026.10.26</a>
 </p>
 
-Cindy is a **free, open-source (Apache-2.0) AI agent app for desktop and phone**.
-It runs **Claude Code, Codex and Pi** for you — on your existing subscriptions,
-your own API keys, local models or Cindy's model service — and adds what a single
-agent doesn't: **parallel agent teams in isolated Git worktrees, PR follow-up,
-computer and browser control, chat-app access, automations, memory, and full
-remote control of your computers from your phone**.
+Cindy is a **free, open-source (Apache-2.0) AI agent for your computers and phone**.
+
+- **Start on your computer, keep going from your phone.** Continue the conversation,
+  open the task's files, or take over the whole screen with built-in remote desktop.
+- **Switch from Claude Code to Codex or Pi halfway through a task.** The next harness
+  picks up from a handoff of the work so far — on the subscriptions you already
+  have, your own API keys, local models or Cindy's model service.
+- **Set a model up once, use it from every device.** A provider configured on one
+  of your computers can serve the others.
+
+When the work grows, she leads a team of agents in isolated Git worktrees, follows
+pull requests, takes tasks from chat apps and runs automations.
 
 ## At a glance
 
 | | What Cindy does |
 | --- | --- |
-| **Agent harnesses** | Claude Code, Codex and Pi are installed for you; more engines through ACP plugins. Switch engines within a task — the new engine receives a handoff. |
-| **Models** | Existing Claude and ChatGPT/Codex plans, your own API keys, local models (Cindy can set up Ollama or llama.cpp, or use LM Studio), or Cindy's model service. **Use a provider configured on another of your computers.** |
+| **Phone & remote** | iOS and Android apps: continue any task, browse its files, start long-running goals, and use **built-in remote desktop** to operate a connected computer. Your computers are the server — nothing to rent or self-host. |
+| **Switch harness mid-task** | Claude Code, Codex and Pi are installed for you. Start with one, hand the task to another halfway through, and keep going: the new harness receives a handoff of the work so far. More engines through ACP plugins. |
+| **Models** | Existing Claude and ChatGPT/Codex plans, your own API keys, local models (Cindy can set up Ollama or llama.cpp, or use LM Studio), or Cindy's model service. **Set a provider up on one computer and use it from your others.** |
 | **Parallel coding** | A lead agent splits the work across Workers, each in **its own Git worktree**, with mixed engines and models, and reviewer and tester roles. Workers can also run on your other computers or SSH hosts. See [team architecture](docs/dev-rules/orca-team-architecture.md). |
 | **Pull requests** | Open a PR, then let Cindy follow it in the background: failing CI, review comments, merge conflicts and merge state. GitHub and GitLab. |
 | **Developer tools** | Diff review, terminal and file editor in the app; per-task worktrees cleaned up when the task is archived. |
 | **Beyond code** | Operate desktop apps (computer use), a built-in browser or your own Chrome, and Android devices. Create Word, PowerPoint and Excel files, generate images and video, and talk by voice. |
 | **Reach it from chat** | WeChat, Feishu/Lark, DingTalk, WeCom, Slack, Telegram and Discord. |
-| **Phone** | iOS and Android apps: continue any task, browse its files, start long-running goals, and use **built-in remote desktop** to operate a connected computer. |
 | **Automations** | Cron, interval and webhook schedules; long-running goals that keep working toward an outcome. |
 | **Memory & extensions** | Persistent memory, reusable Skills, SkillHub, sandboxed plugins, MCP and [MCP Apps](docs/mcp-apps.md). Companions with their own role, skills and routines. |
 | **Answers** | Charts, tables and interactive controls rendered in the conversation, on desktop and mobile. |
-| **Availability** | macOS · Windows · Linux · iOS · Android. Free client, with global and Mainland China editions. |
+| **Availability** | macOS · Windows · Linux · iOS · Android. Free client, with Global and China editions. |
 
 Questions, including how Cindy compares with other tools: [FAQ](docs/faq.md).
 
@@ -197,7 +203,7 @@ pnpm install
 ### Development entry points
 
 ```bash
-# Mainland China Cindy account
+# China edition Cindy account
 pnpm restart:desktop:remote --region=cn
 
 # Global Cindy account
@@ -206,7 +212,7 @@ pnpm restart:desktop:remote --region=global
 
 Remote development uses your own Cindy cloud account and existing login state, so
 you can continue existing sessions and work while developing the client. Use `cn`
-for Mainland China accounts and `global` for everyone else; do not rely
+for China edition accounts and `global` for Global edition accounts; do not rely
 on the internal default. Full desktop, mobile, data-isolation, and validation
 workflows are in [`CONTRIBUTING.en.md`](CONTRIBUTING.en.md).
 

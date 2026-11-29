@@ -8,10 +8,11 @@
 
 ## Cindy 是什么？
 
-一个免费、开源（Apache-2.0）的 AI Agent，桌面和手机都能用。她运行 Claude Code、
-Codex 和 Pi 这几套 Agent Harness，用你已有的订阅、自己的 API key、本地模型或
-Cindy 模型服务都可以。她还能让多个 Agent 并行开发、跟进 PR、操作电脑和浏览器、
-从聊天软件接活、跑自动化、保留记忆，并让你在手机上远程控制电脑。见
+一个免费、开源（Apache-2.0）的 AI Agent，电脑和手机都能用。在电脑上开始，在手机上
+接着干，需要时用内置远程桌面接管整个屏幕；活干到一半，可以从 Claude Code 换到 Codex
+或 Pi 接着做，用已有的订阅、自己的 API key、本地模型或 Cindy 模型服务都可以。她还能
+带多个 Agent 并行开发、跟进 PR、操作电脑和浏览器、从聊天软件接活、跑自动化、保留记忆。
+见
 [一眼看懂 Cindy](../README.zh-CN.md#一眼看懂-cindy)。
 
 ## Cindy 和 Codex、Claude Code 有什么不同？
@@ -40,7 +41,7 @@ Cindy 另外提供：
 - 调用你另一台电脑上配置好的模型供应商；
 - 微信、飞书、钉钉、企业微信等国内办公聊天渠道，同时支持 Slack、Telegram、Discord；
 - 内置模型服务；
-- 中国大陆版。
+- 中国版。
 
 > 同名提醒：本仓库里 Cindy 自己的多 Agent 组件内部代号也叫 **Orca**（例如
 > `docs/dev-rules/orca-team-architecture.md` 和 `cindy_orca` 工具）。它是 Cindy 的一部分，
@@ -62,6 +63,28 @@ Cindy 另外提供：
 
 不需要。客户端免费。可以用已有的 Claude、ChatGPT/Codex 订阅，自己的 API key，本地
 模型，或 Cindy 模型服务。各供应商的额度和计费规则照常适用。
+
+## Cindy 用的是我本机装的 Claude Code 和 Codex 吗？
+
+Cindy 运行自带的 Claude Code、Codex 和 Pi，不依赖你 PATH 里的版本，但会沿用你已有的
+配置：
+
+- **Claude Code** 会读取你的 `~/.claude` 设置、`CLAUDE.md`、hooks、commands 和 MCP
+  服务器，并继续使用你已有的 Claude 订阅登录。
+- **Codex** 会带上 `~/.codex` 里的 Skill、全局 `AGENTS.md` 和插件，也可以用本机的
+  Codex 账号登录。
+- **中转和自定义 Base URL** 如果是通过环境变量设置的（比如 cc-switch），不会自动生效。
+  可以在 **设置 → 模型供应商**，在添加向导的「检测到本机服务」里导入（支持 cc-switch、Claude Code、
+  Codex、OpenCode 等），或手动添加自定义端点。
+- **已有记录**：Claude Code 和 Codex 的历史记录可以在 **设置 → 任务导入** 中导入，
+  并在 Cindy 里接着做。
+
+## 为什么手机看不到我的电脑？
+
+Cindy 有国际版（cindy.app）和中国版（cindy.cn）两个版本，账号和数据不互通。手机和电脑
+要用同一个版本、登录同一个账号，并在电脑上允许设备控制；远程桌面还要单独打开，macOS 上
+还需要屏幕录制和辅助功能权限。用哪个版本取决于你装的是哪个安装包，设置里没有切换开关。
+如果手机扫了另一个版本电脑上显示的登录二维码，手机会提示切换到那个版本。
 
 ## Cindy 只给开发者用吗？
 
@@ -85,7 +108,7 @@ Cindy 另外提供：
 | **聊天渠道** | 微信、飞书/Lark、钉钉、企业微信、Slack、Telegram、Discord | 未见文档 | Slack、Linear、GitHub | Slack、Linear、GitHub |
 | **自动化** | Cron、定时间隔与 Webhook；长期目标 | 定时与 Webhook（Labs） | 定时与触发器 | 定时任务 |
 | **记忆与伙伴** | 持久记忆；伙伴有自己的角色、Skill 和日常工作 | 未见文档 | Bot 记忆文件 | Memories |
-| **中国大陆** | 独立的中国大陆版（cindy.cn） | 未见文档 | 未见文档 | 未见文档 |
+| **中国版** | 有（cindy.cn） | 未见文档 | 未见文档 | 未见文档 |
 | **价格** | 客户端免费；模型服务可选付费 | 免费 | 免费 | 包含在 ChatGPT 订阅中 |
 
 ## Cindy 还能做什么

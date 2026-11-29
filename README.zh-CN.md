@@ -12,39 +12,44 @@
 </p>
 
 <p align="center">
-  <strong><a href="https://cindy.cn/download">下载中国大陆版</a></strong> &nbsp;·&nbsp; <strong><a href="https://cindy.app/download">下载国际版</a></strong> &nbsp;·&nbsp; <a href="CONTRIBUTING.md">一起共创</a> &nbsp;·&nbsp; <a href="SUPPORT.md">使用帮助</a>
+  <strong><a href="https://cindy.cn/download">下载中国版</a></strong> &nbsp;·&nbsp; <strong><a href="https://cindy.app/download">下载国际版</a></strong> &nbsp;·&nbsp; <a href="CONTRIBUTING.md">一起共创</a> &nbsp;·&nbsp; <a href="SUPPORT.md">使用帮助</a>
 </p>
 
 <p align="center">
-  <a href="https://cindy.cn">中国大陆官网</a> &nbsp;·&nbsp; <a href="https://cindy.app">国际版官网</a>
+  <a href="https://cindy.cn">中国版官网</a> &nbsp;·&nbsp; <a href="https://cindy.app">国际版官网</a>
 </p>
 
 <p align="center">
   <a href=".github/assets/star-history/trending-2026-10-26.png">★ GitHub Trending #1 · 2026.10.26</a>
 </p>
 
-Cindy 是一个**免费、开源（Apache-2.0）的 AI Agent 应用，桌面和手机都能用**。
-它替你装好并运行 **Claude Code、Codex 和 Pi**：用你已有的订阅、自己的 API key、
-本地模型或 Cindy 模型服务都可以；再补上单个 Agent 没有的能力：**多个 Agent 在
-各自独立的 Git worktree 里并行开发、跟进 PR、操作电脑和浏览器、从聊天软件交办、
-自动化、记忆，以及在手机上完整远程控制你的电脑**。
+Cindy 是一个**免费、开源（Apache-2.0）的 AI Agent，电脑和手机都能用**。
+
+- **在电脑上开始，在手机上接着干。** 接着对话、打开任务文件，需要时用内置远程桌面
+  直接接管整个屏幕。
+- **活干到一半，从 Claude Code 换到 Codex 或 Pi 接着干。** 下一个 Harness 会拿到前面
+  工作的交接；用你已有的订阅、自己的 API key、本地模型或 Cindy 模型服务都可以。
+- **模型配一次，每台设备都能用。** 一台电脑上配好的模型供应商，其他设备也能调用。
+
+活多了，她还能带一队 Agent 在各自独立的 Git worktree 里并行开发、跟进 PR、从聊天软件
+接活、跑自动化。
 
 ## 一眼看懂 Cindy
 
 | | Cindy 能做什么 |
 | --- | --- |
-| **Agent Harness** | 自动装好 Claude Code、Codex 和 Pi，还能通过 ACP 插件接入更多引擎。同一个任务里可以切换引擎，新引擎会拿到交接摘要。 |
-| **模型** | 已有的 Claude、ChatGPT/Codex 订阅，自己的 API key，本地模型（Cindy 可帮你装好 Ollama 或 llama.cpp，也能用 LM Studio），或 Cindy 模型服务。**还能调用你另一台电脑上配置好的模型供应商。** |
+| **手机与远程** | iOS 与安卓应用：接着做任何任务、浏览任务文件、发起长期目标，并用**内置远程桌面**直接操作已连接的电脑。你的电脑就是服务器，不用另租、不用自己搭。 |
+| **中途换 Harness** | 自动装好 Claude Code、Codex 和 Pi。先用一个开工，干到一半交给另一个接着做，新的 Harness 会拿到前面工作的交接。还能通过 ACP 插件接入更多引擎。 |
+| **模型** | 已有的 Claude、ChatGPT/Codex 订阅，自己的 API key，本地模型（Cindy 可帮你装好 Ollama 或 llama.cpp，也能用 LM Studio），或 Cindy 模型服务。**一台电脑配好的模型供应商，其他电脑也能用。** |
 | **并行开发** | 主 Agent 把工作拆给多个 Worker，**每个 Worker 在自己的 Git worktree 里**开发；可混用不同引擎和模型，有审阅、测试角色；Worker 也能跑在你的其他电脑或 SSH 主机上。见[团队架构](docs/dev-rules/orca-team-architecture.md)。 |
 | **Pull Request** | 开 PR 后让 Cindy 在后台跟进：CI 失败、评审意见、合并冲突和合并状态。支持 GitHub 和 GitLab。 |
 | **开发工具** | 应用内有 Diff 审阅、终端和文件编辑器；每个任务一个 worktree，任务归档后自动清理。 |
 | **不只写代码** | 操作桌面应用（Computer Use）、内置浏览器或你自己的 Chrome、安卓设备；生成 Word、PPT、Excel，生成图片和视频，语音对话。 |
 | **从聊天软件交办** | 微信、飞书/Lark、钉钉、企业微信、Slack、Telegram、Discord。 |
-| **手机** | iOS 与安卓应用：接着做任何任务、浏览任务文件、发起长期目标，并用**内置远程桌面**直接操作已连接的电脑。 |
 | **自动化** | Cron、定时间隔和 Webhook 触发；可持续推进的长期目标。 |
 | **记忆与扩展** | 持久记忆、可复用的 Skill、SkillHub、沙箱插件、MCP 与 [MCP Apps](docs/mcp-apps.md)；伙伴可以有自己的角色、Skill 和日常工作。 |
 | **回答** | 图表、表格和交互控件直接显示在对话里，桌面和手机都支持。 |
-| **平台** | macOS · Windows · Linux · iOS · Android。客户端免费，有国际版和中国大陆版。 |
+| **平台** | macOS · Windows · Linux · iOS · Android。客户端免费，有国际版和中国版。 |
 
 更多问题，包括 Cindy 和其他工具的对比，见[常见问题](docs/faq.zh-CN.md)。
 
@@ -113,8 +118,8 @@ Cindy 会继续跟进：修 CI 失败、回应评审意见、解决合并冲突�
 
 **macOS · Windows · Linux · iOS · Android**
 
-[下载中国大陆版](https://cindy.cn/download) · [下载国际版](https://cindy.app/download)
-· [中国大陆定价](https://cindy.cn/pricing) · [国际版定价](https://cindy.app/pricing)
+[下载中国版](https://cindy.cn/download) · [下载国际版](https://cindy.app/download)
+· [中国版定价](https://cindy.cn/pricing) · [国际版定价](https://cindy.app/pricing)
 
 Linux 用户可参考 [Ubuntu、Arch Linux 与 Omarchy 安装指南](docs/linux.md)。
 
@@ -154,7 +159,7 @@ Linux 用户可参考 [Ubuntu、Arch Linux 与 Omarchy 安装指南](docs/linux.
 
 | 使用方式 | 账号要求 | 可用范围 |
 | --- | --- | --- |
-| 远程托管 | Cindy 云端账号 | 使用 Cindy 的完整托管服务；[中国大陆定价](https://cindy.cn/pricing) · [国际版定价](https://cindy.app/pricing)。 |
+| 远程托管 | Cindy 云端账号 | 使用 Cindy 的完整托管服务；[中国版定价](https://cindy.cn/pricing) · [国际版定价](https://cindy.app/pricing)。 |
 | 跳过登录 | 无需登录 Cindy 账号 | 在登录页选择「跳过登录」即可使用本机 agent 功能，应用内显示为「未登录」。依赖服务端的能力在该状态下不可用。 |
 
 ### 前置要求
@@ -180,7 +185,7 @@ pnpm install
 ### 开发入口
 
 ```bash
-# 中国大陆版 Cindy 账号
+# 中国版 Cindy 账号
 pnpm restart:desktop:remote --region=cn
 
 # 国际版 Cindy 账号
@@ -188,7 +193,7 @@ pnpm restart:desktop:remote --region=global
 ```
 
 Remote 开发会使用你自己的 Cindy 云端账号和现有登录态，因此可以继续已有的会话与工作。
-中国大陆账号必须使用 `cn`，国际版账号必须使用 `global`，不要依赖内部默认值。完整的
+中国版账号必须使用 `cn`，国际版账号必须使用 `global`，不要依赖内部默认值。完整的
 桌面端、手机端、数据隔离和验证流程见 [`CONTRIBUTING.md`](CONTRIBUTING.md)。
 
 登录页的「跳过登录」不是连接本地服务端，而是无需登录 Cindy 账号即可使用本机
