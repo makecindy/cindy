@@ -11,12 +11,12 @@
 承接桌面:**灰度为主、默认零阴影、pill 几何、字重克制**。在此之上叠加移动端约束:
 
 - **iOS 优先**,触控优先,跟随系统 light / dark 自动切换(`useColorScheme`)。
-- **灰度环境**:除已登记、各有限定用途的语义色外(品牌 teal 就绪态、Heart Orange 运行 / thinking 态、伙伴未读的信息蓝、额度条、失败状态红和 Beta 渠道红色状态徽标等,见 §2 色表与根规范 `DESIGN.md` §2 / §15.13),界面全是黑白之间的灰阶。不引入未登记的装饰色;新增有色用途先在根规范 `DESIGN.md` §2 / §10 登记。
+- **灰度环境**:除已登记、各有限定用途的语义色外(品牌 teal 就绪态、Heart Orange 运行 / thinking 态、伙伴未读的信息蓝、额度条、失败状态红和 Beta 渠道红色状态徽标等,见 §2 色表、根规范 `DESIGN.md` §2 / §15.13 与[颜色例外登记](../../../docs/design-rules/exceptions/color.md)),界面全是黑白之间的灰阶。不引入未登记的装饰色;新增有色用途先在[颜色例外登记](../../../docs/design-rules/exceptions/color.md)登记。
   - 个性化例外:用户在设置里主动选择的「我的消息气泡颜色」,只染用户自己的消息气泡,默认仍是灰阶;规则见本文 §9「Personal message bubble colors」。
-  - 模型选择器的账号额度条沿用桌面语义：剩余 ≥30% 用 `textSecondary`，10% < 剩余 <30% 用 `quotaBarWarn`，剩余 ≤10% 用 `quotaBarCrit`。额度专用语义在根规范 `DESIGN.md` §2 / §10 登记，不借用房主皇冠或任务错误 token。颜色只用于额度条，百分比文字继续保留；iOS / Android 共用真实比例绘制，不设置最小填充长度，0% 留空。
+  - 模型选择器的账号额度条沿用桌面语义：额度充足用 `textSecondary`，偏低用 `quotaBarWarn`，告急用 `quotaBarCrit`。黄、红的判定阈值与两端共用的判法只在[颜色例外登记](../../../docs/design-rules/exceptions/color.md#narrowly-scoped-exceptions)「Quota colors, one rule everywhere」写一份，本文不另写。额度专用语义登记在同一文件，不借用房主皇冠或任务错误 token。颜色只用于额度条，百分比文字继续保留；iOS / Android 共用真实比例绘制，不设置最小填充长度，0% 留空。
 - **圆角走四档阶梯**(与 `src/theme/tokens.ts` 的 `radius` 一致,守护测试拦截阶梯外值):`micro`(4,缩略图内 chip、勾选指示器等微元素)/ `control`(8,卡片内层控件)/ `container`(12,卡片 / 容器)/ `pill`(9999,交互元素)。**禁止**阶梯外中间值(0 / 3 / 6 / 28 等)与字面量圆角。根规范 `docs/design-rules/DESIGN.md` §5 的圆角清单约束的是桌面 surface;mobile 圆角阶梯以 `tokens.ts` 为准。两端档位差异(如 `micro 4` 不等于桌面只给键帽的 4px)是 `design-governance.md` §10「Mobile 用途差异」的待裁决项,裁决前保持现状。
 - **默认零阴影**:层次靠背景色差 + 1px 边框。2026-09-27 用户明确要求的局部例外：首页主菜单抽屉（含伙伴入口）用右侧容器圆角与柔和投影，颜色走 homeDrawerShadow，外壳承载阴影、内层裁切内容；不扩展到页面卡片或任务列表侧栏，见 DESIGN.md §6。
-- **字重克制**:按角色用 400 / 500 / 600(见 §3「字重与字色按角色搭配」)。**UI chrome 无 700+**。唯一例外是根规范 `docs/design-rules/DESIGN.md` §3「排版豁免登记表」已登记的域——原生 Markdown strong(`src/session/MessageRenderer.tsx` 的 `markdownStrong` → `fontWeight.bold`)与登录品牌画布(`app/(auth)/login.tsx`、`src/components/LoginSkinControls.tsx`、`src/auth/loginSkinLayout.ts`)。这些是用户内容语义与品牌画布,不算 chrome;chrome 本身的上限仍是 600。
+- **字重克制**:按角色用 400 / 500 / 600(见 §3「字重与字色按角色搭配」)。**UI chrome 无 700+**。唯一例外是[排版例外登记](../../../docs/design-rules/exceptions/typography.md)「排版豁免登记表」已登记的域——原生 Markdown strong(`src/session/MessageRenderer.tsx` 的 `markdownStrong` → `fontWeight.bold`)与登录品牌画布(`app/(auth)/login.tsx`、`src/components/LoginSkinControls.tsx`、`src/auth/loginSkinLayout.ts`)。这些是用户内容语义与品牌画布,不算 chrome;chrome 本身的上限仍是 600。
 - **手机只做减法**(详见 `mobile-current-execution-plan.md`):主层信息量不超过桌面主层;视觉轻、触控够(可见图标小,hitSlop 补足热区)。
 
 ---
@@ -63,8 +63,8 @@
 | `homeListFab` | `#0F0F0F` | `#E6E6E6` | 素雅新建对话 FAB:dark 比 cta 略收,避免主入口在深底上过跳 |
 | `statusReady` | `#19D2C1` | `#19D2C1` | 就绪 / 在线点(品牌 teal,**语义不变**) |
 | `statusAccent` | `#EA6B17` | `#EA6B17` | 运行 / thinking(Heart Orange,**语义不变**) |
-| `quotaBarWarn` | `#F3A115` | `#F3A115` | 账号额度条剩余不足 30%、高于 10% 的填充，其他用途不复用 |
-| `quotaBarCrit` | `#EF4444` | `#EF4444` | 账号额度条剩余不超过 10% 的填充，其他用途不复用 |
+| `quotaBarWarn` | `#F3A115` | `#F3A115` | 账号额度条偏低（黄）的填充，判定见[颜色例外登记](../../../docs/design-rules/exceptions/color.md#narrowly-scoped-exceptions)「Quota colors」，其他用途不复用 |
+| `quotaBarCrit` | `#EF4444` | `#EF4444` | 账号额度条告急（红）的填充，判定同上，其他用途不复用 |
 | `betaChannelBadgeBackground` | `#DF0C27` | `#DF0C27` | Beta 渠道开关已打开时,当前版本旁的状态徽标底色 |
 | `betaChannelBadgeForeground` | `#FFFFFF` | `#FFFFFF` | Beta 渠道状态徽标文字,与底色对比度 4.98:1 |
 | `permAutoAccent` | `#417CDD` | `#417CDD` | 历史 token；权限模式改用中性色 |
@@ -80,7 +80,7 @@
 - **CTA 在 dark 反相为近白**:`cta` 近白底 + `ctaText` 深字(对比度 light 19.17:1、dark 16.00:1)。`textPrimary` / `cta` 填充上的文字一律用 `ctaText`,不要用 `surface`;底部面板操作文字用 `textPrimary`(旧的 `sheetActionText` 别名已删除);共享任务的危险按钮文字用 `#FFFFFF` / `#121212`。注意别让近白 pill 看起来像 disabled——新增主操作 / 选中态后在 dark 下目检。
 - **显示模式由用户设置**:设置 → 外观 → 显示模式(跟随系统 / 浅色 / 深色,默认跟随系统)。只有明确选了浅色或深色才会保存;所选模式同时作用于原生系统界面;首次启动的浅色登录关口(`DESIGN.md` §16.5)在登录阶段仍然生效。组件只读 `useTheme()`,不要自己调 `useColorScheme()`。
 - **Home 对话列表用 base token**:列表背景 / 分隔 / 文字使用 `surface` / `border` / `text*`,菜单选中用 `surfaceChip`,不另起暗色调色板;菜单 / FAB 只用 1px `border` 分层、零阴影,保持桌面「单一 flat Surface + 1px Board」哲学。
-- 登录皮肤(`DESIGN.md` §16)、品牌开屏、四个状态色、任务标签和语法高亮不属于这套色阶,各自保留登记的值;登录皮肤暂时保留自己的灰阶。
+- 登录皮肤([登录链路](../../../docs/design-rules/login-flow.md) §16)、品牌开屏、四个状态色、任务标签和语法高亮不属于这套色阶,各自保留登记的值;登录皮肤暂时保留自己的灰阶。
 - 不要在组件里硬编码 hex / rgba;找不到合适 token 时跟维护者确认是否新增,而不是写死。
 
 ---
@@ -120,7 +120,7 @@
 
 **登记例外**(只有这些可以偏离上表,新增例外先改本节):MCP App 卡片的第三方来源、本地安装、来源未知标签按 2026-11-16 定稿使用 `warningFg`、caption 字号/行高与常规字重；只用于宿主安装事实的例外来源，不用于插件名或普通自定义 MCP 标签。群聊正文 `@点名` 按用户 2026-11-04 裁决与 PC 对齐，使用专用 `groupMentionText`（数值正本 `tokens.ts`，对应 CINDY `msg-link`），不加下划线、底色或额外字重，详见根规范 §14.5；群聊主时间线与话题的未读分割线沿用桌面样式。主时间线标签居中，两侧各一条细线；话题标签靠左，右侧接一条细线。标签字号 11、行高 16、中等字重，文字与细线使用 `botUnread`；首页列表与队友行的节奏行高(18/28、15/26、13/22);代码 / diff 的紧凑行高;对话 Markdown 标题与长文 24 行高;与相邻图标 / 按钮对齐的文字;行内强调(Markdown strong 700、搜索命中、价格折扣);登录品牌画布(见根规范 §3 豁免表)。
 
-PR 卡片的「已合并」状态文字（`PluginCardActions.statusMergedText`）使用 `prMerged`，与合并图标及桌面端同义（根规范 §2 PR Status Colors）；仅限 PR 合并状态，不扩展为普通蓝色文字。检查通过仍使用 `statusDone`。
+PR 卡片的「已合并」状态文字（`PluginCardActions.statusMergedText`）使用 `prMerged`，与合并图标及桌面端同义（[颜色例外登记](../../../docs/design-rules/exceptions/color.md#narrowly-scoped-exceptions)「PR Status Colors」）；仅限 PR 合并状态，不扩展为普通蓝色文字。检查通过仍使用 `statusDone`。
 
 群聊「外部 / External」徽标（`BotGroupExternalBadge.label`，2026-11-25 用户确认）仅面向企业视角在外部群与外部成员上出现，复用 `groupMentionText` 前景与 14% 淡底、`radius.micro` 圆角与 `micro` 11/16 medium；C 端个人账号永不显示。同组织部门小标保持中性 `surfaceChip` + `textSecondary`。
 
@@ -186,7 +186,7 @@ PR 卡片的「已合并」状态文字（`PluginCardActions.statusMergedText`�
 - 标题与正文靠**字号 + 字重**拉开;同一字号内的主次靠**颜色**拉开,不再用 500 / 600 细分。选中态同理(如分段选项选中只换色,字重保持 500)。
 - 行内语义强调不受本表约束:Markdown strong(700,见下)、搜索命中高亮、价格折扣等局部加重保留现状。
 
-`bold '700'` 只允许用在根规范 `docs/design-rules/DESIGN.md` §3「排版豁免登记表」登记的两处:原生 Markdown strong(`src/session/MessageRenderer.tsx` 的 `markdownStrong`)与登录品牌画布(`app/(auth)/login.tsx`、`src/components/LoginSkinControls.tsx`、`src/auth/loginSkinLayout.ts`)。除此之外一律不得使用 700,新增用途必须先改根规范的登记表。
+`bold '700'` 只允许用在[排版例外登记](../../../docs/design-rules/exceptions/typography.md)「排版豁免登记表」登记的两处:原生 Markdown strong(`src/session/MessageRenderer.tsx` 的 `markdownStrong`)与登录品牌画布(`app/(auth)/login.tsx`、`src/components/LoginSkinControls.tsx`、`src/auth/loginSkinLayout.ts`)。除此之外一律不得使用 700,新增用途必须先改该登记表。
 
 ### 等宽 `monoFont`
 
@@ -470,7 +470,7 @@ iOS 使用原生 Form 二级页:顶部是与真实气泡同款的预览,预设�
 
 ### 礼品卡卡面（Mobile，2026-11-16 用户要求）
 
-兑换礼品卡的底部面板（`src/gift-card/GiftCardSheet.tsx`）在「确认」与「到账」两步展示卡面，与桌面端兑换弹窗是同一张卡，登记见根规范 §15.7「gift card face」。这是手机上唯一带品牌图稿的面板内容，不作为其他卡片、确认面板带插画的先例。
+兑换礼品卡的底部面板（`src/gift-card/GiftCardSheet.tsx`）在「确认」与「到账」两步展示卡面，与桌面端兑换弹窗是同一张卡，登记见[品牌界面登记](../../../docs/design-rules/exceptions/brand-surfaces.md)「gift card face」。这是手机上唯一带品牌图稿的面板内容，不作为其他卡片、确认面板带插画的先例。
 
 - **卡面 = 底图 + 印在上面的金额**。底图（1200×757，不含金额）、金额印法与各语言名称由服务端随卡下发（`@cindy/maker-shared/gift-card` 的 `GiftCardFaceStyle`），新卡面不用发版就能显示。`assets/gift-cards/{cindy,cat,bell,leap}.webp` 四张内置图只作兜底：认识的卡面在服务端底图到之前先显示内置图，服务端没给卡面（旧服务端）、给得不合法或底图取不到时用内置图；兜底时图与金额印法都用内置的，不混用。仍不认识的卡面按默认卡面显示，新卡面的底图还没到时只留同比例的中性占位。金额（币种符号 + 数字，小数末尾的 0 不印）的字形轮廓与内置卡面的印法在 `@cindy/maker-shared/gift-card-amount`，用 `react-native-svg` 画成矢量；它属于卡面图稿，不是界面文字，`GiftCardFace.tsx` 自己不写任何颜色，也不加载额外字体。
 - **处理**：容器圆角（`radius.container`）+ 1px `border`，深浅两种面板上都能和背景分开；不倾斜、无阴影、无动效。卡面最宽 420pt，在平板与横屏下居中。

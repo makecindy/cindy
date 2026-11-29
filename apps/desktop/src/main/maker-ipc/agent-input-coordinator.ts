@@ -18,6 +18,7 @@ import { SnapshotOperationDeadlineError } from '../utils/operationBudget.js';
 import { ProviderGroupUsageLimitError } from '../provider-group/failurePolicy.js';
 import { MCP_APP_MESSAGE_GUARD, isUnrestorableMcpAppMessage, queuedAppMessageGuard, type McpAppMessageGuard } from '../mcp-apps/message.js';
 import { isOwnerOwnMessage } from '../input-handoff/ownerMessage.js';
+import { isIpcError } from '../../shared/ipc-errors.js';
 /**
  * AgentInputCoordinator — main 侧排队输入事务协调器。
  *
@@ -259,6 +260,7 @@ export interface AgentInputSendOpts {
   readonly [SUPERSEDE_ASYNC_QUESTIONS]?: true;
   /** Main-only authorization recheck after async steer preparation, before provider dispatch. */
   beforeProviderStart?: () => Promise<void>;
+  directSessionRecovery?: AgentInputQueuedMessage['directSessionRecovery'];
   /** Main-only App grant, checked by the send/steer transaction at dispatch. */
   readonly [MCP_APP_MESSAGE_GUARD]?: McpAppMessageGuard;
   readonly [AUTO_REVIEW_DELEGATED_CONTINUATION]?: true;
@@ -380,6 +382,10 @@ export interface AgentInputCoordinatorDeps {
    * Undefined when that runtime's identity is not known.
    */
   sendToSessionHint?: (sessionId: string, receiver: 'live' | 'send') => AgentSendToSessionHint | undefined;
+  /** The run owner can stop admitting new turns while existing work settles. */
+  mayStartQueuedDispatch?: () => boolean;
+  /** Recheck a restored Orca assignment at the same gate as other host-owned inputs. */
+  assertQueuedOrcaAuthority?(sessionId: string, item: AgentInputQueuedMessage): Promise<void>;
   /** Revalidate a saved report against the current account's active Orca link. */
   canRestoreOrcaReport?: (sessionId: string, item: AgentInputQueuedMessage) => Promise<boolean>;
   awaitQueuePersistence?: (sessionId: string) => Promise<void>;
@@ -1432,17 +1438,28 @@ export class AgentInputCoordinator {
   private readonly terminalRecoveryOwners = new WeakMap<object, {
     instanceId: string; generation: number;
   }>();
-  // A direct Lead assignment bypasses the queue. Keep its receipt off the active input
-  // boundary so ordinary sends, steering and successful terminals retain their semantics.
-  private readonly directWorkerReceipts = new WeakMap<object, {
+  // Direct handoffs bypass the queue. Bind recovery to the actual runtime and turn
+  // without making the original send a coordinator-owned input.
+  private readonly directInputReceipts = new WeakMap<object, {
     generation: number; item: AgentInputQueuedMessage; signal: AbortSignal;
   }>();
 
   rememberDirectWorkerInput(runtime: object, generation: number, item: AgentInputQueuedMessage, signal: AbortSignal): () => void {
+    if (item.createOpts.orcaRole !== 'worker') return () => {};
+    return this.rememberDirectInput(runtime, generation, item, signal);
+  }
+
+  rememberDirectSessionInput(runtime: object, generation: number, item: AgentInputQueuedMessage, signal: AbortSignal,
+    modes: NonNullable<AgentInputQueuedMessage['directSessionRecovery']>): () => void {
+    if (item.createOpts.orcaRole || item.origin?.kind !== 'session') return () => {};
+    return this.rememberDirectInput(runtime, generation, { ...item, directSessionRecovery: modes }, signal);
+  }
+
+  private rememberDirectInput(runtime: object, generation: number, item: AgentInputQueuedMessage, signal: AbortSignal): () => void {
     const receipt = { generation, item, signal };
-    if (!signal.aborted && item.createOpts.orcaRole === 'worker') this.directWorkerReceipts.set(runtime, receipt);
+    if (!signal.aborted) this.directInputReceipts.set(runtime, receipt);
     return () => {
-      if (this.directWorkerReceipts.get(runtime) === receipt) this.directWorkerReceipts.delete(runtime);
+      if (this.directInputReceipts.get(runtime) === receipt) this.directInputReceipts.delete(runtime);
     };
   }
 
@@ -1580,7 +1597,7 @@ export class AgentInputCoordinator {
     const active = this.states.get(sessionId)?.activeTurn;
     const item = active?.item;
     // Native tools may arrive before sendToAgent returns its dispatch acknowledgement.
-    if (!item) return null;
+    if (!item || item.directSessionRecovery) return null;
     return { clientId: item.clientId, autoResume: item.autoResume,
       authoredText: typeof item.autoReviewUserText === 'string' ? item.autoReviewUserText : undefined,
       delegatedRequest: typeof item.autoReviewUserText === 'object' ? item.autoReviewUserText.request : undefined,
@@ -1592,7 +1609,7 @@ export class AgentInputCoordinator {
   /** Account-scoped tools use the task's account; shared guests keep their own identity. */
   isActiveInputAccountScoped(sessionId: string): boolean {
     const item = this.states.get(sessionId)?.activeTurn?.item;
-    return !!item && !item.sharedTaskAuthor;
+    return !!item && !item.sharedTaskAuthor && !item.directSessionRecovery;
   }
 
   /**
@@ -1617,7 +1634,7 @@ export class AgentInputCoordinator {
     const item = this.states.get(sessionId)?.activeTurn?.item;
     // A relay is not fresh owner input (updates and other owner-only actions
     // still use isActiveInputOwnerAuthored), but task actions retain its scope.
-    const relayed = !!item && !item.sourcePlugin && !item.sharedTaskAuthor
+    const relayed = !!item && !item.directSessionRecovery && !item.sourcePlugin && !item.sharedTaskAuthor
       && verifiedOwnerRequestText(item.autoReviewUserText) !== undefined;
     return relayed || this.activeInputHasOwnerAuthor(sessionId, true, true);
   }
@@ -1676,7 +1693,7 @@ export class AgentInputCoordinator {
     allowHostEnvelope = false): boolean {
     // A trusted Desktop receipt (`origin.kind === 'desktop'`) is still owner input.
     const originKind = (item?.origin as { kind?: unknown } | undefined)?.kind;
-    if (!item || (originKind !== undefined && originKind !== 'desktop')) return false;
+    if (!item || item.directSessionRecovery || (originKind !== undefined && originKind !== 'desktop')) return false;
     if (item.sourcePlugin || item.sharedTaskAuthor || item.botTaskCoordination) return false;
     // A continuation keeps its source's author only when it names that source; the
     // host-generated "continue" text is never fresh owner input.
@@ -3199,7 +3216,7 @@ export class AgentInputCoordinator {
         // Carry host verification across an accepted same-turn input replacement.
         // Direct assignments do not have an active coordinator item until steered.
         const previous = current.activeTurn;
-        const receipt = this.directWorkerReceipts.get(steerRuntime);
+        const receipt = this.directInputReceipts.get(steerRuntime);
         let workerSource: AgentInputQueuedMessage | null | undefined;
         if (previous) {
           if (previous.vendorTurnGeneration === steerVendorTurnGeneration && !previous.stopped) {
@@ -3682,6 +3699,8 @@ export class AgentInputCoordinator {
   stop(
     sessionId: string,
     opts?: { keepQueue?: boolean; pauseQueue?: boolean; resumeOnUserInput?: boolean; discardActiveInput?: boolean },
+    lifecycle?: 'service-shutdown',
+    abortSession = this.deps.abortSession,
   ): AgentInputProjection {
     const sharedTask = getDeviceLinkInvokeContext()?.sharedTask;
     assertSharedTaskQueueMutation(sharedTask, sessionId, 'agent.stop');
@@ -3689,7 +3708,9 @@ export class AgentInputCoordinator {
     const state = this.getState(sessionId);
     const preserveQueue = opts?.keepQueue === true;
     const startupAdmissionInput = this.pendingStartupAdmissionInput(state);
-    this.blockAutomaticOrcaReports(state);
+    // A service stop interrupts the runtime. It must not record an explicit
+    // user Stop against reports the next runtime may revalidate.
+    if (lifecycle !== 'service-shutdown') this.blockAutomaticOrcaReports(state);
     this.supersedePendingAutoResumeRecoveries(sessionId);
     if (isStartupTakeoverReason(state.autoResumePending?.reason)) state.autoResumePending = null;
     this.cancelPreparedAutoResume(sessionId, state);
@@ -3759,8 +3780,7 @@ export class AgentInputCoordinator {
     state.queueExpanded = false;
     this.emit(sessionId);
 
-    this.deps
-      .abortSession(sessionId)
+    abortSession(sessionId)
       .catch((err) => {
         log.warn('abortSession failed', { sessionId, error: errorMessage(err) });
       })
@@ -4433,6 +4453,34 @@ export class AgentInputCoordinator {
   }
 
   /**
+   * Update queued messages' workingDir after asynchronous worktree provisioning binds
+   * a freshly created worktree onto the session. Keeps queue snapshots & UI projections
+   * aligned alongside DB `preferDbWorkingDir` reconciliation at lazy-create drain time.
+   */
+  updateQueuedWorkingDir(sessionId: string, workingDir: string): void {
+    const state = this.states.get(sessionId);
+    if (!state || state.pendingQueue.length === 0) return;
+    let changed = false;
+    state.pendingQueue = state.pendingQueue.map((entry) => {
+      if (entry.workingDir === workingDir && entry.createOpts.workingDir === workingDir) {
+        return entry;
+      }
+      changed = true;
+      return this.preserveRestoredQueueProvenance(entry, {
+        ...entry,
+        workingDir,
+        createOpts: {
+          ...entry.createOpts,
+          workingDir,
+        },
+      });
+    });
+    if (changed) {
+      this.emit(sessionId);
+    }
+  }
+
+  /**
    * 整条内容替换(文本 + 附件 + mentions),排队消息「复用 composer 编辑」的保存入口。
    * 与 updateText 同一套守卫:steering 中的条目不可改;内容合并规则(clientId/createdAt/
    * origin/createOpts 锚定原条目)收敛在 updateQueuedMessageContent。空内容(无文本且无
@@ -4932,21 +4980,23 @@ export class AgentInputCoordinator {
       return;
     }
     const active = state.activeTurn;
-    let directWorkerItem: AgentInputQueuedMessage | undefined;
+    let directItem: AgentInputQueuedMessage | undefined;
     // A direct Lead assignment normally leaves explicit failures to the Lead.
     // The executing mixed pool may instead immediately hand off a known account
     // rejection, using the same accepted input and provider-group hold.
     let directWorkerCanContinue = false;
     const runtime = this.deps.getTurnSessionIdentity?.(sessionId);
     if (runtime && meta?.sessionInstanceId && meta.sessionInstanceId === readSessionInstanceId(runtime)) {
-      const receipt = this.directWorkerReceipts.get(runtime);
+      const receipt = this.directInputReceipts.get(runtime);
       if (receipt && receipt.generation === meta.sessionTurnGeneration) {
-        this.directWorkerReceipts.delete(runtime);
+        this.directInputReceipts.delete(runtime);
         if (!active && !receipt.signal.aborted && !state.queuePaused && !state.queueAbortPending &&
             !state.pendingQueue.length && !state.recovery && type === 'error') {
-          if (isUnexpectedWorkerStreamEnd({ ...signals, message })
+          if (receipt.item.directSessionRecovery) {
+            if (isAccountUsageLimitError({ ...signals, message })) directItem = receipt.item;
+          } else if (isUnexpectedWorkerStreamEnd({ ...signals, message })
             || this.canRecoverDirectWorkerAccountFailure(sessionId, receipt.item, message, signals))
-            directWorkerItem = receipt.item;
+            directItem = receipt.item;
           else directWorkerCanContinue = true;
         }
       }
@@ -5004,8 +5054,8 @@ export class AgentInputCoordinator {
           ? steerRecovery.item : undefined;
       const activePastDispatchHooks =
         Boolean(active?.persisted) && active?.dispatchLifecycle !== 'awaiting-dispatch-hooks';
-      if (activePastDispatchHooks || directWorkerItem || pendingSteerWorkerItem) {
-        const item = pendingSteerWorkerItem ?? active?.item ?? directWorkerItem ?? null;
+      if (activePastDispatchHooks || directItem || pendingSteerWorkerItem) {
+        const item = pendingSteerWorkerItem ?? active?.item ?? directItem ?? null;
         const steerPersistenceError = active?.workerSteerPersistenceError;
         if (pendingSteerWorkerItem && steerPersistenceError && state.stickyError === steerPersistenceError) {
           state.detachedSteerPersistenceError = {
@@ -5629,6 +5679,7 @@ export class AgentInputCoordinator {
     delete projected.orcaReportDeliveryFence;
     delete projected.mergedDeliveryClientIds;
     delete projected.autoReviewUserText;
+    delete projected.directSessionRecovery;
     delete projected.botTaskCoordination;
     // Model-only reference attachments carry Host paths and are not part of the visible message.
     delete projected.contextFiles;
@@ -6118,6 +6169,7 @@ export class AgentInputCoordinator {
   }
 
   private async drain(sessionId: string, reason: string): Promise<void> {
+    if (this.deps.mayStartQueuedDispatch?.() === false) return;
     const state = this.getState(sessionId);
     const compact = this.getDrainableCompact(sessionId, state);
     if (compact) {
@@ -6318,6 +6370,7 @@ export class AgentInputCoordinator {
       // post-dispatch acknowledgements must remain older than that marker.
       const preVendorDispatchAt = Math.max(0, Date.now() - 1);
       const appMessageGuard = queuedAppMessageGuard(head);
+      const orcaGuard = head.origin?.kind === 'orca' ? this.deps.assertQueuedOrcaAuthority : undefined;
       const reconnectTarget = this.localSessionReconnectTargets.get(head);
       const reconnectRecovery = this.manualUiInputs.has(head) || reconnectTarget ? new AbortController() : undefined;
       let sessionInputAccepted = false;
@@ -6330,11 +6383,18 @@ export class AgentInputCoordinator {
       const routeAtSend = state.queuedRoute;
       const result = await this.deps.sendToAgent(sessionId, wireUserMessage, head.createOpts, {
         ...(this.acceptedHistoryReplays.has(head) ? { [ACCEPTED_ATTACHMENT_REPLAY]: true as const } : {}),
-        ...(appMessageGuard || taskActionGuard ? { [MCP_APP_MESSAGE_GUARD]: async () => {
+        ...(appMessageGuard || taskActionGuard || orcaGuard ? { [MCP_APP_MESSAGE_GUARD]: async () => {
           try {
             await appMessageGuard?.();
           } catch (error) {
             appMessageGuardRejected = true;
+            throw error;
+          }
+          try {
+            await orcaGuard?.(sessionId, head);
+          } catch (error) {
+            if (isIpcError(error) && (error.code === 'PERMISSION_DENIED' || error.code === 'UNSUPPORTED_CAPABILITY'))
+              appMessageGuardRejected = true;
             throw error;
           }
           // A task action is judged until its row is persisted. Afterwards a refusal could only
@@ -6353,6 +6413,10 @@ export class AgentInputCoordinator {
         [TELEGRAM_QUESTION_ORIGIN]: telegramQuestionAnswerOrigin(head),
         [ASYNC_QUESTION_ANSWER]: head.clientId.startsWith('question-reply:') ? true : undefined,
         [AUTO_REVIEW_SOURCE_CONTENT]: queuedAutoReviewText(head),
+        ...(head.directSessionRecovery ? {
+          directSessionRecovery: head.directSessionRecovery,
+          [AUTO_REVIEW_USER_INTENT]: '',
+        } : {}),
         ...(verifiedOwnerRequestText(head.autoReviewUserText) !== undefined
           ? { [AUTO_REVIEW_USER_INTENT]: verifiedOwnerRequestText(head.autoReviewUserText) } : {}),
         ...(head.autoReviewUserText && typeof head.autoReviewUserText === 'object' && head.autoReviewUserText.kind === 'delegated-continuation'
@@ -6639,13 +6703,28 @@ export class AgentInputCoordinator {
           reason,
           error: latest.error,
         });
-        this.notifyRejectedUserTurn(sessionId, head);
         if (err instanceof ProviderGroupUsageLimitError) {
-          this.notifyUsageLimitedTurnError(sessionId, head, latest.error, {
+          const usageSignals = {
             usageLimit: true,
             providerGroupUsageLimit: err.limit,
             ...(err.limit.resetAtMs === null ? {} : { usageResetAt: err.limit.resetAtMs }),
-          });
+          };
+          // model-groups.md §4.1/§4.4：供应商里的账号都撞了上限是「换来源」，智能路由托管的任务启动前就被拒时
+          // 立即换到路由里下一个来源并重发这条队首(与启动失败同一条接管)；路由也换不动时由接管交回额度等待。
+          const startupSignals = { ...usageSignals, reason: 'LAZY_CREATE_FAILED' };
+          const takeover = !latest.queueAbortPending && !latest.autoResumePending
+            && this.isResumableTurnErrorCandidate(sessionId, latest.error ?? undefined, startupSignals, head)
+            ? this.notifyResumableTurnError(sessionId, head, latest.error ?? undefined, startupSignals, false)
+            : null;
+          if (takeover) {
+            latest.autoResumePending = takeover;
+            latest.autoResumeAttemptToken = takeover.sessionTotal;
+          } else {
+            this.notifyRejectedUserTurn(sessionId, head);
+            this.notifyUsageLimitedTurnError(sessionId, head, latest.error ?? undefined, usageSignals);
+          }
+        } else {
+          this.notifyRejectedUserTurn(sessionId, head);
         }
         this.recoverOrcaReportPreparation(sessionId, latest, head, err);
         this.emit(sessionId);

@@ -8830,7 +8830,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     narrow={isDraftNarrow}
                   />
                 )}
-                {/* 用户 2026-09-06 重申撤掉首页订阅/赠送告知卡，见 DESIGN.md §1.1。
+                {/* 用户 2026-09-06 重申撤掉首页订阅/赠送告知卡，见 new-task-home.md「1.1 New-task home content」。
                     有模型时直接显示建议行；账号与余额详情继续在设置页查看。 */}
                 {!showProviderOnboardingCard && (
                   <HomeSuggestionList

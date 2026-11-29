@@ -15,6 +15,7 @@ function visibleReason(reason?: string): WorktreeRecycleStatus['reason'] {
   if (reason.includes('changed')) return 'changed';
   if (reason === 'keep-sentinel' || reason === 'user-kept') return 'kept';
   if (reason === 'archive-integrity') return 'integrity';
+  if (reason === 'unmerged-conflict') return 'conflict';
   if (['ENOSPC', 'EACCES', 'EPERM'].includes(reason)) return 'storage';
   if (['directory-replaced', 'unmanaged-path', 'redirected-worktree-parent', 'legacy-quarantine-needs-review'].includes(reason)) return 'identity';
   return 'failed';
