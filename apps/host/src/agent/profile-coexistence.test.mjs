@@ -20,7 +20,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { createCoexistenceMonitor, createDesktopScanner, createHostProfileCoexistenceMonitor, nodeProfileScanPorts } from './profile-coexistence.ts';
+import {
+  createCoexistenceMonitor,
+  createDesktopScanner,
+  createHostProfileCoexistenceMonitor,
+  nodeProfileScanPorts,
+} from './profile-coexistence.ts';
 
 async function liveChild(t) {
   const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1 << 30)'], { stdio: 'ignore' });
