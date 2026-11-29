@@ -15333,7 +15333,7 @@
           },
           "auto": {
             "label": "自審",
-            "description": "Agent 自斷何事須確認；其請權限，由君定之。"
+            "description": "Agent 自斷其事，所請權限由 AI 模型裁可；必要時仍請君確認。"
           },
           "plan": {
             "label": "謀定模式",

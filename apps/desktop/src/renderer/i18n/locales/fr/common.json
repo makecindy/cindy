@@ -15517,7 +15517,7 @@
           },
           "auto": {
             "label": "Revue auto",
-            "description": "L’Agent décide de ce qui nécessite une confirmation ; vous confirmez les demandes qu’il fait."
+            "description": "L’Agent décide de ce qui nécessite une vérification et un modèle d’IA approuve ses demandes d’autorisation ; vous confirmez si nécessaire."
           },
           "plan": {
             "label": "Mode plan",
