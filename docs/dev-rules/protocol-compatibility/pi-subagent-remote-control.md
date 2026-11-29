@@ -11,10 +11,11 @@
 变化按资料写闸拒绝。Mobile 目前只有子代理详情展开，没有控制入口；本次不增加入口。
 
 本次没有新增 wire 字段、channel、推送、轮询或 relay 类型。
-新 Desktop 对新 Host 可正常控制；新 Desktop 对旧 Host 收到 `CHANNEL_NOT_ALLOWED`
-或 `UNSUPPORTED_CAPABILITY` 时显示既有的「被控端需升级」提示，不清除运行中状态，
-停止按钮仍可重试；旧 Desktop 对新 Host 保持原有能力。不同账号、资料占用或另一仍存活的运行者持有该运行时，
-接收端在可见副作用之前拒绝。终态、运行者已消失和未加载父任务沿用现有结果语义。
+新 Desktop 对新 Host 可正常控制。新 Desktop 对旧 Host 收到 `CHANNEL_NOT_ALLOWED`
+（桌面 IPC 归一为 `DEVICE_LINK_CHANNEL_NOT_ALLOWED`）时显示既有的「被控端需升级」提示，
+保留运行中状态，停止按钮仍可重试。`UNSUPPORTED_CAPABILITY` 是业务拒绝，
+沿用原操作的失败处理。旧 Desktop 对新 Host 保持原有能力。不同账号、资料占用或另一仍存活的
+运行者持有该运行时，接收端在可见副作用之前拒绝。终态、运行者已消失和未加载父任务沿用现有结果语义。
 
 回归入口：`apps/host/src/device-link.test.mjs` 经真实回环 Device Link 验证
 远程控制、精确停止、恢复、账号切换和资料占用拒绝；

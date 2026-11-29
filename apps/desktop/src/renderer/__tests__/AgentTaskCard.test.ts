@@ -419,7 +419,7 @@ describe('AgentTaskCard', () => {
       await Promise.resolve();
     });
     expect(stopAgentTaskForMock).toHaveBeenCalledWith('remote-session', 'bash-remote');
-    expect(reportStopFailureMock).toHaveBeenCalledWith(failure, expect.any(Function), true);
+    expect(reportStopFailureMock).toHaveBeenCalledWith(failure, expect.any(Function));
     expect(btn!.disabled).toBe(false);
   });
 

@@ -796,7 +796,7 @@ function PiDurableDetailView({
             <FieldVoiceInputNotice {...controlVoice.noticeProps} />
             {controlError ? (
               <ErrorNotice role="alert" message={controlError === 'upgrade'
-                ? t('commands.toast.remoteUnsupported', { appName: 'Cindy' })
+                ? t('commands.toast.remoteUnsupported')
                 : t('rightSidebar.subagents.controlFailed')} />
             ) : null}
           </div>

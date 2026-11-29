@@ -223,7 +223,7 @@ function StopButton({ sessionId, taskId }: { sessionId: string; taskId: string }
       void stopBackgroundTask(sessionId, taskId)
         .catch((error: unknown) => {
           // 真失败时状态仍是 running,按钮保留可重试;只有远程电脑版本过旧时提示升级。
-          reportBackgroundTaskStopFailure(error, t, isRemoteSessionSticky(sessionId));
+          reportBackgroundTaskStopFailure(error, t);
         })
         .finally(() => setStopping(false));
     },

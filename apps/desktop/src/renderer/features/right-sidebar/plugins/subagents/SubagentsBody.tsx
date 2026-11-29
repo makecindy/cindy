@@ -540,7 +540,7 @@ function ScopedSubagentsBody({
         }
         return result.ok ? 'ok' : 'failed';
       } catch (error) {
-        return remoteDevice && isRemoteControlUpdateRequired(error, true) ? 'upgrade' : 'failed';
+        return remoteDevice && isRemoteControlUpdateRequired(error) ? 'upgrade' : 'failed';
       }
     },
     [ctx.deviceLinkDeviceId, ctx.sessionId, remoteDevice],
@@ -579,7 +579,7 @@ function ScopedSubagentsBody({
         .catch((error: unknown) => {
           // Keep the durable status as the source of truth. A failed request
           // leaves the run visible and retryable instead of painting it stopped.
-          if (remoteDevice) reportBackgroundTaskStopFailure(error, t, true);
+          if (remoteDevice) reportBackgroundTaskStopFailure(error, t);
         })
         .finally(() => setStoppingRunId((current) => (current === run.id ? null : current)));
     },

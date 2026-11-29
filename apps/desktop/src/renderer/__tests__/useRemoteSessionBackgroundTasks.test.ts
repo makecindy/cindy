@@ -216,7 +216,7 @@ describe('useRemoteSessionBackgroundTasks', () => {
     expect(mocks.stopAll).not.toHaveBeenCalled();
     expect(mocks.stopTask).toHaveBeenCalledWith('s1', 'b1');
     expect(mocks.stopTask).toHaveBeenCalledWith('s1', 'b2');
-    expect(mocks.reportFailure).toHaveBeenCalledWith(failure, expect.any(Function), true);
+    expect(mocks.reportFailure).toHaveBeenCalledWith(failure, expect.any(Function));
     expect(result.current.tasks).toHaveLength(2);
     expect(result.current.stopping).toBe(false);
   });

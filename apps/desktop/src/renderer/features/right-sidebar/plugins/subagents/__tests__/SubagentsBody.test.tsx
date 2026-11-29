@@ -2074,14 +2074,19 @@ describe('SubagentsBody', () => {
   });
 
   /*
-   * Production entry: the real panel sends to a pre-S1 Host over Device Link.
-   * The old channel refusal used to become a generic failure (control) or
-   * disappear (stop); the run must remain running and the stop retryable.
-   * Minimal input: one remote running Pi run and one unsupported write.
+   * Production entry: the real panel sends Pi control over Device Link.
+   * An old channel refusal needs upgrade guidance, while a channel that is
+   * present can still refuse the current operation (UNSUPPORTED_CAPABILITY).
+   * Minimal input: one remote running Pi run and one refused write. Preserve
+   * drafts and running state in both cases, and keep stop retryable.
    * Tier: renderer integration, with the production panel and transport stub.
    */
-  it.each(['CHANNEL_NOT_ALLOWED', 'DEVICE_LINK_CHANNEL_NOT_ALLOWED', 'UNSUPPORTED_CAPABILITY'])(
-    'explains old Host Pi control refusal (%s) without clearing the draft', async code => {
+  it.each([
+    ['CHANNEL_NOT_ALLOWED', 'commands.toast.remoteUnsupported'],
+    ['DEVICE_LINK_CHANNEL_NOT_ALLOWED', 'commands.toast.remoteUnsupported'],
+    ['UNSUPPORTED_CAPABILITY', 'rightSidebar.subagents.controlFailed'],
+  ] as const)(
+    'explains remote Pi control refusal (%s) without clearing the draft', async (code, notice) => {
       currentDetail = { ...detail('still running'),
         capabilities: { ...detail('unused').capabilities, viewFullTranscript: true, steer: true, stop: true } };
       deviceInvoke.mockImplementation(async (_deviceId, channel) => {
@@ -2096,13 +2101,13 @@ describe('SubagentsBody', () => {
       const input = await screen.findByPlaceholderText('rightSidebar.subagents.composerPlaceholders.runningWithSteer');
       fireEvent.change(input, { target: { value: 'keep this draft' } });
       fireEvent.click(screen.getByLabelText('rightSidebar.subagents.controlActions.follow_up'));
-      expect((await screen.findByRole('alert')).textContent).toContain('commands.toast.remoteUnsupported');
+      expect((await screen.findByRole('alert')).textContent).toBe(notice);
       expect((input as HTMLTextAreaElement).value).toBe('keep this draft');
       expect(screen.getByText(/chat.agentTask.status.running · Pi/)).toBeTruthy();
     },
   );
 
-  it.each(['CHANNEL_NOT_ALLOWED', 'DEVICE_LINK_CHANNEL_NOT_ALLOWED', 'UNSUPPORTED_CAPABILITY'])(
+  it.each(['CHANNEL_NOT_ALLOWED', 'DEVICE_LINK_CHANNEL_NOT_ALLOWED'])(
     'explains old Host Pi stop refusal (%s) and keeps the run retryable', async code => {
       currentDetail = { ...detail('still running'),
         capabilities: { ...detail('unused').capabilities, viewFullTranscript: true, stop: true } };

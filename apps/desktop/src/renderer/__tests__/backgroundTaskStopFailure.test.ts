@@ -13,9 +13,9 @@ describe('reportBackgroundTaskStopFailure', () => {
   beforeEach(() => warning.mockClear());
 
   it('远程电脑版本过旧(未收录停止 channel)时提示升级', () => {
-    for (const code of ['DEVICE_LINK_CHANNEL_NOT_ALLOWED', 'CHANNEL_NOT_ALLOWED', 'UNSUPPORTED_CAPABILITY']) {
+    for (const code of ['DEVICE_LINK_CHANNEL_NOT_ALLOWED', 'CHANNEL_NOT_ALLOWED']) {
       warning.mockClear();
-      reportBackgroundTaskStopFailure(new Error(`[${code}] maker:agent-task:stop`), t, true);
+      reportBackgroundTaskStopFailure(new Error(`[${code}] maker:agent-task:stop`), t);
       expect(warning).toHaveBeenCalledWith('chat.backgroundActivity.remoteStopUnsupported');
     }
   });
@@ -34,7 +34,11 @@ describe('reportBackgroundTaskStopFailure', () => {
   });
 
   it('其余失败保持静默(按钮保留可重试)', () => {
-    reportBackgroundTaskStopFailure(new Error('[UNSUPPORTED_CAPABILITY] local harness'), t);
+    // A current remote receiver can refuse this task without lacking the stop channel.
+    reportBackgroundTaskStopFailure(
+      new Error('[UNSUPPORTED_CAPABILITY] stopBackgroundTask is not supported for this session'),
+      t,
+    );
     reportBackgroundTaskStopFailure(new Error('[INTERNAL] failed to stop background task'), t);
     reportBackgroundTaskStopFailure(new Error('network down'), t);
     expect(warning).not.toHaveBeenCalled();

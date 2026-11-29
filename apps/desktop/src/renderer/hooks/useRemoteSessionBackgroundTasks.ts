@@ -176,7 +176,7 @@ export function useRemoteSessionBackgroundTasks(
         setSnapshot({ ...EMPTY_STATE, viewKey });
       }
     } catch (error) {
-      reportBackgroundTaskStopFailure(error, t, true);
+      reportBackgroundTaskStopFailure(error, t);
     } finally {
       setStoppingViewKey((prev) => (prev === viewKey ? null : prev));
     }
