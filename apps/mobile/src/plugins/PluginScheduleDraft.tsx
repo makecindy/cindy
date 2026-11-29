@@ -14,6 +14,10 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
 import type { PluginNativeIntent } from "@cindy/device-link";
 import {
+  parseScheduleUnsupportedReason,
+  type ScheduleUnsupportedReason,
+} from "@cindy/maker-shared/schedule-errors";
+import {
   createMobileScheduleDraft,
   buildMobileScheduleInput,
   validateMobileScheduleDraft,
@@ -56,6 +60,11 @@ import {
   useThemedStyles,
   type ThemeColors,
 } from "@/theme";
+
+const SCHEDULE_REFUSAL_KEYS = {
+  'agent-location': 'plugins.automationRemoteAgentLocationUnsupported',
+  'desktop-notifications': 'plugins.automationDesktopNotificationUnsupported',
+} as const satisfies Record<ScheduleUnsupportedReason, string>;
 
 /** Opening this draft never writes a schedule. Only the native Save gesture may create one. */
 export function PluginScheduleDraft({
@@ -223,11 +232,8 @@ export function PluginScheduleDraft({
           : '';
         const reason = suffix.trimStart();
         const refusal = reason && reason.length < suffix.length ? reason : undefined;
-        const localizedRefusal = refusal?.includes('This device does not support desktop notifications yet')
-          ? t('plugins.automationDesktopNotificationUnsupported')
-          : refusal?.includes('This Host does not yet support Agents on other devices in scheduled tasks.')
-            ? t('plugins.automationRemoteAgentLocationUnsupported')
-            : refusal;
+        const unsupported = refusal && parseScheduleUnsupportedReason(refusal);
+        const localizedRefusal = unsupported ? t(SCHEDULE_REFUSAL_KEYS[unsupported]) : refusal;
         if (refusal) sent.current = false;
         setSaveError(localizedRefusal ?? t("plugins.automationUnconfirmed"));
       }

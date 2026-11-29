@@ -1,6 +1,7 @@
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs/promises';
+import { formatScheduleUnsupportedMessage } from '@cindy/maker-shared/schedule-errors';
 import type { SchedulerMcpDeps } from '@cindy/mcps';
 import type { Schedule, SchedulerEvent } from '@cindy/maker-scheduler';
 import { createSchedulerHost, type SchedulerHostStartDeps } from '../../../desktop/src/main/scheduler-host/index.js';
@@ -60,17 +61,17 @@ const unsupported = (feature: string): never =>
 // Older Desktop has no capability flag, so omission must retain its desktop default.
 const supportsScheduleDesktopNotification = false;
 
-function unsupportedScheduleFeature(schedule: Schedule): string | undefined {
-  if (schedule.agentDeviceId || schedule.modelAgentDeviceId) return 'Agents on other devices';
-  if (schedule.agentKind === 'acp' || schedule.modelAgentKind === 'acp') return 'plugin engines';
+function scheduleUnavailableMessage(schedule: Schedule): string | undefined {
+  if (schedule.agentDeviceId || schedule.modelAgentDeviceId) return formatScheduleUnsupportedMessage('agent-location');
+  if (schedule.agentKind === 'acp' || schedule.modelAgentKind === 'acp') return unsupportedScheduleMessage('plugin engines');
   if (schedule.scriptConfig?.capabilities.some(capability =>
     capability === 'sessions.dispatch' || capability === 'settings.read' || capability === 'usage.read'))
-    return 'Desktop-only script capabilities';
-  if (schedule.preRunPlugin || schedule.primaryHostKey) return 'plugin-owned tasks';
+    return unsupportedScheduleMessage('Desktop-only script capabilities');
+  if (schedule.preRunPlugin || schedule.primaryHostKey) return unsupportedScheduleMessage('plugin-owned tasks');
   if (schedule.prTrigger || schedule.webhookTrigger || schedule.source === 'project' || schedule.source === 'bot')
-    return 'event triggers or project and teammate automations';
-  if (schedule.notify?.desktop) return 'desktop notifications';
-  if (schedule.notify?.feishu || schedule.notify?.wecomGroup) return 'notifications';
+    return unsupportedScheduleMessage('event triggers or project and teammate automations');
+  if (schedule.notify?.desktop) return formatScheduleUnsupportedMessage('desktop-notifications');
+  if (schedule.notify?.feishu || schedule.notify?.wecomGroup) return unsupportedScheduleMessage('notifications');
 }
 
 /** The Node composition of the same scheduler, SQLite storage, runner and invoke handlers as Desktop. */
@@ -86,12 +87,6 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
   let isRunQuietFailure = (_runId: string): boolean => false;
   class ProfileHeldBeforeSession extends Error {}
   const i18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
-  const rejectUnsupportedSchedule = (feature: string): never =>
-    // This admission rule runs before a schedule is written. INVALID_PARAMS is a
-    // definite rejection on existing controllers as well as current ones.
-    throwIpcError('INVALID_PARAMS', feature === 'desktop notifications'
-      ? i18n.t('logic.errors.scheduleDesktopNotificationUnsupported')
-      : unsupportedScheduleMessage(feature));
   const { terminalErrorText } = createTurnRetryNotices(createImText(i18n.t, i18n.tCount));
   const restoreScheduledTarget = createScheduledTargetRestorer({
     getSessionRowSnapshotStrict,
@@ -214,7 +209,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         warn: (message, meta) => ports.logger.warn?.(message, meta),
       });
     },
-    canManageAutomaticSchedule: schedule => !unsupportedScheduleFeature(schedule),
+    canManageAutomaticSchedule: schedule => !scheduleUnavailableMessage(schedule),
     assertScheduleAvailable(schedule) {
       // The shared runner checks availability again after the claim, before
       // bootstrap. A hold at that edge must use the same deferred receipt as a
@@ -223,8 +218,9 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         if (stopping) throwIpcError('PRECONDITION_FAILED', 'Host scheduler is not ready');
         if (ports.profileHold()) throw new ProfileHeldBeforeSession();
       } else assertActive();
-      const feature = unsupportedScheduleFeature(schedule);
-      if (feature) rejectUnsupportedSchedule(feature);
+      // Existing controllers recognize INVALID_PARAMS as a denial before writing.
+      const message = scheduleUnavailableMessage(schedule);
+      if (message) throwIpcError('INVALID_PARAMS', message);
     },
     captureFireContext() {
       const assertOwner = captureScheduledOwnerGuard();

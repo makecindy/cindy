@@ -1,5 +1,6 @@
 import { DeviceLinkError, type InvokeResultPayload } from '@cindy/device-link';
 import type { MobileAgentCapabilities } from '@cindy/maker-shared/agent-capabilities';
+import { parseScheduleUnsupportedReason, type ScheduleUnsupportedReason } from '@cindy/maker-shared/schedule-errors';
 import type { SchedulerDevice, SchedulerRemoteDeps, SchedulerRemoteOp } from '@cindy/mcps';
 import { classifyRemoteHistoryError } from './remoteChatHistory.js';
 
@@ -72,20 +73,25 @@ function unknownOutcome(op: SchedulerRemoteOp): { ok: false; code: string; messa
     : { ok: false, code: 'REMOTE_UNAVAILABLE', message: '暂时无法取得目标电脑的结果' };
 }
 
+const SCHEDULE_REFUSAL_LABELS = {
+  'agent-location': ['logic.errors.scheduleRemoteAgentLocationUnsupported', '这台设备暂不支持在其他设备上运行定时任务的 Agent'],
+  'desktop-notifications': ['logic.errors.scheduleDesktopNotificationUnsupported', '这台设备暂不支持桌面通知'],
+} as const satisfies Record<ScheduleUnsupportedReason, readonly [string, string]>;
+
+function scheduleRefusalLabel(reason: ScheduleUnsupportedReason, translate?: (key: string) => string): string {
+  const [key, fallback] = SCHEDULE_REFUSAL_LABELS[reason];
+  return translate?.(key) ?? fallback;
+}
+
 function failure(code: string, message: string, translate?: (key: string) => string): { ok: false; code: string; message: string } {
   const classified = classifyRemoteHistoryError(code, message);
   // Scheduler 工具沿用 IPC 层的 INVALID_PARAMS 命名。
   const errorCode =
     classified.errorCode === 'INVALID_ARGS' ? 'INVALID_PARAMS' : classified.errorCode;
-  const hostReason = classified.message;
-  const localized = errorCode === 'INVALID_PARAMS' && translate
-    ? hostReason.includes('This device does not support desktop notifications yet')
-      ? translate('logic.errors.scheduleDesktopNotificationUnsupported')
-      : hostReason.includes('This Host does not yet support Agents on other devices in scheduled tasks.')
-        ? translate('logic.errors.scheduleRemoteAgentLocationUnsupported')
-        : undefined
-    : undefined;
-  return { ok: false, code: errorCode, message: localized ?? MESSAGES[errorCode] ?? classified.message };
+  const reason = errorCode === 'INVALID_PARAMS' ? parseScheduleUnsupportedReason(classified.message) : undefined;
+  return { ok: false, code: errorCode, message: reason
+    ? scheduleRefusalLabel(reason, translate)
+    : MESSAGES[errorCode] ?? classified.message };
 }
 
 export function createSchedulerRemoteDeps(deps: {
@@ -134,7 +140,8 @@ export function createSchedulerRemoteDeps(deps: {
         const needsRemoteAgent = !!input?.agentDeviceId || !!input?.modelAgentDeviceId;
         const requestsDesktopNotification = (input?.notify as { desktop?: unknown } | undefined)?.desktop === true;
         const selectsLocalModel = !patch?.modelAgentDeviceId && !patch?.agentDeviceId;
-        if (op === 'create' || needsModelSelection || needsLocationSelection || needsWebhook || needsModelGroup || input?.prTrigger !== undefined || requestsDesktopNotification) {
+        if (op === 'create' || needsModelSelection || needsLocationSelection || needsRemoteAgent
+          || needsWebhook || needsModelGroup || input?.prTrigger !== undefined || requestsDesktopNotification) {
           const capabilities = await deps.invoke(deviceId, 'maker:get-capabilities', ['claude-code'], { preSend: assertCurrent });
           assertCurrent();
           const supported = capabilities.ok ? capabilities.result as Pick<MobileAgentCapabilities, 'supportsScheduleDesktopNotification'> & {
@@ -155,13 +162,11 @@ export function createSchedulerRemoteDeps(deps: {
           }
           if (needsRemoteAgent && supported?.supportsScheduleAgentDeviceSelection !== true) {
             return { ok: false, code: 'REMOTE_UNSUPPORTED',
-              message: deps.translate?.('logic.errors.scheduleRemoteAgentLocationUnsupported')
-                ?? '这台设备暂不支持在其他设备上运行定时任务的 Agent' };
+              message: scheduleRefusalLabel('agent-location', deps.translate) };
           }
           if (requestsDesktopNotification && supported?.supportsScheduleDesktopNotification === false) {
             return { ok: false, code: 'INVALID_PARAMS',
-              message: deps.translate?.('logic.errors.scheduleDesktopNotificationUnsupported')
-                ?? '这台设备暂不支持桌面通知' };
+              message: scheduleRefusalLabel('desktop-notifications', deps.translate) };
           }
           if (op === 'create' && input && typeof input === 'object' && !Array.isArray(input)) {
             const notify = input.notify as { desktop?: boolean; feishu?: boolean } | undefined;

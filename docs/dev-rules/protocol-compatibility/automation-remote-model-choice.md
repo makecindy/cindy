@@ -46,3 +46,10 @@ Host 高级执行阶段复用桌面的调度主体，接通本机脚本、前置
 `INVALID_PARAMS` 确定拒绝，不把未知字段静默丢弃。模型组使用既有可选的
 `supportsScheduleModelGroup`，旧端未声明时调用方在写入前拒绝，清空仍可传 `null`。
 本阶段没有新增 channel、请求字段、数据库迁移或重试；旧控制端仍可管理基础计划。
+
+Host 在写入前拒绝远端 Agent 位置或桌面通知时，沿用 `IPC_ERROR` 回执及其
+`[INVALID_PARAMS]` 前缀。原因以 `[SCHEDULE_UNSUPPORTED:agent-location]` 或
+`[SCHEDULE_UNSUPPORTED:desktop-notifications]` 开头，随后是可供旧控制端展示的英文说明。
+桌面和手机识别标记后用各自的语言显示，收到无标记的旧回执时沿用原来的错误说明。
+只更新 `agentDeviceId` 也先检查既有的位置能力。同一操作最多查询一次目标能力；
+拒绝时不发写请求。中转继续原样转发该消息字符串。

@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { DeviceLinkError, type InvokeResultPayload } from '@cindy/device-link';
+import scheduleUnsupportedReceipts from '../../../../../host/src/test-support/schedule-unsupported-receipts.json';
+import { createMainI18n } from '../../i18n.js';
 import { createSchedulerRemoteDeps } from '../schedulerDevices.js';
 import { getPluginHostToolCaller, runPluginHostToolCall } from '../hostToolCaller.js';
 
@@ -253,11 +255,16 @@ describe('desktop scheduler cross-device transport', () => {
   });
 
   // Unit: an old host ignores the new route field; reject before a write can run locally instead.
-  it.each([false, true])('checks remote schedule location support before writing (%s)', async (supported) => {
+  it.each([
+    ['modelAgentDeviceId', false],
+    ['modelAgentDeviceId', true],
+    ['agentDeviceId', false],
+    ['agentDeviceId', true],
+  ] as const)('checks remote schedule location support for %s before writing (%s)', async (field, supported) => {
     const s = setup();
     s.invoke.mockResolvedValueOnce({ ok: true, result: { supportsScheduleAgentDeviceSelection: supported } });
     s.invoke.mockResolvedValueOnce({ ok: true, result: { id: 's1' } });
-    const result = await s.remote.invoke('mac', 'update', ['s1', { modelAgentDeviceId: 'shared:owner' }]);
+    const result = await s.remote.invoke('mac', 'update', ['s1', { [field]: 'shared:owner' }]);
     expect(s.invoke.mock.calls[0].slice(0, 3)).toEqual(['mac', 'maker:get-capabilities', ['claude-code']]);
     expect(s.invoke).toHaveBeenCalledTimes(supported ? 2 : 1);
     expect(result.ok).toBe(supported);
@@ -277,18 +284,25 @@ describe('desktop scheduler cross-device transport', () => {
     expect(result).toMatchObject({ ok: false, code: 'REMOTE_UNSUPPORTED', message: 'LOCAL_REMOTE_AGENT_UNSUPPORTED' });
     expect(s.invoke.mock.calls.map(([, channel]) => channel)).toEqual(['maker:get-capabilities']);
   });
-  it('localizes a definite Host refusal without turning it into an unknown write', async () => {
+  // Unit replay of the receipts checked through actual Host Device Link CRUD.
+  it.each([
+    ['desktop-notifications', { notify: { desktop: true } }, '这台设备暂不支持桌面通知'],
+    ['agent-location', { agentDeviceId: 'other-device' }, '这台设备暂不支持在其他设备上运行定时任务的 Agent'],
+  ] as const)('renders the Host %s refusal in the controller language', async (reason, patch, message) => {
     const s = setup();
     const remote = createSchedulerRemoteDeps({
       invoke: s.invoke, captureAccess: () => () => {}, listDevices: async () => [],
-      translate: key => key === 'logic.errors.scheduleDesktopNotificationUnsupported'
-        ? 'LOCAL_DESKTOP_NOTIFICATION_UNSUPPORTED' : key,
+      translate: createMainI18n(() => ['zh-CN']).t,
     });
-    s.invoke.mockResolvedValueOnce({ ok: true, result: { supportsScheduleDesktopNotification: true } });
+    // Even if the capability check permits sending, the executing device
+    // can definitively reject the write and supply the canonical reason.
+    s.invoke.mockResolvedValueOnce({ ok: true, result: {
+      supportsScheduleDesktopNotification: true, supportsScheduleAgentDeviceSelection: true,
+    } });
     s.invoke.mockResolvedValueOnce({ ok: false, error: { code: 'IPC_ERROR',
-      message: '[INVALID_PARAMS] This device does not support desktop notifications yet' } });
-    expect(await remote.invoke('host', 'update', ['plan', { notify: { desktop: true } }]))
-      .toMatchObject({ ok: false, code: 'INVALID_PARAMS', message: 'LOCAL_DESKTOP_NOTIFICATION_UNSUPPORTED' });
+      message: scheduleUnsupportedReceipts[reason] } });
+    expect(await remote.invoke('host', 'update', ['plan', patch]))
+      .toEqual({ ok: false, code: 'INVALID_PARAMS', message });
   });
   it('rejects an explicit desktop notification on a Host before the schedule write', async () => {
     const s = setup();
