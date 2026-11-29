@@ -233,6 +233,8 @@ the legacy field when the new endpoint is absent.
 
 ## Contributing
 
+The [contributor wall](CONTRIBUTORS.md) credits people whose bug reports and suggestions helped shape a release.
+
 Contributions go through pull requests into `main`. Read
 [`CONTRIBUTING.en.md`](CONTRIBUTING.en.md) first, then use
 [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md).
@@ -258,7 +260,10 @@ alias links daily model choices and token totals from participating desktop
 devices. Payment statistics use a separate alias. Desktop uses a fresh device
 identifier. On mobile, someone with older records may be able to link the new
 alias to the original account ID through the existing device identifier.
-These statistics exclude chats, prompts, files and working-directory data.
+These statistics exclude chats, prompts, files, working-directory data, and unlisted
+model names, custom provider names, or endpoint addresses. Custom or opaque models are
+collapsed to a generic bucket (`other`) plus a closed public model-family category when
+locally identifiable.
 
 **You can disable usage analytics without editing code**: on Desktop, use
 Settings → About → Usage statistics; on Mobile, use Usage statistics in Settings.

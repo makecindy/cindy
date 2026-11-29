@@ -130,15 +130,16 @@ export function PluginTaskPrefs({
     const preview = remote
       ? await resolveDeviceModelGroup(remote.deviceId, selection, undefined, showTaskRows ? undefined : { agentDeviceId: null })
       : await previewModelGroup(selection);
-    if (preview?.outcome !== 'routed' || preview.route.agentKind === 'acp') return;
+    if (preview?.outcome !== 'routed' || (!showTaskRows && preview.route.agentKind === 'acp')) return;
+    const isAcp = preview.route.agentKind === 'acp';
     await save({
       ...config,
       agentKind: preview.route.agentKind,
       providerId: preview.route.providerId,
-      model: preview.route.model,
+      model: isAcp ? (preview.route.model || PLUGIN_ENGINE_DEFAULT_MODEL) : preview.route.model,
       agentDeviceId: showTaskRows ? (preview.route.agentDeviceId ?? null) : null,
       effort: TASK_EFFORTS.has(preview.route.effort ?? '') ? preview.route.effort : undefined,
-      fastMode: preview.route.fastMode ?? false,
+      fastMode: isAcp ? false : (preview.route.fastMode ?? false),
       modelGroup: selection.id,
     });
   };
@@ -164,8 +165,7 @@ export function PluginTaskPrefs({
     hostDeviceId: remote?.deviceId,
     active: config,
     onSelect: (selection) => {
-      lastUnifiedTaskRef.current = null;
-      return save({
+      const next: TaskConfig = {
         ...config,
         agentKind: 'acp',
         providerId: selection.providerId,
@@ -174,7 +174,9 @@ export function PluginTaskPrefs({
         effort: TASK_EFFORTS.has(selection.effort ?? '') ? selection.effort : undefined,
         fastMode: false,
         modelGroup: undefined,
-      });
+      };
+      lastUnifiedTaskRef.current = next;
+      return save(next);
     },
   });
   const agentDeviceName = agentDeviceId
@@ -278,10 +280,11 @@ export function PluginTaskPrefs({
               disabled={saving || disabled}
               unifiedAgents={pickerAgents}
               pluginEngines={pluginEngines}
+              readModelGroupDevices={remote ? remoteGroups.read : undefined}
               {...(groupsAvailable ? {
                 modelGroups: {
                   config: groupsConfig,
-                  active: !isAcpVendor && config.modelGroup && groupsConfig.routes.some((r) => r.id === config.modelGroup)
+                  active: config.modelGroup && groupsConfig.routes.some((r) => r.id === config.modelGroup)
                     ? { type: 'route' as const, id: config.modelGroup }
                     : null,
                   onSelect: (selection: ModelGroupSelection) => { void selectPluginModelGroup(selection); },
