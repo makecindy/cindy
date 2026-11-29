@@ -119,11 +119,11 @@ function PluginDirectory() {
     [devices.devices],
   );
   const list = useRemoteResourceList("plugins", targets);
+  const [deviceId, setDeviceId] = useState("");
   const listFailed = Boolean(
-    devices.error || (targets.length > 0 && list.error),
+    devices.error || (targets.length > 0 && (deviceId ? list.errorForDevice(deviceId) : list.error)),
   );
   const directoryLoading = Boolean(devices.loading || list.loading);
-  const [deviceId, setDeviceId] = useState("");
   const [query, setQuery] = useState("");
   const [settingsNotice, setSettingsNotice] = useState("");
   const transientScope = useRef("");

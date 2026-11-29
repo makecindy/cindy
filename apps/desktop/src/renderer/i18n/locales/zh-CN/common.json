@@ -15264,7 +15264,8 @@
         "providerGroupLabel": "{{provider}} · {{group}}",
         "providerGroupRunningOn": "当前在 {{device}} 上运行",
         "providerGroupRunningHere": "当前在这台电脑上运行",
-        "providerGroupUnassigned": "开始后由电脑组选一台电脑，用量按那台显示"
+        "providerGroupUnassigned": "开始后由电脑组选一台电脑，用量按那台显示",
+        "routeTaskEffort": "推理强度只对这个任务生效（路由「{{name}}」本身不变）"
       },
       "speed": {
         "label": "速度",
@@ -24152,7 +24153,9 @@
         "sameHour": "开始和结束不能是同一个时刻。",
         "full": "最多 {{count}} 条例外。",
         "needOtherRoute": "再建一个路由，才能按时段改走它。"
-      }
+      },
+      "sourceEffortFollow": "跟随路由",
+      "sourceEffort": "这个来源的推理强度"
     },
     "overview": {
       "mapTitle": "现在怎么走",

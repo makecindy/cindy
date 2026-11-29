@@ -15264,7 +15264,8 @@
         "providerGroupLabel": "{{provider}} · {{group}}",
         "providerGroupRunningOn": "現在 {{device}} で実行中",
         "providerGroupRunningHere": "現在このパソコンで実行中",
-        "providerGroupUnassigned": "開始時にコンピューターグループがパソコンを選び、使用量はそのパソコンの分を表示します"
+        "providerGroupUnassigned": "開始時にコンピューターグループがパソコンを選び、使用量はそのパソコンの分を表示します",
+        "routeTaskEffort": "推論の強さはこのタスクだけに適用（ルート「{{name}}」は変わりません）"
       },
       "speed": {
         "label": "速度",
@@ -24153,7 +24154,9 @@
         "sameHour": "開始と終了を同じ時刻にはできません。",
         "full": "例外は最大 {{count}} 件です。",
         "needOtherRoute": "時間帯で切り替えるには、ルートをもうひとつ作成してください。"
-      }
+      },
+      "sourceEffortFollow": "ルートに従う",
+      "sourceEffort": "このソースの推論の強さ"
     },
     "overview": {
       "mapTitle": "新しいタスクのモデルの決まり方",

@@ -51,6 +51,7 @@ import { uploadPublicAsset } from '../../desktop/src/main/ossPublicUpload.js';
 import { nodeSshAccessMachine } from './ssh-access.js';
 import { AGENT_NET_UDP_PORT_ENV, parseAgentNetUdpPort } from '../../desktop/src/main/device-link/agentNetStunDiscovery.js';
 import { createHostSessionHandoff } from './agent/session-handoff.js';
+import { createHostSessionControl } from './agent/session-control.js';
 import { createHostService } from './service.mjs';
 import { holdError } from './agent/profile-hold.js';
 import { createHostRuntimeSession, throwAgentBinaryNotReady, type HostRuntimeSessionCreatePorts } from './agent/create-runtime-session.js';
@@ -1073,6 +1074,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   const confirmations = createHostConfirmations({ current: toolOwnerCurrent });
   hostConfirmations = confirmations;
   hostTools = profileServices.tools({ profileDir: dataDir, ownerId,
+    sessionControl: hostSessionControl,
     deviceId: () => currentDeviceId ?? 'local',
     onProjectsChanged: catalogChanged => eventHub.publish({ type: 'project_aliases_changed', catalogChanged }),
     owner: () => ({ dataOwnerId: getActiveAppSession().dataOwnerId, ownerGeneration: getActiveAppSession().generation }),
@@ -1835,6 +1837,19 @@ const runtimeSelection = createHostRuntimeSelection({
   readProviderGroup: providerId => hostProviderGroups.readProviderGroup(providerId),
   modelGroups: hostModelGroups,
   log: createLogger('runtime-selection'),
+});
+const hostSessionControl = createHostSessionControl({
+  input: inputQueue,
+  runtime: runtimeSelection,
+  getMaker: () => agentGraph?.maker ?? null,
+  getLiveActivity: id => deviceLink?.getSessionActivitySnapshot(id) ?? null,
+  isSelfDeviceId: id => id === currentDeviceId,
+  getKnownDeviceName: id => deviceLink?.getKnownDeviceName(id) ?? null,
+  readProviderGroupBinding: id => hostProviderBindings.readProviderGroupBinding(id),
+  assertLocalOrcaExecution: async (id, row) => {
+    if (!orca) throw new Error('Collaboration runtime is unavailable');
+    await orca.assertLocalExecution(id, row);
+  },
 });
 // The desktop's process-wide runtime selection slots (runtime-selection.ts), before any owner commit.
 bindHostSessionRuntimeHooks(runtimeSelection);
@@ -3008,6 +3023,7 @@ function startDeviceLink(): void {
   const sessionHandoff = (isSelfDeviceId: (id: string) => boolean) => createHostSessionHandoff({
     input: inputQueue, worktree, provisioning: hostWorktreeProvisioning ?? undefined, isSelfDeviceId, assertProviderExecutionSupported,
     captureCompanionDelivery: async botId => (await companionAssembly?.runtime()?.captureHome(botId))?.assertCurrent ?? null,
+    sessionControl: hostSessionControl,
     readProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
     agents: () => agentGraph?.agents ?? [],
     hasCindyAiApiKey: () => currentGateway() !== null,

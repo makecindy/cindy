@@ -452,6 +452,7 @@ export async function loadAgentInputQueueSnapshot(
 
 export async function loadAgentInputQueueSnapshotState(
   sessionId: string,
+  { repair = true }: { repair?: boolean } = {},
 ): Promise<AgentInputQueueSnapshotState> {
   const db = getDbClient().drizzle;
   const rows = await db
@@ -469,7 +470,7 @@ export async function loadAgentInputQueueSnapshotState(
   }
   if (!Array.isArray(parsed)) {
     log.warn('discarding corrupt queue snapshot', { sessionId, bytes: payload.length });
-    void saveAgentInputQueueSnapshot(sessionId, []).catch(() => undefined);
+    if (repair) void saveAgentInputQueueSnapshot(sessionId, []).catch(() => undefined);
     return { items: [], orcaReportsStopped: false };
   }
   const orcaReportsStopped = parsed.some(isOrcaReportStopSnapshotMarker);
@@ -488,7 +489,7 @@ export async function loadAgentInputQueueSnapshotState(
       sessionId,
       items: items.length,
     });
-    void saveAgentInputQueueSnapshot(sessionId, items, orcaReportsStopped).catch(() => undefined);
+    if (repair) void saveAgentInputQueueSnapshot(sessionId, items, orcaReportsStopped).catch(() => undefined);
   }
   return { items, orcaReportsStopped };
 }
