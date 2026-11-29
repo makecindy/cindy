@@ -709,18 +709,18 @@ it('lists another computer\'s modes in its own cell and picks them for that comp
   const onSelect = vi.fn();
   const readDevices = vi.fn();
   const modelGroups = {
-    config: { routes: [] }, active: null, onSelect, onManage: vi.fn(), readDevices,
+    config: { routes: [] }, active: null, onSelect, onManage: vi.fn(),
     devices: [{ deviceId: 'desk-2', name: 'Studio', config: { routes: [{ id: 'mode', name: 'Studio mode', strategy: 'order' as const, candidates: [] }] } }],
   };
   const remoteAgent = { devices: [{ deviceId: 'desk-2', name: 'Studio' }], selectedDeviceId: null };
   // 那台一个允许被远程调用的来源都没有：它不在「其他电脑」那一段，模式也不列(选了也跑不起来)。
-  const closed = renderPanel({ remoteAgent, modelGroups });
+  const closed = renderPanel({ remoteAgent, modelGroups, readModelGroupDevices: readDevices });
   expect(readDevices).toHaveBeenCalled();
   expect(document.querySelector('[data-rail-item="model-groups:desk-2"]')).toBeNull();
   closed.unmount();
   remoteProvidersRef.providers = providersRef.providers.map((provider) => ({ ...provider as object, remoteInvocationEnabled: true }));
   onTestFinished(() => { remoteProvidersRef.providers = []; });
-  renderPanel({ remoteAgent, modelGroups });
+  renderPanel({ remoteAgent, modelGroups, readModelGroupDevices: readDevices });
   // 本机没有模式：本机「模型组」一格不出现；那台电脑的一格照常出现。
   expect(document.querySelector('[data-rail-item="model-groups"]')).toBeNull();
   const cell = document.querySelector('[data-rail-item="model-groups:desk-2"]');
@@ -1101,6 +1101,29 @@ describe('统一模型选择器面板', () => {
       fireEvent.contextMenu(rowFor('Opus 5'));
     });
     expect(within(await screen.findByTestId('unified-model-config-flyout')).getByText('Opus 5')).toBeTruthy();
+  });
+
+  // Unit: the route uses this same panel but has no writable model preferences.
+  // A two-Harness model must submit the selected wire route from the flyout.
+  it('selects a Harness for a route without changing Session model preferences', async () => {
+    setModelEngineOverride('xd', 'gpt-5.5', 'cc');
+    const select = vi.fn().mockResolvedValue(true);
+    const dismiss = vi.fn();
+    renderPanel({ configurationEnabled: 'harness', unifiedSelectionPolicy: 'official',
+      vendorKey: 'cc', modelId: 'gpt-5.5', currentProviderId: 'xd',
+      onUnifiedSelect: select, onDismiss: dismiss });
+    const flyout = await openRowFlyout('GPT-5.5');
+    const cc = flyout.querySelector('[data-engine-capsule="cc"]');
+    expect(cc?.getAttribute('aria-pressed')).toBe('true');
+    expect(flyout.querySelector('[role="slider"], [data-fast-toggle]')).toBeNull();
+    expect(within(flyout).queryByRole('button', { name: '存为收藏' })).toBeNull();
+    await act(async () => fireEvent.click(flyout.querySelector('[data-engine-capsule="codex"]')!));
+    expect(select).toHaveBeenCalledOnce();
+    expect(select).toHaveBeenCalledWith(expect.objectContaining({
+      engine: 'codex', providerId: 'xd', modelId: 'gpt-5.5',
+    }));
+    expect(dismiss).toHaveBeenCalledOnce();
+    expect(getModelEngineOverride('xd', 'gpt-5.5')).toBe('cc');
   });
 
   it('浮层里切引擎 → 写 override,行三元组与档位集合当场跟着变', async () => {
