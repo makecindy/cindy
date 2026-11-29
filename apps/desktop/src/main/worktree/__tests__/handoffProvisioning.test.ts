@@ -2,10 +2,11 @@
  * Test value (engineering-conventions §3.2)
  * Basis: P1-1 two-phase async worktree provisioning state machine (fast-path success/failure,
  * async yield, busy-queue immediate yield, failure lock retention + retry, delete/archive abort
- * & orphan cleanup, restart reconciliation + multi-owner isolation).
+ * & orphan cleanup, restart reconciliation + multi-owner isolation). PR #13831 review additionally
+ * found partial DB binding and temporary Host profile holds could unlock the base repo or strand a task.
  * Coverage gap: new production entry createHandoffProvisioningService has no prior tests.
  * Minimal failing input: slow createWorktree crossing fastWaitMs, failing after async handoff,
- * cancelling mid-flight, or restarting with a persisted provisioning entry.
+ * cancelling mid-flight, restarting with a partial DB binding, or yielding to Desktop during creation.
  * Tier: unit (temp dir for JSON store + fake timers; no real git or Electron).
  */
 import fs from 'node:fs/promises';
@@ -65,17 +66,29 @@ async function createHarness(overrides: Partial<HandoffProvisioningPorts> = {}) 
   const queuedWorkdirs = new Map<string, string>();
   const discarded: Array<{ sessionId: string; path: string }> = [];
   const changes: Array<{ sessionId: string; snapshot: WorktreeProvisioningSnapshot | null }> = [];
-  const lifecycles = new Map<string, { state: 'active' | 'terminal' | 'missing'; hasWorktreePath?: boolean }>();
+  const lifecycles = new Map<string, {
+    state: 'active' | 'terminal' | 'missing';
+    worktreePath?: string;
+    workingDir?: string;
+  }>();
 
   const ports: HandoffProvisioningPorts = {
     getUserDataDir: () => userDataDir,
     getOwnerScopeKey: () => ownerScope,
     captureOwnerToken: () => ownerToken,
     isOwnerTokenCurrent: (token) => token !== null && token === ownerToken,
-    readSessionLifecycle: async (sessionId) => lifecycles.get(sessionId) ?? { state: 'active', hasWorktreePath: false },
+    readSessionLifecycle: async (sessionId) => {
+      const lifecycle = lifecycles.get(sessionId);
+      if (!lifecycle) return { state: 'active' };
+      return {
+        state: lifecycle.state,
+        boundWorktreePath: lifecycle.worktreePath && lifecycle.workingDir === lifecycle.worktreePath
+          ? lifecycle.worktreePath : null,
+      };
+    },
     bindWorktreeToSession: async (sessionId, meta) => {
       boundWorktrees.set(sessionId, meta);
-      lifecycles.set(sessionId, { state: 'active', hasWorktreePath: true });
+      lifecycles.set(sessionId, { state: 'active', worktreePath: meta.path, workingDir: meta.path });
     },
     updateQueuedWorkingDir: (sessionId, worktreePath) => {
       queuedWorkdirs.set(sessionId, worktreePath);
@@ -271,7 +284,7 @@ describe('handoffProvisioning', () => {
   it('allows only one retry while the first retry awaits the session lookup', async () => {
     const firstCreation = deferred<PrepareHandoffWorktreeResult>();
     const secondCreation = deferred<PrepareHandoffWorktreeResult>();
-    const retryLookup = deferred<{ state: 'active'; hasWorktreePath: false }>();
+    const retryLookup = deferred<{ state: 'active'; boundWorktreePath: null }>();
     let creationCount = 0;
     let lookupCount = 0;
     const h = await createHarness({
@@ -292,7 +305,7 @@ describe('handoffProvisioning', () => {
     expect(lookupCount).toBe(1);
     expect(creationCount).toBe(1);
 
-    retryLookup.resolve({ state: 'active', hasWorktreePath: false });
+    retryLookup.resolve({ state: 'active', boundWorktreePath: null });
     expect(await firstRetry).toMatchObject({ ok: true });
     expect(creationCount).toBe(2);
     secondCreation.resolve({ ok: true, sessionId: 's-retry-race', meta: makeMeta('s-retry-race') });
@@ -413,6 +426,212 @@ describe('handoffProvisioning', () => {
 
     // Clean up gate from first harness.
     h.service.cancelProvisioning('s-interrupted');
+    gate.resolve({ ok: false, message: 'aborted' });
+  });
+
+  it('backfills a registered worktree when only worktreePath was saved before restart', async () => {
+    const gate = deferred<PrepareHandoffWorktreeResult>();
+    const meta = makeMeta('s-partial');
+    const h = await createHarness({
+      isQueueBusy: async () => true,
+      createWorktree: () => gate.promise,
+      getRegisteredWorktree: () => meta,
+    });
+    await h.service.beginProvisioning({ sessionId: 's-partial', baseRepo: '/repo', workingDir: '/repo' });
+    // WorktreeManager persisted the path, but the session's workingDir is still the base repo.
+    h.lifecycles.set('s-partial', { state: 'active', worktreePath: meta.path, workingDir: '/repo' });
+
+    const restoredLocks = new Map<string, boolean>();
+    const restored = createHandoffProvisioningService({
+      ...h.ports,
+      setProvisioningLock: (id, locked) => restoredLocks.set(id, locked),
+    });
+    await restored.reconcileForCurrentOwner();
+
+    expect(h.boundWorktrees.get('s-partial')).toEqual(meta);
+    expect(h.queuedWorkdirs.get('s-partial')).toBe(meta.path);
+    expect(restoredLocks.get('s-partial')).toBe(false);
+    expect(restored.isBlocked('s-partial')).toBe(false);
+    h.service.cancelProvisioning('s-partial');
+    gate.resolve({ ok: false, message: 'aborted' });
+  });
+
+  it('updates the restored input queue when DB binding completed just before restart', async () => {
+    const gate = deferred<PrepareHandoffWorktreeResult>();
+    const meta = makeMeta('s-bound');
+    const h = await createHarness({ isQueueBusy: async () => true, createWorktree: () => gate.promise });
+    await h.service.beginProvisioning({ sessionId: 's-bound', baseRepo: '/repo', workingDir: '/repo' });
+    h.lifecycles.set('s-bound', { state: 'active', worktreePath: meta.path, workingDir: meta.path });
+
+    const restoredLocks = new Map<string, boolean>();
+    const restored = createHandoffProvisioningService({
+      ...h.ports,
+      setProvisioningLock: (id, locked) => restoredLocks.set(id, locked),
+    });
+    await restored.reconcileForCurrentOwner();
+
+    expect(h.queuedWorkdirs.get('s-bound')).toBe(meta.path);
+    expect(restoredLocks.get('s-bound')).toBe(false);
+    expect(restored.isBlocked('s-bound')).toBe(false);
+    h.service.cancelProvisioning('s-bound');
+    gate.resolve({ ok: false, message: 'aborted' });
+  });
+
+  it('reconciles an interrupted attempt after the same owner releases a temporary hold', async () => {
+    const gate = deferred<PrepareHandoffWorktreeResult>();
+    let creations = 0;
+    let ownerCurrent = true;
+    const h = await createHarness({
+      isQueueBusy: async () => true,
+      isOwnerTokenCurrent: () => ownerCurrent,
+      createWorktree: () => ++creations === 1 ? gate.promise : Promise.resolve({ ok: false, message: 'retry failed' }),
+    });
+    await h.service.reconcileForCurrentOwner();
+    await h.service.beginProvisioning({ sessionId: 's-held', baseRepo: '/repo', workingDir: '/repo' });
+
+    h.service.onOwnerChanged(); // Host temporarily yields the profile to Desktop.
+    ownerCurrent = false;
+    await h.service.reconcileForCurrentOwner(); // A held profile must not consume the one-time reconciliation.
+    ownerCurrent = true;
+    await h.service.reconcileForCurrentOwner(); // Same owner and DB token after Desktop exits.
+
+    expect(h.service.getSnapshot('s-held')).toMatchObject({
+      status: 'failed',
+      interruptedOnRestart: true,
+    });
+    expect(h.locks.get('s-held')).toBe(true);
+    expect(await h.service.retryProvisioning('s-held')).toMatchObject({ ok: true });
+    await h.service.whenIdle('s-held');
+    expect(creations).toBe(2);
+    gate.resolve({ ok: false, message: 'aborted' });
+  });
+
+  it('does not bind a fast-path worktree after the owner yields its profile', async () => {
+    const started = deferred<void>();
+    const gate = deferred<PrepareHandoffWorktreeResult>();
+    const h = await createHarness({
+      createWorktree: () => {
+        started.resolve();
+        return gate.promise;
+      },
+    });
+    const beginning = h.service.beginProvisioning({ sessionId: 's-fast-held', baseRepo: '/repo', workingDir: '/repo' });
+    await started.promise;
+    h.service.onOwnerChanged();
+    gate.resolve({ ok: true, sessionId: 's-fast-held', meta: makeMeta('s-fast-held') });
+
+    expect((await beginning).state).toBe('provisioning');
+    expect(h.boundWorktrees.has('s-fast-held')).toBe(false);
+    expect(h.service.isBlocked('s-fast-held')).toBe(true);
+    expect(h.locks.get('s-fast-held')).toBe(true);
+  });
+
+  it('preserves a late worktree result after the yielded owner has recovered its binding', async () => {
+    const gate = deferred<PrepareHandoffWorktreeResult>();
+    const meta = makeMeta('s-late');
+    const h = await createHarness({
+      isQueueBusy: async () => true,
+      createWorktree: () => gate.promise,
+      getRegisteredWorktree: () => meta,
+    });
+    await h.service.beginProvisioning({ sessionId: 's-late', baseRepo: '/repo', workingDir: '/repo' });
+    h.service.onOwnerChanged();
+    await h.service.reconcileForCurrentOwner();
+    expect(h.boundWorktrees.get('s-late')).toEqual(meta);
+
+    gate.resolve({ ok: true, sessionId: 's-late', meta });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(h.discarded).toEqual([]);
+  });
+
+  it('does not strand a background attempt when its owner token becomes invalid', async () => {
+    let ownerCurrent = true;
+    const gate = deferred<PrepareHandoffWorktreeResult>();
+    const h = await createHarness({
+      isQueueBusy: async () => true,
+      isOwnerTokenCurrent: () => ownerCurrent,
+      createWorktree: () => gate.promise,
+    });
+    await h.service.reconcileForCurrentOwner();
+    await h.service.beginProvisioning({ sessionId: 's-invalid-owner', baseRepo: '/repo', workingDir: '/repo' });
+    ownerCurrent = false;
+    gate.resolve({ ok: false, message: 'profile held' });
+    await h.service.whenIdle('s-invalid-owner');
+    ownerCurrent = true;
+    await h.service.reconcileForCurrentOwner();
+
+    expect(h.service.getSnapshot('s-invalid-owner')?.status).toBe('failed');
+    expect(h.locks.get('s-invalid-owner')).toBe(true);
+  });
+
+  it('keeps a retryable failed state when lifecycle lookup fails after creation', async () => {
+    const gate = deferred<PrepareHandoffWorktreeResult>();
+    const h = await createHarness({
+      isQueueBusy: async () => true,
+      createWorktree: () => gate.promise,
+      readSessionLifecycle: async () => { throw new Error('DB temporarily unavailable'); },
+    });
+    await h.service.beginProvisioning({ sessionId: 's-lookup-fail', baseRepo: '/repo', workingDir: '/repo' });
+    gate.resolve({ ok: true, sessionId: 's-lookup-fail', meta: makeMeta('s-lookup-fail') });
+    await h.service.whenIdle('s-lookup-fail');
+
+    expect(h.service.getSnapshot('s-lookup-fail')).toMatchObject({
+      status: 'failed',
+      error: 'DB temporarily unavailable',
+    });
+    expect(h.locks.get('s-lookup-fail')).toBe(true);
+  });
+
+  it('binds a registered worktree on retry without creating another directory', async () => {
+    const gate = deferred<PrepareHandoffWorktreeResult>();
+    const meta = makeMeta('s-retry-existing');
+    let creations = 0;
+    let lookups = 0;
+    const h = await createHarness({
+      isQueueBusy: async () => true,
+      createWorktree: () => { creations += 1; return gate.promise; },
+      getRegisteredWorktree: () => meta,
+      readSessionLifecycle: async () => {
+        if (++lookups === 1) throw new Error('DB temporarily unavailable');
+        return { state: 'active' };
+      },
+    });
+    await h.service.beginProvisioning({ sessionId: 's-retry-existing', baseRepo: '/repo', workingDir: '/repo' });
+    gate.resolve({ ok: true, sessionId: 's-retry-existing', meta });
+    await h.service.whenIdle('s-retry-existing');
+    expect(h.service.getSnapshot('s-retry-existing')?.status).toBe('failed');
+
+    expect(await h.service.retryProvisioning('s-retry-existing')).toMatchObject({ ok: true });
+    expect(creations).toBe(1);
+    expect(h.boundWorktrees.get('s-retry-existing')).toEqual(meta);
+    expect(h.queuedWorkdirs.get('s-retry-existing')).toBe(meta.path);
+    expect(h.service.isBlocked('s-retry-existing')).toBe(false);
+  });
+
+  it('allows retry after a transient lifecycle read failure during restart reconciliation', async () => {
+    const gate = deferred<PrepareHandoffWorktreeResult>();
+    const h = await createHarness({ isQueueBusy: async () => true, createWorktree: () => gate.promise });
+    await h.service.beginProvisioning({ sessionId: 's-reconcile-read', baseRepo: '/repo', workingDir: '/repo' });
+
+    let dbAvailable = false;
+    const restoredLocks = new Map<string, boolean>();
+    const restored = createHandoffProvisioningService({
+      ...h.ports,
+      readSessionLifecycle: async () => {
+        if (!dbAvailable) throw new Error('DB temporarily unavailable');
+        return { state: 'active' };
+      },
+      createWorktree: async () => ({ ok: false, message: 'retry failed' }),
+      setProvisioningLock: (id, locked) => restoredLocks.set(id, locked),
+    });
+    await restored.reconcileForCurrentOwner();
+    dbAvailable = true;
+
+    expect(restoredLocks.get('s-reconcile-read')).toBe(true);
+    expect(await restored.retryProvisioning('s-reconcile-read')).toMatchObject({ ok: true });
+    await restored.whenIdle('s-reconcile-read');
+    h.service.cancelProvisioning('s-reconcile-read');
     gate.resolve({ ok: false, message: 'aborted' });
   });
 });

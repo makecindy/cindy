@@ -87,7 +87,7 @@ describe('handoffProvisioning real-git integration', () => {
       captureOwnerToken: () => ownerToken,
       isOwnerTokenCurrent: (token) => token === ownerToken,
       fastWaitMs: 3_000,
-      readSessionLifecycle: async () => ({ state: 'active', hasWorktreePath: false }),
+      readSessionLifecycle: async () => ({ state: 'active', boundWorktreePath: null }),
       getRegisteredWorktree: (sessionId) => worktreeManager.getForSession(sessionId),
       bindWorktreeToSession: async (sessionId, meta) => {
         dbBindings.set(sessionId, meta.path);

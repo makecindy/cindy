@@ -50,7 +50,8 @@ export interface HandoffProvisioningPorts {
     sessionId: string,
   ) => Promise<{
     state: 'active' | 'terminal' | 'missing';
-    hasWorktreePath?: boolean;
+    /** Set only when the session's workingDir is already bound to this worktree. */
+    boundWorktreePath?: string | null;
   }>;
   getRegisteredWorktree?: (sessionId: string) => WorktreeMeta | null;
   bindWorktreeToSession: (sessionId: string, meta: WorktreeMeta) => Promise<void>;
@@ -80,7 +81,7 @@ export type BeginProvisioningOutcome =
   | { state: 'provisioning'; snapshot: WorktreeProvisioningSnapshot };
 
 export type RetryProvisioningResult =
-  | { ok: true; snapshot: WorktreeProvisioningSnapshot }
+  | { ok: true; snapshot?: WorktreeProvisioningSnapshot }
   | { ok: false; errorCode: 'NOT_FOUND' | 'PRECONDITION_FAILED' | 'INTERNAL'; message: string };
 
 interface ActiveAttempt {
@@ -88,6 +89,7 @@ interface ActiveAttempt {
   ownerToken: object | null;
   handedOffToBackground: boolean;
   cancelled: boolean;
+  yieldedToOtherOwner?: boolean;
   fastOutcome?: PrepareHandoffWorktreeResult;
   promise: Promise<void>;
 }
@@ -260,7 +262,8 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
   ): Promise<void> {
     const currentAttempt = activeAttempts.get(sessionId);
     if (currentAttempt !== attempt || attempt.cancelled || !ports.isOwnerTokenCurrent(attempt.ownerToken)) {
-      if (result.ok) {
+      if (currentAttempt === attempt && !attempt.cancelled) yieldActiveAttempts();
+      if (result.ok && attempt.cancelled && !attempt.yieldedToOtherOwner && !currentAttempt) {
         await ports.discardOrphanWorktree(sessionId, result.meta.path).catch(() => undefined);
       }
       return;
@@ -275,7 +278,21 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
           sessionId,
           error: err instanceof Error ? err.message : String(err),
         });
-        await ports.discardOrphanWorktree(sessionId, result.meta.path).catch(() => undefined);
+        if (activeAttempts.get(sessionId) === attempt && ports.isOwnerTokenCurrent(attempt.ownerToken)) {
+          // A failed DB read cannot prove that another process has not claimed
+          // the registered worktree; leave it for reconciliation or retry.
+          activeAttempts.delete(sessionId);
+          const entry = entries.get(sessionId);
+          if (entry) {
+            entry.status = 'failed';
+            delete entry.stage;
+            entry.error = sanitizeProvisioningError(err instanceof Error ? err.message : String(err));
+            persistToDisk();
+            emitChange(sessionId, toSnapshot(entry));
+          }
+        } else if (activeAttempts.get(sessionId) === attempt) {
+          yieldActiveAttempts();
+        }
         return;
       }
 
@@ -284,7 +301,10 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
         attempt.cancelled ||
         !ports.isOwnerTokenCurrent(attempt.ownerToken)
       ) {
-        await ports.discardOrphanWorktree(sessionId, result.meta.path).catch(() => undefined);
+        if (activeAttempts.get(sessionId) === attempt && !attempt.cancelled) yieldActiveAttempts();
+        if (attempt.cancelled && !attempt.yieldedToOtherOwner && !activeAttempts.has(sessionId)) {
+          await ports.discardOrphanWorktree(sessionId, result.meta.path).catch(() => undefined);
+        }
         return;
       }
 
@@ -325,6 +345,7 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
         attempt.cancelled ||
         !ports.isOwnerTokenCurrent(attempt.ownerToken)
       ) {
+        if (activeAttempts.get(sessionId) === attempt && !attempt.cancelled) yieldActiveAttempts();
         return;
       }
 
@@ -411,6 +432,22 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
     return attempt;
   }
 
+  function yieldActiveAttempts(): void {
+    const currentToken = ports.captureOwnerToken();
+    if (currentToken) reconciledOwners.delete(currentToken);
+    for (const [sessionId, attempt] of activeAttempts) {
+      if (attempt.ownerToken) reconciledOwners.delete(attempt.ownerToken);
+      attempt.cancelled = true;
+      attempt.yieldedToOtherOwner = true;
+      attempt.controller.abort(new Error('Account owner changed during worktree provisioning'));
+      activeAttempts.delete(sessionId);
+    }
+    for (const [sessionId, entry] of entries) {
+      foreignEntries.set(sessionId, entry);
+    }
+    entries.clear();
+  }
+
   return {
     /**
      * Start worktree provisioning for a freshly inserted session row.
@@ -471,6 +508,22 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
       // Single-threaded atomic handoff decision: either finished before deadline or moves to background.
       if (attempt.fastOutcome) {
         const outcome = attempt.fastOutcome;
+        if (
+          activeAttempts.get(input.sessionId) !== attempt ||
+          attempt.cancelled ||
+          !ports.isOwnerTokenCurrent(attempt.ownerToken)
+        ) {
+          if (activeAttempts.get(input.sessionId) === attempt) yieldActiveAttempts();
+          if (!entries.has(input.sessionId) && !foreignEntries.has(input.sessionId)) {
+            if (outcome.ok && !attempt.yieldedToOtherOwner) {
+              await ports.discardOrphanWorktree(input.sessionId, outcome.meta.path).catch(() => undefined);
+            }
+            return { state: 'failed', message: 'Task ended during worktree provisioning' };
+          }
+          // The durable record survives a temporary Host hold or owner switch;
+          // recovery will bind the registered worktree or offer an explicit retry.
+          return { state: 'provisioning', snapshot: toSnapshot(entry, false) };
+        }
         activeAttempts.delete(input.sessionId);
         entries.delete(input.sessionId);
         foreignEntries.delete(input.sessionId);
@@ -558,6 +611,38 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
         };
       }
 
+      // A previous attempt may have finished Git creation before a DB read or
+      // bind failed. Reuse its registered directory instead of making another.
+      let registered: WorktreeMeta | null = null;
+      try {
+        registered = ports.getRegisteredWorktree?.(sessionId) ?? null;
+        if (registered) {
+          await ports.bindWorktreeToSession(sessionId, registered);
+          if (!stillCurrent()) {
+            return { ok: false, errorCode: 'PRECONDITION_FAILED', message: '账号或任务状态已变化。' };
+          }
+          ports.updateQueuedWorkingDir?.(sessionId, registered.path);
+        }
+      } catch (error) {
+        const message = sanitizeProvisioningError(error instanceof Error ? error.message : String(error));
+        if (stillCurrent()) {
+          entry.status = 'failed';
+          entry.error = message;
+          persistToDisk();
+          emitChange(sessionId, toSnapshot(entry));
+        }
+        return { ok: false, errorCode: 'INTERNAL', message };
+      }
+      if (registered) {
+        entries.delete(sessionId);
+        foreignEntries.delete(sessionId);
+        persistToDisk();
+        ports.onWorktreeBound?.(sessionId, registered);
+        emitChange(sessionId, null);
+        ports.setProvisioningLock(sessionId, false);
+        return { ok: true };
+      }
+
       const queueBusy = await ports.isQueueBusy(entry.baseRepo).catch(() => false);
       if (!stillCurrent()) {
         return { ok: false, errorCode: 'PRECONDITION_FAILED', message: '账号或任务状态已变化。' };
@@ -605,7 +690,7 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
     async reconcileForCurrentOwner(): Promise<void> {
       ensureLoadedFromDisk();
       const ownerToken = ports.captureOwnerToken();
-      if (!ownerToken) return;
+      if (!ownerToken || !ports.isOwnerTokenCurrent(ownerToken)) return;
       let run = reconciledOwners.get(ownerToken);
       if (run) return run;
       run = (async () => {
@@ -624,7 +709,17 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
           let lifecycle: Awaited<ReturnType<HandoffProvisioningPorts['readSessionLifecycle']>>;
           try {
             lifecycle = await ports.readSessionLifecycle(entry.sessionId);
-          } catch {
+          } catch (error) {
+            if (!ports.isOwnerTokenCurrent(ownerToken)) break;
+            entry.status = 'failed';
+            delete entry.stage;
+            entry.interruptedOnRestart = true;
+            entry.error = sanitizeProvisioningError(error instanceof Error ? error.message : String(error));
+            foreignEntries.delete(entry.sessionId);
+            entries.set(entry.sessionId, entry);
+            ports.setProvisioningLock(entry.sessionId, true);
+            emitChange(entry.sessionId, toSnapshot(entry));
+            dirty = true;
             continue;
           }
           if (!ports.isOwnerTokenCurrent(ownerToken)) break;
@@ -637,15 +732,35 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
             continue;
           }
 
-          if (lifecycle.state === 'terminal' || lifecycle.hasWorktreePath) {
+          if (lifecycle.state === 'terminal') {
             foreignEntries.delete(entry.sessionId);
             entries.delete(entry.sessionId);
             dirty = true;
             continue;
           }
 
+          if (lifecycle.boundWorktreePath) {
+            // The DB bind may have committed immediately before a crash, while the
+            // persisted input queue still carries the base repository directory.
+            ports.updateQueuedWorkingDir?.(entry.sessionId, lifecycle.boundWorktreePath);
+            foreignEntries.delete(entry.sessionId);
+            entries.delete(entry.sessionId);
+            dirty = true;
+            ports.setProvisioningLock(entry.sessionId, false);
+            emitChange(entry.sessionId, null);
+            continue;
+          }
+
           // Crash right after worktreeStore.set but before DB update: recover seamlessly.
-          const registered = ports.getRegisteredWorktree?.(entry.sessionId) ?? null;
+          let registered: WorktreeMeta | null = null;
+          try {
+            registered = ports.getRegisteredWorktree?.(entry.sessionId) ?? null;
+          } catch (err) {
+            log.warn('reconcile worktree lookup failed', {
+              sessionId: entry.sessionId,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
           if (registered) {
             try {
               await ports.bindWorktreeToSession(entry.sessionId, registered);
@@ -737,17 +852,9 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
       return Promise.all([...activeAttempts.values()].map((a) => a.promise)).then(() => undefined);
     },
 
-    /** Abort active in-memory attempts when switching accounts without erasing disk records. */
+    /** Yield active attempts on an owner switch or temporary Host profile hold, retaining disk records. */
     onOwnerChanged(): void {
-      for (const [sessionId, attempt] of activeAttempts) {
-        attempt.cancelled = true;
-        attempt.controller.abort(new Error('Account owner changed during worktree provisioning'));
-        activeAttempts.delete(sessionId);
-      }
-      for (const [sessionId, entry] of entries) {
-        foreignEntries.set(sessionId, entry);
-      }
-      entries.clear();
+      yieldActiveAttempts();
     },
   };
 }

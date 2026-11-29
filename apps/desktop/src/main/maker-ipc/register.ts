@@ -7202,13 +7202,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       !isAppSessionBoundaryPending(),
     readSessionLifecycle: async (sessionId) => {
       const [row] = await getDbClient()
-        .drizzle.select({ status: sessions.status, worktreePath: sessions.worktreePath })
+        .drizzle.select({ status: sessions.status, workingDir: sessions.workingDir, worktreePath: sessions.worktreePath })
         .from(sessions)
         .where(eq(sessions.id, sessionId))
         .limit(1);
       if (!row) return { state: 'missing' };
       if (row.status === 'deleted' || row.status === 'archived') return { state: 'terminal' };
-      return { state: 'active', hasWorktreePath: Boolean(row.worktreePath) };
+      return {
+        state: 'active',
+        boundWorktreePath: row.worktreePath && row.workingDir === row.worktreePath ? row.worktreePath : null,
+      };
     },
     getRegisteredWorktree: (sessionId) => worktreeManager.getForSession(sessionId),
     bindWorktreeToSession: async (sessionId, meta) => {

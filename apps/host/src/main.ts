@@ -470,8 +470,16 @@ function startProfileCoexistence(dataDir: string, scan: () => Promise<number[]>)
     message: profileInUseMessage(), isCurrent: () => coexistenceMonitor === monitor,
     input: {
       isHeldForDesktop: () => inputQueue.isHeldForDesktop(),
-      holdForDesktop: message => inputQueue.holdForDesktop(message),
-      releaseDesktopHold: () => inputQueue.releaseDesktopHold(),
+      holdForDesktop: message => {
+        const newlyHeld = !inputQueue.isHeldForDesktop();
+        inputQueue.holdForDesktop(message);
+        if (newlyHeld) hostWorktreeProvisioning?.onOwnerChanged();
+      },
+      releaseDesktopHold: async () => {
+        const released = await inputQueue.releaseDesktopHold();
+        if (released) await hostWorktreeProvisioning?.reconcileForCurrentOwner();
+        return released;
+      },
     },
     getPlugins: () => plugins, refreshPlugins: () => pluginGateway?.refresh(),
     setState: state => { runtime.coexistence = state; },
@@ -2475,13 +2483,16 @@ function startDeviceLink(): void {
         !inputQueue.profileHoldReason(),
       readSessionLifecycle: async (sessionId) => {
         const [row] = await getDbClient()
-          .drizzle.select({ status: sessionTable.status, worktreePath: sessionTable.worktreePath })
+          .drizzle.select({ status: sessionTable.status, workingDir: sessionTable.workingDir, worktreePath: sessionTable.worktreePath })
           .from(sessionTable)
           .where(eq(sessionTable.id, sessionId))
           .limit(1);
         if (!row) return { state: 'missing' };
         if (row.status === 'deleted' || row.status === 'archived') return { state: 'terminal' };
-        return { state: 'active', hasWorktreePath: Boolean(row.worktreePath) };
+        return {
+          state: 'active',
+          boundWorktreePath: row.worktreePath && row.workingDir === row.worktreePath ? row.worktreePath : null,
+        };
       },
       getRegisteredWorktree: (sessionId) => getForSession(sessionId),
       bindWorktreeToSession: async (sessionId, meta) => {
