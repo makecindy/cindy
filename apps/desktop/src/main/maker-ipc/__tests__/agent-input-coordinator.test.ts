@@ -16796,20 +16796,20 @@ describe('Orca report durable recovery', () => {
   });
 
   it.each(['active', 'ended', 'account-changed', 'batch-active', 'batch-member-ended'] as const)('revalidates the actual host membership before restoring: %s', async mode => {
-    const { hasCurrentOrcaReportMembers } = await import('../orcaReportRestore.js');
+    const { hasCurrentOrcaReportMembers, readOrcaReportMembers } = await import('../orcaReportRestore.js');
     const source = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8');
     const start = source.indexOf('    canRestoreOrcaReport: async');
     const end = source.indexOf('    loadClearBoundary:', start);
     let owner = 'owner';
     const validate = new Function('activeOwnerScopeKey', 'isAppSessionBoundaryPending',
-      'listWorkersByLead', 'getSessionRowSnapshotStrict', 'hasCurrentOrcaReportMembers', transpileModule(
+      'listWorkersByLead', 'getSessionRowSnapshotStrict', 'readOrcaReportMembers', 'hasCurrentOrcaReportMembers', transpileModule(
         `return ({${source.slice(start, end)}}).canRestoreOrcaReport;`,
         { compilerOptions: { target: ScriptTarget.ES2022 } },
       ).outputText)(() => owner, () => false, async () => {
         if (mode === 'account-changed') owner = 'another';
         return mode === 'ended' ? [] : [{ id: 'worker-1', sessionId: 'worker-session' },
           ...(mode === 'batch-active' ? [{ id: 'worker-2', sessionId: 'worker-session-2' }] : [])];
-      }, async () => ({ status: 'active' }), hasCurrentOrcaReportMembers);
+      }, async () => ({ status: 'active' }), readOrcaReportMembers, hasCurrentOrcaReportMembers);
     const h = createHarness({ canRestoreOrcaReport: validate });
     const item = report();
     if (mode.startsWith('batch-') && item.origin?.kind === 'orca') {
