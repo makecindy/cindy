@@ -51,7 +51,19 @@ describe('Antigravity account verification', () => {
     expect(await done).toBe('cancelled');
     expect(f.verified).not.toHaveBeenCalled();
   });
-  it.each([required(landing.replace('accounts.google.com', 'example.test')), required(landing + '&continue=https://example.test'), { status: 'quota' }])(
+  // November 29: Google appended `authuser=0` to a newly added account's link; the whitelist rejected it,
+  // so no card opened and the task ended on a bare "⚠ Verification Required" reply.
+  it('opens the card for a landing link that names the browser account index', async () => {
+    const f = fixture();
+    const link = `${landing}&sarp=1&scc=1&flowName=GlifWebSignIn&authuser=0`;
+    f.probe.mockResolvedValue(required(link));
+    const done = f.start();
+    await vi.waitFor(() => expect(f.shown).toEqual([link]));
+    f.controller.abort();
+    expect(await done).toBe('cancelled');
+  });
+  it.each([required(landing.replace('accounts.google.com', 'example.test')), required(landing + '&continue=https://example.test'),
+    required(`${landing}&authuser=me@example.test`), { status: 'quota' }])(
     'rejects unrelated provider results before opening any page', async report => {
       const f = fixture();
       f.probe.mockResolvedValue(report);

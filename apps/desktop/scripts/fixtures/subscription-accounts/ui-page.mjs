@@ -14,6 +14,7 @@ export default {
   notCovered:
     'Real browser sign-in, credentials, native CLI processes or transport; fixture supplies account metadata only',
   cases: {
+    'plugin-engine-retry': { about: 'An identity-only plugin remains unavailable on the first retry and recovers on the second' },
     'existing-login': { about: 'Add-account split action and a verified login on the executing computer' },
     'existing-login-narrow': { about: 'Review an existing login at phone width', viewport: { width: 320, height: 650 } },
     'official-plan-name': { about: 'The account row displays official Ultra while its machine plan remains pro' },
@@ -37,6 +38,8 @@ export default {
     loading: { about: 'First read still pending: a static placeholder in the collapsed summary line instead of a spinner' },
     'plugin-engine': { about: 'A plugin engine provider: identity, plan and usage the plugin reports, with the same account controls' },
     'plugin-engine-narrow': { about: 'Plugin engine accounts at 320-pixel content width', viewport: { width: 320, height: 850 } },
+    'plugin-engine-verification': { about: 'An added plugin engine account the provider wants verified in a browser: the step and its button' },
+    'plugin-engine-verification-narrow': { about: 'The verification step at 320-pixel content width', viewport: { width: 320, height: 850 } },
     'plugin-engine-sign-in': { about: 'Adding a plugin engine account: choose the sign-in method and type the key in Cindy' },
   },
   async check(page, ui) {
@@ -59,11 +62,29 @@ export default {
     }
     await page.getByTestId('subscription-accounts').waitFor();
     // 第一次读取还没回来时没有可点开的：占位在收起的摘要那一行。
+    if (ui.case === 'plugin-engine-retry') {
+      const retry = page.getByRole('button', { name: await ui.t('commonUi.retry') });
+      await retry.click();
+      const message = await ui.t('subscriptionAccounts.unavailable');
+      await page.getByText(message, { exact: true }).nth(1).waitFor();
+      await ui.capture('still-unavailable');
+      await retry.click();
+      await retry.waitFor({ state: 'hidden' });
+      await page.getByText(message, { exact: true }).waitFor({ state: 'hidden' });
+      await ui.capture('recovered');
+      return;
+    }
     if (ui.case !== 'loading') await expandAccounts(page);
     assert.equal(await page.locator('main').evaluate(element => element.scrollWidth <= element.clientWidth), true);
     if (ui.case.startsWith('plugin-engine')) {
       const rows = page.getByTestId('subscription-account');
       await rows.nth(0).getByText('me@z.ai', { exact: true }).waitFor();
+      if (ui.case.startsWith('plugin-engine-verification')) {
+        await rows.nth(1).getByText(await ui.t('subscriptionAccounts.verificationRequiredStatus'), { exact: true }).waitFor();
+        await rows.nth(1).getByRole('button', { name: await ui.t('subscriptionAccounts.verifyAccountAria', { name: 'new.account@example.com' }) }).waitFor();
+        await ui.capture('accounts');
+        return;
+      }
       await rows.nth(1).getByText('BigModel API Key ····a1b2', { exact: true }).waitFor();
       await rows.nth(0).getByText('GLM Coding Plan Pro', { exact: true }).waitFor();
       assert.equal(await page.getByRole('switch').count(), 2);

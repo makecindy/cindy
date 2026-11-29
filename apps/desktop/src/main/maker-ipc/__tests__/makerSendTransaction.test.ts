@@ -90,6 +90,13 @@ import {
   type XdGatewayModelInfo,
 } from '../../maker-host/active-catalog.js';
 
+import { registerMakerSessionSendHandler } from '../sessionSendHandler.js';
+import { MAKER_INVOKE } from '../channels.js';
+import { IpcHarness } from './helpers/ipcHarness.js';
+import { stampDirectSendSourceDevice } from '../mobileClientPromptNote.js';
+import { readDeviceLinkInvokeSourceDevice, readDeviceLinkModelSelectionOrigin, runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
+import { sharedTaskHostPeer } from '@cindy/device-link';
+
 function ordinaryUserMessage(content: string): { type: 'user'; content: string } {
   return { type: 'user', content };
 }
@@ -1099,6 +1106,69 @@ describe('maker SEND transaction', () => {
     expect(deps.closeSession).not.toHaveBeenCalled();
   });
 
+  // #13787 P1, unit: route decisions consume the verified source of the
+  // direct SEND request, not its options or platform. Existing source-device
+  // cases only check visible attribution, not the preflight authority.
+  it.each(['owner', 'guest', 'local'] as const)('passes only an authenticated owner to direct route preflight: %s', async (caller) => {
+    const preflight = vi.fn(async (_id: string, _options?: { ownerRemoteInput?: true }) => {});
+    const { deps, session } = createDeps({ applyPendingAgentSwitch: preflight });
+    const tx = createMakerSendTransaction(deps);
+    const ipc = new IpcHarness();
+    registerMakerSessionSendHandler(ipc, {
+      isOwnerRemoteInput: () => readDeviceLinkModelSelectionOrigin() === 'owner',
+      sendToAgentAccepted: (id, message, createOpts, options) =>
+        tx.sendToAgentAccepted(id, message, createOpts,
+          stampDirectSendSourceDevice(options, readDeviceLinkInvokeSourceDevice())),
+    });
+    const send = () => ipc.invoke(MAKER_INVOKE.SEND, 'session-1', 'hello', undefined, {
+      ownerRemoteInput: true,
+      sourceDevice: { deviceId: 'spoofed', platform: 'mobile' },
+    });
+    const result = caller === 'local' ? await send() : await runDeviceLinkInvokeContext({
+      controllerDeviceId: caller === 'owner' ? 'phone' : sharedTaskHostPeer('share', 'desktop'),
+      channel: MAKER_INVOKE.SEND,
+    }, send);
+    expect(result).toMatchObject({ accepted: true });
+    expect(preflight.mock.calls[0]?.[1]?.ownerRemoteInput).toBe(caller === 'owner' ? true : undefined);
+    expect(session.send).toHaveBeenCalledOnce();
+  });
+
+  // #13787, unit: verify the production send transaction stops at the
+  // provider boundary, even when its live thread predates a remote revocation.
+  // The existing route-selection tests never asserted provider dispatch.
+  it.each(['remote-allowed', 'remote-revoked', 'remote-revoked-late', 'local'] as const)(
+    'guards the actual dispatch of an existing route: %s', async scenario => {
+      const generate = vi.fn();
+      let allowed = scenario !== 'remote-revoked';
+      const session = createSession({ send: vi.fn(async (_message, opts) => {
+        await opts?.beforeProviderStart?.();
+        await opts?.onAccepted?.();
+        if (scenario === 'remote-revoked-late') allowed = false;
+        opts?.onDispatching?.();
+        generate();
+        return { accepted: true } satisfies SessionSendResult;
+      }) });
+      const prepareRemoteDispatchGuard = vi.fn(async () => () => {
+        if (!allowed) throw Object.assign(new Error('Remote model access was revoked'), { code: 'PERMISSION_DENIED' });
+      });
+      const { deps } = createDeps({ prepareRemoteDispatchGuard }, session);
+      const tx = createMakerSendTransaction(deps);
+      const send = tx.sendToAgentAccepted('session-1', 'queued text', undefined, {
+        ...(scenario !== 'local' ? { fromDeviceLinkClient: true } : {}),
+        persistUserMessage: { clientId: 'original', content: 'queued text' },
+      });
+      if (scenario.startsWith('remote-revoked')) {
+        await expect(send).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+        expect(generate).not.toHaveBeenCalled();
+        expect(deps.createDbMessage).toHaveBeenCalledTimes(scenario === 'remote-revoked' ? 0 : 1);
+      } else {
+        await expect(send).resolves.toMatchObject({ accepted: true });
+        expect(generate).toHaveBeenCalledOnce();
+      }
+      expect(prepareRemoteDispatchGuard).toHaveBeenCalledTimes(scenario === 'local' ? 0 : 1);
+    },
+  );
+
   it('stamps device-link provenance at the enqueue boundary and rejects forged local values', () => {
     const item = { clientId: 'input-1', text: 'hello' } as unknown as AgentInputQueuedMessage;
     expect(stampTrustedDeviceLinkQueuedOrigin(item, true)).toMatchObject({
@@ -1850,6 +1920,13 @@ describe('maker SEND transaction', () => {
     }
     expect(session.send).toHaveBeenCalledTimes(2);
     expect(switchDeps.closeSession).not.toHaveBeenCalled();
+
+    // PR #13360 follow-up: once no pending switch mismatches, normal sends must not persist dispatchRoute.
+    pending.clear(session.id);
+    await expect(transaction.sendToAgentAccepted(session.id, 'Normal send', undefined,
+      { persistUserMessage: { clientId: 'third', content: 'Normal send' } })).resolves.toMatchObject({ accepted: true });
+    const thirdRow = vi.mocked(deps.createDbMessage).mock.calls[2]?.[1];
+    expect(thirdRow?.agentMeta).not.toHaveProperty('dispatchRoute');
   });
 
   it('awaits the direct-send baseline hook before vendor dispatch', async () => {

@@ -2211,7 +2211,7 @@ export interface StartSessionOptions {
     inputTokens: number;
     outputTokens: number;
     cacheReadTokens: number;
-  }) => 'standard' | 'priority' | { priceVariant: 'standard' | 'priority'; model?: string } | undefined;
+  }) => 'standard' | 'priority' | { priceVariant?: 'standard' | 'priority'; model?: string } | undefined;
   /** Pi + thinking-toggle 模型：false 时启动即关思考。缺省保持模型默认（开）。 */
   thinkingEnabled?: boolean;
   /**
@@ -2817,7 +2817,8 @@ export interface AgentSessionHandle {
   stopBackgroundTask?(taskId: string): Promise<void>;
 
   /** Resume a terminal durable child on its existing provider session. */
-  resumeBackgroundTask?(taskId: string, message: string, childId?: string): Promise<void>;
+  resumeBackgroundTask?(taskId: string, message: string, childId?: string,
+    assertWriteAuthority?: () => void): Promise<void>;
 
   /**
    * 当前仍在运行的后台任务快照(含 local_bash)。事件流(agent_task_update)是
@@ -2854,6 +2855,9 @@ export interface AgentSessionHandle {
    * Agents whose background work is fully covered by listBackgroundTasks omit it.
    */
   hasLiveBackgroundWork?(): Promise<boolean>;
+
+  /** Synchronous mirror of `hasLiveBackgroundWork` when the engine tracks background work locally. */
+  hasActiveBackgroundWork?(): boolean;
 
   /**
    * Whether closing this runtime keeps the conversation: the next send can reopen
