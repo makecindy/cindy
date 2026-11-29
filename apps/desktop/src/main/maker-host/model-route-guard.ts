@@ -311,11 +311,16 @@ function checkDisableAxisRoute(
       // 显式来源存在且未停用:放行。
       return { kind: 'pass' };
     }
-    // 已知来源但不提供该模型:实际路由层(provider-route)
-    // 查不到该 provider 的 routing 描述会回退**原生默认**落点 —— 效果等同隐式路由。
-    // 不能 pass-through:原生默认拷贝被停用时,带着陈旧 id 放行 = 照旧经停用拷贝
-    // 付费(PR #744 review 第二十三轮)。落到下方隐式口径继续裁决(reroute 会把
-    // 陈旧 id 替换成启用替代来源)。
+    // 已知来源但不提供该模型:这条显式 id 已经和模型能力不符。若他源提供该模型,
+    // 把陈旧 id 改成实际可用的来源,否则运行时会用错误 provider 拒绝发送
+    // (Android 把 opencode-go 的 hy4-flash-free 记成 minimax)。用户自建来源不静默换源。
+    const alternative = effectiveSourceIdForModel([...views], null, modelId, agent);
+    if (!alternative) {
+      return { kind: 'reject', reason: 'explicit-source-unavailable' };
+    }
+    return shouldApplyExclusiveProviderReroute(providerId, views)
+      ? { kind: 'reroute', providerId: alternative }
+      : { kind: 'reject', reason: 'explicit-source-unavailable' };
   }
 
   // 隐式来源:推演「不考虑停用时会路由到谁」(原生默认口径,与 provider-route 的
