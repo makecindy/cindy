@@ -36,7 +36,14 @@ export function useResidentHomeList(embedded = false) {
   // UIKit must find Home's list inside its covered screen during interactive
   // back, before JS focus changes. Keep that ownership at every window width.
   // Android retains the root host; modal drawers always stay in their surface.
-  return { enabled: !!context && (embedded ? context.persistent : Platform.OS !== 'ios'), mounted: context?.mounted };
+  // iPadOS 17 lays out the root-hosted detail list but can leave it invisible.
+  // Keep those task rows in the visible sidebar's own view hierarchy.
+  const inlineIPadSidebar = Platform.OS === 'ios' && Platform.isPad
+    && Number.parseInt(String(Platform.Version), 10) === 17;
+  return {
+    enabled: !!context && (embedded ? context.persistent && !inlineIPadSidebar : Platform.OS !== 'ios'),
+    mounted: context?.mounted,
+  };
 }
 
 /** A native-docked Home already owns its whole list. Keep the list within that

@@ -14,7 +14,8 @@ const state = vi.hoisted(() => ({
   appState: 'active', appListeners: new Set<(value: string) => void>(), loops: new Set<object>(),
   pan: { handlers: {}, config: {} } as { handlers: Record<string, (...args: any[]) => any>; config: Record<string, any> }, divider: null as any,
   deferMeasure: false, measurements: [] as (() => void)[],
-  platform: 'android', reduceMotion: true as boolean | null, segments: ['devices'], width: 1000, anchorWidth: 1000, mounts: 0, unmounts: 0,
+  platform: 'android', platformVersion: '27.2', isPad: false,
+  reduceMotion: true as boolean | null, segments: ['devices'], width: 1000, anchorWidth: 1000, mounts: 0, unmounts: 0,
 }));
 vi.mock('expo-constants', () => ({ default: { executionEnvironment: 'standalone' }, ExecutionEnvironment: { StoreClient: 'storeClient' } }));
 vi.mock('@/platform/gestureHandler', () => ({ GestureDetector: ({ children }: any) => children, Gesture: { Pan: () => {
@@ -68,7 +69,11 @@ vi.mock('react-native', async () => {
       },
     },
     StyleSheet: { create: (v: any) => v },
-    Platform: { get OS() { return state.platform; } },
+    Platform: {
+      get OS() { return state.platform; },
+      get Version() { return state.platformVersion; },
+      get isPad() { return state.isPad; },
+    },
     View: React.forwardRef(({ children, onLayout, ...props }: any, ref) => {
       if (props.testID === 'session.paneDivider') state.divider = props;
       React.useImperativeHandle(ref, () => ({
@@ -104,7 +109,8 @@ it('keeps a native-docked drawer list local when the surrounding pane changes wi
 });
 afterEach(() => {
   act(() => roots.splice(0).forEach(root => root.unmount()));
-  state.platform = 'android'; state.reduceMotion = true; state.segments = ['devices']; state.width = 1000; state.anchorWidth = 1000;
+  state.platform = 'android'; state.platformVersion = '27.2'; state.isPad = false;
+  state.reduceMotion = true; state.segments = ['devices']; state.width = 1000; state.anchorWidth = 1000;
   state.mounts = 0; state.unmounts = 0;
   state.deferMeasure = false; state.measurements = [];
   state.divider = null; state.pan = { handlers: {}, config: {} };
@@ -391,7 +397,34 @@ it('hides the retained home list on a narrow task route, then reuses it on retur
   expect(state.mounts).toBe(1); expect(state.unmounts).toBe(0);
 });
 
-it('keeps iOS home inside its native route at every width, while only persistent drawers use the root host', () => {
+// iPadOS 17 draws the drawer header but hides the root-hosted task rows.
+it('keeps task rows inside the persistent detail sidebar on iPadOS 17', () => {
+  state.platform = 'ios';
+  state.platformVersion = '17.7.11';
+  state.isPad = true;
+  state.segments = ['sessions', '[sessionId]'];
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  roots.push(root);
+  const select = vi.fn();
+
+  function Sidebar() {
+    const resident = useResidentHomeList(true);
+    const list = <ListProbe onSelect={select} />;
+    return <aside>{resident.enabled
+      ? <ResidentHomeList focused top={80} left={0} right={0}>{list}</ResidentHomeList>
+      : list}</aside>;
+  }
+
+  act(() => root.render(<ResidentHomeListProvider><Sidebar /></ResidentHomeListProvider>));
+  const row = host.querySelector<HTMLButtonElement>('aside [data-select]');
+  expect(row).not.toBeNull();
+  expect(host.querySelector('[data-host]')).toBeNull();
+  act(() => row?.click());
+  expect(select).toHaveBeenCalledOnce();
+});
+
+it('keeps Home in its native route and only root-hosts persistent drawers on newer iOS', () => {
   state.platform = 'ios';
   function Owners() {
     const home = useResidentHomeList();
