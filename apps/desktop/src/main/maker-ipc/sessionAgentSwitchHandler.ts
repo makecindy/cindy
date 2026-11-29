@@ -1613,14 +1613,14 @@ export async function performSessionAgentSwitch(
     // ---- commit point:此后切换生效 ----
     try {
       await deps.applyAgentSwitchToDb(sessionId, pluginTarget
-        // 插件引擎：思考深度只写它为该模型列出的档位(没有可选档位时不写，引擎启动时不认的档位
-        // 会被忽略)，没有 Fast，权限模式收窄到它提供的范围；不续接任何原生会话。
+        // 插件引擎：空串表示使用引擎默认档位，必须覆盖上一个模型的档位。
+        // 没有 Fast，权限模式收窄到它提供的范围；不续接任何原生会话。
         ? {
             agentKind: toDbKind,
             model,
             providerId: normalizedProviderId,
             sdkSessionId: null,
-            ...(pluginTarget.effort ? { effort: pluginTarget.effort } : {}),
+            effort: pluginTarget.effort,
             fastMode: false,
             permissionMode: pluginTarget.permissionMode,
             ...(agentDeviceChanges ? { agentDeviceId: targetAgentDeviceId } : {}),

@@ -172,6 +172,14 @@ it('saves realtime choices on selection, retries failed choices and rejects stal
 
 it('displays, saves and previews Cindy AI Gateway realtime models without an agent or protocol picker', async () => {
   const api = window.electronAPI.voiceConversation;
+  const dedicatedAlias = {
+    id: 'cindy/realtime',
+    name: 'Cindy Realtime',
+    providerId: 'xd',
+    providerName: 'XD',
+    protocol: 'openai-realtime' as const,
+    protocolLocked: true,
+  };
   const gatewayModel = {
     id: 'gpt-realtime-mini',
     name: 'GPT Realtime Mini',
@@ -180,7 +188,7 @@ it('displays, saves and previews Cindy AI Gateway realtime models without an age
     protocol: 'openai-realtime' as const,
     protocolLocked: true,
   };
-  api.realtimeModels = vi.fn(async () => [gatewayModel]);
+  api.realtimeModels = vi.fn(async () => [dedicatedAlias, gatewayModel]);
   api.setRealtimePreference = vi.fn(async (_bot, selection) => ({
     selection: null,
     customized: false,
@@ -189,13 +197,14 @@ it('displays, saves and previews Cindy AI Gateway realtime models without an age
   renderSettings();
   const select = await screen.findByRole('combobox', { name: 'bots.voiceMode.realtime.callMode' });
   await waitFor(() => expect((select as HTMLSelectElement).disabled).toBe(false));
+  expect(screen.getByRole('option', { name: 'bots.voiceMode.realtime.title · Cindy AI' })).toBeTruthy();
   expect(screen.getByRole('option', { name: 'GPT Realtime Mini · Cindy AI' })).toBeTruthy();
-  fireEvent.change(select, { target: { value: voiceModelKey(gatewayModel) } });
+  fireEvent.change(select, { target: { value: voiceModelKey(dedicatedAlias) } });
   await waitFor(() => expect(api.setRealtimePreference).toHaveBeenCalledOnce());
   expect(api.setRealtimePreference).toHaveBeenCalledWith('bot', {
     mode: 'realtime',
     providerId: 'xd',
-    modelId: 'gpt-realtime-mini',
+    modelId: 'cindy/realtime',
     protocol: 'openai-realtime',
     voice: 'marin',
   });
@@ -206,7 +215,7 @@ it('displays, saves and previews Cindy AI Gateway realtime models without an age
   expect(api.preview).toHaveBeenCalledWith(expect.objectContaining({
     mode: 'realtime',
     providerId: 'xd',
-    modelId: 'gpt-realtime-mini',
+    modelId: 'cindy/realtime',
     protocol: 'openai-realtime',
     voice: 'cedar',
   }));

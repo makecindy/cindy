@@ -140,4 +140,15 @@ describe('history disk cache', () => {
     expect(await new HistoryDiskStore(h.io).read('s', current)).toBeNull();
     expect([...h.files.keys()]).toEqual(['index.json']);
   });
+  it('skips redundant view and index disk writes when content is unchanged', async () => {
+    const h = fixture();
+    expect(await h.cache.write('s', '{"messages":["a"]}', current)).toBe(true);
+    const writesAfterFirst = vi.mocked(h.io.write).mock.calls.length;
+    expect(await h.cache.write('s', '{"messages":["a"]}', current)).toBe(true);
+    expect(vi.mocked(h.io.write).mock.calls.length).toBe(writesAfterFirst);
+    // Changing content writes a new view and updates index.json.
+    expect(await h.cache.write('s', '{"messages":["a","b"]}', current)).toBe(true);
+    expect(vi.mocked(h.io.write).mock.calls.length).toBeGreaterThan(writesAfterFirst);
+    expect(await h.cache.read('s', current)).toBe('{"messages":["a","b"]}');
+  });
 });
