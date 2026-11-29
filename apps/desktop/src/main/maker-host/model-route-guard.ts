@@ -48,7 +48,7 @@ export type ModelRouteVerdict =
       kind: 'reroute';
       providerId: string;
       /** 运行中会话的发送终检只强制付费边界；其它 reroute 保持既有 best-effort 语义。 */
-      reason?: 'payment-required';
+      reason?: 'payment-required' | 'stale-explicit-provider';
     }
   | {
       kind: 'reject';
@@ -319,7 +319,7 @@ function checkDisableAxisRoute(
       return { kind: 'reject', reason: 'explicit-source-unavailable' };
     }
     return shouldApplyExclusiveProviderReroute(providerId, views)
-      ? { kind: 'reroute', providerId: alternative }
+      ? { kind: 'reroute', providerId: alternative, reason: 'stale-explicit-provider' }
       : { kind: 'reject', reason: 'explicit-source-unavailable' };
   }
 
