@@ -1,3 +1,5 @@
+import { scheduledBillingHold, rejectScheduledBilling, claimScheduledBillingNotice } from './billingHolds.js';
+import { isGrokBillingRejection } from '../../shared/usageLimitRecovery.js';
 import type { SessionRowSnapshot } from '../localDb/sessionDispatchSnapshot.js';
 import { primaryHostTargetIsRemote, skipPrimaryHostRun } from './pluginAutomationHostGuard.js';
 import { projectForScheduledTask, type ScheduleProjectLookup } from './scheduleProject.js';
@@ -46,7 +48,7 @@ import {
  *        runner 已持有全部上下文，方案 A 更简单、不引入 host 层订阅复杂度）
  *
  * 与 plan 文件偏离的地方：
- *   - extractErr() 复用 main/im 的终态安全投影（保留普通错误的旧字符串回退）
+ *   - terminalErrorText 复用 main/im 的终态安全投影（保留普通错误的旧字符串回退）
  *   - randomSessionId 用 crypto.randomUUID
  *   - workingDir 在 heartbeat 模式下不能由 schedule 重新指定（已有 row 的 workDir 才是真）
  */
@@ -85,8 +87,6 @@ import type {
   FireResult,
   Scheduler,
 } from '@cindy/maker-scheduler';
-
-
 
 import {
   getSessionProvider,
@@ -129,7 +129,6 @@ import {
   beginUnattendedTurn,
   takeUnattendedPlanReviewDeclines,
 } from '../mcp-integrations/unattendedTurn.js';
-import { terminalErrorText } from '../im/shared/turnRetryNotice.js';
 import type { ModelGroupSessionStart } from '../model-groups/sessionStart.js';
 
 
@@ -387,6 +386,8 @@ export interface MakerScheduleRunnerDeps {
   readAutoReviewHistory?: (sessionId: string) => Promise<AutoReviewHistory>;
   beforeDispatchUserTurn?: (sessionId: string, signal?: AbortSignal) => void | Promise<void>;
   onUndispatchedUserTurn?: (sessionId: string) => void;
+  /** Only alternatives explicitly configured for this bound task are eligible. */
+  resolveBillingFallback?: (sessionId: string, model: string, providerId: string) => Promise<ScheduledModelSelection | null>;
   /** Fire-local model defaults supplied by the host; never persisted into the schedule. */
   resolveInheritedModel?: (schedule: Schedule) => Promise<Partial<Schedule> | null>;
   /** Saved quota waits deduplicate by schedule even when each fire creates a new task. */
@@ -492,6 +493,15 @@ export interface MakerScheduleRunnerDeps {
  * (与 fire 主路径的准入拒绝同语义);其它路由同步失败仍按 non-fatal warn 处理。
  */
 class QueuedRouteDisabledError extends Error {}
+class ScheduledBillingWaitError extends QueuedRouteDisabledError {
+  constructor(readonly providerId: string, message: string) { super(message); }
+}
+
+function assertScheduledBillingAvailable(session: Session, waitMessage?: () => string): void {
+  if (session.agentKind !== 'pi' || session.agentDeviceId || session.remoteHostId) return;
+  const providerId = getSessionProvider(session.id);
+  if (providerId && scheduledBillingHold(providerId)) throw new ScheduledBillingWaitError(providerId, waitMessage?.() ?? 'SCHEDULE_BILLING_WAIT');
+}
 
 /** Same dispatch veto, but a bound automation can reacquire its model on a later fire. */
 class QueuedModelChangedError extends QueuedRouteDisabledError {}
@@ -635,6 +645,8 @@ interface SchedulerRunContextOwner {
 
 /** Execution ports supplied by the launcher; no desktop imports in the runner. */
 export interface SchedulerRunnerRuntime {
+  billingWaitMessage?(): string;
+  terminalErrorText(data: unknown): string;
   shouldApplyExclusiveProviderRerouteLive: typeof import('../maker-host/model-route-guard-live.js').shouldApplyExclusiveProviderRerouteLive;
   createMessage: typeof import('../localDb/ipc/messages.js').createMessage;
   rewindPersistedUserMessageAfterClear: typeof import('../localDb/ipc/messages.js').rewindPersistedUserMessageAfterClear;
@@ -656,6 +668,7 @@ export interface SchedulerRunnerRuntime {
 }
 
 export class MakerScheduleRunner implements ScheduleRunner {
+  private readonly rejectedBillingProviders = new Map<string, string>();
   private scheduler: Scheduler | null = null;
   /**
    * The vendor option is a single session-level value, so a late finally from
@@ -1196,6 +1209,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     }
     if (groupApplies && startsNewTask) {
       const prepared = await this.deps.modelGroupStart!.prepare(groupId!, {
+        scheduled: true,
         keptModelName: schedule.model?.trim() || schedule.modelAgentKind || schedule.agentKind,
         localOnly: !!schedule.primaryHostKey?.trim(),
       }).catch((error: unknown) => {
@@ -1228,6 +1242,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       throwIfFireAborted(ctx.signal, 'runner entry');
       return await this.fireInner(schedule, ctx, holder, enqueuePrompt);
     } finally {
+      this.rejectedBillingProviders.delete(ctx.runId);
       closeQuietOutput?.();
       holder.releaseAgentSwitchLock?.();
       holder.releaseAgentSwitchLock = undefined;
@@ -1296,8 +1311,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
     // Do this before hooks/model selection, while keeping deleted-target behavior
     // and service-owned Bot lifecycle separate.
     let confirmedBoundSessionId: string | undefined;
+    let boundTarget: SessionRowSnapshot | null = null;
     if (schedule.source !== 'bot' && schedule.targetSessionId) {
       const target = await this.runtime.getSessionRowSnapshot(schedule.targetSessionId);
+      boundTarget = target;
       if (primaryHostTargetIsRemote(schedule, target)) return skipPrimaryHostRun(ctx, 'The persistent task moved off the automation host.', schedule.targetSessionId);
       if (target && !schedule.persistentSession && (target.status === 'deleted'
         || (target.status === 'archived' && this.runtime.isManagedScheduledTarget(target)))) {
@@ -1450,6 +1467,20 @@ export class MakerScheduleRunner implements ScheduleRunner {
       ctx.assertFireContext?.();
       throwIfFireAborted(ctx.signal, 'inherited model resolution');
       if (inherited) schedule = { ...schedule, ...inherited };
+    }
+
+    const billingProvider = schedule.providerId || boundTarget?.providerId;
+    const billingModel = schedule.model || boundTarget?.model;
+    const billingAgent = schedule.modelAgentKind ?? (schedule.model ? schedule.agentKind : boundTarget?.agentKind);
+    if (!ctx.resumeSessionId && schedule.targetSessionId && billingModel && billingProvider && billingAgent === 'pi' &&
+        !boundTarget?.remoteHostId && !(schedule.modelAgentDeviceId ?? schedule.agentDeviceId ?? boundTarget?.agentDeviceId) &&
+        this.deps.resolveBillingFallback && scheduledBillingHold(billingProvider)) {
+      const replacement = await this.deps.resolveBillingFallback(schedule.targetSessionId, billingModel, billingProvider);
+      ctx.assertFireContext?.();
+      throwIfFireAborted(ctx.signal, 'agent turn dispatch');
+      if (replacement) schedule = { ...schedule, modelAgentKind: replacement.agentKind, modelAgentDeviceId: '',
+        model: replacement.model, providerId: replacement.providerId ?? undefined, effort: replacement.effort ?? undefined,
+        fastMode: replacement.fastMode };
     }
 
     // isHeartbeat / sessionId 在 persistentSession 自我续命分支里可能被翻回新建路径，
@@ -2953,6 +2984,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         ctx.signal.removeEventListener('abort', onAbort);
         return this.deferFire(schedule, session.id, 'routine-dispatch-invalidated');
       }
+      assertScheduledBillingAvailable(session, this.runtime.billingWaitMessage);
       sendStarted = true;
       const sendResult = await session.send(outgoingMessage as never, {
         origin,
@@ -2991,6 +3023,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
             }
           : {}),
         onDispatching: () => {
+          assertScheduledBillingAvailable(session, this.runtime.billingWaitMessage);
           const expected = routinePermissions ?? heartbeatPermissions;
           if (
             expected &&
@@ -3145,6 +3178,14 @@ export class MakerScheduleRunner implements ScheduleRunner {
         // the engine's skipped settlement so cron/interval scheduling remains
         // owned by the engine, without a short deferred retry.
         return this.settleStoppedDispatch(schedule, ctx, session.id, holder, err);
+      }
+      if (err instanceof ScheduledBillingWaitError) {
+        waiter.stopListening();
+        ctx.signal.removeEventListener('abort', onAbort);
+        if (claimScheduledBillingNotice(err.providerId)) {
+          await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, err, session.id);
+        }
+        throw err;
       }
       const normalized = normalizeSchedulerSendError(err);
       if (err instanceof RoutineDispatchDeferredError) {
@@ -3686,6 +3727,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           assertQueuedRoute(live, routingBaseline,
             routingBaseline.resolvedSelection ? getSessionProvider(sessionId) : null, preparingLocalCodexRebuild, !preparingLocalCodexRebuild);
           await this.applyQueuedHeartbeatRouting(schedule, live, routingBaseline, preparedPiRoute);
+          assertScheduledBillingAvailable(live, this.runtime.billingWaitMessage);
         } catch (err) {
           if (
             err instanceof QueuedRouteDisabledError ||
@@ -4007,7 +4049,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
         // Refused before vendor dispatch (route or engine turned off, plugin-engine task no longer
         // qualifies). A visible failure the user configured notifications for; the engine's
         // ordinary failure path records it without notifying.
-        await this.notifyFailureSilent(schedule, ctx, err.message, holder.preRunHookResult, sessionId);
+        if (!(err instanceof ScheduledBillingWaitError) || claimScheduledBillingNotice(err.providerId)) {
+          await this.notifyFailureSilent(schedule, ctx, err.message, holder.preRunHookResult, sessionId);
+        }
         throw err;
       }
       if (err instanceof QueuedDispatchTimeoutError || err instanceof QueuedSlotUnavailableError) {
@@ -4589,6 +4633,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
     finalTextMatchesStream: boolean,
   ): Promise<FireResult> {
     const declinedPlanReviews = takeUnattendedPlanReviewDeclines(sessionId);
+    const rejectedProvider = this.rejectedBillingProviders.get(ctx.runId);
+    if (runError && rejectedProvider && isGrokBillingRejection({ message: runError })) {
+      if (!claimScheduledBillingNotice(rejectedProvider)) throw new Error(runError);
+      runError += '\n' + (this.runtime.billingWaitMessage?.() ?? 'SCHEDULE_BILLING_WAIT');
+    }
     const streamedResultText = !runError && assistantText ? assistantText : undefined;
     const resultText: string | undefined = runError
       ? undefined
@@ -4738,6 +4787,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     options: TurnCompletionWaiterOptions,
   ): TurnCompletionWaiter {
     const sessionId = initialSession.id;
+    const billingOwner = captureDataOwnerBroadcastScope();
     let assistantText = '';
     let finalTextMatchesStream = false;
     let streamContainsHiddenText = false;
@@ -4845,7 +4895,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         fail(new Error(`scheduler session ended without a terminal event (${status})`));
       };
 
-      const onSessionEvent = (owner: Session, ev: AgentEvent): void => {
+      const onSessionEvent = (owner: Session, providerAtDispatch: string | null, ev: AgentEvent): void => {
         if (owner !== currentSession) return;
         // 一个绑定会话可能在自动续跑退避期间被用户接管。waiter 只消费本 run
         // 的 scheduler turn（初始派发与 autoResume 都保留同一 origin）；其它 run、
@@ -4999,7 +5049,15 @@ export class MakerScheduleRunner implements ScheduleRunner {
           finish();
         } else if (isTerminalAgentErrorEvent(ev)) {
           if (owner === initialSession && isSharedReconnectPending()) return;
-          const error = extractErr(ev.data);
+          const error = this.runtime.terminalErrorText(ev.data);
+          if (owner.agentKind === 'pi' && !owner.agentDeviceId && !owner.remoteHostId &&
+              isGrokBillingRejection(ev.data) && isDataOwnerBroadcastScopeCurrent(billingOwner)) {
+            const providerId = getSessionProvider(owner.id);
+            if (providerId && providerId === providerAtDispatch) {
+              rejectScheduledBilling(providerId);
+              this.rejectedBillingProviders.set(options.origin.runId, providerId);
+            }
+          }
           lastTerminalError = error;
           ignorePairedInterruptedDone = true;
           clearInterruptedDoneTimer();
@@ -5029,7 +5087,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
         offStatus =
           nextSession.onStatusChange?.((status) => onSessionStatus(nextSession, status)) ??
           (() => undefined);
-        off = nextSession.onEvent((event) => onSessionEvent(nextSession, event));
+        const providerAtDispatch = getSessionProvider(nextSession.id);
+        off = nextSession.onEvent((event) => onSessionEvent(nextSession, providerAtDispatch, event));
       };
 
       // Maker is already the source of truth for same-business-id Session replacement.
@@ -5261,10 +5320,6 @@ export function buildSilentRunInstruction(teammate = false): string {
     '\n\n---\n[Silent scheduled run]',
     'Successful runs do not notify by default. Do not announce routine progress. If this run needs user attention as the task instructions define it, call cindy_scheduler call_tool({ name: "schedule_notify_current_run", args: {} }), then write the concise final report. Only that final report is published.',
   ].join('');
-}
-
-function extractErr(data: unknown): string {
-  return terminalErrorText(data);
 }
 
 /**

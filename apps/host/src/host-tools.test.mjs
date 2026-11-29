@@ -159,10 +159,9 @@ test('Node history provider reads the current owner database and refuses a stale
   } finally { service.close(); confirmations.close(); clearCurrentDbClient(database); }
 });
 
-// Unit: §29 only exposes services supplied by this execution host. Unlike a
-// temporarily unready Desktop, Node has no production scheduler. One approved
-// scheduler invocation must report unsupported rather than invite retry; the
-// existing gateway still rejects disabled installations before this result.
+// Unit: §29 only exposes services supplied by this execution host. A Node
+// launcher without the scheduler port must report unsupported rather than
+// invite retry. The gateway still checks whether the plugin is enabled first.
 test('Node reports an unavailable scheduler as unsupported by the execution environment', async () => {
   const ghost = { enabled: true, dir: '/fixture/scheduler', approvedHostToolGroups: ['scheduler'],
     approval: { state: 'approved', revision: 'r1' }, manifest: { schemaVersion: 3,
@@ -393,6 +392,24 @@ test('Node AI tools create, inspect and edit the complete project profile in the
   const list = await call('list_projects', {});
   assert.equal(list.ok, true, JSON.stringify(list));
   assert.ok(list.projects.some(item => item.working_dir === created.working_dir));
+  await t.test('sessionless project reads do not grant access to the scheduler', async t => {
+    const ghost = { enabled: true, dir: '/fixture/projects',
+      approval: { state: 'approved', revision: 'r1' },
+      manifest: { schemaVersion: 3, id: 'projects', name: 'Projects', version: '1.0.0', kind: 'chip',
+        entry: 'main.js', agent: { hostTools: ['control', 'scheduler'] } } };
+    let schedulerAccesses = 0;
+    const tools = createHostToolService({ ...toolOptions, getGhost: () => ghost,
+      scheduler: { getScheduler: () => { schedulerAccesses++; throw new Error('unexpected scheduler access'); } },
+    });
+    t.after(() => tools.close());
+    const request = async (server, tool) => body(await tools.request('projects',
+      { type: 'host-tool-request', server, tool, args: {} }, () => true));
+    const projects = await request('cindy_helper', 'list_projects');
+    assert.equal(projects.ok, true, JSON.stringify(projects));
+    assert.equal(projects.projects.find(item => item.working_dir === created.working_dir)?.alias, 'Updated');
+    assert.equal((await request('cindy_scheduler', 'schedule_list')).errorCode, 'CAPABILITY_NOT_AVAILABLE');
+    assert.equal(schedulerAccesses, 0);
+  });
   assert.equal((await call('update_project_info', { project_key: created.project_key, field: 'profile', value: { directories: [] } })).ok, true);
   assert.deepEqual((await call('get_project_info', { project_key: created.project_key })).project.directories, []);
   // Integration: drive the same four service assemblies as serve. A boolean hold loses

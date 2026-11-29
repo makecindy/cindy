@@ -536,10 +536,17 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     return inserted;
   }
 
-  async update(id: string, patch: Partial<Schedule>, expected?: Schedule): Promise<Schedule | null> {
+  async update(id: string, patch: Partial<Schedule>, expected?: Schedule, mode?: 'replan'): Promise<Schedule | null> {
     const db = this.getDb();
+    // All ordinary scheduling writes invalidate prior replan receipts, including
+    // pause/resume into the same slot. Metadata edits preserve their generation.
+    const changesScheduling = ['status', 'recurring', 'manual', 'cronExpr', 'timezone',
+      'intervalMs', 'expireAt', 'lastFiredAt', 'nextFireAt'].some(key => Object.hasOwn(patch, key));
     const setObj = {
       ...schedulePatchToRow(patch),
+      ...(changesScheduling && mode !== 'replan' ? {
+        scheduleRevision: sql`${schedules.scheduleRevision} + 1`,
+      } : {}),
       // Completion time is a watermark, including ordinary writes after a
       // recovery loses CAS. Compare in the write, never in a prior SELECT.
       ...(patch.lastFinishedAt !== undefined ? {
@@ -548,7 +555,11 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     };
     const where = and(
       eq(schedules.id, id),
+      // Evaluate the deadline inside SQLite: the request may have stalled in
+      // transit long enough for the proposed slot to become overdue.
+      mode === 'replan' ? sql`${patch.nextFireAt ?? null} > unixepoch('subsec') * 1000` : undefined,
       expected ? and(
+        eq(schedules.scheduleRevision, expected.scheduleRevision ?? 0),
         sql`${schedules.lastFiredAt} IS ${expected.lastFiredAt ?? null}`,
         sql`${schedules.nextFireAt} IS ${expected.nextFireAt ?? null}`,
         eq(schedules.status, expected.status),
@@ -597,7 +608,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
    * 本进程拿走)。两个进程同时到点只会有一个 UPDATE 命中行;另一个 changes=0
    * → 返回 null,引擎据此放弃本次触发。原子性由 SQLite 单语句写锁保证。
    */
-  async claimDueFire(id: string, expectedNextFireAt: number): Promise<Schedule | null> {
+  async claimDueFire(id: string, expectedNextFireAt: number, expectedUpdatedAt?: number): Promise<Schedule | null> {
     const db = this.getDb();
     // ⚠️ 写操作要读 changes 必须显式 .run():主进程的 db 实际是 drizzleProxy
     // (worker RPC 代理),隐式 await(then → executeAll)对非 SELECT 会丢弃写结果
@@ -606,12 +617,13 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     // RunResult,两种环境形状一致。本文件其余读 changes 处同此约束。
     const result = await db
       .update(schedules)
-      .set({ nextFireAt: null })
+      .set({ nextFireAt: null, scheduleRevision: sql`${schedules.scheduleRevision} + 1` })
       .where(
         and(
           eq(schedules.id, id),
           eq(schedules.status, 'active'),
           eq(schedules.nextFireAt, expectedNextFireAt),
+          expectedUpdatedAt === undefined ? undefined : eq(schedules.updatedAt, expectedUpdatedAt),
         ),
       )
       .run();
@@ -1435,6 +1447,15 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
           ...(scheduleId !== undefined ? [eq(scheduleRuns.scheduleId, scheduleId)] : []),
         ),
       )
+      .limit(1);
+    return Boolean(row);
+  }
+
+  async hasFreshRunningRuns(scheduleId: string, staleBefore: number): Promise<boolean> {
+    const [row] = await this.getDb().select({ id: scheduleRuns.id }).from(scheduleRuns)
+      .where(and(eq(scheduleRuns.scheduleId, scheduleId), eq(scheduleRuns.status, 'running'),
+        or(gte(scheduleRuns.heartbeatAt, staleBefore),
+          and(isNull(scheduleRuns.heartbeatAt), gte(scheduleRuns.firedAt, staleBefore)))))
       .limit(1);
     return Boolean(row);
   }

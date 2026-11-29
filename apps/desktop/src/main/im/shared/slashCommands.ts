@@ -11,7 +11,7 @@
  * detach source 标记为 `${channel}-slash`。
  */
 
-import { imText } from './imText';
+import { imText } from './imText.desktop';
 import { getDesktopProviderService } from '../../maker-host/createDesktopProviderService';
 import { readDeviceProviderViews } from '../../remote-agent/controller/deviceCatalog';
 import { getModelVisibilityOverride, waitForModelVisibilityMirror } from '../../maker-host/model-visibility-mirror';

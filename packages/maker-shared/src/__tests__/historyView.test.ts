@@ -67,6 +67,15 @@ describe('history reading projection', () => {
       expect({ index, visible }).toEqual({ index, visible: index === 1 });
     }
   });
+  // Unit regression: deferred history must return the call itself even when a later reply seals the turn.
+  it('keeps a saved voice call on the timeline beside completed work', () => {
+    const call = { ...row(2, 'assistant', ''), agentMeta: { voiceCall: { version: 1, callId: 'call',
+      startedAt: 1000, endedAt: 2000, turns: [{ id: 'a', role: 'assistant', text: 'Hello', createdAt: 1500, complete: true }], handoffs: [] } } };
+    const rows = [row(0, 'user', 'Start'), row(1, 'thinking', 'checking'), call,
+      { ...row(3, 'assistant', 'Done'), agentMeta: { turnCompleted: true } }];
+    const visible = projectHistoryView(rows, false, true).flatMap(item => item.type === 'messages' ? item.messages : []);
+    expect(visible).toContainEqual(call);
+  });
   // Tier: behavior. A teammate's reply lists the tasks it started from these receipts; folded into
   // deferred work they never reached the chat (2026-11-10).
   it('keeps a send_to_session receipt available outside deferred work', () => {
@@ -365,6 +374,50 @@ describe('shared history view lifecycle', () => {
     expect(view.getSnapshot().items).toEqual(overlap ? [...prefix, ...completed] : replacement);
     expect(view.getSnapshot().nextCursor).toBe(overlap ? 'older' : null);
     expect(view.getSnapshot().hasMore).toBe(overlap);
+  });
+
+  // Unit, #13820: after loading one older page, a latest-page read used to
+  // serialize the retained row twice even though it already had the same
+  // reference. A new body of the same length still needs to reach the view.
+  it('reuses retained history without reading its body on a latest-page refresh', async () => {
+    let retainedBodyReads = 0;
+    let latestBody = 'before';
+    const retained = row(0, 'user', 'Earlier');
+    Object.defineProperty(retained, 'content', {
+      enumerable: true,
+      get: () => { retainedBodyReads++; return 'Earlier'; },
+    });
+    const page = vi.fn(async (before?: string): Promise<HistoryViewPage<HistoryMessageSource>> => ({
+      version: 1,
+      items: before
+        ? [{ type: 'messages', key: 'earlier', messages: [retained] }]
+        : projectHistoryView([row(1, 'user', latestBody)], false),
+      hasMore: !before,
+      nextCursor: before ? null : 'latest',
+    }));
+    const view = new HistoryViewController({
+      refreshOnResume: false,
+      page,
+      details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+      expanded: async () => undefined,
+    });
+    await view.refresh();
+    await view.refresh(true);
+    const loaded = view.getSnapshot();
+    view.setActive(false);
+    view.setActive(true);
+    expect(page).toHaveBeenCalledTimes(2);
+    await view.refresh(false, true);
+    expect(view.getSnapshot().items).toBe(loaded.items);
+
+    latestBody = 'edited';
+    await view.refresh();
+    const edited = view.getSnapshot();
+    expect(edited.items[0]).toBe(loaded.items[0]);
+    expect(edited.items[1]).toMatchObject({ type: 'messages', messages: [{ content: 'edited' }] });
+    expect(edited).toMatchObject({ stale: false, hasMore: false, nextCursor: null });
+    expect(retainedBodyReads).toBe(0);
+    view.setActive(false);
   });
 
   it.each(['success', 'failure', 'blur', 'unavailable'])('reads again after an ACK over an in-flight %s without changing expansion', async (outcome) => {

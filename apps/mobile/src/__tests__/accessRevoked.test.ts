@@ -8,6 +8,12 @@ import {
 } from '@/device-link/accessRevoked';
 import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
+import {
+  beginPluginResourceRead,
+  buildPluginResourceCacheKey,
+  clearPluginResultCardCache,
+  peekPluginResourceCache,
+} from '@/session/pluginResultCardCache';
 import type { PendingInteraction, RemoteMessage, RemoteSession } from '@/session/types';
 
 function session(id: string): RemoteSession {
@@ -50,6 +56,7 @@ describe('mobile device-link access revocation', () => {
   beforeEach(() => {
     remoteSessionStore.clear();
     revokedDevicesStore.clearAll();
+    clearPluginResultCardCache();
   });
 
   it('recognizes protocol and desktop IPC revoked errors', () => {
@@ -59,10 +66,20 @@ describe('mobile device-link access revocation', () => {
     expect(isAccessRevokedError(new DeviceLinkError('REMOTE_DISABLED', 'disabled'))).toBe(false);
   });
 
-  it('marks the device revoked and removes mirrored sessions from link-close(revoked)', () => {
+  it('marks the device revoked and removes mirrored sessions from link-close(revoked)', async () => {
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
     remoteSessionStore.mergeMessages('s1', [message('m1', 's1')]);
     remoteSessionStore.setPendingInteractions('s1', [pending('req-1')]);
+    const cardKey = buildPluginResourceCacheKey(1, 'dev-1', 's1', 'call-1', 'plugin-results', 'card', false);
+    await beginPluginResourceRead(
+      { binding: cardKey, accountGeneration: 1, deviceId: 'dev-1', sessionId: 's1', initialCallId: 'call-1', collectionId: 'plugin-results', kind: 'card', followMailReplacement: false },
+      {
+        force: false,
+        connectionEpoch: 1,
+        loader: async () => ({ callId: 'call-1', blocks: [{ id: 'text', primitive: 'markdown', fallbackMarkdown: 'PR #1' }], title: 'GitHub', error: false, pollsPrStatus: true, superseded: false }),
+      },
+    ).promise;
+    expect(peekPluginResourceCache(cardKey)).toBeDefined();
 
     const env: Envelope = {
       v: PROTOCOL_VERSION,
@@ -76,6 +93,7 @@ describe('mobile device-link access revocation', () => {
     expect(remoteSessionStore.getSessions()).toEqual([]);
     expect(remoteSessionStore.getMessages('s1')).toEqual([]);
     expect(remoteSessionStore.getPendingInteractions('s1')).toEqual([]);
+    expect(peekPluginResourceCache(cardKey)).toBeUndefined();
   });
 
   it('updates revoked mirror state around guarded operations', async () => {

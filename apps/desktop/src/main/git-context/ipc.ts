@@ -42,7 +42,10 @@ import { prStatusKey, isPrHost, parseSessionPrUrl, sessionPrUrl } from '@cindy/m
 import { getScheduleWebhookHost } from '../scheduler-host/webhook/runtime';
 import { GITHUB_EVENT_CACHE_TTL_MS, type GithubPrRefresh } from '../scheduler-host/webhook/github';
 import { cachedGithubPrHeads, refreshGithubPrEvents } from './githubPrEvents';
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
+import path from 'node:path';
+import { realpath } from 'node:fs/promises';
+import { getMakerIfReady } from '../maker-host/index.js';
 
 import { createLogger } from '../logger.js';
 import { getCurrentDbClientUserId, getDbClient } from '../localDb/client/current';
@@ -57,7 +60,6 @@ import {
 import type { GithubReadService } from './githubReadService';
 import type { GithubReadMethod } from '@cindy/maker-shared';
 import { optionalNullableString, requireString, throwIpcError } from '../utils/ipcValidate';
-import { getSharedGhCliTokenSource } from './ghCliTokenSource.js';
 import { registerGithubSetupIpc } from './githubSetupIpc.js';
 import { GitContextService } from './GitContextService.js';
 import {
@@ -93,6 +95,9 @@ import {
 
 import { fetchPrRemoteWithFallback } from './prSummary';
 import { changesBetween, PrFollowWatch } from './prFollowWatch';
+import { PrMergedAutoSync } from './prMergedAutoSync.js';
+import { tryFastForwardDefaultBranchAfterMerge } from '../worktree/branchSync.js';
+import { gitExec } from '../worktree/gitExec.js';
 import { getSchedulerIfInitialized, getScheduleStorageIfInitialized } from '../scheduler-host/index.desktop.js';
 
 const gitlabSetupSubscriptions: Array<() => void> = [];
@@ -132,9 +137,6 @@ function broadcastToAllWindows(
   }
 }
 
-/** gh CLI 登录态来源(进程内共享单例,内置 5min 正 / 30s 负缓存)。 */
-const ghCliTokenSource = getSharedGhCliTokenSource();
-
 async function readGithubToken() {
   return readGithubTokenDetailed();
 }
@@ -172,6 +174,75 @@ const prFollowWatch = new PrFollowWatch({
     // explicit prTrigger and legacy hook URLs), so busy deferrals must not clobber nextFireAt.
     return scheduler.runNow(id, { trigger, mrObservation, expectedSchedule, deferToCaller: true });
   },
+  log,
+});
+
+/** Resolve unique local repository roots linked to sessions referencing a PR. */
+async function findLocalBaseReposForPr(query: PrStatusQuery): Promise<string[]> {
+  if (getCurrentDbClientUserId() === null) return [];
+  const targetKey = prStatusKey(query);
+  const allRefs = await listAllPrRefs();
+  const matchingSessionIds = [
+    ...new Set(
+      allRefs
+        .filter((ref) => prStatusKey(ref) === targetKey)
+        .map((ref) => ref.sessionId),
+    ),
+  ];
+  if (matchingSessionIds.length === 0) return [];
+  const db = getDbClient().drizzle;
+  const rows = await db
+    .select({
+      id: sessions.id,
+      workingDir: sessions.workingDir,
+      remoteHostId: sessions.remoteHostId,
+    })
+    .from(sessions)
+    .where(inArray(sessions.id, matchingSessionIds));
+  const repos = new Set<string>();
+  for (const row of rows) {
+    if (row.remoteHostId) continue;
+    const wt = worktreeStore.get(row.id);
+    if (wt?.baseRepo && path.isAbsolute(wt.baseRepo)) {
+      repos.add(wt.baseRepo);
+      continue;
+    }
+    if (!row.workingDir || !path.isAbsolute(row.workingDir)) continue;
+    try {
+      const commonDir = (
+        await gitExec(
+          ['rev-parse', '--path-format=absolute', '--git-common-dir'],
+          row.workingDir,
+          { timeoutMs: 3_000, extraEnv: { LC_ALL: 'C' } },
+        )
+      ).stdout.trim();
+      if (commonDir) {
+        const candidate = path.basename(commonDir) === '.git' ? path.dirname(commonDir) : row.workingDir;
+        if (path.isAbsolute(candidate)) repos.add(candidate);
+      }
+    } catch {
+      // Not a local git repo or directory removed; ignore silently.
+    }
+  }
+  return [...repos];
+}
+
+/** Auto fast-forwards local default branch when an observed PR transitions to merged. */
+const prMergedAutoSync = new PrMergedAutoSync({
+  findLocalBaseReposForPr,
+  fastForwardDefaultBranch: (repo) => tryFastForwardDefaultBranchAfterMerge(repo, async (checkoutPath) => {
+    const maker = getMakerIfReady();
+    if (!maker) return false;
+    const checkout = await realpath(checkoutPath);
+    for (const session of maker.listActiveSessions()) {
+      if (session.remoteHostId) continue;
+      if (!session.isTurnRunning() && session.listBackgroundTasks().length === 0) continue;
+      // A task in a subdirectory still owns the checkout while its turn is running.
+      const workDir = await realpath(session.workDir).catch(() => null);
+      if (workDir && (workDir === checkout || workDir.startsWith(`${checkout}${path.sep}`))) return true;
+    }
+    return false;
+  }),
   log,
 });
 /** Re-read current facts before running the existing follow-up gate. No new agent task. */
@@ -273,10 +344,12 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
     },
     onInvalidated: () => {
       prFollowWatch.reset();
+      prMergedAutoSync.reset();
       prStatusBroadcaster.reset();
     },
     onObserved: (query, result) => {
       prFollowWatch.observe(query, result);
+      prMergedAutoSync.observe(query, result);
       prStatusBroadcaster.observe(query, result);
     },
   });
@@ -598,10 +671,12 @@ export async function readSessionPrStatuses(
 /**
  * 手机查看插件卡片的 PR 状态位用：只查该任务已记录的 PR(与远程 PR_STATUS 同一过滤),
  * 走同一服务与缓存。查不到或失败返回 undefined,卡片保留插件写的快照。
+ * nonBlocking=true 时冷缓存不阻塞卡片回包，先立即返回快照并后台预热，拿到变化结果后经 onWarmed 推送刷新。
  */
 export async function readSessionPrStatus(
   sessionId: string,
   key: string,
+  options?: { nonBlocking?: boolean; onWarmed?: () => void },
 ): Promise<PrStatusResult | undefined> {
   if (!prStatusService) return undefined;
   try {
@@ -609,6 +684,18 @@ export async function readSessionPrStatus(
       (item) => prStatusKey(item) === (key.includes(':') ? key : `github:github.com/${key}`),
     );
     if (!ref) return undefined;
+    if (options?.nonBlocking) {
+      const [entry] = await prStatusService.getCachedOrWarmStatuses([ref], { remote: true });
+      if (entry?.warmed && options.onWarmed) {
+        const notify = options.onWarmed;
+        void entry.warmed
+          .then(({ result, changed }) => {
+            if (result.ok && changed) notify();
+          })
+          .catch(() => undefined);
+      }
+      return entry?.status;
+    }
     const [status] = await prStatusService.getStatuses([ref], { remote: true });
     return status;
   } catch {
@@ -623,12 +710,44 @@ const PR_STATUS_BATCH = 10;
 /**
  * 手机读插件卡片的归档按钮用：任务记录的每个 PR 都确认已合并才算完成(与电脑端任务页同一判据)。
  * 没有关联 PR、超过上限、任一 PR 查不到或失败都返回 false,卡片上不露出归档。
+ * nonBlocking=true 时不阻塞等待冷 PR，后台补查若确认全部已合并则经 onWarmed 通知刷新。
  */
-export async function readSessionPrsAllMerged(sessionId: string): Promise<boolean> {
+export async function readSessionPrsAllMerged(
+  sessionId: string,
+  options?: { nonBlocking?: boolean; onWarmed?: () => void },
+): Promise<boolean> {
   if (!prStatusService) return false;
   try {
     const refs = await listPrRefs(sessionId);
     if (refs.length === 0 || refs.length > MAX_TASK_ARCHIVE_PRS) return false;
+    if (options?.nonBlocking) {
+      let allMergedNow = true;
+      let definiteUnmerged = false;
+      const pendingWarms: Array<Promise<{ result: PrStatusResult; changed: boolean }>> = [];
+      for (let i = 0; i < refs.length; i += PR_STATUS_BATCH) {
+        const batch = refs.slice(i, i + PR_STATUS_BATCH);
+        const entries = await prStatusService.getCachedOrWarmStatuses(batch, { remote: true });
+        if (entries.length !== batch.length) return false;
+        for (const entry of entries) {
+          const mergedNow = entry.status?.ok === true && entry.status.status === 'merged';
+          if (!mergedNow) {
+            allMergedNow = false;
+            if (entry.warmed) pendingWarms.push(entry.warmed);
+            else definiteUnmerged = true;
+          }
+        }
+      }
+      if (allMergedNow) return true;
+      if (!definiteUnmerged && pendingWarms.length > 0 && options.onWarmed) {
+        const notify = options.onWarmed;
+        void Promise.all(pendingWarms)
+          .then((results) => {
+            if (results.every(({ result }) => result.ok && result.status === 'merged')) notify();
+          })
+          .catch(() => undefined);
+      }
+      return false;
+    }
     for (let i = 0; i < refs.length; i += PR_STATUS_BATCH) {
       const batch = refs.slice(i, i + PR_STATUS_BATCH);
       const statuses = await prStatusService.getStatuses(batch, { remote: true });

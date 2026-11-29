@@ -6,7 +6,7 @@
  * 提示、解析与无效回复提示共用它，直到请求结束；界面切换语言不改变已有请求的回复词。
  */
 
-import { imText } from './imText';
+import { imText } from './imText.desktop';
 
 export type ReplyWords = {
   allow: string;

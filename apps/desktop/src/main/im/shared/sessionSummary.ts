@@ -14,7 +14,7 @@
  * 这里取到的是最后一个文本块)。
  */
 
-import { imText } from './imText';
+import { imText } from './imText.desktop';
 import { and, desc, eq, isNull } from 'drizzle-orm';
 
 import { getDbClient } from '../../localDb/client/current';
