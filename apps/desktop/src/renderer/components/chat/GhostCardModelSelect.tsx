@@ -87,14 +87,15 @@ export function GhostCardModelSelect({
   });
   const pickGroup = async (selection: ModelGroupSelection) => {
     const preview = await previewModelGroup(selection);
-    if (preview?.outcome !== 'routed' || preview.route.agentKind === 'acp') return;
+    if (preview?.outcome !== 'routed') return;
+    const isAcp = preview.route.agentKind === 'acp';
     picked.current = true;
     update({
       providerId: preview.route.providerId,
-      model: preview.route.model,
+      model: isAcp ? (preview.route.model || PLUGIN_ENGINE_DEFAULT_MODEL) : preview.route.model,
       agentKind: preview.route.agentKind,
       effort: preview.route.effort ?? '',
-      fastMode: preview.route.fastMode ?? false,
+      fastMode: isAcp ? false : (preview.route.fastMode ?? false),
       ...(preview.route.agentDeviceId ? { agentDeviceId: preview.route.agentDeviceId } : {}),
       modelGroup: selection.id,
     });
@@ -131,12 +132,12 @@ export function GhostCardModelSelect({
           unifiedAgents={agents}
           modelGroups={{
             config: modelGroupsConfig,
-            active: !isAcpRoute && route?.modelGroup && modelGroupsConfig.routes.some((r) => r.id === route.modelGroup)
+            active: route?.modelGroup && modelGroupsConfig.routes.some((r) => r.id === route.modelGroup)
               ? { type: 'route', id: route.modelGroup }
               : null,
             onSelect: (selection) => { void pickGroup(selection); },
             onAttach: (selection) => {
-              if (!draft.current || draft.current.agentKind === 'acp') return;
+              if (!draft.current) return;
               picked.current = true;
               update({ ...draft.current, modelGroup: selection.id });
             },

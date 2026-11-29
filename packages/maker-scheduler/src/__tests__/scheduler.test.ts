@@ -82,6 +82,10 @@ class InMemoryStorage implements ScheduleStorage {
       (r) => r.status === 'running' && (scheduleId === undefined || r.scheduleId === scheduleId),
     );
   }
+  async hasFreshRunningRuns(scheduleId: string, staleBefore: number): Promise<boolean> {
+    return [...this.runs.values()].some((r) => r.scheduleId === scheduleId && r.status === 'running' &&
+      (r.heartbeatAt ?? r.firedAt) >= staleBefore);
+  }
   async hasUnfinishedRuns(scheduleId: string): Promise<boolean> {
     return [...this.runs.values()].some((r) => r.scheduleId === scheduleId &&
       (r.status === 'running' || r.status === 'interrupted'));
@@ -153,9 +157,10 @@ class InMemoryStorage implements ScheduleStorage {
   }
   // 与 DrizzleScheduleStorage.claimDueFire 相同的 CAS 语义:active 且 nextFireAt
   // 精确匹配才认领成功(置空 nextFireAt),否则返回 null 不动行。
-  async claimDueFire(id: string, expectedNextFireAt: number): Promise<Schedule | null> {
+  async claimDueFire(id: string, expectedNextFireAt: number, expectedUpdatedAt?: number): Promise<Schedule | null> {
     const ex = this.schedules.get(id);
-    if (!ex || ex.status !== 'active' || ex.nextFireAt !== expectedNextFireAt) return null;
+    if (!ex || ex.status !== 'active' || ex.nextFireAt !== expectedNextFireAt
+      || (expectedUpdatedAt !== undefined && ex.updatedAt !== expectedUpdatedAt)) return null;
     ex.nextFireAt = undefined;
     return { ...ex };
   }
@@ -703,6 +708,9 @@ function makeHarness(opts?: {
   /** 预闸门 storage 等待上限;卡死用例注入小值,让超时在测试壁钟内发生。 */
   preGateStorageTimeoutMs?: number;
   logger?: Logger;
+  canTick?: () => boolean;
+  canManageAutomaticSchedule?: (schedule: Schedule) => boolean;
+  assertScheduleAvailable?: (schedule: Schedule) => void;
   resolvePreRunPlugin?: (pluginId: string) => string;
 }): Harness {
   const storage = opts?.storage ?? new InMemoryStorage();
@@ -734,6 +742,9 @@ function makeHarness(opts?: {
     suspendGapMs: opts?.suspendGapMs ?? 0,
     preGateStorageTimeoutMs: opts?.preGateStorageTimeoutMs,
     logger: opts?.logger,
+    canTick: opts?.canTick,
+    canManageAutomaticSchedule: opts?.canManageAutomaticSchedule,
+    assertScheduleAvailable: opts?.assertScheduleAvailable,
     resolvePreRunPlugin: opts?.resolvePreRunPlugin,
     instanceId: 'test-scheduler',
     processId: 1234,
@@ -5296,6 +5307,57 @@ describe('Scheduler', () => {
     await h.scheduler.stop();
   });
 
+  // #13806: a second scheduler on the same profile must not replan an in-flight
+  // recurring claim merely because claimDueFire cleared nextFireAt.
+  it('leaves a fresh running recurring claim owned by the other engine', async () => {
+    const storage = new InMemoryStorage();
+    const clock = new FakeClock();
+    const first = makeHarness({ storage, clock });
+    await first.scheduler.start();
+    const schedule = await first.scheduler.create(baseInput);
+    await storage.update(schedule.id, { nextFireAt: undefined });
+    await storage.insertRun({ id: 'other-live-run', scheduleId: schedule.id,
+      firedAt: clock.now(), heartbeatAt: clock.now(), status: 'running' });
+    const second = makeHarness({ storage, clock });
+    await second.scheduler.start();
+    expect((await storage.get(schedule.id))?.nextFireAt).toBeUndefined();
+    clock.setTo(schedule.nextFireAt!);
+    await second.scheduler.tick();
+    expect(second.fireCalls).toHaveLength(0);
+    await second.scheduler.stop();
+    await first.scheduler.stop();
+  });
+
+  it('honors canTick, keeps unsupported plans manageable, and guards the claimed version', async () => {
+    let tickAllowed = false;
+    const local = makeHarness({ canTick: () => tickAllowed,
+      canManageAutomaticSchedule: schedule => schedule.name !== 'desktop-only',
+      assertScheduleAvailable: schedule => {
+        if (schedule.name === 'desktop-only') throw new Error('unsupported on Host');
+      } });
+    await local.scheduler.start();
+    const ordinary = await local.scheduler.create(baseInput);
+    // A desktop-created row is already on disk before this Host starts managing it.
+    const desktopOnly = await local.storage.insert({ ...ordinary, id: 'desktop-only-existing',
+      name: 'desktop-only', manual: true, nextFireAt: undefined });
+    await local.scheduler.pause(desktopOnly.id);
+    expect((await local.scheduler.resume(desktopOnly.id)).status).toBe('active');
+    local.clock.setTo(ordinary.nextFireAt!);
+    await local.scheduler.tick();
+    expect(local.fireCalls).toHaveLength(0);
+    tickAllowed = true;
+    const claim = local.storage.claimDueFire.bind(local.storage);
+    vi.spyOn(local.storage, 'claimDueFire').mockImplementation(async (id, next, expected) => {
+      // A concurrent edit keeps its slot but changes the definition version.
+      await local.storage.update(id, { updatedAt: (expected ?? 0) + 1 });
+      return claim(id, next, expected);
+    });
+    await local.scheduler.tick();
+    expect(local.fireCalls).toHaveLength(0);
+    expect((await local.storage.get(ordinary.id))?.nextFireAt).toBe(ordinary.nextFireAt);
+    await local.scheduler.stop();
+  });
+
   it('start() isolates legacy invalid interval cron records instead of blocking valid schedules', async () => {
     const warn = vi.fn();
     const local = makeHarness({ logger: { warn } });
@@ -9758,6 +9820,76 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
     expect(outcomes.at(-1)).toEqual({ quietFailure: false, activeInScheduler: false });
     expect(h.storage.runs.get(r6.runId)?.readAt).toBeUndefined();
     expect(failedEvents.at(-1)?.silenced).toBeUndefined();
+
+    await h.scheduler.stop();
+  });
+
+  // 依据：长时占用目标会话导致绑定自动化连续顺延时，运行期快照需暴露阻塞状态而非仅退避日志；
+  // 既有测试只断言 deferred 事件与退避间隔，未覆盖 runtimeSnapshot.deferredSchedules 与清理时机；
+  // 最小失败输入：连续顺延的绑定调度后暂停/成功执行，预期快照反映连续顺延并在恢复或暂停后清空。tier: unit。
+  it('surfaces consecutive deferrals in runtimeSnapshot and clears them on run or pause', async () => {
+    let shouldDefer = true;
+    const h = makeHarness({
+      runnerImpl: async () =>
+        shouldDefer
+          ? { sessionId: '', deferred: true, deferRetryMs: 60_000, deferReason: 'session-running' }
+          : { sessionId: 'sess-busy' },
+    });
+    const runtimeSnapshots: ReturnType<typeof h.scheduler.getRuntimeSnapshot>[] = [];
+    h.scheduler.on('runtime-state', (ev) => {
+      runtimeSnapshots.push(ev.snapshot);
+    });
+    const sch = await h.scheduler.create({
+      ...baseInput,
+      name: 'Follow PR #122',
+      targetSessionId: 'sess-busy',
+    });
+
+    const t0 = Date.UTC(2026, 10, 28, 1, 0, 0);
+    h.clock.setTo(t0);
+    await h.scheduler.runNow(sch.id);
+    expect(h.scheduler.getRuntimeSnapshot().deferredSchedules).toEqual([
+      {
+        scheduleId: sch.id,
+        scheduleName: 'Follow PR #122',
+        targetSessionId: 'sess-busy',
+        count: 1,
+        firstAt: t0,
+        lastReason: 'session-running',
+      },
+    ]);
+    expect(runtimeSnapshots.at(-1)?.deferredSchedules).toHaveLength(1);
+
+    h.clock.setTo(t0 + 90_000);
+    await h.scheduler.runNow(sch.id);
+    expect(h.scheduler.getRuntimeSnapshot().deferredSchedules).toEqual([
+      {
+        scheduleId: sch.id,
+        scheduleName: 'Follow PR #122',
+        targetSessionId: 'sess-busy',
+        count: 2,
+        firstAt: t0,
+        lastReason: 'session-running',
+      },
+    ]);
+
+    // 暂停后立即从快照移除并广播 runtime-state，界面不残留过期顺延提示。
+    const beforePause = runtimeSnapshots.length;
+    await h.scheduler.pause(sch.id);
+    expect(h.scheduler.getRuntimeSnapshot().deferredSchedules).toEqual([]);
+    expect(runtimeSnapshots.length).toBeGreaterThan(beforePause);
+    expect(runtimeSnapshots.at(-1)?.deferredSchedules).toEqual([]);
+
+    // 恢复并再次顺延后，一次成功执行应清空顺延状态。
+    await h.scheduler.resume(sch.id);
+    h.clock.setTo(t0 + 180_000);
+    await h.scheduler.runNow(sch.id);
+    expect(h.scheduler.getRuntimeSnapshot().deferredSchedules?.[0]?.count).toBe(1);
+
+    shouldDefer = false;
+    h.clock.setTo(t0 + 240_000);
+    await h.scheduler.runNow(sch.id);
+    expect(h.scheduler.getRuntimeSnapshot().deferredSchedules).toEqual([]);
 
     await h.scheduler.stop();
   });

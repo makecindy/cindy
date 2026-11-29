@@ -12,6 +12,7 @@ import { createId } from '@paralleldrive/cuid2';
 import { readInputDeliveryReceipts } from '../localDb/agentInputQueueSnapshots.js';
 import {
   DeviceLinkError,
+  ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL,
   ORCA_REMOTE_WORKER_CAPS_CHANNEL,
   ORCA_REMOTE_WORKER_MODELS_CHANNEL,
   ORCA_REMOTE_WORKER_OPEN_CHANNEL,
@@ -50,6 +51,7 @@ import {
 } from './orcaWorkerCreationService.js';
 import {
   createOrcaRemoteWorkerRuntime,
+  type OrcaRemoteWorkerRuntimeDeps,
   type OrcaRemoteWorkerRuntime,
   type RemoteWorkerTurnEnd,
 } from './orcaRemoteWorkerRuntime.js';
@@ -72,6 +74,7 @@ export interface OrcaRemoteWorkersDeps {
   listDevices(): Promise<{ devices: DeviceLinkDeviceView[] }>;
   /** 事件回调需要的团队服务；创建顺序上晚于本模块，按需取。 */
   getTeamService(): OrcaTeamService | null;
+  notifyBlockedInput: OrcaRemoteWorkerRuntimeDeps['notifyBlockedInput'];
   broadcastOrcaWorkerChanged(leadSessionId: string): void;
   readLeadTitle(leadSessionId: string): Promise<string>;
   log: {
@@ -173,6 +176,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     deviceName: nameOf,
     saveReport: saveWorkerRemoteReport,
     isOwnerCurrent: ownerCurrent,
+    notifyBlockedInput: deps.notifyBlockedInput,
     onTurnStarted: async (proxySessionId) => {
       await deps.getTeamService()?.handleWorkerTurnStarted(proxySessionId);
     },
@@ -430,9 +434,13 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
           message: `${name} 当前不可达，Worker 没有创建。`,
         };
       }
-      if (input.agentDeviceId !== undefined && supported.agentDevice !== true) {
+      const nonLocalAgent = input.agentDeviceId && input.agentDeviceId !== input.deviceId && input.agentDeviceId !== 'local';
+      if (nonLocalAgent && supported.agentDevice !== true) {
         return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
           message: `${name} 需要更新后才能为跨设备 Worker 选择 Agent 所在电脑。` };
+      }
+      if (input.agent === 'acp' && supported.pluginEngines !== true) {
+        return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Update the Worker execution computer to use plugin engines. No Worker was created.' };
       }
       if (input.modelGroup && supported.modelGroup !== true) {
         return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
@@ -452,7 +460,8 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
             ...(input.model ? { model: input.model } : {}),
             ...(input.modelGroup ? { modelGroup: input.modelGroup } : {}),
             ...(input.providerId ? { providerId: input.providerId } : {}),
-            ...(input.agentDeviceId !== undefined ? { agentDeviceId: input.agentDeviceId } : {}),
+            ...(input.agentDeviceId !== undefined && supported.agentDevice === true
+              ? { agentDeviceId: nonLocalAgent ? input.agentDeviceId : null } : {}),
             ...(input.effort ? { effort: input.effort } : {}),
             ...(input.fast !== undefined ? { fastMode: input.fast } : {}),
             permissionMode: input.permissionMode,
@@ -473,6 +482,10 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
             openArgs,
           )) as DeviceOpenResult;
         } catch (err) {
+          if (codeOf(err) === 'DELIVERY_UNKNOWN') {
+            uncertainOpen = true;
+            throw err;
+          }
           if (codeOf(err) !== 'INVOKE_TIMEOUT' && (err as { inFlight?: boolean }).inFlight !== true)
             throw err;
           uncertainOpen = true;
@@ -531,16 +544,20 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
           return agentFailure;
         }
         deps.log.warn('orca remote worker: open failed', { deviceId: input.deviceId, code });
+        if (uncertainOpen) {
+          return {
+            ok: false,
+            errorCode: code === 'DELIVERY_UNKNOWN' ? code : 'INTERNAL',
+            message: `无法确认 ${name} 上的创建结果，尚未派活。连接恢复后会核对并解除未关联任务的协同标记。`,
+          };
+        }
         return {
           ok: false,
           errorCode:
-            !uncertainOpen &&
             (code === 'INVOKE_TIMEOUT' || code === 'DEVICE_OFFLINE' || code === 'LINK_NOT_OPEN')
               ? 'REMOTE_AGENT_DEVICE_UNREACHABLE'
               : 'INTERNAL',
-          message: uncertainOpen
-            ? `无法确认 ${name} 上的创建结果，尚未派活。连接恢复后会核对并解除未关联任务的协同标记。`
-            : `在 ${name} 上创建 Worker 失败：${err instanceof Error ? err.message : String(err)}`,
+          message: `在 ${name} 上创建 Worker 失败：${err instanceof Error ? err.message : String(err)}`,
         };
       } finally {
         if (!opened) opening.delete(remoteSessionId);
@@ -686,13 +703,31 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     assertOwner(owner);
     const row = await getRemoteWorkerByProxySession(proxySessionId);
     assertOwner(owner);
+    if (!row) throw new Error('Remote Worker route unavailable');
+    await beforeMutation?.();
+    assertOwner(owner);
+    const receipt = await invoke(row.deviceId, ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL, [{ sessionId: row.remoteSessionId }])
+      .catch(err => {
+        if (codeOf(err) === 'CHANNEL_NOT_ALLOWED') {
+          throw new Error('请更新 Worker 所在电脑上的 Cindy 后重试归档。');
+        }
+        throw err;
+      });
+    if (!receipt || typeof receipt !== 'object' || !('runtimeClosed' in receipt) || receipt.runtimeClosed !== true) {
+      throw new Error('运行设备尚未确认 Worker 已关闭，请重试归档。');
+    }
+    await beforeMutation?.();
+    assertOwner(owner);
+    await markWorkerRemoteStopConfirmed(row.workerId);
+    assertOwner(owner);
+    await markWorkerRemoteReleased(row.workerId);
+    assertOwner(owner);
     await archiveSingleWorkerSession(proxySessionId, async () => {
       await beforeMutation?.();
       assertOwner(owner);
     });
     assertOwner(owner);
     runtime.untrack(proxySessionId);
-    if (row) await releaseAndMark(row);
   }
 
   /**
@@ -724,10 +759,11 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
         if (await isRemoteWorker(worker.sessionId)) return;
         await base.resumeWorkerSession(worker, link);
       },
-      closeWorkerSession: async (sessionId, beforeClose) => {
+      closeWorkerSession: async (sessionId, beforeClose, intent) => {
         if (!(await isRemoteWorker(sessionId))) return base.closeWorkerSession(sessionId, beforeClose);
         await beforeClose?.();
-        await runtime.abort(sessionId);
+        // Archive closes under the execution host’s ownership check and send lock.
+        if (intent !== 'archive') await runtime.abort(sessionId);
       },
       closeWorkerSessionIfIdle: async (sessionId, sendLockHeld, options) =>
         (await isRemoteWorker(sessionId))
@@ -743,7 +779,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
           : base.hasPendingWorkerInput(sessionId),
       archiveWorkerSession: async (sessionId, beforeMutation) => {
         if (!(await isRemoteWorker(sessionId))) return base.archiveWorkerSession(sessionId, beforeMutation);
-        await archive(sessionId, beforeMutation);
+        await base.withSessionSendLock(sessionId, () => archive(sessionId, beforeMutation));
       },
       dispatchWorkerMessage: async (params) => {
         if (!(await isRemoteWorker(params.targetSessionId))) return base.dispatchWorkerMessage(params);
@@ -791,6 +827,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
             const result = await runtime.dispatch({
               proxySessionId: params.targetSessionId,
               rawContent: params.message,
+              initialTask: params.initialTask,
               clientId,
               beforeEnqueue: async () => {
                 if (!params.onAccepted) return;
@@ -817,6 +854,18 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
             }
             await params.onAcceptedCommit?.();
             runtime.confirmDispatchAccepted(params.targetSessionId, clientId);
+            if (result.mode === 'unknown') {
+              return {
+                ok: false,
+                dispatchOutcome: {
+                  ...meta,
+                  kind: 'host-send',
+                  accepted: false,
+                  code: 'DELIVERY_UNKNOWN',
+                  message: '远端未确认消息是否送达，正在按原消息核对，请勿重复派发。',
+                },
+              };
+            }
             return {
               ok: true,
               mode: result.mode,
