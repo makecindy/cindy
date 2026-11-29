@@ -23238,6 +23238,8 @@
     },
     "expand": "滿屏觀之",
     "close": "閉",
+    "showMore": "盡展",
+    "showLess": "收",
     "annotate": {
       "select": "擇",
       "pan": "移圖",

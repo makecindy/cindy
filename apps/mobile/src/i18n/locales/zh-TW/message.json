@@ -513,6 +513,8 @@
     },
     "expand": "全螢幕檢視",
     "close": "關閉",
+    "showMore": "展開全部",
+    "showLess": "收合",
     "annotate": {
       "select": "選取",
       "pan": "移動畫面",

@@ -19,6 +19,8 @@ import {
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
   Fragment,
+  Suspense,
+  lazy,
   cloneElement,
   createElement,
   isValidElement,
@@ -114,7 +116,7 @@ import {
   richMediaSource,
   richMarksValue,
 } from "@cindy/maker-shared/rich-answer";
-import { RichAnnotate } from './RichAnnotate';
+
 import { useSessionQuickSend } from './SessionQuickSendContext';
 import { useSessionPluginCall } from './SessionPluginCallContext';
 import type { ChatFilePathContextValue } from './chatFilePathContext';
@@ -208,6 +210,26 @@ function cellOf(row: RichData, key: string): RichData | undefined {
 function displayValue(v: RichData | undefined): string {
   return typeof v === "string" || typeof v === "number" || typeof v === "boolean" ? String(v) : "";
 }
+/** Long messages (annotation coordinates, pasted lists) fold to four lines; the full
+ * text stays one tap away, so the user still sees exactly what will be sent. */
+function RichSendPreview({ text }: { text: string }) {
+  const { t } = useTranslation();
+  const styles = useThemedStyles(makeStyles);
+  const [open, setOpen] = useState(false);
+  const [foldable, setFoldable] = useState(false);
+  return <View style={styles.sendPreview}>
+    {/* A clamped Text reports its lines differently per platform; an invisible full copy
+        gives the real line count at the current width. */}
+    <Text style={[styles.caption, styles.sendPreviewMeasure]} accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+      onTextLayout={(event) => setFoldable(event.nativeEvent.lines.length > 4)}>{text}</Text>
+    <Text style={styles.caption} numberOfLines={open ? undefined : 4}>{text}</Text>
+    {foldable || open ? <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} hitSlop={8}
+      onPress={() => setOpen((value) => !value)} style={styles.sendPreviewToggle}>
+      <Text style={styles.sendPreviewToggleText}>{open ? t("message.richAnswer.showLess") : t("message.richAnswer.showMore")}</Text>
+    </Pressable> : null}
+  </View>;
+}
+
 function RichSendAction({ node, text, issue, receiptKey, ready, style, buttonTextStyle }: {
   node: RichNode; text?: string; issue?: RichSendIssue; receiptKey: string; ready: boolean;
   style?: StyleProp<ViewStyle>; buttonTextStyle: TextStyle;
@@ -218,7 +240,7 @@ function RichSendAction({ node, text, issue, receiptKey, ready, style, buttonTex
   const status = useSyncExternalStore(submissions.subscribe, () => submissions.status(receiptKey, text));
   const disabled = !ready || !sender || !text || status === 'sending' || status === 'sent';
   return <View style={[styles.stack, style]}>
-    {text ? <Text style={styles.caption}>{text}</Text> : null}
+    {text ? <RichSendPreview text={text} /> : null}
     <Pressable accessibilityRole="button" accessibilityState={{ disabled, busy: status === 'sending' }} disabled={disabled}
       style={styles.button}
       onPress={() => { if (!disabled) void submissions.submit(receiptKey, text, sender); }}>
@@ -230,6 +252,8 @@ function RichSendAction({ node, text, issue, receiptKey, ready, style, buttonTex
     {status === 'failed' ? <Text accessibilityRole="alert" style={styles.caption}>{t('message.richAnswer.sendFailed')}</Text> : null}
   </View>;
 }
+// The canvas (and its gesture library) loads only when an answer actually contains one.
+const RichAnnotate = lazy(async () => ({ default: (await import("./RichAnnotate")).RichAnnotate }));
 type Props = {
   source: string;
   complete: boolean;
@@ -467,7 +491,7 @@ function RichDocumentView({
           <AnswerLayout
             node={node}
             palette={palette}
-            renderChild={(child) => render(child, textStyle, childVisible(child))}
+            renderChild={(child) => render(child, textStyle, childVisible(child), values, path)}
           />
         );
       case "stat":
@@ -612,7 +636,7 @@ function RichDocumentView({
                 key={child}
                 style={selected !== child ? styles.hidden : undefined}
               >
-                {render(child, textStyle, childVisible(child), values, path)}
+                {render(child, textStyle, childVisible(child))}
               </View>
             ))}
           </View>
@@ -639,8 +663,8 @@ function RichDocumentView({
       }
       case "annotate": {
         const raw = richMediaSource(node, values);
-        return <RichAnnotate node={node} url={raw ? (resolveImageUrl ? resolveImageUrl(raw) : /^https?:\/\//i.test(raw) ? raw : null) : null}
-          value={values[bind]} onChange={(marks) => change(bind, richMarksValue(marks))} />;
+        return <Suspense fallback={null}><RichAnnotate node={node} url={raw ? (resolveImageUrl ? resolveImageUrl(raw) : /^https?:\/\//i.test(raw) ? raw : null) : null}
+          value={values[bind]} onChange={(marks) => change(bind, richMarksValue(marks))} /></Suspense>;
       }
       case "badge":
         return (
@@ -1198,6 +1222,10 @@ const makeStyles = (colors: ThemeColors) =>
     repeat: { gap: spacing.lg },
     link: { textDecorationLine: "underline" },
     linkButton: { flexDirection: "row", alignItems: "center", gap: spacing.xs },
+    sendPreview: { alignItems: "flex-start" },
+    sendPreviewMeasure: { position: "absolute", left: 0, right: 0, opacity: 0 },
+    sendPreviewToggle: { minHeight: 44, justifyContent: "center" },
+    sendPreviewToggleText: { ...textStyles.footnote, color: colors.textPrimary, fontWeight: fontWeight.medium },
     expandButton: { flexDirection: "row", alignItems: "center", gap: spacing.xs, alignSelf: "flex-end", minHeight: 44 },
     sheet: { flex: 1, backgroundColor: colors.surface },
     sheetHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: spacing.md,

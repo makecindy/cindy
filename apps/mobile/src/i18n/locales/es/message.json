@@ -514,6 +514,8 @@
     },
     "expand": "Ver a pantalla completa",
     "close": "Cerrar",
+    "showMore": "Ver todo",
+    "showLess": "Ver menos",
     "annotate": {
       "select": "Seleccionar",
       "pan": "Mover vista",

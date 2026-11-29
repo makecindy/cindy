@@ -513,6 +513,8 @@
     },
     "expand": "Open full view",
     "close": "Close",
+    "showMore": "Show all",
+    "showLess": "Show less",
     "annotate": {
       "select": "Select",
       "pan": "Move view",

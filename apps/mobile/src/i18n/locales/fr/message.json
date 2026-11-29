@@ -514,6 +514,8 @@
     },
     "expand": "Afficher en plein écran",
     "close": "Fermer",
+    "showMore": "Tout afficher",
+    "showLess": "Afficher moins",
     "annotate": {
       "select": "Sélectionner",
       "pan": "Déplacer la vue",

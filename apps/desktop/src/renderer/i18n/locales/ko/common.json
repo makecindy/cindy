@@ -23238,6 +23238,8 @@
     },
     "expand": "전체 화면으로 보기",
     "close": "닫기",
+    "showMore": "모두 보기",
+    "showLess": "접기",
     "annotate": {
       "select": "선택",
       "pan": "화면 이동",

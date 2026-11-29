@@ -513,6 +513,8 @@
     },
     "expand": "Im Vollbild ansehen",
     "close": "Schließen",
+    "showMore": "Alles anzeigen",
+    "showLess": "Weniger anzeigen",
     "annotate": {
       "select": "Auswählen",
       "pan": "Ansicht verschieben",

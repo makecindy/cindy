@@ -1003,11 +1003,32 @@ export function richMarks(v: RichData | undefined): RichMark[] {
 /** Marks are stored as the component's bound value. */
 const r3 = (n: number) => Math.round(n * 1000) / 1000;
 /** Stored as the component's bound value, rounded to 0.1% so sent text stays short. */
+/** Drops points that lie within ~0.3% of the stroke's shape, so a hand-drawn line
+ * reaches the conversation as a handful of points instead of every pointer sample. */
+function simplifyStroke(points: readonly (readonly [number, number])[], tolerance = 0.003): [number, number][] {
+  if (points.length < 3) return points.map(([x, y]) => [x, y]);
+  const keep = new Array<boolean>(points.length).fill(false);
+  keep[0] = keep[points.length - 1] = true;
+  const stack: [number, number][] = [[0, points.length - 1]];
+  while (stack.length) {
+    const [first, last] = stack.pop()!;
+    const [ax, ay] = points[first], [bx, by] = points[last];
+    const length = Math.hypot(bx - ax, by - ay);
+    let far = -1, distance = tolerance;
+    for (let i = first + 1; i < last; i += 1) {
+      const [px, py] = points[i];
+      const d = length ? Math.abs((bx - ax) * (ay - py) - (ax - px) * (by - ay)) / length : Math.hypot(px - ax, py - ay);
+      if (d > distance) { distance = d; far = i; }
+    }
+    if (far > 0) { keep[far] = true; stack.push([first, far], [far, last]); }
+  }
+  return points.flatMap(([x, y], i) => keep[i] ? [[x, y] as [number, number]] : []);
+}
 export const richMarksValue = (marks: readonly RichMark[]): RichData => marks.map((m) => ({
   ...m, x: r3(m.x), y: r3(m.y),
   ...(m.w !== undefined ? { w: r3(m.w) } : {}), ...(m.h !== undefined ? { h: r3(m.h) } : {}),
   ...(m.x2 !== undefined ? { x2: r3(m.x2) } : {}), ...(m.y2 !== undefined ? { y2: r3(m.y2) } : {}),
-  ...(m.points ? { points: m.points.map(([x, y]) => [r3(x), r3(y)]) } : {}),
+  ...(m.points ? { points: simplifyStroke(m.points).map(([x, y]) => [r3(x), r3(y)]) } : {}),
 })) as unknown as RichData;
 /** Tools offered by an annotate component; all by default. */
 export function richMarkTools(node: RichNode): RichMarkType[] {
@@ -1079,9 +1100,11 @@ export function richSendPreview(node: RichNode, values: RichValues): {
   if (node.kind !== "button" && node.kind !== "form") return {};
   let issue: RichEvaluationIssue | undefined;
   const text = evaluateRichExpression(node.props.send, values, 0, undefined, reason => { issue ??= reason; });
-  return typeof text === "string" && text.trim() && text.length <= 16_000
-    ? { text: text.trim() }
-    : { issue: issue ?? "sendTextUnavailable" };
+  if (typeof text === "string" && text.trim() && text.length <= 16_000) return { text: text.trim() };
+  // An empty message means the form has not been filled in yet: the button stays
+  // disabled without an error line.
+  if (!issue && typeof text === "string" && !text.trim()) return {};
+  return { issue: issue ?? "sendTextUnavailable" };
 }
 
 export function richSendText(node: RichNode, values: RichValues): string | undefined {

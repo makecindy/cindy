@@ -211,6 +211,32 @@ function RichExpandable({ label, body, children }: { label: string; body: () => 
   );
 }
 
+/** Long messages (annotation coordinates, pasted lists) fold to four lines; the full
+ * text stays one click away, so the user still sees exactly what will be sent. */
+function RichSendPreview({ text }: { text: string }) {
+  const { t } = useTranslation();
+  const ref = useRef<HTMLParagraphElement>(null);
+  const [open, setOpen] = useState(false);
+  const [foldable, setFoldable] = useState(false);
+  useEffect(() => {
+    const element = ref.current;
+    if (!element || open) return;
+    const measure = () => setFoldable(element.scrollHeight > element.clientHeight + 1);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [text, open]);
+  return <div className="rich-answer-send-preview">
+    <p ref={ref} className="rich-answer-caption" data-folded={open ? undefined : ''}>{text}</p>
+    {(foldable || open) && <button type="button" className="rich-answer-more" aria-expanded={open}
+      onClick={() => setOpen(value => !value)}>
+      {open ? t('richAnswer.showLess') : t('richAnswer.showMore')}
+    </button>}
+  </div>;
+}
+
 function RichSendAction({ node, text, issue, receiptKey, ready, style }: {
   node: RichNode; text?: string; issue?: RichSendIssue; receiptKey: string; ready: boolean;
   style?: CSSProperties;
@@ -220,7 +246,7 @@ function RichSendAction({ node, text, issue, receiptKey, ready, style }: {
   const status = useSyncExternalStore(submissions.subscribe, () => submissions.status(receiptKey, text));
   const disabled = !ready || !sender || !text || status === 'sending' || status === 'sent';
   return <div className="rich-answer-layout rich-answer-stack rich-answer-send" style={style}>
-    {text && <p className="rich-answer-caption" style={{ whiteSpace: 'pre-wrap' }}>{text}</p>}
+    {text && <RichSendPreview text={text} />}
     <Button type="button" variant="secondary" disabled={disabled}
       onClick={() => { if (!disabled) void submissions.submit(receiptKey, text, value => sender.send(value, { literalText: true, independent: true })); }}>
       {status === 'sending' ? t('richAnswer.sending') : status === 'sent' ? t('richAnswer.sent') : richString(node, 'label', richString(node, 'text')) || t('richAnswer.send')}

@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState, type ReactNode } from "react";
-import { Image, PanResponder, Pressable, View, type GestureResponderEvent, type LayoutChangeEvent } from "react-native";
+import { Image, Pressable, View, type LayoutChangeEvent } from "react-native";
+import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Svg, { Circle, Line, Polyline, Rect } from "react-native-svg";
 import { useTranslation } from "react-i18next";
 import {
@@ -11,6 +12,7 @@ import {
 } from "@cindy/maker-shared/rich-answer";
 import { Text } from "@/components/AppText";
 import { iconSize, iconStroke, radius, spacing, useTheme, useThemedStyles, type ThemeColors } from "@/theme";
+import { useSessionGestureLock } from "./SessionGestureLockContext";
 
 type Tool = "select" | "pan" | RichMarkType;
 const STAGE_HEIGHT = 320;
@@ -39,7 +41,7 @@ export function RichAnnotate({ node, url, value, onChange }: {
   const [past, setPast] = useState<RichMark[][]>([]);
   const [future, setFuture] = useState<RichMark[][]>([]);
   const start = useRef({ x: 0, y: 0, ox: 0, oy: 0 });
-  // PanResponder handlers are created once; they read the latest state through this ref.
+  // Gesture callbacks read the latest state through this ref.
   const live = useRef({ tool, marks, draft, offset, width: 0, height: 0 });
 
   const fit = natural && stageWidth ? Math.min(1, stageWidth / natural.w, STAGE_HEIGHT / natural.h) : 1;
@@ -74,50 +76,46 @@ export function RichAnnotate({ node, url, value, onChange }: {
     if (steps.length) setZoom(steps[0]);
   };
 
+  const lock = useSessionGestureLock();
+  // A fast stroke can end before React re-renders, so the stroke in progress is kept in the ref too.
+  const draw = (next: RichMark | null) => { live.current.draft = next; setDraft(next); };
   // Touch position in the image, from the stage's own coordinates.
-  const at = (event: GestureResponderEvent) => {
+  const at = (x: number, y: number) => {
     const { width: w, height: h, offset: o } = live.current;
     if (!w || !h) return null;
     const left = (stageWidth - w) / 2 + o.x, top = (STAGE_HEIGHT - h) / 2 + o.y;
     const clamp = (n: number) => Math.min(1, Math.max(0, n));
-    return { x: clamp((event.nativeEvent.locationX - left) / w), y: clamp((event.nativeEvent.locationY - top) / h) };
+    return { x: clamp((x - left) / w), y: clamp((y - top) / h) };
   };
-  const responder = PanResponder.create({
-    onStartShouldSetPanResponder: () => live.current.tool !== "select",
-    onMoveShouldSetPanResponder: () => live.current.tool !== "select",
-    onPanResponderTerminationRequest: () => false,
-    onPanResponderGrant: (event, gesture) => {
-      const current = live.current;
-      if (current.tool === "pan") {
-        start.current = { x: gesture.x0, y: gesture.y0, ox: current.offset.x, oy: current.offset.y };
-        return;
-      }
-      const p = at(event);
-      if (!p) return;
-      const id = richNextMarkId(current.marks);
-      if (current.tool === "point") { commit([...current.marks, { id, type: "point", ...p }]); setSelected(id); return; }
-      if (current.tool === "box") setDraft({ id, type: "box", ...p, w: 0, h: 0 });
-      if (current.tool === "arrow") setDraft({ id, type: "arrow", ...p, x2: p.x, y2: p.y });
-      if (current.tool === "brush") setDraft({ id, type: "brush", ...p, points: [[p.x, p.y]] });
-    },
-    onPanResponderMove: (event, gesture) => {
-      const current = live.current;
-      if (current.tool === "pan") {
-        setOffset({ x: start.current.ox + gesture.moveX - start.current.x, y: start.current.oy + gesture.moveY - start.current.y });
-        return;
-      }
-      const d = current.draft, p = at(event);
-      if (!d || !p) return;
-      if (d.type === "box") setDraft({ ...d, w: p.x - d.x, h: p.y - d.y });
-      if (d.type === "arrow") setDraft({ ...d, x2: p.x, y2: p.y });
-      if (d.type === "brush") {
-        const last = d.points![d.points!.length - 1];
-        if (Math.hypot(p.x - last[0], p.y - last[1]) > 0.006 && d.points!.length < 400) setDraft({ ...d, points: [...d.points!, [p.x, p.y]] });
-      }
-    },
-    onPanResponderRelease: () => finish(),
-    onPanResponderTerminate: () => finish(),
-  });
+  const begin = (x: number, y: number) => {
+    const current = live.current;
+    if (current.tool === "pan") {
+      start.current = { x: 0, y: 0, ox: current.offset.x, oy: current.offset.y };
+      return;
+    }
+    const p = at(x, y);
+    if (!p) return;
+    const id = richNextMarkId(current.marks);
+    if (current.tool === "point") { commit([...current.marks, { id, type: "point", ...p }]); setSelected(id); return; }
+    if (current.tool === "box") draw({ id, type: "box", ...p, w: 0, h: 0 });
+    if (current.tool === "arrow") draw({ id, type: "arrow", ...p, x2: p.x, y2: p.y });
+    if (current.tool === "brush") draw({ id, type: "brush", ...p, points: [[p.x, p.y]] });
+  };
+  const move = (x: number, y: number, dx: number, dy: number) => {
+    const current = live.current;
+    if (current.tool === "pan") {
+      setOffset({ x: start.current.ox + dx, y: start.current.oy + dy });
+      return;
+    }
+    const d = current.draft, p = at(x, y);
+    if (!d || !p) return;
+    if (d.type === "box") draw({ ...d, w: p.x - d.x, h: p.y - d.y });
+    if (d.type === "arrow") draw({ ...d, x2: p.x, y2: p.y });
+    if (d.type === "brush") {
+      const last = d.points![d.points!.length - 1];
+      if (Math.hypot(p.x - last[0], p.y - last[1]) > 0.006 && d.points!.length < 400) draw({ ...d, points: [...d.points!, [p.x, p.y]] });
+    }
+  };
   const finish = () => {
     const d = live.current.draft;
     if (!d) return;
@@ -129,9 +127,18 @@ export function RichAnnotate({ node, url, value, onChange }: {
     }
     if (d.type === "arrow" && Math.hypot((d.x2 ?? 0) - d.x, (d.y2 ?? 0) - d.y) < 0.02) mark = null;
     if (d.type === "brush" && (d.points?.length ?? 0) < 2) mark = null;
-    setDraft(null);
+    draw(null);
     if (mark) { commit([...live.current.marks, mark]); setSelected(mark.id); }
   };
+  // Gesture callbacks capture what they use when they are created, so everything they call
+  // is defined above this point.
+  // The canvas claims the finger at once (no slop), so neither the task drawer nor the
+  // message list moves while drawing; the screen's swipe-back is paused for the touch.
+  // With the select tool the canvas lets the page scroll as usual.
+  const pan = Gesture.Pan().runOnJS(true).minDistance(0).enabled(tool !== "select")
+    .onBegin((e) => { lock?.(true); begin(e.x, e.y); })
+    .onUpdate((e) => move(e.x, e.y, e.translationX, e.translationY))
+    .onFinalize(() => { lock?.(false); finish(); });
 
   if (!url) return <Text style={styles.caption}>{t("message.richAnswer.annotate.imageUnavailable")}</Text>;
   const shown = draft ? [...marks, draft] : marks;
@@ -172,7 +179,8 @@ export function RichAnnotate({ node, url, value, onChange }: {
         {control("zoomIn", () => zoomBy(1))}
         {control("fit", () => { setZoom(1); setOffset({ x: 0, y: 0 }); })}
       </View>
-      <View style={styles.stage} onLayout={(e: LayoutChangeEvent) => setStageWidth(e.nativeEvent.layout.width)} {...responder.panHandlers}>
+      <GestureDetector gesture={pan}>
+      <View style={styles.stage} onLayout={(e: LayoutChangeEvent) => setStageWidth(e.nativeEvent.layout.width)}>
         <View pointerEvents="box-none" style={{ width, height, transform: [{ translateX: offset.x }, { translateY: offset.y }] }}>
           <Image source={{ uri: url }} style={{ width, height }} accessibilityLabel={richString(node, "alt")}
             onLoad={(e) => setNatural({ w: e.nativeEvent.source.width || 1, h: e.nativeEvent.source.height || 1 })} />
@@ -190,6 +198,7 @@ export function RichAnnotate({ node, url, value, onChange }: {
           )) : null}
         </View>
       </View>
+      </GestureDetector>
       {richString(node, "label", richString(node, "alt")) ? (
         <Text style={styles.caption}>{richString(node, "label", richString(node, "alt"))}</Text>
       ) : null}

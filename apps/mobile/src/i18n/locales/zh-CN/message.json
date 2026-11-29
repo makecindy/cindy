@@ -513,6 +513,8 @@
     },
     "expand": "全屏查看",
     "close": "关闭",
+    "showMore": "展开全部",
+    "showLess": "收起",
     "annotate": {
       "select": "选择",
       "pan": "移动画面",

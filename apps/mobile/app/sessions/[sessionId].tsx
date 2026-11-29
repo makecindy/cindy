@@ -22,6 +22,7 @@ import { PluginUiEnablePrompt } from '@/plugins/PluginUiEnablePrompt';
 import { deviceDisplayName } from '@/device-link/deviceName';
 import { SessionQuickSendProvider } from '@/session/SessionQuickSendContext';
 import { SessionPluginCallProvider } from '@/session/SessionPluginCallContext';
+import { SessionGestureLockProvider } from '@/session/SessionGestureLockContext';
 import { RICH_ANSWER_CALL_CHANNEL, type RichPluginCaller, type RichPluginCallResult } from '@cindy/maker-shared/rich-answer';
 import { incomingShareSlotOrder } from '@/session/mobileLocalAttachmentUpload';
 import { useIncomingShareComposer } from '@/session/useIncomingShareComposer';
@@ -3330,6 +3331,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
     onSwipeBack: windowDimensions.height > windowDimensions.width && swipeReturnsToSource
       && router.canGoBack() ? goBackOneLevel : undefined,
   });
+  // An annotation canvas in an answer holds the finger; the screen's swipe-back waits meanwhile.
+  const [answerGestureLock, setAnswerGestureLock] = useState(false);
   const handleDrawerSelectSession = useCallback((item: RemoteSessionListItem) => {
     const targetSession = item.session as RemoteSession;
     const focusClientId = 'searchFocusClientId' in item
@@ -10992,7 +10995,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
   const companionHeaderShown = companionChat && !!companionResource && !shareSelectionActive;
   const headerNode = (
     <>
-    <Stack.Screen options={{ gestureEnabled: stackGestureEnabled }} />
+    <Stack.Screen options={{ gestureEnabled: stackGestureEnabled && !answerGestureLock }} />
     {companionHeaderShown ? (
         <>
       {horizontalSystemHeader || adaptiveWindow.barEdge !== 'none' ? null : (
@@ -11705,6 +11708,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
                   interactive={!sessionListDrawerOverlayMounted}>
 
                 <SessionPluginCallProvider value={canUseComposer && !isSharedTaskPeer(deviceId) ? callAnswerPlugin : null}>
+                <SessionGestureLockProvider value={setAnswerGestureLock}>
                 <SessionQuickSendProvider value={canUseComposer ? async (text) => (await send({ independentText: text })) === true : null}>
                 <ChatFilePathContext.Provider value={chatFilePathContextValue}>
                   <SessionMessageHistory sessionId={sessionId} parentIsPi={currentSession?.agentKind === 'pi'}
@@ -11862,6 +11866,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
                   />
                 </ChatFilePathContext.Provider>
                 </SessionQuickSendProvider>
+                </SessionGestureLockProvider>
                 </SessionPluginCallProvider>
                 </RecentMessageHistories>
               ) : null}

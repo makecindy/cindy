@@ -329,7 +329,7 @@ it("ignores model backgrounds and color values and keeps borders on the host bor
 // Unit: new explicit send protocol. Existing local-state tests cannot detect a
 // message duplicated on double-click/remount or an invalid expression submitted.
 it('resolves only bounded message text and keeps local actions independent', async () => {
-  const { richSendText, richAction } = await import('../richAnswer');
+  const { richSendText, richSendPreview, richAction } = await import('../richAnswer');
   const node = { id: 'send', kind: 'button' as const, children: [], props: {
     send: { op: 'concat', args: ['Plan: ', { ref: 'choice' }] },
     set: { choice: 'local' },
@@ -339,6 +339,10 @@ it('resolves only bounded message text and keeps local actions independent', asy
   for (const send of ['', '   ', false, { op: 'execute', args: ['bad'] }, 'x'.repeat(16001)])
     expect(richSendText({ ...node, props: { send } }, {})).toBeUndefined();
   expect(richAction(node, {})).toEqual({ choice: 'local' });
+  // A form that has not been filled in is not an error; an oversized message is.
+  const draft = { ...node, props: { send: { ref: 'note' } } };
+  expect(richSendPreview(draft, { note: '' })).toEqual({});
+  expect(richSendPreview(draft, { note: 'x'.repeat(16001) }).issue).toBe('sendTextUnavailable');
 });
 
 it('holds an in-flight submission across remounts and restores accepted receipts', async () => {
@@ -821,7 +825,7 @@ describe('repeat, filtering, links and annotations', () => {
   });
 
   it('reads media sources from data and keeps annotation marks within the image', async () => {
-    const { richMediaSource, richMarks, richNextMarkId } = await import('../richAnswer');
+    const { richMediaSource, richMarks, richMarksValue, richNextMarkId } = await import('../richAnswer');
     const image = { id: 'i', kind: 'image' as const, props: { src: { ref: 'result.image' } }, children: [] };
     expect(richMediaSource(image, { result: { image: 'https://cdn.example.com/out.png' } })).toBe('https://cdn.example.com/out.png');
     expect(richMediaSource(image, {})).toBeNull();
@@ -836,5 +840,9 @@ describe('repeat, filtering, links and annotations', () => {
     expect(marks[0].h).toBe(1);
     expect(marks[1].points).toEqual([[0.1, 0.1], [1, 0]]);
     expect(richNextMarkId(marks)).toBe('A2');
+    // A straight drag sampled 60 times reaches the conversation as its two ends; a bend survives.
+    const samples = Array.from({ length: 60 }, (_, i) => [0.1 + i * 0.01, 0.2 + i * 0.005] as [number, number]);
+    const stroke = { id: 'A4', type: 'brush' as const, x: 0.1, y: 0.2, points: [...samples, [0.69, 0.9] as [number, number]] };
+    expect((richMarksValue([stroke]) as { points: number[][] }[])[0].points).toEqual([[0.1, 0.2], [0.69, 0.495], [0.69, 0.9]]);
   });
 });
