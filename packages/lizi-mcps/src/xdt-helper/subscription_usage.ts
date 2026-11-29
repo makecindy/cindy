@@ -27,7 +27,7 @@ export function projectSubscriptionUsageError(error?: unknown): { code: string; 
   const rawCode = typeof (error as { code?: unknown } | null)?.code === 'string'
     ? (error as { code: string }).code
     : error instanceof Error
-      ? /^\[([A-Z_]+)\]/.exec(error.message)?.[1] ?? ''
+      ? /(?:^|:\s*(?:Error:\s*)?)\[([A-Z0-9_]+)\]/.exec(error.message)?.[1] ?? ''
       : '';
   if (rawCode && Object.hasOwn(PUBLIC_SUBSCRIPTION_USAGE_ERRORS, rawCode)) {
     return { code: rawCode, message: PUBLIC_SUBSCRIPTION_USAGE_ERRORS[rawCode]! };

@@ -23,6 +23,8 @@ import {
 import { readTurnUsageResetAt } from '../goal-host/usageLimit.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { AccountServiceUnreachableError } from '../subscription-accounts/accountServiceError.js';
+import { readAccountBeforeSend } from '../subscription-accounts/remotePreflight.js';
+import type { RemoteSubscriptionInvoke } from '../subscription-accounts/runtime.js';
 import {
   coolingScope,
   currentCooling,
@@ -51,11 +53,16 @@ import {
 import { DEFAULT_ROUTE_STRATEGY, type RouteStrategy } from '../../shared/routeStrategy.js';
 import {
   MAX_SUBSCRIPTION_ACCOUNTS,
+  SUBSCRIPTION_ACCOUNTS_CHANNEL,
+  isPluginEngineProviderIdShape,
+  parsePluginEngineSessionAccountView,
+  type PluginEngineSessionAccountView,
   type SubscriptionAccountCommand,
   type SubscriptionAccountView,
   type SubscriptionPoolView,
 } from '../../shared/subscriptionAccounts.js';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../shared/pluginEngines.js';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import {
   newPluginEngineProviderSuffix,
   parsePluginEngineProviderId,
@@ -245,23 +252,26 @@ async function readStatus(
   state: RuntimeState,
   ref: { engineKey: string; ghostId: string; harnessId: string },
   accountId: string,
-  force = false,
+  force: boolean | 'retry' = false,
 ): Promise<StatusSnapshot> {
   const key = accountKey(ref.engineKey, accountId);
   const cached = state.status.get(key);
   const fresh = cached && Date.now() - cached.at < (cached.failed ? STATUS_FAILURE_FRESH_MS : STATUS_FRESH_MS);
   if (!force && fresh) return cached;
   const flight = state.statusFlights.get(key);
-  if (flight && !force) return flight;
-  const read = (async () => {
-    let snapshot: StatusSnapshot;
+  if (flight && force !== true) return flight;
+  const read: Promise<StatusSnapshot> = (async (): Promise<StatusSnapshot> => {
     try {
       const status = await readPluginHarnessAccountStatus(ref.engineKey, dirOf(ref, accountId));
-      snapshot = { status, failed: status === null, at: Date.now() };
+      return { status, failed: status === null, at: Date.now() };
     } catch {
-      snapshot = { status: null, failed: true, at: Date.now() };
+      return { status: null, failed: true, at: Date.now() };
     }
+  })().then(snapshot => {
     if (runtime !== state) return snapshot;
+    // A newer forced probe (including confirmation after login) owns the cache.
+    const current = state.statusFlights.get(key);
+    if (current !== read) return current ?? state.status.get(key) ?? snapshot;
     const previous = state.status.get(key);
     state.status.set(key, snapshot);
     if (previous && (previous.status?.state !== snapshot.status?.state || previous.failed !== snapshot.failed))
@@ -269,7 +279,7 @@ async function readStatus(
     const identity = displayIdentity(snapshot.status);
     if (snapshot.status?.state === 'signed-in' && identity) void rememberIdentity(ref.engineKey, accountId, identity);
     return snapshot;
-  })();
+  });
   state.statusFlights.set(key, read);
   void read.finally(() => { if (state.statusFlights.get(key) === read) state.statusFlights.delete(key); }).catch(() => {});
   return read;
@@ -726,21 +736,221 @@ export function pluginEngineFailureCause(error: unknown): unknown {
  * Whether a task whose bound account cannot take its model right now can move to another account
  * of its provider (before-send switch and immediate continuation after a usage limit).
  */
-export async function canSwitchPluginEngineAccount(providerId: string, sessionId: string, model: string | undefined): Promise<boolean> {
+export async function canSwitchPluginEngineAccount(
+  providerId: string,
+  sessionId: string,
+  model: string | undefined,
+  options: { nativeSessionId?: string; accountId?: string } = {},
+): Promise<boolean> {
   const ref = parsePluginEngineProviderId(providerId);
   if (!ref || !pluginEngineHasAccountPool(ref.engineKey)) return false;
-  const binding = readPluginEngineBinding(ref.engineKey, `task:${sessionId}`);
+  const binding = options.accountId
+    ? { accountId: options.accountId }
+    : readPluginEngineTaskAccount(ref.engineKey, sessionId, options.nativeSessionId)
+      ?? (options.nativeSessionId ? { accountId: 'default' } : undefined);
   if (!binding) return false;
   const pool = effectivePluginEnginePool(ref.engineKey);
-  if (providerAccounts(pool, accountSuffix(pool, binding.accountId)).length < 2) return false;
+  const inPool = pool.accounts.some(account => account.id === binding.accountId);
+  const targetSuffix = inPool ? accountSuffix(pool, binding.accountId) : ref.suffix;
+  const minimum = inPool ? 2 : 1;
+  if (providerAccounts(pool, targetSuffix).length < minimum) return false;
   // A dry run selects exactly like a new assignment (limits, pauses, cooldowns) and reserves nothing.
   try {
-    await acquirePluginEngineAccount(pluginEngineProviderId(ref.engineKey, accountSuffix(pool, binding.accountId)),
+    await acquirePluginEngineAccount(pluginEngineProviderId(ref.engineKey, targetSuffix),
       model, [], { resuming: false, dryRun: true, exclude: new Set([binding.accountId]) });
     return true;
   } catch {
     return false;
   }
+}
+
+/**
+ * Read-only session account status for a plugin engine task (own-computer remote failover).
+ * Shares a short budget across stale status/usage refreshes and dry-run replacement admission,
+ * never exposes identities or paths, and fails closed when remote access is not explicitly granted.
+ */
+export async function readPluginEngineSessionAccount(
+  providerId: string,
+  keys: { sessionId?: string; nativeSessionId?: string; model?: string },
+  options: {
+    remote?: boolean;
+    ownComputer?: boolean;
+    isRemoteOffered?: (providerId: string, model: string | undefined) => boolean;
+  } = {},
+): Promise<PluginEngineSessionAccountView> {
+  const switchDeadline = performance.now() + SELECTION_READ_BUDGET_MS;
+  const state = currentRuntime();
+  assertOwner(state);
+  if (options.remote && !options.ownComputer) return { providerId, state: 'unavailable' };
+  const ref = resolvePluginEngineProvider(providerId);
+  if (!ref || !pluginEngineHasAccountPool(ref.engineKey)) return { providerId, state: 'legacy' };
+  const remoteRouteAdmits = () => {
+    if (!options.remote) return true;
+    if (!options.ownComputer || ref.suffix !== null || !options.isRemoteOffered) return false;
+    return options.isRemoteOffered(ref.providerId, keys.model);
+  };
+  if (!remoteRouteAdmits()) return { providerId, state: 'unavailable' };
+  const resolveBinding = () =>
+    readPluginEngineTaskAccount(ref.engineKey, keys.sessionId, keys.nativeSessionId)
+      ?? (keys.nativeSessionId ? { accountId: 'default' } : undefined);
+  const binding = resolveBinding();
+  if (!binding) return { providerId, state: 'unassigned' };
+
+  // A bound task starts in its account's current provider, even when its route still names the
+  // original provider. Probe that same group or the controller could retire a usable session for
+  // an account the next start cannot select.
+  const targetSuffixFor = (pool: PluginEnginePoolConfig, accountId: string) =>
+    pool.accounts.some(account => account.id === accountId) ? accountSuffix(pool, accountId) : ref.suffix;
+
+  const canReplace = async (accountId: string): Promise<boolean> => {
+    const latestPool = effectivePluginEnginePool(ref.engineKey);
+    const targetSuffix = targetSuffixFor(latestPool, accountId);
+    // A taken-out provider is not offered to other computers. Even if it has another account,
+    // the original remote route cannot authorize a handoff into that provider.
+    if (options.remote && targetSuffix !== ref.suffix) return false;
+    const targetAccounts = providerAccounts(latestPool, targetSuffix);
+    const minimum = targetAccounts.some(account => account.id === accountId) ? 2 : 1;
+    if (targetAccounts.length < minimum || !remoteRouteAdmits()) return false;
+    const budget = switchDeadline - performance.now();
+    if (budget <= 0) return false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const available = await Promise.race([
+        acquirePluginEngineAccount(pluginEngineProviderId(ref.engineKey, targetSuffix), keys.model, [], {
+          resuming: false, dryRun: true, exclude: new Set([accountId]),
+        }).then(() => true),
+        new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), budget); }),
+      ]);
+      return available && remoteRouteAdmits();
+    } catch {
+      return false;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      assertOwner(state);
+    }
+  };
+
+  const initialPool = effectivePluginEnginePool(ref.engineKey);
+  const initialAccount = initialPool.accounts.find(entry => entry.id === binding.accountId);
+  if (!initialAccount) {
+    const switchAvailable = await canReplace(binding.accountId);
+    if (!remoteRouteAdmits() || resolveBinding()?.accountId !== binding.accountId) {
+      return { providerId, state: 'unavailable' };
+    }
+    return { providerId, state: 'unavailable', switchAvailable };
+  }
+
+  // Match local pre-send refresh: when another candidate exists, refresh a stale bound account
+  // within the shared probe budget so an idle sign-out or updated quota is seen before sending.
+  const targetSuffix = targetSuffixFor(initialPool, initialAccount.id);
+  const hasOtherCandidate = providerAccounts(initialPool, targetSuffix).some(entry => entry.id !== initialAccount.id);
+  if (!initialAccount.paused && hasOtherCandidate) {
+    const budget = switchDeadline - performance.now();
+    if (budget > 0) {
+      const read = Promise.all([
+        readStatus(state, ref, initialAccount.id),
+        readUsage(state, ref, initialAccount.id),
+      ]).catch(() => {});
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([read, new Promise<void>(resolve => { timer = setTimeout(resolve, budget); })]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+      assertOwner(state);
+    }
+  }
+  if (!remoteRouteAdmits() || resolveBinding()?.accountId !== initialAccount.id) {
+    return { providerId, state: 'unavailable' };
+  }
+
+  const latestPool = effectivePluginEnginePool(ref.engineKey);
+  const latestAccount = latestPool.accounts.find(entry => entry.id === initialAccount.id);
+  if (!latestAccount) {
+    const switchAvailable = await canReplace(initialAccount.id);
+    if (!remoteRouteAdmits() || resolveBinding()?.accountId !== initialAccount.id) {
+      return { providerId, state: 'unavailable' };
+    }
+    return { providerId, state: 'unavailable', switchAvailable };
+  }
+
+  const blocked = !latestAccount.paused && readPluginEngineAccountBlocked(ref.engineKey, latestAccount.id, keys.model);
+  const switchAvailable = (blocked || latestAccount.paused) ? await canReplace(latestAccount.id) : undefined;
+  const finalPool = effectivePluginEnginePool(ref.engineKey);
+  const finalAccount = finalPool.accounts.find(entry => entry.id === latestAccount.id);
+  if (!remoteRouteAdmits() || !finalAccount || resolveBinding()?.accountId !== latestAccount.id) {
+    return { providerId, state: 'unavailable' };
+  }
+  const siblings = providerAccounts(finalPool, accountSuffix(finalPool, finalAccount.id));
+  const index = siblings.findIndex(entry => entry.id === finalAccount.id);
+  return {
+    providerId,
+    state: 'bound',
+    account: {
+      isDefault: finalAccount.id === 'default',
+      number: index >= 0 ? index + 1 : 1,
+      paused: finalAccount.paused,
+      status: accountStatus(state, ref.engineKey, finalAccount),
+      ...(blocked ? { blocked: true as const, switchAvailable } : finalAccount.paused ? { switchAvailable } : {}),
+    },
+  };
+}
+
+export interface RemotePluginEngineAccountState {
+  number: number;
+  /** Bound account was paused or removed on the executing computer (explicit routing decision). */
+  disabled: boolean;
+  /** Bound account cannot take this model now (cooling, quota exhausted, signed out). */
+  blocked: boolean;
+  /** Executing computer confirmed another account can take this route and model right now. */
+  available: boolean;
+}
+
+/**
+ * Controller-side query for a same-account remote Agent plugin engine task. Returns null on SSH,
+ * provider shares, older executing hosts (INVALID_PARAMS), or when no handoff state is reported.
+ */
+export async function readRemotePluginEngineAccount(
+  row: {
+    status?: string;
+    providerId?: string | null;
+    agentKind?: string | null;
+    sdkSessionId?: string | null;
+    agentDeviceId?: string | null;
+    remoteHostId?: string | null;
+    model?: string | null;
+  },
+  invokeRemote: RemoteSubscriptionInvoke,
+): Promise<RemotePluginEngineAccountState | null> {
+  if (row.status === 'deleted' || row.remoteHostId || !row.agentDeviceId
+    || isProviderShareAgentDeviceId(row.agentDeviceId) || row.agentKind !== 'acp'
+    || !row.sdkSessionId || !isPluginEngineProviderIdShape(row.providerId)) {
+    return null;
+  }
+  const state = currentRuntime();
+  const preSend = () => assertOwner(state);
+  const read = readAccountBeforeSend(invokeRemote, state);
+  const reply = await read(row.agentDeviceId, SUBSCRIPTION_ACCOUNTS_CHANNEL, [{
+    action: 'session',
+    providerId: row.providerId,
+    nativeSessionId: row.sdkSessionId,
+    ...(row.model ? { model: row.model } : {}),
+  }], { preSend });
+  assertOwner(state);
+  const view = reply.ok ? parsePluginEngineSessionAccountView(reply.result, row.providerId) : null;
+  if (!view) return null;
+  if (view.state === 'unavailable' && typeof view.switchAvailable === 'boolean') {
+    return { number: 0, disabled: true, blocked: false, available: view.switchAvailable };
+  }
+  if (view.state !== 'bound') return null;
+  const paused = view.account.paused;
+  const blocked = view.account.blocked === true;
+  return {
+    number: view.account.number,
+    disabled: paused,
+    blocked,
+    available: (paused || blocked) && view.account.switchAvailable === true,
+  };
 }
 
 /** The task's bound account, for the task's own displays (composer, model picker). */
@@ -871,7 +1081,11 @@ function accountView(state: RuntimeState, ref: PluginEngineProviderRef, account:
 }
 
 /** The pool of one provider of a plugin engine, in the built-in pool's view shape. */
-export async function readPluginEnginePoolView(providerId: string, taskId?: string, force = false): Promise<SubscriptionPoolView> {
+export async function readPluginEnginePoolView(
+  providerId: string,
+  taskId?: string,
+  refresh: boolean | { retryStatus?: true | string } = false,
+): Promise<SubscriptionPoolView> {
   const ref = resolvePluginEngineProvider(providerId);
   const engine = ref && liveEngine(ref.engineKey);
   if (!ref || !engine?.accounts) throw new Error('Account not found');
@@ -879,10 +1093,13 @@ export async function readPluginEnginePoolView(providerId: string, taskId?: stri
   const pool = effectivePluginEnginePool(ref.engineKey);
   // Identity-only engines (no methods) report just the original login.
   const accounts = engine.accounts.methods.length ? providerAccounts(pool, ref.suffix) : [DEFAULT_PLUGIN_ENGINE_ACCOUNT];
-  await Promise.all(accounts.map(account => Promise.all([
-    readStatus(state, ref, account.id, force),
-    readUsage(state, ref, account.id, force),
-  ]).catch(() => {})));
+  await Promise.all(accounts.map(account => {
+    const retry = typeof refresh === 'object' && (refresh.retryStatus === true || refresh.retryStatus === account.id);
+    return Promise.all([
+      readStatus(state, ref, account.id, retry ? 'retry' : refresh === true),
+      readUsage(state, ref, account.id, refresh === true),
+    ]).catch(() => {});
+  }));
   assertOwner(state);
   const bound = taskId ? readPluginEngineBinding(ref.engineKey, `task:${taskId}`) : undefined;
   return {
@@ -968,7 +1185,7 @@ export async function runPluginEngineAccountCommand(
     // Views refresh on every load change: reads use the plugin's cached answers (one minute, five
     // seconds after a failed read), like the built-in pool, instead of calling the plugin each time.
     case 'read':
-      return readPluginEnginePoolView(command.providerId, command.taskId);
+      return readPluginEnginePoolView(command.providerId, command.taskId, { retryStatus: command.retryStatus });
     case 'add': {
       if (!multi) throw new Error('Account not found');
       const pool = effectivePluginEnginePool(ref.engineKey);

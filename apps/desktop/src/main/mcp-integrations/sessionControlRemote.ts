@@ -377,11 +377,17 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
     };
 
     let response: InvokeResultPayload;
+    let accessAbortedBeforeSend = false;
     let actionExpiredBeforeSend = false;
     try {
       response = await deps.invoke(params.deviceId, DL_SESSION_HANDOFF_CHANNEL, [built.wire], {
         preSend: () => {
-          assertCurrent();
+          try {
+            assertCurrent();
+          } catch (error) {
+            accessAbortedBeforeSend = true;
+            throw error;
+          }
           try {
             assertActionSync?.();
           } catch (error) {
@@ -397,6 +403,14 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
           ok: false,
           errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED',
           message: '当前任务操作授权已失效，操作未发出。',
+        };
+      }
+      if (accessAbortedBeforeSend) {
+        releaseReceipt();
+        return {
+          ok: false,
+          errorCode: 'HOST_NOT_READY',
+          message: '账号正在切换，操作未发出。',
         };
       }
       if (error instanceof DeviceLinkError) {

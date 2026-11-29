@@ -332,9 +332,9 @@ describe('createRemoteSessionControl', () => {
     expect(calls).toBe(4); // 1 probe + 1 steer, zero retry
   });
 
-  it('withholds results and returns unknown outcome when the account switches after sending a write', async () => {
+  it('withholds results after post-send owner switch and aborts cleanly when owner switches before send', async () => {
     let active = true;
-    const remote = createRemoteSessionControl({
+    const postSendRemote = createRemoteSessionControl({
       captureAccess: () => () => { if (!active) throw new Error('OWNER_SCOPE_CHANGED'); },
       resolveSender: async () => ({ sessionId: 'lead-1' }),
       invoke: async (_device, _channel, args) => {
@@ -345,39 +345,73 @@ describe('createRemoteSessionControl', () => {
         return { ok: true, result: { ok: true, status: 'no-active-turn' } };
       },
     });
-    expect(await remote.stopSessionTurn('studio-1', 's1')).toMatchObject({
+    expect(await postSendRemote.stopSessionTurn('studio-1', 's1')).toMatchObject({
       ok: false,
       errorCode: 'REMOTE_RESULT_UNKNOWN',
+    });
+
+    let preSendActive = true;
+    const preSendRemote = createRemoteSessionControl({
+      captureAccess: () => () => { if (!preSendActive) throw new Error('OWNER_SCOPE_CHANGED'); },
+      resolveSender: async () => ({ sessionId: 'lead-1' }),
+      invoke: async (_device, _channel, args, options) => {
+        if ((args[0] as { action?: string }).action === 'task-action-capability') {
+          return { ok: true, result: { taskActionVersion: 1, sessionControlVersion: 1 } };
+        }
+        preSendActive = false;
+        options?.preSend?.();
+        return { ok: true, result: { ok: true, status: 'no-active-turn' } };
+      },
+    });
+    expect(await preSendRemote.stopSessionTurn('studio-1', 's1')).toMatchObject({
+      ok: false,
+      errorCode: 'HOST_NOT_READY',
     });
   });
 });
 
 describe('runSubscriptionUsageRequest', () => {
-  it('routes local vs remote usage and maps old peers, offline peers, and owner switches cleanly', async () => {
+  it('routes local vs remote usage and maps old peers, offline/revoked peers, and owner switches cleanly', async () => {
     const local = vi.fn(async () => ({ scope: 'local', accounts: [{ providerId: 'anthropic', accountId: 'default' }] }));
-    const remote = vi.fn(async (): Promise<InvokeResultPayload> => ({
-      ok: true,
-      result: { scope: 'local', accounts: [{ providerId: 'openai', accountId: 'a2' }] },
-    }));
+    const preSendSync = vi.fn();
+    const remote = vi.fn(async (_device, _payload, preSend): Promise<InvokeResultPayload> => {
+      preSend();
+      return {
+        ok: true,
+        result: { scope: 'local', accounts: [{ providerId: 'openai', accountId: 'a2' }] },
+      };
+    });
     const noop = () => {};
 
-    expect(await runSubscriptionUsageRequest({}, { local, remote }, noop, noop)).toEqual({
+    expect(await runSubscriptionUsageRequest({}, { local, remote }, noop, preSendSync)).toEqual({
+      scope: 'local', accounts: [{ providerId: 'anthropic', accountId: 'default' }],
+    });
+    expect(await runSubscriptionUsageRequest({ device: 'local' }, { local, remote }, noop, preSendSync)).toEqual({
       scope: 'local', accounts: [{ providerId: 'anthropic', accountId: 'default' }],
     });
     expect(remote).not.toHaveBeenCalled();
 
-    expect(await runSubscriptionUsageRequest({ providerId: 'openai', device: 'studio-1' }, { local, remote }, noop, noop)).toEqual({
+    expect(await runSubscriptionUsageRequest({ providerId: 'openai', device: 'studio-1' }, { local, remote }, noop, preSendSync)).toEqual({
       scope: 'remote', device: 'studio-1', accounts: [{ providerId: 'openai', accountId: 'a2' }],
     });
+    expect(preSendSync).toHaveBeenCalledTimes(1);
     expect(remote).toHaveBeenCalledWith('studio-1', { action: 'usage', providerId: 'openai' }, expect.any(Function));
 
     remote.mockResolvedValueOnce({ ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] Invalid subscription provider' } });
     await expect(runSubscriptionUsageRequest({ device: 'old-mac' }, { local, remote }, noop, noop))
       .rejects.toMatchObject({ code: 'REMOTE_UNSUPPORTED' });
 
-    remote.mockResolvedValueOnce({ ok: false, error: { code: 'DEVICE_OFFLINE', message: 'offline' } });
+    remote.mockResolvedValueOnce({ ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] Invalid account command' } });
+    await expect(runSubscriptionUsageRequest({ device: 'old-mac', providerId: 'openai' }, { local, remote }, noop, noop))
+      .rejects.toMatchObject({ code: 'REMOTE_UNSUPPORTED' });
+
+    remote.mockRejectedValueOnce(new DeviceLinkError('DEVICE_OFFLINE', 'offline'));
     await expect(runSubscriptionUsageRequest({ device: 'sleeping-mac' }, { local, remote }, noop, noop))
       .rejects.toMatchObject({ code: 'REMOTE_DEVICE_OFFLINE' });
+
+    remote.mockResolvedValueOnce({ ok: false, error: { code: 'ACCESS_REVOKED', message: 'revoked' } });
+    await expect(runSubscriptionUsageRequest({ device: 'revoked-mac' }, { local, remote }, noop, noop))
+      .rejects.toMatchObject({ code: 'REMOTE_ACCESS_REVOKED' });
 
     let current = true;
     remote.mockImplementationOnce(async () => {
