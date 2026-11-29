@@ -103,10 +103,14 @@ def infer_model_family(raw_model, label=""):
         return "Hunyuan"
     if raw.startswith(("xiaomi/", "xiaomimimo/")) or re.search(r"(?:^|[/._-])mimo(?:$|[/._\s-])", combined):
         return "MiMo"
-    if raw.startswith(("meta/", "meta-llama/")) or re.search(r"(?:^|[/._-])(llama|muse)(?:$|[/._\s-])", combined):
-        return "Meta"
     if raw.startswith("nvidia/") or "nemotron" in combined:
         return "NVIDIA"
+    if (
+        raw.startswith(("meta/", "meta-llama/"))
+        or re.search(r"(?:^|[._/])meta\.llama[34](?:$|[-._/])", raw)
+        or re.search(r"(?:^|[/._\s-])(llama|muse)(?:$|[/._\s-])", combined)
+    ):
+        return "Meta"
     return "其他"
 
 

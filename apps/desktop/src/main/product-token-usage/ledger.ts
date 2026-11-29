@@ -325,15 +325,16 @@ export function inferPublicModelFamily(rawModel: string): ModelFamily {
   ) {
     return 'mimo';
   }
+  if (raw.startsWith('nvidia/') || raw.includes('nemotron')) {
+    return 'nvidia';
+  }
   if (
     raw.startsWith('meta/') ||
     raw.startsWith('meta-llama/') ||
+    /(?:^|[._/])meta\.llama[34](?:$|[-._/])/.test(raw) ||
     /(?:^|[/._-])(llama|muse)(?:$|[/._\s-])/.test(raw)
   ) {
     return 'meta';
-  }
-  if (raw.startsWith('nvidia/') || raw.includes('nemotron')) {
-    return 'nvidia';
   }
   return 'other';
 }

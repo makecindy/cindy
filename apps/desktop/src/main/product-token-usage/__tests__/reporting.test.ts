@@ -279,6 +279,10 @@ it('classifies closed modelFamily for Magpie owned_by, BYOK stems, and opaque ch
   // BYOK strips org slug locally before closed-enum family inference.
   expect(resolveModelFamily('byok-kimi-org/claude-opus-4-7', 'other')).toBe('anthropic');
   expect(resolveModelFamily('byok-org1/internal-secret', 'other')).toBe('other');
+  expect(resolveModelFamily('gpt-6.2-sol', 'openai/gpt-6.2-sol', ['anthropic'])).toBe('anthropic');
+  expect(resolveModelFamily('nvidia/llama-3.1-nemotron-70b-instruct', 'other')).toBe('nvidia');
+  expect(resolveModelFamily('meta.llama3-1-70b-instruct-v1:0', 'other')).toBe('meta');
+  expect(resolveModelFamily('us.meta.llama4-scout-17b-instruct-v1:0', 'other')).toBe('meta');
 
   // Verify Magpie choices with different closed families deduplicate separately in reportTokenUsage.
   const magpieProvider = buildUserProvider(
