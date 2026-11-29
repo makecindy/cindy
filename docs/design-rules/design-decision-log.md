@@ -1486,3 +1486,17 @@ DESIGN.md 瘦身 4a 把下列历史说明从正文移到这里，原文逐字保
 - **§14.4 Motion tokens：已登记的循环动效**（现在在 [exceptions/motion.md](./exceptions/motion.md)）：`(maintainer rulings D-05 / D-06 / D-07, 2026-11-11)`；`(owner-approved 2026-11-18)`；`(D-06)` ×3
 - **Other sanctioned motion classes**（现在在 [exceptions/motion.md](./exceptions/motion.md)）：`(approved 2026-07-23)`；`(updated by user decision, 2026-09-12)`；`(user-approved 2026-11-09)`；`(approved 2026-07-29)`；`(2026-11-16)`；`(approved 2026-08-10)`；`(approved 2026-10-16)`；`(maintainer ruling D-11, 2026-11-11)`
 - **15.7 Brand Assets (icon + logo)**（现在在 [exceptions/brand-surfaces.md](./exceptions/brand-surfaces.md)）：`(registered 2026-11-11, maintainer ruling D-07)`；`(owner-requested 2026-11-11)`；`(approved 2026-07-25)`；`(owner-requested 2026-11-16)` ×2；`(owner-approved 2026-11-19)`；`(approved 2026-07-29)`；`(approved 2026-08-04)`
+
+## 2026-11-29 · 设计文档整理：重复规则只留一处，额度颜色 30% 边界按代码改正（主人确认范围）
+
+DESIGN.md 瘦身 4b/4c 审查时列出的 main 原有重复与过时指向，这次按「全局规则 → DESIGN.md、单功能 → 专题、窄例外 → exceptions/」各留一处正本，别处改成一句话加链接。合并前逐条对照了代码，取值都一致；唯一改了说法的是下面第一条。
+
+- **额度颜色在「剩 30%」时的判法**：手机设计指南 §1 与 §2 色表写「剩余 ≥30% 用 textSecondary」「不足 30%」，产品规则 `model-selector-unified.md` 写「低于 30%」，都把正好剩 30% 判为中性；代码 `@cindy/maker-shared/quota-level` 判为黄（剩 ≤30% 黄、≤10% 红），Desktop 与 Mobile 都调用它。按代码改正：阈值只在 [exceptions/color.md](./exceptions/color.md)「Quota colors, one rule everywhere」写一份，手机指南、产品规则、`macos-menu-bar-quota.md` 和颜色登记里的 Mobile 额度条改为指向它。
+- **规则真相的范围**：`design-governance.md` 开头与 §2 原来只写「以 DESIGN.md 为准」。现在写明 DESIGN.md、专题文件与例外登记效力相同、按范围分工；同一参数只写一处，两处取值不同视为登记错误，先对照代码和本日志，定不了交负责人裁决。
+- **各组正本**：Toast 四色、伙伴未读、资源用量进程色的取值在 exceptions/color.md 语义豁免表；用量历史类别色在同文件窄例外段；Desktop 伙伴与群列表状态在 [desktop-bot-list-status.md](./desktop-bot-list-status.md)；`--login-error-fg` 的值在 login-flow.md 生成表；BrandLoadingMark 的出现时机与禁用范围在 exceptions/motion.md；二维码不加品牌边在 exceptions/brand-surfaces.md；远程连接流动虚线在 exceptions/motion.md；GuideCover 字号与卡片尺寸在 first-run-guide.md「Cover page」；供应商折叠区在 provider-settings-ui.md；用量图表放大在 usage-history-charts.md。
+- **合并时从正文移出的来源说明**（原文逐字）：
+  - DESIGN.md §2 Gradient System「Session-loading wordmark sheen — narrow functional exception」：`(Desktop approved 2026-08-10)`
+  - exceptions/brand-surfaces.md「Sanctioned brand surface — session-switch deferred-loading overlay」：`(Desktop approved 2026-08-10)`
+  - DESIGN.md §5「Registered interaction emphasis — Usage History charts」：`(owner-approved 2026-09-08)`；`(maintainer ruling D-08, 2026-11-11)`
+  - exceptions/motion.md「Retired: mobile-download QR brand edge」：`at the user's request`
+- **没有动的**：`DESIGN.md` 里「Thinking / Warning Orange」那条超长行（其中也有「Desktop 显示设置不再亮提醒点」与颜色登记的重复），等 #12825 合入后再处理。
