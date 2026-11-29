@@ -1127,6 +1127,34 @@
     {
       "name": "settings_save_failed",
       "value": "Couldn’t save this setting. Try again."
+    },
+    {
+      "name": "settings_font_size",
+      "value": "Font size"
+    },
+    {
+      "name": "settings_message_size",
+      "value": "Message text size"
+    },
+    {
+      "name": "size_follow_interface",
+      "value": "Match interface"
+    },
+    {
+      "name": "size_small",
+      "value": "Small"
+    },
+    {
+      "name": "size_standard",
+      "value": "Standard"
+    },
+    {
+      "name": "size_large",
+      "value": "Large"
+    },
+    {
+      "name": "size_extra_large",
+      "value": "Extra large"
     }
   ]
 }

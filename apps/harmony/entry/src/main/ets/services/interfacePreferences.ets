@@ -3,6 +3,36 @@ import { preferences } from '@kit.ArkData';
 import { i18n } from '@kit.LocalizationKit';
 
 export type DisplayMode = 'system' | 'light' | 'dark';
+export type TextSizeKey = 'interfaceTextSize' | 'messageTextSize';
+export type TextSizeChoice = 'system' | 'interface' | 'small' | 'standard' | 'large' | 'extraLarge';
+
+export function textSizeChoices(key: TextSizeKey): TextSizeChoice[] {
+  return key === 'interfaceTextSize' ? ['system', 'small', 'large', 'extraLarge'] :
+    ['interface', 'small', 'standard', 'large', 'extraLarge'];
+}
+
+function readTextSize(key: TextSizeKey, raw: preferences.ValueType): TextSizeChoice {
+  const choices = textSizeChoices(key);
+  return choices.find((choice: TextSizeChoice) => choice === raw) || choices[0];
+}
+
+function typeScale(choice: TextSizeChoice): number {
+  switch (choice) {
+    case 'small': return 0.875;
+    case 'large': return 1.125;
+    case 'extraLarge': return 1.25;
+    default: return 1;
+  }
+}
+
+// ArkUI applies the system font scale to fp. The two local choices are relative to that same baseline.
+function applyTextSizes(ui: TextSizeChoice, message: TextSizeChoice): void {
+  AppStorage.setOrCreate('interfaceTextSize', ui);
+  AppStorage.setOrCreate('messageTextSize', message);
+  AppStorage.setOrCreate('uiTypeScale', typeScale(ui));
+  AppStorage.setOrCreate('messageTypeScale', typeScale(message === 'interface' ? ui : message));
+}
+
 export type InterfaceLanguage = 'system' | 'zh-CN' | 'en-US';
 
 function store(context: common.UIAbilityContext): preferences.Preferences {
@@ -35,13 +65,18 @@ export function followSystemLanguage(context: common.UIAbilityContext): void {
 }
 
 export function restoreInterface(context: common.UIAbilityContext): void {
+  let uiSize: TextSizeChoice = 'system';
+  let messageSize: TextSizeChoice = 'interface';
   let mode: preferences.ValueType = 'system';
   let language: preferences.ValueType = 'system';
   try {
     const prefs = store(context);
+    uiSize = readTextSize('interfaceTextSize', prefs.getSync('interfaceTextSize', 'system'));
+    messageSize = readTextSize('messageTextSize', prefs.getSync('messageTextSize', 'interface'));
     mode = prefs.getSync('displayMode', 'system');
     language = prefs.getSync('language', 'system');
   } catch { /* Start with system settings if local preferences are unavailable. */ }
+  applyTextSizes(uiSize, messageSize);
   const selectedMode: DisplayMode = mode === 'light' || mode === 'dark' ? mode : 'system';
   const selectedLanguage: InterfaceLanguage = language === 'en-US' || language === 'zh-CN' ? language : 'system';
   AppStorage.setOrCreate('displayMode', selectedMode);
@@ -77,5 +112,13 @@ export async function changeInterfaceLanguage(context: common.UIAbilityContext, 
   await save(context, 'language', previous, next, () => {
     updateLocale(context, next);
     AppStorage.setOrCreate('interfaceLanguage', next);
+  });
+}
+
+export async function changeTextSize(context: common.UIAbilityContext, key: TextSizeKey, next: TextSizeChoice): Promise<void> {
+  const ui = AppStorage.get<TextSizeChoice>('interfaceTextSize') || 'system';
+  const message = AppStorage.get<TextSizeChoice>('messageTextSize') || 'interface';
+  await save(context, key, key === 'interfaceTextSize' ? ui : message, next, () => {
+    applyTextSizes(key === 'interfaceTextSize' ? next : ui, key === 'messageTextSize' ? next : message);
   });
 }

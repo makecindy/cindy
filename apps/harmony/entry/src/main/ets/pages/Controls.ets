@@ -10,13 +10,14 @@ struct FilterReminderDot {
 
 @Component
 export struct PillAction {
+  @StorageProp('uiTypeScale') private uiScale: number = 1;
   @Prop label: ResourceStr = '';
   @Prop prominent: boolean = false;
   @Prop available: boolean = true;
   onTap: () => void = () => {};
 
   build() {
-    Button(this.label, { type: ButtonType.Capsule }).fontSize(15).fontWeight(FontWeight.Medium)
+    Button(this.label, { type: ButtonType.Capsule }).fontSize(15 * this.uiScale).fontWeight(FontWeight.Medium)
       .fontColor(this.prominent ? $r('app.color.on_action') : $r('app.color.ink'))
       .backgroundColor(this.prominent ? $r('app.color.action') : $r('app.color.chip'))
       .constraintSize({ minHeight: 44 }).enabled(this.available).onClick(this.onTap)
@@ -59,6 +60,7 @@ export struct IconAction {
 
 @Component
 export struct DirectoryRow {
+  @StorageProp('uiTypeScale') private uiScale: number = 1;
   @Prop title: string = '';
   @Prop subtitle: string = '';
   @Prop running: boolean = false;
@@ -75,11 +77,11 @@ export struct DirectoryRow {
           SymbolGlyph($r('sys.symbol.desktop')).fontSize(21).fontColor([$r('app.color.muted')]).accessibilityLevel('no')
         }
         Column({ space: 2 }) {
-          Text(this.title).fontSize(16).lineHeight(22).fontColor($r('app.color.ink')).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-          if (this.subtitle) { Text(this.subtitle).fontSize(13).lineHeight(18).fontColor($r('app.color.muted')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }) }
+          Text(this.title).fontSize(16 * this.uiScale).lineHeight(22 * this.uiScale).fontColor($r('app.color.ink')).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (this.subtitle) { Text(this.subtitle).fontSize(13 * this.uiScale).lineHeight(18 * this.uiScale).fontColor($r('app.color.muted')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }) }
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
         if (this.running) { LoadingProgress().width(14).height(14).color($r('app.color.running')).accessibilityText($r('app.string.working')) }
-        if (this.offline) { Text($r('app.string.offline')).fontSize(13).fontColor($r('app.color.muted')) }
+        if (this.offline) { Text($r('app.string.offline')).fontSize(13 * this.uiScale).fontColor($r('app.color.muted')) }
         SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([$r('app.color.faint')]).accessibilityLevel('no')
       }.width('100%').padding({ left: 14, right: 12, top: 12, bottom: 12 })
     }.id(this.targetId).width('100%').constraintSize({ minHeight: 52 }).borderRadius(12)
@@ -89,6 +91,7 @@ export struct DirectoryRow {
 
 @Component
 export struct OptionRow {
+  @StorageProp('uiTypeScale') private uiScale: number = 1;
   @Prop label: ResourceStr = '';
   @Prop value: ResourceStr = '';
   @Prop showReminder: boolean = false;
@@ -98,9 +101,9 @@ export struct OptionRow {
   build() {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 12 }) {
-        Text(this.label).fontSize(15).fontColor($r('app.color.ink'))
+        Text(this.label).fontSize(15 * this.uiScale).fontColor($r('app.color.ink'))
         Blank()
-        Text(this.value).fontSize(14).fontColor($r('app.color.muted')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: '60%' })
+        Text(this.value).fontSize(14 * this.uiScale).fontColor($r('app.color.muted')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: '60%' })
         if (this.showReminder) { FilterReminderDot() }
         SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(12).fontColor([$r('app.color.faint')])
       }.width('100%').padding({ left: 12, right: 12 })
@@ -110,6 +113,7 @@ export struct OptionRow {
 
 @Component
 export struct ChoiceRow {
+  @StorageProp('uiTypeScale') private uiScale: number = 1;
   @Prop label: ResourceStr = '';
   @Prop detail: string = '';
   @Prop showReminder: boolean = false;
@@ -132,8 +136,8 @@ export struct ChoiceRow {
       Row({ space: 8 }) {
         if (this.brand) { ModelBrandIcon({ brand: this.brand, control: this.control }) }
         Column({ space: 2 }) {
-          Text(this.label).fontSize(15).fontColor($r('app.color.ink'))
-          if (this.detail) { Text(this.detail).fontSize(13).fontColor($r('app.color.muted')) }
+          Text(this.label).fontSize(15 * this.uiScale).fontColor($r('app.color.ink'))
+          if (this.detail) { Text(this.detail).fontSize(13 * this.uiScale).fontColor($r('app.color.muted')) }
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
         if (this.showReminder) { FilterReminderDot() }
       }.layoutWeight(1).constraintSize({ minHeight: 48 }).padding({ left: 12, top: 6, bottom: 6 })
@@ -154,6 +158,7 @@ export struct ChoiceRow {
 
 @Component
 export struct PreferenceChip {
+  @StorageProp('uiTypeScale') private uiScale: number = 1;
   @Prop value: string = '';
   @Prop available: boolean = true;
   control: string = '';
@@ -161,7 +166,7 @@ export struct PreferenceChip {
 
   build() {
     Button({ type: ButtonType.Normal }) {
-      Text(this.value).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).fontSize(13).fontColor($r('app.color.ink'))
+      Text(this.value).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).fontSize(13 * this.uiScale).fontColor($r('app.color.ink'))
     }.id(this.control).height(44).constraintSize({ maxWidth: 140 }).padding({ left: 7, right: 7 }).borderRadius(12)
       .backgroundColor($r('app.color.chip')).enabled(this.available).accessibilityText(this.value).onClick(this.open)
   }

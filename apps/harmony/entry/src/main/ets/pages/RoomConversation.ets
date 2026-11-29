@@ -8,6 +8,7 @@ import { Workspace, Companion, Row as Item, GroupProfile, GroupMember, Attachmen
 
 @Component
 struct RoomAttachment {
+  @StorageProp('messageTypeScale') private messageScale: number = 1;
   file: MediaInfo = { name: '' };
   load: (visible: () => boolean) => Promise<string> = async () => '';
   open: () => void = () => {};
@@ -25,7 +26,7 @@ struct RoomAttachment {
       if (this.source) {
         Image(this.source).width(168).height(128).objectFit(ImageFit.Contain).onError(() => { this.source = ''; })
       } else {
-        Text('📎 ' + this.file.name).maxLines(2).fontSize(14).fontColor($r('app.color.ink'))
+        Text('📎 ' + this.file.name).maxLines(2).fontSize(14 * this.messageScale).fontColor($r('app.color.ink'))
       }
     }.type(ButtonType.Normal).padding(8).borderRadius(10).backgroundColor($r('app.color.chip'))
       .accessibilityText(this.file.name).onClick(this.open)
@@ -35,6 +36,8 @@ struct RoomAttachment {
 
 @Component
 export struct RoomConversation {
+  @StorageProp('messageTypeScale') private messageScale: number = 1;
+  @StorageProp('uiTypeScale') private uiScale: number = 1;
   @StorageProp('interfaceLocale') private interfaceLocale: string = 'zh-CN';
   workspace?: Workspace;
   @Prop buddy: Companion;
@@ -136,11 +139,11 @@ export struct RoomConversation {
   @Builder
   hostSheet() {
     Column() {
-      Text($r('app.string.room_move')).fontSize(18).fontColor($r('app.color.ink')).padding(12)
-      if (!this.targets.length) { Text($r('app.string.room_no_hosts')).fontColor($r('app.color.muted')).padding(12) }
+      Text($r('app.string.room_move')).fontSize(18 * this.uiScale).fontColor($r('app.color.ink')).padding(12)
+      if (!this.targets.length) { Text($r('app.string.room_no_hosts')).fontSize(16 * this.uiScale).fontColor($r('app.color.muted')).padding(12) }
       List() {
         ForEach(this.targets, (host: Item) => {
-          ListItem() { Button(host.title).width('100%').fontColor($r('app.color.ink')).backgroundColor(Color.Transparent).onClick(() => this.confirmMove(host)) }
+          ListItem() { Button(host.title).fontSize(16 * this.uiScale).width('100%').fontColor($r('app.color.ink')).backgroundColor(Color.Transparent).onClick(() => this.confirmMove(host)) }
         }, (host: Item) => host.id)
       }.layoutWeight(1)
     }.width('100%').height('100%').padding(16)
@@ -163,19 +166,19 @@ export struct RoomConversation {
   body(row: Item) {
     Column({ space: 5 }) {
       if (this.buddy.group && row.author && row.role !== 'user' && !row.continued) {
-        Text(row.author).fontSize(14).fontColor($r('app.color.muted'))
+        Text(row.author).fontSize(14 * this.uiScale).fontColor($r('app.color.muted'))
       }
       if (row.quote) {
         Text([row.quote.authorName, row.quote.excerpt].filter((s: string) => !!s).join(' · ')).maxLines(2)
-          .fontSize(14).padding({ left: 8 }).borderWidth({ left: 2 }).borderColor($r('app.color.line')).fontColor($r('app.color.muted'))
+          .fontSize(14 * this.messageScale).padding({ left: 8 }).borderWidth({ left: 2 }).borderColor($r('app.color.line')).fontColor($r('app.color.muted'))
           .onClick(() => this.locate(row.quote?.messageId || ''))
       }
       if (row.title) { MessageBody({ value: row.title, fitContent: row.role === 'user', openLink: this.openLink }) }
       if (row.taskCard) {
         Column({ space: 4 }) {
-          Text(row.taskCard.title).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
-          Text(this.taskState(row.taskCard.state)).fontSize(13).fontColor($r('app.color.muted'))
-          if (row.taskCard.summary) { Text(row.taskCard.summary).fontSize(14).fontColor($r('app.color.ink')) }
+          Text(row.taskCard.title).fontSize(16 * this.messageScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+          Text(this.taskState(row.taskCard.state)).fontSize(13 * this.uiScale).fontColor($r('app.color.muted'))
+          if (row.taskCard.summary) { Text(row.taskCard.summary).fontSize(14 * this.messageScale).fontColor($r('app.color.ink')) }
         }.alignItems(HorizontalAlign.Start).padding(12).backgroundColor($r('app.color.chip')).borderRadius(12)
       }
       ForEach(row.media || [], (f: MediaInfo) => {
@@ -193,7 +196,7 @@ export struct RoomConversation {
   @Builder
   message(row: Item) {
     Column() {
-      if (row.stamp) { Text(row.stamp).id('room-time-group').fontSize(12).fontColor($r('app.color.muted')).padding(8) }
+      if (row.stamp) { Text(row.stamp).id('room-time-group').fontSize(12 * this.uiScale).fontColor($r('app.color.muted')).padding(8) }
       Row({ space: 10 }) {
         if (row.role !== 'user') {
           if (row.continued) { Blank().width(28) }
@@ -207,7 +210,7 @@ export struct RoomConversation {
           this.body(row)
           if (this.buddy.group && row.interactive) {
             if (row.replyCount && !this.root && !this.buddy.host) {
-              Button($r('app.string.room_replies', row.replyCount)).height(44).fontColor($r('app.color.muted')).backgroundColor(Color.Transparent)
+              Button($r('app.string.room_replies', row.replyCount)).fontSize(16 * this.uiScale).height(44).fontColor($r('app.color.muted')).backgroundColor(Color.Transparent)
                 .onClick(() => this.run(() => this.workspace!.openRoomThread(row.id)))
             }
             CompanionMessageActions({ group: true, own: row.role === 'user', text: row.title, messageId: row.id,
@@ -230,11 +233,11 @@ export struct RoomConversation {
   @Builder
   composer() {
     Column({ space: 4 }) {
-      if (this.pending?.signature) { Text($r('app.string.room_send_uncertain')).fontSize(14).fontColor($r('app.color.muted')) }
+      if (this.pending?.signature) { Text($r('app.string.room_send_uncertain')).fontSize(14 * this.uiScale).fontColor($r('app.color.muted')) }
       if (this.choosing) {
         List() {
           ForEach(this.profile?.members || [], (m: GroupMember) => {
-            ListItem() { Button(m.title).width('100%').height(44).backgroundColor(Color.Transparent).fontColor($r('app.color.ink'))
+            ListItem() { Button(m.title).fontSize(16 * this.uiScale).width('100%').height(44).backgroundColor(Color.Transparent).fontColor($r('app.color.ink'))
               .onClick(() => { const prefix = this.text.endsWith('@') ? this.text.slice(0, -1) :
                   this.text && !/\s$/.test(this.text) ? this.text + ' ' : this.text;
                 this.tracked = [...this.tracked, { start: prefix.length, botId: m.id, label: m.title }];
@@ -243,11 +246,11 @@ export struct RoomConversation {
         }.height(130)
       }
       if (this.quote) {
-        Button('↩  ' + (this.rows.find((r: Item) => r.id === this.quote)?.title || '') + '  ×').enabled(!this.pending?.signature).width('100%').height(40)
+        Button('↩  ' + (this.rows.find((r: Item) => r.id === this.quote)?.title || '') + '  ×').fontSize(16 * this.messageScale).enabled(!this.pending?.signature).width('100%').height(40)
           .fontColor($r('app.color.ink')).backgroundColor($r('app.color.chip')).onClick(() => { this.quote = ''; this.remember(); })
       }
       ForEach(this.files, (f: Attachment) => {
-        Button(f.name + '  ×').enabled(!this.pending?.signature).height(36).onClick(() => { this.files = this.files.filter((v: Attachment) => v.id !== f.id); this.remember(); })
+        Button(f.name + '  ×').fontSize(16 * this.uiScale).enabled(!this.pending?.signature).height(36).onClick(() => { this.files = this.files.filter((v: Attachment) => v.id !== f.id); this.remember(); })
       }, (f: Attachment) => f.id)
       Row({ space: 3 }) {
         if (this.profile?.attachments) {
@@ -256,7 +259,7 @@ export struct RoomConversation {
         }
         Button('@').enabled(!this.pending?.signature).id('room-mention').width(44).height(44).fontColor($r('app.color.ink')).backgroundColor(Color.Transparent)
           .accessibilityText($r('app.string.room_mention')).onClick(() => { this.choosing = !this.choosing; })
-        TextArea({ text: this.text, placeholder: $r('app.string.message') }).enabled(!this.pending?.signature).id('room-input').layoutWeight(1).maxLines(5)
+        TextArea({ text: this.text, placeholder: $r('app.string.message') }).fontSize(16 * this.messageScale).enabled(!this.pending?.signature).id('room-input').layoutWeight(1).maxLines(5)
           .fontColor($r('app.color.ink')).backgroundColor(Color.Transparent).onChange((value: string) => {
             if (this.text === value) return;
             this.tracked = this.workspace!.roomEditedMentions(this.text, value, this.tracked);
@@ -274,7 +277,7 @@ export struct RoomConversation {
       if (!this.buddy.group) {
         Row({ space: 6 }) {
           Text(this.move === 'waiting' ? $r('app.string.room_wait') : this.move === 'timeout' ? $r('app.string.room_timeout') : this.homeName ? $r('app.string.room_offline', this.homeName) : $r('app.string.room_home_offline'))
-            .fontColor($r('app.color.muted')).fontSize(14).layoutWeight(1)
+            .fontColor($r('app.color.muted')).fontSize(14 * this.uiScale).layoutWeight(1)
           if (this.move !== 'waiting') {
             PillAction({ label: this.move === 'timeout' ? $r('app.string.room_retry') : $r('app.string.room_move'), available: !this.busy,
               onTap: () => this.run(() => this.move === 'timeout' ? this.workspace!.moveRoom(this.target, true) : this.chooseTarget()) })
@@ -292,11 +295,11 @@ export struct RoomConversation {
       }.id('companion-history').width('100%').layoutWeight(1).maintainVisibleContentPosition(true)
         .onScrollIndex((_first: number, last: number) => { if (this.rows.length) this.following = last >= this.rows.length; })
       if (this.loading) { LoadingProgress().width(24).height(24) }
-      else if (!this.failed && !this.rows.length) { Text($r('app.string.companion_empty')).fontColor($r('app.color.muted')) }
+      else if (!this.failed && !this.rows.length) { Text($r('app.string.companion_empty')).fontSize(16 * this.uiScale).fontColor($r('app.color.muted')) }
       if (this.failed) { PillAction({ label: $r('app.string.companion_history_retry'), onTap: () => this.run(() => this.workspace!.cloudHistory(false)) }) }
-      if (this.error) { Text(this.error).fontSize(14).fontColor($r('app.color.muted')).padding(8) }
+      if (this.error) { Text(this.error).fontSize(14 * this.uiScale).fontColor($r('app.color.muted')).padding(8) }
       if (this.buddy.group && this.profile?.writable) { this.composer() }
-      else { Text(this.buddy.group ? $r('app.string.group_readonly') : $r('app.string.companion_readonly')).id('companion-readonly').fontSize(13).fontColor($r('app.color.muted')).padding(12) }
+      else { Text(this.buddy.group ? $r('app.string.group_readonly') : $r('app.string.companion_readonly')).id('companion-readonly').fontSize(13 * this.uiScale).fontColor($r('app.color.muted')).padding(12) }
     }.width('100%').height('100%').backgroundColor($r('app.color.canvas'))
       .bindSheet(this.pickingHost, this.hostSheet(), { height: SheetSize.MEDIUM, showClose: true, onDisappear: () => { this.pickingHost = false; } })
   }

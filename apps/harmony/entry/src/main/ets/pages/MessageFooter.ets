@@ -8,6 +8,7 @@ import { Row as Message, UsagePart } from '../services/workspace';
 
 @Component
 export struct MessageFooter {
+  @StorageProp('uiTypeScale') private uiScale: number = 1;
   @StorageProp('interfaceLocale') private interfaceLocale: string = 'zh-CN';
   @Prop row: Message = { id: '', title: '' };
   @Prop task: string = '';
@@ -83,7 +84,7 @@ export struct MessageFooter {
   @Builder
   time() {
     if (this.row.createdAt && Number.isFinite(Date.parse(this.row.createdAt))) {
-      Text(this.timeLabel()).id('message-time').fontSize(12).lineHeight(24).maxLines(1).fontColor($r('app.color.faint'))
+      Text(this.timeLabel()).id('message-time').fontSize(12 * this.uiScale).lineHeight(24 * this.uiScale).maxLines(1).fontColor($r('app.color.faint'))
         .accessibilityDescription(new Date(this.row.createdAt).toLocaleString(this.interfaceLocale))
     }
   }
@@ -152,7 +153,7 @@ export struct MessageFooter {
         if (this.row.role !== 'user') { this.time() }
         if (this.row.usage) {
           Text(this.usageLabel()).id('message-usage')
-            .fontSize(12).lineHeight(24).fontColor($r('app.color.faint'))
+            .fontSize(12 * this.uiScale).lineHeight(24 * this.uiScale).fontColor($r('app.color.faint'))
         }
       }.id('message-actions-' + this.row.id).width('100%')
         .onVisibleAreaChange([0], (visible: boolean, ratio: number) => this.updateClock(visible && ratio > 0))

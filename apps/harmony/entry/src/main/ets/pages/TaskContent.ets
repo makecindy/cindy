@@ -6,6 +6,8 @@ import { messageBlocks, messageSpans, MessageBlock, MessageSpan } from '../servi
 
 @Component
 export struct MessageBody {
+  @StorageProp('messageTypeScale') private messageScale: number = 1;
+  @StorageProp('uiTypeScale') private uiScale: number = 1;
   @Prop value: string = '';
   @Prop fitContent: boolean = false;
   openLink: (url: string) => void = () => {};
@@ -21,22 +23,22 @@ export struct MessageBody {
       ForEach(messageBlocks(this.value), (b: MessageBlock) => {
         if (b.kind === 'code') {
           Column() {
-          Button($r('app.string.copy_code')).height(44).alignSelf(ItemAlign.End).fontSize(13).fontColor($r('app.color.muted'))
+          Button($r('app.string.copy_code')).height(44).alignSelf(ItemAlign.End).fontSize(13 * this.uiScale).fontColor($r('app.color.muted'))
             .backgroundColor(Color.Transparent).onClick(() => this.copy(b.text))
-          Text(b.text).fontFamily('monospace').fontSize(14).lineHeight(20).padding(10)
+          Text(b.text).fontFamily('monospace').fontSize(14 * this.messageScale).lineHeight(20 * this.messageScale).padding(10)
             .width('100%').borderRadius(8).backgroundColor($r('app.color.chip'))
             .fontColor($r('app.color.ink')).copyOption(CopyOptions.InApp)
           }.width('100%').backgroundColor($r('app.color.chip')).borderRadius(8)
         } else if (b.kind === 'table') {
           Column() {
-            Button($r('app.string.copy_table')).height(44).alignSelf(ItemAlign.End).fontSize(13).fontColor($r('app.color.muted'))
+            Button($r('app.string.copy_table')).height(44).alignSelf(ItemAlign.End).fontSize(13 * this.uiScale).fontColor($r('app.color.muted'))
               .backgroundColor(Color.Transparent).onClick(() => this.copy(b.text))
             Scroll() {
               Column() {
                 ForEach(b.rows || [], (row: string[], i: number) => {
                   Row() {
                     ForEach(row, (cell: string, j: number) => {
-                      Text(cell).width(132).padding(8).fontSize(14).fontColor($r('app.color.ink')).fontWeight(i === 0 ? FontWeight.Bold : FontWeight.Normal)
+                      Text(cell).width(132).padding(8).fontSize(14 * this.messageScale).fontColor($r('app.color.ink')).fontWeight(i === 0 ? FontWeight.Bold : FontWeight.Normal)
                     }, (cell: string, j: number) => j.toString() + cell)
                   }.alignSelf(ItemAlign.Start).borderWidth({ bottom: 1 }).borderColor($r('app.color.line'))
                 }, (row: string[], i: number) => i.toString() + row.join('|'))
@@ -53,7 +55,7 @@ export struct MessageBody {
                   .fontFamily(s.code ? 'monospace' : 'sans-serif')
               }
             })
-          }.fontSize(b.kind === 'heading' ? 19 : 16).lineHeight(b.kind === 'heading' ? 28 : 24)
+          }.fontSize((b.kind === 'heading' ? 19 : 16) * this.messageScale).lineHeight((b.kind === 'heading' ? 28 : 24) * this.messageScale)
             .fontColor(b.kind === 'quote' ? $r('app.color.muted') : $r('app.color.ink')).copyOption(CopyOptions.InApp)
             .padding({ left: b.kind === 'quote' ? 12 : 0 }).borderWidth({ left: b.kind === 'quote' ? 2 : 0 }).borderColor($r('app.color.line'))
         }
@@ -64,6 +66,7 @@ export struct MessageBody {
 
 @Component
 struct HistoryAttachment {
+  @StorageProp('messageTypeScale') private messageScale: number = 1;
   @Prop file: MediaInfo = { name: '' };
   @State imageSource: string = '';
   private visible: boolean = false;
@@ -78,7 +81,7 @@ struct HistoryAttachment {
         } else {
           SymbolGlyph(this.file.mimeType?.startsWith('image/') ? $r('sys.symbol.picture') : $r('sys.symbol.doc')).fontSize(19)
         }
-        Text(this.file.name).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).fontSize(14).fontColor($r('app.color.ink'))
+        Text(this.file.name).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).fontSize(14 * this.messageScale).fontColor($r('app.color.ink'))
       }.padding(8)
     }.constraintSize({ minHeight: 44 }).borderRadius(8).backgroundColor($r('app.color.chip')).onClick(() => this.preview(this.file))
       .onVisibleAreaChange([0, 0.1], (visible: boolean, ratio: number) => {
@@ -94,6 +97,8 @@ struct HistoryAttachment {
 
 @Component
 struct VoiceCallHistory {
+  @StorageProp('messageTypeScale') private messageScale: number = 1;
+  @StorageProp('uiTypeScale') private uiScale: number = 1;
   @StorageProp('interfaceLocale') private interfaceLocale: string = 'zh-CN';
   @Prop record: CallTranscript;
   @State expanded: boolean = false;
@@ -120,11 +125,11 @@ struct VoiceCallHistory {
     Column() {
       Button({ type: ButtonType.Normal }) {
         Row({ space: 8 }) {
-          Text($r('app.string.call_history')).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
-          Text(this.duration()).fontSize(13).fontColor($r('app.color.muted'))
+          Text($r('app.string.call_history')).fontSize(15 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+          Text(this.duration()).fontSize(13 * this.uiScale).fontColor($r('app.color.muted'))
           Blank()
           Text(new Date(this.record.startedAt).toLocaleString(this.interfaceLocale, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }))
-            .fontSize(12).fontColor($r('app.color.muted')).maxLines(1)
+            .fontSize(12 * this.uiScale).fontColor($r('app.color.muted')).maxLines(1)
           SymbolGlyph(this.expanded ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_right'))
             .fontSize(13).fontColor([$r('app.color.muted')])
         }.width('100%').padding({ left: 12, right: 12 })
@@ -136,11 +141,11 @@ struct VoiceCallHistory {
           ForEach(this.record.lines, (line: CallLine) => {
             Column({ space: 3 }) {
               Text(line.role === 'user' ? $r('app.string.call_you') : $r('app.string.call_companion'))
-                .fontSize(12).fontColor($r('app.color.muted'))
+                .fontSize(12 * this.uiScale).fontColor($r('app.color.muted'))
               if (line.text) {
-                Text(line.text).fontSize(15).lineHeight(22).fontColor($r('app.color.ink')).copyOption(CopyOptions.InApp)
+                Text(line.text).fontSize(15 * this.messageScale).lineHeight(22 * this.messageScale).fontColor($r('app.color.ink')).copyOption(CopyOptions.InApp)
               }
-              if (line.status) { Text(this.statusLabel(line.status)).fontSize(13).fontColor($r('app.color.muted')) }
+              if (line.status) { Text(this.statusLabel(line.status)).fontSize(13 * this.uiScale).fontColor($r('app.color.muted')) }
             }.width('100%').alignItems(HorizontalAlign.Start)
           }, (_line: CallLine, index: number) => index.toString())
         }.id('voice-call-transcript').width('100%').padding({ left: 12, right: 12, bottom: 12 })
@@ -151,6 +156,8 @@ struct VoiceCallHistory {
 
 @Component
 export struct HistoryMessage {
+  @StorageProp('messageTypeScale') private messageScale: number = 1;
+  @StorageProp('uiTypeScale') private uiScale: number = 1;
   locateQuote: (clientId: string) => void = () => {};
   @Prop item: Item = { id: '', title: '' };
 
@@ -180,10 +187,10 @@ export struct HistoryMessage {
     } else if (this.item.role === 'user') {
       Row() {
         Column({ space: 6 }) {
-          if (this.item.quote) { Text(this.item.quote.excerpt).fontSize(14).fontColor($r('app.color.muted')).padding({ left: 8 })
+          if (this.item.quote) { Text(this.item.quote.excerpt).fontSize(14 * this.messageScale).fontColor($r('app.color.muted')).padding({ left: 8 })
             .borderWidth({ left: 2 }).borderColor($r('app.color.line')).maxLines(2).onClick(() => this.locateQuote(this.item.quote?.clientId || '')) }
           if (this.item.messageText !== '' || !this.item.media?.length) {
-            Text(this.item.messageText ?? this.item.title).fontSize(16).lineHeight(24)
+            Text(this.item.messageText ?? this.item.title).fontSize(16 * this.messageScale).lineHeight(24 * this.messageScale)
               .fontColor($r('app.color.ink')).copyOption(CopyOptions.InApp)
           }
           this.media()
@@ -201,13 +208,13 @@ export struct HistoryMessage {
         Button({ type: ButtonType.Normal }) {
           Row({ space: 8 }) {
             SymbolGlyph(this.expanded ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_right')).fontSize(13)
-            Text(this.activityLabel()).fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('app.color.muted'))
+            Text(this.activityLabel()).fontSize(13 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.muted'))
             Text(this.item.title).maxLines(1).layoutWeight(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-              .fontSize(14).fontColor($r('app.color.ink'))
+              .fontSize(14 * this.uiScale).fontColor($r('app.color.ink'))
           }.width('100%')
         }.width('100%').height(44).backgroundColor(Color.Transparent).onClick(() => { this.expanded = !this.expanded; })
         if (this.expanded) {
-          Text(this.item.detail || this.item.title).fontSize(14).lineHeight(20).fontColor($r('app.color.ink')).copyOption(CopyOptions.InApp)
+          Text(this.item.detail || this.item.title).fontSize(14 * this.messageScale).lineHeight(20 * this.messageScale).fontColor($r('app.color.ink')).copyOption(CopyOptions.InApp)
         }
       }.alignItems(HorizontalAlign.Start).width('100%').padding({ left: 12, top: 3, bottom: 3 })
         .borderWidth({ left: 2 }).borderColor($r('app.color.line'))
@@ -217,6 +224,7 @@ export struct HistoryMessage {
 
 @Component
 export struct InteractionPanel {
+  @StorageProp('uiTypeScale') private uiScale: number = 1;
   @Prop card: Card = { id: '', revision: 0, kind: '', title: '', detail: '', questions: [] };
   @Prop available: boolean = true;
   edit: (key: string, value: string, select: boolean) => void = () => {};
@@ -229,7 +237,7 @@ export struct InteractionPanel {
   @Builder
   planReader() {
     Column({ space: 12 }) {
-      Text(this.card.title).fontSize(20).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+      Text(this.card.title).fontSize(20 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
       Scroll() { MessageBody({ value: this.card.detail, openLink: this.openLink }) }
         .layoutWeight(1).width('100%').align(Alignment.TopStart)
       Row({ space: 8 }) {
@@ -241,28 +249,28 @@ export struct InteractionPanel {
 
   build() {
     Column({ space: 10 }) {
-      Text(this.armed && this.card.approvalKey === this.armed ? $r('app.string.review_risk') : this.card.title).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+      Text(this.armed && this.card.approvalKey === this.armed ? $r('app.string.review_risk') : this.card.title).fontSize(16 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
       Scroll() {
         Column({ space: 8 }) {
           if (this.armed && this.card.approvalKey === this.armed) {
-            Text($r('app.string.risk_notice')).fontSize(15).fontWeight(FontWeight.Bold).fontColor($r('app.color.warning'))
+            Text($r('app.string.risk_notice')).fontSize(15 * this.uiScale).fontWeight(FontWeight.Bold).fontColor($r('app.color.warning'))
           }
-          if (this.card.risk) { Text(this.card.risk).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.warning')) }
-          if (this.card.code) { Text(this.card.code).fontFamily('monospace').fontSize(14).padding(8).backgroundColor($r('app.color.chip')).copyOption(CopyOptions.InApp) }
+          if (this.card.risk) { Text(this.card.risk).fontSize(15 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.warning')) }
+          if (this.card.code) { Text(this.card.code).fontFamily('monospace').fontSize(14 * this.uiScale).padding(8).backgroundColor($r('app.color.chip')).copyOption(CopyOptions.InApp) }
           if (this.card.kind === 'plan_review') {
-            Text(this.card.detail).maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text(this.card.detail).fontSize(16 * this.uiScale).maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
             PillAction({ label: $r('app.string.expand_plan'), onTap: () => { this.showPlan = true; } })
               .bindSheet($$this.showPlan, this.planReader, { height: SheetSize.LARGE, showClose: true, dragBar: true })
           } else if (this.card.detail) {
-            Text(this.card.detail).width('100%').fontSize(14).fontColor($r('app.color.muted')).copyOption(CopyOptions.InApp)
+            Text(this.card.detail).width('100%').fontSize(14 * this.uiScale).fontColor($r('app.color.muted')).copyOption(CopyOptions.InApp)
           }
           if (this.card.kind === 'ask_user_question') {
             ForEach(this.card.questions.slice(this.step, this.step + 1), (q: Question) => {
               Column({ space: 5 }) {
                 if (this.card.questions.length > 1) {
-                  Text((this.step + 1).toString() + ' / ' + this.card.questions.length.toString()).fontSize(13).fontColor($r('app.color.muted'))
+                  Text((this.step + 1).toString() + ' / ' + this.card.questions.length.toString()).fontSize(13 * this.uiScale).fontColor($r('app.color.muted'))
                 }
-                Text(q.label).fontSize(15).fontColor($r('app.color.ink'))
+                Text(q.label).fontSize(15 * this.uiScale).fontColor($r('app.color.ink'))
                 ForEach(this.card.questions[this.step].options, (o: Choice, index: number) => {
                   ChoiceRow({ label: o.label, detail: o.detail, multi: q.multi,
                     selected: !!this.card.questions[this.step]?.options[index]?.selected, available: this.available,
@@ -270,7 +278,7 @@ export struct InteractionPanel {
                     action: () => this.edit(q.key, o.label, true) })
                 }, (o: Choice) => JSON.stringify([o.label, o.detail]))
                 if (q.free) {
-                  TextInput({ text: q.value, placeholder: $r('app.string.answer') }).accessibilityText(q.label)
+                  TextInput({ text: q.value, placeholder: $r('app.string.answer') }).fontSize(16 * this.uiScale).accessibilityText(q.label)
                     .enabled(this.available).onChange((v: string, preview?: PreviewText) => {
                       if (!preview?.value) this.edit(q.key, v, false);
                     })

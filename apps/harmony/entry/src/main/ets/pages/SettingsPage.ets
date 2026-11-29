@@ -1,10 +1,11 @@
 import { bundleManager, common } from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
-import { changeDisplayMode, changeInterfaceLanguage, DisplayMode, InterfaceLanguage } from '../services/interfacePreferences';
+import { changeDisplayMode, changeInterfaceLanguage, changeTextSize, textSizeChoices, TextSizeChoice, DisplayMode, InterfaceLanguage } from '../services/interfacePreferences';
 import { ChoiceRow, OptionRow } from './Controls';
 
 @Component
 export struct SettingsPage {
+  @StorageProp('uiTypeScale') private uiScale: number = 1;
   scroller: Scroller = new Scroller();
   @Prop account: string = '';
   @Prop email: string = '';
@@ -19,6 +20,8 @@ export struct SettingsPage {
   @State private toggleRevision: number = 0;
   @StorageProp('displayMode') private mode: DisplayMode = 'system';
   @StorageProp('interfaceLanguage') private language: InterfaceLanguage = 'system';
+  @StorageProp('interfaceTextSize') private uiSize: TextSizeChoice = 'system';
+  @StorageProp('messageTextSize') private messageSize: TextSizeChoice = 'interface';
   @State private picker: string = '';
   @State private saving: boolean = false;
   private modes: DisplayMode[] = ['system', 'light', 'dark'];
@@ -38,15 +41,15 @@ export struct SettingsPage {
 
   @Builder
   heading(title: Resource) {
-    Text(title).fontSize(14).lineHeight(20).fontWeight(FontWeight.Medium).fontColor($r('app.color.muted'))
+    Text(title).fontSize(14 * this.uiScale).lineHeight(20 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.muted'))
       .width('100%').padding({ left: 12, right: 12 }).accessibilityLevel('yes')
   }
 
   @Builder
   valueRow(label: Resource, value: ResourceStr, control: string) {
     Row({ space: 12 }) {
-      Text(label).fontSize(16).lineHeight(23).fontColor($r('app.color.ink')).layoutWeight(1)
-      Text(value).fontSize(15).lineHeight(21).fontColor($r('app.color.muted')).textAlign(TextAlign.End)
+      Text(label).fontSize(16 * this.uiScale).lineHeight(23 * this.uiScale).fontColor($r('app.color.ink')).layoutWeight(1)
+      Text(value).fontSize(15 * this.uiScale).lineHeight(21 * this.uiScale).fontColor($r('app.color.muted')).textAlign(TextAlign.End)
         .constraintSize({ maxWidth: '62%' })
     }.id(control).accessibilityGroup(true).width('100%').constraintSize({ minHeight: 48 })
       .padding({ left: 12, right: 12, top: 8, bottom: 8 })
@@ -65,10 +68,10 @@ export struct SettingsPage {
         }
       }.width(52).height(52).backgroundColor($r('app.color.chip')).borderRadius(26).clip(true).accessibilityLevel('no-hide-descendants')
       Column({ space: 3 }) {
-        Text(this.account).fontSize(20).lineHeight(26).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+        Text(this.account).fontSize(20 * this.uiScale).lineHeight(26 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
           .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
         if (this.email && this.email !== this.account) {
-          Text(this.email).id('settings-email').fontSize(14).lineHeight(20).fontColor($r('app.color.muted'))
+          Text(this.email).id('settings-email').fontSize(14 * this.uiScale).lineHeight(20 * this.uiScale).fontColor($r('app.color.muted'))
             .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
         }
         Row({ space: 6 }) {
@@ -79,7 +82,7 @@ export struct SettingsPage {
           }
           Text(this.relay === 'online' ? $r('app.string.settings_relay_online') :
             this.relay === 'connecting' ? $r('app.string.settings_relay_connecting') : $r('app.string.settings_relay_offline'))
-            .id('settings-connection').fontSize(14).lineHeight(20).fontColor($r('app.color.muted'))
+            .id('settings-connection').fontSize(14 * this.uiScale).lineHeight(20 * this.uiScale).fontColor($r('app.color.muted'))
         }
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
     }.id('settings-identity').width('100%').padding(16).backgroundColor($r('app.color.panel')).borderRadius(14)
@@ -105,7 +108,7 @@ export struct SettingsPage {
     ListItemGroup({ header: this.heading($r('app.string.settings_notifications_group')), style: ListItemGroupStyle.CARD }) {
       ListItem() {
         Row({ space: 12 }) {
-          Text($r('app.string.notification_settings')).fontSize(16).lineHeight(23).fontColor($r('app.color.ink')).layoutWeight(1)
+          Text($r('app.string.notification_settings')).fontSize(16 * this.uiScale).lineHeight(23 * this.uiScale).fontColor($r('app.color.ink')).layoutWeight(1)
           ForEach([this.toggleRevision], (_rev: number) => {
             Toggle({ type: ToggleType.Switch, isOn: this.pushEnabled }).id('push-switch').enabled(!this.busy)
               .selectedColor($r('app.color.action')).accessibilityText($r('app.string.notification_settings'))
@@ -120,7 +123,7 @@ export struct SettingsPage {
       ListItem() { OptionRow({ label: $r('app.string.settings_notifications'), action: this.openNotifications, control: 'system-notifications' }) }
       if (this.pushStatus) {
         ListItem() {
-          Text(this.notificationStatus()).id('settings-push-status').fontSize(14).lineHeight(20).fontColor($r('app.color.muted'))
+          Text(this.notificationStatus()).id('settings-push-status').fontSize(14 * this.uiScale).lineHeight(20 * this.uiScale).fontColor($r('app.color.muted'))
             .width('100%').padding(12)
         }
       }
@@ -136,6 +139,11 @@ export struct SettingsPage {
 
   private choiceLabel(value: string): Resource {
     switch (value) {
+      case 'interface': return $r('app.string.size_follow_interface');
+      case 'small': return $r('app.string.size_small');
+      case 'standard': return $r('app.string.size_standard');
+      case 'large': return $r('app.string.size_large');
+      case 'extraLarge': return $r('app.string.size_extra_large');
       case 'light': return $r('app.string.settings_light');
       case 'dark': return $r('app.string.settings_dark');
       case 'zh-CN': return $r('app.string.settings_chinese');
@@ -144,12 +152,34 @@ export struct SettingsPage {
     }
   }
 
-  private async select(value: DisplayMode | InterfaceLanguage): Promise<void> {
+  private pickerTitle(): Resource {
+    switch (this.picker) {
+      case 'interfaceTextSize': return $r('app.string.settings_font_size');
+      case 'messageTextSize': return $r('app.string.settings_message_size');
+      case 'theme': return $r('app.string.settings_theme');
+      default: return $r('app.string.settings_app_language');
+    }
+  }
+
+  private pickerChoices(): string[] {
+    if (this.picker === 'interfaceTextSize' || this.picker === 'messageTextSize') return textSizeChoices(this.picker);
+    return this.picker === 'theme' ? this.modes : this.languages;
+  }
+
+  private currentChoice(): string {
+    if (this.picker === 'interfaceTextSize') return this.uiSize;
+    if (this.picker === 'messageTextSize') return this.messageSize;
+    return this.picker === 'theme' ? this.mode : this.language;
+  }
+
+  private async select(value: string): Promise<void> {
     if (this.saving || !this.picker) return;
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     this.saving = true;
     try {
-      if (this.picker === 'theme') await changeDisplayMode(context, value as DisplayMode);
+      if (this.picker === 'interfaceTextSize' || this.picker === 'messageTextSize') {
+        await changeTextSize(context, this.picker, value as TextSizeChoice);
+      } else if (this.picker === 'theme') await changeDisplayMode(context, value as DisplayMode);
       else await changeInterfaceLanguage(context, value as InterfaceLanguage);
       this.picker = '';
     } catch {
@@ -160,11 +190,11 @@ export struct SettingsPage {
   @Builder
   choices() {
     Column({ space: 4 }) {
-      Text(this.picker === 'theme' ? $r('app.string.settings_theme') : $r('app.string.settings_app_language'))
-        .fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).margin({ bottom: 8 })
-      ForEach(this.picker === 'theme' ? this.modes : this.languages, (value: DisplayMode | InterfaceLanguage) => {
+      Text(this.pickerTitle())
+        .fontSize(18 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).margin({ bottom: 8 })
+      ForEach(this.pickerChoices(), (value: string) => {
         ChoiceRow({ label: this.choiceLabel(value), group: this.picker, control: 'settings-choice-' + value,
-          selected: value === (this.picker === 'theme' ? this.mode : this.language), available: !this.saving,
+          selected: value === this.currentChoice(), available: !this.saving,
           action: () => { this.select(value); } })
       }, (value: string) => value)
     }.width('100%').padding({ left: 16, right: 16, top: 8, bottom: 16 })
@@ -184,6 +214,10 @@ export struct SettingsPage {
       ListItemGroup({ header: this.heading($r('app.string.settings_appearance')), style: ListItemGroupStyle.CARD }) {
         ListItem() { OptionRow({ label: $r('app.string.settings_theme'), value: this.choiceLabel(this.mode),
           control: 'settings-theme', action: () => { this.picker = 'theme'; } }) }
+        ListItem() { OptionRow({ label: $r('app.string.settings_font_size'), value: this.choiceLabel(this.uiSize),
+          control: 'settings-font-size', action: () => { this.picker = 'interfaceTextSize'; } }) }
+        ListItem() { OptionRow({ label: $r('app.string.settings_message_size'), value: this.choiceLabel(this.messageSize),
+          control: 'settings-message-size', action: () => { this.picker = 'messageTextSize'; } }) }
       }
       ListItemGroup({ header: this.heading($r('app.string.settings_language')), style: ListItemGroupStyle.CARD }) {
         ListItem() { OptionRow({ label: $r('app.string.settings_app_language'), value: this.choiceLabel(this.language),
@@ -201,7 +235,7 @@ export struct SettingsPage {
       }.settingsDividers()
       ListItem() {
         Button($r('app.string.sign_out'), { type: ButtonType.Normal }).id('settings-logout').width('100%')
-          .constraintSize({ minHeight: 48 }).fontSize(16).fontColor($r('app.color.danger')).backgroundColor($r('app.color.panel'))
+          .constraintSize({ minHeight: 48 }).fontSize(16 * this.uiScale).fontColor($r('app.color.danger')).backgroundColor($r('app.color.panel'))
           .borderRadius(12).enabled(!this.busy).onClick(this.logout)
       }.padding({ left: 16, right: 16 })
     }.id('settings-scroll').width('100%').height('100%').scrollBar(BarState.Auto).contentStartOffset(4).contentEndOffset(12)

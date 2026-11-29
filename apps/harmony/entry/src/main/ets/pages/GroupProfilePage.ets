@@ -19,6 +19,7 @@ class MemberListSource implements IDataSource {
 
 @Component
 export struct GroupProfilePage {
+  @StorageProp('uiTypeScale') private uiScale: number = 1;
   @Prop group: Companion = { key: '', id: '', host: '', title: '', avatar: '' };
   @Prop @Watch('filterMembers') profile?: GroupProfile = undefined;
   @Prop loading: boolean = false;
@@ -42,8 +43,8 @@ export struct GroupProfilePage {
   @Builder
   field(label: Resource, value: string) {
     Column({ space: 4 }) {
-      Text(label).fontSize(14).fontColor($r('app.color.muted'))
-      Text(value).fontSize(16).fontColor($r('app.color.ink')).copyOption(CopyOptions.InApp)
+      Text(label).fontSize(14 * this.uiScale).fontColor($r('app.color.muted'))
+      Text(value).fontSize(16 * this.uiScale).fontColor($r('app.color.ink')).copyOption(CopyOptions.InApp)
     }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 16, right: 16, bottom: 12 })
   }
 
@@ -51,10 +52,10 @@ export struct GroupProfilePage {
   member(m: GroupMember) {
     Row({ space: 12 }) {
       CompanionAvatar({ row: m, portraitSize: 38, load: this.load })
-      Text(m.title).id('group-member-name').fontSize(16).fontColor($r('app.color.ink')).layoutWeight(1)
+      Text(m.title).id('group-member-name').fontSize(16 * this.uiScale).fontColor($r('app.color.ink')).layoutWeight(1)
       if (m.role === 'owner' || m.role === 'admin' || m.role === 'guest') {
         Text(m.role === 'owner' ? $r('app.string.group_role_owner') : m.role === 'admin' ? $r('app.string.group_role_admin') : $r('app.string.group_role_guest'))
-          .fontSize(13).fontColor($r('app.color.muted'))
+          .fontSize(13 * this.uiScale).fontColor($r('app.color.muted'))
       }
     }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 16, right: 16, top: 6, bottom: 6 }).accessibilityGroup(true)
   }
@@ -66,7 +67,7 @@ export struct GroupProfilePage {
           ForEach([this.group], (group: Companion) => {
             CompanionAvatar({ row: group, portraitSize: 48, load: this.load })
           }, (group: Companion) => companionPortraitKey(group))
-          Text(this.profile?.title || this.group.title).id('group-profile-name').layoutWeight(1).fontSize(22)
+          Text(this.profile?.title || this.group.title).id('group-profile-name').layoutWeight(1).fontSize(22 * this.uiScale)
             .fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
         }.width('100%').padding(16)
       }
@@ -75,17 +76,17 @@ export struct GroupProfilePage {
       if (this.profile) {
         ListItem() {
           Text($r('app.string.group_member_count', this.profile.members.length)).id('group-member-count')
-            .fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).padding({ left: 16, right: 16, top: 12, bottom: 8 })
+            .fontSize(16 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).padding({ left: 16, right: 16, top: 12, bottom: 8 })
         }
         if (this.profile.members.length) {
           ListItem() {
-            Search({ value: this.query, placeholder: $r('app.string.group_member_search') }).id('group-member-search')
+            Search({ value: this.query, placeholder: $r('app.string.group_member_search') }).textFont({ size: 16 * this.uiScale }).placeholderFont({ size: 16 * this.uiScale }).id('group-member-search')
               .height(40).cancelButton({ style: CancelButtonStyle.INPUT }).onChange((value: string) => { this.query = value; })
               .margin({ left: 16, right: 16, bottom: 8 })
           }
           if (this.query && this.matchCount === 0) {
             ListItem() {
-              Text($r('app.string.group_no_matches')).id('group-no-matches').fontSize(15).fontColor($r('app.color.muted')).padding(16)
+              Text($r('app.string.group_no_matches')).id('group-no-matches').fontSize(15 * this.uiScale).fontColor($r('app.color.muted')).padding(16)
             }
           } else {
             LazyForEach(this.source, (member: GroupMember) => {

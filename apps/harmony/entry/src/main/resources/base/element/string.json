@@ -1127,6 +1127,34 @@
     {
       "name": "settings_save_failed",
       "value": "设置未能保存，请重试"
+    },
+    {
+      "name": "settings_font_size",
+      "value": "字体大小"
+    },
+    {
+      "name": "settings_message_size",
+      "value": "消息字号"
+    },
+    {
+      "name": "size_follow_interface",
+      "value": "跟随界面"
+    },
+    {
+      "name": "size_small",
+      "value": "小"
+    },
+    {
+      "name": "size_standard",
+      "value": "标准"
+    },
+    {
+      "name": "size_large",
+      "value": "大"
+    },
+    {
+      "name": "size_extra_large",
+      "value": "特大"
     }
   ]
 }
