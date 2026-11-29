@@ -217,9 +217,12 @@ export function PluginScheduleDraft({
       if (alive.current) {
         // DeviceLinkContext unwraps the peer's IPC message. INVALID_PARAMS is
         // a pre-write validation receipt, so the draft stays editable.
-        const refusal = isCurrent() && error instanceof Error
-          ? /^\[INVALID_PARAMS\]\s+(.+)$/s.exec(error.message)?.[1]
-          : undefined;
+        const invalidParamsPrefix = '[INVALID_PARAMS]';
+        const suffix = isCurrent() && error instanceof Error && error.message.startsWith(invalidParamsPrefix)
+          ? error.message.slice(invalidParamsPrefix.length)
+          : '';
+        const reason = suffix.trimStart();
+        const refusal = reason && reason.length < suffix.length ? reason : undefined;
         if (refusal) sent.current = false;
         setSaveError(refusal ?? t("plugins.automationUnconfirmed"));
       }

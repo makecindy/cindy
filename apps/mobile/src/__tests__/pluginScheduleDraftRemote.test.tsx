@@ -195,6 +195,22 @@ it.each([true, false])("uses the cloud notification default and fences a refused
   expect(host.textContent).not.toContain(sameOwner ? unconfirmed : refusal);
 });
 
+// The Save action receives uncontrolled peer errors. Empty or unrelated codes
+// must keep the draft in its unknown-result state instead of inventing a refusal.
+it.each([
+  ["empty reason", "[INVALID_PARAMS]  "],
+  ["other prefix", "[OTHER] The chosen folder does not exist"],
+  ["long empty reason", `[INVALID_PARAMS]${"\t".repeat(250_000)}`],
+] as const)("keeps an unconfirmed plugin draft for %s", async (_case, diagnostic) => {
+  h.capabilities = { supportsScheduleDesktopNotification: false };
+  h.invoke.mockRejectedValueOnce(new Error(diagnostic));
+  await renderDraft();
+  await act(async () => h.picker.unified.onSelect(configuration, { deviceId: null }));
+  await clickButton("plugins.saveConfiguration");
+  expect(host.textContent).toContain("plugins.automationUnconfirmed");
+  expect(host.textContent).not.toContain("The chosen folder does not exist");
+});
+
 it("waits for each native modal to close before opening the next and keeps the draft", async () => {
   await renderDraft({ ...intent, preRunPlugin: { pluginId: 'p1', onFailure: 'allow' } });
   const check = host.querySelector('input[type="checkbox"]') as HTMLInputElement;
