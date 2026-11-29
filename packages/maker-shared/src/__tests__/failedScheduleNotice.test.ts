@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { activeScheduleFailures, compareFailedScheduleRuns, scheduleFailureMessageKey, scheduleFailureMessageParams, shouldShowFailedScheduleNotice } from '../scheduleModel';
+import { taskInboxSection } from '../liveTaskPriority';
 import { buildSessionScheduleIndex } from '../sessionList';
 import type { RemoteScheduleRun } from '../scheduleTypes';
 const run = { runId: 'b', firedAt: 10 };
@@ -30,16 +31,27 @@ describe('historical schedule failure notice', () => {
     expect([...activeScheduleFailures(rows)]).toEqual(['old-a', 'new-b']);
     expect([...activeScheduleFailures([...rows].reverse())].sort()).toEqual(['new-b', 'old-a']);
   });
-  it('only an explicitly healthy check can recover a precheck failure, never an execution failure', () => {
+  it('only a healthy check recovers precheck failures and unbound agent restarts, not interrupted scripts or bound runs', () => {
     const rows: RemoteScheduleRun[] = [
       { id: 'execution', scheduleId: 'a', status: 'failed', firedAt: 1 },
       { id: 'check', scheduleId: 'a', status: 'failed', firedAt: 2, preRunHookResult: { decision: 'block' } },
+      { id: 'pre-session-restart', scheduleId: 'a', status: 'interrupted', firedAt: 2, errorMsg: 'app restarted', costAttribution: 'unavailable' },
+      { id: 'script-restart', scheduleId: 'a', status: 'interrupted', firedAt: 2, errorMsg: 'app restarted', costAttribution: 'zero' },
+      { id: 'post-check-restart', scheduleId: 'a', status: 'interrupted', firedAt: 2, errorMsg: 'app restarted', costAttribution: 'unavailable', preRunHookResult: { decision: 'run' } },
+      { id: 'in-session-restart', scheduleId: 'a', sessionId: 'sess-1', status: 'interrupted', firedAt: 2, errorMsg: 'app restarted' },
       { id: 'backoff', scheduleId: 'a', status: 'skipped', firedAt: 3 },
     ];
-    expect([...activeScheduleFailures(rows)]).toEqual(['execution', 'check']);
+    expect([...activeScheduleFailures(rows)]).toEqual([
+      'execution',
+      'check',
+      'pre-session-restart',
+      'script-restart',
+      'post-check-restart',
+      'in-session-restart',
+    ]);
     rows.push({ id: 'healthy', scheduleId: 'a', status: 'skipped', firedAt: 4,
       preRunHookResult: { decision: 'skip', checkSucceeded: true } });
-    expect([...activeScheduleFailures(rows)]).toEqual(['execution']);
+    expect([...activeScheduleFailures(rows)]).toEqual(['execution', 'script-restart', 'post-check-restart', 'in-session-restart']);
   });
   it('uses the displayed classification to recover legacy and projected checks only', () => {
     const variants: Partial<RemoteScheduleRun>[] = [
@@ -77,6 +89,15 @@ describe('historical schedule failure notice', () => {
       expect(shouldShowFailedScheduleNotice({ ...state, latestFailedRun: { ...latestFailedRun, finishedAt: undefined } })).toBe(true);
       expect(shouldShowFailedScheduleNotice({ ...state, latestFailedRun: { ...latestFailedRun, errorMsg: 'pre-run hook failed' } })).toBe(true);
     });
+  // Unit regression: a stored unconfirmed-model failure needs guidance before details
+  // expand on both clients; a pre-run script quoting the code remains a precheck failure.
+  it('explains an unconfirmed execution catalog without reclassifying prechecks', () => {
+    const errorMsg = '[MODEL_CATALOG_UNCONFIRMED] Model list could not be confirmed';
+    expect(scheduleFailureMessageKey({ ...run, errorMsg })).toBe('modelCatalogUnconfirmed');
+    expect(scheduleFailureMessageKey({ ...run, errorMsg, failureKind: 'execution' })).toBe('modelCatalogUnconfirmed');
+    expect(scheduleFailureMessageKey({ ...run, errorMsg, failureKind: 'precheck' })).toBe('precheck');
+  });
+
   // Unit: a historical authorization failure used to expose only the generic banner.
   it('explains a host authorization failure without matching quoted script output', () => {
     const errorMsg = 'TASK_ACTION_AUTHORIZATION_EXPIRED';
@@ -110,5 +131,36 @@ describe('historical schedule failure notice', () => {
       errorMsg: 'pre-run hook failed', preRunHookResult: { decision: 'block', missingPlugin } }];
     const failed = buildSessionScheduleIndex([], new Map([['a', rows]])).get('s')?.latestFailedRun;
     expect(failed && scheduleFailureMessageKey(failed)).toBe(key);
+  });
+
+  // Born-read transient precheck failures keep an active follow-up task in Inbox "Working"
+  // while still surfacing the in-task notice until recovery.
+  it('keeps born-read transient failures out of unread/pending while retaining latestFailedRun', () => {
+    const diagnosis = { kind: 'rate-limit', device: 'Mac Studio', failures: 1, retryAt: 1_800_000 };
+    const rows: RemoteScheduleRun[] = [{
+      id: 'rl-1',
+      scheduleId: 'a',
+      sessionId: 's',
+      status: 'failed',
+      firedAt: 100,
+      readAt: 101,
+      failureKind: 'rate-limit',
+      prCheckDiagnosis: diagnosis,
+    }];
+    const info = buildSessionScheduleIndex(
+      [{ id: 'a', name: 'PR follow', status: 'active', targetSessionId: 's' }],
+      new Map([['a', rows]]),
+    ).get('s')!;
+    expect(info.unreadRunIds).toEqual([]);
+    expect(info.unreadCount).toBe(0);
+    expect(info.hasUnreadFailedRun).toBe(false);
+    expect(info.latestFailedRun && scheduleFailureMessageKey(info.latestFailedRun)).toBe('prCheck_rate-limit');
+    expect(
+      taskInboxSection(
+        { status: 'active' },
+        { waiting: info.hasUnreadFailedRun === true, unread: info.unreadCount > 0, running: false, following: info.hasActiveFollowUp === true },
+        200,
+      ),
+    ).toBe('working');
   });
 });

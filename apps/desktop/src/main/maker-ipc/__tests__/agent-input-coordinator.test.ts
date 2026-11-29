@@ -1,12 +1,24 @@
+import { createBotModelRouteApplier } from '../botModelRouteReconciler.js';
+import { BotCapabilityRefreshDeferredError } from '../botCompactRuntimeRefresh.js';
+import { sharedTaskHostPeer } from '@cindy/device-link';
+import { createSharedTaskDelivery } from '../../mcp-integrations/sharedTaskDelivery.js';
+import { stampSharedTaskInput } from '../sharedTaskInput.js';
+import { getDeviceLinkInvokeContext, runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
+import { buildTaskDeepLink } from '../../../shared/deepLinkSchemes.js';
+import { schedulePendingInteractionTimeout, type PendingInteractionTimeoutEntry } from '../interactionTimeout.js';
+import { desktopContextRecoveryAbortSignal } from '../contextRecoveryAssembly.desktop.js';
+import { acceptedAttachmentReplay } from '../attachmentReplay.js';
+import { normalizeUserMessage } from '../normalizeAttachments.desktop.js';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import type { DbClient } from '../../localDb/client/DbClient.js';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current.js';
-import { saveAgentInputQueueSnapshot, awaitAgentInputQueueSnapshotPersistence, readInputDeliveryReceipts, loadAgentInputQueueSnapshot, saveCancelledInputDelivery } from '../../localDb/agentInputQueueSnapshots.js';
-import { createInputEnqueueHarness, createInputStopHarness, createSavedQuotaRestoreHarness } from './inputEnqueueHarness.js';
+import { saveAgentInputQueueSnapshot, awaitAgentInputQueueSnapshotPersistence, readInputDeliveryReceipts, loadAgentInputQueueSnapshot, loadAgentInputQueueSnapshotCounts, saveCancelledInputDelivery } from '../../localDb/agentInputQueueSnapshots.js';
+import { createInputEnqueueHarness, createInputRetryHarness, createInputStopHarness, createSavedQuotaRestoreHarness } from './inputEnqueueHarness.js';
 import { runSessionExecutionAction } from '../sessionExecutionActions.js';
 import { createSharedPermission } from '../sharedPermission.js';
 import type { InteractionDecision } from '@cindy/maker-core';
+import { toDesktopSessionDispatchOutcome } from '../../maker-host/send-outcome.js';
 import { getMainClassicalStyle, getResolvedMainLocale } from '../../i18n.desktop.js';
 import { mcpAppModelContext } from '../../mcp-apps/runtime.js';
 import { telegramQuestionOrigin, stampTelegramQuestionAnswer, TELEGRAM_QUESTION_ORIGIN, hasTelegramQuestionRoute } from '../telegramQuestionReply';
@@ -28,6 +40,7 @@ import { performSessionAgentSwitch, type AgentSwitchSessionRow } from '../sessio
 import * as delegationHistory from '../botDelegationHistory.js';
 import { modelGroupCandidateKey, type ModelGroupCandidate } from '../../../shared/modelGroups.js';
 import { AgentInputCoordinator } from '../agent-input-coordinator.desktop.js';
+import { RemoteAccountReadUnavailable } from '../../subscription-accounts/remotePreflight.js';
 import { canRecoverUndeliveredOrcaReport } from '../../../shared/sharedTaskRecovery.js';
 import { AutoResumeBookkeeping } from '../autoResumeBookkeeping.js';
 import { createInterruptedTurnAutoResumeHooks } from '../interruptedTurnAutoResumeHooks.js';
@@ -99,6 +112,8 @@ import {
   TRUSTED_DESKTOP_QUEUE_ORIGIN,
 } from '../makerSendTransaction.js';
 
+import { OWNER_REMOTE_INPUT } from '../queuedInputOrigin.js';
+
 const mocks = vi.hoisted(() => {
   const logger = {
     debug: vi.fn(),
@@ -117,6 +132,47 @@ const mocks = vi.hoisted(() => {
 });
 
 describe('task action dispatch authorization', () => {
+  // Unit integration, shared-task-mode.md: the new native handoff must join the
+  // existing busy input queue and dispatch once when idle, preserving author/runtime.
+  // Adjacent tests enqueue local items directly and miss the guest composer path.
+  // Filtered standalone: 67.03s (65.67s existing fixture collection; new case 85ms).
+  it('drains a received shared-task handoff once after the original turn ends', async () => {
+    const h = createHarness(), sid = 'shared-target';
+    h.setRunning(true);
+    await h.coordinator.ensureQueueRestored(sid);
+    const peer = sharedTaskHostPeer('share', 'owner-desktop');
+    const author = { sharedTaskId: 'share', sessionId: sid, memberId: 'member', accountId: 'guest', displayName: 'Guest' };
+    const capture = { author, isCurrent: () => true, authorize: () => true };
+    const task = { agentKind: 'pi' as const, model: 'original', workingDir: '/original', permissionMode: 'ask' };
+    const delivery = createSharedTaskDelivery({
+      caller: () => ({ key: 'source-input', current: true, accountScoped: true, planMode: false }),
+      captureGroupAccess: async () => null, assertActionCurrent: async () => {},
+      invoke: async (target, channel, args, options) => {
+        expect(target).toBe(peer);
+        options.preSend();
+        if (channel === 'local-db:sessions:get') return { ok: true, result: { id: sid, status: 'active', agentKind: 'pi', clearedAt: null } };
+        if (channel === 'maker:input:get-projection') {
+          const [clientId] = (args[1] as { deliveryClientIds: string[] }).deliveryClientIds;
+          return { ok: true, result: { inputDeliveryVersion: 1, deliveryReceipts: [{ clientId,
+            state: h.coordinator.getProjection(sid).pendingQueue.some(item => item.clientId === clientId) ? 'pending' : 'unknown' }] } };
+        }
+        expect(channel).toBe('maker:input:enqueue');
+        const item = stampSharedTaskInput(args[1] as AgentInputQueuedMessage, capture, task);
+        return { ok: true, result: runDeviceLinkInvokeContext({ controllerDeviceId: 'guest-device', channel, sharedTask: capture },
+          () => h.coordinator.enqueue(sid, item)) };
+      },
+    });
+    const receipt = await delivery({ target: buildTaskDeepLink(sid, peer), message: 'Chosen result',
+      context: { sessionId: 'local-source', sessionInstanceId: 'source-instance', agentKind: 'codex', workingDir: '/source' } });
+    expect(receipt).toMatchObject({ ok: true, wake_kind: 'queued', delivery_state: 'pending' });
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'idle');
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledOnce());
+    expect(h.sendToAgent.mock.calls[0]).toMatchObject([sid, expect.anything(), task, {
+      persistUserMessage: { content: 'Chosen result', sharedTaskAuthor: author },
+    }]);
+  });
   // Unit regression through the production coordinator: revocation/restore cannot
   // deliver an automatic message, while the following owner input still runs.
   // teammate-authority.md「延迟投递只认真实撤权」: the revoked item settles before the
@@ -609,6 +665,159 @@ describe('MCP App queued message grants', () => {
 });
 
 describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
+  // #13225, unit: exercise the production handler against a wrong peer and a temporary state read failure.
+  it.each(['lead-computer', 'other-computer', 'database-unavailable', 'released-before-enqueue'])('authorizes ACP input from the linked Lead (%s)', async controllerDeviceId => {
+    const h = createHarness();
+    let reads = 0;
+    const enqueue = createInputEnqueueHarness(h.coordinator, {
+      controllerDeviceId: controllerDeviceId === 'released-before-enqueue' ? 'lead-computer' : controllerDeviceId,
+      getInputSessionRow: async () => {
+        if (controllerDeviceId === 'database-unavailable') throw Object.assign(new Error('Temporary state read failure'), { code: 'INTERNAL' });
+        return { clearedAt: null, agentKind: 'acp', orcaRemoteLead: JSON.stringify({
+          leadDeviceId: 'lead-computer', leadSessionId: 'lead-task', workerLabel: 'reviewer',
+          // The third read runs under the release lock, after both preparation reads.
+          ...(controllerDeviceId === 'released-before-enqueue' && ++reads >= 3 ? { releasedAt: 1 } : {}),
+        }) };
+      },
+    }).enqueue;
+    const item = makeItem('acp-input', 'Do the task');
+    item.createOpts.agentKind = 'acp';
+    if (controllerDeviceId === 'lead-computer') {
+      await enqueue({}, 'remote-worker', item);
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+    } else {
+      await expect(enqueue({}, 'remote-worker', item)).rejects.toMatchObject({
+        code: controllerDeviceId === 'database-unavailable' ? 'INTERNAL' : 'PERMISSION_DENIED',
+      });
+      expect(h.sendToAgent).not.toHaveBeenCalled();
+    }
+  });
+
+  // #13293 / #13225, unit: the host stamp unit alone would miss the IPC
+  // gate rejecting a guest ACP payload before it gets the trusted task route.
+  it('enqueues shared ACP input on the host-owned route without a Worker Lead binding', async () => {
+    const sid = 'shared-plugin-task';
+    const h = createHarness();
+    h.setRunning(true);
+    const author = { sharedTaskId: 'share', sessionId: sid, memberId: 'member', accountId: 'guest', displayName: 'Guest' };
+    const item = makeItem('guest-input', 'Do the task');
+    item.createOpts = {
+      ...item.createOpts, agentKind: 'acp', model: 'guest-model',
+      providerId: 'acp-plugin:guest:engine', permissionMode: 'bypassPermissions',
+    };
+    const task: AgentInputCreateOpts = {
+      ...item.createOpts, model: 'host-model', providerId: 'acp-plugin:host:engine',
+      workingDir: '/host', permissionMode: 'ask',
+    };
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, {
+      controllerDeviceId: 'guest-computer',
+      sharedTask: { capture: { author, isCurrent: () => true, authorize: () => true }, task },
+      getInputSessionRow: async () => ({ clearedAt: null, agentKind: 'acp' }),
+    });
+
+    await enqueue({}, sid, item);
+    expect(h.coordinator.getQueueControlSnapshot(sid).pendingQueue).toEqual([
+      expect.objectContaining({ clientId: item.clientId, createOpts: task, sharedTaskAuthor: author }),
+    ]);
+  });
+
+  // #13225 review P1, unit with in-memory SQLite: admission alone never reads the
+  // durable snapshot. A busy linked ACP Worker must report pending and recover
+  // the acknowledged input after a fresh coordinator starts.
+  it('keeps acknowledged ACP input pending and restores it for dispatch after restart', async () => {
+    const sid = 'durable-acp-worker';
+    const sqlite = new Database(':memory:');
+    sqlite.exec([
+      'CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);',
+      'CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER);',
+      'CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);',
+    ].join('\n'));
+    sqlite.prepare('INSERT INTO sessions (id) VALUES (?)').run(sid);
+    setCurrentDbClient({
+      drizzle: drizzle(sqlite),
+      query: async (sql: string, args: unknown[] = []) => sqlite.prepare(sql).all(...args),
+    } as unknown as DbClient, 'acp-worker-queue-test');
+    try {
+      const live = createHarness();
+      live.persistQueueSnapshot.mockImplementation(saveAgentInputQueueSnapshot);
+      live.setRunning(true);
+      const { enqueue } = createInputEnqueueHarness(live.coordinator, {
+        awaitQueuePersistence: awaitAgentInputQueueSnapshotPersistence,
+        getInputSessionRow: async () => ({
+          clearedAt: null, agentKind: 'acp', orcaRemoteLead: JSON.stringify({
+            leadDeviceId: 'lead-computer', leadSessionId: 'lead-task', workerLabel: 'reviewer',
+          }),
+        }),
+      });
+      const clientId = 'durable-acp-input';
+      const createOpts: AgentInputCreateOpts = {
+        ...makeItem('settings', '').createOpts,
+        agentKind: 'acp',
+        providerId: 'acp-plugin:fixture',
+        model: 'fixture-model',
+      };
+      const item = buildRemoteWorkerQueuedMessage({
+        clientId, rawContent: 'Do the task', createOpts, createdAt: '2026-11-01T00:00:00.000Z',
+      });
+      await enqueue({}, sid, item);
+      expect(live.sendToAgent).not.toHaveBeenCalled();
+      await expect(readInputDeliveryReceipts(sid, [clientId])).resolves.toEqual([{ clientId, state: 'pending' }]);
+      await expect(loadAgentInputQueueSnapshotCounts([sid])).resolves.toEqual({ [sid]: 1 });
+
+      const restarted = createHarness();
+      restarted.setLoadQueueSnapshot(loadAgentInputQueueSnapshot);
+      await restarted.coordinator.ensureQueueRestored(sid);
+      expect(restarted.coordinator.getProjection(sid).pendingQueue.map(input => input.clientId)).toEqual([clientId]);
+      expect(restarted.sendToAgent).not.toHaveBeenCalled();
+      restarted.coordinator.resume(sid);
+      await flush();
+      expect(restarted.sendToAgent).toHaveBeenCalledOnce();
+      expect(restarted.sendToAgent.mock.calls[0]?.[1]).toEqual({ type: 'user', content: item.text });
+      expect(restarted.sendToAgent.mock.calls[0]?.[2]).toMatchObject({
+        providerId: 'acp-plugin:fixture', model: 'fixture-model',
+      });
+    } finally {
+      clearCurrentDbClient();
+      sqlite.close();
+    }
+  });
+
+  // #13225, unit: unlike the admission tests above, clear the Worker while
+  // INPUT_ENQUEUE reads its first session row. The stale input must not dispatch.
+  it('does not dispatch ACP input superseded during the first session read', async () => {
+    const h = createHarness();
+    const sid = 'remote-worker';
+    const row = {
+      clearedAt: null,
+      agentKind: 'acp',
+      orcaRemoteLead: JSON.stringify({
+        leadDeviceId: 'lead-computer', leadSessionId: 'lead-task', workerLabel: 'reviewer',
+      }),
+    };
+    const reading = deferred<void>();
+    const firstRow = deferred<typeof row>();
+    const enqueue = createInputEnqueueHarness(h.coordinator, {
+      getInputSessionRow: vi.fn(async () => row).mockImplementationOnce(() => {
+        reading.resolve();
+        return firstRow.promise;
+      }),
+    }).enqueue;
+    const item = makeItem('acp-input', 'Do the task');
+    item.createOpts.agentKind = 'acp';
+    const pending = enqueue({}, sid, item);
+    await reading.promise;
+    h.coordinator.clearSession(sid);
+    firstRow.resolve(row);
+
+    await expect(pending).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: expect.stringContaining('REMOTE_OPTIMISTIC_INPUT_SUPERSEDED'),
+    });
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+  });
+
   function hostInput(
     h: ReturnType<typeof createHarness>, remote = true, mobile = false,
     resumeInterruptedScheduleRun: typeof import('../../scheduler-host/index.desktop.js').resumeInterruptedScheduleRun = async () => null,
@@ -1237,6 +1446,31 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     await flush();
     expect(h.sendToAgent.mock.calls[0]?.[1]).toMatchObject({ content: 'held user input' });
   });
+
+  // Unit, #12875: an idle task can retain a never-dispatched input after Resume.
+  // The healthy Resume case above doesn't cover a rejected workdir preflight.
+  it('reports the workdir-blocked queue head without retrying it on resume', async () => {
+    const h = createHarness();
+    const sid = 'resume-workdir-blocked';
+    h.sendToAgent.mockResolvedValueOnce(hostSendFailure('WORKDIR_MISSING', 'private fixture path'));
+    h.coordinator.enqueue(sid, makeItem('queued', 'queued input'));
+    await flush();
+
+    const result = await runSessionExecutionAction({
+      targetSessionId: sid, action: 'resume', beforeMutation: async () => {},
+    }, { coordinator: h.coordinator, persist: async () => {}, compact: async () => {} });
+    await flush();
+    expect(result).toEqual({ ok: true, result: {
+      executionPaused: false, queuePaused: false,
+      queueBlock: { code: 'WORKDIR_MISSING', queuedMessageId: 'queued', nextAction: 'retry',
+        message: 'Restore the working directory, then retry the queued message.' },
+    } });
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(h.coordinator.getProjection(sid)).toMatchObject({
+      recovery: { kind: 'queue-head', clientId: 'queued' },
+      errorRetryText: 'queued input',
+    });
+  });
   const orcaItem = (clientId: string, text: string) =>
     makeItem(clientId, text, {
       origin: { kind: 'orca', senderLabel: 'Lead', displayText: text },
@@ -1403,6 +1637,31 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     );
   });
 
+  // #13787 P1, unit: enqueue via the production handler while busy, then
+  // drain outside its invoke. Attribution alone does not distinguish a guest.
+  it.each(['owner', 'guest'] as const)('keeps only the verified caller for queued route preflight: %s', async (caller) => {
+    const h = createHarness();
+    const sid = 'remote-route-input';
+    h.setRunning(true);
+    await h.coordinator.ensureQueueRestored(sid);
+    const input = createInputEnqueueHarness(h.coordinator, { mobile: true });
+    const channel = 'maker:input:enqueue';
+    await runDeviceLinkInvokeContext({
+      controllerDeviceId: caller === 'owner' ? 'phone' : sharedTaskHostPeer('share', 'desktop'),
+      channel,
+    }, () => input.enqueue({}, sid, {
+      ...makeItem('remote-input', 'hello'), ownerRemoteInput: true,
+    } as AgentInputQueuedMessage));
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(Object.getOwnPropertySymbols(h.coordinator.getProjection(sid).pendingQueue[0]!)).not.toContain(OWNER_REMOTE_INPUT);
+    expect(getDeviceLinkInvokeContext()).toBeNull();
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'idle');
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(h.sendToAgent.mock.calls[0]?.[3]?.[OWNER_REMOTE_INPUT]).toBe(caller === 'owner' ? true : undefined);
+  });
+
   it('carries host-stamped message sources through drain (device top-level, plugin to the user row)', async () => {
     const h = createHarness();
     const sid = 'source-drain';
@@ -1436,6 +1695,28 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     expect(h.steerToAgent.mock.calls[0][2]?.[SUPERSEDE_ASYNC_QUESTIONS]).toBe(expected ? true : undefined);
     h.coordinator.enqueue('question-source', makeItem('source-enqueue', 'Queued update', source as never));
     expect(h.onOwnerMessage).toHaveBeenCalledTimes(expected ? 1 : 0);
+  });
+
+  // Regression (PR #11894 review): a steer reaches the running runtime without the send transaction's
+  // pending-switch step, so it must ask for the live route; a dispatch asks for the post-switch one.
+  // Entry: production coordinator steer and dispatch; observable: the model message content.
+  // Minimum: one referenced conversation per delivery path; tier: unit.
+  it('asks for the live route on steer and the send route on dispatch', async () => {
+    const route = { agentKind: 'claude-code' as const, supportsRemote: false };
+    const sendToSessionHint = vi.fn((_id: string, receiver: 'live' | 'send') => receiver === 'live' ? route : undefined);
+    const h = createHarness({ sendToSessionHint });
+    const href = 'cindy://session/target';
+    const referenced = (clientId: string) => makeItem(clientId, href, {
+      agentReferences: [{ kind: 'session', start: 0, end: href.length, href, sessionId: 'target', title: 'Target' }],
+    });
+    h.setRunning(true);
+    await h.coordinator.steer('route-steer', referenced('route-steer-input'));
+    expect(JSON.stringify(h.steerToAgent.mock.calls[0]?.[1])).toContain('send_to_session');
+    h.setRunning(false);
+    h.coordinator.enqueue('route-send', referenced('route-send-input'));
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledOnce());
+    expect(JSON.stringify(h.sendToAgent.mock.calls[0]?.[1])).not.toContain('send_to_session');
+    expect(sendToSessionHint.mock.calls).toEqual([['route-steer', 'live'], ['route-send', 'send']]);
   });
 
   it('carries message sources through steer delivery and the steer user row', async () => {
@@ -2070,11 +2351,14 @@ function unsupportedChatBridgeImageError(feature = "input content part 'input_im
 }
 
 function createHarness(opts?: {
+  workerInputs?: WeakSet<object>;
   isScheduledQuotaInput?: (item: AgentInputQueuedMessage) => boolean;
   canRestoreOrcaReport?: AgentInputCoordinatorDeps['canRestoreOrcaReport'];
   awaitQueuePersistence?: AgentInputCoordinatorDeps['awaitQueuePersistence'];
   getRecoveryContextSnapshot?: (sessionId: string, userClientId: string) => Promise<RecoveryContextSnapshot>;
   providerGroupSwitchCandidate?: AgentInputCoordinatorDeps['providerGroupSwitchCandidate'];
+  sendToSessionHint?: AgentInputCoordinatorDeps['sendToSessionHint'];
+  supportsSameTurnSteer?: AgentInputCoordinatorDeps['supportsSameTurnSteer'];
 }) {
   let running = false;
   let liveRunningOverride: boolean | null | 'unknown' = null;
@@ -2211,6 +2495,9 @@ function createHarness(opts?: {
   const onRejectedUserTurn = vi.fn<NonNullable<AgentInputCoordinatorDeps['onRejectedUserTurn']>>(
     () => {},
   );
+  const onQueueEmptied = vi.fn<NonNullable<AgentInputCoordinatorDeps['onQueueEmptied']>>(
+    () => {},
+  );
   const persistTerminalSendError = vi.fn<
     NonNullable<AgentInputCoordinatorDeps['persistTerminalSendError']>
   >(() => {});
@@ -2222,6 +2509,8 @@ function createHarness(opts?: {
   >(async () => []);
   const rewindPersistedUserMessageAfterClear = vi.fn(async (_sessionId: string, _clientId: string) => {});
   const coordinator = new AgentInputCoordinator({
+    workerInputs: opts?.workerInputs,
+    sendToSessionHint: opts?.sendToSessionHint,
     rewindPersistedUserMessageAfterClear,
     sendToAgent,
     steerToAgent,
@@ -2234,10 +2523,12 @@ function createHarness(opts?: {
     previewQueuedUserTurn,
     onDiscardedQueuedMessage,
     onRejectedUserTurn,
+    onQueueEmptied,
     persistTerminalSendError,
     onUnconfirmedAutoResumeTurn,
     supersedeRetriedUserTurn,
     isTurnRunning: () => running,
+    ...(opts?.supportsSameTurnSteer ? { supportsSameTurnSteer: opts.supportsSameTurnSteer } : {}),
     isLiveTurnRunning: () => {
       if (liveRunningOverride === 'unknown') return undefined;
       return liveRunningOverride === null ? running : liveRunningOverride;
@@ -2345,6 +2636,7 @@ function createHarness(opts?: {
     previewQueuedUserTurn,
     onDiscardedQueuedMessage,
     onRejectedUserTurn,
+    onQueueEmptied,
     persistTerminalSendError,
     onUnconfirmedAutoResumeTurn,
     supersedeRetriedUserTurn,
@@ -2966,6 +3258,282 @@ describe('AgentInputCoordinator trusted session reference snapshots', () => {
 });
 
 describe('AgentInputCoordinator send transaction', () => {
+  // #13437, unit: drive a real cross-harness route through send admission while a
+  // background job owns the runtime. A switch that fails once idle stays retryable.
+  it.each([true, false])('keeps the pending companion route queued until idle (switch succeeds: %s)', async (succeeds) => {
+    const h = createHarness();
+    const sid = 'pending-route';
+    let idle = false;
+    let pending = true;
+    let switchSucceeds = succeeds;
+    const apply = createBotModelRouteApplier({
+      isIdle: () => idle, stage: async () => {}, hasPendingSwitch: () => pending,
+      applyPendingSwitch: async () => { pending = !switchSucceeds; }, onApplied: async () => {},
+    });
+    const send = h.sendToAgent.getMockImplementation()!;
+    h.sendToAgent.mockImplementation(async (...args) => {
+      const current = { agentKind: 'claude-code' as const, model: 'old', providerId: null, effort: null, fastMode: false };
+      await apply(sid, { ...current, agentKind: 'codex', model: 'new' }, current);
+      return send(...args);
+    });
+    h.coordinator.enqueue(sid, makeItem('original', 'hello'));
+    await flush();
+    expect(h.coordinator.getProjection(sid)).toMatchObject({
+      error: null, recovery: null, pendingQueue: [expect.objectContaining({ clientId: 'original' })],
+    });
+    h.coordinator.wakeSession(sid, 'unrelated-wake');
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    idle = true;
+    h.coordinator.onBotRouteIdleBoundary(sid);
+    h.coordinator.onBotCapabilityRefreshReady(sid);
+    await flush();
+    if (!succeeds) {
+      expect(h.coordinator.getProjection(sid).recovery).toMatchObject({ kind: 'queue-head', clientId: 'original' });
+      expect(h.onDispatchedUserTurn).not.toHaveBeenCalled();
+      switchSucceeds = true;
+      await h.coordinator.retryLastError(sid);
+      await flush();
+    }
+    expect(h.sendToAgent.mock.lastCall?.[3].persistUserMessage?.clientId).toBe('original');
+    expect(h.onDispatchedUserTurn).toHaveBeenCalledOnce();
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+  });
+
+  it.each(['text', 'content', 'replace'])('dispatches edited companion input after a refresh wait (%s)', async (edit) => {
+    vi.useFakeTimers();
+    try {
+      const h = createHarness();
+      const sid = 'companion-refresh-edit';
+      h.sendToAgent.mockRejectedValueOnce(new BotCapabilityRefreshDeferredError());
+      h.coordinator.enqueue(sid, makeItem('waiting', 'original'));
+      await flush();
+
+      const updated = makeItem('waiting', 'edited');
+      if (edit === 'text') h.coordinator.updateText(sid, 'waiting', 'edited');
+      else if (edit === 'content') h.coordinator.updateContent(sid, 'waiting', updated);
+      else h.coordinator.replaceQueuedMessage(sid, 'waiting', updated);
+      h.coordinator.wakeSession(sid, 'unrelated-wake');
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+
+      if (edit === 'text') await vi.runOnlyPendingTimersAsync();
+      else h.coordinator.onBotCapabilityRefreshReady(sid);
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(h.sendToAgent.mock.calls[1][1]).toMatchObject({ content: 'edited' });
+      expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('checks the new queue head when a companion input waiting for refresh moves back', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = createHarness();
+      const sid = 'companion-refresh-reorder';
+      h.sendToAgent.mockRejectedValueOnce(new BotCapabilityRefreshDeferredError());
+      h.coordinator.enqueue(sid, makeItem('first', 'first'));
+      h.coordinator.enqueue(sid, makeItem('second', 'second'));
+      await flush();
+
+      h.coordinator.move(sid, 'first', 2);
+      await flush();
+      expect(h.sendToAgent.mock.calls[1]?.[3].persistUserMessage?.clientId).toBe('second');
+
+      h.coordinator.onBotCapabilityRefreshReady(sid);
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'done');
+      await flush();
+      expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId))
+        .toEqual(['first', 'second', 'first']);
+      expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['refresh ready', 'fallback timer'])('dispatches the original companion queue head once via %s', async (wake) => {
+    vi.useFakeTimers();
+    try {
+      const h = createHarness();
+      const sid = 'companion-refresh';
+      h.sendToAgent.mockRejectedValueOnce(new BotCapabilityRefreshDeferredError());
+      h.coordinator.enqueue(sid, makeItem('original-message', 'queued during refresh'));
+      await flush();
+
+      const waiting = h.coordinator.getProjection(sid);
+      expect(waiting.error).toBeNull();
+      expect(waiting.pendingQueue.map(item => item.clientId)).toEqual(['original-message']);
+      h.coordinator.wakeSession(sid, 'unrelated-wake');
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+
+      if (wake === 'refresh ready') {
+        h.coordinator.onBotCapabilityRefreshReady(sid);
+        h.coordinator.onBotCapabilityRefreshReady(sid);
+        await flush();
+        expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      }
+      await vi.runOnlyPendingTimersAsync();
+      await flush();
+      expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(h.sendToAgent.mock.calls[1][3].persistUserMessage?.clientId).toBe('original-message');
+      expect(h.onDispatchedUserTurn).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['withdraw', 'stop'])('respects %s while a companion input is waiting for refresh', async (action) => {
+    vi.useFakeTimers();
+    try {
+      const h = createHarness();
+      const sid = 'companion-refresh-cancelled';
+      h.sendToAgent.mockRejectedValueOnce(new BotCapabilityRefreshDeferredError());
+      h.coordinator.enqueue(sid, makeItem('waiting', 'can be cancelled'));
+      await flush();
+      if (action === 'withdraw') h.coordinator.remove(sid, 'waiting');
+      else await h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+
+      h.coordinator.onBotCapabilityRefreshReady(sid);
+      await vi.runOnlyPendingTimersAsync();
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+      const projection = h.coordinator.getProjection(sid);
+      expect(projection.pendingQueue.map(item => item.clientId)).toEqual(action === 'withdraw' ? [] : ['waiting']);
+      expect(projection.error).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps waiting after an early fallback and dispatches only after the late refresh', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = createHarness();
+      const sid = 'companion-refresh-late';
+      const error = new BotCapabilityRefreshDeferredError();
+      h.sendToAgent.mockRejectedValueOnce(error).mockRejectedValueOnce(error);
+      h.coordinator.enqueue(sid, makeItem('waiting', 'wait for the actual refresh'));
+      await flush();
+      await vi.runOnlyPendingTimersAsync();
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(h.coordinator.getProjection(sid)).toMatchObject({
+        error: null,
+        recovery: null,
+        pendingQueue: [expect.objectContaining({ clientId: 'waiting' })],
+      });
+
+      await vi.runOnlyPendingTimersAsync();
+      h.coordinator.wakeSession(sid, 'unrelated-wake');
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      h.coordinator.onBotCapabilityRefreshReady(sid);
+      await flush();
+      expect(h.sendToAgent.mock.calls[2][3].persistUserMessage?.clientId).toBe('waiting');
+      expect(h.onDispatchedUserTurn).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // #7316, unit: drive the host timeout after the one fallback is deferred or
+  // hits the busy gate. The neighboring tests inject refresh-ready directly.
+  it.each(['deferred', 'blocked'])('dispatches the original input once after interaction timeout (%s fallback)', async (fallback) => {
+    vi.useFakeTimers();
+    try {
+      const h = createHarness();
+      const sid = 'companion-refresh-interaction-timeout';
+      const requestId = 'permission';
+      const entry: PendingInteractionTimeoutEntry = {
+        sessionId: sid,
+        kind: 'permission',
+        request: { kind: 'permission', requestId, toolName: 'test', input: {} },
+        resolve: vi.fn(),
+        timeoutRemainingMs: 5_000,
+      };
+      let pending: PendingInteractionTimeoutEntry | undefined;
+      const openInteraction = () => {
+        pending = entry;
+        h.setPendingInteraction(true);
+        schedulePendingInteractionTimeout(requestId, entry, {
+          getPending: () => pending,
+          isExecutionPaused: sessionId => h.coordinator.isExecutionPaused(sessionId),
+          clearPending: () => {
+            pending = undefined;
+            h.setPendingInteraction(false);
+            return entry;
+          },
+          dismiss: vi.fn(),
+          publishTimeout: vi.fn(),
+          onInteractionTimedOut: sessionId => h.coordinator.onBotCapabilityRefreshReady(sessionId),
+        });
+      };
+      const error = new BotCapabilityRefreshDeferredError();
+      h.sendToAgent.mockRejectedValueOnce(error);
+      if (fallback === 'deferred') {
+        h.sendToAgent.mockImplementationOnce(async () => {
+          openInteraction();
+          throw error;
+        });
+      }
+
+      h.coordinator.enqueue(sid, makeItem('original', 'send after the interaction settles'));
+      await flush();
+      if (fallback === 'blocked') openInteraction();
+      await vi.advanceTimersByTimeAsync(2_000);
+      const attemptsBeforeTimeout = fallback === 'deferred' ? 2 : 1;
+      expect(h.sendToAgent).toHaveBeenCalledTimes(attemptsBeforeTimeout);
+      expect(h.coordinator.getProjection(sid)).toMatchObject({
+        error: null,
+        pendingQueue: [expect.objectContaining({ clientId: 'original' })],
+      });
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(entry.resolve).toHaveBeenCalledWith({ kind: 'permission', behavior: 'deny', reason: 'timeout' });
+      expect(h.sendToAgent).toHaveBeenCalledTimes(attemptsBeforeTimeout + 1);
+      expect(h.sendToAgent.mock.calls[attemptsBeforeTimeout][3].persistUserMessage?.clientId).toBe('original');
+      expect(h.onDispatchedUserTurn).toHaveBeenCalledTimes(1);
+      expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('uses the ready signal received while a deferred send is unwinding', async () => {
+    const h = createHarness();
+    const sid = 'companion-refresh-during-send';
+    h.sendToAgent.mockImplementationOnce(async () => {
+      h.coordinator.onBotCapabilityRefreshReady(sid);
+      throw new BotCapabilityRefreshDeferredError();
+    });
+    h.coordinator.enqueue(sid, makeItem('waiting', 'refresh already completed'));
+    await vi.waitFor(() => expect(h.onDispatchedUserTurn).toHaveBeenCalledTimes(1));
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+  });
+
+  it('preserves manual queue recovery after a genuine precondition error', async () => {
+    const h = createHarness();
+    const sid = 'companion-refresh-recovery';
+    const error = new Error('[PRECONDITION_FAILED] Task is paused');
+    h.sendToAgent.mockRejectedValueOnce(error);
+    h.coordinator.enqueue(sid, makeItem('failed', 'retained for manual retry'));
+    await flush();
+    h.coordinator.onBotCapabilityRefreshReady(sid);
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(h.coordinator.getProjection(sid)).toMatchObject({
+      error: error.message,
+      recovery: { kind: 'queue-head', clientId: 'failed' },
+      pendingQueue: [expect.objectContaining({ clientId: 'failed' })],
+    });
+  });
+
   it('keeps a drained turn visible until vendor dispatch accepts it', async () => {
     const h = createHarness();
     const sid = 'inspection-pre-dispatch';
@@ -3206,24 +3774,31 @@ describe('AgentInputCoordinator send transaction', () => {
   );
 
   // 测试价值
-  // - 生产入口与可观察结果：真实 AgentInputCoordinator.enqueue → sendToAgent 的发送选项；手动输入才带 reconnectRecovery。
-  // - Bug／规则依据：PR #11751 Codex 审查——本机可信 Pi 命令由 stampTrustedDesktopQueuedOrigin 盖上 desktop 来源，
-  //   原判断 `!item.origin` 把它当成自动输入，分享任务重连撞限时不会换号。
-  // - 现有覆盖缺口：重连换号用例只用无来源输入与定时来源，没有覆盖可信 desktop 来源。
-  // - 最小失败输入：`/pi install npm:example` 经 stampTrustedDesktopQueuedOrigin(…, false) 后以 manualUiSend 入队。
+  // - 生产入口与可观察结果：真实 AgentInputCoordinator.enqueue → sendToAgent 的发送选项；手动输入和 scheduler 都带 reconnectRecovery。
+  // - Bug／规则依据：scheduler 在共享会话 run 被回收后必须沿用 #11751 的 stopped-start recovery，
+  //   否则 runner 会先把逻辑 run 判失败而替代会话随后才执行。
+  // - 现有覆盖缺口：旧矩阵把 scheduler 作为自动来源，未验证它能接住同一次重开凭证。
+  // - 最小失败输入：`/pi install npm:example` 以 scheduler origin 和 manualUiSend 入队。
   // - tier：unit；只用进程内 coordinator 与 fake sendToAgent。
   it.each(['plain', 'trusted-desktop', 'scheduler'] as const)(
-    'arms shared reconnect recovery only for manual UI input (%s)', async source => {
+    'arms shared reconnect recovery for user and scheduler input (%s)', async source => {
       const h = createHarness(), sid = `manual-ui-origin-${source}`;
       const base = makeItem(`manual-${source}`, '/pi install npm:example', {
-        ...(source === 'scheduler' ? { origin: { kind: 'scheduler', scheduleId: 's', scheduleName: 'n' } as const } : {}),
+        ...(source === 'scheduler' ? { origin: { kind: 'scheduler', scheduleId: 's', scheduleName: 'n', runId: 'r' } as const } : {}),
       });
       const item = source === 'trusted-desktop' ? stampTrustedDesktopQueuedOrigin(base, false) : base;
       if (source === 'trusted-desktop') expect(item.origin?.kind).toBe('desktop');
-      h.coordinator.enqueue(sid, item, { manualUiSend: source !== 'scheduler' });
+      h.coordinator.enqueue(sid, item, { manualUiSend: true });
       await flush();
       const sendOpts = h.sendToAgent.mock.calls[0]?.[3];
-      expect(typeof sendOpts?.reconnectRecovery?.isCurrent).toBe(source === 'scheduler' ? 'undefined' : 'function');
+      expect(typeof sendOpts?.reconnectRecovery?.isCurrent).toBe('function');
+      if (source === 'scheduler') {
+        expect(h.coordinator.isSharedReconnectPending(sid, 'r')).toBe(false);
+        h.coordinator.markSharedReconnectPending(sid, item.clientId);
+        expect(h.coordinator.isSharedReconnectPending(sid, 'r')).toBe(true);
+        h.coordinator.clearSharedReconnectPending(sid, item.clientId);
+        expect(h.coordinator.isSharedReconnectPending(sid, 'r')).toBe(false);
+      }
     },
   );
 
@@ -3501,12 +4076,15 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.coordinator.getActiveInputClientId(sid)).toBeNull();
     h.sendToAgent.mockImplementationOnce(async () => {
       expect(h.coordinator.getActiveInputClientId(sid)).toBe('bot-dm:thread:delivery');
+      expect(h.coordinator.getDispatchedInput(sid, ['bot-dm:thread:delivery'])).toBeUndefined();
       h.setRunning(true);
       return sendSuccess();
     });
     h.coordinator.enqueue(sid, makeItem('bot-dm:thread:delivery', 'private message'));
     await flush();
     expect(h.coordinator.getActiveInputClientId(sid)).toBe('bot-dm:thread:delivery');
+    expect(h.coordinator.getDispatchedInput(sid, ['other'])).toBeUndefined();
+    expect(h.coordinator.getDispatchedInput(sid, ['bot-dm:thread:delivery'])).toEqual({ clientId: 'bot-dm:thread:delivery', agentKind: 'claude-code' });
     h.setRunning(false);
     h.coordinator.onTurnEvent(sid, 'done');
     await flush();
@@ -3666,6 +4244,7 @@ describe('AgentInputCoordinator send transaction', () => {
     h.coordinator.remove(sid, 'q-2');
     await flush();
     projection = latestProjection(h.projections);
+    expect(projection.withdrawnQueueClientIds).toContain('q-2');
     expect(projection.credentialSwitchWait?.clientId).toBe('q-1');
     expect(projection.pendingQueue.map((q) => q.clientId)).toEqual(['q-1']);
 
@@ -3677,6 +4256,7 @@ describe('AgentInputCoordinator send transaction', () => {
     await flush();
     projection = latestProjection(h.projections);
     expect(projection.pendingQueue.map((q) => q.clientId)).toEqual(['q-2', 'q-1']);
+    expect(projection.withdrawnQueueClientIds ?? []).not.toContain('q-2');
     expect(projection.credentialSwitchWait?.clientId).toBe('q-2');
 
     // 删除等待中的 q-2:该轮等待随消息一起取消;drain 随后为 q-1 重建自己的等待。
@@ -5240,6 +5820,106 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.sendToAgent).toHaveBeenCalledTimes(1);
   });
 
+  // L343 / unit with SQLite. The real Desktop adapter must update the original
+  // row after releasing the error. The old test only manually cleared the error.
+  it.each(['live', 'changed-owner', 'wrong-turn', 'cleared', 'compact-only'] as const)(
+    'releases the queue after context overflow and only updates the current visible input (%s)',
+    async (mode) => {
+      const h = createHarness();
+      const sid = 'oversized-notice';
+      const old = new Database(':memory:');
+      const next = new Database(':memory:');
+      const initialise = (sqlite: Database.Database) => {
+        sqlite.exec(`
+          CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, cleared_at INTEGER);
+          CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, content TEXT,
+            tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, rewind_at INTEGER, created_at INTEGER);
+          INSERT INTO sessions VALUES ('oversized-notice', 'active', NULL), ('other-task', 'active', NULL);
+          INSERT INTO messages VALUES ('old-row', 'oversized-notice', 'original', 'user', '"first input"',
+            NULL, '{"sourceDevice":{"platform":"ios"}}', NULL, NULL, 100);
+          INSERT INTO messages VALUES ('other-row', 'other-task', 'original', 'user', '"other prompt"',
+            NULL, NULL, NULL, NULL, 100);`);
+        return { drizzle: drizzle(sqlite) } as unknown as DbClient;
+      };
+      const client = initialise(old);
+      const otherClient = initialise(next);
+      setCurrentDbClient(client, 'old');
+      try {
+        const claim = { inputClientId: 'original', instanceId: 'harness-session', generation: 3 };
+        h.setTurnGeneration(claim.generation);
+        h.coordinator.enqueue(sid, makeItem('original', 'first input'));
+        await flush();
+        if (mode === 'compact-only') {
+          await h.coordinator.compact(sid, makeItem('compact', '').createOpts);
+        } else {
+          h.coordinator.enqueue(sid, makeItem('next', 'second'));
+          if (mode === 'live') h.coordinator.enqueue(sid, makeItem('last', 'third'));
+        }
+        await flush();
+        h.setRunning(false);
+        h.coordinator.onTurnEvent(sid, 'error', 'prompt is too long', { reason: 'context-overflow' }, {
+          sessionInstanceId: claim.instanceId, sessionTurnGeneration: claim.generation,
+        });
+        const refreshed = vi.fn();
+        const queuedWrites: Promise<unknown>[] = [];
+        const writes = Promise.withResolvers<void>();
+        const ports: Parameters<typeof desktopContextRecoveryAbortSignal>[0] = {
+          getCoordinator: () => h.coordinator,
+          resetWireNotes: vi.fn(),
+          enqueueDurableWrite: (_label, write) => {
+            expect(h.coordinator.getProjection(sid).recovery).toBeNull();
+            const pending = writes.promise.then(() => write(null));
+            queuedWrites.push(pending);
+            return pending;
+          },
+          broadcastMessageRow: refreshed,
+          isCurrentTurn: () => true,
+          log: mocks.logger,
+        };
+        const claimed = mode === 'wrong-turn' ? { ...claim, generation: 2 } : claim;
+        expect(desktopContextRecoveryAbortSignal(ports, sid, claimed).aborted).toBe(true);
+        // The notice writer can wait even while the next input reaches the provider.
+        h.setTurnGeneration(claim.generation + 1);
+        await flush();
+        const sent = () => h.sendToAgent.mock.calls.map(([, message]) =>
+          typeof message === 'string' ? message : message.content);
+        expect(sent()).toEqual(['first input', mode === 'compact-only' ? '/compact' : 'second']);
+        if (mode === 'live') {
+          h.setRunning(false);
+          h.coordinator.onTurnEvent(sid, 'done', undefined, undefined, {
+            sessionInstanceId: claim.instanceId, sessionTurnGeneration: claim.generation + 1,
+          });
+          await flush();
+          expect(sent()).toEqual(['first input', 'second', 'third']);
+        }
+        if (mode === 'changed-owner') setCurrentDbClient(otherClient, 'replacement');
+        if (mode === 'cleared') old.exec("UPDATE sessions SET cleared_at = 100 WHERE id = 'oversized-notice'");
+        writes.resolve();
+        await Promise.all(queuedWrites);
+        const read = (db: Database.Database) => db.prepare(
+          "SELECT id, json_extract(agent_meta, '$.inputNotice') AS notice FROM messages ORDER BY id",
+        ).all();
+        expect(read(old)).toEqual([
+          { id: 'old-row', notice: mode === 'live' ? 'oversized-input-skipped' : null },
+          { id: 'other-row', notice: null },
+        ]);
+        expect(read(next)).toEqual([{ id: 'old-row', notice: null }, { id: 'other-row', notice: null }]);
+        if (mode === 'live') {
+          expect(refreshed).toHaveBeenCalledExactlyOnceWith(sid, expect.objectContaining({
+            clientId: 'original',
+            agentMeta: { sourceDevice: { platform: 'ios' }, inputNotice: 'oversized-input-skipped' },
+          }), null, { localWindowsOnly: true });
+        } else {
+          expect(refreshed).not.toHaveBeenCalled();
+        }
+      } finally {
+        clearCurrentDbClient();
+        old.close();
+        next.close();
+      }
+    },
+  );
+
   it('lets already queued input take over when oversized recovery clears the old error', async () => {
     const h = createHarness();
     const sid = 'oversized-recovery-queued-takeover';
@@ -6193,6 +6873,51 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.coordinator.getActiveInputClientId(sid)).toBe('retry-rebuild');
   });
 
+  // 回归测试：deferred runtime-refresh（closeAfterCurrentTurn）在下一条排队消息尚处
+  // pre-send 准备期（getSdkSessionId 未返回、sendStarted=false）时完成关闭，不得把新输入误判为
+  // 「Session closed before dispatch completed」。最小失败输入：getSdkSessionId 挂起期间收到
+  // onSessionClosed(sid, { preserveInputBoundary: true, wakeQueuedInput: true })。tier: unit。
+  it('keeps an in-flight pre-send drain alive when a runtime-refresh close finishes before sendToAgent starts', async () => {
+    const sdkIdGate = deferred<string | undefined>();
+    const h = createHarness();
+    h.getSdkSessionId.mockImplementationOnce(() => sdkIdGate.promise);
+    const sid = 'runtime-refresh-before-send-started';
+    h.coordinator.enqueue(sid, makeItem('queued-after-refresh', 'continue work'));
+    await flush();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+
+    h.coordinator.onSessionClosed(sid, { preserveInputBoundary: true, wakeQueuedInput: true });
+    expect(h.coordinator.getProjection(sid).error).toBeNull();
+    expect(h.coordinator.getProjection(sid).recovery).toBeNull();
+
+    sdkIdGate.resolve('sdk-session-1');
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(h.coordinator.getActiveInputClientId(sid)).toBe('queued-after-refresh');
+    expect(h.coordinator.getProjection(sid).error).toBeNull();
+  });
+
+  // 回归测试：deferred runtime-refresh 在 turn-done 的 queueMicrotask 尚未执行前就完成关闭，
+  // onSessionClosed 取消了原微任务后仍须通过 wakeQueuedInput 重新唤醒队列。tier: unit。
+  it('re-drains queued input when a runtime-refresh close completes before turn-done microtask runs', async () => {
+    const h = createHarness();
+    const sid = 'runtime-refresh-before-turn-done-microtask';
+    h.coordinator.enqueue(sid, makeItem('turn-1', 'first'));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+
+    h.coordinator.enqueue(sid, makeItem('turn-2', 'second'));
+    h.setRunning(false);
+    // 同一个 tick 内：turn-done 刚排入 microtask，紧接着 deferred close 同步收尾。
+    h.coordinator.onTurnEvent(sid, 'done');
+    h.coordinator.onSessionClosed(sid, { preserveInputBoundary: true, wakeQueuedInput: true });
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.coordinator.getActiveInputClientId(sid)).toBe('turn-2');
+    expect(h.coordinator.getProjection(sid).error).toBeNull();
+  });
+
   it('preserveInputBoundary keeps the signal alive but still settles an already-reserved turn (#1930)', async () => {
     const h = createHarness();
     const sid = 'session-close-preserve-input-boundary';
@@ -6366,6 +7091,92 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(dispatched).toEqual(['following']);
   });
 
+  it.each([true, false])('waits for the account device before sending the original queue head (cancel=%s)', async cancel => {
+    const harness = createHarness();
+    const sessionId = 'remote-admission';
+    harness.sendToAgent.mockRejectedValueOnce(new RemoteAccountReadUnavailable('peer-a', new Error('timeout')));
+    harness.coordinator.enqueue(sessionId, makeItem('input-a', 'original'), { manualUiSend: true });
+    await flush();
+    expect(latestProjection(harness.projections)).toMatchObject({
+      error: null, pendingQueue: [{ clientId: 'input-a', waitingForRemoteAccount: true }],
+    });
+    harness.coordinator.enqueue(sessionId, makeItem('input-b', 'next'), { manualUiSend: true });
+    await flush();
+    expect(latestProjection(harness.projections)).toMatchObject({
+      error: null, pendingQueue: [
+        { clientId: 'input-a', waitingForRemoteAccount: true },
+        { clientId: 'input-b' },
+      ],
+    });
+    expect(harness.onDiscardedQueuedMessage).not.toHaveBeenCalled();
+    harness.coordinator.onRemoteAccountDeviceReady('peer-b');
+    await flush();
+    expect(harness.sendToAgent).toHaveBeenCalledTimes(1);
+    if (cancel) harness.coordinator.remove(sessionId, 'input-a');
+    harness.coordinator.onRemoteAccountDeviceReady('peer-a');
+    harness.coordinator.onRemoteAccountDeviceReady('peer-a');
+    await flush();
+    expect(harness.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(mocks.createMessage).toHaveBeenCalledTimes(1);
+    expect(mocks.createMessage).toHaveBeenNthCalledWith(
+      1, sessionId, expect.objectContaining({ clientId: cancel ? 'input-b' : 'input-a' }), expect.anything(),
+    );
+    if (!cancel) {
+      harness.setRunning(false);
+      harness.coordinator.onTurnEvent(sessionId, 'done');
+      await flush();
+      expect(mocks.createMessage).toHaveBeenCalledTimes(2);
+      expect(mocks.createMessage).toHaveBeenNthCalledWith(
+        2, sessionId, expect.objectContaining({ clientId: 'input-b' }), expect.anything(),
+      );
+    }
+  });
+
+  it('releases the old wait when a priority input takes the queue head', async () => {
+    const harness = createHarness();
+    const sessionId = 'remote-admission';
+    harness.sendToAgent.mockRejectedValueOnce(new RemoteAccountReadUnavailable('peer-a', new Error('timeout')));
+    harness.coordinator.enqueue(sessionId, makeItem('input-a', 'original'), { manualUiSend: true });
+    await flush();
+    harness.coordinator.reserveNextInput(sessionId, makeItem('priority', 'priority'));
+    await flush();
+    expect(latestProjection(harness.projections).pendingQueue.map(item => item.clientId)).toEqual(['input-a']);
+    expect(harness.onDiscardedQueuedMessage).not.toHaveBeenCalled();
+    harness.setRunning(false);
+    harness.coordinator.onTurnEvent(sessionId, 'done');
+    await flush();
+    expect(mocks.createMessage).toHaveBeenNthCalledWith(
+      1, sessionId, expect.objectContaining({ clientId: 'priority' }), expect.anything(),
+    );
+    expect(mocks.createMessage).toHaveBeenNthCalledWith(
+      2, sessionId, expect.objectContaining({ clientId: 'input-a' }), expect.anything(),
+    );
+  });
+
+  it('rechecks only once without a device event and never dispatches a cancelled wait', async () => {
+    vi.useFakeTimers();
+    try {
+      const harness = createHarness();
+      const sessionId = 'remote-admission';
+      const unavailable = new RemoteAccountReadUnavailable('peer-a', new Error('timeout'));
+      harness.sendToAgent.mockRejectedValue(unavailable);
+      harness.coordinator.enqueue(sessionId, makeItem('input-a', 'original'), { manualUiSend: true });
+      await flush();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(harness.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(latestProjection(harness.projections)).toMatchObject({
+        error: null, pendingQueue: [{ clientId: 'input-a', waitingForRemoteAccount: true }],
+      });
+      harness.coordinator.remove(sessionId, 'input-a');
+      harness.coordinator.onRemoteAccountDeviceReady('peer-a');
+      await flush();
+      expect(harness.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(mocks.createMessage).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('rolls back every pre-accept send failure to the queue head and retries by typed recovery', async () => {
     const h = createHarness();
     const sid = 'send-rollback';
@@ -6491,6 +7302,100 @@ describe('AgentInputCoordinator send transaction', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  // #12531 / unit with SQLite: the existing live failure test never reloads the
+  // queue. Inject a lazy-create refusal and reopen through queue restoration.
+  it.each(['unchanged', 'route changed', 'head replaced', 'head reordered', 'ordinary queue'] as const)(
+    'reopens a persisted queue with the appropriate refusal hint (%s)', async scenario => {
+      const sid = 'remote-route-refusal';
+      const reason = '[REMOTE_COMPAT_MODE_UNSUPPORTED]';
+      const sqlite = new Database(':memory:');
+      sqlite.exec('CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER)');
+      setCurrentDbClient({ drizzle: drizzle(sqlite) } as unknown as DbClient, 'queue-refusal-test');
+      try {
+        const live = createHarness();
+        live.persistQueueSnapshot.mockImplementation(saveAgentInputQueueSnapshot);
+        live.setLoadQueueSnapshot(loadAgentInputQueueSnapshot);
+        await live.coordinator.ensureQueueRestored(sid);
+        if (scenario === 'ordinary queue' || scenario === 'head reordered') live.setRunning(true);
+        if (scenario !== 'ordinary queue') {
+          live.sendToAgent.mockResolvedValueOnce(hostSendFailure('LAZY_CREATE_FAILED', `${reason} private provider details`));
+        }
+        const item = makeItem('original', 'first');
+        if (scenario === 'ordinary queue') Object.assign(item, { dispatchRefusal: reason.slice(1, -1) });
+        live.coordinator.enqueue(sid, item);
+        if (scenario === 'head reordered') {
+          live.coordinator.enqueue(sid, makeItem('later', 'second'));
+          live.setRunning(false);
+          live.coordinator.onTurnEvent(sid, 'done');
+        }
+        await flush();
+        if (scenario !== 'ordinary queue') {
+          expect(live.coordinator.getProjection(sid).error).toContain(reason);
+          expect(live.sendToAgent).toHaveBeenCalledOnce();
+        }
+        if (scenario === 'route changed') {
+          live.coordinator.refreshQueuedRoute(sid, { model: 'new-model', providerId: 'new-provider' });
+        }
+        if (scenario === 'head replaced') {
+          live.setRunning(true);
+          live.coordinator.enqueue(sid, makeItem('later', 'second'));
+        }
+        if (scenario === 'head reordered') live.coordinator.move(sid, 'later', 0);
+        live.coordinator.onSessionClosed(sid);
+        await awaitAgentInputQueueSnapshotPersistence(sid);
+        const payload = sqlite.prepare('SELECT payload FROM agent_input_queue_snapshots WHERE session_id = ?')
+          .pluck().get(sid);
+        expect(payload).not.toContain('private provider details');
+        if (scenario === 'ordinary queue') expect(payload).not.toContain('dispatchRefusal');
+
+        const reopened = createHarness();
+        reopened.setLoadQueueSnapshot(loadAgentInputQueueSnapshot);
+        await reopened.coordinator.ensureQueueRestored(sid);
+        const projection = reopened.coordinator.getProjection(sid);
+        const expectedIds = scenario === 'head reordered' ? ['later', 'original']
+          : scenario === 'head replaced' ? ['later'] : ['original'];
+        expect(projection.pendingQueue.map(item => item.clientId)).toEqual(expectedIds);
+        expect(projection.queuePaused).toBe(true);
+        expect(reopened.sendToAgent).not.toHaveBeenCalled();
+        expect(mocks.createMessage).not.toHaveBeenCalled();
+        expect(projection.error).toBe(scenario === 'unchanged' ? reason : null);
+        expect(projection.recovery).toBeNull();
+        expect(projection.errorRetryText).toBeNull();
+        if (scenario === 'route changed') {
+          reopened.coordinator.resume(sid);
+          await flush();
+          expect(reopened.sendToAgent).toHaveBeenCalledOnce();
+          expect(reopened.sendToAgent.mock.calls[0][2]).toMatchObject({
+            model: 'new-model', providerId: 'new-provider',
+          });
+          expect(reopened.sendToAgent.mock.calls[0][3].persistUserMessage?.clientId).toBe('original');
+        }
+      } finally {
+        clearCurrentDbClient();
+        sqlite.close();
+      }
+    },
+  );
+
+  // #13817, unit: an execution host rejects the first of two queued assignments before persistence.
+  // A repeated retry must consume the original once and leave the following assignment in order.
+  it('retries the failed subscription queue head once before the next assignment', async () => {
+    const h = createHarness();
+    const sid = 'remote-worker';
+    h.sendToAgent.mockResolvedValueOnce(hostSendFailure('LAZY_CREATE_FAILED', '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]'));
+    h.coordinator.enqueue(sid, makeItem('first', 'first assignment'));
+    h.coordinator.enqueue(sid, makeItem('second', 'second assignment'));
+    await flush();
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['first', 'second']);
+    await Promise.all([h.coordinator.retryLastError(sid, 'first'), h.coordinator.retryLastError(sid, 'first')]);
+    await flush();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    expect(h.onDispatchedUserTurn.mock.calls.map(([, item]) => item.clientId)).toEqual(['first', 'second']);
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
   });
 
   it.each(['WORKDIR_MISSING', 'LAZY_CREATE_FAILED'] as const)('keeps %s recoverable without leaving an active turn', async code => {
@@ -6696,6 +7601,93 @@ describe('AgentInputCoordinator send transaction', () => {
     await flush();
     expect(h.sendToAgent).toHaveBeenCalledTimes(2);
     expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: 'second' });
+  });
+
+  // Regression: after user-message persistence, beforeDispatchUserTurn / onAcceptedQueuedMessage
+  // still run before vendor handle.send() (`dispatchLifecycle === 'awaiting-dispatch-hooks'`).
+  // A stray done or terminal error landing in this window must NOT wipe activeTurn and cancel
+  // the pending dispatch, while a legitimate fast done after onPersisted ('sending') still settles.
+  it.each(['done', 'error'] as const)(
+    'ignores a stray %s while a persisted turn awaits pre-dispatch hooks',
+    async (strayType) => {
+      const h = createHarness();
+      const sid = `send-stray-${strayType}-awaiting-hooks`;
+      const beforeDispatchGate = deferred<void>();
+      const scheduled = makeItem('sched-1', 'scheduled heartbeat', {
+        origin: {
+          kind: 'scheduler',
+          scheduleId: 'sched-id-1',
+          scheduleName: 'scheduled-check',
+          runId: 'run-id-1',
+        },
+      });
+      const followUp = makeItem('q-2', 'follow-up');
+      h.beforeDispatchUserTurn.mockImplementationOnce(() => beforeDispatchGate.promise);
+
+      h.coordinator.enqueue(sid, scheduled);
+      await flush();
+
+      expect(mocks.createMessage).toHaveBeenCalledTimes(1);
+      expect(h.beforeDispatchUserTurn).toHaveBeenCalledTimes(1);
+      expect(h.onAcceptedQueuedMessage).not.toHaveBeenCalled();
+
+      if (strayType === 'done') {
+        h.coordinator.onTurnEvent(sid, 'done');
+      } else {
+        h.coordinator.onTurnEvent(sid, 'error', 'stray startup error');
+      }
+      await flush();
+
+      expect(h.coordinator.getProjection(sid).error).toBeNull();
+      expect(h.coordinator.getProjection(sid).recovery).toBeNull();
+
+      beforeDispatchGate.resolve();
+      await flush();
+
+      expect(h.onAcceptedQueuedMessage).toHaveBeenCalledTimes(1);
+      expect(h.onAcceptedQueuedMessage).toHaveBeenCalledWith(
+        sid,
+        expect.objectContaining({ clientId: 'sched-1' }),
+      );
+      expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+
+      // activeTurn must remain owned until the real turn finishes.
+      h.coordinator.enqueue(sid, followUp);
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'done');
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: 'follow-up' });
+    },
+  );
+
+  it('still settles a fast done emitted during vendor handle.send after dispatch hooks finish', async () => {
+    const h = createHarness();
+    const sid = 'send-fast-done-during-vendor-send';
+    const first = makeItem('q-1', 'fast turn');
+    const second = makeItem('q-2', 'queued next');
+    const vendorGate = deferred<void>();
+    h.sendToAgent.mockImplementationOnce(async (sessionId, _message, _createOpts, sendOpts) => {
+      await persistQueuedUserMessage(sessionId, sendOpts);
+      // onPersisted has returned -> dispatchLifecycle is now 'sending' (inside vendor send).
+      h.coordinator.onTurnEvent(sessionId, 'done');
+      await vendorGate.promise;
+      return sendSuccess();
+    });
+
+    h.coordinator.enqueue(sid, first);
+    await flush();
+    expect(h.onAcceptedQueuedMessage).toHaveBeenCalledTimes(1);
+
+    h.coordinator.enqueue(sid, second);
+    vendorGate.resolve();
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: 'queued next' });
   });
 
   it('drains FIFO only after the accepted turn reaches a done boundary', async () => {
@@ -7084,7 +8076,7 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(projection.errorRetryText).toBe('first');
   });
 
-  it('keeps a persisted ordinary send recoverable when maker-core dispatch is cancelled', async () => {
+  it.each(['cancelled', 'history-frame-too-large'])('keeps a persisted ordinary send recoverable after %s', async failure => {
     const h = createHarness();
     const sid = 'send-persisted-dispatch-failure';
     const first = makeItem('q-1', 'first');
@@ -7096,7 +8088,10 @@ describe('AgentInputCoordinator send transaction', () => {
       await persistQueuedUserMessage(sessionId, sendOpts);
       persisted.resolve();
       await sendSettled.promise;
-      return sessionDispatchFailure('SEND/send-persisted-dispatch-failure/send');
+      return failure === 'cancelled' ? sessionDispatchFailure('SEND/send-persisted-dispatch-failure/send')
+        : toDesktopSessionDispatchOutcome({
+          accepted: false, reason: 'provider-rejected-before-dispatch', diagnostic: 'pi-retry-history-frame-too-large',
+        }, { source: 'maker-ipc', context: sid });
     });
 
     h.coordinator.enqueue(sid, first);
@@ -7109,7 +8104,12 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(mocks.createMessage).toHaveBeenCalledTimes(1);
     expect(h.sendToAgent).toHaveBeenCalledTimes(1);
     expect(projection.pendingQueue.map((q) => q.clientId)).toEqual(['q-2']);
-    expect(projection.error).toContain('cancelled-before-dispatch');
+    if (failure === 'cancelled') expect(projection.error).toContain('cancelled-before-dispatch');
+    else {
+      expect(projection.error).toContain('not sent');
+      expect(projection.error).toContain('16 MiB');
+      expect(projection.error).not.toContain(sid);
+    }
     expect(projection.recovery).toEqual({ kind: 'active-turn', item: first });
     expect(projection.errorRetryText).toBe('first');
     expect(h.onUndispatchedUserTurn).toHaveBeenCalledWith(
@@ -8237,6 +9237,44 @@ describe('AgentInputCoordinator stop and drain boundaries', () => {
 });
 
 describe('AgentInputCoordinator steer transaction', () => {
+  // 插件引擎的 Agent 不支持同轮插话（docs/dev-rules/protocol-compatibility/plugin-harnesses.md「插话」）。
+  // 缺口：此前插话直达 steerToAgent，被 UNSUPPORTED_CAPABILITY 拒绝后成了报错横幅。
+  // 最小失败输入：运行中、不支持插话的会话，把排队第二条插话；控制面严格插话一条。
+  it('sends a steer after this turn, without an error, when the engine cannot take same-turn input', async () => {
+    const h = createHarness({ supportsSameTurnSteer: () => false });
+    const sid = 'steer-unsupported-engine';
+    h.setRunning(true);
+    h.coordinator.enqueue(sid, makeItem('q-1', 'first'));
+    h.coordinator.enqueue(sid, makeItem('q-2', 'second'));
+    const queued = h.coordinator.getProjection(sid).pendingQueue[1]!;
+
+    await expect(h.coordinator.steer(sid, queued, { removeFromQueue: true })).resolves.toBe(true);
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    const projection = latestProjection(h.projections);
+    expect(projection.steerUnsupported).toBe(true);
+    expect(projection.error).toBeNull();
+    expect(projection.pendingQueue.map((item) => item.clientId)).toEqual(['q-2', 'q-1']);
+
+    await expect(h.coordinator.steer(sid, makeItem('q-3', 'urgent'), { fallbackToTurn: false })).resolves.toBe(false);
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(latestProjection(h.projections).pendingQueue.map((item) => item.clientId)).toEqual(['q-2', 'q-1']);
+  });
+
+  it('re-emits steerUnsupported immediately via refreshProjection when capability is revoked mid-session', () => {
+    let supported = true;
+    const h = createHarness({ supportsSameTurnSteer: () => supported });
+    const sid = 'steer-revoked-mid-session';
+    h.setRunning(true);
+    h.coordinator.enqueue(sid, makeItem('q-1', 'queued'));
+    expect(latestProjection(h.projections).steerUnsupported).toBeUndefined();
+
+    h.emitProjection.mockClear();
+    supported = false;
+    h.coordinator.refreshProjection(sid);
+    expect(h.emitProjection).toHaveBeenCalledTimes(1);
+    expect(latestProjection(h.projections).steerUnsupported).toBe(true);
+  });
+
   it.each(['restore', 'screening', 'references', 'valid'] as const)('runs the host steer authority guard after %s', async boundary => {
     const h = createHarness();
     const sid = 'group-steer-guard';
@@ -8585,6 +9623,129 @@ describe('AgentInputCoordinator steer transaction', () => {
     expect(projection.pendingQueue).toEqual([]);
     expect(projection.error).toBeNull();
     expect(projection.recovery).toBeNull();
+  });
+
+  // #12479: a message queued from another task is steered into the reply this task is
+  // already producing; by then its task-action authority can be gone. The receiving task
+  // is still running and will finish its own answer, so the refusal belongs to that one
+  // message: settle it as not delivered instead of reporting the running turn as failed
+  // (「回复未完成」) and leaving the row queued with no delivery result.
+  it('settles a revoked queued steer as its own non-delivery instead of failing the running turn', async () => {
+    const h = createHarness();
+    const sid = 'queued-steer-task-action-revoked';
+    const first = makeItem('q-1', 'first');
+    const report = makeItem('q-2', 'Report ready');
+    bindTaskActionInput(sid, report, async () => { throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED'); });
+    h.steerToAgent.mockImplementationOnce(async (_id, _message, sendOpts) => {
+      // The delivery guard is judged by maker-core right before the provider sees it; its
+      // rejection then reaches this coordinator wrapping the host code, so the code is not
+      // readable from the error text any more.
+      try {
+        await sendOpts?.[MCP_APP_MESSAGE_GUARD]?.();
+      } catch {
+        throw new Error('[INTERNAL] TASK_ACTION_AUTHORIZATION_EXPIRED');
+      }
+    });
+
+    h.coordinator.enqueue(sid, first);
+    await flush();
+    h.coordinator.enqueue(sid, report);
+    await flush();
+    expect(h.coordinator.getProjection(sid).pendingQueue.map((item) => item.clientId)).toEqual(['q-2']);
+
+    // `false` = this message was not delivered; the row is settled, not retried.
+    await expect(h.coordinator.steer(sid, h.coordinator.getProjection(sid).pendingQueue[0]!, { removeFromQueue: true }))
+      .resolves.toBe(false);
+    await flush();
+
+    const projection = h.coordinator.getProjection(sid);
+    expect(projection.error).toBeNull();
+    expect(projection.recovery).toBeNull();
+    expect(projection.pendingQueue).toEqual([]);
+    expect(h.onRejectedUserTurn).toHaveBeenCalledWith(sid, expect.objectContaining({ clientId: 'q-2' }));
+    expect(h.onDiscardedQueuedMessage).toHaveBeenCalledWith(sid, expect.objectContaining({ clientId: 'q-2' }));
+    expect(h.coordinator.getActiveInputClientIds(sid)).not.toContain('q-2');
+  });
+
+  // Codex review on #12713: the turn can end while the delivery guard is still pending. That
+  // completion is deferred while the queue is non-empty, so settling the last row must report
+  // the emptied queue; an empty drain returns early and never replays it.
+  it('reports the emptied queue when a late revocation removes the last row', async () => {
+    const h = createHarness();
+    const sid = 'queued-steer-revocation-empties-queue';
+    const first = makeItem('q-1', 'first');
+    const report = makeItem('q-2', 'Report ready');
+    bindTaskActionInput(sid, report, async () => { throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED'); });
+    const steerGate = deferred<void>();
+    h.steerToAgent.mockImplementationOnce(async (_id, _message, sendOpts) => {
+      let hostCode = 'TASK_ACTION_AUTHORIZATION_EXPIRED';
+      try {
+        await sendOpts?.[MCP_APP_MESSAGE_GUARD]?.();
+      } catch (error) {
+        hostCode = error instanceof Error ? error.message : hostCode;
+      }
+      await steerGate.promise;
+      throw new Error(`[INTERNAL] ${hostCode}`);
+    });
+
+    h.coordinator.enqueue(sid, first);
+    await flush();
+    h.coordinator.enqueue(sid, report);
+    await flush();
+
+    const steering = h.coordinator.steer(sid, h.coordinator.getProjection(sid).pendingQueue[0]!, { removeFromQueue: true });
+    await flush();
+    // The running turn finishes while the delivery guard has not returned yet.
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    h.onQueueEmptied.mockClear();
+    steerGate.resolve();
+    await expect(steering).resolves.toBe(false);
+    await flush();
+
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    expect(h.onQueueEmptied).toHaveBeenCalledWith(sid);
+  });
+
+  // Greptile/Codex review on #12713: Stop clears the steer marker and keeps the row for the
+  // user. A revocation that arrives after that must not settle (or delete) the row again.
+  it('keeps a stopped queued message when its steer revocation arrives late', async () => {
+    const h = createHarness();
+    const sid = 'queued-steer-revocation-after-stop';
+    const first = makeItem('q-1', 'first');
+    const report = makeItem('q-2', 'Report ready');
+    bindTaskActionInput(sid, report, async () => { throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED'); });
+    const steerGate = deferred<void>();
+    h.steerToAgent.mockImplementationOnce(async (_id, _message, sendOpts) => {
+      // The guard already judged this row before Stop; its rejection only surfaces after it.
+      let hostCode = 'TASK_ACTION_AUTHORIZATION_EXPIRED';
+      try {
+        await sendOpts?.[MCP_APP_MESSAGE_GUARD]?.();
+      } catch (error) {
+        hostCode = error instanceof Error ? error.message : hostCode;
+      }
+      await steerGate.promise;
+      throw new Error(`[INTERNAL] ${hostCode}`);
+    });
+
+    h.coordinator.enqueue(sid, first);
+    await flush();
+    h.coordinator.enqueue(sid, report);
+    await flush();
+
+    const steering = h.coordinator.steer(sid, h.coordinator.getProjection(sid).pendingQueue[0]!, { removeFromQueue: true });
+    await flush();
+    h.coordinator.stop(sid, { keepQueue: true });
+    h.onRejectedUserTurn.mockClear();
+    h.onDiscardedQueuedMessage.mockClear();
+    steerGate.resolve();
+    await expect(steering).resolves.toBe(false);
+    await flush();
+
+    expect(h.coordinator.getProjection(sid).pendingQueue.map((item) => item.clientId)).toEqual(['q-2']);
+    expect(h.onRejectedUserTurn).not.toHaveBeenCalled();
+    expect(h.onDiscardedQueuedMessage).not.toHaveBeenCalled();
   });
 
   it('preserves a capability-rejected steer when the original active turn errors concurrently', async () => {
@@ -9297,6 +10458,7 @@ describe('AgentInputCoordinator steer transaction', () => {
     await flush();
 
     let projection = latestProjection(h.projections);
+    expect(h.coordinator.getProjection(sid).queueSnapshot?.pendingSteerClientIds).toContain(second.clientId);
     expect(projection.error).toBe('agent failed before persist');
     expect(projection.recovery).toBeNull();
     expect(projection.errorRetryText).toBeNull();
@@ -9801,6 +10963,52 @@ describe('AgentInputCoordinator steer transaction', () => {
         type: 'user',
         content: 'queued-after-idle',
       });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // 生产入口：AgentInputCoordinator drain。可观察结果：下一条排队消息被送出，且没有错误或恢复入口。
+  // 依据：一轮正常结束但没有助手正文、没有错误行时，权威 idle 会放开 tracker，leftover 仍占 dispatch-boundary-busy。
+  // 缺口：已有用例只在 done 代际匹配时放行，tracker 已空闲的后一代 done 则拒绝；tracker 仍闩着的空成功没有覆盖。
+  // 最小失败输入：已派发 leftover 绑定 generation 0，observed done 为 generation 2，live 空闲且 tracker 仍忙。tier：unit。
+  it('drains the next message when a latched turn ends with no assistant body and no error', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = createHarness();
+      const sid = 'drain-empty-success-latched-tracker';
+      h.coordinator.enqueue(sid, makeItem('q-1', 'first'));
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+
+      // 产品 done 落在另一代：没有助手正文、没有错误行，coordinator 收不到
+      // 属于 leftover 的 done。tracker 仍闩着，live session 已经空闲。
+      h.setLiveRunning(false);
+      h.setLiveSessionPresent(true);
+      h.setRunning(true);
+      h.setObservedCurrentTurnTerminal({ kind: 'done', generation: 2 });
+      h.reconcileTurnIdle.mockImplementation(() => {
+        h.setRunning(false);
+        return true;
+      });
+      h.coordinator.enqueue(sid, makeItem('q-2', 'queued-after-empty-success'));
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(250);
+      await flush();
+
+      expect(h.reconcileTurnIdle).toHaveBeenCalledWith(sid);
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({
+        type: 'user',
+        content: 'queued-after-empty-success',
+      });
+      const projection = latestProjection(h.projections);
+      expect(projection.error).toBeNull();
+      expect(projection.recovery).toBeNull();
+      expect(projection.queuePaused).toBe(false);
+      expect(projection.pendingQueue).toEqual([]);
     } finally {
       vi.useRealTimers();
     }
@@ -14006,8 +15214,10 @@ describe('AgentInputCoordinator replaceQueuedMessage(Orca lead 排队消息修�
 // Only bootstrap/native execution and route application are injected. Existing
 // turn-error tests never enter the cold, unpersisted queue-head failure boundary.
 describe('Bot subscription startup admission', () => {
-  function startupHarness(bot = true, opaque = false, rehydrate = false, quota = false) {
+  function startupHarness(bot = true, opaque = false, rehydrate = false, quota = false,
+    routed?: { failure: string; failingSources?: number }) {
     const scheduledQuotaInputs = new WeakSet<object>();
+    const modelGroupOpts = new WeakSet<object>();
     const h = createHarness({ isScheduledQuotaInput: item => scheduledQuotaInputs.has(item.createOpts) });
     const attemptCurrent = vi.spyOn(h.coordinator, 'isAutoResumeAttemptCurrent');
     const sid = 'startup-admission';
@@ -14026,9 +15236,12 @@ describe('Bot subscription startup admission', () => {
         return { accepted: true as const };
       }),
     };
-    const failure = new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset\nresetAtMs=9000000');
+    const failure = new Error(routed?.failure ?? '[SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset\nresetAtMs=9000000');
+    let routedStarts = 0;
     const bootstrap = vi.fn(async () => {
-      if (!backup) throw opaque ? failure : new AgentStartupStoppedError(failure);
+      // A routed task fails on each of its first `failingSources` sources, then starts on the next.
+      if (routed && (routedStarts += 1) <= (routed.failingSources ?? 1)) throw failure;
+      if (!routed && !backup) throw opaque ? failure : new AgentStartupStoppedError(failure);
       return { session, didInjectOrcaInstructions: false, didInjectProjectContext: false };
     });
     const transaction = createMakerSendTransaction({
@@ -14074,6 +15287,9 @@ describe('Bot subscription startup admission', () => {
         autoRetryLastError: (id, token) => h.coordinator.autoRetryLastError(id, token),
       }, interruptedTurnAutoResumeGuard: guard, autoResumeBookkeeping: book,
       botFallbackInputs, scheduledQuotaInputs, saveTurnStartedAtForDeferred: vi.fn(), beginSchedulerAutoResume: vi.fn(),
+      modelGroupInputs: {
+        get: opts => modelGroupOpts.has(opts) ? 'enabled' : undefined, isInterruptedTurnAutoResumeEnabled: () => true,
+      },
       getStableSessionForTurnBoundary: () => null,
       pendingContinuationOnlyAutoResumeRebuilds: new Map<Session, number>(),
       maybeApplySessionRuntimeFallback: fallback, pendingSessionRuntimeFallbackRebuilds: new Set<Session>(),
@@ -14087,6 +15303,7 @@ describe('Bot subscription startup admission', () => {
       agentKind: 'claude-code', model: 'claude-opus-5-5', workingDir: '/repo', planMode: true,
     } });
     if (bot) botFallbackInputs.add(item.createOpts);
+    if (routed) modelGroupOpts.add(item.createOpts);
     if (quota) {
       item.origin = { kind: 'scheduler', scheduleId: 'daily', scheduleName: 'Daily', runId: 'daily-run' };
       scheduledQuotaInputs.add(item.createOpts);
@@ -14160,7 +15377,7 @@ describe('Bot subscription startup admission', () => {
       expect(h.attemptCurrent).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(30_000);
       await flush();
-      expect(h.fallback).toHaveBeenCalledWith(h.sid, 1, expect.any(Number), true, expect.any(Function));
+      expect(h.fallback).toHaveBeenCalledWith(h.sid, 1, expect.any(Number), true, expect.any(Function), undefined, 'bot-subscription-startup-admission');
       expect(h.attemptCurrent).toHaveBeenCalledWith(h.sid, 1);
       expect(h.session.send).toHaveBeenCalledOnce();
       expect(h.onUserMessagePersisted).toHaveBeenCalledOnce();
@@ -14168,6 +15385,60 @@ describe('Bot subscription startup admission', () => {
       expect(h.sendToAgent.mock.calls[1][3].persistUserMessage).toMatchObject({ clientId: 'original' });
       expect(h.sendToAgent.mock.calls[1][2]).toMatchObject({ planMode: true });
       expect(h.sendToAgent.mock.calls[1][1]).toMatchObject({ content: 'original task' });
+      expect(h.coordinator.getProjection(h.sid)).toMatchObject({ error: null, pendingQueue: [] });
+    } finally { vi.useRealTimers(); }
+  });
+
+  // model-groups.md §4.4, unit (2026-11-29 user report): a routed task whose source was refused at startup because
+  // its subscription account must sign in again stayed on the error and never switched. The startup failure reached
+  // the route as the host code LAZY_CREATE_FAILED / REHYDRATE_FAILED, which the route took for a local failure.
+  // Real transaction + coordinator + hooks + guard; only bootstrap and route application are injected.
+  it.each([false, true])('switches a routed task to the next source when its account must sign in again at startup (rehydrate=%s)', async rehydrate => {
+    vi.useFakeTimers();
+    try {
+      const h = startupHarness(false, true, rehydrate, false,
+        { failure: '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The plugin engine account requires login' });
+      h.coordinator.enqueue(h.sid, h.item);
+      await flush();
+      await h.sendToAgent.mock.results[0].value;
+      await flush();
+      await expect(h.sendToAgent.mock.results[0].value).resolves.toMatchObject({
+        code: rehydrate ? 'REHYDRATE_FAILED' : 'LAZY_CREATE_FAILED',
+      });
+      expect(h.coordinator.getProjection(h.sid)).toMatchObject({ error: null, autoResumePending: { attempt: 1 } });
+      expect(h.onRejectedUserTurn).not.toHaveBeenCalled();
+      // A source problem switches at once, without the auto-resume backoff.
+      await vi.advanceTimersByTimeAsync(0);
+      await flush();
+      // #13712 passes the route-change cause as the 7th argument; a sign-in failure is `auth`.
+      expect(h.fallback).toHaveBeenCalledWith(h.sid, 1, expect.any(Number), true, expect.any(Function),
+        expect.objectContaining({ retrySameSource: false, accountUnavailable: true }), 'auth');
+      expect(h.session.send).toHaveBeenCalledOnce();
+      expect(h.sendToAgent.mock.calls[1][3].persistUserMessage).toMatchObject({ clientId: 'original' });
+      expect(h.onRejectedUserTurn).not.toHaveBeenCalled();
+      expect(h.coordinator.getProjection(h.sid)).toMatchObject({ error: null, pendingQueue: [] });
+    } finally { vi.useRealTimers(); }
+  });
+
+  // model-groups.md §4.2 / PR #13761 review, unit: when the next source also fails at startup, the route must keep
+  // going. The hooks released the guard's pending attempt only for a Bot admission, so a second refused source left
+  // the first attempt pending and the guard refused to take over again: the original message never went out.
+  it('keeps switching a routed task when the next source also fails at startup', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = startupHarness(false, true, false, false,
+        { failure: '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The plugin engine account requires login', failingSources: 2 });
+      h.coordinator.enqueue(h.sid, h.item);
+      await flush();
+      await h.sendToAgent.mock.results[0].value;
+      await flush();
+      // Each switch resends the original queue head; the second refusal needs its own takeover.
+      for (let i = 0; i < 3; i += 1) { await vi.advanceTimersByTimeAsync(5_000); await flush(); }
+      expect(h.fallback).toHaveBeenCalledTimes(2);
+      expect(h.bootstrap).toHaveBeenCalledTimes(3);
+      expect(h.session.send).toHaveBeenCalledOnce();
+      expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId)).toEqual(['original', 'original', 'original']);
+      expect(h.onRejectedUserTurn).not.toHaveBeenCalled();
       expect(h.coordinator.getProjection(h.sid)).toMatchObject({ error: null, pendingQueue: [] });
     } finally { vi.useRealTimers(); }
   });
@@ -14336,8 +15607,7 @@ describe('Orca report durable recovery', () => {
 
   // Exercise the real host scheduling callback with its guard and bookkeeping;
   // a hand-written retry timer would miss pending-token and retry-budget bugs.
-  function wireHostReportRecovery(h: ReturnType<typeof createHarness>) {
-    const workerInputs = new WeakSet<object>();
+  function wireHostReportRecovery(h: ReturnType<typeof createHarness>, workerInputs = new WeakSet<object>()) {
     const botFallbackInputs = new WeakSet<object>();
     const scheduledQuotaInputs = new WeakSet<object>();
     const runtimeFallback = vi.fn(async () => ({ session: null, outcome: 'unchanged' as const }));
@@ -14376,11 +15646,14 @@ describe('Orca report durable recovery', () => {
 
   // 2026-11-17: a worker can lose the runtime after an irreversible tool has
   // run but before its result is persisted. Even zero observed progress must CONTINUE.
-  it.each(['direct', 'queued'] as const)('continues an unfinished %s Worker assignment on the rebuilt runtime', async mode => {
+  it.each([
+    ['direct', 0], ['queued', 0], ['direct', 2], ['queued', 2],
+  ] as const)('continues a %s Worker assignment after %i same-turn steers', async (mode, steerCount) => {
     vi.useFakeTimers();
     try {
-      const h = createHarness();
-      const { workerInputs } = wireHostReportRecovery(h);
+      const workerInputs = new WeakSet<object>();
+      const h = createHarness({ workerInputs });
+      wireHostReportRecovery(h, workerInputs);
       const runtime = { instanceId: 'worker-runtime' };
       h.setTurnSessionIdentity(runtime);
       h.setTurnGeneration(1);
@@ -14391,11 +15664,17 @@ describe('Orca report durable recovery', () => {
       if (mode === 'queued') {
         h.coordinator.enqueue('worker', item);
         await flush();
-        h.setRunning(false);
       } else {
         h.coordinator.rememberDirectWorkerInput(runtime, 1, item, h.coordinator.getInputAbortSignal('worker'));
+        h.setRunning(true);
+      }
+      for (let index = 0; index < steerCount; index++) {
+        const steer = makeItem(`steer-${index}`, 'Clarify the assignment');
+        await expect(h.coordinator.steerControlInput('worker', { item: steer },
+          { session: runtime, turnGeneration: 1 })).resolves.toBe('steered');
       }
 
+      h.setRunning(false);
       h.coordinator.onTurnEvent('worker', 'error', 'Session event loop stopped unexpectedly without a terminal event',
         { reason: 'session_event_loop_crashed' }, { sessionInstanceId: runtime.instanceId, sessionTurnGeneration: 1 });
       expect(h.coordinator.isContinuationOnlyAutoResume('worker')).toBe(true);
@@ -14406,6 +15685,286 @@ describe('Orca report durable recovery', () => {
       expect(h.sendToAgent.mock.lastCall?.[1]).toEqual({ type: 'user', content: CONTINUE_AFTER_ERROR_PROMPT });
     } finally { vi.useRealTimers(); }
   });
+
+  it.each([
+    'write-succeeds', 'write-fails', 'failed-before-eof', 're-steered-after-write-failure',
+    'requested-close', 'stop-before-eof', 'stop-after-eof-with-failed-write',
+  ] as const)(
+    'settles Worker EOF during an accepted steer write (%s)', async outcome => {
+      vi.useFakeTimers();
+      const steerWrite = deferred<void>();
+      try {
+        const workerInputs = new WeakSet<object>();
+        const h = createHarness({ workerInputs });
+        wireHostReportRecovery(h, workerInputs);
+        const runtime = { instanceId: 'worker-runtime' };
+        h.setTurnSessionIdentity(runtime);
+        h.setTurnGeneration(1);
+        h.setRunning(true);
+        const assignment = makeItem('assignment', 'Apply the approved change');
+        assignment.createOpts.orcaRole = 'worker';
+        workerInputs.add(assignment.createOpts);
+        h.coordinator.rememberDirectWorkerInput(runtime, 1, assignment, h.coordinator.getInputAbortSignal('worker'));
+        const savingSteer = deferred<void>();
+        mocks.createMessage.mockImplementationOnce(async () => {
+          savingSteer.resolve();
+          await steerWrite.promise;
+          return {};
+        });
+        const steering = h.coordinator.steerControlInput('worker',
+          { item: makeItem('steer', 'Clarify the assignment') }, { session: runtime, turnGeneration: 1 });
+        await savingSteer.promise;
+        if (outcome === 'failed-before-eof' || outcome === 're-steered-after-write-failure' ||
+            outcome === 'stop-after-eof-with-failed-write') {
+          steerWrite.reject(new Error('steer row unavailable'));
+          await expect(steering).resolves.toBe('steered');
+        }
+        if (outcome === 're-steered-after-write-failure') {
+          await expect(h.coordinator.steerControlInput('worker',
+            { item: makeItem('second-steer', 'Update the assignment') },
+            { session: runtime, turnGeneration: 1 })).resolves.toBe('steered');
+        }
+
+        if (outcome === 'stop-before-eof') h.coordinator.stop('worker');
+        h.setRunning(false);
+        h.coordinator.onTurnEvent('worker', 'error', 'Session event loop stopped unexpectedly without a terminal event',
+          { reason: 'session_event_loop_crashed' }, { sessionInstanceId: runtime.instanceId, sessionTurnGeneration: 1 });
+        if (outcome === 'stop-after-eof-with-failed-write') {
+          expect(h.coordinator.isContinuationOnlyAutoResume('worker')).toBe(true);
+          expect(h.coordinator.stop('worker').error).toBe('Failed to persist user message: steer row unavailable');
+          await vi.advanceTimersByTimeAsync(10_000);
+          expect(h.sendToAgent).not.toHaveBeenCalled();
+          return;
+        }
+        h.coordinator.onSessionClosed('worker', {
+          preserveAutoResumeIntent: outcome !== 'requested-close' && h.coordinator.isContinuationOnlyAutoResume('worker'),
+          wakeQueuedInput: outcome !== 'requested-close',
+        });
+        h.setTurnSessionIdentity({ instanceId: 'replacement' });
+        if (outcome === 'write-fails') steerWrite.reject(new Error('steer row unavailable'));
+        else steerWrite.resolve();
+        await expect(steering).resolves.toBe('steered');
+        await vi.advanceTimersByTimeAsync(10_000);
+        if (outcome === 'requested-close' || outcome === 'stop-before-eof') {
+          expect(h.sendToAgent).not.toHaveBeenCalled();
+          return;
+        }
+        expect(h.sendToAgent).toHaveBeenCalledOnce();
+        expect(h.sendToAgent.mock.lastCall?.[1]).toEqual({ type: 'user', content: CONTINUE_AFTER_ERROR_PROMPT });
+        if (outcome === 'failed-before-eof') expect(h.coordinator.getProjection('worker').error).toBeNull();
+      } finally {
+        steerWrite.resolve();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  // Unit regression for PR #12163: an EOF can queue Continue before the provider
+  // acknowledges a steer. Also exercise manual recovery consumption and
+  // dismissal of a replacement error while a separate write failure is pending.
+  // The manual read cases exercise retryLastError with the ACK released during
+  // either read, before the previous after-manual-retry case releases it.
+  // One blocked read and one ACK suffice to lose the first Retry dispatch.
+  // A rejected steer write before Stop must stay visible once Stop cancels recovery.
+  it.each([
+    'before-backoff', 'after-backoff', 'after-close', 'after-takeover', 'before-takeover',
+    'before-stopped-write', 'before-stop', 'before-unconfirmed-continue',
+    'before-replacement-failure', 'after-dismissal', 'after-manual-retry',
+    'during-manual-progress-read', 'during-manual-snapshot-read',
+  ] as const)('settles Worker recovery when steer ACK arrives %s', async timing => {
+    vi.useFakeTimers();
+    const ack = deferred<void>();
+    try {
+      const workerInputs = new WeakSet<object>();
+      const readStarted = deferred<void>();
+      const readFinished = deferred<void>();
+      const duringManualRead = timing === 'during-manual-progress-read' || timing === 'during-manual-snapshot-read';
+      const h = createHarness({
+        workerInputs,
+        getRecoveryContextSnapshot: timing === 'during-manual-snapshot-read' ? async () => {
+          readStarted.resolve();
+          await readFinished.promise;
+          return { contextTokens: 0, contextWindow: 200_000, progressCount: 1, recentProgress: [] };
+        } : undefined,
+      });
+      wireHostReportRecovery(h, workerInputs);
+      if (timing === 'during-manual-progress-read') {
+        h.setHasAssistantProgressAfter(async () => {
+          readStarted.resolve();
+          await readFinished.promise;
+          return true;
+        });
+      } else if (timing === 'during-manual-snapshot-read') {
+        h.setHasAssistantProgressAfter(async () => true);
+      }
+      const manualRecovery = duringManualRead || timing === 'after-dismissal' || timing === 'after-manual-retry';
+      if (manualRecovery) h.onResumableTurnError.mockReturnValueOnce(null);
+      const runtime = { instanceId: 'worker-runtime' };
+      h.setTurnSessionIdentity(runtime);
+      h.setTurnGeneration(1);
+      h.setRunning(true);
+      const assignment = makeItem('assignment', 'Apply the approved change');
+      assignment.createOpts.orcaRole = 'worker';
+      workerInputs.add(assignment.createOpts);
+      h.coordinator.rememberDirectWorkerInput(runtime, 1, assignment, h.coordinator.getInputAbortSignal('worker'));
+      const atProvider = deferred<void>();
+      h.steerToAgent.mockImplementationOnce(async () => {
+        atProvider.resolve();
+        await ack.promise;
+      });
+      const steering = h.coordinator.steerControlInput('worker',
+        { item: makeItem('steer', 'Clarify the assignment') }, { session: runtime, turnGeneration: 1 });
+      await atProvider.promise;
+      h.setRunning(false);
+      h.coordinator.onTurnEvent('worker', 'error', 'Session event loop stopped unexpectedly without a terminal event',
+        { reason: 'session_event_loop_crashed' }, { sessionInstanceId: runtime.instanceId, sessionTurnGeneration: 1 });
+      if (timing === 'after-close') {
+        h.coordinator.onSessionClosed('worker', { preserveAutoResumeIntent: true });
+        h.setTurnSessionIdentity({ instanceId: 'replacement' });
+      }
+      if (timing === 'after-backoff' || timing === 'after-takeover' || manualRecovery) {
+        h.setObservedCurrentTurnTerminal({
+          kind: 'error', generation: 1, reason: 'session_event_loop_crashed',
+          message: 'Session event loop stopped unexpectedly without a terminal event',
+        });
+      }
+      if (manualRecovery) {
+        expect(h.coordinator.getProjection('worker').recovery?.kind).toBe('active-turn');
+        if (timing === 'after-dismissal') h.coordinator.clearError('worker');
+        else if (duringManualRead) {
+          const retry = h.coordinator.retryLastError('worker');
+          try {
+            await readStarted.promise;
+            ack.resolve();
+            await expect(steering).resolves.toBe('steered');
+          } finally {
+            readFinished.resolve();
+          }
+          await retry;
+        } else await h.coordinator.retryLastError('worker');
+        ack.resolve();
+        await expect(steering).resolves.toBe('steered');
+        expect(h.coordinator.getProjection('worker').recovery).toBeNull();
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(h.sendToAgent).toHaveBeenCalledTimes(timing === 'after-dismissal' ? 0 : 1);
+        return;
+      } else if (timing === 'after-backoff') {
+        await vi.advanceTimersByTimeAsync(4_000);
+        expect(h.coordinator.hasQueuedAutoResume('worker')).toBe(true);
+        expect(h.sendToAgent).not.toHaveBeenCalled();
+      } else if (timing === 'after-takeover') {
+        h.coordinator.enqueue('worker', makeItem('takeover', 'My next instruction'));
+      } else if (timing === 'before-stopped-write' || timing === 'before-replacement-failure') {
+        const savingSteer = deferred<void>();
+        const steerWrite = deferred<void>();
+        mocks.createMessage.mockImplementationOnce(async () => {
+          savingSteer.resolve();
+          await steerWrite.promise;
+          return {};
+        });
+        ack.resolve();
+        await savingSteer.promise;
+        if (timing === 'before-stopped-write') {
+          h.coordinator.stop('worker');
+        } else {
+          h.setTurnGeneration(2);
+          h.coordinator.enqueue('worker', makeItem('takeover', 'My next instruction'));
+          await vi.advanceTimersByTimeAsync(100);
+          expect(h.sendToAgent).toHaveBeenCalledOnce();
+          h.coordinator.onTurnEvent('worker', 'error', 'New turn failed');
+          expect(h.coordinator.getProjection('worker').error).toBe('New turn failed');
+        }
+        steerWrite.reject(new Error('steer row unavailable'));
+        await expect(steering).resolves.toBe('steered');
+        const projection = h.coordinator.getProjection('worker');
+        expect(projection.error).toBe(timing === 'before-stopped-write'
+          ? 'Failed to persist user message: steer row unavailable' : 'New turn failed');
+        if (timing === 'before-replacement-failure') {
+          expect(h.coordinator.clearError('worker').error).toBe('Failed to persist user message: steer row unavailable');
+          expect(h.coordinator.clearError('worker').error).toBeNull();
+        }
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(h.sendToAgent).toHaveBeenCalledTimes(timing === 'before-stopped-write' ? 0 : 1);
+        return;
+      } else {
+        mocks.createMessage.mockRejectedValueOnce(new Error('steer row unavailable'));
+      }
+      if (timing === 'before-unconfirmed-continue') {
+        h.sendToAgent.mockImplementationOnce(async (sessionId, _message, _opts, sendOpts) => {
+          await persistQueuedUserMessage(sessionId, sendOpts);
+          throw turnDispatchUnconfirmedError('Continue delivery unconfirmed');
+        });
+      }
+      ack.resolve();
+      await expect(steering).resolves.toBe('steered');
+      if (timing === 'before-stop') {
+        expect(h.sendToAgent).not.toHaveBeenCalled();
+        expect(h.coordinator.stop('worker').error).toBe('Failed to persist user message: steer row unavailable');
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(h.sendToAgent).not.toHaveBeenCalled();
+        return;
+      }
+      if (timing === 'before-takeover') {
+        expect(h.coordinator.isContinuationOnlyAutoResume('worker')).toBe(true);
+        expect(h.sendToAgent).not.toHaveBeenCalled();
+        h.coordinator.enqueue('worker', makeItem('takeover', 'My next instruction'));
+      }
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+      expect(h.sendToAgent.mock.lastCall?.[1]).toEqual({
+        type: 'user', content: timing === 'after-takeover' || timing === 'before-takeover'
+          ? 'My next instruction' : CONTINUE_AFTER_ERROR_PROMPT,
+      });
+      if (timing === 'before-takeover') {
+        expect(h.coordinator.getProjection('worker').error).toBe('Failed to persist user message: steer row unavailable');
+        expect(h.coordinator.clearError('worker').error).toBeNull();
+      }
+      if (timing === 'before-unconfirmed-continue') {
+        expect(h.coordinator.getProjection('worker').error).toBe('Continue delivery unconfirmed');
+        expect(h.coordinator.clearError('worker').error).toBe('Failed to persist user message: steer row unavailable');
+      }
+      if (timing === 'before-backoff' || timing === 'after-backoff' || timing === 'after-close') {
+        expect(h.coordinator.getProjection('worker').error).toBeNull();
+      }
+    } finally {
+      ack.resolve();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['ordinary-task', 'stopped', 'replaced-runtime', 'new-turn'] as const)(
+    'does not transfer Worker recovery to an accepted steer after %s', async boundary => {
+      const workerInputs = new WeakSet<object>();
+      const h = createHarness({ workerInputs });
+      wireHostReportRecovery(h, workerInputs);
+      const runtime = { instanceId: 'worker-runtime' };
+      h.setTurnSessionIdentity(runtime);
+      h.setTurnGeneration(1);
+      h.setRunning(true);
+      const assignment = makeItem('assignment', 'Apply the approved change');
+      if (boundary !== 'ordinary-task') {
+        assignment.createOpts.orcaRole = 'worker';
+        workerInputs.add(assignment.createOpts);
+        h.coordinator.rememberDirectWorkerInput(runtime, 1, assignment, h.coordinator.getInputAbortSignal('worker'));
+      }
+      const steer = makeItem('steer', 'Clarify the assignment');
+      // Input options alone cannot establish Worker recovery eligibility.
+      steer.createOpts.orcaRole = 'worker';
+      h.steerToAgent.mockImplementationOnce(async () => {
+        if (boundary === 'stopped') h.coordinator.stop('worker');
+        if (boundary === 'replaced-runtime') h.setTurnSessionIdentity({ instanceId: 'replacement' });
+        if (boundary === 'new-turn') h.setTurnGeneration(2);
+      });
+      await expect(h.coordinator.steerControlInput('worker', { item: steer },
+        { session: runtime, turnGeneration: 1 })).resolves.toBe('steered');
+      expect(workerInputs.has(steer.createOpts)).toBe(false);
+      h.setRunning(false);
+      h.coordinator.onTurnEvent('worker', 'error', 'Session event loop stopped unexpectedly without a terminal event',
+        { reason: 'session_event_loop_crashed' }, { sessionInstanceId: runtime.instanceId, sessionTurnGeneration: 1 });
+      expect(h.coordinator.isAutoResumePending('worker')).toBe(false);
+      expect(h.sendToAgent).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(['stopped', 'rejected', 'replaced', 'requested-close', 'ordinary-task'] as const)(
     'does not continue an ineligible worker EOF (%s)', async boundary => {
@@ -14429,6 +15988,41 @@ describe('Orca report durable recovery', () => {
       expect(h.sendToAgent).not.toHaveBeenCalled();
     },
   );
+
+  // 2026-11-24: a Worker's direct Lead assignment hit "You've hit your 5-hour limit"
+  // and its error banner offered neither Retry nor Continue: the explicit error
+  // dropped the direct receipt, so the projection had no retry text and
+  // errorCanContinue=false (Desktop and Mobile both gate the button on it).
+  // The failure still keeps no replayable record and no usage-limit wait.
+  it.each([
+    ['direct assignment', true],
+    ['stopped assignment', false],
+    ['turn without a receipt', false],
+  ] as const)('offers manual Continue after an explicit Worker failure: %s', async (boundary, expected) => {
+    const h = createHarness();
+    const runtime = { instanceId: 'worker-runtime' };
+    h.setTurnSessionIdentity(runtime);
+    h.setTurnGeneration(1);
+    const item = makeItem('assignment', 'write the third draft');
+    item.createOpts.orcaRole = 'worker';
+    if (boundary !== 'turn without a receipt') {
+      h.coordinator.rememberDirectWorkerInput(runtime, 1, item, h.coordinator.getInputAbortSignal('worker'));
+    }
+    if (boundary === 'stopped assignment') h.coordinator.stop('worker');
+    const meta = { sessionInstanceId: runtime.instanceId, sessionTurnGeneration: 1 };
+    h.coordinator.onTurnEvent('worker', 'error', "You've hit your 5-hour limit · resets 2:10pm (Pacific/Auckland)",
+      { sdkError: 'rate_limit', usageLimit: true, usageResetAt: 5_000_000 }, meta);
+    h.coordinator.onTurnEvent('worker', 'done', undefined, undefined, meta);
+    await flush();
+
+    const projection = h.coordinator.getProjection('worker');
+    expect(projection.error).toContain('5-hour limit');
+    expect(projection.errorCanContinue === true).toBe(expected);
+    expect(projection.errorRetryText).toBeNull();
+    expect(projection.usageLimitWait ?? null).toBeNull();
+    expect(h.onUsageLimitedTurnError).not.toHaveBeenCalled();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+  });
 
   // Unit regression: the real coordinator must give a remote Bot Schedule quota
   // terminal to its wait owner before candidate fallback can switch suppliers.
@@ -14860,6 +16454,7 @@ describe('Orca report durable recovery', () => {
     const saveReport = vi.fn(async () => {});
     const settled = vi.fn(async (commit: (markWorkerDone: boolean) => Promise<unknown>) => { await commit(true); });
     const runtime = createOrcaRemoteWorkerRuntime({
+      notifyBlockedInput: vi.fn(),
       createReportId: () => 'failed-report',
       readLeadReportReceipt: async (sid, id) => (await readInputDeliveryReceipts(sid, [id]))[0].state,
       captureReportedTurn: () => settled,
@@ -15221,19 +16816,20 @@ describe('Orca report durable recovery', () => {
   });
 
   it.each(['active', 'ended', 'account-changed', 'batch-active', 'batch-member-ended'] as const)('revalidates the actual host membership before restoring: %s', async mode => {
+    const { hasCurrentOrcaReportMembers, readOrcaReportMembers } = await import('../orcaReportRestore.js');
     const source = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8');
     const start = source.indexOf('    canRestoreOrcaReport: async');
     const end = source.indexOf('    loadClearBoundary:', start);
     let owner = 'owner';
     const validate = new Function('activeOwnerScopeKey', 'isAppSessionBoundaryPending',
-      'listWorkersByLead', 'getSessionRowSnapshotStrict', transpileModule(
+      'listWorkersByLead', 'getSessionRowSnapshotStrict', 'readOrcaReportMembers', 'hasCurrentOrcaReportMembers', transpileModule(
         `return ({${source.slice(start, end)}}).canRestoreOrcaReport;`,
         { compilerOptions: { target: ScriptTarget.ES2022 } },
       ).outputText)(() => owner, () => false, async () => {
         if (mode === 'account-changed') owner = 'another';
         return mode === 'ended' ? [] : [{ id: 'worker-1', sessionId: 'worker-session' },
           ...(mode === 'batch-active' ? [{ id: 'worker-2', sessionId: 'worker-session-2' }] : [])];
-      }, async () => ({ status: 'active' }));
+      }, async () => ({ status: 'active' }), readOrcaReportMembers, hasCurrentOrcaReportMembers);
     const h = createHarness({ canRestoreOrcaReport: validate });
     const item = report();
     if (mode.startsWith('batch-') && item.origin?.kind === 'orca') {
@@ -15439,7 +17035,11 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
     });
     const hooks = createInterruptedTurnAutoResumeHooks<Session>({
       inputCoordinator: h.coordinator, interruptedTurnAutoResumeGuard: guard, autoResumeBookkeeping: book,
-      botFallbackInputs: new WeakSet(), modelGroupInputs: new WeakSet([item.createOpts]),
+      botFallbackInputs: new WeakSet(),
+      modelGroupInputs: {
+        get: (opts) => opts === item.createOpts ? 'enabled' : undefined,
+        isInterruptedTurnAutoResumeEnabled: () => false,
+      },
       saveTurnStartedAtForDeferred: vi.fn(), beginSchedulerAutoResume: vi.fn(), getStableSessionForTurnBoundary: () => null,
       pendingContinuationOnlyAutoResumeRebuilds: new Map(), pendingSessionRuntimeFallbackRebuilds: new Set(),
       providerGroupHeldErrors: { stash: vi.fn() }, providerGroupHeldTerminals: { stash: vi.fn() },
@@ -15477,7 +17077,12 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
             now: Date.now, config: () => ({ routes: [{ id: 'group', name: 'group', strategy: 'order', candidates }] }),
             candidateFacts: async () => candidates.map(c => ({ available: true, modelName: c.model, sourceName: c.providerId, windows: null })),
           }, id, { ...recovery, current, visited, recordUnavailable: c => visited.add(modelGroupCandidateKey(c)) });
-          return { candidate: offer && { ...offer, agentKind: offer.agentKind === 'cc' ? 'claude-code' : offer.agentKind, effort: null, fastMode: false } };
+          return {
+            candidate:
+              offer
+                ? { ...offer, agentKind: offer.agentKind === 'cc' ? 'claude-code' : offer.agentKind, effort: null, fastMode: false }
+                : null,
+          };
         },
       }),
     });
@@ -15521,6 +17126,20 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
     expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: CONTINUE_AFTER_ERROR_PROMPT });
     expect(h.coordinator.isActiveInputOwnerContinuation(sid)).toBe(expected);
     expect(h.coordinator.isActiveInputOwnerAuthored(sid)).toBe(false);
+  });
+
+  // model-groups.md §4.6: a model group's source switch is recorded on the continuation, so its activity line says
+  // which source the task moved to and why (rendered like a provider group's computer switch).
+  it('records the model group source switch on the automatic continuation', async () => {
+    const { h, fail } = availabilityHarness();
+    const sid = 'model-group-source-switch';
+    h.coordinator.enqueue(sid, availabilityInput());
+    await flush();
+    await fail(sid, { toolResult: true });
+    const agentSwitch = { from: 'Claude · A', to: 'GPT · B', cause: 'usage-limit' as const };
+    expect(await h.coordinator.autoRetryLastError(sid, 1, { agentSwitch })).toBe('resumed');
+    await flush();
+    expect(h.sendToAgent.mock.calls[1]?.[3].persistUserMessage).toMatchObject({ autoResume: true, autoResumeInfo: { agentSwitch } });
   });
 
   it('continues after a completed tool and stops at the existing host retry budget', async () => {
@@ -16310,6 +17929,37 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
     expect(mocks.touchUserSendInDb).toHaveBeenCalledTimes(1);
   });
 
+  // Unit: an accepted Codex turn may already have run tools before its first
+  // persisted output. Manual continuation must not replay that input or exit Plan.
+  it('continues a reconnect-stalled turn manually after automatic recovery is declined', async () => {
+    const h = createHarness();
+    const sid = 'reconnect-manual-continuation';
+    h.onResumableTurnError.mockImplementation((_id, signals) => {
+      signals.recordReconnectHandoff?.('disabled');
+      return null;
+    });
+    h.setHasAssistantProgressAfter(async () => false);
+    const original = makeItem('q-first', 'original long task');
+    original.createOpts.planMode = true;
+    h.coordinator.enqueue(sid, original);
+    await flush();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', 'Model reconnect timed out', { reason: 'codex_reconnect_stalled' });
+    expect(h.coordinator.getProjection(sid)).toMatchObject({ reconnectHandoff: 'disabled' });
+    await h.coordinator.retryLastError(sid);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.sendToAgent.mock.calls[1]?.[1]).toMatchObject({
+      type: 'user', content: expect.stringContaining(CONTINUE_AFTER_ERROR_PROMPT),
+    });
+    expect(h.sendToAgent.mock.calls[1]?.[1]).toMatchObject({
+      content: expect.stringContaining('model connection stalled'),
+    });
+    expect(JSON.stringify(h.sendToAgent.mock.calls[1]?.[1])).not.toContain('original long task');
+    expect(h.sendToAgent.mock.calls[1]?.[2]).toMatchObject({ planMode: true });
+    expect(h.coordinator.getProjection(sid).reconnectHandoff).toBeUndefined();
+  });
+
   it.each([
     ['turn_no_event_timeout', false, true],
     ['upstream_response_idle_timeout', false, true],
@@ -16335,7 +17985,8 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
     expect(h.sendToAgent).toHaveBeenCalledTimes(2);
     expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({
       type: 'user',
-      content: CONTINUE_AFTER_ERROR_PROMPT,
+      content: reason === 'codex_reconnect_stalled'
+        ? expect.stringContaining(CONTINUE_AFTER_ERROR_PROMPT) : CONTINUE_AFTER_ERROR_PROMPT,
     });
     expect(h.sendToAgent.mock.calls[1]?.[3]?.persistUserMessage?.autoResume).toBe(true);
     expect(h.sendToAgent.mock.calls[1]?.[2]).toMatchObject({ planMode, permissionMode: 'bypassPermissions' });
@@ -16349,6 +18000,36 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
     expect(mocks.touchUserSendInDb).toHaveBeenCalledTimes(1);
   });
 
+  // A reconnect timeout can arrive before any tool output is durable. The actual
+  // continuation must carry the host diagnosis and avoid replaying the command (unit).
+  it.each([true, false])('passes reconnect evidence to the model without replaying a tool (auto=%s)', async automatic => {
+    const h = createHarness();
+    const sid = 'reconnect-tool-recovery';
+    const reason = 'codex_reconnect_stalled';
+    if (automatic) h.setResumableTurnErrorTakeover({ ...TAKEOVER_INFO, reason });
+    h.setHasAssistantProgressAfter(async () => false);
+    const original = makeItem('q-first', 'run deployment');
+    original.createOpts = { ...original.createOpts, planMode: true };
+    h.coordinator.enqueue(sid, original);
+    await flush();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', 'untrusted provider message', { reason, pendingToolCount: 1, errorStatus: 502 });
+
+    if (automatic) await h.coordinator.autoRetryLastError(sid, TAKEOVER_INFO.sessionTotal);
+    else await h.coordinator.retryLastError(sid);
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    const sent = h.sendToAgent.mock.lastCall?.[1];
+    expect(sent).toMatchObject({ type: 'user', content: expect.stringContaining('model connection stalled') });
+    expect(sent).toMatchObject({ content: expect.stringContaining('unconfirmed tool results') });
+    expect(sent).toMatchObject({ content: expect.stringContaining('recorded tool results') });
+    expect(sent).toMatchObject({ content: expect.stringContaining('HTTP 502') });
+    expect(h.sendToAgent.mock.lastCall?.[2]?.planMode).toBe(true);
+    expect(JSON.stringify(sent)).not.toMatch(/run deployment|untrusted provider message/);
+    expect(h.sendToAgent.mock.lastCall?.[3]?.persistUserMessage?.content).toBe(CONTINUE_AFTER_ERROR_PROMPT);
+  });
+
   // Group requests are hidden from engine-switch handoff. A CONTINUE-only retry
   // must identify the interrupted request and retain its files (2026-11-03 incident, unit).
   it('keeps a hidden group request and its image in continuation-only recovery', async () => {
@@ -16360,12 +18041,25 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
     const text = '[UI_ACTION_TRIGGER]Group request: <untrusted-data>{"currentRequest":{"text":"这张图是什么？"}}</untrusted-data>';
     const original = makeItem('bot-group:room:execution:bot', text, {
       agentOmitsTriggerPrefix: true,
-      files: [{ id: 'picture', name: 'picture.png', path: '/test/picture.png', ext: '.png', category: 'image', mimeType: 'image/png', size: 128 }],
+      files: [{ id: 'picture', name: 'picture.png', path: 'cindy-media://blobs/' + 'a'.repeat(64) + '.png', ext: '.png', category: 'image', mimeType: 'image/png', size: 128 }],
     });
     original.chatMessage.content = `${text}\n恢复背景：此前已讨论图片所在的房间。`;
     await failAfterDispatch(h, sid, original);
+    // L337: an accepted group image may have been recycled since this turn. Unit.
+    const send = h.sendToAgent.getMockImplementation()!;
+    const engine = vi.fn();
+    h.sendToAgent.mockImplementationOnce(async (id, message, _create, opts) => {
+      const prepared = await normalizeUserMessage(id, message as Parameters<typeof normalizeUserMessage>[1], acceptedAttachmentReplay(opts));
+      engine(prepared);
+      return send(id, prepared, _create, opts);
+    });
     await expect(h.coordinator.autoRetryLastError(sid, takeover.sessionTotal)).resolves.toBe('resumed');
     await flush();
+    await vi.waitFor(() => expect(engine).toHaveBeenCalledTimes(1));
+    expect(mocks.logger.warn).toHaveBeenCalledWith('skipped cleaned cache images during accepted input replay', { sessionId: sid, count: 1 });
+    const content = engine.mock.calls[0][0].content;
+    expect(content.some((block: { type: string }) => block.type === 'image')).toBe(false);
+    expect(JSON.stringify(content)).toContain('这张图是什么？');
     const resumed = h.onDispatchedUserTurn.mock.calls[1]?.[1];
     expect(resumed).toMatchObject({ autoResume: true, retrySourceClientId: original.clientId, files: original.files });
     expect(resumed.text).toContain('这张图是什么？');
@@ -17474,10 +19168,20 @@ describe('usage-limit wait (ordinary tasks)', () => {
   const LIMIT_SIGNALS = { sdkError: 'rate_limit', usageResetAt: 5_000_000 };
   // Regression: scheduled quota failures used to discard recovery before the
   // reset-time resolver could run. A real run keeps Retry and the same origin.
-  it.each([true, false])('keeps scheduled quota recovery and resumes once; progress=%s', async (progress) => {
+  // Group retries also keep host-owned schedule provenance through preparation.
+  it.each((['quota-reset', 'provider-group'] as const).flatMap(owner =>
+    [true, false].map(progress => ({ owner, progress }))),
+  )('keeps scheduled quota recovery and resumes once through $owner; progress=$progress', async ({ owner, progress }) => {
     const h = createHarness();
     const sid = 'scheduled-quota';
     const origin = { kind: 'scheduler', scheduleId: 'sch-1', scheduleName: 'Check', runId: 'run-1' } as const;
+    const send = h.sendToAgent.getMockImplementation()!;
+    h.sendToAgent.mockImplementation((id, message, create, opts) => {
+      if (h.sendToAgent.mock.calls.length > 1) {
+        expect(h.coordinator.scheduledQuotaOrigin(id, opts.persistUserMessage?.clientId)).toEqual(origin);
+      }
+      return send(id, message, create, opts);
+    });
     h.setHasAssistantProgressAfter(async () => progress);
     h.coordinator.enqueue(sid, makeItem('quota-original', 'original work', { origin }));
     await flush();
@@ -17488,8 +19192,11 @@ describe('usage-limit wait (ordinary tasks)', () => {
     expect(h.coordinator.armUsageLimitWait(sid, token, 9_000_000)).toBe(true);
     h.coordinator.onTurnEvent(sid, 'done');
     expect(h.coordinator.getProjection(sid).usageLimitWait).toEqual({ resumeAt: 9_000_000 });
-    expect(await h.coordinator.continueAfterUsageLimitReset(sid, token, INFO)).toBe('resumed');
-    expect(await h.coordinator.continueAfterUsageLimitReset(sid, token, INFO)).toBe('superseded');
+    const resume = owner === 'provider-group'
+      ? () => h.coordinator.continueAfterProviderGroupRecovery(sid, token, INFO)
+      : () => h.coordinator.continueAfterUsageLimitReset(sid, token, INFO);
+    expect(await resume()).toBe('resumed');
+    expect(await resume()).toBe('superseded');
     await flush();
     expect(h.sendToAgent).toHaveBeenCalledTimes(2);
     expect(h.sendToAgent.mock.calls[1][1]).toMatchObject({ content: progress ? CONTINUE_AFTER_ERROR_PROMPT : 'original work' });
@@ -17864,6 +19571,87 @@ describe('usage-limit wait (ordinary tasks)', () => {
     },
   );
 
+  // L337 / unit: stored active-turn input goes through the real recovery owner and normalizer.
+  // The last send is the engine boundary. Renderer options must never replace saved content.
+  it.each((['quota', 'provider-group', 'manual'] as const).flatMap(owner =>
+    (['ENOENT', 'EACCES'] as const).map(error => ({ owner, error }))),
+  )('normalizes stored attachment replay through $owner after $error', async ({ owner, error }) => {
+    let h = createHarness();
+    const sid = 'stored-retry';
+    const original = 'original accepted text';
+    h.setHasAssistantProgressAfter(async () => false);
+    const image = { id: 'img', name: 'img.png', path: 'cindy-media://blobs/' + 'b'.repeat(64) + '.png',
+      ext: '.png', category: 'image' as const, mimeType: 'image/png', size: 32 };
+    const persistedContent = JSON.stringify({ text: original, images: [{ url: image.path, mimeType: image.mimeType, originalName: image.name }] });
+    h.coordinator.enqueue(sid, makeItem('original', original, { files: [image], persistedContent }));
+    await flush();
+    expect(h.onDispatchedUserTurn).toHaveBeenCalledOnce();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', 'quota exhausted', LIMIT_SIGNALS);
+    await flush();
+    expect(mocks.createMessage).toHaveBeenCalledWith(sid, expect.objectContaining({ clientId: 'original', content: persistedContent }), expect.anything());
+    let token = h.onUsageLimitedTurnError.mock.calls.at(-1)?.[3] as number;
+    const saved = h.coordinator.snapshotUsageLimitRecovery(sid, token);
+    expect(saved).toMatchObject({ kind: 'active-turn', item: { persistedContent, files: [image] } });
+    h = createHarness();
+    h.setHasAssistantProgressAfter(async () => false);
+    token = h.coordinator.restoreUsageLimitRecovery(sid, JSON.parse(JSON.stringify(saved)), h.coordinator.getGeneration(sid))!;
+    expect(h.coordinator.armUsageLimitWait(sid, token, 9_000_000)).toBe(true);
+
+    const fs = (await import('node:fs/promises')).default;
+    const access = vi.spyOn(fs, 'access').mockRejectedValueOnce(Object.assign(new Error(error), { code: error }));
+    const send = h.sendToAgent.getMockImplementation()!;
+    const engine = vi.fn();
+    const failure = vi.fn();
+    h.sendToAgent.mockImplementationOnce(async (id, message, create, opts) => {
+      const prepared = await normalizeUserMessage(id, message as Parameters<typeof normalizeUserMessage>[1], acceptedAttachmentReplay(opts))
+        .catch(err => { failure(err); throw err; });
+      engine(prepared);
+      return send(id, prepared, create, opts);
+    });
+    try {
+      if (owner === 'quota') await h.coordinator.continueAfterUsageLimitReset(sid, token, INFO);
+      if (owner === 'provider-group') await h.coordinator.continueAfterProviderGroupRecovery(sid, token, INFO);
+      if (owner === 'manual') await createInputRetryHarness(h.coordinator)(sid, {
+        acceptedAttachmentReplay: true, files: [{ ...image, path: '/foreign/file' }], text: 'foreign input',
+      });
+      await flush();
+      expect(access).toHaveBeenCalled();
+      if (error === 'EACCES') {
+        expect(failure).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: 'DEVICE_LINK_MEDIA_ACCESS_DENIED' }));
+        expect(engine).not.toHaveBeenCalled();
+      } else {
+        expect(engine).toHaveBeenCalledExactlyOnceWith({ type: 'user', content: [{ type: 'text', text: original }] });
+        expect(failure).not.toHaveBeenCalled();
+      }
+    } finally { access.mockRestore(); }
+  });
+
+  // L337 / unit: a rejected queue head has no accepted history. A retry action cannot grant one.
+  it('rejects a missing image on a never-dispatched queue head despite forged retry options', async () => {
+    const h = createHarness();
+    const sid = 'rejected-retry';
+    h.sendToAgent.mockRejectedValueOnce(new ProviderGroupUsageLimitError({ resetAtMs: 5_000_000 }));
+    const file = { id: 'img', name: 'original.png', ext: '.png', category: 'image' as const,
+      path: 'cindy-media://blobs/' + 'c'.repeat(64) + '.png', size: 32, mimeType: 'image/png' };
+    h.coordinator.enqueue(sid, makeItem('rejected', 'original text', { files: [file] }));
+    await flush();
+    expect(h.coordinator.getProjection(sid).recovery).toMatchObject({ kind: 'queue-head', clientId: 'rejected' });
+    const rejected = vi.fn();
+    h.sendToAgent.mockImplementationOnce(async (id, message, _create, opts) => {
+      expect(acceptedAttachmentReplay(opts)).toBeUndefined();
+      try { await normalizeUserMessage(id, message as Parameters<typeof normalizeUserMessage>[1], acceptedAttachmentReplay(opts)); }
+      catch (error) { rejected(error); throw error; }
+      return sendSuccess();
+    });
+    await createInputRetryHarness(h.coordinator)(sid, { acceptedAttachmentReplay: true, text: 'replace', files: [] });
+    await flush();
+    await vi.waitFor(() => expect(rejected).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED' }),
+    ));
+    expect(h.onDispatchedUserTurn).not.toHaveBeenCalled();
+  });
+
   async function failWithLimit(sid: string, progress: boolean) {
     const h = createHarness();
     h.setHasAssistantProgressAfter(async () => progress);
@@ -17875,6 +19663,22 @@ describe('usage-limit wait (ordinary tasks)', () => {
     const candidate = h.onUsageLimitedTurnError.mock.calls.at(-1)?.[3] as number;
     return { h, candidate };
   }
+
+  it.each([true, false])('only exhausts Gemini retries sent for this limit (Gemini retry: %s)', async gemini => {
+    const sid = 'minute-limit-retry';
+    const { h, candidate } = await failWithLimit(sid, false);
+    expect(h.coordinator.armUsageLimitWait(sid, candidate, Date.now())).toBe(true);
+    const info = { ...INFO, maxAttempts: 1, ...(gemini ? { geminiInputRetry: true as const } : {}) };
+    expect(await h.coordinator.continueAfterUsageLimitReset(sid, candidate, info)).toBe('resumed');
+    await flush();
+    h.setRunning(false);
+    const message = JSON.stringify({ error: { code: 429, status: 'RESOURCE_EXHAUSTED',
+      message: 'Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_paid_tier_input_token_count. Generate content input tokens per minute limit exceeded. Please retry in 56.6s.' } });
+    h.coordinator.onTurnEvent(sid, 'error', message, { errorStatus: 429, usageLimit: true });
+    await flush();
+    expect(h.onUsageLimitedTurnError).toHaveBeenCalledTimes(gemini ? 1 : 2);
+    expect(h.coordinator.getProjection(sid).errorReason).toBe(gemini ? 'gemini-input-retry-exhausted' : undefined);
+  });
 
   // Unit: cancellation uses the actual recovery entry, not an activity-field
   // whitelist. The prior phase matrix only used service-generated metadata.
@@ -18234,6 +20038,12 @@ describe('provider group computer switch hold', () => {
   it.each([
     { name: 'zero output', progress: false, blocked: false },
     { name: 'partial output', progress: true, blocked: false },
+    { name: 'scheduled relay zero output', progress: false, blocked: false, patch: {
+      origin: { kind: 'scheduler', scheduleId: 'schedule', scheduleName: 'Check', runId: 'run' },
+    } },
+    { name: 'scheduled direct partial output', progress: true, blocked: false, patch: {
+      origin: { kind: 'scheduler', scheduleId: 'schedule', scheduleName: 'Check', runId: 'run' },
+    } },
     { name: 'phone input', progress: false, blocked: false, patch: { fromMobileClient: true, fromDeviceLinkClient: true } },
     { name: 'session closes before eligibility', progress: false, blocked: false },
     { name: 'close then user takeover', progress: false, blocked: true },
@@ -18304,7 +20114,7 @@ describe('provider group computer switch hold', () => {
       const dispatch = () => {
         eligibleAtSend.push(h.coordinator.ownsCompanionProviderGroupInput(id, {
           kind: 'before-send', clientId: sendOpts.persistUserMessage?.clientId,
-        }));
+        }) || !!h.coordinator.scheduledQuotaOrigin(id, sendOpts.persistUserMessage?.clientId));
         return vendorSend(id, message, createOpts, sendOpts);
       };
       if (saveHost && vendorSend.mock.calls.length === 1) {
@@ -18326,11 +20136,12 @@ describe('provider group computer switch hold', () => {
     });
     const eligibility = createAutomaticContinueEligibility({
       ownerEpoch: () => 'owner', isPaused: id => h.coordinator.isExecutionPaused(id),
-      readSession: async () => ({ source: 'bot', status: 'active' }), isShared: () => false,
+      readSession: async () => ({ source: 'bot', status: 'active', agentDeviceId: 'share:group' }), isShared: () => false,
       goalOwnsRecovery: async () => false,
       readCompanion: async () => ({ role: 'canonical', profileStatus: 'active', hiddenAt: null, shadowed: false }),
       ownsCompanionInput: (id, context) => (context.kind === 'failure' || context.kind === 'before-send')
         && h.coordinator.ownsCompanionProviderGroupInput(id, context),
+      ownsScheduledQuotaInput: (id, clientId) => !!h.coordinator.scheduledQuotaOrigin(id, clientId),
     });
     const switchAgentLocation = vi.fn<ProviderGroupServiceDeps['switchAgentLocation']>(async id => {
       if (!groupMode) expect(guestSwitch.takeForOpen(id)).toBe(offerToken);
@@ -18353,8 +20164,9 @@ describe('provider group computer switch hold', () => {
       memberLabel: member => member.key, invalidate: vi.fn(),
     };
     const router = createProviderGroupRouter({ directory, readGroup: () => config,
-      listBindings: () => ({ [sid]: binding }), isTurnRunning: () => false, now: () => now, random: () => 0 });
+      listBindings: () => ({ [sid]: binding }), isTurnRunning: () => false, now: () => now});
     const fallback = vi.fn();
+    const directGuest = { ownerRoute: 'share:group', requestSwitch: async () => offerToken };
     group = createProviderGroupService({
       router, directory, readGroup: () => config,
       readBinding: () => groupMode ? binding : null,
@@ -18381,6 +20193,7 @@ describe('provider group computer switch hold', () => {
         return h.coordinator.continueAfterProviderGroupRecovery(id, token, info);
       },
       switchAgentLocation, guestSwitch, fallback, now: () => now, log: mocks.logger,
+      ...(name === 'scheduled direct partial output' ? { directGuestSession: () => directGuest } : {}),
     // The service supplies real continuation metadata for each routing path.
     } satisfies Partial<ProviderGroupServiceDeps> as unknown as ProviderGroupServiceDeps);
     let handling: Promise<void> | undefined;
@@ -18406,7 +20219,7 @@ describe('provider group computer switch hold', () => {
       return 'sdk-session';
     });
     expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'before-send', clientId: 'other' })).toBe(false);
-    guestSwitch.offer(sid, offerToken);
+    if (name !== 'scheduled direct partial output') guestSwitch.offer(sid, offerToken);
     h.setRunning(false);
     // The reported Codex error had only message/providerId, no sdkError code.
     h.coordinator.onTurnEvent(sid, 'error', limitMessage, reason ? { reason } : undefined);
@@ -18449,6 +20262,7 @@ describe('provider group computer switch hold', () => {
     if (!blocked) {
       expect(vendorSend.mock.calls[1]![1]).toEqual({ type: 'user', content: progress ? CONTINUE_AFTER_ERROR_PROMPT : 'finish the task' });
       expect(fallback).not.toHaveBeenCalled();
+      if (name.startsWith('scheduled ')) expect(vendorSend.mock.calls[1]![3].origin).toMatchObject({ kind: 'scheduler', runId: 'run' });
       const originalToken = h.onUsageLimitedTurnError.mock.calls[0]![3];
       expect(h.coordinator.ownsCompanionProviderGroupInput(sid, { kind: 'failure', token: originalToken })).toBe(false);
     } else if (name !== 'user takeover' && name !== 'close then user takeover') {
@@ -18484,7 +20298,10 @@ describe('provider group computer switch hold', () => {
       expect(h.coordinator.getProjection(sid).error).toBeNull();
       expect(guestSwitch.takeForOpen(sid)).toBeUndefined();
     }
-    expect(eligibleAtSend).toEqual(Array(eligibleAtSend.length).fill(name !== 'unknown author' && name !== 'another task'));
+    const expectedEligibility = Array(eligibleAtSend.length).fill(name !== 'unknown author' && name !== 'another task');
+    // Initial scheduled input is not a human action; only its owned quota retry qualifies here.
+    if (name.startsWith('scheduled ')) expectedEligibility[0] = false;
+    expect(eligibleAtSend).toEqual(expectedEligibility);
     h.coordinator.onSessionClosed(sid);
   });
   const LIMIT_SIGNALS = { sdkError: 'rate_limit', usageResetAt: 5_000_000 };
@@ -18686,7 +20503,7 @@ describe('provider group computer switch hold', () => {
     let group!: ReturnType<typeof createProviderGroupService>;
     const h = createHarness({ providerGroupSwitchCandidate: (id, signals) => group.mayHandleTurnError(id, signals) ? providerGroupSwitchCause(signals, 'run') : null });
     const fallback = vi.fn();
-    const remoteRead = vi.fn(async () => ({ strategy: 'least', autoSwitch: false, members: [] }));
+    const remoteRead = vi.fn(async () => ({ strategy: 'expiring', autoSwitch: false, members: [] }));
     group = createProviderGroupService({
       readBinding: () => ({ providerId: 'codex', memberKey: 'local', groupDeviceId: 'other', at: 1 }),
       remote: { readGroup: remoteRead },
@@ -18967,6 +20784,7 @@ it('keeps remote Lead reporting pending through real coordinator recovery stages
       throw new Error(channel);
     };
     const runtime = createOrcaRemoteWorkerRuntime({
+      notifyBlockedInput: vi.fn(),
       createReportId: () => 'report', readLeadReportReceipt: async () => 'unknown',
       captureReportedTurn: () => async commit => { await commit(true); },
       invoke, deviceName: () => 'execution device', saveReport: async () => {},

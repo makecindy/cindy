@@ -3,7 +3,7 @@
  * and an explicit delivery notice, never a machine-local URL.
  */
 
-import { imText } from './imText';
+import { imText } from './imText.desktop';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 

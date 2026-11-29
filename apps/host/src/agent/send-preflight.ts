@@ -1,3 +1,6 @@
+import { apiKeyMemberForConnection, apiKeyPoolMember, apiKeyPoolMembers, legacyApiKeyPoolBinding } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
+import { providerAccounts } from '../../../desktop/src/main/subscription-accounts/placement.js';
+import { readAccountBinding, readPool } from '../../../desktop/src/main/subscription-accounts/store.js';
 import path from 'node:path';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 
@@ -13,13 +16,15 @@ export interface HostTaskExecutionFacts {
 
 /** These runtimes require services which the Node launcher has not wired yet.
  * Checking before send, steer and restore prevents a remote task running here. */
-export function assertHostTaskExecutionSupported(facts: HostTaskExecutionFacts): void {
+export function assertHostTaskExecutionSupported(facts: HostTaskExecutionFacts, localOrcaReady = false): void {
   const unsupported = facts.remoteHostId || facts.agentDeviceId ? 'remote execution'
-    : facts.orcaRole || facts.orcaRemoteLead ? 'Orca tasks'
     : facts.botId || facts.source === 'bot' ? 'teammate tasks'
     : facts.source === 'review' || facts.source === 'cindy-make' || facts.source === 'cindy-make-merge' ? 'managed product tasks'
     : null;
   if (unsupported) throwIpcError('UNSUPPORTED_CAPABILITY', `Host does not yet support ${unsupported}`);
+  if (facts.orcaRemoteLead || (facts.orcaRole && (!localOrcaReady ||
+      (facts.orcaRole !== 'lead' && facts.orcaRole !== 'worker'))))
+    throwIpcError('UNSUPPORTED_CAPABILITY', 'This collaboration route is unavailable on this computer');
 }
 
 /**
@@ -32,12 +37,30 @@ export function createHostProviderExecutionCheck({ hostProviderBindings, hostPro
   hostProviderBindings: { readProviderGroupBinding(sessionId: string): unknown };
   hostProviderGroups: { readProviderGroup(providerId: string): unknown };
 }) {
-  return (id: string, providerId?: string | null) => {
+  return (id: string, providerId?: string | null, nativeId?: string | null) => {
     if (hostProviderBindings.readProviderGroupBinding(id)
-      || (providerId && hostProviderGroups.readProviderGroup(providerId))) {
+      || (providerId && hostProviderGroups.readProviderGroup(providerId))
+      || isMixedOpenAiPoolRoute(id, providerId, nativeId)) {
       throw new Error('[UNSUPPORTED_CAPABILITY] Host does not yet support provider groups');
     }
   };
+}
+
+/** The flattened local account pool need not have an outer provider group settings row. */
+function isMixedOpenAiPoolRoute(id: string, providerId?: string | null, nativeId?: string | null): boolean {
+  // Re-read the canonical placements and binding store rather than using a catalog label.
+  const config = readPool('openai');
+  if (providerId) {
+    const own = apiKeyMemberForConnection(providerId);
+    if ((own && own.providerId !== providerId)
+      || apiKeyPoolMembers(providerId).some(member => member.connectionId !== providerId)
+      || (own && config && providerAccounts('openai', config.accounts, providerId).length > 0)
+      || legacyApiKeyPoolBinding(id, providerId)) return true;
+  }
+  return [id && `task:${id}`, nativeId && `native:${nativeId}`].some(key => {
+    const binding = key ? readAccountBinding(key, 'openai') : undefined;
+    return !!binding && !!apiKeyPoolMember(binding.accountId);
+  });
 }
 
 /** Preserve Host's existing text/mention/local-file input. Desktop cache and

@@ -38,10 +38,11 @@ export interface ActivityRecoveryState {
   expiryDeadline?: number;
 }
 export interface AgentActivityNative extends AgentActivitySink {
+  updateForeground?(account: string, json: string | null, observedAtMs: number): void;
   configureAccount?(accountScope: string | null): Promise<void>;
   getPushRegistration?(): Promise<ActivityPushRegistration>;
   addListener?(
-    event: "pushRegistrationChanged",
+    event: "pushRegistrationChanged" | "foregroundActivityConflict",
     listener: () => void,
   ): { remove(): void };
 }
@@ -223,8 +224,17 @@ export function startActivityPushSync(options: {
         const shouldRefresh = (refresh || becameStale) && isStale !== false &&
           registration.enabled && !registration.dismissed && !!registration.updateToken &&
           AppState.currentState === "active" && Date.now() - (recovery.lastRefreshAt ?? -Infinity) >= 30_000;
+        // Construct wire fields in a fixed canonical order instead of spreading
+        // `wireRegistration`: Swift Dictionary bridges keys in randomized hash-seed order per
+        // call, which otherwise makes `JSON.stringify(body)` change on every poll and defeat dedup.
         const body = {
-          ...wireRegistration,
+          accountScope: wireRegistration.accountScope,
+          enabled: wireRegistration.enabled,
+          startToken: wireRegistration.startToken,
+          updateToken: wireRegistration.updateToken,
+          activityId: wireRegistration.activityId,
+          dismissed: wireRegistration.dismissed,
+          supportsInputPushToken: wireRegistration.supportsInputPushToken,
           schemaVersion: 1,
           labels: options.labels,
           urlScheme: options.urlScheme,

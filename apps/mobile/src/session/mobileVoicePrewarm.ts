@@ -1,8 +1,15 @@
-import type { AsrProvider } from '@cindy/voice-input-core';
+import {
+  buildAsrRecognitionHints,
+  hasAsrRecognitionHints,
+  type AsrEvent,
+  type AsrProvider,
+} from '@cindy/voice-input-core';
 import type { ApiFetchOptions } from '@/api/client';
 import type { StoredMobileVoiceCredential } from '@/session/mobileVoiceCredentialStore';
 import { createMobileAsrProvider } from '@/session/mobileRealtimeAsrProvider';
 import { prewarmMobileRealtimeAudio } from '@/session/mobileRealtimeAudio';
+import { readCachedMobileVoiceDictionary } from '@/session/mobileVoiceDictionaryCache';
+import { getMobileVoiceInputHistoryForHost } from '@/session/mobileVoiceHistoryStore';
 import { isMobileVoiceRateLimited } from '@/session/mobileVoiceInput';
 import {
   CINDY_MANAGED_REFINER_PROVIDER,
@@ -124,8 +131,18 @@ async function buildPrewarm(
       credential.settings?.language,
       CINDY_MANAGED_REFINER_PROVIDER,
     );
+    const recentHistory = await getMobileVoiceInputHistoryForHost(
+      deviceId,
+      credential.settings?.voiceInputHistory,
+    ).catch(() => undefined);
+    const rawHints = buildAsrRecognitionHints({
+      dictionaryEntries: readCachedMobileVoiceDictionary(deviceId),
+      recentHistory,
+      recentHistoryOrder: 'newest-first',
+    });
     const provider = createMobileAsrProvider(credential, {
       connectionProvider: (providerId) => voiceContext.createAsrConnection(providerId),
+      recognitionHints: hasAsrRecognitionHints(rawHints) ? rawHints : undefined,
     });
     const startPromise = provider.start();
     // Parked until claimed: don't let a failed speculative connect become an
@@ -153,12 +170,19 @@ function withPrewarmedStart(provider: AsrProvider, startPromise: Promise<void>):
   // a transport death AFTER the speculative connect succeeded would otherwise
   // vanish into the default no-op callback. The claiming run would then treat
   // the ASR as healthy while every appendAudio no-ops — a silent dead mic that
-  // submits empty text. Record the drop here so the first start() reconnects.
+  // submits empty text. Similarly, a `connected` event emitted while parked must
+  // be replayed once when claimed so the controller records `asr_connected` and
+  // `sessionStartedAt` accurately.
   // The consumer's own onEvent replaces this listener when the run attaches.
   let transportDroppedWhileParked = false;
+  let connectedWhileParked: number | null = null;
+  let consumerCallback: ((event: AsrEvent) => void) | null = null;
   provider.onEvent((event) => {
-    if (event.type === 'disconnected' || event.type === 'error') {
+    if (event.type === 'connected') {
+      connectedWhileParked = event.at;
+    } else if (event.type === 'disconnected' || event.type === 'error') {
       transportDroppedWhileParked = true;
+      connectedWhileParked = null;
     }
   });
   return {
@@ -178,6 +202,11 @@ function withPrewarmedStart(provider: AsrProvider, startPromise: Promise<void>):
         return startPromise.then(
           () => {
             if (transportDroppedWhileParked) return provider.start();
+            if (connectedWhileParked !== null) {
+              const at = connectedWhileParked;
+              connectedWhileParked = null;
+              consumerCallback?.({ type: 'connected', at });
+            }
             return undefined;
           },
           (error: unknown) => {
@@ -198,6 +227,7 @@ function withPrewarmedStart(provider: AsrProvider, startPromise: Promise<void>):
       return provider.flushAudio();
     },
     onEvent(callback): void {
+      consumerCallback = callback;
       provider.onEvent(callback);
     },
     dispose(): Promise<void> {
@@ -209,6 +239,11 @@ function withPrewarmedStart(provider: AsrProvider, startPromise: Promise<void>):
       const innerRecover = provider.recover;
       if (typeof innerRecover !== 'function') return undefined;
       return () => innerRecover.call(provider);
+    },
+    get rotateSession(): (() => Promise<void>) | undefined {
+      const innerRotate = provider.rotateSession;
+      if (typeof innerRotate !== 'function') return undefined;
+      return () => innerRotate.call(provider);
     },
   };
 }

@@ -695,6 +695,17 @@ export function catalogSurfaces() {
       routeEntryComponents: { '/settings': 'SettingsView' },
     },
     {
+      id: 'desktop.cloud.settings',
+      platform: 'desktop',
+      title: '云实例设置',
+      productionEntry:
+        'hash `/cloud-settings`（CloudSettingsRoute → CloudSettingsView；只在配置了云实例服务的客户端出现入口）',
+      reachableComponents: ['CloudSettingsRoute', 'CloudSettingsView', 'CloudPluginManagement'],
+      styleRoots: ['apps/desktop/src/renderer/features/cloud-settings'],
+      routerPaths: ['/cloud-settings'],
+      routeEntryComponents: { '/cloud-settings': 'CloudSettingsRoute' },
+    },
+    {
       id: 'desktop.plugins.installed',
       platform: 'desktop',
       title: '已装插件',
@@ -704,7 +715,8 @@ export function catalogSurfaces() {
         'GhostPluginPage',
         'GhostPluginDetailView',
         'GhostPluginActions',
-        'RemotePluginPage',
+        'PluginCatalogView',
+        'RemotePluginCatalogSource',
         'RemotePluginConfiguration',
         'RemotePluginReadOnlyDetail',
         'PluginDevicePicker',
@@ -719,7 +731,9 @@ export function catalogSurfaces() {
         'apps/desktop/src/renderer/features/plugin/GhostPluginPage.tsx',
         'apps/desktop/src/renderer/features/plugin/GhostPluginDetailView.tsx',
         'apps/desktop/src/renderer/features/plugin/GhostPluginActions.tsx',
-        'apps/desktop/src/renderer/features/plugin/RemotePluginPage.tsx',
+        'apps/desktop/src/renderer/features/plugin/PluginCatalogView.tsx',
+        'apps/desktop/src/renderer/features/plugin/RemotePluginCatalogSource.tsx',
+        'apps/desktop/src/renderer/features/plugin/PluginDetailTopBar.tsx',
         'apps/desktop/src/renderer/features/plugin/RemotePluginConfiguration.tsx',
         'apps/desktop/src/renderer/features/plugin/RemotePluginReadOnlyDetail.tsx',
         'apps/desktop/src/renderer/features/plugin/PluginDevicePicker.tsx',
@@ -919,6 +933,25 @@ export function catalogSurfaces() {
       ],
       routerPaths: [],
       rendererEntryModules: { remoteDesktopViewer: './remote-desktop-viewer-entry' },
+    },
+    {
+      id: 'desktop.window.cloud-login',
+      platform: 'desktop',
+      title: '云实例登录窗口',
+      productionEntry:
+        '`?cloudLoginWindow=1` → renderer/cloud-login-entry.tsx（不走 router.tsx；只在配置了云实例服务的客户端创建）',
+      reachableComponents: ['CloudLoginWindowRoot', 'CloudInstanceLoginFlow', 'LoginPageView', 'LoginBrandStage'],
+      styleRoots: [
+        'apps/desktop/src/renderer/cloud-login-entry.tsx',
+        'apps/desktop/src/renderer/features/cloud-settings/CloudLoginWindowRoot.tsx',
+        'apps/desktop/src/renderer/features/cloud-settings/CloudInstanceLoginPage.tsx',
+        'apps/desktop/src/main/cloud-settings-client/login-window.ts',
+        'apps/desktop/src/renderer/styles/globals.css',
+        'apps/desktop/src/renderer/styles/generated/tokens.css',
+      ],
+      extraStyleRoots: ['desktop.auth.login'],
+      routerPaths: [],
+      rendererEntryModules: { cloudLoginWindow: './cloud-login-entry' },
     },
     {
       id: 'desktop.window.voice-overlay',
@@ -1431,7 +1464,7 @@ const PROTECTED_TAGS = {
     'DESIGN.md §5 登记成员 workflow-status-cell（background-tasks 面板详情）',
   ],
   'desktop.chat.session': [
-    'DESIGN.md §10 语义豁免色族消费者（status / diff / 消息卡）',
+    'exceptions/color.md 语义豁免色族消费者（status / diff / 消息卡）',
     'DESIGN.md §5 登记成员 workflow-status-cell / system-category-square',
   ],
   'desktop.chat.orca-workflow': [
@@ -1440,13 +1473,13 @@ const PROTECTED_TAGS = {
   'desktop.bots': [
     'DESIGN.md §5 登记成员 workflow-status-cell / system-category-square（复用 desktop.chat.session 会话视图）',
   ],
-  'desktop.chat.new-draft': ['DESIGN.md §15.15 创建页内容位'],
+  'desktop.chat.new-draft': ['new-task-home.md §15.15 创建页内容位'],
   'desktop.overlay.permission-prompt': [
     'DESIGN.md §5 裸文字按钮豁免（相关）',
     'DS-9 Permission 迁移前置',
   ],
   'desktop.settings': [
-    'DESIGN.md §10 语义豁免色族消费者',
+    'exceptions/color.md 语义豁免色族消费者',
     '外部主题导入保护 token（资源用量类别色在独立窗）',
     'DESIGN.md §5 登记成员 usage-heatmap-day / usage-token-bar',
   ],
@@ -1546,8 +1579,8 @@ export function mobileCatalogSurfaces() {
     ['chat.new', '新建任务', ['sessions/new.tsx']],
     ['files', '任务文件与预览', ['files/[sessionId].tsx', 'files/preview/[sessionId].tsx']],
     ['relay-join', '扫码加入自建中转', ['relay-join.tsx']],
-    ['settings', '设置（含调试与日志上传可见入口）', ['settings.tsx', 'settings/developer.tsx', 'settings/device-name.tsx', 'settings/handheld.tsx', 'settings/user-bubble.tsx', 'settings/voice-dictionary.tsx', 'settings/voice-speaker-filter.tsx']],
-    ['auth', '登录与添加账号', ['(auth)/login.tsx', 'add-account.tsx']],
+    ['settings', '设置（含调试与日志上传可见入口）', ['settings.tsx', 'settings/developer.tsx', 'settings/device-name.tsx', 'settings/handheld.tsx', 'settings/user-bubble.tsx', 'settings/voice-dictionary.tsx', 'settings/voice-speaker-filter.tsx', 'settings/wallpaper.tsx']],
+    ['auth', '登录与添加账号；扫码登录（App 内扫码）', ['(auth)/login.tsx', 'add-account.tsx', 'qr-scan.tsx']],
     ['account-deletion', '账号注销', ['account-deletion.tsx']],
   ];
   return [
