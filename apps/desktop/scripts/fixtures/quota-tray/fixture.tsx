@@ -20,7 +20,12 @@ mountPage({
     };
     flatten(i18n.getResourceBundle(ctx.locale, 'common').menubar.ui);
     const days = Array.from({ length: 90 }, (_, i) => new Date(now - (89 - i) * 86400000).toISOString().slice(0, 10));
-    const daily = days.map((_, i) => ({ money: [i % 3, (i % 7) * 5, 0] as [number, number, number], paid: 0, tokens: [10, 20, 0] as [number, number, number] }));
+    const daily = days.map((_, i) => ({
+      money: (i === 89 ? [2, 1, 0] : [0, 0, 0]) as [number, number, number],
+      paid: i === 89 ? 2 : 0, recordedSpend: i === 89 ? 2 : 0,
+      subscriptionEstimate: i === 89 ? 1 : undefined,
+      tokens: [10, 20, 0] as [number, number, number],
+    }));
     const scope = { daily, models: { '7': [], '30': [], '90': [] }, devices: [{ name: 'Preview', isSelf: true, syncedAtMs: null }] };
     let settings = { ...DEFAULT_MENUBAR_SETTINGS };
     let listener: ((view: MenubarView | null) => void) | undefined;

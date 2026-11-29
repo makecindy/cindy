@@ -21,6 +21,10 @@ export default {
       throw new Error('Default overview needs scrolling');
     }
     if (!await page.locator('.open-app svg').isVisible()) throw new Error('Missing footer brand mark');
+    const recorded = await ui.t('menubar.usage.recordedSpend', { amount: '¥2.00' });
+    const estimated = await ui.t('menubar.usage.subscriptionEstimate', { amount: '¥1.00' });
+    const month = await page.locator('.usage.tile').innerText();
+    if (!month.includes(recorded) || !month.includes(estimated)) throw new Error('Monthly amounts: ' + month);
     await ui.capture('overview');
     await page.locator('.more').click();
     if (await page.locator('.task-row').count() !== 8) throw new Error('All tasks did not expand');
@@ -45,9 +49,18 @@ export default {
     await page.locator('.rings').waitFor();
     await ui.capture('detail');
     await page.getByRole('button', { name: await ui.t('menubar.ui.back'), exact: true }).click();
-    await page.getByRole('button', { name: await ui.t('menubar.ui.expandUsage'), exact: true }).click();
+    await page.getByTitle(await ui.t('menubar.ui.expandUsage'), { exact: true }).click();
     await page.getByRole('button', { name: await ui.t('menubar.ui.range7'), exact: true }).click();
+    if (await page.locator('.usage-total').innerText() !== '¥1.00' ||
+        !(await page.locator('.usage-page').innerText()).includes(recorded)) {
+      throw new Error('Expanded usage must show the subscription estimate and recorded spend separately');
+    }
     await ui.capture('usage');
+    await page.locator('.usage-page .chart').hover({ position: { x: 1, y: 10 } });
+    if (await page.locator('.usage-total').innerText() !== '—' ||
+        !(await page.locator('.usage-page').innerText()).includes(await ui.t('menubar.usage.recordedSpend', { amount: '¥0.00' }))) {
+      throw new Error('Day without priced subscription should separate missing estimate from zero spend');
+    }
     await page.getByRole('button', { name: await ui.t('menubar.ui.listTasks'), exact: true }).click();
     await page.locator('.usage-page .task-row').click();
     if (await page.locator('html').getAttribute('data-opened-session') !== 'usage-task') {

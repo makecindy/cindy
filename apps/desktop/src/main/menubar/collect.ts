@@ -710,21 +710,24 @@ export function usageScope(
   const scope = emptyScope(days, devices);
   scope.currency = payload?.totals?.today?.currency;
   if (!payload) return scope;
-  // History covers 90 days here. Daily spend is independent of model-level estimates.
-  const month = new Set(days.slice(-30));
-  const monthAmounts = { recorded: 0, estimated: 0 };
-  for (const row of payload.days ?? []) {
-    if (month.has(row.day)) monthAmounts.recorded += finite(row.money.amount);
-  }
-  scope.monthAmounts = monthAmounts;
   const indexOfDay = new Map(days.map((day, index) => [day, index]));
+  for (const day of scope.daily) day.recordedSpend = 0;
+  for (const row of payload.days ?? []) {
+    const index = indexOfDay.get(row.day);
+    if (index !== undefined) {
+      const day = scope.daily[index];
+      day.recordedSpend = (day.recordedSpend ?? 0) + finite(row.money.amount);
+    }
+  }
   const windows: Array<keyof MenubarUsageScopeData['models']> = ['7', '30', '90'];
   const modelRows: Record<string, MenubarModelUsage[]> = { '7': [], '30': [], '90': [] };
   for (const row of payload.modelDaily) {
     const index = indexOfDay.get(row.day);
     if (index === undefined) continue;
-    if (month.has(row.day)) monthAmounts.estimated += finite(row.subscriptionEstimateMoney?.amount);
     const daily = scope.daily[index];
+    // History uses zero as its placeholder for rows without a priced subscription.
+    const estimate = finite(row.subscriptionEstimateMoney?.amount);
+    if (estimate > 0) daily.subscriptionEstimate = (daily.subscriptionEstimate ?? 0) + estimate;
     if (row.agentKind === 'auxiliary') {
       daily.tokens[3] = (daily.tokens[3] ?? 0) + finite(row.tokens);
       continue;

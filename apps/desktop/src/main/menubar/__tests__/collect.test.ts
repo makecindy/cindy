@@ -720,7 +720,7 @@ describe('collectMenubarInputs', () => {
 
     expect(collected.tasks.map((entry) => entry.sessionId)).toEqual(['ordinary']);
     expect(collected.tasks[0].tokensToday).toBe(99);
-    expect(collected.usage.scopes.local.daily.at(-1)).toEqual({ money: [0, 1, 0], paid: 1, tokens: [0, 1000, 0] });
+    expect(collected.usage.scopes.local.daily.at(-1)).toEqual({ money: [0, 1, 0], paid: 1, recordedSpend: 0, subscriptionEstimate: 1, tokens: [0, 1000, 0] });
     expect(input.taskDaily).toHaveLength(2);
     expect(input.tasks).toHaveLength(2);
   });

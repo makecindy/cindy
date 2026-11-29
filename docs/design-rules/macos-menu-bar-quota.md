@@ -31,6 +31,7 @@ Windows 托盘面板（2026-11-18）沿用这里的内容顺序、默认任务�
 controller 随视图发送，Swift 的 `PanelDesign`／`Palette` 与 Windows 的 CSS 变量共同消费。
 Swift 内的旧值只供旧预览数据缺字段时兼容，调整设计时改共享正本。平台渲染器仍各自维护页面
 结构和原生交互，新增控件须同时适配；Mac 的系统模糊材质与 Windows 的背景合成各自由平台负责。
+Windows 托盘用量详情按所选时段或悬停日分别显示已记录支出和订阅估值，日均值按订阅估值计算。
 Windows 回归入口为 `pnpm ui:check --page quota-tray --case all --theme all --locale all`，
 覆盖首页任务裁剪、管理、账号详情、用量详情与品牌按钮，以及九个额度并排时的对齐（`crowded`）；
 Mac 仍须运行原生 helper 验证。
