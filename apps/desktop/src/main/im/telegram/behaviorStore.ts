@@ -14,7 +14,7 @@ import path from 'node:path';
 
 import { desktopMakerLogger } from '../../maker-host/logger-adapter.js';
 import { createOverrideSettingsFile } from '../../maker-host/override-settings-file.js';
-import { ownerScopedImUserDataPath } from '../ownerScopedStorage.js';
+import { ownerScopedUserDataPath as ownerScopedImUserDataPath } from '../../appSessionState.js';
 import {
   TELEGRAM_DEFAULT_BEHAVIOR,
   type TelegramBehaviorConfig,

@@ -88,7 +88,9 @@ import { backfillPersonalFeishuSessions } from './feishu/legacySessionBackfill';
 import { setControlProjectCatalogSource } from './shared/controlProjects';
 import { loadImProjectCatalog } from '../hook-control/projectCatalog';
 import { wireDiscordOrchestrator } from './discord';
-import { wireTelegramOrchestrator } from './telegram';
+import { wireTelegramOrchestrator } from './telegram/index.desktop.js';
+import { TELEGRAM_ORCHESTRATOR_CONFIG as TELEGRAM_CONFIG } from './telegram/index.js';
+import { bindDesktopImRuntime } from './shared/runtimePorts.desktop.js';
 import { listTelegramKnownGroups } from './telegram/groupWindow';
 import { wireDingTalkOrchestrator } from './dingtalk';
 import { wireWechatOrchestrator } from './wechat';
@@ -164,6 +166,7 @@ export {
 } from './host';
 
 const log = createLogger('main:im');
+bindDesktopImRuntime();
 
 let wired = false;
 
@@ -229,14 +232,6 @@ const FEISHU_CONFIG: FeishuOrchestratorConfig = {
 
 // Discord P1 DM 渠道与 Feishu 共享同一套产品默认值。
 const DISCORD_CONFIG: ImOrchestratorConfig = {
-  agentKind: IM_DEFAULT_SETTINGS.agentKind,
-  defaultModel: IM_DEFAULT_SETTINGS.agents[IM_DEFAULT_SETTINGS.agentKind].model,
-  defaultPermissionMode: 'auto',
-  effortOverrides: IM_DEFAULT_EFFORT_OVERRIDES,
-};
-
-// 个人 Telegram bot 渠道与 Feishu/Discord 共享同一套产品默认值。
-const TELEGRAM_CONFIG: ImOrchestratorConfig = {
   agentKind: IM_DEFAULT_SETTINGS.agentKind,
   defaultModel: IM_DEFAULT_SETTINGS.agents[IM_DEFAULT_SETTINGS.agentKind].model,
   defaultPermissionMode: 'auto',

@@ -265,7 +265,7 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 
 import {
-  verifyPiResponsesCompletion, PI_CACHE_RECOVERY_EXPECTATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT,
+  toSessionDispatchOutcome, verifyPiResponsesCompletion, PI_CACHE_RECOVERY_EXPECTATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT,
   INHERITED_CAPABILITY_SELECTION, MAIN_OWNED_SEND_CONTEXT, ASYNC_QUESTION_ANSWER, SUPERSEDE_ASYNC_QUESTIONS, TurnDispatchRejectedError,
 } from '@cindy/maker-core';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, readAutoReviewUserText, restoreAutoReviewSteerIntent, restoreAutoReviewUserIntent } from './autoReviewUserIntent.js';
@@ -1210,7 +1210,7 @@ import {
   installInteractionLifecycleObserver,
   noteInteractionRouteSteer,
 } from './interactionRouter.js';
-import { createSharedPermission, type SharedPermission } from './sharedPermission';
+import { createSharedPermission, guardSharedPermissionAnswer, type SharedPermission } from './sharedPermission';
 import { registerMakerMessageDeleteHandler } from './messageDeleteHandler.js';
 import {
   cleanupOrphanedTempAttachments,
@@ -1287,6 +1287,7 @@ import {
 } from './orcaManualInterrupt.js';
 import { tryInjectProjectContext } from './projectContextInject.js';
 import { registerMakerSessionCreateHandler } from './sessionCreateHandler.js';
+import { receiveExplicitStop, observeExplicitAbort, type StopDiagnostic } from './explicitStopDiagnostics.js';
 import { createSessionStartTimer, logSessionStartTiming, type SessionStartOutcome } from './sessionStartTiming.js';
 import {
   createOrcaRemoteWorkerHost,
@@ -1548,7 +1549,7 @@ import {
   readModelGroupRecoveryOffer,
   refreshAutoModelGroupRoutes,
 } from '../model-groups/desktopResolver.js';
-import { registerModelGroupPendingSelection } from '../model-groups/ipc.js';
+import { registerModelGroupPendingSelection, registerModelGroupSwitchOfferApplier } from '../model-groups/ipc.js';
 import { modelGroupSessionStart } from '../model-groups/sessionStart.desktop.js';
 import { isModelGroupRecoverySource } from '../model-groups/switchOffer.js';
 import { readModelGroupsConfigForSelected } from '../model-groups/store.js';
@@ -4180,15 +4181,8 @@ function bindSharedPermission(requestId: string, entry: PendingInteractionEntry,
     shared.settle(decision);
     originalResolve(shared.decision ?? decision);
   };
-  shared.decide = (decision) => {
-    if (decision.kind !== 'permission' || shared.decision || entry.deferredDecision
-      || pendingInteractionResolvers.get(requestId) !== entry) return false;
-    if (agentInputCoordinatorHolder?.isExecutionPaused(entry.sessionId)) {
-      entry.deferredDecision = decision;
-      return true;
-    }
-    return shared.settle(decision);
-  };
+  guardSharedPermissionAnswer(shared, entry, () => pendingInteractionResolvers.get(requestId) === entry,
+    () => agentInputCoordinatorHolder?.isExecutionPaused(entry.sessionId) === true);
   void shared.result.then((decision) => {
     if (pendingInteractionResolvers.get(requestId) === entry) {
       resolvePendingInteraction(requestId, decision, true);
@@ -5620,6 +5614,10 @@ export async function prepareBotSessionForImSend(sessionId: string): Promise<str
   return prepareBotSessionForImSendHolder ? prepareBotSessionForImSendHolder(sessionId) : null;
 }
 
+let healStaleExplicitProviderRouteHolder: ((
+  sessionId: string, model: string, providerId: string,
+) => Promise<boolean>) | null = null;
+
 let applyPiImModelSelectionHolder: ((
   sessionId: string, model: string, providerId: string | null | undefined,
   previousRoute: { model: string; providerId: string | null } | null,
@@ -6705,6 +6703,8 @@ const sessionTurnObserverDependencies = {
     agentInputCoordinatorHolder?.noteProviderInitiatedTurn(session.id, generation),
   beforeLocalProviderStart: (session: Session) =>
     withCindyMakeProjectUse(app.getPath('userData'), session.workDir, async () => undefined),
+  healStaleExplicitProviderRoute: async (sessionId: string, model: string, providerId: string) =>
+    healStaleExplicitProviderRouteHolder?.(sessionId, model, providerId) ?? false,
   silentStopTurnLeaseGate,
   sessionTurnLeaseTracker,
   providerTurnLeaseId,
@@ -6945,14 +6945,7 @@ export function wireSessionToIpc(session: ReturnType<Maker['getSession']>): void
  */
 export const wireSessionToIpcExternal = wireSessionToIpc;
 
-type SendToSessionDispatchSession = {
-  id: string;
-  agentKind: EngineKind;
-  workDir: string;
-  remoteHostId: string | null;
-  sendToSessionHint?: AgentSendToSessionHint;
-  send(message: UserMessage | string, opts?: SessionSendOptions): Promise<SessionSendResult>;
-};
+type SessionControlInputMeta = Pick<Session, 'agentKind' | 'workDir' | 'model'> & { sdkSessionId?: string };
 
 // Shared with the Node Host (turn-change-set/dispatchBoundary.ts).
 export { beginTurnChangeSetAtDispatch };
@@ -12951,7 +12944,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   }
 
   async function sendUserMessageWithAwaitedGitBaseline(
-    session: SendToSessionDispatchSession,
+    session: Session & { sendToSessionHint?: AgentSendToSessionHint },
     message: string,
     anchorClientId: string,
     opts: SessionSendOptions,
@@ -12960,9 +12953,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
      * persistedText 用来识别主机隐藏指令(不加说明)。空闲直发不经 send 事务,
      * 说明只在这里加一次。
      */
-    source?: { origin?: unknown; sourcePlugin?: unknown; autoReviewUserText?: unknown; persistedText?: string },
+    source?: {
+      origin?: unknown;
+      sourcePlugin?: unknown;
+      autoReviewUserText?: unknown;
+      persistedText?: string;
+      recoveryItem?: (session: Session, clientId: string) => Promise<AgentInputQueuedMessage>;
+    },
   ): Promise<SessionSendResult> {
-    assertCindyMakeSessionAvailable(await readSessionSource(session.id));
+    const sessionSource = await readSessionSource(session.id);
+    assertCindyMakeSessionAvailable(sessionSource);
     const dispatchMergeTurn = prepareUpstreamMergeTurn(session.id);
     if (!session.remoteHostId && isCindyMakeWorktreePath(app.getPath('userData'), session.workDir)) {
       if (cindyMakeManager.isTaskPreparing(session.id))
@@ -12972,6 +12972,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const dispatch = async (): Promise<SessionSendResult> => {
       let baselineStarted = false;
       let turnChangeSetStarted = false;
+      const buildRecoveryItem = sessionSource === 'bot' ? undefined : source?.recoveryItem;
+      const recoverySignal = buildRecoveryItem ? inputCoordinator.getInputAbortSignal(session.id) : undefined;
+      const recoveryItem = await buildRecoveryItem?.(session, anchorClientId).catch(() => {
+        // Recovery metadata is optional. Its unavailability must not reject the original direct send.
+        log.warn('direct session quota recovery metadata unavailable', { sessionId: session.id });
+        return undefined;
+      });
+      let revokeRecovery: (() => void) | undefined;
       const pendingHandoff = await agentHandoffPending.peek(session.id);
       const withHandoff: UserMessage = pendingHandoff
         ? (prependHandoffToUserMessage(
@@ -13014,22 +13022,32 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             // boundary; preparation can still be rejected before dispatch.
             deferredProductTurnFailureGate.clearSession(session.id);
             dispatchMergeTurn?.();
+            if (recoverySignal && recoveryItem && session.stablePermissionModeState && session.stablePlanModeState) {
+              revokeRecovery = inputCoordinator.rememberDirectSessionInput(
+                session, session.getTurnGeneration(), recoveryItem, recoverySignal, {
+                  permissionMode: session.stablePermissionModeState.mode,
+                  planMode: session.stablePlanModeState.enabled,
+                });
+            }
           },
         });
-        if (turnChangeSetStarted && !sendResult.accepted) {
+        const { dispatched } = toSessionDispatchOutcome(sendResult, 'send_to_session');
+        if (!dispatched) revokeRecovery?.();
+        if (turnChangeSetStarted && !dispatched) {
           clearPendingTurnChangeSets(session.id);
         }
-        if (baselineStarted && !sendResult.accepted) {
+        if (baselineStarted && !dispatched) {
           gitSnapshotCoordinator?.onTurnAbort(session.id);
         }
-        if (pendingHandoff && sendResult.accepted) {
+        if (pendingHandoff && dispatched) {
           agentHandoffPending.consume(session.id);
         }
-        if (sendResult.accepted) {
+        if (dispatched) {
           void touchSessionActivityInDb(session.id);
         }
         return sendResult;
       } catch (err) {
+        revokeRecovery?.();
         if (turnChangeSetStarted) {
           clearPendingTurnChangeSets(session.id);
         }
@@ -13203,6 +13221,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       sourcePlugin,
       autoReviewUserText: params.autoReviewUserText,
       persistedText: extractPlainText(persistedContent ?? message),
+      ...(queuedOrigin?.kind === 'session' && typeof params.autoReviewUserText === 'object'
+        && params.autoReviewUserText.kind === 'agent-request' && !hostDispatch && !sourcePlugin ? {
+        recoveryItem: (session: Session, clientId: string) =>
+          buildSessionControlInputItem({ targetSessionId: session.id, clientId, meta: session, message,
+            persistedContent: persistedContent ?? message, origin: queuedOrigin,
+            autoReviewUserText: params.autoReviewUserText, taskActionDeliveryGuard: params.taskActionDeliveryGuard }),
+      } : {}),
     };
 
     // Check before route/capability reconciliation, then again after waiting for
@@ -17003,7 +17028,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   async function buildCreateOptsForQueuedSession(
     sessionId: string,
-    meta: NonNullable<Awaited<ReturnType<typeof maker.getSessionMeta>>>,
+    meta: SessionControlInputMeta,
     inheritTargetPlanMode = false,
   ): Promise<AgentInputCreateOpts> {
     const db = getDbClient().drizzle;
@@ -17072,7 +17097,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     files?: AgentInputQueuedMessage['files'];
     contextFiles?: AgentInputQueuedMessage['contextFiles'];
     clientId: string;
-    meta: NonNullable<Awaited<ReturnType<typeof maker.getSessionMeta>>>;
+    meta: SessionControlInputMeta;
     dbRow: NonNullable<Awaited<ReturnType<typeof getSessionRowSnapshot>>>;
     onAccepted?: SchedulerQueuedPromptRequest['onAccepted'];
     onAcceptedRollback?: SchedulerQueuedPromptRequest['onAcceptedRollback'];
@@ -17126,7 +17151,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     persistedContent: string;
     pastedTextRanges?: AgentInputQueuedMessage['chatMessage']['pastedTextRanges'];
     clientId: string;
-    meta: NonNullable<Awaited<ReturnType<typeof maker.getSessionMeta>>>;
+    meta: SessionControlInputMeta;
     files?: AgentInputQueuedMessage['files'];
     contextFiles?: AgentInputQueuedMessage['contextFiles'];
     origin?: AgentInputQueuedMessage['origin'];
@@ -18954,6 +18979,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           fastMode: current.fastMode,
         },
       }));
+      if (recovery.manualOffer && (!offer
+        || modelGroupCandidateKey(offer) !== modelGroupCandidateKey(recovery.manualOffer)
+        || offer.selection.type !== recovery.manualOffer.selection.type
+        || offer.selection.id !== recovery.manualOffer.selection.id)) return { candidate: null };
       if (!offer) return { candidate: null };
       // The account is bound only when this candidate's switch commits; a skipped candidate leaves it alone.
       const localAccount = offer.agentDeviceId ? undefined : routedLocalAccountStep(sessionId, offer.providerId, offer.accountId);
@@ -18995,6 +19024,35 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     performSessionAgentSwitch,
     runtimeSelectionRequiresModelWindowConfirmation: (result) => runtimeSelectionRequiresModelWindowConfirmation(result),
     log,
+  });
+
+  // model-groups.md §6.1：用户点了横幅「换到 X 继续」。与自动接替同一条切换(立即换、跨位置交接、钉账号槽位)，
+  // 不登记「下一条消息再换」：任务停在启动前的错误上时，登记的换引擎/换位置意图与重试之间容易对不上，
+  // 重试又回到原来撞了上限的来源(2026-11-29 用户报告「点了没反应」)。
+  registerModelGroupSwitchOfferApplier(async (sessionId, expected, hint) => {
+    const latest = await readModelGroupRecoveryOffer(sessionId, undefined, hint).catch(() => null);
+    const sameOffer = (offer: typeof latest) => !!offer && offer.agentKind === expected.agentKind
+      && offer.providerId === expected.providerId && offer.model === expected.model
+      && (offer.agentDeviceId ?? null) === (expected.agentDeviceId ?? null)
+      && (offer.accountId ?? null) === (expected.accountId ?? null)
+      && offer.selection.type === expected.selection.type && offer.selection.id === expected.selection.id;
+    if (!sameOffer(latest)) return 'stale';
+    const fallback = await maybeApplySessionRuntimeFallback(sessionId, 1, Date.now(), true, () => true, {
+      retrySameSource: false,
+      accountUnavailable: true,
+      hasImages: false,
+      manual: true,
+      manualOffer: latest!,
+      ...(hint.providerGroupExhausted ? { providerGroupExhausted: true as const } : {}),
+    }).catch((error: unknown) => {
+      log.warn('model group switch offer apply failed', { sessionId, error: error instanceof Error ? error.message : String(error) });
+      return null;
+    });
+    if (fallback?.outcome !== 'switched') {
+      log.warn('model group switch offer not applied', { sessionId, outcome: fallback?.outcome ?? 'error' });
+      return 'failed';
+    }
+    return 'switched';
   });
 
   tryGoalModelGroupRecoveryHolder = async (sessionId, signals) => {
@@ -21486,6 +21544,25 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     await awaitQueuedSnapshotWrite(sessionId);
   }
 
+  const abortInputSession = async (sessionId: string, record?: StopDiagnostic) => {
+    resetAutomaticRecoveryForExplicitStop(sessionId);
+    markWorkerManualInterruptIfKnown(sessionId, 'input_stop');
+    const lookup = lookupStableSessionForTurnBoundary(sessionId);
+    record?.(`lookup-${lookup.status}`);
+    if (lookup.status !== 'found') return;
+    const sess = lookup.session;
+    handleAgentIslandSessionStopped(sess);
+    try {
+      if (record) await observeExplicitAbort(sess, record);
+      else await sess.abort();
+    } finally {
+      // The coordinator owns idle reconciliation after this promise settles,
+      // so its boolean result is not consumed twice. Interaction waiters are
+      // still always released even when the vendor abort rejects.
+      cleanupPendingInteractionsForSession(sessionId, 'session_aborted');
+    }
+  };
+
   const inputCoordinator: AgentInputCoordinator = new AgentInputCoordinator({
     sendToSessionHint: confirmedSendToSessionHint,
     workerInputs,
@@ -21654,21 +21731,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           : attachTrustedDesktopSendContext(message, sendOpts, expectedText),
       );
     },
-    abortSession: async (sessionId) => {
-      resetAutomaticRecoveryForExplicitStop(sessionId);
-      markWorkerManualInterruptIfKnown(sessionId, 'input_stop');
-      const sess = getStableSessionForTurnBoundary(sessionId);
-      if (!sess) return;
-      handleAgentIslandSessionStopped(sess);
-      try {
-        await sess.abort();
-      } finally {
-        // The coordinator owns idle reconciliation after this promise settles,
-        // so its boolean result is not consumed twice. Interaction waiters are
-        // still always released even when the vendor abort rejects.
-        cleanupPendingInteractionsForSession(sessionId, 'session_aborted');
-      }
-    },
+    abortSession: abortInputSession,
     isTurnRunning: (sessionId) => {
       const sess = getStableSessionForTurnBoundary(sessionId);
       return isSessionTurnDispatchBoundaryBusy(sessionTurnActivityTracker, sessionId, sess);
@@ -22455,6 +22518,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (normalized.durableDelivery !== true) delete normalized.durableDelivery;
     // Only Main-created welcomes and restored host snapshots may carry this policy.
     delete normalized.toolsDisabled;
+    delete normalized.directSessionRecovery;
     delete normalized.uiLanguage;
     delete normalized.classicalStyle;
     const refs = requireSessionRefs(normalized.sessionRefs);
@@ -23368,6 +23432,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   ipcMain.handle(MAKER_INVOKE.INPUT_STOP, async (_e, sessionId: unknown, opts?: unknown) => {
     const sid = requireSessionId(sessionId);
     const remote = isDeviceLinkInvoke();
+    const record = receiveExplicitStop(sid, remote, opts);
     await assertRemoteInputControlBoundary(sid, remote, opts, 'stop');
     // Some providers acknowledge Stop without emitting another terminal event.
     // Close the native build's wait at this authorized, shared Stop boundary.
@@ -23394,6 +23459,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             expectedClearBoundaryMs?: number | null;
           })
         : undefined,
+      undefined,
+      (id) => abortInputSession(id, record),
     );
     // Thread 1 fix: stop() clears pendingCompacts (and optionally pendingQueue)
     // without calling notifyQueueEmptied. A compact-only queue stopped here would
@@ -24540,6 +24607,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (result.contextWindowConfirmationRequired) {
       throw new Error('Pi model settings need a smaller context window; confirm the switch before continuing');
     }
+  };
+  healStaleExplicitProviderRouteHolder = async (sessionId, model, providerId) => {
+    const result = await handleSetModel(sessionId, model, providerId, undefined, undefined, {
+      source: 'agent', sessionLockHeld: true, applyingUserSelectionOnSend: true,
+      refreshPiConfiguration: true,
+    });
+    return !result.superseded && !result.deferred && !result.contextWindowConfirmationRequired;
   };
   applyPiPendingSelection = createApplyPiPendingSelection({ handleSetModel });
   applyPiImModelSelectionHolder = async (sessionId, model, providerId, previousRoute, options) => {

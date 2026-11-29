@@ -38,6 +38,7 @@ import type {
 } from '../types.js';
 import {
   createTelegramApiClient,
+  fetchTelegramDownload,
   TelegramApiError,
   type TelegramApiClient,
   type TgChatMemberUpdated,
@@ -564,6 +565,13 @@ export class TelegramIM extends BaseIM implements ChannelIM {
   /** 本实例的 secret 键名(见 TelegramIMOptions.secretKeyPrefix)。 */
   private secretKey(base: string): string {
     return `${this.opts.secretKeyPrefix ?? ''}${base}`;
+  }
+
+  /** Discovery uses saved credentials even if the receiver is offline or retrying. */
+  hasSavedConfiguration(): boolean {
+    if (!this.host.secrets.isAvailable()) return false;
+    return Boolean(this.host.secrets.read(this.secretKey(TOKEN_SECRET_KEY))?.trim()
+      && this.host.secrets.read(this.secretKey(OWNER_USER_ID_SECRET_KEY))?.trim());
   }
 
   // ── lifecycle ──────────────────────────────────────────────────────────────
@@ -1295,9 +1303,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     if (file.file_size !== undefined && file.file_size > MAX_BOT_DOWNLOAD_BYTES) {
       throw new Error('TOO_LARGE');
     }
-    const res = await fetch(api.fileUrl(file.file_path), {
-      signal: AbortSignal.timeout(BOT_DOWNLOAD_TIMEOUT_MS),
-    });
+    const res = await fetchTelegramDownload(api, file.file_path, AbortSignal.timeout(BOT_DOWNLOAD_TIMEOUT_MS));
     if (!res.ok) throw new Error(`DOWNLOAD_FAILED:${res.status}`);
     const bytes = Buffer.from(await res.arrayBuffer());
     if (bytes.byteLength > MAX_BOT_DOWNLOAD_BYTES) throw new Error('TOO_LARGE');
