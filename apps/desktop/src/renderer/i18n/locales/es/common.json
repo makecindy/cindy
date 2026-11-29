@@ -15518,7 +15518,7 @@
           },
           "auto": {
             "label": "Revisión automática",
-            "description": "El agente decide qué necesita confirmación; tú confirmas las solicitudes que haga."
+            "description": "El agente decide qué requiere revisión y un modelo de IA aprueba sus solicitudes de permiso; tú confirmas cuando es necesario."
           },
           "plan": {
             "label": "Modo de plan",

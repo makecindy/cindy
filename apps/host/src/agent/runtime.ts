@@ -1064,7 +1064,9 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     getGhostRosterPrompt: options.getGhostRosterPrompt,
     listSessionSkills: listPluginEngineSkills,
     preparePiExtraSpawnConfig: options.mcpRuntime.piDeps.preparePiExtraSpawnConfig,
+    reviewAutoPermissionAction: autoReview.reviewAutoPermissionAction,
     getMcpToolApprovalPolicy: getDesktopMcpToolApprovalPolicy,
+    getMcpToolApprovalEvidence: undefined,
   });
   // As the desktop (register.ts): when the loopback proxy sees Claude's native Auto classifier
   // fail, the task stays on Auto and its later approvals go to the Cindy reviewer above.

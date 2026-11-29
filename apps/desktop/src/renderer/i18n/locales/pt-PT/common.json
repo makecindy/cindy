@@ -15518,7 +15518,7 @@
           },
           "auto": {
             "label": "Revisão automática",
-            "description": "O agente decide o que precisa de confirmação; confirma os pedidos que fizer."
+            "description": "O agente decide o que precisa de revisão e um modelo de IA aprova os seus pedidos de permissão; a sua confirmação é pedida quando necessário."
           },
           "plan": {
             "label": "Modo de planeamento",

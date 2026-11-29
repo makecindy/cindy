@@ -15334,7 +15334,7 @@
           },
           "auto": {
             "label": "自动审批",
-            "description": "由 Agent 自行判断哪些操作需要确认；它请求权限时由你确认。"
+            "description": "由 Agent 自动判断，其权限请求由 AI 模型审批；必要时由你确认。"
           },
           "plan": {
             "label": "计划模式",

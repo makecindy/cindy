@@ -15393,7 +15393,7 @@
           },
           "auto": {
             "label": "Auto-review",
-            "description": "The agent decides what needs confirmation; you confirm the requests it makes."
+            "description": "The agent decides what needs review, and an AI model approves its permission requests; you confirm when needed."
           },
           "plan": {
             "label": "Plan mode",
