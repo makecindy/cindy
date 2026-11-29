@@ -18,6 +18,7 @@ import { createHostQuietRunArchive } from '../src/agent/scheduler-quiet-archive.
 import { createHostWorktreeLifecycle } from '../src/agent/worktree-lifecycle.ts';
 import { createInputQueue } from '../src/agent/input-queue.mjs';
 import { createHostTouchUserSend } from '../src/agent/touch-user-send.ts';
+import { createHostUsageRecording } from '../src/agent/usage-recording.ts';
 import { Maker } from '@cindy/maker-core';
 import { createSchedulerMcpServer } from '@cindy/mcps';
 import { createHostMessageStore } from '../src/message-store.ts';
@@ -52,7 +53,7 @@ const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy
 const inherited = process.env.XDT_OFFICIAL_SHARED_PROFILE;
 delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
 const ownerId = 'scheduler-fixture-owner';
-let database, host, secondHost, hostScheduler, queue, maker;
+let database, host, secondHost, hostScheduler, queue, maker, usageRecording;
 const unexpected = () => { throw new Error('This script fixture must not access a desktop or external service'); };
 const quote = value => process.platform === 'win32' ? `"${value.replaceAll('"', '""')}"`
   : `'${value.replaceAll("'", "'\\''")}'`;
@@ -179,7 +180,10 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
               await nativeCompletionBarrier.resume.promise;
             }
             yield { type: 'text', source: agentKind, data: { text: 'scheduled result', isFinal: true } };
-            yield { type: 'done', source: agentKind, data: { result: 'scheduled result' } };
+            yield { type: 'done', source: agentKind, data: {
+              result: 'scheduled result',
+              ...(agentKind === 'codex' ? { usage: { promptTokens: 100, completionTokens: 20, cachedTokens: 10 } } : {}),
+            } };
           }
         },
         async close() { closed = true; close.resolve(); },
@@ -195,7 +199,16 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   const hub = createEventHub();
   const createMessage = createHostMessageStore({ getOwner: getCurrentDbClientSnapshot,
     publish: event => hub.publish(event), commitMediaRefs: async () => {} });
+  usageRecording = createHostUsageRecording({
+    pricing: { getGatewayModelPricing: async () => null, getGatewayModelPricingForModel: async () => null,
+      getGatewayAccountCurrency: () => 'USD' },
+    isOpenAiSubscriptionProviderId: () => false,
+    readGatewayKey: () => null,
+    codexProxyAuthInjection: () => 'env-key',
+    isProfileHeld: () => queue.isHeldForDesktop(),
+  });
   queue = createInputQueue({ getMaker: () => maker, getOwner: getCurrentDbClientSnapshot,
+    usage: usageRecording,
     resumeInterruptedScheduleRun: (id, enqueue) => hostScheduler.resumeInterruptedScheduleRun(id, enqueue),
     getPersistedClientIds: getPersistedInputClientIds,
     loadQueueSnapshot: loadAgentInputQueueSnapshotState,
@@ -521,6 +534,23 @@ setInterval(() => {}, 1000);
       .get(targetId), { model: 'fixture-model', providerId: 'fixture-source' });
     assert.ok(nativeStarts.some(start => start.sessionId === targetId && start.agentKind === agentKind
       && start.model === 'fixture-model'), `${agentKind}: native runtime kept the bound model`);
+    if (agentKind === 'codex') {
+      // A real timed bound run with a single unpriced native receipt must show
+      // its own tokens. A priced-only test cannot catch a missing reply origin.
+      const readReply = opened.db.prepare("SELECT agent_meta FROM messages WHERE session_id = ? AND role = 'assistant'");
+      let reply;
+      for (let remaining = 100; remaining > 0; remaining--) {
+        reply = JSON.parse(readReply.get(targetId)?.agent_meta ?? '{}');
+        if (reply.turnUsageDetails?.totalTokens) break;
+        await delay(25);
+      }
+      assert.equal(reply.turnUsageDetails?.totalTokens, 130);
+      assert.equal(reply.origin?.runId, observed.id, 'the unpriced reply belongs to this run');
+      assert.equal(reply.turnCost, undefined);
+      const [run] = await invoke('list-runs', plan.id, 1);
+      assert.equal(run.totalTokens, 130);
+      assert.equal(run.costAttribution, 'unavailable');
+    }
     await invoke('delete', plan.id);
   }
   const sentBeforePersistent = sent.length;
@@ -1016,6 +1046,8 @@ setInterval(() => {}, 1000);
 } finally {
   await hostScheduler?.stop();
   await secondHost?.resetScheduler();
+  await usageRecording?.drain();
+  usageRecording?.close();
   await queue?.dispose();
   await maker?.shutdown();
   await host?.resetScheduler();
