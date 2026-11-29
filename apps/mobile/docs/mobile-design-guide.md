@@ -80,7 +80,7 @@
 - **CTA 在 dark 反相为近白**:`cta` 近白底 + `ctaText` 深字(对比度 light 19.17:1、dark 16.00:1)。`textPrimary` / `cta` 填充上的文字一律用 `ctaText`,不要用 `surface`;底部面板操作文字用 `textPrimary`(旧的 `sheetActionText` 别名已删除);共享任务的危险按钮文字用 `#FFFFFF` / `#121212`。注意别让近白 pill 看起来像 disabled——新增主操作 / 选中态后在 dark 下目检。
 - **显示模式由用户设置**:设置 → 外观 → 显示模式(跟随系统 / 浅色 / 深色,默认跟随系统)。只有明确选了浅色或深色才会保存;所选模式同时作用于原生系统界面;首次启动的浅色登录关口(`DESIGN.md` §16.5)在登录阶段仍然生效。组件只读 `useTheme()`,不要自己调 `useColorScheme()`。
 - **Home 对话列表用 base token**:列表背景 / 分隔 / 文字使用 `surface` / `border` / `text*`,菜单选中用 `surfaceChip`,不另起暗色调色板;菜单 / FAB 只用 1px `border` 分层、零阴影,保持桌面「单一 flat Surface + 1px Board」哲学。
-- 登录皮肤(`DESIGN.md` §16)、品牌开屏、四个状态色、任务标签和语法高亮不属于这套色阶,各自保留登记的值;登录皮肤暂时保留自己的灰阶。
+- 登录皮肤([登录链路](../../../docs/design-rules/login-flow.md) §16)、品牌开屏、四个状态色、任务标签和语法高亮不属于这套色阶,各自保留登记的值;登录皮肤暂时保留自己的灰阶。
 - 不要在组件里硬编码 hex / rgba;找不到合适 token 时跟维护者确认是否新增,而不是写死。
 
 ---
@@ -186,7 +186,7 @@ PR 卡片的「已合并」状态文字（`PluginCardActions.statusMergedText`�
 - 标题与正文靠**字号 + 字重**拉开;同一字号内的主次靠**颜色**拉开,不再用 500 / 600 细分。选中态同理(如分段选项选中只换色,字重保持 500)。
 - 行内语义强调不受本表约束:Markdown strong(700,见下)、搜索命中高亮、价格折扣等局部加重保留现状。
 
-`bold '700'` 只允许用在[排版例外登记](../../../docs/design-rules/exceptions/typography.md)「排版豁免登记表」登记的两处:原生 Markdown strong(`src/session/MessageRenderer.tsx` 的 `markdownStrong`)与登录品牌画布(`app/(auth)/login.tsx`、`src/components/LoginSkinControls.tsx`、`src/auth/loginSkinLayout.ts`)。除此之外一律不得使用 700,新增用途必须先改根规范的登记表。
+`bold '700'` 只允许用在[排版例外登记](../../../docs/design-rules/exceptions/typography.md)「排版豁免登记表」登记的两处:原生 Markdown strong(`src/session/MessageRenderer.tsx` 的 `markdownStrong`)与登录品牌画布(`app/(auth)/login.tsx`、`src/components/LoginSkinControls.tsx`、`src/auth/loginSkinLayout.ts`)。除此之外一律不得使用 700,新增用途必须先改该登记表。
 
 ### 等宽 `monoFont`
 
