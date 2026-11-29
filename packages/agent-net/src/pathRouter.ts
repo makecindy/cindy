@@ -202,6 +202,11 @@ export class PathRouter<R> {
     return this.autoPreferRelay || this.peerAutoPreferRelay;
   }
 
+  effectivePreferDirect(): boolean {
+    if (this.localPreference !== 'auto') return this.localPreference === 'direct';
+    return this.peerPreference === 'direct';
+  }
+
   private freshRtt(value: number | null, at: number, now: number): number | null {
     return value !== null && now - at <= PATH_RTT_STALE_MS ? value : null;
   }

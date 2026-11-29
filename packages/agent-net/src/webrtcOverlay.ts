@@ -378,18 +378,53 @@ export class AgentNetWebRtcOverlay {
     }
   }
 
-  /** Tears down an active WebRTC overlay once native direct UDP takes over for `deviceId`. */
-  notifyDirectUdp(deviceId: string, port?: AgentNetRtcPeerPort): void {
+  /** Re-attempts WebRTC immediately when user/peer explicitly switches preference to direct. */
+  setDirectPreferred(deviceId: string, preferred: boolean, port?: AgentNetRtcPeerPort): void {
+    const peer = this.peers.get(deviceId);
+    if (!peer || (port && peer.port !== port) || !preferred) return;
+    if (peer.relayPreferred || peer.port.isRelayPreferred?.() || peer.port.isDirectUdp?.()) return;
+    if (this.options.role === 'initiator' && peer.capable && peer.peerResponds && !peer.attempt) {
+      if (peer.retryTimer) {
+        clearTimeout(peer.retryTimer);
+        peer.retryTimer = null;
+      }
+      peer.failures = 0;
+      this.startOffer(peer);
+    }
+  }
+
+  /**
+   * Synchronizes underlying native direct-UDP state for `deviceId`:
+   * - `true`: native UDP took over, so cancel retries and tear down any WebRTC overlay.
+   * - `false`: underlying path returned to relay; re-offer WebRTC on initiator peers if eligible.
+   */
+  setDirectUdp(deviceId: string, directUdp: boolean, port?: AgentNetRtcPeerPort): void {
     const peer = this.peers.get(deviceId);
     if (!peer || (port && peer.port !== port)) return;
-    if (peer.retryTimer) {
-      clearTimeout(peer.retryTimer);
-      peer.retryTimer = null;
+    if (directUdp) {
+      if (peer.retryTimer) {
+        clearTimeout(peer.retryTimer);
+        peer.retryTimer = null;
+      }
+      if (peer.attempt) {
+        this.teardownAttempt(peer, peer.attempt, true);
+      } else if (peer.active) {
+        this.setPeerActive(peer, false, null, null);
+      }
+      return;
     }
-    if (peer.attempt) {
-      this.teardownAttempt(peer, peer.attempt, true);
-    } else if (peer.active) {
-      this.setPeerActive(peer, false, null, null);
+    if (
+      this.options.role === 'initiator' &&
+      peer.capable &&
+      peer.peerResponds &&
+      !peer.relayPreferred &&
+      !peer.port.isRelayPreferred?.() &&
+      !peer.port.isDirectUdp?.() &&
+      !peer.attempt &&
+      !peer.retryTimer
+    ) {
+      peer.failures = 0;
+      this.startOffer(peer);
     }
   }
 

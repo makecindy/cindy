@@ -123,6 +123,7 @@ class CoreChannel implements PeerChannel {
   private bodiesDeclared = false;
   private readonly pathHandlers: Array<(path: 'direct' | 'relay' | null) => void> = [];
   private webrtcPort: AgentNetRtcPeerPort | null = null;
+  private lastUnderlyingDirectUdp = false;
   private earlyRtcControls: Record<string, unknown>[] = [];
 
   constructor(
@@ -212,6 +213,7 @@ class CoreChannel implements PeerChannel {
       this.router.stop();
       if (this.webrtcDeviceId && this.webrtcPort) {
         this.webrtcOverlay?.detachPeer(this.webrtcDeviceId, this.webrtcPort);
+        this.webrtcPort = null;
       }
       this.events.close();
     });
@@ -239,6 +241,7 @@ class CoreChannel implements PeerChannel {
         return Boolean(address && !isLinkAddress(address));
       },
       isRelayPreferred: () => this.router.effectivePreferRelay(),
+      isDirectPreferred: () => this.router.effectivePreferDirect(),
       onActiveChanged: () => {
         if (!this.events.closed) {
           const current = this.path();
@@ -274,6 +277,11 @@ class CoreChannel implements PeerChannel {
         this.webrtcOverlay?.setRelayPreferred(
           this.webrtcDeviceId,
           this.router.effectivePreferRelay(),
+          this.webrtcPort,
+        );
+        this.webrtcOverlay?.setDirectPreferred(
+          this.webrtcDeviceId,
+          this.router.effectivePreferDirect(),
           this.webrtcPort,
         );
       }
@@ -318,6 +326,11 @@ class CoreChannel implements PeerChannel {
       this.webrtcOverlay?.setRelayPreferred(
         this.webrtcDeviceId,
         this.router.effectivePreferRelay(),
+        this.webrtcPort,
+      );
+      this.webrtcOverlay?.setDirectPreferred(
+        this.webrtcDeviceId,
+        this.router.effectivePreferDirect(),
         this.webrtcPort,
       );
     }
@@ -474,10 +487,14 @@ class CoreChannel implements PeerChannel {
     return isLinkAddress(address) ? 'relay' : 'direct';
   }
 
-  /** Tears down an active WebRTC overlay once native direct UDP takes over. */
-  notifyDirectUdpIfActive(): void {
-    if (!this.events.closed && this.webrtcDeviceId && this.webrtcPort && this.webrtcOverlay?.isActive(this.webrtcDeviceId)) {
-      this.webrtcOverlay.notifyDirectUdp(this.webrtcDeviceId, this.webrtcPort);
+  /** Synchronizes native direct-UDP transitions so WebRTC yields to UDP and re-offers if UDP drops back to relay. */
+  syncUnderlyingDirectUdp(path: 'direct' | 'relay' | null): void {
+    if (this.events.closed || path === null) return;
+    const isDirectUdp = path === 'direct';
+    if (isDirectUdp === this.lastUnderlyingDirectUdp) return;
+    this.lastUnderlyingDirectUdp = isDirectUdp;
+    if (this.webrtcDeviceId && this.webrtcPort) {
+      this.webrtcOverlay?.setDirectUdp(this.webrtcDeviceId, isDirectUdp, this.webrtcPort);
     }
   }
 
@@ -505,12 +522,17 @@ class CoreChannel implements PeerChannel {
   close(options?: { drain?: boolean }): void {
     if (this.events.closed) return;
     this.router.stop();
-    if (this.webrtcDeviceId && this.webrtcPort) {
-      this.webrtcOverlay?.detachPeer(this.webrtcDeviceId, this.webrtcPort);
-      this.webrtcPort = null;
-    }
     this.events.close();
-    if (options?.drain === false) { this.connection.close(); return; }
+    if (options?.drain === false) {
+      if (this.webrtcDeviceId && this.webrtcPort) {
+        this.webrtcOverlay?.detachPeer(this.webrtcDeviceId, this.webrtcPort);
+        this.webrtcPort = null;
+      }
+      this.connection.close();
+      return;
+    }
+    // Keep `webrtcPort` attached until `connection.on('close')` fires after `closeWhenDrained()`
+    // so Noise FIN/close frames can finish flushing over WebRTC.
     this.outbound.finish();
     this.control.finish();
     if (this.sessionStreams) for (const stream of Object.values(this.sessionStreams)) stream.finish();
@@ -851,7 +873,7 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
     let collapsedThisTick = false;
     for (const channel of channels) {
       const path = channel.underlyingPath();
-    if (path === 'direct') channel.notifyDirectUdpIfActive();
+    channel.syncUnderlyingDirectUdp(path);
       const prev = channelDirectState.get(channel);
       const stats = channel.stats();
       const packetsReceived = stats?.packetsReceived ?? prev?.packetsReceived ?? 0;

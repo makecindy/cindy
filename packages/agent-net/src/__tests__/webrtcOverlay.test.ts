@@ -555,14 +555,22 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
   it('rejects oversized outbound SDP signaling before writing the control stream', async () => {
     const sentControls: Record<string, unknown>[] = [];
     const hugeSdp = `v=0\r\n${'a=candidate:1 1 udp 1 1.2.3.4 5 typ host\r\n'.repeat(1000)}`;
+    let offerResolved = false;
+    let sessionClosed = false;
     const runtime: AgentNetRtcRuntime = {
       create(_id, events): AgentNetRtcSession {
         return {
-          async offer() { return hugeSdp; },
+          async offer() {
+            offerResolved = true;
+            return hugeSdp;
+          },
           async accept() { return 'v=0\r\n'; },
           async answer() {},
           send() { return true; },
-          close() { events.closed('closed'); },
+          close() {
+            sessionClosed = true;
+            events.closed('closed');
+          },
         };
       },
     };
@@ -574,10 +582,12 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
     });
     overlay.onControl('peer-big-sdp', { rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY] });
 
+    // Wait until offer() has resolved AND the overlay actively rejected & closed the attempt.
     await vi.waitFor(() => {
-      // Capability announcement was sent, but the oversized offer SDP must never hit sendControl.
-      expect(sentControls.some((m) => 'rtcSignal' in m)).toBe(false);
+      expect(offerResolved).toBe(true);
+      expect(sessionClosed).toBe(true);
     });
+    expect(sentControls.some((m) => 'rtcSignal' in m)).toBe(false);
     expect(overlay.isActive('peer-big-sdp')).toBe(false);
     overlay.close();
   });
@@ -1177,24 +1187,91 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
     expect(session.send(chunk)).toBe(true);
     detach();
 
-    // Also verify notifyDirectUdp tears down an active WebRTC overlay cleanly.
+    // Also verify setDirectUdp(true) tears down WebRTC and setDirectUdp(false) re-offers on relay fallback.
     const pair = createLinkedRtcRuntimes();
+    let directUdp = false;
     const initiator = new AgentNetWebRtcOverlay({ runtime: pair.initiatorRuntime, role: 'initiator', retryBaseMs: 60_000 });
     const responder = new AgentNetWebRtcOverlay({ runtime: pair.responderRuntime, role: 'responder' });
     initiator.attachPeer('peer-udp-takeover', {
       sendControl: (m) => responder.onControl('peer-udp-takeover', m),
       deliverDatagram: () => {},
       relayRttMs: () => 200,
+      isDirectUdp: () => directUdp,
     });
     responder.attachPeer('peer-udp-takeover', {
       sendControl: (m) => initiator.onControl('peer-udp-takeover', m),
       deliverDatagram: () => {},
       relayRttMs: () => 200,
+      isDirectUdp: () => directUdp,
     });
     await vi.waitFor(() => expect(initiator.isActive('peer-udp-takeover')).toBe(true));
-    initiator.notifyDirectUdp('peer-udp-takeover');
+    directUdp = true;
+    initiator.setDirectUdp('peer-udp-takeover', true);
     expect(initiator.isActive('peer-udp-takeover')).toBe(false);
     expect(responder.isActive('peer-udp-takeover')).toBe(false);
+
+    // Native UDP drops back to relay -> initiator must re-offer WebRTC automatically.
+    directUdp = false;
+    initiator.setDirectUdp('peer-udp-takeover', false);
+    await vi.waitFor(() => {
+      expect(initiator.isActive('peer-udp-takeover')).toBe(true);
+      expect(responder.isActive('peer-udp-takeover')).toBe(true);
+    });
+    initiator.close();
+    responder.close();
+  });
+
+  it('activates direct WebRTC even when slower than Relay if user explicitly prefers direct', async () => {
+    let clock = 1_000;
+    let preferDirect = false;
+    const pair = createLinkedRtcRuntimes();
+    const slowDirectInitiator: AgentNetRtcRuntime = {
+      create(id, events) {
+        const inner = pair.initiatorRuntime.create(id, events);
+        return {
+          offer: (ice) => inner.offer(ice),
+          accept: (sdp, ice) => inner.accept(sdp, ice),
+          answer: (sdp) => inner.answer(sdp),
+          send(frame) {
+            if (frame[0] === 0x01) clock += 90; // 90 ms direct WebRTC vs 30 ms relay
+            return inner.send(frame);
+          },
+          close: () => inner.close(),
+        };
+      },
+    };
+
+    const initiator = new AgentNetWebRtcOverlay({
+      runtime: slowDirectInitiator,
+      role: 'initiator',
+      rttHysteresisMs: 15,
+      slowerRetryMs: 60_000,
+      now: () => clock,
+    });
+    const responder = new AgentNetWebRtcOverlay({ runtime: pair.responderRuntime, role: 'responder', now: () => clock });
+    const port: AgentNetRtcPeerPort = {
+      sendControl: (m) => responder.onControl('peer-direct-pref', m),
+      deliverDatagram: () => {},
+      relayRttMs: () => 30,
+      isDirectPreferred: () => preferDirect,
+    };
+    initiator.attachPeer('peer-direct-pref', port);
+    responder.attachPeer('peer-direct-pref', {
+      sendControl: (m) => initiator.onControl('peer-direct-pref', m),
+      deliverDatagram: () => {},
+      relayRttMs: () => 30,
+    });
+
+    // Under auto preference, 90 ms WebRTC vs 30 ms Relay is rejected.
+    await vi.waitFor(() => expect(pair.getAcceptedIce()).toBeDefined());
+    await new Promise((r) => setTimeout(r, 30));
+    expect(initiator.isActive('peer-direct-pref')).toBe(false);
+
+    // Switching explicitly to direct preference re-offers immediately and activates direct WebRTC.
+    preferDirect = true;
+    initiator.setDirectPreferred('peer-direct-pref', true, port);
+    await vi.waitFor(() => expect(initiator.isActive('peer-direct-pref')).toBe(true));
+
     initiator.close();
     responder.close();
   });
