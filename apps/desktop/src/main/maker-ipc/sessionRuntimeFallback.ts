@@ -177,24 +177,20 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
       let candidate: FallbackRouteProfile | null = botFallback.candidate;
       // 智能路由接替优先于静态伙伴链：当伙伴配置了智能路由或在对话中间切入了智能路由，先按智能路由实时配额与策略接替，
       // 只有整个智能路由耗尽后才回落到伙伴兜底模型(2026-11-27 全面接替；含插件引擎任务)。
-      // A source that failed this task a few minutes ago is tried last (model-groups.md §4.2): ask the group for
-      // a candidate outside it first, and fall back to it only when nothing else can serve. A banner click
-      // (manual) names its source and ignores both lists.
-      const readGroupCandidate = async (
+      // Pass cooldown separately so the group can evaluate image capability across all eligible sources.
+      // A banner click names its source and ignores both lists.
+      const readGroupCandidate = (
         current: FallbackRouteProfile,
         control: { generation: number; visitedRoutes: readonly string[]; coolingRoutes?: readonly string[] },
         recovery: ModelGroupRecovery,
       ) => {
-        if (!readModelGroupFallbackCandidate) return null;
-        if (recovery.manual) return readModelGroupFallbackCandidate(sessionId, current, [], recovery, control.generation);
-        const cooling = (control.coolingRoutes ?? []).filter((key) => !control.visitedRoutes.includes(key));
-        if (cooling.length > 0) {
-          const fresh = await readModelGroupFallbackCandidate(sessionId, current,
-            [...control.visitedRoutes, ...cooling], recovery, control.generation);
-          if (fresh?.candidate) return fresh;
-          if (!isCurrent()) return fresh;
-        }
-        return readModelGroupFallbackCandidate(sessionId, current, control.visitedRoutes, recovery, control.generation);
+        return readModelGroupFallbackCandidate?.(
+          sessionId,
+          current,
+          recovery.manual ? [] : control.visitedRoutes,
+          recovery.manual ? recovery : { ...recovery, coolingRoutes: control.coolingRoutes },
+          control.generation,
+        );
       };
       const group = groupRecovery
         ? await readGroupCandidate(profiles.effective, profiles.control, groupRecovery)

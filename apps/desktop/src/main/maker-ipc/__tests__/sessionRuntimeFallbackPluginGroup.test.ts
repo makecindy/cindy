@@ -37,7 +37,7 @@ import type { performSessionAgentSwitch as switchImplementation } from '../sessi
 import { createSessionRuntimeFallback, type FallbackRouteProfile } from '../sessionRuntimeFallback.js';
 import {
   FAILED_ROUTE_COOLDOWN_MS, getSessionRuntimeControlSnapshot, recordFailedSessionRuntimeFallbackCandidate,
-  startSessionRuntimeFallbackTurn,
+  startSessionRuntimeFallbackTurn, type SessionRuntimeProfile,
 } from '../sessionRuntimeControl.js';
 
 function createMemoryDb() {
@@ -439,16 +439,20 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
   // few minutes earlier) and waited out its reconnects again before reaching the third. A new message clears
   // visitedRoutes (§4.2, 2026-11-26), so the recent failure must survive separately. Entry: the production
   // fallback with the real group offer. Minimal failing input: A failed, a new turn, B fails → C, not A.
+  // PR #13955 review: when a new turn has an image, the same minimum setup must use A if only A accepts
+  // images. If C also accepts images, the cooldown still sends the turn to C.
   it.each([
-    { name: 'skips a source that failed this task recently', cOff: false, expected: 'src-c' },
-    { name: 'returns to it when nothing else can serve', cOff: true, expected: 'src-a' },
-  ])('model-group takeover $name', async ({ cOff, expected }) => {
-    const id = `s-cooling-${expected}`;
+    { name: 'skips a source that failed this task recently', cOff: false, visionSources: [], expected: 'src-c' },
+    { name: 'returns to it when nothing else can serve', cOff: true, visionSources: [], expected: 'src-a' },
+    { name: 'uses a cooling source when only it accepts images', cOff: false, visionSources: ['A'], expected: 'src-a' },
+    { name: 'skips a cooling source when another source accepts images', cOff: false, visionSources: ['A', 'C'], expected: 'src-c' },
+  ])('model-group takeover $name', async ({ name, cOff, visionSources, expected }) => {
+    const id = `s-cooling-${name}`;
     sqlite.prepare(
       `INSERT INTO sessions (id, source, status, agent_kind, model, provider_id, effort)
        VALUES (?, 'bot', 'active', 'pi', 'kimi-k2', 'src-b', '')`,
     ).run(id);
-    const pi = (providerId: string): FallbackRouteProfile => ({
+    const pi = (providerId: string): SessionRuntimeProfile => ({
       agentKind: 'pi', agentDeviceId: null, model: 'kimi-k2', providerId, effort: null, fastMode: false,
     });
     const generation = getSessionRuntimeControlSnapshot(id).generation;
@@ -467,23 +471,30 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
         { agentKind: 'pi' as const, providerId: 'src-b', model: 'kimi-k2' },
         { agentKind: 'pi' as const, providerId: 'src-c', model: 'kimi-k2', ...(cOff ? { off: true } : {}) },
       ] }] }),
-      candidateFacts: async () => ['A', 'B', 'C'].map((name) => ({ available: true, modelName: 'kimi-k2', sourceName: name, windows: null })),
+      candidateFacts: async () => ['A', 'B', 'C'].map((sourceName) => ({
+        available: true,
+        acceptsImage: visionSources.includes(sourceName),
+        modelName: 'kimi-k2',
+        sourceName,
+        windows: null,
+      })),
       now: () => 1,
     };
-    const readCandidate = vi.fn(async (sessionId: string, _current: FallbackRouteProfile, visited: readonly string[]) => {
-      const picked = await computeModelGroupSwitchOffer(offerDeps, sessionId, {
-        current: { agentKind: 'pi', providerId: 'src-b', model: 'kimi-k2' },
-        visited: new Set(visited), accountUnavailable: true, recordUnavailable: vi.fn(),
-      });
-      return picked ? { candidate: pi(picked.providerId) } : { candidate: null };
-    });
     const apply = vi.fn(async () => ({ deferred: false, superseded: false }));
     const fallback = createSessionRuntimeFallback({
       maker: { getSession: () => undefined, closeSession: vi.fn(async () => {}) },
       readSessionRuntimeProfiles: async () => ({ effective: pi('src-b'), control: getSessionRuntimeControlSnapshot(id) }),
       canApplyAutomaticRuntimeSelection: () => true,
       readBotFallbackCandidate: async () => ({ isBot: true, candidate: null }),
-      readModelGroupFallbackCandidate: readCandidate,
+      readModelGroupFallbackCandidate: async (sessionId, _current, visited, recovery) => {
+        const picked = await computeModelGroupSwitchOffer(offerDeps, sessionId, {
+          current: { agentKind: 'pi', providerId: 'src-b', model: 'kimi-k2' },
+          visited: new Set(visited),
+          ...recovery,
+          recordUnavailable: vi.fn(),
+        });
+        return { candidate: picked ? pi(picked.providerId) : null };
+      },
       readSessionAgentDeviceId: async () => null,
       readSessionRuntimeFallbackSettings: () => ({ enabled: false }),
       getDesktopProviderService: vi.fn() as never,
@@ -497,7 +508,10 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
       runtimeSelectionRequiresModelWindowConfirmation: () => false,
       log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
     });
-    const result = await fallback(id, 1, 1, true, () => true, { accountUnavailable: true, hasImages: false });
+    const result = await fallback(id, 1, 1, true, () => true, {
+      accountUnavailable: true,
+      hasImages: visionSources.length > 0,
+    });
     expect(result.outcome).toBe('switched');
     expect(apply).toHaveBeenCalledExactlyOnceWith(id, 'kimi-k2', expected, expect.anything(), expect.anything());
   });
