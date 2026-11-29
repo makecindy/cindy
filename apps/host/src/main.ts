@@ -203,6 +203,7 @@ import { readHostSessionList, readHostSession } from './session-reads.js';
 import { createHostMessageStore, createHostMessageRecovery } from './message-store.js';
 import { createHostAttachments } from './attachments.js';
 import { createSubagentReadService } from '../../desktop/src/main/localDb/ipc/subagentReadService.js';
+import { createHostPiSubagentControl } from './agent/pi-subagent-control.js';
 import { configureUserDataDir, configureAppDataDir, getUserDataDir } from '../../desktop/src/main/userDataPath.js';
 import { botSessionLinks, messages as messageTable, projectAliases as projectAliasTable, sessions as sessionTable } from '../../desktop/src/main/localDb/schema.js';
 import { describeHostOutboundProxy, describeOutboundProxyLine, startHostSystemProxySettings, stopHostSystemProxySettings } from './outbound-proxy.ts';
@@ -955,11 +956,12 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     onKeyChanged: () => agentGraph?.gatewayRestart.schedule(),
   });
   await modelAccess.start();
-  pluginManager = createHostGhostManager({ userDataDir: dataDir, ownerId,
-    onUninstallSourceState: async fromPart => {
+  const ownerPluginManager: ReturnType<typeof createHostGhostManager> = createHostGhostManager({ userDataDir: dataDir, ownerId, log: hostLog,
+    onUninstallSourceState: async (fromPart, context) => {
       const current = plugins;
-      if (!current || activeOwnerScopeKey() !== pluginOwner) throw new Error('Plugin account cleanup is unavailable');
-      await current.cleanupUninstalledSource(fromPart);
+      if (current?.manager !== ownerPluginManager || activeOwnerScopeKey() !== pluginOwner)
+        throw new Error('Plugin account cleanup is unavailable');
+      await current.cleanupUninstalledSource(fromPart, context);
     },
     onChanged: ghosts => {
       if (activeOwnerScopeKey() !== pluginOwner || isAppSessionBoundaryPending()) return;
@@ -969,6 +971,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         .catch(error => console.warn('[host] plugin reconciliation failed:', error.message));
     },
   });
+  pluginManager = ownerPluginManager;
   const toolOwnerCurrent = () => activeOwnerScopeKey() === pluginOwner && !isAppSessionBoundaryPending();
   const i18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
   const confirmations = createHostConfirmations({ current: toolOwnerCurrent });
@@ -1599,8 +1602,17 @@ const subagentReads = createSubagentReadService({
     return `${owner.userId}:${owner.clientEpoch}`;
   },
   enqueueSessionWrite: (sessionId, label, write) => inputQueue.enqueueDurableWrite(sessionId, label, write),
-  // Reading stored work must not advertise an unwired control operation.
-  isParentPiSessionLive: () => false,
+  isParentPiSessionLive: sessionId => runtime.state === 'ready'
+    && agentGraph?.maker.getSession(sessionId)?.agentKind === 'pi',
+});
+const piSubagentControl = createHostPiSubagentControl({
+  getUserDataDir,
+  getLiveSession: sessionId => agentGraph?.maker.getSession(sessionId),
+  currentOwner: () => getCurrentDbClientSnapshot(),
+  profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
+  profileHoldReason: () => inputQueue.profileHoldReason(),
+  runtimeReady: () => runtime.state === 'ready',
+  boundaryPending: () => isAppSessionBoundaryPending(),
 });
 
 const apiToken = readOrCreateApiToken(resolveHostDataDir());
@@ -2527,6 +2539,7 @@ function startDeviceLink(): void {
       source: () => telegram?.source() ?? null,
       listAdoptable: () => telegram?.listAdoptable() ?? Promise.resolve({ bots: [] }),
     },
+    piSubagent: piSubagentControl,
     profileDir, worktree, version: layout.version,
     mcpApps: pluginGateway ?? undefined,
     autoTitle: {

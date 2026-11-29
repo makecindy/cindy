@@ -55,6 +55,7 @@ test('main binds all four profile writers and the installed memory MCP provider 
   assert.ok(/const runtimePluginSettings = profileServices\.plugins\(/.test(main), 'task plugin settings');
   assert.ok(!/\bcreateHost(?:ToolService|MemoryManager|MemoryMcpProviders|ProjectInfoUpdate|RuntimePluginSettings)\s*\(/.test(main),
     'main must obtain profile writers from the bound services');
-  const uninstall = main.match(/onUninstallSourceState:\s*async fromPart => \{([\s\S]*?)\n    \},/)?.[1] ?? '';
-  assert.match(uninstall, /await current\.cleanupUninstalledSource\(fromPart\)/, 'uninstall must use the scoped cleanup lease');
+  const uninstall = main.match(/onUninstallSourceState:\s*async \(fromPart, context\) => \{([\s\S]*?)\n    \},/)?.[1] ?? '';
+  assert.match(uninstall, /current\?\.manager !== ownerPluginManager/, 'uninstall must use the original plugin manager');
+  assert.match(uninstall, /await current\.cleanupUninstalledSource\(fromPart, context\)/, 'uninstall must use the scoped cleanup lease');
 });

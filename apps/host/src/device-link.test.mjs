@@ -31,6 +31,7 @@ import { createPrivateNetwork, generateIdentity, issueCertificate } from '@cindy
 import { readDeviceLinkInvokeSourceDevice, readDeviceLinkModelSelectionOrigin } from '../../desktop/src/main/device-link/invoke-context.ts';
 import { getOfficialAgentNetPeerBase, parseAgentNetUdpPort } from '../../desktop/src/main/device-link/agentNetStunDiscovery.ts';
 import { createHostDeviceLink, HOST_DISPATCH_PORTS_WHILE_HELD } from './device-link.ts';
+import { createHostPiSubagentControl } from './agent/pi-subagent-control.ts';
 import { createHostSessionHandoff } from './agent/session-handoff.ts';
 import { createInputQueue } from './agent/input-queue.mjs';
 import { createIpcError } from '../../desktop/src/shared/ipc-errors.ts';
@@ -255,6 +256,43 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       sourceBranch: request.sourceBranch } };
   } };
   const handoffQueue = [];
+  const piSubagentControls = [];
+  const piResumes = [];
+  const piLiveStops = [];
+  let holdDuringPiResume = false;
+  let piOwner = { id: 'first-account' };
+  let piHoldGeneration = 0;
+  let changePiOwnerAfterDiscovery = false;
+  let changePiGenerationAfterDiscovery = false;
+  let hidePiRunAfterDiscovery = false;
+  const piRun = { version: 1, runId: 'child-run', taskId: 'child-run', parentSessionId: 'task',
+    runnerInstanceId: 'fixture-runner', state: 'running', startedAt: 1, updatedAt: 1,
+    tasks: [{ childId: 'child-1', status: 'running' }] };
+  const piSubagentControl = createHostPiSubagentControl({
+    getUserDataDir: () => profile,
+    getLiveSession: () => ({ agentKind: 'pi',
+      resumeBackgroundTask: async (taskId, message, childId, assertWriteAuthority) => {
+        if (holdDuringPiResume) held = projectHold;
+        assertWriteAuthority?.();
+        piResumes.push([taskId, message, childId]);
+      },
+      stopBackgroundTask: async taskId => { piLiveStops.push(taskId); } }),
+    currentOwner: () => piOwner,
+    profileHoldGeneration: () => piHoldGeneration,
+    profileHoldReason: () => held,
+    runtimeReady: () => true,
+    boundaryPending: () => false,
+    listRuns: async () => {
+      if (changePiOwnerAfterDiscovery) piOwner = { id: 'changed-account' };
+      if (changePiGenerationAfterDiscovery) piHoldGeneration++;
+      return hidePiRunAfterDiscovery ? [] : [piRun];
+    },
+    controlRuns: async (root, runId, action, options) => {
+      options.beforeMailboxWrite();
+      piSubagentControls.push({ root, runId, action, message: options.message, childId: options.childId });
+      return 1;
+    },
+  });
   let enqueueHandoff = async (id, item, handoff) => {
     const target = await handoff.validateTarget();
     if (!target.ok) return target;
@@ -301,6 +339,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       },
     }),
     invoke: service, subscribe: hub.subscribe,
+    piSubagent: piSubagentControl,
     send: async (sessionId, message, createOpts, sendOpts) => ({ accepted: true, sessionId, message, createOpts, sendOpts }),
     assertRemoteInputControlBoundary: async () => ({ expectedClearBoundaryMs: null, expectedInputGeneration: 0 }),
     setExtraDirs: async (sessionId, dirs) => ({ dirs, rejectedCount: 0, changed: true }),
@@ -406,6 +445,108 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   // Task tags have a dedicated dispatch port, separate from the ordinary IPC registry.
   const tags = await clients[2].invoke('host', { channel: 'local-db:task-tags:execute', args: [{ action: 'list' }] });
   assert.deepEqual(tags, { ok: true, result: { tags: [], sessions: [] } });
+  /*
+   * Test value (engineering-conventions §3.2): the production Device Link dispatcher must
+   * send Pi child control and the task-card exact stop to this Host's runtime. Existing
+   * subagent read tests do not exercise either write. The mobile-shaped same-account
+   * request is only a wire fixture; the Mobile app has no child-control UI. Tier:
+   * integration, reusing this file's real relay, profile and controller fixture.
+   */
+  await t.test('routes remote Pi subagent control and exact stop to the owning Host', async () => {
+    const command = { sessionId: 'task', taskId: 'child-run', action: 'steer', message: 'continue here' };
+    const controlled = await clients[0].invoke('host', {
+      channel: 'maker:pi-subagent:control', args: [command],
+    });
+    assert.deepEqual(controlled, { ok: true, result: { ok: true, controlled: 1 } });
+    assert.deepEqual(piSubagentControls.map(({ runId, action, message }) => ({ runId, action, message })),
+      [{ runId: 'child-run', action: 'steer', message: 'continue here' }]);
+    const stopped = await clients[0].invoke('host', {
+      channel: 'maker:agent-task:stop', args: ['task', 'child-run'],
+    });
+    assert.deepEqual(stopped, { ok: true, result: { ok: true } });
+    assert.deepEqual(piLiveStops, []);
+    assert.deepEqual(piSubagentControls.map(({ runId, action }) => ({ runId, action })),
+      [{ runId: 'child-run', action: 'steer' }, { runId: 'child-run', action: 'stop' }]);
+    // When no detached run remains, the same Device Link channel reaches the
+    // Host's live exact-stop wrapper rather than reporting a false success.
+    hidePiRunAfterDiscovery = true;
+    try {
+      const liveStopped = await clients[0].invoke('host', {
+        channel: 'maker:agent-task:stop', args: ['task', 'child-run'],
+      });
+      assert.deepEqual(liveStopped, { ok: true, result: { ok: true } });
+      assert.deepEqual(piLiveStops, ['child-run']);
+    } finally { hidePiRunAfterDiscovery = false; }
+    const followed = await clients[0].invoke('host', { channel: 'maker:pi-subagent:control',
+      args: [{ sessionId: 'task', taskId: 'child-run', childId: 'child-1', action: 'follow_up', message: 'one more' }] });
+    assert.deepEqual(followed, { ok: true, result: { ok: true, controlled: 1 } });
+    assert.equal(piSubagentControls.at(-1).childId, 'child-1');
+    piRun.state = 'completed';
+    try {
+      const resumed = await clients[0].invoke('host', { channel: 'maker:pi-subagent:control',
+        args: [{ sessionId: 'task', taskId: 'child-run', childId: 'child-1', action: 'resume', message: 'resume here' }] });
+      assert.deepEqual(resumed, { ok: true, result: { ok: true, controlled: 1 } });
+      assert.deepEqual(piResumes, [['child-run', 'resume here', 'child-1']]);
+      // The real Device Link entry must carry its captured hold generation
+      // through the shared control into the async Pi resume path. A Desktop
+      // takeover after dispatch must return a refusal, not a success receipt.
+      holdDuringPiResume = true;
+      try {
+        const takeover = await clients[0].invoke('host', { channel: 'maker:pi-subagent:control',
+          args: [{ sessionId: 'task', taskId: 'child-run', action: 'resume', message: 'too late' }] });
+        assert.equal(takeover.ok, false);
+        assert.match(JSON.stringify(takeover.error), /PRECONDITION_FAILED.*HOST_PROFILE_IN_USE_BY_DESKTOP/);
+        assert.deepEqual(piResumes, [['child-run', 'resume here', 'child-1']]);
+      } finally {
+        holdDuringPiResume = false;
+        held = null;
+      }
+    } finally { piRun.state = 'running'; }
+    const heldBeforeControl = piSubagentControls.length;
+    held = projectHold;
+    try {
+      const refused = await clients[0].invoke('host', { channel: 'maker:pi-subagent:control', args: [command] });
+      assert.equal(refused.ok, false);
+      assert.equal(piSubagentControls.length, heldBeforeControl);
+    } finally { held = null; }
+  });
+  /*
+   * Production Host assembly: the same owner/generation capture that main.ts supplies
+   * protects both the detached mailbox and the exact-stop live-session fallback.
+   * Switching either boundary after the awaited run lookup was previously untested;
+   * mutation of the capture or exact-stop wrapper must permit a write here.
+   * Tier: integration, using the real loopback Device Link and Host assembly.
+   */
+  await t.test('refuses Pi control and exact stop after an owner or hold generation change', async () => {
+    const command = { sessionId: 'task', taskId: 'child-run', action: 'steer', message: 'must not write' };
+    for (const boundary of ['account', 'profile']) {
+      const beforeMailbox = piSubagentControls.length;
+      const beforeLive = piLiveStops.length;
+      changePiOwnerAfterDiscovery = boundary === 'account';
+      changePiGenerationAfterDiscovery = boundary === 'profile';
+      try {
+        const control = await clients[0].invoke('host', { channel: 'maker:pi-subagent:control', args: [command] });
+        assert.equal(control.ok, false, JSON.stringify(control));
+        assert.equal(piSubagentControls.length, beforeMailbox);
+        // The exact-stop wrapper is captured during Host assembly before the
+        // detached lookup's await. Change the boundary after that capture and
+        // assert the live session never sees the stop.
+        changePiOwnerAfterDiscovery = false;
+        changePiGenerationAfterDiscovery = false;
+        const liveStop = piSubagentControl.getLiveSession('task');
+        assert.ok(liveStop);
+        if (boundary === 'account') piOwner = { id: 'another-account' };
+        else piHoldGeneration++;
+        assert.throws(() => liveStop.stopBackgroundTask('child-run'), /Host (account|profile ownership) changed/);
+        assert.equal(piLiveStops.length, beforeLive);
+      } finally {
+        changePiOwnerAfterDiscovery = false;
+        changePiGenerationAfterDiscovery = false;
+        piOwner = { id: 'first-account' };
+        piHoldGeneration = 0;
+      }
+    }
+  });
   /*
    * Test value (engineering-conventions §3.2)
    * - Production entry and observable result: createHostDeviceLink over the real loopback relay;

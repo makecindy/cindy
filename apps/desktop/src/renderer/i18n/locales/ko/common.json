@@ -3078,7 +3078,8 @@
         "refinement": "정리",
         "preferences": "환경설정",
         "usageData": "사용량",
-        "speakerFilter": "성문 필터"
+        "speakerFilter": "성문 필터",
+        "offlineAsr": "오프라인 인식"
       },
       "serviceSource": {
         "label": "음성 서비스",
@@ -3160,8 +3161,7 @@
           "gatewayKey": "AI 게이트웨이가 선택한 실시간 ASR 경로를 지원해야 합니다",
           "codexLogin": "Codex 로그인 사용",
           "elevenlabsKey": "ElevenLabs 키 사용(환경 변수)",
-          "codexRealtimeUnsupported": "사용 불가: Codex 로그인은 OpenAI API Realtime 인증 정보가 아닙니다",
-          "localOffline": "이 기기에서 오프라인 실행(계정·API 키 불필요)"
+          "codexRealtimeUnsupported": "사용 불가: Codex 로그인은 OpenAI API Realtime 인증 정보가 아닙니다"
         },
         "credentialError": {
           "gatewayMissing": "사용 가능한 AI 게이트웨이 키가 없어 이 모델을 사용할 수 없습니다.",
@@ -3169,24 +3169,10 @@
           "elevenlabsMissing": "ElevenLabs 키(환경 변수)가 설정되지 않아 이 모델을 사용할 수 없습니다.",
           "customAsrConfigMissing": "음성 입력을 시작하기 전에 실시간 ASR 서비스 설정을 모두 입력하고 저장하세요.",
           "customAsrKeyMissing": "사용자 지정 실시간 ASR 서비스의 API 키를 입력하고 저장하세요.",
-          "codexRealtimeUnsupported": "Codex 로그인은 실시간 음성 인식에 사용할 수 없습니다. 지원되는 ASR 서비스를 선택하세요.",
-          "localAsrModelMissing": "오프라인 음성 입력을 시작하기 전에 로컬 sherpa-onnx ASR 모델 폴더를 선택하세요.",
-          "localAsrUnsupported": "이 컴퓨터 아키텍처에서는 로컬 오프라인 음성 인식을 지원하지 않습니다."
+          "codexRealtimeUnsupported": "Codex 로그인은 실시간 음성 인식에 사용할 수 없습니다. 지원되는 ASR 서비스를 선택하세요."
         },
         "manageProviders": "모델 제공자 열기",
-        "reset": "기본값으로 복원",
-        "localAsr": {
-          "optionLabel": "로컬 오프라인 인식(sherpa-onnx)",
-          "optionDescription": "온디바이스 ONNX 인식. 계정·API 키 없이 완전 오프라인 작동",
-          "notice": "로컬 sherpa-onnx 오프라인 모델 폴더(tokens.txt 및 .onnx 가중치가 포함된 SenseVoice, Paraformer, Whisper 또는 Transducer)를 선택하세요. 오디오는 이 컴퓨터 밖으로 전송되지 않습니다.",
-          "modelDirLabel": "로컬 모델 폴더",
-          "readyStatus": "준비됨 · {{kind}}({{folder}})",
-          "unsupportedStatus": "이 플랫폼에서는 지원되지 않습니다",
-          "notConfiguredStatus": "모델 폴더가 선택되지 않았습니다",
-          "clearFolder": "지우기",
-          "chooseFolder": "모델 폴더 선택",
-          "invalidFolder": "선택한 폴더에 지원되는 sherpa-onnx 모델(tokens.txt 및 .onnx 파일)이 없습니다."
-        }
+        "reset": "기본값으로 복원"
       },
       "historyToggle": {
         "show": "최근 기록 펼치기",
@@ -3335,8 +3321,7 @@
             "all": "전체",
             "automatic": "자동 추가",
             "manual": "수동 추가",
-            "candidates": "후보",
-            "suppressed": "제외됨"
+            "candidates": "후보"
           },
           "sources": {
             "automatic": "자동",
@@ -3350,12 +3335,6 @@
             "delete": "삭제",
             "deleteAriaLabel": "자동 추가된 단어 삭제: {{term}}"
           },
-          "export": {
-            "csv": "CSV 내보내기",
-            "json": "JSON 내보내기",
-            "successCsv": "사전을 CSV로 내보냈습니다",
-            "successJson": "사전을 JSON으로 내보냈습니다"
-          },
           "candidates": {
             "hint": "수동 수정에서 감지되었지만 아직 자동 승격되지 않은 후보 용어입니다. 바로 사전에 추가하거나 삭제할 수 있습니다.",
             "evidenceCount": "{{count}}회 감지됨",
@@ -3363,14 +3342,6 @@
             "promoteTooltip": "이 후보를 사전에 즉시 추가합니다",
             "promotedToast": "“{{term}}”을(를) 사전에 추가했습니다",
             "empty": "후보 용어가 아직 없습니다."
-          },
-          "suppressed": {
-            "hint": "삭제한 자동 학습 용어는 다시 자동 추가되지 않도록 제외됩니다. 학습을 다시 허용하거나 사전에 바로 추가할 수 있습니다.",
-            "restore": "자동 학습 허용",
-            "addToDictionary": "사전에 다시 추가",
-            "restoredToast": "“{{term}}”의 자동 학습을 다시 허용했습니다",
-            "addedToast": "“{{term}}”을(를) 사전에 다시 추가했습니다",
-            "empty": "제외된 용어가 없습니다."
           }
         }
       },
@@ -3497,6 +3468,32 @@
             "failed": "성문을 만들지 못했습니다. 다시 시도하세요.",
             "microphone": "마이크를 사용할 수 없습니다. 마이크 권한과 기기를 확인하세요.",
             "noAudio": "마이크에서 소리가 들어오지 않습니다. 기기를 확인한 후 다시 시도하세요."
+          }
+        }
+      },
+      "offlineAsr": {
+        "label": "오프라인 음성 인식",
+        "hint": "네트워크나 음성 서비스를 사용할 수 없을 때 이 컴퓨터에서 음성을 인식합니다.",
+        "ariaLabel": "오프라인 음성 인식 전환",
+        "unsupported": "이 컴퓨터의 시스템은 아직 오프라인 음성 인식을 지원하지 않습니다.",
+        "privacy": "오프라인 인식은 이 컴퓨터에서 이루어지며 음성은 업로드되지 않습니다. 인식 모델: FunAudioLLM의 SenseVoice-Small.",
+        "actionFailed": "작업에 실패했습니다. 잠시 후 다시 시도하세요.",
+        "alwaysLocal": {
+          "label": "항상 이 컴퓨터에서 인식",
+          "hint": "음성은 항상 이 컴퓨터에서 인식되며 클라우드를 거치지 않습니다. Cindy 공식 서비스 사용 시 이 모드에서는 음성 다듬기를 하지 않습니다.",
+          "ariaLabel": "항상 이 컴퓨터에서 인식 전환"
+        },
+        "model": {
+          "needed": "약 {{size}}의 인식 모델을 다운로드해야 합니다.",
+          "download": "다운로드",
+          "downloading": "인식 모델 다운로드 중 ({{done}} / {{total}})",
+          "cancel": "취소",
+          "retry": "다시 시도",
+          "failed": {
+            "network": "인식 모델을 다운로드하지 못했습니다. 네트워크를 확인하고 다시 시도하세요.",
+            "disk": "인식 모델을 저장하지 못했습니다. 디스크 공간을 확인하고 다시 시도하세요.",
+            "checksum": "다운로드한 인식 모델의 검증에 실패했습니다. 다시 시도하세요.",
+            "unavailable": "지금은 인식 모델을 가져올 수 없습니다. 잠시 후 다시 시도하세요."
           }
         }
       }
@@ -15538,11 +15535,7 @@
           "description": "마이크 접근을 허용한 뒤 음성 입력을 다시 클릭하세요.",
           "confirm": "권한 허용",
           "cancel": "취소"
-        },
-        "rewriteSelected": "음성으로 다시 쓰기",
-        "rewriteSelectedTooltip": "선택한 텍스트를 다시 쓰도록 음성으로 지시합니다(실패 시 원본 유지)",
-        "rewriteSelectedAria": "선택한 텍스트 음성으로 다시 쓰기",
-        "rewriteFailed": "음성 다시 쓰기를 완료하지 못했습니다. 선택한 원본 텍스트는 그대로 유지되었습니다."
+        }
       },
       "remoteSwitchFailed": "원격 설정 변경 실패: 적용되지 않음",
       "switchFailed": "설정 변경 실패: 적용되지 않음",
@@ -17458,6 +17451,7 @@
       "limited": "이 작업에서 사용하는 구독 계정의 사용 한도에 도달했습니다. 한도가 초기화된 후 다시 시도하거나 다른 모델 연결을 선택하세요.",
       "limitedUntil": "이 작업에서 사용하는 구독 계정의 사용 한도에 도달했습니다. 초기화 예정: {{resetAt}}. 초기화 후 다시 시도하거나 다른 모델 연결을 선택하세요.",
       "loginRequired": "이 작업에서 사용하는 구독 계정에 다시 로그인해야 합니다. 작업을 실행하는 컴퓨터에서 해당 계정에 다시 로그인한 후 다시 시도하세요.",
+      "verificationRequired": "이 작업에서 사용하는 Google 계정의 인증이 필요합니다. 브라우저에서 해당 계정으로 Google에 로그인해 인증을 완료한 후 다시 시도하세요. 모델 제공자 설정에서 다른 계정으로 바꿀 수도 있습니다.",
       "signingIn": "이 작업에서 사용하는 구독 계정에 로그인 중입니다. 로그인이 완료된 후 다시 시도하세요.",
       "unavailable": "이 작업에 지정된 구독 계정을 이번 요청에 사용할 수 없습니다. 작업을 실행하는 컴퓨터의 모델 제공자 설정에서 계정을 확인하거나 다른 모델 연결을 선택하세요.",
       "legacy": "이 작업에 지정된 구독 계정을 사용할 수 없습니다. 작업을 실행하는 컴퓨터에서 계정의 로그인 및 사용 상태를 확인하거나 다른 모델 연결을 선택하세요. 계정은 자동으로 변경되지 않습니다."
@@ -23814,6 +23808,10 @@
     },
     "loginAccountAria": "{{name}}에 다시 로그인",
     "loginIdentityMismatchStatus": "로그인 계정 불일치",
+    "verificationRequiredStatus": "계정 확인 필요",
+    "verifyAccount": "확인하기",
+    "verifyAccountAria": "브라우저에서 {{name}} 확인",
+    "verifyAccountDetail": "이 계정을 사용하려면 서비스에서 브라우저 확인을 요구합니다. 확인 후 Cindy로 돌아오면 할당량이 표시됩니다.",
     "loginIdentityMismatch": "선택한 계정과 다른 계정으로 로그인했습니다. 다시 로그인하여 이 행에 표시된 계정을 선택하세요.",
     "unassigned": "계정 미배정",
     "boundUnavailable": "계정을 사용할 수 없음",
