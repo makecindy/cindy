@@ -802,10 +802,13 @@ describe('worktree recovery with real Git', () => {
     await expect(git(discardMeta.path, 'merge', 'conflict-other')).rejects.toThrow();
 
     await requestWorktreeRecycle(discardMeta.sessionId, [discardMeta.path]);
+    expect(await recycleManagedWorktree(discardMeta, { canRemove: async () => true })).toBe(false);
+    expect((await readRecycleRecord(discardMeta.path))?.retryPolicy?.state).toBe('paused');
     await requestWorktreeRecycle(discardMeta.sessionId, [discardMeta.path], true);
     const frozen = (await readRecycleRecord(discardMeta.path))!;
     expect(frozen.discardRecovery).toBe(true);
     expect(frozen.discardUnmerged?.head).toBe(await git(discardMeta.path, 'rev-parse', 'HEAD'));
+    expect(frozen.retryPolicy?.state).toBe('retrying');
 
     expect(await recycleManagedWorktree(discardMeta, { canRemove: async () => true })).toBe(true);
     await expect(fs.stat(discardMeta.path)).rejects.toMatchObject({ code: 'ENOENT' });
@@ -813,18 +816,20 @@ describe('worktree recovery with real Git', () => {
     expect(state.registry.has(discardMeta.sessionId)).toBe(false);
   }, 30_000);
 
-  it('releases clean recovery ref and CAS-deletes zero-commit managed branch while keeping restore lossless', async () => {
+  it('replaces clean synthetic recovery commit with a HEAD pin and CAS-deletes zero-commit managed branch', async () => {
     const meta = await createFixture('clean-zero-commit');
     await fs.rm(path.join(meta.path, 'draft.txt'));
     const head = await git(meta.path, 'rev-parse', 'HEAD');
 
     expect(await recycleManagedWorktree(meta, { canRemove: async () => true })).toBe(true);
     await expect(fs.stat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
-    // Zero-commit managed branch is CAS-deleted and no synthetic recovery ref remains.
+    // The branch is removed, while an independent HEAD pin keeps unarchive safe after GC.
     await expect(git(repo, 'show-ref', '--verify', '--quiet', `refs/heads/${meta.branch}`)).rejects.toThrow();
     const record = (await readRecycleRecord(meta.path))!;
     expect(record.phase).toBe('removed');
-    expect(record.snapshot).toMatchObject({ head, commit: head, ref: '', untracked: true });
+    expect(record.snapshot).toMatchObject({ head, commit: head, untracked: true });
+    expect(record.snapshot?.ref).toMatch(/^refs\/cindy\/worktree-recovery\/.*-head$/);
+    expect(await git(repo, 'rev-parse', record.snapshot!.ref)).toBe(head);
     expect(record.discardedSnapshot?.ref).toMatch(/^refs\/cindy\/worktree-recovery\//);
     await expect(git(repo, 'show-ref', '--verify', '--quiet', record.discardedSnapshot!.ref)).rejects.toThrow();
 
@@ -835,7 +840,7 @@ describe('worktree recovery with real Git', () => {
     expect(await fs.readFile(path.join(meta.path, 'tracked.txt'), 'utf8')).toBe('base\n');
   }, 30_000);
 
-  it('preserves a clean managed branch with unique commits while releasing its synthetic recovery ref', async () => {
+  it('pins a clean unique HEAD even if its branch later disappears', async () => {
     const meta = await createFixture('clean-unique-commit');
     await fs.rm(path.join(meta.path, 'draft.txt'));
     await fs.writeFile(path.join(meta.path, 'unique.txt'), 'unique commit\n');
@@ -846,7 +851,12 @@ describe('worktree recovery with real Git', () => {
     expect(await recycleManagedWorktree(meta, { canRemove: async () => true })).toBe(true);
     expect(await git(repo, 'rev-parse', `refs/heads/${meta.branch}`)).toBe(uniqueHead);
     const record = (await readRecycleRecord(meta.path))!;
-    expect(record.snapshot).toMatchObject({ head: uniqueHead, commit: uniqueHead, ref: '' });
+    expect(record.snapshot).toMatchObject({ head: uniqueHead, commit: uniqueHead });
+    expect(await git(repo, 'rev-parse', record.snapshot!.ref)).toBe(uniqueHead);
     await expect(git(repo, 'show-ref', '--verify', '--quiet', record.discardedSnapshot!.ref)).rejects.toThrow();
+    await git(repo, 'branch', '-D', meta.branch);
+    await git(repo, 'gc', '--prune=now');
+    expect(await restoreRecordedWorktree(meta.sessionId, meta.path)).toBe(true);
+    expect(await git(meta.path, 'rev-parse', 'HEAD')).toBe(uniqueHead);
   }, 30_000);
 });

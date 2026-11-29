@@ -552,8 +552,11 @@ describe('shared worktree recycling', () => {
     expect(edited.reason).toBe('unmerged-conflict');
     expect(edited.retryPolicy?.state).toBe('paused');
 
-    // Reset record and opt-in again with unchanged baseline -> removes cleanly.
-    await writeRecycleRecord({ ...frozen, retryPolicy: undefined, reason: undefined, attempts: 0, nextAttemptAt: 0 });
+    // A fresh opt-in clears the earlier conflict pause and removes cleanly.
+    await requestWorktreeRecycle(meta.sessionId, [meta.path], true);
+    const resumed = (await readRecycleRecord(meta.path))!;
+    expect(resumed.retryPolicy?.state).toBe('retrying');
+    expect(resumed.reason).toBeUndefined();
     unmergedDiscardMatches.mockResolvedValue(true);
     expect(await recycle()).toBe(true);
     await expect(fs.stat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
@@ -563,7 +566,7 @@ describe('shared worktree recycling', () => {
     expect(done.snapshot).toBeUndefined();
   });
 
-  it('CAS-deletes a zero-commit managed branch and releases the synthetic recovery ref on clean removal', async () => {
+  it('CAS-deletes a zero-commit managed branch and pins HEAD after releasing the synthetic commit', async () => {
     const headSha = 'a'.repeat(40);
     const treeSha = 'b'.repeat(40);
     const commitSha = 'c'.repeat(40);
@@ -584,9 +587,10 @@ describe('shared worktree recycling', () => {
 
     expect(await recycle()).toBe(true);
     expect(git).toHaveBeenCalledWith(['update-ref', '-d', 'refs/heads/cindy/one', headSha], meta.baseRepo);
+    expect(git).toHaveBeenCalledWith(['update-ref', `${recoveryRef}-head`, headSha, '0'.repeat(40)], meta.baseRepo);
     expect(releaseSnapshot).toHaveBeenCalledWith(meta.baseRepo, { ref: recoveryRef, commit: commitSha });
     const record = (await readRecycleRecord(meta.path))!;
-    expect(record.snapshot).toMatchObject({ head: headSha, commit: headSha, ref: '' });
+    expect(record.snapshot).toMatchObject({ head: headSha, commit: headSha, ref: `${recoveryRef}-head` });
     expect(record.discardedSnapshot).toEqual({ ref: recoveryRef, commit: commitSha });
   });
 

@@ -258,6 +258,11 @@ export async function requestWorktreeRecycle(
             previous.phase = 'pending';
             previous.discardRecovery = true;
           }
+          // A fresh, explicitly frozen discard decision supersedes an earlier conflict pause.
+          previous.retryPolicy = { state: 'retrying', failures: 0, failedWorkMs: 0 };
+          previous.reason = undefined;
+          previous.attempts = 0;
+          previous.nextAttemptAt = 0;
           await writeRecycleRecord(previous);
           if (superseded) await releaseSnapshotRef(meta.baseRepo, superseded);
         } else if (!discardChanges && own && (previous.discardRecovery || previous.discardUnmerged)) {
@@ -525,18 +530,21 @@ async function finishRemoval(record: WorktreeRecycleRecord, removedByCindy: bool
   } else if (removedByCindy && !record.discardRecovery && record.snapshot) {
     const snapshot = record.snapshot;
     if (await isSnapshotClean(record.meta.baseRepo, record, snapshot)) {
-      await cleanupCleanManagedBranch(record, snapshot);
-      const survivingRefs = await listContainingRefs(
-        record.meta.baseRepo,
-        snapshot.head,
-        ['refs/heads', 'refs/remotes', 'refs/tags'],
-      );
-      // Once HEAD is anchored by a surviving ref and there is zero diff, the synthetic recovery
-      // ref is redundant; restoring directly from `snapshot.head` remains lossless.
-      if (survivingRefs && survivingRefs.length > 0 && snapshot.ref.startsWith(SNAPSHOT_REF_PREFIX)) {
+      // Keep an independent pin on HEAD for as long as the archived task is restorable.
+      // Other branches may later be deleted or reset, even when they contain HEAD today.
+      if (snapshot.commit !== snapshot.head && snapshot.ref.startsWith(SNAPSHOT_REF_PREFIX)) {
+        const headRef = `${snapshot.ref}-head`;
+        try {
+          await gitExec(['update-ref', headRef, snapshot.head, '0'.repeat(40)], record.meta.baseRepo);
+        } catch (error) {
+          // A crash after creating the pin but before journaling removal is safe to retry.
+          const existing = await gitExec(['rev-parse', '--verify', headRef], record.meta.baseRepo).catch(() => null);
+          if (existing?.stdout.trim() !== snapshot.head) throw error;
+        }
         record.discardedSnapshot = { ref: snapshot.ref, commit: snapshot.commit };
-        record.snapshot = { ...snapshot, commit: snapshot.head, ref: '' };
+        record.snapshot = { ...snapshot, commit: snapshot.head, ref: headRef };
       }
+      await cleanupCleanManagedBranch(record, snapshot);
     }
   }
   delete record.discardRecovery;
