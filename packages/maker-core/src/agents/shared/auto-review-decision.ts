@@ -78,7 +78,7 @@ const AUTO_REVIEW_NO_AVAILABLE_MODEL_TEXT =
  *
  * IM 渠道（Slack / Telegram / 飞书）**不**读它 —— 渠道文案硬编码中文、不进 renderer
  * 的 locale（见 docs/dev-rules/engineering-conventions.md §5），映射在
- * apps/desktop/src/main/im/shared/turnRetryNotice.ts。
+ * apps/desktop/src/main/im/shared/turnRetryNotice.desktop.ts。
  */
 const AUTO_REVIEW_UNAVAILABLE_FALLBACK_TEXT =
   'Auto-review could not reach a decision, so actions that need review now need your '

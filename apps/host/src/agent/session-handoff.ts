@@ -16,7 +16,7 @@ import type { HandoffProvisioningService } from '../../../desktop/src/main/workt
 import { createRemoteSessionOpener } from '../../../desktop/src/main/maker-ipc/remoteSessionCreation.js';
 import type { SessionHandoffSendParams, SessionHandoffSendResult } from '../../../desktop/src/main/maker-ipc/sessionHandoffCore.js';
 import { resolveSessionExecutionSelection } from '../../../desktop/src/main/maker-ipc/sessionExecutionSelection.js';
-import { buildLocalProviderRoutingContext, deviceAvailableModels } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
+import { buildLocalProviderRoutingContext, deviceAvailableModelCatalog } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
 import { pluginEngineDescriptors } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { withSessionPermissionChange } from '../../../desktop/src/main/maker-ipc/sessionPermissionChange.js';
@@ -227,12 +227,9 @@ export function createHostSessionHandoff(ports: {
       if (request.agent === 'acp') {
         return { agentDeviceId: null, pluginEngines: pluginEngineDescriptors() };
       }
-      const agents = request.agent ? [request.agent] : available;
       const pluginEngines = !request.agent ? pluginEngineDescriptors() : [];
-      return { agentDeviceId: null, ...Object.fromEntries(agents.map(agent => [
-        agent === 'claude-code' ? 'claude_code' : agent,
-        available.includes(agent) ? deviceAvailableModels(views, agent) : [],
-      ])), ...(pluginEngines.length ? { pluginEngines } : {}) };
+      return { agentDeviceId: null, ...deviceAvailableModelCatalog(views, available, request.agent),
+        ...(pluginEngines.length ? { pluginEngines } : {}) };
     },
   };
 }

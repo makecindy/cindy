@@ -337,6 +337,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   const updateScheduledPreference = createUpdateScheduledPreference(explicitPorts<Parameters<typeof createUpdateScheduledPreference>[0]>({ broadcastSessionRuntimeProjection }));
   const resolvePendingRuntimeAxisPatch = createResolvePendingRuntimeAxisPatch(explicitPorts<Parameters<typeof createResolvePendingRuntimeAxisPatch>[0]>({
     getDesktopProviderService: providerService,
+    // Host never executes an Agent on another computer; remote pending routes are unreachable here.
+    readAgentDeviceProviders: undefined,
     log: deps.log,
   }));
   // As register.ts: the same-engine pick an intent lands as, through applySessionRuntimeSelection
@@ -984,6 +986,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
             result.contextWindowConfirmationRequired !== undefined || result.contextTokensForConfirmation !== undefined,
           // The Host never runs remote-agent sessions; explicit device IDs are never this computer.
           isSelfDeviceId: () => false,
+          // Accepted controls land through the Host's own turn settlement (createHostTurnSettlement).
+          settlePendingRuntimeControlIfIdle: undefined,
           onExplicitRouteSelected: sessionId => deps.inputQueue.cancelUsageLimitWait(sessionId),
         }));
       return write(input);

@@ -49,7 +49,7 @@ export interface SchedulerHostRuntime<Deps extends SchedulerHostStartDeps> {
   createRunners(deps: Deps, storage: DrizzleScheduleStorage): {
     notifier: Notifier;
     promptRunner: MakerScheduleRunner;
-    scriptRunner: ScriptScheduleRunner;
+    scriptRunner: Pick<ScriptScheduleRunner, 'attachScheduler' | 'fire'>;
   };
   isPassive(): boolean;
   dialogueWorkspaceRoots(): string[];
@@ -58,6 +58,10 @@ export interface SchedulerHostRuntime<Deps extends SchedulerHostStartDeps> {
   wrapRunner?(runner: ScheduleRunner): ScheduleRunner;
   automationAccount?: Parameters<typeof withPluginAutomationHost>[1];
   captureFireContext?: () => () => void;
+  canTick?: () => boolean;
+  assertScheduleAvailable?: (schedule: Schedule) => void;
+  canManageAutomaticSchedule?: (schedule: Schedule) => boolean;
+  projectAutomations?: boolean;
   /** Existing teammate projects sync directly; deleted ones cannot be recreated by late writes. */
   getTeammateProjectState?(workingDir: string): Promise<TeammateProjectState | null>;
   /** Advances task activity & wakes snooze on host-level failure notifications (plugin stops and stall-guard forced failures). */
@@ -122,6 +126,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
       fire: (schedule, ctx) =>
         withScheduleLock(schedule.id, ctx.signal, async () => {
           ctx.assertFireContext?.();
+          runtime.assertScheduleAvailable?.(schedule);
           // A timed reconciliation samples the same observer as App and foreground updates.
           // GitHub follow scripts already do their own polling. MR timers sample status
           // even with a pre-run hook; the hook runs when the observer dispatches work.
@@ -160,6 +165,9 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
       storage,
       runner,
       captureFireContext: runtime.captureFireContext,
+      canTick: runtime.canTick,
+      assertScheduleAvailable: runtime.assertScheduleAvailable,
+      canManageAutomaticSchedule: runtime.canManageAutomaticSchedule,
       logger: deps.logger,
       passive,
       instanceId: `${process.pid}:${randomUUID()}`,
@@ -242,7 +250,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
         });
       },
     });
-    const loader = new ProjectAutomationLoader({
+    const loader = runtime.projectAutomations === false ? null : new ProjectAutomationLoader({
       scheduler,
       storage,
       getDb: deps.getDb,
@@ -270,7 +278,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
     _loader = loader;
     runtime.onStarted(scheduler, deps, passive);
     deps.logger.info?.(`[scheduler-host] started${passive ? ' (passive: auto-fire disabled)' : ''}`);
-    void loader.reconcileAll().catch((err) => {
+    void loader?.reconcileAll().catch((err) => {
       deps.logger.warn?.(
         `[project-automation] reconcileAll failed (non-fatal): ${String(err)}`,
       );
@@ -329,7 +337,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
    * Phase 4+ 切账号时调；Phase 3 不接入 bootstrap 流程。
    * 当前 resetMaker（maker-host:131）也不会调本函数。
    */
-  async function resetScheduler(): Promise<void> {
+  async function resetScheduler(options?: { interrupted?: boolean }): Promise<void> {
     await runtime.beforeReset();
     _startupGeneration++;
     const pendingStartup = _startupPromise;
@@ -342,7 +350,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
     }
     setSilencedRunProbe(null);
     if (_scheduler) {
-      await _scheduler.stop();
+      await _scheduler.stop(options);
     }
     _scheduler = null;
     _promptRunner = null;

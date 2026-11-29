@@ -11,12 +11,13 @@ SQL NULL 对应缺省；项目 `version: 1` 配置同样允许该字段，旧文
 `schedule_list_models` 选择本机并填写 `modelAgentDeviceId` 时使用空字符串，不使用 `"local"`。
 绑定任务或持续模式的 Agent 自动化显式选本机时也须有 `modelAgentKind` 与 `model`；不完整选择在保存前拒绝，
 不把“选本机”误作继承绑定任务的位置。更新可沿用已存的完整选择，恢复跟随时清除显式选择。
-`maker:get-capabilities` 返回 `supportsScheduleAgentDeviceSelection: true`。
+支持选择其它电脑或分享供应商的执行端在 `maker:get-capabilities` 返回
+`supportsScheduleAgentDeviceSelection: true`。
 远程创建定时任务前，调用方还必须看到 `supportsRemoteScheduleDirectoryCheck: true`。旧端虽有 `maker:schedule:create`，但不会检查 `workingDir` 是否存在，因此缺此能力时必须在写入前返回 `REMOTE_UNSUPPORTED`，不能静默落库。
 新调用方只有明确看到此能力才向其它电脑提交位置选择；旧端未知字段会被忽略，禁止静默降级。
 跨电脑更新非空 `modelAgentKind` 时，即使省略位置以继承原位置，也必须先确认既有
 `supportsScheduleModelSelection: true`；旧端不支持时在写入前拒绝。同时设置位置或清空模型
-字段时，两项所需能力一起核验，复用一次能力查询及原有账号代次检查，不新增协议字段。
+字段时，两项所需能力一起核验，复用一次能力查询及原有账号代次检查。
 跨电脑 `schedule_update` 清空 `modelAgentDeviceId` / `modelAgentKind` / `model` / `providerId` /
 `effort` 时，同样先核验此能力，再保留可序列化的 `null` 发送；接收端 IPC 转成带 key 的
 `undefined` 后交给 Scheduler 与存储。省略字段仍是不修改，不在发送前丢掉清空意图。
@@ -28,3 +29,12 @@ SQL NULL 对应缺省；项目 `version: 1` 配置同样允许该字段，旧文
 SQLite 新增可空列，SQL NULL 对应没选模式）。跨电脑创建或更新时带非空 `modelGroup`，调用方必须先看到
 `maker:get-capabilities` 的 `supportsScheduleModelGroup: true`，否则在写入前返回 `REMOTE_UNSUPPORTED`：
 旧端会丢掉这个未知字段后照样报成功，任务静默按具体模型运行。清除（`null`）不需要此能力，复用同一次能力查询。
+
+Node Host 接入基础定时任务后，同账号控制端使用原有 `maker:schedule:*` 基础管理通道和
+`maker:schedule:event` 推送。Host 就绪时声明已有的目录校验能力，在执行机上校验
+`workingDir` 后保存。Host 同时声明 `supportsScheduleModelSelection` 和可选的
+`supportsScheduleLocalModelSelection`。后者允许设置或清空本机模型字段，包括空字符串的本机标记。
+指定其它电脑或分享供应商的标识仍需 `supportsScheduleAgentDeviceSelection`。旧控制端忽略
+可选标记，仍按旧规则判断。旧被控端未声明相关能力时，调用方在写入前拒绝。
+未接通的脚本、前置检查、已有任务绑定、远程 Agent、模型组和外部触发会明确拒绝，
+防止写入后改用另一种方式执行。旧 Host 仍沿用原有的能力缺省和通道不支持回执。

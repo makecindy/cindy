@@ -2780,6 +2780,39 @@ describe('Chat Server result delivery and refresh', () => {
         expect(dispatched().at(-1)!.attachments).toEqual([downloaded(1), downloaded(2)]);
       });
     });
+    // #13865 / unit: a refused lane lookup must not repeatedly hit the shared Chat service on
+    // every polling tick; existing tests do not cover failure after a turn is claimed. The real
+    // service processes one source message while its independent lane lookup gets HTTP 400.
+    // Full file: 21.26s wall, including 15.29s collection of the existing large service suite.
+    it('backs off a refused lane lookup and recovers without replaying the active turn', async () => {
+      const source = message(5, selfId, 'hello');
+      const route = `/conversations/${roomId}/messages/${source.id}`;
+      const previous = fixture.handle.getMockImplementation()!;
+      let calls = 0;
+      let restored = false;
+      fixture.handle.mockImplementation((path, method, body) => {
+        if (path === route && method === 'GET') {
+          calls++;
+          if (calls !== 2 && !restored) return { status: 400, body: { error: { code: 'INVALID_INPUT' } } };
+        }
+        return previous(path, method, body);
+      });
+      history.push(source);
+      queue.push(request(5));
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect(dispatched()).toHaveLength(1);
+      expect(calls).toBeLessThanOrEqual(4);
+      restored = true;
+      await vi.advanceTimersByTimeAsync(65_000);
+      expect(calls).toBeGreaterThan(4);
+      const recoveredCalls = calls;
+      await vi.advanceTimersByTimeAsync(65_000);
+      expect(calls).toBe(recoveredCalls);
+      expect(dispatched()).toHaveLength(1);
+      expect(await service.settleLaneTurn({ ...terminal, sessionId: dispatched()[0]!.targetSessionId,
+        activeInputClientId: dispatched()[0]!.clientId, resultText: 'Done' })).toBe(true);
+    });
+
     // The server offers this device requests in either lane.
     async function ask(n: number, text: string, requester = selfId) {
       history.push(message(n, requester, text));

@@ -175,6 +175,7 @@ import { createTaskTagService } from '../../desktop/src/main/localDb/ipc/taskTag
 import { executeConversationSearch } from '../../desktop/src/main/localDb/ipc/search.js';
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from '../../desktop/src/main/device-link/broadcast-tap.js';
 import { createInputQueue } from './agent/input-queue.mjs';
+import { createHostScheduler } from './agent/scheduler.js';
 import { createHostSessionActivity } from './agent/session-activity.ts';
 import { readClaudeIdleMinutesFrom } from '../../desktop/src/main/maker-host/claudeIdleReleaseSettingsCore.js';
 import { createHostAgentHandoffPending } from './agent/handoff-pending.ts';
@@ -484,7 +485,7 @@ let telegramPausing: Promise<void> | null = null;
  * queue (new sends refused, nothing queued starts); once it is gone, the queue opens again after the
  * running turns end, rebuilt from the database (input-queue.mjs releaseDesktopHold).
  */
-function startProfileCoexistence(dataDir: string, scan: () => Promise<number[]>): void {
+async function startProfileCoexistence(dataDir: string, scan: () => Promise<number[]>): Promise<void> {
   coexistenceMonitor?.stop();
   const monitor = createHostProfileCoexistenceMonitor({
     scan, registryDir: path.join(dataDir, '.dev-instances'), log: hostLog,
@@ -520,6 +521,8 @@ function startProfileCoexistence(dataDir: string, scan: () => Promise<number[]>)
   coexistenceMonitor = monitor;
   runtime.coexistence = { state: 'clear', desktops: [] };
   monitor.start();
+  // Close the shared-profile gate before the scheduler may replan an unclaimed fire.
+  await monitor.scanNow();
 }
 
 /**
@@ -1029,6 +1032,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     files: () => { if (!plugins) throw new Error('UNSUPPORTED_CAPABILITY'); return plugins.fsSlot; },
     storage: () => { if (!plugins) throw new Error('UNSUPPORTED_CAPABILITY'); return plugins.storage; },
     getSession: id => agentGraph?.maker.getSession(id), confirmations: hostConfirmations, t: i18n.t,
+    scheduler: hostScheduler.mcp,
     taskActions: {
       input: id => inputQueue.taskActionInput(id),
     },
@@ -1286,6 +1290,44 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   await plugins.reconcile();
   if (agentGraph) runtime.agents = [...agentGraph.maker.listAvailableAgents()];
   await pluginGateway.refresh();
+  await startProfileCoexistence(dataDir, scanProfile);
+  if (agentGraph) {
+    const schedulerOwner = client;
+    const startScheduler = async (): Promise<void> => {
+      if (getCurrentDbClientSnapshot()?.client !== schedulerOwner || !agentGraph) return;
+      if (isAppSessionBoundaryPending()) {
+        const retry = setTimeout(() => { void startScheduler(); }, 250);
+        retry.unref();
+        return;
+      }
+      try {
+        await hostScheduler.start({
+          maker: agentGraph.maker,
+          getDb: () => {
+            if (getCurrentDbClientSnapshot()?.client !== client) throw new Error('Host account changed');
+            return client.drizzle;
+          },
+          beforeDispatchUserTurn: async (id, signal) => {
+            signal?.throwIfAborted();
+            await inputQueue.beginHostTurn(id);
+          },
+          onUndispatchedUserTurn: id => {
+            void inputQueue.cancelUndispatchedHostTurn(id).catch((error: unknown) =>
+              hostLog.warn('scheduled task cancellation settlement failed', { sessionId: id, error }));
+          },
+        });
+      } catch (error) {
+        hostLog.warn('scheduler startup failed; Host remains available', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        if (getCurrentDbClientSnapshot()?.client !== schedulerOwner) return;
+        await hostScheduler.stop().catch((stopError: unknown) => hostLog.warn('scheduler startup cleanup failed', {
+          error: stopError instanceof Error ? stopError.message : String(stopError),
+        }));
+      }
+    };
+    await startScheduler();
+  }
   void hostModelGroups.refresh();
   const telegramOwner = getCurrentDbClientSnapshot();
   const telegramGraph = agentGraph;
@@ -1316,7 +1358,6 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       hostLog.warn('Telegram runtime initialization failed');
     }
   }
-  startProfileCoexistence(dataDir, scanProfile);
   runtime.state = 'ready';
   runtime.unavailable = null;
   telegram?.start();
@@ -1513,8 +1554,16 @@ const hostModelGroups = createHostModelGroups({
 let hostWorktreeLifecycle: HostWorktreeLifecycle | null = null;
 let hostWorktreeProvisioning: HandoffProvisioningService | null = null;
 
+// The desktop's touchUserSendInDb, with its recent project record (touch-user-send.ts).
+const touchUserSend = createHostTouchUserSend({
+  getOwner: getCurrentDbClientSnapshot,
+  publish: event => eventHub.publish(event),
+  broadcastRecentWorkdirsChanged: createRecentWorkdirsChangedPush(event => eventHub.publish(event)),
+});
 const inputQueue = createInputQueue({
   isWorktreeProvisioningBlocked: (id: string) => hostWorktreeProvisioning?.isBlocked(id) ?? false,
+  resumeInterruptedScheduleRun: (id: string, enqueue: Parameters<typeof hostScheduler.resumeInterruptedScheduleRun>[1]) =>
+    hostScheduler.resumeInterruptedScheduleRun(id, enqueue),
   getOrca: () => orca,
   readModelGroupAutoSwitchMode: hostModelGroups.readAutoSwitchMode,
   onModelGroupSessionAttached: hostModelGroups.sessionStart.attach,
@@ -1585,13 +1634,56 @@ const inputQueue = createInputQueue({
     if (!row) throw new Error('session not found');
     return row.clearedAt;
   },
-  // The desktop's touchUserSendInDb, with its recent project record (touch-user-send.ts).
-  touchUserSend: createHostTouchUserSend({
-    getOwner: getCurrentDbClientSnapshot,
-    publish: event => eventHub.publish(event),
-    broadcastRecentWorkdirsChanged: createRecentWorkdirsChangedPush(event => eventHub.publish(event)),
-  }),
+  touchUserSend,
   sent: (sessionId: string) => commitProvisionalSession(sessionId, sessionDraftPorts),
+});
+const hostScheduler = createHostScheduler({
+  profileHold: inputQueue.profileHoldReason,
+  quietArchive: {
+    lastUserActionAt: id => inputQueue.schedulerQueue().getLastUserActionAt(id),
+    isBusy: id => inputQueue.schedulerQueue().isSessionBusy(id),
+    hasPendingInput: id => inputQueue.schedulerQueue().hasPendingInput(id),
+    publish: (id, archivedAt) => eventHub.publish({
+      type: 'session_changed', action: 'update', sessionId: id, status: 'archived',
+      patch: { status: 'archived', archivedAt: archivedAt === null ? null : new Date(archivedAt).toISOString(),
+        snoozedAt: null, snoozedUntil: null },
+    }),
+  },
+  schedulerQueue: inputQueue.schedulerQueue(),
+  agents: () => agentGraph?.agents ?? [],
+  async listProviders() {
+    return (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers;
+  },
+  async bootstrapSession(options, signal, assertOwner) {
+    const graph = agentGraph;
+    if (!graph) throwAgentBinaryNotReady();
+    const assertCurrent = () => {
+      signal?.throwIfAborted();
+      assertOwner?.();
+      if (agentGraph !== graph) throw new Error('Host account changed');
+    };
+    assertCurrent();
+    assertProviderExecutionSupported(options.id ?? '', options.providerId);
+    await runtimeSelection.admitLocalRoute(options);
+    assertCurrent();
+    const session = await (taskRuntimePlugins
+      ? taskRuntimePlugins.createSessionWithRuntimePlugins({ ...options }, signal)
+      : graph.maker.createSession(options, signal));
+    assertCurrent();
+    return session;
+  },
+  onSessionCreated: sessionDraftPorts.emitSessionCreated,
+  broadcastSessionPatched: (sessionId, patch) => eventHub.publish({ type: 'session_changed', sessionId, patch }),
+  publish: event => eventHub.publish({ type: 'schedule_event', event }),
+  logger: createLogger('scheduler-host'),
+  createMessage: insertSessionMessage,
+  rewindPersistedUserMessageAfterClear: messageRecovery.rewindPersistedUserMessageAfterClear,
+  touchUserSendInDb: touchUserSend,
+  wireSessionToIpc: session => { if (session) inputQueue.wireHostSession(session); },
+  isSessionInTurn: inputQueue.isTurnRunning,
+  noteSilentStopUserSend: inputQueue.noteSilentStopUserSend,
+  onSilentStopSettled: inputQueue.onSilentStopSettled,
+  agentHandoffPending: pendingHandoff,
 });
 bindOrcaTeamStoreOutput({
   broadcastSessionPatch: (sessionId, patch) => eventHub.publish({ type: 'session_changed', sessionId, patch }),
@@ -1599,6 +1691,7 @@ bindOrcaTeamStoreOutput({
 });
 // The first step of every owner boundary: logout, session invalidation, shutdown (agent/owner-boundary.ts).
 const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => {
+  hostScheduler.beginStop();
   telegram?.stopIngress();
   inputQueue.beginStop();
 } });
@@ -2302,6 +2395,7 @@ const serverDeps = {
       supportsOrcaWorkerPermissionMode: orca !== null,
       supportsOrcaWorkerUpdate: orca !== null,
       supportsOrcaWorkerModelGroup: orca !== null,
+      ...hostScheduler.capabilities(),
     };
   },
   createMessage: insertSessionMessage,
@@ -2384,6 +2478,7 @@ async function disposeOwnerRuntime(): Promise<void> {
   try {
     // Keep storage alive until all execution and memory writers have settled,
     // but still release every resource when any individual teardown fails.
+    await attempt(() => hostScheduler.stop());
     const drainingOrca = orca?.close();
     orca = null;
     fileConfirmation.cleanupAll('session_closed');
@@ -2742,6 +2837,7 @@ function startDeviceLink(): void {
     // 「重新加入」 (`cindy-host remote rejoin`): the same official Device Link service and account token as the device list.
     officialDeviceLinkFetch: (route, opts) => serverApi(route, { ...opts, baseUrl: endpoint, cache: 'no-store', redactErrorDetails: true }),
     invoke: service, subscribe: eventHub.subscribe,
+    schedules: hostScheduler.operations,
     readMachineStatus: () => readHostMachineStatus(() =>
       agentGraph?.maker.listActiveSessions().filter(session => session.isTurnRunning()).length ?? 0),
     hasPendingQueuedWork: id => inputQueue.hasPendingQueuedWork(id),
