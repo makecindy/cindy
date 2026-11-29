@@ -122,6 +122,56 @@ describe('computeModelGroupSwitchOffer', () => {
     expect(await computeModelGroupSwitchOffer(d, 's1')).toMatchObject({ providerId: 'anthropic' });
   });
 
+  // §6.1, unit (2026-11-29 user report "clicking the offer does nothing"): the banner click now applies through the
+  // automatic takeover's switch. That lookup must land on the very source the banner named, even when the route's
+  // auto-switch is off, instead of the automatic same-engine-first ladder (acct-b) or nothing at all.
+  it('applies the clicked banner offer through recovery with the manual order, even with auto-switch off', async () => {
+    for (const autoSwitch of [undefined, false] as const) {
+      const d = deps({ config: { routes: [{ ...route('order'), ...(autoSwitch === false ? { autoSwitch } : {}) }] } });
+      const banner = await computeModelGroupSwitchOffer(d, 's1');
+      const clicked = await computeModelGroupSwitchOffer(d, 's1', {
+        current: CANDIDATES[0], visited: new Set(), accountUnavailable: true, recordUnavailable: vi.fn(), manual: true,
+      });
+      expect(banner).toMatchObject({ agentKind: 'cc', providerId: 'anthropic', model: 'opus' });
+      expect(clicked).toMatchObject({ agentKind: banner!.agentKind, providerId: banner!.providerId, model: banner!.model });
+    }
+    // The automatic takeover keeps its same-engine-first order.
+    expect(await computeModelGroupSwitchOffer(deps(), 's1', {
+      current: CANDIDATES[0], visited: new Set(), accountUnavailable: true, recordUnavailable: vi.fn(),
+    })).toMatchObject({ providerId: 'acct-b' });
+  });
+
+  // §4.2 / §6.1, unit (2026-11-29 user report): the provider group refused its whole pool for this model
+  // (REMOTE_AGENT_GROUP_USAGE_LIMIT). The banner offered the same provider on another own computer, which the group took
+  // back and refused again, so the click did nothing. Same provider on own computers is skipped; a share is another quota.
+  it('skips the same provider on other own computers after the provider group refused the whole pool', async () => {
+    const groupRoute: ModelGroupRoute = {
+      id: 'r1', name: '主力编程', strategy: 'order',
+      candidates: [
+        { agentKind: 'cc', providerId: 'anthropic', model: 'opus', agentDeviceId: 'mini' },
+        { agentKind: 'cc', providerId: 'anthropic', model: 'fable', accountId: 'sub3' },
+        { agentKind: 'cc', providerId: 'anthropic', model: 'fable', agentDeviceId: 'share:friend' },
+        { agentKind: 'codex', providerId: 'acct-b', model: 'gpt' },
+      ],
+    };
+    const facts = [fact('Claude', null), fact('Claude · sub3', used(10)), fact('Friend', used(10)), fact('B', used(10))];
+    const d = deps({
+      config: { routes: [groupRoute] }, facts,
+      row: { agentKind: 'cc', providerId: 'anthropic', model: 'opus', agentDeviceId: 'mini' },
+      pickedKey: modelGroupCandidateKey(groupRoute.candidates[0]),
+    });
+    expect(await computeModelGroupSwitchOffer(d, 's1')).toMatchObject({ model: 'fable', accountId: 'sub3' });
+    expect(await computeModelGroupSwitchOffer(d, 's1', undefined, { providerGroupExhausted: true }))
+      .toMatchObject({ providerId: 'anthropic', agentDeviceId: 'share:friend' });
+    // The automatic takeover gets the same fact from the coordinator's verified group quota error.
+    const auto = await computeModelGroupSwitchOffer(d, 's1', {
+      current: groupRoute.candidates[0], visited: new Set(), accountUnavailable: true, recordUnavailable: vi.fn(),
+      providerGroupExhausted: true,
+    });
+    expect(auto?.agentDeviceId).toBe('share:friend');
+    expect(auto?.accountId).toBeUndefined();
+  });
+
   it.each(['high', undefined])('keeps the route effort only when the fallback supports it: %s', async effort => {
     const d = deps({
       config: { routes: [{ ...route('order'), effort: 'high' }] },

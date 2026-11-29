@@ -24426,7 +24426,8 @@
       "latest": "El camino que siguió la última tarea"
     },
     "switchOffer": {
-      "action": "Continuar con {{model}}"
+      "action": "Continuar con {{model}}",
+      "failed": "No se pudo cambiar a {{model}}. La tarea sigue con su modelo actual."
     },
     "auto": {
       "accounts_one": "{{count}} cuenta",

@@ -24185,7 +24185,8 @@
       "latest": "The path the latest task took"
     },
     "switchOffer": {
-      "action": "Continue with {{model}}"
+      "action": "Continue with {{model}}",
+      "failed": "Couldn't switch to {{model}}. The task is still on its current model."
     },
     "auto": {
       "accounts_one": "{{count}} account",

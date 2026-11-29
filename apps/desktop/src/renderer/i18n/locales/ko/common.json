@@ -24083,7 +24083,8 @@
       "latest": "가장 최근 작업이 지나간 경로"
     },
     "switchOffer": {
-      "action": "{{model}}(으)로 바꿔 계속"
+      "action": "{{model}}(으)로 바꿔 계속",
+      "failed": "{{model}}(으)로 전환하지 못했습니다. 작업은 현재 모델을 계속 사용합니다."
     },
     "auto": {
       "accounts_one": "계정 {{count}}개",

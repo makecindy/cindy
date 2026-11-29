@@ -1530,7 +1530,7 @@ import {
   readModelGroupRecoveryOffer,
   refreshAutoModelGroupRoutes,
 } from '../model-groups/desktopResolver.js';
-import { registerModelGroupPendingSelection } from '../model-groups/ipc.js';
+import { registerModelGroupPendingSelection, registerModelGroupSwitchOfferApplier } from '../model-groups/ipc.js';
 import { modelGroupSessionStart } from '../model-groups/sessionStart.desktop.js';
 import { isModelGroupRecoverySource } from '../model-groups/switchOffer.js';
 import { readModelGroupsConfigForSelected } from '../model-groups/store.js';
@@ -18610,6 +18610,34 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     performSessionAgentSwitch,
     runtimeSelectionRequiresModelWindowConfirmation: (result) => runtimeSelectionRequiresModelWindowConfirmation(result),
     log,
+  });
+
+  // model-groups.md §6.1：用户点了横幅「换到 X 继续」。与自动接替同一条切换(立即换、跨位置交接、钉账号槽位)，
+  // 不登记「下一条消息再换」：任务停在启动前的错误上时，登记的换引擎/换位置意图与重试之间容易对不上，
+  // 重试又回到原来撞了上限的来源(2026-11-29 用户报告「点了没反应」)。
+  registerModelGroupSwitchOfferApplier(async (sessionId, expected, hint) => {
+    const latest = await readModelGroupRecoveryOffer(sessionId, undefined, hint).catch(() => null);
+    const sameOffer = (offer: typeof latest) => !!offer && offer.agentKind === expected.agentKind
+      && offer.providerId === expected.providerId && offer.model === expected.model
+      && (offer.agentDeviceId ?? null) === (expected.agentDeviceId ?? null)
+      && (offer.accountId ?? null) === (expected.accountId ?? null)
+      && offer.selection.type === expected.selection.type && offer.selection.id === expected.selection.id;
+    if (!sameOffer(latest)) return 'stale';
+    const fallback = await maybeApplySessionRuntimeFallback(sessionId, 1, Date.now(), true, () => true, {
+      retrySameSource: false,
+      accountUnavailable: true,
+      hasImages: false,
+      manual: true,
+      ...(hint.providerGroupExhausted ? { providerGroupExhausted: true as const } : {}),
+    }).catch((error: unknown) => {
+      log.warn('model group switch offer apply failed', { sessionId, error: error instanceof Error ? error.message : String(error) });
+      return null;
+    });
+    if (fallback?.outcome !== 'switched') {
+      log.warn('model group switch offer not applied', { sessionId, outcome: fallback?.outcome ?? 'error' });
+      return 'failed';
+    }
+    return 'switched';
   });
 
   tryGoalModelGroupRecoveryHolder = async (sessionId, signals) => {

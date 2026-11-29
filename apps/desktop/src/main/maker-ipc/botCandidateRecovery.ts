@@ -208,6 +208,10 @@ export interface ModelGroupRecovery {
   retrySameSource?: boolean;
   accountUnavailable: boolean;
   hasImages: boolean;
+  /** The user clicked the banner offer (§6.1): switch to the offered source even when the route's auto-switch is off. */
+  manual?: true;
+  /** The provider group refused the whole group for this model (REMOTE_AGENT_GROUP_USAGE_LIMIT): skip its other own-computer members. */
+  providerGroupExhausted?: true;
 }
 
 /** The activity line's cause, the same words as a provider group's computer switch (agentInputQueue.ts AutoResumeAgentSwitchCause). */

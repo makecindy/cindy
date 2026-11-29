@@ -24082,7 +24082,8 @@
       "latest": "最近一次任務走的路"
     },
     "switchOffer": {
-      "action": "換到 {{model}} 繼續"
+      "action": "換到 {{model}} 繼續",
+      "failed": "沒能換到 {{model}}，任務還在原來的模型上。"
     },
     "auto": {
       "accounts_other": "{{count}} 個帳號",

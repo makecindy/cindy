@@ -2994,6 +2994,8 @@ function CCAgentSessionContent({
       isProviderSafetyRefusalError(error, errorReason));
   // 远程控制另一台电脑时由被控端提供模型组与选路(§6.3)；分享任务的客人端不能改路由。
   const modelGroupsTaskDeviceId = remoteDeviceId && !isSharedTaskPeer(remoteDeviceId) ? remoteDeviceId : null;
+  // 供应商组整组拒绝(组里这个模型能用的账号都到上限)：同一个供应商在别的自有电脑上的候选也会被组接回去，不提议它们。
+  const providerGroupExhausted = !!error && error.includes('[REMOTE_AGENT_GROUP_USAGE_LIMIT]');
   const modelGroupSwitchOffer = useModelGroupSwitchOffer(
     sessionId,
     !readOnly && !!error && !isLiveSafetyRefusalError
@@ -3003,47 +3005,65 @@ function CCAgentSessionContent({
     // 用户自己换过模型、来源或运行位置后，旧提议作废，按现在的任务重新问。
     `${session?.agentKind ?? ''}\u0000${session?.providerId ?? ''}\u0000${session?.model ?? ''}\u0000${session?.agentDeviceId ?? ''}`,
     modelGroupsTaskDeviceId,
+    providerGroupExhausted,
   );
   const modelGroupSwitch = useMemo(() => {
     if (!modelGroupSwitchOffer || !sessionId) return null;
     const offer = modelGroupSwitchOffer;
-    return {
-      label: t('modelGroups.switchOffer.action', { model: `${offer.modelName} · ${offer.sourceName}` }),
-      onSwitch: async () => {
-        if (!await isModelGroupSwitchOfferCurrent(sessionId, offer, modelGroupsTaskDeviceId)) return false;
-        if (offer.agentKind === 'acp') {
-          const switchPlugin = pluginEngineSwitchSelectRef.current;
-          if (!switchPlugin) return false;
-          const applied = await switchPlugin({
-            providerId: offer.providerId,
-            modelId: offer.model,
-            ...(offer.agentDeviceId ? { deviceId: offer.agentDeviceId } : {}),
-            ...(isPluginEngineEffort(offer.effort) ? { effort: offer.effort } : {}),
-          });
-          if (applied) {
-            if (modelGroupsTaskDeviceId) await bindDeviceModelGroupSession(modelGroupsTaskDeviceId, sessionId, offer.selection, offer);
-            else await bindModelGroupSession(sessionId, offer.selection, offer);
-          }
-          return applied;
-        }
+    const switchToOffer = async (): Promise<boolean> => {
+      // 本机任务(§6.1)：交给 main 用自动接替同一条切换立即换过去(含跨位置与账号槽位)，再走横幅原有的重试。
+      // 选择器路径在任务停在启动前的错误上时只登记「下一条消息再换」，重试又回到原来撞了上限的来源
+      // (2026-11-29 用户报告「点了没反应」)。
+      if (!modelGroupsTaskDeviceId) {
+        const result = await window.electronAPI.modelGroups.applySwitchOffer({
+          sessionId, offer, ...(providerGroupExhausted ? { providerGroupExhausted: true } : {}),
+        }).catch((err: unknown) => {
+          // 接到无界面服务(Host Client Mode)时没有这个本机通道：退回选择器同一条换模型路径。
+          log.warn('model group switch offer apply unavailable; using the picker path', err);
+          return null;
+        });
+        if (result !== null) return result === 'switched';
+      }
+      // 远程控制的任务：由被控端选路，照旧走选择器同一条换模型路径。
+      if (!await isModelGroupSwitchOfferCurrent(sessionId, offer, modelGroupsTaskDeviceId, providerGroupExhausted)) return false;
+      let applied: boolean;
+      if (offer.agentKind === 'acp') {
+        const switchPlugin = pluginEngineSwitchSelectRef.current;
+        if (!switchPlugin) return false;
+        applied = await switchPlugin({
+          providerId: offer.providerId,
+          modelId: offer.model,
+          ...(offer.agentDeviceId ? { deviceId: offer.agentDeviceId } : {}),
+          ...(isPluginEngineEffort(offer.effort) ? { effort: offer.effort } : {}),
+        });
+      } else {
         const pick = sessionModelPickRef.current;
         if (!pick) return false;
-        const applied = await pick({
+        applied = await pick({
           agent: dbToMakerAgentKind(offer.agentKind),
           providerId: offer.providerId,
           modelId: offer.model,
           ...(offer.effort ? { effort: offer.effort as Effort } : {}),
           ...(!session?.remoteHostId ? { agentDeviceId: offer.agentDeviceId ?? null } : {}),
         });
-        // 记下现在用的是这一个：之后再撞配额或进入下一轮，继续沿这条路由持续托管。
-        if (applied) {
-          if (modelGroupsTaskDeviceId) await bindDeviceModelGroupSession(modelGroupsTaskDeviceId, sessionId, offer.selection, offer);
-          else await bindModelGroupSession(sessionId, offer.selection, offer);
-        }
+      }
+      // 记下现在用的是这一个：之后再撞配额或进入下一轮，继续沿这条路由持续托管。
+      if (applied) {
+        if (modelGroupsTaskDeviceId) await bindDeviceModelGroupSession(modelGroupsTaskDeviceId, sessionId, offer.selection, offer);
+        else await bindModelGroupSession(sessionId, offer.selection, offer);
+      }
+      return applied;
+    };
+    return {
+      label: t('modelGroups.switchOffer.action', { model: `${offer.modelName} · ${offer.sourceName}` }),
+      onSwitch: async () => {
+        const applied = await switchToOffer();
+        // 没换成不能悄悄什么都不做：说一句，错误、等待与重试照旧。
+        if (!applied) toast.warning(t('modelGroups.switchOffer.failed', { model: `${offer.modelName} · ${offer.sourceName}` }));
         return applied;
       },
     };
-  }, [modelGroupSwitchOffer, sessionId, modelGroupsTaskDeviceId, session?.remoteHostId, t]);
+  }, [modelGroupSwitchOffer, sessionId, modelGroupsTaskDeviceId, providerGroupExhausted, session?.remoteHostId, t]);
   // 进行中的任务里选智能路由(2026-11-27 全面持续托管)：涵盖普通任务、伙伴对话、SSH 任务、远程控制任务、
   // 协同任务、目标任务与宿主侧共享任务；仅只读与共享任务客人端不提供。
   const modelGroupsInTask = !!sessionId && !readOnly && (!remoteDeviceId || !!modelGroupsTaskDeviceId);
