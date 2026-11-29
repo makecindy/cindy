@@ -1084,6 +1084,9 @@ process.stdin.on('end', () => process.exit(0));
   // Git's racy-git check for same-second, same-size edits made before the index aged.
   it('captures racily clean same-second same-size edits when snapshotting with a temporary index', async () => {
     const meta = await createFixture('racy-same-size');
+    // Keep ctime from revealing the edit: this case must exercise Git's index-mtime
+    // racy check, so removing copyLiveIndex's timestamp preservation fails the test.
+    await git(meta.path, 'config', 'core.trustctime', 'false');
     await fs.rm(path.join(meta.path, 'draft.txt'));
     const tracked = path.join(meta.path, 'tracked.txt');
     const indexPath = await git(meta.path, 'rev-parse', '--path-format=absolute', '--git-path', 'index');
