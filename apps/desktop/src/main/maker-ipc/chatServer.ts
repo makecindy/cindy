@@ -163,6 +163,8 @@ interface Running {
   /** The conversation this turn answers in (see executionLane); unknown until its source is read. */
   lane?: string;
   laneLookup?: Promise<void>;
+  laneLookupFailures?: number;
+  laneLookupAfter?: number;
   replyQuote?: { messageId: string; members: Member[]; multiple: boolean };
   attachmentAfter?: string;
   /** The group's Cindy answered with this computer's model instead of the selected one: said once, before the reply. */
@@ -4315,11 +4317,13 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const source = await readMessage(room, execution.source_message_id, work);
     return source?.threadRootId ? `${room}:thread:${source.threadRootId}` : `${room}:main`;
   }
-  /** Reads a turn's conversation once at a time; a failed read is tried again on the next claim pass. */
+  /** Keep a failed lane lookup local to this turn and retry with bounded backoff. */
   function resolveLane(run: Running) {
-    if (run.lane || run.laneLookup) return;
-    run.laneLookup = executionLane(run.execution).then(value => { run.lane = value; }, () => undefined)
-      .finally(() => { run.laneLookup = undefined; });
+    if (run.lane || run.laneLookup || Date.now() < (run.laneLookupAfter ?? 0)) return;
+    run.laneLookup = executionLane(run.execution).then(value => { run.lane = value; }, () => {
+      const failures = run.laneLookupFailures = (run.laneLookupFailures ?? 0) + 1;
+      run.laneLookupAfter = Date.now() + Math.min(60_000, 2_000 * 2 ** Math.min(failures - 1, 5));
+    }).finally(() => { run.laneLookup = undefined; });
   }
   const runsOf = (botId: string) => [...running.values()].filter(run => run.execution.bot_id === botId);
   /**

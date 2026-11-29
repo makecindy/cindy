@@ -651,7 +651,7 @@
       "resetModules": 1
     },
     "apps/desktop/src/renderer/__tests__/reducedMotionEscape.test.ts": {
-      "sourceReads": 2
+      "sourceReads": 1
     },
     "apps/desktop/src/renderer/__tests__/releaseNotesNormalize.test.ts": {
       "resetModules": 2

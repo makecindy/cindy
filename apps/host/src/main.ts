@@ -106,7 +106,9 @@ import { createHostOrcaMcp } from './agent/orca-mcp.js';
 import { admitDispatchedPluginEngineTarget, admitPluginEngineSession } from '../../desktop/src/main/maker-ipc/pluginEngineSessionAdmission.js';
 import { listPluginEngineViews } from '../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { createHostOrca, type HostOrca } from './agent/orca.js';
-import { bindOrcaTeamStoreOutput } from '../../desktop/src/main/localDb/orcaTeamStore.js';
+import { createHostRemoteWorker } from './agent/orca-remote-worker.js';
+import { bindOrcaTeamStoreOutput, getRemoteOrcaSession } from '../../desktop/src/main/localDb/orcaTeamStore.js';
+import { createOrcaRemoteWorkerForwarder } from '../../desktop/src/main/maker-ipc/orcaRemoteWorkerBridge.js';
 import { compactSessionToolResults } from '../../desktop/src/main/localDb/toolResultCompactionCore.js';
 import { createHostAgentAuth } from './agent/auth-service.js';
 import { createLogger, initLogger, setCcDebugTailingEnabled } from '../../desktop/src/main/logger.js';
@@ -999,6 +1001,16 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     selection: runtimeSelection,
     persistUserMessage: async (id, message) => { await insertSessionMessage(id, { ...message, role: 'user' }); },
     wireSession: session => inputQueue.startPorts().bindSession(session.id, session),
+    forwardRemoteWorkerTool: createOrcaRemoteWorkerForwarder({
+      getOwnerToken: getCurrentDbClientSnapshot,
+      readSession: getRemoteOrcaSession,
+      getActiveInputClientIds: id => inputQueue.activeInputClientIds(id),
+      getAcceptedInputProvenance: id => inputQueue.acceptedInputProvenance(id),
+      remoteInvoke: async (peer, _channel, args) => {
+        if (!deviceLink) throw new Error('Lead connection is unavailable');
+        return deviceLink.invokeOrcaWorkerBridge(peer, args);
+      },
+    }),
     broadcastWorkerChanged: leadSessionId => eventHub.publish({
       type: 'orca_worker_changed', sessionId: leadSessionId, leadSessionId,
     }),
@@ -2754,6 +2766,12 @@ function startDeviceLink(): void {
     }),
     sessionHandoff,
     getOrca: () => orca,
+    remoteWorker: request => orca && agentGraph ? createHostRemoteWorker({
+      input: inputQueue, modelGroups: hostModelGroups.sessionStart, assertProviderExecutionSupported,
+      admitLocalRoute: runtimeSelection.admitLocalRoute,
+      publish: event => eventHub.publish(event),
+    }, request) : null,
+    remoteWorkerDelivery: (id, clientIds) => inputQueue.remoteWorkerDelivery(id, clientIds),
     piSubagent: piSubagentControl,
     profileDir, worktree, version: layout.version,
     mcpApps: pluginGateway ?? undefined,
@@ -2828,6 +2846,7 @@ function startDeviceLink(): void {
           model: sessionTable.model, effort: sessionTable.effort, permissionMode: sessionTable.permissionMode,
           providerId: sessionTable.providerId, fastMode: sessionTable.fastMode,
           planModeEnabled: sessionTable.planModeEnabled, sdkSessionId: sessionTable.sdkSessionId,
+          orcaRemoteLead: sessionTable.orcaRemoteLead,
         }).from(sessionTable).where(eq(sessionTable.id, id)).limit(1);
         return row ? { ...row, workingDir: row.workingDir || null } : null;
       },

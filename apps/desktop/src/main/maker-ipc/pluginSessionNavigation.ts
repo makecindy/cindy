@@ -54,9 +54,13 @@ export async function openPluginSession(
     value = reply.result;
   }
   assertCurrent();
-  const row = value as { id?: unknown; status?: unknown; hiddenAt?: unknown; orcaRole?: unknown; source?: unknown; companion?: unknown } | null;
+  const row = value as {
+    id?: unknown; status?: unknown; hiddenAt?: unknown; orcaRole?: unknown;
+    orcaRemoteLead?: unknown; source?: unknown; companion?: unknown;
+  } | null;
   if (row?.id !== sessionId || (row.status !== 'active' && row.status !== 'archived')
-    || row.hiddenAt != null || row.orcaRole === 'worker' || row.source === 'bot' || row.source === 'review' || row.companion) {
+    || row.hiddenAt != null || row.orcaRole === 'worker' || row.orcaRemoteLead != null
+    || row.source === 'bot' || row.source === 'review' || row.companion) {
     throw new Error('TARGET_UNAVAILABLE');
   }
   ports.navigate(sessionId, deviceId ?? 'local');

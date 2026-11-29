@@ -11153,7 +11153,7 @@
       "svnSelectFile": "ファイルを選んで差分を表示します。",
       "emptyDescGit": "現在の git worktree には staged / unstaged の変更がありません。",
       "filterEmptyTitle": "このフィルターに変更はありません",
-      "filterEmptyDesc": "現在のフィルターまたは設定で表示できる 変更はありません。",
+      "filterEmptyDesc": "現在のフィルターまたは設定で表示できる変更はありません。",
       "noSessionTitle": "セッションがありません",
       "noSessionDesc": "ローカルセッションを選択すると git worktree の変更を確認できます。",
       "loadingTitle": "変更を読み込み中",

@@ -13,6 +13,7 @@ import type { Maker } from '@cindy/maker-core';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { ensureDialogueWorkspaceDir } from '../../../desktop/src/main/localDb/dialogueWorkspace.js';
 import type { LocalRouteAdmissionOpts } from '../../../desktop/src/main/maker-ipc/localRouteAdmission.ts';
+import { isSafeSessionPathSegment } from '../../../desktop/src/main/sessionIds.js';
 import { readHostCreateSessionOpts } from '../create-session-request.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { storedSessionOptions } from './input-queue.mjs';
@@ -31,6 +32,7 @@ export interface StoredTaskRow {
   fastMode: boolean | 'ultrafast' | null;
   planModeEnabled: boolean | null;
   sdkSessionId: string | null;
+  orcaRemoteLead?: string | null;
 }
 
 export interface HostRuntimeSessionCreatePorts {
@@ -60,6 +62,15 @@ export async function createHostRuntimeSession(ports: HostRuntimeSessionCreatePo
   ));
   if (!hasAnyEngine) throwAgentBinaryNotReady();
   const scope = activeOwnerScopeKey();
+  const raw = input as { id?: unknown; workspaceKind?: unknown; workingDir?: unknown } | null;
+  // The dialogue parser can create a directory. Check a supplied id before that
+  // allocation, then re-read it after route admission like every ordinary create.
+  if (raw?.workspaceKind === 'dialogue' && (typeof raw.workingDir !== 'string' || !raw.workingDir.trim()) &&
+      typeof raw.id === 'string' && isSafeSessionPathSegment(raw.id)) {
+    const prior = await readStoredSession(raw.id);
+    if (activeOwnerScopeKey() !== scope || isAppSessionBoundaryPending()) throwIpcError('PRECONDITION_FAILED', 'Host account changed');
+    if (prior?.orcaRemoteLead) throwIpcError('PRECONDITION_FAILED', 'This Worker must be opened from its Lead');
+  }
   const opts = readHostCreateSessionOpts(input, ensureDialogueWorkspaceDir);
   // These routes need separate execution services; never reinterpret a remote
   // task or Orca worker as an ordinary local task.
@@ -77,6 +88,7 @@ export async function createHostRuntimeSession(ports: HostRuntimeSessionCreatePo
   // creation pipeline relies on this, as maker-core reuses a provided id). The row then already
   // exists: start its runtime again instead of failing the insert on sessions.id.
   const stored = opts.id ? await readStoredSession(opts.id) : null;
+  if (stored?.orcaRemoteLead) throwIpcError('PRECONDITION_FAILED', 'This Worker must be opened from its Lead');
   if (stored && (stored.status !== 'active' || sameDir(stored.workingDir, opts.workingDir) === false)) {
     throwIpcError('PRECONDITION_FAILED', 'This task id already belongs to a different task');
   }

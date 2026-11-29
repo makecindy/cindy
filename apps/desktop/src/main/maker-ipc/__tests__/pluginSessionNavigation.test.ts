@@ -62,6 +62,15 @@ it.each([undefined, 'remote'])('rejects hidden active sessions on %s', async (de
   expect(ports.navigate).not.toHaveBeenCalled();
 });
 
+// Local detail reads carry the stored JSON. Device Link projects the same Worker binding as an object.
+it.each([undefined, 'remote'])('keeps an execution-device Worker out of plugin navigation on %s', async device => {
+  const { ports, session, request } = fixture();
+  const lead = { leadDeviceId: 'desktop', leadSessionId: 'lead', workerLabel: 'reviewer', releasedAt: 1 };
+  Object.assign(session, { orcaRemoteLead: device ? lead : JSON.stringify(lead) });
+  await expect(request(device)).resolves.toMatchObject({ error: { code: 'TARGET_UNAVAILABLE' } });
+  expect(ports.navigate).not.toHaveBeenCalled();
+});
+
 it('distinguishes a missing remote session from an unavailable connection', async () => {
   const { ports, request } = fixture();
   ports.readRemote.mockResolvedValueOnce({ ok: false, error: { code: 'IPC_ERROR', message: '[NOT_FOUND] Session 不存在' } });

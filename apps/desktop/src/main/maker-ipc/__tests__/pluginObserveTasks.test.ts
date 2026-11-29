@@ -29,7 +29,7 @@ beforeEach(() => {
     CREATE TABLE sessions (
       id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT 'New Maker', working_dir TEXT,
       workspace_kind TEXT NOT NULL DEFAULT 'project', status TEXT NOT NULL DEFAULT 'active',
-      agent_kind TEXT NOT NULL DEFAULT 'cc', source TEXT NOT NULL DEFAULT 'desktop', orca_role TEXT,
+      agent_kind TEXT NOT NULL DEFAULT 'cc', source TEXT NOT NULL DEFAULT 'desktop', orca_role TEXT, orca_remote_lead TEXT,
       remote_host_id TEXT, agent_device_id TEXT, hidden_at INTEGER, side_chat_promoted INTEGER NOT NULL DEFAULT 0,
       active_turn_started_at INTEGER, last_turn_ended_at INTEGER, cleared_at INTEGER,
       last_activity_at INTEGER, user_send_at INTEGER, updated_at INTEGER NOT NULL
@@ -89,6 +89,10 @@ it('lists registered project metadata and looks up known ordinary session IDs ac
   insert('dialogue', null, 99, "workspace_kind = 'dialogue'");
   insert('hidden', '/repo', 99, 'hidden_at = 1');
   insert('worker', '/repo', 99, "orca_role = 'worker'");
+  insert('assigned-worker', '/repo', 99);
+  db.prepare('UPDATE sessions SET orca_remote_lead = ? WHERE id = ?')
+    .run(JSON.stringify({ leadDeviceId: 'desktop', leadSessionId: 'lead', workerLabel: 'reviewer' }), 'assigned-worker');
+  await expect(assertPluginObservableTask('assigned-worker')).rejects.toThrow('TARGET_UNAVAILABLE');
   insert('review', '/repo', 99, "source = 'review'");
   insert('remote', '/repo', 99, "remote_host_id = 'ssh-host'");
   insert('device', '/repo', 99, "agent_device_id = 'other'");
@@ -116,7 +120,7 @@ it('lists registered project metadata and looks up known ordinary session IDs ac
   readDb.mockClear();
   const statuses = await listPluginSessionStatuses([
     'dialogue', 'missing', 'recent', 'other-project', 'remote', 'device', 'shared-agent', 'archived',
-    'deleted', 'hidden', 'worker', 'review', 'bot', 'bot-source', 'private-side-chat', 'promoted',
+    'deleted', 'hidden', 'worker', 'assigned-worker', 'review', 'bot', 'bot-source', 'private-side-chat', 'promoted',
   ]);
   expect(statuses).toEqual([
     { id: 'dialogue', status: 'idle' }, { id: 'recent', status: 'running' },
