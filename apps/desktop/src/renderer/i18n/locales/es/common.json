@@ -24502,7 +24502,11 @@
       "memberHidden": "No se muestra en su proveedor",
       "stoppedModels": "Modelos desactivados",
       "stoppedModelsNote": "Estos modelos están desactivados en las páginas de proveedor de los miembros, así que esta ruta no puede usarlos. Para recuperar uno, actívalo en la página de ese proveedor.",
-      "stoppedTag": "Desactivado"
+      "stoppedTag": "Desactivado",
+      "sameModelsNamed": "Solo {{models}}",
+      "sameModelsCount_one": "Solo {{count}} modelo coincidente",
+      "sameModelsCount_many": "Solo {{count}} modelos coincidentes",
+      "sameModelsCount_other": "Solo {{count}} modelos coincidentes"
     },
     "kinds": {
       "byModel": "Rutas personalizadas",

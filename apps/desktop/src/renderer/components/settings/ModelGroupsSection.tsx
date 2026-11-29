@@ -38,6 +38,7 @@ import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 
 import {
+  isMergedRouteSource,
   MODEL_GROUP_LIMITS,
   MODEL_GROUP_STRATEGIES,
   modelGroupAutoSwitchOn,
@@ -218,7 +219,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
   const focusFrame = useRef(0);
   const focusAllocation = useCallback((providerId: string) => {
     const owner = (config.sourceRoutes ?? []).find((item) =>
-      !item.hidden && item.sources.some((source) => !source.off && !source.agentDeviceId && source.providerId === providerId));
+      !item.hidden && item.sources.some((source) => isMergedRouteSource(source) && !source.agentDeviceId && source.providerId === providerId));
     setView(owner ? { kind: 'source', id: owner.id } : { kind: 'list' });
     const selector = `[data-route-provider="${CSS.escape(providerId)}"]`;
     let tries = 0;

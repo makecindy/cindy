@@ -24503,7 +24503,11 @@
       "memberHidden": "Não exibido no provedor",
       "stoppedModels": "Modelos desativados",
       "stoppedModelsNote": "Estes modelos estão desativados nas páginas de provedor dos membros, então esta rota não pode usá-los. Para recuperar um, ative-o na página desse provedor.",
-      "stoppedTag": "Desativado"
+      "stoppedTag": "Desativado",
+      "sameModelsNamed": "Somente {{models}}",
+      "sameModelsCount_one": "Somente {{count}} modelo correspondente",
+      "sameModelsCount_many": "Somente {{count}} modelos correspondentes",
+      "sameModelsCount_other": "Somente {{count}} modelos correspondentes"
     },
     "kinds": {
       "byModel": "Rotas personalizadas",

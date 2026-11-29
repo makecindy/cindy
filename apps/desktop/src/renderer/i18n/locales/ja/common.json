@@ -24155,7 +24155,10 @@
       "memberHidden": "プロバイダーで非表示",
       "stoppedModels": "無効になっているモデル",
       "stoppedModelsNote": "これらのモデルはメンバーのプロバイダーページで無効になっているため、このルートでは使えません。使うには、そのプロバイダーのページで有効にしてください。",
-      "stoppedTag": "無効"
+      "stoppedTag": "無効",
+      "sameModelsNamed": "{{models}} のみ使用",
+      "sameModelsCount_one": "同名のモデル {{count}} 件のみ使用",
+      "sameModelsCount_other": "同名のモデル {{count}} 件のみ使用"
     },
     "kinds": {
       "byModel": "カスタムルート",

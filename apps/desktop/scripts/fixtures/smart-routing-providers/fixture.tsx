@@ -14,7 +14,8 @@ if (!crypto.randomUUID) {
 
 // One computer set up the way a heavy user has it: an OpenAI provider holding two accounts plus a second OpenAI-family
 // connection (so the two combine into one automatic route), Anthropic holding two accounts on its own, a single xAI
-// connection, and a plugin engine with two accounts.
+// connection, and a plugin engine with two accounts. The engine is another brand's, but it also offers two of the GPT
+// models: the OpenAI route counts it as one more source for those two only, and it stays listed on its own.
 const model = (id: string, name: string, sortOrder: number) => ({ id, name, group: 'g', sortOrder, contextWindow: 272_000, efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' });
 const GPT = [model('gpt-6-astra', 'GPT-6-Astra', 0), model('gpt-6-sol', 'GPT-6-Sol', 1), model('gpt-6-luna', 'GPT-6-Luna', 2)];
 // A model both OpenAI-family members offer but keep out of their own pickers (display switch off by catalog default).
@@ -72,26 +73,30 @@ const gpt = (providerId: string, id: string): ModelGroupCandidate => ({ agentKin
 // the page reads itself: GPT-5-Mini is one the members keep out of their pickers (off by catalog default).
 const STOPPED = [{ model: 'gpt-4-legacy', name: 'GPT-4-Legacy' }];
 const OPENAI_ACCOUNTS = ['default', 'oa-second'];
+// The two GPT models the plugin engine offers under the same names.
+const LENT = ['gpt-6-sol', 'gpt-6-luna'];
 const effective = (stored: ModelGroupsConfig): ModelGroupsConfig => {
   const set = stored.autoModelShown?.['auto:openai'] ?? {};
   return {
     ...stored,
     sourceRoutes: [{ id: 'auto:openai', name: 'OpenAI · work@example.com', strategy: stored.autoStrategy?.['auto:openai'] ?? 'expiring', auto: true,
       // The OpenAI provider holds two accounts: each one is a source of the route in its own right.
-      sources: [...OPENAI_ACCOUNTS.map((accountId) => ({ providerId: 'openai', accountId })), { providerId: 'byok-1' }],
+      sources: [...OPENAI_ACCOUNTS.map((accountId) => ({ providerId: 'openai', accountId })), { providerId: 'byok-1' },
+        { providerId: ENGINE_ID, sameModelsOnly: true as const }],
       ...(Object.keys(set).length > 0 ? { modelShown: set } : {}),
       stoppedModels: STOPPED }],
     routes: ROUTE_MODELS.map((item) => ({
       id: `src:${item.id}`, name: item.name, strategy: 'expiring' as const,
       parent: { id: 'auto:openai', name: 'OpenAI · work@example.com', model: item.id },
-      candidates: [...OPENAI_ACCOUNTS.map((accountId) => ({ ...gpt('openai', item.id), accountId })), ...(item.id === 'gpt-6-luna' ? [] : [gpt('byok-1', item.id)])],
+      candidates: [...OPENAI_ACCOUNTS.map((accountId) => ({ ...gpt('openai', item.id), accountId })), ...(item.id === 'gpt-6-luna' ? [] : [gpt('byok-1', item.id)]),
+        ...(LENT.includes(item.id) ? [{ agentKind: 'acp' as const, providerId: ENGINE_ID, model: item.id }] : [])],
       ...(set[item.id] === false ? { hidden: true as const } : {}),
       ...(set[item.id] === true ? { shown: true as const } : {}),
     })),
   };
 };
 let config: ModelGroupsConfig = effective({ routes: [] });
-const USED: Record<string, number> = { openai: 24, 'byok-1': 40 };
+const USED: Record<string, number> = { openai: 24, 'byok-1': 40, [ENGINE_ID]: 30 };
 
 const calls: { commands: SubscriptionAccountCommand[] } = { commands: [] };
 Object.assign(window, { providerSourcesFixture: {

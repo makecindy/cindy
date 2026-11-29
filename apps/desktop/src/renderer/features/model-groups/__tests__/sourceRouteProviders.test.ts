@@ -216,6 +216,39 @@ describe('provider routes in the model picker', () => {
     expect(visiblePluginEngineChoices(bothDown.engines)).toEqual([]);
   });
 
+  // 2026-11-29 用户裁决：别家的插件引擎(Antigravity)里同名的模型自动算作这一家合并路由的来源，但它只并那几个模型，
+  // 自己别的模型(Gemini)还要在它那一格里选。依据 docs/product-rules/model-groups.md §3.5「别家引擎里同名的模型」。
+  // 覆盖缺口：此前路由里的来源要么整个并进去、要么被取消参与，没有「只并同名模型」这一种。
+  // 失效后果：Antigravity 从选择器里消失(Gemini 选不到)；在 Antigravity 那一格里点 GPT，任务却被悄悄改走 OpenAI 路由。
+  // 最小输入：OpenAI 路由 = 一个 OpenAI 连接 + 一个只并同名模型的插件引擎，OpenAI 连接参与或被取消参与两种。
+  it('keeps a plugin engine that only lends its same-named models listed on its own', () => {
+    const AGY = 'acp-plugin:antigravity:agy';
+    const engine: PluginEngineChoice = {
+      key: 'antigravity:agy', providerId: AGY, ghostId: 'antigravity', harnessId: 'agy',
+      name: 'Antigravity', availability: { state: 'available' }, reportsUsage: true,
+      models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }, { id: 'gpt-6-luna', displayName: 'GPT-6 Luna' }],
+      permissionModes: [], defaultPermissionMode: 'ask',
+    };
+    const lent = (openAiOff = false): ModelGroupsConfig => ({
+      sourceRoutes: [{ id: 'auto:openai', name: 'OpenAI', strategy: 'expiring', auto: true,
+        sources: [{ providerId: 'openai', ...(openAiOff ? { off: true } : {}) }, { providerId: AGY, sameModelsOnly: true }] }],
+      routes: [{ id: 'src:luna', name: 'GPT-6-LUNA', strategy: 'expiring', parent: { id: 'auto:openai', name: 'OpenAI' },
+        candidates: [
+          { agentKind: 'codex', providerId: 'openai', model: 'gpt-6-luna', ...(openAiOff ? { off: true } : {}) },
+          { agentKind: 'acp', providerId: AGY, model: 'gpt-6-luna' },
+        ] }],
+    });
+    const listed = withSourceRouteProviders(PROVIDERS, lent(), undefined, undefined, (name, members) => `${name} · ${members}`);
+    // OpenAI 并进合并条目，来源数把引擎也算上；引擎那一格照旧在。
+    expect(listed.providers.map((item) => [item.id, item.name])).toEqual([['sroute:auto:openai', 'OpenAI · 2'], ['xd', 'xd'], ['byok-1', 'byok-1']]);
+    expect(withSourceRoutePluginEngines([engine], lent()).engines.map((item) => item.providerId)).toEqual([AGY]);
+    // 这一家自己的成员被取消参与后，路由里只剩引擎：也不把引擎拼成合并条目。
+    expect(withSourceRoutePluginEngines([engine], lent(true)).engines.map((item) => item.providerId)).toEqual([AGY]);
+    // 在引擎那一格里选的就是它自己；这一家自己的成员照旧经路由。
+    expect(implicitSourceRouteSelection(lent(), { providerId: AGY, model: 'gpt-6-luna' })).toBeNull();
+    expect(implicitSourceRouteSelection(lent(), { providerId: 'openai', model: 'gpt-6-luna' })).toEqual({ type: 'route', id: 'src:luna' });
+  });
+
   // 2026-11-27 回归：用户在供应商路由里把某个来源取消勾选(source.off=true)后，
   // 该来源必须恢复在选择器里独立显示且不再经 shownAs / hidesRemote / implicitSourceRouteSelection 跳回智能路由。
   it('restores a turned-off source as an independent provider and does not route it back into the source route', () => {

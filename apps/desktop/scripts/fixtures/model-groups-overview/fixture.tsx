@@ -34,25 +34,30 @@ const shared = () => provider('anthropic', 'Anthropic', 'claude-code', CLAUDE, {
 const gpt = (providerId: string, model: string): ModelGroupCandidate => ({ agentKind: 'codex', providerId, model });
 const claude = (agentDeviceId: string | null, model: string): ModelGroupCandidate => ({ agentKind: 'cc', providerId: 'anthropic', model, ...(agentDeviceId ? { agentDeviceId } : {}) });
 const MEMBERS = [null, ...SHARES];
+// A plugin engine of another brand that also offers Claude Opus: the Anthropic route counts it as one more source, for
+// that model only (2026-11-29 user decision). Its other models stay its own, so it is still drawn on its own below.
+const ENGINE_ID = 'acp-plugin:demo-engine:agy';
+const lent: ModelGroupCandidate = { agentKind: 'acp', providerId: ENGINE_ID, model: 'claude-opus' };
 // What the main process hands to the settings page: one route the user arranged by model, two that combine whole
 // providers, and what those two expand into for every model.
 const config: ModelGroupsConfig = {
   sourceRoutes: [
     { id: 'auto:openai', name: 'OpenAI', strategy: 'expiring', auto: true, sources: [{ providerId: 'openai' }, { providerId: 'byok-1' }] },
     { id: 'auto:anthropic', name: 'Anthropic', strategy: 'expiring', auto: true,
-      sources: MEMBERS.map((agentDeviceId) => ({ providerId: 'anthropic', ...(agentDeviceId ? { agentDeviceId } : {}) })) },
+      sources: [...MEMBERS.map((agentDeviceId) => ({ providerId: 'anthropic', ...(agentDeviceId ? { agentDeviceId } : {}) })),
+        { providerId: ENGINE_ID, sameModelsOnly: true as const }] },
   ],
   routes: [
     { id: 'mine', name: 'Daily driver', strategy: 'expiring', candidates: [gpt('openai', 'gpt-6-astra'), claude(null, 'claude-opus'), claude(SHARES[0], 'claude-opus')] },
     ...GPT.map(([model, name]) => ({ id: `src:${model}`, name, strategy: 'expiring' as const, parent: { id: 'auto:openai', name: 'OpenAI' },
       candidates: [gpt('openai', model), gpt('byok-1', model)] })),
     ...CLAUDE.map(([model, name]) => ({ id: `src:${model}`, name, strategy: 'expiring' as const, parent: { id: 'auto:anthropic', name: 'Anthropic' },
-      candidates: MEMBERS.map((agentDeviceId) => claude(agentDeviceId, model)) })),
+      candidates: [...MEMBERS.map((agentDeviceId) => claude(agentDeviceId, model)), ...(model === lent.model ? [lent] : [])] })),
   ],
 };
 
 // Remaining quota per member: the second share is nearly used up.
-const USED: Record<string, number> = { openai: 9, 'byok-1': 40, anthropic: 14, [SHARES[0]]: 53, [SHARES[1]]: 98 };
+const USED: Record<string, number> = { openai: 9, 'byok-1': 40, anthropic: 14, [SHARES[0]]: 53, [SHARES[1]]: 98, [ENGINE_ID]: 28 };
 const reset = Date.now() + 3 * 86_400_000;
 const quotaOf = (candidate: ModelGroupCandidate) => ({ usedPercent: USED[candidate.agentDeviceId ?? candidate.providerId], resetAtMs: reset, windowMs: 7 * 86_400_000 });
 const at = (minutesAgo: number) => Date.now() - minutesAgo * 60_000;
@@ -67,8 +72,9 @@ const decisions: ModelGroupDecision[] = [
   { at: at(60 * 50), groupType: 'route', groupId: 'mine', groupName: 'Daily driver', outcome: 'unavailable' },
 ];
 
-// Account pools on this computer: the OpenAI provider above, and a plugin engine that is in no route but has two accounts
-// of its own (drawn at the end of the by-provider part with nothing on its left).
+// Account pools on this computer: the OpenAI provider above, and a plugin engine that is merged into no route (it only
+// lends Claude Opus to the Anthropic one) and has two accounts of its own (drawn at the end of the by-provider part
+// with nothing on its left).
 const nowSeconds = Math.floor(Date.now() / 1000);
 const codexUsage = (fiveHour: number, weekly: number) => ({ codex: { buckets: { codex: { limitId: 'codex', limitName: null, updatedAt: Date.now(),
   primary: { usedPercent: fiveHour, windowMinutes: 300, resetsAt: nowSeconds + 3_600 },
@@ -81,7 +87,6 @@ const pluginUsage = (remainingPercent: number) => ({ plugin: { updatedAt: Date.n
   { label: 'Gemini Models · weekly', remainingPercent, resetsAt: Date.now() + 2 * 86_400_000, models: ['gemini-4-neon'] },
   { label: 'Claude and GPT models · weekly', remainingPercent: 100, resetsAt: Date.now() + 2 * 86_400_000, models: ['claude-opus'] },
 ] } });
-const ENGINE_ID = 'acp-plugin:demo-engine:agy';
 const account = (id: string, identity: string, usage: unknown, extra: Record<string, unknown> = {}) => ({
   id, identity, paused: false, limit: 4, weight: 1, directory: id, status: 'ready', running: 0, usage, ...extra,
 });

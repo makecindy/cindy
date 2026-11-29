@@ -22,7 +22,7 @@ import { ProviderMark } from '@/components/new-chat/ModelSelector';
 import { QuotaHoverCard } from '@/components/status/QuotaHoverCard';
 import { QUOTA_TEXT_COLOR_CLASSES } from '@/components/status/QuotaBar';
 import type { UsageCardAccount } from '@/components/status/usageCardModel';
-import { averageRemainingPercent, remainingQuotaLevel } from '@/lib/quotaHeadline';
+import { averageRemainingPercent, remainingQuotaLevel, tightestRemainingPercent } from '@/lib/quotaHeadline';
 import { isPayAsYouGoProvider } from '../../../shared/providerQuotaSource';
 import { Collapse } from '@/components/ui/collapse';
 import { SettingsBlock, SettingsCard, SettingsSection } from '@/components/ui/settings-rows';
@@ -46,6 +46,7 @@ import {
 } from '../../../shared/providerGroup';
 import type { SubscriptionPoolView } from '../../../shared/subscriptionAccounts';
 import {
+  isMergedRouteSource,
   modelGroupCandidateKey,
   modelGroupSourceKey,
   type ModelGroupCandidate,
@@ -98,6 +99,11 @@ interface MapNode {
   detail?: string;
   /** 这一格是一整个供应商(合并整个供应商的路由的成员)，不是某个模型。 */
   provider?: boolean;
+  /**
+   * 这一格的余额只按这几个模型算：指定了模型的插件引擎来源是它那一个；只并同名模型的来源(别家的插件引擎，如 Anthropic 路由里的
+   * Antigravity)是路由用到它的那几个。插件引擎的额度按模型分组，不这样算会被别的模型那一组拖低。
+   */
+  quotaModels?: { id: string; displayName: string }[];
   /** 不按来源取图标时用的图标：账号、插件引擎。 */
   icon?: ReactNode;
   /**
@@ -532,6 +538,8 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, providerGr
       const id = nodeId('route', route.id);
       for (const child of children) parents.set(child.id, id);
       const off = new Set(route.sources.filter((item) => item.off).map(memberKey));
+      // 只并同名模型的来源(别家的插件引擎)：在这条路由里单独画一格，不和它在别处的那一格共用——这里只算它的那几个模型。
+      const sameOnly = new Set(route.sources.filter((item) => item.sameModelsOnly).map(memberKey));
       const routeCandidates = children.flatMap((child) => child.candidates);
       // 这条路由点名了每个本机供应商的哪几个账号。
       const routeAccounts = new Map<string, Set<string>>();
@@ -546,10 +554,12 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, providerGr
         const sourceKey = memberKey(candidate);
         if (seen.has(sourceKey)) continue;
         seen.add(sourceKey);
-        const key = cellKey(candidate);
-        const whole: CandidateRef = key === sourceKey
+        const same = sameOnly.has(sourceKey);
+        const key = same ? `same\u0000${route.id}\u0000${sourceKey}` : cellKey(candidate);
+        const whole: CandidateRef = same || key === sourceKey
           ? candidate
           : { agentKind: candidate.agentKind, providerId: candidate.providerId, model: candidate.model };
+        const inCell = (item: CandidateRef) => (same ? memberKey(item) === sourceKey : !sameOnly.has(memberKey(item)) && cellKey(item) === key);
         if (candidate.accountId && key !== sourceKey) {
           const picked = memberAccounts.get(key) ?? new Map<string, boolean>();
           picked.set(candidate.accountId, off.has(sourceKey) && picked.get(candidate.accountId) !== false);
@@ -558,18 +568,27 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, providerGr
         if (!members.has(key)) {
           // 余量取这个成员读到的几份里最紧的一份：有的额度只管某个模型。
           const readings = routeCandidates
-            .filter((item) => cellKey(item) === key)
+            .filter(inCell)
             .map((item) => remainingFor(item, liveQuota, decisions, now))
             .filter((value): value is number => value !== null);
+          const label = named(whole);
+          const used = same ? children.filter((child) => child.candidates.some((item) => memberKey(item) === sourceKey)) : [];
           members.set(key, {
-            id: nodeId('source', `provider\u0000${key}`), kind: 'source', ...named(whole), candidate: whole, provider: true,
+            id: nodeId('source', `provider\u0000${key}`), kind: 'source', ...label, candidate: whole, provider: true,
             left: readings.length > 0 ? Math.min(...readings) : null,
+            // 第二行写明这条路由只用它的几个模型(在哪台电脑上照旧写在前面)。
+            ...(same ? {
+              detail: [label.detail, t('modelGroups.sources.sameModelsCount', { count: used.length })].filter(Boolean).join(' · '),
+              quotaModels: used.flatMap((child) => child.candidates.filter((item) => memberKey(item) === sourceKey)
+                .map((item) => ({ id: item.model, displayName: child.name }))),
+            } : {}),
           });
         }
         list.push({ from: id, to: members.get(key)!.id, off: off.has(sourceKey) });
         memberCells.set(`${id}\u0000${sourceKey}`, members.get(key)!.id);
       }
-      const first = children.flatMap((child) => child.candidates)[0];
+      // 图标用这一家自己的成员的：只并同名模型的来源被拖到最前面时，这一格仍是这一家的样子。
+      const first = routeCandidates.find((item) => !sameOnly.has(memberKey(item))) ?? routeCandidates[0];
       providerNodes.push({
         // 合并整个供应商的路由用第一个成员的品牌图标，一眼和按模型排的路由分开。
         id, kind: 'route', name: route.name, ...(first ? { candidate: first } : {}),
@@ -652,14 +671,16 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, providerGr
     }
     // 指定了模型的插件引擎来源(如 Gemini 4 Neon · Antigravity)：引擎的额度按模型分组，这一格按它那个模型所在的一组算，
     // 逐个账号列在卡片里——账号格自己写的是它几组里最紧的，直接取平均会被别的模型那一组拖低。
-    for (const node of sources.values()) {
+    // 合并路由里只并同名模型的那一格同理：按路由用到它的那几个模型算，几组里取最紧的。
+    for (const node of [...sources.values(), ...members.values()]) {
       const candidate = node.candidate;
       if (!candidate || candidate.agentKind !== 'acp' || candidate.agentDeviceId) continue;
-      const model = { id: candidate.model, displayName: namesOf(candidate).modelName };
+      const models = node.quotaModels ?? (node.provider ? [] : [{ id: candidate.model, displayName: namesOf(candidate).modelName }]);
+      if (models.length === 0) continue;
       const rows = (pools.get(candidate.providerId)?.accounts ?? [])
         .map((account, index) => ({
           account, name: account.identity || t('providerGroup.member.accountFallback', { index: index + 1 }),
-          left: accountLeftPercent(account, t, now, model),
+          left: tightestRemainingPercent(models.map((model) => accountLeftPercent(account, t, now, model))),
         }))
         .filter((row) => !row.account.paused && row.left != null && (!candidate.accountId || row.account.id === candidate.accountId));
       if (rows.length === 0) continue;
@@ -1022,7 +1043,7 @@ export function ModelGroupsOverview({ config, onOpenRoute, onOpenSourceRoute }: 
   // 正在参与的本机成员。插件引擎同样(主干 2026-11 起插件引擎也会并进路由)。账号不足两个的在图里自然不画。
   const standalone = useMemo((): StandaloneProvider[] => {
     const inRoute = new Set((config.sourceRoutes ?? []).filter((route) => !route.hidden)
-      .flatMap((route) => route.sources.filter((source) => !source.off && !source.agentDeviceId).map((source) => source.providerId)));
+      .flatMap((route) => route.sources.filter((source) => isMergedRouteSource(source) && !source.agentDeviceId).map((source) => source.providerId)));
     return [
       // 有几个账号的，或建了组(几台电脑、几个账号连接)的。
       ...localUsable.filter((provider) => !inRoute.has(provider.id) && (localPooled.includes(provider) || !!providerGroups[provider.id]))

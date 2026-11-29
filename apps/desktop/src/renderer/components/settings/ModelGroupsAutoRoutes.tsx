@@ -44,6 +44,7 @@ import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { cn } from '@/lib/utils';
 
 import {
+  isMergedRouteSource,
   MODEL_GROUP_LIMITS,
   MODEL_GROUP_STRATEGIES,
   modelGroupAutoSwitchOn,
@@ -384,9 +385,10 @@ export function ProviderAllocationRows({ config }: { config: ModelGroupsConfig }
   const engines = usePluginEngines();
   const groups = useLocalProviderGroups();
   // 已隐藏的供应商路由或被取消参与(source.off)的成员恢复独立显示，其账号/电脑分配行一并恢复。
+  // 只并同名模型的来源(别家的插件引擎)一直独立显示：它别的模型不在那条路由里。
   const members = new Set((config.sourceRoutes ?? [])
     .filter((route) => !route.hidden)
-    .flatMap((route) => route.sources.filter((source) => !source.off && !source.agentDeviceId).map((source) => source.providerId)));
+    .flatMap((route) => route.sources.filter((source) => isMergedRouteSource(source) && !source.agentDeviceId).map((source) => source.providerId)));
   return (
     <>
       {providers.filter(usableProvider).flatMap((provider) => {
@@ -433,7 +435,8 @@ export function SourceRouteRow({ route, config, options, onOpen }: {
 }) {
   const { t } = useTranslation();
   const activeSources = route.sources.filter((source) => !source.off);
-  const first = (activeSources.length > 0 ? activeSources : route.sources)
+  // 图标用这一家自己的成员的：只并同名模型的来源(别家的插件引擎)被拖到最前面时，这一行仍是这一家的样子。
+  const first = [...route.sources.filter(isMergedRouteSource), ...activeSources, ...route.sources]
     .map((source) => options.find((option) => option.key === optionKey(source)))
     .find(Boolean);
   const membersShow = useMembersShow(options);
@@ -655,6 +658,14 @@ export function SourceRouteDetail({ route, config, options, save, onBack, onSwit
                 // 逐个可控开关与先后，绝不嵌套第二层自动选路。
                 const local = option && !source.agentDeviceId ? option : undefined;
                 const localGroup = local?.provider ? localGroups[local.provider.id] : undefined;
+                // 只并同名模型的来源(别家的插件引擎，如 Antigravity)：写明这条路由只用它的哪几个模型，多了只写个数。
+                const sameModels = source.sameModelsOnly
+                  ? everyModel.filter((child) => child.candidates.some((candidate) => optionKey(candidate) === key)).map((child) => child.name)
+                  : null;
+                const sameHint = !sameModels ? null
+                  : sameModels.length > 0 && sameModels.length <= 3
+                    ? t('modelGroups.sources.sameModelsNamed', { models: sameModels.join(t('commonUi.listSeparator')) })
+                    : t('modelGroups.sources.sameModelsCount', { count: sameModels.length });
                 // 本机成员是几台电脑合成的组、或自己还有几个账号没拆开(插件引擎)时，名字下面写一句现状；怎么分去它的供应商页里
                 // 设置(点名字过去)。已经拆成单个账号的成员(source.accountId)自己就是一个账号，不再写账号那一句。
                 return (
@@ -675,7 +686,8 @@ export function SourceRouteDetail({ route, config, options, save, onBack, onSwit
                     title={<ProviderLink source={source} name={label} />}
                     // 点名了账号的来源只认这个账号自己：账号暂停或移除后退回整个供应商那一项只是为了有名字可写，不算它能用。
                     tag={(source.accountId ? options.some((item) => item.key === key && item.usable) : option?.usable) ? undefined : t('modelGroups.settings.notConnected')}
-                    {...(summary ? { hint: summary } : {})}
+                    {...(sameHint || summary ? { hint: [sameHint, summary].filter(Boolean).join(' · ') } : {})}
+                    {...(source.sameModelsOnly ? { 'data-source-route-same-models': sameModels?.length ?? 0 } : {})}
                     className={cn(source.off && '[&>span:nth-child(-n+2)]:opacity-60')}
                     trailing={
                       <span className="flex shrink-0 items-center gap-1">

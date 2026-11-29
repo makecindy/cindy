@@ -79,11 +79,12 @@ export default {
     const all = await nodes();
     // On the left the user's route, the two combined ones and, on the same level (2026-11-28 dash), the plugin engine
     // that is in no route but has accounts of its own. In the middle: the model sources of the user's own route, then
-    // one cell per member provider (three local ones counting the group, two shares) and never one per expanded model.
+    // one cell per member provider (three local ones counting the group, two shares, and the plugin engine that lends
+    // the Anthropic route its Claude Opus) and never one per expanded model.
     assert.deepEqual(all.filter((id) => id.startsWith('route:')).map((id) => id.split('\u0000')[0]),
       ['route:mine', 'route:auto:openai', 'route:auto:anthropic', 'route:standalone']);
-    assert.equal(all.filter((id) => id.startsWith('source:')).length, 8);
-    assert.equal(all.filter((id) => id.startsWith('source:provider')).length, 5);
+    assert.equal(all.filter((id) => id.startsWith('source:')).length, 9);
+    assert.equal(all.filter((id) => id.startsWith('source:provider')).length, 6);
     assert.equal(all.filter((id) => id.startsWith('computer:')).length, 2);
     // The two kinds of route are drawn in two labelled parts, never interleaved (2026-11-25 user feedback):
     // the user's own route with its model sources first, the combined ones with their member providers after.
@@ -109,8 +110,9 @@ export default {
     // No connector is drawn twice (the cells' own icons are svg too: only the layer of lines is read).
     const connectors = page.locator('[data-testid="model-groups-map"] > div[aria-hidden] > svg > path');
     assert.equal(new Set(await connectors.evaluateAll((items) => items.map((item) => item.getAttribute('d')))).size, await connectors.count());
-    // A source on another computer or shared by someone says where it is on its own line under the name.
-    assert.equal(await page.locator('[data-model-group-node^="source:provider"] [data-model-group-node-detail]').count(), 2);
+    // A source on another computer or shared by someone says where it is on its own line under the name; the engine that
+    // only lends its same-named models says how many of them the route uses.
+    assert.equal(await page.locator('[data-model-group-node^="source:provider"] [data-model-group-node-detail]').count(), 3);
     // An automatically combined route says so under its name, where it also says how many sources it combines; its name
     // stays whole on the first line. The user's own route has no second line.
     assert.match(await cell('route:auto:openai').locator('[data-model-group-node-detail]').textContent(), new RegExp(await ui.t('modelGroups.sources.autoTag')));
@@ -121,7 +123,7 @@ export default {
     // A combined provider says how many sources it combines, not how many models it covers (2026-11-29 user decision:
     // a model count made it read like a list of models). The wording follows the locale; the count does not.
     assert.match(await cell('route:auto:openai').locator('[data-model-group-node-detail]').textContent(), /2/);
-    assert.match(await cell('route:auto:anthropic').locator('[data-model-group-node-detail]').textContent(), /3/);
+    assert.match(await cell('route:auto:anthropic').locator('[data-model-group-node-detail]').textContent(), /4/);
     // CSS selectors cannot hold the NUL in these ids, so read the cells by attribute instead.
     const textOf = (id) => page.locator('[data-model-group-node]').evaluateAll((items, wanted) =>
       items.find((item) => item.getAttribute('data-model-group-node') === wanted)?.textContent ?? null, id);
@@ -130,6 +132,12 @@ export default {
     // An account says who it is and what it has left: the tightest window (92% of the week used leaves 8%).
     assert.match(await textOf('account:openai\u0000b'), /lin@example\.com.*8%/);
     assert.match(await textOf(`account:${engine}\u0000default`), /kai@example\.com.*72%/);
+    // Another brand's engine that also offers a model of this brand is one more source of the brand's route, for that
+    // model only (2026-11-29 user decision), and stays drawn on its own as well. Its cell in the route counts only the
+    // quota group of the models it lends (Claude and GPT: all left), not the engine's tightest group (Gemini: 72%).
+    const lent = (await nodes()).find((id) => id.startsWith('source:provider\u0000same\u0000auto:anthropic'));
+    assert.match(await textOf(lent), /Antigravity.*100%/);
+    assert.match(await textOf(lent), /1/);
     // Every level states what is left of the subscription (2026-11-29 user decision, one rule for the whole app): an
     // account its tightest window, a cell with cells behind it the average of those. OpenAI's two accounts have 65% and
     // 8% left, so its own cell says 37%; this computer under Anthropic averages its two accounts (95% and 70%).

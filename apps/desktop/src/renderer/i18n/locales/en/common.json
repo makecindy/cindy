@@ -24257,7 +24257,10 @@
       "memberHidden": "Not shown in its provider",
       "stoppedModels": "Disabled models",
       "stoppedModelsNote": "These models are disabled in the members' provider pages, so this route cannot use them. To bring one back, enable it in that provider's page.",
-      "stoppedTag": "Disabled"
+      "stoppedTag": "Disabled",
+      "sameModelsNamed": "Only its {{models}}",
+      "sameModelsCount_one": "Only {{count}} matching model",
+      "sameModelsCount_other": "Only {{count}} matching models"
     },
     "kinds": {
       "byModel": "Custom routes",

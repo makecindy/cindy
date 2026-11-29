@@ -131,7 +131,13 @@ export default {
     // 4b. The OpenAI provider's two accounts are sources of this route one by one. Its own page therefore no longer
     // offers a strategy or handles to reorder them (2026-11-29 user decision: a control that changes nothing for tasks
     // started through the route is not shown): one sentence names the route, with the way back into Smart routing.
-    assert.equal(await detail.locator('[data-source-route-member]').count(), 3);
+    assert.equal(await detail.locator('[data-source-route-member]').count(), 3 + 1);
+    // 4c. A plugin engine of another brand that offers some of the same models is one more source of this route, for
+    // those models only (2026-11-29 user decision): its row names them and has the same switch as every other source.
+    // Its own models stay its own, so it is still listed by itself (the standalone cell awaited at the top).
+    const lent = detail.locator('[data-source-route-same-models="2"]');
+    assert.match(await lent.innerText(), /Antigravity[\s\S]*GPT-6-Sol[\s\S]*GPT-6-Luna/);
+    assert.equal(await lent.getByRole('switch').getAttribute('aria-checked'), 'true');
     await detail.locator('[data-provider-link="openai"]').first().click();
     await back.waitFor();
     const routed = page.locator('[data-testid="route-strategy-control"][data-routed]');

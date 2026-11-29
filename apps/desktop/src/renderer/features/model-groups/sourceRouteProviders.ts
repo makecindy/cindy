@@ -10,7 +10,14 @@ import type { AgentKind, CatalogModel, ProviderView } from '@cindy/model-provide
 import { resolveProviderLogoKind } from '@cindy/model-providers/branding';
 
 import { isPluginEngineSelectable, type PluginEngineChoice } from '@/lib/pluginEngineSelection';
-import type { ModelGroupCandidate, ModelGroupRoute, ModelGroupsConfig, ModelGroupSelection } from '../../../shared/modelGroups';
+import {
+  isMergedRouteSource,
+  modelGroupSourceKey,
+  type ModelGroupCandidate,
+  type ModelGroupRoute,
+  type ModelGroupsConfig,
+  type ModelGroupSelection,
+} from '../../../shared/modelGroups';
 import { PLUGIN_ENGINE_DEFAULT_MODEL, pluginEngineKeyFromProviderId, type PluginEngineModel } from '../../../shared/pluginEngines';
 
 export const SOURCE_ROUTE_PROVIDER_PREFIX = 'sroute:';
@@ -163,8 +170,9 @@ export function withSourceRouteProviders(
   const usageMembers = new Map<string, { provider: ProviderView; agentDeviceId: string | null }>();
   for (const route of routes) {
     // 已被用户取消参与路由的成员(source.off)不再并入合并条目，恢复在选择器里独立显示与选用。
+    // 只并同名模型的来源(别家的插件引擎)同样不并入：它别的模型还要在自己那一格里选。
     const members = route.sources
-      .filter((source) => !source.off)
+      .filter(isMergedRouteSource)
       .flatMap((source) => viewsAt(source.agentDeviceId)
         .filter((provider) => provider.id === source.providerId)
         .map((provider) => ({ provider, agentDeviceId: source.agentDeviceId })));
@@ -229,7 +237,8 @@ export function withSourceRouteProviders(
       entry: {
         ...base,
         id,
-        name: label ? label(route.name, members.length) : route.name,
+        // 来源数与设置里那一行数的相同：只并同名模型的来源没关掉的也算一个。
+        name: label ? label(route.name, members.length + route.sources.filter((source) => !source.off && source.sameModelsOnly).length) : route.name,
         agents,
         // 合并后的条目自己的 id 认不出品牌：明确沿用底成员的品牌图标。
         logoKind: base.logoKind ?? resolveProviderLogoKind(base.id, base.routing) ?? undefined,
@@ -328,9 +337,9 @@ export function withSourceRoutePluginEngines(
   for (const route of routes) {
     // 混有内置供应商与插件引擎的手动路由由 withSourceRouteProviders 承载，不重复拼第二格。
     if (route.sources.some((source) => !source.off && !pluginEngineKeyFromProviderId(source.providerId))) continue;
-    // 已被用户取消参与路由的成员(source.off)不再并入合并条目，恢复独立显示与选用。
+    // 已被用户取消参与路由的成员(source.off)、只并同名模型的来源不并入合并条目，照旧独立显示与选用。
     const members = route.sources
-      .filter((source) => !source.off)
+      .filter(isMergedRouteSource)
       .flatMap((source) => engines.filter((engine) =>
         engine.providerId === source.providerId && (engine.deviceId ?? null) === (source.agentDeviceId ?? null)));
     if (members.length === 0) continue;
@@ -421,16 +430,20 @@ export function withSourceRoutePluginEngines(
  * 草稿里记的是某条供应商路由成员的模型、却没记路由(升级前留下的草稿、从「最近」或收藏里直接点到成员)：开任务时仍按
  * 那条路由选成员。成员在面板里已经不单列，面板把这个模型显示在合并后的条目下，用户选的只能是合并后的条目——
  * 不能出现「看着是合并的，实际固定用一个成员、出问题也不换」。隐藏了的供应商路由不算，那时成员照旧单列。
+ * 只并同名模型的来源(别家的插件引擎，如 Antigravity 里的 Claude)也不算：它在面板里照旧单列，在它那一格里选的就是它自己。
  */
 export function implicitSourceRouteSelection(
   config: ModelGroupsConfig,
   current: { providerId?: string | null; model: string; agentDeviceId?: string | null },
 ): ModelGroupSelection | null {
   if (!current.providerId) return null;
+  const listedAlone = new Set((config.sourceRoutes ?? []).flatMap((route) => route.sources
+    .filter((source) => source.sameModelsOnly).map((source) => `${route.id}\u0000${modelGroupSourceKey(source)}`)));
   const route = config.routes.find((item) => item.parent && !item.hidden && item.candidates.some((candidate) =>
     !candidate.off
     && (candidate.agentDeviceId ?? null) === (current.agentDeviceId ?? null)
-    && candidate.providerId === current.providerId && candidate.model === current.model));
+    && candidate.providerId === current.providerId && candidate.model === current.model
+    && !listedAlone.has(`${item.parent!.id}\u0000${modelGroupSourceKey(candidate)}`)));
   return route ? { type: 'route', id: route.id } : null;
 }
 

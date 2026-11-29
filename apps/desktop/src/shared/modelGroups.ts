@@ -289,6 +289,20 @@ export interface ModelGroupSource {
   off?: boolean;
   /** 「按权重」时的权重，1–1000；不设为 1。 */
   weight?: number;
+  /**
+   * 只在与其他成员同名的模型上参与(2026-11-29 用户裁决)：别家的插件引擎(如 Antigravity)里也有这一家的模型(Claude、GPT)时，
+   * 自动算作这一家合并路由的一个来源，但只管那几个模型——它自己别的模型(Gemini)不进这条路由，它在选择器与设置里照旧单列。
+   * 自动合成时由主进程按目录标上，不靠存盘。
+   */
+  sameModelsOnly?: true;
+}
+
+/**
+ * 这个来源是不是整个并进了路由：没被取消参与、也不是只并同名模型的那种。整个并进去的成员在选择器里不再单列、
+ * 在设置列表与供应商页按「已在路由里」处理；其余的照旧单列。
+ */
+export function isMergedRouteSource(source: Pick<ModelGroupSource, 'off' | 'sameModelsOnly'>): boolean {
+  return !source.off && !source.sameModelsOnly;
 }
 
 /**
@@ -702,6 +716,7 @@ function normalizeSources(raw: unknown): ModelGroupSource[] {
       ...(account ? { accountId: account } : {}),
       ...(entry.off === true ? { off: true } : {}),
       ...(weight !== 1 ? { weight } : {}),
+      ...(entry.sameModelsOnly === true ? { sameModelsOnly: true as const } : {}),
     }];
   }).slice(0, MODEL_GROUP_LIMITS.candidates);
 }

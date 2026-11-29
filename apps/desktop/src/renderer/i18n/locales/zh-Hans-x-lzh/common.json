@@ -24155,7 +24155,10 @@
       "memberHidden": "供应商中未示",
       "stoppedModels": "已停之模型",
       "stoppedModelsNote": "此诸模型已于诸员之供应商页停之，此路不得用。欲复之，往其供应商页启之。",
-      "stoppedTag": "已停"
+      "stoppedTag": "已停",
+      "sameModelsNamed": "唯用其 {{models}}",
+      "sameModelsCount_one": "唯用其同名模型 {{count}}",
+      "sameModelsCount_other": "唯用其同名模型 {{count}}"
     },
     "kinds": {
       "byModel": "自定之路",

@@ -24151,7 +24151,9 @@
       "memberHidden": "供应商里没有显示",
       "stoppedModels": "已停用的模型",
       "stoppedModelsNote": "这些模型在成员的供应商页里停用了，这条路由用不了。要恢复，到那个供应商页里启用。",
-      "stoppedTag": "已停用"
+      "stoppedTag": "已停用",
+      "sameModelsNamed": "只用它的 {{models}}",
+      "sameModelsCount_other": "只用它的 {{count}} 个同名模型"
     },
     "kinds": {
       "byModel": "自定义路由",

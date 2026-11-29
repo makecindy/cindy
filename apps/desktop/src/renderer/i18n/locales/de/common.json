@@ -24257,7 +24257,10 @@
       "memberHidden": "Beim Anbieter nicht angezeigt",
       "stoppedModels": "Deaktivierte Modelle",
       "stoppedModelsNote": "Diese Modelle sind auf den Anbieterseiten der Mitglieder deaktiviert, daher kann diese Route sie nicht nutzen. Um eines wieder zu nutzen, aktiviere es auf der Seite des jeweiligen Anbieters.",
-      "stoppedTag": "Deaktiviert"
+      "stoppedTag": "Deaktiviert",
+      "sameModelsNamed": "Nur {{models}}",
+      "sameModelsCount_one": "Nur {{count}} gleichnamiges Modell",
+      "sameModelsCount_other": "Nur {{count}} gleichnamige Modelle"
     },
     "kinds": {
       "byModel": "Eigene Routen",

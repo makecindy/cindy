@@ -24155,7 +24155,10 @@
       "memberHidden": "제공자에서 표시 안 함",
       "stoppedModels": "비활성화된 모델",
       "stoppedModelsNote": "이 모델들은 구성원의 제공자 페이지에서 비활성화되어 있어 이 라우트에서 사용할 수 없습니다. 다시 사용하려면 해당 제공자 페이지에서 활성화하세요.",
-      "stoppedTag": "비활성화됨"
+      "stoppedTag": "비활성화됨",
+      "sameModelsNamed": "{{models}}만 사용",
+      "sameModelsCount_one": "이름이 같은 모델 {{count}}개만 사용",
+      "sameModelsCount_other": "이름이 같은 모델 {{count}}개만 사용"
     },
     "kinds": {
       "byModel": "사용자 지정 라우트",
