@@ -21,6 +21,8 @@ const h = vi.hoisted(() => ({
   linuxInput: false,
   linuxAudio: false,
   unlocked: vi.fn(async () => true),
+  logindUnlocked: vi.fn(async () => true),
+  graphicalSession: false,
   powerHandlers: new Map<string, () => void>(),
   audioRead: vi.fn(() => new Uint8Array(8)),
   audioStart: vi.fn(),
@@ -83,7 +85,11 @@ vi.mock('../linuxCapture', () => ({
   readLinuxX11CaptureSupport: async () => false,
   resolveLinuxCaptureBinary: async () => '/missing/capture',
 }));
-vi.mock('../linuxSessionLock', () => ({ isLinuxDesktopUnlocked: h.unlocked }));
+vi.mock('../linuxSessionLock', () => ({
+  isLinuxDesktopUnlocked: h.unlocked,
+  isLogindSessionUnlocked: h.logindUnlocked,
+  resolveLinuxGraphicalSession: async () => h.graphicalSession ? { kind: 'session', id: '2' } : { kind: 'none' },
+}));
 vi.mock('../linuxAudio', () => ({
   supportsLinuxAudio: () => h.linuxAudio,
   LinuxDesktopAudio: class {
@@ -317,6 +323,8 @@ beforeEach(() => {
   h.linuxInput = false;
   h.linuxAudio = false;
   h.unlocked.mockReset().mockResolvedValue(true);
+  h.logindUnlocked.mockReset().mockResolvedValue(true);
+  h.graphicalSession = false;
   h.audioRead.mockClear();
   h.audioStart.mockClear();
   h.audioStop.mockClear();
@@ -1482,4 +1490,33 @@ it('uses lease-bound PipeWire audio with X11 Chromium video and never grants loo
   h.powerHandlers.get('lock-screen')!();
   expect(h.audioStop).toHaveBeenCalledOnce();
   expect(h.owner.send.mock.calls.at(-1)[1]).toMatchObject({ op: 'capture-reset' });
+});
+
+
+it('stops and resumes X11 audio on logind lock transitions without Electron lock events', async () => {
+  Object.defineProperty(process, 'platform', { value: 'linux' });
+  h.linuxAudio = h.graphicalSession = true;
+  const pending = h.deps.offer(
+    { lease: 'lease', display: { id: '1' } }, 'sdp', { audio: true }, false, 'x11-audio-lock',
+  );
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await flush();
+  const command = h.owner.send.mock.calls.at(-1)[1];
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), command.id, 'answer');
+  await pending;
+  expect(h.logindUnlocked).toHaveBeenCalledWith({ XDG_SESSION_ID: '2' }, true);
+  expect(h.audioStart).toHaveBeenCalledOnce();
+  h.audioStop.mockClear();
+  h.logindUnlocked.mockResolvedValue(false);
+  await vi.advanceTimersByTimeAsync(250);
+  expect(h.audioStop).toHaveBeenCalledOnce();
+  expect(h.owner.send.mock.calls.at(-1)[1]).toMatchObject({ op: 'capture-reset', nativeAudio: false });
+  h.logindUnlocked.mockResolvedValue(true);
+  await vi.advanceTimersByTimeAsync(250);
+  expect(h.audioStart).toHaveBeenCalledTimes(2);
+  expect(h.owner.send.mock.calls.at(-1)[1]).toMatchObject({ op: 'capture-reset', nativeAudio: true });
+  h.deps.stopVideo();
+  const checks = h.logindUnlocked.mock.calls.length;
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(h.logindUnlocked).toHaveBeenCalledTimes(checks);
 });

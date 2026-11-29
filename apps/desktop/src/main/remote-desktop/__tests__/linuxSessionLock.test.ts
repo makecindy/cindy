@@ -2,7 +2,11 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({ exec: vi.fn() }));
 vi.mock('node:child_process', () => ({ execFile: vi.fn() }));
 vi.mock('node:util', () => ({ promisify: () => h.exec }));
-import { isLinuxDesktopUnlocked, isLogindSessionUnlocked } from '../linuxSessionLock';
+import {
+  isLinuxDesktopUnlocked,
+  isLogindSessionUnlocked,
+  resolveLinuxGraphicalSession,
+} from '../linuxSessionLock';
 beforeEach(() => h.exec.mockReset());
 afterEach(() => vi.unstubAllGlobals());
 it.each([
@@ -52,4 +56,32 @@ it('rejects missing, malformed or failing logind session probes without leaking'
   expect(h.exec).not.toHaveBeenCalled();
   h.exec.mockRejectedValueOnce(new Error('loginctl failed'));
   expect(await isLogindSessionUnlocked({ XDG_SESSION_ID: '2' })).toBe(false);
+});
+
+it.each([
+  [':0', 'yes', 'no', { kind: 'session', id: '2' }],
+  [':143', 'yes', 'no', { kind: 'none' }],
+  [':0', 'no', 'no', { kind: 'unavailable' }],
+  [':0', 'yes', 'yes', { kind: 'none' }],
+])(
+  'discovers only the matching local GNOME X11 session: %s %s %s',
+  async (display, active, remote, expected) => {
+    vi.stubGlobal('process', { ...process, getuid: () => 1000 });
+    h.exec
+      .mockResolvedValueOnce({ stdout: 'Display=2\nSessions=2 4\n' })
+      .mockResolvedValueOnce({
+        stdout: `User=1000\nType=x11\nActive=${active}\nRemote=${remote}\nDisplay=\n`,
+      })
+      .mockResolvedValueOnce({ stdout: 'User=1000\nType=tty\nRemote=no\n' })
+      .mockResolvedValueOnce({ stdout: 'DISPLAY=:0\nXDG_SESSION_TYPE=x11\n' });
+    expect(await resolveLinuxGraphicalSession({ DISPLAY: display })).toEqual(expected);
+  },
+);
+
+it('refuses an ambiguous display when logind cannot bind it to one session', async () => {
+  vi.stubGlobal('process', { ...process, getuid: () => 1000 });
+  h.exec
+    .mockResolvedValueOnce({ stdout: 'Display=2\nSessions=2 4\n' })
+    .mockResolvedValue({ stdout: 'User=1000\nType=x11\nActive=yes\nRemote=no\nDisplay=:0\n' });
+  expect(await resolveLinuxGraphicalSession({ DISPLAY: ':0' })).toEqual({ kind: 'unavailable' });
 });
