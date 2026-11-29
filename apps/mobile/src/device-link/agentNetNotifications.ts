@@ -24,8 +24,40 @@ interface Active {
   ticket: string;
   expiresAt: number;
   revision: number;
+  trustSnapshot: string;
   persisted?: { peers: string; preview: boolean; onlyEncrypted: boolean; at: number };
   registered?: string;
+}
+
+function buildTrustSnapshot(
+  identity: PreparedMobileAgentNetIdentity,
+  devices: DeviceView[],
+  expiresAt: number,
+): { peers: Record<string, string>; peerExpiresAt: Record<string, number>; expiresAt: number; serialized: string } {
+  const peers: Record<string, string> = Object.create(null);
+  const peerExpiresAt: Record<string, number> = Object.create(null);
+  const effectiveExpiresAt = Math.min(expiresAt, identity.api.certificate.expiresAt);
+  for (const view of devices) {
+    const c = view.certificate;
+    if (verifyMobileAgentNetCertificate(identity.api.rootPublicKey, c)
+      && c.networkId === identity.api.certificate.networkId && c.subject === identity.api.certificate.subject) {
+      peers[c.deviceId] = c.signingKey;
+      peerExpiresAt[c.deviceId] = c.expiresAt;
+    }
+  }
+  const sortedIds = Object.keys(peers).sort();
+  const canonicalPeers: Record<string, string> = Object.create(null);
+  const canonicalExpiry: Record<string, number> = Object.create(null);
+  for (const id of sortedIds) {
+    canonicalPeers[id] = peers[id];
+    canonicalExpiry[id] = peerExpiresAt[id];
+  }
+  return {
+    peers: canonicalPeers,
+    peerExpiresAt: canonicalExpiry,
+    expiresAt: effectiveExpiresAt,
+    serialized: JSON.stringify([canonicalPeers, canonicalExpiry, effectiveExpiresAt]),
+  };
 }
 let active: Active | null = null, registeringFor: Active | null = null, deliveryEpoch = 0;
 let deliveryAbort = new AbortController();
@@ -83,22 +115,37 @@ export function updateMobileAgentNetNotificationTrust(
 ): void {
   guard();
   if (!agentNetNative?.beginNotificationScope || !agentNetNative.configureNotifications) return;
+  const trust = buildTrustSnapshot(identity, devices, expiresAt);
   if (!active || active.guard !== guard) {
     clearMobileAgentNetNotifications();
     const owner = getMobileAuthOwner(), api = identity.api;
     const scope = bytesToHex(sha256(utf8(JSON.stringify(['cindy-agent-net/push-scope/2', owner.accountKey,
       api.base, api.rootPublicKey, api.certificate.networkId, api.identity.deviceId]))));
-    active = { identity, devices, guard, scope, expiresAt, revision: 0, ticket: agentNetNative.beginNotificationScope() };
+    active = {
+      identity, devices, guard, scope, expiresAt, revision: 0,
+      trustSnapshot: trust.serialized,
+      ticket: agentNetNative.beginNotificationScope(),
+    };
     publishMobileAgentNetPushScope();
-  } else { active.identity = identity; active.devices = devices; active.expiresAt = expiresAt; active.revision++; }
+  } else {
+    active.identity = identity;
+    active.devices = devices;
+    active.expiresAt = expiresAt;
+    // Only invalidate in-flight trust writes when the verified peer set, keys, or deadline actually changed.
+    // Routine identical directory refreshes must not abort concurrent push registration with AGENT_NET_PUSH_STATE_CHANGED.
+    if (active.trustSnapshot !== trust.serialized) {
+      active.trustSnapshot = trust.serialized;
+      active.revision++;
+    }
+  }
   const value = active;
   void (async () => {
-    const { readPushEnabled } = await import('@/notifications/pushNotifications');
+    const { readPushEnabled, shouldDeferAutomaticPushRegistration, noteAutomaticPushRegistrationFailure } = await import('@/notifications/pushNotifications');
     if (!await readPushEnabled()) return;
     assertCurrent(value);
     await persist(value);
     // No permission prompt on reconnect. The Settings workflow owns first-time permission.
-    if (registeringFor === value || value.registered) return;
+    if (registeringFor === value || value.registered || shouldDeferAutomaticPushRegistration()) return;
     registeringFor = value;
     try {
       if ((await Notifications.getPermissionsAsync()).status !== 'granted') return;
@@ -108,6 +155,10 @@ export function updateMobileAgentNetNotificationTrust(
       const body = buildPushTokenRegistrationBody({ token: typeof token.data === 'string' ? token.data : '',
         platform: Platform.OS === 'android' ? 'android' : 'ios', region: AUTH_REGION, apnsEnvironment });
       if (body) await mutateMobileAgentNetNotificationRegistration('PUT', body);
+    } catch (error) {
+      // An old account's late response must not cool down the replacement owner.
+      try { assertCurrent(value); noteAutomaticPushRegistrationFailure(error); } catch { /* Superseded owner. */ }
+      throw error;
     } finally { if (registeringFor === value) registeringFor = null; }
   })().catch(() => undefined);
 }
@@ -121,17 +172,8 @@ async function persist(value: Active): Promise<void> {
   if (!agentNetNative?.configureNotifications) throw new Error('AGENT_NET_NATIVE_BINARY_REQUIRED');
   const { readPushPreviewEnabled } = await import('@/notifications/pushNotifications');
   const preview = await readPushPreviewEnabled(); guard();
-  const peers: Record<string, string> = Object.create(null);
-  const peerExpiresAt: Record<string, number> = Object.create(null);
-  const expiresAt = Math.min(value.expiresAt, value.identity.api.certificate.expiresAt);
-  for (const view of value.devices) {
-    const c = view.certificate;
-    if (verifyMobileAgentNetCertificate(value.identity.api.rootPublicKey, c)
-      && c.networkId === value.identity.api.certificate.networkId && c.subject === value.identity.api.certificate.subject) {
-      peers[c.deviceId] = c.signingKey; peerExpiresAt[c.deviceId] = c.expiresAt;
-    }
-  }
-  const snapshot = JSON.stringify([peers, peerExpiresAt, expiresAt]), previous = value.persisted;
+  const { peers, peerExpiresAt, expiresAt, serialized: snapshot } = buildTrustSnapshot(value.identity, value.devices, value.expiresAt);
+  const previous = value.persisted;
   const onlyEncrypted = getMobileAgentNetPreferences().onlyEncrypted;
   if (previous && previous.peers === snapshot && previous.preview === preview && previous.onlyEncrypted === onlyEncrypted
     && Date.now() - previous.at < 60 * 60_000) return;
