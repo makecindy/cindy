@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import type { IMMessageEvent, ImOutputDriver, TextChannelIM } from '@cindy/im';
 import type { QuestionControls } from '../../maker-ipc/interactionRouter';
 import { createQuestionCard, type QuestionRequest } from './questionCard';
-import { imText } from './imText';
+import { imText } from './imText.desktop';
 
 export const IM_QUESTION_TIMEOUT_MS = 30 * 60_000;
 

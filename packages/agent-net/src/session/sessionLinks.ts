@@ -30,13 +30,25 @@ export function agentNetSessionLane(channel: string, background?: boolean): Sess
   const priority = resolveInvokePriority(channel, background);
   return priority === 'interactive' ? 'control' : priority === 'background' ? 'background' : 'normal';
 }
+const REMOTE_DESKTOP_CONTROL_OPS = new Set([
+  'capabilities',
+  'screens',
+  'permissions',
+  'start',
+  'offer',
+  'ice',
+  'heartbeat',
+  'input',
+  'stop',
+]);
 /**
- * 按单条请求改通道（不改的返回 undefined，按通道走 agentNetSessionLane）。远程桌面的续租心跳、键鼠输入（WebRTC 输入通道不通时的兜底）
- * 和停止很小、等不起：走控制通道，不排在任务列表、历史页后面（会话方案第 3 节：续租 P0、输入 P1）。同一通道的截图、SDP 照旧走普通通道。
+ * 按单条请求改通道（不改的返回 undefined，按通道走 agentNetSessionLane）。远程桌面的建链信令（capabilities/screens/permissions/start/offer/ice）、
+ * 续租心跳、键鼠输入（WebRTC 输入通道不通时的兜底）和停止都很小、等不起：走控制通道，不排在任务列表、历史页或大响应后面。
+ * 同一通道的截图（frame）与剪贴板正文照旧走普通通道。
  */
 export function agentNetRequestLane(channel: string, args: unknown[] | undefined): SessionLane | undefined {
   const op = (args?.[0] as { op?: unknown } | undefined)?.op;
-  return (channel === REMOTE_DESKTOP_CHANNEL && (op === 'heartbeat' || op === 'input' || op === 'stop'))
+  return (channel === REMOTE_DESKTOP_CHANNEL && typeof op === 'string' && REMOTE_DESKTOP_CONTROL_OPS.has(op))
     || resolveInvokePriority(channel, undefined, args) === 'interactive' ? 'control' : undefined;
 }
 type FrameHandler = (env: Envelope) => unknown | Promise<unknown>;

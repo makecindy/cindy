@@ -61,8 +61,10 @@ export class RealtimePcmResampler {
   }
 }
 
+const OPENAI_DEFAULT_TRANSCRIPTION_MODEL = 'gpt-4o-mini-transcribe';
+
 type SessionOptions = { model: string; voice: string } & (
-  | { kind: 'call'; instructions: string }
+  | { kind: 'call'; instructions: string; transcriptionModel?: string }
   | { kind: 'preview' }
 );
 
@@ -80,7 +82,7 @@ function sessionUpdate(protocol: RealtimeProtocol, options: SessionOptions) {
         audio: {
           input: call ? {
             format: { type: 'audio/pcm', rate: 24000 },
-            transcription: { model: 'gpt-4o-mini-transcribe' },
+            transcription: { model: options.transcriptionModel ?? OPENAI_DEFAULT_TRANSCRIPTION_MODEL },
             turn_detection: { ...vad, create_response: true, interrupt_response: true },
           } : { turn_detection: null },
           output: { format: { type: 'audio/pcm', rate: 24000 }, voice },
