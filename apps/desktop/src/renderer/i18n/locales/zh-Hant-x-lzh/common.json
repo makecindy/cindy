@@ -24129,7 +24129,8 @@
       "latest": "近一差事所行之路"
     },
     "switchOffer": {
-      "action": "易用 {{model}} 續之"
+      "action": "易用 {{model}} 續之",
+      "failed": "未能改用 {{model}}，任務仍用原模型。"
     },
     "auto": {
       "accounts_one": "{{count}} 帳號",

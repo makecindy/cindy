@@ -30,6 +30,12 @@ vi.mock('electron', () => ({
   },
 }));
 
+vi.mock('../../../appSessionState', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../../appSessionState')>()),
+  ownerScopedUserDataPath: (...parts: string[]) =>
+    scopeMocks.join(scopeMocks.root, 'owners', scopeMocks.owner, ...parts),
+}));
+
 vi.mock('../../ownerScopedStorage', () => ({
   ownerScopedImUserDataPath: (...parts: string[]) =>
     scopeMocks.join(scopeMocks.root, 'owners', scopeMocks.owner, ...parts),
@@ -73,6 +79,11 @@ import { writeImChatSettings } from '../../shared/chatSettingsStore';
 import { withImChatOverrides } from '../../shared/chatOverrides';
 import { setImProjectPorts } from '../../shared/imProjectPorts';
 import fs from 'node:fs/promises';
+
+import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
+import { readImDefaultSettings } from '../../defaultSettingsStore';
+
+bindImRuntimeFixture({ readDefaults: readImDefaultSettings });
 
 const getService = vi.fn<() => 'feishu' | 'lark'>(() => 'feishu');
 const fetchChatHistoryPage = vi.fn<
