@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import type { ProviderView } from '@cindy/model-providers';
+import { PROVIDER_MODEL_CATALOG, type CatalogModel, type ProviderView } from '@cindy/model-providers';
 import { clearAllSessionRuntimeAxes, getSessionEffort, setSessionEffort } from '../../maker-host/session-effort-store.js';
 import { buildDeferredRuntimeSelectionProfile } from '../../../shared/runtimeModelSwitchGate';
 import { getSessionProvider, setSessionProvider } from '../../maker-host/session-provider-store.js';
@@ -764,6 +764,34 @@ describe('session runtime control state', () => {
 });
 
 describe('session runtime fallback selection', () => {
+  // Unit regression for #11802: the real picker used to accept models that
+  // the Pi transport recognizes as text-only without a top-level flag.
+  it.each(['modalities', 'native descriptor'] as const)('excludes a Pi text-only candidate declared by %s', (declaration) => {
+    const native = PROVIDER_MODEL_CATALOG.providers.deepseek.find(model => model.supportsImageInput === false)!;
+    const modelId = declaration === 'native descriptor' ? native.id : 'fallback-model';
+    const base = provider('text', [{ id: modelId }]);
+    const candidate: CatalogModel = {
+      ...base.models.codex![0]!,
+      mode: 'chat',
+      ...(declaration === 'modalities' ? { modalities: { input: ['text'], output: ['text'] } } : {}),
+    };
+    const piProvider: ProviderView = {
+      ...base,
+      agents: ['pi'],
+      routing: { pi: {
+        upstream: declaration === 'native descriptor' ? native.upstream : 'https://example.test/v1',
+        authStrategy: 'none',
+        wireProtocol: 'openai-chat',
+      } },
+      models: { pi: [candidate] },
+    };
+    expect(pickSessionRuntimeFallback({
+      providers: [piProvider],
+      current: { ...current, agentKind: 'pi', model: modelId, providerId: 'active' },
+      visitedRoutes: [], maxHops: 2, currentHop: 0, hasImages: true,
+    })).toBeNull();
+  });
+
   it.each([
     [true, true, true, 'vision'],
     [true, false, true, 'unknown'],

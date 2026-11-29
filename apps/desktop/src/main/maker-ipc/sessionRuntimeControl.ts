@@ -8,6 +8,7 @@ import {
   connectedProvidersForAgent,
   isModelSelectableForNewRoute,
   resolveCodexCompatibilityWireProtocol,
+  resolvePiInvocationCapabilities,
   type CatalogModel,
   type ProviderView,
 } from '@cindy/model-providers';
@@ -736,7 +737,15 @@ export function pickSessionRuntimeFallback(params: {
   const visited = new Set(params.visitedRoutes);
   visited.add(routeKey(params.current));
   const rail = connectedProvidersForAgent([...params.providers], params.current.agentKind);
-  const candidates: Array<{ providerId: string; model: CatalogModel }> = [];
+  const preferImageInput = params.hasImages && params.current.agentKind === 'pi';
+  const candidates: Array<{ providerId: string; model: CatalogModel; supportsImageInput?: boolean }> = [];
+  const appendCandidate = (provider: ProviderView, model: CatalogModel): void => {
+    const supportsImageInput = preferImageInput
+      ? resolvePiInvocationCapabilities(model, model.route?.baseUrl ?? provider.routing.pi?.upstream).supportsImageInput
+      : undefined;
+    if (supportsImageInput === false) return;
+    candidates.push({ providerId: provider.id, model, supportsImageInput });
+  };
   const currentProvider = params.providers.find((provider) => provider.id === params.current.providerId);
   const currentModel = currentProvider?.models[params.current.agentKind]?.find(
     (model) => model.id === params.current.model,
@@ -769,7 +778,7 @@ export function pickSessionRuntimeFallback(params: {
         continue;
       }
       if (compatibleProvider(provider, model) && model.id === params.current.model && provider.id !== params.current.providerId) {
-        candidates.push({ providerId: provider.id, model });
+        appendCandidate(provider, model);
       }
     }
   }
@@ -783,17 +792,15 @@ export function pickSessionRuntimeFallback(params: {
         continue;
       }
       if (!compatibleProvider(provider, model) || !model.newSessionDefault?.includes(params.current.agentKind)) continue;
-      candidates.push({ providerId: provider.id, model });
+      appendCandidate(provider, model);
     }
   }
 
-  const preferImageInput = params.hasImages && params.current.agentKind === 'pi';
   if (preferImageInput) {
     // Stable sort keeps the existing source/model priority within each capability tier.
-    candidates.sort((a, b) => Number(b.model.supportsImageInput === true) - Number(a.model.supportsImageInput === true));
+    candidates.sort((a, b) => Number(b.supportsImageInput === true) - Number(a.supportsImageInput === true));
   }
   for (const candidate of candidates) {
-    if (preferImageInput && candidate.model.supportsImageInput === false) continue;
     const key = routeKey({
       agentKind: params.current.agentKind,
       providerId: candidate.providerId,
