@@ -33,7 +33,7 @@ Cindy 是一个**免费、开源（Apache-2.0）的 AI Agent 应用，桌面和�
 
 | | Cindy 能做什么 |
 | --- | --- |
-| **Agent** | 自动装好 Claude Code、Codex 和 Pi，还能通过 ACP 插件接入更多引擎。同一个任务里可以切换引擎，新引擎会拿到交接摘要。 |
+| **Agent Harness** | 自动装好 Claude Code、Codex 和 Pi，还能通过 ACP 插件接入更多引擎。同一个任务里可以切换引擎，新引擎会拿到交接摘要。 |
 | **模型** | 已有的 Claude、ChatGPT/Codex 订阅，自己的 API key，本地模型（Cindy 可帮你装好 Ollama 或 llama.cpp，也能用 LM Studio），或 Cindy 模型服务。**还能调用你另一台电脑上配置好的模型供应商。** |
 | **并行开发** | 主 Agent 把工作拆给多个 Worker，**每个 Worker 在自己的 Git worktree 里**开发；可混用不同引擎和模型，有审阅、测试角色；Worker 也能跑在你的其他电脑或 SSH 主机上。见[团队架构](docs/dev-rules/orca-team-architecture.md)。 |
 | **Pull Request** | 开 PR 后让 Cindy 在后台跟进：CI 失败、评审意见、合并冲突和合并状态。支持 GitHub 和 GitLab。 |

@@ -8,8 +8,8 @@ please open an issue or pull request.
 
 ## The short version
 
-- **Codex and Claude Code are agents. Cindy is the app around them.** Cindy installs
-  and runs Claude Code, Codex and Pi, using the plans you already pay for, and adds
+- **Codex and Claude Code are agent harnesses. Cindy is the AI agent that runs them.**
+  Cindy installs and runs Claude Code, Codex and Pi, using the plans you already pay for, and adds
   parallel teams, PR follow-up, phone access, chat channels, automations and memory.
   Choosing Cindy doesn't mean giving up Codex or Claude Code.
 - **T3 Code** is an open-source control plane for coding agents. Cindy covers the same
@@ -32,7 +32,7 @@ prove the feature is missing.
 | | Cindy | T3 Code | Orca (Stably) | Codex (OpenAI) |
 | --- | --- | --- | --- | --- |
 | **Open source** | Desktop and mobile clients, Apache-2.0 | MIT | MIT | CLI is Apache-2.0; the desktop app ships inside the ChatGPT app |
-| **Agents** | Claude Code, Codex and Pi installed for you, plus ACP plugin engines; switch engines mid-task with a handoff | Claude Code, Codex, Cursor, OpenCode, Pi and others; ACP agents | 30+ CLI agents | Codex |
+| **Agent harnesses** | Claude Code, Codex and Pi installed for you, plus ACP plugin engines; switch engines mid-task with a handoff | Claude Code, Codex, Cursor, OpenCode, Pi and others; ACP agents | 30+ CLI agents | Codex |
 | **Models without your own subscription** | Yes: Cindy's model service, or local models (Cindy can set up Ollama or llama.cpp; LM Studio works too) | Uses the accounts of the agents you install | Bring your own | ChatGPT plan or API key; CLI can use local models |
 | **Use a model provider from another of your computers** | Yes | Not documented | Not documented | Not documented |
 | **Parallel agents in Git worktrees** | Yes. A lead with Workers, each in its own worktree; mixed engines; reviewer and tester roles; Workers on other computers or SSH hosts | Yes. Per-thread worktrees; `delegate_task` subagents | Yes. A coordinator with workers in their own workspaces | Yes. Parallel threads, worktrees, subagents |

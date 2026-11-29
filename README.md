@@ -30,7 +30,7 @@ remote control of your computers from your phone**.
 
 | | What Cindy does |
 | --- | --- |
-| **Agents** | Claude Code, Codex and Pi are installed for you; more engines through ACP plugins. Switch engines within a task — the new engine receives a handoff. |
+| **Agent harnesses** | Claude Code, Codex and Pi are installed for you; more engines through ACP plugins. Switch engines within a task — the new engine receives a handoff. |
 | **Models** | Existing Claude and ChatGPT/Codex plans, your own API keys, local models (Cindy can set up Ollama or llama.cpp, or use LM Studio), or Cindy's model service. **Use a provider configured on another of your computers.** |
 | **Parallel coding** | A lead agent splits the work across Workers, each in **its own Git worktree**, with mixed engines and models, and reviewer and tester roles. Workers can also run on your other computers or SSH hosts. See [team architecture](docs/dev-rules/orca-team-architecture.md). |
 | **Pull requests** | Open a PR, then let Cindy follow it in the background: failing CI, review comments, merge conflicts and merge state. GitHub and GitLab. |

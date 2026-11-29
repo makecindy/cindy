@@ -7,7 +7,7 @@
 
 ## 一句话版本
 
-- **Codex、Claude Code 是 Agent，Cindy 是围绕它们的应用。** Cindy 自动装好并运行
+- **Codex、Claude Code 是 Agent Harness，Cindy 是运行它们的 AI Agent。** Cindy 自动装好并运行
   Claude Code、Codex 和 Pi，用你已经付费的订阅，再补上并行团队、PR 跟进、手机访问、
   聊天渠道、自动化和记忆。选 Cindy 不等于放弃 Codex 或 Claude Code。
 - **T3 Code** 是编程 Agent 的开源控制台。Cindy 覆盖同样的编程流程，另外在没有现成
@@ -27,7 +27,7 @@
 | | Cindy | T3 Code | Orca（Stably） | Codex（OpenAI） |
 | --- | --- | --- | --- | --- |
 | **开源** | 桌面和移动客户端，Apache-2.0 | MIT | MIT | CLI 为 Apache-2.0；桌面应用并入 ChatGPT 应用 |
-| **Agent** | 自动装好 Claude Code、Codex、Pi，另可接 ACP 插件引擎；任务中途可切换引擎并交接 | Claude Code、Codex、Cursor、OpenCode、Pi 等；ACP Agent | 30 多种 CLI Agent | Codex |
+| **Agent Harness** | 自动装好 Claude Code、Codex、Pi，另可接 ACP 插件引擎；任务中途可切换引擎并交接 | Claude Code、Codex、Cursor、OpenCode、Pi 等；ACP Agent | 30 多种 CLI Agent | Codex |
 | **没有自己的订阅也能用模型** | 可以：Cindy 模型服务，或本地模型（Cindy 可帮你装好 Ollama 或 llama.cpp，也能用 LM Studio） | 使用你安装的各 Agent 自己的账号 | 自带 | ChatGPT 订阅或 API key；CLI 可用本地模型 |
 | **调用另一台电脑上的模型供应商** | 可以 | 未见文档 | 未见文档 | 未见文档 |
 | **多个 Agent 在 Git worktree 里并行** | 可以。主 Agent 加多个 Worker，各有独立 worktree；可混用引擎；有审阅和测试角色；Worker 可在其他电脑或 SSH 主机上 | 可以。每个线程独立 worktree；`delegate_task` 子 Agent | 可以。协调者加多个各自独立工作区的 Worker | 可以。并行线程、worktree、子 Agent |
