@@ -15912,7 +15912,6 @@
       "localGroupHint": "이 PC의 브랜치",
       "remoteOptionSub": "최신 병합 코드에서 새 작업 시작",
       "footerGuideCta": "브랜치와 worktree가 처음인가요? 30초 가이드",
-      "kbdSwitchHint": "↑↓ 이동",
       "guideTitle": "브랜치 및 worktree 가이드",
       "guideBranchTitle": "1. ‘브랜치’란?",
       "guideBranchDesc": "프로젝트의 병렬 초안입니다. 메인 코드에 영향을 주지 않고 새 기능을 개발하거나 실험할 수 있습니다.",
@@ -18387,7 +18386,7 @@
             "openProviders": "제공자 설정 열기",
             "configureGitlab": "GitLab 설정",
             "openSettings": "설정 열기",
-            "inspectAutomation": "확인 및 수정",
+            "inspectAutomation": "보기",
             "viewAutomations": "자동화 보기",
             "connectGithub": "GitHub 연결",
             "openGithubPlugin": "GitHub 플러그인 열기"

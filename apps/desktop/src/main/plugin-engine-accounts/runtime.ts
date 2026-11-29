@@ -1206,10 +1206,22 @@ async function runLogin(
     // The plugin could not say whether the sign-in worked: not a failed login, not a success.
     if (confirmed.failed) throw new AccountServiceUnreachableError('plugin-unavailable');
     if (confirmed.status?.state !== 'signed-in') throw new Error('login_failed');
+    void refreshUsageAfterLogin(state, ref, accountId);
   } finally {
     if (state.logins.get(fullKey)?.accountId === accountId) state.logins.delete(fullKey);
     changed(ref.engineKey);
   }
+}
+
+/**
+ * The plugin reports no quota while an account signs in, and that answer stays cached for a minute:
+ * read it again in the background once the sign-in is confirmed, so the row fills in right away
+ * (the read announces the change). A read started during the sign-in is waited out, not reused.
+ */
+async function refreshUsageAfterLogin(state: RuntimeState, ref: PluginEngineProviderRef, accountId: string): Promise<void> {
+  await state.usageFlights.get(accountKey(ref.engineKey, accountId))?.catch(() => null);
+  if (runtime !== state) return;
+  await readUsage(state, ref, accountId, true).catch(() => null);
 }
 
 /**

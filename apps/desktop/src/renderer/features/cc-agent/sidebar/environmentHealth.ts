@@ -215,7 +215,7 @@ export function buildEnvironmentHealthAlerts(
     });
   }
 
-  // 5. Active automations blocked / failing (exclude transient rate limits and recovered runs).
+  // 5. Active automations blocked / failing (exclude transient rate limits, app-restart interruptions, and recovered runs).
   const scheduleRuns = inputs.scheduleRuns ?? [];
   if (scheduleRuns.length > 0) {
     const activeFailureIds = activeScheduleFailures(
@@ -226,6 +226,7 @@ export function buildEnvironmentHealthAlerts(
       if (run.scheduleStatus !== 'active') continue;
       if (run.failureRecovered) continue;
       if (!activeFailureIds.has(run.runId)) continue;
+      if (run.status === 'interrupted') continue;
       if (run.failureKind === 'rate-limit') continue;
       const existing = brokenBySchedule.get(run.scheduleId);
       const firedAt = run.firedAt ?? 0;
@@ -290,4 +291,11 @@ export function filterDismissedEnvironmentHealthAlerts(
 ): EnvironmentHealthAlert[] {
   if (dismissedFingerprints.size === 0) return [...alerts];
   return alerts.filter((alert) => !dismissedFingerprints.has(alert.fingerprint));
+}
+
+/** Viewing an automation alert dismisses it from the inbox strip until a newer failure arrives. */
+export function shouldDismissEnvironmentHealthAlertOnAction(
+  alert: Pick<EnvironmentHealthAlert, 'kind'>,
+): boolean {
+  return alert.kind === 'automation-stalled';
 }

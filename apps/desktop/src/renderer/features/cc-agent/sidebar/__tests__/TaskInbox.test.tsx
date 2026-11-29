@@ -10,7 +10,16 @@ import type { Session } from '@/lib/ccAgent.types';
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (s: string) => s, i18n: { language: 'en' } }) }));
 import { applyRemoteSessionActivity, clearRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 const following = vi.hoisted(() => new Set<Session>());
-vi.mock('@/features/scheduler/lib/scheduleSessionBinding', () => ({ useActiveFollowUpSessions: () => following }));
+const mockNavigate = vi.hoisted(() => vi.fn());
+vi.mock('react-router-dom', () => ({ useNavigate: () => mockNavigate }));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ dataOwnerId: 'test', dataOwnerGeneration: 1 }) }));
+vi.mock('@/contexts/PrRefsContext', () => ({ useLocalPrAuthAlerts: () => ({}) }));
+vi.mock('@/hooks/useProviders', () => ({ useProviders: () => ({ providers: [] }) }));
+vi.mock('@/features/cc-agent/GithubAccountCard', () => ({ GithubAccountCard: () => null }));
+vi.mock('@/features/scheduler/lib/scheduleSessionBinding', () => ({
+  useActiveFollowUpSessions: () => following,
+  scheduleFocusPath: (scheduleId: string) => `/cc-agent/scheduled?focus=${encodeURIComponent(scheduleId)}`,
+}));
 vi.mock('../SectionCollapse', () => ({ SectionCollapse: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock('../SessionEntryList', () => ({ SessionEntryRows: ({ entries, onAction }: {
   entries: { session: Session }[]; onAction: (id: string, action: 'complete') => unknown;
@@ -24,6 +33,7 @@ import { markSessionStarting, clearSessionStarting } from '@/lib/sessionStarting
 import { resetInboxClearCelebrationForTest } from '../inboxClearCelebration';
 import { useSessionSnooze } from '../SessionSnoozeAction';
 import { TaskInbox } from '../TaskInbox';
+import { useEnvironmentHealthAlerts } from '../useEnvironmentHealthAlerts';
 import { useInboxUnread } from '../useInboxUnread';
 beforeEach(() => following.clear());
 afterEach(() => { cleanup(); clearRemoteSessionActivity(); resetInboxClearCelebrationForTest(); });
@@ -397,4 +407,79 @@ describe('clearing Pending', () => {
     expect(other.container.querySelector('[data-inbox-cleared]')).not.toBeNull();
     expect(screen.queryByTestId('confetti')).toBeNull();
   });
+});
+
+// Unit regression: clicking View on an automation-stalled alert navigates to the automation
+// and immediately dismisses the inbox banner, while ignoring app-restart interruptions.
+it('dismisses the automation alert box after clicking View and skips app-restart interruptions', async () => {
+  mockNavigate.mockReset();
+  const prevElectronApi = (window as unknown as { electronAPI?: unknown }).electronAPI;
+  (window as unknown as { electronAPI?: unknown }).electronAPI = {
+    maker: {
+      schedule: {
+        listSidebarIndexRuns: vi.fn().mockResolvedValue({
+          runs: [
+            {
+              runId: 'run-restarted',
+              scheduleId: 'sched-restart',
+              scheduleName: 'PR #13855',
+              scheduleStatus: 'active',
+              status: 'interrupted',
+              failureKind: 'execution',
+              errorMsg: 'app restarted',
+              firedAt: 200,
+            },
+            {
+              runId: 'run-failed',
+              scheduleId: 'sched-broken',
+              scheduleName: 'Daily Check',
+              scheduleStatus: 'active',
+              status: 'failed',
+              failureKind: 'execution',
+              firedAt: 100,
+            },
+          ],
+          inflightRunIds: [],
+          inflightPolicies: [],
+        }),
+        onEvent: () => () => {},
+      },
+    },
+  };
+  try {
+    function Harness() {
+      const health = useEnvironmentHealthAlerts({ enabled: true, localSessions: [] });
+      return (
+        <TaskInbox
+          sessions={[]}
+          priorityContext={{ runningSessionIds: new Set(), attentionSessionIds: new Set() }}
+          runningSessionIds={new Set()}
+          attachedSessionIds={new Set()}
+          notifications={new Set()}
+          onSessionClick={() => {}}
+          onAction={() => {}}
+          onRename={() => {}}
+          onTogglePin={() => {}}
+          onScheduleAction={() => {}}
+          healthAlerts={health.alerts}
+          onHealthAlertAction={health.onAction}
+          onDismissHealthAlert={health.onDismiss}
+        />
+      );
+    }
+
+    render(<Harness />);
+    const viewButton = await screen.findByRole('button', {
+      name: 'ccAgent.sidebar.inbox.health.actions.inspectAutomation',
+    });
+    expect(screen.getByTestId('inbox-environment-health')).toBeTruthy();
+
+    fireEvent.click(viewButton);
+    expect(mockNavigate).toHaveBeenCalledWith('/cc-agent/scheduled?focus=sched-broken');
+    await waitFor(() => {
+      expect(screen.queryByTestId('inbox-environment-health')).toBeNull();
+    });
+  } finally {
+    (window as unknown as { electronAPI?: unknown }).electronAPI = prevElectronApi;
+  }
 });

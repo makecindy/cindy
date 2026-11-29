@@ -16116,7 +16116,6 @@
       "localGroupHint": "Ramas en este equipo",
       "remoteOptionSub": "Empezar desde lo último fusionado del equipo",
       "footerGuideCta": "¿Nuevo en ramas y worktree? Guía en 30 s",
-      "kbdSwitchHint": "↑↓ mover",
       "guideTitle": "Guía rápida de ramas y worktree",
       "guideBranchTitle": "1. ¿Qué es una rama?",
       "guideBranchDesc": "Un borrador paralelo de tu proyecto para desarrollar o experimentar sin alterar la versión principal.",
@@ -18665,7 +18664,7 @@
             "openProviders": "Abrir proveedores",
             "configureGitlab": "Configurar GitLab",
             "openSettings": "Abrir ajustes",
-            "inspectAutomation": "Revisar y reparar",
+            "inspectAutomation": "Ver",
             "viewAutomations": "Ver automatizaciones",
             "connectGithub": "Conectar GitHub",
             "openGithubPlugin": "Abrir complemento de GitHub"

@@ -9,7 +9,10 @@ import { useSidebarFilter } from '../../../src/renderer/features/cc-agent/hooks/
 import { filterSidebarTasks } from '../../../src/renderer/features/cc-agent/lib/sidebarTaskFilters';
 import { groupSessions } from '../../../src/renderer/features/cc-agent/lib/projectGrouping';
 import { TaskInbox } from '../../../src/renderer/features/cc-agent/sidebar/TaskInbox';
-import type { EnvironmentHealthAlert } from '../../../src/renderer/features/cc-agent/sidebar/environmentHealth';
+import {
+  shouldDismissEnvironmentHealthAlertOnAction,
+  type EnvironmentHealthAlert,
+} from '../../../src/renderer/features/cc-agent/sidebar/environmentHealth';
 import { useInboxUnread } from '../../../src/renderer/features/cc-agent/sidebar/useInboxUnread';
 import { TaskListModeToggle } from '../../../src/renderer/components/sidebar/TaskListModeToggle';
 import type { Session } from '../../../src/renderer/lib/ccAgent.types';
@@ -423,9 +426,12 @@ function HealthSpecimen({ multi }: { multi: boolean }) {
         onTogglePin={noop}
         onScheduleAction={noop}
         healthAlerts={visibleAlerts}
-        onHealthAlertAction={(action) =>
-          setLastAction(action.type === 'navigate' ? action.path : 'github:connect')
-        }
+        onHealthAlertAction={(action, alert) => {
+          if (shouldDismissEnvironmentHealthAlertOnAction(alert)) {
+            setDismissed((prev) => new Set(prev).add(alert.fingerprint));
+          }
+          setLastAction(action.type === 'navigate' ? action.path : 'github:connect');
+        }}
         onDismissHealthAlert={(fp) => setDismissed((prev) => new Set(prev).add(fp))}
       />
     </div>

@@ -15912,7 +15912,6 @@
       "localGroupHint": "本机既有之枝",
       "remoteOptionSub": "自众已合之新本起役",
       "footerGuideCta": "未谙分支与 worktree？三十息图解",
-      "kbdSwitchHint": "↑↓ 移选",
       "guideTitle": "分支与工坊浅识",
       "guideBranchTitle": "一、何谓「分支」？",
       "guideBranchDesc": "犹并行草稿也。于新枝修缮试探，随时可归主本，纵有差池亦无伤主干。",
@@ -18387,7 +18386,7 @@
             "openProviders": "前往供应商设置",
             "configureGitlab": "配置 GitLab",
             "openSettings": "往设置",
-            "inspectAutomation": "察而修之",
+            "inspectAutomation": "览视",
             "viewAutomations": "览自动差事",
             "connectGithub": "连接 GitHub",
             "openGithubPlugin": "启 GitHub 法器"
