@@ -586,7 +586,11 @@ test('local Telegram management validates, receives, resumes and removes the enc
       text, attachments: [], unsupported: [],
     });
     await emit('Lark first');
-    await until(() => feishuDelivered.some(value => value.includes('Fixture reply for') && value.includes('Lark first')), readTestLog);
+    const firstReply = () => feishuDelivered.find(value => value.includes('Fixture reply for') && value.includes('Lark first'));
+    await until(() => firstReply(), readTestLog);
+    // The fake Maker echoes the input it received from the production turn runner.
+    assert.match(firstReply(), /\[渠道说明\].*oc_feishu_owner/);
+    assert.doesNotMatch(firstReply(), /cindy_feishu_bot/);
     assert.equal(opened.db.prepare("SELECT count(*) AS count FROM sessions WHERE source = 'feishu'").get().count, 1);
     await shutdownRuntime();
     const connections = feishuConnected;

@@ -50,6 +50,8 @@ export interface FeishuAdapterPorts {
   ui: ImUiTextPack;
   log: Pick<ReturnType<typeof createLogger>, 'warn'>;
   contextFailureDetail(error: string): string;
+  /** Describe the channel tools actually available in this runtime. */
+  channelToolsHint?(service: 'feishu' | 'lark'): string;
 }
 
 /** lane userId 含 `/`, 会话 id 场景统一替换成 `-`(telegram 同款)。 */
@@ -118,15 +120,6 @@ function cachedChatNameForNote(feishuIm: FeishuIM, chatId: string): string | nul
   if (cached !== undefined) return cached;
   void resolveChatName(feishuIm, chatId).catch(() => undefined);
   return null;
-}
-
-/**
- * 每条入站消息的 `[渠道说明]` 末尾点一句本轮可用的渠道工具 —— Agent 不知道自己在飞书里、
- * 每次摸瞎试工具是 2026-10-16 Chris 点名的痛点。个人 bot 与伙伴自有连接同一句。
- */
-export function feishuToolsHint(service: 'feishu' | 'lark'): string {
-  const platform = service === 'lark' ? 'Lark' : '飞书';
-  return `本轮可直接用 cindy_feishu_bot 工具操作${platform} Open API(send_text / send_markdown / send_file 发到本对话或回复某条消息, set_reaction 表情, get_chat 群信息与成员, get_message 读消息, pin_message 置顶, call_api 任意接口), 默认目标就是本条所在对话。`;
 }
 
 export interface FeishuAdapterOptions {
@@ -307,9 +300,10 @@ export function buildFeishuAdapterCore(
     // open_id(飞书事件不带显示名)。私聊写 p2p chat_id。
     channelNoteSourceFor: async (event) => {
       const lane = decodeFeishuLaneUserId(event.senderId);
-      const toolsHint = feishuToolsHint(feishuIm.getService());
+      const toolsHint = ports.channelToolsHint?.(feishuIm.getService());
+      const tools = toolsHint ? { toolsHint } : {};
       // 私聊: 主人只写 chat_id; 对外开放后外部用户的私聊写明发言人、不是主人。
-      if (!lane) return { ...imChannelNoteDirectSourceFromEvent(event), toolsHint };
+      if (!lane) return { ...imChannelNoteDirectSourceFromEvent(event), ...tools };
       const chatName = cachedChatNameForNote(feishuIm, lane.chatId);
       return {
         chatKind: 'group',
@@ -318,7 +312,7 @@ export function buildFeishuAdapterCore(
         ...(event.speaker?.id ? { senderId: event.speaker.id } : {}),
         // 群里认出主人只能靠这一句: 发言人只有 open_id, 模型无从自行核对。
         ...(event.speaker?.isOwner === true ? { senderIsOwner: true } : {}),
-        toolsHint,
+        ...tools,
       };
     },
     // cindy_feishu_bot 轮次内工具的逐轮作用域: 目标 chat 就是触发消息所在的 chat / 话题; 触发者
