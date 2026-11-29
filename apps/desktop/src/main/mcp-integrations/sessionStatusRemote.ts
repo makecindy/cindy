@@ -1,6 +1,6 @@
 import {
   confirmRemoteSessionDeletion, DeviceLinkError, isRemoteSessionDeletionUnknown,
-  SESSION_DELETE_STATUS_CHANNEL, unwrapSessionDeletionInvoke, type InvokeResultPayload,
+  remoteSessionDeleteTargetRefusal, SESSION_DELETE_STATUS_CHANNEL, unwrapSessionDeletionInvoke, type InvokeResultPayload,
 } from '@cindy/device-link';
 import type { ArchiveSessionsDeps, SessionSnoozeChangeItem, SessionStatusChangeItem, SnoozeSessionsDeps } from '@cindy/mcps';
 import { assertTaskActionCurrent, captureTaskActionSyncGuard } from '../maker-ipc/taskActionAuthorization.js';
@@ -203,6 +203,8 @@ export function createRemoteSessionsPatcher(deps: RemoteInvokeDeps) {
         if (isRemoteSessionDeletionUnknown(error)) return fail(index, {
           errorCode: 'REMOTE_RESULT_UNKNOWN', message: '暂未确认删除。',
         });
+        const deleteTargetRefusal = status === 'deleted' ? remoteSessionDeleteTargetRefusal(error) : undefined;
+        if (deleteTargetRefusal) return fail(index, { errorCode: 'PRECONDITION_FAILED', message: deleteTargetRefusal });
         const reason = error instanceof DeviceLinkError
           ? (error.inFlight ? unknownOutcome() : failure(error.code, error.message, true))
           : failure('IPC_ERROR', error instanceof Error ? error.message : '');

@@ -1162,10 +1162,17 @@ test('soft delete receipts settle through the Host and Device Link without repla
       return saveAgentInputQueueSnapshot(id, ...args);
     },
   });
-  const ids = ['cold-delete', 'live-delete', 'worker-mirror', 'invalid-delete', 'lost-reply', 'revoked-delete', 'owner-delete'];
+  const ids = ['cold-delete', 'live-delete', 'worker-mirror', 'invalid-delete', 'lost-reply', 'revoked-delete', 'owner-delete',
+    'pending-follow-up-close', 'attached-follow-up'];
   for (const id of ids) await f.task(id);
   await f.database.drizzle.update(sessions).set({ status: 'archived', orcaRole: 'worker',
     orcaRemoteLead: 'desktop::fixture-lead' }).where(eq(sessions.id, 'worker-mirror'));
+  await f.database.drizzle.update(sessions).set({
+    source: 'side-chat', parentSessionId: 'invalid-delete', status: 'archived', sideChatPromoted: true, sideChatClosePending: true,
+  }).where(eq(sessions.id, 'pending-follow-up-close'));
+  await f.database.drizzle.update(sessions).set({
+    source: 'side-chat', parentSessionId: 'invalid-delete',
+  }).where(eq(sessions.id, 'attached-follow-up'));
   const live = await maker.createSession({ id: 'live-delete', agentKind: 'claude-code', workingDir: f.root, model: 'big' });
   input.wireHostSession(live);
   await input.beginHostTurn(live.id);
@@ -1283,6 +1290,24 @@ test('soft delete receipts settle through the Host and Device Link without repla
   await assert.rejects(remove(ios, 'invalid-delete', { changes: { workingDir: '/fixture-forbidden' } }), /INVALID_PARAMS/);
   assert.equal((await f.row('invalid-delete')).status, 'active');
   assert.deepEqual(trace.map(request => request.channel), [patch]);
+
+  // These specific PRECONDITION_FAILED responses prove a refusal before the transaction.
+  for (const [client, id, deleteTarget, status, reason] of [
+    [ios, 'pending-follow-up-close', 'task', 'archived', /Finish closing the follow-up before deleting it/],
+    [desktop, 'pending-follow-up-close', 'side-chat', 'archived', /This follow-up is now an independent task/],
+    [ios, 'attached-follow-up', 'task', 'active', /The follow-up is still attached to its parent task/],
+    [desktop, 'invalid-delete', 'side-chat', 'active', /The session is no longer a follow-up/],
+  ]) {
+    trace.length = 0;
+    await assert.rejects(remove(client, id, { changes: { deleteTarget } }), reason);
+    assert.equal((await f.row(id)).status, status);
+    assert.deepEqual(trace.map(request => request.channel), [patch]);
+  }
+
+  // A generic PRECONDITION_FAILED proves no such thing. An exact tombstone can still confirm it.
+  trace.length = 0;
+  assert.deepEqual(await remove(desktop, 'cold-delete'), { id: 'cold-delete', status: 'deleted' });
+  assert.deepEqual(trace.map(request => request.channel), [patch, SESSION_DELETE_STATUS_CHANNEL]);
 
   trace.length = 0;
   assert.deepEqual(await remove(ios, 'lost-reply', { loseReceipt: true }), { id: 'lost-reply', status: 'deleted' });

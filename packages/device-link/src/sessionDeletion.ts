@@ -5,6 +5,16 @@ export const REMOTE_SESSION_DELETION_UNKNOWN = 'REMOTE_RESULT_UNKNOWN';
 
 export type SessionDeletionStatus = { id: string; status: 'deleted' };
 
+// The desktop and Host share these delete-target guards. Their IPC replies
+// expose the reason as text, including on peers predating the status channel.
+const DELETE_TARGET_PRE_WRITE_REJECTIONS = new Set([
+  'This follow-up is now an independent task. Reopen it from the task list to delete it.',
+  'Finish closing the follow-up before deleting it.',
+  'Follow-up collaboration is being linked. Try again after it appears.',
+  'The session is no longer a follow-up',
+  'The follow-up is still attached to its parent task',
+]);
+
 export function parseSessionDeletionStatusRequest(args: unknown): string | undefined {
   if (!Array.isArray(args) || args.length !== 1) return;
   const [id] = args;
@@ -32,6 +42,13 @@ function isDeletionStatus(value: unknown, id: string): value is SessionDeletionS
     && 'id' in value && value.id === id && 'status' in value && value.status === 'deleted');
 }
 
+/** Exact follow-up refusals shared by the desktop and Host delete transaction. */
+export function remoteSessionDeleteTargetRefusal(error: unknown): string | undefined {
+  if (!(error instanceof Error) || (error instanceof DeviceLinkError && error.inFlight === true)) return;
+  const reason = error.message.replace(/^\[PRECONDITION_FAILED\] /, '');
+  return DELETE_TARGET_PRE_WRITE_REJECTIONS.has(reason) ? reason : undefined;
+}
+
 function refusedBeforeWrite(error: unknown): boolean {
   if (error instanceof DeviceLinkError && error.inFlight === true) return false;
   switch (errorCode(error)) {
@@ -51,6 +68,7 @@ function refusedBeforeWrite(error: unknown): boolean {
       // An unqualified NOT_FOUND, PRECONDITION_FAILED or access rejection
       // can also replace a completed write's result at the delivery boundary.
       return error instanceof Error && (
+        remoteSessionDeleteTargetRefusal(error) !== undefined ||
         error.message === '[NOT_FOUND] Session 不存在' ||
         /^\[PRECONDITION_FAILED\] HOST_PROFILE_IN_USE_BY_DESKTOP(?:_AT_START)?(?::|$)/.test(error.message) ||
         error.message === '[PRECONDITION_FAILED] Bot task lifecycle is managed by teammate recovery and history controls'

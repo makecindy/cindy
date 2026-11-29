@@ -238,3 +238,14 @@ it.each(['exact', 'foreign', 'owner changed'] as const)('handles an uncertain de
     ['studio', 'local-db:sessions:delete-status:v1', ['s1'], { preSend: expect.any(Function) }],
   ]);
 });
+
+// #13953: retain a definite pre-transaction refusal after the shared check.
+it.each(['', '[PRECONDITION_FAILED] '])('reports a pending follow-up close as a definite refusal (%j)', async prefix => {
+  const reason = 'Finish closing the follow-up before deleting it.';
+  const s = setup({ ok: false, error: { code: 'IPC_ERROR', message: prefix + reason } });
+  s.invoke.mockResolvedValueOnce({ ok: true, result: { id: 's1', sideChatPromoted: true } });
+  expect(await s.setStatus({ ...request, sessionIds: ['s1'], status: 'deleted' })).toMatchObject({
+    ok: false, errorCode: 'PRECONDITION_FAILED', message: reason, changed: [],
+  });
+  expect(s.invoke).toHaveBeenCalledTimes(2);
+});
