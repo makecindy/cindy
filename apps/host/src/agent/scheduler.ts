@@ -5,7 +5,7 @@ import { formatScheduleUnsupportedMessage } from '@cindy/maker-shared/schedule-e
 import type { SchedulerMcpDeps } from '@cindy/mcps';
 import type { Schedule, SchedulerEvent } from '@cindy/maker-scheduler';
 import { createSchedulerHost, type SchedulerHostStartDeps } from '../../../desktop/src/main/scheduler-host/index.js';
-import { MakerScheduleRunner, type SchedulerRunnerRuntime } from '../../../desktop/src/main/scheduler-host/runner.js';
+import { MakerScheduleRunner, ScheduledFireDeferredError, type SchedulerRunnerRuntime } from '../../../desktop/src/main/scheduler-host/runner.js';
 import { ScriptScheduleRunner, type ScriptCapabilityBroker } from '../../../desktop/src/main/scheduler-host/script-runner.js';
 import { assertPreRunHookCommandSyntax } from '../../../desktop/src/main/scheduler-host/pre-run-hook.js';
 import { stabilizeHookCommand } from '../../../desktop/src/main/scheduler-host/hookCommandCore.js';
@@ -34,6 +34,8 @@ import { acquireSendToSessionLock } from '../../../desktop/src/main/maker-ipc/se
 import { buildHostScheduleHookEnv } from './scheduler-environment.js';
 import { resolveScheduledWorkingDir, releaseCancelledScheduledWorktree } from './scheduler-worktree.js';
 
+type ApplyPiModelSelection = NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['applyPiModelSelectionUnderLock']>;
+
 type TaskPorts = Pick<SchedulerRunnerRuntime,
   'createMessage' | 'rewindPersistedUserMessageAfterClear' | 'touchUserSendInDb' | 'wireSessionToIpc'
   | 'isSessionInTurn' | 'noteSilentStopUserSend' | 'onSilentStopSettled' | 'agentHandoffPending'>;
@@ -50,7 +52,7 @@ export interface HostSchedulerPorts extends TaskPorts {
   quietArchive: Omit<Parameters<typeof createHostQuietRunArchive>[0], 'assertOwner'>;
   schedulerQueue: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['schedulerQueue']>;
   modelGroupStart: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['modelGroupStart']>;
-  applyPiModelSelectionUnderLock: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['applyPiModelSelectionUnderLock']>;
+  applyPiModelSelectionUnderLock(assertWritable: () => void, ...args: Parameters<ApplyPiModelSelection>): ReturnType<ApplyPiModelSelection>;
   readAutoReviewHistory: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['readAutoReviewHistory']>;
   scriptBroker: ScriptCapabilityBroker;
   restoreArchivedSessionForSend: Parameters<typeof createScheduledTargetRestorer>[0]['restoreArchivedSessionForSend'];
@@ -92,7 +94,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
   };
   let isRunSilenced = (_runId: string): boolean => false;
   let isRunQuietFailure = (_runId: string): boolean => false;
-  class ProfileHeldBeforeSession extends Error {}
+  class ProfileHeldBeforeSession extends ScheduledFireDeferredError {}
   const i18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
   const { terminalErrorText } = createTurnRetryNotices(createImText(i18n.t, i18n.tCount));
   const restoreScheduledTarget = createScheduledTargetRestorer({
@@ -135,7 +137,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           modelGroupStart: ports.modelGroupStart,
           async applyPiModelSelectionUnderLock(...args) {
             assertFireWritable();
-            const result = await ports.applyPiModelSelectionUnderLock(...args);
+            const result = await ports.applyPiModelSelectionUnderLock(assertFireWritable, ...args);
             assertFireWritable();
             return result;
           },

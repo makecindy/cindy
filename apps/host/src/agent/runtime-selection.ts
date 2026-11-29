@@ -946,9 +946,13 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         throw error;
       }
     },
-    async applyPiImModelSelectionUnderLock(id, model, providerId, previousRoute, options) {
+    async applyPiImModelSelectionUnderLock(id, model, providerId, previousRoute, options?:
+      Parameters<ImRuntimePorts['sessionControl']['applyPiImModelSelectionUnderLock']>[4] & {
+        assertSelectionCurrent?: () => void;
+      }) {
       const result = await handleSetModel(id, model, providerId, undefined, undefined, {
         source: options?.source ?? 'user', sessionLockHeld: true, applyingUserSelectionOnSend: true,
+        assertSelectionCurrent: options?.assertSelectionCurrent,
         ...(previousRoute ? { previousPiRoute: previousRoute } : {}),
         ...(options?.refreshPiConfiguration ? { refreshPiConfiguration: true } : {}),
       });

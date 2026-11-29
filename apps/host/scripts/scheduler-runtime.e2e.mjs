@@ -7,6 +7,7 @@
  */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { EventEmitter, on } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,6 +17,7 @@ import { createHostSchedulerScriptBroker } from '../src/agent/scheduler-script-b
 import { createHostQuietRunArchive } from '../src/agent/scheduler-quiet-archive.ts';
 import { createHostWorktreeLifecycle } from '../src/agent/worktree-lifecycle.ts';
 import { createInputQueue } from '../src/agent/input-queue.mjs';
+import { createHostTouchUserSend } from '../src/agent/touch-user-send.ts';
 import { Maker } from '@cindy/maker-core';
 import { createSchedulerMcpServer } from '@cindy/mcps';
 import { createHostMessageStore } from '../src/message-store.ts';
@@ -193,6 +195,9 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     hub, persistMessage: createMessage, admitLocalRoute: async () => {},
   });
   const events = [];
+  const scheduleEvents = new EventEmitter();
+  const touchUserSend = createHostTouchUserSend({ getOwner: getCurrentDbClientSnapshot,
+    publish: event => events.push(event), broadcastRecentWorkdirsChanged() {} });
   const providers = [{ id: 'fixture-source', name: 'Fixture source', source: 'user', connected: true,
     auth: { method: 'apiKey' },
     agents: ['claude-code', 'codex', 'pi'], routing: {
@@ -218,6 +223,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   let hold = null;
   let holdAfterClaimRead = 0;
   let piTransactions = 0;
+  let piSelectionBarrier;
   let providerReads = 0;
   const groupPreparations = [];
   hostScheduler = createHostScheduler({
@@ -238,7 +244,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       canRoute: async () => true,
       exists: async () => true,
     },
-    async applyPiModelSelectionUnderLock(id, model, providerId, previousRoute, options) {
+    async applyPiModelSelectionUnderLock(assertWritable, id, model, providerId, previousRoute, options) {
       piTransactions++;
       assert.equal((await storage.get(id))?.agentKind, 'pi');
       assert.equal(options?.refreshPiConfiguration, true);
@@ -246,6 +252,11 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       assert.ok(previousRoute);
       assert.equal(model, 'fixture-model');
       assert.equal(providerId, 'fixture-source');
+      if (piSelectionBarrier?.sessionId === id) {
+        scheduleEvents.emit('event', { type: 'fixture-pi-preparing', sessionId: id });
+        await piSelectionBarrier.resume.promise;
+        assertWritable();
+      }
       return { status: 'applied' };
     },
     readAutoReviewHistory: id => queue.readAutoReviewHistory(id),
@@ -268,9 +279,10 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       bootstrapped.push({ model: opts.model, providerId: opts.providerId });
       return maker.createSession(opts, signal);
     },
-    onSessionCreated() {}, broadcastSessionPatched() {}, publish: event => events.push(event),
+    onSessionCreated() {}, broadcastSessionPatched() {},
+    publish(event) { events.push(event); scheduleEvents.emit('event', event); },
     logger: {},
-    createMessage, rewindPersistedUserMessageAfterClear: unexpected, touchUserSendInDb: async () => {},
+    createMessage, rewindPersistedUserMessageAfterClear: unexpected, touchUserSendInDb: touchUserSend,
     wireSessionToIpc: session => queue.wireHostSession(session), isSessionInTurn: queue.isTurnRunning,
     noteSilentStopUserSend: queue.noteSilentStopUserSend, onSilentStopSettled: queue.onSilentStopSettled,
     agentHandoffPending: { peek: async () => null, consume() {} },
@@ -697,44 +709,86 @@ setInterval(() => {}, 1000);
   assert.equal(opened.db.prepare('SELECT count(*) AS n FROM sessions WHERE title = ?')
     .get('[Schedule] Availability hold timer').n, 0);
   await invoke('delete', availabilityOnce.id);
-  // Test value: a claimed bound Pi run waits for its real send lock; Desktop
-  // takes the profile during that wait. The old Host composition entered the
-  // Pi write transaction after acquisition, consuming a Once while held.
-  // The observable boundary is zero session writes and a deferred run.
-  const heldPiId = 'bound-pi-held-after-lock';
-  await storage.create({ id: heldPiId, title: heldPiId, agentKind: 'pi',
-    model: 'fixture-model', providerId: 'fixture-source', workDir: profile,
-    sdkSessionId: 'fixture-native-resume-before-bootstrap' });
-  const heldPi = await invoke('create', { ...input, name: 'Bound Pi hold while waiting for lock',
-    prompt: 'must not dispatch while held', agentKind: 'pi', targetSessionId: heldPiId,
-    manual: false, recurring: false, intervalMs: 150 });
-  const releaseHeldPiLock = await acquireSendToSessionLock(heldPiId);
-  const firstLockEntry = sendToSessionLocks.get(heldPiId);
-  const piTransactionsBeforeHold = piTransactions;
-  let heldPiTick;
-  try {
-    await delay(Math.max(0, heldPi.nextFireAt - Date.now()) + 20);
-    heldPiTick = engine.tick();
-    for (let remaining = 300; remaining > 0 && sendToSessionLocks.get(heldPiId) === firstLockEntry; remaining--) {
-      await delay(10);
+  // A bound Once must defer without stamping activity or reporting failure
+  // when Desktop takes the profile during lock acquisition or live Pi preparation.
+  for (const boundary of ['send-lock', 'live-pi']) {
+    const targetId = `bound-pi-hold-${boundary}`;
+    await storage.create({ id: targetId, title: targetId, agentKind: 'pi',
+      model: 'fixture-model', providerId: 'fixture-source', workDir: profile,
+      sdkSessionId: `fixture-native-${targetId}` });
+    if (boundary === 'live-pi') {
+      await maker.createSession({ id: targetId, agentKind: 'pi',
+        model: 'fixture-model', providerId: 'fixture-source', workDir: profile });
+      assert.ok(maker.getSession(targetId), 'Pi runtime must be live before the fire');
+      piSelectionBarrier = { sessionId: targetId, resume: Promise.withResolvers() };
     }
-    assert.notEqual(sendToSessionLocks.get(heldPiId), firstLockEntry,
-      'the claimed run must queue behind the held session send lock');
-    hold = 'HOST_PROFILE_IN_USE_BY_DESKTOP: while waiting for send lock';
-  } finally {
-    releaseHeldPiLock();
+    const releaseLock = boundary === 'send-lock' ? await acquireSendToSessionLock(targetId) : () => {};
+    const firstLockEntry = sendToSessionLocks.get(targetId);
+    const piTransactionsBeforeHold = piTransactions;
+    const sendsBeforeHold = sent.length;
+    const readTask = opened.db.prepare('SELECT * FROM sessions WHERE id = ?');
+    const updateRun = engine.storage.updateRun.bind(engine.storage);
+    const heldRunUpdates = [];
+    engine.storage.updateRun = (runId, patch) => {
+      if (hold) heldRunUpdates.push({ runId, patch });
+      return updateRun(runId, patch);
+    };
+    const signal = AbortSignal.timeout(10_000);
+    const stream = on(scheduleEvents, 'event', { signal });
+    const nextEvent = async match => {
+      for (;;) {
+        const { value: [event] } = await stream.next();
+        if (match(event)) return event;
+      }
+    };
+    let plan;
+    let lockReleased = false;
+    try {
+      plan = await invoke('create', { ...input, name: `Bound Pi hold at ${boundary}`,
+        prompt: `only dispatch after release at ${boundary}`, agentKind: 'pi', targetSessionId: targetId,
+        manual: false, recurring: false, intervalMs: 150 });
+      const fired = await nextEvent(e => e.scheduleId === plan.id && e.type === 'fired');
+      if (boundary === 'send-lock') {
+        while (sendToSessionLocks.get(targetId) === firstLockEntry) await delay(10, undefined, { signal });
+      } else {
+        await nextEvent(e => e.type === 'fixture-pi-preparing' && e.sessionId === targetId);
+      }
+      const taskBefore = readTask.get(targetId);
+      hold = `HOST_PROFILE_IN_USE_BY_DESKTOP: ${boundary}`;
+      releaseLock();
+      lockReleased = true;
+      piSelectionBarrier?.resume.resolve();
+      const terminal = await nextEvent(e => e.runId === fired.runId &&
+        ['deferred', 'failed', 'completed', 'skipped'].includes(e.type));
+      assert.deepEqual(readTask.get(targetId), taskBefore, `${boundary}: the task row must not change while held`);
+      assert.equal(sent.length, sendsBeforeHold, `${boundary}: no native dispatch while held`);
+      assert.equal(piTransactions - piTransactionsBeforeHold, boundary === 'send-lock' ? 0 : 1,
+        `${boundary}: no new Pi transaction may start under hold`);
+      assert.equal(terminal.type, 'deferred', JSON.stringify(terminal));
+      assert.equal(terminal.deferReason, 'profile-held');
+      assert.deepEqual(heldRunUpdates.filter(update => update.runId === fired.runId), [],
+        'a deferred fire does not write a run status while held');
+      assert.equal(events.some(e => e.runId === fired.runId && e.type === 'notified'), false);
+      const scheduling = opened.db.prepare(
+        'SELECT status, last_fired_at, next_fire_at FROM schedules WHERE id = ?',
+      ).get(plan.id);
+      assert.equal(scheduling.status, 'active');
+      assert.equal(scheduling.last_fired_at, null);
+      assert.ok(scheduling.next_fire_at > plan.nextFireAt, 'the Once remains scheduled after deferral');
+    } finally {
+      hold = null;
+      engine.storage.updateRun = updateRun;
+      if (!lockReleased) releaseLock();
+      piSelectionBarrier?.resume.resolve();
+      piSelectionBarrier = undefined;
+      await stream.return();
+    }
+    assert.deepEqual(await invoke('list-runs', plan.id, 5), [], 'a deferred Once has no visible run');
+    const retried = await invoke('run-now', plan.id);
+    assert.equal((await invoke('list-runs', plan.id, 5)).find(run => run.id === retried.runId)?.status, 'success');
+    assert.equal(sent.length, sendsBeforeHold + 1, 'the prompt is dispatched once after release');
+    await invoke('delete', plan.id);
   }
-  await heldPiTick;
-  assert.equal(piTransactions, piTransactionsBeforeHold,
-    'no Pi route write may start after the profile becomes held');
-  assert.deepEqual(opened.db.prepare('SELECT model, provider_id AS providerId FROM sessions WHERE id = ?')
-    .get(heldPiId), { model: 'fixture-model', providerId: 'fixture-source' });
-  hold = null;
-  assert.deepEqual(await invoke('list-runs', heldPi.id, 5), [],
-    'the claimed Once is deferred rather than recorded as a failed run');
-  const resumedHeldPi = await invoke('run-now', heldPi.id);
-  assert.equal((await invoke('list-runs', heldPi.id, 5)).find(run => run.id === resumedHeldPi.runId)?.status, 'success');
-  await invoke('delete', heldPi.id);
   await queue.drainHistories();
   await queue.dispose();
   queue = null;

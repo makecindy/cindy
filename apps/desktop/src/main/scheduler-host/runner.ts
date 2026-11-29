@@ -495,6 +495,9 @@ export interface MakerScheduleRunnerDeps {
  * (与 fire 主路径的准入拒绝同语义);其它路由同步失败仍按 non-fatal warn 处理。
  */
 class QueuedRouteDisabledError extends Error {}
+
+/** Host admission can defer a fire before dispatch. Preserve the signal for the host wrapper. */
+export class ScheduledFireDeferredError extends Error {}
 class ScheduledBillingWaitError extends QueuedRouteDisabledError {
   constructor(readonly providerId: string, message: string) { super(message); }
 }
@@ -2476,6 +2479,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           await session.setModel(model);
         }
       } catch (err) {
+        if (err instanceof ScheduledFireDeferredError) throw err;
         if (isModelSwitchRebuildRequiredError(err)) {
           const unsafeResume = new Error(
             `schedule model switch requires rebuilding the session before dispatch (model "${model}")` +
@@ -5190,6 +5194,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     sessionId?: string | (() => Promise<string | undefined>),
   ): Promise<void> {
     if (
+      !(error instanceof ScheduledFireDeferredError) &&
       !ctx.signal.aborted &&
       !isAbortError(error) &&
       this.isFireOwnerStillCurrent(ctx, holder)
