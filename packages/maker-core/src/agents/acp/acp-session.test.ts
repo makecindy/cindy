@@ -396,9 +396,11 @@ describe('AcpSession turns', () => {
   });
 
   // Tier 1, #13373: a user may stop while the QR is on screen, or verification may fail after a billed edit.
-  it.each(['stop', 'unavailable'] as const)('keeps the first usage report when verification ends with %s', async (action) => {
+  // November 29: 'unconfirmed' (the plugin returned no link for this account) settled as a reply
+  // reading "⚠ Verification Required"; it now fails like 'unavailable' so the pool can move the task.
+  it.each(['stop', 'unavailable', 'unconfirmed'] as const)('keeps the first usage report when verification ends with %s', async (action) => {
     const agent = createFakeAgent();
-    const outcome = deferred<'ready' | 'unavailable'>();
+    const outcome = deferred<'ready' | 'unavailable' | 'unconfirmed'>();
     const recoverVerification = vi.fn(() => outcome.promise);
     const { session, events } = await open(agent, { recoverVerification });
     await session.send({ type: 'user', content: 'edit-once' });
@@ -407,12 +409,13 @@ describe('AcpSession turns', () => {
     agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn', usage: { inputTokens: 20, outputTokens: 5 } });
     await vi.waitFor(() => expect(recoverVerification).toHaveBeenCalledOnce());
     if (action === 'stop') await session.abort();
-    outcome.resolve(action === 'stop' ? 'ready' : 'unavailable');
+    outcome.resolve(action === 'stop' ? 'ready' : action);
     const terminalType = action === 'stop' ? 'done' : 'error';
     await vi.waitFor(() => expect(events.at(-1)?.type).toBe(terminalType));
     expect(events.at(-1)?.data).toMatchObject({
       type: 'acp/prompt_end', usage: { inputTokens: 20, outputTokens: 5, cacheReadTokens: 0, cacheCreationTokens: 0 },
-      ...(action === 'stop' ? { stopReason: 'cancelled' } : { isTerminal: true, reason: 'acp-auth-required' }),
+      ...(action === 'stop' ? { stopReason: 'cancelled' }
+        : { isTerminal: true, reason: 'acp-auth-required', message: 'Google account verification is required.' }),
     });
     expect(agent.prompts).toHaveLength(1);
     await session.close();
