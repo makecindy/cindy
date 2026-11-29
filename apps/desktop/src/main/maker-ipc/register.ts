@@ -15617,7 +15617,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const pendingPluginGroupStarts = new Map<string, { groupId: string; token: string }>();
     const pluginGroupKey = (pluginId: string, route: PluginTaskRoute) =>
       `${pluginId}\u0000${route.agentKind}\u0000${route.providerId}\u0000${route.model}\u0000${route.agentDeviceId ?? ''}`;
-    const resolveRoute = async (pluginId: string, requested?: PluginTaskRoute, callId?: string): Promise<PluginTaskRoute> => {
+    const resolveRoute = async (
+      pluginId: string,
+      requested?: PluginTaskRoute,
+      callId?: string,
+      purpose?: 'switch',
+    ): Promise<PluginTaskRoute> => {
       assertPlugin(pluginId);
       const defaults = getPluginTaskDefaults(pluginId);
       // 智能路由(2026-11-27)：显式路由带 modelGroup 或插件默认配了 modelGroup 时，由智能路由动态挑源并准备启动凭据；
@@ -15628,26 +15633,55 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           keptModelName: requested?.model || defaults?.model || '',
         }).catch(() => null);
         assertPlugin(pluginId);
-        if (prepared?.route && prepared.route.agentKind !== 'acp') {
-          const picked: PluginTaskRoute = {
-            agentKind: prepared.route.agentKind,
-            providerId: prepared.route.providerId,
-            model: prepared.route.model,
-            effort: prepared.route.effort ?? requested?.effort ?? defaults?.effort ?? '',
-            fastMode: prepared.route.fastMode ?? requested?.fastMode ?? defaults?.fastMode ?? false,
-            ...(prepared.route.agentDeviceId ? { agentDeviceId: prepared.route.agentDeviceId } : {}),
-          };
-          pendingPluginGroupStarts.set(pluginGroupKey(pluginId, picked), { groupId: requestedGroupId, token: prepared.token });
-          if (pendingPluginGroupStarts.size > 64) {
-            const oldest = pendingPluginGroupStarts.keys().next().value;
-            if (oldest !== undefined) pendingPluginGroupStarts.delete(oldest);
+        if (prepared?.route) {
+          let picked: PluginTaskRoute | null = null;
+          if (prepared.route.agentKind === 'acp') {
+            const acpCandidate = {
+              agentKind: 'acp' as const,
+              providerId: prepared.route.providerId,
+              model: prepared.route.model || PLUGIN_ENGINE_DEFAULT_MODEL,
+              effort: prepared.route.effort ?? '',
+              fastMode: false as const,
+              ...(prepared.route.agentDeviceId ? { agentDeviceId: prepared.route.agentDeviceId } : {}),
+            };
+            try {
+              picked = prepared.route.agentDeviceId
+                ? await resolveRemotePluginTaskRoute(acpCandidate, {
+                    readProviders: readPluginRouteProviders,
+                    readPluginEngines: readRemotePluginEngines,
+                    assertCurrent: () => assertPlugin(pluginId),
+                  })
+                : admitLocalPluginEngineTaskRoute(acpCandidate);
+              assertPlugin(pluginId);
+            } catch {
+              picked = null;
+            }
+          } else {
+            picked = {
+              agentKind: prepared.route.agentKind,
+              providerId: prepared.route.providerId,
+              model: prepared.route.model,
+              effort: prepared.route.effort ?? requested?.effort ?? defaults?.effort ?? '',
+              fastMode: prepared.route.fastMode ?? requested?.fastMode ?? defaults?.fastMode ?? false,
+              ...(prepared.route.agentDeviceId ? { agentDeviceId: prepared.route.agentDeviceId } : {}),
+            };
           }
-          return picked;
+          if (picked) {
+            // Existing tasks bind after the switch is accepted. Creation separately consumes its start token.
+            if (purpose === 'switch') return { ...picked, modelGroup: requestedGroupId };
+            pendingPluginGroupStarts.set(pluginGroupKey(pluginId, picked), { groupId: requestedGroupId, token: prepared.token });
+            if (pendingPluginGroupStarts.size > 64) {
+              const oldest = pendingPluginGroupStarts.keys().next().value;
+              if (oldest !== undefined) pendingPluginGroupStarts.delete(oldest);
+            }
+            return picked;
+          }
         }
       }
       // Without an explicit route the user's saved choice applies together with its run
       // location; an explicit route (local or remote) replaces the whole saved choice.
-      const remote = requested ? (requested.agentDeviceId ? requested : null) : savedPluginTaskRemoteRoute(defaults ?? {});
+      const { modelGroup: _reqGroup, ...requestedConcrete } = requested ?? ({} as PluginTaskRoute);
+      const remote = requested ? (requestedConcrete.agentDeviceId ? requestedConcrete : null) : savedPluginTaskRemoteRoute(defaults ?? {});
       if (remote) {
         return resolveRemotePluginTaskRoute(remote, {
           readProviders: readPluginRouteProviders,
@@ -15656,7 +15690,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         });
       }
       const { agentDeviceId: _savedLocation, modelGroup: _savedGroup, ...localDefaults } = defaults ?? {};
-      const { modelGroup: _reqGroup, ...requestedConcrete } = requested ?? ({} as PluginTaskRoute);
       const selection = { ...localDefaults, ...(requested ? requestedConcrete : {}) };
       const sourceSessionId = getPluginTaskSourceSessionId(pluginId, callId);
       if (callId && !sourceSessionId && !(selection.agentKind && selection.model && selection.providerId)) throw new PluginTaskError('ROUTE_UNAVAILABLE', '发起任务已不可用，请重新调用，或在面板选择模型后创建任务');
@@ -15831,6 +15864,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return config ? clampPluginTaskPermissionMode(config.permissionMode) : undefined;
       },
       readLiveSession: taskId => maker.getSession(taskId),
+      readModelGroupId: taskId => {
+        const selection = peekModelGroupSessionBinding(taskId)?.selection;
+        return selection?.type === 'route' ? selection.id : undefined;
+      },
       setModel: async (taskId, route, assertUnchanged, permissionMode) => {
         const outcome = await applyPluginTaskModelRoute(
           {
@@ -15889,11 +15926,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           assertUnchanged,
           permissionMode,
         );
-        if (route.modelGroup && route.agentKind !== 'acp') {
-          bindModelGroupSession(taskId, { type: 'route', id: route.modelGroup }, modelGroupCandidateKey({
-            agentKind: route.agentKind, providerId: route.providerId, model: route.model,
-            ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
-          }));
+        if (route.modelGroup) {
+          assertCurrent();
+          const pickedKey = modelGroupCandidateKey(route);
+          if (bindModelGroupSession(taskId, { type: 'route', id: route.modelGroup }, pickedKey)) {
+            agentSwitchPending.markModelGroupPick(taskId, pickedKey);
+          }
         }
         return outcome;
       },

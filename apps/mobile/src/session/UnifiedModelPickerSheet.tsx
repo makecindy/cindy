@@ -446,8 +446,13 @@ export function UnifiedModelPickerSheet(
   const lock = useRef(false);
   const opening = useRef(0);
   const [error, setError] = useState<string | null>(null);
+  // 草稿选着模型组时只有组行打勾(同时清除预览命中的插件引擎高亮)；进行中任务受持续托管(managedMeta)时仍保留当前真实运行模型的高亮(对齐桌面)。
+  const modelGroupActive = !!p.unified.modelGroups?.rows.some((row) => row.selected)
+    && !p.unified.modelGroups?.managedMeta;
   // 选择器打开：读一次插件引擎列表，并请那台电脑的插件重新上报模型(不轮询；每次打开同 scope 最多触发一次)。
-  const pluginEngineOptions = p.unified.pluginEngines;
+  const pluginEngineOptions = p.unified.pluginEngines
+    ? (modelGroupActive ? { ...p.unified.pluginEngines, active: null } : p.unified.pluginEngines)
+    : undefined;
   const onPluginEnginesOpen = pluginEngineOptions?.onOpen;
   const onPluginEnginesOpenRef = useRef(onPluginEnginesOpen);
   onPluginEnginesOpenRef.current = onPluginEnginesOpen;
@@ -464,9 +469,6 @@ export function UnifiedModelPickerSheet(
   }, [p.visible, p.unified.scope, hasOnPluginEnginesOpen]);
   // 选中的是插件引擎时，内置模型行都不显示选中态(也不列「推荐」)。
   const pluginEngineActive = !!pluginEngineOptions?.active;
-  // 草稿选着模型组时只有组行打勾；进行中任务受持续托管(managedMeta)时仍保留当前真实运行模型的高亮(对齐桌面)。
-  const modelGroupActive = !!p.unified.modelGroups?.rows.some((row) => row.selected)
-    && !p.unified.modelGroups?.managedMeta;
   const otherChoiceActive = pluginEngineActive || modelGroupActive;
   useEffect(() => {
     if (!p.visible) return;

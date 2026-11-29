@@ -67,6 +67,8 @@ interface PickerRow {
   selection: ModelGroupSelection;
   name: string;
   hint: string;
+  /** 路由自己定的推理强度(显示名)；没定时为空，由各来源按自己的默认。按钮上写在路由名后面。 */
+  effortLabel?: string;
   /** 供应商路由在这个模型上的展开：列在那条供应商路由的名字下面。 */
   parent?: { id: string; name: string };
 }
@@ -78,16 +80,19 @@ export function useModelGroupPickerRows(config: ModelGroupsConfig, deviceId?: st
 
 /** 选择器里一个模式的一行：名字与「来源数 · 选法 · 推理强度」。 */
 export function buildModelGroupPickerRows(config: ModelGroupsConfig, t: TFunction, deviceId?: string): PickerRow[] {
+  const effortLabel = (route: ModelGroupRoute) =>
+    route.effort ? t(`effortLevels.${route.effort}`, { defaultValue: route.effort }) : '';
   const hint = (route: ModelGroupRoute) => [
     t('modelGroups.sourceCount', { count: route.candidates.length }),
     t(`modelGroups.strategy.${route.strategy}.title`),
-    route.effort ? t(`effortLevels.${route.effort}`, { defaultValue: route.effort }) : '',
+    effortLabel(route),
   ].filter(Boolean).join(' · ');
   // 隐藏了的供应商路由不列(设置页里能找回)；用户排的在前，供应商路由在后，与设置页同一顺序。
   return config.routes.filter((route) => !route.hidden).map((route) => ({
     selection: { type: 'route', id: route.id, ...(deviceId ? { deviceId } : {}) },
     name: route.name,
     hint: hint(route),
+    ...(route.effort ? { effortLabel: effortLabel(route) } : {}),
     ...(route.parent ? { parent: route.parent } : {}),
   }));
 }
