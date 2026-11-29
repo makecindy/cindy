@@ -103,7 +103,7 @@ export type {
   TelegramOutboundMediaKind,
 } from './telegram/index.js';
 export { TELEGRAM_OUTBOUND_MEDIA } from './telegram/index.js';
-export { TelegramApiError } from './telegram/api.js';
+export { createTelegramApiClient, TelegramApiError } from './telegram/api.js';
 export type {
   TelegramApiClient,
   TgChatMemberUpdated,
