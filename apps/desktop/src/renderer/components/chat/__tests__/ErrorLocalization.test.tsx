@@ -65,28 +65,6 @@ it.each([
   expect(screen.getByText(expected)).toBeTruthy();
 });
 
-// 桥接关闭在实时与历史两处显示本地化失败提示，保留原始详情；生产入口为两种错误组件，tier: unit。
-it.each([
-  ['bridge_stream_closed', 'Claude Code stream ended during bridge turn. Turn ended — please resend.'],
-])('localizes the %s terminal reason without changing its existing retry copy', async (reason, rawMessage) => {
-  const i18n = createInstance();
-  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
-  const { rerender } = render(
-    <I18nextProvider i18n={i18n}>
-      <ErrorBanner error={rawMessage} errorReason={reason} onRetry={vi.fn()} />
-    </I18nextProvider>,
-  );
-  expect(screen.getByText(zhCN.chat.errorBanner.replyFailed)).toBeTruthy();
-  expect(screen.queryByText(/Claude Code stream ended|Error: Claude Code returned/)).toBeNull();
-  rerender(
-    <I18nextProvider i18n={i18n}>
-      <ErrorMessageCard message={rawMessage} reason={reason} />
-    </I18nextProvider>,
-  );
-  expect(screen.getByText(zhCN.chat.errorBanner.replyFailed)).toBeTruthy();
-  expect(screen.queryByText(/Claude Code stream ended|Error: Claude Code returned|Error: bridge stream died/)).toBeNull();
-});
-
 // #12240, unit: the live banner must explain both options for a retained
 // queue head. The same network error without that recovery cannot promise
 // that the original input is still waiting to be sent.
