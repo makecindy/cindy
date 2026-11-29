@@ -1,0 +1,39 @@
+name: Windows companion fixture diagnostic
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/host-companion-windows-diagnostic.yml
+      - apps/host/src/test-support/windows-ci-handles.mjs
+
+permissions:
+  contents: read
+
+concurrency:
+  group: companion-windows-diagnostic-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  lifecycle-prefixes:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      XDT_SKIP_AGENT_BIN_INSTALL: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          lfs: true
+          persist-credentials: false
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          run_install: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Compare progress before the first delivery
+        working-directory: apps/host
+        run: node --import ./src/loaders/test-region.mjs --import tsx --import ./src/loaders/register-raw.mjs src/test-support/windows-ci-handles.mjs src/agent/companion-runtime.test.mjs

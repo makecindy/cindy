@@ -18,7 +18,7 @@ function runProbe(root, name, script) {
   let child;
   try {
     child = spawn(process.execPath, [...process.execArgv, script], {
-      env: { ...process.env, [probeReceipt]: receipt }, stdio: ['pipe', output, output],
+      env: { ...process.env, NODE_TEST_CONTEXT: 'child-v8', [probeReceipt]: receipt }, stdio: ['pipe', output, output],
     });
   } finally {
     closeSync(output);
@@ -52,48 +52,44 @@ function runProbe(root, name, script) {
 export async function installFileDiagnostics() {
   const { after } = await import('node:test');
   const receipt = process.env[probeReceipt];
-  if (receipt) {
-    appendFileSync(receipt, 'preload\n');
-    after(() => appendFileSync(receipt, 'hooks-finished\n'));
-    process.once('beforeExit', code => appendFileSync(receipt, 'before-exit=' + code + '\n'));
-    return;
+  if (!receipt) return;
+  appendFileSync(receipt, 'preload\n');
+  after(() => appendFileSync(receipt, 'hooks-finished\n'));
+  process.once('beforeExit', code => appendFileSync(receipt, 'before-exit=' + code + '\n'));
+}
+
+async function runPrefixes(fixture) {
+  const root = mkdtempSync(path.join(tmpdir(), 'cindy-companion-prefix-'));
+  const scripts = [];
+  try {
+    const source = readFileSync(fixture, 'utf8');
+    const stages = [
+      ['profile-change', "  executions = [{ id: 'direct-execution'"],
+      ['first-room-read', '  changed([hint]); // The deferred work keeps its original claim'],
+      ['first-turn-started', "  await invoke('maker:input:enqueue', [canonical, { clientId: 'mobile-queued'"],
+      ['phone-queued', '  assert.deepEqual(await invoke(COMPANION_CLOUD_CAPS_CHANNEL)'],
+      ['first-turn-settled', '  await runtime.refresh();'],
+      ['first-delivery', '  loseFailure = true;'],
+    ];
+    const probes = stages.map(([name, marker]) => {
+      const index = source.indexOf('\n' + marker);
+      if (index < 0) throw new Error('Missing diagnostic checkpoint ' + name);
+      const copy = path.join(path.dirname(fixture), '.companion-ci-' + process.pid + '-' + name + '.mjs');
+      writeFileSync(copy, source.slice(0, index) + '\n  return;\n' + source.slice(index + 1), { flag: 'wx' });
+      scripts.push(copy);
+      return [name, copy];
+    });
+    for (let index = 0; index < probes.length; index += 2) {
+      await Promise.all(probes.slice(index, index + 2).map(([name, copy]) => runProbe(root, name, copy)));
+    }
+  } finally {
+    for (const script of scripts) {
+      try { rmSync(script, { force: true }); } catch { /* CI-only scratch */ }
+    }
+    try { rmSync(root, { recursive: true, force: true }); } catch { /* CI-only scratch */ }
   }
-  after(() => {
-    line('file-end', { pid: process.pid });
-    setTimeout(async () => {
-      line('stalled', { pid: process.pid, resources: process.getActiveResourcesInfo() });
-      const root = mkdtempSync(path.join(tmpdir(), 'cindy-companion-prefix-'));
-      const scripts = [];
-      try {
-        const fixture = path.resolve(process.argv[1]);
-        const source = readFileSync(fixture, 'utf8');
-        const stages = [
-          ['imports', "  const home = await mkdtemp(path.join(os.tmpdir(), 'cindy-companion-runtime-'));"],
-          ['assembly', '  assembly = createAssembly();'],
-          ['online', "  assert.equal(projectEvents.length, 1, 'the installed project alias emits the same event used by remote sidebars');"],
-          ['first-delivery', '  loseFailure = true;'],
-          ['before-handover', '  const afterHold = await runtime.captureHome(actor.externalId);'],
-        ];
-        const probes = stages.map(([name, marker]) => {
-          const index = source.indexOf('\n' + marker);
-          if (index < 0) throw new Error('Missing diagnostic checkpoint ' + name);
-          const copy = path.join(path.dirname(fixture), '.companion-ci-' + process.pid + '-' + name + '.mjs');
-          writeFileSync(copy, source.slice(0, index) + '\n  return;\n' + source.slice(index + 1), { flag: 'wx' });
-          scripts.push(copy);
-          return [name, copy];
-        });
-        for (let index = 0; index < probes.length; index += 2) {
-          await Promise.all(probes.slice(index, index + 2).map(([name, copy]) => runProbe(root, name, copy)));
-        }
-      } catch (error) {
-        line('prefix-probe-error', { name: error.name, code: error.code });
-      } finally {
-        for (const script of scripts) {
-          try { rmSync(script, { force: true }); } catch { /* CI-only scratch */ }
-        }
-        try { rmSync(root, { recursive: true, force: true }); } catch { /* CI-only scratch */ }
-      }
-    }, 45_000).unref();
-  });
-  process.once('beforeExit', code => line('before-exit', { pid: process.pid, code }));
+}
+
+if (import.meta.main) {
+  await runPrefixes(path.resolve(process.argv[2]));
 }
