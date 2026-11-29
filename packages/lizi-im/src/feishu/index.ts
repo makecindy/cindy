@@ -412,6 +412,11 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     }
   }
 
+  /** Stop the socket while retaining this instance's message subscriptions. */
+  async pause(): Promise<void> {
+    await wsClient.stop({ announceOffline: false, reason: 'host-pause' });
+  }
+
   async dispose(): Promise<void> {
     this.log.info('dispose');
     this.disposed = true;

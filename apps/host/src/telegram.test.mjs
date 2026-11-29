@@ -27,6 +27,7 @@ import { createHostMessageStore } from './message-store.ts';
 import { hostRuntimeLayout } from './runtime-layout.mjs';
 import { initializeHostTelegramRuntime } from './telegram-runtime.ts';
 import { runTelegramCommand } from './telegram-cli.mjs';
+import { runFeishuCommand } from './feishu-cli.mjs';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { openOwnerDatabase } from '../../desktop/src/main/localDb/startupCore.ts';
@@ -151,6 +152,52 @@ test('local Telegram management validates, receives, resumes and removes the enc
   let sendFailure = null;
   let runtimeCurrent = true;
   let updateId = 0;
+  const feishuDelivered = [];
+  let feishuMessage = null;
+  let feishuConnected = 0;
+  const createFeishuIm = host => {
+    let status = { kind: 'idle' };
+    const configured = () => Boolean(host.secrets.read('feishu_bot_app_id') && host.secrets.read('feishu_bot_app_secret'));
+    const connect = async () => {
+      if (configured()) {
+        feishuConnected++;
+        status = { kind: 'connected', appId: host.secrets.read('feishu_bot_app_id') };
+      }
+      return { verdict: status.kind };
+    };
+    return {
+      init: connect, reconnect: connect,
+      async saveCredentials({ appId, appSecret, service }) {
+        host.secrets.write('feishu_bot_app_id', appId);
+        host.secrets.write('feishu_bot_app_secret', appSecret);
+        host.secrets.write('feishu_bot_service', service);
+        return connect();
+      },
+      async clearCredentials() {
+        for (const name of ['feishu_bot_app_id', 'feishu_bot_app_secret', 'feishu_bot_service']) host.secrets.remove(name);
+        status = { kind: 'idle' };
+      },
+      async pause() { status = { kind: 'idle' }; },
+      async dispose() {},
+      getStatus: () => status,
+      getBotAppId: () => host.secrets.read('feishu_bot_app_id'),
+      getService: () => host.secrets.read('feishu_bot_service') === 'lark' ? 'lark' : 'feishu',
+      getOwnerOpenId: () => configured() ? 'ou_feishu_owner' : null,
+      onMessage(callback) { feishuMessage = callback; return () => { if (feishuMessage === callback) feishuMessage = null; }; },
+      onCardAction() { return () => {}; },
+      onStatusChange() { return () => {}; },
+      async getChatName() { return null; },
+      async sendText(_id, value) { feishuDelivered.push(value); return { messageId: `om_${feishuDelivered.length}` }; },
+      async sendMarkdownText(_id, value) { feishuDelivered.push(value); return { messageId: `om_${feishuDelivered.length}` }; },
+      async sendInteractiveCard(_id, card) { feishuDelivered.push(JSON.stringify(card)); return { messageId: `om_${feishuDelivered.length}` }; },
+      async startStreamingText() {
+        return {
+          messageId: 'om_stream', append() {}, replace() {}, close() {}, addExtraImageAbsPath() {},
+          async finalize(value) { feishuDelivered.push(value); },
+        };
+      },
+    };
+  };
   const fake = createServer(async (request, response) => {
     const match = /^\/bot([^/]+)\/([A-Za-z]+)$/.exec(request.url);
     let raw = '';
@@ -194,6 +241,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
   const server = createHostServer({
     token: 'synthetic-local-bearer', instanceId: 'telegram-fixture',
     telegramControl: body => telegram.control(body),
+    feishuControl: body => telegram.feishuControl(body),
     async deleteSession(id) {
       const root = imAttachmentsRoot();
       await queue.disposeSession(id);
@@ -324,6 +372,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
         async restoreArchivedSession() {},
         readHiddenProjects: () => [],
       },
+      createFeishuIm,
       fetch: (input, init) => fetch(fakeUrl + new URL(input).pathname, init),
     }, { warn: (message, fields) => initializationWarnings.push({ message, fields }) });
     telegram?.start();
@@ -362,6 +411,9 @@ test('local Telegram management validates, receives, resumes and removes the enc
   }
   assert.equal(methods.length, 0);
   assert.equal((await cli(['list'])).status.kind, 'idle');
+  assert.deepEqual(await telegram.feishuControl({ action: 'list' }), {
+    status: { kind: 'idle' }, appId: null, service: 'feishu', ownerConfigured: false,
+  });
 
   const invalid = await cli(['connect', String(owner.id)], rejected);
   assert.equal(invalid.saveErrorStatus.code, 'invalid-token');
@@ -515,6 +567,43 @@ test('local Telegram management validates, receives, resumes and removes the enc
     const logFiles = (await fs.readdir(logDir)).filter(file => file.endsWith('.log'));
     for (const file of logFiles) {
       assert.ok(!(await fs.readFile(path.join(logDir, file), 'utf8')).includes(hookCanary), 'Hook link leaked into logs');
+    }
+  });
+
+  // The external socket is synthetic; CLI, owner storage, shared Feishu
+  // orchestrator, Host queue, SQLite and Maker all use production entrypoints.
+  await t.test('personal Lark dispatches a Host turn and resumes without another CLI connect', async () => {
+    const secret = 'synthetic_feishu_dispatch_canary';
+    const cliFeishu = (args, input = '') => runFeishuCommand(profile, args, Readable.from(input ? [input + '\n'] : []));
+    const linked = await cliFeishu(['connect', 'lark', 'cli_test_app'], secret);
+    assert.equal(linked.appId, 'cli_test_app');
+    assert.equal(linked.service, 'lark');
+    assert.ok(!JSON.stringify(linked).includes(secret));
+    assert.equal(typeof feishuMessage, 'function');
+    const emit = async text => feishuMessage({
+      channelName: 'feishu', senderId: 'ou_feishu_owner', chatId: 'oc_feishu_owner',
+      contextId: 'cli_test_app', messageId: `om_trigger_${text.replace(/\W/g, '_')}`,
+      text, attachments: [], unsupported: [],
+    });
+    await emit('Lark first');
+    await until(() => feishuDelivered.some(value => value.includes('Fixture reply for') && value.includes('Lark first')), readTestLog);
+    assert.equal(opened.db.prepare("SELECT count(*) AS count FROM sessions WHERE source = 'feishu'").get().count, 1);
+    await shutdownRuntime();
+    const connections = feishuConnected;
+    await boot();
+    await until(() => feishuConnected > connections, readTestLog);
+    assert.equal((await cliFeishu(['list'])).service, 'lark');
+    await emit('Lark after restart');
+    await until(() => feishuDelivered.some(value => value.includes('Lark after restart')), readTestLog);
+    assert.equal((await cliFeishu(['remove'])).appId, null);
+    await shutdownRuntime();
+    const afterRemoval = feishuConnected;
+    await boot();
+    await delay(30);
+    assert.equal(feishuConnected, afterRemoval);
+    assert.equal((await cliFeishu(['list'])).appId, null);
+    for (const filename of await fs.readdir(logDir)) {
+      if (filename.endsWith('.log')) assert.ok(!(await fs.readFile(path.join(logDir, filename), 'utf8')).includes(secret));
     }
   });
 });

@@ -83,7 +83,8 @@ import {
   createBotTelegramIM,
   createBotWecomIM,
 } from './host';
-import { wireFeishuOrchestrator, type FeishuOrchestratorConfig } from './feishu';
+import { FEISHU_ORCHESTRATOR_CONFIG, wireFeishuOrchestrator, type FeishuOrchestratorConfig } from './feishu';
+import { desktopFeishuAdapterPorts } from './feishu/adapter';
 import { backfillPersonalFeishuSessions } from './feishu/legacySessionBackfill';
 import { setControlProjectCatalogSource } from './shared/controlProjects';
 import { loadImProjectCatalog } from '../hook-control/projectCatalog';
@@ -223,12 +224,7 @@ function broadcastToAllWindows(channel: string, payload: unknown): void {
  *   - effortOverrides[claude-opus-4-8] = xhigh：目录 defaultEffort 是应用内默认，
  *     IM 普通会话默认需要更深推理；其它模型回落模型自己的 defaultEffort。
  */
-const FEISHU_CONFIG: FeishuOrchestratorConfig = {
-  agentKind: IM_DEFAULT_SETTINGS.agentKind,
-  defaultModel: IM_DEFAULT_SETTINGS.agents[IM_DEFAULT_SETTINGS.agentKind].model,
-  defaultPermissionMode: 'auto',
-  effortOverrides: IM_DEFAULT_EFFORT_OVERRIDES,
-};
+const FEISHU_CONFIG: FeishuOrchestratorConfig = FEISHU_ORCHESTRATOR_CONFIG;
 
 // Discord P1 DM 渠道与 Feishu 共享同一套产品默认值。
 const DISCORD_CONFIG: ImOrchestratorConfig = {
@@ -286,7 +282,7 @@ export function startImOrchestrators(): void {
   // 设置页那份个人机器人: 「谁来回复」选了伙伴时消息交给伙伴(凭证不动, 每条消息现读)。
   const personalCompanion = (channel: 'feishu' | 'discord' | 'telegram' | 'dingtalk' | 'wecom') =>
     () => readPersonalChannelChoice(channel).companionBotId;
-  wireFeishuOrchestrator(feishuIm, FEISHU_CONFIG, { companionBotId: personalCompanion('feishu') });
+  wireFeishuOrchestrator(feishuIm, FEISHU_CONFIG, { adapterPorts: desktopFeishuAdapterPorts, companionBotId: personalCompanion('feishu') });
   wireDiscordOrchestrator(discordIm, DISCORD_CONFIG, { companionBotId: personalCompanion('discord') });
   wireTelegramOrchestrator(telegramIm, TELEGRAM_CONFIG, { companionBotId: personalCompanion('telegram') });
   wireDingTalkOrchestrator(dingtalkIm, DINGTALK_CONFIG, { companionBotId: personalCompanion('dingtalk') });
@@ -339,6 +335,7 @@ export function startImOrchestrators(): void {
       if (record.channel === 'feishu') {
         const im = createBotFeishuIM(prefix);
         const orchestrator = wireFeishuOrchestrator(im, FEISHU_CONFIG, {
+          adapterPorts: desktopFeishuAdapterPorts,
           instanceKey: `feishu#${record.id}`,
           companionBotId: record.botId,
         });

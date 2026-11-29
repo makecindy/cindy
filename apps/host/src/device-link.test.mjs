@@ -377,7 +377,10 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
           telegramStatus = { ...telegramStatus, kind: 'offline' };
         },
       }),
-      listAdoptable: async () => ({ bots: [{ channel: 'telegram', identity: '@fixture_bot' }] }),
+      listAdoptable: async () => ({ bots: [
+        { channel: 'telegram', identity: '@fixture_bot' },
+        { channel: 'feishu', identity: 'fixture_lark_app', service: 'lark' },
+      ] }),
       officialStatus: () => officialTelegram,
     },
     sessionHandoff: isSelfDeviceId => createHostSessionHandoff({
@@ -609,7 +612,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.equal(reply.ok, false);
     assert.equal(reply.error.code, 'CHANNEL_NOT_ALLOWED');
   });
-  await t.test('personal Telegram advertises the desktop host-wide IM discovery operation', async () => {
+  await t.test('personal Telegram and Lark expose the desktop IM discovery operation without remote credential writes', async () => {
     const client = { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: [] };
     const manifest = await clients[2].invoke('host', { channel: REMOTE_RESOURCE_MANIFEST_CHANNEL, args: [{ client }] });
     assert.equal(manifest.ok, true, JSON.stringify(manifest));
@@ -624,7 +627,10 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.deepEqual(caps.result.result.value.ops, ['caps', 'channels.im.listAdoptable']);
     assert.equal(Object.hasOwn(caps.result.result.value, 'officialTelegram'), false);
     assert.deepEqual((await ask('channels.im.listAdoptable')).result.result, {
-      ok: true, value: { bots: [{ channel: 'telegram', identity: '@fixture_bot' }] },
+      ok: true, value: { bots: [
+        { channel: 'telegram', identity: '@fixture_bot' },
+        { channel: 'feishu', identity: 'fixture_lark_app', service: 'lark' },
+      ] },
     });
     assert.equal((await ask('channels.im.add')).result.result.code, 'INVALID_PARAMS');
   });
