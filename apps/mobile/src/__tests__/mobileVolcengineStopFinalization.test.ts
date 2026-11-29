@@ -428,4 +428,34 @@ describe('mobile Volcengine SAUC recovery prefix', () => {
       vi.useRealTimers();
     }
   });
+
+  it('keeps the replay wait after only the first sentence is confirmed', async () => {
+    vi.useFakeTimers();
+    try {
+      const { provider } = await startedProvider();
+      for (let i = 0; i < 19; i++) provider.appendAudio(pcm(1000, 3000));
+      const recovering = provider.recover();
+      await Promise.resolve();
+      const retrySocket = FakeSocket.instances[1];
+      retrySocket.open();
+      await recovering;
+      retrySocket.receive(responsePacket('你好。今天开会', [
+        { text: '你好。', definite: true, end_time: 800 },
+        { text: '今天开会', definite: false },
+      ]));
+
+      let settled = false;
+      const flushing = provider.flushAudio().then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(6_500);
+      expect(settled).toBe(false);
+      retrySocket.receive(responsePacket('你好。今天开会。', [
+        { text: '你好。', definite: true, end_time: 800 },
+        { text: '今天开会。', definite: true, end_time: 18_800 },
+      ], true));
+      await flushing;
+      expect(settled).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

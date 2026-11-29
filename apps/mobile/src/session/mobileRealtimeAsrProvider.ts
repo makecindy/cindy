@@ -1539,10 +1539,8 @@ export class MobileVolcengineSaucAsrProvider implements AsrProvider {
     } else {
       this.trimConfirmedVolcengineAudioOlderThan(Date.now() - CONFIRMED_AUDIO_RETENTION_MS);
     }
-    if (this.pendingReplayAudioMs > 0) {
-      const remainingMs = this.unconfirmedAudio.reduce((total, entry) => total + entry.durationMs, 0);
-      if (remainingMs < this.pendingReplayAudioMs) this.pendingReplayAudioMs = remainingMs;
-    }
+    // A definite prefix can clear the entire local turn even while its tail
+    // remains unconfirmed. Keep the replay wait budget until flush completes.
   }
 
   private trimConfirmedVolcengineAudioOlderThan(cutoffMs: number): void {
