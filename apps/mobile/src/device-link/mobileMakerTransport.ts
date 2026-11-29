@@ -1649,7 +1649,11 @@ export function createMobileMakerTransport({
         if (!isCurrent()) throw new Error('Message steer superseded');
         return call("maker:input:steer", [sessionId, expanded, opts]);
       },
-      stop: (sessionId, opts) => call("maker:input:stop", [sessionId, opts]),
+      stop: (sessionId, opts) => {
+        const stopRequestId = Math.floor(Math.random() * 0x1_0000_0000).toString(16).padStart(8, '0');
+        mobileDebugLog("info", "device-link", "explicit stop sent", { request: stopRequestId });
+        return call("maker:input:stop", [sessionId, { ...opts, stopRequestId }]);
+      },
       resume: (sessionId) => call("maker:input:resume", [sessionId]),
       retryImageDelivery: (sessionId, imageId) => call("maker:images:retry", [sessionId, imageId]),
       retryLastError: (sessionId) =>

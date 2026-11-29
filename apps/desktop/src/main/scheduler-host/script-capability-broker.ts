@@ -16,6 +16,7 @@ import { assertReviewSessionExternalInputAllowed } from '../reviewer/reviewSessi
 import { isManagedScheduledTarget } from './restore-target';
 import { runProviderSharingRequest, type ProviderSharingPorts } from '../mcp-integrations/providerSharingTools.js';
 import { runProviderReadRequest, type ProviderReadPorts } from '../mcp-integrations/providerReadTools.js';
+import { runSubscriptionUsageRequest, type SubscriptionUsageRemotePorts } from '../mcp-integrations/subscriptionUsageRemote.js';
 import type { ProviderGroupLocalCommand } from '../../shared/providerGroup.js';
 import type { ScriptCapabilityBroker, ScriptCapabilityCall } from './script-runner.desktop';
 // model 兜底与 runner 同源(2026-06 曾因多份拷贝不同步导致 UI 显示与实跑模型不一致)
@@ -31,6 +32,7 @@ export interface SchedulerScriptRuntime {
     captureScope(): () => void;
     deviceId(): string;
     usage: typeof import('../subscription-accounts/runtime.js').readSubscriptionUsage;
+    remoteUsage?: SubscriptionUsageRemotePorts['remote'];
     shares: ProviderSharingPorts['command'];
     group(command: ProviderGroupLocalCommand): Promise<unknown>;
     remote: ProviderReadPorts['remote'];
@@ -222,7 +224,7 @@ const SCRIPT_METHOD_CATALOG: ReadonlyArray<{
   { method: 'host.capabilities', capability: null, params: '{}', description: '自省:返回协议版本、本任务已授予的能力、可用方法目录' },
   { method: 'settings.list_provider_share_members', capability: 'settings.read', params: '{providerId?,device?}', description: '读取自己分享的成员；沿原无用量名单入口，不激活页面轮询' },
   { method: 'settings.get_provider_share_model_access', capability: 'settings.read', params: '{providerId,memberId,device?}', description: '读取分享成员的模型范围' },
-  { method: 'usage.get_subscription_usage', capability: 'usage.read', params: '{providerId?}', description: '只读执行电脑的订阅额度白名单投影；含套餐和额度窗口，不含登录邮箱、目录、账号指纹或凭证' },
+  { method: 'usage.get_subscription_usage', capability: 'usage.read', params: '{providerId?,device?}', description: '只读本机或同账号已授权电脑的订阅额度白名单投影；含套餐和额度窗口，不含登录邮箱、目录、账号指纹或凭证' },
   { method: 'usage.get_provider_usage_history', capability: 'usage.read', params: '{providerId,device?}', description: '读取本机或同账号已授权电脑的原 usage-history 与 coverageStart；缺失不是零，筛选汇总由脚本完成' },
   { method: 'usage.get_provider_group', capability: 'usage.read', params: '{providerId,device?}', description: '读取本机或同账号已授权电脑的原组状态和已知额度；自动名称沿原投影去订阅身份，缺少额度表示未知' },
   { method: 'jira.get', capability: 'jira.read', params: '{issue_key, fields?, out_file?}', description: '按 key 读单条 Jira issue(out_file = 结果落盘到工作目录的相对路径)' },
@@ -327,11 +329,20 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
           const input = subscriptionUsageInputSchema.safeParse(params);
           if (!input.success) fail('INVALID_ARGS', input.error.message);
           try {
-            const result = await settings.usage(input.data.providerId);
-            assertCurrent();
-            return result;
-          } catch {
-            const failure = projectSubscriptionUsageError();
+            return await runSubscriptionUsageRequest(
+              {
+                ...input.data,
+                device: input.data.device === settings.deviceId() ? 'local' : input.data.device,
+              },
+              {
+                local: settings.usage,
+                remote: settings.remoteUsage,
+              },
+              assertCurrent,
+              assertCurrent,
+            );
+          } catch (error) {
+            const failure = projectSubscriptionUsageError(error);
             fail(failure.code, failure.message);
           }
         }

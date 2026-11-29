@@ -193,13 +193,16 @@ export function readBoundPluginEngineAccountIds(engineKey: string): ReadonlySet<
 }
 
 /** Uninstall: the plugin's engines lose the accounts Cindy added, their settings and directories. */
-export async function forgetPluginEngineAccountsOfPlugin(ghostId: string): Promise<void> {
+export async function forgetPluginEngineAccountsOfPlugin(ghostId: string, assertCurrent?: () => void): Promise<void> {
+  assertCurrent?.();
   const prefix = `${ghostId}:`;
   await store.updateAtomic(({ value }) => {
+    assertCurrent?.();
     const engines = Object.fromEntries(Object.entries(value.engines).filter(([key]) => !key.startsWith(prefix)));
     const bindings = Object.fromEntries(Object.entries(value.bindings).filter(([key]) => !key.startsWith(prefix)));
     return Object.keys(engines).length === Object.keys(value.engines).length
       && Object.keys(bindings).length === Object.keys(value.bindings).length ? null : { engines, bindings };
   });
+  assertCurrent?.();
   await removePluginEngineAccountsOfPlugin(ghostId);
 }

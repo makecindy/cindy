@@ -163,6 +163,12 @@ describe('ErrorMessageCard', () => {
       'acp-auth-required',
       'chat.subscriptionAccountError.loginRequired',
     ],
+    // Antigravity's Google account check is not a sign-in: "sign in again" sent users the wrong way.
+    [
+      'Google account verification is required.',
+      'acp-auth-required',
+      'chat.subscriptionAccountError.verificationRequired',
+    ],
   ])('localizes persisted plugin-engine error (%s, reason=%s)', (raw, reason, expectedKey) => {
     render(createElement(ErrorMessageCard, { message: raw, reason }));
     expect(screen.getByText(expectedKey)).toBeTruthy();

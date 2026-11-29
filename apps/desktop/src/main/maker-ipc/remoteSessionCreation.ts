@@ -116,6 +116,21 @@ export function createRemoteSessionOpener(deps: {
   prepareWorktree(id: string, directory: string, baseRef?: string): Promise<
     { ok: true; path: string; baseRef?: string; staleBaseReason?: string } | Failure>;
   discardWorktree(id: string, path: string, assertOwner: () => void): Promise<unknown>;
+  /**
+   * Two-phase async worktree provisioning (optional; when provided, replaces synchronous
+   * `prepareWorktree` before DB commit so large/Multibox repos never time out Device Link).
+   */
+  preflightWorktree?: (directory: string) => Promise<{ ok: true; baseRepo: string } | Failure>;
+  beginAsyncWorktree?: (input: {
+    sessionId: string;
+    baseRepo: string;
+    workingDir: string;
+  }) => Promise<
+    | { state: 'ready'; path: string; baseRef?: string; staleBaseReason?: string }
+    | { state: 'failed'; message: string }
+    | { state: 'provisioning' }
+  >;
+  rollbackUnsentSession?: (id: string) => Promise<void>;
   broadcastCreated(id: string): void;
 }) {
   return async (
@@ -149,23 +164,36 @@ export function createRemoteSessionOpener(deps: {
       await check();
       let worktreePath: string | null = null;
       let worktreeBase: { worktreeBaseRef?: string; worktreeBaseStaleReason?: string } = {};
+      let worktreeStatus: 'provisioning' | undefined;
       let persistenceStarted = false;
+      const useAsyncWorktree = Boolean(
+        input.useWorktree && !baseRef && deps.preflightWorktree && deps.beginAsyncWorktree,
+      );
+      let asyncBaseRepo: string | undefined;
       try {
         if (input.useWorktree) {
           if (!workingDir) return { ok: false, errorCode: 'INVALID_ARGS', message: 'use_worktree requires a project or working_dir on the destination.' };
-          const tree = await deps.prepareWorktree(id, workingDir, baseRef);
-          // An unresolvable baseline fails here; it never falls back to the default branch.
-          if (!tree.ok) return baseRef === undefined ? tree
-            : { ...tree, message: `Could not create the worktree from base_ref "${baseRef}": ${tree.message}` };
-          worktreePath = tree.path;
-          worktreeBase = {
-            ...(tree.baseRef ? { worktreeBaseRef: tree.baseRef } : {}),
-            ...(tree.staleBaseReason ? { worktreeBaseStaleReason: tree.staleBaseReason } : {}),
-          };
-          workingDir = tree.path;
-          await check();
+          if (useAsyncWorktree) {
+            const preflight = await deps.preflightWorktree!(workingDir);
+            await check();
+            if (!preflight.ok) return preflight;
+            asyncBaseRepo = preflight.baseRepo;
+          } else {
+            const tree = await deps.prepareWorktree(id, workingDir, baseRef);
+            // An unresolvable baseline fails here; it never falls back to the default branch.
+            if (!tree.ok) return baseRef === undefined ? tree
+              : { ...tree, message: `Could not create the worktree from base_ref "${baseRef}": ${tree.message}` };
+            worktreePath = tree.path;
+            worktreeBase = {
+              ...(tree.baseRef ? { worktreeBaseRef: tree.baseRef } : {}),
+              ...(tree.staleBaseReason ? { worktreeBaseStaleReason: tree.staleBaseReason } : {}),
+            };
+            workingDir = tree.path;
+            await check();
+          }
         }
         const { row } = await deps.openSession({ id, assertCurrent: assertOwner,
+          ...(useAsyncWorktree ? { deferGitInit: true } : {}),
           body: {
             title: input.title,
             projectDir: project.projectDir,
@@ -185,12 +213,36 @@ export function createRemoteSessionOpener(deps: {
           await deps.openSessionCommit({ ...row, worktreePath }, assertCurrent);
         });
         assertOwner();
+        let finalWorkingDir = row.workingDir ?? '';
+        if (useAsyncWorktree && asyncBaseRepo) {
+          const outcome = await deps.beginAsyncWorktree!({
+            sessionId: id,
+            baseRepo: asyncBaseRepo,
+            workingDir: workingDir!,
+          });
+          if (outcome.state === 'failed') {
+            if (deps.rollbackUnsentSession) {
+              await deps.rollbackUnsentSession(id);
+              return { ok: false, errorCode: 'WORKTREE_UNAVAILABLE', message: outcome.message };
+            }
+            return { ok: false, errorCode: 'WORKTREE_UNAVAILABLE', message: outcome.message };
+          }
+          if (outcome.state === 'ready') {
+            worktreePath = outcome.path;
+            worktreeBase = { worktreeBaseRef: outcome.baseRef, worktreeBaseStaleReason: outcome.staleBaseReason };
+            finalWorkingDir = outcome.path;
+          } else {
+            worktreeStatus = 'provisioning';
+          }
+        }
+        assertOwner();
         deps.broadcastCreated(id);
         return { ok: true, targetSessionId: id, targetTitle: row.title ?? null,
           agentKind: execution.agentKind, model: row.model, providerId: row.providerId ?? null,
           effort: (row.effort || null) as RemoteSessionCreated['effort'], fastMode: row.fastMode ?? false,
           projectDir: project.projectDir, workspaceKind: row.workspaceKind ?? (project.projectDir === null ? 'dialogue' : 'project'),
-          workingDir: row.workingDir ?? '', worktreePath, ...worktreeBase,
+          workingDir: finalWorkingDir, worktreePath, ...worktreeBase,
+          ...(worktreeStatus ? { worktreeStatus } : {}),
           // Report where the model actually runs, as stored: a caller cannot otherwise tell a task
           // that uses this computer's provider from one bound to another computer's account.
           agentDeviceId: row.agentDeviceId ?? null };

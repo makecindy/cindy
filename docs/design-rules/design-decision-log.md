@@ -8,14 +8,16 @@
 > `DESIGN.md` 只保留「现行有效」的规范;历史决策、被推翻的方案、勘误过程按日期
 > 归档在本文件(中文)。每条记录:日期 / 决策 / 背景与被取代方案 / 现行落点
 > (DESIGN.md 章节 + token / 冻结测试)。
-> 本文件是只增不改的台账,不承载任何现行规范——**与 `DESIGN.md` 冲突时以
-> `DESIGN.md` 为准**。
+> 本文件是只增不改的台账,不承载任何现行规范——**与 `DESIGN.md` 及其专题文件、例外登记冲突时,
+> 以它们为准**(三者的关系见 [design-governance §2](./design-governance.md#2-四种真相与职责边界))。
 >
 > 范围现状:2026-07-24 建档,首批归档原 `DESIGN.md §13` 的 G1–G4 勘误全文;
 > 2026-07-25 起 `§15` CINDY 皮肤族的决策史(红色体系重构、caret 改稿、vibrancy
 > 定稿等)已随 §15 保号重构迁入本文件,`DESIGN.md §15` 只保留现行规范。
 
 ## 2026-11
+
+- **11-29 IM 机器人「谁来回复」改为「收到消息后：开新任务 / 交给伙伴」（主人裁决）**——主人反馈：交给伙伴时提示看不懂；没有伙伴时下拉只有「普通任务」一项，很诡异；交给伙伴的好处（独立记忆、电脑上接着聊）没写出来；而且内置伙伴就叫 Cindy，「Cindy 回复」和「伙伴 Cindy」会撞名。先后否掉三版：单选平铺（伙伴十几个时太长）、「Cindy 直接回复」加一行「让它成为你的伙伴」推荐按钮（同一设置两处改，仍撞名）、只换文案。看过可交互原型 r1 后定稿：仍是一行一个下拉；标题「收到消息后」，取值「开新任务」/「交给 {伙伴}」，不交给伙伴的方式不再用 Cindy 命名；下拉分「开新任务」（带一句说明）与「交给伙伴 · 记得你们聊过的事」两组，伙伴带头像和自我介绍，超过 8 位时组内顶上出搜索框；末尾「新建伙伴…」打开现有建伙伴对话框，建好直接交给它；搜索框与「新建伙伴…」在列表滚动时钉在上下两端。说明文字讲交给伙伴得到什么；官方机器人交给伙伴后进伙伴那边单独的一条记录，用另一句说明。新连上的机器人默认仍是开新任务。被取代：11-24「谁来回复：Cindy 或一位伙伴」的命名与下拉内容。现行落点：`ImReplyTargetField.tsx`、`pnpm ui:check --page im-bot-pages --case picker-*`。
 
 - **11-28 DESIGN.md 正文只写 Token 名，历史说明移入本文件（主人裁决，DESIGN.md 瘦身 4a）**——主人裁决：DESIGN.md 正文写角色和 Token 名，不再写具体色值；Classic 的值只留在 §10 生成表，CINDY 的值只留在 §15.16（§15.1 表仍保留 CINDY 色值记录）。§10 生成表的表头由「Default Light / Default Dark」改为「Classic Light / Classic Dark」，避免被误读成新用户默认皮肤。§9 删去颜色速查，Iteration Guide 改为指向原章节。§15.13 的手机色值一节并入手机设计指南 §2，DESIGN.md 原位置留指针。同时修正几处措辞矛盾：§6 的层次改为「靠字号」，与 §3、§7 一致；§6 阴影清单补上 `--shadow-soft-panel` 与 `--shadow-chip-raised`。正文里的历史说明逐字移入本文件，见文末「2026-11-28 · DESIGN.md 瘦身 4a」。
 
@@ -1432,3 +1434,71 @@ DESIGN.md 瘦身 4a 把下列历史说明从正文移到这里，原文逐字保
   > | `textPlaceholder`     | `#858581`                | `#757575`             | Input placeholder only (≈3.5:1) |
 
 现行规则见 `DESIGN.md` §2、§3、§4 Dialog & Modal、§15.1、§15.2，以及手机设计指南 §2。
+
+## 2026-11-29 · DESIGN.md 瘦身 4b：功能规格搬到专题文件时移出的来源说明
+
+下列括号里的来源与日期说明，在功能规格从 DESIGN.md 搬到专题文件时从正文移出，原文逐字记在这里。规则本身没有改，现行规则以各专题文件为准。
+
+- **15.15 Create-Page Content Position + Titlebar Hover Discipline**（现在在 [new-task-home.md](./new-task-home.md)）：`(registered 2026-11-11, maintainer ruling E-14)`
+- **Filter reminder inside display settings**（现在在 [task-sidebar.md](./task-sidebar.md)）：`(owner decision)`
+- **Desktop and Mobile task creator filters**（现在在 [task-sidebar.md](./task-sidebar.md)）：`(owner decision)`；`(2026-11-08)`
+- **Device access pills**（现在在 [settings-pages.md](./settings-pages.md)）：`(owner decision 2026-11-25)`；`(owner correction 2026-11-27)`
+- **Teammate model settings**（现在在 [settings-pages.md](./settings-pages.md)）：`(2026-11-09)`
+- **Get-started guide**（现在在 [first-run-guide.md](./first-run-guide.md)）：`(2026-11-11)`
+- **Desktop chat and operation authorization**（现在在 [chat-surfaces.md](./chat-surfaces.md)）：`(#13171)`；`(registered 2026-10-16, #6199)`
+- **Desktop group progress strip**（现在在 [chat-surfaces.md](./chat-surfaces.md)）：`(2026-10-31)`
+- **流式正文与可组合组件**（现在在 [chat-surfaces.md](./chat-surfaces.md)）：`（2026-10-29）`；`（2026-11-01）`
+- **Remote connection V2 topology**（现在在 [remote-connection-v2.md](./remote-connection-v2.md)）：`(owner request)`；`(owner request 2026-11-19)`；`(owner decision 2026-11-12)` ×2
+
+## 2026-11-29 · Worker 创建弹窗：确认现行布局，规格补齐（主人裁决，DESIGN.md 瘦身 4b）
+
+主人对照现在的弹窗截图（浅色、深色各 17 个状态）确认了现行布局，去掉「layout pending sign-off」。规格一节搬到 [collaboration-worker.md](./collaboration-worker.md)，并补上截图核对时发现规格没写的部分：工具栏的语音输入按钮、模型面板里的智能路由与插件引擎、「上次选择的模型或来源不可用」与没有可用模型的提示、旧版本远程电脑的 Agent 切换与 Fast 开关、远程不支持 Worker 权限档时的提示、远程读不到角色清单时不能移除角色、新任务草稿省略项目字段与内置起手句、「更多设置」里的项目与运行设备细节、Agent 在另一台电脑时的供应商标识。选了插件引擎时权限菜单取引擎档位与 Worker 档位的交集，主人确认这是预期。同时按 #13716 写入关闭按钮改用共享图标按钮并带提示、Esc 先收起提示，以及含设备名的标签不转大写。
+
+搬动时从正文移出的来源说明：标题 `(owner-requested simplification, 2026-11-10; layout pending sign-off)`；Roles `owner request, 2026-11-10:`；Remove role `(owner decisions, 2026-11-10)`、`(owner request)`；First task `(owner decision, 2026-11-10)`；Mobile `(owner request, 2026-11-10)`。
+
+## 2026-11-29 · DESIGN.md 瘦身 4c：段落级功能规格搬到专题文件时移出的来源说明
+
+下列括号里的来源与日期说明，在夹在例外登记里的功能规格段落搬到专题文件时从正文移出，原文逐字记在这里。规则本身没有改。
+
+- **§2 Remote connection V2 状态色**（现在在 [remote-connection-v2.md](./remote-connection-v2.md)）：`(owner request 2026-11-18)`
+- **§2 Gradient：Windows 托盘额度卡**（现在在 [macos-menu-bar-quota.md](./macos-menu-bar-quota.md)）：`(owner decision, 2026-11-18, PR #11277)`
+- **§14.4 macOS 菜单栏额度填充动效**（现在在 [macos-menu-bar-quota.md](./macos-menu-bar-quota.md)）：`(owner request, 2026-10-16)`；`(registered 2026-11-11, maintainer ruling D-16)`；`(owner request, 2026-11-19)`
+- **§14.4 开始引导入场动效**（现在在 [first-run-guide.md](./first-run-guide.md)）：`(2026-11-11)`
+- **§14.4 Composer 通话 / 发送 / 停止动效**（现在在 [composer.md](./composer.md)）：`(owner-approved prototype, 2026-10-22)`；`(owner correction, 2026-10-29)`
+
+## 2026-11-29 · DESIGN.md 瘦身 4c：颜色登记搬出时移出的来源说明
+
+下列括号里的来源与日期说明，在颜色例外从 DESIGN.md 搬到登记文件时从正文移出，原文逐字记在这里。规则本身没有改。
+
+- **§2 Semantic & Accent：窄范围颜色例外**（现在在 [exceptions/color.md](./exceptions/color.md)）：`(owner decision 2026-10-31)` ×2；`(user decision 2026-11-11)`；`(2026-10-23)`；`(2026-09-20, refined 2026-09-21)`；`(finalized 2026-07-17)`；`(A-15)`；`(owner-approved 2026-09-08, extended 2026-09-09)`；`(owner approved the prototype)`；`(registered 2026-08-17)` ×2；`(registered 2026-10-30)`；`(registered 2026-10-26, owner-approved)`；`(registered 2026-11-20, maintainer ruling)`；`(2026-11-11)` ×2
+- **Semantic Exemption Colors (theme-invariant)**（现在在 [exceptions/color.md](./exceptions/color.md)）：`(2026-08-17)` ×3；`(finalized 2026-07-17)` ×4；`(registered 2026-11-11, A-14)`；`(2026-07-27)`；`(2026-09-29)`；`(2026-10-28)`；`(2026-09-08)`；`(2026-11-13)`；`(2026-08-06)`；`(user-approved 2026-11-09)`；`(user request, 2026-11-14)`
+- **15.4 Cross-Theme Exemptions (not covered by CINDY overrides)**（现在在 [exceptions/color.md](./exceptions/color.md)）：`(2026-07-17)`
+
+## 2026-11-29 · DESIGN.md 瘦身 4c：间距与内容形状例外搬出时移出的来源说明
+
+下列括号里的来源与日期说明，在间距与内容形状例外从 DESIGN.md 搬到登记文件时从正文移出，原文逐字记在这里。规则本身没有改。
+
+- **§5 Spacing System：间距例外与保留债务**（现在在 [exceptions/layout.md](./exceptions/layout.md)）：`(owner decision 2026-11-22)`
+- **§5 Content and unresolved shapes：已登记的内容形状**（现在在 [exceptions/layout.md](./exceptions/layout.md)）：`(owner decision 2026-11-22)` ×2；`(owner decision 2026-11-23)` ×2；`(owner decision 2026-11-25)` ×2
+
+## 2026-11-29 · DESIGN.md 瘦身 4c：动效与品牌界面例外搬出时移出的来源说明
+
+下列括号里的来源与日期说明，在动效与品牌界面例外从 DESIGN.md 搬到登记文件时从正文移出，原文逐字记在这里。规则本身没有改。
+
+- **§14.4 Motion tokens：已登记的循环动效**（现在在 [exceptions/motion.md](./exceptions/motion.md)）：`(maintainer rulings D-05 / D-06 / D-07, 2026-11-11)`；`(owner-approved 2026-11-18)`；`(D-06)` ×3
+- **Other sanctioned motion classes**（现在在 [exceptions/motion.md](./exceptions/motion.md)）：`(approved 2026-07-23)`；`(updated by user decision, 2026-09-12)`；`(user-approved 2026-11-09)`；`(approved 2026-07-29)`；`(2026-11-16)`；`(approved 2026-08-10)`；`(approved 2026-10-16)`；`(maintainer ruling D-11, 2026-11-11)`
+- **15.7 Brand Assets (icon + logo)**（现在在 [exceptions/brand-surfaces.md](./exceptions/brand-surfaces.md)）：`(registered 2026-11-11, maintainer ruling D-07)`；`(owner-requested 2026-11-11)`；`(approved 2026-07-25)`；`(owner-requested 2026-11-16)` ×2；`(owner-approved 2026-11-19)`；`(approved 2026-07-29)`；`(approved 2026-08-04)`
+
+## 2026-11-29 · 设计文档整理：重复规则只留一处，额度颜色 30% 边界按代码改正（主人确认范围）
+
+DESIGN.md 瘦身 4b/4c 审查时列出的 main 原有重复与过时指向，这次按「全局规则 → DESIGN.md、单功能 → 专题、窄例外 → exceptions/」各留一处正本，别处改成一句话加链接。合并前逐条对照了代码，取值都一致；唯一改了说法的是下面第一条。
+
+- **额度颜色在「剩 30%」时的判法**：手机设计指南 §1 与 §2 色表写「剩余 ≥30% 用 textSecondary」「不足 30%」，产品规则 `model-selector-unified.md` 写「低于 30%」，都把正好剩 30% 判为中性；代码 `@cindy/maker-shared/quota-level` 判为黄（剩 ≤30% 黄、≤10% 红），Desktop 与 Mobile 都调用它。按代码改正：阈值只在 [exceptions/color.md](./exceptions/color.md)「Quota colors, one rule everywhere」写一份，手机指南、产品规则、`macos-menu-bar-quota.md` 和颜色登记里的 Mobile 额度条改为指向它。
+- **规则真相的范围**：`design-governance.md` 开头与 §2 原来只写「以 DESIGN.md 为准」。现在写明 DESIGN.md、专题文件与例外登记效力相同、按范围分工；同一参数只写一处，两处取值不同视为登记错误，先对照代码和本日志，定不了交负责人裁决。
+- **各组正本**：Toast 四色、伙伴未读、资源用量进程色的取值在 exceptions/color.md 语义豁免表；用量历史类别色在同文件窄例外段；Desktop 伙伴与群列表状态在 [desktop-bot-list-status.md](./desktop-bot-list-status.md)；`--login-error-fg` 的值在 login-flow.md 生成表；BrandLoadingMark 的出现时机与禁用范围在 exceptions/motion.md；二维码不加品牌边在 exceptions/brand-surfaces.md；远程连接流动虚线在 exceptions/motion.md；GuideCover 字号与卡片尺寸在 first-run-guide.md「Cover page」；供应商折叠区在 provider-settings-ui.md；用量图表放大在 usage-history-charts.md。
+- **合并时从正文移出的来源说明**（原文逐字）：
+  - DESIGN.md §2 Gradient System「Session-loading wordmark sheen — narrow functional exception」：`(Desktop approved 2026-08-10)`
+  - exceptions/brand-surfaces.md「Sanctioned brand surface — session-switch deferred-loading overlay」：`(Desktop approved 2026-08-10)`
+  - DESIGN.md §5「Registered interaction emphasis — Usage History charts」：`(owner-approved 2026-09-08)`；`(maintainer ruling D-08, 2026-11-11)`
+  - exceptions/motion.md「Retired: mobile-download QR brand edge」：`at the user's request`
+- **没有动的**：`DESIGN.md` 里「Thinking / Warning Orange」那条超长行（其中也有「Desktop 显示设置不再亮提醒点」与颜色登记的重复），等 #12825 合入后再处理。

@@ -180,9 +180,11 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
       // 智能路由接替优先于静态伙伴链：当伙伴配置了智能路由或在对话中间切入了智能路由，先按智能路由实时配额与策略接替，
       // 只有整个智能路由耗尽后才回落到伙伴兜底模型(2026-11-27 全面接替；含插件引擎任务)。
       const group = groupRecovery
-        ? await readModelGroupFallbackCandidate?.(sessionId, profiles.effective, profiles.control.visitedRoutes, groupRecovery, profiles.control.generation)
+        ? await readModelGroupFallbackCandidate?.(sessionId, profiles.effective,
+          groupRecovery.manual ? [] : profiles.control.visitedRoutes, groupRecovery, profiles.control.generation)
         : null;
       if (!isCurrent()) return { session: null, outcome: 'superseded' };
+      if (groupRecovery?.manualOffer && !group?.candidate) return { session: null, outcome: 'exhausted' };
       if (group?.candidate) {
         candidate = group.candidate;
       } else if (groupRecovery && !botFallback.isBot) {
@@ -266,6 +268,8 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
       const advanceConfiguredRoute = async (
         failed: FallbackRouteProfile,
       ): Promise<boolean> => {
+        // A banner click approves one named source. Never silently advance to another source on failure.
+        if (groupRecovery?.manualOffer) return false;
         if (!await recordFailedCandidate(failed) || !isCurrent()) return false;
         if (group && groupRecovery) {
           const latestControl = currentForFallback.agentKind === 'acp'

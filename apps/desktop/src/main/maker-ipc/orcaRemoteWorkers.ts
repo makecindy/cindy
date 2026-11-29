@@ -51,6 +51,7 @@ import {
 } from './orcaWorkerCreationService.js';
 import {
   createOrcaRemoteWorkerRuntime,
+  type OrcaRemoteWorkerRuntimeDeps,
   type OrcaRemoteWorkerRuntime,
   type RemoteWorkerTurnEnd,
 } from './orcaRemoteWorkerRuntime.js';
@@ -73,6 +74,7 @@ export interface OrcaRemoteWorkersDeps {
   listDevices(): Promise<{ devices: DeviceLinkDeviceView[] }>;
   /** 事件回调需要的团队服务；创建顺序上晚于本模块，按需取。 */
   getTeamService(): OrcaTeamService | null;
+  notifyBlockedInput: OrcaRemoteWorkerRuntimeDeps['notifyBlockedInput'];
   broadcastOrcaWorkerChanged(leadSessionId: string): void;
   readLeadTitle(leadSessionId: string): Promise<string>;
   log: {
@@ -174,6 +176,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     deviceName: nameOf,
     saveReport: saveWorkerRemoteReport,
     isOwnerCurrent: ownerCurrent,
+    notifyBlockedInput: deps.notifyBlockedInput,
     onTurnStarted: async (proxySessionId) => {
       await deps.getTeamService()?.handleWorkerTurnStarted(proxySessionId);
     },
@@ -431,9 +434,13 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
           message: `${name} 当前不可达，Worker 没有创建。`,
         };
       }
-      if (input.agentDeviceId !== undefined && supported.agentDevice !== true) {
+      const nonLocalAgent = input.agentDeviceId && input.agentDeviceId !== input.deviceId && input.agentDeviceId !== 'local';
+      if (nonLocalAgent && supported.agentDevice !== true) {
         return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
           message: `${name} 需要更新后才能为跨设备 Worker 选择 Agent 所在电脑。` };
+      }
+      if (input.agent === 'acp' && supported.pluginEngines !== true) {
+        return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Update the Worker execution computer to use plugin engines. No Worker was created.' };
       }
       if (input.modelGroup && supported.modelGroup !== true) {
         return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
@@ -453,7 +460,8 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
             ...(input.model ? { model: input.model } : {}),
             ...(input.modelGroup ? { modelGroup: input.modelGroup } : {}),
             ...(input.providerId ? { providerId: input.providerId } : {}),
-            ...(input.agentDeviceId !== undefined ? { agentDeviceId: input.agentDeviceId } : {}),
+            ...(input.agentDeviceId !== undefined && supported.agentDevice === true
+              ? { agentDeviceId: nonLocalAgent ? input.agentDeviceId : null } : {}),
             ...(input.effort ? { effort: input.effort } : {}),
             ...(input.fast !== undefined ? { fastMode: input.fast } : {}),
             permissionMode: input.permissionMode,
@@ -474,6 +482,10 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
             openArgs,
           )) as DeviceOpenResult;
         } catch (err) {
+          if (codeOf(err) === 'DELIVERY_UNKNOWN') {
+            uncertainOpen = true;
+            throw err;
+          }
           if (codeOf(err) !== 'INVOKE_TIMEOUT' && (err as { inFlight?: boolean }).inFlight !== true)
             throw err;
           uncertainOpen = true;
@@ -532,16 +544,20 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
           return agentFailure;
         }
         deps.log.warn('orca remote worker: open failed', { deviceId: input.deviceId, code });
+        if (uncertainOpen) {
+          return {
+            ok: false,
+            errorCode: code === 'DELIVERY_UNKNOWN' ? code : 'INTERNAL',
+            message: `无法确认 ${name} 上的创建结果，尚未派活。连接恢复后会核对并解除未关联任务的协同标记。`,
+          };
+        }
         return {
           ok: false,
           errorCode:
-            !uncertainOpen &&
             (code === 'INVOKE_TIMEOUT' || code === 'DEVICE_OFFLINE' || code === 'LINK_NOT_OPEN')
               ? 'REMOTE_AGENT_DEVICE_UNREACHABLE'
               : 'INTERNAL',
-          message: uncertainOpen
-            ? `无法确认 ${name} 上的创建结果，尚未派活。连接恢复后会核对并解除未关联任务的协同标记。`
-            : `在 ${name} 上创建 Worker 失败：${err instanceof Error ? err.message : String(err)}`,
+          message: `在 ${name} 上创建 Worker 失败：${err instanceof Error ? err.message : String(err)}`,
         };
       } finally {
         if (!opened) opening.delete(remoteSessionId);

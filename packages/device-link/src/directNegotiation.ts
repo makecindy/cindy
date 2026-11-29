@@ -9,10 +9,13 @@ export const DIRECT_LINK_CAPABILITY = 'direct-link-v1';
 export const PROVIDER_SHARE_DIRECT_CAPABILITY = 'provider-share-direct-v1';
 export const DIRECT_LINK_SIGNAL = 'device-link:direct-signal';
 export const DIRECT_LINK_TIMEOUT_MS = 15_000;
-/** Keep the one-minute ceiling: a receiver network change cannot wake an older
- * initiator through the existing signal protocol. Local changes still reset backoff. */
+/** Initial exponential ceiling (5s -> 10s -> 20s -> 40s -> 60s) for transient failures. */
 export const DIRECT_LINK_RETRY_BASE_MS = 5_000;
 export const DIRECT_LINK_RETRY_MAX_MS = 60_000;
+/** Sustained failure ceiling (e.g. cellular symmetric NAT): back off up to 10 minutes
+ * while preserving immediate reset on local network transitions. */
+export const DIRECT_LINK_RETRY_EXTENDED_MAX_MS = 600_000;
+export const DIRECT_LINK_EXTENDED_BACKOFF_AFTER = 5;
 export const DIRECT_LINK_MAX_SDP = 128 * 1024;
 
 export type DirectRuntimeCloseReason = 'channel-closed' | 'network-failed' | 'runtime-timeout' | 'runtime-failed' | 'runtime-unavailable';
@@ -359,7 +362,11 @@ export class DirectLinkNegotiator {
       || this.deps.identity()! >= (this.deps.peerDeviceId ? this.deps.peerDeviceId(peerId) ?? '' : peerId)) {
       this.forget(peerId); return;
     }
-    const backoff = Math.min(DIRECT_LINK_RETRY_MAX_MS, DIRECT_LINK_RETRY_BASE_MS * 2 ** Math.min(peer.failures++, 4));
+    const attemptIndex = peer.failures++;
+    const ceiling = attemptIndex >= DIRECT_LINK_EXTENDED_BACKOFF_AFTER
+      ? DIRECT_LINK_RETRY_EXTENDED_MAX_MS
+      : DIRECT_LINK_RETRY_MAX_MS;
+    const backoff = Math.min(ceiling, DIRECT_LINK_RETRY_BASE_MS * 2 ** Math.min(attemptIndex, 7));
     // Spread simultaneous peer failures even at the cap, without exceeding the retry ceiling.
     const delay = Math.floor(backoff * (0.8 + Math.random() * 0.2));
     peer.retry = setTimeout(() => {

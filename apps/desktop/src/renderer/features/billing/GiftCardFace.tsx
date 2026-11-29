@@ -15,7 +15,7 @@ import leapFace from '@/assets/gift-cards/leap.webp';
 import { cn } from '@/lib/utils';
 
 /**
- * 礼品卡卡面（DESIGN.md §15.7 登记的品牌露出面）。
+ * 礼品卡卡面（docs/design-rules/exceptions/brand-surfaces.md 登记的品牌露出面）。
  *
  * 卡面 = 不含金额的底图 + 印在上面的金额。底图与金额印法由服务端随卡下发（`face`），
  * 新卡面不用发版就能显示；品牌红、形象、金额的颜色都属于卡面图稿，本组件不写任何颜色。

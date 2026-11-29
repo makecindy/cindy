@@ -452,6 +452,23 @@ describe('SubscriptionAccountsSection usage', () => {
     if (status === 'unavailable') expect(command.mock.calls.every(([request]) => request.action === 'read')).toBe(true);
   });
 
+  // Unit, #13769: a settings change during a slow retry must still reach the account row.
+  it('refreshes the latest account view after changes arrive during a retry', async () => {
+    const command = vi.mocked(window.electronAPI.subscriptionAccounts.command);
+    const unavailable = { ...view, accounts: [{ ...view.accounts[0], status: 'unavailable' as const }] };
+    command.mockResolvedValueOnce(unavailable);
+    render(<SubscriptionAccountsSection providerId="anthropic" />);
+    let finish!: (value: SubscriptionPoolView) => void;
+    command.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    fireEvent.click(await screen.findByRole('button', { name: 'commonUi.retry' }));
+    command.mockResolvedValue({ ...view, accounts: [{ ...view.accounts[0], identity: 'updated@example.test' }] });
+    const changed = vi.mocked(window.electronAPI.subscriptionAccounts.onChanged).mock.calls[0][0];
+    act(() => { changed({ providerId: 'anthropic' }); changed({ providerId: 'anthropic' }); });
+    await act(async () => { finish(view); });
+    expect(await screen.findAllByText('updated@example.test')).not.toHaveLength(0);
+    expect(command).toHaveBeenCalledTimes(3);
+  });
+
   // Regression: a connected account's menu offered plain "Sign in", reading as if it were signed out.
   it.each([
     ['ready', 'subscriptionAccounts.loginAgain'],
@@ -576,6 +593,18 @@ describe('SubscriptionAccountsSection for plugin engines', () => {
     }],
   });
 
+  it('requests a status probe for the plugin account whose Retry button was clicked', async () => {
+    const view = pluginView([]);
+    view.accounts[0].status = 'unavailable';
+    const command = vi.fn(async () => view);
+    (window.electronAPI.subscriptionAccounts as { command: unknown }).command = command;
+    render(<SubscriptionAccountsSection providerId={providerId} />);
+    const row = await screen.findByTestId('subscription-account');
+    expect(command).toHaveBeenCalledWith({ action: 'read', providerId });
+    fireEvent.click(within(row).getByRole('button', { name: 'commonUi.retry' }));
+    await waitFor(() => expect(command).toHaveBeenCalledWith({ action: 'read', providerId, retryStatus: 'default' }));
+  });
+
   it('shows the identity, plan and usage the plugin reports, and adds an account with its sign-in method', async () => {
     const command = vi.fn(async () => pluginView([{ id: 'zai', label: 'Z.ai', kind: 'browser' }]));
     (window.electronAPI.subscriptionAccounts as { command: unknown }).command = command;
@@ -588,6 +617,55 @@ describe('SubscriptionAccountsSection for plugin engines', () => {
     await waitFor(() => expect(command).toHaveBeenCalledWith(expect.objectContaining({
       action: 'add', providerId, methodId: 'zai',
     })));
+  });
+
+  // 2026-11-29: a plugin login signed in as someone else showed that other account as the row's name,
+  // and 「重新登录」 repeated the same mismatch message. Minimal input: an account-mismatch row with
+  // the account currently signed in, whose re-login is refused as signed in elsewhere.
+  it('names the expected account beside the signed-in one and explains a sign-in that cannot switch', async () => {
+    const error = vi.spyOn(toast, 'error').mockImplementation(() => '');
+    const mismatch = pluginView([{ id: 'zai', label: 'Z.ai', kind: 'browser' }]);
+    mismatch.accounts[0] = { ...mismatch.accounts[0], status: 'signed-out', authIssue: 'account-mismatch', signedInIdentity: 'other@z.ai' };
+    (window.electronAPI.subscriptionAccounts as { command: unknown }).command = vi.fn(async (request: { action: string }) => {
+      if (request.action === 'login') throw new Error('[SUBSCRIPTION_ACCOUNT_SIGNED_IN_ELSEWHERE] Sign out first');
+      return mismatch;
+    });
+    render(<SubscriptionAccountsSection providerId={providerId} />);
+    const row = await screen.findByTestId('subscription-account');
+    expect(within(row).getByText('me@z.ai')).toBeTruthy();
+    expect(within(row).getByText('subscriptionAccounts.loginSignedInAs')).toBeTruthy();
+    fireEvent.click(within(row).getByRole('button', { name: 'Sign in again to me@z.ai' }));
+    await waitFor(() => expect(error).toHaveBeenCalledWith('subscriptionAccounts.loginSignedInElsewhere'));
+  });
+
+  // 2026-11-29: a Google account Google wants verified showed no quota and no reason. Observable: the
+  // row names the step, opens the page on click, and checks the account again on return.
+  it('names the verification step, opens its page and checks the account again on return', async () => {
+    const intervals = vi.spyOn(window, 'setInterval');
+    const page = 'https://accounts.google.com/v3/signin/continue?plt=example';
+    const base = pluginView([{ id: 'google', label: 'Google', kind: 'browser' }]);
+    const waiting: SubscriptionPoolView = { ...base, accounts: [{
+      ...base.accounts[0]!, id: 'acct-new', identity: 'new@example.test', plan: undefined, usage: undefined,
+      status: 'unavailable', authIssue: 'verification-required', verificationUrl: page,
+    }] };
+    const command = vi.fn(async () => waiting);
+    (window.electronAPI.subscriptionAccounts as { command: unknown }).command = command;
+    const openExternal = vi.fn(async () => ({ success: true }));
+    (window.electronAPI as { openExternal: unknown }).openExternal = openExternal;
+    render(<SubscriptionAccountsSection providerId={providerId} />);
+    const row = await screen.findByTestId('subscription-account');
+    expect(within(row).getByText('subscriptionAccounts.verificationRequiredStatus')).toBeTruthy();
+    expect(within(row).queryByRole('button', { name: 'commonUi.retry' })).toBeNull();
+    fireEvent.click(within(row).getByRole('button', { name: 'subscriptionAccounts.verifyAccountAria' }));
+    expect(openExternal).toHaveBeenCalledWith(page);
+    const periodicRefresh = intervals.mock.calls.find(([, ms]) => ms === 60_000)?.[0];
+    expect(periodicRefresh).toBeTypeOf('function');
+    await act(async () => { (periodicRefresh as () => void)(); });
+    await waitFor(() => expect(command).toHaveBeenCalledTimes(2));
+    expect(command).not.toHaveBeenCalledWith({ action: 'read', providerId, retryStatus: 'acct-new' });
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    await waitFor(() => expect(command).toHaveBeenCalledWith({ action: 'read', providerId, retryStatus: 'acct-new' }));
+    intervals.mockRestore();
   });
 
   it('offers neither adding nor account settings when the plugin only reports its one login', async () => {
