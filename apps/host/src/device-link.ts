@@ -1,5 +1,5 @@
 import { COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_FLUSH_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL,
-  COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION, companionCloudReceiveVersion, REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/device-link';
+  COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION, companionCloudReceiveVersion } from '@cindy/device-link';
 import { registerCompanionCloudControl, type CompanionCloudControl } from '../../desktop/src/main/companion-cloud/control.js';
 import type { HostOrca } from './agent/orca.js';
 import { getControllersForTopic } from '../../desktop/src/main/device-link/subscriptions.js';

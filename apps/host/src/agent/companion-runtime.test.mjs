@@ -17,6 +17,7 @@ import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { setCurrentDbClient, clearCurrentDbClient, getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.ts';
 import { botProfileDir } from '../../../desktop/src/main/maker-ipc/botProfileFolder.ts';
+import { disposeBotSkillRuntimeCache } from '../../../desktop/src/main/maker-ipc/botSkillRuntimeCache.ts';
 import { setSessionOpeningModelAdmission } from '../../../desktop/src/main/localDb/sessionOpening.ts';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { configureHostOwner } from './claude-auth.mjs';
@@ -360,7 +361,13 @@ test('starts a handed-over companion with its canonical task and fences a move o
         clearCurrentDbClient(db);
         commitVolatileAppSession('signed-out', null, true);
         await db.dispose();
+        // The startup fixture uses the real Skill cache. Windows keeps its
+        // native directory watches alive when the profile is removed first.
+        const closedWatchers = await disposeBotSkillRuntimeCache();
         await rm(home, { recursive: true, force: true });
+        if (sent.length > 0) {
+          assert.ok(closedWatchers > 0, 'teardown awaited the real startup directory watchers');
+        }
       }
     }
   });

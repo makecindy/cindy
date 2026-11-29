@@ -37,6 +37,7 @@ import { createHostDeviceLink } from './device-link.js';
 import { createHostCompanionEntry } from './agent/companion-entry.js';
 import { createHostCompanionAssembly, createHostCompanionUserInput, createHostSessionReader, holdHostCompanionProfile } from './agent/companion-assembly.js';
 import { createHostCompanionStart } from './agent/companion-start.js';
+import { disposeBotSkillRuntimeCache } from '../../desktop/src/main/maker-ipc/botSkillRuntimeCache.js';
 import { createHostCompanionProjectNamer } from './agent/companion-local.js';
 import { createCompanionProjectIo } from '../../desktop/src/main/companion-cloud/projectHostCore.js';
 import { prepareBotProjectWorkspace } from '../../desktop/src/main/maker-ipc/botProjectMode.js';
@@ -2617,6 +2618,7 @@ async function disposeOwnerRuntime(): Promise<void> {
     // The usage writes started for this owner finish in its database, and no new one starts
     // (agent/usage-recording.ts drain; the desktop flushes the Pi writes there, bootstrap-electron.ts :2639).
     await attempt(() => usageRecording.drain());
+    await attempt(disposeBotSkillRuntimeCache);
     await attempt(() => closeStorage?.());
   } finally {
     platformTools = null;
