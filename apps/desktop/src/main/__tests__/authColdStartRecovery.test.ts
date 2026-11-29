@@ -10,6 +10,7 @@ import {
   retryAfterDeadline,
   serializeAuthSessionRecord,
 } from '@cindy/auth-client';
+import { cloudGuestFailureReason } from '@cindy/auth-client/linux-cloud';
 import {
   isDefinitiveRefreshFailure,
   isForeignDeviceRefreshFailure,
@@ -105,6 +106,7 @@ let authRefreshOverride = null, delegatedAuthState = null;
 const refreshBackoff = new AuthRefreshBackoff();
 const uncertainResourceRefreshTokens = new Map();
 const pendingResourcePassportRecoveries = new Map();
+const unsavedSameAccountRotations = new Map();
 const passportAccountRefreshFlights = new Map();
 const pendingPassportAccountRotations = new Map();
 let passiveLocalSignOut = false;
@@ -213,7 +215,8 @@ function setup(random = 0) {
     desktopAuthFetch: vi.fn(),
     readCloudGuest: vi.fn<() => Promise<object | null>>(async () => null),
     cloudGuestSaved: vi.fn(async () => false),
-    cloudGuestAuthorization: vi.fn<() => Promise<{ code: string; verifier: string }>>(),
+    cloudGuestAuthorization: vi.fn<(...args: unknown[]) => Promise<{ code: string; verifier: string }>>(),
+    cloudGuestFailureReason,
     isAtomicPersistedSecretAbsent: () => true,
     writeAtomicSafe: () => true,
     confirmCloudGuestWhenOnline: vi.fn<(base: () => string, token: () => string | null, transport: typeof fetch) => void>(),
@@ -342,9 +345,14 @@ describe('saved login recovery after startup network failure', () => {
     await expect(startup).resolves.toMatchObject({ isAuthenticated: false });
     expect(h.deps.cloudGuestAuthorization).toHaveBeenCalledExactlyOnceWith(
       { requestId: 'pilot-order' }, 'test-device', 'https://auth.example.invalid', expect.any(Object), h.deps.desktopAuthFetch,
+      { persistent: true, stopped: expect.any(Function), onRetrying: expect.any(Function) },
     );
     expect(onColdStartPending).toHaveBeenCalledTimes(1);
+    // The guest keeps retrying past the first-boot window only while nothing has replaced this sign-in.
+    const { stopped } = h.deps.cloudGuestAuthorization.mock.calls[0][5] as { stopped: () => boolean };
+    expect(stopped()).toBe(false);
     h.cancelRecovery();
+    expect(stopped()).toBe(true);
     grant({ code: 'test-code', verifier: 'test-verifier' });
     await expect(onColdStartPending.mock.calls[0][0]).resolves.toMatchObject({ isAuthenticated: false });
   });
@@ -1786,4 +1794,101 @@ describe('active Passport recovery after an uncertain Resource rotation', () => 
       expect(h.deps.expireRuntimeAuth).toHaveBeenCalled();
     },
   );
+});
+
+// Test value (unit): the production refresh() and initialize() entries rotate one saved
+// session at startup. 2026-11-28 cloud desktop incident (auto-update to 0.1.149): a startup
+// caller's runtime refresh and cold-start initialize() both sent the same refresh token; the
+// server's 12h grace replay rotated the first replacement away, cold start discarded its own
+// (live) rotation, retried the dead replacement and cleared the whole login. Existing cold-start
+// tests never ran a runtime refresh concurrently with initialize(). Minimal input: a runtime
+// refresh in flight when initialize() starts, against a server with grace-replay rotation.
+describe('startup refresh callers sharing one saved session', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
+
+  function rotatingServer(h: ReturnType<typeof setup>) {
+    // Mirrors auth-server refresh(): the consumed generation may be replayed once within the
+    // grace window, which rotates again and deletes the replacement issued the first time.
+    let live = 'test-refresh';
+    let previous: string | null = null;
+    let issued = 0;
+    const rotate = (token: unknown): string | null => {
+      if (token !== live && token !== previous) return null;
+      const next = `test-rotated-${++issued}`;
+      previous = token === live ? live : null;
+      live = next;
+      return next;
+    };
+    h.request.mockImplementation((token: unknown) => {
+      const next = rotate(token);
+      const result = next
+        ? { ...h.ok, data: { ...h.ok.data, refreshToken: next } }
+        : { ok: false, status: 401, data: { error: { code: 'INVALID_REFRESH_TOKEN' } } };
+      return new Promise((resolve) => setTimeout(() => resolve(result), 50));
+    });
+    h.deps.readActiveVaultRefreshCandidate.mockImplementation(() => {
+      const key = h.vault.activeAccountKey;
+      const resource = key ? h.vault.resources[key] : undefined;
+      return key && resource ? { accountKey: key, realm: resource.realm, refreshToken: resource.refreshToken } : null;
+    });
+    return { live: () => live, rotate };
+  }
+
+  it('cold start waits for an in-flight runtime refresh instead of replaying its token', async () => {
+    const h = setup();
+    const server = rotatingServer(h);
+    const runtime = h.runtimeRefresh();
+    const startup = h.start();
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(runtime).resolves.toBe(true);
+    await expect(startup).resolves.toMatchObject({ isAuthenticated: true, user: { id: 'original' } });
+    expect(h.state()).toMatchObject({ isAuthenticated: true });
+    expect(h.request).toHaveBeenCalledTimes(1);
+    expect(h.saved.session.refreshToken).toBe(server.live());
+    expect(h.vault.resources[ORIGINAL_KEY].refreshToken).toBe(server.live());
+    expect(h.clear).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('adopts its own lost rotation once the competing saved token is rejected (first renewal 503: %s)', async (transientFirst) => {
+    const h = setup();
+    const server = rotatingServer(h);
+    // The renewal of the parked rotation may first fail transiently; the rejection of the
+    // saved competitor must still hold when the retry succeeds (PR #13802 review P1).
+    const serverRequest = h.request.getMockImplementation()!;
+    let failed = !transientFirst;
+    h.request.mockImplementation((token: unknown) => {
+      if (!failed && token === 'test-rotated-2') {
+        failed = true;
+        return Promise.resolve({ ok: false, status: 503, data: null });
+      }
+      return serverRequest(token);
+    });
+    // A process outside this single-flight (shared-profile instance) rotates the same
+    // token first and saves its replacement while this cold start is still waiting.
+    const peer = server.rotate('test-refresh')!;
+    setTimeout(() => {
+      h.saved.session = { version: 1, realm: 'global', refreshToken: peer };
+      h.vault.resources[ORIGINAL_KEY] = { realm: 'global', refreshToken: peer };
+    }, 25);
+    void h.start();
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(h.state()).toMatchObject({ isAuthenticated: true, user: { id: 'original' } });
+    expect(failed).toBe(true);
+    expect(h.saved.session.refreshToken).toBe(server.live());
+    expect(h.vault.resources[ORIGINAL_KEY].refreshToken).toBe(server.live());
+    expect(h.clear).not.toHaveBeenCalled();
+  });
+
+  it('a stale cold-start rejection cannot clear a session published meanwhile', async () => {
+    const h = setup();
+    h.request.mockImplementation(() => new Promise((resolve) => setTimeout(
+      () => resolve({ ok: false, status: 401, data: { error: { code: 'INVALID_REFRESH_TOKEN' } } }), 50)));
+    const startup = h.start();
+    setTimeout(() => h.activateRuntime(), 25);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(startup).resolves.toMatchObject({ isAuthenticated: true });
+    expect(h.clear).not.toHaveBeenCalled();
+    expect(h.saved.session.refreshToken).toBe('test-refresh');
+  });
 });
