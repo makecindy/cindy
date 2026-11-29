@@ -214,6 +214,33 @@ it('undoes an inline rewrite separately from immediate preceding typing and leav
   expect(finished).toHaveBeenCalledExactlyOnceWith({ status: 'error', message: 'No change' });
 });
 
+// Hook-originated named views have a task binding, without a toolbar click occurrence.
+it('appends a module reference to the hook-opened session and preserves the other draft', async () => {
+  const { GhostTaskViewSlot } = await import('../../../main/cindy-brain/taskViewSlot');
+  const ghost = { enabled: true, dir: '/fixture', approval: { state: 'approved', revision: 'one' },
+    manifest: { schemaVersion: 3, kind: 'chip', name: 'CBIM', id: 'cbim', entry: 'main.js', version: '1',
+      mcpApps: { ui: { resources: [{ uri: 'ui://cbim/panel', file: 'panel.html' }], tools: {} },
+        host: { capabilities: ['draft'], views: [{ id: 'panel', title: 'CBIM', resourceUri: 'ui://cbim/panel', scope: 'task' }] } } } } as const;
+  const sessionId = 'hook-draft';
+  const other = 'other-draft';
+  for (const id of [sessionId, other]) saveDraft(id, { text: plainTextToTiptapDoc(id), attachments: [] });
+  render(<PluginUiHost />);
+  const broadcast = vi.fn(() => true);
+  const slot = new GhostTaskViewSlot({ getGhost: () => structuredClone(ghost) as unknown as import('../../../shared/ghost').InstalledGhost,
+    focusedSessionId: () => other, consumeUserGesture: () => false, broadcast,
+    ownsUserMessageHook: (_, hook, session) => hook === 'live' && session === sessionId });
+  const opened = slot.handleRequest('cbim', { hookId: 'live', viewId: 'panel', sessionId });
+  expect(opened).toEqual({ ok: true, sessionId, viewId: 'panel' });
+  expect(broadcast).toHaveBeenCalledWith({ instanceId: 'cbim', sessionId, viewId: 'panel' });
+  if (!opened.ok) throw new Error('View did not open');
+  await act(async () => receive({ requestId: 'append', kind: 'draft', mode: 'append',
+    sessionId: opened.sessionId, text: '@src/panel/.cbim/', ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 } }));
+  expect(getDraft(sessionId)?.text?.content).toEqual([
+    ...plainTextToTiptapDoc(sessionId).content!, ...plainTextToTiptapDoc('@src/panel/.cbim/').content!,
+  ]);
+  expect(getDraft(other)?.text).toEqual(plainTextToTiptapDoc(other));
+});
+
 // Unit: appending through the native entry preserves the original mention atom
 // and runs the editor's own history, instead of flattening its source to text.
 // Repeated append requests retain their literal meaning; deduplication belongs
