@@ -622,8 +622,9 @@ test("main typecheck batches cover the configured roots and preserve strict erro
     fs.writeFileSync(path.join(directory, "a-second.d.ts"), "interface BatchApi { read: () => void; }");
     fs.appendFileSync(path.join(directory, "a.ts"), "export const ok = batchApi.read().success;");
     const plan = planMainTypecheck(project);
-    assert.deepEqual([...new Set(plan.batches.flat())].sort(), ["a.ts", "ambient.d.ts", "b.ts", "c.ts", "globals.ts", "z-first.d.ts", "a-second.d.ts"].map(name => path.join(directory, name)).sort());
-    for (const batch of plan.batches) {
+    const batches = plan.batches.map(batch => batch.map(file => path.normalize(file)));
+    assert.deepEqual([...new Set(batches.flat())].sort(), ["a.ts", "ambient.d.ts", "b.ts", "c.ts", "globals.ts", "z-first.d.ts", "a-second.d.ts"].map(name => path.join(directory, name)).sort());
+    for (const batch of batches) {
       assert.ok(batch.includes(path.join(directory, "ambient.d.ts")));
       assert.ok(batch.includes(path.join(directory, "globals.ts")));
       assert.ok(batch.indexOf(path.join(directory, "z-first.d.ts")) < batch.indexOf(path.join(directory, "a-second.d.ts")));
