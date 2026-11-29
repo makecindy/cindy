@@ -9410,6 +9410,7 @@
       "errors": {
         "fileInvalid": "Não é um ficheiro de plugin .cindy válido",
         "hostUnsupported": "Esta versão de Cindy não consegue ler o formato do manifesto deste plugin.",
+        "reinstallCleanupPending": "A desinstalação anterior do plugin não foi concluída. Tente instalá-lo novamente mais tarde.",
         "alreadyInstalled": "Este plugin já está instalado",
         "commandConflict": "O seu comando entra em conflito com um plugin instalado. Desinstale o outro ou mude o nome do comando.",
         "idReserved": "{{reservedGhostIdPrefixes}} estão reservados para plugins oficiais e não podem ser instalados ao arrastar um pacote, escolher um ficheiro ou utilizar um mercado de plugins personalizado. Instale o plugin oficial correspondente a partir do mercado de plugins de Cindy",

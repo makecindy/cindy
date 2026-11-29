@@ -9334,6 +9334,7 @@
       "errors": {
         "fileInvalid": "Not a valid .cindy plugin file",
         "hostUnsupported": "This Cindy version cannot read this plugin's manifest format.",
+        "reinstallCleanupPending": "The previous uninstall didn’t finish. Try installing the plugin again later.",
         "alreadyInstalled": "This plugin is already installed",
         "commandConflict": "Its command conflicts with an installed plugin. Uninstall the other one or rename the command.",
         "idReserved": "{{reservedGhostIdPrefixes}} are reserved for official plugins and can’t be installed by dragging in a package, choosing a file, or using a custom plugin marketplace. Install the corresponding official plugin from the Cindy plugin market.",
