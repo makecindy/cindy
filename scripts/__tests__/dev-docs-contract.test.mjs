@@ -3,6 +3,8 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { tmpdir } from "node:os";
+import { planMainTypecheck } from "../../apps/desktop/scripts/typecheck-main.mjs";
 import { fileURLToPath } from "node:url";
 import {
 	RULE_INDEX_PATH,
@@ -427,7 +429,7 @@ test("client CI runs Linux checks and complete unit shards in parallel behind st
 	assert.match(tcMain, /^    needs: changes$/m);
 	assert.match(tcMain, /^    if: needs\.changes\.outputs\.client == 'true'$/m);
 	assert.match(tcMain, /node scripts\/check-typecheck-shards\.mjs/);
-	assert.match(tcMain, /pnpm exec tsc --noEmit -p tsconfig\.main\.json/);
+	assert.match(tcMain, /node scripts\/typecheck-main\.mjs/);
 
 	const tcRenderer = workflowJob(workflow, "typecheck-desktop-renderer");
 	assert.ok(tcRenderer, "client CI must run Desktop renderer typecheck in parallel");
@@ -598,4 +600,42 @@ test("root AGENTS.md stays within its size and entry budget", () => {
 		entries <= ROOT_AGENTS_MAX_ENTRIES,
 		`AGENTS.md has ${entries} entries (limit ${ROOT_AGENTS_MAX_ENTRIES}); declare 读取时机／适用路径 in the rule doc instead`,
 	);
+});
+
+// Infrastructure regression / #13889: OOM must be fixed without dropping roots
+// or strict diagnostics. No previous contract executes the new batch runner.
+test("main typecheck batches cover the configured roots and preserve strict errors", () => {
+  const directory = fs.mkdtempSync(path.join(tmpdir(), "cindy-main-typecheck-test-"));
+  try {
+    const project = path.join(directory, "tsconfig.json");
+    fs.writeFileSync(project, JSON.stringify({
+      compilerOptions: { strict: true, skipLibCheck: true, types: [], lib: ["es5"] },
+      files: ["z-first.d.ts", "a-second.d.ts"],
+      include: ["*.ts"], exclude: ["skip.ts"],
+    }));
+    for (const name of ["a", "b", "c"]) fs.writeFileSync(path.join(directory, `${name}.ts`), "export const value: number = 1;");
+    fs.writeFileSync(path.join(directory, "skip.ts"), "invalid syntax excluded by the authoritative config");
+    fs.writeFileSync(path.join(directory, "ambient.d.ts"), "type SharedValue = number;");
+    fs.writeFileSync(path.join(directory, "globals.ts"), "type ScriptValue = number;");
+    fs.writeFileSync(path.join(directory, "a.ts"), "export const value: SharedValue & ScriptValue = 1;");
+    fs.writeFileSync(path.join(directory, "z-first.d.ts"), "interface BatchApi { read: () => { success: boolean }; } declare const batchApi: BatchApi;");
+    fs.writeFileSync(path.join(directory, "a-second.d.ts"), "interface BatchApi { read: () => void; }");
+    fs.appendFileSync(path.join(directory, "a.ts"), "export const ok = batchApi.read().success;");
+    const plan = planMainTypecheck(project);
+    assert.deepEqual([...new Set(plan.batches.flat())].sort(), ["a.ts", "ambient.d.ts", "b.ts", "c.ts", "globals.ts", "z-first.d.ts", "a-second.d.ts"].map(name => path.join(directory, name)).sort());
+    for (const batch of plan.batches) {
+      assert.ok(batch.includes(path.join(directory, "ambient.d.ts")));
+      assert.ok(batch.includes(path.join(directory, "globals.ts")));
+      assert.ok(batch.indexOf(path.join(directory, "z-first.d.ts")) < batch.indexOf(path.join(directory, "a-second.d.ts")));
+    }
+    const script = new URL("../../apps/desktop/scripts/typecheck-main.mjs", import.meta.url).href;
+    const run = `import { runMainTypecheck } from ${JSON.stringify(script)}; process.exitCode = runMainTypecheck(${JSON.stringify(project)});`;
+    const execute = () => execFileSync(process.execPath, ["--input-type=module", "-e", run], { encoding: "utf8" });
+    assert.match(execute(), /batch 3\/3/);
+    // The last batch must run, inherit strict, and make the whole command fail.
+    fs.writeFileSync(path.join(directory, "c.ts"), "export function identity(value) { return value; }");
+    assert.throws(execute, error => error.status !== 0 && /TS7006/.test(error.stdout));
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
 });

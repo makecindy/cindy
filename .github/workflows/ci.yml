@@ -203,7 +203,7 @@ jobs:
           NODE_OPTIONS: '--max-old-space-size=10240'
         run: |
           node scripts/check-typecheck-shards.mjs
-          pnpm exec tsc --noEmit -p tsconfig.main.json
+          node scripts/typecheck-main.mjs
 
   typecheck-desktop-renderer:
     name: Typecheck (Desktop renderer)
