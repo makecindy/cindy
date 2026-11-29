@@ -6,6 +6,7 @@ import { isProviderConnectionIcon, isProviderLogoKind } from '@cindy/model-provi
 import { useSettingsSubpageBack } from './useSettingsEscape';
 import { useRoutingReturn } from './useRoutingReturn';
 import { useSettingsSearchNavigation } from './SettingsSearchNavigation';
+import { hasSmartRoutes, useModelGroups } from '@/features/model-groups/modelGroupsClient';
 import { providersSettings } from './ProvidersSection.settings-search';
 import {
   BorrowedProviderModels,
@@ -2645,6 +2646,12 @@ function SuggestionRow({
 // Section
 // ---------------------------------------------------------------------------
 
+/** 这次打开模型供应商页指名要看什么的地址参数：带着其中任何一个，就不先落在智能路由。 */
+const PROVIDER_PAGE_TARGET_PARAMS = [
+  'connect', 'wizard', 'import', 'model', 'agent', 'section',
+  PROVIDER_SHARE_MANAGE_PARAM, PROVIDER_SHARE_RECEIVED_PARAM, PLUGIN_ENGINE_SETTINGS_PARAM,
+] as const;
+
 export function ProvidersSection({ routing = false, onRoutingChange }: {
   /** 右栏显示「智能路由」（原模型组设置）而不是某个供应商；地址是 `?tab=model-groups`。 */
   routing?: boolean;
@@ -3110,6 +3117,18 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   // (那一格一直留着，打开的路由详情与滚动位置都在)。记下点进来时选中的是谁：之后用户自己在左栏换了别的，
   // 就不再是「从智能路由进来的那一页」，返回入口随之消失。
   const routingReturn = useRoutingReturn(routing, selectionKey);
+  // 打开模型供应商页时，智能路由里有路由就先落在智能路由(2026-11-29 用户裁决)。只在这次打开没指名要看什么时这样做：
+  // 带着连接、导入、分享、插件引擎等深链，或设置搜索指向本页的某一项，照旧去那里。在页面里来回切换不算打开。
+  // 路由配置通常早已读到(任务页就在用)；还没读到就等读到再定，在此之前用户已经在页面上点过或按过键，就不再替他换。
+  const [openOnRouting, setOpenOnRouting] = useState(() => !routing && searchEntry?.tab !== 'providers'
+    && !PROVIDER_PAGE_TARGET_PARAMS.some((key) => searchParams.has(key)));
+  const { config: openRoutingConfig, loaded: openRoutingLoaded } = useModelGroups(openOnRouting);
+  useEffect(() => {
+    if (!openOnRouting || !openRoutingLoaded) return;
+    setOpenOnRouting(false);
+    if (!routing && hasSmartRoutes(openRoutingConfig)) onRoutingChange?.(true);
+  }, [openOnRouting, openRoutingLoaded, openRoutingConfig, routing, onRoutingChange]);
+  const userActedOnOpen = useCallback(() => setOpenOnRouting(false), []);
   const routingReturnShown = routingReturn.shown;
   const endRoutingReturn = routingReturn.end;
   const beginRoutingReturn = routingReturn.begin;
@@ -3879,7 +3898,8 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
 
   return (
     <SubscriptionPoolViewCache.Provider value={subscriptionPoolViews}>
-    <div className="flex h-full min-h-0 flex-col gap-6">
+    <div className="flex h-full min-h-0 flex-col gap-6" onPointerDownCapture={openOnRouting ? userActedOnOpen : undefined}
+      onKeyDownCapture={openOnRouting ? userActedOnOpen : undefined}>
       {shareManagePage}
       {/* Preserve both scroll panes and their filters while their subscriptions are paused. */}
       <Activity mode={shareManagePage ? 'hidden' : 'visible'}>

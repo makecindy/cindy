@@ -117,6 +117,11 @@ export function accountsRouteOf(config: ModelGroupsConfig, providerId: string): 
     !source.off && !source.agentDeviceId && !!source.accountId && source.providerId === providerId)) ?? null;
 }
 
+/** 智能路由里有没有路由：用户自己排的，或没隐藏的合并路由(自动合成的、自己建的)。打开模型供应商页时据此决定先落在哪。 */
+export function hasSmartRoutes(config: ModelGroupsConfig): boolean {
+  return config.routes.some((route) => !route.parent) || (config.sourceRoutes ?? []).some((route) => !route.hidden);
+}
+
 /** 供应商页用：这个供应商的账号现在归哪条路由管(见 accountsRouteOf)；不归路由管时为 null。 */
 export function useAccountsRoute(providerId: string | null | undefined): ModelGroupSourceRoute | null {
   const { config } = useModelGroups(!!providerId);
