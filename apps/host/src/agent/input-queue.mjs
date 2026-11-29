@@ -1062,6 +1062,7 @@ export function createInputQueue(deps) {
       acceptedInputProvenance: id => coordinator.getAcceptedInputProvenance(id),
       readAutoReviewHistory: id => executor.readAutoReviewHistory(id),
       activeInputClientIds: id => coordinator.getActiveInputClientIds(id),
+      isActiveInputAccountScoped: id => coordinator.isActiveInputAccountScoped(id),
       async remoteWorkerDelivery(id, deliveryClientIds) {
         const row = await getRemoteOrcaSession(id);
         assertCurrent();

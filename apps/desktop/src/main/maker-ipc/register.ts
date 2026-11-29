@@ -66,7 +66,9 @@ import { onBotReadStateChanged } from './botReadStateStore.js';
 import { assertBotTaskCoordination } from './botTaskCoordination.js';
 import type { BotTaskCoordination } from '../../shared/botTaskCoordination.js';
 import { openSession, setSessionOpeningModelAdmission } from '../localDb/sessionOpening.js';
+import type { OrcaMcpDeps } from '@cindy/mcps';
 import { createPluginTaskReviewResolver } from './pluginTaskReviewContext.js';
+import { createOrcaWorkerApprovalContext, readOrcaWorkerApprovalInput, type OrcaWorkerApprovalContext } from './orcaWorkerApprovalContext.js';
 import { createPluginTargetReviewLoader } from '../cindy-brain/pluginTargetReview.js';
 import { isPluginTaskPermissionAllowed, assertPluginTaskResult, createPluginTaskService, PluginTaskError, type PluginTaskService } from './pluginTaskService.js';
 import {
@@ -390,7 +392,7 @@ import {
   isControllerAccessAllowed,
   remoteControlAccessGeneration,
 } from '../device-link/remoteControlAccess.js';
-import { getDeviceLinkStatus, getMobileNotifyGeneration, sendMobileBotGroupNotify, sendMobileSessionNotify } from '../device-link/index.js';
+import { captureOrcaCatalogAuthority, getDeviceLinkStatus, getMobileNotifyGeneration, sendMobileBotGroupNotify, sendMobileSessionNotify } from '../device-link/index.js';
 import { notifyRelayAccountPreferenceChanged } from '../device-link/selfHostedRelayRuntime.js';
 import type { AgentMeta, Session as RendererSession } from '../../renderer/lib/ccAgent.types';
 import {
@@ -2915,6 +2917,7 @@ type SendToSessionResult = SendToSessionInternalResult;
 
 /** 暴露给 xdt-helper MCP provider 的协同控制面，必须复用 IPC 同源业务路径。 */
 interface OrcaCollabService {
+  workerApprovalCatalog?: OrcaWorkerApprovalContext['catalogLookups'];
   controlSession: ReturnType<typeof createSessionControlService>['controlSession'];
   listSessionQueue: (
     sessionId: string,
@@ -3174,47 +3177,7 @@ interface OrcaCollabService {
       }
     | { ok: false; errorCode: string; message: string }
   >;
-  getWorkspaceInfo: (params: { leadSessionId: string }) => Promise<
-    | {
-        ok: true;
-        workflow: { workflow_id: string; lead_session_id: string; status: string } | null;
-        ui_capacity: number;
-        worker_count: number;
-        workers: Array<{
-          worker_id: string;
-          session_id: string;
-          status: string;
-          session_status: string;
-          idle_ms: number | null;
-          restored_from_storage: boolean;
-          is_working: boolean;
-          will_queue: boolean;
-          queued_count: number;
-          queue_paused: boolean;
-          label: string | null;
-          role: string;
-          agent_kind: EngineKind;
-          model: string;
-          effort: string | null;
-          focused: boolean;
-          working_dir: string;
-          owns_worktree: boolean;
-          worktree?: { path: string; branch: string };
-          execution_device?: {
-            device_id: string;
-            device_name: string | null;
-            reachable: boolean | null;
-          };
-        }>;
-        execution_devices?: Array<{
-          device_id: string;
-          name: string;
-          platform: string | null;
-          supported: boolean;
-        }>;
-      }
-    | { ok: false; errorCode: string; message: string }
-  >;
+  getWorkspaceInfo: OrcaMcpDeps['getWorkspaceInfo'];
   getWorkerStatus: (params: { leadSessionId: string; workerId: string }) => Promise<
     | {
         ok: true;
@@ -3354,6 +3317,7 @@ interface OrcaCollabService {
         ok: true;
         /** 本次列出的位置(null = 任务所在电脑)。 */
         agentDeviceId?: string | null;
+        modelCatalogInvalidations?: true;
         /** 可以放 Worker Agent 的其他位置(同账号电脑与收到的分享)。 */
         locations?: Array<{ agentDeviceId: string; name: string }>;
         codex?: Array<{
@@ -11100,7 +11064,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const result = await orcaCollabServiceHolder?.listAvailableModels({ ...request, agentDeviceId: request.agentDeviceId ?? null });
       if (getCurrentDbClientSnapshot() !== owner) throwIpcError('PRECONDITION_FAILED', 'Worker account changed');
       if (!result?.ok) throw new Error(`[${result?.errorCode ?? 'HOST_NOT_READY'}] ${result?.message ?? 'Worker model service is not ready'}`);
-      return result;
+      return { ...result, ...(result.agentDeviceId === null ? { modelCatalogInvalidations: true as const } : {}) };
     },
     getCaller: () => {
       const context = getDeviceLinkInvokeContext();
@@ -19309,7 +19273,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   // mcp-providers.ts 的 cindy_helper control deps 通过
   // tryGetOrcaCollabService() 拿到这些函数引用, 让 MCP tool
   // 走与 IPC handler 完全相同的业务路径。
+  const orcaWorkerApproval = createOrcaWorkerApprovalContext({
+    readInput: id => readOrcaWorkerApprovalInput(
+      !isAppSessionBoundaryPending() && inputCoordinator.isActiveInputAccountScoped(id) ? getCurrentDbClientSnapshot() : null,
+      maker.getSession(id),
+      inputCoordinator.getAcceptedInputProvenance(id), inputCoordinator.getActiveInputClientIds(id),
+    ),
+    captureTargetScope: () => captureOrcaCatalogAuthority(),
+  });
   orcaCollabServiceHolder = {
+    workerApprovalCatalog: orcaWorkerApproval.catalogLookups,
     listSessionQueue: listSessionQueueForControl,
     listSessionQueuedCounts: async (sessionIds) => {
       try {
@@ -19503,7 +19476,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     getWorkspaceInfo: async ({ leadSessionId }) => {
       try {
         return await getOrcaWorkspaceInfoReadOnly(
-          createOrcaDiagnosticsDeps(), leadSessionId, orcaRemoteWorkersForHost?.listExecutionDevices,
+          createOrcaDiagnosticsDeps(), leadSessionId, orcaRemoteWorkersForHost?.listExecutionDirectory,
         );
       } catch (err) {
         return {
@@ -19812,7 +19785,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         instanceId: session.instanceId, turnGeneration: session.getTurnGeneration() };
     },
   });
-  setAutoReviewContextResolver(createPluginTaskReviewResolver(loadPluginTargetReview));
+  setAutoReviewContextResolver(orcaWorkerApproval.reviewContext(createPluginTaskReviewResolver(loadPluginTargetReview)));
 
   pluginTargetReviewReady = true;
 

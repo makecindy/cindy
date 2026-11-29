@@ -73,7 +73,7 @@ export interface OrcaRemoteWorkersDeps {
   /** Restore and poll as the current owner, outside the request that started the work. */
   runInBackground?<T>(run: () => T): T;
   remoteInvoke(deviceId: string, channel: string, args: unknown[]): Promise<InvokeResultPayload>;
-  listDevices(): Promise<{ devices: DeviceLinkDeviceView[] }>;
+  listDevices(): Promise<{ devices: DeviceLinkDeviceView[]; stale?: boolean; partial?: boolean }>;
   /** 事件回调需要的团队服务；创建顺序上晚于本模块，按需取。 */
   getTeamService(): OrcaTeamService | null;
   notifyBlockedInput: OrcaRemoteWorkerRuntimeDeps['notifyBlockedInput'];
@@ -83,6 +83,11 @@ export interface OrcaRemoteWorkersDeps {
     info(message: string, fields?: Record<string, unknown>): void;
     warn(message: string, fields?: Record<string, unknown>): void;
   };
+}
+
+export interface OrcaExecutionDirectory {
+  devices: OrcaExecutionDeviceView[];
+  authoritative: boolean;
 }
 
 /** 把隧道结果统一成「成功返回值 / 抛出带 `[CODE]` 的错误」，保留 inFlight 标记。 */
@@ -215,10 +220,14 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     log: deps.log,
   });
 
+  async function refreshDirectory() {
+    const directory = await deps.listDevices();
+    for (const device of directory.devices) if (device.name) deviceNames.set(device.deviceId, device.name);
+    return directory;
+  }
+
   async function refreshDeviceNames(): Promise<DeviceLinkDeviceView[]> {
-    const { devices } = await deps.listDevices();
-    for (const device of devices) if (device.name) deviceNames.set(device.deviceId, device.name);
-    return devices;
+    return (await refreshDirectory()).devices;
   }
 
   async function probeSupported(deviceId: string): Promise<OrcaRemoteWorkerCaps | false | null> {
@@ -237,6 +246,25 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     } catch (err) {
       return codeOf(err) === 'CHANNEL_NOT_ALLOWED' ? false : null;
     }
+  }
+
+  async function listExecutionDirectory(): Promise<OrcaExecutionDirectory> {
+    const directory = await refreshDirectory();
+    const candidates = directory.devices.filter(isExecutionDeviceCandidate);
+    const supported = await Promise.all(candidates.map(device => probeSupported(device.deviceId)));
+    const devices = candidates.flatMap((device, index) => {
+      const caps = supported[index];
+      if (caps === null) return [];
+      return [{
+        deviceId: device.deviceId,
+        name: device.name,
+        platform: device.platform,
+        supported: caps !== false,
+        ...(caps && caps.agentDevice === true ? { supportsAgentDevice: true } : {}),
+        ...(caps && caps.modelGroup === true ? { supportsModelGroup: true } : {}),
+      }];
+    }).sort((a, b) => Number(b.supported) - Number(a.supported) || a.name.localeCompare(b.name));
+    return { devices, authoritative: directory.stale !== true && directory.partial !== true };
   }
 
   function releaseAndMark(row: {
@@ -376,25 +404,9 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
       };
     },
 
+    listExecutionDirectory,
     async listExecutionDevices(): Promise<OrcaExecutionDeviceView[]> {
-      const devices = (await refreshDeviceNames()).filter(isExecutionDeviceCandidate);
-      const supported = await Promise.all(devices.map((device) => probeSupported(device.deviceId)));
-      return devices
-        .flatMap((device, index) =>
-          supported[index] === null
-            ? []
-            : [
-                {
-                  deviceId: device.deviceId,
-                  name: device.name,
-                  platform: device.platform,
-                  supported: supported[index] !== false,
-                  ...((supported[index] as OrcaRemoteWorkerCaps)?.agentDevice === true ? { supportsAgentDevice: true } : {}),
-                  ...((supported[index] as OrcaRemoteWorkerCaps)?.modelGroup === true ? { supportsModelGroup: true } : {}),
-                },
-              ],
-        )
-        .sort((a, b) => Number(b.supported) - Number(a.supported) || a.name.localeCompare(b.name));
+      return (await listExecutionDirectory()).devices;
     },
     async readModels(deviceId: string, request: OrcaRemoteWorkerModelsRequest): Promise<OrcaRemoteWorkerModelsResult> {
       const owner = ownerToken();

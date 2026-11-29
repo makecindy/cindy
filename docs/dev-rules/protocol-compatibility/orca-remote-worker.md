@@ -31,6 +31,18 @@ Worker 的权限沿用 Lead 创建时给出的档位，云端的本机 Worker �
 请求、回包和 relay 帧沿用已发布协议。自建中转可继续按现有 invoke、reply、push 转发。
 两端生产接收处理器、桌面自动回报及反向桥接回归见 [云端 Orca 回环](../../../apps/host/src/agent/orca.test.mjs)。
 
+## Auto 审批的模型目录查证
+
+同账号执行电脑通过原有 `maker:orca:remote-worker:models` 回包可选声明
+`modelCatalogInvalidations: true`，表示本机内置模型目录变化沿用既有 Device Link 通知。
+桌面执行端在实际查的是本机时声明，暂未转发这类通知的云端执行端省略。更新后的 Lead 只使用带
+此声明、位置与 ID 精确匹配的成功回包，作为当前输入的 Auto 审批查证。字段缺失视为未声明，
+模型列表和普通审批保持可用。旧 Lead 忽略额外字段。
+
+可选字段只随已有模型查询回包，已有通信和撤权门禁继续生效。中转透传原响应，握手、帧和路由
+沿用原协议，自建中转可继续使用原版本。字段只供宿主读取，Orca 工具返回仍按已有模型结构输出。
+回归覆盖 `orca.test.mjs` 和 `hostReviewContextParity.test.ts`。
+
 ## 云端 Cindy 作为 Lead
 
 云端 Lead 选择另一台同账号电脑作为 Worker 运行设备时，复用桌面的
