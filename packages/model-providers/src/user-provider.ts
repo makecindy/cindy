@@ -503,7 +503,10 @@ export function buildUserProvider(
     if (followsPreset && preset && rt.models.every(model => !model.route?.baseUrl ||
         withoutTrailingSlashes(model.route.baseUrl) === withoutTrailingSlashes(resolvedBaseUrl))) {
       routing[agent]!.usagePresetId = preset.id;
-    } else if (rt.models.some((model) => model.discoveredSource?.kind === 'magpie')) {
+    } else if (rt.models.length > 0 && rt.models.every((model) =>
+      model.discoveredSource?.kind === 'magpie' &&
+      (!model.route?.baseUrl ||
+        withoutTrailingSlashes(model.route.baseUrl) === withoutTrailingSlashes(resolvedBaseUrl)))) {
       routing[agent]!.usagePresetId = 'magpie';
     }
     // A bound single-API cloud connection keeps its language for new deployment IDs too.

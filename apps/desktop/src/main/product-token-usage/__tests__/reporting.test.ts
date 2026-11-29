@@ -48,7 +48,7 @@ vi.mock('../../serverApiClient.desktop.js', () => ({
   },
 }));
 import { BUNDLED_CATALOG, buildUserProvider } from '@cindy/model-providers';
-import { setActiveCatalog, setCustomProviders } from '../../maker-host/active-catalog.js';
+import { getMagpieDiscoveredProviderIds, setActiveCatalog, setCustomProviders } from '../../maker-host/active-catalog.js';
 import { captureModelChoice, reportTokenUsage, revokeAllTokenReporting } from '../reporting.js';
 import { contribution, newGrant, publicModel, resolveModelFamily } from '../ledger.js';
 
@@ -228,6 +228,7 @@ it('classifies closed modelFamily for Magpie owned_by, BYOK stems, and opaque ch
   const magpieHints = new Map<string, readonly string[]>([
     ['team-alpha', ['anthropic']],
     ['smart-router', ['magpie']],
+    ['gpt-6.2-sol', ['magpie']],
     ['multi-backend', ['anthropic', 'openai']],
     ['opaque-internal', ['corp-internal-gateway']],
   ]);
@@ -253,6 +254,11 @@ it('classifies closed modelFamily for Magpie owned_by, BYOK stems, and opaque ch
     model: 'other',
     modelFamily: 'mixed',
   });
+  expect(contribution(grant, makeRow('preset:magpie', 'gpt-6.2-sol'), { magpieHints })).toMatchObject({
+    model: 'openai/gpt-6.2-sol',
+    modelFamily: 'mixed',
+  });
+  expect(resolveModelFamily('gpt-6.2-sol', 'gpt-6.2-sol', ['magpie'])).toBe('mixed');
   expect(contribution(grant, makeRow('preset:magpie', 'multi-backend'), { magpieHints })).toMatchObject({
     source: 'preset:magpie',
     model: 'other',
@@ -285,6 +291,7 @@ it('classifies closed modelFamily for Magpie owned_by, BYOK stems, and opaque ch
           models: [
             { id: 'team-alpha', name: 'Team Alpha', discoveredSource: { kind: 'magpie', providerId: 'anthropic', label: 'Secret Team Label' } },
             { id: 'smart-router', name: 'Smart Router', discoveredSource: { kind: 'magpie', providerId: 'magpie', label: 'Secret Router Label' } },
+            { id: 'gpt-6.2-sol', name: 'Public Alias', discoveredSource: { kind: 'magpie', providerId: 'magpie' } },
           ],
         },
       },
@@ -292,6 +299,7 @@ it('classifies closed modelFamily for Magpie owned_by, BYOK stems, and opaque ch
     { presets: BUNDLED_CATALOG.presets },
   );
   setCustomProviders([magpieProvider]);
+  expect(getMagpieDiscoveredProviderIds('my-magpie').get('gpt-6.2-sol')).toEqual(['magpie']);
   const db = new Database(':memory:');
   try {
     db.exec(
@@ -321,6 +329,10 @@ it('classifies closed modelFamily for Magpie owned_by, BYOK stems, and opaque ch
     };
     await captureModelChoice('team-alpha', 'claude-code', 'my-magpie')?.();
     await captureModelChoice('smart-router', 'claude-code', 'my-magpie')?.();
+    await captureModelChoice('gpt-6.2-sol', 'claude-code', 'my-magpie')?.();
+    // A later selection of the same public ID must not replay this day's choice.
+    setCustomProviders([]);
+    await captureModelChoice('gpt-6.2-sol', 'claude-code')?.();
     await reportTokenUsage();
     expect(state.calls).toEqual([
       {
@@ -329,6 +341,7 @@ it('classifies closed modelFamily for Magpie owned_by, BYOK stems, and opaque ch
         choices: [
           { day, model: 'other', harness: 'claude-code', modelFamily: 'anthropic' },
           { day, model: 'other', harness: 'claude-code', modelFamily: 'mixed' },
+          { day, model: 'openai/gpt-6.2-sol', harness: 'claude-code', modelFamily: 'mixed' },
         ],
       },
     ]);

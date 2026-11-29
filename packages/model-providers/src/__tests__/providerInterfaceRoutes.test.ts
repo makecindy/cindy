@@ -28,6 +28,10 @@ describe('documented supplier interfaces', () => {
         undefined,
       ).usagePresetId,
     ).toBe('magpie');
+    expect(route('http://127.0.0.1:18080/v1', [
+      { id: 'team-router', name: 'Team Router', discoveredSource: { kind: 'magpie', providerId: 'anthropic' } },
+      { id: 'other-proxy', name: 'Other Proxy', route: { baseUrl: 'https://my-proxy.example/v1', wireProtocol: 'openai-chat' } },
+    ], undefined).usagePresetId).toBeUndefined();
   });
 
   // #8164: the same key can have Coding Plan quota but no pay-as-you-go balance.

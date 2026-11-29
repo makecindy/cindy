@@ -366,7 +366,6 @@ export function resolveModelFamily(
 ): ModelFamily {
   if (publicModelId === 'unknown') return 'unknown';
   if (publicModelId === 'auto') return 'cindy';
-  if (publicModelId !== 'other') return inferPublicModelFamily(publicModelId);
   if (magpieOwners?.length) {
     const families = new Set<ModelFamily>();
     for (const owner of magpieOwners) {
@@ -377,6 +376,7 @@ export function resolveModelFamily(
     if (families.size > 1) return 'mixed';
     if (families.size === 1) return [...families][0]!;
   }
+  if (publicModelId !== 'other') return inferPublicModelFamily(publicModelId);
   return inferPublicModelFamily(rawModel);
 }
 

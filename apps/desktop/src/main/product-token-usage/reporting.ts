@@ -133,11 +133,18 @@ export function prepareTokenReporting() {
 
 function encodeChoiceEntry(model: string, harness: Harness, modelFamily?: ModelFamily) {
   const base = harness === 'unknown' ? model : `h:${harness}:${model}`;
-  // Preserve legacy entry keys for public/auto/unknown choices so upgrades never replay them;
-  // only distinguish custom ('other') choices by their closed public modelFamily.
-  return model === 'other' && modelFamily && modelFamily !== 'other' && modelFamily !== 'unknown'
+  // Keep ordinary public choices on their legacy keys. An explicit Magpie family
+  // that differs from the public ID needs to survive decoding from the local ledger.
+  return modelFamily && modelFamily !== 'other' && modelFamily !== 'unknown' &&
+    (model === 'other' || modelFamily !== inferPublicModelFamily(model))
     ? `${base}:f:${modelFamily}`
     : base;
+}
+function hasChoiceEntry(entries: ReadonlySet<string> | readonly string[], entry: string, model: string) {
+  const choices = Array.isArray(entries) ? entries : [...entries];
+  if (model === 'other') return choices.includes(entry);
+  const base = entry.replace(/:f:[a-z0-9_-]+$/, '');
+  return choices.some((choice) => choice === base || choice.startsWith(`${base}:f:`));
 }
 function decodeChoiceEntry(entry: string): {
   model: string;
@@ -176,10 +183,7 @@ export function captureModelChoice(
   const dispatchModel = ['auto', 'automatic', 'default'].includes(choice.toLowerCase())
     ? 'auto'
     : publicModel(choice, officialCatalog);
-  const magpieOwners =
-    dispatchModel === 'other'
-      ? getMagpieDiscoveredProviderIds(rawProviderId).get(choice.toLowerCase())
-      : undefined;
+  const magpieOwners = getMagpieDiscoveredProviderIds(rawProviderId).get(choice.toLowerCase());
   const dispatchFamily = resolveModelFamily(choice, dispatchModel, magpieOwners);
   return async (automatic = false) => {
     const model = automatic ? 'auto' : dispatchModel;
@@ -189,7 +193,7 @@ export function captureModelChoice(
     if (
       seenChoices?.owner === owner &&
       seenChoices.day === usageDay &&
-      seenChoices.models.has(entry)
+      hasChoiceEntry(seenChoices.models, entry, model)
     )
       return;
     await ensureBaseline();
@@ -206,7 +210,7 @@ export function captureModelChoice(
     const oldest = day(Date.now() - 89 * 86400000);
     for (const d of Object.keys(account.choices)) if (d < oldest) delete account.choices[d];
     const choices = (account.choices[usageDay] ??= []);
-    if (!choices.includes(entry)) {
+    if (!hasChoiceEntry(choices, entry, model)) {
       choices.push(entry);
       atomicWriteFileSync(file(), JSON.stringify(grants));
     }
