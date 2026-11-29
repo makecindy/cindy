@@ -2405,7 +2405,7 @@ export function getGhostManager(): GhostManager {
           assertCurrent();
           await relocateGhostAccountReuseReferences(fromPart, null);
           assertCurrent();
-          if (context.cleanupPrivateState) await cleanupUninstalledGhostData(fromPart, assertCurrent);
+          if (context.cleanupPrivateState) return await cleanupUninstalledGhostData(fromPart, assertCurrent);
         } finally { releaseMutation(); }
       },
       isTrustedBundledSource,

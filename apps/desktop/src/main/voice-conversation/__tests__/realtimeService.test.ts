@@ -170,7 +170,7 @@ it('runs native call and preview for an agentless Cindy AI Gateway realtime sele
   const gatewaySelection = {
     mode: 'realtime' as const,
     providerId: 'xd',
-    modelId: 'gpt-realtime-mini',
+    modelId: 'cindy/realtime',
     protocol: 'openai-realtime' as const,
     voice: 'marin',
     botId: 'buddy',

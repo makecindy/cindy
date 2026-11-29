@@ -29,7 +29,8 @@ import {
  *   撞额度／暂停／移出／关闭远程调用／分享访客／旧端拒绝；
  *   空闲一分钟后绑定账号已退出登录再发送；重新登录只回「已登录」不回身份；插件登录失败的添加；
  *   各账号只列出自己的真实模型时用引擎默认模型（`default`）开任务；还没保存过账号设置时重启后重新登录原有登录；
- *   同一登录加了两次并暂停其中排前的那个。
+ *   同一登录加了两次并暂停其中排前的那个；原有登录重新登录成别的账号后再点重新登录（命令行只回「已登录」）；
+ *   状态预读仍未结束时取消重新登录。
  * - tier：unit(内存设置文件、内存冷却、假的插件 worker；只有账号目录在 mkdtemp 临时目录里创建)。
  *   实测耗时：< 2s。
  */
@@ -405,6 +406,71 @@ describe('plugin engine account pool', () => {
     });
     await expect(runPluginEngineAccountCommand({ action: 'login', providerId: PROVIDER, accountId: 'default', loginKey: 'k1', methodId: 'api-key', secret: 'sk' }))
       .rejects.toThrow('account_mismatch');
+  });
+
+  // 2026-11-29: after a re-login ended as someone else, every further 「重新登录」 failed the same way at
+  // once (the CLI answered "already signed in" and opened no browser) and the row named the wrong
+  // account. Minimal input: the original login saved as me@example.com, the CLI signed in as
+  // other@example.com after a re-login.
+  it('names the expected account on a mismatch and refuses a sign-in the signed-in CLI cannot switch', async () => {
+    h.files.clear();
+    h.status.set('default', { state: 'signed-in', identity: { email: 'me@example.com' } });
+    await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
+    await vi.waitFor(() => expect(readPluginEnginePool(ENGINE)?.accounts.find(account => account.id === 'default')?.lastConfirmedIdentity)
+      .toBe('me@example.com'));
+    h.login.mockImplementationOnce(async () => {
+      h.status.set('default', { state: 'signed-in', identity: { email: 'other@example.com' } });
+      return { ok: true };
+    });
+    await expect(runPluginEngineAccountCommand({ action: 'login', providerId: PROVIDER, accountId: 'default', loginKey: 'k1', methodId: 'api-key', secret: 'sk' }))
+      .rejects.toThrow('account_mismatch');
+
+    const view = await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
+    expect(view.accounts.find(account => account.id === 'default')).toMatchObject({
+      identity: 'me@example.com', signedInIdentity: 'other@example.com', authIssue: 'account-mismatch', status: 'signed-out',
+    });
+
+    h.login.mockClear();
+    await expect(runPluginEngineAccountCommand({ action: 'login', providerId: PROVIDER, accountId: 'default', loginKey: 'k2', methodId: 'api-key', secret: 'sk' }))
+      .rejects.toThrow('account_signed_in_elsewhere');
+    expect(h.login).not.toHaveBeenCalled();
+
+    // Signed out in the CLI: the next sign-in runs, and the right account clears the guard.
+    h.status.set('default', { state: 'signed-out' });
+    h.login.mockImplementationOnce(async () => {
+      h.status.set('default', { state: 'signed-in', identity: { email: 'me@example.com' } });
+      return { ok: true };
+    });
+    const after = await runPluginEngineAccountCommand({ action: 'login', providerId: PROVIDER, accountId: 'default', loginKey: 'k3', methodId: 'api-key', secret: 'sk' });
+    expect(after.accounts.find(account => account.id === 'default')).toMatchObject({ identity: 'me@example.com', status: 'ready' });
+    expect(after.accounts.find(account => account.id === 'default')?.authIssue).toBeUndefined();
+  });
+
+  // Greptile review of #13824: cancel used to miss a re-login while its status pre-read was pending.
+  // Minimal input: a saved identity, a delayed plugin status response, and cancel before that response.
+  it('cancels during the sign-in status pre-read without starting plugin login', async () => {
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool, accounts: pool.accounts.map(account => account.id === 'default'
+        ? { ...account, lastConfirmedIdentity: 'me@example.com' } : account),
+    }));
+    h.status.set('default', { state: 'signed-in', identity: { email: 'me@example.com' } });
+    const probe = vi.mocked((await import('../../cindy-brain/pluginHarnesses.js')).readPluginHarnessAccountStatus);
+    let releaseProbe: (() => void) | undefined;
+    let probeStarted: (() => void) | undefined;
+    const started = new Promise<void>(resolve => { probeStarted = resolve; });
+    const held = new Promise<void>(resolve => { releaseProbe = resolve; });
+    probe.mockImplementationOnce(async () => {
+      probeStarted?.();
+      await held;
+      return h.status.get('default')!;
+    });
+    const login = runPluginEngineAccountCommand({ action: 'login', providerId: PROVIDER, accountId: 'default', loginKey: 'slow', methodId: 'api-key' });
+    await started;
+    const cancel = runPluginEngineAccountCommand({ action: 'cancel', providerId: PROVIDER, loginKey: 'slow' });
+    releaseProbe?.();
+    await expect(login).rejects.toThrow('login_cancelled');
+    await cancel;
+    expect(h.login).not.toHaveBeenCalled();
   });
 
   // Review of #12242: a task of a taken-out provider merged back keeps that provider as its route, so

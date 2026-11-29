@@ -402,8 +402,9 @@ export interface GhostManagerOptions {
   onNamespaceCommitted?: (ghostId: string, namespace: string | null) => void;
   beforeNamespaceCommit?: (ghostId: string, namespace: string | null) => void;
   onArchiveSourceState?: (fromPart: string, archivePart: string) => Promise<void>;
-  /** Clean owner state while the uninstall journal isolates the source instance. */
-  onUninstallSourceState?: (fromPart: string, context: GhostUninstallStateContext) => Promise<void>;
+  /** Clean owner state while the journal isolates the source. Return false to defer
+   * non-credential state cleanup without retaining the package. */
+  onUninstallSourceState?: (fromPart: string, context: GhostUninstallStateContext) => Promise<boolean | void>;
   /** sourceDir 是否就是该 id 的随包只读种子目录，而非任意本机可变目录。 */
   isTrustedBundledSource?: (id: string, sourceDir: string) => boolean;
   /** Persist the user's builtin-uninstall intent before approval/content removal. */
@@ -1698,8 +1699,12 @@ export class GhostManager {
                     JSON.stringify(this.receiptStore.readPendingMutationSync(id)) !== JSON.stringify(markerResult)) {
                   throw new Error('uninstall recovery transaction superseded');
                 }
-                await this.cleanupUninstallSourceState(id, fromPart);
+                const cleanupComplete = await this.cleanupUninstallSourceState(id, fromPart);
                 if (this.recoveryEntryKind(finalDir) === 'directory') fs.rmSync(finalDir, { recursive: true, force: true });
+                if (!cleanupComplete) {
+                  this.options.log?.warn('ghost uninstall left journal for private state cleanup', { id });
+                  return;
+                }
                 this.forgetPendingNamespaceMigration(id);
                 this.receiptStore.clearPendingMutationSync(id);
                 this.untrustedApprovals.delete(recoveryKey);
@@ -5572,7 +5577,7 @@ export class GhostManager {
     this.instanceRegistryService.release(relId);
   }
 
-  private async cleanupUninstallSourceState(relId: string, fromPart: string): Promise<void> {
+  private async cleanupUninstallSourceState(relId: string, fromPart: string): Promise<boolean> {
     const owner = this.currentOwnerContextKey();
     const pending = this.receiptStore.readPendingMutationSync(relId);
     const approval = this.receiptStore.readForRecovery(relId);
@@ -5589,8 +5594,9 @@ export class GhostManager {
       }
     };
     assertCurrent();
-    await cleanup(fromPart, { cleanupPrivateState: pending.mutation.privateStateStoragePart !== undefined, assertCurrent });
+    const result = await cleanup(fromPart, { cleanupPrivateState: pending.mutation.privateStateStoragePart !== undefined, assertCurrent });
     assertCurrent();
+    return result !== false;
   }
 
   private async uninstallUnlocked(
@@ -5661,8 +5667,9 @@ export class GhostManager {
     // 在删目录之前 —— 即便随后删目录失败/崩溃,也不会留下"目录在 + 旧 receipt 授权"。
     const approvalRemoved = await this.removeInstallApprovalUnlocked(relId);
     if (this.options.onUninstallSourceState) this.untrustedApprovals.add(this.isolationKey(relId));
+    let cleanupComplete = true;
     try {
-      if (this.options.onUninstallSourceState) await this.cleanupUninstallSourceState(relId, fromPart);
+      if (this.options.onUninstallSourceState) cleanupComplete = await this.cleanupUninstallSourceState(relId, fromPart);
       await fs.promises.rm(dir, { recursive: true, force: true });
     } catch (err) {
       // 批准已撤、标记还在:插件此刻已 fail closed(list 无 receipt → legacy-unapproved),
@@ -5671,12 +5678,14 @@ export class GhostManager {
         rejection: { code: 'io', reason: err instanceof Error ? err.message : String(err) },
       };
     }
-    // Receipt 删除失败时保留 uninstall journal，即使内容目录已经删掉；下次启动
-    // 仍需据 journal 清理孤立 receipt，不能让进程内隔离随重启丢失。
-    if (approvalRemoved) {
+    // Keep the journal after package removal until approval and private state
+    // cleanup both finish. Replay must settle the old instance before reinstall.
+    if (!cleanupComplete) {
+      this.options.log?.warn('ghost uninstall left journal for private state cleanup', { id: relId });
+    } else if (approvalRemoved) {
       try {
         this.forgetPendingNamespaceMigration(relId);
-        await this.receiptStore.clearPendingMutation(relId).catch(() => undefined);
+        await this.receiptStore.clearPendingMutation(relId);
         this.untrustedApprovals.delete(this.isolationKey(relId));
       } catch (error) {
         this.untrustedApprovals.add(this.isolationKey(relId));

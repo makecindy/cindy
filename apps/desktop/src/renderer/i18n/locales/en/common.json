@@ -15395,7 +15395,7 @@
           },
           "auto": {
             "label": "Auto-review",
-            "description": "The agent decides what needs confirmation; you confirm the requests it makes."
+            "description": "The agent decides what needs review, and an AI model approves its permission requests; you confirm when needed."
           },
           "plan": {
             "label": "Plan mode",
@@ -23917,6 +23917,8 @@
     "verifyAccountAria": "Verify {{name}} in the browser",
     "verifyAccountDetail": "The service asks you to verify this account in your browser before it can be used. Its quota appears once you finish and come back.",
     "loginIdentityMismatch": "You signed in to a different account. Sign in again and choose the account shown in this row.",
+    "loginSignedInAs": "Sign-in account mismatch · now {{identity}}",
+    "loginSignedInElsewhere": "The command line is still signed in to another account, so signing in again won't switch it. Sign out in the command line first, then choose Sign in again. For an account you added separately, remove it and add it again.",
     "unassigned": "Account not assigned",
     "boundUnavailable": "Account unavailable",
     "providerManagedAuth": "The current Codex provider does not expose a ChatGPT account. When adding the provider, choose “$t(subscriptionAccounts.signIn.anotherAccount)” to use a separate folder.",

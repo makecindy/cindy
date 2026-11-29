@@ -71,8 +71,9 @@ export function mapModeValues(option: AcpConfigOption | undefined): MappedAcpMod
 
 /**
  * Permission modes offered for an ACP task. An agent that publishes modes Cindy can name offers
- * those (the agent switches its own mode; Cindy still asks you about every permission request),
- * followed by Full access; any other agent offers Ask each time / Full access.
+ * those (the agent switches its own mode; in `auto` Cindy reviews permission requests via AI
+ * Auto-Review, while other non-Full-access modes ask you), followed by Full access; any other
+ * agent offers Ask each time / Full access.
  */
 export function acpPermissionModes(options: readonly AcpConfigOption[]): PermissionModeDescriptor[] {
   const agentModes = mapModeValues(findModeOption(options));
