@@ -42,7 +42,7 @@ export interface WorktreeMaintenanceOptions {
 
 /** Paused for the directory's identity, location, or merge conflict, not for the old archive flow: never retried. */
 const unsafeResourceReasons = new Set([
-  'legacy-quarantine-needs-review', 'directory-replaced', 'unmanaged-path', 'redirected-worktree-parent',
+  'legacy-quarantine-needs-review', 'legacy-identity-unprovable', 'directory-replaced', 'unmanaged-path', 'redirected-worktree-parent',
   'unmerged-conflict',
 ]);
 
@@ -253,7 +253,7 @@ export class WorktreeRecycleMaintenance {
           if (!record || record.id !== candidate.id || record.generation !== candidate.generation
             || !candidateForDeviceIdDriftRetry(record)) return;
           let stat;
-          try { stat = await fs.lstat(record.meta.path); } catch { return; }
+          try { stat = await fs.lstat(record.meta.path, { bigint: true }); } catch { return; }
           if (!stat.isDirectory() || stat.isSymbolicLink()) return;
           const currentIdentity = formatDirectoryIdentity(stat);
           if (!(await isSameDirectoryIdentity(record.directoryIdentity!, currentIdentity, record.meta.baseRepo))) {
