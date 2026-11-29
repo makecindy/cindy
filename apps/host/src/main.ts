@@ -504,11 +504,10 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
       },
       async releaseDesktopHold() {
         await telegramPausing;
-        const released = await inputQueue.releaseDesktopHold();
-        if (released) await hostWorktreeProvisioning?.reconcileForCurrentOwner();
-        return released;
+        return inputQueue.releaseDesktopHold();
       },
     },
+    reconcileWorktreesAfterRelease: () => hostWorktreeProvisioning?.reconcileForCurrentOwner(),
     getPlugins: () => plugins, refreshPlugins: () => pluginGateway?.refresh(),
     setState: state => { runtime.coexistence = state; },
     onInputReleased() {
