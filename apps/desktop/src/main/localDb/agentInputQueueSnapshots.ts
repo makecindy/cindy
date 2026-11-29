@@ -174,11 +174,12 @@ export async function saveCancelledInputDelivery(sessionId: string, clientId: st
 
 /** Queue ownership and terminal history share the existing durable clientId namespace. */
 export async function readInputDeliveryReceipts(
-  sessionId: string, clientIds: string[],
+  sessionId: string, clientIds: string[], options: { readOnly?: boolean } = {},
 ): Promise<InputDeliveryReceipt[]> {
   const owner = queueOwner();
   // Retrying a failed cancellation must precede observing absence or advancing a snapshot.
   if (pendingCancellations.has(queueKey(owner, sessionId))) {
+    if (options.readOnly) throw new Error('Input delivery cancellation is not settled');
     await chainWrite(sessionId, 'cancellation', async () => undefined);
   }
   await awaitAgentInputQueueSnapshotPersistence(sessionId);

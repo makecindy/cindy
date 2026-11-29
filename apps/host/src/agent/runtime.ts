@@ -62,6 +62,7 @@ import type { createHostCodexRuntime } from './codex-runtime.js';
 import type { createHostClaudeProxyRuntime } from './claude-proxy-runtime.js';
 import { createHostModelContext } from './model-context.js';
 import { readDisabledSkillPaths } from '../../../desktop/src/main/skillhub/activationPreferences.js';
+import type { createHostCompanionStart } from './companion-start.js';
 import { createHostStartOptions } from './start-options.js';
 import { createBashConcurrencyHooks, mergeClaudeHooks } from '../../../desktop/src/main/maker-host/claude-hooks/bash-concurrency-hook.js';
 import { createReadImageHook } from '../../../desktop/src/main/maker-host/claude-hooks/read-image-hook.js';
@@ -107,6 +108,7 @@ export interface HostAgentGraphOptions {
   piBinaryPath?: string;
   makerMemory?: MakerMemoryManager;
   mcpProviders?: NonNullable<AgentDeps['mcpProviders']>;
+  companion?: ReturnType<typeof createHostCompanionStart>;
   orca?: Pick<import('./orca.js').HostOrca, 'prepareStart' | 'started'>;
   onSessionClose?: (id: string, close: { reason: string; transient: boolean }) => unknown;
   isSessionInTurn?: (id: string) => boolean;
@@ -659,7 +661,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
   });
   // The desktop start hook's steps that apply to a task the Host runs (start-options.ts).
   const startOptions = createHostStartOptions({
-    modelContext, fastPolicies: options.codexRuntime?.fastPolicies ?? null, logger: LOGGER,
+    modelContext, companion: options.companion, fastPolicies: options.codexRuntime?.fastPolicies ?? null, logger: LOGGER,
     ensureProviderCatalog: options.ensureProviderCatalog,
     // Engines read these lists at start; refresh them against the catalog just applied.
     refreshModels: () => refreshCatalogDerivedModels(maker, modelContext.getSelectableCatalog()),
@@ -1032,7 +1034,10 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
         try { await options.codexRuntime?.closeSession(id); }
         finally { await options.onSessionClose?.(id, close); }
       },
-      onStartSucceeded: options.orca ? (id, opts) => options.orca?.started(id, opts as import('../../../desktop/src/main/maker-ipc/sessionRequest.js').MakerSessionCreateOpts) : undefined,
+      onStartSucceeded: options.orca || options.companion ? async (id, opts) => {
+        await options.companion?.started(id);
+        await options.orca?.started(id, opts as import('../../../desktop/src/main/maker-ipc/sessionRequest.js').MakerSessionCreateOpts);
+      } : undefined,
       // Lets onClose skip what a transient rebuild must keep (temporary attachments, the worktree pool);
       // the Host's onClose has none of those (it clears pricing and releases the lease, which the desktop
       // also does on every close), and those rebuilds still close with the reason runtime-refresh.

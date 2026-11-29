@@ -1,4 +1,5 @@
 import { hostname } from 'node:os';
+import { chatExecutionClaimBody, chatExecutionUpdateBody } from './chatExecutionRequests.js';
 import { createChatWorkPolling, createWorkRequestGate, WorkRequestDeferred } from './chatWorkPolling.js';
 import { BOT_GROUP_PERSONAL_REPLIES_ENABLED, chatGroupNotificationPreference, botGroupStopRunEpoch, canStopBotGroupWork, canStopBotGroupPlan, patchBotGroupMessageAttachments } from '@cindy/maker-shared/botGroupChat';
 import { extractPlainText } from './agentHandoff.js';
@@ -2968,10 +2969,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   }
   async function updateExecution(run: Running, action: string, extra: Record<string, unknown> = {}) {
     const send = (withExecutor: boolean) => api(`/conversations/${run.execution.conversation_id}/${run.execution.mask_owner_id ? 'mask/' : ''}executions/${run.execution.id}`, 'POST', {
-      // Each heartbeat must extend the lease rather than replay a cached receipt.
-      // Terminal retries keep their operation ID and immutable result body.
-      operationId: action === 'heartbeat' ? randomUUID() : `chat:${run.execution.id}:${run.execution.epoch}:${action}`,
-      executorId, epoch: run.execution.epoch, action, ...extra,
+      ...chatExecutionUpdateBody(run.execution, executorId, action, extra),
       ...(withExecutor ? { executor: run.executor } : {}),
     }, run.execution.bot_id);
     const withExecutor = action === 'heartbeat' && supportsExecutor && !!run.executor && !run.executorRefused;
@@ -4380,8 +4378,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   }
   /** Leases one execution: the oldest the server offers, or exactly `executionId`. */
   async function claim(actorId: string, executionId?: string): Promise<Execution | null> {
-    const payload = { operationId: randomUUID(), executorId, accessPolicyVersion: 1, planVersion: 1, ...(directRoomClaims ? { directRoomVersion: 1 } : {}),
-      ...(executionId ? { executionId } : {}) };
+    const payload = chatExecutionClaimBody(executorId, directRoomClaims, executionId);
     // The group's Cindy never answers in AI reply mode.
     const assistant = !!assistantActorId && actorId === assistantActorId;
     if (personalMask && !executionId && !assistant) {

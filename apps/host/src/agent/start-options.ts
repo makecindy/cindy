@@ -4,10 +4,8 @@
  * apply to a task the Host runs, in the desktop's order.
  *
  * Deliberately absent here, with where they land:
- * - remote-device lookup, Orca and teammate preparation: Host rejects those tasks
- *   before start (send-preflight.ts); they arrive with M3;
- * - the teammate parts of the shared Skill links and disabled plugin ids (bot
- *   toolsets) and the bot workspace runtime arrive with M3;
+ * - remote-device lookup: a background service starts its own tasks. Orca and
+ *   companion starts enter through their owner-scoped runtime ports;
  * - account-model discovery barrier: the desktop waits for its account provider
  *   discovery (ensureCurrentAccountProviderReadiness). The Host's equivalent is its
  *   provider catalog refresh, which applies the account's gateway models to the
@@ -37,10 +35,12 @@ import { ACCOUNT_PROVIDER_NOT_READY_CODE } from '../../../desktop/src/shared/acc
 import { prepareSharedProjectSkillLinks } from '../../../desktop/src/main/maker-host/shared-global-skills.js';
 import { createPluginRegistry } from '../../../desktop/src/main/maker-host/plugins/index.js';
 import { CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY } from '../../../desktop/src/main/mcp-integrations/codexBuiltinToolPolicy.js';
+import type { createHostCompanionStart } from './companion-start.js';
 import type { HostModelContext } from './model-context.js';
 
 export interface HostStartOptionsPorts {
   modelContext: HostModelContext;
+  companion?: ReturnType<typeof createHostCompanionStart>;
   /** Subscription Fast policies of the Host's provider groups; absent without a Codex runtime. */
   fastPolicies?: Pick<ReturnType<typeof createSubscriptionFastPolicies>, 'createSubscriptionFastPolicy'> | null;
   logger: { warn(message: string, fields?: Record<string, unknown>): void };
@@ -141,9 +141,8 @@ export function createHostStartOptions(ports: HostStartOptionsPorts) {
     if (opts.agentKind === 'pi') {
       opts.getPriceVariant = () => (getSessionFastMode(sessionId) ? 'priority' : 'standard');
     }
-    // As the desktop, before the shared Skill links. The desktop first fills createOpts.id and
-    // prepares the bot workspace runtime, which reads that id; both arrive with M3.
     const createOpts = opts;
+    const companionAuthority = await ports.companion?.prepare(sessionId, createOpts);
     if (!createOpts.remoteHostId && createOpts.workingDir) {
       const lease = await hostWorktreeRuntimeLeases.acquireWorktreeRuntimeLease(sessionId, createOpts.workingDir);
       if (lease) worktreeRuntimeLeases.set(opts, lease);
@@ -157,7 +156,11 @@ export function createHostStartOptions(ports: HostStartOptionsPorts) {
         ports.logger.warn('shared project skill link warning', { workingDir: opts.workingDir, warning });
       }
     }
-    // Plugins the user disabled for this workdir; the desktop adds a teammate's toolsets (M3).
+    if (companionAuthority) {
+      await ports.companion!.hydrate(sessionId, createOpts, companionAuthority);
+      return;
+    }
+    // Plugins the user disabled for this workdir.
     const disabledPluginIds = [...new Set(createPluginRegistry().getDisabledRuntimePluginIds(opts.workingDir))];
     opts.vendorOptions = {
       ...(opts.vendorOptions ?? {}),
@@ -189,8 +192,9 @@ export function createHostStartOptions(ports: HostStartOptionsPorts) {
     contextWindowBudgetChangesEffectiveWindow: budget.contextWindowBudgetChangesEffectiveWindow,
     prepareStartOptions,
     onBeforeStart,
-    async onStartFailed({ sessionId, options, runtimeMayBeAlive }: SessionStartFailureContext): Promise<void> {
+    async onStartFailed({ sessionId, options, runtimeMayBeAlive, error }: SessionStartFailureContext): Promise<void> {
       if (!runtimeMayBeAlive) await releaseLease(sessionId, options);
+      await ports.companion?.failed(sessionId, error);
     },
     async onStartCleanupSucceeded(sessionId: string, options: CreateSessionOptions): Promise<void> {
       await releaseLease(sessionId, options);

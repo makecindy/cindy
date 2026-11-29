@@ -1,0 +1,219 @@
+/** Node ports for the same profile, workspace and canonical-task writers Desktop uses. */
+import { eq } from 'drizzle-orm';
+import { resolveMemoryScopeKey } from '@cindy/maker-core';
+import { activeOwnerScopeKey, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
+import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import { botProfiles } from '../../../desktop/src/main/localDb/schema.js';
+import { createBotProfileWriter } from '../../../desktop/src/main/localDb/ipc/botProfileWriterCore.js';
+import { createBotCanonicalSessionCore } from '../../../desktop/src/main/localDb/ipc/botCanonicalSessionCore.js';
+import { reconcileBotProfileFolderCore } from '../../../desktop/src/main/localDb/ipc/botProfileFromFolderCore.js';
+import { setBotProfileAvatarCore } from '../../../desktop/src/main/localDb/ipc/botAvatarProfileCore.js';
+import { decodeBotAvatarImage, validateBotAvatarBuffer } from '../../../desktop/src/main/localDb/ipc/botAvatarBytes.js';
+import { recordBlob } from '../../../desktop/src/main/cindy-media/ledger.js';
+import { createBotMemoryService } from '../../../desktop/src/main/maker-ipc/botMemoryService.js';
+import { prepareBotProjectWorkspace, nameBotProject } from '../../../desktop/src/main/maker-ipc/botProjectMode.js';
+import { botProfileDir, ensureBotWorkspaceDir } from '../../../desktop/src/main/maker-ipc/botProfileFolder.js';
+import { readTeammateProjectMode } from '../../../desktop/src/main/maker-ipc/botWorkspaceRuntime.js';
+import { ensureBotCanonicalSessionCore } from '../../../desktop/src/main/maker-ipc/botCanonicalSessionEnsureCore.js';
+import { resolveBotCanonicalSession } from '../../../desktop/src/main/maker-ipc/botCanonicalSessionRegistry.js';
+import { coordinateBotModelSelection } from '../../../desktop/src/main/maker-ipc/botModelSelectionCoordinator.js';
+import { withSessionPermissionChange } from '../../../desktop/src/main/maker-ipc/sessionPermissionChange.js';
+import { withBotPermissionChangeForBot } from '../../../desktop/src/main/maker-ipc/botPermissionDispatch.js';
+import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { createCompanionCloudHostCore, type CompanionCloudHostPorts } from '../../../desktop/src/main/companion-cloud/hostCore.js';
+import { restoreCloudAvatar } from '../../../desktop/src/main/companion-cloud/avatarRestore.js';
+import { readExplicitBotModelChain } from '../../../desktop/src/main/maker-host/bot-model-chain-settingsCore.js';
+import type { BotModelRoute } from '../../../desktop/src/shared/botModelChain.js';
+import type { BotGroupAttachment } from '../../../desktop/src/shared/botGroupChat.js';
+import type { createHostMemoryManager } from './memory.mjs';
+import { hostBlobStore, hostChatAttachments } from '../media-store.js';
+
+type InputOptions = { clientId: string; text: string; files?: Array<{ name: string; mimeType: string; path?: string; url?: string }> };
+
+export function createHostCompanionLocal(ports: {
+  current(): boolean;
+  profileDir: string;
+  readEffectiveBotModelChain(config: Record<string, unknown>): Promise<BotModelRoute[]>;
+  validateTaskModel(route: BotModelRoute): Promise<boolean>;
+  listMcpServers: CompanionCloudHostPorts['listMcpServers'];
+  projectIo: CompanionCloudHostPorts['projectIo'];
+  memory(): ReturnType<typeof createHostMemoryManager> | null;
+  remoteControlEnabled(): boolean;
+  captureDelivery(botId: string): Promise<(() => void) | null>;
+  enqueue(id: string, item: InputOptions, assertHome: () => void): Promise<{ ok: true } | { ok: false; errorCode: string }>;
+  readDelivery(id: string, clientId: string): Promise<boolean>;
+  isTurnActive(id: string): boolean;
+  rebuildContext: CompanionCloudHostPorts['rebuildContext'];
+  closeSession(id: string): Promise<unknown>;
+  onSessionCreated(id: string): void;
+  onChanged(botId: string): void;
+  localChanges?: CompanionCloudHostPorts['onLocalChange'];
+  insertHistory: CompanionCloudHostPorts['insertHistory'];
+  log: NonNullable<CompanionCloudHostPorts['log']>;
+  selfDeviceId: () => string | null;
+}) {
+  const captureOwner = () => {
+    const scope = activeOwnerScopeKey();
+    const owner = getCurrentDbClientSnapshot();
+    if (!owner) throw new Error('OWNER_CHANGED');
+    const assertCurrent = () => {
+      if (!ports.current() || getCurrentDbClientSnapshot() !== owner || activeOwnerScopeKey() !== scope || isAppSessionBoundaryPending())
+        throw new Error('OWNER_CHANGED');
+    };
+    assertCurrent();
+    return { client: owner.client, userDataDir: ownerScopedUserDataPath(), assertCurrent };
+  };
+  const readPrimaryRoute = async (config: Record<string, unknown>) => {
+    const [route] = await ports.readEffectiveBotModelChain(config);
+    return route ?? null;
+  };
+  const reconcile = (botId: string, assertCurrent: () => void) => {
+    const owner = captureOwner();
+    return reconcileBotProfileFolderCore(botId, { ...owner, assertCurrent() { owner.assertCurrent(); assertCurrent(); } },
+      ports.profileDir, ports.log.warn);
+  };
+  const createCanonical = createBotCanonicalSessionCore({
+    captureOwner, readPrimaryRoute, reconcileProfileFolder: reconcile,
+    closeSession: ports.closeSession, warn: ports.log.warn, onChanged: ports.onChanged,
+  });
+
+  async function ensureCanonical(botId: string, assertCurrent: () => void, allowMissingModel?: boolean) {
+    const result = await ensureBotCanonicalSessionCore({ create: createCanonical, readPrimaryRoute }, botId, {
+      beforeRecovery: async () => { assertCurrent(); },
+      onCreated: ports.onSessionCreated,
+      allowMissingModel,
+    });
+    if (!result.ok) throw Object.assign(new Error(result.errorCode), { code: result.errorCode });
+    return result;
+  }
+
+  const storeAvatar: NonNullable<Parameters<typeof setBotProfileAvatarCore>[2]['store']> = async (image, db, check) => {
+    const mimeType = validateBotAvatarBuffer(image.buffer);
+    check();
+    const written = await hostBlobStore.writeBlob({ buffer: image.buffer, mimeType });
+    check();
+    await recordBlob({ hash: written.hash, ext: written.ext, mimeType: written.mimeType, bytes: written.bytes, isCache: false }, db);
+    check();
+    return written;
+  };
+
+  const writer = createBotProfileWriter({
+    captureOwner, legacyUserDataDir: () => ports.profileDir,
+    readProfile: async () => undefined,
+    decodeBotAvatarImage, storeTeammateAvatarImage: storeAvatar,
+    defaultNewBotCapabilities: async () => ({ projectMode: true }),
+    validateTaskModel: ports.validateTaskModel,
+    readEffectiveBotModelChain: ports.readEffectiveBotModelChain,
+    async onNewTeammate(id, owner) {
+      const [profile] = await owner.client.drizzle.select({ name: botProfiles.displayName })
+        .from(botProfiles).where(eq(botProfiles.id, id)).limit(1);
+      owner.assertCurrent();
+      if (profile) await prepareBotProjectWorkspace({ botId: id, displayName: profile.name, ownerRoot: owner.userDataDir });
+    },
+    async onProjectModeChanged(id, displayName, _config, owner) {
+      owner.assertCurrent();
+      await prepareBotProjectWorkspace({ botId: id, displayName, ownerRoot: owner.userDataDir });
+    },
+    async onProjectRenamed(id, name, oldName, owner) {
+      owner.assertCurrent();
+      const dir = await ensureBotWorkspaceDir(owner.userDataDir, id);
+      owner.assertCurrent();
+      await nameBotProject(id, dir, name, oldName);
+    },
+    coordinateBotModelSelection,
+    withPermissionChange: (id, sessionId, commit) => withBotPermissionChangeForBot(id, () =>
+      sessionId ? withSessionPermissionChange(sessionId, commit) : commit()),
+    async onPermissionChanged(_id, canonical, assertCurrent) {
+      // A parked runtime must not keep the old permission, including on its first resumed input.
+      assertCurrent();
+      if (canonical) await ports.closeSession(canonical.sessionId);
+    },
+    requestRuntimeRefresh: () => {}, // Data restoration rebuilds the canonical task before it is admitted.
+    onChanged: ports.onChanged,
+    warn: ports.log.warn,
+  });
+
+  const memory = createBotMemoryService({
+    async readBot(botId) {
+      const owner = captureOwner();
+      const [row] = await owner.client.drizzle.select({ status: botProfiles.status, canonicalSessionId: botProfiles.canonicalSessionId })
+        .from(botProfiles).where(eq(botProfiles.id, botId)).limit(1);
+      owner.assertCurrent();
+      if (!row || row.status === 'deleting') return null;
+      const scopeKey = await readTeammateProjectMode(botId)
+        ? await resolveMemoryScopeKey(await ensureBotWorkspaceDir(owner.userDataDir, botId)) : undefined;
+      owner.assertCurrent();
+      return { canonicalSessionId: row.canonicalSessionId, assertCurrent: owner.assertCurrent, scopeKey };
+    },
+    async getStore(scopeKey) {
+      const manager = ports.memory();
+      if (!manager) throwIpcError('MAKER_MEMORY_NOT_READY', 'Memory is not ready');
+      return manager.getStore(scopeKey, { skipDisabledCheck: true });
+    },
+    requestRefresh: async () => {},
+  });
+
+  async function deliverToCanonical(botId: string, message: string, clientId: string, attachments?: BotGroupAttachment[]) {
+    if (!ports.remoteControlEnabled()) return { ok: false as const, errorCode: 'REMOTE_CONTROL_DISABLED' };
+    const authorize = await ports.captureDelivery(botId);
+    if (!authorize) return { ok: false as const, errorCode: 'MEMBER_UNAVAILABLE' };
+    const ensure = await ensureCanonical(botId, authorize);
+    authorize();
+    const files = attachments?.map(file => ({ name: file.name, mimeType: file.mimeType, path: file.path ?? undefined, url: file.url ?? undefined }));
+    return ports.enqueue(ensure.sessionId, { clientId, text: message, files }, () => {
+      authorize();
+      if (!ports.remoteControlEnabled()) throwIpcError('PRECONDITION_FAILED', 'Remote control is disabled');
+    });
+  }
+
+  const host = createCompanionCloudHostCore({
+    createProfile: writer.createBotProfile,
+    updateProfile: writer.updateBotProfile,
+    restoreAvatar: restoreCloudAvatar,
+    async setAvatar(id, base64, assertCurrent) {
+      const image = decodeBotAvatarImage(base64);
+      if (!image) return;
+      const owner = captureOwner();
+      const check = () => { owner.assertCurrent(); assertCurrent(); };
+      await setBotProfileAvatarCore(id, image, { client: owner.client, store: storeAvatar, assertCurrent: check });
+      check();
+      ports.onChanged(id);
+    },
+    readModelChain: readExplicitBotModelChain,
+    listMcpServers: ports.listMcpServers,
+    projectIo: ports.projectIo,
+    restoreMemory: (botId, filename, raw, fence) => {
+      fence.assertCurrent();
+      return memory.restoreRaw(botId, filename, raw);
+    },
+    removeMemory: (botId, filename, fence) => {
+      fence.assertCurrent();
+      return memory.removeRaw(botId, filename);
+    },
+    commitImages: (sessionId, urls, fence) => hostChatAttachments.commitChatImageUrls({ sessionId, urls,
+      assertStillValid: async () => { fence.assertCurrent(); } }),
+    insertHistory: ports.insertHistory,
+    flushAssistantSamplingMetadata: async () => true, // Node writes visible messages with the queue's normal durability.
+    getAssistantSamplingRuntimeId: () => null,
+    onProfileChanged: ports.onChanged,
+    onLocalChange: ports.localChanges,
+    resolveBlob: hostBlobStore.resolveSafe,
+    parseBlobUrl: hostBlobStore.parseBlobUrl,
+    deliverToCanonical,
+    ensureCanonicalSession: async (botId, fence, opts) => ensureCanonical(botId, fence.assertCurrent, opts?.allowMissingModel),
+    rebuildContext: ports.rebuildContext,
+    isTurnActive: ports.isTurnActive,
+    listDevices: async () => [],
+    selfDeviceId: ports.selfDeviceId,
+    log: ports.log,
+  });
+
+  return {
+    host,
+    reconcile,
+    async readDelivery(botId: string, clientId: string) {
+      const canonical = await resolveBotCanonicalSession(botId);
+      return canonical.status === 'resolved' && ports.readDelivery(canonical.sessionId, clientId);
+    },
+  };
+}

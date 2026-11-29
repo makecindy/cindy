@@ -477,7 +477,7 @@ export function createInputQueue(deps) {
     function commandWithRouteLock(id, fn) {
       const signal = inputRouteSignal(id);
       return command(id, (state, admission) =>
-        withSessionRouteLock(id, () => fn(state, admission), signal));
+        withSessionRouteLock(id, () => fn(state, admission, signal), signal));
     }
     async function mutate(id, fn) {
       return command(id, async state => {
@@ -566,6 +566,14 @@ export function createInputQueue(deps) {
       closeRuntime: id => { assertCurrent(); return executor.closeRuntime(id); },
       /** This runtime's context recovery rollover (null when recovery is not assembled). */
       contextRecoveryRollover: () => rollover,
+      rebuildCompanionContext: (id, assertHome) => commandWithRouteLock(id, async (_state, _admission, signal) => {
+        const check = () => { assertCurrent(); refuseWhileHeld(); assertHome(); };
+        check();
+        if (executor.isRunning(id) || coordinator.hasPendingQueuedWork(id)) return 'busy';
+        if (!rollover) throw new Error('COMPANION_CONTEXT_UNAVAILABLE');
+        await rollover.prepareNativeSessionRecovery(id, null, check, signal);
+        return 'rebuilt';
+      }),
       /** The engine of a task as its message persistence knows it. */
       sessionDbAgentKind: id => executor.sessionDbAgentKind(id),
       recordRuntimeControlError: (id, data) => executor.recordRuntimeControlError(id, data),
@@ -660,9 +668,30 @@ export function createInputQueue(deps) {
         assertCurrent();
         return known?.has(clientId) ? 'recorded' : 'unknown';
       }),
+      async enqueueCompanion(id, item, assertHome) {
+        let started = false;
+        try {
+          return await api.enqueue(id, item, {
+            companion: true,
+            autoReviewUserText: { kind: 'delegated-continuation' },
+            inheritTargetPlanMode: true,
+            validateTarget: async () => {
+              assertHome();
+              const stored = await deps.readSession(id, { forHandoff: true });
+              assertHome();
+              return stored?.companionReady ? { ok: true } : { ok: false, errorCode: 'MEMBER_UNAVAILABLE' };
+            },
+            taskActionDeliveryGuard: async () => { assertHome(); },
+            onQueueAcceptanceStarted: () => { started = true; },
+          });
+        } catch (error) {
+          if (started) throw Object.assign(new Error('DELIVERY_UNKNOWN'), { cause: error });
+          throw error;
+        }
+      },
       // The optional third argument is supplied only by the in-process handoff adapter.
       // HTTP/IPC input still goes through composeInput's untrusted-field filter.
-      async enqueue(id, item, handoff, userInputOptions, schedulerContinuation) {
+      async enqueue(id, item, handoff, userInputOptions, schedulerContinuation, assertCompanionInput) {
         const continuationNotQueued = () => throwIpcError(
           'PRECONDITION_FAILED', 'Interrupted scheduled continuation was not queued; please continue again',
         );
@@ -673,7 +702,7 @@ export function createInputQueue(deps) {
           const resumed = await deps.resumeInterruptedScheduleRun(id, async req => {
             scheduleBridge.trackPrompt(item.clientId, req);
             try {
-              await api.enqueue(id, item, undefined, userInputOptions, req);
+              await api.enqueue(id, item, undefined, userInputOptions, req, assertCompanionInput);
               didEnqueue = true;
               enqueued.resolve();
               return { clientId: item.clientId };
@@ -747,6 +776,12 @@ export function createInputQueue(deps) {
             assertCurrent();
             return { ok: false, errorCode: 'NOT_FOUND', message: 'Session does not exist' };
           }
+          if ((handoff || ordinaryInput || assertCompanionInput) && (stored.botId || stored.source === 'bot')) {
+            assertHostTaskExecutionSupported(stored, Boolean(deps.getOrca?.()), stored.companionReady === true);
+            if (!handoff && !assertCompanionInput)
+              throwIpcError('PRECONDITION_FAILED', 'Companion input authority is missing');
+            assertCompanionInput?.();
+          }
           const restore = ordinaryInput && stored.status === 'archived';
           if (restore) {
             if (!routeSignal) return NEEDS_ARCHIVE_RESTORE_LOCK;
@@ -772,6 +807,7 @@ export function createInputQueue(deps) {
           let writeStarted = false;
           try {
             if (handoff) await handoff.taskActionDeliveryGuard();
+            assertCompanionInput?.();
             check();
             remoteAssignment?.assertAccess();
             const commitAutoTitle = deps.prepareDeviceLinkAutoTitle?.(id, prepared.item);
@@ -796,7 +832,7 @@ export function createInputQueue(deps) {
             accepted = true;
             if (prepared.ownerId) attachmentOwnership.activateCurrentOwner(id, item.clientId, prepared.ownerId);
             await flushed(id);
-            if (remoteAssignment && state.persistenceError) throw state.persistenceError;
+            if ((remoteAssignment || handoff?.companion || assertCompanionInput) && state.persistenceError) throw state.persistenceError;
             await attachmentOwnership.markDurable(id, item.clientId, prepared.ownerId ?? undefined);
             commitAutoTitle?.();
             if (!state.persistenceError) {

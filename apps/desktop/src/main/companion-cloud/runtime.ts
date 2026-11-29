@@ -39,7 +39,7 @@ import { chatRejection, errorCode, isUnreachable, type CompanionApi, type Compan
 import { createCompanionStore, readCompanionRestoreValue, readPreference, type CompanionStoreTransfer } from './store.js';
 import { COMPANION_PROFILE_KEY, COMPANION_READ_INCOMPLETE, COMPANION_SKILL_FILES_PREFIX, COMPANION_SKILL_PREFIX, COMPANION_VALUE_TOO_LARGE, canonicalJson, createCompanionUploader, isCompanionProfileSnapshot, type CompanionPreferenceValue } from './uploader.js';
 
-/** Electron/database side of the feature, wired in register.ts. */
+/** Local platform and database ports of the cloud companion runtime. */
 export interface CompanionCloudHost {
   /** Archive only a confirmed retired copy while retaining local history. */
   retireLocalCopy?: (botId: string, current: () => boolean) => Promise<void>;
@@ -78,6 +78,7 @@ export interface CompanionCloudHost {
    */
   homeLink?: {
     version: (deviceId: string) => Promise<number>;
+    receiveVersion?: (deviceId: string) => Promise<number>;
     targets: (deviceId: string) => Promise<CompanionTransferTarget[]>;
     handOver: (deviceId: string, botId: string, targetDeviceId: string, options?: CompanionSwitchOptions) => Promise<CompanionCloudActionResult>;
     /** Ask the kept Cindy's home to merge the other copies into it. */
@@ -929,7 +930,7 @@ export function startCompanionCloud(input: {
 
   // Legacy hosts assume v4 when the probe is absent or succeeds, and 0 when it fails.
   async function targetVersion(deviceId: string): Promise<number> {
-    if (input.host.homeLink) return input.host.homeLink.version(deviceId).catch(() => 0);
+    if (input.host.homeLink) return (input.host.homeLink.receiveVersion ?? input.host.homeLink.version)(deviceId).catch(() => 0);
     const probe = input.host.probeCompanionCloud;
     if (!probe) return COMPANION_CLOUD_TEAMMATE_PROJECT_VERSION;
     return (await probe(deviceId).catch(() => false)) ? COMPANION_CLOUD_TEAMMATE_PROJECT_VERSION : 0;

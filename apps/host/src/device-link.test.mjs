@@ -13,7 +13,7 @@ import WebSocket, { WebSocketServer } from 'ws';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { eq, getTableColumns, getTableName } from 'drizzle-orm';
-import { SSH_ACCESS_CHANNEL } from '@cindy/device-link';
+import { COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_VERSION, SSH_ACCESS_CHANNEL } from '@cindy/device-link';
 import { REMOTE_RESOURCE_MANIFEST_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL,
   REMOTE_RESOURCE_INVOKE_CHANNEL, SHARED_TASK_RELAY_CAPABILITY, sharedTaskHostPeer } from '@cindy/device-link';
 import { DeviceLinkClient, DeviceLinkError, PROTOCOL_VERSION, FILE_PEER_CHANNEL, REMOTE_AGENT_CHANNEL, REMOTE_DESKTOP_CHANNEL,
@@ -335,8 +335,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   let homeBotDeviceId = 'host';
   let onChatActors = () => {};
   const chatRoutes = [];
-  host = createHostDeviceLink({ profileDir: profile, worktree: worktreeLifecycle, version: 'test', sessionInTurn: () => false, getWsUrl: () => url,
-    companionEntry: createHostCompanionEntry({ selfDeviceId: () => companionDeviceId,
+  const companionEntry = createHostCompanionEntry({ selfDeviceId: () => companionDeviceId,
       profileHoldGeneration: () => companionProfileHoldGeneration, profileHeld: () => held !== null, now: () => homeClock,
       request: async route => {
       chatRoutes.push(route);
@@ -348,14 +347,23 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
         { id: 'actor-disabled', kind: 'bot', externalId: 'disabled-bot', name: 'Disabled buddy', homeDeviceId: 'host', disabled: true },
       ]; }
       assert.fail(`unexpected synthetic Chat Server route ${route}`);
-    } }),
+    } });
+  host = createHostDeviceLink({ profileDir: profile, worktree: worktreeLifecycle, version: 'test', sessionInTurn: () => false, getWsUrl: () => url,
+    companionEntry, companionCloudReceiveVersion: () => COMPANION_CLOUD_VERSION,
     getToken: async () => 'synthetic-host', canRegister: () => true,
     sessionHandoff: isSelfDeviceId => createHostSessionHandoff({
       input: {
-        profileHoldReason: () => held, profileHoldGeneration: () => 0,
+        profileHoldReason: () => held, profileHoldGeneration: () => companionProfileHoldGeneration,
         enqueue: (...args) => enqueueHandoff(...args),
       },
       worktree: worktreeLifecycle, isSelfDeviceId, readProviders: async () => handoffProviders,
+      captureCompanionDelivery: async botId => {
+        const proof = await companionEntry.verifyLocalHome(botId);
+        if (!proof) return null;
+        return () => {
+          if (homeBotDeviceId !== proof.deviceId) throw createIpcError('PRECONDITION_FAILED', 'Home changed');
+        };
+      },
       agents: () => ['claude-code'], hasCindyAiApiKey: () => false,
       assertProviderExecutionSupported() {},
       broadcastCreated: sessionId => {
@@ -543,6 +551,9 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.equal(manifest.ok, true, JSON.stringify(manifest));
     assert.ok(manifest.result.collections.some(collection => collection.id === 'teammates'));
     assert.deepEqual(chatRoutes, [], 'manifest does not need a Chat Server read');
+    const caps = await clients[2].invoke('host', { channel: COMPANION_CLOUD_CAPS_CHANNEL, args: [] });
+    assert.equal(caps.ok, true, JSON.stringify(caps));
+    assert.deepEqual(caps.result, { companionCloud: 0, companionCloudReceive: COMPANION_CLOUD_VERSION });
     // Delay the actor response so simultaneous requests from two controllers share one refresh.
     onChatActors = () => new Promise(resolve => setTimeout(resolve, 20));
     const [roster, concurrentDetail] = await Promise.all([list(), get()]);
@@ -557,9 +568,17 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.equal(detail.result.display.lastReadAt, undefined, 'Host does not claim the Desktop read-receipt action');
     assert.equal(roster.result.items[0].display.teammateActivity, undefined, 'the identity projection does not report live activity');
     assert.deepEqual(chatRoutes, ['/me', '/actors'], 'concurrent callers and a later get share one identity snapshot');
+    const { assertCurrent, ...home } = await companionEntry.verifyLocalHome('home-bot');
+    assert.doesNotThrow(assertCurrent);
+    assert.deepEqual(home, {
+      actorId: 'actor-home', humanActorId: 'human', deviceId: 'host',
+    }, 'write admission verifies the server home and account');
+    assert.equal(await companionEntry.verifyLocalHome('away-bot'), null, 'a remote copy is never this Host’s writer');
     homeBotDeviceId = 'laptop';
     homeClock += 59_999;
     assert.equal((await list()).result.items.length, 1, 'reuse the snapshot before its deadline');
+    assert.equal(await companionEntry.verifyLocalHome('home-bot'), null,
+      'writes do not trust the roster’s still-fresh read cache after a home move');
     homeClock++;
     const moved = await list();
     assert.deepEqual(moved.result.items, [], 'the next read after expiry observes the new home');
@@ -1140,6 +1159,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     const desktop = clients[2];
     const releases = [];
     const denyNextValidation = new Set();
+    let beforeReceiptValidation = () => {};
     const off = desktop.onFrame(frame => {
       if (frame.kind === 'link-open') desktop.sendLinkAccept(frame.src, frame.id, {
         appVersion: 'test', allowlistHash: 'test', capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
@@ -1147,6 +1167,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       if (frame.kind !== 'invoke' || frame.payload.channel !== DL_SESSION_HANDOFF_CHANNEL) return;
       const [input] = frame.payload.args;
       assert.equal(input.action, 'validate-task-action');
+      if (!input.release) beforeReceiptValidation(input.targetSessionId);
       const validation = !input.release && denyNextValidation.delete(input.targetSessionId)
         ? Promise.resolve(false)
         : validateRemoteTaskActionReceipt(frame.src, input);
@@ -1175,11 +1196,21 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       assert.equal(worker.error?.code, 'CHANNEL_NOT_ALLOWED');
 
       let lastWrite;
+      let droppedReceiptTarget;
+      let handoffWrites = 0;
       const send = createRemoteSessionHandoff({
         captureAccess: () => () => {},
-        invoke: (_id, channel, args) => {
-          if (args[0].taskActionReceipt) lastWrite = args[0];
-          return desktop.invoke('host', { channel, args });
+        invoke: async (_id, channel, args) => {
+          if (args[0].taskActionReceipt) {
+            lastWrite = args[0];
+            handoffWrites++;
+          }
+          const reply = await desktop.invoke('host', { channel, args });
+          if (args[0].taskActionReceipt && args[0].sessionId === droppedReceiptTarget) {
+            droppedReceiptTarget = undefined;
+            throw Object.assign(new DeviceLinkError('INVOKE_TIMEOUT', 'Synthetic lost acknowledgement'), { inFlight: true });
+          }
+          return reply;
         },
       });
       const id = randomUUID();
@@ -1280,6 +1311,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
         }).run();
         await db.drizzle.insert(botSessionLinks).values(targets.map(target => ({
           id: `link-${target.id}`, botId: 'fixture-buddy', sessionId: target.id, role: 'delegation', createdAt: 1,
+          archivedAt: target.id === 'legacy-buddy' ? 1 : null,
         }))).run();
         bindHostUiText(() => ['zh-CN']);
         try {
@@ -1296,6 +1328,113 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
           assert.equal(handoffQueue.length, 2);
         } finally {
           configureUiText((_key, fallback) => fallback);
+        }
+      });
+
+      /*
+       * Test value (engineering-conventions §3.2): the real Desktop sender over Device Link must
+       * deliver to an active canonical task only when this Host is the account's registered home.
+       * The B1 receiver rejects every buddy even when its own actor names this device. The
+       * smallest missing input is one active canonical task and one same-account sender. Tier:
+       * integration, reusing this file's relay and isolated SQLite owner fixture.
+       */
+      await t.test('delivers to a buddy canonical task only at its registered home', async () => {
+        const sessionId = 'b2-home-canonical';
+        const persisted = [];
+        const previousEnqueue = enqueueHandoff;
+        await db.drizzle.insert(sessions).values({ id: sessionId, title: 'Fixture buddy', source: 'bot',
+          status: 'active', agentKind: 'cc', createdAt: 1, updatedAt: 1 }).run();
+        await db.drizzle.insert(botSessionLinks).values({ id: 'b2-home-link', botId: 'home-bot',
+          sessionId, role: 'canonical', createdAt: 1 }).run();
+        const input = createInputQueue({
+          hub,
+          getMaker: () => ({ getSession: () => undefined }),
+          getOwner: getCurrentDbClientSnapshot,
+          readSession: async id => {
+            const [row] = await db.drizzle.select().from(sessions).where(eq(sessions.id, id)).limit(1);
+            return { ...row, companionReady: id === sessionId && homeBotDeviceId === 'host' };
+          },
+          persistQueueSnapshot: (_id, snapshot) => { persisted.push(snapshot); },
+        });
+        enqueueHandoff = input.enqueue;
+        try {
+          // Exercise admission and queue persistence; the fixture does not start any model.
+          await input.setInteractionLock(sessionId, 'test-runtime-busy', true);
+          const delivered = await send({ deviceId: 'host', sessionId }, {
+            sender, message: 'Continue the buddy task',
+          });
+          assert.equal(delivered.ok, true, JSON.stringify(delivered));
+          assert.deepEqual(input.projection(sessionId).pendingQueue.map(item => item.text), ['Continue the buddy task']);
+          assert.ok(persisted.length > 0, 'the queue was saved before success returned');
+          const afterFirst = persisted.length;
+          const repeat = await handoff([lastWrite]);
+          assert.equal(repeat.result?.ok, false);
+          assert.equal(persisted.length, afterFirst, 'the same receipt cannot enqueue twice');
+
+          droppedReceiptTarget = sessionId;
+          const beforeUncertain = handoffWrites;
+          const uncertain = await send({ deviceId: 'host', sessionId }, {
+            sender, message: 'Acknowledge this only once',
+          });
+          assert.equal(uncertain.errorCode, 'DELIVERY_UNKNOWN', JSON.stringify(uncertain));
+          const afterDelivery = persisted.length;
+          const history = await readHistory(sessionId);
+          assert.equal(history.ok, true, JSON.stringify(history));
+          assert.deepEqual(history.page.items, [], 'a queued message is not yet proved by history');
+          assert.equal(handoffWrites, beforeUncertain + 1, 'the sender reads without replaying the write');
+          assert.equal(persisted.length, afterDelivery);
+          assert.deepEqual(input.projection(sessionId).pendingQueue.map(item => item.text),
+            ['Continue the buddy task', 'Acknowledge this only once']);
+
+          homeBotDeviceId = 'laptop';
+          const remote = await send({ deviceId: 'host', sessionId }, {
+            sender, message: 'Do not run the other home’s buddy',
+          });
+          assert.equal(remote.errorCode, 'UNSUPPORTED_CAPABILITY');
+          assert.equal(persisted.length, afterDelivery);
+
+          homeBotDeviceId = 'host';
+          let validations = 0;
+          beforeReceiptValidation = target => {
+            if (target === sessionId && ++validations === 2) {
+              // The second proof is requested after target validation and before enqueue.
+              homeBotDeviceId = 'laptop';
+            }
+          };
+          const moved = await send({ deviceId: 'host', sessionId }, {
+            sender, message: 'Home moves before the durable queue write',
+          });
+          assert.equal(moved.errorCode, 'HOST_NOT_READY', JSON.stringify(moved));
+          assert.equal(persisted.length, afterDelivery);
+          assert.ok(releases.some(release => release.target === sessionId && release.valid), 'refusal releases the receipt');
+
+          homeBotDeviceId = 'host';
+          validations = 0;
+          beforeReceiptValidation = target => {
+            if (target === sessionId && ++validations === 2) companionProfileHoldGeneration++;
+          };
+          const heldDuringAdmission = await send({ deviceId: 'host', sessionId }, {
+            sender, message: 'Profile ownership changes before the durable queue write',
+          });
+          assert.equal(heldDuringAdmission.errorCode, 'HOST_NOT_READY', JSON.stringify(heldDuringAdmission));
+          assert.equal(persisted.length, afterDelivery);
+
+          beforeReceiptValidation = () => {};
+          onChatActors = () => { beginAppSessionBoundary()(); };
+          const retired = await send({ deviceId: 'host', sessionId }, {
+            sender, message: 'Account boundary invalidates the in-flight home check',
+          });
+          assert.equal(retired.errorCode, 'HOST_NOT_READY', JSON.stringify(retired));
+          assert.equal(persisted.length, afterDelivery);
+        } finally {
+          beforeReceiptValidation = () => {};
+          onChatActors = () => {};
+          droppedReceiptTarget = undefined;
+          homeBotDeviceId = 'host';
+          enqueueHandoff = previousEnqueue;
+          await input.dispose();
+          await db.drizzle.delete(botSessionLinks).where(eq(botSessionLinks.id, 'b2-home-link')).run();
+          await db.drizzle.delete(sessions).where(eq(sessions.id, sessionId)).run();
         }
       });
 

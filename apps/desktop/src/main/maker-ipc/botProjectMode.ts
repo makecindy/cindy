@@ -17,8 +17,9 @@ import path from 'node:path';
 
 import { MEMORY_STORAGE_MIGRATION_RECEIPT, parseFilename } from '@cindy/maker-core';
 import { createSnapshotDetailed } from '../git-snapshot/gitSnapshotService.js';
-import { listProjectAliases, upsertProjectAlias } from '../localDb/ipc/projectAliases.js';
-import { normalizeRecentWorkdirPath } from '../localDb/ipc/recentWorkdirs.js';
+import { emitProjectCatalogChanged } from '../projectCatalogEvents.js';
+import { listProjectAliases, upsertProjectAlias } from '../localDb/ipc/projectAliasesCore.js';
+import { normalizeRecentWorkdirPath } from '../localDb/ipc/recentWorkdirsCore.js';
 import { createLogger } from '../logger.js';
 import { gitExec, GitExecError } from '../worktree/gitExec.js';
 import { detectCwd } from '../worktree/WorktreeManager.js';
@@ -440,12 +441,6 @@ export async function ensureBotProjectAutomations(_input: {
   return false;
 }
 
-/** Turning project mode off removes the project's memory review. */
-export async function removeBotProjectAutomations(workingDir: string): Promise<void> {
-  const { getProjectAutomationLoader } = await import('../scheduler-host/index.desktop.js');
-  await getProjectAutomationLoader().removeSchedule(workingDir, BOT_PROJECT_MEMORY_REVIEW_ID);
-}
-
 export interface BotProjectPreparation {
   workingDir: string;
   repository: 'initialized' | 'already-git' | 'unavailable' | 'failed';
@@ -531,7 +526,7 @@ export async function nameBotProject(
   const replaceable = new Set(['', name, `Teammate ${name}`,
     ...(previousName?.trim() ? [previousName.trim(), botProjectName(previousName), `Teammate ${previousName.trim()}`] : [])]);
   if (!replaceable.has(current) || current === botProjectName(name)) return;
-  await upsertProjectAlias(projectKey, botProjectName(name)).catch((error) => {
+  await upsertProjectAlias(projectKey, botProjectName(name)).then(() => emitProjectCatalogChanged()).catch((error) => {
     log.warn('teammate project name failed', { botId, error: String(error) });
   });
 }

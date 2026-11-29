@@ -65,6 +65,8 @@ export const COMPANION_CLOUD_FLUSH_CHANNEL = 'maker:companion-cloud:flush';
 
 export interface CompanionCloudCaps {
   companionCloud: number;
+  /** A receiver can restore this version without implementing remote hand-over or merge. */
+  companionCloudReceive?: number;
 }
 
 export interface CompanionCloudRemoteTarget {
@@ -89,6 +91,14 @@ export function companionCloudCapsVersion(value: unknown): number {
   if (!value || typeof value !== 'object') return 0;
   const version = (value as { companionCloud?: unknown }).companionCloud;
   return typeof version === 'number' && Number.isFinite(version) ? version : 0;
+}
+
+/** Receive versions are additive; older Desktop replies contain the bidirectional version. */
+export function companionCloudReceiveVersion(value: unknown): number {
+  const legacy = companionCloudCapsVersion(value);
+  if (!value || typeof value !== 'object') return legacy;
+  const version = (value as { companionCloudReceive?: unknown }).companionCloudReceive;
+  return typeof version === 'number' && Number.isSafeInteger(version) && version >= 0 ? version : legacy;
 }
 
 /** True when the remote answer declares cloud-companion support. */

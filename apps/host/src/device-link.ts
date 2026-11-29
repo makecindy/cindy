@@ -1,3 +1,4 @@
+import { COMPANION_CLOUD_CAPS_CHANNEL, REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/device-link';
 import type { HostOrca } from './agent/orca.js';
 import { getControllersForTopic } from '../../desktop/src/main/device-link/subscriptions.js';
 import path from 'node:path';
@@ -273,6 +274,7 @@ export interface HostDeviceLinkPorts {
   };
   /** Owner-bound Chat Server identity projected as a read-only remote teammate collection. */
   companionEntry?: RemoteResourceProvider & { dispose(): void };
+  companionCloudReceiveVersion?(): number;
 }
 
 function readGitSafetyWire() {
@@ -346,6 +348,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     assertCurrent();
     return result;
   };
+  if (deps.companionCloudReceiveVersion) registry.register(COMPANION_CLOUD_CAPS_CHANNEL, () => {
+    remoteResourceContext(COMPANION_CLOUD_CAPS_CHANNEL);
+    return { companionCloud: 0, companionCloudReceive: deps.companionCloudReceiveVersion!() };
+  });
   registry.register(REMOTE_RESOURCE_MANIFEST_CHANNEL, ([raw]) => {
     const context = remoteResourceContext(REMOTE_RESOURCE_MANIFEST_CHANNEL);
     const request = parseRemoteResourceManifestRequest(raw);
@@ -1400,6 +1406,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     const id = event.sessionId;
     switch (event.type) {
       case 'orca_worker_changed': emit(MAKER_PUSH.ORCA_WORKER_CHANGED, { leadSessionId: id }); break;
+      case 'companion_roster_changed': emit(REMOTE_RESOURCE_CHANGED_CHANNEL, { collectionId: 'teammates' }); break;
       case 'task_tags_changed': emit('local-db:task-tags:changed', event.payload); break;
       case 'plugin_push':
         if (['ghosts:changed', 'ghosts:runtime-changed', 'ghosts:card-updated', 'ghosts:notify'].includes(event.channel))

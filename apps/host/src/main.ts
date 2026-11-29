@@ -28,13 +28,23 @@ import { resolveSessionExecutionSelection } from '../../desktop/src/main/maker-i
 import { buildLocalProviderRoutingContext } from '../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
 import { configureProvisionalSessions, isProvisionalSession, forgetProvisionalSession, sweepLeftoverProvisionalSessions } from '../../desktop/src/main/localDb/provisionalSessions.js';
 import { commitProvisionalSession, discardProvisionalSessionRow } from '../../desktop/src/main/localDb/sessionDraftLifecycle.js';
-import { activeOwnerScopeKey, beginAppSessionBoundary, commitVolatileAppSession, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../desktop/src/main/appSessionState.js';
+import { activeOwnerScopeKey, beginAppSessionBoundary, commitVolatileAppSession, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.js';
 import { statWorkingDirectory, workdirProbeHostClient } from '../../desktop/src/main/workdir-probe-host/index.js';
 import { mapMembershipToAuthUser, type User as AccountUser } from '../../desktop/src/shared/authUser.js';
 import { resolveSessionDevice, canRegisterHostDevice } from './auth/device-identity.mjs';
 import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.js';
 import { createHostDeviceLink } from './device-link.js';
 import { createHostCompanionEntry } from './agent/companion-entry.js';
+import { startHostCompanionRuntime } from './agent/companion-runtime.js';
+import { createHostCompanionStart } from './agent/companion-start.js';
+import { createHostCompanionLocal } from './agent/companion-local.js';
+import { createHostCompanionMedia } from './agent/companion-media.js';
+import { createCompanionProjectIo } from '../../desktop/src/main/companion-cloud/projectHostCore.js';
+import { prepareBotProjectWorkspace } from '../../desktop/src/main/maker-ipc/botProjectMode.js';
+import { createBotModelChainStore } from '../../desktop/src/main/maker-host/bot-model-chain-settingsCore.js';
+import { readInputDeliveryReceipts } from '../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
+import { ServerApiError } from '../../desktop/src/main/serverApiClient.js';
+import { COMPANION_CLOUD_VERSION } from '@cindy/device-link';
 import { nodeSshAccessMachine } from './ssh-access.js';
 import { AGENT_NET_UDP_PORT_ENV, parseAgentNetUdpPort } from '../../desktop/src/main/device-link/agentNetStunDiscovery.js';
 import { createHostSessionHandoff } from './agent/session-handoff.js';
@@ -203,7 +213,9 @@ import { createUserInputEnqueue } from './agent/user-input.ts';
 import { resolveSessionReferencesWithPorts } from '../../desktop/src/main/maker-ipc/sessionReferenceResolverCore.ts';
 import { readSwitchOptionsAgentDeviceId, readSwitchOptionsConfirmedContextWindow } from '../../desktop/src/main/maker-ipc/sessionAgentSwitchHandler.ts';
 import { setSessionRouteLockImplementation, withSessionRouteLock } from '../../desktop/src/main/localDb/sessionRouteLock.ts';
-import { withSendToSessionLock } from '../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
+import { configureBotCanonicalReplacementCoordinator } from '../../desktop/src/main/maker-ipc/botCanonicalReplacementCoordinator.js';
+import { configureBotModelSelectionCoordinator, createBotModelSelectionCoordinator } from '../../desktop/src/main/maker-ipc/botModelSelectionCoordinator.js';
+import { acquireSendToSessionLock, withSendToSessionLock } from '../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { createHostWorktreeLifecycle, type HostWorktreeLifecycle } from './agent/worktree-lifecycle.ts';
 import { createHandoffProvisioningService, type HandoffProvisioningService } from '../../desktop/src/main/worktree/handoffProvisioning.js';
 import { shouldUseMultibox } from '../../desktop/src/main/worktree/multibox.js';
@@ -220,7 +232,7 @@ import { createHostAttachments } from './attachments.js';
 import { createSubagentReadService } from '../../desktop/src/main/localDb/ipc/subagentReadService.js';
 import { createHostPiSubagentControl } from './agent/pi-subagent-control.js';
 import { configureUserDataDir, configureAppDataDir, getUserDataDir } from '../../desktop/src/main/userDataPath.js';
-import { botSessionLinks, messages as messageTable, projectAliases as projectAliasTable, sessions as sessionTable } from '../../desktop/src/main/localDb/schema.js';
+import { botProfiles, botSessionLinks, messages as messageTable, projectAliases as projectAliasTable, sessions as sessionTable } from '../../desktop/src/main/localDb/schema.js';
 import { describeHostOutboundProxy, describeOutboundProxyLine, startHostSystemProxySettings, stopHostSystemProxySettings } from './outbound-proxy.ts';
 import { and, eq, isNull } from 'drizzle-orm';
 import { projectHistoryView } from '@cindy/maker-shared/message-window';
@@ -483,7 +495,10 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
       holdForDesktop: message => {
         const newlyHeld = !inputQueue.isHeldForDesktop();
         inputQueue.holdForDesktop(message);
-        if (newlyHeld) hostWorktreeProvisioning?.onOwnerChanged();
+        if (newlyHeld) {
+          stopCompanionRuntime();
+          hostWorktreeProvisioning?.onOwnerChanged();
+        }
       },
       releaseDesktopHold: () => inputQueue.releaseDesktopHold(),
     },
@@ -491,6 +506,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
     getPlugins: () => plugins, refreshPlugins: () => pluginGateway?.refresh(),
     setState: state => { runtime.coexistence = state; },
     onInputReleased() {
+      refreshCompanionRuntime?.();
       // A Pi receipt retry held while the desktop used the profile runs now (agent/usage-recording.ts).
       usageRecording.onProfileReleased();
       void resumeGeneratedImageRecovery();
@@ -569,6 +585,17 @@ let currentSessionToken: string | null = null;
 let remoteIdentityReady = false;
 let currentDeviceId: string | null = null;
 let deviceLink: ReturnType<typeof createHostDeviceLink> | null = null;
+let companionRuntime: ReturnType<typeof startHostCompanionRuntime> | null = null;
+let companionLocal: ReturnType<typeof createHostCompanionLocal> | null = null;
+let refreshCompanionRuntime: (() => void) | undefined;
+let unsubscribeCompanionAuth: (() => void) | undefined;
+function stopCompanionRuntime() {
+  const previous = companionRuntime;
+  companionRuntime = null;
+  companionLocal = null;
+  previous?.dispose();
+}
+
 let activeOwner: string | null = null;
 let closeStorage: (() => Promise<void>) | null = null;
 let sessionStorage: OwnerSessionStorage | null = null;
@@ -727,6 +754,7 @@ let offMakerSessionClosed: (() => void) | null = null;
 /** The desktop Git snapshot coordinator for this owner's tasks (agent/git-snapshot.ts). */
 let gitSnapshot: HostGitSnapshot | null = null;
 const hostLog = createLogger('host');
+const companionLog = createLogger('host-companion');
 let providerConfig: ReturnType<typeof createHostProviderConfig> | null = null;
 let codexRuntime: ReturnType<typeof createHostCodexRuntime> | null = null;
 let claudeProxy: ReturnType<typeof createHostClaudeProxyRuntime> | null = null;
@@ -1204,6 +1232,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       // cannot start, the endpoint falls back to the upstream with a log, as there.
       await claudeProxy.ready();
     }
+    const gatewayOwner = pluginGateway;
+    const mcpProviders = await pluginGateway.prepareMcpProviders([...hostTools.providers, ...memory.providers({ readsAccountHistory: hostTools.readsAccountHistory, deviceId: () => currentDeviceId ?? '', searchProviders: taskPlugins.searchGhostRuntimeMemories }), orcaMcp.bridge, pluginGateway.provider]);
     agentGraph = createHostAgentGraph({
       appVersion: layout.version,
       onSessionClose: (id, close) => {
@@ -1216,6 +1246,24 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       claudeProxy,
       providerConfig,
       mcpRuntime,
+      companion: createHostCompanionStart({
+        getMaker: () => {
+          if (!agentGraph) throw new Error('Companion runtime is unavailable');
+          return agentGraph.maker;
+        },
+        getUserName: () => accountUser?.name,
+        prepareSharedSkills: () => sharedGlobalSkills.ensureSharedGlobalSkills(),
+        memoryIndex: async scope => (await memory.manager.getStore(scope)).getIndex(),
+        providers: () => mcpProviders,
+        managedSkills: gatewayOwner.managedSkills,
+        builtinNames: gatewayOwner.customMcp.getBuiltinMcpServerNames,
+        customServers: gatewayOwner.customMcp.listRuntimeGenerations,
+        authority: botId => companionRuntime?.canRun(botId) === true,
+        reconcile: (botId, check) => {
+          if (!companionLocal) throw new Error('Companion runtime is unavailable');
+          return companionLocal.reconcile(botId, check);
+        },
+      }),
       orca: ownerOrca,
       isSessionInTurn: (id: string) => inputQueue.isTurnRunning(id),
       wakeSession: (id: string, reason: string) => inputQueue.wakeSession(id, reason),
@@ -1245,7 +1293,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       sharedGlobalSkills,
       expandRouteRef: hostModelGroups.expandAuxiliaryRouteRef,
       subagentRouteMembers: hostModelGroups.subagentRouteMembers,
-      mcpProviders: await pluginGateway.prepareMcpProviders([...hostTools.providers, ...memory.providers({ readsAccountHistory: hostTools.readsAccountHistory, deviceId: () => currentDeviceId ?? '', searchProviders: taskPlugins.searchGhostRuntimeMemories }), orcaMcp.bridge, pluginGateway.provider]),
+      mcpProviders: mcpProviders,
       userDataDir: dataDir,
     });
     memoryReview = agentGraph.autoReview.memoryReview(memory.profileHold);
@@ -1376,23 +1424,28 @@ const readSessionForRun = async (sessionId: string, { forHandoff = false, forUse
   const rows = await db.drizzle.select().from(sessionTable)
     .where(eq(sessionTable.id, sessionId)).limit(1);
   const row = rows[0];
-  if (forHandoff && (!row || row.status !== 'active' || row.hiddenAt != null || row.source === 'bot')) return null;
+  if (forHandoff && (!row || row.status !== 'active' || row.hiddenAt != null)) return null;
   if (forUserInput && (!row || row.status === 'deleted' || (row.status === 'archived' && row.hiddenAt != null))) {
     throwIpcError('NOT_FOUND', `Session ${sessionId} not found`);
   }
   if (!row || (row.status !== 'active' && !(forUserInput && row.status === 'archived'))) {
     throw new Error('session is not active');
   }
-  const [botLink] = await db.drizzle.select({ botId: botSessionLinks.botId })
-    .from(botSessionLinks).where(eq(botSessionLinks.sessionId, sessionId)).limit(1);
-  if (forHandoff && botLink) return null;
+  const [botLink] = await db.drizzle.select({ botId: botSessionLinks.botId, role: botSessionLinks.role, archivedAt: botSessionLinks.archivedAt,
+    profileStatus: botProfiles.status, profileHidden: botProfiles.hiddenAt })
+    .from(botSessionLinks).leftJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
+    .where(eq(botSessionLinks.sessionId, sessionId)).limit(1);
+  const companionReady = row.source === 'bot' && botLink?.role === 'canonical' && botLink.archivedAt == null
+    && botLink.profileStatus === 'active' && botLink.profileHidden == null && row.hiddenAt == null && row.status === 'active'
+    && companionRuntime?.canRun(botLink.botId) === true;
+  if (forHandoff && (row.source === 'bot' || botLink) && !companionReady) return null;
   const storedKind = row.agentKind;
   const agentKind: EngineKind = storedKind === 'acp'
     ? 'acp'
     : storedKind === 'codex' ? 'codex' : storedKind === 'pi' ? 'pi' : 'claude-code';
   return {
     id: row.id,
-    status: row.status, source: row.source, botId: botLink?.botId ?? null,
+    status: row.status, source: row.source, botId: botLink?.botId ?? null, companionReady,
     remoteHostId: row.remoteHostId, agentDeviceId: row.agentDeviceId,
     orcaRole: row.orcaRole, orcaRemoteLead: row.orcaRemoteLead,
     agentKind,
@@ -1444,7 +1497,13 @@ const interactions = {
   },
 };
 const insertSessionMessage = createHostMessageStore({ getOwner: getCurrentDbClientSnapshot,
-  publish: (event: unknown) => eventHub.publish(event) });
+  publish: (event: unknown) => {
+    eventHub.publish(event);
+    const message = event as { type?: string; sessionId?: string; message?: { role?: string } };
+    if (message?.type === 'message_created' && message.sessionId && ['assistant', 'user'].includes(message.message?.role ?? ''))
+      companionRuntime?.onMessage(message.sessionId);
+  },
+});
 // Codex generated images, stored and delivered as on the desktop (agent/generated-images.ts).
 const generatedImages = createHostGeneratedImages({
   createMessage: (sessionId, body, opts) => insertSessionMessage(sessionId, body, opts),
@@ -1647,8 +1706,22 @@ bindOrcaTeamStoreOutput({
   broadcastSessionPatch: (sessionId, patch) => eventHub.publish({ type: 'session_changed', sessionId, patch }),
   compactSessionToolResults: input => compactSessionToolResults({ ...input, drainWrites: () => inputQueue.drainHistories() }),
 });
+// Same per-task lock as ordinary sends and runtime changes. A copy which
+// still has a queued or running turn cannot replace its canonical task.
+configureBotCanonicalReplacementCoordinator((id, operation) => withSendToSessionLock(id, async () => {
+  if (inputQueue.schedulerQueue().isSessionBusy(id) || inputQueue.isTurnRunning(id) || inputQueue.hasPendingQueuedWork(id))
+    throwIpcError('SESSION_RUNNING', 'Companion task is still running');
+  return operation();
+}));
+configureBotModelSelectionCoordinator(createBotModelSelectionCoordinator({
+  acquireSessionLock: acquireSendToSessionLock,
+  cancelRecovery: () => {}, // Hosts cannot route companion work through provider groups.
+  invalidate: () => {}, // A hand-over rebuilds the canonical runtime before admitting work.
+}));
+
 // The first step of every owner boundary: logout, session invalidation, shutdown (agent/owner-boundary.ts).
 const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => {
+  stopCompanionRuntime();
   hostScheduler.beginStop();
   inputQueue.beginStop();
 } });
@@ -1663,7 +1736,14 @@ const hostHistoryReader = createHostHistoryReader({
 // as the desktop's maker:send and INPUT_ENQUEUE (agent/user-input.ts).
 const enqueueUserInput = createUserInputEnqueue({
   getOwner: getCurrentDbClientSnapshot,
-  enqueue: (sessionId: string, input: unknown, options: unknown) => inputQueue.enqueue(sessionId, input, undefined, options),
+  enqueue: async (sessionId: string, input: unknown, options: unknown) => {
+    const row = await readSessionForRun(sessionId, { forUserInput: true });
+    if (!row || (!row.botId && row.source !== 'bot'))
+      return inputQueue.enqueue(sessionId, input, undefined, options);
+    const authority = row.companionReady && row.botId ? await companionRuntime?.captureHome(row.botId) : null;
+    if (!authority) throwIpcError('UNSUPPORTED_CAPABILITY', 'Companion is unavailable on this computer');
+    return inputQueue.enqueue(sessionId, input, undefined, options, undefined, authority.assertCurrent);
+  },
 });
 
 // A task's model and engine changes, with the desktop's steps (runtime-selection.ts): the shared
@@ -2418,6 +2498,10 @@ function projectAuthState() {
 
 /** Ordered disposal also runs after partial startup or a failed sign-out. */
 async function disposeOwnerRuntime(): Promise<void> {
+  refreshCompanionRuntime = undefined;
+  unsubscribeCompanionAuth?.();
+  unsubscribeCompanionAuth = undefined;
+  stopCompanionRuntime();
   hostWorktreeProvisioning?.onOwnerChanged();
   const remote = deviceLink;
   deviceLink = null;
@@ -2737,28 +2821,129 @@ function startDeviceLink(): void {
     void worktree.reconcilePendingSafeDirectoryCleanups().catch(error =>
       hostLog.warn('deferred Worktree safe.directory cleanup failed', { error }));
   }
+  const chatRealm = () => (account.realm ?? resolveHostRegion()) as 'cn' | 'global';
+  const chatEndpoint = () => readAuthEndpoints(chatRealm()).chatApiBaseUrl;
+  const chatRequest = async <T>(baseUrl: string, route: string, signal: AbortSignal, method = 'GET', body?: unknown, actorId?: string): Promise<T> => {
+    try {
+      return await serverApi<T>(`/v1${route}`, { baseUrl, method, body, cache: 'no-store', redactErrorDetails: true,
+        logLabel: '/v1/companion', timeoutMs: 10_000, signal,
+        allowedRedactedErrorCodes: ['HOME_DEVICE_CONFLICT', 'REVISION_CONFLICT', 'STALE_EXECUTOR', 'ACCOUNT_UNAVAILABLE',
+          'OPERATION_CONFLICT', 'UPLOAD_EXPIRED', 'NOT_FOUND', 'INVALID_INPUT', 'PERMISSION_DENIED', 'STALE_REVISION'],
+        headers: { 'X-Chat-Desktop': '1', ...(actorId ? { 'X-Chat-Actor': actorId } : {}) },
+      });
+    } catch (error) {
+      if (!(error instanceof ServerApiError)) throw error;
+      throw Object.assign(new Error(error.code), { status: error.statusCode, retryAt: error.retryAt });
+    }
+  };
+  const companionEntry = createHostCompanionEntry({
+    selfDeviceId: () => remoteIdentityReady ? currentDeviceId : null,
+    profileHoldGeneration: inputQueue.profileHoldGeneration,
+    profileHeld: inputQueue.isHeldForDesktop,
+    request(route, signal) {
+      const endpoint = chatEndpoint();
+      if (!endpoint) throw new Error('CHAT_ENDPOINT_UNAVAILABLE');
+      return chatRequest(endpoint, route, signal);
+    },
+  });
+  const modelChain = createBotModelChainStore({
+    legacyUserDataDir: () => profileDir,
+    readProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
+    availableAgents: () => new Set((agentGraph?.agents ?? []).map(kind => kind === 'claude-code' ? 'cc' : kind)),
+    modelVisibilityOverride: () => undefined, log: hostLog,
+  });
+  let bound: { owner: string; device: string; endpoint: string } | undefined;
+  refreshCompanionRuntime = () => {
+    const owner = activeOwnerScopeKey();
+    const realm = chatRealm();
+    const endpoint = readAuthEndpoints(realm).chatApiBaseUrl;
+    const device = currentDeviceId;
+    const snapshot = getCurrentDbClientSnapshot();
+    if (!remoteIdentityReady || !account.authenticated || !device || !endpoint || !snapshot || !agentGraph
+        || runtime.state !== 'ready' || isAppSessionBoundaryPending() || inputQueue.isHeldForDesktop()) {
+      stopCompanionRuntime();
+      return;
+    }
+    if (companionRuntime && bound?.owner === owner && bound.device === device && bound.endpoint === endpoint) {
+      void companionRuntime.refresh();
+      return;
+    }
+    stopCompanionRuntime();
+    bound = { owner, device, endpoint };
+    const holdGeneration = inputQueue.profileHoldGeneration();
+    const current = () => remoteIdentityReady && account.authenticated && !authClosed
+      && currentDeviceId === device && (account.realm ?? realm) === realm && getCurrentDbClientSnapshot() === snapshot
+      && activeOwnerScopeKey() === owner && !isAppSessionBoundaryPending() && !inputQueue.isHeldForDesktop()
+      && inputQueue.profileHoldGeneration() === holdGeneration;
+    const local = companionLocal = createHostCompanionLocal({
+      current, profileDir,
+      readEffectiveBotModelChain: config => modelChain.readEffectiveBotModelChain(config),
+      validateTaskModel: async route => {
+        if (route.harness === 'acp') return false;
+        const { providers } = await listProviders({ gateway: currentGateway(), ownerId: runtime.owner });
+        return providers.some(provider => provider.id === route.providerId && provider.connected
+          && (provider.models[route.harness === 'claude' ? 'claude-code' : route.harness] ?? []).some(model => model.id === route.model));
+      },
+      listMcpServers: async () => await pluginGateway?.customMcp.listRegistrableCustomMcpServers() ?? [],
+      projectIo: createCompanionProjectIo({
+        async prepareProject(botId, assertCurrent) {
+          const [profile] = await snapshot.client.drizzle.select({ name: botProfiles.displayName })
+            .from(botProfiles).where(eq(botProfiles.id, botId)).limit(1);
+          assertCurrent();
+          if (!profile || !current()) throw new Error('OWNER_CHANGED');
+          return (await prepareBotProjectWorkspace({ botId, displayName: profile.name, ownerRoot: ownerScopedUserDataPath() })).workingDir;
+        },
+        loader: hostScheduler.companionAutomationLoader,
+        scheduler: hostScheduler.companionAutomationScheduler,
+      }),
+      memory: () => makerMemory,
+      remoteControlEnabled: () => deviceLink?.state().enabled === true,
+      captureDelivery: async botId => (await companionRuntime?.captureHome(botId))?.assertCurrent ?? null,
+      enqueue: inputQueue.enqueueCompanion,
+      readDelivery: async (id, clientId) => {
+        const [receipt] = await readInputDeliveryReceipts(id, [clientId], { readOnly: true });
+        return current() && !!receipt && receipt.state !== 'unknown';
+      },
+      isTurnActive: id => inputQueue.isTurnRunning(id) || inputQueue.hasPendingQueuedWork(id),
+      async rebuildContext(id, fence) {
+        fence.assertCurrent();
+        if (inputQueue.isTurnRunning(id)) return 'busy';
+        return inputQueue.rebuildCompanionContext(id, fence.assertCurrent);
+      },
+      closeSession: id => inputQueue.closeRuntime(id),
+      onSessionCreated: sessionDraftPorts.emitSessionCreated,
+      onChanged: botId => { companionRuntime?.onLocalChange(botId); },
+      insertHistory: (id, body, fence) => { fence.assertCurrent(); return insertSessionMessage(id, body); },
+      selfDeviceId: () => device,
+      log: companionLog,
+    });
+    companionRuntime = startHostCompanionRuntime({
+      entry: companionEntry, endpoint, selfDeviceId: device, current,
+      request: (...args) => chatRequest(endpoint, ...args),
+      token: () => currentSessionToken, refreshToken: () => refreshAuthSession({ serverRejectedToken: true }),
+      openSocket: async url => new WebSocket(url, { handshakeTimeout: 10_000, maxPayload: 1024 * 1024,
+        agent: await createHostWebSocketAgent(url.href) }),
+      readProfiles: () => snapshot.client.drizzle.select({
+        id: botProfiles.id, status: botProfiles.status, canonicalSessionId: botProfiles.canonicalSessionId,
+      }).from(botProfiles),
+      host: local.host,
+      media: (api, isCurrent) => createHostCompanionMedia(api, isCurrent, endpoint),
+      readDelivery: local.readDelivery,
+      changed: () => { if (current()) eventHub.publish({ type: 'companion_roster_changed' }); },
+      log: companionLog,
+    });
+  };
   const sessionHandoff = (isSelfDeviceId: (id: string) => boolean) => createHostSessionHandoff({
     input: inputQueue, worktree, provisioning: hostWorktreeProvisioning ?? undefined, isSelfDeviceId, assertProviderExecutionSupported,
+    captureCompanionDelivery: async botId => (await companionRuntime?.captureHome(botId))?.assertCurrent ?? null,
     readProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
     agents: () => agentGraph?.agents ?? [],
     hasCindyAiApiKey: () => currentGateway() !== null,
     broadcastCreated: sessionDraftPorts.emitSessionCreated,
   });
   deviceLink = createHostDeviceLink({
-    companionEntry: createHostCompanionEntry({
-      selfDeviceId: () => remoteIdentityReady ? currentDeviceId : null,
-      profileHoldGeneration: inputQueue.profileHoldGeneration,
-      profileHeld: inputQueue.isHeldForDesktop,
-      request: (route, signal) => {
-        const baseUrl = () => {
-          const base = readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').chatApiBaseUrl;
-          if (!base) throw new Error('Chat Server endpoint is unavailable');
-          return base;
-        };
-        return serverApi(`/v1${route}`, { baseUrl, cache: 'no-store', redactErrorDetails: true,
-          logLabel: '/v1/companion-identity', timeoutMs: 10_000, signal });
-      },
-    }),
+    companionEntry,
+    companionCloudReceiveVersion: () => companionRuntime?.ready() ? COMPANION_CLOUD_VERSION : 0,
     sessionHandoff,
     getOrca: () => orca,
     remoteWorker: request => orca && agentGraph ? createHostRemoteWorker({
@@ -2862,6 +3047,10 @@ function startDeviceLink(): void {
         skill.path ? [{ command: skill.claudeCommandName, dir: path.dirname(skill.path) }] : []),
     },
   });
+  unsubscribeCompanionAuth = eventHub.subscribe((event: { type?: string }) => {
+    if (event.type === 'auth_changed') refreshCompanionRuntime?.();
+  });
+  refreshCompanionRuntime?.();
 }
 
 async function disableShareAvailability(shareId: string) {
