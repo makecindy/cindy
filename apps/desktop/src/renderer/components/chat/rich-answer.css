@@ -519,7 +519,6 @@
 }
 .rich-annotate-stage {
   position: relative;
-  height: 420px;
   overflow: hidden;
   display: flex;
   align-items: center;

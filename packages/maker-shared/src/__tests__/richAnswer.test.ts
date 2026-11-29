@@ -846,3 +846,31 @@ describe('repeat, filtering, links and annotations', () => {
     expect((richMarksValue([stroke]) as { points: number[][] }[])[0].points).toEqual([[0.1, 0.2], [0.69, 0.495], [0.69, 0.9]]);
   });
 });
+
+// Unit: stat values showed bare digits ("¥1284500") on every client, and phones whose
+// JS engine lacks full Intl return bare digits from toLocaleString as well.
+it('groups digits in stat values even where toLocaleString does not', async () => {
+  const { richLabel } = await import('../richAnswer');
+  const stat = { id: 's', kind: 'stat' as const, props: { prefix: '¥', value: 1284500 }, children: [] };
+  const year = { id: 'y', kind: 'text' as const, props: { value: 2026 }, children: [] };
+  const original = Number.prototype.toLocaleString;
+  Number.prototype.toLocaleString = function (this: number) { return String(this); };
+  try {
+    expect(richLabel(stat, {})).toBe('¥1,284,500');
+    expect(richLabel({ ...stat, props: { value: -2500.75 } }, {})).toBe('-2,500.75');
+  } finally {
+    Number.prototype.toLocaleString = original;
+  }
+  expect(richLabel(year, {})).toBe('2026');
+  expect(richLabel({ ...stat, props: { value: '68%' } }, {})).toBe('68%');
+});
+
+// Unit: the annotation canvas had a fixed height, leaving empty bands under wide photos
+// on phones. Both clients size it from the image through this rule.
+it('sizes the annotation canvas from the image at the available width', async () => {
+  const { richStageHeight } = await import('../richAnswer');
+  expect(richStageHeight({ w: 1200, h: 800 }, 342, 500)).toBe(228); // wide photo: no bands
+  expect(richStageHeight({ w: 800, h: 2400 }, 342, 500)).toBe(500); // tall image: capped
+  expect(richStageHeight({ w: 300, h: 60 }, 342, 500)).toBe(160);   // tiny strip: still usable
+  expect(richStageHeight(null, 342, 500)).toBe(240);                // before the image loads
+});

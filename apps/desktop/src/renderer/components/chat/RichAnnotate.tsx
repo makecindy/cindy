@@ -6,6 +6,7 @@ import {
 import {
   richMarks, richMarkTools, richNextMarkId, richString,
   type RichData, type RichMark, type RichMarkType, type RichNode,
+  richStageHeight,
 } from '@cindy/maker-shared/rich-answer';
 import { Button } from '@/components/ui/button';
 
@@ -20,7 +21,6 @@ const TOOL_ICONS: Record<Tool, ReactNode> = {
   arrow: <ArrowUpRight size={14} aria-hidden="true" />,
 };
 const SHORTCUTS: Record<string, Tool> = { v: 'select', h: 'pan', p: 'point', r: 'box', b: 'brush', a: 'arrow' };
-const STAGE_HEIGHT = 420;
 const ZOOM_STEPS = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4];
 
 /** Image annotation: marks are data (normalized 0–1) bound like any input, so a button can
@@ -60,7 +60,8 @@ function AnnotateCanvas({ node, url, value, onChange }: {
     if (element && element.clientWidth !== stageWidth) setStageWidth(element.clientWidth);
   };
   // Fit inside the stage first; zoom multiplies the fitted size.
-  const fit = natural && stageWidth ? Math.min(1, stageWidth / natural.w, STAGE_HEIGHT / natural.h) : 1;
+  const stageHeight = richStageHeight(natural, stageWidth, 480, 200);
+  const fit = natural && stageWidth ? Math.min(1, stageWidth / natural.w, stageHeight / natural.h) : 1;
   const scale = fit * zoom;
   const width = natural ? natural.w * scale : 0, height = natural ? natural.h * scale : 0;
 
@@ -193,7 +194,7 @@ function AnnotateCanvas({ node, url, value, onChange }: {
             title={t('richAnswer.annotate.fit')} onClick={reset}><Maximize size={14} aria-hidden="true" /></Button>
         </div>
       </div>
-      <div ref={stageRef} className="rich-annotate-stage" data-tool={tool}
+      <div ref={stageRef} className="rich-annotate-stage" data-tool={tool} style={{ height: stageHeight }}
         onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}
         onWheel={(event) => { if (event.ctrlKey || event.metaKey) zoomBy(event.deltaY < 0 ? 1 : -1); }}>
         <div ref={imageRef} className="rich-annotate-image"

@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState, type ReactNode } from "react";
-import { Image, Pressable, View, type LayoutChangeEvent } from "react-native";
+import { Image, Pressable, View, useWindowDimensions, type LayoutChangeEvent } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Svg, { Circle, Line, Polyline, Rect } from "react-native-svg";
 import { useTranslation } from "react-i18next";
@@ -9,13 +9,13 @@ import {
 import {
   richMarks, richMarkTools, richNextMarkId, richString,
   type RichData, type RichMark, type RichMarkType, type RichNode,
+  richStageHeight,
 } from "@cindy/maker-shared/rich-answer";
 import { Text } from "@/components/AppText";
 import { iconSize, iconStroke, radius, spacing, useTheme, useThemedStyles, type ThemeColors } from "@/theme";
 import { useSessionGestureLock } from "./SessionGestureLockContext";
 
 type Tool = "select" | "pan" | RichMarkType;
-const STAGE_HEIGHT = 320;
 const ZOOM_STEPS = [0.5, 0.75, 1, 1.5, 2, 3, 4];
 
 /** Touch version of the desktop annotation canvas: the same marks (normalized 0–1) are
@@ -44,7 +44,11 @@ export function RichAnnotate({ node, url, value, onChange }: {
   // Gesture callbacks read the latest state through this ref.
   const live = useRef({ tool, marks, draft, offset, width: 0, height: 0 });
 
-  const fit = natural && stageWidth ? Math.min(1, stageWidth / natural.w, STAGE_HEIGHT / natural.h) : 1;
+  // The canvas follows the image's shape; up to 60% of the screen (an unfolded or
+  // landscape screen gets a taller canvas than a phone in portrait).
+  const { height: windowHeight } = useWindowDimensions();
+  const stageHeight = richStageHeight(natural, stageWidth, Math.max(240, Math.min(640, windowHeight * 0.6)));
+  const fit = natural && stageWidth ? Math.min(1, stageWidth / natural.w, stageHeight / natural.h) : 1;
   const scale = fit * zoom;
   const width = natural ? natural.w * scale : 0, height = natural ? natural.h * scale : 0;
   live.current = { tool, marks, draft, offset, width, height };
@@ -83,7 +87,7 @@ export function RichAnnotate({ node, url, value, onChange }: {
   const at = (x: number, y: number) => {
     const { width: w, height: h, offset: o } = live.current;
     if (!w || !h) return null;
-    const left = (stageWidth - w) / 2 + o.x, top = (STAGE_HEIGHT - h) / 2 + o.y;
+    const left = (stageWidth - w) / 2 + o.x, top = (stageHeight - h) / 2 + o.y;
     const clamp = (n: number) => Math.min(1, Math.max(0, n));
     return { x: clamp((x - left) / w), y: clamp((y - top) / h) };
   };
@@ -180,7 +184,7 @@ export function RichAnnotate({ node, url, value, onChange }: {
         {control("fit", () => { setZoom(1); setOffset({ x: 0, y: 0 }); })}
       </View>
       <GestureDetector gesture={pan}>
-      <View style={styles.stage} onLayout={(e: LayoutChangeEvent) => setStageWidth(e.nativeEvent.layout.width)}>
+      <View style={[styles.stage, { height: stageHeight }]} onLayout={(e: LayoutChangeEvent) => setStageWidth(e.nativeEvent.layout.width)}>
         <View pointerEvents="box-none" style={{ width, height, transform: [{ translateX: offset.x }, { translateY: offset.y }] }}>
           <Image source={{ uri: url }} style={{ width, height }} accessibilityLabel={richString(node, "alt")}
             onLoad={(e) => setNatural({ w: e.nativeEvent.source.width || 1, h: e.nativeEvent.source.height || 1 })} />
@@ -239,7 +243,7 @@ const makeStyles = (colors: ThemeColors) => ({
   disabled: { opacity: 0.4 },
   zoom: { minWidth: 44, textAlign: "center" as const, color: colors.textSecondary, fontVariant: ["tabular-nums" as const] },
   stage: {
-    height: STAGE_HEIGHT, overflow: "hidden" as const, alignItems: "center" as const, justifyContent: "center" as const,
+    overflow: "hidden" as const, alignItems: "center" as const, justifyContent: "center" as const,
     borderWidth: 1, borderColor: colors.border, borderRadius: radius.container, backgroundColor: colors.surface,
   },
   label: {

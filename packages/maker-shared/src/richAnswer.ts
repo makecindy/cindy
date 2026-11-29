@@ -881,7 +881,13 @@ export function richNumberInput(text: string): RichData {
 
 export function richDisplay(v: RichData | undefined): string {
   if (v === undefined) return "";
-  if (typeof v === "number") return Number.isInteger(v) ? v.toLocaleString() : Number(v.toFixed(6)).toLocaleString(undefined, { maximumFractionDigits: 6 });
+  if (typeof v === "number") {
+    const text = Number.isInteger(v) ? v.toLocaleString() : Number(v.toFixed(6)).toLocaleString(undefined, { maximumFractionDigits: 6 });
+    // Phone JS engines without full Intl return bare digits; group them the same way.
+    if (Math.abs(v) < 1000 || !/^-?\d+(\.\d+)?$/.test(text)) return text;
+    const [whole, fraction] = text.split(".");
+    return whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",") + (fraction ? `.${fraction}` : "");
+  }
   if (value(v)) return String(v);
   return "";
 }
@@ -889,7 +895,7 @@ export function richLabel(node: RichNode, values: RichValues): string {
   const result = richValue(node, values);
   return result === undefined
     ? "—"
-    : richString(node, "prefix") + String(result) + richString(node, "suffix");
+    : richString(node, "prefix") + (node.kind === "stat" ? richDisplay(result) : String(result)) + richString(node, "suffix");
 }
 /** Component-local pending/error display; unaffected prose and controls remain usable. */
 export function richCalculationUnavailable(
@@ -1030,6 +1036,13 @@ export const richMarksValue = (marks: readonly RichMark[]): RichData => marks.ma
   ...(m.x2 !== undefined ? { x2: r3(m.x2) } : {}), ...(m.y2 !== undefined ? { y2: r3(m.y2) } : {}),
   ...(m.points ? { points: simplifyStroke(m.points).map(([x, y]) => [r3(x), r3(y)]) } : {}),
 })) as unknown as RichData;
+/** Canvas height showing the whole image at the available width, kept between `min`
+ * and `max`: a wide photo on a phone has no empty bands, a tall one does not fill the
+ * screen. Before the image loads, a neutral height that fits every screen. */
+export function richStageHeight(natural: { w: number; h: number } | null, width: number, max: number, min = 160): number {
+  if (!natural || !width) return Math.min(max, 240);
+  return Math.round(Math.min(max, Math.max(min, natural.h * Math.min(1, width / natural.w))));
+}
 /** Tools offered by an annotate component; all by default. */
 export function richMarkTools(node: RichNode): RichMarkType[] {
   const tools = Array.isArray(node.props.tools) ? node.props.tools.filter((t): t is RichMarkType => RICH_MARK_TYPES.includes(t as RichMarkType)) : [];

@@ -15,7 +15,9 @@ import {
   X,
   Maximize2,
   ExternalLink,
+  ChevronDown,
 } from "lucide-react-native";
+import { NativePullDownMenu, usesNativePullDownMenu } from "@/platform/chrome/NativePullDownMenu";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
   Fragment,
@@ -556,7 +558,27 @@ function RichDocumentView({
             />
           </View>
         );
-      case "select":
+      case "select": {
+        // A compact menu like the desktop dropdown; installs without the native menu keep
+        // the option chips.
+        if (usesNativePullDownMenu()) {
+          const options = richOptions(node);
+          const current = options.find((option) => option.value === values[bind]);
+          return (
+            <View style={styles.stack}>
+              {label ? <Text style={styles.text}>{label}</Text> : null}
+              <NativePullDownMenu style={styles.selectAnchor}
+                actions={options.map((option, index) => ({ id: String(index), title: option.label, state: option.value === values[bind] ? "on" : "off" }))}
+                onAction={(index) => { const option = options[Number(index)]; if (option) change(bind, option.value); }}>
+                <Pressable accessibilityRole="button" accessibilityLabel={label || undefined} accessibilityValue={{ text: current?.label }}
+                  style={styles.selectTrigger}>
+                  <Text style={[styles.buttonText, styles.shrink]} numberOfLines={1}>{current?.label ?? richString(node, "placeholder", label)}</Text>
+                  <ChevronDown size={iconSize.sm} strokeWidth={iconStroke.regular} color={colors.textSecondary} accessible={false} />
+                </Pressable>
+              </NativePullDownMenu>
+            </View>
+          );
+        }
         return (
           <View style={styles.stack}>
             <Text style={styles.text}>{label}</Text>
@@ -573,6 +595,7 @@ function RichDocumentView({
             </View>
           </View>
         );
+      }
       case "button":
         if (Object.prototype.hasOwnProperty.call(node.props, "open")) {
           const url = richOpenTarget(node, values);
@@ -608,9 +631,12 @@ function RichDocumentView({
               accessibilityRole="button"
               accessibilityState={{ expanded: Boolean(values[bind]) }}
               onPress={() => change(bind, !values[bind])}
-              style={styles.button}
+              style={styles.disclosure}
             >
               <Text style={styles.buttonText}>{label}</Text>
+              <View style={values[bind] ? styles.disclosureOpen : undefined}>
+                <ChevronDown size={iconSize.sm} strokeWidth={iconStroke.regular} color={colors.textSecondary} accessible={false} />
+              </View>
             </Pressable>
             <View style={!values[bind] ? styles.hidden : undefined}>
               {children}
@@ -667,9 +693,13 @@ function RichDocumentView({
           value={values[bind]} onChange={(marks) => change(bind, richMarksValue(marks))} /></Suspense>;
       }
       case "badge":
+        // The row wrapper keeps the pill content-sized while following its container's
+        // alignment (start in a plain stack, end under a right-aligned amount).
         return (
-          <View style={styles.badge}>
-            <Text style={[styles.badgeText, textStyle.color ? { color: textStyle.color } : null]}>{richLabel(node, values)}</Text>
+          <View style={styles.badgeLine}>
+            <View style={styles.badge}>
+              <Text style={[styles.badgeText, textStyle.color ? { color: textStyle.color } : null]}>{richLabel(node, values)}</Text>
+            </View>
           </View>
         );
       case "steps": {
@@ -971,7 +1001,8 @@ function AnswerLayout({
           key={id}
           style={{
             width:
-              !mobile && columns > 1 && weights.length
+              // Ratios still apply when the answer keeps several columns on a phone.
+              columns > 1 && (mobile ? weights.length === columns : weights.length > 0)
                 ? (usable * weights[i % columns]) /
                   weights.reduce((a, b) => a + b, 0)
                 : usable / columns,
@@ -1204,6 +1235,19 @@ const makeStyles = (colors: ThemeColors) =>
       alignSelf: "flex-start",
     },
     selected: { borderWidth: 1, borderColor: colors.borderStrong },
+    disclosure: { minHeight: 44, flexDirection: "row", alignItems: "center", alignSelf: "flex-start", gap: spacing.xs },
+    disclosureOpen: { transform: [{ rotate: "180deg" }] },
+    shrink: { flexShrink: 1 },
+    selectAnchor: { alignSelf: "flex-start", maxWidth: "100%" },
+    selectTrigger: {
+      minHeight: 44,
+      flexDirection: "row",
+      alignItems: "center",
+      gap: spacing.xs,
+      paddingHorizontal: spacing.lg,
+      backgroundColor: colors.surfaceElevated,
+      borderRadius: radius.pill,
+    },
     buttonText: {
       ...textStyles.body,
       color: colors.textPrimary,
@@ -1241,8 +1285,8 @@ const makeStyles = (colors: ThemeColors) =>
     disabled: { opacity: 0.6 },
     medium: { fontWeight: fontWeight.medium },
     textarea: { borderRadius: radius.control, minHeight: 88, paddingVertical: spacing.sm, textAlignVertical: "top" },
+    badgeLine: { flexDirection: "row" },
     badge: {
-      alignSelf: "flex-start",
       backgroundColor: colors.surfaceElevated,
       borderRadius: radius.pill,
       paddingHorizontal: spacing.sm,
