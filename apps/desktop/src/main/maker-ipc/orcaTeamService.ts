@@ -71,7 +71,7 @@ export interface OrcaWorkerLinkSnapshot {
 
 /** send_to_worker 对外允许暴露的错误码，内部 host-send code 必须在 service 边界归一。 */
 export type SendToWorkerFailureCode =
-  'NOT_FOUND' | 'ARCHIVED' | 'DELETED' | 'BUSY' | 'AGENT_NOT_READY' | 'INVALID_ARGS' | 'INTERNAL';
+  'NOT_FOUND' | 'ARCHIVED' | 'DELETED' | 'BUSY' | 'AGENT_NOT_READY' | 'INVALID_ARGS' | 'INTERNAL' | 'DELIVERY_UNKNOWN';
 
 /** provider / IPC 共享的 send_to_worker 结果；worker 派活不允许创建新 session。 */
 export type SendToWorkerResult =
@@ -350,6 +350,15 @@ export interface WorkerTerminalTurnCapture {
   turnGeneration?: number;
 }
 
+/** The coordinator restored the exact failed input before vendor dispatch. Its
+ * replacement runtime (or absence) now fences the held assignment terminal. */
+export function rebaseRestoredWorkerTerminal(
+  capture: WorkerTerminalTurnCapture | undefined,
+  runtime: WorkerTerminalTurnCapture['runtime'],
+): WorkerTerminalTurnCapture | undefined {
+  return capture ? { ...capture, runtime: runtime ?? null, turnGeneration: runtime?.getTurnGeneration?.() } : undefined;
+}
+
 export interface OrcaDeliveryPermissionBaseline {
   mode: string;
   planEnabled: boolean;
@@ -469,7 +478,7 @@ export interface OrcaTeamServiceDeps {
   markWorkerIdle(workerId: string): Promise<void>;
   markWorkerIdleIfStatus(workerId: string, expectedStatus: 'done'): Promise<boolean>;
   restoreWorkerDoneIfIdle(workerId: string): Promise<boolean>;
-  closeWorkerSession(sessionId: string, beforeClose?: () => Promise<void>): Promise<void>;
+  closeWorkerSession(sessionId: string, beforeClose?: () => Promise<void>, intent?: 'archive'): Promise<void>;
   /** 与 Session.send reservation 原子互斥；false 表示 direct send/turn 已先取得会话。 */
   closeWorkerSessionIfIdle(sessionId: string, sendLockHeld?: boolean, options?: { intent: 'explicit-release' }): Promise<boolean>;
   /** pending / dispatch-boundary / recovery 输入任一存在时返回 true。 */
@@ -491,6 +500,7 @@ export interface OrcaTeamServiceDeps {
     message: string;
     workerId: string;
     delivery?: 'queue' | 'steer';
+    initialTask?: boolean;
     imagePaths?: string[];
     dispatchMeta: {
       source: string;
@@ -529,7 +539,7 @@ export interface OrcaTeamServiceDeps {
     report?: WorkerTerminalTurnParams['remoteReport'],
     reportClientId?: string,
     hostNotice?: OrcaHostNoticeKind,
-  ): Promise<{ accepted: boolean; reportRejected?: true }>;
+  ): Promise<{ accepted: boolean; reportRejected?: true; deliveryUnknown?: true }>;
   /** 补派一轮仍无凭据时的升级：落一张会话内纠正卡（不进模型）+ 红点 + 既有通知通道。 */
   /** 能力开关，缺省开启；关闭后完全不判定也不修改结果。 */
   /**
@@ -577,6 +587,7 @@ export interface OrcaTeamService {
     targetSessionId: string;
     message: string;
     delivery?: 'queue' | 'steer';
+    imagePaths?: string[];
   }, assertCurrent?: () => Promise<void>): Promise<SendToWorkerResult>;
   /** Sole public entry for replacing the active worker turn. */
   interruptWorker(params: {
@@ -994,11 +1005,14 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       ? `${ORCA_AUTO_BRIDGE_FAILURE_HEADER}\n\n${finalText}\n\n${buildWorkerFailureRecoveryNote(sessionId)}`
       : `[Auto-bridged: worker 已完成，系统自动回传结果]\n\n${finalText}`;
     let accepted = false;
+    let deliveryUnknown = false;
     try {
-      accepted = (await deps.sendAutoBridgeToLead(
+      const delivery = await deps.sendAutoBridgeToLead(
         state.leadSessionId, report, state.workerId,
         ...(turn.remoteReport ? [turn.remoteReport] as const : []),
-      )).accepted;
+      );
+      accepted = delivery.accepted;
+      deliveryUnknown = delivery.deliveryUnknown === true;
     } catch (err) {
       deps.log.warn('orca auto-bridge failed', {
         sessionId, err: err instanceof Error ? err.message : String(err),
@@ -1007,7 +1021,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     return withWorkerTransition(state.workerId, async () => {
       if (autoBridge.get(sessionId) !== state) return 'skipped';
       state.inFlight = false;
-      if (accepted || !state.pending) {
+      if (accepted || deliveryUnknown || !state.pending) {
         deletePendingReport(sessionId);
         return accepted ? 'accepted' : 'skipped';
       }
@@ -1201,6 +1215,8 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     if (outcome.kind === 'host-send') {
       const errorCode: SendToWorkerFailureCode = (() => {
         switch (outcome.code) {
+          case 'DELIVERY_UNKNOWN':
+            return 'DELIVERY_UNKNOWN';
           case 'SESSION_NOT_FOUND':
             return 'NOT_FOUND';
           case 'SESSION_RUNNING':
@@ -1273,6 +1289,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       ...(params.imagePaths ? { imagePaths: params.imagePaths } : {}),
       dispatchMeta: params.dispatchMeta,
       assertCurrent,
+      initialTask: true,
       // Creation can queue its first task too; acceptance then lands after this call.
       assertDeliveryCurrent: await deps.captureDeliveryAuthority?.(link.leadSessionId),
     });
@@ -1332,6 +1349,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     resolved: ResolvedWorker;
     message: string;
     mode: 'normal' | 'interrupt';
+    initialTask?: boolean;
     delivery?: 'queue' | 'steer';
     imagePaths?: string[];
     dispatchMeta: DispatchWorkerTaskParams['dispatchMeta'];
@@ -1482,6 +1500,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
             targetSessionId: target.sessionId,
             message: params.message,
             workerId: link.workerId,
+            ...(params.initialTask ? { initialTask: true } : {}),
             ...(params.delivery ? { delivery: params.delivery } : {}),
             ...(params.imagePaths ? { imagePaths: params.imagePaths } : {}),
             dispatchMeta: params.dispatchMeta,
@@ -1526,7 +1545,9 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       }
 
       if (!result.ok) {
-        await rollbackAccepted();
+        if (!(result.dispatchOutcome.kind === 'host-send' && result.dispatchOutcome.code === 'DELIVERY_UNKNOWN')) {
+          await rollbackAccepted();
+        }
         return { result, wasLiveBeforeDispatch };
       }
       // 派发凭据只认宿主这次成功落地的投递，供 Lead 收口时的主张对账使用。
@@ -2308,7 +2329,8 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       catch (err) { authorityRejected = true; throw err; }
     } : undefined;
     try {
-      if (beforeClose) await deps.closeWorkerSession(sessionId, beforeClose);
+      if (owner === 'archiveWorker') await deps.closeWorkerSession(sessionId, beforeClose, 'archive');
+      else if (beforeClose) await deps.closeWorkerSession(sessionId, beforeClose);
       else await deps.closeWorkerSession(sessionId);
     } catch (err) {
       if (authorityRejected) throw err;
@@ -2541,10 +2563,11 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       noteWorkerProductTerminal(capture);
       let manualInterruptOwnership = capture.manualInterrupt;
       const autoBridgeAtEntry = capture.autoBridgeIdentity;
-      const ownsRuntime = () => !capture.runtime || (
+      const ownsRuntime = () => capture.runtime === undefined || (capture.runtime === null
+        ? !deps.getLiveSession(params.sessionId) : (
         deps.getLiveSession(params.sessionId) === capture.runtime
         && capture.runtime.getTurnGeneration?.() === capture.turnGeneration
-      );
+      ));
       const link = await deps.getWorkerLinkBySessionId(params.sessionId);
       if (!link) return;
 

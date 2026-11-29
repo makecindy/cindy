@@ -38,7 +38,7 @@ import { desktopTransferCodec } from './transferCodec';
 import { desktopInvokeTransferMetrics } from './invokeTransferMetrics';
 import { watchNetworkChanges } from './networkChanges';
 import path from 'node:path';
-import { app, BrowserWindow } from 'electron';
+import { app, BrowserWindow, session } from 'electron';
 import type WebSocket from 'ws';
 import {
   DeviceLinkClient,
@@ -56,6 +56,7 @@ import {
   CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
   CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1,
   CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
+  CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1,
   CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1,
   CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2,
   CONTROLLER_CAPABILITY_SET_MODEL_EXPLICIT_PROVIDER_NULL_V1,
@@ -81,6 +82,7 @@ import {
   type NotifySender,
   DeviceLinkError,
   resolveRemoteInvokeTimeoutMs,
+  SSH_ACCESS_ANNOUNCE_CHANNEL,
 } from '@cindy/device-link';
 import { DEVICE_LINK_VOICE_DICTIONARY_SNAPSHOT_CHANNEL } from '@cindy/maker-shared/device-link-contract';
 import { sanitizeSourceName, type MessageSourceHostDevice } from '@cindy/maker-shared/message-source';
@@ -115,6 +117,7 @@ import {
 import {
   forgetLastKnownDeviceName,
   normalizeCachedDeviceName,
+  onDeviceLinkSettingChanged,
   readDeviceLinkSettings,
   readLastKnownDeviceNames,
   rememberLastKnownDeviceName,
@@ -144,10 +147,16 @@ import {
   getControllerDisplayName,
   setDispatchPresenceOfflineCheck,
 } from './dispatch.desktop';
+import { createDesktopSshAccessTarget } from '../ssh-access/sshAccessTarget.desktop.js';
+import { createDesktopSshAccessController } from '../ssh-access/sshAccessController.desktop.js';
+import { broadcastSshAccessChanged, broadcastSshDeviceHostsChanged } from '../ssh-access/ipc.desktop.js';
+import type { SshAccessTarget } from '../ssh-access/sshAccessTargetCore.js';
+import type { SshAccessController } from '../ssh-access/sshAccessController.js';
 import {
   clearControllerPlatforms,
   getControllerPlatform,
   getControllerApp,
+  isDesktopPlatform,
   isMobilePlatform,
   knownMobileDeviceIds,
   setControllerPlatform,
@@ -195,6 +204,7 @@ import { startProviderShareRuntime, stopProviderShareRuntime } from './providerS
 import { refreshProviderShareHost, ownedProviderShareGuestAccess } from './providerShareHost.js';
 import { providerShareGuestPeer, providerShareHostPeer, shortDeviceRef } from '@cindy/device-link';
 import { tapRemoteModelCatalogChange } from './broadcast-tap.js';
+import { parseModelCatalogKey } from '../../shared/controlledModelCatalog.js';
 import { handleProviderMetadataSourcePush, invokeProviderMetadataContinuity, invalidateProviderMetadataContinuity, onProviderDirectoryDenied, onProviderMetadataDenied, isTemporaryProviderMetadataFailure } from './providerMetadataContinuity.js';
 import { retireControlOffRetention } from './controlOffRetention.js';
 import { bumpDeviceAccessGeneration, noteControllerAccessAllowed, syncRemoteControlAccessGeneration } from './remoteControlAccess.js';
@@ -227,9 +237,10 @@ import { rejoinRemovedDevice, type AgentNetRejoinOutcome } from './deviceRejoin.
 import { activeSelfHostedRelay } from './selfHostedRelayRouting.js';
 import { currentRelayFrameAuth } from './selfHostedRelayFrameAuth.js';
 import { installAgentNetMediaRouting } from './agentNetMedia.js';
-import { bindAgentNetSharing, stopAgentNetSharing, agentNetSharingRoute } from './agentNetSharing.js';
+import { bindAgentNetSharing, stopAgentNetSharing, agentNetSharingRoute, agentNetProviderShareRoutes } from './agentNetSharing.js';
 import { installAgentNetSharingPolicy } from './agentNetSharingPolicy.js';
-import { isAgentNetActive, agentNetAllowsLegacy, agentNetRequiresEncryption, createAgentNetOrLegacySocket, noteAgentNetIdentityRefused, rejoinOfficialAgentNet, agentNetSelectionKey, agentNetShouldUseLegacyPeer, agentNetShouldProbeLegacyPeer, agentNetPeerSnapshot, agentNetPeerRoutes,
+import { linkedProviderShareAdmission, linkedProviderShareSessionSocket, setLinkedShareControlTransport } from './agentNetLinkedShares.js';
+import { isAgentNetActive, agentNetAllowsLegacy, agentNetRequiresEncryption, createAgentNetOrLegacySocket, noteAgentNetIdentityRefused, noteOfficialAgentNetRemoved, rejoinOfficialAgentNet, agentNetSelectionKey, agentNetShouldUseLegacyPeer, agentNetShouldProbeLegacyPeer, agentNetPeerSnapshot, agentNetPeerRoutes,
   agentNetTransportAttestation, verifyAgentNetTransportAttestation, agentNetPrefersPrimary, useAgentNetSessions, agentNetSession,
   agentNetPeerRoute, agentNetRelayStalled, agentNetPeerConnectedAt, connectAgentNetSessionPeer, agentNetPeerState, agentNetNotifyCoverage, agentNetListedPhones, agentNetNetworkChanged, agentNetRelayConnected, onAgentNetRelayChange, onAgentNetPathChange, agentNetRelayRoute, setAgentNetDuplicateIdentityCooldown } from './agentNetRuntime.js';
 import { AgentNetSessionLinks, agentNetSessionLane, outboundOnSession, routeSessionPeers, type PeerLinks } from '@cindy/agent-net';
@@ -247,6 +258,7 @@ import {
 export { setBusyProbe };
 
 const log = createLogger('device-link');
+let canUpgradeLinkedShareBackgroundLink: (peer: string) => boolean = () => false;
 // relay 建连专用的 DNS 回退(成功缓存 / 失败与慢解析回退最近成功地址)。
 const relayDnsLookup = createDnsFallbackLookup({ log });
 
@@ -341,7 +353,7 @@ export function applyControllerDisplayNameListSnapshot(
     freshness: controllerDisplayNameFreshness,
     requestEpoch,
     normalizeName: normalizeCachedDeviceName,
-    setDisplayName: setControllerDisplayName,
+    setDisplayName: setControllerDisplayNameAndFollow,
     rememberName: () => {},
     forgetName: () => {},
   });
@@ -411,7 +423,7 @@ function seedControllerDisplayNamesFromLastKnown(): void {
   seedControllerDisplayNamesFromCache(
     readLastKnownDeviceNames(),
     controllerDisplayNameFreshness,
-    setControllerDisplayName,
+    setControllerDisplayNameAndFollow,
   );
 }
 
@@ -427,9 +439,16 @@ async function runControllerDisplayNamesFromDirectory(
   presenceRequestEpoch: number,
 ): Promise<void> {
   try {
+    const startedAt = Date.now();
     const result = await deviceLinkApiFetch<DeviceDirectoryResponse>('/api/device-link/devices', {
       timeoutMs: 10_000,
     });
+    // The SSH access target reuses a complete list instead of reading its own (sshAccessTargetCore.ts membership);
+    // the controller marks the hosts of devices that left the account unavailable (sshAccessController.ts).
+    if (result.partial !== true && generation === controllerDisplayNameRefreshGeneration) {
+      sshAccessTarget?.noteDeviceList((result.devices ?? []).map((device) => device.deviceId), startedAt);
+      if (Array.isArray(result.devices)) sshAccessController?.noteDeviceList(result.devices.map((device) => device.deviceId));
+    }
     if (
       generation !== controllerDisplayNameRefreshGeneration ||
       !isLatestControllerDisplayNameDirectoryRefresh(directoryRequestSequence) ||
@@ -449,7 +468,7 @@ async function runControllerDisplayNamesFromDirectory(
       freshness: controllerDisplayNameFreshness,
       requestEpoch: displayNameRequestEpoch,
       normalizeName: normalizeCachedDeviceName,
-      setDisplayName: setControllerDisplayName,
+      setDisplayName: setControllerDisplayNameAndFollow,
       rememberName: (deviceId, name) => {
         void rememberLastKnownDeviceName(deviceId, name);
       },
@@ -539,7 +558,7 @@ onProviderMetadataDenied(target => {
   // Existing result metadata and local push, not a new wire permission or a link close.
   broadcast(DEVICE_LINK_PUSH.REMOTE_PUSH, { deviceId, channel: 'maker:provider:changed',
     payload: { providerContinuity: { stale: true, remainingMs: 0 } } });
-  tapRemoteModelCatalogChange(target, 'maker:provider:changed', false);
+  if (!parseModelCatalogKey(target)) tapRemoteModelCatalogChange(target, 'maker:provider:changed', false);
 });
 // Local IPC metadata, never accepted from a push payload or sent over the wire.
 const sharedHostStreams = new Map<string, { streamId: string; epoch: number }>();
@@ -713,6 +732,7 @@ const CONTROLLER_CAPABILITIES = [
   CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1,
   SHARED_TASK_CAPABILITY,
   CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
+  CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1,
   CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2,
   CONTROLLER_CAPABILITY_SET_MODEL_EXPLICIT_PROVIDER_NULL_V1,
   // 桌面控制桌面时同样收微批:批的收益是**relay 帧数**,只要有一个控制端不支持,
@@ -810,6 +830,35 @@ let unsubscribeDictionaryChanged: (() => void) | null = null;
  */
 function isDeviceRevoked(deviceId: string): boolean {
   return readDeviceLinkSettings().revokedControllers.includes(deviceId);
+}
+
+/**
+ * 「允许我的其他设备 SSH 到这台电脑」的被控端(ssh-access/sshAccessTargetCore.ts)。随设备互联服务创建一次，
+ * 随连接持有权启停；登出时清空本机 authorized keys 里这个 profile 的那一段。
+ */
+let sshAccessTarget: SshAccessTarget | null = null;
+
+/**
+ * 同一能力的控制端(ssh-access/sshAccessController.ts):同账号电脑宣布对本机开放 SSH 后，登记本机专用公钥，
+ * 在「SSH 远程主机」和终端别名里维护那台设备。只在持有连接的实例上运行，换账号时丢弃在途工作。
+ */
+let sshAccessController: SshAccessController | null = null;
+
+/**
+ * A device's name changed (directory, presence, the cached names at start): the remote-control banner shows it, and
+ * the SSH access controller moves that device's host and terminal alias to the new name.
+ */
+function setControllerDisplayNameAndFollow(deviceId: string, name: string): void {
+  setControllerDisplayName(deviceId, name);
+  sshAccessController?.peerRenamed(deviceId);
+}
+
+/** The account's device ids for the SSH access membership check; a partial (one-leg) answer proves nothing. */
+async function readSshAccessDeviceDirectory(): Promise<readonly string[] | null> {
+  const scope = activeOwnerScopeKey();
+  const result = await deviceLinkApiFetch<DeviceDirectoryResponse>('/api/device-link/devices', { timeoutMs: 10_000 });
+  if (scope !== activeOwnerScopeKey() || isAppSessionBoundaryPending() || result.partial === true || !Array.isArray(result.devices)) return null;
+  return result.devices.map((device) => device.deviceId);
 }
 
 const remoteControlConsent = new RemoteControlConsent({
@@ -939,6 +988,8 @@ export interface DeviceLinkServiceOptions {
 }
 
 let stopNetworkWatch: (() => void) | null = null;
+/** Re-uploads this computer's phone share when the remote-control switch decides whether it counts. */
+let taskActivityShareChanged: (() => void) | null = null;
 
 export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): void {
   installAgentNetMediaRouting();
@@ -991,7 +1042,9 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     // Capture both the endpoint and credential: a later account/realm switch
     // must never re-label an old host snapshot with the new account's token.
     const baseUrl = officialDeviceLinkApiBase();
-    const body = projectHostTaskActivity(island.getLocalTaskOverview());
+    // The phone counts only tasks it can open: with remote control off this computer's tasks are
+    // unreachable from the phone, so it reports an empty share instead of a stale or partial one.
+    const body = projectHostTaskActivity(readDeviceLinkSettings().remoteControlEnabled ? island.getLocalTaskOverview() : []);
     const key = JSON.stringify([baseUrl, authManager.getCurrentUserId(), body]);
     if (lastActivityUpload?.key === key && Date.now() - lastActivityUpload.at < 55_000) return;
     try {
@@ -1004,7 +1057,12 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     }
   });
   const unsubscribeTaskActivity = options.taskActivity?.subscribeTaskOverview(taskActivityPublisher.changed);
-  onQuit('task-activity-push', () => { unsubscribeTaskActivity?.(); taskActivityPublisher.dispose(); });
+  taskActivityShareChanged = taskActivityPublisher.changed;
+  onQuit('task-activity-push', () => {
+    taskActivityShareChanged = null;
+    unsubscribeTaskActivity?.();
+    taskActivityPublisher.dispose();
+  });
   remoteCredentialHost.currentToken = () => {
     const membership = authManager.getCurrentUserId(), token = authManager.getAccessToken();
     return membership && token ? { realm: authManager.getActiveAuthRealm(), membership, authDevice: authManager.getDeviceId(), token } : null;
@@ -1170,6 +1228,20 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   // 文件直传：两台都开着 Agent-Net 的同账号电脑之间，文件字节走会话，不再起 WebRTC（filePeer.ts streamTransport）。
   // 按这次调用实际走的路判断：Device Link 上还留着这个对端的链路时调用照旧走 Device Link，字节也照旧走 WebRTC。
   setFilePeerStreamTransport((peer) => !isScopedPeer(peer) && outboundOnSession(routedClient, sessionLinks, peer));
+  // 换到 Agent-Net 的 Device Link 分享：附件跟着这次控制链路实际走的路（受邀者看本机发起的链路，分享者看对方建来的链路）。
+  setLinkedShareControlTransport((peer) => parseProviderSharePeer(peer)?.role === 'host'
+    ? outboundOnSession(routedClient, sessionLinks, peer) : sessionLinks.ownsInbound(peer));
+  const linkedUpgradeAttemptAt = new Map<string, number>();
+  canUpgradeLinkedShareBackgroundLink = (peer: string): boolean => {
+    if (linkTornDown || parseProviderSharePeer(peer)?.role !== 'host' || sessionLinks.ownsOutbound(peer)
+      || linkedProviderShareSessionSocket(peer) == null || snapshotSubscriptions(peer).length > 0
+      || routedClient.getReliableSendQueueDepth(peer) > 0 || routedClient.hasPendingRequestsTo(peer)) return false;
+    const now = performance.now();
+    if (now - (linkedUpgradeAttemptAt.get(peer) ?? -Infinity) < 60_000) return false;
+    linkedUpgradeAttemptAt.set(peer, now);
+    if (linkedUpgradeAttemptAt.size > 512) linkedUpgradeAttemptAt.delete(linkedUpgradeAttemptAt.keys().next().value!);
+    return true;
+  };
   // 另一台电脑在用本机设备身份(同一系统镜像装机、MachineGuid 相同)：确认后提示用户给这台电脑
   // 换身份，并放慢被顶替后的重连。没被反复顶替时什么都不做。
   identityConflictMonitor = createDeviceIdentityConflictMonitor({
@@ -1441,6 +1513,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     // Agent-Net 关着重建，由 Device Link 自己决定（还被删着的 Device Link 自己会再报「已移除」，重新登录过的照常连上）。
     // 「仅使用 Agent-Net」时没有 Device Link 可退，照旧停着。
     if (issue?.kind === 'device-removed' && primaryUsesEncryptedTransport && noteAgentNetIdentityRefused('relay closed 4410')) {
+      if (!activeSelfHostedRelay()) noteOfficialAgentNetRemoved();
       setTimeout(() => restartDeviceLinkForRelayChange(), 0);
     }
   });
@@ -1491,7 +1564,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
         : {}),
       freshness: controllerDisplayNameFreshness,
       normalizeName: normalizeCachedDeviceName,
-      setDisplayName: setControllerDisplayName,
+      setDisplayName: setControllerDisplayNameAndFollow,
       setFallbackDisplayName: setControllerFallbackDisplayName,
       rememberName: (deviceId, name) => {
         void rememberLastKnownDeviceName(deviceId, name);
@@ -1537,6 +1610,13 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     ) {
       handleMobilePeerOnline(snap.deviceId);
     }
+    // SSH access: a desktop of this account came online; tell it this computer's state if it concerns it.
+    if (wasOnline !== true && snap.online && isDesktopPlatform(snap.platform) && !isScopedPeer(snap.deviceId)
+      && !isDeviceRevoked(snap.deviceId)) {
+      sshAccessTarget?.peerOnline(snap.deviceId);
+    }
+    // A new app version lifts the controller's "needs a Cindy update" mark for that device.
+    if (!isScopedPeer(snap.deviceId)) sshAccessController?.notePeerVersion(snap.deviceId, snap.appVersion);
   });
 
   let updateRelaunchControllersBusy = false;
@@ -1618,6 +1698,8 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
         // 撤权后在途请求会陆续超时——那不是「设备无响应」,是访问被收回。清熔断并
         // 作废在途结果(翻代),避免 unresponsive 状态与撤权状态并存(对齐 mobile 语义)。
         revokedByRemote.add(env.src);
+        // That device's SSH host here stays listed but is marked unavailable.
+        sshAccessController?.revokedBy(env.src);
         pluginSyncAccess.invalidate(env.src);
         responsivenessTracker?.clearDevice(env.src);
         notifyRemotePushChannel(env.src, DEVICE_LINK_PUSH.ACCESS_REVOKED);
@@ -1629,6 +1711,12 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     const p = env.payload as PushPayload;
     if (p?.channel === REMOTE_CONTROL_CONSENT_CHANNEL) {
       void remoteControlConsent.receive(env.src, p.payload);
+      return;
+    }
+    // SSH access: a same-account desktop says its SSH access changed for this computer. Consumed here (the controller
+    // enrolls and keeps the SSH host); shared-task and provider-share peers are other accounts and are ignored.
+    if (p?.channel === SSH_ACCESS_ANNOUNCE_CHANNEL) {
+      if (!isScopedPeer(env.src)) sshAccessController?.receiveAnnounce(env.src, p.payload);
       return;
     }
     const sharePeer = parseProviderSharePeer(env.src);
@@ -1742,6 +1830,38 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     else notifyLocalDictionaryChanged();
   });
 
+  // 「允许我的其他设备 SSH 到这台电脑」的被控端：只在持有连接的实例上运行(onAcquire / teardownActiveLink)。
+  sshAccessTarget = createDesktopSshAccessTarget({
+    onlineDesktopPeers: () => [...presenceOnlineByDevice]
+      .filter(([deviceId, online]) => online && !isScopedPeer(deviceId) && deviceId !== client?.getSelfDeviceId()
+        && isDesktopPlatform(getControllerPlatform(deviceId)))
+      .map(([deviceId]) => deviceId),
+    sendAnnounce: (deviceId, payload) => client?.sendPush(deviceId, SSH_ACCESS_ANNOUNCE_CHANNEL, payload),
+    revokeDevice: (deviceId) => revokeController(deviceId),
+    deviceName: (deviceId) => getControllerName(deviceId),
+    readDeviceDirectory: () => readSshAccessDeviceDirectory(),
+    notifyChanged: () => broadcastSshAccessChanged(),
+  });
+  // 控制端：登记本机专用公钥、维护「SSH 远程主机」里那台设备与终端别名(后台优先级，只走同账号电脑)。
+  sshAccessController = createDesktopSshAccessController({
+    selfDeviceId: () => client?.getSelfDeviceId() ?? null,
+    peer: (deviceId) => (isScopedPeer(deviceId) || deviceId === client?.getSelfDeviceId() ? null : {
+      desktop: isDesktopPlatform(getControllerPlatform(deviceId)),
+      name: getControllerName(deviceId),
+    }),
+    backgroundInvoke: (deviceId, channel, args) => remoteBackgroundInvoke(deviceId, channel, args),
+    notifyChanged: () => broadcastSshDeviceHostsChanged(),
+  });
+  const stopSshAccessSettingsWatch = onDeviceLinkSettingChanged(() => {
+    sshAccessTarget?.settingsChanged();
+    sshAccessController?.settingsChanged();
+  });
+  onQuit('ssh-access-target', () => {
+    stopSshAccessSettingsWatch();
+    sshAccessTarget?.deactivate();
+    sshAccessController?.deactivate();
+  });
+
   // 同机多实例单持有者仲裁:共享 userData(同 deviceId)的多个实例中,只有认领
   // 成功的持有者才连 relay,其余被动待命 —— 否则 relay 的 last-wins 顶号语义会
   // 让双活实例无限互踢(4409 循环),手机端远程连接在实例间漂移。见 ./ownership.ts。
@@ -1754,7 +1874,12 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       linkTornDown = false;
       stopSharingPolicy?.();
       stopSharingPolicy = installAgentNetSharingPolicy(async request => {
-        if (!arbiter?.isOwner() || linkTornDown || !agentNetSharingRoute(request.kind, request.resourceId)) return false;
+        if (!arbiter?.isOwner() || linkTornDown) return false;
+        // A Device Link share moved to Agent-Net: only the key its guest registered over the share's
+        // authenticated Device Link connection, and only while this computer's V1 member book still admits it.
+        const linked = linkedProviderShareAdmission(request);
+        if (linked === false) return false;
+        if (linked === null && !agentNetSharingRoute(request.kind, request.resourceId)) return false;
         if (request.kind === 'provider-share') {
           await refreshProviderShareHost('agent-net-transport');
           return !!ownedProviderShareGuestAccess(providerShareGuestPeer(request.resourceId, request.scope.memberId, request.guestDeviceId));
@@ -1782,13 +1907,37 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       });
       startProviderShareRuntime(broadcast, { invoke: remoteBackgroundInvoke });
       client?.start();
+      // Rewrites the derived authorized-keys file for the signed-in owner and clears the cloud boot gate.
+      void sshAccessTarget?.activate();
+      // Loads the owner's device hosts so the SSH list can label them; announces drive the rest.
+      sshAccessController?.activate();
       stopNetworkWatch?.();
+      const readSystemProxy = async (): Promise<string | null> => {
+        const ses = session?.defaultSession;
+        if (!ses || typeof ses.resolveProxy !== 'function') return null;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const result = await Promise.race([
+            ses.resolveProxy('https://cindy.invalid'),
+            new Promise<null>((resolve) => {
+              timer = setTimeout(() => resolve(null), 500);
+              timer.unref?.();
+            }),
+          ]);
+          return typeof result === 'string' ? result.trim() : null;
+        } catch {
+          return null;
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      };
       stopNetworkWatch = watchNetworkChanges(() => {
         if (linkTornDown || !arbiter?.isOwner() || !authManager.getAuthState().isAuthenticated) return;
         client?.notifyNetworkChanged();
-        // Agent-Net 主连接自己探测（Device Link 的探测在那条连接里由本机回答，到不了中转）。关着时不做任何事。
+        sshAccessTarget?.networkChanged();
+        // Agent-Net 主连接与分享连接自己探测（Device Link 的探测在那条连接里由本机回答，到不了中转）。关着时不做任何事。
         agentNetNetworkChanged();
-      });
+      }, { readProxy: readSystemProxy });
       // 可靠帧可能在 ownership 接管前到达(那时非持有者,重建被 shouldAbort 挡掉):
       // 接管后对本机仍在控制、且 link 未就绪的设备补发一次重建,避免启动竞态留下
       // 半开链路,不必等对端下一帧。
@@ -1874,6 +2023,8 @@ function syncWithAuthState(isAuthenticated: boolean, realmChanged = false): void
   } else {
     authRealmReconnectGeneration += 1;
     stopArbitrationAndTeardown();
+    // Signed out: the previous owner's SSH keys leave this computer's authorized keys (the record stays with them).
+    void sshAccessTarget?.signedOut();
   }
 }
 
@@ -1977,6 +2128,8 @@ export function getMobileNotifyGeneration(): number {
  * 同进程换账号登录还会把上一账号的控制端串到新账号。
  */
 function teardownActiveLink(): void {
+  sshAccessTarget?.deactivate();
+  sshAccessController?.deactivate();
   stopSharingPolicy?.(); stopSharingPolicy = null;
   pluginDeviceSync.reset();
   pluginSyncAccess.reset();
@@ -1991,6 +2144,7 @@ function teardownActiveLink(): void {
   identityConflictMonitor?.reset();
   if (!client || linkTornDown) return;
   linkTornDown = true;
+  canUpgradeLinkedShareBackgroundLink = () => false;
   // 拓扑页立刻清空;下一段链路从头比较结构。
   peerLinksPush.dispose();
   broadcast(DEVICE_LINK_PUSH.PEER_LINKS_CHANGED, { links: [], relayRttMs: null });
@@ -2072,15 +2226,20 @@ export function getDeviceLinkPeerLinks(includeTraffic = false): DeviceLinkPeerLi
   // Device Link 的中转只有 WebSocket。Agent-Net 主连接还没报上来时不写，不猜。
   const agentNetRoute = primaryUsesEncryptedTransport ? agentNetRelayRoute() : null;
   const relayTransport = !relayProtocol ? undefined : primaryUsesEncryptedTransport ? agentNetRoute?.via : 'websocket';
+  const allPeerLinks = client.getPeerLinkSnapshots();
+  const providerShareRoutes = primaryUsesEncryptedTransport
+    ? agentNetProviderShareRoutes(allPeerLinks, (peer) => client!.connectionFor(peer) === client)
+    : [];
   return {
     ...traffic,
     // 拓扑只画同账号设备;跨账号 peer(共享任务 / 供应商分享)不在这页。
-    links: client.getPeerLinkSnapshots().filter((link) => !isScopedPeer(link.deviceId)).map((link) => {
+    links: allPeerLinks.filter((link) => !isScopedPeer(link.deviceId)).map((link) => {
       const core = client!.connectionFor(link.deviceId) === client ? agentNetPeerSnapshot(link.deviceId) : null;
       const encrypted = primaryUsesEncryptedTransport && client!.connectionFor(link.deviceId) === client;
       return core ? { ...link, ...core, encrypted } : { ...link, encrypted };
     }),
     ...(primaryUsesEncryptedTransport ? { agentNetRoutes: agentNetPeerRoutes() } : {}),
+    ...(providerShareRoutes.length > 0 ? { providerShareRoutes } : {}),
     relayProtocol,
     ...(relayTransport ? { relayTransport } : {}),
     relayRttMs: primaryUsesEncryptedTransport ? agentNetRoute?.rttMs ?? null : client.getRelayRttMs(),
@@ -2185,7 +2344,7 @@ function connectionIssueForRenderer(issue: ConnectionIssuePayload | null): Rende
  * 账号与中转按点击时的为准：每一跳请求发出前、每个等待点之后都核对，中途切号就整个停下（2026-11-23 review）。
  * 重连只恢复主连接，独立的共享任务与供应商连接继续运行。
  */
-export function rejoinThisDevice(): Promise<{ agentNet: AgentNetRejoinOutcome }> {
+export function rejoinThisDevice(options?: { agentNet?: boolean }): Promise<{ agentNet: AgentNetRejoinOutcome }> {
   const scope = activeOwnerScopeKey(), selection = agentNetSelectionKey(), agentNetWasActive = isAgentNetActive();
   const assertCurrent = () => {
     if (activeOwnerScopeKey() !== scope || isAppSessionBoundaryPending() || agentNetSelectionKey() !== selection
@@ -2194,7 +2353,7 @@ export function rejoinThisDevice(): Promise<{ agentNet: AgentNetRejoinOutcome }>
   return rejoinRemovedDevice({
     selfHostedRelaySelected: () => activeSelfHostedRelay() !== null,
     officialFetch: (path, opts) => serverApiFetch(path, { ...opts, baseUrl: () => { assertCurrent(); return officialDeviceLinkApiBase(); } }),
-    rejoinAgentNet: () => rejoinOfficialAgentNet(),
+    rejoinAgentNet: () => rejoinOfficialAgentNet({ force: options?.agentNet === true }),
     agentNetRequired: () => agentNetRequiresEncryption(),
     restartConnection: () => {
       if (!client || !arbiter?.isOwner() || !authManager.getAuthState().isAuthenticated) return;
@@ -2271,6 +2430,7 @@ export async function setRemoteControlEnabled(enabled: boolean, assertCurrent?: 
   // 本地刚做过的动作重复 enforce 无害,同时能捕获这条竞态窗口里的外部变更。
   pollExternalSettingsChange();
   broadcast(DEVICE_LINK_PUSH.CONTROL_ENABLED_CHANGED, { remoteControlEnabled: readDeviceLinkSettings().remoteControlEnabled });
+  taskActivityShareChanged?.();
   log.info(`remote control ${enabled ? 'enabled' : 'disabled'}`);
   if (enabled) noteLocalNetworkControlEnabled();
 }
@@ -2353,6 +2513,9 @@ export async function restoreController(deviceId: string): Promise<void> {
   // The revoke bump already fenced every context from before it; advancing the
   // generation here would also retire a fresh grant prepared after the restore.
   noteControllerAccessAllowed(deviceId);
+  // The controller may still be online. Presence alone does not make its SSH controller re-enroll a key removed by
+  // revocation, so announce the restored target state to that peer explicitly.
+  sshAccessTarget?.peerOnline(deviceId);
   client?.sendPresence({ remoteControlEnabled });
   // 末尾再 poll 一次(而非仅刷新基线):写锁释放到这里之间,别的实例可能已插入
   // 新授权变更,仅刷新基线会把它静默记为已生效、永不 enforce;poll 是幂等的,
@@ -2374,6 +2537,9 @@ function startBusyReporting(): void {
     pollExternalKeepAwakeChange();
     if (!client) return;
     pollExternalSettingsChange();
+    // Another instance may have changed the master switch, a revocation or the SSH access choice (cheap compare).
+    sshAccessTarget?.settingsChanged();
+    sshAccessController?.settingsChanged();
     const busy = pollBusyChange(); // 只在 busy 与 dedupe 基线翻转时返回新值,否则 null
     if (busy === null) return;
     client.sendPresence({ busy });
@@ -2414,6 +2580,7 @@ function pollExternalSettingsChange(): void {
     broadcast(DEVICE_LINK_PUSH.CONTROL_ENABLED_CHANGED, { remoteControlEnabled });
     client.sendPresence({ remoteControlEnabled });
     if (!remoteControlEnabled) dropAllControllers(client, 'toggle-off');
+    taskActivityShareChanged?.();
     log.info(
       `remote control ${remoteControlEnabled ? 'enabled' : 'disabled'} (external settings change)`,
     );
@@ -2921,7 +3088,7 @@ async function backgroundInvokeDevice(deviceId: string, channel: string, args: u
 
 async function backgroundInvokeDeviceLive(deviceId: string, channel: string, args: unknown[], options?: { preSend?: () => void; beforeDispatch?: () => void }): Promise<InvokeResultPayload> {
   options?.preSend?.();
-  if (!client?.isLinkReady(deviceId)) {
+  if (!client?.isLinkReady(deviceId) || canUpgradeLinkedShareBackgroundLink(deviceId)) {
     assertBackgroundLinkAccepted(await openRemoteLink(deviceId), {
       hasOutboundSubscriptions: () => snapshotSubscriptions(deviceId).length > 0,
       closeLink: () => closeRemoteLink(deviceId),

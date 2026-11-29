@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter, useNavigate } from 'react-router-dom';
+import { createHashRouter, MemoryRouter, RouterProvider, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import path from 'node:path';
 
@@ -484,8 +484,6 @@ describe('market action feedback', () => {
   });
 });
 
-// Unit: route unmount used to discard all catalog view state. Only IPC is
-// stubbed; the same page mounts again with its real catalog and search controls.
 // Unit / Codex 4584198380: Settings can remount the local Plugins pane
 // underneath Skills. Cached installed-tab prewarming and hidden revisions must
 // not query the catalog; activation resumes the existing page/count readers.
@@ -531,7 +529,9 @@ it('defers local catalog prewarming and hidden revisions until activation', asyn
   expect(query).toHaveBeenCalledTimes(reads);
 });
 
-it('restores tab, search, source and scroll together after leaving the plugin route', async () => {
+// Unit / reported route-return bug: visit the market, search, filter and scroll,
+// then reopen the real page. Detail-return coverage does not remount the route.
+it('reopens the installed list with a clean view while retaining catalog data after leaving the plugin route', async () => {
   const mounted = render(page('/plugins'));
   fireEvent.click(screen.getByRole('tab', { name: /settings.ghosts.page.marketSection/ }));
   await screen.findByRole('button', { name: detail.name });
@@ -541,13 +541,14 @@ it('restores tab, search, source and scroll together after leaving the plugin ro
   fireEvent.click(screen.getByRole('option', { name: 'settings.ghosts.market.publisherKind.official' }));
   await screen.findByRole('button', { name: detail.name });
   fireEvent.scroll(screen.getByRole('main'), { target: { scrollTop: 640 } });
+  const memory = pluginCatalogMemory(pluginCatalogOwnerKey('local', auth.dataOwnerId, auth.dataOwnerGeneration, 'en'), 'local');
+  const snapshot = memory.snapshot;
   mounted.unmount();
   render(page('/plugins'));
-  expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('Navigation');
-  expect(screen.getByRole('combobox', { name: /^settings\.ghosts\.page\.filtersAria/ }).textContent)
-    .toMatch(/^settings\.ghosts\.market\.publisherKind\.official\d*$/);
-  expect(screen.getByRole('main').scrollTop).toBe(640);
-  expect(screen.getByRole('button', { name: detail.name })).toBeTruthy();
+  expect(screen.getByRole('tab', { name: /settings.ghosts.page.installedSection/ }).getAttribute('aria-selected')).toBe('true');
+  expect(screen.queryByRole('textbox')).toBeNull();
+  expect(screen.getByRole('main').scrollTop).toBe(0);
+  expect(memory.snapshot).toBe(snapshot);
 });
 
 // Unit: the new recommendation pool must survive tab/search/detail navigation;
@@ -627,6 +628,50 @@ it('fills installed recommendation slots from the original pool and hides the in
   }
   await waitFor(() => expect(screen.queryByText('settings.ghosts.page.todayRecommendations')).toBeNull());
   expect(recommendations).toHaveBeenCalledTimes(1);
+});
+
+// Unit / reported search-source bug: the real page inherited the browsing source
+// and hid matching community plugins. Existing search cases only had official items.
+// Two public items and a selected browsing source are the smallest failing input.
+it.each(['official', 'community'])('starts search across all plugins after browsing %s and keeps explicit search filters', async source => {
+  auth.mode = 'cloud';
+  Object.assign(window.electronAPI, { pluginContributions: {
+    list: vi.fn().mockResolvedValue({ plugins: [], nextCursor: null, queriedAt: detail.publishedAt }),
+  } });
+  const community = { ...detail, pluginId: 'community-navigation', ghostId: 'community-navigation',
+    name: 'Navigation Community', publisherKind: 'personal' as const };
+  window.electronAPI.pluginMarket.snapshot = async () => ({ items: [detail, community],
+    unavailableReason: null, customSourceNames: [], unavailableCustomSourceNames: [] });
+  render(page('/plugins'));
+  fireEvent.click(screen.getByRole('tab', { name: /settings.ghosts.page.marketSection/ }));
+  await screen.findByRole('button', { name: detail.name });
+  openSourceMenu();
+  fireEvent.click(screen.getByRole('option', { name: new RegExp(`publisherKind\\.${source}`) }));
+  let input = openPluginSearch();
+  fireEvent.change(input, { target: { value: 'Navigation' } });
+  expect(screen.getByRole('combobox', { name: /^settings\.ghosts\.page\.filtersAria/ }).textContent)
+    .toContain('settings.ghosts.page.filterAll');
+  await screen.findByRole('button', { name: detail.name });
+  await screen.findByRole('button', { name: community.name });
+  openSourceMenu();
+  fireEvent.click(screen.getByRole('option', { name: /publisherKind\.official/ }));
+  fireEvent.change(input, { target: { value: 'Navigation ' } });
+  expect(screen.getByRole('combobox', { name: /^settings\.ghosts\.page\.filtersAria/ }).textContent)
+    .toContain('settings.ghosts.market.publisherKind.official');
+  expect(screen.queryByRole('button', { name: community.name })).toBeNull();
+  // Review regression: author management unmounts the catalog while its query
+  // remains; returning must retain the chosen source as well as the query.
+  fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.contribution.myPlugins' }));
+  await screen.findByRole('heading', { name: 'settings.ghosts.contribution.myPlugins' });
+  fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.title' }));
+  input = screen.getByRole('textbox', { name: 'settings.ghosts.page.search' });
+  expect((input as HTMLInputElement).value).toBe('Navigation ');
+  expect(screen.getByRole('combobox', { name: /^settings\.ghosts\.page\.filtersAria/ }).textContent)
+    .toContain('settings.ghosts.market.publisherKind.official');
+  expect(screen.queryByRole('button', { name: community.name })).toBeNull();
+  fireEvent.change(input, { target: { value: '' } });
+  fireEvent.change(input, { target: { value: 'Navigation' } });
+  await screen.findByRole('button', { name: community.name });
 });
 
 // Unit / §8.6: Escape through the real page must reuse the fresh list. The
@@ -1080,6 +1125,7 @@ describe('plugin page return navigation', () => {
     snapshots.mockReturnValueOnce(pending);
     const reads = snapshots.mock.calls.length;
     render(page('/plugins'));
+    fireEvent.click(screen.getByRole('tab', { name: /settings.ghosts.page.marketSection/ }));
     expect(screen.getByText(stable.name)).toBeTruthy();
     expect(memory.browser.current.pages).toBe(pages);
     expect(snapshots).toHaveBeenCalledTimes(reads + 1);
@@ -2713,4 +2759,59 @@ it.each([[120, 50], [-50, 0]])('keeps the source switch viewport appropriate at 
   root.scrollTop = 50;
   fireEvent.click(option);
   expect(root.scrollTop).toBe(expected);
+});
+
+// Unit / #13778: the existing Escape cases do not traverse router history.
+// A real POP must return through the page before it can unmount the catalog.
+it.each(['market', 'installed'] as const)('returns from %s detail before leaving on history back', async kind => {
+  const name = detail.name;
+  const installed = kind === 'installed' ? setupInstalledHistory() : null;
+  window.history.replaceState({ idx: 0, key: 'origin' }, '', '/#/origin');
+  window.history.pushState({ idx: 1, key: 'plugins' }, '', '/#/plugins');
+  const router = createHashRouter([
+    { path: '/origin', element: <div>Origin page</div> },
+    { path: '/plugins', element: <GhostPluginPage /> },
+  ]);
+  render(<RouterProvider router={router} />);
+  if (kind === 'market') fireEvent.click(screen.getByRole('tab', { name: /settings.ghosts.page.marketSection/ }));
+  const card = await screen.findByRole('button', { name });
+  card.focus(); fireEvent.click(card);
+  await screen.findByRole('button', { name: 'settings.ghosts.detail.backToList' });
+  if (installed) {
+    const related = within(await screen.findByRole('region', { name: 'settings.ghosts.detail.morePlugins' }));
+    fireEvent.click(await related.findByRole('button', { name: installed.recommended.name }));
+    await screen.findByRole('heading', { name: installed.recommended.name, level: 1 });
+    await act(async () => { await router.navigate(-1); });
+    await screen.findByRole('heading', { name, level: 1 });
+    expect(router.state.location.pathname).toBe('/plugins');
+  }
+  await act(async () => { await router.navigate(-1); });
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name })));
+  expect(router.state.location.pathname).toBe('/plugins');
+  await act(async () => { await router.navigate(-1); });
+  expect(await screen.findByText('Origin page')).toBeTruthy();
+  router.dispose();
+});
+
+// Unit / review r4730197381: POP also means forward. With a retained forward
+// entry, opening a detail must not redirect forward navigation back to the list.
+it.each(['market', 'installed'] as const)('allows history forward out of %s detail', async kind => {
+  if (kind === 'installed') setupInstalledHistory();
+  window.history.replaceState({ idx: 0, key: 'plugins-forward' }, '', '/#/plugins');
+  const router = createHashRouter([
+    { path: '/origin', element: <div>Forward destination</div> },
+    { path: '/plugins', element: <GhostPluginPage /> },
+  ]);
+  render(<RouterProvider router={router} />);
+  await act(async () => { await router.navigate('/origin'); });
+  await screen.findByText('Forward destination');
+  await act(async () => { await router.navigate(-1); });
+  await waitFor(() => expect(router.state.location.pathname).toBe('/plugins'));
+  if (kind === 'market') fireEvent.click(await screen.findByRole('tab', { name: /settings.ghosts.page.marketSection/ }));
+  fireEvent.click(await screen.findByRole('button', { name: detail.name }));
+  await screen.findByRole('button', { name: 'settings.ghosts.detail.backToList' });
+  await act(async () => { await router.navigate(1); });
+  expect(await screen.findByText('Forward destination')).toBeTruthy();
+  expect(router.state.location.pathname).toBe('/origin');
+  router.dispose();
 });
