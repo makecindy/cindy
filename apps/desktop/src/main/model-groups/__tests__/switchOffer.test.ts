@@ -891,7 +891,8 @@ describe('evaluateModelGroupBeforeSend', () => {
       ],
     });
     expect(await evaluateModelGroupBeforeSend(d, 's1', {
-      ...ROW, lastTurnEndedAt: NOW - 25 * HOUR, contextTokens: HEAVY,
+      source: 'desktop', agentKind: 'codex', providerId: 'acct-a', model: 'gpt',
+      lastTurnEndedAt: NOW - 25 * HOUR, contextTokens: HEAVY,
     }, { hasImages: false })).toMatchObject({
       action: 'switch', cause: 'cache-expired', target: { providerId: 'anthropic' },
     });
