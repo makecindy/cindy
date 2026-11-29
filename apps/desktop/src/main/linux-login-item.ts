@@ -90,12 +90,20 @@ function autostartDirectory(env: NodeJS.ProcessEnv, home: string): string | null
   return /[\n\r]/.test(base) ? null : path.join(base, 'autostart');
 }
 
+/**
+ * Unquoted unless the path contains whitespace: some Exec parsers (xdg-utils'
+ * first-word lookup, #11804) keep the quotes as part of the program name.
+ */
+function execField(exec: string): string {
+  return /\s/.test(exec) ? `"${exec}"` : exec;
+}
+
 export function linuxAutostartEntry(launcher: LinuxLauncher): string {
   return [
     '[Desktop Entry]',
     'Type=Application',
     `Name=${launcher.name}`,
-    `Exec="${launcher.exec}"`,
+    `Exec=${execField(launcher.exec)}`,
     'Terminal=false',
     'X-GNOME-Autostart-enabled=true',
     ...(launcher.wmClass ? [`StartupWMClass=${launcher.wmClass}`] : []),
@@ -170,7 +178,7 @@ export function createLinuxLoginItemSettings(deps: LinuxLoginItemDependencies) {
     }
     const enabled = Boolean(
       entry &&
-        entry.get('Exec') === `"${resolved.launcher.exec}"` &&
+        entry.get('Exec') === execField(resolved.launcher.exec) &&
         entry.get('Hidden')?.toLowerCase() !== 'true' &&
         entry.get('X-GNOME-Autostart-enabled')?.toLowerCase() !== 'false',
     );

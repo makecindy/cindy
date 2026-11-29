@@ -58,7 +58,7 @@ describe.skipIf(process.platform === 'win32')('Linux login startup', () => {
 
     expect(settings.set(true)).toEqual({ available: true, enabled: true, requiresApproval: false });
     const content = fs.readFileSync(file, 'utf8');
-    expect(content).toContain(`Exec="${prefix}/launch"`);
+    expect(content).toContain(`\nExec=${prefix}/launch\n`);
     expect(content).not.toContain('releases/');
     expect(fs.readdirSync(path.join(config, 'autostart'))).toEqual([path.basename(file)]);
 
@@ -88,7 +88,7 @@ describe.skipIf(process.platform === 'win32')('Linux login startup', () => {
     const { prefix, execPath } = userInstall(home);
     const file = path.join(config, 'autostart', linuxUserDesktopName(prefix));
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    const foreign = `[Desktop Entry]\nType=Application\nExec="${prefix}/launch" --custom\n`;
+    const foreign = `[Desktop Entry]\nType=Application\nExec=${prefix}/launch --custom\n`;
     fs.writeFileSync(file, foreign);
     const settings = service(execPath);
     expect(settings.read().enabled).toBe(false);
@@ -150,6 +150,13 @@ describe('Debian package launcher', () => {
     expect(resolveLinuxLauncher(execPath, '/home/test', 1000, fakeFs)).toEqual(expected);
   });
 
+  it('quotes only launcher paths that contain whitespace', () => {
+    const entry = (exec: string) =>
+      linuxAutostartEntry({ desktopName: 'a.desktop', exec, name: 'Cindy' }).split('\n')[3];
+    expect(entry('/home/me/My Apps/cindy/launch')).toBe('Exec="/home/me/My Apps/cindy/launch"');
+    expect(entry('/home/me/.local/opt/cindy/launch')).toBe('Exec=/home/me/.local/opt/cindy/launch');
+  });
+
   it('rejects layouts without a matching /usr/bin link', () => {
     expect(resolveLinuxLauncher('/opt/Cindy/Cindy', '/home/test', 1000, fakeFs)).toBeNull();
   });
@@ -162,7 +169,7 @@ describe('Debian package launcher', () => {
         '[Desktop Entry]',
         'Type=Application',
         'Name=Cindy',
-        'Exec="/usr/bin/cindy"',
+        'Exec=/usr/bin/cindy',
         'Terminal=false',
         'X-GNOME-Autostart-enabled=true',
         'X-Cindy-Login-Item=true',
