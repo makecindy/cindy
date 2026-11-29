@@ -24474,7 +24474,8 @@
       "latest": "Le chemin suivi par la dernière tâche"
     },
     "switchOffer": {
-      "action": "Continuer avec {{model}}"
+      "action": "Continuer avec {{model}}",
+      "failed": "Impossible de passer à {{model}}. La tâche reste sur son modèle actuel."
     },
     "auto": {
       "accounts_one": "{{count}} compte",

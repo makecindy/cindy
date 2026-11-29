@@ -465,6 +465,9 @@ import { isHeadlessGhostSetupTurn } from '../../mcp-integrations/ghostSetupInter
 import { createModelRoutingTransform, setClaudeProxySessionIdResolver } from '../../maker-host/anthropic-compat-proxy-host.js';
 import { clearAllSessionRuntimeAxes, setSessionEffort, setSessionFastMode } from '../../maker-host/session-effort-store.js';
 import { registerModelGroupStartBridge } from '../../model-groups/startBridge.js';
+import { bindImRuntimeFixture } from '../../im/__tests__/bindImRuntimeFixture.js';
+
+bindImRuntimeFixture({ readDefaults: h.readImDefaultSettings });
 
 const log = { info: vi.fn(), warn: vi.fn() };
 
