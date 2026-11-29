@@ -85,6 +85,11 @@ import { UnifiedModelRail } from './UnifiedModelRail';
 import { useUnifiedRowActions, withOptimisticConfig } from './useUnifiedRowActions';
 import { useUnifiedModelWindow } from './useUnifiedModelWindow';
 import { UnifiedModelRow } from './UnifiedModelRow';
+import {
+  UnifiedQuickConfigFooter,
+  type UnifiedQuickConfigLeading,
+  type UnifiedQuickConfigTarget,
+} from './UnifiedQuickConfigFooter';
 import { currentFocusedRow } from '@/components/ui/dropdown-menu-highlight';
 import {
   COMPOSER_MENU_ROW,
@@ -465,6 +470,19 @@ export interface UnifiedModelPanelProps {
    */
   panelWidthFluid?: boolean;
   readableRows?: boolean;
+  /**
+   * 对话入口(composer)的**快速配置底栏**。传了它:
+   *   - 面板底部渲染一条底栏:左侧 `leading`(「配置模型」/ 远程电脑名),右侧在 `controls`
+   *     为真时给**正在用的那一行**放 Harness · 推理强度小拉杆 · 速度,写入与配置浮层同一条链路;
+   *   - 单击模型行 = 选中但面板留着(走 onConfigure / onCrossEngineConfigure),双击或 Enter
+   *     = 选中并收起(走 onSelect;双击时等第一下写完再调 `onClose`)。
+   * 不传 = 既有行为(单击即选中收起),其它入口(定时任务 / IM / 设置…)一律不传。
+   */
+  quickConfig?: {
+    leading: UnifiedQuickConfigLeading | null;
+    controls: boolean;
+    onClose: () => void;
+  };
 }
 
 /**
@@ -580,6 +598,7 @@ function UnifiedModelPanelContent({
   catalogNotice,
   emptyCatalogNotice,
   remoteSources,
+  quickConfig,
 }: UnifiedModelPanelProps & { panelRoot: React.RefObject<HTMLDivElement | null> }) {
   const { t } = useTranslation();
   const [thinkingMemoryVersion, refreshThinkingMemory] = useState(0);
@@ -671,7 +690,14 @@ function UnifiedModelPanelContent({
   // 记录没有设备字段,本机流水拿到被控端目录会把同 provider+modelId 的条目解析成
   // 远端快捷方式(点去另一台跑、点星改远端收藏)。收藏有远端仹本可同步,最近没有,
   // 所以直接隐藏而非换数据源(2026-10-17 review P1)。
-  const recentModels = selectionPolicy === 'official' || deviceId ? NO_RECENT : storedRecentModels;
+  const liveRecentModels = selectionPolicy === 'official' || deviceId ? NO_RECENT : storedRecentModels;
+  // 快速配置下单击只选中不收起:「最近」按打开时的顺序固定,否则刚点的那条被记成最新、
+  // 当场跳到列表顶上 —— 双击的第二下会落在另一行上。下次打开再按新顺序排。
+  const openRecentRef = useRef<readonly RecentModelItem[] | null>(null);
+  if (!quickConfig || openRecentRef.current === null || openRecentRef.current.length === 0) {
+    openRecentRef.current = liveRecentModels;
+  }
+  const recentModels = quickConfig ? openRecentRef.current : liveRecentModels;
   // 引擎 override / 深度 / Fast 三份 store 的版本号:任一变化都要重算行三元组与浮层
   // (其它窗口的 storage 事件、device-link 推送同样经这两个版本号进来)。远程 Agent 的档位记忆
   // 是另一份 store,版本号并进 memoryVersion。
@@ -1149,6 +1175,23 @@ function UnifiedModelPanelContent({
     [defaultPluginModelLabel],
   );
 
+  // 已有任务的「推荐」= 当前模型 + 同引擎模型。快速配置下单击只选中不收起,推荐区按**打开时**
+  // 的模型排:否则刚点的那行当场被提到最上面,列表在光标下重排。引擎变了(跨引擎切换)
+  // 才跟着换 —— 那是整张列表的口径变化,视图本来就回到「全部」。
+  const openRecommendationRef = useRef<{ agent: AgentKind; providerId: string | null; modelId: string } | null>(null);
+  const liveRecommendation = scope === 'session' && liveEngineAgent
+    ? { agent: liveEngineAgent, providerId: selected.providerId, modelId: selected.modelId }
+    : null;
+  if (!quickConfig || !liveRecommendation || openRecommendationRef.current?.agent !== liveRecommendation.agent) {
+    openRecommendationRef.current = liveRecommendation;
+  }
+  const frozenRecommendation = quickConfig ? openRecommendationRef.current : liveRecommendation;
+  const recommendationKey = frozenRecommendation
+    ? `${frozenRecommendation.agent}\n${frozenRecommendation.providerId ?? ''}\n${frozenRecommendation.modelId}`
+    : '';
+  // biome-ignore lint/correctness/useExhaustiveDependencies: recommendationKey 表达推荐口径的身份。
+  const recommendation = useMemo(() => frozenRecommendation, [recommendationKey]);
+
   const listedSections = useMemo(
     () =>
       buildUnifiedListSections({
@@ -1172,11 +1215,9 @@ function UnifiedModelPanelContent({
         ...(foldedProviderIds?.size ? { listHiddenProviderIds: foldedProviderIds } : {}),
         ...(resolvableEntries !== entries ? { resolveEntries: resolvableEntries } : {}),
         ...(resolveStoredProviderAlias ? { resolveStoredProviderAlias } : {}),
-        ...(scope === 'session' && liveEngineAgent
-          ? { recommendation: { agent: liveEngineAgent, ...selected } }
-          : {}),
+        ...(recommendation ? { recommendation } : {}),
       }),
-    [entries, resolvableEntries, resolveStoredProviderAlias, favorites, recentModels, resolveDeviceFavorite, resolvePluginFavorite, matchesPluginFavorite, query, effectiveRail, effectiveEngineOf, providerOrder, t, scope, liveEngineAgent, selected.modelId, selected.providerId, foldedProviderIds],
+    [entries, resolvableEntries, resolveStoredProviderAlias, favorites, recentModels, resolveDeviceFavorite, resolvePluginFavorite, matchesPluginFavorite, query, effectiveRail, effectiveEngineOf, providerOrder, t, recommendation, foldedProviderIds],
   );
   // 已隐藏区只跟「全部」与某个供应商的视图走(收藏 / 最近 / 模型组是另一种清单);
   // 搜索时 effectiveRail 已回到「全部」,所以搜索天然覆盖所有被隐藏的模型。
@@ -2000,6 +2041,61 @@ function UnifiedModelPanelContent({
       </div>
     );
   };
+  // ── 快速配置底栏调的那一行 = 正在用的模型本体 ─────────────────────────────────
+  // 只在 live 行上给:浏览另一台电脑的目录、选中的是插件模型 / 模型组、或这一行此刻不是
+  // 会话真正在跑的那个引擎时都不给 —— 底栏写的是实时状态,不能落到一行「看起来像」的模型上。
+  const quickEntry = useMemo(
+    () =>
+      quickConfig?.controls && configurationEnabled === true && remoteRail === null && selected.modelId
+        ? resolvableEntries.find((entry) =>
+            entryMatchesModelId(entry, selected.modelId) &&
+            (selected.providerId === null || selected.providerId === entry.providerId)) ?? null
+        : null,
+    [quickConfig?.controls, configurationEnabled, remoteRail, resolvableEntries, selected.modelId, selected.providerId],
+  );
+  const quickTarget = (() => {
+    if (!quickEntry) return null;
+    const anchor: UnifiedAnchor = { kind: 'model', providerId: quickEntry.providerId, modelId: quickEntry.modelId };
+    const config = withOptimisticConfig(anchor, configOf(quickEntry, undefined, effectiveRail), optimisticConfig);
+    if (!isLiveRow(quickEntry, config)) return null;
+    const target: UnifiedQuickConfigTarget = {
+      entry: quickEntry,
+      config,
+      disabled:
+        interactionDisabled ||
+        actionPending ||
+        !!isRouteDisabled?.(quickEntry.providerId, config.wireModelId ?? quickEntry.modelId, config.agent),
+      engineLocked: effectiveRail.kind === 'engine',
+    };
+    return { anchor, target };
+  })();
+
+  // ── 快速配置:单击选中留面板、双击 / Enter 选中并收起 ────────────────────────
+  // 双击的第一下已经发出了「选中」;第二下只需等它写完再收起,不重复写一遍。
+  const lastPickRef = useRef<{ key: string; result: Promise<void | boolean> } | null>(null);
+  const pickRow = (row: UnifiedListRow, config: UnifiedRowConfig, favorite?: ModelFavoriteItem) => {
+    // 点的就是正在用的那一行(模型本体、同引擎、不涉及收藏锚点):什么都不用写。
+    const alreadyLive = row.anchor.kind === 'model' && !favorite && activeFavoriteUid === null &&
+      isLiveRow(row.entry, config);
+    const result = alreadyLive ? true : selectRow(row.anchor, config, favorite, row.entry, true);
+    lastPickRef.current = {
+      key: anchorKey(row.anchor),
+      result: Promise.resolve(result).catch(() => false as const),
+    };
+  };
+  const commitRow = (row: UnifiedListRow, config: UnifiedRowConfig, favorite?: ModelFavoriteItem) => {
+    const last = lastPickRef.current;
+    lastPickRef.current = null;
+    if (last && last.key === anchorKey(row.anchor)) {
+      void last.result.then((applied) => {
+        if (applied !== false) quickConfig?.onClose();
+      });
+      return;
+    }
+    // 没有先单击(键盘 Enter):照旧选中即收起。
+    return selectRow(row.anchor, config, favorite, row.entry);
+  };
+
   const renderOption = (row: UnifiedListRow, navigation?: RowNavigationProps) => {
     if (row.pluginEngine) {
       return (
@@ -2094,9 +2190,12 @@ function UnifiedModelPanelContent({
         onReveal={recentRow ? noop : revealFlyout}
         onRevealForKeyboard={recentRow ? noop : revealFlyoutForKeyboard}
         onSelect={() =>
-          // 星标行的点击与收藏行同构:带上命中的那条收藏,选中态才不只停在「配置像」上。
-          selectRow(row.anchor, config, starredFavorite, row.entry)
+          quickConfig
+            ? commitRow(row, config, starredFavorite)
+            : // 星标行的点击与收藏行同构:带上命中的那条收藏,选中态才不只停在「配置像」上。
+              selectRow(row.anchor, config, starredFavorite, row.entry)
         }
+        {...(quickConfig ? { onPick: () => pickRow(row, config, starredFavorite) } : {})}
         onStar={
           selectionPolicy === 'personalized'
             ? recentRow
@@ -2597,6 +2696,24 @@ function UnifiedModelPanelContent({
       )}
     </div>
   );
+  const quickFooter = quickConfig ? (
+    <UnifiedQuickConfigFooter
+      leading={quickConfig.leading}
+      target={quickTarget?.target ?? null}
+      effortLabelOf={effortLabelOf}
+      overlayClassName={overlayClassName}
+      onEngineChange={(engine) => {
+        if (!quickTarget || quickTarget.target.engineLocked) return;
+        applyEngine(quickTarget.anchor, quickTarget.target.entry, quickTarget.target.config, engine);
+      }}
+      onEffortChange={(effort) => {
+        if (quickTarget) applyEffort(quickTarget.anchor, quickTarget.target.entry, quickTarget.target.config, effort);
+      }}
+      onFastChange={(enabled) => {
+        if (quickTarget) applyFast(quickTarget.anchor, quickTarget.target.entry, quickTarget.target.config, enabled);
+      }}
+    />
+  ) : null;
   return (
     <ModelSourceUsageProvider
       providers={providers}
@@ -2609,6 +2726,7 @@ function UnifiedModelPanelContent({
         : {})}
     >
       {panelContent}
+      {quickFooter}
     </ModelSourceUsageProvider>
   );
 }

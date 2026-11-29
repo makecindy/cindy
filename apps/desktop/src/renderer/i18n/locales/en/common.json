@@ -15293,6 +15293,7 @@
         "removeFavorite": "Remove from favorites",
         "favoriteConfig": "Saved setup",
         "recommended": "Recommended",
+        "deviceCatalog": "Models on {{device}}",
         "recommendedConfig": "Recommended setup",
         "customized": "Customized",
         "reset": "Reset to recommended",

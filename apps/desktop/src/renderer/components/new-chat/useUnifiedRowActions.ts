@@ -263,6 +263,11 @@ export interface UnifiedRowActions {
     favorite?: ModelFavoriteItem,
     /** 该锚点指向的模型行 —— 「最近使用」记的归一化行身份从这里取(见 selectRow 实现)。 */
     entry?: UnifiedModelEntry,
+    /**
+     * true = 选中但面板留着(浮层配置、快速配置底栏下的单击):走 onConfigure /
+     * onCrossEngineConfigure,调用方不收起面板。
+     */
+    configuring?: boolean,
   ) => ActionResult;
 }
 

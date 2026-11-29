@@ -67,6 +67,7 @@ export function UnifiedModelRow({
   providers,
   onReveal,
   onSelect,
+  onPick,
   onStar,
   onRevealForKeyboard,
   priceDisplay,
@@ -105,7 +106,14 @@ export function UnifiedModelRow({
   effortLabelOf: (agent: AgentKind, effort: Effort) => string;
   providers: readonly ProviderView[];
   onReveal: (anchor: UnifiedAnchor, element: HTMLElement, toggle?: boolean) => void;
+  /** 选中并收起面板(Enter;传了 onPick 时还有双击)。 */
   onSelect: () => void;
+  /**
+   * 单击 / 空格:选中但面板留着(底栏快速配置接着调这一行)。不传 = 单击即 onSelect。
+   * 双击的第二下不再 pick,交给 onSelect 收起 —— 它不受「第一下还在写」的置灰拦截,
+   * 由面板等第一下写完再收。
+   */
+  onPick?: () => void;
   /** Omit for model-only selectors that do not expose personal favorite configs. */
   onStar?: () => void;
   /** Keyboard opening also moves focus into the configuration. */
@@ -182,11 +190,25 @@ export function UnifiedModelRow({
       event.preventDefault();
       openConfig(event.currentTarget);
     },
-    onClick: () => {
+    onClick: (event: ReactMouseEvent<HTMLDivElement>) => {
+      // 双击的第二下:选中已在第一下发出,收起交给 onDoubleClick。
+      if (onPick && event.detail > 1) return;
       if (interactionDisabled) return;
       if (paymentRequired) onPaymentRequired?.();
+      else if (onPick) onPick();
       else onSelect();
     },
+    ...(onPick
+      ? {
+          onDoubleClick: (event: ReactMouseEvent<HTMLDivElement>) => {
+            if (paymentRequired) return;
+            // 行内按钮(☆ / 自定义)自己吃掉单击,双击冒上来时也不能把面板收掉。
+            const inner = (event.target as Element).closest('button');
+            if (inner && event.currentTarget.contains(inner)) return;
+            onSelect();
+          },
+        }
+      : {}),
     onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => {
       if (event.target !== event.currentTarget || interactionDisabled) return;
       if (paymentRequired) {
@@ -204,7 +226,8 @@ export function UnifiedModelRow({
       }
       if (event.key !== 'Enter' && event.key !== ' ') return;
       event.preventDefault();
-      onSelect();
+      if (event.key === ' ' && onPick) onPick();
+      else onSelect();
     },
   };
 
