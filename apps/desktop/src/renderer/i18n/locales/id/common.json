@@ -5551,7 +5551,20 @@
         "description": "Secara berkala menghapus duplikat dan merapatkan memori serta skill buddy di latar belakang. Hanya berjalan saat ada cukup aktivitas baru, tidak memakan biaya saat menganggur, dan tidak meninggalkan tugas.",
         "cadenceLabel": "Irama perapian",
         "cadences": {
-          "weekly": "Mingguan"
+          "weekly": "Mingguan",
+          "biweekly": "Setiap 2 minggu",
+          "monthly": "Bulanan",
+          "off": "Mati (hanya manual)"
+        },
+        "runNow": "Rapikan sekarang",
+        "running": "Merapikan…",
+        "toast": {
+          "cadenceSaved": "Irama perapian diperbarui",
+          "cadenceFailed": "Irama perapian tidak dapat diperbarui",
+          "updated": "Perapian selesai ({{count}} diperbarui)",
+          "idle": "Tidak ada yang perlu dirapikan",
+          "skipped": "Tidak ada buddy yang memenuhi syarat untuk dirapikan",
+          "failed": "Perapian memori gagal"
         }
       }
     },
@@ -5693,7 +5706,8 @@
           "runtime": "Model pendukung gagal beberapa kali belakangan ini; penamaan tugas, ringkasan, dan tugas plugin seperti terjemahan subtitle mungkin terdampak.",
           "open": "Buka Pengaturan"
         }
-      }
+      },
+      "missingRoute": "Rute dihapus"
     },
     "compaction": {
       "codex": {
@@ -7184,7 +7198,16 @@
           "routeUnavailable": "Tidak tersedia",
           "routeMeasuring": "Mengukur kecepatan…",
           "routeDirectUnavailableHint": "Jaringan saat ini tidak bisa terhubung langsung ke perangkat ini",
-          "routePreferenceFailed": "Gagal mengganti jalur; coba lagi"
+          "routePreferenceFailed": "Gagal mengganti jalur; coba lagi",
+          "relayLegSelf": "Perangkat ini {{transport}}",
+          "relayLegPeer": "Perangkat lain {{transport}}",
+          "autoRule": {
+            "title": "Aturan perutean otomatis",
+            "faster": "Memilih jalur dengan latensi lebih rendah, mengutamakan langsung bila keduanya hampir sama cepat.",
+            "thresholds": "Beralih ke relay bila relay lebih cepat 25–50 ms+; kembali ke langsung setelah langsung dalam 15 ms dari relay.",
+            "cooldown": "Memakai jeda 30 dtk untuk mencegah bolak-balik; jeda dilewati langsung saat penurunan parah (≥ 2× lebih lambat dan ≥ 100 ms lebih buruk).",
+            "peerOverride": "Jika perangkat lain menyematkan langsung/relay secara manual atau memakai versi lama, pengaturan atau kemampuan perangkat itulah yang berlaku."
+          }
         },
         "protocol": {
           "agentNet": "Agent-Net",
@@ -7307,6 +7330,121 @@
           "disableBlocked": {
             "controller-encryption-required": "Komputer ini mengaktifkan “Hanya Agent-Net”. Nonaktifkan dulu di sini agar perangkat lain bisa dialihkan kembali ke Device Link.",
             "agent-net-only-relay": "Koneksi ini memakai jaringan yang hanya mendukung Agent-Net, jadi tidak bisa beralih ke Device Link. Ganti dulu ke jalur koneksi yang mendukung Device Link."
+          }
+        },
+        "removedOff": "Komputer ini dihapus dari akunmu, jadi Agent-Net dimatikan. Aktifkan lagi untuk bergabung kembali.",
+        "peerUpdate": {
+          "availableTip": "Versi {{version}} tersedia — klik untuk memperbarui",
+          "downloading": "Mengunduh {{version}}…",
+          "relaunching": "Memulai ulang untuk memasang {{version}}…",
+          "confirm": {
+            "title": "Perbarui Cindy di “{{name}}”?",
+            "selfTitle": "Perbarui Cindy di komputer ini?",
+            "description": "Cindy akan diperbarui dari {{from}} ke {{to}} lalu dimulai ulang di perangkat itu. Koneksi jarak jauh akan terputus sebentar.",
+            "selfDescription": "Cindy akan diperbarui dari {{from}} ke {{to}} lalu dimulai ulang di komputer ini.",
+            "busyWarning": "Tugas atau pekerjaan latar yang berjalan di perangkat itu akan terputus karena mulai ulang.",
+            "selfBusyWarning": "Tugas atau pekerjaan latar yang berjalan di komputer ini akan terputus karena mulai ulang.",
+            "linuxPermissionHint": "Instalasi Linux terkelola mungkin meminta kata sandi sistem di komputer tujuan.",
+            "windowsPermissionHint": "Instalasi di folder terlindungi mungkin meminta izin sistem di komputer tujuan.",
+            "action": "Perbarui sekarang"
+          },
+          "toast": {
+            "started": "Memperbarui “{{name}}” ke {{version}}",
+            "relaunching": "“{{name}}” memulai ulang untuk memasang {{version}}",
+            "versionChanged": "Versi yang tersedia di “{{name}}” berubah. Buka lagi kartunya untuk meninjau.",
+            "noUpdate": "Tidak ada pembaruan yang bisa dipasang di “{{name}}”.",
+            "busy": "“{{name}}” sedang memperbarui. Coba lagi sebentar.",
+            "failed": "Cindy di “{{name}}” tidak dapat diperbarui."
+          }
+        },
+        "tabs": {
+          "aria": "Tampilan topologi",
+          "devices": "Koneksi perangkat",
+          "providers": "Penyedia jarak jauh"
+        },
+        "providers": {
+          "empty": "Tidak ada tugas penyedia jarak jauh yang berjalan saat ini. Saat tugas berjalan di komputer lain atau penyedia bersama, jalur langsung dan relay-nya muncul di sini.",
+          "noMatch": "Tidak ada tugas, mesin, atau relay yang cocok dengan filter saat ini.",
+          "searchPlaceholder": "Cari tugas, mesin, atau relay…",
+          "clearFilter": "Hapus filter",
+          "expand": "Bentangkan",
+          "collapse": "Ciutkan",
+          "groupTitle": "Grup penyedia {{provider}}",
+          "groupCount": "{{count}} total",
+          "groupIdleSummary": "{{count}} anggota lain: {{online}} online · {{offline}} offline",
+          "filter": {
+            "aria": "Filter berdasarkan status tugas",
+            "all": "Semua tugas tertaut ({{count}})",
+            "running": "Hanya yang berjalan ({{count}})"
+          },
+          "columns": {
+            "tasks": "Tugas saya",
+            "path": "Rute",
+            "machines": "Mesin penyedia jarak jauh"
+          },
+          "usage": {
+            "remoteModel": "Model jarak jauh"
+          },
+          "bundle": {
+            "mixed": "{{running}} berjalan · {{ready}} siap",
+            "runningOnly": "{{running}} berjalan",
+            "readyOnly": "{{ready}} siap",
+            "countBadge": "{{count}} total",
+            "popoverTitle": "Tugas di {{name}} ({{count}})"
+          },
+          "badge": {
+            "own": "Komputer saya",
+            "groupMember": "Node grup",
+            "share": "Penyedia bersama",
+            "shareShort": "Bersama",
+            "shareGroup": "Grup bersama · {{count}}",
+            "shareGroupShort": "Grup · {{count}}"
+          },
+          "relayRole": {
+            "officialShort": "Resmi",
+            "selfHostedShort": "Swakelola",
+            "sharerRelayShort": "Relay pemilik",
+            "officialFull": "Relay resmi Cindy",
+            "selfHostedFull": "Relay swakelola",
+            "sharerRelayFull": "Relay swakelola pemilik"
+          },
+          "status": {
+            "ready": "Online",
+            "busy": "Sibuk",
+            "paused": "Dijeda",
+            "idle": "Menganggur",
+            "standby": "Siaga"
+          },
+          "machineLine": {
+            "live": "{{flow}} · {{count}} tugas",
+            "ready": "Siap · {{count}} tugas"
+          },
+          "popover": {
+            "models": "Model aktif",
+            "tasksCount": "Tugas tertaut ({{count}})",
+            "clickToOpenHint": "Klik untuk membuka",
+            "relayHost": "Host relay",
+            "relayRegion": "Wilayah",
+            "relayHop": "Lokal ke relay",
+            "relayLoad": "Lewat relay ini",
+            "relayLoadValue": "{{machines}} mesin · {{tasks}} tugas"
+          },
+          "idleStrip": {
+            "summary": "{{count}} penyedia jarak jauh online lain sedang menganggur",
+            "show": "Tampilkan penyedia menganggur",
+            "hide": "Sembunyikan penyedia menganggur"
+          },
+          "stats": {
+            "empty": "Tidak ada tugas penyedia jarak jauh yang berjalan",
+            "tasks": "{{total}} tugas",
+            "tasksWithRunning": "{{total}} tugas ({{running}} berjalan)",
+            "machines": "{{active}} mesin penyedia",
+            "machinesWithTotal": "{{active}} aktif / {{total}} mesin penyedia",
+            "relays": "{{count}} relay"
+          },
+          "legend": {
+            "live": "Garis putus-putus biru: sedang bertukar pesan",
+            "ready": "Hijau solid: tautan Agent-Net siap"
           }
         }
       }
