@@ -322,6 +322,42 @@ describe('PI durable subagent run store', () => {
     })).rejects.toThrow(/parent task was deleted/i);
   });
 
+  /* Test value (engineering-conventions §3.2): resumePiSubagentRun is the
+   * production durable resume entry. A profile hold after the queued record
+   * is written must reject before spawn and remove that new generation. The
+   * existing launch-fence cases only cover quit/update, not Desktop takeover.
+   * Tier: unit with this file's isolated run store and fake runner. */
+  it.each([2, 3])('removes a queued resume and never spawns after the profile owner changes at check %i', async rejectAt => {
+    const agentHome = await makeRoot();
+    const root = piSubagentRunRoot(agentHome, 'session-1');
+    const runId = '123e4567-e89b-42d3-a456-4266141740ac';
+    const sourceDir = path.join(root, runId);
+    const configHome = path.join(sourceDir, 'pi-home');
+    const sessionDir = path.join(sourceDir, 'sessions');
+    await mkdir(configHome, { recursive: true });
+    await mkdir(sessionDir);
+    await writeStatus(root, status(runId, { state: 'completed',
+      tasks: [{ childId: 'child-1', sessionId: 'native-1', agent: 'scout', status: 'completed' }] }));
+    await writeFile(path.join(sourceDir, 'config.json'), JSON.stringify({
+      version: 1, runId, runDir: sourceDir, taskId: 'tool-1', parentSessionId: 'session-1',
+      cwd: root, binary: '/pi', tasks: [{ childId: 'child-1', sessionId: 'native-1',
+        sessionDir, agent: 'scout', task: 'old', tools: 'read', profilePrompt: 'scout', provider: 'cindy' }],
+    }));
+    await writeFile(path.join(configHome, 'models.json'), '{}');
+    await writeFile(path.join(sourceDir, 'cindy-bridge.ts'), 'export {}');
+    await writeFile(path.join(sourceDir, 'runner.cjs'), '');
+    const spawn = vi.fn(noopRunnerLaunch);
+    let checks = 0;
+    await expect(resumePiSubagentRun(root, 'tool-1', 'continue', {
+      launchRunner: spawn, env: {}, runtimeOwnerId: 'owner-a',
+      permissionSnapshot: { mode: 'ask', readOnlyRoots: [] },
+      assertWriteAuthority: () => { if (++checks === rejectAt) throw new Error('profile held'); },
+    })).rejects.toThrow('profile held');
+    expect(checks).toBeGreaterThanOrEqual(rejectAt);
+    expect(spawn).not.toHaveBeenCalled();
+    expect(await readdir(root)).toEqual([runId]);
+  });
+
   it('checks the deleted-task tombstone after publishing queued on host resume', () => {
     const source = readFileSync(new URL('../pi-subagent-runs.ts', import.meta.url), 'utf8')
       .replace(/\r\n/g, '\n');
