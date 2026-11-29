@@ -1181,9 +1181,10 @@ import { captureHostPersonalization } from '../host-settings/startup.js';
 import { getInstanceConfig } from '../instance-runtime/config.js';
 import { assertTaskActionCurrent, runTaskActionRequest, runTaskActionRewindBoundary, captureTaskActionGuard, bindTaskActionInput, hasTaskActionAuthorization, taskActionInputGuard, settleTaskActionInput, type TaskActionDeliveryGuard, type TaskActionConfirmation } from './taskActionAuthorization.js';
 import {
-  getOrcaWorkspaceInfoReadOnly,
   getOrcaWorkerDiagnosticStatusReadOnly,
+  getOrcaWorkspaceInfoReadOnly,
   readOrcaWorkerOutputReadOnly,
+  withRemoteWorkerDiagnostics,
 } from './orcaDiagnostics.js';
 import { readLatestWorkerTurnError } from './orcaTurnErrorQuery.js';
 import { startOrcaTeamWithPermissionGate } from './orcaStartTeamPermissionGate.js';
@@ -9095,23 +9096,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   }
 
   function createOrcaDiagnosticsDeps() {
-    const remoteRuntime = orcaRemoteWorkersForHost?.runtime;
-    return {
+    return withRemoteWorkerDiagnostics({
       getWorkerWorktree: getWorkerOwnedWorktree,
       readActiveTeam: readActiveOrcaTeamByLeadReadOnly,
       listWorkersByLead,
-      // 远端 Worker 的本机代理行从不运行；状态取运行设备的轮询投影。
-      getSessionStatus: (sessionId: string) =>
-        remoteRuntime?.isRemote(sessionId)
-          ? !remoteRuntime.isReachable(sessionId)
-            ? 'unreachable'
-            : remoteRuntime.isTurnRunning(sessionId) ? 'running' : 'idle'
-          : orcaSessionStatus(sessionId),
+      getSessionStatus: orcaSessionStatus,
       getWorkerFlowStatus: async (sessionId: string) => {
-        if (remoteRuntime?.isRemote(sessionId)) {
-          const running = remoteRuntime.isTurnRunning(sessionId);
-          return { isWorking: running, willQueue: running, queuedCount: 0, queuePaused: false };
-        }
         await inputCoordinator.ensureQueueRestored(sessionId);
         const inspection = inputCoordinator.getQueueInspection(sessionId);
         const live = getStableSessionForTurnBoundary(sessionId);
@@ -9123,15 +9113,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           queuePaused: inputCoordinator.isQueuePaused(sessionId),
         };
       },
-      readLatestAssistantMessage: (workerSessionId: string) =>
-        remoteRuntime?.isRemote(workerSessionId)
-          ? remoteRuntime.latestReply(workerSessionId)
-          : readLatestWorkerAssistantMessage(workerSessionId),
-      // 远端 Worker:错误行在运行设备上,本机没有可靠的低成本读取路径(需要新增 invoke,
-      // 超出本次范围),故按「无摘要」返回 null,不猜测、不用本机代理行冒充。
-      readLatestTurnError: async (workerSessionId: string) =>
-        remoteRuntime?.isRemote(workerSessionId) ? null : readLatestWorkerTurnError(workerSessionId),
-    };
+      readLatestAssistantMessage: readLatestWorkerAssistantMessage,
+      readLatestTurnError: readLatestWorkerTurnError,
+    }, orcaRemoteWorkersForHost?.runtime);
   }
 
   /**
@@ -17513,13 +17497,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     log,
   });
   orcaRemoteWorkersForHost = orcaRemoteWorkers;
-  setRemoteWorkerStatusProvider((proxySessionId, deviceId) => ({
-    deviceName: orcaRemoteWorkers.deviceName(deviceId),
-    reachable: orcaRemoteWorkers.runtime.isReachable(proxySessionId),
-    ...(orcaRemoteWorkers.runtime.workingDir(proxySessionId)
-      ? { workingDir: orcaRemoteWorkers.runtime.workingDir(proxySessionId)! }
-      : {}),
-  }));
+  setRemoteWorkerStatusProvider(orcaRemoteWorkers.workerStatusProjection);
 
   // Lead 管理自己发给 Worker 的排队消息、Worker 管理自己发给 Lead 的排队回报，共用这组队列能力。
   const orcaQueueHostDeps = {
@@ -19519,19 +19497,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     getWorkspaceInfo: async ({ leadSessionId }) => {
       try {
-        const info = await getOrcaWorkspaceInfoReadOnly(createOrcaDiagnosticsDeps(), leadSessionId);
-        if (!info.ok || !orcaRemoteWorkersForHost) return info;
-        // 运行设备目录只给 Lead 选 execution_device_id 用；探测失败不影响其余诊断。
-        const devices = await orcaRemoteWorkersForHost.listExecutionDevices().catch(() => []);
-        return {
-          ...info,
-          execution_devices: devices.map((d) => ({
-            device_id: d.deviceId,
-            name: d.name,
-            platform: d.platform,
-            supported: d.supported,
-          })),
-        };
+        return await getOrcaWorkspaceInfoReadOnly(
+          createOrcaDiagnosticsDeps(), leadSessionId, orcaRemoteWorkersForHost?.listExecutionDevices,
+        );
       } catch (err) {
         return {
           ok: false,

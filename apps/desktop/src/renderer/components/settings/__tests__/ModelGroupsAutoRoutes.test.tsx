@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 /**
  * 测试价值
- * - 生产入口与可观察结果：智能路由页「分配」一栏的 `ProviderAllocationRows`(真实组件)，看列出的行与点按钮后发出的保存命令。
- * - Bug／规则依据：model-groups.md §6.4、provider-groups.md：main 2026-11-25 加入的 OpenAI 订阅与 API key 混合账号组，选法
- *   与其他账号池一样只在智能路由里改(2026-11-26)。此前这一行把它当成「几台电脑」：提示写电脑数，「按顺序／按权重」时
- *   只列出电脑、不列账号，账号的先后与权重在这里改不了。
- * - 现有覆盖缺口：智能路由页的分配行此前没有组件测试。
- * - 最小失败输入：一个混合组(本机 OpenAI + 一个 API key 账号)，选法为「按权重」。
+ * - 生产入口与可观察结果：智能路由页路由列表里的 `ProviderAllocationRows`(真实组件)，看单个供应商那一行写了什么、点了去哪。
+ * - Bug／规则依据：model-groups.md §3.5「在设置里」。2026-11-28 用户裁决：单个供应商的行与路由行同一种画法，整行可点，点了去它的
+ *   供应商页；同一个供应商内部怎么分、谁先谁后都在供应商页里设置，这里只写现状(取代 11-26 的「选法只在智能路由里改」)。
+ *   main 2026-11-25 加入的 OpenAI 订阅与 API key 混合账号组在这一行里按「几个账号」数，不当成「几台电脑」。
+ * - 现有覆盖缺口：这一行改成只读的导航行以后没有组件测试；原来的下拉框与排序测试已随控件移到供应商页的测试里。
+ * - 最小失败输入：一个混合组(本机 OpenAI + 一个 API key 账号)，选法为「按顺序」。
  * - tier：unit(jsdom，假 IPC 与假目录)。
  */
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
@@ -16,7 +16,6 @@ import type { ProviderGroupConfig } from '../../../../shared/providerGroup';
 
 const h = vi.hoisted(() => ({
   groups: {} as Record<string, unknown>,
-  save: vi.fn(),
   localPluginEngines: [] as unknown[],
   sharedPluginDevices: [] as Array<{ deviceId: string; name: string }>,
   remotePluginCatalogues: new Map<string, readonly unknown[] | null>(),
@@ -58,60 +57,86 @@ vi.mock('@/hooks/useDevicesProviders', () => ({
   useDevicesProviders: () => new Map(),
 }));
 vi.mock('@/features/provider-group/useLocalProviderGroups', () => ({ useLocalProviderGroups: () => h.groups }));
-vi.mock('@/features/provider-group/useProviderGroup', () => ({ useProviderGroup: () => ({ view: null, save: h.save }) }));
 vi.mock('react-router-dom', () => ({ useInRouterContext: () => false }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: () => ({ confirm: vi.fn(async () => true) }) }));
 vi.mock('@/components/new-chat/ModelSelector', () => ({ ProviderMark: () => null, ModelSelector: () => null }));
+// 「试一下」照常渲染(拆平账号那条测试要点它)，旁边另记一份它收到的路由名字，给「显示的模型」那条测试看。
+vi.mock('../ModelGroupRoutePreview', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../ModelGroupRoutePreview')>();
+  return {
+    ...actual,
+    ModelGroupRoutePreview: (props: Parameters<typeof actual.ModelGroupRoutePreview>[0]) => (
+      <>
+        <div data-testid="preview-models">{props.routes.map((route) => route.name).join(',')}</div>
+        <actual.ModelGroupRoutePreview {...props} />
+      </>
+    ),
+  };
+});
 
-import { ProviderAllocationRows, SourceRouteDetail, useSourceOptions, WholeProviderAddRow } from '../ModelGroupsAutoRoutes';
+import { ProviderAllocationRows, SourceRouteDetail, SourceRouteRow, useSourceOptions, WholeProviderAddRow } from '../ModelGroupsAutoRoutes';
+import { normalizeModelGroupsConfig, type ModelGroupsConfig } from '../../../../shared/modelGroups';
+import { ProviderOpenerContext } from '../ProviderLink';
+import { useModelGroups } from '@/features/model-groups/modelGroupsClient';
 
 afterEach(() => cleanup());
 
-it('lists the accounts of a mixed OpenAI group and reorders them through the account allocation', async () => {
-  const config: ProviderGroupConfig = {
-    strategy: 'weighted', autoSwitch: true,
-    members: [{ key: 'local', kind: 'local', agentDeviceId: null, providerId: 'openai', weight: 1, limit: 4, paused: false }],
-    localAccountIds: ['key-1'],
-  };
-  h.groups = { openai: config };
-  const command = vi.fn(async () => config);
-  Object.assign(window, { electronAPI: { providerGroup: { command } } });
-  render(<ProviderAllocationRows config={{ routes: [] } as never} />);
-
-  const head = document.querySelector('[data-auto-route="computers:openai"]')!;
-  expect(head.textContent).toContain('modelGroups.auto.accounts:2');
-  expect(head.textContent).not.toContain('modelGroups.auto.computers');
-  const rows = [...document.querySelectorAll('[data-auto-route-member]')].map((row) => row.textContent);
-  expect(rows).toEqual([expect.stringContaining('OpenAI'), expect.stringContaining('Fixture key')]);
-
-  await act(async () => { fireEvent.click(screen.getAllByRole('button', { name: 'modelGroups.settings.moveDown' })[0]!); });
-  expect(command).toHaveBeenCalledWith({
-    action: 'account-allocation', providerId: 'openai', expectedConfig: config, edit: { order: ['key-1', 'openai'] },
-  });
-  // 账号的设置不经整份组配置保存，免得覆盖账号分配里存的先后与权重。
-  expect(h.save).not.toHaveBeenCalled();
+// 2026-11-29 用户裁决后，别家插件引擎里同名的模型是 Anthropic、OpenAI 合并路由的来源(model-groups.md §3.5)；2026-11-30 自审：
+// 界面只在供应商变了时重读路由，引擎晚于界面就绪、或用户在引擎里停用了 Claude 之后，选择器和关系图一直停在旧的一份。
+// 生产入口：useModelGroups(选择器、设置页、关系图读路由的同一个 hook)。覆盖缺口：此前只有「供应商变了重读」这一条路。
+// 最小失败输入：挂着的界面收到一次「插件引擎变了」。卸载后不再读。
+it('reads the routes again when plugin engines change, and stops once unmounted', async () => {
+  const get = vi.fn(async () => ({ routes: [] }));
+  const engineListeners = new Set<() => void>();
+  const previous = window.electronAPI;
+  Object.assign(window, { electronAPI: { modelGroups: { get }, maker: {
+    onProvidersChanged: () => () => {},
+    onPluginEnginesChanged: (listener: () => void) => { engineListeners.add(listener); return () => { engineListeners.delete(listener); }; },
+  } } });
+  try {
+    const Probe = () => { useModelGroups(); return null; };
+    const view = render(<Probe />);
+    await act(async () => { await Promise.resolve(); });
+    const before = get.mock.calls.length;
+    expect(engineListeners.size).toBe(1);
+    await act(async () => { for (const listener of engineListeners) listener(); await Promise.resolve(); });
+    expect(get.mock.calls.length).toBe(before + 1);
+    view.unmount();
+    expect(engineListeners.size).toBe(0);
+  } finally {
+    Object.assign(window, { electronAPI: previous });
+  }
 });
 
-// 2026-11-26(dash 建议做减法)：选法选择框主推「自动」「按顺序」，轮流、按权重、余量最多、用完再换收在「更多选法」下面，
-// 功能不删；同一个供应商的账号与电脑之间价格相同，不列「最省钱」。
-it('features Automatic and In order and keeps the other strategies under More options', async () => {
-  h.groups = { openai: {
-    strategy: 'expiring', autoSwitch: true,
-    members: [{ key: 'local', kind: 'local', agentDeviceId: null, providerId: 'openai', weight: 1, limit: 4, paused: false }],
-    localAccountIds: ['key-1'],
-  } };
-  Object.assign(window, { electronAPI: { providerGroup: { command: vi.fn() } } });
-  // jsdom 没有 scrollIntoView：下拉列表打开时会滚到选中项。
-  Element.prototype.scrollIntoView ??= () => undefined;
-  render(<ProviderAllocationRows config={{ routes: [] } as never} />);
-  fireEvent.click(screen.getByRole('combobox', { name: 'modelGroups.auto.pickFor' }));
-  const options = (await screen.findAllByRole('option')).map((option) => option.textContent);
-  expect(options).toEqual([
-    'modelGroups.strategy.expiring.title', 'modelGroups.strategy.order.title',
-    'modelGroups.strategy.rotate.title', 'modelGroups.strategy.weighted.title',
-    'modelGroups.strategy.drain.title', 'modelGroups.strategy.headroom.title',
-  ]);
-  expect(screen.getByText('modelGroups.settings.moreStrategies')).toBeTruthy();
+const mixed: ProviderGroupConfig = {
+  strategy: 'order', autoSwitch: true,
+  members: [{ key: 'local', kind: 'local', agentDeviceId: null, providerId: 'openai', weight: 1, limit: 4, paused: false }],
+  localAccountIds: ['key-1'],
+};
+
+it('shows one provider as a row that opens its provider page, stating how its accounts are picked', () => {
+  h.groups = { openai: mixed };
+  const command = vi.fn();
+  Object.assign(window, { electronAPI: { providerGroup: { command } } });
+  const opened: string[] = [];
+  render(
+    <ProviderOpenerContext.Provider value={(source) => () => opened.push(source.providerId)}>
+      <ProviderAllocationRows config={{ routes: [] } as never} />
+    </ProviderOpenerContext.Provider>,
+  );
+
+  const row = document.querySelector('[data-auto-route="computers:openai"]')!;
+  // 混合组里是两个账号，不是两台电脑；后面跟着现在的选法。
+  expect(row.textContent).toContain('modelGroups.auto.accounts:2 · modelGroups.strategy.order.title');
+  expect(row.textContent).not.toContain('modelGroups.auto.computers');
+  // 只写现状：这里没有选法下拉框，也不列账号、不排先后。
+  expect(screen.queryByRole('combobox')).toBeNull();
+  expect(document.querySelector('[data-auto-route-member]')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'settings.providers.order.handle' })).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: /OpenAI/ }));
+  expect(opened).toEqual(['openai']);
+  expect(command).not.toHaveBeenCalled();
 });
 
 // 2026-11-27(用户反馈：智能路由「添加整个供应商」无法加入本机与分享的 Antigravity ACP 插件引擎)：
@@ -324,5 +349,75 @@ it('renders flattened local accounts as individual toggleable sources with flat 
   } finally {
     h.providers = prevProviders;
     h.groups = {};
+  }
+});
+
+// 2026-11-29 用户裁决：一条按供应商合并的路由下显示哪些模型可以在路由详情里设置。开关只管模型选择器里列不列，默认跟着
+// 成员的显示开关(成员都没显示的默认关着、写明原因，可以在路由里打开)；只记用户定得和默认不一样的(自动合成的记在
+// autoModelShown，自己建的记在路由的 modelShown)，改回与默认一致就把记录去掉。成员里停用的模型是另一回事：单独列出、不给开关。
+// 失效后果：成员只是不显示的模型在路由里找不回来；开关存不下来、存错了地方或留下多余记录；不显示的模型仍计入「N 个模型」；
+// 停用的模型被当成可以在这里打开。
+// 最小输入：一条自动路由展开出三个模型——跟着成员显示的、用户在路由下关掉的、成员没显示的(目录默认不显示)；另有一个成员里停用的。
+it('lets the user choose which models a provider route shows, following the members by default and keeping disabled models apart', async () => {
+  h.groups = {};
+  const prevProviders = h.providers;
+  // 成员的显示开关：gpt-niche 在成员那里默认不显示(没拨过开关的跟目录默认)，另外两个显示。
+  h.providers = [
+    { id: 'openai', name: 'OpenAI', connected: true, agents: ['codex'], routing: { codex: {} },
+      models: { codex: [{ id: 'gpt-new', name: 'GPT New' }, { id: 'gpt-old', name: 'GPT Old' }, { id: 'gpt-niche', name: 'GPT Niche', defaultEnabled: false }] } },
+    { id: 'key-1', name: 'Fixture key', connected: true, agents: [], routing: {}, models: {} },
+  ];
+  const child = (id: string, name: string, model: string, extra: { hidden?: boolean } = {}) => ({
+    id, name, strategy: 'expiring', candidates: [{ agentKind: 'codex', providerId: 'openai', model }],
+    parent: { id: 'auto:openai', name: 'OpenAI', model },
+    ...(extra.hidden ? { hidden: true } : {}),
+  });
+  const route = {
+    id: 'auto:openai', name: 'OpenAI', strategy: 'expiring', sources: [{ providerId: 'openai' }, { providerId: 'key-1' }], auto: true,
+    modelShown: { 'gpt-old': false }, stoppedModels: [{ model: 'gpt-stopped', name: 'GPT Stopped' }],
+  };
+  const config = {
+    routes: [
+      child('src:a', 'GPT New', 'gpt-new'),
+      child('src:b', 'GPT Old', 'gpt-old', { hidden: true }),
+      child('src:c', 'GPT Niche', 'gpt-niche'),
+    ],
+    sourceRoutes: [route], autoModelShown: { 'auto:openai': { 'gpt-old': false } },
+  } as unknown as ModelGroupsConfig;
+  const changes: ModelGroupsConfig[] = [];
+  const save = vi.fn(async (change: (latest: ModelGroupsConfig) => ModelGroupsConfig) => { changes.push(change(config)); return true; });
+  function Harness() {
+    const options = useSourceOptions();
+    return (<>
+      <SourceRouteRow route={route as never} config={config} options={options} onOpen={() => undefined} />
+      <SourceRouteDetail route={route as never} config={config} options={options} save={save} onBack={() => undefined} />
+    </>);
+  }
+  try {
+  render(<Harness />);
+  // 不显示的两个不计入模型数，也不进「试一下」。
+  expect(document.querySelector('[data-source-route="auto:openai"]')!.textContent).toContain('modelGroups.sources.models:1');
+  expect(screen.getByTestId('preview-models').textContent).toBe('GPT New');
+  const switches = screen.getAllByRole('switch', { name: 'modelGroups.sources.showModel' });
+  expect(switches.map((item) => item.getAttribute('aria-checked'))).toEqual(['true', 'false', 'false']);
+  // 成员都没显示的那一行写明原因；停用的单独列、没有开关。
+  expect(document.querySelector('[data-source-route-model="gpt-niche"]')!.textContent).toContain('modelGroups.sources.memberHidden');
+  expect(document.querySelector('[data-source-route-model="gpt-new"]')!.textContent).not.toContain('modelGroups.sources.memberHidden');
+  const stopped = document.querySelector('[data-source-route-stopped-model="gpt-stopped"]')!;
+  expect(stopped.textContent).toContain('GPT Stopped');
+  expect(stopped.querySelector('[role="switch"]')).toBeNull();
+  fireEvent.click(switches[0]!);
+  fireEvent.click(switches[1]!);
+  fireEvent.click(switches[2]!);
+  await vi.waitFor(() => expect(changes).toHaveLength(3));
+  // 关掉成员显示的：记一条 false。
+  expect(changes[0]!.autoModelShown).toEqual({ 'auto:openai': { 'gpt-old': false, 'gpt-new': false } });
+  // 把自己关掉的再打开 = 回到成员默认：去掉记录，保存下来不留这条路由的空记录；别的字段原样。
+  expect(normalizeModelGroupsConfig(changes[1]).autoModelShown).toBeUndefined();
+  expect(changes[1]!.sourceRoutes).toBe(config.sourceRoutes);
+  // 打开成员都没显示的：记一条 true。
+  expect(changes[2]!.autoModelShown).toEqual({ 'auto:openai': { 'gpt-old': false, 'gpt-niche': true } });
+  } finally {
+    h.providers = prevProviders;
   }
 });

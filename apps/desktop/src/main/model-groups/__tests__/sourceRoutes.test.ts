@@ -19,6 +19,7 @@ import type { ProviderView } from '@cindy/model-providers';
 import {
   modelGroupAutoSwitchFor,
   modelGroupCandidateKey,
+  modelGroupsConfigForRemote,
   normalizeModelGroupsConfig,
   type ModelGroupCandidate,
   type ModelGroupsConfig,
@@ -239,6 +240,17 @@ describe('provider routes', () => {
     expect(config.routes).toEqual([]);
   });
 
+  // 2026-11-27 dash 发现：「Claude · sub3」的账号已并回 Anthropic 的账号池，这个空壳仍被算成第二个成员，
+  // 同一个登录在路由里占两格。失效后果：一家只有一个真正的供应商时也合出路由，或同一个账号重复参与选路。
+  // 最小输入：一个有账号的供应商 + 一个账号已并进它的空壳(subscriptionPoolAlias)。
+  it('does not count a provider whose account was merged into another provider as a separate member', () => {
+    const shell = view('openai-sub-1', 'OpenAI · second', 'codex', ['gpt-6-luna'], { logoKind: 'openai', subscriptionPoolAlias: true });
+    expect(effective({ routes: [] }, [SUBSCRIPTION, shell]).sourceRoutes).toBeUndefined();
+    const config = effective({ routes: [] }, [SUBSCRIPTION, shell, ORGANIZATION]);
+    expect(config.sourceRoutes?.find((route) => route.id === 'auto:openai')?.sources.map((source) => source.providerId))
+      .toEqual(['openai', 'byok-1']);
+  });
+
   it('applies what the user changed on an automatic route to every route it expands into', () => {
     const config = effective({
       routes: [], hiddenAuto: ['auto:openai'], autoStrategy: { 'auto:openai': 'order' }, autoSwitchOff: ['auto:openai'],
@@ -247,6 +259,50 @@ describe('provider routes', () => {
     const children = childrenOf(config, 'auto:openai');
     expect(children.map((route) => [route.hidden, route.strategy, route.autoSwitch])).toEqual([[true, 'order', false], [true, 'order', false]]);
     expect(modelGroupAutoSwitchFor(config, { type: 'route', id: children[0].id })).toBe(false);
+  });
+
+  // 2026-11-29 用户裁决：一条供应商路由下显示哪些模型可以在路由上设置；「不显示」与「停用」是两件事。
+  // 显示只管模型选择器里列不列：默认跟着成员的显示开关，那一步由选择器判断(界面那一侧才有这些开关)；展开这里只带上
+  // 用户在路由里单独定的——定为不显示的照样展开、来源一个不少(已经选了它的任务还要按 id 解析)，只标为隐藏；定为显示的
+  // 标上 shown，选择器不再按成员的开关收起它。成员里停用的模型才是真的用不了：那个成员不成为来源，参与的成员都停用了
+  // 就不展开，另记在 stoppedModels 里。这两项只在本机用，不随配置发给手机和别的电脑。
+  // 失效后果：路由下定的显示／不显示不生效；不显示后已选它的任务找不到路由；停用的模型被当成只是不显示。
+  // 最小输入：同一家两个连接共两个模型，路由上一个定为不显示、一个定为显示；另有一个成员停用了模型。
+  it('carries what the user set to show or hide on a provider route into its models, and keeps disabled apart from hidden', () => {
+    const views = [SUBSCRIPTION, ORGANIZATION];
+    const before = childrenOf(effective({ routes: [] }, views), 'auto:openai');
+    expect(before.map((route) => [route.name, route.parent?.model, route.hidden, route.shown])).toEqual([
+      ['GPT-6-LUNA', 'gpt-6-luna', undefined, undefined], ['GPT-5.5', 'gpt-5.5', undefined, undefined],
+    ]);
+    // 已经不提供的模型记录留着；定为不显示的那一条还在、id 与来源不变。
+    const config = effective({ routes: [], autoModelShown: { 'auto:openai': { 'gpt-5.5': true, 'gpt-6-luna': false, 'no-longer-offered': false } } }, views);
+    expect(config.sourceRoutes?.[0]).toMatchObject({ id: 'auto:openai', modelShown: { 'gpt-5.5': true, 'gpt-6-luna': false, 'no-longer-offered': false } });
+    expect(config.sourceRoutes?.[0].hidden).toBeUndefined();
+    const children = childrenOf(config, 'auto:openai');
+    expect(children.map((route) => [route.id, route.hidden, route.shown])).toEqual([[before[0].id, true, undefined], [before[1].id, undefined, true]]);
+    expect(sources(children[0].candidates)).toEqual(sources(before[0].candidates));
+    // 发给手机和别的电脑的：不显示的那一条不带，点名显示的带着标记；路由上的设置与停用名单留在本机。
+    const remote = modelGroupsConfigForRemote(config, { includeSourceRoutes: true });
+    expect(remote.expandedRoutes?.map((route) => [route.id, route.shown])).toEqual([[before[1].id, true]]);
+    expect(remote.sourceRoutes?.[0]).not.toHaveProperty('modelShown');
+    // 停用是另一回事：停用它的成员不成为来源；参与的成员都停用了就不展开，记在 stoppedModels 里，路由上的开关也打不开它。
+    const memberStops = view('openai', 'OpenAI', 'codex', ['gpt-6-luna', 'gpt-5.5']);
+    for (const model of (memberStops.models as Record<string, { disabled?: boolean }[]>).codex) model.disabled = true;
+    const stoppedConfig = effective({ routes: [], autoModelShown: { 'auto:openai': { 'gpt-5.5': true } } }, [memberStops, ORGANIZATION]);
+    expect(childrenOf(stoppedConfig, 'auto:openai').map((route) => [route.parent?.model, sources(route.candidates)])).toEqual([['gpt-6-luna', ['byok-1:byok-codex/gpt-6-luna']]]);
+    expect(stoppedConfig.sourceRoutes?.[0].stoppedModels).toEqual([{ model: 'gpt-5.5', name: 'GPT-5.5' }]);
+    expect(modelGroupsConfigForRemote(stoppedConfig, { includeSourceRoutes: true }).sourceRoutes?.[0]).not.toHaveProperty('stoppedModels');
+    // 被取消参与的成员停用了什么不算：到它那里启用也不会让这条路由多一个能用的来源。
+    expect(effective({ routes: [], autoSources: { 'auto:openai': [{ providerId: 'openai', off: true }] } }, [memberStops, ORGANIZATION])
+      .sourceRoutes?.[0].stoppedModels).toBeUndefined();
+    // 自己建的路由存在路由上；读取与保存都留着，只在本机读取时带的 stoppedModels 不存。
+    const own = normalizeModelGroupsConfig({ routes: [],
+      sourceRoutes: [{ id: 'combo', name: 'GPT anywhere', strategy: 'order', sources: [{ providerId: 'xd' }, { providerId: 'openai' }],
+        modelShown: { 'gpt-6-luna': false, 'gpt-5.5': 'yes', '': true }, stoppedModels: [{ model: 'x', name: 'X' }] }] });
+    expect(own.sourceRoutes?.[0].modelShown).toEqual({ 'gpt-6-luna': false });
+    expect(own.sourceRoutes?.[0].stoppedModels).toBeUndefined();
+    expect(childrenOf(effective(own, [GATEWAY, SUBSCRIPTION]), 'combo').map((route) => [route.parent?.model, route.hidden]))
+      .toEqual([['gpt-6-luna', true], ['gpt-5.5', undefined]]);
   });
 
   it('expands a route the user combined by hand, across brands, keeping a member the user turned off', () => {
@@ -399,6 +455,99 @@ describe('provider routes', () => {
     const mixChildren = childrenOf(manual, 'sr-mix');
     expect(mixChildren.some((item) => item.candidates.some((c) => c.agentKind === 'acp' && c.model === 'gemini-4-neon'))).toBe(true);
     expect(mixChildren.some((item) => item.candidates.some((c) => c.model === 'local-only'))).toBe(false);
+  });
+
+  // 2026-11-29 用户裁决：Antigravity 里的 Claude、GPT 自动算进 Anthropic、OpenAI 的合并路由，只在同名的模型上参与，
+  // 每个来源可以单独开关(与一个模型有几个引擎可跑是同一件事)。依据 docs/product-rules/model-groups.md §3.5「别家引擎里同名的模型」。
+  // 覆盖缺口：此前只有同一家的连接才自动合，跨品牌的同名模型没有测试。
+  // 失效后果：Antigravity 的 Gemini 混进 Anthropic 路由、或它的 Claude 没被用上；用户关掉它后又被自动打开；
+  // 用户把它拖到最前面后路由改名叫 Antigravity；引擎里停用了 Claude 却仍被路由选中。
+  // 最小输入：一个 Anthropic 连接 + 一个带 Gemini、Claude、GPT 的插件引擎 + OpenAI 的两个连接。
+  it('counts the same-named models of another brand\'s plugin engine as a source of the brand\'s route, and nothing else of it', async () => {
+    const agy = {
+      key: 'antigravity:agy',
+      providerId: 'acp-plugin:antigravity:agy',
+      ghostId: 'antigravity',
+      harnessId: 'agy',
+      name: 'Antigravity',
+      availability: { state: 'available' as const },
+      models: [
+        { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' },
+        { id: 'claude-opus-5', displayName: 'Claude Opus 5 (Thinking)' },
+        { id: 'gpt-6-luna', displayName: 'GPT-6 Luna' },
+      ],
+      permissionModes: [],
+      defaultPermissionMode: 'ask' as const,
+      remoteUse: { supported: true, enabled: true, shareSupported: true },
+    };
+    const AGY = 'acp-plugin:antigravity:agy';
+    const catalog = (views: ProviderView[], engine: Record<string, unknown> = agy) =>
+      ({ views, agents: AGENTS, pluginEngines: [engine as never], available: () => true });
+    const out = effectiveModelGroupsConfig({ routes: [] }, catalog([OTHER, SUBSCRIPTION, ORGANIZATION]));
+    // 一个 Anthropic 连接 + 引擎里的 Claude 就合成一条；只有一个引擎，它自己那一家不成路由。
+    expect(out.sourceRoutes?.map((route) => [route.id, route.name, route.sources])).toEqual([
+      ['auto:anthropic', 'Anthropic', [{ providerId: 'anthropic' }, { providerId: AGY, sameModelsOnly: true }]],
+      ['auto:openai', 'OpenAI', [{ providerId: 'openai' }, { providerId: 'byok-1' }, { providerId: AGY, sameModelsOnly: true }]],
+    ]);
+    // 只在同名的模型上参与：引擎的 Gemini 不进任何一条，名字用这一家自己的叫法。
+    expect(childrenOf(out, 'auto:anthropic').map((item) => [item.name, sources(item.candidates)])).toEqual([
+      ['CLAUDE-OPUS-5', ['anthropic:claude-opus-5', `${AGY}:claude-opus-5`]],
+    ]);
+    expect(childrenOf(out, 'auto:openai').map((item) => [item.name, sources(item.candidates)])).toEqual([
+      ['GPT-6-LUNA', ['openai:gpt-6-luna', 'byok-1:byok-codex/gpt-6-luna', `${AGY}:gpt-6-luna`]],
+      ['GPT-5.5', ['openai:gpt-5.5']],
+    ]);
+    expect(out.routes.some((route) => route.candidates.some((candidate) => candidate.model === 'gemini-4-neon'))).toBe(false);
+
+    // 用户把它拖到最前面并关掉：先后与开关照他存的来，路由仍叫这一家的名字，模型名也仍是这一家的。
+    const moved = effectiveModelGroupsConfig(normalizeModelGroupsConfig({
+      routes: [], autoSources: { 'auto:anthropic': [{ providerId: AGY, off: true, sameModelsOnly: true }, { providerId: 'anthropic' }] },
+    }), catalog([OTHER]));
+    expect(moved.sourceRoutes?.map((route) => [route.name, route.sources])).toEqual([
+      ['Anthropic', [{ providerId: AGY, off: true, sameModelsOnly: true }, { providerId: 'anthropic' }]],
+    ]);
+    expect(childrenOf(moved, 'auto:anthropic').map((item) => [item.name, item.candidates])).toEqual([
+      ['CLAUDE-OPUS-5', [
+        { agentKind: 'acp', providerId: AGY, model: 'claude-opus-5', off: true },
+        { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5' },
+      ]],
+    ]);
+
+    // 引擎里把 Claude 停用了：它不再是 Anthropic 的来源，一个连接也就不成路由；也不算这条路由里「已停用的模型」。
+    const stopped = effectiveModelGroupsConfig({ routes: [] },
+      catalog([OTHER, SUBSCRIPTION, ORGANIZATION], { ...agy, disabledModels: [{ id: 'claude-opus-5', displayName: 'Claude Opus 5 (Thinking)' }] }));
+    expect(stopped.sourceRoutes?.map((route) => [route.id, route.sources.length, route.stoppedModels])).toEqual([['auto:openai', 3, undefined]]);
+
+    // 只有一个 Anthropic 连接和借出 Claude 的引擎：连接断开后列表不再出现，已选任务仍按原展开 id 找到引擎接替。
+    // 真实入口 effectiveModelGroupsConfig(forSelected)；此前「只并同名模型」来源缺少品牌成员时不展开。Tier: unit。
+    const original = effectiveModelGroupsConfig({ routes: [] }, catalog([OTHER]));
+    const selectedId = childrenOf(original, 'auto:anthropic')[0]!.id;
+    const disconnected = catalog([{ ...OTHER, connected: false } as ProviderView]);
+    expect(effectiveModelGroupsConfig({ routes: [] }, disconnected).sourceRoutes).toBeUndefined();
+    const recover = effectiveModelGroupsConfig({ routes: [] }, disconnected, { forSelected: true });
+    expect(recover.routes.find((route) => route.id === selectedId)).toMatchObject({
+      hidden: true, parent: { id: 'auto:anthropic' },
+      candidates: [{ agentKind: 'acp', providerId: AGY, model: 'claude-opus-5' }],
+    });
+    const first = childrenOf(original, 'auto:anthropic')[0]!.candidates.find((candidate) => candidate.providerId === 'anthropic')!;
+    const replacement = await computeModelGroupSwitchOffer({
+      readBinding: () => ({ selection: { type: 'route', id: selectedId }, pickedKey: modelGroupCandidateKey(first) }) as never,
+      readSession: async () => ({ source: 'desktop', agentKind: first.agentKind, providerId: first.providerId, model: first.model }),
+      isShared: () => false,
+      hasGoal: async () => false,
+      config: () => recover,
+      candidateFacts: async (route) => route.candidates.map(() => ({ available: true, modelName: 'Opus', sourceName: 'Antigravity', windows: null })),
+      now: () => 0,
+    }, 'session-1', {
+      visited: new Set(), accountUnavailable: true, recordUnavailable: () => undefined,
+      current: { agentKind: first.agentKind, providerId: first.providerId, model: first.model },
+    });
+    expect(replacement).toMatchObject({ providerId: AGY, model: 'claude-opus-5' });
+
+    // 这一家自己一个连接都没有：引擎里的同名模型不会凭空合出一条路由。
+    expect(effectiveModelGroupsConfig({ routes: [] }, catalog([])).sourceRoutes).toBeUndefined();
+    // 转接多家的按量入口不是一家，不收同名模型。
+    expect(effectiveModelGroupsConfig({ routes: [] }, catalog([GATEWAY])).sourceRoutes).toBeUndefined();
   });
 
   // 2026-11-28 用户裁决：路由选项里不出现再次合并的嵌套自动来源（无两层自动）。
