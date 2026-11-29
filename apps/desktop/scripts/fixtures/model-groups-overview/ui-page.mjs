@@ -111,16 +111,17 @@ export default {
     assert.equal(new Set(await connectors.evaluateAll((items) => items.map((item) => item.getAttribute('d')))).size, await connectors.count());
     // A source on another computer or shared by someone says where it is on its own line under the name.
     assert.equal(await page.locator('[data-model-group-node^="source:provider"] [data-model-group-node-detail]').count(), 2);
-    // An automatically combined route says so under its name, where it also says how many models it covers; its name
+    // An automatically combined route says so under its name, where it also says how many sources it combines; its name
     // stays whole on the first line. The user's own route has no second line.
     assert.match(await cell('route:auto:openai').locator('[data-model-group-node-detail]').textContent(), new RegExp(await ui.t('modelGroups.sources.autoTag')));
     assert.equal(await cell('route:auto:openai').locator('span.truncate').first().evaluate((item) => item.scrollWidth <= item.clientWidth), true);
     assert.equal(await cell('route:mine').locator('[data-model-group-node-detail]').count(), 0);
     // A combined route carries the brand mark of its first member; the user's own route keeps the route mark.
     assert.equal(await cell('route:auto:openai').locator('svg').count() > 0, true);
-    // A combined route says how many models it covers (the wording follows the locale; the count does not).
-    assert.match(await cell('route:auto:openai').textContent(), /3/);
-    assert.match(await cell('route:auto:anthropic').textContent(), /2/);
+    // A combined provider says how many sources it combines, not how many models it covers (2026-11-29 user decision:
+    // a model count made it read like a list of models). The wording follows the locale; the count does not.
+    assert.match(await cell('route:auto:openai').locator('[data-model-group-node-detail]').textContent(), /2/);
+    assert.match(await cell('route:auto:anthropic').locator('[data-model-group-node-detail]').textContent(), /3/);
     // CSS selectors cannot hold the NUL in these ids, so read the cells by attribute instead.
     const textOf = (id) => page.locator('[data-model-group-node]').evaluateAll((items, wanted) =>
       items.find((item) => item.getAttribute('data-model-group-node') === wanted)?.textContent ?? null, id);

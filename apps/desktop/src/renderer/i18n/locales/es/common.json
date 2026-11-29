@@ -24243,7 +24243,7 @@
     "title": "Enrutamiento inteligente",
     "description": "Combina fuentes que ya tienes en Proveedores de modelos en una sola opción. Elígela en «Enrutamiento inteligente» del selector de modelos y Cindy decide qué fuente usar.",
     "routes": "Rutas",
-    "routesDescription": "Combina varias fuentes en una sola opción. Una fuente puede ser un proveedor completo (elige un modelo como siempre y la ruta decide cuál lo ejecuta) o un modelo concreto. Los proveedores de la misma marca se combinan automáticamente.",
+    "routesDescription": "Combina varias fuentes en una sola opción. Una ruta personalizada reúne varios modelos concretos y elige uno para usar. Un proveedor combinado une varias cuentas o equipos del mismo proveedor: elige un modelo como siempre y la ruta decide cuál lo ejecuta. Los proveedores de la misma marca se combinan automáticamente.",
     "sourceCount_one": "{{count}} fuente",
     "sourceCount_many": "{{count}} fuentes",
     "sourceCount_other": "{{count}} fuentes",
@@ -24342,8 +24342,8 @@
       "name": "Nombre",
       "nameHint": "Se muestra en el selector de modelos.",
       "routeType": "Tipo de ruta",
-      "routeTypeModel": "Ruta de modelos",
-      "routeTypeProvider": "Ruta de proveedores",
+      "routeTypeModel": "Ruta personalizada",
+      "routeTypeProvider": "Proveedor combinado",
       "switchTypeConfirmTitle": "¿Cambiar el tipo de ruta?",
       "switchTypeConfirmDescription": "Se quitarán las fuentes ya añadidas. Se conservan el nombre, la regla de selección y las excepciones.",
       "switchTypeConfirmTargetWarning": "También se quitarán las excepciones horarias de otras rutas que apuntan a esta ruta.",
@@ -24361,7 +24361,7 @@
       "sourcesEmpty": "Puede haber modelos distintos · La tarea indica cuál se usó · Añade abajo un modelo conectado",
       "sourcesEmptyMerged": "Aún no hay fuentes. Añade abajo un proveedor conectado.",
       "sourcesFull": "Una ruta admite hasta {{count}} fuentes.",
-      "addSource": "Añadir ruta de modelos",
+      "addSource": "Añadir modelo",
       "chooseModel": "Elegir un modelo",
       "editSource": "Editar origen",
       "duplicateSource": "Esta ruta ya contiene esta combinación de origen, modelo y motor.",
@@ -24448,9 +24448,9 @@
       "chooseProvider": "Elegir proveedor",
       "removeAria": "Quitar {{name}} de esta ruta",
       "note": "Las rutas automáticas siguen tus proveedores conectados. No se pueden añadir ni quitar miembros, pero puedes reordenarlos, asignar pesos, desactivar uno, cambiar la estrategia u ocultar la ruta.",
-      "addWhole": "Añadir ruta de proveedores",
-      "addWholeHint": "Todos sus modelos entran en esta ruta. En el selector de modelos, la ruta funciona como un proveedor: elige el modelo como siempre y la ruta decide qué miembro lo ejecuta.",
-      "addModelHint": "Añade un modelo de un proveedor. Al elegir esta ruta se escoge una de estas fuentes según su estrategia.",
+      "addWhole": "Añadir proveedor",
+      "addWholeHint": "Combina varios proveedores, cuentas o equipos en uno: elige un modelo como siempre y la ruta decide cuál lo ejecuta.",
+      "addModelHint": "Reúne varios modelos concretos; la ruta elige uno para usar.",
       "shownModels": "Modelos mostrados",
       "shownModelsNote": "Estos interruptores solo deciden si un modelo aparece en el selector de modelos. De forma predeterminada siguen a los miembros: si algún miembro muestra el modelo, aquí también se muestra. Los cambios hechos aquí solo afectan a esta ruta y los ajustes de los miembros no cambian; las tareas que ya usan un modelo que no se muestra siguen funcionando.",
       "showModel": "Mostrar {{name}} en esta ruta",
@@ -24460,8 +24460,8 @@
       "stoppedTag": "Desactivado"
     },
     "kinds": {
-      "byModel": "Por modelo",
-      "byProvider": "Por proveedor"
+      "byModel": "Rutas personalizadas",
+      "byProvider": "Proveedores combinados"
     },
     "buddies": {
       "title": "Modelos de los amigos",

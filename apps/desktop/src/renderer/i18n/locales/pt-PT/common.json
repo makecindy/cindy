@@ -24243,7 +24243,7 @@
     "title": "Roteamento inteligente",
     "description": "Combine fontes que já tem em Fornecedores numa única opção. Escolha-a em Roteamento inteligente no seletor de modelos e a Cindy decide que fonte usar.",
     "routes": "Rotas",
-    "routesDescription": "Combine várias fontes numa única opção. Uma fonte pode ser um fornecedor inteiro (escolha um modelo como habitualmente e a rota decide qual o executa) ou um modelo específico. Os fornecedores da mesma marca são combinados automaticamente.",
+    "routesDescription": "Combine várias fontes numa única opção. Uma rota personalizada reúne vários modelos específicos e escolhe um para usar. Um fornecedor combinado junta várias contas ou computadores do mesmo fornecedor: escolha um modelo como habitualmente e a rota decide qual o executa. Os fornecedores da mesma marca são combinados automaticamente.",
     "sourceCount_one": "{{count}} fonte",
     "sourceCount_many": "{{count}} fontes",
     "sourceCount_other": "{{count}} fontes",
@@ -24342,8 +24342,8 @@
       "name": "Nome",
       "nameHint": "Aparece no seletor de modelos.",
       "routeType": "Tipo de rota",
-      "routeTypeModel": "Rota de modelos",
-      "routeTypeProvider": "Rota de fornecedores",
+      "routeTypeModel": "Rota personalizada",
+      "routeTypeProvider": "Fornecedor combinado",
       "switchTypeConfirmTitle": "Mudar o tipo de rota?",
       "switchTypeConfirmDescription": "As fontes já adicionadas serão removidas. O nome, a regra de escolha e as exceções mantêm-se.",
       "switchTypeConfirmTargetWarning": "As exceções de horário de outras rotas que apontam para esta rota também serão removidas.",
@@ -24361,7 +24361,7 @@
       "sourcesEmpty": "Podem coexistir modelos diferentes · A tarefa indica qual foi usado · Adicione abaixo um modelo ligado",
       "sourcesEmptyMerged": "Ainda não há fontes. Adicione abaixo um fornecedor ligado.",
       "sourcesFull": "Uma rota aceita até {{count}} fontes.",
-      "addSource": "Adicionar rota de modelos",
+      "addSource": "Adicionar modelo",
       "chooseModel": "Escolher um modelo",
       "editSource": "Editar origem",
       "duplicateSource": "Esta rota já contém esta combinação de origem, modelo e motor.",
@@ -24448,9 +24448,9 @@
       "chooseProvider": "Escolher um fornecedor",
       "removeAria": "Remover {{name}} desta rota",
       "note": "As rotas automáticas acompanham os seus fornecedores ligados. Não é possível adicionar nem remover membros, mas pode reordená-los, definir pesos, desativar um deles, mudar a estratégia ou ocultar a rota.",
-      "addWhole": "Adicionar rota de fornecedores",
-      "addWholeHint": "Todos os modelos dele entram nesta rota. No seletor de modelos, a rota funciona como um fornecedor: escolha um modelo como habitualmente e a rota decide que membro o executa.",
-      "addModelHint": "Adicione um modelo de um fornecedor. Ao escolher esta rota, uma destas fontes é escolhida pela estratégia.",
+      "addWhole": "Adicionar fornecedor",
+      "addWholeHint": "Combine vários fornecedores, contas ou computadores num só: escolha um modelo como habitualmente e a rota decide qual o executa.",
+      "addModelHint": "Reúna vários modelos específicos; a rota escolhe um para usar.",
       "shownModels": "Modelos apresentados",
       "shownModelsNote": "Estes interruptores só decidem se um modelo aparece no seletor de modelos. Por predefinição, seguem os membros: se algum membro apresenta o modelo, ele é apresentado aqui. As alterações feitas aqui aplicam-se só a esta rota e as definições dos membros não mudam; as tarefas que já usam um modelo não apresentado continuam a funcionar.",
       "showModel": "Mostrar {{name}} nesta rota",
@@ -24460,8 +24460,8 @@
       "stoppedTag": "Desativado"
     },
     "kinds": {
-      "byModel": "Por modelo",
-      "byProvider": "Por fornecedor"
+      "byModel": "Rotas personalizadas",
+      "byProvider": "Fornecedores combinados"
     },
     "buddies": {
       "title": "Modelos dos parceiros",

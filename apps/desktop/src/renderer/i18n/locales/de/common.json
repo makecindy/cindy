@@ -24004,7 +24004,7 @@
     "title": "Smartes Routing",
     "description": "Fasse Quellen, die du unter Modellanbieter bereits hast, zu einer Auswahl zusammen. Wähle sie in der Modellauswahl unter „Smartes Routing“, und Cindy entscheidet, welche Quelle verwendet wird.",
     "routes": "Routen",
-    "routesDescription": "Fasse mehrere Quellen zu einer Auswahl zusammen. Eine Quelle kann ein ganzer Anbieter sein (du wählst wie gewohnt ein Modell, und die Route entscheidet, wer es ausführt) oder ein bestimmtes Modell. Anbieter derselben Marke werden automatisch zusammengefasst.",
+    "routesDescription": "Fasse mehrere Quellen zu einer Auswahl zusammen. Eine eigene Route stellt mehrere bestimmte Modelle zusammen und wählt eines davon aus. Ein zusammengefasster Anbieter vereint mehrere Konten oder Computer desselben Anbieters: Du wählst wie gewohnt ein Modell, und die Route entscheidet, wer es ausführt. Anbieter derselben Marke werden automatisch zusammengefasst.",
     "sourceCount_one": "{{count}} Quelle",
     "sourceCount_other": "{{count}} Quellen",
     "strategy": {
@@ -24101,8 +24101,8 @@
       "name": "Name",
       "nameHint": "Wird in der Modellauswahl angezeigt.",
       "routeType": "Routentyp",
-      "routeTypeModel": "Modellroute",
-      "routeTypeProvider": "Anbieterroute",
+      "routeTypeModel": "Eigene Route",
+      "routeTypeProvider": "Zusammengefasster Anbieter",
       "switchTypeConfirmTitle": "Routentyp wechseln?",
       "switchTypeConfirmDescription": "Bereits hinzugefügte Quellen werden entfernt. Name, Auswahlregel und Ausnahmen bleiben erhalten.",
       "switchTypeConfirmTargetWarning": "Zeitregeln anderer Routen, die auf diese Route verweisen, werden ebenfalls entfernt.",
@@ -24120,7 +24120,7 @@
       "sourcesEmpty": "Verschiedene Modelle können nebeneinander stehen · Die Aufgabe zeigt, welches verwendet wurde · Unten ein verbundenes Modell hinzufügen",
       "sourcesEmptyMerged": "Noch keine Quellen. Füge unten einen verbundenen Anbieter hinzu.",
       "sourcesFull": "Eine Route fasst bis zu {{count}} Quellen.",
-      "addSource": "Modellroute hinzufügen",
+      "addSource": "Modell hinzufügen",
       "chooseModel": "Modell auswählen",
       "editSource": "Quelle bearbeiten",
       "duplicateSource": "Diese Kombination aus Quelle, Modell und Ausführungsumgebung ist bereits in dieser Route vorhanden.",
@@ -24204,9 +24204,9 @@
       "chooseProvider": "Anbieter wählen",
       "removeAria": "{{name}} aus dieser Route entfernen",
       "note": "Automatische Routen folgen deinen verbundenen Anbietern. Mitglieder lassen sich nicht hinzufügen oder entfernen, aber du kannst sie umsortieren, Gewichte festlegen, einzelne ausschalten, die Strategie ändern oder die Route ausblenden.",
-      "addWhole": "Anbieterroute hinzufügen",
-      "addWholeHint": "Alle seine Modelle gehören dann zu dieser Route. In der Modellauswahl verhält sich die Route wie ein Anbieter: Wähle wie gewohnt ein Modell, und die Route entscheidet, welches Mitglied es ausführt.",
-      "addModelHint": "Füge ein Modell eines Anbieters hinzu. Wird diese Route gewählt, nimmt sie eine dieser Quellen nach ihrer Strategie.",
+      "addWhole": "Anbieter hinzufügen",
+      "addWholeHint": "Mehrere Anbieter, Konten oder Computer zu einem zusammenfassen: Wähle wie gewohnt ein Modell, und die Route entscheidet, wer es ausführt.",
+      "addModelHint": "Mehrere bestimmte Modelle zusammenstellen; die Route wählt eines davon aus.",
       "shownModels": "Angezeigte Modelle",
       "shownModelsNote": "Diese Schalter bestimmen nur, ob ein Modell in der Modellauswahl aufgeführt wird. Standardmäßig richten sie sich nach den Mitgliedern: Zeigt ein Mitglied das Modell an, wird es auch hier angezeigt. Änderungen hier gelten nur für diese Route, die Einstellungen der Mitglieder bleiben unverändert; Aufgaben, die ein nicht angezeigtes Modell bereits nutzen, laufen weiter.",
       "showModel": "{{name}} unter dieser Route anzeigen",
@@ -24216,8 +24216,8 @@
       "stoppedTag": "Deaktiviert"
     },
     "kinds": {
-      "byModel": "Nach Modell",
-      "byProvider": "Nach Anbieter"
+      "byModel": "Eigene Routen",
+      "byProvider": "Zusammengefasste Anbieter"
     },
     "buddies": {
       "title": "Buddy-Modelle",

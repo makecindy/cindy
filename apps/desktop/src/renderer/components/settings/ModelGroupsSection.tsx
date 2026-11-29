@@ -43,12 +43,10 @@ import {
   modelGroupAutoSwitchOn,
   modelGroupCandidateKey,
   modelGroupWeight,
-  sourceRouteModelShown,
   type ModelGroupCandidate,
   type ModelGroupException,
   type ModelGroupRoute,
   type ModelGroupsConfig,
-  type ModelGroupSourceRoute,
   type ModelGroupStrategy,
 } from '../../../shared/modelGroups';
 import { modelGroupHarnessLabel } from '../../../shared/modelGroupRouteNoteText';
@@ -59,7 +57,6 @@ import {
   ProviderAllocationRows,
   SourceRouteDetail,
   SourceRouteRow,
-  useMembersShow,
   useSourceOptions,
 } from './ModelGroupsAutoRoutes';
 import { modelGroupsSettings } from './ModelGroupsSection.settings-search';
@@ -179,9 +176,6 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
   // 路由只有一种，来源分两类：某个模型，或一整个供应商(含其他电脑上的、分享来的)。后一类存在 sourceRoutes 里。
   const sourceRoutes = config.sourceRoutes ?? [];
   const sourceOptions = useSourceOptions();
-  // 图上「N 个模型」与路由列表那一行数的是同一批：这条路由下在模型选择器里显示的。
-  const membersShow = useMembersShow(sourceOptions);
-  const modelShown = useCallback((route: ModelGroupSourceRoute, child: ModelGroupRoute) => sourceRouteModelShown(route, child, membersShow(child)), [membersShow]);
   // 时段例外可能改走别的路线：「试一下」里会出现别的路线的来源，名字一起备好。
   const allCandidates = useMemo(() => config.routes.flatMap((item) => item.candidates), [config]);
   const namesOf = useModelGroupCandidateNames(allCandidates);
@@ -724,7 +718,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
   // ── 列表 ───────────────────────────────────────────────────────────────────
   const list = (
     <SettingsSection variant="page" title={t('modelGroups.title')} description={t('modelGroups.description')} testId="model-groups-settings">
-      <ModelGroupsOverview config={config} modelShown={modelShown}
+      <ModelGroupsOverview config={config}
         onOpenRoute={(id) => { if (userRoutes.some((item) => item.id === id)) openRoute(id); }}
         onOpenSourceRoute={(id) => { captureScroll(); setView({ kind: 'source', id }); }} />
       <SettingsSection

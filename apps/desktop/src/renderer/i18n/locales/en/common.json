@@ -24004,7 +24004,7 @@
     "title": "Smart routing",
     "description": "Combine sources you already have under Model providers into one choice. Pick it under Smart routing in the model picker and Cindy decides which source to use.",
     "routes": "Routes",
-    "routesDescription": "Combine several sources into one choice. A source can be a whole provider (pick a model as usual and the route decides which one runs it) or one specific model. Providers of the same brand are combined automatically.",
+    "routesDescription": "Combine several sources into one choice. A custom route puts several specific models together and picks one to use. A combined provider merges several accounts or computers of the same provider into one: pick a model as usual and the route decides which one runs it. Providers of the same brand are combined automatically.",
     "sourceCount_one": "{{count}} source",
     "sourceCount_other": "{{count}} sources",
     "strategy": {
@@ -24101,8 +24101,8 @@
       "name": "Name",
       "nameHint": "Shown in the model picker.",
       "routeType": "Route type",
-      "routeTypeModel": "Model route",
-      "routeTypeProvider": "Provider route",
+      "routeTypeModel": "Custom route",
+      "routeTypeProvider": "Combined provider",
       "switchTypeConfirmTitle": "Switch route type?",
       "switchTypeConfirmDescription": "Sources already added will be removed. The name, pick rule, and exceptions stay.",
       "switchTypeConfirmTargetWarning": "Time exceptions in other routes that point to this route will also be removed.",
@@ -24120,7 +24120,7 @@
       "sourcesEmpty": "Different models can sit together · The task shows which one was used · Add a connected model below",
       "sourcesEmptyMerged": "No sources yet. Add a connected provider below.",
       "sourcesFull": "A route can hold up to {{count}} sources.",
-      "addSource": "Add model route",
+      "addSource": "Add a model",
       "chooseModel": "Choose a model",
       "editSource": "Edit source",
       "duplicateSource": "This combination of source, model, and harness is already in the route.",
@@ -24204,9 +24204,9 @@
       "chooseProvider": "Choose a provider",
       "removeAria": "Remove {{name}} from this route",
       "note": "Automatic routes follow your connected providers. Members cannot be added or removed, but you can reorder them, set weights, turn one off, change the strategy or hide the route.",
-      "addWhole": "Add provider route",
-      "addWholeHint": "All of its models join this route. In the model picker the route works like one provider: pick a model as usual and the route decides which member runs it.",
-      "addModelHint": "Add one model from one provider. Choosing this route picks one of these sources by its strategy.",
+      "addWhole": "Add a provider",
+      "addWholeHint": "Combine several providers, accounts or computers into one. Pick a model as usual and the route decides which one runs it.",
+      "addModelHint": "Put several specific models together; the route picks one of them to use.",
       "shownModels": "Models shown",
       "shownModelsNote": "These switches only decide whether a model is listed in the model picker. By default each follows the members: if any member shows the model, it is shown here. Changes made here apply to this route only and leave the members' own settings as they are; tasks already using a model that is not shown keep running.",
       "showModel": "Show {{name}} under this route",
@@ -24216,8 +24216,8 @@
       "stoppedTag": "Disabled"
     },
     "kinds": {
-      "byModel": "By model",
-      "byProvider": "By provider"
+      "byModel": "Custom routes",
+      "byProvider": "Combined providers"
     },
     "buddies": {
       "title": "Buddy models",

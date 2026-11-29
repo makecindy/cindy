@@ -23903,7 +23903,7 @@
     "title": "智能路由",
     "description": "把模型供应商里已有的几个来源合成一个可选项。选模型时在「智能路由」里选它，由 Cindy 决定这次用哪个来源。",
     "routes": "路由",
-    "routesDescription": "把几个来源合成一个选项。来源可以是整个供应商（照常选模型，由路由决定用哪个），也可以是某个指定的模型。同一家的几个供应商会自动合好。",
+    "routesDescription": "把几个来源合成一个选项。自定义路由把几个指定的模型放在一起，由路由挑一个用；合并的供应商把同一家的几个账号、几台电脑合成一个，模型照常自己选，由路由决定用哪个。同一家的会自动合好。",
     "sourceCount_other": "{{count}} 个来源",
     "strategy": {
       "expiring": {
@@ -23998,8 +23998,8 @@
       "name": "名字",
       "nameHint": "选模型时显示这个名字。",
       "routeType": "路由类型",
-      "routeTypeModel": "模型路由",
-      "routeTypeProvider": "供应商路由",
+      "routeTypeModel": "自定义路由",
+      "routeTypeProvider": "合并的供应商",
       "switchTypeConfirmTitle": "切换路由类型？",
       "switchTypeConfirmDescription": "已经添加的来源会被移除。名字、选法和例外会保留。",
       "switchTypeConfirmTargetWarning": "其他路由中指向这条路由的时段例外也会被移除。",
@@ -24017,7 +24017,7 @@
       "sourcesEmpty": "可以放不同的模型 · 实际调用了哪个会显示在任务里 · 从下面添加已经连接的模型",
       "sourcesEmptyMerged": "还没有来源。从下面添加已经连接的供应商。",
       "sourcesFull": "一个路由最多 {{count}} 个来源。",
-      "addSource": "添加模型路由",
+      "addSource": "添加模型",
       "chooseModel": "选一个模型",
       "editSource": "编辑来源",
       "duplicateSource": "这条路由已包含该来源、模型和引擎。",
@@ -24098,9 +24098,9 @@
       "chooseProvider": "选择供应商",
       "removeAria": "把 {{name}} 从这条路由里去掉",
       "note": "自动合成的路由跟着供应商的连接增减：不能添加或移出成员，但可以调先后、填权重、停用某个成员，也可以改选法或隐藏。",
-      "addWhole": "添加供应商路由",
-      "addWholeHint": "它的全部模型都进这条路由：选模型时这条路由像一个供应商，照常选模型，由路由决定这次用哪个成员。",
-      "addModelHint": "只加某个供应商的某个模型：选这条路由时按选法在这些来源里挑一个。",
+      "addWhole": "添加供应商",
+      "addWholeHint": "把几个供应商、账号或电脑合成一个：模型照常自己选，由路由决定这次用哪个。",
+      "addModelHint": "把几个指定的模型放在一起，由路由挑一个用。",
       "shownModels": "显示的模型",
       "shownModelsNote": "这里的开关只管模型选择器里列不列这个模型。默认跟着成员：有一个成员显示它，这里就显示。在这里改的只对这条路由生效，成员自己的设置不变；不显示的模型，已经在用它的任务照常运行。",
       "showModel": "在这条路由下显示 {{name}}",
@@ -24110,8 +24110,8 @@
       "stoppedTag": "已停用"
     },
     "kinds": {
-      "byModel": "按模型",
-      "byProvider": "按供应商"
+      "byModel": "自定义路由",
+      "byProvider": "合并的供应商"
     },
     "buddies": {
       "title": "伙伴的模型",

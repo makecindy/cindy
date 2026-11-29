@@ -100,12 +100,7 @@ interface MapNode {
 /** 不在任何合并路由里、自己有几个账号的本机供应商(含插件引擎)：画在「按供应商」那一段的最左一列，与合并的路由平级。 */
 interface StandaloneProvider { providerId: string; name: string; icon: ReactNode }
 /** 合并整个供应商的路由，连同它在每个模型上展开出的那些路由。 */
-interface ProviderRouteView {
-  route: ModelGroupSourceRoute;
-  children: ModelGroupRoute[];
-  /** 其中在模型选择器里显示的有几个：格子上写的「N 个模型」。 */
-  shown: number;
-}
+interface ProviderRouteView { route: ModelGroupSourceRoute; children: ModelGroupRoute[] }
 
 const memberKey = (item: { agentDeviceId?: string; providerId: string; accountId?: string }) => modelGroupSourceKey(item);
 /**
@@ -515,7 +510,7 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, providerGr
     const memberCells = new Map<string, string>();
     const providerNodes: MapNode[] = [];
     const parents = new Map<string, string>();
-    for (const { route, children, shown } of providerRoutes) {
+    for (const { route, children } of providerRoutes) {
       const id = nodeId('route', route.id);
       for (const child of children) parents.set(child.id, id);
       const off = new Set(route.sources.filter((item) => item.off).map(memberKey));
@@ -561,7 +556,10 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, providerGr
         // 合并整个供应商的路由用第一个成员的品牌图标，一眼和按模型排的路由分开。
         id, kind: 'route', name: route.name, ...(first ? { candidate: first } : {}),
         // 自动合成的写明「自动」：与自己建的同名路由(都叫 Antigravity)分得开。
-        detail: [...(route.auto ? [t('modelGroups.sources.autoTag')] : []), t('modelGroups.sources.models', { count: shown })].join(' · '),
+        // 第二行写合了几个来源(2026-11-29 用户裁决：对合并的供应商，有意义的是合了几个来源；写模型数让人以为它是模型列表)。
+        // 数的与路由列表那一行、路由详情里的行数相同：没关掉的来源，本机按账号拆开的每个账号各算一个。
+        detail: [...(route.auto ? [t('modelGroups.sources.autoTag')] : []),
+          t('modelGroups.sourceCount', { count: route.sources.filter((item) => !item.off).length })].join(' · '),
         ...(onOpenSourceRoute ? { open: () => onOpenSourceRoute(route.id) } : {}),
         openLabel: t('modelGroups.overview.openRoute', { name: route.name }),
       });
@@ -864,11 +862,9 @@ function withEngineWhenAmbiguous(nodes: MapNode[]): MapNode[] {
     : node));
 }
 
-export function ModelGroupsOverview({ config, modelShown, onOpenRoute, onOpenSourceRoute }: {
+export function ModelGroupsOverview({ config, onOpenRoute, onOpenSourceRoute }: {
   /** 完整的一份：用户按模型排的路由、合并整个供应商的路由(sourceRoutes)和它们展开出的路由(带 parent)。 */
   config: ModelGroupsConfig;
-  /** 合并路由下这个模型在模型选择器里显不显示(与路由列表那一行同一个判断)；不给时只看路由里定为不显示的。 */
-  modelShown?(route: ModelGroupSourceRoute, child: ModelGroupRoute): boolean;
   onOpenRoute(id: string): void;
   onOpenSourceRoute?(id: string): void;
 }) {
@@ -880,11 +876,8 @@ export function ModelGroupsOverview({ config, modelShown, onOpenRoute, onOpenSou
   // 隐藏了的不画；一个模型都展开不出来的(成员都没连上)也不画。路由下不显示的模型照样算：它只是选择器里不列，
   // 成员照样是这条路由的来源——不然把模型都关掉显示，这条路由和它的成员就从图上消失了。
   const providerRoutes = useMemo(() => (config.sourceRoutes ?? []).filter((route) => !route.hidden)
-    .map((route) => {
-      const children = config.routes.filter((child) => child.parent?.id === route.id);
-      return { route, children, shown: children.filter((child) => (modelShown ? modelShown(route, child) : !child.hidden)).length };
-    })
-    .filter((item) => item.children.length > 0), [config, modelShown]);
+    .map((route) => ({ route, children: config.routes.filter((child) => child.parent?.id === route.id) }))
+    .filter((item) => item.children.length > 0), [config]);
   // 关系图与「最近的选择」共用一份名字：本机看本机目录，别的电脑或分享来的看那里的目录并写上位置。
   const candidates = useMemo(() => [
     ...config.routes.flatMap((route) => route.candidates),

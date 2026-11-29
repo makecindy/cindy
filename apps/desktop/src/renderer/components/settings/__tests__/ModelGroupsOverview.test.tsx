@@ -163,6 +163,10 @@ describe('ModelGroupsOverview providers split by account', () => {
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
     const view = render(<ModelGroupsOverview config={mapConfig(['a'])} onOpenRoute={vi.fn()} />);
     await waitFor(() => expect(providerCells()).toHaveLength(2));
+    // 合并的供应商那一格第二行写合了几个来源，不写模型数(2026-11-29 用户裁决：写模型数让人以为它是模型列表)。
+    const merged = document.querySelector('[data-model-group-node="route:auto:anthropic"]')!.textContent ?? '';
+    expect(merged).toContain('modelGroups.sourceCount');
+    expect(merged).not.toContain('modelGroups.sources.models');
     view.rerender(<ModelGroupsOverview config={mapConfig(['b', 'a'])} onOpenRoute={vi.fn()} />);
     await waitFor(() => expect(providerCells()).toHaveLength(1));
     view.unmount();

@@ -410,7 +410,7 @@ export function ProviderAllocationRows({ config }: { config: ModelGroupsConfig }
  * 本机成员看这台电脑的显示开关，别的电脑上的看它随目录带来的那一份。一个成员也查不到时按显示。
  * 「显示的模型」里每个开关的默认状态跟着它(2026-11-29 用户裁决)。
  */
-export function useMembersShow(options: readonly SourceOption[]): (child: ModelGroupRoute) => boolean {
+function useMembersShow(options: readonly SourceOption[]): (child: ModelGroupRoute) => boolean {
   // 显示开关存在界面这一侧，拨动后靠这个版本号重算。
   const version = useModelVisibilityVersion();
   return useCallback((child: ModelGroupRoute) => {
