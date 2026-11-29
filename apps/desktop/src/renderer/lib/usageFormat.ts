@@ -48,11 +48,16 @@ function moneyPrefix(money: RegionalMoney): string {
   return money.currency === 'CNY' ? '¥' : '$';
 }
 
-/** 区域金额的紧凑展示；币种来自金额本身。 */
+/**
+ * 区域金额的紧凑展示；币种来自金额本身。
+ * 紧凑只压缩千位以上（1.6k），不到 1000 的金额保留到分——取整成整数会把 0.52 显示成 1、
+ * 0.4 显示成 0，和账单页/余额卡片的实际金额对不上（#13698）。整额不补 `.00`，保持 chip 紧凑。
+ */
 export function formatCompactMoney(money: RegionalMoney): string {
   const prefix = moneyPrefix(money);
   if (money.amount >= 1000) return `${prefix}${(money.amount / 1000).toFixed(1)}k`;
-  return `${prefix}${Math.round(money.amount)}`;
+  const fixed = money.amount.toFixed(2);
+  return `${prefix}${fixed.endsWith('.00') ? fixed.slice(0, -3) : fixed}`;
 }
 
 /** 区域金额的常规展示。 */
