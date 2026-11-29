@@ -938,11 +938,12 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     onKeyChanged: () => agentGraph?.gatewayRestart.schedule(),
   });
   await modelAccess.start();
-  pluginManager = createHostGhostManager({ userDataDir: dataDir, ownerId,
-    onUninstallSourceState: async fromPart => {
+  const ownerPluginManager: ReturnType<typeof createHostGhostManager> = createHostGhostManager({ userDataDir: dataDir, ownerId, log: hostLog,
+    onUninstallSourceState: async (fromPart, context) => {
       const current = plugins;
-      if (!current || activeOwnerScopeKey() !== pluginOwner) throw new Error('Plugin account cleanup is unavailable');
-      await current.cleanupUninstalledSource(fromPart);
+      if (current?.manager !== ownerPluginManager || activeOwnerScopeKey() !== pluginOwner)
+        throw new Error('Plugin account cleanup is unavailable');
+      await current.cleanupUninstalledSource(fromPart, context);
     },
     onChanged: ghosts => {
       if (activeOwnerScopeKey() !== pluginOwner || isAppSessionBoundaryPending()) return;
@@ -952,6 +953,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         .catch(error => console.warn('[host] plugin reconciliation failed:', error.message));
     },
   });
+  pluginManager = ownerPluginManager;
   const toolOwnerCurrent = () => activeOwnerScopeKey() === pluginOwner && !isAppSessionBoundaryPending();
   const i18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
   const ownerOrca = createHostOrca({
