@@ -14,8 +14,9 @@ import { createPendingSessionRuntimeControlSettlement } from '../pendingSessionR
 import { createResolvePendingRuntimeAxisPatch } from '../pendingRuntimeAxisPatch';
 import { createSessionControlRuntimeWriter } from '../sessionControlRuntimeWriter';
 import { acceptSessionRuntimeMutation, clearSessionRuntimeControlState, deferSessionRuntimeAxisMutation,
-  getPendingSessionRuntimeMutation, getSessionRuntimeControlSnapshot, recordUserSessionRuntimeMutation,
-  resolveSessionRuntimeAxes, settlePendingSessionRuntimeMutation, type SessionRuntimeProfile } from '../sessionRuntimeControl';
+  getPendingSessionRuntimeMutation, getSessionRuntimeControlSnapshot, recordSessionRuntimeRouteChange,
+  recordUserSessionRuntimeMutation, resolveSessionRuntimeAxes, settlePendingSessionRuntimeMutation,
+  type SessionRuntimeProfile } from '../sessionRuntimeControl';
 
 // Run the production remote-selection adapter, send boundary and window rollover
 // together. Only device I/O, native processes and persistent writes are replaced.
@@ -376,8 +377,8 @@ describe('an Agent tool changing a working task whose Agent runs on another comp
     const log = { info: vi.fn(), warn: vi.fn(), debug: vi.fn() };
     const applyRemote = compile(remoteSelection, {
       acceptSessionRuntimeMutation, deferSessionRuntimeAxisMutation, getPendingSessionRuntimeMutation,
-      getSessionRuntimeControlSnapshot, recordUserSessionRuntimeMutation, resolveSessionRuntimeAxes,
-      settlePendingSessionRuntimeMutation, findCatalogModel, effectiveSourceIdForModel,
+      getSessionRuntimeControlSnapshot, recordSessionRuntimeRouteChange, recordUserSessionRuntimeMutation,
+      resolveSessionRuntimeAxes, settlePendingSessionRuntimeMutation, findCatalogModel, effectiveSourceIdForModel,
       maker: { getSession: () => runtime }, agentSwitchPending: createPendingAgentSwitchRegistry(),
       hasSessionProvider: () => false, getSessionProvider: () => 'provider', normalizeSessionProviderId: (id: unknown) => id,
       dbToMakerAgentKind: () => 'codex', isSessionInTurn: () => state.inTurn, readUsableAgentDeviceCatalog: catalog,
