@@ -23813,6 +23813,8 @@
     "verifyAccountAria": "于浏览器中验 {{name}}",
     "verifyAccountDetail": "服务方请先于浏览器中验此号，方可用之。验毕返 Cindy，即见其余额。",
     "loginIdentityMismatch": "所登非所选账号。请重登，选此列所示账号。",
+    "loginSignedInAs": "登入账号不符 · 今为 {{identity}}",
+    "loginSignedInElsewhere": "命令行犹登他号，重登不能易之。请先于命令行登出，复点「重登」；另增之号，可移出而复增。",
     "unassigned": "账号待定",
     "boundUnavailable": "账号已不可用",
     "providerManagedAuth": "Codex 目前供方未提供 ChatGPT 账号资讯。请于新增供方时选「$t(subscriptionAccounts.signIn.anotherAccount)」，另用独立目录",

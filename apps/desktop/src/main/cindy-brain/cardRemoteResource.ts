@@ -190,10 +190,51 @@ export async function omitUnreadyPrMergeButtons(
   return out;
 }
 
+/**
+ * Top-level visible text pieces inside a labelled button (e.g. a segmented option's short text
+ * without "(current)", or a model picker's model name + effort/speed extras).
+ */
+function buttonDisplayParts(fragment: string): string[] {
+  const parts: string[] = [];
+  const tags = /<(\/?)([a-z][a-z0-9]*)\b([^>]*)>/gi;
+  let cursor = 0;
+  for (let open = tags.exec(fragment); open; open = tags.exec(fragment)) {
+    const before = decodeText(fragment.slice(cursor, open.index)).trim();
+    if (before) parts.push(before.slice(0, 200));
+    const name = open[2].toLowerCase();
+    if (open[1] || VOID_TAGS.has(name)) {
+      cursor = tags.lastIndex;
+      continue;
+    }
+    const innerStart = tags.lastIndex;
+    let depth = 1;
+    let end = tags.lastIndex;
+    for (let next = tags.exec(fragment); next; next = tags.exec(fragment)) {
+      if (next[2].toLowerCase() !== name) continue;
+      depth += next[1] ? -1 : 1;
+      if (depth === 0) {
+        const text = cardText(fragment.slice(innerStart, next.index), true).replace(/\s+/g, ' ').trim();
+        if (text) parts.push(text.slice(0, 200));
+        end = tags.lastIndex;
+        break;
+      }
+    }
+    if (depth !== 0) {
+      cursor = fragment.length;
+      break;
+    }
+    cursor = end;
+  }
+  const tail = decodeText(fragment.slice(cursor)).trim();
+  if (tail) parts.push(tail.slice(0, 200));
+  return parts.slice(0, 4);
+}
+
 export interface RichCardParts {
   /** Card HTML with the structured parts' contents removed, for the text block. */
   textHtml: string;
   toggles: Map<string, { title: string; hint?: string }>;
+  displayParts: Map<string, string[]>;
   live?: string;
   prStatus: Array<{ key: string; fallback: string[] }>;
 }
@@ -219,10 +260,20 @@ export function projectRichCardParts(html: string): RichCardParts {
     cuts.push([el.innerStart, el.innerEnd]);
   }
   // A labelled button is drawn as its own control from that label; what is inside it (a model
-  // chip, segment text) is only the desktop's picture of the same control.
+  // chip, segment text) is only the desktop's picture of the same control. Keep its visible
+  // pieces when they differ from aria-label so newer phones can show concise labels without
+  // "(current)" or "Change model (now ...)" wrappers.
+  const displayParts = new Map<string, string[]>();
   for (const el of markedElements(source, /(?:^|\s)data-ghost-action="[^"]+"/)) {
-    if (/^<button\b/i.test(source.slice(el.start)) && readAttr(el.attrs, 'aria-label') && readAttr(el.attrs, 'data-ghost-toggle') === undefined)
+    const label = readAttr(el.attrs, 'aria-label');
+    if (/^<button\b/i.test(source.slice(el.start)) && label && readAttr(el.attrs, 'data-ghost-toggle') === undefined) {
+      const action = readAttr(el.attrs, 'data-ghost-action');
+      if (action) {
+        const parts = buttonDisplayParts(source.slice(el.innerStart, el.innerEnd));
+        if (parts.length > 1 || (parts.length === 1 && parts[0] !== label)) displayParts.set(action, parts);
+      }
       cuts.push([el.innerStart, el.innerEnd]);
+    }
   }
   const prStatus: Array<{ key: string; fallback: string[] }> = [];
   for (const el of markedElements(source, /(?:^|\s)data-ghost-pr-status="[^"]+"/)) {
@@ -241,7 +292,7 @@ export function projectRichCardParts(html: string): RichCardParts {
   }
   let textHtml = source;
   for (let i = merged.length - 1; i >= 0; i -= 1) textHtml = textHtml.slice(0, merged[i][0]) + textHtml.slice(merged[i][1]);
-  return { textHtml, toggles, ...(live ? { live } : {}), prStatus: prStatus.slice(0, 4) };
+  return { textHtml, toggles, displayParts, ...(live ? { live } : {}), prStatus: prStatus.slice(0, 4) };
 }
 
 /**
@@ -261,6 +312,8 @@ export interface RemotePluginCardAction {
   /** Phone hints (only for `plugin-card-rich` clients). */
   primary?: true;
   toggle?: { on: boolean; title: string; hint?: string };
+  /** Visible inner text parts of a labelled button (e.g. model name + effort) when distinct from `label`. */
+  displayParts?: string[];
   /** A link to one of this task's GitHub PRs: its current state, from the title bar's status. */
   prState?: PrStatusKind;
 }
@@ -269,7 +322,7 @@ export interface RemotePluginCardAction {
 export function projectGhostCardActions(
   html: string,
   externalLinks: boolean,
-  rich?: { toggles: Map<string, { title: string; hint?: string }> },
+  rich?: { toggles: Map<string, { title: string; hint?: string }>; displayParts?: Map<string, string[]> },
   sessionLinks = false,
 ): RemotePluginCardAction[] {
   const source = stripStyleAndScript(html);
@@ -286,12 +339,14 @@ export function projectGhostCardActions(
     const label = read('aria-label') ?? decodeText(after.slice(0, after.indexOf(`</${match[1]}>`) < 0 ? 256 : after.indexOf(`</${match[1]}>`)).replace(/<[^>]+>/g, '')).trim().slice(0, 512);
     const toggleState = read('data-ghost-toggle');
     const toggle = rich && action && (toggleState === 'on' || toggleState === 'off') ? rich.toggles.get(action) : undefined;
+    const parts = rich && action && !toggle ? rich.displayParts?.get(action) : undefined;
     items.push({ id: action ?? `link:${items.length}`, label: label || action || url!,
       ...(read('data-ghost-submit') === 'true' ? { submit: true } : {}),
       ...(action && read('data-ghost-prompt') !== undefined ? { prompt: read('data-ghost-prompt') } : {}),
       ...(!action && url ? { url } : {}), disabled: /(?:^|\s)disabled(?:\s|$|=)/.test(attrs),
       ...(rich && action && read('data-ghost-primary') !== undefined ? { primary: true as const } : {}),
-      ...(toggle ? { toggle: { on: toggleState === 'on', ...toggle } } : {}) });
+      ...(toggle ? { toggle: { on: toggleState === 'on', ...toggle } } : {}),
+      ...(parts?.length ? { displayParts: parts } : {}) });
     if (items.length >= 64) break;
   }
   return items;
