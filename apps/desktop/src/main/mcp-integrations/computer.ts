@@ -362,7 +362,7 @@ const CLI_FALLBACK_TOOL_NAMES = new Set<ComputerMcpToolName>([
   'get_cursor_position',
 ]);
 // The out-of-process driver cannot consume renderer theme tokens, so keep the
-// concrete Cindy brand palette here in sync with DESIGN.md §15.1 / §15.7.
+// concrete Cindy brand palette here in sync with DESIGN.md §15.16 and exceptions/brand-surfaces.md.
 const CINDY_CURSOR_STYLE = {
   gradient_colors: ['#DF0C27', '#A61629'],
   bloom_color: '#DF0C27',
