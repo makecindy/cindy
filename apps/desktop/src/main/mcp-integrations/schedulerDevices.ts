@@ -1,4 +1,5 @@
 import { DeviceLinkError, type InvokeResultPayload } from '@cindy/device-link';
+import type { MobileAgentCapabilities } from '@cindy/maker-shared/agent-capabilities';
 import type { SchedulerDevice, SchedulerRemoteDeps, SchedulerRemoteOp } from '@cindy/mcps';
 import { classifyRemoteHistoryError } from './remoteChatHistory.js';
 
@@ -109,6 +110,7 @@ export function createSchedulerRemoteDeps(deps: {
       let response: InvokeResultPayload;
       let operationStarted = false;
       try {
+        let invokeArgs = args;
         const patch = op === 'update' ? args[1] as Record<string, unknown> | undefined : undefined;
         const input = op === 'create' ? args[0] as Record<string, unknown> | undefined : patch;
         const needsWebhook = input?.webhookTrigger !== undefined;
@@ -123,7 +125,7 @@ export function createSchedulerRemoteDeps(deps: {
         if (op === 'create' || needsModelSelection || needsLocationSelection || needsWebhook || needsModelGroup || input?.prTrigger !== undefined) {
           const capabilities = await deps.invoke(deviceId, 'maker:get-capabilities', ['claude-code'], { preSend: assertCurrent });
           assertCurrent();
-          const supported = capabilities.ok ? capabilities.result as {
+          const supported = capabilities.ok ? capabilities.result as Pick<MobileAgentCapabilities, 'supportsScheduleDesktopNotification'> & {
             supportsScheduleModelSelection?: boolean;
             supportsScheduleAgentDeviceSelection?: boolean;
             supportsScheduleLocalModelSelection?: boolean;
@@ -135,6 +137,16 @@ export function createSchedulerRemoteDeps(deps: {
           } | null : null;
           if (op === 'create' && supported?.supportsRemoteScheduleDirectoryCheck !== true) {
             return { ok: false, code: 'REMOTE_UNSUPPORTED', message: '目标电脑的版本不支持远程创建定时任务，请先更新目标电脑' };
+          }
+          if (op === 'create' && input && typeof input === 'object' && !Array.isArray(input)) {
+            const notify = input.notify as { desktop?: boolean; feishu?: boolean } | undefined;
+            // Missing capability on older Desktop keeps its existing default. Only
+            // fill omitted values; the target must reject an explicit unsupported request.
+            invokeArgs = [{ ...input, notify: {
+              ...notify,
+              desktop: notify?.desktop ?? (supported?.supportsScheduleDesktopNotification !== false),
+              feishu: notify?.feishu ?? false,
+            } }, ...args.slice(1)];
           }
           if (input?.prTrigger !== undefined && !supported?.supportsSchedulePrTrigger) {
             return { ok: false, code: 'REMOTE_UNSUPPORTED', message: '目标电脑需要更新才能设置 PR 触发条件' };
@@ -166,7 +178,7 @@ export function createSchedulerRemoteDeps(deps: {
           }
         }
         operationStarted = true;
-        response = await deps.invoke(deviceId, CHANNELS[op], args, { preSend: assertCurrent });
+        response = await deps.invoke(deviceId, CHANNELS[op], invokeArgs, { preSend: assertCurrent });
         if (op === 'get') {
           assertCurrent();
           let schedule = response.ok ? response.result : null;

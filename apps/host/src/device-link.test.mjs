@@ -20,6 +20,7 @@ import { DeviceLinkClient, DeviceLinkError, PROTOCOL_VERSION, FILE_PEER_CHANNEL,
   ORCA_REMOTE_WORKER_CAPS_CHANNEL, MACHINE_STATUS_CHANNEL, parseMachineStatus,
   PROVIDER_SHARE_RELAY_CAPABILITY, isProviderSharePeer, providerShareGuestPeer, providerShareHostPeer, PLUGIN_OAUTH_CHANNEL, SESSION_ACTIVITY_CHANNEL, TASK_ACTIVITY_SNAPSHOT } from '@cindy/device-link';
 import { AgentNetWorkerSocket } from '@cindy/agent-net';
+import { createSchedulerMcpServer } from '@cindy/mcps';
 import { createPrivateNetwork, generateIdentity, issueCertificate } from '@cindy/agent-net-relay';
 import { readDeviceLinkInvokeSourceDevice, readDeviceLinkModelSelectionOrigin } from '../../desktop/src/main/device-link/invoke-context.ts';
 import { getOfficialAgentNetPeerBase, parseAgentNetUdpPort } from '../../desktop/src/main/device-link/agentNetStunDiscovery.ts';
@@ -29,6 +30,7 @@ import { createHostSessionHandoff } from './agent/session-handoff.ts';
 import { createInputQueue } from './agent/input-queue.mjs';
 import { createHostScheduler } from './agent/scheduler.ts';
 import { createIpcError } from '../../desktop/src/shared/ipc-errors.ts';
+import { createMainI18n } from '../../desktop/src/main/i18n.ts';
 import { bindHostUiText } from './ui-text.ts';
 import { configureUiText } from '../../desktop/src/main/uiText.ts';
 import { setSessionOpeningModelAdmission } from '../../desktop/src/main/localDb/sessionOpening.ts';
@@ -407,9 +409,12 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const notificationDenied = await scheduleCall(clients[0], 'create', {
     ...draft, notify: { desktop: true, feishu: false },
   });
-  assert.equal(notificationDenied.ok, false);
-  assert.equal(notificationDenied.error?.code, 'IPC_ERROR');
-  assert.match(notificationDenied.error?.message ?? '', /UNSUPPORTED_CAPABILITY.*notifications/);
+  const refusalKey = 'logic.errors.scheduleDesktopNotificationUnsupported';
+  const notificationRefusal = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]).t(refusalKey);
+  assert.notEqual(notificationRefusal, refusalKey);
+  assert.deepEqual(notificationDenied, {
+    ok: false, error: { code: 'IPC_ERROR', message: `[INVALID_PARAMS] ${notificationRefusal}` },
+  });
   const scheduleId = scheduleCreated.result.id;
   const scheduleUpdated = await scheduleCall(clients[2], 'update', scheduleId, { name: 'Updated cloud device timer' });
   assert.equal(scheduleUpdated.ok, true, JSON.stringify(scheduleUpdated));
@@ -420,6 +425,39 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       options?.preSend?.();
       return clients[2].invoke(deviceId, { channel, args });
     },
+  });
+  // Regression from #13806 US Host acceptance. Exercise the real Desktop Agent
+  // tool and adapter over the existing Device Link WebSocket/SQLite fixture.
+  // Raw Host CRUD above could not catch a bad MCP default or a misclassified receipt.
+  const desktopSchedulerTools = createSchedulerMcpServer({
+    getScheduler: () => assert.fail('a remote call must not use the local scheduler'),
+    remote: desktopScheduler,
+  }).hostTools;
+  t.after(() => desktopSchedulerTools.close());
+  const { notify: _notify, ...toolDraft } = draft;
+  const createFromDesktopAgent = async input => {
+    const result = await desktopSchedulerTools.call('schedule_create', { ...toolDraft, ...input, device: 'host' });
+    return JSON.parse(result.content[0].text);
+  };
+  await t.test('Desktop Agent defaults can create a one-shot on a cloud device', async () => {
+    const created = await createFromDesktopAgent({
+      name: 'Remote default notifications', recurring: false, manual: false, intervalMs: 600_000,
+    });
+    assert.equal(created.ok, true, JSON.stringify(created));
+    const stored = await scheduleCall(clients[2], 'get', created.data.id);
+    assert.equal(stored.result?.notify.desktop, false);
+    assert.equal(stored.result?.notify.feishu, false);
+    assert.equal(stored.result?.recurring, false);
+    assert.equal((await scheduleCall(clients[2], 'delete', created.data.id)).ok, true);
+  });
+  await t.test('Desktop Agent gets a definite refusal for explicit desktop notifications', async () => {
+    const name = 'Unsupported desktop notification';
+    const refused = await createFromDesktopAgent({ name, notify: { desktop: true, feishu: false } });
+    assert.deepEqual(refused, {
+      ok: false, code: 'INVALID_PARAMS', message: notificationRefusal,
+    });
+    const listed = await scheduleCall(clients[2], 'list');
+    assert.equal(listed.result.some(row => row.name === name), false);
   });
   const modelChoice = { modelAgentKind: 'claude-code', modelAgentDeviceId: '',
     model: 'fixture-model', providerId: 'fixture-provider' };

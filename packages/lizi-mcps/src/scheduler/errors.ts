@@ -54,6 +54,8 @@ export function classifySchedulerError(err: unknown): SchedulerToolError {
   if (/scheduler not started/i.test(message)) {
     return { code: 'SCHEDULER_NOT_READY', message };
   }
+  const invalidParams = /^\[INVALID_PARAMS\]\s+(.+)$/s.exec(message);
+  if (invalidParams) return { code: 'INVALID_PARAMS', message: invalidParams[1] };
   if (/not found/i.test(message)) {
     return { code: 'NOT_FOUND', message };
   }

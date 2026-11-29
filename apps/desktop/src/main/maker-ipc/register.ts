@@ -7601,6 +7601,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       supportsScheduleIntervalNullClear: true,
       // New mobile editors only expose/save pre-run commands when the host can persist them.
       supportsSchedulePreRunHook: true,
+      supportsScheduleDesktopNotification: true,
       // Full scheduled model selection, including bound Harness changes and template overrides.
       supportsScheduleModelSelection: true,
       supportsScheduleAgentDeviceSelection: true,

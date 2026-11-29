@@ -53,6 +53,8 @@ export interface MobileAgentCapabilities {
   supportsScheduleAgentDeviceSelection?: boolean;
   /** Host supports setting or clearing the schedule model on this execution device. */
   supportsScheduleLocalModelSelection?: boolean;
+  /** False on a device without desktop notifications; omitted by older Desktop versions. */
+  supportsScheduleDesktopNotification?: boolean;
   /** host 是否在 set-model 内执行强制模型窗口保护；旧 host 缺省 false。 */
   supportsModelWindowSwitchGuard?: boolean;
   /** Owner Device Link selections can rebuild at dispatch using the host's verified window. */
@@ -197,6 +199,8 @@ export function normalizeMobileAgentCapabilities(value: unknown): MobileAgentCap
     supportsOrcaRemoteWorkerAgentRelocation: value.supportsOrcaRemoteWorkerAgentRelocation === true,
     supportsScheduleAgentDeviceSelection: value.supportsScheduleAgentDeviceSelection === true,
     supportsScheduleLocalModelSelection: value.supportsScheduleLocalModelSelection === true,
+    ...(typeof value.supportsScheduleDesktopNotification === 'boolean'
+      ? { supportsScheduleDesktopNotification: value.supportsScheduleDesktopNotification } : {}),
   };
 }
 

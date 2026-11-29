@@ -448,14 +448,16 @@ describe('desktop scheduler cross-device transport', () => {
     expect(s.invoke.mock.calls[0].slice(0, 2)).toEqual(['mac', 'maker:get-capabilities']);
   });
 
-  it('creates remotely only after the directory-check capability is present', async () => {
+  it('keeps the desktop notification default for peers that predate its capability flag', async () => {
     const s = setup();
     s.invoke
       .mockResolvedValueOnce({ ok: true, result: { supportsRemoteScheduleDirectoryCheck: true } })
       .mockResolvedValueOnce({ ok: true, result: { id: 'created' } });
     const result = await s.remote.invoke('mac', 'create', [{ name: 'radar' }]);
     expect(result).toMatchObject({ ok: true, data: { id: 'created' } });
-    expect(s.invoke.mock.calls[1].slice(0, 2)).toEqual(['mac', 'maker:schedule:create']);
+    expect(s.invoke.mock.calls[1].slice(0, 3)).toEqual([
+      'mac', 'maker:schedule:create', [{ name: 'radar', notify: { desktop: true, feishu: false } }],
+    ]);
   });
 
   it('rejects a malformed list and never sends after the account changes', async () => {

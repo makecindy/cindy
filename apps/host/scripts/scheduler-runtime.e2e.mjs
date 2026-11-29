@@ -241,9 +241,9 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     useWorktree: false, notify: { desktop: false, feishu: false },
   };
   await assert.rejects(invoke('create', { ...input, preRunHook: { command: 'exit 1' } }),
-    { code: 'UNSUPPORTED_CAPABILITY' });
+    { code: 'INVALID_PARAMS' });
   await assert.rejects(invoke('create', { ...input, notify: { desktop: true, feishu: false } }),
-    { code: 'UNSUPPORTED_CAPABILITY' });
+    { code: 'INVALID_PARAMS' });
   await assert.rejects(invoke('create', { ...input, workingDir: path.join(profile, 'missing') }),
     { code: 'INVALID_PARAMS' });
   const timer = await invoke('create', input);
@@ -287,6 +287,14 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
 
   const mcp = createSchedulerMcpServer(hostScheduler.mcp).hostTools;
   try {
+    // A local Agent on the cloud device also uses the target's notification default.
+    const { notify: _notify, ...mcpInput } = input;
+    const created = JSON.parse((await mcp.call('schedule_create', {
+      ...mcpInput, name: 'Default Host Agent timer',
+    })).content[0].text);
+    assert.equal(created.ok, true, JSON.stringify(created));
+    assert.equal((await invoke('get', created.data.id)).notify.desktop, false);
+    await invoke('delete', created.data.id);
     const readModels = async args => JSON.parse((await mcp.call('schedule_list_models', args)).content[0].text);
     const catalog = await readModels({ agent: 'claude-code' });
     assert.equal(catalog.ok, true, JSON.stringify(catalog));

@@ -43,8 +43,11 @@ export interface HostSchedulerPorts extends TaskPorts {
   readyWaitMs?: number;
 }
 
+const unsupportedScheduleMessage = (feature: string) => `This Host does not yet support ${feature} in scheduled tasks.`;
 const unsupported = (feature: string): never =>
-  throwIpcError('UNSUPPORTED_CAPABILITY', `This Host does not yet support ${feature} in scheduled tasks.`);
+  throwIpcError('UNSUPPORTED_CAPABILITY', unsupportedScheduleMessage(feature));
+// Older Desktop has no capability flag, so omission must retain its desktop default.
+const supportsScheduleDesktopNotification = false;
 
 function unsupportedScheduleFeature(schedule: Schedule): string | undefined {
   if (schedule.executionMode === 'script' || schedule.scriptConfig) return 'script execution';
@@ -56,7 +59,8 @@ function unsupportedScheduleFeature(schedule: Schedule): string | undefined {
   if (schedule.preRunHook || schedule.preRunPlugin || schedule.primaryHostKey) return 'pre-run hooks or plugin-owned tasks';
   if (schedule.prTrigger || schedule.webhookTrigger || schedule.source === 'project' || schedule.source === 'bot')
     return 'event triggers or project and teammate automations';
-  if (schedule.notify?.desktop || schedule.notify?.feishu || schedule.notify?.wecomGroup) return 'notifications';
+  if (schedule.notify?.desktop) return 'desktop notifications';
+  if (schedule.notify?.feishu || schedule.notify?.wecomGroup) return 'notifications';
 }
 
 /** The Node composition of the same scheduler, SQLite storage, runner and invoke handlers as Desktop. */
@@ -72,6 +76,12 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
   let isRunQuietFailure = (_runId: string): boolean => false;
   class ProfileHeldBeforeSession extends Error {}
   const i18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
+  const rejectUnsupportedSchedule = (feature: string): never =>
+    // This admission rule runs before a schedule is written. INVALID_PARAMS is a
+    // definite rejection on existing controllers as well as current ones.
+    throwIpcError('INVALID_PARAMS', feature === 'desktop notifications'
+      ? i18n.t('logic.errors.scheduleDesktopNotificationUnsupported')
+      : unsupportedScheduleMessage(feature));
   const { terminalErrorText } = createTurnRetryNotices(createImText(i18n.t, i18n.tCount));
   const assertActive = () => {
     if (stopping) throwIpcError('PRECONDITION_FAILED', 'Host scheduler is not ready');
@@ -195,7 +205,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         if (ports.profileHold()) throw new ProfileHeldBeforeSession();
       } else assertActive();
       const feature = unsupportedScheduleFeature(schedule);
-      if (feature) unsupported(feature);
+      if (feature) rejectUnsupportedSchedule(feature);
     },
     captureFireContext() {
       const assertOwner = captureScheduledOwnerGuard();
@@ -272,7 +282,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     captureRequestGuard: captureScheduledOwnerGuard,
     hookPathDeps: {
       resolveSessionWorkDir: async () => undefined,
-      stabilizeCommand: async () => unsupported('pre-run hooks'),
+      stabilizeCommand: async () => rejectUnsupportedSchedule('pre-run hooks'),
     },
     broadcast: ports.publish,
     warn: message => ports.logger.warn?.(message),
@@ -280,7 +290,8 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
 
   return {
     operations,
-    mcp: { getScheduler, listModels } satisfies Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels'>,
+    mcp: { getScheduler, listModels, supportsScheduleDesktopNotification } satisfies
+      Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification'>,
     resumeInterruptedScheduleRun(sessionId: string, enqueuePrompt: Parameters<typeof host.resumeInterruptedScheduleRun>[1]) {
       if (stopping || !host.getSchedulerIfInitialized()) return null;
       assertActive();
@@ -303,6 +314,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         // Local model resets use the same null and empty-string fields as Desktop.
         // Keep the separate remote-location capability off for Host.
         supportsScheduleLocalModelSelection: ready,
+        supportsScheduleDesktopNotification,
       };
     },
   };
