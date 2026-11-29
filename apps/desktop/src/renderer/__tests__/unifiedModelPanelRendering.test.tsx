@@ -34,6 +34,7 @@ import { BuddyModelPanel } from '@/components/settings/BuddyModelPanel';
 import { BotModelChainEditor } from '@/features/bots/BotModelChainEditor';
 import type { BotModelRoute } from '../../shared/botModelChain';
 import { MODEL_GROUPS_DEFAULTS } from '../../shared/modelGroups';
+import type { PluginEngineEffort } from '../../shared/pluginEngines';
 
 /** 统一面板发起的深度写入带上「面板已串行」标记(见 ModelSelector 的 onEffortChangeLive)。 */
 const FROM_PANEL = { serializedByPanel: true };
@@ -6249,6 +6250,58 @@ describe('统一面板 · 快速配置底栏', () => {
     await act(async () => fireEvent.keyDown(footerSlider(), { key: before > 0 ? 'ArrowLeft' : 'ArrowRight' }));
     expect(effortChange).toHaveBeenLastCalledWith(expect.any(String), FROM_PANEL);
     await waitFor(() => expect(Number(footerSlider().getAttribute('aria-valuenow'))).not.toBe(before));
+  });
+
+  // #13939, unit: ModelSelectorContent must reflect a new pending target effort in the
+  // footer. Existing slider coverage has one source of truth. Repro: running engine on
+  // medium, another engine selected on low, slider to medium, then target row to high.
+  it('shows later changes to the pending plugin engine effort in the footer', async () => {
+    const engines = ['running', 'target'].map((id) => ({
+      key: id,
+      providerId: `acp-plugin:${id}`,
+      ghostId: id,
+      harnessId: id,
+      name: id,
+      availability: { state: 'available' as const },
+      models: [{ id, displayName: id, efforts: ['low', 'medium', 'high'] as PluginEngineEffort[] }],
+      permissionModes: [],
+      defaultPermissionMode: 'ask' as const,
+    }));
+    const onSelect = vi.fn();
+    function PendingPluginPicker() {
+      const [effort, setEffort] = React.useState<PluginEngineEffort>('low');
+      return (
+        <ModelSelectorContent
+          remoteAgent={undefined}
+          modelId="claude-opus-5"
+          effort="medium"
+          onModelChange={vi.fn()}
+          onEffortChange={vi.fn()}
+          quickConfig={{}}
+          pluginEngines={{
+            engines,
+            active: { providerId: engines[1]!.providerId, modelId: 'target', effort },
+            running: { providerId: engines[0]!.providerId, modelId: 'running', effort: 'medium' },
+            onSelect: (selection) => {
+              onSelect(selection);
+              if (selection.effort) setEffort(selection.effort);
+            },
+          }}
+        />
+      );
+    }
+    render(<PendingPluginPicker />);
+    expect(footerSlider().getAttribute('aria-valuenow')).toBe('0');
+    await act(async () => fireEvent.keyDown(footerSlider(), { key: 'ArrowRight' }));
+    expect(onSelect).toHaveBeenCalledWith({ providerId: engines[1]!.providerId, modelId: 'target', effort: 'medium' });
+    expect(footerSlider().getAttribute('aria-valuenow')).toBe('1');
+
+    const targetRow = document.querySelector('[data-plugin-engine-model="acp-plugin:target#target"]');
+    await act(async () => fireEvent.click(targetRow!.querySelector<HTMLElement>('[data-row-customize]')!));
+    const rowSlider = screen.getAllByRole('slider', { hidden: true }).find((slider) => slider !== footerSlider())!;
+    await act(async () => fireEvent.keyDown(rowSlider, { key: 'ArrowRight' }));
+    expect(onSelect).toHaveBeenLastCalledWith({ providerId: engines[1]!.providerId, modelId: 'target', effort: 'high' });
+    expect(footerSlider().getAttribute('aria-valuenow')).toBe('2');
   });
 
   it.each([true, false])('远程控制:左侧写那台电脑的名字,不给「配置模型」(在线=%s)', (online) => {
