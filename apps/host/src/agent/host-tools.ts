@@ -1,5 +1,5 @@
 import { holdError, holdRefusal, type ProfileHold } from './profile-hold.js';
-import { createLiziMcpProviders, type ToolCallAuthorizer } from '@cindy/mcps';
+import { createLiziMcpProviders, type ToolCallAuthorizer, type OrcaMcpDeps } from '@cindy/mcps';
 import type { Session } from '@cindy/maker-core';
 import type { DataOwnerPushStamp } from '../../../desktop/src/shared/dataOwnerPush.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
@@ -47,6 +47,7 @@ interface Options {
   files?: () => GhostFsSlot;
   storage?: () => HostStorageService;
   invokeRemote?: ChatHistoryReaderDeps['invokeRemote'];
+  orca?: OrcaMcpDeps;
   taskActions?: Omit<Parameters<typeof createDesktopTaskActionAuthorizer>[0], 'getSession' | 'confirm'>;
   t(key: string): string;
 }
@@ -169,6 +170,7 @@ export function createHostToolService(options: Options) {
   // Agent providers remain unchanged; plugins fail before setup.
   const supportsPluginServer = (server: string) => server !== 'cindy_computer';
   const providers = createLiziMcpProviders({
+    ...(options.orca ? { orca: { ...options.orca, authorizeCall } } : {}),
     xdtHelper: { authorizeCall, ...projectTools,
       hostServices: createHostServiceToolExecutor(services, { pluginCall: getPluginHostToolCaller, getGhost: options.getGhost, supportsPluginServer }),
       // The product help the desktop gives get_capabilities({ scope: 'help' }) (mcp-providers.ts productHelpDocs).

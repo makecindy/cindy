@@ -430,7 +430,7 @@ import {
   hydrateSessionProvider,
 } from './session-provider-store.js';
 import { CodexCredentialModeSwitchBusyError, prepareLocalCodexCredentialModeSwitch } from './codex-credential-switch.js';
-import { createDesktopOrcaTeamStoreAdapter } from './orcaTeamStoreAdapter.js';
+import { createOrcaTeamStoreAdapter } from './orcaTeamStoreAdapter.js';
 import { broadcastOrcaWorkerChanged } from './orcaWorkerBroadcast.js';
 import {
   getDesktopClaudeReadOnlyAllowedTools,
@@ -1248,7 +1248,7 @@ export function getMaker(): Maker {
         }
       },
     });
-    const orcaTeamStoreAdapter = createDesktopOrcaTeamStoreAdapter({
+    const orcaTeamStoreAdapter = createOrcaTeamStoreAdapter({
       getWorkerLink,
       updateWorkerStatus,
       markKnownOrcaWorkerSession,

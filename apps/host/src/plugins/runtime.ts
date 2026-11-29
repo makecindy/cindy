@@ -362,6 +362,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     privateFiles: id => root('ghost-fs', id),
     removeHandoff: (id, check) => handoff.removeInstance(id, check),
     removeEngineAccounts: (id, check) => forgetPluginEngineAccountsOfPlugin(id, check),
+    warn: (message, details) => log.warn(message, details),
   });
   const notify = new GhostNotifySlot({ getGhost, broadcast: payload => publish('ghosts:notify', payload), log });
   const pipe = createGhostExecutionPipe({ dispatcher: () => dispatcher,
@@ -767,10 +768,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       try {
         await authorization.cleanupSourceReferences(part, check);
         check();
-        if (context.cleanupPrivateState) {
-          await cleanupUninstalledData(part, check);
-          return;
-        }
+        if (context.cleanupPrivateState) return await cleanupUninstalledData(part, check);
         // Older journals had no explicit request to clear the user's data.
         removeGhostKvBestEffort(harnesses, part, log);
         await forgetPluginEngineAccountsOfPlugin(part, check).catch(error =>
