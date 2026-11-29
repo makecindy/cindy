@@ -39,6 +39,7 @@ import type { AgentMeta } from "../../../desktop/src/renderer/lib/ccAgent.types.
 export function createHostEventPersistence(deps: {
   getOwner?: () => CurrentDbClientSnapshot | null;
   isCurrent: () => boolean;
+  getOrcaTeam?: () => import("../../../desktop/src/main/maker-ipc/orcaTeamService.js").OrcaTeamService | undefined;
   persistMessage: MessagePersistencePorts["createDbMessage"];
   publish: (event: unknown) => void;
   onPersistenceError: (error: unknown) => void;
@@ -265,7 +266,7 @@ export function createHostEventPersistence(deps: {
       return persistSessionStreamEventCore(
         {
           persistence,
-          orcaTeamServiceForEvents: null,
+          orcaTeamServiceForEvents: deps.getOrcaTeam?.() ?? null,
           log,
           broadcastSubagentRunsChanged: (payload) =>
             publish({ type: "subagent_runs_changed", ...payload }),

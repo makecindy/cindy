@@ -25,7 +25,9 @@ function fixture() {
     enabled: true,
     approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000001' },
   }));
-  const deps: RemotePluginManagementDeps = {
+  const deps: RemotePluginManagementDeps & {
+    market: NonNullable<RemotePluginManagementDeps['market']>;
+  } = {
     list: () => ghosts,
     capture: (peer) => {
       const start = owner,
@@ -448,7 +450,7 @@ describe('remote plugin management receipt boundaries', () => {
       { ...entry, ...(controller === 'phone-a'
         ? { installedOperationId: 'op-0000000000000001', installedOperationAttribution: 'self' as const } : {}) })));
     f.deps.market.installedOperations =
-      installedOperations as unknown as NonNullable<RemotePluginManagementDeps['market']['installedOperations']>;
+      installedOperations as unknown as NonNullable<NonNullable<RemotePluginManagementDeps['market']>['installedOperations']>;
     expect(await f.invoke('market-detail', { pluginId: 'plugin-weather' }, 'phone-a'))
       .toMatchObject({ installedOperationId: 'op-0000000000000001' });
     expect(installedOperations.mock.calls.at(-1)?.[1]).toBe('phone-a');
@@ -482,7 +484,7 @@ describe('remote plugin management receipt boundaries', () => {
     const f = fixture();
     f.deps.market.detail = vi.fn(async () => ({ pluginId: 'plugin-weather', ...fromService }) as never);
     f.deps.market.installedOperations = (async (items: readonly PluginMarketItem[]) => [...items]) as unknown as
-      NonNullable<RemotePluginManagementDeps['market']['installedOperations']>;
+      NonNullable<NonNullable<RemotePluginManagementDeps['market']>['installedOperations']>;
     expect(await f.invoke('market-detail', { pluginId: 'plugin-weather' }, 'phone-a'))
       .toEqual({ pluginId: 'plugin-weather', ...expected });
     // Without the service projection an installed item is still explicitly unattributed, never silent.

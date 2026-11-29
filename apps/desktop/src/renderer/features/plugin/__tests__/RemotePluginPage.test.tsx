@@ -394,6 +394,8 @@ describe('selected plugin host', () => {
     clock.mockReturnValue(41_000);
     fail = true;
     const mounted = render(view(false));
+    expect(screen.getByRole('tab', { name: /^settings.ghosts.page.installedSection/ }).getAttribute('aria-selected')).toBe('true');
+    fireEvent.click(screen.getByRole('tab', { name: /^settings.ghosts.page.marketSection/ }));
     await act(async () => {});
     expect(recommendations).toHaveBeenCalledTimes(1);
     expect(screen.getByText('Recommendation 0')).toBeTruthy();
@@ -439,6 +441,7 @@ describe('selected plugin host', () => {
     clock.mockReturnValue(131_000);
     vi.useFakeTimers();
     const mounted = render(view(false));
+    fireEvent.click(screen.getByRole('tab', { name: /^settings.ghosts.page.marketSection/ }));
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     expect(catalog).not.toHaveBeenCalled();
     name = 'Fresh remote market';
@@ -883,6 +886,26 @@ describe('selected plugin host', () => {
     const { unmount } = render(options.content);
     expect(screen.getByText('settings.ghosts.installConsent.originSourceChanged')).toBeTruthy();
     unmount();
+  });
+  // These Host receipts used to show the generic remote failure after file delivery.
+  it.each([
+    ['GHOST_REINSTALL_CLEANUP_PENDING', 'reinstallCleanupPending'],
+    ['GHOST_REINSTALL_STARTUP_CLEANUP_PENDING', 'reinstallStartupCleanupPending'],
+  ])('shows %s on the existing file install entry', async (errorCode, key) => {
+    const normal = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (device, channel, args) =>
+      args[0]?.actionId === 'management:begin'
+        ? { effects: [], result: { operationId: args[0].input.operationId, phase: 'failed', errorCode } }
+        : normal(device, channel, args),
+    );
+    Object.assign(window.electronAPI.deviceLink, {
+      pickPluginPackage: vi.fn(async () => ({ attachment: 'sandbox-transferred-package' })),
+    });
+    render(<RemotePluginPage device={{ deviceId: 'computer-b', name: 'B' }} online />);
+    await screen.findByText('computer-b');
+    fireEvent.keyDown(screen.getByRole('button', { name: 'settings.ghosts.page.addPluginAria' }), { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'settings.ghosts.install' }));
+    await waitFor(() => expect(notices.error).toHaveBeenCalledWith(`settings.ghosts.errors.${key}`));
   });
   it('keeps add-plugin disabled while offline', async () => {
     render(<RemotePluginPage device={{ deviceId: 'computer-b', name: 'B' }} online={false} />);

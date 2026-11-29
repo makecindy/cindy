@@ -2,7 +2,7 @@ import { pluginSourceWarningKey } from '@cindy/maker-shared/mcp-apps';
 import { getPluginToolUi } from '@cindy/plugin-protocol';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { mergePluginSnapshot, pluginCatalogMemory, pluginCatalogPartitionKey, pluginInstalledGrid, usePluginCatalogState } from './lib/pluginCatalogMemory';
+import { mergePluginSnapshot, usePluginCatalogMemory, pluginCatalogPartitionKey, pluginInstalledGrid, usePluginCatalogState } from './lib/pluginCatalogMemory';
 import { samePluginValue, PLUGIN_CATALOG_REFRESH_MS } from './lib/pluginBrowserCache';
 import { selectPluginRecommendationBatch } from './lib/PluginRecommendationSlots';
 import { usePluginMarketForegroundRefresh } from './lib/usePluginMarketForegroundRefresh';
@@ -20,6 +20,7 @@ import {
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { extractIpcError } from '@/utils/ipcError';
 import { toast } from '@/lib/toast';
+import { ghostReinstallCleanupErrorKey } from '@/cindy-brain/installErrorKey';
 import {
   GHOST_INSTALL_CONSENT_TEXT_CLASS,
   GhostInstallConsentContent,
@@ -94,7 +95,7 @@ export function RemotePluginCatalogSource({
   const { t, i18n } = useTranslation();
   const { confirm } = useConfirmDialog();
   const catalogOwnerKey = pluginCatalogPartitionKey(JSON.stringify([device.deviceId, getDataOwnerGeneration()]), i18n.language);
-  const catalogMemory = pluginCatalogMemory(catalogOwnerKey, device.deviceId);
+  const catalogMemory = usePluginCatalogMemory(catalogOwnerKey, device.deviceId);
   const [snapshot, setSnapshot] = usePluginCatalogState(catalogMemory, 'remoteSnapshot');
   const [project, setProject] = useState<PluginManagementProject | null>(null);
   const projectRef = useRef(project);
@@ -125,6 +126,7 @@ export function RemotePluginCatalogSource({
   const secondaryTabs = useRef<HTMLDivElement>(null);
   const installedGridCache = pluginInstalledGrid(catalogMemory, query);
   const [originFilter, setOriginFilter] = usePluginCatalogState(catalogMemory, 'originFilter');
+  const [searchScope, setSearchScope] = usePluginCatalogState(catalogMemory, 'searchScope');
   const [status, setStatus] = useState<
     'readFailed' | 'unknown' | 'changed' | 'actionFailed' | null
   >(null);
@@ -371,7 +373,8 @@ export function RemotePluginCatalogSource({
         installingRecommendation.current = null;
         operation.current = null;
         setStatus(null);
-        const message = t('settings.ghosts.remote.' + (
+        const recovery = next.phase === 'failed' ? ghostReinstallCleanupErrorKey(next.errorCode) : undefined;
+        const message = t(recovery ?? 'settings.ghosts.remote.' + (
           next.phase === 'succeeded' ? 'success' : next.phase === 'cancelled' ? 'cancelled' :
           next.errorCode === 'GHOST_ASLEEP' ? 'enableBeforeConfigure' : next.errorCode === 'NOT_FOUND' ? 'changed' : 'actionFailed'
         ));
@@ -983,6 +986,8 @@ export function RemotePluginCatalogSource({
         onSelectCatalogTab,
         query,
         onQueryChange: setQuery,
+        searchScope,
+        onSearchScope: setSearchScope,
         scrollRef: catalogScroller,
         onScroll: onListScroll,
         tabsRef: secondaryTabs,

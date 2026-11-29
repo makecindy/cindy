@@ -227,7 +227,7 @@ export function gunzipBase64Worklet(base64: string, maxChars: number): GunzipWor
       chars += 1;
       if (chars > maxChars) throw new RangeError(LIMIT);
       units.push(unit);
-      if (units.length >= 8192) {
+      if (units.length >= 2048) {
         parts.push(String.fromCharCode.apply(null, units));
         units = [];
       }
