@@ -36,7 +36,7 @@ function main() {
   const tsconfig = process.argv[2];
   if (!tsconfig) {
     console.error('用法：node scripts/typecheck-shard.mjs <tsconfig 文件>');
-    process.exit(2);
+    return 2;
   }
   const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const tsc = createRequire(import.meta.url).resolve('typescript/bin/tsc');
@@ -68,11 +68,12 @@ function main() {
   }
   if (run.signal) {
     console.error(`[typecheck-shard] ${tsconfig}: tsc 被信号 ${run.signal} 终止（OOM 时为 SIGABRT）`);
-    process.exit(1);
+    return 1;
   }
-  process.exit(run.status ?? 1);
+  return run.status ?? 1;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main();
+  // 等待 stdout 和 stderr 写完，避免管道中的诊断或堆用量报告被截断。
+  process.exitCode = main();
 }
