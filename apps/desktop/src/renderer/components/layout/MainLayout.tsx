@@ -143,9 +143,9 @@ import { FloatingUpdateBanner } from '@/components/sidebar/UpdateBanner';
 import { checkForUpdateWithToast } from '@/lib/checkForUpdateWithToast';
 import { createLogger } from '@/lib/logger';
 import { subscribeWorkLouderCodexAction } from '@/lib/workLouderCodexActions';
-import { botOpenRoute, canBindBotConversation } from '@/features/bots/botNavigation';
-import { withoutShadowedBots } from '@/features/bots/companionCloudPresentation';
+import { resolveHardwareBotNavigationTarget } from '@/features/bots/botNavigation';
 import { getCompanionCloudSnapshot } from '@/features/bots/companionCloudStore';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { cleanupLegacyGlobalKeys } from '@/lib/sessionLayoutPrefs';
 import {
   onRequestRightSidebarVisibility,
@@ -1595,14 +1595,16 @@ export function MainLayout() {
         void ensureBotProfilesLoaded().then(() => {
           if (press !== latestBotPress || !isDataOwnerGenerationCurrent(owner)
             || isAppInteractionLocked() || currentPathRef.current !== previousPath) return;
-          const bot = withoutShadowedBots(getBotProfiles(), getCompanionCloudSnapshot())
-            .find((profile) => profile.id === action.botId && canBindBotConversation(profile));
-          if (!bot) {
+          const target = resolveHardwareBotNavigationTarget(action, {
+            localBots: getBotProfiles(),
+            cloud: getCompanionCloudSnapshot(),
+            revokedDeviceIds: revokedDevicesStore.getSnapshot(),
+          });
+          if (!target) {
             toast.error(t('settings.shortcuts.workLouderCodex.actions.botUnavailable'));
             return;
           }
-          const { to, state } = botOpenRoute(bot);
-          if (currentPathRef.current !== to) navigate(to, { state });
+          if (currentPathRef.current !== target.to) navigate(target.to, { state: target.state });
         }).catch((error) => applicationMenuLog.warn('Work Louder companion navigation failed', error));
         return true;
       }

@@ -43,7 +43,7 @@ export type InputDeviceCommandId = (typeof INPUT_DEVICE_COMMAND_IDS)[number];
 export type InputDeviceAction =
   | { type: 'command'; commandId: InputDeviceCommandId }
   | { type: 'task'; sessionId: string }
-  | { type: 'bot'; botId: string }
+  | { type: 'bot'; botId: string; deviceId?: string }
   | { type: 'skill'; skillId: string; name: string }
   | { type: 'composer-text'; text: string }
   | { type: 'external-url'; url: string };

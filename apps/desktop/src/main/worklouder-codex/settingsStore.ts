@@ -87,7 +87,11 @@ function normalizeAction(raw: unknown): WorkLouderCodexAction | null {
     return { type: 'task', sessionId: value.sessionId };
   }
   if (value.type === 'bot' && isBoundedString(value.botId, 512)) {
-    return { type: 'bot', botId: value.botId };
+    if (value.deviceId === undefined) return { type: 'bot', botId: value.botId };
+    if (isBoundedString(value.deviceId, 256)) {
+      return { type: 'bot', botId: value.botId, deviceId: value.deviceId };
+    }
+    return null;
   }
   if (value.type === 'keycap' && isWorkLouderCodexKeycapId(value.keycapId)) {
     return { type: 'keycap', keycapId: value.keycapId };

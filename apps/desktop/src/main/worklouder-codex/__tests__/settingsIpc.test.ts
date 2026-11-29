@@ -169,15 +169,21 @@ describe('Work Louder Codex settings IPC business body', () => {
     });
   });
 
-  // Unit, trusted settings IPC. Existing action cases do not cover stable companion IDs.
-  // A bot action carrying just its ID must be saved, and cannot carry a route or session ID.
+  // Unit, trusted settings IPC. Verifies local and remote (deviceId) bot actions validate
+  // cleanly while empty/overlong IDs or unexpected fields like sessionId are rejected.
   it('validates companion assignments before writing device settings', () => {
     const { ipc, writeSettings } = makeIpc();
-    const action = { type: 'bot', botId: 'bot_stable' } as const;
-    const customAgentKeys = [action, null, null, null, null, null];
+    const localAction = { type: 'bot', botId: 'bot_stable' } as const;
+    const remoteAction = { type: 'bot', botId: 'cindy-default', deviceId: 'mac-studio' } as const;
+    const customAgentKeys = [localAction, remoteAction, null, null, null, null];
     ipc.set(EVENT, 'codex-micro', { customAgentKeys });
     expect(writeSettings).toHaveBeenCalledWith('codex-micro', { customAgentKeys });
-    for (const invalid of [{ ...action, botId: '' }, { ...action, sessionId: 'unsafe' }]) {
+    for (const invalid of [
+      { ...localAction, botId: '' },
+      { ...localAction, deviceId: '' },
+      { ...localAction, deviceId: 'x'.repeat(257) },
+      { ...localAction, sessionId: 'unsafe' },
+    ]) {
       expect(() => ipc.set(EVENT, 'codex-micro', {
         customAgentKeys: [invalid, ...customAgentKeys.slice(1)],
       })).toThrow();
