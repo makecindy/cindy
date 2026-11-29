@@ -18,7 +18,9 @@ import {
 import { runClaudeSetupToken, type SpawnSetupTokenTerminal } from './claude-setup-token.js';
 import {
   isClaudeCliLoginStatusFresh,
+  isSameClaudeCliLoginStatus,
   peekClaudeCliLoginStatus,
+  peekClaudeCliLoginStatusRevision,
   publishClaudeCliLoginStatus,
   resetClaudeCliLoginStatusForTest,
   setClaudeCliLoginStatusListenerErrorHandler,
@@ -188,10 +190,10 @@ let statusInflight: Promise<ClaudeCliLoginStatus> | null = null;
 let lastStatusFailureAt: number | null = null;
 // Each official CLI profile owns its status and in-flight read. Never publish a
 // secondary account as the default CLI login used by discovery.
-const profileStatuses = new Map<string, { value?: ClaudeCliLoginStatus; at: number; flight?: Promise<ClaudeCliLoginStatus> }>();
+const profileStatuses = new Map<string, { value?: ClaudeCliLoginStatus; at: number; revision: number; flight?: Promise<ClaudeCliLoginStatus> }>();
 
 function readProfileStatus(configDir: string, force = false): Promise<ClaudeCliLoginStatus> {
-  const entry = profileStatuses.get(configDir) ?? { at: 0 };
+  const entry = profileStatuses.get(configDir) ?? { at: 0, revision: 0 };
   profileStatuses.set(configDir, entry);
   if (entry.flight) return force
     ? entry.flight.catch(() => {}).then(() => readProfileStatus(configDir, true))
@@ -206,6 +208,7 @@ function readProfileStatus(configDir: string, force = false): Promise<ClaudeCliL
       ...(oauthTokenFile ? { oauthTokenFile } : {}),
     });
     if (!status) throw new Error('claude auth status unavailable');
+    if (!isSameClaudeCliLoginStatus(entry.value ?? null, status)) entry.revision += 1;
     entry.value = status;
     entry.at = Date.now();
     return status;
@@ -313,6 +316,7 @@ const PLAN_USAGE_REQUEST_ID = 'cindy-plan-usage';
 
 interface PlanUsageSlot {
   inflight?: {
+    loginRevision: number;
     settingSources: string;
     viaStoredLogin: boolean;
     promise: Promise<ClaudeCliPlanUsage | null>;
@@ -330,6 +334,27 @@ function planUsageKey(configDir?: string): string {
   const normalize = (p: string) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
   const resolved = normalize(configDir);
   return resolved === normalize(path.join(homedir(), '.claude')) ? '' : resolved;
+}
+
+function currentPlanUsageLoginContext(configDir?: string): {
+  key: string;
+  status: ClaudeCliLoginStatus | null;
+  loginRevision: number;
+} {
+  const key = planUsageKey(configDir);
+  if (!key) {
+    return {
+      key,
+      status: peekClaudeCliLoginStatus(),
+      loginRevision: peekClaudeCliLoginStatusRevision(),
+    };
+  }
+  const entry = (configDir ? profileStatuses.get(configDir) : undefined) ?? profileStatuses.get(key);
+  return {
+    key,
+    status: entry?.value ?? null,
+    loginRevision: entry?.revision ?? 0,
+  };
 }
 
 function runPlanUsageSubprocess(options: {
@@ -480,14 +505,15 @@ function runPlanUsageSubprocess(options: {
 async function readClaudeCliPlanUsage(configDir?: string): Promise<ClaudeCliPlanUsage | null> {
   const binary = cliBinaryPath();
   if (!binary) throw new Error('claude cli unavailable');
-  const status = configDir ? profileStatuses.get(configDir)?.value : peekClaudeCliLoginStatus();
+  const { key, status, loginRevision } = currentPlanUsageLoginContext(configDir);
   if (status?.longLivedToken && status.storedLogin === false) throw new Error('claude stored login unavailable');
   const viaStoredLogin = !!status?.longLivedToken;
   const settingSources = status?.longLivedToken === 'settings' ? '' : 'user';
-  const key = planUsageKey(configDir);
+  const effectiveConfigDir = key ? configDir : undefined;
   const existing = planUsageSlots.get(key);
   if (
     existing?.inflight &&
+    existing.inflight.loginRevision === loginRevision &&
     existing.inflight.settingSources === settingSources &&
     existing.inflight.viaStoredLogin === viaStoredLogin
   ) {
@@ -536,7 +562,13 @@ async function readClaudeCliPlanUsage(configDir?: string): Promise<ClaudeCliPlan
       }
       const currentBinary = cliBinaryPath();
       if (!currentBinary) throw new Error('claude cli unavailable');
-      const env = await cliEnv({ network: true, configDir });
+      const latestLogin = currentPlanUsageLoginContext(configDir);
+      if (latestLogin.status?.longLivedToken && latestLogin.status.storedLogin === false) {
+        throw new Error('claude stored login unavailable');
+      }
+      const effectiveViaStoredLogin = !!latestLogin.status?.longLivedToken;
+      const effectiveSettingSources = latestLogin.status?.longLivedToken === 'settings' ? '' : 'user';
+      const env = await cliEnv({ network: true, configDir: effectiveConfigDir });
       if (generation !== planUsageGeneration) {
         clearInflight();
         markExited();
@@ -546,8 +578,8 @@ async function readClaudeCliPlanUsage(configDir?: string): Promise<ClaudeCliPlan
       return await runPlanUsageSubprocess({
         binary: currentBinary,
         env,
-        settingSources,
-        viaStoredLogin,
+        settingSources: effectiveSettingSources,
+        viaStoredLogin: effectiveViaStoredLogin,
         onSettled: clearInflight,
         onExited: markExited,
       });
@@ -558,7 +590,7 @@ async function readClaudeCliPlanUsage(configDir?: string): Promise<ClaudeCliPlan
     }
   })();
 
-  inflightEntry = { settingSources, viaStoredLogin, promise: run };
+  inflightEntry = { loginRevision, settingSources, viaStoredLogin, promise: run };
   slot.inflight = inflightEntry;
   return run;
 }

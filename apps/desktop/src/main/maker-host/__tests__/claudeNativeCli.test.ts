@@ -68,6 +68,7 @@ import {
   resetClaudeNativeCliForTest,
   runClaudeCliLogin,
 } from '../claude-native-cli.desktop.js';
+import { publishClaudeCliLoginStatus } from '../claude-native-cli-status.js';
 
 type FakeChild = EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill: ReturnType<typeof vi.fn> };
 
@@ -597,6 +598,91 @@ describe('readClaudeCliPlanUsage', () => {
     await expect(callAfter).resolves.toEqual({ rateLimits: RATE_LIMITS });
     expect(h.spawn).toHaveBeenCalledTimes(3);
     second.emit('close', 0);
+  });
+
+  it.each([
+    ['默认账号', undefined],
+    ['独立配置目录', '/profiles/p1'],
+  ])('%s在额度查询未返回前换号，新账号等待旧进程退出且不复用旧账号额度', async (_label, configDir) => {
+    const rateLimitsA = { limits: [{ kind: 'session', percent: 12, resets_at: '2026-09-26T04:00:00Z' }] };
+    const rateLimitsB = { limits: [{ kind: 'session', percent: 87, resets_at: '2026-09-26T08:00:00Z' }] };
+    // 先把登录态确立为账号 A。
+    h.spawn.mockReturnValueOnce(fakeChild({
+      stdout: JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty', email: 'a@example.com', subscriptionType: 'max' }),
+    }));
+    await refreshClaudeCliLoginStatus({ force: true, ...(configDir ? { configDir } : {}) });
+
+    let releaseA!: () => void;
+    const childA = fakeSdkChild(() => null, false);
+    childA.stdin.write = vi.fn((line: string) => {
+      const message = JSON.parse(line) as { request_id: string; request: { subtype: string } };
+      if (message.request.subtype === 'get_usage') {
+        releaseA = () => childA.stdout.emit('data', Buffer.from(`${JSON.stringify({
+          type: 'control_response',
+          response: { subtype: 'success', request_id: message.request_id, response: { rate_limits: rateLimitsA } },
+        })}\n`));
+      }
+      return true;
+    });
+    const childB = fakeSdkChild((id) => ({
+      type: 'control_response',
+      response: { subtype: 'success', request_id: id, response: { rate_limits: rateLimitsB } },
+    }), false);
+    h.spawn.mockReturnValueOnce(childA);
+
+    const readA = readClaudeCliPlanUsage(configDir);
+    await vi.waitFor(() => expect(releaseA).toBeTypeOf('function'));
+
+    // A 的查询仍在途中时切换到账号 B 并刷新登录态。
+    h.spawn.mockReturnValueOnce(fakeChild({
+      stdout: JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty', email: 'b@example.com', subscriptionType: 'max' }),
+    }));
+    await refreshClaudeCliLoginStatus({ force: true, ...(configDir ? { configDir } : {}) });
+
+    h.spawn.mockReturnValueOnce(childB);
+    const spawnCountBeforeB = h.spawn.mock.calls.length;
+    // B 发起两次并发读取（默认账号同时覆盖 undefined 与显式 ~/.claude）：不得复用 A 的在途请求，
+    // 且 B 自己应合并为同一进程并在 A 退出后拉起。
+    const readB1 = readClaudeCliPlanUsage(configDir);
+    const readB2 = readClaudeCliPlanUsage(configDir ?? path.join(homedir(), '.claude'));
+
+    releaseA();
+    await expect(readA).resolves.toEqual({ rateLimits: rateLimitsA });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(h.spawn).toHaveBeenCalledTimes(spawnCountBeforeB);
+
+    childA.emit('close', 0);
+    await expect(Promise.all([readB1, readB2])).resolves.toEqual([
+      { rateLimits: rateLimitsB },
+      { rateLimits: rateLimitsB },
+    ]);
+    expect(h.spawn).toHaveBeenCalledTimes(spawnCountBeforeB + 1);
+    childB.emit('close', 0);
+  });
+
+  it('排队等待上一进程退出期间普通登录失效时，唤醒后拒绝且不拉起新进程', async () => {
+    const first = fakeSdkChild((id) => ({
+      type: 'control_response',
+      response: { subtype: 'success', request_id: id, response: { rate_limits: RATE_LIMITS } },
+    }), false);
+    h.spawn.mockReturnValueOnce(first);
+    await expect(readClaudeCliPlanUsage()).resolves.toEqual({ rateLimits: RATE_LIMITS });
+
+    const queued = readClaudeCliPlanUsage();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    // 等待 first 收尾期间，登录态变为「长期令牌但普通登录已失效」。
+    publishClaudeCliLoginStatus({
+      loggedIn: true,
+      email: 'a@example.com',
+      longLivedToken: 'settings',
+      storedLogin: false,
+    });
+    const spawnCountBeforeClose = h.spawn.mock.calls.length;
+
+    first.emit('close', 0);
+    await expect(queued).rejects.toThrow('stored login unavailable');
+    expect(h.spawn).toHaveBeenCalledTimes(spawnCountBeforeClose);
   });
 
   it('账号没有套餐余量 → null;控制请求报错 / CLI 提前退出 → 抛错', async () => {
