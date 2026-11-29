@@ -780,8 +780,11 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
       });
       await harness.storage.insertRun({
         id: 'healthy-skip', scheduleId, status: 'skipped', firedAt: 34,
-        preRunHookResult: { checkSucceeded: true, decision: 'skip', status: 'passed',
-          exitCode: 0, durationMs: 1, stdout: '', stderr: '' },
+        preRunHookResult: {
+          checkSucceeded: true, decision: 'skip', status: 'skipped', exitCode: 2,
+          durationMs: 1, stdout: 'CINDY_PRECHECK_OK', stderr: '',
+          stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false,
+        },
       });
       expect((await harness.storage.listSidebarIndexRuns()).map((run) => run.runId))
         .toEqual(['latest-failure']);
