@@ -26,6 +26,7 @@ export interface TaskDigestSessionFacts {
   title: string;
   status: string;
   route: TaskDigestCurrentRoute | null;
+  runtimeGeneration?: number | null;
   lastRouteChange?: TaskDigestRouteChange | null;
   /** 共享给访客的任务(来源 shared):摘要不带对话原文与宿主来源细节。 */
   shared?: boolean;
@@ -88,6 +89,7 @@ export interface TaskDigestDeps {
     readActivity(deviceId: string, sessionId: string): Promise<TaskDigestActivity | null>;
     readLastExchange(deviceId: string, sessionId: string): Promise<TaskDigestExchange>;
     readError?(deviceId: string, sessionId: string, activity: TaskDigestActivity | null, facts: TaskDigestSessionFacts): Promise<string | null>;
+    readQueueState?(deviceId: string, sessionId: string): Promise<{ queuedCount: number | null; queuePaused?: boolean }>;
     prStatus(deviceId: string, sessionId: string): Promise<string | null>;
   };
 }
@@ -215,11 +217,15 @@ export function createTaskDigestReader(deps: TaskDigestDeps) {
         };
       }
       if (!facts || facts.status === 'deleted') return { ok: false, errorCode: 'NOT_FOUND', message: '那台电脑上没有这件任务' };
-      const [activity, exchange, prStatus, deviceName] = await Promise.all([
+      const [activity, exchange, prStatus, deviceName, queueState] = await Promise.all([
         settle(() => remote.readActivity(deviceId, sessionId), null),
         settle(() => remote.readLastExchange(deviceId, sessionId), { lastUserAsk: null, lastAssistantLine: null }),
         settle(() => remote.prStatus(deviceId, sessionId), null),
         settle(() => remote.deviceName(deviceId), null),
+        settle(
+          () => remote.readQueueState?.(deviceId, sessionId) ?? Promise.resolve({ queuedCount: null }),
+          { queuedCount: null },
+        ),
       ]);
       const phase = watched?.phase ?? fallbackDigestPhase(activity);
       const error = !facts.shared && (phase === 'errored' || (activity?.phase === 'idle' && !watched))
@@ -246,10 +252,11 @@ export function createTaskDigestReader(deps: TaskDigestDeps) {
           exchange, prStatus, error,
           local: false,
           device: watched?.deviceName ?? deviceName ?? deviceId,
-          queuedCount: null,
-          // 跨电脑换模型没有 expected_generation,set_session_runtime 只支持本机:不给建议。
+          queuedCount: queueState.queuedCount,
+          queuePaused: facts.shared ? undefined : queueState.queuePaused,
+          // 跨电脑没有目标电脑的模型目录窗口校验，不给自动推荐候选链。
           suggestedRoute: null,
-          runtimeGeneration: null,
+          runtimeGeneration: activity?.runtimeGeneration ?? facts.runtimeGeneration ?? null,
         }),
       };
     }
@@ -451,6 +458,7 @@ export function sessionFactsFromRow(row: unknown): TaskDigestSessionFacts | null
     ...(Number.isFinite(clearedAt) ? { clearedAt } : {}),
     ...(typeof record.activeTurnStartedAt === 'number' && Number.isFinite(record.activeTurnStartedAt) ? { startedAtMs: record.activeTurnStartedAt } : {}),
     ...(typeof record.lastTurnEndedAt === 'number' && Number.isFinite(record.lastTurnEndedAt) ? { endedAtMs: record.lastTurnEndedAt } : {}),
+    ...(typeof record.runtimeGeneration === 'number' && Number.isFinite(record.runtimeGeneration) ? { runtimeGeneration: record.runtimeGeneration } : {}),
     ...(shared ? { shared: true } : {}),
     ...(lastRouteChange ? { lastRouteChange } : {}),
     route: harness && model

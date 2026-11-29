@@ -248,10 +248,17 @@ it('exposes read-only subscription usage to the common validated tool registry',
     expect(parsePayload(await server.hostTools.call('get_subscription_usage', { providerId: 'anthropic' })))
       .toMatchObject({ ok: true, accounts: [{ accountId: 'second' }] });
     expect(read.mock.calls[0]).toEqual([expect.objectContaining({ hostCaller }), 'anthropic']);
+    expect(parsePayload(await server.hostTools.call('get_subscription_usage', { providerId: 'anthropic', device: 'studio-1' })))
+      .toMatchObject({ ok: true, accounts: [{ accountId: 'second' }] });
+    expect(read.mock.calls[1]).toEqual([expect.objectContaining({ hostCaller }), 'anthropic', 'studio-1']);
     for (const key of ['ownerId', 'accountPath', 'refresh', 'deviceId', 'sessionId']) {
       expect(parsePayload(await server.hostTools.call('get_subscription_usage', { [key]: 'other' }))).toMatchObject({ errorCode: 'INVALID_ARGS' });
     }
-    expect(read).toHaveBeenCalledOnce();
+    expect(parsePayload(await server.hostTools.call('get_subscription_usage', { device: 'bad/device' }))).toMatchObject({ errorCode: 'INVALID_ARGS' });
+    expect(read).toHaveBeenCalledTimes(2);
+    read.mockRejectedValueOnce(new Error('[REMOTE_UNSUPPORTED] old computer'));
+    expect(parsePayload(await server.hostTools.call('get_subscription_usage', { device: 'old-mac' })))
+      .toMatchObject({ ok: false, errorCode: 'REMOTE_UNSUPPORTED' });
     read.mockRejectedValueOnce(new Error('secret host path'));
     const failed = await server.hostTools.call('get_subscription_usage', {});
     expect(parsePayload(failed)).toMatchObject({ errorCode: 'SUBSCRIPTION_USAGE_UNAVAILABLE' });
