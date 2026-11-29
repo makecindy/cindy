@@ -15449,7 +15449,8 @@
         "providerGroupLabel": "{{provider}} · {{group}}",
         "providerGroupRunningOn": "S'exécute sur {{device}}",
         "providerGroupRunningHere": "S'exécute sur cet ordinateur",
-        "providerGroupUnassigned": "Le groupe d'ordinateurs choisit un ordinateur au démarrage de la tâche ; la consommation s'affiche ensuite pour cet ordinateur"
+        "providerGroupUnassigned": "Le groupe d'ordinateurs choisit un ordinateur au démarrage de la tâche ; la consommation s'affiche ensuite pour cet ordinateur",
+        "routeTaskEffort": "Effort de raisonnement pour cette tâche uniquement (la route « {{name}} » ne change pas)"
       },
       "speed": {
         "label": "Vitesse",
@@ -24499,7 +24500,9 @@
         "sameHour": "Le début et la fin ne peuvent pas être identiques.",
         "full": "Jusqu'à {{count}} exceptions.",
         "needOtherRoute": "Créez une autre route pour pouvoir y basculer selon l'heure."
-      }
+      },
+      "sourceEffortFollow": "Suivre la route",
+      "sourceEffort": "Effort de raisonnement de cette source"
     },
     "overview": {
       "mapTitle": "Comment les nouvelles tâches choisissent un modèle",
