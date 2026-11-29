@@ -493,7 +493,20 @@ function PluginDetailHistoryBack({ onBack, active }: { onBack: () => void; activ
 }
 
 function PluginDetailHistoryBlocker({ onBack }: { onBack: () => void }) {
-  const blocker = useBlocker(({ historyAction }) => historyAction === 'POP');
+  const location = useLocation();
+  // Hash history has already moved when the blocker runs. Retain the index of
+  // the displayed route so POP toward a newer entry remains normal forward.
+  const displayedIndex = useRef<unknown>(window.history.state?.idx);
+  useLayoutEffect(() => {
+    displayedIndex.current = window.history.state?.idx;
+  }, [location.key]);
+  const blocker = useBlocker(({ historyAction }) => {
+    const destinationIndex: unknown = window.history.state?.idx;
+    return historyAction === 'POP'
+      && typeof displayedIndex.current === 'number'
+      && typeof destinationIndex === 'number'
+      && destinationIndex < displayedIndex.current;
+  });
   const handled = useRef(false);
   useEffect(() => {
     if (blocker.state !== 'blocked') { handled.current = false; return; }

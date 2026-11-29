@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { createMemoryRouter, MemoryRouter, RouterProvider, useNavigate } from 'react-router-dom';
+import { createHashRouter, MemoryRouter, RouterProvider, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import path from 'node:path';
 
@@ -2766,10 +2766,12 @@ it.each([[120, 50], [-50, 0]])('keeps the source switch viewport appropriate at 
 it.each(['market', 'installed'] as const)('returns from %s detail before leaving on history back', async kind => {
   const name = detail.name;
   const installed = kind === 'installed' ? setupInstalledHistory() : null;
-  const router = createMemoryRouter([
+  window.history.replaceState({ idx: 0, key: 'origin' }, '', '/#/origin');
+  window.history.pushState({ idx: 1, key: 'plugins' }, '', '/#/plugins');
+  const router = createHashRouter([
     { path: '/origin', element: <div>Origin page</div> },
     { path: '/plugins', element: <GhostPluginPage /> },
-  ], { initialEntries: ['/origin', '/plugins'] });
+  ]);
   render(<RouterProvider router={router} />);
   if (kind === 'market') fireEvent.click(screen.getByRole('tab', { name: /settings.ghosts.page.marketSection/ }));
   const card = await screen.findByRole('button', { name });
@@ -2788,5 +2790,28 @@ it.each(['market', 'installed'] as const)('returns from %s detail before leaving
   expect(router.state.location.pathname).toBe('/plugins');
   await act(async () => { await router.navigate(-1); });
   expect(await screen.findByText('Origin page')).toBeTruthy();
+  router.dispose();
+});
+
+// Unit / review r4730197381: POP also means forward. With a retained forward
+// entry, opening a detail must not redirect forward navigation back to the list.
+it.each(['market', 'installed'] as const)('allows history forward out of %s detail', async kind => {
+  if (kind === 'installed') setupInstalledHistory();
+  window.history.replaceState({ idx: 0, key: 'plugins-forward' }, '', '/#/plugins');
+  const router = createHashRouter([
+    { path: '/origin', element: <div>Forward destination</div> },
+    { path: '/plugins', element: <GhostPluginPage /> },
+  ]);
+  render(<RouterProvider router={router} />);
+  await act(async () => { await router.navigate('/origin'); });
+  await screen.findByText('Forward destination');
+  await act(async () => { await router.navigate(-1); });
+  await waitFor(() => expect(router.state.location.pathname).toBe('/plugins'));
+  if (kind === 'market') fireEvent.click(await screen.findByRole('tab', { name: /settings.ghosts.page.marketSection/ }));
+  fireEvent.click(await screen.findByRole('button', { name: detail.name }));
+  await screen.findByRole('button', { name: 'settings.ghosts.detail.backToList' });
+  await act(async () => { await router.navigate(1); });
+  expect(await screen.findByText('Forward destination')).toBeTruthy();
+  expect(router.state.location.pathname).toBe('/origin');
   router.dispose();
 });
