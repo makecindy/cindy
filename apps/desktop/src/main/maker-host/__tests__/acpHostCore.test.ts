@@ -17,7 +17,14 @@ import { buildAcpAgentCore } from '../acpHostCore.js';
 // - tier：unit（AcpAgent 用内存 fake 代替，不起真实进程）。独立成文件：acpHostCore 没有现成测试文件，
 //   需要在模块级替换 AcpAgent。
 
-const fakeSessions = vi.hoisted((): Array<{ isTurnRunning: () => boolean; close: () => Promise<void>; send: () => Promise<void>; running: boolean }> => []);
+const fakeSessions = vi.hoisted((): Array<{
+  isTurnRunning: () => boolean;
+  hasActiveBackgroundWork: () => boolean;
+  close: () => Promise<void>;
+  send: () => Promise<void>;
+  running: boolean;
+  backgroundActive: boolean;
+}> => []);
 const startGate = vi.hoisted((): { wait: Promise<void> | null } => ({ wait: null }));
 
 vi.mock('@cindy/maker-core', async (importOriginal) => {
@@ -27,9 +34,11 @@ vi.mock('@cindy/maker-core', async (importOriginal) => {
       if (startGate.wait) await startGate.wait;
       const session = {
         running: true,
+        backgroundActive: false,
         isTurnRunning() { return session.running; },
+        hasActiveBackgroundWork() { return session.backgroundActive; },
         async send() {},
-        async close() { session.running = false; },
+        async close() { session.running = false; session.backgroundActive = false; },
       };
       fakeSessions.push(session);
       return session;
@@ -57,13 +66,19 @@ describe('plugin engine turn tracking', () => {
     expect(hasRunningPluginEngineTurn('_root__engine-plugin')).toBe(true);
     expect(hasRunningPluginEngineTurn('other-plugin')).toBe(false);
 
-    // An idle session keeps its engine process for a while; that alone must not hold updates back.
+    // Background work that outlives a turn (open tool calls or recent output) keeps the plugin busy
+    // until it settles, while an idle session with neither turns nor background work does not.
     fakeSessions[0].running = false;
+    fakeSessions[0].backgroundActive = true;
+    expect(hasRunningPluginEngineTurn('_root__engine-plugin')).toBe(true);
+
+    fakeSessions[0].backgroundActive = false;
     expect(hasRunningPluginEngineTurn('_root__engine-plugin')).toBe(false);
 
     fakeSessions[0].running = true;
     await handle.close();
     fakeSessions[0].running = true;
+    fakeSessions[0].backgroundActive = true;
     expect(hasRunningPluginEngineTurn('_root__engine-plugin')).toBe(false);
   });
 

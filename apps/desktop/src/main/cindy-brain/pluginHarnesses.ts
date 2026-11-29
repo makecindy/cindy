@@ -684,8 +684,8 @@ export function trackPluginEngineSession(ghostId: string, session: PluginEngineT
 }
 
 /**
- * 该插件实例的引擎上是否有任务回合正在运行。只看回合:任务空闲时引擎进程会保留一段时间,
- * 停掉它不丢工作(下一条消息会重新接上),不能因此无限期推迟插件更新。
+ * 该插件实例的引擎上是否有任务回合或回合间后台工作正在运行。只看活跃工作:任务空闲时
+ * 引擎进程会保留一段时间,停掉它不丢工作(下一条消息会重新接上),不能因此无限期推迟插件更新。
  */
 export function hasRunningPluginEngineTurn(ghostId: string): boolean {
   for (const session of liveEngineSessions.get(ghostId) ?? []) {
