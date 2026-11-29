@@ -540,10 +540,18 @@ class Builder {
     return this.input.settings.privacy ? { label: source.brand } : source.shared;
   }
 
-  /** Short name under a tube and in sentences: the other computer, else the account handle, else the brand. */
+  /**
+   * Short name under a tube and in sentences: the account handle, else the brand. A source read
+   * from another computer keeps the name that computer shows and appends the computer, so its
+   * tubes stay distinguishable without losing their identity.
+   */
   private baseName(source: MenubarSourceInput): string {
-    if (source.kind === 'subscription') return this.sharedIdentity(source)?.label ??
-      (source.pooled ? this.handle(source) ?? source.device?.name : source.device?.name ?? this.handle(source)) ?? source.brand;
+    if (source.kind === 'subscription') {
+      const shared = this.sharedIdentity(source)?.label;
+      if (shared) return shared;
+      const name = this.handle(source) ?? source.brand;
+      return source.device ? `${name} · ${source.device.name}` : name;
+    }
     if (source.kind === 'balance') return this.t('balance.short');
     return source.name;
   }
