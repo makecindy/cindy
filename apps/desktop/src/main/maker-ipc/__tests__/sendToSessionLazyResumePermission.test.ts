@@ -1009,6 +1009,38 @@ it('creates a plugin-engine standalone task through sendToSessionInternal and re
 // Existing cold-start tests omitted the receipt. Execute the actual production dispatch closure
 // for both idle branches; guard tier because register.ts has no separately exported entry.
 describe('idle forwarded request authorization', () => {
+  // #13900, guard: exercise both real direct dispatch closures. A coordinator-only
+  // test cannot detect a missing receipt at the new-task or idle send boundary.
+  it.each(['created', 'already-active'] as const)('records the dispatched %s agent request for quota recovery', async wakeKind => {
+    const id = 'child';
+    const row = { id, permissionMode: 'auto', planModeEnabled: false };
+    const origin = { kind: 'session', senderSessionId: 'parent', displayText: 'inspect fixtures' };
+    const userText = { kind: 'agent-request' };
+    const runtime = { id, agentKind: 'codex', getTurnGeneration: () => 4, isTurnRunning: () => false,
+      getStatus: () => 'active', stablePermissionModeState: { mode: 'auto' }, stablePlanModeState: { enabled: false } };
+    const events: string[] = [];
+    const capture = vi.fn(() => { events.push('dispatch'); return () => {}; });
+    const h = botTaskDispatchHarness({ child: row }, { child: runtime }, {
+      openSession: async () => ({ row, value: { session: runtime } }),
+      getSessionRowSnapshotStrict: async () => row,
+      broadcastSessionCreated: () => {},
+      sessionQueueOriginForDispatcher: () => origin,
+      inputCoordinator: { ensureQueueRestored: async () => {}, shouldQueueNewTurn: () => false,
+        getInputAbortSignal: () => new AbortController().signal, rememberDirectSessionInput: capture },
+      persistUserTurnMessage: async () => { events.push('persist'); },
+      buildSessionControlInputItem: async (input: object) => ({ ...input, createOpts: {} }),
+    });
+    const result = await h.sendToSessionInternal({ message: 'inspect fixtures', autoReviewUserText: userText,
+      ...(wakeKind === 'created' ? { createDefaults: { agentKind: 'codex', model: 'fixture',
+        workingDir: '/tmp/fixture', permissionMode: 'auto' } } : { targetSessionId: id }),
+    });
+    expect(result).toMatchObject({ ok: true, wakeKind });
+    expect(events).toEqual(['persist', 'dispatch']);
+    expect(capture).toHaveBeenCalledWith(runtime, 4, expect.objectContaining({
+      origin, autoReviewUserText: userText, targetSessionId: id, message: 'inspect fixtures',
+    }), expect.any(AbortSignal), { permissionMode: 'auto', planMode: false });
+  });
+
   // 2026-10-27 / unit: a new recipient must accept the same durable provenance as
   // an existing one; direct send previously left its next handoff without a source.
   it('queues the first verified request of a newly created task', async () => {
