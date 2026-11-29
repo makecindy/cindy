@@ -4,7 +4,12 @@ import { once } from 'node:events';
 import { VoiceCallContext } from '@cindy/maker-core';
 import { RealtimeVoiceSession } from '../realtimeSession.js';
 import { RealtimePcmResampler } from '../realtimeProtocol.js';
-import type { RealtimeProtocol } from '../../../shared/realtimeVoice.js';
+import {
+  CINDY_REALTIME_MODEL_ID,
+  CINDY_TRANSCRIPTION_MODEL_ID,
+  type RealtimeProtocol,
+  type RealtimeVoiceSelection,
+} from '../../../shared/realtimeVoice.js';
 
 vi.mock('../../maker-host/outbound-fetch.desktop.js', () => ({
   createOutboundHttpAgent: async () => undefined,
@@ -14,7 +19,10 @@ afterEach(async () => {
   await Promise.all(cleanups.splice(0).map((f) => f()));
 });
 
-async function fixture(protocol: RealtimeProtocol) {
+async function fixture(
+  protocol: RealtimeProtocol,
+  selectionOverride?: Partial<RealtimeVoiceSelection>,
+) {
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await once(server, 'listening');
   const address = server.address();
@@ -46,6 +54,7 @@ async function fixture(protocol: RealtimeProtocol) {
       agent: 'codex',
       modelId: protocol === 'glm-realtime' ? 'glm-realtime-flash' : protocol === 'openai-realtime' ? 'gpt-realtime-2' : 'qwen-audio-3.0-realtime-plus',
       voice: 'voice',
+      ...selectionOverride,
     },
     connection: () => ({ protocol, url: `ws://127.0.0.1:${address.port}`, headers: {} }),
     assertCurrent: () => {
@@ -99,6 +108,7 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime', 'glm-
       const config = f.received[0].session;
       if (protocol === 'openai-realtime') {
         expect(config.audio.input.format.rate).toBe(24000);
+        expect(config.audio.input.transcription).toEqual({ model: 'gpt-4o-mini-transcribe' });
         expect(config.tools[0].name).toBe('handoff_task');
       } else if (protocol === 'glm-realtime') {
         expect(config).toMatchObject({ model: 'glm-realtime-flash', input_audio_format: 'pcm16',
@@ -559,4 +569,33 @@ it('starts one merged GLM reply when the final committed speaker stops after res
   expect(f.handoff).not.toHaveBeenCalled();
   expect(f.received.find(e => e.item?.type === 'function_call_output')?.item.output)
     .toBe(JSON.stringify({ status: 'not_accepted' }));
+});
+
+it('uses cindy/transcription on Cindy AI Gateway realtime calls while keeping gpt-4o-mini-transcribe for BYOK', async () => {
+  const alias = await fixture('openai-realtime', {
+    providerId: 'xd',
+    agent: undefined,
+    modelId: CINDY_REALTIME_MODEL_ID,
+  });
+  expect(alias.received[0].session.audio.input.transcription).toEqual({
+    model: CINDY_TRANSCRIPTION_MODEL_ID,
+  });
+
+  const catalogGateway = await fixture('openai-realtime', {
+    providerId: 'xd',
+    agent: undefined,
+    modelId: 'gpt-realtime-mini',
+  });
+  expect(catalogGateway.received[0].session.audio.input.transcription).toEqual({
+    model: CINDY_TRANSCRIPTION_MODEL_ID,
+  });
+
+  const byok = await fixture('openai-realtime', {
+    providerId: 'openai-byok',
+    agent: 'codex',
+    modelId: 'gpt-realtime-mini',
+  });
+  expect(byok.received[0].session.audio.input.transcription).toEqual({
+    model: 'gpt-4o-mini-transcribe',
+  });
 });
