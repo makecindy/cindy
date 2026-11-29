@@ -23554,7 +23554,40 @@
     "playVideo": "Reproducir vídeo",
     "openVideoSource": "Abrir vídeo original",
     "calculationUnavailable": "No se puede calcular este valor.",
-    "incomplete": "Algunos contenidos no se pudieron mostrar."
+    "incomplete": "Algunos contenidos no se pudieron mostrar.",
+    "run": "Ejecutar",
+    "callDone": "Enviado",
+    "callUnavailable": "La acción de este botón no está disponible. Pide al asistente que la revise.",
+    "callFailed": "No se completó. Lo que escribiste se conserva; vuelve a intentarlo.",
+    "callNeedsDesktopUpdate": "Actualiza Cindy en el ordenador que ejecuta esta tarea para usar este botón.",
+    "resultTooLarge": "Hecho, pero el resultado es demasiado grande para mostrarlo aquí.",
+    "addRow": "Añadir fila",
+    "removeRow": "Quitar fila",
+    "step": {
+      "done": "completado",
+      "current": "en curso",
+      "pending": "sin empezar",
+      "failed": "rechazado"
+    },
+    "expand": "Ver a pantalla completa",
+    "close": "Cerrar",
+    "showMore": "Ver todo",
+    "showLess": "Ver menos",
+    "annotate": {
+      "select": "Seleccionar",
+      "pan": "Mover vista",
+      "point": "Punto",
+      "box": "Recuadro",
+      "brush": "Pincel",
+      "arrow": "Flecha",
+      "undo": "Deshacer",
+      "redo": "Rehacer",
+      "remove": "Eliminar marca",
+      "zoomIn": "Acercar",
+      "zoomOut": "Alejar",
+      "fit": "Ajustar a la vista",
+      "imageUnavailable": "Esta imagen no está disponible."
+    }
   },
   "setupMigration": {
     "title": "Asistente de migración",

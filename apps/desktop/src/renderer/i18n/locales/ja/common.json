@@ -23226,7 +23226,40 @@
     "playVideo": "動画を再生",
     "openVideoSource": "元の動画を開く",
     "calculationUnavailable": "この値を計算できません。",
-    "incomplete": "一部の内容を表示できませんでした。"
+    "incomplete": "一部の内容を表示できませんでした。",
+    "run": "実行",
+    "callDone": "送信済み",
+    "callUnavailable": "このボタンの操作は使えません。アシスタントに確認を依頼してください。",
+    "callFailed": "うまくいきませんでした。入力内容は残っています。もう一度お試しください。",
+    "callNeedsDesktopUpdate": "このボタンを使うには、このタスクを実行しているコンピューターの Cindy を更新してください。",
+    "resultTooLarge": "実行しましたが、結果が大きすぎてここに表示できません。",
+    "addRow": "行を追加",
+    "removeRow": "この行を削除",
+    "step": {
+      "done": "完了",
+      "current": "進行中",
+      "pending": "未着手",
+      "failed": "不承認"
+    },
+    "expand": "全画面で表示",
+    "close": "閉じる",
+    "showMore": "すべて表示",
+    "showLess": "折りたたむ",
+    "annotate": {
+      "select": "選択",
+      "pan": "表示を移動",
+      "point": "点",
+      "box": "範囲",
+      "brush": "ブラシ",
+      "arrow": "矢印",
+      "undo": "元に戻す",
+      "redo": "やり直す",
+      "remove": "注釈を削除",
+      "zoomIn": "拡大",
+      "zoomOut": "縮小",
+      "fit": "ウィンドウに合わせる",
+      "imageUnavailable": "この画像は表示できません。"
+    }
   },
   "setupMigration": {
     "title": "移行アシスタント",

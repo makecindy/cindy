@@ -23226,7 +23226,40 @@
     "playVideo": "播放视频",
     "openVideoSource": "打开原视频",
     "calculationUnavailable": "此项暂时无法计算。",
-    "incomplete": "部分内容未能显示。"
+    "incomplete": "部分内容未能显示。",
+    "run": "执行",
+    "callDone": "已提交",
+    "callUnavailable": "这个按钮的操作无法使用，请让助手检查。",
+    "callFailed": "没有成功，填写内容已保留，可以重试。",
+    "callNeedsDesktopUpdate": "请先更新运行这个任务的电脑上的 Cindy，再使用这个按钮。",
+    "resultTooLarge": "已执行，但结果太大，这里显示不下。",
+    "addRow": "添加一行",
+    "removeRow": "删除这一行",
+    "step": {
+      "done": "已完成",
+      "current": "进行中",
+      "pending": "未开始",
+      "failed": "未通过"
+    },
+    "expand": "全屏查看",
+    "close": "关闭",
+    "showMore": "展开全部",
+    "showLess": "收起",
+    "annotate": {
+      "select": "选择",
+      "pan": "移动画面",
+      "point": "打点",
+      "box": "框选",
+      "brush": "画笔",
+      "arrow": "箭头",
+      "undo": "撤销",
+      "redo": "重做",
+      "remove": "删除标注",
+      "zoomIn": "放大",
+      "zoomOut": "缩小",
+      "fit": "适应窗口",
+      "imageUnavailable": "这张图片无法显示。"
+    }
   },
   "setupMigration": {
     "title": "迁移助理",
