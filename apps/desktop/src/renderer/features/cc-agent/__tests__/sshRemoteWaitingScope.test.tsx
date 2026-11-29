@@ -20,7 +20,7 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
 /**
  * 测试价值
  * - 生产入口与可观察结果：CCAgentSessionView 实际调用的 useRemoteStartFeedback；状态栏显示
- *   等待远端响应，running／响应／终态后恢复正常状态，真实 starting 标记被吸收。
+ *   等待远端响应，权威排队回执让出状态栏，running／响应／终态后吸收真实 starting 标记。
  * - Bug／规则依据：#11720；engineering-conventions.md §3.2，SSH 预检期间不能空白或残留 starting。
  * - 现有覆盖缺口：agentStatusI18n 只覆盖运行中的远端文案，sessionStartingStore 只覆盖吸收机制，
  *   原源码字符串守卫不执行会话视图的状态派生。
@@ -44,7 +44,7 @@ describe('remoteWaitingScope', () => {
 });
 
 type Props = Parameters<typeof useRemoteStartFeedback>[0];
-type Settlement = 'running' | 'response' | 'terminal';
+type Settlement = 'running' | 'response' | 'terminal' | 'queued';
 
 describe('SSH 会话发送后的等待反馈', () => {
   beforeEach(() => {
@@ -58,7 +58,7 @@ describe('SSH 会话发送后的等待反馈', () => {
     vi.useRealTimers();
   });
 
-  it.each<Settlement>(['running', 'response', 'terminal'])(
+  it.each<Settlement>(['running', 'response', 'terminal', 'queued'])(
     '发送后显示等待态，收到 %s 后等待与 starting 收口',
     (settlement) => {
       const sessionId = `ssh-${settlement}`;
@@ -73,6 +73,7 @@ describe('SSH 会话发送后的等待反馈', () => {
         status: '',
         isRunning: false,
         messages: [input],
+        pendingQueue: [],
         queuePaused: false,
         credentialSwitchWait: null,
         pendingPermission: null,
@@ -92,7 +93,18 @@ describe('SSH 会话发送后的等待反馈', () => {
       });
       expect(getStartingSessionIds().has(sessionId)).toBe(true);
 
-      if (settlement === 'running') {
+      if (settlement === 'queued') {
+        rerender({ ...initialProps, pendingQueue: [{ clientId, isPendingEnqueue: true }] });
+        expect(result.current.waitingRemoteStart).toBe(true);
+        rerender({ ...initialProps, pendingQueue: [{ clientId: 'previous-input' }] });
+        expect(result.current.waitingRemoteStart).toBe(true);
+        rerender({ ...initialProps, pendingQueue: [{ clientId }] });
+        expect(result.current.waitingRemoteStart).toBe(false);
+        expect(getStartingSessionIds().has(sessionId)).toBe(true);
+        rerender(initialProps);
+        expect(result.current.waitingRemoteStart).toBe(true);
+        rerender({ ...initialProps, isRunning: true, status: 'Thinking...' });
+      } else if (settlement === 'running') {
         rerender({ ...initialProps, isRunning: true, status: 'Thinking...' });
       } else if (settlement === 'response') {
         const response = {

@@ -2897,6 +2897,7 @@ function CCAgentSessionContent({
     status: agentStatus.status,
     isRunning: agentStatus.isRunning,
     messages,
+    pendingQueue,
     queuePaused,
     credentialSwitchWait,
     pendingPermission,

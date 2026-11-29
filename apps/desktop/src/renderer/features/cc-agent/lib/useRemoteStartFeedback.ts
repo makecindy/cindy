@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 
-import type { ChatMessage as Message } from '@/lib/makerChatStore';
+import type { ChatMessage as Message, QueuedMessage } from '@/lib/makerChatStore';
 import {
   getStartingInputClientId,
   hasStartingTerminal,
@@ -19,6 +19,7 @@ interface RemoteStartFeedbackInput {
   status: string;
   isRunning: boolean;
   messages: readonly Message[];
+  pendingQueue: readonly Pick<QueuedMessage, 'clientId' | 'isPendingEnqueue'>[];
   queuePaused: boolean;
   credentialSwitchWait: unknown;
   pendingPermission: unknown;
@@ -35,6 +36,7 @@ export function useRemoteStartFeedback({
   status,
   isRunning,
   messages,
+  pendingQueue,
   queuePaused,
   credentialSwitchWait,
   pendingPermission,
@@ -60,8 +62,13 @@ export function useRemoteStartFeedback({
     queuePaused, credentialSwitchWait,
     pendingPermission, pendingAskUser, pendingPluginSetup, pendingPlanReview]);
   const startingSessions = useStartingSessionIds(settledStartingSessions);
+  // A host-confirmed queue entry takes over the label. Keep the marker so SSH
+  // preflight can show preparation again when this input is dequeued.
+  const queuedOnSshHost = remoteHostId && startingInputClientId && pendingQueue.some(
+    (input) => input.clientId === startingInputClientId && !input.isPendingEnqueue,
+  );
   const waitingRemoteStart = Boolean(remoteWaiting && sessionId
-    && startingSessions.has(sessionId) && !settledStartingSessions.has(sessionId));
+    && startingSessions.has(sessionId) && !settledStartingSessions.has(sessionId) && !queuedOnSshHost);
 
   return {
     waitingRemoteStart,
