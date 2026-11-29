@@ -16116,7 +16116,6 @@
       "localGroupHint": "Branches locales",
       "remoteOptionSub": "Démarrer sur la dernière version fusionnée de l’équipe",
       "footerGuideCta": "Débutant avec les branches et worktree ? Guide 30 s",
-      "kbdSwitchHint": "↑↓ naviguer",
       "guideTitle": "Guide branches & worktree",
       "guideBranchTitle": "1. Qu’est-ce qu’une branche ?",
       "guideBranchDesc": "Un brouillon parallèle de votre projet pour développer sans risquer d’affecter la version principale.",
@@ -18640,7 +18639,7 @@
             "openProviders": "Ouvrir les fournisseurs",
             "configureGitlab": "Configurer GitLab",
             "openSettings": "Ouvrir les réglages",
-            "inspectAutomation": "Examiner et réparer",
+            "inspectAutomation": "Voir",
             "viewAutomations": "Voir les automatisations",
             "connectGithub": "Connecter GitHub",
             "openGithubPlugin": "Ouvrir le plugin GitHub"

@@ -16116,7 +16116,6 @@
       "localGroupHint": "Branches neste computador",
       "remoteOptionSub": "Começar pelo código mais recente da equipe",
       "footerGuideCta": "Novo em branches e worktree? Guia em 30 s",
-      "kbdSwitchHint": "↑↓ navegar",
       "guideTitle": "Guia rápido de branches e worktree",
       "guideBranchTitle": "1. O que é uma branch?",
       "guideBranchDesc": "Um rascunho paralelo do projeto para testar e desenvolver sem afetar a versão principal.",
@@ -18640,7 +18639,7 @@
             "openProviders": "Abrir fornecedores",
             "configureGitlab": "Configurar GitLab",
             "openSettings": "Abrir definições",
-            "inspectAutomation": "Rever e corrigir",
+            "inspectAutomation": "Ver",
             "viewAutomations": "Ver automatizações",
             "connectGithub": "Ligar GitHub",
             "openGithubPlugin": "Abrir plugin GitHub"

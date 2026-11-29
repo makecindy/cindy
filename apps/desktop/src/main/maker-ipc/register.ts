@@ -1617,6 +1617,7 @@ import { runSchedulerQueuedPreparation } from './schedulerQueuedPreparation.js';
 import {
   acceptSessionRuntimeMutation,
   captureSessionRuntimeControlOwnerEpoch,
+  deferSessionRuntimeAxisMutation,
   clearSessionRuntimeRouteChange,
   recordFailedSessionRuntimeFallbackCandidate,
   getPendingSessionRuntimeMutation,
@@ -1627,7 +1628,9 @@ import {
   recordUserSessionRuntimeMutation,
   remapSessionRuntimeProvider,
   resolveCompatibleSessionRuntimeEffort,
+  resolveSessionRuntimeAxes,
   sessionRuntimeControlOwnerEpochMatches,
+  settlePendingSessionRuntimeMutation,
   startSessionRuntimeFallbackTurn,
   type FallbackRouteProfile,
   type SessionRuntimeProfile,
@@ -15614,7 +15617,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const pendingPluginGroupStarts = new Map<string, { groupId: string; token: string }>();
     const pluginGroupKey = (pluginId: string, route: PluginTaskRoute) =>
       `${pluginId}\u0000${route.agentKind}\u0000${route.providerId}\u0000${route.model}\u0000${route.agentDeviceId ?? ''}`;
-    const resolveRoute = async (pluginId: string, requested?: PluginTaskRoute, callId?: string): Promise<PluginTaskRoute> => {
+    const resolveRoute = async (
+      pluginId: string,
+      requested?: PluginTaskRoute,
+      callId?: string,
+      purpose?: 'switch',
+    ): Promise<PluginTaskRoute> => {
       assertPlugin(pluginId);
       const defaults = getPluginTaskDefaults(pluginId);
       // 智能路由(2026-11-27)：显式路由带 modelGroup 或插件默认配了 modelGroup 时，由智能路由动态挑源并准备启动凭据；
@@ -15625,26 +15633,55 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           keptModelName: requested?.model || defaults?.model || '',
         }).catch(() => null);
         assertPlugin(pluginId);
-        if (prepared?.route && prepared.route.agentKind !== 'acp') {
-          const picked: PluginTaskRoute = {
-            agentKind: prepared.route.agentKind,
-            providerId: prepared.route.providerId,
-            model: prepared.route.model,
-            effort: prepared.route.effort ?? requested?.effort ?? defaults?.effort ?? '',
-            fastMode: prepared.route.fastMode ?? requested?.fastMode ?? defaults?.fastMode ?? false,
-            ...(prepared.route.agentDeviceId ? { agentDeviceId: prepared.route.agentDeviceId } : {}),
-          };
-          pendingPluginGroupStarts.set(pluginGroupKey(pluginId, picked), { groupId: requestedGroupId, token: prepared.token });
-          if (pendingPluginGroupStarts.size > 64) {
-            const oldest = pendingPluginGroupStarts.keys().next().value;
-            if (oldest !== undefined) pendingPluginGroupStarts.delete(oldest);
+        if (prepared?.route) {
+          let picked: PluginTaskRoute | null = null;
+          if (prepared.route.agentKind === 'acp') {
+            const acpCandidate = {
+              agentKind: 'acp' as const,
+              providerId: prepared.route.providerId,
+              model: prepared.route.model || PLUGIN_ENGINE_DEFAULT_MODEL,
+              effort: prepared.route.effort ?? '',
+              fastMode: false as const,
+              ...(prepared.route.agentDeviceId ? { agentDeviceId: prepared.route.agentDeviceId } : {}),
+            };
+            try {
+              picked = prepared.route.agentDeviceId
+                ? await resolveRemotePluginTaskRoute(acpCandidate, {
+                    readProviders: readPluginRouteProviders,
+                    readPluginEngines: readRemotePluginEngines,
+                    assertCurrent: () => assertPlugin(pluginId),
+                  })
+                : admitLocalPluginEngineTaskRoute(acpCandidate);
+              assertPlugin(pluginId);
+            } catch {
+              picked = null;
+            }
+          } else {
+            picked = {
+              agentKind: prepared.route.agentKind,
+              providerId: prepared.route.providerId,
+              model: prepared.route.model,
+              effort: prepared.route.effort ?? requested?.effort ?? defaults?.effort ?? '',
+              fastMode: prepared.route.fastMode ?? requested?.fastMode ?? defaults?.fastMode ?? false,
+              ...(prepared.route.agentDeviceId ? { agentDeviceId: prepared.route.agentDeviceId } : {}),
+            };
           }
-          return picked;
+          if (picked) {
+            // Existing tasks bind after the switch is accepted. Creation separately consumes its start token.
+            if (purpose === 'switch') return { ...picked, modelGroup: requestedGroupId };
+            pendingPluginGroupStarts.set(pluginGroupKey(pluginId, picked), { groupId: requestedGroupId, token: prepared.token });
+            if (pendingPluginGroupStarts.size > 64) {
+              const oldest = pendingPluginGroupStarts.keys().next().value;
+              if (oldest !== undefined) pendingPluginGroupStarts.delete(oldest);
+            }
+            return picked;
+          }
         }
       }
       // Without an explicit route the user's saved choice applies together with its run
       // location; an explicit route (local or remote) replaces the whole saved choice.
-      const remote = requested ? (requested.agentDeviceId ? requested : null) : savedPluginTaskRemoteRoute(defaults ?? {});
+      const { modelGroup: _reqGroup, ...requestedConcrete } = requested ?? ({} as PluginTaskRoute);
+      const remote = requested ? (requestedConcrete.agentDeviceId ? requestedConcrete : null) : savedPluginTaskRemoteRoute(defaults ?? {});
       if (remote) {
         return resolveRemotePluginTaskRoute(remote, {
           readProviders: readPluginRouteProviders,
@@ -15653,7 +15690,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         });
       }
       const { agentDeviceId: _savedLocation, modelGroup: _savedGroup, ...localDefaults } = defaults ?? {};
-      const { modelGroup: _reqGroup, ...requestedConcrete } = requested ?? ({} as PluginTaskRoute);
       const selection = { ...localDefaults, ...(requested ? requestedConcrete : {}) };
       const sourceSessionId = getPluginTaskSourceSessionId(pluginId, callId);
       if (callId && !sourceSessionId && !(selection.agentKind && selection.model && selection.providerId)) throw new PluginTaskError('ROUTE_UNAVAILABLE', '发起任务已不可用，请重新调用，或在面板选择模型后创建任务');
@@ -15828,6 +15864,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return config ? clampPluginTaskPermissionMode(config.permissionMode) : undefined;
       },
       readLiveSession: taskId => maker.getSession(taskId),
+      readModelGroupId: taskId => {
+        const selection = peekModelGroupSessionBinding(taskId)?.selection;
+        return selection?.type === 'route' ? selection.id : undefined;
+      },
       setModel: async (taskId, route, assertUnchanged, permissionMode) => {
         const outcome = await applyPluginTaskModelRoute(
           {
@@ -15886,11 +15926,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           assertUnchanged,
           permissionMode,
         );
-        if (route.modelGroup && route.agentKind !== 'acp') {
-          bindModelGroupSession(taskId, { type: 'route', id: route.modelGroup }, modelGroupCandidateKey({
-            agentKind: route.agentKind, providerId: route.providerId, model: route.model,
-            ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
-          }));
+        if (route.modelGroup) {
+          assertCurrent();
+          const pickedKey = modelGroupCandidateKey(route);
+          if (bindModelGroupSession(taskId, { type: 'route', id: route.modelGroup }, pickedKey)) {
+            agentSwitchPending.markModelGroupPick(taskId, pickedKey);
+          }
         }
         return outcome;
       },
@@ -18679,7 +18720,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     };
   };
 
-  const resolvePendingRuntimeAxisPatch = createResolvePendingRuntimeAxisPatch({ getDesktopProviderService, log });
+  const resolvePendingRuntimeAxisPatch = createResolvePendingRuntimeAxisPatch({
+    getDesktopProviderService,
+    readAgentDeviceProviders: readUsableAgentDeviceProviders,
+    log,
+  });
 
   async function readBotProfileModelGroupSelection(sessionId: string): Promise<ModelGroupSelection | null> {
     const [row] = await getDbClient()
@@ -19103,6 +19148,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       reconcileBotModelRoute, updateScheduledPreference, readSessionRuntimeProfiles, readUsableAgentDeviceProviders,
       shouldApplyExclusiveProviderRerouteLive, applySessionRuntimeSelection: (...args) => applySessionRuntimeSelection(...args),
       runtimeSelectionRequiresModelWindowConfirmation,
+      settlePendingRuntimeControlIfIdle: (sessionId) => {
+        if (!isSessionInTurn(sessionId)) settlePendingSessionRuntimeControl(sessionId, 'agent-change-after-turn-end');
+      },
       isSelfDeviceId: (deviceId) => deviceId === getSelfDeviceId(),
       onExplicitRouteSelected: (sessionId) => {
         usageLimitAutoResume.noteUserAction(sessionId);
@@ -24177,6 +24225,96 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return response;
     }
     if (supersededByOwnerBoundary()) return { deferred: false, superseded: true };
+    // An Agent tool (set_session_runtime) changing a task that is working: queue the change for the
+    // turn boundary, as a task whose Agent runs on this computer does. 2026-11-28: this path
+    // ignored deferWhileRunning and answered "superseded", which the tool reported as a generation
+    // conflict although nothing had changed; four running tasks refused an effort-only change.
+    if (internalOptions.source !== 'user' && internalOptions.deferWhileRunning &&
+        internalOptions.applyingPendingGeneration === undefined &&
+        (isSessionInTurn(sessionId) ||
+          (internalOptions.routeExplicit === false && getPendingSessionRuntimeMutation(sessionId) !== null))) {
+      const axisOnly = internalOptions.routeExplicit === false;
+      // An effort or Fast change lands on the route already waiting for the boundary, if there is one.
+      const waiting = axisOnly ? getPendingSessionRuntimeMutation(sessionId) : null;
+      const routeModel = waiting?.profile.model ?? model;
+      const routeProviderId = waiting ? waiting.profile.providerId : targetProviderId;
+      // That computer's catalog rules on the model and its effort / Fast values now, so the caller
+      // hears a refusal here instead of the task showing a cancelled change after its turn. A new
+      // route must be offered there. An effort / Fast change stays on the route the task already
+      // runs: when the catalog cannot be read, that computer's Agent rules as the change applies.
+      const catalogViews = await readUsableAgentDeviceCatalog(runtimeStatus.agentDeviceId!, agentKind, routeModel, routeProviderId)
+        .then((catalog) => catalog.views, (error: unknown) => {
+          if (!axisOnly) throw error;
+          log.debug('agent-device catalog unavailable for a deferred axis change', {
+            sessionId, error: error instanceof Error ? error.message : String(error),
+          });
+          return [] as ProviderView[];
+        });
+      if (supersededByOwnerBoundary()) return { deferred: false, superseded: true };
+      const catalogModel = findCatalogModel(
+        catalogViews.find((view) => view.id === (routeProviderId ?? effectiveSourceIdForModel(catalogViews, null, routeModel, agentKind))),
+        routeModel, agentKind, { exact: true });
+      const axes = catalogModel && atomicSelection ? resolveSessionRuntimeAxes({
+        model: catalogModel, effort: targetEffort, fastMode: targetFastMode,
+        effortExplicit: internalOptions.effortExplicit === true, fastExplicit: internalOptions.fastExplicit === true,
+      }) : undefined;
+      if (axes && !axes.ok) {
+        throwIpcError('INVALID_PARAMS', axes.reason === 'effort-unavailable'
+          ? `effort "${targetEffort}" is unavailable for model "${routeModel}"`
+          : `Fast is unavailable for model "${routeModel}"`);
+      }
+      const deferredEffort = axes?.ok ? axes.effort : targetEffort;
+      const deferredFastMode = axes?.ok ? axes.fastMode : targetFastMode;
+      if (internalOptions.beforeMutation) await internalOptions.beforeMutation();
+      if (supersededByOwnerBoundary()) return { deferred: false, superseded: true };
+      assertRuntimeOwnerCurrent();
+      // The values above were ruled on for the route waiting when this call began. If that route
+      // was replaced, applied or cancelled during either await, they describe a route that will not
+      // land: the caller reads the task again.
+      const stillWaiting = axisOnly ? getPendingSessionRuntimeMutation(sessionId) : null;
+      if (waiting !== stillWaiting) return { deferred: false, superseded: true };
+      // The turn may have ended during either await above. With nothing waiting, the idle path
+      // below applies the change now; registering it would miss the turn-end settlement. With a
+      // route still waiting, the change joins it and lands with it: applying it here instead would
+      // put a value ruled on for that route onto the current one and discard the route the caller
+      // was already told would take effect (PR #13828 review, 2026-11-29).
+      if (isSessionInTurn(sessionId) || stillWaiting) {
+        assertSharedTaskCurrent.admit();
+        const generation = axisOnly
+          ? deferSessionRuntimeAxisMutation({
+              sessionId,
+              source: internalOptions.source,
+              effectiveProfile: {
+                ...(internalOptions.effectiveProfile ?? {
+                  agentKind, model: runtimeStatus.model ?? model, providerId: currentProviderId,
+                  effort: (runtimeStatus.effort ?? null) as SessionRuntimeProfile['effort'], fastMode: runtimeStatus.fastMode,
+                }),
+                agentDeviceId: runtimeStatus.agentDeviceId,
+              },
+              pendingPatch: {
+                ...(internalOptions.effortExplicit === true && atomicSelection ? { effort: deferredEffort } : {}),
+                ...(internalOptions.fastExplicit === true && atomicSelection ? { fastMode: deferredFastMode } : {}),
+              },
+            })
+          : acceptSessionRuntimeMutation({
+              sessionId,
+              source: internalOptions.source,
+              previousProfile: internalOptions.previousProfile,
+              deferred: true,
+              profile: {
+                agentKind, agentDeviceId: runtimeStatus.agentDeviceId, model, providerId: targetProviderId,
+                effort: deferredEffort, fastMode: deferredFastMode,
+              },
+            });
+        await broadcastSessionRuntimeProjection(sessionId).catch((error) => {
+          log.debug('deferred agent-device runtime projection broadcast failed', {
+            sessionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+        return { deferred: true, superseded: false, generation, effectiveModelId: model, effectiveProviderId: targetProviderId };
+      }
+    }
     const ownerWindowRebuild = internalOptions.deviceLinkModelSelectionOrigin === 'owner' &&
       !isProviderShareAgentDeviceId(runtimeStatus.agentDeviceId) &&
       (runtimeStatus.model !== model || currentProviderId !== targetProviderId);
@@ -24254,7 +24392,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (live && !rebuiltForWindow) {
       // 那台的 Agent 认为需要换进程(跨来源等)时关掉本次连接，下一次发送按新路由重新启动
       // 并接上原来的对话；否则直接在那台的会话里切换。
-      const rebuild = await live.requiresModelSwitchRebuild?.(model, { providerId: targetProviderId }) ?? false;
+      const axisOnly = internalOptions.routeExplicit === false &&
+        runtimeStatus.model === model && currentProviderId === targetProviderId;
+      const rebuild = axisOnly ? false
+        : await live.requiresModelSwitchRebuild?.(model, { providerId: targetProviderId }) ?? false;
       if (internalOptions.beforeMutation) await internalOptions.beforeMutation();
       assertRuntimeOwnerCurrent();
       // Remote preflight may outlive guest membership. Admit only once the first
@@ -24263,11 +24404,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (rebuild) {
         await withRehydrateCloseSuppressed(sessionId, () => maker.closeSession(sessionId, 'runtime-refresh'));
       } else {
-        await live.setModel?.(model, {
+        if (!axisOnly) await live.setModel?.(model, {
           providerId: targetProviderId,
           ...(targetEffort ? { effort: targetEffort } : {}),
         });
-        if (atomicSelection) await live.setFastMode?.(targetFastMode);
+        if (atomicSelection) {
+          // Codex setModel changes only the route. Axis-only updates need setEffort for every
+          // harness; on a route change the other harnesses already apply effort in setModel.
+          if (targetEffort && (axisOnly || agentKind === 'codex')) await live.setEffort?.(targetEffort);
+          await live.setFastMode?.(targetFastMode);
+        }
       }
     }
     // A cold runtime can reach persistence without setModel or a window rebuild.
@@ -24303,15 +24449,23 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       effort: targetEffort ?? (getSessionEffort(sessionId) as SessionRuntimeProfile['effort']) ?? null,
       fastMode: targetFastMode,
     };
-    const generation = internalOptions.source === 'user'
-      ? recordUserSessionRuntimeMutation(sessionId)
-      : acceptSessionRuntimeMutation({
-          sessionId,
-          source: internalOptions.source,
-          previousProfile: internalOptions.previousProfile,
-          deferred: false,
-          profile,
-        });
+    let generation: number;
+    if (internalOptions.source === 'user') {
+      generation = recordUserSessionRuntimeMutation(sessionId);
+    } else if (internalOptions.applyingPendingGeneration !== undefined) {
+      // The queued change keeps the generation its caller was given; a second number here would
+      // turn that caller's next change into a conflict.
+      settlePendingSessionRuntimeMutation(sessionId, internalOptions.applyingPendingGeneration);
+      generation = getSessionRuntimeControlSnapshot(sessionId).generation;
+    } else {
+      generation = acceptSessionRuntimeMutation({
+        sessionId,
+        source: internalOptions.source,
+        previousProfile: internalOptions.previousProfile,
+        deferred: false,
+        profile,
+      });
+    }
     const remoteCommitActor: SessionRuntimeRouteChangeActor =
       internalOptions.routeChangeAttribution?.by ??
       (internalOptions.source === 'fallback'

@@ -15912,7 +15912,6 @@
       "localGroupHint": "本機已有分支",
       "remoteOptionSub": "基於團隊已合併的最新程式碼開始",
       "footerGuideCta": "不熟悉分支與 worktree？30 秒圖解",
-      "kbdSwitchHint": "↑↓ 切換",
       "guideTitle": "分支與 worktree 小指南",
       "guideBranchTitle": "1. 什麼是「分支」？",
       "guideBranchDesc": "可以把它理解成專案的平行草稿線。你在新分支上改功能、做實驗，隨時可以合併回主版本，改壞了也不會影響主線程式碼。",
@@ -18362,7 +18361,7 @@
             "openProviders": "前往供應商設定",
             "configureGitlab": "設定 GitLab",
             "openSettings": "前往設定",
-            "inspectAutomation": "檢視並修復",
+            "inspectAutomation": "檢視",
             "viewAutomations": "檢視自動化",
             "connectGithub": "連線 GitHub",
             "openGithubPlugin": "開啟 GitHub 插件"

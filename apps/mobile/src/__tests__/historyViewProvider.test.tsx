@@ -1869,21 +1869,32 @@ describe('Provider network recovery priority', () => {
     expect(unresponsiveDevicesStore.has('host')).toBe(false);
   });
 
-  it('replaces an online socket on physical route changes and retains probes for equal hints', async () => {
+  it('replaces an online socket on physical route changes and suppresses burst equal hints while retaining post-cooldown probes', async () => {
     const client = transport.clients[0];
-    await act(async () => {
-      networkEvents.network(wifi);
-      networkEvents.network(wifi);
-      networkEvents.network({ ...wifi, type: 'CELLULAR' });
-      networkEvents.network({ type: 'NONE', isConnected: false, isInternetReachable: false });
-      networkEvents.network(wifi);
-    });
-    expect(client.notifyNetworkChanged.mock.calls).toEqual([
-      [{ urgent: false }], [{ urgent: false }],
-    ]);
-    expect(client.restartConnection.mock.calls).toEqual([
-      ['network-path-changed'], ['network-path-changed'],
-    ]);
+    const nowSpy = vi.spyOn(Date, 'now');
+    let now = 1_000_000;
+    nowSpy.mockImplementation(() => now);
+    try {
+      await act(async () => {
+        networkEvents.network(wifi);
+        // Immediate identical passive burst (e.g. iOS NWPathMonitor jitter) is suppressed.
+        networkEvents.network(wifi);
+        now += 61_000;
+        // Identical passive hint after the cooldown still probes without restarting.
+        networkEvents.network(wifi);
+        networkEvents.network({ ...wifi, type: 'CELLULAR' });
+        networkEvents.network({ type: 'NONE', isConnected: false, isInternetReachable: false });
+        networkEvents.network(wifi);
+      });
+      expect(client.notifyNetworkChanged.mock.calls).toEqual([
+        [{ urgent: false }], [{ urgent: false }],
+      ]);
+      expect(client.restartConnection.mock.calls).toEqual([
+        ['network-path-changed'], ['network-path-changed'],
+      ]);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 
   // 2026-11-20 on a phone: the Agent-Net main connection was rebuilt on Wi-Fi/5G switches too, closing every session; they
@@ -1915,16 +1926,59 @@ describe('Provider network recovery priority', () => {
 
   it('does not replace a slow socket for reachability changes or repeated network capabilities', async () => {
     const client = transport.clients[0];
-    await act(async () => {
-      networkEvents.network(wifi);
-      networkEvents.network({ ...wifi, isInternetReachable: false });
-      networkEvents.network(wifi);
-      networkEvents.network(wifi);
-    });
-    expect(client.restartConnection).not.toHaveBeenCalled();
-    expect(client.notifyNetworkChanged.mock.calls).toEqual([
-      [{ urgent: false }], [{ urgent: true }], [{ urgent: true }], [{ urgent: false }],
-    ]);
+    const nowSpy = vi.spyOn(Date, 'now');
+    let now = 2_000_000;
+    nowSpy.mockImplementation(() => now);
+    try {
+      await act(async () => {
+        networkEvents.network(wifi);
+        networkEvents.network({ ...wifi, isInternetReachable: false });
+        networkEvents.network(wifi);
+        // Immediate burst repeat is dropped; a post-cooldown capability hint still probes non-urgently.
+        networkEvents.network(wifi);
+        now += 61_000;
+        networkEvents.network(wifi);
+      });
+      expect(client.restartConnection).not.toHaveBeenCalled();
+      expect(client.notifyNetworkChanged.mock.calls).toEqual([
+        [{ urgent: false }], [{ urgent: true }], [{ urgent: true }], [{ urgent: false }],
+      ]);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  // Regression (P0-1): steady-state online heartbeats (lastSeenAt ticks or busy flips) must not
+  // bump presenceVersion or clear cached accepted openLink entries.
+  it('keeps presenceVersion and accepted openLink stable across steady-state online presence heartbeats', async () => {
+    const client = transport.clients[0];
+    client.openLink.mockResolvedValue(accepted(supported));
+    const base: PresenceSnapshot = {
+      deviceId: 'host', deviceName: 'Host', platform: 'darwin', appVersion: 'test',
+      online: true, remoteControlEnabled: true, busy: false, lastSeenAt: 1000,
+    };
+    await act(async () => { client.presenceChanged(base); });
+    await act(async () => { await context.openLink('host'); });
+    expect(client.openLink).toHaveBeenCalledTimes(1);
+    const stableVersion = context.presenceVersion;
+    const firstSnapshot = context.lastPresenceSnapshot;
+
+    // Online heartbeat with only lastSeenAt changed: neither presenceVersion, openLink, nor lastPresenceSnapshot churns.
+    await act(async () => { client.presenceChanged({ ...base, lastSeenAt: 2000 }); });
+    expect(context.presenceVersion).toBe(stableVersion);
+    expect(context.lastPresenceSnapshot).toBe(firstSnapshot);
+
+    // Online busy toggle: updates lastPresenceSnapshot for UI display, but keeps presenceVersion and accepted link intact.
+    await act(async () => { client.presenceChanged({ ...base, busy: true, lastSeenAt: 3000 }); });
+    expect(context.presenceVersion).toBe(stableVersion);
+    expect(context.lastPresenceSnapshot?.busy).toBe(true);
+    await act(async () => { await context.openLink('host'); });
+    expect(client.openLink).toHaveBeenCalledTimes(1);
+
+    // Real offline transition DOES bump presenceVersion and invalidate cached openLink.
+    await act(async () => { client.presenceChanged({ ...base, online: false, remoteControlEnabled: false, lastSeenAt: 4000 }); });
+    expect(context.presenceVersion).toBeGreaterThan(stableVersion);
+    expect(context.getPresenceAvailability('host')).toBe(false);
   });
 
   it.each(['UNKNOWN', undefined])('probes an unknown network (%s) without treating it as route loss', async type => {

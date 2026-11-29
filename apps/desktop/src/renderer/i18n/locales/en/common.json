@@ -15980,7 +15980,6 @@
       "localGroupHint": "Branches on this computer",
       "remoteOptionSub": "Start fresh from the latest merged remote code",
       "footerGuideCta": "New to branches & worktree? 30s guide",
-      "kbdSwitchHint": "↑↓ navigate",
       "guideTitle": "Branches & worktree guide",
       "guideBranchTitle": "1. What is a branch?",
       "guideBranchDesc": "Think of it as a parallel draft of your project. You can build features or experiment safely without affecting the main version.",
@@ -18449,7 +18448,7 @@
             "openProviders": "Open providers",
             "configureGitlab": "Configure GitLab",
             "openSettings": "Open Settings",
-            "inspectAutomation": "Inspect and fix",
+            "inspectAutomation": "View",
             "viewAutomations": "View automations",
             "connectGithub": "Connect GitHub",
             "openGithubPlugin": "Open GitHub plugin"
