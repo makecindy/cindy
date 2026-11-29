@@ -46,7 +46,7 @@
 | 叠放顺序（z-index） | 层级刻度 `z-<层名>`；共享浮层的默认层级 | §6 层级刻度 |
 | 界面文案 | i18n 键 | §11、[术语表](../../i18n/GLOSSARY.md)（规则见[工程约定](../dev-rules/engineering-conventions.md) §5.1） |
 | 文案里出现「任务／对话／消息」 | 已裁决的叫法 | [任务与对话命名](../product-rules/task-and-conversation-naming.md) |
-| 修改 Token、主题或标准组件 | 现有生成链路 | [治理合同](./design-governance.md)、[Token README](../../packages/design-tokens/README.md) |
+| 修改 Token、主题、标准组件、视觉门禁或做设计系统迁移 | 现有生成链路 | [治理合同](./design-governance.md)、[Token README](../../packages/design-tokens/README.md) |
 
 只在改动对应功能时才读下面的专题：
 
