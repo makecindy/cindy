@@ -22,5 +22,6 @@ export function createDesktopGhostUninstallDataCleanup(ports: {
     privateFiles: id => ownerScopedUserDataPath('ghost-fs', id),
     removeHandoff: (id, assertCurrent) => ports.removeHandoff(id, assertCurrent),
     removeEngineAccounts: (id, assertCurrent) => forgetPluginEngineAccountsOfPlugin(id, assertCurrent),
+    warn: (message, details) => ports.log.warn(message, details),
   });
 }

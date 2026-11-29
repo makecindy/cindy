@@ -15,8 +15,14 @@ import { extractIpcError } from '@/utils/ipcError';
 
 import { toast } from './toast';
 
+export function isRemoteControlUpdateRequired(error: unknown): boolean {
+  const code = extractIpcError(error)?.code;
+  return code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED'
+    || (error instanceof Error && /^\[CHANNEL_NOT_ALLOWED\]\s/.test(error.message));
+}
+
 export function reportBackgroundTaskStopFailure(error: unknown, t: TFunction): void {
-  if (extractIpcError(error)?.code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED') {
+  if (isRemoteControlUpdateRequired(error)) {
     toast.warning(t('chat.backgroundActivity.remoteStopUnsupported'));
     return;
   }

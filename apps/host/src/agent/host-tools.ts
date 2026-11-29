@@ -1,5 +1,5 @@
 import { holdError, holdRefusal, type ProfileHold } from './profile-hold.js';
-import { createLiziMcpProviders, type ToolCallAuthorizer } from '@cindy/mcps';
+import { createLiziMcpProviders, type ToolCallAuthorizer, type OrcaMcpDeps } from '@cindy/mcps';
 import type { Session } from '@cindy/maker-core';
 import type { DataOwnerPushStamp } from '../../../desktop/src/shared/dataOwnerPush.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
@@ -49,6 +49,7 @@ interface Options {
   files?: () => GhostFsSlot;
   storage?: () => HostStorageService;
   invokeRemote?: ChatHistoryReaderDeps['invokeRemote'];
+  orca?: OrcaMcpDeps;
   taskActions?: Omit<Parameters<typeof createDesktopTaskActionAuthorizer>[0], 'getSession' | 'confirm'>;
   t(key: string): string;
 }
@@ -171,6 +172,7 @@ export function createHostToolService(options: Options) {
   // Agent providers remain unchanged; plugins fail before setup.
   const supportsPluginServer = (server: string) => server !== 'cindy_computer';
   const providers = createLiziMcpProviders({
+    ...(options.orca ? { orca: { ...options.orca, authorizeCall } } : {}),
     feishuLocal: createFeishuLocalHostPort({
       profileDir: options.profileDir,
       ownerId: options.ownerId,
