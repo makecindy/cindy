@@ -1694,6 +1694,7 @@ describe('switch home from any computer', () => {
     INVOKE_TIMEOUT: 'no reply after the write', PEER_RESET: 'transport reset after the write',
     LINK_NOT_OPEN: 'no link or session / closed while waiting', NOT_CONNECTED: 'relay not connected / waiting for it',
     BACKPRESSURE: 'admission expired before any socket write',
+    NOT_FOUND: 'never for this channel (exact read of a message)',
     MEDIA_FETCH_FAILED: 'never for this channel', VOICE_TRANSCRIBE_FAILED: 'never for this channel',
     VOICE_CREDENTIAL_SYNC_FAILED: 'never for this channel', VOICE_CREDENTIAL_SYNC_REMOVED: 'never for this channel',
     VOICE_DICTIONARY_LEARNING_FAILED: 'never for this channel', VOICE_DICTIONARY_GET_FAILED: 'never for this channel',
