@@ -113,6 +113,8 @@ import {
   type ProviderPickerModel,
   DL_VOICE_DICTIONARY_GET_CHANNEL,
   DL_VOICE_DICTIONARY_MUTATE_CHANNEL,
+  DL_VOICE_CALL_CHANNEL,
+  DL_VOICE_CALL_EVENT_CHANNEL,
   DL_TELEGRAM_STATUS_CHANNEL,
   DL_TELEGRAM_SET_ONLINE_CHANNEL,
   DL_USAGE_WIDGET_SNAPSHOT_CHANNEL,
@@ -537,11 +539,27 @@ export interface InboundDispatchPorts {
    * with the signed-in account. Absent or null: `device-link:ssh-access:v1` answers [SSH_ACCESS_UNAVAILABLE].
    */
   sshAccessTarget?: () => SshAccessDispatchTarget | null;
+  /**
+   * Remote companion realtime voice call bridge (`voice-conversation/remoteBridge.ts`).
+   * Same-account only; absent or null answers [VOICE_CALL_UNAVAILABLE].
+   */
+  remoteVoiceCall?: () => RemoteVoiceCallDispatchTarget | null;
 }
 
 /** What the dispatcher needs from the SSH access target: one admitted same-account desktop's request. */
 export interface SshAccessDispatchTarget {
   handleRemote(controller: string, raw: unknown): Promise<unknown>;
+}
+
+/** What the dispatcher needs from the remote voice call bridge. */
+export interface RemoteVoiceCallDispatchTarget {
+  handleInvoke(
+    controllerDeviceId: string,
+    rawRequest: unknown,
+    sendPush: (channel: typeof DL_VOICE_CALL_EVENT_CHANNEL, payload: unknown) => void,
+  ): Promise<unknown>;
+  controllerGone(controllerDeviceId: string): void;
+  endAll(): void;
 }
 
 /**
@@ -615,6 +633,7 @@ export function createInboundDispatch(ports: InboundDispatchPorts) {
     projectInteractionRequestForRemote,
     remoteWorkingDirRejectionToIpcError,
     sshAccessTarget,
+    remoteVoiceCall,
   } = ports;
 
 
@@ -3092,6 +3111,7 @@ function dropAllControllers(
     undefined,
     reason === 'user' ? 'user-stop' : reason === 'shutdown' ? 'shutdown' : 'disabled',
   );
+  remoteVoiceCall?.()?.endAll();
   void remoteCredentialHost?.closeAll().catch(() => remoteCredentialHost?.dispose());
   const controllerIds = new Set([
     ...subscriptions.getControllerIds(),
@@ -3158,7 +3178,10 @@ function deactivateControllerState(
   changed = acceptedLinkControllers.delete(deviceId) || changed;
   stopFilePeers?.(deviceId);
   if (transientSignalingLoss) remoteDesktop?.signalingLost(deviceId);
-  else remoteDesktop?.stop(deviceId, undefined, 'peer-closed');
+  else {
+    remoteDesktop?.stop(deviceId, undefined, 'peer-closed');
+    remoteVoiceCall?.()?.controllerGone(deviceId);
+  }
   void remoteCredentialHost?.close(deviceId).catch(() => remoteCredentialHost?.dispose());
   changed = controllerConnectionEpochByDevice.delete(deviceId) || changed;
   changed = controllerLinkGenerationByDevice.delete(deviceId) || changed;
@@ -3259,6 +3282,7 @@ function forgetControllerInvokeState(deviceId: string): void {
 function purgeRevokedController(deviceId: string, preservePendingOpen = false): void {
   stopFilePeers?.(deviceId);
   remoteDesktop?.stop(deviceId, undefined, 'authorization-lost');
+  remoteVoiceCall?.()?.controllerGone(deviceId);
   const changed = deactivateControllerState(deviceId, undefined, undefined, false, preservePendingOpen);
   topicSubscriptionControllers.delete(deviceId);
   offlinePushQueue.clear(deviceId);
@@ -5731,6 +5755,47 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       const message = err instanceof Error ? err.message : String(err);
       log.warn(`voice:dictionary:mutate failed from ${shortId(src)}: ${message}`);
       return { ok: false, error: { code: 'IPC_ERROR', message } };
+    }
+  }
+
+  // device-link:voice:call 是同账号手机发起本机伙伴实时语音通话的专用控制与音频通道:
+  // 模型凭证、伙伴上下文与后台交接始终留在被控电脑 Main，不放行通用 voice-conversation:* IPC。
+  if (payload.channel === DL_VOICE_CALL_CHANNEL) {
+    if (!isSameAccountController(src)) {
+      return {
+        ok: false,
+        error: { code: 'CHANNEL_NOT_ALLOWED', message: 'Voice call requires the same account' },
+      };
+    }
+    const bridge = remoteVoiceCall?.() ?? null;
+    if (!bridge) {
+      return {
+        ok: false,
+        error: { code: 'IPC_ERROR', message: 'VOICE_CALL_UNAVAILABLE: Voice call service is not ready' },
+      };
+    }
+    try {
+      const result = await bridge.handleInvoke(
+        src,
+        (payload.args ?? [])[0],
+        (channel, eventPayload) => {
+          sendPushBestEffort(src, channel, eventPayload);
+        },
+      );
+      return { ok: true, result };
+    } catch (err) {
+      const rawMessage = err instanceof Error ? err.message : String(err);
+      const tag =
+        rawMessage === 'busy'
+          ? 'VOICE_CONVERSATION_BUSY'
+          : rawMessage === 'call_ended'
+            ? 'VOICE_CALL_ENDED'
+            : rawMessage === 'model_unavailable' || rawMessage === 'realtime_model_unavailable'
+              ? 'VOICE_MODEL_UNAVAILABLE'
+              : rawMessage === 'invalid_request' || rawMessage === 'invalid_audio'
+                ? 'INVALID_PARAMS'
+                : 'VOICE_CALL_FAILED';
+      return { ok: false, error: { code: 'IPC_ERROR', message: `${tag}: ${rawMessage}` } };
     }
   }
 

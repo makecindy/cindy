@@ -863,7 +863,8 @@
       "wecom": "WeCom",
       "dingtalk": "DingTalk",
       "discord": "Discord"
-    }
+    },
+    "voice": "Sprachanruf"
   },
   "companionImport": {
     "title": "Freund importieren",

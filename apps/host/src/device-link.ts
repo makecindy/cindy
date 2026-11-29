@@ -185,6 +185,7 @@ export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   // ssh-access.ts: status reads only read; enrolment, withdrawal and every file write are refused while held
   // (the target's canWrite port), because the desktop's own target owns the profile's record and block then.
   sshAccessTarget: 'refused-at-entry',
+  remoteVoiceCall: 'unbound',
 } as const satisfies Record<keyof InboundDispatchPorts, 'read' | 'service-gate' | 'refused-at-entry' | 'unbound'>);
 type UnboundDispatchPort = { [K in keyof typeof HOST_DISPATCH_PORTS_WHILE_HELD]:
   (typeof HOST_DISPATCH_PORTS_WHILE_HELD)[K] extends 'unbound' ? K : never }[keyof typeof HOST_DISPATCH_PORTS_WHILE_HELD];

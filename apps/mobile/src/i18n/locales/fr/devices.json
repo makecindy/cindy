@@ -871,7 +871,8 @@
       "wecom": "WeCom",
       "dingtalk": "DingTalk",
       "discord": "Discord"
-    }
+    },
+    "voice": "Appel vocal"
   },
   "companionImport": {
     "title": "Importer un ami",

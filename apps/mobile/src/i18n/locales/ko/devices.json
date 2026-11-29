@@ -863,7 +863,8 @@
       "wecom": "WeCom",
       "dingtalk": "DingTalk",
       "discord": "Discord"
-    }
+    },
+    "voice": "음성 통화"
   },
   "companionImport": {
     "title": "동반자 가져오기",

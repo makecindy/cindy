@@ -863,7 +863,8 @@
       "wecom": "WeCom",
       "dingtalk": "DingTalk",
       "discord": "Discord"
-    }
+    },
+    "voice": "Voice Call"
   },
   "companionImport": {
     "title": "Import a buddy",
