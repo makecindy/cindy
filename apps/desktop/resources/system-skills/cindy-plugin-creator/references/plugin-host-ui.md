@@ -44,6 +44,16 @@
 `task` 页面只能从真实本机任务打开。已安装并启用插件声明的页面和命令可从插件详情、任务标题栏菜单进入。
 同实例、视图和任务再次打开会聚焦已有页签；更新输入不重建页面。
 
+本机插件可在 `will-user-message` 钩子中用宿主下发的 `hookId` 打开同一任务页面：
+
+```js
+const result = await cindy.taskView({ sessionId: msg.data.sessionId, hookId: msg.hookId, viewId: 'board' });
+```
+
+在途的本机任务工具调用可改传同一调用的 `callId`。宿主验证插件实例、会话及已批准的任务视图；
+成功回执中的 `viewId` 表示宿主已投递打开请求，页面连接及草稿追加分别以各自的回执为准。
+旧客户端可能忽略新参数，调用方须核对返回的视图 ID。只使用具名页面的插件可省略旧式顶层 `taskView` 声明。
+
 原生按钮可额外声明 `presentation:"popover"`，在入口旁打开同一 MCP App 资源；缺省仍打开侧栏页签。
 仅适用于 `composer.header/composer.toolbar/session.header/statusbar/workdir.menu/message.actions/turn.footer` 的页面按钮；
 正文位置与更多菜单保持各自承载方式。页面在弹层打开后才加载，关闭、入口离开视口或区域隐藏即释放。

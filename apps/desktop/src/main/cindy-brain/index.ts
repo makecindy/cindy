@@ -5059,6 +5059,11 @@ export const GHOST_TASK_VIEW_OPEN_CHANNEL = 'ghosts:task-view-open';
 export function getGhostTaskViewSlot(): GhostTaskViewSlot {
   if (!taskViewSlotSingleton) {
     taskViewSlotSingleton = new GhostTaskViewSlot({
+      ownsSessionCall: (id, callId, sessionId) => {
+        const call = getGhostCardService().inFlightCallInfoOf(callId);
+        return call?.ghostId === id && call.channel === 'session' && !call.remoteHostId && call.sessionId === sessionId;
+      },
+      ownsUserMessageHook: (id, hookId, sessionId) => getGhostSubscriptionGateway().ownsUserMessageHook(id, hookId, sessionId),
       getGhost: findGhostForInstanceId,
       focusedSessionId: () => ghostSessionFocusTracker.current(),
       consumeUserGesture: (id) => getGhostErrandSlot().consumeUserGesture(id),

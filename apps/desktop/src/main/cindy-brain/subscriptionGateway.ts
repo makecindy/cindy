@@ -207,6 +207,8 @@ interface SubEntry {
 
 /** 待决钩子(hookId → 归属意识与 resolver)。 */
 interface PendingHook {
+  userMessageSession?: string;
+  ownerScope?: unknown;
   ghostId: string;
   resolve(verdict: HookVerdict | null): void;
 }
@@ -218,6 +220,12 @@ export class GhostSubscriptionGateway {
   private readonly contentRecipients = new WeakMap<GhostPipeEventPush, InstalledGhost>();
 
   constructor(private readonly deps: GhostSubscriptionGatewayDeps) {}
+
+  ownsUserMessageHook(ghostId: string, hookId: string, sessionId: string): boolean {
+    const pending = this.pendingHooks.get(hookId);
+    return pending?.ghostId === ghostId && pending.userMessageSession === sessionId
+      && this.ownerScopeUsable(pending.ownerScope);
+  }
 
   /** Discover once for one event; the returned sender still checks live approvals and owner. */
   async preparePublish(topic: GhostSubscribeTopic): Promise<
@@ -828,7 +836,8 @@ export class GhostSubscriptionGateway {
     const verdictPromise = new Promise<HookVerdict | null>((resolve) => {
       resolveVerdict = resolve;
     });
-    this.pendingHooks.set(hookId, { ghostId, resolve: resolveVerdict });
+    this.pendingHooks.set(hookId, { ghostId, resolve: resolveVerdict, ownerScope,
+      userMessageSession: hookName === 'will-user-message' ? input.sessionId : undefined });
     const stopWatchingPause = pause && this.watchHookDeliveryPause(pause, hookId, resolveVerdict);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const armTimeout = () => {

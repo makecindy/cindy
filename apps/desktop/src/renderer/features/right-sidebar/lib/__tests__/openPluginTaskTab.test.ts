@@ -51,6 +51,15 @@ const taskTabs = (sessionId: string) =>
   getBucket(sessionId).tabs.filter((tab) => tab.kind === 'plugin-task').map((tab) => tab.state);
 
 describe('openPluginTaskTab', () => {
+  it('reuses the task resource for concurrent automatic and toolbar opens, separately per session', async () => {
+    await Promise.all(['task-1', 'task-2'].flatMap(sessionId => [false, true, true].map(userInitiated =>
+      openPluginTaskTab(sessionId, 'cbim', { resourceViewId: 'panel', userInitiated }))));
+    for (const session of ['task-1', 'task-2']) {
+      expect(taskTabs(session)).toHaveLength(1);
+      expect(taskTabs(session)[0]).toMatchObject({ instanceId: 'cbim', resourceViewId: 'panel' });
+    }
+  });
+
   // Named global pages must be created and activated by the actual sidebar host,
   // not merely persisted by its main-window mirror. Real tab owner/approval; tier: unit.
   it.each(['attached', 'routed', 'stale-context'] as const)('opens global named pages through the sidebar owner: %s', async route => {
