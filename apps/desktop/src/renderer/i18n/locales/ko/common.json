@@ -5693,10 +5693,6 @@
           "label": "Session — 현재 세션 누적",
           "hint": "이 세션의 전체 누적 USD이며 재개(resume) 후에도 유지됩니다"
         }
-      },
-      "botQuota": {
-        "label": "동반자 사용량 표시",
-        "hint": "입력창 아래에 현재 계정의 할당량을 표시합니다."
       }
     },
     "compatMode": {

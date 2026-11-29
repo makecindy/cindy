@@ -5736,10 +5736,6 @@
           "label": "Session — current session total",
           "hint": "Lifetime USD total for this session, persisted across resumes"
         }
-      },
-      "botQuota": {
-        "label": "Show Buddy usage",
-        "hint": "Show the current account’s quota below the composer."
       }
     },
     "compatMode": {

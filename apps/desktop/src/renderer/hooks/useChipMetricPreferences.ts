@@ -11,7 +11,6 @@
  * 注: 曾有 'curApp' (当前 API key 今日) 候选, 因口径冗余 + key 归属取错桶, 2026-06-21 移除。
  *     isValidKey 会自动过滤掉旧用户 localStorage 里残留的 'curApp' 勾选, 无需额外迁移。
  *
- * 伙伴额度摘要独立保存 chip.botQuota.enabled，缺省开启，显式选择跨窗口同步。
  * 配套: TodaySpendChip 用 selected 决定 chip 段, 把"未选中"的指标排进 tooltip。
  */
 
@@ -21,13 +20,6 @@ export const CHIP_METRIC_KEYS = ['daily', 'monthly', 'session'] as const;
 export type ChipMetricKey = (typeof CHIP_METRIC_KEYS)[number];
 
 const STORAGE_KEY = 'chip.metrics.selected';
-const BOT_QUOTA_KEY = 'chip.botQuota.enabled';
-let botQuotaMemoryOverride: boolean | null = null;
-function readBotQuotaEnabled(): boolean {
-  if (botQuotaMemoryOverride !== null) return botQuotaMemoryOverride;
-  try { return localStorage.getItem(BOT_QUOTA_KEY) !== 'false'; } catch { return true; }
-}
-
 const CHANGE_EVENT = 'chip-metrics-selected-changed';
 const DEFAULT_SELECTED: ChipMetricKey[] = ['daily', 'session'];
 
@@ -51,19 +43,10 @@ export function getChipMetricsSelected(): ChipMetricKey[] {
 }
 
 export function useChipMetricPreferences(): {
-  botQuotaEnabled: boolean;
-  setBotQuotaEnabled: (enabled: boolean) => void;
   selected: ChipMetricKey[];
   toggle: (key: ChipMetricKey) => void;
   isSelected: (key: ChipMetricKey) => boolean;
 } {
-  const [botQuotaEnabled, setBotQuotaState] = useState(readBotQuotaEnabled);
-  const setBotQuotaEnabled = useCallback((enabled: boolean) => {
-    try { localStorage.setItem(BOT_QUOTA_KEY, String(enabled)); botQuotaMemoryOverride = null; }
-    catch { botQuotaMemoryOverride = enabled; }
-    setBotQuotaState(enabled);
-    window.dispatchEvent(new Event(CHANGE_EVENT));
-  }, []);
   const [selected, setSelectedState] = useState<ChipMetricKey[]>(getChipMetricsSelected);
 
   const toggle = useCallback(
@@ -91,10 +74,9 @@ export function useChipMetricPreferences(): {
 
   // 跨组件实例 / 跨窗口同步 — Settings 改了 chip 立刻跟上, 反之亦然。
   useEffect(() => {
-    const sync = () => { setSelectedState(getChipMetricsSelected()); setBotQuotaState(readBotQuotaEnabled()); };
+    const sync = () => setSelectedState(getChipMetricsSelected());
     const storageHandler = (e: StorageEvent) => {
-      if (e.key !== STORAGE_KEY && e.key !== BOT_QUOTA_KEY && e.key !== null) return;
-      if (e.key === BOT_QUOTA_KEY || e.key === null) botQuotaMemoryOverride = null;
+      if (e.key !== STORAGE_KEY) return;
       sync();
     };
     window.addEventListener('storage', storageHandler);
@@ -105,5 +87,5 @@ export function useChipMetricPreferences(): {
     };
   }, []);
 
-  return { selected, toggle, isSelected, botQuotaEnabled, setBotQuotaEnabled };
+  return { selected, toggle, isSelected };
 }

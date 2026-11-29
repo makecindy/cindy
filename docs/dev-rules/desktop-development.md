@@ -399,12 +399,6 @@ pnpm test:unit:related
 pnpm test:unit
 ```
 
-main 的权威输入仍是 `tsconfig.main.json`。其单进程检查已在 10 GiB 堆上限耗尽，
-本机入口和 CI 改用 `scripts/typecheck-main.mjs`：将配置解析出的模块根文件排序后轮流分入
-三批，顺序启动独立 `tsc --noEmit`，批间释放编译器堆。全局声明、脚本与模块增强保持原根文件顺序，在每批共享，
-保留原项目的 `@types` 搜索路径。每批继承原配置的严格选项，导入的依赖照常
-检查；任何一批失败即失败，不排除源码或测试。原 main / renderer 根文件覆盖门禁继续执行。
-
 - 改 TypeScript 至少运行相关类型检查和定向测试。
 - 跨模块、共享 package、构建链或广泛重构再扩大到 Desktop 全量测试、构建或根级单测。
 - 调整 Desktop Vitest worker 或测试分池前，先读取

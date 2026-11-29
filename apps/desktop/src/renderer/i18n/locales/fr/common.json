@@ -5794,10 +5794,6 @@
           "label": "Session : total de la session actuelle",
           "hint": "Total en USD sur toute la durée de cette session, conservé lors des reprises"
         }
-      },
-      "botQuota": {
-        "label": "Afficher la consommation des amis",
-        "hint": "Afficher le quota du compte actuel sous le champ de saisie."
       }
     },
     "compatMode": {

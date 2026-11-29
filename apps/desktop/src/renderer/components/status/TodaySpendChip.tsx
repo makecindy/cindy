@@ -879,8 +879,6 @@ function renderSegmentedLabel(segments: React.ReactNode[], wrap = false): React.
 }
 
 interface TodaySpendChipProps {
-  /** Partner chats show account quota without a task-value segment. */
-  showSessionValue?: boolean;
   vendorKey?: 'cc' | 'codex' | 'pi';
   /** 当前会话模型;codex/ 折扣 GPT 恒走 gateway API, 即使 oauth-bearer spawn 也按 API 形态显示。 */
   modelId?: string | null;
@@ -916,7 +914,6 @@ interface TodaySpendChipProps {
 }
 
 export function TodaySpendChip({
-  showSessionValue = true,
   vendorKey = 'cc',
   modelId,
   providerId,
@@ -1508,7 +1505,7 @@ export function TodaySpendChip({
     [clearQuotaPopoverCloseTimer, clearQuotaPopoverOpenTimer],
   );
 
-  const sessionSegment = !showSessionValue ? null : sessionUsage.totalMoney?.amount
+  const sessionSegment = sessionUsage.totalMoney?.amount
     ? t(
         sessionUsage.totalMoney.kind === 'value-estimate'
           ? 'todaySpend.codex.sessionValueLabel'

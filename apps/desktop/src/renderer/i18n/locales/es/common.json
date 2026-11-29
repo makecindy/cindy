@@ -5794,10 +5794,6 @@
           "label": "Sesión: total de la sesión actual",
           "hint": "Total acumulado en USD de esta sesión; se conserva al reanudarla"
         }
-      },
-      "botQuota": {
-        "label": "Mostrar uso de amigos",
-        "hint": "Mostrar la cuota de la cuenta actual debajo del campo de entrada."
       }
     },
     "compatMode": {
