@@ -17,8 +17,11 @@
  *     读入现有内容随 prompt 提交,并**覆写同一路径**(命令不变,复用无感)。
  */
 
-import { mkdirSync, readFileSync, readdirSync, writeFileSync, existsSync, realpathSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
+import { pluginSkillProjectionRoot, matchSkillProjection, shellQuotePath } from './hookCommandCore.js';
+export { stabilizeManagedSkillLinks, stabilizeHookCommand } from './hookCommandCore.js';
 
 import type { AgentKind, Maker } from '@cindy/maker-core';
 import type { PreRunHookRunResult } from '@cindy/maker-scheduler';
@@ -209,176 +212,60 @@ export function parseGeneratedScriptPath(command: string | undefined): string | 
   return m ? (m[1] ?? m[2] ?? m[3]) : null;
 }
 
-interface ParsedSingleFileHookCommand {
-  prefix: string;
-  scriptPath: string;
-  extensions: ReadonlySet<string>;
-}
-
-const NODE_SCRIPT_EXTENSIONS = new Set(['.js', '.mjs', '.cjs']);
-const PYTHON_SCRIPT_EXTENSIONS = new Set(['.py']);
-const SHELL_SCRIPT_EXTENSIONS = new Set(['.sh']);
-const POWERSHELL_SCRIPT_EXTENSIONS = new Set(['.ps1']);
-const DIRECT_SCRIPT_EXTENSIONS = new Set(['.bat', '.cmd', '.exe']);
-
-function parsedPath(match: RegExpExecArray, offset: number): string {
-  return match[offset] ?? match[offset + 1] ?? match[offset + 2];
-}
-
-/** Parse the single-script command shapes emitted by the scheduler UI/installer. */
-function parseSingleFileHookCommand(command: string): ParsedSingleFileHookCommand | null {
-  const trimmed = command.trim();
-  let match = /^(node|xdt-node)\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s*$/i.exec(trimmed);
-  if (match) {
-    return {
-      prefix: match[1],
-      scriptPath: parsedPath(match, 2),
-      extensions: NODE_SCRIPT_EXTENSIONS,
-    };
-  }
-  match = /^(python|python3)\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s*$/i.exec(trimmed);
-  if (match) {
-    return {
-      prefix: match[1],
-      scriptPath: parsedPath(match, 2),
-      extensions: PYTHON_SCRIPT_EXTENSIONS,
-    };
-  }
-  match = /^(bash)\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s*$/i.exec(trimmed);
-  if (match) {
-    return {
-      prefix: match[1],
-      scriptPath: parsedPath(match, 2),
-      extensions: SHELL_SCRIPT_EXTENSIONS,
-    };
-  }
-  match = /^(powershell|pwsh)\s+-ExecutionPolicy\s+Bypass\s+-File\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s*$/i.exec(
-    trimmed,
-  );
-  if (match) {
-    return {
-      prefix: `${match[1]} -ExecutionPolicy Bypass -File`,
-      scriptPath: parsedPath(match, 2),
-      extensions: POWERSHELL_SCRIPT_EXTENSIONS,
-    };
-  }
-  match = /^(?:"([^"]+)"|'([^']+)'|(\S+))\s*$/.exec(trimmed);
-  if (match) {
-    return {
-      prefix: '',
-      scriptPath: parsedPath(match, 1),
-      extensions: DIRECT_SCRIPT_EXTENSIONS,
-    };
-  }
-  return null;
-}
-
-/** Per-process link folder through which Claude Code sees Cindy-managed Skills (maker-core prepareManagedSkillPlugins). */
-const MANAGED_SKILL_LINK_SEGMENT = /^cindy-claude-skills-/;
-
-/**
- * A plugin Skill's files live in an approved snapshot whose path carries the install revision, so a hook
- * saved with that path keeps running the old version after the plugin updates. The plugin's private
- * projection entry (`<state root>/agent-skills/skills/<plugin>--<skill>`, skillSlot.ts) keeps its name
- * across updates and always points at the current snapshot; use it when one points at this path.
- */
-function pluginSkillProjectionPath(
-  resolved: string,
-  realpath: (filePath: string) => string,
-  readdir: (dirPath: string) => string[],
-): string {
-  const segments = resolved.split(/[\\/]/);
-  const at = segments.lastIndexOf('skill-snapshots');
-  if (at < 1) return resolved;
-  const projectionRoot = path.join(segments.slice(0, at).join(path.sep) || path.sep, 'agent-skills', 'skills');
-  let entries: string[];
-  try {
-    entries = readdir(projectionRoot);
-  } catch {
-    return resolved;
-  }
+async function readSkillProjections(root: string): Promise<Map<string, string>> {
+  const projections = new Map<string, string>();
+  const entries = await readdir(root).catch(() => []);
   for (const entry of entries) {
-    const entryPath = path.join(projectionRoot, entry);
-    let target: string;
-    try {
-      target = realpath(entryPath);
-    } catch {
-      continue;
-    }
-    if (resolved === target) return entryPath;
-    if (resolved.startsWith(target + path.sep)) return path.join(entryPath, resolved.slice(target.length + 1));
+    const entryPath = path.join(root, entry);
+    const target = await realpath(entryPath).catch(() => undefined);
+    if (target) projections.set(entryPath, target);
   }
-  return resolved;
+  return projections;
 }
 
-/**
- * A Skill's own check script reached through that per-process link folder disappears when Cindy restarts,
- * so every later run would fail closed. Persist the Skill's real location instead, through the shared
- * bundle's `.active` entry or the plugin Skill's projection entry when that exists, so the hook also
- * survives Cindy and plugin updates.
- */
-export function stabilizeManagedSkillLinks(
-  command: string,
-  realpath: (filePath: string) => string = realpathSync,
-  exists: (filePath: string) => boolean = existsSync,
-  readdir: (dirPath: string) => string[] = (dirPath) => readdirSync(dirPath),
-): string {
-  // A bare word ends at whitespace or a shell operator, so `…/gate.mjs&&exit 0` keeps `&&exit` out of the path.
-  return command.replace(/"([^"]*)"|'([^']*)'|([^\s;&|<>()]+)/g, (token, doubled?: string, single?: string, bare?: string) => {
-    const value = doubled ?? single ?? bare ?? '';
-    const segments = value.split(/[\\/]/);
-    const at = segments.findIndex((segment) => MANAGED_SKILL_LINK_SEGMENT.test(segment));
-    // <link folder>/<plugin>/skills/<skill>/...: the <skill> entry is the link to the real Skill directory.
-    if (at < 0 || segments.length < at + 5 || segments[at + 2] !== 'skills') {
-      // Already the real snapshot path (Codex and Pi agents resolve their Skill directory first).
-      if (!path.isAbsolute(value) || !segments.includes('skill-snapshots')) return token;
-      const stable = pluginSkillProjectionPath(value, realpath, readdir);
-      return stable === value ? token : shellQuotePath(stable);
+/** Rewrite static paths as JavaScript strings, preserving comments and other source text. */
+async function stabilizeHookScriptContent(script: string): Promise<string> {
+  if (!script.includes('skill-snapshots')) return script;
+  const { parse } = await import('@babel/parser');
+  // Leave invalid scripts and newer syntax to the existing self-test.
+  let tokens: ReturnType<typeof parse>['tokens'];
+  try {
+    tokens = parse(script, { sourceType: 'module', tokens: true }).tokens;
+  } catch {
+    return script;
+  }
+  const projectionsByRoot = new Map<string, Map<string, string>>();
+  let content = script;
+  // Work backwards to keep the remaining parser offsets valid.
+  for (const token of (tokens ?? []).reverse()) {
+    if (token.type.label !== 'string') continue;
+    const value: string = token.value;
+    if (!path.isAbsolute(value) || !/[\\/]ghost-install-state[\\/]skill-snapshots[\\/]/.test(value)) continue;
+    if (value.split(/[\\/]/).includes('..')) continue;
+    const normalized = path.normalize(value);
+    const root = pluginSkillProjectionRoot(normalized);
+    if (!root) continue;
+    let projections = projectionsByRoot.get(root);
+    if (!projections) {
+      projections = await readSkillProjections(root);
+      projectionsByRoot.set(root, projections);
     }
-    const linkRoot = segments.slice(0, at + 4).join(path.sep);
-    let skillDir: string;
-    try {
-      skillDir = realpath(linkRoot);
-    } catch {
-      throw new Error(
-        `invalid pre-run hook configuration: ${value} is a temporary Skill link that no longer exists; use the Skill's installed directory instead`,
-      );
+    for (const [entry, target] of projections) {
+      const stable = matchSkillProjection(normalized, entry, target);
+      if (!stable) continue;
+      content = content.slice(0, token.start) + JSON.stringify(stable) + content.slice(token.end);
+      break;
     }
-    const rest = segments.slice(at + 4);
-    const resolved = path.join(skillDir, ...rest);
-    const active = path.join(skillDir.replace(/([\\/])\.versions[\\/][^\\/]+(?=[\\/]|$)/, '$1.active'), ...rest);
-    if (active !== resolved && exists(active)) return shellQuotePath(active);
-    return shellQuotePath(pluginSkillProjectionPath(resolved, realpath, readdir));
-  });
+  }
+  return content;
 }
 
-/**
- * Make a supported single-file hook command independent from its execution cwd.
- * Arbitrary shell commands (for example `pnpm check`) intentionally stay cwd-relative.
- */
-export function stabilizeHookCommand(
-  command: string,
-  workingDir?: string,
-  exists: (filePath: string) => boolean = existsSync,
-  realpath: (filePath: string) => string = realpathSync,
-): string {
-  command = stabilizeManagedSkillLinks(command, realpath, exists);
-  const parsed = parseSingleFileHookCommand(command);
-  if (!parsed) return command;
-  const extension = path.extname(parsed.scriptPath).toLowerCase();
-  if (!parsed.extensions.has(extension)) return command;
-  if (path.isAbsolute(parsed.scriptPath)) return command;
-  if (!workingDir?.trim()) {
-    throw new Error(
-      `invalid pre-run hook configuration: cannot stabilize relative script without its original working directory: ${parsed.scriptPath}`,
-    );
-  }
-  const absolutePath = path.resolve(workingDir, parsed.scriptPath);
-  if (!exists(absolutePath)) {
-    throw new Error(`invalid pre-run hook configuration: script not found: ${absolutePath}`);
-  }
-  const quotedPath = shellQuotePath(absolutePath);
-  return parsed.prefix ? `${parsed.prefix} ${quotedPath}` : quotedPath;
+function writeHookScript(input: Parameters<typeof resolveHookScriptPath>[0], content: string): string {
+  // Keep allocation and the existing file write in the same turn after async normalization.
+  const { filePath } = resolveHookScriptPath(input);
+  mkdirSync(path.dirname(filePath), { recursive: true });
+  writeFileSync(filePath, content.endsWith('\n') ? content : `${content}\n`, 'utf8');
+  return filePath;
 }
 
 /** 目标路径解析(纯函数,可测):修改流复用旧路径;新建避让已存在的同名文件。 */
@@ -403,16 +290,6 @@ export function resolveHookScriptPath(input: {
     n += 1;
   }
   return { filePath: candidate, relativeToWorkingDir };
-}
-
-/**
- * 平台 shell 转义(与 renderer scheduleFormLogic 的 quote 同口径,保持两份同步):
- * POSIX 单引号包裹(单引号内无任何解释,内嵌单引号按 '\'' 拼接)——双引号内
- * $()/`` /$var 照样展开,不是转义;Windows 双引号包裹(文件名不允许含 ",
- * cmd 引号内 & ( ) ^ 为字面量;%VAR% 展开是 cmd 关不掉的边缘,接受)。
- */
-function shellQuotePath(p: string): string {
-  return process.platform === 'win32' ? `"${p}"` : `'${p.replace(/'/g, `'\\''`)}'`;
 }
 
 /**
@@ -508,20 +385,19 @@ export async function generateHookScript(
     model: input.model,
   });
   if (!response.ok) throw new HookScriptUtilityModelError(response);
-  const content = extractScriptFromResponse(response.text);
-  if (!content) {
+  const script = extractScriptFromResponse(response.text);
+  if (!script) {
     throw new Error('hook script generation failed: response did not contain a code block');
   }
 
-  const { filePath } = resolveHookScriptPath({
+  const content = await stabilizeHookScriptContent(script);
+  const filePath = writeHookScript({
     workingDir: input.workingDir,
     fallbackDir: deps.fallbackDir,
     slug: hookScriptSlug(input.scheduleName, input.description),
     reusePath,
     exists: existsSync,
-  });
-  mkdirSync(path.dirname(filePath), { recursive: true });
-  writeFileSync(filePath, content.endsWith('\n') ? content : `${content}\n`, 'utf8');
+  }, content);
 
   // Persist an absolute path so a later session/workdir rebind cannot retarget the script.
   const command = buildHookCommand(filePath, undefined, await resolveRunner(deps));
@@ -579,21 +455,20 @@ export async function installHookScript(
           : null;
       if (abs && existsSync(abs)) reusePath = abs;
     }
-    const { filePath } = resolveHookScriptPath({
+    const content = await stabilizeHookScriptContent(script);
+    const filePath = writeHookScript({
       workingDir: input.workingDir,
       fallbackDir: deps.fallbackDir,
       slug: hookScriptSlug(input.scheduleName, input.description),
       reusePath,
       exists: existsSync,
-    });
-    mkdirSync(path.dirname(filePath), { recursive: true });
-    writeFileSync(filePath, script.endsWith('\n') ? script : `${script}\n`, 'utf8');
+    }, content);
     // script 模式内容同为 Node ESM(工具契约),执行方同样按探测结果选
     written = {
       // Persist an absolute path so a later session/workdir rebind cannot retarget the script.
       command: buildHookCommand(filePath, undefined, await resolveRunner(deps)),
       filePath,
-      content: script,
+      content,
     };
     deps.logger?.info?.('[hook-script-generator] agent-authored script installed', {
       filePath,

@@ -101,7 +101,35 @@
   width: 27px;
   height: 21px;
 }
+/* Quick-config footer variant: same tier colors and drag behavior, compact geometry. */
+.cindy-effort-mini {
+  cursor: ew-resize;
+}
+.cindy-effort-mini[aria-disabled='true'] {
+  cursor: not-allowed;
+}
+.cindy-effort-mini [data-effort-thumb] {
+  width: 12px;
+  height: 12px;
+}
+@media (hover: hover) {
+  .cindy-effort-mini:not([aria-disabled='true']):hover [data-effort-thumb] {
+    width: 14px;
+    height: 14px;
+  }
+}
+.cindy-effort-mini[data-dragging]:not([aria-disabled='true']) [data-effort-thumb] {
+  width: 16px;
+  height: 12px;
+}
 @media (prefers-reduced-motion: reduce) {
+  .cindy-effort-mini [data-effort-thumb] {
+    width: 12px !important;
+    height: 12px !important;
+  }
+  .cindy-effort-mini * {
+    transition: none !important;
+  }
   .cindy-slider .cindy-slider-thumb {
     width: var(--slider-size) !important;
     height: var(--slider-size) !important;

@@ -183,8 +183,9 @@ describe('legacy → v1 refresh token migration window', () => {
       '\n  });',
     );
 
-    // Every source remains eligible; only known rejected generations are skipped.
-    expect(body).toContain('return readStoredRefreshTokenCandidates(opts.realm).filter(');
+    // Every source remains eligible (plus this process's unsaved same-account rotation as
+    // the last candidate); only known rejected generations are skipped.
+    expect(body).toContain('return [...readStoredRefreshTokenCandidates(opts.realm), parkedCandidate].filter(');
     expect(body).toContain('!opts.rejectedRefreshTokens?.has(token)');
     expect(body).toContain('vault.activeAccountKey !== expectedActiveVaultAccountKey');
     // 直接把 readPersistedRefreshToken 当唯一来源用就是本次事故的成因。

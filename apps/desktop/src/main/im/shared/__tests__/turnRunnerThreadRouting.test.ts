@@ -83,7 +83,7 @@ vi.mock('../../../localDb/schema', () => ({ sessions: {} }));
 vi.mock('../../../imageCacheStore.desktop', () => ({ resolveSafe: mocks.resolveXdtImageUrl }));
 vi.mock('../sessionRepo', () => ({
   touchUserSent: mocks.touchUserSent,
-  toCoreAgentKind: (kind: string) => (kind === 'codex' ? 'codex' : 'claude-code'),
+  toCoreEngineKind: (kind: string) => (kind === 'acp' ? 'acp' : kind === 'codex' ? 'codex' : 'claude-code'),
 }));
 vi.mock('../../messagePersistence', () => ({
   persistUserMessage: mocks.persistUserMessage,
@@ -120,6 +120,24 @@ vi.mock('../fbotTitle', () => ({
 }));
 
 import { ImAccountScopeClosedError } from '../../accountBoundary';
+import * as control from '../../../maker-ipc/register';
+import { getMaker } from '../../../maker-host';
+import { readXdGatewayApiKey } from '../apiKey';
+import { persistUserMessage } from '../../messagePersistence';
+import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
+
+bindImRuntimeFixture({
+  maker: getMaker,
+  createSession: options => getMaker().createSession(options),
+  sessionControl: control,
+  listProviders: mocks.listProviders,
+  persistUserMessage,
+  readGatewayKey: readXdGatewayApiKey,
+  pendingHandoff: { peek: async () => null, consume: () => undefined },
+  readRemoteProviderRoute: mocks.readRemoteRoute,
+  resolveImageUrl: url => mocks.resolveXdtImageUrl(url).absPath,
+});
+
 import { createTurnRunner, type ImTurnRunner } from '../turnRunner';
 import { installDesktopInteractionHandler } from '../../../maker-ipc/interactionRouter';
 import { setSilencedRunProbe } from '../../../scheduler-host/silent-output';

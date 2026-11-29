@@ -30,6 +30,7 @@ export interface CompanionCloudActor {
   arrivalNotices?: CompanionArrivalNoticeKind[];
   /** This computer could not restore the source. No user content; absent on older hosts. */
   profileFailure?: BotProfileSourceFailure;
+  needsModelSetup?: boolean;
 }
 
 export interface CompanionCloudSnapshot {
@@ -77,6 +78,8 @@ export type CompanionCloudActionResult =
       /** Device-link name of `homeDeviceId` from the same decision (local `switchHome` results only; may be empty). */
       homeName?: string;
       oversizedSkill?: CompanionOversizedSkill;
+      /** The registered home's installation has no runnable copy to hand over. */
+      handOverFailure?: 'HOME_NOT_READY';
       /** Local identity conflict provenance; older/remote replies may omit it. Never a cleanup authorization. */
       conflictingBotId?: string; conflictingDeviceId?: string | null;
       /** Optional detail of FAILED; older clients retain the existing generic failure. */

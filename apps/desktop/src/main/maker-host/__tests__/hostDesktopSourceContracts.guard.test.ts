@@ -52,6 +52,17 @@ function call(source: string, start: string): string {
 }
 
 describe('Host main.ts wiring', () => {
+  // #13877: if reconciliation rejects inside input.releaseDesktopHold, the
+  // monitor skips every release callback, including IM and scheduler recovery.
+  it('leaves worktree reconciliation to the profile monitor after input release', () => {
+    const main = read(path.join(hostSrc, 'main.ts'));
+    const monitor = call(main, 'createHostProfileCoexistenceMonitor(');
+    const input = call(monitor, 'input:{');
+    assert.match(input, /releaseDesktopHold/);
+    assert.doesNotMatch(input, /reconcileForCurrentOwner/);
+    assert.match(monitor, /reconcileWorktreesAfterRelease:\(\)=>hostWorktreeProvisioning\?\.reconcileForCurrentOwner\(\)/);
+  });
+
   // 放行表第 33 项：两端必须共享同一个裁决、超时和熔断工厂。行为测试能证明单个输入的
   // 结果相同，不能隔离“另一端改用独立工厂”的结构变化。
   it('builds the desktop and Host plugin controls from the same factory', () => {
@@ -768,12 +779,17 @@ describe('event types the desktop pipeline acts on, classified for the Host', ()
     },
     image: { host: 'turn-executor.mjs deliverCodexGeneratedImage (agent/generated-images.ts over the shared generatedImageDelivery.ts)' },
     interaction_dismissed: { host: 'turn-executor.mjs handleInteractionDismissedEvent (sessionEventPreparationSteps.ts, shared), in or out of a turn' },
+    interaction_request: { host: 'interactions.mjs scoped pending interaction and push' },
     plan_mode_changed: { host: 'turn-executor.mjs persistAgentPlanModeChange (shared persistAgentPlanModeChangeWith)' },
     status: {
       host: 'turn-executor.mjs context snapshot (shared), background activity',
       gaps: ['smaller difference: running=false alone does not write the turn end time'],
     },
     text: { host: 'history.event (sessionEventStreamCore, shared); turn-executor.mjs routeStandaloneTextEvent (sessionEventPreparationSteps.ts, shared)' },
+    thinking: { host: 'history.event (sessionEventStreamCore, shared)' },
+    tool_result: { host: 'history.event (sessionEventStreamCore, shared)' },
+    tool_result_full: { host: 'history.event (sessionEventStreamCore, shared)' },
+    tool_use: { host: 'history.event (sessionEventStreamCore, shared)' },
     turn_diff: { host: 'turn-executor.mjs noteTurnDiffEvent, not published' },
   };
 
@@ -1027,6 +1043,14 @@ function hostImportGraph(): Promise<string[]> {
     return Object.keys(result.metafile.inputs).filter(file => /\.(ts|tsx|mts|cts|js|mjs|cjs)$/.test(file));
   })();
 }
+
+// The official runner is shared. Resolving its desktop assembler would pull
+// Electron UI and credential services into the Linux Host import graph.
+it('loads official hook logic without its desktop assembly', async () => {
+  const graph = await hostImportGraph();
+  expect(graph).toContain('apps/desktop/src/main/hook-control/session-runner.ts');
+  expect(graph.filter(file => /\/hook-control\/.*\.desktop\.ts$/.test(file))).toEqual([]);
+}, 60_000);
 
 /**
  * Rule: a shared module may keep a port in a module variable that the desktop fills once at startup

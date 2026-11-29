@@ -15,18 +15,45 @@ export const ACP_PROTOCOL_VERSION = 1;
 export const ACP_ERROR_AUTH_REQUIRED = -32000;
 export const ACP_ERROR_RESOURCE_NOT_FOUND = -32002;
 export const JSONRPC_METHOD_NOT_FOUND = -32601;
+export const JSONRPC_INVALID_PARAMS = -32602;
 export const JSONRPC_INTERNAL_ERROR = -32603;
+
+/** ACP Elicitation (form mode): agent asks client to present a structured form to the user. */
+export const ACP_ELICITATION_CREATE_METHOD = 'elicitation/create';
+
+export type AcpElicitationValue = string | number | boolean | string[];
+
+export type AcpElicitationResult =
+  | { action: 'accept'; content: Record<string, AcpElicitationValue> }
+  | { action: 'decline' }
+  | { action: 'cancel' };
 
 /**
  * Same-turn steering. ACP v1 has no way to add input to a running prompt, so
- * agents that can do it (claude-agent-acp, codex-acp, oh-my-pi, ...) share this
- * extension request: `{ sessionId, prompt: ContentBlock[], _meta? }`, answered
- * with `{ outcome: 'injected' | 'promptRequired' | 'startedNewTurn' }`. Agents
- * advertise it in the `initialize` result as top-level `_meta.steering.supported: true`.
- * Request `_meta.steering.idleBehavior: 'promptRequired'` asks an agent whose turn
- * already ended to hand the content back instead of starting a turn on its own.
+ * agents that can do it (claude-agent-acp, codex-acp, oh-my-pi, zcode-acp, ...)
+ * share this extension request: `{ sessionId, prompt: ContentBlock[], _meta? }`,
+ * answered with `{ outcome: 'injected' | 'queued' | 'promptRequired' | 'startedNewTurn' }`.
+ * Agents advertise it in the `initialize` result as top-level
+ * `_meta.steering.supported: true`. Request `_meta.steering.idleBehavior: 'promptRequired'`
+ * asks an agent whose turn already ended to hand the content back instead of
+ * starting a turn on its own.
  */
 export const ACP_STEERING_METHOD = '_session/steering';
+
+/**
+ * Cindy extension, the per-turn permission gate (docs/dev-rules/protocol-compatibility/plugin-harnesses.md
+ * 每轮权限闸). An agent that can send `session/request_permission` for every tool call of a turn before
+ * running it advertises top-level `_meta.permissionGate.supported: true` in the `initialize` result.
+ * Cindy then marks turns that carry a host permission policy (IM group, guest and personal WeChat turns)
+ * or allow no tools with `_meta.permissionGate.scope: 'all-tool-calls'` on `session/prompt`, and the agent
+ * asks before each tool call it makes for that prompt, including work it continues after answering.
+ * Every prompt on a supporting agent carries a permissionGate.turnId, even without a scope. The
+ * agent echoes that ID from the originating prompt on every permission request. The host rejects
+ * requests whose turn no longer owns the permission surface.
+ * Without the advertisement policy turns are refused, exactly like a built-in engine that cannot enforce
+ * the policy; other turns are unaffected.
+ */
+export const ACP_PERMISSION_GATE_SCOPE = 'all-tool-calls';
 
 /**
  * Cindy extension (docs/dev-rules/protocol-compatibility/plugin-harnesses.md 引擎账号): an entry may
@@ -91,7 +118,7 @@ export interface AcpAgentCapabilities {
   loadSession: boolean;
   promptCapabilities: { image: boolean; audio: boolean; embeddedContext: boolean };
   mcpCapabilities: { http: boolean; sse: boolean };
-  sessionCapabilities: { resume: boolean; close: boolean; list: boolean };
+  sessionCapabilities: { resume: boolean; close: boolean; list: boolean; additionalDirectories: boolean; systemPrompt: boolean };
 }
 
 export interface AcpAuthMethod { id: string; name: string; type?: string }
@@ -100,12 +127,39 @@ export interface AcpInitializeResult {
   protocolVersion: number;
   agentCapabilities: AcpAgentCapabilities;
   authMethods: AcpAuthMethod[];
+  /** Explicit handshake value, separately from ACP's default of false. */
+  reportedImageInput?: boolean;
   agentInfo?: { name: string; title?: string; version: string };
   /** The agent takes ACP_STEERING_METHOD (top-level `_meta.steering.supported`). */
   steering: boolean;
+  /** The agent honors ACP_PERMISSION_GATE_SCOPE turns (top-level `_meta.permissionGate.supported`). */
+  permissionGate: boolean;
+}
+
+export interface AcpReferencePrice {
+  currency: 'USD' | 'CNY';
+  inputPerMtok?: number;
+  outputPerMtok?: number;
+  cacheReadPerMtok?: number;
+  cacheWritePerMtok?: number;
+}
+
+/** An ACP endpoint may quote this exact select value in currency units per million tokens. */
+function parseReferencePrice(raw: unknown): AcpReferencePrice | undefined {
+  const price = asRecord(raw);
+  if (price.currency !== 'USD' && price.currency !== 'CNY') return undefined;
+  const result: AcpReferencePrice = { currency: price.currency };
+  for (const key of ['inputPerMtok', 'outputPerMtok', 'cacheReadPerMtok', 'cacheWritePerMtok'] as const) {
+    const rate = price[key];
+    if (rate === undefined) continue;
+    if (typeof rate !== 'number' || !Number.isFinite(rate) || rate < 0) return undefined;
+    result[key] = rate;
+  }
+  return result;
 }
 
 export interface AcpConfigSelectOption {
+  referencePrice?: AcpReferencePrice;
   value: string;
   name: string;
   description?: string;
@@ -135,6 +189,12 @@ export interface AcpTurnUsage {
   outputTokens: number;
   cacheReadTokens: number;
   cacheCreationTokens: number;
+}
+
+export interface AcpPromptUsageReceipt {
+  usage: AcpTurnUsage;
+  usageModel: string;
+  usagePrice?: AcpReferencePrice;
 }
 
 export type AcpToolCallStatus = 'pending' | 'in_progress' | 'completed' | 'failed';
@@ -193,13 +253,14 @@ export function normalizeInitializeResult(raw: unknown): AcpInitializeResult {
   const prompt = asRecord(caps.promptCapabilities);
   const mcp = asRecord(caps.mcpCapabilities);
   const session = asRecord(caps.sessionCapabilities);
+  const sessionSnake = asRecord(caps.session_capabilities);
   const agentInfo = asRecord(result.agentInfo);
   const name = asNonEmptyString(agentInfo.name);
   const version = asNonEmptyString(agentInfo.version);
   return {
     protocolVersion: typeof result.protocolVersion === 'number' ? result.protocolVersion : -1,
     agentCapabilities: {
-      loadSession: asBoolean(caps.loadSession),
+      loadSession: asBoolean(caps.loadSession) || asBoolean(caps.load_session),
       promptCapabilities: {
         image: asBoolean(prompt.image),
         audio: asBoolean(prompt.audio),
@@ -207,11 +268,16 @@ export function normalizeInitializeResult(raw: unknown): AcpInitializeResult {
       },
       mcpCapabilities: { http: asBoolean(mcp.http), sse: asBoolean(mcp.sse) },
       sessionCapabilities: {
-        resume: capabilityPresent(session.resume),
-        close: capabilityPresent(session.close),
-        list: capabilityPresent(session.list),
+        resume: capabilityPresent(session.resume) || capabilityPresent(sessionSnake.resume),
+        close: capabilityPresent(session.close) || capabilityPresent(sessionSnake.close),
+        list: capabilityPresent(session.list) || capabilityPresent(sessionSnake.list),
+        additionalDirectories: capabilityPresent(session.additionalDirectories)
+          || capabilityPresent(sessionSnake.additionalDirectories)
+          || capabilityPresent(sessionSnake.additional_directories),
+        systemPrompt: capabilityPresent(session.systemPrompt),
       },
     },
+    ...(typeof prompt.image === 'boolean' ? { reportedImageInput: prompt.image } : {}),
     authMethods: Array.isArray(result.authMethods)
       ? result.authMethods.flatMap((entry) => {
           const method = asRecord(entry);
@@ -226,6 +292,7 @@ export function normalizeInitializeResult(raw: unknown): AcpInitializeResult {
       ? { agentInfo: { name, version, ...(asNonEmptyString(agentInfo.title) ? { title: agentInfo.title as string } : {}) } }
       : {}),
     steering: asRecord(asRecord(result._meta).steering).supported === true,
+    permissionGate: asRecord(asRecord(result._meta).permissionGate).supported === true,
   };
 }
 
@@ -235,7 +302,8 @@ function normalizeSelectOption(raw: unknown, group?: string): AcpConfigSelectOpt
   const name = asNonEmptyString(option.name);
   if (!value || !name) return null;
   const description = asNonEmptyString(option.description);
-  return { value, name, ...(description ? { description } : {}), ...(group ? { group } : {}) };
+  const price = parseReferencePrice(asRecord(asRecord(option._meta).cindy).referencePrice);
+  return { value, name, ...(price ? { referencePrice: price } : {}), ...(description ? { description } : {}), ...(group ? { group } : {}) };
 }
 
 /** Flattens grouped select options and drops invalid entries (schema: skip-invalid-items). */

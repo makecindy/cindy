@@ -10,6 +10,7 @@ import { AGENT_ISLAND_SOUND_EVENTS, AGENT_ISLAND_SOUND_OPTIONS } from '../../../
 import {
   buildSettingsSearchDocuments,
   isLegacyAppearanceDeepLink,
+  isLegacyModelSettingsDeepLink,
   normalizeSettingsSearchText,
   resolveSettingsSearchTarget,
   searchSettings,
@@ -148,9 +149,7 @@ describe('settings discoverability regressions', () => {
         ...AGENT_ISLAND_SOUND_OPTIONS.map((option) => `soundOptions.${option}`),
       ]) {
         const query = searchI18n.t(`settings.agentIsland.${key}`, { lng });
-        // The row's hint is indexed whenever the row exists and may contain a short label such as "Follow system".
-        const inHint = agentIsland.supported && agentIsland.enabled && searchI18n.t('settings.agentIsland.soundHint', { lng }).toLowerCase().includes(query.toLowerCase());
-        expect(searchSettings(documents, query).some(({ entry }) => entry.id === 'settings.agentIsland.soundLabel'), query).toBe(visible || inHint);
+        expect(searchSettings(documents, query).some(({ entry }) => entry.id === 'settings.agentIsland.soundLabel'), query).toBe(visible);
       }
     }
   });
@@ -438,6 +437,20 @@ describe('settings search catalog', () => {
     expect(matches[0]?.entry.id).toBe('appearance');
   });
 
+  // 2026-11-25 用户反馈(Subagent 模型与辅助模型从「个性化」搬到「模型供应商 → 智能路由」页) / unit：旧版本、
+  // 帮助文档和别处存下的深链仍指着个性化。失效后果：点「去设置」落在个性化页，要找的那一项不在那里。
+  // 最小输入：旧的 tab 与这两项各自的 section id。
+  it('routes legacy Subagent and auxiliary model deep links to the smart routing page', () => {
+    expect(isLegacyModelSettingsDeepLink('personalization', 'personalization.auxiliaryModels')).toBe(true);
+    expect(isLegacyModelSettingsDeepLink('personalization', 'personalization.subagents')).toBe(true);
+    expect(isLegacyModelSettingsDeepLink('personalization', 'settings.subagentModels.smartRouting.label')).toBe(true);
+    // 仍在个性化里的设置不受影响。
+    expect(isLegacyModelSettingsDeepLink('personalization', 'personalization.userPrompt')).toBe(false);
+    expect(resolveSettingsSearchTarget('model-groups', 'personalization.auxiliaryModels')).toBe(
+      'settings-search-target-personalization-auxiliary-models',
+    );
+  });
+
   it('routes legacy appearance deep links to the Appearance tab', () => {
     expect(isLegacyAppearanceDeepLink(null, 'appearance')).toBe(true);
     expect(isLegacyAppearanceDeepLink('general', 'general.appearance')).toBe(true);
@@ -582,6 +595,9 @@ describe('settings search catalog', () => {
       );
     expect(ids()).not.toContain('remoteControl.devices');
     expect(ids({ mode: 'cloud' })).toContain('remoteControl.devices');
+    // 云主机入口只给组织成员:个人账号搜不到「云主机」,否则搜到后页面上没有这一行(PR #12823 评审)。
+    expect(ids({ mode: 'cloud', membershipKind: 'personal' })).not.toContain('remoteControl.cloudComputer');
+    expect(ids({ mode: 'cloud', membershipKind: 'org' })).toContain('remoteControl.cloudComputer');
     for (const region of ['cn', 'dev', 'global'] as const) {
       const visible = ids({ region, mode: 'cloud', membershipKind: 'personal' });
       expect(visible).toContain('imBot.cindy');
