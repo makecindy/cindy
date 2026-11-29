@@ -9286,6 +9286,7 @@
         "fileInvalid": "非合法之 .cindy 法器卷",
         "hostUnsupported": "當前 Cindy 不能識此法器之清單格式。",
         "reinstallCleanupPending": "此法器尚未卸畢，請稍後再納",
+        "reinstallStartupCleanupPending": "此法器尚未卸畢。Cindy 下次啟動時續理，清畢可復納",
         "alreadyInstalled": "此法器已納",
         "commandConflict": "其指令與已納法器同名，請先卸除佔用者，或請作者易名",
         "idReserved": "{{reservedGhostIdPrefixes}} 為官方法器保留字首，不可經拖入、擇檔或自訂法器坊納之；請自 Cindy 法器坊納相應之官方法器",

@@ -317,6 +317,22 @@ test('an approved legacy plugin and its Skill survive the Host upgrade and resta
     .find(item => item.claudeCommandName === `cindy-plugin-${id}:demo`);
   assert.equal(replacementSkill?.enabled, true);
   assert.match(await fs.readFile(replacementSkill.path, 'utf8'), /Approved body/);
+
+  // The same bare layout also has to settle its journal at startup without a reinstall.
+  await fs.mkdir(legacyKv, { recursive: true });
+  assert.deepEqual(await restarted.manager.uninstall(id, { cleanupPrivateState: true }), { ok: true });
+  assert.deepEqual(receipts.readPendingMutationSync(id), {
+    state: 'valid', mutation: { kind: 'uninstall', privateStateStoragePart: id },
+  });
+  await fs.rmdir(legacyKv);
+  await fs.writeFile(legacyKv, '{"fixture":true}');
+  await restarted.runtime.close();
+  const recovered = await start();
+  assert.deepEqual((await recovered.invoke('/api/ghosts')).body, []);
+  assert.deepEqual(receipts.readPendingMutationSync(id), { state: 'missing' });
+  await assert.rejects(fs.stat(legacyKv), { code: 'ENOENT' });
+  assert.equal((await recovered.runtime.listManagedSkills())
+    .some(item => item.claudeCommandName === `cindy-plugin-${id}:demo`), false);
 });
 
 async function preflight(profile) {
