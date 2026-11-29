@@ -315,12 +315,19 @@ function checkDisableAxisRoute(
     // 把陈旧 id 改成实际可用的来源,否则运行时会用错误 provider 拒绝发送
     // (Android 把 opencode-go 的 hy4-flash-free 记成 minimax)。用户自建来源不静默换源。
     const alternative = effectiveSourceIdForModel([...views], null, modelId, agent);
-    if (!alternative) {
+    const alternativeProvider = alternative ? views.find((p) => p.id === alternative) : undefined;
+    const oldProvider = views.find((p) => p.id === providerId);
+    if (
+      alternative &&
+      oldProvider?.source === 'builtin' &&
+      alternativeProvider?.source === 'builtin'
+    ) {
+      return { kind: 'reroute', providerId: alternative, reason: 'stale-explicit-provider' };
+    }
+    if (alternative) {
       return { kind: 'reject', reason: 'explicit-source-unavailable' };
     }
-    return shouldApplyExclusiveProviderReroute(providerId, views)
-      ? { kind: 'reroute', providerId: alternative, reason: 'stale-explicit-provider' }
-      : { kind: 'reject', reason: 'explicit-source-unavailable' };
+    // 没有启用替代拷贝时沿用隐式口径裁决,让宽松入口仍能降级到 fallbackModel。
   }
 
   // 隐式来源:推演「不考虑停用时会路由到谁」(原生默认口径,与 provider-route 的
