@@ -394,7 +394,7 @@ export function createInputQueue(deps) {
     // The coordinator's ports (coordinator-deps.ts, every optional port written out).
     const coordinator = new AgentInputCoordinator(hostCoordinatorDeps({
       deps, executor, coordinator: () => coordinator, scheduleBridge: () => scheduleBridge, assertCurrent,
-      mayStartQueuedDispatch: () => !closing && !ownerStopping && !profileHold,
+      mayStartQueuedDispatch: id => !closing && !ownerStopping && !profileHold && deps.mayStartCompanionDispatch?.(id) !== false,
       noteAborting: (id, aborting) => { stateFor(id).aborting = aborting; },
       publish, persist, flushed, afterSnapshot, attachmentOwnership, acceptedCallbacks,
       schedulePreparations, scheduleDiscardWatchers, autoResume, rollover: () => rollover,
@@ -479,7 +479,7 @@ export function createInputQueue(deps) {
     function commandWithRouteLock(id, fn) {
       const signal = inputRouteSignal(id);
       return command(id, (state, admission) =>
-        withSessionRouteLock(id, () => fn(state, admission), signal));
+        withSessionRouteLock(id, () => fn(state, admission, signal), signal));
     }
     async function mutate(id, fn) {
       return command(id, async state => {
@@ -492,11 +492,13 @@ export function createInputQueue(deps) {
         return project(result);
       });
     }
-    async function stop(id, options = { keepQueue: true, pauseQueue: true }, lifecycle) {
+    async function stop(id, options = { keepQueue: true, pauseQueue: true }, lifecycle, assertAuthority) {
+      assertAuthority?.();
       if (lifecycle !== 'service-shutdown' && isKnownOrcaWorkerSession(id)) markManualInterrupt(id, 'input_stop');
       const state = stateFor(id);
       state.admission += 1;
       await coordinator.ensureQueueRestored(id);
+      assertAuthority?.();
       holdIfHeld(id);
       // Abort is urgent. A pending steer/send command may itself need this
       // cancellation to settle, so never serialize Stop behind that promise.
@@ -582,6 +584,14 @@ export function createInputQueue(deps) {
       closeRuntime: id => { assertCurrent(); return executor.closeRuntime(id); },
       /** This runtime's context recovery rollover (null when recovery is not assembled). */
       contextRecoveryRollover: () => rollover,
+      rebuildCompanionContext: (id, assertHome) => commandWithRouteLock(id, async (_state, _admission, signal) => {
+        const check = () => { assertCurrent(); refuseWhileHeld(); assertHome(); };
+        check();
+        if (executor.isRunning(id) || coordinator.hasPendingQueuedWork(id)) return 'busy';
+        if (!rollover) throw new Error('COMPANION_CONTEXT_UNAVAILABLE');
+        await rollover.prepareNativeSessionRecovery(id, null, check, signal);
+        return 'rebuilt';
+      }),
       /** The engine of a task as its message persistence knows it. */
       sessionDbAgentKind: id => executor.sessionDbAgentKind(id),
       recordRuntimeControlError: (id, data) => executor.recordRuntimeControlError(id, data),
@@ -592,6 +602,46 @@ export function createInputQueue(deps) {
       /** Starting a task's runtime outside a turn, as a send starts it (turn-executor.mjs startPorts). */
       startPorts: () => executor.startPorts,
       orcaCoordinator: () => coordinator,
+      /** Keep a remote control operation inside this owner's serialized queue command. */
+      sessionControlCommand(id, work, options) {
+        return command(id, async () => {
+          refuseWhileHeld();
+          const result = await work(coordinator);
+          await flushed(id);
+          // The Host broker keeps answered permission/question cards deferred
+          // while execution is paused. Deliver them only after resume is durable.
+          if (options?.resumeInteractions && result?.ok === true) {
+            assertCurrent();
+            refuseWhileHeld();
+            deps.interactions?.resume?.(id);
+          }
+          return result;
+        });
+      },
+      compactControl(id, instructions, beforeMutation, beforeDelivery) {
+        return commandWithRouteLock(id, async () => {
+          refuseWhileHeld();
+          const check = async () => { assertCurrent(); refuseWhileHeld(); await beforeMutation(); };
+          const row = await deps.readSession(id);
+          await check();
+          if (!row) throwIpcError('NOT_FOUND', 'Session does not exist');
+          const previous = deps.getMaker()?.getSession(id);
+          let restored = false;
+          try {
+            const live = previous ?? await executor.restoreSession(id, storedSessionOptions(row), check);
+            restored = !previous;
+            await check();
+            if (!live?.capabilities.manualCompact?.supported) {
+              throwIpcError('UNSUPPORTED_CAPABILITY', 'This agent does not support manual context compaction');
+            }
+            const result = await live.compactSession(instructions, live.agentKind === 'pi' ? beforeDelivery : undefined);
+            await check();
+            return result;
+          } finally {
+            if (restored) await executor.closeRuntime(id);
+          }
+        });
+      },
       assertOrcaDispatchAllowed() {
         refuseWhileHeld();
         assertCurrent();
@@ -676,9 +726,32 @@ export function createInputQueue(deps) {
         assertCurrent();
         return known?.has(clientId) ? 'recorded' : 'unknown';
       }),
+      async enqueueCompanion(id, item, assertHome) {
+        if (getDeviceLinkInvokeContext()?.sharedTask)
+          throwIpcError('PERMISSION_DENIED', 'Companion input requires a same-account device');
+        let started = false;
+        try {
+          return await api.enqueue(id, item, {
+            companion: true,
+            autoReviewUserText: { kind: 'delegated-continuation' },
+            inheritTargetPlanMode: true,
+            validateTarget: async () => {
+              assertHome();
+              const stored = await deps.readSession(id, { forHandoff: true });
+              assertHome();
+              return stored?.companionReady ? { ok: true } : { ok: false, errorCode: 'MEMBER_UNAVAILABLE' };
+            },
+            taskActionDeliveryGuard: async () => { assertHome(); },
+            onQueueAcceptanceStarted: () => { started = true; },
+          });
+        } catch (error) {
+          if (started) throw Object.assign(new Error('DELIVERY_UNKNOWN'), { cause: error });
+          throw error;
+        }
+      },
       // The optional third argument is supplied only by the in-process handoff adapter.
       // HTTP/IPC input still goes through composeInput's untrusted-field filter.
-      async enqueue(id, item, handoff, userInputOptions, schedulerContinuation) {
+      async enqueue(id, item, handoff, userInputOptions, schedulerContinuation, assertCompanionInput) {
         const continuationNotQueued = () => throwIpcError(
           'PRECONDITION_FAILED', 'Interrupted scheduled continuation was not queued; please continue again',
         );
@@ -689,7 +762,7 @@ export function createInputQueue(deps) {
           const resumed = await deps.resumeInterruptedScheduleRun(id, async req => {
             scheduleBridge.trackPrompt(item.clientId, req);
             try {
-              await api.enqueue(id, item, undefined, userInputOptions, req);
+              await api.enqueue(id, item, undefined, userInputOptions, req, assertCompanionInput);
               didEnqueue = true;
               enqueued.resolve();
               return { clientId: item.clientId };
@@ -768,6 +841,12 @@ export function createInputQueue(deps) {
             assertCurrent();
             return { ok: false, errorCode: 'NOT_FOUND', message: 'Session does not exist' };
           }
+          if ((handoff || ordinaryInput || assertCompanionInput) && (stored.botId || stored.source === 'bot')) {
+            assertHostTaskExecutionSupported(stored, Boolean(deps.getOrca?.()), stored.companionReady === true);
+            if (!handoff && !assertCompanionInput)
+              throwIpcError('PRECONDITION_FAILED', 'Companion input authority is missing');
+            assertCompanionInput?.();
+          }
           const restore = ordinaryInput && stored.status === 'archived';
           if (restore) {
             if (!routeSignal) return NEEDS_ARCHIVE_RESTORE_LOCK;
@@ -793,6 +872,7 @@ export function createInputQueue(deps) {
           let writeStarted = false;
           try {
             if (handoff) await handoff.taskActionDeliveryGuard();
+            assertCompanionInput?.();
             check();
             remoteAssignment?.assertAccess();
             const commitAutoTitle = deps.prepareDeviceLinkAutoTitle?.(id, prepared.item);
@@ -817,7 +897,7 @@ export function createInputQueue(deps) {
             accepted = true;
             if (prepared.ownerId) attachmentOwnership.activateCurrentOwner(id, item.clientId, prepared.ownerId);
             await flushed(id);
-            if (remoteAssignment && state.persistenceError) throw state.persistenceError;
+            if ((remoteAssignment || handoff?.companion || assertCompanionInput) && state.persistenceError) throw state.persistenceError;
             await attachmentOwnership.markDurable(id, item.clientId, prepared.ownerId ?? undefined);
             commitAutoTitle?.();
             if (!state.persistenceError) {
@@ -908,6 +988,7 @@ export function createInputQueue(deps) {
         });
       },
       stop,
+      stopCompanion: (id, assertAuthority) => stop(id, { keepQueue: false }, undefined, assertAuthority),
       async resume(id) {
         if (stateFor(id).closed) return api.projection(id);
         return command(id, async (state, admission) => {
@@ -925,19 +1006,27 @@ export function createInputQueue(deps) {
       },
       retryLastError: id => command(id, () => { refuseWhileHeld(); return coordinator.retryLastError(id); }),
       clearError: id => command(id, () => coordinator.clearError(id)),
-      steer(id, item) {
+      steer(id, item, control) {
         return command(id, async (state, admission) => {
           refuseWhileHeld();
           if (deps.isWorktreeProvisioningBlocked?.(id)) {
             throwIpcError('PRECONDITION_FAILED', 'Worktree is not ready yet; wait or retry worktree creation first');
           }
-          const prepared = await prepareAttachments(id, composeInput(item, await deps.readSession(id)), admission);
+          const prepared = await prepareAttachments(id, composeInput(item, await deps.readSession(id), control?.handoff), admission);
+          if (control?.taskActionDeliveryGuard) bindTaskActionInput(id, prepared.item, control.taskActionDeliveryGuard);
           const commitAutoTitle = deps.prepareDeviceLinkAutoTitle?.(id, prepared.item);
           const previous = prepared.ownerId
             ? attachmentOwnership.activateCurrentOwner(id, item.clientId, prepared.ownerId) : null;
           let accepted = false;
           try {
-            accepted = await coordinator.steer(id, prepared.item);
+            await control?.beforeMutation?.();
+            accepted = await coordinator.steer(id, prepared.item, control?.expectedTurn ? {
+              expectedTurnSession: control.expectedTurn.session,
+              expectedTurnGeneration: control.expectedTurn.turnGeneration,
+              beforeMutation: control.beforeMutation,
+              touchUserSend: true,
+              fallbackToTurn: false,
+            } : undefined);
             if (accepted) {
               await flushed(id);
               await attachmentOwnership.markDurable(id, item.clientId, prepared.ownerId ?? undefined);
@@ -1014,6 +1103,7 @@ export function createInputQueue(deps) {
       acceptedInputProvenance: id => coordinator.getAcceptedInputProvenance(id),
       readAutoReviewHistory: id => executor.readAutoReviewHistory(id),
       activeInputClientIds: id => coordinator.getActiveInputClientIds(id),
+      isActiveInputAccountScoped: id => coordinator.isActiveInputAccountScoped(id),
       async remoteWorkerDelivery(id, deliveryClientIds) {
         const row = await getRemoteOrcaSession(id);
         assertCurrent();

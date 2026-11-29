@@ -88,7 +88,8 @@ export function createTurnExecutor(deps) {
   const bindings = new Map();
   const wireNotes = createWireNoteMemory();
   const log = createLogger('host-input');
-  const assertHostTaskExecutionSupported = facts => assertSupported(facts, Boolean(deps.getOrca?.()));
+  const assertHostTaskExecutionSupported = facts =>
+    assertSupported(facts, Boolean(deps.getOrca?.()), facts.companionReady === true);
   // Context recovery of a terminal error (context-recovery.ts); without a recovery factory the
   // listener behaves as before.
   const recovery = deps.getRecoveryRollover ? createHostContextRecovery({ getRollover: deps.getRecoveryRollover,

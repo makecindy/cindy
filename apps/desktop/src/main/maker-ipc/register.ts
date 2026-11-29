@@ -1,3 +1,4 @@
+import { companionMergeIds, companionSwitchOptions, registerCompanionCloudControl } from '../companion-cloud/control.js';
 import { getPluginModelPickerAgents, isPluginModelPickerRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
 import { captureManualPiBillingRecovery, scheduledBillingHold } from '../scheduler-host/billingHolds.js';
 import { assertSessionTreeOwner, navigateAndRehydrateSessionTree } from './sessionTreeNavigation.js';
@@ -58,7 +59,7 @@ import { createOrcaWorkerProjectHandlers } from './orcaWorkerProjectHandlers';
 import { getTeamByWorkerSession } from '../localDb/orcaTeamStore';
 import { readWorkerProjectContext, createWorkerWorktree, rememberWorkerProject, probeWorkerProject, resolveWorkerWorktreeSourceSelection, getWorkerOwnedWorktree } from './orcaWorkerProject';
 import type { WorkerWorktreeRequest } from '../../shared/orca-worker-project';
-import { captureAgentRequest as captureRequest, ownerChannelInputEvidence, type CapturedAgentRequest, type DelegationTarget } from './forwardedRequest.js';
+import { captureAgentRequest as captureRequest, ownerChannelInputEvidence, setForwardedRequestLocaleReader, type CapturedAgentRequest, type DelegationTarget } from './forwardedRequest.js';
 import { readChannelToolScope } from '../im/shared/channelToolScope.js';
 import { FORWARDED_REQUEST_RECEIPT, verifiedOwnerRequestText, type AgentRequestReceipt } from '../../shared/forwardedRequest.js';
 import { onBotRemoteResourceChanged, scheduleBotRemoteResourceChangedForFollowedSession, scheduleBotRemoteResourceChangedForSession } from './botRemoteResourceInvalidation.js';
@@ -66,7 +67,9 @@ import { onBotReadStateChanged } from './botReadStateStore.js';
 import { assertBotTaskCoordination } from './botTaskCoordination.js';
 import type { BotTaskCoordination } from '../../shared/botTaskCoordination.js';
 import { openSession, setSessionOpeningModelAdmission } from '../localDb/sessionOpening.js';
+import type { OrcaMcpDeps } from '@cindy/mcps';
 import { createPluginTaskReviewResolver } from './pluginTaskReviewContext.js';
+import { createOrcaWorkerApprovalContext, readOrcaWorkerApprovalInput, type OrcaWorkerApprovalContext } from './orcaWorkerApprovalContext.js';
 import { createPluginTargetReviewLoader } from '../cindy-brain/pluginTargetReview.js';
 import { isPluginTaskPermissionAllowed, assertPluginTaskResult, createPluginTaskService, PluginTaskError, type PluginTaskService } from './pluginTaskService.js';
 import {
@@ -390,7 +393,7 @@ import {
   isControllerAccessAllowed,
   remoteControlAccessGeneration,
 } from '../device-link/remoteControlAccess.js';
-import { getDeviceLinkStatus, getMobileNotifyGeneration, sendMobileBotGroupNotify, sendMobileSessionNotify } from '../device-link/index.js';
+import { captureOrcaCatalogAuthority, getDeviceLinkStatus, getMobileNotifyGeneration, sendMobileBotGroupNotify, sendMobileSessionNotify } from '../device-link/index.js';
 import { notifyRelayAccountPreferenceChanged } from '../device-link/selfHostedRelayRuntime.js';
 import type { AgentMeta, Session as RendererSession } from '../../renderer/lib/ccAgent.types';
 import {
@@ -1312,6 +1315,7 @@ import {
   COMPANION_CLOUD_TARGETS_CHANNEL,
   COMPANION_CLOUD_VERSION,
   companionCloudCapsVersion,
+  companionCloudReceiveVersion,
   parseCompanionCloudRemoteActionResult,
   parseCompanionCloudRemoteTargets,
 } from '@cindy/device-link';
@@ -1827,6 +1831,7 @@ import {
 import { installSessionTurnObserver } from './sessionTurnObserver.js';
 
 const log = createLogger('maker-ipc');
+setForwardedRequestLocaleReader(getResolvedMainLocale);
 const workdirLog = createLogger('workdir-diagnostics');
 
 function localModelWindowSwitchErrorCode(code: IpcErrorCode): IpcErrorCode {
@@ -2914,6 +2919,7 @@ type SendToSessionResult = SendToSessionInternalResult;
 
 /** 暴露给 xdt-helper MCP provider 的协同控制面，必须复用 IPC 同源业务路径。 */
 interface OrcaCollabService {
+  workerApprovalCatalog?: OrcaWorkerApprovalContext['catalogLookups'];
   controlSession: ReturnType<typeof createSessionControlService>['controlSession'];
   listSessionQueue: (
     sessionId: string,
@@ -3173,47 +3179,7 @@ interface OrcaCollabService {
       }
     | { ok: false; errorCode: string; message: string }
   >;
-  getWorkspaceInfo: (params: { leadSessionId: string }) => Promise<
-    | {
-        ok: true;
-        workflow: { workflow_id: string; lead_session_id: string; status: string } | null;
-        ui_capacity: number;
-        worker_count: number;
-        workers: Array<{
-          worker_id: string;
-          session_id: string;
-          status: string;
-          session_status: string;
-          idle_ms: number | null;
-          restored_from_storage: boolean;
-          is_working: boolean;
-          will_queue: boolean;
-          queued_count: number;
-          queue_paused: boolean;
-          label: string | null;
-          role: string;
-          agent_kind: EngineKind;
-          model: string;
-          effort: string | null;
-          focused: boolean;
-          working_dir: string;
-          owns_worktree: boolean;
-          worktree?: { path: string; branch: string };
-          execution_device?: {
-            device_id: string;
-            device_name: string | null;
-            reachable: boolean | null;
-          };
-        }>;
-        execution_devices?: Array<{
-          device_id: string;
-          name: string;
-          platform: string | null;
-          supported: boolean;
-        }>;
-      }
-    | { ok: false; errorCode: string; message: string }
-  >;
+  getWorkspaceInfo: OrcaMcpDeps['getWorkspaceInfo'];
   getWorkerStatus: (params: { leadSessionId: string; workerId: string }) => Promise<
     | {
         ok: true;
@@ -3353,6 +3319,7 @@ interface OrcaCollabService {
         ok: true;
         /** 本次列出的位置(null = 任务所在电脑)。 */
         agentDeviceId?: string | null;
+        modelCatalogInvalidations?: true;
         /** 可以放 Worker Agent 的其他位置(同账号电脑与收到的分享)。 */
         locations?: Array<{ agentDeviceId: string; name: string }>;
         codex?: Array<{
@@ -3422,33 +3389,22 @@ const listCompanionDevices = async () => (await handleListDevices(deviceDirector
  * can be trusted (`stale`, `partial`); failures reject. Other callers keep `listCompanionDevices`.
  */
 const readCompanionDirectory = (): Promise<CompanionDeviceDirectory> => handleListDevices(deviceDirectoryDeps());
-/** Cloud-companion version another computer's Cindy answers within `timeoutMs`; rejects when it does not answer. */
-async function probeCompanionCloudCaps(deviceId: string, timeoutMs: number): Promise<number> {
+/** Cloud-companion version of another computer's Cindy; 0 when it is old or cannot be reached. */
+async function companionCloudPeerVersion(deviceId: string, receive = false): Promise<number> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const value = await Promise.race([
       invokeDeviceValue(invokeBotPeer, deviceId, COMPANION_CLOUD_CAPS_CHANNEL, []),
-      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('[INVOKE_TIMEOUT] caps probe timed out')), timeoutMs); }),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('[INVOKE_TIMEOUT] caps probe timed out')), 5_000); }),
     ]);
-    return companionCloudCapsVersion(value);
-  } finally { clearTimeout(timer); }
-}
-/** Cloud-companion version of another computer's Cindy; 0 when it is old or cannot be reached. */
-async function companionCloudPeerVersion(deviceId: string): Promise<number> {
-  return probeCompanionCloudCaps(deviceId, 5_000).catch(() => 0);
+    return receive ? companionCloudReceiveVersion(value) : companionCloudCapsVersion(value);
+  } catch { return 0; } finally { clearTimeout(timer); }
 }
 /** What the companion's home answered: only an explicit answer may lead to a take-over (cloud-companions.md §3.1). */
 const companionCloudHomeStatus = (deviceId: string, mode: CompanionHomeProbeMode) =>
   askCompanionHome(companionHomeProbe(() => invokeBotPeer(deviceId, COMPANION_CLOUD_CAPS_CHANNEL, [])), mode);
 const COMPANION_FAILURE_CODES: ReadonlySet<CompanionCloudFailureCode> = new Set<CompanionCloudFailureCode>(
   ['HOME_CONFLICT', 'LOCAL_CINDY_CONFLICT', 'OFFLINE', 'NOT_ENABLED', 'FAILED', 'TARGET_UNAVAILABLE', 'BUSY', 'HOME_OUTDATED', 'PAUSED', 'TARGET_OUTDATED', 'SKILL_TARGET_OUTDATED', 'PROFILE_SNAPSHOT_MISSING']);
-/** Kept and merged Cindy ids from a request (local IPC or another computer). */
-function companionMergeIds(keepBotId: unknown, fromBotIds: unknown): { keep: string; from: string[] } {
-  if (typeof keepBotId !== 'string' || !keepBotId || keepBotId.length > 200) throwIpcError('INVALID_PARAMS', 'keepBotId required');
-  if (!Array.isArray(fromBotIds) || !fromBotIds.length || fromBotIds.length > 20
-    || fromBotIds.some(id => typeof id !== 'string' || !id || id.length > 200)) throwIpcError('INVALID_PARAMS', 'fromBotIds required');
-  return { keep: keepBotId, from: [...new Set(fromBotIds as string[])].filter(id => id !== keepBotId) };
-}
 /** A merge answered by another computer; anything malformed is a plain failure. */
 function companionMergeResult(value: unknown): CompanionMergeResult {
   const record = value && typeof value === 'object' ? value as Record<string, unknown> : {};
@@ -3456,14 +3412,6 @@ function companionMergeResult(value: unknown): CompanionMergeResult {
   if (record.ok === true) return { ok: true, merged: count('merged'), messages: count('messages'), memories: count('memories'), skills: count('skills'),
     renamed: Array.isArray(record.renamed) ? record.renamed.filter((name): name is string => typeof name === 'string').slice(0, 200) : [] };
   return { ok: false, code: companionFailureCode(typeof record.code === 'string' ? record.code : 'FAILED') };
-}
-/** What a move does while the companion is still working; anything else is the default (fail as busy). */
-function companionSwitchOptions(value: unknown): CompanionSwitchOptions | undefined {
-  if (!value || typeof value !== 'object') return undefined;
-  const record = value as { whenBusy?: unknown; allowMissingProfile?: unknown };
-  const whenBusy = record.whenBusy === 'wait' || record.whenBusy === 'stop' ? record.whenBusy : undefined;
-  const allowMissingProfile = record.allowMissingProfile === true ? true : undefined;
-  return whenBusy || allowMissingProfile ? { ...(whenBusy ? { whenBusy } : {}), ...(allowMissingProfile ? { allowMissingProfile } : {}) } : undefined;
 }
 function companionTakeOverOptions(value: unknown): import('../../shared/companionCloud.js').CompanionTakeOverOptions | undefined {
   if (!value || typeof value !== 'object') return undefined;
@@ -11085,25 +11033,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       .where(eq(sessions.id, sessionId));
     broadcastSessionPatched(sessionId, { orcaRemoteLead: lead });
   };
-  // Cloud companions: another computer asks before handing a companion here (read-only constant).
-  makerSessionRegistry.handle(COMPANION_CLOUD_CAPS_CHANNEL, () => ({ companionCloud: COMPANION_CLOUD_VERSION }));
-  // Another computer of this account changes where a companion runs: this computer (its home)
-  // lists the computers that can receive it and hands it over, exactly as from its own settings.
-  makerSessionRegistry.handle(COMPANION_CLOUD_TARGETS_CHANNEL, async () =>
-    (await activeCompanionCloud()?.transferTargets()) ?? []);
-  makerSessionRegistry.handle(COMPANION_CLOUD_MERGE_CHANNEL, async (_event: unknown, keepBotId: unknown, fromBotIds: unknown) => {
-    const keep = companionMergeIds(keepBotId, fromBotIds);
-    return (await activeCompanionCloud()?.mergeCindyHere(keep.keep, keep.from)) ?? { ok: false, code: 'NOT_ENABLED' };
-  });
-  // A merge on another computer reads the cloud: this computer (the copy's home) sends what it has not yet.
-  makerSessionRegistry.handle(COMPANION_CLOUD_FLUSH_CHANNEL, async (_event: unknown, botId: unknown) => {
-    if (typeof botId !== 'string' || !botId.trim() || botId.length > 200) throwIpcError('INVALID_PARAMS', 'botId required');
-    return (await activeCompanionCloud()?.flushHere(botId)) ?? { ok: false, code: 'NOT_ENABLED' };
-  });
-  makerSessionRegistry.handle(COMPANION_CLOUD_HAND_OVER_CHANNEL, async (_event: unknown, botId: unknown, targetDeviceId: unknown, options: unknown) => {
-    if (typeof botId !== 'string' || !botId.trim() || botId.length > 200) throwIpcError('INVALID_PARAMS', 'botId required');
-    if (typeof targetDeviceId !== 'string' || !targetDeviceId || targetDeviceId.length > 200) throwIpcError('INVALID_PARAMS', 'targetDeviceId required');
-    return (await activeCompanionCloud()?.transfer(botId, targetDeviceId, companionSwitchOptions(options))) ?? { ok: false, code: 'NOT_ENABLED' };
+  registerCompanionCloudControl(makerSessionRegistry, {
+    caps: () => ({ companionCloud: COMPANION_CLOUD_VERSION }),
+    control: activeCompanionCloud,
   });
   registerOrcaRemoteWorkerHandlers(makerSessionRegistry, createOrcaRemoteWorkerHost({
     readModels: async (request) => {
@@ -11111,7 +11043,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const result = await orcaCollabServiceHolder?.listAvailableModels({ ...request, agentDeviceId: request.agentDeviceId ?? null });
       if (getCurrentDbClientSnapshot() !== owner) throwIpcError('PRECONDITION_FAILED', 'Worker account changed');
       if (!result?.ok) throw new Error(`[${result?.errorCode ?? 'HOST_NOT_READY'}] ${result?.message ?? 'Worker model service is not ready'}`);
-      return result;
+      return { ...result, ...(result.agentDeviceId === null ? { modelCatalogInvalidations: true as const } : {}) };
     },
     getCaller: () => {
       const context = getDeviceLinkInvokeContext();
@@ -14988,11 +14920,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       listDevices: listCompanionDevices,
       readDeviceDirectory: readCompanionDirectory,
       // Old clients answer CHANNEL_NOT_ALLOWED; unreachable ones time out. Neither may receive a companion.
-      probeCompanionCloud: async (deviceId) => (await companionCloudPeerVersion(deviceId)) >= COMPANION_CLOUD_RECEIVE_VERSION,
+      probeCompanionCloud: async (deviceId) => (await companionCloudPeerVersion(deviceId, true)) >= COMPANION_CLOUD_RECEIVE_VERSION,
       selfDeviceId: getSelfDeviceId,
       homeLink: {
         version: companionCloudPeerVersion,
         homeStatus: companionCloudHomeStatus,
+        receiveVersion: deviceId => companionCloudPeerVersion(deviceId, true),
         targets: async (deviceId) =>
           parseCompanionCloudRemoteTargets(await invokeDeviceValue(invokeBotPeer, deviceId, COMPANION_CLOUD_TARGETS_CHANNEL, [])),
         handOver: async (deviceId, botId, targetDeviceId, options) => {
@@ -19329,7 +19262,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   // mcp-providers.ts 的 cindy_helper control deps 通过
   // tryGetOrcaCollabService() 拿到这些函数引用, 让 MCP tool
   // 走与 IPC handler 完全相同的业务路径。
+  const orcaWorkerApproval = createOrcaWorkerApprovalContext({
+    readInput: id => readOrcaWorkerApprovalInput(
+      !isAppSessionBoundaryPending() && inputCoordinator.isActiveInputAccountScoped(id) ? getCurrentDbClientSnapshot() : null,
+      maker.getSession(id),
+      inputCoordinator.getAcceptedInputProvenance(id), inputCoordinator.getActiveInputClientIds(id),
+    ),
+    captureTargetScope: () => captureOrcaCatalogAuthority(),
+  });
   orcaCollabServiceHolder = {
+    workerApprovalCatalog: orcaWorkerApproval.catalogLookups,
     listSessionQueue: listSessionQueueForControl,
     listSessionQueuedCounts: async (sessionIds) => {
       try {
@@ -19523,7 +19465,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     getWorkspaceInfo: async ({ leadSessionId }) => {
       try {
         return await getOrcaWorkspaceInfoReadOnly(
-          createOrcaDiagnosticsDeps(), leadSessionId, orcaRemoteWorkersForHost?.listExecutionDevices,
+          createOrcaDiagnosticsDeps(), leadSessionId, orcaRemoteWorkersForHost?.listExecutionDirectory,
         );
       } catch (err) {
         return {
@@ -19832,7 +19774,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         instanceId: session.instanceId, turnGeneration: session.getTurnGeneration() };
     },
   });
-  setAutoReviewContextResolver(createPluginTaskReviewResolver(loadPluginTargetReview));
+  setAutoReviewContextResolver(orcaWorkerApproval.reviewContext(createPluginTaskReviewResolver(loadPluginTargetReview)));
 
   pluginTargetReviewReady = true;
 

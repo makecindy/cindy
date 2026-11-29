@@ -28,18 +28,30 @@ import { resolveSessionExecutionSelection } from '../../desktop/src/main/maker-i
 import { buildLocalProviderRoutingContext } from '../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
 import { configureProvisionalSessions, isProvisionalSession, forgetProvisionalSession, sweepLeftoverProvisionalSessions } from '../../desktop/src/main/localDb/provisionalSessions.js';
 import { commitProvisionalSession, discardProvisionalSessionRow } from '../../desktop/src/main/localDb/sessionDraftLifecycle.js';
-import { activeOwnerScopeKey, beginAppSessionBoundary, commitVolatileAppSession, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../desktop/src/main/appSessionState.js';
+import { activeOwnerScopeKey, beginAppSessionBoundary, commitVolatileAppSession, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.js';
 import { statWorkingDirectory, workdirProbeHostClient } from '../../desktop/src/main/workdir-probe-host/index.js';
 import { mapMembershipToAuthUser, type User as AccountUser } from '../../desktop/src/shared/authUser.js';
 import { resolveSessionDevice, canRegisterHostDevice } from './auth/device-identity.mjs';
 import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.js';
 import { createHostDeviceLink } from './device-link.js';
-import type { DeviceView } from '@cindy/device-link';
 import { createHostCompanionEntry } from './agent/companion-entry.js';
-import { REMOTE_DESKTOP_ICE_CONFIG_PATH, REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS, resolveDesktopIceServers } from '@cindy/device-link';
+import { createHostCompanionAssembly, createHostCompanionUserInput, createHostSessionReader, holdHostCompanionProfile, subscribeHostCompanionAuth } from './agent/companion-assembly.js';
+import { createHostCompanionStart } from './agent/companion-start.js';
+import { disposeBotSkillRuntimeCache } from '../../desktop/src/main/maker-ipc/botSkillRuntimeCache.js';
+import { createHostCompanionProjectNamer } from './agent/companion-local.js';
+import { createCompanionProjectIo } from '../../desktop/src/main/companion-cloud/projectHostCore.js';
+import { prepareBotProjectWorkspace } from '../../desktop/src/main/maker-ipc/botProjectMode.js';
+import { createBotModelChainStore } from '../../desktop/src/main/maker-host/bot-model-chain-settingsCore.js';
+import { ServerApiError } from '../../desktop/src/main/serverApiClient.js';
+import {
+  REMOTE_DESKTOP_ICE_CONFIG_PATH,
+  REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS, resolveDesktopIceServers, type DeviceView,
+} from '@cindy/device-link';
+import { uploadPublicAsset } from '../../desktop/src/main/ossPublicUpload.js';
 import { nodeSshAccessMachine } from './ssh-access.js';
 import { AGENT_NET_UDP_PORT_ENV, parseAgentNetUdpPort } from '../../desktop/src/main/device-link/agentNetStunDiscovery.js';
 import { createHostSessionHandoff } from './agent/session-handoff.js';
+import { createHostSessionControl } from './agent/session-control.js';
 import { createHostService } from './service.mjs';
 import { holdError } from './agent/profile-hold.js';
 import { createHostRuntimeSession, throwAgentBinaryNotReady, type HostRuntimeSessionCreatePorts } from './agent/create-runtime-session.js';
@@ -98,6 +110,7 @@ import { configureHostOwner, readClaudeSubscriptionState } from './agent/claude-
 import { attachAgentsToMakerMemory, type createHostMemoryManager } from './agent/memory.mjs';
 import { createHostAgentGraph } from './agent/runtime.js';
 import { createHostReviewContextResolver } from './agent/review-context.js';
+import { createOrcaWorkerApprovalContext, readOrcaWorkerApprovalInput } from '../../desktop/src/main/maker-ipc/orcaWorkerApprovalContext.js';
 import { createHostGitSnapshot, type HostGitSnapshot } from './agent/git-snapshot.js';
 import { removeTurnChangeSetsForSession } from '../../desktop/src/main/turn-change-set/store.js';
 import { removeSessionModelInterface } from '../../desktop/src/main/maker-host/session-model-interface.js';
@@ -206,7 +219,9 @@ import { createUserInputEnqueue } from './agent/user-input.ts';
 import { resolveSessionReferencesWithPorts } from '../../desktop/src/main/maker-ipc/sessionReferenceResolverCore.ts';
 import { readSwitchOptionsAgentDeviceId, readSwitchOptionsConfirmedContextWindow } from '../../desktop/src/main/maker-ipc/sessionAgentSwitchHandler.ts';
 import { setSessionRouteLockImplementation, withSessionRouteLock } from '../../desktop/src/main/localDb/sessionRouteLock.ts';
-import { withSendToSessionLock } from '../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
+import { configureBotCanonicalReplacementCoordinator } from '../../desktop/src/main/maker-ipc/botCanonicalReplacementCoordinator.js';
+import { configureBotModelSelectionCoordinator, createBotModelSelectionCoordinator } from '../../desktop/src/main/maker-ipc/botModelSelectionCoordinator.js';
+import { acquireSendToSessionLock, withSendToSessionLock } from '../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { createHostWorktreeLifecycle, type HostWorktreeLifecycle } from './agent/worktree-lifecycle.ts';
 import { createHandoffProvisioningService, type HandoffProvisioningService } from '../../desktop/src/main/worktree/handoffProvisioning.js';
 import { shouldUseMultibox } from '../../desktop/src/main/worktree/multibox.js';
@@ -223,7 +238,7 @@ import { createHostAttachments } from './attachments.js';
 import { createSubagentReadService } from '../../desktop/src/main/localDb/ipc/subagentReadService.js';
 import { createHostPiSubagentControl } from './agent/pi-subagent-control.js';
 import { configureUserDataDir, configureAppDataDir, getUserDataDir } from '../../desktop/src/main/userDataPath.js';
-import { botSessionLinks, messages as messageTable, projectAliases as projectAliasTable, sessions as sessionTable } from '../../desktop/src/main/localDb/schema.js';
+import { botProfiles, messages as messageTable, projectAliases as projectAliasTable, sessions as sessionTable } from '../../desktop/src/main/localDb/schema.js';
 import { describeHostOutboundProxy, describeOutboundProxyLine, startHostSystemProxySettings, stopHostSystemProxySettings } from './outbound-proxy.ts';
 import { and, eq, isNull } from 'drizzle-orm';
 import { projectHistoryView } from '@cindy/maker-shared/message-window';
@@ -232,6 +247,7 @@ import { createHostModelGroups } from './agent/model-groups.ts';
 import { installTaskTitleWriter } from '../../desktop/src/main/maker-ipc/createdTaskTitles.js';
 import { initializeHostTelegramRuntime, type createHostTelegramRuntime } from './telegram-runtime.js';
 import { runTelegramCommand } from './telegram-cli.mjs';
+import { runFeishuCommand } from './feishu-cli.mjs';
 import { imAttachmentsRoot, removeImSessionAttachmentDirs } from '../../desktop/src/main/im/shared/inboundFileStaging.js';
 
 const DEFAULT_VOICE_INPUT_SETTINGS = getDefaultVoiceInputSettings();
@@ -253,7 +269,7 @@ function parsePermissionMode(value: unknown): PermissionMode | undefined {
 
 const command = process.argv[2];
 const remoteUsage = 'remote [status|enable|disable|revoke <device-id>|agent-net-on|agent-net-off|rejoin|ssh-access [status|on|off|default]|ssh-key add <public-key-file> [label]|ssh-key remove <SHA256:fingerprint>]';
-const usage = `cindy-host [serve|login [--region=cn|global] [--org=<domain-or-id>] [--method=<id>]|open|status [--json]|migration-preflight <profile-directory>|${remoteUsage}|telegram [list|connect <telegram-user-id>|online|offline|remove|official]|stop]`;
+const usage = `cindy-host [serve|login [--region=cn|global] [--org=<domain-or-id>] [--method=<id>]|open|status [--json]|migration-preflight <profile-directory>|${remoteUsage}|telegram [list|connect <telegram-user-id>|online|offline|remove|official]|feishu [list|connect <feishu|lark> <app-id>|remove|reconnect]|stop]`;
 
 /**
  * `cindy-host remote …` arguments → the control request. `ssh-key add` reads the public key file here (bounded, one line
@@ -383,6 +399,16 @@ if (command === '--help' || command === '-h') {
     console.error(`Telegram: ${error instanceof Error ? error.message : 'Command failed'}`);
     process.exitCode = 1;
   }
+} else if (command === 'feishu') {
+  try {
+    const result = await runFeishuCommand(resolveHostDataDir(), process.argv.slice(3));
+    console.log(JSON.stringify(result, null, 2));
+    if (result?.status?.kind === 'error') process.exitCode = 1;
+  } catch {
+    // A transport or platform error can contain the app secret. Keep CLI failure fixed.
+    console.error('Feishu command failed. Check local Host status and try again.');
+    process.exitCode = 1;
+  }
 } else if (command === 'login') {
   try {
     await proxyWarmup;
@@ -498,9 +524,10 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
     input: {
       isHeldForDesktop: () => inputQueue.isHeldForDesktop(),
       holdForDesktop: message => {
-        const newlyHeld = !inputQueue.isHeldForDesktop();
-        inputQueue.holdForDesktop(message);
-        if (newlyHeld) hostWorktreeProvisioning?.onOwnerChanged();
+        if (holdHostCompanionProfile({ holdForDesktop: inputQueue.holdForDesktop, isHeldForDesktop: inputQueue.isHeldForDesktop },
+          message, stopCompanionRuntime)) {
+          hostWorktreeProvisioning?.onOwnerChanged();
+        }
         telegramPausing ??= telegram?.pause()
           .catch(() => hostLog.warn('Telegram shutdown during profile hold failed'))
           .finally(() => { telegramPausing = null; }) ?? null;
@@ -514,6 +541,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
     getPlugins: () => plugins, refreshPlugins: () => pluginGateway?.refresh(),
     setState: state => { runtime.coexistence = state; },
     onInputReleased() {
+      refreshCompanionRuntime?.();
       // A Pi receipt retry held while the desktop used the profile runs now (agent/usage-recording.ts).
       usageRecording.onProfileReleased();
       void resumeGeneratedImageRecovery();
@@ -594,6 +622,13 @@ let remoteIdentityReady = false;
 let currentDeviceId: string | null = null;
 let deviceLink: ReturnType<typeof createHostDeviceLink> | null = null;
 let telegram: Awaited<ReturnType<typeof createHostTelegramRuntime>> | null = null;
+let companionAssembly: ReturnType<typeof createHostCompanionAssembly> | null = null;
+let refreshCompanionRuntime: ((authChanged?: boolean) => void) | undefined;
+let unsubscribeCompanionAuth: (() => void) | undefined;
+function stopCompanionRuntime() {
+  companionAssembly?.stop();
+}
+
 let activeOwner: string | null = null;
 let closeStorage: (() => Promise<void>) | null = null;
 let sessionStorage: OwnerSessionStorage | null = null;
@@ -752,6 +787,7 @@ let offMakerSessionClosed: (() => void) | null = null;
 /** The desktop Git snapshot coordinator for this owner's tasks (agent/git-snapshot.ts). */
 let gitSnapshot: HostGitSnapshot | null = null;
 const hostLog = createLogger('host');
+const companionLog = createLogger('host-companion');
 let providerConfig: ReturnType<typeof createHostProviderConfig> | null = null;
 let codexRuntime: ReturnType<typeof createHostCodexRuntime> | null = null;
 let claudeProxy: ReturnType<typeof createHostClaudeProxyRuntime> | null = null;
@@ -1023,8 +1059,18 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   });
   await ownerOrca.initialize();
   orca = ownerOrca;
+  const orcaWorkerApproval = createOrcaWorkerApprovalContext({
+    readInput: id => readOrcaWorkerApprovalInput(
+      toolOwnerCurrent() && inputQueue.canSettleTurnControls() && inputQueue.isActiveInputAccountScoped(id)
+        ? getCurrentDbClientSnapshot() : null,
+      agentGraph?.maker.getSession(id),
+      inputQueue.acceptedInputProvenance(id), inputQueue.activeInputClientIds(id),
+    ),
+    captureTargetScope: () => deviceLink?.captureOrcaCatalogAuthority() ?? (() => null),
+  });
   const orcaMcp = createHostOrcaMcp({
     orca: ownerOrca,
+    approval: orcaWorkerApproval,
     getMaker: () => { if (!agentGraph) throw new Error('Agent runtime is unavailable'); return agentGraph.maker; },
     readProviderViews: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
     selection: runtimeSelection,
@@ -1050,6 +1096,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   const confirmations = createHostConfirmations({ current: toolOwnerCurrent });
   hostConfirmations = confirmations;
   hostTools = profileServices.tools({ profileDir: dataDir, ownerId,
+    sessionControl: hostSessionControl,
     deviceId: () => currentDeviceId ?? 'local',
     onProjectsChanged: catalogChanged => eventHub.publish({ type: 'project_aliases_changed', catalogChanged }),
     owner: () => ({ dataOwnerId: getActiveAppSession().dataOwnerId, ownerGeneration: getActiveAppSession().generation }),
@@ -1244,6 +1291,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       // cannot start, the endpoint falls back to the upstream with a log, as there.
       await claudeProxy.ready();
     }
+    const gatewayOwner = pluginGateway;
+    const mcpProviders = await pluginGateway.prepareMcpProviders([...hostTools.providers, ...memory.providers({ readsAccountHistory: hostTools.readsAccountHistory, deviceId: () => currentDeviceId ?? '', searchProviders: taskPlugins.searchGhostRuntimeMemories }), orcaMcp.bridge, pluginGateway.provider]);
     agentGraph = createHostAgentGraph({
       appVersion: layout.version,
       onSessionClose: (id, close) => {
@@ -1256,6 +1305,25 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       claudeProxy,
       providerConfig,
       mcpRuntime,
+      companion: createHostCompanionStart({
+        getMaker: () => {
+          if (!agentGraph) throw new Error('Companion runtime is unavailable');
+          return agentGraph.maker;
+        },
+        getUserName: () => accountUser?.name,
+        prepareSharedSkills: () => sharedGlobalSkills.ensureSharedGlobalSkills(),
+        memoryIndex: async scope => (await memory.manager.getStore(scope)).getIndex(),
+        providers: () => mcpProviders,
+        managedSkills: gatewayOwner.managedSkills,
+        builtinNames: gatewayOwner.customMcp.getBuiltinMcpServerNames,
+        customServers: gatewayOwner.customMcp.listRuntimeGenerations,
+        authority: botId => companionAssembly?.runtime()?.canRun(botId) === true,
+        reconcile: (botId, check) => {
+          const local = companionAssembly?.local();
+          if (!local) throw new Error('Companion runtime is unavailable');
+          return local.reconcile(botId, check);
+        },
+      }),
       orca: ownerOrca,
       isSessionInTurn: (id: string) => inputQueue.isTurnRunning(id),
       wakeSession: (id: string, reason: string) => inputQueue.wakeSession(id, reason),
@@ -1285,13 +1353,14 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       sharedGlobalSkills,
       expandRouteRef: hostModelGroups.expandAuxiliaryRouteRef,
       subagentRouteMembers: hostModelGroups.subagentRouteMembers,
-      mcpProviders: await pluginGateway.prepareMcpProviders([...hostTools.providers, ...memory.providers({ readsAccountHistory: hostTools.readsAccountHistory, deviceId: () => currentDeviceId ?? '', searchProviders: taskPlugins.searchGhostRuntimeMemories }), orcaMcp.bridge, pluginGateway.provider]),
+      mcpProviders: mcpProviders,
       userDataDir: dataDir,
     });
     memoryReview = agentGraph.autoReview.memoryReview(memory.profileHold);
     // The desktop's Auto-review authorization context (review-context.ts).
     agentGraph.autoReview.setContextResolver(createHostReviewContextResolver({
       acceptedInput: (id: string) => inputQueue.acceptedInputProvenance(id),
+      orcaWorkerApproval,
     }));
     attachAgentsToMakerMemory(makerMemory, agentGraph.instances);
     // Every runtime close of a task, whichever path closed it (idle release, engine switch, rebuild,
@@ -1457,39 +1526,7 @@ const hostProviderGroups = createProviderGroupStore({
 const hostProviderBindings = createProviderGroupBindings(hostProviderGroups);
 // The send path and the Device Link create entry refuse provider group tasks with this one check.
 const assertProviderExecutionSupported = createHostProviderExecutionCheck({ hostProviderBindings, hostProviderGroups });
-const readSessionForRun = async (sessionId: string, { forHandoff = false, forUserInput = false } = {}) => {
-  const db = getDbClient();
-  const rows = await db.drizzle.select().from(sessionTable)
-    .where(eq(sessionTable.id, sessionId)).limit(1);
-  const row = rows[0];
-  if (forHandoff && (!row || row.status !== 'active' || row.hiddenAt != null || row.source === 'bot')) return null;
-  if (forUserInput && (!row || row.status === 'deleted' || (row.status === 'archived' && row.hiddenAt != null))) {
-    throwIpcError('NOT_FOUND', `Session ${sessionId} not found`);
-  }
-  if (!row || (row.status !== 'active' && !(forUserInput && row.status === 'archived'))) {
-    throw new Error('session is not active');
-  }
-  const [botLink] = await db.drizzle.select({ botId: botSessionLinks.botId })
-    .from(botSessionLinks).where(eq(botSessionLinks.sessionId, sessionId)).limit(1);
-  if (forHandoff && botLink) return null;
-  const storedKind = row.agentKind;
-  const agentKind: EngineKind = storedKind === 'acp'
-    ? 'acp'
-    : storedKind === 'codex' ? 'codex' : storedKind === 'pi' ? 'pi' : 'claude-code';
-  return {
-    id: row.id,
-    status: row.status, source: row.source, botId: botLink?.botId ?? null,
-    remoteHostId: row.remoteHostId, agentDeviceId: row.agentDeviceId,
-    orcaRole: row.orcaRole, orcaRemoteLead: row.orcaRemoteLead,
-    agentKind,
-    model: row.model,
-    workingDir: row.workingDir,
-    providerId: row.providerId,
-    sdkSessionId: row.sdkSessionId,
-    effort: row.effort, permissionMode: row.permissionMode,
-    fastMode: row.fastMode, planModeEnabled: row.planModeEnabled,
-  };
-};
+const readSessionForRun = createHostSessionReader(botId => companionAssembly?.runtime()?.canRun(botId) === true);
 const interactionBroker = createInteractionBroker({ hub: eventHub });
 const fileConfirmation = new GhostGrantConfirmBridge({
   broadcast: (channel, payload) => eventHub.publish({
@@ -1530,7 +1567,13 @@ const interactions = {
   },
 };
 const insertSessionMessage = createHostMessageStore({ getOwner: getCurrentDbClientSnapshot,
-  publish: (event: unknown) => eventHub.publish(event) });
+  publish: (event: unknown) => {
+    eventHub.publish(event);
+    const message = event as { type?: string; sessionId?: string; message?: { role?: string } };
+    if (message?.type === 'message_created' && message.sessionId && ['assistant', 'user'].includes(message.message?.role ?? ''))
+      companionAssembly?.runtime()?.onMessage(message.sessionId);
+  },
+});
 // Codex generated images, stored and delivered as on the desktop (agent/generated-images.ts).
 const generatedImages = createHostGeneratedImages({
   createMessage: (sessionId, body, opts) => insertSessionMessage(sessionId, body, opts),
@@ -1654,6 +1697,7 @@ const inputQueue = createInputQueue({
   hub: eventHub,
   reportAgentCindyGatewayKeyRejected: () => modelAccess?.reportCurrentKeyRejected(),
   readSession: readSessionForRun,
+  mayStartCompanionDispatch: (id: string) => companionAssembly?.mayDispatch(id) !== false,
   assertProviderExecutionSupported,
   readSessionExtraDirs: readSessionExtraDirsFromDb,
   readSessionWritableDirs: readSessionWritableDirsFromDb,
@@ -1691,7 +1735,10 @@ const hostScheduler = createHostScheduler({
     listProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
   }),
   modelGroupStart: hostModelGroups.sessionStart,
-  applyPiModelSelectionUnderLock: (...args) => runtimeSelection.imSessionControl.applyPiImModelSelectionUnderLock(...args),
+  applyPiModelSelectionUnderLock: (assertSelectionCurrent, id, model, providerId, previousRoute, options) =>
+    runtimeSelection.imSessionControl.applyPiImModelSelectionUnderLock(id, model, providerId, previousRoute, {
+      ...options, assertSelectionCurrent,
+    }),
   readAutoReviewHistory: id => inputQueue.readAutoReviewHistory(id),
   quietArchive: {
     lastUserActionAt: id => inputQueue.schedulerQueue().getLastUserActionAt(id),
@@ -1703,7 +1750,7 @@ const hostScheduler = createHostScheduler({
         snoozedAt: null, snoozedUntil: null },
     }),
   },
-  schedulerQueue: inputQueue.schedulerQueue(),
+  schedulerQueue: inputQueue.schedulerQueue,
   agents: () => agentGraph?.agents ?? [],
   async listProviders() {
     return (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers;
@@ -1743,8 +1790,22 @@ bindOrcaTeamStoreOutput({
   broadcastSessionPatch: (sessionId, patch) => eventHub.publish({ type: 'session_changed', sessionId, patch }),
   compactSessionToolResults: input => compactSessionToolResults({ ...input, drainWrites: () => inputQueue.drainHistories() }),
 });
+// Same per-task lock as ordinary sends and runtime changes. A copy which
+// still has a queued or running turn cannot replace its canonical task.
+configureBotCanonicalReplacementCoordinator((id, operation) => withSendToSessionLock(id, async () => {
+  if (inputQueue.schedulerQueue().isSessionBusy(id) || inputQueue.isTurnRunning(id) || inputQueue.hasPendingQueuedWork(id))
+    throwIpcError('SESSION_RUNNING', 'Companion task is still running');
+  return operation();
+}));
+configureBotModelSelectionCoordinator(createBotModelSelectionCoordinator({
+  acquireSessionLock: acquireSendToSessionLock,
+  cancelRecovery: () => {}, // Hosts cannot route companion work through provider groups.
+  invalidate: () => {}, // A hand-over rebuilds the canonical runtime before admitting work.
+}));
+
 // The first step of every owner boundary: logout, session invalidation, shutdown (agent/owner-boundary.ts).
 const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => {
+  stopCompanionRuntime();
   hostScheduler.beginStop();
   telegram?.stopIngress();
   inputQueue.beginStop();
@@ -1760,7 +1821,11 @@ const hostHistoryReader = createHostHistoryReader({
 // as the desktop's maker:send and INPUT_ENQUEUE (agent/user-input.ts).
 const enqueueUserInput = createUserInputEnqueue({
   getOwner: getCurrentDbClientSnapshot,
-  enqueue: (sessionId: string, input: unknown, options: unknown) => inputQueue.enqueue(sessionId, input, undefined, options),
+  enqueue: createHostCompanionUserInput({
+    readSession: readSessionForRun,
+    runtime: () => companionAssembly?.runtime() ?? null,
+    enqueue: inputQueue.enqueue,
+  }),
 });
 
 // A task's model and engine changes, with the desktop's steps (runtime-selection.ts): the shared
@@ -1798,6 +1863,19 @@ const runtimeSelection = createHostRuntimeSelection({
   readProviderGroup: providerId => hostProviderGroups.readProviderGroup(providerId),
   modelGroups: hostModelGroups,
   log: createLogger('runtime-selection'),
+});
+const hostSessionControl = createHostSessionControl({
+  input: inputQueue,
+  runtime: runtimeSelection,
+  getMaker: () => agentGraph?.maker ?? null,
+  getLiveActivity: id => deviceLink?.getSessionActivitySnapshot(id) ?? null,
+  isSelfDeviceId: id => id === currentDeviceId,
+  getKnownDeviceName: id => deviceLink?.getKnownDeviceName(id) ?? null,
+  readProviderGroupBinding: id => hostProviderBindings.readProviderGroupBinding(id),
+  assertLocalOrcaExecution: async (id, row) => {
+    if (!orca) throw new Error('Collaboration runtime is unavailable');
+    await orca.assertLocalExecution(id, row);
+  },
 });
 // The desktop's process-wide runtime selection slots (runtime-selection.ts), before any owner commit.
 bindHostSessionRuntimeHooks(runtimeSelection);
@@ -2519,6 +2597,11 @@ function projectAuthState() {
 
 /** Ordered disposal also runs after partial startup or a failed sign-out. */
 async function disposeOwnerRuntime(): Promise<void> {
+  refreshCompanionRuntime = undefined;
+  unsubscribeCompanionAuth?.();
+  unsubscribeCompanionAuth = undefined;
+  stopCompanionRuntime();
+  companionAssembly = null;
   hostWorktreeProvisioning?.onOwnerChanged();
   const remote = deviceLink;
   deviceLink = null;
@@ -2576,6 +2659,7 @@ async function disposeOwnerRuntime(): Promise<void> {
     // The usage writes started for this owner finish in its database, and no new one starts
     // (agent/usage-recording.ts drain; the desktop flushes the Pi writes there, bootstrap-electron.ts :2639).
     await attempt(() => usageRecording.drain());
+    await attempt(disposeBotSkillRuntimeCache);
     await attempt(() => closeStorage?.());
   } finally {
     platformTools = null;
@@ -2626,6 +2710,10 @@ const server = createHostServer({ ...serverDeps, service, platformClient: () => 
   telegramControl: (body: Record<string, unknown>) => {
     if (!telegram) throwIpcError('PRECONDITION_FAILED', 'Telegram is unavailable');
     return telegram.control(body);
+  },
+  feishuControl: (body: Record<string, unknown>) => {
+    if (!telegram) throwIpcError('PRECONDITION_FAILED', 'Feishu is unavailable');
+    return telegram.feishuControl(body);
   },
   remoteControl: async (action: string, body: { deviceId?: string; publicKey?: unknown; label?: unknown; fingerprint?: unknown }) => {
     if (!deviceLink) throw new Error('Sign in and start the Host runtime first');
@@ -2850,28 +2938,140 @@ function startDeviceLink(): void {
     void worktree.reconcilePendingSafeDirectoryCleanups().catch(error =>
       hostLog.warn('deferred Worktree safe.directory cleanup failed', { error }));
   }
+  const chatRealm = () => (account.realm ?? resolveHostRegion()) as 'cn' | 'global';
+  const manifests = new Map<'cn' | 'global', ReturnType<typeof readAuthEndpoints>>();
+  const chatEndpoints = (realm: 'cn' | 'global') => {
+    const known = manifests.get(realm) ?? readAuthEndpoints(realm);
+    manifests.set(realm, known);
+    return known;
+  };
+  const chatEndpoint = () => chatEndpoints(chatRealm()).chatApiBaseUrl;
+  const chatRequest = async <T>(baseUrl: string, route: string, signal: AbortSignal, method = 'GET', body?: unknown, actorId?: string): Promise<T> => {
+    try {
+      return await serverApi<T>(`/v1${route}`, { baseUrl, method, body, cache: 'no-store', redactErrorDetails: true,
+        logLabel: '/v1/companion', timeoutMs: 10_000, signal,
+        allowedRedactedErrorCodes: ['HOME_DEVICE_CONFLICT', 'REVISION_CONFLICT', 'STALE_EXECUTOR', 'ACCOUNT_UNAVAILABLE',
+          'OPERATION_CONFLICT', 'UPLOAD_EXPIRED', 'NOT_FOUND', 'INVALID_INPUT', 'PERMISSION_DENIED', 'STALE_REVISION', 'IDENTITY_MISMATCH'],
+        headers: { 'X-Chat-Desktop': '1', ...(actorId ? { 'X-Chat-Actor': actorId } : {}) },
+      });
+    } catch (error) {
+      if (!(error instanceof ServerApiError)) throw error;
+      throw Object.assign(new Error(error.code), { status: error.statusCode, retryAt: error.retryAt });
+    }
+  };
+  const companionEntry = createHostCompanionEntry({
+    selfDeviceId: () => remoteIdentityReady ? currentDeviceId : null,
+    profileHoldGeneration: inputQueue.profileHoldGeneration,
+    profileHeld: inputQueue.isHeldForDesktop,
+    request(route, signal) {
+      const endpoint = chatEndpoint();
+      if (!endpoint) throw new Error('CHAT_ENDPOINT_UNAVAILABLE');
+      return chatRequest(endpoint, route, signal);
+    },
+  });
+  const modelChain = createBotModelChainStore({
+    legacyUserDataDir: () => profileDir,
+    readProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
+    availableAgents: () => new Set((agentGraph?.agents ?? []).map(kind => kind === 'claude-code' ? 'cc' : kind)),
+    modelVisibilityOverride: () => undefined, log: hostLog,
+  });
+  const onProjectAliasesChanged = () => eventHub.publish({ type: 'project_aliases_changed' });
+  companionAssembly = createHostCompanionAssembly({
+    facts: () => ({
+      owner: activeOwnerScopeKey(), realm: chatRealm(), endpoint: chatEndpoint(), device: currentDeviceId,
+      snapshot: getCurrentDbClientSnapshot(), remoteIdentityReady, authenticated: account.authenticated, authClosed,
+      graphReady: agentGraph !== null, runtimeReady: runtime.state === 'ready', boundaryPending: isAppSessionBoundaryPending(),
+    }),
+    input: {
+      enqueueCompanion: inputQueue.enqueueCompanion, stopCompanion: inputQueue.stopCompanion,
+      isTurnRunning: inputQueue.isTurnRunning, isTurnRecovering: inputQueue.isTurnRecovering,
+      hasPendingQueuedWork: inputQueue.hasPendingQueuedWork, rebuildCompanionContext: inputQueue.rebuildCompanionContext,
+      closeRuntime: inputQueue.closeRuntime, wakeSession: inputQueue.wakeSession,
+      profileHoldGeneration: inputQueue.profileHoldGeneration, isHeldForDesktop: inputQueue.isHeldForDesktop,
+    },
+    entry: companionEntry,
+    request: (scope, ...args) => chatRequest(scope.endpoint, ...args),
+    token: () => currentSessionToken,
+    refreshToken: () => refreshAuthSession({ serverRejectedToken: true }),
+    openSocket: async url => new WebSocket(url, { handshakeTimeout: 10_000, maxPayload: 1024 * 1024,
+      agent: await createHostWebSocketAgent(url.href) }),
+    local: ({ snapshot }, current) => ({
+      profileDir,
+      readEffectiveBotModelChain: config => modelChain.readEffectiveBotModelChain(config),
+      validateTaskModel: async route => {
+        if (route.harness === 'acp') return false;
+        const { providers } = await listProviders({ gateway: currentGateway(), ownerId: runtime.owner });
+        return providers.some(provider => provider.id === route.providerId && provider.connected
+          && (provider.models[route.harness === 'claude' ? 'claude-code' : route.harness] ?? []).some(model => model.id === route.model));
+      },
+      listMcpServers: async () => await pluginGateway?.customMcp.listRegistrableCustomMcpServers() ?? [],
+      projectIo: createCompanionProjectIo({
+        async prepareProject(botId, assertCurrent) {
+          const [profile] = await snapshot.client.drizzle.select({ name: botProfiles.displayName })
+            .from(botProfiles).where(eq(botProfiles.id, botId)).limit(1);
+          const assertOwner = () => {
+            assertCurrent();
+            if (!current()) throw new Error('OWNER_CHANGED');
+          };
+          assertOwner();
+          if (!profile) throw new Error('OWNER_CHANGED');
+          return (await prepareBotProjectWorkspace({ botId, displayName: profile.name, ownerRoot: ownerScopedUserDataPath() },
+            createHostCompanionProjectNamer({ client: snapshot.client, assertCurrent: assertOwner }, onProjectAliasesChanged))).workingDir;
+        },
+        loader: hostScheduler.companionAutomationLoader,
+        scheduler: hostScheduler.companionAutomationScheduler,
+      }),
+      memory: () => makerMemory,
+      remoteControlEnabled: () => deviceLink?.state().enabled === true,
+      onProjectAliasesChanged,
+      onSessionCreated: sessionDraftPorts.emitSessionCreated,
+      insertHistory: (id, body, fence) => { fence.assertCurrent(); return insertSessionMessage(id, body); },
+    }),
+    coordination: {
+      listDevices: async () => await deviceLink?.listCompanionDevices() ?? [],
+      receiveVersion: async id => await deviceLink?.getCompanionReceiveVersion(id) ?? 0,
+      async uploadAvatar(image, assertCurrent) {
+        assertCurrent();
+        const base = chatEndpoints(chatRealm()).ossApiBaseUrl;
+        if (!base) throw new Error('AVATAR_UPLOAD_FAILED');
+        const result = await uploadPublicAsset({
+          getBaseUrl: () => base, getToken: () => currentSessionToken,
+          fetchImpl: (url, init) => {
+            assertCurrent();
+            return hostOutbound.outboundFetch(url, init);
+          },
+        }, { scene: 'avatar', contentType: image.mimeType, body: image.buffer });
+        if (!result.ok) throw new Error('AVATAR_UPLOAD_FAILED');
+        return result.publicUrl;
+      },
+    },
+    supportsProjectAutomation: hostScheduler.supportsProjectAutomation,
+    changed: () => eventHub.publish({ type: 'companion_roster_changed' }),
+    log: companionLog,
+  });
+  refreshCompanionRuntime = companionAssembly.refresh;
   const sessionHandoff = (isSelfDeviceId: (id: string) => boolean) => createHostSessionHandoff({
     input: inputQueue, worktree, provisioning: hostWorktreeProvisioning ?? undefined, isSelfDeviceId, assertProviderExecutionSupported,
+    captureCompanionDelivery: async botId => (await companionAssembly?.runtime()?.captureHome(botId))?.assertCurrent ?? null,
+    sessionControl: hostSessionControl,
     readProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
     agents: () => agentGraph?.agents ?? [],
     hasCindyAiApiKey: () => currentGateway() !== null,
     broadcastCreated: sessionDraftPorts.emitSessionCreated,
   });
   deviceLink = createHostDeviceLink({
-    companionEntry: createHostCompanionEntry({
-      selfDeviceId: () => remoteIdentityReady ? currentDeviceId : null,
-      profileHoldGeneration: inputQueue.profileHoldGeneration,
-      profileHeld: inputQueue.isHeldForDesktop,
-      request: (route, signal) => {
-        const baseUrl = () => {
-          const base = readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').chatApiBaseUrl;
-          if (!base) throw new Error('Chat Server endpoint is unavailable');
-          return base;
-        };
-        return serverApi(`/v1${route}`, { baseUrl, cache: 'no-store', redactErrorDetails: true,
-          logLabel: '/v1/companion-identity', timeoutMs: 10_000, signal });
+    companionEntry,
+    companionControl: {
+      receiveVersion: () => companionAssembly?.receiveVersion() ?? 0,
+      active: access => companionAssembly?.runtime()?.control(access) ?? null,
+      holdGeneration: inputQueue.profileHoldGeneration,
+      async directory() {
+        const response = await serverApi<{ devices?: DeviceView[] }>('/api/device-link/devices', {
+          baseUrl: endpoint, timeoutMs: 10_000, cache: 'no-store', redactErrorDetails: true,
+        });
+        return Array.isArray(response?.devices) ? response.devices.filter(device => typeof device?.deviceId === 'string') : [];
       },
-    }),
+    },
     sessionHandoff,
     telegram: {
       source: () => telegram?.source() ?? null,
@@ -2991,6 +3191,8 @@ function startDeviceLink(): void {
         skill.path ? [{ command: skill.claudeCommandName, dir: path.dirname(skill.path) }] : []),
     },
   });
+  unsubscribeCompanionAuth = subscribeHostCompanionAuth(eventHub, companionAssembly.refresh);
+  refreshCompanionRuntime?.();
 }
 
 async function disableShareAvailability(shareId: string) {

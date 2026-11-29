@@ -38,6 +38,7 @@ import { createHostDeviceLink, HOST_DISPATCH_PORTS_WHILE_HELD } from './device-l
 import { createHostCompanionEntry } from './agent/companion-entry.ts';
 import { createHostPiSubagentControl } from './agent/pi-subagent-control.ts';
 import { createHostSessionHandoff } from './agent/session-handoff.ts';
+import { createHostSessionControl } from './agent/session-control.ts';
 import { createInputQueue } from './agent/input-queue.mjs';
 import { createHostScheduler } from './agent/scheduler.ts';
 import scheduleUnsupportedReceipts from './test-support/schedule-unsupported-receipts.json' with { type: 'json' };
@@ -48,6 +49,7 @@ import { configureUiText } from '../../desktop/src/main/uiText.ts';
 import { setSessionOpeningModelAdmission } from '../../desktop/src/main/localDb/sessionOpening.ts';
 import { readChatHistoryMessages } from '../../desktop/src/main/mcp-integrations/remoteChatHistory.ts';
 import { createRemoteSessionHandoff } from '../../desktop/src/main/mcp-integrations/sessionHandoffRemote.ts';
+import { createRemoteSessionControl } from '../../desktop/src/main/mcp-integrations/sessionControlRemote.ts';
 import { createSchedulerRemoteDeps } from '../../desktop/src/main/mcp-integrations/schedulerDevices.ts';
 import { validateRemoteTaskActionReceipt } from '../../desktop/src/main/maker-ipc/remoteTaskActionReceipt.ts';
 import { createHostWorktreeLifecycle } from './agent/worktree-lifecycle.ts';
@@ -57,13 +59,17 @@ import { MCP_APPS_INVOKE } from '../../desktop/src/shared/mcpApps.ts';
 import { createEventHub } from './events.mjs';
 import { configureHostOwner } from './agent/claude-auth.mjs';
 import { configureAppDataDir } from '../../desktop/src/main/userDataPath.ts';
+import { ownerScopedPath } from '../../desktop/src/main/ownerContext.ts';
+import { bindModelGroupSession } from '../../desktop/src/main/model-groups/sessionBindings.ts';
+import { writeAccountBindings } from '../../desktop/src/main/subscription-accounts/store.ts';
 import { beginAppSessionBoundary, commitVolatileAppSession } from '../../desktop/src/main/appSessionState.ts';
 import { getControllerPlatform } from '../../desktop/src/main/device-link/controllerPlatform.ts';
 import { getCurrentDbClientSnapshot, setCurrentDbClient, clearCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { messageToCamel } from '../../desktop/src/main/localDb/mapper.ts';
 import { startHostEventBridge } from '../../desktop/src/main/host-delegation.ts';
-import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns } from '../../desktop/src/main/localDb/schema.ts';
+import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, botDelegations, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns, agentInputQueueSnapshots } from '../../desktop/src/main/localDb/schema.ts';
+import { readHostDeviceName } from './platform/machine-status.ts';
 import { readHostSessionList, readHostSession } from './session-reads.ts';
 import { publishAgentEvent } from './agent/turn-executor.mjs';
 import { createHostContextRecoveryRollover } from './agent/context-recovery-assembly.ts';
@@ -130,15 +136,15 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   configureAppDataDir(profile);
   configureHostOwner({ userDataDir: profile, ownerId: 'test-headless-owner' });
   const sqlite = new Database(':memory:');
-  for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns]) {
+  for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, botDelegations, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns, agentInputQueueSnapshots]) {
     sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table)).map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
   }
   sqlite.exec(`CREATE TABLE im_bindings (target_session_id TEXT);
     CREATE TABLE shared_task_events (shared_task_id TEXT, session_id TEXT, revision INTEGER,
       kind TEXT, terminal INTEGER, snapshot TEXT, recorded_at INTEGER,
       PRIMARY KEY (shared_task_id, kind, revision));
-    INSERT INTO sessions(id,title,source,status,working_dir,workspace_kind,created_at,updated_at)
-    VALUES ('task','Shared task','desktop','active','/project','project',1,1)`);
+    INSERT INTO sessions(id,title,source,status,agent_kind,model,working_dir,workspace_kind,created_at,updated_at)
+    VALUES ('task','Shared task','desktop','active','pi','fixture-model','/project','project',1,1)`);
   sqlite.exec(`INSERT INTO bot_profiles(id,display_name,description,avatar,avatar_color,status,current_version,created_at,updated_at)
     VALUES ('home-bot','Local label','','🤖','violet','active',1,1,2),
       ('away-bot','Away copy','','🤖','violet','active',1,1,2),
@@ -170,7 +176,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const cannotRun = () => { throw new Error('This fixture does not run an Agent'); };
   const scheduleRuntime = createHostScheduler({
     readyWaitMs: 50,
-    schedulerQueue: { isSessionBusy: () => false, hasQueuedPrompt: () => false, enqueuePrompt: cannotRun },
+    schedulerQueue: () => ({ isSessionBusy: () => false, hasQueuedPrompt: () => false, enqueuePrompt: cannotRun }),
     profileHold: () => held, listProviders: async () => handoffProviders, agents: () => ['claude-code'],
     quietArchive: { lastUserActionAt: () => null, isBusy: () => false, hasPendingInput: () => false, publish: cannotRun },
     bootstrapSession: cannotRun,
@@ -263,6 +269,89 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       sourceBranch: request.sourceBranch } };
   } };
   const handoffQueue = [];
+  // The production Host control factory is deliberately mounted on the real relay.
+  // Its runtime and coordinator ports are deterministic, while task identity and
+  // admission still come from the same SQLite row the Host uses in production.
+  const controlItems = [];
+  let controlQueueRestored = true;
+  const controlMutations = [];
+  let controlGeneration = 0;
+  let controlPaused = false;
+  let controlTurnRunning = true;
+  let beforeControlMetaRead;
+  let controlProviderGroupBound = false;
+  let controlProfile = { agentKind: 'pi', agentDeviceId: null, model: 'fixture-model',
+    providerId: null, effort: null, fastMode: false };
+  const controlLive = {
+    agentKind: 'pi', capabilities: { sameTurnSteer: { supported: true } },
+    isTurnRunning: () => controlTurnRunning, getTurnGeneration: () => 1,
+    requestGracefulStop: async () => { controlMutations.push('stop-turn'); return { status: 'requested', turnGeneration: 1 }; },
+    getTurnControlSnapshot: () => ({ turnGeneration: 1, gracefulStopState: 'none' }),
+  };
+  const controlCoordinator = {
+    ensureQueueRestored: async () => { controlQueueRestored = true; },
+    isQueueRestored: () => controlQueueRestored,
+    getQueueControlSnapshot: () => ({ pendingQueue: [...controlItems] }),
+    getQueueInspection: () => controlItems.map((item, position) => ({ queuedMessageId: item.clientId, position,
+      source: 'session', sourceLabel: null, enqueuedAtMs: null, content: item.text, consuming: false })),
+    getQueueInspectionIfRestored: () => controlQueueRestored ? controlCoordinator.getQueueInspection() : null,
+    getAcceptedInputProvenance: () => null, isActiveInputOwnerContinuation: () => false,
+    hasQueuedItemWhere: (_id, match) => controlItems.some(match),
+    replaceQueuedMessage: (_id, clientId, next) => { const index = controlItems.findIndex(item => item.clientId === clientId);
+      if (index < 0) return false; controlItems[index] = next; controlMutations.push('queue-update'); return true; },
+    updateText: (_id, clientId, text, _a, _b, _c, finalize) => { const index = controlItems.findIndex(item => item.clientId === clientId);
+      if (index >= 0) controlItems[index] = finalize({ ...controlItems[index], text, persistedContent: text }); },
+    remove: (_id, clientId) => { const index = controlItems.findIndex(item => item.clientId === clientId);
+      if (index >= 0) { controlItems.splice(index, 1); controlMutations.push('queue-cancel'); } },
+    getProjection: () => ({ queueEditLocks: [], steeringQueueClientIds: [] }),
+    isQueuePaused: () => false,
+    steerControlInput: async () => { controlMutations.push('queue-steer'); return 'steered'; },
+    move: (_id, clientId, targetIndex) => { const index = controlItems.findIndex(item => item.clientId === clientId);
+      if (index >= 0) { controlItems.splice(targetIndex, 0, controlItems.splice(index, 1)[0]); controlMutations.push('queue-move'); } },
+    setExecutionPaused: (_id, paused) => { controlPaused = paused; controlMutations.push(paused ? 'pause' : 'resume'); },
+    isExecutionPaused: () => controlPaused, getWorkdirBlockedQueueHead: () => undefined,
+    resume: () => {}, retryLastError: async () => { controlMutations.push('retry'); },
+  };
+  const controlInput = {
+    profileHoldReason: () => held, profileHoldGeneration: () => 0,
+    assertOrcaDispatchAllowed: () => { if (held) throw holdError(held); },
+    orcaCoordinator: () => controlCoordinator,
+    sessionControlCommand: async (_id, operation, options) => {
+      const result = await operation(controlCoordinator);
+      if (options?.resumeInteractions && result?.ok === true) controlMutations.push('interaction-resume');
+      return result;
+    },
+    compactControl: async () => { controlMutations.push('compact'); return { noop: false }; },
+    steer: async (_id, item) => { controlMutations.push('steer'); return true; },
+  };
+  const controlRuntime = {
+    readSessionRuntimeProfiles: async () => ({ baseline: controlProfile, effective: controlProfile,
+      control: { generation: controlGeneration, lastRouteChange: null }, pendingMutation: null }),
+    readSessionRuntimeFallbackSettings: () => ({ enabled: false }),
+    commitSessionPermissionModeForControl: async () => {},
+    setSessionRuntimeForControl: async ({ patch, expectedGeneration, beforeMutation }, check) => {
+      check(); await beforeMutation?.(); check();
+      if (expectedGeneration !== undefined && expectedGeneration !== controlGeneration)
+        return { ok: false, errorCode: 'CONFLICT', message: 'Runtime generation changed' };
+      controlProfile = { ...controlProfile, ...patch };
+      controlGeneration++;
+      controlMutations.push('set-runtime');
+      return { ok: true, status: 'applied', generation: controlGeneration,
+        effectiveProfile: controlProfile, pendingMutation: null };
+    },
+  };
+  const control = createHostSessionControl({ input: controlInput, runtime: controlRuntime,
+    getMaker: () => ({ getSessionMeta: async id => {
+      beforeControlMetaRead?.();
+      return ['task', 'worker-control', 'proxy-control'].includes(id) ? { ...controlProfile, permissionMode: 'ask' } : null;
+    },
+      getSession: id => id === 'task' ? controlLive : null }),
+    getLiveActivity: id => host?.getSessionActivitySnapshot(id) ?? null,
+    isSelfDeviceId: id => id === 'host',
+    getKnownDeviceName: id => host?.getKnownDeviceName(id) ?? null,
+    readProviderGroupBinding: () => controlProviderGroupBound,
+    assertLocalOrcaExecution: async () => {},
+  });
   const piSubagentControls = [];
   const piResumes = [];
   const piLiveStops = [];
@@ -329,8 +418,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   let homeBotDeviceId = 'host';
   let onChatActors = () => {};
   const chatRoutes = [];
-  host = createHostDeviceLink({ profileDir: profile, worktree: worktreeLifecycle, version: 'test', sessionInTurn: () => false, getWsUrl: () => url,
-    companionEntry: createHostCompanionEntry({ selfDeviceId: () => companionDeviceId,
+  const companionEntry = createHostCompanionEntry({ selfDeviceId: () => companionDeviceId,
       profileHoldGeneration: () => companionProfileHoldGeneration, profileHeld: () => held !== null, now: () => homeClock,
       request: async route => {
       chatRoutes.push(route);
@@ -342,7 +430,9 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
         { id: 'actor-disabled', kind: 'bot', externalId: 'disabled-bot', name: 'Disabled buddy', homeDeviceId: 'host', disabled: true },
       ]; }
       assert.fail(`unexpected synthetic Chat Server route ${route}`);
-    } }),
+    } });
+  host = createHostDeviceLink({ profileDir: profile, worktree: worktreeLifecycle, version: 'test', sessionInTurn: () => false, getWsUrl: () => url,
+    companionEntry,
     getToken: async () => 'synthetic-host', canRegister: () => true,
     telegram: {
       source: () => ({
@@ -352,15 +442,26 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
           telegramStatus = { ...telegramStatus, kind: 'offline' };
         },
       }),
-      listAdoptable: async () => ({ bots: [{ channel: 'telegram', identity: '@fixture_bot' }] }),
+      listAdoptable: async () => ({ bots: [
+        { channel: 'telegram', identity: '@fixture_bot' },
+        { channel: 'feishu', identity: 'fixture_lark_app', service: 'lark' },
+      ] }),
       officialStatus: () => officialTelegram,
     },
     sessionHandoff: isSelfDeviceId => createHostSessionHandoff({
       input: {
-        profileHoldReason: () => held, profileHoldGeneration: () => 0,
+        profileHoldReason: () => held, profileHoldGeneration: () => companionProfileHoldGeneration,
         enqueue: (...args) => enqueueHandoff(...args),
       },
       worktree: worktreeLifecycle, isSelfDeviceId, readProviders: async () => handoffProviders,
+      captureCompanionDelivery: async botId => {
+        const proof = await companionEntry.verifyLocalHome(botId);
+        if (!proof) return null;
+        return () => {
+          if (homeBotDeviceId !== proof.deviceId) throw createIpcError('PRECONDITION_FAILED', 'Home changed');
+        };
+      },
+      sessionControl: control,
       agents: () => ['claude-code'], hasCindyAiApiKey: () => false,
       assertProviderExecutionSupported() {},
       broadcastCreated: sessionId => {
@@ -427,6 +528,12 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     return client;
   }
   for (const id of ['ios', 'android', 'desktop']) clients.push(await connect(id));
+  // The real desktop controller probes this capability before every runtime/queue action.
+  // The old Host has the handoff channel but omitted the complete control service.
+  const controlCapability = await clients[2].invoke('host', {
+    channel: DL_SESSION_HANDOFF_CHANNEL, args: [{ action: 'task-action-capability' }],
+  });
+  assert.equal(controlCapability.result?.sessionControlVersion, 1);
   // Production entry: both controller platforms invoke Host handlers over Device Link.
   // Without the Node registration even listing the new definition was denied.
   const scheduleCall = (peer, action, ...args) => peer.invoke('host', { channel: 'maker:schedule:' + action, args });
@@ -590,7 +697,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.equal(reply.ok, false);
     assert.equal(reply.error.code, 'CHANNEL_NOT_ALLOWED');
   });
-  await t.test('personal Telegram advertises the desktop host-wide IM discovery operation', async () => {
+  await t.test('personal Telegram and Lark expose the desktop IM discovery operation without remote credential writes', async () => {
     const client = { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: [] };
     const manifest = await clients[2].invoke('host', { channel: REMOTE_RESOURCE_MANIFEST_CHANNEL, args: [{ client }] });
     assert.equal(manifest.ok, true, JSON.stringify(manifest));
@@ -605,7 +712,10 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.deepEqual(caps.result.result.value.ops, ['caps', 'channels.im.listAdoptable']);
     assert.equal(Object.hasOwn(caps.result.result.value, 'officialTelegram'), false);
     assert.deepEqual((await ask('channels.im.listAdoptable')).result.result, {
-      ok: true, value: { bots: [{ channel: 'telegram', identity: '@fixture_bot' }] },
+      ok: true, value: { bots: [
+        { channel: 'telegram', identity: '@fixture_bot' },
+        { channel: 'feishu', identity: 'fixture_lark_app', service: 'lark' },
+      ] },
     });
     assert.equal((await ask('channels.im.add')).result.result.code, 'INVALID_PARAMS');
   });
@@ -652,9 +762,18 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.equal(detail.result.display.lastReadAt, undefined, 'Host does not claim the Desktop read-receipt action');
     assert.equal(roster.result.items[0].display.teammateActivity, undefined, 'the identity projection does not report live activity');
     assert.deepEqual(chatRoutes, ['/me', '/actors'], 'concurrent callers and a later get share one identity snapshot');
+    const { assertCurrent, isFresh, ...home } = await companionEntry.verifyLocalHome('home-bot');
+    assert.doesNotThrow(assertCurrent);
+    assert.equal(isFresh(), true);
+    assert.deepEqual(home, {
+      actorId: 'actor-home', humanActorId: 'human', deviceId: 'host',
+    }, 'write admission verifies the server home and account');
+    assert.equal(await companionEntry.verifyLocalHome('away-bot'), null, 'a remote copy is never this Host’s writer');
     homeBotDeviceId = 'laptop';
     homeClock += 59_999;
     assert.equal((await list()).result.items.length, 1, 'reuse the snapshot before its deadline');
+    assert.equal(await companionEntry.verifyLocalHome('home-bot'), null,
+      'writes do not trust the roster’s still-fresh read cache after a home move');
     homeClock++;
     const moved = await list();
     assert.deepEqual(moved.result.items, [], 'the next read after expiry observes the new home');
@@ -1235,6 +1354,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     const desktop = clients[2];
     const releases = [];
     const denyNextValidation = new Set();
+    let beforeReceiptValidation = () => {};
     const off = desktop.onFrame(frame => {
       if (frame.kind === 'link-open') desktop.sendLinkAccept(frame.src, frame.id, {
         appVersion: 'test', allowlistHash: 'test', capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
@@ -1242,6 +1362,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       if (frame.kind !== 'invoke' || frame.payload.channel !== DL_SESSION_HANDOFF_CHANNEL) return;
       const [input] = frame.payload.args;
       assert.equal(input.action, 'validate-task-action');
+      if (!input.release) beforeReceiptValidation(input.targetSessionId);
       const validation = !input.release && denyNextValidation.delete(input.targetSessionId)
         ? Promise.resolve(false)
         : validateRemoteTaskActionReceipt(frame.src, input);
@@ -1260,6 +1381,179 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       assert.equal(support.result.ordinaryCreatePluginEngine, undefined);
       assert.equal(support.result.projectCatalogVersion, 1);
       assert.equal(support.result.taskActionVersion, 1);
+      assert.equal(support.result.sessionControlVersion, 1);
+
+      await t.test('Desktop Agent controls all ten Host v1 actions through Device Link', async () => {
+        const directRuntime = await handoff([{ action: 'get-runtime', sessionId: 'task' }]);
+        assert.equal(directRuntime.ok, true, JSON.stringify(directRuntime));
+        const remote = createRemoteSessionControl({
+          captureAccess: () => () => {},
+          resolveSender: async () => ({ sessionId: 'source-task', title: 'Desktop task' }),
+          invoke: (_deviceId, channel, args, options) => {
+            options?.preSend?.();
+            return desktop.invoke('host', { channel, args });
+          },
+        });
+        const read = await remote.getSessionRuntime('host', 'task');
+        assert.equal(read.ok, true, JSON.stringify(read));
+        assert.equal(read.runtime.effectiveProfile.model, 'fixture-model');
+        const written = await remote.setSessionRuntime({ deviceId: 'host', sessionId: 'task',
+          expectedGeneration: read.runtime.runtimeGeneration, patch: { model: 'fixture-next', agentDeviceId: 'host' } });
+        assert.equal(written.ok, true, JSON.stringify(written));
+        assert.equal((await remote.getSessionRuntime('host', 'task')).runtime.effectiveProfile.model, 'fixture-next');
+        assert.equal(controlProfile.agentDeviceId, null, 'the Host device ID normalizes to local execution');
+        assert.equal((await remote.stopSessionTurn('host', 'task')).status, 'requested');
+        for (const action of ['pause', 'resume', 'retry', 'compact']) {
+          const result = await remote.controlSession({ deviceId: 'host', sessionId: 'task', action });
+          assert.equal(result.ok, true, `${action}: ${JSON.stringify(result)}`);
+        }
+        const queued = { clientId: 'control-q1', text: 'First queued input', persistedContent: 'First queued input',
+          origin: { kind: 'session', senderSessionId: 'desktop::source-task', displayText: 'First queued input' },
+          chatMessage: { clientId: 'control-q1', role: 'user', content: 'First queued input', createdAt: new Date().toISOString() } };
+        controlItems.push(queued);
+        const listed = await remote.listSessionQueue('host', 'task');
+        assert.equal(listed.ok, true, JSON.stringify(listed));
+        assert.deepEqual(listed.messages.map(row => row.queuedMessageId), ['control-q1']);
+        assert.equal((await remote.updateQueuedMessage({ deviceId: 'host', sessionId: 'task', callerSessionId: 'source-task',
+          queuedMessageId: 'control-q1', message: 'Edited queued input' })).ok, true);
+        assert.equal(controlItems[0].text, 'Edited queued input');
+        assert.equal((await remote.moveQueuedMessage({ deviceId: 'host', sessionId: 'task', callerSessionId: 'source-task',
+          queuedMessageId: 'control-q1', position: 0 })).ok, true);
+        assert.equal((await remote.steerQueuedMessage({ deviceId: 'host', sessionId: 'task', callerSessionId: 'source-task',
+          queuedMessageId: 'control-q1' })).delivery, 'steered');
+        assert.equal((await remote.cancelQueuedMessage({ deviceId: 'host', sessionId: 'task', callerSessionId: 'source-task',
+          queuedMessageId: 'control-q1' })).ok, true);
+        assert.equal(controlItems.length, 0);
+        const steered = await remote.steerSession({ deviceId: 'host', sessionId: 'task', callerSessionId: 'source-task',
+          message: 'Current-turn intervention' });
+        assert.equal(steered.ok, true, JSON.stringify(steered));
+        assert.deepEqual(controlMutations, ['set-runtime', 'stop-turn', 'pause', 'resume', 'interaction-resume', 'retry', 'compact',
+          'queue-update', 'queue-move', 'queue-steer', 'queue-cancel', 'steer']);
+        await db.drizzle.insert(sessions).values({ id: 'worker-control', source: 'desktop', status: 'active',
+          orcaRole: 'worker', agentKind: 'pi', model: 'fixture-model', title: 'Worker fixture',
+          workingDir: '/project', createdAt: 1, updatedAt: 1 }).run();
+        const workerRead = await remote.getSessionRuntime('host', 'worker-control');
+        assert.equal(workerRead.ok, true, JSON.stringify(workerRead));
+        const workerWrite = await remote.setSessionRuntime({ deviceId: 'host', sessionId: 'worker-control',
+          expectedGeneration: workerRead.runtime.runtimeGeneration, patch: { effort: 'high' } });
+        assert.equal(workerWrite.ok, true, JSON.stringify(workerWrite));
+        assert.deepEqual(read.runtime.routeSource, {
+          kind: 'local', providerDeviceId: 'local', providerDeviceName: readHostDeviceName(), managedBy: null,
+        });
+      });
+
+      // Integration on the existing live relay: the earlier v1 matrix exercised only
+      // an open write gate. Hold a profile with a durable queue, switch owner mid-call,
+      // or target a local-looking Worker with a remote execution row.
+      await t.test('a held profile serves v1 reads without restoring or writing the queue', async () => {
+        const item = { clientId: 'held-item', text: 'Saved queue input', persistedContent: 'Saved queue input',
+          createOpts: { agentKind: 'pi' }, chatMessage: { role: 'user', content: 'Saved queue input' } };
+        const legacyItems = ['bot-dm:old', 'bot-delegation-start:old', 'bot-delegation-resume:old',
+          'bot-delegation-unpause:old', 'bot-delegation-interject:old', 'bot-delegation-completion:valid']
+          .map(clientId => ({ ...item, clientId }));
+        await db.drizzle.insert(agentInputQueueSnapshots).values({
+          sessionId: 'task', payload: JSON.stringify([item, ...legacyItems]), updatedAt: 1,
+        }).run();
+        await writeAccountBindings(['task:task'], 'openai', 'default');
+        const previousProfile = controlProfile;
+        controlProfile = { ...controlProfile, providerId: 'openai' };
+        controlProviderGroupBound = true;
+        const modelBindings = ownerScopedPath('model-group-session-bindings.json');
+        assert.equal(bindModelGroupSession('task', { type: 'route', id: 'fixture-route' }, 'fixture-model'), true);
+        fs.renameSync(modelBindings, `${modelBindings}.bak`);
+        const sqliteChanges = () => sqlite.prepare('SELECT total_changes() AS count').get().count;
+        const beforeSql = sqliteChanges();
+        const before = controlMutations.length;
+        controlQueueRestored = false;
+        try {
+          const assertSnapshotQueue = async () => {
+            const queue = await handoff([{ action: 'list-queue', sessionId: 'task' }]);
+            assert.equal(queue.result?.ok, true, JSON.stringify(queue));
+            assert.deepEqual(queue.result.messages.map(({ queuedMessageId, content }) => [queuedMessageId, content]),
+              [['held-item', 'Saved queue input'], ['bot-delegation-completion:valid', 'Saved queue input']]);
+            assert.equal(controlQueueRestored, false, 'the read does not restore the cold coordinator');
+          };
+          // A cold read uses the durable snapshot even with the write gate open.
+          await assertSnapshotQueue();
+          assert.equal(sqliteChanges(), beforeSql);
+          held = projectHold;
+          const runtime = await handoff([{ action: 'get-runtime', sessionId: 'task' }]);
+          assert.equal(runtime.result?.ok, true, JSON.stringify(runtime));
+          assert.equal(runtime.result.runtime.routeSource.accountId, 'default');
+          assert.equal(runtime.result.runtime.routeSource.managedBy, 'model-group', 'model group takes precedence');
+          assert.equal(fs.existsSync(modelBindings), false, 'the read does not restore the model binding file');
+          assert.equal(fs.existsSync(`${modelBindings}.bak`), true);
+          await assertSnapshotQueue();
+          const result = await handoff([{ action: 'control-session', sessionId: 'task', control: { action: 'pause' } }]);
+          assert.equal(result.result?.ok, false, JSON.stringify(result));
+          assert.equal(result.result.errorCode, 'TASK_ACTION_AUTHORIZATION_EXPIRED');
+          assert.equal(controlMutations.length, before);
+          assert.equal(sqliteChanges(), beforeSql);
+        } finally {
+          held = null;
+          controlQueueRestored = true;
+          controlProfile = previousProfile;
+          controlProviderGroupBound = false;
+          await db.drizzle.delete(agentInputQueueSnapshots).where(eq(agentInputQueueSnapshots.sessionId, 'task')).run();
+        }
+      });
+
+      await t.test('a v1 runtime change admitted under an old owner cannot write after account switch', async () => {
+        const before = controlGeneration;
+        const storedEffort = () => sqlite.prepare('SELECT effort FROM sessions WHERE id = ?').get('worker-control').effort;
+        const beforeEffort = storedEffort();
+        beforeControlMetaRead = () => {
+          beforeControlMetaRead = undefined;
+          setCurrentDbClient(db, 'switched-owner');
+        };
+        try {
+          const reply = await handoff([{ action: 'set-runtime', sessionId: 'worker-control', patch: { effort: 'low' } }]);
+          assert.equal(reply.result?.errorCode, 'PRECONDITION_FAILED', JSON.stringify(reply));
+          assert.equal(controlGeneration, before);
+          assert.equal(storedEffort(), beforeEffort);
+        } finally {
+          beforeControlMetaRead = undefined;
+          setCurrentDbClient(db, 'test-headless-owner');
+        }
+      });
+
+      await t.test('a Worker proxy cannot accept v1 settings as a local execution task', async () => {
+        await db.drizzle.insert(sessions).values({ id: 'proxy-control', source: 'desktop', status: 'active',
+          orcaRole: 'worker', agentKind: 'pi', model: 'fixture-model', title: 'Worker proxy fixture',
+          workingDir: '/project', createdAt: 1, updatedAt: 1 }).run();
+        await db.drizzle.insert(orcaTeams).values({ id: 'proxy-control-team', leadSessionId: 'task', createdAt: 1, updatedAt: 1 }).run();
+        await db.drizzle.insert(orcaWorkers).values({ id: 'proxy-control-worker', teamId: 'proxy-control-team',
+          sessionId: 'proxy-control', executionDeviceId: 'another-device', remoteSessionId: 'actual-worker',
+          createdAt: 1, updatedAt: 1 }).run();
+        const before = controlGeneration;
+        const storedEffort = () => sqlite.prepare('SELECT effort FROM sessions WHERE id = ?').get('proxy-control').effort;
+        const beforeEffort = storedEffort();
+        const reply = await handoff([{ action: 'set-runtime', sessionId: 'proxy-control', patch: { effort: 'low' } }]);
+        assert.equal(reply.result?.errorCode, 'UNSUPPORTED_CAPABILITY', JSON.stringify(reply));
+        assert.equal(controlGeneration, before);
+        assert.equal(storedEffort(), beforeEffort);
+      });
+
+      await t.test('a lost v1 write reply remains unknown and never replays', async () => {
+        let submitted = 0;
+        const remote = createRemoteSessionControl({ captureAccess: () => () => {},
+          resolveSender: async () => ({ sessionId: 'source-task' }),
+          invoke: async (_deviceId, channel, args, options) => {
+            options?.preSend?.();
+            const result = await desktop.invoke('host', { channel, args });
+            if (args[0].action === 'control-session') {
+              submitted++;
+              assert.equal(result.ok, true, JSON.stringify(result));
+              throw Object.assign(new DeviceLinkError('INVOKE_TIMEOUT', 'reply lost after Host commit'), { inFlight: true });
+            }
+            return result;
+          },
+        });
+        const result = await remote.controlSession({ deviceId: 'host', sessionId: 'task', action: 'pause' });
+        assert.equal(result.errorCode, 'REMOTE_RESULT_UNKNOWN');
+        assert.equal(submitted, 1);
+        assert.equal(controlPaused, true, 'the committed state is recovered by reading rather than resending');
+      });
 
       await db.drizzle.insert(recentWorkdirs).values({ path: profile, lastUsedAt: 1 }).run();
       const projects = await handoff([{ action: 'list-projects', options: { limit: 1 } }]);
@@ -1270,11 +1564,21 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       assert.equal(worker.error?.code, 'CHANNEL_NOT_ALLOWED');
 
       let lastWrite;
+      let droppedReceiptTarget;
+      let handoffWrites = 0;
       const send = createRemoteSessionHandoff({
         captureAccess: () => () => {},
-        invoke: (_id, channel, args) => {
-          if (args[0].taskActionReceipt) lastWrite = args[0];
-          return desktop.invoke('host', { channel, args });
+        invoke: async (_id, channel, args) => {
+          if (args[0].taskActionReceipt) {
+            lastWrite = args[0];
+            handoffWrites++;
+          }
+          const reply = await desktop.invoke('host', { channel, args });
+          if (args[0].taskActionReceipt && args[0].sessionId === droppedReceiptTarget) {
+            droppedReceiptTarget = undefined;
+            throw Object.assign(new DeviceLinkError('INVOKE_TIMEOUT', 'Synthetic lost acknowledgement'), { inFlight: true });
+          }
+          return reply;
         },
       });
       const id = randomUUID();
@@ -1375,6 +1679,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
         }).run();
         await db.drizzle.insert(botSessionLinks).values(targets.map(target => ({
           id: `link-${target.id}`, botId: 'fixture-buddy', sessionId: target.id, role: 'delegation', createdAt: 1,
+          archivedAt: target.id === 'legacy-buddy' ? 1 : null,
         }))).run();
         bindHostUiText(() => ['zh-CN']);
         try {
@@ -1391,6 +1696,118 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
           assert.equal(handoffQueue.length, 2);
         } finally {
           configureUiText((_key, fallback) => fallback);
+        }
+      });
+
+      /*
+       * Test value (engineering-conventions §3.2): the real Desktop sender over Device Link must
+       * deliver to an active canonical task only when this Host is the account's registered home.
+       * The B1 receiver rejects every buddy even when its own actor names this device. The
+       * smallest missing input is one active canonical task and one same-account sender. Tier:
+       * integration, reusing this file's relay and isolated SQLite owner fixture.
+       */
+      await t.test('delivers to a buddy canonical task only at its registered home', async () => {
+        const sessionId = 'b2-home-canonical';
+        const persisted = [];
+        const previousEnqueue = enqueueHandoff;
+        await db.drizzle.insert(sessions).values({ id: sessionId, title: 'Fixture buddy', source: 'bot',
+          status: 'active', agentKind: 'cc', createdAt: 1, updatedAt: 1 }).run();
+        await db.drizzle.insert(botSessionLinks).values({ id: 'b2-home-link', botId: 'home-bot',
+          sessionId, role: 'canonical', createdAt: 1 }).run();
+        const input = createInputQueue({
+          hub,
+          getMaker: () => ({ getSession: () => undefined }),
+          getOwner: getCurrentDbClientSnapshot,
+          readSession: async id => {
+            const [row] = await db.drizzle.select().from(sessions).where(eq(sessions.id, id)).limit(1);
+            return { ...row, companionReady: id === sessionId && homeBotDeviceId === 'host' };
+          },
+          persistQueueSnapshot: (_id, snapshot) => { persisted.push(snapshot); },
+        });
+        enqueueHandoff = input.enqueue;
+        try {
+          // Exercise admission and queue persistence; the fixture does not start any model.
+          await input.setInteractionLock(sessionId, 'test-runtime-busy', true);
+          const delivered = await send({ deviceId: 'host', sessionId }, {
+            sender, message: 'Continue the buddy task',
+          });
+          assert.equal(delivered.ok, true, JSON.stringify(delivered));
+          assert.deepEqual(input.projection(sessionId).pendingQueue.map(item => item.text), ['Continue the buddy task']);
+          assert.ok(persisted.length > 0, 'the queue was saved before success returned');
+          const afterFirst = persisted.length;
+          const repeat = await handoff([lastWrite]);
+          assert.equal(repeat.result?.ok, false);
+          assert.equal(persisted.length, afterFirst, 'the same receipt cannot enqueue twice');
+
+          droppedReceiptTarget = sessionId;
+          const beforeUncertain = handoffWrites;
+          const uncertain = await send({ deviceId: 'host', sessionId }, {
+            sender, message: 'Acknowledge this only once',
+          });
+          assert.equal(uncertain.errorCode, 'DELIVERY_UNKNOWN', JSON.stringify(uncertain));
+          const afterDelivery = persisted.length;
+          const history = await readHistory(sessionId);
+          assert.equal(history.ok, true, JSON.stringify(history));
+          assert.deepEqual(history.page.items, [], 'a queued message is not yet proved by history');
+          assert.equal(handoffWrites, beforeUncertain + 1, 'the sender reads without replaying the write');
+          assert.equal(persisted.length, afterDelivery);
+          assert.deepEqual(input.projection(sessionId).pendingQueue.map(item => item.text),
+            ['Continue the buddy task', 'Acknowledge this only once']);
+
+          homeBotDeviceId = 'laptop';
+          companionEntry.invalidate();
+          const remote = await send({ deviceId: 'host', sessionId }, {
+            sender, message: 'Do not run the other home’s buddy',
+          });
+          assert.equal(remote.errorCode, 'UNSUPPORTED_CAPABILITY');
+          assert.equal(persisted.length, afterDelivery);
+
+          homeBotDeviceId = 'host';
+          companionEntry.invalidate();
+          let validations = 0;
+          beforeReceiptValidation = target => {
+            if (target === sessionId && ++validations === 2) {
+              // The second proof is requested after target validation and before enqueue.
+              homeBotDeviceId = 'laptop';
+              companionEntry.invalidate();
+            }
+          };
+          const moved = await send({ deviceId: 'host', sessionId }, {
+            sender, message: 'Home moves before the durable queue write',
+          });
+          assert.equal(moved.errorCode, 'HOST_NOT_READY', JSON.stringify(moved));
+          assert.equal(persisted.length, afterDelivery);
+          assert.ok(releases.some(release => release.target === sessionId && release.valid), 'refusal releases the receipt');
+
+          homeBotDeviceId = 'host';
+          companionEntry.invalidate();
+          validations = 0;
+          beforeReceiptValidation = target => {
+            if (target === sessionId && ++validations === 2) companionProfileHoldGeneration++;
+          };
+          const heldDuringAdmission = await send({ deviceId: 'host', sessionId }, {
+            sender, message: 'Profile ownership changes before the durable queue write',
+          });
+          assert.equal(heldDuringAdmission.errorCode, 'HOST_NOT_READY', JSON.stringify(heldDuringAdmission));
+          assert.equal(persisted.length, afterDelivery);
+
+          beforeReceiptValidation = () => {};
+          companionEntry.invalidate();
+          onChatActors = () => { beginAppSessionBoundary()(); };
+          const retired = await send({ deviceId: 'host', sessionId }, {
+            sender, message: 'Account boundary invalidates the in-flight home check',
+          });
+          assert.equal(retired.errorCode, 'HOST_NOT_READY', JSON.stringify(retired));
+          assert.equal(persisted.length, afterDelivery);
+        } finally {
+          beforeReceiptValidation = () => {};
+          onChatActors = () => {};
+          droppedReceiptTarget = undefined;
+          homeBotDeviceId = 'host';
+          enqueueHandoff = previousEnqueue;
+          await input.dispose();
+          await db.drizzle.delete(botSessionLinks).where(eq(botSessionLinks.id, 'b2-home-link')).run();
+          await db.drizzle.delete(sessions).where(eq(sessions.id, sessionId)).run();
         }
       });
 
@@ -1760,6 +2177,9 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.equal(count(next), 1);
   });
   await host.revoke('ios');
+  const revokedControl = await clients[0].invoke('host', { channel: DL_SESSION_HANDOFF_CHANNEL,
+    args: [{ action: 'get-runtime', sessionId: 'task' }] }).catch(error => ({ denied: error }));
+  assert.ok(revokedControl.denied || revokedControl.ok === false, 'revoked controllers cannot read v1 runtime');
   await t.test('the revoked controller cannot retry personal Telegram status, offline or discovery', async () => {
     const calls = telegramOfflineCalls;
     for (const request of personalTelegramInvokes()) {
