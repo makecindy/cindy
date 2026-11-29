@@ -203,6 +203,7 @@ export interface HostDeviceLinkPorts {
   canRegister(): boolean;
   telegram?: {
     source(): TelegramRemoteSource | null;
+    officialStatus?(): import('../../desktop/src/shared/hookControlIpc.js').OfficialTelegramStatus | undefined;
     listAdoptable(): Promise<BotImAdoptablePersonalBotsPayload>;
   };
   refreshToken?(): Promise<void>;
@@ -618,11 +619,15 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
     }
   }
-  const telegram = createTelegramRemoteControl(() => current() ? deps.telegram?.source() ?? null : null);
+  const telegram = createTelegramRemoteControl(
+    () => current() ? deps.telegram?.source() ?? null : null,
+    () => current() ? deps.telegram?.officialStatus?.() : undefined,
+  );
   if (deps.telegram) {
     const im = deps.telegram;
     const management = createBotRemoteSettingsHost({
       owner: () => owner,
+      readOfficialTelegram: im.officialStatus,
       isOwnerCurrent: expected => expected === owner && current(),
       controllerAllowed,
       // Host-wide IM discovery does not require a buddy and never adopts one.
