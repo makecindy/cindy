@@ -1517,6 +1517,33 @@ describe('ModelSelector trigger variants', () => {
     } finally { providersRef.providers = providersRef.DEFAULT_PROVIDERS; }
   });
 
+  // Unit: a Cindy AI task whose engine lost the model while its next send moves it to the engine the
+  // catalog names (docs/dev-rules/protocol-compatibility/model-access-silent-switch.md). The case above
+  // covers a source that really lacks the model; here sending works, yet the trigger was red and the
+  // panel offered 「管理来源」. Minimal input: connected xd lists auto only for codex, task engine pi.
+  it('does not flag a model that the next send moves to its catalog engine', async () => {
+    providersRef.providers = [{
+      id: 'xd', name: 'Cindy AI', connected: true, agents: ['pi', 'codex'], routing: { pi: {}, codex: {} },
+      models: { pi: [], codex: [{ id: 'auto', name: 'Auto', contextWindow: 400000, efforts: ['high'], defaultEffort: 'high', silentSwitch: true }] },
+    }];
+    const props = {
+      remoteAgent: undefined, modelId: 'auto', effort: 'high' as Effort, onModelChange: vi.fn(), onEffortChange: vi.fn(),
+      vendorKey: 'pi' as const, currentProviderId: 'xd', actualRoute: true, sourceDisconnected: true,
+      onProviderChange: vi.fn(), onNavigateToProviders: vi.fn(), onReconnectSource: vi.fn(), unifiedPanel: true,
+    };
+    try {
+      const view = render(React.createElement(ModelSelector, props));
+      expect(screen.getByRole('button', { name: /模型不可用/ })).toBeTruthy();
+      view.rerender(React.createElement(ModelSelector, { ...props, silentSwitchOnSend: true }));
+      const trigger = screen.getByRole('button', { name: /^Select model/ });
+      expect(trigger.title).not.toContain('模型不可用');
+      expect(trigger.textContent).not.toContain('模型不可用');
+      fireEvent.click(trigger);
+      await screen.findByRole('listbox', { name: '模型列表' });
+      expect(screen.queryByRole('button', { name: '管理来源' })).toBeNull();
+    } finally { providersRef.providers = providersRef.DEFAULT_PROVIDERS; }
+  });
+
   // Unit: the saved route is unchanged while its first account model read times out.
   // A complete empty list and a failed read previously rendered the same red error.
   it('keeps Astra identifiable and retries an unconfirmed subscription catalog', async () => {
