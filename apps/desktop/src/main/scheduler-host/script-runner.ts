@@ -248,7 +248,8 @@ export class ScriptScheduleRunner {
       if (retired) return retired;
     }
 
-    if (ctx.canDispatch?.() === false) return { sessionId: '', deferred: true };
+    if ((ctx.confirmDispatch && !await ctx.confirmDispatch()) || ctx.canDispatch?.() === false)
+      return { sessionId: '', deferred: true };
     if (schedule.preRunHook?.command?.trim()) {
       const hook = await withPreRunHookDiagnosis(await executePreRunHook({
         command: schedule.preRunHook.command,
@@ -314,7 +315,8 @@ export class ScriptScheduleRunner {
 
     // A hook or owner lookup may outlive the deadline. Once spawned, the script
     // remains free to finish; this gate only controls starting a new process.
-    if (ctx.canDispatch?.() === false) return { sessionId: '', deferred: true };
+    if ((ctx.confirmDispatch && !await ctx.confirmDispatch()) || ctx.canDispatch?.() === false)
+      return { sessionId: '', deferred: true };
     const granted = new Set(config.capabilities);
     const startedAt = Date.now();
     let child: ChildProcess;

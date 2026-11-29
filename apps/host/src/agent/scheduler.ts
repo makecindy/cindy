@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs/promises';
 import { formatScheduleUnsupportedMessage } from '@cindy/maker-shared/schedule-errors';
 import type { SchedulerMcpDeps } from '@cindy/mcps';
-import type { Schedule, SchedulerEvent } from '@cindy/maker-scheduler';
+import type { CreateScheduleInput, Schedule, ScheduleRunner, SchedulerEvent } from '@cindy/maker-scheduler';
 import { createSchedulerHost, type SchedulerHostStartDeps } from '../../../desktop/src/main/scheduler-host/index.js';
 import { MakerScheduleRunner, ScheduledFireDeferredError, type SchedulerRunnerRuntime } from '../../../desktop/src/main/scheduler-host/runner.js';
 import { ScriptScheduleRunner, type ScriptCapabilityBroker } from '../../../desktop/src/main/scheduler-host/script-runner.js';
@@ -11,12 +11,16 @@ import { assertPreRunHookCommandSyntax } from '../../../desktop/src/main/schedul
 import { stabilizeHookCommand } from '../../../desktop/src/main/scheduler-host/hookCommandCore.js';
 import { isManagedScheduledTarget, createScheduledTargetRestorer } from '../../../desktop/src/main/scheduler-host/restore-target.js';
 import { withQuietRunArchive } from '../../../desktop/src/main/scheduler-host/quietRunArchive.js';
+import { ownTeammateProjectPrimaryModel, ownTeammateProjectState, readOwnTeammateProject } from '../../../desktop/src/main/scheduler-host/ownTeammateProject.js';
+import { resolveTeammateScheduleModel } from '../../../desktop/src/main/scheduler-host/teammateScheduleModel.js';
+import { withTeammateHomeGuard, type TeammateProjectHome } from '../../../desktop/src/main/scheduler-host/teammateHomeGuard.js';
 import { DrizzleScheduleStorage } from '../../../desktop/src/main/scheduler-host/storage.js';
 import { projectForNewTask } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
 import { createScheduleOperations, rewrapSchedulerError, subscribeSchedulerEvents } from '../../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
 import { resolveScheduledModelSelection } from '../../../desktop/src/main/maker-ipc/scheduledModelSelection.js';
 import { deviceAvailableModelCatalog } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
 import { captureScheduledOwnerGuard } from '../../../desktop/src/main/maker-ipc/scheduledSessionBootstrap.js';
+import { readTeammateProjectMode } from '../../../desktop/src/main/maker-ipc/botWorkspaceRuntime.js';
 import { shouldApplyExclusiveProviderRerouteLive, verdictForModelRouteWithProviders } from '../../../desktop/src/main/maker-host/model-route-guard-catalog.js';
 import { readScheduleRouteCopyCapabilities, resolveDefaultScheduleRouteFromProviders } from '../../../desktop/src/main/maker-host/schedulerModelRouteCore.js';
 import { createImText } from '../../../desktop/src/main/im/shared/imTextCore.js';
@@ -56,6 +60,11 @@ export interface HostSchedulerPorts extends TaskPorts {
   readAutoReviewHistory: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['readAutoReviewHistory']>;
   scriptBroker: ScriptCapabilityBroker;
   restoreArchivedSessionForSend: Parameters<typeof createScheduledTargetRestorer>[0]['restoreArchivedSessionForSend'];
+  /** Project scheduling is available only with the companion owner and model ports. */
+  teammateProjects?: {
+    readModelChain: Parameters<typeof ownTeammateProjectPrimaryModel>[1];
+    captureHome(botId: string): Promise<(() => void) | null>;
+  };
   /** Tests use a short bound; the production controller waits at most 30 seconds. */
   readyWaitMs?: number;
 }
@@ -66,7 +75,17 @@ const unsupported = (feature: string): never =>
 // Older Desktop has no capability flag, so omission must retain its desktop default.
 const supportsScheduleDesktopNotification = false;
 
-function scheduleUnavailableMessage(schedule: Schedule): string | undefined {
+function assertPublicScheduleSource(input: unknown, updating: boolean) {
+  if (!input || typeof input !== 'object') return;
+  if (Object.hasOwn(input, 'projectConfigId') ||
+    (Object.hasOwn(input, 'source') && (updating || (input as Partial<Schedule>).source !== 'user'))) {
+    throwIpcError('INVALID_PARAMS', 'Use the buddy project to edit its automation definitions');
+  }
+}
+
+function scheduleUnavailableMessage(schedule: Pick<CreateScheduleInput, 'agentDeviceId' | 'modelAgentDeviceId' |
+  'agentKind' | 'modelAgentKind' | 'targetSessionId' | 'persistentSession' | 'scriptConfig' |
+  'preRunPlugin' | 'primaryHostKey' | 'prTrigger' | 'webhookTrigger' | 'notify'> & Pick<Schedule, 'source'>): string | undefined {
   if (schedule.agentDeviceId || schedule.modelAgentDeviceId) return formatScheduleUnsupportedMessage('agent-location');
   if (schedule.agentKind === 'acp' || schedule.modelAgentKind === 'acp') return unsupportedScheduleMessage('plugin engines');
   // A persistent schedule will acquire a bound task on its first run. Reject
@@ -77,8 +96,8 @@ function scheduleUnavailableMessage(schedule: Schedule): string | undefined {
     capability === 'sessions.dispatch' || capability === 'settings.read' || capability === 'usage.read'))
     return unsupportedScheduleMessage('Desktop-only script capabilities');
   if (schedule.preRunPlugin || schedule.primaryHostKey) return unsupportedScheduleMessage('plugin-owned tasks');
-  if (schedule.prTrigger || schedule.webhookTrigger || schedule.source === 'project' || schedule.source === 'bot')
-    return unsupportedScheduleMessage('event triggers or project and teammate automations');
+  if (schedule.prTrigger || schedule.webhookTrigger || schedule.source === 'bot')
+    return unsupportedScheduleMessage('event triggers or teammate routines');
   if (schedule.notify?.desktop) return formatScheduleUnsupportedMessage('desktop-notifications');
   if (schedule.notify?.feishu || schedule.notify?.wecomGroup) return unsupportedScheduleMessage('notifications');
 }
@@ -86,6 +105,7 @@ function scheduleUnavailableMessage(schedule: Schedule): string | undefined {
 /** The Node composition of the same scheduler, SQLite storage, runner and invoke handlers as Desktop. */
 export function createHostScheduler(ports: HostSchedulerPorts) {
   let stopping = true;
+  const projects = ports.teammateProjects;
   const importingCompanionAutomation = new AsyncLocalStorage<boolean>();
   const fireProviders = new AsyncLocalStorage<{ views?: Promise<ProviderView[]> }>();
   const listProvidersForFire = () => {
@@ -113,6 +133,44 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     const held = ports.profileHold();
     if (held) throw holdError(held);
   };
+  function assertSupportedSchedule(schedule: Parameters<typeof scheduleUnavailableMessage>[0]) {
+    const message = scheduleUnavailableMessage(schedule);
+    if (message) throwIpcError('INVALID_PARAMS', message);
+  }
+  async function captureTeammateProjectHome(workingDir: string): Promise<TeammateProjectHome | null> {
+    const assertOwner = captureScheduledOwnerGuard();
+    const project = await readOwnTeammateProject(workingDir);
+    assertOwner();
+    if (project?.state !== 'active' || !await readTeammateProjectMode(project.botId)) return null;
+    assertOwner();
+    const assertHome = await projects?.captureHome(project.botId);
+    if (!assertHome) return null;
+    const canDispatch = () => {
+      try {
+        assertOwner();
+        assertHome();
+        return !stopping;
+      } catch {
+        return false;
+      }
+    };
+    return {
+      canDispatch,
+      async confirmDispatch() {
+        if (!canDispatch()) return false;
+        const latest = await readOwnTeammateProject(workingDir);
+        return latest?.state === 'active' && latest.botId === project.botId
+          && await readTeammateProjectMode(project.botId) && canDispatch();
+      },
+    };
+  }
+  function guardTeammateProject(runner: ScheduleRunner): ScheduleRunner {
+    if (!projects) return runner;
+    const guarded = withTeammateHomeGuard(runner, () => [], ownTeammateProjectState, captureTeammateProjectHome);
+    return {
+      fire: (schedule, ctx) => (schedule.source === 'project' ? guarded : runner).fire(schedule, ctx),
+    };
+  }
   const host = createSchedulerHost({
     createStorage(db) {
       const assertOwner = captureScheduledOwnerGuard();
@@ -162,6 +220,17 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           get schedulerQueue() { return ports.schedulerQueue(); },
           notifier,
           projectForNewTask,
+          ...(projects ? {
+            async resolveInheritedModel(schedule: Schedule) {
+              const inherited = await resolveTeammateScheduleModel(schedule, {
+                follows: (dir, id): Promise<boolean> => host.getProjectAutomationLoader().followsTeammateModel(dir, id),
+                isOwnProject: async dir => (await ownTeammateProjectState(dir)) === 'active',
+                primaryModel: dir => ownTeammateProjectPrimaryModel(dir, projects.readModelChain),
+              });
+              if (inherited) assertSupportedSchedule({ ...schedule, ...inherited });
+              return inherited;
+            },
+          } : {}),
           bootstrapSession: (...args) => {
             if (ports.profileHold()) throw new ProfileHeldBeforeSession();
             return ports.bootstrapSession(...args);
@@ -226,11 +295,12 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     canTick: () => !stopping && !ports.profileHold(),
     wrapRunner: runner => {
       const assertOwner = captureScheduledOwnerGuard();
+      const guarded = guardTeammateProject(runner);
       return withQuietRunArchive({
         async fire(schedule, ctx) {
           return fireProviders.run({}, async () => {
             if (ports.profileHold()) return { sessionId: '', deferred: true, deferRetryMs: 60_000, deferReason: 'profile-held' };
-            try { return await runner.fire(schedule, ctx); }
+            try { return await guarded.fire(schedule, ctx); }
             catch (error) {
               if (error instanceof ProfileHeldBeforeSession) {
                 return { sessionId: '', deferred: true, deferRetryMs: 60_000, deferReason: 'profile-held' };
@@ -246,7 +316,8 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         warn: (message, meta) => ports.logger.warn?.(message, meta),
       });
     },
-    canManageAutomaticSchedule: schedule => !scheduleUnavailableMessage(schedule),
+    wrapInterruptedRunner: guardTeammateProject,
+    canManageAutomaticSchedule: schedule => (schedule.source !== 'project' || !!projects) && !scheduleUnavailableMessage(schedule),
     assertScheduleAvailable(schedule) {
       // The shared runner checks availability again after the claim, before
       // bootstrap. A hold at that edge must use the same deferred receipt as a
@@ -256,11 +327,12 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         if (ports.profileHold()) throw new ProfileHeldBeforeSession();
       } else {
         assertActive();
-        if (schedule.source === 'project' && importingCompanionAutomation.getStore() === true) return;
+        if (!projects && schedule.source === 'project' && importingCompanionAutomation.getStore() === true) return;
       }
       // Existing controllers recognize INVALID_PARAMS as a denial before writing.
-      const message = scheduleUnavailableMessage(schedule);
-      if (message) throwIpcError('INVALID_PARAMS', message);
+      if (!projects && schedule.source === 'project')
+        throwIpcError('INVALID_PARAMS', unsupportedScheduleMessage('project automations'));
+      assertSupportedSchedule(schedule);
     },
     captureFireContext() {
       const assertOwner = captureScheduledOwnerGuard();
@@ -273,6 +345,27 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     },
     dialogueWorkspaceRoots: () => dialogueWorkspaceRoots(),
     projectAutomations: 'explicit',
+    ...(projects ? {
+      getTeammateProjectState: ownTeammateProjectState,
+      defaultProjectDesktopNotification: supportsScheduleDesktopNotification,
+      async validateProjectSchedule(schedule, config) {
+        const assertOwner = captureScheduledOwnerGuard();
+        const project = await readOwnTeammateProject(schedule.workingDir);
+        if (!project?.botId || !await readTeammateProjectMode(project.botId))
+          throwIpcError('INVALID_PARAMS', 'Project automation requires a local V2 buddy project');
+        assertOwner();
+        assertActive();
+        assertSupportedSchedule(schedule);
+        const inherited = await resolveTeammateScheduleModel(schedule, {
+          follows: async () => config.followTeammateModel === true,
+          isOwnProject: async () => true,
+          primaryModel: dir => ownTeammateProjectPrimaryModel(dir, projects.readModelChain),
+        });
+        assertOwner();
+        assertActive();
+        if (inherited) assertSupportedSchedule({ ...schedule, ...inherited });
+      },
+    } : {}),
     touchUserSendInDb: ports.touchUserSendInDb,
     onStarted(scheduler) {
       const assertOwner = captureScheduledOwnerGuard();
@@ -306,7 +399,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     return { ok: true, agentDeviceId: null, ...deviceAvailableModelCatalog(views, ports.agents(), agent) };
   };
 
-  const operations = createScheduleOperations({
+  const sharedOperations = createScheduleOperations({
     async withScheduler(operation) {
       const assertOwner = captureScheduledOwnerGuard();
       try {
@@ -345,10 +438,23 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     broadcast: ports.publish,
     warn: message => ports.logger.warn?.(message),
   });
+  const operations = {
+    ...sharedOperations,
+    'maker:schedule:create': async (input: unknown) => {
+      assertPublicScheduleSource(input, false);
+      return sharedOperations['maker:schedule:create'](input);
+    },
+    'maker:schedule:update': async (id: unknown, patch: unknown, expected?: unknown) => {
+      assertPublicScheduleSource(patch, true);
+      return sharedOperations['maker:schedule:update'](id, patch, expected);
+    },
+  };
 
   return {
     operations,
-    supportsProjectAutomation(): boolean { return false; },
+    supportsProjectAutomation(): boolean {
+      return !!projects && !stopping && !ports.profileHold() && host.getSchedulerIfInitialized() !== null;
+    },
     companionAutomationLoader() {
       const loader = host.getProjectAutomationLoader();
       return {

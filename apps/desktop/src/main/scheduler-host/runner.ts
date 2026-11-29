@@ -1396,6 +1396,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
         schedule.targetSessionId && hookCwd
           ? (this.runtime.resolveRecoveredWorkingDir?.(schedule.targetSessionId, hookCwd) ?? hookCwd)
           : hookCwd;
+      if (ctx.confirmDispatch && (!await ctx.confirmDispatch() || ctx.canDispatch?.() === false)) {
+        return this.deferFire(schedule, schedule.targetSessionId ?? '', 'routine-dispatch-invalidated');
+      }
       const hook = await withPreRunHookDiagnosis(await executePreRunHook({
         command: schedule.preRunHook.command,
         timeoutMs: schedule.preRunHook.timeoutMs,
@@ -2986,7 +2989,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
         }
         throwIfFireAborted(ctx.signal, 'agent turn dispatch');
       }
-      if (primaryHostTargetIsRemote(schedule, session) || (ctx.canDispatch && !ctx.canDispatch())) {
+      if ((ctx.confirmDispatch && !await ctx.confirmDispatch())
+        || primaryHostTargetIsRemote(schedule, session) || ctx.canDispatch?.() === false) {
         waiter.stopListening();
         ctx.signal.removeEventListener('abort', onAbort);
         return this.deferFire(schedule, session.id, 'routine-dispatch-invalidated');
@@ -3090,7 +3094,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
             await this.deps.beforeDispatchUserTurn(session.id, signal);
             baselineStarted = true;
           }
-          if (primaryHostTargetIsRemote(schedule, session) || (ctx.canDispatch && !ctx.canDispatch())) {
+          if ((ctx.confirmDispatch && !await ctx.confirmDispatch())
+            || primaryHostTargetIsRemote(schedule, session) || ctx.canDispatch?.() === false) {
             // Throw before Session.send reaches its vendor-dispatch boundary. The
             // deferral error is itself an AcceptedCallbackDispatchCancelled, so the
             // direct Session.send path and any accepted-callback wrapper both cancel
@@ -3731,12 +3736,15 @@ export class MakerScheduleRunner implements ScheduleRunner {
         // (PR #972 review P2)。凭证形态需要切换的场景无法热切；当前路由仍一致时
         // 跳过并留日志，thread/store 已错配时 fail-closed。
         try {
+          if (ctx.confirmDispatch && !await ctx.confirmDispatch()) {
+            throw new RoutineDispatchDeferredError('Teammate project changed before queued route preparation');
+          }
           assertQueuedRoute(live, routingBaseline,
             routingBaseline.resolvedSelection ? getSessionProvider(sessionId) : null, preparingLocalCodexRebuild, !preparingLocalCodexRebuild);
           await this.applyQueuedHeartbeatRouting(schedule, live, routingBaseline, preparedPiRoute);
           assertScheduledBillingAvailable(live, this.runtime.billingWaitMessage);
         } catch (err) {
-          const routeDeferred = err instanceof ScheduledFireDeferredError;
+          const routeDeferred = err instanceof ScheduledFireDeferredError || err instanceof RoutineDispatchDeferredError;
           if (
             routeDeferred ||
             err instanceof QueuedRouteDisabledError ||
@@ -3816,7 +3824,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           blockAcceptedDispatch(live, error.message);
           return;
         }
-        if (ctx.canDispatch && !ctx.canDispatch()) {
+        if ((ctx.confirmDispatch && !await ctx.confirmDispatch()) || ctx.canDispatch?.() === false) {
           const error = new RoutineDispatchDeferredError(
             'Routine revision changed before dispatch',
           );
