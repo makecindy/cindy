@@ -34,6 +34,7 @@ import { mapMembershipToAuthUser, type User as AccountUser } from '../../desktop
 import { resolveSessionDevice, canRegisterHostDevice } from './auth/device-identity.mjs';
 import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.js';
 import { createHostDeviceLink } from './device-link.js';
+import { nodeSshAccessMachine } from './ssh-access.js';
 import { AGENT_NET_UDP_PORT_ENV, parseAgentNetUdpPort } from '../../desktop/src/main/device-link/agentNetStunDiscovery.js';
 import { createHostSessionHandoff } from './agent/session-handoff.js';
 import { createHostService } from './service.mjs';
@@ -118,7 +119,7 @@ import { createHostProviderConfig } from './agent/provider-config.js';
 import { createProviderRouteResolver } from './agent/provider-credentials.mjs';
 import { createHostHistoryReader, dismissHostErrorMessage, readHostHistoryView, readHostSessionActivityMeta, readHostWorkDetails, readMessagesList, readMessagesAroundClientId } from './agent/history.js';
 import { requireString } from '../../desktop/src/main/utils/ipcValidate.js';
-import { runLoginCommand } from './login-cli.mjs';
+import { reportLoginCommandFailure, runLoginCommand } from './login-cli.mjs';
 import { readOrCreateApiToken } from './api-token.mjs';
 import { CindyAuthClient } from '@cindy/auth-client';
 import { hostAuthFetch } from './auth-fetch.mjs';
@@ -228,7 +229,28 @@ function parsePermissionMode(value: unknown): PermissionMode | undefined {
 }
 
 const command = process.argv[2];
-const usage = 'cindy-host [serve|login [--region=cn|global] [--org=<domain-or-id>] [--method=<id>]|open|status [--json]|migration-preflight <profile-directory>|remote [status|enable|disable|revoke <device-id>|agent-net-on|agent-net-off|rejoin]|stop]';
+const remoteUsage = 'remote [status|enable|disable|revoke <device-id>|agent-net-on|agent-net-off|rejoin|ssh-access [status|on|off|default]|ssh-key add <public-key-file> [label]|ssh-key remove <SHA256:fingerprint>]';
+const usage = `cindy-host [serve|login [--region=cn|global] [--org=<domain-or-id>] [--method=<id>]|open|status [--json]|migration-preflight <profile-directory>|${remoteUsage}|stop]`;
+
+/**
+ * `cindy-host remote …` arguments → the control request. `ssh-key add` reads the public key file here (bounded, one line
+ * is validated again by the running Host); private keys are never read: only `.pub` text is accepted.
+ */
+async function parseRemoteCommand(command: string, rest: string[]): Promise<{ action: string; deviceId?: string; extra?: Record<string, string> }> {
+  const fail = () => { throw new Error(`Usage: cindy-host ${remoteUsage}`); };
+  if (['status', 'enable', 'disable', 'revoke', 'agent-net-on', 'agent-net-off', 'rejoin'].includes(command)) return { action: command, deviceId: rest[0] };
+  if (command === 'ssh-access') {
+    const sub = rest[0] ?? 'status';
+    return ['status', 'on', 'off', 'default'].includes(sub) ? { action: `ssh-access-${sub}` } : fail();
+  }
+  if (command === 'ssh-key' && rest[0] === 'add' && rest[1]) {
+    const text = await readFile(rest[1], 'utf8').catch(() => { throw new Error(`Cannot read ${rest[1]}`); });
+    if (text.length > 4096 || /PRIVATE KEY/.test(text)) throw new Error('Pass the public key (.pub) file, a single ssh-ed25519 line');
+    return { action: 'ssh-key-add', extra: { publicKey: text, ...(rest[2] ? { label: rest.slice(2).join(' ') } : {}) } };
+  }
+  if (command === 'ssh-key' && rest[0] === 'remove' && rest[1]) return { action: 'ssh-key-remove', extra: { fingerprint: rest[1] } };
+  return fail();
+}
 
 /** The status command's boundary category: the running Host's, else a lock-free read of the profile. */
 function readStatusSkillProjectionBoundary(processStatus: { running: boolean | null; runtime?: { skillProjectionBoundary?: string } }) {
@@ -315,10 +337,9 @@ if (command === '--help' || command === '-h') {
   }
  } else if (command === 'remote') {
   try {
-    const action = process.argv[3] ?? 'status';
-    if (!['status', 'enable', 'disable', 'revoke', 'agent-net-on', 'agent-net-off', 'rejoin'].includes(action))
-      throw new Error('Usage: cindy-host remote [status|enable|disable|revoke <device-id>|agent-net-on|agent-net-off|rejoin]');
-    const result = await requestHostRemote(resolveHostDataDir(), action, process.argv[4]);
+    const command = process.argv[3] ?? 'status';
+    const { action, deviceId, extra } = await parseRemoteCommand(command, process.argv.slice(4));
+    const result = await requestHostRemote(resolveHostDataDir(), action, deviceId, extra);
     console.log(JSON.stringify(result, null, 2));
     // 「重新加入」 reports its outcome in the result (device-link.ts `rejoin`): say why it did not work, and fail the command.
     // `agent-net-on` rejoins first when this Host was removed: the same hint, but the switch is on either way.
@@ -335,8 +356,7 @@ if (command === '--help' || command === '-h') {
     await proxyWarmup;
     await runLoginCommand(process.argv.slice(3));
   } catch (error) {
-    console.error(`cindy-host login failed: ${error instanceof Error ? error.message : String(error)}`);
-    process.exitCode = 1;
+    process.exitCode = reportLoginCommandFailure(error);
   }
 } else if (command !== undefined && command !== 'serve') {
   console.error(
@@ -911,11 +931,12 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     onKeyChanged: () => agentGraph?.gatewayRestart.schedule(),
   });
   await modelAccess.start();
-  pluginManager = createHostGhostManager({ userDataDir: dataDir, ownerId,
-    onUninstallSourceState: async fromPart => {
+  const ownerPluginManager: ReturnType<typeof createHostGhostManager> = createHostGhostManager({ userDataDir: dataDir, ownerId, log: hostLog,
+    onUninstallSourceState: async (fromPart, context) => {
       const current = plugins;
-      if (!current || activeOwnerScopeKey() !== pluginOwner) throw new Error('Plugin account cleanup is unavailable');
-      await current.cleanupUninstalledSource(fromPart);
+      if (current?.manager !== ownerPluginManager || activeOwnerScopeKey() !== pluginOwner)
+        throw new Error('Plugin account cleanup is unavailable');
+      await current.cleanupUninstalledSource(fromPart, context);
     },
     onChanged: ghosts => {
       if (activeOwnerScopeKey() !== pluginOwner || isAppSessionBoundaryPending()) return;
@@ -925,6 +946,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         .catch(error => console.warn('[host] plugin reconciliation failed:', error.message));
     },
   });
+  pluginManager = ownerPluginManager;
   const toolOwnerCurrent = () => activeOwnerScopeKey() === pluginOwner && !isAppSessionBoundaryPending();
   const i18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
   const confirmations = createHostConfirmations({ current: toolOwnerCurrent });
@@ -1007,8 +1029,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   pluginGateway = createHostPluginGateway({ runtime: plugins, profileDir: dataDir, ownerId,
     version: layout.version, credentials, fileConfirmation,
     getSession: id => agentGraph?.maker.getSession(id),
-    // Under the task's send lock, as the desktop's plugin page restore (register.ts).
-    restoreSession: lockSessionRoute((id: string, check: () => Promise<void>) => inputQueue.restoreSession(id, check)),
+    // The input queue acquires the task's send lock after entering its command chain.
+    restoreSession: (id, check) => inputQueue.restoreSession(id, check),
     requestHostPermission: async (id, instance, request, signal) => {
       const session = agentGraph?.maker.getSession(id);
       if (!session || session.instanceId !== instance) return null;
@@ -1247,13 +1269,18 @@ const hostProviderGroups = createProviderGroupStore({
 const hostProviderBindings = createProviderGroupBindings(hostProviderGroups);
 // The send path and the Device Link create entry refuse provider group tasks with this one check.
 const assertProviderExecutionSupported = createHostProviderExecutionCheck({ hostProviderBindings, hostProviderGroups });
-const readSessionForRun = async (sessionId: string, { forHandoff = false } = {}) => {
+const readSessionForRun = async (sessionId: string, { forHandoff = false, forUserInput = false } = {}) => {
   const db = getDbClient();
   const rows = await db.drizzle.select().from(sessionTable)
     .where(eq(sessionTable.id, sessionId)).limit(1);
   const row = rows[0];
   if (forHandoff && (!row || row.status !== 'active' || row.hiddenAt != null || row.source === 'bot')) return null;
-  if (!row || row.status !== 'active') throw new Error('session is not active');
+  if (forUserInput && (!row || row.status === 'deleted' || (row.status === 'archived' && row.hiddenAt != null))) {
+    throwIpcError('NOT_FOUND', `Session ${sessionId} not found`);
+  }
+  if (!row || (row.status !== 'active' && !(forUserInput && row.status === 'archived'))) {
+    throw new Error('session is not active');
+  }
   const [botLink] = await db.drizzle.select({ botId: botSessionLinks.botId })
     .from(botSessionLinks).where(eq(botSessionLinks.sessionId, sessionId)).limit(1);
   if (forHandoff && botLink) return null;
@@ -1365,6 +1392,7 @@ const hostAutoTitle = createHostAutoTitle({
 const hostModelGroups = createHostModelGroups({
   listProviderViews: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
   listLocalAgents: () => agentGraph?.agents ?? [],
+  runningSessions: () => agentGraph?.maker.listActiveSessions().filter(session => session.isTurnRunning()) ?? [],
   readPricing: async () => ({
     gateway: await usagePricing.getGatewayModelPricing().catch(() => null),
     reference: usagePricing.readReferenceModelPricing(),
@@ -1465,7 +1493,7 @@ const hostHistoryReader = createHostHistoryReader({
 // as the desktop's maker:send and INPUT_ENQUEUE (agent/user-input.ts).
 const enqueueUserInput = createUserInputEnqueue({
   getOwner: getCurrentDbClientSnapshot,
-  enqueue: (sessionId: string, input: unknown) => inputQueue.enqueue(sessionId, input),
+  enqueue: (sessionId: string, input: unknown, options: unknown) => inputQueue.enqueue(sessionId, input, undefined, options),
 });
 
 // A task's model and engine changes, with the desktop's steps (runtime-selection.ts): the shared
@@ -1735,7 +1763,11 @@ const serverDeps = {
       // As the desktop's logout (authManager.ts): stop and tear down locally first, then sign out the stored
       // session; the server revoke is best effort (auth/logout.mjs), a failed revoke does not fail the logout.
       const { result, errors } = await runOwnerBoundary(ownerBoundary, {
-        beforeDispose: () => authRefreshFlight,
+        beforeDispose: async () => {
+          // Signing out: this profile's SSH keys leave the authorized keys file (ssh-access.ts); never fails the logout.
+          await deviceLink?.sshAccessSignedOut().catch(() => undefined);
+          return authRefreshFlight;
+        },
         dispose: disposeOwnerRuntime,
         afterDispose: async () => {
           const realm = (account.realm ?? resolveHostRegion()) as 'cn' | 'global';
@@ -2296,7 +2328,7 @@ let startup: Promise<void> = Promise.resolve();
 
 const service = createHostService(serverDeps);
 const server = createHostServer({ ...serverDeps, service, platformClient: () => platformClient,
-  remoteControl: async (action: string, body: { deviceId?: string }) => {
+  remoteControl: async (action: string, body: { deviceId?: string; publicKey?: unknown; label?: unknown; fingerprint?: unknown }) => {
     if (!deviceLink) throw new Error('Sign in and start the Host runtime first');
     if (action === 'status') return deviceLink.state();
     if (action === 'enable' || action === 'disable') return deviceLink.setEnabled(action === 'enable');
@@ -2305,9 +2337,21 @@ const server = createHostServer({ ...serverDeps, service, platformClient: () => 
     if (action === 'agent-net-on' || action === 'agent-net-off') return deviceLink.setAgentNetEnabled(action === 'agent-net-on');
     // 「重新加入」 after this Host was removed from the account (device-link.ts `rejoin`).
     if (action === 'rejoin') return deviceLink.rejoin();
+    // 「允许我的其他设备 SSH 到这台电脑」 (ssh-access.ts): status, on, off, default, add or remove a manual key.
+    if (action.startsWith('ssh-access-') || action.startsWith('ssh-key-')) return deviceLink.sshAccess(action, body);
     throw new Error('Unknown remote control command');
   },
 });
+
+/** The account's device ids in the official Device Link device list; null when they cannot be read now. */
+async function readDeviceLinkDeviceIds(realm: 'cn' | 'global' = account.realm === 'cn' ? 'cn' : 'global'): Promise<string[] | null> {
+  const baseUrl = readAuthEndpoints(realm).deviceLinkApiBaseUrl;
+  if (!baseUrl || !account.authenticated) return null;
+  const listed = await serverApi<{ devices?: Array<{ deviceId?: unknown }> }>('/api/device-link/devices', {
+    baseUrl, timeoutMs: 10_000, cache: 'no-store', redactErrorDetails: true });
+  return Array.isArray(listed?.devices)
+    ? listed.devices.map(device => device?.deviceId).filter((id): id is string => typeof id === 'string') : null;
+}
 
 /**
  * Agent-Net for this Host (docs/agent-net-session-plan.md 阶段 5), wired like the Desktop: the account token only enrolls
@@ -2341,14 +2385,7 @@ function hostAgentNetPorts(): Parameters<typeof createHostDeviceLink>[0]['agentN
     coreModule: () => (core ??= readFile(layout.agentNetCore).then(bytes => WebAssembly.compile(bytes))
       .catch((error) => { core = null; throw error; })),
     // Devices removed from the account in Device Link are refused on Agent-Net until they sign in again (packages/agent-net/src/membership.ts).
-    deviceLinkDeviceIds: async () => {
-      const baseUrl = readAuthEndpoints(realm).deviceLinkApiBaseUrl;
-      if (!baseUrl || !account.authenticated) return null;
-      const listed = await serverApi<{ devices?: Array<{ deviceId?: unknown }> }>('/api/device-link/devices', {
-        baseUrl, timeoutMs: 10_000, cache: 'no-store', redactErrorDetails: true });
-      return Array.isArray(listed?.devices)
-        ? listed.devices.map(device => device?.deviceId).filter((id): id is string => typeof id === 'string') : null;
-    },
+    deviceLinkDeviceIds: () => readDeviceLinkDeviceIds(realm),
     // 名册缓存（公开证书）：官方 Agent-Net 服务出故障时重启也能起来，和 Desktop 一样（agentNetDirectoryCache.ts）。按服务与账号各一份。
     directoryCacheFile: () => {
       const subject = accountUser?.id;
@@ -2432,6 +2469,9 @@ function startDeviceLink(): void {
     refreshToken: async () => { await refreshAuthSession(); },
     canRegister: () => remoteIdentityReady && account.authenticated && !authClosed,
     agentNet: hostAgentNetPorts(),
+    // SSH access (ssh-access.ts): the same device list as Agent-Net's membership, read on the same schedule.
+    deviceDirectory: () => readDeviceLinkDeviceIds(),
+    sshAccessMachine: nodeSshAccessMachine(),
     // 「重新加入」 (`cindy-host remote rejoin`): the same official Device Link service and account token as the device list.
     officialDeviceLinkFetch: (route, opts) => serverApi(route, { ...opts, baseUrl: endpoint, cache: 'no-store', redactErrorDetails: true }),
     invoke: service, subscribe: eventHub.subscribe,
@@ -2459,10 +2499,10 @@ function startDeviceLink(): void {
     },
     preparePiSkillRuntime: (id, workingDir, route) => {
       const assertPreparationCurrent = inputQueue.capturePiSkillPreparation(id);
-      return withSendToSessionLock(id, () => inputQueue.preparePiSkillRuntime(id, workingDir, {
+      return inputQueue.preparePiSkillRuntime(id, workingDir, {
         assertPreparationCurrent,
         ...(route ? { applyPendingOwnerSelection: true, expectedPiModel: route.model, nextInputChars: route.nextInputChars } : {}),
-      }));
+      });
     },
     // The Device Link create entry, with the runtime start admission (agent/create-runtime-session.ts).
     // Coexistence plan A: a new task's runtime and a plugin page's calls are refused while held (device-link.ts).
