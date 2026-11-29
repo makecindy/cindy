@@ -1722,6 +1722,77 @@ describe('Provider shared-task relay compatibility', () => {
     await transition('stopped');
     expect(context.sharedTaskAvailable).toBeUndefined();
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：通过真实 DeviceLinkProvider 驱动 onPresenceChanged / onPeerPathChanged，
+  //   断言 getDevicePresenceEpoch(deviceId) 仅在目标设备自身发生可用性切换、版本变更或同状态重连 hello 时推进。
+  // - Bug／规则依据：2026-11-29 手机新建页订阅全局 presenceVersion 导致他机 presence、本机 busy 翻转或
+  //   5G 直连/中继切换反复触发 worktree 重探与分支胶囊跳动。
+  // - 现有覆盖缺口：既有 Provider 测试只断言全局 presenceVersion 递增，未验证按目标设备隔离的代次稳定性。
+  // - 最小失败输入：目标机在线后，另一台设备发 presence、目标机翻转 busy、或触发 direct/relay 切路径。
+  // - tier：unit（jsdom + 假传输层，真实 DeviceLinkProvider）。
+  it('advances getDevicePresenceEpoch only for the target device availability or reconnect transitions', async () => {
+    const client = transport.clients[0];
+    const snap = (
+      deviceId: string,
+      over: Partial<PresenceSnapshot> = {},
+    ): PresenceSnapshot => ({
+      deviceId,
+      deviceName: deviceId,
+      platform: 'darwin',
+      appVersion: '0.1.150',
+      online: true,
+      remoteControlEnabled: true,
+      busy: false,
+      lastSeenAt: 1,
+      ...over,
+    });
+
+    await act(async () => {
+      client.presenceChanged(snap('mbp-16'));
+    });
+    const baseline = context.getDevicePresenceEpoch!('mbp-16');
+    expect(baseline).toBeGreaterThan(0);
+
+    // Unrelated device presence, target busy flip, rename, and live peer path switches must not bump target epoch.
+    const globalBefore = context.presenceVersion;
+    await act(async () => {
+      client.presenceChanged(snap('mac-studio', { busy: true }));
+      client.presenceChanged(snap('mac-studio', { online: false, remoteControlEnabled: false }));
+      client.presenceChanged(snap('mbp-16', { busy: true }));
+      client.presenceChanged(snap('mbp-16', { busy: false }));
+      client.presenceChanged(snap('mbp-16', { deviceName: 'MBP 16 Renamed' }));
+      client.peerPath({ deviceId: 'mbp-16', path: 'direct' });
+      client.peerPath({ deviceId: 'mbp-16', path: 'relay' });
+    });
+    expect(context.presenceVersion).toBeGreaterThan(globalBefore);
+    expect(context.getDevicePresenceEpoch!('mbp-16')).toBe(baseline);
+
+    // Target device offline -> online recovery must advance target epoch.
+    await act(async () => {
+      client.presenceChanged(snap('mbp-16', { online: false, remoteControlEnabled: false }));
+    });
+    const afterOffline = context.getDevicePresenceEpoch!('mbp-16');
+    expect(afterOffline).toBeGreaterThan(baseline);
+
+    await act(async () => {
+      client.presenceChanged(snap('mbp-16', { online: true, remoteControlEnabled: true }));
+    });
+    const afterRecovery = context.getDevicePresenceEpoch!('mbp-16');
+    expect(afterRecovery).toBeGreaterThan(afterOffline);
+
+    // Target fast-restart hello (same busy/name/version) and version upgrade also advance target epoch.
+    await act(async () => {
+      client.presenceChanged(snap('mbp-16', { online: true, remoteControlEnabled: true }));
+    });
+    const afterFastRestart = context.getDevicePresenceEpoch!('mbp-16');
+    expect(afterFastRestart).toBeGreaterThan(afterRecovery);
+
+    await act(async () => {
+      client.presenceChanged(snap('mbp-16', { appVersion: '0.1.151' }));
+    });
+    expect(context.getDevicePresenceEpoch!('mbp-16')).toBeGreaterThan(afterFastRestart);
+  });
 });
 
 describe('Provider network recovery priority', () => {

@@ -17,6 +17,7 @@ import {
   resetPresenceAvailabilityEpochs,
   resetPresenceAvailabilityForConnection,
   schedulePresenceWipeTimer,
+  shouldAdvanceDeviceAvailabilityEpoch,
   updatePresenceAvailability,
 } from '@/device-link/presenceRecovery';
 
@@ -578,5 +579,122 @@ describe('presence availability epochs', () => {
 
     expect(capturePresenceAvailabilityEpoch(epochs, 'dev-1')).toBe(0);
     expect(epochs.next).toBe(0);
+  });
+});
+
+// 测试价值
+// - 生产入口与可观察结果：shouldAdvanceDeviceAvailabilityEpoch 决定 DeviceLinkContext.getDevicePresenceEpoch 是否推进，
+//   从而控制新建任务页是否触发 worktree 重探与分支偏好缓存清空。
+// - Bug／规则依据：2026-11-29 手机新建页分支来回跳动（在线电脑 busy 翻转、改名、初始名册确认等非重连 presence 反复清空分支）。
+// - 现有覆盖缺口：既有 presenceRecovery 用例仅测 availability 布尔值与全局 epochs，未区分在线态属性抖动与真实恢复/快重启。
+// - 最小失败输入：已在线设备收到仅 busy 翻转的 ws presence 或初始 roster 在线确认。
+// - tier：unit（纯函数表驱动，零 I/O）。
+describe('shouldAdvanceDeviceAvailabilityEpoch', () => {
+  const baseMeta = { busy: false, appVersion: '0.1.150', deviceName: 'MBP 16' };
+
+  it.each([
+    {
+      label: 'initial roster confirming already-online peer does not re-probe',
+      input: {
+        previousAvailable: undefined,
+        nextAvailable: true,
+        recovered: false,
+        source: 'roster' as const,
+        previousMeta: undefined,
+        nextMeta: baseMeta,
+      },
+      expected: false,
+    },
+    {
+      label: 'cross-connection pending recovery confirmed via roster advances epoch',
+      input: {
+        previousAvailable: undefined,
+        nextAvailable: true,
+        recovered: true,
+        source: 'roster' as const,
+        previousMeta: undefined,
+        nextMeta: baseMeta,
+      },
+      expected: true,
+    },
+    {
+      label: 'ws online snapshot before roster advances epoch',
+      input: {
+        previousAvailable: undefined,
+        nextAvailable: true,
+        source: 'ws' as const,
+        previousMeta: undefined,
+        nextMeta: baseMeta,
+      },
+      expected: true,
+    },
+    {
+      label: 'online to offline transition advances epoch',
+      input: {
+        previousAvailable: true,
+        nextAvailable: false,
+        source: 'ws' as const,
+        previousMeta: baseMeta,
+        nextMeta: baseMeta,
+      },
+      expected: true,
+    },
+    {
+      label: 'offline to online recovery advances epoch (ws or roster)',
+      input: {
+        previousAvailable: false,
+        nextAvailable: true,
+        source: 'roster' as const,
+        previousMeta: undefined,
+        nextMeta: baseMeta,
+      },
+      expected: true,
+    },
+    {
+      label: 'busy-only flip on continuously online peer does not advance epoch',
+      input: {
+        previousAvailable: true,
+        nextAvailable: true,
+        source: 'ws' as const,
+        previousMeta: baseMeta,
+        nextMeta: { ...baseMeta, busy: true },
+      },
+      expected: false,
+    },
+    {
+      label: 'rename-only event on continuously online peer does not advance epoch',
+      input: {
+        previousAvailable: true,
+        nextAvailable: true,
+        source: 'ws' as const,
+        previousMeta: baseMeta,
+        nextMeta: { ...baseMeta, deviceName: 'MBP 16 Renamed' },
+      },
+      expected: false,
+    },
+    {
+      label: 'appVersion upgrade while online advances epoch',
+      input: {
+        previousAvailable: true,
+        nextAvailable: true,
+        source: 'ws' as const,
+        previousMeta: baseMeta,
+        nextMeta: { ...baseMeta, appVersion: '0.1.151' },
+      },
+      expected: true,
+    },
+    {
+      label: 'identical online ws hello (fast restart socket replacement) advances epoch',
+      input: {
+        previousAvailable: true,
+        nextAvailable: true,
+        source: 'ws' as const,
+        previousMeta: baseMeta,
+        nextMeta: baseMeta,
+      },
+      expected: true,
+    },
+  ])('$label', ({ input, expected }) => {
+    expect(shouldAdvanceDeviceAvailabilityEpoch(input)).toBe(expected);
   });
 });

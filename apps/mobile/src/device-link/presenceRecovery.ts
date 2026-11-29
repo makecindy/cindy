@@ -345,3 +345,41 @@ export function updatePresenceAvailability(
     recovered: available && (wasAvailable === false || recoveredAcrossConnection),
   };
 }
+
+export interface DevicePresenceMetadata {
+  busy: boolean;
+  appVersion: string;
+  deviceName: string;
+}
+
+/**
+ * 判断一条 presence 快照是否代表该设备发生了值得重探远端工作区/偏好的可用性变化或重连。
+ *
+ * 与桌面端 useDeviceLinkReconnectEpoch 保持同一口径：
+ * - 设备上下线、远控开关切换、版本升级或在线态下无属性变化的重复 hello（快重启顶替旧连接）
+ *   都需要推进逐设备代次；
+ * - 初始 REST 名册确认设备本来就在线，或在线设备仅翻转 busy / 改名，不应触发整套工作区重探与缓存清空。
+ */
+export function shouldAdvanceDeviceAvailabilityEpoch(input: {
+  previousAvailable: boolean | undefined;
+  nextAvailable: boolean;
+  recovered?: boolean;
+  source: 'ws' | 'roster' | 'synthetic';
+  previousMeta: DevicePresenceMetadata | undefined;
+  nextMeta: DevicePresenceMetadata;
+}): boolean {
+  if (input.recovered) return true;
+  if (input.previousAvailable !== input.nextAvailable) {
+    if (input.previousAvailable === undefined && input.nextAvailable && input.source === 'roster') {
+      return false;
+    }
+    return true;
+  }
+  if (!input.nextAvailable || input.source !== 'ws') return false;
+  if (!input.previousMeta) return true;
+  if (input.previousMeta.appVersion !== input.nextMeta.appVersion) return true;
+  const busyChanged = input.previousMeta.busy !== input.nextMeta.busy;
+  const nameChanged = input.previousMeta.deviceName !== input.nextMeta.deviceName;
+  if (busyChanged !== nameChanged) return false;
+  return true;
+}
