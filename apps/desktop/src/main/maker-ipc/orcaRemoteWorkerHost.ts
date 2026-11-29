@@ -221,7 +221,8 @@ export function createOrcaRemoteWorkerHost(deps: OrcaRemoteWorkerHostDeps) {
               agentKind: existing.agentKind,
               effort: existing.effort,
               fastMode: existing.fastMode,
-              ...(request.modelGroup || request.agentDeviceId !== undefined ? { agentDeviceId: existing.agentDeviceId ?? null, providerId: existing.providerId ?? null } : {}),
+              ...(request.modelGroup || request.agentDeviceId !== undefined || existing.agentKind === 'acp'
+                ? { agentDeviceId: existing.agentDeviceId ?? null, providerId: existing.providerId ?? null } : {}),
             };
           }
           fail('ALREADY_EXISTS', 'a different task already uses this id');
