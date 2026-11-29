@@ -1,6 +1,4 @@
 import {
-  ArrowDown,
-  ArrowUp,
   ChartNoAxesColumn,
   ChevronRight,
   CircleMinus,
@@ -67,7 +65,9 @@ import {
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 import { isClassicalLocale, modernLocaleOf } from '../../../shared/locale';
 import { providersSettings } from './ProvidersSection.settings-search';
-import { RouteStrategyNote } from './RouteStrategyNote';
+import { useAccountsRoute } from '@/features/model-groups/modelGroupsClient';
+import { RouteStrategyControl } from './RouteStrategyControl';
+import { SortableSettingsRows } from './SortableSettingsRows';
 import { useSettingDefinition } from './useSettingDefinition';
 import { codexResetScope } from '../../../shared/subscriptionAccounts';
 import { useCodexRateLimits } from '@/hooks/useCodexRateLimits';
@@ -275,6 +275,8 @@ export function SubscriptionAccountsSection({
     }
   }, [providerId, cache, plugin]);
   const retryNotice = useRef<string | null>(null);
+  // An account sent to the browser to verify: coming back to Cindy checks it again right away.
+  const verifying = useRef<string | null>(null);
   const retry = (target: true | string) => {
     if (retryNotice.current) toast.dismiss(retryNotice.current);
     return refresh(target, key => { retryNotice.current = toast.error(t(key)); });
@@ -287,11 +289,13 @@ export function SubscriptionAccountsSection({
         : event.providerId === kind) void refresh();
     });
     const focus = () => {
-      void refresh();
+      const verified = verifying.current;
+      verifying.current = null;
+      void refresh(verified ?? undefined);
     };
     window.addEventListener('focus', focus);
     // Account usage refreshes behind a short host cache; keep windows and reset times current.
-    const timer = window.setInterval(focus, 60_000);
+    const timer = window.setInterval(() => { void refresh(); }, 60_000);
     return () => {
       ++epoch.current;
       retrying.current = undefined;
@@ -377,19 +381,15 @@ export function SubscriptionAccountsSection({
     </Button>
   );
   const accounts = view && !isUnusedDefaultSlot(view.accounts) ? view.accounts : [];
-  const mixed = accounts.some(account => account.apiKey);
-  const moveInOrder = (index: number, offset: number) => {
-    const ids = accounts.map(account => account.id);
-    const next = index + offset;
-    if (next < 0 || next >= ids.length) return;
-    [ids[index], ids[next]] = [ids[next], ids[index]];
-    void run({ action: 'reorder', providerId, accountIds: ids });
-  };
+  const accountName = (account: (typeof accounts)[number], index: number) =>
+    account.identity || t('providerGroup.member.accountFallback', { index: index + 1 });
   // Strategy and weights only choose between accounts; a single account has nothing to balance.
   const balancing = accounts.length > 1;
-  // 账号区默认收成一行（2026-11-24 用户裁决：用量不占大块篇幅，模型列表才是这页的主体）：每个账号的余量写在这一行，
-  // 点开才是账号列表、额度窗口、额度重置与分配设置，功能一样不少。有账号要登录、读取失败、正在登录或还没有账号时
-  // 自动展开，不把需要处理的事藏起来；用户自己点过之后按用户的。
+  const accountsRoute = useAccountsRoute(balancing ? providerId : null);
+  // 只有一个账号时账号区默认收成一行（2026-11-24 用户裁决：用量不占大块篇幅，模型列表才是这页的主体）：余量写在这一行，
+  // 点开才是账号列表、额度窗口、额度重置与分配设置，功能一样不少。有两个以上账号时默认展开（2026-11-28 用户裁决：几个账号
+  // 各自的状态、先后都要一眼看到，先后也在这里直接拖）。有账号要登录、读取失败、正在登录或还没有账号时也自动展开，
+  // 不把需要处理的事藏起来；用户自己点过之后按用户的。
   const [openChoice, setOpenChoice] = useState<boolean | null>(null);
   // 只看读到的结果：读取中、正在登录、后台刷新偶尔失败都不算(否则先展开再自己收起，页面跳一下，2026-11-26 排查)。
   // 第一次就没读到才算要处理。
@@ -398,7 +398,7 @@ export function SubscriptionAccountsSection({
   // 自动展开过就留着：登录完成后不在用户眼前自己收起，由用户来收。
   const [autoOpened, setAutoOpened] = useState(false);
   if (needsAttention && !autoOpened) setAutoOpened(true);
-  const expanded = openChoice ?? autoOpened;
+  const expanded = openChoice ?? (autoOpened || accounts.length > 1);
   const summaryNow = Date.now();
   const summary = accounts.map((account, index) => {
     const card = plugin ? null : buildSubscriptionAccountUsageCard(account.usage, t, summaryNow, locale);
@@ -513,21 +513,30 @@ export function SubscriptionAccountsSection({
       )}
       {view && accounts.length > 0 && (
         <>
-          {/* 几个账号就是一条自动路由：选法只在「智能路由」里改，这里说明现状并给出入口。 */}
-          {balancing && <RouteStrategyNote strategy={view.strategy} providerId={providerId} />}
+          {/* 几个账号之间怎么分就在这里设置(2026-11-28 用户裁决)，旁边留一个去智能路由看整张图的入口。 */}
+          {balancing && <RouteStrategyControl strategy={view.strategy} providerId={providerId} disabled={busy} routedBy={accountsRoute?.name}
+            onChange={(strategy) => void run({ action: 'configure', providerId, strategy })} />}
           {/* One grid for every account: each usage card joins it as a subgrid, so the bars of all
               accounts start and end at the same columns. */}
           <QuotaWindowSubgridContext.Provider value={true}>
-            <div
-              className={cn(
+            {/* 账号的先后在这里直接拖(2026-11-28 用户裁决：排序放在供应商页；两个以上账号才有手柄)：每行最左边一个手柄，
+                键盘聚焦手柄后按上、下方向键挪一格。先后就是「按顺序」时先用谁，也是「自动」里一样急、一样闲时的先后。 */}
+            <SortableSettingsRows
+              items={accounts}
+              getId={(account) => account.id}
+              nameOf={accountName}
+              onReorder={(accountIds) => run({ action: 'reorder', providerId, accountIds })}
+              // 账号按账号进了合并路由时，谁先谁后在路由里排：这里不给手柄(拖了对经路由开的任务没用)。
+              canMove={accountsRoute ? () => false : undefined}
+              busy={busy}
+              listClassName={cn(
                 'mt-4 grid gap-x-4 divide-y divide-[var(--border-default)] border-t border-[var(--border-default)]',
                 QUOTA_WINDOW_COLUMNS,
               )}
-            >
-              {accounts.map((account, index) => {
-                const name =
-                  account.identity ||
-                  t('providerGroup.member.accountFallback', { index: index + 1 });
+              // 包裹层接着外层的四列往下传：每个账号的额度条仍在同一组列上对齐。
+              rowClassName="provider-account-sortable-row col-span-full grid grid-cols-subgrid [&>*]:col-span-full"
+              renderRow={(account, index, handle) => {
+                const name = accountName(account, index);
                 const plan = account.apiKey ? t('settings.providers.custom.fields.apiKey') : plugin ? account.plan :
                   kind === 'openai'
                     ? formatCodexPlanLabel(account.planType ?? account.plan)
@@ -546,8 +555,12 @@ export function SubscriptionAccountsSection({
                   );
                 // As in provider groups, a usable account reports its load; other states add it.
                 const running = t('providerGroup.member.runningCount', { count: account.running });
-                const state = account.authIssue === 'claude-account-mismatch' || account.authIssue === 'account-mismatch'
+                const state = account.authIssue === 'account-mismatch' && account.signedInIdentity
+                  ? t('subscriptionAccounts.loginSignedInAs', { identity: account.signedInIdentity })
+                  : account.authIssue === 'claude-account-mismatch' || account.authIssue === 'account-mismatch'
                   ? t('subscriptionAccounts.loginIdentityMismatchStatus')
+                  : account.authIssue === 'verification-required'
+                  ? t('subscriptionAccounts.verificationRequiredStatus')
                   : account.authIssue === 'claude-token-account-mismatch'
                   ? t('subscriptionAccounts.longLivedToken.mismatchStatus')
                   : account.paused
@@ -639,7 +652,6 @@ export function SubscriptionAccountsSection({
                   ) : resetNode;
                 return (
                   <div
-                    key={account.id}
                     data-testid="subscription-account"
                     // The usage card ends with its own bottom space.
                     className={cn(
@@ -654,6 +666,7 @@ export function SubscriptionAccountsSection({
                           account.paused && 'opacity-60',
                         )}
                       >
+                        {handle && <span className="-mr-2 flex shrink-0">{handle}</span>}
                         <span
                           aria-hidden="true"
                           className="flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--surface-chip)] text-[var(--text-secondary)]"
@@ -708,7 +721,24 @@ export function SubscriptionAccountsSection({
                                 {t('subscriptionAccounts.loginAgain')}
                               </Button>
                             )}
-                            {account.status === 'unavailable' && !account.apiKey && (
+                            {account.authIssue === 'verification-required' && account.verificationUrl && (
+                              <Tip text={t('subscriptionAccounts.verifyAccountDetail')}>
+                                <Button
+                                  data-settings-search-action="Verify this subscription account in the browser"
+                                  variant="secondary"
+                                  tone="quiet"
+                                  size="sm"
+                                  aria-label={t('subscriptionAccounts.verifyAccountAria', { name })}
+                                  onClick={() => {
+                                    verifying.current = account.id;
+                                    void window.electronAPI.openExternal(account.verificationUrl!);
+                                  }}
+                                >
+                                  {t('subscriptionAccounts.verifyAccount')}
+                                </Button>
+                              </Tip>
+                            )}
+                            {account.status === 'unavailable' && !account.apiKey && account.authIssue !== 'verification-required' && (
                               <Button data-settings-search-action="Retry reading this unavailable subscription account" variant="secondary" tone="quiet" size="sm"
                                 loading={refreshing && retrying.current === account.id} disabled={refreshing || busy} onClick={() => void retry(account.id)}>
                                 {t('commonUi.retry')}
@@ -718,12 +748,6 @@ export function SubscriptionAccountsSection({
                         </div>
                       </div>
                       {!identityOnly && <div className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2">
-                        {mixed && view.strategy === 'order' && <div className="flex items-center gap-1">
-                          <Button {...accountSetting.controlProps} variant="secondary" tone="quiet" compact size="sm" aria-label={t('modelGroups.settings.moveUp')}
-                            disabled={busy || index === 0} onClick={() => moveInOrder(index, -1)}><ArrowUp size={14} /></Button>
-                          <Button {...accountSetting.controlProps} variant="secondary" tone="quiet" compact size="sm" aria-label={t('modelGroups.settings.moveDown')}
-                            disabled={busy || index === accounts.length - 1} onClick={() => moveInOrder(index, 1)}><ArrowDown size={14} /></Button>
-                        </div>}
                         <Select
                           {...accountSetting.controlProps}
                           label={t('providerGroup.member.limitAria', { name })}
@@ -901,8 +925,8 @@ export function SubscriptionAccountsSection({
                     )}
                   </div>
                 );
-              })}
-            </div>
+              }}
+            />
           </QuotaWindowSubgridContext.Provider>
         </>
       )}

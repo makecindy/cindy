@@ -203,6 +203,32 @@ it('continues to use the subscription placement command for same-kind providers'
 });
 
 describe('SubscriptionAccountsSection usage', () => {
+  // 2026-11-28 用户裁决(unit)：一个供应商里有几个订阅号时账号区默认展开，账号的先后就在这里直接调(每行一个拖动手柄，
+  // 键盘聚焦后按方向键挪一格)；只有一个账号时仍按 2026-11-24 的裁决默认收成一行。
+  // 覆盖缺口：此前没有用例看默认是展开还是收起，账号行也没有调先后的入口。
+  // 失效后果：两个账号仍收成一行、要多点一下才看得到各自的状态；或排了先后却没发出重排命令。最小输入：两个账号的账号池、一个账号的账号池。
+  it('opens the accounts by default when there are several, and reorders them from their rows', async () => {
+    const command = vi.mocked(window.electronAPI.subscriptionAccounts.command);
+    render(<SubscriptionAccountsSection providerId="anthropic" />);
+    await screen.findAllByTestId('subscription-account');
+    expect(screen.queryByTestId('subscription-accounts-summary')).toBeNull();
+    expect(screen.getByTestId('subscription-accounts-body').className).not.toContain('hidden');
+    const handles = screen.getAllByRole('button', { name: 'settings.providers.order.handle' });
+    expect(handles).toHaveLength(2);
+    fireEvent.keyDown(handles[0]!, { key: 'ArrowDown' });
+    await waitFor(() => expect(command).toHaveBeenCalledWith({
+      action: 'reorder', providerId: 'anthropic', accountIds: ['cindy-owner-second', 'default'],
+    }));
+  });
+
+  it('keeps a single account folded into one line, with nothing to reorder', async () => {
+    vi.mocked(window.electronAPI.subscriptionAccounts.command).mockResolvedValue({ ...view, accounts: [view.accounts[0]!] });
+    render(<SubscriptionAccountsSection providerId="anthropic" />);
+    expect(await screen.findByTestId('subscription-accounts-summary')).toBeTruthy();
+    expect(screen.getByTestId('subscription-accounts-body').className).toContain('hidden');
+    expect(screen.queryByRole('button', { name: 'settings.providers.order.handle' })).toBeNull();
+  });
+
   // Unit: the CLI-origin row hid Remove even though it must be an ordinary pool member.
   it('allows removing the first CLI-origin account through the same menu and command', async () => {
     render(<SubscriptionAccountsSection providerId="anthropic" />);
@@ -534,8 +560,9 @@ describe('SubscriptionAccountsSection usage', () => {
     render(<SubscriptionAccountsSection providerId="anthropic" />);
     expect(await screen.findAllByTestId('subscription-account')).toHaveLength(accounts.length);
   });
-  // 2026-11-24：几个账号是一条自动路由，选法只在「智能路由」里改；账号区只说明现状。
-  it('states the strategy only when there are accounts to choose between, without a second control', async () => {
+  // 2026-11-28 用户裁决(取代 11-24 的「选法只在智能路由里改，账号区只说明现状」)：几个账号怎么分就在账号区里设置；
+  // 只有一个账号时没有可分的，不出现这个控件。
+  it('offers the strategy only when there are accounts to choose between, and saves a change from here', async () => {
     vi.mocked(window.electronAPI.subscriptionAccounts.command).mockResolvedValue({
       ...view,
       strategy: 'weighted',
@@ -543,14 +570,22 @@ describe('SubscriptionAccountsSection usage', () => {
     });
     const { unmount } = render(<SubscriptionAccountsSection providerId="anthropic" />);
     expect(await screen.findAllByTestId('subscription-account')).toHaveLength(1);
-    expect(screen.queryByTestId('route-strategy-note')).toBeNull();
+    expect(screen.queryByTestId('route-strategy-control')).toBeNull();
     expect(screen.queryByLabelText('providerGroup.member.weightAria')).toBeNull();
     expect(screen.getByLabelText('providerGroup.member.limitAria')).toBeTruthy();
     unmount();
     vi.mocked(window.electronAPI.subscriptionAccounts.command).mockResolvedValue({ ...view, strategy: 'weighted' });
     render(<SubscriptionAccountsSection providerId="anthropic" />);
-    expect((await screen.findByTestId('route-strategy-note')).textContent).toContain('modelGroups.auto.assignedBy');
-    expect(screen.queryByRole('radiogroup')).toBeNull();
+    const control = within(await screen.findByTestId('route-strategy-control'));
+    Element.prototype.scrollIntoView ??= () => undefined;
+    fireEvent.click(control.getByRole('combobox', { name: 'modelGroups.settings.pick' }));
+    // 只提供「自动」「按顺序」；已经选了的旧选法(按权重)照实列着，直到用户改掉。
+    expect((await screen.findAllByRole('option')).map((option) => option.textContent)).toEqual([
+      'modelGroups.strategy.expiring.title', 'modelGroups.strategy.order.title', 'modelGroups.strategy.weighted.title',
+    ]);
+    fireEvent.click(screen.getByRole('option', { name: 'modelGroups.strategy.order.title' }));
+    await waitFor(() => expect(window.electronAPI.subscriptionAccounts.command)
+      .toHaveBeenCalledWith({ action: 'configure', providerId: 'anthropic', strategy: 'order' }));
     expect(screen.getAllByLabelText('providerGroup.member.weightAria')).toHaveLength(2);
     // 2026-11-11: an unset (legacy default 4) limit reads as unlimited; a chosen limit shows its number.
     const [first, second] = screen.getAllByTestId('subscription-account');
@@ -593,6 +628,18 @@ describe('SubscriptionAccountsSection for plugin engines', () => {
     }],
   });
 
+  it('requests a status probe for the plugin account whose Retry button was clicked', async () => {
+    const view = pluginView([]);
+    view.accounts[0].status = 'unavailable';
+    const command = vi.fn(async () => view);
+    (window.electronAPI.subscriptionAccounts as { command: unknown }).command = command;
+    render(<SubscriptionAccountsSection providerId={providerId} />);
+    const row = await screen.findByTestId('subscription-account');
+    expect(command).toHaveBeenCalledWith({ action: 'read', providerId });
+    fireEvent.click(within(row).getByRole('button', { name: 'commonUi.retry' }));
+    await waitFor(() => expect(command).toHaveBeenCalledWith({ action: 'read', providerId, retryStatus: 'default' }));
+  });
+
   it('shows the identity, plan and usage the plugin reports, and adds an account with its sign-in method', async () => {
     const command = vi.fn(async () => pluginView([{ id: 'zai', label: 'Z.ai', kind: 'browser' }]));
     (window.electronAPI.subscriptionAccounts as { command: unknown }).command = command;
@@ -605,6 +652,55 @@ describe('SubscriptionAccountsSection for plugin engines', () => {
     await waitFor(() => expect(command).toHaveBeenCalledWith(expect.objectContaining({
       action: 'add', providerId, methodId: 'zai',
     })));
+  });
+
+  // 2026-11-29: a plugin login signed in as someone else showed that other account as the row's name,
+  // and 「重新登录」 repeated the same mismatch message. Minimal input: an account-mismatch row with
+  // the account currently signed in, whose re-login is refused as signed in elsewhere.
+  it('names the expected account beside the signed-in one and explains a sign-in that cannot switch', async () => {
+    const error = vi.spyOn(toast, 'error').mockImplementation(() => '');
+    const mismatch = pluginView([{ id: 'zai', label: 'Z.ai', kind: 'browser' }]);
+    mismatch.accounts[0] = { ...mismatch.accounts[0], status: 'signed-out', authIssue: 'account-mismatch', signedInIdentity: 'other@z.ai' };
+    (window.electronAPI.subscriptionAccounts as { command: unknown }).command = vi.fn(async (request: { action: string }) => {
+      if (request.action === 'login') throw new Error('[SUBSCRIPTION_ACCOUNT_SIGNED_IN_ELSEWHERE] Sign out first');
+      return mismatch;
+    });
+    render(<SubscriptionAccountsSection providerId={providerId} />);
+    const row = await screen.findByTestId('subscription-account');
+    expect(within(row).getByText('me@z.ai')).toBeTruthy();
+    expect(within(row).getByText('subscriptionAccounts.loginSignedInAs')).toBeTruthy();
+    fireEvent.click(within(row).getByRole('button', { name: 'Sign in again to me@z.ai' }));
+    await waitFor(() => expect(error).toHaveBeenCalledWith('subscriptionAccounts.loginSignedInElsewhere'));
+  });
+
+  // 2026-11-29: a Google account Google wants verified showed no quota and no reason. Observable: the
+  // row names the step, opens the page on click, and checks the account again on return.
+  it('names the verification step, opens its page and checks the account again on return', async () => {
+    const intervals = vi.spyOn(window, 'setInterval');
+    const page = 'https://accounts.google.com/v3/signin/continue?plt=example';
+    const base = pluginView([{ id: 'google', label: 'Google', kind: 'browser' }]);
+    const waiting: SubscriptionPoolView = { ...base, accounts: [{
+      ...base.accounts[0]!, id: 'acct-new', identity: 'new@example.test', plan: undefined, usage: undefined,
+      status: 'unavailable', authIssue: 'verification-required', verificationUrl: page,
+    }] };
+    const command = vi.fn(async () => waiting);
+    (window.electronAPI.subscriptionAccounts as { command: unknown }).command = command;
+    const openExternal = vi.fn(async () => ({ success: true }));
+    (window.electronAPI as { openExternal: unknown }).openExternal = openExternal;
+    render(<SubscriptionAccountsSection providerId={providerId} />);
+    const row = await screen.findByTestId('subscription-account');
+    expect(within(row).getByText('subscriptionAccounts.verificationRequiredStatus')).toBeTruthy();
+    expect(within(row).queryByRole('button', { name: 'commonUi.retry' })).toBeNull();
+    fireEvent.click(within(row).getByRole('button', { name: 'subscriptionAccounts.verifyAccountAria' }));
+    expect(openExternal).toHaveBeenCalledWith(page);
+    const periodicRefresh = intervals.mock.calls.find(([, ms]) => ms === 60_000)?.[0];
+    expect(periodicRefresh).toBeTypeOf('function');
+    await act(async () => { (periodicRefresh as () => void)(); });
+    await waitFor(() => expect(command).toHaveBeenCalledTimes(2));
+    expect(command).not.toHaveBeenCalledWith({ action: 'read', providerId, retryStatus: 'acct-new' });
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    await waitFor(() => expect(command).toHaveBeenCalledWith({ action: 'read', providerId, retryStatus: 'acct-new' }));
+    intervals.mockRestore();
   });
 
   it('offers neither adding nor account settings when the plugin only reports its one login', async () => {

@@ -1040,7 +1040,7 @@ describe("mobile maker transport", () => {
         ],
       ],
       ["device-link:voice:dictionary:get", []],
-      ["maker:input:stop", ["s1", { pauseQueue: true }]],
+      ["maker:input:stop", ["s1", { pauseQueue: true, stopRequestId: expect.stringMatching(/^[a-f0-9]{8}$/) }]],
       ["maker:input:compact", ["s1"]],
       ["maker:compact-session", ["s1"]],
       ["maker:compact-session", ["s1", ""]],

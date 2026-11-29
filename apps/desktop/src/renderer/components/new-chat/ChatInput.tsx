@@ -19,7 +19,7 @@ import { isScopedPeer, isSharedTaskPeer } from '@cindy/device-link';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { useNavigate } from 'react-router-dom';
 import { buildLocalSkillPathRoute } from '@/features/skillhub/lib/localRoutes';
-import { Folder, MessageSquarePlus, Sparkles, TriangleAlert, X } from 'lucide-react';
+import { Folder, MessageSquarePlus, TriangleAlert, X } from 'lucide-react';
 import { useStableTranslation as useTranslation } from '@/hooks/useStableTranslation';
 import type { AgentInputReference } from '@cindy/maker-shared/agent-input-projection';
 import { CINDY_MAKE_ENABLED } from '@cindy/maker-shared/cindy-make-feature';
@@ -3607,46 +3607,12 @@ export function ChatInput({
       voiceConversationButtonRef.current?.focus();
     wasVoiceConversationActive.current = voiceConversationActive;
   }, [voiceConversationActive, onStartVoiceConversation]);
-  const [hasSelectedTextForVoiceRewrite, setHasSelectedTextForVoiceRewrite] = useState(false);
-  useEffect(() => {
-    if (!editor || editor.isDestroyed) {
-      setHasSelectedTextForVoiceRewrite(false);
-      return;
-    }
-    const updateSelectionFlag = () => {
-      if (editor.isDestroyed) {
-        setHasSelectedTextForVoiceRewrite(false);
-        return;
-      }
-      const { from, to, empty } = editor.state.selection;
-      const hasText = !empty && editor.state.doc.textBetween(from, to, '\n').trim().length > 0;
-      setHasSelectedTextForVoiceRewrite(hasText);
-    };
-    updateSelectionFlag();
-    editor.on('selectionUpdate', updateSelectionFlag);
-    editor.on('transaction', updateSelectionFlag);
-    return () => {
-      editor.off('selectionUpdate', updateSelectionFlag);
-      editor.off('transaction', updateSelectionFlag);
-    };
-  }, [editor]);
-
   const handleVoiceInputStart = useCallback((): boolean => {
     // 同步 claim 录音后立刻返回是否占用；授权确认（beforeStart）与启动提示音
     // 由 useVoiceInput 的后台启动流程继续处理。
     onComposerTypingRef.current?.();
     return voiceInput.start({
       startedAt: performance.now(),
-      beforeStart: onBeforeVoiceInputStart,
-      onStartFeedback: voiceInputSettings.playInteractionSound ? playVoiceInputStartCue : undefined,
-    });
-  }, [onBeforeVoiceInputStart, voiceInput.start, voiceInputSettings.playInteractionSound]);
-
-  const handleVoiceRewriteStart = useCallback((): boolean => {
-    onComposerTypingRef.current?.();
-    return voiceInput.start({
-      startedAt: performance.now(),
-      mode: 'rewrite',
       beforeStart: onBeforeVoiceInputStart,
       onStartFeedback: voiceInputSettings.playInteractionSound ? playVoiceInputStartCue : undefined,
     });
@@ -8628,7 +8594,7 @@ export function ChatInput({
             setPendingRemoteSwitch(optimisticSwitch);
             if (lockSelector) setRemoteSwitchInFlight(true);
             try {
-              await makerApiForDevice(remoteDeviceId).setEffort(sessionId, newEffort);
+              await makerApiForDevice(remoteDeviceId).setEffort(sessionId, newEffort, { taskChoice: true });
             } catch (err) {
               if (isSessionScopeCurrent(sessionId, currentSessionIdRef.current)) {
                 // 之后又调过档时,乐观显示已是那一笔的目标,不能被这笔的失败撤掉。
@@ -8656,7 +8622,7 @@ export function ChatInput({
             // 提交当前路由。Renderer 不提前把目标档位写到旧模型的 DB 行上。
             await enqueueEffortChange(effortChangeCoordinatorRef.current, sessionId, newEffort, {
               persist: (targetSessionId, effort) =>
-                window.electronAPI.maker.setEffort(targetSessionId, effort),
+                window.electronAPI.maker.setEffort(targetSessionId, effort, { taskChoice: true }),
               onCommitted: (targetSessionId, effort) => {
                 if (activeModel)
                   syncSessionDraftModelPrefs(activeModel, { effort, fast: fastMode });
@@ -10415,6 +10381,16 @@ export function ChatInput({
                     // deviceLinkDeviceId 为 undefined = 归属尚未解析(冷启动) —— 宁可这一帧
                     // 不记,也不把远程选择写成本地记录。
                     recordRecentUsage={!remoteHostId && deviceLinkDeviceId === null}
+                    // 统一面板底栏的快速配置(Harness · 推理强度 · 速度);远程控制时左侧写那台电脑的名字。
+                    {...(unifiedPanelActive
+                      ? {
+                          quickConfig: {
+                            device: deviceLinkDeviceId
+                              ? { deviceId: deviceLinkDeviceId, name: deviceLinkDeviceName }
+                              : null,
+                          },
+                        }
+                      : {})}
                     // 联合列表只列**运行时已注册**的引擎(撤掉 AgentSelect 后接住它的
                     // hiddenVendors 门禁);未加载时不传 = 不隐藏任何引擎。会话内没有
                     // 跨引擎切换事务可走时锁定当前引擎(见 inSessionEngineLocked)。
@@ -10569,34 +10545,6 @@ export function ChatInput({
                       </button>
                     </Tip>
                   )}
-                  {!queueEditActive &&
-                    hasSelectedTextForVoiceRewrite &&
-                    !voiceInput.isBusy &&
-                    !composerEditorLocked &&
-                    editor && (
-                      <Tip text={t('newChat.chatInput.voiceInput.rewriteSelectedTooltip')} side="top">
-                        <button
-                          type="button"
-                          onMouseDown={(event) => {
-                            // Keep the user's editor text selection intact when clicking rewrite.
-                            event.preventDefault();
-                          }}
-                          onClick={() => {
-                            handleVoiceRewriteStart();
-                          }}
-                          className={cn(
-                            'flex h-[30px] shrink-0 items-center gap-1 rounded-full px-2.5 text-12 font-medium',
-                            'border border-[var(--border-default)] bg-[var(--composer-pill-bg)] text-[var(--composer-pill-icon)]',
-                            'transition-colors hover:bg-[var(--model-trigger-hover)] focus-visible:outline-none',
-                            'focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]',
-                          )}
-                          aria-label={t('newChat.chatInput.voiceInput.rewriteSelectedAria')}
-                        >
-                          <Sparkles size={13} strokeWidth={2} aria-hidden />
-                          <span>{t('newChat.chatInput.voiceInput.rewriteSelected')}</span>
-                        </button>
-                      </Tip>
-                    )}
                   {!queueEditActive && (
                     <VoiceInputButton
                       samplesRef={recordingSamplesRef}

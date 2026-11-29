@@ -7379,6 +7379,25 @@ describe('AgentInputCoordinator send transaction', () => {
     },
   );
 
+  // #13817, unit: an execution host rejects the first of two queued assignments before persistence.
+  // A repeated retry must consume the original once and leave the following assignment in order.
+  it('retries the failed subscription queue head once before the next assignment', async () => {
+    const h = createHarness();
+    const sid = 'remote-worker';
+    h.sendToAgent.mockResolvedValueOnce(hostSendFailure('LAZY_CREATE_FAILED', '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]'));
+    h.coordinator.enqueue(sid, makeItem('first', 'first assignment'));
+    h.coordinator.enqueue(sid, makeItem('second', 'second assignment'));
+    await flush();
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['first', 'second']);
+    await Promise.all([h.coordinator.retryLastError(sid, 'first'), h.coordinator.retryLastError(sid, 'first')]);
+    await flush();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    expect(h.onDispatchedUserTurn.mock.calls.map(([, item]) => item.clientId)).toEqual(['first', 'second']);
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+  });
+
   it.each(['WORKDIR_MISSING', 'LAZY_CREATE_FAILED'] as const)('keeps %s recoverable without leaving an active turn', async code => {
     const h = createHarness();
     const sid = 'host-preflight-failure';
@@ -15196,7 +15215,7 @@ describe('AgentInputCoordinator replaceQueuedMessage(Orca lead 排队消息修�
 // turn-error tests never enter the cold, unpersisted queue-head failure boundary.
 describe('Bot subscription startup admission', () => {
   function startupHarness(bot = true, opaque = false, rehydrate = false, quota = false,
-    routed?: { failure: string; failingSources?: number }) {
+    routed?: { failure: string | Error; failingSources?: number }) {
     const scheduledQuotaInputs = new WeakSet<object>();
     const modelGroupOpts = new WeakSet<object>();
     const h = createHarness({ isScheduledQuotaInput: item => scheduledQuotaInputs.has(item.createOpts) });
@@ -15217,7 +15236,8 @@ describe('Bot subscription startup admission', () => {
         return { accepted: true as const };
       }),
     };
-    const failure = new Error(routed?.failure ?? '[SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset\nresetAtMs=9000000');
+    const failure = routed?.failure instanceof Error
+      ? routed.failure : new Error(routed?.failure ?? '[SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset\nresetAtMs=9000000');
     let routedStarts = 0;
     const bootstrap = vi.fn(async () => {
       // A routed task fails on each of its first `failingSources` sources, then starts on the next.
@@ -15399,6 +15419,46 @@ describe('Bot subscription startup admission', () => {
       expect(h.onRejectedUserTurn).not.toHaveBeenCalled();
       expect(h.coordinator.getProjection(h.sid)).toMatchObject({ error: null, pendingQueue: [] });
     } finally { vi.useRealTimers(); }
+  });
+
+  // model-groups.md §4.1/§4.4, unit (2026-11-29 user report): a routed task whose provider group answered "every
+  // account for this model is at its limit" before dispatch stayed on the quota wait ("continues on Dec 3") with a
+  // banner offer, instead of switching. The verified group quota error is thrown past the generic startup failure
+  // result, so it never reached the route. Real transaction + coordinator + hooks + guard; bootstrap/route injected.
+  it('switches a routed task to the next source when its provider group is out of quota before dispatch', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = startupHarness(false, true, false, false, { failure: new ProviderGroupUsageLimitError({ resetAtMs: 9_000_000 }) });
+      h.coordinator.enqueue(h.sid, h.item);
+      await flush();
+      await h.sendToAgent.mock.results[0].value.catch(() => undefined);
+      await flush();
+      expect(h.coordinator.getProjection(h.sid)).toMatchObject({ error: null, autoResumePending: { attempt: 1 } });
+      expect(h.onUsageLimitedTurnError).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(0);
+      await flush();
+      expect(h.fallback).toHaveBeenCalledWith(h.sid, 1, expect.any(Number), true, expect.any(Function),
+        expect.objectContaining({ retrySameSource: false, accountUnavailable: true, providerGroupExhausted: true }), 'usage-limit');
+      expect(h.session.send).toHaveBeenCalledOnce();
+      expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId)).toEqual(['original', 'original']);
+      expect(h.onRejectedUserTurn).not.toHaveBeenCalled();
+      expect(h.coordinator.getProjection(h.sid)).toMatchObject({ error: null, pendingQueue: [] });
+    } finally { vi.useRealTimers(); }
+  });
+
+  // Same boundary without a route: the group's verified reset still owns the wait (no cross-route takeover).
+  it('keeps the provider group quota wait for a task without a route', async () => {
+    const h = startupHarness(false, true, false, false);
+    h.bootstrap.mockRejectedValue(new ProviderGroupUsageLimitError({ resetAtMs: 9_000_000 }));
+    h.coordinator.enqueue(h.sid, h.item);
+    await flush();
+    await h.sendToAgent.mock.results[0].value.catch(() => undefined);
+    await flush();
+    expect(h.fallback).not.toHaveBeenCalled();
+    expect(h.onUsageLimitedTurnError).toHaveBeenCalledWith(h.sid, expect.objectContaining({
+      usageLimit: true, providerGroupUsageLimit: { resetAtMs: 9_000_000 }, usageResetAt: 9_000_000,
+    }), expect.objectContaining({ clientId: 'original' }), expect.any(Number));
+    expect(h.onRejectedUserTurn).toHaveBeenCalledOnce();
   });
 
   // model-groups.md §4.2 / PR #13761 review, unit: when the next source also fails at startup, the route must keep
@@ -16144,7 +16204,7 @@ describe('Orca report durable recovery', () => {
     const h = createHarness({ awaitQueuePersistence: async () => {}, canRestoreOrcaReport: async () => true });
     h.setRunning(true);
     h.setLoadQueueSnapshot(() => read.promise);
-    const stop = createInputStopHarness(h.coordinator, { awaitQueuePersistence: () => write.promise });
+    const stop = createInputStopHarness(h, { awaitQueuePersistence: () => write.promise });
     let acknowledged = false;
     const stopping = stop('lead', preserve ? { keepQueue: true, pauseQueue: true } : undefined)
       .then(value => { acknowledged = true; return value; });
@@ -16177,7 +16237,7 @@ describe('Orca report durable recovery', () => {
     h.setRunning(true);
     const restoring = h.coordinator.ensureQueueRestored('lead');
     if (stage === 'revalidating') { read.resolve(old); await flush(); }
-    const stopping = createInputStopHarness(h.coordinator)('lead', { keepQueue: true, pauseQueue: true });
+    const stopping = createInputStopHarness(h)('lead', { keepQueue: true, pauseQueue: true });
     await flush();
     expect(h.abortSession).toHaveBeenCalledOnce();
     expect(h.persistQueueSnapshot).not.toHaveBeenCalled();
@@ -16209,7 +16269,7 @@ describe('Orca report durable recovery', () => {
     const h = createHarness();
     h.setRunning(true);
     if (stage === 'read') h.setLoadQueueSnapshot(async () => { throw new Error('snapshot unavailable'); });
-    const stop = createInputStopHarness(h.coordinator, {
+    const stop = createInputStopHarness(h, {
       awaitQueuePersistence: async () => { if (stage === 'write') throw new Error('snapshot unavailable'); },
     });
     await expect(stop('lead')).rejects.toMatchObject({ code: 'INTERNAL' });
@@ -16228,7 +16288,7 @@ describe('Orca report durable recovery', () => {
       token = h.coordinator.restoreUsageLimitRecovery('lead', snapshot, h.coordinator.getGeneration('lead'));
       return [];
     });
-    await createInputStopHarness(h.coordinator)('lead');
+    await createInputStopHarness(h)('lead');
     expect(token).toBeNull();
     expect(h.coordinator.getProjection('lead')).toMatchObject({ recovery: null, error: null, pendingQueue: [] });
     expect(h.sendToAgent).not.toHaveBeenCalled();
@@ -16238,7 +16298,7 @@ describe('Orca report durable recovery', () => {
     const h = createHarness(), cancellation = deferred<boolean>();
     const cancelQuotaWait = vi.fn(() => cancellation.promise);
     const options = { savedQuotaWait: { id: 'old-wait', sessionId: 'lead' }, cancelQuotaWait };
-    const stopping = createInputStopHarness(h.coordinator, options)('lead');
+    const stopping = createInputStopHarness(h, options)('lead');
     const outcome = stopping.then(value => ({ value }), error => ({ error }));
     let acknowledged = false;
     void stopping.then(() => { acknowledged = true; }, () => {});
@@ -16248,7 +16308,7 @@ describe('Orca report durable recovery', () => {
     expect(acknowledged).toBe(false);
     cancellation.reject(new Error('quota cancellation unavailable'));
     expect(await outcome).toMatchObject({ error: { code: 'INTERNAL' } });
-    await createInputStopHarness(h.coordinator, { ...options, cancelQuotaWait: async () => true })('lead');
+    await createInputStopHarness(h, { ...options, cancelQuotaWait: async () => true })('lead');
     expect(h.persistQueueSnapshot).toHaveBeenLastCalledWith('lead', [], true);
   });
 
@@ -16256,7 +16316,7 @@ describe('Orca report durable recovery', () => {
   // unreadable file's UI defaults as durable absence.
   it('rejects cold INPUT_STOP when the saved quota ledger is unreadable', async () => {
     const h = createHarness();
-    await expect(createInputStopHarness(h.coordinator, { quotaReadError: new Error('ledger unavailable') })('lead'))
+    await expect(createInputStopHarness(h, { quotaReadError: new Error('ledger unavailable') })('lead'))
       .rejects.toMatchObject({ code: 'INTERNAL' });
     expect(h.abortSession).toHaveBeenCalledOnce();
     expect(h.persistQueueSnapshot).not.toHaveBeenCalled();
@@ -16274,7 +16334,7 @@ describe('Orca report durable recovery', () => {
       readAll: () => records, validate: () => validation.promise,
     })('lead');
     await flush();
-    await createInputStopHarness(h.coordinator, { savedQuotaWait: record,
+    await createInputStopHarness(h, { savedQuotaWait: record,
       cancelQuotaWait: async () => { records = []; return true; } })('lead');
     h.coordinator.resume('lead');
     validation.resolve(true);
@@ -16435,6 +16495,7 @@ describe('Orca report durable recovery', () => {
     const saveReport = vi.fn(async () => {});
     const settled = vi.fn(async (commit: (markWorkerDone: boolean) => Promise<unknown>) => { await commit(true); });
     const runtime = createOrcaRemoteWorkerRuntime({
+      notifyBlockedInput: vi.fn(),
       createReportId: () => 'failed-report',
       readLeadReportReceipt: async (sid, id) => (await readInputDeliveryReceipts(sid, [id]))[0].state,
       captureReportedTurn: () => settled,
@@ -16796,19 +16857,20 @@ describe('Orca report durable recovery', () => {
   });
 
   it.each(['active', 'ended', 'account-changed', 'batch-active', 'batch-member-ended'] as const)('revalidates the actual host membership before restoring: %s', async mode => {
+    const { hasCurrentOrcaReportMembers, readOrcaReportMembers } = await import('../orcaReportRestore.js');
     const source = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8');
     const start = source.indexOf('    canRestoreOrcaReport: async');
     const end = source.indexOf('    loadClearBoundary:', start);
     let owner = 'owner';
     const validate = new Function('activeOwnerScopeKey', 'isAppSessionBoundaryPending',
-      'listWorkersByLead', 'getSessionRowSnapshotStrict', transpileModule(
+      'listWorkersByLead', 'getSessionRowSnapshotStrict', 'readOrcaReportMembers', 'hasCurrentOrcaReportMembers', transpileModule(
         `return ({${source.slice(start, end)}}).canRestoreOrcaReport;`,
         { compilerOptions: { target: ScriptTarget.ES2022 } },
       ).outputText)(() => owner, () => false, async () => {
         if (mode === 'account-changed') owner = 'another';
         return mode === 'ended' ? [] : [{ id: 'worker-1', sessionId: 'worker-session' },
           ...(mode === 'batch-active' ? [{ id: 'worker-2', sessionId: 'worker-session-2' }] : [])];
-      }, async () => ({ status: 'active' }));
+      }, async () => ({ status: 'active' }), readOrcaReportMembers, hasCurrentOrcaReportMembers);
     const h = createHarness({ canRestoreOrcaReport: validate });
     const item = report();
     if (mode.startsWith('batch-') && item.origin?.kind === 'orca') {
@@ -18998,6 +19060,54 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
 });
 
 describe('usage-limit wait (ordinary tasks)', () => {
+  // #13900, unit: one terminal from a directly dispatched session input used to have no
+  // recovery. Restore the wait into a fresh coordinator and observe the actual retry's
+  // authority, its wire options, and cancellation. Queued input keeps its existing scope.
+  it.each(['direct', 'cancelled', 'queued'] as const)('recovers a %s session input within its original scope', async mode => {
+    const sid = 'limited-task';
+    const runtime = { instanceId: 'live' };
+    const h = createHarness();
+    h.setTurnSessionIdentity(runtime);
+    h.setTurnGeneration(1);
+    const item = makeItem('mail', 'inspect fixtures', {
+      origin: { kind: 'session', senderSessionId: 'sender', displayText: 'inspect fixtures' },
+      autoReviewUserText: { kind: 'agent-request' },
+    });
+    if (mode === 'queued') {
+      h.coordinator.enqueue(sid, item);
+      await flush();
+    } else {
+      h.coordinator.rememberDirectSessionInput(runtime, 1, item, h.coordinator.getInputAbortSignal(sid),
+        { permissionMode: 'auto', planMode: false });
+    }
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', 'five-hour limit', LIMIT_SIGNALS,
+      { sessionInstanceId: 'live', sessionTurnGeneration: 1 });
+    const token = h.onUsageLimitedTurnError.mock.calls.at(-1)?.[3];
+    expect(token).toBeTypeOf('number');
+    const saved = h.coordinator.snapshotUsageLimitRecovery(sid, token!)!;
+    expect(saved.item.origin).toEqual(item.origin);
+    const restored = createHarness();
+    const lease = restored.coordinator.restoreUsageLimitRecovery(sid, JSON.parse(JSON.stringify(saved)), 0)!;
+    restored.setHasAssistantProgressAfter(async () => false);
+    expect(restored.coordinator.armUsageLimitWait(sid, lease, 9_000_000)).toBe(true);
+    if (mode === 'cancelled') restored.coordinator.cancelUsageLimitWait(sid, lease);
+    const result = await restored.coordinator.continueAfterUsageLimitReset(sid, lease, INFO);
+    await flush();
+    if (mode === 'cancelled') {
+      expect(result).toBe('superseded');
+      expect(restored.sendToAgent).not.toHaveBeenCalled();
+      return;
+    }
+    expect(result).toBe('resumed');
+    expect(restored.sendToAgent.mock.lastCall?.[3].persistUserMessage?.origin).toEqual(item.origin);
+    expect(restored.coordinator.isActiveInputAccountScoped(sid)).toBe(mode === 'queued');
+    expect(restored.coordinator.isActiveInputOwnerContinuation(sid)).toBe(false);
+    if (mode === 'direct') expect(restored.sendToAgent.mock.lastCall?.[3]).toMatchObject({
+      directSessionRecovery: { permissionMode: 'auto', planMode: false }, [AUTO_REVIEW_USER_INTENT]: '',
+    });
+  });
+
   // Standard regression: both recovery shapes must shed the dead FireContext before
   // auto/manual/cancelled-wait dispatch, or a later ordinary error loses manual Retry.
   it.each(
@@ -20763,6 +20873,7 @@ it('keeps remote Lead reporting pending through real coordinator recovery stages
       throw new Error(channel);
     };
     const runtime = createOrcaRemoteWorkerRuntime({
+      notifyBlockedInput: vi.fn(),
       createReportId: () => 'report', readLeadReportReceipt: async () => 'unknown',
       captureReportedTurn: () => async commit => { await commit(true); },
       invoke, deviceName: () => 'execution device', saveReport: async () => {},

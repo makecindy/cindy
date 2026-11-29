@@ -1929,7 +1929,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
 }: MarkdownRendererProps) {
   const embeddedMediaStreaming = mediaStreaming ?? isStreaming;
   // 流式节奏由外层 MarkdownRenderer 的 useStreamingReveal 统一负责（匀速放出 +
-  // 按渲染耗时退避，DESIGN.md §14.4 Stream pacing）。这里不再叠加固定节流：
+  // 按渲染耗时退避，docs/design-rules/chat-surfaces.md「Stream pacing」）。这里不再叠加固定节流：
   // 叠加会把逐帧放出重新压回 ~10Hz 的成块跳变。
   const throttledContent = content;
   // 流式逐词淡入（DESIGN.md §14.4）：消息级 state 跨 parse / remount 保留，
@@ -2420,22 +2420,9 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(incoming: Markdow
   );
   const section = (partKey: number, nodeId?: string) =>
     props.galleryMessageKey === undefined ? undefined : replySectionId(props.galleryMessageKey, partKey, nodeId);
-  const renderMediaFor = (partKey: number) => (node: RichNode) => {
-    if (node.kind === 'image') {
-      return (
-        <MarkdownRendererBase
-          {...props}
-          content={richMarkdown(node) ?? ''}
-          isStreaming={false}
-          mediaStreaming={props.isStreaming ?? false}
-          gallerySection={section(partKey, node.id)}
-          imageCaption={richString(node, 'caption').trim()}
-        />
-      );
-    }
-    const raw = richMediaSource(node);
-    if (!raw) return null;
-    if (node.kind === 'video' && youtubeVideo(raw)) return <VideoSitePreview src={raw} title={richString(node, 'alt', 'YouTube')} />;
+  // One path for every answer media source: workspace-relative files, remote source devices
+  // and managed media resolve exactly as Markdown images do.
+  const resolveMediaFor = (raw: string, kind: 'image' | 'video' | 'audio', render: (src: string, remote: boolean) => ReactNode): ReactNode => {
     const allowPrivilegedLinks = props.allowPrivilegedLinks !== false;
     // 与 Markdown 图片同一条判定：只在本机会话消息里按任务目录搜索相对路径。
     const resolveInWorkspace = Boolean(props.currentSessionId) && allowPrivilegedLinks && sessionFileCtx.localConfirmed === true;
@@ -2449,19 +2436,26 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(incoming: Markdow
           // Local audio has its own extension-checked protocol; xdt-file serves
           // images/documents/video and rejects MP3. Preserve the encoded path and
           // select the handler before wrapping the URL for a remote source device.
-          const playable = node.kind === 'audio' ? normalized.replace(/^xdt-file:/, 'xdt-audio:') : normalized;
-          const src = rewriteToRemoteMediaOrigin(playable, mediaOrigin);
-          // ChatVideoView 会按 sessionId 再改写一次;不改写的来源(file://host)不能让它补上。
-          return node.kind === 'audio' ? <InlineXdtAudioPlayer src={src} /> : <ChatVideoView src={src} filename={richString(node, 'alt', 'video')} variant="tool-output" sessionId={mediaOrigin ? props.currentSessionId : undefined} />;
+          const playable = kind === 'audio' ? normalized.replace(/^xdt-file:/, 'xdt-audio:') : normalized;
+          return render(rewriteToRemoteMediaOrigin(playable, mediaOrigin), Boolean(mediaOrigin));
         }}
       </WorkspaceMediaSrc>
     );
+  };
+  const renderMediaFor = (partKey: number) => (node: RichNode) => {
+    if (node.kind === 'image') return <MarkdownRendererBase {...props} content={richMarkdown(node) ?? ''} isStreaming={false} mediaStreaming={props.isStreaming ?? false} gallerySection={section(partKey, node.id)} imageCaption={richString(node, 'caption').trim()} />;
+    const raw = richMediaSource(node);
+    if (!raw) return null;
+    if (node.kind === 'video' && youtubeVideo(raw)) return <VideoSitePreview src={raw} title={richString(node, 'alt', 'YouTube')} />;
+    return resolveMediaFor(raw, node.kind === 'audio' ? 'audio' : 'video', (src, remote) =>
+      // ChatVideoView 会按 sessionId 再改写一次;不改写的来源(file://host)不能让它补上。
+      node.kind === 'audio' ? <InlineXdtAudioPlayer src={src} /> : <ChatVideoView src={src} filename={richString(node, 'alt', 'video')} variant="tool-output" sessionId={remote ? props.currentSessionId : undefined} />);
   };
   const parts = useMemo(() => props.renderRichAnswers ? splitRichAnswer(source) : [], [source, props.renderRichAnswers]);
   // A reply without component blocks is one plain part starting at offset 0.
   if (!parts.some(part => part.kind === 'rich')) return <MarkdownRendererBase {...props} content={source} gallerySection={section(0)} />;
   return <div className="rich-answer-body">{parts.map(part => part.kind === 'rich'
-    ? <RichAnswer renderMedia={renderMediaFor(part.key)} key={part.key} source={part.source} complete={part.complete || !props.isStreaming}
+    ? <RichAnswer renderMedia={renderMediaFor(part.key)} resolveImage={(raw, render) => resolveMediaFor(raw, 'image', render)} key={part.key} source={part.source} complete={part.complete || !props.isStreaming}
         stateKey={`${props.streamFadeKey ?? instanceKey}:${part.key}`}
         renderMarkdown={(content, id) => <MarkdownRendererBase {...props} content={content} streamFadeKey={`${props.streamFadeKey}:${part.key}:${id}`} gallerySection={section(part.key, id)} />} />
     : <MarkdownRendererBase {...props} key={part.key} content={part.source} isStreaming={!part.complete && props.isStreaming} mediaStreaming={props.isStreaming ?? false} streamFadeKey={`${props.streamFadeKey}:${part.key}`} gallerySection={section(part.key)} />)}</div>;

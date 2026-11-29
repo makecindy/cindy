@@ -1,6 +1,8 @@
 # 应用壁纸
 
 > 迁自 `DESIGN.md` §2，规范效力不变。文中未注明文档的 `§N` 均指 [DESIGN.md](./DESIGN.md)。
+> **读取时机**：改动应用壁纸的显示、切换动效或壁纸设置之前
+> **适用路径**：`apps/desktop/src/renderer/appearance/WallpaperPresenter.ts`、`apps/desktop/src/renderer/components/settings/WallpaperSection.tsx`、`apps/mobile/src/theme/wallpaper.ts`、`apps/mobile/src/theme/customWallpaper.ts`、`apps/mobile/src/theme/Wallpaper*.tsx`
 
 ### Optional application wallpaper (user decision, 2026-10-01)
 
