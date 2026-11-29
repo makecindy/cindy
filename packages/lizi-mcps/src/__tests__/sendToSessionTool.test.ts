@@ -24,7 +24,7 @@ const UUID = '11111111-1111-4111-8111-111111111111';
 
 function setup(opts?: { sessionId?: string | undefined; result?: SendResult }) {
   const sessionId = 'sessionId' in (opts ?? {}) ? opts?.sessionId : 'disp-1';
-  const sendToSession = vi.fn(
+  const sendToSession = vi.fn<SendToSessionCallback>(
     async (): Promise<SendResult> =>
       opts?.result ?? {
         ok: true,

@@ -4523,13 +4523,12 @@ describe('PluginMarketService migration and defaultInstall', () => {
     },
   );
 
-  // Unit, #13404: market snapshot must preserve the installed version and a live
-  // buildAcpAgentCore session at each check. Existing turn-only coverage misses
-  // a single in-progress tool after session/prompt has already returned.
+  // Unit, #13404: a market maintenance snapshot must preserve the installed
+  // version and a live session opened via the Desktop ACP agent. The existing
+  // turn tests register a busy callback directly and miss an in-progress tool
+  // after session/prompt returns. Cover each distinct automatic update check.
   it.each([
     ['turn', 'before-check'],
-    ['turn', 'during-download'],
-    ['turn', 'during-stop-preparation'],
     ['background tool', 'before-check'],
     ['background tool', 'during-download'],
     ['background tool', 'during-stop-preparation'],
@@ -4675,9 +4674,10 @@ describe('PluginMarketService migration and defaultInstall', () => {
         broker.resumeHarnesses(instanceId);
         return result.ghost;
       });
+      let check: ReturnType<PluginMarketService['snapshot']> | undefined;
       try {
         if (when === 'before-check') await startWork();
-        const check = h.service.snapshot();
+        check = h.service.snapshot({ trigger: 'periodic' });
         if (when !== 'before-check') {
           const preparingStop = when === 'during-stop-preparation';
           const started = preparingStop ? prepareStarted : downloadStarted;
@@ -4700,9 +4700,13 @@ describe('PluginMarketService migration and defaultInstall', () => {
           vi.setSystemTime(Date.now() + 30_001);
         }
         expect(await engine.session.hasLiveBackgroundWork?.()).toBe(false);
-        await h.service.snapshot();
+        await h.service.snapshot({ trigger: 'periodic' });
         expect(engine.process.kill).toHaveBeenCalledTimes(1);
-        expect(manager.list()[0]?.manifest.version).toBe('2.0.0');
+        expect(manager.list()[0]).toMatchObject({
+          enabled: true,
+          manifest: { version: '2.0.0' },
+          approval: { state: 'approved' },
+        });
         const replacement = await spawn('fixture');
         try {
           await replacement.session.send({ type: 'user', content: 'Next turn' });
@@ -4715,6 +4719,7 @@ describe('PluginMarketService migration and defaultInstall', () => {
       } finally {
         downloadGate.resolve();
         prepareGate.resolve();
+        await check?.catch(() => {});
         if (!engine.process.kill.mock.calls.length && engine.session.isTurnRunning?.()) engine.process.finish();
         await engine.session.close();
       }
