@@ -21330,6 +21330,8 @@
       "openFileFailed": "No se puede abrir el archivo en el sistema",
       "emptyResponse": "El modelo no devolvió contenido. Inténtalo de nuevo. Si el contexto es muy largo, cambia de modelo.",
       "turnFailed": "La tarea falló (el modelo no devolvió detalles del error); inténtalo de nuevo.",
+      "sessionInterrupted": "La sesión se interrumpió de forma inesperada antes de que terminara este turno, así que no se puede confirmar que se haya completado. Revisa lo que ya se haya hecho.",
+      "sessionClosedMidTurn": "La sesión se cerró antes de que terminara este turno, así que no se puede confirmar que se haya completado. Revisa lo que ya se haya hecho.",
       "sendFailed": "Error al enviar: {{message}}",
       "steerNoActiveTurn": "No hay ninguna tarea en ejecución, por lo que este mensaje no se puede usar para redirigirla",
       "steerRequiresRestart": "Debes reiniciar la aplicación de escritorio para que la redirección surta efecto; este mensaje no se borró",

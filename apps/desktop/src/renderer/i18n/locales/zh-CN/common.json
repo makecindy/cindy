@@ -21032,6 +21032,8 @@
       "openFileFailed": "无法在系统中打开文件",
       "emptyResponse": "模型没有返回内容。请重试。上下文很长时，也可以换一个模型。",
       "turnFailed": "任务执行失败（模型未返回错误详情），请重试。",
+      "sessionInterrupted": "任务意外中断，本轮未确认完成，请先核对已有结果。",
+      "sessionClosedMidTurn": "任务已关闭，本轮未确认完成，请先核对已有结果。",
       "sendFailed": "发送失败：{{message}}",
       "steerNoActiveTurn": "当前没有正在执行的任务，无法插话",
       "steerRequiresRestart": "插话功能需要重启桌面端后生效；这条消息未被清空",

@@ -21120,6 +21120,8 @@
       "openFileFailed": "Cannot open file in system",
       "emptyResponse": "The model returned no content. Try again. If the context is very long, switch models.",
       "turnFailed": "The task failed (the model returned no error detail). Try again.",
+      "sessionInterrupted": "The session stopped unexpectedly before this turn finished, so the result is unconfirmed. Check what has already been done.",
+      "sessionClosedMidTurn": "The session was closed before this turn finished, so the result is unconfirmed. Check what has already been done.",
       "sendFailed": "Send failed: {{message}}",
       "steerNoActiveTurn": "No task is currently running, so this message cannot be steered",
       "steerRequiresRestart": "Steer needs a desktop restart before it can take effect; this message was not cleared",

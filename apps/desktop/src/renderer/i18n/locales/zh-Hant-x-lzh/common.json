@@ -21032,6 +21032,8 @@
       "openFileFailed": "無從於系統中啟此卷",
       "emptyResponse": "模型無所答。請再試；上下文甚長者，亦可易一模型。",
       "turnFailed": "差事行之未成（模型未報謬誤詳情），請再試。",
+      "sessionInterrupted": "差事忽遭中斷，此輪未成，請先察已得之結果。",
+      "sessionClosedMidTurn": "差事已閉，此輪未成，請先察已得之結果。",
       "sendFailed": "遣之未成：{{message}}",
       "steerNoActiveTurn": "今無方行之差事，無從插話",
       "steerRequiresRestart": "插話須重啟桌面端方生效；此訊未清",
