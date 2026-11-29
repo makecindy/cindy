@@ -23952,7 +23952,7 @@
     "title": "智慧路由",
     "description": "把模型供應商裡已有的幾個來源合成一個可選項。選模型時在「智慧路由」裡選它，由 Cindy 決定這次用哪個來源。",
     "routes": "路由",
-    "routesDescription": "把幾個來源合成一個選項。來源可以是整個供應商（照常選模型，由路由決定用哪個），也可以是某個指定的模型。同一家的幾個供應商會自動合好。",
+    "routesDescription": "把幾個來源合成一個選項。自訂路由把幾個指定的模型放在一起，由路由挑一個用；合併的供應商把同一家的幾個帳號、幾台電腦合成一個，模型照常自己選，由路由決定用哪個。同一家的會自動合好。",
     "sourceCount_other": "{{count}} 個來源",
     "strategy": {
       "expiring": {
@@ -24047,14 +24047,15 @@
       "name": "名字",
       "nameHint": "選模型時顯示這個名字。",
       "routeType": "路由類型",
-      "routeTypeModel": "模型路由",
-      "routeTypeProvider": "供應商路由",
+      "routeTypeModel": "自訂路由",
+      "routeTypeProvider": "合併的供應商",
       "switchTypeConfirmTitle": "切換路由類型？",
       "switchTypeConfirmDescription": "已經加入的來源會被移除。名稱、選法與例外會保留。",
       "switchTypeConfirmTargetWarning": "其他路由中指向這條路由的時段例外也會移除。",
       "switchTypeConfirmAction": "切換",
       "pick": "這次用哪個",
       "moreStrategies": "更多選法",
+      "retiredStrategies": "不再提供",
       "effort": "推理強度",
       "effortUnset": "不指定",
       "effortHint": "選中的模型不支援這一檔時，按它的預設檔執行。",
@@ -24065,13 +24066,11 @@
       "sourcesEmpty": "可以放不同的模型 · 實際呼叫了哪個會顯示在任務裡 · 從下面加入已經連線的模型",
       "sourcesEmptyMerged": "還沒有來源。從下面加入已經連線的供應商。",
       "sourcesFull": "一個路由最多 {{count}} 個來源。",
-      "addSource": "新增模型路由",
+      "addSource": "新增模型",
       "chooseModel": "選一個模型",
       "editSource": "編輯來源",
       "duplicateSource": "這條路由已包含該來源、模型和引擎。",
       "notConnected": "沒有連線",
-      "moveUp": "上移",
-      "moveDown": "下移",
       "remove": "移出這個路由",
       "useSource": "讓這個路由使用 {{name}}",
       "try": {
@@ -24118,10 +24117,22 @@
     },
     "overview": {
       "mapTitle": "現在怎麼走",
-      "mapDescription": "從左到右：走哪個路由，最後落到哪個來源。點路由可以修改。",
+      "mapDescription": "從左到右：走哪個路由，落到哪個來源；來源背後有幾台電腦或幾個帳號時，再分到哪台電腦、哪個帳號。點路由可以修改。",
       "columnSources": "來源",
+      "columnComputers": "電腦",
+      "columnAccounts": "帳號",
       "columnEmpty": "還沒有",
       "openRoute": "開啟路由「{{name}}」",
+      "openProvider": "打開「{{name}}」的供應商設定",
+      "balance": {
+        "average": "平均剩餘 {{percent}}%",
+        "left": "剩餘配額",
+        "payg": "按量",
+        "paygNote": "按量計費，沒有訂閱餘額",
+        "unreadable": "讀不到餘額",
+        "off": "沒在用",
+        "memberNote": "{{name}}：{{note}}"
+      },
       "recentTitle": "最近的選擇",
       "recentEmpty": "還沒有任務用過路由。",
       "keptOriginal": "裡面沒有現在能用的模型，沿用了原來選的模型。",
@@ -24135,11 +24146,10 @@
     "auto": {
       "accounts_other": "{{count}} 個帳號",
       "computers_other": "{{count}} 台電腦",
-      "pickFor": "{{name}} 的選法",
       "hiddenTag": "已隱藏",
       "show": "選模型時顯示",
-      "assignedBy": "新任務依「{{strategy}}」分配",
-      "adjust": "在智慧路由中調整"
+      "routedAccounts": "這幾個帳號在智慧路由「{{route}}」裡各算一個來源：這次用哪個、誰先誰後都在那裡調。",
+      "viewInRouting": "在智慧路由中查看"
     },
     "sources": {
       "models_other": "{{count}} 個模型",
@@ -24147,14 +24157,22 @@
       "chooseProvider": "選擇供應商",
       "removeAria": "把 {{name}} 從這條路由中移除",
       "note": "自動合成的路由會跟著供應商的連接增減：不能新增或移出成員，但可以調先後、填權重、停用某個成員，也可以改選法或隱藏。",
-      "providers_other": "{{count}} 個供應商",
-      "addWhole": "新增供應商路由",
-      "addWholeHint": "它的全部模型都進這條路由：選模型時這條路由像一個供應商，照常選模型，由路由決定這次用哪個成員。",
-      "addModelHint": "只加某個供應商的某個模型：選這條路由時依選法在這些來源裡挑一個。"
+      "addWhole": "新增供應商",
+      "addWholeHint": "把幾個供應商、帳號或電腦合成一個：模型照常自己選，由路由決定這次用哪個。",
+      "addModelHint": "把幾個指定的模型放在一起，由路由挑一個用。",
+      "shownModels": "顯示的模型",
+      "shownModelsNote": "這裡的開關只管模型選擇器裡列不列這個模型。預設跟著成員：有一個成員顯示它，這裡就顯示。在這裡改的只對這條路由生效，成員自己的設定不變；不顯示的模型，已經在用它的任務照常執行。",
+      "showModel": "在這條路由下顯示 {{name}}",
+      "memberHidden": "供應商裡沒有顯示",
+      "stoppedModels": "已停用的模型",
+      "stoppedModelsNote": "這些模型在成員的供應商頁裡停用了，這條路由用不了。要恢復，到那個供應商頁裡啟用。",
+      "stoppedTag": "已停用",
+      "sameModelsNamed": "只用它的 {{models}}",
+      "sameModelsCount_other": "只用它的 {{count}} 個同名模型"
     },
     "kinds": {
-      "byModel": "按模型",
-      "byProvider": "按供應商"
+      "byModel": "自訂路由",
+      "byProvider": "合併的供應商"
     },
     "buddies": {
       "title": "夥伴的模型",
