@@ -326,6 +326,10 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
     return {
       ...telegram,
       feishuControl(input: Record<string, unknown>) {
+        if (typeof input.action === 'string' && input.action.startsWith('official-')) {
+          if (!official) throwIpcError('PRECONDITION_FAILED', 'Official Feishu is unavailable');
+          return official.feishuControl(input.action, input.action === 'official-connect' ? input.appId : input.bindingId);
+        }
         if (!feishu) throwIpcError('PRECONDITION_FAILED', 'Feishu is unavailable');
         return feishu.control(input);
       },
