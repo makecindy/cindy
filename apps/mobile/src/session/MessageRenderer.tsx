@@ -51,7 +51,6 @@ import { companionPluginWorkEntries, type PluginInvocation } from './pluginInvoc
 import { useAuth } from '@/auth/AuthContext';
 import { isScopedPeer } from '@cindy/device-link';
 import type { PiSubagentTarget } from '@/device-link/piSubagentControl';
-import { PiSubagentControlSheet } from './PiSubagentControlSheet';
 import { downloadRemoteMediaShareTemp } from './remoteMediaDiskCacheExpo';
 import { usePluginResultCard } from './usePluginResultCard';
 import { MessageListRevealContext, MessageListKeepKeyboardContext } from './messageListReveal';
@@ -66,7 +65,7 @@ import { LOCAL_SEND_FRESH_MS, localSendStartedAt } from '@/session/localSendMoti
 import { mobileDebugEnabled, mobileDebugLog } from '@/debug/mobileDebugLog';
 import { createScrollDebugSampler } from '@/debug/scrollDebugSampler';
 import { errorText, resolvedUrlKind } from '@/debug/fileDiagnostics';
-import { createContext, Fragment, memo, useId, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type Dispatch, type ReactElement, type ReactNode, type SetStateAction } from 'react';
+import { createContext, Fragment, lazy, memo, Suspense, useId, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type Dispatch, type ReactElement, type ReactNode, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 import { MessageLoadingImage, MessageImagePlaceholder } from './MessageLoadingImage';
 import {
@@ -469,6 +468,11 @@ import { mobileToolRowWording } from '@/i18n/toolWording';
 import { useStableValue } from '@/utils/useStableValue';
 import { mapContentEqual, sameArrayIdentity } from '@/utils/valueEquality';
 import type { HistoryWorkLine } from '@cindy/maker-shared/message-window';
+
+// The message list is imported by history renderers that never open this sheet.
+const PiSubagentControlSheet = lazy(async () => ({
+  default: (await import('./PiSubagentControlSheet')).PiSubagentControlSheet,
+}));
 
 const MESSAGE_CONTROL_HIT_SLOP = { bottom: 10, left: 10, right: 10, top: 10 };
 const MESSAGE_CONTROL_TOUCH_SIZE = 44;
@@ -1927,9 +1931,10 @@ export function MessageRenderer({
     isLastReplyFor: (assistantClientId) => lastReplies.has(assistantClientId),
     };
   }, [companion, companionQuote, lastCompanionReplyKey]);
+  const piSubagentOpenAction = sessionId && remoteDeviceId && !isScopedPeer(remoteDeviceId)
+    ? openPiSubagent : undefined;
   const actions: MessageActions & { firstUserMessageClientId?: string } = useMemo(() => ({
-    onOpenPiSubagent: sessionId && remoteDeviceId && !isScopedPeer(remoteDeviceId)
-      ? openPiSubagent : undefined,
+    onOpenPiSubagent: piSubagentOpenAction,
     companion,
     companionQuoteActions,
     companionThreads,
@@ -1978,8 +1983,7 @@ export function MessageRenderer({
     isSessionStreaming,
     screenWidth: viewportLayout.contentWidth,
   }), [
-    sessionId,
-    openPiSubagent,
+    piSubagentOpenAction,
     companion,
     companionQuoteActions,
     companionThreads,
@@ -3263,11 +3267,11 @@ export function MessageRenderer({
           testID={hasNewMessages ? 'message.newMessageButton' : 'message.jumpToLatestButton'}
           dotTestID="message.newMessageDot" />
       ) : null}
-      {piSubagentTarget ? <PiSubagentControlSheet
+      {piSubagentTarget ? <Suspense fallback={null}><PiSubagentControlSheet
         key={`${accountGeneration}:${piSubagentTarget.deviceId}:${piSubagentTarget.sessionId}:${piSubagentTarget.runIdOrAlias}`}
         target={piSubagentTarget} visible={piSubagentVisible} parentIsPi={parentIsPi}
         onClose={() => setPiSubagentVisible(false)}
-        onClosed={() => setPiSubagentTarget(current => current === piSubagentTarget ? null : current)} /> : null}
+        onClosed={() => setPiSubagentTarget(current => current === piSubagentTarget ? null : current)} /></Suspense> : null}
                 <>
                   {imageLightboxOpen && payload?.kind === 'media' && lightboxImages ? (
         // 图片 / 视频走 IM 级全屏查看器(手势缩放/下滑关闭/横滑翻页);其余 payload 走通用查看器。
