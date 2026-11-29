@@ -9410,6 +9410,7 @@
       "errors": {
         "fileInvalid": "No es un archivo de complemento .cindy válido",
         "hostUnsupported": "Esta versión de Cindy no puede leer el formato del manifiesto de este complemento.",
+        "reinstallCleanupPending": "La desinstalación anterior del complemento no se completó. Vuelve a intentar instalarlo más tarde.",
         "alreadyInstalled": "Este complemento ya está instalado",
         "commandConflict": "Su comando entra en conflicto con un complemento instalado. Desinstala el otro o cambia el nombre del comando.",
         "idReserved": "{{reservedGhostIdPrefixes}} están reservados para complementos oficiales y no se pueden instalar arrastrando un paquete, eligiendo un archivo ni usando un mercado de complementos personalizado. Instala el complemento oficial correspondiente desde el mercado de complementos de Cindy",
