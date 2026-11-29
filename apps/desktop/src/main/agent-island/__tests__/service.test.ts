@@ -22,6 +22,7 @@ import {
   AGENT_ISLAND_SET_MASCOT_SKIN_CHANNEL,
   AGENT_ISLAND_SET_SUBTLE_REMINDERS_CHANNEL,
   AGENT_ISLAND_SET_REMOTE_SESSIONS_CHANNEL,
+  AGENT_ISLAND_SET_SIDEBAR_VISIBILITY_CHANNEL,
   AGENT_ISLAND_SET_COMPANION_CHATS_CHANNEL,
   AGENT_ISLAND_READ_COMPANION_CHAT_CHANNEL,
   AGENT_ISLAND_SET_SOUND_SETTINGS_CHANNEL,
@@ -8550,4 +8551,197 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
       vi.useRealTimers();
     }
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：AGENT_ISLAND_SET_SIDEBAR_VISIBILITY_CHANNEL IPC、AgentIslandService.setSidebarVisibility
+  //   与 publish()，断言岛面、macOS Live Activity、提示音、菜单栏 getTaskOverview() 与手机 getLocalTaskOverview() 的联动行为。
+  // - 需求依据：左侧栏隐藏规则同步到灵动岛（运行中与提问允许出现，等待查看与等待处理不出现），取消隐藏时不补播旧提示音，
+  //   新建尚未同步到 renderer 的本地自动化/AI 发起任务走 fallbackRules 即时拦截。
+  // - 现有覆盖缺口：service.test.ts 此前仅覆盖消息免打扰，未覆盖侧栏隐藏 IPC、fallbackRules 及 Live Activity 同步。
+  // - 最小失败输入：1 个受隐藏的自动化任务走完 running → completed → ask_user_question → un-hide 生命周期，加 1 条新建未同步任务；tier=unit。
+  it('syncs sidebar visibility over IPC to Agent Island, Live Activity, menu bar, and sounds without distorting mobile counts', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const published: AgentIslandDisplayState[] = [];
+    const liveActivityStates: Array<unknown> = [];
+    const playSound = vi.fn<(sound: AgentIslandSoundChoice) => boolean>(() => true);
+    const mainWebContents = { id: 1 } as unknown as Electron.WebContents;
+    const otherWebContents = { id: 2 } as unknown as Electron.WebContents;
+    const mainWindow = { isDestroyed: () => false, webContents: mainWebContents } as unknown as BrowserWindow;
+
+    const service = new AgentIslandService({
+      getMainWindow: () => mainWindow,
+      liveActivity: {
+        sync: (next: unknown) => { liveActivityStates.push(next); },
+        setEnabled: vi.fn(),
+        isSupported: () => true,
+        ownsAlerts: () => false,
+        notifyWindowVisible: vi.fn(),
+        dispose: vi.fn(),
+      } as unknown as AgentIslandLiveActivity,
+      nativeHost: {
+        failed: false,
+        headless: false,
+        publish: (display) => {
+          published.push(display);
+          return true;
+        },
+        playSound,
+        suspend: () => undefined,
+      },
+    });
+    service.registerDeviceSessionIpc();
+    const handler = mocks.ipcHandle.mock.calls.find(
+      ([channel]) => channel === AGENT_ISLAND_SET_SIDEBAR_VISIBILITY_CHANNEL,
+    )?.[1] as ((event: { sender: Electron.WebContents }, raw: unknown) => unknown) | undefined;
+    expect(handler).toBeDefined();
+
+    // Reject missing owner stamp and malformed payloads; ignore non-main window / stale owner.
+    expect(() => handler!({ sender: mainWebContents }, { hiddenSessionIds: [] })).toThrow();
+    expect(() => handler!({ sender: mainWebContents }, {
+      dataOwnerId: 'test-owner', ownerGeneration: 1, hiddenSessionIds: [123], knownSessionIds: [],
+      fallbackRules: { hideAutomations: false, hideTaskCreated: false, hideTeammates: false },
+    })).toThrow();
+    expect(handler!({ sender: otherWebContents }, { invalid: true })).toEqual({ ok: true });
+    expect(handler!({ sender: mainWebContents }, {
+      dataOwnerId: 'other-owner', ownerGeneration: 1, hiddenSessionIds: ['auto-1'], knownSessionIds: ['auto-1'],
+      fallbackRules: { hideAutomations: true, hideTaskCreated: false, hideTeammates: false },
+    })).toEqual({ ok: true });
+
+    service.setEnabled(true);
+    service.setSoundSettings({
+      enabled: true,
+      sounds: {
+        ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
+        start: customSound('start.wav'),
+        complete: customSound('complete.wav'),
+        attention: customSound('attention.wav'),
+        error: customSound('error.wav'),
+      },
+    });
+
+    // Apply sidebar visibility hiding `auto-1`.
+    expect(handler!({ sender: mainWebContents }, {
+      dataOwnerId: 'test-owner',
+      ownerGeneration: 1,
+      hiddenSessionIds: ['auto-1'],
+      knownSessionIds: ['auto-1'],
+      fallbackRules: { hideAutomations: true, hideTaskCreated: false, hideTeammates: false },
+    })).toEqual({ ok: true });
+
+    // Running: appears on island, Live Activity, and menu bar.
+    playSound.mockClear();
+    service.handleAgentEvent({ sessionId: 'auto-1', agentKind: 'codex' }, {
+      type: 'status', source: 'codex', data: { isRunning: true, status: 'Working' },
+    });
+    expect(published.at(-1)?.sessions.map((s) => s.sessionId)).toEqual(['auto-1']);
+    expect(service.getTaskOverview().map((s) => s.sessionId)).toEqual(['auto-1']);
+    expect(liveActivityStates.at(-1)).toMatchObject({ status: 'running', runningCount: 1 });
+    expect(playSound).toHaveBeenCalledWith(customSound('start.wav'));
+
+    // Completed: disappears from island, Live Activity, and menu bar; no completion sound; mobile count keeps it.
+    playSound.mockClear();
+    service.handleAgentEvent({ sessionId: 'auto-1', agentKind: 'codex' }, doneEvent());
+    expect(published.at(-1)?.sessions).toEqual([]);
+    expect(service.getTaskOverview()).toEqual([]);
+    expect(liveActivityStates.at(-1)).toBeNull();
+    expect(playSound).not.toHaveBeenCalled();
+    expect(service.getLocalTaskOverview().map((s) => s.sessionId)).toEqual(['auto-1']);
+    expect(service.getSessionActivitySnapshots()).toEqual([
+      expect.objectContaining({ sessionId: 'auto-1', phase: 'completed', attention: true }),
+    ]);
+
+    // Ask-user question: surfaces on island + Live Activity and plays attention sound.
+    handleInteractionRequestForTest(service, { sessionId: 'auto-1', agentKind: 'codex' }, {
+      kind: 'ask_user_question',
+      requestId: 'q-auto',
+      questions: [{ question: 'Proceed?', header: 'Confirm', options: [], multiSelect: false }],
+    });
+    expect(published.at(-1)?.sessions.map((s) => s.sessionId)).toEqual(['auto-1']);
+    expect(liveActivityStates.at(-1)).toMatchObject({ status: 'attention', attentionCount: 1 });
+    expect(playSound).toHaveBeenCalledWith(customSound('attention.wav'));
+
+    // Dismiss question and finish again (suppressed), then un-hide via sidebar: appears silently with no stale sound.
+    service.handleInteractionDismissed('auto-1', 'q-auto');
+    playSound.mockClear();
+    service.handleAgentEvent({ sessionId: 'auto-1', agentKind: 'codex' }, doneEvent());
+    expect(published.at(-1)?.sessions).toEqual([]);
+    expect(playSound).not.toHaveBeenCalled();
+
+    handler!({ sender: mainWebContents }, {
+      dataOwnerId: 'test-owner',
+      ownerGeneration: 1,
+      hiddenSessionIds: [],
+      knownSessionIds: ['auto-1'],
+      fallbackRules: { hideAutomations: false, hideTaskCreated: false, hideTeammates: false },
+    });
+    expect(published.at(-1)?.sessions.map((s) => s.sessionId)).toEqual(['auto-1']);
+    expect(playSound).not.toHaveBeenCalled();
+  }, 20_000);
+
+  it('uses sidebar fallbackRules for brand-new local tasks not yet synced from renderer while exempting pinned tasks', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const published: AgentIslandDisplayState[] = [];
+    const readSessionSidebarFacts = vi.fn(async (sessionId: string) => {
+      if (sessionId === 'new-child') {
+        return {
+          source: 'desktop',
+          title: 'Child task',
+          pinnedAt: null,
+          hasCreatedBySession: true,
+          workingDir: '/repo',
+          projectDir: '/repo',
+          companionRole: null,
+        };
+      }
+      if (sessionId === 'new-pinned-child') {
+        return {
+          source: 'desktop',
+          title: 'Pinned child',
+          pinnedAt: 1_000,
+          hasCreatedBySession: true,
+          workingDir: '/repo',
+          projectDir: '/repo',
+          companionRole: null,
+        };
+      }
+      return null;
+    });
+
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      readSessionSidebarFacts,
+      nativeHost: {
+        failed: false,
+        headless: false,
+        publish: (display) => {
+          published.push(display);
+          return true;
+        },
+        suspend: () => undefined,
+      },
+    });
+    service.setEnabled(true);
+    service.setSidebarVisibility({
+      hiddenSessionIds: [],
+      knownSessionIds: [],
+      fallbackRules: { hideAutomations: false, hideTaskCreated: true, hideTeammates: false },
+    });
+
+    // Both start running; fallback facts load asynchronously while running.
+    service.handleAgentEvent({ sessionId: 'new-child', agentKind: 'codex' }, {
+      type: 'status', source: 'codex', data: { isRunning: true, status: 'Running' },
+    });
+    service.handleAgentEvent({ sessionId: 'new-pinned-child', agentKind: 'codex' }, {
+      type: 'status', source: 'codex', data: { isRunning: true, status: 'Running' },
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    service.handleAgentEvent({ sessionId: 'new-child', agentKind: 'codex' }, doneEvent());
+    service.handleAgentEvent({ sessionId: 'new-pinned-child', agentKind: 'codex' }, doneEvent());
+
+    // Unpinned task-created session is suppressed on completion; pinned one stays visible.
+    expect(service.getTaskOverview().map((s) => s.sessionId)).toEqual(['new-pinned-child']);
+    expect(published.at(-1)?.sessions.map((s) => s.sessionId)).toEqual(['new-pinned-child']);
+  }, 20_000);
 });
