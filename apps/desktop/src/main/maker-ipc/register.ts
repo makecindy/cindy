@@ -5592,6 +5592,10 @@ export async function prepareBotSessionForImSend(sessionId: string): Promise<str
   return prepareBotSessionForImSendHolder ? prepareBotSessionForImSendHolder(sessionId) : null;
 }
 
+let healStaleExplicitProviderRouteHolder: ((
+  sessionId: string, model: string, providerId: string,
+) => Promise<boolean>) | null = null;
+
 let applyPiImModelSelectionHolder: ((
   sessionId: string, model: string, providerId: string | null | undefined,
   previousRoute: { model: string; providerId: string | null } | null,
@@ -6677,6 +6681,8 @@ const sessionTurnObserverDependencies = {
     agentInputCoordinatorHolder?.noteProviderInitiatedTurn(session.id, generation),
   beforeLocalProviderStart: (session: Session) =>
     withCindyMakeProjectUse(app.getPath('userData'), session.workDir, async () => undefined),
+  healStaleExplicitProviderRoute: async (sessionId: string, model: string, providerId: string) =>
+    healStaleExplicitProviderRouteHolder?.(sessionId, model, providerId) ?? false,
   silentStopTurnLeaseGate,
   sessionTurnLeaseTracker,
   providerTurnLeaseId,
@@ -24378,6 +24384,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (result.contextWindowConfirmationRequired) {
       throw new Error('Pi model settings need a smaller context window; confirm the switch before continuing');
     }
+  };
+  healStaleExplicitProviderRouteHolder = async (sessionId, model, providerId) => {
+    const result = await handleSetModel(sessionId, model, providerId, undefined, undefined, {
+      source: 'agent', sessionLockHeld: true, applyingUserSelectionOnSend: true,
+      refreshPiConfiguration: true,
+    });
+    return !result.superseded && !result.deferred && !result.contextWindowConfirmationRequired;
   };
   applyPiPendingSelection = createApplyPiPendingSelection({ handleSetModel });
   applyPiImModelSelectionHolder = async (sessionId, model, providerId, previousRoute, options) => {

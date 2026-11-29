@@ -118,6 +118,7 @@ describe('checkModelRoute', () => {
     expect(checkModelRoute(v, 'pi', 'hy4-flash-free', 'minimax')).toEqual({
       kind: 'reroute',
       providerId: 'opencode-go',
+      reason: 'stale-explicit-provider',
     });
     // 显式点名用户自建来源时仍不静默换源。
     const userCatalog = {
