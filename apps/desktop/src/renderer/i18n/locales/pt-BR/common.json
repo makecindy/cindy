@@ -15443,7 +15443,8 @@
         "providerGroupLabel": "{{provider}} · {{group}}",
         "providerGroupRunningOn": "Em execução em {{device}}",
         "providerGroupRunningHere": "Em execução neste computador",
-        "providerGroupUnassigned": "O Grupo de computadores escolhe um computador quando a tarefa começa; o uso passa a ser exibido para esse computador"
+        "providerGroupUnassigned": "O Grupo de computadores escolhe um computador quando a tarefa começa; o uso passa a ser exibido para esse computador",
+        "routeTaskEffort": "Esforço de raciocínio só para esta tarefa (a rota “{{name}}” não muda)"
       },
       "speed": {
         "label": "Velocidade",
@@ -24460,7 +24461,9 @@
         "sameHour": "O início e o fim não podem ser o mesmo horário.",
         "full": "Até {{count}} exceções.",
         "needOtherRoute": "Crie outra rota para poder trocar para ela por horário."
-      }
+      },
+      "sourceEffortFollow": "Seguir a rota",
+      "sourceEffort": "Esforço de raciocínio desta fonte"
     },
     "overview": {
       "mapTitle": "Como as novas tarefas escolhem um modelo",

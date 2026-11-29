@@ -15257,7 +15257,8 @@
         "providerGroupLabel": "{{provider}} · {{group}}",
         "providerGroupRunningOn": "目前在 {{device}} 上執行",
         "providerGroupRunningHere": "目前在這台電腦上執行",
-        "providerGroupUnassigned": "開始後由電腦組選一台電腦，用量依那台顯示"
+        "providerGroupUnassigned": "開始後由電腦組選一台電腦，用量依那台顯示",
+        "routeTaskEffort": "推理強度只對這個任務生效（路由「{{name}}」本身不變）"
       },
       "modelListAria": "模型清單",
       "speed": {
@@ -24112,7 +24113,9 @@
         "sameHour": "開始和結束不能是同一個時刻。",
         "full": "最多 {{count}} 條例外。",
         "needOtherRoute": "再建一個路由，才能按時段改走它。"
-      }
+      },
+      "sourceEffortFollow": "跟隨路由",
+      "sourceEffort": "這個來源的推理強度"
     },
     "overview": {
       "mapTitle": "現在怎麼走",

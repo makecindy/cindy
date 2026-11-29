@@ -169,6 +169,7 @@ export async function bindModelGroupSession(
   sessionId: string,
   selection: ModelGroupSelection,
   result: ModelGroupResolveResult | Pick<ModelGroupSwitchOffer, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId' | 'accountId'> | null,
+  options: { taskEffort?: boolean } = {},
 ): Promise<void> {
   const route: { agentKind: ModelGroupCandidate['agentKind']; providerId: string; model: string; agentDeviceId?: string; accountId?: string } | null =
     !result ? null : 'outcome' in result ? (result.outcome === 'routed' ? result.route : null) : result;
@@ -183,6 +184,7 @@ export async function bindModelGroupSession(
       ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
       ...(route.accountId ? { accountId: route.accountId } : {}),
     },
+    ...(options.taskEffort ? { taskEffort: true as const } : {}),
   }).catch((err: unknown) => log.warn('model group session binding failed', err));
 }
 

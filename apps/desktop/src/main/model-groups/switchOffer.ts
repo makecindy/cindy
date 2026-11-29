@@ -178,6 +178,7 @@ export async function computeModelGroupSwitchOffer(
       ...(recovery?.scheduled ? { scheduled: true } : {}),
       ...(wanted.effort ? { effort: wanted.effort } : {}),
       ...(wanted.fastMode ? { fastMode: wanted.fastMode } : {}),
+      ...(storedBinding?.taskEffort && wanted.effort ? { taskEffort: true as const } : {}),
     } : undefined,
     sshHostId ? { sshHostId } : undefined,
   );

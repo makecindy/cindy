@@ -488,6 +488,8 @@ export interface UnifiedModelPanelProps {
     leading: UnifiedQuickConfigLeading | null;
     controls: boolean;
     onClose: () => void;
+    /** 正在用的不是一行模型(草稿选中智能路由)时，调用方给的只调档位的那一种；插件引擎的档位优先。 */
+    level?: UnifiedQuickConfigLevelTarget | null;
   };
 }
 
@@ -2772,7 +2774,7 @@ function UnifiedModelPanelContent({
     <UnifiedQuickConfigFooter
       leading={quickConfig.leading}
       target={quickTarget?.target ?? null}
-      levelTarget={pluginLevelTarget}
+      levelTarget={pluginLevelTarget ?? quickConfig.level ?? null}
       effortLabelOf={effortLabelOf}
       overlayClassName={overlayClassName}
       onEngineChange={(engine) => {

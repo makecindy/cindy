@@ -15317,7 +15317,8 @@
         "providerGroupLabel": "{{provider}} · {{group}}",
         "providerGroupRunningOn": "Läuft auf {{device}}",
         "providerGroupRunningHere": "Läuft auf diesem Computer",
-        "providerGroupUnassigned": "Die Computergruppe wählt beim Start der Aufgabe einen Computer; die Nutzung wird dann für diesen Computer angezeigt"
+        "providerGroupUnassigned": "Die Computergruppe wählt beim Start der Aufgabe einen Computer; die Nutzung wird dann für diesen Computer angezeigt",
+        "routeTaskEffort": "Denkaufwand nur für diese Aufgabe (Route „{{name}}“ bleibt unverändert)"
       },
       "speed": {
         "label": "Geschwindigkeit",
@@ -24216,7 +24217,9 @@
         "sameHour": "Beginn und Ende dürfen nicht gleich sein.",
         "full": "Bis zu {{count}} Ausnahmen.",
         "needOtherRoute": "Erstelle eine weitere Route, um nach Tageszeit zu ihr zu wechseln."
-      }
+      },
+      "sourceEffortFollow": "Route folgen",
+      "sourceEffort": "Denkaufwand dieser Quelle"
     },
     "overview": {
       "mapTitle": "So wählen neue Aufgaben ein Modell",

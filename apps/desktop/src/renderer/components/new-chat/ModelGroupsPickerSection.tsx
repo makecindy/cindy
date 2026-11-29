@@ -14,11 +14,12 @@ import { COMPOSER_MENU_ROW, menuRowAttrs } from '@/components/ui/menu-row';
 import { toggleModelGroupFavorite, useModelGroupFavorites } from '@/features/model-groups/modelGroupFavorites';
 import { cn } from '@/lib/utils';
 
-import type {
-  ModelGroupRoute,
-  ModelGroupSelection,
-  ModelGroupSessionBindingView,
-  ModelGroupsConfig,
+import {
+  modelGroupUniformEffort,
+  type ModelGroupRoute,
+  type ModelGroupSelection,
+  type ModelGroupSessionBindingView,
+  type ModelGroupsConfig,
 } from '../../../shared/modelGroups';
 
 export interface ModelGroupsPickerProps {
@@ -51,7 +52,15 @@ export interface ModelGroupsPickerProps {
   onManage?(): void;
   /** 另一台电脑自己的模式，每台一格；只列有模式的电脑。选中的 selection 带上那台的 deviceId。 */
   devices?: readonly ModelGroupsPickerDevice[];
+  /**
+   * 新任务草稿选中智能路由时，底栏拉杆只改这个任务的推理强度，不改路由本身(2026-11-29 用户裁决)。
+   * value null = 没调过，按来源 / 路由的推理强度。发出后由主进程记在任务的托管绑定上，之后换来源也沿用。
+   */
+  taskEffort?: { value: string | null; onChange(effort: string): void };
 }
+
+/** 智能路由可选的推理强度档(设置页与底栏共用)。选中的模型不支持某一档时按它自己的默认档运行。 */
+export const MODEL_GROUP_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 
 export interface ModelGroupsPickerDevice {
   deviceId: string;
@@ -80,8 +89,11 @@ export function useModelGroupPickerRows(config: ModelGroupsConfig, deviceId?: st
 
 /** 选择器里一个模式的一行：名字与「来源数 · 选法 · 推理强度」。 */
 export function buildModelGroupPickerRows(config: ModelGroupsConfig, t: TFunction, deviceId?: string): PickerRow[] {
-  const effortLabel = (route: ModelGroupRoute) =>
-    route.effort ? t(`effortLevels.${route.effort}`, { defaultValue: route.effort }) : '';
+  // 来源各自配了推理强度、彼此不同时不写一档(modelGroupUniformEffort)。
+  const effortLabel = (route: ModelGroupRoute) => {
+    const effort = modelGroupUniformEffort(route);
+    return effort ? t(`effortLevels.${effort}`, { defaultValue: effort }) : '';
+  };
   const hint = (route: ModelGroupRoute) => [
     t('modelGroups.sourceCount', { count: route.candidates.length }),
     t(`modelGroups.strategy.${route.strategy}.title`),

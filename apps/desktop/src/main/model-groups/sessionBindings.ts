@@ -36,6 +36,11 @@ export interface ModelGroupSessionBinding {
   /** 当前用着的候选：modelGroupCandidateKey。 */
   pickedKey: string;
   at: number;
+  /**
+   * 推理强度按任务自己的(新建时在底栏调过，2026-11-29 用户裁决「只改这一个任务」)：之后每轮换来源都沿用任务此刻的档位，
+   * 不退回来源 / 路由的推理强度。换到同一条路由的另一个来源时保留；改选别的路由或解除托管时随绑定一起清掉。
+   */
+  taskEffort?: true;
 }
 
 function filePath(): string | null {
@@ -58,7 +63,9 @@ function binding(value: unknown): ModelGroupSessionBinding | null {
     ? raw.pickedKey
     : null;
   const at = typeof raw.at === 'number' && Number.isFinite(raw.at) ? raw.at : null;
-  return selection && pickedKey && at !== null ? { selection, pickedKey, at } : null;
+  return selection && pickedKey && at !== null
+    ? { selection, pickedKey, at, ...(raw.taskEffort === true ? { taskEffort: true as const } : {}) }
+    : null;
 }
 
 type Bindings = Map<string, ModelGroupSessionBinding>;
@@ -208,17 +215,26 @@ function writeTo(file: string, state: BindingsState): boolean {
   }
 }
 
+function sameModelGroupSelection(a: ModelGroupSelection, b: ModelGroupSelection): boolean {
+  return a.type === b.type && a.id === b.id && (a.deviceId ?? null) === (b.deviceId ?? null);
+}
+
 /** 记下(或改写)这个任务来自哪个组、现在用着哪个候选。写盘失败只记日志。 */
 export function bindModelGroupSession(
   sessionId: string,
   selection: ModelGroupSelection,
   pickedKey: string,
   now: number = Date.now(),
+  options: { taskEffort?: boolean } = {},
 ): boolean {
   const file = filePath();
-  const entry = binding({ selection, pickedKey, at: now });
-  if (!file || !validSessionId(sessionId) || !entry) return false;
+  if (!file || !validSessionId(sessionId)) return false;
   const state = readFrom(file);
+  // 没说的时候沿用：同一条路由换来源(每轮选路、出错接替)不丢「按任务自己的推理强度」。
+  const previous = state.bindings.get(sessionId);
+  const keepTaskEffort = options.taskEffort ?? (!!previous?.taskEffort && sameModelGroupSelection(previous.selection, selection));
+  const entry = binding({ selection, pickedKey, at: now, ...(keepTaskEffort ? { taskEffort: true } : {}) });
+  if (!entry) return false;
   state.bindings.set(sessionId, entry);
   state.detached.delete(sessionId);
   if (!writeTo(file, state)) return false;

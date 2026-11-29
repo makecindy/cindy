@@ -1350,4 +1350,31 @@ describe('saved user routes', () => {
     expect(trigger.querySelector('[data-model-group-trigger-effort]')?.textContent).toBeTruthy();
     expect(trigger.textContent).not.toContain('gemini-4-neon');
   });
+
+  // 2026-11-29 用户裁决「只改这一个任务」：草稿选中路由时底栏拉杆改的是这个任务的推理强度，按钮跟着写它，
+  // 路由本身不动。旧代码草稿选路由时底栏没有拉杆。最小失败输入：带 quickConfig 打开选中「大神」的面板。
+  it('lets a route draft set its own effort from the footer and shows it on the button', async () => {
+    const onChange = vi.fn();
+    const view = renderSelector({
+      unifiedPanel: true,
+      quickConfig: {},
+      modelGroups: { config: routeConfig, active: { type: 'route', id: 'dashen' }, onSelect: vi.fn(), taskEffort: { value: null, onChange } },
+    });
+    const effortOf = () => screen.getByRole('button', { name: /大神/ }).querySelector('[data-model-group-trigger-effort]')?.textContent;
+    const routeLabel = effortOf();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: /大神/ })));
+    const slider = await waitFor(() => {
+      const found = document.querySelector('[data-model-quick-config] [data-quick-config-level] [role="slider"]');
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    await act(async () => fireEvent.keyDown(slider, { key: 'ArrowRight' }));
+    expect(onChange).toHaveBeenLastCalledWith('xhigh');
+    view.unmount();
+    renderSelector({
+      modelGroups: { config: routeConfig, active: { type: 'route', id: 'dashen' }, onSelect: vi.fn(), taskEffort: { value: 'low', onChange } },
+    });
+    expect(effortOf()).toBeTruthy();
+    expect(effortOf()).not.toBe(routeLabel);
+  });
 });

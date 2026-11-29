@@ -15317,7 +15317,8 @@
         "providerGroupLabel": "{{provider}} · {{group}}",
         "providerGroupRunningOn": "Running on {{device}}",
         "providerGroupRunningHere": "Running on this computer",
-        "providerGroupUnassigned": "The Computer Group picks a computer when the task starts; usage then shows for that computer"
+        "providerGroupUnassigned": "The Computer Group picks a computer when the task starts; usage then shows for that computer",
+        "routeTaskEffort": "Reasoning effort for this task only (route “{{name}}” stays as is)"
       },
       "speed": {
         "label": "Speed",
@@ -24216,7 +24217,9 @@
         "sameHour": "Start and end cannot be the same time.",
         "full": "Up to {{count}} exceptions.",
         "needOtherRoute": "Create another route to switch to it by time of day."
-      }
+      },
+      "sourceEffortFollow": "Follow route",
+      "sourceEffort": "Reasoning effort for this source"
     },
     "overview": {
       "mapTitle": "How new tasks pick a model",

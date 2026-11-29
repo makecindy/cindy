@@ -15257,7 +15257,8 @@
         "providerGroupLabel": "{{provider}} · {{group}}",
         "providerGroupRunningOn": "今行于 {{device}}",
         "providerGroupRunningHere": "今行于此机",
-        "providerGroupUnassigned": "始后由机组择一机，耗用依彼机而示"
+        "providerGroupUnassigned": "始后由机组择一机，耗用依彼机而示",
+        "routeTaskEffort": "思之深浅，独施此务（路「{{name}}」不易）"
       },
       "modelListAria": "模型录",
       "speed": {
@@ -24113,7 +24114,9 @@
         "sameHour": "起讫不可同时。",
         "full": "至多 {{count}} 条例外。",
         "needOtherRoute": "再立一路，方可依时段改行之。"
-      }
+      },
+      "sourceEffortFollow": "从路",
+      "sourceEffort": "此源之思深"
     },
     "overview": {
       "mapTitle": "今如何行",

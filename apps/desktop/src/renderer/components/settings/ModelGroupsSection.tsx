@@ -14,6 +14,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { Select } from '@/components/ui/select';
+import { MODEL_GROUP_EFFORTS } from '@/components/new-chat/ModelGroupsPickerSection';
 import {
   SettingsBlock,
   SettingsCard,
@@ -42,6 +43,7 @@ import {
   MODEL_GROUP_STRATEGIES,
   modelGroupAutoSwitchOn,
   modelGroupCandidateKey,
+  modelGroupUniformEffort,
   modelGroupWeight,
   type ModelGroupCandidate,
   type ModelGroupException,
@@ -68,7 +70,7 @@ import { useSettingsSectionTarget } from './useSettingsSectionTarget';
 import { useSettingsSubpageScroll } from './useSettingsSubpageScroll';
 
 const log = createLogger('ModelGroupsSection');
-const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+const EFFORTS = MODEL_GROUP_EFFORTS;
 const UNSET_EFFORT = '__unset__';
 
 type View = { kind: 'list' } | { kind: 'route' | 'source'; id: string; focusType?: boolean }
@@ -240,10 +242,22 @@ export function ModelGroupsSection({ scrollRef, focusProvider }: {
     ],
     [t],
   );
+  // 每个来源自己的推理强度(2026-11-29)：默认跟随路由；模型不支持这一档时按路由的，再不行按模型默认档。
+  const sourceEffortOptions = useMemo(
+    () => [
+      { value: UNSET_EFFORT, label: t('modelGroups.settings.sourceEffortFollow') },
+      ...EFFORTS.map((value) => ({ value, label: t(`effortLevels.${value}`) })),
+    ],
+    [t],
+  );
   const routeSummary = (route: ModelGroupRoute) => [
     t('modelGroups.sourceCount', { count: route.candidates.length }),
     t(`modelGroups.strategy.${route.strategy}.title`),
-    route.effort ? t(`effortLevels.${route.effort}`, { defaultValue: route.effort }) : '',
+    // 来源各自配了推理强度、彼此不同时不写一档。
+    (() => {
+      const effort = modelGroupUniformEffort(route);
+      return effort ? t(`effortLevels.${effort}`, { defaultValue: effort }) : '';
+    })(),
   ].filter(Boolean).join(' · ');
 
   const openRoute = (id: string) => {
@@ -429,7 +443,13 @@ export function ModelGroupsSection({ scrollRef, focusProvider }: {
           if (key === undefined && current.candidates.length >= MODEL_GROUP_LIMITS.candidates) return latest;
           const candidates = previous
             ? current.candidates.map((item) => item === previous
-              ? { ...selected, ...(item.off ? { off: item.off } : {}), ...(item.weight !== undefined ? { weight: item.weight } : {}) }
+              ? {
+                  ...selected,
+                  ...(item.off ? { off: item.off } : {}),
+                  ...(item.weight !== undefined ? { weight: item.weight } : {}),
+                  // 换模型时保留这个来源的推理强度；新模型不支持时选路照常按路由 / 模型默认档。
+                  ...(item.effort ? { effort: item.effort } : {}),
+                }
               : item)
             : [...current.candidates, selected];
           outcome.value = 'applied';
@@ -559,6 +579,19 @@ export function ModelGroupsSection({ scrollRef, focusProvider }: {
                       className={cn(candidate.off && '[&>span:nth-child(-n+2)]:opacity-60')}
                       trailing={
                         <span className="flex shrink-0 items-center gap-1">
+                          <span className="mr-2 flex items-center" data-model-group-candidate-effort={candidate.effort ?? ''}>
+                            <Select
+                              label={`${t('modelGroups.settings.sourceEffort')} · ${label}`}
+                              value={candidate.effort ?? UNSET_EFFORT}
+                              options={sourceEffortOptions}
+                              width="sm"
+                              onValueChange={(value) => void patchCandidate(key, (item) => {
+                                const { effort: _previous, ...rest } = item;
+                                void _previous;
+                                return value === UNSET_EFFORT ? rest : { ...rest, effort: value };
+                              })}
+                            />
+                          </span>
                           {route.strategy === 'weighted' && (
                             <span className="mr-2 flex items-center">
                               <WeightInput

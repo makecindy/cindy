@@ -233,6 +233,11 @@ export interface ModelGroupCandidate {
   off?: boolean;
   /** 「按权重」时这个来源的权重，1–1000；不设为 1。别的选法下保留不用。 */
   weight?: number;
+  /**
+   * 这个来源自己的推理强度(2026-11-29 用户裁决：每个来源可单独配)。不设 = 跟随路由。
+   * 生效顺序见 modelGroupEffortChain：任务自己选的 → 来源的 → 路由的；选中的模型不支持某一档就看下一档，都不支持时按模型默认档。
+   */
+  effort?: string;
 }
 
 /**
@@ -495,10 +500,20 @@ export interface ModelGroupResolveRequest {
   cachedQuota?: boolean;
   /**
    * 本轮消息的情况；时间由主进程自己取，不信界面传来的。
-   * effort / fastMode = 用户在选择器里给这个模型选的思考深度与 Fast：只对供应商路由展开出来的路由生效
+   * effort / fastMode = 用户在选择器里给这个模型选的思考深度与 Fast：只对供应商路由展开出来的路由生效(effort 带 taskEffort 时对所有路由生效)
    * (它们在选择器里就是普通模型行，这两项用户照常能调)，选中的来源不支持时不带。
    */
-  context?: { scheduled?: boolean; hasImages?: boolean; effort?: string; fastMode?: true | 'ultrafast' };
+  context?: {
+    scheduled?: boolean;
+    hasImages?: boolean;
+    effort?: string;
+    fastMode?: true | 'ultrafast';
+    /**
+     * effort 是这个任务自己选的(新任务草稿在底栏调过，或托管中的任务记着「按任务自己的」)：优先于来源与路由的推理强度。
+     * 旧版主机不认这个字段，照旧按来源 / 路由的推理强度。
+     */
+    taskEffort?: true;
+  };
   /**
    * 只在这个运行位置的来源里选(agentDeviceId null = 本机)。省略 = 不限(含跨本地、分享与远程位置)。
    */
@@ -544,13 +559,44 @@ function candidate(raw: unknown): ModelGroupCandidate | null {
     if (!accountId) return null;
   }
   const weight = modelGroupWeight(value.weight);
+  const effort = text(value.effort, MODEL_GROUP_LIMITS.effort);
   return {
     agentKind: kind, providerId, model,
     ...(agentDeviceId ? { agentDeviceId } : {}),
     ...(accountId ? { accountId } : {}),
     ...(value.off === true ? { off: true } : {}),
     ...(weight !== 1 ? { weight } : {}),
+    ...(effort ? { effort } : {}),
   };
+}
+
+/**
+ * 路由在选择器里能写成一档的推理强度：所有开着的来源实际想用的那档相同时才有(来源自己配的，否则路由的)；
+ * 来源之间不一样时为 null，按钮与说明不写一档，免得显示「高」而这次选中的来源按「低」跑。
+ */
+export function modelGroupUniformEffort(route: Pick<ModelGroupRoute, 'effort' | 'candidates'>): string | null {
+  const wanted = new Set(route.candidates.filter((candidate) => !candidate.off).map((candidate) => candidate.effort ?? route.effort ?? ''));
+  if (wanted.size === 0) return route.effort ?? null;
+  return wanted.size === 1 ? [...wanted][0] || null : null;
+}
+
+/**
+ * 一个来源依次想用的推理强度(去重、去空)：任务自己选的(context.taskEffort 时的 context.effort)→ 来源的 → 路由的；
+ * 供应商路由展开出来的路由最后再看用户在模型行上选的(context.effort)。调用方取第一个被选中模型支持的一档，
+ * 都不支持时不带，按该模型的默认档运行。
+ */
+export function modelGroupEffortChain(
+  route: Pick<ModelGroupRoute, 'effort' | 'parent'>,
+  candidate: Pick<ModelGroupCandidate, 'effort'>,
+  context?: Pick<NonNullable<ModelGroupResolveRequest['context']>, 'effort' | 'taskEffort'>,
+): string[] {
+  const chain = [
+    context?.taskEffort ? context.effort : undefined,
+    candidate.effort,
+    route.effort,
+    route.parent ? context?.effort : undefined,
+  ];
+  return chain.filter((value, index): value is string => !!value && chain.indexOf(value) === index);
 }
 
 /** 权重：1–1000 的整数；没设、格式不对按 1，超出范围的收到边界。 */
