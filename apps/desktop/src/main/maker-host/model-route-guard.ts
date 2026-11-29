@@ -327,6 +327,11 @@ function checkDisableAxisRoute(
     if (alternative) {
       return { kind: 'reject', reason: 'explicit-source-unavailable' };
     }
+    // 没有启用替代拷贝时,只有内置旧来源才沿用隐式口径裁决；用户/组织来源
+    // 不匹配必须严格拒绝,不能让宽松入口把请求改道到默认来源。
+    if (oldProvider?.source !== 'builtin') {
+      return { kind: 'reject', reason: 'explicit-source-unavailable' };
+    }
     // 没有启用替代拷贝时沿用隐式口径裁决,让宽松入口仍能降级到 fallbackModel。
   }
 

@@ -171,6 +171,30 @@ describe('checkModelRoute', () => {
     })).toMatchObject({ model: 'MiniMax-M3.1-Flash', degraded: true });
   });
 
+  it('用户/组织来源没有启用替代时严格拒绝，不借宽松入口改道默认来源', () => {
+    for (const source of ['user', 'organization'] as const) {
+      const catalog = {
+        providers: [
+          provider('minimax', [model('MiniMax-M3.1-Flash')], source, 'pi'),
+          provider('opencode-go', [model('hy4-flash-free')], 'builtin', 'pi'),
+        ],
+      } as Catalog;
+      const v = buildRegistry(
+        catalog,
+        { minimax: true, 'opencode-go': true },
+        {},
+        { disabledModels: { 'opencode-go:hy4-flash-free': true } },
+      );
+      expect(checkModelRoute(v, 'pi', 'hy4-flash-free', 'minimax')).toEqual({
+        kind: 'reject',
+        reason: 'explicit-source-unavailable',
+      });
+      expect(resolveLenientRoute(v, 'pi', 'hy4-flash-free', 'minimax', {
+        fallbackModel: 'MiniMax-M3.1-Flash',
+      })).toMatchObject({ model: undefined, providerId: 'minimax', degraded: true });
+    }
+  });
+
   it('删除账号后未知模型、空目录和宽松入口也不能回退其它账号', () => {
     for (const v of [views(), []]) {
       expect(checkModelRoute(v, 'claude-code', 'unknown-model', 'deleted-account'))
