@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
 
+import { normalizeInputDeviceBotAction } from '../../shared/inputDevices.js';
 import {
   WORKLOUDER_CODEX_AGENT_SLOT_COUNT,
   WORKLOUDER_CODEX_ANALOG_DIRECTIONS,
@@ -86,12 +87,8 @@ function normalizeAction(raw: unknown): WorkLouderCodexAction | null {
   if (value.type === 'task' && isBoundedString(value.sessionId, 512)) {
     return { type: 'task', sessionId: value.sessionId };
   }
-  if (value.type === 'bot' && isBoundedString(value.botId, 512)) {
-    if (value.deviceId === undefined) return { type: 'bot', botId: value.botId };
-    if (isBoundedString(value.deviceId, 256)) {
-      return { type: 'bot', botId: value.botId, deviceId: value.deviceId };
-    }
-    return null;
+  if (value.type === 'bot') {
+    return normalizeInputDeviceBotAction(value);
   }
   if (value.type === 'keycap' && isWorkLouderCodexKeycapId(value.keycapId)) {
     return { type: 'keycap', keycapId: value.keycapId };

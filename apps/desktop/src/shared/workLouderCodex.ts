@@ -24,6 +24,7 @@ export const WORKLOUDER_CODEX_DEVICE: InputDeviceDescriptor = {
   capabilities: [
     { kind: 'task-slots', count: 6 },
     { kind: 'commands' },
+    { kind: 'bot' },
     { kind: 'voice' },
     { kind: 'encoder' },
     { kind: 'stick' },

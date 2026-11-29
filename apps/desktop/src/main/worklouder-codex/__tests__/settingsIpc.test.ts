@@ -270,7 +270,7 @@ describe('Work Louder Codex settings IPC business body', () => {
     expect(source).toContain('workLouderAccessories.applySettings(model, persisted[model]);');
     expect(source).toContain('workLouderCodexLightingController.start();');
     expect(source).toContain('hostClient.probe()');
-    expect(source).toContain('const win = actionWindowRouter.resolve(action);');
+    expect(source).toContain('resolveWindow: (action) => actionWindowRouter.resolve(action)');
     expect(source).toContain('if (systemFrontmostInput.handle(action)) return;');
     expect(source).toContain('return win === main || isSecondaryAppWindow(win);');
     expect(source.indexOf('workLouderAccessories.applySettings(model, persisted[model]);')).toBeLessThan(

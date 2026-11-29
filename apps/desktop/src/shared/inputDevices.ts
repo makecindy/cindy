@@ -60,9 +60,15 @@ export type InputDeviceRendererAction =
   | { type: 'scroll-stop' }
   | { type: 'keyboard'; key: 'ArrowUp' | 'ArrowDown' | 'Enter' };
 
+export type InputDeviceBotAction = Extract<InputDeviceAction, { type: 'bot' }>;
+
+export const INPUT_DEVICE_BOT_ID_MAX_LENGTH = 512;
+export const INPUT_DEVICE_BOT_DEVICE_ID_MAX_LENGTH = 256;
+
 export type InputDeviceCapability =
   | { kind: 'task-slots'; count: number }
   | { kind: 'commands' }
+  | { kind: 'bot' }
   | { kind: 'voice' }
   | { kind: 'encoder' }
   | { kind: 'stick' }
@@ -92,6 +98,41 @@ export interface InputDevicePublishedTask {
 
 export function isInputDeviceCommandId(value: unknown): value is InputDeviceCommandId {
   return typeof value === 'string' && (INPUT_DEVICE_COMMAND_IDS as readonly string[]).includes(value);
+}
+
+/**
+ * Shared validator for hardware "Open buddy" bindings.
+ * Accepts `{ type: 'bot', botId }` (local/cloud buddy) or `{ type: 'bot', botId, deviceId }`
+ * (cross-computer buddy), rejecting unknown keys and empty/overlong identifiers.
+ */
+export function isInputDeviceBotAction(value: unknown): value is InputDeviceBotAction {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (key !== 'type' && key !== 'botId' && key !== 'deviceId') return false;
+  }
+  if (record.type !== 'bot') return false;
+  if (
+    typeof record.botId !== 'string' ||
+    record.botId.length === 0 ||
+    record.botId.length > INPUT_DEVICE_BOT_ID_MAX_LENGTH
+  ) {
+    return false;
+  }
+  if (record.deviceId === undefined) return true;
+  return (
+    typeof record.deviceId === 'string' &&
+    record.deviceId.length > 0 &&
+    record.deviceId.length <= INPUT_DEVICE_BOT_DEVICE_ID_MAX_LENGTH
+  );
+}
+
+/** Returns a clean, cloned `InputDeviceBotAction`, or `null` when malformed. */
+export function normalizeInputDeviceBotAction(value: unknown): InputDeviceBotAction | null {
+  if (!isInputDeviceBotAction(value)) return null;
+  return value.deviceId !== undefined
+    ? { type: 'bot', botId: value.botId, deviceId: value.deviceId }
+    : { type: 'bot', botId: value.botId };
 }
 
 export function inputDeviceHasCapability(

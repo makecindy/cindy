@@ -28,6 +28,12 @@ import {
   type WorkLouderCodexPublishedTask,
   type WorkLouderModel,
 } from '../../shared/workLouderCodex.js';
+import {
+  parseInputDeviceBotAction,
+  rejectUnknownInputDeviceKeys as rejectUnknownKeys,
+  requireBoundedInputDeviceString as requireBoundedString,
+  requireInputDeviceRecord as requireRecord,
+} from '../input-devices/actionValidation.js';
 import { WORKLOUDER_CODEX_TASK_OPTION_LIMIT } from './taskSlots.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
@@ -239,14 +245,7 @@ function parseAction(value: unknown, nullable: boolean): WorkLouderCodexAction |
     return { type: 'task', sessionId: requireBoundedString(record.sessionId, 512, 'sessionId') };
   }
   if (record.type === 'bot') {
-    rejectUnknownKeys(record, ['type', 'botId', 'deviceId'], 'bot action field');
-    const botId = requireBoundedString(record.botId, 512, 'botId');
-    if (record.deviceId === undefined) return { type: 'bot', botId };
-    return {
-      type: 'bot',
-      botId,
-      deviceId: requireBoundedString(record.deviceId, 256, 'deviceId'),
-    };
+    return parseInputDeviceBotAction(record);
   }
   if (record.type === 'keycap') {
     rejectUnknownKeys(record, ['type', 'keycapId'], 'keycap action field');
@@ -419,29 +418,6 @@ export function createWorkLouderCodexSettingsIpc(deps: WorkLouderCodexSettingsIp
       );
     },
   };
-}
-
-function requireRecord(value: unknown, message: string): Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throwIpcError('INVALID_PARAMS', message);
-  }
-  return value as Record<string, unknown>;
-}
-
-function rejectUnknownKeys(
-  value: Record<string, unknown>,
-  allowed: readonly string[],
-  label: string,
-): void {
-  const unknown = Object.keys(value).find((key) => !allowed.includes(key));
-  if (unknown) throwIpcError('INVALID_PARAMS', `unknown ${label}: ${unknown}`);
-}
-
-function requireBoundedString(value: unknown, max: number, label: string): string {
-  if (typeof value !== 'string' || value.length === 0 || value.length > max) {
-    throwIpcError('INVALID_PARAMS', `${label} is invalid`);
-  }
-  return value;
 }
 
 export const __testing = { parseSettingsPatch, parseLayout, parseAction };

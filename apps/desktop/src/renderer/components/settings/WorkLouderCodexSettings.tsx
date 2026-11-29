@@ -5,7 +5,6 @@ import {
   useEffect,
   useMemo,
   useState,
-  useSyncExternalStore,
   type Dispatch,
   type ReactNode,
   type SetStateAction,
@@ -22,25 +21,17 @@ import { useTranslation } from 'react-i18next';
 import { Select } from '@/components/ui/select';
 import { SETTINGS_ROW_LABEL_CLASS, SettingsCard, SettingsPageHeader, SettingsPageScope, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { Switch } from '@/components/ui/switch';
-import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { useCodexMicroGuard } from '@/hooks/useCodexMicroGuard';
 import { useWorkLouderCodex } from '@/hooks/useWorkLouderCodex';
 import { useSkillhub } from '@/features/skillhub/hooks/useSkillhub';
 import {
-  ensureBotProfilesLoaded,
-  useBotProfiles,
-  useBotProfilesLoadState,
-} from '@/features/bots/botStore';
-import { useCompanionCloud } from '@/features/bots/companionCloudStore';
-import { readHiddenRemoteBotKeys } from '@/features/bots/teammatesSectionPrefs';
-import { useRemoteBotsMirror } from '@/features/bots/useRemoteBots';
-import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
-import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
+  InputDeviceBotStatusNotice,
+  useInputDeviceBotCatalog,
+} from './InputDeviceBotSelect';
 import {
   CreatorKeyRoleChoice,
   WorkLouderCodexActionSelect,
   WorkLouderCodexBotSelect,
-  buildWorkLouderBotCatalog,
   captureWorkLouderBotOrderSnapshot,
   resolveWorkLouderBotBinding,
   workLouderLayoutSearchTarget,
@@ -258,71 +249,11 @@ export function WorkLouderCodexSettings({
   const [encoderTurns, setEncoderTurns] = useState(0);
   const [analogStick, setAnalogStick] = useState<{ angle: number; distance: number } | null>(null);
   const settings = state?.settings ?? createWorkLouderCodexDefaultSettings(model);
-  const profiles = useBotProfiles();
-  const profileLoadState = useBotProfilesLoadState();
-  const companionCloud = useCompanionCloud();
-  const remoteBots = useRemoteBotsMirror();
-  const deviceList = useDeviceLinkDeviceList();
-  const revokedDevices = useSyncExternalStore(
-    revokedDevicesStore.subscribe,
-    revokedDevicesStore.getSnapshot,
-  );
-  const dataOwnerId = getDataOwnerGeneration().dataOwnerId;
-  const hiddenRemoteKeySet = useMemo(
-    () => new Set(readHiddenRemoteBotKeys(dataOwnerId)),
-    [dataOwnerId, remoteBots],
-  );
-  const liveBotCatalog = useMemo(
-    () =>
-      buildWorkLouderBotCatalog({
-        profiles,
-        loadState: profileLoadState,
-        remoteBots,
-        cloud: companionCloud,
-        devices: deviceList ?? [],
-        hiddenRemoteKeys: hiddenRemoteKeySet,
-        revokedDeviceIds: revokedDevices,
-        t,
-      }),
-    [
-      profiles,
-      profileLoadState,
-      remoteBots,
-      companionCloud,
-      deviceList,
-      hiddenRemoteKeySet,
-      revokedDevices,
-      t,
-    ],
-  );
-  const editorBotCatalog = useMemo(
-    () =>
-      keyEditor
-        ? buildWorkLouderBotCatalog({
-            profiles,
-            loadState: profileLoadState,
-            remoteBots,
-            cloud: companionCloud,
-            devices: deviceList ?? [],
-            hiddenRemoteKeys: hiddenRemoteKeySet,
-            revokedDeviceIds: revokedDevices,
-            orderSnapshot: keyEditor.buddyOrderSnapshot,
-            t,
-          })
-        : liveBotCatalog,
-    [
-      keyEditor,
-      profiles,
-      profileLoadState,
-      remoteBots,
-      companionCloud,
-      deviceList,
-      hiddenRemoteKeySet,
-      revokedDevices,
-      liveBotCatalog,
-      t,
-    ],
-  );
+  const {
+    liveCatalog: liveBotCatalog,
+    editorCatalog: editorBotCatalog,
+    retryLoad: retryBotProfilesLoad,
+  } = useInputDeviceBotCatalog(keyEditor?.buddyOrderSnapshot ?? null);
   const enabledSkills = useMemo(
     () => skills.filter((skill) => skill.kind === 'skill' && !skill.parseError),
     [skills],
@@ -332,10 +263,6 @@ export function WorkLouderCodexSettings({
   const isDefaultLayout =
     JSON.stringify(settings.layout) ===
     JSON.stringify(createWorkLouderCodexDefaultSettings(model).layout);
-
-  useEffect(() => {
-    void ensureBotProfilesLoaded();
-  }, []);
 
   useEffect(() => {
     if (state) setBrightnessDraft(state.settings.lightingBrightness);
@@ -967,25 +894,14 @@ export function WorkLouderCodexSettings({
                                 current ? { ...current, botTarget } : current,
                               )
                             }
-                            onRetryLoad={() => void ensureBotProfilesLoaded(true)}
+                            onRetryLoad={retryBotProfilesLoad}
                           />
                         }
                       />
-                      {resolvedDraftBot?.status === 'unavailable' ? (
-                        <p className="pb-3 text-12 leading-[1.45] text-[var(--error-fg)]">
-                          {t('settings.shortcuts.workLouderCodex.actions.botUnavailableNotice')}
-                        </p>
-                      ) : resolvedDraftBot?.status === 'paused' ? (
-                        <p className="pb-3 text-12 leading-[1.45] text-[var(--text-secondary)]">
-                          {t('settings.shortcuts.workLouderCodex.actions.botPausedNotice')}
-                        </p>
-                      ) : editorBotCatalog.loadState === 'ready' &&
-                        editorBotCatalog.totalSelectable === 0 &&
-                        !keyEditor.botTarget ? (
-                        <p className="pb-3 text-12 leading-[1.45] text-[var(--text-secondary)]">
-                          {t('settings.shortcuts.workLouderCodex.actions.botEmptyNotice')}
-                        </p>
-                      ) : null}
+                      <InputDeviceBotStatusNotice
+                        botTarget={keyEditor.botTarget}
+                        catalog={editorBotCatalog}
+                      />
                     </>
                   ) : null}
                   <KeyMergeControls
