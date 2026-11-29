@@ -16,13 +16,15 @@ export interface HostTaskExecutionFacts {
 
 /** These runtimes require services which the Node launcher has not wired yet.
  * Checking before send, steer and restore prevents a remote task running here. */
-export function assertHostTaskExecutionSupported(facts: HostTaskExecutionFacts): void {
+export function assertHostTaskExecutionSupported(facts: HostTaskExecutionFacts, localOrcaReady = false): void {
   const unsupported = facts.remoteHostId || facts.agentDeviceId ? 'remote execution'
-    : facts.orcaRole || facts.orcaRemoteLead ? 'Orca tasks'
     : facts.botId || facts.source === 'bot' ? 'teammate tasks'
     : facts.source === 'review' || facts.source === 'cindy-make' || facts.source === 'cindy-make-merge' ? 'managed product tasks'
     : null;
   if (unsupported) throwIpcError('UNSUPPORTED_CAPABILITY', `Host does not yet support ${unsupported}`);
+  if (facts.orcaRemoteLead || (facts.orcaRole && (!localOrcaReady ||
+      (facts.orcaRole !== 'lead' && facts.orcaRole !== 'worker'))))
+    throwIpcError('UNSUPPORTED_CAPABILITY', 'This collaboration route is unavailable on this computer');
 }
 
 /**
