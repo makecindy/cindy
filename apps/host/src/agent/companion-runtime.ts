@@ -22,6 +22,8 @@ const RECONNECT_MIN_MS = 500;
 const RECONNECT_MAX_MS = 60_000;
 const isIdentityFailure = (code: unknown) =>
   code === 'IDENTITY_MISMATCH' || code === 'FORBIDDEN' || code === 'PERMISSION_DENIED';
+const identityReadFailed = (error: unknown) =>
+  error instanceof CompanionDeviceIdentityMismatch || (error instanceof Error && isIdentityFailure(error.message));
 
 export function startHostCompanionRuntime(ports: {
   entry: ReturnType<typeof createHostCompanionEntry>;
@@ -105,7 +107,7 @@ export function startHostCompanionRuntime(ports: {
     gate.check();
     const home = await ports.entry.verifyLocalHome(botId).catch(error => {
       gate.observe(error);
-      if (error instanceof CompanionDeviceIdentityMismatch && version === revision) blockIdentity();
+      if (identityReadFailed(error) && version === revision) blockIdentity();
       throw error;
     });
     if (!home || home.actorId !== actor?.id || home.deviceId !== ports.selfDeviceId) {
@@ -224,7 +226,7 @@ export function startHostCompanionRuntime(ports: {
     })().catch(error => {
       if (current() && version === revision) {
         gate.observe(error);
-        if (error instanceof CompanionDeviceIdentityMismatch) {
+        if (identityReadFailed(error)) {
           blockIdentity();
           return;
         }
@@ -280,6 +282,7 @@ export function startHostCompanionRuntime(ports: {
       socket = ws;
       let awaitingPong = false;
       let authorized = false;
+      let subscriptionAcknowledged = false;
       let recoveredCursor = false;
       const ping = setInterval(() => {
         if (socket !== ws || !current()) { ws.terminate(); return; }
@@ -289,7 +292,10 @@ export function startHostCompanionRuntime(ports: {
         ws.ping();
       }, SOCKET_PING_MS);
       ping.unref?.();
-      ws.on('pong', () => { awaitingPong = false; });
+      ws.on('pong', () => {
+        if (awaitingPong && subscriptionAcknowledged) reconnectDelay = RECONNECT_MIN_MS;
+        awaitingPong = false;
+      });
       ws.on('open', () => {
         lastToken = ports.token();
         if (!lastToken) { ws.close(); return; }
@@ -343,7 +349,9 @@ export function startHostCompanionRuntime(ports: {
             void refresh().then(() => send(ws, { type: 'subscribe', scope: subscribe, after: actorCursor }));
             return;
           }
-          if (event.type === 'subscribed') { reconnectDelay = RECONNECT_MIN_MS; return; }
+          // A server can acknowledge first and then repeatedly send malformed data.
+          // Require a valid first batch or a healthy round trip after the acknowledgement.
+          if (event.type === 'subscribed') { subscriptionAcknowledged = true; return; }
           if (event.type !== 'changes') return;
           if (typeof event.cursor !== 'string' || !/^\d+$/.test(event.cursor) || !Array.isArray(event.changes)
               || event.changes.some((change: { type?: unknown } | null) => typeof change?.type !== 'string')) {
@@ -351,6 +359,7 @@ export function startHostCompanionRuntime(ports: {
             return;
           }
           reconnectDelay = RECONNECT_MIN_MS;
+          subscriptionAcknowledged = true;
           recoveredCursor = false;
           const actorChanged = event.changes.some((change: { type?: unknown }) => change?.type === 'actor.changed');
           const hints = new Map<string, string>();

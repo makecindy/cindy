@@ -70,6 +70,7 @@ test('backs off after ready until the actor subscription succeeds and pings the 
   assert.equal(s.sockets.length, 1);
   await tick(1);
   const second = await s.ackReady();
+  second.emit('message', '{"type":"subscribed","scope":"actor:human"}');
   second.emit('message', '{"type":"changes","scope":"actor:human","cursor":"1","changes":[{}]}');
   await tick(1124);
   assert.equal(s.sockets.length, 2, 'ready did not reset the second reconnect');

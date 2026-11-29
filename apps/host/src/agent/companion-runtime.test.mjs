@@ -116,6 +116,7 @@ test('starts a handed-over companion with its canonical task and fences a move o
   let patchCount = 0;
   let shouldHoldAfterList = false;
   let commitHold;
+  let boundaryDuringRoomRead;
   let rejectDate = false;
   let gateQueueWrite = false;
   let homeClock = 0;
@@ -160,6 +161,7 @@ test('starts a handed-over companion with its canonical task and fences a move o
     if (route === `/conversations/${roomId}/executions` && method === 'GET') {
       if (failListRead) { failListRead = false; throw transientRead(); }
       if (shouldHoldAfterList) { shouldHoldAfterList = false; commitHold(); }
+      boundaryDuringRoomRead?.();
       return executions.map(({ conversation_id, ...row }) => row);
     }
     if (route === '/executions/claim') {
@@ -480,12 +482,26 @@ test('starts a handed-over companion with its canonical task and fences a move o
   runtime = assembly.runtime();
   await until(() => runtime.canRun(actor.externalId), 'profile-release did not restart the runtime');
   const afterHold = await runtime.captureHome(actor.externalId);
-  const release = beginAppSessionBoundary();
-  try {
+  const claimsBeforeSwitch = claimRequests;
+  const staged = { id: 'switch-boundary', epoch: 1, conversation_id: roomId, source_message_id: 'unsent-source',
+    bot_id: actor.id, requester_id: 'fixture-owner', status: 'queued' };
+  let release;
+  boundaryDuringRoomRead = () => {
+    boundaryDuringRoomRead = undefined;
+    release = beginAppSessionBoundary();
     assembly.refresh(true);
-    assert.equal(assembly.runtime(), null);
+  };
+  executions.push(staged);
+  changed([hint]);
+  try {
+    await until(() => release && assembly.runtime() === null, 'an account boundary must retire the assembly mid-scan');
     assert.throws(() => afterHold.assertCurrent(), /home changed/);
-  } finally { release(); }
+    assert.equal(claimRequests, claimsBeforeSwitch);
+    assert.equal(staged.status, 'queued');
+  } finally {
+    executions = executions.filter(row => row !== staged);
+    release?.();
+  }
   assembly.refresh();
   runtime = assembly.runtime();
   await until(() => runtime.canRun(actor.externalId), 'initial owner did not return');
