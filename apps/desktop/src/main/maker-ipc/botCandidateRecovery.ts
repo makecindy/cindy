@@ -7,6 +7,7 @@ import {
 } from '@cindy/maker-shared/error-redaction';
 import { isAcceptedTurnContinuationOnlyReason, isRemoteAgentRouteLostReason, type InterruptedTurnErrorSignals } from './interruptedTurnAutoResume.js';
 import { isBillingDepletionError } from '../../shared/usageLimitRecovery.js';
+import type { ModelGroupSwitchOffer } from '../../shared/modelGroups.js';
 
 /** A model-specific rate limit leaves other models on the connection available. */
 export function isModelGroupConnectionOutOfCredit(signals: InterruptedTurnErrorSignals): boolean {
@@ -210,6 +211,8 @@ export interface ModelGroupRecovery {
   hasImages: boolean;
   /** The user clicked the banner offer (§6.1): switch to the offered source even when the route's auto-switch is off. */
   manual?: true;
+  /** A verified banner click must apply this exact offer, independent of automatic fallback history. */
+  manualOffer?: ModelGroupSwitchOffer;
   /** The provider group refused the whole group for this model (REMOTE_AGENT_GROUP_USAGE_LIMIT): skip its other own-computer members. */
   providerGroupExhausted?: true;
 }

@@ -18893,6 +18893,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           fastMode: current.fastMode,
         },
       }));
+      if (recovery.manualOffer && (!offer
+        || modelGroupCandidateKey(offer) !== modelGroupCandidateKey(recovery.manualOffer)
+        || offer.selection.type !== recovery.manualOffer.selection.type
+        || offer.selection.id !== recovery.manualOffer.selection.id)) return { candidate: null };
       if (!offer) return { candidate: null };
       // The account is bound only when this candidate's switch commits; a skipped candidate leaves it alone.
       const localAccount = offer.agentDeviceId ? undefined : routedLocalAccountStep(sessionId, offer.providerId, offer.accountId);
@@ -18952,6 +18956,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       accountUnavailable: true,
       hasImages: false,
       manual: true,
+      manualOffer: latest!,
       ...(hint.providerGroupExhausted ? { providerGroupExhausted: true as const } : {}),
     }).catch((error: unknown) => {
       log.warn('model group switch offer apply failed', { sessionId, error: error instanceof Error ? error.message : String(error) });
