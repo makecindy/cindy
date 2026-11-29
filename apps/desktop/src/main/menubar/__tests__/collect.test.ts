@@ -186,6 +186,22 @@ describe('collectMenubarInputs', () => {
     });
   }
 
+  it('shows recorded spend and subscription value independently on the 30-day card', async () => {
+    const input = usage([]);
+    const money = input.modelDaily[0].money;
+    input.days = [
+      { day: '2026-09-11', money: { ...money, amount: 90 }, tokens: 0 },
+      { day: '2026-10-11', money: { ...money, amount: 4.25 }, tokens: 0 },
+    ];
+    const estimate = { ...money, amount: 1.40, kind: 'value-estimate' } as const;
+    input.modelDaily = [{ ...input.modelDaily[0], money: estimate,
+      apiMoney: { ...money, amount: 0 }, subscriptionEstimateMoney: estimate }];
+    const view = await panel(deps({ readUsage: async scope =>
+      scope === 'local' ? { ...input, days: [] } : input }));
+    expect(view.usage.scopes.all.monthSummary).toEqual(['Recorded spend $4.25', 'Subscription estimate $1.40']);
+    expect(view.usage.scopes.local.monthSummary).toEqual(['Recorded spend $0.00', 'Subscription estimate $1.40']);
+  });
+
   // Unit (#13768): the overview and widget consume the same account slots before
   // and after a move; only same-owner, remotely offered pools enter peer reads.
   it('projects eligible Antigravity accounts once across panel, widget and remote overview', async () => {

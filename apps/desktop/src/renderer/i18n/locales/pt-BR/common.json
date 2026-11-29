@@ -1768,6 +1768,8 @@
       "pi": "Pi"
     },
     "usage": {
+      "recordedSpend": "Gasto registrado {{amount}}",
+      "subscriptionEstimate": "Valor estimado da assinatura {{amount}}",
       "estimateNote": "Valor da assinatura = quanto o uso custaria pelos preços de referência da API. Não é uma cobrança.",
       "deviceSelf": "este {{name}} (ao vivo)",
       "deviceSynced": "{{name}} (sincronizado {{date}})",

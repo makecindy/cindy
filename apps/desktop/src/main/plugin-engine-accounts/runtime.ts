@@ -264,15 +264,18 @@ async function readStatus(
   const flight = state.statusFlights.get(key);
   if (flight && force !== true) return flight;
   const requestedAt = Date.now();
-  const read = (async () => {
-    let snapshot: StatusSnapshot;
+  const read: Promise<StatusSnapshot> = (async (): Promise<StatusSnapshot> => {
     try {
       const status = await readPluginHarnessAccountStatus(ref.engineKey, dirOf(ref, accountId));
-      snapshot = { status, failed: status === null, at: Date.now(), requestedAt };
+      return { status, failed: status === null, at: Date.now(), requestedAt };
     } catch {
-      snapshot = { status: null, failed: true, at: Date.now(), requestedAt };
+      return { status: null, failed: true, at: Date.now(), requestedAt };
     }
+  })().then(snapshot => {
     if (runtime !== state) return snapshot;
+    // A newer forced probe (including confirmation after login) owns the cache.
+    const current = state.statusFlights.get(key);
+    if (current !== read) return current ?? state.status.get(key) ?? snapshot;
     const previous = state.status.get(key);
     state.status.set(key, snapshot);
     if (previous && (previous.status?.state !== snapshot.status?.state || previous.failed !== snapshot.failed
@@ -291,7 +294,7 @@ async function readStatus(
     const identity = displayIdentity(snapshot.status);
     if (snapshot.status?.state === 'signed-in' && identity) void rememberIdentity(ref.engineKey, accountId, identity);
     return snapshot;
-  })();
+  });
   state.statusFlights.set(key, read);
   void read.finally(() => { if (state.statusFlights.get(key) === read) state.statusFlights.delete(key); }).catch(() => {});
   return read;
