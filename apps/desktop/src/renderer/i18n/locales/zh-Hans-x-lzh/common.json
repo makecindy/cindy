@@ -15241,6 +15241,7 @@
         "removeFavorite": "除珍藏",
         "favoriteConfig": "珍藏之设",
         "recommended": "荐",
+        "deviceCatalog": "此列「{{device}}」之模型",
         "recommendedConfig": "所荐之设",
         "customized": "已自择",
         "reset": "复所荐",

@@ -15427,6 +15427,7 @@
         "removeFavorite": "Remover dos favoritos",
         "favoriteConfig": "Configuração salva",
         "recommended": "Recomendado",
+        "deviceCatalog": "Modelos em {{device}}",
         "recommendedConfig": "Configuração recomendada",
         "customized": "Personalizado",
         "reset": "Restaurar configuração recomendada",

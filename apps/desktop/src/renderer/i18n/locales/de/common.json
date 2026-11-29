@@ -15301,6 +15301,7 @@
         "removeFavorite": "Aus Favoriten entfernen",
         "favoriteConfig": "Gespeicherte Konfiguration",
         "recommended": "Empfohlen",
+        "deviceCatalog": "Modelle auf {{device}}",
         "recommendedConfig": "Empfohlene Konfiguration",
         "customized": "Angepasst",
         "reset": "Auf Empfehlung zurücksetzen",
