@@ -18,7 +18,10 @@ import {
   useOfflineInboxIntentsRevision,
 } from '@/features/device-link/offlineInboxIntentsStore';
 import { useActiveFollowUpSessions } from '@/features/scheduler/lib/scheduleSessionBinding';
+import { ConfettiBurst } from '@/components/ui/ConfettiBurst';
 import type { Session } from '@/lib/ccAgent.types';
+import { markInboxDisposition, recordInboxPointer, takeInboxClear, type InboxClearOrigin } from './inboxClearCelebration';
+import { TaskInboxClearedState } from './TaskInboxClearedState';
 import { SessionEntryRows, type SessionEntryRowsProps } from './SessionEntryList';
 import { SectionCollapse } from './SectionCollapse';
 import { sessionRowKey } from './sessionRowKey';
@@ -109,8 +112,10 @@ export function TaskInbox({
   const handleAction = useCallback(async (session: Session, action: InboxRowAction) => {
     const input = actionInputs.current;
     const id = session.id;
-    if (action !== 'complete') return input.onAction(id, action);
     const key = sessionRowKey(session);
+    // Only the user's own Done / archive counts toward the clear celebration.
+    if (action === 'complete' || action === 'archive' || action === 'archive-now') markInboxDisposition(key);
+    if (action !== 'complete') return input.onAction(id, action);
     setCompleting(previous => new Set(previous).add(key));
     try {
       const result = await input.onAction(id, action);
@@ -168,6 +173,34 @@ export function TaskInbox({
     // scroll the sidebar after it (useScrollActiveRowIntoView).
     return result;
   }, [sortedSessions, inboxContext, now, followingSessions, isTeammateTask, settledWhileOpen]);
+  // Pending by the task data, not the optimistic hide while Done is in flight: a completion that is
+  // cancelled at the archive confirmation or blocked remotely must not celebrate.
+  const pendingKeys = useMemo(() => groups.get('inbox')!.map(sessionRowKey), [groups]);
+  const previousPendingKeys = useRef(pendingKeys);
+  const pendingHeaderRef = useRef<HTMLButtonElement>(null);
+  const [celebration, setCelebration] = useState<{ nonce: number; origin: InboxClearOrigin } | null>(null);
+  useEffect(() => {
+    // Remember the last press so the burst starts where the user clicked (row button, menu item, dialog).
+    const onPointerDown = (event: PointerEvent) => recordInboxPointer(event.clientX, event.clientY);
+    window.addEventListener('pointerdown', onPointerDown, true);
+    return () => window.removeEventListener('pointerdown', onPointerDown, true);
+  }, []);
+  useEffect(() => {
+    const departed = previousPendingKeys.current;
+    previousPendingKeys.current = pendingKeys;
+    // Celebrate only the moment the user's own action empties Pending; a device switch, filter or
+    // background change that empties it leaves no disposition for every departed row.
+    if (pendingKeys.length > 0 || departed.length === 0 || contentFiltered) return;
+    const clear = takeInboxClear(departed);
+    if (!clear) return;
+    let origin = clear.origin;
+    if (!origin) {
+      const rect = pendingHeaderRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      origin = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    }
+    setCelebration(previous => ({ nonce: (previous?.nonce ?? 0) + 1, origin }));
+  }, [pendingKeys, contentFiltered]);
   const rootRef = useRef<HTMLDivElement>(null);
   const hoveredDone = useRef<Element | null>(null);
   const [frozen, setFrozen] = useState<FrozenInboxLayout | null>(null);
@@ -243,6 +276,7 @@ export function TaskInbox({
         return (
           <section key={section} data-task-inbox-section={section}>
             <button
+              ref={section === 'inbox' ? pendingHeaderRef : undefined}
               type="button"
               aria-expanded={!closed}
               className="flex h-8 w-full items-center gap-1.5 rounded-full px-2 text-xs text-[var(--sidebar-list-muted)] hover:bg-sidebar-item-hover"
@@ -261,9 +295,11 @@ export function TaskInbox({
             </button>
             <SectionCollapse collapsed={closed}>
               {section === 'inbox' && items.length === 0 && (
-                <p className="px-3 py-3 text-xs text-[var(--sidebar-list-muted)]">
-                  {t(contentFiltered ? 'ccAgent.search.noResults' : 'ccAgent.sidebar.inbox.empty')}
-                </p>
+                contentFiltered ? (
+                  <p className="px-3 py-3 text-xs text-[var(--sidebar-list-muted)]">{t('ccAgent.search.noResults')}</p>
+                ) : (
+                  <TaskInboxClearedState />
+                )
               )}
               {visible.map((session) => (
                 <div key={sessionRowKey(session)} className="w-full">
@@ -300,6 +336,9 @@ export function TaskInbox({
           </section>
         );
       })}
+      {celebration && (
+        <ConfettiBurst key={celebration.nonce} origin={celebration.origin} onDone={() => setCelebration(null)} />
+      )}
     </div>
   );
 }

@@ -5,7 +5,7 @@
  * 最小失败输入：悬停 A/B，完成 A，再恢复 A；unit，替代行内容与外部 store。
  */
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (s: string) => s, i18n: { language: 'en' } }) }));
 import { applyRemoteSessionActivity, clearRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
@@ -16,11 +16,17 @@ vi.mock('../SessionEntryList', () => ({ SessionEntryRows: ({ entries, onAction }
   entries: { session: Session }[]; onAction: (id: string, action: 'complete') => unknown;
 }) => <div data-testid="row" data-device={entries[0].session.deviceLinkDeviceId}>{entries[0].session.id}<button data-inbox-complete aria-label={`complete:${entries[0].session.id}`}
   onClick={() => { void onAction(entries[0].session.id, 'complete'); }} /></div> }));
+vi.mock('@/components/ui/ConfettiBurst', () => ({ ConfettiBurst: ({ origin }: { origin: { x: number; y: number } }) =>
+  <div data-testid="confetti" data-origin={`${origin.x},${origin.y}`} /> }));
+const patchMeta = vi.hoisted(() => vi.fn(async (_id: string, meta: { snoozedUntil: string | null }) => meta));
+vi.mock('@/lib/sessionService', () => ({ patchMeta }));
 import { markSessionStarting, clearSessionStarting } from '@/lib/sessionStartingStore';
+import { resetInboxClearCelebrationForTest } from '../inboxClearCelebration';
+import { useSessionSnooze } from '../SessionSnoozeAction';
 import { TaskInbox } from '../TaskInbox';
 import { useInboxUnread } from '../useInboxUnread';
 beforeEach(() => following.clear());
-afterEach(() => { cleanup(); clearRemoteSessionActivity(); });
+afterEach(() => { cleanup(); clearRemoteSessionActivity(); resetInboxClearCelebrationForTest(); });
 // The controller still has a running flag when the host sends the unread result.
 it('moves only the finished device’s task to Pending without a pointer or a list refresh', () => {
   const sharedId = 'same-id';
@@ -333,4 +339,62 @@ it('renders EnvironmentHealthStrip only when alerts exist, supports expand, acti
   const dismissButtons = screen.getAllByRole('button', { name: 'ccAgent.sidebar.inbox.health.dismiss' });
   fireEvent.click(dismissButtons[0]);
   expect(onDismiss).toHaveBeenCalledWith('provider-auth:openai');
+});
+
+// 2026-11-29 user request (task-inbox.md「清空待处理」): confetti only when the user's own Done or
+// snooze empties Pending, from where they clicked; a device switch that empties it stays quiet,
+// and so does a Done that is cancelled or blocked. Unit: real TaskInbox grouping, disposition
+// store and snooze hook; minimal input is one pending task.
+describe('clearing Pending', () => {
+  const task = (id: string, extra: Partial<Session> = {}) => ({ id, title: id, status: 'active', ...extra }) as Session;
+  const base = (sessions: Session[], onAction: Parameters<typeof TaskInbox>[0]['onAction'] = () => {}): Parameters<typeof TaskInbox>[0] => ({
+    sessions, onAction, priorityContext: { runningSessionIds: new Set(), attentionSessionIds: new Set() },
+    runningSessionIds: new Set(), attachedSessionIds: new Set(), notifications: new Set(),
+    onSessionClick: () => {}, onRename: () => {}, onTogglePin: () => {}, onScheduleAction: () => {},
+  });
+
+  it('celebrates from the Done click once the last task is actually archived', async () => {
+    let finish!: () => void;
+    const props = base([task('a')], () => new Promise<void>(resolve => { finish = resolve; }));
+    const view = render(<TaskInbox {...props} />);
+    const done = screen.getByRole('button', { name: 'complete:a' });
+    fireEvent.pointerDown(done, { clientX: 120, clientY: 340 });
+    fireEvent.click(done);
+    // The row hides at once, but confetti waits for the archive to land.
+    expect(view.container.querySelector('[data-inbox-cleared]')).not.toBeNull();
+    expect(screen.queryByTestId('confetti')).toBeNull();
+    view.rerender(<TaskInbox {...props} sessions={[task('a', { status: 'archived' })]} />);
+    await act(async () => finish());
+    expect(screen.getByTestId('confetti').getAttribute('data-origin')).toBe('120,340');
+  });
+
+  it('stays quiet when the completion is cancelled or blocked', async () => {
+    let cancel!: () => void;
+    const props = base([task('a')], () => new Promise<void>(resolve => { cancel = resolve; }));
+    render(<TaskInbox {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: 'complete:a' }));
+    await act(async () => cancel());
+    expect(screen.getByTestId('row').textContent).toBe('a');
+    expect(screen.queryByTestId('confetti')).toBeNull();
+  });
+
+  it('celebrates a snooze that empties Pending, but not a device switch', async () => {
+    const a = task('a');
+    const props = base([a]);
+    const view = render(<TaskInbox {...props} />);
+    const { result } = renderHook(() => useSessionSnooze(a));
+    fireEvent.pointerDown(document.body, { clientX: 40, clientY: 60 });
+    const until = new Date(Date.now() + 3_600_000).toISOString();
+    await act(() => result.current.snooze(until));
+    expect(patchMeta).toHaveBeenCalledWith('a', { snoozedUntil: until });
+    view.rerender(<TaskInbox {...props} sessions={[{ ...a, snoozedUntil: until }]} />);
+    expect(screen.getByTestId('confetti').getAttribute('data-origin')).toBe('40,60');
+
+    cleanup();
+    const other = render(<TaskInbox {...base([task('b', { deviceLinkDeviceId: 'studio' })])} />);
+    fireEvent.pointerDown(document.body, { clientX: 10, clientY: 10 });
+    other.rerender(<TaskInbox {...base([])} />);
+    expect(other.container.querySelector('[data-inbox-cleared]')).not.toBeNull();
+    expect(screen.queryByTestId('confetti')).toBeNull();
+  });
 });

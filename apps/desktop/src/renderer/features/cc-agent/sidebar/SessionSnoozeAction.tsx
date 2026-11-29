@@ -22,6 +22,8 @@ import { isRemoteSessionWriteBlocked } from '../lib/remoteSessionWriteGuard';
 import { queueOfflineInboxSnooze } from '@/features/device-link/offlineInboxIntentsStore';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { MENU_ITEM_CLASS, MENU_ROW_CLASS } from './menuStyles';
+import { markInboxDisposition } from './inboxClearCelebration';
+import { sessionRowKey } from './sessionRowKey';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
@@ -40,6 +42,8 @@ export function useSessionSnooze(session: Session) {
     if (pending.current) return;
     pending.current = true;
     setSaving(true);
+    // Snoozing is the user's own way of clearing Pending; taking a task back (null) is not.
+    if (until !== null) markInboxDisposition(sessionRowKey(session));
     try {
       const remoteDeviceId = session.deviceLinkDeviceId;
       if (
