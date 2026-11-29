@@ -4,11 +4,13 @@
  * 产品规则见 docs/product-rules/model-groups.md。
  */
 import { Activity, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { ArrowDown, ArrowUp, Plus, Sparkles, X } from 'lucide-react';
+import { ChevronDown, Plus, Sparkles, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
-import { ModelSelector, ProviderMark } from '@/components/new-chat/ModelSelector';
+import {
+  ModelSelector, ModelSelectorContent, ModelSelectorPopover, ProviderMark, type ModelSelectorProps,
+} from '@/components/new-chat/ModelSelector';
 import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { Select } from '@/components/ui/select';
@@ -36,6 +38,7 @@ import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 
 import {
+  isMergedRouteSource,
   MODEL_GROUP_LIMITS,
   MODEL_GROUP_STRATEGIES,
   modelGroupAutoSwitchOn,
@@ -47,6 +50,7 @@ import {
   type ModelGroupsConfig,
   type ModelGroupStrategy,
 } from '../../../shared/modelGroups';
+import { modelGroupHarnessLabel } from '../../../shared/modelGroupRouteNoteText';
 import { ModelGroupRouteExceptions } from './ModelGroupRouteExceptions';
 import { ModelGroupRoutePreview } from './ModelGroupRoutePreview';
 import {
@@ -59,6 +63,8 @@ import {
 import { modelGroupsSettings } from './ModelGroupsSection.settings-search';
 import { ModelGroupsOverview } from './ModelGroupsOverview';
 import { RouteNameRow, RouteTypeSection, RowIconButton, WeightInput, type RouteKind } from './ModelGroupRowControls';
+import { ProviderLink, ProviderOpenerContext, type ProviderOpener } from './ProviderLink';
+import { orderByKeys, SortableSettingsRows } from './SortableSettingsRows';
 import { useSettingsSubpageBack } from './useSettingsEscape';
 import { useSettingsSearchNavigation } from './SettingsSearchNavigation';
 import { useSettingsSectionTarget } from './useSettingsSectionTarget';
@@ -78,6 +84,58 @@ const RemoteBuddyModelsPage = lazy(() => import('./RemoteBuddyModelsPage').then(
 /** 路由列表里两种路由各自的小标题：与模型供应商页左栏的分组标题同一档字。 */
 const ROUTE_KIND_LABEL = 'px-1 text-12 font-medium leading-[1.33] text-[var(--text-tertiary)]';
 
+function CandidateModelEditor({ candidate, names, devices, onSelect }: {
+  candidate: ModelGroupCandidate & { agentKind: NonNullable<ModelSelectorProps['vendorKey']> };
+  names: ReturnType<ReturnType<typeof useModelGroupCandidateNames>>;
+  devices: NonNullable<ModelSelectorProps['remoteAgent']>['devices'] | undefined;
+  onSelect: NonNullable<ModelSelectorProps['onUnifiedSelect']>;
+}) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  return (
+    <ModelSelectorPopover
+      open={open}
+      onOpenChange={setOpen}
+      side="bottom"
+      trigger={(
+        <Button
+          variant="secondary"
+          size="md"
+          tone="quiet"
+          className="max-w-full justify-start"
+          aria-label={`${t('modelGroups.settings.editSource')}: ${names.modelName}`}
+          title={names.modelName}
+          data-setting-id={modelGroupsSettings.routes.id}
+        >
+          <ProviderMark providerId={candidate.providerId} name={names.provider?.name}
+            routing={names.provider?.routing} logoKind={names.provider?.logoKind} customIcon={names.provider?.customIcon}
+            colorClass="text-[var(--text-primary)]" withMargin={false} />
+          <span className="min-w-0 truncate">{names.modelName}</span>
+          <ChevronDown size={12} aria-hidden className="shrink-0" />
+        </Button>
+      )}
+    >
+      {open && (
+        <ModelSelectorContent
+          remoteAgent={(devices || candidate.agentDeviceId)
+            ? { devices: devices ?? [], selectedDeviceId: candidate.agentDeviceId ?? null }
+            : undefined}
+          vendorKey={candidate.agentKind}
+          modelId={candidate.model}
+          currentProviderId={candidate.providerId}
+          effort=""
+          onModelChange={() => false}
+          onEffortChange={() => undefined}
+          configurationEnabled="harness"
+          unifiedSelectionPolicy="official"
+          onDismiss={() => setOpen(false)}
+          onUnifiedSelect={onSelect}
+        />
+      )}
+    </ModelSelectorPopover>
+  );
+}
+
 /** Time exceptions can only target a model route. Include the stored overrides of auto routes,
  * even if the supplier is currently disconnected and the route is not shown. */
 function routeTypeRedirects(config: ModelGroupsConfig, id: string) {
@@ -92,9 +150,22 @@ function routeTypeRedirects(config: ModelGroupsConfig, id: string) {
   );
 }
 
-export function ModelGroupsSection({ scrollRef, focusProvider }: {
+export function ModelGroupsSection(props: {
   scrollRef?: RefObject<HTMLDivElement | null>;
-  /** 从某个供应商的「调整」过来：落到它的账号或电脑那一行；它在某条合并路由里时先打开那条路由。 */
+  /** 从某个供应商页的「在智能路由里查看」过来：落到它那一行；它在某条合并路由里时先打开那条路由。 */
+  focusProvider?: { providerId: string; at: number } | null;
+  /** 这一页里出现的供应商怎么点进它在「模型供应商」里的详情(ProviderLink.tsx)；不给时名字不可点。 */
+  providerOpener?: ProviderOpener | null;
+}) {
+  return (
+    <ProviderOpenerContext.Provider value={props.providerOpener ?? null}>
+      <ModelGroupsSectionBody scrollRef={props.scrollRef} focusProvider={props.focusProvider} />
+    </ProviderOpenerContext.Provider>
+  );
+}
+
+function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
+  scrollRef?: RefObject<HTMLDivElement | null>;
   focusProvider?: { providerId: string; at: number } | null;
 }) {
   const { t } = useTranslation();
@@ -134,33 +205,48 @@ export function ModelGroupsSection({ scrollRef, focusProvider }: {
   const ownScrollRef = useRef<HTMLDivElement | null>(null);
   useSettingsSectionTarget(entry?.tab === 'model-groups' ? entry.targetId : null, scrollRef ?? ownScrollRef,
     `${entry?.id ?? ''}:${activation}`, entry?.fallbackTargetId);
+  // 这一页隐藏后再显示时(去某个供应商页看了一眼再返回)，效果会重新执行一遍：同一次「过来」只处理一次，
+  // 否则每次返回都被拉回列表，原来打开的那条路由就没了(2026-11-28 排查，下面的 focusProvider 同理)。
+  const handledEntry = useRef<string | null>(null);
   useEffect(() => {
-    if (entry?.tab === 'model-groups') setView({ kind: 'list' });
+    const key = entry?.tab === 'model-groups' ? `${entry.id}:${activation}` : null;
+    if (!key || handledEntry.current === key) return;
+    handledEntry.current = key;
+    setView({ kind: 'list' });
   }, [entry, activation]);
-  // 从某个供应商的「调整」过来：它在某条合并路由里(本机成员)时打开那条路由，否则回到列表；再把它的账号或电脑那一行
-  // 滚到眼前并把焦点放上去(2026-11-26 排查：原来落在页面最上面，还要自己找)。
-  const focusAt = focusProvider?.at;
-  useEffect(() => {
-    if (!focusProvider) return;
+  // 落到某个本机供应商那一行：从供应商页的「在智能路由里查看」过来时走这里(关系图上点供应商则是去它的供应商页)。
+  // 已隐藏的路由、被取消参与的成员不算在路由里：那个供应商在列表里单独占一行(与 ProviderAllocationRows 同一条规则)。
+  const focusFrame = useRef(0);
+  const focusAllocation = useCallback((providerId: string) => {
     const owner = (config.sourceRoutes ?? []).find((item) =>
-      !item.hidden && item.sources.some((source) => !source.off && !source.agentDeviceId && source.providerId === focusProvider.providerId));
+      !item.hidden && item.sources.some((source) => isMergedRouteSource(source) && !source.agentDeviceId && source.providerId === providerId));
     setView(owner ? { kind: 'source', id: owner.id } : { kind: 'list' });
-    const selector = `[data-auto-route="accounts:${CSS.escape(focusProvider.providerId)}"],[data-auto-route="computers:${CSS.escape(focusProvider.providerId)}"]`;
+    const selector = `[data-route-provider="${CSS.escape(providerId)}"]`;
     let tries = 0;
-    let frame = 0;
     const find = () => {
       const row = (scrollRef?.current ?? document).querySelector<HTMLElement>(selector);
       if (row) {
         row.scrollIntoView({ block: 'center' });
-        row.querySelector<HTMLElement>('button,[role="combobox"],select')?.focus({ preventScroll: true });
+        // 单个供应商那一行整行就是按钮；合并路由里的成员行把焦点放在它的名字上(行里最前面的按钮是拖动手柄)。
+        (row.matches('button') ? row : row.querySelector<HTMLElement>('[data-provider-link],button'))?.focus({ preventScroll: true });
         return;
       }
       // 账号要读一次才列得出来：最多等一秒半。
-      if (++tries < 90) frame = requestAnimationFrame(find);
+      if (++tries < 90) focusFrame.current = requestAnimationFrame(find);
     };
-    frame = requestAnimationFrame(find);
-    return () => cancelAnimationFrame(frame);
-    // 只在又一次点「调整」时执行(依赖只写 focusAt)；配置之后的变化不再把视图拉回来。
+    cancelAnimationFrame(focusFrame.current);
+    focusFrame.current = requestAnimationFrame(find);
+  }, [config.sourceRoutes, scrollRef]);
+  useEffect(() => () => cancelAnimationFrame(focusFrame.current), []);
+  // 从某个供应商的「在智能路由里查看」过来：它在某条合并路由里(本机成员)时打开那条路由，否则回到列表；再把它那一行
+  // 滚到眼前并把焦点放上去(2026-11-26 排查：原来落在页面最上面，还要自己找)。
+  const focusAt = focusProvider?.at;
+  const handledFocus = useRef<number | null>(null);
+  useEffect(() => {
+    // 只在又一次点那个入口时执行(依赖只写 focusAt)；配置之后的变化、这一页隐藏后再显示都不再把视图拉回来。
+    if (!focusProvider || handledFocus.current === focusProvider.at) return;
+    handledFocus.current = focusProvider.at;
+    focusAllocation(focusProvider.providerId);
   }, [focusAt]);
   const captureScroll = useSettingsSubpageScroll(scrollRef, subpageOpen ? 1 : 0, activation);
 
@@ -331,6 +417,10 @@ export function ModelGroupsSection({ scrollRef, focusProvider }: {
     );
   } else if (route) {
     // 按来源本身找、不按界面上的序号：连点或另一处刚改过时，改的仍是点的那一行(2026-11-26 排查)。
+    const candidateLabel = (candidate: ModelGroupCandidate) => {
+      const names = namesOf(candidate);
+      return [names.modelName, names.sourceLabel, modelGroupHarnessLabel(candidate.agentKind)].filter(Boolean).join(' · ');
+    };
     const move = (key: string, delta: number) => updateRoute(route.id, (current) => {
       const index = current.candidates.findIndex((item) => modelGroupCandidateKey(item) === key);
       const to = index + delta;
@@ -348,6 +438,41 @@ export function ModelGroupsSection({ scrollRef, focusProvider }: {
         return next ? [next] : [];
       }),
     }));
+    const selectCandidate = (key?: string): NonNullable<ModelSelectorProps['onUnifiedSelect']> =>
+      async ({ engine, providerId, modelId, agentDevice }) => {
+        const selected: ModelGroupCandidate = {
+          agentKind: engine, providerId, model: modelId,
+          ...(agentDevice ? { agentDeviceId: agentDevice.deviceId } : {}),
+        };
+        const selectedKey = modelGroupCandidateKey(selected);
+        const outcome: { value: 'applied' | 'duplicate' | 'unavailable' } = { value: 'unavailable' };
+        const ok = await save((latest) => {
+          const index = latest.routes.findIndex((item) => item.id === route.id);
+          const current = latest.routes[index];
+          if (!current) return latest;
+          const previous = key === undefined ? undefined
+            : current.candidates.find((candidate) => modelGroupCandidateKey(candidate) === key);
+          if (key !== undefined && !previous) return latest;
+          if (key === selectedKey) {
+            outcome.value = 'applied';
+            return latest;
+          }
+          if (current.candidates.some((item) => modelGroupCandidateKey(item) === selectedKey)) {
+            outcome.value = 'duplicate';
+            return latest;
+          }
+          if (key === undefined && current.candidates.length >= MODEL_GROUP_LIMITS.candidates) return latest;
+          const candidates = previous
+            ? current.candidates.map((item) => item === previous
+              ? { ...selected, ...(item.off ? { off: item.off } : {}), ...(item.weight !== undefined ? { weight: item.weight } : {}) }
+              : item)
+            : [...current.candidates, selected];
+          outcome.value = 'applied';
+          return { ...latest, routes: latest.routes.map((item, i) => i === index ? { ...item, candidates } : item) };
+        });
+        if (ok && outcome.value === 'duplicate') toast.error(t('modelGroups.settings.duplicateSource'));
+        return ok && outcome.value === 'applied';
+      };
     const removeRoute = async () => {
       if (!await confirm({
         title: t('modelGroups.settings.deleteRouteConfirmTitle', { name: route.name }),
@@ -440,18 +565,28 @@ export function ModelGroupsSection({ scrollRef, focusProvider }: {
               description={route.strategy === 'weighted' ? t('modelGroups.settings.weightHint') : undefined}
             >
               <SettingsCard>
-                {route.candidates.map((candidate, index) => {
+                <SortableSettingsRows<ModelGroupCandidate>
+                  items={route.candidates}
+                  getId={modelGroupCandidateKey}
+                  nameOf={candidateLabel}
+                  // 按「最新配置」排：列表还没跟上上一次改动时，照样按拖出来的先后落到最新的那份上。
+                  onReorder={(keys) => updateRoute(route.id, (current) => ({ ...current, candidates: orderByKeys(current.candidates, modelGroupCandidateKey, keys) }))}
+                  onMove={move}
+                  renderRow={(candidate, index, handle) => {
                   const names = namesOf(candidate);
-                  const label = `${names.modelName} · ${names.sourceLabel}`;
+                  const harness = modelGroupHarnessLabel(candidate.agentKind);
+                  const label = candidateLabel(candidate);
                   const key = modelGroupCandidateKey(candidate);
                   return (
                     <SettingsRow
-                      key={key}
                       media
                       data-model-group-candidate={index}
                       lead={
                         <span className="flex items-center gap-3">
-                          <span className="w-4 text-center text-12 tabular-nums leading-[1.33] text-[var(--text-tertiary)]">{index + 1}</span>
+                          <span className="flex items-center gap-1">
+                            {handle}
+                            <span className="w-5 text-center text-12 tabular-nums leading-[1.33] text-[var(--text-tertiary)]">{index + 1}</span>
+                          </span>
                           <SettingsRowIcon>
                             {candidate.agentKind === 'acp' ? (
                               <PluginEngineIcon iconDataUrl={names.pluginEngine?.iconDataUrl} size={16} />
@@ -462,9 +597,15 @@ export function ModelGroupsSection({ scrollRef, focusProvider }: {
                           </SettingsRowIcon>
                         </span>
                       }
-                      title={names.modelName}
+                      title={candidate.agentKind === 'acp' ? names.modelName : <CandidateModelEditor
+                        candidate={{ ...candidate, agentKind: candidate.agentKind }}
+                        names={names}
+                        devices={routeDevices.devices}
+                        onSelect={selectCandidate(key)}
+                      />}
                       tag={names.connected ? undefined : t('modelGroups.settings.notConnected')}
-                      hint={names.sourceLabel}
+                      // 来源是哪个供应商：可以点进它在「模型供应商」里的详情；后面写用哪个引擎。
+                      hint={<><ProviderLink source={candidate} name={names.sourceLabel} />{harness ? ` · ${harness}` : null}</>}
                       className={cn(candidate.off && '[&>span:nth-child(-n+2)]:opacity-60')}
                       trailing={
                         <span className="flex shrink-0 items-center gap-1">
@@ -482,10 +623,6 @@ export function ModelGroupsSection({ scrollRef, focusProvider }: {
                               />
                             </span>
                           )}
-                          <RowIconButton label={t('modelGroups.settings.moveUp')} disabled={index === 0} onClick={() => move(key, -1)}
-                            move={{ row: key, direction: 'up' }}><ArrowUp size={15} /></RowIconButton>
-                          <RowIconButton label={t('modelGroups.settings.moveDown')} disabled={index === route.candidates.length - 1} onClick={() => move(key, 1)}
-                            move={{ row: key, direction: 'down' }}><ArrowDown size={15} /></RowIconButton>
                           <RowIconButton label={t('modelGroups.settings.remove')}
                             onClick={() => void patchCandidate(key, () => null)}><X size={15} /></RowIconButton>
                           <Switch
@@ -503,7 +640,8 @@ export function ModelGroupsSection({ scrollRef, focusProvider }: {
                       }
                     />
                   );
-                })}
+                  }}
+                />
                 {route.candidates.length === 0 && (
                   <SettingsBlock className="text-13 leading-[1.5] text-[var(--text-secondary)]">{t('modelGroups.settings.sourcesEmpty')}</SettingsBlock>
                 )}
@@ -540,20 +678,14 @@ export function ModelGroupsSection({ scrollRef, focusProvider }: {
                         effort=""
                         onModelChange={() => false}
                         onEffortChange={() => undefined}
-                        configurationEnabled={false}
+                        configurationEnabled="harness"
+                        unifiedSelectionPolicy="official"
                         triggerVariant="field"
                         fieldPanelWidth="content"
                         popoverSide="bottom"
                         ariaContext={t('modelGroups.settings.addSource')}
                         fallbackOption={{ active: true, label: t('modelGroups.settings.chooseModel'), onSelect: () => undefined }}
-                        onUnifiedSelect={({ engine, providerId, modelId, agentDevice }) => {
-                          const added: ModelGroupCandidate = {
-                            agentKind: engine, providerId, model: modelId,
-                            ...(agentDevice ? { agentDeviceId: agentDevice.deviceId } : {}),
-                          };
-                          if (route.candidates.some((item) => modelGroupCandidateKey(item) === modelGroupCandidateKey(added))) return true;
-                          return updateRoute(route.id, (current) => ({ ...current, candidates: [...current.candidates, added] }));
-                        }}
+                        onUnifiedSelect={selectCandidate()}
                       />
                     </div>
                   }

@@ -123,10 +123,10 @@ import {
   type PersistSessionFieldsOptions,
 } from '../sessionFieldPersistence.js';
 import { hasTaskChangeListener, publishTaskChange } from '../taskEvents.js';
-import { notifyAgentIslandSessionPatch } from '../agentIslandSessionPatch';
+import { notifyAgentIslandInboxFactsChanged, notifyAgentIslandSessionPatch } from '../agentIslandSessionPatch';
 import { ensureSessionFlagRegistryLoaded, noteSessionNotificationsMuted } from '../sessionFlagRegistry.js';
 import { recoverGeneratedImagesForHistory } from '../../cindy-media/generatedImageRecovery';
-import { noteSessionClearBoundary } from '../../messagePersistBroadcaster.desktop';
+import { backgroundTurnPredatesSessionClear, noteSessionClearBoundary } from '../../messagePersistBroadcaster.desktop';
 import {
   ackSessionTurnEndedDurable,
   ackSessionTurnEndedIfUnchanged,
@@ -153,7 +153,8 @@ import type { SessionDeleteTarget } from '@cindy/maker-shared/device-link-contra
 import { assertSessionDeleteTarget, COMMITTED_SIDE_CHAT_WORKER_SQL } from '../sessionDeleteTarget.js';
 import { noteSessionsRestoring } from '../sessionRestoreRetention.js';
 import { isTaskListBotLane, restoreArchivedTaskForSend } from '../archivedTaskRestore.js';
-import { applyAgentSwitchResumeFallbackAtomicallyWithPorts, applyAgentSwitchToSessionRowWithPorts, type AgentSwitchRowPatch } from '../agentSwitchRows.js';
+import { applyAgentSwitchResumeFallbackAtomicallyWithPorts, applyAgentSwitchToSessionRowWithPorts, readLatestAgentSwitchAttribution, type AgentSwitchRowPatch } from '../agentSwitchRows.js';
+import { clearSessionRuntimeRouteChange } from '../../maker-ipc/sessionRuntimeControl.js';
 import { cleanupSessionRuntimeForTerminalStatus } from '../sessionRuntimeCleanup.js';
 import { requestSessionArchiveSync } from '../sessionArchiveSync.js';
 import { cindyMakeManager } from '../../cindy-make/manager.js';
@@ -612,6 +613,9 @@ export function broadcastSessionPatched(
     } catch {
       // Teammate roster refresh never blocks the task patch itself.
     }
+  }
+  if (('snoozedUntil' in patch || 'snoozedAt' in patch || 'userSendAt' in patch || 'lastTurnEndedAt' in patch) && !isProvisionalSession(sessionId)) {
+    notifyAgentIslandInboxFactsChanged(sessionId);
   }
   let windows: ReturnType<typeof BrowserWindow.getAllWindows> = [];
   try {
@@ -1176,6 +1180,7 @@ export async function persistSessionTitleIfStillDraft(
  * 补这一步。广播让被控端窗口和控制端镜像都收敛到同一个 clearedAt 边界。
  */
 export async function clearSessionContextInDb(sessionId: string, atMs?: number): Promise<void> {
+  clearSessionRuntimeRouteChange(sessionId);
   const ownerScope = captureOwnerScope();
   const ts =
     typeof atMs === 'number' && Number.isFinite(atMs) && atMs > 0 ? Math.floor(atMs) : Date.now();
@@ -1226,6 +1231,7 @@ export async function clearSessionContextInDb(sessionId: string, atMs?: number):
         clearedAt: new Date(effectiveClearedAt).toISOString(),
         updatedAt: new Date(effectiveUpdatedAt).toISOString(),
         preview: null,
+        runtimeLastRouteChange: null,
       },
       ownerScope,
     );
@@ -1286,6 +1292,10 @@ export function registerSessionIpc(
       // 同一时机清掉上次运行没来得及删的未发送任务；先等它清完再读列表，残留不会被列出来。
       // 每个账号库只真正清理一次，之后直接返回同一个结果。
       await sweepLeftoverProvisionalSessions().catch(() => undefined);
+      // 同步对账异步 worktree 创建态：上次运行中断的 provisioning 转为 failed 并继续锁队列。
+      void import('../../maker-ipc/register.js')
+        .then((m) => m.getHandoffProvisioningService()?.reconcileForCurrentOwner())
+        .catch(() => undefined);
       const cap = clampLimit(limit, 20);
       const includePinned = shouldIncludePinnedSessions(options);
       const fresh = shouldBypassSessionListSingleFlight(options);
@@ -1543,10 +1553,18 @@ export function registerSessionIpc(
       selectSessionsByIds(db, ids),
       selectImAttachedSessionIds(db, ids),
     ]);
-    return rows.map((row) => ({
-      ...projectSessionReadResult(row, opts.resolveContextWindow),
-      imAttached: attachedIds.has(row.id),
-    }));
+    return rows.map((row) => {
+      const projected = projectSessionReadResult(row, opts.resolveContextWindow);
+      return {
+        ...projected,
+        // A missed clear push must still revoke an older route change on the
+        // controller. The batch path does not scan history for every row.
+        ...(row.clearedAt != null && !projected.runtimeLastRouteChange
+          ? { runtimeLastRouteChange: null }
+          : {}),
+        imAttached: attachedIds.has(row.id),
+      };
+    });
   });
 
   ipcMain.handle('local-db:sessions:get', async (_e, id: unknown) => {
@@ -1558,8 +1576,19 @@ export function registerSessionIpc(
     ]);
     if (!row) throwIpcError('NOT_FOUND', 'Session 不存在');
     const timing = getSilentContinuationTiming(sid, row.activeTurnStartedAt, dbClient);
+    const projected = projectSessionDetail(row, opts.resolveContextWindow, timing?.startedAt ?? undefined, timing?.settledEndAt);
+    // A restarted host has no runtime memory. Reuse this single-session read's
+    // existing RPC to recover a visible boundary, with no additional remote call.
+    const candidateRouteChange = projected.runtimeLastRouteChange ??
+      await readLatestAgentSwitchAttribution(sid).catch(() => null);
+    const runtimeLastRouteChange = candidateRouteChange &&
+      !backgroundTurnPredatesSessionClear(sid, Date.parse(candidateRouteChange.at))
+      ? candidateRouteChange : null;
     return {
-      ...projectSessionDetail(row, opts.resolveContextWindow, timing?.startedAt ?? undefined, timing?.settledEndAt),
+      ...projected,
+      ...(runtimeLastRouteChange || candidateRouteChange || row.clearedAt != null
+        ? { runtimeLastRouteChange }
+        : {}),
       imAttached,
     };
   });
@@ -1973,6 +2002,7 @@ export async function updateSessionInDb(
     // 不可见,PR 引用同步重算(fire-and-forget,内部按 clearedAt/rewindAt 过滤)。
     if (p.clearedAt !== undefined) {
       noteSessionClearBoundary(sid, p.clearedAt as string | null);
+      clearSessionRuntimeRouteChange(sid);
       // sidebar-card-mode(codex review):summary 是基于 clear 前内容生成的,clear 后
       // 已过时;置顶卡片优先用 summary 而非 preview,不清就会继续显示旧任务摘要。
       // 与 clearedAt 同一句 UPDATE 置空，避免崩溃后非 NULL 缓存绕过 clear 边界。
@@ -2067,6 +2097,7 @@ export async function updateSessionInDb(
     ) {
       if (isOwnerScopeCurrent(ownerScope)) {
         broadcastSessionPatched(sid, { ...broadcastPatch,
+          ...(p.clearedAt !== undefined ? { runtimeLastRouteChange: null } : {}),
           ...(p.snoozedUntil !== undefined || p.status !== undefined ? { snoozedUntil: updated.snoozedUntil, snoozedAt: updated.snoozedAt } : {}),
         }, ownerScope);
       }

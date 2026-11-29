@@ -262,4 +262,24 @@ describe('archive target identity', () => {
     expect(within(dialog).queryByRole('checkbox')).toBeNull();
     expect(dialog.textContent).toContain('ccAgent.sidebar.confirmArchive.scheduleWarning');
   });
+
+  it('shows merge-conflict warning and discard opt-in for unmerged-discardable worktrees', async () => {
+    let lastResult: TaskArchiveConfirmation | undefined;
+    function UnmergedArchiveButton() {
+      const confirm = useConfirmTaskArchive();
+      return (
+        <button onClick={() => { void confirm('unmerged-discardable', []).then((r) => { lastResult = r; }); }}>
+          Archive conflicted
+        </button>
+      );
+    }
+    render(<ConfirmDialogProvider><UnmergedArchiveButton /></ConfirmDialogProvider>);
+    fireEvent.click(screen.getByRole('button', { name: 'Archive conflicted' }));
+    const dialog = screen.getByRole('alertdialog');
+    expect(dialog.textContent).toContain('ccAgent.sidebar.confirmArchive.unmergedWorktreeWarning');
+    const discardBox = within(dialog).getByRole('checkbox', { name: 'ccAgent.sidebar.confirmArchive.discardChanges' });
+    fireEvent.click(discardBox);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'ccAgent.sidebar.confirmArchive.discardAndArchive' }));
+    await vi.waitFor(() => expect(lastResult).toBe('discard'));
+  });
 });

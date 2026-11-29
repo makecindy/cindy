@@ -26,11 +26,22 @@ vi.mock('../worktree/runtimeLeases', async (original) => ({
   ...await original<typeof import('../worktree/runtimeLeases')>(),
   readWorktreeRuntimePaths: vi.fn(async () => state.runtimes),
 }));
+const unmergedDiscardCapture = vi.hoisted(() => vi.fn());
+const unmergedDiscardMatches = vi.hoisted(() => vi.fn());
+const unmergedHeadIndexMatches = vi.hoisted(() => vi.fn());
+const releaseSnapshot = vi.hoisted(() => vi.fn(async () => true));
 vi.mock('../worktree/contentSnapshot', () => ({
   SNAPSHOT_REF_PREFIX: 'refs/cindy/worktree-recovery/',
+  WorktreeUnmergedIndexError: class WorktreeUnmergedIndexError extends Error {
+    readonly code = 'WORKTREE_UNMERGED_INDEX';
+    constructor() { super('worktree index contains unmerged conflict entries'); this.name = 'WorktreeUnmergedIndexError'; }
+  },
   listSnapshotRefs: vi.fn(async () => new Map()),
   captureWorktreeContent: snapshot, worktreeContentMatches: baselineMatches,
-  worktreeStagedContentMatches: vi.fn(async () => true), releaseSnapshotRef: vi.fn(async () => true),
+  captureUnmergedDiscardBaseline: unmergedDiscardCapture,
+  unmergedDiscardBaselineMatches: unmergedDiscardMatches,
+  unmergedDiscardHeadAndIndexMatches: unmergedHeadIndexMatches,
+  worktreeStagedContentMatches: vi.fn(async () => true), releaseSnapshotRef: releaseSnapshot,
   // Path lists are covered with real Git; here a resumed removal checks timestamps only.
   discardableWorktreePaths: vi.fn(async () => null), snapshotTreePaths: vi.fn(async () => new Set()),
 }));
@@ -71,6 +82,10 @@ describe('shared worktree recycling', () => {
     query.mockReset().mockImplementation(async () => state.refs);
     snapshot.mockReset().mockResolvedValue({ head: 'actual-head', tree: 'file-tree', indexTree: 'index-tree', commit: 'saved-commit', ref: 'saved-ref', untracked: true });
     baselineMatches.mockReset().mockResolvedValue(true);
+    unmergedDiscardCapture.mockReset().mockResolvedValue({ head: 'actual-head', headRef: 'refs/heads/cindy/one', indexHash: 'idx-hash', tree: 'unmerged-tree' });
+    unmergedDiscardMatches.mockReset().mockResolvedValue(true);
+    unmergedHeadIndexMatches.mockReset().mockResolvedValue(true);
+    releaseSnapshot.mockReset().mockResolvedValue(true);
     git.mockReset().mockImplementation(async (args: string[]) => {
       if (args.includes('--show-toplevel')) return { stdout: meta.path };
       if (args.includes('--git-common-dir')) return { stdout: path.join(meta.baseRepo, '.git') };
@@ -495,5 +510,112 @@ describe('shared worktree recycling', () => {
       ? { stdout: path.join(state.root, 'different-repo', '.git') } : originalGit(args, cwd));
     expect(await recycle()).toBe(false);
     expect(snapshot).not.toHaveBeenCalled();
+  });
+
+  it('tolerates cross-reboot stat.dev drift on the same volume when inode and birthtime match', async () => {
+    await requestWorktreeRecycle(meta.sessionId);
+    const stat = await fs.lstat(meta.path);
+    const record = (await readRecycleRecord(meta.path))!;
+    // Simulate a prior boot whose APFS volume had a different numeric dev ID.
+    await writeRecycleRecord({ ...record, directoryIdentity: `${Number(stat.dev) + 77}:${stat.ino}:${stat.birthtimeMs}` });
+    expect(await recycle()).toBe(true);
+    expect((await readRecycleRecord(meta.path))?.phase).toBe('removed');
+  });
+
+  it('pauses immediately as unmerged-conflict without retrying or modifying conflicted files', async () => {
+    const { WorktreeUnmergedIndexError } = await import('../worktree/contentSnapshot');
+    snapshot.mockRejectedValue(new WorktreeUnmergedIndexError());
+    expect(await recycle()).toBe(false);
+    expect(await recycle()).toBe(false);
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    const record = (await readRecycleRecord(meta.path))!;
+    expect(record.reason).toBe('unmerged-conflict');
+    expect(record.retryPolicy?.state).toBe('paused');
+    expect(await fs.readFile(path.join(meta.path, 'draft.txt'), 'utf8')).toBe('uncommitted contents');
+  });
+
+  it('allows explicit discard on an unmerged worktree when unchanged, and aborts safely if edited', async () => {
+    const { WorktreeUnmergedIndexError } = await import('../worktree/contentSnapshot');
+    snapshot.mockRejectedValue(new WorktreeUnmergedIndexError());
+    await requestWorktreeRecycle(meta.sessionId);
+    await requestWorktreeRecycle(meta.sessionId, [meta.path], true);
+    const frozen = (await readRecycleRecord(meta.path))!;
+    expect(frozen.discardRecovery).toBe(true);
+    expect(frozen.discardUnmerged).toMatchObject({ head: 'actual-head', tree: 'unmerged-tree' });
+
+    // If contents changed after opt-in, discard is revoked and normal path pauses on unmerged-conflict.
+    unmergedDiscardMatches.mockResolvedValueOnce(false);
+    expect(await recycle()).toBe(false);
+    const edited = (await readRecycleRecord(meta.path))!;
+    expect(edited.discardRecovery).toBeUndefined();
+    expect(edited.discardUnmerged).toBeUndefined();
+    expect(edited.reason).toBe('unmerged-conflict');
+    expect(edited.retryPolicy?.state).toBe('paused');
+
+    // A fresh opt-in clears the earlier conflict pause and removes cleanly.
+    await requestWorktreeRecycle(meta.sessionId, [meta.path], true);
+    const resumed = (await readRecycleRecord(meta.path))!;
+    expect(resumed.retryPolicy?.state).toBe('retrying');
+    expect(resumed.reason).toBeUndefined();
+    unmergedDiscardMatches.mockResolvedValue(true);
+    expect(await recycle()).toBe(true);
+    await expect(fs.stat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
+    const done = (await readRecycleRecord(meta.path))!;
+    expect(done.phase).toBe('removed');
+    expect(done.discardUnmerged).toBeUndefined();
+    expect(done.snapshot).toBeUndefined();
+  });
+
+  it('CAS-deletes a zero-commit managed branch and pins HEAD after releasing the synthetic commit', async () => {
+    const headSha = 'a'.repeat(40);
+    const treeSha = 'b'.repeat(40);
+    const commitSha = 'c'.repeat(40);
+    const recoveryRef = 'refs/cindy/worktree-recovery/test/clean';
+    snapshot.mockResolvedValue({
+      head: headSha, headRef: 'refs/heads/cindy/one', tree: treeSha, indexTree: treeSha,
+      commit: commitSha, ref: recoveryRef, indexHash: 'd'.repeat(64), untracked: true,
+    });
+    const originalGit = git.getMockImplementation()!;
+    git.mockImplementation(async (args: string[]) => {
+      if (args[0] === 'rev-parse' && args.includes(`${headSha}^{tree}`)) return { stdout: `${treeSha}\n` };
+      if (args[0] === 'for-each-ref' && args.includes('--contains')) {
+        return { stdout: 'refs/heads/cindy/one\nrefs/heads/main\n' };
+      }
+      if (args[0] === 'worktree' && args[1] === 'list') return { stdout: `worktree ${meta.baseRepo}\nbranch refs/heads/main\n` };
+      return originalGit(args);
+    });
+
+    expect(await recycle()).toBe(true);
+    expect(git).toHaveBeenCalledWith(['update-ref', '-d', 'refs/heads/cindy/one', headSha], meta.baseRepo);
+    expect(git).toHaveBeenCalledWith(['update-ref', `${recoveryRef}-head`, headSha, '0'.repeat(40)], meta.baseRepo);
+    expect(releaseSnapshot).toHaveBeenCalledWith(meta.baseRepo, { ref: recoveryRef, commit: commitSha });
+    const record = (await readRecycleRecord(meta.path))!;
+    expect(record.snapshot).toMatchObject({ head: headSha, commit: headSha, ref: `${recoveryRef}-head` });
+    expect(record.discardedSnapshot).toEqual({ ref: recoveryRef, commit: commitSha });
+  });
+
+  it('preserves a clean managed branch that still has unique commits not contained in any other ref', async () => {
+    const headSha = 'a'.repeat(40);
+    const treeSha = 'b'.repeat(40);
+    const commitSha = 'c'.repeat(40);
+    const recoveryRef = 'refs/cindy/worktree-recovery/test/unique';
+    snapshot.mockResolvedValue({
+      head: headSha, headRef: 'refs/heads/cindy/one', tree: treeSha, indexTree: treeSha,
+      commit: commitSha, ref: recoveryRef, indexHash: 'd'.repeat(64), untracked: true,
+    });
+    const originalGit = git.getMockImplementation()!;
+    git.mockImplementation(async (args: string[]) => {
+      if (args[0] === 'rev-parse' && args.includes(`${headSha}^{tree}`)) return { stdout: `${treeSha}\n` };
+      if (args[0] === 'for-each-ref' && args.includes('--contains')) {
+        return { stdout: 'refs/heads/cindy/one\n' };
+      }
+      if (args[0] === 'worktree' && args[1] === 'list') return { stdout: `worktree ${meta.baseRepo}\nbranch refs/heads/main\n` };
+      return originalGit(args);
+    });
+
+    expect(await recycle()).toBe(true);
+    expect(git).not.toHaveBeenCalledWith(['update-ref', '-d', 'refs/heads/cindy/one', headSha], meta.baseRepo);
+    // Synthetic recovery ref is still released because the surviving branch anchors HEAD.
+    expect(releaseSnapshot).toHaveBeenCalledWith(meta.baseRepo, { ref: recoveryRef, commit: commitSha });
   });
 });

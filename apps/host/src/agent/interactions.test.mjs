@@ -9,6 +9,7 @@ import { createInteractionBroker } from './interactions.mjs';
 import { redactToolInputForUntrustedBoundary } from '../../../desktop/src/main/toolInputRedaction.ts';
 import { beginUnattendedTurn } from '../../../desktop/src/main/mcp-integrations/unattendedTurn.ts';
 import { defaultDecisionForPending } from '../../../desktop/src/main/maker-ipc/sessionEventPreparationSteps.ts';
+import { beginInteractionRoute } from '../../../desktop/src/main/maker-ipc/interactionRouter.ts';
 
 function createSession(id = 'task') {
   const session = {
@@ -76,6 +77,51 @@ test('publishes the request and resolves the decision the client returns', async
     decision: { kind: 'permission', behavior: 'allow' },
   });
   assert.deepEqual(broker.pending('task-1'), []);
+});
+
+// Unit regression at the Host's real SDK listener and App answer entry. A
+// simultaneous IM answer must share the pause and final-decision boundary.
+test('IM and App share one permission across pause, cancellation and takeover', async t => {
+  const events = [];
+  const broker = createInteractionBroker({ hub: { publish: event => events.push(event) } });
+  const session = createSession();
+  t.after(() => broker.dispose());
+  let paused = true;
+  broker.attach(session, session.id, { isPaused: () => paused });
+  let shared;
+  const route = beginInteractionRoute(session, {
+    route: { sessionId: session.id, turnId: 'im-turn', origin: 'im', interactionSurface: 'channel-card' },
+    handle: async (_request, permission) => {
+      shared = permission;
+      return permission.result;
+    },
+  });
+  const allow = { kind: 'permission', behavior: 'allow' };
+  const deny = { kind: 'permission', behavior: 'deny' };
+  const abort = new AbortController();
+  const cancelled = session.listener({ requestId: 'im-tool', kind: 'permission' }, abort.signal);
+  assert.equal(shared.decide(allow), true);
+  assert.equal(broker.respond(session.id, 'im-tool', deny), false);
+  assert.equal(shared.decision, undefined);
+  assert.equal(events.filter(event => event.type === 'interaction_dismissed').length, 0);
+  abort.abort();
+  assert.equal((await cancelled).reason, 'session_aborted');
+  assert.equal((await shared.result).reason, 'session_aborted');
+  assert.equal(shared.decide(allow), false);
+  route.release();
+
+  const original = session.listener({ requestId: 'taken-tool', kind: 'permission' });
+  const [taken] = broker.takeForChannel(session.id);
+  assert.equal(taken.requestId, 'taken-tool');
+  assert.deepEqual(broker.takeForChannel(session.id), []);
+  assert.equal(broker.respond(session.id, 'taken-tool', allow), true);
+  assert.equal(taken.sharedPermission.decide(deny), false);
+  assert.equal(taken.sharedPermission.decision, undefined);
+  paused = false;
+  broker.resume(session.id);
+  assert.deepEqual(await original, allow);
+  assert.deepEqual(await taken.sharedPermission.result, allow);
+  assert.deepEqual(events.filter(event => event.requestId === 'taken-tool').map(event => event.decision), [allow]);
 });
 
 test('denies when the turn aborts and reports the dismissal', async () => {
