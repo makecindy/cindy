@@ -155,7 +155,7 @@ describe('Bot candidate recovery', () => {
     expect(h.isResumableTurnErrorCandidate(signals, h.item)).toBe(true);
     expect(h.onResumableTurnError('s', signals, h.item)).not.toBeNull();
     await h.run();
-    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function));
+    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function), undefined, undefined);
     expect(h.resume).toHaveBeenCalledTimes(outcome === 'switched' ? 1 : 0);
     if (outcome !== 'switched') expect(h.finalize).toHaveBeenCalledWith('s', 1, { surfaceBanner: true });
   });
@@ -199,7 +199,7 @@ describe('Bot candidate recovery', () => {
     expect(h.isResumableTurnErrorCandidate(signals, h.item)).toBe(true);
     expect(h.onResumableTurnError('s', signals, h.item)).not.toBeNull();
     await h.run();
-    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function));
+    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function), undefined, undefined);
     expect(h.resume).toHaveBeenCalledOnce();
   });
 
@@ -217,7 +217,7 @@ describe('Bot candidate recovery', () => {
     expect(h.isResumableTurnErrorCandidate(signals, h.item)).toBe(true);
     expect(h.onResumableTurnError('s', signals, h.item)).not.toBeNull();
     await h.run();
-    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function));
+    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function), undefined, undefined);
     expect(h.resume).toHaveBeenCalledTimes(outcome === 'switched' ? 1 : 0);
     if (outcome === 'exhausted') expect(h.finalize).toHaveBeenCalledWith('s', 1, { surfaceBanner: true });
   });
@@ -284,7 +284,7 @@ describe('Bot candidate recovery', () => {
     expect(h.isResumableTurnErrorCandidate(signals, h.item)).toBe(true);
     expect(h.onResumableTurnError('s', signals, h.item)).not.toBeNull();
     await h.run();
-    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function));
+    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function), undefined, undefined);
     expect(h.resume).toHaveBeenCalledTimes(outcome === 'switched' ? 1 : 0);
     if (outcome !== 'switched') expect(h.finalize).toHaveBeenCalledWith('s', 1, { surfaceBanner: true });
   });
@@ -300,7 +300,7 @@ describe('Bot candidate recovery', () => {
     expect(bot.onResumableTurnError('s', drop, bot.item)).not.toBeNull();
     expect(bot.resume).not.toHaveBeenCalled();
     await bot.run();
-    expect(bot.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function));
+    expect(bot.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function), undefined, 'pi-gateway-drop');
     expect(bot.resume).toHaveBeenCalledWith('s', 1);
   });
 
@@ -318,7 +318,7 @@ describe('Bot candidate recovery', () => {
     h.fallback.mockResolvedValue({ session: null, outcome: 'unchanged' });
     h.onResumableTurnError('s', { message: 'Connection error.' }, h.item);
     await h.run();
-    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, false, expect.any(Function));
+    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, false, expect.any(Function), undefined, undefined);
     expect(h.resume).toHaveBeenCalledOnce();
   });
 
@@ -366,7 +366,7 @@ describe('Bot candidate recovery', () => {
     // The dead remote Session closes right after this error; its scheduled resume must outlive that close.
     expect(h.rebuildLeases.get(h.liveSession)).toBe(1);
     await h.run();
-    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function));
+    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function), undefined, 'remote_agent_closed');
     expect(h.resume).toHaveBeenCalledOnce();
   });
 
@@ -386,7 +386,7 @@ describe('Bot candidate recovery', () => {
     h.groupMayHandle.mockReturnValue(true);
     expect(h.onResumableTurnError('s', remoteClosed, h.item)).not.toBeNull();
     await h.run();
-    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function));
+    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function), undefined, 'remote_agent_closed');
     expect(h.resume).toHaveBeenCalledOnce();
   });
 
@@ -396,7 +396,7 @@ describe('Bot candidate recovery', () => {
     h.fallback.mockResolvedValue({ session: null, outcome: 'unchanged' });
     expect(h.onResumableTurnError('s', overload, h.item)).not.toBeNull();
     await h.run();
-    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function));
+    expect(h.fallback).toHaveBeenCalledWith('s', 1, 1, true, expect.any(Function), undefined, 'upstream-overload');
     expect(h.resume).toHaveBeenCalledOnce();
   });
 
@@ -464,11 +464,30 @@ describe('model group failure handling', () => {
     ['a Claude subscription window limit with usageResetAt', { sdkError: 'rate_limit', usageLimit: true, usageResetAt: 1_900_000_000_000, message: "You've hit your session limit" }, 'connection'],
     ['a Codex usageLimitExceeded tag', { codexErrorInfo: 'usageLimitExceeded', errorStatus: 429, usageLimit: true, message: 'usage_limit_reached' }, 'connection'],
     ['a dead login', { reason: 'provider_auth_or_access' }, 'connection'],
+    // 2026-11-27: a Claude account on hold was sorted transient, so the task retried the held account twice.
+    ['a Claude account on hold', { sdkError: 'account_on_hold',
+      message: "Your account is on hold and can't use Claude Code. View details or appeal: https://claude.ai/restricted" }, 'connection'],
     ['an unauthorized key', { errorStatus: 401 }, 'connection'],
     ['an ACP agent quota', { reason: 'acp-usage-limit' }, 'connection'],
     // Seen on a Pi task with a dead Agnes AI key: the status only exists as the text's prefix.
     ['a dead key reported only as text', { sdkError: '401: {"code":"","message":"Invalid token (request id: x)","type":"AgnesAI_error"}',
       message: '401: {"code":"","message":"Invalid token (request id: x)","type":"AgnesAI_error"}' }, 'connection'],
+    // 2026-11-26 audit: a provider's account pool with no account left used to retry the same source twice first.
+    ['an OpenAI account pool with no account left', { message: 'No subscription account is available' }, 'connection'],
+    ['every pooled account limited for this model', { message: '[SUBSCRIPTION_POOL_MODEL_LIMITED] Subscription usage limit for this model' }, 'connection'],
+    ['every pooled account busy', { message: '[SUBSCRIPTION_ACCOUNTS_FULL] every available subscription account has reached its concurrency limit' }, 'connection'],
+    // 2026-11-29: a shared Antigravity whose account had to sign in again kept a routed task on the error.
+    ['a task account that must sign in again', { message: '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The plugin engine account requires login' }, 'connection'],
+    ['a task account still signing in', { message: '[SUBSCRIPTION_ACCOUNT_SIGNING_IN] The task subscription account is signing in' }, 'connection'],
+    ['a startup refused for a login', { reason: 'LAZY_CREATE_FAILED', message: '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login' }, 'connection'],
+    ['a startup refused for quota', { reason: 'REHYDRATE_FAILED', message: '[SUBSCRIPTION_ACCOUNT_LIMITED] The plugin engine account has reached its usage limit' }, 'connection'],
+    ['a source that would not start for another reason', { reason: 'LAZY_CREATE_FAILED', message: 'spawn antigravity ENOENT' }, 'model'],
+    // The coordinator hands a startup failure on as `<host code>: <message>` (sendFailureMessage).
+    ['a resume the host asks to retry shortly', { reason: 'REHYDRATE_FAILED', message: "REHYDRATE_FAILED: [CODEX_RESUME_NOT_READY] Codex can't resume this task right now. Try again shortly." }, 'transient'],
+    ['a prefixed startup refused for a login', { reason: 'LAZY_CREATE_FAILED', message: 'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login' }, 'connection'],
+    ['a startup with a prompt too long for any source', { reason: 'LAZY_CREATE_FAILED', message: 'prompt too long' }, null],
+    ['a missing working directory', { reason: 'WORKDIR_MISSING', message: 'working directory is missing' }, null],
+    ['a busy credential switch', { reason: 'CREDENTIAL_SWITCH_BUSY', message: 'another Codex task is running' }, null],
     ['a removed model', { reason: 'model_unavailable' }, 'model'],
     ['Pi giving up after its own retries', { reason: 'pi-gateway-drop' }, 'model'],
     ['an engine that would not start', { reason: 'agent-start-failed' }, 'model'],
@@ -530,8 +549,11 @@ describe('model group failure handling', () => {
       pendingSchedulerAutoResumeRunBySession: new Map(), notifySchedulerAutoResumeFailed: vi.fn(),
       autoResumeAttemptToken: () => null,
     } as never);
-    const fail = async (signals: Record<string, unknown>) => {
-      const progress = (hooks.onResumableTurnError as (...args: unknown[]) => unknown)('s', signals, item);
+    let lastResume: unknown;
+    const fail = async (signals: Record<string, unknown>, onContinuedInput = false) => {
+      const failedItem = onContinuedInput ? { ...item, autoResume: true, autoResumeInfo: lastResume } : item;
+      const progress = (hooks.onResumableTurnError as (...args: unknown[]) => unknown)('s', signals, failedItem);
+      lastResume = progress;
       if (!progress) return null;
       await scheduled.shift()!();
       const call = fallback.mock.calls.at(-1)!;
@@ -539,6 +561,19 @@ describe('model group failure handling', () => {
     };
     return { fail, fallback, delays, resume, finalize, noteProgress: () => guard.noteProgress('s', lastDispatchedToken) };
   }
+
+  // Unit: an accepted CONTINUE that stalls again gets another chance only after
+  // real output. Enabled model groups keep their own source-switch retry budget.
+  it.each([
+    ['disabled', false, 1], ['disabled', true, 2], ['enabled', false, 2],
+  ] as const)('recovers repeated reconnect with group=%s progress=%s', async (policy, progress, expectedSends) => {
+    const h = groupHarness(policy);
+    const signals = { reason: 'codex_reconnect_stalled' };
+    await h.fail(signals);
+    if (progress) expect(h.noteProgress()).toBe(true);
+    await h.fail(signals, true);
+    expect(h.resume).toHaveBeenCalledTimes(expectedSends);
+  });
 
   // Product §4.1–4.5 / #12440: the hooks now run with the production guard instead of an
   // always-allow fake. Two transient failures on each of A and B must still let C receive the retry.
@@ -675,6 +710,8 @@ describe('model group failure handling', () => {
     ['a dead login', { reason: 'provider_auth_or_access' }, 'auth'],
     ['a removed model', { reason: 'model_unavailable' }, 'unavailable'],
     ['a dead key reported only as text', { message: '401: {"message":"Invalid token"}' }, 'auth'],
+    ['a task account that must sign in again', { reason: 'LAZY_CREATE_FAILED', message: '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] requires login' }, 'auth'],
+    ['a task account at its limit', { reason: 'REHYDRATE_FAILED', message: '[SUBSCRIPTION_ACCOUNT_LIMITED] usage limit' }, 'usage-limit'],
   ] as const)('says on the continuation which source it moved to after %s', async (_name, signals, cause) => {
     const h = groupHarness();
     h.fallback.mockResolvedValueOnce({ session: null, outcome: 'switched', sourceSwitch: { from: 'Claude · A', to: 'GPT · B' } });

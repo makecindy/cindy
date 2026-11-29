@@ -8,6 +8,31 @@ import type { LiziMcpSessionContext } from '../types.js';
 
 const TARGET_SESSION_ID = "11111111-1111-4111-8111-111111111111";
 
+// #10568 / unit: ordinary tasks must discover the local migration primitive through
+// the production index; caller identity is host supplied, and SSH/plugin callers
+// cannot redirect a local buddy by supplying it in tool arguments.
+it('discovers local workspace relocation and validates its caller and action arguments', async () => {
+  const run = vi.fn(async () => ({ phase: 'pending', scope: 'local' }));
+  const context: LiziMcpSessionContext = { agentKind: 'codex', workingDir: '/project', sessionId: 'task', sessionInstanceId: 'instance' };
+  const server = createXdtHelperMcpServer({ workspaceMigration: { run }, resolveSurface: async () => 'default' },
+    { agentKind: 'codex', workingDir: '/project', getSessionContext: () => context });
+  const client = new Client({ name: 'workspace-migration', version: '1' });
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(st), client.connect(ct)]);
+  try {
+    const discovery = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query: '工作区迁移' } }));
+    expect(discovery).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ key: 'teammates.management' })]) });
+    expect(parsePayload(await server.hostTools.call('teammate_workspace_migration', { action: 'request', teammate_id: 'buddy', target_directory: '/data/buddy' })))
+      .toMatchObject({ ok: true, phase: 'pending' });
+    expect(run).toHaveBeenLastCalledWith({ action: 'request', teammateId: 'buddy', target: '/data/buddy', callerSessionId: 'task', callerSessionInstanceId: 'instance' }, undefined);
+    expect(parsePayload(await server.hostTools.call('teammate_workspace_migration', { action: 'status', teammate_id: 'buddy', target_directory: '/unexpected' })))
+      .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    context.remoteHostId = 'ssh';
+    expect(parsePayload(await server.hostTools.call('teammate_workspace_migration', { action: 'status', teammate_id: 'buddy' }))).toMatchObject({ ok: false });
+    expect(run).toHaveBeenCalledOnce();
+  } finally { await client.close(); await server.close(); }
+});
+
 // Unit: native catalog discovery/mutation through the real host-tool registry.
 // Existing runtime controls lack native method argument and stdio boundaries.
 it('exposes native catalogs on demand and rejects process MCP configuration', async () => {
@@ -199,10 +224,17 @@ it('exposes read-only subscription usage to the common validated tool registry',
     expect(parsePayload(await server.hostTools.call('get_subscription_usage', { providerId: 'anthropic' })))
       .toMatchObject({ ok: true, accounts: [{ accountId: 'second' }] });
     expect(read.mock.calls[0]).toEqual([expect.objectContaining({ hostCaller }), 'anthropic']);
+    expect(parsePayload(await server.hostTools.call('get_subscription_usage', { providerId: 'anthropic', device: 'studio-1' })))
+      .toMatchObject({ ok: true, accounts: [{ accountId: 'second' }] });
+    expect(read.mock.calls[1]).toEqual([expect.objectContaining({ hostCaller }), 'anthropic', 'studio-1']);
     for (const key of ['ownerId', 'accountPath', 'refresh', 'deviceId', 'sessionId']) {
       expect(parsePayload(await server.hostTools.call('get_subscription_usage', { [key]: 'other' }))).toMatchObject({ errorCode: 'INVALID_ARGS' });
     }
-    expect(read).toHaveBeenCalledOnce();
+    expect(parsePayload(await server.hostTools.call('get_subscription_usage', { device: 'bad/device' }))).toMatchObject({ errorCode: 'INVALID_ARGS' });
+    expect(read).toHaveBeenCalledTimes(2);
+    read.mockRejectedValueOnce(new Error('[REMOTE_UNSUPPORTED] old computer'));
+    expect(parsePayload(await server.hostTools.call('get_subscription_usage', { device: 'old-mac' })))
+      .toMatchObject({ ok: false, errorCode: 'REMOTE_UNSUPPORTED' });
     read.mockRejectedValueOnce(new Error('secret host path'));
     const failed = await server.hostTools.call('get_subscription_usage', {});
     expect(parsePayload(failed)).toMatchObject({ errorCode: 'SUBSCRIPTION_USAGE_UNAVAILABLE' });
@@ -891,6 +923,40 @@ describe("cindy_helper MCP server", () => {
   // Unit through MCP tools/list and tools/call: on 11/19 the user's wording only
   // found runtime settings despite handoff being registered. Follow the result
   // to the existing task, and keep title-only requests on the rename path.
+  // Unit MCP integration: the runtime index/schema previously offered only local
+  // and same-account IDs, so a copied guest link could not reach its Host.
+  // shared-task-mode.md; minimal input is one shared target. No network beyond MCP in-memory transport.
+  it('discovers received shared-task delivery and exposes the same schema over the real MCP entry', async () => {
+    const sendToSession = vi.fn();
+    const sendToSharedTask = vi.fn(async () => ({ ok: true as const,
+      target_session_id: 'cindy://session/task?device=shared', task_link: 'cindy://session/task?device=shared',
+      delivery_id: 'delivery', delivery_state: 'pending' as const, wake_kind: 'queued' as const }));
+    const server = createXdtHelperMcpServer({ sendToSession, sendToSharedTask }, {
+      agentKind: 'codex', workingDir: '/fixture', sessionId: 'mine',
+    });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'shared-handoff', version: '1' });
+    await Promise.all([server.connect(b), client.connect(a)]);
+    try {
+      expect((await client.listTools()).tools.find(tool => tool.name === 'list_tools')?.description).toContain('共享任务');
+      const list = async (args: Record<string, string>) => parsePayload(await client.callTool({ name: 'list_tools', arguments: args }));
+      const tool = (await list({ name: 'send_to_session' })).tool as { description: string; inputSchema: { properties: Record<string, { description: string }> } };
+      expect(tool.description).toContain('delivery_id');
+      expect(tool.inputSchema.properties.target_session_id.description).toContain('复制任务链接');
+      expect(tool.inputSchema.properties.delivery_id.description).toContain('绝不再次发送');
+      expect((await list({ query: '给共享任务发消息' })).items).toEqual(expect.arrayContaining([
+        expect.objectContaining({ key: 'native.send_to_session', availability: 'available' }),
+      ]));
+      expect(parsePayload(await client.callTool({ name: 'call_tool', arguments: {
+        name: 'send_to_session', args: { target_session_id: 'cindy://session/task?device=shared', message: 'Chosen result', delivery_id: 'delivery' },
+      } }))).toMatchObject({ ok: true, wake_kind: 'queued', delivery_id: 'delivery' });
+      expect(sendToSharedTask).toHaveBeenCalledWith(expect.objectContaining({
+        target: 'cindy://session/task?device=shared', message: 'Chosen result', deliveryId: 'delivery', context: expect.objectContaining({ sessionId: 'mine' }),
+      }));
+      expect(sendToSession).not.toHaveBeenCalled();
+    } finally { await client.close(); await server.close(); }
+  });
+
   it("discovers sending to an existing task without exposing it in rename discovery", async () => {
     const sendToSession = vi.fn(async () => ({
       ok: true as const,
@@ -1053,7 +1119,8 @@ describe("cindy_helper MCP server", () => {
 
   // Unit/runtime surface: ordinary tasks need the model catalog even when Orca is disabled.
   it.each(['codex', 'pi', 'claude-code'] as const)('exposes the shared model catalog to ordinary %s tasks without worker tools', async agentKind => {
-    const listAvailableModels = vi.fn(async () => ({ ok: true as const, codex: [{ id: 'gpt-model', label: 'Test' }] }));
+    const listAvailableModels = vi.fn(async () => ({ ok: true as const, codex: [{ id: 'gpt-model', label: 'Test' }],
+      ...(agentKind === 'codex' ? { pluginEngineCatalogUnavailable: true as const } : {}) }));
     const server = createXdtHelperMcpServer({ listAvailableModels, resolveSurface: async () => 'default' },
       { agentKind, workingDir: '/repo', sessionId: 'ordinary' });
     const [a, b] = InMemoryTransport.createLinkedPair();
@@ -1064,7 +1131,9 @@ describe("cindy_helper MCP server", () => {
       expect(catalog.tools).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'list_available_models' })]));
       expect(catalog.tools).not.toEqual(expect.arrayContaining([expect.objectContaining({ name: 'create_worker' })]));
       expect(parsePayload(await client.callTool({ name: 'call_tool', arguments: { name: 'list_available_models',
-        args: { device: 'destination', provider_device_id: 'local' } } }))).toMatchObject({ ok: true, device: 'destination' });
+        args: { device: 'destination', provider_device_id: 'local' } } }))).toMatchObject({ ok: true, device: 'destination',
+        codex: [expect.objectContaining({ id: 'gpt-model' })],
+        ...(agentKind === 'codex' ? { plugin_engine_catalog_unavailable: true } : {}) });
       expect(listAvailableModels).toHaveBeenCalledWith({ agent: undefined, callerSessionId: 'ordinary', executionDeviceId: 'destination', agentDeviceId: null });
     } finally { await client.close(); await server.close(); }
   });
