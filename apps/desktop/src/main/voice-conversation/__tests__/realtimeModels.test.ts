@@ -11,6 +11,7 @@ import {
 import { realtimeCustomVoiceConnection, realtimeModels, resolveRealtimeConnection } from '../realtimeModels.js';
 import type { SpeechCatalogDeps } from '../models.js';
 import {
+  CINDY_REALTIME_MODEL_ID,
   normalizeRealtimeVoiceSelection,
   type RealtimeVoiceSelection,
 } from '../../../shared/realtimeVoice.js';
@@ -278,7 +279,42 @@ function gatewayRealtimeFixture(
   return { deps, credentials };
 }
 
-it('admits Cindy AI Gateway conversational realtime models and filters non-conversational/ineligible entries', () => {
+it('exposes the dedicated cindy/realtime alias without catalog entries and enforces gateway/disable gates', () => {
+  const { deps } = gatewayRealtimeFixture([]);
+  expect(realtimeModels(deps)).toEqual([
+    {
+      id: CINDY_REALTIME_MODEL_ID,
+      name: 'Cindy Realtime',
+      providerId: 'xd',
+      providerName: 'Cindy AI',
+      protocol: 'openai-realtime',
+      protocolLocked: true,
+      pickerVisible: true,
+    },
+  ]);
+  expect(
+    resolveRealtimeConnection(deps, {
+      providerId: 'xd',
+      modelId: CINDY_REALTIME_MODEL_ID,
+      protocol: 'openai-realtime',
+    }),
+  ).toEqual({
+    protocol: 'openai-realtime',
+    url: 'wss://gateway.test/v1/realtime?model=cindy%2Frealtime',
+    headers: { authorization: 'Bearer gateway-realtime-key' },
+  });
+  expect(realtimeModels({ ...deps, disabled: (p, id) => p === 'xd' && id === CINDY_REALTIME_MODEL_ID })).toEqual([]);
+  expect(realtimeModels({ ...deps, gatewayAllowed: false })).toEqual([]);
+  expect(realtimeModels(gatewayRealtimeFixture([], 'https://gateway.test', '   ').deps)).toEqual([]);
+  expect(() =>
+    resolveRealtimeConnection(
+      { ...deps, disabled: (p, id) => p === 'xd' && id === CINDY_REALTIME_MODEL_ID },
+      { providerId: 'xd', modelId: CINDY_REALTIME_MODEL_ID, protocol: 'openai-realtime' },
+    ),
+  ).toThrow('realtime_model_unavailable');
+});
+
+it('admits Cindy AI Gateway conversational realtime models alongside cindy/realtime and filters non-conversational/ineligible entries', () => {
   const media = (id: string, extra: Partial<ProviderMediaModel> = {}): ProviderMediaModel => ({
     id,
     name: id,
@@ -287,6 +323,7 @@ it('admits Cindy AI Gateway conversational realtime models and filters non-conve
     ...extra,
   });
   const { deps } = gatewayRealtimeFixture([
+    media(CINDY_REALTIME_MODEL_ID, { nativeApi: 'openai-realtime' }),
     media('gpt-realtime-mini'),
     media('gpt-realtime-2', { modalities: { input: ['text', 'audio'], output: ['text', 'audio'] } }),
     media('openai/gpt-realtime-2'),
@@ -310,12 +347,13 @@ it('admits Cindy AI Gateway conversational realtime models and filters non-conve
   deps.disabled = (provider, id) => provider === 'xd' && id === 'gpt-realtime-2.1-mini';
   const list = realtimeModels(deps);
   expect(list.map(m => m.id)).toEqual([
+    CINDY_REALTIME_MODEL_ID,
     'gpt-realtime-mini',
     'gpt-realtime-2',
     'openai/gpt-realtime-2',
     'future/custom-voice-rt',
   ]);
-  expect(list[0]).toEqual({
+  expect(list[1]).toEqual({
     id: 'gpt-realtime-mini',
     name: 'gpt-realtime-mini',
     providerId: 'xd',

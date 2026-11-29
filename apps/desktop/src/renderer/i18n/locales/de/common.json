@@ -1736,6 +1736,8 @@
       "pi": "Pi"
     },
     "usage": {
+      "recordedSpend": "Erfasste Ausgaben {{amount}}",
+      "subscriptionEstimate": "Geschätzter Abo-Wert {{amount}}",
       "estimateNote": "Abonnementwert = was die Nutzung zu API-Referenzpreisen kosten würde. Das ist keine Rechnung.",
       "deviceSelf": "dieses Gerät ({{name}}, live)",
       "deviceSynced": "{{name}} (synchronisiert {{date}})",
@@ -3106,7 +3108,8 @@
         "refinement": "Nachbearbeitung",
         "preferences": "Einstellungen",
         "usageData": "Nutzung",
-        "speakerFilter": "Stimmabdruckfilter"
+        "speakerFilter": "Stimmabdruckfilter",
+        "offlineAsr": "Offline-Erkennung"
       },
       "serviceSource": {
         "label": "Sprachdienst",
@@ -3188,8 +3191,7 @@
           "gatewayKey": "Dein KI-Gateway muss diese Echtzeit-ASR-Route unterstützen",
           "codexLogin": "Verwendet deine Codex-Anmeldung",
           "elevenlabsKey": "Verwendet deinen ElevenLabs-Schlüssel (Umgebungsvariable)",
-          "codexRealtimeUnsupported": "Nicht verfügbar: Die Codex-Anmeldung ist kein Zugangsnachweis für OpenAI API Realtime",
-          "localOffline": "Läuft offline auf diesem Gerät (kein Konto oder API-Schlüssel erforderlich)"
+          "codexRealtimeUnsupported": "Nicht verfügbar: Die Codex-Anmeldung ist kein Zugangsnachweis für OpenAI API Realtime"
         },
         "credentialError": {
           "gatewayMissing": "Kein KI-Gateway-Schlüssel gefunden; dieses Modell ist nicht verfügbar.",
@@ -3197,24 +3199,10 @@
           "elevenlabsMissing": "Kein ElevenLabs-Schlüssel konfiguriert (Umgebungsvariable); dieses Modell ist nicht verfügbar.",
           "customAsrConfigMissing": "Vervollständige und speichere die Einstellungen des Echtzeit-ASR-Dienstes, bevor du die Spracheingabe startest.",
           "customAsrKeyMissing": "Füge einen API-Schlüssel für den benutzerdefinierten Echtzeit-ASR-Dienst hinzu und speichere ihn.",
-          "codexRealtimeUnsupported": "Die Codex-Anmeldung kann nicht für die Echtzeit-Spracherkennung verwendet werden. Wähle einen unterstützten ASR-Dienst.",
-          "localAsrModelMissing": "Wähle zuerst einen lokalen sherpa-onnx-ASR-Modellordner für die Offline-Spracheingabe aus.",
-          "localAsrUnsupported": "Lokale Offline-Spracherkennung wird auf dieser Computerarchitektur nicht unterstützt."
+          "codexRealtimeUnsupported": "Die Codex-Anmeldung kann nicht für die Echtzeit-Spracherkennung verwendet werden. Wähle einen unterstützten ASR-Dienst."
         },
         "manageProviders": "Modellanbieter öffnen",
-        "reset": "Auf Standard zurücksetzen",
-        "localAsr": {
-          "optionLabel": "Lokale Offline-Spracherkennung (sherpa-onnx)",
-          "optionDescription": "ONNX-Erkennung auf dem Gerät; funktioniert komplett offline ohne Konto oder API-Schlüssel",
-          "notice": "Wähle einen lokalen sherpa-onnx-Modellordner (SenseVoice, Paraformer, Whisper oder Transducer mit tokens.txt und .onnx-Gewichten). Audio bleibt auf diesem Computer.",
-          "modelDirLabel": "Lokaler Modellordner",
-          "readyStatus": "Bereit · {{kind}} ({{folder}})",
-          "unsupportedStatus": "Auf dieser Plattform nicht unterstützt",
-          "notConfiguredStatus": "Noch kein Modellordner ausgewählt",
-          "clearFolder": "Entfernen",
-          "chooseFolder": "Modellordner wählen",
-          "invalidFolder": "Dieser Ordner enthält kein unterstütztes sherpa-onnx-Modell (tokens.txt und .onnx-Dateien)."
-        }
+        "reset": "Auf Standard zurücksetzen"
       },
       "historyToggle": {
         "show": "Letzten Verlauf anzeigen",
@@ -3363,8 +3351,7 @@
             "all": "Alle",
             "automatic": "Automatisch",
             "manual": "Manuell",
-            "candidates": "Kandidaten",
-            "suppressed": "Unterdrückt"
+            "candidates": "Kandidaten"
           },
           "sources": {
             "automatic": "Automatisch",
@@ -3378,12 +3365,6 @@
             "delete": "Löschen",
             "deleteAriaLabel": "Automatisch hinzugefügten Begriff löschen: {{term}}"
           },
-          "export": {
-            "csv": "CSV exportieren",
-            "json": "JSON exportieren",
-            "successCsv": "Wörterbuch als CSV exportiert",
-            "successJson": "Wörterbuch als JSON exportiert"
-          },
           "candidates": {
             "hint": "Begriffe aus deinen manuellen Korrekturen, die noch nicht automatisch übernommen wurden. Sofort übernehmen oder entfernen.",
             "evidenceCount": "{{count}}× beobachtet",
@@ -3391,14 +3372,6 @@
             "promoteTooltip": "Diesen Kandidaten sofort ins Wörterbuch übernehmen",
             "promotedToast": "„{{term}}“ ins Wörterbuch übernommen",
             "empty": "Noch keine Kandidaten vorhanden."
-          },
-          "suppressed": {
-            "hint": "Gelöschte automatisch gelernte Begriffe werden unterdrückt. Stelle das Lernen wieder her oder füge sie erneut hinzu.",
-            "restore": "Lernen erlauben",
-            "addToDictionary": "Wieder hinzufügen",
-            "restoredToast": "Automatisches Lernen für „{{term}}“ wiederhergestellt",
-            "addedToast": "„{{term}}“ wieder zum Wörterbuch hinzugefügt",
-            "empty": "Keine unterdrückten Begriffe."
           }
         }
       },
@@ -3525,6 +3498,32 @@
             "failed": "Das Stimmprofil konnte nicht erstellt werden. Versuche es erneut.",
             "microphone": "Das Mikrofon kann nicht verwendet werden. Prüfe die Mikrofonberechtigung und das Gerät.",
             "noAudio": "Das Mikrofon hat keinen Ton aufgenommen. Prüfe das Gerät und versuche es erneut."
+          }
+        }
+      },
+      "offlineAsr": {
+        "label": "Offline-Spracherkennung",
+        "hint": "Wenn Netzwerk oder Sprachdienst nicht verfügbar sind, wird deine Sprache auf diesem Computer erkannt.",
+        "ariaLabel": "Offline-Spracherkennung umschalten",
+        "unsupported": "Das System dieses Computers unterstützt die Offline-Spracherkennung noch nicht.",
+        "privacy": "Die Offline-Erkennung läuft auf diesem Computer, deine Stimme wird nicht hochgeladen. Modell: SenseVoice-Small von FunAudioLLM.",
+        "actionFailed": "Etwas ist schiefgelaufen. Versuche es später erneut.",
+        "alwaysLocal": {
+          "label": "Immer auf diesem Computer erkennen",
+          "hint": "Deine Stimme wird immer auf diesem Computer erkannt und nie in die Cloud gesendet. Mit dem Cindy-Dienst ist die Sprachüberarbeitung in diesem Modus aus.",
+          "ariaLabel": "Immer auf diesem Computer erkennen umschalten"
+        },
+        "model": {
+          "needed": "Erfordert den Download eines Erkennungsmodells von etwa {{size}}.",
+          "download": "Herunterladen",
+          "downloading": "Erkennungsmodell wird heruntergeladen ({{done}} / {{total}})",
+          "cancel": "Abbrechen",
+          "retry": "Erneut versuchen",
+          "failed": {
+            "network": "Das Erkennungsmodell konnte nicht heruntergeladen werden. Prüfe dein Netzwerk und versuche es erneut.",
+            "disk": "Das Erkennungsmodell konnte nicht gespeichert werden. Prüfe den Speicherplatz und versuche es erneut.",
+            "checksum": "Das heruntergeladene Erkennungsmodell hat die Prüfung nicht bestanden. Versuche es erneut.",
+            "unavailable": "Das Erkennungsmodell ist gerade nicht verfügbar. Versuche es später erneut."
           }
         }
       }
@@ -3734,7 +3733,7 @@
         "restart": "Neu starten und Modelle aktualisieren",
         "stop": "Dienst beenden",
         "cancel": "Vorgang abbrechen",
-        "repository": "Hugging Face Repository",
+        "repository": "Hugging Face-Repository",
         "findFiles": "Modelldateien suchen",
         "file": "GGUF-Datei",
         "shards": "Bei Split-Modellen lädt Cindy alle Teile herunter. Die obige Größe gilt für das ausgewählte Teil. Textmodelle werden unterstützt; Vision-Projektoren werden nicht heruntergeladen.",
@@ -7695,16 +7694,23 @@
         "open": "Plugin öffnen"
       },
       "replyTarget": {
-        "label": "Wer antwortet",
-        "cindy": "Normale Aufgaben",
-        "cindyHint": "Wird als normale Aufgabe in der Seitenleiste mit dem Projekt und Modell unten bearbeitet. Oder einem Buddy mit eigenem Gedächtnis zuweisen.",
-        "companionHint": "Direktnachrichten gehen in deinen Chat mit {{name}}, Gruppen laufen separat unter {{name}}. Modell, Rechte und Gedächtnis folgen {{name}}.",
-        "openCompanion": "Einstellungen von {{name}}",
-        "summary": "{{name}} antwortet",
+        "label": "Bei neuen Nachrichten",
+        "cindy": "Neue Aufgaben starten",
+        "cindyDescription": "Jeder Chat bekommt eine eigene Aufgabe, ohne Gedächtnis eines Freundes",
+        "cindyHint": "Jeder Chat bekommt eine eigene Aufgabe, wie eine neue Aufgabe in Cindy. Übergib ihn einem Freund, dann erinnert er sich an eure Gespräche.",
+        "companionHint": "Direktnachrichten sind dein Chat mit {{name}}, du kannst also am Computer weiterreden; Gruppen begleitet {{name}} jeweils separat. {{name}} erinnert sich an eure Gespräche überall.",
+        "companionHintOfficial": "{{name}} antwortet mit eigenem Gedächtnis und eigenen Einstellungen und erinnert sich an eure Gespräche. Chats hier werden getrennt von deinem Chat mit {{name}} gespeichert.",
+        "openCompanion": "Gedächtnis und Einstellungen von {{name}}",
+        "summary": "An {{name}} übergeben",
         "missingCompanion": "Nicht verfügbarer Freund",
         "busy": "Dieser Bot hat noch wartende Nachrichten oder eine laufende Aufgabe. Wechsle, wenn sie fertig sind.",
         "updateFailed": "Wechsel fehlgeschlagen. Prüfe, ob der Freund noch verfügbar ist, und versuche es erneut.",
-        "companionSettingsHint": "Modell, Berechtigungen und Speicher"
+        "companionSettingsHint": "Erinnerungen, Persönlichkeit, Modell und Berechtigungen",
+        "group": "An einen Freund übergeben · erinnert sich an eure Chats",
+        "searchPlaceholder_one": "{{count}} Freund durchsuchen",
+        "searchPlaceholder_other": "{{count}} Freunde durchsuchen",
+        "noMatch": "Kein Freund passt zu „{{query}}“",
+        "newBuddy": "Neuer Freund…"
       },
       "nav": {
         "back": "Zurück",
@@ -7715,7 +7721,7 @@
         "connected": "Verbunden",
         "available": "Weitere Apps",
         "choose": "Chat-App auswählen",
-        "cindyReplies": "Normale Aufgaben",
+        "cindyReplies": "Neue Aufgaben starten",
         "official": "Offizieller Bot: {{status}}",
         "projects": "Projekte und Modelle",
         "projectsHint": "Modell und Berechtigungen je Projekt, wenn eine Chat-App oder ein Plugin darin eine Aufgabe startet",
@@ -9335,6 +9341,7 @@
       "errors": {
         "fileInvalid": "Keine gültige .cindy-Plugin-Datei",
         "hostUnsupported": "Diese Cindy-Version kann das Manifestformat dieses Plugins nicht lesen.",
+        "reinstallCleanupPending": "Das Plugin wurde zuvor nicht vollständig deinstalliert. Versuche die Installation später erneut.",
         "alreadyInstalled": "Dieses Plugin ist bereits installiert",
         "commandConflict": "Sein Befehl steht im Konflikt mit einem installierten Plugin. Deinstalliere das andere Plugin oder benenne den Befehl um.",
         "idReserved": "{{reservedGhostIdPrefixes}} sind für offizielle Plugins reserviert und können nicht durch Hereinziehen eines Pakets, Auswählen einer Datei oder über einen benutzerdefinierten Plugin-Marktplatz installiert werden. Installiere das entsprechende offizielle Plugin aus dem Cindy-Plugin-Marktplatz",
@@ -15393,7 +15400,7 @@
           },
           "auto": {
             "label": "Automatische Prüfung",
-            "description": "Der Agent entscheidet, was eine Bestätigung braucht; seine Anfragen bestätigst du."
+            "description": "Der Agent entscheidet, was geprüft wird, und ein KI-Modell genehmigt seine Berechtigungsanfragen; bei Bedarf bestätigst du."
           },
           "plan": {
             "label": "Planmodus",
@@ -15595,11 +15602,7 @@
           "description": "Erlaube den Mikrofonzugriff und klicke dann erneut auf Spracheingabe.",
           "confirm": "Berechtigung erteilen",
           "cancel": "Abbrechen"
-        },
-        "rewriteSelected": "Per Sprache umschreiben",
-        "rewriteSelectedTooltip": "Sprich eine Anweisung zum Umschreiben des markierten Texts (bei Fehlern bleibt das Original erhalten)",
-        "rewriteSelectedAria": "Markierten Text per Sprache umschreiben",
-        "rewriteFailed": "Das Umschreiben per Sprache wurde nicht abgeschlossen; dein markierter Text blieb unverändert."
+        }
       },
       "remoteSwitchFailed": "Einstellung auf entferntem Gerät konnte nicht geändert werden; nicht angewendet",
       "switchFailed": "Einstellung konnte nicht geändert werden; nicht angewendet",
@@ -17538,6 +17541,7 @@
       "limited": "Das Abonnementkonto dieser Aufgabe hat sein Nutzungslimit erreicht. Warte auf die Zurücksetzung oder wähle eine andere Modellquelle.",
       "limitedUntil": "Das Abonnementkonto dieser Aufgabe hat sein Nutzungslimit erreicht. Voraussichtliche Zurücksetzung: {{resetAt}}. Warte bis dahin oder wähle eine andere Modellquelle.",
       "loginRequired": "Das Abonnementkonto dieser Aufgabe erfordert eine erneute Anmeldung. Melde dich auf dem Computer, der die Aufgabe ausführt, erneut an und versuche es dann noch einmal.",
+      "verificationRequired": "Das Google-Konto dieser Aufgabe muss bestätigt werden. Melde dich im Browser mit diesem Konto bei Google an, schließe die Bestätigung ab und versuche es dann noch einmal. Du kannst in den Modellanbieter-Einstellungen auch zu einem anderen Konto wechseln.",
       "signingIn": "Die Anmeldung für das Abonnementkonto dieser Aufgabe läuft. Versuche es nach Abschluss der Anmeldung erneut.",
       "unavailable": "Das dieser Aufgabe zugewiesene Abonnementkonto kann für diese Anfrage nicht verwendet werden. Prüfe das Konto in den Modellanbieter-Einstellungen auf dem ausführenden Computer oder wähle eine andere Modellquelle.",
       "legacy": "Das dieser Aufgabe zugewiesene Abonnementkonto ist nicht verfügbar. Prüfe Anmeldung und Nutzung auf dem ausführenden Computer oder wähle eine andere Modellquelle. Das Konto wird nicht automatisch gewechselt."
@@ -18445,7 +18449,7 @@
             "openProviders": "Anbieter öffnen",
             "configureGitlab": "GitLab einrichten",
             "openSettings": "Einstellungen öffnen",
-            "inspectAutomation": "Prüfen und beheben",
+            "inspectAutomation": "Anzeigen",
             "viewAutomations": "Automatisierungen anzeigen",
             "connectGithub": "GitHub verbinden",
             "openGithubPlugin": "GitHub-Plugin öffnen"
@@ -21118,6 +21122,7 @@
       "piStartupCloudFile": "Eine nur in der Cloud verfügbare Anweisungsdatei verzögert möglicherweise den Start von Pi: {{path}}. Lade diese Datei im Finder herunter, warte, bis sie lokal verfügbar ist, und versuche es erneut. Die Zeitüberschreitung kann eine andere Ursache haben.",
       "remoteEngineMissing": "Auf dem entfernten Computer ist keine Engine verfügbar. Installiere dort eine Engine, starte Cindy neu und versuche es erneut.",
       "remoteCapabilityUnavailable": "Der aktuelle Server oder Computer unterstützt diese Aktion noch nicht.",
+      "scheduleDesktopNotificationUnsupported": "Dieses Gerät unterstützt noch keine Desktop-Benachrichtigungen",
       "hostProfileInUseByDesktop": "Diese Daten werden von der eigenständig laufenden Cindy-Desktop-App verwendet. Beende sie und sende dann erneut.",
       "hostProfileInUseByDesktopAtStart": "Diese Daten werden von der eigenständig laufenden Cindy-Desktop-App verwendet, daher wurde der Cindy-Hintergrunddienst nicht gestartet. Beende sie, starte den Cindy-Hintergrunddienst neu und öffne dann dieses Cindy-Fenster erneut.",
       "hostProfileInUseByDesktopRetry": "Diese Daten werden von der eigenständig laufenden Cindy-Desktop-App verwendet, daher ist das gerade nicht möglich. Beende sie und versuche es dann erneut.",
@@ -23913,7 +23918,13 @@
     },
     "loginAccountAria": "Erneut bei {{name}} anmelden",
     "loginIdentityMismatchStatus": "Angemeldetes Konto stimmt nicht überein",
+    "verificationRequiredStatus": "Bestätigung erforderlich",
+    "verifyAccount": "Bestätigen",
+    "verifyAccountAria": "{{name}} im Browser bestätigen",
+    "verifyAccountDetail": "Der Dienst verlangt, dieses Konto im Browser zu bestätigen, bevor es genutzt werden kann. Das Kontingent erscheint, sobald du fertig bist und zurückkehrst.",
     "loginIdentityMismatch": "Du hast dich mit einem anderen Konto angemeldet. Melde dich erneut mit dem Konto in dieser Zeile an.",
+    "loginSignedInAs": "Angemeldetes Konto stimmt nicht überein · aktuell {{identity}}",
+    "loginSignedInElsewhere": "Die Befehlszeile ist noch mit einem anderen Konto angemeldet, daher wechselt eine erneute Anmeldung das Konto nicht. Melde dich zuerst in der Befehlszeile ab und wähle dann „Erneut anmelden“. Ein separat hinzugefügtes Konto entfernst du und fügst es erneut hinzu.",
     "unassigned": "Konto nicht zugewiesen",
     "boundUnavailable": "Konto nicht verfügbar",
     "providerManagedAuth": "Der aktuelle Codex-Anbieter stellt keine ChatGPT-Kontoinformationen bereit. Wähle beim Hinzufügen des Anbieters „$t(subscriptionAccounts.signIn.anotherAccount)“, um einen separaten Ordner zu verwenden.",

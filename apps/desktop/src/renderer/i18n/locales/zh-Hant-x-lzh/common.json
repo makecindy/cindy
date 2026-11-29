@@ -1712,6 +1712,8 @@
       "pi": "Pi"
     },
     "usage": {
+      "recordedSpend": "所記支出 {{amount}}",
+      "subscriptionEstimate": "訂閱估值 {{amount}}",
       "estimateNote": "訂閱等值＝依 API 參考價折算訂閱所耗之量，非帳單也。",
       "deviceSelf": "此 {{name}}（即時）",
       "deviceSynced": "{{name}}（同步至 {{date}}）",
@@ -3076,7 +3078,8 @@
         "refinement": "潤色",
         "preferences": "所好",
         "usageData": "耗用",
-        "speakerFilter": "聲紋濾別"
+        "speakerFilter": "聲紋濾別",
+        "offlineAsr": "離線辨識"
       },
       "serviceSource": {
         "label": "語音服務",
@@ -3158,8 +3161,7 @@
           "gatewayKey": "須 AI 閘道器支援所擇即時 ASR 路由",
           "codexLogin": "用 Codex 登門",
           "elevenlabsKey": "用 ElevenLabs Key（環境變數）",
-          "codexRealtimeUnsupported": "不可用：Codex 登門非 OpenAI API Realtime 憑證",
-          "localOffline": "本機離線而行，無需帳號與密鑰"
+          "codexRealtimeUnsupported": "不可用：Codex 登門非 OpenAI API Realtime 憑證"
         },
         "credentialError": {
           "gatewayMissing": "未見可用之 AI 閘道器 Key，今模型不可用。",
@@ -3167,24 +3169,10 @@
           "elevenlabsMissing": "未設 ElevenLabs Key（環境變數），今模型不可用。",
           "customAsrConfigMissing": "請先完填並存即時 ASR 服務之設，再始語音輸入。",
           "customAsrKeyMissing": "請為自定即時 ASR 服務填並存 API Key。",
-          "codexRealtimeUnsupported": "Codex 登門不可用於即時語音識別，請擇受支援之 ASR 服務。",
-          "localAsrModelMissing": "請先擇本機 sherpa-onnx 語音辨識模型目錄，乃可離線語音輸入。",
-          "localAsrUnsupported": "此機平台暫未支援本機離線語音辨識。"
+          "codexRealtimeUnsupported": "Codex 登門不可用於即時語音識別，請擇受支援之 ASR 服務。"
         },
         "manageProviders": "往模型供方",
-        "reset": "復預設",
-        "localAsr": {
-          "optionLabel": "本機離線辨識（sherpa-onnx）",
-          "optionDescription": "端側 ONNX 離線轉寫，無需雲端帳號與密鑰",
-          "notice": "請擇本機 sherpa-onnx 離線模型目錄（支援 SenseVoice、Paraformer、Whisper 或 Transducer，須含 tokens.txt 及 .onnx 權重）。音訊盡留本機。",
-          "modelDirLabel": "本機模型目錄",
-          "readyStatus": "已備 · {{kind}}（{{folder}}）",
-          "unsupportedStatus": "此平台暫未支援",
-          "notConfiguredStatus": "尚未擇模型目錄",
-          "clearFolder": "清除",
-          "chooseFolder": "擇模型目錄",
-          "invalidFolder": "所擇目錄未見受支援之 sherpa-onnx 模型檔案（須含 tokens.txt 與 .onnx）。"
-        }
+        "reset": "復預設"
       },
       "historyToggle": {
         "show": "展近期歷史",
@@ -3333,8 +3321,7 @@
             "all": "全",
             "automatic": "自增",
             "manual": "手增",
-            "candidates": "候選",
-            "suppressed": "已抑"
+            "candidates": "候選"
           },
           "sources": {
             "automatic": "自增",
@@ -3348,12 +3335,6 @@
             "delete": "刪",
             "deleteAriaLabel": "刪自入之詞：{{term}}"
           },
-          "export": {
-            "csv": "出 CSV",
-            "json": "出 JSON",
-            "successCsv": "已出 CSV 詞典",
-            "successJson": "已出 JSON 詞典"
-          },
           "candidates": {
             "hint": "自手改中察得之候選詞，尚未自動收錄；可一鍵收之或刪去。",
             "evidenceCount": "察得 {{count}} 次",
@@ -3361,14 +3342,6 @@
             "promoteTooltip": "一鍵將此候選詞收為正式詞條",
             "promotedToast": "已收錄「{{term}}」入詞典",
             "empty": "尚無候選詞。"
-          },
-          "suppressed": {
-            "hint": "前刪之自學習詞已抑止，免其復入；可復其自習之格，或徑收還詞典。",
-            "restore": "復允許自習",
-            "addToDictionary": "復入詞典",
-            "restoredToast": "已復「{{term}}」自習之格",
-            "addedToast": "已將「{{term}}」復入詞典",
-            "empty": "無已抑詞條。"
           }
         }
       },
@@ -3495,6 +3468,32 @@
             "failed": "聲紋生成未成，請再試。",
             "microphone": "麥克風不可用，請察麥克風權限與裝置。",
             "noAudio": "麥克風無聲傳來，請察裝置後再試。"
+          }
+        }
+      },
+      "offlineAsr": {
+        "label": "離線辨聲",
+        "hint": "網斷或語音之服不可用時，改以此機辨君之言。",
+        "ariaLabel": "切換離線辨聲",
+        "unsupported": "此機之系統暫不支離線辨聲。",
+        "privacy": "離線辨識成於此機，語音不上呈。辨識模型乃 FunAudioLLM 之 SenseVoice-Small。",
+        "actionFailed": "事不成，稍後再試。",
+        "alwaysLocal": {
+          "label": "恆以此機辨之",
+          "hint": "語音恆於此機辨之，不經雲端。用 Cindy 官方之服時，不為語音潤色。",
+          "ariaLabel": "切換恆以此機辨之"
+        },
+        "model": {
+          "needed": "須取下約 {{size}} 之辨識模型。",
+          "download": "取下",
+          "downloading": "方取辨識模型（{{done}} / {{total}}）",
+          "cancel": "罷",
+          "retry": "再試",
+          "failed": {
+            "network": "辨識模型取下未成，請察網路後再試。",
+            "disk": "辨識模型不能存，請察磁碟餘地後再試。",
+            "checksum": "所取辨識模型校驗未合，請再試。",
+            "unavailable": "暫不能得辨識模型，稍後再試。"
           }
         }
       }
@@ -7652,16 +7651,23 @@
         "open": "啟法器"
       },
       "replyTarget": {
-        "label": "孰為應答",
-        "cindy": "常務",
-        "cindyHint": "於側欄任務錄中處置，依下文專案與模型而行；亦可委諸夥伴，循其記憶與設定答覆。",
-        "companionHint": "私語入 {{name}} 之對談，群議由 {{name}} 各自料理；模型、權限與記憶皆從 {{name}}。",
-        "openCompanion": "{{name}} 之設定",
-        "summary": "{{name}} 應答",
+        "label": "得訊之後",
+        "cindy": "另開差事",
+        "cindyDescription": "每談各開一差事，不攜同伴之記憶",
+        "cindyHint": "每談各開一差事，如於 Cindy 中新建差事。若委諸同伴，則能記往來所談。",
+        "companionHint": "私語即汝與 {{name}} 之對談，於電腦亦可續談；每群由 {{name}} 各自料理。{{name}} 記汝等各處所談。",
+        "companionHintOfficial": "{{name}} 以其記憶與設定答覆，能記往來所談。此處之談另成一錄，不入汝與 {{name}} 之對談。",
+        "openCompanion": "{{name}} 之記憶與設定",
+        "summary": "委諸 {{name}}",
         "missingCompanion": "已不可用之同伴",
         "busy": "此機器人尚有待發之言或行中之差事，待其畢再易。",
         "updateFailed": "未能更易。請察同伴尚可用，再試之。",
-        "companionSettingsHint": "模型、權限與記憶"
+        "companionSettingsHint": "所記之事、性情、模型與權限",
+        "group": "委諸同伴 · 能記所談",
+        "searchPlaceholder_one": "搜 {{count}} 位同伴",
+        "searchPlaceholder_other": "搜 {{count}} 位同伴",
+        "noMatch": "無「{{query}}」之同伴",
+        "newBuddy": "新建同伴…"
       },
       "nav": {
         "back": "返",
@@ -7672,7 +7678,7 @@
         "connected": "已連",
         "available": "尚可連者",
         "choose": "擇一傳訊之器",
-        "cindyReplies": "常務",
+        "cindyReplies": "另開差事",
         "official": "官方機器人：{{status}}",
         "projects": "項目與模型",
         "projectsHint": "傳訊之器或法器於項目中啟新差事時，各項目所用之模型與權柄",
@@ -9278,6 +9284,7 @@
       "errors": {
         "fileInvalid": "非合法之 .cindy 法器卷",
         "hostUnsupported": "當前 Cindy 不能識此法器之清單格式。",
+        "reinstallCleanupPending": "此法器尚未卸畢，請稍後再納",
         "alreadyInstalled": "此法器已納",
         "commandConflict": "其指令與已納法器同名，請先卸除佔用者，或請作者易名",
         "idReserved": "{{reservedGhostIdPrefixes}} 為官方法器保留字首，不可經拖入、擇檔或自訂法器坊納之；請自 Cindy 法器坊納相應之官方法器",
@@ -15334,7 +15341,7 @@
           },
           "auto": {
             "label": "自審",
-            "description": "Agent 自斷何事須確認；其請權限，由君定之。"
+            "description": "Agent 自斷其事，所請權限由 AI 模型裁可；必要時仍請君確認。"
           },
           "plan": {
             "label": "謀定模式",
@@ -15536,11 +15543,7 @@
           "description": "請開麥克風權柄，再點語音輸入",
           "confirm": "往授權",
           "cancel": "罷"
-        },
-        "rewriteSelected": "語音改寫",
-        "rewriteSelectedTooltip": "口授意旨以改寫所選之文；若不成則仍存原文",
-        "rewriteSelectedAria": "語音改寫所選之文",
-        "rewriteFailed": "語音改寫未竟，所選原文無損。"
+        }
       },
       "remoteSwitchFailed": "遠端之設切換未成，未生效",
       "switchFailed": "設定切換未成，未生效",
@@ -17456,6 +17459,7 @@
       "limited": "此差事所用訂閱帳號，用量已盡。可待用量重設後再試，或另選模型來源。",
       "limitedUntil": "此差事所用訂閱帳號，用量已盡，預計 {{resetAt}} 重設。可待重設後再試，或另選模型來源。",
       "loginRequired": "此差事所用訂閱帳號需要重新登入。請在執行差事的電腦上重新登入該帳號，再重試。",
+      "verificationRequired": "此差事所用 Google 帳號需要驗證。請在瀏覽器中以該帳號登入 Google 完成驗證，再重試；亦可在模型供應商設定中改用他號。",
       "signingIn": "此差事所用訂閱帳號正在登入，請完成登入後重試。",
       "unavailable": "此差事所繫訂閱帳號，無法用於本次請求。請於執行差事的電腦檢查模型供方的帳號設定，或另選模型來源。",
       "legacy": "此差事所繫訂閱帳號，暫不可用。請於執行差事的電腦檢查登入與用量，或另選模型來源。此差事不自動更換帳號。"
@@ -18358,7 +18362,7 @@
             "openProviders": "前往供應商設定",
             "configureGitlab": "設定 GitLab",
             "openSettings": "往設定",
-            "inspectAutomation": "察而修之",
+            "inspectAutomation": "覽視",
             "viewAutomations": "覽自動差事",
             "connectGithub": "連線 GitHub",
             "openGithubPlugin": "啟 GitHub 法器"
@@ -21030,6 +21034,7 @@
       "piStartupCloudFile": "發現僅在雲端的指令檔案：{{path}}。它可能使 Pi 啟動等待。請在 Finder 中下載該檔案，確認已儲存在本機後重試；逾時也可能另有原因。",
       "remoteEngineMissing": "彼端電腦無可用之引擎。請於彼端安裝引擎，重啟 Cindy 後再試。",
       "remoteCapabilityUnavailable": "當前伺服器或電腦尚不支此操作。",
+      "scheduleDesktopNotificationUnsupported": "此裝置尚不支援桌面通知",
       "hostProfileInUseByDesktop": "這份資料正被單獨執行的 Cindy 電腦端使用。請先結束它，再傳送。",
       "hostProfileInUseByDesktopAtStart": "這份資料正被單獨執行的 Cindy 電腦端使用，Cindy 後臺服務沒有啟動。請先結束它，重新啟動 Cindy 後臺服務，然後重新開啟目前這個 Cindy 視窗。",
       "hostProfileInUseByDesktopRetry": "這份資料正被單獨執行的 Cindy 電腦端使用，暫時不能修改。請先結束它，再試一次。",
@@ -23812,7 +23817,13 @@
     },
     "loginAccountAria": "重登 {{name}}",
     "loginIdentityMismatchStatus": "登入帳號不符",
+    "verificationRequiredStatus": "待驗此號",
+    "verifyAccount": "往驗",
+    "verifyAccountAria": "於瀏覽器中驗 {{name}}",
+    "verifyAccountDetail": "服務方請先於瀏覽器中驗此號，方可用之。驗畢返 Cindy，即見其餘額。",
     "loginIdentityMismatch": "所登非所選帳號。請重登，選此列所示帳號。",
+    "loginSignedInAs": "登入帳號不符 · 今為 {{identity}}",
+    "loginSignedInElsewhere": "命令列猶登他號，重登不能易之。請先於命令列登出，復點「重登」；另增之號，可移出而復增。",
     "unassigned": "帳號待定",
     "boundUnavailable": "帳號已不可用",
     "providerManagedAuth": "Codex 目前供方未提供 ChatGPT 帳號資訊。請於新增供方時選「$t(subscriptionAccounts.signIn.anotherAccount)」，另用獨立目錄",

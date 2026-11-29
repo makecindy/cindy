@@ -49,6 +49,8 @@ vi.mock('@/session/NativeVideoPlayer', () => ({ NativeVideoPlayer: () => null })
 // Fee-button accessibility is rendered by the real component; the unopened
 // native sheet is outside this suite's scope.
 vi.mock('@/session/SheetModal', () => ({ SheetModal: () => null }));
+// The card entrance is rendered here; the control sheet has its own interaction suite.
+vi.mock('@/session/PiSubagentControlSheet', () => ({ PiSubagentControlSheet: () => null }));
 // Card previews have their own regression suite; this suite preserves the message/source-label assertions.
 vi.mock('@/plugins/PluginNativeIntent', () => ({ PluginNativeIntent: () => null }));
 // Model selection has its own card regression; keep native catalogs out of this source-label test.
@@ -150,6 +152,7 @@ vi.mock("react-native", async () => {
     Easing: { linear: (n: number) => n, bezier: () => (n: number) => n },
     AccessibilityInfo: {
       isScreenReaderEnabled: () => Promise.resolve(false),
+      isReduceMotionEnabled: () => Promise.resolve(false),
       addEventListener: (_event: string, listener: (enabled: boolean) => void) => {
         a11y.screenReader = listener;
         return { remove() {} };
@@ -390,6 +393,8 @@ import { buildMessageContentLayout } from "@/session/messageContentLayout";
 import { copyMessageText, writeClipboardText } from "@/session/messageActions";
 import { buildMobileMessageRenderItems } from "@/session/messageRenderModel";
 import { remoteSessionStore } from "@/session/remoteSessionStore";
+import type { AgentTaskUpdate } from '@cindy/maker-shared/agent-task';
+import { providerShareHostPeer, sharedTaskGuestPeer } from '@cindy/device-link';
 import type { RemoteMessage, RemoteSession } from "@/session/types";
 
 const msg = (
@@ -437,6 +442,36 @@ function mount(messages: RemoteMessage[], props: Record<string, unknown> = {}) {
 
 beforeAll(async () => {
   await i18n.changeLanguage("zh-CN");
+});
+
+// Production MessageRenderer entrance, not a copied card predicate. A saved Pi
+// tool call must offer remote controls to the owner, while scoped guest peers
+// cannot use that same entrance. Minimal failure: one Pi tool-use row; UI tier.
+it('opens Pi subagent controls only for a same-account remote task', () => {
+  const tool = { ...msg('pi-tool', { toolUseId: 'pi-tool', toolName: 'subagent', input: { task: 'Check' } }, null),
+    role: 'tool_use' as const, toolUseId: 'pi-tool' };
+  const updates = new Map<string, AgentTaskUpdate>([['pi-tool', {
+    provider: 'pi', taskId: 'pi-run', parentToolUseId: 'pi-tool', status: 'running',
+  }]]);
+  const items = buildMobileMessageRenderItems([tool], { isSessionStreaming: true }, updates);
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  try {
+    act(() => root.render(<MessageRenderer items={items} sessionId="s" remoteDeviceId="owner-device" parentIsPi />));
+    const toggle = host.querySelector<HTMLElement>('[data-testid="message.agentTaskToggle"]');
+    expect(toggle).toBeTruthy();
+    act(() => toggle?.click());
+    expect(host.querySelector('[data-testid="message.piSubagentControlOpen"]')).toBeTruthy();
+    act(() => root.render(<MessageRenderer items={items} sessionId="s"
+      remoteDeviceId={sharedTaskGuestPeer('shared-task', 'guest', 'owner-device')} parentIsPi />));
+    expect(host.querySelector('[data-testid="message.piSubagentControlOpen"]')).toBeNull();
+    act(() => root.render(<MessageRenderer items={items} sessionId="s"
+      remoteDeviceId={providerShareHostPeer('provider-share', 'owner-device')} parentIsPi />));
+    expect(host.querySelector('[data-testid="message.piSubagentControlOpen"]')).toBeNull();
+  } finally {
+    act(() => root.unmount());
+  }
 });
 
 // Unit regression: the host saves a call as an assistant message with an empty body.
@@ -711,6 +746,7 @@ describe('completed message actions', () => {
   // PR #12896, unit: click Edit on a historical command with one host file and
   // pass that draft through the real queue builder and transport. Separate
   // catalog fallback tests start after the stage that used to drop the directive.
+  // Copy the same row while expanded to catch leakage from the instruction panel.
   it('folds the legacy directive and resends it once with the original file on an older host', async () => {
     const text = '$art cat';
     const history = expandGhostCommand(text, [
@@ -726,12 +762,23 @@ describe('completed message actions', () => {
       createdAt: historicalMessage.createdAt, updatedAt: historicalMessage.createdAt,
     };
     const onEditMessage = vi.fn<(clientId: string, draft: MobileMessageEditDraft) => void>();
+    vi.mocked(copyMessageText).mockResolvedValue('copied');
     const h = mount([historicalMessage], { onEditMessage });
     try {
       const bubble = h.host.querySelector('[data-testid="message.userBubble"]')!;
       expect(bubble.textContent).toContain(text);
-      expect(bubble.textContent).toContain('Art');
       expect(bubble.textContent).not.toContain('ghost_call');
+      const expandLabel = i18n.t('message.renderer.expandRow', { label: 'Art' });
+      const expand = [...bubble.querySelectorAll('div')].find((node) => node.textContent === expandLabel)!;
+      act(() => expand.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+      expect(bubble.textContent).toContain(splitGhostDirective(history)!.directive.raw);
+
+      const copy = h.host.querySelector('[data-testid="message.copyButton"]')!;
+      await act(async () => copy.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+      expect(copyMessageText).toHaveBeenCalledExactlyOnceWith(
+        text + '\n\n' + i18n.t('message.actions.attachmentsPrefix', { names: file.name }),
+      );
+
       const edit = h.host.querySelector('[data-testid="message.editButton"]')!;
       act(() => edit.dispatchEvent(new MouseEvent('click', { bubbles: true })));
       expect(onEditMessage).toHaveBeenCalledTimes(1);
@@ -761,6 +808,7 @@ describe('completed message actions', () => {
       expect(splitGhostDirective(queued.text)?.body).toBe(text);
       expect(historicalMessage.content).toBe(content);
     } finally {
+      vi.mocked(copyMessageText).mockReset();
       h.unmount();
     }
   });

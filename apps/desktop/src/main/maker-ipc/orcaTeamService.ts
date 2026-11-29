@@ -520,7 +520,7 @@ export interface OrcaTeamServiceDeps {
     workerId: string,
     report?: WorkerTerminalTurnParams['remoteReport'],
     reportClientId?: string,
-  ): Promise<{ accepted: boolean; reportRejected?: true }>;
+  ): Promise<{ accepted: boolean; reportRejected?: true; deliveryUnknown?: true }>;
   /**
    * 读取目标 session 输入队列的当前快照(pendingQueue + steering 中的 clientId)。
    * 实现方(register.ts)须先 ensureQueueRestored 再读,保证崩溃恢复条目可见。
@@ -566,6 +566,7 @@ export interface OrcaTeamService {
     targetSessionId: string;
     message: string;
     delivery?: 'queue' | 'steer';
+    imagePaths?: string[];
   }, assertCurrent?: () => Promise<void>): Promise<SendToWorkerResult>;
   /** Sole public entry for replacing the active worker turn. */
   interruptWorker(params: {
@@ -941,11 +942,14 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       ? `${ORCA_AUTO_BRIDGE_FAILURE_HEADER}\n\n${finalText}\n\n${buildWorkerFailureRecoveryNote(sessionId)}`
       : `[Auto-bridged: worker 已完成，系统自动回传结果]\n\n${finalText}`;
     let accepted = false;
+    let deliveryUnknown = false;
     try {
-      accepted = (await deps.sendAutoBridgeToLead(
+      const delivery = await deps.sendAutoBridgeToLead(
         state.leadSessionId, report, state.workerId,
         ...(turn.remoteReport ? [turn.remoteReport] as const : []),
-      )).accepted;
+      );
+      accepted = delivery.accepted;
+      deliveryUnknown = delivery.deliveryUnknown === true;
     } catch (err) {
       deps.log.warn('orca auto-bridge failed', {
         sessionId, err: err instanceof Error ? err.message : String(err),
@@ -954,7 +958,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     return withWorkerTransition(state.workerId, async () => {
       if (autoBridge.get(sessionId) !== state) return 'skipped';
       state.inFlight = false;
-      if (accepted || !state.pending) {
+      if (accepted || deliveryUnknown || !state.pending) {
         deletePendingReport(sessionId);
         return accepted ? 'accepted' : 'skipped';
       }

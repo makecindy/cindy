@@ -1712,6 +1712,8 @@
       "pi": "Pi"
     },
     "usage": {
+      "recordedSpend": "기록된 지출 {{amount}}",
+      "subscriptionEstimate": "구독 추정 가치 {{amount}}",
       "estimateNote": "구독 환산 = 구독에서 쓴 양을 API 참고 가격으로 환산한 금액이며, 청구서가 아니에요.",
       "deviceSelf": "이 {{name}}(실시간)",
       "deviceSynced": "{{name}}({{date}}까지 동기화)",
@@ -1981,7 +1983,7 @@
         "unlockButton": "잠금 해제",
         "unlockTip": "이 키를 ssh-agent에 로드하여 이후 SSH 연결마다 passphrase를 다시 묻지 않게 합니다.",
         "unlockTitle": "{{name}} 잠금 해제",
-        "unlockHint": "passphrase를 입력하면 이 키를 ssh-agent에 로드합니다. {{appName}}은(는) passphrase를 `ssh-add`에 전달한 뒤 즉시 폐기합니다.",
+        "unlockHint": "passphrase를 입력하면 이 키를 ssh-agent에 로드합니다. passphrase는 `ssh-add`에 전달한 뒤 즉시 폐기합니다.",
         "unlockSubmit": "잠금 해제",
         "generateTitle": "새 SSH 키 생성",
         "nameLabel": "이름(선택)",
@@ -3076,7 +3078,8 @@
         "refinement": "정리",
         "preferences": "환경설정",
         "usageData": "사용량",
-        "speakerFilter": "성문 필터"
+        "speakerFilter": "성문 필터",
+        "offlineAsr": "오프라인 인식"
       },
       "serviceSource": {
         "label": "음성 서비스",
@@ -3158,8 +3161,7 @@
           "gatewayKey": "AI 게이트웨이가 선택한 실시간 ASR 경로를 지원해야 합니다",
           "codexLogin": "Codex 로그인 사용",
           "elevenlabsKey": "ElevenLabs 키 사용(환경 변수)",
-          "codexRealtimeUnsupported": "사용 불가: Codex 로그인은 OpenAI API Realtime 인증 정보가 아닙니다",
-          "localOffline": "이 기기에서 오프라인 실행(계정·API 키 불필요)"
+          "codexRealtimeUnsupported": "사용 불가: Codex 로그인은 OpenAI API Realtime 인증 정보가 아닙니다"
         },
         "credentialError": {
           "gatewayMissing": "사용 가능한 AI 게이트웨이 키가 없어 이 모델을 사용할 수 없습니다.",
@@ -3167,24 +3169,10 @@
           "elevenlabsMissing": "ElevenLabs 키(환경 변수)가 설정되지 않아 이 모델을 사용할 수 없습니다.",
           "customAsrConfigMissing": "음성 입력을 시작하기 전에 실시간 ASR 서비스 설정을 모두 입력하고 저장하세요.",
           "customAsrKeyMissing": "사용자 지정 실시간 ASR 서비스의 API 키를 입력하고 저장하세요.",
-          "codexRealtimeUnsupported": "Codex 로그인은 실시간 음성 인식에 사용할 수 없습니다. 지원되는 ASR 서비스를 선택하세요.",
-          "localAsrModelMissing": "오프라인 음성 입력을 시작하기 전에 로컬 sherpa-onnx ASR 모델 폴더를 선택하세요.",
-          "localAsrUnsupported": "이 컴퓨터 아키텍처에서는 로컬 오프라인 음성 인식을 지원하지 않습니다."
+          "codexRealtimeUnsupported": "Codex 로그인은 실시간 음성 인식에 사용할 수 없습니다. 지원되는 ASR 서비스를 선택하세요."
         },
         "manageProviders": "모델 제공자 열기",
-        "reset": "기본값으로 복원",
-        "localAsr": {
-          "optionLabel": "로컬 오프라인 인식(sherpa-onnx)",
-          "optionDescription": "온디바이스 ONNX 인식. 계정·API 키 없이 완전 오프라인 작동",
-          "notice": "로컬 sherpa-onnx 오프라인 모델 폴더(tokens.txt 및 .onnx 가중치가 포함된 SenseVoice, Paraformer, Whisper 또는 Transducer)를 선택하세요. 오디오는 이 컴퓨터 밖으로 전송되지 않습니다.",
-          "modelDirLabel": "로컬 모델 폴더",
-          "readyStatus": "준비됨 · {{kind}}({{folder}})",
-          "unsupportedStatus": "이 플랫폼에서는 지원되지 않습니다",
-          "notConfiguredStatus": "모델 폴더가 선택되지 않았습니다",
-          "clearFolder": "지우기",
-          "chooseFolder": "모델 폴더 선택",
-          "invalidFolder": "선택한 폴더에 지원되는 sherpa-onnx 모델(tokens.txt 및 .onnx 파일)이 없습니다."
-        }
+        "reset": "기본값으로 복원"
       },
       "historyToggle": {
         "show": "최근 기록 펼치기",
@@ -3333,8 +3321,7 @@
             "all": "전체",
             "automatic": "자동 추가",
             "manual": "수동 추가",
-            "candidates": "후보",
-            "suppressed": "제외됨"
+            "candidates": "후보"
           },
           "sources": {
             "automatic": "자동",
@@ -3348,12 +3335,6 @@
             "delete": "삭제",
             "deleteAriaLabel": "자동 추가된 단어 삭제: {{term}}"
           },
-          "export": {
-            "csv": "CSV 내보내기",
-            "json": "JSON 내보내기",
-            "successCsv": "사전을 CSV로 내보냈습니다",
-            "successJson": "사전을 JSON으로 내보냈습니다"
-          },
           "candidates": {
             "hint": "수동 수정에서 감지되었지만 아직 자동 승격되지 않은 후보 용어입니다. 바로 사전에 추가하거나 삭제할 수 있습니다.",
             "evidenceCount": "{{count}}회 감지됨",
@@ -3361,14 +3342,6 @@
             "promoteTooltip": "이 후보를 사전에 즉시 추가합니다",
             "promotedToast": "“{{term}}”을(를) 사전에 추가했습니다",
             "empty": "후보 용어가 아직 없습니다."
-          },
-          "suppressed": {
-            "hint": "삭제한 자동 학습 용어는 다시 자동 추가되지 않도록 제외됩니다. 학습을 다시 허용하거나 사전에 바로 추가할 수 있습니다.",
-            "restore": "자동 학습 허용",
-            "addToDictionary": "사전에 다시 추가",
-            "restoredToast": "“{{term}}”의 자동 학습을 다시 허용했습니다",
-            "addedToast": "“{{term}}”을(를) 사전에 다시 추가했습니다",
-            "empty": "제외된 용어가 없습니다."
           }
         }
       },
@@ -3495,6 +3468,32 @@
             "failed": "성문을 만들지 못했습니다. 다시 시도하세요.",
             "microphone": "마이크를 사용할 수 없습니다. 마이크 권한과 기기를 확인하세요.",
             "noAudio": "마이크에서 소리가 들어오지 않습니다. 기기를 확인한 후 다시 시도하세요."
+          }
+        }
+      },
+      "offlineAsr": {
+        "label": "오프라인 음성 인식",
+        "hint": "네트워크나 음성 서비스를 사용할 수 없을 때 이 컴퓨터에서 음성을 인식합니다.",
+        "ariaLabel": "오프라인 음성 인식 전환",
+        "unsupported": "이 컴퓨터의 시스템은 아직 오프라인 음성 인식을 지원하지 않습니다.",
+        "privacy": "오프라인 인식은 이 컴퓨터에서 이루어지며 음성은 업로드되지 않습니다. 인식 모델: FunAudioLLM의 SenseVoice-Small.",
+        "actionFailed": "작업에 실패했습니다. 잠시 후 다시 시도하세요.",
+        "alwaysLocal": {
+          "label": "항상 이 컴퓨터에서 인식",
+          "hint": "음성은 항상 이 컴퓨터에서 인식되며 클라우드를 거치지 않습니다. Cindy 공식 서비스 사용 시 이 모드에서는 음성 다듬기를 하지 않습니다.",
+          "ariaLabel": "항상 이 컴퓨터에서 인식 전환"
+        },
+        "model": {
+          "needed": "약 {{size}}의 인식 모델을 다운로드해야 합니다.",
+          "download": "다운로드",
+          "downloading": "인식 모델 다운로드 중 ({{done}} / {{total}})",
+          "cancel": "취소",
+          "retry": "다시 시도",
+          "failed": {
+            "network": "인식 모델을 다운로드하지 못했습니다. 네트워크를 확인하고 다시 시도하세요.",
+            "disk": "인식 모델을 저장하지 못했습니다. 디스크 공간을 확인하고 다시 시도하세요.",
+            "checksum": "다운로드한 인식 모델의 검증에 실패했습니다. 다시 시도하세요.",
+            "unavailable": "지금은 인식 모델을 가져올 수 없습니다. 잠시 후 다시 시도하세요."
           }
         }
       }
@@ -7652,16 +7651,23 @@
         "open": "플러그인 열기"
       },
       "replyTarget": {
-        "label": "답장할 대상",
-        "cindy": "일반 작업",
-        "cindyHint": "사이드바 작업 목록에서 아래 프로젝트와 모델로 처리합니다. 버디에게 맡겨 기억과 설정을 쓸 수도 있습니다.",
-        "companionHint": "DM은 {{name}}과의 대화로 들어가고 그룹은 {{name}}이 각각 처리합니다. 모델, 권한, 기억은 {{name}}을 따릅니다.",
-        "openCompanion": "{{name}} 설정",
-        "summary": "답장: {{name}}",
+        "label": "메시지를 받으면",
+        "cindy": "새 작업 열기",
+        "cindyDescription": "대화마다 작업을 엽니다. 동반자의 기억은 쓰지 않습니다",
+        "cindyHint": "대화마다 작업을 엽니다. Cindy에서 새 작업을 만드는 것과 같습니다. 동반자에게 맡기면 나눈 이야기를 기억합니다.",
+        "companionHint": "DM은 {{name}}과의 대화 그 자체라서 컴퓨터에서도 이어서 이야기할 수 있습니다. 그룹은 {{name}}이 각각 따로 맡습니다. {{name}}은 곳곳에서 나눈 이야기를 기억합니다.",
+        "companionHintOfficial": "{{name}}이 자신의 기억과 설정으로 답하고 나눈 이야기를 기억합니다. 여기서의 대화는 {{name}}과의 대화와 따로 기록됩니다.",
+        "openCompanion": "{{name}}의 기억과 설정",
+        "summary": "{{name}}에게 맡김",
         "missingCompanion": "사용할 수 없는 동반자",
         "busy": "이 봇에 대기 중인 메시지나 실행 중인 작업이 있습니다. 끝난 뒤 전환하세요.",
         "updateFailed": "전환하지 못했습니다. 동반자를 사용할 수 있는지 확인한 뒤 다시 시도하세요.",
-        "companionSettingsHint": "모델, 권한, 기억"
+        "companionSettingsHint": "기억, 성격, 모델, 권한",
+        "group": "동반자에게 맡기기 · 나눈 이야기를 기억",
+        "searchPlaceholder_one": "동반자 {{count}}명 검색",
+        "searchPlaceholder_other": "동반자 {{count}}명 검색",
+        "noMatch": "\"{{query}}\"와 일치하는 동반자가 없습니다",
+        "newBuddy": "새 동반자…"
       },
       "nav": {
         "back": "뒤로",
@@ -7672,7 +7678,7 @@
         "connected": "연결됨",
         "available": "더 연결할 수 있는 앱",
         "choose": "채팅 앱 선택",
-        "cindyReplies": "일반 작업",
+        "cindyReplies": "새 작업 열기",
         "official": "공식 봇: {{status}}",
         "projects": "프로젝트와 모델",
         "projectsHint": "채팅 앱이나 플러그인이 프로젝트에서 작업을 시작할 때 쓰는 프로젝트별 모델과 권한",
@@ -9292,6 +9298,7 @@
       "errors": {
         "fileInvalid": "유효한 .cindy 플러그인 파일이 아닙니다",
         "hostUnsupported": "이 Cindy 버전에서는 플러그인의 매니페스트 형식을 읽을 수 없습니다.",
+        "reinstallCleanupPending": "이전 플러그인 제거가 완료되지 않았습니다. 잠시 후 다시 설치해 주세요.",
         "alreadyInstalled": "이 플러그인은 이미 설치되어 있습니다",
         "commandConflict": "명령어가 설치된 플러그인과 충돌합니다. 다른 플러그인을 제거하거나 명령어 이름을 변경하세요.",
         "idReserved": "{{reservedGhostIdPrefixes}}는 공식 플러그인용 예약 접두사입니다. 끌어다 놓기, 파일 선택 또는 사용자 지정 플러그인 마켓으로는 설치할 수 없습니다. 해당 공식 플러그인은 Cindy 플러그인 마켓에서 설치하세요",
@@ -15334,7 +15341,7 @@
           },
           "auto": {
             "label": "자동 리뷰",
-            "description": "확인이 필요한 작업은 Agent가 판단합니다. 요청된 권한은 직접 확인합니다."
+            "description": "Agent가 확인 여부를 판단하고 요청된 권한은 AI 모델이 승인합니다. 필요한 경우 사용자가 확인합니다."
           },
           "plan": {
             "label": "계획 모드",
@@ -15536,11 +15543,7 @@
           "description": "마이크 접근을 허용한 뒤 음성 입력을 다시 클릭하세요.",
           "confirm": "권한 허용",
           "cancel": "취소"
-        },
-        "rewriteSelected": "음성으로 다시 쓰기",
-        "rewriteSelectedTooltip": "선택한 텍스트를 다시 쓰도록 음성으로 지시합니다(실패 시 원본 유지)",
-        "rewriteSelectedAria": "선택한 텍스트 음성으로 다시 쓰기",
-        "rewriteFailed": "음성 다시 쓰기를 완료하지 못했습니다. 선택한 원본 텍스트는 그대로 유지되었습니다."
+        }
       },
       "remoteSwitchFailed": "원격 설정 변경 실패: 적용되지 않음",
       "switchFailed": "설정 변경 실패: 적용되지 않음",
@@ -17456,6 +17459,7 @@
       "limited": "이 작업에서 사용하는 구독 계정의 사용 한도에 도달했습니다. 한도가 초기화된 후 다시 시도하거나 다른 모델 연결을 선택하세요.",
       "limitedUntil": "이 작업에서 사용하는 구독 계정의 사용 한도에 도달했습니다. 초기화 예정: {{resetAt}}. 초기화 후 다시 시도하거나 다른 모델 연결을 선택하세요.",
       "loginRequired": "이 작업에서 사용하는 구독 계정에 다시 로그인해야 합니다. 작업을 실행하는 컴퓨터에서 해당 계정에 다시 로그인한 후 다시 시도하세요.",
+      "verificationRequired": "이 작업에서 사용하는 Google 계정의 인증이 필요합니다. 브라우저에서 해당 계정으로 Google에 로그인해 인증을 완료한 후 다시 시도하세요. 모델 제공자 설정에서 다른 계정으로 바꿀 수도 있습니다.",
       "signingIn": "이 작업에서 사용하는 구독 계정에 로그인 중입니다. 로그인이 완료된 후 다시 시도하세요.",
       "unavailable": "이 작업에 지정된 구독 계정을 이번 요청에 사용할 수 없습니다. 작업을 실행하는 컴퓨터의 모델 제공자 설정에서 계정을 확인하거나 다른 모델 연결을 선택하세요.",
       "legacy": "이 작업에 지정된 구독 계정을 사용할 수 없습니다. 작업을 실행하는 컴퓨터에서 계정의 로그인 및 사용 상태를 확인하거나 다른 모델 연결을 선택하세요. 계정은 자동으로 변경되지 않습니다."
@@ -18358,7 +18362,7 @@
             "openProviders": "제공자 설정 열기",
             "configureGitlab": "GitLab 설정",
             "openSettings": "설정 열기",
-            "inspectAutomation": "확인 및 수정",
+            "inspectAutomation": "보기",
             "viewAutomations": "자동화 보기",
             "connectGithub": "GitHub 연결",
             "openGithubPlugin": "GitHub 플러그인 열기"
@@ -21030,6 +21034,7 @@
       "piStartupCloudFile": "클라우드에만 있는 지침 파일 때문에 Pi 시작이 지연될 수 있습니다: {{path}}. Finder에서 이 파일을 다운로드하고 로컬에서 사용할 수 있는지 확인한 후 다시 시도하세요. 시간 초과의 원인이 다를 수도 있습니다.",
       "remoteEngineMissing": "원격 컴퓨터에 사용할 수 있는 엔진이 없습니다. 해당 컴퓨터에 엔진을 설치하고 Cindy를 다시 시작한 뒤 다시 시도하세요.",
       "remoteCapabilityUnavailable": "현재 서버 또는 컴퓨터에서 아직 이 작업을 지원하지 않습니다.",
+      "scheduleDesktopNotificationUnsupported": "이 기기는 아직 데스크톱 알림을 지원하지 않습니다",
       "hostProfileInUseByDesktop": "이 데이터는 단독으로 실행 중인 Cindy 데스크톱 앱이 사용하고 있습니다. 앱을 종료한 후 다시 보내세요.",
       "hostProfileInUseByDesktopAtStart": "이 데이터는 단독으로 실행 중인 Cindy 데스크톱 앱이 사용하고 있어 Cindy 백그라운드 서비스가 시작되지 않았습니다. 그 앱을 종료하고 Cindy 백그라운드 서비스를 다시 시작한 후 지금 이 Cindy 창을 다시 여세요.",
       "hostProfileInUseByDesktopRetry": "이 데이터는 단독으로 실행 중인 Cindy 데스크톱 앱이 사용하고 있어 지금은 변경할 수 없습니다. 앱을 종료한 후 다시 시도하세요.",
@@ -23812,7 +23817,13 @@
     },
     "loginAccountAria": "{{name}}에 다시 로그인",
     "loginIdentityMismatchStatus": "로그인 계정 불일치",
+    "verificationRequiredStatus": "계정 확인 필요",
+    "verifyAccount": "확인하기",
+    "verifyAccountAria": "브라우저에서 {{name}} 확인",
+    "verifyAccountDetail": "이 계정을 사용하려면 서비스에서 브라우저 확인을 요구합니다. 확인 후 Cindy로 돌아오면 할당량이 표시됩니다.",
     "loginIdentityMismatch": "선택한 계정과 다른 계정으로 로그인했습니다. 다시 로그인하여 이 행에 표시된 계정을 선택하세요.",
+    "loginSignedInAs": "로그인 계정 불일치 · 현재 {{identity}}",
+    "loginSignedInElsewhere": "명령줄이 아직 다른 계정으로 로그인되어 있어 다시 로그인해도 계정이 바뀌지 않습니다. 먼저 명령줄에서 로그아웃한 다음 '다시 로그인'을 선택하세요. 따로 추가한 계정은 제거한 뒤 다시 추가하세요.",
     "unassigned": "계정 미배정",
     "boundUnavailable": "계정을 사용할 수 없음",
     "providerManagedAuth": "현재 Codex 제공자에서는 ChatGPT 계정 정보를 확인할 수 없습니다. 제공자를 추가할 때 ‘$t(subscriptionAccounts.signIn.anotherAccount)’를 선택하면 별도 폴더를 사용할 수 있습니다.",
