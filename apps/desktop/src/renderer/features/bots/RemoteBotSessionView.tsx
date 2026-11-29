@@ -18,6 +18,7 @@ import { retryDeviceLinkDeviceList, useDeviceLinkDeviceList, useDeviceLinkDevice
 import { useDeviceLinkFirstConnectionPending } from '@/features/device-link/deviceLinkFirstConnection';
 import { useDelayedFlag } from '@/features/cc-agent/workdir-browse/hooks/useDelayedFlag';
 import { useBotProfilesLoadState } from './botStore';
+import { useBotPluginFocusedSession } from './useBotPluginFocusedSession';
 // Loaded only when a main computer is offline; keeps the live remote path light.
 const CloudCompanionOfflineView = lazy(() => import('./CloudCompanionOfflineView')
   .then((module) => ({ default: module.CloudCompanionOfflineView })));
@@ -28,6 +29,8 @@ const ROSTER_WAIT_MS = 30_000;
 
 /** Verify companion identity with its host; pinned task links never adopt a replacement chat. */
 export function RemoteBotSessionView() {
+  // Even a verified remote conversation has no local plugin task page.
+  useBotPluginFocusedSession(null);
   const { deviceId, botId, sessionId: requestedSessionId } = useParams();
   const owner = getDataOwnerGeneration();
   const cloud = useCompanionCloud();

@@ -3,6 +3,7 @@ import { act, cleanup, render, renderHook, screen, waitFor } from '@testing-libr
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { parseRemoteResourceGetRequest } from '@cindy/device-link';
 import { resolveBotChatIdentity } from '../botChatPresentation';
+import { SplitPaneFocusContext } from '@/features/cc-agent/splitPaneFocus';
 import type { BotChatBinding } from '../botChatPresentation';
 const h = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -124,6 +125,23 @@ beforeEach(() => {
   renderHook(() => useDeviceLinkFirstConnectionPending()).unmount();
 });
 afterEach(cleanup);
+// Unit #13843: the route tests checked which chat opened, but never observed
+// the plugin's current task when a remote pane takes focus from a local task.
+it.each([undefined, 'old-canonical'])('clears local plugin focus on remote companion entry (%s)', async pinned => {
+  h.requestedSessionId = pinned;
+  h.cached = true;
+  let current: string | null = 'ordinary-task';
+  window.electronAPI.ghosts = { noteSessionFocused: id => { current = id; } } as Window['electronAPI']['ghosts'];
+  const pane = (focused: boolean) => (
+    <SplitPaneFocusContext.Provider value={focused}><RemoteBotSessionView /></SplitPaneFocusContext.Provider>
+  );
+  const view = render(pane(false));
+  expect(current).toBe('ordinary-task');
+  view.rerender(pane(true));
+  expect(current).toBeNull();
+  await screen.findByText(pinned ? 'original-task' : 'remote-conversation');
+  expect(current).toBeNull();
+});
 // #9629, unit tier: the real route component must follow a confirmed remote
 // home despite a cached former row (or no row), without adopting a pinned task.
 // Existing offline tests keep the same home; they did not cover home changes.
