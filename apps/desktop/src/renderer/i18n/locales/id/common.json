@@ -7747,7 +7747,127 @@
         "projectsHint": "Model dan izin tiap proyek saat aplikasi obrolan atau plugin memulai tugas di sana",
         "hint": {
           "both": "Bot resmi, atau bot yang kamu buat",
-          "slack": "Pakai bot resmi Cindy. Masuk ke Slack dan siap dipakai"
+          "slack": "Pakai bot resmi Cindy. Masuk ke Slack dan siap dipakai",
+          "x": "Pakai akun resmi Cindy. Otorisasi agar bisa membalas di X",
+          "wechat": "Pindai kode QR untuk menghubungkan WeChat-mu",
+          "personal": "Pakai bot yang kamu buat"
+        },
+        "companionDedicated": "Milik buddy: {{names}}"
+      },
+      "apps": {
+        "telegram": "Telegram",
+        "slack": "Slack",
+        "discord": "Discord",
+        "x": "X",
+        "wechat": "WeChat",
+        "feishu": "Feishu / Lark",
+        "wecom": "WeCom",
+        "dingtalk": "DingTalk"
+      },
+      "ways": {
+        "official": "Bot resmi Cindy",
+        "personal": "Bot milikmu",
+        "personalHint": "Bot yang kamu buat di platform, dengan nama dan avatar sendiri.",
+        "personalSetupTitle": "Pakai bot milikmu",
+        "setUp": "Siapkan",
+        "personalSetupHint": {
+          "telegram": "Buat bot lewat BotFather, lalu masukkan token dan ID penggunamu.",
+          "discord": "Buat bot di Discord Developer Portal, lalu masukkan tokennya.",
+          "feishu": "Buat aplikasi di platform terbuka Feishu atau Lark, lalu masukkan App ID dan App Secret."
+        },
+        "officialHint": "Tidak perlu menyiapkan aplikasi — langsung terhubung ke akun Cindy-mu."
+      },
+      "rows": {
+        "model": "Model",
+        "groupReply": "Kapan membalas di grup",
+        "persona": "Nama dan kepribadian",
+        "behavior": "Reaksi dan kutipan",
+        "receiveHere": "Terima pesan di komputer ini",
+        "receiveHereHint": "Matikan untuk membuat bot offline di sini. Kredensial tetap tersimpan, jadi bisa diaktifkan lagi kapan saja.",
+        "unbind": "Lepas tautan bot ini",
+        "ownerId": "ID penggunaku {{id}}",
+        "discordChannels": "Kanal server",
+        "discordChannelsHint": "Kanal server mana yang boleh dipakai bot",
+        "notifications": "Notifikasi",
+        "on": "Aktif",
+        "off": "Mati",
+        "project": "Proyek",
+        "projectDialogue": "Obrolan (tanpa proyek)",
+        "projectMissing": "Proyek tidak lagi ada di bilah samping",
+        "projectHint": "Tugas baru masuk ke proyek ini dan memakai model serta izinnya dari Proyek dan model.",
+        "projectDialogueHint": "Tugas baru masuk ke folder obrolan bot dan memakai model di bawah.",
+        "officialProjectHint": "Tugas baru masuk ke proyek ini dan memakai model serta izinnya dari Proyek dan model. Dipakai bersama oleh semua bot resmi Cindy.",
+        "officialProjectDialogueHint": "Tugas baru tetap di folder obrolan dan memakai baris Obrolan di Proyek dan model. Dipakai bersama oleh semua bot resmi Cindy.",
+        "projectFullAccessTitle": "Pakai izin {{name}}?",
+        "projectFullAccessDescription": "{{name}} punya akses penuh di Proyek dan model: tugas baru dari {{app}} berjalan tanpa bertanya tiap langkah. Kamu bisa mengubahnya ke Otomatis atau Tanya di Proyek dan model dulu.",
+        "projectFullAccessConfirm": "Tetap pakai",
+        "projectFullAccessCancel": "Batal",
+        "projectUpdateFailed": "Proyek tidak dapat diganti. Pastikan masih ada di bilah samping lalu coba lagi.",
+        "chats": "Obrolan grup",
+        "channels": "Kanal",
+        "projectModel": "Model dan izin",
+        "projectModelHint": "Dikelola di Proyek dan model",
+        "projectModelFollow": "Mengikuti “{{name}}”",
+        "groupReplyHint": "Pilih apakah bot membalas hanya saat disebut atau ke semua pesan grup"
+      },
+      "chats": {
+        "title": "Obrolan grup",
+        "description": "Beri grup tempat bot berada proyek, model, dan izin sendiri, serta pilih apakah anggota lain boleh bertanya.",
+        "rules": "Yang tidak kamu atur: grup dengan proyek mengikuti proyek itu di Proyek dan model; grup tanpa proyek mengikuti Proyek bot, atau pengaturan Model bot bila tidak ada. Obrolan utama grup dan topiknya memakai satu pengaturan.",
+        "expand": "Bentangkan",
+        "collapse": "Ciutkan",
+        "refresh": "Segarkan",
+        "loading": "Memuat grup…",
+        "loadFailed": "Grup tidak dapat dimuat. Coba Segarkan sebentar lagi.",
+        "saveFailed": "Pengaturan grup tidak dapat disimpan",
+        "notConnected": "Grup muncul setelah bot terhubung. Hanya grup dengan pengaturan sendiri yang ditampilkan di bawah.",
+        "empty": "Bot belum ada di grup mana pun. Tambahkan ke grup, lalu kembali ke sini.",
+        "listPermission": "Grup bot tidak dapat dibaca. Di Feishu Open Platform, beri aplikasi ini izin membaca informasi grup. Grup yang sudah pernah dipakai bot ditampilkan di bawah.",
+        "listUnavailable": "Grup bot tidak dapat dibaca saat ini. Grup yang sudah pernah dipakai bot ditampilkan di bawah.",
+        "unnamed": "Grup tanpa nama ({{id}})",
+        "summaryModel": "Model sendiri",
+        "summaryPermission": "Izin sendiri",
+        "expandAria": "Pengaturan untuk {{name}}",
+        "searchLabel": "Cari grup",
+        "searchPlaceholder": "Cari berdasarkan nama grup",
+        "customHeading": "Pengaturan sendiri",
+        "followHeading": "Mengikuti pengaturan kanal",
+        "showMore": "Tampilkan {{count}} lagi",
+        "showLess": "Tampilkan lebih sedikit",
+        "noMatch": "Tidak ada grup yang cocok dengan “{{query}}”",
+        "project": {
+          "label": "Proyek",
+          "follow": "Ikuti bot",
+          "missing": "{{name}} (tidak lagi ada di bilah samping)",
+          "hint": "Berlaku saat bot pertama kali @disebut di grup, topik dimulai, atau seseorang mengirim /new. Tugas yang berjalan tidak dipindahkan. Dengan proyek, model dan izin mengikuti proyek itu; dengan Ikuti bot, grup memakai Proyek bot, atau folder obrolan dan pengaturan Model bot bila tidak ada. Hanya proyek di bilah samping komputer ini yang bisa dipilih.",
+          "followWith": "Ikuti bot ({{project}})"
+        },
+        "model": {
+          "label": "Model dan tingkat penalaran",
+          "hintFollow": "Mengikuti Konfigurasi Percakapan Baru. Mengubah model atau tingkat penalaran di sini hanya berlaku untuk grup ini.",
+          "hintFollowProject": "Mengikuti proyek “{{project}}” di Proyek dan model. Mengubah model atau tingkat penalaran di sini hanya berlaku untuk grup ini.",
+          "hintProjectUnavailable": "Model yang diatur untuk “{{project}}” tidak tersedia saat ini. Pilih model lain di sana, atau pilih satu untuk grup ini di sini.",
+          "hintFixed": "Grup ini punya model sendiri. Tugas di grup ini yang modelnya belum diubah berganti pada pesan berikutnya; tugas baru memakai model ini.",
+          "reset": "Ikuti model default lagi"
+        },
+        "permission": {
+          "label": "Izin",
+          "hintFollow": "Mengikuti Mode izin untuk tugas grup baru. Hanya memengaruhi tugas yang dibuat di grup ini mulai sekarang; ganti tugas yang ada dengan /permission di grup.",
+          "hintFollowProject": "Mengikuti izin “{{project}}” di Proyek dan model. Hanya memengaruhi tugas yang dibuat di grup ini mulai sekarang; ganti tugas yang ada dengan /permission di grup.",
+          "hintFixed": "Grup ini punya mode izin sendiri. Hanya memengaruhi tugas yang dibuat di grup ini mulai sekarang; ganti tugas yang ada dengan /permission di grup.",
+          "hintFollowBot": "Mengikuti izin bot sendiri. Hanya memengaruhi tugas yang dibuat di grup ini mulai sekarang; ganti tugas yang ada dengan /permission di grup.",
+          "followWith": "Ikuti · {{mode}}"
+        },
+        "fullAccessConfirm": {
+          "title": "Pakai Akses penuh di {{name}}?",
+          "description": "Tugas baru di grup ini berjalan tanpa konfirmasi tiap langkah, siapa pun yang @menyebut bot. Pesan grup dikendalikan anggotanya, jadi lakukan ini hanya jika kamu memercayai semua anggota grup.",
+          "confirm": "Pakai Akses penuh",
+          "cancel": "Batal"
+        },
+        "widerConfirm": {
+          "title": "Longgarkan izin di {{name}}?",
+          "description": "Tugas baru di grup ini akan berubah dari {{current}} menjadi {{next}}, siapa pun yang @menyebut bot. Pesan grup dikendalikan anggotanya, jadi lakukan ini hanya jika kamu memercayai semua anggota grup.",
+          "confirm": "Tetap ubah"
         }
       }
     },
