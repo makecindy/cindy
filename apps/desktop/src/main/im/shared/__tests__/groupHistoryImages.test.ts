@@ -16,6 +16,12 @@ vi.mock('../../../cindy-media/blobStore.desktop', () => ({
   parseBlobUrl: (url: string) => url.startsWith('cindy-media://blobs/'),
   resolveSafe: () => ({ absPath: '/blob/image', hash: 'hash', mimeType: 'image/png' }),
 }));
+vi.mock('../../../cindy-media/blobStore', () => ({
+  createBlobStore: () => ({
+    parseBlobUrl: (url: string) => url.startsWith('cindy-media://blobs/'),
+    resolveSafe: () => ({ absPath: '/blob/image', hash: 'hash', mimeType: 'image/png' }),
+  }),
+}));
 vi.mock('../../../cindy-media/ledger', () => ({ getBlobInfo: f.blobInfo }));
 vi.mock('../../../localDb/client/current', () => ({
   getCurrentDbClientSnapshot: () => f.snapshot,
@@ -28,7 +34,7 @@ vi.mock('../../../hook-control/groupImageBridge', () => ({ readOfficialGroupImag
 vi.mock('node:fs/promises', () => ({ readFile: f.read, stat: f.stat }));
 vi.mock('../groupHistorySearch', () => ({ getGroupHistoryImages: f.images }));
 import { receivedWindowImages } from '../receivedImageHistory';
-import { readGroupHistoryImage } from '../groupHistoryImages';
+import { readGroupHistoryImage } from '../groupHistoryImages.desktop';
 const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
 const lane = { provider: 'telegram-personal:42', chatId: '-1', threadId: '2' };
 function args() {

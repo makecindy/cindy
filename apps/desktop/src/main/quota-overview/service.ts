@@ -49,6 +49,7 @@ import { getResolvedMainLocale, mainStringKeysUnder, rawMainString } from '../i1
 import { getSessionRowSnapshot } from '../localDb/ipc/sessions.js';
 import { createLogger } from '../logger.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
+import { onPluginEngineAccountsChanged, readPluginEnginePoolView } from '../plugin-engine-accounts/runtime.js';
 import { readPluginHarnessUsage } from '../cindy-brain/pluginHarnesses.js';
 import { listPluginEngineViews, onPluginEnginesChanged } from '../maker-ipc/pluginEnginesIpc.js';
 import { readKimiCodingAccountUsage, readOpenCodeGoAccountUsage, readZhipuCodingPlanAccountUsage } from '../maker-host/provider-account-usage.js';
@@ -330,9 +331,10 @@ export class QuotaOverviewService {
           if (provider.subscriptionPoolAlias || provider.subscriptionPool || provider.subscriptionAccountPool
             || (isSubscriptionProvider(provider.id) && readPool(provider.id))) continue;
           const kind = providerWeeklyQuotaSource(provider);
-          if (kind === 'codex') triggerCodexAccountUsageRefresh(provider.id);
-          else if (kind === 'claude') triggerClaudeSubscriptionUsageRefresh(provider.id);
-          else if (kind === 'xai') triggerXaiSubscriptionUsageRefresh(provider.id);
+          const source = force ? 'manual' : 'poll';
+          if (kind === 'codex') triggerCodexAccountUsageRefresh(provider.id, { source });
+          else if (kind === 'claude') triggerClaudeSubscriptionUsageRefresh(provider.id, { source });
+          else if (kind === 'xai') triggerXaiSubscriptionUsageRefresh(provider.id, { source });
         }
       })
       .catch((error) => log.warn('quota refresh could not list providers', { error: errorMessage(error) }));
@@ -350,13 +352,16 @@ export class QuotaOverviewService {
     this.started = true;
     this.currentSettings = readMenubarSettings();
     this.usageOwnerId = getActiveAppSession().dataOwnerId;
+    const accountsChanged = () => {
+      this.accountsRevision += 1;
+      this.scheduleRebuild();
+    };
     this.disposers.push(
       observeUsageChanges(() => this.scheduleRebuild()),
-      onSubscriptionAccountsChanged(() => {
-        this.accountsRevision += 1;
-        this.scheduleRebuild();
-      }),
+      onSubscriptionAccountsChanged(accountsChanged),
+      onPluginEngineAccountsChanged(accountsChanged),
       onPluginEnginesChanged(() => {
+        this.accountsRevision += 1;
         this.pluginUsage.clear();
         this.scheduleRebuild();
       }),
@@ -539,6 +544,7 @@ export class QuotaOverviewService {
       now: Date.now,
       listProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: false }),
       listPluginEngines: () => listPluginEngineViews(),
+      readPluginEnginePool: (providerId) => readPluginEnginePoolView(providerId, undefined, force),
       readPluginEngineUsage: (key) => this.readPluginUsage(key, force, nowMs),
       readSubscriptionPool: (providerId) => force ? refreshSubscriptionPool(providerId, true) : readSubscriptionPool(providerId),
       readKimi: (providerId) => readKimiCodingAccountUsage({ providerId, forceRefresh: force }),
@@ -716,7 +722,9 @@ export class QuotaOverviewService {
     }
     const readOwner = `${ownerId ?? ''}:${force ? 'force' : 'cached'}`;
     try {
-      const value = await inFlight.run(readOwner, () => readPluginHarnessUsage(key));
+      const value = await inFlight.run(readOwner, () =>
+        force ? readPluginHarnessUsage(key, undefined, { force: true }) : readPluginHarnessUsage(key),
+      );
       if (getActiveAppSession().dataOwnerId !== ownerId) return null;
       this.pluginUsage.set(key, { ownerId, value, readAtMs: Date.now() });
       return value;

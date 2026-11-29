@@ -51,6 +51,10 @@ describe('local worktree recycle controls', () => {
     expect(state.record!.retryPolicy!.state).toBe('paused');
     expect(wake).not.toHaveBeenCalled();
   });
+  it('surfaces unmerged-conflict pauses with the dedicated conflict reason', async () => {
+    state.record!.reason = 'unmerged-conflict';
+    expect(await listWorktreeRecycleStatus()).toMatchObject([{ state: 'paused', reason: 'conflict' }]);
+  });
   it('does not modify a replacement generation or a completed recovery', async () => {
     state.registeredGeneration = 'g2';
     await expect(controlWorktreeRecycle({ id, generation: 'g1', action: 'retry' })).rejects.toThrow();

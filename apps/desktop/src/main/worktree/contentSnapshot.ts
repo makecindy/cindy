@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { setImmediate } from 'node:timers/promises';
 
 import { gitExec, GitExecError, type GitExecOpts } from './gitExec';
+import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
 import type { WorktreeRecycleRecord } from './recycleJournal';
 
 async function indexHash(worktreePath: string): Promise<string> {
@@ -50,7 +51,7 @@ async function withTemporaryIndex<T>(run: (env: Record<string, string>) => Promi
  * one without a commit makes `git add` fail. Like ignored files they are not preserved.
  */
 async function untrackedNestedRepositories(worktreePath: string, extraEnv: Record<string, string>): Promise<string[]> {
-  const { stdout } = await gitExec(['ls-files', '--others', '--exclude-standard', '-z'], worktreePath, { extraEnv });
+  const { stdout } = await gitExec(['ls-files', '--others', '--exclude-standard', '-z'], worktreePath, { extraEnv, maxBuffer: GIT_LISTING_MAX_BUFFER });
   return stdout.split('\0').filter((entry) => entry.endsWith('/')).map((entry) => entry.slice(0, -1));
 }
 
@@ -61,7 +62,7 @@ async function untrackedNestedRepositories(worktreePath: string, extraEnv: Recor
  * otherwise it would be recorded as deleted.
  */
 async function unmarkHiddenEdits(worktreePath: string, extraEnv: Record<string, string>): Promise<void> {
-  const { stdout } = await gitExec(['ls-files', '-v', '-z'], worktreePath, { extraEnv });
+  const { stdout } = await gitExec(['ls-files', '-v', '-z'], worktreePath, { extraEnv, maxBuffer: GIT_LISTING_MAX_BUFFER });
   const marked: string[] = [];
   for (const entry of stdout.split('\0')) {
     const tag = entry[0];
@@ -139,12 +140,12 @@ export async function presentFilesMatchSnapshotTree(
   return withTemporaryIndex(async (extraEnv) => {
     await gitExec(['read-tree', tree], worktreePath, { extraEnv });
     await gitExec(['update-index', '-q', '--refresh'], worktreePath, { extraEnv }).catch(() => undefined);
-    const { stdout: changed } = await gitExec(['diff-files', '--name-status', '-z'], worktreePath, { extraEnv });
+    const { stdout: changed } = await gitExec(['diff-files', '--name-status', '-z'], worktreePath, { extraEnv, maxBuffer: GIT_LISTING_MAX_BUFFER });
     const fields = changed.split('\0').filter(Boolean);
     for (let index = 0; index < fields.length; index += 2) {
       if (fields[index] !== 'D') return false;
     }
-    const { stdout: extra } = await gitExec(['ls-files', '--others', '--exclude-standard', '-z'], worktreePath, { extraEnv });
+    const { stdout: extra } = await gitExec(['ls-files', '--others', '--exclude-standard', '-z'], worktreePath, { extraEnv, maxBuffer: GIT_LISTING_MAX_BUFFER });
     for (const entry of extra.split('\0')) {
       if (entry === '' || entry.endsWith('/')) continue;
       if (!allowExtraFile || !(await allowExtraFile(entry))) return false;
@@ -160,7 +161,7 @@ export async function checkoutMissingSnapshotFiles(worktreePath: string, tree: s
     // Without --force Git skips existing paths and reports them as errors; completeness is checked below.
     await gitExec(['checkout-index', '--all', '--quiet'], worktreePath, { extraEnv }).catch(() => undefined);
     await gitExec(['update-index', '-q', '--refresh'], worktreePath, { extraEnv }).catch(() => undefined);
-    const { stdout } = await gitExec(['diff-files', '--name-status', '-z', '--diff-filter=D'], worktreePath, { extraEnv });
+    const { stdout } = await gitExec(['diff-files', '--name-status', '-z', '--diff-filter=D'], worktreePath, { extraEnv, maxBuffer: GIT_LISTING_MAX_BUFFER });
     if (stdout.length > 0) throw new Error('snapshot files could not be restored');
   });
 }
@@ -207,6 +208,76 @@ export class WorktreeChangedDuringSnapshotError extends Error {
   }
 }
 
+/** Live index contains unmerged conflict stages (unresolved merge/rebase/cherry-pick). */
+export class WorktreeUnmergedIndexError extends Error {
+  readonly code = 'WORKTREE_UNMERGED_INDEX';
+  constructor() {
+    super('worktree index contains unmerged conflict entries');
+    this.name = 'WorktreeUnmergedIndexError';
+  }
+}
+
+export interface UnmergedDiscardBaseline {
+  head: string;
+  headRef?: string | null;
+  indexHash: string;
+  tree: string;
+}
+
+async function hasUnmergedIndexEntries(
+  worktreePath: string,
+  extraEnv: Record<string, string>,
+): Promise<boolean> {
+  const { stdout } = await gitExec(['ls-files', '--unmerged', '-z'], worktreePath, {
+    extraEnv,
+    maxBuffer: GIT_LISTING_MAX_BUFFER,
+  });
+  return stdout.length > 0;
+}
+
+/**
+ * Freeze an unmerged worktree's HEAD, live index bytes, and full working-tree content when
+ * the user explicitly chose to discard uncommitted changes. Never mutates the live index and
+ * creates no synthetic recovery ref or commit.
+ */
+export async function captureUnmergedDiscardBaseline(
+  worktreePath: string,
+): Promise<UnmergedDiscardBaseline> {
+  const { stdout: headOutput } = await gitExec(['rev-parse', '--verify', 'HEAD^{commit}'], worktreePath);
+  const head = headOutput.trim();
+  const headRef = await readWorktreeHeadRef(worktreePath);
+  const originalIndexHash = await indexHash(worktreePath);
+  const tree = await fullContentTree(worktreePath);
+  const { stdout: afterHead } = await gitExec(['rev-parse', '--verify', 'HEAD^{commit}'], worktreePath);
+  if (afterHead.trim() !== head
+    || await readWorktreeHeadRef(worktreePath) !== headRef
+    || await indexHash(worktreePath) !== originalIndexHash) {
+    throw new WorktreeChangedDuringSnapshotError();
+  }
+  return { head, headRef, indexHash: originalIndexHash, tree };
+}
+
+/** Verify HEAD and index bytes still match a frozen unmerged-discard baseline. */
+export async function unmergedDiscardHeadAndIndexMatches(
+  worktreePath: string,
+  baseline: UnmergedDiscardBaseline,
+): Promise<boolean> {
+  const { stdout } = await gitExec(['rev-parse', 'HEAD'], worktreePath);
+  return stdout.trim() === baseline.head
+    && (baseline.headRef === undefined || await readWorktreeHeadRef(worktreePath) === baseline.headRef)
+    && await indexHash(worktreePath) === baseline.indexHash;
+}
+
+/** Verify HEAD, live index bytes, and full working-tree content match a frozen unmerged-discard baseline. */
+export async function unmergedDiscardBaselineMatches(
+  worktreePath: string,
+  baseline: UnmergedDiscardBaseline,
+): Promise<boolean> {
+  return await unmergedDiscardHeadAndIndexMatches(worktreePath, baseline)
+    && await fullContentTree(worktreePath) === baseline.tree
+    && await unmergedDiscardHeadAndIndexMatches(worktreePath, baseline);
+}
+
 /**
  * Snapshot the actual HEAD, index and file tree without stashing or changing the live checkout.
  * `stagedContentOnly` checks consistency like {@link worktreeStagedContentMatches}, for callers
@@ -229,6 +300,9 @@ export async function captureWorktreeContent(
     const { stdout: indexPath } = await gitExec(['rev-parse', '--path-format=absolute', '--git-path', 'index'], worktreePath);
     await fs.copyFile(indexPath.trim(), index);
     const originalIndexHash = createHash('sha256').update(await fs.readFile(index)).digest('hex');
+    if (await hasUnmergedIndexEntries(worktreePath, options.extraEnv)) {
+      throw new WorktreeUnmergedIndexError();
+    }
     const { stdout: staged } = await gitExec(['write-tree'], worktreePath, options);
     const indexTree = staged.trim();
     // Ignored files (dependencies, build output) and nested repositories are never saved.
@@ -321,7 +395,7 @@ const MAX_DISCARDABLE_ENTRIES = 2_000;
  */
 export async function discardableWorktreePaths(worktreePath: string): Promise<string[] | null> {
   const listed = async (args: string[]) => (await gitExec(['ls-files', ...args, '-z'], worktreePath, {
-    extraEnv: { GIT_OPTIONAL_LOCKS: '0' },
+    extraEnv: { GIT_OPTIONAL_LOCKS: '0' }, maxBuffer: GIT_LISTING_MAX_BUFFER,
   })).stdout.split('\0').filter(Boolean);
   const ignored = await listed(['--others', '--ignored', '--exclude-standard', '--directory']);
   const nested = (await listed(['--others', '--exclude-standard'])).filter((entry) => entry.endsWith('/'));
@@ -331,6 +405,6 @@ export async function discardableWorktreePaths(worktreePath: string): Promise<st
 
 /** Every path a snapshot tree holds, read from the base repository with one Git process. */
 export async function snapshotTreePaths(baseRepo: string, tree: string): Promise<Set<string>> {
-  const { stdout } = await gitExec(['ls-tree', '-r', '-z', '--name-only', tree], baseRepo);
+  const { stdout } = await gitExec(['ls-tree', '-r', '-z', '--name-only', tree], baseRepo, { maxBuffer: GIT_LISTING_MAX_BUFFER });
   return new Set(stdout.split('\0').filter(Boolean));
 }
