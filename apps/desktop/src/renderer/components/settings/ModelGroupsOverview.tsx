@@ -104,6 +104,11 @@ interface MapNode {
    * Antigravity)是路由用到它的那几个。插件引擎的额度按模型分组，不这样算会被别的模型那一组拖低。
    */
   quotaModels?: { id: string; displayName: string }[];
+  /**
+   * 余额只按某几个模型算的格子(见 quotaModels)：它后面每个账号按这几个模型算各剩多少(账号格的 id → %)。悬停时账号格改写这个数，
+   * 见 scopedAccountLeft。
+   */
+  scopedLeft?: Record<string, number>;
   /** 不按来源取图标时用的图标：账号、插件引擎。 */
   icon?: ReactNode;
   /**
@@ -258,6 +263,42 @@ function leftTone(left: number): string {
   return QUOTA_TEXT_COLOR_CLASSES[remainingQuotaLevel(left)] ?? 'text-[var(--text-tertiary)]';
 }
 
+/**
+ * 悬停一格时，它后面的账号格写哪个数(2026-11-30 用户反馈：选中 Antigravity 的 Claude 那一格，卡片里写的是 Claude 那一组的
+ * 余额，右边亮起来的账号格写的却还是几组里最紧的 Gemini 那一组，对不上)：从悬停的这一格往后走，到一个账号的每条路都经过
+ * 「只按某几个模型算」的格子时，账号格改写按那几个模型算的数(经过几个这样的格子取最紧的)；只要有一条路不经过这样的格子
+ * (整个引擎那一格、账号自己)，仍写它平时的数。不悬停时都写平时的数。
+ */
+function scopedAccountLeft(id: string, edges: readonly MapEdge[], nodes: ReadonlyMap<string, MapNode>): Map<string, number> {
+  const next = new Map<string, string[]>();
+  for (const edge of edges) next.set(edge.from, [...(next.get(edge.from) ?? []), edge.to]);
+  const reached = new Map<string, { scopes: Set<string>; whole: boolean }>();
+  const visited = new Set<string>();
+  const walk = (at: string, scope: string | null) => {
+    const key = `${at}\u0000${scope ?? ''}`;
+    if (visited.has(key)) return;
+    visited.add(key);
+    const node = nodes.get(at);
+    const within = node?.scopedLeft ? at : scope;
+    if (node?.kind === 'account') {
+      const entry = reached.get(at) ?? { scopes: new Set<string>(), whole: false };
+      if (within) entry.scopes.add(within);
+      else entry.whole = true;
+      reached.set(at, entry);
+      return;
+    }
+    for (const to of next.get(at) ?? []) walk(to, within);
+  };
+  walk(id, null);
+  const out = new Map<string, number>();
+  for (const [account, entry] of reached) {
+    if (entry.whole) continue;
+    const left = tightestRemainingPercent([...entry.scopes].map((scope) => nodes.get(scope)?.scopedLeft?.[account]));
+    if (left != null) out.set(account, left);
+  }
+  return out;
+}
+
 interface Point { l: number; r: number; y: number }
 
 interface TipPlace { side: 'top' | 'bottom' | 'left' | 'right'; align: 'start' | 'center' | 'end' }
@@ -301,8 +342,10 @@ function tipPlace(trigger: HTMLElement, content: HTMLElement, kind: NodeKind): T
   return best;
 }
 
-function MapNodeButton({ node, active, latest, enterDelayMs, nowMs, onHover, register, providers, paygLabel }: {
+function MapNodeButton({ node, left, active, latest, enterDelayMs, nowMs, onHover, register, providers, paygLabel }: {
   node: MapNode;
+  /** 这一格此刻写的余额：平时是它自己的(node.left)，悬停别的格子时可能改写成按那一格的模型算的数。 */
+  left: number | null | undefined;
   /** 按量计费的格子上写的字。 */
   paygLabel: string;
   active: boolean;
@@ -366,8 +409,8 @@ function MapNodeButton({ node, active, latest, enterDelayMs, nowMs, onHover, reg
         {/* 余额跟在名字那一行的右边：第二行(在哪、合了几个来源)占满整格的宽度，不被数字挤得截断。 */}
         <span className="flex min-w-0 items-center gap-2">
           <span className="min-w-0 flex-1 truncate">{node.name}</span>
-          {node.left != null ? (
-            <span data-model-group-node-left className={cn('shrink-0 text-12 font-normal tabular-nums leading-[1.33]', leftTone(node.left))}>{node.left}%</span>
+          {left != null ? (
+            <span data-model-group-node-left className={cn('shrink-0 text-12 font-normal tabular-nums leading-[1.33]', leftTone(left))}>{left}%</span>
           ) : node.payg && (
             <span data-model-group-node-payg className="shrink-0 text-12 font-normal leading-[1.33] text-[var(--text-tertiary)]">{paygLabel}</span>
           )}
@@ -739,12 +782,15 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, providerGr
       if (!candidate || candidate.agentKind !== 'acp' || candidate.agentDeviceId) continue;
       const models = node.quotaModels ?? (node.provider ? [] : [{ id: candidate.model, displayName: namesOf(candidate).modelName }]);
       if (models.length === 0) continue;
-      const rows = (pools.get(candidate.providerId)?.accounts ?? [])
+      const every = (pools.get(candidate.providerId)?.accounts ?? [])
         .map((account, index) => ({
           account, name: account.identity || t('providerGroup.member.accountFallback', { index: index + 1 }),
           left: tightestRemainingPercent(models.map((model) => accountLeftPercent(account, t, now, model))),
         }))
-        .filter((row) => !row.account.paused && row.left != null && (!candidate.accountId || row.account.id === candidate.accountId));
+        .filter((row) => row.left != null && (!candidate.accountId || row.account.id === candidate.accountId));
+      // 悬停这一格时账号格改写的数：暂停的账号也给(它那一格照样画着)，算这一格自己的平均时不算它。
+      node.scopedLeft = Object.fromEntries(every.map((row) => [nodeId('account', `${candidate.providerId}\u0000${row.account.id}`), row.left!]));
+      const rows = every.filter((row) => !row.account.paused);
       if (rows.length === 0) continue;
       const value = averageRemainingPercent(rows.map((row) => row.left));
       settled.set(node.id, value);
@@ -841,6 +887,12 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, providerGr
   const withComputers = computers.length > 0;
   const withAccounts = accounts.length > 0;
   const related = useMemo(() => (hovered ? relatedNodes(hovered, edges) : null), [hovered, edges]);
+  const scoped = useMemo(() => {
+    if (!hovered) return null;
+    const nodes = new Map<string, MapNode>();
+    for (const node of [...groups.flatMap((group) => [...group.routes, ...group.sources]), ...computers, ...accounts]) nodes.set(node.id, node);
+    return scopedAccountLeft(hovered, edges, nodes);
+  }, [hovered, edges, groups, computers, accounts]);
   // 最近一次任务实际走的路：选的路线和最后落到的来源。时段例外改走了别的路线时，选的路线连不到那个来源，不标。
   const latest = useMemo(() => {
     const last = decisions.find((item) => !!decisionCandidate(item));
@@ -897,6 +949,7 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, providerGr
           <MapNodeButton
             key={node.id}
             node={node}
+            left={scoped?.get(node.id) ?? node.left}
             active={!!related?.has(node.id)}
             latest={latest.has(node.id)}
             enterDelayMs={columnIndex * 70 + rowIndex * 25}

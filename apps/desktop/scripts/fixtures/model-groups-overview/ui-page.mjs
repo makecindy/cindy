@@ -128,6 +128,7 @@ export default {
     const textOf = (id) => page.locator('[data-model-group-node]').evaluateAll((items, wanted) =>
       items.find((item) => item.getAttribute('data-model-group-node') === wanted)?.textContent ?? null, id);
     const engine = 'acp-plugin:demo-engine:agy';
+    const standaloneEngine = () => page.locator('[data-model-group-node^="route:standalone"]', { hasText: 'Antigravity' });
     assert.match(await textOf(`route:standalone\u0000${engine}`), /Antigravity/);
     // An account says who it is and what it has left: the tightest window (92% of the week used leaves 8%).
     assert.match(await textOf('account:openai\u0000b'), /lin@example\.com.*8%/);
@@ -138,6 +139,19 @@ export default {
     const lent = (await nodes()).find((id) => id.startsWith('source:provider\u0000same\u0000auto:anthropic'));
     assert.match(await textOf(lent), /Antigravity.*100%/);
     assert.match(await textOf(lent), /1/);
+    // While that cell is hovered, the accounts behind it state what they have left for the models it lends, the same
+    // numbers its card lists (2026-11-30 user feedback: the card said Claude's group, the lit accounts still said the
+    // engine's tightest group). Away from it they are back to their own tightest window. Hovering the engine's own
+    // cell, which stands for all of its models, changes nothing.
+    const kai = `account:${engine}\u0000default`;
+    await page.locator('[data-model-group-node]').evaluateAll((items, wanted) =>
+      items.find((item) => item.getAttribute('data-model-group-node') === wanted)?.setAttribute('data-lent-cell', ''), lent);
+    await page.locator('[data-lent-cell]').hover();
+    assert.match(await textOf(kai), /kai@example\.com.*100%/);
+    await standaloneEngine().hover();
+    assert.match(await textOf(kai), /kai@example\.com.*72%/);
+    await page.mouse.move(4, 4);
+    assert.match(await textOf(kai), /kai@example\.com.*72%/);
     // Every level states what is left of the subscription (2026-11-29 user decision, one rule for the whole app): an
     // account its tightest window, a cell with cells behind it the average of those. OpenAI's two accounts have 65% and
     // 8% left, so its own cell says 37%; this computer under Anthropic averages its two accounts (95% and 70%).
