@@ -284,4 +284,31 @@ describe('ModelSelector footer compact EffortSlider', () => {
     });
     expect(document.querySelector('[data-footer-ultracode-toggle]')).toBeNull();
   });
+
+  // Unit: failed effort write clears committedValue immediately so the user can retry the same stop.
+  // Coverage gap: Greptile P2 #discussion_r4660055230 — failed onChange kept committedValue for 1.5s.
+  // Minimal failing input: onEffortChange returning false followed by immediate retry to the same stop; tier: unit(jsdom).
+  it('clears optimistic effort immediately when write fails and allows instant retry', async () => {
+    const { onEffortChange } = renderSelector();
+    onEffortChange.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const slider = document.querySelector('[data-footer-effort-slider] [role="slider"]')!;
+    slider.getBoundingClientRect = () => ({ left: 0, width: 100 }) as DOMRect;
+
+    act(() => {
+      pointer(slider, 'pointerdown', 100);
+    });
+    await act(async () => {
+      pointer(document, 'pointerup', 100);
+    });
+    expect(onEffortChange).toHaveBeenCalledTimes(1);
+    expect(onEffortChange).toHaveBeenLastCalledWith('high');
+
+    act(() => {
+      pointer(slider, 'pointerdown', 100);
+    });
+    await act(async () => {
+      pointer(document, 'pointerup', 100);
+    });
+    expect(onEffortChange).toHaveBeenCalledTimes(2);
+  });
 });

@@ -4003,15 +4003,16 @@ function ModelSelectorContentView({
           recommended={currentCatalogModel.defaultEffort ?? null}
           labelOf={(level) => unifiedEffortLabel(currentAgentKind, level)}
           disabled={interactionDisabled || routeDisabled}
-          onChange={(next) => {
-            void runLiveWrite(() => onEffortChange(next)).then((applied) => {
-              if (!applied) return;
+          onChange={(next) =>
+            runLiveWrite(() => onEffortChange(next)).then((applied) => {
+              if (!applied) return false;
               bump();
               if (selectedFavoriteUid && !onUnifiedSelect) {
                 onSessionFavoriteAnchorChange?.(null);
               }
-            });
-          }}
+              return true;
+            })
+          }
         />
       </div>
     );

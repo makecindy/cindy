@@ -46,7 +46,7 @@ export function EffortSlider({
   recommended?: Effort | null;
   /** 档位 → 显示文案(i18n,绝不入库)。 */
   labelOf: (effort: Effort) => string;
-  onChange: (effort: Effort) => void;
+  onChange: (effort: Effort) => void | boolean | Promise<void | boolean>;
   disabled?: boolean;
   /** 紧凑模式(用于面板底栏等窄高区域):收紧轨道高度并隐藏底部端点标签。 */
   compact?: boolean;
@@ -110,7 +110,15 @@ export function EffortSlider({
       const next = stops[Math.min(lastIndex, Math.max(0, index))];
       if (next && next !== effectiveValue) {
         setCommittedValue(next);
-        onChange(next);
+        const result = onChange(next);
+        if (result === false) {
+          setCommittedValue(null);
+        } else if (result && typeof (result as Promise<unknown>).then === 'function') {
+          void Promise.resolve(result).then(
+            (ok) => { if (ok === false) setCommittedValue(null); },
+            () => { setCommittedValue(null); },
+          );
+        }
       }
     },
     [effectiveValue, lastIndex, onChange, stops],
