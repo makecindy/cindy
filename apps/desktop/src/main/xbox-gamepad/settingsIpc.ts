@@ -13,6 +13,12 @@ import {
   type XboxGamepadSettingsPatch,
   type XboxGamepadStickBinding,
 } from '../../shared/xboxGamepad.js';
+import {
+  parseInputDeviceBotAction,
+  rejectUnknownInputDeviceKeys as rejectUnknownKeys,
+  requireBoundedInputDeviceString as requireBoundedString,
+  requireInputDeviceRecord as requireRecord,
+} from '../input-devices/actionValidation.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
 const SETTING_KEYS = ['deviceEnabled', 'layout'] as const;
@@ -35,8 +41,9 @@ export function createXboxGamepadSettingsIpc(deps: XboxGamepadSettingsIpcDeps) {
     },
     set(event: unknown, family: unknown, patch: unknown): GamepadAccessoriesState {
       deps.assertTrustedSender(event);
-      const next = deps.writeSettings(parseFamily(family), parseSettingsPatch(patch));
-      deps.applySettings(parseFamily(family), next);
+      const resolved = parseFamily(family);
+      const next = deps.writeSettings(resolved, parseSettingsPatch(patch));
+      deps.applySettings(resolved, next);
       return deps.getState();
     },
     reset(event: unknown, family: unknown): GamepadAccessoriesState {
@@ -128,6 +135,9 @@ function parseStick(value: unknown, id: string): XboxGamepadStickBinding {
       if (binding?.type === 'voice') {
         throwIpcError('INVALID_PARAMS', `${id} stick directions cannot use voice`);
       }
+      if (binding?.type === 'bot') {
+        throwIpcError('INVALID_PARAMS', `${id} stick directions cannot use bot`);
+      }
       return [direction, binding];
     }),
   ) as XboxGamepadStickBinding['directions'];
@@ -152,32 +162,12 @@ function parseBinding(value: unknown): XboxGamepadBinding | null {
       name: requireBoundedString(record.name, 256, 'skill name'),
     };
   }
+  if (record.type === 'bot') {
+    return parseInputDeviceBotAction(record);
+  }
   if (record.type === 'voice') {
     rejectUnknownKeys(record, ['type'], 'voice binding field');
     return { type: 'voice' };
   }
   throwIpcError('INVALID_PARAMS', 'gamepad binding type is invalid');
-}
-
-function requireRecord(value: unknown, message: string): Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throwIpcError('INVALID_PARAMS', message);
-  }
-  return value as Record<string, unknown>;
-}
-
-function rejectUnknownKeys(
-  value: Record<string, unknown>,
-  allowed: readonly string[],
-  label: string,
-): void {
-  const unknown = Object.keys(value).find((key) => !allowed.includes(key));
-  if (unknown) throwIpcError('INVALID_PARAMS', `unknown ${label}: ${unknown}`);
-}
-
-function requireBoundedString(value: unknown, max: number, label: string): string {
-  if (typeof value !== 'string' || value.length === 0 || value.length > max) {
-    throwIpcError('INVALID_PARAMS', `${label} is invalid`);
-  }
-  return value;
 }

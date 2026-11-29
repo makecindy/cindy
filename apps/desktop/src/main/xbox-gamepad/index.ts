@@ -1,14 +1,16 @@
 import { app, BrowserWindow, ipcMain, shell } from 'electron';
 
+import {
+  getActiveDataOwnerPushStamp,
+  isAppSessionBoundaryPending,
+} from '../appSessionState.js';
 import { createLogger } from '../logger.js';
-import { getDeepLinkMainWindow } from '../deepLink.js';
+import { focusMainWindow, getDeepLinkMainWindow } from '../deepLink.js';
+import { createInputDeviceRendererActionDispatcher } from '../input-devices/dispatchRendererAction.js';
 import { registerInputDevice } from '../input-devices/registry.js';
 import { isSecondaryAppWindow } from '../secondary-windows.js';
 import { isAppContentWindow } from '../windowFocusClassifier.js';
-import {
-  WORKLOUDER_CODEX_ACTION_CHANNEL,
-  type WorkLouderCodexRendererAction,
-} from '../../shared/workLouderCodex.js';
+import type { WorkLouderCodexRendererAction } from '../../shared/workLouderCodex.js';
 import {
   GAMEPAD_DEVICES,
   GAMEPAD_FAMILIES,
@@ -58,26 +60,26 @@ function isCindyFrontmost(): boolean {
   return isAppContentWindow(BrowserWindow.getFocusedWindow());
 }
 
-function sendWindowMessage(win: BrowserWindow, channel: string, payload: unknown): boolean {
-  if (win.webContents.isDestroyed() || win.webContents.isLoading()) return false;
-  win.webContents.send(channel, payload);
-  return true;
-}
+const dispatchInputDeviceAction = createInputDeviceRendererActionDispatcher({
+  resolveWindow: (action) => actionWindowRouter.resolve(action),
+  canDispatchBot: () => !isAppSessionBoundaryPending(),
+  getOwnerPushStamp: getActiveDataOwnerPushStamp,
+  focusMainWindow,
+  openExternalUrl: (url) => shell.openExternal(url),
+  onExternalUrlError: (error) => {
+    log.warn('failed to open Xbox gamepad external action', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  },
+  onUndelivered: (action) => {
+    log.debug('Xbox gamepad action skipped because Cindy is not the frontmost app', {
+      type: action.type,
+    });
+  },
+});
 
 function dispatchRendererAction(action: WorkLouderCodexRendererAction): void {
-  if (action.type === 'external-url') {
-    void shell.openExternal(action.url).catch((error: unknown) => {
-      log.warn('failed to open Xbox gamepad external action', {
-        error: error instanceof Error ? error.message : String(error),
-      });
-    });
-    return;
-  }
-  const win = actionWindowRouter.resolve(action);
-  if (win && sendWindowMessage(win, WORKLOUDER_CODEX_ACTION_CHANNEL, action)) return;
-  log.debug('Xbox gamepad action skipped because Cindy is not the frontmost app', {
-    type: action.type,
-  });
+  dispatchInputDeviceAction(action);
 }
 
 function broadcastState(state: GamepadAccessoriesState): void {

@@ -83,7 +83,7 @@ export function reduceXboxGamepadFrame(
       const nextHat = hatFromStick(stickAxes(next, stick));
       if (!nextHat || nextHat === previousHat) continue;
       const binding = layout.sticks[stick].directions[nextHat];
-      if (!binding || binding.type === 'voice') continue;
+      if (!binding || binding.type === 'voice' || binding.type === 'bot') continue;
       const action = actionFromBinding(binding);
       if (action) actions.push(action);
     }
@@ -149,6 +149,11 @@ function voiceHeld(frame: XboxGamepadFrame, layout: XboxGamepadLayout): boolean 
 
 function actionFromBinding(binding: XboxGamepadBinding): InputDeviceRendererAction | null {
   if (binding.type === 'command') return { type: 'command', commandId: binding.commandId };
+  if (binding.type === 'bot') {
+    return binding.deviceId
+      ? { type: 'bot', botId: binding.botId, deviceId: binding.deviceId }
+      : { type: 'bot', botId: binding.botId };
+  }
   if (binding.type === 'skill') {
     return { type: 'skill', skillId: binding.skillId, name: binding.name };
   }
