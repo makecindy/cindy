@@ -41,12 +41,14 @@ import {
   discoverEmailLogin,
   discoverPersonalLoginOrganization,
   discoverSsoOrgRealm,
+  encodeQrLoginUrl,
   parseAccountDeletionReceiptRecord,
   parseAuthSessionRecord,
   reduceAuthFlow,
   serializeAccountDeletionReceiptRecord,
   ssoOrgDiscoveryToMethods,
   serializeAuthSessionRecord,
+  SIGNUP_CONFIRMATION_CAPABILITY,
   type AuthFlowState,
   type AuthMembership,
   type AuthRegion,
@@ -57,6 +59,7 @@ import {
   type LoginMethod,
   type LoginOutcome,
   type ProviderConfig,
+  type QrRequesterInfo,
   type SocialProvider,
 } from '@cindy/auth-client';
 import { readReloginFlag, clearReloginFlag, enableUncustomizedBetaChannel } from './updateService';
@@ -112,6 +115,7 @@ import {
   type AuthLoopbackDevBridge,
 } from './authLoopbackCallback';
 import { createDesktopPollCredentials, runHostedCallbackPolling } from './authHostedCallback';
+import { deviceName as localDeviceName } from './device-link/deviceName';
 import { launchAuthBrowser } from './authBrowserLaunch';
 import { reconcileSavedAccountMetadata, type StoredAccountMetadata } from './authAccountMetadata';
 import {
@@ -167,6 +171,9 @@ import {
   type DesktopLoginAction,
   type DesktopLoginActionResult,
   type DesktopLoginState,
+  type DesktopQrHandoffDecisionResult,
+  type DesktopQrHandoffResult,
+  type DesktopQrHandoffStateResult,
 } from '../shared/authIpc';
 import { LOGIN_CAPTCHA_PAGE_PATH } from '../shared/webviewPartition';
 import {
@@ -419,6 +426,8 @@ let pendingAccountMemberships: AuthMembership[] = [];
 let pendingLoginTicket: string | null = null;
 let pendingBindTicket: string | null = null;
 let pendingSsoVerificationTicket: string | null = null;
+// 「创建新账号」确认票据：只在本进程内存，确认或放弃后清空。
+let pendingSignupTicket: string | null = null;
 let loginActionPromise: Promise<DesktopLoginActionResult> | null = null;
 let loginActionPromiseEpoch: number | null = null;
 // Separate from authStateEpoch: closing an add-account surface must invalidate
@@ -467,6 +476,8 @@ function createAuthClient(
     deviceId,
     clientType: 'desktop',
     locale: getResolvedMainLocale(),
+    // 桌面登录页能处理「创建新账号」确认；cindy-host CLI 等其它调用方不声明。
+    capabilities: [SIGNUP_CONFIRMATION_CAPABILITY],
     fetch: withProviderResponseDiagnostics(
       scenarioFetch ?? desktopAuthFetch,
       (diagnostic) => log.warn('login providers non-JSON response', diagnostic),
@@ -1833,26 +1844,50 @@ async function commitDesktopRefreshCredentials(
     validateBeforeWrite?: () => void;
   } = {},
 ): Promise<ActiveRefreshCredentialCommit> {
+  const key = accountVaultKey(realm, pair.membership.id);
+  let lostToSameAccount = false;
   return transactAuthAccountVault(
     (vault) => {
       options.validateBeforeWrite?.();
-      const key = accountVaultKey(realm, pair.membership.id);
+      const stored = vault.resources[key]?.refreshToken;
+      const parked = unsavedSameAccountRotations.get(realm);
+      // This pair renewed a parked rotation after the saved token it lost to was
+      // rejected. It replaces that dead token exactly as a rotation of it would.
+      const effectiveRequestedToken =
+        parked?.accountKey === key &&
+        parked.refreshToken === requestedRefreshToken &&
+        stored !== undefined &&
+        parked.rejectedSavedToken === stored
+          ? stored
+          : requestedRefreshToken;
+      const sameAccountStillActive =
+        vault.activeAccountKey === key &&
+        typeof vault.signedOutAt !== 'number' &&
+        !isLoggedOutVaultAccount(vault, key);
+      let commit: ActiveRefreshCredentialCommit;
       if (
         options.expectedVaultRefreshToken !== undefined &&
-        ((vault.resources[key]?.refreshToken ?? null) !== options.expectedVaultRefreshToken ||
+        ((stored ?? null) !== options.expectedVaultRefreshToken ||
           typeof vault.signedOutAt === 'number' ||
           isLoggedOutVaultAccount(vault, key))
-      )
-        return 'discarded';
-      return applyRefreshedCredentialsToVault(vault, {
-        pair,
-        realm,
-        requestedRefreshToken,
-        allowUnclaimedVault: options.allowUnclaimedVault,
-        buildRegion: AUTH_REGION,
-        readStoredSession: readPersistedAuthSession,
-        readLegacyResourceRefreshToken: () => readSafe(LEGACY_RESOURCE_REFRESH_TOKEN_KEY),
-      });
+      ) {
+        commit = 'discarded';
+      } else {
+        commit = applyRefreshedCredentialsToVault(vault, {
+          pair,
+          realm,
+          requestedRefreshToken: effectiveRequestedToken,
+          allowUnclaimedVault: options.allowUnclaimedVault,
+          buildRegion: AUTH_REGION,
+          readStoredSession: readPersistedAuthSession,
+          readLegacyResourceRefreshToken: () => readSafe(LEGACY_RESOURCE_REFRESH_TOKEN_KEY),
+        });
+      }
+      lostToSameAccount =
+        commit !== 'active' &&
+        sameAccountStillActive &&
+        vault.resources[key]?.refreshToken !== pair.refreshToken;
+      return commit;
     },
     (commit) => {
       if (commit === 'active') {
@@ -1861,6 +1896,13 @@ async function commitDesktopRefreshCredentials(
     },
     { waitWhileBusyAfterRotation: true },
   ).then((commit) => {
+    if (commit === 'active') {
+      if (unsavedSameAccountRotations.get(realm)?.accountKey === key) {
+        unsavedSameAccountRotations.delete(realm);
+      }
+    } else if (lostToSameAccount) {
+      unsavedSameAccountRotations.set(realm, { accountKey: key, refreshToken: pair.refreshToken });
+    }
     const pending = pendingResourcePassportRecoveries.get(realm);
     if (pending) {
       if (commit === 'active' && pending.accountKey === accountVaultKey(realm, pair.membership.id)) {
@@ -3693,6 +3735,19 @@ const pendingResourcePassportRecoveries = new Map<AuthRegion, {
   rejectedTokens: readonly string[];
   completedTokens: readonly string[];
 }>();
+/**
+ * A successful rotation that could not be saved because the saved token for the same
+ * active account changed while the request was in flight (another refresh consumed the
+ * same generation). Kept in memory only. The server's grace replay makes exactly one of
+ * the two replacements live; this one is tried only after the saved competitor has been
+ * rejected with INVALID_REFRESH_TOKEN, so a lost race no longer clears a live login.
+ */
+const unsavedSameAccountRotations = new Map<AuthRegion, {
+  accountKey: string;
+  refreshToken: string;
+  /** The saved token this rotation lost to, once the server rejected it. Kept across rounds. */
+  rejectedSavedToken?: string;
+}>();
 
 /** Recover only the still-active, same-account Resource using its saved Passport. */
 async function recoverActiveResourceSession(
@@ -3829,6 +3884,14 @@ async function runAuthRefreshWithReplacementRetry(
       if (code === 'INVALID_REFRESH_TOKEN') {
         invalidRefreshTokens.add(refreshToken);
         opts.rejectedRefreshTokens?.add(refreshToken);
+        const parked = unsavedSameAccountRotations.get(opts.realm);
+        if (parked?.refreshToken === refreshToken) {
+          unsavedSameAccountRotations.delete(opts.realm);
+        } else if (parked && vault.resources[parked.accountKey]?.refreshToken === refreshToken) {
+          // Remember the rejection beyond this run: a transient failure of the parked
+          // rotation's own request must not make a later success forget it.
+          parked.rejectedSavedToken = refreshToken;
+        }
       } else if (terminal) {
         invalidRefreshTokens.delete(refreshToken);
         opts.rejectedRefreshTokens?.delete(refreshToken);
@@ -3877,7 +3940,10 @@ async function runAuthRefreshWithReplacementRetry(
       }
       // Keep every source: a rollback build may rotate only its compatibility
       // record. Reject known stale generations, not the source that held them.
-      return readStoredRefreshTokenCandidates(opts.realm).filter(
+      const parked = unsavedSameAccountRotations.get(opts.realm);
+      const parkedCandidate = parked && readAuthAccountVault().activeAccountKey === parked.accountKey
+        ? parked.refreshToken : null;
+      return [...readStoredRefreshTokenCandidates(opts.realm), parkedCandidate].filter(
         (token) => !token || (!opts.rejectedRefreshTokens?.has(token) &&
           !pendingRecovery?.rejectedTokens.includes(token) &&
           !pendingRecovery?.completedTokens.includes(token)),
@@ -4183,6 +4249,7 @@ function resetLoginFlowState(): void {
   pendingLoginTicket = null;
   pendingBindTicket = null;
   pendingSsoVerificationTicket = null;
+  pendingSignupTicket = null;
   pendingAuthRealm = null;
   pendingAccountDeletionRestored = false;
 }
@@ -4297,6 +4364,7 @@ function clearAuth(
     if (!opts.preserveResourceRefreshUncertainty) {
       uncertainResourceRefreshTokens.clear();
       pendingResourcePassportRecoveries.clear();
+      unsavedSameAccountRotations.clear();
     }
   }
   refreshBackoff.clear();
@@ -4901,6 +4969,93 @@ async function runProtectedAuthRequest<T>(
       void invalidateSession('account-unavailable');
     }
     throw error;
+  }
+}
+
+// ── 扫码登录：本机已登录，为另一台设备出码（「远程控制 Cindy」弹窗）─────────────
+
+function qrHandoffFailureCode(error: unknown): string {
+  return error instanceof AuthApiError ? error.code : 'AUTH_REQUEST_FAILED';
+}
+
+/**
+ * 记下请求发起时的登录态：弹窗轮询期间用户可能已换号，旧请求迟到的 401 只能让
+ * 发起它的那个登录态失效，不能登出之后切换到的账号。
+ */
+function captureQrHandoffSession(): () => boolean {
+  const epoch = authStateEpoch;
+  const realm = activeAuthRealm;
+  const userId = currentUser?.id;
+  return () => authStateEpoch === epoch && activeAuthRealm === realm && currentUser?.id === userId;
+}
+
+/** 生成一次性出码；二维码同时是本版本官网下载页链接。凭据只在 main 与 auth-server 之间。 */
+export async function createQrLoginHandoff(): Promise<DesktopQrHandoffResult> {
+  try {
+    if (!accessToken || !currentUser) throw new AuthApiError('UNAUTHENTICATED', 401, 'QR handoff requires login');
+    const token = accessToken;
+    const realm = activeAuthRealm;
+    const created = await runProtectedAuthRequest(
+      () => createAuthClient(realm).createQrHandoff(token),
+      captureQrHandoffSession(),
+    );
+    const name = localDeviceName().trim().slice(0, 64);
+    const payload = encodeQrLoginUrl(qrLoginDownloadPageUrl(), {
+      kind: 'handoff',
+      region: created.region,
+      id: created.handoffId,
+      scanToken: created.scanToken,
+      ...(name ? { deviceName: name } : {}),
+      platform: process.platform,
+    });
+    return { success: true, handoffId: created.handoffId, payload, expiresAt: created.expiresAt };
+  } catch (error) {
+    const code = qrHandoffFailureCode(error);
+    log.warn(`qr handoff create failed code=${code}`);
+    return { success: false, code };
+  }
+}
+
+/** 弹窗打开期间轮询；到期即停，由用户手动刷新。 */
+export async function getQrLoginHandoffState(handoffId: string): Promise<DesktopQrHandoffStateResult> {
+  try {
+    if (!accessToken) throw new AuthApiError('UNAUTHENTICATED', 401, 'QR handoff requires login');
+    const token = accessToken;
+    const state = await runProtectedAuthRequest(
+      () => createAuthClient(activeAuthRealm).qrHandoffState(token, handoffId),
+      captureQrHandoffSession(),
+    );
+    if (state.status === 'expired') return { success: true, status: 'expired' };
+    const requester: QrRequesterInfo | undefined = state.requester;
+    return {
+      success: true,
+      status: state.status,
+      expiresAt: state.expiresAt,
+      ...(requester ? { requester } : {}),
+    };
+  } catch (error) {
+    const retryAt = error instanceof AuthApiError ? error.retryAt : undefined;
+    return { success: false, code: qrHandoffFailureCode(error), ...(retryAt !== undefined ? { retryAt } : {}) };
+  }
+}
+
+export async function decideQrLoginHandoff(
+  handoffId: string,
+  approve: boolean,
+): Promise<DesktopQrHandoffDecisionResult> {
+  try {
+    if (!accessToken) throw new AuthApiError('UNAUTHENTICATED', 401, 'QR handoff requires login');
+    const token = accessToken;
+    await runProtectedAuthRequest(
+      () => createAuthClient(activeAuthRealm).decideQrHandoff(token, handoffId, approve),
+      captureQrHandoffSession(),
+    );
+    log.info(`qr handoff decided approve=${approve}`);
+    return { success: true };
+  } catch (error) {
+    const code = qrHandoffFailureCode(error);
+    log.warn(`qr handoff decision failed code=${code}`);
+    return { success: false, code };
   }
 }
 
@@ -5665,8 +5820,19 @@ async function runColdStartRefreshFlow(
    * 再次推进代际,继续正确作废这些任务。
    */
   let flowAuthEpoch = epochAtStart;
+  /** Set once this flow itself publishes the refreshed identity (see commit below). */
+  let publishedByThisFlow = false;
   const epochChanged = (point: string): boolean => {
     if (coldStartRecoveryStopped) return true;
+    if (!publishedByThisFlow && accessToken !== null && currentUser !== null) {
+      // Another path in this process (a runtime refresh started by a startup caller)
+      // already published a live session. This flow's late result, and above all its
+      // failure for an older token, must never replace or clear that newer session.
+      log.warn(
+        `cold-start refresh flow superseded by a session published elsewhere (${point}) — discarding late result`,
+      );
+      return true;
+    }
     const resolution = commitColdStartRefreshIfCurrent({
       registry: coldStartTimeoutFallbacks,
       flowEpoch: flowAuthEpoch,
@@ -5731,6 +5897,19 @@ async function runColdStartRefreshFlow(
         continue;
       }
       if (epochChanged('before-refresh')) return snapshotAuthState();
+      if (refreshPromise !== null) {
+        // A startup caller (webhooks, IM, device-link token getters) may have asked
+        // refresh() for a token before the renderer called initialize(). That request
+        // is consuming the same saved refresh token right now. Sending it a second
+        // time makes the server's grace replay rotate the first replacement away; the
+        // two results then race and the loser clears the only live session
+        // (2026-11-28 cloud desktop sign-out). Let the in-flight rotation finish,
+        // adopt its published session, or re-read the saved session and continue.
+        log.info('cold-start refresh waiting for the in-flight runtime refresh of the saved session');
+        await refreshPromise.catch(() => false);
+        if (epochChanged('after-runtime-refresh')) return snapshotAuthState();
+        continue;
+      }
       run = await runAuthRefreshWithReplacementRetry(storedToken, {
         phase: 'cold-start',
         realm: storedRealm,
@@ -5940,6 +6119,7 @@ async function runColdStartRefreshFlow(
         }
         accessToken = refreshData.accessToken;
         currentUser = mapMembershipToAuthUser(refreshData.membership);
+        publishedByThisFlow = true;
         loginFlowState = { step: 'completed', membership: refreshData.membership };
         commitCloudAppSession(currentUser.id, authRealmChanged);
         persistedRefreshTokenNeedsIdentityCheck = false;
@@ -6016,6 +6196,7 @@ async function loadLoginProviders(expectedLoginFlowEpoch = loginFlowEpoch): Prom
   pendingLoginTicket = null;
   pendingBindTicket = null;
   pendingSsoVerificationTicket = null;
+  pendingSignupTicket = null;
   pendingAccountDeletionRestored = false;
   pendingAuthRealm = null;
   // 与冷启动 splash 同一把闸:限时等待,超时先以 AUTH_SERVICE_UNAVAILABLE 解锁
@@ -6254,6 +6435,7 @@ async function completeLogin(
     pendingLoginTicket = null;
     pendingBindTicket = null;
     pendingSsoVerificationTicket = null;
+    pendingSignupTicket = null;
     pendingPersonalLogin = null;
     handledLoginEmail = null;
     loginFlowState = reduceAuthFlow(loginFlowState, { type: 'outcome', outcome });
@@ -6290,6 +6472,7 @@ async function acceptLoginOutcome(
         : [];
 
   if (outcome.status === 'ok') return finishFreshLogin(outcome, expectedLoginFlowEpoch);
+  pendingSignupTicket = null;
   if (outcome.status === 'select_account') {
     pendingLoginTicket = outcome.loginTicket;
     pendingBindTicket = null;
@@ -6297,6 +6480,12 @@ async function acceptLoginOutcome(
   } else if (outcome.status === 'binding_required') {
     pendingBindTicket = outcome.bindTicket;
     pendingLoginTicket = null;
+    pendingSsoVerificationTicket = null;
+  } else if (outcome.status === 'signup_required') {
+    // 只有本机声明了注册确认才会收到；票据留在 main，renderer 只看到脱敏展示值。
+    pendingSignupTicket = outcome.signupTicket;
+    pendingLoginTicket = null;
+    pendingBindTicket = null;
     pendingSsoVerificationTicket = null;
   } else {
     pendingSsoVerificationTicket = outcome.verificationTicket;
@@ -6331,6 +6520,11 @@ async function finishFreshLogin(
     return loginFlowState;
   }
   return completeLogin(outcome, expectedLoginFlowEpoch, { recoverInvalidForExplicitLogin: true });
+}
+
+/** 扫码登录二维码落到本机所属版本的官网下载页：系统相机扫码即可下载对应版本。 */
+function qrLoginDownloadPageUrl(): string {
+  return new URL('/download/', getClientEndpoint('websiteUrl')).toString();
 }
 
 async function runLoginAction(
@@ -6631,6 +6825,19 @@ async function runLoginAction(
       }
     }
 
+    if (action.type === 'confirm-signup') {
+      assertLoginCredentialStoreReady();
+      const signupTicket = pendingSignupTicket;
+      if (!signupTicket || loginFlowState?.step !== 'signup-confirmation') {
+        throw new AuthApiError('INVALID_SIGNUP_TICKET', 401, 'Missing signup ticket');
+      }
+      // 个人登录与注册确认始终在构建区域完成（与 startsBuildRealmFlow 同口径）。
+      const outcome = await createAuthClient(AUTH_REGION).signup(signupTicket);
+      assertLoginFlowCurrent(actionLoginFlowEpoch);
+      pendingSignupTicket = null;
+      return { success: true, state: await acceptLoginOutcome(outcome, actionLoginFlowEpoch) };
+    }
+
     if (action.type === 'select-account') {
       const accountToken = pendingAccountToken;
       if (accountToken) {
@@ -6739,6 +6946,7 @@ async function runLoginAction(
       'INVALID_LOGIN_TICKET',
       'INVALID_BIND_TICKET',
       'INVALID_SSO_VERIFICATION_TICKET',
+      'INVALID_SIGNUP_TICKET',
       'INVALID_AUTH_CODE',
       'INVALID_TOKEN',
       'TOKEN_EXPIRED',
@@ -6751,6 +6959,7 @@ async function runLoginAction(
       pendingLoginTicket = null;
       pendingBindTicket = null;
       pendingSsoVerificationTicket = null;
+      pendingSignupTicket = null;
       pendingAuthRealm = null;
     }
     // Storage failures need recovery guidance, not another verification-code

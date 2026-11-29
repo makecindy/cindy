@@ -619,6 +619,18 @@ describe('chat interaction controls', () => {
     expect(screen.getByText('Root message')).toBeTruthy();
   });
 
+  // #13638: unlike the existing tests, the newest reply page has no visible rows.
+  // Unit: the real Thread panel must use the raw page boundary to open the older reply.
+  it('loads an earlier Thread reply below a page of hidden notices', async () => {
+    mocks.thread.mockResolvedValueOnce({ ok: true, root: message, replies: [], hasMore: true, pageOldestSequence: 100 })
+      .mockResolvedValueOnce({ ok: true, root: message, replies: [{ ...message, id: 'earlier-reply', sequence: 99, content: 'Earlier visible reply' }], hasMore: false });
+    render(<ChatThreadPanel group={group} rootId="root" onClose={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'bots.groupChat.timeline.loadEarlier' }));
+    expect(await screen.findByText('Earlier visible reply')).toBeTruthy();
+    expect(mocks.thread).toHaveBeenLastCalledWith(expect.objectContaining({ before: 100 }));
+    expect(screen.queryByRole('button', { name: 'bots.groupChat.timeline.loadEarlier' })).toBeNull();
+  });
+
   it('retains the loaded Thread when a full adjacent page of replies arrives', async () => {
     const replies = (start: number) => Array.from({ length: 50 }, (_, i) => ({
       ...message, id: `reply-${start + i}`, sequence: start + i, content: `Reply ${start + i}`, reactions: [],
@@ -964,6 +976,44 @@ describe('chat interaction controls', () => {
     // One reactor: the badge settles on its count once the reactor read disagrees (mock returns none).
     await waitFor(() => expect(screen.getByRole('button', { name: k('reactionCount') }).textContent).toContain('1'));
     expect(group.messages[0].reactions?.[0].me).toBe(true);
+  });
+
+  it('preserves an attachments push that arrives while the initial thread read is still in flight', async () => {
+    let push: ((event: { groupId: string; change?: string; attachments?: unknown[] }, stamp?: unknown) => void) | undefined;
+    (window.electronAPI.maker as unknown as { onBotGroupChanged: unknown }).onBotGroupChanged = (callback: typeof push) => {
+      push = callback;
+      return () => {};
+    };
+    let resolveThread!: (value: unknown) => void;
+    mocks.thread.mockImplementationOnce(() => new Promise((resolve) => { resolveThread = resolve; }));
+
+    const mediaId = '60000000-0000-4000-8000-000000000511';
+    const loadingAttachment = { id: mediaId, name: 'diagram.png', category: 'file' as const, mimeType: '', size: 0, url: null, path: null, state: 'loading' as const };
+    const settledAttachment = { id: mediaId, name: 'diagram.png', category: 'image' as const, mimeType: 'image/png', size: 1024, url: 'cindy-media://blobs/settled-thread.png', path: null };
+
+    render(<ChatThreadPanel group={{ ...group, id: 'room-thread-race' }} rootId="root-race" onClose={vi.fn()} />);
+    await waitFor(() => expect(mocks.thread).toHaveBeenCalledOnce());
+
+    // Settlement push arrives BEFORE thread() IPC resolves (while root is still null).
+    act(() => {
+      push?.({ groupId: 'room-thread-race', change: 'attachments', attachments: [settledAttachment] }, undefined);
+    });
+    await act(async () => {
+      resolveThread({
+        ok: true,
+        historyRevision: 'rev-thread-race',
+        root: { ...message, id: 'root-race', attachments: [loadingAttachment] },
+        replies: [{ ...message, id: 'reply-race', sequence: 2, content: 'reply with image', attachments: [loadingAttachment] }],
+        hasMore: false,
+      });
+    });
+
+    await waitFor(() => {
+      const images = document.querySelectorAll('img[src="cindy-media://blobs/settled-thread.png"]');
+      expect(images.length).toBeGreaterThanOrEqual(2);
+    });
+    // Must not trigger a follow-up full thread() refetch for the attachments push.
+    expect(mocks.thread).toHaveBeenCalledOnce();
   });
 
   it('shows a pasted invitation preview first; only explicit acceptance joins', async () => {
