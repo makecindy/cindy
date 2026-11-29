@@ -54,6 +54,16 @@ export function classifySchedulerError(err: unknown): SchedulerToolError {
   if (/scheduler not started/i.test(message)) {
     return { code: 'SCHEDULER_NOT_READY', message };
   }
+  // The peer's diagnostic can be unbounded. Parse its structured prefix in
+  // linear time instead of backtracking across overlapping whitespace matches.
+  const invalidParamsPrefix = '[INVALID_PARAMS]';
+  if (message.startsWith(invalidParamsPrefix)) {
+    const suffix = message.slice(invalidParamsPrefix.length);
+    const reason = suffix.trimStart();
+    if (reason && reason.length < suffix.length) {
+      return { code: 'INVALID_PARAMS', message: reason };
+    }
+  }
   if (/not found/i.test(message)) {
     return { code: 'NOT_FOUND', message };
   }

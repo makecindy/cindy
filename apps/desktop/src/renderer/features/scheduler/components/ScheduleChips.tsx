@@ -424,8 +424,6 @@ export function ScheduleChip({
                 label: t(`scheduler.chips.timingMode.${mode}`),
               }))}
               onValueChange={setTimingMode}
-              height={34}
-              optionHeight={30}
               fullWidth
             />
             <p className="px-1 pt-1.5 text-11 leading-4 text-[var(--cmd-palette-item-meta)] dark:text-[var(--settings-section-desc)]">
@@ -1226,18 +1224,24 @@ export function ModelEffortChip({
     : undefined;
 
   // 合并条目下的模型照常显示成「模型 · 合并的供应商」，不显示路由内部展开出来的那一条。
-  const activeModelGroupName = modelGroups?.active
-    ? modelGroups.config.routes.find((route) => route.id === modelGroups.active?.id && !(modelGroups.onAttach && route.parent))?.name ?? null
+  const activeModelGroup = modelGroups?.active
+    ? modelGroups.config.routes.find((route) => route.id === modelGroups.active?.id && !(modelGroups.onAttach && route.parent)) ?? null
+    : null;
+  const activeModelGroupEffort = activeModelGroup?.effort
+    ? t(`effortLevels.${activeModelGroup.effort}`, { defaultValue: activeModelGroup.effort })
+    : '';
+  const activeModelGroupLabel = activeModelGroup
+    ? [activeModelGroup.name, activeModelGroupEffort].filter(Boolean).join(' · ')
     : null;
 
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
-        {activeModelGroupName ? (
+        {activeModelGroup && activeModelGroupLabel ? (
           <ChipButton
             icon={<ModelGroupIcon size={14} />}
-            label={activeModelGroupName}
-            title={t('scheduler.chips.model.modelGroupTitle', { name: activeModelGroupName })}
+            label={activeModelGroupLabel}
+            title={t('scheduler.chips.model.modelGroupTitle', { name: activeModelGroup.name })}
             active={open}
             disabled={disabled}
             className="max-w-[240px] px-2"

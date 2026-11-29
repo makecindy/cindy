@@ -1,4 +1,4 @@
-import { INVOKE_TIMEOUT_OVERRIDES_MS } from './allowlist.js';
+import { DL_SESSION_HANDOFF_CHANNEL, INVOKE_TIMEOUT_OVERRIDES_MS } from './allowlist.js';
 import { REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS } from './remoteDesktop.js';
 import {
   TASK_MIGRATION_CHANNEL,
@@ -10,6 +10,7 @@ import { REMOTE_AGENT_CHANNEL, isRemoteAgentReadInvoke, remoteAgentInvokeHoldMs 
 import { FILE_PEER_CHANNEL, FILE_PEER_STREAM_RPC_MAX_TIMEOUT_MS } from './filePeer.js';
 import { PROVIDER_GROUP_REMOTE_CHANNEL } from './providerGroup.js';
 import { REMOTE_UTILITY_TEXT_CHANNEL } from './remoteUtilityText.js';
+import { SSH_ACCESS_CHANNEL } from './sshAccess.js';
 
 /** Inference cancellation uses the existing control-traffic admission path. */
 export function isRemoteUtilityCancelInvoke(payload: InvokePayload | undefined): boolean {
@@ -57,6 +58,8 @@ const BACKGROUND_INVOKE_CHANNELS = new Set([
   'sidebar-settings:get-project-order',
   // 打字时的 Agent 预热是尽力而为的提示，排在用户正在等待的请求之后。
   'maker:session:prewarm',
+  // SSH access status reads and key enrolment run in the background after an announce; nobody waits on them.
+  SSH_ACCESS_CHANNEL,
 ]);
 
 export function isBackgroundInvoke(channel: string, args?: readonly unknown[]): boolean {
@@ -252,6 +255,11 @@ export function resolveRemoteInvokeTimeoutMs(
     // Read-only inventory of a large project (dependencies included) can legitimately exceed 30s.
     if (action === 'estimate') return TASK_MIGRATION_ESTIMATE_TIMEOUT_MS;
     return 30_000;
+  }
+  const handoffRequest = args?.[0] as { action?: unknown; control?: { action?: unknown } } | undefined;
+  if (channel === DL_SESSION_HANDOFF_CHANNEL && handoffRequest?.action === 'control-session'
+    && handoffRequest.control?.action === 'compact') {
+    return INVOKE_TIMEOUT_OVERRIDES_MS['maker:compact-session'];
   }
   if (platform === 'desktop') return INVOKE_TIMEOUT_OVERRIDES_MS[channel];
   // Renewals must settle before the 12s lease, independently of slow media offers.

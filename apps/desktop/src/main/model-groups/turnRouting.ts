@@ -11,6 +11,8 @@
 import {
   DEFAULT_PROMPT_CACHE_TTL_MS,
   modelGroupAutoSwitchFor,
+  modelGroupCandidateAccountId,
+  modelGroupCandidateBaseKey,
   modelGroupCandidateKey,
   promptCacheTtlMsForProvider,
   type ModelGroupAgentKind,
@@ -20,7 +22,7 @@ import {
   type ModelGroupsConfig,
   type ModelGroupSelection,
 } from '../../shared/modelGroups.js';
-import { pickModelGroupCandidate, type ModelGroupCandidateFacts } from './pick.js';
+import { pickModelGroupCandidate, type ModelGroupCandidateFacts, type ModelGroupCandidateFactsOptions } from './pick.js';
 import { modelGroupRouteFor } from './routeFor.js';
 import type { ModelGroupSessionBinding } from './sessionBindings.js';
 import { isModelGroupRecoverySource } from './switchOffer.js';
@@ -39,6 +41,8 @@ export interface ModelGroupTurnCurrentRoute {
   effort?: string | null;
   fastMode?: boolean | 'ultrafast' | null;
   remoteHostId?: string | null;
+  /** 原生线程 ID；单有预热创建的 ID 不能证明这个来源已跑过。 */
+  sdkSessionId?: string | null;
   /** 上一轮结束时间(Unix ms)；首轮尚未跑完时为 null/undefined，不触发缓存过期重选。 */
   lastTurnEndedAt?: number | null;
   /** 当前已知上下文 token 数；用于尽量避免切到装不下的小窗口模型。 */
@@ -48,6 +52,8 @@ export interface ModelGroupTurnCurrentRoute {
 export interface ModelGroupTurnContext {
   hasImages?: boolean;
   autoResume?: boolean;
+  /** Restrict same-account remote sends to sources open for remote invocation. */
+  remoteInvocableOnly?: boolean;
   /** 如伙伴 profile 里配了 modelGroup，可作为会话无显式绑定时的托管来源。 */
   overrideSelection?: ModelGroupSelection | null;
 }
@@ -69,11 +75,14 @@ export interface ModelGroupTurnDecisionSwitch {
     providerId: string;
     model: string;
     agentDeviceId: string | null;
+    accountId?: string;
     effort?: string;
     fastMode?: true | 'ultrafast';
   };
   crossEngine: boolean;
   crossLocation: boolean;
+  /** 本机多账号拆平后在同供应商内切换到另一个账号槽位（需先绑定新账号再交接）。 */
+  crossAccount?: boolean;
   /** 目标窗口装不下已知上下文时标记，提示执行方优先走有界交接而非阻塞确认弹窗。 */
   requiresHandoffForWindow?: boolean;
 }
@@ -82,11 +91,13 @@ export type ModelGroupTurnDecision = ModelGroupTurnDecisionKeep | ModelGroupTurn
 
 export interface ModelGroupTurnRoutingDeps {
   readBinding(sessionId: string): Promise<ModelGroupSessionBinding | null> | ModelGroupSessionBinding | null;
+  /** 任务在这个供应商账号池里实际绑定的账号；与选路记下的账号不一致(改绑被拒)时以它为准。 */
+  readTaskAccount?(sessionId: string, providerId: string): string | undefined;
   config(): ModelGroupsConfig;
   candidateFacts(
     route: ModelGroupRoute,
     context?: ModelGroupResolveRequest['context'],
-    options?: { sshHostId?: string; cachedQuota?: boolean },
+    options?: ModelGroupCandidateFactsOptions,
   ): Promise<ModelGroupCandidateFacts[]>;
   now(): number;
 }
@@ -110,7 +121,7 @@ export async function evaluateModelGroupBeforeSend(
     return { action: 'keep', reason: 'excluded-source' };
   }
   const currentLocation = current.agentDeviceId || undefined;
-  const currentKey = modelGroupCandidateKey({
+  const currentBaseKey = modelGroupCandidateKey({
     agentKind: current.agentKind,
     providerId: current.providerId,
     model: current.model,
@@ -118,7 +129,20 @@ export async function evaluateModelGroupBeforeSend(
   });
 
   const storedBinding = await deps.readBinding(sessionId);
-  const bindingActive = !!storedBinding && storedBinding.pickedKey === currentKey;
+  const bindingActive = !!storedBinding && modelGroupCandidateBaseKey(storedBinding.pickedKey) === currentBaseKey;
+  const recordedAccountId = bindingActive ? modelGroupCandidateAccountId(storedBinding.pickedKey) : undefined;
+  const currentAccountId = recordedAccountId && !currentLocation
+    ? deps.readTaskAccount?.(sessionId, current.providerId) ?? recordedAccountId
+    : recordedAccountId;
+  const currentKey = bindingActive
+    ? modelGroupCandidateKey({
+      agentKind: current.agentKind,
+      providerId: current.providerId,
+      model: current.model,
+      agentDeviceId: currentLocation,
+      accountId: currentAccountId,
+    })
+    : currentBaseKey;
   const selection = bindingActive ? storedBinding.selection : (turn.overrideSelection ?? null);
   if (!selection) {
     return { action: 'keep', reason: 'unbound' };
@@ -140,6 +164,10 @@ export async function evaluateModelGroupBeforeSend(
       }
     : target.route;
 
+  // 新任务也有选路记录，预热还可能已分配 SDK ID；只有实际跑过的当前线程才能保留旧入口。
+  const hasRunNativeThread = !!current.sdkSessionId && Number.isFinite(current.lastTurnEndedAt)
+    && (current.lastTurnEndedAt ?? 0) > 0;
+  const continuingSourceKey = hasRunNativeThread ? currentKey : undefined;
   const facts = await deps.candidateFacts(
     route,
     {
@@ -147,7 +175,7 @@ export async function evaluateModelGroupBeforeSend(
       ...(current.effort ? { effort: current.effort } : {}),
       ...(current.fastMode ? { fastMode: current.fastMode } : {}),
     },
-    { ...(sshHostId ? { sshHostId } : {}), cachedQuota: true },
+    { ...(sshHostId ? { sshHostId } : {}), cachedQuota: true, continuingSourceKey, ...(turn.remoteInvocableOnly ? { remoteInvocableOnly: true } : {}) },
   );
 
   // 用全量候选先跑一次只读 trace，精确判定当前来源是否不可用或已满额。
@@ -233,7 +261,9 @@ export async function evaluateModelGroupBeforeSend(
   let picked: ReturnType<typeof pickModelGroupCandidate> | null = null;
   if (cause === 'preflight-unavailable') {
     const sameExhaustedSource = isLimitedInTrace(currentTrace)
-      ? (c: ModelGroupCandidate) => c.providerId === current.providerId && (c.agentDeviceId || undefined) === currentLocation
+      ? (c: ModelGroupCandidate) => c.providerId === current.providerId
+        && (c.agentDeviceId || undefined) === currentLocation
+        && (!currentAccountId || !c.accountId || c.accountId === currentAccountId)
       : () => false;
     const eligible = (c: ModelGroupCandidate) =>
       modelGroupCandidateKey(c) !== currentKey && !sameExhaustedSource(c);
@@ -299,6 +329,9 @@ export async function evaluateModelGroupBeforeSend(
   const toLabel = `${chosenTrace.modelName} · ${chosenTrace.sourceName}`;
   const crossEngine = !isSameEngine(chosen, current);
   const crossLocation = (chosen.agentDeviceId || undefined) !== currentLocation;
+  const crossAccount = !crossLocation && chosen.providerId === current.providerId
+    && (chosen.accountId ?? null) !== (currentAccountId ?? null)
+    && Boolean(chosen.accountId || currentAccountId);
   const requiresHandoffForWindow = !fitsContext(picked.index);
 
   return {
@@ -313,11 +346,13 @@ export async function evaluateModelGroupBeforeSend(
       providerId: chosen.providerId,
       model: chosen.model,
       agentDeviceId: chosen.agentDeviceId ?? null,
+      ...(chosen.accountId ? { accountId: chosen.accountId } : {}),
       ...(chosenFact?.effort ? { effort: chosenFact.effort } : {}),
       ...(chosenFact?.fastMode ? { fastMode: chosenFact.fastMode } : {}),
     },
     crossEngine,
     crossLocation,
+    ...(crossAccount ? { crossAccount: true } : {}),
     ...(requiresHandoffForWindow ? { requiresHandoffForWindow: true } : {}),
   };
 }

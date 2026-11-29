@@ -31,6 +31,12 @@ export {
   type AcpTransportClosed,
 } from './line-transport.js';
 export { AcpConnectionClosedError, AcpRequestTimeoutError, AcpRpcError } from './connection.js';
+export {
+  normalizeAcpToolCallForAutoReview,
+  resolveAcpMcpApprovalTarget,
+  type NormalizeAcpToolCallContext,
+  type ResolvedAcpMcpApprovalTarget,
+} from './auto-review.js';
 export { ACP_PERMISSION_MODES, buildAcpCapabilities, describeAcpModels } from './capabilities.js';
 export {
   AcpAccountError,
