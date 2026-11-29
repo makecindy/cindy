@@ -349,6 +349,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   let companionHome = true;
   let homeClock = 0;
   let companionProfileHoldGeneration = 0;
+  let officialTelegram;
   let homeBotDeviceId = 'host';
   let onChatActors = () => {};
   const chatRoutes = [];
@@ -376,6 +377,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
         },
       }),
       listAdoptable: async () => ({ bots: [{ channel: 'telegram', identity: '@fixture_bot' }] }),
+      officialStatus: () => officialTelegram,
     },
     sessionHandoff: isSelfDeviceId => createHostSessionHandoff({
       input: {
@@ -562,6 +564,31 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.deepEqual(await offline('123'), { ok: true, result: { ...connected, kind: 'offline' } });
     assert.equal(telegramOfflineCalls, 1);
   });
+  // Integration: Docked Desktop and Mobile peers both consume the Host's
+  // existing status channel. Old hosts omit the new field; native bind material
+  // must never appear even if an internal source has additional fields.
+  await t.test('same-account peers get the official status projection without authorization material', async t => {
+    t.after(() => { officialTelegram = undefined; });
+    const official = { enabled: true, status: 'connected', bindingState: 'confirmed', available: true };
+    officialTelegram = { ...official, link: 'synthetic-binding-link-canary',
+      bindingId: 'synthetic-private-binding-id' };
+    for (const controller of [clients[0], clients[2]]) {
+      const result = await controller.invoke('host', { channel: DL_TELEGRAM_STATUS_CHANNEL, args: [] });
+      assert.equal(result.ok, true);
+      assert.deepEqual(result.result.official, official);
+      assert.ok(!JSON.stringify(result).includes('synthetic-binding-link-canary'));
+      const caps = await controller.invoke('host', { channel: REMOTE_RESOURCE_INVOKE_CHANNEL, args: [{
+        client: { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: [], locale: 'zh-CN' },
+        collectionId: 'teammates', actionId: BOT_SETTINGS_ACTION_ID,
+        input: { v: BOT_SETTINGS_PROTOCOL_VERSION, op: 'caps' },
+      }] });
+      assert.equal(caps.ok, true);
+      assert.deepEqual(caps.result.result.value.officialTelegram, {
+        ...official, managementLabel: 'Cindy 官方 · 跟随本机启停',
+      });
+      assert.ok(!JSON.stringify(caps).includes('synthetic-private-binding-id'));
+    }
+  });
   await t.test('ordinary Host denies the CIS-only IM settings route', async () => {
     const reply = await clients[2].invoke('host', {
       channel: CLOUD_IM_SETTINGS_CHANNEL, args: [{ call: 'maker:hook-control:get', args: [] }],
@@ -582,6 +609,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     const caps = await ask('caps');
     assert.equal(caps.ok, true, JSON.stringify(caps));
     assert.deepEqual(caps.result.result.value.ops, ['caps', 'channels.im.listAdoptable']);
+    assert.equal(Object.hasOwn(caps.result.result.value, 'officialTelegram'), false);
     assert.deepEqual((await ask('channels.im.listAdoptable')).result.result, {
       ok: true, value: { bots: [{ channel: 'telegram', identity: '@fixture_bot' }] },
     });

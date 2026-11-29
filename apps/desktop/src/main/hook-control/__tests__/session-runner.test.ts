@@ -208,11 +208,15 @@ vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({
 }));
 vi.mock('../../localDb/ipc/messages.js', () => ({
   createMessage: h.createMessage,
+}));
+vi.mock('../../localDb/agentHandoffHistory.js', () => ({
   listMessagesForAgentHandoff: h.listMessagesForAgentHandoff,
 }));
-vi.mock('../../localDb/ipc/sessions.js', () => ({
+vi.mock('../../localDb/sessionDispatchSnapshot.js', () => ({
   getSessionRowSnapshot: vi.fn(async () => null),
   getSessionRowSnapshotStrict: vi.fn(async () => null),
+}));
+vi.mock('../../localDb/ipc/sessions.js', () => ({
   setSessionProviderIdInDb: h.setSessionProviderIdInDb,
   setSessionSourceInDb: h.setSessionSourceInDb,
   setWorktreePathInDb: vi.fn(async () => undefined),
@@ -456,7 +460,9 @@ vi.mock('../../im/shared/sessionProviderLabel.js', () => ({
   resolveSessionErrorContext: vi.fn(async () => ({ providerLabel: 'OpenAI', modelLabel: 'GPT-6 Astra', taskLabel: '测试任务（sess-new）' })),
 }));
 
-import { createMakerHookSessionRunner as createSessionRunner, extractToolResultMediaUrls, resolveSharedImProjectConfig } from '../session-runner.js';
+import { createDesktopHookSessionRunner as createSessionRunner, resolveSharedImProjectConfig } from '../session-runner.desktop.js';
+import { extractToolResultMediaUrls } from '../session-runner.js';
+import { resolveLenientSessionRoute } from '../../maker-host/model-route-guard-live.js';
 import { MAIN_OWNED_SEND_CONTEXT, Session, type AgentSessionHandle, type Capabilities } from '@cindy/maker-core';
 import { observeHookTurn } from '../turnObserver.js';
 import { buildHookPromptNote, SLACK_HOOK_PROMPT_NOTE } from '../outbound.js';
@@ -467,7 +473,26 @@ import { clearAllSessionRuntimeAxes, setSessionEffort, setSessionFastMode } from
 import { registerModelGroupStartBridge } from '../../model-groups/startBridge.js';
 import { bindImRuntimeFixture } from '../../im/__tests__/bindImRuntimeFixture.js';
 
-bindImRuntimeFixture({ readDefaults: h.readImDefaultSettings });
+bindImRuntimeFixture({
+  maker: () => fakeMaker as never,
+  createSession: opts => fakeMaker.createSession(opts) as never,
+  readDefaults: h.readImDefaultSettings,
+  listProviders: h.listProviders as never,
+  pendingHandoff: { peek: h.peekPendingHandoff, consume: h.consumePendingHandoff },
+  resolveImageUrl: url => (url.startsWith('cindy-media://') ? cindyMock.resolveSafe(url) : resolveXdtImage(url)).absPath,
+  resolveLenientSessionRoute: (...args) => resolveLenientSessionRoute(...args),
+  sessionControl: {
+    acquirePendingAgentSwitchForDirectSend: h.acquirePendingAgentSwitchForDirectSend,
+    acquirePendingAgentSwitchForImSend: h.acquirePendingAgentSwitch as never,
+    beginTurnChangeSetAtDispatch: h.beginTurnChangeSetAtDispatch as never,
+    canSwitchTaskAccount: h.canSwitchTaskAccount,
+    prepareUnhealthySessionForSend: h.prepareUnhealthy as never,
+    wireSessionToIpcExternal: vi.fn(),
+    noteSilentStopUserSend: vi.fn(),
+    onSilentStopSettled: vi.fn(() => () => {}),
+    isSessionInTurn: () => false,
+  },
+});
 
 const log = { info: vi.fn(), warn: vi.fn() };
 
@@ -637,7 +662,7 @@ describe('hook task model selection on next send', () => {
   // Hook runner must refresh both startup and bridge routing, not just clear the old native id.
   // The earlier input only checked unchanged-provider recovery; minimal failure is old-id -> OpenAI.
   it.each([false, true])('refreshes the migrated provider and drops the stale native id after pre-send account recovery (temporary settings: %s)', async temporary => {
-    const { getSessionRowSnapshot, getSessionRowSnapshotStrict } = await import('../../localDb/ipc/sessions.js');
+    const { getSessionRowSnapshot, getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
     vi.mocked(getSessionRowSnapshot).mockResolvedValueOnce({ providerId: 'openai-old', agentDeviceId: null } as never);
     vi.mocked(getSessionRowSnapshotStrict).mockResolvedValueOnce({ status: 'active', providerId: 'openai' } as never);
     if (temporary) acceptSessionRuntimeMutation({ sessionId: 'sess-new', source: 'agent', deferred: false,
@@ -1057,7 +1082,7 @@ describe('hook session 精确接管边界', () => {
   });
 
   it('inspect 的数据库读取失败向上抛出, 不伪装成不存在', async () => {
-    const { getSessionRowSnapshotStrict } = await import('../../localDb/ipc/sessions.js');
+    const { getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
     vi.mocked(getSessionRowSnapshotStrict).mockRejectedValueOnce(new Error('database unavailable'));
     const runner = createMakerHookSessionRunner({ log });
 
@@ -1076,7 +1101,7 @@ describe('hook session 精确接管边界', () => {
     { status: 'archived', workDir: path.join(process.cwd(), 'package.json'), canResume: false },
     { status: 'deleted', workDir: process.cwd(), canResume: false },
   ])('归档绑定能否续聊取决于任务状态和目录 ($status, $canResume)', async ({ status, workDir, canResume }) => {
-    const { getSessionRowSnapshotStrict } = await import('../../localDb/ipc/sessions.js');
+    const { getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
     vi.mocked(getSessionRowSnapshotStrict).mockResolvedValueOnce({
       status, workingDir: workDir, title: null, userSendAt: null, workspaceKind: 'project', providerId: null,
     });
@@ -1089,7 +1114,7 @@ describe('hook session 精确接管边界', () => {
   // PR #12405: a shared project can contain a private teammate task. Ordinary hook
   // routing must distinguish it even when active; archived/remote cases don't cover this (unit).
   it('identifies teammate-owned tasks during hook target inspection', async () => {
-    const { getSessionRowSnapshotStrict } = await import('../../localDb/ipc/sessions.js');
+    const { getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
     vi.mocked(getSessionRowSnapshotStrict).mockResolvedValueOnce({
       status: 'active', source: 'bot', workingDir: '/repo', title: null, userSendAt: 1,
       workspaceKind: 'project', providerId: null,
@@ -1099,7 +1124,7 @@ describe('hook session 精确接管边界', () => {
   });
 
   it('拒绝接管 SSH 远程会话和内部 worker 会话', async () => {
-    const { getSessionRowSnapshot } = await import('../../localDb/ipc/sessions.js');
+    const { getSessionRowSnapshot } = await import('../../localDb/sessionDispatchSnapshot.js');
     vi.mocked(getSessionRowSnapshot)
       .mockResolvedValueOnce({
         status: 'active',
@@ -1815,7 +1840,7 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
 
   it('被 /clear 清除过的旧任务不恢复已丢弃的上下文', async () => {
     h.listMessagesForAgentHandoff.mockResolvedValueOnce([]);
-    const { getSessionRowSnapshotStrict } = await import('../../localDb/ipc/sessions.js');
+    const { getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
     vi.mocked(getSessionRowSnapshotStrict).mockResolvedValueOnce({
       status: 'active',
     } as never);
@@ -3272,7 +3297,7 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
       h.prepareUnhealthy
         .mockResolvedValueOnce(false)
         .mockResolvedValueOnce(true);
-      const sessionsMod = await import('../../localDb/ipc/sessions.js');
+      const sessionsMod = await import('../../localDb/sessionDispatchSnapshot.js');
       vi.mocked(sessionsMod.getSessionRowSnapshotStrict).mockResolvedValueOnce({
         id: 'sess-new',
         status: 'active',
@@ -3355,7 +3380,7 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
           retry?.onHandoff('FULL-HANDOFF', 'HANDOFF-CONTEXT');
           return true;
         });
-      const sessionsMod = await import('../../localDb/ipc/sessions.js');
+      const sessionsMod = await import('../../localDb/sessionDispatchSnapshot.js');
       vi.mocked(sessionsMod.getSessionRowSnapshotStrict).mockResolvedValueOnce({
         id: 'sess-new',
         status: 'active',
@@ -4516,7 +4541,7 @@ describe('providerId(来源/供应商)贯通 —— issue #854 回归', () => {
   });
 
   it('复用/接管: sessions.provider_id 权威 -> 传 createSession + hydrate(不显式 set、不重复落库)', async () => {
-    const { getSessionRowSnapshot } = await import('../../localDb/ipc/sessions.js');
+    const { getSessionRowSnapshot } = await import('../../localDb/sessionDispatchSnapshot.js');
     vi.mocked(getSessionRowSnapshot).mockResolvedValueOnce({
       status: 'active',
       title: null,
@@ -4543,7 +4568,7 @@ describe('providerId(来源/供应商)贯通 —— issue #854 回归', () => {
   });
 
   it('复用/接管: 旧会话 provider_id=NULL 时不传 providerId、hydrate(null)、不落库(no-break)', async () => {
-    const { getSessionRowSnapshot } = await import('../../localDb/ipc/sessions.js');
+    const { getSessionRowSnapshot } = await import('../../localDb/sessionDispatchSnapshot.js');
     vi.mocked(getSessionRowSnapshot).mockResolvedValueOnce({
       status: 'active',
       title: null,
@@ -5310,7 +5335,7 @@ describe('official hook plugin engine (acp) sessions', () => {
       permissionMode: 'bypassPermissions',
       agentDeviceId: 'mini',
     });
-    const { getSessionRowSnapshot } = await import('../../localDb/ipc/sessions.js');
+    const { getSessionRowSnapshot } = await import('../../localDb/sessionDispatchSnapshot.js');
     vi.mocked(getSessionRowSnapshot).mockResolvedValueOnce({
       providerId: pluginProvider,
       agentDeviceId: 'mini',

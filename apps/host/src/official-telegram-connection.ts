@@ -2,35 +2,38 @@ import path from 'node:path';
 import {
   createHookControlManager, type HookControlManagerDeps,
 } from '../../desktop/src/main/hook-control/manager.js';
-import { createSlackHookStore } from '../../desktop/src/main/hook-control/store.js';
+import { createSlackHookStore, type SlackHookStore } from '../../desktop/src/main/hook-control/store.js';
+import { fetchOfficialGroupImage } from '../../desktop/src/main/hook-control/groupImageBridge.js';
+import { projectOfficialTelegramStatus } from '../../desktop/src/main/hook-control/officialTelegramStatus.js';
+import { retiredAliasPairs } from '../../desktop/src/main/hook-control/projectWorkspaces.js';
+import { projectSharedOntoChannel, settleSharedProjectPrefs } from '../../desktop/src/main/hook-control/sharedProjectPrefs.js';
 import { createHookTransport, type HookIdentityRejection } from '../../desktop/src/main/hook-control/transport.js';
+import { createWorkspacePrefsMirror } from '../../desktop/src/main/hook-control/workspacePrefsMirror.js';
+import {
+  applyIncomingServerWorkspacePrefs, clearWorkspacePrefsFor, isSharedPrefsAdopted, listWorkspacePrefs,
+  markWorkspacePrefsMigrated, moveWorkspacePrefsToRenamed,
+} from '../../desktop/src/main/hook-control/workspacePrefsStore.js';
+import {
+  clearWorkspaceProviderSourcesFor, moveWorkspaceProviderSourcesToRenamed,
+} from '../../desktop/src/main/hook-control/workspaceProviderSourceStore.js';
 import { createLogger } from '../../desktop/src/main/logger.js';
 import type { TelegramHookView } from '../../desktop/src/shared/hookControlIpc.js';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
-import { createHostWebSocketAgent } from './outbound.mjs';
+import { createHostWebSocketAgent, hostOutbound } from './outbound.mjs';
 
 interface OfficialTelegramConnectionPorts extends Pick<HookControlManagerDeps,
-  'agents' | 'deviceInfo' | 'dispatcher' | 'getAuthToken' | 'getTelegramUrl' |
-  'listAgentModels' | 'listRecentSessions' | 'refreshAuthToken'> {
+  'agents' | 'deviceInfo' | 'getAuthToken' | 'getTelegramUrl' |
+  'listAgentModels' | 'refreshAuthToken'> {
   ownerRoot: string;
   accountFingerprint: string;
   isCurrent(): boolean;
   assertWritable(): void;
+  assemble?(store: SlackHookStore): Pick<HookControlManagerDeps, 'dispatcher' | 'listRecentSessions' | 'syncProjectWorkspaces'>;
 }
 
 const telegram = 'telegram' as const;
 const unavailable = () => '';
 const CONTROL_DEADLINE_MS = 30_000;
-
-/** Keep provider error text, binding links, and Telegram identities out of status. */
-function projectStatus(view: TelegramHookView) {
-  return {
-    enabled: view.enabled,
-    status: view.status,
-    bindingState: view.binding?.state ?? 'none',
-    available: view.available,
-  };
-}
 
 export function createHostOfficialTelegramConnection(ports: OfficialTelegramConnectionPorts) {
   const logger = createLogger('host:official-telegram');
@@ -53,12 +56,14 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
   let identityRejection: HookIdentityRejection | null = null;
   let bindingCommandRunning = false;
   let attempt: { started: boolean; id: string | null; replacement: boolean } | null = null;
+  let prefsGeneration = 0;
   const observers = new Set<() => void>();
   const notifyObservers = () => {
     for (const notify of observers) notify();
   };
   const manager = createHookControlManager({
     ...ports,
+    ...ports.assemble?.(store),
     store,
     log,
     getXUrl: unavailable,
@@ -73,6 +78,19 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
         logger.warn('Official Telegram device identity rejected', failure);
       },
     }, { resolveOutboundAgent: createHostWebSocketAgent }),
+    onHookReadyForPrefsMirror(provider) {
+      if (provider === telegram) queueMicrotask(() => { void mirrorPrefs(telegram); });
+    },
+    notifyProviderPrefs(view) {
+      if (view.provider !== telegram || !view.bound || !liveBindingKey()) return;
+      try {
+        const before = listWorkspacePrefs(telegram);
+        applyIncomingServerWorkspacePrefs(telegram, view.prefs);
+        prefsGeneration += 1;
+        markWorkspacePrefsMigrated(telegram);
+        settlePrefs({ before, server: view.prefs });
+      } catch { log.warn(); }
+    },
     notifyStatus({ telegram: view }) {
       const current = attempt;
       // The shared manager creates an optimistic pending row with no attempt
@@ -102,6 +120,42 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
     },
   });
   const snapshot = () => manager.snapshot().telegram;
+
+  function liveBindingKey(): string | null {
+    if (!listening || !ports.isCurrent() || !manager.providerBindingIsCurrent(telegram)) return null;
+    try { ports.assertWritable(); } catch { return null; }
+    const binding = snapshot().binding;
+    return binding?.state === 'confirmed' && binding.bindingId ? binding.bindingId : null;
+  }
+
+  function reconcileProjectNames(releasedNames: readonly string[]): boolean {
+    const config = store.get();
+    const renames = retiredAliasPairs(config.workspaces, config.retiredWorkspaces ?? {});
+    clearWorkspaceProviderSourcesFor(releasedNames);
+    const cleared = clearWorkspacePrefsFor(releasedNames);
+    moveWorkspaceProviderSourcesToRenamed(renames);
+    const moved = moveWorkspacePrefsToRenamed(renames);
+    return cleared.includes(telegram) || moved.includes(telegram);
+  }
+
+  function settlePrefs(snapshot: Parameters<typeof settleSharedProjectPrefs>[1]): void {
+    try {
+      const renamed = reconcileProjectNames([]);
+      settleSharedProjectPrefs(telegram, snapshot);
+      const projected = isSharedPrefsAdopted(telegram) && projectSharedOntoChannel(telegram, [null]);
+      if (renamed || projected) void mirrorPrefs(telegram);
+    } catch { log.warn(); }
+  }
+
+  const mirrorPrefs = createWorkspacePrefsMirror({
+    getLiveBindingKey: liveBindingKey,
+    isMirrorTargetCurrent: (_channel, teamId) => teamId === null,
+    getRemoteSnapshotGeneration: () => prefsGeneration,
+    getRemotePrefs: () => manager.getProviderWorkspacePrefs(telegram),
+    setRemotePrefs: (_channel, workspace, patch) => manager.setProviderWorkspacePrefs(telegram, workspace, patch),
+    onLocalPrefsChanged: (_channel, snapshot) => settlePrefs(snapshot),
+    onError: () => log.warn(),
+  });
 
   async function waitForBinding(signal: AbortSignal, ready: (view: TelegramHookView) => boolean) {
     return new Promise<TelegramHookView>((resolve, reject) => {
@@ -204,7 +258,7 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
         case 'official-list': {
           const view = snapshot();
           return {
-            ...projectStatus(view),
+            ...projectOfficialTelegramStatus(view),
             bindingId: view.binding?.state === 'confirmed' ? view.binding.bindingId : null,
             ...(identityRejection && { rejection: identityRejection }),
           };
@@ -213,34 +267,80 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
           return connect();
         case 'official-cancel':
           return { cancelled: cancelBinding() };
+        case 'official-offline':
+          manager.setProviderEnabled(telegram, false);
+          return projectOfficialTelegramStatus(snapshot());
+        case 'official-online': {
+          if (snapshot().binding?.state !== 'confirmed') {
+            throwIpcError('PRECONDITION_FAILED', 'Connect and authenticate official Telegram first');
+          }
+          if (!snapshot().enabled) {
+            store.setProviderEnabled(telegram, true);
+            manager.sync();
+          }
+          return projectOfficialTelegramStatus(snapshot());
+        }
         case 'official-remove': {
-          if (typeof bindingId !== 'string' || !bindingId || !manager.providerBindingIsCurrent(telegram) ||
+          if (typeof bindingId !== 'string' || !bindingId || bindingId.length > 128 || !manager.providerBindingIsCurrent(telegram) ||
               !manager.providerBindRevoke(telegram, bindingId)) {
             throwIpcError('PRECONDITION_FAILED', 'Official Telegram binding changed or is unavailable');
           }
           const view = await waitForBinding(AbortSignal.timeout(CONTROL_DEADLINE_MS),
             next => next.binding?.state !== 'confirmed' || next.binding.bindingId !== bindingId);
-          return projectStatus(view);
+          return projectOfficialTelegramStatus(view);
         }
         default:
           throwIpcError('INVALID_PARAMS', 'Unknown official Telegram operation');
       }
     },
-    status: () => projectStatus(snapshot()),
+    status: () => projectOfficialTelegramStatus(snapshot()),
+    projectsChanged({ mappingChanged, releasedNames }: { mappingChanged: boolean; releasedNames: readonly string[] }) {
+      assertCurrent();
+      try {
+        if (reconcileProjectNames(releasedNames) && liveBindingKey()) void mirrorPrefs(telegram);
+      } catch { log.warn(); }
+      if (mappingChanged) manager.refreshHello();
+    },
+    async readGroupImage(lane: { provider: string }, downloadToken: string) {
+      assertCurrent();
+      const binding = snapshot().binding;
+      if (!manager.providerBindingIsCurrent(telegram) || binding?.state !== 'confirmed' ||
+          lane.provider !== `telegram:${binding.principalId}`) return null;
+      const isSameBinding = () => {
+        const current = snapshot().binding;
+        return manager.providerBindingIsCurrent(telegram) && current?.state === 'confirmed' &&
+          current.bindingId === binding.bindingId && current.principalId === binding.principalId;
+      };
+      const token = await ports.getAuthToken();
+      assertCurrent();
+      if (!token || !isSameBinding()) return null;
+      const bytes = await fetchOfficialGroupImage(ports.getTelegramUrl(), token, downloadToken,
+        (url, init) => hostOutbound.outboundFetch(String(url), init));
+      assertCurrent();
+      return isSameBinding() ? bytes : null;
+    },
     start() {
       if (listening || !ports.isCurrent()) return;
       try { ports.assertWritable(); } catch { return; }
       listening = true;
-      manager.activateAccount();
+      try {
+        manager.activateAccount();
+      } catch {
+        listening = false;
+        log.warn();
+        void manager.deactivateAccount().catch(() => log.warn());
+      }
     },
     async pause() {
       listening = false;
+      mirrorPrefs.invalidateOwnerBoundary();
       attempt = null;
       notifyObservers();
       await manager.deactivateAccount();
     },
     close() {
       listening = false;
+      mirrorPrefs.invalidateOwnerBoundary();
       attempt = null;
       notifyObservers();
       manager.dispose();

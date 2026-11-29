@@ -1044,6 +1044,14 @@ function hostImportGraph(): Promise<string[]> {
   })();
 }
 
+// The official runner is shared. Resolving its desktop assembler would pull
+// Electron UI and credential services into the Linux Host import graph.
+it('loads official hook logic without its desktop assembly', async () => {
+  const graph = await hostImportGraph();
+  expect(graph).toContain('apps/desktop/src/main/hook-control/session-runner.ts');
+  expect(graph.filter(file => /\/hook-control\/.*\.desktop\.ts$/.test(file))).toEqual([]);
+}, 60_000);
+
 /**
  * Rule: a shared module may keep a port in a module variable that the desktop fills once at startup
  * (setX(impl)). Unlike a factory port it fails nothing when unbound: the module falls back to null, a

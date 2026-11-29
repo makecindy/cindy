@@ -8,6 +8,14 @@ import { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { eq } from 'drizzle-orm';
+import { WebSocketServer } from 'ws';
+import {
+  HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS, HOOK_FEATURE_PROVIDER_TELEGRAM,
+  HOOK_FEATURE_SESSION_PICKER, makeProviderBindState, makeProviderBindUpdate, makeProviderPrefsState,
+  makeTaskDispatch, makeWelcome, parseHookMessage, serializeHookMessage,
+} from '../../../packages/slack-hook-protocol/src/index.ts';
+import { OwnerSessionStorage } from '../../desktop/src/main/localDb/sessionStorageAdapter.ts';
+import { ownerScopedPath } from '../../desktop/src/main/dataOwnerPath.ts';
 import { configureHostOwner } from './agent/claude-auth.mjs';
 import { createInputQueue } from './agent/input-queue.mjs';
 import { createInteractionBroker } from './agent/interactions.mjs';
@@ -17,14 +25,14 @@ import { publishHostEndpoint } from './control.mjs';
 import { createHostServer } from './server.mjs';
 import { createHostMessageStore } from './message-store.ts';
 import { hostRuntimeLayout } from './runtime-layout.mjs';
-import { createHostTelegramRuntime } from './telegram-runtime.ts';
+import { initializeHostTelegramRuntime } from './telegram-runtime.ts';
 import { runTelegramCommand } from './telegram-cli.mjs';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { openOwnerDatabase } from '../../desktop/src/main/localDb/startupCore.ts';
 import { setSessionOpeningModelAdmission } from '../../desktop/src/main/localDb/sessionOpening.ts';
 import { drainSessionActiveTurnWrites, markSessionTurnEnded, markSessionTurnStartedDurable } from '../../desktop/src/main/localDb/sessionActiveTurn.ts';
-import { sessions } from '../../desktop/src/main/localDb/schema.ts';
+import { messages, sessions } from '../../desktop/src/main/localDb/schema.ts';
 import { initLogger } from '../../desktop/src/main/logger.ts';
 import { configureAppDataDir } from '../../desktop/src/main/userDataPath.ts';
 
@@ -57,6 +65,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
   initLogger({ logDir, level: 'debug', isPackaged: true, version: 'telegram-fixture' });
   configureAppDataDir(path.join(profile, 'application-data'));
   const ownerId = 'telegram-fixture-owner';
+  const ownerRoot = ownerScopedPath(profile, ownerId);
   configureHostOwner({ userDataDir: profile, ownerId });
   const layout = hostRuntimeLayout();
   const opened = await openOwnerDatabase({ userDataDir: profile, ownerId, isPackaged: false,
@@ -68,6 +77,70 @@ test('local Telegram management validates, receives, resumes and removes the enc
   const key = Buffer.alloc(16, 23);
   const canary = '123456:cindy_synthetic_telegram_canary';
   const rejected = '123456:cindy_synthetic_rejected_canary';
+  const hookCanary = 'synthetic_official_telegram_test_link'.padEnd(43, '_');
+  const hookLink = 'https://t.me/cindy_fixture_bot?start=' + hookCanary;
+  const hookUnbound = {
+    provider: 'telegram', replyTo: null, state: 'none', attemptId: null, bindingId: null,
+    principalId: null, principalName: null, scopeId: null, scopeName: null,
+    connectUrl: null, expiresAt: null, reason: null, remediationUrl: null, actions: [],
+  };
+  const hookConfirmed = {
+    ...hookUnbound, state: 'confirmed', bindingId: 'test-hook-binding', principalId: '845',
+    scopeId: 'fixture-app', scopeName: 'cindy_fixture_bot', actions: ['revoke'],
+  };
+  const hookRelay = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  const hookFrames = [];
+  let hookSocket;
+  let hookBinding = hookUnbound;
+  let hookPrefs = [{ workspace: 'chat', model: 'claude-opus-4-8', effort: 'high',
+    agentKind: 'claude-code', permissionMode: 'ask' }];
+  const prefsFrame = (replyTo = null) => makeProviderPrefsState({
+    provider: 'telegram', bindingId: hookConfirmed.bindingId, scopeId: null,
+    bound: true, replyTo, prefs: hookPrefs,
+  });
+  const sendHook = frame => {
+    const encoded = serializeHookMessage(frame);
+    assert.equal(parseHookMessage(encoded).ok, true, `Invalid synthetic ${frame.type} fixture`);
+    hookSocket.send(encoded);
+  };
+  hookRelay.on('connection', (socket, request) => {
+    hookSocket = socket;
+    assert.equal(request.headers.authorization, 'Bearer synthetic-hook-account');
+    socket.on('message', raw => {
+      const decoded = parseHookMessage(raw.toString());
+      assert.equal(decoded.ok, true);
+      const frame = decoded.message;
+      hookFrames.push(frame);
+      if (frame.type === 'hello') {
+        assert.equal(frame.payload.deviceId, 'fixture-host');
+        sendHook(makeWelcome({ serverName: 'Fixture server', features: [
+          HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS,
+          HOOK_FEATURE_PROVIDER_TELEGRAM, HOOK_FEATURE_SESSION_PICKER,
+        ] }));
+        sendHook(makeProviderBindState(hookBinding));
+      }
+      if (frame.type === 'provider.bind.start') {
+        sendHook(makeProviderBindUpdate({
+          ...hookUnbound, replyTo: frame.payload.requestId, state: 'pending',
+          attemptId: 'hook-test-attempt', connectUrl: hookLink,
+          scopeId: 'fixture-app', scopeName: 'cindy_fixture_bot',
+          expiresAt: Date.now() + 60_000, actions: ['open_connect_url', 'cancel'],
+        }));
+      }
+      if (frame.type === 'provider.bind.revoke') {
+        assert.equal(frame.payload.bindingId, hookConfirmed.bindingId);
+        hookBinding = hookUnbound;
+        sendHook(makeProviderBindUpdate({
+          ...hookConfirmed, replyTo: frame.payload.requestId, state: 'revoked', reason: 'user-revoked', actions: [],
+        }));
+      }
+      if (frame.type === 'provider.prefs.get') {
+        assert.equal(frame.payload.bindingId, hookConfirmed.bindingId);
+        sendHook(prefsFrame(frame.payload.requestId));
+      }
+    });
+  });
+  await once(hookRelay, 'listening');
   const owner = { id: 845, is_bot: false, first_name: 'Fixture' };
   const methods = [];
   const incoming = [];
@@ -130,15 +203,19 @@ test('local Telegram management validates, receives, resumes and removes the enc
     removeEndpoint();
     await stop(server);
     await stop(fake);
+    for (const socket of hookRelay.clients) socket.terminate();
+    await new Promise(resolve => hookRelay.close(resolve));
     clearCurrentDbClient(client);
     await client.dispose();
     await fs.rm(profile, { recursive: true, force: true });
   });
 
-  const boot = async () => {
+  const initializationWarnings = [];
+  const boot = async (initializationError) => {
     const credentials = await createCredentialStore({ userDataDir: profile, platform: 'linux', keyPromise: Promise.resolve(key) });
     const maker = createFakeMaker();
     maker.on = () => () => {};
+    maker.listAvailableAgents = () => ['claude-code'];
     maker.getCapabilities = () => ({ permissionModes: [{ id: 'auto' }] });
     maker.getAgentAuthState = async () => ({ authenticated: true });
     maker.recyclePiRuntimeIfResourcesDrifted = async () => false;
@@ -148,6 +225,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
       session.setInteractionListener = () => {};
       session.getStatus = () => 'active';
       session.hasStartedClosing = () => false;
+      session.onStatusChange = () => () => {};
       const send = session.send;
       session.send = async (message, options) => {
         const failure = sendFailure;
@@ -189,10 +267,11 @@ test('local Telegram management validates, receives, resumes and removes the enc
         await drainSessionActiveTurnWrites(id);
       },
     });
-    telegram = await createHostTelegramRuntime({
-      profileDir: profile, ownerId, owner: dbScope, ownerRoot: path.dirname(opened.dbPath), credentials,
+    telegram = await initializeHostTelegramRuntime({
+      profileDir: profile, ownerId, owner: dbScope, ownerRoot, credentials,
       isCurrent: () => runtimeCurrent && getCurrentDbClientSnapshot() === dbScope,
-      assertWritable() {}, maker, input: queue, interactions,
+      assertWritable() { if (initializationError) throw initializationError; },
+      maker, input: queue, interactions,
       selection: {
         imSessionControl: {
           registerSwitchedSessionVendorOptionsResolver: () => () => {},
@@ -214,21 +293,39 @@ test('local Telegram management validates, receives, resumes and removes the enc
       readGatewayKey: () => 'synthetic-gateway-key',
       pendingHandoff: { peek: () => undefined, consume() {} }, createMessage,
       publish: hub.publish, sessionCreated() {},
+      official: {
+        isCurrent: () => runtimeCurrent && getCurrentDbClientSnapshot() === dbScope,
+        deviceInfo: () => ({ deviceId: 'fixture-host', deviceName: 'Fixture Host' }),
+        getAuthToken: async () => 'synthetic-hook-account',
+        refreshAuthToken: async () => false,
+        getTelegramUrl: () => `ws://127.0.0.1:${hookRelay.address().port}`,
+        createDraft: draft => new OwnerSessionStorage({ db: () => client }).create(draft),
+        async touchUserSendInDb() {},
+        async restoreArchivedSession() {},
+        readHiddenProjects: () => [],
+      },
       fetch: (input, init) => fetch(fakeUrl + new URL(input).pathname, init),
-    });
-    telegram.start();
+    }, { warn: (message, fields) => initializationWarnings.push({ message, fields }) });
+    telegram?.start();
   };
   const cli = (args, token) => runTelegramCommand(profile, args, Readable.from(token ? [token + '\n'] : []));
-  const hasNoCanary = value => ![canary, rejected].some(secret => {
+  const hasNoCanary = value => ![canary, rejected, hookCanary].some(secret => {
     const serialized = JSON.stringify(value);
     return serialized.includes(secret) || serialized.includes(encodeURIComponent(secret));
   });
   const readTestLog = async () => {
     const files = (await fs.readdir(logDir)).filter(name => name.startsWith('main-') && name.endsWith('.log'));
     const lines = (await Promise.all(files.map(name => fs.readFile(path.join(logDir, name), 'utf8')))).join('\n');
-    return lines.replaceAll(canary, '[redacted]').replaceAll(rejected, '[redacted]').slice(-5000);
+    return lines.replaceAll(canary, '[redacted]').replaceAll(rejected, '[redacted]').replaceAll(hookCanary, '[redacted]').slice(-5000);
   };
 
+  await boot(new TypeError(rejected));
+  assert.equal(telegram, null);
+  assert.deepEqual(initializationWarnings, [
+    { message: 'Telegram runtime initialization failed', fields: { type: 'TypeError' } },
+  ]);
+  assert.equal((await fetch(addr + '/health')).status, 200);
+  await shutdownRuntime();
   await boot();
   const auth = { authorization: 'Bearer synthetic-local-bearer' };
   for (const [headers, expected] of [
@@ -245,6 +342,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
   }
   assert.equal(methods.length, 0);
   assert.equal((await cli(['list'])).status.kind, 'idle');
+
   const invalid = await cli(['connect', String(owner.id)], rejected);
   assert.equal(invalid.saveErrorStatus.code, 'invalid-token');
   assert.ok(hasNoCanary(invalid), 'Rejected status carried a credential');
@@ -312,4 +410,71 @@ test('local Telegram management validates, receives, resumes and removes the enc
     if (!filename.endsWith('.log') && !filename.endsWith('.ndjson')) continue;
     assert.ok(hasNoCanary(await fs.readFile(path.join(logDir, filename), 'utf8')), 'Log includes a Telegram credential');
   }
+  await shutdownRuntime();
+  await boot();
+
+  // Production CLI + owner-local HTTP + genuine WebSocket + the shared runner.
+  // Desktop loopback cases cannot exercise Host engine and owner-storage ports.
+  await t.test('official Telegram dispatches a Host turn and revokes only the test binding', async () => {
+    await assert.rejects(runTelegramCommand(profile, ['official', 'connect'], Readable.from([]), { isTTY: false }),
+      /interactive terminal/);
+    assert.equal(hookFrames.length, 0);
+    let terminal = '';
+    const officialCli = (...args) => runTelegramCommand(profile, ['official', ...args], Readable.from([]), {
+      isTTY: true, write(line) { terminal += line; },
+    });
+    await officialCli('connect');
+    assert.ok(terminal === hookLink + '\n', 'owner terminal must receive the single validated link');
+    assert.ok(hasNoCanary(await officialCli('list')));
+    hookBinding = hookConfirmed;
+    sendHook(makeProviderBindUpdate(hookConfirmed));
+    await until(async () => (await officialCli('list')).bindingId === hookConfirmed.bindingId);
+    const prefsPath = path.join(ownerRoot, 'hook-workspace-prefs.json');
+    const sharedEffort = async () => {
+      const prefs = await fs.readFile(prefsPath, 'utf8').catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+        return '{"entries":[]}';
+      });
+      return JSON.parse(prefs).entries.find(row => row.channel === 'shared' && row.workspace === 'chat')?.effort;
+    };
+    await until(async () => await sharedEffort() === 'high', readTestLog);
+    hookPrefs = hookPrefs.map(row => ({ ...row, effort: 'xhigh' }));
+    sendHook(prefsFrame());
+    await until(async () => await sharedEffort() === 'xhigh', readTestLog);
+    sendHook(makeTaskDispatch({
+      requestId: 'official-hook-turn', externalKey: 'telegram:dm:fixture-app:845:g1',
+      workspace: 'chat', prompt: 'hello from the official hook',
+      options: { agentKind: 'claude-code', model: 'claude-opus-4-8', permissionMode: 'ask' },
+      source: { im: 'telegram', userText: 'hello from the official hook' },
+    }));
+    await until(() => hookFrames.some(frame => frame.type === 'turn.end'), async () =>
+      JSON.stringify(hookFrames.filter(frame => frame.type === 'task.ack')));
+    const completion = hookFrames.find(frame => frame.type === 'turn.end');
+    assert.equal(completion.payload.status, 'ok', JSON.stringify(completion));
+    assert.match(completion.payload.finalText, /Fixture reply/);
+    const ack = hookFrames.find(frame => frame.type === 'task.ack' && frame.payload.sessionId);
+    assert.ok(ack);
+    const [row] = await client.drizzle.select().from(sessions).where(eq(sessions.id, ack.payload.sessionId));
+    assert.equal(row.source, 'telegram');
+    assert.equal((await client.drizzle.select().from(messages).where(eq(messages.sessionId, row.id)))
+      .filter(message => message.role === 'user').length, 1);
+    assert.equal((await officialCli('offline')).status, 'disabled');
+    assert.equal((await officialCli('list')).bindingId, hookConfirmed.bindingId);
+    await officialCli('online');
+    await until(async () => (await officialCli('list')).status === 'connected');
+    assert.equal(hookFrames.filter(frame => frame.type === 'provider.bind.start').length, 1);
+    await shutdownRuntime();
+    await boot();
+    await until(async () => (await officialCli('list')).bindingId === hookConfirmed.bindingId &&
+      (await officialCli('list')).status === 'connected');
+    await assert.rejects(officialCli('remove', 'another-binding'));
+    assert.equal(hookFrames.filter(frame => frame.type === 'provider.bind.revoke').length, 0);
+    await officialCli('remove', hookConfirmed.bindingId);
+    assert.equal((await officialCli('list')).bindingId, null);
+    assert.equal(hookFrames.filter(frame => frame.type === 'provider.bind.revoke').length, 1);
+    const logFiles = (await fs.readdir(logDir)).filter(file => file.endsWith('.log'));
+    for (const file of logFiles) {
+      assert.ok(!(await fs.readFile(path.join(logDir, file), 'utf8')).includes(hookCanary), 'Hook link leaked into logs');
+    }
+  });
 });
