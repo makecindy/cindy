@@ -962,6 +962,45 @@ export function richRepeatScope(values: RichValues, as: string, item: RichData, 
   return { ...values, [as]: item, [`${as}Index`]: index };
 }
 
+/** The answer's current width in px, readable as `{ref:"$width"}`. Hosts set it from the
+ * space the answer actually has (window, split view, folded screen, full-screen view) and
+ * update it live, so an answer can lay itself out like a responsive page. Binding ids
+ * cannot start with "$", so answers cannot overwrite it. */
+export const RICH_WIDTH = "$width";
+/** Width assumed where nothing is displayed (copied text, chat channels). */
+export const RICH_TEXT_WIDTH = 720;
+export function richWithWidth(values: RichValues, width: number | undefined): RichValues {
+  return width && Number.isFinite(width) && width > 0 ? { ...values, [RICH_WIDTH]: Math.round(width) } : values;
+}
+/** Props that shape layout may be expressions (usually of $width); the rest keep their
+ * own evaluation. A result that cannot be computed falls back to the prop's default. */
+const RESPONSIVE_PROPS = ["columns", "mobileColumns", "weights", "direction", "layout", "variant", "hidden", "height"] as const;
+export function richLaidOut(node: RichNode, values: RichValues): RichNode {
+  const style = record(node.props.style) ? node.props.style : undefined;
+  const dynamic = (v: unknown) => record(v) && (typeof v.ref === "string" || typeof v.op === "string");
+  if (!RESPONSIVE_PROPS.some((key) => dynamic(node.props[key])) && !(style && Object.values(style).some(dynamic))) return node;
+  const props: Record<string, unknown> = { ...node.props };
+  for (const key of RESPONSIVE_PROPS) {
+    if (!dynamic(props[key])) continue;
+    const result = richEvaluate(props[key] as RichData, values);
+    if (result === undefined) delete props[key];
+    else props[key] = result;
+  }
+  if (style) {
+    const next: Record<string, unknown> = {};
+    for (const [key, v] of Object.entries(style)) {
+      if (!dynamic(v)) { next[key] = v; continue; }
+      const result = richEvaluate(v as RichData, values);
+      if (result !== undefined && !isList(result) && !isObject(result)) next[key] = result;
+    }
+    props.style = next;
+  }
+  return { ...node, props: props as RichNode["props"] };
+}
+/** `hidden: true` (usually an expression of $width) leaves a node out, so an answer can
+ * offer a wide and a narrow version of the same part. */
+export const richHidden = (node: RichNode): boolean => node.props.hidden === true;
+
 /** Web and mail links only; answers cannot open local paths or app URLs. */
 export function richSafeUrl(v: RichData | undefined): string | undefined {
   if (typeof v !== "string") return undefined;
@@ -1612,10 +1651,12 @@ export function richAnswerText(source: string): string {
     .map((part) => {
       if (part.kind === "markdown") return part.source;
       const doc = new RichAnswerStream().update(part.source, true);
-      const rootValues = richResolvedValues(doc);
+      const rootValues = richResolvedValues(doc, { [RICH_WIDTH]: RICH_TEXT_WIDTH });
       const visit = (id: string, values: RichValues = rootValues): string => {
-        const node = doc.nodes.get(id);
-        if (!node) return "";
+        const found = doc.nodes.get(id);
+        if (!found) return "";
+        const node = richLaidOut(found, values);
+        if (richHidden(node)) return "";
         if (node.kind === "repeat") {
           const { items, as } = richRepeat(node, values);
           return [richString(node, "label"), ...items.map((item, index) =>

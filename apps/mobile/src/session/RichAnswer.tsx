@@ -100,6 +100,9 @@ import {
   richAction,
   richChart,
   richLinePlot,
+  richWithWidth,
+  richLaidOut,
+  richHidden,
   richResolvedValues,
   richCalculationUnavailable,
   richLabel,
@@ -302,8 +305,15 @@ function RichDocumentView({
       void memory.flush();
     };
   }, []);
-  const rootValues = richResolvedValues(doc, edited);
+  // Answers read the width they actually have as $width (split view, folded screen, rotation).
+  const rootValues = richResolvedValues(doc, richWithWidth(edited, rootWidth));
   const awaited = richAwaitedResults(doc, rootValues);
+  const [sheetWidth, setSheetWidth] = useState(0);
+  // Layout props may depend on $width; a node the answer hides at this width is left out.
+  const nodeAt = (id: string, values: RichValues): RichNode | undefined => {
+    const found = doc.nodes.get(id);
+    return found && richLaidOut(found, values);
+  };
   const [expanded, setExpanded] = useState<{ id: string; values: RichValues; path: string } | null>(null);
   const change = (key: string, value: RichData) => {
     memory.set(stateKey, { [key]: value });
@@ -313,8 +323,8 @@ function RichDocumentView({
   };
   // `values` carries a repeat item's scope; `path` keeps per-item click receipts apart.
   const render = (id: string, inherited: TextStyle = {}, visible = true, values: RichValues = rootValues, path = ""): ReactNode => {
-    const node = doc.nodes.get(id);
-    if (!node) return null;
+    const node = nodeAt(id, values);
+    if (!node || richHidden(node)) return null;
     const visual = richVisualStyle(node, palette);
     const textStyle: TextStyle = { ...inherited };
     const viewStyle: { -readonly [K in keyof ViewStyle]: ViewStyle[K] } = {};
@@ -401,8 +411,8 @@ function RichDocumentView({
         <Text style={styles.buttonText}>{label}</Text>
       </Pressable>
     );
-    const node = doc.nodes.get(id);
-    if (!node) return null;
+    const node = nodeAt(id, values);
+    if (!node || richHidden(node)) return null;
     // Parts showing a plugin result appear once the user has run its call.
     if (richReadsAwaited(node, awaited)) return null;
     if (richCalculationUnavailable(node, values))
@@ -888,7 +898,10 @@ function RichDocumentView({
             </Pressable>
           </View>
           <ScrollView contentContainerStyle={styles.sheetBody}>
-            {renderContent(expanded.id, {}, true, expanded.values, expanded.path)}
+            {/* The full-screen copy lays itself out for the sheet's width. */}
+            <View onLayout={(e) => setSheetWidth(e.nativeEvent.layout.width)}>
+              {renderContent(expanded.id, {}, true, richWithWidth(expanded.values, sheetWidth), expanded.path)}
+            </View>
           </ScrollView>
         </View>
       </Modal> : null}

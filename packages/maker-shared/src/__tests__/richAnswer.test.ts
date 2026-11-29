@@ -874,3 +874,32 @@ it('sizes the annotation canvas from the image at the available width', async ()
   expect(richStageHeight({ w: 300, h: 60 }, 342, 500)).toBe(160);   // tiny strip: still usable
   expect(richStageHeight(null, 342, 500)).toBe(240);                // before the image loads
 });
+
+// Unit: responsive answers. Layout props read the live $width like a media query, a
+// node can be hidden at some widths, and an answer cannot overwrite $width itself.
+it('lays out answers from their live width and hides parts the answer chooses to', async () => {
+  const { RichAnswerStream, richResolvedValues, richWithWidth, richLaidOut, richHidden, richAnswerText } = await import('../richAnswer');
+  const narrow = { op: 'lt', args: [{ ref: '$width' }, 480] };
+  const lines = [
+    { id: 'kpis', kind: 'grid', props: { columns: { op: 'if', args: [narrow, 2, 4] }, style: { gap: { op: 'if', args: [narrow, 8, 16] } } } },
+    { id: 'tabs', kind: 'tabs', props: { hidden: narrow } },
+    { id: 'pick', kind: 'select', props: { hidden: { op: 'if', args: [narrow, false, true] }, options: [] } },
+    { id: '$width', kind: 'input', props: { default: 1 } },
+  ];
+  const source = lines.map((n, i) => JSON.stringify({ seq: i + 1, ...(i ? {} : { version: 1 }), op: 'create', ...n })).join('\n') + '\n';
+  const doc = new RichAnswerStream().update(source, true);
+  expect(doc.nodes.has('$width')).toBe(false); // not a valid id
+  const at = (width?: number) => {
+    const values = richResolvedValues(doc, richWithWidth({}, width));
+    const node = (id: string) => richLaidOut(doc.nodes.get(id)!, values);
+    return { columns: node('kpis').props.columns, gap: (node('kpis').props.style as any).gap, tabs: richHidden(node('tabs')), pick: richHidden(node('pick')) };
+  };
+  expect(at(390)).toEqual({ columns: 2, gap: 8, tabs: true, pick: false });
+  expect(at(820)).toEqual({ columns: 4, gap: 16, tabs: false, pick: true });
+  expect(at(undefined)).toEqual({ columns: undefined, gap: undefined, tabs: false, pick: false }); // defaults apply
+  // Copied text follows the wide layout, so it carries one version, not both.
+  const text = richAnswerText('```cindy-ui\n' + JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'wide', kind: 'text', props: { text: 'Wide', hidden: narrow } }) + '\n'
+    + JSON.stringify({ seq: 2, op: 'create', id: 'slim', kind: 'text', props: { text: 'Slim', hidden: { op: 'if', args: [narrow, false, true] } } }) + '\n```');
+  expect(text).toContain('Wide');
+  expect(text).not.toContain('Slim');
+});

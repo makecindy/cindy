@@ -28,6 +28,7 @@ import {
   useRef,
   useState,
   useEffect,
+  useLayoutEffect,
   useSyncExternalStore,
   type ReactNode,
   type CSSProperties,
@@ -59,6 +60,9 @@ import {
   richAction,
   richChart,
   richLinePlot,
+  richWithWidth,
+  richLaidOut,
+  richHidden,
   richResolvedValues,
   richCalculationUnavailable,
   richLabel,
@@ -175,11 +179,30 @@ const STEP_ICONS: Record<RichStepStatus, ReactNode> = {
   failed: <X size={12} strokeWidth={2.25} aria-hidden="true" />,
 };
 
+/** The width an answer actually has, kept current as the window, split view or dialog
+ * changes size; answers read it as `$width`. */
+function useAnswerWidth(): [number | undefined, (element: HTMLDivElement | null) => void] {
+  const [width, setWidth] = useState<number>();
+  const [element, setElement] = useState<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    if (!element) return;
+    const measure = () => setWidth(element.clientWidth || undefined);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [element]);
+  return [width, setElement];
+}
+
 /** A part the answer marks `expand:true` can open over the window. It is a viewer: Esc,
  * the close button or a click outside closes it (DESIGN.md §4 Dialog & Modal, media viewers). */
-function RichExpandable({ label, body, children }: { label: string; body: () => ReactNode; children: ReactNode }) {
+function RichExpandable({ label, body, children }: { label: string; body: (width?: number) => ReactNode; children: ReactNode }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  // The enlarged copy lays itself out for the dialog's width, not the message column's.
+  const [width, measure] = useAnswerWidth();
   return (
     <div className="rich-answer-expandable">
       {children}
@@ -202,7 +225,7 @@ function RichExpandable({ label, body, children }: { label: string; body: () => 
                   </Button>
                 </Dialog.Close>
               </div>
-              <div className="rich-answer rich-answer-expanded-body">{open && body()}</div>
+              <div ref={measure} className="rich-answer rich-answer-expanded-body">{open && body(width)}</div>
             </Dialog.Content>
           </Dialog.Overlay>
         </Dialog.Portal>
@@ -315,17 +338,23 @@ function RichAnswerDocument({
       void memory.flush();
     };
   }, []);
-  const rootValues = richResolvedValues(doc, edited);
+  const [answerWidth, measureAnswer] = useAnswerWidth();
+  const rootValues = richResolvedValues(doc, richWithWidth(edited, answerWidth));
   const change = (key: string, v: RichData) => memory.set(stateKey, { [key]: v });
+  // Layout props may depend on $width; a node the answer hides at this width is left out.
+  const nodeAt = (id: string, values: RichValues): RichNode | undefined => {
+    const found = doc.nodes.get(id);
+    return found && richLaidOut(found, values);
+  };
   const awaited = richAwaitedResults(doc, rootValues);
   const apply = (node: RichNode, values: RichValues) => memory.set(stateKey, richAction(node, values));
   // `values` carries a repeat item's scope; `path` keeps per-item click receipts apart.
   const render = (id: string, values: RichValues = rootValues, path = ''): ReactNode => {
-    const node = doc.nodes.get(id);
-    if (!node) return null;
+    const node = nodeAt(id, values);
+    if (!node || richHidden(node)) return null;
     const content = renderContent(id, values, path);
     const result = node.props.expand === true && isValidElement(content)
-      ? <RichExpandable label={richString(node, 'label')} body={() => renderContent(id, values, path)}>{content}</RichExpandable>
+      ? <RichExpandable label={richString(node, 'label')} body={(width) => renderContent(id, richWithWidth(values, width), path)}>{content}</RichExpandable>
       : content;
     const visual = richVisualStyle(node, palette);
     if (!isValidElement(result) || !Object.keys(visual).length) return result;
@@ -357,8 +386,8 @@ function RichAnswerDocument({
     });
   };
   const renderContent = (id: string, values: RichValues, path: string): ReactNode => {
-    const node = doc.nodes.get(id);
-    if (!node) return null;
+    const node = nodeAt(id, values);
+    if (!node || richHidden(node)) return null;
     const imageSource = node.kind === 'image' ? richString(node, 'src').trim() : '';
     if (isInvalidRichImageSource(imageSource)) {
       const message = t('richAnswer.requestImageAgainMessage', {
@@ -817,7 +846,7 @@ function RichAnswerDocument({
     }
   };
   return (
-    <div className="rich-answer" data-rich-answer>
+    <div ref={measureAnswer} className="rich-answer" data-rich-answer>
       {doc.roots.map((id) => (
         <Fragment key={id}>{render(id)}</Fragment>
       ))}
