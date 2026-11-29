@@ -60,7 +60,7 @@ export function startHostCompanionRuntime(ports: {
   };
   const media = ports.media(api, current);
   const work = createHostCompanionWork({
-    api, current, rooms,
+    api, current, rooms, retryNotBefore: () => gate.until,
     captureHome, deliver: ports.host.deliverToCanonical,
     readDelivery: ports.readDelivery,
     download: media.download,

@@ -11,7 +11,10 @@ import { setBotProfileAvatarCore } from '../../../desktop/src/main/localDb/ipc/b
 import { decodeBotAvatarImage, validateBotAvatarBuffer } from '../../../desktop/src/main/localDb/ipc/botAvatarBytes.js';
 import { recordBlob } from '../../../desktop/src/main/cindy-media/ledger.js';
 import { createBotMemoryService } from '../../../desktop/src/main/maker-ipc/botMemoryService.js';
-import { prepareBotProjectWorkspace, nameBotProject } from '../../../desktop/src/main/maker-ipc/botProjectMode.js';
+import { createBotProjectNamer, prepareBotProjectWorkspace } from '../../../desktop/src/main/maker-ipc/botProjectMode.js';
+import { listProjectAliases, upsertProjectAlias } from '../../../desktop/src/main/localDb/ipc/projectAliasesCore.js';
+import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
+import { emitProjectCatalogChanged } from '../../../desktop/src/main/projectCatalogEvents.js';
 import { botProfileDir, ensureBotWorkspaceDir } from '../../../desktop/src/main/maker-ipc/botProfileFolder.js';
 import { readTeammateProjectMode } from '../../../desktop/src/main/maker-ipc/botWorkspaceRuntime.js';
 import { ensureBotCanonicalSessionCore } from '../../../desktop/src/main/maker-ipc/botCanonicalSessionEnsureCore.js';
@@ -29,6 +32,19 @@ import type { createHostMemoryManager } from './memory.mjs';
 import { hostBlobStore, hostChatAttachments } from '../media-store.js';
 
 type InputOptions = { clientId: string; text: string; files?: Array<{ name: string; mimeType: string; path?: string; url?: string }> };
+
+export function createHostCompanionProjectNamer(owner: { client: DbClient; assertCurrent(): void }) {
+  return createBotProjectNamer({
+    list: async () => {
+      owner.assertCurrent();
+      return listProjectAliases(owner.client);
+    },
+    upsert: async (key, alias) => {
+      await upsertProjectAlias(key, alias, process.platform, owner);
+      emitProjectCatalogChanged();
+    },
+  });
+}
 
 export function createHostCompanionLocal(ports: {
   current(): boolean;
@@ -108,17 +124,19 @@ export function createHostCompanionLocal(ports: {
       const [profile] = await owner.client.drizzle.select({ name: botProfiles.displayName })
         .from(botProfiles).where(eq(botProfiles.id, id)).limit(1);
       owner.assertCurrent();
-      if (profile) await prepareBotProjectWorkspace({ botId: id, displayName: profile.name, ownerRoot: owner.userDataDir });
+      if (profile) await prepareBotProjectWorkspace({ botId: id, displayName: profile.name, ownerRoot: owner.userDataDir },
+        createHostCompanionProjectNamer(owner));
     },
     async onProjectModeChanged(id, displayName, _config, owner) {
       owner.assertCurrent();
-      await prepareBotProjectWorkspace({ botId: id, displayName, ownerRoot: owner.userDataDir });
+      await prepareBotProjectWorkspace({ botId: id, displayName, ownerRoot: owner.userDataDir },
+        createHostCompanionProjectNamer(owner));
     },
     async onProjectRenamed(id, name, oldName, owner) {
       owner.assertCurrent();
       const dir = await ensureBotWorkspaceDir(owner.userDataDir, id);
       owner.assertCurrent();
-      await nameBotProject(id, dir, name, oldName);
+      await createHostCompanionProjectNamer(owner)(id, dir, name, oldName);
     },
     coordinateBotModelSelection,
     withPermissionChange: (id, sessionId, commit) => withBotPermissionChangeForBot(id, () =>

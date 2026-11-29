@@ -37,7 +37,7 @@ import { createHostDeviceLink } from './device-link.js';
 import { createHostCompanionEntry } from './agent/companion-entry.js';
 import { startHostCompanionRuntime } from './agent/companion-runtime.js';
 import { createHostCompanionStart } from './agent/companion-start.js';
-import { createHostCompanionLocal } from './agent/companion-local.js';
+import { createHostCompanionLocal, createHostCompanionProjectNamer } from './agent/companion-local.js';
 import { createHostCompanionMedia } from './agent/companion-media.js';
 import { createCompanionProjectIo } from '../../desktop/src/main/companion-cloud/projectHostCore.js';
 import { prepareBotProjectWorkspace } from '../../desktop/src/main/maker-ipc/botProjectMode.js';
@@ -2889,9 +2889,14 @@ function startDeviceLink(): void {
         async prepareProject(botId, assertCurrent) {
           const [profile] = await snapshot.client.drizzle.select({ name: botProfiles.displayName })
             .from(botProfiles).where(eq(botProfiles.id, botId)).limit(1);
-          assertCurrent();
-          if (!profile || !current()) throw new Error('OWNER_CHANGED');
-          return (await prepareBotProjectWorkspace({ botId, displayName: profile.name, ownerRoot: ownerScopedUserDataPath() })).workingDir;
+          const assertOwner = () => {
+            assertCurrent();
+            if (!current()) throw new Error('OWNER_CHANGED');
+          };
+          assertOwner();
+          if (!profile) throw new Error('OWNER_CHANGED');
+          return (await prepareBotProjectWorkspace({ botId, displayName: profile.name, ownerRoot: ownerScopedUserDataPath() },
+            createHostCompanionProjectNamer({ client: snapshot.client, assertCurrent: assertOwner }))).workingDir;
         },
         loader: hostScheduler.companionAutomationLoader,
         scheduler: hostScheduler.companionAutomationScheduler,

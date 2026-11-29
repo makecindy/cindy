@@ -32,6 +32,7 @@ const until = async (check, reason) => {
 // Test value (§3.2): B1 exposes existing rows but startup never materializes a
 // handed-over actor or observes a move while a proved request is in flight.
 // Smallest case: one same-owner actor, one uploaded SOUL, and one actor.changed.
+// Two transient reads of that room recover from one push without a second claim.
 // Tier: integration, real Host composition, migrated SQLite, local WebSocket.
 test('starts a handed-over companion with its canonical task and fences a move on the owner stream', async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'cindy-companion-runtime-'));
@@ -71,6 +72,11 @@ test('starts a handed-over companion with its canonical task and fences a move o
   const roomId = 'fixture-room', sent = [], settlements = [], failures = [];
   let executions = [];
   let modelAvailable = true;
+  let failListRead = false;
+  let failSourceRead = false;
+  let sourceReads = 0;
+  let claimRequests = 0;
+  const transientRead = () => Object.assign(new Error('SERVICE_UNAVAILABLE'), { status: 503 });
   const log = { warn: (msg, fields) => t.diagnostic(JSON.stringify([msg, fields])), info() {} };
   const request = async (route, _signal, method = 'GET', body, actorId) => {
     if (route === '/me') return { actor: { id: 'fixture-owner' }, deviceId: 'node-fixture',
@@ -89,16 +95,22 @@ test('starts a handed-over companion with its canonical task and fences a move o
     }
     if (route === '/conversations') return { id: roomId };
     // The room-scoped list omits conversation_id. The claim returns the full row.
-    if (route === `/conversations/${roomId}/executions` && method === 'GET') return executions.map(({ conversation_id, ...row }) => row);
+    if (route === `/conversations/${roomId}/executions` && method === 'GET') {
+      if (failListRead) { failListRead = false; throw transientRead(); }
+      return executions.map(({ conversation_id, ...row }) => row);
+    }
     if (route === '/executions/claim') {
+      claimRequests += 1;
       const execution = executions.find(row => row.id === body.executionId && row.status === 'queued');
       assert.equal(body.directRoomVersion, 1);
       if (execution) execution.status = 'running';
       return { execution: execution ? { ...execution } : null };
     }
-    if (route.startsWith(`/conversations/${roomId}/messages/`)) return {
-      id: route.split('/').at(-1), authorId: 'fixture-owner', content: [{ type: 'text', text: 'Synthetic input' }],
-    };
+    if (route.startsWith(`/conversations/${roomId}/messages/`)) {
+      sourceReads += 1;
+      if (failSourceRead) { failSourceRead = false; throw transientRead(); }
+      return { id: route.split('/').at(-1), authorId: 'fixture-owner', content: [{ type: 'text', text: 'Synthetic input' }] };
+    }
     if (route.startsWith(`/conversations/${roomId}/messages?`)) return [];
     if (route.startsWith(`/conversations/${roomId}/executions/`) && method === 'POST') {
       if (body.action === 'complete') {
@@ -169,9 +181,16 @@ test('starts a handed-over companion with its canonical task and fences a move o
   const hint = { type: 'work.available', data: { work: [
     { botId: actor.id, conversationId: 'group-room' }, { botId: actor.id, conversationId: roomId },
   ] } };
-  changed([hint]); changed([hint]);
+  failListRead = true;
+  failSourceRead = true;
+  changed([hint]);
+  await until(() => sourceReads > 0, 'room work vanished after a transient execution list read');
+  changed([hint]); // The deferred work keeps its original claim despite another notice.
+  await until(() => sourceReads > 1 || failures.length, 'transient message read did not recover');
+  assert.deepEqual(failures, [], 'a transient source fetch must not settle as failed');
   await until(() => settlements.length === 1, 'lost delivery response was not recovered by reading the original client ID');
   assert.equal(sent.length, 1);
+  assert.equal(claimRequests, 1);
   assert.equal(sent[0].id, canonical);
 
   modelAvailable = false;

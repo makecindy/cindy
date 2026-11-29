@@ -49,7 +49,10 @@ test('main binds all four profile writers and the installed memory MCP provider 
   assert.ok(/hostTools = profileServices\.tools\(/.test(main), 'host tools');
   assert.ok(/const memory = profileServices\.memory\(/.test(main), 'memory services');
   assert.ok(/makerMemory = memory\.manager;/.test(main), 'installed memory manager');
-  assert.ok(/mcpProviders: await pluginGateway\.prepareMcpProviders\(\[\.\.\.hostTools\.providers, \.\.\.memory\.providers\(/.test(main), 'installed memory MCP');
+  assert.match(main, /const mcpProviders = await pluginGateway\.prepareMcpProviders\(\[\s*\.\.\.hostTools\.providers,\s*\.\.\.memory\.providers\(/,
+    'prepare installed memory MCP from the profile-bound provider');
+  const graph = main.match(/agentGraph = createHostAgentGraph\(\{([\s\S]*?)\n    \}\);/)?.[1] ?? '';
+  assert.match(graph, /^\s*mcpProviders: mcpProviders,/m, 'install the same memory MCP providers in the live graph');
   assert.ok(/updateProjectInfo: profileServices\.project\(/.test(main), 'project update');
   assert.ok(/const runtimePluginSettings = profileServices\.plugins\(/.test(main), 'task plugin settings');
   assert.ok(!/\bcreateHost(?:ToolService|MemoryManager|MemoryMcpProviders|ProjectInfoUpdate|RuntimePluginSettings)\s*\(/.test(main),

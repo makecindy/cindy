@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { DIRECT_ROOM_COMPLETION, deliverDirectRoomMessage, directRoomClientId } from '../../../desktop/src/main/companion-cloud/directRoom.js';
 import { botGroupRuntimeFailureCode, botGroupRuntimeFailureDetail } from '../../../desktop/src/main/maker-ipc/botGroupRuntimeFailure.js';
 import { chatExecutionClaimBody, chatExecutionUpdateBody } from '../../../desktop/src/main/maker-ipc/chatExecutionRequests.js';
-import { WorkRequestDeferred } from '../../../desktop/src/main/maker-ipc/chatWorkPolling.js';
+import { isTransientGetTransportReset } from '../../../desktop/src/main/maker-ipc/chatTransportRecovery.js';
+import { chatWorkBackoffMs, WorkRequestDeferred } from '../../../desktop/src/main/maker-ipc/chatWorkPolling.js';
 import type { CompanionApi, CompanionLog } from '../../../desktop/src/main/companion-cloud/types.js';
 import type { CompanionHistoryAttachment } from '../../../desktop/src/main/companion-cloud/materialize.js';
 import type { HostCompanionHome } from './companion-entry.js';
@@ -23,10 +24,25 @@ interface RoomExecution {
 
 interface ClaimedExecution extends RoomExecution { conversation_id: string }
 
+interface ClaimedRoomWork {
+  execution: ClaimedExecution;
+  home: HostCompanionHome;
+  leaseUntil: number;
+}
+
+interface PendingRoomWork {
+  room: CompanionRoom;
+  revision: number;
+  readyAt: number;
+  readFailures: number;
+  claim?: ClaimedRoomWork;
+}
+
 interface DirectWorkPorts {
   api: CompanionApi;
   current(): boolean;
   rooms(): CompanionRoom[];
+  retryNotBefore(): number;
   captureHome(botId: string): Promise<HostCompanionHome | null>;
   deliver: Parameters<typeof deliverDirectRoomMessage>[0]['deliver'];
   readDelivery(botId: string, clientId: string): Promise<boolean>;
@@ -35,12 +51,31 @@ interface DirectWorkPorts {
   log: CompanionLog;
 }
 
+const CLAIM_LEASE_MS = 60_000;
+const MAX_READ_RETRIES = 3;
 const isId = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
 const serverStatus = (error: unknown) => (error as { status?: number } | null)?.status;
 const isUnconfirmed = (error: unknown) => {
   const status = serverStatus(error);
   return !(error instanceof WorkRequestDeferred) && (!status || status === 408 || status >= 500);
 };
+
+function isTemporaryRequestFailure(error: unknown): boolean {
+  const status = serverStatus(error);
+  return status === 408 || status === 429 || (status ?? 0) >= 500 || isTransientGetTransportReset(error)
+    || (error instanceof Error && (error.name === 'TimeoutError'
+      || ['NETWORK_ERROR', 'REQUEST_TIMEOUT', 'fetch failed'].includes(error.message)));
+}
+
+async function readWork<T>(read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    if (!isTemporaryRequestFailure(error)) throw error;
+    const retryAt = (error as { retryAt?: unknown }).retryAt;
+    throw new WorkRequestDeferred(typeof retryAt === 'number' && Number.isFinite(retryAt) ? retryAt : 0);
+  }
+}
 
 function queuedForRoom(execution: RoomExecution, room: CompanionRoom) {
   // The list's room scope is in the URL. Only the claim returns conversation_id.
@@ -52,9 +87,11 @@ function queuedForRoom(execution: RoomExecution, room: CompanionRoom) {
  * also accepts group work, so a room hint is never sufficient to issue a claim by itself. */
 export function createHostCompanionWork(ports: DirectWorkPorts) {
   const executorId = randomUUID();
-  const pending = new Map<string, CompanionRoom>();
+  const pending = new Map<string, PendingRoomWork>();
   const uncertain = new Set<string>();
   let running = false;
+  let revision = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
 
   const assertHome = (home: HostCompanionHome) => {
     if (!ports.current()) throw new Error('OWNER_CHANGED');
@@ -71,23 +108,44 @@ export function createHostCompanionWork(ports: DirectWorkPorts) {
     ports.log.warn('Companion room execution requires reconciliation', { stage: 'delivery', roomId });
   };
 
-  async function deliver(room: CompanionRoom, execution: ClaimedExecution, home: HostCompanionHome) {
+  async function deliver(room: CompanionRoom, { execution, home, leaseUntil }: ClaimedRoomWork) {
+    if (Date.now() >= leaseUntil) return;
+    try { assertHome(home); } catch { return; }
     const clientId = directRoomClientId(execution.id, execution.source_message_id);
+    let leaseUnavailable = false;
+    let callingDelivery = false;
     let delivered = false;
     try {
       await deliverDirectRoomMessage({
-        api: ports.api, roomId: room.roomId, executionId: execution.id, sourceMessageId: execution.source_message_id,
-        humanActorId: home.humanActorId, botId: room.botId, deliver: ports.deliver,
+        api: <T>(route: string) => readWork(() => ports.api<T>(route)),
+        roomId: room.roomId, executionId: execution.id, sourceMessageId: execution.source_message_id,
+        humanActorId: home.humanActorId, botId: room.botId,
+        deliver: (...args) => {
+          callingDelivery = true;
+          return ports.deliver(...args);
+        },
         prepareAttachments: async media => ({ attachments: await Promise.all(media.map(block => {
-          if (!isId(block.mediaId)) throw new Error('ATTACHMENT_UNAVAILABLE');
-          return ports.download(room.roomId, block.mediaId).then(attachment => ({
-            ...attachment, id: block.mediaId!, category: attachment.url ? 'image' as const : 'file' as const,
+          const { mediaId } = block;
+          if (!isId(mediaId)) throw new Error('ATTACHMENT_UNAVAILABLE');
+          return readWork(() => ports.download(room.roomId, mediaId)).then(attachment => ({
+            ...attachment, id: mediaId, category: attachment.url ? 'image' as const : 'file' as const,
             url: attachment.url ?? null, path: attachment.path ?? null,
           }));
         })) }),
         beforeDeliver: async () => {
           assertHome(home);
-          await update(room, execution, 'heartbeat');
+          if (Date.now() >= leaseUntil) {
+            leaseUnavailable = true;
+            throw new Error('COMPANION_LEASE_EXPIRED');
+          }
+          try { await update(room, execution, 'heartbeat'); }
+          catch (error) {
+            if (isTemporaryRequestFailure(error)) {
+              leaseUnavailable = true;
+              await lookup(room.roomId, execution.id).catch(() => undefined);
+            }
+            throw error;
+          }
           assertHome(home);
           // The canonical delivery port obtains a fresh owner/home proof before
           // ensuring the session and checking it again at queue acceptance.
@@ -95,7 +153,9 @@ export function createHostCompanionWork(ports: DirectWorkPorts) {
       });
       delivered = true;
     } catch (error) {
-      if (!ports.current()) return;
+      if (!ports.current() || leaseUnavailable) return;
+      // Resume only a read or a request that the local gate never sent.
+      if (!callingDelivery && error instanceof WorkRequestDeferred) throw error;
       const ambiguous = error instanceof Error && error.message === 'DELIVERY_UNKNOWN';
       if (!ambiguous) {
         try { assertHome(home); } catch { return; }
@@ -126,18 +186,27 @@ export function createHostCompanionWork(ports: DirectWorkPorts) {
     }
   }
 
-  async function scan(room: CompanionRoom) {
+  async function scan(work: PendingRoomWork) {
+    const { room } = work;
+    if (work.claim) {
+      await deliver(room, work.claim);
+      work.claim = undefined;
+      work.readFailures = 0;
+    }
+    if (work.revision !== revision || !ports.current()) return;
     // Room ids come from the companion runtime's own confirmed installation, never from a push.
     if (!isId(room.roomId) || !isId(room.actorId)) return;
-    for (const row of (await executions(room.roomId)).sort((a, b) =>
+    for (const row of (await readWork(() => executions(room.roomId))).sort((a, b) =>
       (a.created_at ?? '').localeCompare(b.created_at ?? '') || a.id.localeCompare(b.id))) {
-      if (!ports.current()) return;
+      if (!ports.current() || work.revision !== revision) return;
       if (!queuedForRoom(row, room) || uncertain.has(row.id)) continue;
-      const home = await ports.captureHome(room.botId);
+      const home = await readWork(() => ports.captureHome(room.botId));
       if (!home || home.actorId !== room.actorId) return;
       if (row.requester_id !== home.humanActorId) continue;
       assertHome(home);
       let execution: ClaimedExecution | null;
+      // Start the local retry budget before claiming. The server renews the real lease at delivery.
+      const leaseUntil = Date.now() + CLAIM_LEASE_MS;
       try {
         execution = (await ports.api<{ execution: ClaimedExecution | null }>('/executions/claim', 'POST',
           chatExecutionClaimBody(executorId, true, row.id), room.actorId)).execution;
@@ -153,27 +222,60 @@ export function createHostCompanionWork(ports: DirectWorkPorts) {
       if (execution.id !== row.id || execution.source_message_id !== row.source_message_id
           || execution.bot_id !== room.actorId || execution.conversation_id !== room.roomId
           || execution.requester_id !== home.humanActorId) return;
-      await deliver(room, execution, home);
+      work.claim = { execution, home, leaseUntil };
+      work.readFailures = 0;
+      await deliver(room, work.claim);
+      work.claim = undefined;
+      work.readFailures = 0;
     }
   }
 
   async function drain() {
     if (running || uncertain.size >= 1000 || !ports.current()) return;
+    clearTimeout(timer);
+    timer = undefined;
     running = true;
     try {
       while (ports.current() && uncertain.size < 1000 && pending.size) {
-        const room = pending.values().next().value!;
-        pending.delete(room.roomId);
-        try { await scan(room); }
-        catch (error) { ports.log.warn('Companion room work interrupted', { status: serverStatus(error) ?? 0 }); }
+        const now = Date.now();
+        const work = [...pending.values()].find(candidate => candidate.readyAt <= now);
+        if (!work) break;
+        pending.delete(work.room.roomId);
+        try { await scan(work); }
+        catch (error) {
+          if (error instanceof WorkRequestDeferred && ports.current() && work.revision === revision
+              && ++work.readFailures <= MAX_READ_RETRIES) {
+            work.readyAt = Math.max(Date.now() + chatWorkBackoffMs(work.readFailures), error.retryAt, ports.retryNotBefore());
+            if (!work.claim || work.readyAt < work.claim.leaseUntil) {
+              pending.set(work.room.roomId, work);
+              continue;
+            }
+          }
+          ports.log.warn('Companion room work interrupted', { status: serverStatus(error) ?? 0 });
+        }
       }
-    } finally { running = false; }
+    } finally {
+      running = false;
+      if (ports.current() && uncertain.size < 1000 && pending.size) {
+        const next = Math.min(...[...pending.values()].map(work => work.readyAt));
+        timer = setTimeout(() => { timer = undefined; void drain(); }, Math.min(2_147_483_647, Math.max(0, next - Date.now())));
+        timer.unref?.();
+      }
+    }
   }
   return {
     wake(hints?: ReadonlyMap<string, string>) {
-      for (const room of ports.rooms()) if (!hints || hints.get(room.roomId) === room.actorId) pending.set(room.roomId, room);
+      for (const room of ports.rooms()) {
+        if ((!hints || hints.get(room.roomId) === room.actorId) && !pending.has(room.roomId))
+          pending.set(room.roomId, { room, revision, readyAt: 0, readFailures: 0 });
+      }
       if (pending.size) void drain();
     },
-    invalidate() { pending.clear(); },
+    invalidate() {
+      revision += 1;
+      clearTimeout(timer);
+      timer = undefined;
+      pending.clear();
+    },
   };
 }
