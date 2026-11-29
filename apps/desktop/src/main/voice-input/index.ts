@@ -21,6 +21,7 @@ import {
   type DictationDictionaryAdviceResult,
   type EditableRange,
   type SpeechSegment,
+  type AsrEvent,
   type AsrProvider,
   type AudioTrace,
   type DictationRefinementContext,
@@ -85,7 +86,9 @@ import { VolcengineSaucAsrProvider } from './VolcengineSaucAsrProvider.js';
 import {
   CINDY_MANAGED_REFINER_PROVIDER,
   CindyVoiceRunContext,
+  getVoiceApiWebSocketOriginHint,
   isCindyVoiceServiceReady,
+  type CindyVoiceAsrConnection,
 } from './CindyVoiceSessionClient.js';
 import { orderVoiceInputProvidersByHealth } from './VoiceInputProviderHealth.js';
 import {
@@ -168,6 +171,8 @@ import {
 } from '../../shared/voiceInputConnectionTest.js';
 import { runSerializedVoiceInputConnectionTest } from './voiceInputConnectionTest.js';
 import { getSpeakerFilterService, registerVoiceSpeakerFilterIpc } from './speaker/index.js';
+import { getLocalAsrService, registerVoiceLocalAsrIpc } from './local-asr/index.js';
+import { LocalSherpaAsrProvider } from './local-asr/LocalSherpaAsrProvider.js';
 
 const log = createLogger('voice-input');
 let customAsrCredentialRevision = 0;
@@ -239,7 +244,7 @@ type VoiceInputReadiness = {
   serviceMode: VoiceInputServiceMode;
   provider: VoiceInputProviderKind;
   providerModel: string;
-  auth: 'api-key' | 'codex';
+  auth: 'api-key' | 'codex' | 'local';
   settingsTab: 'api-keys' | 'connections' | 'providers';
   error?: string;
   authErrorReason?: string;
@@ -1198,7 +1203,8 @@ function buildRealtimeAsrProviderOptions(
   sourceLanguage: string | undefined,
   accessTokenProvider: () => Promise<string | null>,
   proxyBaseUrl?: string,
-  connectionProvider?: () => Promise<{ websocketUrl: string; authorizationToken: string }>,
+  connectionProvider?: () => Promise<CindyVoiceAsrConnection>,
+  proxyHintUrl?: string,
   recognitionHints?: AsrRecognitionHints,
 ): RealtimeAsrWebSocketProviderOptions {
   if (profile.mode !== 'realtime-websocket' || !profile.realtime) {
@@ -1215,6 +1221,7 @@ function buildRealtimeAsrProviderOptions(
     missingCredentialMessage: profile.missingCredentialMessage,
     errorFallbackMessage: profile.errorFallbackMessage,
     connectionProvider,
+    proxyHintUrl,
   };
   if (profile.realtime.endpointPath && !connectionProvider) {
     if (!proxyBaseUrl) throw new Error(`Proxy base URL is required for voice input provider ${profile.id}.`);
@@ -1268,9 +1275,285 @@ let inFlightPrewarmKey = '';
 let lastPrewarmAt = 0;
 let lastPrewarmKey = '';
 const PREWARM_THROTTLE_MS = 5_000;
+const PRESS_PREWARM_TTL_MS = 8_000;
 const disableRealtimePreconnect = process.env.XDT_VOICE_INPUT_DISABLE_PRECONNECT === '1';
 
-export async function prewarmVoiceInputProvider(options?: { sourceLanguage?: string; refinementEnabled?: boolean }): Promise<void> {
+type PressPrewarmedManagedSession = {
+  ownerScopeKey: ReturnType<typeof activeOwnerScopeKey>;
+  asrLanguageHint: string | undefined;
+  canRefine: boolean;
+  asrChainKey: string;
+  voiceContext: CindyVoiceRunContext;
+  provider: FallbackAsrProvider;
+  startPromise: Promise<void>;
+  connectedEvent: AsrEvent | null;
+  failed: boolean;
+  claimed: boolean;
+  timer: ReturnType<typeof setTimeout>;
+};
+
+let pendingPressPrewarm: PressPrewarmedManagedSession | null = null;
+
+/**
+ * Wraps a press-prewarmed FallbackAsrProvider so the claiming run joins its
+ * already in-flight (or already-settled) start() handshake instead of opening
+ * a second session, while preserving activeProviderKind, recover, and rotateSession.
+ */
+class ClaimedPrewarmAsrProvider implements AsrProvider {
+  private readonly inner: FallbackAsrProvider;
+  private readonly startPromise: Promise<void>;
+  private bufferedConnectedEvent: AsrEvent | null;
+  private startedOnce = false;
+  private eventCallback: (event: AsrEvent) => void = () => {};
+
+  constructor(
+    inner: FallbackAsrProvider,
+    startPromise: Promise<void>,
+    connectedEvent: AsrEvent | null,
+  ) {
+    this.inner = inner;
+    this.startPromise = startPromise;
+    this.bufferedConnectedEvent = connectedEvent;
+    this.inner.onEvent((event) => {
+      if (this.startedOnce) {
+        this.eventCallback(event);
+      } else if (event.type === 'connected' && !this.bufferedConnectedEvent) {
+        this.bufferedConnectedEvent = event;
+      }
+    });
+  }
+
+  get activeProviderKind(): VoiceInputProviderKind | null {
+    return this.inner.activeProviderKind;
+  }
+
+  get endpointing(): NonNullable<AsrProvider['endpointing']> {
+    return this.inner.endpointing;
+  }
+
+  get recover(): (() => Promise<void>) | undefined {
+    const fn = this.inner.recover;
+    return typeof fn === 'function' ? () => fn.call(this.inner) : undefined;
+  }
+
+  get rotateSession(): (() => Promise<void>) | undefined {
+    const fn = this.inner.rotateSession;
+    return typeof fn === 'function' ? () => fn.call(this.inner) : undefined;
+  }
+
+  async start(): Promise<void> {
+    if (!this.startedOnce) {
+      this.startedOnce = true;
+      await this.startPromise;
+      if (this.bufferedConnectedEvent) {
+        const connected = this.bufferedConnectedEvent;
+        this.bufferedConnectedEvent = null;
+        this.eventCallback(connected);
+      }
+      return;
+    }
+    await this.inner.start();
+  }
+
+  appendAudio(chunk: ArrayBuffer, trace?: AudioTrace): void {
+    this.inner.appendAudio(chunk, trace);
+  }
+
+  flushAudio(): Promise<void> {
+    return this.inner.flushAudio();
+  }
+
+  stop(): Promise<void> {
+    return this.inner.stop();
+  }
+
+  dispose(): Promise<void> {
+    return this.inner.dispose();
+  }
+
+  onEvent(callback: (event: AsrEvent) => void): void {
+    this.eventCallback = callback;
+  }
+}
+
+export function discardManagedVoiceInputPressPrewarm(reason = 'discarded'): void {
+  const entry = pendingPressPrewarm;
+  if (!entry) return;
+  pendingPressPrewarm = null;
+  clearTimeout(entry.timer);
+  if (entry.claimed) return;
+  log.debug('discarding unclaimed press-triggered ASR prewarm', { reason });
+  void entry.provider.stop()
+    .catch(() => undefined)
+    .then(() => entry.provider.dispose?.())
+    .catch(() => undefined);
+}
+
+/**
+ * Strictly press-triggered managed ASR prewarm (global shortcut press-down or
+ * composer hold warmup after click disambiguation). Never opens idle background
+ * connections and always self-disposes on cancel, mismatch, or short TTL expiry.
+ */
+async function prewarmManagedVoiceInputOnPress(options?: {
+  sourceLanguage?: string;
+  refinementEnabled?: boolean;
+}): Promise<void> {
+  if (disableRealtimePreconnect) return;
+  if (isVoiceInputByokMode() || !isCindyVoiceServiceReady()) return;
+  const offlineMode = resolveOfflineVoiceInputMode();
+  if (offlineMode === 'always') return;
+  if (hasVoiceConversationLease() || activeByWebContentsId.size > 0) return;
+
+  const ownerScopeKey = activeOwnerScopeKey();
+  const storedSettings = voiceInputDataStore.getSettings();
+  const asrLanguageHint = resolveAsrLanguageHint(options?.sourceLanguage ?? storedSettings.language);
+  const canRefine = (options?.refinementEnabled ?? storedSettings.refinementEnabled) !== false;
+  const cloudAsrChain = await resolveStartableAsrChain();
+  if (cloudAsrChain.length === 0) return;
+  const startableAsrChain = offlineMode === 'fallback'
+    ? [...cloudAsrChain, LOCAL_ASR_PROVIDER_KIND]
+    : cloudAsrChain;
+  if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== ownerScopeKey) return;
+  if (hasVoiceConversationLease() || activeByWebContentsId.size > 0) return;
+
+  const asrChainKey = startableAsrChain.join(',');
+  if (
+    pendingPressPrewarm
+    && !pendingPressPrewarm.failed
+    && !pendingPressPrewarm.claimed
+    && pendingPressPrewarm.ownerScopeKey === ownerScopeKey
+    && pendingPressPrewarm.asrLanguageHint === asrLanguageHint
+    && pendingPressPrewarm.canRefine === canRefine
+    && pendingPressPrewarm.asrChainKey === asrChainKey
+  ) {
+    return;
+  }
+
+  discardManagedVoiceInputPressPrewarm('replaced');
+
+  const voiceContext = new CindyVoiceRunContext(
+    asrLanguageHint,
+    canRefine ? CINDY_MANAGED_REFINER_PROVIDER : undefined,
+  );
+  const provider = new FallbackAsrProvider(startableAsrChain.map((kind) => ({
+    kind,
+    lastResort: kind === LOCAL_ASR_PROVIDER_KIND,
+    create: () => {
+      if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== ownerScopeKey) {
+        throw new Error('Voice input account changed during press prewarm.');
+      }
+      return createVoiceInputProvider(kind, asrLanguageHint, voiceContext);
+    },
+  })), {
+    hedgeDelayMs: null,
+    sharedAccountRateLimit: true,
+  });
+
+  const entry: PressPrewarmedManagedSession = {
+    ownerScopeKey,
+    asrLanguageHint,
+    canRefine,
+    asrChainKey,
+    voiceContext,
+    provider,
+    startPromise: Promise.resolve(),
+    connectedEvent: null,
+    failed: false,
+    claimed: false,
+    timer: setTimeout(() => {
+      if (pendingPressPrewarm === entry) {
+        discardManagedVoiceInputPressPrewarm('ttl_expired');
+      }
+    }, PRESS_PREWARM_TTL_MS),
+  };
+  provider.onEvent((event) => {
+    if (!entry.claimed && (event.type === 'error' || event.type === 'disconnected')) {
+      entry.failed = true;
+      entry.connectedEvent = null;
+      if (pendingPressPrewarm === entry) {
+        discardManagedVoiceInputPressPrewarm('connection_lost');
+      }
+      return;
+    }
+    if (!entry.claimed && event.type === 'connected' && !entry.connectedEvent) {
+      entry.connectedEvent = event;
+    }
+  });
+  pendingPressPrewarm = entry;
+  log.debug('starting press-triggered managed ASR prewarm', {
+    asrChain: startableAsrChain,
+    asrLanguageHint: asrLanguageHint ?? '<auto-detect>',
+    canRefine,
+  });
+  entry.startPromise = provider.start().catch((error) => {
+    entry.failed = true;
+    if (pendingPressPrewarm === entry) {
+      discardManagedVoiceInputPressPrewarm('start_failed');
+    }
+    if (!entry.claimed) {
+      log.debug('press-triggered managed ASR prewarm failed (non-fatal)', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    throw error;
+  });
+  // Suppress unhandled rejection when no startVoiceInput claims this entry.
+  void entry.startPromise.catch(() => undefined);
+}
+
+function claimManagedVoiceInputPressPrewarm(criteria: {
+  ownerScopeKey: ReturnType<typeof activeOwnerScopeKey>;
+  asrLanguageHint: string | undefined;
+  canRefine: boolean;
+  asrChainKey: string;
+}): { voiceContext: CindyVoiceRunContext; provider: ClaimedPrewarmAsrProvider } | null {
+  const entry = pendingPressPrewarm;
+  if (!entry) return null;
+  if (
+    entry.failed
+    || entry.claimed
+    || entry.ownerScopeKey !== criteria.ownerScopeKey
+    || entry.asrLanguageHint !== criteria.asrLanguageHint
+    || entry.canRefine !== criteria.canRefine
+    || entry.asrChainKey !== criteria.asrChainKey
+  ) {
+    discardManagedVoiceInputPressPrewarm('mismatch');
+    return null;
+  }
+  pendingPressPrewarm = null;
+  entry.claimed = true;
+  clearTimeout(entry.timer);
+  log.debug('claimed press-triggered managed ASR prewarm', {
+    connected: Boolean(entry.connectedEvent),
+  });
+  return {
+    voiceContext: entry.voiceContext,
+    provider: new ClaimedPrewarmAsrProvider(
+      entry.provider,
+      entry.startPromise,
+      entry.connectedEvent,
+    ),
+  };
+}
+
+export async function prewarmVoiceInputProvider(options?: {
+  sourceLanguage?: string;
+  refinementEnabled?: boolean;
+  /** True only when triggered by an explicit user press/shortcut keydown. */
+  pressTriggered?: boolean;
+}): Promise<void> {
+  if (resolveOfflineVoiceInputMode() === 'always') {
+    // Always-local dictation never opens a cloud session; only load the model.
+    void getLocalAsrService().warm(resolveAsrLanguageHint(options?.sourceLanguage)).catch((error) => {
+      log.debug('offline voice model warm failed (non-fatal)', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+    return;
+  }
+  if (options?.pressTriggered) {
+    void prewarmManagedVoiceInputOnPress(options);
+  }
   const now = Date.now();
   // Resolve the effective chain head so refiner prewarm/cache keys follow the
   // same cooldown-aware route as the next dictation session.
@@ -1360,6 +1643,7 @@ export async function prewarmVoiceInputProvider(options?: { sourceLanguage?: str
               () => Promise.resolve(token),
               undefined,
               undefined,
+              undefined,
               recognitionHints,
             ));
           }
@@ -1371,6 +1655,7 @@ export async function prewarmVoiceInputProvider(options?: { sourceLanguage?: str
               asrLanguageHint,
               () => Promise.resolve(proxyApiKey),
               proxyBaseUrl,
+              undefined,
               undefined,
               recognitionHints,
             ));
@@ -1423,6 +1708,10 @@ async function getAsrProfileCredentialReadiness(profile: VoiceInputAsrProfile): 
   // Mirror the pre-managed-migration readiness checks per auth kind. The
   // managed voice service is deliberately not consulted here — no cross-mode
   // fallback in either direction.
+  if (profile.mode === 'local-offline') {
+    return getLocalAsrService().isReady() ? { ok: true } : { ok: false, error: profile.missingCredentialMessage };
+  }
+
   if (profile.id === 'custom-realtime-asr') {
     const customAsr = readActiveVoiceInputModelSelection('custom-asr-readiness').customAsr;
     if (!customAsr) {
@@ -1491,17 +1780,41 @@ function toVoiceInputReadiness(
   };
 }
 
+const LOCAL_ASR_PROVIDER_KIND: VoiceInputProviderKind = 'local-sherpa-onnx';
+
+/**
+ * How offline recognition takes part in the next dictation. It only counts
+ * once the user turned it on and the model is downloaded: until then
+ * dictation behaves exactly as before, even with "always local" selected.
+ */
+function resolveOfflineVoiceInputMode(): 'off' | 'fallback' | 'always' {
+  const settings = voiceInputDataStore.getSettings();
+  if (!settings.offlineAsrEnabled || !getLocalAsrService().isReady()) return 'off';
+  return settings.offlineAsrAlwaysLocal ? 'always' : 'fallback';
+}
+
 // Chain-aware readiness: the reported provider is the first chain entry whose
 // credentials are ready (cooldown-aware order), which is also the provider a
 // new dictation will try first. When nothing on the chain is ready, report
 // the user-selected primary's failure so settings deep-links stay accurate.
 async function getVoiceInputReadiness(): Promise<VoiceInputReadiness> {
   const serviceMode: VoiceInputServiceMode = isVoiceInputByokMode() ? 'byok' : 'cindy';
+  const offlineMode = resolveOfflineVoiceInputMode();
+  const localReadiness = () => toVoiceInputReadiness(
+    LOCAL_ASR_PROVIDER_KIND,
+    getVoiceInputAsrProfile(LOCAL_ASR_PROVIDER_KIND),
+    { ok: true },
+    serviceMode,
+  );
+  if (offlineMode === 'always') return localReadiness();
   for (const kind of resolveVoiceInputAsrChain()) {
     const profile = getVoiceInputAsrProfile(kind);
     const credential = await getAsrProfileCredentialReadiness(profile);
     if (credential.ok) return toVoiceInputReadiness(kind, profile, credential, serviceMode);
   }
+  // No cloud service is usable (signed out, no key, service unreachable):
+  // dictation still works on this computer.
+  if (offlineMode === 'fallback') return localReadiness();
   const primary = resolveVoiceInputProviderKind();
   const primaryProfile = getVoiceInputAsrProfile(primary);
   return toVoiceInputReadiness(
@@ -1669,6 +1982,7 @@ function resetVoiceInputModelSelectionCaches(
   inFlightPrewarmKey = '';
   lastPrewarmKey = '';
   lastPrewarmAt = 0;
+  discardManagedVoiceInputPressPrewarm(`model_selection:${reason}`);
   log.info('voice input model selection changed', {
     reason,
     path: selection.configPath,
@@ -1823,7 +2137,7 @@ async function buildVoiceInputModelSelectionIpcResult(
   const readiness = await refreshVoiceInputReadinessCache(`model-selection:${reason}`);
   return {
     selection,
-    asrProfiles: getVoiceInputAsrProfiles().map((profile) => ({
+    asrProfiles: getVoiceInputAsrProfiles().filter((profile) => profile.mode !== 'local-offline').map((profile) => ({
       id: profile.id as VoiceInputProviderKind,
       model: profile.model,
       mode: profile.mode,
@@ -1846,9 +2160,20 @@ async function createVoiceInputProvider(
   voiceContext?: CindyVoiceRunContext,
 ): Promise<AsrProvider> {
   const profile = getVoiceInputAsrProfile(provider);
+  // Offline recognition runs on this computer in either service mode; it is
+  // only ever added by settings, as the last resort or the only candidate.
+  if (profile.mode === 'local-offline') {
+    const localAsr = getLocalAsrService();
+    if (!localAsr.isReady()) throw new Error(profile.missingCredentialMessage);
+    return new LocalSherpaAsrProvider({
+      engine: localAsr.getEngine(),
+      language: sourceLanguage,
+    });
+  }
   if (voiceContext && !isManagedVoiceAsrProfile(profile)) {
     throw new Error(CINDY_VOICE_SERVICE_UNAVAILABLE_MESSAGE);
   }
+
   if (provider === 'custom-realtime-asr') {
     if (!isVoiceInputByokMode()) {
       throw new Error(CINDY_VOICE_SERVICE_UNAVAILABLE_MESSAGE);
@@ -1873,6 +2198,7 @@ async function createVoiceInputProvider(
         () => desktopCodexAuthAdapter.getAccessToken(),
         undefined,
         undefined,
+        undefined,
         recognitionHints,
       ));
     }
@@ -1884,6 +2210,7 @@ async function createVoiceInputProvider(
           () => Promise.resolve(null),
           undefined,
           () => voiceContext.createAsrConnection(provider),
+          getVoiceApiWebSocketOriginHint(),
           recognitionHints,
         ));
       }
@@ -1898,6 +2225,7 @@ async function createVoiceInputProvider(
           sourceLanguage,
           () => Promise.resolve(proxyApiKey),
           proxyBaseUrl,
+          undefined,
           undefined,
           recognitionHints,
         ),
@@ -1915,6 +2243,7 @@ async function createVoiceInputProvider(
       if (voiceContext) {
         return new VolcengineSaucAsrProvider({
           connectionProvider: () => voiceContext.createAsrConnection(provider),
+          proxyHintUrl: getVoiceApiWebSocketOriginHint(),
           resourceId: nativeConfig.resourceId,
           pcmSampleRate: nativeConfig.pcmSampleRate,
           sourceLanguage,
@@ -1967,6 +2296,7 @@ async function createVoiceInputProvider(
     const directApiKey = readElevenLabsApiKey();
     if (!directApiKey) throw new Error(profile.missingCredentialMessage);
     return new ElevenLabsScribeProvider({
+      model: profile.model,
       apiKey: directApiKey,
       baseUrl: readElevenLabsBaseUrl(),
       sourceLanguage,
@@ -2023,6 +2353,22 @@ export async function transcribeVoiceInputAudioFile(
 export function registerVoiceInputIpc(): void {
   registerVoiceInputDataStoreIpc();
   registerVoiceSpeakerFilterIpc();
+  registerVoiceLocalAsrIpc(() => {
+    void refreshVoiceInputReadinessCache('local-asr-model-changed');
+  });
+  voiceInputDataStore.onSettingsUpdated((before, after) => {
+    if (
+      before.offlineAsrEnabled === after.offlineAsrEnabled
+      && before.offlineAsrAlwaysLocal === after.offlineAsrAlwaysLocal
+    ) return;
+    // The renderer hides download controls when disabled, so cancel any
+    // in-flight transfer before releasing the loaded model.
+    if (!after.offlineAsrEnabled) {
+      getLocalAsrService().cancelDownload();
+      getLocalAsrService().releaseEngine('offline_disabled');
+    }
+    void refreshVoiceInputReadinessCache('offline-asr-settings-changed');
+  });
   let pendingDictationStarts = 0;
   registerVoiceConversationIpc({
     getSettings: () => voiceInputDataStore.getSettings(),
@@ -2058,6 +2404,7 @@ export function registerVoiceInputIpc(): void {
   if (!appRestoreRegistered) {
     appRestoreRegistered = true;
     app.once('before-quit', () => {
+      discardManagedVoiceInputPressPrewarm('app_quit');
       void systemAudioMuteGuard.restoreAll();
     });
     // 用户去系统设置里授权或撤销后回到应用:缓存跟着刷新,长按语音按最新授权状态生效。
@@ -2085,6 +2432,28 @@ export function registerVoiceInputIpc(): void {
     async (_event, payload?: { sourceLanguage?: string; refinementEnabled?: boolean }): Promise<{ ok: true }> => {
       void refreshVoiceInputReadinessCache('prewarm');
       void prewarmVoiceInputProvider(payload);
+      return { ok: true };
+    },
+  );
+
+  ipcMain.handle(
+    'voice-input:press-prewarm',
+    async (event, payload?: { sourceLanguage?: string; refinementEnabled?: boolean }): Promise<{ ok: true }> => {
+      assertTrustedAppRendererEvent(event);
+      void prewarmVoiceInputProvider({
+        sourceLanguage: typeof payload?.sourceLanguage === 'string' ? payload.sourceLanguage : undefined,
+        refinementEnabled: typeof payload?.refinementEnabled === 'boolean' ? payload.refinementEnabled : undefined,
+        pressTriggered: true,
+      });
+      return { ok: true };
+    },
+  );
+
+  ipcMain.handle(
+    'voice-input:discard-press-prewarm',
+    async (event): Promise<{ ok: true }> => {
+      assertTrustedAppRendererEvent(event);
+      discardManagedVoiceInputPressPrewarm('renderer_discarded');
       return { ok: true };
     },
   );
@@ -2315,11 +2684,17 @@ export function registerVoiceInputIpc(): void {
         authErrorReason: readiness.auth === 'codex' ? readiness.authErrorReason : undefined,
       };
     }
-    const shouldRefine = payload?.refinementEnabled !== false;
     // Explicit service mode: managed Cindy voice service by default; the
     // user's own credentials only when they opted into BYOK in settings. The
     // two planes never fall back into each other.
     const useCindyVoiceService = !isVoiceInputByokMode();
+    // Offline recognition: off, last resort after the cloud chain, or the only
+    // candidate. Managed refinement rides on the cloud ASR session, so
+    // always-local dictation with the Cindy service stays unrefined (the
+    // model's own punctuation); BYOK refiners are independent and still run.
+    const offlineMode = resolveOfflineVoiceInputMode();
+    const alwaysLocal = offlineMode === 'always';
+    const shouldRefine = payload?.refinementEnabled !== false && !(alwaysLocal && useCindyVoiceService);
     // Refiner fallback chain: credential-ready profiles in runtime priority
     // order. The built-in default is readiness-aware (Codex ready: Codex →
     // Kimi; Codex unavailable: LiteLLM GPT → Kimi), then cooldown-aware.
@@ -2337,7 +2712,7 @@ export function registerVoiceInputIpc(): void {
       shouldRefine
         ? resolveVoiceInputRefinerChainForRuntime(useCindyVoiceService)
         : Promise.resolve({ refinerChainProfiles: [], refinerReadinessList: [], readyRefinerProfiles: [] }),
-      resolveStartableAsrChain(),
+      alwaysLocal ? Promise.resolve([]) : resolveStartableAsrChain(),
     ]);
     if (!isStartCurrent()) {
       unregisterActiveInlineVoiceInputWebContents(event.sender.id);
@@ -2375,19 +2750,11 @@ export function registerVoiceInputIpc(): void {
     // chain. Construction is lazy — providers beyond the first are only
     // instantiated when an earlier candidate fails to connect.
     const effectiveRefinerProfile = readyRefinerProfiles[0] ?? null;
-    // BYOK mode must never allocate a managed voice-server session even when
-    // the service is reachable — the user explicitly chose their own
-    // credential plane.
-    const voiceContext = useCindyVoiceService && isCindyVoiceServiceReady()
-      ? new CindyVoiceRunContext(
-          asrLanguageHint,
-          // Managed refinement delegates model choice and failover to
-          // voice-server; the session is registered with the 'auto' marker
-          // instead of a concrete provider id.
-          canRefine ? CINDY_MANAGED_REFINER_PROVIDER : undefined,
-        )
-      : undefined;
-    if (startableAsrChain.length === 0) {
+    const asrChain: VoiceInputProviderKind[] = offlineMode === 'off'
+      ? startableAsrChain
+      : [...startableAsrChain, LOCAL_ASR_PROVIDER_KIND];
+    if (asrChain.length === 0) {
+      discardManagedVoiceInputPressPrewarm('no_asr_provider');
       log.warn(useCindyVoiceService
         ? 'no managed ASR provider is available'
         : 'no credential-ready BYOK ASR provider is available');
@@ -2397,35 +2764,61 @@ export function registerVoiceInputIpc(): void {
         error: useCindyVoiceService ? CINDY_VOICE_SERVICE_UNAVAILABLE_MESSAGE : (readiness.error ?? CINDY_VOICE_SERVICE_UNAVAILABLE_MESSAGE),
       };
     }
-    let provider: FallbackAsrProvider;
-    try {
-      provider = new FallbackAsrProvider(startableAsrChain.map((kind) => ({
-        kind,
-        create: () => {
-          if (!isStartCurrent()) throw new Error(invalidStart.error);
-          // BYOK live 谓词(PR #744 review 第二十一/二十五轮):后备转写档在前一档
-          // 失败后才被 connect,可能距会话开始数分钟 —— create 时刻按当前 override
-          // 以 (来源, 模型) 双查,停用即抛错让 fallback 落到下一家。managed 模式
-          // 路由在 voice-server,不查。
-          if (!voiceContext && isAsrProfileRouteDisabled(getVoiceInputAsrProfile(kind))) {
-            throw new Error('voice ASR provider disabled in settings');
-          }
-          return createVoiceInputProvider(kind, asrLanguageHint, voiceContext);
-        },
-      })), {
-        // Managed candidates allocate one voice-server session per provider.
-        // Do not hedge those requests: concurrent sessions race the shared
-        // run context's session id and can leave refinement attached to the
-        // losing session. BYOK providers have independent credentials and
-        // may use the staggered client-side hedge.
-        hedgeDelayMs: voiceContext ? null : undefined,
-        sharedAccountRateLimit: Boolean(voiceContext),
-      });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      log.warn('provider create failed', { error: message });
-      unregisterActiveInlineVoiceInputWebContents(event.sender.id);
-      return { ok: false, error: message };
+    // BYOK mode must never allocate a managed voice-server session even when
+    // the service is reachable — the user explicitly chose their own
+    // credential plane.
+    const claimedPrewarm = useCindyVoiceService && !alwaysLocal && isCindyVoiceServiceReady()
+      ? claimManagedVoiceInputPressPrewarm({
+          ownerScopeKey,
+          asrLanguageHint,
+          canRefine,
+          asrChainKey: asrChain.join(','),
+        })
+      : (discardManagedVoiceInputPressPrewarm('byok_or_unready'), null);
+    const voiceContext = claimedPrewarm?.voiceContext
+      ?? (useCindyVoiceService && !alwaysLocal && isCindyVoiceServiceReady()
+        ? new CindyVoiceRunContext(
+            asrLanguageHint,
+            // Managed refinement delegates model choice and failover to
+            // voice-server; the session is registered with the 'auto' marker
+            // instead of a concrete provider id.
+            canRefine ? CINDY_MANAGED_REFINER_PROVIDER : undefined,
+          )
+        : undefined);
+    let provider: FallbackAsrProvider | ClaimedPrewarmAsrProvider;
+    if (claimedPrewarm) {
+      provider = claimedPrewarm.provider;
+    } else {
+      try {
+        provider = new FallbackAsrProvider(asrChain.map((kind) => ({
+          kind,
+          lastResort: kind === LOCAL_ASR_PROVIDER_KIND,
+          create: () => {
+            if (!isStartCurrent()) throw new Error(invalidStart.error);
+            // BYOK live 谓词(PR #744 review 第二十一/二十五轮):后备转写档在前一档
+            // 失败后才被 connect,可能距会话开始数分钟 —— create 时刻按当前 override
+            // 以 (来源, 模型) 双查,停用即抛错让 fallback 落到下一家。managed 模式
+            // 路由在 voice-server,不查。
+            if (!voiceContext && isAsrProfileRouteDisabled(getVoiceInputAsrProfile(kind))) {
+              throw new Error('voice ASR provider disabled in settings');
+            }
+            return createVoiceInputProvider(kind, asrLanguageHint, voiceContext);
+          },
+        })), {
+          // Managed candidates allocate one voice-server session per provider.
+          // Do not hedge those requests: concurrent sessions race the shared
+          // run context's session id and can leave refinement attached to the
+          // losing session. BYOK providers have independent credentials and
+          // may use the staggered client-side hedge.
+          hedgeDelayMs: voiceContext ? null : undefined,
+          sharedAccountRateLimit: Boolean(voiceContext),
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        log.warn('provider create failed', { error: message });
+        unregisterActiveInlineVoiceInputWebContents(event.sender.id);
+        return { ok: false, error: message };
+      }
     }
     let runId = '';
     const admission = { cancelled: false };
@@ -2572,6 +2965,11 @@ export function registerVoiceInputIpc(): void {
       // Managed refinement is capped per voice-server session; keep one request
       // for the final text. BYOK refiners have no such cap.
       refineRequestBudget: voiceContext ? () => voiceContext.refineRequestBudget() : undefined,
+      // Managed voice-server sessions enforce a 180s ceiling (close 1008).
+      // Proactively rotate make-before-break around 150s (pause) / 165s (deadline).
+      sessionRotation: voiceContext
+        ? { getMaxSessionMs: () => voiceContext.maxSessionMs() }
+        : undefined,
       recoveryErrorMessage: voiceContext ? getVoiceInputRateLimitMessage : undefined,
       logger,
       callbacks: {
@@ -2658,7 +3056,7 @@ export function registerVoiceInputIpc(): void {
         providerModel: provider.activeProviderKind
           ? resolveVoiceInputProviderModel(provider.activeProviderKind)
           : readiness.providerModel,
-        asrChain: startableAsrChain,
+        asrChain,
         refiner: refiner ? effectiveRefinerProfile?.model : undefined,
         refinerProvider: refiner ? effectiveRefinerProfile?.id : undefined,
         refinerChain: refiner ? readyRefinerProfiles.map((profile) => profile.id) : undefined,

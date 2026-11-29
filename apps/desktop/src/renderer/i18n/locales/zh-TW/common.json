@@ -1149,7 +1149,7 @@
     "permissionMissing": "未授權",
     "openPermissionSettings": "去授權",
     "recheckPermissions": "重新檢測",
-    "permissionActionFailed": "無法開啟授權引導。請在電腦端的遠端控制設定中重試。",
+    "permissionActionFailed": "無法開啟授權引導。請在電腦端的「設定 → 遠端連線」中重試。",
     "permissionCheckFailed": "暫時無法檢測權限，請確認電腦在線後重試。",
     "openGuideOnComputer": "在電腦上開啟授權引導",
     "permissionGuideOpened": "已在電腦上顯示授權引導，請在電腦上繼續。",
@@ -1712,6 +1712,8 @@
       "pi": "Pi"
     },
     "usage": {
+      "recordedSpend": "已記錄支出 {{amount}}",
+      "subscriptionEstimate": "訂閱估值 {{amount}}",
       "estimateNote": "訂閱等值 = 按 API 參考價折算訂閱裡用掉的量，不是帳單。",
       "deviceSelf": "這台 {{name}}（即時）",
       "deviceSynced": "{{name}}（同步到 {{date}}）",
@@ -1786,7 +1788,7 @@
       "range30": "30 天",
       "range90": "90 天",
       "listModels_other": "近 {{n}} 天模型",
-      "listTasks": "今天的任務",
+      "listTasks": "本機今天的任務",
       "today": "今天",
       "manageTitle": "管理",
       "done": "完成",
@@ -1963,7 +1965,8 @@
         "title": "編輯 {{id}}",
         "submit": "儲存修改",
         "connectionFieldsReadOnly": "來自 SSH 設定的連線資訊在此為唯讀；顯示名稱、自動連線和 Agent Proxy 仍可修改。",
-        "authenticationFromSshConfig": "驗證資訊來自 SSH 設定。"
+        "authenticationFromSshConfig": "驗證資訊來自 SSH 設定。",
+        "deviceHostReadOnly": "連線資訊由 Cindy 依你的裝置自動維護，在此為唯讀；顯示名稱、自動連線和 Agent Proxy 仍可修改。"
       },
       "keys": {
         "title": "配置 SSH 金鑰",
@@ -2179,7 +2182,10 @@
         "cancel": "保留原金鑰",
         "trust": "信任新金鑰並重新連線",
         "updateFailed": "無法更新主機信任記錄。連線資訊或已存金鑰可能已變更，也可能無法寫入記錄檔。請重新連線以更新指紋，並檢查檔案權限"
-      }
+      },
+      "fromMyDevice": "來自我的裝置",
+      "fromMyDeviceKeyPinned": "來自我的裝置 · 主機指紋已核對",
+      "deviceUnavailable": "暫不可用"
     },
     "appearance": {
       "chatLayout": {
@@ -3072,7 +3078,8 @@
         "refinement": "潤色",
         "preferences": "偏好",
         "usageData": "用量",
-        "speakerFilter": "聲紋過濾"
+        "speakerFilter": "聲紋過濾",
+        "offlineAsr": "離線辨識"
       },
       "serviceSource": {
         "label": "語音服務",
@@ -3313,7 +3320,8 @@
           "filters": {
             "all": "所有",
             "automatic": "自動新增",
-            "manual": "手動新增"
+            "manual": "手動新增",
+            "candidates": "候選詞"
           },
           "sources": {
             "automatic": "自動",
@@ -3326,6 +3334,14 @@
             "automaticAddedMultiple": "已自動加入詞典：{{term}} 等 {{count}} 個詞",
             "delete": "刪除",
             "deleteAriaLabel": "刪除自動加入的詞：{{term}}"
+          },
+          "candidates": {
+            "hint": "自動學習從你的手動修正中觀察到的候選詞，尚未達到自動轉正門檻。可一鍵加入詞典或刪除。",
+            "evidenceCount": "已觀察 {{count}} 次",
+            "promote": "轉正加入",
+            "promoteTooltip": "一鍵將該候選詞加入個人詞典",
+            "promotedToast": "已將「{{term}}」加入詞典",
+            "empty": "暫無自動學習候選詞。"
           }
         }
       },
@@ -3370,7 +3386,15 @@
         "toast": {
           "copied": "已複製",
           "copyFailed": "複製失敗"
-        }
+        },
+        "searchAriaLabel": "搜尋語音歷史記錄",
+        "searchPlaceholder": "搜尋轉寫或原始辨識內容…",
+        "showRawComparison": "對比原始辨識",
+        "hideRawComparison": "收起對比",
+        "rawLabel": "原始辨識",
+        "refinedLabel": "潤飾後",
+        "loadMore": "載入更多（剩餘 {{count}} 筆）",
+        "noSearchResults": "沒有相符的語音歷史記錄。"
       },
       "speakerFilter": {
         "label": "辨識我的聲音",
@@ -3444,6 +3468,32 @@
             "failed": "產生聲紋失敗，請重試。",
             "microphone": "無法使用麥克風，請檢查麥克風權限和裝置。",
             "noAudio": "麥克風沒有傳來聲音，請檢查裝置後重試。"
+          }
+        }
+      },
+      "offlineAsr": {
+        "label": "離線語音辨識",
+        "hint": "網路中斷或語音服務無法使用時，改用這台電腦辨識你說的話。",
+        "ariaLabel": "切換離線語音辨識",
+        "unsupported": "這台電腦的系統暫不支援離線語音辨識。",
+        "privacy": "離線辨識在這台電腦上完成，語音不會上傳。辨識模型為 FunAudioLLM 的 SenseVoice-Small。",
+        "actionFailed": "操作失敗，請稍後重試。",
+        "alwaysLocal": {
+          "label": "一律用本機辨識",
+          "hint": "語音一律在這台電腦上辨識，不經過雲端。使用 Cindy 官方服務時不做語音潤飾。",
+          "ariaLabel": "切換一律用本機辨識"
+        },
+        "model": {
+          "needed": "需要下載約 {{size}} 的辨識模型。",
+          "download": "下載",
+          "downloading": "正在下載辨識模型（{{done}} / {{total}}）",
+          "cancel": "取消",
+          "retry": "重試",
+          "failed": {
+            "network": "辨識模型下載失敗，請檢查網路後重試。",
+            "disk": "辨識模型無法儲存，請檢查磁碟空間後重試。",
+            "checksum": "下載的辨識模型驗證未通過，請重試。",
+            "unavailable": "暫時無法取得辨識模型，請稍後重試。"
           }
         }
       }
@@ -4004,7 +4054,7 @@
           "codexDesc": "Codex 使用 OpenAI Responses 協定。上游可選擇原生 Responses，或由 Cindy 橋接 Chat Completions、Anthropic Messages。填該來源用於 Codex 的 baseURL、金鑰與模型，留空則此來源不提供 Codex。",
           "codexUpstream": "目前上游協定：",
           "pi": "Pi",
-          "piDesc": "Pi 是多協定 harness：你的自訂或本機模型（Ollama、vLLM、自建端點）原生直連，不經 Cindy 的相容 Proxy。先在下方選 API 類型，再填該來源給 Pi 用的 base URL、金鑰與模型；留空則本來源不設定 Pi。"
+          "piDesc": "Pi 是多協定 Harness：你的自訂或本機模型（Ollama、vLLM、自建端點）原生直連，不經 Cindy 的相容 Proxy。先在下方選 API 類型，再填該來源給 Pi 用的 base URL、金鑰與模型；留空則本來源不設定 Pi。"
         },
         "errors": {
           "nameRequired": "請填寫顯示名稱",
@@ -5682,7 +5732,7 @@
       "title": "個人化",
       "subtitle": "自訂提示詞",
       "description": "為你的助手提供額外的指令和上下文。",
-      "placeholder": "在這裡輸入自訂指令，會追加到 Claude / Codex 的系統提示詞末尾。\n\n· 僅對 {{appName}} 內嵌的 Agent 會話生效；已有會話維持啟動時快照，修改後下一個新會話才套用。\n· 想讓所有 Claude Code 會話（含終端機直接執行、其他 IDE）硬性生效：在 ~/.claude/settings.json 裡設定 SessionStart hook（harness 級強制）。\n· Codex CLI 可在 ~/.codex/hooks.json 設定 SessionStart hook 強制注入（harness 級，和 CC 同款）；或透過 ~/.codex/AGENTS.md 自動載入（軟約束，模型可能忽略）。",
+      "placeholder": "在這裡輸入自訂指令，會追加到 Claude / Codex 的系統提示詞末尾。\n\n· 僅對 {{appName}} 內嵌的 Agent 會話生效；已有會話維持啟動時快照，修改後下一個新會話才套用。\n· 想讓所有 Claude Code 會話（含終端機直接執行、其他 IDE）硬性生效：在 ~/.claude/settings.json 裡設定 SessionStart hook（Harness 級強制）。\n· Codex CLI 可在 ~/.codex/hooks.json 設定 SessionStart hook 強制注入（Harness 級，和 CC 同款）；或透過 ~/.codex/AGENTS.md 自動載入（軟約束，模型可能忽略）。",
       "ariaLabel": "自訂指令",
       "save": "儲存",
       "overLimit": " — 已超出長度限制",
@@ -7327,6 +7377,98 @@
             "ready": "綠色實線：Agent-Net 連線已就緒",
             "busy": "橘點：任務執行中 / 機器忙碌",
             "error": "紅色點線：無回應或已暫停"
+          }
+        }
+      },
+      "sshAccess": {
+        "title": "允許我的其他裝置透過 SSH 連線這台電腦",
+        "description": "你的其他裝置會自動取得權限。撤銷某台裝置的存取權限時，它的 SSH 也會一併收回。",
+        "defaultOn": "雲端主機預設開啟。",
+        "defaultOff": "預設關閉。",
+        "descriptionWithDefault": "{{description}}{{defaultNote}}",
+        "aliasIntro": "在其他裝置的終端機中連線：<command>{{command}}</command>",
+        "recordUnreadable": "無法讀取這台電腦儲存的 SSH 存取紀錄，Cindy 暫時不會做任何變更。",
+        "blocked": {
+          "REMOTE_LOGIN_OFF": "macOS 的「遠端登入」尚未開啟，其他裝置暫時無法連線。請到「系統設定 → 一般 → 共享」開啟「遠端登入」。",
+          "SSHD_UNREACHABLE": "這台電腦上的 SSH 服務沒有執行，其他裝置暫時無法連線。可以在終端機中執行下面的命令來安裝並啟動它：",
+          "AUTHORIZED_KEYS_UNSUPPORTED": "Cindy 無法改寫這台電腦的 SSH 授權公鑰檔案。請檢查 ~/.ssh/authorized_keys 是否為連結、檔案過大或內容損毀。"
+        },
+        "otherDistributions": "其他 Linux 發行版請安裝 openssh-server 並啟動 sshd 服務。",
+        "copyCommand": "複製命令",
+        "openSharingSettings": "開啟共享設定",
+        "copied": "已複製",
+        "copyFailed": "複製失敗",
+        "listHeading": "可以 SSH 的裝置（{{count}}）",
+        "listEmpty": "還沒有裝置。你的其他裝置上線後會自動出現在這裡。",
+        "deviceMeta": "我的裝置 · 自動授權 · {{time}}",
+        "manualMeta": "手動新增的公鑰 · {{fingerprint}}",
+        "todayAt": "今天 {{time}}",
+        "inactive": "未生效",
+        "unknownDevice": "未知裝置",
+        "unnamedKey": "未命名的公鑰",
+        "remove": "移除",
+        "removedKey": "已移除公鑰",
+        "removeKeyFailed": "未能移除公鑰",
+        "removeDeviceConfirm": {
+          "heading": "要移除 {{name}} 的 SSH 存取嗎？",
+          "body": "這會撤銷 {{name}} 對這台電腦的存取權限，遠端控制也會一併收回，它的 SSH 工作階段會被中斷。之後可以在它的裝置卡片上重新允許「控制本機」。",
+          "bodyKeepsSessions": "這會撤銷 {{name}} 對這台電腦的存取權限，遠端控制也會一併收回。它已開啟的 SSH 工作階段不會自動中斷，需要時可用「中斷全部 SSH 工作階段」中斷。之後可以在它的裝置卡片上重新允許「控制本機」。"
+        },
+        "deviceRemoved": "已撤銷 {{name}} 的存取權限",
+        "deviceRemovedSessionsEnded": "已撤銷 {{name}} 的存取權限，並中斷了它的 {{count}} 個 SSH 工作階段",
+        "deviceRemovedSessionsLeft": "已撤銷 {{name}} 的存取權限，中斷了它的 {{count}} 個 SSH 工作階段。另有 {{unmapped}} 個工作階段無法確認是用哪把公鑰登入的，仍在執行，需要時可用「中斷全部 SSH 工作階段」中斷。",
+        "deviceRemovedSessionsKept": "已撤銷 {{name}} 的存取權限，它已開啟的 SSH 工作階段不會自動中斷",
+        "removeDeviceFailed": "未能完成移除 {{name}} 的 SSH 存取",
+        "addKey": "新增公鑰",
+        "addKeyDialog": {
+          "heading": "新增公鑰",
+          "body": "貼上一行 ssh-ed25519 公鑰，例如 ~/.ssh/id_ed25519.pub 的內容。只支援不帶選項的 ed25519 公鑰。",
+          "keyField": "公鑰",
+          "noteField": "備註（選填）",
+          "notePlaceholder": "例如：辦公室伺服器",
+          "submit": "新增公鑰"
+        },
+        "addKeyErrors": {
+          "INVALID_PARAMS": "這不是有效的 ssh-ed25519 公鑰。只支援單行、不帶選項的 ed25519 公鑰。",
+          "ALREADY_EXISTS": "這把公鑰已經可以連線這台電腦了。",
+          "PRECONDITION_FAILED": "暫時無法新增公鑰，請稍後再試。",
+          "SSH_ACCESS_KEY_LIMIT": "新增的公鑰已達上限（{{max}} 把）。移除一把後才能再新增。",
+          "INTERNAL": "未能新增公鑰。"
+        },
+        "addedKey": "已新增公鑰",
+        "endSessions": "中斷全部 SSH 工作階段",
+        "endSessionsConfirm": {
+          "heading": "要中斷全部 SSH 工作階段嗎？",
+          "body": "這會中斷這台電腦上目前使用者的全部 SSH 工作階段，包括不是透過 Cindy 授權的工作階段，正在執行的命令會被中斷。",
+          "action": "中斷全部工作階段"
+        },
+        "sessionsEnded": "已中斷 {{count}} 個 SSH 工作階段",
+        "sessionsUnsupported": "這台電腦暫不支援中斷 SSH 工作階段",
+        "endSessionsFailed": "未能中斷 SSH 工作階段",
+        "toggleFailed": "未能變更 SSH 存取設定",
+        "device": {
+          "rowName": "SSH",
+          "copy": "複製終端機命令",
+          "connect": "連線",
+          "connected": "已連線到 {{name}}",
+          "restore": "加入 SSH 遠端主機",
+          "restoreFailed": "未能將 {{name}} 加入 SSH 遠端主機",
+          "userDeleted": "你已將它從 SSH 遠端主機中刪除。",
+          "needsUpdate": "需要更新 Cindy：這台裝置上的 Cindy 還不支援 SSH 存取。",
+          "controlOff": "你關閉了「控制它」，Cindy 不會為它設定 SSH。",
+          "refused": "這台裝置沒有接受本機的 SSH 公鑰。",
+          "pending": "正在設定 SSH…",
+          "unavailable": {
+            "off": "暫不可用：對方關閉了 SSH 存取。",
+            "blocked": {
+              "SSHD_UNREACHABLE": "暫不可用：對方的 SSH 服務沒有執行。",
+              "REMOTE_LOGIN_OFF": "暫不可用：對方 Mac 的「遠端登入」尚未開啟。",
+              "AUTHORIZED_KEYS_UNSUPPORTED": "暫不可用：Cindy 無法改寫對方的 SSH 授權公鑰檔案。",
+              "PLATFORM_UNSUPPORTED": "暫不可用：對方的系統不支援 SSH 存取。",
+              "UNKNOWN": "暫不可用：對方目前無法接受 SSH 連線。"
+            },
+            "revoked": "暫不可用：對方撤銷了本機的存取權限。",
+            "removed": "暫不可用：這台裝置已不在你的帳號中。"
           }
         }
       }
@@ -10666,10 +10808,10 @@
       }
     },
     "byAgent": {
-      "title": "按 Agent / harness",
+      "title": "按 Agent / Harness",
       "subtitle": "近 30 天",
       "col": {
-        "agent": "Agent / harness",
+        "agent": "Agent / Harness",
         "total": "近 30 天 token",
         "totalInRange": "{{range}} token",
         "share": "佔比",
@@ -10999,12 +11141,14 @@
       "fileCount_other": "{{count}} 個檔案",
       "emptyTitle": "暫無改動",
       "emptyDesc": "本任務還沒有任何檔案改動。讓 Agent 編輯或建立檔案後，會在這裡出現。",
+      "emptyDescSvn": "版本控制下的檔案與 SVN 基準版本一致。",
+      "svnSelectFile": "選擇檔案以檢視差異。",
       "emptyDescGit": "當前 git worktree 沒有 staged 或 unstaged 改動。",
       "filterEmptyTitle": "當前過濾下暫無改動",
-      "filterEmptyDesc": "當前篩選或設定下沒有可顯示的 git 改動。",
+      "filterEmptyDesc": "當前篩選或設定下沒有可顯示的改動。",
       "noSessionTitle": "暫無任務",
       "noSessionDesc": "選擇一個本機任務後可檢視 git worktree 改動。",
-      "loadingTitle": "正在讀取 git 改動",
+      "loadingTitle": "正在讀取改動",
       "loadingDesc": "面板會保留上一次內容，讀取完成後重新整理。",
       "errorTitle": "讀取失敗",
       "refresh": "重新整理",
@@ -11278,6 +11422,10 @@
         "non-git": {
           "title": "不是 git 倉庫",
           "desc": "當前工作目錄下沒有可用的 git 倉庫。"
+        },
+        "svn-unavailable": {
+          "title": "找不到 SVN",
+          "desc": "安裝 Subversion 命令列用戶端即可檢視工作副本的差異。"
         },
         "git-unavailable": {
           "title": "git 不可用",
@@ -15250,6 +15398,24 @@
       "removeFromList": "從列表中移除",
       "missingDir": "目錄不存在"
     },
+    "remoteOutbox": {
+      "notSent": "未傳送",
+      "retry": "重試",
+      "delete": "刪除",
+      "deliveryUnconfirmed": "傳送結果未確認",
+      "recheckDelivery": "重新確認",
+      "waitingForPrevious": "等待前一則訊息",
+      "taskInactive": "這個任務目前無法接收訊息。",
+      "inputNotSupported": "這部電腦暫不支援向這個任務傳送這類訊息。",
+      "taskClearedBeforeSend": "任務已清空或正在清空，訊息仍儲存在這部裝置上。",
+      "invalidInput": "這則訊息包含無效內容，電腦未接收。",
+      "profileInUseByDesktop": "這份資料正被單獨執行的 Cindy 電腦端使用。請先結束它，再傳送。",
+      "other": "這個操作沒有完成。請稍後重試。",
+      "deleteConfirmTitle": "刪除這則訊息？",
+      "deleteConfirmBody": "這則訊息未能成功傳送，刪除後無法復原。",
+      "deleteUnconfirmedBody": "電腦可能已經收到這則訊息。刪除只會移除這部裝置上的待傳訊息。若電腦已收到，這則訊息仍會出現在對話記錄中。",
+      "cancel": "取消"
+    },
     "pendingQueue": {
       "waitingForDevice": "尚未傳送，待另一台電腦重新連線後傳送",
       "stopping": "停止處理中",
@@ -17285,6 +17451,7 @@
       "limited": "此任務使用的訂閱帳號用量已達上限。可等用量重設後重試，或選擇其他模型來源。",
       "limitedUntil": "此任務使用的訂閱帳號用量已達上限，預計於 {{resetAt}} 重設。可等重設後重試，或選擇其他模型來源。",
       "loginRequired": "此任務使用的訂閱帳號需要重新登入。請在執行任務的電腦上重新登入該帳號，再重試。",
+      "verificationRequired": "此任務使用的 Google 帳號需要驗證。請在瀏覽器中用該帳號登入 Google 完成驗證，再重試；也可以在模型供應商設定中換用其他帳號。",
       "signingIn": "此任務使用的訂閱帳號正在登入，請完成登入後重試。",
       "unavailable": "此任務繫結的訂閱帳號無法用於本次請求。請在執行任務的電腦上檢查模型供應商中的帳號設定，或選擇其他模型來源。",
       "legacy": "此任務繫結的訂閱帳號暫不可用。請在執行任務的電腦上檢查該帳號的登入與用量狀態，或選擇其他模型來源。此任務不會自動換號。"
@@ -20872,6 +21039,8 @@
     },
     "errors": {
       "piStartupCloudFile": "發現僅在雲端的指令檔案：{{path}}。它可能使 Pi 啟動等待。請在 Finder 中下載該檔案，確認已儲存在本機後重試；逾時也可能另有原因。",
+      "remoteEngineMissing": "遠端電腦沒有可用的引擎。請在那台電腦上安裝引擎並重新啟動 Cindy 後再試一次。",
+      "remoteCapabilityUnavailable": "目前伺服器或電腦尚不支援此操作。",
       "hostProfileInUseByDesktop": "這份資料正被單獨執行的 Cindy 電腦端使用。請先結束它，再傳送。",
       "hostProfileInUseByDesktopAtStart": "這份資料正被單獨執行的 Cindy 電腦端使用，Cindy 後台服務沒有啟動。請先結束它，重新啟動 Cindy 後台服務，然後重新開啟目前這個 Cindy 視窗。",
       "hostProfileInUseByDesktopRetry": "這份資料正被單獨執行的 Cindy 電腦端使用，暫時不能修改。請先結束它，再試一次。",
@@ -21079,7 +21248,7 @@
     "split": {
       "leadLabel": "Lead ({{agent}})",
       "workerLabel": "Worker ({{agent}})",
-      "leadNotFound": "找不到 Orca lead 任務",
+      "leadNotFound": "找不到 Orca Lead 任務",
       "waitingForWorker": "等待 Worker",
       "workerHiddenInSeparateWindow": "獨立視窗中不顯示 Worker 對話",
       "viewWorkerInMainWindow": "在主視窗查看",
@@ -23574,10 +23743,10 @@
   },
   "openAiAccountGroup": {
     "removeDescription": "此連線將不再接收組內的新任務。正在執行的任務仍留在原連線。",
-    "mergeDescription": "從 {{target}} 新建的任務可以使用這兩個供應商。登入、金鑰和既有任務保留在原處。建立調度關係前，Cindy 會測試 {{apiKey}} 的 API Key。",
+    "mergeDescription": "從 {{target}} 新建的任務將在可用成員間分配。登入、金鑰和既有任務保留在原處。Cindy 會測試 {{apiKey}} 的 API Key；如果只是餘額不足或達到計費上限，仍可併入，但在恢復可用前不會自動分配任務給它。",
     "modelUnavailable": "此連線無法呼叫本次自動選擇的模型。再次測試可嘗試其他候選。",
     "noTestModel": "目前的連線沒有可用於測試的模型。請確認 OpenAI 專案可呼叫哪些模型，再重新整理或更新此連線的模型清單。",
-    "billingPaused": "餘額不足或達到計費上限，已暫停組內分配。",
+    "billingPaused": "餘額不足或達到計費上限，已暫停自動分配。",
     "title": "帳號群組",
     "testPassed": "測試成功",
     "refresh": "重新整理配額"
@@ -23654,6 +23823,10 @@
     },
     "loginAccountAria": "重新登入 {{name}}",
     "loginIdentityMismatchStatus": "登入帳號不符",
+    "verificationRequiredStatus": "需要驗證帳號",
+    "verifyAccount": "前往驗證",
+    "verifyAccountAria": "在瀏覽器中驗證 {{name}}",
+    "verifyAccountDetail": "服務方要求先在瀏覽器裡驗證這個帳號才能使用。驗證完回到 Cindy，就能看到它的餘額。",
     "loginIdentityMismatch": "登入的帳號與所選帳號不一致。請重新登入，選擇列表中的這個帳號。",
     "unassigned": "帳號待分配",
     "boundUnavailable": "帳號已無法使用",
@@ -23817,7 +23990,15 @@
       "exceptionImage": "訊息裡有圖片，只在能看圖的來源裡選",
       "exceptionImageFallback": "訊息裡有圖片，但沒有能看圖的來源，照常選",
       "exceptionHours": "這個時段改走「{{name}}」",
-      "separator": "；"
+      "separator": "；",
+      "usageHabit": "根據你平時的用量優先選它",
+      "usageHabitQuota": "根據你平時的用量優先選它（還剩 {{left}}% 配額）",
+      "autoBalance": "其他來源配額偏緊或已有任務，優先用它分擔",
+      "autoBalanceQuota": "綜合餘量與負載優先選它（還剩 {{left}}% 配額）",
+      "lessBusy": "其他來源正在執行任務，先用空閒的它",
+      "paygFallback": "訂閱與共享暫不可用，改用按量付費來源兜底",
+      "paygReserve": "按量付費來源，其餘來源不可用時再兜底",
+      "standbyQuotaNeutral": "還剩 {{left}}% 配額，{{reset}} 重設，這次沒輪到"
     },
     "settings": {
       "autoSwitch": {
@@ -23852,6 +24033,8 @@
       "sourcesFull": "一個路由最多 {{count}} 個來源。",
       "addSource": "新增模型路由",
       "chooseModel": "選一個模型",
+      "editSource": "編輯來源",
+      "duplicateSource": "這條路由已包含該來源、模型和引擎。",
       "notConnected": "沒有連線",
       "moveUp": "上移",
       "moveDown": "下移",

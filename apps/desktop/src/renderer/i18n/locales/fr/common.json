@@ -1178,7 +1178,7 @@
     "permissionMissing": "Non accordée",
     "openPermissionSettings": "Accorder l'autorisation",
     "recheckPermissions": "Vérifier à nouveau",
-    "permissionActionFailed": "Impossible d'ouvrir le guide des autorisations. Réessayez depuis les paramètres Contrôle à distance sur l'ordinateur.",
+    "permissionActionFailed": "Impossible d'ouvrir le guide des autorisations. Réessayez dans Paramètres → Connexion à distance sur l'ordinateur.",
     "permissionCheckFailed": "Impossible de vérifier les autorisations. Assurez-vous que l'ordinateur est en ligne et réessayez.",
     "openGuideOnComputer": "Ouvrir le guide sur l'ordinateur",
     "permissionGuideOpened": "Le guide des autorisations est ouvert sur l'ordinateur. Poursuivez là-bas.",
@@ -1768,6 +1768,8 @@
       "pi": "Pi"
     },
     "usage": {
+      "recordedSpend": "Dépenses enregistrées {{amount}}",
+      "subscriptionEstimate": "Valeur estimée de l’abonnement {{amount}}",
       "estimateNote": "Valeur de l'abonnement = ce que coûterait la consommation aux tarifs API de référence. Ce n'est pas une facture.",
       "deviceSelf": "ce {{name}} (en direct)",
       "deviceSynced": "{{name}} (synchronisé le {{date}})",
@@ -1848,7 +1850,7 @@
       "range90": "90 jours",
       "listModels_one": "Modèles · {{n}} jour",
       "listModels_other": "Modèles · {{n}} jours",
-      "listTasks": "Tâches du jour",
+      "listTasks": "Aujourd'hui ici",
       "today": "Aujourd'hui",
       "manageTitle": "Gérer",
       "done": "Terminé",
@@ -2031,7 +2033,8 @@
         "title": "Modifier {{id}}",
         "submit": "Enregistrer",
         "connectionFieldsReadOnly": "Les détails de connexion issus de la configuration SSH sont ici en lecture seule. Le nom d'affichage, la connexion automatique et Agent Proxy restent modifiables.",
-        "authenticationFromSshConfig": "L'authentification provient de la configuration SSH."
+        "authenticationFromSshConfig": "L'authentification provient de la configuration SSH.",
+        "deviceHostReadOnly": "Cindy maintient les détails de connexion selon votre appareil ; ils sont donc ici en lecture seule. Le nom d'affichage, la connexion automatique et Agent Proxy restent modifiables."
       },
       "keys": {
         "title": "Configurer une clé SSH",
@@ -2247,7 +2250,10 @@
         "cancel": "Conserver la clé existante",
         "trust": "Approuver la nouvelle clé et se reconnecter",
         "updateFailed": "Impossible de mettre à jour la confiance de l'hôte. Les détails de connexion ou la clé enregistrée ont peut-être changé, ou le fichier de confiance n'a pas pu être écrit. Reconnectez-vous pour actualiser les empreintes et vérifiez les autorisations du fichier."
-      }
+      },
+      "fromMyDevice": "De mes appareils",
+      "fromMyDeviceKeyPinned": "De mes appareils · Empreinte de l'hôte vérifiée",
+      "deviceUnavailable": "Indisponible"
     },
     "appearance": {
       "chatLayout": {
@@ -3140,7 +3146,8 @@
         "refinement": "Affinage",
         "preferences": "Préférences",
         "usageData": "Consommation",
-        "speakerFilter": "Filtre par empreinte vocale"
+        "speakerFilter": "Filtre par empreinte vocale",
+        "offlineAsr": "Reconnaissance hors ligne"
       },
       "serviceSource": {
         "label": "Service vocal",
@@ -3381,7 +3388,8 @@
           "filters": {
             "all": "Tous",
             "automatic": "Automatiques",
-            "manual": "Manuels"
+            "manual": "Manuels",
+            "candidates": "Candidats"
           },
           "sources": {
             "automatic": "Auto",
@@ -3394,6 +3402,14 @@
             "automaticAddedMultiple": "{{count}} termes ajoutés automatiquement, dont {{term}}",
             "delete": "Supprimer",
             "deleteAriaLabel": "Supprimer le terme ajouté automatiquement : {{term}}"
+          },
+          "candidates": {
+            "hint": "Termes observés lors de vos corrections manuelles, pas encore promus automatiquement. Ajoutez-les ou supprimez-les.",
+            "evidenceCount": "Observé {{count}}×",
+            "promote": "Promouvoir",
+            "promoteTooltip": "Ajouter immédiatement ce candidat au dictionnaire",
+            "promotedToast": "« {{term}} » ajouté au dictionnaire",
+            "empty": "Aucun terme candidat pour le moment."
           }
         }
       },
@@ -3438,7 +3454,15 @@
         "toast": {
           "copied": "Copié",
           "copyFailed": "Échec de la copie"
-        }
+        },
+        "searchAriaLabel": "Rechercher dans l’historique vocal",
+        "searchPlaceholder": "Rechercher une transcription ou un texte brut…",
+        "showRawComparison": "Comparer brut / affiné",
+        "hideRawComparison": "Masquer la comparaison",
+        "rawLabel": "Reconnaissance brute",
+        "refinedLabel": "Affiné",
+        "loadMore": "Charger plus ({{count}} restants)",
+        "noSearchResults": "Aucune transcription correspondante."
       },
       "speakerFilter": {
         "label": "Reconnaître ma voix",
@@ -3512,6 +3536,32 @@
             "failed": "Impossible de créer l'empreinte vocale. Réessayez.",
             "microphone": "Le microphone ne peut pas être utilisé. Vérifiez l'autorisation du microphone et l'appareil.",
             "noAudio": "Aucun son ne provient du microphone. Vérifiez l'appareil et réessayez."
+          }
+        }
+      },
+      "offlineAsr": {
+        "label": "Reconnaissance vocale hors ligne",
+        "hint": "Quand le réseau ou le service vocal est indisponible, votre voix est reconnue sur cet ordinateur.",
+        "ariaLabel": "Activer ou désactiver la reconnaissance vocale hors ligne",
+        "unsupported": "Le système de cet ordinateur ne prend pas encore en charge la reconnaissance vocale hors ligne.",
+        "privacy": "La reconnaissance hors ligne s’effectue sur cet ordinateur et votre voix n’est jamais envoyée. Modèle : SenseVoice-Small de FunAudioLLM.",
+        "actionFailed": "Une erreur s’est produite. Réessayez plus tard.",
+        "alwaysLocal": {
+          "label": "Toujours reconnaître sur cet ordinateur",
+          "hint": "Votre voix est toujours reconnue sur cet ordinateur, sans passer par le cloud. Avec le service Cindy, l’amélioration vocale est désactivée dans ce mode.",
+          "ariaLabel": "Activer ou désactiver toujours reconnaître sur cet ordinateur"
+        },
+        "model": {
+          "needed": "Nécessite le téléchargement d’un modèle de reconnaissance d’environ {{size}}.",
+          "download": "Télécharger",
+          "downloading": "Téléchargement du modèle de reconnaissance ({{done}} / {{total}})",
+          "cancel": "Annuler",
+          "retry": "Réessayer",
+          "failed": {
+            "network": "Impossible de télécharger le modèle de reconnaissance. Vérifiez votre réseau et réessayez.",
+            "disk": "Impossible d’enregistrer le modèle de reconnaissance. Vérifiez l’espace disque et réessayez.",
+            "checksum": "Le modèle de reconnaissance téléchargé n’a pas passé la vérification. Réessayez.",
+            "unavailable": "Le modèle de reconnaissance n’est pas disponible pour le moment. Réessayez plus tard."
           }
         }
       }
@@ -7439,6 +7489,98 @@
             "error": "Pointillés rouges : sans réponse ou en pause"
           }
         }
+      },
+      "sshAccess": {
+        "title": "Autoriser mes autres appareils à se connecter à cet ordinateur en SSH",
+        "description": "Vos autres appareils obtiennent l'accès automatiquement. Révoquer l'accès d'un appareil retire aussi son accès SSH.",
+        "defaultOn": "Activé par défaut sur un ordinateur cloud.",
+        "defaultOff": "Désactivé par défaut.",
+        "descriptionWithDefault": "{{description}} {{defaultNote}}",
+        "aliasIntro": "Depuis un terminal sur vos autres appareils : <command>{{command}}</command>",
+        "recordUnreadable": "Cindy ne peut pas lire le registre d'accès SSH de cet ordinateur et ne modifiera donc rien pour le moment.",
+        "blocked": {
+          "REMOTE_LOGIN_OFF": "La session à distance de macOS est désactivée : vos autres appareils ne peuvent pas encore se connecter. Activez « Session à distance » dans Réglages Système → Général → Partage.",
+          "SSHD_UNREACHABLE": "Le serveur SSH n'est pas en cours d'exécution sur cet ordinateur : vos autres appareils ne peuvent pas encore se connecter. Pour l'installer et le démarrer, exécutez cette commande dans un terminal :",
+          "AUTHORIZED_KEYS_UNSUPPORTED": "Cindy ne peut pas modifier le fichier des clés SSH autorisées de cet ordinateur. Vérifiez si ~/.ssh/authorized_keys est un lien, s'il est trop volumineux ou endommagé."
+        },
+        "otherDistributions": "Sur les autres distributions Linux, installez openssh-server et démarrez le service sshd.",
+        "copyCommand": "Copier la commande",
+        "openSharingSettings": "Ouvrir les réglages Partage",
+        "copied": "Copié",
+        "copyFailed": "Copie impossible",
+        "listHeading": "Appareils pouvant utiliser SSH ({{count}})",
+        "listEmpty": "Aucun appareil pour l'instant. Vos autres appareils apparaissent ici dès qu'ils sont en ligne.",
+        "deviceMeta": "Mon appareil · Autorisé automatiquement · {{time}}",
+        "manualMeta": "Clé publique ajoutée · {{fingerprint}}",
+        "todayAt": "Aujourd'hui {{time}}",
+        "inactive": "Sans effet",
+        "unknownDevice": "Appareil inconnu",
+        "unnamedKey": "Clé publique sans nom",
+        "remove": "Retirer",
+        "removedKey": "Clé publique retirée",
+        "removeKeyFailed": "Impossible de retirer la clé publique",
+        "removeDeviceConfirm": {
+          "heading": "Retirer l'accès SSH de {{name}} ?",
+          "body": "Cela révoque l'accès de {{name}} à cet ordinateur. Le contrôle à distance est aussi révoqué et ses sessions SSH sont fermées. Vous pourrez réautoriser « Contrôler cet appareil » plus tard sur sa carte.",
+          "bodyKeepsSessions": "Cela révoque l'accès de {{name}} à cet ordinateur. Le contrôle à distance est aussi révoqué. Les sessions SSH qu'il a déjà ouvertes restent ouvertes jusqu'à ce que vous les fermiez avec « Fermer toutes les sessions SSH ». Vous pourrez réautoriser « Contrôler cet appareil » plus tard sur sa carte."
+        },
+        "deviceRemoved": "Accès de {{name}} révoqué",
+        "deviceRemovedSessionsEnded": "Accès de {{name}} révoqué. Sessions SSH fermées : {{count}}.",
+        "deviceRemovedSessionsLeft": "Accès de {{name}} révoqué. Sessions SSH fermées : {{count}}. Sessions laissées ouvertes faute de pouvoir identifier leur clé : {{unmapped}}. Pour les fermer aussi, utilisez « Fermer toutes les sessions SSH ».",
+        "deviceRemovedSessionsKept": "Accès de {{name}} révoqué. Les sessions SSH qu'il a déjà ouvertes restent ouvertes.",
+        "removeDeviceFailed": "Impossible de terminer le retrait de l'accès SSH de {{name}}",
+        "addKey": "Ajouter une clé publique",
+        "addKeyDialog": {
+          "heading": "Ajouter une clé publique",
+          "body": "Collez une ligne de clé publique ssh-ed25519, par exemple le contenu de ~/.ssh/id_ed25519.pub. Seules les clés ed25519 sans options sont prises en charge.",
+          "keyField": "Clé publique",
+          "noteField": "Note (facultatif)",
+          "notePlaceholder": "Par exemple : serveur du bureau",
+          "submit": "Ajouter la clé"
+        },
+        "addKeyErrors": {
+          "INVALID_PARAMS": "Ce n'est pas une clé publique ssh-ed25519 valide. Collez une seule ligne de clé ed25519 sans options.",
+          "ALREADY_EXISTS": "Cette clé publique peut déjà se connecter à cet ordinateur.",
+          "PRECONDITION_FAILED": "Impossible d'ajouter la clé publique pour le moment. Réessayez plus tard.",
+          "SSH_ACCESS_KEY_LIMIT": "Vous avez atteint la limite de {{max}} clés publiques ajoutées. Retirez-en une pour en ajouter une autre.",
+          "INTERNAL": "La clé publique n'a pas été ajoutée."
+        },
+        "addedKey": "Clé publique ajoutée",
+        "endSessions": "Fermer toutes les sessions SSH",
+        "endSessionsConfirm": {
+          "heading": "Fermer toutes les sessions SSH ?",
+          "body": "Cela ferme toutes les sessions SSH de l'utilisateur actuel sur cet ordinateur, y compris celles qui n'ont pas été autorisées par Cindy. Les commandes en cours d'exécution sont interrompues.",
+          "action": "Fermer toutes les sessions"
+        },
+        "sessionsEnded": "Sessions SSH fermées : {{count}}",
+        "sessionsUnsupported": "Cet ordinateur ne peut pas encore fermer les sessions SSH",
+        "endSessionsFailed": "Impossible de fermer les sessions SSH",
+        "toggleFailed": "Impossible de modifier l'accès SSH",
+        "device": {
+          "rowName": "SSH",
+          "copy": "Copier la commande du terminal",
+          "connect": "Se connecter",
+          "connected": "Connecté à {{name}}",
+          "restore": "Ajouter aux hôtes distants SSH",
+          "restoreFailed": "Impossible d'ajouter {{name}} aux hôtes distants SSH",
+          "userDeleted": "Vous l'avez supprimé des hôtes distants SSH.",
+          "needsUpdate": "Mise à jour de Cindy requise : Cindy sur cet appareil ne prend pas encore en charge l'accès SSH.",
+          "controlOff": "« Le contrôler » est désactivé : Cindy ne configure donc pas SSH pour cet appareil.",
+          "refused": "Cet appareil n'a pas accepté la clé SSH de cet ordinateur.",
+          "pending": "Configuration de SSH…",
+          "unavailable": {
+            "off": "Indisponible : l'accès SSH est désactivé sur cet appareil.",
+            "blocked": {
+              "SSHD_UNREACHABLE": "Indisponible : le serveur SSH de cet appareil n'est pas en cours d'exécution.",
+              "REMOTE_LOGIN_OFF": "Indisponible : « Session à distance » est désactivée sur ce Mac.",
+              "AUTHORIZED_KEYS_UNSUPPORTED": "Indisponible : Cindy ne peut pas modifier le fichier des clés SSH autorisées de cet appareil.",
+              "PLATFORM_UNSUPPORTED": "Indisponible : le système de cet appareil ne prend pas en charge l'accès SSH.",
+              "UNKNOWN": "Indisponible : cet appareil ne peut pas accepter de connexions SSH pour le moment."
+            },
+            "revoked": "Indisponible : cet appareil a révoqué l'accès de cet ordinateur.",
+            "removed": "Indisponible : cet appareil ne fait plus partie de votre compte."
+          }
+        }
       }
     },
     "tina": {
@@ -11121,12 +11263,14 @@
       "fileCount_other": "{{count}} fichiers",
       "emptyTitle": "Aucune modification",
       "emptyDesc": "Cette session n'a encore modifié aucun fichier. Les modifications de l'Agent apparaîtront ici.",
+      "emptyDescSvn": "Les fichiers versionnés correspondent à leur révision de base SVN.",
+      "svnSelectFile": "Sélectionnez un fichier pour afficher ses modifications.",
       "emptyDescGit": "Le worktree git actuel ne contient aucune modification indexée ou non indexée.",
       "filterEmptyTitle": "Aucune modification pour ce filtre",
-      "filterEmptyDesc": "Aucune modification git n'est visible avec le filtre ou les paramètres actuels.",
+      "filterEmptyDesc": "Aucune modification n'est visible avec le filtre ou les paramètres actuels.",
       "noSessionTitle": "Aucune session",
       "noSessionDesc": "Sélectionnez une session locale pour passer en revue les modifications de son worktree git.",
-      "loadingTitle": "Lecture des modifications git",
+      "loadingTitle": "Lecture des modifications",
       "loadingDesc": "Le panneau conserve le contenu précédent jusqu'à la fin de l'actualisation.",
       "errorTitle": "Impossible de lire les modifications",
       "refresh": "Actualiser",
@@ -11412,6 +11556,10 @@
         "non-git": {
           "title": "Pas un dépôt git",
           "desc": "Le répertoire de travail actuel ne contient pas de dépôt git utilisable."
+        },
+        "svn-unavailable": {
+          "title": "SVN indisponible",
+          "desc": "Installez le client en ligne de commande Subversion pour examiner cette copie de travail."
         },
         "git-unavailable": {
           "title": "Git indisponible",
@@ -15434,6 +15582,24 @@
       "removeFromList": "Retirer de la liste",
       "missingDir": "Dossier introuvable"
     },
+    "remoteOutbox": {
+      "notSent": "Non envoyé",
+      "retry": "Réessayer",
+      "delete": "Supprimer",
+      "deliveryUnconfirmed": "Envoi non confirmé",
+      "recheckDelivery": "Vérifier à nouveau",
+      "waitingForPrevious": "En attente du message précédent",
+      "taskInactive": "Cette tâche ne peut pas recevoir de messages pour le moment.",
+      "inputNotSupported": "Cet ordinateur ne prend pas en charge l’envoi de ce type de message à cette tâche.",
+      "taskClearedBeforeSend": "La tâche a été vidée ou est en cours de nettoyage. Le message reste enregistré sur cet appareil.",
+      "invalidInput": "L’ordinateur a refusé le message, car son contenu est invalide.",
+      "profileInUseByDesktop": "Ces données sont utilisées par l’application de bureau Cindy qui s’exécute seule. Quittez-la, puis renvoyez le message.",
+      "other": "Cette action n'a pas abouti. Réessayez dans un instant.",
+      "deleteConfirmTitle": "Supprimer ce message ?",
+      "deleteConfirmBody": "Ce message n'a pas été envoyé. Sa suppression est irréversible.",
+      "deleteUnconfirmedBody": "L’ordinateur a peut-être déjà reçu ce message. La suppression retire uniquement le message en attente sur cet appareil. Si l’ordinateur l’a reçu, il apparaîtra toujours dans l’historique de la conversation.",
+      "cancel": "Annuler"
+    },
     "pendingQueue": {
       "waitingForDevice": "Non envoyé · Envoi à la reconnexion de l’autre ordinateur",
       "stopping": "Arrêt en cours",
@@ -17537,6 +17703,7 @@
       "limited": "Le compte avec abonnement utilisé par cette tâche a atteint sa limite d’utilisation. Attendez sa réinitialisation ou choisissez une autre source de modèles.",
       "limitedUntil": "Le compte avec abonnement utilisé par cette tâche a atteint sa limite d’utilisation. Réinitialisation prévue : {{resetAt}}. Attendez cette date ou choisissez une autre source de modèles.",
       "loginRequired": "Le compte avec abonnement utilisé par cette tâche nécessite une nouvelle connexion. Reconnectez-vous sur l’ordinateur qui exécute la tâche, puis réessayez.",
+      "verificationRequired": "Le compte Google utilisé par cette tâche doit être validé. Connectez-vous à Google avec ce compte dans un navigateur, terminez la validation, puis réessayez. Vous pouvez aussi passer à un autre compte dans les réglages du fournisseur de modèles.",
       "signingIn": "La connexion au compte avec abonnement utilisé par cette tâche est en cours. Réessayez une fois la connexion terminée.",
       "unavailable": "Le compte avec abonnement affecté à cette tâche ne peut pas être utilisé pour cette demande. Vérifiez le compte dans les paramètres du fournisseur de modèles sur l’ordinateur d’exécution, ou choisissez une autre source de modèles.",
       "legacy": "Le compte avec abonnement affecté à cette tâche est indisponible. Vérifiez sa connexion et son utilisation sur l’ordinateur d’exécution, ou choisissez une autre source de modèles. Le compte n’est pas changé automatiquement."
@@ -21170,6 +21337,8 @@
     },
     "errors": {
       "piStartupCloudFile": "Un fichier d’instructions uniquement dans le cloud peut retarder le démarrage de Pi : {{path}}. Téléchargez ce fichier dans le Finder, attendez qu’il soit disponible en local, puis réessayez. Le délai dépassé peut avoir une autre cause.",
+      "remoteEngineMissing": "Aucun moteur n’est disponible sur l’ordinateur distant. Installez un moteur sur cet ordinateur, redémarrez Cindy, puis réessayez.",
+      "remoteCapabilityUnavailable": "Le serveur ou l'ordinateur actuel ne prend pas encore en charge cette action.",
       "hostProfileInUseByDesktop": "Ces données sont utilisées par l’application de bureau Cindy qui s’exécute seule. Quittez-la, puis renvoyez le message.",
       "hostProfileInUseByDesktopAtStart": "Ces données sont utilisées par l’application de bureau Cindy qui s’exécute seule ; le service d’arrière-plan Cindy n’a donc pas démarré. Quittez-la, redémarrez le service d’arrière-plan Cindy, puis rouvrez cette fenêtre Cindy.",
       "hostProfileInUseByDesktopRetry": "Ces données sont utilisées par l’application de bureau Cindy qui s’exécute seule ; cette modification n’est donc pas possible pour le moment. Quittez-la, puis réessayez.",
@@ -23914,10 +24083,10 @@
   },
   "openAiAccountGroup": {
     "removeDescription": "Cette connexion ne recevra plus de nouvelles tâches du groupe. Les tâches en cours resteront sur cette connexion.",
-    "mergeDescription": "Les nouvelles tâches lancées via {{target}} pourront utiliser les deux fournisseurs. Les connexions, les clés et les tâches existantes restent en place. Cindy testera la clé API de {{apiKey}} avant de relier les fournisseurs.",
+    "mergeDescription": "Les nouvelles tâches lancées via {{target}} seront attribuées aux membres disponibles. Les connexions, les clés et les tâches existantes restent en place. Cindy testera la clé API de {{apiKey}}. Un solde insuffisant ou une limite de facturation n’empêche pas son ajout, mais aucune tâche ne lui sera attribuée automatiquement avant qu’elle soit de nouveau disponible.",
     "modelUnavailable": "Cette connexion ne peut pas utiliser le modèle choisi pour le test. Un nouveau test peut essayer un autre modèle.",
     "noTestModel": "Aucun modèle configuré n’est disponible pour le test. Vérifiez les modèles autorisés dans votre projet OpenAI, puis actualisez ou modifiez la liste de modèles de cette connexion.",
-    "billingPaused": "Attribution suspendue en raison d’un solde insuffisant ou d’une limite de facturation.",
+    "billingPaused": "Attribution automatique suspendue en raison d’un solde insuffisant ou d’une limite de facturation.",
     "title": "Groupe de comptes",
     "testPassed": "Test réussi",
     "refresh": "Actualiser le quota"
@@ -23994,6 +24163,10 @@
     },
     "loginAccountAria": "Se reconnecter à {{name}}",
     "loginIdentityMismatchStatus": "Le compte ne correspond pas",
+    "verificationRequiredStatus": "Vérification requise",
+    "verifyAccount": "Vérifier",
+    "verifyAccountAria": "Vérifier {{name}} dans le navigateur",
+    "verifyAccountDetail": "Le service demande de vérifier ce compte dans votre navigateur avant de l’utiliser. Son quota s’affiche une fois la vérification terminée.",
     "loginIdentityMismatch": "Vous avez utilisé un autre compte. Reconnectez-vous avec le compte affiché sur cette ligne.",
     "unassigned": "Compte non attribué",
     "boundUnavailable": "Compte indisponible",
@@ -24161,7 +24334,15 @@
       "exceptionImage": "Le message contient des images : seules les sources capables de les voir ont été prises en compte",
       "exceptionImageFallback": "Le message contient des images, mais aucune source ne peut les voir : choix habituel",
       "exceptionHours": "Sur cette plage horaire, utilise « {{name}} » à la place",
-      "separator": " ; "
+      "separator": " ; ",
+      "usageHabit": "Choisie en priorité selon vos habitudes d’utilisation",
+      "usageHabitQuota": "Choisie en priorité selon vos habitudes d’utilisation ({{left}} % de quota restant)",
+      "autoBalance": "Prend le relais pendant que les autres sources sont tendues ou occupées",
+      "autoBalanceQuota": "Équilibrée selon la marge de quota et la charge ({{left}} % de quota restant)",
+      "lessBusy": "Les autres sources exécutent des tâches, celle-ci est libre et passe en premier",
+      "paygFallback": "Abonnements et sources partagées indisponibles : bascule sur le paiement à l’usage",
+      "paygReserve": "Réserve en paiement à l’usage, utilisée seulement si les autres sources sont indisponibles",
+      "standbyQuotaNeutral": "Il lui reste {{left}} % de quota, réinitialisé le {{reset}} ; non retenue cette fois"
     },
     "settings": {
       "autoSwitch": {
@@ -24196,6 +24377,8 @@
       "sourcesFull": "Une route accepte jusqu'à {{count}} sources.",
       "addSource": "Ajouter un itinéraire de modèles",
       "chooseModel": "Choisir un modèle",
+      "editSource": "Modifier la source",
+      "duplicateSource": "Cette combinaison de source, de modèle et de moteur existe déjà dans cet itinéraire.",
       "notConnected": "Non connectée",
       "moveUp": "Monter",
       "moveDown": "Descendre",

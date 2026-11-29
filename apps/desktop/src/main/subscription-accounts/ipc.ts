@@ -7,14 +7,21 @@ import { getDeviceLinkInvokeContext, type DeviceLinkInvokeContext } from '../dev
 import { throwIpcError } from '../utils/ipcValidate.js';
 import {
   SUBSCRIPTION_ACCOUNTS_CHANNEL,
+  isPluginEngineProviderIdShape,
   isSubscriptionPoolProviderIdShape,
   isSubscriptionProvider,
 } from '../../shared/subscriptionAccounts.js';
+import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../shared/pluginEngines.js';
 import {
   parseSubscriptionAccountCommand,
   parseSubscriptionSessionAccountQuery,
 } from './commands.js';
-import { onPluginEngineAccountsChanged } from '../plugin-engine-accounts/runtime.js';
+import {
+  onPluginEngineAccountsChanged,
+  readPluginEngineSessionAccount,
+} from '../plugin-engine-accounts/runtime.js';
+import { isPluginEngineModelTurnedOff, isPluginEngineOfferedRemotely } from '../maker-host/pluginEngineRemoteUse.js';
+import { remoteModelAccess } from '../device-link/remoteModelAccess.js';
 export { parseSubscriptionAccountCommand } from './commands.js';
 import { executeSubscriptionAccountCommand } from './service.js';
 import {
@@ -25,6 +32,7 @@ import {
   readLegacySubscriptionPoolUsage,
   readSubscriptionSessionAccount,
   readSubscriptionSessionUsage,
+  readSubscriptionUsage,
 } from './runtime.js';
 import { broadcast } from '../device-link/index.js';
 import { setRemoteSubscriptionPoolQuotaReader } from '../device-link/dispatch.desktop.js';
@@ -100,13 +108,47 @@ export function registerSubscriptionAccountsIpc(): void {
     if (!context) assertTrustedAppRendererEvent(event);
     const session = parseSubscriptionSessionAccountQuery(raw);
     if (session) {
+      if (isPluginEngineProviderIdShape(session.providerId)) {
+        if (context && !isOwnComputerContext(context))
+          throwIpcError('PERMISSION_DENIED', 'Account management requires the owner');
+        try {
+          return await readPluginEngineSessionAccount(session.providerId, session, {
+            remote: !!context,
+            ownComputer: isOwnComputerContext(context),
+            isRemoteOffered: (providerId, model) =>
+              !isPluginEngineModelTurnedOff(providerId, model)
+              && isPluginEngineOfferedRemotely(providerId)
+              && remoteModelAccess.allows(providerId, model ?? PLUGIN_ENGINE_DEFAULT_MODEL),
+          });
+        } catch {
+          throwIpcError('SUBSCRIPTION_ACCOUNT_FAILED', 'Could not read the task account');
+        }
+      }
       try {
-        return await readSubscriptionSessionAccount(session.providerId, session, {
+        return await readSubscriptionSessionAccount(session.providerId as 'anthropic' | 'openai', session, {
           remote: !!context, ownComputer: isOwnComputerContext(context),
         });
       } catch {
         throwIpcError('SUBSCRIPTION_ACCOUNT_FAILED', 'Could not read the task account');
       }
+    }
+    // Same-account cross-computer desensitized subscription usage projection.
+    // Sensitive fields (email, directory, account fingerprint, credentials) never leave this host.
+    if (raw && typeof raw === 'object' && !Array.isArray(raw) && (raw as { action?: unknown }).action === 'usage') {
+      if (context && !isOwnComputerContext(context))
+        throwIpcError('PERMISSION_DENIED', 'Subscription usage requires the owner');
+      const value = raw as Record<string, unknown>;
+      const providerId = value.providerId;
+      if (
+        !Object.keys(value).every((key) => key === 'action' || key === 'providerId')
+        || (providerId !== undefined && (typeof providerId !== 'string' || !/^[a-z0-9_-]{1,40}$/.test(providerId)))
+      ) {
+        throwIpcError('INVALID_PARAMS', 'Invalid subscription usage query');
+      }
+      const owner = activeOwnerScopeKey();
+      const result = await readSubscriptionUsage(providerId);
+      if (owner !== activeOwnerScopeKey()) throwIpcError('PERMISSION_DENIED', 'Account owner changed');
+      return result;
     }
     if (raw && typeof raw === 'object' && 'action' in raw
       && (raw.action === 'discover-logins' || raw.action === 'attach-login' || raw.action === 'pick-login')) {
@@ -138,7 +180,7 @@ export function registerSubscriptionAccountsIpc(): void {
         throwIpcError('SUBSCRIPTION_ACCOUNT_FAILED', 'Could not verify the selected subscription login');
       }
     }
-    const command = parseSubscriptionAccountCommand(raw);
+    const command = parseSubscriptionAccountCommand(raw, !context);
     // A secret (a plugin engine's API key) is typed into this computer's own window only: it never
     // travels between computers (plugin-security-and-authoring.md 内联凭证只走本机).
     if (context && 'secret' in command && command.secret !== undefined)

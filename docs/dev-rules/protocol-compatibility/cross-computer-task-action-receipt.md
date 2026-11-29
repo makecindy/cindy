@@ -48,6 +48,11 @@
 ## 普通任务远程创建与项目发现（2026-11-11）
 
 同一 `maker:session:handoff` 通道增加 `ordinaryCreateVersion: 1`、`projectCatalogVersion: 1` 能力。
+显式选择插件引擎的普通任务仅在接收端另外声明 `ordinaryCreatePluginEngine: 1` 时发送。`create.agentKind` 增加 `acp`，
+`create.providerId` 指定引擎，与 `model` 和 `agentDeviceId` 一起绑定在现有创建回执里。跨电脑创建的工作电脑须为同账号电脑，
+接收端按其插件目录准入，不经此回执转借跨账号引擎。普通任务在本机创建时仍可按原授权使用已收到的插件引擎分享，
+见[插件引擎远程调用](plugin-harnesses.md)。旧 Desktop 与只支持内置引擎的 Node Host 不声明该能力，显式选择 ACP 时不发送创建请求。
+不变更 channel、授权规则或中转帧。回归见 `sessionHandoffRemote.test.ts` 和 Node Host `device-link.test.mjs`。
 新发送端先探测；旧接收端没有能力时不发送创建请求。旧的既有任务投递与 `plainRequestBody` 协商不变。
 
 - `action: create` 携带预分配 UUID、普通创建选项 `create`、原有正文与来源回执。
@@ -70,11 +75,39 @@
   不经 preload 暴露、不给共享访客开放。无新 channel、relay 载荷类型、服务端或数据库 migration；
   自建中转仍透传原有加密 invoke，对新旧两端都不增加中转要求。
 
+## 新任务 worktree 的基线与回执中的实际位置（2026-11-28）
+
+`action: create` 的 `create` 增加可选 `baseRef`：新任务 worktree 的显式基线（分支、远端引用或提交），
+只在 `useWorktree` 为真时有意义。接收端在同一次能力查询返回 `ordinaryCreateBaseRef: 1`。
+
+- 创建选项是严格解析的，旧接收端会拒绝未知字段。新发送端只在调用方传了基线时才带 `baseRef`，
+  并且先看能力位：目标没有 `ordinaryCreateBaseRef` 时返回 `REMOTE_UNSUPPORTED`，不发送创建请求，
+  也不去掉基线改从默认分支创建。没传基线的创建请求与此前逐字相同，新旧两端照常互通。
+- `baseRef` 是创建配置的一部分，随 `operation` 一起绑定到行动回执，接收端在准备 worktree 和首次
+  持久化前照常核对，同一正文不能被换成另一条基线。
+- 接收端不信任对端：再次校验格式（不允许以 `-` 开头或含控制字符），有 `baseRef` 而没有
+  `useWorktree` 返回 `INVALID_ARGS`。基线在任务所在电脑上解析；点名远端分支时先在同一份有界网络
+  预算内拉取这一条分支。解析不了返回 `WORKTREE_UNAVAILABLE`，不创建任务、不回退默认分支。
+- 创建成功的回包增加三个可选字段，均为追加，旧发送端忽略：
+  - `worktreeBaseRef`：worktree 实际切出的引用，建了 worktree 时出现（没传基线时为默认基线）。
+  - `worktreeBaseStaleReason`：基线没能从远端刷新，取自任务所在电脑上已有的副本。
+  - `agentDeviceId`：模型由哪台电脑提供，`null` 为任务所在电脑自己。
+- 旧接收端不返回这些字段。发送端按缺失处理：工具回执不给出 `provider_device_id`，并说明位置未知，
+  不推断为目标电脑自己的供应商。
+- Desktop 接收端与 Node Host 共用同一份创建实现，两者都声明 `ordinaryCreateBaseRef: 1`。
+  没有新 channel、relay 载荷类型、服务端或数据库 migration；自建中转仍透传原有加密 invoke，
+  对新旧两端都不增加中转要求。
+
+回归覆盖 `apps/desktop/src/main/maker-ipc/__tests__/sessionHandoffIpc.test.ts`（接收端）、
+`apps/desktop/src/main/mcp-integrations/__tests__/sessionHandoffRemote.test.ts`（发送端协商与旧端回包）、
+`apps/host/src/device-link.test.mjs`（真实回环连接上的 Node Host 创建），以及
+`apps/desktop/src/main/__tests__/worktreeDetectCwd.git-integration.test.ts`（真实 Git 的远端基线拉取）。
+
 ## Node Host 接收普通任务
 
 Node Host 在同账号 Device Link 注册同一组 `maker:session:handoff` 操作，声明
 `taskActionVersion: 1`、`plainRequestBody: 1`、`pluginCaller: 1`、
-`ordinaryCreateVersion: 1` 和 `projectCatalogVersion: 1`。控制桌面沿用现有的能力探测和参数；
+`ordinaryCreateVersion: 1`、`ordinaryCreateBaseRef: 1` 和 `projectCatalogVersion: 1`。控制桌面沿用现有的能力探测和参数；
 未接入的旧 Host 仍拒绝此通道。Host 未声明 `ordinaryCreateAutoTitle`，控制端沿用生成短标题的兼容路径。
 回执复核沿原通道向发送电脑请求，使用现有后台链路，不订阅推送。关远控、撤权、换账号或换资料所有权后，
 先前入队的消息无法继续通过复核。目标在最终入队检查中已不存在或不可用时返回
@@ -103,3 +136,16 @@ Host 在此阶段仍不声明 Worker 执行能力。共享任务访客不获准�
 未新增 wire 字段或中转处理，自建中转继续透传同样的 invoke 和 invoke-result。
 回归覆盖 `apps/host/src/device-link.test.mjs` 的真实回环连接、伙伴拒绝、创建后未送达与回执释放，
 以及队列写后结果不明时保留认领。`apps/host/src/agent/input-queue.test.mjs` 覆盖排队撤销。
+
+## 跨电脑任务运行控制、队列管理与订阅用量（2026-11-28）
+
+同一 `maker:session:handoff` 通道增量声明 `sessionControlVersion: 1` 能力位，覆盖任务运行探针与控制面：
+
+- `action: 'get-runtime'` / `'list-queue'`：只读查询目标电脑任务的完整运行时状态与输入队列，目标任务 ID 位于顶层 `sessionId`，由 `dispatch` 的隐藏伙伴边界统一拦截。
+- `action: 'set-runtime'` / `'stop-turn'` / `'control-session'`：在目标电脑直调 `sessionControlService`，保留 `expectedGeneration` CAS、原子补丁、可选 `agentDeviceId`（`local` 或目标本机 ID 归一为 `null`）、`permissionMode` 权限提交回滚与优雅停止语义；绝不静默降级为 UI 通道。`control-session` 且 `control.action === 'compact'` 时，`resolveRemoteInvokeTimeoutMs` 沿用 11 分钟预算（同 `maker:compact-session`），其余动作保持 65 秒。
+- `action: 'steer'` / `'queue-update'`：携带正文、`sender`、可选 `requestSource` 与发送端签发的 `taskActionReceipt`（`operation` 分别为 `'steer'` 与 `'queue-update:<queuedMessageId>'`），与原投递共用认领表与回执复核。`steer` 为同轮同步注入，结束后立即释放回执；`queue-update` 成功后将新回执绑定到替换后的排队项并释放旧排队项回执，失败时立即释放新回执。
+- `action: 'queue-cancel'` / `'queue-steer'` / `'queue-move'`：以服务端认证的 `controllerDeviceId` 构造任务身份 `deviceId::callerSessionId` 或插件身份 `deviceId::pluginId` 校验队列项归属。
+- 写操作在探测阶段发现缺 `sessionControlVersion: 1` 时明确返回 `REMOTE_UNSUPPORTED`（覆盖旧版 Desktop 与未装配 `sessionControlService` 的 Node Host）；在途超时、断连或账号切换后返回 `REMOTE_RESULT_UNKNOWN`（`steer` 返回 `DELIVERY_UNKNOWN`），不自动重试。
+- `get_subscription_usage(device)`（Agent 工具、插件与自动化脚本 `usage.get_subscription_usage` 共用）复用既有白名单通道 `maker:subscription-accounts` 新增只读 `action: 'usage'`（仅同账号电脑 `isOwnComputerContext`，拒绝共享访客与供应商分享受邀者），在目标电脑直接执行 `readSubscriptionUsage` 返回已脱敏白名单投影（敏感字段永不上网线），旧端报 `INVALID_PARAMS` / `CHANNEL_NOT_ALLOWED` 时映射为 `REMOTE_UNSUPPORTED`。
+- `get_task_digest` 跨电脑摘要复用既有的 `local-db:sessions:get`（`runtimeGeneration`）与 `maker:input:get-projection`。后者可选请求 `{ summary: true }`，新版接收端只返回 `queuedCount` 与 `queuePaused`，不在共享连接上传排队正文；旧端忽略选项并返回完整投影，发送端仍能从 `pendingQueue.length` 读取队列数。读取失败时优雅回退为 `null` / 省略。无新增 channel、relay kind 或自建中转改动。
+- 无新增 Device Link channel、relay kind、allowlist 变更、服务端变更或数据库 migration；自建中转继续透传既有加密 invoke，无需升级。
