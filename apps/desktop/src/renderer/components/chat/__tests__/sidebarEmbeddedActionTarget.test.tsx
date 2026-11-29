@@ -40,11 +40,6 @@ vi.mock('@/features/right-sidebar/lib/openInSidebarFileBrowser', () => ({
   openFileInSidebarFileBrowser: vi.fn(async () => true),
 }));
 
-vi.mock('@/lib/remoteFileOpen', () => ({
-  copyRemoteChatFile: vi.fn(),
-  downloadRemoteChatEntry: vi.fn(),
-}));
-
 vi.mock('@/lib/toast', () => ({
   toast: { success: vi.fn(), error: vi.fn() },
 }));
@@ -61,6 +56,8 @@ import { ChatSessionFileProvider } from '../ChatSessionFileContext';
 import { UserAttachmentChip } from '../UserAttachmentChip';
 import { useFileChipContextMenu } from '../useFileChipContextMenu';
 import { useOpenWithMenu } from '../useOpenWithMenu';
+
+const saveChatAttachmentAs = vi.fn(async () => ({ status: 'canceled' as const }));
 
 function ActionProbe({ html = false }: { html?: boolean }) {
   const menu = useFileChipContextMenu({
@@ -114,6 +111,7 @@ describe('sidebar-embedded action target', () => {
     Object.defineProperty(window, 'electronAPI', {
       configurable: true,
       value: {
+        saveChatAttachmentAs,
         fileBrowser: {
           previewHtml: vi.fn(async () => ({ ok: true, url: 'http://127.0.0.1:12345/preview/' })),
         },
@@ -134,6 +132,30 @@ describe('sidebar-embedded action target', () => {
 
     await waitFor(() => expect(openFileInSidebarFileBrowser).toHaveBeenCalledWith('task', 'notes.md'));
     expect(openPopup).not.toHaveBeenCalled();
+  });
+
+  // Attachment preview rules require a staged executable to go through Save As.
+  // Helper tests cover staging, while this click covers the attachment's routing.
+  it('sends a restricted attachment straight to Save As with the sidebar preferred', async () => {
+    setAttachmentPreviewPreference('sidebar');
+    const openPopup = vi.fn();
+    render(
+      <ChatSessionFileProvider value={{ sessionId: 'task', workingDir: '/repo', origin: LOCAL_FILE_ORIGIN }}>
+        <UserAttachmentChip
+          file={{ name: 'installer.exe', path: '/repo/attachment.bin' }}
+          onOpenTextPreview={openPopup}
+        />
+      </ChatSessionFileProvider>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'chat.userMessage.saveAttachmentAs' }));
+
+    await waitFor(() => expect(saveChatAttachmentAs).toHaveBeenCalledWith({
+      sourcePath: '/repo/attachment.bin',
+      suggestedName: 'installer.exe',
+    }));
+    expect(openPopup).not.toHaveBeenCalled();
+    expect(openFileInSidebarFileBrowser).not.toHaveBeenCalled();
   });
 
   it('keeps HTML in the visible Lead browser and avoids locating files in another task tree', async () => {
