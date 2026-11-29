@@ -1811,6 +1811,7 @@
         "codex": "Codex",
         "pi": "Pi"
       },
+      "harnessAmountTotal": "By engine · API cost + subscription estimate = {{amount}}",
       "dailyAverage": "Daily avg",
       "paid": "Paid",
       "range7": "7 days",

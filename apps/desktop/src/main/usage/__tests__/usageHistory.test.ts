@@ -387,11 +387,12 @@ describe('readUsageHistoryWith', () => {
     expect(result.totals.last30DaysEstimatedValue).toMatchObject({ amount: estimate, currency, approximate: true });
     expect(result.totals.last30DaysWithEstimatedValue.amount).toBeCloseTo(3 + estimate);
     const scope = usageScope(result, [TODAY], []);
-    expect(scope.daily).toEqual([{ money: [3, estimate, 0], paid: 3, tokens: [20, 1_000_000, currency === 'USD' ? 30 : 0] }]);
+    const widgetDay = { money: [3, estimate, 0], paid: 3, tokens: [20, 1_000_000, currency === 'USD' ? 30 : 0] };
+    expect(scope.daily).toEqual([{ ...widgetDay, recordedSpend: 3, ...(estimate ? { subscriptionEstimate: estimate } : {}) }]);
     const view = usageView(result);
     expect(view.usage.scopes.all.daily).toEqual(scope.daily);
     expect(view.strings).not.toHaveProperty('moneyAbout');
-    expect(buildUsageWidgetSnapshot(view, Date.now(), () => null)?.usage.daily).toEqual(scope.daily);
+    expect(buildUsageWidgetSnapshot(view, Date.now(), () => null)?.usage.daily).toEqual([widgetDay]);
     if (currency === 'USD') {
       expect(result.modelDaily.find(row => row.model === 'foreign-model')?.money.amount).toBe(0);
       expect(result.totals.todayTokens).toBe(1_000_050);
@@ -416,7 +417,7 @@ describe('readUsageHistoryWith', () => {
     const scope = usageScope(result, [TODAY], []);
     const view = usageView(result);
     const expectedDay = { money: [0, 0, 0], paid: 0, tokens: [0, 0, 0, 0, 11635] };
-    expect(view.usage.scopes.all.daily).toEqual([expectedDay]);
+    expect(view.usage.scopes.all.daily).toEqual([{ ...expectedDay, recordedSpend: 0 }]);
     const widget = buildUsageWidgetSnapshot(view, Date.now(), () => null, scope.modelSeries)?.usage;
     expect(widget?.daily).toEqual([{ ...expectedDay, models: [0, 0], modelTokens: [11635, 0] }]);
     expect(widget?.models).toEqual([{ name: usage.model, harness: 'acp' }]);
@@ -1079,7 +1080,9 @@ describe('multi-device scope', () => {
       expect(desktopDay.money.reduce((a, b) => a + b, 0)).toBe(amount);
       expect(desktopDay.tokens.reduce((a, b) => a + b, 0)).toBe(tokens);
       expect(desktopDay).not.toHaveProperty('approximate');
-      expect(buildUsageWidgetSnapshot(view, Date.now(), () => null)?.usage.daily[0]).toEqual(desktopDay);
+      expect(desktopDay.recordedSpend).toBe(amount);
+      const { money, paid, tokens: harnessTokens } = desktopDay;
+      expect(buildUsageWidgetSnapshot(view, Date.now(), () => null)?.usage.daily[0]).toEqual({ money, paid, tokens: harnessTokens });
     }
     expect(peer.spendDays[0].monies[0]).toBe(usd);
     expect(peer.modelRows[0].money).toBe(usd);

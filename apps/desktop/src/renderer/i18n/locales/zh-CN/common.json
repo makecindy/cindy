@@ -1782,6 +1782,7 @@
         "codex": "Codex",
         "pi": "Pi"
       },
+      "harnessAmountTotal": "按引擎 · API 金额 + 订阅估值 = {{amount}}",
       "dailyAverage": "日均",
       "paid": "实付",
       "range7": "7 天",

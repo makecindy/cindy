@@ -1843,6 +1843,7 @@
         "codex": "Codex",
         "pi": "Pi"
       },
+      "harnessAmountTotal": "Par moteur · Coût API + valeur estimée de l’abonnement = {{amount}}",
       "dailyAverage": "Moy. quotidienne",
       "paid": "Payé",
       "range7": "7 jours",

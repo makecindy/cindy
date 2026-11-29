@@ -141,6 +141,10 @@ export function Usage({ view }: { view: MenubarView }) {
   const symbol = scope.currency ? (scope.currency === 'CNY' ? '¥' : '$') : view.moneySymbol;
   const total = sumUsageAmount(shown, 'subscriptionEstimate');
   const amount = formatUsageAmount(total, symbol);
+  const harnessAmounts = (['claude-code', 'codex', 'pi'] as const).map((harness, index) => ({
+    harness, value: shown.reduce((sum, day) => sum + day.money[index], 0),
+  }));
+  const harnessTotal = harnessAmounts.reduce((sum, row) => sum + row.value, 0);
   const recorded = formatUsageAmount(sumUsageAmount(shown, 'recordedSpend'), symbol);
   return <div className="usage-page">
     <nav className="range">{([7, 30, 90] as const).map(n => <button key={n} aria-pressed={range === n}
@@ -151,10 +155,11 @@ export function Usage({ view }: { view: MenubarView }) {
     <p className="secondary"><small>{text(view, 'recordedSpend', { amount: recorded })} · {
       new Intl.NumberFormat(view.locale, { notation: 'compact' }).format(shown.reduce((sum, day) => sum + day.tokens.reduce((a, b) => a + b, 0), 0))
     } {view.strings.tokenUnit}</small></p>
+    <h2 className="section-caption"><small>{text(view, 'harnessAmountTotal', { amount: formatUsageAmount(harnessTotal, symbol) })}</small></h2>
     <Chart daily={daily} onSelect={setSelected}/>
     <div className="section-caption"><small>{dates[0]}</small><small>{view.strings.today}</small></div>
-    <div className="tile">{(['claude-code', 'codex', 'pi'] as const).map((harness, index) => <div className="setting" key={harness}>
-      <span>{view.strings['harness.' + harness]}</span><b>{money(view, shown.reduce((a, day) => a + day.money[index], 0))}</b>
+    <div className="tile">{harnessAmounts.map(({ harness, value }) => <div className="setting" key={harness}>
+      <span>{view.strings['harness.' + harness]}</span><b>{money(view, value, symbol)}</b>
     </div>)}</div>
     <nav className="tabs">
       <button aria-pressed={list === 'models'} onClick={() => setList('models')}>{text(view, 'listModels', { n: range })}</button>

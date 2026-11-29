@@ -55,6 +55,11 @@ export default {
         !(await page.locator('.usage-page').innerText()).includes(recorded)) {
       throw new Error('Expanded usage must show the subscription estimate and recorded spend separately');
     }
+    const byHarness = await ui.t('menubar.ui.harnessAmountTotal', { amount: '¥3.00' });
+    const chartHeading = page.getByRole('heading', { name: byHarness, exact: true });
+    if (!await chartHeading.isVisible()) throw new Error('Missing chart and engine total: ' + byHarness);
+    const harnessAmounts = await page.locator('.usage-page .tile .setting b').allTextContents();
+    if (harnessAmounts.join(',') !== '¥2,¥1,¥0') throw new Error('Unexpected engine breakdown: ' + harnessAmounts);
     await ui.capture('usage');
     await page.locator('.usage-page .chart').hover({ position: { x: 1, y: 10 } });
     if (await page.locator('.usage-total').innerText() !== '—' ||

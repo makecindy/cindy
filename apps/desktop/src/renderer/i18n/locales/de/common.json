@@ -1811,6 +1811,7 @@
         "codex": "Codex",
         "pi": "Pi"
       },
+      "harnessAmountTotal": "Pro Engine · API-Kosten + geschätzter Abo-Wert = {{amount}}",
       "dailyAverage": "Tagesdurchschnitt",
       "paid": "Bezahlt",
       "range7": "7 Tage",

@@ -1782,6 +1782,7 @@
         "codex": "Codex",
         "pi": "Pi"
       },
+      "harnessAmountTotal": "エンジン別 · API 金額 + サブスクリプション推定額 = {{amount}}",
       "dailyAverage": "1 日平均",
       "paid": "支払額",
       "range7": "7 日",

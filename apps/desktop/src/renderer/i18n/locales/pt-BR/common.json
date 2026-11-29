@@ -1843,6 +1843,7 @@
         "codex": "Codex",
         "pi": "Pi"
       },
+      "harnessAmountTotal": "Por mecanismo · Custo da API + valor estimado da assinatura = {{amount}}",
       "dailyAverage": "Média diária",
       "paid": "Pago",
       "range7": "7 dias",
