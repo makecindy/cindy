@@ -80,10 +80,14 @@ export function UnifiedModelRow({
   sourceNotice,
   measurementOnly = false,
   readable = false,
+  tabIndex = 0,
+  position,
 }: {
   /** Hidden intrinsic-width probe: share row typography, omit interaction and fixed-size artwork. */
   measurementOnly?: boolean;
   readable?: boolean;
+  tabIndex?: number | undefined;
+  position?: { index: number; total: number } | undefined;
   /**
    * Supplied only in the combined All / Favorites views; omitted = the local description.
    * The panel omits it only for this catalog's own Cindy AI (see UnifiedModelPanel aggregateSourceLabel).
@@ -108,7 +112,7 @@ export function UnifiedModelRow({
   onRevealForKeyboard: (anchor: UnifiedAnchor, element: HTMLElement) => void;
   /** 行内价格展示;不传 = 无报价。字段语义见 `UnifiedRowPriceDisplay`。 */
   priceDisplay?: UnifiedRowPriceDisplay;
-  configurationEnabled?: boolean;
+  configurationEnabled?: boolean | 'harness';
   /**
    * false = 这一行不出配置浮层(不画自定义按钮、不响应右键 / ←),行内仍按 configurationEnabled
    * 显示深度与 Fast。用于收藏区里另一台电脑的收藏:它的配置要在那台电脑的目录里调。
@@ -146,8 +150,8 @@ export function UnifiedModelRow({
     if (!paymentRequired && customizable) onReveal(anchor, element, toggle);
   };
   const tripleTitle = `${engineOption.label}${
-    configurationEnabled && config.effort ? ` · ${effortLabelOf(config.agent, config.effort)}` : ''
-  }${configurationEnabled && config.fast ? ` · ${t(config.fast === 'ultrafast' ? 'newChat.modelSelector.speed.ultrafast' : 'newChat.modelSelector.speed.fast')}` : ''}`;
+    configurationEnabled === true && config.effort ? ` · ${effortLabelOf(config.agent, config.effort)}` : ''
+  }${configurationEnabled === true && config.fast ? ` · ${t(config.fast === 'ultrafast' ? 'newChat.modelSelector.speed.ultrafast' : 'newChat.modelSelector.speed.fast')}` : ''}`;
   const paymentRequiredActionLabel = paymentRequired
     ? [displayName, showModelId ? wireModelId : null, paymentRequiredUnlockLabel ?? paymentRequiredLabel]
         .filter(Boolean)
@@ -164,7 +168,9 @@ export function UnifiedModelRow({
     'aria-label': paymentRequiredActionLabel,
     // ← 开配置浮层是这一行唯一的键盘入口,不声明就只有摸索得到(读屏用户尤甚)。
     'aria-keyshortcuts': paymentRequired || !customizable ? undefined : 'ArrowLeft',
-    tabIndex: interactionDisabled ? -1 : 0,
+    tabIndex: interactionDisabled ? -1 : tabIndex,
+    'aria-posinset': position?.index,
+    'aria-setsize': position?.total,
     'data-model-selected': selected ? ('true' as const) : undefined,
     // Shared menu row: the panel's glide highlight; the chosen row keeps its static fill (below).
     ...menuRowAttrs(),
@@ -205,6 +211,7 @@ export function UnifiedModelRow({
   const starButton = !measurementOnly && onStar ? (
     <button
       type="button"
+      tabIndex={tabIndex}
       disabled={interactionDisabled || paymentRequired}
       onClick={(event) => {
         event.stopPropagation();
@@ -233,6 +240,7 @@ export function UnifiedModelRow({
   const customizeButton = !measurementOnly && (
     <button
       type="button"
+      tabIndex={tabIndex}
       data-row-customize
       aria-expanded={active}
       aria-haspopup="dialog"
@@ -327,10 +335,10 @@ export function UnifiedModelRow({
         {measurementOnly
           ? <span className="h-3 w-3 shrink-0" />
           : <engineOption.Mark size={12} className="shrink-0" />}
-        {configurationEnabled && config.effort && (
+        {configurationEnabled === true && config.effort && (
           <span className="truncate">{effortLabelOf(config.agent, config.effort)}</span>
         )}
-        {configurationEnabled && config.fast && (measurementOnly
+        {configurationEnabled === true && config.fast && (measurementOnly
           ? <span style={{ width: 11, height: 11 }} className="shrink-0" />
           : <SpeedIcon mode={config.fast} size={11} className="shrink-0" />)}
       </span>

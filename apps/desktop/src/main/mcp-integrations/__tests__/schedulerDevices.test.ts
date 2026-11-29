@@ -78,6 +78,30 @@ describe('desktop scheduler cross-device transport', () => {
     expect(s.invoke).toHaveBeenCalledTimes(1);
   });
 
+  // PR #13682: remote schedule_get bypasses the local runtime callback. A
+  // bound schedule must receive the target's transient deferral without a new
+  // channel; older peers still return the persisted schedule. tier: unit.
+  it('enriches a bound remote schedule with target deferral and tolerates older peers', async () => {
+    const s = setup();
+    const schedule = { id: 's1', targetSessionId: 'session-1' };
+    s.invoke.mockResolvedValueOnce({ ok: true, result: schedule });
+    s.invoke.mockResolvedValueOnce({ ok: true, result: { deferredSchedules: [
+      { scheduleId: 's1', count: 2, firstAt: 100, lastReason: 'session-running' },
+    ] } });
+    expect(await s.remote.invoke('mac', 'get', ['s1'])).toEqual({ ok: true, data: {
+      ...schedule, deferral: { count: 2, firstAt: 100, lastReason: 'session-running' },
+    } });
+    expect(s.invoke.mock.calls.map(([, channel]) => channel)).toEqual([
+      'maker:schedule:get', 'maker:schedule:get-runtime-state',
+    ]);
+    expect(s.invoke.mock.calls[1][3]?.preSend).toBe(s.invoke.mock.calls[0][3]?.preSend);
+
+    const old = setup();
+    old.invoke.mockResolvedValueOnce({ ok: true, result: schedule });
+    old.invoke.mockResolvedValueOnce({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'unsupported' } });
+    expect(await old.remote.invoke('mac', 'get', ['s1'])).toEqual({ ok: true, data: schedule });
+  });
+
   it.each([
     { outcome: { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'unsupported' } } as InvokeResultPayload, code: 'REMOTE_UNSUPPORTED' },
     { outcome: new DeviceLinkError('INVOKE_TIMEOUT', 'slow'), code: 'REMOTE_TIMEOUT' },
@@ -136,6 +160,23 @@ describe('desktop scheduler cross-device transport', () => {
     ]);
   });
 
+  // docs/product-rules/plugin-event-triggers.md, unit: plugin events need no account on the
+  // target, but a target that predates them would reject the unknown source after the write.
+  it.each([
+    { pluginEvents: true, ok: true },
+    { pluginEvents: false, ok: false },
+  ])('negotiates plugin event triggers without the receiver check: supported=$pluginEvents', async ({ pluginEvents, ok }) => {
+    const s = setup();
+    s.invoke.mockImplementation(async (_device, channel) => ({ ok: true, result:
+      channel === 'maker:get-capabilities' ? { supportsScheduleWebhookTrigger: true, supportsSchedulePluginEventTrigger: pluginEvents }
+      : channel === 'maker:schedule:webhook-receiver' ? 'signed-out' : { id: 's1' },
+    }));
+    const patch = { webhookTrigger: { source: { preset: 'plugin', sources: [{ plugin: 'public/chat' }] } } };
+    expect((await s.remote.invoke('mac', 'update', ['s1', patch])).ok).toBe(ok);
+    expect(s.invoke.mock.calls.map(([, channel]) => channel))
+      .toEqual(['maker:get-capabilities', ...(ok ? ['maker:schedule:update'] : [])]);
+  });
+
   // PR #11881 review r4661510132: an older desktop drops the unknown modelGroup and still reports success, so the
   // task silently runs the concrete model. Minimal input: create/update carrying a mode against a target with and
   // without the capability; clearing the mode needs no capability.
@@ -187,6 +228,8 @@ describe('desktop scheduler cross-device transport', () => {
     { capabilities: { supportsScheduleModelSelection: true }, patch: { modelAgentKind: 'codex', model: 'gpt-5' }, supported: true },
     { capabilities: { supportsScheduleModelSelection: true }, patch: { modelAgentKind: 'codex', model: 'gpt-5', modelAgentDeviceId: '' }, supported: false },
     { capabilities: { supportsScheduleModelSelection: true, supportsScheduleAgentDeviceSelection: true }, patch: { modelAgentKind: 'codex', model: 'gpt-5', modelAgentDeviceId: '' }, supported: true },
+    { capabilities: { supportsScheduleModelSelection: true, supportsScheduleLocalModelSelection: true }, patch: { modelAgentKind: 'codex', model: 'gpt-5', modelAgentDeviceId: '' }, supported: true },
+    { capabilities: { supportsScheduleModelSelection: true, supportsScheduleLocalModelSelection: true }, patch: { modelAgentKind: 'codex', model: 'gpt-5', modelAgentDeviceId: 'shared:owner' }, supported: false },
   ])('checks explicit engine support before remote writes: $capabilities / $patch', async ({ capabilities, patch, supported }) => {
     const s = setup();
     s.invoke.mockResolvedValueOnce({ ok: true, result: capabilities });
@@ -222,10 +265,14 @@ describe('desktop scheduler cross-device transport', () => {
   });
   // PR #6830, unit: route clearing needs the same new-host capability as setting
   // a location, including partial clears that omit the location field entirely.
-  it.each([false, true])('checks support before forwarding null model axes (%s)', async (supported) => {
+  it.each([
+    { capabilities: { supportsScheduleAgentDeviceSelection: false }, supported: false },
+    { capabilities: { supportsScheduleAgentDeviceSelection: true }, supported: true },
+    { capabilities: { supportsScheduleLocalModelSelection: true }, supported: true },
+  ])('checks support before forwarding null model axes ($capabilities)', async ({ capabilities, supported }) => {
     const s = setup();
     const patch = { modelAgentKind: null, model: null, providerId: null, effort: null };
-    s.invoke.mockResolvedValueOnce({ ok: true, result: { supportsScheduleAgentDeviceSelection: supported } });
+    s.invoke.mockResolvedValueOnce({ ok: true, result: capabilities });
     s.invoke.mockResolvedValueOnce({ ok: true, result: { id: 's1' } });
     const result = await s.remote.invoke('mac', 'update', ['s1', patch]);
     expect(result.ok).toBe(supported);
@@ -401,14 +448,16 @@ describe('desktop scheduler cross-device transport', () => {
     expect(s.invoke.mock.calls[0].slice(0, 2)).toEqual(['mac', 'maker:get-capabilities']);
   });
 
-  it('creates remotely only after the directory-check capability is present', async () => {
+  it('keeps the desktop notification default for peers that predate its capability flag', async () => {
     const s = setup();
     s.invoke
       .mockResolvedValueOnce({ ok: true, result: { supportsRemoteScheduleDirectoryCheck: true } })
       .mockResolvedValueOnce({ ok: true, result: { id: 'created' } });
     const result = await s.remote.invoke('mac', 'create', [{ name: 'radar' }]);
     expect(result).toMatchObject({ ok: true, data: { id: 'created' } });
-    expect(s.invoke.mock.calls[1].slice(0, 2)).toEqual(['mac', 'maker:schedule:create']);
+    expect(s.invoke.mock.calls[1].slice(0, 3)).toEqual([
+      'mac', 'maker:schedule:create', [{ name: 'radar', notify: { desktop: true, feishu: false } }],
+    ]);
   });
 
   it('rejects a malformed list and never sends after the account changes', async () => {

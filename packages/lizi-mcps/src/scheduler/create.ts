@@ -24,6 +24,7 @@ import type { LiziMcpSessionContext, SchedulerMcpDeps } from '../types.js';
 import type { SchedulerToolRegistry } from '../cindy_schedulerToolRegistry.js';
 import type { CreateScheduleInput } from '@cindy/maker-scheduler';
 import { LOCAL_SCHEDULE_AGENT_DEVICE } from './listModels.js';
+import { attachMultiPrSessionWarning, attachRemoteMultiPrSessionWarning } from './_prSessionGuard.js';
 import { stabilizePreRunHookForCreate } from '@cindy/maker-scheduler';
 
 export function registerScheduleCreateTool(
@@ -42,7 +43,7 @@ export function registerScheduleCreateTool(
       '(2) timezone 必须是 IANA id（如 "Asia/Shanghai"）；' +
       '(3) 一次性任务用 recurring=false（触发后 status 会自动置 expired）；' +
       '(4) heartbeat 模式（注入到已存 session）：**要跟进当前这条对话就传 bindToCurrentSession=true**（代码自动绑定本会话,无需也不要自己去查 / 传 session id）；只有要绑到另一条已知 session 时才显式传 targetSessionId。heartbeat 模式不传 workingDir；model / providerId / effort 留空沿用绑定会话，传入则改用；' +
-      '(5) 默认 useWorktree=false / notify={desktop:true, feishu:false}；' +
+      '(5) 默认 useWorktree=false。用户没指定通知时省略 notify：支持桌面通知的执行设备默认开启，不支持的设备默认关闭，飞书通知默认关闭；' +
       '(6) 删除已有调度前先用 schedule_get / schedule_list 核对目标和授权；本次自动跟进达到既定停止条件时，可自行停止和清理自身调度，不影响其他调度；' +
       '(7) 用户希望默认不打扰、不需要每轮完成都收到通知时（如说"静默运行 / 没事别打扰我 / 只记录不用每次提醒"）设 silentWhenIdle=true；什么时候需要提醒写进 prompt（如 CI 失败/新评论时提醒），满足时用 schedule_notify_current_run 主动上报。省略此字段按 false 处理；保留用户已有选择；' +
       '(8) 轮询型任务（"有新 PR 才 review / CI 挂了才处理"）优先配 preRunHook 前置检查（exit 0=放行、exit 2=跳过本轮不烧 token；报错/超时 fail-closed 阻止本轮并记录失败）。**脚本一律经 schedule_set_pre_run_hook 创建/修改**（落盘路径、协议、自测由宿主代码统一保证），不要自己写脚本文件再手填 preRunHook.command——先调它拿 command 再来创建，或创建后传 scheduleId 让它直接挂载；' +
@@ -99,8 +100,8 @@ export function registerScheduleCreateTool(
         .boolean()
         .optional()
         .describe('true=不按时间自动触发（nextFireAt 为空），仍可立即运行；配合 webhookTrigger 即仅由事件触发。false 或省略=按 cronExpr / intervalMs 定时触发，可与 Webhook 并存。cronExpr / timezone 仍必填并保留，便于以后恢复定时；适用于 agent 和 script 执行方式。'),
-      agentKind: z.enum(SCHEDULE_AGENT_KIND).describe('claude-code / codex / pi；acp = 本机插件提供的执行引擎(取 schedule_list_models 的 pluginEngines)'),
-      modelAgentKind: z.enum(SCHEDULE_AGENT_KIND).optional().describe('显式模型选择的引擎；绑定任务仅在下次执行时临时切换，结束后恢复。插件引擎：agentKind 与 modelAgentKind 都传 acp，providerId 传 pluginEngines[].providerId，model 传其 models[].id(default = 由引擎自己选)；只能每次新建任务、在本机运行，不能绑定已有任务、不能配运行位置；可用 worktree'),
+      agentKind: z.enum(SCHEDULE_AGENT_KIND).describe('claude-code / codex / pi；acp = 插件提供的执行引擎(取 schedule_list_models 的 pluginEngines)'),
+      modelAgentKind: z.enum(SCHEDULE_AGENT_KIND).optional().describe('显式模型选择的引擎；绑定普通桌面任务仅在下次执行时临时切换，结束后恢复原引擎与模型(支持内置与本机/远程插件引擎互切)。插件引擎：modelAgentKind 传 acp(新建任务时 agentKind 也传 acp)，providerId 传 pluginEngines[].providerId，model 传其 models[].id(default = 由引擎自己选)；若使用另一台电脑的插件引擎同时传对应 agentDeviceId / modelAgentDeviceId；支持每次新建任务(可用 worktree)或绑定普通桌面任务，不支持持续会话与脚本模式'),
       fastMode: z.union([z.boolean(), z.literal('ultrafast')]).optional().describe('模型速度：false 标准、true 快速、ultrafast 超快；按所选模型支持的档位执行'),
       modelAgentDeviceId: z.string().optional().describe('模型运行位置必须与所选模型来源配套：明确选择本机模型时也要传空字符串，不能省略后误用绑定任务的远程电脑；远程或分享供应商传其 agentDeviceId；空字符串=自动化所在电脑（schedule_list_models 的 local 在此须转为空字符串），省略=沿用绑定任务，首次新建则用 agentDeviceId 默认位置。远程选择须同时传 modelAgentKind、model、providerId；绑定任务或持续模式显式选择本机也须传 modelAgentKind 和 model；工作目录和工具仍属于自动化所在电脑'),
       kind: z
@@ -199,10 +200,11 @@ export function registerScheduleCreateTool(
         .describe('前置检查脚本（Pre-run Hook）。轮询型任务用它把"要不要跑"判断放到脚本里，空转轮次直接跳过不烧 token。建议流程：先写脚本→自测 exit code→再挂到任务上。'),
       notify: z
         .object({
-          desktop: z.boolean().describe('完成时弹桌面通知'),
-          feishu: z.boolean().describe('完成时发飞书消息（当前 desktop notifier 飞书分支只 log，详见 Phase 3 changelog L1296）'),
+          desktop: z.boolean().optional().describe('是否发送桌面通知。仅在用户明确设置时填写；执行设备不支持时显式传 true 会拒绝创建'),
+          feishu: z.boolean().optional().describe('完成时发飞书消息，省略默认关闭'),
         })
-        .describe('通知开关，必填；典型默认 {desktop:true, feishu:false}'),
+        .optional()
+        .describe('通知开关。省略时由执行设备的能力决定默认值'),
       expireAt: z
         .number()
         .int()
@@ -215,7 +217,8 @@ export function registerScheduleCreateTool(
         .describe('local（默认，本机）或要存放这条自动化的电脑 deviceId。闹钟保存在那台电脑上，对方关机则不会触发。workingDir 必须是那台电脑上已存在的目录，或省略。'),
     },
     handler: async (args) => {
-      const { bindToCurrentSession, device, ...rest } = args as CreateScheduleInput & {
+      const { bindToCurrentSession, device, ...rest } = args as Omit<CreateScheduleInput, 'notify'> & {
+        notify?: Partial<CreateScheduleInput['notify']>;
         bindToCurrentSession?: boolean;
         device?: string;
       };
@@ -224,7 +227,7 @@ export function registerScheduleCreateTool(
         if (bindToCurrentSession) {
           throw new Error('invalid request: 在其它电脑上创建不能绑定当前会话');
         }
-        let input = rest as CreateScheduleInput;
+        let input = rest;
         if (input.agentDeviceId === LOCAL_SCHEDULE_AGENT_DEVICE) {
           const { agentDeviceId: _local, ...localInput } = input;
           input = localInput;
@@ -248,15 +251,25 @@ export function registerScheduleCreateTool(
         if (input.intervalMs !== undefined) assertCronAndTimezoneValid(input.cronExpr, input.timezone);
         return runOnDevice(deps, device, async () => {
           throw new Error('invalid device: remote create must not use the local scheduler');
-        }, { op: 'create', args: [input] });
+        }, {
+          op: 'create',
+          args: [input],
+          map: (data) => attachRemoteMultiPrSessionWarning(deps, device!, data),
+        });
         } catch (err) {
           const classified = classifySchedulerError(err);
           return buildJsonResult({ ok: false, ...classified }, true);
         }
       }
       return withScheduler(deps, async (scheduler) => {
-        let input = rest as CreateScheduleInput;
-        if (input.webhookTrigger) assertWebhookReceiverAvailable(deps);
+        let input: CreateScheduleInput = {
+          ...rest,
+          notify: {
+            desktop: rest.notify?.desktop ?? (deps.supportsScheduleDesktopNotification !== false),
+            feishu: rest.notify?.feishu ?? false,
+          },
+        };
+        if (input.webhookTrigger) assertWebhookReceiverAvailable(deps, input.webhookTrigger);
         if (input.agentDeviceId === LOCAL_SCHEDULE_AGENT_DEVICE) {
           const { agentDeviceId: _local, ...localInput } = input;
           input = localInput;
@@ -317,7 +330,8 @@ export function registerScheduleCreateTool(
           const source = await deps.getSessionProject(caller);
           if (!source.remoteHostId && source.projectDir) input = { ...input, inheritedProjectDir: source.projectDir };
         }
-        return scheduler.create(input);
+        const created = await scheduler.create(input);
+        return attachMultiPrSessionWarning(scheduler, created);
       });
     },
   });

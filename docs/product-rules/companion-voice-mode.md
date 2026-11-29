@@ -1,15 +1,20 @@
 # 桌面伙伴语音模式
 
-## BYOK 原生实时语音（2026-11-17）
+## 原生实时语音（2026-11-17；Cindy AI Gateway 接入 2026-11-28；专用别名与转写降级 2026-11-29）
 
-- 本机伙伴一对一通话增加 `mode=realtime`：OpenAI 的 GPT-Realtime 双向语音模型与百炼 Qwen-Audio Realtime 3.0/3.1 Plus、Flash。百炼普通 API 与 Token Plan 使用各自连接及密钥；Token Plan 仅列出已核对的 3.0 Plus。Codex 订阅 OAuth、Coding Plan、Cindy Gateway、远程麦克风、Mobile 与群聊不进入本批范围。
+- 本机伙伴一对一通话增加 `mode=realtime`：支持有权限的 Cindy AI Gateway 实时模型，以及 BYOK 的 OpenAI GPT-Realtime 双向语音模型与百炼 Qwen-Audio Realtime 3.0/3.1 Plus、Flash。百炼普通 API 与 Token Plan 使用各自连接及密钥；Token Plan 仅列出已核对的 3.0 Plus。Codex 订阅 OAuth、Coding Plan、远程麦克风、Mobile 与群聊不进入本批范围。
+- **Cindy AI Gateway 实时模型合同**：
+  - **专用隐藏别名 `cindy/realtime`（一期默认入口）**：参照 `cindy/auto-review`，`cindy/*` 隐藏别名不经 `/api/model-access/models` 下发，由网关在背后统一路由与计费。客户端在 `gatewayAllowed` 为真、网关地址与非空密钥齐全且 `xd`／`cindy/realtime` 未被停用覆盖禁用时，直接暴露该固定入口（设置页以本地化「实时语音 · Cindy AI」展示），使用 `/credentials` 下发的网关凭证直连 `<ws base>/v1/realtime?model=cindy/realtime`。
+  - **目录动态发现保留（供按区域／组织开放具体型号）**：客户端继续在 `/api/model-access/models?schemaVersion=5` 的 `X-Cindy-Model-Capabilities` 头中声明 `realtime` 能力，对服务端按账号／组织权限下发的 `mode: 'realtime'` 独立能力条目（`agents: []`）保持原有准入与过滤（与 `cindy/realtime` 自动去重）：仅在 `gatewayAllowed` 为真、网关凭证齐全、条目 `availability === 'available'` 且未禁用时放行；显式声明其他 `nativeApi` 或 `null` 的型号以及非双向对话实时模型（如 `qwen3-asr-flash-realtime`、`fun-asr-realtime-*`、`volc.seedasr.sauc.duration`、`gpt-realtime-whisper`、`gpt-realtime-translate` 或缺少音频输入／输出模态的型号）均不进入伙伴实时通话选择器，只放行已知 OpenAI 双向对话 Realtime 型号或显式声明 `nativeApi: 'openai-realtime'` 的网关路由。
+  - 所有 Cindy AI Gateway 实时路由的执行合同均固定为 `openai-realtime`（`protocolLocked: true`，`providerId: 'xd'` 无 `agent`），仅在本地 Gateway Realtime 连接中补齐末尾 `/v1` 并连接到 `<ws base>/v1/realtime?model=<id>`（`Authorization: Bearer <gatewayKey>`），不回写聊天或其他媒体共用的 endpoint，也不开放第三方自定义音色查询。实时通话的附带输入转写（`session.audio.input.transcription.model`）在 Cindy AI Gateway 路由（`providerId === 'xd'`）下固定发送隐藏别名 `cindy/transcription`，由网关按 `cindy/*` 权限统一鉴权与路由；BYOK 路线继续使用 `gpt-4o-mini-transcribe`。
+- 添加「智谱 GLM（中国大陆）」普通 API Key 预设或刷新已保存连接时，各运行时照常拉取聊天模型，同一把 Key 在本次操作中共用一次对官方实时端点的探测。智谱确认 `glm-realtime-flash` 后，添加向导显示「实时语音」分区，保存的型号可供伙伴选择。探测不开麦、不生成回复。专用 Coding Plan 预设不参与补探。超时保留同一连接上次验证的结果，明确拒绝时取消其可用状态；普通列表照常返回。按官方普通 API 路由锁定 GLM 协议，默认音色为 `tongtong`。试听发送示例文本，通话使用服务端 VAD 和客户端显式请求回复。工具回执缺少调用 ID 时，只交接能对应单次工具请求和用户原话的工作；同一回复内出现无法区分的多个工具请求时结束本次通话。协议参考见[智谱实时通话指南](https://docs.bigmodel.cn/cn/guide/models/sound-and-video/glm-realtime)。
 - 添加供应商和已有连接的模型管理沿用 `audio_speech` 的入口与追加规则，实时模型单独分组。列表按当前连接实际发现或用户显式添加的型号生成。公共 Registry 按精确 ID 或别名补充缺失的类型和输入输出能力，不添加连接成员；发现目录的明确类型优先，未知兼容路由需声明音频输入、音频输出和协议。凭证始终由 Main 从原连接读取，不跨 origin 借用。
 - 伙伴语音设置单独保存实时模型和音色；启用后下一次通话直接使用原生音频输入/输出，不再串接 ASR、文字聊天和 TTS。未启用时继续原语音链路，消息朗读与已有 TTS 偏好独立。所选模型失效时显示设置入口，不静默换模型或退回另一种计费路径。
 - 选择实时模型时，通话区显示实时模型和音色，原有 TTS 设置收在默认折叠的「消息朗读」里。分别标注实时通话音色与朗读音色，朗读的重置入口属于朗读区域。整页底部的伙伴保存范围说明在展开和收起时均可见。逐句播放只在使用语音合成通话时显示。切回语音合成会记住上次保存的实时模型和音色，再选回同一型号时恢复。
 - 通话音色按当前实时型号选择。OpenAI 展示系统预设；百炼 3.0 展示五个系统音色，3.1 复用按地域筛选的官方 3.1 TTS 音色及实时默认音色。百炼普通 API 支持刷新当前连接下与型号匹配、状态为 OK 的复刻音色。Token Plan 和兼容代理保留手动输入，不跨连接查询。刷新失败保留当前音色 ID。切换型号、重新刷新或离开设置会取消当前窗口的旧查询，停止后续分页和详情请求。实时音色菜单的行内试听使用当前 BYOK 实时模型生成短示例。点音色名称立即保存到当前伙伴；手动输入有效音色 ID 后按回车或移出焦点保存。返回或关闭设置时等待写入完成；保存失败则留在当前页提示并允许重试。试听按钮与朗读菜单共用悬停、键盘聚焦和播放中的显示规则。点小喇叭保留菜单和原选择，切换或关闭菜单会停止试听；只发送示例文本，不采集麦克风或写入伙伴通话记录。
-- 实时通话按用户开始发言和伙伴回复项出现的顺序展示并保存；迟到的转写填回原位，空转写不显示气泡。
+- 实时通话按用户开始发言和伙伴回复项出现的顺序展示并保存；迟到的转写填回原位，空转写不显示气泡。附带输入转写失败（`conversation.item.input_audio_transcription.failed`）时降级为本轮无用户字幕气泡，不中断整通实时通话，模型仍直接听音频回复并正常播放；若当前处于提问卡语音作答，空转写不向提问卡提交无效文本。
 - 原生通话由供应商 VAD 确定说话轮次，不套用下文 ASR 路径的 1.25 秒提交计时。麦克风、声纹筛选、全局独占通话、静音、结束、账号代次与权限确认仍复用现有生命周期；普通询问卡的语音回答继续回到原卡，不能变成任务请求。
-- 原生工具只有 `handoff_task`，通过输入音频 item 绑定实际转写原话，迟到转写短暂等待、同一输入去重。伙伴身份和上下文、通话记录、canonical 任务交接与后台结果回流复用现有机制；结束通话不取消已接收的工作。模型提供的补充不能代替原话或扩大授权。 天气等依赖实时信息的普通问句也应交接。缺少城市等必要信息时先追问，用户补充后携带查询上下文交接。
+- 原生工具只有 `handoff_task`，通过输入音频 item 绑定实际转写原话，迟到转写短暂等待、同一输入去重。伙伴身份和上下文、通话记录、canonical 任务交接与后台结果回流复用现有机制；结束通话不取消已接收的工作。模型提供的补充不能代替原话或扩大授权；输入转写失败或等待超时的轮次立即／超时返回 `not_accepted` 拒绝交接，但保留通话继续对话。 天气等依赖实时信息的普通问句也应交接。缺少城市等必要信息时先追问，用户补充后携带查询上下文交接。
 - 用户打断立即停止本地播放，OpenAI 按已播放毫秒截断；Qwen 没有已核对的截断接口，因此取消生成并删除本轮被打断的 assistant item（已听到的片段也不保留在上游上下文中）。迟到停止只影响原回复范围。断链、模型或密钥变化结束当前连接，手动重试创建新通话，不自动重放音频或任务。 通话记录保留已经收到的回复文字，正常插话不显示发送失败。
 - 本地 WebSocket、单元回归、UI 场景与完整应用启动分别留证；它们不代表真实供应商账户权限、声音质量、延迟或真人麦克风验收。音频仅在有界内存队列中处理，不新增录音落盘。
 

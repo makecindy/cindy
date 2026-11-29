@@ -4,7 +4,9 @@ import {
   ChartNoAxesColumn,
   ChevronRight,
   CircleMinus,
+  CircleSlash,
   FolderOpen,
+  KeyRound,
   LogIn,
   MoreHorizontal,
   Plus,
@@ -229,25 +231,56 @@ export function SubscriptionAccountsSection({
   const engines = usePluginEngines(plugin);
   const pluginSignIn = usePluginEngineSignIn();
   const epoch = useRef(0);
-  const refresh = useCallback(async () => {
+  const retrying = useRef<true | string | undefined>(undefined);
+  const refreshAfterRetry = useRef(false);
+  const refresh = useCallback(async function readAccounts(retryStatus?: true | string, onError?: (key: string) => void): Promise<void> {
+    if (retrying.current) {
+      if (!retryStatus) refreshAfterRetry.current = true;
+      return;
+    }
+    retrying.current = retryStatus;
     const current = ++epoch.current;
     setRefreshing(true);
     try {
       const next = await window.electronAPI.subscriptionAccounts.command({
         action: 'read',
         providerId,
+        ...(plugin && retryStatus ? { retryStatus } : {}),
       });
       if (current === epoch.current) {
         cache?.set(providerId, next);
         setView(next);
         setFailed(false);
+        if (retryStatus && next.accounts.some(account =>
+          (retryStatus === true || retryStatus === account.id) && account.status === 'unavailable')) {
+          onError?.('subscriptionAccounts.unavailable');
+        }
       }
-    } catch {
-      if (current === epoch.current) setFailed(true);
+    } catch (error) {
+      if (current === epoch.current) {
+        setFailed(true);
+        const key = retryStatus && subscriptionAccountErrorKey(error);
+        if (key) onError?.(key);
+      }
     } finally {
-      if (current === epoch.current) setRefreshing(false);
+      if (current === epoch.current) {
+        retrying.current = undefined;
+        if (refreshAfterRetry.current) {
+          refreshAfterRetry.current = false;
+          await readAccounts();
+        } else {
+          setRefreshing(false);
+        }
+      }
     }
-  }, [providerId, cache]);
+  }, [providerId, cache, plugin]);
+  const retryNotice = useRef<string | null>(null);
+  // An account sent to the browser to verify: coming back to Cindy checks it again right away.
+  const verifying = useRef<string | null>(null);
+  const retry = (target: true | string) => {
+    if (retryNotice.current) toast.dismiss(retryNotice.current);
+    return refresh(target, key => { retryNotice.current = toast.error(t(key)); });
+  };
   useEffect(() => {
     void refresh();
     // Change notifications name the account pool (kind), shared by every provider of that kind.
@@ -256,13 +289,17 @@ export function SubscriptionAccountsSection({
         : event.providerId === kind) void refresh();
     });
     const focus = () => {
-      void refresh();
+      const verified = verifying.current;
+      verifying.current = null;
+      void refresh(verified ?? undefined);
     };
     window.addEventListener('focus', focus);
     // Account usage refreshes behind a short host cache; keep windows and reset times current.
-    const timer = window.setInterval(focus, 60_000);
+    const timer = window.setInterval(() => { void refresh(); }, 60_000);
     return () => {
       ++epoch.current;
+      retrying.current = undefined;
+      refreshAfterRetry.current = false;
       unsubscribe();
       window.removeEventListener('focus', focus);
       window.clearInterval(timer);
@@ -288,7 +325,8 @@ export function SubscriptionAccountsSection({
     if (inFlight.current) return;
     inFlight.current = true;
     setBusy(true);
-    if (command.action === 'add' || command.action === 'login') login.current = command.loginKey;
+    if (command.action === 'add' || command.action === 'login' || command.action === 'token-login')
+      login.current = command.loginKey;
     try {
       await window.electronAPI.subscriptionAccounts.command(command);
       await refresh();
@@ -463,7 +501,7 @@ export function SubscriptionAccountsSection({
           <p role="alert" className="text-12 text-[var(--text-danger)]">
             {t('subscriptionAccounts.failed')}
           </p>
-          <Button data-settings-search-action="Retry reading local subscription accounts" variant="secondary" size="sm" disabled={refreshing || busy} onClick={() => void refresh()}>
+          <Button data-settings-search-action="Retry reading local subscription accounts" variant="secondary" size="sm" loading={refreshing && retrying.current === true} disabled={refreshing || busy} onClick={() => void retry(true)}>
             {t('commonUi.retry')}
           </Button>
         </div>
@@ -512,8 +550,14 @@ export function SubscriptionAccountsSection({
                   );
                 // As in provider groups, a usable account reports its load; other states add it.
                 const running = t('providerGroup.member.runningCount', { count: account.running });
-                const state = account.authIssue === 'claude-account-mismatch' || account.authIssue === 'account-mismatch'
+                const state = account.authIssue === 'account-mismatch' && account.signedInIdentity
+                  ? t('subscriptionAccounts.loginSignedInAs', { identity: account.signedInIdentity })
+                  : account.authIssue === 'claude-account-mismatch' || account.authIssue === 'account-mismatch'
                   ? t('subscriptionAccounts.loginIdentityMismatchStatus')
+                  : account.authIssue === 'verification-required'
+                  ? t('subscriptionAccounts.verificationRequiredStatus')
+                  : account.authIssue === 'claude-token-account-mismatch'
+                  ? t('subscriptionAccounts.longLivedToken.mismatchStatus')
                   : account.paused
                   ? t('providerGroup.member.status.paused')
                   : account.status === 'ready'
@@ -531,8 +575,47 @@ export function SubscriptionAccountsSection({
                 const expiresAt = account.loginExpiresAt ? Date.parse(account.loginExpiresAt) : NaN;
                 const remaining = expiresAt - Date.now();
                 const expiryKnown = Number.isFinite(expiresAt);
+                // A long-lived token keeps tasks running after the ordinary sign-in ends, so that
+                // sign-in's own expiry is no longer urgent: the row reports the token instead.
+                const token = !plugin && kind === 'anthropic' ? account.longLivedToken : undefined;
+                const tokenExpiresAt = token?.expiresAt ? Date.parse(token.expiresAt) : NaN;
+                const tokenRemaining = tokenExpiresAt - Date.now();
+                const tokenExpiryKnown = Number.isFinite(tokenExpiresAt);
+                const formatDate = (value: number) => new Intl.DateTimeFormat(
+                  isClassicalLocale(locale) ? modernLocaleOf(locale) : locale, { dateStyle: 'medium', timeStyle: 'short' },
+                ).format(value);
+                const tokenText = !token ? '' : !tokenExpiryKnown
+                  ? t('subscriptionAccounts.longLivedToken.active')
+                  : tokenRemaining <= 0
+                    ? t('subscriptionAccounts.longLivedToken.mayHaveExpired')
+                    : t('subscriptionAccounts.longLivedToken.expiresInDays', { days: Math.ceil(tokenRemaining / 86_400_000) });
+                const tokenDetail = !token ? '' : [
+                  tokenExpiryKnown ? t('subscriptionAccounts.longLivedToken.detailExpiry', { date: formatDate(tokenExpiresAt) }) : '',
+                  t(token.storedLogin ? 'subscriptionAccounts.longLivedToken.detailLoginActive'
+                    : 'subscriptionAccounts.longLivedToken.detailLoginEnded'),
+                  token.verification === 'pending' ? t('subscriptionAccounts.longLivedToken.detailPending') : '',
+                  token.settingsOnly ? t('subscriptionAccounts.longLivedToken.detailSettingsOnly') : '',
+                ].filter(Boolean).join(' ');
+                const tokenExpiring = tokenExpiryKnown && tokenRemaining <= 30 * 86_400_000;
+                const changeToken = (action: 'token-login' | 'token-remove') => {
+                  const creating = action === 'token-login';
+                  void confirm({
+                    title: t(creating ? 'subscriptionAccounts.longLivedToken.confirmTitle'
+                      : 'subscriptionAccounts.longLivedToken.removeTitle', { name }),
+                    description: t(creating ? 'subscriptionAccounts.longLivedToken.confirmDescription'
+                      : 'subscriptionAccounts.longLivedToken.removeDescription'),
+                    confirmText: t(creating ? 'subscriptionAccounts.longLivedToken.confirmAction'
+                      : 'subscriptionAccounts.longLivedToken.removeAction'),
+                    ...(creating ? {} : { confirmVariant: 'destructive' as const }),
+                  }).then((ok) => {
+                    if (!ok) return;
+                    void run(creating
+                      ? { action, providerId, accountId: account.id, loginKey: crypto.randomUUID() }
+                      : { action, providerId, accountId: account.id });
+                  });
+                };
                 // The CLI supplies an estimate; passing it never changes the auth status.
-                const expiring = expiryKnown && remaining <= 7 * 86_400_000;
+                const expiring = !token && expiryKnown && remaining <= 7 * 86_400_000;
                 const expiryText = !expiryKnown
                   ? t('subscriptionAccounts.loginExpiryUnknown')
                   : remaining <= 0
@@ -541,8 +624,7 @@ export function SubscriptionAccountsSection({
                       ? t('subscriptionAccounts.loginExpiresSoon')
                       : t('subscriptionAccounts.loginExpiresInDays', { days: Math.ceil(remaining / 86_400_000) });
                 const expiryDetail = expiryKnown ? t('subscriptionAccounts.loginExpiryDetail', {
-                  date: new Intl.DateTimeFormat(isClassicalLocale(locale) ? modernLocaleOf(locale) : locale,
-                    { dateStyle: 'medium', timeStyle: 'short' }).format(expiresAt),
+                  date: formatDate(expiresAt),
                 }) : expiryText;
                 const signIn = () => void signInFields(t('subscriptionAccounts.loginAccountAria', { name })).then((fields) => {
                   if (fields) void run({
@@ -595,6 +677,7 @@ export function SubscriptionAccountsSection({
                               {name}
                             </span>
                             {plan && <AccountTag>{plan}</AccountTag>}
+                            {token && <AccountTag>{t('subscriptionAccounts.longLivedToken.tag')}</AccountTag>}
                           </div>
                           <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 text-12 text-[var(--text-secondary)]">
                             <span className="inline-flex min-w-0 items-center gap-1.5">
@@ -610,13 +693,17 @@ export function SubscriptionAccountsSection({
                               <span title={status} className="min-w-0 truncate">{status}</span>
                             </span>
                             {!plugin && kind === 'anthropic' && connected && (
-                              <Tip text={expiryDetail}>
-                                <span className={cn('min-w-0', expiring && 'text-[var(--warning-fg)]')}>
-                                  {expiryText}
+                              <Tip text={token ? tokenDetail : expiryDetail}>
+                                <span
+                                  data-testid={token ? 'subscription-account-token-expiry' : undefined}
+                                  className={cn('min-w-0', (token ? tokenExpiring : expiring) && 'text-[var(--warning-fg)]')}
+                                >
+                                  {token ? tokenText : expiryText}
                                 </span>
                               </Tip>
                             )}
-                            {!identityOnly && (account.status === 'signed-out' || (!plugin && kind === 'anthropic' && connected && expiring)) && (
+                            {!identityOnly && account.authIssue !== 'claude-token-account-mismatch'
+                              && (account.status === 'signed-out' || (!plugin && kind === 'anthropic' && connected && expiring)) && (
                               <Button
                                 data-settings-search-action="Sign in again to this subscription account"
                                 variant="secondary"
@@ -629,9 +716,26 @@ export function SubscriptionAccountsSection({
                                 {t('subscriptionAccounts.loginAgain')}
                               </Button>
                             )}
-                            {account.status === 'unavailable' && !account.apiKey && (
+                            {account.authIssue === 'verification-required' && account.verificationUrl && (
+                              <Tip text={t('subscriptionAccounts.verifyAccountDetail')}>
+                                <Button
+                                  data-settings-search-action="Verify this subscription account in the browser"
+                                  variant="secondary"
+                                  tone="quiet"
+                                  size="sm"
+                                  aria-label={t('subscriptionAccounts.verifyAccountAria', { name })}
+                                  onClick={() => {
+                                    verifying.current = account.id;
+                                    void window.electronAPI.openExternal(account.verificationUrl!);
+                                  }}
+                                >
+                                  {t('subscriptionAccounts.verifyAccount')}
+                                </Button>
+                              </Tip>
+                            )}
+                            {account.status === 'unavailable' && !account.apiKey && account.authIssue !== 'verification-required' && (
                               <Button data-settings-search-action="Retry reading this unavailable subscription account" variant="secondary" tone="quiet" size="sm"
-                                disabled={refreshing || busy} onClick={() => void refresh()}>
+                                loading={refreshing && retrying.current === account.id} disabled={refreshing || busy} onClick={() => void retry(account.id)}>
                                 {t('commonUi.retry')}
                               </Button>
                             )}
@@ -749,6 +853,18 @@ export function SubscriptionAccountsSection({
                                   : 'subscriptionAccounts.login',
                               )}
                             </DropdownMenuItem>
+                            {!plugin && kind === 'anthropic' && (connected || token) && (
+                              <DropdownMenuItem disabled={busy} onSelect={() => changeToken('token-login')}>
+                                <KeyRound size={18} className="mr-2.5" />
+                                {t(token ? 'subscriptionAccounts.longLivedToken.renew' : 'subscriptionAccounts.longLivedToken.use')}
+                              </DropdownMenuItem>
+                            )}
+                            {token && (
+                              <DropdownMenuItem disabled={busy} onSelect={() => changeToken('token-remove')}>
+                                <CircleSlash size={18} className="mr-2.5" />
+                                {t('subscriptionAccounts.longLivedToken.remove')}
+                              </DropdownMenuItem>
+                            )}
                             <DropdownMenuItem
                               title={account.directory}
                               onSelect={() => void openDirectory(account.directory)}
@@ -791,7 +907,8 @@ export function SubscriptionAccountsSection({
                     </div>
                     {account.apiKey?.checks.flatMap(check => check.result ? [
                       <p key={check.agent} role="status" className="mt-1 text-12 text-[var(--text-secondary)]">
-                        {check.result.ok ? t('openAiAccountGroup.testPassed') : t(openAiGroupFailureKey(check.result.code))}
+                        {check.result.ok ? t('openAiAccountGroup.testPassed')
+                          : check.blocked && check.result.billingCode ? t('openAiAccountGroup.billingPaused') : t(openAiGroupFailureKey(check.result.code))}
                       </p>,
                     ] : [])}
                     {/* Usage sits under the account name (from the avatar edge when narrow, so the

@@ -14,12 +14,15 @@ export default {
   notCovered:
     'Real browser sign-in, credentials, native CLI processes or transport; fixture supplies account metadata only',
   cases: {
+    'plugin-engine-retry': { about: 'An identity-only plugin remains unavailable on the first retry and recovers on the second' },
     'existing-login': { about: 'Add-account split action and a verified login on the executing computer' },
     'existing-login-narrow': { about: 'Review an existing login at phone width', viewport: { width: 320, height: 650 } },
     'official-plan-name': { about: 'The account row displays official Ultra while its machine plan remains pro' },
     'official-plan-name-narrow': { about: 'The official Ultra account label at 320-pixel content width', viewport: { width: 320, height: 850 } },
     expiry: { about: 'Login expiry and the selected-account renewal action, before interaction' },
     'expiry-narrow': { about: 'Login expiry and renewal at 320-pixel content width, before interaction' },
+    'long-lived-token': { about: 'Two Claude accounts on a long-lived token: the token tag, its own expiry line and the account menu actions' },
+    'long-lived-token-narrow': { about: 'Long-lived token rows at 320-pixel content width', viewport: { width: 320, height: 850 } },
     'identity-unknown': { about: 'A stale account row explains how to reconnect when the executor cannot confirm the original identity' },
     default: { about: 'Three Claude accounts: independent 18-day, 3-day and unknown login expiry, per-account renewal and aligned usage' },
     'expiry-past': { about: 'A past CLI estimate warns but does not mark the account signed out' },
@@ -35,6 +38,8 @@ export default {
     loading: { about: 'First read still pending: a static placeholder in the collapsed summary line instead of a spinner' },
     'plugin-engine': { about: 'A plugin engine provider: identity, plan and usage the plugin reports, with the same account controls' },
     'plugin-engine-narrow': { about: 'Plugin engine accounts at 320-pixel content width', viewport: { width: 320, height: 850 } },
+    'plugin-engine-verification': { about: 'An added plugin engine account the provider wants verified in a browser: the step and its button' },
+    'plugin-engine-verification-narrow': { about: 'The verification step at 320-pixel content width', viewport: { width: 320, height: 850 } },
     'plugin-engine-sign-in': { about: 'Adding a plugin engine account: choose the sign-in method and type the key in Cindy' },
   },
   async check(page, ui) {
@@ -57,11 +62,29 @@ export default {
     }
     await page.getByTestId('subscription-accounts').waitFor();
     // 第一次读取还没回来时没有可点开的：占位在收起的摘要那一行。
+    if (ui.case === 'plugin-engine-retry') {
+      const retry = page.getByRole('button', { name: await ui.t('commonUi.retry') });
+      await retry.click();
+      const message = await ui.t('subscriptionAccounts.unavailable');
+      await page.getByText(message, { exact: true }).nth(1).waitFor();
+      await ui.capture('still-unavailable');
+      await retry.click();
+      await retry.waitFor({ state: 'hidden' });
+      await page.getByText(message, { exact: true }).waitFor({ state: 'hidden' });
+      await ui.capture('recovered');
+      return;
+    }
     if (ui.case !== 'loading') await expandAccounts(page);
     assert.equal(await page.locator('main').evaluate(element => element.scrollWidth <= element.clientWidth), true);
     if (ui.case.startsWith('plugin-engine')) {
       const rows = page.getByTestId('subscription-account');
       await rows.nth(0).getByText('me@z.ai', { exact: true }).waitFor();
+      if (ui.case.startsWith('plugin-engine-verification')) {
+        await rows.nth(1).getByText(await ui.t('subscriptionAccounts.verificationRequiredStatus'), { exact: true }).waitFor();
+        await rows.nth(1).getByRole('button', { name: await ui.t('subscriptionAccounts.verifyAccountAria', { name: 'new.account@example.com' }) }).waitFor();
+        await ui.capture('accounts');
+        return;
+      }
       await rows.nth(1).getByText('BigModel API Key ····a1b2', { exact: true }).waitFor();
       await rows.nth(0).getByText('GLM Coding Plan Pro', { exact: true }).waitFor();
       assert.equal(await page.getByRole('switch').count(), 2);
@@ -145,6 +168,20 @@ export default {
     );
     assert.equal(bars.length, ui.case.startsWith('codex-no-usage') ? 4 : codex ? 6 : 8);
     assert.deepEqual([...new Set(bars)], [bars[0]]);
+    if (ui.case.startsWith('long-lived-token')) {
+      const rows = page.getByTestId('subscription-account');
+      await rows.nth(0).getByText(await ui.t('subscriptionAccounts.longLivedToken.tag'), { exact: true }).waitFor();
+      await rows.nth(0).getByText(await ui.t('subscriptionAccounts.longLivedToken.expiresInDays', { days: 300 }), { exact: true }).waitFor();
+      await rows.nth(1).getByText(await ui.t('subscriptionAccounts.longLivedToken.expiresInDays', { days: 20 }), { exact: true }).waitFor();
+      // The ordinary sign-in is no longer what keeps these rows running: no renewal button.
+      assert.equal(await rows.nth(1).getByRole('button', { name: await ui.t('subscriptionAccounts.loginAccountAria', { name: 'long.work.account@research.example.com' }), exact: true }).count(), 0);
+      await ui.capture('token');
+      await page.getByRole('button', { name: await ui.t('providerGroup.member.moreAria', { name: 'alex@example.com' }) }).click();
+      await page.getByRole('menuitem', { name: await ui.t('subscriptionAccounts.longLivedToken.renew'), exact: true }).waitFor();
+      await page.getByRole('menuitem', { name: await ui.t('subscriptionAccounts.longLivedToken.remove'), exact: true }).waitFor();
+      await ui.capture('token-menu');
+      return;
+    }
     if (['default', 'narrow', 'expiry-past', 'expiry', 'expiry-narrow'].includes(ui.case)) {
       const rows = page.getByTestId('subscription-account');
       await rows.nth(0).getByText(await ui.t('subscriptionAccounts.loginExpiresInDays', { days: 18 }), { exact: true }).waitFor();

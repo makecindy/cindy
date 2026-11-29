@@ -163,6 +163,31 @@ it.each(['subscription', 'apiKey'] as const)('merges from %s through the existin
   expect(window.electronAPI.subscriptionAccounts.command).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'merge' }));
 });
 
+// Unit: the pool settings and the mixed-account directory can both report the
+// same target after a key owns native accounts. One menu row must issue the mixed command.
+it('offers a target only once and prefers the mixed merge command', async () => {
+  const source = 'openai-sub-12345678';
+  const target = 'fixture-key';
+  vi.mocked(window.electronAPI.maker.listProviders).mockResolvedValue({ providers: [
+    { id: target, name: 'OpenAI', connected: true, subscriptionAccountPool: 'openai' },
+  ] } as Awaited<ReturnType<typeof window.electronAPI.maker.listProviders>>);
+  // A billing refusal is a successful membership save, not a successful Key test.
+  const command = vi.fn(async () => ({ ok: true, probe: { ok: false, code: 'QUOTA_EXCEEDED', billingCode: 'credit_balance_exhausted' } }));
+  const onDone = vi.fn();
+  Object.assign(window.electronAPI, { providerGroup: { command } });
+  render(<MergeProviderButton kind="openai" providerId={source} providerName="Subscription" onDone={onDone} openAiAccounts={[
+    { id: source, name: 'Subscription', kind: 'subscription', included: true, connected: true },
+    { id: target, name: 'OpenAI', kind: 'apiKey', included: false, connected: true, mergeTarget: true },
+  ]} />);
+  await waitFor(() => expect(window.electronAPI.maker.listProviders).toHaveBeenCalled());
+  await act(async () => { fireEvent.pointerDown(screen.getByRole('button', { name: 'subscriptionAccounts.placement.mergeInto' }), { button: 0, pointerType: 'mouse' }); });
+  expect(screen.getAllByRole('menuitem', { name: 'OpenAI' })).toHaveLength(1);
+  fireEvent.click(screen.getByRole('menuitem', { name: 'OpenAI' }));
+  await waitFor(() => expect(command).toHaveBeenCalledWith({ action: 'account-merge', providerId: source, targetProviderId: target }));
+  await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1));
+  expect(window.electronAPI.subscriptionAccounts.command).not.toHaveBeenCalled();
+});
+
 it('continues to use the subscription placement command for same-kind providers', async () => {
   vi.mocked(window.electronAPI.maker.listProviders).mockResolvedValue({ providers: [
     { id: 'openai', name: 'Existing subscription', connected: true },
@@ -195,7 +220,9 @@ describe('SubscriptionAccountsSection usage', () => {
     const providerId = 'target-key-fixture';
     const apiAccount = (id: string, connectionId: string) => ({
       ...view.accounts[0]!, id, identity: connectionId, usage: undefined,
-      apiKey: { connectionId, checks: [{ agent: 'pi' as const }] },
+      apiKey: { connectionId, checks: [{ agent: 'pi' as const, ...(connectionId === providerId ? {} : {
+        result: { ok: false, code: 'QUOTA_EXCEEDED' as const, billingCode: 'credit_balance_exhausted' as const }, blocked: true as const,
+      }) }] },
     });
     vi.mocked(window.electronAPI.subscriptionAccounts.command).mockResolvedValue({
       providerId, configured: true, strategy: 'expiring',
@@ -205,6 +232,7 @@ describe('SubscriptionAccountsSection usage', () => {
     const [own, merged] = await screen.findAllByTestId('subscription-account');
     expect(within(own).getByRole('button', { name: /settings.providers.custom.test.button/ })).toBeTruthy();
     expect(within(own).queryByRole('button', { name: 'providerGroup.member.moreAria' })).toBeNull();
+    expect(within(merged).getByText('openAiAccountGroup.billingPaused')).toBeTruthy();
     fireEvent.pointerDown(within(merged).getByRole('button', { name: 'providerGroup.member.moreAria' }),
       { button: 0, ctrlKey: false, pointerType: 'mouse' });
     expect(await screen.findByRole('menuitem', { name: 'subscriptionAccounts.remove' })).toBeTruthy();
@@ -260,6 +288,66 @@ describe('SubscriptionAccountsSection usage', () => {
     await screen.findByText('Expires in about 30 days');
     expect(command).toHaveBeenCalledWith({ action: 'login', providerId: 'anthropic', accountId: 'cindy-owner-second', loginKey: expect.any(String) });
     expect(within(rows[0]).getByText('Expires in about 18 days')).toBeTruthy();
+  });
+  // Unit, 2026-11-24 Claude long-lived token (subscription-account-pools.md「Claude 长期令牌」):
+  // a row on a token must report the token, stop nagging about the ordinary sign-in it no longer
+  // depends on, and send its own commands. The expiry cases above only know the ordinary sign-in.
+  // Minimal failing input: an account view with `longLivedToken`.
+  it('reports the token instead of the ordinary sign-in, and creates or stops it from the account menu', async () => {
+    const soon = new Date(Date.now() + 3 * 86_400_000).toISOString();
+    let current: SubscriptionPoolView = { ...view, accounts: [
+      { ...view.accounts[0], loginExpiresAt: soon },
+      { ...view.accounts[1], loginExpiresAt: soon, longLivedToken: {
+        expiresAt: new Date(Date.now() + 300 * 86_400_000).toISOString(), storedLogin: true, verification: 'pending',
+      } },
+    ] };
+    const command = vi.mocked(window.electronAPI.subscriptionAccounts.command).mockImplementation(async request => {
+      if (request.action === 'token-login') current = { ...current, accounts: current.accounts.map(account =>
+        account.id === request.accountId ? { ...account, longLivedToken: { storedLogin: true, verification: 'pending' as const } } : account) };
+      if (request.action === 'token-remove') current = { ...current, accounts: current.accounts.map(account =>
+        account.id === request.accountId ? { ...account, longLivedToken: undefined } : account) };
+      return current;
+    });
+    render(<SubscriptionAccountsSection providerId="anthropic" />);
+    const rows = () => screen.getAllByTestId('subscription-account');
+    await screen.findAllByTestId('subscription-account');
+    const openMenu = (row: HTMLElement) => fireEvent.pointerDown(
+      within(row).getByRole('button', { name: 'providerGroup.member.moreAria' }), { button: 0, ctrlKey: false, pointerType: 'mouse' });
+
+    expect(within(rows()[1]).getByText('subscriptionAccounts.longLivedToken.tag')).toBeTruthy();
+    expect(within(rows()[1]).getByTestId('subscription-account-token-expiry').textContent)
+      .toBe('subscriptionAccounts.longLivedToken.expiresInDays');
+    // Both ordinary sign-ins end in three days; only the row without a token still asks to renew.
+    expect(within(rows()[1]).queryByRole('button', { name: 'Sign in again to second@example.test' })).toBeNull();
+    expect(within(rows()[0]).getByRole('button', { name: 'Sign in again to first@example.test' })).toBeTruthy();
+
+    openMenu(rows()[0]);
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'subscriptionAccounts.longLivedToken.use' }));
+    await waitFor(() => expect(command).toHaveBeenCalledWith({
+      action: 'token-login', providerId: 'anthropic', accountId: 'default', loginKey: expect.any(String),
+    }));
+    await waitFor(() => expect(within(rows()[0]).getByText('subscriptionAccounts.longLivedToken.active')).toBeTruthy());
+
+    openMenu(rows()[1]);
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'subscriptionAccounts.longLivedToken.remove' }));
+    await waitFor(() => expect(command).toHaveBeenCalledWith({
+      action: 'token-remove', providerId: 'anthropic', accountId: 'cindy-owner-second',
+    }));
+    await waitFor(() => expect(within(rows()[1]).queryByText('subscriptionAccounts.longLivedToken.tag')).toBeNull());
+  });
+  it('says so when a token belongs to another account, without offering a sign-in that would not fix it', async () => {
+    vi.mocked(window.electronAPI.subscriptionAccounts.command).mockResolvedValue({ ...view, accounts: [view.accounts[0], {
+      ...view.accounts[1], status: 'signed-out', usage: undefined, authIssue: 'claude-token-account-mismatch',
+      longLivedToken: { storedLogin: true, verification: 'mismatch' },
+    }] });
+    render(<SubscriptionAccountsSection providerId="anthropic" />);
+    const row = (await screen.findAllByTestId('subscription-account'))[1];
+    expect(within(row).getByText('subscriptionAccounts.longLivedToken.mismatchStatus')).toBeTruthy();
+    expect(within(row).queryByRole('button', { name: 'Sign in again to second@example.test' })).toBeNull();
+    fireEvent.pointerDown(within(row).getByRole('button', { name: 'providerGroup.member.moreAria' }),
+      { button: 0, ctrlKey: false, pointerType: 'mouse' });
+    expect(await screen.findByRole('menuitem', { name: 'subscriptionAccounts.longLivedToken.renew' })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: 'subscriptionAccounts.longLivedToken.remove' })).toBeTruthy();
   });
   it('keeps a past estimate connected, disables renewal while busy, and tolerates older hosts', async () => {
     vi.mocked(window.electronAPI.subscriptionAccounts.command).mockResolvedValue({
@@ -362,6 +450,23 @@ describe('SubscriptionAccountsSection usage', () => {
     else await waitFor(() => expect(command).toHaveBeenCalledWith({ action: 'read', providerId: 'openai' }));
     expect(command.mock.calls.every(([request]) => request.action === 'read' || request.action === 'login')).toBe(true);
     if (status === 'unavailable') expect(command.mock.calls.every(([request]) => request.action === 'read')).toBe(true);
+  });
+
+  // Unit, #13769: a settings change during a slow retry must still reach the account row.
+  it('refreshes the latest account view after changes arrive during a retry', async () => {
+    const command = vi.mocked(window.electronAPI.subscriptionAccounts.command);
+    const unavailable = { ...view, accounts: [{ ...view.accounts[0], status: 'unavailable' as const }] };
+    command.mockResolvedValueOnce(unavailable);
+    render(<SubscriptionAccountsSection providerId="anthropic" />);
+    let finish!: (value: SubscriptionPoolView) => void;
+    command.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    fireEvent.click(await screen.findByRole('button', { name: 'commonUi.retry' }));
+    command.mockResolvedValue({ ...view, accounts: [{ ...view.accounts[0], identity: 'updated@example.test' }] });
+    const changed = vi.mocked(window.electronAPI.subscriptionAccounts.onChanged).mock.calls[0][0];
+    act(() => { changed({ providerId: 'anthropic' }); changed({ providerId: 'anthropic' }); });
+    await act(async () => { finish(view); });
+    expect(await screen.findAllByText('updated@example.test')).not.toHaveLength(0);
+    expect(command).toHaveBeenCalledTimes(3);
   });
 
   // Regression: a connected account's menu offered plain "Sign in", reading as if it were signed out.
@@ -488,6 +593,18 @@ describe('SubscriptionAccountsSection for plugin engines', () => {
     }],
   });
 
+  it('requests a status probe for the plugin account whose Retry button was clicked', async () => {
+    const view = pluginView([]);
+    view.accounts[0].status = 'unavailable';
+    const command = vi.fn(async () => view);
+    (window.electronAPI.subscriptionAccounts as { command: unknown }).command = command;
+    render(<SubscriptionAccountsSection providerId={providerId} />);
+    const row = await screen.findByTestId('subscription-account');
+    expect(command).toHaveBeenCalledWith({ action: 'read', providerId });
+    fireEvent.click(within(row).getByRole('button', { name: 'commonUi.retry' }));
+    await waitFor(() => expect(command).toHaveBeenCalledWith({ action: 'read', providerId, retryStatus: 'default' }));
+  });
+
   it('shows the identity, plan and usage the plugin reports, and adds an account with its sign-in method', async () => {
     const command = vi.fn(async () => pluginView([{ id: 'zai', label: 'Z.ai', kind: 'browser' }]));
     (window.electronAPI.subscriptionAccounts as { command: unknown }).command = command;
@@ -495,11 +612,60 @@ describe('SubscriptionAccountsSection for plugin engines', () => {
     const row = await screen.findByTestId('subscription-account');
     expect(within(row).getByText('me@z.ai')).toBeTruthy();
     expect(within(row).getByText('GLM Coding Pro')).toBeTruthy();
-    expect(within(row).getByText('GLM · 5h')).toBeTruthy();
+    expect(within(row).getByText('GLM · quotaCard.fiveHourLabel')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'subscriptionAccounts.add' }));
     await waitFor(() => expect(command).toHaveBeenCalledWith(expect.objectContaining({
       action: 'add', providerId, methodId: 'zai',
     })));
+  });
+
+  // 2026-11-29: a plugin login signed in as someone else showed that other account as the row's name,
+  // and 「重新登录」 repeated the same mismatch message. Minimal input: an account-mismatch row with
+  // the account currently signed in, whose re-login is refused as signed in elsewhere.
+  it('names the expected account beside the signed-in one and explains a sign-in that cannot switch', async () => {
+    const error = vi.spyOn(toast, 'error').mockImplementation(() => '');
+    const mismatch = pluginView([{ id: 'zai', label: 'Z.ai', kind: 'browser' }]);
+    mismatch.accounts[0] = { ...mismatch.accounts[0], status: 'signed-out', authIssue: 'account-mismatch', signedInIdentity: 'other@z.ai' };
+    (window.electronAPI.subscriptionAccounts as { command: unknown }).command = vi.fn(async (request: { action: string }) => {
+      if (request.action === 'login') throw new Error('[SUBSCRIPTION_ACCOUNT_SIGNED_IN_ELSEWHERE] Sign out first');
+      return mismatch;
+    });
+    render(<SubscriptionAccountsSection providerId={providerId} />);
+    const row = await screen.findByTestId('subscription-account');
+    expect(within(row).getByText('me@z.ai')).toBeTruthy();
+    expect(within(row).getByText('subscriptionAccounts.loginSignedInAs')).toBeTruthy();
+    fireEvent.click(within(row).getByRole('button', { name: 'Sign in again to me@z.ai' }));
+    await waitFor(() => expect(error).toHaveBeenCalledWith('subscriptionAccounts.loginSignedInElsewhere'));
+  });
+
+  // 2026-11-29: a Google account Google wants verified showed no quota and no reason. Observable: the
+  // row names the step, opens the page on click, and checks the account again on return.
+  it('names the verification step, opens its page and checks the account again on return', async () => {
+    const intervals = vi.spyOn(window, 'setInterval');
+    const page = 'https://accounts.google.com/v3/signin/continue?plt=example';
+    const base = pluginView([{ id: 'google', label: 'Google', kind: 'browser' }]);
+    const waiting: SubscriptionPoolView = { ...base, accounts: [{
+      ...base.accounts[0]!, id: 'acct-new', identity: 'new@example.test', plan: undefined, usage: undefined,
+      status: 'unavailable', authIssue: 'verification-required', verificationUrl: page,
+    }] };
+    const command = vi.fn(async () => waiting);
+    (window.electronAPI.subscriptionAccounts as { command: unknown }).command = command;
+    const openExternal = vi.fn(async () => ({ success: true }));
+    (window.electronAPI as { openExternal: unknown }).openExternal = openExternal;
+    render(<SubscriptionAccountsSection providerId={providerId} />);
+    const row = await screen.findByTestId('subscription-account');
+    expect(within(row).getByText('subscriptionAccounts.verificationRequiredStatus')).toBeTruthy();
+    expect(within(row).queryByRole('button', { name: 'commonUi.retry' })).toBeNull();
+    fireEvent.click(within(row).getByRole('button', { name: 'subscriptionAccounts.verifyAccountAria' }));
+    expect(openExternal).toHaveBeenCalledWith(page);
+    const periodicRefresh = intervals.mock.calls.find(([, ms]) => ms === 60_000)?.[0];
+    expect(periodicRefresh).toBeTypeOf('function');
+    await act(async () => { (periodicRefresh as () => void)(); });
+    await waitFor(() => expect(command).toHaveBeenCalledTimes(2));
+    expect(command).not.toHaveBeenCalledWith({ action: 'read', providerId, retryStatus: 'acct-new' });
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    await waitFor(() => expect(command).toHaveBeenCalledWith({ action: 'read', providerId, retryStatus: 'acct-new' }));
+    intervals.mockRestore();
   });
 
   it('offers neither adding nor account settings when the plugin only reports its one login', async () => {
