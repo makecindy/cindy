@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { createSocket } from 'node:dgram';
-import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -73,25 +71,14 @@ test('Host serves plugin management to certified controllers and binds package c
   const ownerId = bootstrap.ownerCertificate.subject;
   configureHostOwner({ userDataDir: profile, ownerId });
   cleanup.after(() => commitVolatileAppSession('signed-out', null, true));
-  const relay = await startAgentNetRelay({ dataDir: path.join(profile, 'relay'), bootstrap, udpPort: 0 });
+  const relay = await startAgentNetRelay({ dataDir: path.join(profile, 'relay'), bootstrap });
   cleanup.after(() => relay.close());
   const module = await WebAssembly.compile(await fs.readFile(
     new URL('../../../../packages/agent-net-core/prebuilt/core.wasm', import.meta.url),
   ));
   const hostApi = new AgentNetClient(relay.url, hostIdentity, bootstrap.ownerCertificate, bootstrap.rootPublicKey);
-  const udpRelay = `127.0.0.1:${relay.udpAddress.port}`;
-  const hostPortProbe = createSocket('udp4');
-  hostPortProbe.bind(0, '127.0.0.1');
-  await once(hostPortProbe, 'listening');
-  const hostPort = hostPortProbe.address().port;
-  await new Promise(resolve => hostPortProbe.close(resolve));
-  // Use the production remembered-address path to reach the same loopback
-  // endpoint deterministically. The relay still certifies and enrolls peers.
-  const hostAddress = new Map([[hostIdentity.deviceId, { address: '127.0.0.1', port: hostPort }]]);
   const openSocket = api => AgentNetSocket.open({
-    client: api, userId: ownerId, module, bindAddress: '127.0.0.1', lanDiscovery: false,
-    stunServers: [udpRelay], relayUdpServer: udpRelay, portMapping: false,
-    ...(api === hostApi ? { bindPort: hostPort } : { initialCandidates: hostAddress }),
+    client: api, userId: ownerId, module, udp: false, lanDiscovery: false,
   });
   async function enroll(name) {
     const member = generateIdentity(name);
@@ -197,7 +184,20 @@ test('Host serves plugin management to certified controllers and binds package c
     client.start();
     await client.waitUntilOnline(4_000);
     try { await socketForLink.dial(target); }
-    catch (cause) { throw new Error(`${name} did not establish its signed test link`, { cause }); }
+    catch (cause) {
+      const rawCode = cause && typeof cause === 'object' && 'code' in cause ? String(cause.code) : 'none';
+      const code = /^[A-Z0-9_]{1,80}$/.test(rawCode) ? rawCode : 'OTHER';
+      const rawMessage = cause instanceof Error ? cause.message : String(cause);
+      const message = rawMessage.slice(0, 256).replace(/[\r\n]/g, ' ')
+        .replace(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b|\b[a-f\d]{32,}\b|\b(?:https?|wss?):\/\/\S+/gi, '[redacted]');
+      const peer = socketForLink.peerSnapshot(target);
+      throw new Error(`${name} signed link failed: code=${code} message=${message}; ` +
+        `stage=transport-handshake relayConnected=${socketForLink.relayConnected()} ` +
+        `relayRoute=${socketForLink.relayRoute()?.via ?? 'none'} ` +
+        `rosterKnown=${socketForLink.knowsPeer(target)} certificatePresent=${Boolean(socketForLink.certificateFor(target))} ` +
+        `dialing=${socketForLink.isDialing(target)} peerPath=${peer?.path ?? 'none'} ` +
+        'stun=not-attempted candidates=websocket-relay-only', { cause });
+    }
     await client.openLink(target, { controllerName: name, protocolVersion: PROTOCOL_VERSION, appVersion: 'test' }, 5_000);
     const invoke = (channel, arg) => client.invoke(target, { channel, args: [arg] });
     const management = (action, input, id) => invoke(REMOTE_RESOURCE_INVOKE_CHANNEL, {
