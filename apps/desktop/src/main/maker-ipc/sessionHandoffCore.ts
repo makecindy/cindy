@@ -206,7 +206,7 @@ export function createSessionHandoffHandler(deps: {
   refineTitle?(sessionId: string, subject: string, initialTitle: string): void;
   listProjects?(options: { includeHidden: boolean; offset: number; limit: number }): Promise<unknown>;
   sessionControl?: SessionHandoffControlDeps;
-  captureAccess?(controllerDeviceId: string): () => void;
+  captureAccess?(controllerDeviceId: string, write?: boolean): () => void;
   validate?(controllerDeviceId: string, input: { receiptId: string; sessionId?: string; pluginId?: string; targetSessionId: string; message: string; release?: boolean; operation?: string }, assertAccess?: () => void): Promise<boolean>;
 }, sharedClaimed?: Map<string, number>) {
   // Claim before the first await. The sender receipt expires after one hour; retain
@@ -339,7 +339,7 @@ async function handleRemoteSessionControlAction(
   }
   let assertAccess: (() => void) | undefined;
   try {
-    assertAccess = deps.captureAccess?.(controllerDeviceId);
+    assertAccess = deps.captureAccess?.(controllerDeviceId, action !== 'get-runtime' && action !== 'list-queue');
   } catch {
     return { ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED', message: 'Task action authorization expired.' };
   }
@@ -360,16 +360,17 @@ async function handleRemoteSessionControlAction(
     return null;
   };
 
-  if (action === 'get-runtime') {
-    const result = await control.getSessionRuntime({ targetSessionId });
-    try { assertAccess?.(); } catch {
-      return { ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED', message: 'Task action authorization expired.' };
+  if (action === 'get-runtime' || action === 'list-queue') {
+    let result;
+    try {
+      result = action === 'get-runtime'
+        ? await control.getSessionRuntime({ targetSessionId })
+        : await control.listSessionQueue(targetSessionId);
+    } catch (error) {
+      const mapped = mapControlError(error);
+      if (!mapped) throw error;
+      result = mapped;
     }
-    return result;
-  }
-
-  if (action === 'list-queue') {
-    const result = await control.listSessionQueue(targetSessionId);
     try { assertAccess?.(); } catch {
       return { ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED', message: 'Task action authorization expired.' };
     }

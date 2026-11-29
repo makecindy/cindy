@@ -2,12 +2,16 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cachedBotSkillRuntime, invalidateBotSkillRuntime } from '../botSkillRuntimeCache';
+import { cachedBotSkillRuntime, disposeBotSkillRuntimeCache, invalidateBotSkillRuntime } from '../botSkillRuntimeCache';
 import { projectBotSkillMounts } from '../botSkillRuntimeProjection';
 
 let root: string;
 beforeEach(async () => { root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-skill-cache-')); });
-afterEach(async () => { vi.restoreAllMocks(); await fs.rm(root, { recursive: true, force: true }); });
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await disposeBotSkillRuntimeCache();
+  await fs.rm(root, { recursive: true, force: true });
+});
 const projection = (name: string) => ({ pluginRoot: root,
   skills: [{ name, description: name, path: root, filePath: path.join(root, 'SKILL.md') }] });
 

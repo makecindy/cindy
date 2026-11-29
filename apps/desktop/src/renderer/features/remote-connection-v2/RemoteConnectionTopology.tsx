@@ -437,7 +437,7 @@ export function RemoteConnectionTopology({
   let picked: { layout: TopologyLayout; columns: ReturnType<typeof pillColumns>; trunk?: { at: Point; maxWidth: number; stacked: boolean } } = {
     layout: plainLayout, columns: plainPills,
   };
-  const relayGroup = model.groups.find((group) => group.key === 'relay');
+  const relayGroup = model.groups.find((group) => (group.viaRelay ?? group.key === 'relay'));
   // 设备线上的标签一行写得下时，扇出的线只让出它们还富余的那点宽度，其余由设备列往外挪。
   const fanGive = plainPills.stackPills ? undefined : plainPills.relayPillRoom + PILL_MAX_SHIFT - inlinePillWidth;
   for (const [stacked, labelW] of [[false, measuredTrunkPillWidth], [true, measuredStackedTrunkPillWidth]] as const) {

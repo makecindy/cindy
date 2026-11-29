@@ -1,0 +1,615 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import fs from 'node:fs/promises';
+import { createServer } from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { Readable } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
+import test from 'node:test';
+import { eq } from 'drizzle-orm';
+import { WebSocketServer } from 'ws';
+import {
+  HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS, HOOK_FEATURE_PROVIDER_TELEGRAM,
+  HOOK_FEATURE_SESSION_PICKER, makeProviderBindState, makeProviderBindUpdate, makeProviderPrefsState,
+  makeTaskDispatch, makeWelcome, parseHookMessage, serializeHookMessage,
+} from '../../../packages/slack-hook-protocol/src/index.ts';
+import { OwnerSessionStorage } from '../../desktop/src/main/localDb/sessionStorageAdapter.ts';
+import { ownerScopedPath } from '../../desktop/src/main/dataOwnerPath.ts';
+import { configureHostOwner } from './agent/claude-auth.mjs';
+import { createInputQueue } from './agent/input-queue.mjs';
+import { createInteractionBroker } from './agent/interactions.mjs';
+import { createFakeMaker } from './test-support/input-queue-maker.mjs';
+import { createCredentialStore } from './credentials/store.mjs';
+import { publishHostEndpoint } from './control.mjs';
+import { createHostServer } from './server.mjs';
+import { createHostMessageStore } from './message-store.ts';
+import { hostRuntimeLayout } from './runtime-layout.mjs';
+import { initializeHostTelegramRuntime } from './telegram-runtime.ts';
+import { runTelegramCommand } from './telegram-cli.mjs';
+import { runFeishuCommand } from './feishu-cli.mjs';
+import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
+import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
+import { openOwnerDatabase } from '../../desktop/src/main/localDb/startupCore.ts';
+import { setSessionOpeningModelAdmission } from '../../desktop/src/main/localDb/sessionOpening.ts';
+import { drainSessionActiveTurnWrites, markSessionTurnEnded, markSessionTurnStartedDurable } from '../../desktop/src/main/localDb/sessionActiveTurn.ts';
+import { messages, sessions } from '../../desktop/src/main/localDb/schema.ts';
+import { initLogger } from '../../desktop/src/main/logger.ts';
+import { configureAppDataDir } from '../../desktop/src/main/userDataPath.ts';
+import { getSharedProjectPref } from '../../desktop/src/main/hook-control/sharedProjectPrefs.ts';
+import { imAttachmentsRoot, removeImSessionAttachmentDirs } from '../../desktop/src/main/im/shared/inboundFileStaging.ts';
+
+async function listen(server) {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+async function stop(server) {
+  server.closeAllConnections();
+  await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+}
+
+async function until(read, failure = async () => '') {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if (await read()) return;
+    await delay(15);
+  }
+  assert.fail('Timed out waiting for the fixture operation\n' + await failure());
+}
+
+// Integration regression. A Native CLI command through the real Host server
+// must reach the same Telegram settings transport that validates and stores
+// the desktop token. A loopback Bot API and synthetic owner replace only the
+// platform and model, while the encrypted owner records survive a restart.
+test('local Telegram management validates, receives, resumes and removes the encrypted connection', { timeout: 20_000 }, async t => {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-telegram-test-'));
+  const logDir = path.join(profile, 'logs');
+  initLogger({ logDir, level: 'debug', isPackaged: true, version: 'telegram-fixture' });
+  configureAppDataDir(path.join(profile, 'application-data'));
+  const ownerId = 'telegram-fixture-owner';
+  const ownerRoot = ownerScopedPath(profile, ownerId);
+  configureHostOwner({ userDataDir: profile, ownerId });
+  const layout = hostRuntimeLayout();
+  const opened = await openOwnerDatabase({ userDataDir: profile, ownerId, isPackaged: false,
+    drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath });
+  const client = createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle, dispose: async () => opened.db.close() });
+  setCurrentDbClient(client, ownerId);
+  setSessionOpeningModelAdmission(async options => options);
+  const dbScope = getCurrentDbClientSnapshot();
+  const key = Buffer.alloc(16, 23);
+  const canary = '123456:cindy_synthetic_telegram_canary';
+  const rejected = '123456:cindy_synthetic_rejected_canary';
+  const hookCanary = 'synthetic_official_telegram_test_link'.padEnd(43, '_');
+  const hookLink = 'https://t.me/cindy_fixture_bot?start=' + hookCanary;
+  const hookUnbound = {
+    provider: 'telegram', replyTo: null, state: 'none', attemptId: null, bindingId: null,
+    principalId: null, principalName: null, scopeId: null, scopeName: null,
+    connectUrl: null, expiresAt: null, reason: null, remediationUrl: null, actions: [],
+  };
+  const hookConfirmed = {
+    ...hookUnbound, state: 'confirmed', bindingId: 'test-hook-binding', principalId: '845',
+    scopeId: 'fixture-app', scopeName: 'cindy_fixture_bot', actions: ['revoke'],
+  };
+  const hookRelay = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  const hookFrames = [];
+  let hookSocket;
+  let hookBinding = hookUnbound;
+  let hookPrefs = [{ workspace: 'chat', model: 'claude-opus-4-8', effort: 'high',
+    agentKind: 'claude-code', permissionMode: 'ask' }];
+  const prefsFrame = (replyTo = null) => makeProviderPrefsState({
+    provider: 'telegram', bindingId: hookConfirmed.bindingId, scopeId: null,
+    bound: true, replyTo, prefs: hookPrefs,
+  });
+  const sendHook = frame => {
+    const encoded = serializeHookMessage(frame);
+    assert.equal(parseHookMessage(encoded).ok, true, `Invalid synthetic ${frame.type} fixture`);
+    hookSocket.send(encoded);
+  };
+  hookRelay.on('connection', (socket, request) => {
+    hookSocket = socket;
+    assert.equal(request.headers.authorization, 'Bearer synthetic-hook-account');
+    socket.on('message', raw => {
+      const decoded = parseHookMessage(raw.toString());
+      assert.equal(decoded.ok, true);
+      const frame = decoded.message;
+      hookFrames.push(frame);
+      if (frame.type === 'hello') {
+        assert.equal(frame.payload.deviceId, 'fixture-host');
+        sendHook(makeWelcome({ serverName: 'Fixture server', features: [
+          HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS,
+          HOOK_FEATURE_PROVIDER_TELEGRAM, HOOK_FEATURE_SESSION_PICKER,
+        ] }));
+        sendHook(makeProviderBindState(hookBinding));
+      }
+      if (frame.type === 'provider.bind.start') {
+        sendHook(makeProviderBindUpdate({
+          ...hookUnbound, replyTo: frame.payload.requestId, state: 'pending',
+          attemptId: 'hook-test-attempt', connectUrl: hookLink,
+          scopeId: 'fixture-app', scopeName: 'cindy_fixture_bot',
+          expiresAt: Date.now() + 60_000, actions: ['open_connect_url', 'cancel'],
+        }));
+      }
+      if (frame.type === 'provider.bind.revoke') {
+        assert.equal(frame.payload.bindingId, hookConfirmed.bindingId);
+        hookBinding = hookUnbound;
+        sendHook(makeProviderBindUpdate({
+          ...hookConfirmed, replyTo: frame.payload.requestId, state: 'revoked', reason: 'user-revoked', actions: [],
+        }));
+      }
+      if (frame.type === 'provider.prefs.get') {
+        assert.equal(frame.payload.bindingId, hookConfirmed.bindingId);
+        sendHook(prefsFrame(frame.payload.requestId));
+      }
+    });
+  });
+  await once(hookRelay, 'listening');
+  const owner = { id: 845, is_bot: false, first_name: 'Fixture' };
+  const methods = [];
+  const incoming = [];
+  const delivered = [];
+  let conflict = false;
+  let sendFailure = null;
+  let runtimeCurrent = true;
+  let updateId = 0;
+  const feishuDelivered = [];
+  let feishuMessage = null;
+  let feishuConnected = 0;
+  const createFeishuIm = host => {
+    let status = { kind: 'idle' };
+    const configured = () => Boolean(host.secrets.read('feishu_bot_app_id') && host.secrets.read('feishu_bot_app_secret'));
+    const connect = async () => {
+      if (configured()) {
+        feishuConnected++;
+        status = { kind: 'connected', appId: host.secrets.read('feishu_bot_app_id') };
+      }
+      return { verdict: status.kind };
+    };
+    return {
+      init: connect, reconnect: connect,
+      async saveCredentials({ appId, appSecret, service }) {
+        host.secrets.write('feishu_bot_app_id', appId);
+        host.secrets.write('feishu_bot_app_secret', appSecret);
+        host.secrets.write('feishu_bot_service', service);
+        return connect();
+      },
+      async clearCredentials() {
+        for (const name of ['feishu_bot_app_id', 'feishu_bot_app_secret', 'feishu_bot_service']) host.secrets.remove(name);
+        status = { kind: 'idle' };
+      },
+      async pause() { status = { kind: 'idle' }; },
+      async dispose() {},
+      getStatus: () => status,
+      getBotAppId: () => host.secrets.read('feishu_bot_app_id'),
+      getService: () => host.secrets.read('feishu_bot_service') === 'lark' ? 'lark' : 'feishu',
+      getOwnerOpenId: () => configured() ? 'ou_feishu_owner' : null,
+      onMessage(callback) { feishuMessage = callback; return () => { if (feishuMessage === callback) feishuMessage = null; }; },
+      onCardAction() { return () => {}; },
+      onStatusChange() { return () => {}; },
+      async getChatName() { return null; },
+      async sendText(_id, value) { feishuDelivered.push(value); return { messageId: `om_${feishuDelivered.length}` }; },
+      async sendMarkdownText(_id, value) { feishuDelivered.push(value); return { messageId: `om_${feishuDelivered.length}` }; },
+      async sendInteractiveCard(_id, card) { feishuDelivered.push(JSON.stringify(card)); return { messageId: `om_${feishuDelivered.length}` }; },
+      async startStreamingText() {
+        return {
+          messageId: 'om_stream', append() {}, replace() {}, close() {}, addExtraImageAbsPath() {},
+          async finalize(value) { feishuDelivered.push(value); },
+        };
+      },
+    };
+  };
+  const fake = createServer(async (request, response) => {
+    const match = /^\/bot([^/]+)\/([A-Za-z]+)$/.exec(request.url);
+    let raw = '';
+    for await (const part of request) raw += part;
+    const payload = JSON.parse(raw || '{}');
+    const method = match?.[2];
+    if (!match || match[1] !== canary) {
+      response.writeHead(401, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ ok: false, error_code: 401, description: `Invalid ${rejected}` }));
+      return;
+    }
+    methods.push(method);
+    let result = true;
+    if (method === 'getMe') result = { id: 123456, is_bot: true, first_name: 'Fixture', username: 'fixture_bot' };
+    if (method === 'getUpdates') {
+      if (conflict) {
+        response.writeHead(409, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ ok: false, error_code: 409, description: `Another receiver for ${canary}` }));
+        return;
+      }
+      await delay(20);
+      result = incoming.splice(0).filter(update => update.update_id >= (payload.offset ?? 0));
+    }
+    if (method === 'sendMessage' || method === 'sendRichMessage') {
+      delivered.push(payload.rich_message?.markdown ?? payload.text);
+      result = { message_id: delivered.length, chat: { id: payload.chat_id, type: 'private' } };
+    }
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ ok: true, result }));
+  });
+  const fakeUrl = await listen(fake);
+  const push = text => {
+    updateId++;
+    incoming.push({
+      update_id: updateId,
+      message: { message_id: updateId, text, date: Math.floor(Date.now() / 1000), from: owner,
+        chat: { id: owner.id, type: 'private' } },
+    });
+  };
+  await fs.writeFile(path.join(profile, 'host-api-token'), 'synthetic-local-bearer', { mode: 0o600 });
+  const server = createHostServer({
+    token: 'synthetic-local-bearer', instanceId: 'telegram-fixture',
+    telegramControl: body => telegram.control(body),
+    feishuControl: body => telegram.feishuControl(body),
+    async deleteSession(id) {
+      const root = imAttachmentsRoot();
+      await queue.disposeSession(id);
+      await new OwnerSessionStorage({ db: () => client }).delete(id);
+      await removeImSessionAttachmentDirs(id, root);
+      return { deleted: true, sessionId: id };
+    },
+  });
+  const addr = await listen(server);
+  const removeEndpoint = publishHostEndpoint(profile, addr, 'telegram-fixture');
+  let telegram, queue;
+  const shutdownRuntime = async () => {
+    await telegram?.close();
+    await queue?.dispose();
+  };
+  t.after(async () => {
+    await shutdownRuntime();
+    removeEndpoint();
+    await stop(server);
+    await stop(fake);
+    for (const socket of hookRelay.clients) socket.terminate();
+    await new Promise(resolve => hookRelay.close(resolve));
+    clearCurrentDbClient(client);
+    await client.dispose();
+    await fs.rm(profile, { recursive: true, force: true });
+  });
+
+  const initializationWarnings = [];
+  const boot = async (initializationError) => {
+    const credentials = await createCredentialStore({ userDataDir: profile, platform: 'linux', keyPromise: Promise.resolve(key) });
+    const maker = createFakeMaker();
+    maker.on = () => () => {};
+    maker.listAvailableAgents = () => ['claude-code'];
+    maker.getCapabilities = () => ({ permissionModes: [{ id: 'auto' }] });
+    maker.getAgentAuthState = async () => ({ authenticated: true });
+    maker.recyclePiRuntimeIfResourcesDrifted = async () => false;
+    const getSessionMeta = maker.getSessionMeta;
+    maker.getSessionMeta = async id => {
+      const live = maker.getSession(id);
+      if (!live) return getSessionMeta(id);
+      return {
+        id, workDir: live.workDir, agentKind: live.agentKind, model: live.model,
+        permissionMode: live.options.permissionMode, effort: live.options.effort,
+      };
+    };
+    const createSession = maker.createSession;
+    maker.createSession = async options => {
+      const session = await createSession(options);
+      session.setInteractionListener = () => {};
+      session.getStatus = () => 'active';
+      session.hasStartedClosing = () => false;
+      session.onStatusChange = () => () => {};
+      const send = session.send;
+      session.send = async (message, options) => {
+        const failure = sendFailure;
+        if (!failure) return send(message, options);
+        sendFailure = null;
+        const previous = session.generation;
+        // Session.send reserves a generation, then rolls it back if no provider accepts the turn.
+        try {
+          options.onTurnReserved?.(++session.generation);
+          await options.beforeProviderStart();
+          assert.equal(queue.isTurnRunning(session.id), true);
+          if (failure === 'throw') throw new Error('Synthetic pre-dispatch error');
+          return { accepted: false, reason: 'provider-rejected-before-dispatch' };
+        } finally {
+          session.generation = previous;
+        }
+      };
+      return session;
+    };
+    maker.onSent(id => {
+      const session = maker.getSession(id);
+      const answer = `Fixture reply for ${JSON.stringify(session.sent.at(-1))}`;
+      setImmediate(() => {
+        session.emit({ type: 'text', data: { text: answer, isFinal: true } });
+        session.emit({ type: 'done', data: {} });
+      });
+    });
+    const hub = { publish() {} };
+    const createMessage = createHostMessageStore({ getOwner: getCurrentDbClientSnapshot, publish: hub.publish });
+    const interactions = createInteractionBroker({ hub });
+    queue = createInputQueue({
+      getMaker: () => maker, hub, interactions, getOwner: getCurrentDbClientSnapshot,
+      readSession: async id => (await client.drizzle.select().from(sessions).where(eq(sessions.id, id)).limit(1))[0],
+      admitLocalRoute: async () => {},
+      persistMessage: createMessage,
+      markStarted: markSessionTurnStartedDurable,
+      async markEnded(id, endedAt) {
+        markSessionTurnEnded(id, endedAt);
+        await drainSessionActiveTurnWrites(id);
+      },
+    });
+    telegram = await initializeHostTelegramRuntime({
+      profileDir: profile, ownerId, owner: dbScope, ownerRoot, credentials,
+      isCurrent: () => runtimeCurrent && getCurrentDbClientSnapshot() === dbScope,
+      assertWritable() { if (initializationError) throw initializationError; },
+      maker, input: queue, interactions,
+      selection: {
+        imSessionControl: {
+          registerSwitchedSessionVendorOptionsResolver: () => () => {},
+          readPendingAgentSwitchRoute: () => undefined,
+        },
+        async applyPendingAgentSwitch() {},
+      },
+      autoReview: { oneShot: {} },
+      listProviders: async () => [{
+        id: 'xd', name: 'Cindy AI', connected: true, source: 'builtin', auth: { method: 'managed' },
+        agents: ['claude-code'],
+        routing: { 'claude-code': { upstream: 'https://fixture.invalid', authStrategy: 'gateway-key' } },
+        models: { 'claude-code': [{
+          id: 'claude-opus-4-8', displayName: 'Fixture model', mode: 'chat', contextWindow: 200_000,
+          efforts: ['high', 'xhigh'], defaultEffort: 'high',
+        }] },
+      }],
+      listPluginEngineViews: () => [],
+      readGatewayKey: () => 'synthetic-gateway-key',
+      pendingHandoff: { peek: () => undefined, consume() {} }, createMessage,
+      publish: hub.publish, sessionCreated() {},
+      official: {
+        isCurrent: () => runtimeCurrent && getCurrentDbClientSnapshot() === dbScope,
+        deviceInfo: () => ({ deviceId: 'fixture-host', deviceName: 'Fixture Host' }),
+        getAuthToken: async () => 'synthetic-hook-account',
+        refreshAuthToken: async () => false,
+        getTelegramUrl: () => `ws://127.0.0.1:${hookRelay.address().port}`,
+        createDraft: draft => new OwnerSessionStorage({ db: () => client }).create(draft),
+        async touchUserSendInDb() {},
+        async restoreArchivedSession() {},
+        readHiddenProjects: () => [],
+      },
+      createFeishuIm,
+      fetch: (input, init) => fetch(fakeUrl + new URL(input).pathname, init),
+    }, { warn: (message, fields) => initializationWarnings.push({ message, fields }) });
+    telegram?.start();
+  };
+  const cli = (args, token) => runTelegramCommand(profile, args, Readable.from(token ? [token + '\n'] : []));
+  const hasNoCanary = value => ![canary, rejected, hookCanary].some(secret => {
+    const serialized = JSON.stringify(value);
+    return serialized.includes(secret) || serialized.includes(encodeURIComponent(secret));
+  });
+  const readTestLog = async () => {
+    const files = (await fs.readdir(logDir)).filter(name => name.startsWith('main-') && name.endsWith('.log'));
+    const lines = (await Promise.all(files.map(name => fs.readFile(path.join(logDir, name), 'utf8')))).join('\n');
+    return lines.replaceAll(canary, '[redacted]').replaceAll(rejected, '[redacted]').replaceAll(hookCanary, '[redacted]').slice(-5000);
+  };
+
+  await boot(new TypeError(rejected));
+  assert.equal(telegram, null);
+  assert.deepEqual(initializationWarnings, [
+    { message: 'Telegram runtime initialization failed', fields: { type: 'TypeError' } },
+  ]);
+  assert.equal((await fetch(addr + '/health')).status, 200);
+  await shutdownRuntime();
+  await boot();
+  const auth = { authorization: 'Bearer synthetic-local-bearer' };
+  for (const [headers, expected] of [
+    [{}, 401],
+    [auth, 428],
+    [{ ...auth, 'x-cindy-host-instance': 'old-instance' }, 409],
+    [{ ...auth, 'x-cindy-host-instance': 'telegram-fixture', origin: 'http://127.0.0.1' }, 403],
+  ]) {
+    const response = await fetch(addr + '/control/telegram', {
+      method: 'POST', headers, body: JSON.stringify({ action: 'connect', token: canary }),
+    });
+    assert.equal(response.status, expected);
+    assert.ok(hasNoCanary(await response.json()), 'Rejected request exposed a credential');
+  }
+  assert.equal(methods.length, 0);
+  assert.equal((await cli(['list'])).status.kind, 'idle');
+  assert.deepEqual(await telegram.feishuControl({ action: 'list' }), {
+    status: { kind: 'idle' }, appId: null, service: 'feishu', ownerConfigured: false,
+  });
+
+  const invalid = await cli(['connect', String(owner.id)], rejected);
+  assert.equal(invalid.saveErrorStatus.code, 'invalid-token');
+  assert.ok(hasNoCanary(invalid), 'Rejected status carried a credential');
+  await assert.rejects(cli(['connect', String(owner.id), rejected], canary), /Usage/);
+  const configured = await cli(['connect', String(owner.id)], canary);
+  assert.equal(configured.status.kind, 'connected');
+  assert.ok(hasNoCanary(configured), 'Connected status carried a credential');
+  assert.deepEqual(await telegram.listAdoptable(), { bots: [{ channel: 'telegram', identity: '@fixture_bot' }] });
+  const secretDir = path.join(profile, 'safe-storage');
+  const names = await fs.readdir(secretDir);
+  assert.ok(names.some(name => name.endsWith('telegram-bot-token.enc')));
+  for (const name of names) {
+    assert.ok(hasNoCanary(await fs.readFile(path.join(secretDir, name), 'utf8')), 'Persisted IM data includes a clear credential');
+  }
+
+  push('first');
+  await until(() => delivered.some(text => text.includes('Fixture reply for') && text.includes('first')), readTestLog);
+  assert.equal(opened.db.prepare("SELECT count(*) AS count FROM sessions WHERE source = 'telegram'").get().count, 1);
+  assert.equal(opened.db.prepare("SELECT count(*) AS count FROM messages WHERE role = 'user'").get().count, 1);
+  const { id: taskId } = opened.db.prepare("SELECT id FROM sessions WHERE source = 'telegram'").get();
+  // Same production ingress and queue as above. A provider rejection or a
+  // throw after the start marker, with no terminal event, must release this task.
+  // Without cleanup, the failure reaches Telegram but the next input waits forever.
+  for (const failure of ['reject', 'throw']) {
+    await until(() => !queue.isTurnRunning(taskId), readTestLog);
+    const before = delivered.length;
+    sendFailure = failure;
+    push(`rejected ${failure}`);
+    await until(() => sendFailure === null && delivered.length > before, readTestLog);
+    assert.equal(queue.isTurnRunning(taskId), false, `a rejected ${failure} left the Host task running`);
+    const { active_turn_started_at: started, last_turn_ended_at: ended } = opened.db
+      .prepare('SELECT active_turn_started_at, last_turn_ended_at FROM sessions WHERE id=?').get(taskId);
+    assert.ok(started > 0 && ended >= started, 'the durable turn end must cover the abandoned start');
+    push(`next accepted ${failure}`);
+    await until(() => delivered.some(text => text.includes('Fixture reply for') && text.includes(`next accepted ${failure}`)), readTestLog);
+  }
+  await shutdownRuntime();
+  await boot();
+  await until(async () => (await cli(['list'])).status.kind === 'connected');
+  push('after restart');
+  await until(() => delivered.some(text => text.includes('Fixture reply for') && text.includes('after restart')), readTestLog);
+  conflict = true;
+  await until(async () => (await cli(['list'])).status.kind === 'conflict');
+  assert.equal((await cli(['offline'])).status.kind, 'offline');
+  assert.equal((await telegram.listAdoptable()).bots.length, 1);
+  conflict = false;
+  assert.equal((await cli(['online'])).status.kind, 'connected');
+  assert.equal((await cli(['remove'])).status.kind, 'idle');
+  await shutdownRuntime();
+  await boot();
+  await delay(50);
+  const before = methods.length;
+  push('after removal');
+  assert.equal((await cli(['list'])).status.kind, 'idle');
+  assert.deepEqual(await telegram.listAdoptable(), { bots: [] });
+  await delay(75);
+  assert.equal(methods.length, before);
+  assert.ok(delivered.every(text => !text.includes('after removal')));
+  // A pending profile-release callback can arrive after sign-out retires the owner.
+  await telegram.pause();
+  runtimeCurrent = false;
+  assert.doesNotThrow(() => telegram.start());
+  runtimeCurrent = true;
+  for (const filename of await fs.readdir(logDir)) {
+    if (!filename.endsWith('.log') && !filename.endsWith('.ndjson')) continue;
+    assert.ok(hasNoCanary(await fs.readFile(path.join(logDir, filename), 'utf8')), 'Log includes a Telegram credential');
+  }
+  await shutdownRuntime();
+  await boot();
+
+  // Production CLI + owner-local HTTP + genuine WebSocket + the shared runner.
+  // Desktop loopback cases cannot exercise Host engine and owner-storage ports.
+  await t.test('official Telegram dispatches a Host turn and revokes only the test binding', async () => {
+    await assert.rejects(runTelegramCommand(profile, ['official', 'connect'], Readable.from([]), { isTTY: false }),
+      /interactive terminal/);
+    assert.equal(hookFrames.length, 0);
+    let terminal = '';
+    const officialCli = (...args) => runTelegramCommand(profile, ['official', ...args], Readable.from([]), {
+      isTTY: true, write(line) { terminal += line; },
+    });
+    await officialCli('connect');
+    assert.ok(terminal === hookLink + '\n', 'owner terminal must receive the single validated link');
+    assert.ok(hasNoCanary(await officialCli('list')));
+    hookBinding = hookConfirmed;
+    sendHook(makeProviderBindUpdate(hookConfirmed));
+    await until(async () => (await officialCli('list')).bindingId === hookConfirmed.bindingId);
+    // Use the same synchronous read as dispatch. An overlapping fixture file
+    // handle can block the atomic rename when a snapshot arrives on Windows.
+    const sharedEffort = () => getSharedProjectPref('chat').effort;
+    await until(() => sharedEffort() === 'high', readTestLog);
+    hookPrefs = hookPrefs.map(row => ({ ...row, effort: 'xhigh' }));
+    sendHook(prefsFrame());
+    await until(() => sharedEffort() === 'xhigh', readTestLog);
+    const dispatch = {
+      externalKey: 'telegram:dm:fixture-app:845:g1',
+      workspace: 'chat', prompt: 'hello from the official hook',
+      options: { agentKind: 'claude-code', model: 'claude-opus-4-8', permissionMode: 'ask' },
+      source: { im: 'telegram', userText: 'hello from the official hook' },
+    };
+    const finish = async requestId => {
+      const received = () => hookFrames.find(frame => frame.type === 'turn.end' && frame.payload.requestId === requestId);
+      await until(received, async () => JSON.stringify(hookFrames.filter(frame => frame.type === 'task.ack')));
+      return received();
+    };
+    const attachment = Buffer.from('Synthetic attachment content');
+    sendHook(makeTaskDispatch({ ...dispatch, requestId: 'official-hook-turn',
+      attachments: [{ name: 'proof.txt', mimeType: 'text/plain', dataBase64: attachment.toString('base64') }],
+    }));
+    const completion = await finish('official-hook-turn');
+    assert.equal(completion.payload.status, 'ok', JSON.stringify(completion));
+    assert.match(completion.payload.finalText, /Fixture reply/);
+    const ack = hookFrames.find(frame => frame.type === 'task.ack' && frame.payload.sessionId);
+    assert.ok(ack);
+    const [row] = await client.drizzle.select().from(sessions).where(eq(sessions.id, ack.payload.sessionId));
+    assert.equal(row.source, 'telegram');
+    assert.equal((await client.drizzle.select().from(messages).where(eq(messages.sessionId, row.id)))
+      .filter(message => message.role === 'user').length, 1);
+    sendFailure = 'reject';
+    sendHook(makeTaskDispatch({ ...dispatch, sessionId: row.id, requestId: 'official-hook-rejected' }));
+    assert.equal((await finish('official-hook-rejected')).payload.status, 'error');
+    assert.equal(sendFailure, null);
+    assert.equal(queue.isTurnRunning(row.id), false);
+    sendHook(makeTaskDispatch({ ...dispatch, sessionId: row.id, requestId: 'official-hook-next' }));
+    assert.equal((await finish('official-hook-next')).payload.status, 'ok');
+    assert.equal((await officialCli('offline')).status, 'disabled');
+    assert.equal((await officialCli('list')).bindingId, hookConfirmed.bindingId);
+    await officialCli('online');
+    await until(async () => (await officialCli('list')).status === 'connected');
+    assert.equal(hookFrames.filter(frame => frame.type === 'provider.bind.start').length, 1);
+    await shutdownRuntime();
+    await boot();
+    await until(async () => (await officialCli('list')).bindingId === hookConfirmed.bindingId &&
+      (await officialCli('list')).status === 'connected');
+    await assert.rejects(officialCli('remove', 'another-binding'));
+    assert.equal(hookFrames.filter(frame => frame.type === 'provider.bind.revoke').length, 0);
+    await officialCli('remove', hookConfirmed.bindingId);
+    assert.equal((await officialCli('list')).bindingId, null);
+    assert.equal(hookFrames.filter(frame => frame.type === 'provider.bind.revoke').length, 1);
+    const attachments = path.join(imAttachmentsRoot(), 'telegram-official', 'sessions', row.id);
+    const [leaf] = await fs.readdir(attachments);
+    assert.match(leaf, /-proof\.txt$/);
+    assert.deepEqual(await fs.readFile(path.join(attachments, leaf)), attachment);
+    const deleted = await fetch(addr + '/api/sessions/delete', {
+      method: 'POST', headers: { Authorization: 'Bearer synthetic-local-bearer', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId: row.id }),
+    });
+    assert.equal(deleted.status, 200);
+    assert.deepEqual(await deleted.json(), { deleted: true, sessionId: row.id });
+    await assert.rejects(fs.stat(attachments), { code: 'ENOENT' });
+    const logFiles = (await fs.readdir(logDir)).filter(file => file.endsWith('.log'));
+    for (const file of logFiles) {
+      assert.ok(!(await fs.readFile(path.join(logDir, file), 'utf8')).includes(hookCanary), 'Hook link leaked into logs');
+    }
+  });
+
+  // FeishuIM is a test double; CLI, owner storage, shared Feishu
+  // orchestrator, Host queue, SQLite and Maker all use production entrypoints.
+  await t.test('personal Lark dispatches a Host turn and resumes without another CLI connect', async () => {
+    const secret = 'synthetic_feishu_dispatch_canary';
+    const cliFeishu = (args, input = '') => runFeishuCommand(profile, args, Readable.from(input ? [input + '\n'] : []));
+    const linked = await cliFeishu(['connect', 'lark', 'cli_test_app'], secret);
+    assert.equal(linked.appId, 'cli_test_app');
+    assert.equal(linked.service, 'lark');
+    assert.ok(!JSON.stringify(linked).includes(secret));
+    assert.equal(typeof feishuMessage, 'function');
+    const emit = async text => feishuMessage({
+      channelName: 'feishu', senderId: 'ou_feishu_owner', chatId: 'oc_feishu_owner',
+      contextId: 'cli_test_app', messageId: `om_trigger_${text.replace(/\W/g, '_')}`,
+      text, attachments: [], unsupported: [],
+    });
+    await emit('Lark first');
+    const firstReply = () => feishuDelivered.find(value => value.includes('Fixture reply for') && value.includes('Lark first'));
+    await until(() => firstReply(), readTestLog);
+    // The fake Maker echoes the input it received from the production turn runner.
+    assert.match(firstReply(), /\[渠道说明\].*oc_feishu_owner/);
+    assert.doesNotMatch(firstReply(), /cindy_feishu_bot/);
+    const feishuSessions = opened.db.prepare("SELECT working_dir FROM sessions WHERE source = 'feishu'").all();
+    assert.equal(feishuSessions.length, 1);
+    assert.equal(feishuSessions[0].working_dir, path.join(ownerRoot, 'im-working-dir', 'cli_test_app'));
+    await shutdownRuntime();
+    const connections = feishuConnected;
+    await boot();
+    await until(() => feishuConnected > connections, readTestLog);
+    assert.equal((await cliFeishu(['list'])).service, 'lark');
+    await emit('Lark after restart');
+    await until(() => feishuDelivered.some(value => value.includes('Lark after restart')), readTestLog);
+    assert.equal((await cliFeishu(['remove'])).appId, null);
+    await shutdownRuntime();
+    const afterRemoval = feishuConnected;
+    await boot();
+    await delay(30);
+    assert.equal(feishuConnected, afterRemoval);
+    assert.equal((await cliFeishu(['list'])).appId, null);
+    for (const filename of await fs.readdir(logDir)) {
+      if (filename.endsWith('.log')) assert.ok(!(await fs.readFile(path.join(logDir, filename), 'utf8')).includes(secret));
+    }
+  });
+});

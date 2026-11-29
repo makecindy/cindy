@@ -65,6 +65,7 @@ export * from "./providerGroup.js";
 export * from "./modelFavorites.js";
 export * from "./orcaWorkerRoles.js";
 export * from "./sessionListTransport.js";
+export * from "./sessionDeletion.js";
 export * from "./sessionMessageReuse.js";
 export * from "./historyViewDelta.js";
 export * from "./toolBodyStub.js";

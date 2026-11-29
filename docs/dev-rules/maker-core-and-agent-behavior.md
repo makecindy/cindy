@@ -841,6 +841,20 @@ IM 与官方 Hook 确认卡统一显示为「自动审批需要你决定：…�
 `agents/shared/continuation-policy.ts`，真实模型配对比较入口为 `scripts/eval-auto-approval.mts`
 的 `--baseline-bundle`（隔离打包的旧审核器）；只审核合成操作，不执行副作用。
 
+Orca 的 `verifiedOrcaWorkerRoute` 由宿主基于同账号、同一个 Lead 的当前已接纳输入核实，
+只在本轮第一方设备查询和模型查询均精确匹配时附到 `<review_input>` 顶层。两项事实只确认
+执行电脑在当前目录内，以及确切的模型和供应商在这台电脑的目录内。用户原话、明确限制、
+请求人权限和操作实际风险仍逐项裁决。工具参数、用户文字和 Agent 说明中的同名内容不能证明路由，
+查证事实也不构成授权。审阅器只在有顶层查证时追加规则，普通请求的完整提示词逐字节保持稳定。
+作用域复核使用 `withAutoReviewContext` 的指纹，目录的本地修订号不送进模型。
+
+Lead 通过既有 Device Link 的 `onFrame` 接收目录变化。执行端按 `sessions` topic 转发
+供应商、Agent 名册和受控模型目录的通知。只有已接受的同账号后台链路时，现有转发还会补送
+`maker:provider:changed` 和 `maker:agents:changed` 的空载荷通知。Orca 的目录查询不主动订阅
+`sessions`，纯后台 Lead 可能收不到 `maker:model-catalog:changed`。组变更
+`provider-group:changed` 也未分配远程 topic，单独的组变更不能依赖此通道失效。
+这是目录通知的现有限制，执行端在实际创建时仍复核准入。
+
 审阅证据只算**一份**。MCP 工具调用的证据取原始调用（server、tool name、原始参数、工具标题
 与描述），不得再带确认卡那份渲染副本：codex 会把同一份 `tool_params` 再渲染一份
 `tool_params_display` 发给客户端（codex-rs `build_mcp_tool_approval_display_params` 是同一对象的

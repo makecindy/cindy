@@ -85,3 +85,15 @@ export async function requestHostRemote(profile, action, deviceId, extra = {}) {
   return controlRequest(profile, endpoint, '/control/remote', { ...extra, instanceId: endpoint.instanceId, action, deviceId },
     action === 'rejoin' || action.startsWith('ssh-') ? 30_000 : action === 'agent-net-on' ? 35_000 : undefined);
 }
+
+export async function requestHostTelegram(profile, action, input) {
+  const endpoint = readHostEndpoint(profile);
+  if (!endpoint?.instanceId) throw new Error('Start Cindy Host first using the same data directory');
+  return controlRequest(profile, endpoint, '/control/telegram', { action, ...input }, 45_000);
+}
+
+export async function requestHostFeishu(profile, action, input) {
+  const endpoint = readHostEndpoint(profile);
+  if (!endpoint?.instanceId) throw new Error('Start Cindy Host first using the same data directory');
+  return controlRequest(profile, endpoint, '/control/feishu', { action, ...input }, 45_000);
+}

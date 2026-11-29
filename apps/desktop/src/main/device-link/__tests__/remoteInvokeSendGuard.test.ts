@@ -8,6 +8,7 @@ import { ensureInvokeLinkReady, invokeWithClosedLinkRecovery } from '../linkReco
 import { RemoteAgentRunClient, RemoteAgentPoller, remoteAgentInvoker } from '../../remote-agent/controller/runClient';
 import { isTemporaryProviderMetadataFailure } from '../providerMetadataContinuity';
 import { isShareAvailabilityRead, projectShareAvailabilityRead } from '../providerShareAvailabilityModels';
+import { createOrcaCatalogAuthority } from '../orcaCatalogAuthority.js';
 
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://example.invalid' }));
@@ -43,6 +44,7 @@ function loadAdapters(overrides: Record<string, unknown>) {
     assertNotStandby: () => {},
     assertRemoteControlTargetEnabled: () => {},
     openLinkCloseEpochs: epochs,
+    orcaCatalogAuthority: createOrcaCatalogAuthority({ readClient: () => null, targetAllowed: () => false }),
     remoteLinkCloseListeners: new Map<string, Set<() => void>>(),
     openLinkInFlight: new Map(),
     invalidateProviderMetadataContinuity: () => {}, stopFilePeers: () => {}, invalidatePluginOauth: () => {},

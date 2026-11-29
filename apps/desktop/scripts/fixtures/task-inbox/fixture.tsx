@@ -10,6 +10,7 @@ import { filterSidebarTasks } from '../../../src/renderer/features/cc-agent/lib/
 import { groupSessions } from '../../../src/renderer/features/cc-agent/lib/projectGrouping';
 import { TaskInbox } from '../../../src/renderer/features/cc-agent/sidebar/TaskInbox';
 import {
+  buildEnvironmentHealthAlerts,
   shouldDismissEnvironmentHealthAlertOnAction,
   type EnvironmentHealthAlert,
 } from '../../../src/renderer/features/cc-agent/sidebar/environmentHealth';
@@ -358,8 +359,22 @@ function PinnedInboxSpecimen() {
   );
 }
 /** Environment health strip at top of Inbox: single-alert card and multi-alert collapsible aggregation. */
-function HealthSpecimen({ multi }: { multi: boolean }) {
-  const initialAlerts: EnvironmentHealthAlert[] = multi
+function HealthSpecimen({ mode }: { mode: 'single' | 'multi' | 'worktree' }) {
+  const initialAlerts: EnvironmentHealthAlert[] = mode === 'worktree'
+    ? buildEnvironmentHealthAlerts({
+        worktreeRecycles: [
+          {
+            id: 'a'.repeat(64),
+            generation: 'g1',
+            name: 'clever-turing',
+            path: '/workspace/Cindy/.cindy-worktrees/clever-turing',
+            state: 'paused',
+            failures: 1,
+            reason: 'conflict',
+          },
+        ],
+      })
+    : mode === 'multi'
     ? [
         {
           id: 'provider-auth',
@@ -535,10 +550,12 @@ void mountPage({
             : ctx.case === 'pinned'
               ? <PinnedInboxSpecimen />
               : ctx.case === 'health-single'
-                ? <HealthSpecimen multi={false} />
+                ? <HealthSpecimen mode="single" />
                 : ctx.case === 'health-multi'
-                  ? <HealthSpecimen multi />
-                  : <Specimen />}
+                  ? <HealthSpecimen mode="multi" />
+                  : ctx.case === 'health-worktree'
+                    ? <HealthSpecimen mode="worktree" />
+                    : <Specimen />}
     </WorktreeProvider>
   ),
 });

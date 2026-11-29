@@ -165,7 +165,7 @@ export const {
   admitSharedTaskFsWatchTopics: (...args) => admitSharedTaskFsWatchTopics(...args),
   transcribeRemoteVoiceInput: (...args) => transcribeRemoteVoiceInput(...args),
   readTelegramRemoteStatus: (...args) => readTelegramRemoteStatus(...args),
-  setTelegramRemoteOnline: (...args) => setTelegramRemoteOnline(...args),
+  setTelegramRemoteOnline: request => setTelegramRemoteOnline(request),
   adviseAndRecordVoiceInputDictionaryLearning: (...args) => adviseAndRecordVoiceInputDictionaryLearning(...args),
   buildMobileDictionarySnapshot: (...args) => buildMobileDictionarySnapshot(...args),
   mutateMobileDictionary: (...args) => mutateMobileDictionary(...args),

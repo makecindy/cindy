@@ -174,11 +174,12 @@ export async function saveCancelledInputDelivery(sessionId: string, clientId: st
 
 /** Queue ownership and terminal history share the existing durable clientId namespace. */
 export async function readInputDeliveryReceipts(
-  sessionId: string, clientIds: string[],
+  sessionId: string, clientIds: string[], options: { readOnly?: boolean } = {},
 ): Promise<InputDeliveryReceipt[]> {
   const owner = queueOwner();
   // Retrying a failed cancellation must precede observing absence or advancing a snapshot.
   if (pendingCancellations.has(queueKey(owner, sessionId))) {
+    if (options.readOnly) throw new Error('Input delivery cancellation is not settled');
     await chainWrite(sessionId, 'cancellation', async () => undefined);
   }
   await awaitAgentInputQueueSnapshotPersistence(sessionId);
@@ -451,6 +452,7 @@ export async function loadAgentInputQueueSnapshot(
 
 export async function loadAgentInputQueueSnapshotState(
   sessionId: string,
+  { repair = true }: { repair?: boolean } = {},
 ): Promise<AgentInputQueueSnapshotState> {
   const db = getDbClient().drizzle;
   const rows = await db
@@ -468,7 +470,7 @@ export async function loadAgentInputQueueSnapshotState(
   }
   if (!Array.isArray(parsed)) {
     log.warn('discarding corrupt queue snapshot', { sessionId, bytes: payload.length });
-    void saveAgentInputQueueSnapshot(sessionId, []).catch(() => undefined);
+    if (repair) void saveAgentInputQueueSnapshot(sessionId, []).catch(() => undefined);
     return { items: [], orcaReportsStopped: false };
   }
   const orcaReportsStopped = parsed.some(isOrcaReportStopSnapshotMarker);
@@ -487,7 +489,7 @@ export async function loadAgentInputQueueSnapshotState(
       sessionId,
       items: items.length,
     });
-    void saveAgentInputQueueSnapshot(sessionId, items, orcaReportsStopped).catch(() => undefined);
+    if (repair) void saveAgentInputQueueSnapshot(sessionId, items, orcaReportsStopped).catch(() => undefined);
   }
   return { items, orcaReportsStopped };
 }

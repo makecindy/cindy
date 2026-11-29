@@ -117,6 +117,26 @@ describe('mobile native boundary contracts', () => {
     expect(source).toContain('unsignedIntegerValue(notification.userInfo?[AVAudioSessionRouteChangeReasonKey])');
   });
 
+  // guard: mobile-development.md native audio boundary — JS tests cannot run AVAudioSession or
+  // CoreAudio capture. Lock in speech-ready session mode, Bluetooth HFP input routing,
+  // and shared session ownership matching.
+  it('configures iOS realtime voice capture for speech dynamics and Bluetooth HFP', () => {
+    const swift = readFileSync(
+      resolve(process.cwd(), 'modules/xdt-mobile-realtime-audio/ios/XdtMobileRealtimeAudioModule.swift'),
+      'utf8',
+    );
+
+    expect(swift).toContain('private let captureSessionCategory: AVAudioSession.Category = .playAndRecord');
+    expect(swift).toContain('private let captureSessionMode: AVAudioSession.Mode = .default');
+    expect(swift).not.toContain('mode: .measurement');
+    expect(swift).not.toContain('== .measurement');
+    expect(swift).toContain('.allowBluetoothHFP');
+    expect(swift).toContain('.allowBluetooth');
+    expect(swift).toContain('sessionMatchesCaptureConfiguration(session)');
+    expect(swift).toContain('try session.setCategory(captureSessionCategory, mode: captureSessionMode, options: captureSessionOptions)');
+
+  });
+
   it('cancels voice runs in both composers when the app enters the background', () => {
     const newSessionSource = readFileSync(
       resolve(process.cwd(), 'app/sessions/new.tsx'),

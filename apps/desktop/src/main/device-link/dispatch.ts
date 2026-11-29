@@ -1,4 +1,13 @@
-import { REMOTE_UTILITY_TEXT_CHANNEL, TASK_ACTIVITY_CAPABILITY, TASK_ACTIVITY_SNAPSHOT, isRemoteUtilityCancelInvoke, type ForegroundHostTaskActivity, type RemoteUtilityResponse } from '@cindy/device-link';
+import {
+  isRemoteUtilityCancelInvoke,
+  parseSessionDeletionStatusRequest,
+  REMOTE_UTILITY_TEXT_CHANNEL,
+  SESSION_DELETE_STATUS_CHANNEL,
+  TASK_ACTIVITY_CAPABILITY,
+  TASK_ACTIVITY_SNAPSHOT,
+  type ForegroundHostTaskActivity,
+  type RemoteUtilityResponse,
+} from '@cindy/device-link';
 import type { RemoteUtilityHost } from '../utility-model/remote/host.js';
 import type { readUsageWidgetSnapshot } from '../quota-overview/service.js';
 import type { configureStandbyGuestCleanup } from './providerShareAvailabilityGuests.js';
@@ -519,7 +528,7 @@ export interface InboundDispatchPorts {
   admitSharedTaskFsWatchTopics: typeof admitSharedTaskFsWatchTopics;
   transcribeRemoteVoiceInput?: typeof transcribeRemoteVoiceInput;
   readTelegramRemoteStatus?: typeof readTelegramRemoteStatus;
-  setTelegramRemoteOnline?: typeof setTelegramRemoteOnline;
+  setTelegramRemoteOnline?: (request: unknown, controllerDeviceId: string) => ReturnType<typeof setTelegramRemoteOnline>;
   adviseAndRecordVoiceInputDictionaryLearning?: typeof adviseAndRecordVoiceInputDictionaryLearning;
   buildMobileDictionarySnapshot?: typeof buildMobileDictionarySnapshot;
   mutateMobileDictionary?: typeof mutateMobileDictionary;
@@ -855,7 +864,7 @@ function providerShareGuestAccess(controller: string): ReturnType<ProviderShareA
 
 /** Empty invalidation only, scoped to the currently authorized shared provider. Never subscribe guests to owner topics. */
 function notifyProviderShareCatalogChanged(providerId: string): void {
-  for (const peer of acceptedLinkControllers) {
+  for (const peer of acceptedLinkControllers.keys()) {
     const catalogAccess = providerShareAccess?.catalogGuestAccess
       ? providerShareAccess.catalogGuestAccess(peer) : providerShareGuestAccess(peer);
     if (!isProviderSharePeer(peer) || catalogAccess?.providerId !== providerId) continue;
@@ -1519,7 +1528,20 @@ function remoteInvokeEpoch(deviceId: string): string {
 /** Controllers that have demonstrated topic-subscription support in this process/account epoch. */
 const topicSubscriptionControllers = new Set<string>();
 /** 已成功 accept、尚未显式 close 的控制端；可无 active topic(现代重连等待 subscribe)。 */
-const acceptedLinkControllers = new Set<string>();
+const acceptedLinkControllers = new Map<string, {
+  connection: PeerLinks;
+  epoch: number;
+  generation: number;
+}>();
+
+/** A new acceptance after deactivation cannot revive work from the old link. */
+function captureInboundController(peer: string): () => boolean {
+  const link = acceptedLinkControllers.get(peer);
+  return () => !!link && acceptedLinkControllers.get(peer) === link && !!activeClient &&
+    connectionOf(activeClient, peer) === link.connection &&
+    link.connection.getConnectionEpoch() === link.epoch &&
+    link.connection.getPeerLinkGeneration(peer) === link.generation;
+}
 /**
  * 当前 active controller 所属的 relay connection generation。
  * DEVICE_OFFLINE 事件带 generation，旧 socket 的迟到事实不能清掉新链路。
@@ -1604,7 +1626,8 @@ function readConnectionEpoch(client: PeerLinks): number | undefined {
 }
 
 function markControllerLinkActive(client: PeerLinks, deviceId: string): void {
-  const epoch = readConnectionEpoch(connectionOf(client, deviceId));
+  const connection = connectionOf(client, deviceId);
+  const epoch = readConnectionEpoch(connection);
   if (epoch !== undefined) controllerConnectionEpochByDevice.set(deviceId, epoch);
   const candidate = client as PeerLinks & {
     getPeerLinkGeneration?: (peerDeviceId: string) => number;
@@ -1612,6 +1635,12 @@ function markControllerLinkActive(client: PeerLinks, deviceId: string): void {
   const linkGeneration = candidate.getPeerLinkGeneration?.(deviceId);
   if (linkGeneration !== undefined) {
     controllerLinkGenerationByDevice.set(deviceId, linkGeneration);
+  }
+  const previous = acceptedLinkControllers.get(deviceId);
+  const generation = connection.getPeerLinkGeneration?.(deviceId) ?? 0;
+  if (!previous || previous.connection !== connection || previous.epoch !== (epoch ?? 0) ||
+      previous.generation !== generation) {
+    acceptedLinkControllers.set(deviceId, { connection, epoch: epoch ?? 0, generation });
   }
 }
 
@@ -2719,7 +2748,7 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
   // over their already-accepted same-account link; no payload or new link.
   if ((channel === 'maker:provider:changed' || channel === 'maker:agents:changed')
     && readDeviceLinkSettings().remoteControlEnabled) {
-    for (const dst of acceptedLinkControllers) {
+    for (const dst of acceptedLinkControllers.keys()) {
       if (dsts.includes(dst) || isProviderSharePeer(dst) || isSharedTaskPeer(dst)
         || !canUsePeerDataPath(activeClient, dst)
         || isControllerRevoked(dst)
@@ -3080,7 +3109,7 @@ function dropAllControllers(
   const controllerIds = new Set([
     ...subscriptions.getControllerIds(),
     ...topicSubscriptionControllers,
-    ...acceptedLinkControllers,
+    ...acceptedLinkControllers.keys(),
     ...reportedControllerNameByDevice.keys(),
   ]);
   for (const dst of controllerIds) {
@@ -3197,13 +3226,14 @@ function deactivateAllControllers(
   keep?: (deviceId: string) => boolean,
 ): void {
   if (scope !== 'cross-account') {
-    stopFilePeers?.();
+    // A different live carrier keeps its files; affected peers are stopped below.
+    if (!keep) stopFilePeers?.();
     remoteDesktop?.signalingLost();
   }
   const controllerIds = new Set([
     ...subscriptions.getControllerIds(),
     ...topicSubscriptionControllers,
-    ...acceptedLinkControllers,
+    ...acceptedLinkControllers.keys(),
     ...controllerConnectionEpochByDevice.keys(),
     ...controllerLinkGenerationByDevice.keys(),
     ...reportedControllerNameByDevice.keys(),
@@ -3434,7 +3464,6 @@ function handleLinkOpen(
       return;
     }
     markControllerLinkActive(client, src);
-    acceptedLinkControllers.add(src);
     flushRemoteInvokeResultOutbox(src);
     return;
   }
@@ -3480,7 +3509,6 @@ function handleLinkOpen(
       return;
     }
     markControllerLinkActive(client, src);
-    acceptedLinkControllers.add(src);
     topicSubscriptionControllers.add(src);
     subscriptions.updateControllerMetadata(src, sharedTask.author.displayName, sanitizeControllerCapabilities(payload?.capabilities));
     flushRemoteInvokeResultOutbox(src);
@@ -3539,7 +3567,6 @@ function handleLinkOpen(
   markControllerLinkActive(client, src);
   noteControllerAccessAllowed(src);
   subscriptions.clearHistoryViews(src);
-  acceptedLinkControllers.add(src);
   if (knownModernController) {
     subscriptions.updateControllerMetadata(src, name, capabilities);
   } else {
@@ -5287,7 +5314,7 @@ async function revokeProviderShareControllers(
   const guarded = (controller: string) => isProviderSharePeer(controller) && match(controller);
   const client = activeClient;
   const ids = new Set([
-    ...acceptedLinkControllers,
+    ...acceptedLinkControllers.keys(),
     ...controllerConnectionEpochByDevice.keys(),
     ...pendingSharedTaskOpens.keys(),
   ]);
@@ -5388,6 +5415,12 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     } catch (error) {
       const code = /\bMIGRATION_[A-Z_]+\b/.exec(error instanceof Error ? error.message : '')?.[0] ?? 'MIGRATION_FAILED';
       return { ok: false, error: { code: 'IPC_ERROR', message: code } };
+    }
+  }
+  if (payload.channel === SESSION_DELETE_STATUS_CHANNEL) {
+    if (!isSameAccountController(src)) return channelNotAllowed(payload.channel);
+    if (parseSessionDeletionStatusRequest(payload.args) === undefined) {
+      return { ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] A task ID is required' } };
     }
   }
   if (payload.channel === TASK_ACTIVITY_SNAPSHOT && !isSameAccountController(src)) {
@@ -5659,7 +5692,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
   }
   if (payload.channel === DL_TELEGRAM_SET_ONLINE_CHANNEL) {
     try {
-      const result = await setTelegramRemoteOnline((payload.args ?? [])[0]);
+      const result = await setTelegramRemoteOnline((payload.args ?? [])[0], src);
       return { ok: true, result };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -6114,6 +6147,7 @@ return {
   wireInboundDispatch,
   hasRemoteInvokeWorkForPeer,
   remoteInvokeEpoch,
+  captureInboundController,
   flushRemoteInvokeResultOutboxOnReconnect,
   flushMakerEventBatchesOnReconnect,
   runInvoke,

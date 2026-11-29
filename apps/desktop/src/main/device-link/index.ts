@@ -209,6 +209,7 @@ import { parseModelCatalogKey } from '../../shared/controlledModelCatalog.js';
 import { handleProviderMetadataSourcePush, invokeProviderMetadataContinuity, invalidateProviderMetadataContinuity, onProviderDirectoryDenied, onProviderMetadataDenied, isTemporaryProviderMetadataFailure } from './providerMetadataContinuity.js';
 import { retireControlOffRetention } from './controlOffRetention.js';
 import { bumpDeviceAccessGeneration, noteControllerAccessAllowed, syncRemoteControlAccessGeneration } from './remoteControlAccess.js';
+import { createOrcaCatalogAuthority } from './orcaCatalogAuthority.js';
 import {
   isProviderShareRefusal,
   findReceivedShareForExecution,
@@ -698,6 +699,13 @@ let pendingQuitOwnershipRelease: Promise<void> | null = null;
 const openLinkInFlight = new Map<string, Promise<LinkAcceptPayload>>();
 /** 对端已对本机撤权：自动 recover/probe 不得再 openLink；用户显式重试可清掉。 */
 const revokedByRemote = new Set<string>();
+const orcaCatalogAuthority = createOrcaCatalogAuthority({
+  readClient: () => client,
+  targetAllowed: deviceId => deviceId !== client?.getSelfDeviceId() && isPeerControlAvailable(deviceId) &&
+    !revokedByRemote.has(deviceId) && !readDeviceLinkSettings().disabledControlDeviceIds.includes(deviceId),
+});
+
+export const captureOrcaCatalogAuthority = orcaCatalogAuthority.capture;
 const presenceAvailableByDevice = new Map<string, boolean>();
 /** Sticky explicit control-off evidence until a new online+enabled authority arrives. */
 const presenceControlDisabledByDevice = new Set<string>();
@@ -1699,6 +1707,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
         // 撤权后在途请求会陆续超时——那不是「设备无响应」,是访问被收回。清熔断并
         // 作废在途结果(翻代),避免 unresponsive 状态与撤权状态并存(对齐 mobile 语义)。
         revokedByRemote.add(env.src);
+        openLinkCloseEpochs.set(env.src, getRemoteLinkCloseEpoch(env.src) + 1);
         // That device's SSH host here stays listed but is marked unavailable.
         sshAccessController?.revokedBy(env.src);
         pluginSyncAccess.invalidate(env.src);
@@ -2671,6 +2680,19 @@ export function getRemoteLinkCloseEpoch(deviceId: string): number {
   return openLinkCloseEpochs.get(deviceId) ?? 0;
 }
 
+/** Bind a multi-call operation to the original target's control grant. */
+export function captureRemoteControlTargetAccess(deviceId: string): () => void {
+  const originalClient = client;
+  const closeEpoch = getRemoteLinkCloseEpoch(deviceId);
+  return () => {
+    assertRemoteControlTargetEnabled(deviceId);
+    if (revokedByRemote.has(deviceId)) throw new DeviceLinkError('ACCESS_REVOKED', 'access revoked by target device');
+    if (client !== originalClient || getRemoteLinkCloseEpoch(deviceId) !== closeEpoch) {
+      throw new DeviceLinkError('NOT_CONNECTED', 'Remote task link changed');
+    }
+  };
+}
+
 /** Notify pending consumers of an explicit local close, even if their remote wait never settles. */
 export function onRemoteLinkClosed(deviceId: string, listener: () => void): () => void {
   const listeners = remoteLinkCloseListeners.get(deviceId) ?? new Set<() => void>();
@@ -2760,6 +2782,7 @@ export async function openRemoteLink(
 
 /** 控制端:解除控制链路 */
 export function closeRemoteLink(deviceId: string): void {
+  orcaCatalogAuthority.noteChanged(deviceId);
   invalidateProviderMetadataContinuity(deviceId);
   stopFilePeers(deviceId);
   invalidatePluginOauth(deviceId);

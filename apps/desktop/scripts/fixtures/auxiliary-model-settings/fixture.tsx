@@ -57,6 +57,7 @@ void mountPage({
         getState: async () => ({ remoteControlEnabled: true, linkStatus: 'online', controlledBy: [] }),
         listDevices: async () => ({ devices: [{ deviceId, name: 'Mac Mini', isSelf: false, online: true,
           platform: 'darwin', remoteControlEnabled: true, controlEnabled: true }] }),
+        onStatusChanged: subscription('status'),
         onPresenceChanged: subscription('presence'), onControlTargetChanged: subscription('control-target'),
         invoke: async (_device: string, channel: string) => {
           if (channel === 'maker:provider:list') return { providers: [remote], providerOrder: [remote.id], modelVisibilityOverrides: {} };

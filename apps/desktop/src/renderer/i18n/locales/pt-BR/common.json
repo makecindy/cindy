@@ -2523,7 +2523,8 @@
         "loading": "Lendo configurações do sistema…",
         "loadFailed": "Não foi possível ler as configurações de inicialização. Reabra esta página de configurações para tentar novamente.",
         "saveFailed": "Não foi possível salvar as configurações de inicialização. Tente novamente ou verifique os itens de inicialização do sistema.",
-        "notApplied": "O sistema não aplicou esta configuração. Verifique os itens de inicialização do sistema e tente novamente."
+        "notApplied": "O sistema não aplicou esta configuração. Verifique os itens de inicialização do sistema e tente novamente.",
+        "installation": "Iniciar ao entrar está disponível quando o Cindy é instalado pelo pacote .deb ou no seu diretório de usuário."
       },
       "title": "Comportamento do aplicativo",
       "closeBehavior": {
@@ -9426,6 +9427,7 @@
         "fileInvalid": "Não é um arquivo de plugin .cindy válido",
         "hostUnsupported": "Esta versão do Cindy não consegue ler o formato de manifesto deste plugin.",
         "reinstallCleanupPending": "A desinstalação anterior do plugin não foi concluída. Tente instalá-lo novamente mais tarde.",
+        "reinstallStartupCleanupPending": "A desinstalação anterior do plugin não foi concluída. O Cindy vai retomar a limpeza na próxima inicialização. Você poderá reinstalar o plugin quando a limpeza terminar.",
         "alreadyInstalled": "Este plugin já está instalado",
         "commandConflict": "O comando dele entra em conflito com um plugin instalado. Desinstale o outro ou renomeie o comando.",
         "idReserved": "{{reservedGhostIdPrefixes}} são reservados para plugins oficiais e não podem ser instalados arrastando um pacote, escolhendo um arquivo ou usando um marketplace de plugins personalizado. Instale o plugin oficial correspondente pelo marketplace de plugins do Cindy",
@@ -10297,11 +10299,13 @@
       },
       "reason": {
         "in-use": "Ainda em uso",
+        "pi-subagent-reference": "Mantido porque um registro de Subagent do Pi ainda faz referência a este worktree",
         "changed": "Conteúdo alterado",
         "kept": "Mantido por solicitação",
         "integrity": "Falha na verificação do backup",
         "storage": "Verifique o espaço em disco e as permissões",
         "identity": "A identidade do diretório precisa de revisão",
+        "conflict": "Conflitos de mesclagem não resolvidos",
         "failed": "Não foi possível concluir a limpeza",
         "pending": "Na fila"
       },
@@ -10916,6 +10920,9 @@
       },
       "partial": "Não foi possível ler alguns computadores agora, então os totais podem estar abaixo do real. Confira o status de cada dispositivo na lista de dispositivos."
     },
+    "referenceValue": "Valor estimado",
+    "partialEstimate": "Parte do uso sem estimativa",
+    "estimateUnavailable": "Sem estimativa",
     "cacheHitTooltip": "Leitura do cache / (entrada + leitura do cache + gravação do cache) — a mesma fórmula do cartão de mensagem.",
     "summary": {
       "title": "Visão geral"
@@ -15434,6 +15441,7 @@
         "removeFavorite": "Remover dos favoritos",
         "favoriteConfig": "Configuração salva",
         "recommended": "Recomendado",
+        "deviceCatalog": "Modelos em {{device}}",
         "recommendedConfig": "Configuração recomendada",
         "customized": "Personalizado",
         "reset": "Restaurar configuração recomendada",
@@ -15448,7 +15456,8 @@
         "providerGroupLabel": "{{provider}} · {{group}}",
         "providerGroupRunningOn": "Em execução em {{device}}",
         "providerGroupRunningHere": "Em execução neste computador",
-        "providerGroupUnassigned": "O Grupo de computadores escolhe um computador quando a tarefa começa; o uso passa a ser exibido para esse computador"
+        "providerGroupUnassigned": "O Grupo de computadores escolhe um computador quando a tarefa começa; o uso passa a ser exibido para esse computador",
+        "routeTaskEffort": "Esforço de raciocínio só para esta tarefa (a rota “{{name}}” não muda)"
       },
       "speed": {
         "label": "Velocidade",
@@ -18303,6 +18312,7 @@
       "pinFailed": "Falha na operação",
       "muteNotificationsFailed": "Falha ao atualizar as configurações de notificação",
       "deleteFailed": "Falha ao excluir. Tente novamente",
+      "deleteUnconfirmed": "A exclusão ainda não foi confirmada. Atualize a lista de tarefas mais tarde para verificar.",
       "archiveFailed": "Falha ao arquivar. Tente novamente",
       "unarchiveFailed": "Falha ao restaurar. Tente novamente",
       "archiveBlocked": {
@@ -18320,6 +18330,7 @@
         "title": "Arquivar sessão",
         "description": "Arquivar esta sessão? Ela será removida da lista.",
         "dirtyWorktreeWarning": "Esta tarefa contém alterações em arquivos que ainda não foram incluídas em um commit. Por padrão, elas são salvas ao arquivar a tarefa e podem ser restauradas depois na própria tarefa.",
+        "unmergedWorktreeWarning": "Esta tarefa tem conflitos de mesclagem do Git não resolvidos. O arquivamento preserva o diretório do worktree para você resolvê-los, ou marque abaixo para descartar as alterações não confirmadas.",
         "discardChanges": "Descartar alterações sem commit",
         "discardWarning": "As alterações sem commit e os arquivos novos serão perdidos.",
         "discardAndArchive": "Descartar e arquivar",
@@ -18666,6 +18677,16 @@
           "automationMultiTitle_one": "{{count}} automação precisa de atenção",
           "automationMultiTitle_other": "{{count}} automações precisam de atenção",
           "automationMultiDesc": "Afetadas: {{names}}.",
+          "worktreeRecycleSingleTitle": "Limpeza do worktree “{{name}}” pausada",
+          "worktreeRecycleConflictDesc": "Conflitos de mesclagem do Git não resolvidos interromperam a limpeza automática. Resolva-os ou mantenha o diretório.",
+          "worktreeRecycleIdentityDesc": "A identidade do diretório precisa de revisão antes de continuar a limpeza automática.",
+          "worktreeRecycleStorageDesc": "Espaço em disco ou permissões bloquearam a limpeza automática.",
+          "worktreeRecycleIntegrityDesc": "A verificação do backup falhou; o diretório foi mantido intacto.",
+          "worktreeRecycleFailedDesc": "A limpeza automática não pôde ser concluída. Tente novamente ou mantenha o diretório nas configurações de armazenamento.",
+          "worktreeRecycleMultiTitle_one": "{{count}} limpeza de worktree pausada",
+          "worktreeRecycleMultiTitle_many": "{{count}} limpezas de worktree pausadas",
+          "worktreeRecycleMultiTitle_other": "{{count}} limpezas de worktree pausadas",
+          "worktreeRecycleMultiDesc": "Afetados: {{names}}. Revise nas configurações de armazenamento.",
           "actions": {
             "reconnect": "Reconectar",
             "openProviders": "Abrir provedores",
@@ -18674,7 +18695,8 @@
             "inspectAutomation": "Ver",
             "viewAutomations": "Ver automações",
             "connectGithub": "Conectar GitHub",
-            "openGithubPlugin": "Abrir plugin GitHub"
+            "openGithubPlugin": "Abrir plugin GitHub",
+            "openWorktreeCleanup": "Gerenciar limpeza"
           }
         }
       },
@@ -21364,7 +21386,9 @@
       "piStartupCloudFile": "Um arquivo de instruções disponível apenas na nuvem pode estar atrasando a inicialização do Pi: {{path}}. Baixe este arquivo no Finder, espere até que esteja disponível localmente e tente novamente. O tempo limite excedido pode ter outra causa.",
       "remoteEngineMissing": "O computador remoto não tem um mecanismo disponível. Instale um mecanismo nesse computador, reinicie a Cindy e tente novamente.",
       "remoteCapabilityUnavailable": "O servidor ou computador atual ainda não oferece suporte a esta ação.",
+      "scheduleRemoteAgentLocationUnsupported": "Este dispositivo ainda não pode executar o agente de uma tarefa agendada em outro dispositivo.",
       "scheduleDesktopNotificationUnsupported": "Este dispositivo ainda não oferece suporte a notificações na área de trabalho",
+      "scheduleBoundModelSelectionUnsupported": "Este dispositivo ainda não pode substituir o modelo, o provedor ou as configurações de raciocínio de uma tarefa agendada vinculada a uma tarefa existente.",
       "hostProfileInUseByDesktop": "Estes dados estão sendo usados pelo aplicativo para desktop da Cindy, que está rodando sozinho. Feche-o e envie novamente.",
       "hostProfileInUseByDesktopAtStart": "Estes dados estão sendo usados pelo aplicativo para desktop da Cindy, que está rodando sozinho, então o serviço em segundo plano da Cindy não foi iniciado. Feche-o, reinicie o serviço em segundo plano da Cindy e abra esta janela da Cindy novamente.",
       "hostProfileInUseByDesktopRetry": "Estes dados estão sendo usados pelo aplicativo para desktop da Cindy, que está rodando sozinho, então não dá para alterar agora. Feche-o e tente novamente.",
@@ -23539,7 +23563,40 @@
     "playVideo": "Reproduzir vídeo",
     "openVideoSource": "Abrir vídeo original",
     "calculationUnavailable": "Não foi possível calcular este valor.",
-    "incomplete": "Parte do conteúdo não pôde ser exibida."
+    "incomplete": "Parte do conteúdo não pôde ser exibida.",
+    "run": "Executar",
+    "callDone": "Enviado",
+    "callUnavailable": "A ação deste botão não está disponível. Peça ao assistente para verificá-la.",
+    "callFailed": "Não deu certo. O que você preencheu foi mantido; tente de novo.",
+    "callNeedsDesktopUpdate": "Atualize o Cindy no computador que executa esta tarefa para usar este botão.",
+    "resultTooLarge": "Concluído, mas o resultado é grande demais para aparecer aqui.",
+    "addRow": "Adicionar linha",
+    "removeRow": "Remover linha",
+    "step": {
+      "done": "concluído",
+      "current": "em andamento",
+      "pending": "não iniciado",
+      "failed": "recusado"
+    },
+    "expand": "Ver em tela cheia",
+    "close": "Fechar",
+    "showMore": "Ver tudo",
+    "showLess": "Ver menos",
+    "annotate": {
+      "select": "Selecionar",
+      "pan": "Mover visualização",
+      "point": "Ponto",
+      "box": "Caixa",
+      "brush": "Pincel",
+      "arrow": "Seta",
+      "undo": "Desfazer",
+      "redo": "Refazer",
+      "remove": "Excluir marcação",
+      "zoomIn": "Ampliar",
+      "zoomOut": "Reduzir",
+      "fit": "Ajustar à tela",
+      "imageUnavailable": "Esta imagem não está disponível."
+    }
   },
   "setupMigration": {
     "title": "Assistente de migração",
@@ -24287,7 +24344,7 @@
     "title": "Roteamento inteligente",
     "description": "Combine fontes que você já tem em Provedores em uma única opção. Escolha-a em Roteamento inteligente no seletor de modelos e a Cindy decide qual fonte usar.",
     "routes": "Rotas",
-    "routesDescription": "Combine várias fontes em uma única opção. Uma fonte pode ser um provedor inteiro (escolha um modelo como sempre e a rota decide qual deles o executa) ou um modelo específico. Provedores da mesma marca são combinados automaticamente.",
+    "routesDescription": "Combine várias fontes em uma única opção. Uma rota personalizada reúne vários modelos específicos e escolhe um para usar. Um provedor combinado une várias contas ou computadores do mesmo provedor: escolha um modelo como sempre e a rota decide qual deles o executa. Provedores da mesma marca são combinados automaticamente.",
     "sourceCount_one": "{{count}} fonte",
     "sourceCount_many": "{{count}} fontes",
     "sourceCount_other": "{{count}} fontes",
@@ -24386,14 +24443,15 @@
       "name": "Nome",
       "nameHint": "Aparece no seletor de modelos.",
       "routeType": "Tipo de rota",
-      "routeTypeModel": "Rota de modelos",
-      "routeTypeProvider": "Rota de provedores",
+      "routeTypeModel": "Rota personalizada",
+      "routeTypeProvider": "Provedor combinado",
       "switchTypeConfirmTitle": "Trocar o tipo de rota?",
       "switchTypeConfirmDescription": "As fontes já adicionadas serão removidas. O nome, a regra de escolha e as exceções permanecem.",
       "switchTypeConfirmTargetWarning": "As exceções de horário de outras rotas que apontam para esta rota também serão removidas.",
       "switchTypeConfirmAction": "Trocar tipo",
       "pick": "Qual usar",
       "moreStrategies": "Mais opções",
+      "retiredStrategies": "Não é mais oferecido",
       "effort": "Esforço de raciocínio",
       "effortUnset": "Não definido",
       "effortHint": "Se o modelo escolhido não oferecer suporte a este nível, ele roda com o próprio padrão.",
@@ -24404,13 +24462,11 @@
       "sourcesEmpty": "Modelos diferentes podem ficar juntos · A tarefa mostra qual foi usado · Adicione abaixo um modelo conectado",
       "sourcesEmptyMerged": "Ainda não há fontes. Adicione abaixo um provedor conectado.",
       "sourcesFull": "Uma rota aceita até {{count}} fontes.",
-      "addSource": "Adicionar rota de modelos",
+      "addSource": "Adicionar modelo",
       "chooseModel": "Escolher um modelo",
       "editSource": "Editar origem",
       "duplicateSource": "Esta rota já contém esta combinação de origem, modelo e mecanismo.",
       "notConnected": "Sem conexão",
-      "moveUp": "Mover para cima",
-      "moveDown": "Mover para baixo",
       "remove": "Remover desta rota",
       "useSource": "Permitir que esta rota use {{name}}",
       "try": {
@@ -24453,14 +24509,28 @@
         "sameHour": "O início e o fim não podem ser o mesmo horário.",
         "full": "Até {{count}} exceções.",
         "needOtherRoute": "Crie outra rota para poder trocar para ela por horário."
-      }
+      },
+      "sourceEffortFollow": "Seguir a rota",
+      "sourceEffort": "Esforço de raciocínio desta fonte"
     },
     "overview": {
       "mapTitle": "Como as novas tarefas escolhem um modelo",
-      "mapDescription": "Da esquerda para a direita: a rota que uma nova tarefa segue e a fonte em que ela termina. Clique em uma rota para alterá-la.",
+      "mapDescription": "Da esquerda para a direita: a rota que uma nova tarefa segue, a fonte em que ela termina e, quando essa fonte abrange vários computadores ou contas, o computador e a conta que ela recebe. Clique em uma rota para alterá-la.",
       "columnSources": "Fontes",
+      "columnComputers": "Computadores",
+      "columnAccounts": "Contas",
       "columnEmpty": "Nenhuma ainda",
       "openRoute": "Abrir a rota “{{name}}”",
+      "openProvider": "Abrir as configurações do provedor {{name}}",
+      "balance": {
+        "average": "{{percent}}% restante em média",
+        "left": "Cota restante",
+        "payg": "Por uso",
+        "paygNote": "Cobrança por uso, sem cota de assinatura",
+        "unreadable": "Não é possível ler a cota",
+        "off": "Fora de uso",
+        "memberNote": "{{name}}: {{note}}"
+      },
       "recentTitle": "Escolhas recentes",
       "recentEmpty": "Nenhuma tarefa usou uma rota ainda.",
       "keptOriginal": "Nada nela estava disponível, então a tarefa manteve o modelo que você tinha escolhido.",
@@ -24468,7 +24538,8 @@
       "latest": "O caminho que a última tarefa seguiu"
     },
     "switchOffer": {
-      "action": "Continuar com {{model}}"
+      "action": "Continuar com {{model}}",
+      "failed": "Não foi possível trocar para {{model}}. A tarefa continua no modelo atual."
     },
     "auto": {
       "accounts_one": "{{count}} conta",
@@ -24477,11 +24548,10 @@
       "computers_one": "{{count}} computador",
       "computers_many": "{{count}} computadores",
       "computers_other": "{{count}} computadores",
-      "pickFor": "Estratégia de {{name}}",
       "hiddenTag": "Oculta",
       "show": "Mostrar no seletor de modelos",
-      "assignedBy": "Novas tarefas são atribuídas por “{{strategy}}”",
-      "adjust": "Ajustar em Roteamento inteligente"
+      "routedAccounts": "Cada uma destas contas é uma fonte própria na rota “{{route}}” do roteamento inteligente: qual é usada e em que ordem se define lá.",
+      "viewInRouting": "Ver em Roteamento inteligente"
     },
     "sources": {
       "models_one": "{{count}} modelo",
@@ -24491,16 +24561,24 @@
       "chooseProvider": "Escolher um provedor",
       "removeAria": "Remover {{name}} desta rota",
       "note": "As rotas automáticas acompanham seus provedores conectados. Não é possível adicionar nem remover membros, mas você pode reordená-los, definir pesos, desativar um deles, mudar a estratégia ou ocultar a rota.",
-      "providers_one": "{{count}} provedor",
-      "providers_many": "{{count}} provedores",
-      "providers_other": "{{count}} provedores",
-      "addWhole": "Adicionar rota de provedores",
-      "addWholeHint": "Todos os modelos dele entram nesta rota. No seletor de modelos, a rota funciona como um provedor: escolha um modelo como sempre e a rota decide qual membro o executa.",
-      "addModelHint": "Adicione um modelo de um provedor. Ao escolher esta rota, uma dessas fontes é escolhida pela estratégia."
+      "addWhole": "Adicionar provedor",
+      "addWholeHint": "Combine vários provedores, contas ou computadores em um só: escolha um modelo como sempre e a rota decide qual deles o executa.",
+      "addModelHint": "Reúna vários modelos específicos; a rota escolhe um para usar.",
+      "shownModels": "Modelos exibidos",
+      "shownModelsNote": "Estes interruptores só decidem se um modelo aparece no seletor de modelos. Por padrão, seguem os membros: se algum membro exibe o modelo, ele é exibido aqui. As mudanças feitas aqui valem só para esta rota e as configurações dos membros não mudam; as tarefas que já usam um modelo não exibido continuam funcionando.",
+      "showModel": "Exibir {{name}} nesta rota",
+      "memberHidden": "Não exibido no provedor",
+      "stoppedModels": "Modelos desativados",
+      "stoppedModelsNote": "Estes modelos estão desativados nas páginas de provedor dos membros, então esta rota não pode usá-los. Para recuperar um, ative-o na página desse provedor.",
+      "stoppedTag": "Desativado",
+      "sameModelsNamed": "Somente {{models}}",
+      "sameModelsCount_one": "Somente {{count}} modelo correspondente",
+      "sameModelsCount_many": "Somente {{count}} modelos correspondentes",
+      "sameModelsCount_other": "Somente {{count}} modelos correspondentes"
     },
     "kinds": {
-      "byModel": "Por modelo",
-      "byProvider": "Por provedor"
+      "byModel": "Rotas personalizadas",
+      "byProvider": "Provedores combinados"
     },
     "buddies": {
       "title": "Modelos dos parceiros",
