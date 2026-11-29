@@ -305,3 +305,29 @@ export function confirmedLocalServiceUrl(
   return shown?.some(item => item.key === GHOST_LOCAL_SERVICE_PERMISSION)
     ? ghostLocalServicePageUrl(next.mainView?.localServiceUrl) : undefined;
 }
+
+/** Bind the commit options to the same package and receiver that were approved. */
+export function verifyGhostPackageApproval(
+  decision: GhostInstallConsentDecision,
+  receiver: InstalledGhost | null | undefined,
+  manifest: GhostManifest,
+  packageSha256: string,
+) {
+  assertGhostInstallConsent(decision, receiver, manifest, packageSha256);
+  return {
+    expectedPackageSha256: packageSha256,
+    taskCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest),
+    targetCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'targets'),
+    uiCapabilityApproved: confirmedUiCapability(decision, receiver, manifest),
+    approvedLocalServiceUrl: confirmedLocalServiceUrl(decision, receiver, manifest),
+    delegationCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'delegation'),
+    approvedControlPoints: confirmedControlPoints(decision, receiver, manifest),
+    approvedAutoTools: confirmedAutoTools(decision, receiver, manifest),
+    approvedCindyModelActions: confirmedCindyModelActions(decision, receiver, manifest),
+    approvedHarnesses: confirmedHarnesses(decision, receiver, manifest),
+    approvedFileOpenerExtensions: confirmedFileOpenerExtensions(decision, receiver, manifest),
+    observeCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'observe'),
+    companionsCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'companions'),
+    checksCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'checks'),
+  };
+}

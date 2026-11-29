@@ -18,7 +18,7 @@ import {
   confirmedFileOpenerExtensions,
   confirmedTaskCapability,
   confirmedUiCapability,
-  confirmedLocalServiceUrl,
+  verifyGhostPackageApproval,
   type GhostInstallConsentPrompt,
   isGhostInstallConsentRequiredError,
   obtainGhostInstallConsent,
@@ -635,10 +635,9 @@ it('confirms local service entries only through the current local dialog', async
   expect(localPrompt.mock.calls[0][0].facts).toMatchObject({
     kind: 'update', added: [{ key: 'main-view:local-service', detail: first }],
   });
-  expect(() => assertGhostInstallConsent(decision, old, next, reviewedDigest)).not.toThrow();
-  expect(confirmedLocalServiceUrl(decision, old, next)).toBe(first);
+  expect(verifyGhostPackageApproval(decision, old, next, reviewedDigest).approvedLocalServiceUrl).toBe(first);
   const legacy = await obtainGhostInstallConsent({ ...policy, prompt: userPrompt(true) }, old, next, reviewedDigest);
-  expect(confirmedLocalServiceUrl(legacy, old, next)).toBeUndefined();
+  expect(verifyGhostPackageApproval(legacy, old, next, reviewedDigest).approvedLocalServiceUrl).toBeUndefined();
   const granted = { ...old, approvedLocalServiceUrl: first };
   expect(await obtainGhostInstallConsent({ mode: 'automatic' }, granted, next, reviewedDigest)).toEqual({ mode: 'unprompted' });
   const changed = { ...next, mainView: { html: 'fallback.html', localServiceUrl: second } };
