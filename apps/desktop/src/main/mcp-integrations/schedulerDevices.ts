@@ -119,12 +119,14 @@ export function createSchedulerRemoteDeps(deps: {
         const needsModelSelection = patch?.modelAgentKind != null;
         const needsLocationSelection = patch && (Object.prototype.hasOwnProperty.call(patch, 'modelAgentDeviceId')
           || ['modelAgentKind', 'model', 'providerId', 'effort'].some((key) => patch[key] === null));
+        const selectsLocalModel = !patch?.modelAgentDeviceId && !patch?.agentDeviceId;
         if (op === 'create' || needsModelSelection || needsLocationSelection || needsWebhook || needsModelGroup || input?.prTrigger !== undefined) {
           const capabilities = await deps.invoke(deviceId, 'maker:get-capabilities', ['claude-code'], { preSend: assertCurrent });
           assertCurrent();
           const supported = capabilities.ok ? capabilities.result as {
             supportsScheduleModelSelection?: boolean;
             supportsScheduleAgentDeviceSelection?: boolean;
+            supportsScheduleLocalModelSelection?: boolean;
             supportsRemoteScheduleDirectoryCheck?: boolean;
             supportsSchedulePrTrigger?: boolean;
             supportsScheduleWebhookTrigger?: boolean;
@@ -149,7 +151,8 @@ export function createSchedulerRemoteDeps(deps: {
           if (needsModelSelection && supported?.supportsScheduleModelSelection !== true) {
             return { ok: false, code: 'REMOTE_UNSUPPORTED', message: '目标电脑的版本不支持自动化完整模型选择，请先更新目标电脑' };
           }
-          if (needsLocationSelection && !supported?.supportsScheduleAgentDeviceSelection) {
+          if (needsLocationSelection && !supported?.supportsScheduleAgentDeviceSelection
+            && !(selectsLocalModel && supported?.supportsScheduleLocalModelSelection === true)) {
             return { ok: false, code: 'REMOTE_UNSUPPORTED', message: '目标电脑的版本不支持自动化选择远程或分享供应商，请先更新目标电脑' };
           }
         }

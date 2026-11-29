@@ -60,6 +60,7 @@ export interface SchedulerHostRuntime<Deps extends SchedulerHostStartDeps> {
   captureFireContext?: () => () => void;
   canTick?: () => boolean;
   assertScheduleAvailable?: (schedule: Schedule) => void;
+  canManageAutomaticSchedule?: (schedule: Schedule) => boolean;
   projectAutomations?: boolean;
   /** Existing teammate projects sync directly; deleted ones cannot be recreated by late writes. */
   getTeammateProjectState?(workingDir: string): Promise<TeammateProjectState | null>;
@@ -166,6 +167,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
       captureFireContext: runtime.captureFireContext,
       canTick: runtime.canTick,
       assertScheduleAvailable: runtime.assertScheduleAvailable,
+      canManageAutomaticSchedule: runtime.canManageAutomaticSchedule,
       logger: deps.logger,
       passive,
       instanceId: `${process.pid}:${randomUUID()}`,

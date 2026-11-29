@@ -1,4 +1,4 @@
-import type { ProviderView } from '@cindy/model-providers';
+import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import type { SchedulerMcpDeps } from '@cindy/mcps';
 import type { Schedule, SchedulerEvent } from '@cindy/maker-scheduler';
 import { createSchedulerHost, type SchedulerHostStartDeps } from '../../../desktop/src/main/scheduler-host/index.js';
@@ -7,9 +7,9 @@ import { DrizzleScheduleStorage } from '../../../desktop/src/main/scheduler-host
 import { projectForNewTask } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
 import { createScheduleOperations, rewrapSchedulerError, subscribeSchedulerEvents } from '../../../desktop/src/main/maker-ipc/scheduleOperations.js';
 import { resolveScheduledModelSelection } from '../../../desktop/src/main/maker-ipc/scheduledModelSelection.js';
+import { deviceAvailableModelCatalog } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
 import { captureScheduledOwnerGuard } from '../../../desktop/src/main/maker-ipc/scheduledSessionBootstrap.js';
 import { shouldApplyExclusiveProviderRerouteLive, verdictForModelRouteWithProviders } from '../../../desktop/src/main/maker-host/model-route-guard-catalog.js';
-import { getNewTaskDraftSelection } from '../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { readScheduleRouteCopyCapabilities, resolveDefaultScheduleRouteFromProviders } from '../../../desktop/src/main/maker-host/schedulerModelRoute.js';
 import { createImText } from '../../../desktop/src/main/im/shared/imTextCore.js';
 import { createTurnRetryNotices } from '../../../desktop/src/main/im/shared/turnRetryNoticeCore.js';
@@ -17,9 +17,9 @@ import { createMainI18n } from '../../../desktop/src/main/i18n.js';
 import { dialogueWorkspaceRoots } from '../../../desktop/src/main/localDb/dialogueWorkspace.js';
 import { getSessionRowSnapshot } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
 import { getSessionFsSnapshot } from '../../../desktop/src/main/localDb/sessionFsSnapshot.js';
-import { activeOwnerScopeKey } from '../../../desktop/src/main/appSessionState.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { holdError, type ProfileHold } from './profile-hold.js';
+import { getHostNewTaskDraftSelection } from './remote-draft-preferences.js';
 
 type TaskPorts = Pick<SchedulerRunnerRuntime,
   'createMessage' | 'rewindPersistedUserMessageAfterClear' | 'touchUserSendInDb' | 'wireSessionToIpc'
@@ -28,6 +28,7 @@ type TaskPorts = Pick<SchedulerRunnerRuntime,
 export interface HostSchedulerPorts extends TaskPorts {
   profileHold(): ProfileHold | null;
   listProviders(): Promise<ProviderView[]>;
+  agents(): readonly AgentKind[];
   bootstrapSession: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['bootstrapSession']>;
   onSessionCreated(sessionId: string): void;
   broadcastSessionPatched: ConstructorParameters<typeof DrizzleScheduleStorage>[1];
@@ -38,17 +39,17 @@ export interface HostSchedulerPorts extends TaskPorts {
 const unsupported = (feature: string): never =>
   throwIpcError('UNSUPPORTED_CAPABILITY', `This Host does not yet support ${feature} in scheduled tasks.`);
 
-function assertBasicSchedule(schedule: Schedule): void {
-  if (schedule.executionMode === 'script' || schedule.scriptConfig) unsupported('script execution');
-  if (schedule.targetSessionId || schedule.persistentSession) unsupported('existing task targets');
-  if (schedule.agentDeviceId || schedule.modelAgentDeviceId) unsupported('Agents on other devices');
-  if (schedule.agentKind === 'acp' || schedule.modelAgentKind === 'acp') unsupported('plugin engines');
-  if (schedule.modelGroup) unsupported('model groups');
-  if (schedule.useWorktree) unsupported('worktree creation');
-  if (schedule.preRunHook || schedule.preRunPlugin || schedule.primaryHostKey) unsupported('pre-run hooks or plugin-owned tasks');
+function unsupportedScheduleFeature(schedule: Schedule): string | undefined {
+  if (schedule.executionMode === 'script' || schedule.scriptConfig) return 'script execution';
+  if (schedule.targetSessionId || schedule.persistentSession) return 'existing task targets';
+  if (schedule.agentDeviceId || schedule.modelAgentDeviceId) return 'Agents on other devices';
+  if (schedule.agentKind === 'acp' || schedule.modelAgentKind === 'acp') return 'plugin engines';
+  if (schedule.modelGroup) return 'model groups';
+  if (schedule.useWorktree) return 'worktree creation';
+  if (schedule.preRunHook || schedule.preRunPlugin || schedule.primaryHostKey) return 'pre-run hooks or plugin-owned tasks';
   if (schedule.prTrigger || schedule.webhookTrigger || schedule.source === 'project' || schedule.source === 'bot')
-    unsupported('event triggers or project and teammate automations');
-  if (schedule.notify?.feishu || schedule.notify?.wecomGroup) unsupported('IM notifications');
+    return 'event triggers or project and teammate automations';
+  if (schedule.notify?.feishu || schedule.notify?.wecomGroup) return 'IM notifications';
 }
 
 /** The Node composition of the same scheduler, SQLite storage, runner and invoke handlers as Desktop. */
@@ -93,9 +94,10 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           },
           checkModelRoute: (...args) => verdictForModelRouteWithProviders(ports.listProviders, ...args),
           async resolveDefaultModelRoute(agent, provider, model) {
-            const scope = activeOwnerScopeKey();
-            return resolveDefaultScheduleRouteFromProviders(await ports.listProviders(),
-              () => getNewTaskDraftSelection(scope, agent), agent, provider, model);
+            const views = await ports.listProviders();
+            const draft = model?.trim() ? null : await getHostNewTaskDraftSelection(agent);
+            assertOwner();
+            return resolveDefaultScheduleRouteFromProviders(views, () => draft, agent, provider, model);
           },
           async resolveRouteCopyCapabilities(agent, provider, model) {
             const views = await ports.listProviders().catch(() => null);
@@ -126,7 +128,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           noteSilentStopUserSend: ports.noteSilentStopUserSend,
           onSilentStopSettled: ports.onSilentStopSettled,
           agentHandoffPending: ports.agentHandoffPending,
-          // Excluded by assertBasicSchedule before the shared runner sees the schedule.
+          // Excluded by the schedule capability guard before the shared runner can dispatch.
           resolveWorkingDir: async () => unsupported('worktree creation'),
           releaseWorktree: async () => unsupported('worktree creation'),
           isManagedScheduledTarget: () => false,
@@ -137,9 +139,11 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     },
     isPassive: () => false,
     canTick: () => !stopping && !ports.profileHold(),
+    canManageAutomaticSchedule: schedule => !unsupportedScheduleFeature(schedule),
     assertScheduleAvailable(schedule) {
       assertActive();
-      assertBasicSchedule(schedule);
+      const feature = unsupportedScheduleFeature(schedule);
+      if (feature) unsupported(feature);
     },
     captureFireContext() {
       const assertOwner = captureScheduledOwnerGuard();
@@ -164,6 +168,19 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     assertActive();
     return scheduler;
   }
+
+  const listModels: NonNullable<SchedulerMcpDeps['listModels']> = async ({ agent, agentDeviceId }) => {
+    if (agentDeviceId) {
+      return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'This Host schedules tasks on itself.' };
+    }
+    getScheduler();
+    if (agent === 'acp') return { ok: true, agentDeviceId: null, pluginEngines: [] };
+    const assertOwner = captureScheduledOwnerGuard();
+    const views = await ports.listProviders();
+    assertOwner();
+    assertActive();
+    return { ok: true, agentDeviceId: null, ...deviceAvailableModelCatalog(views, ports.agents(), agent) };
+  };
 
   const operations = createScheduleOperations({
     async withScheduler(operation) {
@@ -195,7 +212,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
 
   return {
     operations,
-    mcp: { getScheduler } satisfies Pick<SchedulerMcpDeps, 'getScheduler'>,
+    mcp: { getScheduler, listModels } satisfies Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels'>,
     start(deps: Omit<SchedulerHostStartDeps, 'logger'>) {
       stopping = false;
       return host.startScheduler({ ...deps, logger: ports.logger });
@@ -205,6 +222,15 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
       stopping = true;
       await host.resetScheduler({ interrupted: true });
     },
-    ready: () => !stopping && host.getSchedulerIfInitialized() !== null,
+    capabilities() {
+      const ready = !stopping && host.getSchedulerIfInitialized() !== null;
+      return {
+        supportsRemoteScheduleDirectoryCheck: ready,
+        supportsScheduleModelSelection: ready,
+        // Local model resets use the same null and empty-string fields as Desktop.
+        // Keep the separate remote-location capability off for Host.
+        supportsScheduleLocalModelSelection: ready,
+      };
+    },
   };
 }

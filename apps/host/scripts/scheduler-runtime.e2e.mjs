@@ -13,10 +13,12 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createHostScheduler } from '../src/agent/scheduler.ts';
 import { createInputQueue } from '../src/agent/input-queue.mjs';
 import { Maker } from '@cindy/maker-core';
+import { createSchedulerMcpServer } from '@cindy/mcps';
 import { createHostMessageStore } from '../src/message-store.ts';
 import { createEventHub } from '../src/events.mjs';
 import { OwnerSessionStorage } from '../../desktop/src/main/localDb/sessionStorageAdapter.ts';
 import { configureHostOwner } from '../src/agent/claude-auth.mjs';
+import { applyHostNewMakerDraftPref, resetHostDraftPreferencesReadCacheForTest } from '../src/agent/remote-draft-preferences.ts';
 import { hostRuntimeLayout } from '../src/runtime-layout.mjs';
 import { openOwnerDatabase } from '../../desktop/src/main/localDb/startupCore.ts';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
@@ -98,6 +100,10 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   assert.equal((await host.getScheduleStorage().get(schedule.id)).id, schedule.id);
   assert.equal((await host.getScheduleStorage().listRuns(schedule.id, 10)).length, 1);
   assert.equal(notices.length, 1, 'restart must not replay the completed manual run');
+  // An already-due, desktop-created one-shot exists when the Node Host starts.
+  const desktopOnly = await host.getScheduleStorage().insert({ ...schedule,
+    id: 'desktop-only-once', recurring: false, manual: false, intervalMs: 150, nextFireAt: Date.now() - 1_000,
+  });
   console.log('PASS shared scheduler: real script process, capability denial, SQLite run history, stop and restart without replay');
   await host.resetScheduler();
 
@@ -105,6 +111,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   // Agent underneath the runner is replaced, so the test runs in CI without an engine or account.
   const storage = new OwnerSessionStorage({ db: () => database });
   const sent = [];
+  const bootstrapped = [];
   const agent = {
     capabilities: Object.fromEntries(['switchModel', 'effort', 'setPermissionModeMidSession', 'rewind', 'memory']
       .map(key => [key, { supported: false, reason: 'not-implemented' }]).concat([['permissionModes', []]])),
@@ -147,13 +154,23 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   });
   const events = [];
   const providers = [{ id: 'fixture-source', name: 'Fixture source', source: 'user', connected: true,
+    auth: { method: 'apiKey' },
     agents: ['claude-code'], routing: { 'claude-code': { authStrategy: 'api-key' } },
-    models: { 'claude-code': [{ id: 'fixture-model', name: 'Fixture model', efforts: [] }] } }];
+    models: { 'claude-code': [{ id: 'fixture-model', name: 'Fixture model', efforts: [] }] } },
+  { id: 'chosen-source', name: 'Chosen source', source: 'user', connected: true,
+    auth: { method: 'apiKey' },
+    agents: ['claude-code'], routing: { 'claude-code': { authStrategy: 'api-key' } },
+    models: { 'claude-code': [{ id: 'chosen-model', name: 'Chosen model', efforts: [] }] } }];
+  await applyHostNewMakerDraftPref({
+    agent: 'claude-code', modelId: 'chosen-model', providerId: 'chosen-source', active: true,
+  });
+  resetHostDraftPreferencesReadCacheForTest();
   let hold = null;
   hostScheduler = createHostScheduler({
-    profileHold: () => hold, listProviders: async () => providers,
+    profileHold: () => hold, listProviders: async () => providers, agents: () => ['claude-code'],
     bootstrapSession(opts, signal, assertOwner) {
       assertOwner();
+      bootstrapped.push({ model: opts.model, providerId: opts.providerId });
       return maker.createSession(opts, signal);
     },
     onSessionCreated() {}, broadcastSessionPatched() {}, publish: event => events.push(event),
@@ -173,7 +190,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   const input = {
     name: 'Headless Agent timer', prompt: 'fixture prompt', kind: 'cron',
     cronExpr: '0 9 * * *', timezone: 'UTC', recurring: false, manual: true, intervalMs: 150,
-    workingDir: profile, agentKind: 'claude-code', model: 'fixture-model', providerId: 'fixture-source',
+    workingDir: profile, agentKind: 'claude-code',
     useWorktree: false, notify: { desktop: false, feishu: false },
   };
   await assert.rejects(invoke('create', { ...input, preRunHook: { command: 'exit 1' } }),
@@ -193,7 +210,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   // No controller remains connected or invokes run-now. The ordinary engine clock
   // must run the persisted schedule and publish the resulting task and run once.
   let run;
-  for (let remaining = 40; remaining > 0; remaining -= 1) {
+  for (let remaining = 150; remaining > 0; remaining -= 1) {
     [run] = await invoke('list-runs', timer.id, 10);
     if (run?.status === 'success') break;
     assert.notEqual(run?.status, 'failed', JSON.stringify(run));
@@ -203,12 +220,28 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   await queue.drainHistories();
   assert.match(run.resultText, /scheduled result/);
   assert.equal(sent.length, 1);
+  assert.deepEqual(bootstrapped, [{ model: 'chosen-model', providerId: 'chosen-source' }]);
+  assert.deepEqual(await invoke('list-runs', desktopOnly.id, 10), []);
+  const persistedDesktopOnly = await invoke('get', desktopOnly.id);
+  assert.equal(persistedDesktopOnly.status, 'active');
+  assert.equal(persistedDesktopOnly.nextFireAt, desktopOnly.nextFireAt);
   assert.deepEqual(opened.db.prepare('SELECT role, content FROM messages WHERE session_id = ? ORDER BY created_at, rowid')
     .all(run.sessionId), [
     { role: 'user', content: 'fixture prompt' },
     { role: 'assistant', content: 'scheduled result' },
   ]);
   assert.equal(events.filter(event => event.type === 'completed' && event.scheduleId === timer.id).length, 1);
+
+  const mcp = createSchedulerMcpServer(hostScheduler.mcp).hostTools;
+  try {
+    const readModels = async args => JSON.parse((await mcp.call('schedule_list_models', args)).content[0].text);
+    const catalog = await readModels({ agent: 'claude-code' });
+    assert.equal(catalog.ok, true, JSON.stringify(catalog));
+    assert.deepEqual(catalog.data.locations, [{ agentDeviceId: 'local', name: 'local' }]);
+    const offered = catalog.data.claude_code.find(entry => entry.id === 'chosen-model');
+    assert.equal(offered.defaultProviderId, 'chosen-source');
+    assert.equal((await readModels({ agentDeviceId: 'other-device' })).code, 'REMOTE_UNSUPPORTED');
+  } finally { await mcp.close(); }
 
   await hostScheduler.stop();
   await assert.rejects(invoke('list'), { code: 'INTERNAL' });
@@ -217,7 +250,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   assert.equal((await invoke('get', timer.id)).name, 'Updated timer');
   await invoke('delete', timer.id);
   assert.equal(await invoke('get', timer.id), null);
-  console.log('PASS Node Host scheduler: create, edit, pause, resume, automatic Agent execution, SQLite history, restart and delete');
+  console.log('PASS Node Host scheduler: CRUD, headless execution with saved defaults, preserved desktop schedule, model catalog, restart');
 } finally {
   await hostScheduler?.stop();
   await queue?.dispose();

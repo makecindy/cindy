@@ -33,6 +33,7 @@ import { configureUiText } from '../../desktop/src/main/uiText.ts';
 import { setSessionOpeningModelAdmission } from '../../desktop/src/main/localDb/sessionOpening.ts';
 import { readChatHistoryMessages } from '../../desktop/src/main/mcp-integrations/remoteChatHistory.ts';
 import { createRemoteSessionHandoff } from '../../desktop/src/main/mcp-integrations/sessionHandoffRemote.ts';
+import { createSchedulerRemoteDeps } from '../../desktop/src/main/mcp-integrations/schedulerDevices.ts';
 import { validateRemoteTaskActionReceipt } from '../../desktop/src/main/maker-ipc/remoteTaskActionReceipt.ts';
 import { createHostWorktreeLifecycle } from './agent/worktree-lifecycle.ts';
 import { createHostService } from './service.mjs';
@@ -138,7 +139,8 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   // runtime smoke fires an Agent turn; only manual definitions are saved here.
   const cannotRun = () => { throw new Error('This fixture does not run an Agent'); };
   const scheduleRuntime = createHostScheduler({
-    profileHold: () => held, listProviders: async () => [], bootstrapSession: cannotRun,
+    profileHold: () => held, listProviders: async () => handoffProviders, agents: () => ['claude-code'],
+    bootstrapSession: cannotRun,
     logger: {}, publish: event => hub.publish({ type: 'schedule_event', event }),
     onSessionCreated: cannotRun, broadcastSessionPatched: cannotRun,
     createMessage: cannotRun, rewindPersistedUserMessageAfterClear: cannotRun,
@@ -199,6 +201,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const outboxPending = [];
   const service = createHostService({
     profileHold: () => held,
+    capabilities: async agentKind => ({ agentKind, ...scheduleRuntime.capabilities() }),
     historyView: (id, before, opts) => readHostHistoryView(outboxHistory, id, before, opts),
     // One USD and one CNY quote: the device-link v1 projection keeps only USD (usageHandlers.ts).
     modelPricing: async () => ({ xd: {
@@ -356,6 +359,29 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const scheduleId = scheduleCreated.result.id;
   const scheduleUpdated = await scheduleCall(clients[2], 'update', scheduleId, { name: 'Updated cloud device timer' });
   assert.equal(scheduleUpdated.ok, true, JSON.stringify(scheduleUpdated));
+  const desktopScheduler = createSchedulerRemoteDeps({
+    captureAccess: () => () => {},
+    listDevices: async () => [],
+    invoke: (deviceId, channel, args, options) => {
+      options?.preSend?.();
+      return clients[2].invoke(deviceId, { channel, args });
+    },
+  });
+  const modelChoice = { modelAgentKind: 'claude-code', modelAgentDeviceId: '',
+    model: 'fixture-model', providerId: 'fixture-provider' };
+  const selected = await desktopScheduler.invoke('host', 'update', [scheduleId, modelChoice]);
+  assert.equal(selected.ok, true, JSON.stringify(selected));
+  assert.equal(selected.data.model, modelChoice.model);
+  assert.equal(selected.data.providerId, modelChoice.providerId);
+  const rejected = await desktopScheduler.invoke('host', 'update', [scheduleId, { modelAgentDeviceId: 'other-device' }]);
+  assert.equal(rejected.code, 'REMOTE_UNSUPPORTED');
+  assert.equal((await scheduleCall(clients[2], 'get', scheduleId)).result.modelAgentDeviceId, '');
+  const reset = await desktopScheduler.invoke('host', 'update', [scheduleId, {
+    modelAgentKind: null, modelAgentDeviceId: null, model: null, providerId: null, effort: null,
+  }]);
+  assert.equal(reset.ok, true, JSON.stringify(reset));
+  assert.equal(reset.data.model, undefined);
+  assert.equal(reset.data.providerId, undefined);
   const scheduleListed = await scheduleCall(clients[0], 'list');
   assert.equal(scheduleListed.ok, true, JSON.stringify(scheduleListed));
   assert.equal(scheduleListed.result.find(row => row.id === scheduleId)?.name, 'Updated cloud device timer');

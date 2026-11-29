@@ -1500,6 +1500,7 @@ const inputQueue = createInputQueue({
 });
 const hostScheduler = createHostScheduler({
   profileHold: inputQueue.profileHoldReason,
+  agents: () => agentGraph?.agents ?? [],
   async listProviders() {
     return (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers;
   },
@@ -2219,7 +2220,7 @@ const serverDeps = {
       supportsRemoteModelWindowRebuild: kind === 'claude-code' || kind === 'pi',
       supportsOrcaWorkerPermissionMode: false,
       supportsOrcaWorkerUpdate: false,
-      supportsRemoteScheduleDirectoryCheck: hostScheduler.ready(),
+      ...hostScheduler.capabilities(),
     };
   },
   createMessage: insertSessionMessage,
