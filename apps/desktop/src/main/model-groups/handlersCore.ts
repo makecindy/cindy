@@ -31,7 +31,7 @@ import {
   type ModelGroupSessionTarget,
   type PendingModelGroupTarget,
 } from './sessionBindings.js';
-import { readModelGroupsConfig, readModelGroupsConfigForSelected, writeModelGroupsConfig } from './store.js';
+import { MODEL_GROUPS_KEPT_FIELDS, readModelGroupsConfig, readModelGroupsConfigForSelected, writeModelGroupsConfig } from './store.js';
 
 export interface ModelGroupHandlersPorts {
   runtime(): ModelGroupRuntime;
@@ -93,8 +93,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
     set(raw: unknown, assertLocal?: () => void) {
       assertLocalOnly(assertLocal);
       if (!raw || typeof raw !== 'object') throwIpcError('INVALID_PARAMS', 'model groups config must be an object');
-      const keep = (['sourceRoutes', 'hiddenAuto', 'autoStrategy', 'autoSwitchOff', 'autoSources', 'autoExceptions'] as const)
-        .filter((key) => !Object.hasOwn(raw, key));
+      const keep = MODEL_GROUPS_KEPT_FIELDS.filter((key) => !Object.hasOwn(raw, key));
       return writeModelGroupsConfig(normalizeModelGroupsConfig(raw), keep);
     },
 

@@ -3492,11 +3492,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
     applyComposerDraft(value, queueEditingRef.current || messageEditingRef.current ? { persist: false } : undefined);
   }, [applyComposerDraft]);
 
-  useIncomingShareComposer({
-    destination: [incomingShareDestination(deviceId, sessionId), incomingShareDestination(deviceId, sessionId, {
+  const incomingShareDestinations = useMemo(() => [
+    incomingShareDestination(deviceId, sessionId),
+    incomingShareDestination(deviceId, sessionId, {
       collectionId: readRouteParam(params.resourceCollectionId) ?? '',
-      kind: readRouteParam(params.resourceKind) ?? '', id: readRouteParam(params.resourceId) ?? '',
-    })],
+      kind: readRouteParam(params.resourceKind) ?? '',
+      id: readRouteParam(params.resourceId) ?? '',
+    }),
+  ], [deviceId, sessionId, params.resourceCollectionId, params.resourceKind, params.resourceId]);
+
+  useIncomingShareComposer({
+    destination: incomingShareDestinations,
     ready: composerDraftHydrated && canUseComposer && companionEntry.ready && !queueEditingRef.current && !messageEditingRef.current,
     appendText: (text) =>
       setComposerDraft((current) => [current, text].filter(Boolean).join('\n\n')),
