@@ -367,6 +367,9 @@ describe('plugin card lifecycle on Mobile', () => {
     expect(current.blocks?.[0].fallbackMarkdown.length).toBe(hugeText.length);
     expect(cacheTesting.size()).toBe(0);
     expect(cacheTesting.bytes()).toBe(0);
+    act(() => root?.unmount()); root = undefined;
+    await Promise.resolve();
+    expect(cacheTesting.versionCount()).toBe(0);
   });
 
   it('keeps cached display across offline or sessions-topic release, then refreshes once online', async () => {
@@ -414,6 +417,7 @@ describe('plugin card lifecycle on Mobile', () => {
       act(() => auxRoot.unmount());
     }
     expect(cacheTesting.size()).toBeLessThanOrEqual(MAX_PLUGIN_RESOURCE_CACHE_ENTRIES);
+    expect(cacheTesting.versionCount()).toBeLessThanOrEqual(MAX_PLUGIN_RESOURCE_CACHE_ENTRIES + 1);
     // Re-mounting the pinned card does not require a refetch; oldest unmounted card (c-0) was evicted.
     const callsBefore = h.get.mock.calls.length;
     await render({ card: 'pinned-card' });

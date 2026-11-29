@@ -68,9 +68,11 @@ const entries = new Map<string, CachedPluginResource>();
 const inflight = new Map<string, InFlightRead>();
 const listeners = new Map<string, Set<() => void>>();
 const requestVersions = new Map<string, number>();
+const activeReadCounts = new Map<string, { count: number }>();
 const deviceEvictionEpochs = new Map<string, number>();
 const deletedBindings = new Set<string>();
 const hydrations = new Map<string, Promise<void>>();
+const pendingHydrations = new Set<string>();
 
 let clearEpoch = 0;
 let storageEpoch = 0;
@@ -175,6 +177,12 @@ function bumpVersion(binding: string): number {
   return next;
 }
 
+function releaseUnusedVersion(binding: string): void {
+  if (!entries.has(binding) && !listeners.has(binding) && !activeReadCounts.has(binding)) {
+    requestVersions.delete(binding);
+  }
+}
+
 function deviceEpochOf(deviceId: string): number {
   return deviceEvictionEpochs.get(deviceId) ?? 0;
 }
@@ -184,6 +192,7 @@ function removeEntry(binding: string): CachedPluginResource | undefined {
   if (!existing) return undefined;
   entries.delete(binding);
   totalBytes = Math.max(0, totalBytes - existing.bytes);
+  releaseUnusedVersion(binding);
   return existing;
 }
 
@@ -225,7 +234,10 @@ export function subscribePluginResourceCache(binding: string, listener: () => vo
   bucket.add(listener);
   return () => {
     bucket.delete(listener);
-    if (bucket.size === 0) listeners.delete(binding);
+    if (bucket.size === 0) {
+      listeners.delete(binding);
+      releaseUnusedVersion(binding);
+    }
   };
 }
 
@@ -295,6 +307,9 @@ export function beginPluginResourceRead(
   }
   const epoch = clearEpoch;
   const version = bumpVersion(meta.binding);
+  const activeReads = activeReadCounts.get(meta.binding) ?? { count: 0 };
+  activeReads.count += 1;
+  activeReadCounts.set(meta.binding, activeReads);
   const handleRef = { clearEpoch: epoch, deviceEpoch: currentDeviceEpoch, version };
   const isStillCurrent = () =>
     isPluginResourceReadCurrent(
@@ -333,6 +348,12 @@ export function beginPluginResourceRead(
       if (inflight.get(meta.binding)?.promise === promise) {
         inflight.delete(meta.binding);
       }
+      activeReads.count -= 1;
+      if (activeReads.count === 0 && activeReadCounts.get(meta.binding) === activeReads) {
+        activeReadCounts.delete(meta.binding);
+      }
+      // The Hook also checks this version after awaiting the read.
+      queueMicrotask(() => releaseUnusedVersion(meta.binding));
     })
     .catch(() => undefined);
   return { promise, joined: false, clearEpoch: epoch, deviceEpoch: currentDeviceEpoch, version };
@@ -406,7 +427,9 @@ export function deleteCachedPluginResource(
   ) {
     return false;
   }
-  deletedBindings.add(meta.binding);
+  if (meta.persistUserId && pendingHydrations.has(JSON.stringify([meta.accountGeneration, meta.persistUserId]))) {
+    deletedBindings.add(meta.binding);
+  }
   const removed = removeEntry(meta.binding);
   if (!removed) return false;
   notifyBinding(meta.binding);
@@ -545,6 +568,7 @@ export function hydratePluginResultCardCache(accountGeneration: number, userId: 
   const hydrationKey = JSON.stringify([accountGeneration, userId]);
   const existing = hydrations.get(hydrationKey);
   if (existing) return existing;
+  pendingHydrations.add(hydrationKey);
   const epoch = storageEpoch;
   const capturedClearEpoch = clearEpoch;
   const task = AsyncStorage.getItem(storageKeyForUser(userId))
@@ -595,6 +619,11 @@ export function hydratePluginResultCardCache(accountGeneration: number, userId: 
       }
       evictOverflow();
       notifyAllBindings(notified);
+    }).finally(() => {
+      if (epoch !== storageEpoch || capturedClearEpoch !== clearEpoch) return;
+      pendingHydrations.delete(hydrationKey);
+      // Tombstones only fence the disk read that was in progress.
+      if (pendingHydrations.size === 0) deletedBindings.clear();
     });
   hydrations.set(hydrationKey, task);
   return task;
@@ -758,11 +787,13 @@ export async function clearPluginResultCardCache(): Promise<void> {
   pendingPersist = null;
   activePersistScope = null;
   hydrations.clear();
+  pendingHydrations.clear();
   deletedBindings.clear();
   const affected = new Set<string>([...entries.keys(), ...listeners.keys()]);
   entries.clear();
   inflight.clear();
   requestVersions.clear();
+  activeReadCounts.clear();
   deviceEvictionEpochs.clear();
   totalBytes = 0;
   notifyAllBindings(affected);
@@ -776,6 +807,7 @@ export async function clearPluginResultCardCache(): Promise<void> {
 export const __testing = {
   size: () => entries.size,
   bytes: () => totalBytes,
+  versionCount: () => requestVersions.size,
   storageKeyForUser,
   resetMemoryOnly(): void {
     clearEpoch += 1;
@@ -785,11 +817,13 @@ export const __testing = {
     pendingPersist = null;
     activePersistScope = null;
     hydrations.clear();
+    pendingHydrations.clear();
     deletedBindings.clear();
     const affected = new Set<string>([...entries.keys(), ...listeners.keys()]);
     entries.clear();
     inflight.clear();
     requestVersions.clear();
+    activeReadCounts.clear();
     deviceEvictionEpochs.clear();
     totalBytes = 0;
     notifyAllBindings(affected);

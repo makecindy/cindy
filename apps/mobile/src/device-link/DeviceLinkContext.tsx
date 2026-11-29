@@ -113,7 +113,6 @@ import {
 import { createDeviceCatalogRefresh } from '@/device-link/deviceCatalogRefresh';
 import { evictComposerPaletteCacheForDevice, resetComposerPaletteCache } from '@/session/composerPaletteCache';
 import {
-  clearPluginResultCardCache,
   evictPluginResultCardCacheForDevice,
   invalidatePluginResourceCache,
   markPluginResultCardCacheStaleForDevice,
@@ -762,7 +761,8 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     clearAllDeviceModelMeta();
     resetAgentCapabilitiesCache();
     resetComposerPaletteCache();
-    void clearPluginResultCardCache().catch(() => undefined);
+    // Auth owns disk card cleanup on an actual sign-out or account switch;
+    // this also runs before cold-start identity restoration.
     resetTaskTagCatalogCache();
     setLastPresenceSnapshot(null);
     setProviderShareCatalogVersions({});
