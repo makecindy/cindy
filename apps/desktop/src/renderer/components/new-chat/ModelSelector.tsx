@@ -5061,9 +5061,19 @@ export function ModelSelector({
     ?? currentModel?.displayName;
   const labelKey = JSON.stringify([deviceId ?? null, currentProviderId ?? null, agentKind, modelId]);
   const lastModelName = useRef<{ key: string; name: string | undefined } | null>(null);
+  // A silent switch keeps the model id and hands the task to the engine the catalog names, so a
+  // reopened task, which has no remembered label, reads the name from that engine's entry on the
+  // same source.
+  const silentSwitchName = silentSwitchOnSend && routeProvider
+    ? routeProvider.agents
+        .filter((agent) => agent !== agentKind)
+        .map((agent) => getModel(routeProvider, modelId, agent))
+        .find((model) => model?.silentSwitch === true)?.name
+    : undefined;
   const modelName = catalogName
     ?? localFallbackName
-    ?? (lastModelName.current?.key === labelKey ? lastModelName.current.name : undefined);
+    ?? (lastModelName.current?.key === labelKey ? lastModelName.current.name : undefined)
+    ?? silentSwitchName;
   useEffect(() => {
     // Retain only this selection's label through catalog refresh/failure. Never
     // borrow the previous model, source, engine or device's name for a new choice.

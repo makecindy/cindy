@@ -1520,7 +1520,9 @@ describe('ModelSelector trigger variants', () => {
   // Unit: a Cindy AI task whose engine lost the model while its next send moves it to the engine the
   // catalog names (docs/dev-rules/protocol-compatibility/model-access-silent-switch.md). The case above
   // covers a source that really lacks the model; here sending works, yet the trigger was red and the
-  // panel offered 「管理来源」. Minimal input: connected xd lists auto only for codex, task engine pi.
+  // panel offered 「管理来源」. A reopened task has no remembered label either, so the trigger read
+  // 「模型信息暂不可用」 instead of the model's name. Minimal input: connected xd lists auto only for
+  // codex, task engine pi, first render without the flag.
   it('does not flag a model that the next send moves to its catalog engine', async () => {
     providersRef.providers = [{
       id: 'xd', name: 'Cindy AI', connected: true, agents: ['pi', 'codex'], routing: { pi: {}, codex: {} },
@@ -1535,9 +1537,11 @@ describe('ModelSelector trigger variants', () => {
       const view = render(React.createElement(ModelSelector, props));
       expect(screen.getByRole('button', { name: /模型不可用/ })).toBeTruthy();
       view.rerender(React.createElement(ModelSelector, { ...props, silentSwitchOnSend: true }));
-      const trigger = screen.getByRole('button', { name: /^Select model/ });
+      const trigger = screen.getByRole('button', { name: /^Select model.*Auto/ });
       expect(trigger.title).not.toContain('模型不可用');
+      expect(trigger.textContent).toContain('Auto');
       expect(trigger.textContent).not.toContain('模型不可用');
+      expect(trigger.textContent).not.toContain('模型信息暂不可用');
       fireEvent.click(trigger);
       await screen.findByRole('listbox', { name: '模型列表' });
       expect(screen.queryByRole('button', { name: '管理来源' })).toBeNull();
