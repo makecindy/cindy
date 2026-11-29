@@ -1162,10 +1162,16 @@ it("silently reads uncertain configuration once without clearing the detail or r
 });
 
 
-it("reports a failed management operation once without a permanent refresh card", async () => {
-  fixture.management = { state: { outcome: "failed", operationId: "failed-once", busy: false, capability: "supported", online: true, snapshot: null }, controller: null };
+// A failed managed install arrives as a receipt. Keep the existing one-time alert
+// and give only the two recognized uninstall states the matching recovery copy.
+it.each([
+  [null, []],
+  ["GHOST_REINSTALL_CLEANUP_PENDING", ["plugins.reinstallCleanupPending"]],
+  ["GHOST_REINSTALL_STARTUP_CLEANUP_PENDING", ["plugins.reinstallStartupCleanupPending"]],
+] as const)("reports a failed operation with %s once", async (errorCode, details) => {
+  fixture.management = { state: { outcome: "failed", operationId: "failed-once", busy: false, capability: "supported", online: true, snapshot: null, errorCode }, controller: null };
   await openDetail();
-  expect(fixture.alert).toHaveBeenCalledWith("plugins.notice.title.managementFailed");
+  expect(fixture.alert).toHaveBeenCalledWith("plugins.notice.title.managementFailed", ...details);
   await act(async () => root.render(createElement(PluginsScreen)));
   expect(fixture.alert).toHaveBeenCalledTimes(1);
   expect(fixture.invoke).not.toHaveBeenCalled();
