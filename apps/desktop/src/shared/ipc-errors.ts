@@ -80,6 +80,8 @@ export type IpcErrorCode =
   | 'SUBSCRIPTION_CODEX_PROVIDER_AUTH'
   | 'SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH'
   | 'SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN'
+  /** 2026-11-29 plugin engines: the CLI is still signed in as another account, so a sign-in cannot switch it. */
+  | 'SUBSCRIPTION_ACCOUNT_SIGNED_IN_ELSEWHERE'
   /** 2026-11-24 long-lived Claude token: the account needs its ordinary sign-in first. */
   | 'SUBSCRIPTION_CLAUDE_TOKEN_NEEDS_LOGIN'
   /** An organization policy forbids subscription tokens. */
@@ -382,6 +384,7 @@ const IPC_ERROR_CODES: ReadonlySet<IpcErrorCode> = new Set<IpcErrorCode>([
   'SUBSCRIPTION_CODEX_PROVIDER_AUTH',
   'SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH',
   'SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN',
+  'SUBSCRIPTION_ACCOUNT_SIGNED_IN_ELSEWHERE',
   'SUBSCRIPTION_CLAUDE_TOKEN_NEEDS_LOGIN',
   'SUBSCRIPTION_CLAUDE_TOKEN_NOT_PERMITTED',
   'SUBSCRIPTION_CLAUDE_TOKEN_UNSUPPORTED',

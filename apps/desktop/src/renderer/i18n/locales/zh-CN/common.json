@@ -23813,6 +23813,8 @@
     "verifyAccountAria": "在浏览器中验证 {{name}}",
     "verifyAccountDetail": "服务方要求先在浏览器里验证这个账号才能使用。验证完回到 Cindy，就能看到它的余额。",
     "loginIdentityMismatch": "登录的账号与所选账号不一致。请重新登录，选择列表中的这个账号。",
+    "loginSignedInAs": "登录账号不符 · 当前是 {{identity}}",
+    "loginSignedInElsewhere": "命令行仍登录着另一个账号，重新登录不会切换账号。请先在命令行里退出登录，再点「重新登录」；单独添加的账号可以移出后重新添加。",
     "unassigned": "账号待分配",
     "boundUnavailable": "账号已不可用",
     "providerManagedAuth": "当前 Codex 供应商未提供 ChatGPT 账号信息。请在添加供应商时选择「$t(subscriptionAccounts.signIn.anotherAccount)」，以使用独立目录。",

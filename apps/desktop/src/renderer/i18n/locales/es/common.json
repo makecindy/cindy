@@ -24153,6 +24153,8 @@
     "verifyAccountAria": "Verificar {{name}} en el navegador",
     "verifyAccountDetail": "El servicio pide verificar esta cuenta en el navegador antes de usarla. Su cuota aparecerá cuando termines y vuelvas.",
     "loginIdentityMismatch": "Has iniciado sesión en otra cuenta. Vuelve a iniciar sesión y elige la cuenta que aparece en esta fila.",
+    "loginSignedInAs": "La cuenta no coincide · ahora {{identity}}",
+    "loginSignedInElsewhere": "La línea de comandos sigue con la sesión iniciada en otra cuenta, así que volver a iniciar sesión no la cambiará. Cierra primero la sesión en la línea de comandos y luego elige Iniciar sesión nuevamente. Si añadiste la cuenta por separado, quítala y vuelve a añadirla.",
     "unassigned": "Cuenta sin asignar",
     "boundUnavailable": "Cuenta no disponible",
     "providerManagedAuth": "El proveedor actual de Codex no permite consultar la cuenta de ChatGPT. Al añadir el proveedor, elige «$t(subscriptionAccounts.signIn.anotherAccount)» para usar una carpeta independiente.",
