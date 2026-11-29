@@ -67,6 +67,7 @@ import {
   type VoiceSpeakerEnrollResult,
   type VoiceSpeakerFilterStatus,
 } from '../shared/voiceSpeakerFilter';
+import { VOICE_LOCAL_ASR_CHANNELS, type VoiceLocalAsrStatus } from '../shared/voiceLocalAsr';
 import type { MobileCodexRateLimitsResult, MobileCodexRateLimitResetResult } from '@cindy/maker-shared/device-link-contract';
 import type { AppearanceSettings } from '../shared/appearanceSettings';
 import type { DialogueWorkspaceSettingsState } from '../shared/dialogueWorkspaceSettings';
@@ -246,10 +247,11 @@ import type {
   ImDefaultSettingsState,
 } from '../shared/imDefaultSettings';
 import type {
-  FeishuGroupSettingsList,
-  FeishuGroupSettingsPatch,
-  FeishuGroupSettingsView,
-} from '../shared/feishuGroupSettings';
+  ImChatSettingsChannel,
+  ImChatSettingsList,
+  ImChatSettingsPatch,
+  ImChatSettingsView,
+} from '../shared/imChatSettings';
 import type {
   SubagentModelSettingsPatch,
   SubagentModelSettingsState,
@@ -345,6 +347,9 @@ import type {
   DesktopContactChangeVerified,
   DesktopLoginAction,
   DesktopLoginActionResult,
+  DesktopQrHandoffDecisionResult,
+  DesktopQrHandoffResult,
+  DesktopQrHandoffStateResult,
 } from '../shared/authIpc';
 import { BILLING_INVOKE, type BillingRendererApi } from '../shared/billing';
 import {
@@ -437,12 +442,11 @@ type VoiceInputReadinessWire = {
   serviceMode: 'cindy' | 'byok';
   provider: VoiceInputProviderKind;
   providerModel: string;
-  auth: 'api-key' | 'codex';
+  auth: 'api-key' | 'codex' | 'local';
   settingsTab: 'api-keys' | 'connections' | 'providers';
   error?: string;
   authErrorReason?: string;
-  failureReason?:
-    'custom-asr-config-missing' | 'custom-asr-key-missing' | 'codex-realtime-unsupported';
+  failureReason?: 'custom-asr-config-missing' | 'custom-asr-key-missing' | 'codex-realtime-unsupported';
 };
 type VoiceInputModelSelectionWire = {
   serviceMode: 'cindy' | 'byok';
@@ -467,7 +471,7 @@ type VoiceInputModelSelectionResultWire = {
     id: VoiceInputProviderKind;
     model: string;
     mode: VoiceInputAsrMode;
-    auth: 'api-key' | 'codex';
+    auth: 'api-key' | 'codex' | 'local';
   }>;
   refinerProfiles: Array<{
     id: VoiceInputRefinerProviderKind;
@@ -794,6 +798,7 @@ const fanOutVoiceInputDictionaryLearningEvidence = createIpcFanOut(
 );
 const fanOutVoiceInputDataChanged = createIpcFanOut('voice-input:data-changed');
 const fanOutVoiceSpeakerStatusChanged = createIpcFanOut(VOICE_SPEAKER_FILTER_CHANNELS.statusChanged);
+const fanOutVoiceLocalAsrStatusChanged = createIpcFanOut(VOICE_LOCAL_ASR_CHANNELS.statusChanged);
 // 挂起/锁屏 → renderer 释放 fast activation 的保活麦克风(见 shared/voiceInputPowerIpc)。
 const fanOutVoiceInputPowerStateChange = createIpcFanOut(VOICE_INPUT_POWER_STATE_CHANNEL);
 // 应用级快捷键 override 变化广播 (设置页改绑 / reset 后 main 推全量 overrides,
@@ -1535,7 +1540,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     bindSession: (request: {
       sessionId: string;
       selection: import('../shared/modelGroups').ModelGroupSelection;
-      route: Pick<import('../shared/modelGroups').ModelGroupResolvedRoute, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId'>;
+      route: Pick<import('../shared/modelGroups').ModelGroupResolvedRoute, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId' | 'accountId'>;
     }): Promise<void> => ipcRenderer.invoke('model-groups:bind-session', request),
     /** 解除任务的智能路由持续托管，保留当前具体模型。 */
     unbindSession: (request: { sessionId: string }): Promise<{ ok: boolean; unbound: boolean }> =>
@@ -2059,6 +2064,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
       sourceLanguage?: string;
       refinementEnabled?: boolean;
     }): Promise<{ ok: true }> => ipcRenderer.invoke('voice-input:prewarm', payload),
+    prewarmOnPress: (payload?: {
+      sourceLanguage?: string;
+      refinementEnabled?: boolean;
+    }): Promise<{ ok: true }> => ipcRenderer.invoke('voice-input:press-prewarm', payload),
+    discardPressPrewarm: (): Promise<{ ok: true }> =>
+      ipcRenderer.invoke('voice-input:discard-press-prewarm'),
     getBenchmarkFixtureAudio: (): Promise<
       { ok: true; path: string; wav: ArrayBuffer } | { ok: false }
     > => ipcRenderer.invoke('voice-input:benchmark-fixture-audio'),
@@ -2158,6 +2169,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('voice-input:dictionary:add-entry', text),
     importDictionaryEntries: (texts: string[]): Promise<unknown> =>
       ipcRenderer.invoke('voice-input:dictionary:import-entries', texts),
+    promoteDictionaryCandidate: (text: string): Promise<unknown> =>
+      ipcRenderer.invoke('voice-input:dictionary:promote-candidate', text),
+    deleteDictionaryCandidate: (text: string): Promise<unknown> =>
+      ipcRenderer.invoke('voice-input:dictionary:delete-candidate', text),
     renameDictionaryEntry: (entryId: string, text: string): Promise<unknown> =>
       ipcRenderer.invoke('voice-input:dictionary:rename-entry', { entryId, text }),
     editDictionaryEntry: (entryId: string, text: string, aliases: string[]): Promise<unknown> =>
@@ -2179,8 +2194,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       throwVoiceInputSyncError(result);
       return result as string | null;
     },
-    updateHistoryEntry: (id: string, text: string): void => {
-      const result = ipcRenderer.sendSync('voice-input:history:update', { id, text });
+    updateHistoryEntry: (id: string, text: string, rawText?: string): void => {
+      const result = ipcRenderer.sendSync('voice-input:history:update', { id, text, rawText });
       throwVoiceInputSyncError(result);
     },
     deleteHistoryEntry: (id: string): void => {
@@ -2200,6 +2215,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
       deleteProfile: (): Promise<VoiceSpeakerFilterStatus> =>
         ipcRenderer.invoke(VOICE_SPEAKER_FILTER_CHANNELS.deleteProfile),
       onStatusChanged: fanOutVoiceSpeakerStatusChanged,
+    },
+    localAsr: {
+      getStatus: (): Promise<VoiceLocalAsrStatus> =>
+        ipcRenderer.invoke(VOICE_LOCAL_ASR_CHANNELS.getStatus),
+      downloadModel: (): Promise<VoiceLocalAsrStatus> =>
+        ipcRenderer.invoke(VOICE_LOCAL_ASR_CHANNELS.downloadModel),
+      cancelDownload: (): Promise<VoiceLocalAsrStatus> =>
+        ipcRenderer.invoke(VOICE_LOCAL_ASR_CHANNELS.cancelDownload),
+      onStatusChanged: fanOutVoiceLocalAsrStatusChanged,
     },
     // options.suspend 表示「录制期挂起」这个意图。main 侧会丢掉与存盘不一致的同步请求
     // (过时的广播回声),而挂起传的 null 恰恰故意与存盘不同,必须能区分开。
@@ -2614,6 +2638,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('auth:get-login-state'),
   authDispatchLoginAction: (action: DesktopLoginAction): Promise<DesktopLoginActionResult> =>
     ipcRenderer.invoke('auth:dispatch-login-action', action),
+  // 扫码登录：本机已登录，为另一台设备出码（凭据只在 main）。
+  authQrHandoffCreate: (): Promise<DesktopQrHandoffResult> =>
+    ipcRenderer.invoke('auth:qr-handoff:create'),
+  authQrHandoffState: (handoffId: string): Promise<DesktopQrHandoffStateResult> =>
+    ipcRenderer.invoke('auth:qr-handoff:state', handoffId),
+  authQrHandoffDecide: (handoffId: string, approve: boolean): Promise<DesktopQrHandoffDecisionResult> =>
+    ipcRenderer.invoke('auth:qr-handoff:decide', handoffId, approve),
   // 登录 captcha 托管挑战页地址(不含 query);LoginCaptchaOverlay 装载 webview 用。
   authGetCaptchaChallengeUrl: (): Promise<string> =>
     ipcRenderer.invoke('auth:get-captcha-challenge-url'),
@@ -2901,6 +2932,29 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // ── 伙伴自有 IM 机器人连接(Telegram / 飞书, 伙伴设置「消息平台」页)──
   // 凭证只进 main 的安全存储, 不回传; 记录按连接 id 管理。
   botImConnection: {
+    getPersonalChannel: (payload: { channel: string }): Promise<import('../shared/botImConnection').PersonalChannelState> =>
+      ipcRenderer.invoke('imPersonalChannel:get', payload),
+    setPersonalChannelProject: (payload: { channel: string; projectDir: string | null }): Promise<import('../shared/botImConnection').PersonalChannelState> =>
+      ipcRenderer.invoke('imPersonalChannel:set-project', payload),
+    getPersonalReplyTarget: async (payload: { channel: string }) => {
+      const state: import('../shared/botImConnection').PersonalChannelState = await ipcRenderer.invoke('imPersonalChannel:get', payload);
+      return { channel: state.channel, companionBotId: state.companionBotId };
+    },
+    setPersonalReplyTarget: async (payload: { channel: string; companionBotId: string | null }) => {
+      const state: import('../shared/botImConnection').PersonalChannelState = await ipcRenderer.invoke('imPersonalChannel:set-companion', payload);
+      return { channel: state.channel, companionBotId: state.companionBotId };
+    },
+    onPersonalChannelChanged: (listener: (state: import('../shared/botImConnection').PersonalChannelState) => void): (() => void) => {
+      const handler = (_event: unknown, state: import('../shared/botImConnection').PersonalChannelState) => listener(state);
+      ipcRenderer.on('imPersonalChannel:changed', handler);
+      return () => { ipcRenderer.removeListener('imPersonalChannel:changed', handler); };
+    },
+    onPersonalReplyTargetChanged: (listener: (state: { channel: string; companionBotId: string | null }) => void): (() => void) => {
+      const handler = (_event: unknown, state: import('../shared/botImConnection').PersonalChannelState) =>
+        listener({ channel: state.channel, companionBotId: state.companionBotId });
+      ipcRenderer.on('imPersonalChannel:changed', handler);
+      return () => { ipcRenderer.removeListener('imPersonalChannel:changed', handler); };
+    },
     getIMessageConfig: (payload: { id: string }): Promise<import('../shared/botImConnection').BotIMessageConfig> => ipcRenderer.invoke('botImConnection:get-imessage-config', payload),
     updateIMessageConfig: (payload: { id: string; config: import('../shared/botImConnection').BotIMessageUpdateInput }): Promise<import('../shared/botImConnection').BotImConnectionListPayload> => ipcRenderer.invoke('botImConnection:update-imessage-config', payload),
 
@@ -3092,9 +3146,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
       workingDir: string | null;
       workingDirAvailable: boolean; companionBotId?: string;
     }> => ipcRenderer.invoke('wechatBot:get-channel-settings'),
-    setCompanion: (botId: string | null): Promise<{
+    setCompanion: (botId: string | null, options?: { allowReassign?: boolean }): Promise<{
       version: 1; workingDir: string | null; workingDirAvailable: boolean; companionBotId?: string;
-    }> => ipcRenderer.invoke('wechatBot:set-companion', botId),
+    }> => ipcRenderer.invoke('wechatBot:set-companion', botId, options),
     chooseWorkingDirectory: (): Promise<{
       canceled: boolean;
       state: { version: 1; workingDir: string | null; workingDirAvailable: boolean; companionBotId?: string };
@@ -5936,6 +5990,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   worktreeCheckout: (req: import('../shared/worktreeCheckout').CheckoutRequest): Promise<import('../shared/worktreeCheckout').CheckoutReply> => ipcRenderer.invoke('worktree:checkout', req),
   worktreeBranchSyncStatus: (req: import('../shared/worktreeBranchSync').BranchSyncRequest): Promise<import('../shared/worktreeBranchSync').BranchSyncStatus> => ipcRenderer.invoke('worktree:branch-sync-status', req),
   worktreeSyncBranch: (req: import('../shared/worktreeBranchSync').BranchSyncRequest): Promise<import('../shared/worktreeBranchSync').BranchSyncReply> => ipcRenderer.invoke('worktree:sync-branch', req),
+  worktreeWorkspaceClutterSummary: (req: import('../shared/worktreeWorkspaceClutter').WorkspaceClutterRequest): Promise<import('../shared/worktreeWorkspaceClutter').WorkspaceClutterSummary> => ipcRenderer.invoke('worktree:workspace-clutter-summary', req),
   worktreeListBranches: (req: { baseRepo: string }): Promise<unknown> =>
     ipcRenderer.invoke('worktree:list-branches', req),
   // P1: 删除/归档确认预检(有无 worktree、是否有未提交更改)
@@ -5970,6 +6025,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:hook-control:add-project', { directory }),
     setXCompanion: (botId: string | null, expectedBotId: string | null): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:set-x-companion', { botId, expectedBotId }),
+    setProviderCompanion: (
+      provider: 'slack' | 'telegram' | 'feishu' | 'discord' | 'x',
+      botId: string | null,
+      expectedBotId: string | null,
+    ): Promise<{ hook: unknown }> =>
+      ipcRenderer.invoke('maker:hook-control:set-provider-companion', { provider, botId, expectedBotId }),
     setProviderDefaultWorkspace: (
       provider: 'telegram' | 'x' | 'feishu' | 'discord',
       alias: string | null,
@@ -6192,8 +6253,37 @@ contextBridge.exposeInMainWorld('electronAPI', {
     push: (params: {
       sessionId: string;
       confirmForce?: ReviewPushConfirmForce;
+      syncBeforePush?: boolean;
     }): Promise<ReviewPushResult> => ipcRenderer.invoke('git-review:push', params),
   },
+
+  // 「允许我的其他设备 SSH 到这台电脑」(shared/sshAccess.ts):one request channel, validated and sender-checked in main.
+  sshAccess: {
+    read: () => ipcRenderer.invoke('ssh-access:request', { operation: 'read' }),
+    setEnabled: (enabled: boolean) => ipcRenderer.invoke('ssh-access:request', { operation: 'set-enabled', enabled }),
+    restoreDefault: () => ipcRenderer.invoke('ssh-access:request', { operation: 'set-enabled', enabled: null }),
+    addKey: (publicKey: string, label?: string) => ipcRenderer.invoke('ssh-access:request', label === undefined
+      ? { operation: 'add-key', publicKey } : { operation: 'add-key', publicKey, label }),
+    removeKey: (fingerprint: string) => ipcRenderer.invoke('ssh-access:request', { operation: 'remove-key', fingerprint }),
+    removeDevice: (deviceId: string) => ipcRenderer.invoke('ssh-access:request', { operation: 'remove-device', deviceId }),
+    endAllSessions: () => ipcRenderer.invoke('ssh-access:request', { operation: 'end-sessions' }),
+    onChanged: (callback: () => void) => {
+      const listener = () => callback();
+      ipcRenderer.on('ssh-access:changed', listener);
+      return () => ipcRenderer.removeListener('ssh-access:changed', listener);
+    },
+  } satisfies import('../shared/sshAccess').SshAccessApi,
+
+  // The hosts this computer keeps for the person's other devices (SSH access controller, shared/sshAccess.ts).
+  sshDeviceHosts: {
+    read: () => ipcRenderer.invoke('ssh-device-hosts:request', { operation: 'read' }),
+    restore: (deviceId: string) => ipcRenderer.invoke('ssh-device-hosts:request', { operation: 'restore', deviceId }),
+    onChanged: (callback: () => void) => {
+      const listener = () => callback();
+      ipcRenderer.on('ssh-device-hosts:changed', listener);
+      return () => ipcRenderer.removeListener('ssh-device-hosts:changed', listener);
+    },
+  } satisfies import('../shared/sshAccess').SshDeviceHostsApi,
 
   // Sidebar identity state is owner-scoped in main and every mutation/push is generation-fenced.
   taskManagement: {
@@ -8431,18 +8521,28 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:im-default-settings:set', patch, channel),
     imDefaultSettingsReset: (channel?: ImDefaultSettingsChannel): Promise<ImDefaultSettingsState> =>
       ipcRenderer.invoke('maker:im-default-settings:reset', channel),
-    /** 个人飞书 / Lark 机器人所在的群与各群单独的项目、模型、权限。 */
-    feishuGroupSettingsList: (options?: { refresh?: boolean; summary?: boolean }): Promise<FeishuGroupSettingsList> =>
-      ipcRenderer.invoke('maker:feishu-group-settings:list', {
+    /** 个人 IM 机器人的「群聊」总表: 所在的群与各群单独的项目、模型、权限、群成员也能提问。 */
+    imChatSettingsList: (
+      channel: ImChatSettingsChannel,
+      options?: { refresh?: boolean; summary?: boolean },
+    ): Promise<ImChatSettingsList> =>
+      ipcRenderer.invoke('maker:im-chat-settings:list', channel, {
         refresh: options?.refresh === true,
         summary: options?.summary === true,
       }),
-    feishuGroupSettingsSet: (
+    imChatSettingsSet: (
+      channel: ImChatSettingsChannel,
       chatId: string,
-      patch: FeishuGroupSettingsPatch,
+      patch: ImChatSettingsPatch,
       name: string | null,
-    ): Promise<FeishuGroupSettingsView> =>
-      ipcRenderer.invoke('maker:feishu-group-settings:set', chatId, patch, name),
+    ): Promise<ImChatSettingsView> =>
+      ipcRenderer.invoke('maker:im-chat-settings:set', channel, chatId, patch, name),
+    imChatSettingsResumeMembers: (
+      channel: ImChatSettingsChannel,
+      chatId: string,
+      name: string | null,
+    ): Promise<ImChatSettingsView> =>
+      ipcRenderer.invoke('maker:im-chat-settings:resume-members', channel, chatId, name),
 
     /**
      * 子代理模型覆盖与 Codex 子代理护栏。null 表示不注入覆盖。Claude 字段对新建

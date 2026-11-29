@@ -18,7 +18,7 @@ import {
   confirmedCindyModelActions,
   confirmedHarnesses,
   confirmedFileOpenerExtensions,
-  confirmedViewDirectoryContext,
+  verifyGhostPackageApproval,
   confirmedTaskCapability,
   confirmedUiCapability,
   type GhostInstallConsentPrompt,
@@ -639,9 +639,9 @@ it('requires an explicit directory-context approval on an existing declaration',
   const capable = Object.assign(vi.fn<GhostInstallConsentPrompt>(async () => true), { viewDirectoryContextApproval: true as const });
   const policy = { mode: 'prompt', initiator: 'user', origin: 'local-file' } as const;
   const legacy = await obtainGhostInstallConsent({ ...policy, prompt: userPrompt(true) }, old, next, 'fixture');
-  expect(confirmedViewDirectoryContext(legacy, old, next)).toBeUndefined();
+  expect(verifyGhostPackageApproval(legacy, old, next, 'fixture').viewDirectoryContextApproved).toBeUndefined();
   const current = await obtainGhostInstallConsent({ ...policy, prompt: capable }, old, next, 'fixture');
   expect(capable.mock.calls[0]?.[0]).toMatchObject({ facts: { added: [{ key: 'view-directory-context' }] } });
-  const approval = confirmedViewDirectoryContext(current, old, next);
+  const approval = verifyGhostPackageApproval(current, old, next, 'fixture').viewDirectoryContextApproved;
   expect(hasApprovedGhostViewDirectoryContext({ ...old, viewDirectoryContextApproved: approval })).toBe(true);
 });

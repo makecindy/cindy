@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { holdError, type ProfileHold } from './agent/profile-hold.js';
 /** Node assembly of the existing Device Link host. Identity, admission, replay,
  * visibility and revocation remain in the same dispatcher as desktop. */
@@ -5,12 +6,18 @@ import { requestPluginOauth, invalidatePluginOauth, supportsRemotePluginOauth } 
 import WebSocket from 'ws';
 import { AGENT_ISLAND_SESSION_SNAPSHOTS_CHANNEL } from '../../desktop/src/shared/agentIsland.js';
 import {
+  CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1,
   CONTROLLER_CAPABILITY_SET_MODEL_EXPLICIT_PROVIDER_NULL_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
   DL_HISTORY_MESSAGES_CHANNEL, DL_SESSION_HANDOFF_CHANNEL, MACHINE_STATUS_CHANNEL, ORCA_REMOTE_WORKER_MODELS_CHANNEL,
-  SESSION_ACTIVITY_CHANNEL, TASK_ACTIVITY_SNAPSHOT,
-  DeviceLinkClient, RoutedDeviceLinkClient, isScopedPeer, resolveRemoteInvokeTimeoutMs,
-  type DeviceInfo, type DeviceLinkClientOptions, type LinkAcceptPayload, type MachineStatus,
+  REMOTE_AGENT_PLUGIN_ENGINE_KIND, SESSION_ACTIVITY_CHANNEL, TASK_ACTIVITY_SNAPSHOT,
+  DeviceLinkClient, RoutedDeviceLinkClient, isProviderSharePeer, isScopedPeer, resolveRemoteInvokeTimeoutMs, SSH_ACCESS_ANNOUNCE_CHANNEL,
+  type DeviceInfo, type DeviceLinkClientOptions, type DeviceLinkPeerRouteStateChanged, type LinkAcceptPayload, type MachineStatus,
 } from '@cindy/device-link';
+import type { Maker } from '@cindy/maker-core';
+import { createRemoteAgentHost, type RemoteAgentHost } from '../../desktop/src/main/remote-agent/host/runHost.js';
+import { hostedStartOptions } from '../../desktop/src/main/remote-agent/host/hostedStartOptions.js';
+import type { SshAccessTarget } from '../../desktop/src/main/ssh-access/sshAccessTargetCore.js';
+import { createHostSshAccessTarget, runSshAccessCommand, type HostSshAccessMachine } from './ssh-access.js';
 import { createAgentNetNode, type AgentNetNodePorts } from '../../desktop/src/main/device-link/agentNetNode.js';
 import { rejoinRemovedDevice } from '../../desktop/src/main/device-link/deviceRejoin.js';
 import { AgentNetSessionLinks, agentNetSessionLane, routeSessionPeers, type PeerLinks } from '@cindy/agent-net';
@@ -137,6 +144,7 @@ export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   setTelegramRemoteOnline: 'unbound',
   adviseAndRecordVoiceInputDictionaryLearning: 'unbound',
   buildMobileDictionarySnapshot: 'unbound',
+  mutateMobileDictionary: 'unbound',
   setBroadcastTapListener: 'read',
   broadcastTap: 'read',
   RECOVERY_CHECKPOINT_MARKER: 'read',
@@ -144,6 +152,9 @@ export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   projectInteractionDismissedForRemote: 'read',
   projectInteractionRequestForRemote: 'read',
   remoteWorkingDirRejectionToIpcError: 'read',
+  // ssh-access.ts: status reads only read; enrolment, withdrawal and every file write are refused while held
+  // (the target's canWrite port), because the desktop's own target owns the profile's record and block then.
+  sshAccessTarget: 'refused-at-entry',
 } as const satisfies Record<keyof InboundDispatchPorts, 'read' | 'service-gate' | 'refused-at-entry' | 'unbound'>);
 type UnboundDispatchPort = { [K in keyof typeof HOST_DISPATCH_PORTS_WHILE_HELD]:
   (typeof HOST_DISPATCH_PORTS_WHILE_HELD)[K] extends 'unbound' ? K : never }[keyof typeof HOST_DISPATCH_PORTS_WHILE_HELD];
@@ -223,6 +234,26 @@ export interface HostDeviceLinkPorts {
    * Absent: `cindy-host remote rejoin` reports that this Host cannot rejoin.
    */
   officialDeviceLinkFetch?(path: string, opts: { method: 'POST'; body: Record<string, never>; timeoutMs: number }): Promise<unknown>;
+  /**
+   * The account's device ids (the official Device Link device list) for the SSH access target's membership check, read on
+   * the shared membership schedule; absent or null: removed devices are only dropped once a list can be read.
+   */
+  deviceDirectory?(): Promise<readonly string[] | null>;
+  /**
+   * The machine SSH access manages (ssh-access.ts `nodeSshAccessMachine`). Absent: this Host does not offer SSH access
+   * (requests answer [SSH_ACCESS_UNAVAILABLE]) and never touches ~/.ssh.
+   */
+  sshAccessMachine?: HostSshAccessMachine;
+  /**
+   * Same-account remote plugin-engine hosting (`maker:remote-agent:v1` with `pluginEngines: true`):
+   * lets another computer of this account run its tasks on plugin engines this Host opened for remote use.
+   */
+  remoteAgentPluginEngines?: {
+    getMaker(): Pick<Maker, 'startHostedAgentSession'> | null;
+    isOffered(providerId: string, model?: string): boolean;
+    onAccessChanged?(listener: () => void): () => void;
+    managedSkills?(): Promise<Array<{ command: string; dir: string }>>;
+  };
 }
 
 function readGitSafetyWire() {
@@ -715,8 +746,15 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     return call('/api/sessions/switch-agent', { sessionId, targetAgentKind, model, providerId, effort, fastMode,
       options, thinking });
   });
-  registry.register(MAKER_INVOKE.GET_SESSION_AGENT_SWITCH_INTENT, ([sessionId]) =>
-    call('/api/sessions/agent-switch-intent', { sessionId }));
+  registry.register(MAKER_INVOKE.GET_SESSION_AGENT_SWITCH_INTENT, async ([sessionId]) => {
+    const intent = await call('/api/sessions/agent-switch-intent', { sessionId });
+    if (intent && typeof intent === 'object'
+      && (intent as { targetAgentKind?: unknown }).targetAgentKind === 'acp'
+      && !deviceLinkInvokeControllerSupports(CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1)) {
+      return null;
+    }
+    return intent;
+  });
   registry.register('model-groups:route-note', ([raw]) => {
     refuseWhileHeld();
     if (readDeviceLinkModelSelectionOrigin() !== 'owner') {
@@ -776,6 +814,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const unboundPorts = Object.fromEntries(Object.entries(HOST_DISPATCH_PORTS_WHILE_HELD)
     .filter(([, kind]) => kind === 'unbound').map(([name]) => [name, undefined]));
   const interactions = createInteractionProjection(supportsRemotePluginOauth);
+  /** 「允许我的其他设备 SSH 到这台电脑」 (ssh-access.ts), created once the connection exists below. */
+  let sshAccess: SshAccessTarget | null = null;
+  /** Online peers and their self-reported platform, for SSH access announcements. */
+  const onlinePeers = new Map<string, string | null>();
   const dispatchPorts = explicitPorts<InboundDispatchPorts>({
     ...(unboundPorts as Record<UnboundDispatchPort, undefined>),
     // A machine status read opens a background link even on the ordinary relay.
@@ -827,6 +869,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     projectInteractionRequestForRemote: interactions.projectInteractionRequestForRemote,
     projectInteractionDismissedForRemote,
     RECOVERY_CHECKPOINT_MARKER, remoteWorkingDirRejectionToIpcError,
+    sshAccessTarget: () => (current() ? sshAccess : null),
   });
   assertDispatchPortsClassified(dispatchPorts);
   const dispatch = createInboundDispatch(dispatchPorts);
@@ -1024,13 +1067,109 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   }
   // Turning Agent-Net on or off reconnects the main connection: it is opened on the node or on the relay accordingly.
   let agentNetWasActive = agentNet?.active() ?? false;
+  let remoteAgentHost: RemoteAgentHost | null = null;
+  let offRemoteAgentAccess: (() => void) | null = null;
+  if (deps.remoteAgentPluginEngines) {
+    const pluginHost = deps.remoteAgentPluginEngines;
+    const isControllerAuthorized = (controller: string): boolean => {
+      if (!current() || isProviderSharePeer(controller)) return false;
+      return settings.readDeviceLinkSettings().remoteControlEnabled && access.isControllerAccessAllowed(controller);
+    };
+    remoteAgentHost = createRemoteAgentHost({
+      // Node Host hosts same-account plugin engines; built-in remote agent hosting stays off until M3.
+      isAgentAvailable: () => false,
+      startHosted: async () => {
+        throw new Error('[REMOTE_AGENT_UNSUPPORTED] Built-in remote agent hosting is not available on Node Host');
+      },
+      pluginEngines: {
+        canUse: (controller) => !isProviderSharePeer(controller) && isControllerAuthorized(controller),
+        isOffered: (providerId, controller, model) =>
+          !isProviderSharePeer(controller)
+          && !deps.profileHold?.()
+          && isControllerAuthorized(controller)
+          && pluginHost.isOffered(providerId, model),
+        start: (input) => {
+          refuseWhileHeld();
+          assertCurrent();
+          const maker = pluginHost.getMaker();
+          if (!maker) throw new Error('[REMOTE_AGENT_UNAVAILABLE] Agent runtime is unavailable');
+          return maker.startHostedAgentSession(REMOTE_AGENT_PLUGIN_ENGINE_KIND, hostedStartOptions(input));
+        },
+      },
+      ...(pluginHost.managedSkills ? { managedSkills: pluginHost.managedSkills } : {}),
+      isControllerAuthorized,
+      controllerTrust: (controller) => (isProviderSharePeer(controller) ? 'guest' : 'owner'),
+      captureOwner: () => broadcastTap.captureDataOwnerBroadcastScope(),
+      isOwnerCurrent: (scope) =>
+        current() && broadcastTap.isDataOwnerBroadcastScopeCurrent(scope as ReturnType<typeof broadcastTap.captureDataOwnerBroadcastScope>),
+      runsRoot: path.join(deps.profileDir, 'remote-agent'),
+      log,
+    });
+    const host = remoteAgentHost;
+    dispatch.setRemoteAgentHandler({
+      handle: async (controller, raw) => {
+        assertCurrent();
+        const op = raw && typeof raw === 'object' ? (raw as { op?: unknown }).op : undefined;
+        // Let read-only probes, polls, closes and replies for an already running turn drain while held.
+        if (op !== 'caps' && op !== 'poll' && op !== 'close' && op !== 'reply') refuseWhileHeld();
+        return host.handle(controller, raw);
+      },
+      abortAll: (reason) => { void host.abortAll(reason); },
+      abortControllers: (match) => host.abortControllers(match),
+      revalidateModelAccess: () => host.revalidateModelAccess(),
+      activeControllers: () => host.activeControllers(),
+      limitUsage: () => host.limitUsage(),
+      turnRunningControllers: () => host.turnRunningControllers(),
+    });
+    offRemoteAgentAccess = pluginHost.onAccessChanged?.(() => {
+      void host.revalidateModelAccess();
+    }) ?? null;
+  }
   const unbind = dispatch.wireInboundDispatch(client);
+  const offlineControllers = new Map<string, { connection: PeerLinks; connectionEpoch: number; linkGeneration: number }>();
+  function noteControllerOffline(deviceId: string, change?: DeviceLinkPeerRouteStateChanged) {
+    const connection = client.connectionFor(deviceId);
+    const connectionEpoch = connection.getConnectionEpoch();
+    const linkGeneration = connection.getPeerLinkGeneration(deviceId);
+    if (change && (change.connectionEpoch !== connectionEpoch || change.linkGeneration !== linkGeneration)) return;
+    // An owner boundary forbids recording an outbox gate for the next owner,
+    // but does not defer cleanup of the controller that just went offline.
+    if (current()) offlineControllers.set(deviceId, { connection, connectionEpoch, linkGeneration });
+    onlinePeers.delete(deviceId);
+    setControllerPlatform(deviceId, null);
+    releaseAppsInBackground([deviceId]);
+    dispatch.handleControllerOffline(deviceId, change);
+  }
+  // Presence is incremental. An offline observation only applies to the
+  // connection and peer link that supplied it. The shared dispatcher keeps
+  // the peer's outbox and uses a directed flush when it opens a new link.
+  dispatch.setDispatchPresenceOfflineCheck(deviceId => {
+    const offline = offlineControllers.get(deviceId);
+    if (!offline || !current()) return false;
+    const connection = client.connectionFor(deviceId);
+    if (offline.connection !== connection || offline.connectionEpoch !== connection.getConnectionEpoch()
+      || offline.linkGeneration !== connection.getPeerLinkGeneration(deviceId)) {
+      offlineControllers.delete(deviceId);
+      return false;
+    }
+    return !client.hasOfflineDirectPath(deviceId);
+  });
+  const offPeerRoute = client.onPeerRouteStateChanged(change => {
+    if (change.state === 'offline') noteControllerOffline(change.deviceId, change);
+  });
   const offStatus = client.onStatusChange(status => {
     if (status !== 'online') {
       // Like the Desktop: while Agent-Net is on, controllers carried by another connection (phones and older Desktops on the
       // Device Link relay, cross-account peers on their own) are outside the main connection's fault; 2026-11-17 review: an
       // Agent-Net drop logged every phone out of this Host. Off, every controller as before.
       const keepController = agentNet?.active() ? (id: string) => client.connectionFor(id) !== client : undefined;
+      // SSH announcements still target desktop peers carried by another live connection.
+      for (const id of onlinePeers.keys()) {
+        if (!keepController?.(id)) onlinePeers.delete(id);
+      }
+      for (const id of offlineControllers.keys()) {
+        if (!keepController?.(id)) offlineControllers.delete(id);
+      }
       releaseAppsInBackground(keepController ? [...appCallers].filter(id => !keepController(id)) : undefined);
       dispatch.deactivateAllControllers('relay-disconnected', 'all', keepController);
       clearControllerPlatforms();
@@ -1063,12 +1202,14 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   });
   const offPresence = client.onPresenceChanged(value => {
     if (value.online) {
+      const wasOnline = onlinePeers.has(value.deviceId);
+      onlinePeers.set(value.deviceId, value.platform ?? null);
+      offlineControllers.delete(value.deviceId);
       setControllerPlatform(value.deviceId, value.platform ?? null);
       if (value.deviceName) dispatch.setControllerDisplayName(value.deviceId, value.deviceName);
+      if (!wasOnline && isDesktopPlatform(value.platform) && !isScopedPeer(value.deviceId)) sshAccess?.peerOnline(value.deviceId);
     } else {
-      setControllerPlatform(value.deviceId, null);
-      releaseAppsInBackground([value.deviceId]);
-      dispatch.handleControllerOffline(value.deviceId);
+      noteControllerOffline(value.deviceId);
     }
   });
   const offEvents = deps.subscribe(event => {
@@ -1122,8 +1263,38 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     }
     activityTracker.handleEvent(event);
   });
+  sshAccess = deps.sshAccessMachine ? createHostSshAccessTarget({
+    profileDir: deps.profileDir,
+    machine: deps.sshAccessMachine,
+    readSettings: () => {
+      const { remoteControlEnabled, revokedControllers, sshAccessEnabled } = settings.readDeviceLinkSettings();
+      return { remoteControlEnabled, revokedControllers, ...(sshAccessEnabled === undefined ? {} : { sshAccessEnabled }) };
+    },
+    writeEnabledOverride: async (value) => {
+      await settings.updateDeviceLinkSetting('sshAccessEnabled', () => {
+        assertCurrent();
+        refuseWhileHeld();
+        return value;
+      });
+    },
+    onlineDesktopPeers: () => [...onlinePeers].filter(([deviceId, platform]) => isDesktopPlatform(platform) && !isScopedPeer(deviceId)
+      && deviceId !== client.getSelfDeviceId()).map(([deviceId]) => deviceId),
+    sendAnnounce: (deviceId, payload) => client.sendPush(deviceId, SSH_ACCESS_ANNOUNCE_CHANNEL, payload),
+    revokeDevice: async (deviceId) => { await revoke(deviceId); },
+    deviceName: (deviceId) => dispatch.getControllerDisplayName(deviceId),
+    readDeviceDirectory: async () => (current() && deps.deviceDirectory ? deps.deviceDirectory() : null),
+    canWrite: () => current() && !deps.profileHold?.(),
+  }) : null;
+  /** The per-device revoke shared by `cindy-host remote revoke` and the SSH access device rows. */
+  async function revoke(deviceId: string) {
+    assertCurrent();
+    if (!deviceId || deviceId.length > 256) throw new Error('Invalid controller device ID');
+    await settings.updateDeviceLinkSetting('revokedControllers', ids => [...new Set([...ids, deviceId])]);
+    access.noteControllerAccessDenied(deviceId); dispatch.purgeRevokedController(deviceId);
+  }
   const sync = () => {
     if (!current()) return;
+    sshAccess?.settingsChanged();
     const value = settings.readDeviceLinkSettings();
     access.syncRemoteControlAccessGeneration();
     for (const id of value.revokedControllers) {
@@ -1147,6 +1318,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   // External local edits share the same settings file, just as desktop does.
   const poll = setInterval(sync, 2_000); poll.unref();
   sync();
+  // Rewrites this profile's SSH keys for the signed-in owner and clears the cloud boot gate (a cloud guest's sshd reads
+  // only that file); runs whether or not remote control is on, since off means the file must be empty.
+  void sshAccess?.activate();
   return {
     getSessionActivityMap: () => (current() ? activityTracker.getSessionActivityMap() : new Map()),
     acknowledgeSessionRead: (sessionId: string, intent?: 'passive' | 'explicit') => (
@@ -1240,19 +1414,30 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       }
     },
     async revoke(deviceId: string) {
-      assertCurrent();
-      if (!deviceId || deviceId.length > 256) throw new Error('Invalid controller device ID');
-      await settings.updateDeviceLinkSetting('revokedControllers', ids => [...new Set([...ids, deviceId])]);
-      access.noteControllerAccessDenied(deviceId); dispatch.purgeRevokedController(deviceId);
+      await revoke(deviceId);
       return this.state();
+    },
+    /** `cindy-host remote ssh-access …` / `ssh-key …` (ssh-access.ts runSshAccessCommand). */
+    async sshAccess(action: string, body: { publicKey?: unknown; label?: unknown; fingerprint?: unknown }) {
+      assertCurrent();
+      if (!sshAccess) throw new Error('SSH access is not available on this Host');
+      return runSshAccessCommand(sshAccess, action, body);
+    },
+    /** Sign-out: this profile's SSH keys leave the authorized keys file before the owner runtime goes away. */
+    async sshAccessSignedOut() {
+      await sshAccess?.signedOut();
     },
     async stop() {
       if (closed) return;
-      closed = true; cancelPluginOauth();
-      clearInterval(poll); offSettings(); offEvents(); offPresence(); offIssue(); offCompatibilityIssue?.(); offStatus(); unbind();
+      closed = true; cancelPluginOauth(); sshAccess?.deactivate();
+      offRemoteAgentAccess?.(); offRemoteAgentAccess = null;
+      dispatch.setRemoteAgentHandler(null);
+      clearInterval(poll); offSettings(); offEvents(); offPresence(); offPeerRoute(); offIssue(); offCompatibilityIssue?.(); offStatus(); unbind();
+      offlineControllers.clear(); dispatch.setDispatchPresenceOfflineCheck(null);
       dispatch.setSessionsSubscribedListener(null); dispatch.setHistoryToolNameReader(() => ''); activityTracker.dispose();
       dispatch.dropAllControllers(client, 'shutdown'); client.stop(); agentNet?.close(); registry.clear(); clearControllerPlatforms();
-      await releaseApps();
+      await Promise.allSettled([releaseApps(), remoteAgentHost?.dispose()]);
+      remoteAgentHost = null;
       // Admission is closed before waiting; no handler may write after storage closes.
       await Promise.allSettled([...pending, dispatch.drainInboundExecutions()]);
       botBoundary.setRemoteBotSessionLookup(null);
