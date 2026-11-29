@@ -24484,7 +24484,7 @@
     "turnSwitch": {
       "preflightUnavailable": "Fonte atual indisponível ou sem cota; trocada antes de enviar",
       "imageInput": "A mensagem tem imagens; trocado para uma fonte com visão",
-      "cacheExpired": "Janela de cache expirada; fonte reescolhida pela estratégia da rota"
+      "cacheExpired": "Tarefa retomada após uma longa pausa; fonte reescolhida pela rota"
     }
   },
   "projectSettings": {

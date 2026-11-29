@@ -24127,7 +24127,7 @@
     "turnSwitch": {
       "preflightUnavailable": "当前来源暂不可用或配额已满，发前自动切换",
       "imageInput": "本轮包含图片，自动切换到支持视觉的来源",
-      "cacheExpired": "缓存窗口已过，按路由策略重新挑选来源"
+      "cacheExpired": "任务隔了较久才继续，按路由重新挑选来源"
     }
   },
   "projectSettings": {

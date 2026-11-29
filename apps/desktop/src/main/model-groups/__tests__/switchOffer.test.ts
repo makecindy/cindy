@@ -824,30 +824,66 @@ describe('evaluateModelGroupBeforeSend', () => {
     });
   });
 
-  it('protects warm prompt cache and re-evaluates only after cache expires', async () => {
-    const healthyFacts = [
-      { ...fact('A', used(80)), providerType: 'openai' },
-      { ...fact('A', used(80)), providerType: 'openai' },
-      { ...fact('Claude', used(30)), providerType: 'anthropic' },
-      { ...fact('B', used(10)), providerType: 'openai' },
-    ];
+  // §4.4 久置重选(2026-11-29 用户裁决)：原来源能用就一直留着；只有放了很久且上下文已经很长才重看，且只在明显更好时换。
+  const WINDOW = 200_000;
+  const HEAVY = 150_000;
+  const sized = (f: ModelGroupCandidateFacts): ModelGroupCandidateFacts => ({ ...f, contextWindow: WINDOW });
+
+  it('keeps a continuing task on its source until it is both long idle and context-heavy', async () => {
     const d = turnDeps({
       config: { routes: [route('headroom')] },
-      facts: healthyFacts,
+      facts: [fact('A', used(80)), fact('A', used(80)), fact('Claude', used(30)), fact('B', used(10))].map(sized),
     });
-    // 2 minutes since last turn -> cache still warm -> stay on current source
-    expect(await evaluateModelGroupBeforeSend(d, 's1', {
+    const at = (idleMs: number, contextTokens: number) => evaluateModelGroupBeforeSend(d, 's1', {
       source: 'desktop', agentKind: 'codex', providerId: 'acct-a', model: 'gpt',
-      lastTurnEndedAt: NOW - 2 * 60_000,
-    }, { hasImages: false })).toEqual({ action: 'keep', reason: 'cache-warm' });
-    // 6 minutes since last turn -> cache expired -> re-evaluate and pick higher remaining quota
-    expect(await evaluateModelGroupBeforeSend(d, 's1', {
-      source: 'desktop', agentKind: 'codex', providerId: 'acct-a', model: 'gpt',
-      lastTurnEndedAt: NOW - 6 * 60_000,
-    }, { hasImages: false })).toMatchObject({
+      lastTurnEndedAt: NOW - idleMs, contextTokens,
+    }, { hasImages: false });
+    expect(await at(30 * 60_000, HEAVY)).toEqual({ action: 'keep', reason: 'cache-warm' });
+    expect(await at(5 * HOUR, HEAVY)).toEqual({ action: 'keep', reason: 'cache-warm' });
+    // 放了一天多但上下文不长：不值得换。
+    expect(await at(25 * HOUR, 20_000)).toEqual({ action: 'keep', reason: 'cache-warm' });
+    // 放了一天多、上下文已占窗口大半：余量明显更多的来源接手。
+    expect(await at(25 * HOUR, HEAVY)).toMatchObject({
       action: 'switch',
       cause: 'cache-expired',
       target: { providerId: 'acct-b' },
+    });
+  });
+
+  // 回归：「自动」选法两个来源读不到额度、分数打平时，隔 10 分钟发消息被软轮转挪到另一台电脑的插件引擎。
+  it.each(['expiring', 'rotate', 'weighted', 'drain'] as const)(
+    'never rotates a continuing task away from an equally good source (%s)',
+    async (strategy) => {
+      const local: ModelGroupCandidate = { agentKind: 'cc', providerId: 'relay', model: 'opus' };
+      const sameSeat: ModelGroupCandidate = { agentKind: 'cc', providerId: 'relay-2', model: 'opus' };
+      const remote: ModelGroupCandidate = { agentKind: 'acp', providerId: 'acp-plugin:agy:agy', model: 'gemini', agentDeviceId: 'dev-2' };
+      const d = turnDeps({
+        config: { routes: [{ id: 'r1', name: '主力', strategy, candidates: [local, remote, sameSeat] }] },
+        facts: [fact('Relay', null), fact('Antigravity', null), fact('Relay 2', null)].map(sized),
+        pickedKey: modelGroupCandidateKey(local),
+      });
+      for (const idleMs of [10 * 60_000, 30 * HOUR]) {
+        expect(await evaluateModelGroupBeforeSend(d, 's1', {
+          source: 'desktop', agentKind: 'cc', providerId: 'relay', model: 'opus',
+          sdkSessionId: 'thread', lastTurnEndedAt: NOW - idleMs, contextTokens: HEAVY,
+        }, { hasImages: false })).toMatchObject({ action: 'keep' });
+      }
+    },
+  );
+
+  it('changes engine on a long idle only when the context is already heavy', async () => {
+    const claude = CANDIDATES[2];
+    const d = turnDeps({
+      config: { routes: [{ id: 'r1', name: '主力', strategy: 'order', candidates: [claude, CANDIDATES[0]] }] },
+      facts: [fact('Claude', used(10)), fact('A', used(10))].map(sized),
+    });
+    const at = (idleMs: number, contextTokens: number) => evaluateModelGroupBeforeSend(d, 's1', {
+      source: 'desktop', agentKind: 'codex', providerId: 'acct-a', model: 'gpt',
+      lastTurnEndedAt: NOW - idleMs, contextTokens,
+    }, { hasImages: false });
+    expect(await at(3 * 24 * HOUR, 30_000)).toMatchObject({ action: 'keep' });
+    expect(await at(25 * HOUR, HEAVY)).toMatchObject({
+      action: 'switch', cause: 'cache-expired', crossEngine: true, target: { providerId: 'anthropic' },
     });
   });
 
