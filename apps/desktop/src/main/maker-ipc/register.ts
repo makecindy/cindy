@@ -19113,6 +19113,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return { pluginId, ...(name ? { name } : {}) };
   }
 
+  const ordinaryFallbackEnabled = (binding: ReturnType<typeof readModelGroupSessionBinding>) =>
+    binding ? modelGroupAutoSwitchFor(readModelGroupsConfigForSelected(), binding.selection)
+      : readSessionRuntimeFallbackSettings().enabled;
+  const visibleRouteChange = (sessionId: string, change: ReturnType<typeof getSessionRuntimeControlSnapshot>['lastRouteChange']) => {
+    const clearedAt = inputCoordinator.getClearBoundaryMs(sessionId);
+    return change && (clearedAt === null || Date.parse(change.at) > clearedAt) ? change : null;
+  };
   const sessionControlService = createSessionControlService({
     runSessionAction: params => runSessionExecutionAction(params, {
       coordinator: inputCoordinator, persist: awaitAgentInputQueueSnapshotPersistence,
@@ -19197,16 +19204,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           ...(accountId !== null ? { accountId } : {}),
           managedBy,
         },
-        lastRouteChange: (() => {
-          const change = profiles.control.lastRouteChange ?? persistedRouteChange;
-          const clearedAt = inputCoordinator.getClearBoundaryMs(sessionId);
-          return change && (clearedAt === null || Date.parse(change.at) > clearedAt) ? change : null;
-        })(),
+        lastRouteChange: visibleRouteChange(sessionId, profiles.control.lastRouteChange ?? persistedRouteChange),
         fallbackEnabled: await hasExplicitSessionTaskModel(sessionId) ? false : botFallback.isBot
           ? botFallback.candidate !== null
-          : modelGroupBinding
-            ? modelGroupAutoSwitchFor(readModelGroupsConfigForSelected(), modelGroupBinding.selection)
-            : readSessionRuntimeFallbackSettings().enabled,
+          : ordinaryFallbackEnabled(modelGroupBinding),
       };
     },
     setSessionPermissionMode: ({ sessionId, mode, beforeMutation }) => commitSessionPermissionMode(sessionId, mode, false, beforeMutation),
@@ -19378,7 +19379,22 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       },
       readActivity: readCanonicalSessionActivity,
       live: (id) => maker.getSession(id),
-      generation: (id) => getSessionRuntimeControlSnapshot(id).generation,
+      readControl: async (id) => {
+        const control = getSessionRuntimeControlSnapshot(id);
+        const group = readModelGroupSessionBinding(id);
+        const [locked, change] = await Promise.all([
+          hasExplicitSessionTaskModel(id),
+          control.lastRouteChange ?? readLatestAgentSwitchAttribution(id).catch(() => null),
+        ]);
+        return {
+          runtimeGeneration: control.generation,
+          fallbackEnabled: !locked && ordinaryFallbackEnabled(group),
+          lastRouteChange: visibleRouteChange(id, change),
+          pendingMutation: control.pending ?? userStagedSelectionProjection(agentSwitchPending.get(id), control.generation, null),
+          routeSource: { kind: 'local', providerDeviceId: 'local', providerDeviceName: describeAgentDevice(null),
+            managedBy: group ? 'model-group' : readProviderGroupBinding(id) ? 'provider-group' : null },
+        };
+      },
       ownerGuard: () => {
         const scope = captureDataOwnerBroadcastScope();
         return () => isDataOwnerBroadcastScopeCurrent(scope);

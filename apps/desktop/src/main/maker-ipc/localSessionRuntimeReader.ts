@@ -12,7 +12,8 @@ export function createLocalSessionRuntimeReader(deps: {
   readAcpTask(id: string): Promise<LocalProfileRow | null>;
   readActivity(id: string): Promise<SessionActivitySnapshot>;
   live(id: string): Pick<Session, 'agentKind' | 'model' | 'getTurnControlSnapshot'> | undefined;
-  generation(id: string): number;
+  readControl(id: string): Promise<Pick<SessionRuntimeSnapshot,
+    'runtimeGeneration' | 'fallbackEnabled' | 'lastRouteChange' | 'pendingMutation' | 'routeSource'>>;
   ownerGuard(): () => boolean;
   readOther(params: { targetSessionId: string }): Promise<SessionRuntimeResult>;
 }) {
@@ -25,7 +26,7 @@ export function createLocalSessionRuntimeReader(deps: {
     const missing = { ok: false, errorCode: 'NOT_FOUND', message: `session ${id} not found` } as const;
     if (!current()) return missing;
     if (!row) return deps.readOther(params);
-    const activity = await deps.readActivity(id);
+    const [activity, control] = await Promise.all([deps.readActivity(id), deps.readControl(id)]);
     if (!current()) return missing;
     const live = deps.live(id);
     const turn = live?.getTurnControlSnapshot();
@@ -35,11 +36,10 @@ export function createLocalSessionRuntimeReader(deps: {
       agentDeviceId: null, effort: isPluginEngineEffort(row.effort) ? row.effort : null, fastMode: false,
     };
     return { ok: true, runtime: {
-      ...activity, permissionMode: row.permissionMode,
+      ...activity, ...control, permissionMode: row.permissionMode,
       turnGeneration: turn?.turnGeneration ?? null, gracefulStopState: turn?.gracefulStopState ?? 'none',
-      runtimeGeneration: deps.generation(id), baselineProfile: baseline,
+      baselineProfile: baseline,
       effectiveProfile: live?.agentKind === 'acp' ? { ...baseline, model: live.model } : baseline,
-      routeSource: { kind: 'local', providerDeviceId: 'local', providerDeviceName: null },
     } };
   };
 }
