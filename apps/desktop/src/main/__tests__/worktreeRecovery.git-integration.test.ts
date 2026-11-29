@@ -15,7 +15,7 @@ import { piSubagentRunRoot } from '@cindy/maker-core/pi-subagent-runs';
 import { CINDY_SUBAGENT_RUNNER_SOURCE } from '../../../../../packages/maker-core/src/agents/pi/cindy-subagent-runner-source';
 
 import type { WorktreeMeta } from '../worktree/types';
-import { formatDirectoryIdentity } from '../worktree/resourceSafety';
+import { formatDirectoryIdentity, formatLegacyDirectoryIdentity } from '../worktree/resourceSafety';
 
 const state = vi.hoisted(() => ({ root: '', refs: [] as unknown[], runtimePaths: new Set<string>(), registry: new Map<string, WorktreeMeta>() }));
 const managerMocks = vi.hoisted(() => ({ copy: vi.fn(), create: vi.fn() }));
@@ -738,6 +738,38 @@ process.stdin.on('end', () => process.exit(0));
     await expect(restoreRecordedWorktree(meta.sessionId, meta.path)).rejects.toThrow();
     await expect(fs.stat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
     expect((await readRecycleRecord(meta.path))?.phase).toBe('removed');
+  }, 30_000);
+
+  // Real Git integration: only the stat fingerprint is synthetic so every OS exercises
+  // the old Windows recording. Recovery must preserve the snapshot if identity or content differs.
+  it.each(['same', 'inode', 'birthtime', 'content'] as const)('recovers a present checkout with a rounded legacy identity: %s', async (change) => {
+    const meta = await createFixture(`legacy-identity-${change}`);
+    const record = await newRecycleRecord(meta);
+    record.snapshot = await captureWorktreeContent(meta.path, `refs/cindy/worktree-recovery/${record.id}/legacy`, { includeUntracked: true });
+    const lstat = fs.lstat;
+    const actual = await lstat(meta.path, { bigint: true });
+    const stat = Object.assign(Object.create(Object.getPrototypeOf(actual)), actual, {
+      ino: 19_140_298_416_496_219n,
+    }) as typeof actual;
+    record.directoryIdentity = formatLegacyDirectoryIdentity(stat);
+    record.phase = 'snapshotted';
+    await writeRecycleRecord(record);
+    if (change === 'content') await fs.writeFile(path.join(meta.path, 'draft.txt'), 'replacement bytes');
+    const next = Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, {
+      ino: stat.ino + (change === 'inode' ? 4n : change === 'content' ? 1n : 0n),
+      birthtimeNs: stat.birthtimeNs + (change === 'birthtime' ? 1_000_000n : 0n),
+    });
+    const readIdentity = vi.spyOn(fs, 'lstat').mockImplementation(async (filename, options) =>
+      filename === meta.path && options?.bigint ? next : lstat(filename, options));
+    try {
+      expect(await restoreRecordedWorktree(meta.sessionId, meta.path)).toBe(change === 'same');
+      const current = await readRecycleRecord(meta.path);
+      expect(current?.directoryIdentity).toBe(change === 'same' ? formatDirectoryIdentity(stat) : record.directoryIdentity);
+      expect(current?.phase).toBe(change === 'same' ? 'restored' : 'snapshotted');
+      if (change !== 'same') expect(await git(repo, 'rev-parse', record.snapshot.ref)).toBe(record.snapshot.commit);
+    } finally {
+      readIdentity.mockRestore();
+    }
   }, 30_000);
 
   it('repairs a partial removal whose .git file points at deleted worktree metadata', async () => {

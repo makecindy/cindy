@@ -42,7 +42,7 @@ export interface WorktreeMaintenanceOptions {
 
 /** Paused for the directory's identity, location, or merge conflict, not for the old archive flow: never retried. */
 const unsafeResourceReasons = new Set([
-  'legacy-quarantine-needs-review', 'directory-replaced', 'unmanaged-path', 'redirected-worktree-parent',
+  'legacy-quarantine-needs-review', 'legacy-identity-unprovable', 'directory-replaced', 'unmanaged-path', 'redirected-worktree-parent',
   'unmerged-conflict',
 ]);
 

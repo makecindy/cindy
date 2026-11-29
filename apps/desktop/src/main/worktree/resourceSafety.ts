@@ -31,6 +31,16 @@ export function formatDirectoryIdentity(stat: Pick<BigIntStats, 'dev' | 'ino' | 
   return `bigint:${dev}:${ino}:${birthtimeNs}`;
 }
 
+export function formatLegacyDirectoryIdentity(stat: Pick<BigIntStats, 'dev' | 'ino' | 'birthtimeNs'>): string {
+  return `${Number(stat.dev)}:${Number(stat.ino)}:${birthtimeMilliseconds(stat.birthtimeNs)}`;
+}
+
+export function isUnprovableLegacyDirectoryIdentity(value: string): boolean {
+  const parts = value.split(':');
+  if (parts.length !== 3) return false;
+  return parts.slice(0, 2).some(part => /^\d+$/.test(part) && BigInt(part) > maxSafeId);
+}
+
 function parseDirectoryIdentity(value: string): DirectoryIdentityParts | null {
   const exact = value.startsWith('bigint:');
   const parts = (exact ? value.slice('bigint:'.length) : value).split(':');
@@ -61,10 +71,10 @@ export async function isSameDirectoryIdentity(
   current: string,
   baseRepo: string,
 ): Promise<boolean> {
+  if (recorded === current) return !isUnprovableLegacyDirectoryIdentity(recorded);
   const prev = parseDirectoryIdentity(recorded);
   const next = parseDirectoryIdentity(current);
   if (!prev || !next) return false;
-  if (recorded === current) return true;
   if (prev.dev === next.dev) return false;
   if (prev.ino !== next.ino) return false;
   if (prev.birthtimeNs !== undefined && next.birthtimeNs !== undefined

@@ -440,16 +440,6 @@ describe('durable worktree maintenance', () => {
       await fs.mkdir(replacedPath, { recursive: true });
       const driftedStat = await fs.lstat(driftedPath, { bigint: true });
       const replacedStat = await fs.lstat(replacedPath, { bigint: true });
-      const timings = process.env.XDT_VITEST_FILE_TIMINGS;
-      if (process.platform === 'win32' && process.env.GITHUB_ACTIONS === 'true' && timings) {
-        // The runner suppresses passing test stdout. Preserve only synthetic numbers
-        // in the same artifact it already uploads for this shard.
-        const { ino } = await fs.lstat(replacedPath);
-        const output = path.dirname(timings);
-        await fs.mkdir(output, { recursive: true });
-        await fs.writeFile(path.join(output, 'worktree-directory-identity-evidence.txt'),
-          `exact inode=${replacedStat.ino}\nNumber inode=${ino}\nNumber + 1=${ino + 1}\n`);
-      }
       const driftedRecord: WorktreeRecycleRecord = {
         ...record('drifted'),
         meta: { ...record('drifted').meta, baseRepo: repoDir, path: driftedPath },
@@ -489,22 +479,28 @@ describe('durable worktree maintenance', () => {
     }
   });
 
-  // Unit: the recovery admission check must distinguish adjacent NTFS IDs
-  // that Node's legacy Number stats collapse, while accepting safe journal entries.
-  it('keeps ambiguous legacy directory identities out of recovery', async () => {
-    const ino = 2n ** 53n;
-    const birthtimeNs = 1_700_000_000_000_000_000n;
-    const legacy = `1:${Number(ino)}:1700000000000`;
-    const exact = formatDirectoryIdentity({ dev: 1n, ino, birthtimeNs });
-    const replacement = formatDirectoryIdentity({ dev: 1n, ino: ino + 1n, birthtimeNs });
-    expect(Number(ino)).toBe(Number(ino + 1n));
-    expect(await isSameDirectoryIdentity(legacy, legacy, '.')).toBe(false);
-    expect(await isSameDirectoryIdentity(legacy, exact, '.')).toBe(false);
-    expect(await isSameDirectoryIdentity(exact, replacement, '.')).toBe(false);
-    expect(await isSameDirectoryIdentity(exact, exact, '.')).toBe(true);
-    const safeLegacy = '1:42:1700000000000.125';
-    const safeCurrent = formatDirectoryIdentity({ dev: 1n, ino: 42n, birthtimeNs: birthtimeNs + 125_000n });
-    expect(await isSameDirectoryIdentity(safeLegacy, safeCurrent, '.')).toBe(true);
+  // Unit: automatic recycling must distinguish adjacent NTFS IDs even though
+  // old Number stats collapsed them. Equal identities from filesystems with no birthtime still work.
+  it('rejects rounded legacy identities for recycling and keeps exact equality without birthtime', async () => {
+    const repoDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-directory-identity-'));
+    try {
+      const ino = 2n ** 53n;
+      const birthtimeNs = 1_700_000_000_000_000_000n;
+      const legacy = `1:${Number(ino)}:1700000000000`;
+      const exact = formatDirectoryIdentity({ dev: 1n, ino, birthtimeNs });
+      const replacement = formatDirectoryIdentity({ dev: 1n, ino: ino + 1n, birthtimeNs });
+      expect(Number(ino)).toBe(Number(ino + 1n));
+      expect(await isSameDirectoryIdentity(legacy, legacy, repoDir)).toBe(false);
+      expect(await isSameDirectoryIdentity(legacy, exact, repoDir)).toBe(false);
+      expect(await isSameDirectoryIdentity(exact, replacement, repoDir)).toBe(false);
+      expect(await isSameDirectoryIdentity(exact, exact, repoDir)).toBe(true);
+      const safeLegacy = '1:42:1700000000000.125';
+      const safeCurrent = formatDirectoryIdentity({ dev: 1n, ino: 42n, birthtimeNs: birthtimeNs + 125_000n });
+      expect(await isSameDirectoryIdentity(safeLegacy, safeCurrent, repoDir)).toBe(true);
+      expect(await isSameDirectoryIdentity('1:42:0', '1:42:0', repoDir)).toBe(true);
+    } finally {
+      await fs.rm(repoDir, { recursive: true, force: true });
+    }
   });
   it('sweeps a clean record discardedSnapshot ref even when record.snapshot remains present for restore', async () => {
     const cleanRef = 'refs/cindy/worktree-recovery/clean/1';

@@ -20,7 +20,7 @@ import { physicalWorktreeKey, withWorktreeResourceLock } from './resourceLock';
 import { isManagedWorktreePath } from './safety';
 import {
   assertManagedResourcePath, assertWorktreeGitIdentity, formatDirectoryIdentity,
-  gitMetadataUsable, isSameDirectoryIdentity,
+  gitMetadataUsable, isSameDirectoryIdentity, isUnprovableLegacyDirectoryIdentity,
 } from './resourceSafety';
 import { isManagedWorktreeBranchForName } from '../../shared/managedWorktreeBranches';
 import * as store from './worktreeStore';
@@ -337,7 +337,8 @@ async function recycleManagedWorktreeInSlot(meta: WorktreeMeta, options: Managed
       }
       if (!(await canRemove())) return defer('referenced-or-runtime-unavailable');
       if (record.directoryIdentity && !(await isSameDirectoryIdentity(record.directoryIdentity, identity, meta.baseRepo))) {
-        return defer('directory-replaced');
+        return defer(isUnprovableLegacyDirectoryIdentity(record.directoryIdentity)
+          ? 'legacy-identity-unprovable' : 'directory-replaced');
       }
       if (!isManagedWorktreePath(meta.path, meta.baseRepo, store.getAllPaths())) return defer('unmanaged-path');
       const realParent = await physicalWorktreeKey(path.dirname(meta.path));
