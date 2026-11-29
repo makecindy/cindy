@@ -19,8 +19,9 @@ import { createHostWorktreeLifecycle } from '../src/agent/worktree-lifecycle.ts'
 import { createInputQueue } from '../src/agent/input-queue.mjs';
 import { createHostTouchUserSend } from '../src/agent/touch-user-send.ts';
 import { createHostUsageRecording } from '../src/agent/usage-recording.ts';
+import { createHostToolService } from '../src/agent/host-tools.ts';
+import { createHostConfirmations } from '../src/host-confirmations.ts';
 import { Maker } from '@cindy/maker-core';
-import { createSchedulerMcpServer } from '@cindy/mcps';
 import { createHostMessageStore } from '../src/message-store.ts';
 import { createEventHub } from '../src/events.mjs';
 import { OwnerSessionStorage } from '../../desktop/src/main/localDb/sessionStorageAdapter.ts';
@@ -35,7 +36,7 @@ import {
   saveAgentInputQueueSnapshot,
 } from '../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
 import { setCurrentDbClient, clearCurrentDbClient, getCurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.ts';
-import { beginAppSessionBoundary, commitVolatileAppSession, getActiveAppSession, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.ts';
+import { beginAppSessionBoundary, commitVolatileAppSession, getActiveAppSession, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.ts';
 import { createCompanionProjectIo } from '../../desktop/src/main/companion-cloud/projectHostCore.ts';
 import { applyProjectAutomations } from '../../desktop/src/main/companion-cloud/project.ts';
 import { teammateWorkspaceDir } from '../../desktop/src/main/maker-ipc/botProjectMemory.ts';
@@ -650,7 +651,15 @@ setInterval(() => {}, 1000);
   assert.equal(costRun.costMoney?.currency, 'USD');
   assert.equal(costRun.costAttribution, 'exact', 'the shared history reader reconciles the direct segment');
 
-  const mcp = createSchedulerMcpServer(hostScheduler.mcp).hostTools;
+  const confirmations = createHostConfirmations({ current: () => true });
+  const tools = createHostToolService({
+    profileDir: profile, ownerId, current: () => true, owner: getActiveDataOwnerPushStamp,
+    getSession: id => maker.getSession(id), getGhost: () => null, confirmations,
+    profileHold: () => hold, scheduler: hostScheduler.mcp, t: key => key,
+    taskActions: { input: () => ({ key: 'fixture-input', ownerInput: true, boundary: 'input' }) },
+  });
+  const mcp = tools.providers.find(provider => provider.name === 'cindy_scheduler')
+    .toHostTools({ agentKind: 'claude-code', workingDir: profile, sessionId: run.sessionId });
   try {
     // A local Agent on the cloud device also uses the target's notification default.
     const { notify: _notify, ...mcpInput } = input;
@@ -667,7 +676,42 @@ setInterval(() => {}, 1000);
     const offered = catalog.data.claude_code.find(entry => entry.id === 'chosen-model');
     assert.equal(offered.defaultProviderId, 'chosen-source');
     assert.equal((await readModels({ agentDeviceId: 'other-device' })).code, 'REMOTE_UNSUPPORTED');
-  } finally { await mcp.close(); }
+    // The actual Host Agent tool must stabilize locally saved hooks before the
+    // ordinary timer can run them. Verify the result with a real subprocess.
+    const mcpEngine = hostScheduler.mcp.getScheduler();
+    const readClock = mcpEngine.clock.now;
+    assert.equal(mcp.list().some(tool => tool.name === 'schedule_set_pre_run_hook'), false);
+    for (const code of [2, 0]) {
+      const filename = `hook-exit-${code}.mjs`;
+      const marker = `hook-runs-${code}`;
+      await fs.writeFile(path.join(profile, filename),
+        `import { appendFileSync } from 'node:fs'; appendFileSync('${marker}', 'ran\\n'); process.exit(${code});`);
+      const response = JSON.parse((await mcp.call('schedule_create', {
+        ...mcpInput, name: `Local Agent hook ${code}`, prompt: `Host hook ${code}`,
+        manual: false, recurring: false, intervalMs: 3600_000,
+        preRunHook: { command: `node ./${filename}` },
+      })).content[0].text);
+      assert.equal(response.ok, true, JSON.stringify(response));
+      const plan = await invoke('get', response.data.id);
+      assert.ok(plan.preRunHook.command.includes(path.join(profile, filename)));
+      const sentBeforeHook = sent.length;
+      mcpEngine.clock.now = () => plan.nextFireAt;
+      try {
+        await mcpEngine.tick();
+      } finally {
+        mcpEngine.clock.now = readClock;
+      }
+      const hookRuns = await invoke('list-runs', plan.id, 5);
+      assert.deepEqual(hookRuns.map(entry => entry.status), [code === 2 ? 'skipped' : 'success']);
+      assert.equal(await fs.readFile(path.join(profile, marker), 'utf8'), 'ran\n');
+      assert.equal(sent.length - sentBeforeHook, code === 2 ? 0 : 1);
+      await invoke('delete', plan.id);
+    }
+  } finally {
+    await mcp.close();
+    tools.close();
+    confirmations.close();
+  }
 
   await hostScheduler.stop();
   await assert.rejects(invoke('list'), { code: 'PRECONDITION_FAILED' });
@@ -684,13 +728,14 @@ setInterval(() => {}, 1000);
   const { clientId: knownClientId } = opened.db.prepare(
     "SELECT client_id AS clientId FROM messages WHERE session_id = ? AND role = 'user'",
   ).get(run.sessionId);
+  const sentBeforeContinue = sent.length;
   assert.ok(knownClientId);
   await assert.rejects(queue.enqueue(run.sessionId, {
     clientId: knownClientId, text: CONTINUE_AFTER_APP_EXIT_PROMPT,
   }, undefined, {}), { code: 'PRECONDITION_FAILED', message: /Interrupted scheduled continuation was not queued/ });
   assert.equal((await invoke('list-runs', timer.id, 10))[0]?.status, 'interrupted',
     'a duplicate Continue leaves the interrupted run available for an explicit retry');
-  assert.equal(sent.length, 1, 'a duplicate Continue must not dispatch a new instruction');
+  assert.equal(sent.length, sentBeforeContinue, 'a duplicate Continue must not dispatch a new instruction');
   await queue.enqueue(run.sessionId, { clientId: 'host-continue-once', text: CONTINUE_AFTER_APP_EXIT_PROMPT }, undefined, {});
   let continued;
   for (let remaining = 100; remaining > 0; remaining--) {

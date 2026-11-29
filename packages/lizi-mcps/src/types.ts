@@ -319,7 +319,7 @@ export interface SchedulerMcpDeps {
    * 前置检查脚本(preRunHook)统一安装服务(host 注入,desktop 实现为
    * scheduler-host/hook-script-generator.installHookScript):落盘路径规范、
    * 命令拼装、落盘后自测全部由 host 代码保证,agent 不允许绕开它手写脚本文件。
-   * 缺省 = host 未接 → schedule_set_pre_run_hook 工具不注册
+   * 只提供路径稳定化时可保存已有检查命令，不注册 schedule_set_pre_run_hook
    * (同 MemoryMcpDeps.searchSessions 模式)。
    */
   hookScript?: SchedulerHookScriptService;
@@ -379,7 +379,7 @@ export interface SchedulerHookScriptService {
    * 缺少原 cwd 或文件不存在时必须报错，避免改绑后以 fail-open 静默绕过 hook。
    */
   stabilizeCommand?(input: { command: string; workingDir?: string }): Promise<string>;
-  install(input: {
+  install?(input: {
     /** agent 写好的脚本内容(Node ESM);与 description 至少给一个,都给时 script 优先。 */
     script?: string;
     /** 自然语言需求,由 host 侧 utility model 生成脚本(与 UI「AI 生成」同通道)。 */

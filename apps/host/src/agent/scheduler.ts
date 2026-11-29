@@ -399,6 +399,13 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     return { ok: true, agentDeviceId: null, ...deviceAvailableModelCatalog(views, ports.agents(), agent) };
   };
 
+  const hookScript = {
+    resolveSessionWorkDir: async (sessionId: string) => (await getSessionRowSnapshot(sessionId))?.workingDir ?? undefined,
+    stabilizeCommand: async ({ command, workingDir }: { command: string; workingDir?: string }) => {
+      await assertPreRunHookCommandSyntax(command);
+      return stabilizeHookCommand(command, workingDir);
+    },
+  };
   const sharedOperations = createScheduleOperations({
     async withScheduler(operation) {
       const assertOwner = captureScheduledOwnerGuard();
@@ -428,13 +435,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     },
     isRemoteInvoke: () => true,
     captureRequestGuard: captureScheduledOwnerGuard,
-    hookPathDeps: {
-      resolveSessionWorkDir: async sessionId => (await getSessionRowSnapshot(sessionId))?.workingDir ?? undefined,
-      stabilizeCommand: async input => {
-        await assertPreRunHookCommandSyntax(input.command);
-        return stabilizeHookCommand(input.command, input.workingDir);
-      },
-    },
+    hookPathDeps: hookScript,
     broadcast: ports.publish,
     warn: message => ports.logger.warn?.(message),
   });
@@ -475,8 +476,8 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         resume: (id: string) => importingCompanionAutomation.run(true, () => scheduler.resume(id)),
       };
     },
-    mcp: { getScheduler, listModels, supportsScheduleDesktopNotification } satisfies
-      Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification'>,
+    mcp: { getScheduler, listModels, supportsScheduleDesktopNotification, hookScript } satisfies
+      Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification' | 'hookScript'>,
     resumeInterruptedScheduleRun(sessionId: string, enqueuePrompt: Parameters<typeof host.resumeInterruptedScheduleRun>[1]) {
       if (stopping || !host.getSchedulerIfInitialized()) return null;
       assertActive();

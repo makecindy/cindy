@@ -44,7 +44,7 @@ interface Options {
   getGhost(id: string): InstalledGhost | null;
   getSession(id: string): Session | undefined;
   confirmations: ReturnType<typeof createHostConfirmations>;
-  scheduler?: Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification'>;
+  scheduler?: Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification' | 'hookScript'>;
   terminal?: HostTerminalService;
   files?: () => GhostFsSlot;
   storage?: () => HostStorageService;
