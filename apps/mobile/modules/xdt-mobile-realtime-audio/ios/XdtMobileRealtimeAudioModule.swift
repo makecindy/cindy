@@ -4,6 +4,24 @@ import ExpoModulesCore
 private let onAudioChunk = "onAudioChunk"
 private let onAudioError = "onAudioError"
 
+#if compiler(>=6.2)
+private let bluetoothHfpOption: AVAudioSession.CategoryOptions = .allowBluetoothHFP
+#else
+private let bluetoothHfpOption: AVAudioSession.CategoryOptions = .allowBluetooth
+#endif
+
+// Use .default (not .measurement) so iOS keeps its speech high-pass filter and
+// input dynamics/gain processing enabled; .measurement disables them, leaving
+// recordings ~20-25 dB quieter and dominated by sub-100 Hz handling rumble, and
+// .duckOthers is only documented valid with .default.
+private let captureSessionCategory: AVAudioSession.Category = .playAndRecord
+private let captureSessionMode: AVAudioSession.Mode = .default
+private let captureSessionOptions: AVAudioSession.CategoryOptions = [
+  .duckOthers,
+  .defaultToSpeaker,
+  bluetoothHfpOption,
+]
+
 public class XdtMobileRealtimeAudioModule: Module {
   private let capture = XdtAudioCapture()
   private var drainTimer: DispatchSourceTimer?
@@ -18,7 +36,7 @@ public class XdtMobileRealtimeAudioModule: Module {
   private var interruptionObserver: NSObjectProtocol?
   private var routeChangeObserver: NSObjectProtocol?
   // Deferred AVAudioSession deactivation (keep-alive). Activating the session in
-  // .measurement record mode costs ~100-150ms of mic warm-up; consecutive
+  // .playAndRecord/.default mode costs ~100-150ms of mic warm-up; consecutive
   // dictations are common, so after a stop we keep the session active for a short
   // window instead of deactivating immediately. The next start()/prewarm() then
   // skips most of the warm-up. The window is short on purpose: while the session
@@ -188,9 +206,14 @@ public class XdtMobileRealtimeAudioModule: Module {
       if let previousHaptics { try? session.setAllowHapticsAndSystemSoundsDuringRecording(previousHaptics) }
     }
     // iOS may add mixWithOthers implicitly when duckOthers is requested.
-    guard session.category == .playAndRecord, session.mode == .measurement,
-          session.categoryOptions.subtracting(.mixWithOthers) == [.duckOthers, .defaultToSpeaker] else { return }
+    guard sessionMatchesCaptureConfiguration(session) else { return }
     try? session.setActive(false, options: .notifyOthersOnDeactivation)
+  }
+
+  private func sessionMatchesCaptureConfiguration(_ session: AVAudioSession) -> Bool {
+    return session.category == captureSessionCategory
+      && session.mode == captureSessionMode
+      && session.categoryOptions.subtracting(.mixWithOthers) == captureSessionOptions
   }
 
   // Must run on sessionStateQueue.
@@ -251,10 +274,9 @@ public class XdtMobileRealtimeAudioModule: Module {
   private func activateAudioSessionLocked(_ session: AVAudioSession) throws {
     // Reuse only our live, unchanged session. Interruptions and route loss clear
     // ownership; another playback feature's configuration never counts as warm.
-    let matches = session.category == .playAndRecord && session.mode == .measurement
-      && session.categoryOptions.subtracting(.mixWithOthers) == [.duckOthers, .defaultToSpeaker]
+    let matches = sessionMatchesCaptureConfiguration(session)
     if !ownsAudioSession || !matches {
-      try session.setCategory(.playAndRecord, mode: .measurement, options: [.duckOthers, .defaultToSpeaker])
+      try session.setCategory(captureSessionCategory, mode: captureSessionMode, options: captureSessionOptions)
       // A preference, not a promise: report the actual period after activation.
       try? session.setPreferredIOBufferDuration(0.010)
       // A playback takeover can be followed by another recording before the

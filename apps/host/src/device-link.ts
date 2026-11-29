@@ -86,6 +86,12 @@ import type { HostRemoteWorkerRequest } from './agent/orca-remote-worker.js';
 import { assertBackgroundLinkAccepted, linkOpenCapabilities } from '../../desktop/src/main/device-link/backgroundLink.js';
 import type { CreateWorktreeReq } from '../../desktop/src/main/worktree/types.js';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
+import { createTelegramRemoteControl, type TelegramRemoteSource } from '../../desktop/src/main/device-link/telegramRemoteControl.js';
+import { createTeammatesCollection } from '../../desktop/src/main/localDb/ipc/botRemoteManagementCore.js';
+import { createBotRemoteSettingsHost } from '../../desktop/src/main/localDb/ipc/botRemoteSettingsHost.js';
+import { createBotImDiscoveryOps } from '../../desktop/src/main/localDb/ipc/botRemoteSettingsOps.js';
+import { BOT_SETTINGS_ACTION_ID } from '../../desktop/src/shared/botRemoteSettings.js';
+import type { BotImAdoptablePersonalBotsPayload } from '../../desktop/src/shared/botImConnection.js';
 import { readHostDeviceInfo, readHostDeviceName as deviceName } from './platform/machine-status.js';
 
 /**
@@ -152,8 +158,8 @@ export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   releaseSharedTaskWatchesOnWorkdirChange: 'read',
   admitSharedTaskFsWatchTopics: 'read',
   transcribeRemoteVoiceInput: 'unbound',
-  readTelegramRemoteStatus: 'unbound',
-  setTelegramRemoteOnline: 'unbound',
+  readTelegramRemoteStatus: 'read',
+  setTelegramRemoteOnline: 'refused-at-entry',
   adviseAndRecordVoiceInputDictionaryLearning: 'unbound',
   buildMobileDictionarySnapshot: 'unbound',
   mutateMobileDictionary: 'unbound',
@@ -194,6 +200,10 @@ export interface HostDeviceLinkPorts {
   getWsUrl(): string;
   getToken(): Promise<string | null>;
   canRegister(): boolean;
+  telegram?: {
+    source(): TelegramRemoteSource | null;
+    listAdoptable(): Promise<BotImAdoptablePersonalBotsPayload>;
+  };
   refreshToken?(): Promise<void>;
   invoke(path: string, body?: any, context?: { caller: string }): Promise<ServiceResult>;
   schedules?: ReturnType<typeof createScheduleOperations>;
@@ -296,7 +306,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const access = createRemoteControlAccess(settings);
   const registry = createInvokeRegistry();
   const resources = new RemoteResourceRegistry();
-  if (deps.companionEntry) resources.register(deps.companionEntry);
   const pending = new Set<Promise<unknown>>();
   const appCallers = new Set<string>();
   function releaseApps(ids: Iterable<string> = appCallers) {
@@ -315,6 +324,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const owner = activeOwnerScopeKey();
   const current = () => !closed && activeOwnerScopeKey() === owner && !isAppSessionBoundaryPending();
   const assertCurrent = () => { if (!current()) throw new Error('[NOT_FOUND] Host account changed'); };
+  const controllerAllowed = (peer: string) => current() && deps.canRegister() && !isScopedPeer(peer)
+    && settings.readDeviceLinkSettings().remoteControlEnabled && access.isControllerAccessAllowed(peer);
   const call = async (path: string, body?: any) => {
     assertCurrent();
     const source = getDeviceLinkInvokeContext();
@@ -332,6 +343,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     const source = getDeviceLinkInvokeContext();
     if (!source || source.channel !== channel || source.sharedTask || isScopedPeer(source.controllerDeviceId))
       throwIpcError('PERMISSION_DENIED', 'An authorized same-account device link is required');
+    if (deps.telegram && !controllerAllowed(source.controllerDeviceId))
+      throwIpcError('PERMISSION_DENIED', 'Remote control is unavailable');
     return { controllerDeviceId: source.controllerDeviceId };
   };
   const resourceResult = async <T>(run: () => Promise<T>): Promise<T> => {
@@ -602,6 +615,33 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
     }
   }
+  const telegram = createTelegramRemoteControl(() => current() ? deps.telegram?.source() ?? null : null);
+  if (deps.telegram) {
+    const im = deps.telegram;
+    const management = createBotRemoteSettingsHost({
+      owner: () => owner,
+      isOwnerCurrent: expected => expected === owner && current(),
+      controllerAllowed,
+      // Host-wide IM discovery does not require a buddy and never adopts one.
+      botVisible: async () => false,
+      ops: createBotImDiscoveryOps(() => im.listAdoptable()),
+    });
+    const collection = createTeammatesCollection({ settings: true });
+    resources.register({
+      collection,
+      list: (context, request) => deps.companionEntry?.list(context, request)
+        ?? Promise.resolve({ collectionId: collection.id, revision: '', items: [] }),
+      ...(deps.companionEntry?.get ? { get: (context, request) => deps.companionEntry!.get!(context, request) } : {}),
+      invoke: async (context, request) => {
+        if (request.actionId !== BOT_SETTINGS_ACTION_ID)
+          throw new RemoteResourceRegistryError('UNSUPPORTED_CAPABILITY', 'Unknown buddy action');
+        return management.invoke(context, request);
+      },
+    });
+  } else if (deps.companionEntry) {
+    resources.register(deps.companionEntry);
+  }
+
   function captureControllerAccess(peer: string, write: boolean) {
     const generation = access.remoteControlAccessGeneration();
     const deviceGeneration = access.deviceAccessGeneration(peer);
@@ -1012,6 +1052,18 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     },
     noteControllerAccessAllowed: access.noteControllerAccessAllowed,
     noteControllerAccessDenied: access.noteControllerAccessDenied,
+    readTelegramRemoteStatus: telegram.readTelegramRemoteStatus,
+    setTelegramRemoteOnline: async (request, controllerDeviceId) => {
+      refuseWhileHeld();
+      assertCurrent();
+      const work = telegram.setTelegramRemoteOnline(request, () => {
+        refuseWhileHeld();
+        assertPeerAccess(controllerDeviceId);
+      });
+      pending.add(work);
+      try { return await work; }
+      finally { pending.delete(work); }
+    },
     syncRemoteControlAccessGeneration: access.syncRemoteControlAccessGeneration,
     dispatchLocalInvoke: invoke,
     // Registration above is synchronous, before either link starts. A retiring owner
