@@ -221,6 +221,7 @@ function ActiveSessionTaskMenu({
   };
   const archived = session.status === 'archived';
   const empty = isEmptyDraftSession(session);
+  const pinned = session.pinnedAt != null;
   const ownerActionsBlocked = writeBlocked || guest;
   const canSnooze = snoozeAction && !archived && !ownerActionsBlocked;
   useEffect(() => {
@@ -261,9 +262,8 @@ function ActiveSessionTaskMenu({
           {statusNotice}
           {!guest && (
             <>
-              {!archived &&
-                !empty &&
-                item(session.pinnedAt != null ? 'unpin' : 'pin', onPin, ownerActionsBlocked)}
+              {!empty && (!archived || pinned) &&
+                item(pinned ? 'unpin' : 'pin', onPin, ownerActionsBlocked)}
               {canSnooze && (
                 <SessionSnoozeSubmenu
                   session={session}
