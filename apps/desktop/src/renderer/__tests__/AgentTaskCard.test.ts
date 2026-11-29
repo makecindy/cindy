@@ -420,6 +420,7 @@ describe('AgentTaskCard', () => {
     });
     expect(stopAgentTaskForMock).toHaveBeenCalledWith('remote-session', 'bash-remote');
     expect(reportStopFailureMock).toHaveBeenCalledWith(failure, expect.any(Function), true);
+    expect(btn!.disabled).toBe(false);
   });
 
   it.each(['cc', 'codex'] as const)(
