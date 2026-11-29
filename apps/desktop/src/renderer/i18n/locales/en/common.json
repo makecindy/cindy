@@ -2485,7 +2485,8 @@
         "loading": "Reading system settings…",
         "loadFailed": "Could not read startup settings. Reopen this settings page to retry.",
         "saveFailed": "Could not save startup settings. Retry or check your system startup items.",
-        "notApplied": "The system did not apply this setting. Check your system startup items and retry."
+        "notApplied": "The system did not apply this setting. Check your system startup items and retry.",
+        "installation": "Start at Login is available when Cindy is installed from the .deb package or into your user directory."
       },
       "title": "App Behavior",
       "closeBehavior": {
@@ -10212,6 +10213,7 @@
       },
       "reason": {
         "in-use": "Still in use",
+        "pi-subagent-reference": "Kept because a Pi Subagent record still references this worktree",
         "changed": "Contents changed",
         "kept": "Kept by request",
         "integrity": "Backup verification failed",
@@ -10832,6 +10834,9 @@
       },
       "partial": "Some computers couldn't be read just now, so totals may be low. Check each device's status in the device list."
     },
+    "referenceValue": "Reference value",
+    "partialEstimate": "Some usage has no estimate",
+    "estimateUnavailable": "No estimate",
     "cacheHitTooltip": "Cache read / (input + cache read + cache write) — the same formula as the message card.",
     "summary": {
       "title": "Overview"
@@ -21159,7 +21164,9 @@
       "piStartupCloudFile": "A cloud-only instruction file may be delaying Pi startup: {{path}}. Download this file in Finder, wait until it is available locally, then retry. The timeout may have another cause.",
       "remoteEngineMissing": "The remote computer has no available engine. Install an engine on that computer, restart Cindy, and try again.",
       "remoteCapabilityUnavailable": "The current server or computer does not support this action yet.",
+      "scheduleRemoteAgentLocationUnsupported": "This device cannot run a scheduled task’s Agent on another device yet.",
       "scheduleDesktopNotificationUnsupported": "This device does not support desktop notifications yet",
+      "scheduleBoundModelSelectionUnsupported": "This device cannot override the model, provider, or reasoning settings of a scheduled task linked to an existing task yet.",
       "hostProfileInUseByDesktop": "This data is in use by the Cindy desktop app running on its own. Quit it, then send again.",
       "hostProfileInUseByDesktopAtStart": "This data is in use by the Cindy desktop app running on its own, so the Cindy background service did not start. Quit that app, restart the Cindy background service, then reopen this Cindy window.",
       "hostProfileInUseByDesktopRetry": "This data is in use by the Cindy desktop app running on its own, so this can’t be changed right now. Quit that app, then try again.",
@@ -24052,7 +24059,7 @@
     "title": "Smart routing",
     "description": "Combine sources you already have under Model providers into one choice. Pick it under Smart routing in the model picker and Cindy decides which source to use.",
     "routes": "Routes",
-    "routesDescription": "Combine several sources into one choice. A source can be a whole provider (pick a model as usual and the route decides which one runs it) or one specific model. Providers of the same brand are combined automatically.",
+    "routesDescription": "Combine several sources into one choice. A custom route puts several specific models together and picks one to use. A combined provider merges several accounts or computers of the same provider into one: pick a model as usual and the route decides which one runs it. Providers of the same brand are combined automatically.",
     "sourceCount_one": "{{count}} source",
     "sourceCount_other": "{{count}} sources",
     "strategy": {
@@ -24149,14 +24156,15 @@
       "name": "Name",
       "nameHint": "Shown in the model picker.",
       "routeType": "Route type",
-      "routeTypeModel": "Model route",
-      "routeTypeProvider": "Provider route",
+      "routeTypeModel": "Custom route",
+      "routeTypeProvider": "Combined provider",
       "switchTypeConfirmTitle": "Switch route type?",
       "switchTypeConfirmDescription": "Sources already added will be removed. The name, pick rule, and exceptions stay.",
       "switchTypeConfirmTargetWarning": "Time exceptions in other routes that point to this route will also be removed.",
       "switchTypeConfirmAction": "Switch type",
       "pick": "Which one to use",
       "moreStrategies": "More options",
+      "retiredStrategies": "No longer offered",
       "effort": "Reasoning effort",
       "effortUnset": "Not set",
       "effortHint": "If the chosen model does not support this level, it runs at its own default.",
@@ -24167,13 +24175,11 @@
       "sourcesEmpty": "Different models can sit together · The task shows which one was used · Add a connected model below",
       "sourcesEmptyMerged": "No sources yet. Add a connected provider below.",
       "sourcesFull": "A route can hold up to {{count}} sources.",
-      "addSource": "Add model route",
+      "addSource": "Add a model",
       "chooseModel": "Choose a model",
       "editSource": "Edit source",
       "duplicateSource": "This combination of source, model, and harness is already in the route.",
       "notConnected": "Not connected",
-      "moveUp": "Move up",
-      "moveDown": "Move down",
       "remove": "Remove from this route",
       "useSource": "Let this route use {{name}}",
       "try": {
@@ -24220,10 +24226,22 @@
     },
     "overview": {
       "mapTitle": "How new tasks pick a model",
-      "mapDescription": "Left to right: the route a new task takes and the source it lands on. Click a route to change it.",
+      "mapDescription": "Left to right: the route a new task takes, the source it lands on and, when that source spans several computers or accounts, the computer and account it gets. Click a route to change it.",
       "columnSources": "Sources",
+      "columnComputers": "Computers",
+      "columnAccounts": "Accounts",
       "columnEmpty": "None yet",
       "openRoute": "Open route “{{name}}”",
+      "openProvider": "Open {{name}} in Model providers",
+      "balance": {
+        "average": "{{percent}}% left on average",
+        "left": "Quota left",
+        "payg": "Pay as you go",
+        "paygNote": "Pay as you go, no subscription quota",
+        "unreadable": "Quota cannot be read",
+        "off": "Not in use",
+        "memberNote": "{{name}}: {{note}}"
+      },
       "recentTitle": "Recent choices",
       "recentEmpty": "No task has used a route yet.",
       "keptOriginal": "Nothing in it was available, so the task kept the model you had chosen.",
@@ -24239,11 +24257,10 @@
       "accounts_other": "{{count}} accounts",
       "computers_one": "{{count}} computer",
       "computers_other": "{{count}} computers",
-      "pickFor": "Strategy for {{name}}",
       "hiddenTag": "Hidden",
       "show": "Show in the model picker",
-      "assignedBy": "New tasks are assigned by “{{strategy}}”",
-      "adjust": "Adjust in Smart routing"
+      "routedAccounts": "Each of these accounts is its own source in the Smart routing route “{{route}}”: which one is used and in what order is set there.",
+      "viewInRouting": "View in Smart routing"
     },
     "sources": {
       "models_one": "{{count}} model",
@@ -24252,15 +24269,23 @@
       "chooseProvider": "Choose a provider",
       "removeAria": "Remove {{name}} from this route",
       "note": "Automatic routes follow your connected providers. Members cannot be added or removed, but you can reorder them, set weights, turn one off, change the strategy or hide the route.",
-      "providers_one": "{{count}} provider",
-      "providers_other": "{{count}} providers",
-      "addWhole": "Add provider route",
-      "addWholeHint": "All of its models join this route. In the model picker the route works like one provider: pick a model as usual and the route decides which member runs it.",
-      "addModelHint": "Add one model from one provider. Choosing this route picks one of these sources by its strategy."
+      "addWhole": "Add a provider",
+      "addWholeHint": "Combine several providers, accounts or computers into one. Pick a model as usual and the route decides which one runs it.",
+      "addModelHint": "Put several specific models together; the route picks one of them to use.",
+      "shownModels": "Models shown",
+      "shownModelsNote": "These switches only decide whether a model is listed in the model picker. By default each follows the members: if any member shows the model, it is shown here. Changes made here apply to this route only and leave the members' own settings as they are; tasks already using a model that is not shown keep running.",
+      "showModel": "Show {{name}} under this route",
+      "memberHidden": "Not shown in its provider",
+      "stoppedModels": "Disabled models",
+      "stoppedModelsNote": "These models are disabled in the members' provider pages, so this route cannot use them. To bring one back, enable it in that provider's page.",
+      "stoppedTag": "Disabled",
+      "sameModelsNamed": "Only its {{models}}",
+      "sameModelsCount_one": "Only {{count}} matching model",
+      "sameModelsCount_other": "Only {{count}} matching models"
     },
     "kinds": {
-      "byModel": "By model",
-      "byProvider": "By provider"
+      "byModel": "Custom routes",
+      "byProvider": "Combined providers"
     },
     "buddies": {
       "title": "Buddy models",

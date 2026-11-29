@@ -34,6 +34,7 @@ import { mapMembershipToAuthUser, type User as AccountUser } from '../../desktop
 import { resolveSessionDevice, canRegisterHostDevice } from './auth/device-identity.mjs';
 import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.js';
 import { createHostDeviceLink } from './device-link.js';
+import type { DeviceView } from '@cindy/device-link';
 import { createHostCompanionEntry } from './agent/companion-entry.js';
 import { nodeSshAccessMachine } from './ssh-access.js';
 import { AGENT_NET_UDP_PORT_ENV, parseAgentNetUdpPort } from '../../desktop/src/main/device-link/agentNetStunDiscovery.js';
@@ -179,6 +180,7 @@ import { executeConversationSearch } from '../../desktop/src/main/localDb/ipc/se
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from '../../desktop/src/main/device-link/broadcast-tap.js';
 import { createInputQueue } from './agent/input-queue.mjs';
 import { createHostScheduler } from './agent/scheduler.js';
+import { createHostSchedulerScriptBroker } from './agent/scheduler-script-broker.js';
 import { createHostSessionActivity } from './agent/session-activity.ts';
 import { readClaudeIdleMinutesFrom } from '../../desktop/src/main/maker-host/claudeIdleReleaseSettingsCore.js';
 import { createHostAgentHandoffPending } from './agent/handoff-pending.ts';
@@ -228,7 +230,7 @@ import { projectHistoryView } from '@cindy/maker-shared/message-window';
 import { createHostAutoTitle } from './agent/auto-title.ts';
 import { createHostModelGroups } from './agent/model-groups.ts';
 import { installTaskTitleWriter } from '../../desktop/src/main/maker-ipc/createdTaskTitles.js';
-import { createHostTelegramRuntime } from './telegram-runtime.js';
+import { initializeHostTelegramRuntime, type createHostTelegramRuntime } from './telegram-runtime.js';
 import { runTelegramCommand } from './telegram-cli.mjs';
 import { imAttachmentsRoot, removeImSessionAttachmentDirs } from '../../desktop/src/main/im/shared/inboundFileStaging.js';
 
@@ -251,7 +253,7 @@ function parsePermissionMode(value: unknown): PermissionMode | undefined {
 
 const command = process.argv[2];
 const remoteUsage = 'remote [status|enable|disable|revoke <device-id>|agent-net-on|agent-net-off|rejoin|ssh-access [status|on|off|default]|ssh-key add <public-key-file> [label]|ssh-key remove <SHA256:fingerprint>]';
-const usage = `cindy-host [serve|login [--region=cn|global] [--org=<domain-or-id>] [--method=<id>]|open|status [--json]|migration-preflight <profile-directory>|${remoteUsage}|telegram [list|connect <telegram-user-id>|online|offline|remove]|stop]`;
+const usage = `cindy-host [serve|login [--region=cn|global] [--org=<domain-or-id>] [--method=<id>]|open|status [--json]|migration-preflight <profile-directory>|${remoteUsage}|telegram [list|connect <telegram-user-id>|online|offline|remove|official]|stop]`;
 
 /**
  * `cindy-host remote …` arguments → the control request. `ssh-key add` reads the public key file here (bounded, one line
@@ -375,7 +377,7 @@ if (command === '--help' || command === '-h') {
 } else if (command === 'telegram') {
   try {
     const result = await runTelegramCommand(resolveHostDataDir(), process.argv.slice(3));
-    console.log(JSON.stringify(result, null, 2));
+    if (result !== null) console.log(JSON.stringify(result, null, 2));
     if (result?.saveErrorStatus || result?.saveTimedOut || result?.status?.kind === 'error') process.exitCode = 1;
   } catch (error) {
     console.error(`Telegram: ${error instanceof Error ? error.message : 'Command failed'}`);
@@ -1008,6 +1010,14 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     readClaudeApiKey: () => currentGateway()?.credential ?? null,
     admitPluginEngine: input => admitDispatchedPluginEngineTarget(input, listPluginEngineViews()),
     selfDeviceId: () => currentDeviceId,
+    remoteInvoke: async (peer, channel, args, assertRequestCurrent) => {
+      if (!deviceLink) throw new Error('[DEVICE_LINK_NOT_CONNECTED] Worker execution computer is unavailable');
+      return deviceLink.invokeRemoteWorker(peer, channel, args, assertRequestCurrent);
+    },
+    listDevices: async () => {
+      if (!deviceLink) throw new Error('[DEVICE_LINK_NOT_CONNECTED] Device directory is unavailable');
+      return deviceLink.listAccountDevices();
+    },
     hasConfirmationChannel: id => deviceLink?.hasOrcaConfirmationChannel(id) === true,
     t: i18n.t, publish: event => eventHub.publish(event),
   });
@@ -1034,6 +1044,9 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       type: 'orca_worker_changed', sessionId: leadSessionId, leadSessionId,
     }),
   });
+  ownerOrca.bindRemoteWorkerBridge((ctx, tool, args, reportClientId, onReportRejected) =>
+    orcaMcp.bridge.invokeTool(ctx, tool, args, { manageWorkerStatus: false,
+      ...(reportClientId ? { reportClientId } : {}), onReportRejected }));
   const confirmations = createHostConfirmations({ current: toolOwnerCurrent });
   hostConfirmations = confirmations;
   hostTools = profileServices.tools({ profileDir: dataDir, ownerId,
@@ -1344,32 +1357,48 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   void hostModelGroups.refresh();
   const telegramOwner = getCurrentDbClientSnapshot();
   const telegramGraph = agentGraph;
+  const telegramStorage = sessionStorage;
   if (telegramOwner && telegramGraph) {
     const stamp = activeOwnerScopeKey();
-    try {
-      telegram = await createHostTelegramRuntime({
-        profileDir: dataDir, ownerId, credentials, owner: telegramOwner,
-        ownerRoot: ownerScopedPath(dataDir, ownerId), maker: telegramGraph.maker, input: inputQueue,
-        selection: runtimeSelection, autoReview: telegramGraph.autoReview, interactions,
-        isCurrent: () => getCurrentDbClientSnapshot() === telegramOwner && agentGraph === telegramGraph
-          && activeOwnerScopeKey() === stamp && !isAppSessionBoundaryPending() && !authClosed,
-        assertWritable() {
-          const held = inputQueue.profileHoldReason();
-          if (held) throw holdError(held);
-        },
-        listProviders: async withSideEffects => withSideEffects
-          ? (await listProviders({ gateway: currentGateway(), ownerId })).providers
-          : providerConfig?.publicViews(Boolean(currentGateway())) ?? [],
-        listPluginEngineViews: () => pluginEngines?.list() ?? [],
-        readGatewayKey: () => currentGateway()?.credential ?? null,
-        pendingHandoff, createMessage: insertSessionMessage,
-        sessionCreated: sessionDraftPorts.emitSessionCreated,
-        publish: event => eventHub.publish(event),
-      });
-    } catch {
-      telegram = null;
-      hostLog.warn('Telegram runtime initialization failed');
-    }
+    const telegramCurrent = () => getCurrentDbClientSnapshot() === telegramOwner && agentGraph === telegramGraph
+      && activeOwnerScopeKey() === stamp && !isAppSessionBoundaryPending() && !authClosed;
+    const officialIdentity = currentDeviceId;
+    const officialCurrent = () => telegramCurrent() && remoteIdentityReady && currentDeviceId === officialIdentity;
+    telegram = await initializeHostTelegramRuntime({
+      profileDir: dataDir, ownerId, credentials, owner: telegramOwner,
+      ownerRoot: ownerScopedPath(dataDir, ownerId), maker: telegramGraph.maker, input: inputQueue,
+      selection: runtimeSelection, autoReview: telegramGraph.autoReview, interactions,
+      isCurrent: telegramCurrent,
+      assertWritable() {
+        const held = inputQueue.profileHoldReason();
+        if (held) throw holdError(held);
+      },
+      listProviders: async withSideEffects => withSideEffects
+        ? (await listProviders({ gateway: currentGateway(), ownerId })).providers
+        : providerConfig?.publicViews(Boolean(currentGateway())) ?? [],
+      listPluginEngineViews: () => pluginEngines?.list() ?? [],
+      readGatewayKey: () => currentGateway()?.credential ?? null,
+      pendingHandoff, createMessage: insertSessionMessage,
+      sessionCreated: sessionDraftPorts.emitSessionCreated,
+      publish: event => eventHub.publish(event),
+      ...(telegramStorage && officialIdentity && { official: {
+        isCurrent: officialCurrent,
+        getTelegramUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').telegramHookWsUrl ?? '',
+        getAuthToken: async () => officialCurrent() ? currentSessionToken : null,
+        refreshAuthToken: async () => officialCurrent() && await refreshAuthSession({ serverRejectedToken: true }) && officialCurrent(),
+        deviceInfo: () => ({ deviceId: officialIdentity, deviceName: readHostDeviceName() }),
+        createDraft: draft => telegramStorage.create(draft),
+        touchUserSendInDb: touchUserSend,
+        restoreArchivedSession: taskRestore.restoreArchivedSessionForSend,
+        readHiddenProjects: () => currentProfileSettings().sidebar.hiddenProjectKeys,
+        worktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(dataDir),
+        subscribeProjectsChanged: notify => eventHub.subscribe((event: Record<string, unknown>) => {
+          if (event.type === 'project_aliases_changed' ||
+              (event.type === 'settings_changed' && event.domain === 'sidebar') ||
+              (event.type === 'plugin_push' && event.channel === 'local-db:recent-workdirs:changed')) notify();
+        }),
+      } }),
+    }, hostLog);
   }
   runtime.state = 'ready';
   runtime.unavailable = null;
@@ -1652,6 +1681,15 @@ const inputQueue = createInputQueue({
 });
 const hostScheduler = createHostScheduler({
   profileHold: inputQueue.profileHoldReason,
+  restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend,
+  scriptBroker: createHostSchedulerScriptBroker({
+    plugins: () => plugins,
+    restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend,
+    listProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
+  }),
+  modelGroupStart: hostModelGroups.sessionStart,
+  applyPiModelSelectionUnderLock: (...args) => runtimeSelection.imSessionControl.applyPiImModelSelectionUnderLock(...args),
+  readAutoReviewHistory: id => inputQueue.readAutoReviewHistory(id),
   quietArchive: {
     lastUserActionAt: id => inputQueue.schedulerQueue().getLastUserActionAt(id),
     isBusy: id => inputQueue.schedulerQueue().isSessionBusy(id),
@@ -2616,12 +2654,17 @@ const server = createHostServer({ ...serverDeps, service, platformClient: () => 
 
 /** The account's device ids in the official Device Link device list; null when they cannot be read now. */
 async function readDeviceLinkDeviceIds(realm: 'cn' | 'global' = account.realm === 'cn' ? 'cn' : 'global'): Promise<string[] | null> {
-  const baseUrl = readAuthEndpoints(realm).deviceLinkApiBaseUrl;
-  if (!baseUrl || !account.authenticated) return null;
-  const listed = await serverApi<{ devices?: Array<{ deviceId?: unknown }> }>('/api/device-link/devices', {
-    baseUrl, timeoutMs: 10_000, cache: 'no-store', redactErrorDetails: true });
+  const listed = await readDeviceLinkDeviceViews(realm);
   return Array.isArray(listed?.devices)
     ? listed.devices.map(device => device?.deviceId).filter((id): id is string => typeof id === 'string') : null;
+}
+
+async function readDeviceLinkDeviceViews(realm: 'cn' | 'global'):
+  Promise<{ devices?: DeviceView[]; partial?: boolean } | null> {
+  const baseUrl = readAuthEndpoints(realm).deviceLinkApiBaseUrl;
+  if (!baseUrl || !account.authenticated) return null;
+  return serverApi<{ devices?: DeviceView[]; partial?: boolean }>('/api/device-link/devices', {
+    baseUrl, timeoutMs: 10_000, cache: 'no-store', redactErrorDetails: true });
 }
 
 /**
@@ -2712,7 +2755,8 @@ async function setSessionExtraDirs(sessionId: string, requestedDirs: string[]): 
 
 function startDeviceLink(): void {
   if (deviceLink) return;
-  const endpoint = readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').deviceLinkApiBaseUrl;
+  const realm = (account.realm ?? resolveHostRegion()) as 'cn' | 'global';
+  const endpoint = readAuthEndpoints(realm).deviceLinkApiBaseUrl;
   if (!endpoint) throw new Error('The endpoint manifest does not contain a Device Link relay');
   const worktree = hostWorktreeLifecycle ?? (hostWorktreeLifecycle = createHostWorktreeLifecycle(profileDir));
   if (!hostWorktreeProvisioning) {
@@ -2842,6 +2886,7 @@ function startDeviceLink(): void {
     sessionHandoff,
     telegram: {
       source: () => telegram?.source() ?? null,
+      officialStatus: () => telegram?.officialStatus(),
       listAdoptable: () => telegram?.listAdoptable() ?? Promise.resolve({ bots: [] }),
     },
     getOrca: () => orca,
@@ -2866,6 +2911,7 @@ function startDeviceLink(): void {
     agentNet: hostAgentNetPorts(),
     // SSH access (ssh-access.ts): the same device list as Agent-Net's membership, read on the same schedule.
     deviceDirectory: () => readDeviceLinkDeviceIds(),
+    listAccountDeviceViews: () => readDeviceLinkDeviceViews(realm),
     sshAccessMachine: nodeSshAccessMachine(),
     // 「重新加入」 (`cindy-host remote rejoin`): the same official Device Link service and account token as the device list.
     officialDeviceLinkFetch: (route, opts) => serverApi(route, { ...opts, baseUrl: endpoint, cache: 'no-store', redactErrorDetails: true }),
@@ -3012,6 +3058,8 @@ server.listen(PORT, '127.0.0.1', () => {
     }
     await ensureRuntime(owner);
     startDeviceLink();
+    void orca?.startRemoteWorkers().catch(error =>
+      console.warn('[host] Orca remote Worker restore deferred:', error instanceof Error ? error.message : String(error)));
     if (account.authenticated) { scheduleAuthRefresh(); return; }
     const state = await readAdoptedSessionState({
       userDataDir: resolveHostDataDir(),

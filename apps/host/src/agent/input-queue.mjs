@@ -768,7 +768,12 @@ export function createInputQueue(deps) {
           // wake microtask can dispatch and finish it.
           if (schedulerContinuation && !coordinator.hasQueuedItemWhere(id, pending =>
             pending.clientId === item.clientId && pending.origin?.kind === 'scheduler'
-              && pending.origin.runId === schedulerContinuation.origin.runId)) continuationNotQueued();
+              && pending.origin.runId === schedulerContinuation.origin.runId)) {
+            // enqueue can accept an already-known ID without retaining an item.
+            // The continuation is rejected, so its callback has no dispatch.
+            acceptedCallbacks.discard(item.clientId);
+            continuationNotQueued();
+          }
           return api.projection(id);
         };
         const enqueue = async (state, routeSignal) => {
@@ -1055,6 +1060,7 @@ export function createInputQueue(deps) {
       clearSession: id => stop(id, { keepQueue: false }),
       /** The running turn's accepted input, as the desktop's Auto-review context reads it. */
       acceptedInputProvenance: id => coordinator.getAcceptedInputProvenance(id),
+      readAutoReviewHistory: id => executor.readAutoReviewHistory(id),
       activeInputClientIds: id => coordinator.getActiveInputClientIds(id),
       async remoteWorkerDelivery(id, deliveryClientIds) {
         const row = await getRemoteOrcaSession(id);
