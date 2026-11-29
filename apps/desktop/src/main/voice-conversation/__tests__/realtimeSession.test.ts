@@ -168,13 +168,62 @@ describe.each<RealtimeProtocol>(['openai-realtime', 'qwen-audio-realtime', 'glm-
       expect(f.events.at(-1)).toEqual({ type: 'error', text: '' });
     });
 
-    it('fails an active call when its required original transcript cannot be produced', async () => {
+    it('keeps an active call running without a user bubble when input transcription fails, while still rejecting unverified handoff', async () => {
       const f = await fixture(protocol);
-      f.send({ type: 'input_audio_buffer.speech_started', item_id: 'input' });
-      f.send({ type: 'conversation.item.input_audio_transcription.failed', item_id: 'input' });
-      await f.flush();
-      expect(f.events.at(-1)).toEqual({ type: 'error', text: '' });
+      f.send({ type: 'input_audio_buffer.speech_started', item_id: 'input-1' });
+      f.send({ type: 'input_audio_buffer.speech_stopped', item_id: 'input-1' });
+      f.send({ type: 'input_audio_buffer.committed', item_id: 'input-1' });
+      f.send({ type: 'response.created', response: { id: 'resp-1' } });
+      f.send({
+        type: 'response.function_call_arguments.done',
+        response_id: 'resp-1',
+        item_id: 'tool-1',
+        ...(protocol === 'glm-realtime' ? { output_index: 0 } : { call_id: 'call-1' }),
+        name: 'handoff_task',
+        arguments: JSON.stringify({ supplement: 'cannot replace user utterance' }),
+      });
+      f.send({ type: 'response.done', response: { id: 'resp-1', status: 'completed' } });
+      f.send({ type: 'conversation.item.input_audio_transcription.failed', item_id: 'input-1' });
+      await vi.waitFor(() => {
+        expect(f.received.filter((e) => e.item?.type === 'function_call_output')).toHaveLength(1);
+      });
+      expect(JSON.parse(f.received.find((e) => e.item?.type === 'function_call_output').item.output)).toEqual({
+        status: 'not_accepted',
+      });
       expect(f.handoff).not.toHaveBeenCalled();
+      expect(f.events.some((e) => e.type === 'error')).toBe(false);
+      expect(f.events).toContainEqual({
+        type: 'realtime-utterance',
+        itemId: 'input-1',
+        text: '',
+        question: false,
+      });
+      expect(f.turns.some(([, role]) => role === 'user')).toBe(false);
+      // The model's audio reply for a failed-transcription turn is NOT interrupted or dropped,
+      // and a later turn with transcription succeeds normally in the same call.
+      f.send({ type: 'input_audio_buffer.speech_started', item_id: 'input-2' });
+      f.send({ type: 'input_audio_buffer.speech_stopped', item_id: 'input-2' });
+      f.send({ type: 'input_audio_buffer.committed', item_id: 'input-2' });
+      f.send({ type: 'conversation.item.input_audio_transcription.failed', item_id: 'input-2' });
+      f.send({ type: 'response.created', response: { id: 'resp-2' } });
+      f.send({
+        type: protocol === 'openai-realtime' ? 'response.output_audio.delta' : 'response.audio.delta',
+        response_id: 'resp-2',
+        item_id: 'answer-2',
+        content_index: 0,
+        delta: Buffer.alloc(480).toString('base64'),
+      });
+      f.send({
+        type: protocol === 'openai-realtime' ? 'response.output_audio_transcript.done' : 'response.audio_transcript.done',
+        response_id: 'resp-2',
+        item_id: 'answer-2',
+        transcript: 'Still heard you',
+      });
+      f.send({ type: 'response.done', response: { id: 'resp-2', status: 'completed' } });
+      await f.flush();
+      expect(f.events.some((e) => e.type === 'error')).toBe(false);
+      expect(await f.session.read('answer-2')).toEqual({ pcm: new ArrayBuffer(480), done: true });
+      expect(f.record.turns).toMatchObject([{ id: 'answer-2', role: 'assistant', text: 'Still heard you', complete: true }]);
     });
 
     it('waits for the matching late transcript and deduplicates function calls', async () => {
