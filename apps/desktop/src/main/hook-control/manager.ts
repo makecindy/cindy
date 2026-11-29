@@ -331,6 +331,8 @@ export interface HookControlManager {
     teamId?: string | null,
   ): Promise<HookPrefsView>;
   setProviderEnabled(provider: HookProvider, enabled: boolean): void;
+  /** A live, negotiated binding snapshot has superseded the presentation cache. */
+  providerBindingIsCurrent(provider: NeutralHookProvider): boolean;
   providerBindStart(provider: NeutralHookProvider, scopeId?: string): boolean;
   providerBindCancel(provider: NeutralHookProvider): boolean;
   providerBindRevoke(provider: NeutralHookProvider, bindingId?: string): boolean;
@@ -3721,6 +3723,11 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         else if (initiateProviderBind(lane)) lane.autoBindIntent = false;
       }
       notifyStatus(toView());
+    },
+    providerBindingIsCurrent(provider) {
+      const lane = laneByProvider.get(provider);
+      return accountActive && !disposed && lane?.status === 'connected' &&
+        lane.config.isEnabled() && laneCapabilityReady(lane) && !lane.awaitingStateSnapshot;
     },
     providerBindStart(provider, scopeId) {
       const lane = laneByProvider.get(provider);
