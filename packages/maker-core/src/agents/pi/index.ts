@@ -4501,6 +4501,7 @@ export class PiAgent extends BaseAgent {
         model: mutableModel,
         userIntent: currentAutoReviewIntent,
         precedingBlockedActions: autoReviewActionContext.precedingBlockedActions,
+        ...(subagentCall ? { subagentCall: true as const } : {}),
         ...((agentContext) => agentContext ? { agentContext } : {})(autoReviewAgentText.snapshot(undefined, !subagentCall)),
         ...(currentAutoReviewAuthority ? { authorizationContext: currentAutoReviewAuthority } : {}),
         action,
@@ -5694,7 +5695,8 @@ export class PiAgent extends BaseAgent {
     let durableSpawnEnv: NodeJS.ProcessEnv = {};
     // Both model controls and the UI use the same durable resume path. Track it
     // before yielding so close/account-boundary teardown can await its lease.
-    const resumeSubagent = async (taskId: string, message: string, childId?: string): Promise<string> => {
+    const resumeSubagent = async (taskId: string, message: string, childId?: string,
+      assertWriteAuthority?: () => void): Promise<string> => {
       if (closed || accountBoundaryTeardown) throw new Error('PI session is closed');
       if (!localSubagentSupported) throw new Error('PI Subagent is available only in local PI sessions.');
       const operation = (async () => {
@@ -5726,6 +5728,7 @@ export class PiAgent extends BaseAgent {
           },
           runnerFallbackFile: subagentRunnerPath,
           runtimeSnapshot: { modelsJson, bridgeSource, runnerSource, cacheRulesJson, settingsJson },
+          assertWriteAuthority,
         }, childId);
         if (!runId) throw new Error('No terminal PI Subagent run is available to resume.');
         await requestPiSubagentRefresh();
@@ -8627,10 +8630,11 @@ export class PiAgent extends BaseAgent {
         await requestPiSubagentRefresh();
       },
 
-      async resumeBackgroundTask(taskId: string, message: string, childId?: string): Promise<void> {
+      async resumeBackgroundTask(taskId: string, message: string, childId?: string,
+        assertWriteAuthority?: () => void): Promise<void> {
         if (closed) throw new Error('PI session is closed');
         if (!localSubagentSupported) throw new Error('PI Subagent is available only in local PI sessions.');
-        await resumeSubagent(taskId, message, childId);
+        await resumeSubagent(taskId, message, childId, assertWriteAuthority);
       },
 
       listBackgroundTasks() {

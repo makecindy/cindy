@@ -138,7 +138,7 @@ function serializeUntrustedPayload(value: unknown): string {
 
 /**
  * Isolated Auto-review prompt. The payload is deliberately tiny and contains no
- * transcript, repository contents, tool results, Memory, Skills, or callable tools.
+ * transcript, repository contents, raw tool results, Memory, Skills, or callable tools.
  */
 export function buildAutoPermissionReviewPrompt(request: AutoReviewRequest): string {
   assertReviewableActionSize(request.action);
@@ -192,6 +192,10 @@ export function buildAutoPermissionReviewPrompt(request: AutoReviewRequest): str
       .map((root) => compactText(root, MAX_WORKSPACE_ROOT_CHARS)),
     ...(readOnlyAttachmentFiles.length > 0 ? { readOnlyAttachmentFiles } : {}),
     platform: request.platform,
+    ...(request.verifiedOrcaWorkerRoute ? { verifiedOrcaWorkerRoute: {
+      executionDeviceConfirmed: request.verifiedOrcaWorkerRoute.executionDeviceConfirmed,
+      modelSourceConfirmed: request.verifiedOrcaWorkerRoute.modelSourceConfirmed,
+    } } : {}),
   };
   // Authorization is assessed against the actual action, not a fixed list of tool names.
   // Keep action data separate from the Host-supplied user intent: tool arguments cannot

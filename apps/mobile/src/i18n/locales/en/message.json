@@ -21,6 +21,34 @@
       "completed": "Result received"
     }
   },
+  "piSubagentControl": {
+    "open": "Control Subagent",
+    "title": "Subagent",
+    "loading": "Loading Subagents…",
+    "unavailable": "Subagent history is unavailable",
+    "loadFailed": "Could not load Subagents",
+    "refreshFailed": "Could not load Subagents",
+    "overview": "Overview",
+    "message": "Send instruction",
+    "status": {
+      "running": "Running",
+      "completed": "Completed",
+      "failed": "Failed",
+      "stopped": "Stopped",
+      "queued": "Queued"
+    },
+    "resumeHint": "Continue this Subagent…",
+    "followUpHint": "Queue a follow-up — the returned result stays intact…",
+    "resume": "Resume Subagent",
+    "followUp": "Queue follow-up",
+    "steer": "Steer after current tools",
+    "stop": "Stop this task",
+    "upgrade": "The remote device's app version is too old to support this command in remote sessions. Update {{appName}} on that device.",
+    "controlFailed": "The instruction could not be delivered. Check that the Subagent is still available and try again.",
+    "childEndedControlHint": "This child has ended. Choose Overview or a running child to send another instruction.",
+    "remoteStopUnsupported": "The {{appName}} version on the remote computer is too old to stop background tasks from here. Update it and try again",
+    "remoteStopUnreachable": "The remote computer isn't responding right now, so the background task wasn't stopped. Try again later"
+  },
   "renderer": {
     "sourceLocalApp": "Sent by local app “{{name}}”",
     "sourceLocalAppId": "App ID: {{id}}",
@@ -467,7 +495,42 @@
     "downloadVideo": "Download video",
     "openVideoSource": "Open original video",
     "calculationUnavailable": "Unable to calculate this value.",
-    "incomplete": "Some content could not be displayed."
+    "incomplete": "Some content could not be displayed.",
+    "run": "Run",
+    "calling": "Working…",
+    "callDone": "Submitted",
+    "callUnavailable": "This button's action is unavailable. Ask the assistant to check it.",
+    "callFailed": "Didn't go through. Your entries are kept; try again.",
+    "callNeedsDesktopUpdate": "Update Cindy on the computer running this task to use this button.",
+    "resultTooLarge": "Done, but the result is too large to show here.",
+    "addRow": "Add row",
+    "removeRow": "Remove row",
+    "step": {
+      "done": "done",
+      "current": "in progress",
+      "pending": "not started",
+      "failed": "failed"
+    },
+    "expand": "Open full view",
+    "close": "Close",
+    "showMore": "Show all",
+    "showLess": "Show less",
+    "annotate": {
+      "select": "Select",
+      "pan": "Move view",
+      "point": "Point",
+      "box": "Box",
+      "brush": "Brush",
+      "arrow": "Arrow",
+      "undo": "Undo",
+      "redo": "Redo",
+      "remove": "Delete mark",
+      "zoomIn": "Zoom in",
+      "zoomOut": "Zoom out",
+      "fit": "Fit to view",
+      "imageUnavailable": "This image isn't available."
+    },
+    "open": "Open link"
   },
   "usageCost": {
     "title": "Cost details",

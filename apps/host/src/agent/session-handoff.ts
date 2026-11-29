@@ -7,14 +7,17 @@ import { getDbClient, getCurrentDbClientSnapshot } from '../../../desktop/src/ma
 import { botProfiles, botSessionLinks, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { isBotVisibleRemotely } from '../../../desktop/src/main/localDb/ipc/botRemoteVisibility.js';
 import { openSession } from '../../../desktop/src/main/localDb/sessionOpening.js';
+import { deleteUnsentSessionRow } from '../../../desktop/src/main/localDb/provisionalSessions.js';
 import { listProjects, resolveSessionProject } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
 import { getSelectedNewMakerRoute } from '../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { validateHandoffWorkingDir } from '../../../desktop/src/main/maker-ipc/handoffWorkingDir.js';
-import { prepareHandoffWorktree } from '../../../desktop/src/main/maker-ipc/handoffWorktree.js';
+import { prepareHandoffWorktree, resolveHandoffBaseRepo } from '../../../desktop/src/main/maker-ipc/handoffWorktree.js';
+import type { HandoffProvisioningService } from '../../../desktop/src/main/worktree/handoffProvisioning.js';
 import { createRemoteSessionOpener } from '../../../desktop/src/main/maker-ipc/remoteSessionCreation.js';
 import type { SessionHandoffSendParams, SessionHandoffSendResult } from '../../../desktop/src/main/maker-ipc/sessionHandoffCore.js';
+import type { createHostSessionControl } from './session-control.js';
 import { resolveSessionExecutionSelection } from '../../../desktop/src/main/maker-ipc/sessionExecutionSelection.js';
-import { buildLocalProviderRoutingContext, deviceAvailableModels } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
+import { buildLocalProviderRoutingContext, deviceAvailableModelCatalog } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
 import { pluginEngineDescriptors } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { withSessionPermissionChange } from '../../../desktop/src/main/maker-ipc/sessionPermissionChange.js';
@@ -33,12 +36,14 @@ import type { HostWorktreeLifecycle } from './worktree-lifecycle.js';
 export function createHostSessionHandoff(ports: {
   input: ReturnType<typeof createInputQueue>;
   worktree: HostWorktreeLifecycle;
+  provisioning?: HandoffProvisioningService;
   readProviders(): Promise<ProviderView[]>;
   agents(): readonly AgentKind[];
   hasCindyAiApiKey(): boolean;
   isSelfDeviceId(id: string): boolean;
   assertProviderExecutionSupported(id: string, providerId?: string | null): void;
   broadcastCreated(id: string): void;
+  sessionControl?: ReturnType<typeof createHostSessionControl>;
 }) {
   function captureOwner(write = false) {
     const owner = getCurrentDbClientSnapshot();
@@ -88,6 +93,7 @@ export function createHostSessionHandoff(ports: {
       if (!isIpcError(error) && !(error instanceof Error && error.message.startsWith('[UNSUPPORTED_CAPABILITY]'))) throw error;
       return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: (error as Error).message };
     }
+    ports.provisioning?.enforceLockIfBlocked(id);
     return { ok: true, agentKind, wakeKind: 'queued', targetTitle: row.title,
       targetLastUserSendAt: row.userSendAt == null ? null : new Date(row.userSendAt).toISOString() };
   }
@@ -177,6 +183,31 @@ export function createHostSessionHandoff(ports: {
     discardWorktree: (id, path, assertOwner) => ports.worktree.discardPrecreatedWorktree(id, path, {
       canRemove: async () => { assertOwner(); return true; },
     }),
+    ...(ports.provisioning ? {
+      preflightWorktree: async (directory: string) => {
+        const res = await resolveHandoffBaseRepo(
+          { getForSession, listAll, detectCwd: ports.worktree.detect },
+          undefined,
+          directory,
+        );
+        return res.baseRepo !== null
+          ? { ok: true as const, baseRepo: res.baseRepo }
+          : { ok: false as const, errorCode: 'WORKTREE_UNAVAILABLE', message: res.message };
+      },
+      beginAsyncWorktree: async ({ sessionId, baseRepo, workingDir }: { sessionId: string; baseRepo: string; workingDir: string }) => {
+        const outcome = await ports.provisioning!.beginProvisioning({
+          sessionId,
+          baseRepo,
+          workingDir,
+        });
+        if (outcome.state === 'ready') return { state: 'ready' as const, path: outcome.meta.path, baseRef: outcome.meta.sourceBranch, staleBaseReason: outcome.staleBaseReason };
+        if (outcome.state === 'failed') return { state: 'failed' as const, message: outcome.message };
+        return { state: 'provisioning' as const };
+      },
+      rollbackUnsentSession: async (id: string) => {
+        await deleteUnsentSessionRow(id);
+      },
+    } : {}),
     openSessionCommit: async (row, assertCurrent) => {
       const db = getDbClient();
       assertCurrent();
@@ -186,6 +217,8 @@ export function createHostSessionHandoff(ports: {
   });
   return {
     send, create, listProjects,
+    ...(ports.sessionControl ? { sessionControl: ports.sessionControl } : {}),
+    ...(ports.provisioning ? { supportsAsyncWorktreeCreate: true as const } : {}),
     async readModels(request: OrcaRemoteWorkerModelsRequest) {
       const assertOwner = captureOwner();
       assertOwner();
@@ -197,12 +230,9 @@ export function createHostSessionHandoff(ports: {
       if (request.agent === 'acp') {
         return { agentDeviceId: null, pluginEngines: pluginEngineDescriptors() };
       }
-      const agents = request.agent ? [request.agent] : available;
       const pluginEngines = !request.agent ? pluginEngineDescriptors() : [];
-      return { agentDeviceId: null, ...Object.fromEntries(agents.map(agent => [
-        agent === 'claude-code' ? 'claude_code' : agent,
-        available.includes(agent) ? deviceAvailableModels(views, agent) : [],
-      ])), ...(pluginEngines.length ? { pluginEngines } : {}) };
+      return { agentDeviceId: null, ...deviceAvailableModelCatalog(views, available, request.agent),
+        ...(pluginEngines.length ? { pluginEngines } : {}) };
     },
   };
 }

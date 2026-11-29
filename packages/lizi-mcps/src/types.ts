@@ -306,6 +306,8 @@ export interface SchedulerMcpDeps {
   /** Live per-call check (Bot main tasks may change automations only on their owner's own turn). */
   authorizeCall?: import('./tool-call-authority.js').ToolCallAuthorizer;
   getScheduler(): import('@cindy/maker-scheduler').Scheduler;
+  /** A Host without a desktop notifier opts out of the local create default. */
+  supportsScheduleDesktopNotification?: boolean;
   /** Host approval snapshot for the current schedule mutation, if one exists. */
   getApprovedScheduleGuard?: () => import('@cindy/maker-scheduler').ScheduleMutationGuard | undefined;
   /**

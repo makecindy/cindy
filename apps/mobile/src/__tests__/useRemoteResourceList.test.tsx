@@ -90,6 +90,19 @@ describe('shared real resource list', () => {
     expect(result.error).toContain('host unavailable');
     expect(h.persist).toHaveBeenCalledWith('owner', 'teammates', result.items);
   });
+  // Regression: a legacy host's CHANNEL_NOT_ALLOWED appeared as the selected empty host's error.
+  // Unit: real roster hook; one empty success and one distinct failed transport peer.
+  it('attributes a partial resource-list failure to its source device', async () => {
+    h.list.mockImplementation(async (_invoke, host) => {
+      if (host.deviceId === 'pc') throw new Error('[CHANNEL_NOT_ALLOWED] legacy host');
+      return { items: [] };
+    });
+    await render();
+    expect(result.items).toEqual([]);
+    expect(result.error).toContain('CHANNEL_NOT_ALLOWED');
+    expect(result.errorForDevice('mac')).toBeNull();
+    expect(result.errorForDevice('pc')).toContain('CHANNEL_NOT_ALLOWED');
+  });
   it('bounds cache hydration and never resurrects stale entries when a late cache arrives after live deletion', async () => {
     vi.useFakeTimers();
     let finish!: (snapshot: unknown) => void;
@@ -108,6 +121,7 @@ describe('shared real resource list', () => {
     expect(h.list).not.toHaveBeenCalled();
     expect(result.loading).toBe(false);
     expect(result.error).toContain('devices.resources.hostOffline');
+    expect(result.errorForDevice('mac')).toContain('devices.resources.hostOffline');
   });
   it('does not treat a malformed response as authoritative deletion', async () => {
     h.cached = [cached(targets[0], 'keep')]; h.list.mockResolvedValue({ unexpected: true });
@@ -270,6 +284,22 @@ it('keeps current-epoch evidence through a failed refresh, retries only failures
   expect(result.items.map(row => row.item.ref.id)).toEqual(['recovered', 'fresh-pc']);
   await act(async () => vi.advanceTimersByTimeAsync(60000));
   expect(h.list).toHaveBeenCalledTimes(before + 1);
+});
+
+// Regression: a retry of one transient peer must not erase an unrelated old peer's refusal.
+// Unit: real roster hook, one non-retryable error and one retryable timeout.
+it('retains an unselected computer error across a retry of another computer', async () => {
+  vi.useFakeTimers();
+  await render();
+  h.list.mockImplementation(async (_invoke, host) => {
+    throw new Error(host.deviceId === 'mac' ? 'CHANNEL_NOT_ALLOWED' : 'INVOKE_TIMEOUT');
+  });
+  await act(async () => { void result.refresh(); });
+  await act(async () => vi.advanceTimersByTimeAsync(7750));
+  await act(async () => vi.advanceTimersByTimeAsync(900));
+  expect(h.list.mock.calls.filter(([, host]) => host.deviceId === 'mac')).toHaveLength(2);
+  expect(h.list.mock.calls.filter(([, host]) => host.deviceId === 'pc').length).toBeGreaterThan(2);
+  expect(result.errorForDevice('mac')).toContain('CHANNEL_NOT_ALLOWED');
 });
 
 it('does not authorize an old epoch while a new read is pending and cancels retry when hidden', async () => {
