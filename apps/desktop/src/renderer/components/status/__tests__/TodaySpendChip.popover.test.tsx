@@ -421,6 +421,20 @@ describe('TodaySpendChip credit snapshot time', () => {
     expect(within(card).getByText(`账号已用 ${symbol}0.52 · 总额 ${symbol}3`)).toBeTruthy();
   });
 
+  it('rounds half-cent ledger amounts the same way as the billing page', () => {
+    // 账本支持 9 位小数；2.675 在半分边界上应进位到 2.68（账单页按十进制字符串四舍五入）。
+    mocks.creditSnapshot = {
+      ...creditSnapshot(new Date().toISOString()),
+      available: '0.325',
+      plan: { remaining: '0.325', used: '2.675', total: '3' },
+    };
+    render(gatewayChip());
+    const symbol = DEFAULT_USAGE_CURRENCY === 'CNY' ? '¥' : '$';
+    expect(screen.getByRole('button', { name: '用量明细' }).textContent).toContain(
+      `${symbol}2.68/${symbol}3`,
+    );
+  });
+
   it('shows the retained balance observation time and clears it after a fresh snapshot', () => {
     mocks.creditSnapshot = creditSnapshot(new Date(Date.now() - 10 * 60_000).toISOString());
     const view = render(gatewayChip());

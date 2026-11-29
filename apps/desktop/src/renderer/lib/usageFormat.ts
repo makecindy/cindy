@@ -56,8 +56,17 @@ function moneyPrefix(money: RegionalMoney): string {
 export function formatCompactMoney(money: RegionalMoney): string {
   const prefix = moneyPrefix(money);
   if (money.amount >= 1000) return `${prefix}${(money.amount / 1000).toFixed(1)}k`;
-  const fixed = money.amount.toFixed(2);
+  const fixed = formatCents(money.amount);
   return `${prefix}${fixed.endsWith('.00') ? fixed.slice(0, -3) : fixed}`;
+}
+
+/**
+ * 四舍五入到分，与账单页按十进制字符串的舍入一致。
+ * 账本金额是 BigInt 转来的 number，带二进制误差（2.675 → 2.674999…）；偏置远小于账本
+ * 最小刻度（1e-9 货币单位 = 1e-7 分），只校正浮点误差，不会把更小的合法刻度抬到边界。
+ */
+function formatCents(amount: number): string {
+  return (Math.round(amount * 100 + 1e-9) / 100).toFixed(2);
 }
 
 /** 区域金额的常规展示。 */
