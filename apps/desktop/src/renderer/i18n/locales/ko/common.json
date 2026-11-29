@@ -23221,7 +23221,21 @@
     "playVideo": "동영상 재생",
     "openVideoSource": "원본 동영상 열기",
     "calculationUnavailable": "이 값을 계산할 수 없습니다.",
-    "incomplete": "일부 내용을 표시하지 못했습니다."
+    "incomplete": "일부 내용을 표시하지 못했습니다.",
+    "run": "실행",
+    "callDone": "제출됨",
+    "callUnavailable": "이 버튼의 작업을 사용할 수 없습니다. 어시스턴트에게 확인을 요청하세요.",
+    "callFailed": "처리되지 않았습니다. 입력한 내용은 그대로 있으니 다시 시도하세요.",
+    "callNeedsDesktopUpdate": "이 버튼을 사용하려면 이 작업을 실행하는 컴퓨터의 Cindy를 업데이트하세요.",
+    "resultTooLarge": "실행했지만 결과가 너무 커서 여기에 표시할 수 없습니다.",
+    "addRow": "행 추가",
+    "removeRow": "이 행 삭제",
+    "step": {
+      "done": "완료",
+      "current": "진행 중",
+      "pending": "시작 전",
+      "failed": "반려"
+    }
   },
   "setupMigration": {
     "title": "마이그레이션 지원",

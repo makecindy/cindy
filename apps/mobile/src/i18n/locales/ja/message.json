@@ -495,7 +495,22 @@
     "downloadVideo": "動画をダウンロード",
     "openVideoSource": "元の動画を開く",
     "calculationUnavailable": "この値を計算できません。",
-    "incomplete": "一部の内容を表示できませんでした。"
+    "incomplete": "一部の内容を表示できませんでした。",
+    "run": "実行",
+    "calling": "処理中…",
+    "callDone": "送信済み",
+    "callUnavailable": "このボタンの操作は使えません。アシスタントに確認を依頼してください。",
+    "callFailed": "うまくいきませんでした。入力内容は残っています。もう一度お試しください。",
+    "callNeedsDesktopUpdate": "このボタンを使うには、このタスクを実行しているコンピューターの Cindy を更新してください。",
+    "resultTooLarge": "実行しましたが、結果が大きすぎてここに表示できません。",
+    "addRow": "行を追加",
+    "removeRow": "この行を削除",
+    "step": {
+      "done": "完了",
+      "current": "進行中",
+      "pending": "未着手",
+      "failed": "不承認"
+    }
   },
   "usageCost": {
     "title": "費用の内訳",

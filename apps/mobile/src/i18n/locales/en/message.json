@@ -495,7 +495,22 @@
     "downloadVideo": "Download video",
     "openVideoSource": "Open original video",
     "calculationUnavailable": "Unable to calculate this value.",
-    "incomplete": "Some content could not be displayed."
+    "incomplete": "Some content could not be displayed.",
+    "run": "Run",
+    "calling": "Working…",
+    "callDone": "Submitted",
+    "callUnavailable": "This button's action is unavailable. Ask the assistant to check it.",
+    "callFailed": "Didn't go through. Your entries are kept; try again.",
+    "callNeedsDesktopUpdate": "Update Cindy on the computer running this task to use this button.",
+    "resultTooLarge": "Done, but the result is too large to show here.",
+    "addRow": "Add row",
+    "removeRow": "Remove row",
+    "step": {
+      "done": "done",
+      "current": "in progress",
+      "pending": "not started",
+      "failed": "failed"
+    }
   },
   "usageCost": {
     "title": "Cost details",
