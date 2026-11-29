@@ -53,7 +53,7 @@ const deps = {
   useRef,
   useState,
   useTranslation: () => ({ t: (key: string) => key }),
-  useReducedMotion: () => true,
+  useReducedMotion: vi.fn(() => true),
   RunningTokenCount,
   localizeAgentStatus: (status: string) => status,
   cn: (...classes: unknown[]) => classes.filter(Boolean).join(' '),
@@ -98,6 +98,42 @@ const RunningStatusBar = new Function(
 }>;
 
 afterEach(cleanup);
+
+// Unit, DESIGN.md §14.4 and #11299: interrupt an active shimmer with another
+// cycle pending. The old source check missed the rendered restart and replay.
+it.each(['reduced motion', 'reconnect', 'queued input'] as const)(
+  'restarts the status shimmer without replaying an old cycle after %s',
+  (interruption) => {
+    deps.useReducedMotion.mockReturnValue(false);
+    try {
+      const props = {
+        visible: true, status: 'Thinking', startedAt: 1, tokenUsage: 1,
+        outputTokens: 0, generationDurationMs: 0,
+      };
+      const { container, rerender } = render(<RunningStatusBar {...props} />);
+      const statusLabel = () => container.querySelector('[data-running-status-label]')!;
+      const playing = statusLabel();
+      const updated = { ...props, tokenUsage: 2 };
+      rerender(<RunningStatusBar {...updated} />);
+      expect(statusLabel()).toBe(playing);
+
+      deps.useReducedMotion.mockReturnValue(interruption === 'reduced motion');
+      rerender(<RunningStatusBar {...updated}
+        reconnectStatus={interruption === 'reconnect' ? 'Reconnecting' : null}
+        queuedWaiting={interruption === 'queued input'} />);
+      expect(statusLabel()).toBe(playing);
+
+      deps.useReducedMotion.mockReturnValue(false);
+      rerender(<RunningStatusBar {...updated} />);
+      const restarted = statusLabel();
+      expect(restarted).not.toBe(playing);
+      fireEvent.animationEnd(restarted);
+      expect(statusLabel()).toBe(restarted);
+    } finally {
+      deps.useReducedMotion.mockReturnValue(true);
+    }
+  },
+);
 
 // #11299:队列里还有没派发的消息时,底部状态栏要说明在等什么,并且不能把上一轮
 // 的计时 / token 当成当前这轮的指标显示出来;图标也要与「正在处理」区分开。
