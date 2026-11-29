@@ -452,6 +452,23 @@ describe('SubscriptionAccountsSection usage', () => {
     if (status === 'unavailable') expect(command.mock.calls.every(([request]) => request.action === 'read')).toBe(true);
   });
 
+  // Unit, #13769: a settings change during a slow retry must still reach the account row.
+  it('refreshes the latest account view after changes arrive during a retry', async () => {
+    const command = vi.mocked(window.electronAPI.subscriptionAccounts.command);
+    const unavailable = { ...view, accounts: [{ ...view.accounts[0], status: 'unavailable' as const }] };
+    command.mockResolvedValueOnce(unavailable);
+    render(<SubscriptionAccountsSection providerId="anthropic" />);
+    let finish!: (value: SubscriptionPoolView) => void;
+    command.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    fireEvent.click(await screen.findByRole('button', { name: 'commonUi.retry' }));
+    command.mockResolvedValue({ ...view, accounts: [{ ...view.accounts[0], identity: 'updated@example.test' }] });
+    const changed = vi.mocked(window.electronAPI.subscriptionAccounts.onChanged).mock.calls[0][0];
+    act(() => { changed({ providerId: 'anthropic' }); changed({ providerId: 'anthropic' }); });
+    await act(async () => { finish(view); });
+    expect(await screen.findAllByText('updated@example.test')).not.toHaveLength(0);
+    expect(command).toHaveBeenCalledTimes(3);
+  });
+
   // Regression: a connected account's menu offered plain "Sign in", reading as if it were signed out.
   it.each([
     ['ready', 'subscriptionAccounts.loginAgain'],
@@ -574,6 +591,18 @@ describe('SubscriptionAccountsSection for plugin engines', () => {
       identity: 'me@z.ai', plan: 'GLM Coding Pro',
       usage: { plugin: { updatedAt: Date.now(), windows: [{ label: 'GLM · 5h', remainingPercent: 70, resetsAt: Date.now() + 3_600_000 }] } },
     }],
+  });
+
+  it('requests a status probe for the plugin account whose Retry button was clicked', async () => {
+    const view = pluginView([]);
+    view.accounts[0].status = 'unavailable';
+    const command = vi.fn(async () => view);
+    (window.electronAPI.subscriptionAccounts as { command: unknown }).command = command;
+    render(<SubscriptionAccountsSection providerId={providerId} />);
+    const row = await screen.findByTestId('subscription-account');
+    expect(command).toHaveBeenCalledWith({ action: 'read', providerId });
+    fireEvent.click(within(row).getByRole('button', { name: 'commonUi.retry' }));
+    await waitFor(() => expect(command).toHaveBeenCalledWith({ action: 'read', providerId, retryStatus: 'default' }));
   });
 
   it('shows the identity, plan and usage the plugin reports, and adds an account with its sign-in method', async () => {
