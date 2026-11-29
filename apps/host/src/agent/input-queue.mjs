@@ -592,6 +592,46 @@ export function createInputQueue(deps) {
       /** Starting a task's runtime outside a turn, as a send starts it (turn-executor.mjs startPorts). */
       startPorts: () => executor.startPorts,
       orcaCoordinator: () => coordinator,
+      /** Keep a remote control operation inside this owner's serialized queue command. */
+      sessionControlCommand(id, work, options) {
+        return command(id, async () => {
+          refuseWhileHeld();
+          const result = await work(coordinator);
+          await flushed(id);
+          // The Host broker keeps answered permission/question cards deferred
+          // while execution is paused. Deliver them only after resume is durable.
+          if (options?.resumeInteractions && result?.ok === true) {
+            assertCurrent();
+            refuseWhileHeld();
+            deps.interactions?.resume?.(id);
+          }
+          return result;
+        });
+      },
+      compactControl(id, instructions, beforeMutation, beforeDelivery) {
+        return commandWithRouteLock(id, async () => {
+          refuseWhileHeld();
+          const check = async () => { assertCurrent(); refuseWhileHeld(); await beforeMutation(); };
+          const row = await deps.readSession(id);
+          await check();
+          if (!row) throwIpcError('NOT_FOUND', 'Session does not exist');
+          const previous = deps.getMaker()?.getSession(id);
+          let restored = false;
+          try {
+            const live = previous ?? await executor.restoreSession(id, storedSessionOptions(row), check);
+            restored = !previous;
+            await check();
+            if (!live?.capabilities.manualCompact?.supported) {
+              throwIpcError('UNSUPPORTED_CAPABILITY', 'This agent does not support manual context compaction');
+            }
+            const result = await live.compactSession(instructions, live.agentKind === 'pi' ? beforeDelivery : undefined);
+            await check();
+            return result;
+          } finally {
+            if (restored) await executor.closeRuntime(id);
+          }
+        });
+      },
       assertOrcaDispatchAllowed() {
         refuseWhileHeld();
         assertCurrent();
@@ -925,19 +965,27 @@ export function createInputQueue(deps) {
       },
       retryLastError: id => command(id, () => { refuseWhileHeld(); return coordinator.retryLastError(id); }),
       clearError: id => command(id, () => coordinator.clearError(id)),
-      steer(id, item) {
+      steer(id, item, control) {
         return command(id, async (state, admission) => {
           refuseWhileHeld();
           if (deps.isWorktreeProvisioningBlocked?.(id)) {
             throwIpcError('PRECONDITION_FAILED', 'Worktree is not ready yet; wait or retry worktree creation first');
           }
-          const prepared = await prepareAttachments(id, composeInput(item, await deps.readSession(id)), admission);
+          const prepared = await prepareAttachments(id, composeInput(item, await deps.readSession(id), control?.handoff), admission);
+          if (control?.taskActionDeliveryGuard) bindTaskActionInput(id, prepared.item, control.taskActionDeliveryGuard);
           const commitAutoTitle = deps.prepareDeviceLinkAutoTitle?.(id, prepared.item);
           const previous = prepared.ownerId
             ? attachmentOwnership.activateCurrentOwner(id, item.clientId, prepared.ownerId) : null;
           let accepted = false;
           try {
-            accepted = await coordinator.steer(id, prepared.item);
+            await control?.beforeMutation?.();
+            accepted = await coordinator.steer(id, prepared.item, control?.expectedTurn ? {
+              expectedTurnSession: control.expectedTurn.session,
+              expectedTurnGeneration: control.expectedTurn.turnGeneration,
+              beforeMutation: control.beforeMutation,
+              touchUserSend: true,
+              fallbackToTurn: false,
+            } : undefined);
             if (accepted) {
               await flushed(id);
               await attachmentOwnership.markDurable(id, item.clientId, prepared.ownerId ?? undefined);

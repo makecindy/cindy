@@ -105,9 +105,9 @@ function parseState(content: string | null): BindingsState {
   return out;
 }
 
-function readFrom(file: string): BindingsState {
+function readFrom(file: string, { repair = true }: { repair?: boolean } = {}): BindingsState {
   try {
-    return parseState(readAtomicFileSync(file));
+    return parseState(readAtomicFileSync(file, { repair }));
   } catch (error) {
     log.warn('model group session bindings unreadable; treating as none', { error: error instanceof Error ? error.name : 'unknown' });
     return emptyState();
@@ -294,11 +294,11 @@ export function isModelGroupSessionDetached(sessionId: string): boolean {
   return syncCache.state.detached.has(sessionId);
 }
 
-export function readModelGroupSessionBinding(sessionId: string): ModelGroupSessionBinding | null {
+export function readModelGroupSessionBinding(sessionId: string, { repair = true }: { repair?: boolean } = {}): ModelGroupSessionBinding | null {
   const file = filePath();
   if (!file || !validSessionId(sessionId)) return null;
-  const state = readFrom(file);
-  syncCache = { file, state };
+  const state = readFrom(file, { repair });
+  if (repair) syncCache = { file, state };
   return state.bindings.get(sessionId) ?? null;
 }
 
