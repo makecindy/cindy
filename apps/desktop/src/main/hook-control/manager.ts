@@ -124,7 +124,7 @@ import {
   isDiscordSnowflake,
   parseDiscordConnectUrl,
 } from './discordDeepLink.js';
-import type { HookTransport, HookTransportOpts, HookTransportStatus } from './transport.js';
+import type { HookIdentityRejection, HookTransport, HookTransportOpts, HookTransportStatus } from './transport.js';
 import {
   discordLaneIdentityOf,
   feishuLaneIdentityOf,
@@ -165,12 +165,15 @@ export interface HookControlManagerDeps {
   isAvailable?: () => boolean;
   /** transport 工厂 —— 生产为 createHookTransport, 测试可注入假实现。 */
   createTransport: (opts: HookTransportOpts) => HookTransport;
+  onProviderIdentityRejected?(provider: NeutralHookProvider, failure: HookIdentityRejection): void;
   /** Telegram 平级服务端点；空字符串表示当前环境尚未部署该服务。 */
   getTelegramUrl: () => string;
   /** X (Twitter) 平级服务端点；空字符串表示当前环境尚未部署该服务。 */
   getXUrl: () => string;
   /** 官方飞书 / Lark 平级服务端点；空字符串表示当前环境尚未部署该服务。 */
   getFeishuUrl: () => string;
+  /** Headless CLI owns explicit authorization and the lifetime of an unbound Feishu lane. */
+  explicitFeishuBinding?: boolean;
   /** 官方 Discord 服务端点(telegram-hook-server 的 /discord 路径)；空字符串表示尚未开放。 */
   getDiscordUrl: () => string;
   /** 登录 accessToken 源(transport 每次建连实时取; null = 未登录)。 */
@@ -651,9 +654,11 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     store,
     isAvailable = () => true,
     createTransport,
+    onProviderIdentityRejected,
     getTelegramUrl,
     getXUrl,
     getFeishuUrl,
+    explicitFeishuBinding = false,
     getDiscordUrl,
     getAuthToken,
     refreshAuthToken,
@@ -2160,6 +2165,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     // Persist the disabled intent so sync/restart cannot reopen an unlinked lane.
     if (
       (view.state === 'revoked' || view.state === 'superseded' || view.state === 'none')
+      && !(explicitFeishuBinding && lane.config.provider === 'feishu')
       && !(multiAppReady(lane) && (lane.applications.length > 0 || view.state === 'none' || view.reason === 'app_changed'))
       && !(storeMultiBindReady(lane) && (lane.confirmedBindings.length > 0 || lane.awaitingStateSnapshot))
     ) {
@@ -3352,6 +3358,11 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       getAuthToken,
       refreshAuthToken,
       buildHello: () => buildHello(lane.config.helloFeatures, false, lane.config.provider),
+      ...(onProviderIdentityRejected && {
+        onIdentityRejected(failure) {
+          if (created !== null && lane.transport === created) onProviderIdentityRejected(provider, failure);
+        },
+      }),
       onMessage: (msg, send) => {
         if (created === null || (lane.transport !== created && accountActive && !disposed)) return;
         handleBusinessMessage(provider, msg, send);
@@ -3687,6 +3698,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       }
       const lane = neutralLaneFor(provider);
       if (lane === null) return;
+      const explicitBinding = explicitFeishuBinding && provider === 'feishu';
       lane.config.setEnabled(enabled);
       if (!enabled) {
         lane.autoBindIntent = false;
@@ -3696,6 +3708,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         const attemptId = lane.binding?.attemptId;
         if (
           attemptId &&
+          !explicitBinding &&
           lane.transport !== null &&
           lane.status === 'connected' &&
           laneCapabilityReady(lane)
@@ -3712,13 +3725,12 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         notifyStatus(toView());
         return;
       }
-      // Cached state is presentation-only until the server's authoritative
-      // snapshot arrives. Always arm explicit enable; a confirmed snapshot
-      // clears the intent, while none starts a fresh one-time bind.
-      lane.autoBindIntent = true;
+      // The desktop toggle arms binding after the authoritative snapshot;
+      // the explicit CLI sends its own start and cancel frames.
+      lane.autoBindIntent = !explicitBinding;
       if (lane.transport === null) {
         startLane(lane);
-      } else if (lane.status === 'connected' && laneCapabilityReady(lane)) {
+      } else if (lane.autoBindIntent && lane.status === 'connected' && laneCapabilityReady(lane)) {
         if (lane.binding?.state === 'confirmed') lane.autoBindIntent = false;
         else if (initiateProviderBind(lane)) lane.autoBindIntent = false;
       }
