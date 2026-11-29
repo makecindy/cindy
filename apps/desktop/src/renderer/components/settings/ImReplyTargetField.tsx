@@ -253,7 +253,7 @@ export function ImReplyTargetField({ target, setting, official = false }: {
                   <div className="sticky bottom-0 z-10 bg-[var(--surface-elevated)]">
                     <SelectParts.Separator className="mx-2 my-1 h-px bg-[var(--border-default)]" />
                     {/* 钉住的行盖在滑动高亮层上面, 自己画高亮(同色)。 */}
-                    <SelectParts.Item value={NEW_VALUE} className={cn(ITEM_CLASS, 'text-[var(--cmd-palette-item-meta)] data-[highlighted]:bg-[var(--sidebar-item-hover)]')}>
+                    <SelectParts.Item value={NEW_VALUE} className={cn(ITEM_CLASS, 'text-[var(--cmd-palette-item-meta)] data-[highlighted]:bg-sidebar-item-hover')}>
                       <span className="flex size-7 shrink-0 items-center justify-center"><Plus size={14} aria-hidden="true" /></span>
                       <span className="min-w-0 flex-1 truncate"><SelectParts.ItemText>{t('settings.imBot.replyTarget.newBuddy')}</SelectParts.ItemText></span>
                     </SelectParts.Item>
