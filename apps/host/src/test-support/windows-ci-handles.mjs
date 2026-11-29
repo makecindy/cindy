@@ -165,14 +165,18 @@ function trackResources({ onChildChange, servers = false } = {}) {
   return {
     children,
     snapshot() {
-      // Report raw libuv fd/state for handles that existed before async_hooks.
-      // The diagnostic report also contains process data, so copy only these scalars.
-      const uv = process.report.getReport().libuv
-        .filter(handle => handle.is_referenced && ['pipe', 'tcp', 'process'].includes(handle.type))
-        .map(({ type, fd, stdio, is_active: active, write_queue_size: writeQueueSize }) =>
-          ({ type, fd, stdio, active, writeQueueSize }));
+      // Inspect the loader and its esbuild worker too. Only handle metadata is emitted.
+      function loop(report) {
+        return { thread: report.header.threadId,
+          uv: report.libuv.filter(handle => handle.is_referenced || ['pipe', 'process'].includes(handle.type))
+            .map(({ type, fd, stdio, is_active: active, is_referenced: referenced, write_queue_size: writeQueueSize }) =>
+              ({ type, fd, stdio, active, referenced, writeQueueSize })),
+          workers: report.workers.map(loop) };
+      }
       return {
-        resourceTypes: process.getActiveResourcesInfo(), handles: handles(), uv,
+        resourceTypes: process.getActiveResourcesInfo(), handles: handles(),
+        requests: process._getActiveRequests().map(request => request.constructor.name),
+        ...loop(process.report.getReport()),
         servers: serverHistory.map(({ server, ...record }) => {
           const value = server.deref();
           return { ...record, listening: value?.listening, clients: value?.clients?.size };
@@ -202,8 +206,15 @@ export function initialize({ testFile, childrenFile, port }) {
       try { appendFileSync(childrenFile, JSON.stringify(record) + '\n', { mode: 0o600 }); } catch { /* diagnostic only */ }
     },
   });
-  port.on('message', phase => {
+  port.on('message', async phase => {
     try {
+      if (phase === 'stop-loader-esbuild') {
+        const children = stillOpen(tracker.children);
+        for (const child of children) {
+          line({ testFile, pid: process.pid, scope: 'loader', phase: 'esbuild-before-stop', child });
+        }
+        await createRequire(import.meta.url)('esbuild').stop();
+      }
       line({ testFile, pid: process.pid, scope: 'loader', phase,
         ...tracker.snapshot(), children: stillOpen(tracker.children) });
     } catch (error) {
@@ -251,17 +262,36 @@ export async function installFileDiagnostics() {
     } catch (error) {
       line({ testFile, pid: process.pid, phase, diagnosticError: error.name });
     }
-    if (phase === 'stalled') {
-      port1.postMessage(phase);
+    if (['stalled', 'after-loader-stop', 'after-test-esbuild-stop', 'after-stdin-close'].includes(phase)) {
+      if (phase === 'stalled') port1.postMessage(phase);
       const roots = [process.pid, ...tracker.children.map(child => child.pid), ...workers.map(child => child.pid)];
-      line({ testFile, pid: process.pid, phase: 'process-tree', descendants: windowsProcessTree(roots) });
+      line({ testFile, pid: process.pid, phase: 'process-tree', at: phase, descendants: windowsProcessTree(roots) });
     }
   }
 
   after(() => {
     report('file-end');
     // real-wait: sample only a process that is still alive after all test cleanup.
-    setTimeout(() => report('stalled'), 45_000).unref();
+    setTimeout(() => {
+      report('stalled');
+      if (path.basename(testFile) !== 'companion-runtime.test.mjs') return;
+      port1.postMessage('stop-loader-esbuild');
+      setTimeout(async () => {
+        report('after-loader-stop');
+        line({ testFile, pid: process.pid, phase: 'stop-test-esbuild' });
+        await createRequire(import.meta.url)('esbuild').stop();
+        setTimeout(() => {
+          report('after-test-esbuild-stop');
+          const input = process.stdin;
+          if (!input.destroyed) {
+            line({ testFile, pid: process.pid, phase: 'close-unused-stdin', flowing: input.readableFlowing });
+            input.once('close', () => line({ testFile, pid: process.pid, phase: 'stdin-closed' }));
+            input.destroy();
+          }
+          setTimeout(() => report('after-stdin-close'), 6_000).unref();
+        }, 6_000).unref();
+      }, 6_000).unref();
+    }, 45_000).unref();
   });
   process.once('beforeExit', exitCode => line({ testFile, pid: process.pid, phase: 'before-exit', exitCode }));
   process.once('exit', () => {
