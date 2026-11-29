@@ -51,7 +51,7 @@ import { readChatHistoryMessages } from '../../desktop/src/main/mcp-integrations
 import { createRemoteSessionHandoff } from '../../desktop/src/main/mcp-integrations/sessionHandoffRemote.ts';
 import { createRemoteSessionControl } from '../../desktop/src/main/mcp-integrations/sessionControlRemote.ts';
 import { createSchedulerRemoteDeps } from '../../desktop/src/main/mcp-integrations/schedulerDevices.ts';
-import { validateRemoteTaskActionReceipt } from '../../desktop/src/main/maker-ipc/remoteTaskActionReceipt.ts';
+import { validateRemoteTaskActionReceipt, verifyTaskActionReceiptRemotely } from '../../desktop/src/main/maker-ipc/remoteTaskActionReceipt.ts';
 import { createHostWorktreeLifecycle } from './agent/worktree-lifecycle.ts';
 import { createHostService } from './service.mjs';
 import { createHostServer } from './server.mjs';
@@ -80,6 +80,12 @@ import * as broadcastTap from '../../desktop/src/main/device-link/broadcast-tap.
 import { PHASE1_UNFORWARDED_USAGE_CHANNELS } from './agent/usage-push-channels.ts';
 import { redactEventForRenderer } from '../../desktop/src/main/maker-ipc/rendererEventRedaction.ts';
 import { ServerApiError } from '../../desktop/src/main/serverApiClient.ts';
+import { createInboundDispatch } from '../../desktop/src/main/device-link/dispatch.ts';
+import { createInvokeRegistry } from '../../desktop/src/main/device-link/invokeRegistryCore.ts';
+import { createRemoteControlAccess } from '../../desktop/src/main/device-link/remoteControlAccessCore.ts';
+import * as botBoundary from '../../desktop/src/main/device-link/remoteBotSessionBoundary.ts';
+import * as sharedTaskDispatch from '../../desktop/src/main/device-link/sharedTaskDispatch.ts';
+import { registerSessionHandoffHandlers } from '../../desktop/src/main/maker-ipc/sessionHandoffCore.ts';
 import { startClassicDeviceLinkRelay } from './test-support/classic-device-link-relay.mjs';
 
 const waitFor = async condition => {
@@ -202,7 +208,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     fs.rmSync(profile, { recursive: true, force: true });
   });
   const relay = await startClassicDeviceLinkRelay({
-    devices: ['host', 'legacy-host', 'ios', 'android', 'desktop'],
+    devices: ['host', 'legacy-host', 'ios', 'android', 'desktop', 'receipt-source', 'receipt-desktop'],
     onHello: (id, payload) => { if (id === 'host') hostHello = payload; },
     duplicateInvoke: () => { if (!duplicateNext) return false; duplicateNext = false; return true; },
   });
@@ -1317,6 +1323,98 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.deepEqual(forSessions(events[1]).map(({ channel, payload }) => [channel, payload.sessionId]), [
       ['local-db:messages:created', 'other-task'],
     ]);
+  });
+  // Integration: the existing v1 matrix accepted every reverse link and called
+  // the verifier directly. This case runs the source's real inbound dispatcher
+  // with control off, exercising the rejection before validation or mutation.
+  await t.test('source control-off is explained for desktop and Host handoffs before any write', async () => {
+    const connectPeer = (id, enabled) => new DeviceLinkClient({ getWsUrl: () => url,
+      getToken: async () => `synthetic-${id}`,
+      getHello: () => ({ deviceName: id, platform: 'darwin', appVersion: 'test', remoteControlEnabled: enabled }),
+      createWebSocket: (address, headers) => new WebSocket(address, { headers }),
+    });
+    const source = connectPeer('receipt-source', false);
+    const desktop = connectPeer('receipt-desktop', true);
+    let sourceValidators = 0;
+    let desktopWrites = 0;
+    const bindDesktop = (peer, remoteControlEnabled, deps) => {
+      const registry = createInvokeRegistry();
+      registerSessionHandoffHandlers({
+        handle: (channel, handler) => registry.register(channel, args => handler(undefined, ...args)),
+      }, deps);
+      const readDeviceLinkSettings = () => ({
+        remoteControlEnabled, remoteDesktopEnabled: false, revokedControllers: [],
+        disabledControlDeviceIds: [], lastKnownDeviceNames: {}, keepAwake: false,
+      });
+      const dispatch = createInboundDispatch({
+        app: { getVersion: () => 'test' }, readDeviceLinkSettings,
+        ...createRemoteControlAccess({ readDeviceLinkSettings }),
+        ...botBoundary, ...sharedTaskDispatch, broadcastTap, setBroadcastTapListener: () => {},
+        hasLocalChannel: registry.has,
+        dispatchLocalInvoke(channel, args) {
+          if (peer === source && args[0]?.action === 'validate-task-action') sourceValidators++;
+          return registry.dispatch(channel, args);
+        },
+      });
+      return dispatch.wireInboundDispatch(peer);
+    };
+    const write = async () => { desktopWrites++; throw new Error('receipt refusal must precede writing'); };
+    const offSource = bindDesktop(source, false, { send: write });
+    const offDesktop = bindDesktop(desktop, true, {
+      send: write, sessionControl: { steerSession: write, updateQueuedMessage: write },
+      validate: (device, input, _assertAccess, explainSourceControlDisabled) => verifyTaskActionReceiptRemotely(
+        () => desktop.invoke(device, { channel: DL_SESSION_HANDOFF_CHANNEL, args: [{ action: 'validate-task-action', ...input }] }),
+        input.release,
+        explainSourceControlDisabled,
+      ),
+    });
+    try {
+      desktop.start();
+      source.start();
+      await Promise.all([source.waitUntilOnline(4000), desktop.waitUntilOnline(4000)]);
+      let denials = 0;
+      sockets.get('receipt-source').on('message', raw => {
+        const frame = JSON.parse(raw.toString());
+        if (frame.kind === 'invoke-result' && frame.payload?.error?.code === 'REMOTE_DISABLED') denials++;
+      });
+      const invoke = (deviceId, channel, args, options) => {
+        options?.preSend?.();
+        return source.invoke(deviceId, { channel, args });
+      };
+      const sender = async () => ({ sessionId: 'receipt-source-task', title: 'Receipt test' });
+      const send = createRemoteSessionHandoff({ captureAccess: () => () => {}, invoke });
+      const remote = createRemoteSessionControl({ captureAccess: () => () => {}, resolveSender: sender, invoke });
+      const sqliteChanges = () => sqlite.prepare('SELECT total_changes() AS count').get().count;
+      const before = { sqlite: sqliteChanges(), control: controlMutations.length, writes };
+      async function expectSourceControlOff() {
+        for (const deviceId of ['host', 'receipt-desktop']) {
+          const target = { kind: 'remote', deviceId, sessionId: 'task' };
+          const results = [
+            await send(target, { sender, message: 'Remote input' }),
+            await remote.steerSession({ ...target, message: 'Remote intervention' }),
+            await remote.updateQueuedMessage({ ...target, queuedMessageId: 'fixture-item', message: 'Replacement' }),
+          ];
+          for (const result of results) assert.deepEqual(result, {
+            ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
+            message: 'Remote control is off on the computer that started this action. To continue, open the target task and perform the action there.',
+          });
+        }
+      }
+      await expectSourceControlOff();
+      assert.equal(denials, 6, 'with stale presence the source admission rejects each reverse request');
+      for (const target of ['host', 'receipt-desktop']) {
+        sockets.get(target).send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: {
+          deviceId: 'receipt-source', platform: 'darwin', online: true, remoteControlEnabled: false,
+        } }));
+      }
+      await expectSourceControlOff();
+      assert.equal(denials, 6, 'with fresh control-off presence the client rejects before sending a reverse request');
+      assert.equal(sourceValidators, 0);
+      assert.deepEqual({ sqlite: sqliteChanges(), control: controlMutations.length, writes }, before);
+      assert.equal(desktopWrites, 0);
+    } finally {
+      offSource(); offDesktop(); source.stop(); desktop.stop();
+    }
   });
   /*
    * Test value (engineering-conventions §3.2)
