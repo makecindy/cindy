@@ -363,13 +363,6 @@ test('starts a handed-over companion with its canonical task and fences a move o
         await rm(home, { recursive: true, force: true });
       }
     }
-    // CI has printed a passing case and then stalled. This timer does not keep a
-    // clean test process alive. If that happens again, report its remaining handles.
-    // real-wait: diagnose a test process that stays alive after every assertion and cleanup.
-    const exitCheck = setTimeout(() => {
-      console.error('Companion fixture process is still active:', process.getActiveResourcesInfo());
-    }, 45_000);
-    exitCheck.unref();
   });
   assembly = createAssembly();
   commitHold = () => holdHostCompanionProfile(input, 'Fixture profile is held', assembly.stop);

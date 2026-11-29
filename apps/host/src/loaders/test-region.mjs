@@ -5,3 +5,9 @@
 // Imported by the test command (package.json "test"); node --test hands it to every test file's process.
 delete process.env.CINDY_HOST_REGION;
 delete process.env.VITE_CINDY_AUTH_REGION;
+
+if (process.platform === 'win32' && process.env.GITHUB_ACTIONS === 'true'
+    && process.env.NODE_TEST_CONTEXT === 'child-v8') {
+  const { installFileDiagnostics } = await import('../test-support/windows-ci-handles.mjs');
+  await installFileDiagnostics();
+}
