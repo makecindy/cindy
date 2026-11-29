@@ -272,11 +272,29 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   }
   const hookFile = path.join(profile, 'schedule-hook.mjs');
   await fs.writeFile(hookFile, `console.log(JSON.stringify({ hostToken: process.env.CINDY_HOST_OWNER_TOKEN ?? null,
-    keyring: process.env.GNOME_KEYRING_CONTROL ?? null, path: process.env.PATH ? 'present' : 'missing' }));`);
+    keyring: process.env.GNOME_KEYRING_CONTROL ?? null, path: process.env.PATH ? 'present' : 'missing',
+    httpsProxy: process.env.HTTPS_PROXY ?? null, httpProxy: process.env.http_proxy ?? null,
+    malformedProxy: process.env.All_Proxy === undefined ? 'absent' : 'present',
+    databaseUrl: process.env.DATABASE_URL === undefined ? 'absent' : 'present',
+    sentryDsn: process.env.SENTRY_DSN === undefined ? 'absent' : 'present',
+    endpointList: process.env.HOOK_ENDPOINTS === undefined ? 'absent' : 'present',
+    publicUrl: process.env.HOOK_PUBLIC_URL ?? null }));`);
   const priorHostToken = process.env.CINDY_HOST_OWNER_TOKEN;
   const priorKeyring = process.env.GNOME_KEYRING_CONTROL;
-  process.env.CINDY_HOST_OWNER_TOKEN = 'fixture-not-a-secret';
-  process.env.GNOME_KEYRING_CONTROL = '/fixture/keyring/socket';
+  // Real child-process regression: names alone do not identify URL credentials.
+  const hookEnvFixture = {
+    CINDY_HOST_OWNER_TOKEN: 'fixture-not-a-secret',
+    GNOME_KEYRING_CONTROL: '/fixture/keyring/socket',
+    HTTPS_PROXY: 'https://fixture-user:fake-proxy-password@proxy.example.invalid:8443',
+    http_proxy: 'http://fixture-user:fake-proxy-password@proxy.example.invalid:8080',
+    All_Proxy: 'http://fixture-user:fake-proxy-password@[invalid',
+    DATABASE_URL: 'postgresql://fixture-user:fake-db-password@db.example.invalid/db',
+    SENTRY_DSN: 'https://fixture-identifier@errors.example.invalid/1',
+    HOOK_ENDPOINTS: 'https://public.example.invalid https://fixture-user:fake-password@service.example.invalid',
+    HOOK_PUBLIC_URL: 'https://public.example.invalid/path/@fixture',
+  };
+  const priorHookEnv = Object.entries(hookEnvFixture).map(([name]) => [name, process.env[name]]);
+  Object.assign(process.env, hookEnvFixture);
   let boundTargetSessionId;
   try {
     const hookPlan = await invoke('create', {
@@ -286,15 +304,19 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     const hookFire = await invoke('run-now', hookPlan.id);
     const hookRun = (await invoke('list-runs', hookPlan.id, 10)).find(row => row.id === hookFire.runId);
     assert.equal(hookRun?.status, 'success', JSON.stringify(hookRun));
-    assert.deepEqual(JSON.parse(hookRun.preRunHookResult.stdout.trim()),
-      { hostToken: null, keyring: null, path: 'present' });
+    assert.deepEqual(JSON.parse(hookRun.preRunHookResult.stdout.trim()), {
+      hostToken: null, keyring: null, path: 'present',
+      httpsProxy: 'https://proxy.example.invalid:8443/', httpProxy: 'http://proxy.example.invalid:8080/',
+      malformedProxy: 'absent', databaseUrl: 'absent', sentryDsn: 'absent', endpointList: 'absent',
+      publicUrl: hookEnvFixture.HOOK_PUBLIC_URL,
+    });
     boundTargetSessionId = hookRun.sessionId;
     await invoke('delete', hookPlan.id);
   } finally {
-    if (priorHostToken === undefined) delete process.env.CINDY_HOST_OWNER_TOKEN;
-    else process.env.CINDY_HOST_OWNER_TOKEN = priorHostToken;
-    if (priorKeyring === undefined) delete process.env.GNOME_KEYRING_CONTROL;
-    else process.env.GNOME_KEYRING_CONTROL = priorKeyring;
+    for (const [name, value] of priorHookEnv) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
   }
   const noisyHook = path.join(profile, 'noisy-hook.mjs');
   const privateTail = 'FIXTURE_PRIVATE_TAIL';
