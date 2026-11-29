@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, renderHook } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { toast, type ToastOptions } from '@/lib/toast';
 
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
@@ -9,10 +9,10 @@ vi.mock('@/lib/toast', () => ({ toast: {
   warning: vi.fn(() => 'cleanup-notice'), dismiss: vi.fn(), success: vi.fn(), error: vi.fn(),
 } }));
 
-vi.mock('../useSkillSync', () => ({
-  registerSyncStoreSetters: vi.fn(),
-  invalidateSkillSyncRequests: vi.fn(),
-}));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ dataOwnerId: 'publisher', mode: 'cloud' }) }));
+vi.mock('@/hooks/useCCSessions', () => ({ useCCSessions: () => ({ sessions: [], isLoading: false }) }));
+vi.mock('@/features/cc-agent/useRegisterCCAgentSidebar', () => ({ useRegisterCCAgentSidebar: vi.fn() }));
+import { useSkillhubStoreSync } from '../../SkillhubFeatureLayout';
 
 import {
   bootstrapSkillhub,
@@ -22,6 +22,26 @@ import {
   syncProjects,
   useSkillhub,
 } from '../useSkillhub';
+
+type SkillhubApi = Window['electronAPI']['skillhub'];
+type Reply<K extends keyof Pick<SkillhubApi, 'sync' | 'reconcileMineRegistry'>> = Awaited<ReturnType<SkillhubApi[K]>>;
+
+function localSkill(root: string, name: string): SkillhubSkill {
+  const absolutePath = `${root}/${name}`;
+  return {
+    id: `skill:global:${name}`,
+    urlKey: `skill/global/${name}`,
+    kind: 'skill',
+    scope: 'global',
+    engine: 'claude-code',
+    linkedEngines: [],
+    name,
+    absolutePath,
+    mdPath: `${absolutePath}/SKILL.md`,
+    files: [],
+    registryEntry: null,
+  };
+}
 
 describe('SkillHub data-owner bootstrap', () => {
   const scan = vi.fn();
@@ -149,5 +169,91 @@ describe('SkillHub data-owner bootstrap', () => {
     expect(result.current.marketSyncSkills).toBe(marketInput);
     unmount();
     reset();
+  });
+
+  // #13670 (renderer integration in the unit tier; no live I/O): the scan-only
+  // case above can't catch stale registry IPC. Run the real store and both sync
+  // hooks across one rename/move while the first ownership reply is pending.
+  it.each([
+    { operation: 'a folder rename', root: '/home/user/.claude/skills', name: 'renamed-skill' },
+    { operation: 'a move that preserves the slug', root: '/home/user/.agents/skills', name: 'published-skill' },
+  ])('uses the refreshed path when ownership arrives after $operation', async ({ root, name }) => {
+    const original = localSkill('/home/user/.claude/skills', 'published-skill');
+    const updated = localSkill(root, name);
+    const firstSync = Promise.withResolvers<Reply<'sync'>>();
+    const registryWrite = Promise.withResolvers<Reply<'reconcileMineRegistry'>>();
+    const ownership: SkillhubSyncResult = {
+      name: original.name,
+      exists: true,
+      isMine: true,
+      canManage: true,
+      authorId: 'publisher',
+      latestVersion: '1.0.0',
+      visibility: 'PUBLIC',
+      publishedAt: '2026-01-01T00:00:00Z',
+      downloads: 0,
+      latestPublishedFromDeviceId: null,
+    };
+    const reply = { success: true, results: [ownership] };
+    const sync = vi.fn<SkillhubApi['sync']>().mockReturnValueOnce(firstSync.promise).mockResolvedValue(reply);
+    const reconcileMineRegistry = vi.fn<SkillhubApi['reconcileMineRegistry']>().mockReturnValue(registryWrite.promise);
+    Object.assign(window.electronAPI.skillhub, { sync, reconcileMineRegistry });
+    scan
+      .mockResolvedValueOnce({ success: true, skills: [original] })
+      .mockResolvedValueOnce({ success: true, skills: [updated] });
+
+    // Warm the disk store before mounting the cloud consumer so its first request contains the skill.
+    reset();
+    setSkillhubDataOwner('publisher');
+    await act(async () => bootstrapSkillhub());
+    const { result, unmount } = renderHook(() => {
+      useSkillhubStoreSync();
+      return useSkillhub();
+    });
+    onTestFinished(() => {
+      unmount();
+      reset();
+    });
+    expect(sync).toHaveBeenCalledExactlyOnceWith({ skills: [{ slug: original.name }] });
+
+    await act(async () => { await result.current.rescan(); });
+    expect(result.current.skills).toEqual([updated]);
+    expect(scan).toHaveBeenCalledTimes(2);
+    expect(sync).toHaveBeenCalledTimes(1);
+    expect(reconcileMineRegistry).not.toHaveBeenCalled();
+
+    await act(async () => firstSync.resolve(reply));
+    expect(scan).toHaveBeenCalledTimes(2);
+    expect(sync).toHaveBeenCalledTimes(1);
+    if (name !== original.name) {
+      // The old slug cannot identify the renamed folder. Even if it reappears at
+      // a new path, a manual refresh alone must not replay cached ownership.
+      expect(reconcileMineRegistry).not.toHaveBeenCalled();
+      const reappeared = localSkill('/home/user/.agents/skills', original.name);
+      scan.mockResolvedValueOnce({ success: true, skills: [reappeared] });
+      await act(async () => { await result.current.rescan(); });
+      expect(result.current.skills).toEqual([reappeared]);
+      expect(reconcileMineRegistry).not.toHaveBeenCalled();
+      expect(scan).toHaveBeenCalledTimes(3);
+      expect(sync).toHaveBeenCalledTimes(1);
+    } else {
+      expect(reconcileMineRegistry).toHaveBeenCalledExactlyOnceWith([{
+        name,
+        absolutePath: updated.absolutePath,
+        version: '1.0.0',
+        authorId: 'publisher',
+      }]);
+
+      // A successful registry write still performs its existing background refresh.
+      const registryEntry: StoredInstall = {
+        version: '1.0.0', authorId: 'publisher', origin: 'published', folderHash: '', installedAt: 1, updatedAt: 1,
+      };
+      scan.mockResolvedValueOnce({ success: true, skills: [{ ...updated, registryEntry }] });
+      await act(async () => registryWrite.resolve({ success: true, added: 1, flipped: 0, failures: [] }));
+      expect(result.current.skills[0]?.registryEntry).toEqual(registryEntry);
+      expect(scan).toHaveBeenCalledTimes(3);
+      expect(sync).toHaveBeenCalledTimes(2);
+      expect(reconcileMineRegistry).toHaveBeenCalledTimes(1);
+    }
   });
 });

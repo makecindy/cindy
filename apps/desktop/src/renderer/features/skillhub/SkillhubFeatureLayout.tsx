@@ -17,7 +17,7 @@
  * for the rationale.
  */
 
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useEffectEvent, useMemo, useRef } from 'react';
 import { Outlet, useMatch } from 'react-router-dom';
 import { skillhubCatalogKey } from '../../../shared/skillhubCatalog';
 
@@ -49,8 +49,8 @@ export function useSkillhubStoreSync(): void {
   const { dataOwnerId, mode } = useAuth();
   const cloudSyncEnabled = mode === 'cloud';
 
-  const { marketSyncSkills: skills, syncResults, bootstrapped } = useSkillhub();
-  useSkillSync(skills, cloudSyncEnabled);
+  const { skills, marketSyncSkills, syncResults, bootstrapped } = useSkillhub();
+  useSkillSync(marketSyncSkills, cloudSyncEnabled);
 
   // 一次性回填:server 端 authorId 是权威结论,把本地 registry 跟它对齐。两类:
   //   1) 没 registry 记录(老 publish 没主动建)
@@ -61,9 +61,7 @@ export function useSkillhubStoreSync(): void {
   // 注:本回填只针对"server 说是我自己发的(sync.isMine)"的 skill,因为这种场景
   // 本地 authorId 必须是当前登录用户,补齐后归属判定才会回归 mine 状态。
   const reconciledKeysRef = useRef(new Set<string>());
-  useEffect(() => {
-    if (!cloudSyncEnabled || !bootstrapped) return;
-    if (syncResults.size === 0) return; // sync 还没完成
+  const reconcileMine = useEffectEvent(() => {
     const items: Array<{
       name: string;
       absolutePath: string;
@@ -121,7 +119,11 @@ export function useSkillhubStoreSync(): void {
       .catch((err) => {
         log.warn('reconcileMineRegistry failed:', err);
       });
-  }, [bootstrapped, cloudSyncEnabled, skills, syncResults]);
+  });
+  useEffect(() => {
+    // Use live paths when ownership arrives, but don't replay cached ownership on a disk-only refresh.
+    if (cloudSyncEnabled && bootstrapped && syncResults.size > 0) reconcileMine();
+  }, [bootstrapped, cloudSyncEnabled, syncResults]);
 
   // sessions[] 来自 useCCSessions；groupSessions 会按归一化 workingDir 聚合成
   // 项目节点（含消歧后的 displayName，并按 latestActivityAt 排序）。SkillHub 只需要
