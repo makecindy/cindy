@@ -351,18 +351,18 @@ function defaultPrefs(): WorkerCreationPrefs {
 
 /** Re-key the one legacy localStorage document before any read or write. New
  * entries win if a previous migration was interrupted after adding them. */
-function migrateStoredScopes<T extends Partial<WorkerCreationPrefs>>(value: T): { prefs: T; changed: boolean; available: boolean } {
+function migrateStoredScopes<T extends Partial<WorkerCreationPrefs>>(value: T): { prefs: T; changed: boolean } | null {
   const derive = window.electronAPI?.workerPrefsOwnerScopeKey;
   // A missing or throwing bridge must never turn legacy account keys into an empty document.
-  if (typeof derive !== 'function') return { prefs: value, changed: false, available: false };
+  if (typeof derive !== 'function') return null;
   try { return migrateStoredScopesReady(value, derive); }
-  catch { return { prefs: value, changed: false, available: false }; }
+  catch { return null; }
 }
 
 function migrateStoredScopesReady<T extends Partial<WorkerCreationPrefs>>(
   value: T,
   derive: (ownerId: string) => string,
-): { prefs: T; changed: boolean; available: boolean } {
+): { prefs: T; changed: boolean } {
   let changed = false;
   const validOwner = (owner: unknown): owner is string | null =>
     owner === null || (typeof owner === 'string' && /^[a-f0-9]{20}$/.test(owner));
@@ -415,42 +415,47 @@ function migrateStoredScopesReady<T extends Partial<WorkerCreationPrefs>>(
     return [key, { ...role, memory }];
   }));
   return { prefs: { ...value, ...(modelSelectionByHost ? { modelSelectionByHost } : {}),
-    ...(rolesByOwner ? { rolesByOwner } : {}) } as T, changed, available: true };
+    ...(rolesByOwner ? { rolesByOwner } : {}) } as T, changed };
+}
+
+function normalizeWorkerCreationPrefs(parsed: Partial<WorkerCreationPrefs>): WorkerCreationPrefs {
+  const agentPrefs = (agent: WorkerAgentKind): WorkerAgentPrefs => {
+    const fallback = DEFAULT_WORKER_CREATION_PREFS[agent];
+    const value = parsed[agent];
+    return {
+      ...fallback,
+      ...(value ?? {}),
+      fast: (value?.fast === 'ultrafast' ? 'ultrafast' : value?.fast === true),
+      providerId:
+        typeof value?.providerId === 'string' && value.providerId.trim()
+          ? value.providerId.trim()
+          : null,
+    };
+  };
+  return {
+    lastAgent:
+      parsed.lastAgent === 'claude-code'
+        ? 'claude-code'
+        : parsed.lastAgent === 'pi'
+          ? 'pi'
+          : 'codex',
+    codex: agentPrefs('codex'),
+    'claude-code': agentPrefs('claude-code'),
+    pi: agentPrefs('pi'),
+    workerPermissionMode: resolveOrcaWorkerPermissionMode(parsed.workerPermissionMode),
+    modelSelectionByHost: readModelSelections(parsed.modelSelectionByHost),
+    ...readRolesByOwner(parsed.rolesByOwner),
+  };
 }
 
 export function readWorkerCreationPrefs(): WorkerCreationPrefs {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return defaultPrefs();
-    const migrated = migrateStoredScopes(JSON.parse(raw) as Partial<WorkerCreationPrefs>);
-    const parsed = migrated.prefs;
-    const agentPrefs = (agent: WorkerAgentKind): WorkerAgentPrefs => {
-      const fallback = DEFAULT_WORKER_CREATION_PREFS[agent];
-      const value = parsed[agent];
-      return {
-        ...fallback,
-        ...(value ?? {}),
-        fast: (value?.fast === 'ultrafast' ? 'ultrafast' : value?.fast === true),
-        providerId:
-          typeof value?.providerId === 'string' && value.providerId.trim()
-            ? value.providerId.trim()
-            : null,
-      };
-    };
-    const prefs: WorkerCreationPrefs = {
-      lastAgent:
-        parsed.lastAgent === 'claude-code'
-          ? 'claude-code'
-          : parsed.lastAgent === 'pi'
-            ? 'pi'
-            : 'codex',
-      codex: agentPrefs('codex'),
-      'claude-code': agentPrefs('claude-code'),
-      pi: agentPrefs('pi'),
-      workerPermissionMode: resolveOrcaWorkerPermissionMode(parsed.workerPermissionMode),
-      modelSelectionByHost: readModelSelections(parsed.modelSelectionByHost),
-      ...readRolesByOwner(parsed.rolesByOwner),
-    };
+    const original = JSON.parse(raw) as Partial<WorkerCreationPrefs>;
+    const migrated = migrateStoredScopes(original);
+    if (!migrated) return normalizeWorkerCreationPrefs(original);
+    const prefs = normalizeWorkerCreationPrefs(migrated.prefs);
     if (migrated.changed) {
       try { window.localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs)); }
       catch { /* Keep the readable in-memory migration if storage is temporarily unavailable. */ }
@@ -534,7 +539,7 @@ function readModelSelections(value: unknown): Record<string, WorkerModelSelectio
 export function writeWorkerCreationPrefs(prefs: WorkerCreationPrefs): void {
   try {
     const migrated = migrateStoredScopes(prefs);
-    if (!migrated.available) return;
+    if (!migrated) return;
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated.prefs));
     window.dispatchEvent(new Event(CHANGE_EVENT));
   } catch {
