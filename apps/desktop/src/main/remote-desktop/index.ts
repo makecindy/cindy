@@ -388,8 +388,19 @@ let captureGrant: {
   remaining: number;
   used: boolean;
 } | null = null;
+const usesLinuxNativeAudio = () =>
+  (nativeWayland() || isX11Desktop()) && supportsLinuxAudio();
+const linuxAudioUnlocked = async () => {
+  if (nativeWayland()) return isLinuxDesktopUnlocked();
+  try {
+    const state = powerMonitor.getSystemIdleState(1);
+    return state === 'active' || state === 'idle';
+  } catch {
+    return false;
+  }
+};
 const supportsSystemAudio = () =>
-  (nativeWayland() && supportsLinuxAudio()) ||
+  usesLinuxNativeAudio() ||
   process.platform === 'win32' ||
   (process.platform === 'darwin' &&
     typeof process.getSystemVersion === 'function' &&
@@ -398,6 +409,7 @@ const supportsSystemAudio = () =>
       return major > 14 || (major === 14 && minor >= 2);
     })());
 let videoLease: string | null = null;
+let sessionTransition = 0;
 /** The plugin screen the current live screen lease shows; null for desktop leases. */
 let liveSession: LiveScreenSession | null = null;
 const liveRetirement = new LiveScreenRetirement();
@@ -622,12 +634,13 @@ async function offer(
     )
       throw new Error('DESKTOP_LEASE_EXPIRED');
     if (settings?.audio && !supportsSystemAudio()) throw new Error('DESKTOP_AUDIO_UNAVAILABLE');
+    const nativeAudio = settings?.audio === true && usesLinuxNativeAudio();
     captureGrant = source
       ? {
           source,
           lease: lease.lease,
-          audio: settings?.audio === true,
-          remaining: settings?.audio ? 1 + DESKTOP_AUDIO_RETRY_MS.length : 1,
+          audio: settings?.audio === true && !nativeAudio,
+          remaining: settings?.audio && !nativeAudio ? 1 + DESKTOP_AUDIO_RETRY_MS.length : 1,
           used: false,
         }
       : null;
@@ -649,12 +662,15 @@ async function offer(
     }
     nativeSettings = settings;
     setVideoLease(lease.lease);
-    if (hyprland && settings?.audio) {
-      const unlocked = await isLinuxDesktopUnlocked();
+    if (nativeAudio) {
+      const transition = sessionTransition;
+      const unlocked = await linuxAudioUnlocked();
       if (!current() || host !== currentHost || currentHost.isDestroyed())
         throw new Error('DESKTOP_LEASE_EXPIRED');
-      if (unlocked) linuxAudio.start();
-      else linuxAudio.stop();
+      if (transition === sessionTransition) {
+        if (unlocked) linuxAudio.start();
+        else linuxAudio.stop();
+      }
     }
     videoAttempt = attemptId;
     const result = await requestHost(
@@ -664,7 +680,7 @@ async function offer(
         sourceId: source?.id,
         nativeCapture: nativeAvailable,
         continuousNativeCapture: hyprland || gnome,
-        nativeAudio: hyprland && settings?.audio === true,
+        nativeAudio,
         cursorOverlay: nativeOverlay,
         lease: lease.lease,
         sdp,
@@ -1432,7 +1448,6 @@ export function registerRemoteDesktopIpc(
     )
       remoteDesktop.stop(undefined, undefined, 'display-changed');
   });
-  let sessionTransition = 0;
   const sessionChanged = (unlock = false) => {
     const transition = ++sessionTransition;
     nativeCapture.stop(); // do not retain pixels from the previous OS session state
@@ -1448,7 +1463,12 @@ export function registerRemoteDesktopIpc(
         remoteDesktop.stop(undefined, undefined, 'input-failed');
       }
     }
-    if (videoLease && nativeDisplay && host && !host.isDestroyed())
+    if (
+      videoLease &&
+      (nativeDisplay || (nativeSettings?.audio && usesLinuxNativeAudio())) &&
+      host &&
+      !host.isDestroyed()
+    )
       host.send(DESKTOP_LOCAL.COMMAND, {
         id: randomUUID(),
         op: 'capture-reset',
@@ -1457,8 +1477,8 @@ export function registerRemoteDesktopIpc(
     const lease = videoLease;
     const generation = offerGeneration;
     const owner = host;
-    if (unlock && lease && nativeSettings?.audio && nativeWayland()) {
-      void isLinuxDesktopUnlocked()
+    if (unlock && lease && nativeSettings?.audio && usesLinuxNativeAudio()) {
+      void linuxAudioUnlocked()
         .then((unlocked) => {
           if (
             !unlocked ||
@@ -1516,14 +1536,20 @@ export function registerRemoteDesktopIpc(
       lease !== videoLease ||
       !remoteDesktop.hasLease(lease) ||
       !nativeSettings?.audio ||
-      !nativeWayland()
+      !usesLinuxNativeAudio()
     )
       throwIpcError('PERMISSION_DENIED', 'Invalid desktop audio lease');
     try {
       const generation = offerGeneration;
-      const unlocked = await isLinuxDesktopUnlocked();
+      const transition = sessionTransition;
+      const unlocked = await linuxAudioUnlocked();
       // A late check must not read or stop a replacement capture's audio.
-      if (generation !== offerGeneration || lease !== videoLease || !remoteDesktop.hasLease(lease))
+      if (
+        transition !== sessionTransition ||
+        generation !== offerGeneration ||
+        lease !== videoLease ||
+        !remoteDesktop.hasLease(lease)
+      )
         throw new Error('DESKTOP_LEASE_EXPIRED');
       if (!unlocked) {
         linuxAudio.stop();

@@ -31,7 +31,7 @@ export class LinuxDesktopAudio {
       spawn(
         executable,
         [
-          '--raw',
+          // '-' selects raw PCM on PipeWire, including Ubuntu 24.04 (no --raw option).
           '--format',
           'f32',
           '--rate',

@@ -115,8 +115,11 @@ vi.mock('../viewerDisplay', () => ({
   waitForDisplayRestore: h.waitForGeometry,
 }));
 vi.mock('electron', () => ({
-  app: { on: vi.fn() },
-  powerMonitor: { on: (name: string, fn: () => void) => h.powerHandlers.set(name, fn) },
+  app: { on: vi.fn(), commandLine: { getSwitchValue: () => '' } },
+  powerMonitor: {
+    on: (name: string, fn: () => void) => h.powerHandlers.set(name, fn),
+    getSystemIdleState: () => 'active',
+  },
   shell: {},
   nativeImage: {},
   screen: {
@@ -1453,3 +1456,30 @@ it.each([
     }
   },
 );
+
+it('uses lease-bound PipeWire audio with X11 Chromium video and never grants loopback', async () => {
+  Object.defineProperty(process, 'platform', { value: 'linux' });
+  h.linuxAudio = true;
+  const pending = h.deps.offer(
+    { lease: 'lease', display: { id: '1' } },
+    'sdp',
+    { audio: true },
+    false,
+    'x11-audio',
+  );
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await flush();
+  const command = h.owner.send.mock.calls.at(-1)[1];
+  expect(command).toMatchObject({ op: 'offer', nativeAudio: true });
+  expect(h.audioStart).toHaveBeenCalledOnce();
+  const grant = h.owner.session.setDisplayMediaRequestHandler.mock.calls[0][0];
+  const respond = vi.fn();
+  grant({ frame: h.owner.mainFrame, videoRequested: true, audioRequested: true }, respond);
+  expect(respond.mock.lastCall?.[0]?.audio).toBeUndefined();
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), command.id, 'answer');
+  await pending;
+  h.audioStop.mockClear();
+  h.powerHandlers.get('lock-screen')!();
+  expect(h.audioStop).toHaveBeenCalledOnce();
+  expect(h.owner.send.mock.calls.at(-1)[1]).toMatchObject({ op: 'capture-reset' });
+});
