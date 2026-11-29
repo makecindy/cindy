@@ -193,7 +193,8 @@ it.each(['kv', 'credential'] as const)('Desktop uninstall recovers a blocked %s 
   commitVolatileAppSession('cloud', owner, true);
   const scope = activeOwnerScopeKey();
   const noop = () => {};
-  const log = { warn: noop, info: noop };
+  const warnings: Array<{ message: string; details: Record<string, unknown> }> = [];
+  const log = { warn: (message: string, details: Record<string, unknown>) => warnings.push({ message, details }), info: noop };
   const stop = { clearGhost: noop, dropGhost: noop, disposeGhost: async () => {} };
   const download = new PluginDownloadSlot({
     root: id => ownerScopedUserDataPath('plugin-downloads', id), scope: activeOwnerScopeKey,
@@ -265,11 +266,18 @@ it.each(['kv', 'credential'] as const)('Desktop uninstall recovers a blocked %s 
   const removal = desktop.uninstall({}, part);
   if (failure === 'kv') {
     await expect(removal).resolves.toEqual({ ok: true });
+    expect(warnings).toContainEqual({
+      message: 'plugin uninstall private data cleanup failed; journal retained',
+      details: { id: part, stage: 'kv', code: expect.stringMatching(/^[A-Z][A-Z0-9_]*$/) },
+    });
     expect(fs.existsSync(ghost.dir)).toBe(false);
     expect(fs.existsSync(secret)).toBe(false);
     expect(privateFiles.every(file => !fs.existsSync(file))).toBe(true);
   } else {
     await expect(removal).rejects.toMatchObject({ code: 'INTERNAL', message: expect.stringContaining('Plugin credential removal failed') });
+    expect(warnings).not.toContainEqual(expect.objectContaining({
+      message: 'plugin uninstall private data cleanup failed; journal retained',
+    }));
     expect(fs.existsSync(ghost.dir)).toBe(true);
     expect(fs.existsSync(kv)).toBe(true);
     await expect(desktop.manager.install(packageFile, { namespace: 'test' })).resolves.toHaveProperty('rejection');

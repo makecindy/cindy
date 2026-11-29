@@ -362,6 +362,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     privateFiles: id => root('ghost-fs', id),
     removeHandoff: (id, check) => handoff.removeInstance(id, check),
     removeEngineAccounts: (id, check) => forgetPluginEngineAccountsOfPlugin(id, check),
+    warn: (message, details) => log.warn(message, details),
   });
   const notify = new GhostNotifySlot({ getGhost, broadcast: payload => publish('ghosts:notify', payload), log });
   const pipe = createGhostExecutionPipe({ dispatcher: () => dispatcher,
