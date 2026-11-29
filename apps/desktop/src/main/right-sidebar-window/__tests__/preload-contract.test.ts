@@ -82,6 +82,10 @@ it('exposes the same bound plugin App operations to the detached renderer', () =
   expect(exposedNestedKeys(source, 'maker')).toEqual(expect.arrayContaining(['mcpApps', 'onPluginUiAction', 'onPluginUiState']));
 });
 
+it('exposes the owner scope used by Worker preference storage', () => {
+  expect(topLevel).toEqual(expect.arrayContaining(['workerPrefsOwnerScopeKey']));
+});
+
 function extractBlock(src: string, key: string): string | null {
   const re = new RegExp(`(?:^|\\n)[ \\t]*${key}[ \\t]*:[ \\t]*\\{`, 'm');
   const match = re.exec(src);

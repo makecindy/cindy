@@ -19,6 +19,7 @@ import { SELECTION_CONTEXT_MENU_ADD_TO_CHAT_CHANNEL } from '../shared/selectionC
 
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import { createRemoteReadBridge } from './remoteReadBridge';
+import { dataOwnerStorageKey } from '../shared/ownerScopeKey';
 
 import { createAppearanceSnapshotBridge } from './appearanceSnapshot';
 import { PROVIDER_SHARE_IPC, type ProviderShareCommand } from '../shared/providerShare';
@@ -118,6 +119,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return off;
   },
   preferredSystemLocale: readPreferredSystemLocale(),
+  /** Same opaque owner key as owners/<scope>; never persist the raw account id in renderer preferences. */
+  workerPrefsOwnerScopeKey: (ownerId: string): string => {
+    if (typeof ownerId !== 'string' || !ownerId || ownerId.length > 256) throw new Error('Invalid owner id');
+    return dataOwnerStorageKey(ownerId);
+  },
   windowMinimize: (): void => ipcRenderer.send('window-minimize'),
   windowMaximize: (): void => ipcRenderer.send('window-maximize'),
   windowClose: (): void => ipcRenderer.send('window-close'),
