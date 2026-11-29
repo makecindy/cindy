@@ -84,10 +84,15 @@ export class SystemAudioMuteGuard {
         if (this.snapshot === null) {
           // Recorded before the OS write: a mute that takes effect but reports
           // failure (timeout) must still be restorable.
+          let recorded: AudioSnapshot | null = null;
           await muteOutputAndReadSnapshot((snapshot) => {
+            recorded = snapshot;
             this.snapshot = snapshot;
           });
-          log.info('muted for voice input', { ownerId, wasMuted: this.snapshot?.outputMuted });
+          log.info('muted for voice input', {
+            ownerId,
+            wasMuted: (recorded as AudioSnapshot | null)?.outputMuted,
+          });
         } else if (this.owners.size === 0) {
           // A rejected restore may still have reached the OS. Reassert mute for
           // the new owner without replacing the outstanding original snapshot.
