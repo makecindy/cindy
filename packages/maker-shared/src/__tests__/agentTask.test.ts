@@ -45,6 +45,16 @@ describe('remote Pi Subagent control compatibility', () => {
     expect(remoteSubagentStopFailureKind(new Error('[DEVICE_LINK_BUSY] queue full'))).toBe('unreachable');
     expect(remoteSubagentStopFailureKind({ code: 'UNSUPPORTED_CAPABILITY' })).toBeNull();
   });
+
+  // Unit regression: mobile passes raw DeviceLink errors to the shared stop
+  // classifier. Mapped desktop errors did not cover these code-only failures.
+  it.each(['INVOKE_TIMEOUT', 'BACKPRESSURE', 'LINK_NOT_OPEN', 'PEER_RESET'])(
+    'classifies raw %s as unreachable only when it is the error code',
+    (code) => {
+      expect(remoteSubagentStopFailureKind({ code })).toBe('unreachable');
+      expect(remoteSubagentStopFailureKind(new Error(`[${code}] transport error`))).toBeNull();
+    },
+  );
 });
 
 /** Verbatim async launch receipt from Claude Code 2.1.280 (agent/output ids shortened). */

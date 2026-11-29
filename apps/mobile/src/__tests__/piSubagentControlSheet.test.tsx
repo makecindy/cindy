@@ -140,10 +140,11 @@ it('reports only an absent channel as an update, keeping the stop entry availabl
   expect(host.textContent).toContain('message.renderer.statusRunning');
 });
 
-it('reports a temporary stop connection failure separately and leaves the run running', async () => {
+// UI unit regression: a raw mobile timeout must show the connection hint and preserve the running child.
+it.each(['DEVICE_OFFLINE', 'INVOKE_TIMEOUT'])('reports %s separately and leaves the run running', async (code) => {
   await mount();
   state.invoke.mockImplementation(async (_device, channel) => channel === 'local-db:subagent-runs:detail'
-    ? { supported: true, run } : Promise.reject(Object.assign(new Error('offline'), { code: 'DEVICE_OFFLINE' })));
+    ? { supported: true, run } : Promise.reject(Object.assign(new Error('transport error'), { code })));
   await act(async () => button('piSubagent.stop').click());
   expect(host.textContent).toContain('message.piSubagentControl.remoteStopUnreachable');
   expect(host.textContent).toContain('message.renderer.statusRunning');
