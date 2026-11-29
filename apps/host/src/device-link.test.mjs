@@ -244,6 +244,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   let piHoldGeneration = 0;
   let changePiOwnerAfterDiscovery = false;
   let changePiGenerationAfterDiscovery = false;
+  let hidePiRunAfterDiscovery = false;
   const piRun = { version: 1, runId: 'child-run', taskId: 'child-run', parentSessionId: 'task',
     runnerInstanceId: 'fixture-runner', state: 'running', startedAt: 1, updatedAt: 1,
     tasks: [{ childId: 'child-1', status: 'running' }] };
@@ -264,7 +265,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     listRuns: async () => {
       if (changePiOwnerAfterDiscovery) piOwner = { id: 'changed-account' };
       if (changePiGenerationAfterDiscovery) piHoldGeneration++;
-      return [piRun];
+      return hidePiRunAfterDiscovery ? [] : [piRun];
     },
     controlRuns: async (root, runId, action, options) => {
       options.beforeMailboxWrite();
@@ -390,6 +391,16 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.deepEqual(piLiveStops, []);
     assert.deepEqual(piSubagentControls.map(({ runId, action }) => ({ runId, action })),
       [{ runId: 'child-run', action: 'steer' }, { runId: 'child-run', action: 'stop' }]);
+    // When no detached run remains, the same Device Link channel reaches the
+    // Host's live exact-stop wrapper rather than reporting a false success.
+    hidePiRunAfterDiscovery = true;
+    try {
+      const liveStopped = await clients[0].invoke('host', {
+        channel: 'maker:agent-task:stop', args: ['task', 'child-run'],
+      });
+      assert.deepEqual(liveStopped, { ok: true, result: { ok: true } });
+      assert.deepEqual(piLiveStops, ['child-run']);
+    } finally { hidePiRunAfterDiscovery = false; }
     const followed = await clients[0].invoke('host', { channel: 'maker:pi-subagent:control',
       args: [{ sessionId: 'task', taskId: 'child-run', childId: 'child-1', action: 'follow_up', message: 'one more' }] });
     assert.deepEqual(followed, { ok: true, result: { ok: true, controlled: 1 } });
