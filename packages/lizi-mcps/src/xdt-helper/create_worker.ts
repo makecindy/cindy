@@ -37,7 +37,8 @@ type CreateWorkerErrorCode =
   | 'REMOTE_WORKDIR_NOT_FOUND'
   | 'REMOTE_WORKDIR_NOT_DIRECTORY'
   | 'REMOTE_WORKDIR_INVALID'
-  | 'REMOTE_WORKDIR_UNAVAILABLE';
+  | 'REMOTE_WORKDIR_UNAVAILABLE'
+  | 'DELIVERY_UNKNOWN';
 
 /** agent_device_id 里表示「这台电脑」(任务所在电脑)的取值。 */
 export const LOCAL_AGENT_DEVICE = 'local';

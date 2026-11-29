@@ -24495,7 +24495,7 @@
     "turnSwitch": {
       "preflightUnavailable": "Fuente actual no disponible o sin cuota; cambiado antes de enviar",
       "imageInput": "El mensaje incluye imágenes; cambiado a una fuente con visión",
-      "cacheExpired": "Ventana de caché expirada; fuente reelegida según la estrategia de ruta"
+      "cacheExpired": "Tarea retomada tras una pausa larga; fuente reelegida según la ruta"
     }
   },
   "projectSettings": {

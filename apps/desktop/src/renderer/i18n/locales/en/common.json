@@ -24247,7 +24247,7 @@
     "turnSwitch": {
       "preflightUnavailable": "Current source unavailable or out of quota; switched before sending",
       "imageInput": "Message includes images; switched to a vision-capable source",
-      "cacheExpired": "Prompt cache window expired; re-selected source by route strategy"
+      "cacheExpired": "Task resumed after a long break; re-selected source by route"
     }
   },
   "projectSettings": {

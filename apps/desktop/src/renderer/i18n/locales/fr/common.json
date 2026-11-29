@@ -24495,7 +24495,7 @@
     "turnSwitch": {
       "preflightUnavailable": "Source actuelle indisponible ou quota épuisé ; bascule avant envoi",
       "imageInput": "Le message contient des images ; bascule vers une source compatible vision",
-      "cacheExpired": "Fenêtre de cache expirée ; source réévaluée selon la stratégie de la route"
+      "cacheExpired": "Tâche reprise après une longue pause ; source réévaluée selon la route"
     }
   },
   "projectSettings": {
