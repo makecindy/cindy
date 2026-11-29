@@ -56,6 +56,28 @@ export async function isLogindSessionUnlocked(
   }
 }
 
+const LOGINCTL = '/usr/bin/loginctl';
+
+/** True only when logind positively has no session for this user, or the
+ * system has no logind tooling at all (containers). Any other failure is
+ * unknown and keeps callers failing closed. */
+async function hasNoLogindSession(
+  uid: number,
+  error: unknown,
+  opts: { timeout: number; maxBuffer: number },
+): Promise<boolean> {
+  if ((error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') return true;
+  try {
+    const { stdout } = await exec(LOGINCTL, ['list-sessions', '--no-legend'], opts);
+    // Columns start with SESSION UID on every systemd version.
+    return !stdout
+      .split(/\r?\n/)
+      .some((line) => line.trim().split(/\s+/)[1] === String(uid));
+  } catch {
+    return false;
+  }
+}
+
 type GraphicalSession =
   { kind: 'session'; id: string } | { kind: 'none' } | { kind: 'unavailable' };
 
@@ -90,15 +112,17 @@ export async function resolveLinuxGraphicalSession(
 
   const opts = { timeout: 1000, maxBuffer: 16_384 };
   try {
-    const user = properties(
-      (
-        await exec(
-          '/usr/bin/loginctl',
-          ['show-user', String(uid), '-p', 'Display', '-p', 'Sessions'],
-          opts,
-        )
-      ).stdout,
-    );
+    let userOutput: string;
+    try {
+      userOutput = (
+        await exec(LOGINCTL, ['show-user', String(uid), '-p', 'Display', '-p', 'Sessions'], opts)
+      ).stdout;
+    } catch (error) {
+      // logind refuses show-user for a user with no login session (headless Xvfb
+      // desktops, xvfb-run). That is "no session", as before discovery existed.
+      return (await hasNoLogindSession(uid, error, opts)) ? { kind: 'none' } : { kind: 'unavailable' };
+    }
+    const user = properties(userOutput);
     const primary = user.get('Display');
     const sessions = user.get('Sessions')?.split(/\s+/).filter(Boolean);
     if (
@@ -119,7 +143,7 @@ export async function resolveLinuxGraphicalSession(
           props: properties(
             (
               await exec(
-                '/usr/bin/loginctl',
+                LOGINCTL,
                 [
                   'show-session',
                   id,

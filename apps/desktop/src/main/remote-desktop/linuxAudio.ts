@@ -1,9 +1,31 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { accessSync, constants } from 'node:fs';
 
 const executable = '/usr/bin/pw-record';
 const bytesPerFrame = 8; // Stereo float32, 48 kHz.
 const maxBytes = 4800 * bytesPerFrame; // Never retain more than 100 ms.
+
+let rawFlag: string[] | undefined;
+/** Newer PipeWire needs --raw to write bare PCM to stdout. PipeWire 1.0
+ * (Ubuntu 24.04) has no such option and already writes bare PCM for '-'. */
+export function rawOutputArgs(
+  help: () => string = () =>
+    execFileSync(executable, ['--help'], { encoding: 'utf8', timeout: 1000, maxBuffer: 64 * 1024 }),
+): string[] {
+  if (rawFlag) return rawFlag;
+  try {
+    rawFlag = /(^|\s)--raw\b/m.test(help()) ? ['--raw'] : [];
+  } catch {
+    // Keep the long-standing flag when the probe itself fails.
+    rawFlag = ['--raw'];
+  }
+  return rawFlag;
+}
+
+/** Test seam. */
+export function resetRawOutputArgsForTesting(): void {
+  rawFlag = undefined;
+}
 
 export function supportsLinuxAudio(): boolean {
   if (process.platform !== 'linux') return false;
@@ -31,7 +53,7 @@ export class LinuxDesktopAudio {
       spawn(
         executable,
         [
-          // '-' selects raw PCM on PipeWire, including Ubuntu 24.04 (no --raw option).
+          ...rawOutputArgs(),
           '--format',
           'f32',
           '--rate',

@@ -85,3 +85,31 @@ it('refuses an ambiguous display when logind cannot bind it to one session', asy
     .mockResolvedValue({ stdout: 'User=1000\nType=x11\nActive=yes\nRemote=no\nDisplay=:0\n' });
   expect(await resolveLinuxGraphicalSession({ DISPLAY: ':0' })).toEqual({ kind: 'unavailable' });
 });
+
+// Regression: a headless XFCE/Xvfb desktop started by xvfb-run has no logind
+// session, so `loginctl show-user` fails. Treating that as "unknown" made the
+// X11 clipboard refuse every transfer while still advertising sync.
+it.each([
+  ['no logind session for this user', '    7 1001 other seat0 tty3 active no -\n', { kind: 'none' }],
+  ['no sessions at all', '', { kind: 'none' }],
+  ['a session exists but show-user failed', '    2 1000 me seat0 tty2 active no -\n', { kind: 'unavailable' }],
+])('classifies a failed show-user when there is %s', async (_name, listing, expected) => {
+  vi.stubGlobal('process', { ...process, getuid: () => 1000 });
+  h.exec
+    .mockRejectedValueOnce(new Error('User ID 1000 is not logged in or lingering'))
+    .mockResolvedValueOnce({ stdout: listing });
+  expect(await resolveLinuxGraphicalSession({ DISPLAY: ':99.0' })).toEqual(expected);
+  expect(h.exec).toHaveBeenLastCalledWith(
+    expect.stringMatching(/loginctl$/),
+    ['list-sessions', '--no-legend'],
+    expect.any(Object),
+  );
+});
+
+it('treats a system without loginctl as having no login session, but not other failures', async () => {
+  vi.stubGlobal('process', { ...process, getuid: () => 1000 });
+  h.exec.mockRejectedValueOnce(Object.assign(new Error('spawn loginctl ENOENT'), { code: 'ENOENT' }));
+  expect(await resolveLinuxGraphicalSession({ DISPLAY: ':99' })).toEqual({ kind: 'none' });
+  h.exec.mockRejectedValueOnce(new Error('timeout')).mockRejectedValueOnce(new Error('timeout'));
+  expect(await resolveLinuxGraphicalSession({ DISPLAY: ':99' })).toEqual({ kind: 'unavailable' });
+});
