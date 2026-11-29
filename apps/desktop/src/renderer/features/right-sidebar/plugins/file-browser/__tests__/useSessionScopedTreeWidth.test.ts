@@ -182,19 +182,28 @@ describe('useSessionScopedTreeWidth per-session persistence', () => {
  * - Bug 依据:2026-11-29 用户反馈文件浏览器打开 HTML 预览时树“右边拉不开”——指针进入
  *   webview 后 guest 吞掉 pointermove,树分隔条卡住;此前只有左栏拖宽会挂这个 class。
  * - 现有覆盖缺口:本文件只测持久化,没有拖拽路径;MainLayout 旧 effect 不覆盖树分隔条。
- * - 最小失败输入:pointerdown(button 0) 后读 body.classList,修复前不含 resizing-pane。
+ * - 最小失败输入:pointerdown(button 0) 后读 body.classList,修复前不含 resizing-pane;
+ *   拖拽中 dynamicTreeMax 变化(如折叠左栏)后再松手,旧实现 listener 被重建丢失,class 残留。
  * - tier:unit(jsdom,纯内存)。实测耗时:整文件约 0.6s(vitest run 单文件)。
  * class 名是与 globals.css 的契约:失效后果是拖到 webview 上分隔条卡死。
  */
 describe('useSessionScopedTreeWidth drag over embedded webviews', () => {
   afterEach(() => document.body.classList.remove('resizing-pane'));
 
-  it.each<[string, (hook: { unmount: () => void }) => void]>([
-    ['pointer release', () => act(() => { document.dispatchEvent(new MouseEvent('pointerup')); })],
+  const release = () => act(() => { document.dispatchEvent(new MouseEvent('pointerup')); });
+  type Hook = { unmount: () => void; rerender: (props: { max: number }) => void };
+
+  it.each<[string, (hook: Hook) => void]>([
+    ['pointer release', release],
     ['unmount mid-drag', hook => hook.unmount()],
+    ['the tree max changes mid-drag and the pointer is released', (hook) => {
+      hook.rerender({ max: TREE_MAX_DYN - 50 });
+      release();
+    }],
   ])('makes webviews pointer-transparent while dragging and restores them after %s', (_label, finish) => {
-    const { result, unmount } = renderHook(() =>
-      useSessionScopedTreeWidth({ sessionId: 's1', dynamicTreeMax: TREE_MAX_DYN }),
+    const { result, unmount, rerender } = renderHook(
+      ({ max }: { max: number }) => useSessionScopedTreeWidth({ sessionId: 's1', dynamicTreeMax: max }),
+      { initialProps: { max: TREE_MAX_DYN } },
     );
 
     act(() => {
@@ -206,7 +215,7 @@ describe('useSessionScopedTreeWidth drag over embedded webviews', () => {
     act(() => { document.dispatchEvent(new MouseEvent('pointermove', { clientX: 500 })); });
     expect(result.current.width).toBe(TREE_DEFAULT_WIDTH + 100);
 
-    finish({ unmount });
+    finish({ unmount, rerender });
     expect(document.body.classList.contains('resizing-pane')).toBe(false);
   });
 });
