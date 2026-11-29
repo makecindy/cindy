@@ -18,6 +18,7 @@ import { restoreAutoReviewUserIntent, type AutoReviewHistoryMessage } from '../a
 import { AgentInputCoordinator } from '../agent-input-coordinator.desktop.js';
 import { createPluginTargetReviewLoader } from '../../cindy-brain/pluginTargetReview.js';
 import { createPluginTaskReviewResolver } from '../pluginTaskReviewContext.js';
+import { createOrcaWorkerApprovalContext } from '../orcaWorkerApprovalContext.js';
 
 const source = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8');
 const compile = (code: string) => ts.transpileModule(code, {
@@ -88,6 +89,7 @@ it.each([false, true])('preserves target scope through accepted delivery (delega
   let review!: ReturnType<typeof createPluginTaskReviewResolver>;
   const bindings = {
     createPluginTargetReviewLoader, createPluginTaskReviewResolver,
+    orcaWorkerApproval: createOrcaWorkerApprovalContext({ readInput: () => null, captureTargetScope: () => () => null }),
     setAutoReviewContextResolver: (resolver: typeof review) => { review = resolver; },
     getCurrentDbClientSnapshot: () => owner, drainPersistQueue: vi.fn(), assertPluginTargetQueuedDelivery: vi.fn(),
     pluginDelegationAuthorizationRevision: () => 'approved', getPluginTaskDefaults: vi.fn(), inputCoordinator,
