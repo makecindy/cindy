@@ -117,6 +117,10 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
       if (!bindingCommandRunning && view.binding?.state !== 'pending' && view.binding?.state !== 'awaiting_confirmation') {
         attempt = null;
       }
+      if (!bindingCommandRunning && view.enabled &&
+          (view.binding?.state === 'expired' || view.binding?.state === 'failed' || view.binding?.state === 'denied')) {
+        manager.setProviderEnabled(telegram, false);
+      }
       notifyObservers();
     },
   });
@@ -241,9 +245,15 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
       try {
         assertCurrent();
         cancelBinding();
-        if (!enabled && snapshot().binding?.state !== 'confirmed') manager.setProviderEnabled(telegram, false);
+      } catch {
+        log.warn();
       } finally {
         attempt = null;
+        try {
+          if (snapshot().binding?.state !== 'confirmed') manager.setProviderEnabled(telegram, false);
+        } catch {
+          log.warn();
+        }
       }
       throw error;
     } finally {

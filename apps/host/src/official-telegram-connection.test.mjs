@@ -27,6 +27,7 @@ async function hookRelay(t, options = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'cindy-host-official-telegram-'));
   let upgrades = 0;
   let refreshes = 0;
+  let currentOwner = true;
   const relay = new WebSocketServer({
     host: '127.0.0.1', port: 0,
     verifyClient(_info, accept) { accept(++upgrades > (options.unauthorizedUpgrades ?? 0), 401); },
@@ -66,13 +67,14 @@ async function hookRelay(t, options = {}) {
         send(socket, makeProviderBindState(options.binding ?? CURRENT));
       }
       if (frame.type === 'provider.bind.start') {
+        if (options.retireOwnerOnBindStart) currentOwner = false;
         send(socket, makeProviderBindUpdate({
           ...CURRENT,
           replyTo: frame.payload.requestId,
           state: options.replacement ? 'awaiting_confirmation' : 'pending',
           attemptId: 'fixture-attempt',
           connectUrl: options.replacement ? null : LINK,
-          expiresAt: Date.now() + 60_000,
+          expiresAt: Date.now() + (options.bindExpiresInMs ?? 60_000),
           actions: options.replacement ? ['cancel'] : ['cancel', 'open_connect_url'],
         }));
       }
@@ -83,7 +85,7 @@ async function hookRelay(t, options = {}) {
   const host = createHostOfficialTelegramConnection({
     accountFingerprint,
     ownerRoot: root,
-    isCurrent: () => true,
+    isCurrent: () => currentOwner,
     assertWritable() {},
     getTelegramUrl: () => 'ws://127.0.0.1:' + relay.address().port,
     getAuthToken: async () => 'synthetic-cindy-hook-account',
@@ -98,8 +100,48 @@ async function hookRelay(t, options = {}) {
     await rm(root, { force: true, recursive: true });
   });
   host.start();
-  return { host, root, frames, cancelled, relay, refreshes: () => refreshes };
+  return { host, root, frames, cancelled, relay, refreshes: () => refreshes, upgrades: () => upgrades };
 }
+
+// The local CLI receives a pending link, then its watchdog expires without a
+// server terminal frame. The old Host kept the lane enabled and reconnected on restart.
+test('expired official Telegram link closes the connection and stays disabled after restart', { timeout: 5_000 }, async t => {
+  const { host, root, relay, upgrades } = await hookRelay(t, { bindExpiresInMs: 80 });
+  await host.control('official-connect');
+  const store = createSlackHookStore({
+    filePath: path.join(root, 'official-hook-settings.json'), defaultUrl: () => '',
+    getAccountFingerprint: () => 'host-fixture-account', log: { warn() {} },
+  });
+  for (let i = 0; i < 100 && store.get().telegramEnabled; i++) await delay(10);
+  assert.equal(store.get().telegramEnabled, false);
+  for (let i = 0; i < 100 && relay.clients.size; i++) await delay(10);
+  assert.equal(relay.clients.size, 0);
+  const beforeRestart = upgrades();
+  host.close();
+  const restarted = createHostOfficialTelegramConnection({
+    ownerRoot: root, accountFingerprint: 'host-fixture-account', isCurrent: () => true,
+    assertWritable() {}, getTelegramUrl: () => 'ws://127.0.0.1:' + relay.address().port,
+    getAuthToken: async () => 'synthetic-cindy-hook-account', refreshAuthToken: async () => false,
+    deviceInfo: () => ({ deviceId: 'fixture-cloud-host', deviceName: 'Fixture device' }), agents: ['codex'],
+  });
+  t.after(() => restarted.close());
+  restarted.start();
+  // real-wait: observe that the restarted loopback connection does not open.
+  await delay(100);
+  assert.equal(upgrades(), beforeRestart);
+});
+
+// A retired owner can invalidate the CLI's wait while the bind reply is in flight.
+// The failed local operation must close its persisted enable bit before a restart.
+test('account change during official Telegram connect clears the pending enabled state', { timeout: 5_000 }, async t => {
+  const { host, root } = await hookRelay(t, { retireOwnerOnBindStart: true });
+  await assert.rejects(host.control('official-connect'), /Account changed/);
+  const store = createSlackHookStore({
+    filePath: path.join(root, 'official-hook-settings.json'), defaultUrl: () => '',
+    getAccountFingerprint: () => 'host-fixture-account', log: { warn() {} },
+  });
+  assert.equal(store.get().telegramEnabled, false);
+});
 
 // Integration: the local Host control handler uses the real shared manager and
 // socket. Existing Desktop cases do not guard Host status/persistence against
