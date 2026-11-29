@@ -326,6 +326,11 @@ Codex 的回退上限为 **42 MiB**，不会恢复到原来的 128 MiB，Claude 
 [模型请求超限时的附件恢复](media-storage-and-protocols.md#模型请求超限时的附件恢复)为正本；
 实现入口为 `oversizedAttachmentRecoveryCore.ts` 的 `createRequestSizeController`。
 
+`XDT_REQUEST_MAX_BYTES` 是同一套请求体积控制的隐藏字节上限，默认 **16 MiB**，只接受
+大于等于 1 MiB 的整数字节值；未设置、低于下限或非法值保持默认。它约束派发前 controller
+的最终 wire body，在宿主进程创建／重建 controller 时读取；不是设置页项目，也不改变
+`maxRequestBodyBytes` 的入口内存／回退边界。调整后须重启宿主进程。
+
 ### 代理图片压缩
 
 `XDT_IMAGE_COMPRESSION_DISABLE` 是 Desktop 与 Node Host 的隐藏进程环境开关，不进入设置页或

@@ -54,9 +54,48 @@ export interface RequestSizeResult {
 }
 
 const MiB = 1024 * 1024;
-export const DEFAULT_REQUEST_SIZE_TRIGGER = 32 * MiB;
+/**
+ * Hard ceiling for one model request's final wire body.
+ *
+ * This is deliberately below the historical 32 MiB buffer/ingress guards: a
+ * body that large can spend the whole request timeout uploading, and a
+ * text-only body cannot be shrunk by attachment recovery. The last successful
+ * production samples before the 2026-11-29 incident were ~28.75 MB and the
+ * first zero-output 300 s hang was ~28.77 MB, so 16 MiB keeps half of the
+ * observed working size as headroom for slower uplinks while still blocking
+ * the pathological case before dispatch. Override with
+ * `XDT_REQUEST_MAX_BYTES`; see docs/dev-rules/media-storage-and-protocols.md.
+ */
+export const DEFAULT_REQUEST_SIZE_TRIGGER = 16 * MiB;
 export const DEFAULT_REQUEST_SIZE_TARGET = 14 * MiB;
 export const DEFAULT_QUICK_PATH_BYTES = 4 * MiB;
+export const REQUEST_SIZE_MAX_BYTES_ENV = 'XDT_REQUEST_MAX_BYTES';
+export const REQUEST_TEXT_TOO_LARGE_MESSAGE = 'REQUEST_TEXT_TOO_LARGE';
+
+/** Validate the hidden request-size override; invalid values keep the default. */
+export function resolveRequestSizeBytes(
+  value: string | undefined,
+  fallback = DEFAULT_REQUEST_SIZE_TRIGGER,
+): number {
+  if (value === undefined || value.trim() === '') return fallback;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed >= 1 * MiB ? parsed : fallback;
+}
+
+/** A text-only request that cannot be made smaller without dropping context. */
+export class RequestTextTooLargeError extends Error {
+  readonly code = 'request_text_too_large';
+
+  constructor(readonly bytes: number, readonly limitBytes: number) {
+    super(REQUEST_TEXT_TOO_LARGE_MESSAGE);
+    this.name = 'RequestTextTooLargeError';
+  }
+}
+
+export function isRequestTextTooLargeError(error: unknown): error is RequestTextTooLargeError {
+  return error instanceof RequestTextTooLargeError
+    || (error instanceof Error && error.message === REQUEST_TEXT_TOO_LARGE_MESSAGE);
+}
 
 
 type JsonNode = {
@@ -336,7 +375,8 @@ function decodeBase64(value: string): Buffer {
 export async function controlRequestSize(body: Buffer, format: WireFormat, policy: RequestSizePolicy = {}, preserve: (bytes: Buffer, mimeType: string, occurrence: number) => Promise<string>): Promise<RequestSizeResult | null> {
   const disableRemoval = policy.allowRemoval === false;
   const trigger = disableRemoval ? Number.MAX_SAFE_INTEGER : policy.triggerBytes ?? DEFAULT_REQUEST_SIZE_TRIGGER;
-  const target = disableRemoval ? Number.MAX_SAFE_INTEGER : policy.targetBytes ?? DEFAULT_REQUEST_SIZE_TARGET;
+  const target = disableRemoval ? Number.MAX_SAFE_INTEGER
+    : Math.min(policy.targetBytes ?? DEFAULT_REQUEST_SIZE_TARGET, trigger);
   const familyPolicy = disableRemoval ? undefined : policy.triggerImages === undefined ? familyLimit(policy.modelFamily)
     : { trigger: policy.triggerImages, keep: policy.targetImages ?? Math.floor(policy.triggerImages * 0.44) };
   const quickLimit = Math.min(trigger, DEFAULT_QUICK_PATH_BYTES);
@@ -346,7 +386,7 @@ export async function controlRequestSize(body: Buffer, format: WireFormat, polic
   const occurrences: ImageOccurrence[] = [];
   const assistantState = { count: 0 };
   for (const item of modelItems(root, format)) walkImages(item, format, occurrences, assistantState);
-  if (body.length > trigger && occurrences.length === 0) throw new Error('REQUEST_TEXT_TOO_LARGE');
+  if (body.length > trigger && occurrences.length === 0) throw new RequestTextTooLargeError(body.length, trigger);
 
   const prepared = new Map<number, { bytes: Buffer; mimeType: string; changed: boolean }>();
   const preprocessor = policy.preprocessor ?? NOOP_IMAGE_PREPROCESSOR;
@@ -464,7 +504,7 @@ export async function controlRequestSize(body: Buffer, format: WireFormat, polic
   }
   prefixBytes += Buffer.byteLength(text.slice(prefixEnd));
   await compactPrefix(assistantState.count);
-  if (prefixBytes > trigger) throw new Error('REQUEST_TEXT_TOO_LARGE');
+  if (prefixBytes > trigger) throw new RequestTextTooLargeError(prefixBytes, trigger);
   if (rewrites.size === 0) return null;
 
   const replacements = [...rewrites.values()].sort((a, b) => a.start - b.start);
@@ -477,7 +517,7 @@ export async function controlRequestSize(body: Buffer, format: WireFormat, polic
   segments.push(text.slice(cursor));
   const result = Buffer.from(segments.join(''));
   if (result.length > trigger) {
-    throw new Error('REQUEST_TEXT_TOO_LARGE');
+    throw new RequestTextTooLargeError(result.length, trigger);
   }
   return { body: result, parsedBody: root.value, changed: result.compare(body) !== 0, originalBytes: body.length, bytes: result.length, removedImages, imageCount: prepared.size, reason: policy.reason ?? (removed.size ? 'budget' : 'preprocessed') };
 }

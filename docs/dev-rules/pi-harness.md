@@ -515,7 +515,12 @@ Pi CLI 管理入口、内核自更新与旧工具兼容的执行边界见
   availability degraded）由 Cindy 的既有有界续跑守卫兜底；结构化状态／错误类别优先，
   不把裸 `unavailable`／`degraded` 当重试依据，不伪造 HTTP 503。已有正文或工具结果时
   发送续跑指令，保留已有结果；用户 Stop 取消待续跑。Pi `auto_retry_end(success=false)`
-  已用尽原生预算时保持 `pi-gateway-drop` 终态，不再叠加 Host 重试。本规则不修改受管
+  已用尽原生预算时保持 `pi-gateway-drop` 终态，不再叠加 Host 重试。但首次尝试就是
+  「超时 + 本轮 usage 全为 0、未收到任何流式内容」时，Cindy 在 `auto_retry_start` 用 Pi
+  原生 `abort_retry` 取消相同请求的重发，终态 reason 使用 `pi-request-timeout`；该 reason
+  不进入候选路由切换或 interrupted-turn 自动续跑白名单。502/503/连接重置以及已有部分
+  输出的超时仍归 `pi-gateway-drop`。本机请求体超过派发前上限时用 `request-too-large`
+  终态，也不通过换模型重试。本规则不修改受管
   Pi 二进制、版本或原生重试上限；原生分类兼容需由 Pi 上游独立修正。
   重试耗尽即释放运行标记并发布失败收尾与空闲状态，Host Stop 则保留取消结果；
   不依赖可能缺席的 `agent_settled`，不把失败伪装成原生成功。新 `agent_start` 前
