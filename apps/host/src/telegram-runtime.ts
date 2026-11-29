@@ -23,7 +23,8 @@ import { clearPersonalChannelChoice, readPersonalChannelChoice } from '../../des
 import { bindImRuntimePorts, type ImRuntimePorts } from '../../desktop/src/main/im/shared/runtimePorts.js';
 import { TELEGRAM_ORCHESTRATOR_CONFIG, wireTelegramOrchestrator } from '../../desktop/src/main/im/telegram/index.js';
 import { readTelegramBehavior } from '../../desktop/src/main/im/telegram/behaviorStore.js';
-import { FEISHU_ORCHESTRATOR_CONFIG, wireFeishuOrchestrator } from '../../desktop/src/main/im/feishu/index.js';
+import { wireFeishuOrchestrator } from '../../desktop/src/main/im/feishu/index.js';
+import { FEISHU_ORCHESTRATOR_CONFIG } from '../../desktop/src/main/im/shared/feishuOrchestratorConfig.js';
 import { createFeishuUiText } from '../../desktop/src/main/im/feishu/uiTextCore.js';
 import { imText } from '../../desktop/src/main/im/shared/imText.js';
 import '../../desktop/src/main/im/transportText.js';

@@ -12,7 +12,6 @@
  */
 
 import type { FeishuIM } from '@cindy/im';
-import { IM_DEFAULT_EFFORT_OVERRIDES, IM_DEFAULT_SETTINGS } from '../../../shared/imDefaultSettings.js';
 
 import { createImOrchestrator, type ImOrchestrator } from '../shared/orchestrator';
 import type { ImOrchestratorConfig } from '../shared/types';
@@ -20,13 +19,6 @@ import { buildFeishuAdapterCore, type FeishuAdapterPorts } from './adapterCore';
 
 /** 兼容别名 — 历史命名, 形状即 ImOrchestratorConfig。 */
 export type FeishuOrchestratorConfig = ImOrchestratorConfig;
-
-export const FEISHU_ORCHESTRATOR_CONFIG: ImOrchestratorConfig = {
-  agentKind: IM_DEFAULT_SETTINGS.agentKind,
-  defaultModel: IM_DEFAULT_SETTINGS.agents[IM_DEFAULT_SETTINGS.agentKind].model,
-  defaultPermissionMode: 'auto',
-  effortOverrides: IM_DEFAULT_EFFORT_OVERRIDES,
-};
 
 export interface WireFeishuOrchestratorOptions {
   /** Platform-owned filesystem and localized text; the channel logic stays shared. */
