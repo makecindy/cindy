@@ -275,6 +275,8 @@ export function SubscriptionAccountsSection({
     }
   }, [providerId, cache, plugin]);
   const retryNotice = useRef<string | null>(null);
+  // An account sent to the browser to verify: coming back to Cindy checks it again right away.
+  const verifying = useRef<string | null>(null);
   const retry = (target: true | string) => {
     if (retryNotice.current) toast.dismiss(retryNotice.current);
     return refresh(target, key => { retryNotice.current = toast.error(t(key)); });
@@ -287,11 +289,13 @@ export function SubscriptionAccountsSection({
         : event.providerId === kind) void refresh();
     });
     const focus = () => {
-      void refresh();
+      const verified = verifying.current;
+      verifying.current = null;
+      void refresh(verified ?? undefined);
     };
     window.addEventListener('focus', focus);
     // Account usage refreshes behind a short host cache; keep windows and reset times current.
-    const timer = window.setInterval(focus, 60_000);
+    const timer = window.setInterval(() => { void refresh(); }, 60_000);
     return () => {
       ++epoch.current;
       retrying.current = undefined;
@@ -550,6 +554,8 @@ export function SubscriptionAccountsSection({
                   ? t('subscriptionAccounts.loginSignedInAs', { identity: account.signedInIdentity })
                   : account.authIssue === 'claude-account-mismatch' || account.authIssue === 'account-mismatch'
                   ? t('subscriptionAccounts.loginIdentityMismatchStatus')
+                  : account.authIssue === 'verification-required'
+                  ? t('subscriptionAccounts.verificationRequiredStatus')
                   : account.authIssue === 'claude-token-account-mismatch'
                   ? t('subscriptionAccounts.longLivedToken.mismatchStatus')
                   : account.paused
@@ -710,7 +716,24 @@ export function SubscriptionAccountsSection({
                                 {t('subscriptionAccounts.loginAgain')}
                               </Button>
                             )}
-                            {account.status === 'unavailable' && !account.apiKey && (
+                            {account.authIssue === 'verification-required' && account.verificationUrl && (
+                              <Tip text={t('subscriptionAccounts.verifyAccountDetail')}>
+                                <Button
+                                  data-settings-search-action="Verify this subscription account in the browser"
+                                  variant="secondary"
+                                  tone="quiet"
+                                  size="sm"
+                                  aria-label={t('subscriptionAccounts.verifyAccountAria', { name })}
+                                  onClick={() => {
+                                    verifying.current = account.id;
+                                    void window.electronAPI.openExternal(account.verificationUrl!);
+                                  }}
+                                >
+                                  {t('subscriptionAccounts.verifyAccount')}
+                                </Button>
+                              </Tip>
+                            )}
+                            {account.status === 'unavailable' && !account.apiKey && account.authIssue !== 'verification-required' && (
                               <Button data-settings-search-action="Retry reading this unavailable subscription account" variant="secondary" tone="quiet" size="sm"
                                 loading={refreshing && retrying.current === account.id} disabled={refreshing || busy} onClick={() => void retry(account.id)}>
                                 {t('commonUi.retry')}

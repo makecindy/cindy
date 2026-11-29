@@ -15,6 +15,7 @@ import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionS
 import {
   cancelPluginHarnessAccountLogin,
   getPluginHarnessRegistry,
+  invalidatePluginHarnessUsage,
   loginPluginHarnessAccount,
   readPluginHarnessAccountStatus,
   readPluginHarnessUsage,
@@ -101,6 +102,8 @@ interface StatusSnapshot {
   /** The plugin could not answer (busy, timed out, not running): not proof of a sign-out. */
   failed: boolean;
   at: number;
+  /** When the plugin was asked: a status asked before a quota read ended cannot reflect that read. */
+  requestedAt: number;
 }
 
 interface LoginState {
@@ -260,12 +263,13 @@ async function readStatus(
   if (!force && fresh) return cached;
   const flight = state.statusFlights.get(key);
   if (flight && force !== true) return flight;
+  const requestedAt = Date.now();
   const read: Promise<StatusSnapshot> = (async (): Promise<StatusSnapshot> => {
     try {
       const status = await readPluginHarnessAccountStatus(ref.engineKey, dirOf(ref, accountId));
-      return { status, failed: status === null, at: Date.now() };
+      return { status, failed: status === null, at: Date.now(), requestedAt };
     } catch {
-      return { status: null, failed: true, at: Date.now() };
+      return { status: null, failed: true, at: Date.now(), requestedAt };
     }
   })().then(snapshot => {
     if (runtime !== state) return snapshot;
@@ -274,8 +278,19 @@ async function readStatus(
     if (current !== read) return current ?? state.status.get(key) ?? snapshot;
     const previous = state.status.get(key);
     state.status.set(key, snapshot);
-    if (previous && (previous.status?.state !== snapshot.status?.state || previous.failed !== snapshot.failed))
+    if (previous && (previous.status?.state !== snapshot.status?.state || previous.failed !== snapshot.failed
+      || needsVerification(previous) !== needsVerification(snapshot)))
       changed(ref.engineKey);
+    // Verified in the browser: the quota the plugin could not read before is readable now.
+    if (needsVerification(previous) && !needsVerification(snapshot) && snapshot.status?.state === 'signed-in')
+      void (async () => {
+        // A quota read may still be finishing when status changes. Let it finish before invalidating
+        // both caches, so its stale null cannot win and the registry's manual cooldown is cleared.
+        await state.usageFlights.get(key)?.catch(() => {});
+        if (runtime !== state) return;
+        invalidatePluginHarnessUsage(ref.engineKey, dirOf(ref, accountId));
+        await readUsage(state, ref, accountId, true);
+      })().catch(() => {});
     const identity = displayIdentity(snapshot.status);
     if (snapshot.status?.state === 'signed-in' && identity) void rememberIdentity(ref.engineKey, accountId, identity);
     return snapshot;
@@ -334,8 +349,20 @@ async function readUsage(
       usage = cached?.usage ?? null;
     }
     if (runtime === state) {
-      state.usage.set(key, { usage, at: Date.now() });
+      const readAt = Date.now();
+      state.usage.set(key, { usage, at: readAt });
       if (JSON.stringify(cached?.usage ?? null) !== JSON.stringify(usage)) changed(ref.engineKey, 'usage');
+      // The plugin learns that an account needs verification (or no longer does) from reading its
+      // quota. A status asked before this read ended cannot know: when the quota first appears or
+      // goes away and the status disagrees, ask again, so a new account shows its verification step
+      // right after sign-in instead of an empty quota. A quota that stays empty asks nothing more.
+      if (!cached || (cached.usage === null) !== (usage === null)) void (async () => {
+        await state.statusFlights.get(key)?.catch(() => {});
+        const snapshot = state.status.get(key);
+        if (runtime === state && snapshot && !snapshot.failed && snapshot.requestedAt <= readAt
+          && snapshot.status?.state === 'signed-in' && (usage === null) !== needsVerification(snapshot))
+          await readStatus(state, ref, accountId, true);
+      })().catch(() => {});
     }
     return usage;
   })();
@@ -380,6 +407,11 @@ function persistCooling(state: RuntimeState, engineKey: string, accountId: strin
   void writePluginEngineAccountCooling({ [engineKey]: { [accountId]: scopes } });
 }
 
+/** Signed in, but the provider wants the account verified in a browser before it can be used. */
+function needsVerification(snapshot: StatusSnapshot | undefined): boolean {
+  return snapshot?.status?.state === 'signed-in' && !!snapshot.status.verification;
+}
+
 function signedInFor(snapshot: StatusSnapshot | undefined, account: PluginEngineAccountConfig): boolean {
   if (snapshot?.status?.state !== 'signed-in') return false;
   // A re-login that ended as someone else keeps the account out until its own identity returns.
@@ -396,6 +428,7 @@ function signedInFor(snapshot: StatusSnapshot | undefined, account: PluginEngine
  * doing so rather than stopping a setup that worked. Accounts Cindy added must be confirmed signed in.
  */
 function admissibleFor(snapshot: StatusSnapshot | undefined, account: PluginEngineAccountConfig): boolean {
+  if (needsVerification(snapshot)) return false;
   if (signedInFor(snapshot, account)) return true;
   return account.id === 'default' && !account.reloginIdentity && (!snapshot || snapshot.failed);
 }
@@ -417,7 +450,7 @@ export function readPluginEngineAccountBlocked(engineKey: string, accountId: str
   if (!account) return true;
   if (accountCooling(state, engineKey, accountId, model)) return true;
   const snapshot = state.status.get(accountKey(engineKey, accountId));
-  if (snapshot && !snapshot.failed && !signedInFor(snapshot, account)) return true;
+  if (snapshot && !snapshot.failed && (!signedInFor(snapshot, account) || needsVerification(snapshot))) return true;
   return pluginUsageState(state.usage.get(accountKey(engineKey, accountId))?.usage, model, Date.now()).limited;
 }
 
@@ -1052,6 +1085,8 @@ function accountStatus(
   const snapshot = state.status.get(key);
   if (!snapshot || snapshot.failed) return 'unavailable';
   if (!signedInFor(snapshot, account)) return 'signed-out';
+  // Older views without the verification issue show it as unavailable (retry), not as signed out.
+  if (needsVerification(snapshot)) return 'unavailable';
   const cooling = currentCooling(state.cooling.get(key), Date.now())[''];
   return cooling || pluginUsageState(state.usage.get(key)?.usage, undefined, Date.now()).limited ? 'limited' : 'ready';
 }
@@ -1076,7 +1111,9 @@ function accountView(state: RuntimeState, ref: PluginEngineProviderRef, account:
     ...(snapshot?.status?.plan ? { plan: snapshot.status.plan } : {}),
     directory,
     status: accountStatus(state, ref.engineKey, account),
-    ...(mismatch ? { authIssue: 'account-mismatch' as const, ...(live ? { signedInIdentity: live } : {}) } : {}),
+    ...(mismatch ? { authIssue: 'account-mismatch' as const, ...(live ? { signedInIdentity: live } : {}) }
+      : signedInFor(snapshot, account) && snapshot?.status?.verification
+        ? { authIssue: 'verification-required' as const, verificationUrl: snapshot.status.verification.url } : {}),
     running: state.running.get(key)?.size ?? 0,
     ...(usage ? { usage: { plugin: usage } } : {}),
   };

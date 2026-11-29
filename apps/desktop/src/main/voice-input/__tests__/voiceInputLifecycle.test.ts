@@ -23,7 +23,7 @@ const m = vi.hoisted(() => {
     readonly plan = plans.shift()!;
     readonly activeProviderKind = 'litellm-volcengine-sauc-asr';
     listener?: (event: AsrEvent) => void;
-    constructor() { providers.push(this); }
+    constructor(readonly candidates?: Array<{ kind: string; lastResort?: boolean }>) { providers.push(this); }
     start = vi.fn(async () => { this.plan.started.resolve(); await this.plan.connect.promise; });
     stop = vi.fn(async () => {});
     flushAudio = vi.fn(async () => { this.plan.flushing.resolve(); await this.plan.flush; this.listener?.({ type: 'stable', text: 'spoken', at: 0 }); });
@@ -33,6 +33,9 @@ const m = vi.hoisted(() => {
   }
   return {
     deferred, plan, plans, providers, Provider, owner: 'owner-a', boundary: false, muted: false,
+    offlineEnabled: false, offlineReady: false,
+    cancelOfflineDownload: vi.fn(), releaseOfflineEngine: vi.fn(),
+    settingsUpdated: null as null | ((before: { offlineAsrEnabled: boolean; offlineAsrAlwaysLocal: boolean }, after: { offlineAsrEnabled: boolean; offlineAsrAlwaysLocal: boolean }) => void),
     supportedContextFields: [] as string[],
     isOverlaySender: false,
     overlayTarget: null as { processName: string; bundleId?: string } | null,
@@ -77,11 +80,11 @@ vi.mock('../VoiceInputModelSelection.js', () => ({
   setVoiceInputModelSelection: vi.fn(), validateVoiceInputCustomAsrConfig: vi.fn(),
 }));
 vi.mock('../VoiceInputDataStore.js', () => ({ registerVoiceInputDataStoreIpc: vi.fn(),
-  voiceInputDataStore: { getSettings: () => ({ speakerFilterEnabled: false }), updateSettings: vi.fn() } }));
+  voiceInputDataStore: { getSettings: () => ({ speakerFilterEnabled: false, offlineAsrEnabled: m.offlineEnabled }), updateSettings: vi.fn(), onSettingsUpdated: (callback: typeof m.settingsUpdated) => { m.settingsUpdated = callback; } } }));
 vi.mock('../speaker/index.js', () => ({ registerVoiceSpeakerFilterIpc: vi.fn(), getSpeakerFilterService: () => ({ createGate: () => undefined }) }));
 vi.mock('../local-asr/index.js', () => ({
   registerVoiceLocalAsrIpc: vi.fn(),
-  getLocalAsrService: () => ({ supported: true, isReady: () => false, getStatus: () => ({ supported: true, ready: false, error: 'not_configured' }) }),
+  getLocalAsrService: () => ({ supported: true, isReady: () => m.offlineReady, cancelDownload: m.cancelOfflineDownload, releaseEngine: m.releaseOfflineEngine }),
 }));
 vi.mock('loudness', () => ({ default: { getMuted: async () => m.muted,
   setMuted: async (value: boolean) => { await m.setMuted(value); m.muted = value; } } }));
@@ -115,7 +118,7 @@ vi.mock('../RealtimeAsrWebSocketProvider.js', () => ({ RealtimeAsrWebSocketProvi
 vi.mock('../VolcengineSaucAsrProvider.js', () => ({ VolcengineSaucAsrProvider: class {} }));
 vi.mock('../VoiceInputProviderHealth.js', () => ({ orderVoiceInputProvidersByHealth: (_kind: string, chain: string[]) => chain }));
 
-import { registerVoiceInputIpc } from '../index.js';
+import { prewarmVoiceInputProvider, registerVoiceInputIpc } from '../index.js';
 import { systemAudioMuteGuard } from '../SystemAudioMuteGuard.js';
 
 let nextId = 100;
@@ -139,6 +142,10 @@ beforeEach(() => {
   m.providers.length = 0;
   m.owner = 'owner-a';
   m.boundary = false;
+  m.offlineEnabled = false;
+  m.offlineReady = false;
+  m.cancelOfflineDownload.mockClear();
+  m.releaseOfflineEngine.mockClear();
   m.supportedContextFields = [];
   m.isOverlaySender = false;
   m.overlayTarget = null;
@@ -155,6 +162,30 @@ afterEach(async () => {
 });
 
 describe('registered main dictation lifecycle (#6656)', () => {
+  // PR #13807: the setting can hide the download row immediately; cancelling
+  // centrally must stop the transfer even if the user leaves this page.
+  it('cancels the model transfer when offline recognition is switched off', () => {
+    m.settingsUpdated!({ offlineAsrEnabled: true, offlineAsrAlwaysLocal: false }, { offlineAsrEnabled: false, offlineAsrAlwaysLocal: false });
+    expect(m.cancelOfflineDownload).toHaveBeenCalledOnce();
+    expect(m.releaseOfflineEngine).toHaveBeenCalledOnce();
+  });
+  // PR #13807: the press-prewarmed chain must retain the offline last resort
+  // when the run claims that in-flight connection, not only on a cold start.
+  it('claims a prewarmed chain with the ready on-device fallback', async () => {
+    m.offlineEnabled = true;
+    m.offlineReady = true;
+    const warmup = plan();
+    warmup.disposed.resolve();
+    await prewarmVoiceInputProvider({ pressTriggered: true, refinementEnabled: false });
+    await warmup.started.promise;
+    expect(m.providers[0]?.candidates?.at(-1)).toMatchObject({ kind: 'local-sherpa-onnx', lastResort: true });
+
+    const event = windowEvent();
+    const starting = start(event);
+    warmup.connect.resolve();
+    expect((await starting).ok).toBe(true);
+    expect(m.providers).toHaveLength(1);
+  });
   // PRRT_kwDOTgdRUs62LQU0: existing cancellation tests disabled refinement,
   // so event suppression hid a post-cancel billable dispatch. Real registered
   // handlers/controller; only the external refiner is replaced. Unit tier.

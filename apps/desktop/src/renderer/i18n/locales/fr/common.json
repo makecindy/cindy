@@ -3146,7 +3146,8 @@
         "refinement": "Affinage",
         "preferences": "Préférences",
         "usageData": "Consommation",
-        "speakerFilter": "Filtre par empreinte vocale"
+        "speakerFilter": "Filtre par empreinte vocale",
+        "offlineAsr": "Reconnaissance hors ligne"
       },
       "serviceSource": {
         "label": "Service vocal",
@@ -3228,8 +3229,7 @@
           "gatewayKey": "Nécessite que votre passerelle IA prenne en charge cette route ASR en temps réel",
           "codexLogin": "Utilise votre connexion Codex",
           "elevenlabsKey": "Utilise votre clé ElevenLabs (variable d'environnement)",
-          "codexRealtimeUnsupported": "Indisponible : la connexion Codex n'est pas un identifiant OpenAI API Realtime",
-          "localOffline": "Exécution hors ligne sur cet appareil (sans compte ni clé API)"
+          "codexRealtimeUnsupported": "Indisponible : la connexion Codex n'est pas un identifiant OpenAI API Realtime"
         },
         "credentialError": {
           "gatewayMissing": "Aucune clé de passerelle IA trouvée ; ce modèle est indisponible.",
@@ -3237,24 +3237,10 @@
           "elevenlabsMissing": "Aucune clé ElevenLabs configurée (variable d'environnement) ; ce modèle est indisponible.",
           "customAsrConfigMissing": "Complétez et enregistrez les paramètres du service ASR en temps réel avant de lancer la saisie vocale.",
           "customAsrKeyMissing": "Ajoutez et enregistrez une clé API pour le service ASR en temps réel personnalisé.",
-          "codexRealtimeUnsupported": "La connexion Codex ne peut pas être utilisée pour la reconnaissance vocale en temps réel. Choisissez un service ASR pris en charge.",
-          "localAsrModelMissing": "Sélectionnez un dossier de modèle ASR sherpa-onnx local avant de démarrer la dictée hors ligne.",
-          "localAsrUnsupported": "La reconnaissance vocale hors ligne locale n'est pas prise en charge sur cette architecture."
+          "codexRealtimeUnsupported": "La connexion Codex ne peut pas être utilisée pour la reconnaissance vocale en temps réel. Choisissez un service ASR pris en charge."
         },
         "manageProviders": "Ouvrir les fournisseurs de modèles",
-        "reset": "Réinitialiser",
-        "localAsr": {
-          "optionLabel": "Reconnaissance vocale hors ligne (sherpa-onnx)",
-          "optionDescription": "Reconnaissance ONNX locale, 100 % hors ligne sans compte ni clé API",
-          "notice": "Choisissez un dossier de modèle hors ligne sherpa-onnx (SenseVoice, Paraformer, Whisper ou Transducer contenant tokens.txt et les poids .onnx). L’audio reste sur cet ordinateur.",
-          "modelDirLabel": "Dossier du modèle local",
-          "readyStatus": "Prêt · {{kind}} ({{folder}})",
-          "unsupportedStatus": "Non pris en charge sur cette plateforme",
-          "notConfiguredStatus": "Aucun dossier de modèle sélectionné",
-          "clearFolder": "Effacer",
-          "chooseFolder": "Choisir le dossier du modèle",
-          "invalidFolder": "Ce dossier ne contient pas de modèle sherpa-onnx pris en charge (tokens.txt et fichiers .onnx)."
-        }
+        "reset": "Réinitialiser"
       },
       "historyToggle": {
         "show": "Afficher l'historique récent",
@@ -3403,8 +3389,7 @@
             "all": "Tous",
             "automatic": "Automatiques",
             "manual": "Manuels",
-            "candidates": "Candidats",
-            "suppressed": "Masqués"
+            "candidates": "Candidats"
           },
           "sources": {
             "automatic": "Auto",
@@ -3418,12 +3403,6 @@
             "delete": "Supprimer",
             "deleteAriaLabel": "Supprimer le terme ajouté automatiquement : {{term}}"
           },
-          "export": {
-            "csv": "Exporter CSV",
-            "json": "Exporter JSON",
-            "successCsv": "Dictionnaire exporté en CSV",
-            "successJson": "Dictionnaire exporté en JSON"
-          },
           "candidates": {
             "hint": "Termes observés lors de vos corrections manuelles, pas encore promus automatiquement. Ajoutez-les ou supprimez-les.",
             "evidenceCount": "Observé {{count}}×",
@@ -3431,14 +3410,6 @@
             "promoteTooltip": "Ajouter immédiatement ce candidat au dictionnaire",
             "promotedToast": "« {{term}} » ajouté au dictionnaire",
             "empty": "Aucun terme candidat pour le moment."
-          },
-          "suppressed": {
-            "hint": "Les termes supprimés ne sont plus réajoutés automatiquement. Restaurez l’apprentissage ou rajoutez-les.",
-            "restore": "Réautoriser",
-            "addToDictionary": "Rajouter",
-            "restoredToast": "Apprentissage automatique rétabli pour « {{term}} »",
-            "addedToast": "« {{term}} » remis dans le dictionnaire",
-            "empty": "Aucun terme masqué."
           }
         }
       },
@@ -3565,6 +3536,32 @@
             "failed": "Impossible de créer l'empreinte vocale. Réessayez.",
             "microphone": "Le microphone ne peut pas être utilisé. Vérifiez l'autorisation du microphone et l'appareil.",
             "noAudio": "Aucun son ne provient du microphone. Vérifiez l'appareil et réessayez."
+          }
+        }
+      },
+      "offlineAsr": {
+        "label": "Reconnaissance vocale hors ligne",
+        "hint": "Quand le réseau ou le service vocal est indisponible, votre voix est reconnue sur cet ordinateur.",
+        "ariaLabel": "Activer ou désactiver la reconnaissance vocale hors ligne",
+        "unsupported": "Le système de cet ordinateur ne prend pas encore en charge la reconnaissance vocale hors ligne.",
+        "privacy": "La reconnaissance hors ligne s’effectue sur cet ordinateur et votre voix n’est jamais envoyée. Modèle : SenseVoice-Small de FunAudioLLM.",
+        "actionFailed": "Une erreur s’est produite. Réessayez plus tard.",
+        "alwaysLocal": {
+          "label": "Toujours reconnaître sur cet ordinateur",
+          "hint": "Votre voix est toujours reconnue sur cet ordinateur, sans passer par le cloud. Avec le service Cindy, l’amélioration vocale est désactivée dans ce mode.",
+          "ariaLabel": "Activer ou désactiver toujours reconnaître sur cet ordinateur"
+        },
+        "model": {
+          "needed": "Nécessite le téléchargement d’un modèle de reconnaissance d’environ {{size}}.",
+          "download": "Télécharger",
+          "downloading": "Téléchargement du modèle de reconnaissance ({{done}} / {{total}})",
+          "cancel": "Annuler",
+          "retry": "Réessayer",
+          "failed": {
+            "network": "Impossible de télécharger le modèle de reconnaissance. Vérifiez votre réseau et réessayez.",
+            "disk": "Impossible d’enregistrer le modèle de reconnaissance. Vérifiez l’espace disque et réessayez.",
+            "checksum": "Le modèle de reconnaissance téléchargé n’a pas passé la vérification. Réessayez.",
+            "unavailable": "Le modèle de reconnaissance n’est pas disponible pour le moment. Réessayez plus tard."
           }
         }
       }
@@ -15723,11 +15720,7 @@
           "description": "Autorisez l'accès au micro, puis cliquez à nouveau sur la saisie vocale.",
           "confirm": "Accorder l'autorisation",
           "cancel": "Annuler"
-        },
-        "rewriteSelected": "Réécriture vocale",
-        "rewriteSelectedTooltip": "Dictez une consigne pour réécrire le texte sélectionné (le texte original est conservé en cas d’échec)",
-        "rewriteSelectedAria": "Réécrire le texte sélectionné par la voix",
-        "rewriteFailed": "La réécriture vocale n’a pas abouti ; votre texte sélectionné a été conservé."
+        }
       },
       "remoteSwitchFailed": "Échec de la modification du paramètre distant ; non appliquée",
       "switchFailed": "Échec de la modification du paramètre ; non appliquée",
@@ -24154,6 +24147,10 @@
     },
     "loginAccountAria": "Se reconnecter à {{name}}",
     "loginIdentityMismatchStatus": "Le compte ne correspond pas",
+    "verificationRequiredStatus": "Vérification requise",
+    "verifyAccount": "Vérifier",
+    "verifyAccountAria": "Vérifier {{name}} dans le navigateur",
+    "verifyAccountDetail": "Le service demande de vérifier ce compte dans votre navigateur avant de l’utiliser. Son quota s’affiche une fois la vérification terminée.",
     "loginIdentityMismatch": "Vous avez utilisé un autre compte. Reconnectez-vous avec le compte affiché sur cette ligne.",
     "loginSignedInAs": "Le compte ne correspond pas · actuellement {{identity}}",
     "loginSignedInElsewhere": "La ligne de commande est toujours connectée à un autre compte : se reconnecter ne le changera pas. Déconnectez-vous d’abord dans la ligne de commande, puis choisissez Se reconnecter. Pour un compte ajouté séparément, retirez-le puis ajoutez-le à nouveau.",

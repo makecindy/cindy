@@ -177,7 +177,14 @@ export interface SubscriptionAccountView extends Omit<SubscriptionAccountConfig,
   /** Advisory diagnosis only; absent on older hosts. Never includes CLI output. */
   authIssue?: 'codex-provider-managed-auth' | 'claude-account-mismatch' | 'account-mismatch'
     /** 2026-11-24: the long-lived token appears to belong to another account than this one. */
-    | 'claude-token-account-mismatch';
+    | 'claude-token-account-mismatch'
+    /**
+     * 2026-11-29: a plugin engine account is signed in, but its provider wants it verified in a
+     * browser first (status `unavailable` for older views). `verificationUrl` is the page to open.
+     */
+    | 'verification-required';
+  /** https page that finishes `verification-required`; opened only by an explicit click. */
+  verificationUrl?: string;
   /**
    * 2026-11-29, plugin engines: with `account-mismatch`, the account the CLI is signed in as now;
    * `identity` then stays the account this row stands for. Older hosts omit it.
