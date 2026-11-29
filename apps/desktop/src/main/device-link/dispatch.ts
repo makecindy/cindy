@@ -518,7 +518,7 @@ export interface InboundDispatchPorts {
   admitSharedTaskFsWatchTopics: typeof admitSharedTaskFsWatchTopics;
   transcribeRemoteVoiceInput?: typeof transcribeRemoteVoiceInput;
   readTelegramRemoteStatus?: typeof readTelegramRemoteStatus;
-  setTelegramRemoteOnline?: typeof setTelegramRemoteOnline;
+  setTelegramRemoteOnline?: (request: unknown, controllerDeviceId: string) => ReturnType<typeof setTelegramRemoteOnline>;
   adviseAndRecordVoiceInputDictionaryLearning?: typeof adviseAndRecordVoiceInputDictionaryLearning;
   buildMobileDictionarySnapshot?: typeof buildMobileDictionarySnapshot;
   mutateMobileDictionary?: typeof mutateMobileDictionary;
@@ -1192,6 +1192,16 @@ function projectInvokeResultForTunnel(
         isTurnRunning: row.isTurnRunning,
         ...(typeof row.activityPhase === 'string' && typeof row.activityAttention === 'boolean'
           ? { activityPhase: row.activityPhase, activityAttention: row.activityAttention } : {}),
+        ...(row.worktreeProvisioningStatus === 'provisioning' || row.worktreeProvisioningStatus === 'failed'
+          ? {
+              worktreeProvisioningStatus: row.worktreeProvisioningStatus,
+              ...(row.worktreeProvisioningStage === 'queued' || row.worktreeProvisioningStage === 'creating'
+                ? { worktreeProvisioningStage: row.worktreeProvisioningStage } : {}),
+              ...(typeof row.worktreeProvisioningStartedAt === 'number'
+                ? { worktreeProvisioningStartedAt: row.worktreeProvisioningStartedAt } : {}),
+              ...(typeof row.worktreeProvisioningError === 'string'
+                ? { worktreeProvisioningError: row.worktreeProvisioningError.slice(0, 300) } : {}),
+            } : {}),
       };
     });
     return complete ? { format: 'active-sessions-v2', sessions: projected } : projected;
@@ -5629,7 +5639,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
   }
   if (payload.channel === DL_TELEGRAM_SET_ONLINE_CHANNEL) {
     try {
-      const result = await setTelegramRemoteOnline((payload.args ?? [])[0]);
+      const result = await setTelegramRemoteOnline((payload.args ?? [])[0], src);
       return { ok: true, result };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);

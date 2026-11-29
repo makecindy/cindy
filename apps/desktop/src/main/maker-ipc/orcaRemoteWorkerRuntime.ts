@@ -80,6 +80,7 @@ export interface OrcaRemoteWorkerRuntimeDeps {
     markWorkerDone?: boolean,
   ): Promise<void>;
   isOwnerCurrent?(): boolean;
+  notifyBlockedInput(ref: RemoteWorkerRef, noticeId: string, message: string, isCurrent: () => boolean): Promise<boolean>;
   onTurnStarted(proxySessionId: string): Promise<void>;
   /** 同步冻结已完成宿主 accepted 生命周期的回报身份，异步收尾不得重新读取新派活身份。 */
   captureTurnEnded(proxySessionId: string): (turn: RemoteWorkerTurnEnd, report: RemoteWorkerReportContext) => Promise<boolean>;
@@ -139,6 +140,7 @@ interface ReportHistoryScan {
 }
 
 interface WorkerState {
+  blockedNotice?: { clientId: string; retryAt: number };
   ref: RemoteWorkerRef;
   inTurn: boolean;
   awaiting: AwaitingReport | null;
@@ -366,13 +368,14 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
   async function readDelivery(ref: RemoteWorkerRef, clientIds: string[]): Promise<{
     states: string[];
     dispatchedInput?: InputDeliveryProjection['dispatchedInput'];
+    blockedHead?: string;
     waitingForTurn: boolean;
   }> {
     const projection = (await deps.invoke(ref.deviceId, 'maker:input:get-projection', [
       ref.remoteSessionId,
       { deliveryClientIds: clientIds },
     ])) as Partial<Pick<AgentInputProjection,
-      'turnInProgress' | 'autoResumePending' | 'usageLimitWait' | 'pendingQueue' | 'recovery'
+      'turnInProgress' | 'autoResumePending' | 'usageLimitWait' | 'pendingQueue' | 'recovery' | 'error'
     >> & InputDeliveryProjection;
     const receipts = Array.isArray(projection?.deliveryReceipts) ? projection.deliveryReceipts : [];
     const states = clientIds.map((id) => {
@@ -396,6 +399,9 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
     const pendingResume = pendingQueue.some(item => item?.autoResume === true && ownsInput(item));
     return {
       states,
+      blockedHead: recovery?.kind === 'queue-head' && pendingQueue[0]?.clientId === recovery.clientId
+        && projection?.error?.startsWith('LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_UNAVAILABLE]')
+        && states[clientIds.indexOf(recovery.clientId)] === 'pending' ? recovery.clientId : undefined,
       dispatchedInput: projection?.dispatchedInput,
       // autoResumePending covers backoff and preparation; it is absent while the
       // hidden continuation is queued. turnInProgress also fences a stale idle
@@ -510,6 +516,19 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
       awaiting.historyScan = null;
       awaiting.missingReplyPolls = 0;
       return;
+    }
+    const blocked = delivery.blockedHead;
+    if (blocked && (state.blockedNotice?.clientId !== blocked || state.blockedNotice.retryAt <= deps.now())) {
+      const notice = { clientId: blocked, retryAt: deps.now() + 60_000 };
+      state.blockedNotice = notice;
+      const noticeId = `orca-blocked:${blocked}`;
+      const receipt = await deps.readLeadReportReceipt(state.ref.leadSessionId, noticeId);
+      const isCurrent = () => current(state) && state.awaiting === awaiting && awaiting.clientIds === pendingIds;
+      if (!isCurrent()) return;
+      const message = `运行设备上的订阅账号不可用，派活消息 ${blocked} 仍在 Worker 队首。请在运行设备的任务中检查账号后重试原消息，避免重复派活。`;
+      if (receipt !== 'unknown' || await deps.notifyBlockedInput(state.ref, noticeId, message, isCurrent)) {
+        notice.retryAt = Infinity;
+      }
     }
     const { states } = delivery;
     // 仍在运行设备的队列里(排在用户插话之后等)，继续等。
@@ -989,7 +1008,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
           // 请求可能已送达、只是回执丢了：按 clientId 查一次投递回执，已在队列或对话里就算送达，
           // 不重发(enqueue 按 clientId 幂等，但这里不做盲重试)。查不到再按失败处理。
           if (
-            errorCode(err) === 'INVOKE_TIMEOUT' ||
+            errorCode(err) === 'INVOKE_TIMEOUT' || errorCode(err) === 'DELIVERY_UNKNOWN' ||
             (err as { inFlight?: unknown })?.inFlight === true
           ) {
             const delivery = await readDelivery(ref, [params.clientId]).catch(() => null);

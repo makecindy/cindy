@@ -4408,7 +4408,7 @@ describe('tasks using imported Codex connections', () => {
       else {
         const lease = await acquireSubscriptionAccount('openai', model, [], false, { accountId: 'imported' });
         if (bound) await lease!.bind(['task:t', 'native:old']);
-        lease!.observeFailure(Object.assign(new Error('usage limit'), { codexErrorInfo: 'usageLimitExceeded' }), model, 'run');
+        lease!.observeFailure(Object.assign(new Error('Request stopped'), { codexErrorInfo: 'usageLimitExceeded' }), model, 'run');
         lease!.release();
       }
       h.routeAllowed.mockReturnValue(!denied);
@@ -6685,7 +6685,7 @@ describe('native account assignment on the executing computer', () => {
   // PR #9837 / unit: an actual CLI failure without account_usage must outrank
   // optimistic cached quota. The previous group regression pre-exhausted it.
   it.each([
-    ['startup', 'exhausted'], ['terminal', 'unknown'], ['send', 'healthy'],
+    ['startup', 'exhausted'], ['terminal', 'unknown'], ['send', 'healthy'], ['structured-send', 'healthy'],
   ] as const)('does not reuse the failed account after %s with a %s backup', async (failure, backup) => {
     const model = 'claude-sonnet-5-5';
     const now = Date.now();
@@ -6696,11 +6696,19 @@ describe('native account assignment on the executing computer', () => {
         sevenDay: { utilization: dir.endsWith('second') ? backup === 'exhausted' ? 100 : 40 : 20,
           resetsAt: now / 1000 + 86400 },
       } });
-    const error = new AgentStartupStoppedError(new Error("You've hit your usage limit"));
-    const start = vi.fn(async () => {
+    // #13900: some native send failures only identify the five-hour limit in SDK fields.
+    const error = failure === 'structured-send'
+      ? Object.assign(new Error('Request stopped'), { sdkError: 'rate_limit', usageResetAt: now + 3600_000 })
+      : new AgentStartupStoppedError(new Error("You've hit your usage limit"));
+    const sends: Array<string | undefined> = [];
+    const start = vi.fn(async (opts: StartSessionOptions) => {
+      const directory = opts[NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir;
       if (failure === 'startup') throw error;
-      return { id: 'failed-native', close: async () => {},
-        send: async () => { if (failure === 'send') throw error; },
+      return { id: directory === 'anthropic/default' ? 'failed-native' : 'fresh-native', close: async () => {},
+        send: async () => {
+          sends.push(directory);
+          if (directory === 'anthropic/default' && (failure === 'send' || failure === 'structured-send')) throw error;
+        },
         events: async function* () { yield { type: 'error', data: { sdkError: 'rate_limit' } }; },
       } as unknown as AgentSessionHandle;
     });
@@ -6712,7 +6720,7 @@ describe('native account assignment on the executing computer', () => {
     if (failure === 'startup') await expect(agent.startSession(options)).rejects.toThrow('usage limit');
     else {
       const handle = await agent.startSession(options);
-      if (failure === 'send') await expect(handle.send({ type: 'user', content: 'hello' })).rejects.toThrow('usage limit');
+      if (failure === 'send' || failure === 'structured-send') await expect(handle.send({ type: 'user', content: 'hello' })).rejects.toBe(error);
       else for await (const _event of handle.events()) { /* Consume the actual wrapper. */ }
       await handle.close();
       expect(h.bindings.get('native:failed-native')?.accountId).toBe('default');
@@ -6722,9 +6730,16 @@ describe('native account assignment on the executing computer', () => {
     }
     expect(await readSubscriptionPoolModelAvailability('anthropic', model)).toBe(backup === 'healthy');
     if (backup === 'healthy') {
-      const next = await acquireSubscriptionAccount('anthropic', model, ['task:new']);
-      expect(next?.account.configDir).toBe('anthropic/second');
-      next?.release();
+      const fresh = await acquireSubscriptionAccount('anthropic', model, ['task:new']);
+      expect(fresh?.account.configDir).toBe('anthropic/second');
+      fresh?.release();
+      const readSession = async () => ({ status: 'active', providerId: 'anthropic', agentKind: 'claude-code', model, sdkSessionId: 'failed-native' });
+      expect(await prepareSubscriptionAccountFailover('failed-task', { readSession, isRunning: () => false,
+        rebuild: async () => {} })).toBe(true);
+      const next = await agent.startSession(options);
+      await next.send({ type: 'user', content: 'continue' });
+      expect(sends).toEqual(['anthropic/default', 'anthropic/second']);
+      await next.close();
     } else if (backup === 'exhausted') {
       await expect(acquireSubscriptionAccount('anthropic', model, ['task:new'])).rejects.toThrow('[SUBSCRIPTION_POOL_MODEL_LIMITED]');
     }

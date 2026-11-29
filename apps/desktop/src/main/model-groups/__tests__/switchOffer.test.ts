@@ -122,6 +122,56 @@ describe('computeModelGroupSwitchOffer', () => {
     expect(await computeModelGroupSwitchOffer(d, 's1')).toMatchObject({ providerId: 'anthropic' });
   });
 
+  // §6.1, unit (2026-11-29 user report "clicking the offer does nothing"): the banner click now applies through the
+  // automatic takeover's switch. That lookup must land on the very source the banner named, even when the route's
+  // auto-switch is off, instead of the automatic same-engine-first ladder (acct-b) or nothing at all.
+  it('applies the clicked banner offer through recovery with the manual order, even with auto-switch off', async () => {
+    for (const autoSwitch of [undefined, false] as const) {
+      const d = deps({ config: { routes: [{ ...route('order'), ...(autoSwitch === false ? { autoSwitch } : {}) }] } });
+      const banner = await computeModelGroupSwitchOffer(d, 's1');
+      const clicked = await computeModelGroupSwitchOffer(d, 's1', {
+        current: CANDIDATES[0], visited: new Set(), accountUnavailable: true, recordUnavailable: vi.fn(), manual: true,
+      });
+      expect(banner).toMatchObject({ agentKind: 'cc', providerId: 'anthropic', model: 'opus' });
+      expect(clicked).toMatchObject({ agentKind: banner!.agentKind, providerId: banner!.providerId, model: banner!.model });
+    }
+    // The automatic takeover keeps its same-engine-first order.
+    expect(await computeModelGroupSwitchOffer(deps(), 's1', {
+      current: CANDIDATES[0], visited: new Set(), accountUnavailable: true, recordUnavailable: vi.fn(),
+    })).toMatchObject({ providerId: 'acct-b' });
+  });
+
+  // §4.2 / §6.1, unit (2026-11-29 user report): the provider group refused its whole pool for this model
+  // (REMOTE_AGENT_GROUP_USAGE_LIMIT). The banner offered the same provider on another own computer, which the group took
+  // back and refused again, so the click did nothing. Same provider on own computers is skipped; a share is another quota.
+  it('skips the same provider on other own computers after the provider group refused the whole pool', async () => {
+    const groupRoute: ModelGroupRoute = {
+      id: 'r1', name: '主力编程', strategy: 'order',
+      candidates: [
+        { agentKind: 'cc', providerId: 'anthropic', model: 'opus', agentDeviceId: 'mini' },
+        { agentKind: 'cc', providerId: 'anthropic', model: 'fable', accountId: 'sub3' },
+        { agentKind: 'cc', providerId: 'anthropic', model: 'fable', agentDeviceId: 'share:friend' },
+        { agentKind: 'codex', providerId: 'acct-b', model: 'gpt' },
+      ],
+    };
+    const facts = [fact('Claude', null), fact('Claude · sub3', used(10)), fact('Friend', used(10)), fact('B', used(10))];
+    const d = deps({
+      config: { routes: [groupRoute] }, facts,
+      row: { agentKind: 'cc', providerId: 'anthropic', model: 'opus', agentDeviceId: 'mini' },
+      pickedKey: modelGroupCandidateKey(groupRoute.candidates[0]),
+    });
+    expect(await computeModelGroupSwitchOffer(d, 's1')).toMatchObject({ model: 'fable', accountId: 'sub3' });
+    expect(await computeModelGroupSwitchOffer(d, 's1', undefined, { providerGroupExhausted: true }))
+      .toMatchObject({ providerId: 'anthropic', agentDeviceId: 'share:friend' });
+    // The automatic takeover gets the same fact from the coordinator's verified group quota error.
+    const auto = await computeModelGroupSwitchOffer(d, 's1', {
+      current: groupRoute.candidates[0], visited: new Set(), accountUnavailable: true, recordUnavailable: vi.fn(),
+      providerGroupExhausted: true,
+    });
+    expect(auto?.agentDeviceId).toBe('share:friend');
+    expect(auto?.accountId).toBeUndefined();
+  });
+
   it.each(['high', undefined])('keeps the route effort only when the fallback supports it: %s', async effort => {
     const d = deps({
       config: { routes: [{ ...route('order'), effort: 'high' }] },
@@ -824,30 +874,93 @@ describe('evaluateModelGroupBeforeSend', () => {
     });
   });
 
-  it('protects warm prompt cache and re-evaluates only after cache expires', async () => {
-    const healthyFacts = [
-      { ...fact('A', used(80)), providerType: 'openai' },
-      { ...fact('A', used(80)), providerType: 'openai' },
-      { ...fact('Claude', used(30)), providerType: 'anthropic' },
-      { ...fact('B', used(10)), providerType: 'openai' },
-    ];
+  // §4.4 久置重选(2026-11-29 用户裁决)：原来源能用就一直留着；只有放了很久且上下文已经很长才重看，且只在明显更好时换。
+  const WINDOW = 200_000;
+  const HEAVY = 150_000;
+  const sized = (f: ModelGroupCandidateFacts): ModelGroupCandidateFacts => ({ ...f, contextWindow: WINDOW });
+
+  it('keeps a continuing task on its source until it is both long idle and context-heavy', async () => {
     const d = turnDeps({
       config: { routes: [route('headroom')] },
-      facts: healthyFacts,
+      facts: [fact('A', used(80)), fact('A', used(80)), fact('Claude', used(30)), fact('B', used(10))].map(sized),
     });
-    // 2 minutes since last turn -> cache still warm -> stay on current source
-    expect(await evaluateModelGroupBeforeSend(d, 's1', {
+    const at = (idleMs: number, contextTokens: number) => evaluateModelGroupBeforeSend(d, 's1', {
       source: 'desktop', agentKind: 'codex', providerId: 'acct-a', model: 'gpt',
-      lastTurnEndedAt: NOW - 2 * 60_000,
-    }, { hasImages: false })).toEqual({ action: 'keep', reason: 'cache-warm' });
-    // 6 minutes since last turn -> cache expired -> re-evaluate and pick higher remaining quota
-    expect(await evaluateModelGroupBeforeSend(d, 's1', {
-      source: 'desktop', agentKind: 'codex', providerId: 'acct-a', model: 'gpt',
-      lastTurnEndedAt: NOW - 6 * 60_000,
-    }, { hasImages: false })).toMatchObject({
+      lastTurnEndedAt: NOW - idleMs, contextTokens,
+    }, { hasImages: false });
+    expect(await at(30 * 60_000, HEAVY)).toEqual({ action: 'keep', reason: 'cache-warm' });
+    expect(await at(5 * HOUR, HEAVY)).toEqual({ action: 'keep', reason: 'cache-warm' });
+    // 放了一天多但上下文不长：不值得换。
+    expect(await at(25 * HOUR, 20_000)).toEqual({ action: 'keep', reason: 'cache-warm' });
+    // 放了一天多、上下文已占窗口大半：余量明显更多的来源接手。
+    expect(await at(25 * HOUR, HEAVY)).toMatchObject({
       action: 'switch',
       cause: 'cache-expired',
       target: { providerId: 'acct-b' },
+    });
+  });
+
+  // 回归：「自动」选法两个来源读不到额度、分数打平时，隔 10 分钟发消息被软轮转挪到另一台电脑的插件引擎。
+  it.each(['expiring', 'rotate', 'weighted', 'drain'] as const)(
+    'never rotates a continuing task away from an equally good source (%s)',
+    async (strategy) => {
+      const local: ModelGroupCandidate = { agentKind: 'cc', providerId: 'relay', model: 'opus' };
+      const sameSeat: ModelGroupCandidate = { agentKind: 'cc', providerId: 'relay-2', model: 'opus' };
+      const remote: ModelGroupCandidate = { agentKind: 'acp', providerId: 'acp-plugin:agy:agy', model: 'gemini', agentDeviceId: 'dev-2' };
+      const d = turnDeps({
+        config: { routes: [{ id: 'r1', name: '主力', strategy, candidates: [local, remote, sameSeat] }] },
+        facts: [
+          sized(fact('Relay', null)),
+          { ...fact('Antigravity', null), contextWindow: 256_000 },
+          { ...fact('Relay 2', null), contextWindow: 256_000 },
+        ],
+        pickedKey: modelGroupCandidateKey(local),
+      });
+      for (const idleMs of [10 * 60_000, 30 * HOUR]) {
+        expect(await evaluateModelGroupBeforeSend(d, 's1', {
+          source: 'desktop', agentKind: 'cc', providerId: 'relay', model: 'opus',
+          // §4.4 regression: a 184k native thread on a 200k source can stay even without 10% headroom.
+          sdkSessionId: 'thread', lastTurnEndedAt: NOW - idleMs, contextTokens: 184_000,
+        }, { hasImages: false })).toMatchObject({ action: 'keep' });
+      }
+    },
+  );
+
+  // §4.4 unit regression through the send evaluator. The equal-quota test above misses the case
+  // where a busy source qualifies for a switch but an idle source with no quota gain wins.
+  it.each([
+    { bestUsed: 89, idleUsed: 95 },
+    { bestUsed: 10, idleUsed: 12 },
+  ])('picks the quota winner despite concurrent work ($bestUsed% used)', async ({ bestUsed, idleUsed }) => {
+    const d = turnDeps({
+      config: { routes: [{ ...route('expiring'), candidates: [CANDIDATES[0], CANDIDATES[2], CANDIDATES[3]] }] },
+      facts: [
+        { ...sized(fact('A', used(95))), running: 1 },
+        { ...sized(fact('Claude', used(bestUsed))), running: 4 },
+        sized(fact('B', used(idleUsed))),
+      ],
+    });
+    expect(await evaluateModelGroupBeforeSend(d, 's1', {
+      source: 'desktop', agentKind: 'codex', providerId: 'acct-a', model: 'gpt',
+      lastTurnEndedAt: NOW - 25 * HOUR, contextTokens: HEAVY,
+    }, { hasImages: false })).toMatchObject({
+      action: 'switch', cause: 'cache-expired', target: { providerId: 'anthropic' },
+    });
+  });
+
+  it('changes engine on a long idle only when the context is already heavy', async () => {
+    const claude = CANDIDATES[2];
+    const d = turnDeps({
+      config: { routes: [{ id: 'r1', name: '主力', strategy: 'order', candidates: [claude, CANDIDATES[0]] }] },
+      facts: [fact('Claude', used(10)), fact('A', used(10))].map(sized),
+    });
+    const at = (idleMs: number, contextTokens: number) => evaluateModelGroupBeforeSend(d, 's1', {
+      source: 'desktop', agentKind: 'codex', providerId: 'acct-a', model: 'gpt',
+      lastTurnEndedAt: NOW - idleMs, contextTokens,
+    }, { hasImages: false });
+    expect(await at(3 * 24 * HOUR, 30_000)).toMatchObject({ action: 'keep' });
+    expect(await at(25 * HOUR, HEAVY)).toMatchObject({
+      action: 'switch', cause: 'cache-expired', crossEngine: true, target: { providerId: 'anthropic' },
     });
   });
 

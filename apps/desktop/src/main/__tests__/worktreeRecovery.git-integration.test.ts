@@ -68,6 +68,7 @@ import { restoreRecordedWorktree } from '../worktree/restoreRecovery';
 import { newRecycleRecord, readRecycleRecord, writeRecycleRecord } from '../worktree/recycleJournal';
 import { releaseObsoleteRecoverySnapshots } from '../worktree/recycleMaintenance';
 import { captureWorktreeContent, worktreeContentMatches } from '../worktree/contentSnapshot';
+import { inspectWorktreeDirtyState } from '../worktree/dirty';
 import { GitExecError, gitExec } from '../worktree/gitExec';
 import { acquireWorktree, releaseWorktree, parkAll } from '../worktree/WorktreePool';
 import { createRecoveryArchive } from '../worktree/recoveryArchive';
@@ -766,5 +767,96 @@ describe('worktree recovery with real Git', () => {
     expect(await git(child, 'rev-parse', 'HEAD')).toBe(childHead);
     expect(await fs.readFile(path.join(child, 'child.txt'), 'utf8')).toBe('child-only work\n');
     expect((await readRecycleRecord(meta.path))?.archive).toBeUndefined();
+  }, 30_000);
+
+  it('pauses on unresolved UU merge conflicts without flattening, and removes cleanly on explicit discard', async () => {
+    // Create a diverging branch that modifies tracked.txt so merging into the worktree produces UU.
+    await git(repo, 'branch', 'conflict-other', 'main');
+    const otherWt = path.join(state.root, 'conflict-other-wt');
+    await git(repo, 'worktree', 'add', otherWt, 'conflict-other');
+    await fs.writeFile(path.join(otherWt, 'tracked.txt'), 'other side\n');
+    await git(otherWt, 'commit', '-am', 'other side');
+    await git(repo, 'worktree', 'remove', '--force', otherWt);
+
+    const meta = await createFixture('merge-conflict');
+    await fs.rm(path.join(meta.path, 'draft.txt'));
+    await fs.writeFile(path.join(meta.path, 'tracked.txt'), 'worktree side\n');
+    await git(meta.path, 'commit', '-am', 'worktree side');
+    await expect(git(meta.path, 'merge', 'conflict-other')).rejects.toThrow();
+
+    expect(await inspectWorktreeDirtyState(meta.path)).toEqual({ dirty: true, unmerged: true });
+
+    // Normal archive pauses immediately as unmerged-conflict without mutating conflict markers or stages.
+    expect(await recycleManagedWorktree(meta, { canRemove: async () => true })).toBe(false);
+    const paused = (await readRecycleRecord(meta.path))!;
+    expect(paused.reason).toBe('unmerged-conflict');
+    expect(paused.retryPolicy?.state).toBe('paused');
+    expect(await git(meta.path, 'ls-files', '--unmerged')).not.toBe('');
+    expect(await fs.readFile(path.join(meta.path, 'tracked.txt'), 'utf8')).toContain('<<<<<<<');
+
+    // Explicit discard on a second conflicted fixture freezes discardUnmerged and removes cleanly.
+    const discardMeta = await createFixture('merge-conflict-discard');
+    await fs.rm(path.join(discardMeta.path, 'draft.txt'));
+    await fs.writeFile(path.join(discardMeta.path, 'tracked.txt'), 'discard side\n');
+    await git(discardMeta.path, 'commit', '-am', 'discard side');
+    await expect(git(discardMeta.path, 'merge', 'conflict-other')).rejects.toThrow();
+
+    await requestWorktreeRecycle(discardMeta.sessionId, [discardMeta.path]);
+    expect(await recycleManagedWorktree(discardMeta, { canRemove: async () => true })).toBe(false);
+    expect((await readRecycleRecord(discardMeta.path))?.retryPolicy?.state).toBe('paused');
+    await requestWorktreeRecycle(discardMeta.sessionId, [discardMeta.path], true);
+    const frozen = (await readRecycleRecord(discardMeta.path))!;
+    expect(frozen.discardRecovery).toBe(true);
+    expect(frozen.discardUnmerged?.head).toBe(await git(discardMeta.path, 'rev-parse', 'HEAD'));
+    expect(frozen.retryPolicy?.state).toBe('retrying');
+
+    expect(await recycleManagedWorktree(discardMeta, { canRemove: async () => true })).toBe(true);
+    await expect(fs.stat(discardMeta.path)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect((await readRecycleRecord(discardMeta.path))?.phase).toBe('removed');
+    expect(state.registry.has(discardMeta.sessionId)).toBe(false);
+  }, 30_000);
+
+  it('replaces clean synthetic recovery commit with a HEAD pin and CAS-deletes zero-commit managed branch', async () => {
+    const meta = await createFixture('clean-zero-commit');
+    await fs.rm(path.join(meta.path, 'draft.txt'));
+    const head = await git(meta.path, 'rev-parse', 'HEAD');
+
+    expect(await recycleManagedWorktree(meta, { canRemove: async () => true })).toBe(true);
+    await expect(fs.stat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
+    // The branch is removed, while an independent HEAD pin keeps unarchive safe after GC.
+    await expect(git(repo, 'show-ref', '--verify', '--quiet', `refs/heads/${meta.branch}`)).rejects.toThrow();
+    const record = (await readRecycleRecord(meta.path))!;
+    expect(record.phase).toBe('removed');
+    expect(record.snapshot).toMatchObject({ head, commit: head, untracked: true });
+    expect(record.snapshot?.ref).toMatch(/^refs\/cindy\/worktree-recovery\/.*-head$/);
+    expect(await git(repo, 'rev-parse', record.snapshot!.ref)).toBe(head);
+    expect(record.discardedSnapshot?.ref).toMatch(/^refs\/cindy\/worktree-recovery\//);
+    await expect(git(repo, 'show-ref', '--verify', '--quiet', record.discardedSnapshot!.ref)).rejects.toThrow();
+
+    // Unarchiving still recreates the managed branch and restores cleanly.
+    expect(await restoreRecordedWorktree(meta.sessionId, meta.path)).toBe(true);
+    expect(await git(meta.path, 'symbolic-ref', 'HEAD')).toBe(`refs/heads/${meta.branch}`);
+    expect(await git(meta.path, 'rev-parse', 'HEAD')).toBe(head);
+    expect(await fs.readFile(path.join(meta.path, 'tracked.txt'), 'utf8')).toBe('base\n');
+  }, 30_000);
+
+  it('pins a clean unique HEAD even if its branch later disappears', async () => {
+    const meta = await createFixture('clean-unique-commit');
+    await fs.rm(path.join(meta.path, 'draft.txt'));
+    await fs.writeFile(path.join(meta.path, 'unique.txt'), 'unique commit\n');
+    await git(meta.path, 'add', 'unique.txt');
+    await git(meta.path, 'commit', '-m', 'unique work');
+    const uniqueHead = await git(meta.path, 'rev-parse', 'HEAD');
+
+    expect(await recycleManagedWorktree(meta, { canRemove: async () => true })).toBe(true);
+    expect(await git(repo, 'rev-parse', `refs/heads/${meta.branch}`)).toBe(uniqueHead);
+    const record = (await readRecycleRecord(meta.path))!;
+    expect(record.snapshot).toMatchObject({ head: uniqueHead, commit: uniqueHead });
+    expect(await git(repo, 'rev-parse', record.snapshot!.ref)).toBe(uniqueHead);
+    await expect(git(repo, 'show-ref', '--verify', '--quiet', record.discardedSnapshot!.ref)).rejects.toThrow();
+    await git(repo, 'branch', '-D', meta.branch);
+    await git(repo, 'gc', '--prune=now');
+    expect(await restoreRecordedWorktree(meta.sessionId, meta.path)).toBe(true);
+    expect(await git(meta.path, 'rev-parse', 'HEAD')).toBe(uniqueHead);
   }, 30_000);
 });

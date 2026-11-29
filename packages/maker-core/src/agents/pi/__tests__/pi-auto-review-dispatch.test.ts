@@ -5494,6 +5494,31 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     });
   });
 
+  // #13901 unit: an unanswered card must be denied before the explicit abort
+  // RPC acknowledges. A late allow must not send a second permission response.
+  it('denies pending approval while an explicit abort receipt is outstanding', async () => {
+    const handle = await start('ask', undefined, false, { serverNames: ['cindy_browser'], policy: () => 'prompt' });
+    let approve!: () => void;
+    let acknowledge!: (response: { success: boolean }) => void;
+    handle.setInteractionResolver?.(() => new Promise(resolve => {
+      approve = () => resolve({ kind: 'permission', behavior: 'allow' });
+    }));
+    captured.holdAbort = new Promise(resolve => { acknowledge = resolve; });
+    try {
+      firePermissionRequest('pending-stop', 'mcp__cindy_browser__call_tool', { name: 'browser' });
+      await vi.waitFor(() => expect(approve).toBeTypeOf('function'));
+      const stopping = handle.abort();
+      expect(await waitForResponse('pending-stop')).toMatchObject({ confirmed: false });
+      approve();
+      acknowledge({ success: true });
+      await stopping;
+      expect(captured.sent.filter(message => message.id === 'pending-stop')).toHaveLength(1);
+    } finally {
+      acknowledge({ success: true });
+      await handle.close();
+    }
+  });
+
   /**
    * 只有 Full access 算「放宽」。Auto 的语义是「区内放行、越界升级」而不是全放行,挂起的卡
    * 本就是被升级的越界动作 —— 切到 Auto 必须 deny 这张 stale 卡,让重试重新过 fail-closed 的

@@ -1187,9 +1187,10 @@ describe('provider:models-rediscover handler', () => {
     await vi.waitFor(() => expect(deps.refreshBuiltinModels).toHaveBeenCalledWith('anthropic'));
     expect(settled).toBe(false);
     finish();
-    expect(await result).toMatchObject({ providers: [{ models: {
-      'claude-code': [{ id: 'claude-fable-5-2' }],
-    } }] });
+    // Agent-facing mutation receipts now return the affected provider's compact model page.
+    // The newly discovered model must be visible there after the SDK discovery completes.
+    expect(await result).toMatchObject({ providers: [{ models: { 'claude-code': 1 } }],
+      models: [{ agent: 'claude-code', id: 'claude-fable-5-2' }] });
     expect(deps.rediscoverModels).not.toHaveBeenCalled();
   });
 

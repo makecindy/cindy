@@ -9,9 +9,11 @@ import {
   createPluginLogicalIdentity,
   hasDeliveryNamespace,
   isValidPluginInstallRelId,
+  isValidPluginStoragePart,
   parsePluginInstallRelId,
   parsePluginStoragePart,
   PLUGIN_NS_INSTALL_ROOT,
+  pluginInstanceInstallRelId,
   pluginInstallRelId,
   pluginInstallStoragePart,
   pluginStoragePart,
@@ -279,9 +281,18 @@ export type GhostPendingMutation =
       sourceStateArchiveId?: string;
       simulatorPreviousRelId?: string;
     }
-  // uninstall 不带 packageSha256:它的提交信号不是"receipt 写到某版本",而是"receipt +
-  // 内容目录都已移除"。恢复见到它就把两者删干净(顺序无关,幂等)。
-  | { kind: 'uninstall'; builtinTombstone?: boolean };
+  // Uninstall revokes the receipt and removes the package. Only a recorded
+  // explicit request also discards instance-private state. Older journals and
+  // automatic seed reconciliation preserve it.
+  | { kind: 'uninstall'; builtinTombstone?: boolean; privateStateStoragePart?: string };
+
+function validUninstallStoragePart(id: string, value: unknown): value is string {
+  const target = parsePluginInstallRelId(id);
+  return target !== null && isValidPluginStoragePart(value) && (
+    value === pluginInstallStoragePart(id) ||
+    validSimulatorMigration(pluginInstanceInstallRelId(value), target.ghostId, target.namespace)
+  );
+}
 
 export type GhostPendingMutationReadResult =
   | { state: 'valid'; mutation: GhostPendingMutation }
@@ -873,6 +884,10 @@ export class GhostInstallReceiptStore {
 
   /** 事务开始:装入/更新 rename 动盘**之前**落标记(原子 temp+rename;re-begin 覆盖)。 */
   async writePendingMutation(id: string, entry: GhostPendingMutation): Promise<void> {
+    if (entry.kind === 'uninstall' && entry.privateStateStoragePart !== undefined &&
+        !validUninstallStoragePart(id, entry.privateStateStoragePart)) {
+      throw new Error('journal uninstall storage identity is invalid');
+    }
     if (entry.kind === 'update' && entry.sourceStateArchiveId !== undefined &&
         (!isValidGhostSourceStateArchiveId(entry.sourceStateArchiveId) ||
           entry.receiptRevision === undefined)) {
@@ -958,11 +973,16 @@ export class GhostInstallReceiptStore {
       if (raw.builtinTombstone !== undefined && typeof raw.builtinTombstone !== 'boolean') {
         return { state: 'invalid', reason: 'journal builtinTombstone is invalid' };
       }
+      const part = raw.privateStateStoragePart;
+      if (part !== undefined && !validUninstallStoragePart(id, part)) {
+        return { state: 'invalid', reason: 'journal uninstall storage identity is invalid' };
+      }
       return {
         state: 'valid',
         mutation: {
           kind: 'uninstall',
           ...(raw.builtinTombstone === true ? { builtinTombstone: true } : {}),
+          ...(part !== undefined ? { privateStateStoragePart: part } : {}),
         },
       };
     }

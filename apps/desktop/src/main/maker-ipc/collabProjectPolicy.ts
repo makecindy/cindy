@@ -92,3 +92,21 @@ export function assertCollabProjectEnabled(
   const reason = collabProjectUnavailableReason(context, isPluginEnabled, isManagedDialogueWorkspace);
   if (reason) throwIpcError('PRECONDITION_FAILED', reason);
 }
+
+/** Shared query behind the collaboration toggle on desktop and remote clients. */
+export async function readCollabEnableState<T extends object>(
+  id: string,
+  workingDir: unknown,
+  workspaceKind: unknown,
+  getEnableState: (id: string, dir?: string) => Promise<T>,
+  isManagedDialogue: (dir: string) => boolean,
+) {
+  const dir = typeof workingDir === 'string' ? workingDir : undefined;
+  const kind = workspaceKind === 'project' || workspaceKind === 'dialogue' ? workspaceKind : null;
+  const policyDir = id === 'collab' && dir !== undefined
+    ? resolveLocalCollabPolicyWorkingDir(dir, kind, isManagedDialogue)
+    : dir;
+  const state = await getEnableState(id, policyDir);
+  // Echo the supported workspace kind for controllers talking to mixed versions.
+  return id === 'collab' && kind ? { ...state, collabWorkspaceKind: kind } : state;
+}
