@@ -2455,7 +2455,8 @@
         "loading": "方讀系統設定…",
         "loadFailed": "無法讀取啟動之設，請重啟此規制頁再試",
         "saveFailed": "無法儲存啟動之設，請再試或查系統啟動項目",
-        "notApplied": "系統未施此設，請查系統啟動項目後再試"
+        "notApplied": "系統未施此設，請查系統啟動項目後再試",
+        "installation": "此裝法不支登入即啟，請以 .deb 安裝包或使用者目錄之法裝之"
       },
       "title": "應用行止",
       "closeBehavior": {

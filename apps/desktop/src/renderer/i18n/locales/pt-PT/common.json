@@ -2523,7 +2523,8 @@
         "loading": "A ler definições do sistema…",
         "loadFailed": "Não foi possível ler as definições de arranque. Volte a abrir esta página de definições para tentar novamente.",
         "saveFailed": "Não foi possível guardar as definições de arranque. Tente novamente ou verifique os itens de arranque do sistema.",
-        "notApplied": "O sistema não aplicou esta definição. Verifique os itens de arranque do sistema e tente novamente."
+        "notApplied": "O sistema não aplicou esta definição. Verifique os itens de arranque do sistema e tente novamente.",
+        "installation": "Abrir ao iniciar sessão está disponível quando o Cindy é instalado através do pacote .deb ou na sua pasta de utilizador."
       },
       "title": "Comportamento da aplicação",
       "closeBehavior": {

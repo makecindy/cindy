@@ -5,16 +5,21 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import {
   createLinuxLoginItemSettings,
+  desktopExecValue,
   linuxAutostartEntry,
   resolveLinuxLauncher,
 } from '../linux-login-item.js';
-import { linuxUserDesktopName } from '../linuxInstallation.js';
+import {
+  linuxUserDesktopName,
+  recognizeLinuxUserInstallation,
+  recognizeLinuxUserInstallationAsync,
+} from '../linuxInstallation.js';
 
 const uid = process.getuid?.() ?? -1;
 
 /** A marked user-directory installation, as install-user.sh lays it out. */
-function userInstall(home: string) {
-  const prefix = path.join(home, '.local', 'opt', 'cindy');
+function userInstall(home: string, ...dirs: string[]) {
+  const prefix = path.join(home, ...(dirs.length ? dirs : ['.local', 'opt', 'cindy']));
   const release = path.join(prefix, 'releases', '0.1.150');
   fs.mkdirSync(release, { recursive: true });
   fs.writeFileSync(path.join(release, 'Cindy'), '', { mode: 0o755 });
@@ -45,85 +50,115 @@ describe.skipIf(process.platform === 'win32')('Linux login startup', () => {
     });
   }
 
-  it('defaults off and never writes on read', () => {
+  it('defaults off and never writes on read', async () => {
     const { execPath } = userInstall(home);
-    expect(service(execPath).read()).toEqual({ available: true, enabled: false, requiresApproval: false });
+    expect(await service(execPath).read()).toEqual({ available: true, enabled: false, requiresApproval: false });
     expect(fs.existsSync(path.join(config, 'autostart'))).toBe(false);
   });
 
-  it('registers the stable launch script under the menu entry name and removes it again', () => {
+  it('registers the stable launch script under the menu entry name and removes it again', async () => {
     const { prefix, execPath } = userInstall(home);
     const settings = service(execPath);
     const file = path.join(config, 'autostart', linuxUserDesktopName(prefix));
 
-    expect(settings.set(true)).toEqual({ available: true, enabled: true, requiresApproval: false });
+    expect(await settings.set(true)).toEqual({ available: true, enabled: true, requiresApproval: false });
     const content = fs.readFileSync(file, 'utf8');
     expect(content).toContain(`\nExec=${prefix}/launch\n`);
     expect(content).not.toContain('releases/');
     expect(fs.readdirSync(path.join(config, 'autostart'))).toEqual([path.basename(file)]);
 
-    expect(settings.set(false).enabled).toBe(false);
+    expect((await settings.set(false)).enabled).toBe(false);
     expect(fs.existsSync(file)).toBe(false);
   });
 
   it.each(['Hidden=true', 'X-GNOME-Autostart-enabled=false'])(
     'honors the desktop turning startup off with %s without re-enabling it',
-    (line) => {
+    async (line) => {
       const { prefix, execPath } = userInstall(home);
       const settings = service(execPath);
-      settings.set(true);
+      await settings.set(true);
       const file = path.join(config, 'autostart', linuxUserDesktopName(prefix));
       const edited = fs
         .readFileSync(file, 'utf8')
         .replace('X-GNOME-Autostart-enabled=true\n', '')
         .replace('[Desktop Entry]\n', `[Desktop Entry]\n${line}\n`);
       fs.writeFileSync(file, edited);
-      expect(settings.read().enabled).toBe(false);
+      expect((await settings.read()).enabled).toBe(false);
       expect(fs.readFileSync(file, 'utf8')).toBe(edited);
-      expect(settings.set(true).enabled).toBe(true);
+      expect((await settings.set(true)).enabled).toBe(true);
     },
   );
 
-  it('leaves an entry it did not write untouched', () => {
+  it('leaves an entry it did not write untouched', async () => {
     const { prefix, execPath } = userInstall(home);
     const file = path.join(config, 'autostart', linuxUserDesktopName(prefix));
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const foreign = `[Desktop Entry]\nType=Application\nExec=${prefix}/launch --custom\n`;
     fs.writeFileSync(file, foreign);
     const settings = service(execPath);
-    expect(settings.read().enabled).toBe(false);
-    expect(() => settings.set(true)).toThrow('[PRECONDITION_FAILED]');
+    expect((await settings.read()).enabled).toBe(false);
+    await expect(settings.set(true)).rejects.toThrow('[PRECONDITION_FAILED]');
     expect(fs.readFileSync(file, 'utf8')).toBe(foreign);
   });
 
-  it('refuses to follow a symlink placed at the entry path', () => {
+  it('refuses to follow a symlink placed at the entry path', async () => {
     const { prefix, execPath } = userInstall(home);
     const file = path.join(config, 'autostart', linuxUserDesktopName(prefix));
     const victim = path.join(home, 'victim');
     fs.writeFileSync(victim, 'keep');
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.symlinkSync(victim, file);
-    expect(() => service(execPath).set(true)).toThrow('[PRECONDITION_FAILED]');
+    await expect(service(execPath).set(true)).rejects.toThrow('[PRECONDITION_FAILED]');
     expect(fs.readFileSync(victim, 'utf8')).toBe('keep');
   });
 
-  it('is unavailable for development builds, unrecognized binaries and cloud instances', () => {
+  it('is unavailable for development builds, unrecognized binaries and cloud instances', async () => {
     const { execPath } = userInstall(home);
-    expect(service(execPath, { isPackaged: false }).read()).toMatchObject({
+    expect(await service(execPath, { isPackaged: false }).read()).toMatchObject({
       available: false,
       unavailableReason: 'development',
     });
     const loose = path.join(home, 'Cindy');
     fs.writeFileSync(loose, '', { mode: 0o755 });
-    expect(service(loose).read()).toMatchObject({ available: false, unavailableReason: 'installation' });
-    expect(() => service(loose).set(true)).toThrow('[UNSUPPORTED_CAPABILITY]');
-    expect(service(execPath, { managedCloudInstance: () => true }).read().available).toBe(false);
+    expect(await service(loose).read()).toMatchObject({ available: false, unavailableReason: 'installation' });
+    await expect(service(loose).set(true)).rejects.toThrow('[UNSUPPORTED_CAPABILITY]');
+    expect((await service(execPath, { managedCloudInstance: () => true }).read()).available).toBe(false);
   });
 
-  it('falls back to ~/.config/autostart for a relative XDG_CONFIG_HOME', () => {
+  it('falls back to ~/.config/autostart for a relative XDG_CONFIG_HOME', async () => {
     const { prefix, execPath } = userInstall(home);
-    service(execPath, { env: { XDG_CONFIG_HOME: 'relative' } }).set(true);
+    await service(execPath, { env: { XDG_CONFIG_HOME: 'relative' } }).set(true);
     expect(fs.existsSync(path.join(home, '.config', 'autostart', linuxUserDesktopName(prefix)))).toBe(true);
+  });
+
+  // Review: a valid install under a Chinese (or otherwise non-ASCII) directory
+  // must not lose the setting.
+  it.each([
+    [['应用', 'cindy'], (prefix: string) => `Exec=${prefix}/launch`],
+    [['My Apps', 'cindy $x'], (prefix: string) => `Exec="${prefix.replace(/\$/g, '\\\\$')}/launch"`],
+  ])('supports an installation under %j', async (dirs, expected) => {
+    const { prefix, execPath } = userInstall(home, ...dirs);
+    const settings = service(execPath);
+    expect((await settings.set(true)).enabled).toBe(true);
+    const content = fs.readFileSync(path.join(config, 'autostart', linuxUserDesktopName(prefix)), 'utf8');
+    expect(content.split('\n')).toContain(expected(prefix));
+    expect((await settings.read()).enabled).toBe(true);
+  });
+
+  it('reports an install prefix containing % as unsupported, like register-desktop.sh', async () => {
+    const { execPath } = userInstall(home, 'apps', '100%');
+    expect(await service(execPath).read()).toMatchObject({ available: false, unavailableReason: 'installation' });
+  });
+
+  it('recognizes installations exactly like the synchronous updater check', async () => {
+    const { execPath } = userInstall(home);
+    const loose = path.join(home, 'Cindy');
+    fs.writeFileSync(loose, '', { mode: 0o755 });
+    for (const candidate of [execPath, loose, path.join(home, 'missing', 'Cindy')]) {
+      expect(await recognizeLinuxUserInstallationAsync(candidate, home, uid)).toEqual(
+        recognizeLinuxUserInstallation(candidate, home, uid),
+      );
+    }
   });
 });
 
@@ -136,18 +171,25 @@ describe('Debian package launcher', () => {
     '/opt/Cindy/Cindy': '/opt/Cindy/Cindy',
   };
   const fakeFs = {
-    ...fs,
-    realpathSync: ((value: string) => {
+    ...fs.promises,
+    realpath: (async (value: string) => {
       if (!(value in links)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
       return links[value];
-    }) as typeof fs.realpathSync,
+    }) as typeof fs.promises.realpath,
   };
 
   it.each([
     ['/usr/lib/cindy/Cindy', { desktopName: 'cindy.desktop', exec: '/usr/bin/cindy', name: 'Cindy' }],
     ['/usr/lib/cindydev/CindyDev', { desktopName: 'cindydev.desktop', exec: '/usr/bin/cindydev', name: 'CindyDev' }],
-  ])('uses the /usr/bin link and menu entry of %s', (execPath, expected) => {
-    expect(resolveLinuxLauncher(execPath, '/home/test', 1000, fakeFs)).toEqual(expected);
+  ])('uses the /usr/bin link and menu entry of %s', async (execPath, expected) => {
+    expect(await resolveLinuxLauncher(execPath, '/home/test', 1000, fakeFs)).toEqual(expected);
+  });
+
+  it('encodes Exec values with both Desktop Entry escaping layers', () => {
+    expect(desktopExecValue('/home/me/应用/cindy/launch')).toBe('/home/me/应用/cindy/launch');
+    expect(desktopExecValue('/home/me/a"b/launch')).toBe('"/home/me/a\\\\"b/launch"');
+    expect(desktopExecValue('/home/me/a\\b/launch')).toBe('"/home/me/a\\\\\\\\b/launch"');
+    expect(desktopExecValue("/home/me/it's/launch")).toBe(`"/home/me/it's/launch"`);
   });
 
   it('quotes only launcher paths that contain whitespace', () => {
@@ -157,8 +199,8 @@ describe('Debian package launcher', () => {
     expect(entry('/home/me/.local/opt/cindy/launch')).toBe('Exec=/home/me/.local/opt/cindy/launch');
   });
 
-  it('rejects layouts without a matching /usr/bin link', () => {
-    expect(resolveLinuxLauncher('/opt/Cindy/Cindy', '/home/test', 1000, fakeFs)).toBeNull();
+  it('rejects layouts without a matching /usr/bin link', async () => {
+    expect(await resolveLinuxLauncher('/opt/Cindy/Cindy', '/home/test', 1000, fakeFs)).toBeNull();
   });
 
   it('writes a valid entry that never points at a versioned binary', () => {

@@ -2485,7 +2485,8 @@
         "loading": "Reading system settings…",
         "loadFailed": "Could not read startup settings. Reopen this settings page to retry.",
         "saveFailed": "Could not save startup settings. Retry or check your system startup items.",
-        "notApplied": "The system did not apply this setting. Check your system startup items and retry."
+        "notApplied": "The system did not apply this setting. Check your system startup items and retry.",
+        "installation": "Start at Login is available when Cindy is installed from the .deb package or into your user directory."
       },
       "title": "App Behavior",
       "closeBehavior": {

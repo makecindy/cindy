@@ -127,6 +127,20 @@ describe('WindowBehaviorSection login startup', () => {
     await act(async () => {});
   });
 
+  // Review: an unrecognized Linux install must say why the switch is disabled.
+  it('explains a disabled switch when the Linux installation cannot start at login', async () => {
+    const api = installWindowBehaviorApi('linux');
+    api.getLoginItem.mockResolvedValue({
+      available: false,
+      unavailableReason: 'installation',
+      enabled: false,
+      requiresApproval: false,
+    });
+    render(<WindowBehaviorSection />);
+    expect(await screen.findByText('settings.windowBehavior.loginItem.installation')).toBeTruthy();
+    expect(screen.getByRole('switch', { name: label }).hasAttribute('disabled')).toBe(true);
+  });
+
   it('keeps the development-build control disabled without an installation hint', async () => {
     const api = installWindowBehaviorApi('win32');
     api.getLoginItem.mockResolvedValue({
