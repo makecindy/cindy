@@ -451,8 +451,12 @@ export interface AgentInputCoordinatorDeps {
    */
   createUserMessage: typeof createDbMessage;
   touchUserSend: typeof touchUserSendInDb;
-  /** Hide a user row that was written after `/clear` won the persistence race. */
-  rewindPersistedUserMessageAfterClear?: (sessionId: string, clientId: string, options?: { discard?: boolean }) => Promise<void>;
+  /** Hide a user row that was written after `/clear` won the persistence race, or discard an unconsumed steer on Stop. */
+  rewindPersistedUserMessageAfterClear?: (
+    sessionId: string,
+    clientId: string,
+    options?: { discard?: boolean; keepSessionMediaRefs?: boolean },
+  ) => Promise<void>;
   /**
    * interrupted-turn-resume:判断某条已派发 user 消息之后 agent 是否已产出内容
    * (assistant / tool_use / thinking 持久化行)。retryLastError 用它决定语义:
@@ -856,6 +860,26 @@ interface SessionInputState {
   steeringRequestTokens: Map<string, symbol>;
   /** Direct composer steers have no pendingQueue row while delivery is still reversible. */
   directSteeringItems: AgentInputQueuedMessage[];
+  /**
+   * 最近已由 provider steer 受理的消息（按 messageUuid 索引）。
+   * 若底层引擎（Claude Code）在 Stop 退休 Query 时报告某条 steer 从未被模型消费，
+   * 宿主可据此撤销其提前落库的气泡并把原消息退回暂停队列。
+   */
+  acceptedSteersByUuid: Map<
+    string,
+    {
+      item: AgentInputQueuedMessage;
+      generation: number;
+      clearBoundaryMs: number | null;
+      vendorTurnGeneration: number | null;
+      messageUuid: string;
+    }
+  >;
+  /** 已被 Stop 判定为未消费并退回队列的 steer messageUuid，防止并发落库残留气泡。 */
+  retractedSteerUuids: Set<string>;
+  /** 最近一次 Stop 是否保留/暂停未发出的消息（供延迟到达的 cancelled steer / discarded steer 决策）。 */
+  lastStopPreservedQueue: boolean;
+  lastStopPauseQueue: boolean;
   queuePaused: boolean;
   /** Main-only Stop/rewind latch, persisted even when no report is queued. */
   orcaReportsStopped?: boolean;
@@ -1026,6 +1050,10 @@ function createInitialInputState(
     steeringQueueClientIds: [],
     steeringRequestTokens: new Map(),
     directSteeringItems: [],
+    acceptedSteersByUuid: new Map(),
+    retractedSteerUuids: new Set(),
+    lastStopPreservedQueue: false,
+    lastStopPauseQueue: false,
     queuePaused: false,
     queuePausedByRestore: false,
     uncertainDeliveryClientId: null,
@@ -3066,7 +3094,7 @@ export class AgentInputCoordinator {
         steerRequestToken,
       );
       if (!ownsCurrentRequest || !matchesExpectedTurn()) {
-        // stop/close/clearSession 赢在筛查期间:steer 事务已被取消,静默放弃。
+        // stop/close/clearSession 赢在筛查期间:steer 事务已被取消。
         if (
           ownsCurrentRequest &&
           this.clearSteeringMarker(cur, item.clientId, {
@@ -3075,6 +3103,20 @@ export class AgentInputCoordinator {
           })
         ) {
           this.clearDirectSteeringItem(cur, item.clientId);
+          this.emit(sessionId);
+        } else if (
+          !ownsCurrentRequest &&
+          this.maybeRequeueDirectSteerCancelledByStop(
+            sessionId,
+            cur,
+            item,
+            steerGeneration,
+            steerClearBoundaryMs,
+            steerRequestToken,
+            opts,
+            steersStoredQueueItem,
+          )
+        ) {
           this.emit(sessionId);
         }
         this.clearSteerAbortController(sessionId, item.clientId, steerAbort);
@@ -3161,13 +3203,26 @@ export class AgentInputCoordinator {
           sessionId, current, item, { fromQueue: opts.controlInput.fromQueue, ownSteer: true },
         ))) {
         const latest = current;
-        if (
-          this.clearSteeringMarker(latest, item.clientId, {
-            generation: steerGeneration,
-            token: steerRequestToken,
-          })
-        ) {
+        const clearedHere = this.clearSteeringMarker(latest, item.clientId, {
+          generation: steerGeneration,
+          token: steerRequestToken,
+        });
+        if (clearedHere) {
           this.clearDirectSteeringItem(latest, item.clientId);
+        }
+        const requeued =
+          (steerAbort.signal.aborted || !clearedHere) &&
+          this.maybeRequeueDirectSteerCancelledByStop(
+            sessionId,
+            latest,
+            item,
+            steerGeneration,
+            steerClearBoundaryMs,
+            steerRequestToken,
+            opts,
+            steersStoredQueueItem,
+          );
+        if (clearedHere || requeued) {
           this.emit(sessionId);
         }
         this.clearSteerAbortController(sessionId, item.clientId, steerAbort);
@@ -3441,6 +3496,23 @@ export class AgentInputCoordinator {
           sessionId,
           clientId: item.clientId,
         });
+      } else if (
+        steerAbort.signal.aborted &&
+        this.maybeRequeueDirectSteerCancelledByStop(
+          sessionId,
+          latest,
+          item,
+          steerGeneration,
+          steerClearBoundaryMs,
+          steerRequestToken,
+          opts,
+          steersStoredQueueItem,
+        )
+      ) {
+        log.info('direct steer cancelled before acceptance on stop; returned to paused queue', {
+          sessionId,
+          clientId: item.clientId,
+        });
       }
       this.emit(sessionId);
       this.scheduleDrain(sessionId, 'steer-hard-failure');
@@ -3488,6 +3560,14 @@ export class AgentInputCoordinator {
       // replaying the terminal event after recovery or user takeover.
       this.clearDirectSteeringItem(accepted, item.clientId);
       this.rememberEnqueuedClientId(accepted, item.clientId);
+      this.recordAcceptedSteer(
+        accepted,
+        messageUuid,
+        item,
+        steerGeneration,
+        steerClearBoundaryMs,
+        typeof steerVendorTurnGeneration === 'number' ? steerVendorTurnGeneration : null,
+      );
       if (opts?.removeFromQueue) {
         accepted.pendingQueue = accepted.pendingQueue.filter(
           (queued) => queued.clientId !== item.clientId,
@@ -3532,6 +3612,14 @@ export class AgentInputCoordinator {
     // clientId known even if the subsequent user-row persistence or terminal
     // event fails, otherwise an ACK-loss retry can inject the same text twice.
     this.rememberEnqueuedClientId(accepted, item.clientId);
+    this.recordAcceptedSteer(
+      accepted,
+      messageUuid,
+      item,
+      steerGeneration,
+      steerClearBoundaryMs,
+      typeof steerVendorTurnGeneration === 'number' ? steerVendorTurnGeneration : null,
+    );
     if (opts?.removeFromQueue) {
       accepted.pendingQueue = accepted.pendingQueue.filter((q) => q.clientId !== item.clientId);
       this.removePendingCompactWaitClientId(accepted, item.clientId);
@@ -3686,6 +3774,8 @@ export class AgentInputCoordinator {
     if (sharedTask) opts = { ...opts, keepQueue: true };
     const state = this.getState(sessionId);
     const preserveQueue = opts?.keepQueue === true;
+    state.lastStopPreservedQueue = preserveQueue && !opts?.discardActiveInput;
+    state.lastStopPauseQueue = Boolean(preserveQueue && opts?.pauseQueue);
     const startupAdmissionInput = this.pendingStartupAdmissionInput(state);
     this.blockAutomaticOrcaReports(state);
     this.supersedePendingAutoResumeRecoveries(sessionId);
@@ -3820,6 +3910,8 @@ export class AgentInputCoordinator {
         : null;
     state.queuePaused = false;
     state.queuePausedByRestore = false;
+    state.lastStopPreservedQueue = false;
+    state.lastStopPauseQueue = false;
     state.uncertainDeliveryClientId = null;
     if (pausedQueueHeadRecoveryClientId !== null) {
       state.error = null;
@@ -4910,6 +5002,70 @@ export class AgentInputCoordinator {
     const state = this.states.get(sessionId);
     if (!persistId || !message || !state?.error || state.error !== message) return;
     state.errorPersistBinding = { message, persistId };
+  }
+
+  /**
+   * 底层引擎（Claude Code）在 Stop 退休 Query 时报告若干条曾推入同轮 steer 但
+   * 尚未进入任何模型请求的 messageUuid：撤销其提前落库的聊天消息，并把原消息放回
+   * 暂停中的排队队列头部，避免未发给模型的消息在 Stop 后静默丢失。
+   */
+  reclaimDiscardedSteers(sessionId: string, messageUuids: readonly string[]): void {
+    if (messageUuids.length === 0) return;
+    const state = this.states.get(sessionId);
+    if (!state) return;
+    const requeued: AgentInputQueuedMessage[] = [];
+    for (const uuid of messageUuids) {
+      const entry = state.acceptedSteersByUuid.get(uuid);
+      if (!entry) continue;
+      state.acceptedSteersByUuid.delete(uuid);
+      if (
+        entry.generation !== state.generation ||
+        entry.clearBoundaryMs !== state.clearBoundaryMs
+      ) {
+        continue;
+      }
+      if (!state.lastStopPreservedQueue) continue;
+      state.retractedSteerUuids.add(uuid);
+      state.recentEnqueuedClientIds = state.recentEnqueuedClientIds.filter(
+        (id) => id !== entry.item.clientId,
+      );
+      requeued.push(entry.item);
+      if (this.deps.rewindPersistedUserMessageAfterClear) {
+        void this.deps
+          .rewindPersistedUserMessageAfterClear(sessionId, entry.item.clientId, {
+            discard: true,
+            keepSessionMediaRefs: true,
+          })
+          .catch((err) => {
+            log.warn('reclaimDiscardedSteers: rewind persisted user message failed', {
+              sessionId,
+              clientId: entry.item.clientId,
+              error: errorMessage(err),
+            });
+          });
+      }
+    }
+    if (requeued.length === 0) return;
+    const existingIds = new Set(state.pendingQueue.map((q) => q.clientId));
+    const toPrepend = requeued.filter((item) => {
+      if (existingIds.has(item.clientId)) return false;
+      existingIds.add(item.clientId);
+      return true;
+    });
+    if (toPrepend.length > 0) {
+      state.pendingQueue = [...toPrepend, ...state.pendingQueue];
+    }
+    if (state.lastStopPauseQueue) {
+      state.queuePaused = true;
+      state.queuePausedByRestore = false;
+    }
+    log.info('reclaimed unconsumed steer(s) into paused queue after stop', {
+      sessionId,
+      reclaimedCount: requeued.length,
+      clientIds: requeued.map((item) => item.clientId),
+      queuePaused: state.queuePaused,
+    });
+    this.emit(sessionId);
   }
 
   onTurnEvent(
@@ -7819,6 +7975,66 @@ export class AgentInputCoordinator {
   private invalidateAbortBoundaryForNewTurn(state: SessionInputState): void {
     this.clearAbortReconcileRetry(state);
     state.abortBoundaryToken = null;
+    state.lastStopPreservedQueue = false;
+    state.lastStopPauseQueue = false;
+    state.retractedSteerUuids.clear();
+  }
+
+  private recordAcceptedSteer(
+    state: SessionInputState,
+    messageUuid: string,
+    item: AgentInputQueuedMessage,
+    generation: number,
+    clearBoundaryMs: number | null,
+    vendorTurnGeneration: number | null,
+  ): void {
+    if (isHostGeneratedSteerItem(item)) return;
+    state.acceptedSteersByUuid.set(messageUuid, {
+      item,
+      generation,
+      clearBoundaryMs,
+      vendorTurnGeneration,
+      messageUuid,
+    });
+    while (state.acceptedSteersByUuid.size > 32) {
+      const oldestKey = state.acceptedSteersByUuid.keys().next().value;
+      if (oldestKey === undefined) break;
+      state.acceptedSteersByUuid.delete(oldestKey);
+    }
+  }
+
+  private maybeRequeueDirectSteerCancelledByStop(
+    sessionId: string,
+    state: SessionInputState,
+    item: AgentInputQueuedMessage,
+    steerGeneration: number,
+    steerClearBoundaryMs: number | null,
+    steerRequestToken: symbol,
+    opts: Parameters<AgentInputCoordinator['steer']>[2] & { controlInput?: { fromQueue: boolean } } | undefined,
+    steersStoredQueueItem: boolean,
+  ): boolean {
+    if (
+      steersStoredQueueItem ||
+      opts?.controlInput !== undefined ||
+      opts?.fallbackToTurn === false ||
+      isHostGeneratedSteerItem(item)
+    ) {
+      return false;
+    }
+    if (
+      state.generation !== steerGeneration ||
+      state.clearBoundaryMs !== steerClearBoundaryMs ||
+      !state.lastStopPreservedQueue ||
+      !this.isLatestSteerRequest(sessionId, item.clientId, steerRequestToken)
+    ) {
+      return false;
+    }
+    this.prependQueueHeadIfMissing(state, item);
+    if (state.lastStopPauseQueue) {
+      state.queuePaused = true;
+      state.queuePausedByRestore = false;
+    }
+    return true;
   }
 
   private reconcileAbortBoundary(
@@ -9032,6 +9248,14 @@ export class AgentInputCoordinator {
     const sdkSessionId = await this.deps.getSdkSessionId(sessionId).catch(() => undefined);
     const transcriptParentUuid = this.deps.getLastAssistantTranscriptUuid?.(sessionId);
     if (!this.isTurnGenerationCurrent(sessionId, active)) return 'stale';
+    if (
+      active.delivery === 'steer' &&
+      this.getState(sessionId).retractedSteerUuids.has(active.messageUuid)
+    ) {
+      active.persisting = false;
+      this.settlePendingTerminalEventAfterPersist(sessionId, active);
+      return 'stale';
+    }
     this.notifyUserMessagePersisting(sessionId, item);
     try {
       const createUserMessage = this.deps.createUserMessage;
@@ -9066,6 +9290,26 @@ export class AgentInputCoordinator {
       // clean up a file that the row now references.
       this.notifyUserMessagePersisted(sessionId, item);
       const current = this.getState(sessionId);
+      if (
+        active.delivery === 'steer' &&
+        current.retractedSteerUuids.has(active.messageUuid)
+      ) {
+        try {
+          await this.deps.rewindPersistedUserMessageAfterClear?.(sessionId, item.clientId, {
+            discard: true,
+            keepSessionMediaRefs: true,
+          });
+        } catch (err) {
+          log.warn('rewind retracted unconsumed steer after persist failed', {
+            sessionId,
+            clientId: item.clientId,
+            error: errorMessage(err),
+          });
+        }
+        active.persisting = false;
+        this.settlePendingTerminalEventAfterPersist(sessionId, active);
+        return 'stale';
+      }
       if (
         current.clearBoundaryMs !== active.clearBoundaryMs ||
         current.generation !== active.generation

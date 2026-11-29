@@ -7839,7 +7839,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, newSessionActionRef }: S
       return;
     }
     setStopPending(true);
-    void runQueueAction(() => maker.input.stop(sessionId, stopOptionsForProjection(inputProjection)))
+    void runQueueAction(() => maker.input.stop(sessionId, { keepQueue: true, pauseQueue: true }))
       .finally(() => setStopPending(false));
   };
 
