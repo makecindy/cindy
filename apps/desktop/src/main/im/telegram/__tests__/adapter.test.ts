@@ -294,6 +294,13 @@ describe('Telegram group history access scope', () => {
     expect(
       personal.channelToolScopeFor?.({ contextId: 'bot-1', senderId: '123', messageId: '123|5', chatId: '123', text: 'hi' } as never),
     ).toMatchObject({ chatKind: 'direct', chatId: '123', laneUserId: '123', requesterIsOwner: true, triggerMessageId: '5' });
+    // A private topic gets its own task without losing the verified DM identity.
+    expect(new Set(['p/123/7', 'p/123/8', '123'].map((id) => personal.sessions.sessionIdFor('bot-1', id))).size).toBe(3);
+    expect(
+      personal.channelToolScopeFor?.({
+        contextId: 'bot-1', senderId: 'p/123/7', actorId: '123', messageId: '123|9', chatId: '123', text: 'hi',
+      } as never),
+    ).toMatchObject({ chatKind: 'direct', chatId: '123', threadId: '7', requesterIsOwner: true });
     // Teammate guest DM carries a non-owner speaker and is never treated as the owner.
     expect(
       teammate.channelToolScopeFor?.({

@@ -548,7 +548,7 @@ export function createMessageHandler(
         userMessageId: event.messageId,
         sourceDescription: describeInteractionSource(event),
         requesterIsOwner,
-        questionRespondentId: event.speaker?.id ?? event.senderId,
+        questionRespondentId: event.speaker?.id ?? event.actorId ?? event.senderId,
         ...(channelNoteSource ? { channelNoteSource } : {}),
         ...(messageOrigin ? { messageOrigin } : {}),
         text: event.text,

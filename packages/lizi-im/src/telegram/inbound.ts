@@ -27,7 +27,7 @@ import type {
   TgUser,
 } from './api.js';
 import { audioVideoMimeOf, classifyInboundAttachment } from '../inboundKind.js';
-import { encodeMessageId } from './codec.js';
+import { encodeMessageId, encodePrivateTopicUserId } from './codec.js';
 import { telegramMessageText, telegramReplyText } from './messageText.js';
 
 /** Bot API getFile 的官方下载上限(20MB), 超过标注 oversize 不下载。 */
@@ -189,9 +189,16 @@ export function displayNameOf(user: TgUser | undefined): string {
 
 /** 群消息的 lane threadId(仅真正的 forum topic 消息才有值)。 */
 export function laneThreadIdOf(m: TgMessage): string {
-  return m.is_topic_message === true && m.message_thread_id !== undefined
-    ? String(m.message_thread_id)
+  const id = m.message_thread_id;
+  return m.is_topic_message === true && typeof id === 'number' && Number.isSafeInteger(id) && id > 0
+    ? String(id)
     : '';
+}
+
+export function privateTopicUserIdOf(m: TgMessage, enabled: boolean): string | undefined {
+  if (!enabled || m.chat.type !== 'private') return undefined;
+  const threadId = laneThreadIdOf(m);
+  return threadId ? encodePrivateTopicUserId(String(m.chat.id), threadId) : undefined;
 }
 
 function mediaFileNamesOf(m: Pick<TgMediaContainer, 'document' | 'photo' | 'video' | 'video_note' | 'audio' | 'voice'>): string[] {

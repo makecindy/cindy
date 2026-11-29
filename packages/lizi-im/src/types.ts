@@ -232,6 +232,8 @@ export interface IMMessageEvent {
   channelName: string;
   /** Sender open_id (or channel-equivalent stable user id). */
   senderId: string;
+  /** Transport-verified sender when senderId is a private conversation route. */
+  actorId?: string;
   /** Channel-native chat id (feishu chat_id), useful if main wants to persist. */
   chatId: string;
   /** Channel context id (feishu app id). */

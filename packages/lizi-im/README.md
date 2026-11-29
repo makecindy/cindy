@@ -36,6 +36,12 @@ This package is **fully decoupled from any application** — host code injects e
                └──────────────────┘
 ```
 
+## Telegram private topics
+
+The Cindy Desktop personal Telegram bot supports Telegram's **Threaded Mode**. Enable it for your own bot in the BotFather Mini App (`Bot Settings → Threads Settings`), then create topics in the private chat with the bot. Each topic has its own Cindy conversation. Ordinary private messages keep their existing conversation, and only the bound owner can start a private turn.
+
+For other hosts, opt in with `createTelegramIM(host, { privateTopics: true })`. Use `event.senderId` as the conversation and outbound route, and `event.actorId ?? event.senderId` for the private sender's identity. This option does not configure Threaded Mode in Telegram or affect the official Cindy bot.
+
 ## Quick start
 
 ```ts

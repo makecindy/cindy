@@ -6,8 +6,8 @@
  * 2. 群 lane id: `g/${chatId}` 或 `g/${chatId}/${threadId}` — 群/topic 会话在
  *    编排层的"userId"。编排层按 (botContextId, userId) 路由会话与出站目标,
  *    lane id 让「每群每话题一个会话」零共享层改动成立; transport 出站时解码
- *    路由回对应群聊。私聊 userId 就是 Telegram 数字 user id(私聊 chat_id ===
- *    user id), 与 lane id 无歧义。
+ *    路由回对应群聊。普通私聊仍用数字 user id；私聊话题用独立的
+ *    `p/<chatId>/<threadId>`，不会被群 lane 解码器误认成群聊。
  * 3. callback_data: Telegram 上限 64 字节, 卡片按钮 payload 一律走内存 ref 表
  *    (进程重启后按钮失效 → 过期卡提示, 与 Discord ref 缓存同语义)。
  */
@@ -50,6 +50,15 @@ export function decodeLaneUserId(userId: string): TelegramLane | null {
   const [chatId, threadId = ''] = rest.split('/');
   if (!chatId) return null;
   return { chatId, threadId };
+}
+
+export function encodePrivateTopicUserId(chatId: string, threadId: string): string {
+  return `p/${chatId}/${threadId}`;
+}
+
+export function decodePrivateTopicUserId(userId: string): TelegramLane | null {
+  const match = /^p\/([1-9]\d*)\/([1-9]\d*)$/.exec(userId);
+  return match ? { chatId: match[1], threadId: match[2] } : null;
 }
 
 interface CallbackBody {

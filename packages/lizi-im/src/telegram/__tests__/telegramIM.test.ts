@@ -58,8 +58,8 @@ function createFakeApi(opts: { getMeError?: Error } = {}): FakeApi {
       nextCallFailure = { method, err };
     },
     fileUrl: (p) => `https://files.local/${p}`,
-    async callForm(method) {
-      api.calls.push({ method, params: {} });
+    async callForm(method, form) {
+      api.calls.push({ method, params: Object.fromEntries(form.entries()) });
       sentSeq += 1;
       return { message_id: sentSeq, chat: { id: -100, type: 'supergroup' }, date: 1 } as never;
     },
@@ -706,6 +706,54 @@ describe('TelegramIM', () => {
     await new Promise((r) => setTimeout(r, 200));
     const after = api.calls.filter((c) => c.method === 'sendMessage' && c.params.chat_id === '222').length;
     expect(after).toBe(before); // 冷却期内不再回
+  });
+
+  // Unit: true private topics must not collide with each other or the ordinary DM.
+  it('routes private topics independently and sends back to the originating topic', async () => {
+    await im.dispose();
+    im = new TelegramIM(ctx.host, { apiFactory: () => api, privateTopics: true });
+    im.registerIpc();
+    const events: IMMessageEvent[] = [];
+    im.onMessage((event) => events.push(event));
+    await connect();
+    const topic = (id: number, thread: number, marked = true) => {
+      const update = privateMessage('topic', 111, id);
+      Object.assign(update.message!, { message_thread_id: thread, is_topic_message: marked });
+      return update;
+    };
+    api.pushUpdates([topic(20, 77), topic(21, 88), topic(22, 77), topic(23, 77, false)]);
+    await vi.waitFor(() => expect(events).toHaveLength(4));
+    expect(events.map((event) => event.senderId)).toEqual(['p/111/77', 'p/111/88', 'p/111/77', '111']);
+    expect(events[0].actorId).toBe('111');
+    expect(api.calls.filter((c) => c.method === 'sendChatAction').slice(-3).map((c) =>
+      c.params.message_thread_id,
+    )).toEqual([77, 88, undefined]);
+    for (const event of [events[0], events[1], events[3]]) await im.sendText(event.senderId, 'reply');
+    expect(api.calls.filter((c) => c.method === 'sendMessage').slice(-3).map((c) =>
+      [c.params.chat_id, c.params.message_thread_id],
+    )).toEqual([['111', 77], ['111', 88], ['111', undefined]]);
+
+    const actions: IMCardActionEvent[] = [];
+    im.onCardAction((event) => actions.push(event));
+    const card = await im.sendInteractiveCard(events[0].senderId, {
+      body: 'Which format?', buttons: [{ id: 'aq:test:0:0:0', label: 'PDF' }],
+    }, { questionRespondentId: '111' });
+    const sent = api.calls.filter((c) => c.method === 'sendMessage').at(-1)!;
+    expect(sent.params.message_thread_id).toBe(77);
+    const token = (sent.params.reply_markup as { inline_keyboard: { callback_data: string }[][] })
+      .inline_keyboard[0][0].callback_data;
+    const messageId = Number(card.messageId.split('|')[1]);
+    const press = (id: number, from: number, thread?: number): TgUpdate => ({
+      update_id: id, callback_query: {
+        id: String(id), from: { id: from, is_bot: false, first_name: 'U' }, data: token,
+        message: { message_id: messageId, date: nowSec(), chat: { id: 111, type: 'private' },
+          ...(thread ? { message_thread_id: thread, is_topic_message: true } : {}) },
+      },
+    });
+    api.pushUpdates([press(24, 222), press(25, 111, 88), press(26, 111)]);
+    await vi.waitFor(() => expect(actions).toEqual([expect.objectContaining({
+      senderId: 'p/111/77', actorId: '111', messageId: card.messageId,
+    })]));
   });
 
   it('topic 消息的 lane 带 threadId, 出站解码回 message_thread_id', async () => {
@@ -1712,6 +1760,32 @@ describe('TelegramIM', () => {
     expect((richSends[0].params.rich_message as { markdown?: string }).markdown).toBe(
       '群里的最终回答',
     );
+  });
+
+  // Unit: HTML fallback and multipart uploads must not fall into the unthreaded DM.
+  it('keeps fallback final text and attached photos in the private topic', async () => {
+    await connect();
+    const originalCall = api.call.bind(api);
+    api.call = (async (method: string, params?: Record<string, unknown>, signal?: AbortSignal) => {
+      if (method === 'sendRichMessage') {
+        api.calls.push({ method, params: params ?? {} });
+        throw new TelegramApiError('sendRichMessage', 404, 'Not Found');
+      }
+      return originalCall(method, params, signal);
+    }) as FakeApi['call'];
+    const text = await im.startStreamingText('p/111/77', 'Working');
+    await text.finalize('Topic answer');
+    const handle = await im.startStreamingText('p/111/77', 'Working with photos');
+    for (const name of ['topic-a.png', 'topic-b.png']) {
+      const file = path.join(tmpDir, name);
+      fs.writeFileSync(file, 'fake-png');
+      handle.addExtraImageAbsPath?.(file);
+    }
+    await handle.finalize('Topic answer with photos');
+    const final = api.calls.find((c) => c.method === 'sendMessage' && String(c.params.text).includes('Topic answer'));
+    expect(final?.params).toMatchObject({ chat_id: '111', message_thread_id: 77 });
+    expect(api.calls.find((c) => c.method === 'sendRichMessage')?.params).toMatchObject({ message_thread_id: 77 });
+    expect(api.calls.find((c) => c.method === 'sendMediaGroup')?.params).toMatchObject({ chat_id: '111', message_thread_id: '77' });
   });
 
   it('多图出站合成原生相册(sendMediaGroup), 单图仍走 sendPhoto', async () => {
