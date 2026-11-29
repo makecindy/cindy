@@ -1323,6 +1323,21 @@ test("devEnvPrefix omits harness envs when unset (whitelist stays opt-in)", () =
 	assert.equal(devEnvPrefix({}, "darwin"), "CINDY_CUA_SMOKE='0' ");
 });
 
+// Regression: an Agent PTY now opens a fresh Terminal.app, which does not inherit
+// an explicit NODE_OPTIONS override from the invoking shell. The real launcher
+// must pass it to the runner, and clear a stale value when the caller did not set it.
+// Minimal input: NODE_OPTIONS=--max-old-space-size=12288. Tier: unit.
+test("macOS detached dev launch preserves explicit NODE_OPTIONS and clears a stale override", () => {
+	const options = "--max-old-space-size=12288 --trace-warnings";
+	const env = { NODE_OPTIONS: options };
+	assert.ok(devEnvPrefix(env, "darwin").includes(`NODE_OPTIONS='${options}'`));
+	assert.ok(!unsetKeys(darwinStaleDevEnvUnset(env)).includes("NODE_OPTIONS"));
+	assert.ok(unsetKeys(darwinStaleDevEnvUnset({})).includes("NODE_OPTIONS"));
+	// Windows cmd.exe already inherits NODE_OPTIONS through Start-Process. Do not
+	// re-encode it with cmd's quote stripping, which can damage quoted arguments.
+	assert.ok(!devEnvPrefix(env, "win32").includes("NODE_OPTIONS"));
+});
+
 test("devEnvPrefix passes the explicit isolated OAuth write escape hatch", () => {
 	assert.equal(
 		devEnvPrefix(

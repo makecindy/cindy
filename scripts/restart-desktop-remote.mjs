@@ -1195,6 +1195,9 @@ function darwinEnvPrefix() {
  */
 function devEnvEntries(env) {
   return [
+    // Agent PTYs launch macOS dev in a fresh Terminal.app. Preserve explicit
+    // Node heap/debug options that the in-process runner previously inherited.
+    ['NODE_OPTIONS', env.NODE_OPTIONS],
     // --region 经 CINDY_AUTH_REGION 注入 dev-remote-env / Forge / Vite，同一个值
     // 同时决定区域身份与 --endpoints-cdn 的自举 CDN 基址。
     ['CINDY_AUTH_REGION', env.CINDY_AUTH_REGION],
@@ -1282,7 +1285,10 @@ export function darwinStaleDevEnvUnset(env = process.env) {
 }
 
 export function devEnvPrefix(env = process.env, platform = process.platform) {
-  const envEntries = devEnvEntries(env).filter(([, value]) => value);
+  // Windows Start-Process already inherits NODE_OPTIONS. Its cmd quoting below
+  // strips double quotes, so do not re-encode an inherited Node option there.
+  const envEntries = devEnvEntries(env)
+    .filter(([key, value]) => value && (platform !== 'win32' || key !== 'NODE_OPTIONS'));
 
   if (platform === 'win32') {
     return envEntries
