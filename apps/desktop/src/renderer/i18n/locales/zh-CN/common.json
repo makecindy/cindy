@@ -1712,6 +1712,8 @@
       "pi": "Pi"
     },
     "usage": {
+      "recordedSpend": "已记录支出 {{amount}}",
+      "subscriptionEstimate": "订阅估值 {{amount}}",
       "estimateNote": "订阅等值 = 按 API 参考价折算订阅里用掉的量，不是账单。",
       "deviceSelf": "这台 {{name}}（实时）",
       "deviceSynced": "{{name}}（同步到 {{date}}）",
@@ -1963,7 +1965,8 @@
         "title": "编辑 {{id}}",
         "submit": "保存修改",
         "connectionFieldsReadOnly": "来自 SSH 配置的连接信息在这里为只读；显示名、自动连接和 Agent Proxy 仍可修改。",
-        "authenticationFromSshConfig": "认证信息来自 SSH 配置。"
+        "authenticationFromSshConfig": "认证信息来自 SSH 配置。",
+        "deviceHostReadOnly": "连接信息由 Cindy 按你的设备自动维护，在这里为只读；显示名、自动连接和 Agent Proxy 仍可修改。"
       },
       "keys": {
         "title": "配置 SSH 密钥",
@@ -2179,7 +2182,10 @@
         "cancel": "保留原密钥",
         "trust": "信任新密钥并重连",
         "updateFailed": "无法更新主机信任记录。连接信息或已存密钥可能已变化，也可能无法写入记录文件。请重新连接以刷新指纹，并检查文件权限"
-      }
+      },
+      "fromMyDevice": "来自我的设备",
+      "fromMyDeviceKeyPinned": "来自我的设备 · 主机指纹已核对",
+      "deviceUnavailable": "暂不可用"
     },
     "appearance": {
       "chatLayout": {
@@ -2449,7 +2455,8 @@
         "loading": "正在读取系统设置…",
         "loadFailed": "无法读取启动设置，请重新打开此设置页重试",
         "saveFailed": "无法保存启动设置，请重试或检查系统启动项",
-        "notApplied": "系统未应用此设置，请检查系统启动项后重试"
+        "notApplied": "系统未应用此设置，请检查系统启动项后重试",
+        "installation": "当前安装方式不支持自动启动，请使用 .deb 安装包或用户目录方式安装"
       },
       "title": "应用行为",
       "closeBehavior": {
@@ -2848,7 +2855,7 @@
       "autoUpdateDisabledToast": "已关闭空闲时自动安装更新",
       "autoUpdateSaveFailed": "保存自动更新设置失败",
       "analyticsLabel": "使用统计",
-      "analyticsDescription": "开启后，我们会用匿名代号代替你的账号和设备 ID，了解回访情况和模型的用量汇总，帮助我们优化产品。你的对话、文件和提示词都不在统计范围内。",
+      "analyticsDescription": "开启后，我们会用匿名代号代替你的账号和设备 ID，了解回访情况和模型的用量汇总，帮助我们优化产品。你的对话、文件和提示词都不在统计范围内，未公开的模型名、渠道名和服务地址也不会被上传。",
       "analyticsEnabledToast": "已开启使用统计",
       "analyticsDisabledToast": "已关闭使用统计",
       "analyticsSaveFailed": "保存使用统计设置失败",
@@ -3072,7 +3079,8 @@
         "refinement": "润色",
         "preferences": "偏好",
         "usageData": "用量",
-        "speakerFilter": "声纹过滤"
+        "speakerFilter": "声纹过滤",
+        "offlineAsr": "离线识别"
       },
       "serviceSource": {
         "label": "语音服务",
@@ -3154,8 +3162,7 @@
           "gatewayKey": "需要 AI 网关支持所选实时 ASR 路由",
           "codexLogin": "使用 Codex 登录",
           "elevenlabsKey": "使用 ElevenLabs Key（环境变量）",
-          "codexRealtimeUnsupported": "不可用：Codex 登录不是 OpenAI API Realtime 凭证",
-          "localOffline": "本机离线运行（无需账号或 API Key）"
+          "codexRealtimeUnsupported": "不可用：Codex 登录不是 OpenAI API Realtime 凭证"
         },
         "credentialError": {
           "gatewayMissing": "未找到可用的 AI 网关 Key，当前模型无法使用。",
@@ -3163,24 +3170,10 @@
           "elevenlabsMissing": "未配置 ElevenLabs Key（环境变量），当前模型无法使用。",
           "customAsrConfigMissing": "请先完整填写并保存实时 ASR 服务配置，再开始语音输入。",
           "customAsrKeyMissing": "请为自定义实时 ASR 服务填写并保存 API Key。",
-          "codexRealtimeUnsupported": "Codex 登录不能用于实时语音识别，请选择受支持的 ASR 服务。",
-          "localAsrModelMissing": "请先选择本地 sherpa-onnx 语音识别模型目录，再开始离线语音输入。",
-          "localAsrUnsupported": "当前电脑平台暂不支持本地离线语音识别。"
+          "codexRealtimeUnsupported": "Codex 登录不能用于实时语音识别，请选择受支持的 ASR 服务。"
         },
         "manageProviders": "前往模型供应商",
-        "reset": "恢复默认",
-        "localAsr": {
-          "optionLabel": "本地离线识别（sherpa-onnx）",
-          "optionDescription": "本机 ONNX 离线转写，无需云账号与 API Key",
-          "notice": "请选择本地 sherpa-onnx 离线模型目录（支持 SenseVoice、Paraformer、Whisper 或 Transducer，需包含 tokens.txt 与 .onnx 权重）。音频全程留在本机。",
-          "modelDirLabel": "本地模型目录",
-          "readyStatus": "已就绪 · {{kind}}（{{folder}}）",
-          "unsupportedStatus": "当前平台暂不支持",
-          "notConfiguredStatus": "尚未选择模型目录",
-          "clearFolder": "清除",
-          "chooseFolder": "选择模型目录",
-          "invalidFolder": "所选目录未找到受支持的 sherpa-onnx 模型文件（需包含 tokens.txt 与 .onnx）。"
-        }
+        "reset": "恢复默认"
       },
       "historyToggle": {
         "show": "展开近期历史",
@@ -3329,8 +3322,7 @@
             "all": "全部",
             "automatic": "自动添加",
             "manual": "手动添加",
-            "candidates": "候选词",
-            "suppressed": "已抑制"
+            "candidates": "候选词"
           },
           "sources": {
             "automatic": "自动",
@@ -3344,12 +3336,6 @@
             "delete": "删除",
             "deleteAriaLabel": "删除自动加入的词：{{term}}"
           },
-          "export": {
-            "csv": "导出 CSV",
-            "json": "导出 JSON",
-            "successCsv": "已导出 CSV 词典文件",
-            "successJson": "已导出 JSON 词典文件"
-          },
           "candidates": {
             "hint": "自动学习从你的手动修正中观察到的候选词，尚未达到自动转正阈值。可一键加入词典或删除。",
             "evidenceCount": "已观察 {{count}} 次",
@@ -3357,14 +3343,6 @@
             "promoteTooltip": "一键将该候选词加入个人词典",
             "promotedToast": "已将「{{term}}」加入词典",
             "empty": "暂无自动学习候选词。"
-          },
-          "suppressed": {
-            "hint": "你曾删除的自动学习词会被抑制，避免再次自动加入。可恢复自动学习资格，或直接重新加入词典。",
-            "restore": "恢复自动学习",
-            "addToDictionary": "重新加入词典",
-            "restoredToast": "已恢复「{{term}}」的自动学习资格",
-            "addedToast": "已将「{{term}}」重新加入词典",
-            "empty": "暂无已抑制词条。"
           }
         }
       },
@@ -3491,6 +3469,32 @@
             "failed": "生成声纹失败，请重试。",
             "microphone": "无法使用麦克风，请检查麦克风权限和设备。",
             "noAudio": "麦克风没有传来声音，请检查设备后重试。"
+          }
+        }
+      },
+      "offlineAsr": {
+        "label": "离线语音识别",
+        "hint": "网络断开或语音服务不可用时，改用这台电脑识别你说的话。",
+        "ariaLabel": "切换离线语音识别",
+        "unsupported": "这台电脑的系统暂不支持离线语音识别。",
+        "privacy": "离线识别在这台电脑上完成，语音不会上传。识别模型为 FunAudioLLM 的 SenseVoice-Small。",
+        "actionFailed": "操作失败，请稍后重试。",
+        "alwaysLocal": {
+          "label": "始终用本机识别",
+          "hint": "语音始终在这台电脑上识别，不经过云端。使用 Cindy 官方服务时不做语音润色。",
+          "ariaLabel": "切换始终用本机识别"
+        },
+        "model": {
+          "needed": "需要下载约 {{size}} 的识别模型。",
+          "download": "下载",
+          "downloading": "正在下载识别模型（{{done}} / {{total}}）",
+          "cancel": "取消",
+          "retry": "重试",
+          "failed": {
+            "network": "识别模型下载失败，请检查网络后重试。",
+            "disk": "识别模型无法保存，请检查磁盘空间后重试。",
+            "checksum": "下载的识别模型校验未通过，请重试。",
+            "unavailable": "暂时无法获取识别模型，请稍后重试。"
           }
         }
       }
@@ -4051,7 +4055,7 @@
           "codexDesc": "Codex 使用 OpenAI Responses 协议。上游可选择原生 Responses，或由 Cindy 桥接 Chat Completions、Anthropic Messages。填该来源用于 Codex 的 baseURL、密钥与模型，留空则此来源不提供 Codex。",
           "codexUpstream": "当前上游协议：",
           "pi": "Pi",
-          "piDesc": "Pi 是多协议 harness：你的自定义或本机模型（Ollama、vLLM、自建端点）原生直连，不经 Cindy 的兼容 Proxy。先在下方选 API 类型，再填该来源给 Pi 用的 base URL、密钥与模型；留空则本来源不配置 Pi。"
+          "piDesc": "Pi 是多协议 Harness：你的自定义或本机模型（Ollama、vLLM、自建端点）原生直连，不经 Cindy 的兼容 Proxy。先在下方选 API 类型，再填该来源给 Pi 用的 base URL、密钥与模型；留空则本来源不配置 Pi。"
         },
         "errors": {
           "nameRequired": "请填写显示名称",
@@ -5729,7 +5733,7 @@
       "title": "个性化",
       "subtitle": "自定义提示词",
       "description": "为你的助手提供额外的指令和上下文。",
-      "placeholder": "在这里输入自定义指令，会追加到 Claude / Codex 的系统提示词末尾。\n\n· 仅对 {{appName}} 内嵌的 Agent 会话生效；已有会话维持启动时快照，修改后下一个新会话才应用。\n· 想让所有 Claude Code 会话（含终端直跑、其他 IDE）硬性生效：在 ~/.claude/settings.json 里配 SessionStart hook（harness 级强制）。\n· Codex CLI 可在 ~/.codex/hooks.json 配 SessionStart hook 强制注入（harness 级，和 CC 同款）；或通过 ~/.codex/AGENTS.md 自动加载（软约束，模型可能忽略）。",
+      "placeholder": "在这里输入自定义指令，会追加到 Claude / Codex 的系统提示词末尾。\n\n· 仅对 {{appName}} 内嵌的 Agent 会话生效；已有会话维持启动时快照，修改后下一个新会话才应用。\n· 想让所有 Claude Code 会话（含终端直跑、其他 IDE）硬性生效：在 ~/.claude/settings.json 里配 SessionStart hook（Harness 级强制）。\n· Codex CLI 可在 ~/.codex/hooks.json 配 SessionStart hook 强制注入（Harness 级，和 CC 同款）；或通过 ~/.codex/AGENTS.md 自动加载（软约束，模型可能忽略）。",
       "ariaLabel": "自定义指令",
       "save": "保存",
       "overLimit": " — 已超出长度限制",
@@ -7376,6 +7380,98 @@
             "error": "红色点线：无响应或已暂停"
           }
         }
+      },
+      "sshAccess": {
+        "title": "允许我的其他设备通过 SSH 连接这台电脑",
+        "description": "你的其他设备会自动拿到权限。撤销某台设备的访问权限时，它的 SSH 一起收回。",
+        "defaultOn": "云主机默认打开。",
+        "defaultOff": "默认关闭。",
+        "descriptionWithDefault": "{{description}}{{defaultNote}}",
+        "aliasIntro": "在其他设备的终端里连接：<command>{{command}}</command>",
+        "recordUnreadable": "读不了这台电脑保存的 SSH 访问记录，Cindy 暂时不会做任何改动。",
+        "blocked": {
+          "REMOTE_LOGIN_OFF": "macOS 的「远程登录」没有打开，其他设备暂时连不上。请在「系统设置 → 通用 → 共享」中打开「远程登录」。",
+          "SSHD_UNREACHABLE": "这台电脑上的 SSH 服务没有运行，其他设备暂时连不上。可以在终端里运行下面的命令安装并启动它：",
+          "AUTHORIZED_KEYS_UNSUPPORTED": "Cindy 无法改写这台电脑的 SSH 授权公钥文件。请检查 ~/.ssh/authorized_keys 是不是链接、是否过大或内容损坏。"
+        },
+        "otherDistributions": "其他 Linux 发行版请安装 openssh-server 并启动 sshd 服务。",
+        "copyCommand": "复制命令",
+        "openSharingSettings": "打开共享设置",
+        "copied": "已复制",
+        "copyFailed": "复制失败",
+        "listHeading": "可以 SSH 的设备（{{count}}）",
+        "listEmpty": "还没有设备。你的其他设备上线后会自动出现在这里。",
+        "deviceMeta": "我的设备 · 自动授权 · {{time}}",
+        "manualMeta": "手动添加的公钥 · {{fingerprint}}",
+        "todayAt": "今天 {{time}}",
+        "inactive": "未生效",
+        "unknownDevice": "未知设备",
+        "unnamedKey": "未命名公钥",
+        "remove": "移除",
+        "removedKey": "已移除公钥",
+        "removeKeyFailed": "未能移除公钥",
+        "removeDeviceConfirm": {
+          "heading": "移除 {{name}} 的 SSH 访问？",
+          "body": "这会撤销 {{name}} 对这台电脑的访问权限，远程控制也会一起收回，它的 SSH 会话会被断开。之后可以在它的设备卡片上重新允许「控制本机」。",
+          "bodyKeepsSessions": "这会撤销 {{name}} 对这台电脑的访问权限，远程控制也会一起收回。它已经打开的 SSH 会话不会自动断开，需要时用「断开全部 SSH 会话」断开。之后可以在它的设备卡片上重新允许「控制本机」。"
+        },
+        "deviceRemoved": "已撤销 {{name}} 的访问权限",
+        "deviceRemovedSessionsEnded": "已撤销 {{name}} 的访问权限，并断开了它的 {{count}} 个 SSH 会话",
+        "deviceRemovedSessionsLeft": "已撤销 {{name}} 的访问权限，断开了它的 {{count}} 个 SSH 会话。另有 {{unmapped}} 个会话无法确认是哪把公钥登录的，仍在运行，需要时用「断开全部 SSH 会话」断开。",
+        "deviceRemovedSessionsKept": "已撤销 {{name}} 的访问权限，它已经打开的 SSH 会话不会自动断开",
+        "removeDeviceFailed": "未能完成移除 {{name}} 的 SSH 访问",
+        "addKey": "添加公钥",
+        "addKeyDialog": {
+          "heading": "添加公钥",
+          "body": "粘贴一行 ssh-ed25519 公钥，例如 ~/.ssh/id_ed25519.pub 的内容。只支持不带选项的 ed25519 公钥。",
+          "keyField": "公钥",
+          "noteField": "备注（可选）",
+          "notePlaceholder": "例如：办公室服务器",
+          "submit": "添加公钥"
+        },
+        "addKeyErrors": {
+          "INVALID_PARAMS": "这不是一行有效的 ssh-ed25519 公钥。只支持单行、不带选项的 ed25519 公钥。",
+          "ALREADY_EXISTS": "这把公钥已经可以连接这台电脑了。",
+          "PRECONDITION_FAILED": "暂时无法添加公钥，请稍后重试。",
+          "SSH_ACCESS_KEY_LIMIT": "添加的公钥已达上限（{{max}} 把）。移除一把后才能再添加。",
+          "INTERNAL": "未能添加公钥。"
+        },
+        "addedKey": "已添加公钥",
+        "endSessions": "断开全部 SSH 会话",
+        "endSessionsConfirm": {
+          "heading": "断开全部 SSH 会话？",
+          "body": "这会断开这台电脑上当前用户的全部 SSH 会话，包括不是通过 Cindy 授权的会话，正在运行的命令会被中断。",
+          "action": "断开全部会话"
+        },
+        "sessionsEnded": "已断开 {{count}} 个 SSH 会话",
+        "sessionsUnsupported": "这台电脑暂不支持断开 SSH 会话",
+        "endSessionsFailed": "未能断开 SSH 会话",
+        "toggleFailed": "未能更改 SSH 访问设置",
+        "device": {
+          "rowName": "SSH",
+          "copy": "复制终端命令",
+          "connect": "连接",
+          "connected": "已连接到 {{name}}",
+          "restore": "添加到 SSH 远程主机",
+          "restoreFailed": "未能把 {{name}} 添加到 SSH 远程主机",
+          "userDeleted": "你已把它从 SSH 远程主机中删除。",
+          "needsUpdate": "需要更新 Cindy：这台设备上的 Cindy 还不支持 SSH 访问。",
+          "controlOff": "你关闭了「控制它」，Cindy 不会为它设置 SSH。",
+          "refused": "这台设备没有接受本机的 SSH 公钥。",
+          "pending": "正在设置 SSH…",
+          "unavailable": {
+            "off": "暂不可用：对方关闭了 SSH 访问。",
+            "blocked": {
+              "SSHD_UNREACHABLE": "暂不可用：对方的 SSH 服务没有运行。",
+              "REMOTE_LOGIN_OFF": "暂不可用：对方 Mac 的「远程登录」没有打开。",
+              "AUTHORIZED_KEYS_UNSUPPORTED": "暂不可用：Cindy 无法改写对方的 SSH 授权公钥文件。",
+              "PLATFORM_UNSUPPORTED": "暂不可用：对方的系统不支持 SSH 访问。",
+              "UNKNOWN": "暂不可用：对方目前无法接受 SSH 连接。"
+            },
+            "revoked": "暂不可用：对方撤销了本机的访问权限。",
+            "removed": "暂不可用：这台设备已不在你的账号里。"
+          }
+        }
       }
     },
     "tina": {
@@ -7556,16 +7652,23 @@
         "open": "打开插件"
       },
       "replyTarget": {
-        "label": "谁来回复",
-        "cindy": "普通任务",
-        "cindyHint": "在侧栏任务列表里处理，使用下面的项目和模型。也可以交给伙伴，按伙伴的记忆和设定回复。",
-        "companionHint": "私聊进 {{name}} 的对话，群聊由 {{name}} 独立跟进。模型、权限和记忆均跟随 {{name}}。",
-        "openCompanion": "{{name}} 的设置",
-        "summary": "由 {{name}} 回复",
+        "label": "收到消息后",
+        "cindy": "开新任务",
+        "cindyDescription": "每个对话开一个任务，不带伙伴的记忆",
+        "cindyHint": "每个对话开一个任务，和你在 Cindy 里新建任务一样。交给伙伴的话，它会记得你们聊过的事。",
+        "companionHint": "私聊直接进你和 {{name}} 的对话，电脑上也能接着聊；每个群 {{name}} 单独跟进。{{name}} 记得你们在各处聊过的事。",
+        "companionHintOfficial": "{{name}} 用自己的记忆和设定回复，记得你们在各处聊过的事。这里的对话单独记录，和你与 {{name}} 的私聊分开。",
+        "openCompanion": "{{name}} 的记忆和设置",
+        "summary": "交给 {{name}}",
         "missingCompanion": "已不可用的伙伴",
         "busy": "这个机器人还有消息在排队或任务在运行，结束后再切换。",
         "updateFailed": "未能切换。请确认伙伴仍可用后重试。",
-        "companionSettingsHint": "模型、权限和记忆"
+        "companionSettingsHint": "记得的事、性格、模型和权限都在这里改",
+        "group": "交给伙伴 · 记得你们聊过的事",
+        "searchPlaceholder_one": "搜索 {{count}} 位伙伴",
+        "searchPlaceholder_other": "搜索 {{count}} 位伙伴",
+        "noMatch": "没有找到「{{query}}」",
+        "newBuddy": "新建伙伴…"
       },
       "nav": {
         "back": "返回",
@@ -7576,7 +7679,7 @@
         "connected": "已连接",
         "available": "还可以连接",
         "choose": "选一个消息应用",
-        "cindyReplies": "普通任务",
+        "cindyReplies": "开新任务",
         "official": "官方机器人：{{status}}",
         "projects": "项目与模型",
         "projectsHint": "消息应用或插件在项目里开新任务时，每个项目用的模型与权限",
@@ -9196,6 +9299,7 @@
       "errors": {
         "fileInvalid": "不是合法的 .cindy 插件文件",
         "hostUnsupported": "当前 Cindy 无法识别此插件的清单格式。",
+        "reinstallCleanupPending": "上次插件卸载未完成，请稍后重试安装",
         "alreadyInstalled": "这个插件已经安装",
         "commandConflict": "它的指令与已安装的插件冲突。请先卸载另一个插件，或让作者重命名该指令",
         "idReserved": "{{reservedGhostIdPrefixes}} 是官方插件保留前缀，不能通过拖入、选择文件或自定义插件市场装入；请从 Cindy 插件市场安装对应的官方插件",
@@ -10065,11 +10169,13 @@
       },
       "reason": {
         "in-use": "仍在使用",
+        "pi-subagent-reference": "仍被 Pi Subagent 记录引用，已保留",
         "changed": "文件内容已变化",
         "kept": "已要求保留",
         "integrity": "备份校验失败",
         "storage": "请检查磁盘空间和权限",
         "identity": "目录身份需要检查",
+        "conflict": "存在未解决的合并冲突",
         "failed": "回收未能完成",
         "pending": "已排队"
       },
@@ -10684,6 +10790,9 @@
       },
       "partial": "部分电脑暂时读不到最新用量，合计可能偏少。可在设备列表中查看各台状态。"
     },
+    "referenceValue": "参考估值",
+    "partialEstimate": "部分用量暂无估值",
+    "estimateUnavailable": "暂无估值",
     "cacheHitTooltip": "缓存读取 ÷（输入 + 缓存读取 + 缓存写入），与消息卡片同口径。",
     "summary": {
       "title": "概览"
@@ -10713,10 +10822,10 @@
       }
     },
     "byAgent": {
-      "title": "按 Agent / harness",
+      "title": "按 Agent / Harness",
       "subtitle": "近 30 天",
       "col": {
-        "agent": "Agent / harness",
+        "agent": "Agent / Harness",
         "total": "近 30 天 token",
         "totalInRange": "{{range}} token",
         "share": "占比",
@@ -15139,6 +15248,7 @@
         "removeFavorite": "取消收藏",
         "favoriteConfig": "收藏配置",
         "recommended": "推荐",
+        "deviceCatalog": "这里列的是「{{device}}」上的模型",
         "recommendedConfig": "推荐配置",
         "customized": "已自定义",
         "reset": "恢复推荐",
@@ -15238,7 +15348,7 @@
           },
           "auto": {
             "label": "自动审批",
-            "description": "由 Agent 自行判断哪些操作需要确认；它请求权限时由你确认。"
+            "description": "由 Agent 自动判断，其权限请求由 AI 模型审批；必要时由你确认。"
           },
           "plan": {
             "label": "计划模式",
@@ -15440,11 +15550,7 @@
           "description": "请开启麦克风权限，再点击语音输入",
           "confirm": "去授权",
           "cancel": "取消"
-        },
-        "rewriteSelected": "语音改写",
-        "rewriteSelectedTooltip": "口述指令改写选中文字（如翻译、精简、换语气；失败时保留原文）",
-        "rewriteSelectedAria": "语音改写选中文字",
-        "rewriteFailed": "语音改写未完成，已保留选中的原文。"
+        }
       },
       "remoteSwitchFailed": "远程设置切换失败，未生效",
       "switchFailed": "设置切换失败，未生效",
@@ -15813,7 +15919,6 @@
       "localGroupHint": "本机已有分支",
       "remoteOptionSub": "基于团队已合并的最新代码开始",
       "footerGuideCta": "不熟悉分支与 worktree？30 秒图解",
-      "kbdSwitchHint": "↑↓ 切换",
       "guideTitle": "分支与 worktree 小指南",
       "guideBranchTitle": "1. 什么是「分支」？",
       "guideBranchDesc": "可以把它理解成项目的平行草稿线。你在新分支上改功能、做实验，随时可以合并回主版本，改坏了也不会影响主线代码。",
@@ -17360,6 +17465,7 @@
       "limited": "此任务使用的订阅账号用量已达上限。可等用量重置后重试，或选择其他模型来源。",
       "limitedUntil": "此任务使用的订阅账号用量已达上限，预计于 {{resetAt}} 重置。可等重置后重试，或选择其他模型来源。",
       "loginRequired": "此任务使用的订阅账号需要重新登录。请在执行任务的电脑上重新登录该账号，再重试。",
+      "verificationRequired": "此任务使用的 Google 账号需要验证。请在浏览器中用该账号登录 Google 完成验证，再重试；也可以在模型供应商设置中换用其他账号。",
       "signingIn": "此任务使用的订阅账号正在登录，请完成登录后重试。",
       "unavailable": "此任务绑定的订阅账号无法用于本次请求。请在执行任务的电脑上检查模型供应商中的账号设置，或选择其他模型来源。",
       "legacy": "此任务绑定的订阅账号暂不可用。请在执行任务的电脑上检查该账号的登录与用量状态，或选择其他模型来源。此任务不会自动换号。"
@@ -17956,6 +18062,7 @@
         "title": "归档任务",
         "description": "确定要归档这个任务吗？归档后将从列表中移除。",
         "dirtyWorktreeWarning": "当前任务有尚未提交的文件更改。归档时默认保存这些更改，以后可以在任务中恢复。",
+        "unmergedWorktreeWarning": "当前任务存在未解决的 Git 合并冲突。归档时会保留该 worktree 目录以便后续处理，也可以勾选下方选项丢弃未提交更改。",
         "discardChanges": "丢弃未提交的更改",
         "discardWarning": "未提交的更改和新文件将无法恢复。",
         "discardAndArchive": "丢弃并归档",
@@ -18222,7 +18329,32 @@
         "wake": "立即取回",
         "restore": "恢复任务",
         "process": "标记已处理（归档）",
-        "empty": "收件箱已清空",
+        "cleared": {
+          "coffee": {
+            "title": "全部搞定啦",
+            "body": "待处理都清空了，泡杯咖啡，歇一会儿吧。"
+          },
+          "sun": {
+            "title": "今天辛苦了",
+            "body": "需要你动手的事都处理完了，起来走走，晒晒太阳。"
+          },
+          "moon": {
+            "title": "可以安心休息了",
+            "body": "暂时没有等你处理的任务，有新进展会再出现在这里。"
+          },
+          "sprout": {
+            "title": "清清爽爽",
+            "body": "深呼吸，伸个懒腰，给自己留一点空白。"
+          },
+          "armchair": {
+            "title": "收件箱空啦",
+            "body": "找个舒服的姿势放松一下，这是你应得的。"
+          },
+          "music": {
+            "title": "奖励自己一首歌",
+            "body": "手头的事都告一段落了，戴上耳机享受一会儿。"
+          }
+        },
         "snoozeFailed": "未能保存稍后处理时间，请检查连接并确认任务所属电脑已更新。",
         "hours": "{{count}} 小时后",
         "hours_one": "{{count}} 小时后",
@@ -18257,15 +18389,24 @@
           "automationFailedDesc": "最近一次运行失败，请检查配置与日志。",
           "automationMultiTitle_other": "{{count}} 项自动化运行异常",
           "automationMultiDesc": "涉及：{{names}}。",
+          "worktreeRecycleSingleTitle": "Worktree「{{name}}」回收暂停",
+          "worktreeRecycleConflictDesc": "存在未解决的 Git 合并冲突，已暂停自动回收。请解决冲突或选择保留目录。",
+          "worktreeRecycleIdentityDesc": "目录身份需要确认，已暂停自动回收。",
+          "worktreeRecycleStorageDesc": "磁盘空间或权限不足，已暂停自动回收。",
+          "worktreeRecycleIntegrityDesc": "备份校验失败，已保留原目录等待处理。",
+          "worktreeRecycleFailedDesc": "自动回收未能完成，请在存储设置中重试或保留目录。",
+          "worktreeRecycleMultiTitle_other": "{{count}} 个 worktree 回收已暂停",
+          "worktreeRecycleMultiDesc": "涉及：{{names}}。请前往存储设置处理。",
           "actions": {
             "reconnect": "重新连接",
             "openProviders": "前往供应商设置",
             "configureGitlab": "配置 GitLab",
             "openSettings": "前往设置",
-            "inspectAutomation": "查看并修复",
+            "inspectAutomation": "查看",
             "viewAutomations": "查看自动化",
             "connectGithub": "连接 GitHub",
-            "openGithubPlugin": "打开 GitHub 插件"
+            "openGithubPlugin": "打开 GitHub 插件",
+            "openWorktreeCleanup": "前往处理"
           }
         }
       },
@@ -20934,6 +21075,9 @@
       "piStartupCloudFile": "发现仅在云端的指令文件：{{path}}。它可能使 Pi 启动等待。请在访达中下载该文件，确认已保存在本机后重试；超时也可能另有原因。",
       "remoteEngineMissing": "远程电脑没有可用的引擎。请在那台电脑上安装引擎并重启 Cindy 后重试。",
       "remoteCapabilityUnavailable": "当前服务器或电脑暂不支持此操作。",
+      "scheduleRemoteAgentLocationUnsupported": "这台设备暂不支持在其他设备上运行定时任务的 Agent",
+      "scheduleDesktopNotificationUnsupported": "这台设备暂不支持桌面通知",
+      "scheduleBoundModelSelectionUnsupported": "这台设备暂不支持覆盖绑定任务的模型、供应商或推理设置",
       "hostProfileInUseByDesktop": "这份数据正被单独运行的 Cindy 电脑端使用。请先退出它，再发送。",
       "hostProfileInUseByDesktopAtStart": "这份数据正被单独运行的 Cindy 电脑端使用，Cindy 后台服务没有启动。请先退出它，重新启动 Cindy 后台服务，然后重新打开当前这个 Cindy 窗口。",
       "hostProfileInUseByDesktopRetry": "这份数据正被单独运行的 Cindy 电脑端使用，暂时不能修改。请先退出它，再试一次。",
@@ -23716,7 +23860,13 @@
     },
     "loginAccountAria": "重新登录 {{name}}",
     "loginIdentityMismatchStatus": "登录账号不符",
+    "verificationRequiredStatus": "需要验证账号",
+    "verifyAccount": "去验证",
+    "verifyAccountAria": "在浏览器中验证 {{name}}",
+    "verifyAccountDetail": "服务方要求先在浏览器里验证这个账号才能使用。验证完回到 Cindy，就能看到它的余额。",
     "loginIdentityMismatch": "登录的账号与所选账号不一致。请重新登录，选择列表中的这个账号。",
+    "loginSignedInAs": "登录账号不符 · 当前是 {{identity}}",
+    "loginSignedInElsewhere": "命令行仍登录着另一个账号，重新登录不会切换账号。请先在命令行里退出登录，再点「重新登录」；单独添加的账号可以移出后重新添加。",
     "unassigned": "账号待分配",
     "boundUnavailable": "账号已不可用",
     "providerManagedAuth": "当前 Codex 供应商未提供 ChatGPT 账号信息。请在添加供应商时选择「$t(subscriptionAccounts.signIn.anotherAccount)」，以使用独立目录。",
@@ -23807,7 +23957,7 @@
     "title": "智能路由",
     "description": "把模型供应商里已有的几个来源合成一个可选项。选模型时在「智能路由」里选它，由 Cindy 决定这次用哪个来源。",
     "routes": "路由",
-    "routesDescription": "把几个来源合成一个选项。来源可以是整个供应商（照常选模型，由路由决定用哪个），也可以是某个指定的模型。同一家的几个供应商会自动合好。",
+    "routesDescription": "把几个来源合成一个选项。自定义路由把几个指定的模型放在一起，由路由挑一个用；合并的供应商把同一家的几个账号、几台电脑合成一个，模型照常自己选，由路由决定用哪个。同一家的会自动合好。",
     "sourceCount_other": "{{count}} 个来源",
     "strategy": {
       "expiring": {
@@ -23902,14 +24052,15 @@
       "name": "名字",
       "nameHint": "选模型时显示这个名字。",
       "routeType": "路由类型",
-      "routeTypeModel": "模型路由",
-      "routeTypeProvider": "供应商路由",
+      "routeTypeModel": "自定义路由",
+      "routeTypeProvider": "合并的供应商",
       "switchTypeConfirmTitle": "切换路由类型？",
       "switchTypeConfirmDescription": "已经添加的来源会被移除。名字、选法和例外会保留。",
       "switchTypeConfirmTargetWarning": "其他路由中指向这条路由的时段例外也会被移除。",
       "switchTypeConfirmAction": "切换",
       "pick": "这次用哪个",
       "moreStrategies": "更多选法",
+      "retiredStrategies": "不再提供",
       "effort": "推理强度",
       "effortUnset": "不指定",
       "effortHint": "选中的模型不支持这一档时，按它的默认档运行。",
@@ -23920,13 +24071,11 @@
       "sourcesEmpty": "可以放不同的模型 · 实际调用了哪个会显示在任务里 · 从下面添加已经连接的模型",
       "sourcesEmptyMerged": "还没有来源。从下面添加已经连接的供应商。",
       "sourcesFull": "一个路由最多 {{count}} 个来源。",
-      "addSource": "添加模型路由",
+      "addSource": "添加模型",
       "chooseModel": "选一个模型",
       "editSource": "编辑来源",
       "duplicateSource": "这条路由已包含该来源、模型和引擎。",
       "notConnected": "没有连接",
-      "moveUp": "上移",
-      "moveDown": "下移",
       "remove": "移出这个路由",
       "useSource": "让这个路由使用 {{name}}",
       "try": {
@@ -23973,10 +24122,22 @@
     },
     "overview": {
       "mapTitle": "现在怎么走",
-      "mapDescription": "从左到右：走哪个路由，最后落到哪个来源。点路由可以修改。",
+      "mapDescription": "从左到右：走哪个路由，落到哪个来源；来源背后有几台电脑或几个账号时，再分到哪台电脑、哪个账号。点路由可以修改。",
       "columnSources": "来源",
+      "columnComputers": "电脑",
+      "columnAccounts": "账号",
       "columnEmpty": "还没有",
       "openRoute": "打开路由「{{name}}」",
+      "openProvider": "打开「{{name}}」的供应商设置",
+      "balance": {
+        "average": "平均剩余 {{percent}}%",
+        "left": "剩余配额",
+        "payg": "按量",
+        "paygNote": "按量计费，没有订阅余额",
+        "unreadable": "读不到余额",
+        "off": "没在用",
+        "memberNote": "{{name}}：{{note}}"
+      },
       "recentTitle": "最近的选择",
       "recentEmpty": "还没有任务用过路由。",
       "keptOriginal": "里面没有现在能用的模型，沿用了原来选的模型。",
@@ -23984,16 +24145,16 @@
       "latest": "最近一次任务走的路"
     },
     "switchOffer": {
-      "action": "换到 {{model}} 继续"
+      "action": "换到 {{model}} 继续",
+      "failed": "没能换到 {{model}}，任务还在原来的模型上。"
     },
     "auto": {
       "accounts_other": "{{count}} 个账号",
       "computers_other": "{{count}} 台电脑",
-      "pickFor": "{{name}} 的选法",
       "hiddenTag": "已隐藏",
       "show": "选模型时显示",
-      "assignedBy": "新任务按「{{strategy}}」分配",
-      "adjust": "在智能路由里调整"
+      "routedAccounts": "这几个账号在智能路由「{{route}}」里各算一个来源：这次用哪个、谁先谁后都在那里调。",
+      "viewInRouting": "在智能路由里查看"
     },
     "sources": {
       "models_other": "{{count}} 个模型",
@@ -24001,14 +24162,22 @@
       "chooseProvider": "选择供应商",
       "removeAria": "把 {{name}} 从这条路由里去掉",
       "note": "自动合成的路由跟着供应商的连接增减：不能添加或移出成员，但可以调先后、填权重、停用某个成员，也可以改选法或隐藏。",
-      "providers_other": "{{count}} 个供应商",
-      "addWhole": "添加供应商路由",
-      "addWholeHint": "它的全部模型都进这条路由：选模型时这条路由像一个供应商，照常选模型，由路由决定这次用哪个成员。",
-      "addModelHint": "只加某个供应商的某个模型：选这条路由时按选法在这些来源里挑一个。"
+      "addWhole": "添加供应商",
+      "addWholeHint": "把几个供应商、账号或电脑合成一个：模型照常自己选，由路由决定这次用哪个。",
+      "addModelHint": "把几个指定的模型放在一起，由路由挑一个用。",
+      "shownModels": "显示的模型",
+      "shownModelsNote": "这里的开关只管模型选择器里列不列这个模型。默认跟着成员：有一个成员显示它，这里就显示。在这里改的只对这条路由生效，成员自己的设置不变；不显示的模型，已经在用它的任务照常运行。",
+      "showModel": "在这条路由下显示 {{name}}",
+      "memberHidden": "供应商里没有显示",
+      "stoppedModels": "已停用的模型",
+      "stoppedModelsNote": "这些模型在成员的供应商页里停用了，这条路由用不了。要恢复，到那个供应商页里启用。",
+      "stoppedTag": "已停用",
+      "sameModelsNamed": "只用它的 {{models}}",
+      "sameModelsCount_other": "只用它的 {{count}} 个同名模型"
     },
     "kinds": {
-      "byModel": "按模型",
-      "byProvider": "按供应商"
+      "byModel": "自定义路由",
+      "byProvider": "合并的供应商"
     },
     "buddies": {
       "title": "伙伴的模型",
@@ -24031,7 +24200,7 @@
     "turnSwitch": {
       "preflightUnavailable": "当前来源暂不可用或配额已满，发前自动切换",
       "imageInput": "本轮包含图片，自动切换到支持视觉的来源",
-      "cacheExpired": "缓存窗口已过，按路由策略重新挑选来源"
+      "cacheExpired": "任务隔了较久才继续，按路由重新挑选来源"
     }
   },
   "projectSettings": {

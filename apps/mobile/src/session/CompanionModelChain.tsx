@@ -155,17 +155,19 @@ export function CompanionModelPicker({ visible, deviceId, route, onClose, onClos
     pluginEngines.refresh();
     remotePluginEngines.refresh();
   }, [pluginEngines.refresh, remotePluginEngines.refresh]);
-  // 选组只记下组；这一项暂以原来的内置模型(原本是插件引擎或新加的一项用组里第一个来源)作存下的具体模型，保存时伙伴所在的电脑换成组此刻会选的来源。
+  // 选组只记下组；这一项暂以原来的内置模型(原本是插件引擎或新加的一项优先用组里第一个内置来源，无内置兜底时沿用当前项)作存下的具体模型，保存时伙伴所在的电脑换成组此刻会选的来源。
   const selectGroup = (id: string) => {
     const group = modelGroups?.find(item => item.id === id);
     const base = route?.model && route.harness !== 'acp'
       ? route
       : group?.fallback
         ? { ...group.fallback, effort: group.effort ?? '', fastMode: false as const }
-        : undefined;
+        : route?.model
+          ? route
+          : undefined;
     return !!group && !!base && onSelect({ ...base, modelGroup: group.id });
   };
-  const groupRows = (modelGroups ?? []).filter(group => (route?.model && route.harness !== 'acp') || group.fallback)
+  const groupRows = (modelGroups ?? []).filter(group => !!route?.model || group.fallback)
     .map(group => ({ id: group.id, title: group.name, subtitle: modelGroupHint(group, t), selected: route?.modelGroup === group.id }));
   return <ModelPickerSheet visible={visible} onClose={onClose} onClosed={onClosed} providers={catalog.ready ? catalog.providers : []}
     modelVisibilityOverrides={catalog.modelVisibilityOverrides} providersReady={catalog.ready}

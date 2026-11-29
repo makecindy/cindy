@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import type { WorktreeRecycleRecord } from '../worktree/recycleJournal';
@@ -420,11 +422,77 @@ describe('durable worktree maintenance', () => {
     state.records = [
       { ...record('kept'), reason: 'user-kept', retryPolicy: { state: 'kept', failures: 0, failedWorkMs: 0 } },
       { ...record('identity'), reason: 'directory-replaced', retryPolicy: { state: 'paused', failures: 1, failedWorkMs: 0 } },
+      { ...record('conflict'), reason: 'unmerged-conflict', retryPolicy: { state: 'paused', failures: 1, failedWorkMs: 0 } },
     ];
-    state.rows = ['kept', 'identity'].map((id) => ({ id, status: 'archived', source: 'desktop', currentDatabase: true }));
+    state.rows = ['kept', 'identity', 'conflict'].map((id) => ({ id, status: 'archived', source: 'desktop', currentDatabase: true }));
     await maintenance.start();
     expect(write).not.toHaveBeenCalled();
     expect(closeAndRecycle).not.toHaveBeenCalled();
+  });
+  it('unpauses a historical directory-replaced record once when only stat.dev drifted across reboot', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-dev-drift-'));
+    try {
+      const repoDir = path.join(tmp, 'repo');
+      const driftedPath = path.join(repoDir, '.cindy-worktrees', 'drifted');
+      const replacedPath = path.join(repoDir, '.cindy-worktrees', 'replaced');
+      await fs.mkdir(driftedPath, { recursive: true });
+      await fs.mkdir(replacedPath, { recursive: true });
+      const driftedStat = await fs.lstat(driftedPath);
+      const replacedStat = await fs.lstat(replacedPath);
+      const driftedRecord: WorktreeRecycleRecord = {
+        ...record('drifted'),
+        meta: { ...record('drifted').meta, baseRepo: repoDir, path: driftedPath },
+        directoryIdentity: `${Number(driftedStat.dev) + 99}:${driftedStat.ino}:${driftedStat.birthtimeMs}`,
+        reason: 'directory-replaced',
+        attempts: 1,
+        retryPolicy: { state: 'paused', failures: 1, failedWorkMs: 10 },
+      };
+      const replacedRecord: WorktreeRecycleRecord = {
+        ...record('replaced'),
+        meta: { ...record('replaced').meta, baseRepo: repoDir, path: replacedPath },
+        directoryIdentity: `${Number(replacedStat.dev) + 99}:${Number(replacedStat.ino) + 1}:${replacedStat.birthtimeMs}`,
+        reason: 'directory-replaced',
+        attempts: 1,
+        retryPolicy: { state: 'paused', failures: 1, failedWorkMs: 10 },
+      };
+      state.records = [driftedRecord, replacedRecord];
+      state.rows = ['drifted', 'replaced'].map((id) => ({ id, status: 'archived', source: 'desktop', currentDatabase: true }));
+      closeAndRecycle.mockImplementation(async () => {
+        state.records[0] = { ...state.records[0], reason: 'directory-replaced', retryPolicy: { state: 'paused', failures: 1, failedWorkMs: 10 } };
+      });
+
+      await maintenance.start();
+      expect(closeAndRecycle).toHaveBeenCalledExactlyOnceWith('drifted', 'archived');
+      expect(state.records[0].deviceIdDriftRetry).toBe(true);
+      expect(state.records[0].directoryIdentity).toBe(`${driftedStat.dev}:${driftedStat.ino}:${driftedStat.birthtimeMs}`);
+      expect(state.records[1].deviceIdDriftRetry).toBeUndefined();
+      expect(state.records[1].retryPolicy?.state).toBe('paused');
+
+      // One-shot budget: a second restart does not loop if it paused again.
+      maintenance.stop();
+      maintenance = new WorktreeRecycleMaintenance({ isReady: () => ready, recycleCurrentSession: closeAndRecycle });
+      await maintenance.start();
+      expect(closeAndRecycle).toHaveBeenCalledOnce();
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+  it('sweeps a clean record discardedSnapshot ref even when record.snapshot remains present for restore', async () => {
+    const cleanRef = 'refs/cindy/worktree-recovery/clean/1';
+    const commit = 'a'.repeat(40);
+    const head = 'b'.repeat(40);
+    const cleanRecord = record('clean-owner');
+    state.records = [{
+      ...cleanRecord,
+      phase: 'removed',
+      snapshot: { head, headRef: 'refs/heads/cindy/clean', tree: head, indexTree: head, commit: head, ref: '', indexHash: 'c'.repeat(64), untracked: true },
+      discardedSnapshot: { ref: cleanRef, commit },
+    }];
+    git.mockImplementation(async (args: string[]) => (
+      args[0] === 'for-each-ref' ? { stdout: `${cleanRef}\0${commit}\n` } : { stdout: '' }
+    ));
+    expect(await releaseObsoleteRecoverySnapshots(async () => [])).toBe(1);
+    expect(git).toHaveBeenCalledWith(['update-ref', '-d', cleanRef, commit], cleanRecord.meta.baseRepo, expect.any(Object));
   });
   it('does not infer deletion from a row missing in the local view', async () => {
     state.rows = []; await maintenance.start();

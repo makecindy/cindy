@@ -389,9 +389,13 @@ export async function getDeviceModelGroupSessionBinding(
 export async function getDeviceModelGroupSwitchOffer(
   deviceId: string,
   sessionId: string,
+  hint?: { providerGroupExhausted?: boolean },
 ): Promise<ModelGroupSwitchOffer | null> {
   try {
-    const reply = await invoke<ModelGroupSwitchOffer | null>(deviceId, MODEL_GROUPS_IPC.SWITCH_OFFER, [{ sessionId }]);
+    // providerGroupExhausted 是追加字段：旧主机忽略，照旧给出提议。
+    const reply = await invoke<ModelGroupSwitchOffer | null>(deviceId, MODEL_GROUPS_IPC.SWITCH_OFFER, [{
+      sessionId, ...(hint?.providerGroupExhausted ? { providerGroupExhausted: true } : {}),
+    }]);
     return reply && typeof reply === 'object' ? reply : null;
   } catch (err) {
     log.warn('device model group switch offer unavailable', err);

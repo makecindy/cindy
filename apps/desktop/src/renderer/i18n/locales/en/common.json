@@ -1736,6 +1736,8 @@
       "pi": "Pi"
     },
     "usage": {
+      "recordedSpend": "Recorded spend {{amount}}",
+      "subscriptionEstimate": "Subscription estimate {{amount}}",
       "estimateNote": "Subscription value = what the usage would cost at API reference prices. It is not a bill.",
       "deviceSelf": "this {{name}} (live)",
       "deviceSynced": "{{name}} (synced {{date}})",
@@ -1993,7 +1995,8 @@
         "title": "Edit {{id}}",
         "submit": "Save changes",
         "connectionFieldsReadOnly": "Connection details from SSH configuration are read-only here. Display name, auto-connect, and Agent Proxy remain editable.",
-        "authenticationFromSshConfig": "Authentication comes from SSH configuration."
+        "authenticationFromSshConfig": "Authentication comes from SSH configuration.",
+        "deviceHostReadOnly": "Cindy keeps the connection details in line with your device, so they’re read-only here. Display name, auto-connect, and Agent Proxy remain editable."
       },
       "keys": {
         "title": "Set up SSH key",
@@ -2209,7 +2212,10 @@
         "cancel": "Keep Existing Key",
         "trust": "Trust New Key and Reconnect",
         "updateFailed": "Could not update host trust. The connection details or saved key may have changed, or the trust file could not be written. Reconnect to refresh the fingerprints and check the file permissions."
-      }
+      },
+      "fromMyDevice": "From my devices",
+      "fromMyDeviceKeyPinned": "From my devices · Fingerprint verified",
+      "deviceUnavailable": "Unavailable"
     },
     "appearance": {
       "chatLayout": {
@@ -2479,7 +2485,8 @@
         "loading": "Reading system settings…",
         "loadFailed": "Could not read startup settings. Reopen this settings page to retry.",
         "saveFailed": "Could not save startup settings. Retry or check your system startup items.",
-        "notApplied": "The system did not apply this setting. Check your system startup items and retry."
+        "notApplied": "The system did not apply this setting. Check your system startup items and retry.",
+        "installation": "Start at Login is available when Cindy is installed from the .deb package or into your user directory."
       },
       "title": "App Behavior",
       "closeBehavior": {
@@ -2878,7 +2885,7 @@
       "autoUpdateDisabledToast": "Idle update installation disabled",
       "autoUpdateSaveFailed": "Failed to save auto-update settings",
       "analyticsLabel": "Usage statistics",
-      "analyticsDescription": "When this is on, we use aliases in place of your account and device IDs. Return visits and usage totals by model help us improve the product. These statistics don’t include your chats, files or prompts.",
+      "analyticsDescription": "When this is on, we use aliases in place of your account and device IDs to understand return visits and model usage totals so we can improve the product. Your chats, files, and prompts are excluded, and unlisted model names, provider names, and endpoint addresses are never uploaded.",
       "analyticsEnabledToast": "Usage statistics enabled",
       "analyticsDisabledToast": "Usage statistics disabled",
       "analyticsSaveFailed": "Failed to save usage statistics settings",
@@ -3102,7 +3109,8 @@
         "refinement": "Refinement",
         "preferences": "Preferences",
         "usageData": "Usage",
-        "speakerFilter": "Voiceprint filter"
+        "speakerFilter": "Voiceprint filter",
+        "offlineAsr": "Offline recognition"
       },
       "serviceSource": {
         "label": "Voice service",
@@ -3184,8 +3192,7 @@
           "gatewayKey": "Requires your AI gateway to support this realtime ASR route",
           "codexLogin": "Uses your Codex sign-in",
           "elevenlabsKey": "Uses your ElevenLabs key (environment variable)",
-          "codexRealtimeUnsupported": "Unavailable: Codex sign-in is not an OpenAI API Realtime credential",
-          "localOffline": "Runs offline on this device (no account or API key required)"
+          "codexRealtimeUnsupported": "Unavailable: Codex sign-in is not an OpenAI API Realtime credential"
         },
         "credentialError": {
           "gatewayMissing": "No AI gateway key found; this model is unavailable.",
@@ -3193,24 +3200,10 @@
           "elevenlabsMissing": "No ElevenLabs key configured (environment variable); this model is unavailable.",
           "customAsrConfigMissing": "Complete and save the realtime ASR service settings before starting voice input.",
           "customAsrKeyMissing": "Add and save an API key for the custom realtime ASR service.",
-          "codexRealtimeUnsupported": "Codex sign-in cannot be used for realtime speech recognition. Choose a supported ASR service.",
-          "localAsrModelMissing": "Select a local sherpa-onnx ASR model folder before starting offline voice input.",
-          "localAsrUnsupported": "Local offline speech recognition is not supported on this computer architecture."
+          "codexRealtimeUnsupported": "Codex sign-in cannot be used for realtime speech recognition. Choose a supported ASR service."
         },
         "manageProviders": "Open model providers",
-        "reset": "Reset to default",
-        "localAsr": {
-          "optionLabel": "Local offline ASR (sherpa-onnx)",
-          "optionDescription": "On-device ONNX recognition; works completely offline without an account or API key",
-          "notice": "Choose a local sherpa-onnx offline model folder (SenseVoice, Paraformer, Whisper, or Transducer containing tokens.txt and .onnx weights). Audio stays on this computer.",
-          "modelDirLabel": "Local model folder",
-          "readyStatus": "Ready · {{kind}} ({{folder}})",
-          "unsupportedStatus": "Not supported on this platform",
-          "notConfiguredStatus": "No model folder selected yet",
-          "clearFolder": "Clear",
-          "chooseFolder": "Choose model folder",
-          "invalidFolder": "That folder does not contain a supported sherpa-onnx model (tokens.txt and .onnx files)."
-        }
+        "reset": "Reset to default"
       },
       "historyToggle": {
         "show": "Show recent history",
@@ -3359,8 +3352,7 @@
             "all": "All",
             "automatic": "Auto-added",
             "manual": "Manual",
-            "candidates": "Candidates",
-            "suppressed": "Suppressed"
+            "candidates": "Candidates"
           },
           "sources": {
             "automatic": "Auto",
@@ -3374,12 +3366,6 @@
             "delete": "Delete",
             "deleteAriaLabel": "Delete auto-added term: {{term}}"
           },
-          "export": {
-            "csv": "Export CSV",
-            "json": "Export JSON",
-            "successCsv": "Exported dictionary as CSV",
-            "successJson": "Exported dictionary as JSON"
-          },
           "candidates": {
             "hint": "Terms observed from your manual edits but not yet auto-promoted. Promote a term immediately or remove it.",
             "evidenceCount": "Observed {{count}}×",
@@ -3387,14 +3373,6 @@
             "promoteTooltip": "Promote candidate to active dictionary immediately",
             "promotedToast": "Promoted “{{term}}” to dictionary",
             "empty": "No candidate terms yet."
-          },
-          "suppressed": {
-            "hint": "Deleted auto-learned terms are suppressed so they will not be re-added automatically. Restore a term to allow learning again or add it back.",
-            "restore": "Allow learning",
-            "addToDictionary": "Add back",
-            "restoredToast": "Restored “{{term}}” for automatic learning",
-            "addedToast": "Added “{{term}}” back to dictionary",
-            "empty": "No suppressed terms."
           }
         }
       },
@@ -3521,6 +3499,32 @@
             "failed": "The voiceprint could not be created. Try again.",
             "microphone": "The microphone cannot be used. Check microphone permission and the device.",
             "noAudio": "No sound came from the microphone. Check the device and try again."
+          }
+        }
+      },
+      "offlineAsr": {
+        "label": "Offline voice recognition",
+        "hint": "When the network or voice service is unavailable, recognize your speech on this computer instead.",
+        "ariaLabel": "Toggle offline voice recognition",
+        "unsupported": "Offline voice recognition isn’t supported on this computer’s system yet.",
+        "privacy": "Offline recognition runs on this computer and your voice is never uploaded. Model: SenseVoice-Small by FunAudioLLM.",
+        "actionFailed": "Something went wrong. Try again later.",
+        "alwaysLocal": {
+          "label": "Always recognize on this computer",
+          "hint": "Your voice is always recognized on this computer and never goes to the cloud. With the Cindy service, voice refinement is off in this mode.",
+          "ariaLabel": "Toggle always recognize on this computer"
+        },
+        "model": {
+          "needed": "Requires downloading a recognition model of about {{size}}.",
+          "download": "Download",
+          "downloading": "Downloading recognition model ({{done}} / {{total}})",
+          "cancel": "Cancel",
+          "retry": "Retry",
+          "failed": {
+            "network": "Couldn’t download the recognition model. Check your network and try again.",
+            "disk": "Couldn’t save the recognition model. Check your disk space and try again.",
+            "checksum": "The downloaded recognition model failed verification. Try again.",
+            "unavailable": "The recognition model isn’t available right now. Try again later."
           }
         }
       }
@@ -7419,6 +7423,98 @@
             "error": "Red dotted: unresponsive or paused"
           }
         }
+      },
+      "sshAccess": {
+        "title": "Allow my other devices to connect to this computer over SSH",
+        "description": "Your other devices get access automatically. Revoking a device’s access also removes its SSH access.",
+        "defaultOn": "On by default on a cloud computer.",
+        "defaultOff": "Off by default.",
+        "descriptionWithDefault": "{{description}} {{defaultNote}}",
+        "aliasIntro": "From a terminal on your other devices: <command>{{command}}</command>",
+        "recordUnreadable": "Cindy can’t read the SSH access record on this computer, so it won’t change anything for now.",
+        "blocked": {
+          "REMOTE_LOGIN_OFF": "Remote Login is off in macOS, so your other devices can’t connect yet. Turn on Remote Login in System Settings → General → Sharing.",
+          "SSHD_UNREACHABLE": "The SSH server isn’t running on this computer, so your other devices can’t connect yet. To install and start it, run this command in a terminal:",
+          "AUTHORIZED_KEYS_UNSUPPORTED": "Cindy can’t update this computer’s SSH authorized keys file. Check whether ~/.ssh/authorized_keys is a link, too large, or damaged."
+        },
+        "otherDistributions": "On other Linux distributions, install openssh-server and start the sshd service.",
+        "copyCommand": "Copy command",
+        "openSharingSettings": "Open Sharing settings",
+        "copied": "Copied",
+        "copyFailed": "Couldn’t copy",
+        "listHeading": "Devices that can use SSH ({{count}})",
+        "listEmpty": "No devices yet. Your other devices appear here once they come online.",
+        "deviceMeta": "My device · Allowed automatically · {{time}}",
+        "manualMeta": "Added public key · {{fingerprint}}",
+        "todayAt": "Today {{time}}",
+        "inactive": "Not in effect",
+        "unknownDevice": "Unknown device",
+        "unnamedKey": "Unnamed public key",
+        "remove": "Remove",
+        "removedKey": "Public key removed",
+        "removeKeyFailed": "Couldn’t remove the public key",
+        "removeDeviceConfirm": {
+          "heading": "Remove SSH access for {{name}}?",
+          "body": "This revokes {{name}}’s access to this computer. Remote control is revoked too, and its SSH sessions are ended. You can allow “Control this device” again on its device card later.",
+          "bodyKeepsSessions": "This revokes {{name}}’s access to this computer. Remote control is revoked too. SSH sessions it already has open stay open until you end them with “End all SSH sessions”. You can allow “Control this device” again on its device card later."
+        },
+        "deviceRemoved": "Revoked access for {{name}}",
+        "deviceRemovedSessionsEnded": "Revoked access for {{name}}. SSH sessions ended: {{count}}.",
+        "deviceRemovedSessionsLeft": "Revoked access for {{name}}. SSH sessions ended: {{count}}. Left running because their key couldn’t be identified: {{unmapped}}. To end those too, use “End all SSH sessions”.",
+        "deviceRemovedSessionsKept": "Revoked access for {{name}}. SSH sessions it already has open stay open.",
+        "removeDeviceFailed": "Couldn’t finish removing SSH access for {{name}}",
+        "addKey": "Add public key",
+        "addKeyDialog": {
+          "heading": "Add a public key",
+          "body": "Paste one ssh-ed25519 public key line, such as the contents of ~/.ssh/id_ed25519.pub. Only ed25519 keys without options are supported.",
+          "keyField": "Public key",
+          "noteField": "Note (optional)",
+          "notePlaceholder": "For example: office server",
+          "submit": "Add key"
+        },
+        "addKeyErrors": {
+          "INVALID_PARAMS": "This isn’t a valid ssh-ed25519 public key. Paste a single ed25519 key line without options.",
+          "ALREADY_EXISTS": "This public key can already connect to this computer.",
+          "PRECONDITION_FAILED": "The public key can’t be added right now. Try again later.",
+          "SSH_ACCESS_KEY_LIMIT": "You’ve reached the limit of {{max}} added public keys. Remove one to add another.",
+          "INTERNAL": "The public key wasn’t added."
+        },
+        "addedKey": "Public key added",
+        "endSessions": "End all SSH sessions",
+        "endSessionsConfirm": {
+          "heading": "End all SSH sessions?",
+          "body": "This ends every SSH session of the current user on this computer, including sessions not allowed through Cindy. Running commands are interrupted.",
+          "action": "End all sessions"
+        },
+        "sessionsEnded": "SSH sessions ended: {{count}}",
+        "sessionsUnsupported": "This computer can’t end SSH sessions yet",
+        "endSessionsFailed": "Couldn’t end SSH sessions",
+        "toggleFailed": "Couldn’t change SSH access",
+        "device": {
+          "rowName": "SSH",
+          "copy": "Copy terminal command",
+          "connect": "Connect",
+          "connected": "Connected to {{name}}",
+          "restore": "Add to SSH remote hosts",
+          "restoreFailed": "Couldn’t add {{name}} to SSH remote hosts",
+          "userDeleted": "You deleted it from SSH remote hosts.",
+          "needsUpdate": "Needs a Cindy update: Cindy on this device doesn’t support SSH access yet.",
+          "controlOff": "“Control it” is off, so Cindy doesn’t set up SSH for it.",
+          "refused": "This device didn’t accept this computer’s SSH key.",
+          "pending": "Setting up SSH…",
+          "unavailable": {
+            "off": "Unavailable: SSH access is off on that device.",
+            "blocked": {
+              "SSHD_UNREACHABLE": "Unavailable: the SSH server on that device isn’t running.",
+              "REMOTE_LOGIN_OFF": "Unavailable: Remote Login is off on that Mac.",
+              "AUTHORIZED_KEYS_UNSUPPORTED": "Unavailable: Cindy can’t update the SSH authorized keys file on that device.",
+              "PLATFORM_UNSUPPORTED": "Unavailable: that device’s system doesn’t support SSH access.",
+              "UNKNOWN": "Unavailable: that device can’t accept SSH connections right now."
+            },
+            "revoked": "Unavailable: that device revoked this computer’s access.",
+            "removed": "Unavailable: that device is no longer in your account."
+          }
+        }
       }
     },
     "tina": {
@@ -7599,16 +7695,23 @@
         "open": "Open plugin"
       },
       "replyTarget": {
-        "label": "Who replies",
-        "cindy": "Ordinary tasks",
-        "cindyHint": "Handled as ordinary tasks in the sidebar using the project and model below. You can also assign a buddy to use their memory and settings.",
-        "companionHint": "Direct messages go to your chat with {{name}}, and each group runs separately under {{name}}. Model, permissions, and memory follow {{name}}.",
-        "openCompanion": "{{name}}’s settings",
-        "summary": "{{name}} replies",
+        "label": "When messages arrive",
+        "cindy": "Start new tasks",
+        "cindyDescription": "Each chat gets its own task, without a buddy's memory",
+        "cindyHint": "Each chat gets its own task, just like a new task in Cindy. Hand it to a buddy and they'll remember what you've talked about.",
+        "companionHint": "Direct messages are your chat with {{name}}, so you can pick it up on your computer; {{name}} follows each group separately. {{name}} remembers what you've talked about everywhere.",
+        "companionHintOfficial": "{{name}} replies with their own memory and settings and remembers what you've talked about. Chats here are kept as a separate record, apart from your chat with {{name}}.",
+        "openCompanion": "{{name}}’s memory and settings",
+        "summary": "Handed to {{name}}",
         "missingCompanion": "Unavailable buddy",
         "busy": "This bot still has queued messages or a running task. Switch once they finish.",
         "updateFailed": "Couldn’t switch. Make sure the buddy is still available and try again.",
-        "companionSettingsHint": "Model, permissions and memory"
+        "companionSettingsHint": "Memories, personality, model and permissions",
+        "group": "Hand to a buddy · remembers your chats",
+        "searchPlaceholder_one": "Search {{count}} buddy",
+        "searchPlaceholder_other": "Search {{count}} buddies",
+        "noMatch": "No buddy matches “{{query}}”",
+        "newBuddy": "New buddy…"
       },
       "nav": {
         "back": "Back",
@@ -7619,7 +7722,7 @@
         "connected": "Connected",
         "available": "More apps",
         "choose": "Choose a chat app",
-        "cindyReplies": "Ordinary tasks",
+        "cindyReplies": "Start new tasks",
         "official": "Official bot: {{status}}",
         "projects": "Projects and models",
         "projectsHint": "Model and permissions for each project when a chat app or plugin starts a task in it",
@@ -9239,6 +9342,7 @@
       "errors": {
         "fileInvalid": "Not a valid .cindy plugin file",
         "hostUnsupported": "This Cindy version cannot read this plugin's manifest format.",
+        "reinstallCleanupPending": "The previous uninstall didn’t finish. Try installing the plugin again later.",
         "alreadyInstalled": "This plugin is already installed",
         "commandConflict": "Its command conflicts with an installed plugin. Uninstall the other one or rename the command.",
         "idReserved": "{{reservedGhostIdPrefixes}} are reserved for official plugins and can’t be installed by dragging in a package, choosing a file, or using a custom plugin marketplace. Install the corresponding official plugin from the Cindy plugin market.",
@@ -10109,11 +10213,13 @@
       },
       "reason": {
         "in-use": "Still in use",
+        "pi-subagent-reference": "Kept because a Pi Subagent record still references this worktree",
         "changed": "Contents changed",
         "kept": "Kept by request",
         "integrity": "Backup verification failed",
         "storage": "Check disk space and permissions",
         "identity": "Directory identity needs review",
+        "conflict": "Unresolved merge conflicts",
         "failed": "Cleanup could not finish",
         "pending": "Queued"
       },
@@ -10728,6 +10834,9 @@
       },
       "partial": "Some computers couldn't be read just now, so totals may be low. Check each device's status in the device list."
     },
+    "referenceValue": "Reference value",
+    "partialEstimate": "Some usage has no estimate",
+    "estimateUnavailable": "No estimate",
     "cacheHitTooltip": "Cache read / (input + cache read + cache write) — the same formula as the message card.",
     "summary": {
       "title": "Overview"
@@ -15198,6 +15307,7 @@
         "removeFavorite": "Remove from favorites",
         "favoriteConfig": "Saved setup",
         "recommended": "Recommended",
+        "deviceCatalog": "Models on {{device}}",
         "recommendedConfig": "Recommended setup",
         "customized": "Customized",
         "reset": "Reset to recommended",
@@ -15297,7 +15407,7 @@
           },
           "auto": {
             "label": "Auto-review",
-            "description": "The agent decides what needs confirmation; you confirm the requests it makes."
+            "description": "The agent decides what needs review, and an AI model approves its permission requests; you confirm when needed."
           },
           "plan": {
             "label": "Plan mode",
@@ -15499,11 +15609,7 @@
           "description": "Allow microphone access, then click voice input again.",
           "confirm": "Grant permission",
           "cancel": "Cancel"
-        },
-        "rewriteSelected": "Voice rewrite",
-        "rewriteSelectedTooltip": "Speak an instruction to rewrite the selected text (original text is kept on failure)",
-        "rewriteSelectedAria": "Voice rewrite selected text",
-        "rewriteFailed": "Voice rewrite did not complete; your selected text was kept unchanged."
+        }
       },
       "remoteSwitchFailed": "Remote setting change failed; not applied",
       "switchFailed": "Setting change failed; not applied",
@@ -15881,7 +15987,6 @@
       "localGroupHint": "Branches on this computer",
       "remoteOptionSub": "Start fresh from the latest merged remote code",
       "footerGuideCta": "New to branches & worktree? 30s guide",
-      "kbdSwitchHint": "↑↓ navigate",
       "guideTitle": "Branches & worktree guide",
       "guideBranchTitle": "1. What is a branch?",
       "guideBranchDesc": "Think of it as a parallel draft of your project. You can build features or experiment safely without affecting the main version.",
@@ -17442,6 +17547,7 @@
       "limited": "The subscription account used by this task has reached its usage limit. Wait for the limit to reset or choose another model source.",
       "limitedUntil": "The subscription account used by this task has reached its usage limit. Expected reset: {{resetAt}}. Wait until then or choose another model source.",
       "loginRequired": "The subscription account used by this task needs sign-in. Sign in again on the computer running the task, then retry.",
+      "verificationRequired": "The Google account used by this task needs verification. Open Google in a browser, sign in with that account and complete the verification, then retry. You can also switch to another account in the model provider settings.",
       "signingIn": "The subscription account used by this task is signing in. Retry after sign-in finishes.",
       "unavailable": "The subscription account assigned to this task is unavailable for this request. Check the account in model provider settings on the computer running the task, or choose another model source.",
       "legacy": "The subscription account assigned to this task is unavailable. Check its sign-in and usage status on the computer running the task, or choose another model source. This task does not switch accounts automatically."
@@ -18038,6 +18144,7 @@
         "title": "Archive session",
         "description": "Archive this session? It will be removed from the list.",
         "dirtyWorktreeWarning": "This task has uncommitted file changes. Archiving saves them by default so you can restore them from the task later.",
+        "unmergedWorktreeWarning": "This task has unresolved Git merge conflicts. Archiving preserves the worktree directory so you can resolve them, or check below to discard uncommitted changes.",
         "discardChanges": "Discard uncommitted changes",
         "discardWarning": "Uncommitted changes and new files will be lost.",
         "discardAndArchive": "Discard and archive",
@@ -18304,7 +18411,32 @@
         "wake": "Bring back now",
         "restore": "Restore task",
         "process": "Mark processed (archive)",
-        "empty": "Inbox is clear",
+        "cleared": {
+          "coffee": {
+            "title": "All done",
+            "body": "Pending is clear. Grab a coffee and take a breather."
+          },
+          "sun": {
+            "title": "Nice work today",
+            "body": "Everything that needed you is handled. Step outside and catch some sun."
+          },
+          "moon": {
+            "title": "Time to rest easy",
+            "body": "Nothing is waiting on you. New results will show up here."
+          },
+          "sprout": {
+            "title": "Fresh and clear",
+            "body": "Take a deep breath, stretch, and leave yourself a little space."
+          },
+          "armchair": {
+            "title": "Inbox zero",
+            "body": "Get comfortable and unwind. You earned it."
+          },
+          "music": {
+            "title": "Play yourself a song",
+            "body": "Your work is wrapped up for now. Put on your headphones and enjoy."
+          }
+        },
         "snoozeFailed": "Could not save the snooze time. Check the connection and update the computer hosting this task.",
         "hours": "In {{count}} hours",
         "hours_one": "In {{count}} hour",
@@ -18344,15 +18476,25 @@
           "automationMultiTitle_one": "{{count}} automation needs attention",
           "automationMultiTitle_other": "{{count}} automations need attention",
           "automationMultiDesc": "Affected: {{names}}.",
+          "worktreeRecycleSingleTitle": "Worktree “{{name}}” cleanup paused",
+          "worktreeRecycleConflictDesc": "Unresolved Git merge conflicts stopped automatic cleanup. Resolve them or keep the directory.",
+          "worktreeRecycleIdentityDesc": "Directory identity needs review before automatic cleanup can continue.",
+          "worktreeRecycleStorageDesc": "Disk space or permissions blocked automatic cleanup.",
+          "worktreeRecycleIntegrityDesc": "Backup verification failed; the directory was kept intact.",
+          "worktreeRecycleFailedDesc": "Automatic cleanup could not finish. Retry or keep the directory in Storage settings.",
+          "worktreeRecycleMultiTitle_one": "{{count}} worktree cleanup paused",
+          "worktreeRecycleMultiTitle_other": "{{count}} worktree cleanups paused",
+          "worktreeRecycleMultiDesc": "Affected: {{names}}. Review in Storage settings.",
           "actions": {
             "reconnect": "Reconnect",
             "openProviders": "Open providers",
             "configureGitlab": "Configure GitLab",
             "openSettings": "Open Settings",
-            "inspectAutomation": "Inspect and fix",
+            "inspectAutomation": "View",
             "viewAutomations": "View automations",
             "connectGithub": "Connect GitHub",
-            "openGithubPlugin": "Open GitHub plugin"
+            "openGithubPlugin": "Open GitHub plugin",
+            "openWorktreeCleanup": "Manage cleanup"
           }
         }
       },
@@ -21022,6 +21164,9 @@
       "piStartupCloudFile": "A cloud-only instruction file may be delaying Pi startup: {{path}}. Download this file in Finder, wait until it is available locally, then retry. The timeout may have another cause.",
       "remoteEngineMissing": "The remote computer has no available engine. Install an engine on that computer, restart Cindy, and try again.",
       "remoteCapabilityUnavailable": "The current server or computer does not support this action yet.",
+      "scheduleRemoteAgentLocationUnsupported": "This device cannot run a scheduled task’s Agent on another device yet.",
+      "scheduleDesktopNotificationUnsupported": "This device does not support desktop notifications yet",
+      "scheduleBoundModelSelectionUnsupported": "This device cannot override the model, provider, or reasoning settings of a scheduled task linked to an existing task yet.",
       "hostProfileInUseByDesktop": "This data is in use by the Cindy desktop app running on its own. Quit it, then send again.",
       "hostProfileInUseByDesktopAtStart": "This data is in use by the Cindy desktop app running on its own, so the Cindy background service did not start. Quit that app, restart the Cindy background service, then reopen this Cindy window.",
       "hostProfileInUseByDesktopRetry": "This data is in use by the Cindy desktop app running on its own, so this can’t be changed right now. Quit that app, then try again.",
@@ -23817,7 +23962,13 @@
     },
     "loginAccountAria": "Sign in again to {{name}}",
     "loginIdentityMismatchStatus": "Sign-in account mismatch",
+    "verificationRequiredStatus": "Needs verification",
+    "verifyAccount": "Verify",
+    "verifyAccountAria": "Verify {{name}} in the browser",
+    "verifyAccountDetail": "The service asks you to verify this account in your browser before it can be used. Its quota appears once you finish and come back.",
     "loginIdentityMismatch": "You signed in to a different account. Sign in again and choose the account shown in this row.",
+    "loginSignedInAs": "Sign-in account mismatch · now {{identity}}",
+    "loginSignedInElsewhere": "The command line is still signed in to another account, so signing in again won't switch it. Sign out in the command line first, then choose Sign in again. For an account you added separately, remove it and add it again.",
     "unassigned": "Account not assigned",
     "boundUnavailable": "Account unavailable",
     "providerManagedAuth": "The current Codex provider does not expose a ChatGPT account. When adding the provider, choose “$t(subscriptionAccounts.signIn.anotherAccount)” to use a separate folder.",
@@ -23908,7 +24059,7 @@
     "title": "Smart routing",
     "description": "Combine sources you already have under Model providers into one choice. Pick it under Smart routing in the model picker and Cindy decides which source to use.",
     "routes": "Routes",
-    "routesDescription": "Combine several sources into one choice. A source can be a whole provider (pick a model as usual and the route decides which one runs it) or one specific model. Providers of the same brand are combined automatically.",
+    "routesDescription": "Combine several sources into one choice. A custom route puts several specific models together and picks one to use. A combined provider merges several accounts or computers of the same provider into one: pick a model as usual and the route decides which one runs it. Providers of the same brand are combined automatically.",
     "sourceCount_one": "{{count}} source",
     "sourceCount_other": "{{count}} sources",
     "strategy": {
@@ -24005,14 +24156,15 @@
       "name": "Name",
       "nameHint": "Shown in the model picker.",
       "routeType": "Route type",
-      "routeTypeModel": "Model route",
-      "routeTypeProvider": "Provider route",
+      "routeTypeModel": "Custom route",
+      "routeTypeProvider": "Combined provider",
       "switchTypeConfirmTitle": "Switch route type?",
       "switchTypeConfirmDescription": "Sources already added will be removed. The name, pick rule, and exceptions stay.",
       "switchTypeConfirmTargetWarning": "Time exceptions in other routes that point to this route will also be removed.",
       "switchTypeConfirmAction": "Switch type",
       "pick": "Which one to use",
       "moreStrategies": "More options",
+      "retiredStrategies": "No longer offered",
       "effort": "Reasoning effort",
       "effortUnset": "Not set",
       "effortHint": "If the chosen model does not support this level, it runs at its own default.",
@@ -24023,13 +24175,11 @@
       "sourcesEmpty": "Different models can sit together · The task shows which one was used · Add a connected model below",
       "sourcesEmptyMerged": "No sources yet. Add a connected provider below.",
       "sourcesFull": "A route can hold up to {{count}} sources.",
-      "addSource": "Add model route",
+      "addSource": "Add a model",
       "chooseModel": "Choose a model",
       "editSource": "Edit source",
       "duplicateSource": "This combination of source, model, and harness is already in the route.",
       "notConnected": "Not connected",
-      "moveUp": "Move up",
-      "moveDown": "Move down",
       "remove": "Remove from this route",
       "useSource": "Let this route use {{name}}",
       "try": {
@@ -24076,10 +24226,22 @@
     },
     "overview": {
       "mapTitle": "How new tasks pick a model",
-      "mapDescription": "Left to right: the route a new task takes and the source it lands on. Click a route to change it.",
+      "mapDescription": "Left to right: the route a new task takes, the source it lands on and, when that source spans several computers or accounts, the computer and account it gets. Click a route to change it.",
       "columnSources": "Sources",
+      "columnComputers": "Computers",
+      "columnAccounts": "Accounts",
       "columnEmpty": "None yet",
       "openRoute": "Open route “{{name}}”",
+      "openProvider": "Open {{name}} in Model providers",
+      "balance": {
+        "average": "{{percent}}% left on average",
+        "left": "Quota left",
+        "payg": "Pay as you go",
+        "paygNote": "Pay as you go, no subscription quota",
+        "unreadable": "Quota cannot be read",
+        "off": "Not in use",
+        "memberNote": "{{name}}: {{note}}"
+      },
       "recentTitle": "Recent choices",
       "recentEmpty": "No task has used a route yet.",
       "keptOriginal": "Nothing in it was available, so the task kept the model you had chosen.",
@@ -24087,18 +24249,18 @@
       "latest": "The path the latest task took"
     },
     "switchOffer": {
-      "action": "Continue with {{model}}"
+      "action": "Continue with {{model}}",
+      "failed": "Couldn't switch to {{model}}. The task is still on its current model."
     },
     "auto": {
       "accounts_one": "{{count}} account",
       "accounts_other": "{{count}} accounts",
       "computers_one": "{{count}} computer",
       "computers_other": "{{count}} computers",
-      "pickFor": "Strategy for {{name}}",
       "hiddenTag": "Hidden",
       "show": "Show in the model picker",
-      "assignedBy": "New tasks are assigned by “{{strategy}}”",
-      "adjust": "Adjust in Smart routing"
+      "routedAccounts": "Each of these accounts is its own source in the Smart routing route “{{route}}”: which one is used and in what order is set there.",
+      "viewInRouting": "View in Smart routing"
     },
     "sources": {
       "models_one": "{{count}} model",
@@ -24107,15 +24269,23 @@
       "chooseProvider": "Choose a provider",
       "removeAria": "Remove {{name}} from this route",
       "note": "Automatic routes follow your connected providers. Members cannot be added or removed, but you can reorder them, set weights, turn one off, change the strategy or hide the route.",
-      "providers_one": "{{count}} provider",
-      "providers_other": "{{count}} providers",
-      "addWhole": "Add provider route",
-      "addWholeHint": "All of its models join this route. In the model picker the route works like one provider: pick a model as usual and the route decides which member runs it.",
-      "addModelHint": "Add one model from one provider. Choosing this route picks one of these sources by its strategy."
+      "addWhole": "Add a provider",
+      "addWholeHint": "Combine several providers, accounts or computers into one. Pick a model as usual and the route decides which one runs it.",
+      "addModelHint": "Put several specific models together; the route picks one of them to use.",
+      "shownModels": "Models shown",
+      "shownModelsNote": "These switches only decide whether a model is listed in the model picker. By default each follows the members: if any member shows the model, it is shown here. Changes made here apply to this route only and leave the members' own settings as they are; tasks already using a model that is not shown keep running.",
+      "showModel": "Show {{name}} under this route",
+      "memberHidden": "Not shown in its provider",
+      "stoppedModels": "Disabled models",
+      "stoppedModelsNote": "These models are disabled in the members' provider pages, so this route cannot use them. To bring one back, enable it in that provider's page.",
+      "stoppedTag": "Disabled",
+      "sameModelsNamed": "Only its {{models}}",
+      "sameModelsCount_one": "Only {{count}} matching model",
+      "sameModelsCount_other": "Only {{count}} matching models"
     },
     "kinds": {
-      "byModel": "By model",
-      "byProvider": "By provider"
+      "byModel": "Custom routes",
+      "byProvider": "Combined providers"
     },
     "buddies": {
       "title": "Buddy models",
@@ -24140,7 +24310,7 @@
     "turnSwitch": {
       "preflightUnavailable": "Current source unavailable or out of quota; switched before sending",
       "imageInput": "Message includes images; switched to a vision-capable source",
-      "cacheExpired": "Prompt cache window expired; re-selected source by route strategy"
+      "cacheExpired": "Task resumed after a long break; re-selected source by route"
     }
   },
   "projectSettings": {

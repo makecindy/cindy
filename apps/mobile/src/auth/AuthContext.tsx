@@ -127,6 +127,7 @@ import { unregisterPushTokenBestEffort } from '@/notifications/pushNotifications
 import { unregisterActivityPush } from '@/widgets/agentActivityPush';
 import { resetAgentCapabilitiesCache } from '@/session/agentCapabilitiesCache';
 import { resetComposerPaletteCache } from '@/session/composerPaletteCache';
+import { clearPluginResultCardCache, hydratePluginResultCardCache } from '@/session/pluginResultCardCache';
 import { clearRemoteResourceCache } from '@/device-link/remoteResourceCache';
 import { isSelfHostedRelayBaseUrl, getSelfHostedRelayRouteGeneration } from '@/device-link/selfHostedRelayRouting';
 import { clearCachedHomeListSnapshot } from '@/session/mobileHomeListCache';
@@ -931,6 +932,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       clearCachedHomeListSnapshot().catch(() => undefined),
       clearAllMobileOfflineInboxIntents().catch(() => undefined),
       clearHomeSessionPrCache().catch(() => undefined),
+      clearPluginResultCardCache().catch(() => undefined),
     ]);
     resetComposerPaletteCache();
     resetAgentCapabilitiesCache();
@@ -1830,7 +1832,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // 「没删干净」不再等于「下个账号能读到上个账号的词条并发给润色模型」。
   useEffect(() => {
     setMobileVoiceDictionaryAccountScope(user?.id ?? '');
-  }, [user?.id]);
+    if (user?.id) void hydratePluginResultCardCache(accountGeneration, user.id);
+  }, [accountGeneration, user?.id]);
 
   const completeOAuthCallback = useCallback(
     async (
@@ -3245,6 +3248,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await clearCachedHomeListSnapshot().catch(() => undefined);
     await clearAllMobileOfflineInboxIntents().catch(() => undefined);
     await clearHomeSessionPrCache().catch(() => undefined);
+    await clearPluginResultCardCache().catch(() => undefined);
     resetComposerPaletteCache();
     resetAgentCapabilitiesCache();
     clearChatServerMediaCache({ clearNativeImageCache: true });

@@ -1692,14 +1692,15 @@ export class Session {
     await this.handle.stopBackgroundTask(taskId);
   }
 
-  async resumeBackgroundTask(taskId: string, message: string, childId?: string): Promise<void> {
+  async resumeBackgroundTask(taskId: string, message: string, childId?: string,
+    assertWriteAuthority?: () => void): Promise<void> {
     if (this.status === 'closed' || this.status === 'error') {
       throw new NotSupportedError('resumeBackgroundTask', { supported: false, reason: 'not-implemented' });
     }
     if (!this.handle.resumeBackgroundTask) {
       throw new NotSupportedError('resumeBackgroundTask', { supported: false, reason: 'not-implemented' });
     }
-    await this.handle.resumeBackgroundTask(taskId, message, childId);
+    await this.handle.resumeBackgroundTask(taskId, message, childId, assertWriteAuthority);
   }
 
   /**

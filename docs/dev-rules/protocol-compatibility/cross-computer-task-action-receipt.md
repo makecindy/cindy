@@ -48,6 +48,11 @@
 ## 普通任务远程创建与项目发现（2026-11-11）
 
 同一 `maker:session:handoff` 通道增加 `ordinaryCreateVersion: 1`、`projectCatalogVersion: 1` 能力。
+显式选择插件引擎的普通任务仅在接收端另外声明 `ordinaryCreatePluginEngine: 1` 时发送。`create.agentKind` 增加 `acp`，
+`create.providerId` 指定引擎，与 `model` 和 `agentDeviceId` 一起绑定在现有创建回执里。跨电脑创建的工作电脑须为同账号电脑，
+接收端按其插件目录准入，不经此回执转借跨账号引擎。普通任务在本机创建时仍可按原授权使用已收到的插件引擎分享，
+见[插件引擎远程调用](plugin-harnesses.md)。旧 Desktop 与只支持内置引擎的 Node Host 不声明该能力，显式选择 ACP 时不发送创建请求。
+不变更 channel、授权规则或中转帧。回归见 `sessionHandoffRemote.test.ts` 和 Node Host `device-link.test.mjs`。
 新发送端先探测；旧接收端没有能力时不发送创建请求。旧的既有任务投递与 `plainRequestBody` 协商不变。
 
 - `action: create` 携带预分配 UUID、普通创建选项 `create`、原有正文与来源回执。
@@ -131,3 +136,38 @@ Host 在此阶段仍不声明 Worker 执行能力。共享任务访客不获准�
 未新增 wire 字段或中转处理，自建中转继续透传同样的 invoke 和 invoke-result。
 回归覆盖 `apps/host/src/device-link.test.mjs` 的真实回环连接、伙伴拒绝、创建后未送达与回执释放，
 以及队列写后结果不明时保留认领。`apps/host/src/agent/input-queue.test.mjs` 覆盖排队撤销。
+
+## 异步 Worktree 两阶段准备（2026-11-28）
+
+为避免大型或 Multibox 仓库在远程 `send_to_session(use_worktree=true)` 期间超过 `maker:session:handoff`
+65 秒隧道超时并回退为 `DELIVERY_UNKNOWN`，Desktop 与 Node Host 接收端在 `task-action-capability`
+中新增可选能力位 `ordinaryCreateAsyncWorktree: 1`：
+
+- **两阶段准备与短阈值快路径**：接收端在落库前先完成轻量 Git 预检（非仓库 / 未装 Git / 未登记 worktree
+  仍同步返回 `WORKTREE_UNAVAILABLE`，不留空任务）。落库后挂起宿主自持的 `worktree-provisioning` 队列锁
+  （`preserveOnStop: true`，拒绝外部 IPC 解锁）并后台创建 worktree。若 3 秒快路径内完成且队列空闲，
+  直接绑定 worktree 并按原有同步结果返回；快路径内失败则删除未广播的未发送行并返回 `WORKTREE_UNAVAILABLE`；
+  超出阈值或仓库/Multibox 队列繁忙时立即返回任务 ID，首条消息保持在持久化队列中，待 worktree 就绪并绑定
+  DB `workingDir`/`worktreePath` 后自动解冻派发。失败时保持锁定，绝不降级到 base 仓库执行。
+- **前后兼容**：wire 回包仍保持 `wakeKind: 'created'`，仅附带可选增量字段 `worktreeStatus?: 'provisioning'`，
+  旧控制端按既有 `created` 成功接收而不会误报 `DELIVERY_UNKNOWN`；新控制端与本机 `send_to_session`
+  将其投影为 MCP 输出 `wake_kind: 'provisioning'`、`worktree_status: 'provisioning'`、`worktree_path: null`。
+- **可观测性**：`maker:list-active`（含 Device Link `summary: true, snapshotVersion: 2` 投影）保留兼容的
+  `activityPhase: 'running' | 'error'`，并附带可选 `worktreeProvisioningStatus` / `Stage` / `StartedAt` / `Error`
+  （脱敏裁剪），供远端 `get_task_digest` 返回 `phase: 'provisioning'` 或 `phase: 'errored'`，同时旧移动端与桌面
+  控制端可直接显示运行中或错误指示。
+- **不新增 relay channel 或 SQLite migration**：准备态持久化在 `<userData>/worktree-provisioning.json`；
+  进程重启后残留的 `provisioning` 记录转为 `failed` 并继续持锁等待用户重试或删除。自建中转透传既有通道无需改造。
+
+## 跨电脑任务运行控制、队列管理与订阅用量（2026-11-28）
+
+同一 `maker:session:handoff` 通道增量声明 `sessionControlVersion: 1` 能力位，覆盖任务运行探针与控制面：
+
+- `action: 'get-runtime'` / `'list-queue'`：只读查询目标电脑任务的完整运行时状态与输入队列，目标任务 ID 位于顶层 `sessionId`，由 `dispatch` 的隐藏伙伴边界统一拦截。
+- `action: 'set-runtime'` / `'stop-turn'` / `'control-session'`：在目标电脑直调 `sessionControlService`，保留 `expectedGeneration` CAS、原子补丁、可选 `agentDeviceId`（`local` 或目标本机 ID 归一为 `null`）、`permissionMode` 权限提交回滚与优雅停止语义；绝不静默降级为 UI 通道。`control-session` 且 `control.action === 'compact'` 时，`resolveRemoteInvokeTimeoutMs` 沿用 11 分钟预算（同 `maker:compact-session`），其余动作保持 65 秒。
+- `action: 'steer'` / `'queue-update'`：携带正文、`sender`、可选 `requestSource` 与发送端签发的 `taskActionReceipt`（`operation` 分别为 `'steer'` 与 `'queue-update:<queuedMessageId>'`），与原投递共用认领表与回执复核。`steer` 为同轮同步注入，结束后立即释放回执；`queue-update` 成功后将新回执绑定到替换后的排队项并释放旧排队项回执，失败时立即释放新回执。
+- `action: 'queue-cancel'` / `'queue-steer'` / `'queue-move'`：以服务端认证的 `controllerDeviceId` 构造任务身份 `deviceId::callerSessionId` 或插件身份 `deviceId::pluginId` 校验队列项归属。
+- 写操作在探测阶段发现缺 `sessionControlVersion: 1` 时明确返回 `REMOTE_UNSUPPORTED`（覆盖旧版 Desktop 与未装配 `sessionControlService` 的 Node Host）；在途超时、断连或账号切换后返回 `REMOTE_RESULT_UNKNOWN`（`steer` 返回 `DELIVERY_UNKNOWN`），不自动重试。
+- `get_subscription_usage(device)`（Agent 工具、插件与自动化脚本 `usage.get_subscription_usage` 共用）复用既有白名单通道 `maker:subscription-accounts` 新增只读 `action: 'usage'`（仅同账号电脑 `isOwnComputerContext`，拒绝共享访客与供应商分享受邀者），在目标电脑直接执行 `readSubscriptionUsage` 返回已脱敏白名单投影（敏感字段永不上网线），旧端报 `INVALID_PARAMS` / `CHANNEL_NOT_ALLOWED` 时映射为 `REMOTE_UNSUPPORTED`。
+- `get_task_digest` 跨电脑摘要复用既有的 `local-db:sessions:get`（`runtimeGeneration`）与 `maker:input:get-projection`。后者可选请求 `{ summary: true }`，新版接收端只返回 `queuedCount` 与 `queuePaused`，不在共享连接上传排队正文；旧端忽略选项并返回完整投影，发送端仍能从 `pendingQueue.length` 读取队列数。读取失败时优雅回退为 `null` / 省略。无新增 channel、relay kind 或自建中转改动。
+- 无新增 Device Link channel、relay kind、allowlist 变更、服务端变更或数据库 migration；自建中转继续透传既有加密 invoke，无需升级。

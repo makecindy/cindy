@@ -41,6 +41,7 @@ import {
   remoteWorkingDirRejectionToIpcError,
   type RemoteWorkingDirGuard,
 } from './remote-workdir-guard';
+import { currentSshAccessTarget } from '../ssh-access/sshAccessTarget.desktop.js';
 import { createInboundDispatch } from "./dispatch.js";
 export type * from "./dispatch.js";
 
@@ -163,7 +164,7 @@ export const {
   admitSharedTaskFsWatchTopics: (...args) => admitSharedTaskFsWatchTopics(...args),
   transcribeRemoteVoiceInput: (...args) => transcribeRemoteVoiceInput(...args),
   readTelegramRemoteStatus: (...args) => readTelegramRemoteStatus(...args),
-  setTelegramRemoteOnline: (...args) => setTelegramRemoteOnline(...args),
+  setTelegramRemoteOnline: request => setTelegramRemoteOnline(request),
   adviseAndRecordVoiceInputDictionaryLearning: (...args) => adviseAndRecordVoiceInputDictionaryLearning(...args),
   buildMobileDictionarySnapshot: (...args) => buildMobileDictionarySnapshot(...args),
   mutateMobileDictionary: (...args) => mutateMobileDictionary(...args),
@@ -173,5 +174,7 @@ export const {
   sanitizeBotAuthorizationMetaForRemote: (...args) => sanitizeBotAuthorizationMetaForRemote(...args),
   projectInteractionDismissedForRemote: (...args) => projectInteractionDismissedForRemote(...args),
   projectInteractionRequestForRemote: (...args) => projectInteractionRequestForRemote(...args),
-  remoteWorkingDirRejectionToIpcError: (...args) => remoteWorkingDirRejectionToIpcError(...args)
+  remoteWorkingDirRejectionToIpcError: (...args) => remoteWorkingDirRejectionToIpcError(...args),
+  // Created by the device-link service once it starts; read per request.
+  sshAccessTarget: () => currentSshAccessTarget(),
 });
