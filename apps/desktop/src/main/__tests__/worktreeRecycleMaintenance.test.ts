@@ -440,10 +440,15 @@ describe('durable worktree maintenance', () => {
       await fs.mkdir(replacedPath, { recursive: true });
       const driftedStat = await fs.lstat(driftedPath, { bigint: true });
       const replacedStat = await fs.lstat(replacedPath, { bigint: true });
-      if (process.platform === 'win32' && process.env.GITHUB_ACTIONS === 'true') {
-        // Evidence from a synthetic directory on the same Windows runner as #13916's failure.
+      const timings = process.env.XDT_VITEST_FILE_TIMINGS;
+      if (process.platform === 'win32' && process.env.GITHUB_ACTIONS === 'true' && timings) {
+        // The runner suppresses passing test stdout. Preserve only synthetic numbers
+        // in the same artifact it already uploads for this shard.
         const { ino } = await fs.lstat(replacedPath);
-        console.info(`directory identity fixture: exact inode=${replacedStat.ino}, Number inode=${ino}, Number + 1=${ino + 1}`);
+        const output = path.dirname(timings);
+        await fs.mkdir(output, { recursive: true });
+        await fs.writeFile(path.join(output, 'worktree-directory-identity-evidence.txt'),
+          `exact inode=${replacedStat.ino}\nNumber inode=${ino}\nNumber + 1=${ino + 1}\n`);
       }
       const driftedRecord: WorktreeRecycleRecord = {
         ...record('drifted'),
