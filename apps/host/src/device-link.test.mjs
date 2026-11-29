@@ -40,6 +40,7 @@ import { createHostPiSubagentControl } from './agent/pi-subagent-control.ts';
 import { createHostSessionHandoff } from './agent/session-handoff.ts';
 import { createInputQueue } from './agent/input-queue.mjs';
 import { createHostScheduler } from './agent/scheduler.ts';
+import scheduleUnsupportedReceipts from './test-support/schedule-unsupported-receipts.json' with { type: 'json' };
 import { createIpcError } from '../../desktop/src/shared/ipc-errors.ts';
 import { createMainI18n } from '../../desktop/src/main/i18n.ts';
 import { bindHostUiText } from './ui-text.ts';
@@ -465,21 +466,33 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   assert.deepEqual(scheduleHeld.error, { code: 'IPC_ERROR', message: `[PRECONDITION_FAILED] ${projectHold}` });
   held = null;
   assert.equal((await scheduleCall(clients[0], 'list')).result.some(row => row.name === 'Must not persist while held'), false);
-  const notificationDenied = await scheduleCall(clients[0], 'create', {
-    ...draft, notify: { desktop: true, feishu: false },
-  });
-  const refusalKey = 'logic.errors.scheduleDesktopNotificationUnsupported';
-  const notificationRefusal = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]).t(refusalKey);
-  assert.notEqual(notificationRefusal, refusalKey);
-  assert.deepEqual(notificationDenied, {
-    ok: false, error: { code: 'IPC_ERROR', message: `[INVALID_PARAMS] ${notificationRefusal}` },
-  });
   const scheduleId = scheduleCreated.result.id;
+  // Replayed by both controller suites. Pin the actual wire replies from
+  // Host CRUD so the clients cannot pass against an invented error message.
+  const notificationDenied = await scheduleCall(clients[0], 'create', {
+    ...draft, name: 'Must not persist desktop notifications', notify: { desktop: true, feishu: false },
+  });
+  const remoteAgentDenied = await scheduleCall(clients[0], 'update', scheduleId, {
+    agentDeviceId: 'other-device', model: 'fixture-model', providerId: 'fixture-provider',
+  });
+  assert.deepEqual([notificationDenied, remoteAgentDenied], [
+    { ok: false, error: { code: 'IPC_ERROR', message: scheduleUnsupportedReceipts['desktop-notifications'] } },
+    { ok: false, error: { code: 'IPC_ERROR', message: scheduleUnsupportedReceipts['agent-location'] } },
+  ]);
+  const { result: schedulesAfterRefusals } = await scheduleCall(clients[0], 'list');
+  assert.equal(schedulesAfterRefusals.some(row => row.name === 'Must not persist desktop notifications'), false);
+  assert.equal(schedulesAfterRefusals.find(row => row.id === scheduleId).agentDeviceId, undefined);
+
+  const refusalKey = 'logic.errors.scheduleDesktopNotificationUnsupported';
+  const controllerI18n = createMainI18n(() => ['zh-CN']);
+  const notificationRefusal = controllerI18n.t(refusalKey);
+  assert.notEqual(notificationRefusal, refusalKey);
   const scheduleUpdated = await scheduleCall(clients[2], 'update', scheduleId, { name: 'Updated cloud device timer' });
   assert.equal(scheduleUpdated.ok, true, JSON.stringify(scheduleUpdated));
   const desktopScheduler = createSchedulerRemoteDeps({
     captureAccess: () => () => {},
     listDevices: async () => [],
+    translate: key => controllerI18n.t(key),
     invoke: (deviceId, channel, args, options) => {
       options?.preSend?.();
       return clients[2].invoke(deviceId, { channel, args });
