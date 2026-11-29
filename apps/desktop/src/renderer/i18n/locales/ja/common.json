@@ -1712,6 +1712,8 @@
       "pi": "Pi"
     },
     "usage": {
+      "recordedSpend": "記録済みの支出 {{amount}}",
+      "subscriptionEstimate": "サブスクリプション推定額 {{amount}}",
       "estimateNote": "サブスク換算 = サブスクで使った分を API の参考価格で換算した額で、請求額ではありません。",
       "deviceSelf": "この {{name}}（リアルタイム）",
       "deviceSynced": "{{name}}（{{date}} まで同期）",
