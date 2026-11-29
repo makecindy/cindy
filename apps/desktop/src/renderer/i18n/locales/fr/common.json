@@ -2523,7 +2523,8 @@
         "loading": "Lecture des paramètres système…",
         "loadFailed": "Impossible de lire les paramètres de démarrage. Rouvrez cette page de paramètres pour réessayer.",
         "saveFailed": "Impossible d'enregistrer les paramètres de démarrage. Réessayez ou vérifiez les éléments de démarrage du système.",
-        "notApplied": "Le système n'a pas appliqué ce paramètre. Vérifiez les éléments de démarrage du système et réessayez."
+        "notApplied": "Le système n'a pas appliqué ce paramètre. Vérifiez les éléments de démarrage du système et réessayez.",
+        "installation": "Le lancement à l'ouverture de session nécessite une installation via le paquet .deb ou dans votre dossier utilisateur."
       },
       "title": "Comportement de l'application",
       "closeBehavior": {

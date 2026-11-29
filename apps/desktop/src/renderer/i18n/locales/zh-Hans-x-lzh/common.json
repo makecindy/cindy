@@ -2455,7 +2455,8 @@
         "loading": "方读系统设置…",
         "loadFailed": "无法读取启动之设，请重启此规制页再试",
         "saveFailed": "无法保存启动之设，请再试或查系统启动项目",
-        "notApplied": "系统未施此设，请查系统启动项目后再试"
+        "notApplied": "系统未施此设，请查系统启动项目后再试",
+        "installation": "此装法不支登录即启，请以 .deb 安装包或用户目录之法装之"
       },
       "title": "应用行止",
       "closeBehavior": {

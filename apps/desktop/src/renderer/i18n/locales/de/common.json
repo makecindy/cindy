@@ -2485,7 +2485,8 @@
         "loading": "Systemeinstellungen werden gelesen…",
         "loadFailed": "Autostart-Einstellungen konnten nicht gelesen werden. Öffne diese Einstellungsseite erneut, um es noch einmal zu versuchen.",
         "saveFailed": "Autostart-Einstellungen konnten nicht gespeichert werden. Versuche es erneut oder prüfe die Autostart-Einträge deines Systems.",
-        "notApplied": "Das System hat diese Einstellung nicht übernommen. Prüfe die Autostart-Einträge deines Systems und versuche es erneut."
+        "notApplied": "Das System hat diese Einstellung nicht übernommen. Prüfe die Autostart-Einträge deines Systems und versuche es erneut.",
+        "installation": "Der Start beim Anmelden ist nur mit dem .deb-Paket oder einer Installation im Benutzerverzeichnis verfügbar."
       },
       "title": "App-Verhalten",
       "closeBehavior": {

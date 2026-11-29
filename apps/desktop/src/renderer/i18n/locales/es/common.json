@@ -2523,7 +2523,8 @@
         "loading": "Leyendo la configuración del sistema…",
         "loadFailed": "No se pudo leer la configuración de inicio. Vuelve a abrir esta página de configuración para intentarlo de nuevo.",
         "saveFailed": "No se pudo guardar la configuración de inicio. Vuelve a intentarlo o revisa los elementos de inicio del sistema.",
-        "notApplied": "El sistema no aplicó esta configuración. Revisa los elementos de inicio del sistema y vuelve a intentarlo."
+        "notApplied": "El sistema no aplicó esta configuración. Revisa los elementos de inicio del sistema y vuelve a intentarlo.",
+        "installation": "Empezar al iniciar sesión solo está disponible si Cindy se instala con el paquete .deb o en tu directorio de usuario."
       },
       "title": "Comportamiento de la aplicación",
       "closeBehavior": {

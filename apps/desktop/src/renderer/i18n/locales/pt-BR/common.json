@@ -2523,7 +2523,8 @@
         "loading": "Lendo configurações do sistema…",
         "loadFailed": "Não foi possível ler as configurações de inicialização. Reabra esta página de configurações para tentar novamente.",
         "saveFailed": "Não foi possível salvar as configurações de inicialização. Tente novamente ou verifique os itens de inicialização do sistema.",
-        "notApplied": "O sistema não aplicou esta configuração. Verifique os itens de inicialização do sistema e tente novamente."
+        "notApplied": "O sistema não aplicou esta configuração. Verifique os itens de inicialização do sistema e tente novamente.",
+        "installation": "Iniciar ao entrar está disponível quando o Cindy é instalado pelo pacote .deb ou no seu diretório de usuário."
       },
       "title": "Comportamento do aplicativo",
       "closeBehavior": {
