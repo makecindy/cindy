@@ -12540,7 +12540,9 @@
         "planDone_one": "Semua {{count}} langkah selesai",
         "planDone_other": "Semua {{count}} langkah selesai",
         "planDoneGeneric": "Pembagian kerja selesai",
-        "endTalk": "Akhiri"
+        "endTalk": "Akhiri",
+        "emptyDescriptionWithAssistant": "Sebut @Cindy atau pakai menu Undang di kanan atas untuk mengundang orang atau menambahkan buddy.",
+        "emptyDescriptionInvite": "Pakai menu Undang di kanan atas untuk mengundang orang atau menambahkan buddy."
       },
       "notice": {
         "memberJoined": "{{name}} bergabung ke obrolan grup",
@@ -12573,8 +12575,15 @@
           "GROUP_AUTHORIZATION_REQUIRED": "Panggilan alat {{name}} tidak dijalankan: otorisasi di grup sudah kedaluwarsa atau tidak mengizinkan tindakan ini. Minta pemilik Rekan mengajukannya lagi di grup ini.",
           "GROUP_AUTHORIZATION_UNAVAILABLE": "Otorisasi obrolan grup untuk {{name}} belum bisa diverifikasi, jadi panggilan alat ini tidak dijalankan. Coba lagi setelah koneksi pulih.",
           "ATTACHMENTS_UNAVAILABLE": "Sebagian lampiran tidak terkirim ke {{name}} karena gagal diunduh atau melebihi batas jumlah. Kirim ulang lampiran yang dibutuhkan permintaan ini.",
-          "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, sambungkan Cindy-mu agar Cindy bisa bekerja untukmu (saat ini belum ada Cindy yang online di komputermu)."
-        }
+          "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, sambungkan Cindy-mu agar Cindy bisa bekerja untukmu (saat ini belum ada Cindy yang online di komputermu).",
+          "ATTACHMENTS_DOWNLOAD_FAILED": "Sebagian lampiran tidak terkirim ke {{name}} karena gagal diunduh. Kirim ulang lampiran yang diperlukan untuk permintaan ini.",
+          "ATTACHMENTS_LIMIT_REACHED": "Sebagian lampiran tidak terkirim ke {{name}} karena batas lampiran. Kirim ulang lampiran yang diperlukan untuk permintaan ini.",
+          "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Sebagian lampiran tidak terkirim ke {{name}} karena gagal diunduh dan batas lampiran. Kirim ulang lampiran yang diperlukan untuk permintaan ini.",
+          "GROUP_ASSISTANT_DEVICE_REQUIRED": "Pilih komputer yang harus menangani permintaan ini untuk {{name}}.",
+          "GROUP_ASSISTANT_DEVICE_OFFLINE": "Komputer yang dipilih {{name}} untuk grup ini sedang offline."
+        },
+        "memberJoinedList": "{{names}} bergabung ke grup",
+        "memberJoinedSummary": "{{names}} dan {{others}} lainnya bergabung ke grup"
       },
       "settings": {
         "open": "Pengaturan grup",
@@ -12617,7 +12626,10 @@
         "allowMemberInvites": "Izinkan semua anggota mengundang teman",
         "allowMemberInvitesHint": "Saat aktif, semua anggota yang sudah bergabung bisa mengundang teman. Hanya pemilik grup dan admin yang bisa mengubahnya.",
         "allowMentionAllBots": "Izinkan @semua Rekan",
-        "allowMentionAllBotsHint": "Hanya pemilik grup yang bisa mengubah ini. Semua Rekan mungkin membalas, jadi hati-hati di grup besar. Sakelar ini tidak memengaruhi balasan AI atas namamu."
+        "allowMentionAllBotsHint": "Hanya pemilik grup yang bisa mengubah ini. Semua Rekan mungkin membalas, jadi hati-hati di grup besar. Sakelar ini tidak memengaruhi balasan AI atas namamu.",
+        "projectDirNotRegistered": "Tambahkan folder ini sebagai proyek di Cindy, lalu pilih lagi.",
+        "allowMemberMentionAll": "Izinkan semua anggota @everyone",
+        "allowMemberMentionAllHint": "Saat aktif, semua anggota bisa @everyone; saat mati, hanya pemilik grup dan admin. Hanya pemilik grup dan admin yang bisa mengubah ini."
       },
       "errors": {
         "memberLimit": "Satu grup butuh 2–6 Rekan",
@@ -12647,7 +12659,8 @@
         "groupDissolved": "Grup ini sudah dibubarkan. Riwayat yang boleh kamu akses masih bisa dibaca.",
         "lastOwner": "Alihkan kepemilikan atau bubarkan grup ini sebelum keluar.",
         "allBotsMentionDisabled": "Pemilik grup belum mengaktifkan @semua Rekan.",
-        "turnAlreadyStarted": "Rekan ini sudah mulai mengerjakan dan tidak bisa dilewati"
+        "turnAlreadyStarted": "Rekan ini sudah mulai mengerjakan dan tidak bisa dilewati",
+        "allHumansMentionForbidden": "Hanya pemilik grup dan admin yang bisa @everyone."
       },
       "organizer": "Koordinator",
       "plan": {
@@ -12736,7 +12749,9 @@
             "win32": "Unduh dan pasang Git dari https://git-scm.com/download/win dengan opsi bawaan.",
             "linux": "Pasang git dengan pengelola paket sistemmu (misalnya sudo apt install git)."
           }
-        }
+        },
+        "modelFallback": "Model yang dipilih tidak ada di komputer ini, jadi balasan ini memakai {{model}}.",
+        "modelFallbackUnnamed": "Model yang dipilih tidak ada di komputer ini, jadi balasan ini memakai model yang tersedia di sini."
       },
       "files": {
         "openFailed": "Berkas tidak bisa dibuka. Mungkin sudah dipindahkan atau dihapus.",
@@ -12803,7 +12818,33 @@
           "listLabel": "Thread di obrolan grup ini",
           "listNews": "Ada balasan baru",
           "listOthers": "Thread lain",
-          "newSeparator": "Balasan baru"
+          "newSeparator": "Balasan baru",
+          "openIndex": "Thread",
+          "indexTitle": "Thread",
+          "backToList": "Kembali ke thread",
+          "filterAria": "Filter thread",
+          "filterMine": "Untuk saya",
+          "filterAll": "Semua",
+          "searchPlaceholder": "Cari thread, balasan, atau anggota",
+          "clearSearch": "Hapus pencarian",
+          "listRecent": "Terbaru",
+          "indexParticipatedTag": "Diikuti",
+          "indexMentionedTag": "Disebut",
+          "locateInGroup": "Tampilkan di obrolan grup",
+          "indexEmptyMine": "Belum ada thread yang kamu ikuti atau yang menyebutmu",
+          "indexEmptyAll": "Belum ada thread di grup ini",
+          "indexEmptySearch": "Tidak ada thread yang cocok",
+          "viewAllThreads": "Lihat semua thread",
+          "syncingHistory": "Memuat thread sebelumnya…",
+          "rootKind": {
+            "task": "Tugas",
+            "image": "Gambar",
+            "video": "Video",
+            "audio": "Audio",
+            "file": "Berkas",
+            "share": "Balasan bersama",
+            "card": "Kartu"
+          }
         },
         "replyPlaceholder": "Balas pesan ini, pakai @ untuk menyebut Rekan…",
         "sendReply": "Kirim balasan",
@@ -12998,8 +13039,13 @@
           "accessToolsTitle": "Bisa memakai alat dan info",
           "accessToolsHint": "Bisa memakai alat yang sudah dimiliki {{name}} dan info pribadimu; hasilnya terlihat oleh seluruh grup. Persetujuan tindakan tetap berlaku; setelah dicabut, tindakan yang sudah selesai tidak bisa dibatalkan.",
           "capabilitiesRow": "Alat dan izin {{name}}",
-          "accessMenu": "Izin di grup ini"
-        }
+          "accessMenu": "Izin di grup ini",
+          "assistantComputer": "Komputer pelaksana",
+          "chooseComputer": "Pilih komputer",
+          "memberPermissions": "Izin anggota"
+        },
+        "moreReactions": "Reaksi lainnya",
+        "reactionTotal": "{{emoji}} · {{count}} reaksi"
       },
       "lifecycle": {
         "dissolve": "Bubarkan grup",
@@ -13013,7 +13059,28 @@
         "failed": "Tindakan belum selesai. Coba lagi.",
         "lastOwner": "Alihkan kepemilikan atau bubarkan grup ini sebelum keluar."
       },
-      "externalBadge": "Eksternal"
+      "externalBadge": "Eksternal",
+      "assistantDevice": {
+        "title": "Cindy grup menunggu kamu memilih komputer",
+        "onlyYou": "Hanya kamu yang bisa melihat ini",
+        "request": "“{{request}}” dimulai setelah kamu memilih komputer.",
+        "requestUnknown": "Permintaanmu dimulai setelah kamu memilih komputer.",
+        "remember": "Permintaan berikutnya di grup ini memakai komputer yang sama. Kamu bisa mengubahnya di Pengaturan Grup.",
+        "cancel": "Batalkan Permintaan",
+        "continue": "Lanjutkan"
+      },
+      "links": {
+        "kind": {
+          "pull": "Pull request",
+          "issue": "Issue",
+          "discussion": "Diskusi",
+          "commit": "Commit",
+          "file": "Berkas",
+          "folder": "Folder",
+          "release": "Rilis",
+          "repo": "Repositori"
+        }
+      }
     },
     "joined": {
       "today": "Bergabung hari ini",
@@ -13333,7 +13400,8 @@
         "backupFailed": "Pencadangan profil asli gagal, jadi koreksimu belum diterapkan. Periksa ruang disk yang tersedia lalu coba lagi.",
         "saveFailed": "Rekan belum dipulihkan. Isianmu tetap tersimpan di sini. Coba lagi nanti.",
         "reload": "Muat Ulang Profil"
-      }
+      },
+      "modelSetupHint": "Komputer ini tidak punya model buddy yang bisa dipakai. Atur default buddy di Penyedia → Perutean pintar. Cindy akan mencoba lagi otomatis."
     },
     "market": {
       "heading": "Temukan Rekan",
@@ -13560,7 +13628,11 @@
         "save": "Simpan dan sambungkan ulang",
         "loadFailed": "Gagal memuat pengaturan koneksi. Coba lagi.",
         "failed": "Gagal menyimpan koneksi. Periksa pengaturan lalu coba lagi."
-      }
+      },
+      "handedOver": "{{apps}}: diserahkan ke {{name}} di Pengaturan.",
+      "handedOverSeparator": ", ",
+      "manageInSettings": "Kelola di Pengaturan",
+      "handedOverHint": "Bot yang ditambahkan di bawah hanya milik {{name}} dan terpisah dari bot di Pengaturan."
     },
     "voiceMode": {
       "realtime": {
@@ -13770,7 +13842,8 @@
     },
     "systemErrorTips": {
       "transientNetwork": "Jaringan tidak stabil ({{code}}): sebagian permintaan latar belakang timeout. Periksa VPN atau koneksi jaringanmu."
-    }
+    },
+    "clearSearch": "Hapus pencarian"
   },
   "findInPage": {
     "dialogAriaLabel": "Cari di halaman",
@@ -14249,7 +14322,12 @@
           "allow": "izinkan",
           "deny": "tolak",
           "approve": "setujui"
-        }
+        },
+        "openAiReconnect": "Hubungkan lagi ChatGPT di Pengaturan → Penyedia → OpenAI di Cindy, lalu kirim pesan di sini untuk melanjutkan.",
+        "companion": {
+          "retryLater": "coba lagi nanti"
+        },
+        "membersPaused": "Menjeda pertanyaan dari anggota sampai pemilik kembali 🙈"
       },
       "hook": {
         "interaction": {
@@ -15247,6 +15325,12 @@
       "discoveredCopy": {
         "unavailableHere": "{{provider}} di komputer ini sedang tidak tersedia.",
         "unavailableOn": "{{provider}} di \"{{device}}\" sedang tidak tersedia."
+      },
+      "preparation": {
+        "pending": "Pesan berikutnya",
+        "preparing": "Menyiapkan…",
+        "failed": "Pergantian gagal",
+        "usingPrevious": "Pesan ini memakai {{actual}}; {{target}} belum siap."
       }
     },
     "permissionSelector": {
@@ -15549,7 +15633,8 @@
         "engineNotReady": "Engine sudah dialihkan, tetapi engine baru gagal dimulai; akan dicoba ulang saat kamu mengirim pesan",
         "failed": "Pengalihan engine gagal; tidak diterapkan",
         "deferred": "Pengalihan dijadwalkan: beralih ke {{agent}} · {{model}} saat pesan berikutnya dikirim"
-      }
+      },
+      "tooManyTaskReferences": "Satu pesan bisa memuat hingga {{max}} referensi tugas. Hapus tautan tugas yang berlebih."
     },
     "agentSelect": {
       "label": "Engine",
@@ -15697,7 +15782,20 @@
         "missing": "Branch remote sudah tidak ada",
         "busy": "Repositori sedang sibuk. Coba lagi nanti",
         "changed": "Branch yang di-checkout sudah berubah. Coba lagi"
-      }
+      },
+      "divergedCanRebase": "{{ahead}} di depan dan {{behind}} di belakang {{remote}}/{{remoteBranch}}, tanpa konflik terdeteksi. Klik untuk rebase commit lokal ke {{remote}}/{{remoteBranch}}.",
+      "divergedConflictHint": "Berbeda dari {{remote}}/{{remoteBranch}} dengan konflik ({{files}}). Klik untuk memeriksa atau serahkan ke Agent.",
+      "divergedOpenDetails": "Periksa perbedaan branch dan selesaikan dengan Agent",
+      "divergedRebaseNotice": "Berbeda dari {{remote}} ({{ahead}} di depan, {{behind}} di belakang). Pemeriksaan awal tidak menemukan konflik.",
+      "divergedConflictNoticeFiles": "Berbeda dari {{remote}} dengan konflik ({{files}}).",
+      "divergedConflictNotice": "Berbeda dari {{remote}} dengan kemungkinan konflik.",
+      "rebaseNow": "Rebase sekarang",
+      "askAgentResolve": "Selesaikan dengan Agent",
+      "agentPromptFilled": "Instruksi sinkronisasi branch ditambahkan ke input. Kirim saat siap.",
+      "agentPromptDivergedCounts": "Saat ini {{ahead}} di depan dan {{behind}} di belakang",
+      "agentPromptConflictFiles": "Berkas konflik pemeriksaan awal: {{files}}",
+      "agentPromptSyncOnly": "Sinkronkan branch lokal {{branch}} dengan {{remoteRef}} secara aman.{{details}} ⏎ Periksa git status dan commit terakhir dulu, integrasikan pembaruan jarak jauh lewat rebase atau merge, dan selesaikan konflik sambil mempertahankan maksud lokal. Jangan jalankan git reset --hard atau membuang perubahan yang belum di-commit. Ringkas hasilnya dan jalankan pemeriksaan terkait setelah selesai.",
+      "agentPromptSyncAndPush": "Sinkronkan branch lokal {{branch}} dengan {{remoteRef}} secara aman lalu push.{{details}} ⏎ Periksa git status dan commit terakhir dulu, integrasikan pembaruan jarak jauh lewat rebase atau merge, dan selesaikan konflik sambil mempertahankan maksud lokal. Jangan jalankan git reset --hard atau membuang perubahan yang belum di-commit. Verifikasi pemeriksaan sebelum push."
     },
     "pluginUi": {
       "title": "Plugin “{{name}}” menambahkan halaman interaktif yang perlu kamu konfirmasi dulu sebelum bisa dipakai",
@@ -15740,7 +15838,8 @@
         "missing": "Branch yang dipilih sudah tidak ada. Segarkan daftar",
         "git": "Operasi tidak selesai. Periksa branch saat ini dan perubahan tersimpan, lalu coba lagi",
         "savedMissing": "Perubahan tersimpan ini sudah tidak ada",
-        "undoUnavailable": "Perpindahan branch ini sudah tidak bisa dibatalkan"
+        "undoUnavailable": "Perpindahan branch ini sudah tidak bisa dibatalkan",
+        "timeout": "Pemeriksaan status Git habis waktu. Repositori besar atau banyak perubahan belum di-commit bisa memakan waktu; bersihkan perubahan atau pakai worktree."
       },
       "carryDescription": "Perubahan ikut pindah, lanjutkan mengubahnya di {{branch}}",
       "stashDescription": "{{branch}} tetap bersih; pulihkan sekali klik saat kembali ke {{current}}",
@@ -15799,6 +15898,124 @@
       "engineMissing": "Plugin yang menyediakan mesin ini dinonaktifkan atau dilepas.",
       "worktreeUnsupported": "Mesin plugin belum bisa memulai tugas di worktree. Nonaktifkan worktree untuk mengirim.",
       "modelChangeFailed": "Tidak dapat mengganti model"
+    },
+    "remoteOutbox": {
+      "notSent": "Belum terkirim",
+      "retry": "Coba lagi",
+      "delete": "Hapus",
+      "deliveryUnconfirmed": "Pengiriman belum terkonfirmasi",
+      "recheckDelivery": "Periksa lagi",
+      "waitingForPrevious": "Menunggu pesan sebelumnya",
+      "taskInactive": "Tugas ini belum bisa menerima pesan saat ini.",
+      "inputNotSupported": "Komputer ini tidak mendukung pengiriman jenis pesan ini ke tugas.",
+      "taskClearedBeforeSend": "Tugas dibersihkan atau sedang dibersihkan. Pesan tetap tersimpan di perangkat ini.",
+      "invalidInput": "Komputer menolak pesan karena isinya tidak valid.",
+      "profileInUseByDesktop": "Data ini sedang dipakai aplikasi Cindy desktop yang berjalan sendiri. Tutup aplikasi itu, lalu kirim lagi.",
+      "other": "Tindakan ini tidak selesai. Coba lagi sebentar.",
+      "deleteConfirmTitle": "Hapus pesan ini?",
+      "deleteConfirmBody": "Pesan ini tidak terkirim. Penghapusan tidak dapat dibatalkan.",
+      "deleteUnconfirmedBody": "Komputer mungkin sudah menerima pesan ini. Menghapusnya hanya menghapus pesan tertunda dari perangkat ini. Jika komputer menerimanya, pesan tetap muncul di riwayat percakapan.",
+      "cancel": "Batal"
+    },
+    "workspaceCapsule": {
+      "popoverTitle": "Ruang kerja tugas",
+      "checkUpdates": "Periksa pembaruan",
+      "checkingUpdates": "Memeriksa…",
+      "checkUpdatesAria": "Periksa status branch jarak jauh terbaru",
+      "openGuideAria": "Baru dengan branch & worktree? Panduan visual singkat",
+      "back": "Kembali",
+      "worktreeTitle": "Jalankan di salinan terisolasi",
+      "worktreeOnDesc": "Membuat salinan kerja terpisah agar folder saat ini tetap utuh",
+      "worktreeOffDesc": "Mengedit folder saat ini langsung; berganti branch memengaruhi berkas lokal",
+      "worktreeCompareToggle": "Apa bedanya?",
+      "compareDirectTitle": "Mati · Edit langsung",
+      "compareIsolatedTitle": "Aktif · Salinan terisolasi",
+      "badgeCurrent": "Aktif",
+      "badgeOff": "Mati",
+      "badgeRecommended": "Disarankan",
+      "compareMainDir": "Folder utama",
+      "compareDirectWrite": "Edit langsung",
+      "compareDirectNote": "Cepat untuk satu tugas, tetapi tugas paralel bisa saling menimpa",
+      "compareUntouched": "Tidak tersentuh",
+      "compareTaskCopy": "Salinan tugas",
+      "compareIsolatedRun": "Terisolasi",
+      "remoteLatestReady": "Memakai versi cloud terbaru; tidak perlu sinkron",
+      "syncedStatus": "Sudah sesuai dengan jarak jauh",
+      "aheadOnlyStatus": "{{count}} commit lokal di depan (tidak perlu tarik)",
+      "behindTitle": "{{count}} pembaruan baru di jarak jauh",
+      "behindDesc": "Tarik dengan bersih ke lokal tanpa token AI dan tanpa menimpa",
+      "syncNow": "Sinkronkan lokal",
+      "divergedCleanTitle": "Lokal dan jarak jauh sama-sama punya perubahan baru",
+      "divergedCleanDesc": "Pemeriksaan awal tidak menemukan konflik — sinkron aman sekali klik tanpa token AI",
+      "divergedConflictTitle": "Lokal dan jarak jauh mengubah baris yang sama",
+      "divergedConflictDesc": "{{count}} berkas bertumpuk — serahkan ke Agent untuk merge aman tanpa kehilangan perubahan",
+      "divergedDirtyTitle": "{{count}} perubahan lokal belum di-commit",
+      "divergedDirtyDesc": "Untuk melindungi editanmu, sinkron otomatis dijeda — serahkan ke Agent untuk sinkron aman",
+      "divergedGenericDesc": "Riwayat lokal dan jarak jauh berbeda — serahkan ke Agent untuk sinkron aman tanpa kehilangan editan",
+      "techDetails": "Detail teknis",
+      "filesAndDetails": "Berkas & detail",
+      "techRefsLabel": "Lokal / Jarak jauh",
+      "techCommitsLabel": "Commit",
+      "techWorkingTreeLabel": "Working tree",
+      "techFfSafety": "Memakai fast-forward ketat (git merge --ff-only): batal otomatis saat ada perubahan tak terduga.",
+      "techRebaseSafety": "Merge-tree baca-saja lulus dengan 0 konflik; menjalankan git rebase dengan batal otomatis saat galat.",
+      "techAgentSafety": "Menyertakan batasan keamanan ketat untuk Agent: tidak pernah menjalankan git reset --hard dan mempertahankan semua editan lokal.",
+      "tooltipBehind": "{{count}} pembaruan baru di jarak jauh — klik untuk sinkron",
+      "tooltipConflict": "Perubahan lokal dan jarak jauh bertumpuk — klik untuk meninjau opsi",
+      "branchSwitchReadOnly": "Saat ini di {{branch}}; aktifkan salinan terisolasi di atas untuk memilih branch sumber lain",
+      "remoteGroupHint": "Kode tim terbaru yang sudah di-merge",
+      "localGroupHint": "Branch di komputer ini",
+      "remoteOptionSub": "Mulai bersih dari kode jarak jauh terbaru yang sudah di-merge",
+      "footerGuideCta": "Baru dengan branch & worktree? Panduan 30 dtk",
+      "kbdSwitchHint": "↑↓ navigasi",
+      "guideTitle": "Panduan branch & worktree",
+      "guideBranchTitle": "1. Apa itu branch?",
+      "guideBranchDesc": "Anggap saja draf paralel proyekmu. Kamu bisa membangun fitur atau bereksperimen dengan aman tanpa memengaruhi versi utama.",
+      "guideGraphMain": "main",
+      "guideGraphTask": "draf tugas",
+      "guideWorktreeTitle": "2. Apa itu salinan terisolasi?",
+      "guideWorktreeDesc": "Saat aktif, Cindy menyiapkan folder khusus untuk tugas ini agar kamu dan beberapa Agent bisa bekerja paralel tanpa menimpa berkas.",
+      "guideChoiceTitle": "3. Cloud terbaru vs branch lokal?",
+      "guideRemoteLabel": "Cloud terbaru:",
+      "guideRemoteDesc": "Terbaik saat memulai tugas baru dari kode tim terbaru yang sudah di-merge.",
+      "guideLocalLabel": "Branch lokal:",
+      "guideLocalDesc": "Terbaik saat melanjutkan pekerjaan yang masih hanya ada di komputermu.",
+      "guideProHint": "Sudah paham Git? Buka “Detail teknis” di bilah status kapan saja untuk memeriksa ref dan perintah."
+    },
+    "workspaceCleanup": {
+      "entrySuggestTitle": "Minta AI merapikan branch & worktree lokal",
+      "entryUrgentTitle": "Disarankan merapikan branch & worktree",
+      "entrySub": "{{cindyBranches}} branch historis & {{idleWorktrees}} salinan menganggur menumpuk",
+      "entrySubWithFailed": "{{cindyBranches}} branch historis, {{idleWorktrees}} salinan menganggur & {{failed}} sisa",
+      "entryCountBadge": "{{branches}} branch · {{worktrees}} menganggur",
+      "capsuleRedDotTooltip": "{{branches}} branch lokal & {{worktrees}} salinan menganggur menumpuk — klik untuk merapikan dengan aman pakai AI",
+      "paneTitle": "Rapikan branch & worktree dengan AI",
+      "safeBannerTitle": "Audit baca-saja dulu — tidak ada yang dihapus sampai kamu setujui",
+      "safeBannerDesc": "AI mengelompokkan item ke Aman dibersihkan, Perlu ditinjau, dan Dilindungi agar pekerjaan yang belum di-merge atau tugas aktif tidak tersentuh.",
+      "statBranchesLabel": "Branch lokal",
+      "statWorktreesLabel": "Salinan terisolasi (worktree)",
+      "statCount": "{{count}}",
+      "statCindyBranches": "{{count}} branch tugas cindy/*",
+      "statActiveProtected": "{{count}} tugas aktif dilindungi",
+      "statIdleOnly": "{{count}} menganggur untuk ditinjau",
+      "statIdleAndFailed": "{{idle}} menganggur · {{failed}} menunggu pembersihan",
+      "scopesTitle": "Area fokus (pilih beberapa)",
+      "scopeMerged": "Branch lama yang sudah di-merge",
+      "scopeWorktrees": "Salinan worktree menganggur",
+      "scopeUnpushed": "Tandai editan yang belum di-push",
+      "mainRepoNote": "Berjalan di folder proyek utama (otomatis melewati pembuatan worktree lain) dan memeriksa status merge PR lewat plugin GitHub dulu.",
+      "startAuditAction": "Isi kotak input untuk memulai audit baca-saja",
+      "snooze7Days": "Nanti saja · sembunyikan titik merah 7 hari",
+      "snoozedToast": "Titik merah dimatikan 7 hari — kamu tetap bisa merapikan kapan saja dari menu branch",
+      "agentPromptFilled": "Prompt audit baca-saja terisi dalam mode repo utama (tidak ada yang dihapus otomatis). Tekan Enter untuk mulai.",
+      "promptIntro": "Jalankan audit SEPENUHNYA BACA-SAJA atas branch lokal dan git worktree repositori ini dulu (Fase 1 TIDAK boleh menghapus, reset, checkout, fetch/prune, atau menjalankan diff/cherry seluruh branch pada repo besar):",
+      "promptFocusMerged": "branch lokal dan cindy/* yang sudah di-merge (termasuk PR squash-merge: utamakan kueri batch GraphQL plugin GitHub dan WAJIB pastikan SHA HEAD lokal sama dengan atau leluhur dari headRefOid PR yang di-merge — jangan cocokkan hanya dari nama branch)",
+      "promptFocusWorktrees": "worktree menganggur (perkirakan ruang disk cepat hanya untuk kandidat yang bisa dibersihkan — jangan du rekursif di repo utama; di macOS APFS bedakan blok CoW node_modules bersama dari ruang artefak build sebenarnya)",
+      "promptFocusUnpushed": "branch atau worktree dengan commit belum di-push, editan belum di-commit, atau entri git stash yang butuh konfirmasiku",
+      "promptStepFocus": "1. Cakupan audit: {{focus}}.",
+      "promptStepProtect": "2. Lindungi dan kecualikan lewat verifikasi tiga lapis: (a) tugas Cindy yang belum diarsipkan (termasuk tugas baru bersih ahead=0, bedakan Worker lama yang sudah berakhir); (b) direktori yang dipegang proses OS aktif (cek lsof/handle) atau .worktree-keep; (c) branch/worktree yang tertaut ke PR OPEN/DRAFT atau berisi perubahan belum di-commit/belum di-merge.",
+      "promptStepOutput": "3. Laporkan jelas dalam tiga keranjang (“Aman dibersihkan”, “Perlu konfirmasiku”, “Dilindungi / aktif”); gabungkan per awalan/direktori dan sorot pemakan ruang terbesar saat jumlahnya banyak, lalu akhiri dengan opsi pembersihan bernomor dan tunggu konfirmasiku.",
+      "promptProtectedList": "4. Cindy mendeteksi {{count}} worktree tugas aktif yang belum diarsipkan dan HARUS tetap di “Dilindungi / aktif”: {{paths}}."
     }
   },
   "onboarding": {
@@ -15888,7 +16105,8 @@
     "connectionInterrupted": "Koneksi suara terputus. Periksa jaringan, lalu coba lagi.",
     "recognitionStalled": "Pengenalan suara berhenti mengembalikan hasil. Coba lagi.",
     "transcriptKept": "{{message}} Teks yang sudah dikenali tetap disimpan; bisa langsung diubah.",
-    "transcriptKeptOverlay": "{{message}} Teks yang sudah dikenali tetap disimpan; bisa disalin untuk dilanjutkan."
+    "transcriptKeptOverlay": "{{message}} Teks yang sudah dikenali tetap disimpan; bisa disalin untuk dilanjutkan.",
+    "retryRecognition": "Coba lagi pengenalan"
   },
   "chatgptAuthRecovery": {
     "title": "Login ChatGPT tidak berlaku lagi",
