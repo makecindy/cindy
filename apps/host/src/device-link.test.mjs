@@ -13,6 +13,7 @@ import WebSocket, { WebSocketServer } from 'ws';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { eq, getTableColumns, getTableName } from 'drizzle-orm';
+import { SSH_ACCESS_CHANNEL } from '@cindy/device-link';
 import { DeviceLinkClient, DeviceLinkError, PROTOCOL_VERSION, FILE_PEER_CHANNEL, REMOTE_AGENT_CHANNEL, REMOTE_DESKTOP_CHANNEL,
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, DL_HISTORY_MESSAGES_CHANNEL, DL_SESSION_HANDOFF_CHANNEL, ORCA_REMOTE_WORKER_MODELS_CHANNEL,
   CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1,
@@ -39,7 +40,8 @@ import { MCP_APPS_INVOKE } from '../../desktop/src/shared/mcpApps.ts';
 import { createEventHub } from './events.mjs';
 import { configureHostOwner } from './agent/claude-auth.mjs';
 import { configureAppDataDir } from '../../desktop/src/main/userDataPath.ts';
-import { commitVolatileAppSession } from '../../desktop/src/main/appSessionState.ts';
+import { beginAppSessionBoundary, commitVolatileAppSession } from '../../desktop/src/main/appSessionState.ts';
+import { getControllerPlatform } from '../../desktop/src/main/device-link/controllerPlatform.ts';
 import { getCurrentDbClientSnapshot, setCurrentDbClient, clearCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { messageToCamel } from '../../desktop/src/main/localDb/mapper.ts';
@@ -1404,6 +1406,112 @@ test('Host device-link refuses provider-share guests and the platform features i
   assert.deepEqual(reached, [], 'no refused channel may reach the Host service');
 });
 
+// Test value (engineering-conventions §3.2)
+// - Production entry: createHostDeviceLink with a fake machine (temporary home, sshd answering, fixed endpoint): a
+//   same-account desktop's device-link:ssh-access:v1 through the loopback relay, and the `cindy-host remote ssh-access` /
+//   `ssh-key` commands (deviceLink.sshAccess). Observable: replies, device-link-settings.json, ~/.ssh/authorized_keys.
+// - Rule: spec item 4 (only the person's choice is stored; "default" deletes it), the Host wires the same shared target
+//   (architecture-invariants §5), coexistence plan A (writes refused while a desktop holds the profile).
+// - Coverage gap: the target core tests run without the Host assembly; nothing checked the Host's dispatch port, its
+//   settings store binding or the hold.
+// - Minimal failing input: `ssh-access-default` leaving sshAccessEnabled in the file; an enrolment accepted while held.
+// - Tier: unit with loopback sockets in-process, as the tests above (no real ~/.ssh, no sshd, no network).
+test('Host SSH access: same-account enrolment, the remote commands and the profile hold', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-ssh-access-'));
+  const home = path.join(profile, 'home');
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: 'test-ssh-owner' });
+  const KEY_A = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJfYPtO9L0UmsOJcs+BJ3iMNHFGtQIONiQHLRdZfuvr7';
+  const KEY_B = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMaGP9ZBWsUOAER5H5Zf4eYmzMBURk1Zj2heBDSMKSOi';
+  const sockets = new Map();
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  let host, desktop, held = null;
+  t.after(async () => {
+    desktop?.stop();
+    await host?.stop();
+    for (const socket of wss.clients) socket.terminate();
+    await new Promise(resolve => wss.close(resolve));
+    commitVolatileAppSession('signed-out', null, true);
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  wss.on('connection', (socket, request) => {
+    const id = /^Bearer synthetic-(host|desktop)$/.exec(request.headers.authorization ?? '')?.[1];
+    if (!id) { socket.close(1008); return; }
+    sockets.set(id, socket);
+    socket.on('message', raw => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.kind === 'hello') {
+        socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'hello-ack', payload: {
+          serverProtocolVersion: PROTOCOL_VERSION, deviceId: id, userId: 'synthetic-same-user', capabilities: [] } }));
+        if (id === 'desktop') sockets.get('host')?.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'presence-changed',
+          payload: { deviceId: 'desktop', platform: 'darwin', online: true, remoteControlEnabled: true } }));
+      } else if (frame.kind === 'ping') socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'pong' }));
+      else if (frame.dst && sockets.get(frame.dst)?.readyState === WebSocket.OPEN) {
+        sockets.get(frame.dst).send(JSON.stringify({ ...frame, src: id }));
+      }
+    });
+  });
+  await once(wss, 'listening');
+  const url = `ws://127.0.0.1:${wss.address().port}`;
+  host = createHostDeviceLink({ profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test', sessionInTurn: () => false,
+    getWsUrl: () => url, getToken: async () => 'synthetic-host', canRegister: () => true,
+    invoke: async route => ({ status: 404, body: { message: `unexpected ${route}` } }),
+    subscribe: () => () => {},
+    createRuntimeSession: async () => { throw new Error('Not part of this test'); },
+    closeRuntimeSession: async () => { throw new Error('Not part of this test'); },
+    disableShareAvailability: async () => { throw new Error('This fixture owns no standby grants'); },
+    profileHold: () => held,
+    deviceDirectory: async () => ['desktop', 'host'],
+    sshAccessMachine: {
+      platform: 'linux', homeDir: () => home, detectCloudGuest: async () => false, probeSshd: async () => true,
+      readEndpointFacts: async () => ({ user: 'tester', port: 22, lanAddresses: [{ kind: 'lan', host: '10.0.0.9' }], mdnsName: null, hostKeys: [KEY_B] }),
+      readPublicIpv4: async () => null,
+      terminator: { endsKeySessions: true, terminateFingerprints: async () => ({ supported: true, terminated: 0, unmapped: 0 }),
+        terminateAll: async () => ({ supported: true, terminated: 0, unmapped: 0 }) },
+    },
+  });
+  await host.setEnabled(true);
+  await waitFor(() => host.state().status === 'online');
+  desktop = new DeviceLinkClient({ getWsUrl: () => url, getToken: async () => 'synthetic-desktop',
+    getHello: () => ({ deviceName: 'desktop', platform: 'darwin', appVersion: 'test', remoteControlEnabled: false }),
+    createWebSocket: (address, headers) => new WebSocket(address, { headers }) });
+  desktop.start();
+  await waitFor(() => desktop.getStatus() === 'online');
+  await desktop.openLink('host', { controllerName: 'desktop', protocolVersion: PROTOCOL_VERSION, appVersion: 'test', capabilities: [] });
+  const ssh = request => desktop.invoke('host', { channel: SSH_ACCESS_CHANNEL, args: [request] });
+  const settingsFile = () => JSON.parse(fs.readFileSync(path.join(profile, 'device-link-settings.json'), 'utf8'));
+  const authorizedKeys = () => fs.readFileSync(path.join(home, '.ssh', 'authorized_keys'), 'utf8');
+
+  // Off by default on an ordinary machine: the desktop is told so and cannot enrol.
+  const { revision: _revision, ...off } = (await ssh({ action: 'status' })).result;
+  assert.deepEqual(off, { version: 1, enabled: false, blocked: null, authorized: false, endpoint: null });
+  const enroll = { action: 'enroll', requestId: 'host-test-0001', publicKey: KEY_A };
+  assert.match((await ssh(enroll)).error.message, /^\[SSH_ACCESS_DISABLED\]/);
+
+  assert.deepEqual((await host.sshAccess('ssh-access-on', {})).setting, true);
+  assert.equal(settingsFile().sshAccessEnabled, true);
+  const enrolled = await ssh(enroll);
+  assert.deepEqual({ ok: enrolled.ok, authorized: enrolled.result.authorized, endpoint: enrolled.result.endpoint },
+    { ok: true, authorized: true, endpoint: { user: 'tester', port: 22, addresses: [{ kind: 'lan', host: '10.0.0.9' }], hostKeys: [KEY_B] } });
+  assert.ok(authorizedKeys().includes(`${KEY_A} cindy-device:desktop\n`));
+  const added = await host.sshAccess('ssh-key-add', { publicKey: `${KEY_B} me@laptop\n`, label: 'work' });
+  assert.equal(added.state.manualKeys[0].label, 'work');
+  assert.match(authorizedKeys(), /cindy-manual:work/);
+  await assert.rejects(host.sshAccess('ssh-key-remove', { fingerprint: 'not-a-fingerprint' }), /SHA256 fingerprint/);
+
+  // A desktop holding the profile owns the files: the Host refuses changes but still answers status.
+  held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: The desktop window is using this profile.';
+  assert.match((await ssh({ action: 'withdraw', requestId: 'host-test-0002' })).error.message, /^\[SSH_ACCESS_UNAVAILABLE\]/);
+  await assert.rejects(host.sshAccess('ssh-access-off', {}));
+  assert.equal((await ssh({ action: 'status' })).result.authorized, true);
+  held = null;
+
+  const restored = await host.sshAccess('ssh-access-default', {});
+  assert.deepEqual({ setting: restored.setting, customized: restored.customized, enabled: restored.enabled }, { setting: false, customized: false, enabled: false });
+  assert.equal('sshAccessEnabled' in settingsFile(), false);
+  assert.equal(authorizedKeys(), '');
+});
+
 /*
  * Test value (engineering-conventions §3.2)
  * - Production entry: createHostDeviceLink checks, before it creates the shared inbound dispatch, that
@@ -1428,7 +1536,7 @@ const PINNED_DISPATCH_PORTS = {
     'RECOVERY_CHECKPOINT_MARKER', 'sanitizeBotAuthorizationMetaForRemote', 'projectInteractionDismissedForRemote',
     'projectInteractionRequestForRemote', 'remoteWorkingDirRejectionToIpcError'],
   'service-gate': ['executeTaskTags', 'dispatchLocalInvoke'],
-  'refused-at-entry': ['requestPluginOauth'],
+  'refused-at-entry': ['requestPluginOauth', 'sshAccessTarget'],
   unbound: ['readUsageWidgetSnapshot', 'configureStandbyGuestCleanup', 'prepareShareAvailability',
     'readZhipuCodingPlanAccountUsage', 'isRemoteProviderInvocationAllowed',
     'readKimiCodingAccountUsage', 'readOpenCodeGoAccountUsage', 'requestFilePeer', 'stopFilePeers', 'requestTaskMigration',
@@ -1436,7 +1544,7 @@ const PINNED_DISPATCH_PORTS = {
     'delegatedProviderShareLeases', 'invalidateProviderShareDelegation',
     'remoteDesktop', 'requestRemoteDesktop', 'remoteCredentialHost', 'fetchLocalMediaToOss', 'transcribeRemoteVoiceInput',
     'readTelegramRemoteStatus', 'setTelegramRemoteOnline', 'adviseAndRecordVoiceInputDictionaryLearning',
-    'buildMobileDictionarySnapshot'],
+    'buildMobileDictionarySnapshot', 'mutateMobileDictionary'],
 };
 
 test('every port the Host passes the inbound dispatch has the class pinned here', () => {
@@ -1530,6 +1638,124 @@ test('keeps compatibility app callers alive when only the Agent-Net connection d
   assert.deepEqual(releasedApps, ['device:desktop', 'device:phone']);
   assert.deepEqual(releasedAuth, ['device:desktop', 'device:phone']);
 });
+
+// §3.2 integration: drive the Host's real dispatch over one simulated relay.
+// A backpressured reply must stay in the outbox while its route is known offline.
+// Removing either offline notification wiring allows the next full sweep to
+// write to that peer. Another controller and the directed relink flush stay live.
+for (const offlineSignal of ['presence', 'relay error']) {
+  test(`Host outbox skips an offline controller after ${offlineSignal} and flushes it on relink`, async t => {
+    const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-offline-outbox-'));
+    configureAppDataDir(profile);
+    configureHostOwner({ userDataDir: profile, ownerId: 'test-offline-outbox' });
+    const sockets = [];
+    const attempts = [];
+    const released = [];
+    class Wire extends EventEmitter {
+      sent = [];
+      bufferedAmount = 0;
+      send(data) {
+        const frame = JSON.parse(data);
+        if (frame.kind === 'invoke-result') {
+          attempts.push(frame.id);
+          if ((frame.id === 'waiting-a' || frame.id === 'waiting-b')
+            && attempts.filter(id => id === frame.id).length === 1)
+            throw new DeviceLinkError('BACKPRESSURE', 'fixture write is full');
+        }
+        this.sent.push(frame);
+        if (frame.kind === 'hello') queueMicrotask(() => this.push({ kind: 'hello-ack',
+          payload: { serverProtocolVersion: PROTOCOL_VERSION, deviceId: 'host', userId: 'test-offline-outbox' } }));
+      }
+      push(frame) { this.emit('message', JSON.stringify({ v: PROTOCOL_VERSION, ...frame })); }
+      close(code = 1000) { this.emit('close', code); }
+    }
+    const host = createHostDeviceLink({
+      profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test',
+      getWsUrl: () => 'ws://127.0.0.1:9', getToken: async () => 'synthetic-host', canRegister: () => true,
+      invoke: async () => ({ status: 200, body: {} }), subscribe: () => () => {},
+      createRuntimeSession: async () => ({}), closeRuntimeSession: async () => {}, disableShareAvailability: async () => {},
+      releaseAuthCaller: caller => released.push(caller),
+      createWebSocket: () => {
+        const socket = new Wire();
+        sockets.push(socket);
+        setImmediate(() => socket.emit('open'));
+        return socket;
+      },
+    });
+    t.after(async () => {
+      await host.stop();
+      commitVolatileAppSession('signed-out', null, true);
+      fs.rmSync(profile, { recursive: true, force: true });
+    });
+
+    await host.setEnabled(true);
+    await waitFor(() => host.state().status === 'online');
+    const [relay] = sockets;
+    const open = (src, id) => relay.push({ kind: 'link-open', src, id,
+      payload: { controllerName: src, protocolVersion: PROTOCOL_VERSION, appVersion: 'test' } });
+    const subscribe = (src, id, topics = ['sessions']) => relay.push({ kind: 'invoke', src, id,
+      payload: { channel: 'device-link:subscribe', args: [{ topics }] } });
+    const reply = id => relay.sent.find(frame => frame.kind === 'invoke-result' && frame.id === id);
+    const settle = () => new Promise(resolve => setImmediate(resolve));
+    open('peer-a', 'a-open');
+    open('peer-b', 'b-open');
+    await waitFor(() => relay.sent.filter(frame => frame.kind === 'link-accept').length === 2);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    subscribe('peer-a', 'a-probe');
+    subscribe('peer-a', 'waiting-a');
+    await settle();
+    assert.equal(reply('a-probe')?.payload.ok, true);
+    assert.deepEqual(attempts, ['a-probe', 'waiting-a']);
+
+    if (offlineSignal === 'presence') {
+      relay.push({ kind: 'presence-changed', payload: { deviceId: 'peer-a', online: false } });
+    } else {
+      relay.push({ kind: 'relay-error', id: 'a-probe',
+        payload: { dst: 'peer-a', code: 'DEVICE_OFFLINE', message: 'device offline' } });
+    }
+    t.mock.timers.tick(500);
+    await settle();
+    assert.equal(attempts.filter(id => id === 'waiting-a').length, 1, 'no blind outbox write while offline');
+    assert.deepEqual(released, ['device:peer-a']);
+    subscribe('peer-b', 'b-live');
+    await settle();
+    assert.equal(reply('b-live')?.payload.ok, true);
+
+    open('peer-a', 'a-reopen');
+    await settle();
+    assert.equal(reply('waiting-a')?.payload.ok, true);
+    t.mock.timers.tick(500);
+    assert.deepEqual(attempts, ['a-probe', 'waiting-a', 'b-live', 'waiting-a']);
+    assert.deepEqual(sockets, [relay]);
+    assert.equal(relay.sent.filter(frame => frame.kind === 'link-accept' && frame.dst === 'peer-b').length, 1);
+
+    if (offlineSignal === 'presence') {
+      // §3.2: the production presence handler must still clear the controller's
+      // platform, App caller, and accepted subscription during an owner boundary.
+      // This is distinct from recording a new offline outbox gate for that owner.
+      relay.push({ kind: 'presence-changed', payload: { deviceId: 'peer-b', online: true, platform: 'ios' } });
+      assert.equal(getControllerPlatform('peer-b'), 'ios');
+      subscribe('peer-b', 'waiting-b', ['session:task']);
+      await settle();
+      assert.equal(attempts.filter(id => id === 'waiting-b').length, 1);
+      assert.equal(host.state().controllers.some(controller => controller.deviceId === 'peer-b'), true);
+      const endBoundary = beginAppSessionBoundary();
+      try {
+        relay.push({ kind: 'presence-changed', payload: { deviceId: 'peer-b', online: false } });
+        await settle();
+        assert.equal(getControllerPlatform('peer-b'), undefined);
+        assert.deepEqual(released, ['device:peer-a', 'device:peer-b']);
+        assert.equal(host.state().controllers.some(controller => controller.deviceId === 'peer-b'), false);
+      } finally {
+        endBoundary();
+      }
+      t.mock.timers.tick(500);
+      await settle();
+      assert.equal(attempts.filter(id => id === 'waiting-b').length, 2,
+        'a pending owner boundary must not record an offline outbox gate');
+    }
+  });
+}
 
 // Unit: the authenticated transport determines who can ask Desktop Main for project
 // evidence. Persisted profile fields never select the privileged write adapter.
