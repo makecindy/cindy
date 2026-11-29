@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { parseHookMessage, type HookMessage } from '@cindy/slack-hook-protocol';
 import type { InteractionDecision } from '@cindy/maker-core';
 import { createHookQuestionPublisher } from '../questionPublisher';
-import { imText } from '../../im/shared/imText';
+import { imText } from '../../im/shared/imText.desktop';
 
 // Exercise actual wire validation and Host reply pairing; no simulated success at the answer gate.
 describe('generic Hook question publisher', () => {

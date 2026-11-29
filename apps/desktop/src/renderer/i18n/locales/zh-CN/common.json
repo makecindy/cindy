@@ -2854,7 +2854,7 @@
       "autoUpdateDisabledToast": "已关闭空闲时自动安装更新",
       "autoUpdateSaveFailed": "保存自动更新设置失败",
       "analyticsLabel": "使用统计",
-      "analyticsDescription": "开启后，我们会用匿名代号代替你的账号和设备 ID，了解回访情况和模型的用量汇总，帮助我们优化产品。你的对话、文件和提示词都不在统计范围内。",
+      "analyticsDescription": "开启后，我们会用匿名代号代替你的账号和设备 ID，了解回访情况和模型的用量汇总，帮助我们优化产品。你的对话、文件和提示词都不在统计范围内，未公开的模型名、渠道名和服务地址也不会被上传。",
       "analyticsEnabledToast": "已开启使用统计",
       "analyticsDisabledToast": "已关闭使用统计",
       "analyticsSaveFailed": "保存使用统计设置失败",
@@ -3078,7 +3078,8 @@
         "refinement": "润色",
         "preferences": "偏好",
         "usageData": "用量",
-        "speakerFilter": "声纹过滤"
+        "speakerFilter": "声纹过滤",
+        "offlineAsr": "离线识别"
       },
       "serviceSource": {
         "label": "语音服务",
@@ -3160,8 +3161,7 @@
           "gatewayKey": "需要 AI 网关支持所选实时 ASR 路由",
           "codexLogin": "使用 Codex 登录",
           "elevenlabsKey": "使用 ElevenLabs Key（环境变量）",
-          "codexRealtimeUnsupported": "不可用：Codex 登录不是 OpenAI API Realtime 凭证",
-          "localOffline": "本机离线运行（无需账号或 API Key）"
+          "codexRealtimeUnsupported": "不可用：Codex 登录不是 OpenAI API Realtime 凭证"
         },
         "credentialError": {
           "gatewayMissing": "未找到可用的 AI 网关 Key，当前模型无法使用。",
@@ -3169,24 +3169,10 @@
           "elevenlabsMissing": "未配置 ElevenLabs Key（环境变量），当前模型无法使用。",
           "customAsrConfigMissing": "请先完整填写并保存实时 ASR 服务配置，再开始语音输入。",
           "customAsrKeyMissing": "请为自定义实时 ASR 服务填写并保存 API Key。",
-          "codexRealtimeUnsupported": "Codex 登录不能用于实时语音识别，请选择受支持的 ASR 服务。",
-          "localAsrModelMissing": "请先选择本地 sherpa-onnx 语音识别模型目录，再开始离线语音输入。",
-          "localAsrUnsupported": "当前电脑平台暂不支持本地离线语音识别。"
+          "codexRealtimeUnsupported": "Codex 登录不能用于实时语音识别，请选择受支持的 ASR 服务。"
         },
         "manageProviders": "前往模型供应商",
-        "reset": "恢复默认",
-        "localAsr": {
-          "optionLabel": "本地离线识别（sherpa-onnx）",
-          "optionDescription": "本机 ONNX 离线转写，无需云账号与 API Key",
-          "notice": "请选择本地 sherpa-onnx 离线模型目录（支持 SenseVoice、Paraformer、Whisper 或 Transducer，需包含 tokens.txt 与 .onnx 权重）。音频全程留在本机。",
-          "modelDirLabel": "本地模型目录",
-          "readyStatus": "已就绪 · {{kind}}（{{folder}}）",
-          "unsupportedStatus": "当前平台暂不支持",
-          "notConfiguredStatus": "尚未选择模型目录",
-          "clearFolder": "清除",
-          "chooseFolder": "选择模型目录",
-          "invalidFolder": "所选目录未找到受支持的 sherpa-onnx 模型文件（需包含 tokens.txt 与 .onnx）。"
-        }
+        "reset": "恢复默认"
       },
       "historyToggle": {
         "show": "展开近期历史",
@@ -3335,8 +3321,7 @@
             "all": "全部",
             "automatic": "自动添加",
             "manual": "手动添加",
-            "candidates": "候选词",
-            "suppressed": "已抑制"
+            "candidates": "候选词"
           },
           "sources": {
             "automatic": "自动",
@@ -3350,12 +3335,6 @@
             "delete": "删除",
             "deleteAriaLabel": "删除自动加入的词：{{term}}"
           },
-          "export": {
-            "csv": "导出 CSV",
-            "json": "导出 JSON",
-            "successCsv": "已导出 CSV 词典文件",
-            "successJson": "已导出 JSON 词典文件"
-          },
           "candidates": {
             "hint": "自动学习从你的手动修正中观察到的候选词，尚未达到自动转正阈值。可一键加入词典或删除。",
             "evidenceCount": "已观察 {{count}} 次",
@@ -3363,14 +3342,6 @@
             "promoteTooltip": "一键将该候选词加入个人词典",
             "promotedToast": "已将「{{term}}」加入词典",
             "empty": "暂无自动学习候选词。"
-          },
-          "suppressed": {
-            "hint": "你曾删除的自动学习词会被抑制，避免再次自动加入。可恢复自动学习资格，或直接重新加入词典。",
-            "restore": "恢复自动学习",
-            "addToDictionary": "重新加入词典",
-            "restoredToast": "已恢复「{{term}}」的自动学习资格",
-            "addedToast": "已将「{{term}}」重新加入词典",
-            "empty": "暂无已抑制词条。"
           }
         }
       },
@@ -3497,6 +3468,32 @@
             "failed": "生成声纹失败，请重试。",
             "microphone": "无法使用麦克风，请检查麦克风权限和设备。",
             "noAudio": "麦克风没有传来声音，请检查设备后重试。"
+          }
+        }
+      },
+      "offlineAsr": {
+        "label": "离线语音识别",
+        "hint": "网络断开或语音服务不可用时，改用这台电脑识别你说的话。",
+        "ariaLabel": "切换离线语音识别",
+        "unsupported": "这台电脑的系统暂不支持离线语音识别。",
+        "privacy": "离线识别在这台电脑上完成，语音不会上传。识别模型为 FunAudioLLM 的 SenseVoice-Small。",
+        "actionFailed": "操作失败，请稍后重试。",
+        "alwaysLocal": {
+          "label": "始终用本机识别",
+          "hint": "语音始终在这台电脑上识别，不经过云端。使用 Cindy 官方服务时不做语音润色。",
+          "ariaLabel": "切换始终用本机识别"
+        },
+        "model": {
+          "needed": "需要下载约 {{size}} 的识别模型。",
+          "download": "下载",
+          "downloading": "正在下载识别模型（{{done}} / {{total}}）",
+          "cancel": "取消",
+          "retry": "重试",
+          "failed": {
+            "network": "识别模型下载失败，请检查网络后重试。",
+            "disk": "识别模型无法保存，请检查磁盘空间后重试。",
+            "checksum": "下载的识别模型校验未通过，请重试。",
+            "unavailable": "暂时无法获取识别模型，请稍后重试。"
           }
         }
       }
@@ -4057,7 +4054,7 @@
           "codexDesc": "Codex 使用 OpenAI Responses 协议。上游可选择原生 Responses，或由 Cindy 桥接 Chat Completions、Anthropic Messages。填该来源用于 Codex 的 baseURL、密钥与模型，留空则此来源不提供 Codex。",
           "codexUpstream": "当前上游协议：",
           "pi": "Pi",
-          "piDesc": "Pi 是多协议 harness：你的自定义或本机模型（Ollama、vLLM、自建端点）原生直连，不经 Cindy 的兼容 Proxy。先在下方选 API 类型，再填该来源给 Pi 用的 base URL、密钥与模型；留空则本来源不配置 Pi。"
+          "piDesc": "Pi 是多协议 Harness：你的自定义或本机模型（Ollama、vLLM、自建端点）原生直连，不经 Cindy 的兼容 Proxy。先在下方选 API 类型，再填该来源给 Pi 用的 base URL、密钥与模型；留空则本来源不配置 Pi。"
         },
         "errors": {
           "nameRequired": "请填写显示名称",
@@ -5735,7 +5732,7 @@
       "title": "个性化",
       "subtitle": "自定义提示词",
       "description": "为你的助手提供额外的指令和上下文。",
-      "placeholder": "在这里输入自定义指令，会追加到 Claude / Codex 的系统提示词末尾。\n\n· 仅对 {{appName}} 内嵌的 Agent 会话生效；已有会话维持启动时快照，修改后下一个新会话才应用。\n· 想让所有 Claude Code 会话（含终端直跑、其他 IDE）硬性生效：在 ~/.claude/settings.json 里配 SessionStart hook（harness 级强制）。\n· Codex CLI 可在 ~/.codex/hooks.json 配 SessionStart hook 强制注入（harness 级，和 CC 同款）；或通过 ~/.codex/AGENTS.md 自动加载（软约束，模型可能忽略）。",
+      "placeholder": "在这里输入自定义指令，会追加到 Claude / Codex 的系统提示词末尾。\n\n· 仅对 {{appName}} 内嵌的 Agent 会话生效；已有会话维持启动时快照，修改后下一个新会话才应用。\n· 想让所有 Claude Code 会话（含终端直跑、其他 IDE）硬性生效：在 ~/.claude/settings.json 里配 SessionStart hook（Harness 级强制）。\n· Codex CLI 可在 ~/.codex/hooks.json 配 SessionStart hook 强制注入（Harness 级，和 CC 同款）；或通过 ~/.codex/AGENTS.md 自动加载（软约束，模型可能忽略）。",
       "ariaLabel": "自定义指令",
       "save": "保存",
       "overLimit": " — 已超出长度限制",
@@ -7654,16 +7651,23 @@
         "open": "打开插件"
       },
       "replyTarget": {
-        "label": "谁来回复",
-        "cindy": "普通任务",
-        "cindyHint": "在侧栏任务列表里处理，使用下面的项目和模型。也可以交给伙伴，按伙伴的记忆和设定回复。",
-        "companionHint": "私聊进 {{name}} 的对话，群聊由 {{name}} 独立跟进。模型、权限和记忆均跟随 {{name}}。",
-        "openCompanion": "{{name}} 的设置",
-        "summary": "由 {{name}} 回复",
+        "label": "收到消息后",
+        "cindy": "开新任务",
+        "cindyDescription": "每个对话开一个任务，不带伙伴的记忆",
+        "cindyHint": "每个对话开一个任务，和你在 Cindy 里新建任务一样。交给伙伴的话，它会记得你们聊过的事。",
+        "companionHint": "私聊直接进你和 {{name}} 的对话，电脑上也能接着聊；每个群 {{name}} 单独跟进。{{name}} 记得你们在各处聊过的事。",
+        "companionHintOfficial": "{{name}} 用自己的记忆和设定回复，记得你们在各处聊过的事。这里的对话单独记录，和你与 {{name}} 的私聊分开。",
+        "openCompanion": "{{name}} 的记忆和设置",
+        "summary": "交给 {{name}}",
         "missingCompanion": "已不可用的伙伴",
         "busy": "这个机器人还有消息在排队或任务在运行，结束后再切换。",
         "updateFailed": "未能切换。请确认伙伴仍可用后重试。",
-        "companionSettingsHint": "模型、权限和记忆"
+        "companionSettingsHint": "记得的事、性格、模型和权限都在这里改",
+        "group": "交给伙伴 · 记得你们聊过的事",
+        "searchPlaceholder_one": "搜索 {{count}} 位伙伴",
+        "searchPlaceholder_other": "搜索 {{count}} 位伙伴",
+        "noMatch": "没有找到「{{query}}」",
+        "newBuddy": "新建伙伴…"
       },
       "nav": {
         "back": "返回",
@@ -7674,7 +7678,7 @@
         "connected": "已连接",
         "available": "还可以连接",
         "choose": "选一个消息应用",
-        "cindyReplies": "普通任务",
+        "cindyReplies": "开新任务",
         "official": "官方机器人：{{status}}",
         "projects": "项目与模型",
         "projectsHint": "消息应用或插件在项目里开新任务时，每个项目用的模型与权限",
@@ -9294,6 +9298,7 @@
       "errors": {
         "fileInvalid": "不是合法的 .cindy 插件文件",
         "hostUnsupported": "当前 Cindy 无法识别此插件的清单格式。",
+        "reinstallCleanupPending": "上次插件卸载未完成，请稍后重试安装",
         "alreadyInstalled": "这个插件已经安装",
         "commandConflict": "它的指令与已安装的插件冲突。请先卸载另一个插件，或让作者重命名该指令",
         "idReserved": "{{reservedGhostIdPrefixes}} 是官方插件保留前缀，不能通过拖入、选择文件或自定义插件市场装入；请从 Cindy 插件市场安装对应的官方插件",
@@ -10172,6 +10177,7 @@
         "integrity": "备份校验失败",
         "storage": "请检查磁盘空间和权限",
         "identity": "目录身份需要检查",
+        "conflict": "存在未解决的合并冲突",
         "failed": "回收未能完成",
         "pending": "已排队"
       },
@@ -10815,10 +10821,10 @@
       }
     },
     "byAgent": {
-      "title": "按 Agent / harness",
+      "title": "按 Agent / Harness",
       "subtitle": "近 30 天",
       "col": {
-        "agent": "Agent / harness",
+        "agent": "Agent / Harness",
         "total": "近 30 天 token",
         "totalInRange": "{{range}} token",
         "share": "占比",
@@ -15241,6 +15247,7 @@
         "removeFavorite": "取消收藏",
         "favoriteConfig": "收藏配置",
         "recommended": "推荐",
+        "deviceCatalog": "这里列的是「{{device}}」上的模型",
         "recommendedConfig": "推荐配置",
         "customized": "已自定义",
         "reset": "恢复推荐",
@@ -15340,7 +15347,7 @@
           },
           "auto": {
             "label": "自动审批",
-            "description": "由 Agent 自行判断哪些操作需要确认；它请求权限时由你确认。"
+            "description": "由 Agent 自动判断，其权限请求由 AI 模型审批；必要时由你确认。"
           },
           "plan": {
             "label": "计划模式",
@@ -15542,11 +15549,7 @@
           "description": "请开启麦克风权限，再点击语音输入",
           "confirm": "去授权",
           "cancel": "取消"
-        },
-        "rewriteSelected": "语音改写",
-        "rewriteSelectedTooltip": "口述指令改写选中文字（如翻译、精简、换语气；失败时保留原文）",
-        "rewriteSelectedAria": "语音改写选中文字",
-        "rewriteFailed": "语音改写未完成，已保留选中的原文。"
+        }
       },
       "remoteSwitchFailed": "远程设置切换失败，未生效",
       "switchFailed": "设置切换失败，未生效",
@@ -15915,7 +15918,6 @@
       "localGroupHint": "本机已有分支",
       "remoteOptionSub": "基于团队已合并的最新代码开始",
       "footerGuideCta": "不熟悉分支与 worktree？30 秒图解",
-      "kbdSwitchHint": "↑↓ 切换",
       "guideTitle": "分支与 worktree 小指南",
       "guideBranchTitle": "1. 什么是「分支」？",
       "guideBranchDesc": "可以把它理解成项目的平行草稿线。你在新分支上改功能、做实验，随时可以合并回主版本，改坏了也不会影响主线代码。",
@@ -17462,6 +17464,7 @@
       "limited": "此任务使用的订阅账号用量已达上限。可等用量重置后重试，或选择其他模型来源。",
       "limitedUntil": "此任务使用的订阅账号用量已达上限，预计于 {{resetAt}} 重置。可等重置后重试，或选择其他模型来源。",
       "loginRequired": "此任务使用的订阅账号需要重新登录。请在执行任务的电脑上重新登录该账号，再重试。",
+      "verificationRequired": "此任务使用的 Google 账号需要验证。请在浏览器中用该账号登录 Google 完成验证，再重试；也可以在模型供应商设置中换用其他账号。",
       "signingIn": "此任务使用的订阅账号正在登录，请完成登录后重试。",
       "unavailable": "此任务绑定的订阅账号无法用于本次请求。请在执行任务的电脑上检查模型供应商中的账号设置，或选择其他模型来源。",
       "legacy": "此任务绑定的订阅账号暂不可用。请在执行任务的电脑上检查该账号的登录与用量状态，或选择其他模型来源。此任务不会自动换号。"
@@ -18058,6 +18061,7 @@
         "title": "归档任务",
         "description": "确定要归档这个任务吗？归档后将从列表中移除。",
         "dirtyWorktreeWarning": "当前任务有尚未提交的文件更改。归档时默认保存这些更改，以后可以在任务中恢复。",
+        "unmergedWorktreeWarning": "当前任务存在未解决的 Git 合并冲突。归档时会保留该 worktree 目录以便后续处理，也可以勾选下方选项丢弃未提交更改。",
         "discardChanges": "丢弃未提交的更改",
         "discardWarning": "未提交的更改和新文件将无法恢复。",
         "discardAndArchive": "丢弃并归档",
@@ -18324,7 +18328,32 @@
         "wake": "立即取回",
         "restore": "恢复任务",
         "process": "标记已处理（归档）",
-        "empty": "收件箱已清空",
+        "cleared": {
+          "coffee": {
+            "title": "全部搞定啦",
+            "body": "待处理都清空了，泡杯咖啡，歇一会儿吧。"
+          },
+          "sun": {
+            "title": "今天辛苦了",
+            "body": "需要你动手的事都处理完了，起来走走，晒晒太阳。"
+          },
+          "moon": {
+            "title": "可以安心休息了",
+            "body": "暂时没有等你处理的任务，有新进展会再出现在这里。"
+          },
+          "sprout": {
+            "title": "清清爽爽",
+            "body": "深呼吸，伸个懒腰，给自己留一点空白。"
+          },
+          "armchair": {
+            "title": "收件箱空啦",
+            "body": "找个舒服的姿势放松一下，这是你应得的。"
+          },
+          "music": {
+            "title": "奖励自己一首歌",
+            "body": "手头的事都告一段落了，戴上耳机享受一会儿。"
+          }
+        },
         "snoozeFailed": "未能保存稍后处理时间，请检查连接并确认任务所属电脑已更新。",
         "hours": "{{count}} 小时后",
         "hours_one": "{{count}} 小时后",
@@ -18359,15 +18388,24 @@
           "automationFailedDesc": "最近一次运行失败，请检查配置与日志。",
           "automationMultiTitle_other": "{{count}} 项自动化运行异常",
           "automationMultiDesc": "涉及：{{names}}。",
+          "worktreeRecycleSingleTitle": "Worktree「{{name}}」回收暂停",
+          "worktreeRecycleConflictDesc": "存在未解决的 Git 合并冲突，已暂停自动回收。请解决冲突或选择保留目录。",
+          "worktreeRecycleIdentityDesc": "目录身份需要确认，已暂停自动回收。",
+          "worktreeRecycleStorageDesc": "磁盘空间或权限不足，已暂停自动回收。",
+          "worktreeRecycleIntegrityDesc": "备份校验失败，已保留原目录等待处理。",
+          "worktreeRecycleFailedDesc": "自动回收未能完成，请在存储设置中重试或保留目录。",
+          "worktreeRecycleMultiTitle_other": "{{count}} 个 worktree 回收已暂停",
+          "worktreeRecycleMultiDesc": "涉及：{{names}}。请前往存储设置处理。",
           "actions": {
             "reconnect": "重新连接",
             "openProviders": "前往供应商设置",
             "configureGitlab": "配置 GitLab",
             "openSettings": "前往设置",
-            "inspectAutomation": "查看并修复",
+            "inspectAutomation": "查看",
             "viewAutomations": "查看自动化",
             "connectGithub": "连接 GitHub",
-            "openGithubPlugin": "打开 GitHub 插件"
+            "openGithubPlugin": "打开 GitHub 插件",
+            "openWorktreeCleanup": "前往处理"
           }
         }
       },
@@ -21036,6 +21074,7 @@
       "piStartupCloudFile": "发现仅在云端的指令文件：{{path}}。它可能使 Pi 启动等待。请在访达中下载该文件，确认已保存在本机后重试；超时也可能另有原因。",
       "remoteEngineMissing": "远程电脑没有可用的引擎。请在那台电脑上安装引擎并重启 Cindy 后重试。",
       "remoteCapabilityUnavailable": "当前服务器或电脑暂不支持此操作。",
+      "scheduleDesktopNotificationUnsupported": "这台设备暂不支持桌面通知",
       "hostProfileInUseByDesktop": "这份数据正被单独运行的 Cindy 电脑端使用。请先退出它，再发送。",
       "hostProfileInUseByDesktopAtStart": "这份数据正被单独运行的 Cindy 电脑端使用，Cindy 后台服务没有启动。请先退出它，重新启动 Cindy 后台服务，然后重新打开当前这个 Cindy 窗口。",
       "hostProfileInUseByDesktopRetry": "这份数据正被单独运行的 Cindy 电脑端使用，暂时不能修改。请先退出它，再试一次。",
@@ -23818,7 +23857,13 @@
     },
     "loginAccountAria": "重新登录 {{name}}",
     "loginIdentityMismatchStatus": "登录账号不符",
+    "verificationRequiredStatus": "需要验证账号",
+    "verifyAccount": "去验证",
+    "verifyAccountAria": "在浏览器中验证 {{name}}",
+    "verifyAccountDetail": "服务方要求先在浏览器里验证这个账号才能使用。验证完回到 Cindy，就能看到它的余额。",
     "loginIdentityMismatch": "登录的账号与所选账号不一致。请重新登录，选择列表中的这个账号。",
+    "loginSignedInAs": "登录账号不符 · 当前是 {{identity}}",
+    "loginSignedInElsewhere": "命令行仍登录着另一个账号，重新登录不会切换账号。请先在命令行里退出登录，再点「重新登录」；单独添加的账号可以移出后重新添加。",
     "unassigned": "账号待分配",
     "boundUnavailable": "账号已不可用",
     "providerManagedAuth": "当前 Codex 供应商未提供 ChatGPT 账号信息。请在添加供应商时选择「$t(subscriptionAccounts.signIn.anotherAccount)」，以使用独立目录。",
@@ -24086,7 +24131,8 @@
       "latest": "最近一次任务走的路"
     },
     "switchOffer": {
-      "action": "换到 {{model}} 继续"
+      "action": "换到 {{model}} 继续",
+      "failed": "没能换到 {{model}}，任务还在原来的模型上。"
     },
     "auto": {
       "accounts_other": "{{count}} 个账号",
@@ -24133,7 +24179,7 @@
     "turnSwitch": {
       "preflightUnavailable": "当前来源暂不可用或配额已满，发前自动切换",
       "imageInput": "本轮包含图片，自动切换到支持视觉的来源",
-      "cacheExpired": "缓存窗口已过，按路由策略重新挑选来源"
+      "cacheExpired": "任务隔了较久才继续，按路由重新挑选来源"
     }
   },
   "projectSettings": {

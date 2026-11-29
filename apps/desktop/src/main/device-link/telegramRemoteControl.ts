@@ -36,7 +36,7 @@ const log = createLogger('device-link:telegram');
  */
 export interface TelegramRemoteSource {
   getStatus(): IMStatus;
-  goOffline(): Promise<void>;
+  goOffline(expectedAppId?: string, assertAllowed?: () => void): Promise<void>;
   goOnline(): Promise<boolean>;
 }
 
@@ -72,20 +72,15 @@ export interface TelegramRemoteStatus {
 const NOT_CONFIGURED: TelegramRemoteStatus = { kind: 'idle', appId: null, reason: null, code: null };
 
 /** 把 IMStatus 收敛成过网线的投影(多余字段一律不带)。 */
-function projectStatus(): TelegramRemoteStatus {
-  if (!source) return { ...NOT_CONFIGURED };
-  const status = source.getStatus();
+function projectStatus(activeSource: TelegramRemoteSource | null): TelegramRemoteStatus {
+  if (!activeSource) return { ...NOT_CONFIGURED };
+  const status = activeSource.getStatus();
   return {
     kind: status.kind,
-    appId: 'appId' in status ? status.appId : null,
+    appId: 'appId' in status && /^\d{1,20}$/.test(status.appId) ? status.appId : null,
     reason: status.kind === 'error' ? status.reason : null,
     code: status.kind === 'error' ? (status.code ?? null) : null,
   };
-}
-
-/** device-link:telegram:status —— 只读快照。 */
-export function readTelegramRemoteStatus(): TelegramRemoteStatus {
-  return projectStatus();
 }
 
 /**
@@ -97,7 +92,11 @@ export function readTelegramRemoteStatus(): TelegramRemoteStatus {
  * 让任一有控制权的设备**撤销目标机用户主动选择的下线状态**，把它重新拽回 409
  * 争抢。远程能做的只有「让它别收消息」，上线是目标机本人的决定，只能本地操作。
  */
-export async function setTelegramRemoteOnline(arg: unknown): Promise<TelegramRemoteStatus> {
+async function requestOffline(
+  readSource: () => TelegramRemoteSource | null,
+  arg: unknown,
+  assertAllowed?: () => void,
+): Promise<TelegramRemoteStatus> {
   // 形状先严格校验再谈语义: 缺字段 / null / 数组 / 字符串 / 字段类型不符
   // 一律报错, 不做"猜意图"的宽松解析。这是跨设备入口, 把畸形 payload 默默当成
   // 下线会让控制端的字段名笔误变成一次静默的真实副作用 —— 用户莫名其妙被下线,
@@ -125,13 +124,26 @@ export async function setTelegramRemoteOnline(arg: unknown): Promise<TelegramRem
   // 探测快照只决定按钮是否展示，不能授权稍后的副作用。解绑/换绑可能发生在
   // probe 与 click 之间；这里在调用 goOffline 前重新取当前身份并精确比对。
   // 比对与 goOffline 调用之间没有 await，避免新开一个 TOCTOU 窗口。
-  const activeSource = source;
-  const current = projectStatus();
+  const activeSource = readSource();
+  const current = projectStatus(activeSource);
   if (!activeSource || current.appId !== expectedAppId) {
     throwIpcError('PRECONDITION_FAILED', 'Telegram bot changed since the status probe');
   }
-  await activeSource.goOffline();
-  const projected = projectStatus();
+  assertAllowed?.();
+  await activeSource.goOffline(expectedAppId, assertAllowed);
+  assertAllowed?.();
+  const projected = projectStatus(readSource());
   log.info(`remote set-online(false) -> ${projected.kind}`);
   return projected;
 }
+
+export function createTelegramRemoteControl(readSource: () => TelegramRemoteSource | null) {
+  return {
+    readTelegramRemoteStatus: () => projectStatus(readSource()),
+    setTelegramRemoteOnline: (arg: unknown, assertAllowed?: () => void) => requestOffline(readSource, arg, assertAllowed),
+  };
+}
+
+const desktop = createTelegramRemoteControl(() => source);
+export const readTelegramRemoteStatus = desktop.readTelegramRemoteStatus;
+export const setTelegramRemoteOnline = (arg: unknown) => desktop.setTelegramRemoteOnline(arg);

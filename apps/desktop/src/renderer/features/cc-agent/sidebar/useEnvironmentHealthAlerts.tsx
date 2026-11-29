@@ -20,10 +20,12 @@ import {
   type AuxiliaryModelHealth,
   type AuxiliaryModelHealthEvent,
 } from '../../../../shared/auxiliaryModelHealth';
+import type { WorktreeRecycleStatus } from '../../../../shared/worktreeRecycle';
 import {
   GITHUB_PLUGIN_SETTINGS_PATH,
   buildEnvironmentHealthAlerts,
   filterDismissedEnvironmentHealthAlerts,
+  shouldDismissEnvironmentHealthAlertOnAction,
   type EnvironmentHealthAction,
   type EnvironmentHealthAlert,
 } from './environmentHealth';
@@ -76,6 +78,7 @@ export function useEnvironmentHealthAlerts({
   const [auxiliaryHealth, setAuxiliaryHealth] = useState<AuxiliaryModelHealth | null>(null);
   const [auxiliaryRoutes, setAuxiliaryRoutes] = useState<AuxiliaryModelHealthEvent[]>([]);
   const [scheduleRuns, setScheduleRuns] = useState<ScheduleSidebarIndexRun[]>([]);
+  const [worktreeRecycles, setWorktreeRecycles] = useState<WorktreeRecycleStatus[]>([]);
   const [dismissedFingerprints, setDismissedFingerprints] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -207,6 +210,51 @@ export function useEnvironmentHealthAlerts({
     };
   }, [enabled, dataOwnerId, dataOwnerGeneration]);
 
+  // Load and reactively refresh paused local worktree cleanup requests without polling.
+  useEffect(() => {
+    if (!enabled) {
+      setWorktreeRecycles([]);
+      return;
+    }
+    const listRecycles = window.electronAPI?.worktreeRecycle?.list;
+    if (!listRecycles) return;
+    let disposed = false;
+    let inFlight = false;
+    let pending = false;
+    const refresh = () => {
+      if (inFlight) {
+        pending = true;
+        return;
+      }
+      inFlight = true;
+      void listRecycles()
+        .then((rows) => {
+          if (!disposed && Array.isArray(rows)) setWorktreeRecycles(rows);
+        })
+        .catch(() => {})
+        .finally(() => {
+          inFlight = false;
+          if (!disposed && pending) {
+            pending = false;
+            refresh();
+          }
+        });
+    };
+    refresh();
+    const offWorktree = window.electronAPI?.onWorktreeChanged?.(() => {
+      refresh();
+    });
+    const onFocus = () => {
+      refresh();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      disposed = true;
+      offWorktree?.();
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [enabled, dataOwnerId, dataOwnerGeneration]);
+
   const rawAlerts = useMemo(() => {
     if (!enabled) return [];
     return buildEnvironmentHealthAlerts({
@@ -216,8 +264,9 @@ export function useEnvironmentHealthAlerts({
       auxiliaryRoutes,
       scheduleRuns,
       scheduleFocusPath,
+      worktreeRecycles,
     });
-  }, [enabled, providers, prAuth, auxiliaryHealth, auxiliaryRoutes, scheduleRuns]);
+  }, [enabled, providers, prAuth, auxiliaryHealth, auxiliaryRoutes, scheduleRuns, worktreeRecycles]);
 
   const previousAlertFingerprints = useRef<ReadonlySet<string>>(new Set());
   useEffect(() => {
@@ -247,14 +296,17 @@ export function useEnvironmentHealthAlerts({
   }, []);
 
   const onAction = useCallback(
-    (action: EnvironmentHealthAction) => {
+    (action: EnvironmentHealthAction, alert: EnvironmentHealthAlert) => {
       if (action.type === 'open-github-connect') {
         setGithubConnectOpen(true);
         return;
       }
+      if (shouldDismissEnvironmentHealthAlertOnAction(alert)) {
+        onDismiss(alert.fingerprint);
+      }
       navigate(action.path);
     },
-    [navigate],
+    [navigate, onDismiss],
   );
 
   // Plugin-first GitHub connection dialog: surfaces Cindy's GitHub App / plugin connection
