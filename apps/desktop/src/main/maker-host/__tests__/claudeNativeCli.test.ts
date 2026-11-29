@@ -3,6 +3,8 @@
  * CLI 子进程用假 child 代替;代理解析与 SOCKS 桥 mock 掉。
  */
 import { EventEmitter } from 'node:events';
+import { homedir } from 'node:os';
+import path from 'node:path';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -450,7 +452,7 @@ describe('readClaudeCliPlanUsage', () => {
     expect(child.kill).not.toHaveBeenCalled();
   });
 
-  it('已返回额度后仍未退出的 CLI 在宽限期结束时被回收', async () => {
+  it('收到 EOF 后允许 CLI 用 >3s 完成退出与 OAuth 凭证落盘而不强杀', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       const child = fakeSdkChild((id) => ({
@@ -459,13 +461,142 @@ describe('readClaudeCliPlanUsage', () => {
       }), false);
       h.spawn.mockReturnValue(child);
       await expect(readClaudeCliPlanUsage()).resolves.toEqual({ rateLimits: RATE_LIMITS });
-      await vi.advanceTimersByTimeAsync(2_999);
+      // 模拟内置 Claude CLI 在 macOS/Windows 上收尾及写回轮换后的 refresh token（~11s）。
+      await vi.advanceTimersByTimeAsync(11_000);
       expect(child.kill).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(1);
-      expect(child.kill).toHaveBeenCalledWith('SIGKILL');
+      child.emit('close', 0);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(child.kill).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('已返回额度后仍卡死的 CLI 先在 25s 宽限后发 SIGTERM，5s 后仍未退出才 SIGKILL', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const stubborn = fakeSdkChild((id) => ({
+        type: 'control_response',
+        response: { subtype: 'success', request_id: id, response: { rate_limits: RATE_LIMITS } },
+      }), false);
+      // 忽略 SIGTERM，仅在 SIGKILL 时退出，验证两段升级。
+      stubborn.kill = vi.fn((signal?: NodeJS.Signals | number) => {
+        if (signal === 'SIGKILL') setImmediate(() => stubborn.emit('close', null));
+        return true;
+      });
+      h.spawn.mockReturnValueOnce(stubborn);
+      await expect(readClaudeCliPlanUsage()).resolves.toEqual({ rateLimits: RATE_LIMITS });
+      await vi.advanceTimersByTimeAsync(24_999);
+      expect(stubborn.kill).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(stubborn.kill).toHaveBeenCalledTimes(1);
+      expect(stubborn.kill).toHaveBeenLastCalledWith('SIGTERM');
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(stubborn.kill).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(stubborn.kill).toHaveBeenLastCalledWith('SIGKILL');
+      await new Promise((resolve) => setImmediate(resolve));
+
+      // 响应 SIGTERM 正常退出的进程不会收到 SIGKILL。
+      const polite = fakeSdkChild((id) => ({
+        type: 'control_response',
+        response: { subtype: 'success', request_id: id, response: { rate_limits: RATE_LIMITS } },
+      }), false);
+      h.spawn.mockReturnValueOnce(polite);
+      await expect(readClaudeCliPlanUsage()).resolves.toEqual({ rateLimits: RATE_LIMITS });
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(polite.kill).toHaveBeenCalledTimes(1);
+      expect(polite.kill).toHaveBeenCalledWith('SIGTERM');
+      await new Promise((resolve) => setImmediate(resolve));
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(polite.kill).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('超时或控制请求报错时也先发 EOF 让 CLI 收尾，不立即强杀', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const slow = fakeSdkChild(() => null, false);
+      h.spawn.mockReturnValueOnce(slow);
+      const pending = readClaudeCliPlanUsage();
+      const timedOut = expect(pending).rejects.toThrow('timed out');
+      await vi.advanceTimersByTimeAsync(20_000);
+      await timedOut;
+      expect(slow.stdin.end).toHaveBeenCalledOnce();
+      expect(slow.kill).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(slow.kill).not.toHaveBeenCalled();
+      slow.emit('close', 0);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(slow.kill).not.toHaveBeenCalled();
+
+      const errored = fakeSdkChild((id) => ({
+        type: 'control_response',
+        response: { subtype: 'error', request_id: id, error: 'temporary upstream error' },
+      }), false);
+      h.spawn.mockReturnValueOnce(errored);
+      await expect(readClaudeCliPlanUsage()).rejects.toThrow('temporary upstream error');
+      expect(errored.stdin.end).toHaveBeenCalledOnce();
+      expect(errored.kill).not.toHaveBeenCalled();
+      errored.emit('close', 0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('同配置目录并发调用复用同一进程，收尾未结束时串行等待；不同目录互不阻塞', async () => {
+    let releaseFirst!: () => void;
+    const first = fakeSdkChild(() => null, false);
+    first.stdin.write = vi.fn((line: string) => {
+      const message = JSON.parse(line) as { request_id: string; request: { subtype: string } };
+      if (message.request.subtype === 'get_usage') {
+        releaseFirst = () => first.stdout.emit('data', Buffer.from(`${JSON.stringify({
+          type: 'control_response',
+          response: { subtype: 'success', request_id: message.request_id, response: { rate_limits: RATE_LIMITS } },
+        })}\n`));
+      }
+      return true;
+    });
+    const second = fakeSdkChild((id) => ({
+      type: 'control_response',
+      response: { subtype: 'success', request_id: id, response: { rate_limits: RATE_LIMITS } },
+    }), false);
+    const otherProfile = fakeSdkChild((id) => ({
+      type: 'control_response',
+      response: { subtype: 'success', request_id: id, response: { rate_limits: RATE_LIMITS } },
+    }), false);
+    h.spawn
+      .mockReturnValueOnce(first)
+      .mockReturnValueOnce(otherProfile)
+      .mockReturnValueOnce(second);
+
+    // 默认目录的 undefined 与显式 ~/.claude 并发调用应合并为同一进程。
+    const callA = readClaudeCliPlanUsage();
+    const callB = readClaudeCliPlanUsage(path.join(homedir(), '.claude'));
+    // 不同配置目录不受默认目录阻塞。
+    const callOther = readClaudeCliPlanUsage('/profiles/other');
+    await expect(callOther).resolves.toEqual({ rateLimits: RATE_LIMITS });
+    expect(h.spawn).toHaveBeenCalledTimes(2);
+    otherProfile.emit('close', 0);
+
+    releaseFirst();
+    await expect(Promise.all([callA, callB])).resolves.toEqual([
+      { rateLimits: RATE_LIMITS },
+      { rateLimits: RATE_LIMITS },
+    ]);
+    expect(h.spawn).toHaveBeenCalledTimes(2);
+
+    // first 已返回额度但尚未退出：后续同目录请求必须等待 first 关闭后才拉起新进程。
+    const callAfter = readClaudeCliPlanUsage();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(h.spawn).toHaveBeenCalledTimes(2);
+
+    first.emit('close', 0);
+    await expect(callAfter).resolves.toEqual({ rateLimits: RATE_LIMITS });
+    expect(h.spawn).toHaveBeenCalledTimes(3);
+    second.emit('close', 0);
   });
 
   it('账号没有套餐余量 → null;控制请求报错 / CLI 提前退出 → 抛错', async () => {
