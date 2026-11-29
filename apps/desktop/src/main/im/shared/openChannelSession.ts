@@ -14,7 +14,7 @@
  * 渠道失败提示, 不静默换模型。
  */
 
-import { imText } from './imText';
+import { imText } from './imText.desktop';
 import type { Effort, EngineKind, PermissionMode } from '@cindy/maker-core';
 
 import { makerToDbEngineKind } from '../../../shared/agentKindConversion';

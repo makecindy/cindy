@@ -231,7 +231,7 @@ export function PluginTaskSettings({
         .find((p) => p.id === config?.providerId)
         ?.models[agent]?.find((m) => m.id === config?.model)?.name ??
       config?.model);
-  const activeRouteLabel = !isAcpConfig && activeModelGroup
+  const activeRouteLabel = activeModelGroup
     ? (hostModelGroupsPayload?.groups.find((g) => g.id === activeModelGroup)?.name
       ?? hostModelGroupsPayload?.expandedRoutes.find((r) => r.id === activeModelGroup)?.parent.name
       ?? null)
@@ -251,19 +251,20 @@ export function PluginTaskSettings({
       remoteSupported ? undefined : { agentDeviceId: null },
     );
     if (!current()) return false;
-    if (!resolved || resolved.outcome !== "routed" || resolved.route.agentKind === "acp") {
+    if (!resolved || resolved.outcome !== "routed") {
       Alert.alert(t("models.modelGroups.picker.chooseUnavailable", { name: resolved?.groupName ?? "" }));
       return false;
     }
     const { route } = resolved;
+    const isAcp = route.agentKind === "acp";
     const ok = await save({
       model: {
         agentKind: route.agentKind,
-        model: route.model,
+        model: isAcp ? (route.model || PLUGIN_ENGINE_DEFAULT_MODEL) : route.model,
         providerId: route.providerId,
         ...(remoteSupported ? { agentDeviceId: route.agentDeviceId ?? null } : {}),
         ...(route.effort || overrides?.effort ? { effort: route.effort ?? overrides?.effort } : {}),
-        fastMode: route.fastMode ?? overrides?.fastMode ?? false,
+        fastMode: isAcp ? false : (route.fastMode ?? overrides?.fastMode ?? false),
         modelGroup: id,
       },
     });
@@ -272,12 +273,12 @@ export function PluginTaskSettings({
   };
   const taskModelGroupOptions = useHostModelGroupPickerOptions(
     hostModelGroupsPayload?.groups ?? null,
-    isAcpConfig ? null : activeModelGroup,
+    activeModelGroup,
     (id) => selectModelGroupForTask(id),
     t,
     {
       sourceRoutesPayload: hostModelGroupsPayload,
-      activeRouteId: isAcpConfig ? null : activeModelGroup,
+      activeRouteId: activeModelGroup,
       onPickMerged: (routeId, value) =>
         selectModelGroupForTask(routeId, { effort: value.effort, fastMode: value.fast }),
     },
