@@ -4478,11 +4478,18 @@ function ModelSelectorContentView({
               quickConfig: {
                 open: pickerOpen,
                 // 远程控制另一台电脑:左侧写那台的名字(那台的供应商要到那台上改,「配置模型」本来也不显示)。
+                // 正在看自己另一台电脑上的目录(Agent 在那台运行)时同样写那台的名字，不留空；分享来的供应商照旧给「配置模型」。
                 leading: quickConfig.device && deviceId
                   ? { kind: 'device' as const, deviceId: quickConfig.device.deviceId, name: quickConfig.device.name }
                   : showProvidersEntry
                     ? { kind: 'connect' as const, disabled: interactionDisabled, onClick: navigateToProviders }
-                    : null,
+                    : remoteBrowse && !isProviderShareAgentDeviceId(remoteBrowse.deviceId)
+                      ? {
+                          kind: 'device' as const,
+                          deviceId: remoteBrowse.deviceId,
+                          name: remoteAgentDevices?.find((device) => device.deviceId === remoteBrowse.deviceId)?.name ?? null,
+                        }
+                      : null,
                 // 右侧控件只调「正在用的那一行」:浏览别的目录、官方推荐口径、只选 Harness 的入口都不给。
                 controls: browsingLiveCatalog && unifiedSelectionPolicy === 'personalized' && configurationEnabled === true,
                 level: routeTaskLevel,

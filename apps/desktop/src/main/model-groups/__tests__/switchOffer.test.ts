@@ -40,6 +40,7 @@ vi.mock('../../ownerContext.js', () => ({
 
 import {
   bindModelGroupSession,
+  markModelGroupSessionTaskEffort,
   clearModelGroupSessionState,
   isModelGroupSessionDetached,
   isModelGroupSessionDetachedForDispatch,
@@ -465,6 +466,15 @@ describe('model group session bindings', () => {
     expect(readModelGroupSessionBinding('s1')).toMatchObject({ at: 6, taskEffort: true });
     bindModelGroupSession('s1', { type: 'route', id: 'r2' }, CURRENT, 7);
     expect(readModelGroupSessionBinding('s1')).toEqual({ selection: { type: 'route', id: 'r2' }, pickedKey: CURRENT, at: 7 });
+  });
+
+  // 托管中的任务里用户自己调了深度(set-effort 带 taskChoice)：同样记下标记；没有托管绑定时不建绑定。
+  it('marks a managed task when the user changes its effort, and never creates a binding', () => {
+    expect(markModelGroupSessionTaskEffort('none')).toBe(false);
+    expect(readModelGroupSessionBinding('none')).toBeNull();
+    bindModelGroupSession('s2', { type: 'route', id: 'r1' }, CURRENT, 5);
+    expect(markModelGroupSessionTaskEffort('s2')).toBe(true);
+    expect(readModelGroupSessionBinding('s2')).toMatchObject({ pickedKey: CURRENT, taskEffort: true });
   });
 
   // 同上：下一轮发前选路把任务此刻的档位当作「任务自己选的」传给选路，换来源也不退回来源 / 路由的推理强度。

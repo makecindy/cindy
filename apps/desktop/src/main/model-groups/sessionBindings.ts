@@ -242,6 +242,22 @@ export function bindModelGroupSession(
   return true;
 }
 
+/**
+ * 用户在托管中的任务里自己调了推理强度(输入框面板 / 底栏)：记下「按任务自己的推理强度」，之后换来源沿用它
+ * (2026-11-29「只改这一个任务」)。没有托管绑定或已标记时什么也不做。
+ */
+export function markModelGroupSessionTaskEffort(sessionId: string): boolean {
+  const file = filePath();
+  if (!file || !validSessionId(sessionId)) return false;
+  const state = readFrom(file);
+  const current = state.bindings.get(sessionId);
+  if (!current || current.taskEffort) return false;
+  state.bindings.set(sessionId, { ...current, taskEffort: true });
+  if (!writeTo(file, state)) return false;
+  notifyBindingChanged(sessionId);
+  return true;
+}
+
 /** 解除任务的智能路由托管绑定(保留当前模型，不再自动换源)；同时记下解除标记，避免伙伴会话回落主槽重新接管。 */
 export function unbindModelGroupSession(sessionId: string, now: number = Date.now()): boolean {
   const file = filePath();
