@@ -75,6 +75,15 @@ export interface ModelGroupSessionBindingView {
 export const DEFAULT_PROMPT_CACHE_TTL_MS = 5 * 60_000;
 
 /**
+ * 进行中的任务原来源还能用时，只有同时满足「放了这么久没动」与「上下文已占到当前模型窗口的这个比例」才按路由重看来源
+ * (model-groups.md §4.4，2026-11-29 用户裁决：用户习惯一直用同一个任务，换模型会丢缓存、跨引擎还要压缩对话；
+ * 只有很久没用、上下文已经很长——缓存早已失效、本来也快要压缩——时换来源的代价才小)。
+ * 来源用不了、带图换视觉来源不受这条限制。
+ */
+export const MODEL_GROUP_REVISIT_IDLE_MS = 24 * 60 * 60_000;
+export const MODEL_GROUP_REVISIT_CONTEXT_SHARE = 0.6;
+
+/**
  * 估算当前供应商/模型的提示缓存有效期，用于持续托管在任务中间判断是否值得留在原来源保缓存。
  * 已知供应商按已公布的标准缓存窗口，其余统一按 5 分钟。
  */

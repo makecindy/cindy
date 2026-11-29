@@ -2884,7 +2884,7 @@
       "autoUpdateDisabledToast": "Updateinstallation im Leerlauf deaktiviert",
       "autoUpdateSaveFailed": "Einstellungen für automatische Updates konnten nicht gespeichert werden",
       "analyticsLabel": "Nutzungsstatistiken",
-      "analyticsDescription": "Wenn du diese Option aktivierst, verwenden wir Pseudonyme für deine Konto- und Geräte-ID. Wiederkehrende Besuche und die Gesamtnutzung je Modell helfen uns, das Produkt zu verbessern. Deine Chats, Dateien und Prompts sind in diesen Statistiken nicht enthalten.",
+      "analyticsDescription": "Wenn du diese Option aktivierst, verwenden wir Pseudonyme für deine Konto- und Geräte-ID, um wiederkehrende Besuche und die Gesamtnutzung von Modellen zur Verbesserung des Produkts auszuwerten. Deine Chats, Dateien und Prompts sind ausgeschlossen, und nicht öffentliche Modellnamen, Anbieterbezeichnungen sowie Dienstadressen werden nicht hochgeladen.",
       "analyticsEnabledToast": "Nutzungsstatistiken aktiviert",
       "analyticsDisabledToast": "Nutzungsstatistiken deaktiviert",
       "analyticsSaveFailed": "Einstellungen für Nutzungsstatistiken konnten nicht gespeichert werden",
@@ -18403,7 +18403,32 @@
         "wake": "Jetzt zurückholen",
         "restore": "Aufgabe wiederherstellen",
         "process": "Als erledigt markieren (archivieren)",
-        "empty": "Der Posteingang ist leer",
+        "cleared": {
+          "coffee": {
+            "title": "Alles erledigt",
+            "body": "Nichts mehr ausstehend. Hol dir einen Kaffee und gönn dir eine Pause."
+          },
+          "sun": {
+            "title": "Gute Arbeit heute",
+            "body": "Alles, was dich brauchte, ist erledigt. Geh raus und tank etwas Sonne."
+          },
+          "moon": {
+            "title": "Zeit zum Durchatmen",
+            "body": "Nichts wartet auf dich. Neue Ergebnisse erscheinen hier."
+          },
+          "sprout": {
+            "title": "Frisch und klar",
+            "body": "Atme tief durch, streck dich und gönn dir ein wenig Freiraum."
+          },
+          "armchair": {
+            "title": "Posteingang leer",
+            "body": "Mach es dir bequem und entspann dich. Du hast es dir verdient."
+          },
+          "music": {
+            "title": "Gönn dir einen Song",
+            "body": "Deine Arbeit ist vorerst erledigt. Kopfhörer auf und genießen."
+          }
+        },
         "snoozeFailed": "Die Zeit konnte nicht gespeichert werden. Prüfe die Verbindung und aktualisiere den Computer mit dieser Aufgabe.",
         "hours": "In {{count}} Stunden",
         "hours_one": "In {{count}} Stunde",
@@ -24247,7 +24272,7 @@
     "turnSwitch": {
       "preflightUnavailable": "Aktuelle Quelle nicht verfügbar oder Kontingent erschöpft; vor dem Senden gewechselt",
       "imageInput": "Nachricht enthält Bilder; auf eine bildfähige Quelle gewechselt",
-      "cacheExpired": "Prompt-Cache abgelaufen; Quelle nach Routenstrategie neu gewählt"
+      "cacheExpired": "Aufgabe nach längerer Pause fortgesetzt; Quelle nach Route neu gewählt"
     }
   },
   "projectSettings": {

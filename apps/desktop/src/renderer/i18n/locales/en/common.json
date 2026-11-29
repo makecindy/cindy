@@ -2884,7 +2884,7 @@
       "autoUpdateDisabledToast": "Idle update installation disabled",
       "autoUpdateSaveFailed": "Failed to save auto-update settings",
       "analyticsLabel": "Usage statistics",
-      "analyticsDescription": "When this is on, we use aliases in place of your account and device IDs. Return visits and usage totals by model help us improve the product. These statistics don’t include your chats, files or prompts.",
+      "analyticsDescription": "When this is on, we use aliases in place of your account and device IDs to understand return visits and model usage totals so we can improve the product. Your chats, files, and prompts are excluded, and unlisted model names, provider names, and endpoint addresses are never uploaded.",
       "analyticsEnabledToast": "Usage statistics enabled",
       "analyticsDisabledToast": "Usage statistics disabled",
       "analyticsSaveFailed": "Failed to save usage statistics settings",
@@ -18403,7 +18403,32 @@
         "wake": "Bring back now",
         "restore": "Restore task",
         "process": "Mark processed (archive)",
-        "empty": "Inbox is clear",
+        "cleared": {
+          "coffee": {
+            "title": "All done",
+            "body": "Pending is clear. Grab a coffee and take a breather."
+          },
+          "sun": {
+            "title": "Nice work today",
+            "body": "Everything that needed you is handled. Step outside and catch some sun."
+          },
+          "moon": {
+            "title": "Time to rest easy",
+            "body": "Nothing is waiting on you. New results will show up here."
+          },
+          "sprout": {
+            "title": "Fresh and clear",
+            "body": "Take a deep breath, stretch, and leave yourself a little space."
+          },
+          "armchair": {
+            "title": "Inbox zero",
+            "body": "Get comfortable and unwind. You earned it."
+          },
+          "music": {
+            "title": "Play yourself a song",
+            "body": "Your work is wrapped up for now. Put on your headphones and enjoy."
+          }
+        },
         "snoozeFailed": "Could not save the snooze time. Check the connection and update the computer hosting this task.",
         "hours": "In {{count}} hours",
         "hours_one": "In {{count}} hour",
@@ -24247,7 +24272,7 @@
     "turnSwitch": {
       "preflightUnavailable": "Current source unavailable or out of quota; switched before sending",
       "imageInput": "Message includes images; switched to a vision-capable source",
-      "cacheExpired": "Prompt cache window expired; re-selected source by route strategy"
+      "cacheExpired": "Task resumed after a long break; re-selected source by route"
     }
   },
   "projectSettings": {

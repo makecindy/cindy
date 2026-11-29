@@ -2854,7 +2854,7 @@
       "autoUpdateDisabledToast": "已關閉空閒時自動安裝更新",
       "autoUpdateSaveFailed": "儲存自動更新設定失敗",
       "analyticsLabel": "使用統計",
-      "analyticsDescription": "開啟後，我們會用匿名代號取代你的帳號和裝置 ID，了解回訪情形和各模型的用量彙總，幫助我們改善產品。你的對話、檔案和提示詞都不在統計範圍內。",
+      "analyticsDescription": "開啟後，我們會用匿名代號取代你的帳號和裝置 ID，了解回訪情形和模型的用量彙總，幫助我們改善產品。你的對話、檔案和提示詞都不在統計範圍內，未公開的模型名稱、管道名稱和服務位址也不會上傳。",
       "analyticsEnabledToast": "已開啟使用統計",
       "analyticsDisabledToast": "已關閉使用統計",
       "analyticsSaveFailed": "儲存使用統計設定失敗",
@@ -18321,7 +18321,32 @@
         "wake": "立即取回",
         "restore": "恢復任務",
         "process": "標記已處理（封存）",
-        "empty": "收件匣已清空",
+        "cleared": {
+          "coffee": {
+            "title": "全部搞定啦",
+            "body": "待處理都清空了，泡杯咖啡，歇一會兒吧。"
+          },
+          "sun": {
+            "title": "今天辛苦了",
+            "body": "需要你動手的事都處理完了，起來走走，曬曬太陽。"
+          },
+          "moon": {
+            "title": "可以安心休息了",
+            "body": "暫時沒有等你處理的任務，有新進展會再出現在這裡。"
+          },
+          "sprout": {
+            "title": "清清爽爽",
+            "body": "深呼吸，伸個懶腰，給自己留一點空白。"
+          },
+          "armchair": {
+            "title": "收件匣空啦",
+            "body": "找個舒服的姿勢放鬆一下，這是你應得的。"
+          },
+          "music": {
+            "title": "獎勵自己一首歌",
+            "body": "手邊的事都告一段落了，戴上耳機享受一會兒。"
+          }
+        },
         "snoozeFailed": "無法儲存稍後處理時間，請檢查連線並確認任務所在電腦已更新。",
         "hours": "{{count}} 小時後",
         "hours_one": "{{count}} 小時後",
@@ -24138,7 +24163,7 @@
     "turnSwitch": {
       "preflightUnavailable": "目前來源暫不可用或配額已滿，傳送前自動切換",
       "imageInput": "本輪包含圖片，自動切換至支援視覺的來源",
-      "cacheExpired": "快取視窗已過，依路由策略重新挑選來源"
+      "cacheExpired": "任務隔了較久才繼續，依路由重新挑選來源"
     }
   },
   "projectSettings": {
