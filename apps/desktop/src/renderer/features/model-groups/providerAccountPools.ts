@@ -10,6 +10,8 @@ import { pluginEngineUsageAccount } from '@/components/status/pluginEngineUsageA
 import { buildSubscriptionAccountUsageCard, type UsageCardAccount } from '@/components/status/usageCardModel';
 import { formatClaudeSubscriptionPlanLabel, formatCodexPlanLabel } from '@/lib/subscriptionPlanLabel';
 import { createLogger } from '@/lib/logger';
+import { tightestRemainingPercent } from '@/lib/quotaHeadline';
+import { selectPluginWindowsForModel, type PluginQuotaModelRef } from '@cindy/maker-shared/plugin-engine-quota';
 
 import type { SubscriptionAccountView, SubscriptionPoolView } from '../../../shared/subscriptionAccounts';
 
@@ -77,18 +79,25 @@ export function accountUsageCard(
 }
 
 /**
- * 一个账号此刻还剩多少额度(%)：几个窗口取最紧的那个，与路由比来源时同一口径；已过重置时刻的窗口不算。读不到为 null。
- * 插件引擎的账号按插件报的剩余比例，只看管全部模型的窗口(只管某几个模型的不代表这个账号)。
+ * 一个账号此刻还剩多少额度(%)：没过期的窗口里最紧的那个(lib/quotaHeadline.ts，全应用同一条规则)。读不到为 null。
+ * 插件引擎的账号按插件报的剩余比例，只管某几个模型的窗口也算：有的引擎(Antigravity)每个窗口都按模型分，
+ * 跳过它们这个账号就没有数可写(2026-11-29 dash 发现关系图上它的账号是空的)。
+ * `model`：问的是这个账号在某个模型上还剩多少(指定了模型的来源)时，只看管这个模型的那一组窗口，
+ * 与任务右下角的用量指示器同一个挑法(selectPluginWindowsForModel)——Gemini 的来源不被 Claude 那一组的额度拖低。
  */
-export function accountLeftPercent(account: Pick<SubscriptionAccountView, 'usage'>, t: TFunction, nowMs: number): number | null {
-  const plugin = account.usage?.plugin?.windows
-    ?.filter((window) => !window.models?.length && (window.resetsAt === undefined || window.resetsAt > nowMs));
-  if (plugin?.length) return Math.round(Math.max(0, Math.min(100, Math.min(...plugin.map((window) => window.remainingPercent)))));
+export function accountLeftPercent(
+  account: Pick<SubscriptionAccountView, 'usage'>, t: TFunction, nowMs: number, model?: PluginQuotaModelRef | null,
+): number | null {
+  const reported = account.usage?.plugin?.windows;
+  const plugin = (model && reported?.length
+    ? selectPluginWindowsForModel(reported, model, nowMs, { strictModelMatch: false, includeExpired: false }).windows
+    : reported
+  )?.filter((window) => window.resetsAt === undefined || window.resetsAt > nowMs);
+  if (plugin?.length) return tightestRemainingPercent(plugin.map((window) => window.remainingPercent));
   const card = buildSubscriptionAccountUsageCard(account.usage, t, nowMs);
-  const used = (card?.windows ?? [])
+  return tightestRemainingPercent((card?.windows ?? [])
     .filter(({ window }) => Number.isFinite(window.utilization) && !(window.resetsAt != null && window.resetsAt * 1000 <= nowMs))
-    .map(({ window }) => window.utilization);
-  return used.length ? Math.round(Math.max(0, Math.min(100, 100 - Math.max(...used)))) : null;
+    .map(({ window }) => 100 - window.utilization));
 }
 
 /** 这几个本机供应商各自的账号池；读不到或还没读回来的不在结果里。 */

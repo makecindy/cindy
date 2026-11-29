@@ -20,7 +20,10 @@ import { useTranslation } from 'react-i18next';
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { ProviderMark } from '@/components/new-chat/ModelSelector';
 import { QuotaHoverCard } from '@/components/status/QuotaHoverCard';
+import { QUOTA_TEXT_COLOR_CLASSES } from '@/components/status/QuotaBar';
 import type { UsageCardAccount } from '@/components/status/usageCardModel';
+import { averageRemainingPercent, remainingQuotaLevel } from '@/lib/quotaHeadline';
+import { isPayAsYouGoProvider } from '../../../shared/providerQuotaSource';
 import { Collapse } from '@/components/ui/collapse';
 import { SettingsBlock, SettingsCard, SettingsSection } from '@/components/ui/settings-rows';
 import { Tooltip } from '@/components/ui/tooltip';
@@ -54,8 +57,6 @@ import {
 
 const log = createLogger('ModelGroupsOverview');
 const RECENT_ROWS = 10;
-/** 余量到这一档以下按「快见底」着色（DESIGN.md §2 语义色）。 */
-const LOW_LEFT_PERCENT = 15;
 
 type CandidateRef = Pick<ModelGroupCandidate, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId' | 'accountId'>;
 type CandidateNames = ReturnType<typeof useModelGroupCandidateNames>;
@@ -83,8 +84,13 @@ interface MapNode {
   /** 打开时的读屏名称，如「打开路线：主力编程」。 */
   openLabel?: string;
   candidate?: CandidateRef;
-  /** 来源后面的余量（%）。 */
+  /**
+   * 这一格的订阅余额(%)，每一层都写(2026-11-29 用户裁决，规则见 lib/quotaHeadline.ts)：账号是它最紧的那个窗口；
+   * 下面还有格子的(路由、有几个账号的来源、电脑)是下面各格的平均；读不到的不写。
+   */
   left?: number | null;
+  /** 按量计费的本机连接：没有订阅余额，不写百分比，写「按量」。 */
+  payg?: boolean;
   /**
    * 名字下面的第二行，名字那一行不被它挤得截断：来源不在这台电脑上时写它在哪(哪台电脑、谁的分享)；合并整个供应商的路由写
    * 「自动 · 7 个模型」(自动合成的才有「自动」，与自己建的同名路由分得开)。
@@ -94,7 +100,10 @@ interface MapNode {
   provider?: boolean;
   /** 不按来源取图标时用的图标：账号、插件引擎。 */
   icon?: ReactNode;
-  /** 账号格悬停时弹出的详细订阅余额卡（与状态栏和供应商页共用 QuotaHoverCard）。 */
+  /**
+   * 悬停时弹出的订阅余额卡(与状态栏和供应商页共用 QuotaHoverCard)，每一层都有：账号格是这个账号的完整余额卡，
+   * 别的格子逐个列出它下面各格的余额(平均会盖住个别用完的)。
+   */
   usageCard?: UsageCardAccount | null;
 }
 /** 不在任何合并路由里、自己有几个账号的本机供应商(含插件引擎)：画在「按供应商」那一段的最左一列，与合并的路由平级。 */
@@ -238,16 +247,17 @@ function useLiveSourceQuota(routes: readonly ModelGroupRoute[]): {
   return live;
 }
 
+/** 余额数字的颜色：各端共用的那条规则(剩 30% 以下黄、10% 以下红)，正常时用次要文字色。 */
 function leftTone(left: number): string {
-  if (left === 0) return 'text-[var(--error-fg)]';
-  if (left <= LOW_LEFT_PERCENT) return 'text-[var(--warning-fg)]';
-  return 'text-[var(--text-tertiary)]';
+  return QUOTA_TEXT_COLOR_CLASSES[remainingQuotaLevel(left)] ?? 'text-[var(--text-tertiary)]';
 }
 
 interface Point { l: number; r: number; y: number }
 
-function MapNodeButton({ node, active, latest, enterDelayMs, nowMs, onHover, register, providers }: {
+function MapNodeButton({ node, active, latest, enterDelayMs, nowMs, onHover, register, providers, paygLabel }: {
   node: MapNode;
+  /** 按量计费的格子上写的字。 */
+  paygLabel: string;
   active: boolean;
   /** 最近一次任务实际经过这一格。 */
   latest: boolean;
@@ -298,12 +308,17 @@ function MapNodeButton({ node, active, latest, enterDelayMs, nowMs, onHover, reg
     >
       {icon}
       <span className="flex min-w-0 flex-1 flex-col">
-        <span className="truncate">{node.name}</span>
+        {/* 余额跟在名字那一行的右边：第二行(在哪、合了几个来源)占满整格的宽度，不被数字挤得截断。 */}
+        <span className="flex min-w-0 items-center gap-2">
+          <span className="min-w-0 flex-1 truncate">{node.name}</span>
+          {node.left != null ? (
+            <span data-model-group-node-left className={cn('shrink-0 text-12 font-normal tabular-nums leading-[1.33]', leftTone(node.left))}>{node.left}%</span>
+          ) : node.payg && (
+            <span data-model-group-node-payg className="shrink-0 text-12 font-normal leading-[1.33] text-[var(--text-tertiary)]">{paygLabel}</span>
+          )}
+        </span>
         {node.detail && <span data-model-group-node-detail className="truncate text-12 font-normal leading-[1.33] text-[var(--text-tertiary)]">{node.detail}</span>}
       </span>
-      {node.left != null && (
-        <span className={cn('shrink-0 text-12 font-normal tabular-nums leading-[1.33]', leftTone(node.left))}>{node.left}%</span>
-      )}
       {latest && <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-[var(--text-secondary)]" />}
     </button>
   );
@@ -312,7 +327,8 @@ function MapNodeButton({ node, active, latest, enterDelayMs, nowMs, onHover, reg
     <Tooltip.Root>
       <Tooltip.Trigger asChild>{button}</Tooltip.Trigger>
       <Tooltip.Content
-        side="left"
+        // 账号在最右一列，卡片放左边；别的格子放右边，不盖住它自己连出去的那几格以外的内容太多。
+        side={node.kind === 'account' ? 'left' : 'right'}
         sideOffset={10}
         collisionPadding={12}
         className="pointer-events-none max-w-none break-normal border-0 bg-transparent p-0 text-inherit shadow-none"
@@ -323,7 +339,7 @@ function MapNodeButton({ node, active, latest, enterDelayMs, nowMs, onHover, reg
   );
 }
 
-function RelationMap({ userRoutes, providerRoutes, standalone, pools, providerGroups, providerName, providerIcon, decisions, liveQuota, liveNames, onOpenRoute, onOpenSourceRoute, providerOpener, namesOf }: {
+function RelationMap({ userRoutes, providerRoutes, standalone, pools, providerGroups, providerName, providerIcon, payAsYouGo, decisions, liveQuota, liveNames, onOpenRoute, onOpenSourceRoute, providerOpener, namesOf }: {
   userRoutes: readonly ModelGroupRoute[];
   providerRoutes: readonly ProviderRouteView[];
   standalone: readonly StandaloneProvider[];
@@ -335,6 +351,8 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, providerGr
   providerName(id: string): string | null;
   /** 本机一个供应商(或插件引擎)的图标；不认识时为 null。 */
   providerIcon(id: string): ReactNode;
+  /** 本机这个连接是不是按量计费(没有订阅余额可读)。 */
+  payAsYouGo(id: string): boolean;
   decisions: readonly ModelGroupDecision[];
   liveQuota: ReadonlyMap<string, ModelGroupTraceQuota | null>;
   liveNames: ReadonlyMap<string, string>;
@@ -569,12 +587,8 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, providerGr
       Object.assign(node, openProvider(candidate, namesOf(candidate).sourceLabel));
       if (candidate.agentDeviceId) continue;
       const picked = memberAccounts.get(key);
-      const drawn = picked
-        ? direct(node.id, (at) => addAccounts(at, candidate.providerId, node.name, picked))
-        : addLanding(node.id, candidate.providerId, node.name);
-      if (!drawn.drawn) continue;
-      // 供应商格上的余量是「下一个会接任务的账号」那一份，账号画出来后就是其中一格的数，不再重复写。
-      if (drawn.read) node.left = null;
+      if (picked) direct(node.id, (at) => addAccounts(at, candidate.providerId, node.name, picked));
+      else addLanding(node.id, candidate.providerId, node.name);
     }
     // 不在任何合并路由里的、自己有几个账号的供应商：放在最左一列，与合并的路由平级；来源那一列它没有可分的，占一个空位让线直穿。
     // 在某条路由里被取消参与的成员也算(与路由列表同一条规则)：它在那条路由里仍画着(虚线)，这里再单独占一格，两边连到同一组账号。
@@ -600,6 +614,100 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, providerGr
       const known = unique.get(key);
       unique.set(key, known ? { ...known, off: !!known.off && !!edge.off } : edge);
     }
+    // 每一层都写订阅余额、都有悬停卡片(2026-11-29 用户裁决，规则见 lib/quotaHeadline.ts)。从右往左算：账号是它自己的数；
+    // 下面还有格子的(有几个账号的来源、电脑、路由)是下面各格的平均，关掉或暂停的那几条线不算；下面没有可读的数时，
+    // 用它自己读到的那一份(不在本机的来源、没有账号池的连接：选路时读到的余额)。空位只是让线直穿，算的时候看穿过去。
+    const all = new Map<string, MapNode>();
+    for (const node of [...routes, ...providerNodes, ...sources.values(), ...members.values(), ...computers.values(), ...accounts.values()]) all.set(node.id, node);
+    const below = new Map<string, MapEdge[]>();
+    for (const edge of unique.values()) below.set(edge.from, [...(below.get(edge.from) ?? []), edge]);
+    /** 这一格下面真正的格子(看穿空位)，连同那条线是不是关着。 */
+    const membersOf = (id: string, off = false): { node: MapNode; off: boolean }[] => (below.get(id) ?? []).flatMap((edge) => {
+      const node = all.get(edge.to);
+      if (!node) return [];
+      const closed = off || !!edge.off;
+      return node.kind === 'via' ? membersOf(node.id, closed) : [{ node, off: closed }];
+    });
+    const settled = new Map<string, number | null>();
+    const leftAt = (id: string): number | null => {
+      if (settled.has(id)) return settled.get(id) ?? null;
+      const node = all.get(id);
+      const parts = membersOf(id).filter((item) => !item.off).map((item) => leftAt(item.node.id));
+      const value = averageRemainingPercent(parts) ?? node?.left ?? null;
+      settled.set(id, value);
+      return value;
+    };
+    // 只有一个账号的本机连接不画账号格：它那一格就写这个账号的数，卡片也是这个账号的。按量计费的本机连接先标出来。
+    for (const node of [...sources.values(), ...members.values()]) {
+      const candidate = node.candidate;
+      if (node.kind === 'source' && candidate && !candidate.agentDeviceId && candidate.agentKind !== 'acp') node.payg = payAsYouGo(candidate.providerId);
+      if (node.kind !== 'source' || !candidate || candidate.agentDeviceId || (below.get(node.id)?.length ?? 0) > 0) continue;
+      const pool = pools.get(candidate.providerId);
+      const only = candidate.accountId ? pool?.accounts.find((account) => account.id === candidate.accountId)
+        : pool?.accounts.length === 1 ? pool.accounts[0] : undefined;
+      if (!only) continue;
+      const providerLabel = providerName(candidate.providerId) ?? node.name;
+      node.left = accountLeftPercent(only, t, now);
+      node.usageCard = accountUsageCard(only, { providerName: providerLabel, label: only.identity || providerLabel, t, nowMs: now, locale });
+    }
+    // 指定了模型的插件引擎来源(如 Gemini 4 Neon · Antigravity)：引擎的额度按模型分组，这一格按它那个模型所在的一组算，
+    // 逐个账号列在卡片里——账号格自己写的是它几组里最紧的，直接取平均会被别的模型那一组拖低。
+    for (const node of sources.values()) {
+      const candidate = node.candidate;
+      if (!candidate || candidate.agentKind !== 'acp' || candidate.agentDeviceId) continue;
+      const model = { id: candidate.model, displayName: namesOf(candidate).modelName };
+      const rows = (pools.get(candidate.providerId)?.accounts ?? [])
+        .map((account, index) => ({
+          account, name: account.identity || t('providerGroup.member.accountFallback', { index: index + 1 }),
+          left: accountLeftPercent(account, t, now, model),
+        }))
+        .filter((row) => !row.account.paused && row.left != null && (!candidate.accountId || row.account.id === candidate.accountId));
+      if (rows.length === 0) continue;
+      const value = averageRemainingPercent(rows.map((row) => row.left));
+      settled.set(node.id, value);
+      node.usageCard = {
+        title: node.name,
+        ...(rows.length >= 2 && value != null ? { identity: t('modelGroups.overview.balance.average', { percent: value }) } : {}),
+        windows: rows.map((row) => ({ key: row.account.id, title: row.name, showRemaining: true, window: { utilization: 100 - row.left! } })),
+      };
+    }
+    for (const node of all.values()) {
+      if (node.kind === 'via') continue;
+      const own = node.left ?? null;
+      node.left = leftAt(node.id);
+      if (node.usageCard) continue;
+      const title = node.detail && node.kind !== 'route' ? `${node.name} · ${node.detail}` : node.name;
+      const parts = membersOf(node.id);
+      const label = (item: MapNode) => (item.detail && item.kind !== 'route' ? `${item.name} · ${item.detail}` : item.name);
+      if (parts.length === 0) {
+        // 下面没有格子：有读数就写这一个数，没有就说明为什么没有。
+        node.usageCard = {
+          title,
+          windows: own != null
+            ? [{ key: 'left', title: t('modelGroups.overview.balance.left'), showRemaining: true, window: { utilization: 100 - own } }]
+            : [],
+          ...(own == null ? { emptyText: t(node.payg ? 'modelGroups.overview.balance.paygNote' : 'modelGroups.overview.balance.unreadable') } : {}),
+        };
+        continue;
+      }
+      const note = (item: { node: MapNode; off: boolean }) => t('modelGroups.overview.balance.memberNote', {
+        name: label(item.node),
+        note: t(item.off ? 'modelGroups.overview.balance.off'
+          : item.node.payg ? 'modelGroups.overview.balance.paygNote' : 'modelGroups.overview.balance.unreadable'),
+      });
+      // 成员的数按算好的那一份(leftAt)，不看它格子上此刻的值：这一轮里排在后面的格子还没写回去。
+      const readable = parts.filter((item) => !item.off && leftAt(item.node.id) != null);
+      node.usageCard = {
+        title,
+        // 一格下面只有一个成员时，平均就是它自己，不再写一遍。
+        ...(readable.length >= 2 && node.left != null ? { identity: t('modelGroups.overview.balance.average', { percent: node.left }) } : {}),
+        windows: readable.map((item) => ({
+          key: item.node.id, title: label(item.node), showRemaining: true, window: { utilization: 100 - leftAt(item.node.id)! },
+        })),
+        details: parts.filter((item) => item.off || leftAt(item.node.id) == null).map(note),
+        ...(readable.length === 0 ? { emptyText: t('modelGroups.overview.balance.unreadable') } : {}),
+      };
+    }
     return {
       // 两种都有时各自写明是哪一种；只有一种时左边仍写「路由」。
       groups: [
@@ -615,7 +723,7 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, providerGr
       memberCells,
       nowMs: now,
     };
-  }, [userRoutes, providerRoutes, standalone, pools, providerGroups, providerName, providerIcon, decisions, liveQuota, liveNames, namesOf, onOpenRoute, onOpenSourceRoute, providerOpener, t, locale]);
+  }, [userRoutes, providerRoutes, standalone, pools, providerGroups, providerName, providerIcon, payAsYouGo, decisions, liveQuota, liveNames, namesOf, onOpenRoute, onOpenSourceRoute, providerOpener, t, locale]);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const nodeRefs = useRef(new Map<string, HTMLElement>());
@@ -713,6 +821,7 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, providerGr
             onHover={setHovered}
             register={register}
             providers={namesOf}
+            paygLabel={t('modelGroups.overview.balance.payg')}
           />
         )))}
         {/* 只有来源那一列写「还没有」：其余几列为空是这一段没有那一层。 */}
@@ -896,6 +1005,7 @@ export function ModelGroupsOverview({ config, onOpenRoute, onOpenSourceRoute }: 
   const localPooled = useMemo(() => localUsable.filter((provider) => !!provider.subscriptionAccountPool
     || (provider.subscriptionAccountKeys?.length ?? 0) >= 2), [localUsable]);
   const providerName = useCallback((id: string) => providers.find((provider) => provider.id === id)?.name ?? null, [providers]);
+  const payAsYouGo = useCallback((id: string) => isPayAsYouGoProvider(providers.find((provider) => provider.id === id)), [providers]);
   const pooledEngines = useMemo(() => engines.filter((engine) => engine.accounts && !engine.suspended), [engines]);
   const providerIcon = useCallback((id: string): ReactNode => {
     const provider = providers.find((item) => item.id === id);
@@ -945,7 +1055,7 @@ export function ModelGroupsOverview({ config, onOpenRoute, onOpenSourceRoute }: 
     <SettingsSection title={t('modelGroups.overview.mapTitle')} description={t('modelGroups.overview.mapDescription')}>
       <SettingsCard>
         <RelationMap userRoutes={userRoutes} providerRoutes={providerRoutes} standalone={standalone} pools={pools} providerGroups={providerGroups} providerName={providerName}
-          providerIcon={providerIcon}
+          providerIcon={providerIcon} payAsYouGo={payAsYouGo}
           decisions={decisions ?? []} liveQuota={live.quota} liveNames={live.names}
           onOpenRoute={onOpenRoute} onOpenSourceRoute={onOpenSourceRoute} providerOpener={providerOpener} namesOf={namesOf} />
         {decisions && (

@@ -24419,6 +24419,15 @@
       "columnEmpty": "Aucune pour l'instant",
       "openRoute": "Ouvrir la route « {{name}} »",
       "openProvider": "Ouvrir les réglages du fournisseur {{name}}",
+      "balance": {
+        "average": "{{percent}} % restants en moyenne",
+        "left": "Quota restant",
+        "payg": "À l’usage",
+        "paygNote": "Facturation à l’usage, pas de quota d’abonnement",
+        "unreadable": "Quota illisible",
+        "off": "Non utilisé",
+        "memberNote": "{{name}} : {{note}}"
+      },
       "recentTitle": "Choix récents",
       "recentEmpty": "Aucune tâche n'a encore utilisé de route.",
       "keptOriginal": "Rien n'y était disponible : la tâche a gardé le modèle que vous aviez choisi.",

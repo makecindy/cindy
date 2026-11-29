@@ -24178,6 +24178,15 @@
       "columnEmpty": "None yet",
       "openRoute": "Open route “{{name}}”",
       "openProvider": "Open {{name}} in Model providers",
+      "balance": {
+        "average": "{{percent}}% left on average",
+        "left": "Quota left",
+        "payg": "Pay as you go",
+        "paygNote": "Pay as you go, no subscription quota",
+        "unreadable": "Quota cannot be read",
+        "off": "Not in use",
+        "memberNote": "{{name}}: {{note}}"
+      },
       "recentTitle": "Recent choices",
       "recentEmpty": "No task has used a route yet.",
       "keptOriginal": "Nothing in it was available, so the task kept the model you had chosen.",

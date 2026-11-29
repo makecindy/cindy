@@ -24076,6 +24076,15 @@
       "columnEmpty": "아직 없음",
       "openRoute": "라우트 '{{name}}' 열기",
       "openProvider": "{{name}}의 제공자 설정 열기",
+      "balance": {
+        "average": "평균 {{percent}}% 남음",
+        "left": "남은 할당량",
+        "payg": "종량제",
+        "paygNote": "종량제라 구독 잔여량이 없습니다",
+        "unreadable": "잔여량을 읽을 수 없습니다",
+        "off": "사용 안 함",
+        "memberNote": "{{name}}: {{note}}"
+      },
       "recentTitle": "최근 선택",
       "recentEmpty": "아직 라우트를 사용한 작업이 없습니다.",
       "keptOriginal": "라우트 안에 지금 쓸 수 있는 것이 없어 원래 선택한 모델을 그대로 사용했습니다.",

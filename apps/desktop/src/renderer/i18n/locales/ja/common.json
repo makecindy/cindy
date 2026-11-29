@@ -24076,6 +24076,15 @@
       "columnEmpty": "まだありません",
       "openRoute": "ルート「{{name}}」を開く",
       "openProvider": "{{name}} のプロバイダー設定を開く",
+      "balance": {
+        "average": "平均で残り {{percent}}%",
+        "left": "残りのクォータ",
+        "payg": "従量課金",
+        "paygNote": "従量課金のため、サブスクリプションのクォータはありません",
+        "unreadable": "クォータを読み取れません",
+        "off": "使用していません",
+        "memberNote": "{{name}}：{{note}}"
+      },
       "recentTitle": "最近の選択",
       "recentEmpty": "ルートを使ったタスクはまだありません。",
       "keptOriginal": "ルート内に今使えるものがなかったため、タスクは選んでいたモデルのままにしました。",

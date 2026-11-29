@@ -24419,6 +24419,15 @@
       "columnEmpty": "Aún no hay",
       "openRoute": "Abrir la ruta «{{name}}»",
       "openProvider": "Abrir los ajustes del proveedor {{name}}",
+      "balance": {
+        "average": "{{percent}} % restante de media",
+        "left": "Cuota restante",
+        "payg": "Pago por uso",
+        "paygNote": "Pago por uso, sin cuota de suscripción",
+        "unreadable": "No se puede leer la cuota",
+        "off": "Sin usar",
+        "memberNote": "{{name}}: {{note}}"
+      },
       "recentTitle": "Elecciones recientes",
       "recentEmpty": "Ninguna tarea ha usado aún una ruta.",
       "keptOriginal": "No había nada disponible en ella, así que la tarea mantuvo el modelo que habías elegido.",

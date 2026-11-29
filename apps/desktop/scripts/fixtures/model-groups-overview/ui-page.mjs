@@ -130,8 +130,15 @@ export default {
     // An account says who it is and what it has left: the tightest window (92% of the week used leaves 8%).
     assert.match(await textOf('account:openai\u0000b'), /lin@example\.com.*8%/);
     assert.match(await textOf(`account:${engine}\u0000default`), /kai@example\.com.*72%/);
-    // With its accounts drawn, OpenAI's own cell no longer repeats one of their numbers.
-    assert.doesNotMatch(await textOf('source:provider\u0000\u0000openai'), /\d+%/);
+    // Every level states what is left of the subscription (2026-11-29 user decision, one rule for the whole app): an
+    // account its tightest window, a cell with cells behind it the average of those. OpenAI's two accounts have 65% and
+    // 8% left, so its own cell says 37%; this computer under Anthropic averages its two accounts (95% and 70%).
+    assert.match(await textOf('source:provider\u0000\u0000openai'), /37%/);
+    assert.match(await textOf('computer:anthropic\u0000local'), /83%/);
+    // A route averages its sources: OpenAI (37%) and the key that reports 60%.
+    assert.equal(await cell('route:auto:openai').locator('[data-model-group-node-left]').textContent(), '49%');
+    // Colours follow the shared rule (30% or less is a warning, 10% or less critical), not one of the map's own.
+    assert.match(await page.locator('[data-model-group-node^="account:"]', { hasText: 'lin@example.com' }).locator('[data-model-group-node-left]').getAttribute('class'), /quota-bar-crit/);
     // The group's computers: this computer leads to its accounts; the Mac mini's accounts cannot be read, so it ends there.
     assert.match(await textOf('computer:anthropic\u0000device:mini'), /Mac mini/);
     assert.match(await textOf('account:anthropic\u0000third'), /sub3@example\.com.*70%/);
@@ -176,6 +183,28 @@ export default {
     assert.match(await tip.textContent(), /8%/);
     await ui.capture('account-tip');
     // Moving off the account closes the tip immediately.
+    await page.mouse.move(4, 4);
+    await tip.waitFor({ state: 'detached' });
+    // The other levels have a tip too. A cell with cells behind it lists each of them with what it has left, because
+    // an average hides a member that has run out: the OpenAI provider cell names both accounts.
+    await page.locator('[data-model-group-node]').evaluateAll((items, wanted) =>
+      items.find((item) => item.getAttribute('data-model-group-node') === wanted)?.setAttribute('data-tip-target', ''), 'source:provider\u0000\u0000openai');
+    await page.locator('[data-tip-target]').hover();
+    await tip.waitFor();
+    assert.match(await tip.textContent(), /ada@example\.com/);
+    assert.match(await tip.textContent(), /lin@example\.com/);
+    assert.match(await tip.textContent(), /37%/);
+    await ui.capture('provider-tip');
+    await page.mouse.move(4, 4);
+    await tip.waitFor({ state: 'detached' });
+    // A route lists its sources.
+    await cell('route:auto:openai').hover();
+    await tip.waitFor();
+    assert.match(await tip.textContent(), /OpenAI-Codex/);
+    // Each member is listed with the same number its own cell shows (OpenAI: 37%), not an earlier reading.
+    assert.match(await tip.textContent(), /37%/);
+    assert.match(await tip.textContent(), /60%/);
+    await ui.capture('route-tip');
     await page.mouse.move(4, 4);
     await tip.waitFor({ state: 'detached' });
     // A combined route opens its own page.

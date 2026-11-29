@@ -75,7 +75,12 @@ const codexUsage = (fiveHour: number, weekly: number) => ({ codex: { buckets: { 
   secondary: { usedPercent: weekly, windowMinutes: 10_080, resetsAt: nowSeconds + 3 * 86_400 } } }, credits: null } });
 const claudeUsage = (fiveHour: number, weekly: number) => ({ claude: {
   fiveHour: { utilization: fiveHour, resetsAt: nowSeconds + 3_600 }, sevenDay: { utilization: weekly, resetsAt: nowSeconds + 3 * 86_400 } } });
-const pluginUsage = (remainingPercent: number) => ({ plugin: { updatedAt: Date.now(), windows: [{ label: 'Weekly', remainingPercent, resetsAt: Date.now() + 2 * 86_400_000 }] } });
+// As the real engine reports it: every window belongs to a group of models, none covers all of them. An account's own
+// cell states the tightest of them all.
+const pluginUsage = (remainingPercent: number) => ({ plugin: { updatedAt: Date.now(), windows: [
+  { label: 'Gemini Models · weekly', remainingPercent, resetsAt: Date.now() + 2 * 86_400_000, models: ['gemini-4-neon'] },
+  { label: 'Claude and GPT models · weekly', remainingPercent: 100, resetsAt: Date.now() + 2 * 86_400_000, models: ['claude-opus'] },
+] } });
 const ENGINE_ID = 'acp-plugin:demo-engine:agy';
 const account = (id: string, identity: string, usage: unknown, extra: Record<string, unknown> = {}) => ({
   id, identity, paused: false, limit: 4, weight: 1, directory: id, status: 'ready', running: 0, usage, ...extra,

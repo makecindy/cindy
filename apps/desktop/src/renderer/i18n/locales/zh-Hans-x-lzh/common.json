@@ -24076,6 +24076,15 @@
       "columnEmpty": "尚无",
       "openRoute": "启路「{{name}}」",
       "openProvider": "启「{{name}}」之供应商设定",
+      "balance": {
+        "average": "均余 {{percent}}%",
+        "left": "余额",
+        "payg": "按量",
+        "paygNote": "按量计费，无订阅之余",
+        "unreadable": "余额不可读",
+        "off": "未用",
+        "memberNote": "{{name}}：{{note}}"
+      },
       "recentTitle": "近日所择",
       "recentEmpty": "尚无差事用过路。",
       "keptOriginal": "路中今无可用者，仍用原择之模型。",

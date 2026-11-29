@@ -24178,6 +24178,15 @@
       "columnEmpty": "Noch keine",
       "openRoute": "Route „{{name}}“ öffnen",
       "openProvider": "Anbietereinstellungen für {{name}} öffnen",
+      "balance": {
+        "average": "Durchschnittlich {{percent}} % übrig",
+        "left": "Verbleibendes Kontingent",
+        "payg": "Nach Verbrauch",
+        "paygNote": "Abrechnung nach Verbrauch, kein Abo-Kontingent",
+        "unreadable": "Kontingent nicht lesbar",
+        "off": "Nicht in Verwendung",
+        "memberNote": "{{name}}: {{note}}"
+      },
       "recentTitle": "Letzte Auswahl",
       "recentEmpty": "Noch keine Aufgabe hat eine Route verwendet.",
       "keptOriginal": "Darin war kein Modell verfügbar, daher blieb die Aufgabe beim Modell, das du gewählt hattest.",

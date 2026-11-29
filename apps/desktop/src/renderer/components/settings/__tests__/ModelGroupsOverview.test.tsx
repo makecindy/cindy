@@ -86,7 +86,8 @@ describe('ModelGroupsOverview source quota', () => {
 
     render(<ModelGroupsOverview config={config} onOpenRoute={vi.fn()} />);
 
-    await waitFor(() => expect(screen.getAllByText('97%')).toHaveLength(2));
+    // 两个来源各一个数；路由那一格也写(2026-11-29 用户裁决：每一层都写订阅余额)，是两个来源的平均。
+    await waitFor(() => expect(screen.getAllByText('97%')).toHaveLength(3));
     expect(resolve).toHaveBeenCalledWith({ selection: { type: 'route', id: 'r1' }, dryRun: true });
   });
 
@@ -106,10 +107,11 @@ describe('ModelGroupsOverview source quota', () => {
 
     render(<ModelGroupsOverview config={config} onOpenRoute={vi.fn()} />);
 
-    expect(await screen.findByText('60%')).toBeTruthy();
+    // 来源格与路由格各写一次(路由是它读得到的来源的平均，这里只有一个来源有数)。
+    expect(await screen.findAllByText('60%')).toHaveLength(2);
     expect(resolve).toHaveBeenCalledWith({ selection: { type: 'route', id: 'r1' }, dryRun: true, cachedQuota: true });
     finishUsual(trace(10));
-    expect(await screen.findByText('90%')).toBeTruthy();
+    expect(await screen.findAllByText('90%')).toHaveLength(2);
     expect(screen.queryByText('60%')).toBeNull();
   });
 });

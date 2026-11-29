@@ -24419,6 +24419,15 @@
       "columnEmpty": "Ainda nenhuma",
       "openRoute": "Abrir a rota «{{name}}»",
       "openProvider": "Abrir as definições do fornecedor {{name}}",
+      "balance": {
+        "average": "{{percent}}% restante em média",
+        "left": "Quota restante",
+        "payg": "Por utilização",
+        "paygNote": "Pagamento por utilização, sem quota de subscrição",
+        "unreadable": "Não é possível ler a quota",
+        "off": "Fora de uso",
+        "memberNote": "{{name}}: {{note}}"
+      },
       "recentTitle": "Escolhas recentes",
       "recentEmpty": "Ainda nenhuma tarefa usou uma rota.",
       "keptOriginal": "Nada nela estava disponível, por isso a tarefa manteve o modelo que tinha escolhido.",

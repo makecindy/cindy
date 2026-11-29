@@ -24075,6 +24075,15 @@
       "columnEmpty": "还没有",
       "openRoute": "打开路由「{{name}}」",
       "openProvider": "打开「{{name}}」的供应商设置",
+      "balance": {
+        "average": "平均剩余 {{percent}}%",
+        "left": "剩余配额",
+        "payg": "按量",
+        "paygNote": "按量计费，没有订阅余额",
+        "unreadable": "读不到余额",
+        "off": "没在用",
+        "memberNote": "{{name}}：{{note}}"
+      },
       "recentTitle": "最近的选择",
       "recentEmpty": "还没有任务用过路由。",
       "keptOriginal": "里面没有现在能用的模型，沿用了原来选的模型。",
