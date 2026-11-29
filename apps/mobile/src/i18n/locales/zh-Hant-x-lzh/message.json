@@ -44,7 +44,10 @@
     "steer": "當前工具畢後糾之",
     "stop": "止此差事",
     "upgrade": "彼方裝置之應用版本過舊，暫不支援於遠端差事用此命令，請先升級遠端裝置之 {{appName}}",
-    "controlFailed": "指令未達。請確 Subagent 尚可用，再試之。"
+    "controlFailed": "指令未達。請確 Subagent 尚可用，再試之。",
+    "childEndedControlHint": "此 Subagent 已畢。請擇「綜覽」或仍方行之 Subagent，再遣指令。",
+    "remoteStopUnsupported": "遠方之機所裝 {{appName}} 版本過舊，暫不能於此止後臺差事，請升級後再試",
+    "remoteStopUnreachable": "遠方之機暫無回應，後臺差事未止，請稍後再試"
   },
   "renderer": {
     "sourceLocalApp": "此機應用程式「{{name}}」所遣",

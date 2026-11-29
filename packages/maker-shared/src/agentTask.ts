@@ -26,6 +26,18 @@ export function isRemoteSubagentControlUpdateRequired(error: unknown): boolean {
   return /^(?:Error invoking remote method '[^']+': Error: )?\[(?:DEVICE_LINK_)?CHANNEL_NOT_ALLOWED\](?:\s|$)/.test(message);
 }
 
+/** Desktop and mobile use the same remote stop failure classification. */
+export function remoteSubagentStopFailureKind(error: unknown): 'unsupported' | 'unreachable' | null {
+  if (isRemoteSubagentControlUpdateRequired(error)) return 'unsupported';
+  const record = error && typeof error === 'object' ? error as { code?: unknown; message?: unknown } : null;
+  const message = error instanceof Error ? error.message : String(error);
+  if (record?.code === 'DEVICE_LINK_BUSY' || /\[DEVICE_LINK_BUSY\]/.test(message)) return 'unreachable';
+  if (record?.code === 'REMOTE_DISABLED' || record?.code === 'UNSUPPORTED_CAPABILITY'
+    || message.includes('REMOTE_DISABLED') || message.includes('CHANNEL_NOT_ALLOWED')) return null;
+  return ['DbClient not ready', 'NOT_CONNECTED', 'DEVICE_OFFLINE', 'DEVICE_LINK_TIMEOUT']
+    .some(marker => record?.code === marker || message.includes(marker)) ? 'unreachable' : null;
+}
+
 export function normalizeAgentTaskTerminalStatus(
   value: unknown,
 ): AgentTaskTerminalStatus | undefined {

@@ -44,7 +44,10 @@
     "steer": "Orientar después de las herramientas actuales",
     "stop": "Detener esta tarea",
     "upgrade": "La versión de la aplicación del dispositivo remoto es demasiado antigua para admitir este comando en sesiones remotas. Actualiza {{appName}} en ese dispositivo.",
-    "controlFailed": "No se pudo entregar la instrucción. Verifica que el Subagent siga disponible e inténtalo de nuevo."
+    "controlFailed": "No se pudo entregar la instrucción. Verifica que el Subagent siga disponible e inténtalo de nuevo.",
+    "childEndedControlHint": "Este Subagent secundario ha terminado. Elige Descripción general o un Subagent secundario en ejecución para enviar otra instrucción.",
+    "remoteStopUnsupported": "La versión de {{appName}} en el equipo remoto es demasiado antigua para detener tareas en segundo plano desde aquí. Actualízala y vuelve a intentarlo",
+    "remoteStopUnreachable": "El equipo remoto no responde en este momento, por lo que no se detuvo la tarea en segundo plano. Inténtalo más tarde"
   },
   "renderer": {
     "sourceLocalApp": "Enviado por la aplicación local “{{name}}”",

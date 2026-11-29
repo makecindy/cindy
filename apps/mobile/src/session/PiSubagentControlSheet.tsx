@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, Pressable, StyleSheet, View } from 'react-native';
+import { AppState, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import type { SubagentChildRun, SubagentRunDetail } from '@cindy/maker-shared/subagent-workspace';
-import { isRemoteSubagentControlUpdateRequired } from '@cindy/maker-shared/agent-task';
+import { isRemoteSubagentControlUpdateRequired, remoteSubagentStopFailureKind } from '@cindy/maker-shared/agent-task';
 import { Text, TextInput } from '@/components/AppText';
 import { ErrorNotice } from '@/components/ErrorNotice';
-import { MainWindowActionButton } from '@/components/MobilePrimitives';
+import { MainWindowActionButton, MainWindowOptionButton } from '@/components/MobilePrimitives';
 import { useAuth } from '@/auth/AuthContext';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import {
@@ -40,7 +40,7 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
   const [run, setRun] = useState<SubagentRunDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<'upgrade' | 'failed' | null>(null);
-  const [error, setError] = useState<'upgrade' | 'failed' | null>(null);
+  const [error, setError] = useState<'upgrade' | 'failed' | 'stopUnsupported' | 'stopUnreachable' | null>(null);
   const [busy, setBusy] = useState(false);
   const [foreground, setForeground] = useState(AppState.currentState === 'active');
   const [selectedChildId, setSelectedChildId] = useState<string | null>(null);
@@ -89,11 +89,18 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
   }, [invoke, target]);
 
   useEffect(() => {
+    setRun(null);
+    setLoading(true);
+    setLoadError(null);
+    setError(null);
+    setSelectedChildId(null);
+  }, [target.deviceId, target.sessionId, target.runIdOrAlias, accountGeneration]);
+
+  useEffect(() => {
     scope.current++;
     alive.current = visible && foreground;
     if (!visible || !foreground) return () => { alive.current = false; scope.current++; };
     setLoading(true);
-    setRun(null);
     // Chained reads keep one request in flight and stop when the sheet closes.
     let timer: ReturnType<typeof setTimeout> | undefined;
     let cancelled = false;
@@ -142,7 +149,12 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
       // No optimistic stopped status: the data-owning device supplies the next state.
       await read(true);
     } catch (cause) {
-      if (isCurrent()) setError(isRemoteSubagentControlUpdateRequired(cause) ? 'upgrade' : 'failed');
+      if (isCurrent()) {
+        const stopFailure = action === 'stop' ? remoteSubagentStopFailureKind(cause) : null;
+        setError(stopFailure === 'unsupported' ? 'stopUnsupported'
+          : stopFailure === 'unreachable' ? 'stopUnreachable'
+            : isRemoteSubagentControlUpdateRequired(cause) ? 'upgrade' : 'failed');
+      }
     } finally {
       busyRef.current = false;
       setBusy(false);
@@ -151,7 +163,7 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
 
   const childOptions = run?.children ?? [];
   return <CompanionSheet visible={visible} onClose={onClose} onClosed={onClosed}
-    preventDismiss={busy} initialSnap="full" title={run?.title?.trim() || t('message.piSubagentControl.title')}
+    initialSnap="full" title={run?.title?.trim() || t('message.piSubagentControl.title')}
     testID="piSubagent.sheet">
     <View style={styles.body}>
       {loading && !run ? <Text style={styles.note}>{t('message.piSubagentControl.loading')}</Text> : null}
@@ -162,11 +174,11 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
       {run ? <>
         <Text style={styles.note}>{t(`message.renderer.status${run.status[0].toUpperCase()}${run.status.slice(1)}`)}</Text>
         {childOptions.length > 1 ? <View style={styles.children}>
-          <ChildChoice label={t('message.piSubagentControl.overview')} selected={!child} onPress={() => setSelectedChildId(null)} />
-          {childOptions.map((option, index) => <ChildChoice key={option.id}
+          <MainWindowOptionButton label={t('message.piSubagentControl.overview')} selected={!child} onPress={() => setSelectedChildId(null)} testID="piSubagent.child" />
+          {childOptions.map((option, index) => <MainWindowOptionButton key={option.id}
             label={option.title || option.role || `${index + 1}`}
             selected={child?.id === option.id}
-            onPress={() => setSelectedChildId(option.id)} />)}
+            onPress={() => setSelectedChildId(option.id)} testID="piSubagent.child" />)}
         </View> : null}
         {child ? <Text style={styles.note}>{t(`message.piSubagentControl.status.${child.status}`)}</Text> : null}
         {child?.output || run.returnedResult ? <Text selectable style={styles.result}>{child?.output ?? run.returnedResult}</Text> : null}
@@ -188,21 +200,16 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
         </> : null}
         {actions?.stop ? <MainWindowActionButton action={{ label: t('message.piSubagentControl.stop'), tone: 'danger', disabled: busy,
           busy, onPress: () => void send('stop'), testID: 'piSubagent.stop' }} /> : null}
-        {error ? <ErrorNotice message={t(error === 'upgrade'
-          ? 'message.piSubagentControl.upgrade' : 'message.piSubagentControl.controlFailed')} /> : null}
+        {run.status === 'running' && child && child.status !== 'running' && child.status !== 'queued'
+          ? <Text style={styles.note}>{t('message.piSubagentControl.childEndedControlHint')}</Text> : null}
+        {error ? <ErrorNotice message={t(error === 'upgrade' ? 'message.piSubagentControl.upgrade'
+          : error === 'stopUnsupported' ? 'message.piSubagentControl.remoteStopUnsupported'
+            : error === 'stopUnreachable' ? 'message.piSubagentControl.remoteStopUnreachable'
+              : 'message.piSubagentControl.controlFailed')} /> : null}
         {loadError ? <Text style={styles.note}>{t('message.piSubagentControl.refreshFailed')}</Text> : null}
       </> : null}
     </View>
   </CompanionSheet>;
-}
-
-function ChildChoice({ label, selected, onPress }: { label: string; selected: boolean; onPress(): void }) {
-  const styles = useThemedStyles(makeStyles);
-  return <Pressable accessibilityRole="button" accessibilityLabel={label}
-    accessibilityState={{ selected }} onPress={onPress} testID="piSubagent.child"
-    style={[styles.childChoice, selected && styles.childChoiceSelected]}>
-    <Text numberOfLines={1} style={styles.childChoiceText}>{label}</Text>
-  </Pressable>;
 }
 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
@@ -210,10 +217,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   note: { fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular, color: colors.textSecondary },
   result: { fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.regular, color: colors.textPrimary },
   children: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
-  childChoice: { minHeight: 44, maxWidth: '100%', justifyContent: 'center', paddingHorizontal: spacing.md,
-    borderRadius: radius.pill, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surfaceElevated },
-  childChoiceSelected: { backgroundColor: colors.surfaceChip },
-  childChoiceText: { fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.medium, color: colors.textPrimary },
   input: { minHeight: 88, maxHeight: 180, padding: spacing.md, textAlignVertical: 'top',
     borderRadius: radius.container, borderWidth: 1, borderColor: colors.border,
     backgroundColor: colors.surfaceElevated, color: colors.textPrimary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall },

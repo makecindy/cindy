@@ -15,6 +15,7 @@ import {
   PI_SUBAGENT_TOOL_NAME,
   normalizeAgentTaskUpdate,
   normalizeWorkflowProgressEntries,
+  remoteSubagentStopFailureKind,
   subagentSpawnResultIndicatesRunning,
   type AgentTaskUpdate,
   type WorkflowProgressEntry,
@@ -36,6 +37,13 @@ describe('remote Pi Subagent control compatibility', () => {
       { code: 'IPC_ERROR', message: '[UNSUPPORTED_CAPABILITY] PI Subagent control requires an active run' },
       new Error('failed: CHANNEL_NOT_ALLOWED'),
     ]) expect(isRemoteSubagentControlUpdateRequired(error)).toBe(false);
+  });
+
+  it('classifies a failed stop for both desktop and mobile without treating capability refusal as an update', () => {
+    expect(remoteSubagentStopFailureKind({ code: 'CHANNEL_NOT_ALLOWED' })).toBe('unsupported');
+    expect(remoteSubagentStopFailureKind({ code: 'DEVICE_OFFLINE', message: 'offline' })).toBe('unreachable');
+    expect(remoteSubagentStopFailureKind(new Error('[DEVICE_LINK_BUSY] queue full'))).toBe('unreachable');
+    expect(remoteSubagentStopFailureKind({ code: 'UNSUPPORTED_CAPABILITY' })).toBeNull();
   });
 });
 

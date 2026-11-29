@@ -44,7 +44,10 @@
     "steer": "Steer after current tools",
     "stop": "Stop this task",
     "upgrade": "The remote device's app version is too old to support this command in remote sessions. Update {{appName}} on that device.",
-    "controlFailed": "The instruction could not be delivered. Check that the Subagent is still available and try again."
+    "controlFailed": "The instruction could not be delivered. Check that the Subagent is still available and try again.",
+    "childEndedControlHint": "This child has ended. Choose Overview or a running child to send another instruction.",
+    "remoteStopUnsupported": "The {{appName}} version on the remote computer is too old to stop background tasks from here. Update it and try again",
+    "remoteStopUnreachable": "The remote computer isn't responding right now, so the background task wasn't stopped. Try again later"
   },
   "renderer": {
     "sourceLocalApp": "Sent by local app “{{name}}”",

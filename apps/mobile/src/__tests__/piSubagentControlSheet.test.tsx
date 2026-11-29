@@ -51,13 +51,17 @@ vi.mock('@/components/ErrorNotice', async () => {
 });
 vi.mock('@/components/MobilePrimitives', async () => {
   const React = await import('react');
-  return { MainWindowActionButton: ({ action }: { action: { label: string; disabled?: boolean; onPress?(): void; testID?: string } }) =>
-    React.createElement('button', { 'data-testid': action.testID, disabled: action.disabled, onClick: action.onPress }, action.label) };
+  return {
+    MainWindowActionButton: ({ action }: { action: { label: string; disabled?: boolean; onPress?(): void; testID?: string } }) =>
+      React.createElement('button', { 'data-testid': action.testID, disabled: action.disabled, onClick: action.onPress }, action.label),
+    MainWindowOptionButton: ({ label, selected, onPress, testID }: { label: string; selected: boolean; onPress(): void; testID: string }) =>
+      React.createElement('button', { 'data-testid': testID, 'aria-selected': selected, onClick: onPress }, label),
+  };
 });
 vi.mock('../session/CompanionSheet', async () => {
   const React = await import('react');
-  return { CompanionSheet: ({ visible, children }: { visible: boolean; children: React.ReactNode }) =>
-    visible ? React.createElement('div', null, children) : null };
+  return { CompanionSheet: ({ visible, children, preventDismiss }: { visible: boolean; children: React.ReactNode; preventDismiss?: boolean }) =>
+    visible ? React.createElement('div', { 'data-prevent-dismiss': Boolean(preventDismiss) }, children) : null };
 });
 vi.mock('@/theme', () => {
   const colors = { textSecondary: '#444', textPrimary: '#111', border: '#aaa', surfaceElevated: '#fff', surfaceChip: '#eee' };
@@ -131,9 +135,38 @@ it('reports only an absent channel as an update, keeping the stop entry availabl
   state.invoke.mockImplementation(async (_device, channel) => channel === 'local-db:subagent-runs:detail'
     ? { supported: true, run } : Promise.reject(Object.assign(new Error('old device'), { code: 'CHANNEL_NOT_ALLOWED' })));
   await act(async () => button('piSubagent.stop').click());
-  expect(host.textContent).toContain('message.piSubagentControl.upgrade');
+  expect(host.textContent).toContain('message.piSubagentControl.remoteStopUnsupported');
   expect(button('piSubagent.stop').disabled).toBe(false);
   expect(host.textContent).toContain('message.renderer.statusRunning');
+});
+
+it('reports a temporary stop connection failure separately and leaves the run running', async () => {
+  await mount();
+  state.invoke.mockImplementation(async (_device, channel) => channel === 'local-db:subagent-runs:detail'
+    ? { supported: true, run } : Promise.reject(Object.assign(new Error('offline'), { code: 'DEVICE_OFFLINE' })));
+  await act(async () => button('piSubagent.stop').click());
+  expect(host.textContent).toContain('message.piSubagentControl.remoteStopUnreachable');
+  expect(host.textContent).toContain('message.renderer.statusRunning');
+  expect(button('piSubagent.stop').disabled).toBe(false);
+});
+
+it('explains why an ended child of a running parent has no control entry', async () => {
+  state.invoke.mockImplementation(async () => ({ supported: true, run: {
+    ...run, children: [{ ...run.children![0], status: 'completed' }],
+  } }));
+  await mount();
+  expect(host.textContent).toContain('message.piSubagentControl.childEndedControlHint');
+  expect(host.querySelector('[data-testid="piSubagent.stop"]')).toBeNull();
+});
+
+it('keeps the sheet dismissible while a control request is in flight', async () => {
+  let finishStop: ((value: unknown) => void) | undefined;
+  await mount();
+  state.invoke.mockImplementation(async (_device, channel) => channel === 'local-db:subagent-runs:detail'
+    ? { supported: true, run } : new Promise(resolve => { finishStop = resolve; }));
+  act(() => button('piSubagent.stop').click());
+  expect(host.firstElementChild?.getAttribute('data-prevent-dismiss')).toBe('false');
+  await act(async () => finishStop?.({ ok: true, controlled: 1 }));
 });
 
 it('does not clear a direction while the Host has not accepted it', async () => {
@@ -172,6 +205,7 @@ it('stops detail reads in the background and refreshes on return', async () => {
   expect(detailReads()).toBe(2);
   await changeAppState('active');
   expect(detailReads()).toBe(3);
+  expect(host.textContent).toContain('message.renderer.statusRunning');
 });
 
 it('waits for an in-flight poll before refreshing after a control write', async () => {
