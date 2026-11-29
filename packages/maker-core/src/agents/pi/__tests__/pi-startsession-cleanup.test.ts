@@ -2905,8 +2905,10 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
       .spyOn(piSubagentRuns, 'resumePiSubagentRun')
       .mockImplementation(async () => resumeResult);
 
-    const resume = handle.resumeBackgroundTask?.('terminal-task', 'continue');
+    const assertWriteAuthority = vi.fn();
+    const resume = handle.resumeBackgroundTask?.('terminal-task', 'continue', undefined, assertWriteAuthority);
     await vi.waitFor(() => expect(resumeSpy).toHaveBeenCalledOnce());
+    expect(resumeSpy.mock.calls[0]![3].assertWriteAuthority).toBe(assertWriteAuthority);
     let closeSettled = false;
     const close = handle.close().then(() => { closeSettled = true; });
     await Promise.resolve();
