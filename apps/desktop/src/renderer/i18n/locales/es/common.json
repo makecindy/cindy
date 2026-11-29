@@ -10300,6 +10300,7 @@
         "storage": "Revisa el espacio en disco y los permisos",
         "identity": "Es necesario revisar la identidad del directorio",
         "conflict": "Conflictos de fusión sin resolver",
+        "submodule": "Contiene submódulos de Git inicializados",
         "failed": "No se pudo completar la limpieza",
         "pending": "En cola"
       },
@@ -18673,6 +18674,7 @@
           "automationMultiDesc": "Afectadas: {{names}}.",
           "worktreeRecycleSingleTitle": "Limpieza del worktree «{{name}}» en pausa",
           "worktreeRecycleConflictDesc": "Los conflictos de fusión de Git sin resolver detuvieron la limpieza automática. Resuélvelos o conserva el directorio.",
+          "worktreeRecycleSubmoduleDesc": "Los submódulos de Git inicializados detuvieron la limpieza automática. Elimínalos o conserva el directorio.",
           "worktreeRecycleIdentityDesc": "Es necesario revisar la identidad del directorio antes de continuar con la limpieza automática.",
           "worktreeRecycleStorageDesc": "El espacio en disco o los permisos bloquearon la limpieza automática.",
           "worktreeRecycleIntegrityDesc": "La verificación de la copia de seguridad falló; el directorio se conservó intacto.",

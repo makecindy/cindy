@@ -10300,6 +10300,7 @@
         "storage": "Vérifiez l'espace disque et les autorisations",
         "identity": "Identité du répertoire à vérifier",
         "conflict": "Conflits de fusion non résolus",
+        "submodule": "Contient des sous-modules Git initialisés",
         "failed": "Le nettoyage n'a pas pu aboutir",
         "pending": "En file d'attente"
       },
@@ -18673,6 +18674,7 @@
           "automationMultiDesc": "Concernées : {{names}}.",
           "worktreeRecycleSingleTitle": "Nettoyage du worktree « {{name}} » en pause",
           "worktreeRecycleConflictDesc": "Des conflits de fusion Git non résolus ont arrêté le nettoyage automatique. Résolvez-les ou conservez le répertoire.",
+          "worktreeRecycleSubmoduleDesc": "Des sous-modules Git initialisés ont arrêté le nettoyage automatique. Supprimez-les ou conservez le répertoire.",
           "worktreeRecycleIdentityDesc": "L’identité du répertoire doit être vérifiée avant de poursuivre le nettoyage automatique.",
           "worktreeRecycleStorageDesc": "L’espace disque ou les autorisations ont bloqué le nettoyage automatique.",
           "worktreeRecycleIntegrityDesc": "La vérification de la sauvegarde a échoué ; le répertoire a été conservé intact.",

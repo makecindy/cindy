@@ -841,7 +841,7 @@ process.stdin.on('end', () => process.exit(0));
     const real = mocked.getMockImplementation()!;
     // Staging folds into the same full tree, so only a second staged check can see it.
     mocked.mockImplementation(async (args, cwd, options) => {
-      if (args[0] === 'add' && args[1] === '--all') await git(meta.path, 'add', 'draft.txt');
+      if (args[0] === 'add' && args.includes('--all')) await git(meta.path, 'add', 'draft.txt');
       return real(args, cwd, options);
     });
     try {
@@ -964,7 +964,140 @@ process.stdin.on('end', () => process.exit(0));
     expect(state.registry.has(meta.sessionId)).toBe(true);
     expect(await git(child, 'rev-parse', 'HEAD')).toBe(childHead);
     expect(await fs.readFile(path.join(child, 'child.txt'), 'utf8')).toBe('child-only work\n');
-    expect((await readRecycleRecord(meta.path))?.archive).toBeUndefined();
+    const paused = (await readRecycleRecord(meta.path))!;
+    expect(paused.archive).toBeUndefined();
+    expect(paused.reason).toBe('submodule-unsupported');
+    expect(paused.retryPolicy?.state).toBe('paused');
+    expect(paused.attempts).toBe(1);
+  }, 30_000);
+
+  // Real Git regression: a repo declaring a submodule leaves an empty uninitialized placeholder
+  // directory in newly created worktrees (no gitdir/modules, no child commits/files). Recycling
+  // must snapshot, remove, and losslessly restore both tracked edits and the 160000 gitlink.
+  it('recycles and restores a worktree with an uninitialized submodule placeholder', async () => {
+    const childOrigin = path.join(state.root, 'uninit-child-origin');
+    await fs.mkdir(childOrigin);
+    await git(childOrigin, 'init', '-b', 'main');
+    await git(childOrigin, 'config', 'user.name', 'Recovery Test');
+    await git(childOrigin, 'config', 'user.email', 'recovery-test@localhost');
+    await fs.writeFile(path.join(childOrigin, 'child.txt'), 'child base\n');
+    await git(childOrigin, 'add', '.');
+    await git(childOrigin, 'commit', '-m', 'child base');
+
+    const parentRepo = path.join(state.root, 'uninit-submodule-repo');
+    await fs.mkdir(parentRepo);
+    await git(parentRepo, 'init', '-b', 'main');
+    await git(parentRepo, 'config', 'user.name', 'Recovery Test');
+    await git(parentRepo, 'config', 'user.email', 'recovery-test@localhost');
+    await git(parentRepo, 'config', 'core.autocrlf', 'false');
+    await fs.writeFile(path.join(parentRepo, 'app.txt'), 'v1\n');
+    await git(parentRepo, 'add', '.');
+    await git(parentRepo, 'commit', '-m', 'base');
+    await git(parentRepo, '-c', 'protocol.file.allow=always', 'submodule', 'add', childOrigin, 'vendor/sub');
+    await git(parentRepo, 'commit', '-m', 'declare submodule');
+
+    const wtPath = path.join(parentRepo, '.cindy-worktrees', 'uninit-sub');
+    await fs.mkdir(path.dirname(wtPath), { recursive: true });
+    await git(parentRepo, 'worktree', 'add', '-b', 'cindy/uninit-sub', wtPath, 'main');
+    await fs.writeFile(path.join(wtPath, 'app.txt'), 'v2\n');
+    await fs.writeFile(path.join(wtPath, 'notes.txt'), 'untracked\n');
+    expect(await fs.readdir(path.join(wtPath, 'vendor', 'sub'))).toEqual([]);
+
+    const meta: WorktreeMeta = {
+      sessionId: 'uninit-sub-session',
+      name: 'uninit-sub',
+      path: wtPath,
+      baseRepo: parentRepo,
+      branch: 'cindy/uninit-sub',
+      sourceBranch: 'main',
+      createdAt: '2026-11-30T00:00:00Z',
+      generation: randomUUID(),
+    };
+    state.registry.set(meta.sessionId, meta);
+    const expectedGitlink = await git(wtPath, 'ls-files', '--stage', 'vendor/sub');
+    expect(expectedGitlink.startsWith('160000 ')).toBe(true);
+
+    expect(await recycleManagedWorktree(meta, { canRemove: async () => true })).toBe(true);
+    await expect(fs.stat(wtPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect((await readRecycleRecord(wtPath))?.phase).toBe('removed');
+
+    expect(await restoreRecordedWorktree(meta.sessionId, wtPath)).toBe(true);
+    expect(await fs.readFile(path.join(wtPath, 'app.txt'), 'utf8')).toBe('v2\n');
+    expect(await fs.readFile(path.join(wtPath, 'notes.txt'), 'utf8')).toBe('untracked\n');
+    expect(await git(wtPath, 'ls-files', '--stage', 'vendor/sub')).toBe(expectedGitlink);
+    expect(await fs.readdir(path.join(wtPath, 'vendor', 'sub'))).toEqual([]);
+  }, 30_000);
+
+  // Real Git regression: sparse-checkout repositories fail `git add --all` without `--sparse`
+  // when an untracked file exists outside the sparse definition. Recycling must snapshot that
+  // file via `--sparse`, remove cleanly, and restore it without dropping sparse tracked entries.
+  it('recycles and restores a sparse-checkout worktree with untracked files outside the sparse rules', async () => {
+    const sparseRepo = path.join(state.root, 'sparse-repo');
+    await fs.mkdir(path.join(sparseRepo, 'included'), { recursive: true });
+    await fs.mkdir(path.join(sparseRepo, 'excluded'), { recursive: true });
+    await git(sparseRepo, 'init', '-b', 'main');
+    await git(sparseRepo, 'config', 'user.name', 'Recovery Test');
+    await git(sparseRepo, 'config', 'user.email', 'recovery-test@localhost');
+    await git(sparseRepo, 'config', 'core.autocrlf', 'false');
+    await fs.writeFile(path.join(sparseRepo, 'root.txt'), 'root\n');
+    await fs.writeFile(path.join(sparseRepo, 'included', 'a.txt'), 'included\n');
+    await fs.writeFile(path.join(sparseRepo, 'excluded', 'b.txt'), 'excluded\n');
+    await git(sparseRepo, 'add', '.');
+    await git(sparseRepo, 'commit', '-m', 'base');
+    await git(sparseRepo, 'sparse-checkout', 'set', '--no-cone', '/*', '!/*/', '/included/');
+
+    const wtPath = path.join(sparseRepo, '.cindy-worktrees', 'sparse-wt');
+    await fs.mkdir(path.dirname(wtPath), { recursive: true });
+    await git(sparseRepo, 'worktree', 'add', '-b', 'cindy/sparse-wt', wtPath, 'main');
+    await expect(fs.stat(path.join(wtPath, 'excluded', 'b.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+    await fs.mkdir(path.join(wtPath, 'tmp'), { recursive: true });
+    await fs.writeFile(path.join(wtPath, 'tmp', 'pr-info.json'), '{"number":758}\n');
+
+    const meta: WorktreeMeta = {
+      sessionId: 'sparse-wt-session',
+      name: 'sparse-wt',
+      path: wtPath,
+      baseRepo: sparseRepo,
+      branch: 'cindy/sparse-wt',
+      sourceBranch: 'main',
+      createdAt: '2026-11-30T00:00:00Z',
+      generation: randomUUID(),
+    };
+    state.registry.set(meta.sessionId, meta);
+
+    const recycled = await recycleManagedWorktree(meta, { canRemove: async () => true });
+    expect({ recycled, record: await readRecycleRecord(wtPath) }).toMatchObject({ recycled: true });
+    await expect(fs.stat(wtPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    const removed = (await readRecycleRecord(wtPath))!;
+    expect(removed.phase).toBe('removed');
+    // Excluded tracked files must remain in the snapshot tree, not be recorded as deleted.
+    const treeEntries = (await git(sparseRepo, 'ls-tree', '-r', '--name-only', removed.snapshot!.tree)).split(/\r?\n/);
+    expect(treeEntries).toContain('excluded/b.txt');
+    expect(treeEntries).toContain('tmp/pr-info.json');
+
+    expect(await restoreRecordedWorktree(meta.sessionId, wtPath)).toBe(true);
+    expect(await fs.readFile(path.join(wtPath, 'tmp', 'pr-info.json'), 'utf8')).toBe('{"number":758}\n');
+    expect(await fs.readFile(path.join(wtPath, 'included', 'a.txt'), 'utf8')).toBe('included\n');
+  }, 30_000);
+
+  // Real Git regression: copying `.git/index` to a throwaway path with a fresh mtime disables
+  // Git's racy-git check for same-second, same-size edits made before the index aged.
+  it('captures racily clean same-second same-size edits when snapshotting with a temporary index', async () => {
+    const meta = await createFixture('racy-same-size');
+    await fs.rm(path.join(meta.path, 'draft.txt'));
+    const tracked = path.join(meta.path, 'tracked.txt');
+    const indexPath = await git(meta.path, 'rev-parse', '--path-format=absolute', '--git-path', 'index');
+    const pastSec = Math.floor(Date.now() / 1000) - 5;
+    await fs.utimes(tracked, pastSec, pastSec);
+    await git(meta.path, 'update-index', '--refresh');
+    await fs.utimes(indexPath, pastSec, pastSec);
+    // Replace 'base\n' with same-length 'edit\n' at the exact same mtime as the index.
+    await fs.writeFile(tracked, 'edit\n');
+    await fs.utimes(tracked, pastSec, pastSec);
+
+    expect(await recycleManagedWorktree(meta, { canRemove: async () => true })).toBe(true);
+    expect(await restoreRecordedWorktree(meta.sessionId, meta.path)).toBe(true);
+    expect(await fs.readFile(tracked, 'utf8')).toBe('edit\n');
   }, 30_000);
 
   it('pauses on unresolved UU merge conflicts without flattening, and removes cleanly on explicit discard', async () => {

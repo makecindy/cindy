@@ -10222,6 +10222,7 @@
         "storage": "Check disk space and permissions",
         "identity": "Directory identity needs review",
         "conflict": "Unresolved merge conflicts",
+        "submodule": "Contains initialized Git submodules",
         "failed": "Cleanup could not finish",
         "pending": "Queued"
       },
@@ -18482,6 +18483,7 @@
           "automationMultiDesc": "Affected: {{names}}.",
           "worktreeRecycleSingleTitle": "Worktree “{{name}}” cleanup paused",
           "worktreeRecycleConflictDesc": "Unresolved Git merge conflicts stopped automatic cleanup. Resolve them or keep the directory.",
+          "worktreeRecycleSubmoduleDesc": "Initialized Git submodules stopped automatic cleanup. Remove them or keep the directory.",
           "worktreeRecycleIdentityDesc": "Directory identity needs review before automatic cleanup can continue.",
           "worktreeRecycleStorageDesc": "Disk space or permissions blocked automatic cleanup.",
           "worktreeRecycleIntegrityDesc": "Backup verification failed; the directory was kept intact.",
