@@ -986,9 +986,9 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     readClaudeApiKey: () => currentGateway()?.credential ?? null,
     admitPluginEngine: input => admitDispatchedPluginEngineTarget(input, listPluginEngineViews()),
     selfDeviceId: () => currentDeviceId,
-    remoteInvoke: async (peer, channel, args) => {
+    remoteInvoke: async (peer, channel, args, assertRequestCurrent) => {
       if (!deviceLink) throw new Error('[DEVICE_LINK_NOT_CONNECTED] Worker execution computer is unavailable');
-      return deviceLink.invokeRemoteWorker(peer, channel, args);
+      return deviceLink.invokeRemoteWorker(peer, channel, args, assertRequestCurrent);
     },
     listDevices: async () => {
       if (!deviceLink) throw new Error('[DEVICE_LINK_NOT_CONNECTED] Device directory is unavailable');
@@ -2554,7 +2554,7 @@ async function readDeviceLinkDeviceIds(realm: 'cn' | 'global' = account.realm ==
     ? listed.devices.map(device => device?.deviceId).filter((id): id is string => typeof id === 'string') : null;
 }
 
-async function readDeviceLinkDeviceViews(realm: 'cn' | 'global' = account.realm === 'cn' ? 'cn' : 'global'):
+async function readDeviceLinkDeviceViews(realm: 'cn' | 'global'):
   Promise<{ devices?: DeviceView[]; partial?: boolean } | null> {
   const baseUrl = readAuthEndpoints(realm).deviceLinkApiBaseUrl;
   if (!baseUrl || !account.authenticated) return null;
@@ -2650,7 +2650,8 @@ async function setSessionExtraDirs(sessionId: string, requestedDirs: string[]): 
 
 function startDeviceLink(): void {
   if (deviceLink) return;
-  const endpoint = readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').deviceLinkApiBaseUrl;
+  const realm = (account.realm ?? resolveHostRegion()) as 'cn' | 'global';
+  const endpoint = readAuthEndpoints(realm).deviceLinkApiBaseUrl;
   if (!endpoint) throw new Error('The endpoint manifest does not contain a Device Link relay');
   const worktree = hostWorktreeLifecycle ?? (hostWorktreeLifecycle = createHostWorktreeLifecycle(profileDir));
   if (!hostWorktreeProvisioning) {
@@ -2799,7 +2800,7 @@ function startDeviceLink(): void {
     agentNet: hostAgentNetPorts(),
     // SSH access (ssh-access.ts): the same device list as Agent-Net's membership, read on the same schedule.
     deviceDirectory: () => readDeviceLinkDeviceIds(),
-    listAccountDeviceViews: () => readDeviceLinkDeviceViews(),
+    listAccountDeviceViews: () => readDeviceLinkDeviceViews(realm),
     sshAccessMachine: nodeSshAccessMachine(),
     // 「重新加入」 (`cindy-host remote rejoin`): the same official Device Link service and account token as the device list.
     officialDeviceLinkFetch: (route, opts) => serverApi(route, { ...opts, baseUrl: endpoint, cache: 'no-store', redactErrorDetails: true }),

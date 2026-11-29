@@ -15,8 +15,7 @@ import {
 } from '../../../desktop/src/main/maker-host/orcaTeamStoreAdapter.js';
 import { getWorkerOwnedWorktree } from '../../../desktop/src/main/maker-ipc/orcaWorkerWorktreeCore.js';
 import {
-  getOrcaWorkerDiagnosticStatusReadOnly, getOrcaWorkspaceInfoReadOnly, readOrcaWorkerOutputReadOnly,
-  type OrcaDiagnosticsDeps,
+  getOrcaWorkerDiagnosticStatusReadOnly, getOrcaWorkspaceInfoReadOnly, readOrcaWorkerOutputReadOnly, withRemoteWorkerDiagnostics,
 } from '../../../desktop/src/main/maker-ipc/orcaDiagnostics.js';
 import { readLatestWorkerTurnError } from '../../../desktop/src/main/maker-ipc/orcaTurnErrorQuery.js';
 import { buildLocalProviderRoutingContext, localAvailableModels } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
@@ -42,7 +41,7 @@ const log = createMakerLogger('host-orca-mcp');
 export function createHostOrcaMcp(ports: OrcaMcpPorts) {
   const { orca } = ports;
   const { team } = orca;
-  const diagnostics: OrcaDiagnosticsDeps = {
+  const diagnostics = withRemoteWorkerDiagnostics({
     getWorkerWorktree: getWorkerOwnedWorktree,
     async readActiveTeam(id) {
       const [row] = await getDbClient().drizzle.select({ id: orcaTeams.id, leadSessionId: orcaTeams.leadSessionId, status: orcaTeams.status })
@@ -62,7 +61,7 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
       return visibleMessageTextForConversationSearch('assistant', row?.content ?? '');
     },
     readLatestTurnError: readLatestWorkerTurnError,
-  };
+  }, orca.remoteWorkers.runtime);
 
   async function fromLead<T>(id: string, action: (check: () => void) => Promise<T>) {
     try {
@@ -162,7 +161,7 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
         };
       }),
     getWorkspaceInfo: ({ leadSessionId }) => fromLead(leadSessionId, async () => {
-      const result = await getOrcaWorkspaceInfoReadOnly(diagnostics, leadSessionId);
+      const result = await getOrcaWorkspaceInfoReadOnly(diagnostics, leadSessionId, orca.remoteWorkers.listExecutionDevices);
       return result.ok ? result : { ...result, errorCode: 'INTERNAL' as const };
     }),
     getWorkerStatus: ({ leadSessionId, workerId }) =>

@@ -20,10 +20,10 @@ import { getSessionRowSnapshotStrict } from '../../../desktop/src/main/localDb/s
 import * as store from '../../../desktop/src/main/localDb/orcaTeamStore.js';
 import { createOrcaRemoteWorkers } from '../../../desktop/src/main/maker-ipc/orcaRemoteWorkers.js';
 import { createOrcaRemoteWorkerBridge } from '../../../desktop/src/main/maker-ipc/orcaRemoteWorkerBridge.js';
-import { ORCA_EXECUTION_DEVICES_CHANNEL, type InvokeResultPayload } from '@cindy/device-link';
+import { ORCA_EXECUTION_DEVICES_CHANNEL, ORCA_REMOTE_WORKER_OPEN_CHANNEL, type InvokeResultPayload } from '@cindy/device-link';
 import { messages, orcaWorkers, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
-import { getDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
+import { getDeviceLinkInvokeContext, runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { getWorkerDefaultsFromNewMaker } from '../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { createPluginRegistry } from '../../../desktop/src/main/maker-host/plugins/index.js';
 import { hasSendToSessionLock as hasSessionRouteLock, withSendToSessionLock as withSessionRouteLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
@@ -96,7 +96,7 @@ interface HostOrcaPorts {
   readClaudeApiKey(): string | null;
   admitPluginEngine: NonNullable<CreatePorts['admitPluginEngineWorker']>;
   selfDeviceId(): string | null;
-  remoteInvoke(deviceId: string, channel: string, args: unknown[]): Promise<InvokeResultPayload>;
+  remoteInvoke(deviceId: string, channel: string, args: unknown[], assertRequestCurrent?: () => void): Promise<InvokeResultPayload>;
   listDevices(): Promise<{ devices: import('../../../desktop/src/shared/deviceLinkIpc.js').DeviceLinkDeviceView[] }>;
   hasConfirmationChannel(sessionId: string): boolean;
   confirmationTimeoutMs?: number;
@@ -169,6 +169,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
   let settings = DEFAULT_ORCA_COLLABORATION_SETTINGS;
   async function initialize() {
     [permissionMode, settings] = await Promise.all([permissions.read(), collabSettings.read()]);
+    if (current()) store.setRemoteWorkerStatusProvider(remoteWorkers.workerStatusProjection);
   }
 
   const isPluginEnabled = (pluginId: 'collab', directory?: string) =>
@@ -366,7 +367,14 @@ export function createHostOrca(ports: HostOrcaPorts) {
   const dispatch = dispatcher.dispatchOrEnqueueOrcaInterAgentMessage;
   const remoteWorkers = createOrcaRemoteWorkers({
     getOwnerToken: getCurrentDbClientSnapshot,
-    remoteInvoke: ports.remoteInvoke,
+    runInBackground: run => controllerAuthority.exit(() => runOutsideDeviceLinkInvokeContext(run)),
+    remoteInvoke(deviceId, channel, args) {
+      // Only the explicit request owns create/dispatch authority. Recovery and
+      // compensating release remain scoped to the current account.
+      const assertRequestCurrent = channel === ORCA_REMOTE_WORKER_OPEN_CHANNEL || channel === MAKER_INVOKE.INPUT_ENQUEUE
+        ? controllerAuthority.getStore() : undefined;
+      return ports.remoteInvoke(deviceId, channel, args, assertRequestCurrent);
+    },
     listDevices: ports.listDevices,
     getTeamService: () => team,
     async notifyBlockedInput(ref, clientId, message, isCurrent) {
@@ -628,7 +636,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
     dispatchWorkerTask: params => team.dispatchWorkerTask(params),
     broadcastSessionCreated: publishCreated,
     broadcastOrcaWorkerChanged: publishWorkerChanged,
-    openRemoteWorker: input => remoteWorkers.openRemoteWorker(input),
+    openRemoteWorker: input => remoteWorkers.openRemoteWorker(input, captureAuthority()),
     recordRemoteWorker: input => remoteWorkers.recordRemoteWorker(input),
     discardRemoteWorker: input => remoteWorkers.discardRemoteWorker(input),
   });
@@ -974,6 +982,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
     },
     async close() {
       for (const id of pendingTeamStarts.keys()) cancelTeamStarts(id);
+      if (!closed && ownerDbIsCurrent()) store.setRemoteWorkerStatusProvider(null);
       closed = true;
       remoteWorkers.stop();
       await Promise.allSettled(workerCreations);

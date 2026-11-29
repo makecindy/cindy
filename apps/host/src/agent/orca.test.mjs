@@ -78,7 +78,7 @@ function relay() {
   const invokes = [];
   server.invokes = invokes;
   server.on('connection', (socket, request) => {
-    const peer = /^Bearer orca-fixture-(host|desktop|ios|guest)$/.exec(request.headers.authorization ?? '')?.[1];
+    const peer = /^Bearer orca-fixture-(host|desktop|ios|tablet|guest)$/.exec(request.headers.authorization ?? '')?.[1];
     if (!peer) { socket.close(1008); return; }
     sockets.set(peer, socket);
     socket.on('message', raw => {
@@ -279,7 +279,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       selection: { admitLocalRoute: async () => {}, assertReviewSettingsUnlocked: async () => {}, pendingSwitches }, modelGroups: {},
       readProviderViews: async () => [provider], assertProviderExecutionSupported() {}, readClaudeApiKey: () => null,
       admitPluginEngine: () => { throw new Error('Fixture only offers Codex'); }, selfDeviceId: () => 'host',
-      remoteInvoke: (peer, channel, args) => host.invokeRemoteWorker(peer, channel, args),
+      remoteInvoke: (peer, channel, args, assertRequestCurrent) => host.invokeRemoteWorker(peer, channel, args, assertRequestCurrent),
       listDevices: () => host.listAccountDevices(),
       hasConfirmationChannel: id => host.hasOrcaConfirmationChannel(id), confirmationTimeoutMs, t: key => key, publish: hub.publish,
     });
@@ -778,7 +778,8 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   // Host Lead -> desktop execution computer, through the production Device Link
   // receiver and shared remote Worker runtime. A mobile controller cannot
   // impersonate the desktop execution identity on the reverse bridge.
-  const desktopWorker = { sessionId: null, input: null, released: false, runtimeClosed: false };
+  const tablet = await open('tablet', ['session:lead']);
+  const desktopWorker = { sessionId: null, input: null, enqueueCount: 0, inTurn: false, released: false, runtimeClosed: false };
   const stopExecutionPeer = desktop.client.onFrame(frame => {
     if (frame.kind === 'link-open') {
       desktop.client.sendLinkAccept(frame.src, frame.id, { appVersion: 'test', allowlistHash: '' });
@@ -802,18 +803,20 @@ test('controllers share the authoritative Orca team, permission decisions and pe
             providerId: provider.id, permissionMode: 'auto', orcaRemoteLead: { leadSessionId: 'lead' } }; break;
         case DL_HISTORY_MESSAGES_CHANNEL:
           result = { items: desktopWorker.input ? [
-            { id: 'desktop-worker-reply', role: 'assistant', content: 'desktop Worker completed' },
+            ...(!desktopWorker.inTurn ? [{ id: 'desktop-worker-reply', role: 'assistant', content: 'desktop Worker completed' }] : []),
             { id: 'desktop-worker-input', role: 'user', clientId: desktopWorker.input.clientId, content: desktopWorker.input.text },
           ] : [] }; break;
         case 'maker:input:enqueue':
-          desktopWorker.input = args[1]; result = { accepted: true }; break;
+          desktopWorker.input = args[1]; desktopWorker.enqueueCount++; desktopWorker.inTurn = true;
+          result = { accepted: true }; break;
         case 'maker:input:get-projection':
           result = { deliveryReceipts: desktopWorker.input ? [{ clientId: desktopWorker.input.clientId, state: 'accepted' }] : [],
             dispatchedInput: desktopWorker.input ? { clientId: desktopWorker.input.clientId, agentKind: 'codex' } : null,
-            pendingQueue: [], turnInProgress: false }; break;
+            pendingQueue: [], turnInProgress: desktopWorker.inTurn }; break;
         case 'local-db:messages:around-client-id':
           result = desktopWorker.input ? [{ clientId: desktopWorker.input.clientId, role: 'user', agentKind: 'codex' }] : []; break;
-        case 'maker:list-active': result = { sessions: [] }; break;
+        case 'maker:list-active':
+          result = { sessions: desktopWorker.inTurn ? [{ sessionId: desktopWorker.sessionId, isTurnRunning: true }] : [] }; break;
         case ORCA_REMOTE_WORKER_RELEASE_CHANNEL:
           desktopWorker.released = true; result = { released: true }; break;
         case ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL:
@@ -829,7 +832,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   });
   try {
     assert.ok((await call(phone, ORCA_EXECUTION_DEVICES_CHANNEL)).devices.some(item => item.deviceId === 'desktop' && item.supported));
-    const created = await call(phone, MAKER_INVOKE.WORKER_CREATE, {
+    const created = await call(tablet, MAKER_INVOKE.WORKER_CREATE, {
       leadSessionId: 'lead', executionDeviceId: 'desktop', agent: 'codex', model: model.id,
       providerId: provider.id, role: 'tester', label: 'remote-desktop',
     });
@@ -849,18 +852,46 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       sessionId: desktopWorker.sessionId, leadSessionId: 'lead', tool: 'lead_status', args: { worker_id: created.workerId },
     });
     assert.equal(status.isError, false, JSON.stringify(status));
-    const assignment = await fromAgent(runtime.mcp, 'lead', 'send_to_worker', {
-      target_session_id: created.workerSessionId, message: 'verify cloud Lead dispatch',
-    });
+    const assignment = await call(tablet, MAKER_INVOKE.WORKER_DISPATCH_UI_ASSIGNMENT,
+      'lead', created.workerSessionId, 'verify cloud Lead dispatch', Date.now(), false);
     assert.equal(assignment.ok, true, JSON.stringify(assignment));
     assert.match(desktopWorker.input.text, /verify cloud Lead dispatch/);
+    await runtime.orca.remoteWorkers.runtime.pollNow();
+    const active = await fromAgent(runtime.mcp, 'lead', 'worker_status', { worker_id: created.workerId });
+    assert.equal(active.session_status, 'running');
     // The earlier profile-hold case left the fixture Lead queue paused;
     // the next user request resumes it before its Worker report arrives.
     runtime.input.orcaCoordinator().resume('lead');
+    const reportSent = Promise.withResolvers();
+    const stopReportListener = runtime.maker.onSent(id => {
+      if (id !== 'lead') return;
+      const last = runtime.maker.getSession(id)?.sent.at(-1);
+      if (typeof last === 'string' && last.includes('desktop Worker completed')) reportSent.resolve(true);
+    });
+    try {
+      await runtime.host.revoke('tablet');
+      assert.equal(runtime.host.canAuthorize('tablet'), false);
+      assert.equal(runtime.host.canAuthorize('desktop'), true);
+      desktopWorker.inTurn = false;
+      // Calling pollNow here would mask the regression by supplying the test's own scope.
+      // real-wait: await the report event from a real timer carrying Node's AsyncLocalStorage.
+      assert.equal(await Promise.race([reportSent.promise, delay(6000, false, { ref: false })]), true,
+        'the Lead receives the report after the dispatching controller is revoked');
+    } finally { stopReportListener(); }
+    await until(() => !runtime.orca.remoteWorkers.runtime.hasPendingReport(created.workerSessionId));
     await runtime.orca.remoteWorkers.runtime.pollNow();
-    await runtime.orca.remoteWorkers.runtime.pollNow();
-    await until(() => sql.prepare("SELECT count(*) AS count FROM messages WHERE session_id = 'lead' AND instr(content, 'desktop Worker completed') > 0").get().count === 1);
+    assert.equal(desktopWorker.enqueueCount, 1);
     assert.equal(sql.prepare("SELECT count(*) AS count FROM messages WHERE session_id = 'lead' AND instr(content, 'desktop Worker completed') > 0").get().count, 1);
+    const workspace = await fromAgent(runtime.mcp, 'lead', 'get_workspace_info', {});
+    assert.ok(workspace.execution_devices?.some(item => item.device_id === 'desktop' && item.supported));
+    const worker = workspace.workers.find(item => item.worker_id === created.workerId);
+    assert.deepEqual(worker.execution_device, { device_id: 'desktop', device_name: 'desktop', reachable: true });
+    assert.equal(worker.working_dir, profile);
+    const diagnostics = await fromAgent(runtime.mcp, 'lead', 'worker_status', { worker_id: created.workerId });
+    assert.equal(diagnostics.session_status, 'idle');
+    assert.equal(diagnostics.restored_from_storage, false);
+    const reply = await fromAgent(runtime.mcp, 'lead', 'read_worker', { worker_id: created.workerId });
+    assert.equal(reply.result, 'desktop Worker completed');
     await call(phone, MAKER_INVOKE.WORKER_ARCHIVE, { leadSessionId: 'lead', workerId: created.workerId });
     assert.equal(desktopWorker.runtimeClosed, true);
     assert.equal(sql.prepare('SELECT status FROM sessions WHERE id = ?').get(created.workerSessionId).status, 'archived');

@@ -1533,12 +1533,13 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         isSelf: device.deviceId === client.getSelfDeviceId(),
       })) };
     },
-    async invokeRemoteWorker(peer: string, channel: string, args: unknown[]) {
+    async invokeRemoteWorker(peer: string, channel: string, args: unknown[], assertRequestCurrent?: () => void) {
       const assertOutbound = () => {
         assertCurrent();
         if (!deps.canRegister() || isScopedPeer(peer) || peer === client.getSelfDeviceId() ||
             settings.readDeviceLinkSettings().disabledControlDeviceIds.includes(peer))
           throwIpcError('PERMISSION_DENIED', 'Worker execution computer is unavailable');
+        assertRequestCurrent?.();
       };
       assertOutbound();
       await openReceiptLink(peer);

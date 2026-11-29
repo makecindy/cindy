@@ -45,6 +45,8 @@ Worker 的权限沿用 Lead 创建时给出的档位，云端的本机 Worker �
 插件引擎沿桌面的逐项协商；不额外修改协议版本、invoke 载荷外壳或 relay 帧，自建中转无须更新。
 远端写入后断联时保留原 clientId 和 `DELIVERY_UNKNOWN`，只查询投递回执及历史，不自动重派。
 归档先取得运行设备的停止回执，再保存释放状态；任务记录和目录保留。
+控制端的授权在创建和派活请求发送前复核。已接纳派活的后台轮询和自动回报使用云端当前账号与团队绑定，
+撤销原控制端不影响执行电脑继续回报。Lead 的诊断复用运行设备目录、轮询状态和远端最后一条回复。
 云端生产入口回归见 `apps/host/src/agent/orca.test.mjs`，投递不明与恢复细节回归见
 `apps/desktop/src/main/maker-ipc/__tests__/orcaRemoteWorkers.test.ts` 和
 `orcaRemoteWorkerRuntime.test.ts`。
