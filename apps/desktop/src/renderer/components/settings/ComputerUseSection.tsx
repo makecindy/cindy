@@ -1636,11 +1636,12 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
           ) : null}
           {browserBackendKind === 'external' && typeof window.electronAPI.browserBackend?.pickCustomBrowser === 'function' ? (
             <SettingsRow
+              id={computerUseSettings.customBrowser.targetId}
               wrap
-              title={t('settings.computerUse.customBrowser.title')}
+              title={t(computerUseSettings.customBrowser.titleKey)}
               hint={(
                 <>
-                  {t('settings.computerUse.customBrowser.description')}
+                  {t(computerUseSettings.customBrowser.descriptionKey)}
                   {customBrowser?.executablePath && (
                     <span className="mt-1 block [overflow-wrap:anywhere]" dir="ltr">{customBrowser.executablePath}</span>
                   )}
@@ -1655,6 +1656,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
                     onReset={() => void handleCustomBrowserChange(true)}
                   />
                   <Button variant="secondary" size="sm" compact type="button"
+                    data-setting-id={computerUseSettings.customBrowser.id}
                     disabled={browserBackendPending || useRealProfilePending}
                     onClick={() => void handleCustomBrowserChange(false)}
                   >
