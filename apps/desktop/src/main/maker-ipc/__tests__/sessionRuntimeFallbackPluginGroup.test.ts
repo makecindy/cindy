@@ -35,7 +35,10 @@ import { modelGroupCandidateKey, type ModelGroupCandidate } from '../../../share
 import { computeModelGroupSwitchOffer } from '../../model-groups/switchOffer.js';
 import type { performSessionAgentSwitch as switchImplementation } from '../sessionAgentSwitchHandler.js';
 import { createSessionRuntimeFallback, type FallbackRouteProfile } from '../sessionRuntimeFallback.js';
-import { getSessionRuntimeControlSnapshot, recordFailedSessionRuntimeFallbackCandidate } from '../sessionRuntimeControl.js';
+import {
+  FAILED_ROUTE_COOLDOWN_MS, getSessionRuntimeControlSnapshot, recordFailedSessionRuntimeFallbackCandidate,
+  startSessionRuntimeFallbackTurn,
+} from '../sessionRuntimeControl.js';
 
 function createMemoryDb() {
   const sqlite = new Database(':memory:');
@@ -429,5 +432,87 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
     const control = getSessionRuntimeControlSnapshot('s-accounts');
     expect(control.visitedRoutes).toEqual(expect.arrayContaining(candidates.map(modelGroupCandidateKey)));
     expect(control.effectiveOverride).not.toHaveProperty('accountId');
+  });
+
+  // Test value (unit): 2026-11-29 user report, reproduced on a test build — a companion's Kimi route had three
+  // sources; after the second one failed, the next message's takeover went straight back to the first (dead a
+  // few minutes earlier) and waited out its reconnects again before reaching the third. A new message clears
+  // visitedRoutes (§4.2, 2026-11-26), so the recent failure must survive separately. Entry: the production
+  // fallback with the real group offer. Minimal failing input: A failed, a new turn, B fails → C, not A.
+  it.each([
+    { name: 'skips a source that failed this task recently', cOff: false, expected: 'src-c' },
+    { name: 'returns to it when nothing else can serve', cOff: true, expected: 'src-a' },
+  ])('model-group takeover $name', async ({ cOff, expected }) => {
+    const id = `s-cooling-${expected}`;
+    sqlite.prepare(
+      `INSERT INTO sessions (id, source, status, agent_kind, model, provider_id, effort)
+       VALUES (?, 'bot', 'active', 'pi', 'kimi-k2', 'src-b', '')`,
+    ).run(id);
+    const pi = (providerId: string): FallbackRouteProfile => ({
+      agentKind: 'pi', agentDeviceId: null, model: 'kimi-k2', providerId, effort: null, fastMode: false,
+    });
+    const generation = getSessionRuntimeControlSnapshot(id).generation;
+    recordFailedSessionRuntimeFallbackCandidate(id, generation, pi('src-a'));
+    startSessionRuntimeFallbackTurn(id);
+    expect(getSessionRuntimeControlSnapshot(id)).toMatchObject({ visitedRoutes: [], coolingRoutes: ['pi\u0000src-a\u0000kimi-k2'] });
+    const selection = { type: 'route', id: 'kimi' } as const;
+    const offerDeps = {
+      readBinding: () => ({ selection, pickedKey: modelGroupCandidateKey({ agentKind: 'pi', providerId: 'src-b', model: 'kimi-k2' }), at: 1 }),
+      readSession: async () => ({ source: 'bot' as const, agentKind: 'pi' as const,
+        providerId: 'src-b', model: 'kimi-k2', agentDeviceId: null, remoteHostId: null, orcaRole: null }),
+      isShared: () => false,
+      hasGoal: async () => false,
+      config: () => ({ routes: [{ id: 'kimi', name: 'Kimi', strategy: 'order' as const, candidates: [
+        { agentKind: 'pi' as const, providerId: 'src-a', model: 'kimi-k2' },
+        { agentKind: 'pi' as const, providerId: 'src-b', model: 'kimi-k2' },
+        { agentKind: 'pi' as const, providerId: 'src-c', model: 'kimi-k2', ...(cOff ? { off: true } : {}) },
+      ] }] }),
+      candidateFacts: async () => ['A', 'B', 'C'].map((name) => ({ available: true, modelName: 'kimi-k2', sourceName: name, windows: null })),
+      now: () => 1,
+    };
+    const readCandidate = vi.fn(async (sessionId: string, _current: FallbackRouteProfile, visited: readonly string[]) => {
+      const picked = await computeModelGroupSwitchOffer(offerDeps, sessionId, {
+        current: { agentKind: 'pi', providerId: 'src-b', model: 'kimi-k2' },
+        visited: new Set(visited), accountUnavailable: true, recordUnavailable: vi.fn(),
+      });
+      return picked ? { candidate: pi(picked.providerId) } : { candidate: null };
+    });
+    const apply = vi.fn(async () => ({ deferred: false, superseded: false }));
+    const fallback = createSessionRuntimeFallback({
+      maker: { getSession: () => undefined, closeSession: vi.fn(async () => {}) },
+      readSessionRuntimeProfiles: async () => ({ effective: pi('src-b'), control: getSessionRuntimeControlSnapshot(id) }),
+      canApplyAutomaticRuntimeSelection: () => true,
+      readBotFallbackCandidate: async () => ({ isBot: true, candidate: null }),
+      readModelGroupFallbackCandidate: readCandidate,
+      readSessionAgentDeviceId: async () => null,
+      readSessionRuntimeFallbackSettings: () => ({ enabled: false }),
+      getDesktopProviderService: vi.fn() as never,
+      pendingSessionRuntimeFallbackRebuilds: new Map(),
+      applySessionRuntimeSelection: apply as never,
+      getPendingCredentialSwitchTarget: () => null,
+      clearPendingCredentialSwitchForSession: vi.fn(),
+      broadcastSessionRuntimeProjection: vi.fn(async () => {}),
+      agentSwitchDeps: {} as never,
+      performSessionAgentSwitch: vi.fn() as never,
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+    });
+    const result = await fallback(id, 1, 1, true, () => true, { accountUnavailable: true, hasImages: false });
+    expect(result.outcome).toBe('switched');
+    expect(apply).toHaveBeenCalledExactlyOnceWith(id, 'kimi-k2', expected, expect.anything(), expect.anything());
+  });
+
+  it('forgets a failed source once its cooldown has passed', () => {
+    vi.useFakeTimers();
+    try {
+      const id = 's-cooling-expiry';
+      recordFailedSessionRuntimeFallbackCandidate(id, getSessionRuntimeControlSnapshot(id).generation, {
+        agentKind: 'pi', agentDeviceId: null, model: 'kimi-k2', providerId: 'src-a',
+      });
+      vi.advanceTimersByTime(FAILED_ROUTE_COOLDOWN_MS - 1);
+      expect(getSessionRuntimeControlSnapshot(id).coolingRoutes).toHaveLength(1);
+      vi.advanceTimersByTime(1);
+      expect(getSessionRuntimeControlSnapshot(id).coolingRoutes).toEqual([]);
+    } finally { vi.useRealTimers(); }
   });
 });
