@@ -250,8 +250,17 @@ export function startActivityPushSync(options: {
       const refreshAt = (recovery.lastRefreshAt ?? -Infinity) + 30_000;
       const shouldRefresh = wantsRefresh && Date.now() >= refreshAt;
       if (failure && wantsRefresh) recovery.pendingRefreshActivity = registration.activityId;
+      // Construct wire fields in a fixed canonical order instead of spreading
+      // `wireRegistration`: Swift Dictionary bridges keys in randomized hash-seed order per
+      // call, which otherwise makes `JSON.stringify(body)` change on every poll and defeat dedup.
       const body = {
-        ...wireRegistration,
+        accountScope: wireRegistration.accountScope,
+        enabled: wireRegistration.enabled,
+        startToken: wireRegistration.startToken,
+        updateToken: wireRegistration.updateToken,
+        activityId: wireRegistration.activityId,
+        dismissed: wireRegistration.dismissed,
+        supportsInputPushToken: wireRegistration.supportsInputPushToken,
         schemaVersion: 1,
         labels: options.labels,
         urlScheme: options.urlScheme,

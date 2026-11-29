@@ -524,3 +524,25 @@ it("delivers one deferred native token change after lock and resumes on foregrou
     expect(JSON.parse(fetchMock.mock.calls[3][1]!.body as string).updateToken).toBe("new");
   } finally { sync.dispose(); vi.useRealTimers(); }
 });
+
+it("deduplicates identical registrations even when native dictionary keys arrive in randomized order", async () => {
+  const base = { ...registration(), activityId: "act-1", updateToken: "upd-1" };
+  const shuffledOrder = {
+    supportsInputPushToken: base.supportsInputPushToken,
+    updateToken: base.updateToken,
+    dismissed: base.dismissed,
+    startToken: base.startToken,
+    activityId: base.activityId,
+    enabled: base.enabled,
+    accountScope: base.accountScope,
+  };
+  fixture.native.getPushRegistration
+    .mockResolvedValueOnce(base)
+    .mockResolvedValue(shuffledOrder);
+  const sync = startActivityPushSync(options());
+  try {
+    await sync.sync();
+    await sync.sync();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  } finally { sync.dispose(); }
+});

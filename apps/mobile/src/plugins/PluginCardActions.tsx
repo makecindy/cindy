@@ -73,7 +73,7 @@ import { invokePlugin } from "./pluginClient";
 import { PluginModelPicker } from "./PluginModelPicker";
 import { PluginNativeIntent } from "./PluginNativeIntent";
 import { FileTypeIcon } from '@/components/FileTypeIcon';
-import { Check, CircleMinus, CircleX, Clock, ExternalLink, Settings, ChevronDown } from 'lucide-react-native';
+import { Check, CircleMinus, CircleX, Clock, ExternalLink, GitBranch, Settings, ChevronDown } from 'lucide-react-native';
 import { prStatusVisual } from '@/session/prStatusVisual';
 import { MessageListItemViewableContext } from '@/session/messageListVisibility';
 import { taskAutoArchive } from './taskAutoArchive';
@@ -89,6 +89,8 @@ interface Action {
   /** Rich hints from hosts that honour `plugin-card-rich`. */
   primary?: boolean;
   toggle?: { on: boolean; title: string; hint?: string };
+  /** Visible text parts inside a labelled button (e.g. model name + effort) from rich hosts. */
+  displayParts?: string[];
   /** The linked PR's current state (desktop hosts that know the task's PRs). */
   prState?: PrStatusKind;
 }
@@ -148,23 +150,31 @@ function parse(value: unknown): {
     data.items.length > 64
   )
     return null;
-  const items = data.items.filter(
-    (item): item is Action =>
-      item &&
-      typeof item === "object" &&
-      typeof item.id === "string" &&
-      typeof item.label === "string" &&
-      item.label.length <= 2048 &&
-      typeof item.disabled === "boolean" &&
-      (item.prompt === undefined || typeof item.prompt === "string") &&
-      (item.submit === undefined || typeof item.submit === "boolean") &&
-      (item.url === undefined || typeof item.url === "string") &&
-      (item.primary === undefined || typeof item.primary === "boolean") &&
-      (item.prState === undefined || PR_STATES.includes(item.prState)) &&
-      (item.toggle === undefined || (typeof item.toggle === "object" && item.toggle !== null &&
-        typeof item.toggle.on === "boolean" && typeof item.toggle.title === "string" && item.toggle.title.length <= 200 &&
-        (item.toggle.hint === undefined || (typeof item.toggle.hint === "string" && item.toggle.hint.length <= 400)))),
-  );
+  const items = data.items
+    .filter(
+      (item): item is Action =>
+        item &&
+        typeof item === "object" &&
+        typeof item.id === "string" &&
+        typeof item.label === "string" &&
+        item.label.length <= 2048 &&
+        typeof item.disabled === "boolean" &&
+        (item.prompt === undefined || typeof item.prompt === "string") &&
+        (item.submit === undefined || typeof item.submit === "boolean") &&
+        (item.url === undefined || typeof item.url === "string") &&
+        (item.primary === undefined || typeof item.primary === "boolean") &&
+        (item.prState === undefined || PR_STATES.includes(item.prState)) &&
+        (item.toggle === undefined || (typeof item.toggle === "object" && item.toggle !== null &&
+          typeof item.toggle.on === "boolean" && typeof item.toggle.title === "string" && item.toggle.title.length <= 200 &&
+          (item.toggle.hint === undefined || (typeof item.toggle.hint === "string" && item.toggle.hint.length <= 400)))),
+    )
+    .map((item) => {
+      const rawParts = (item as { displayParts?: unknown }).displayParts;
+      const displayParts = Array.isArray(rawParts)
+        ? rawParts.filter((part): part is string => typeof part === "string" && part.length > 0 && part.length <= 200).slice(0, 4)
+        : undefined;
+      return displayParts?.length ? { ...item, displayParts } : { ...item, displayParts: undefined };
+    });
   return {
     mail: parseMailCard(data.mail),
     legacyMail: data.legacyMail === true,
@@ -260,27 +270,36 @@ function CardControls({
   // detail lines, and compact buttons. Mail cards keep their editor layout.
   const compact = !mail && !legacyMail;
   const projectedLines = compact && text ? text.split("\n").map((line) => line.trim()).filter(Boolean) : [];
-  // The GitHub card has a stable action vocabulary. Keep its settings controls together
-  // instead of mixing them into the footer. Unknown/legacy cards retain the generic layout.
+  // The GitHub / GitLab card has a stable action vocabulary. Keep its settings and inline
+  // follow-up model controls grouped instead of mixing them into the footer. Unknown/legacy
+  // cards retain the generic layout.
   const hasLegacySettings = items.some(action => ['prset:rename', 'prset:follow', 'prset:archive'].includes(action.id) && !action.toggle);
   const settingsAction = compact && !hasLegacySettings && projectedLines.length > 0 && ['cindy-github', 'cindy-gitlab', '_root__cindy-github', '_root__cindy-gitlab'].includes(pluginId ?? '')
     ? items.find(action => action.id === 'prui:settings') : undefined;
   const settingsOpen = !!settingsAction && items.some(action => action.toggle);
-  const modelChoices = settingsOpen ? items.filter(action => ['prset:modelTask', 'prset:model'].includes(action.id)) : [];
-  const modelPicker = settingsOpen ? items.find(action => action.id === 'prset:modelPick') : undefined;
-  // Rich projection removes control text but retains the panel heading and model description,
-  // in document order after the PR summary. Keep the host's language, including older hosts.
-  const settingsLineCount = settingsOpen ? 1 + (modelChoices.length === 2 ? (modelPicker ? 1 : 2) : 0) : 0;
-  const settingsLines = settingsLineCount && projectedLines.length > settingsLineCount
-    ? projectedLines.slice(-settingsLineCount) : [];
-  const lines = settingsLines.length ? projectedLines.slice(0, -settingsLineCount) : projectedLines;
+  const rawModelChoices = settingsAction ? items.filter(action => ['prset:modelTask', 'prset:model'].includes(action.id)) : [];
+  const rawModelPicker = settingsAction ? items.find(action => action.id === 'prset:modelPick') : undefined;
+  // Rich projection removes control text but retains panel headings and model descriptions in
+  // document order (at the end of the settings panel, or between header and footer on older
+  // cindy-github 1.5.44–1.5.55 builds that emitted an inline model row before follow starts).
+  // Keep pre-publish / collapsed PR cards compact and show model controls only inside PR settings.
+  const { lines, settingsHeading, modelHeading, modelHint } = extractPrCardLines(
+    projectedLines,
+    settingsOpen,
+    rawModelChoices.length === 2,
+    !!rawModelPicker,
+  );
+  const modelChoices = settingsOpen ? rawModelChoices : [];
+  const modelPicker = settingsOpen ? rawModelPicker : undefined;
+  const prDetailLines = settingsAction ? lines.slice(2) : [];
+  const headerSubLines = settingsAction ? lines.slice(1, 2) : lines.slice(1);
   const titleLink = lines.length ? items.find((action) => action.url && !action.disabled && action.label === lines[0]) : undefined;
   const titleHost = titleLink?.url ? linkHost(titleLink.url) : undefined;
   // A PR link leads with the app's own PR icon in its status colour (as on the home task row);
   // other links end with a quiet external-link mark.
   const titleKey = titleLink?.url && cardPrLinkKey(titleLink.url);
   const titlePr = titleKey ? prStatusVisual(titleLink?.prState ?? prStatus.find(slot => slot.key === titleKey)?.status?.status ?? null, colors) : undefined;
-  const buttons = (history ? [] : items).filter((action) => !action.toggle && action !== titleLink && action !== settingsAction && !modelChoices.includes(action) && action !== modelPicker);
+  const buttons = (history ? [] : items).filter((action) => !action.toggle && action !== titleLink && action !== settingsAction && !rawModelChoices.includes(action) && action !== rawModelPicker);
   const { getAccessToken } = useAuth();
   const readonly = history || ['sent', 'sending', 'unconfirmed', 'deleting', 'deleted'].includes(mail?.state ?? '');
   const [countdownNow, setCountdownNow] = useState(Date.now);
@@ -474,7 +493,8 @@ function CardControls({
       (!passive && unknown) ||
       action.disabled || (readonly && !(!history && mail && (
         (mail.state === 'sent' && action.id === `mail:continue:${mail.key}`) ||
-        (mail.pendingSend && [`mail:cancel:${mail.key}`, `mail:now:${mail.key}`].includes(action.id))
+        (mail.pendingSend && [`mail:cancel:${mail.key}`, `mail:now:${mail.key}`].includes(action.id)) ||
+        (mail.state === 'sending' && !!mail.cancelLabel && action.id === `mail:cancel:${mail.key}`)
       ))) ||
       (action.submit && !form) ||
       status !== "online" ||
@@ -720,41 +740,55 @@ function CardControls({
         />
       ) : null}
       {lines.length ? (
-        <View style={styles.headerRow}>
-        <View style={[styles.cardHeader, styles.headerContent]}>
-          {titleLink && titleHost ? (
-            <Pressable
-              accessibilityRole="link"
-              accessibilityLabel={`${lines[0]}: ${t("plugins.openLinkHost", { host: titleHost })}`}
-              hitSlop={{ top: spacing.xs, bottom: spacing.xs }}
-              onPress={() => choose(titleLink)}
-              style={({ pressed }) => [styles.titleRow, pressed && styles.pressed]}
+        <View style={styles.headerBlock}>
+          <View style={styles.headerRow}>
+            <View style={[styles.cardHeader, styles.headerContent]}>
+              {titleLink && titleHost ? (
+                <Pressable
+                  accessibilityRole="link"
+                  accessibilityLabel={`${lines[0]}: ${t("plugins.openLinkHost", { host: titleHost })}`}
+                  hitSlop={{ top: spacing.xs, bottom: spacing.xs }}
+                  onPress={() => choose(titleLink)}
+                  style={({ pressed }) => [styles.titleRow, pressed && styles.pressed]}
+                >
+                  {titlePr ? <titlePr.Icon size={iconSize.md} strokeWidth={iconStroke.regular} color={titlePr.color} style={styles.titleMark} /> : null}
+                  <Text style={[styles.cardTitle, styles.titleText]}>{lines[0]}</Text>
+                  {!titlePr ? (
+                    <ExternalLink size={iconSize.sm} strokeWidth={iconStroke.thin} color={colors.textTertiary} style={styles.titleIcon} />
+                  ) : null}
+                </Pressable>
+              ) : settingsAction ? (
+                <View style={styles.titleRow}>
+                  <GitBranch size={iconSize.md} strokeWidth={iconStroke.regular} color={colors.textSecondary} style={styles.titleMark} />
+                  <Text selectable style={[styles.cardTitle, styles.titleText]}>{lines[0]}</Text>
+                </View>
+              ) : (
+                <Text selectable style={styles.cardTitle}>{lines[0]}</Text>
+              )}
+              {headerSubLines.map((line, index) => (
+                <Text key={index} selectable style={styles.note}>{line}</Text>
+              ))}
+            </View>
+            {settingsAction ? <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={settingsAction.label}
+              accessibilityState={{ expanded: settingsOpen, busy: busyAction === settingsAction.id }}
+              disabled={settingsAction.disabled || busy || unknown || status !== "online"}
+              onPress={() => choose(settingsAction)}
+              hitSlop={6}
+              style={({ pressed }) => [styles.settingsButton, pressed && styles.pressed]}
             >
-              {titlePr ? <titlePr.Icon size={iconSize.md} strokeWidth={iconStroke.regular} color={titlePr.color} style={styles.titleMark} /> : null}
-              <Text style={[styles.cardTitle, styles.titleText]}>{lines[0]}</Text>
-              {!titlePr ? (
-                <ExternalLink size={iconSize.sm} strokeWidth={iconStroke.thin} color={colors.textTertiary} style={styles.titleIcon} />
-              ) : null}
-            </Pressable>
-          ) : (
-            <Text selectable style={styles.cardTitle}>{lines[0]}</Text>
-          )}
-          {lines.slice(1).map((line, index) => (
-            <Text key={index} selectable style={styles.note}>{line}</Text>
-          ))}
-        </View>
-        {settingsAction ? <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={settingsAction.label}
-          accessibilityState={{ expanded: settingsOpen, busy: busyAction === settingsAction.id }}
-          disabled={settingsAction.disabled || busy || unknown || status !== "online"}
-          onPress={() => choose(settingsAction)}
-          hitSlop={6}
-          style={({ pressed }) => [styles.settingsButton, pressed && styles.pressed]}
-        >
-          {settingsOpen ? <View pointerEvents="none" style={styles.settingsButtonActive} /> : null}
-          {busyAction === settingsAction.id ? <ActivityIndicator size="small" color={colors.textPrimary} /> : <Settings size={iconSize.md} strokeWidth={iconStroke.regular} color={settingsOpen ? colors.textPrimary : colors.textTertiary} />}
-        </Pressable> : null}
+              {settingsOpen ? <View pointerEvents="none" style={styles.settingsButtonActive} /> : null}
+              {busyAction === settingsAction.id ? <ActivityIndicator size="small" color={colors.textPrimary} /> : <Settings size={iconSize.md} strokeWidth={iconStroke.regular} color={settingsOpen ? colors.textPrimary : colors.textTertiary} />}
+            </Pressable> : null}
+          </View>
+          {prDetailLines.length ? (
+            <View style={styles.detailBlock}>
+              {prDetailLines.map((line, index) => (
+                <Text key={index} selectable style={styles.note}>{line}</Text>
+              ))}
+            </View>
+          ) : null}
         </View>
       ) : null}
       {history ? <Pressable accessibilityRole="button" accessibilityState={{ expanded: historyExpanded }} onPress={() => setHistoryExpanded(!historyExpanded)}>
@@ -856,7 +890,7 @@ function CardControls({
           );
         })}
       </View> : null}
-      {(mail && !history) || prStatus.length || buttons.length || live || taskArchive || items.some((action) => action.toggle) ? <View style={mail && !history ? styles.mailFooter : compact ? styles.compactFooter : undefined}>
+      {(mail && !history) || prStatus.length || buttons.length || live || taskArchive || items.some((action) => action.toggle) || modelChoices.length || modelPicker ? <View style={mail && !history ? styles.mailFooter : compact ? styles.compactFooter : undefined}>
         {mail && !history ? (
           <View style={styles.mailInfo}>
             <Text style={styles.note}>{mail.fromLabel}: {mail.from}</Text>
@@ -867,8 +901,8 @@ function CardControls({
           </View>
         ) : null}
         {prStatus.map((slot) => <PrStatusRow key={slot.key} slot={slot} />)}
-        {items.some(action => action.toggle) || modelChoices.length ? <View style={settingsOpen ? styles.settingsPanel : styles.root}>
-        {settingsLines[0] ? <Text style={styles.sectionLabel}>{settingsLines[0]}</Text> : null}
+        {items.some(action => action.toggle) || modelChoices.length || modelPicker ? <View style={settingsOpen ? styles.settingsPanel : styles.root}>
+        {settingsHeading ? <Text style={styles.sectionLabel}>{settingsHeading}</Text> : null}
         {(history ? [] : items).filter((action) => action.toggle).map((action) => (
           <View key={action.id} style={[styles.toggleRow, settingsOpen && styles.settingRow]}>
             <View style={styles.toggleText}>
@@ -885,58 +919,86 @@ function CardControls({
             />
           </View>
         ))}
-        {modelChoices.length ? <View style={styles.modelSection}>
-          {settingsLines[1] ? <Text style={styles.settingLabel}>{settingsLines[1]}</Text> : null}
-          {settingsLines[2] ? <Text style={styles.note}>{settingsLines[2]}</Text> : null}
-          <View style={styles.modelChoices}>
+        {modelChoices.length || modelPicker ? <View style={styles.modelSection}>
+          {modelHeading || modelHint ? (
+            <View style={styles.modelHeadingGroup}>
+              {modelHeading ? <Text style={styles.settingLabel}>{modelHeading}</Text> : null}
+              {modelHint ? <Text style={styles.note}>{modelHint}</Text> : null}
+            </View>
+          ) : null}
+          {modelChoices.length ? <View style={styles.modelChoices}>
             {modelChoices.map(action => {
               const selected = action.id === (modelPicker ? 'prset:model' : 'prset:modelTask');
               return <Pressable key={action.id} accessibilityRole="radio"
                 accessibilityLabel={action.label} accessibilityState={{ checked: selected, busy: busyAction === action.id }}
                 disabled={action.disabled || busy || unknown || status !== 'online'}
+                hitSlop={{ top: 5, bottom: 5 }}
                 onPress={() => choose(action)}
                 style={({ pressed }) => [styles.modelChoice, selected && styles.modelChoiceSelected, pressed && styles.pressed]}>
                 <View style={styles.buttonContent}>
                   {busyAction === action.id ? <ActivityIndicator size="small" color={colors.textPrimary} /> : null}
-                  <Text style={[styles.settingLabel, styles.buttonText, !selected && styles.quietLabel]}>{action.label}</Text>
+                  <Text numberOfLines={1} style={[styles.modelChoiceLabel, styles.buttonText, !selected && styles.quietLabel]}>{modelChoiceLabel(action)}</Text>
                 </View>
               </Pressable>;
             })}
-          </View>
-          {modelPicker ? <Pressable accessibilityRole="button" accessibilityLabel={modelPicker.label}
-            accessibilityState={{ busy: busyAction === modelPicker.id }}
-            disabled={modelPicker.disabled || busy || unknown || status !== 'online'}
-            onPress={() => choose(modelPicker)}
-            style={({ pressed }) => [styles.modelPicker, pressed && styles.pressed]}>
-            <Text style={[styles.settingLabel, styles.headerContent]}>{modelPicker.label}</Text>
-            {busyAction === modelPicker.id ? <ActivityIndicator size="small" color={colors.textPrimary} /> : <ChevronDown size={iconSize.sm} strokeWidth={iconStroke.regular} color={colors.textSecondary} />}
-          </Pressable> : null}
+          </View> : null}
+          {modelPicker ? (() => {
+            const picker = modelPickerDisplay(modelPicker);
+            return <Pressable accessibilityRole="button" accessibilityLabel={modelPicker.label}
+              accessibilityState={{ busy: busyAction === modelPicker.id }}
+              disabled={modelPicker.disabled || busy || unknown || status !== 'online'}
+              onPress={() => choose(modelPicker)}
+              style={({ pressed }) => [styles.modelPicker, pressed && styles.pressed]}>
+              <View style={styles.modelPickerBody}>
+                <View style={styles.modelPickerPrimaryRow}>
+                  <Text numberOfLines={1} style={[styles.settingLabel, styles.modelPickerName]}>{picker.primary}</Text>
+                  {picker.extras.length ? (
+                    <Text numberOfLines={1} style={styles.note}>{picker.extras.join(" · ")}</Text>
+                  ) : null}
+                </View>
+                {picker.secondary ? (
+                  <Text numberOfLines={1} style={styles.note}>{picker.secondary}</Text>
+                ) : null}
+              </View>
+              {busyAction === modelPicker.id ? <ActivityIndicator size="small" color={colors.textPrimary} /> : <ChevronDown size={iconSize.sm} strokeWidth={iconStroke.regular} color={colors.textTertiary} />}
+            </Pressable>;
+          })() : null}
         </View> : null}
         </View> : null}
         {archiveHint ? <View ref={noticeRef} onLayout={checkNoticeSeen} style={styles.archiveHint} accessibilityLiveRegion="polite">
-          <Text style={styles.note}>{t(archiveHint === "pending" ? "plugins.taskArchive.pending" : "plugins.taskArchive.cancelled")}</Text>
+          <Text style={[styles.note, styles.archiveHintText]}>{t(archiveHint === "pending" ? "plugins.taskArchive.pending" : "plugins.taskArchive.cancelled")}</Text>
           {archiveHint === "pending" ? <Pressable accessibilityRole="button" accessibilityLabel={t("plugins.taskArchive.cancel")}
             hitSlop={{ top: spacing.xs, bottom: spacing.xs }}
-            style={({ pressed }) => [styles.button, styles.compactButton, pressed && styles.pressed]}
+            style={({ pressed }) => [styles.button, styles.compactButton, styles.quietButton, pressed && styles.pressed]}
             onPress={() => taskAutoArchive.cancel(sessionId)}>
-            <Text style={[styles.label, styles.compactLabel]}>{t("plugins.taskArchive.cancel")}</Text>
+            <Text style={[styles.label, styles.compactLabel, styles.quietLabel]}>{t("plugins.taskArchive.cancel")}</Text>
           </Pressable> : null}
         </View> : null}
-        {buttons.length || live || (taskArchive && !history) ? <View style={[styles.actions, compact && styles.compactActions]}>
+        {buttons.length || live || (taskArchive && !history) ? <View style={[styles.actions, compact && (live || !settingsAction ? styles.compactActions : styles.prActions)]}>
           {buttons.map((action) => {
             const sendNow = !!mail?.pendingSend && action.id === `mail:now:${mail.key}`;
+            const canCancelPreparing = !history && mail?.state === 'sending' && !!mail.cancelLabel && action.id === `mail:cancel:${mail.key}`;
             const primary = action.primary || (!!mail && action.id === `mail:send:${mail.key}`);
             const host = action.url && !ghostCardSessionLinkId(action.url) ? linkHost(action.url) : undefined;
             const label = host ? t("plugins.openLinkHost", { host }) : action.label;
+            const prSecondary = !!settingsAction && !primary && !host && !sendNow;
             return (
               <Pressable
                 key={action.id}
                 accessibilityRole={action.url ? "link" : "button"}
                 accessibilityState={{ busy: busyAction === action.id }}
                 accessibilityLabel={sendNow && mail ? `${action.label}, ${mailCardStatus(mail, countdownNow)}` : host ? `${label}: ${action.label}` : action.label}
-                disabled={action.disabled || busy || uploading || unknown || status !== "online" || (readonly && !mail?.pendingSend && !action.id.startsWith('mail:continue:'))}
+                disabled={action.disabled || busy || uploading || unknown || status !== "online" || (readonly && !mail?.pendingSend && !canCancelPreparing && !action.id.startsWith('mail:continue:'))}
                 hitSlop={compact ? { top: spacing.xs, bottom: spacing.xs } : undefined}
-                style={[styles.button, compact && styles.compactButton, primary && styles.sendButton, sendNow && styles.sendNowButton, host && styles.quietButton]}
+                style={({ pressed }) => [
+                  styles.button,
+                  compact && styles.compactButton,
+                  prSecondary && styles.prSecondaryButton,
+                  primary && styles.sendButton,
+                  sendNow && styles.sendNowButton,
+                  host && styles.quietButton,
+                  pressed && styles.pressed,
+                ]}
                 onPress={() => choose(action)}
               >
                 {sendNow && mail ? (
@@ -954,7 +1016,7 @@ function CardControls({
           {taskArchive && !history ? <Pressable accessibilityRole="button" accessibilityLabel={t("plugins.taskArchive.now")}
             disabled={status !== "online"}
             hitSlop={compact ? { top: spacing.xs, bottom: spacing.xs } : undefined}
-            style={({ pressed }) => [styles.button, compact && styles.compactButton, pressed && styles.pressed]}
+            style={({ pressed }) => [styles.button, compact && styles.compactButton, styles.prSecondaryButton, pressed && styles.pressed]}
             onPress={() => taskAutoArchive.requestArchive(sessionId)}>
             <Text style={[styles.label, compact && styles.compactLabel]}>{t("plugins.taskArchive.now")}</Text>
           </Pressable> : null}
@@ -1025,6 +1087,81 @@ function CardControls({
     </View>
   );
 }
+/**
+ * Separate PR/MR card header & context lines from settings/model headings retained in text order.
+ * - Settings open: trailing [PR settings heading, follow-up model heading, optional task-model hint].
+ * - Settings closed with inline follow-up model: [model heading, optional task-model hint] right
+ *   after the 2-line header (title + repo/meta) and before the footer branch/context line.
+ */
+function extractPrCardLines(
+  projectedLines: string[],
+  settingsOpen: boolean,
+  hasModelChoices: boolean,
+  hasModelPicker: boolean,
+): {
+  lines: string[];
+  settingsHeading?: string;
+  modelHeading?: string;
+  modelHint?: string;
+} {
+  const modelLineCount = hasModelChoices ? (hasModelPicker ? 1 : 2) : 0;
+  if (settingsOpen) {
+    const count = 1 + modelLineCount;
+    if (projectedLines.length > count) {
+      const tail = projectedLines.slice(-count);
+      return {
+        lines: projectedLines.slice(0, -count),
+        settingsHeading: tail[0],
+        modelHeading: tail[1],
+        modelHint: tail[2],
+      };
+    }
+    return { lines: projectedLines };
+  }
+  if (modelLineCount > 0) {
+    if (projectedLines.length >= 2 + modelLineCount) {
+      const modelLines = projectedLines.slice(2, 2 + modelLineCount);
+      return {
+        lines: [...projectedLines.slice(0, 2), ...projectedLines.slice(2 + modelLineCount)],
+        modelHeading: modelLines[0],
+        modelHint: modelLines[1],
+      };
+    }
+    if (projectedLines.length > modelLineCount) {
+      const modelLines = projectedLines.slice(-modelLineCount);
+      return {
+        lines: projectedLines.slice(0, -modelLineCount),
+        modelHeading: modelLines[0],
+        modelHint: modelLines[1],
+      };
+    }
+  }
+  return { lines: projectedLines };
+}
+
+/** Strip the "(current)" fallback suffix that plugins put in aria-label for older phones. */
+function modelChoiceLabel(action: Action): string {
+  const clean = action.displayParts?.[0]?.trim();
+  if (clean) return clean;
+  return action.label.replace(/\s*(?:（(?:当前|現在)）|\((?:current|현재)\))\s*$/, "").trim() || action.label;
+}
+
+/** Extract concise model name, provider/account subtitle, and effort/speed extras for the picker row. */
+function modelPickerDisplay(action: Action): { primary: string; secondary?: string; extras: string[] } {
+  const parts = action.displayParts?.filter(Boolean) ?? [];
+  const unwrapped = parts[0]
+    ?? action.label.match(/^.+?(?:（(?:当前|現在)：|\((?:now\s+|현재:\s*))(.+)[）)]$/)?.[1]?.trim()
+    ?? action.label;
+  const extras = parts.slice(1);
+  const sep = unwrapped.indexOf(" · ");
+  if (sep > 0) {
+    const primary = unwrapped.slice(0, sep).trim();
+    const secondary = unwrapped.slice(sep + 3).trim();
+    if (primary && secondary) return { primary, secondary, extras };
+  }
+  return { primary: unwrapped, extras };
+}
+
 /** A plugin link reads as "open github.com" instead of repeating the card's title. */
 function linkHost(url: string): string | undefined {
   try {
@@ -1159,26 +1296,37 @@ const makeStyles = (c: ThemeColors) =>
     },
     actions: { flexDirection: "row", flexWrap: "wrap", justifyContent: 'flex-end', gap: spacing.sm },
     compactActions: { justifyContent: "flex-start", alignItems: "center" },
+    prActions: { justifyContent: "flex-end", alignItems: "center" },
     compactButton: { minHeight: 36, paddingVertical: 0, paddingHorizontal: spacing.md },
+    prSecondaryButton: { backgroundColor: c.surfaceElevated, borderWidth: StyleSheet.hairlineWidth, borderColor: c.border },
     compactLabel: { fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall },
     liveEnd: { marginLeft: "auto" },
-    archiveHint: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: spacing.sm, rowGap: spacing.xs },
-    compactFooter: { gap: spacing.xs },
+    archiveHint: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", columnGap: spacing.sm, rowGap: spacing.xs },
+    archiveHintText: { flexShrink: 1 },
+    compactFooter: { gap: spacing.md },
+    headerBlock: { gap: spacing.sm },
+    detailBlock: { gap: spacing.xs },
     headerRow: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm },
     headerContent: { flex: 1, minWidth: 0 },
-    cardHeader: { gap: spacing.xs },
+    cardHeader: { gap: 2 },
     // Match Desktop's 32px gear frame; hitSlop keeps a 44px touch target.
     settingsButton: { width: 32, height: 32, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center' },
     settingsButtonActive: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, borderRadius: radius.pill, backgroundColor: c.textPrimary, opacity: 0.07 },
-    settingsPanel: { borderTopWidth: StyleSheet.hairlineWidth, borderColor: c.border, marginTop: spacing.sm, paddingTop: spacing.md },
+    settingsPanel: { borderTopWidth: StyleSheet.hairlineWidth, borderColor: c.border, paddingTop: spacing.md },
     sectionLabel: { color: c.textTertiary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.semibold, marginBottom: spacing.xs },
     settingRow: { paddingVertical: spacing.md, alignItems: 'flex-start', borderBottomWidth: StyleSheet.hairlineWidth, borderColor: c.border },
     settingLabel: { color: c.textPrimary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.medium },
+    modelHeadingGroup: { gap: 2 },
     modelSection: { gap: spacing.sm, paddingTop: spacing.md },
-    modelChoices: { flexDirection: 'row', padding: spacing.xs, gap: spacing.xs, backgroundColor: c.surfaceChip, borderRadius: radius.pill },
-    modelChoice: { flex: 1, minWidth: 0, minHeight: 44, padding: spacing.sm, alignItems: 'center', justifyContent: 'center', borderRadius: radius.pill },
-    modelChoiceSelected: { backgroundColor: c.surfaceElevated },
-    modelPicker: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 44, padding: spacing.md, borderWidth: StyleSheet.hairlineWidth, borderColor: c.border, borderRadius: radius.pill },
+    modelChoices: { flexDirection: 'row', padding: spacing.xs, gap: spacing.xs, backgroundColor: c.surfaceListExpanded, borderRadius: radius.pill },
+    // Visible height stays compact inside chat cards; hitSlop restores the 44pt touch target.
+    modelChoice: { flex: 1, minWidth: 0, minHeight: 34, paddingVertical: spacing.xs, paddingHorizontal: spacing.sm, alignItems: 'center', justifyContent: 'center', borderRadius: radius.pill, borderWidth: StyleSheet.hairlineWidth, borderColor: 'transparent' },
+    modelChoiceSelected: { backgroundColor: c.sheetActionSurface, borderColor: c.border },
+    modelChoiceLabel: { color: c.textPrimary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.medium },
+    modelPicker: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 44, paddingVertical: spacing.sm, paddingHorizontal: spacing.md, borderWidth: StyleSheet.hairlineWidth, borderColor: c.border, borderRadius: radius.control, backgroundColor: c.surface },
+    modelPickerBody: { flex: 1, minWidth: 0, gap: 2 },
+    modelPickerPrimaryRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+    modelPickerName: { flexShrink: 1 },
     cardTitle: { color: c.textPrimary, fontSize: typeScale.body, lineHeight: lineHeight.body, fontWeight: fontWeight.semibold },
     titleRow: { flexDirection: "row", alignItems: "flex-start", alignSelf: "flex-start", maxWidth: "100%", gap: 6 },
     titleText: { flexShrink: 1 },
