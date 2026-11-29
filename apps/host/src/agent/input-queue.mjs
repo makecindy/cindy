@@ -1,3 +1,4 @@
+import { markManualInterrupt, isKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.ts';
 import { holdError, releaseFailure } from './profile-hold.ts';
 import { withSessionRouteLock } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
@@ -241,13 +242,14 @@ export function createInputQueue(deps) {
       coordinator.setExecutionPaused(id, true);
       publish(coordinator.getProjection(id));
     }
-    function persist(id, snapshot) {
+    function persist(id, snapshot, orcaReportsStopped = false) {
       const state = stateFor(id);
       // A held runtime being replaced must not publish its old queue over the
       // desktop's snapshot. Writes already in flight still have to settle.
       if (closing && profileHold && !ownerStopping) return state.writing;
       state.snapshot = snapshot;
-      const writing = state.writing.catch(() => {}).then(() => { assertCurrent(); return deps.persistQueueSnapshot?.(id, snapshot); });
+      state.orcaReportsStopped = orcaReportsStopped;
+      const writing = state.writing.catch(() => {}).then(() => { assertCurrent(); return deps.persistQueueSnapshot?.(id, snapshot, orcaReportsStopped); });
       state.writing = writing;
       void writing.catch(error => persistenceFailed(id, error));
       return writing;
@@ -264,6 +266,7 @@ export function createInputQueue(deps) {
     // owner runtime: the executor ends a turn's activity (held while a resume or recovery owns it), the
     // auto-resume and the context recovery settle a held one when they give up.
     const productTurn = createHostProductTurn({ getBoundSession: id => executor.boundSession(id),
+      getOrcaTeam: () => deps.getOrca?.()?.team,
       touchActivity: deps.touchSessionActivity, log });
     const modelGroupInputs = new WeakMap();
     // The desktop's auto-resume (auto-resume.ts), one per owner runtime with its coordinator.
@@ -362,6 +365,7 @@ export function createInputQueue(deps) {
     // The coordinator's ports (coordinator-deps.ts, every optional port written out).
     const coordinator = new AgentInputCoordinator(hostCoordinatorDeps({
       deps, executor, coordinator: () => coordinator, scheduleBridge: () => scheduleBridge, assertCurrent,
+      mayStartQueuedDispatch: () => !closing && !ownerStopping && !profileHold,
       noteAborting: (id, aborting) => { stateFor(id).aborting = aborting; },
       publish, persist, flushed, afterSnapshot, attachmentOwnership, acceptedCallbacks,
       schedulePreparations, scheduleDiscardWatchers, autoResume, rollover: () => rollover,
@@ -459,14 +463,15 @@ export function createInputQueue(deps) {
         return project(result);
       });
     }
-    async function stop(id, options = { keepQueue: true, pauseQueue: true }) {
+    async function stop(id, options = { keepQueue: true, pauseQueue: true }, lifecycle) {
+      if (lifecycle !== 'service-shutdown' && isKnownOrcaWorkerSession(id)) markManualInterrupt(id, 'input_stop');
       const state = stateFor(id);
       state.admission += 1;
       await coordinator.ensureQueueRestored(id);
       holdIfHeld(id);
       // Abort is urgent. A pending steer/send command may itself need this
       // cancellation to settle, so never serialize Stop behind that promise.
-      coordinator.stop(id, options);
+      coordinator.stop(id, options, lifecycle);
       await state.aborting;
       await state.commands.catch(() => {});
       await flushed(id);
@@ -554,6 +559,23 @@ export function createInputQueue(deps) {
       liveHistory: id => executor.liveHistory(id),
       /** Starting a task's runtime outside a turn, as a send starts it (turn-executor.mjs startPorts). */
       startPorts: () => executor.startPorts,
+      orcaCoordinator: () => coordinator,
+      assertOrcaDispatchAllowed() {
+        refuseWhileHeld();
+        assertCurrent();
+        if (closing || ownerStopping) throwIpcError('PRECONDITION_FAILED', 'The service is stopping');
+      },
+      enqueueOrca(id, item, onQueueOwned, assertAdmission) {
+        return command(id, async () => {
+          api.assertOrcaDispatchAllowed();
+          assertAdmission();
+          await coordinator.enqueueDurably(id, item, () => {
+            api.assertOrcaDispatchAllowed();
+            assertAdmission();
+            return true;
+          }, onQueueOwned);
+        });
+      },
       cancelUsageLimitWait: id => coordinator.cancelUsageLimitWait(id),
       refreshQueuedRoute: (id, route) => coordinator.refreshQueuedRoute(id, route),
       /** A context recovery's replay was accepted (the recovery factory's onRebuilt). */
@@ -662,7 +684,8 @@ export function createInputQueue(deps) {
           const restore = ordinaryInput && stored.status === 'archived';
           if (restore) {
             if (!routeSignal) return NEEDS_ARCHIVE_RESTORE_LOCK;
-            assertHostTaskExecutionSupported(stored);
+            assertHostTaskExecutionSupported(stored, Boolean(deps.getOrca?.()));
+            await deps.getOrca?.()?.assertLocalExecution(id, stored);
             deps.assertProviderExecutionSupported?.(id, stored.providerId, stored.sdkSessionId);
           }
           const queued = composeInput(item, stored, handoff);
@@ -775,7 +798,7 @@ export function createInputQueue(deps) {
           refuseWhileHeld();
           await state.aborting?.catch(error => { if (executor.isRunning(id)) throw error; });
           await executor.retryPersistence(id);
-          if (state.persistenceError) await persist(id, state.snapshot);
+          if (state.persistenceError) await persist(id, state.snapshot, state.orcaReportsStopped);
           await flushed(id);
           if (state.admission !== admission) throw new Error('input cancelled before acceptance');
           state.persistenceError = null;
@@ -894,6 +917,7 @@ export function createInputQueue(deps) {
       },
       settleAndWake, retryTurnSettlement,
       canSettleTurnControls: () => !ownerStopping && !closing && profileHold === null,
+      restoreOrcaReportQueue: id => command(id, () => {}),
       async dispose(canRetryPersistence) {
         // Report the initial drain failure before retrying history on a later clear scan.
         const retry = closing ? canRetryPersistence : undefined;
@@ -907,7 +931,7 @@ export function createInputQueue(deps) {
           // A failed snapshot was already reported. Wait for it, but do not replay the
           // old queue over the desktop's durable snapshot when rebuilding after a hold.
           if (retry) state.writing = state.writing.catch(() => {});
-          try { await stop(id); }
+          try { await stop(id, undefined, 'service-shutdown'); }
           finally {
             coordinator.onSessionClosed(id);
             // close() can fail while draining writes, before Maker closes the
@@ -915,7 +939,10 @@ export function createInputQueue(deps) {
             // the next process's orphan sweep; a finally cleanup could delete
             // files still held by that runtime.
             try { await executor.close(id, retry); await attachments?.closeSession(id); }
-            finally { await flushed(id); }
+            finally {
+              await flushed(id);
+              assertCurrent();
+            }
           }
         }));
         const errors = settled.filter(result => result.status === 'rejected').map(result => result.reason);
