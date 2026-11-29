@@ -14,6 +14,7 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { eq, getTableColumns, getTableName } from 'drizzle-orm';
 import { SSH_ACCESS_CHANNEL } from '@cindy/device-link';
+import { REMOTE_RESOURCE_MANIFEST_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL } from '@cindy/device-link';
 import { DeviceLinkClient, DeviceLinkError, PROTOCOL_VERSION, FILE_PEER_CHANNEL, REMOTE_AGENT_CHANNEL, REMOTE_DESKTOP_CHANNEL,
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, DL_HISTORY_MESSAGES_CHANNEL, DL_SESSION_HANDOFF_CHANNEL, ORCA_REMOTE_WORKER_MODELS_CHANNEL,
   CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1,
@@ -24,6 +25,7 @@ import { createPrivateNetwork, generateIdentity, issueCertificate } from '@cindy
 import { readDeviceLinkInvokeSourceDevice, readDeviceLinkModelSelectionOrigin } from '../../desktop/src/main/device-link/invoke-context.ts';
 import { getOfficialAgentNetPeerBase, parseAgentNetUdpPort } from '../../desktop/src/main/device-link/agentNetStunDiscovery.ts';
 import { createHostDeviceLink, HOST_DISPATCH_PORTS_WHILE_HELD } from './device-link.ts';
+import { createHostCompanionEntry } from './agent/companion-entry.ts';
 import { createHostPiSubagentControl } from './agent/pi-subagent-control.ts';
 import { createHostSessionHandoff } from './agent/session-handoff.ts';
 import { createInputQueue } from './agent/input-queue.mjs';
@@ -112,6 +114,10 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       PRIMARY KEY (shared_task_id, kind, revision));
     INSERT INTO sessions(id,title,source,status,working_dir,workspace_kind,created_at,updated_at)
     VALUES ('task','Shared task','desktop','active','/project','project',1,1)`);
+  sqlite.exec(`INSERT INTO bot_profiles(id,display_name,description,avatar,avatar_color,status,current_version,created_at,updated_at)
+    VALUES ('home-bot','Local label','','🤖','violet','active',1,1,2),
+      ('away-bot','Away copy','','🤖','violet','active',1,1,2),
+      ('unclaimed-bot','Unclaimed copy','','🤖','violet','active',1,1,2)`);
   const db = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
   // The in-memory fixture has no database filename for the production all-database scan.
   // Project the same current-database rows explicitly for the Worktree live-reference guard.
@@ -293,7 +299,21 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   // Model-service IO is synthetic. The Host adapter still performs repository
   // model checks, real session opening, SQLite writes and queue admission.
   setSessionOpeningModelAdmission(async body => body);
+  let chatDeviceId = 'host';
+  let homeBotDeviceId = 'host';
+  let onChatActors = () => {};
+  const chatRoutes = [];
   host = createHostDeviceLink({ profileDir: profile, worktree: worktreeLifecycle, version: 'test', sessionInTurn: () => false, getWsUrl: () => url,
+    companionEntry: createHostCompanionEntry({ selfDeviceId: () => 'host', request: async route => {
+      chatRoutes.push(route);
+      if (route === '/me') return { actor: { id: 'human' }, deviceId: chatDeviceId, capabilities: { companionHome: true } };
+      if (route === '/actors') { onChatActors(); return [
+        { id: 'actor-home', kind: 'bot', externalId: 'home-bot', name: 'Home buddy', homeDeviceId: homeBotDeviceId },
+        { id: 'actor-away', kind: 'bot', externalId: 'away-bot', name: 'Away buddy', homeDeviceId: 'laptop' },
+        { id: 'actor-unclaimed', kind: 'bot', externalId: 'unclaimed-bot', name: 'Unclaimed buddy', homeDeviceId: null },
+      ]; }
+      assert.fail(`unexpected synthetic Chat Server route ${route}`);
+    } }),
     getToken: async () => 'synthetic-host', canRegister: () => true,
     sessionHandoff: isSelfDeviceId => createHostSessionHandoff({
       input: {
@@ -366,6 +386,54 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     return client;
   }
   for (const id of ['ios', 'android', 'desktop']) clients.push(await connect(id));
+  /*
+   * Test value (engineering-conventions §3.2): the real Host Device Link entry must expose a
+   * companion only when Chat Server's owner-scoped actor names this Host as home. The existing
+   * Desktop roster tests never enter the Node Host. Minimal failure: one local profile whose
+   * actor is homed here, beside an identical profile homed elsewhere. Tier: integration; this
+   * file already owns the real loopback relay and isolated SQLite fixture.
+   */
+  await t.test('advertises the owner-bound teammate collection through the Host relay', async t => {
+    t.after(() => { chatDeviceId = 'host'; homeBotDeviceId = 'host'; onChatActors = () => {}; });
+    sqlite.exec(`INSERT INTO sessions(id,title,source,status,working_dir,workspace_kind,created_at,updated_at)
+      VALUES ('home-session','Home conversation','bot','active','/project','project',1,1);
+      INSERT INTO bot_session_links(id,bot_id,session_id,role,created_at)
+      VALUES ('home-link','home-bot','home-session','canonical',1)`);
+    t.after(() => sqlite.exec(`DELETE FROM bot_session_links WHERE id='home-link';
+      DELETE FROM sessions WHERE id='home-session'`));
+    const client = { protocolVersion: 1, primitives: [], locale: 'en' };
+    const manifest = await clients[2].invoke('host', { channel: REMOTE_RESOURCE_MANIFEST_CHANNEL, args: [{ client }] });
+    assert.equal(manifest.ok, true, JSON.stringify(manifest));
+    assert.ok(manifest.result.collections.some(collection => collection.id === 'teammates'));
+    const roster = await clients[2].invoke('host', { channel: REMOTE_RESOURCE_LIST_CHANNEL,
+      args: [{ client, collectionId: 'teammates' }] });
+    assert.equal(roster.ok, true, JSON.stringify(roster));
+    assert.deepEqual(roster.result.items.map(item => item.ref.id), ['home-bot']);
+    const detail = await clients[2].invoke('host', { channel: REMOTE_RESOURCE_GET_CHANNEL,
+      args: [{ client, ref: { collectionId: 'teammates', kind: 'bot', id: 'home-bot' } }] });
+    assert.equal(detail.ok, true, JSON.stringify(detail));
+    assert.equal(detail.result.display.title, 'Home buddy');
+    assert.deepEqual(detail.result.links, [{ rel: 'conversation', target: { kind: 'session', sessionId: 'home-session' } }]);
+    assert.equal(detail.result.display.lastReadAt, undefined, 'Host does not claim the Desktop read-receipt action');
+    assert.deepEqual(chatRoutes, ['/me', '/actors', '/me', '/actors']);
+    homeBotDeviceId = 'laptop';
+    const moved = await clients[2].invoke('host', { channel: REMOTE_RESOURCE_LIST_CHANNEL,
+      args: [{ client, collectionId: 'teammates' }] });
+    assert.deepEqual(moved.result.items, [], 'a local copy cannot appear after the server moves its home');
+    chatDeviceId = 'different-device';
+    const wrongIdentity = await clients[2].invoke('host', { channel: REMOTE_RESOURCE_LIST_CHANNEL,
+      args: [{ client, collectionId: 'teammates' }] });
+    assert.equal(wrongIdentity.ok, false, 'a mismatched signed-in device cannot claim a home');
+    assert.equal(chatRoutes.at(-1), '/me', 'identity mismatch does not read actor details');
+    chatDeviceId = 'host'; homeBotDeviceId = 'host';
+    let endBoundary;
+    onChatActors = () => { endBoundary = beginAppSessionBoundary(); };
+    try {
+      const retired = await clients[2].invoke('host', { channel: REMOTE_RESOURCE_LIST_CHANNEL,
+        args: [{ client, collectionId: 'teammates' }] });
+      assert.equal(retired.ok, false, 'an account boundary during actor read cannot expose stale homes');
+    } finally { endBoundary?.(); onChatActors = () => {}; }
+  });
   // Task tags have a dedicated dispatch port, separate from the ordinary IPC registry.
   const tags = await clients[2].invoke('host', { channel: 'local-db:task-tags:execute', args: [{ action: 'list' }] });
   assert.deepEqual(tags, { ok: true, result: { tags: [], sessions: [] } });

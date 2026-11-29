@@ -34,6 +34,7 @@ import { mapMembershipToAuthUser, type User as AccountUser } from '../../desktop
 import { resolveSessionDevice, canRegisterHostDevice } from './auth/device-identity.mjs';
 import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.js';
 import { createHostDeviceLink } from './device-link.js';
+import { createHostCompanionEntry } from './agent/companion-entry.js';
 import { nodeSshAccessMachine } from './ssh-access.js';
 import { AGENT_NET_UDP_PORT_ENV, parseAgentNetUdpPort } from '../../desktop/src/main/device-link/agentNetStunDiscovery.js';
 import { createHostSessionHandoff } from './agent/session-handoff.js';
@@ -2466,6 +2467,18 @@ function startDeviceLink(): void {
     broadcastCreated: sessionDraftPorts.emitSessionCreated,
   });
   deviceLink = createHostDeviceLink({
+    companionEntry: createHostCompanionEntry({
+      selfDeviceId: () => remoteIdentityReady ? currentDeviceId : null,
+      request: (route) => {
+        const baseUrl = () => {
+          const base = readAuthEndpoints(account.realm === 'cn' ? 'cn' : 'global').chatApiBaseUrl;
+          if (!base) throw new Error('Chat Server endpoint is unavailable');
+          return base;
+        };
+        return serverApi(`/v1${route}`, { baseUrl, cache: 'no-store', redactErrorDetails: true,
+          logLabel: '/v1/companion-identity', timeoutMs: 10_000 });
+      },
+    }),
     sessionHandoff,
     piSubagent: piSubagentControl,
     profileDir, worktree, version: layout.version,
