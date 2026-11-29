@@ -215,7 +215,9 @@ export function createInputQueue(deps) {
 
     /** The execution pause this module lifts after a write stays while the profile is held. */
     function unpause(id) {
-      if (!profileHold) coordinator.setExecutionPaused(id, false);
+      if (profileHold) return;
+      coordinator.setExecutionPaused(id, false);
+      deps.interactions?.resume?.(id);
     }
     function stateFor(id) {
       if (!states.has(id)) states.set(id, { commands: Promise.resolve(), writing: Promise.resolve(),
@@ -500,6 +502,20 @@ export function createInputQueue(deps) {
     const api = {
       wireHostSession: session => { assertCurrent(); executor.wireHostSession(session); },
       beginHostTurn: id => command(id, () => executor.beginHostTurn(id)),
+      // The IM turn already holds the send lock. A queued window command can
+      // be waiting for this lock, so this preparation must not wait for it.
+      async beginImTurnUnderSendLock(id) {
+        refuseWhileHeld();
+        assertCurrent();
+        if (closing || stateFor(id).closed) throw new Error('session is closed');
+        await executor.beginHostTurn(id);
+      },
+      noteSilentStopUserSend: id => autoResume.silentStopAutoResumeGuard.noteUserSend(id),
+      onSilentStopSettled: (...args) => executor.onSilentStopSettled(...args),
+      imBehindDurableWrites(id, label, write) {
+        assertCurrent();
+        return executor.behindDurableWrites(id, label, write);
+      },
       taskActionInput: id => readTaskActionInput(id, sessionId => deps.getMaker()?.getSession(sessionId), coordinator),
       schedulerQueue: () => ({ ...scheduleBridge,
         ensureQueueRestored: id => command(id, () => coordinator.isQueueRestored(id)),

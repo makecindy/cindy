@@ -10,7 +10,14 @@
  * 每次调用都按当前语言现取，主人切换语言后下一条消息即生效。
  */
 
-import { t, tCount } from '../../i18n.desktop';
+import { createMainI18n } from '../../i18n.js';
+
+let translator: Pick<ReturnType<typeof createMainI18n>, 't' | 'tCount'> =
+  createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
+
+export function configureImText(next: typeof translator): void {
+  translator = next;
+}
 
 export type ImTextVars = Record<string, string | number | null | undefined>;
 
@@ -19,7 +26,7 @@ const PLACEHOLDER = /\{\{\s*([\w.-]+)\s*\}\}/g;
 /** 取 `key` 的当前语言文案并填入 `{{变量}}`；传数字 `count` 时按复数规则选 `_one` / `_other`。 */
 export function imText(key: string, vars?: ImTextVars): string {
   const count = vars?.count;
-  const raw = typeof count === 'number' ? tCount(key, count) : t(key);
+  const raw = typeof count === 'number' ? translator.tCount(key, count) : translator.t(key);
   if (!vars) return raw;
   return raw.replace(PLACEHOLDER, (match, name: string) => {
     const value = vars[name];

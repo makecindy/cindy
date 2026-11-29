@@ -74,6 +74,14 @@ import { createRemoteWorkerModelsHandler, type OrcaRemoteWorkerHostDeps } from '
 import { assertBackgroundLinkAccepted, linkOpenCapabilities } from '../../desktop/src/main/device-link/backgroundLink.js';
 import type { CreateWorktreeReq } from '../../desktop/src/main/worktree/types.js';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
+import { createTelegramRemoteControl, type TelegramRemoteSource } from '../../desktop/src/main/device-link/telegramRemoteControl.js';
+import { RemoteResourceRegistry, RemoteResourceRegistryError } from '../../desktop/src/main/device-link/remoteResourceRegistry.js';
+import { registerRemoteResourceHandlers } from '../../desktop/src/main/device-link/remoteResourcesCore.js';
+import { createTeammatesCollection } from '../../desktop/src/main/localDb/ipc/botRemoteManagementCore.js';
+import { createBotRemoteSettingsHost } from '../../desktop/src/main/localDb/ipc/botRemoteSettingsHost.js';
+import { createBotImDiscoveryOps } from '../../desktop/src/main/localDb/ipc/botRemoteSettingsOps.js';
+import { BOT_SETTINGS_ACTION_ID } from '../../desktop/src/shared/botRemoteSettings.js';
+import type { BotImAdoptablePersonalBotsPayload } from '../../desktop/src/shared/botImConnection.js';
 import { readHostDeviceInfo, readHostDeviceName as deviceName } from './platform/machine-status.js';
 
 /**
@@ -140,8 +148,8 @@ export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   releaseSharedTaskWatchesOnWorkdirChange: 'read',
   admitSharedTaskFsWatchTopics: 'read',
   transcribeRemoteVoiceInput: 'unbound',
-  readTelegramRemoteStatus: 'unbound',
-  setTelegramRemoteOnline: 'unbound',
+  readTelegramRemoteStatus: 'read',
+  setTelegramRemoteOnline: 'refused-at-entry',
   adviseAndRecordVoiceInputDictionaryLearning: 'unbound',
   buildMobileDictionarySnapshot: 'unbound',
   mutateMobileDictionary: 'unbound',
@@ -178,6 +186,10 @@ export interface HostDeviceLinkPorts {
   getWsUrl(): string;
   getToken(): Promise<string | null>;
   canRegister(): boolean;
+  telegram?: {
+    source(): TelegramRemoteSource | null;
+    listAdoptable(): Promise<BotImAdoptablePersonalBotsPayload>;
+  };
   refreshToken?(): Promise<void>;
   invoke(path: string, body?: any, context?: { caller: string }): Promise<ServiceResult>;
   readMachineStatus?(): Promise<MachineStatus>;
@@ -483,6 +495,36 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         !access.isControllerAccessAllowed(peer)) {
       throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
     }
+  }
+  const telegram = createTelegramRemoteControl(() => current() ? deps.telegram?.source() ?? null : null);
+  if (deps.telegram) {
+    const im = deps.telegram;
+    const controllerAllowed = (peer: string) => current() && deps.canRegister() && !isScopedPeer(peer)
+      && settings.readDeviceLinkSettings().remoteControlEnabled && access.isControllerAccessAllowed(peer);
+    const management = createBotRemoteSettingsHost({
+      owner: () => owner,
+      isOwnerCurrent: expected => expected === owner && current(),
+      controllerAllowed,
+      // The headless buddy runtime is a separate rollout. The host-wide
+      // discovery operation does not require a buddy and never adopts one.
+      botVisible: async () => false,
+      ops: createBotImDiscoveryOps(() => im.listAdoptable()),
+    });
+    const resources = new RemoteResourceRegistry();
+    const collection = createTeammatesCollection({ settings: true });
+    resources.register({
+      collection,
+      list: async () => ({ collectionId: collection.id, revision: '', items: [] }),
+      invoke: (context, request) => {
+        if (request.actionId !== BOT_SETTINGS_ACTION_ID)
+          throw new RemoteResourceRegistryError('UNSUPPORTED_CAPABILITY', 'Unknown buddy action');
+        return management.invoke(context, request);
+      },
+    });
+    registerRemoteResourceHandlers(ipcRegistry, resources, context => {
+      if (!controllerAllowed(context.controllerDeviceId))
+        throwIpcError('PERMISSION_DENIED', 'Remote control is unavailable');
+    });
   }
   const handoff = deps.sessionHandoff?.(id => id === client.getSelfDeviceId());
   if (handoff) {
@@ -834,6 +876,18 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     },
     noteControllerAccessAllowed: access.noteControllerAccessAllowed,
     noteControllerAccessDenied: access.noteControllerAccessDenied,
+    readTelegramRemoteStatus: telegram.readTelegramRemoteStatus,
+    setTelegramRemoteOnline: async (request, controllerDeviceId) => {
+      refuseWhileHeld();
+      assertCurrent();
+      const work = telegram.setTelegramRemoteOnline(request, () => {
+        refuseWhileHeld();
+        assertPeerAccess(controllerDeviceId);
+      });
+      pending.add(work);
+      try { return await work; }
+      finally { pending.delete(work); }
+    },
     syncRemoteControlAccessGeneration: access.syncRemoteControlAccessGeneration,
     dispatchLocalInvoke: invoke,
     // Registration above is synchronous, before either link starts. A retiring owner

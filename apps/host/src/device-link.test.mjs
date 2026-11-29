@@ -13,7 +13,13 @@ import WebSocket, { WebSocketServer } from 'ws';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { eq, getTableColumns, getTableName } from 'drizzle-orm';
-import { SSH_ACCESS_CHANNEL } from '@cindy/device-link';
+import {
+  DL_TELEGRAM_SET_ONLINE_CHANNEL, DL_TELEGRAM_STATUS_CHANNEL,
+  REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_MANIFEST_CHANNEL, REMOTE_RESOURCE_PROTOCOL_VERSION,
+  SSH_ACCESS_CHANNEL,
+} from '@cindy/device-link';
+import { BOT_SETTINGS_ACTION_ID, BOT_SETTINGS_PROTOCOL_VERSION } from '../../desktop/src/shared/botRemoteSettings.ts';
+import { CLOUD_IM_SETTINGS_CHANNEL } from '../../desktop/src/shared/cloudImSettings.ts';
 import { DeviceLinkClient, DeviceLinkError, PROTOCOL_VERSION, FILE_PEER_CHANNEL, REMOTE_AGENT_CHANNEL, REMOTE_DESKTOP_CHANNEL,
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, DL_HISTORY_MESSAGES_CHANNEL, DL_SESSION_HANDOFF_CHANNEL, ORCA_REMOTE_WORKER_MODELS_CHANNEL,
   CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1,
@@ -132,6 +138,8 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   let source;
   // Coexistence plan A: the refusal while a desktop uses the profile (null: not held).
   let held = null;
+  let telegramStatus = { kind: 'idle' };
+  let telegramOfflineCalls = 0;
   const projectHold = 'HOST_PROFILE_IN_USE_BY_DESKTOP: project profile held for this test';
   let holdBeforeProjectWrite = false;
   let created = 0, appCalls = 0, oauthCalls = 0, piPrewarms = 0;
@@ -257,6 +265,16 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   setSessionOpeningModelAdmission(async body => body);
   host = createHostDeviceLink({ profileDir: profile, worktree: worktreeLifecycle, version: 'test', sessionInTurn: () => false, getWsUrl: () => url,
     getToken: async () => 'synthetic-host', canRegister: () => true,
+    telegram: {
+      source: () => ({
+        getStatus: () => telegramStatus,
+        async goOffline() {
+          telegramOfflineCalls++;
+          telegramStatus = { ...telegramStatus, kind: 'offline' };
+        },
+      }),
+      listAdoptable: async () => ({ bots: [{ channel: 'telegram', identity: '@fixture_bot' }] }),
+    },
     sessionHandoff: isSelfDeviceId => createHostSessionHandoff({
       input: {
         profileHoldReason: () => held, profileHoldGeneration: () => 0,
@@ -327,6 +345,52 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     return client;
   }
   for (const id of ['ios', 'android', 'desktop']) clients.push(await connect(id));
+  // Integration regression: exercise the public Telegram projection and the
+  // desktop's buddy management contract through a real Host relay connection.
+  // Before the Host implements either entry, no controller can discover them.
+  await t.test('personal Telegram status and offline have the same wire contract for phones and legacy desktops', async () => {
+    const reply = await clients[0].invoke('host', { channel: DL_TELEGRAM_STATUS_CHANNEL, args: [] });
+    assert.deepEqual(reply, { ok: true, result: { kind: 'idle', appId: null, reason: null, code: null } });
+    const start = await clients[0].invoke('host', { channel: DL_TELEGRAM_SET_ONLINE_CHANNEL,
+      args: [{ online: true, expectedAppId: '123' }] });
+    assert.equal(start.ok, false);
+    assert.match(start.error.message, /^\[PERMISSION_DENIED\]/);
+    telegramStatus = { kind: 'connected', appId: '123', botUsername: 'private-user-id' };
+    const connected = { kind: 'connected', appId: '123', reason: null, code: null };
+    assert.deepEqual(await clients[2].invoke('host', { channel: DL_TELEGRAM_STATUS_CHANNEL, args: [] }),
+      { ok: true, result: connected });
+    const offline = expectedAppId => clients[0].invoke('host', { channel: DL_TELEGRAM_SET_ONLINE_CHANNEL,
+      args: [{ online: false, expectedAppId }] });
+    assert.match((await offline('456')).error.message, /^\[PRECONDITION_FAILED\]/);
+    assert.equal(telegramOfflineCalls, 0);
+    assert.deepEqual(await offline('123'), { ok: true, result: { ...connected, kind: 'offline' } });
+    assert.equal(telegramOfflineCalls, 1);
+  });
+  await t.test('ordinary Host denies the CIS-only IM settings route', async () => {
+    const reply = await clients[2].invoke('host', {
+      channel: CLOUD_IM_SETTINGS_CHANNEL, args: [{ call: 'maker:hook-control:get', args: [] }],
+    });
+    assert.equal(reply.ok, false);
+    assert.equal(reply.error.code, 'CHANNEL_NOT_ALLOWED');
+  });
+  await t.test('personal Telegram advertises the desktop host-wide IM discovery operation', async () => {
+    const client = { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: [] };
+    const manifest = await clients[2].invoke('host', { channel: REMOTE_RESOURCE_MANIFEST_CHANNEL, args: [{ client }] });
+    assert.equal(manifest.ok, true, JSON.stringify(manifest));
+    const teammates = manifest.result.collections.find(collection => collection.id === 'teammates');
+    assert.ok(teammates?.actions?.some(action => action.id === BOT_SETTINGS_ACTION_ID));
+    const ask = op => clients[0].invoke('host', { channel: REMOTE_RESOURCE_INVOKE_CHANNEL, args: [{
+      client, collectionId: 'teammates', actionId: BOT_SETTINGS_ACTION_ID,
+      input: { v: BOT_SETTINGS_PROTOCOL_VERSION, op },
+    }] });
+    const caps = await ask('caps');
+    assert.equal(caps.ok, true, JSON.stringify(caps));
+    assert.deepEqual(caps.result.result.value.ops, ['caps', 'channels.im.listAdoptable']);
+    assert.deepEqual((await ask('channels.im.listAdoptable')).result.result, {
+      ok: true, value: { bots: [{ channel: 'telegram', identity: '@fixture_bot' }] },
+    });
+    assert.equal((await ask('channels.im.add')).result.result.code, 'INVALID_PARAMS');
+  });
   // Task tags have a dedicated dispatch port, separate from the ordinary IPC registry.
   const tags = await clients[2].invoke('host', { channel: 'local-db:task-tags:execute', args: [{ action: 'list' }] });
   assert.deepEqual(tags, { ok: true, result: { tags: [], sessions: [] } });
@@ -1534,16 +1598,16 @@ const PINNED_DISPATCH_PORTS = {
     'sharedTaskMetadataTopic', 'sharedTaskAccessFailure', 'MAX_SHARED_TASK_TOPICS', 'refreshSharedTaskPeer',
     'releaseSharedTaskWatchesOnWorkdirChange', 'admitSharedTaskFsWatchTopics', 'setBroadcastTapListener', 'broadcastTap',
     'RECOVERY_CHECKPOINT_MARKER', 'sanitizeBotAuthorizationMetaForRemote', 'projectInteractionDismissedForRemote',
-    'projectInteractionRequestForRemote', 'remoteWorkingDirRejectionToIpcError'],
+    'projectInteractionRequestForRemote', 'remoteWorkingDirRejectionToIpcError', 'readTelegramRemoteStatus'],
   'service-gate': ['executeTaskTags', 'dispatchLocalInvoke'],
-  'refused-at-entry': ['requestPluginOauth', 'sshAccessTarget'],
+  'refused-at-entry': ['requestPluginOauth', 'sshAccessTarget', 'setTelegramRemoteOnline'],
   unbound: ['readUsageWidgetSnapshot', 'configureStandbyGuestCleanup', 'prepareShareAvailability',
     'readZhipuCodingPlanAccountUsage', 'isRemoteProviderInvocationAllowed',
     'readKimiCodingAccountUsage', 'readOpenCodeGoAccountUsage', 'requestFilePeer', 'stopFilePeers', 'requestTaskMigration',
     'delegatedProviderShareGuestAccess', 'locallyProvenProviderShareDelegation',
     'delegatedProviderShareLeases', 'invalidateProviderShareDelegation',
     'remoteDesktop', 'requestRemoteDesktop', 'remoteCredentialHost', 'fetchLocalMediaToOss', 'transcribeRemoteVoiceInput',
-    'readTelegramRemoteStatus', 'setTelegramRemoteOnline', 'adviseAndRecordVoiceInputDictionaryLearning',
+    'adviseAndRecordVoiceInputDictionaryLearning',
     'buildMobileDictionarySnapshot', 'mutateMobileDictionary'],
 };
 

@@ -81,6 +81,7 @@ export function publishAgentEvent(hub, sessionId, event, fields) {
 }
 
 export function createTurnExecutor(deps) {
+  const silentStopListeners = new Map();
   const turns = new Map();
 
   const histories = new Map();
@@ -361,6 +362,11 @@ export function createTurnExecutor(deps) {
     turn.silentStopPending = false;
     if (turn.resumeOf !== undefined) deps.resumeAnswered?.(sessionId, turn.resumeOf);
     void finish(sessionId, turn).then(() => {
+      if (deps.isCurrent()) {
+        for (const notify of silentStopListeners.get(sessionId) ?? []) {
+          try { notify(sessionId, reason); } catch { log.warn('IM silent-stop notification failed'); }
+        }
+      }
       // A turn the owner boundary interrupted gets no receipt from here (/api/chat ends on the boundary's).
       if (reason === 'exhausted' || turn.abortRequested || turn.interruptedByShutdown
         || typeof turn.clientId !== 'string' || !deps.isCurrent()) return;
@@ -1354,6 +1360,15 @@ export function createTurnExecutor(deps) {
       deps.assertCurrent();
       if (deps.getMaker()?.getSession(session.id) !== session) throw new Error('Host Session was replaced');
       listen(session.id, session);
+    },
+    onSilentStopSettled(id, listener) {
+      const listeners = silentStopListeners.get(id) ?? new Set();
+      silentStopListeners.set(id, listeners);
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+        if (!listeners.size && silentStopListeners.get(id) === listeners) silentStopListeners.delete(id);
+      };
     },
     async beginHostTurn(id) {
       deps.assertCurrent();
