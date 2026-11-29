@@ -120,6 +120,7 @@ import {
   SESSION_SYNC_CHANNEL,
   MAKER_EVENT_BATCH_CHANNEL,
   CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
+  CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
   CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1,
   CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
   CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1,
@@ -155,7 +156,7 @@ import { isModelVisible } from '@cindy/model-providers/sections';
 import type { app } from 'electron';
 import type { remoteDesktop, requestRemoteDesktop } from '../remote-desktop';
 import type { remoteCredentialHost } from '../remote-desktop/credentialHost';
-import { ORCA_REMOTE_WORKER_OPEN_CHANNEL, REMOTE_DESKTOP_CHANNEL } from '@cindy/device-link';
+import { ORCA_REMOTE_WORKER_MODELS_CHANNEL, ORCA_REMOTE_WORKER_OPEN_CHANNEL, REMOTE_DESKTOP_CHANNEL, type OrcaRemoteWorkerModelsResult } from '@cindy/device-link';
 import { SESSION_INVOKE_REPLAY, type PeerInvokePayload, type PeerLinks } from '@cindy/agent-net';
 import { isDeferredHistoryPush, deferredToolBoundary, buildHistoryWorkPatch, thinkingDeltaUpdatesWorkLine } from './historyViewPush';
 import { clearHistoryViewDeltas, withoutHistoryViewDeltaToken } from './historyViewDelta';
@@ -168,7 +169,8 @@ import { createToolResultLiveLimiter } from './toolResultLiveLimit';
 import { normalizeSessionProviderId } from '../maker-host/session-provider-store.js';
 import type { readDeviceLinkSettings } from './settings-store.desktop';
 import type { noteControllerAccessAllowed, noteControllerAccessDenied, syncRemoteControlAccessGeneration } from './remoteControlAccess.js';
-import { PLUGIN_OAUTH_CHANNEL, PROVIDER_GROUP_REMOTE_CHANNEL } from '@cindy/device-link';
+import { PLUGIN_OAUTH_CHANNEL, PROVIDER_GROUP_CHANGED_CHANNEL, PROVIDER_GROUP_REMOTE_CHANNEL } from '@cindy/device-link';
+import { CONTROLLED_MODEL_CATALOG_CHANGED } from '../../shared/controlledModelCatalog.js';
 import type { requestPluginOauth, invalidatePluginOauth } from '../plugin-oauth/runtime.js';
 import type { dispatchLocalInvoke } from './invoke-registry';
 import type {
@@ -1520,6 +1522,7 @@ const acceptedLinkControllers = new Map<string, {
   connection: PeerLinks;
   epoch: number;
   generation: number;
+  background: boolean;
 }>();
 
 /** A new acceptance after deactivation cannot revive work from the old link. */
@@ -1613,7 +1616,7 @@ function readConnectionEpoch(client: PeerLinks): number | undefined {
   return candidate.getConnectionEpoch?.();
 }
 
-function markControllerLinkActive(client: PeerLinks, deviceId: string): void {
+function markControllerLinkActive(client: PeerLinks, deviceId: string, background = false): void {
   const connection = connectionOf(client, deviceId);
   const epoch = readConnectionEpoch(connection);
   if (epoch !== undefined) controllerConnectionEpochByDevice.set(deviceId, epoch);
@@ -1627,8 +1630,8 @@ function markControllerLinkActive(client: PeerLinks, deviceId: string): void {
   const previous = acceptedLinkControllers.get(deviceId);
   const generation = connection.getPeerLinkGeneration?.(deviceId) ?? 0;
   if (!previous || previous.connection !== connection || previous.epoch !== (epoch ?? 0) ||
-      previous.generation !== generation) {
-    acceptedLinkControllers.set(deviceId, { connection, epoch: epoch ?? 0, generation });
+      previous.generation !== generation || previous.background !== background) {
+    acceptedLinkControllers.set(deviceId, { connection, epoch: epoch ?? 0, generation, background });
   }
 }
 
@@ -2684,12 +2687,64 @@ function listMessagePayload(dst: string, sessionId: string, payload: unknown): u
     ? { ...(payload as object), listMessage: true } : payload;
 }
 
+const BACKGROUND_CATALOG_CHANNELS = new Set([
+  'maker:provider:changed', 'maker:agents:changed', CONTROLLED_MODEL_CATALOG_CHANGED,
+]);
+
+function canNotifyCatalogPeer(client: PeerLinks, dst: string): boolean {
+  const settings = readDeviceLinkSettings();
+  return !isScopedPeer(dst) && settings.remoteControlEnabled && !settings.revokedControllers.includes(dst)
+    && captureInboundController(dst)() && canUsePeerDataPath(client, dst);
+}
+
+function canNotifyProviderGroup(dst: string): boolean {
+  return acceptedLinkControllers.get(dst)?.background === true &&
+    subscriptions.controllerSupports(dst, CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1);
+}
+
+function sendCatalogInvalidation(client: PeerLinks, dst: string, channel: string, ownerStamp?: PushOwnerStamp): void {
+  const linkCurrent = captureInboundController(dst);
+  sendPushBestEffort(dst, channel, {}, ownerStamp, () =>
+    linkCurrent() && canNotifyCatalogPeer(client, dst) &&
+    (channel !== PROVIDER_GROUP_CHANGED_CHANNEL || canNotifyProviderGroup(dst)));
+}
+
+function forwardProviderGroupChange(
+  client: PeerLinks, topic: Topic, payload: unknown, ownerStamp?: PushOwnerStamp,
+): void {
+  const legacyRefresh = (payload as { refreshProviders?: unknown } | null)?.refreshProviders === true;
+  const subscribers = new Set(subscriptions.getControllersForTopic(topic));
+  for (const [dst, link] of acceptedLinkControllers) {
+    if (!canNotifyCatalogPeer(client, dst)) continue;
+    if (canNotifyProviderGroup(dst)) {
+      sendCatalogInvalidation(client, dst, PROVIDER_GROUP_CHANGED_CHANNEL, ownerStamp);
+    } else if (legacyRefresh && (link.background || subscribers.has(dst))) {
+      // Structural group changes already refreshed provider lists on older controllers.
+      // A compatible peer receives one spelling of this invalidation.
+      sendCatalogInvalidation(client, dst, 'maker:provider:changed', ownerStamp);
+    }
+  }
+}
+
 function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerStamp): void {
   releaseSharedTaskWatchesOnWorkdirChange(channel, payload);
   if (!activeClient) return;
   const topic = topicForPush(channel, payload);
   if (!topic) return;
-  let remotePayload = payload;
+  const backgroundCatalogChange = BACKGROUND_CATALOG_CHANNELS.has(channel);
+  if (channel === PROVIDER_GROUP_CHANGED_CHANNEL || backgroundCatalogChange) {
+    const scope = broadcastTap.captureDataOwnerBroadcastScope();
+    if (!broadcastTap.isDataOwnerBroadcastScopeCurrent(scope)) return;
+    if (ownerStamp && (ownerStamp.dataOwnerId !== scope.ownerStamp?.dataOwnerId
+      || ownerStamp.ownerGeneration !== scope.ownerStamp?.ownerGeneration)) return;
+    if (channel === PROVIDER_GROUP_CHANGED_CHANNEL) {
+      forwardProviderGroupChange(activeClient, topic, payload, ownerStamp);
+      return;
+    }
+  }
+  const catalogSource = channel === CONTROLLED_MODEL_CATALOG_CHANGED
+    ? (payload as { sourcePeer?: string } | null)?.sourcePeer : undefined;
+  let remotePayload = catalogSource === undefined ? payload : {};
   if (
     channel === 'local-db:messages:created' &&
     payload &&
@@ -2725,6 +2780,10 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
     const lookup = known ? subscriptions.getKnownControllersForTopic : subscriptions.getControllersForTopic;
     const ordinary = [...new Set([...lookup(topic), ...(listMessage
       ? lookup('sessions').filter(receivesListMessages) : [])])];
+    if (catalogSource !== undefined) {
+      const sourceIndex = ordinary.indexOf(catalogSource);
+      if (sourceIndex !== -1) ordinary.splice(sourceIndex, 1);
+    }
     if (!sharedTaskTopic) return ordinary;
     const shared = lookup(sharedTaskTopic).filter((dst) => isSharedTaskPeer(dst)
       && captureSharedTaskPush(dst, channel, remotePayload)?.() === true);
@@ -2734,14 +2793,10 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
   // Background catalog readers have no sessions subscription and must not
   // acquire one (that changes control intent). Send only empty invalidations
   // over their already-accepted same-account link; no payload or new link.
-  if ((channel === 'maker:provider:changed' || channel === 'maker:agents:changed')
-    && readDeviceLinkSettings().remoteControlEnabled) {
-    for (const dst of acceptedLinkControllers.keys()) {
-      if (dsts.includes(dst) || isProviderSharePeer(dst) || isSharedTaskPeer(dst)
-        || !canUsePeerDataPath(activeClient, dst)
-        || isControllerRevoked(dst)
-        || !subscriptions.controllerSupports(dst, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1)) continue;
-      sendPushBestEffort(dst, channel, {}, ownerStamp);
+  if (backgroundCatalogChange) {
+    for (const [dst, link] of acceptedLinkControllers) {
+      if (!link.background || dst === catalogSource || dsts.includes(dst) || !canNotifyCatalogPeer(activeClient, dst)) continue;
+      sendCatalogInvalidation(activeClient, dst, channel, ownerStamp);
     }
   }
   // The active registry describes peer topic intent, not whether this host can
@@ -2928,9 +2983,12 @@ function sendPushBestEffort(
   channel: string,
   payload: unknown,
   ownerStamp?: PushOwnerStamp,
+  isCurrent?: () => boolean,
 ): void {
   sendBotCheckedPush(dst, channel, payload,
-    (projected) => sendPushBestEffortAuthorized(dst, channel, projected, ownerStamp),
+    (projected) => {
+      if (!isCurrent || isCurrent()) sendPushBestEffortAuthorized(dst, channel, projected, ownerStamp);
+    },
     (error) => reportPushFailure(dst, channel, error));
 }
 
@@ -3551,7 +3609,7 @@ function handleLinkOpen(
     scheduleLinkAcceptRetry(client, src, requestId, payload, acceptAttempt + 1);
     return;
   }
-  markControllerLinkActive(client, src);
+  markControllerLinkActive(client, src, capabilities.includes(DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1));
   noteControllerAccessAllowed(src);
   subscriptions.clearHistoryViews(src);
   if (knownModernController) {
@@ -5751,6 +5809,8 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
   try {
     let args = payload.args ?? [];
     const invocationOwner = broadcastTap.captureDataOwnerBroadcastScope();
+    const catalogLinkCurrent = payload.channel === ORCA_REMOTE_WORKER_MODELS_CHANNEL
+      ? captureInboundController(src) : undefined;
     // 参数级收敛:新建任务按实际执行端探测目录;worktree 等其它入口仍只接受本地目录。
     // SSH 历史记录只能解析端点,不能替代实时探测;解析结果必须传入真正的创建 handler。
     const guardedField = PATH_GUARDED_CHANNELS.get(payload.channel);
@@ -5870,6 +5930,13 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       ? await providerGroupRemoteHandler.decorateProviderList(projected)
       : projected;
     if (!broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner)) throw new Error('[NOT_FOUND] Session does not exist');
+    // The old model flag also existed on execution devices with partial notifications.
+    // Confirm full coverage only for the same link on which the model read arrived.
+    if (catalogLinkCurrent?.() && activeClient && canNotifyCatalogPeer(activeClient, src)
+      && canNotifyProviderGroup(src) && decorated && typeof decorated === 'object'
+      && (decorated as OrcaRemoteWorkerModelsResult).modelCatalogInvalidations === true) {
+      return { ok: true, result: { ...decorated, backgroundCatalogInvalidations: true } };
+    }
     return { ok: true, result: decorated };
   } catch (err) {
     // A failed page read releases a session kept folded across a link change.

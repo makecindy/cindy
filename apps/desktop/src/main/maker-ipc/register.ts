@@ -3321,6 +3321,7 @@ interface OrcaCollabService {
         /** 本次列出的位置(null = 任务所在电脑)。 */
         agentDeviceId?: string | null;
         modelCatalogInvalidations?: true;
+        backgroundCatalogInvalidations?: true;
         /** 可以放 Worker Agent 的其他位置(同账号电脑与收到的分享)。 */
         locations?: Array<{ agentDeviceId: string; name: string }>;
         codex?: Array<{

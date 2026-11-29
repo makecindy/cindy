@@ -3,7 +3,11 @@ import { createProviderShareInsightsReader } from '../providerShareInsights';
  * 被控端对供应商分享受邀者(另一个账号)的入口：只建后台链路、只放行远程 Agent 与过滤后的供应商列表，
  * 订阅与其他通道一律拒绝；撤权后迟到的结果不再带出数据；撤权只会命中受邀者对端。
  */
-import { providerShareGuestPeer, PROVIDER_SHARE_RELAY_CAPABILITY, type DeviceLinkClient, type ProviderShareGroupState } from '@cindy/device-link';
+import {
+  CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
+  PROVIDER_GROUP_CHANGED_CHANNEL, providerShareGuestPeer, PROVIDER_SHARE_RELAY_CAPABILITY,
+  type DeviceLinkClient, type ProviderShareGroupState,
+} from '@cindy/device-link';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({ access: null as null | { shareId: string; memberId: string; providerId: string } }));
@@ -36,6 +40,7 @@ import {
 } from '../dispatch.desktop';
 import { readLegacySubscriptionQuota } from '../../subscription-accounts/legacyQuota';
 import { canRetrySharedTaskRecovery, sharedTaskFailureReason } from '../../../shared/sharedTaskRecovery';
+import { tapWindowBroadcast } from '../broadcast-tap';
 
 const GUEST = providerShareGuestPeer('share-1', 'member-1', 'laptop');
 const ACCESS = { shareId: 'share-1', memberId: 'member-1', providerId: 'anthropic' };
@@ -45,9 +50,13 @@ function fakeClient() {
     sendLinkAccept: vi.fn(),
     closeLink: vi.fn(),
     getConnectionEpoch: () => 1,
+    getPeerLinkGeneration: () => 1,
     getStatus: () => 'online',
     sendInvokeResult: vi.fn(),
-  } as unknown as DeviceLinkClient & { sendLinkAccept: ReturnType<typeof vi.fn>; closeLink: ReturnType<typeof vi.fn> };
+    sendPush: vi.fn(),
+  } as unknown as DeviceLinkClient & {
+    sendLinkAccept: ReturnType<typeof vi.fn>; closeLink: ReturnType<typeof vi.fn>; sendPush: ReturnType<typeof vi.fn>;
+  };
 }
 
 beforeEach(() => {
@@ -103,11 +112,26 @@ describe('provider share link admission', () => {
   it('accepts an admitted guest that declares the capability, as a background link only', () => {
     state.access = ACCESS;
     const client = fakeClient();
-    __testing.handleLinkOpen(client, GUEST, 'req-1', { capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY] } as never, 0, true);
+    __testing.setActiveClient(client);
+    __testing.handleLinkOpen(client, GUEST, 'req-1', { capabilities: [
+      PROVIDER_SHARE_RELAY_CAPABILITY, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
+    ] } as never, 0, true);
     expect(client.sendLinkAccept).toHaveBeenCalledTimes(1);
     expect(client.sendLinkAccept.mock.calls[0][2].capabilities).toContain(PROVIDER_SHARE_RELAY_CAPABILITY);
     expect(client.closeLink).not.toHaveBeenCalled();
     expect(__testing.getActiveControllers()).toEqual([]);
+    // A valid grant for this one provider never admits the peer to the
+    // account-level catalog and group invalidations.
+    __testing.handleLinkOpen(client, 'owner-pc', 'owner-open', { capabilities: [
+      DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
+    ] } as never);
+    for (const channel of ['maker:model-catalog:changed', PROVIDER_GROUP_CHANGED_CHANNEL]) {
+      tapWindowBroadcast(channel, { refreshProviders: true });
+    }
+    expect(client.sendPush.mock.calls.map(([peer, channel, payload]) => [peer, channel, payload])).toEqual([
+      ['owner-pc', 'maker:model-catalog:changed', {}],
+      ['owner-pc', PROVIDER_GROUP_CHANGED_CHANNEL, {}],
+    ]);
   });
 
   it('logs why a guest is refused, at most once a minute per reason', async () => {
