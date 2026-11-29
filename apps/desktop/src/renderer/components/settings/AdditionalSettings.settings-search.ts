@@ -6,6 +6,14 @@ import {
 
 /** Small settings rows share these definitions with the static search catalog. */
 export const additionalSettings = defineSettings({
+  botQuota: {
+    id: 'personalization.botQuota',
+    tab: 'personalization',
+    targetId: 'settings-bot-quota',
+    titleKey: 'settings.chipMetrics.botQuota.label',
+    descriptionKey: 'settings.chipMetrics.botQuota.hint',
+    sectionKey: 'settings.personalization.title',
+  },
   lsp: {
     id: 'general.lsp',
     tab: 'general',

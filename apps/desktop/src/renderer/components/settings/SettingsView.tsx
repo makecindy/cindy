@@ -1,3 +1,4 @@
+import { BotQuotaSettingsRow } from './BotQuotaSettingsRow';
 import { generalSettings } from './GeneralSettings.settings-search';
 import { billingSettings } from './BillingSettings.settings-search';
 import { usageHistorySettings } from './usage/UsageHistorySection.settings-search';
@@ -660,6 +661,9 @@ function SettingsViewContent() {
                   {/* 消息流链接/HTML 文件左键的默认打开位置(内置侧边栏 / 系统浏览器) */}
                   <section id={personalizationSettings.linkOpen.targetId} aria-label={t(personalizationSettings.linkOpen.titleKey)}>
                     <LinkOpenSection />
+                  </section>
+                  <section aria-label={t('settings.chipMetrics.botQuota.label')}>
+                    <SettingsCard><BotQuotaSettingsRow /></SettingsCard>
                   </section>
                   {/* "小技巧" section —— TipsSection 内部把多个功能性 cell
                       (SilentEncryptedRetryCell / ChatEmbeddingCell) 装在一个共享灰底 container,

@@ -1592,3 +1592,18 @@ describe('TodaySpendChip Claude subscription popover', () => {
     ).toEqual(['80', '60']);
   });
 });
+
+// Unit / #13780: Buddy summaries must retain account windows while suppressing
+// the task value; existing tests only cover the ordinary task chip.
+it('can show Buddy quota windows without the task-value segment', () => {
+  const money = usdMoney(8.15, 'value-estimate');
+  mocks.sessionUsage = { actualMoney: null, estimatedValueMoney: money, totalMoney: money };
+  mocks.claudeSnapshot = { source: 'oauth-endpoint', fiveHour: { utilization: 25 }, sevenDay: { utilization: 76 } };
+  const props = { vendorKey: 'cc' as const, providerId: 'anthropic', modelId: 'claude-fable-5-2', sessionId: 'buddy' };
+  const view = render(<TodaySpendChip {...props} showSessionValue={false} />);
+  expect(screen.getByTestId('task-usage-trigger').textContent).toContain('75%');
+  expect(screen.getByTestId('task-usage-trigger').textContent).toContain('24%');
+  expect(screen.getByTestId('task-usage-trigger').textContent).not.toContain('本任务价值');
+  view.rerender(<TodaySpendChip {...props} />);
+  expect(screen.getByTestId('task-usage-trigger').textContent).toContain('本任务价值');
+});

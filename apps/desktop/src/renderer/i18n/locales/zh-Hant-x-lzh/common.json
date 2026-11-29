@@ -5757,6 +5757,10 @@
           "label": "差事 — 今差事累計",
           "hint": "今差事終身累計 USD，跨 resume 而持存"
         }
+      },
+      "botQuota": {
+        "label": "顯同伴耗用",
+        "hint": "於輸入處下顯今帳限額。"
       }
     },
     "compatMode": {

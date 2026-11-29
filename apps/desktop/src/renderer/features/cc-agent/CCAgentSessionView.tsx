@@ -1,3 +1,4 @@
+import { BotQuotaSummary } from '@/components/status/BotQuotaSummary';
 import { useInCompanionSplitPane, useSplitPaneFocus } from '@/features/cc-agent/splitPaneFocus';
 import { useProjectInfo } from './hooks/useProjectInfo';
 import { SessionProjectSettingsDialog } from './sidebar/SessionProjectMenuButton';
@@ -7636,7 +7637,28 @@ function CCAgentSessionContent({
                   </div>
                 </div>
               ) : (
-                <PluginUiSlot position="statusbar" sessionId={sessionId} disabled={!!session?.remoteHostId || !!session?.deviceLinkDeviceId} />
+                <div className="mt-1.5 flex min-w-0 items-center justify-end gap-3 px-1">
+                  <PluginUiSlot position="statusbar" sessionId={sessionId} disabled={!!session?.remoteHostId || !!session?.deviceLinkDeviceId} />
+                  <BotQuotaSummary visible={viewVisible}>
+                    {pluginUsageKey ? (
+                      viewVisible && !session?.remoteHostId && !isSharedTaskPeer(remoteDeviceId ?? '')
+                      && usageAccount.kind !== 'unreadable' && (usageEngine?.reportsUsage || !usageCatalogue) && (
+                        <PluginEngineUsageChip key={JSON.stringify([dataOwnerGeneration, taskAccountDeviceId, pluginUsageKey, pluginUsageSessionId, borrowedPluginEngine])}
+                          engineKey={pluginUsageKey} name={usageEngine?.name} deviceId={taskAccountDeviceId}
+                          modelId={pluginEngineSwitchIntent?.model ?? session?.model ?? null}
+                          modelName={pluginEngineModelName(usageEngine, pluginEngineSwitchIntent?.model ?? session?.model ?? '') ?? null}
+                          running={agentStatus.isRunning} hosted={borrowedPluginEngine} sessionId={pluginUsageSessionId ?? undefined} />
+                      )
+                    ) : (!pluginEngineTask || agentSwitchIntent) && (
+                      <TodaySpendChip showSessionValue={false}
+                        vendorKey={normalizeDbAgentKind(displayAgentKind)}
+                        modelId={agentSwitchIntent?.model ?? session?.model ?? null}
+                        providerId={usageChipProviderId} sessionId={sessionId}
+                        remoteHostId={session?.remoteHostId ?? null}
+                        deviceLinkDeviceId={remoteDeviceId ?? null} usageAccount={usageAccount} />
+                    )}
+                  </BotQuotaSummary>
+                </div>
               )}
             </div>
           </div>

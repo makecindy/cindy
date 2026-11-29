@@ -5736,6 +5736,10 @@
           "label": "Sitzung — Gesamtsumme der aktuellen Sitzung",
           "hint": "Gesamtkosten dieser Sitzung in USD, auch nach dem Fortsetzen gespeichert"
         }
+      },
+      "botQuota": {
+        "label": "Nutzung in Freund-Chats anzeigen",
+        "hint": "Das Kontingent des aktuellen Kontos unter dem Eingabefeld anzeigen."
       }
     },
     "compatMode": {
