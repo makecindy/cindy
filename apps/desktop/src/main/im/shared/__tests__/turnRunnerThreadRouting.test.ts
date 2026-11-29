@@ -15,7 +15,7 @@ import { activateTelegramQuestionReply } from '../../../maker-ipc/telegramQuesti
 import { readTelegramReplyMediaScope, readChannelToolScope } from '../channelToolScope';
 
 import type { AgentEvent, InteractionDecision, InteractionRequest, InteractionResolver, Session, SessionSendResult } from '@cindy/maker-core';
-import type { ChannelIM } from '@cindy/im';
+import { TelegramIM, type ChannelIM, type IMHost, type TelegramApiClient, type TgMessage } from '@cindy/im';
 
 const mocks = vi.hoisted(() => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -114,12 +114,17 @@ vi.mock('../../../destructiveGuard', () => ({
   checkDestructiveToolCall: mocks.checkDestructiveToolCall,
 }));
 vi.mock('../apiKey', () => ({ readXdGatewayApiKey: mocks.readXdGatewayApiKey }));
+vi.mock('../../telegram/behaviorStore', () => ({
+  readTelegramPersona: () => ({ botName: '', soul: '' }),
+}));
 vi.mock('../fbotTitle', () => ({
   FBOT_DRAFT_TITLE: 'FBot · New',
   generateAndPersistFbotTitle: mocks.generateAndPersistFbotTitle,
 }));
 
 import { ImAccountScopeClosedError } from '../../accountBoundary';
+import { buildTelegramAdapter } from '../../telegram/adapter';
+import { createMessageHandler } from '../messageHandler';
 import { createTurnRunner, type ImTurnRunner } from '../turnRunner';
 import { installDesktopInteractionHandler } from '../../../maker-ipc/interactionRouter';
 import { setSilencedRunProbe } from '../../../scheduler-host/silent-output';
@@ -197,7 +202,7 @@ function rowFor(id: string): ImSessionRow {
 const sessionIdFor = (bot: string, user: string, scope?: string): string =>
   scope ? `slack_${bot}_${user}_${scope.replace(/\./g, '_')}` : `slack_${bot}_${user}`;
 
-const fakeRepo: ImSessionRepo = {
+const makeSessionRepo = (sessionIdFor: ImSessionRepo['sessionIdFor']): ImSessionRepo => ({
   sessionIdFor,
   peekSession: async () => null,
   peekSessionById: async () => null,
@@ -212,7 +217,8 @@ const fakeRepo: ImSessionRepo = {
     return row;
   }),
   getDefaultEffortFor: () => 'high',
-};
+});
+const fakeRepo = makeSessionRepo(sessionIdFor);
 
 const fakeCards = {
   buildPermissionCard: vi.fn(),
@@ -333,6 +339,130 @@ async function runTurn(scopeKey: string, text = 'hello'): Promise<void> {
 // 这些用例断言中文控制文案：显式切到 zh-CN，结束后复位为 en。
 beforeEach(() => setMainLocale('zh-CN'));
 afterEach(() => setMainLocale('en'));
+
+// In-process integration (unit tier), IM turn flow §3.1: private-topic updates
+// must lead to separate tasks and progress/final replies in the originating topic.
+// Transport-only and Slack runner tests don't cover the desktop Telegram handoff.
+// Minimal input: A and B in one private chat, then A again while B is still running.
+it('isolates interleaved Telegram private topics and reuses the first topic for its follow-up', async () => {
+  const chat = { id: 111, type: 'private' } as const;
+  const topicUpdate = (id: number, thread: number, text: string) => ({
+    update_id: id,
+    message: {
+      message_id: id, chat, date: Math.floor(Date.now() / 1000), text,
+      from: { id: chat.id, is_bot: false, first_name: 'Owner' },
+      message_thread_id: thread, is_topic_message: true,
+    } satisfies TgMessage,
+  });
+  const followUp = Promise.withResolvers<ReturnType<typeof topicUpdate>[]>();
+  let poll = 0;
+  let sentId = 100;
+  const sends: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const api: TelegramApiClient = {
+    async call<T>(method: string, params = {}, signal?: AbortSignal): Promise<T> {
+      switch (method) {
+        case 'getMe': return { id: 999, is_bot: true, first_name: 'Cindy', username: 'cindy_test_bot' } as T;
+        case 'getUpdates': {
+          const index = poll++;
+          if (index === 0) return [topicUpdate(1, 77, 'Start alpha'), topicUpdate(2, 88, 'Start beta')] as T;
+          return new Promise<T>((resolve, reject) => {
+            const abort = () => reject(new Error('poll aborted'));
+            if (signal?.aborted) return abort();
+            signal?.addEventListener('abort', abort, { once: true });
+            if (index === 1) void followUp.promise.then(updates => {
+              signal?.removeEventListener('abort', abort);
+              resolve(updates as T);
+            });
+          });
+        }
+        case 'sendMessage':
+        case 'sendRichMessage':
+          sends.push({ method, params });
+          return { message_id: ++sentId, chat, date: 1 } as T;
+        default: return true as T;
+      }
+    },
+    callForm: async () => { throw new Error('unexpected media upload'); },
+    fileUrl: () => { throw new Error('unexpected media download'); },
+  };
+  const secrets = new Map<string, string>();
+  const host: IMHost = {
+    secrets: {
+      read: key => secrets.get(key) ?? null,
+      readResult: key => secrets.has(key) ? { kind: 'value', value: secrets.get(key)! } : { kind: 'missing' },
+      write: (key, value) => (secrets.set(key, value), true),
+      remove: key => { secrets.delete(key); },
+      isAvailable: () => true,
+    },
+    ipc: {
+      handle: vi.fn(), broadcast: vi.fn(),
+      throwIpcError: (_code, message) => { throw new Error(message); },
+    },
+    paths: { feishuMediaDir: '/unused' },
+    httpPostForm: async () => { throw new Error('unexpected HTTP request'); },
+    createLogger: () => mocks.logger,
+  };
+  const im = new TelegramIM(host, { apiFactory: () => api, privateTopics: true });
+  const adapter = buildTelegramAdapter(im, fakeAdapter.config);
+  const repo = makeSessionRepo(adapter.sessions.sessionIdFor);
+  runner = createTurnRunner(adapter, repo, fakeCards);
+  const unsubscribe = createMessageHandler(adapter, { handleSlashCommand: async () => false }, runner)(im);
+  const modelReceived = (harness: SessionHarness, input: string, call: number) => {
+    expect(harness.send).toHaveBeenNthCalledWith(call,
+      expect.objectContaining({ content: expect.stringContaining(input) }), expect.anything());
+  };
+  const expectSend = (method: string, thread: number, body: object) => expect(sends).toContainEqual({
+    method, params: expect.objectContaining({ chat_id: String(chat.id), message_thread_id: thread, ...body }),
+  });
+  const progress = async (harness: SessionHarness, thread: number, text: string) => {
+    harness.emit({ type: 'text', data: { text } });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expectSend('sendMessage', thread, { text: expect.stringContaining(text) });
+  };
+  const finish = async (harness: SessionHarness, thread: number, text: string) => {
+    harness.emit({ type: 'text', data: { text, isFinal: true } });
+    harness.emit({ type: 'done', data: {} });
+    await vi.waitFor(() => expectSend('sendRichMessage', thread, { rich_message: { markdown: text } }));
+  };
+  vi.useFakeTimers(); // Drive Telegram's throttled progress sends without wall-clock sleeps.
+  try {
+    await im.setConfig({ token: 'test-token', ownerUserId: String(chat.id) });
+    sends.length = 0; // Ignore the link confirmation; all turn output must be topic-scoped.
+    await vi.waitFor(() => expect([...harnesses.keys()].sort()).toEqual([
+      'telegram_999_p-111-77', 'telegram_999_p-111-88',
+    ]));
+    const alpha = harnesses.get('telegram_999_p-111-77')!;
+    const beta = harnesses.get('telegram_999_p-111-88')!;
+    await vi.waitFor(() => {
+      modelReceived(alpha, 'Start alpha', 1);
+      modelReceived(beta, 'Start beta', 1);
+    });
+    await progress(alpha, 77, 'Alpha progress');
+    await progress(beta, 88, 'Beta progress');
+    await finish(alpha, 77, 'Alpha answer');
+
+    followUp.resolve([topicUpdate(3, 77, 'Continue alpha')]);
+    await vi.waitFor(() => modelReceived(alpha, 'Continue alpha', 2));
+    await progress(alpha, 77, 'Follow-up progress');
+    await finish(beta, 88, 'Beta answer');
+    await finish(alpha, 77, 'Follow-up answer');
+
+    expect(repo.createSession).toHaveBeenCalledTimes(2);
+    expect(alpha.send).toHaveBeenCalledTimes(2);
+    expect(beta.send).toHaveBeenCalledTimes(1);
+    expect(sends.map(({ method, params }) => [method, params.message_thread_id])).toEqual([
+      ['sendMessage', 77], ['sendMessage', 88], ['sendRichMessage', 77],
+      ['sendMessage', 77], ['sendRichMessage', 88], ['sendRichMessage', 77],
+    ]);
+  } finally {
+    unsubscribe();
+    try {
+      await runner.disposeAllSessions();
+    } finally {
+      try { await im.dispose(); } finally { vi.useRealTimers(); }
+    }
+  }
+});
 
 // Integration regression: the personal Telegram runner reaches the real interaction router.
 const questionCases = (['telegram', 'feishu', 'discord'] as const).flatMap(channel =>

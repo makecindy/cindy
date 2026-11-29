@@ -47,7 +47,7 @@ import {
   type TgUser,
 } from './api.js';
 import { chunkTelegramSource } from './chunk.js';
-import { decodeLaneUserId, decodeMessageId, encodeLaneUserId, encodeMessageId } from './codec.js';
+import { decodeLaneUserId, decodeMessageId, decodePrivateTopicUserId, encodeLaneUserId, encodeMessageId } from './codec.js';
 import { buildCardPayload, hasLiveCallbackToken, parseCallbackQuery } from './components.js';
 import {
   collectGroupHistoryMedia,
@@ -59,6 +59,7 @@ import {
   hasDownloadableMedia,
   isForwardedMessage,
   laneThreadIdOf,
+  privateTopicUserIdOf,
   normalizeMessage,
   type TelegramGroupWindowEntry,
 } from './inbound.js';
@@ -352,6 +353,8 @@ export const TELEGRAM_DEFAULT_BEHAVIOR: TelegramBehaviorConfig = {
 };
 
 export interface TelegramIMOptions {
+  /** Route Telegram Threaded Mode DMs independently on the personal bot. */
+  privateTopics?: boolean;
   /** cindy-media:// / xdt-image:// → 本地绝对路径(出站图片上传用)。 */
   resolveImageUrl?: (url: string) => string;
   /** Expired-card notice; a function is read at send time so it follows the current UI language. */
@@ -543,7 +546,9 @@ export class TelegramIM extends BaseIM implements ChannelIM {
    */
   private readonly groupMediaPool = new Map<string, TgMessage>();
   /** Trusted question recipient, keyed by actual Telegram message identity. */
-  private readonly questionRespondents = new Map<string, { respondent: string; closed: boolean }>();
+  private readonly questionRespondents = new Map<string, { respondent: string; closed: boolean; lane: string }>();
+  /** Sent private-topic cards, used when callback updates omit the thread field. */
+  private readonly privateTopicCards = new Map<string, { lane: string; generation: number }>();
   /** 非 owner 礼貌回应的 per-user 冷却(userId → 上次回应 ts)。 */
   private readonly strangerNoticeAt = new Map<string, number>();
   /** ambient 触发的原生 messageId(`chatId|msgId`) — 表情回应抑制名单(FIFO 512)。 */
@@ -953,7 +958,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       allImageUrls.push(...imageUrls);
     }
     if (allImageUrls.length > 0 && firstMessageId) {
-      await this.uploadImages(firstMessageId, allImageUrls);
+      await this.uploadImages(firstMessageId, allImageUrls, this.targetOf(userId).message_thread_id);
     }
     return { messageId: firstMessageId };
   }
@@ -969,7 +974,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       questionRespondentId?: string;
     },
   ): Promise<{ messageId: string }> {
-    const questionGeneration = this.configVersion;
+    const cardGeneration = this.configVersion;
     // **只有授权类卡片**转宿主私聊(调用方用 deliverToOwnerDm 点名): 群里的授权卡消不掉,
     // 且只有 owner 能回答它。命令卡 / 会话选择卡(/ctr 等)不传这个开关 —— 它们的回调必须
     // 落在原群 lane, 否则 exitControl 释放的是宿主私聊那把锁而不是原群锁。
@@ -1023,12 +1028,17 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
     });
     this.commitReplyTarget(lease);
-    if (questionGeneration === this.configVersion && opts?.questionRespondentId && /^\d+$/.test(opts.questionRespondentId)) {
-      this.questionRespondents.set(encodeMessageId(String(sent.chat.id), String(sent.message_id)), { respondent: opts.questionRespondentId, closed: false });
+    const messageId = encodeMessageId(String(sent.chat.id), String(sent.message_id));
+    if (cardGeneration === this.configVersion && decodePrivateTopicUserId(userId)) {
+      this.privateTopicCards.set(messageId, { lane: userId, generation: cardGeneration });
+      if (this.privateTopicCards.size > 512) this.privateTopicCards.delete(this.privateTopicCards.keys().next().value!);
+    }
+    if (cardGeneration === this.configVersion && opts?.questionRespondentId && /^\d+$/.test(opts.questionRespondentId)) {
+      this.questionRespondents.set(messageId, { respondent: opts.questionRespondentId, closed: false, lane: userId });
       while (this.questionRespondents.size > 512) this.questionRespondents.delete(this.questionRespondents.keys().next().value!);
     }
     this.recordOwnEcho(userId, spec.title ? `[${spec.title}]` : spec.body.slice(0, 100), sent);
-    return { messageId: encodeMessageId(String(sent.chat.id), String(sent.message_id)) };
+    return { messageId };
   }
 
   async updateInteractiveCard(messageId: string, spec: InteractiveCardSpec, opts?: { questionRespondentId?: string; questionClosed?: boolean }): Promise<void> {
@@ -1139,6 +1149,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
           await this.uploadImages(
             messageId,
             imageUrls,
+            this.targetOf(userId).message_thread_id,
             () => this.assertRoundStillLive(round),
             imageOpts,
           );
@@ -2225,8 +2236,10 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     opts: { skipGroupWindow?: boolean } = {},
   ): Promise<void> {
     if (!m.from) return;
+    const privateTopic = privateTopicUserIdOf(m, this.opts.privateTopics === true);
+    const senderId = m.chat.type === 'private' ? (privateTopic ?? String(m.from.id)) : this.resolveGroupLane(m);
     const respondent = m.reply_to_message && this.questionRespondents.get(encodeMessageId(String(m.chat.id), String(m.reply_to_message.message_id)));
-    if (respondent && !respondent.closed && respondent.respondent !== String(m.from.id)) return;
+    if (respondent && !respondent.closed && (respondent.respondent !== String(m.from.id) || respondent.lane !== senderId)) return;
     // Recheck settled albums: membership can change while their media is buffered.
     if ((m.chat.type === 'group' || m.chat.type === 'supergroup')
       && String(m.from.id) !== this.ownerUserId && !this.groupAdmission().allows(m.chat.id)) return;
@@ -2234,7 +2247,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     if (respondent && !respondent.closed && staleFor === null && m.text?.trim() && !m.text.startsWith('/')
       && (m.chat.type !== 'private' || String(m.from.id) === this.ownerUserId)) {
       const event: IMCardActionEvent = { channelName: 'telegram',
-        senderId: m.chat.type === 'private' ? String(m.from.id) : this.resolveGroupLane(m),
+        senderId,
         chatId: String(m.chat.id), messageId: encodeMessageId(String(m.chat.id), String(m.reply_to_message!.message_id)),
         buttonId: 'question:reply', actorId: String(m.from.id), payload: { answerText: m.text },
       };
@@ -2271,12 +2284,12 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         return;
       }
       if (this.behaviorOf().replyQuoteDm === 'first') {
-        this.queueReplyTarget(String(m.from.id), String(m.message_id));
+        this.queueReplyTarget(senderId, String(m.message_id));
       }
       // DM 也要 typing: 首条真实消息落地前, 聊天列表/标题栏的「正在输入…」
       // 是唯一反馈, 靠 sendChatAction(Chris 2026-07-30 实测点名缺失)。
-      this.startTypingLoop(String(m.chat.id));
-      this.emitMessage(event);
+      this.startTypingLoop(String(m.chat.id), this.targetOf(senderId).message_thread_id);
+      this.emitMessage(privateTopic ? { ...event, senderId, actorId: String(m.from.id) } : event);
       return;
     }
 
@@ -2391,13 +2404,22 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         .call('answerCallbackQuery', { callback_query_id: q.id, ...extra })
         .catch(() => undefined);
     };
-    const event = parseCallbackQuery(q);
+    const privateTopic = q.message && privateTopicUserIdOf(q.message, this.opts.privateTopics === true);
+    const sentCard = q.message?.chat.type === 'private'
+      ? this.privateTopicCards.get(encodeMessageId(String(q.message.chat.id), String(q.message.message_id)))
+      : undefined;
+    if (sentCard && (sentCard.generation !== generation || (privateTopic && privateTopic !== sentCard.lane))) {
+      answer();
+      return;
+    }
+    const event = q.message?.date === 0 ? null : parseCallbackQuery(q, sentCard?.lane ?? privateTopic);
     const question = event?.buttonId.startsWith('aq:') === true;
     const groupQuestionAllowed = !q.message || !['group', 'supergroup'].includes(q.message.chat.type)
       || this.groupAdmission().allows(q.message.chat.id);
     if (question
       ? !groupQuestionAllowed || this.questionRespondents.get(event!.messageId)?.respondent !== String(q.from.id)
         || this.questionRespondents.get(event!.messageId)?.closed === true
+        || this.questionRespondents.get(event!.messageId)?.lane !== event!.senderId
       : String(q.from.id) !== this.ownerUserId) {
       answer();
       return;
@@ -2479,9 +2501,9 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     return encodeLaneUserId(String(m.chat.id), laneThreadIdOf(m));
   }
 
-  /** userId → sendMessage 目标参数(私聊 chat_id = user id; lane 解码回群)。 */
+  /** Route key → native Bot API destination. */
   private targetOf(userId: string): { chat_id: string; message_thread_id?: number } {
-    const lane = decodeLaneUserId(userId);
+    const lane = decodePrivateTopicUserId(userId) ?? decodeLaneUserId(userId);
     if (!lane) return { chat_id: userId };
     if (!lane.threadId) return { chat_id: lane.chatId };
     return { chat_id: lane.chatId, message_thread_id: Number(lane.threadId) };
@@ -2652,7 +2674,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     const abortSignal = this.outboundAbortSignal();
     // 首条真实消息即将出现 — typing 使命完成(客户端收到消息也会自动清)。
     if (typeof params.chat_id === 'string' || typeof params.chat_id === 'number') {
-      this.stopTypingLoopsForChat(String(params.chat_id));
+      this.stopTypingLoop(`${params.chat_id}:${params.message_thread_id ?? ''}`);
     }
     // 退避判据与官方 bot 的 msg.op 进度出站同源(outboundPolicy.ts)。sleep 在 abort
     // 时提前 resolve(不 reject), 所以醒来后由 isLive 显式核验; 已停止就抛回原始
@@ -2872,13 +2894,14 @@ export class TelegramIM extends BaseIM implements ChannelIM {
   private async uploadImages(
     messageId: string,
     imageRefs: string[],
+    threadId: number | undefined,
     assertLive?: () => void,
     opts?: { startIndex?: number; onProgress?: (deliveredCount: number) => void },
   ): Promise<void> {
     const api = this.api;
     if (!api || imageRefs.length === 0) return;
-    // 图片以 reply 挂回答案锚点消息: 论坛 topic 内自动跟随该 topic(裸发会
-    // 落进 General), 视觉上也和答案连成一体; 锚点被删则降级普通发送。
+    // Anchor photos to the answer, but route independently so a deleted answer
+    // cannot move the photos out of the originating topic.
     const { chatId, messageId: anchorNativeId } = decodeMessageId(messageId);
     const anchorReply = {
       reply_parameters: {
@@ -2913,7 +2936,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
 
     if (pending.length === 1) {
       assertLive?.();
-      await this.sendSinglePhoto(chatId, pending[0], anchorReply);
+      await this.sendSinglePhoto(chatId, pending[0], threadId, anchorReply);
       delivered += 1;
       report();
       return;
@@ -2923,7 +2946,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       assertLive?.();
       // 单张不成相册, 直接走单发 —— 这条是正常路径, 不是相册失败。
       const outcome =
-        group.length > 1 ? await this.sendPhotoAlbum(chatId, group, anchorReply) : 'rejected';
+        group.length > 1 ? await this.sendPhotoAlbum(chatId, group, threadId, anchorReply) : 'rejected';
       if (outcome === 'uncertain') {
         // 可能已经发出去了, 不补发 —— 同理也要记进已收口, 重试不得重来。
         delivered += group.length;
@@ -2933,7 +2956,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       if (outcome === 'rejected') {
         for (const absPath of group) {
           assertLive?.();
-          await this.sendSinglePhoto(chatId, absPath, anchorReply);
+          await this.sendSinglePhoto(chatId, absPath, threadId, anchorReply);
           delivered += 1;
           report();
         }
@@ -3012,6 +3035,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
   private async sendSinglePhoto(
     chatId: string,
     absPath: string,
+    threadId: number | undefined,
     anchorReply?: { reply_parameters: { message_id: number; allow_sending_without_reply: true } },
   ): Promise<void> {
     const api = this.api;
@@ -3019,6 +3043,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     try {
       const form = new FormData();
       form.set('chat_id', chatId);
+      if (threadId !== undefined) form.set('message_thread_id', String(threadId));
       if (anchorReply) form.set('reply_parameters', JSON.stringify(anchorReply.reply_parameters));
       form.set('photo', new Blob([fs.readFileSync(absPath)]), path.basename(absPath));
       await api.callForm('sendPhoto', form);
@@ -3040,6 +3065,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
   private async sendPhotoAlbum(
     chatId: string,
     absPaths: string[],
+    threadId: number | undefined,
     anchorReply?: { reply_parameters: { message_id: number; allow_sending_without_reply: true } },
   ): Promise<'sent' | 'rejected' | 'uncertain'> {
     const api = this.api;
@@ -3053,6 +3079,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     try {
       form = new FormData();
       form.set('chat_id', chatId);
+      if (threadId !== undefined) form.set('message_thread_id', String(threadId));
       if (anchorReply) form.set('reply_parameters', JSON.stringify(anchorReply.reply_parameters));
       form.set(
         'media',

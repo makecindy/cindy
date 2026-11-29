@@ -17,7 +17,7 @@ import { captureImContext } from '../../../shared/imMessageSource';
 
 import fs from 'node:fs';
 import type { TelegramIM } from '@cindy/im';
-import { decodeTelegramLaneUserId, decodeTelegramMessageId } from '@cindy/im';
+import { decodeTelegramLaneUserId, decodeTelegramMessageId, decodeTelegramPrivateTopicUserId } from '@cindy/im';
 
 import type { ImChannelAdapter, ImOrchestratorConfig } from '../shared/types';
 import { ownerScopedImUserDataPath } from '../ownerScopedStorage';
@@ -232,7 +232,7 @@ export function buildTelegramAdapter(
       // a DM alone is never proof of ownership (including legacy guest lanes).
       if (
         !lane &&
-        !(event.speaker ? event.speaker.isOwner : event.senderId === telegramIm.getOwnerUserId())
+        !(event.speaker ? event.speaker.isOwner : (event.actorId ?? event.senderId) === telegramIm.getOwnerUserId())
       ) return undefined;
       const provider = `telegram-personal:${event.contextId}`;
       return {
@@ -271,14 +271,15 @@ export function buildTelegramAdapter(
         ? event.speaker?.isOwner === true
         : event.speaker
           ? event.speaker.isOwner
-          : event.senderId === telegramIm.getOwnerUserId();
+          : (event.actorId ?? event.senderId) === telegramIm.getOwnerUserId();
+      const destination = lane ?? decodeTelegramPrivateTopicUserId(event.senderId);
       return {
         channel: 'telegram',
         im: telegramIm,
         botId: event.contextId,
         laneUserId: event.senderId,
-        chatId: lane ? lane.chatId : event.senderId,
-        threadId: lane ? lane.threadId : '',
+        chatId: destination?.chatId ?? event.senderId,
+        threadId: destination?.threadId ?? '',
         chatKind: lane ? 'group' : 'direct',
         requesterIsOwner,
         triggerMessageId,

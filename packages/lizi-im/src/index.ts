@@ -165,6 +165,7 @@ export {
 export type { XdtFileRef, XdtImageRef, XdtRefTransform } from './xdtRefs.js';
 export {
   decodeLaneUserId as decodeTelegramLaneUserId,
+  decodePrivateTopicUserId as decodeTelegramPrivateTopicUserId,
   encodeLaneUserId as encodeTelegramLaneUserId,
   decodeMessageId as decodeTelegramMessageId,
 } from './telegram/codec.js';

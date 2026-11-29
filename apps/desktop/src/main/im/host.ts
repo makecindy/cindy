@@ -265,6 +265,7 @@ export const discordIm = createDiscordIM(host, {
     personalChatMembersAllowed('discord', discordIm.botContextId, `${lane.guildId}/${lane.channelId}`),
 });
 export const telegramIm = createTelegramIM(host, {
+  privateTopics: true,
   resolveImageUrl: resolveManagedImageAbsPath,
   expiredCardNotice: () => telegramUiText.expiredCardNotice,
   ownerNoticeText: (phase) => t(`settings.telegramBot.ownerNotice.${phase}`),

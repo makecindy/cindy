@@ -114,7 +114,7 @@ export function hasLiveCallbackToken(message: TgCallbackQuery['message']): boole
  * 群聊里时用群 lane id(编排层按它路由回会话), 私聊时用按键者数字 id。
  * ref 失效(重启/淘汰)返回 null — 调用方负责回「已过期」。
  */
-export function parseCallbackQuery(q: TgCallbackQuery): IMCardActionEvent | null {
+export function parseCallbackQuery(q: TgCallbackQuery, privateTopicUserId?: string): IMCardActionEvent | null {
   if (!q.data || !q.message) return null;
   const decoded = decodeCallbackData(q.data);
   if (!decoded) return null;
@@ -126,7 +126,7 @@ export function parseCallbackQuery(q: TgCallbackQuery): IMCardActionEvent | null
       : '';
   return {
     channelName: 'telegram',
-    senderId: isPrivate ? String(q.from.id) : encodeLaneUserId(String(chat.id), laneThreadId),
+    senderId: isPrivate ? (privateTopicUserId ?? String(q.from.id)) : encodeLaneUserId(String(chat.id), laneThreadId),
     chatId: String(chat.id),
     messageId: encodeMessageId(String(chat.id), String(q.message.message_id)),
     buttonId: decoded.buttonId,

@@ -18,7 +18,7 @@ export function findImQuestionReply(im: TextChannelIM, event: Reply): (() => Pro
     const coded = event.text.trim().match(/^\[?(Q[0-9a-f]{8})\]?\s+([\s\S]+)$/i);
     const quoted = event.replyContext?.messageId && entry.messages.has(event.replyContext.messageId);
     if (!quoted && coded?.[1].toLowerCase() !== entry.code.toLowerCase()) continue;
-    if (event.senderId !== entry.lane || (event.speaker?.id ?? event.senderId) !== entry.respondent
+    if (event.senderId !== entry.lane || (event.speaker?.id ?? event.actorId ?? event.senderId) !== entry.respondent
       || (entry.scope !== undefined && event.scopeKey !== entry.scope) || !entry.current()) {
       return async () => false; // Matched another person's question: never enqueue as a model turn.
     }
