@@ -170,7 +170,7 @@ it('runs native call and preview for an agentless Cindy AI Gateway realtime sele
   const gatewaySelection = {
     mode: 'realtime' as const,
     providerId: 'xd',
-    modelId: 'gpt-realtime-mini',
+    modelId: 'cindy/realtime',
     protocol: 'openai-realtime' as const,
     voice: 'marin',
     botId: 'buddy',
@@ -187,6 +187,12 @@ it('runs native call and preview for an agentless Cindy AI Gateway realtime sele
 
   await f.service.start(1, { ...gatewaySelection, callId: 'gw-call' });
   expect(hasVoiceConversationLease()).toBe(true);
+  const sessionUpdates = f.received.filter((e) => e.type === 'session.update');
+  expect(sessionUpdates).toHaveLength(2);
+  expect(sessionUpdates[0].session.audio.input).toEqual({ turn_detection: null });
+  expect(sessionUpdates[1].session.audio.input.transcription).toEqual({
+    model: 'cindy/transcription',
+  });
   await f.service.end(1, 'gw-call');
   expect(hasVoiceConversationLease()).toBe(false);
 });

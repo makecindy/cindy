@@ -9,14 +9,34 @@ import { createLogger } from '../logger';
 
 const log = createLogger('worktree:dirty');
 
-/** git status --porcelain 非空 = dirty。git 执行失败时保守视为 dirty（不删）。 */
-export async function isWorktreeDirty(worktreePath: string): Promise<boolean> {
+const UNMERGED_PORCELAIN_CODES = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU']);
+
+/**
+ * Single-pass `git status --porcelain` inspection returning both dirty and unmerged-conflict state.
+ * Fails closed to `{ dirty: true, unmerged: false }` if git fails.
+ */
+export async function inspectWorktreeDirtyState(
+  worktreePath: string,
+): Promise<{ dirty: boolean; unmerged: boolean }> {
   try {
     const { stdout } = await gitExec(['status', '--porcelain'], worktreePath);
-    return stdout.trim().length > 0;
+    if (stdout.trim().length === 0) return { dirty: false, unmerged: false };
+    let unmerged = false;
+    for (const line of stdout.split(/\r?\n/)) {
+      if (line.length >= 2 && UNMERGED_PORCELAIN_CODES.has(line.slice(0, 2))) {
+        unmerged = true;
+        break;
+      }
+    }
+    return { dirty: true, unmerged };
   } catch {
-    return true;
+    return { dirty: true, unmerged: false };
   }
+}
+
+/** git status --porcelain 非空 = dirty。git 执行失败时保守视为 dirty（不删）。 */
+export async function isWorktreeDirty(worktreePath: string): Promise<boolean> {
+  return (await inspectWorktreeDirtyState(worktreePath)).dirty;
 }
 
 async function hasInitializedSubmodule(

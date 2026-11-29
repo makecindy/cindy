@@ -178,6 +178,10 @@ void mountPage({
       view.accounts = [{ ...view.accounts[0], status: 'unavailable', running: 0, usage: undefined }];
       view.pluginEngine!.methods = [];
     }
+    // 2026-11-29: the second account signed in, but its provider wants it verified in a browser first.
+    if (ctx.case.startsWith('plugin-engine-verification'))
+      view.accounts[1] = { ...view.accounts[1], identity: 'new.account@example.com', plan: undefined, usage: undefined,
+        status: 'unavailable', authIssue: 'verification-required', verificationUrl: 'https://accounts.example.test/verify' };
     if (ctx.case === 'expiry-past')
       view.accounts[1].loginExpiresAt = new Date(now - 86_400_000).toISOString();
     // Two accounts moved onto a long-lived token: one checked with its ordinary sign-in still

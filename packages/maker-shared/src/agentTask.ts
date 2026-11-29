@@ -17,6 +17,38 @@
 export type AgentTaskStatus = 'running' | 'completed' | 'failed' | 'stopped';
 export type AgentTaskTerminalStatus = Exclude<AgentTaskStatus, 'running'>;
 
+/** Only an absent remote control channel proves that the controlled app needs an update. */
+export function isRemoteSubagentControlUpdateRequired(error: unknown): boolean {
+  const record = error && typeof error === 'object' ? error as { code?: unknown; message?: unknown } : null;
+  if (record?.code === 'CHANNEL_NOT_ALLOWED' || record?.code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED') return true;
+  if (record?.code && record.code !== 'IPC_ERROR') return false;
+  const message = typeof record?.message === 'string' ? record.message : '';
+  return /^(?:Error invoking remote method '[^']+': Error: )?\[(?:DEVICE_LINK_)?CHANNEL_NOT_ALLOWED\](?:\s|$)/.test(message);
+}
+
+/** Legacy desktop refresh markers, also recognized in stop errors after main IPC mapping. */
+export const MAPPED_REMOTE_TRANSIENT_ERROR_MARKERS = [
+  'DbClient not ready',
+  'NOT_CONNECTED',
+  'DEVICE_OFFLINE',
+  'DEVICE_LINK_TIMEOUT',
+] as const;
+
+const RAW_REMOTE_STOP_UNREACHABLE_CODES = ['INVOKE_TIMEOUT', 'BACKPRESSURE', 'LINK_NOT_OPEN', 'PEER_RESET'] as const;
+
+/** Desktop and mobile use the same remote stop failure classification. */
+export function remoteSubagentStopFailureKind(error: unknown): 'unsupported' | 'unreachable' | null {
+  if (isRemoteSubagentControlUpdateRequired(error)) return 'unsupported';
+  const record = error && typeof error === 'object' ? error as { code?: unknown; message?: unknown } : null;
+  if (RAW_REMOTE_STOP_UNREACHABLE_CODES.some(code => record?.code === code)) return 'unreachable';
+  const message = error instanceof Error ? error.message : String(error);
+  if (record?.code === 'DEVICE_LINK_BUSY' || /\[DEVICE_LINK_BUSY\]/.test(message)) return 'unreachable';
+  if (record?.code === 'REMOTE_DISABLED' || record?.code === 'UNSUPPORTED_CAPABILITY'
+    || message.includes('REMOTE_DISABLED') || message.includes('CHANNEL_NOT_ALLOWED')) return null;
+  return MAPPED_REMOTE_TRANSIENT_ERROR_MARKERS
+    .some(marker => record?.code === marker || message.includes(marker)) ? 'unreachable' : null;
+}
+
 export function normalizeAgentTaskTerminalStatus(
   value: unknown,
 ): AgentTaskTerminalStatus | undefined {

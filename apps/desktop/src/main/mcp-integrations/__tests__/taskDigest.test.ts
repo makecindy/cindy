@@ -114,11 +114,26 @@ describe('task digest assembly', () => {
   });
 
   it('reads another computer without a route suggestion, and reports offline or missing tasks explicitly', async () => {
-    const { read } = setup();
+    const { read, deps } = setup();
     expect(await read({ sessionId: 'laptop::s-1', callerSessionId: 'bot-main' })).toMatchObject({
       ok: true,
       digest: { session_id: 'laptop::s-1', device: 'MacBook', phase: 'running', pr_status: 'PR o/r#3 open', suggested_route: null, runtime_generation: null, queued_count: null, idle_minutes: null },
     });
+    // 跨电脑摘要在远端提供 runtimeGeneration 与队列投影时直接回填，支持不重查直接调用 set_session_runtime。
+    const origReadSession = deps.remote!.readSession;
+    deps.remote!.readSession = async () => ({ title: '跑测试', status: 'active', route, runtimeGeneration: 7 });
+    deps.remote!.readQueueState = async () => ({ queuedCount: 3, queuePaused: true });
+    expect(await read({ sessionId: 'laptop::s-1', callerSessionId: 'bot-main' })).toMatchObject({
+      ok: true,
+      digest: { session_id: 'laptop::s-1', device: 'MacBook', runtime_generation: 7, queued_count: 3, queue_paused: true, suggested_route: null },
+    });
+    // 共享给访客的跨电脑任务仍不透出 queue_paused。
+    deps.remote!.readSession = async () => ({ title: '共享', status: 'active', route, runtimeGeneration: 9, shared: true });
+    const sharedRemote = await read({ sessionId: 'laptop::s-shared', callerSessionId: 'bot-main' });
+    expect(sharedRemote).toMatchObject({ ok: true, digest: { runtime_generation: 9, queued_count: 3, shared_task: true } });
+    if (sharedRemote.ok) expect(sharedRemote.digest).not.toHaveProperty('queue_paused');
+    deps.remote!.readSession = origReadSession;
+
     expect(await read({ sessionId: 'offline::s-1' })).toMatchObject({ ok: false, errorCode: 'REMOTE_UNAVAILABLE' });
     expect(await read({ sessionId: 'gone' })).toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
     expect(await read({ sessionId: 'nope' })).toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
@@ -131,6 +146,7 @@ describe('task digest assembly', () => {
         title: 't',
         status: 'active',
         pinnedAt: 1,
+        runtimeGeneration: 5,
         agentKind: 'cc',
         model: 'claude-opus-5-5',
         providerId: null,
@@ -141,6 +157,7 @@ describe('task digest assembly', () => {
       pinned: true,
       title: 't',
       status: 'active',
+      runtimeGeneration: 5,
       route: {
         harness: 'claude-code',
         model: 'claude-opus-5-5',

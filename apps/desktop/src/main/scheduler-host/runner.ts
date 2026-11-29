@@ -48,7 +48,7 @@ import {
  *        runner 已持有全部上下文，方案 A 更简单、不引入 host 层订阅复杂度）
  *
  * 与 plan 文件偏离的地方：
- *   - extractErr() 复用 main/im 的终态安全投影（保留普通错误的旧字符串回退）
+ *   - terminalErrorText 复用 main/im 的终态安全投影（保留普通错误的旧字符串回退）
  *   - randomSessionId 用 crypto.randomUUID
  *   - workingDir 在 heartbeat 模式下不能由 schedule 重新指定（已有 row 的 workDir 才是真）
  */
@@ -87,8 +87,6 @@ import type {
   FireResult,
   Scheduler,
 } from '@cindy/maker-scheduler';
-
-
 
 import {
   getSessionProvider,
@@ -131,7 +129,6 @@ import {
   beginUnattendedTurn,
   takeUnattendedPlanReviewDeclines,
 } from '../mcp-integrations/unattendedTurn.js';
-import { terminalErrorText } from '../im/shared/turnRetryNotice.js';
 import type { ModelGroupSessionStart } from '../model-groups/sessionStart.js';
 
 
@@ -649,6 +646,7 @@ interface SchedulerRunContextOwner {
 /** Execution ports supplied by the launcher; no desktop imports in the runner. */
 export interface SchedulerRunnerRuntime {
   billingWaitMessage?(): string;
+  terminalErrorText(data: unknown): string;
   shouldApplyExclusiveProviderRerouteLive: typeof import('../maker-host/model-route-guard-live.js').shouldApplyExclusiveProviderRerouteLive;
   createMessage: typeof import('../localDb/ipc/messages.js').createMessage;
   rewindPersistedUserMessageAfterClear: typeof import('../localDb/ipc/messages.js').rewindPersistedUserMessageAfterClear;
@@ -5051,7 +5049,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           finish();
         } else if (isTerminalAgentErrorEvent(ev)) {
           if (owner === initialSession && isSharedReconnectPending()) return;
-          const error = extractErr(ev.data);
+          const error = this.runtime.terminalErrorText(ev.data);
           if (owner.agentKind === 'pi' && !owner.agentDeviceId && !owner.remoteHostId &&
               isGrokBillingRejection(ev.data) && isDataOwnerBroadcastScopeCurrent(billingOwner)) {
             const providerId = getSessionProvider(owner.id);
@@ -5322,10 +5320,6 @@ export function buildSilentRunInstruction(teammate = false): string {
     '\n\n---\n[Silent scheduled run]',
     'Successful runs do not notify by default. Do not announce routine progress. If this run needs user attention as the task instructions define it, call cindy_scheduler call_tool({ name: "schedule_notify_current_run", args: {} }), then write the concise final report. Only that final report is published.',
   ].join('');
-}
-
-function extractErr(data: unknown): string {
-  return terminalErrorText(data);
 }
 
 /**
