@@ -49,15 +49,21 @@ function provider(
   id: string,
   models: CatalogModel[],
   source: Provider['source'] = 'builtin',
+  agent: 'pi' | 'claude-code' = 'claude-code',
 ): Provider {
   return {
     id,
     name: id,
     source,
-    agents: ['claude-code'],
+    agents: [agent],
     auth: { method: 'apiKey' },
-    routing: { 'claude-code': { wireProtocol: 'anthropic-messages', authStrategy: 'api_key' } as never },
-    models: { 'claude-code': models },
+    routing: {
+      [agent]: {
+        wireProtocol: agent === 'pi' ? 'openai-chat' : 'anthropic-messages',
+        authStrategy: 'api_key',
+      } as never,
+    },
+    models: { [agent]: models },
   };
 }
 
@@ -101,26 +107,27 @@ describe('checkModelRoute', () => {
   });
 
   it('显式来源不提供该模型但别家有 ⇒ reroute，不再把陈旧 provider 留到运行时炸', () => {
+    // 复刻现场：手机把 opencode-go 的 hy4-flash-free 记成了 minimax 来源。
     const catalog = {
       providers: [
-        provider('minimax', [model('MiniMax-M3.1-Flash')]),
-        provider('opencode-go', [model('hy4-flash-free')]),
+        provider('minimax', [model('MiniMax-M3.1-Flash')], 'builtin', 'pi'),
+        provider('opencode-go', [model('hy4-flash-free')], 'builtin', 'pi'),
       ],
     } as Catalog;
     const v = buildRegistry(catalog, { minimax: true, 'opencode-go': true }, {});
-    expect(checkModelRoute(v, 'claude-code', 'hy4-flash-free', 'minimax')).toEqual({
+    expect(checkModelRoute(v, 'pi', 'hy4-flash-free', 'minimax')).toEqual({
       kind: 'reroute',
       providerId: 'opencode-go',
     });
     // 显式点名用户自建来源时仍不静默换源。
     const userCatalog = {
       providers: [
-        provider('minimax', [model('MiniMax-M3.1-Flash')], 'user'),
-        provider('opencode-go', [model('hy4-flash-free')]),
+        provider('minimax', [model('MiniMax-M3.1-Flash')], 'user', 'pi'),
+        provider('opencode-go', [model('hy4-flash-free')], 'builtin', 'pi'),
       ],
     } as Catalog;
     const uv = buildRegistry(userCatalog, { minimax: true, 'opencode-go': true }, {});
-    expect(checkModelRoute(uv, 'claude-code', 'hy4-flash-free', 'minimax')).toEqual({
+    expect(checkModelRoute(uv, 'pi', 'hy4-flash-free', 'minimax')).toEqual({
       kind: 'reject',
       reason: 'explicit-source-unavailable',
     });
