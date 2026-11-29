@@ -1983,7 +1983,7 @@
         "unlockButton": "잠금 해제",
         "unlockTip": "이 키를 ssh-agent에 로드하여 이후 SSH 연결마다 passphrase를 다시 묻지 않게 합니다.",
         "unlockTitle": "{{name}} 잠금 해제",
-        "unlockHint": "passphrase를 입력하면 이 키를 ssh-agent에 로드합니다. {{appName}}은(는) passphrase를 `ssh-add`에 전달한 뒤 즉시 폐기합니다.",
+        "unlockHint": "passphrase를 입력하면 이 키를 ssh-agent에 로드합니다. passphrase는 `ssh-add`에 전달한 뒤 즉시 폐기합니다.",
         "unlockSubmit": "잠금 해제",
         "generateTitle": "새 SSH 키 생성",
         "nameLabel": "이름(선택)",
@@ -7651,16 +7651,23 @@
         "open": "플러그인 열기"
       },
       "replyTarget": {
-        "label": "답장할 대상",
-        "cindy": "일반 작업",
-        "cindyHint": "사이드바 작업 목록에서 아래 프로젝트와 모델로 처리합니다. 버디에게 맡겨 기억과 설정을 쓸 수도 있습니다.",
-        "companionHint": "DM은 {{name}}과의 대화로 들어가고 그룹은 {{name}}이 각각 처리합니다. 모델, 권한, 기억은 {{name}}을 따릅니다.",
-        "openCompanion": "{{name}} 설정",
-        "summary": "답장: {{name}}",
+        "label": "메시지를 받으면",
+        "cindy": "새 작업 열기",
+        "cindyDescription": "대화마다 작업을 엽니다. 동반자의 기억은 쓰지 않습니다",
+        "cindyHint": "대화마다 작업을 엽니다. Cindy에서 새 작업을 만드는 것과 같습니다. 동반자에게 맡기면 나눈 이야기를 기억합니다.",
+        "companionHint": "DM은 {{name}}과의 대화 그 자체라서 컴퓨터에서도 이어서 이야기할 수 있습니다. 그룹은 {{name}}이 각각 따로 맡습니다. {{name}}은 곳곳에서 나눈 이야기를 기억합니다.",
+        "companionHintOfficial": "{{name}}이 자신의 기억과 설정으로 답하고 나눈 이야기를 기억합니다. 여기서의 대화는 {{name}}과의 대화와 따로 기록됩니다.",
+        "openCompanion": "{{name}}의 기억과 설정",
+        "summary": "{{name}}에게 맡김",
         "missingCompanion": "사용할 수 없는 동반자",
         "busy": "이 봇에 대기 중인 메시지나 실행 중인 작업이 있습니다. 끝난 뒤 전환하세요.",
         "updateFailed": "전환하지 못했습니다. 동반자를 사용할 수 있는지 확인한 뒤 다시 시도하세요.",
-        "companionSettingsHint": "모델, 권한, 기억"
+        "companionSettingsHint": "기억, 성격, 모델, 권한",
+        "group": "동반자에게 맡기기 · 나눈 이야기를 기억",
+        "searchPlaceholder_one": "동반자 {{count}}명 검색",
+        "searchPlaceholder_other": "동반자 {{count}}명 검색",
+        "noMatch": "\"{{query}}\"와 일치하는 동반자가 없습니다",
+        "newBuddy": "새 동반자…"
       },
       "nav": {
         "back": "뒤로",
@@ -7671,7 +7678,7 @@
         "connected": "연결됨",
         "available": "더 연결할 수 있는 앱",
         "choose": "채팅 앱 선택",
-        "cindyReplies": "일반 작업",
+        "cindyReplies": "새 작업 열기",
         "official": "공식 봇: {{status}}",
         "projects": "프로젝트와 모델",
         "projectsHint": "채팅 앱이나 플러그인이 프로젝트에서 작업을 시작할 때 쓰는 프로젝트별 모델과 권한",
@@ -9291,6 +9298,7 @@
       "errors": {
         "fileInvalid": "유효한 .cindy 플러그인 파일이 아닙니다",
         "hostUnsupported": "이 Cindy 버전에서는 플러그인의 매니페스트 형식을 읽을 수 없습니다.",
+        "reinstallCleanupPending": "이전 플러그인 제거가 완료되지 않았습니다. 잠시 후 다시 설치해 주세요.",
         "alreadyInstalled": "이 플러그인은 이미 설치되어 있습니다",
         "commandConflict": "명령어가 설치된 플러그인과 충돌합니다. 다른 플러그인을 제거하거나 명령어 이름을 변경하세요.",
         "idReserved": "{{reservedGhostIdPrefixes}}는 공식 플러그인용 예약 접두사입니다. 끌어다 놓기, 파일 선택 또는 사용자 지정 플러그인 마켓으로는 설치할 수 없습니다. 해당 공식 플러그인은 Cindy 플러그인 마켓에서 설치하세요",
@@ -15333,7 +15341,7 @@
           },
           "auto": {
             "label": "자동 리뷰",
-            "description": "확인이 필요한 작업은 Agent가 판단합니다. 요청된 권한은 직접 확인합니다."
+            "description": "Agent가 확인 여부를 판단하고 요청된 권한은 AI 모델이 승인합니다. 필요한 경우 사용자가 확인합니다."
           },
           "plan": {
             "label": "계획 모드",
@@ -15904,7 +15912,6 @@
       "localGroupHint": "이 PC의 브랜치",
       "remoteOptionSub": "최신 병합 코드에서 새 작업 시작",
       "footerGuideCta": "브랜치와 worktree가 처음인가요? 30초 가이드",
-      "kbdSwitchHint": "↑↓ 이동",
       "guideTitle": "브랜치 및 worktree 가이드",
       "guideBranchTitle": "1. ‘브랜치’란?",
       "guideBranchDesc": "프로젝트의 병렬 초안입니다. 메인 코드에 영향을 주지 않고 새 기능을 개발하거나 실험할 수 있습니다.",
@@ -18354,7 +18361,7 @@
             "openProviders": "제공자 설정 열기",
             "configureGitlab": "GitLab 설정",
             "openSettings": "설정 열기",
-            "inspectAutomation": "확인 및 수정",
+            "inspectAutomation": "보기",
             "viewAutomations": "자동화 보기",
             "connectGithub": "GitHub 연결",
             "openGithubPlugin": "GitHub 플러그인 열기"
@@ -21026,6 +21033,7 @@
       "piStartupCloudFile": "클라우드에만 있는 지침 파일 때문에 Pi 시작이 지연될 수 있습니다: {{path}}. Finder에서 이 파일을 다운로드하고 로컬에서 사용할 수 있는지 확인한 후 다시 시도하세요. 시간 초과의 원인이 다를 수도 있습니다.",
       "remoteEngineMissing": "원격 컴퓨터에 사용할 수 있는 엔진이 없습니다. 해당 컴퓨터에 엔진을 설치하고 Cindy를 다시 시작한 뒤 다시 시도하세요.",
       "remoteCapabilityUnavailable": "현재 서버 또는 컴퓨터에서 아직 이 작업을 지원하지 않습니다.",
+      "scheduleDesktopNotificationUnsupported": "이 기기는 아직 데스크톱 알림을 지원하지 않습니다",
       "hostProfileInUseByDesktop": "이 데이터는 단독으로 실행 중인 Cindy 데스크톱 앱이 사용하고 있습니다. 앱을 종료한 후 다시 보내세요.",
       "hostProfileInUseByDesktopAtStart": "이 데이터는 단독으로 실행 중인 Cindy 데스크톱 앱이 사용하고 있어 Cindy 백그라운드 서비스가 시작되지 않았습니다. 그 앱을 종료하고 Cindy 백그라운드 서비스를 다시 시작한 후 지금 이 Cindy 창을 다시 여세요.",
       "hostProfileInUseByDesktopRetry": "이 데이터는 단독으로 실행 중인 Cindy 데스크톱 앱이 사용하고 있어 지금은 변경할 수 없습니다. 앱을 종료한 후 다시 시도하세요.",
@@ -23813,6 +23821,8 @@
     "verifyAccountAria": "브라우저에서 {{name}} 확인",
     "verifyAccountDetail": "이 계정을 사용하려면 서비스에서 브라우저 확인을 요구합니다. 확인 후 Cindy로 돌아오면 할당량이 표시됩니다.",
     "loginIdentityMismatch": "선택한 계정과 다른 계정으로 로그인했습니다. 다시 로그인하여 이 행에 표시된 계정을 선택하세요.",
+    "loginSignedInAs": "로그인 계정 불일치 · 현재 {{identity}}",
+    "loginSignedInElsewhere": "명령줄이 아직 다른 계정으로 로그인되어 있어 다시 로그인해도 계정이 바뀌지 않습니다. 먼저 명령줄에서 로그아웃한 다음 '다시 로그인'을 선택하세요. 따로 추가한 계정은 제거한 뒤 다시 추가하세요.",
     "unassigned": "계정 미배정",
     "boundUnavailable": "계정을 사용할 수 없음",
     "providerManagedAuth": "현재 Codex 제공자에서는 ChatGPT 계정 정보를 확인할 수 없습니다. 제공자를 추가할 때 ‘$t(subscriptionAccounts.signIn.anotherAccount)’를 선택하면 별도 폴더를 사용할 수 있습니다.",

@@ -2405,7 +2405,7 @@ export function getGhostManager(): GhostManager {
           assertCurrent();
           await relocateGhostAccountReuseReferences(fromPart, null);
           assertCurrent();
-          if (context.cleanupPrivateState) await cleanupUninstalledGhostData(fromPart, assertCurrent);
+          if (context.cleanupPrivateState) return await cleanupUninstalledGhostData(fromPart, assertCurrent);
         } finally { releaseMutation(); }
       },
       isTrustedBundledSource,
@@ -6273,8 +6273,6 @@ function getPluginOneshotModelSelection(
   ghostId: string,
 ): { providerId?: string; agentKind: AgentKind; model: string } | null {
   const config = getPluginTaskDefaults(ghostId) ?? {};
-  // 插件引擎任务与远程任务一样不用于本机一次性快问快答：快问快答回落系统辅助模型链。
-  if (config.agentKind === 'acp') return null;
   if (config.modelGroup) {
     for (const candidate of localRouteCandidatesInPickOrder(config.modelGroup)) {
       if (candidate.agentKind === 'pi') {
@@ -6295,6 +6293,8 @@ function getPluginOneshotModelSelection(
       };
     }
   }
+  // 插件引擎任务与远程任务一样不用于本机一次性快问快答：快问快答回落系统辅助模型链。
+  if (config.agentKind === 'acp') return null;
   if (!config.model || config.agentDeviceId) return null;
   if (!config.agentKind || config.agentKind === 'pi') {
     // 两种情况按目录解析一条快问快答可路由的 供应商×agent×模型:
@@ -8260,6 +8260,8 @@ function throwInstallError(rejection: InstallRejection): never {
       throwIpcError('PRECONDITION_FAILED', rejection.reason);
     case 'namespace-migration-pending':
       throwIpcError('PRECONDITION_FAILED', rejection.reason);
+    case 'uninstall-cleanup-pending':
+      throwIpcError('GHOST_REINSTALL_CLEANUP_PENDING', rejection.reason);
     default:
       throwIpcError('INTERNAL', rejection.reason);
   }
@@ -9563,8 +9565,14 @@ export function registerGhostIpc(): void {
       mobilePluginPages.assertInteraction(pageId, ghostId, controllerId);
       return (await getGhostCardActionDispatcher().dispatch(callId, actionId, prompt, pageId, formValues, formChange, mailUpload, modelSelection)).ok;
     },
-  }, async (sessionId, key) => (await loadGitContextIpc()).readSessionPrStatus(sessionId, key), async (sessionId) => {
-    const allMerged = await (await loadGitContextIpc()).readSessionPrsAllMerged(sessionId);
+  }, async (sessionId, key, options) => (await loadGitContextIpc()).readSessionPrStatus(sessionId, key, {
+    nonBlocking: true,
+    onWarmed: options?.onWarmed,
+  }), async (sessionId, options) => {
+    const allMerged = await (await loadGitContextIpc()).readSessionPrsAllMerged(sessionId, {
+      nonBlocking: true,
+      onWarmed: options?.onWarmed,
+    });
     return { allMerged, attached: !!bindingStore.findByTarget(sessionId) };
   });
   if (ipcRegistered) return;

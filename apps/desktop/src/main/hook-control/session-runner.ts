@@ -147,7 +147,7 @@ import {
 } from '../im/shared/openChannelSession.js';
 import { describeInteractionSource } from '../im/shared/interactionSource';
 import { hookAutoReviewReferences } from '../im/shared/autoReviewReferences.js';
-import { isQuotaExhaustionFailure, terminalErrorText } from '../im/shared/turnRetryNotice.js';
+import { isQuotaExhaustionFailure, terminalErrorText } from '../im/shared/turnRetryNotice.desktop.js';
 import { createTurnPresenter } from '../im/shared/turnPresenter.js';
 import { setActivityNotice } from '../im/shared/turnActivity.js';
 import {
@@ -183,7 +183,7 @@ import {
 import { collectOutboundAttachments, buildHookPromptNote, hasOutboundRefs, resolveRelativeImageRefs } from './outbound.js';
 import { compressInlineImage } from '../mcp-integrations/inlineImageCompressor.js';
 import { getResolvedMainLocale, t } from '../i18n.desktop.js';
-import { imText } from '../im/shared/imText.js';
+import { imText } from '../im/shared/imText.desktop.js';
 import { modernLocaleOf } from '../../shared/locale.js';
 
 type MainOwnedImChannel = Extract<TurnPermissionOrigin, { kind: 'im' }>['channel'];

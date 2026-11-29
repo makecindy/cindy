@@ -13,7 +13,7 @@ import { hostRuntimeLayout } from '../runtime-layout.mjs';
 /**
  * @param {'cn' | 'global'} region
  * @param {string} [overrideDir]
- * @returns {{ authApiBaseUrl: string, authDesktopCallbackUrl?: string, deviceLinkApiBaseUrl?: string, oauthBrokerApiBaseUrl?: string, modelAccessApiBaseUrl?: string, agentNetApiBaseUrl?: string }}
+ * @returns {{ authApiBaseUrl: string, authDesktopCallbackUrl?: string, deviceLinkApiBaseUrl?: string, oauthBrokerApiBaseUrl?: string, modelAccessApiBaseUrl?: string, agentNetApiBaseUrl?: string, chatApiBaseUrl?: string }}
  */
 export function readAuthEndpoints(region, overrideDir = process.env.CINDY_HOST_ENDPOINT_DIR) {
   const dir = overrideDir?.trim() || hostRuntimeLayout().configDir;
@@ -26,6 +26,8 @@ export function readAuthEndpoints(region, overrideDir = process.env.CINDY_HOST_E
   const callback = manifest.authDesktopCallbackUrl;
   return {
     authApiBaseUrl: base,
+    ...(typeof manifest.chatApiBaseUrl === 'string' && /^https:\/\//.test(manifest.chatApiBaseUrl)
+      ? { chatApiBaseUrl: manifest.chatApiBaseUrl.replace(/\/+$/, '') } : {}),
     ...(typeof manifest.oauthBrokerApiBaseUrl === 'string' && /^https:\/\//.test(manifest.oauthBrokerApiBaseUrl)
       ? { oauthBrokerApiBaseUrl: manifest.oauthBrokerApiBaseUrl } : {}),
     ...(typeof manifest.deviceLinkApiBaseUrl === 'string' && /^https:\/\//.test(manifest.deviceLinkApiBaseUrl)

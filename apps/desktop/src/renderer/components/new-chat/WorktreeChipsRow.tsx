@@ -422,9 +422,8 @@ export function WorktreeChipsRow({
           onOpenRequested={() => {
             void checkout.refresh();
             setBranchListWanted(true);
+            // 打开菜单时在后台刷新分支列表（若上次拉取失败也会顺带重试）。
             branches.refetch();
-            // 上次拉取失败的话,重新打开菜单就自动重试一次,不逼用户去点重试项。
-            if (branches.failed && !branches.loading) branches.refetch();
           }}
           onToggle={onEnabledChange}
           optionDisabledReason={
@@ -1304,7 +1303,7 @@ export function BranchWorktreeChip({
 
             {/* Popover Footer: Beginner Guide Entry */}
             {!branchOnly && (
-              <div className="flex shrink-0 items-center justify-between border-t border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5">
+              <div className="flex shrink-0 items-center border-t border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5">
                 <button
                   type="button"
                   data-testid="workspace-guide-footer-btn"
@@ -1314,9 +1313,6 @@ export function BranchWorktreeChip({
                   <BookOpen size={12} aria-hidden />
                   <span>{t('newChat.workspaceCapsule.footerGuideCta')}</span>
                 </button>
-                <span className="font-mono text-10 text-[var(--text-tertiary)]">
-                  {t('newChat.workspaceCapsule.kbdSwitchHint')}
-                </span>
               </div>
             )}
           </div>

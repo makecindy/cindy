@@ -21,6 +21,34 @@
       "completed": "結果已歸"
     }
   },
+  "piSubagentControl": {
+    "open": "操控 Subagent",
+    "title": "Subagent",
+    "loading": "方讀 Subagent…",
+    "unavailable": "Subagent 舊錄暫不可用",
+    "loadFailed": "不能讀 Subagent",
+    "refreshFailed": "不能讀 Subagent",
+    "overview": "綜覽",
+    "message": "遣指令",
+    "status": {
+      "running": "方行",
+      "completed": "已畢",
+      "failed": "未成",
+      "stopped": "已止",
+      "queued": "候列中"
+    },
+    "resumeHint": "續此 Subagent…",
+    "followUpHint": "候列跟進，已成之果不致覆蓋…",
+    "resume": "續 Subagent",
+    "followUp": "列入跟進",
+    "steer": "當前工具畢後糾之",
+    "stop": "止此差事",
+    "upgrade": "彼方裝置之應用版本過舊，暫不支援於遠端差事用此命令，請先升級遠端裝置之 {{appName}}",
+    "controlFailed": "指令未達。請確 Subagent 尚可用，再試之。",
+    "childEndedControlHint": "此 Subagent 已畢。請擇「綜覽」或仍方行之 Subagent，再遣指令。",
+    "remoteStopUnsupported": "遠方之機所裝 {{appName}} 版本過舊，暫不能於此止後臺差事，請升級後再試",
+    "remoteStopUnreachable": "遠方之機暫無回應，後臺差事未止，請稍後再試"
+  },
   "renderer": {
     "sourceLocalApp": "此機應用程式「{{name}}」所遣",
     "sourceLocalAppId": "應用程式 ID：{{id}}",

@@ -1,5 +1,8 @@
 # Cindy iOS 原生界面规范
 
+> **读取时机**：改动 iOS 上的导航栏、原生面板与分组、玻璃材质、任务详情或搜索之前
+> **适用路径**：`apps/mobile/src/platform/chrome/**`、`apps/mobile/src/**/*.ios.ts`、`apps/mobile/src/**/*.ios.tsx`、`apps/mobile/app/_layout.tsx`
+
 本规范整理自任务顶部、任务详情和搜索的产品走查，适用于 iOS 27 体验目标下的新增与改造界面。它是 [DESIGN.md](./DESIGN.md) 的平台补充，不是 Apple 官方规范，也不代表全部存量页面已完成迁移。优先复用项目已安装的公开原生 API；若确能带来明显体验提升，可按 [冷更边界](../dev-rules/mobile-development.md#原生配置与-runtime-fingerprint冷更边界) 引入或扩展原生能力，不单凭系统版本名称盲目增加依赖。
 
 ## 1. 原生行为与 Cindy 内容
