@@ -2,6 +2,8 @@ import { markManualInterrupt, isKnownOrcaWorkerSession } from '../../../desktop/
 import { holdError, releaseFailure } from './profile-hold.ts';
 import { withSessionRouteLock } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
+import { markManualSchedulerContinuation } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
+import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '../../../desktop/src/shared/interruptedTurn.ts';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, isMobileControllerInvoke, readDeviceLinkInvokeSourceDevice } from '../../../desktop/src/main/device-link/invoke-context.ts';
 import { stampTrustedDeviceLinkQueuedOrigin, stampTrustedDesktopQueuedOrigin } from '../../../desktop/src/main/maker-ipc/queuedInputOrigin.ts';
 import { createTurnExecutor } from './turn-executor.mjs';
@@ -509,6 +511,9 @@ export function createInputQueue(deps) {
     const api = {
       wireHostSession: session => { assertCurrent(); executor.wireHostSession(session); },
       beginHostTurn: id => command(id, () => executor.beginHostTurn(id)),
+      cancelUndispatchedHostTurn: id => executor.cancelUndispatchedHostTurn(id),
+      noteSilentStopUserSend: id => executor.noteSilentStopUserSend(id),
+      onSilentStopSettled: (id, listener) => executor.onSilentStopSettled(id, listener),
       taskActionInput: id => readTaskActionInput(id, sessionId => deps.getMaker()?.getSession(sessionId), coordinator),
       schedulerQueue: () => ({ ...scheduleBridge,
         ensureQueueRestored: id => command(id, () => coordinator.isQueueRestored(id)),
@@ -634,7 +639,35 @@ export function createInputQueue(deps) {
       }),
       // The optional third argument is supplied only by the in-process handoff adapter.
       // HTTP/IPC input still goes through composeInput's untrusted-field filter.
-      async enqueue(id, item, handoff, userInputOptions) {
+      async enqueue(id, item, handoff, userInputOptions, schedulerContinuation) {
+        const continuationNotQueued = () => throwIpcError(
+          'PRECONDITION_FAILED', 'Interrupted scheduled continuation was not queued; please continue again',
+        );
+        if (!handoff && !schedulerContinuation && item?.text === CONTINUE_AFTER_APP_EXIT_PROMPT
+          && userInputOptions !== undefined && deps.resumeInterruptedScheduleRun) {
+          const enqueued = Promise.withResolvers();
+          let didEnqueue = false;
+          const resumed = await deps.resumeInterruptedScheduleRun(id, async req => {
+            scheduleBridge.trackPrompt(item.clientId, req);
+            try {
+              await api.enqueue(id, item, undefined, userInputOptions, req);
+              didEnqueue = true;
+              enqueued.resolve();
+              return { clientId: item.clientId };
+            } catch (error) {
+              scheduleBridge.releasePrompt(id, item.clientId);
+              throw error;
+            }
+          });
+          if (resumed) {
+            const completion = resumed.completion.then(() => {
+              if (!didEnqueue) continuationNotQueued();
+            });
+            void completion.catch(error => log.warn('manual scheduled continuation failed', { sessionId: id, error: errorText(error) }));
+            await Promise.race([enqueued.promise, completion]);
+            return api.projection(id);
+          }
+        }
         const admission = stateFor(id).admission;
         const ordinaryInput = !handoff && userInputOptions !== undefined && !getDeviceLinkInvokeContext()?.sharedTask;
         const generation = ordinaryInput || handoff ? coordinator.getGeneration(id) : undefined;
@@ -649,17 +682,26 @@ export function createInputQueue(deps) {
           }
           assertExpectedClearBoundary(id, expectedClearBoundary);
         };
+        const finishEnqueue = () => {
+          // A known ID or a Continue of a failed queue head can return without
+          // inserting this input. Confirm retention in the command before the
+          // wake microtask can dispatch and finish it.
+          if (schedulerContinuation && !coordinator.hasQueuedItemWhere(id, pending =>
+            pending.clientId === item.clientId && pending.origin?.kind === 'scheduler'
+              && pending.origin.runId === schedulerContinuation.origin.runId)) continuationNotQueued();
+          return api.projection(id);
+        };
         const enqueue = async (state, routeSignal) => {
           if (coordinator.hasKnownClientId(id, item?.clientId)) {
             handoff?.onQueueAcceptanceStarted?.();
             await flushed(id);
-            return api.projection(id);
+            return finishEnqueue();
           }
           const known = await deps.getPersistedClientIds?.(id, [item?.clientId]);
           assertCurrent();
           if (known?.has(item?.clientId)) {
             handoff?.onQueueAcceptanceStarted?.();
-            return api.projection(id);
+            return finishEnqueue();
           }
           const check = () => assertAdmitted(state);
           check();
@@ -679,6 +721,17 @@ export function createInputQueue(deps) {
           const queued = composeInput(item, stored, handoff);
           if (handoff) bindTaskActionInput(id, queued, handoff.taskActionDeliveryGuard);
           const prepared = await prepareAttachments(id, queued, admission);
+          if (schedulerContinuation) {
+            prepared.item.origin = schedulerContinuation.origin;
+            if (schedulerContinuation.inheritTargetPlanMode) {
+              prepared.item.createOpts.planMode = Boolean(stored.planModeEnabled);
+            }
+            markManualSchedulerContinuation(prepared.item);
+            acceptedCallbacks.register(item.clientId, () => schedulerContinuation.onAccepted({
+              permissionMode: prepared.item.createOpts.permissionMode,
+              planMode: prepared.item.createOpts.planMode,
+            }), schedulerContinuation.onAcceptedRollback);
+          }
           let accepted = false;
           try {
             if (handoff) await handoff.taskActionDeliveryGuard();
@@ -710,8 +763,9 @@ export function createInputQueue(deps) {
               if (routeSignal) wakeAfterRouteLock = true;
               else unpause(id);
             }
-            return api.projection(id);
+            return finishEnqueue();
           } finally {
+            if (!accepted && schedulerContinuation) acceptedCallbacks.discard(item.clientId);
             if (!accepted && prepared.ownerId) await attachmentOwnership.discardSpecific(id, item.clientId, prepared.ownerId);
           }
         };

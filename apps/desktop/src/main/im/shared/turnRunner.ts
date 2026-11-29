@@ -1,7 +1,7 @@
 import { refineCreatedTaskTitle } from '../../maker-ipc/createdTaskTitles.js';
 import { captureChannelAccount } from './openChannelSession';
 import { beginTemporaryImPermission } from './temporaryTurnPermission';
-import { imText } from './imText';
+import { imText } from './imText.desktop';
 import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
 import { getSessionRuntimeStartOverride } from '../../maker-ipc/sessionRuntimeControl';
 import { BOT_INACTIVE_INPUT_MESSAGE } from '../../maker-ipc/botSessionInputGuard';
@@ -199,7 +199,7 @@ import {
   overloadRetryNotice,
   terminalErrorText,
   turnRetryNotice,
-} from './turnRetryNotice';
+} from './turnRetryNotice.desktop';
 import {
   CHANNEL_OVERLOAD_RETRY_MAX_ATTEMPTS,
   channelOverloadRetryDelayMs,
@@ -3668,7 +3668,7 @@ export function createTurnRunner(
   /**
    * 非终止 error → 过程区状态行 + 卡片刷新。turn 不收口。
    *
-   * 只对已有本地化契约的自动重试出提示(见 turnRetryNotice.ts): 其它非终止
+   * 只对已有本地化契约的自动重试出提示(见 turnRetryNotice.desktop.ts): 其它非终止
    * error 的 message 是内部英文串, 没有对应中文表达, 保持既有静默。
    *
    * **要惰性建卡**(与 ensureActivityTicker「ticker 不该是创建卡片的理由」相反):
