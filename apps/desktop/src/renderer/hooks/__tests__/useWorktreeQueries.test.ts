@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
   branchesStateForTarget,
   detectCwdStateForTarget,
   suggestNameStateForTarget,
+  useBranches,
   useDetectCwd,
   type BranchesSnapshot,
   type DetectCwdSnapshot,
@@ -136,5 +137,108 @@ describe('worktree repo query target fences', () => {
         deviceLinkDeviceId: 'device-b',
       }),
     ).toEqual({ name: '', loading: true });
+  });
+});
+
+describe('useBranches stale-while-revalidate', () => {
+  it('keeps resolved remoteDefaultBranch and branches intact while refetching the same repo', async () => {
+    let resolveSecond!: (value: {
+      current: string;
+      branches: string[];
+      remoteDefaultBranch?: string;
+    }) => void;
+    const worktreeListBranches = vi
+      .fn()
+      .mockResolvedValueOnce({
+        current: 'main',
+        branches: ['main', 'feature/a'],
+        remoteDefaultBranch: 'refs/remotes/origin/main',
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecond = resolve;
+          }),
+      );
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: { worktreeListBranches },
+    });
+
+    const { result } = renderHook(() => useBranches('/repo-a'));
+
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false);
+    });
+    expect(result.current.remoteDefaultBranch).toBe('refs/remotes/origin/main');
+    expect(result.current.branches).toEqual(['main', 'feature/a']);
+
+    act(() => {
+      result.current.refetch();
+    });
+
+    // While refetch is in flight for the same target, previously resolved values
+    // remain visible so the capsule label does not shrink from `origin/main` to `main`.
+    expect(result.current.loading).toBe(false);
+    expect(result.current.failed).toBe(false);
+    expect(result.current.remoteDefaultBranch).toBe('refs/remotes/origin/main');
+    expect(result.current.branches).toEqual(['main', 'feature/a']);
+
+    await act(async () => {
+      resolveSecond({
+        current: 'main',
+        branches: ['main', 'feature/a', 'feature/b'],
+        remoteDefaultBranch: 'refs/remotes/origin/main',
+      });
+    });
+
+    expect(result.current.loading).toBe(false);
+    expect(result.current.branches).toEqual(['main', 'feature/a', 'feature/b']);
+  });
+
+  it('still enters loading state when retrying after an initial failure', async () => {
+    let resolveRetry!: (value: {
+      current: string;
+      branches: string[];
+      remoteDefaultBranch?: string;
+    }) => void;
+    const worktreeListBranches = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveRetry = resolve;
+          }),
+      );
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: { worktreeListBranches },
+    });
+
+    const { result } = renderHook(() => useBranches('/repo-a'));
+
+    await waitFor(() => {
+      expect(result.current.failed).toBe(true);
+    });
+
+    act(() => {
+      result.current.refetch();
+    });
+
+    expect(result.current.loading).toBe(true);
+    expect(result.current.failed).toBe(false);
+
+    await act(async () => {
+      resolveRetry({
+        current: 'main',
+        branches: ['main'],
+        remoteDefaultBranch: 'refs/remotes/origin/main',
+      });
+    });
+
+    expect(result.current.loading).toBe(false);
+    expect(result.current.failed).toBe(false);
+    expect(result.current.remoteDefaultBranch).toBe('refs/remotes/origin/main');
   });
 });

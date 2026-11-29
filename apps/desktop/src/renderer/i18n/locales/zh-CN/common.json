@@ -15912,7 +15912,6 @@
       "localGroupHint": "本机已有分支",
       "remoteOptionSub": "基于团队已合并的最新代码开始",
       "footerGuideCta": "不熟悉分支与 worktree？30 秒图解",
-      "kbdSwitchHint": "↑↓ 切换",
       "guideTitle": "分支与 worktree 小指南",
       "guideBranchTitle": "1. 什么是「分支」？",
       "guideBranchDesc": "可以把它理解成项目的平行草稿线。你在新分支上改功能、做实验，随时可以合并回主版本，改坏了也不会影响主线代码。",
