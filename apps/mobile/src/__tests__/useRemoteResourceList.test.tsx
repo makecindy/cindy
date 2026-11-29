@@ -90,6 +90,19 @@ describe('shared real resource list', () => {
     expect(result.error).toContain('host unavailable');
     expect(h.persist).toHaveBeenCalledWith('owner', 'teammates', result.items);
   });
+  // Regression: a legacy host's CHANNEL_NOT_ALLOWED appeared as the selected empty host's error.
+  // Unit: real roster hook; one empty success and one distinct failed transport peer.
+  it('attributes a partial resource-list failure to its source device', async () => {
+    h.list.mockImplementation(async (_invoke, host) => {
+      if (host.deviceId === 'pc') throw new Error('[CHANNEL_NOT_ALLOWED] legacy host');
+      return { items: [] };
+    });
+    await render();
+    expect(result.items).toEqual([]);
+    expect(result.error).toContain('CHANNEL_NOT_ALLOWED');
+    expect(result.errorForDevice('mac')).toBeNull();
+    expect(result.errorForDevice('pc')).toContain('CHANNEL_NOT_ALLOWED');
+  });
   it('bounds cache hydration and never resurrects stale entries when a late cache arrives after live deletion', async () => {
     vi.useFakeTimers();
     let finish!: (snapshot: unknown) => void;
@@ -108,6 +121,7 @@ describe('shared real resource list', () => {
     expect(h.list).not.toHaveBeenCalled();
     expect(result.loading).toBe(false);
     expect(result.error).toContain('devices.resources.hostOffline');
+    expect(result.errorForDevice('mac')).toContain('devices.resources.hostOffline');
   });
   it('does not treat a malformed response as authoritative deletion', async () => {
     h.cached = [cached(targets[0], 'keep')]; h.list.mockResolvedValue({ unexpected: true });
