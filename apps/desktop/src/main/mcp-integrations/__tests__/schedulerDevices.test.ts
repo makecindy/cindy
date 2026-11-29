@@ -284,10 +284,33 @@ describe('desktop scheduler cross-device transport', () => {
       translate: key => key === 'logic.errors.scheduleDesktopNotificationUnsupported'
         ? 'LOCAL_DESKTOP_NOTIFICATION_UNSUPPORTED' : key,
     });
+    s.invoke.mockResolvedValueOnce({ ok: true, result: { supportsScheduleDesktopNotification: true } });
     s.invoke.mockResolvedValueOnce({ ok: false, error: { code: 'IPC_ERROR',
-      message: '[INVALID_PARAMS] This Host does not yet support desktop notifications in scheduled tasks.' } });
+      message: '[INVALID_PARAMS] This device does not support desktop notifications yet' } });
     expect(await remote.invoke('host', 'update', ['plan', { notify: { desktop: true } }]))
       .toMatchObject({ ok: false, code: 'INVALID_PARAMS', message: 'LOCAL_DESKTOP_NOTIFICATION_UNSUPPORTED' });
+  });
+  it('rejects an explicit desktop notification on a Host before the schedule write', async () => {
+    const s = setup();
+    const remote = createSchedulerRemoteDeps({
+      invoke: s.invoke, captureAccess: () => () => {}, listDevices: async () => [],
+      translate: key => key === 'logic.errors.scheduleDesktopNotificationUnsupported'
+        ? 'LOCAL_DESKTOP_NOTIFICATION_UNSUPPORTED' : key,
+    });
+    s.invoke.mockResolvedValueOnce({ ok: true, result: { supportsScheduleDesktopNotification: false } });
+    expect(await remote.invoke('host', 'update', ['plan', { notify: { desktop: true } }]))
+      .toMatchObject({ ok: false, code: 'INVALID_PARAMS', message: 'LOCAL_DESKTOP_NOTIFICATION_UNSUPPORTED' });
+    expect(s.invoke.mock.calls.map(([, channel]) => channel)).toEqual(['maker:get-capabilities']);
+  });
+  it('does not send an explicit desktop notification when the capability read fails', async () => {
+    const s = setup();
+    const remote = createSchedulerRemoteDeps({
+      invoke: s.invoke, captureAccess: () => () => {}, listDevices: async () => [],
+    });
+    s.invoke.mockResolvedValueOnce({ ok: false, error: { code: 'REMOTE_DEVICE_OFFLINE', message: 'offline' } });
+    expect(await remote.invoke('host', 'update', ['plan', { notify: { desktop: true } }]))
+      .toMatchObject({ ok: false });
+    expect(s.invoke.mock.calls.map(([, channel]) => channel)).toEqual(['maker:get-capabilities']);
   });
   // PR #6830, unit: route clearing needs the same new-host capability as setting
   // a location, including partial clears that omit the location field entirely.

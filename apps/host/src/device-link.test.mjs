@@ -442,7 +442,8 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     ...draft, notify: { desktop: true, feishu: false },
   });
   const refusalKey = 'logic.errors.scheduleDesktopNotificationUnsupported';
-  const notificationRefusal = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]).t(refusalKey);
+  const controllerI18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
+  const notificationRefusal = controllerI18n.t(refusalKey);
   assert.notEqual(notificationRefusal, refusalKey);
   assert.deepEqual(notificationDenied, {
     ok: false, error: { code: 'IPC_ERROR', message: `[INVALID_PARAMS] ${notificationRefusal}` },
@@ -453,6 +454,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const desktopScheduler = createSchedulerRemoteDeps({
     captureAccess: () => () => {},
     listDevices: async () => [],
+    translate: key => controllerI18n.t(key),
     invoke: (deviceId, channel, args, options) => {
       options?.preSend?.();
       return clients[2].invoke(deviceId, { channel, args });

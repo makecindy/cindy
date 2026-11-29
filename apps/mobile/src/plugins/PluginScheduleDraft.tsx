@@ -223,7 +223,7 @@ export function PluginScheduleDraft({
           : '';
         const reason = suffix.trimStart();
         const refusal = reason && reason.length < suffix.length ? reason : undefined;
-        const localizedRefusal = refusal?.includes('This Host does not yet support desktop notifications in scheduled tasks.')
+        const localizedRefusal = refusal?.includes('This device does not support desktop notifications yet')
           ? t('plugins.automationDesktopNotificationUnsupported')
           : refusal?.includes('This Host does not yet support Agents on other devices in scheduled tasks.')
             ? t('plugins.automationRemoteAgentLocationUnsupported')

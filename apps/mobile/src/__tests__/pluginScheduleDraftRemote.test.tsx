@@ -196,11 +196,11 @@ it.each([true, false])("uses the cloud notification default and fences a refused
 });
 
 it.each([
-  ['desktop notifications', 'plugins.automationDesktopNotificationUnsupported'],
-  ['Agents on other devices', 'plugins.automationRemoteAgentLocationUnsupported'],
-] as const)('localizes a definite Host refusal for %s', async (feature, expected) => {
+  ['This device does not support desktop notifications yet', 'plugins.automationDesktopNotificationUnsupported'],
+  ['This Host does not yet support Agents on other devices in scheduled tasks.', 'plugins.automationRemoteAgentLocationUnsupported'],
+] as const)('localizes a definite Host refusal: %s', async (reason, expected) => {
   h.capabilities = { supportsScheduleDesktopNotification: false };
-  h.invoke.mockRejectedValueOnce(new Error(`[INVALID_PARAMS] This Host does not yet support ${feature} in scheduled tasks.`));
+  h.invoke.mockRejectedValueOnce(new Error(`[INVALID_PARAMS] ${reason}`));
   await renderDraft();
   await act(async () => h.picker.unified.onSelect(configuration, { deviceId: null }));
   await clickButton('plugins.saveConfiguration');

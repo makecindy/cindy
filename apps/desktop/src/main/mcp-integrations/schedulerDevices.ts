@@ -79,7 +79,7 @@ function failure(code: string, message: string, translate?: (key: string) => str
     classified.errorCode === 'INVALID_ARGS' ? 'INVALID_PARAMS' : classified.errorCode;
   const hostReason = classified.message;
   const localized = errorCode === 'INVALID_PARAMS' && translate
-    ? hostReason.includes('This Host does not yet support desktop notifications in scheduled tasks.')
+    ? hostReason.includes('This device does not support desktop notifications yet')
       ? translate('logic.errors.scheduleDesktopNotificationUnsupported')
       : hostReason.includes('This Host does not yet support Agents on other devices in scheduled tasks.')
         ? translate('logic.errors.scheduleRemoteAgentLocationUnsupported')
@@ -132,8 +132,9 @@ export function createSchedulerRemoteDeps(deps: {
         const needsLocationSelection = patch && (Object.prototype.hasOwnProperty.call(patch, 'modelAgentDeviceId')
           || ['modelAgentKind', 'model', 'providerId', 'effort'].some((key) => patch[key] === null));
         const needsRemoteAgent = !!input?.agentDeviceId || !!input?.modelAgentDeviceId;
+        const requestsDesktopNotification = (input?.notify as { desktop?: unknown } | undefined)?.desktop === true;
         const selectsLocalModel = !patch?.modelAgentDeviceId && !patch?.agentDeviceId;
-        if (op === 'create' || needsModelSelection || needsLocationSelection || needsWebhook || needsModelGroup || input?.prTrigger !== undefined) {
+        if (op === 'create' || needsModelSelection || needsLocationSelection || needsWebhook || needsModelGroup || input?.prTrigger !== undefined || requestsDesktopNotification) {
           const capabilities = await deps.invoke(deviceId, 'maker:get-capabilities', ['claude-code'], { preSend: assertCurrent });
           assertCurrent();
           const supported = capabilities.ok ? capabilities.result as Pick<MobileAgentCapabilities, 'supportsScheduleDesktopNotification'> & {
@@ -146,6 +147,9 @@ export function createSchedulerRemoteDeps(deps: {
             supportsSchedulePluginEventTrigger?: boolean;
             supportsScheduleModelGroup?: boolean;
           } | null : null;
+          if (requestsDesktopNotification && !capabilities.ok) {
+            return failure(capabilities.error.code, capabilities.error.message, deps.translate);
+          }
           if (op === 'create' && supported?.supportsRemoteScheduleDirectoryCheck !== true) {
             return { ok: false, code: 'REMOTE_UNSUPPORTED', message: '目标电脑的版本不支持远程创建定时任务，请先更新目标电脑' };
           }
@@ -153,6 +157,11 @@ export function createSchedulerRemoteDeps(deps: {
             return { ok: false, code: 'REMOTE_UNSUPPORTED',
               message: deps.translate?.('logic.errors.scheduleRemoteAgentLocationUnsupported')
                 ?? '这台设备暂不支持在其他设备上运行定时任务的 Agent' };
+          }
+          if (requestsDesktopNotification && supported?.supportsScheduleDesktopNotification === false) {
+            return { ok: false, code: 'INVALID_PARAMS',
+              message: deps.translate?.('logic.errors.scheduleDesktopNotificationUnsupported')
+                ?? '这台设备暂不支持桌面通知' };
           }
           if (op === 'create' && input && typeof input === 'object' && !Array.isArray(input)) {
             const notify = input.notify as { desktop?: boolean; feishu?: boolean } | undefined;
