@@ -663,6 +663,7 @@ describe('AcpSession turns', () => {
     agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
     await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
     expect(events.some((event) => event.type === 'tool_result')).toBe(false);
+    expect(session.hasActiveBackgroundWork()).toBe(true);
     await expect(session.hasLiveBackgroundWork()).resolves.toBe(true);
 
     agent.update({
@@ -676,8 +677,10 @@ describe('AcpSession turns', () => {
     expect(events.slice(-2).map((event) => [event.type, event.turnScope, (event.data as AcpRecord).summary]))
       .toEqual([['tool_result_full', 'background', undefined], ['tool_result', 'background', 'done']]);
     // Background output keeps the runtime busy for the quiet window, then it is idle.
+    expect(session.hasActiveBackgroundWork()).toBe(true);
     await expect(session.hasLiveBackgroundWork()).resolves.toBe(true);
     now += 30_001;
+    expect(session.hasActiveBackgroundWork()).toBe(false);
     await expect(session.hasLiveBackgroundWork()).resolves.toBe(false);
   });
 

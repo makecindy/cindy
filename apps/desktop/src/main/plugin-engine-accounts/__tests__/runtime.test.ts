@@ -37,9 +37,10 @@ const h = vi.hoisted(() => ({
   root: '',
   files: new Map<string, unknown>(),
   cooling: {} as Record<string, Record<string, unknown>>,
-  status: new Map<string, { state: 'signed-in' | 'signed-out'; identity?: { email?: string }; fingerprint?: string; models?: string[] }>(),
+  status: new Map<string, { state: 'signed-in' | 'signed-out'; identity?: { email?: string }; fingerprint?: string; models?: string[]; verification?: { url: string } }>(),
   usage: new Map<string, { updatedAt: number; windows?: Array<{ label: string; remainingPercent: number; resetsAt?: number; windowMinutes?: number }> } | null>(),
   login: vi.fn(),
+  invalidateUsage: vi.fn(),
   harnesses: [] as Array<Record<string, unknown>>,
 }));
 
@@ -77,8 +78,9 @@ vi.mock('../../provider-group/coolingStore.js', () => ({
 }));
 vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
   getPluginHarnessRegistry: () => ({ list: () => h.harnesses }),
-  readPluginHarnessAccountStatus: async (_key: string, dir?: string) => h.status.get(dir ? path.basename(dir) : 'default') ?? null,
+  readPluginHarnessAccountStatus: vi.fn(async (_key: string, dir?: string) => h.status.get(dir ? path.basename(dir) : 'default') ?? null),
   readPluginHarnessUsage: async (_key: string, dir?: string) => h.usage.get(dir ? path.basename(dir) : 'default') ?? null,
+  invalidatePluginHarnessUsage: h.invalidateUsage,
   loginPluginHarnessAccount: h.login,
   cancelPluginHarnessAccountLogin: async () => undefined,
 }));
@@ -91,6 +93,7 @@ const {
   runPluginEngineAccountCommand,
   resetPluginEngineAccountsRuntimeForTests,
 } = await import('../runtime.js');
+const { parseSubscriptionAccountCommand } = await import('../../subscription-accounts/commands.js');
 const { withPluginEngineAccounts } = await import('../agent.js');
 const { canSwitchPluginEngineTaskAccount, preparePluginEngineAccountForSend } = await import('../failover.js');
 const { updatePluginEnginePool, readPluginEngineBinding, readPluginEnginePool, writePluginEngineBindings } = await import('../store.js');
@@ -112,6 +115,7 @@ beforeEach(async () => {
   h.cooling = {};
   h.status.clear();
   h.login.mockReset();
+  h.invalidateUsage.mockReset();
   h.harnesses = [{ key: ENGINE, ghostId: 'dsh-plugin', harnessId: 'dsh', name: 'DSH', protocol: 'acp',
     availability: { state: 'available' }, accounts: { methods: [{ id: 'api-key', label: 'API Key', kind: 'secret' }] } }];
   resetPluginEngineAccountsRuntimeForTests();
@@ -125,6 +129,50 @@ beforeEach(async () => {
 });
 
 describe('plugin engine account pool', () => {
+  // #13766: within the five-second failure TTL, only the row explicitly retried may recover.
+  it('rechecks only the requested plugin account inside the failure cache period', async () => {
+    h.status.clear();
+    const read = (retryStatus?: string) => runPluginEngineAccountCommand(
+      parseSubscriptionAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus }, true),
+    );
+    const statuses = async (retryStatus?: string) =>
+      (await read(retryStatus)).accounts.filter(row => row.id === A || row.id === B).map(row => row.status);
+
+    expect(await statuses()).toEqual(['unavailable', 'unavailable']);
+    h.status.set(A, { state: 'signed-in' });
+    h.status.set(B, { state: 'signed-in' });
+    expect(await statuses()).toEqual(['unavailable', 'unavailable']);
+    expect(await statuses(B)).toEqual(['unavailable', 'ready']);
+    expect(h.login).not.toHaveBeenCalled();
+  });
+
+  // #13766: hold the first probe open so overlapping reads complete in a controlled order.
+  it('shares a pending account probe between concurrent retries', async () => {
+    await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
+    const probe = vi.mocked((await import('../../cindy-brain/pluginHarnesses.js')).readPluginHarnessAccountStatus);
+    probe.mockClear();
+    const pending = Promise.withResolvers<null>();
+    probe.mockReturnValueOnce(pending.promise);
+    const retry = () => runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: A });
+    const views = Promise.all([retry(), retry()]);
+    pending.resolve(null);
+    for (const view of await views) expect(view.accounts.find(row => row.id === A)?.status).toBe('unavailable');
+    expect(probe).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a confirmed login when a pre-login probe finishes later', async () => {
+    await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
+    const probe = vi.mocked((await import('../../cindy-brain/pluginHarnesses.js')).readPluginHarnessAccountStatus);
+    const pending = Promise.withResolvers<null>();
+    probe.mockReturnValueOnce(pending.promise);
+    const beforeLogin = runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: A });
+    h.login.mockResolvedValueOnce({ ok: true });
+    const login = await runPluginEngineAccountCommand({ action: 'login', providerId: PROVIDER, accountId: A, loginKey: 'confirm' });
+    expect(login.accounts.find(row => row.id === A)?.status).toBe('ready');
+    pending.resolve(null);
+    expect((await beforeLogin).accounts.find(row => row.id === A)?.status).toBe('ready');
+  });
+
   // #13766 (unit): an immediate retry of an identity-only engine must see recovery inside the failure TTL.
   it('rechecks the original account on explicit retry while passive reads reuse the failure', async () => {
     h.harnesses[0]!.accounts = { methods: [] };
@@ -293,6 +341,52 @@ describe('plugin engine account pool', () => {
       .rejects.toThrow('login_failed');
     const after = await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
     expect(after.accounts).toHaveLength(4);
+  });
+
+  // 2026-11-29 (unit): a Google account added to Antigravity signed in fine, but Google refused its
+  // quota until the account was verified in a browser; the row showed no quota and no reason, and
+  // tasks still went to it. Minimal input: the plugin learns "verify first" only from the quota read
+  // that follows the sign-in. Observable: the added account's row, task assignment, and recovery.
+  it('shows the verification step of an account added before the provider allows it, and recovers once verified', async () => {
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+    const page = 'https://accounts.google.com/v3/signin/continue?plt=example';
+    let added = '';
+    let verified = false;
+    const readQuota = h.usage.get.bind(h.usage);
+    vi.spyOn(h.usage, 'get').mockImplementation((id: string) => {
+      if (id !== added) return readQuota(id);
+      // The plugin finds out from this read; its next status answer carries the page.
+      h.status.set(id, { state: 'signed-in', identity: { email: 'c@example.com' }, ...(verified ? {} : { verification: { url: page } }) });
+      return verified ? { updatedAt: 1, windows: [{ label: 'Quota', remainingPercent: 60 }] } : null;
+    });
+    h.login.mockImplementationOnce(async (_key: string, dir: string) => {
+      added = path.basename(dir);
+      h.status.set(added, { state: 'signed-in', identity: { email: 'c@example.com' } });
+      return { ok: true };
+    });
+    await runPluginEngineAccountCommand({ action: 'add', providerId: PROVIDER, loginKey: 'k1', methodId: 'api-key', secret: 'sk-test' });
+    const row = async () => (await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER })).accounts.find(account => account.id === added);
+    await vi.waitFor(async () => expect(await row()).toMatchObject({
+      status: 'unavailable', authIssue: 'verification-required', verificationUrl: page, identity: 'c@example.com',
+    }));
+
+    // No task goes to it while it waits for verification.
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool, accounts: pool.accounts.map(account => account.id === added ? account : { ...account, paused: true }),
+    }));
+    await expect(acquirePluginEngineAccount(PROVIDER, undefined, ['task:t1'])).rejects.toThrow();
+
+    // Verified in the browser: coming back rechecks the account and its quota appears without waiting.
+    verified = true;
+    h.status.set(added, { state: 'signed-in', identity: { email: 'c@example.com' } });
+    await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: added });
+    await vi.waitFor(async () => {
+      const ready = await row();
+      expect(ready).toMatchObject({ status: 'ready', usage: { plugin: { windows: [{ remainingPercent: 60 }] } } });
+      expect(ready?.authIssue).toBeUndefined();
+    });
+    expect(h.invalidateUsage).toHaveBeenCalledWith(ENGINE, expect.stringContaining(added));
+    expect((await acquirePluginEngineAccount(PROVIDER, undefined, ['task:t1']))!.accountId).toBe(added);
   });
 
   // Review of #12242: before any account setting is saved, the original login's identity was not
