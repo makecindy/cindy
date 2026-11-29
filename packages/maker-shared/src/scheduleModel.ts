@@ -753,7 +753,11 @@ export function classifyScheduleFailure(run: RemoteScheduleRun): ScheduleFailure
 
 function canRecoverByHealthyCheck(run: RemoteScheduleRun): boolean {
   if (classifyScheduleFailure(run) !== 'execution') return true;
-  return run.status === 'interrupted' && !run.sessionId?.trim();
+  // An unbound script run can already be executing. Agent runs start with
+  // unavailable cost attribution; scripts start with zero before dispatch.
+  return run.status === 'interrupted' && run.errorMsg === 'app restarted'
+    && !run.sessionId?.trim() && !run.preRunHookResult
+    && run.costAttribution === 'unavailable';
 }
 
 /** Full-history callers and lightweight host projections use the same recovery rule. */

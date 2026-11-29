@@ -31,11 +31,13 @@ describe('historical schedule failure notice', () => {
     expect([...activeScheduleFailures(rows)]).toEqual(['old-a', 'new-b']);
     expect([...activeScheduleFailures([...rows].reverse())].sort()).toEqual(['new-b', 'old-a']);
   });
-  it('only an explicitly healthy check can recover a precheck failure or pre-session restart interruption, never a failed or in-session run', () => {
+  it('only a healthy check recovers precheck failures and unbound agent restarts, not interrupted scripts or bound runs', () => {
     const rows: RemoteScheduleRun[] = [
       { id: 'execution', scheduleId: 'a', status: 'failed', firedAt: 1 },
       { id: 'check', scheduleId: 'a', status: 'failed', firedAt: 2, preRunHookResult: { decision: 'block' } },
-      { id: 'pre-session-restart', scheduleId: 'a', status: 'interrupted', firedAt: 2, errorMsg: 'app restarted' },
+      { id: 'pre-session-restart', scheduleId: 'a', status: 'interrupted', firedAt: 2, errorMsg: 'app restarted', costAttribution: 'unavailable' },
+      { id: 'script-restart', scheduleId: 'a', status: 'interrupted', firedAt: 2, errorMsg: 'app restarted', costAttribution: 'zero' },
+      { id: 'post-check-restart', scheduleId: 'a', status: 'interrupted', firedAt: 2, errorMsg: 'app restarted', costAttribution: 'unavailable', preRunHookResult: { decision: 'run' } },
       { id: 'in-session-restart', scheduleId: 'a', sessionId: 'sess-1', status: 'interrupted', firedAt: 2, errorMsg: 'app restarted' },
       { id: 'backoff', scheduleId: 'a', status: 'skipped', firedAt: 3 },
     ];
@@ -43,11 +45,13 @@ describe('historical schedule failure notice', () => {
       'execution',
       'check',
       'pre-session-restart',
+      'script-restart',
+      'post-check-restart',
       'in-session-restart',
     ]);
     rows.push({ id: 'healthy', scheduleId: 'a', status: 'skipped', firedAt: 4,
       preRunHookResult: { decision: 'skip', checkSucceeded: true } });
-    expect([...activeScheduleFailures(rows)]).toEqual(['execution', 'in-session-restart']);
+    expect([...activeScheduleFailures(rows)]).toEqual(['execution', 'script-restart', 'post-check-restart', 'in-session-restart']);
   });
   it('uses the displayed classification to recover legacy and projected checks only', () => {
     const variants: Partial<RemoteScheduleRun>[] = [
