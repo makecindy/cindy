@@ -382,18 +382,56 @@ describe('collab send outcome semantics', () => {
     vi.clearAllMocks();
   });
 
+  // #12170, unit: the Desktop provider must preserve the attested local Pi
+  // instance and the receipt query. Service tests bypass this routing layer.
+  it('keeps the local Pi self-compaction receipt available across provider routing', async () => {
+    const receipt = { operationId: 'fixture-compact', status: 'requested' };
+    const signal = new AbortController().signal;
+    mockState.collabService = {
+      controlSession: vi.fn(async ({ selfPiCaller }) => ({
+        ok: true, result: selfPiCaller?.instanceId === 'fixture-instance' && selfPiCaller.signal === signal ? receipt : {},
+      })),
+      getSessionRuntime: vi.fn(async ({ includeManualCompact }) => ({
+        ok: true, runtime: includeManualCompact ? { manualCompact: receipt } : {},
+      })),
+    };
+    const invokeRemote = vi.fn();
+    createDesktopMcpProviders({
+      botCapabilities,
+      getMakerMemoryManager: vi.fn(),
+      lspPool: {} as never,
+      pluginRegistry: { isEnabled: () => false, getPlugins: () => [] } as never,
+      invokeRemote,
+    });
+    const control = (mockState.capturedProvidersConfig!.xdtHelper as XdtHelperMcpDeps).sessionControl!;
+    expect(await control.controlSession!({
+      targetSessionId: 'fixture-task', action: 'compact', selfPiCaller: { instanceId: 'fixture-instance', signal },
+    })).toEqual({ ok: true, result: receipt });
+    expect(await control.getSessionRuntime({ targetSessionId: 'fixture-task', includeManualCompact: true }))
+      .toEqual({ ok: true, runtime: { manualCompact: receipt } });
+    expect(await control.getSessionRuntime({ targetSessionId: 'fixture-task' })).toEqual({ ok: true, runtime: {} });
+    expect(invokeRemote).not.toHaveBeenCalled();
+  });
+
   // #12112, unit: a move requested in chat must surface the same skill and upgrade action as the settings UI.
   it('explains an incompatible skill when the owner moves the buddy from chat', async () => {
     const active = vi.spyOn(companionCloud, 'activeCompanionCloud');
     try {
-      vi.mocked(companionCloud.activeCompanionCloud, { partial: true }).mockReturnValue({ switchHome: vi.fn().mockResolvedValue({
+      const switchHome = vi.fn().mockResolvedValue({
         ok: false, code: 'SKILL_TARGET_OUTDATED', oversizedSkill: { slug: 'research-paper-writing', bodyBytes: 71_560 },
-      }) });
+      });
+      vi.mocked(companionCloud.activeCompanionCloud, { partial: true }).mockReturnValue({ switchHome });
       createDesktopMcpProviders({ botCapabilities, getMakerMemoryManager: vi.fn(), lspPool: {} as never,
         pluginRegistry: { isEnabled: () => true, getPlugins: () => [] } as never, invokeRemote: vi.fn() });
       const tools = (mockState.capturedProvidersConfig!.xdtHelper as XdtHelperMcpDeps).teammateHome!;
       const result = await tools.move({ callerSessionId: 'task', teammateId: 'bot', targetDeviceId: 'laptop' });
       expect(result).toMatchObject({ ok: false, errorCode: 'SKILL_TARGET_OUTDATED', message: expect.stringMatching(/research-paper-writing.*71560.*Update Cindy/) });
+      // #12842: a new home supplies the detail; an older home only reports FAILED.
+      switchHome.mockResolvedValueOnce({ ok: false, code: 'FAILED', handOverFailure: 'HOME_NOT_READY' });
+      const move = () => tools.move({ callerSessionId: 'task', teammateId: 'bot', targetDeviceId: 'laptop' });
+      expect(await move()).toMatchObject({ ok: false, errorCode: 'HOME_NOT_READY', message: expect.stringMatching(/main computer.*original chat/) });
+      switchHome.mockResolvedValueOnce({ ok: false, code: 'FAILED' });
+      expect(await move()).toMatchObject({ ok: false, errorCode: 'FAILED' });
     } finally { active.mockRestore(); }
   });
 

@@ -94,7 +94,7 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
       '【邀请协助当前任务】control 类 create_shared_task_invitation / get_shared_task_state 生成原生共享邀请或查询状态；只针对调用工具的原任务，在任务宿主执行，手机或同账号另一台电脑控制该任务时也适用。访客能读完整历史、附件与工具结果，使用同一 Agent 和既有任务权限；链接可转发，不绑定收件人。工具不发通知、不另建任务，不能指定其他任务。将回执中的 invitationLink 原样交给发送流程；通知插件负责收件人、预览与发送确认。结果未知时先查询状态再决定是否重试，不自动重复。',
       '【机器】cindy_helper 的顶层工具 list_machines（不经 list_tools）：看账号下所有电脑的实时 CPU、可用内存、磁盘、空闲时长和在跑任务，以及这台电脑配置的 SSH 主机；只报事实，放哪台由你决定。',
       '【原则】用户本人能做的操作(含跨电脑)，Agent 也应有对应工具；是否执行由权限档与自动审核决定。数据保存在各自的电脑上：下结论「没有 / 没人在跟」之前，先确认查的是不是只有本机。',
-      '【任务】cindy_helper history 类：list_sessions / search_chat_history(device=local|all|<deviceId>)、get_chat_history(deviceId::sessionId)、get_task_digest(一件任务的 ≤2KB 摘要：状态、已持续分钟、最后的要求与回答、待答问题、错误、模型路线与建议换到的下一条、PR、排队数；deviceId::sessionId 只读)、list_history_devices 可跨电脑；list_workdirs、list_session_queue 仅本机。handoff 类 send_to_session：发给既有任务可跨电脑(deviceId::sessionId)，支持的宿主也可用完整复制任务链接发给当前账号已加入的共享任务；新建任务用 device 选择任务电脑。control 类 archive_sessions / unarchive_sessions 可跨电脑(deviceId::sessionId，单次限定一台电脑)；改名、移动、标签、排队消息、插话、停止、运行设置与项目增删改仅本机；list_projects(device) 可查远程项目。',
+      '【任务】cindy_helper history 类：list_sessions / search_chat_history(device=local|all|<deviceId>)、get_chat_history(deviceId::sessionId)、get_task_digest(一件任务的 ≤2KB 摘要：状态、已持续分钟、最后的要求与回答、待答问题、错误、模型路线、runtime_generation、PR、排队数；deviceId::sessionId 只读)、list_session_queue(deviceId::sessionId)、list_history_devices 可跨电脑；list_workdirs 仅本机。handoff 类 send_to_session：发给既有任务可跨电脑(deviceId::sessionId)，支持的宿主也可用完整复制任务链接发给当前账号已加入的共享任务；新建任务用 device 选择任务电脑。control 类 archive_sessions / unarchive_sessions / pin_sessions / unpin_sessions / snooze_sessions / delete_session / fork_session / rewind_session 以及排队消息控制、插话（steer_session）、优雅停止（stop_session_turn）、运行控制（control_session）、运行探针与设置（get_session_runtime / set_session_runtime，含权限档）均支持跨电脑(deviceId::sessionId)；改名、移动、标签与项目移除仅本机；list_projects(device) 与 create/get/update_project_info 支持跨电脑。usage 类 get_subscription_usage / get_provider_usage_history / get_provider_group 均支持 device 指定同账号已授权电脑。',
       '【定时任务】cindy_scheduler：schedule_list / get / list_runs(device=local|all|<deviceId>，list 可用 query 做文本筛选)与 schedule_update / pause / resume / delete / run_now / schedule_create(device=<deviceId>)可跨电脑；schedule_set_pre_run_hook、当前运行的通知设置仅本机；本机定时任务可用 agentDeviceId 让每次新建的任务在其它电脑或分享来的供应商上运行（schedule_list_models 查位置与模型）。',
       '【伙伴】cindy_helper bots 类：普通任务也可用 list_agents 可跨电脑发现伙伴，返回伙伴主对话的 session_id(另一台电脑上为 deviceId::sessionId)，发消息用 send_to_session；get_teammate_home / move_teammate_home 查看与更换任一伙伴的主力电脑(跨电脑，更换按权限档)；资料、能力仅本机。list_teammate_projects / set_teammate_project 读取与修改自身关联项目，资料按需读取，关联不授予任务责任或执行权限。',
       '【跨电脑的前提】对方电脑在线、同一账号、已开启远程控制。离线、未开启、版本不支持或超时会按电脑写明原因，结果里的 partial=true 表示有电脑没查到。主力电脑在别处的伙伴是例外：它和主人的对话存在云端，那台电脑离线时 search_chat_history 也能查到（cloud_hits，关键词子串匹配）。',
@@ -118,7 +118,7 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
     detail: [
       '在输入框的模型选择里换到另一 Harness 的模型即切换;会弹「切换 Agent？」确认(可勾「下次不再提醒」):新 Agent 引擎通过交接摘要续接,思考内容等不能保证完美继承;切回时仍可继续原引擎会话;切换会让 prompt 缓存中断一次,可能增加 Token 消耗。',
       '任务正在运行时切换会先登记,下一条消息发出时生效。SSH 远程任务暂不支持切换 Harness(可换同一 Harness 下的模型,或新建所需 Harness 的 SSH 任务)。',
-      'agent 可用 cindy_helper control 类 set_session_runtime(harness + model)为本机任务登记切换,下一条消息发送时生效。',
+      'agent 可用 cindy_helper control 类 set_session_runtime(harness + model)为本机或同账号已授权电脑上的任务（deviceId::sessionId）登记切换,下一条消息发送时生效。',
     ].join(' '),
   },
   {
@@ -155,10 +155,10 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
     key: 'session-control',
     title: '任务控制面(队列 / 插话 / 停止 / 运行探针)',
     oneLiner:
-      'agent 可观察本机任务的队列与运行状态，并控制自己投递的队列消息、same-turn 插话或请求优雅停止(仅本机任务)。',
+      'agent 可观察本机或同账号已授权电脑任务的队列与运行状态，并控制队列消息、same-turn 插话、暂停/恢复/重试/压缩或请求优雅停止。',
     detail: [
-      '【授权】主人私聊输入及宿主实时核验的群内主人请求沿用普通任务权限流程，不另加行动确认卡。访客、转入消息及群授权核验暂不可用不算主人输入。自动唤醒、跟进责任与可用工具不增加操作授权。观察可以自动进行；发消息、插话、队列修改、停止、代答、恢复及模型/账号变更必须符合主人已委托的任务与动作范围，否则先展示目标、动作和内容并等待确认。',
-      '【入口】cindy_helper 的 history 类 list_sessions / list_session_queue 提供 queuedCount、队列位置、来源、入队时间、正文摘要与 consuming 状态；control 类提供 update_session_queued_message、cancel_session_queued_message、steer_session_queued_message、move_session_queued_message、steer_session、stop_session_turn、get_session_runtime、control_session（暂停、恢复、重试、压缩，仅本机）。',
+      '【授权】用户私聊输入及宿主实时核验的群内用户请求沿用普通任务权限流程，不另加行动确认卡。访客、转入消息及群授权核验暂不可用不算用户输入。自动唤醒、跟进责任与可用工具不增加操作授权。观察可以自动进行；发消息、插话、队列修改、停止、代答、恢复及模型/账号变更必须符合用户已委托的任务与动作范围，否则先展示目标、动作和内容并等待确认。',
+      '【入口】cindy_helper 的 history 类 list_sessions / list_session_queue 提供 queuedCount、队列位置、来源、入队时间、正文摘要与 consuming 状态；control 类提供 update_session_queued_message、cancel_session_queued_message、steer_session_queued_message、move_session_queued_message、steer_session、stop_session_turn、get_session_runtime、set_session_runtime、control_session（暂停、恢复、重试、压缩）。以上均支持本机及同账号已授权电脑（deviceId::sessionId）。',
       '【伙伴入口】伙伴可发现通用 control 类；主人请求沿用普通权限流程，自动轮次的实际写入须通过 Host 行动授权。',
       '【压缩回执】本机 Pi 伙伴压缩自己的活动会话时，带 operationId 的 requested 只代表已受理。等当前轮正常结束后，通过 get_session_runtime 的 manual_compact 核对同一 operationId。completed 保留原生估算或 noop；cancelled 表示未派发；failed 带 COMPACT_FAILED。',
       '【队列所有权】只能修改或撤回当前调用 session 自己通过 send_to_session 投递、且尚未进入 consuming 的消息；Orca、scheduler、用户或其它 session 的消息都会 fail-closed 拒绝。Orca worker 队列控制与这里复用同一底层生命周期实现。steer_session_queued_message / move_session_queued_message 把排队消息转为插话或调整顺序,可操作范围另含自己任务队列里由其它任务 / 协同成员发来的机器消息;没插成时消息留在队列并返回 reason。',
@@ -265,7 +265,7 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
     detail: [
       '输入框处随时可调:换模型(当前账号与供应商可用的模型)、「推理强度」、「速度」(标准 / 快速 / 超快;只在模型支持时出现,目前快速主要由 GPT / Codex 系模型提供,超快取决于当前账号的 Codex 目录)。',
       '权限模式:「默认权限」「自动审批」「完全访问」,Claude Code 另有「允许编辑」;另可开「计划模式」。',
-      '模型、推理强度、速度的修改对下一条消息生效(运行中则在当前轮结束后)。agent 可用 cindy_helper control 类 set_session_runtime 调整本机任务的模型来源、模型、推理强度与速度(get_session_runtime 先读);普通任务与伙伴共用 settings 类 get_app_default_model / set_app_default_model 读改以后新建任务的默认模型;permission_mode 变更走宿主原权限提交路径，需逐次确认。',
+      '模型、推理强度、速度的修改对下一条消息生效(运行中则在当前轮结束后)。agent 可用 cindy_helper control 类 set_session_runtime 调整本机或同账号已授权电脑任务（deviceId::sessionId）的模型来源、模型、推理强度与速度(先用 get_session_runtime 或 get_task_digest 读取 generation);普通任务与伙伴共用 settings 类 get_app_default_model / set_app_default_model 读改以后新建任务的默认模型;permission_mode 变更走宿主原权限提交路径，需逐次确认。',
     ].join(' '),
   },
   {

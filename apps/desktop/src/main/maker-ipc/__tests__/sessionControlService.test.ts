@@ -8,7 +8,7 @@ import { authorizePluginHostToolCall, getPluginHostToolCaller } from '../../mcp-
 import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
-import { admitPluginTaskAction, admitTaskAction, createTaskActionAuthorizer } from '../taskActionAuthorization.js';
+import { admitPluginTaskAction, admitTaskAction, createTaskActionAuthorizer, TaskActionAuthorizationError } from '../taskActionAuthorization.js';
 import {
   authorizeSessionQueueReorder,
   createSessionControlService,
@@ -264,12 +264,13 @@ describe('session control domain service', () => {
   // #12170 / unit: an authorized helper call targeting its own running Pi turn must get
   // a trackable receipt before native compact can abort anything. Plugin probes only test
   // external delivery. The minimum reproducer is one compact call in one live turn.
-  it.each(['complete', 'noop', 'native error', 'stop', 'newer turn', 'external'] as const)(
+  it.each(['complete', 'noop', 'native error', 'stop', 'newer turn', 'revoked', 'external'] as const)(
     'reports self-compaction through the helper boundary (%s)', async outcome => {
       const { deps, live } = setup();
       const operation = createDeferredSessionCompact();
       let running = true;
       let generation = 3;
+      let authorized = true;
       let onEvent: Parameters<Session['onEvent']>[0] | undefined;
       const session = {
         ...live,
@@ -302,15 +303,21 @@ describe('session control domain service', () => {
       };
       const service = createSessionControlService({
         ...deps, deferSelfPiCompact,
-        getSessionRuntimeDetails: async sessionId => ({
-          ...await deps.getSessionRuntimeDetails(), manualCompact: sessionId === 'target' ? operation.get(session) : undefined,
-        }),
       });
       const server = createXdtHelperMcpServer({
-        sessionControl: service,
+        sessionControl: {
+          ...service,
+          getSessionRuntime: async params => {
+            const result = await service.getSessionRuntime(params);
+            const manualCompact = params.includeManualCompact ? operation.get(session) : undefined;
+            return result.ok && manualCompact ? { ok: true, runtime: { ...result.runtime, manualCompact } } : result;
+          },
+        },
         authorizeCall: createTaskActionAuthorizer({ confirm: async () => true, capture: async () => ({
           key: 'current-turn', ownerInput: true, delegated: false, assertCurrent: async () => {},
-          assertDeliveryCurrent: async () => {},
+          assertDeliveryCurrent: async () => {
+            if (!authorized) throw new TaskActionAuthorizationError();
+          },
         }) }),
       }, { agentKind: 'pi', sessionId: 'target', workingDir: '/fixture', getSessionContext: () => ({
         agentKind: 'pi', sessionId: 'target', workingDir: '/fixture', sessionInstanceId: 'pi-instance',
@@ -323,7 +330,7 @@ describe('session control domain service', () => {
       };
       try {
         const requested = await call('control_session', {
-          action: 'compact', session_id: outcome === 'external' ? 'other' : 'target', instructions: 'Keep the decision',
+          action: 'compact', session_id: outcome === 'external' ? 'other' : 'local::target', instructions: 'Keep the decision',
         });
         if (outcome === 'external') {
           expect(requested).toMatchObject({ ok: true, result: { executionPaused: true } });
@@ -339,11 +346,13 @@ describe('session control domain service', () => {
         const done = { type: 'done', sessionTurnGeneration: generation, source: 'pi',
           data: { status: outcome === 'stop' ? 'cancelled' : 'completed' } } satisfies AgentEvent;
         if (outcome === 'newer turn') generation += 1;
+        if (outcome === 'revoked') authorized = false;
         onEvent?.(done);
         onEvent?.(done);
 
+        const cancelled = outcome === 'stop' || outcome === 'newer turn' || outcome === 'revoked';
         const expected = outcome === 'native error' ? { status: 'failed', errorCode: 'COMPACT_FAILED' }
-          : outcome === 'stop' || outcome === 'newer turn' ? { status: 'cancelled' }
+          : cancelled ? { status: 'cancelled' }
           : outcome === 'noop' ? { status: 'completed', noop: true }
           : { status: 'completed', tokensBefore: 120, estimatedTokensAfter: 30 };
         await vi.waitFor(async () => {
@@ -351,7 +360,7 @@ describe('session control domain service', () => {
             manual_compact: { ...expected, operationId: requested.result.operationId },
           });
         });
-        expect(dispatchNative).toHaveBeenCalledTimes(outcome === 'stop' || outcome === 'newer turn' ? 0 : 1);
+        expect(dispatchNative).toHaveBeenCalledTimes(cancelled ? 0 : 1);
       } finally {
         await server.close();
       }

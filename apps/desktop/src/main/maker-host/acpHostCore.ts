@@ -171,7 +171,11 @@ function withPluginEngineTurnTracking(agent: AcpAgent): AcpAgent {
           let opening = true;
           let preparingSends = 0;
           const untrack = trackPluginEngineSession(ref.ghostId, {
-            isTurnRunning: () => opening || preparingSends > 0 || handle?.isTurnRunning?.() === true,
+            isTurnRunning: () =>
+              opening
+              || preparingSends > 0
+              || handle?.isTurnRunning?.() === true
+              || handle?.hasActiveBackgroundWork?.() === true,
           });
           try {
             handle = await target.startSession(options);
