@@ -260,6 +260,7 @@ export interface AgentInputSendOpts {
   readonly [SUPERSEDE_ASYNC_QUESTIONS]?: true;
   /** Main-only authorization recheck after async steer preparation, before provider dispatch. */
   beforeProviderStart?: () => Promise<void>;
+  directSessionRecovery?: AgentInputQueuedMessage['directSessionRecovery'];
   /** Main-only App grant, checked by the send/steer transaction at dispatch. */
   readonly [MCP_APP_MESSAGE_GUARD]?: McpAppMessageGuard;
   readonly [AUTO_REVIEW_DELEGATED_CONTINUATION]?: true;
@@ -1437,17 +1438,28 @@ export class AgentInputCoordinator {
   private readonly terminalRecoveryOwners = new WeakMap<object, {
     instanceId: string; generation: number;
   }>();
-  // A direct Lead assignment bypasses the queue. Keep its receipt off the active input
-  // boundary so ordinary sends, steering and successful terminals retain their semantics.
-  private readonly directWorkerReceipts = new WeakMap<object, {
+  // Direct handoffs bypass the queue. Bind recovery to the actual runtime and turn
+  // without making the original send a coordinator-owned input.
+  private readonly directInputReceipts = new WeakMap<object, {
     generation: number; item: AgentInputQueuedMessage; signal: AbortSignal;
   }>();
 
   rememberDirectWorkerInput(runtime: object, generation: number, item: AgentInputQueuedMessage, signal: AbortSignal): () => void {
+    if (item.createOpts.orcaRole !== 'worker') return () => {};
+    return this.rememberDirectInput(runtime, generation, item, signal);
+  }
+
+  rememberDirectSessionInput(runtime: object, generation: number, item: AgentInputQueuedMessage, signal: AbortSignal,
+    modes: NonNullable<AgentInputQueuedMessage['directSessionRecovery']>): () => void {
+    if (item.createOpts.orcaRole || item.origin?.kind !== 'session') return () => {};
+    return this.rememberDirectInput(runtime, generation, { ...item, directSessionRecovery: modes }, signal);
+  }
+
+  private rememberDirectInput(runtime: object, generation: number, item: AgentInputQueuedMessage, signal: AbortSignal): () => void {
     const receipt = { generation, item, signal };
-    if (!signal.aborted && item.createOpts.orcaRole === 'worker') this.directWorkerReceipts.set(runtime, receipt);
+    if (!signal.aborted) this.directInputReceipts.set(runtime, receipt);
     return () => {
-      if (this.directWorkerReceipts.get(runtime) === receipt) this.directWorkerReceipts.delete(runtime);
+      if (this.directInputReceipts.get(runtime) === receipt) this.directInputReceipts.delete(runtime);
     };
   }
 
@@ -1585,7 +1597,7 @@ export class AgentInputCoordinator {
     const active = this.states.get(sessionId)?.activeTurn;
     const item = active?.item;
     // Native tools may arrive before sendToAgent returns its dispatch acknowledgement.
-    if (!item) return null;
+    if (!item || item.directSessionRecovery) return null;
     return { clientId: item.clientId, autoResume: item.autoResume,
       authoredText: typeof item.autoReviewUserText === 'string' ? item.autoReviewUserText : undefined,
       delegatedRequest: typeof item.autoReviewUserText === 'object' ? item.autoReviewUserText.request : undefined,
@@ -1597,7 +1609,7 @@ export class AgentInputCoordinator {
   /** Account-scoped tools use the task's account; shared guests keep their own identity. */
   isActiveInputAccountScoped(sessionId: string): boolean {
     const item = this.states.get(sessionId)?.activeTurn?.item;
-    return !!item && !item.sharedTaskAuthor;
+    return !!item && !item.sharedTaskAuthor && !item.directSessionRecovery;
   }
 
   /**
@@ -1622,7 +1634,7 @@ export class AgentInputCoordinator {
     const item = this.states.get(sessionId)?.activeTurn?.item;
     // A relay is not fresh owner input (updates and other owner-only actions
     // still use isActiveInputOwnerAuthored), but task actions retain its scope.
-    const relayed = !!item && !item.sourcePlugin && !item.sharedTaskAuthor
+    const relayed = !!item && !item.directSessionRecovery && !item.sourcePlugin && !item.sharedTaskAuthor
       && verifiedOwnerRequestText(item.autoReviewUserText) !== undefined;
     return relayed || this.activeInputHasOwnerAuthor(sessionId, true, true);
   }
@@ -1681,7 +1693,7 @@ export class AgentInputCoordinator {
     allowHostEnvelope = false): boolean {
     // A trusted Desktop receipt (`origin.kind === 'desktop'`) is still owner input.
     const originKind = (item?.origin as { kind?: unknown } | undefined)?.kind;
-    if (!item || (originKind !== undefined && originKind !== 'desktop')) return false;
+    if (!item || item.directSessionRecovery || (originKind !== undefined && originKind !== 'desktop')) return false;
     if (item.sourcePlugin || item.sharedTaskAuthor || item.botTaskCoordination) return false;
     // A continuation keeps its source's author only when it names that source; the
     // host-generated "continue" text is never fresh owner input.
@@ -3204,7 +3216,7 @@ export class AgentInputCoordinator {
         // Carry host verification across an accepted same-turn input replacement.
         // Direct assignments do not have an active coordinator item until steered.
         const previous = current.activeTurn;
-        const receipt = this.directWorkerReceipts.get(steerRuntime);
+        const receipt = this.directInputReceipts.get(steerRuntime);
         let workerSource: AgentInputQueuedMessage | null | undefined;
         if (previous) {
           if (previous.vendorTurnGeneration === steerVendorTurnGeneration && !previous.stopped) {
@@ -4968,21 +4980,23 @@ export class AgentInputCoordinator {
       return;
     }
     const active = state.activeTurn;
-    let directWorkerItem: AgentInputQueuedMessage | undefined;
+    let directItem: AgentInputQueuedMessage | undefined;
     // A direct Lead assignment normally leaves explicit failures to the Lead.
     // The executing mixed pool may instead immediately hand off a known account
     // rejection, using the same accepted input and provider-group hold.
     let directWorkerCanContinue = false;
     const runtime = this.deps.getTurnSessionIdentity?.(sessionId);
     if (runtime && meta?.sessionInstanceId && meta.sessionInstanceId === readSessionInstanceId(runtime)) {
-      const receipt = this.directWorkerReceipts.get(runtime);
+      const receipt = this.directInputReceipts.get(runtime);
       if (receipt && receipt.generation === meta.sessionTurnGeneration) {
-        this.directWorkerReceipts.delete(runtime);
+        this.directInputReceipts.delete(runtime);
         if (!active && !receipt.signal.aborted && !state.queuePaused && !state.queueAbortPending &&
             !state.pendingQueue.length && !state.recovery && type === 'error') {
-          if (isUnexpectedWorkerStreamEnd({ ...signals, message })
+          if (receipt.item.directSessionRecovery) {
+            if (isAccountUsageLimitError({ ...signals, message })) directItem = receipt.item;
+          } else if (isUnexpectedWorkerStreamEnd({ ...signals, message })
             || this.canRecoverDirectWorkerAccountFailure(sessionId, receipt.item, message, signals))
-            directWorkerItem = receipt.item;
+            directItem = receipt.item;
           else directWorkerCanContinue = true;
         }
       }
@@ -5040,8 +5054,8 @@ export class AgentInputCoordinator {
           ? steerRecovery.item : undefined;
       const activePastDispatchHooks =
         Boolean(active?.persisted) && active?.dispatchLifecycle !== 'awaiting-dispatch-hooks';
-      if (activePastDispatchHooks || directWorkerItem || pendingSteerWorkerItem) {
-        const item = pendingSteerWorkerItem ?? active?.item ?? directWorkerItem ?? null;
+      if (activePastDispatchHooks || directItem || pendingSteerWorkerItem) {
+        const item = pendingSteerWorkerItem ?? active?.item ?? directItem ?? null;
         const steerPersistenceError = active?.workerSteerPersistenceError;
         if (pendingSteerWorkerItem && steerPersistenceError && state.stickyError === steerPersistenceError) {
           state.detachedSteerPersistenceError = {
@@ -5665,6 +5679,7 @@ export class AgentInputCoordinator {
     delete projected.orcaReportDeliveryFence;
     delete projected.mergedDeliveryClientIds;
     delete projected.autoReviewUserText;
+    delete projected.directSessionRecovery;
     delete projected.botTaskCoordination;
     // Model-only reference attachments carry Host paths and are not part of the visible message.
     delete projected.contextFiles;
@@ -6398,6 +6413,10 @@ export class AgentInputCoordinator {
         [TELEGRAM_QUESTION_ORIGIN]: telegramQuestionAnswerOrigin(head),
         [ASYNC_QUESTION_ANSWER]: head.clientId.startsWith('question-reply:') ? true : undefined,
         [AUTO_REVIEW_SOURCE_CONTENT]: queuedAutoReviewText(head),
+        ...(head.directSessionRecovery ? {
+          directSessionRecovery: head.directSessionRecovery,
+          [AUTO_REVIEW_USER_INTENT]: '',
+        } : {}),
         ...(verifiedOwnerRequestText(head.autoReviewUserText) !== undefined
           ? { [AUTO_REVIEW_USER_INTENT]: verifiedOwnerRequestText(head.autoReviewUserText) } : {}),
         ...(head.autoReviewUserText && typeof head.autoReviewUserText === 'object' && head.autoReviewUserText.kind === 'delegated-continuation'
