@@ -106,6 +106,11 @@ export async function synthesizeOrcaVendorOptionsFromDb(
     if (lead && lead.releasedAt === undefined) {
       // Enable the bridge for Claude too, without inventing a local Worker/team role.
       o.vendorOptions = { ...(o.vendorOptions ?? {}), orcaRemoteWorker: true, orcaRemoteLead: lead };
+      // An ACP engine on the execution device needs attestation on both first
+      // start and restore. Only the persisted, still-active delegation grants it.
+      if (o.agentKind === 'acp' && !o.agentDeviceId && !o.remoteHostId && !o.deviceHosted &&
+          !o.reviewMode && !o.botRuntimeProfile && !o[LOCAL_AGENT_CLIENT])
+        o.pluginEngineTrustedCaller = true;
       return true;
     }
     knownNonOrcaSessionIds.add(sessionId);

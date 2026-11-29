@@ -2922,7 +2922,7 @@
       "autoUpdateDisabledToast": "Instalação de atualizações durante a inatividade desativada",
       "autoUpdateSaveFailed": "Não foi possível salvar as configurações de atualização automática",
       "analyticsLabel": "Estatísticas de uso",
-      "analyticsDescription": "Se você ativar esta opção, usaremos pseudônimos no lugar dos IDs da sua conta e do seu dispositivo. As visitas recorrentes e os totais de uso por modelo nos ajudam a melhorar o produto. Essas estatísticas não incluem suas conversas, arquivos ou prompts.",
+      "analyticsDescription": "Se você ativar esta opção, usaremos pseudônimos no lugar dos IDs da sua conta e do seu dispositivo para entender as visitas recorrentes e os totais de uso de modelos e melhorar o produto. Suas conversas, arquivos e prompts ficam de fora, e nomes de modelos, canais e endereços de serviço não públicos nunca são enviados.",
       "analyticsEnabledToast": "Estatísticas de uso ativadas",
       "analyticsDisabledToast": "Estatísticas de uso desativadas",
       "analyticsSaveFailed": "Não foi possível salvar as configurações de estatísticas de uso",
@@ -24502,7 +24502,7 @@
     "turnSwitch": {
       "preflightUnavailable": "Fonte atual indisponível ou sem cota; trocada antes de enviar",
       "imageInput": "A mensagem tem imagens; trocado para uma fonte com visão",
-      "cacheExpired": "Janela de cache expirada; fonte reescolhida pela estratégia da rota"
+      "cacheExpired": "Tarefa retomada após uma longa pausa; fonte reescolhida pela rota"
     }
   },
   "projectSettings": {
