@@ -28,10 +28,10 @@
 | [#12690](https://github.com/makecindy/cindy/pull/12690) | 常规远程调用通过授权检查，但后台尚未挂对应处理器时，返回旧被控端已有的 `CHANNEL_NOT_ALLOWED` 回执。桌面和手机可沿用各自原有的降级逻辑。真实桌面和手机上的「不支持」提示尚未实机验收。 |
 | [#12830](https://github.com/makecindy/cindy/pull/12830) | 同账号的桌面可以向云端 Cindy 派普通任务、追加消息、查目标机的项目和模型，并按完整任务 ID 读历史。macOS 实机验证了 Codex 任务创建、追加和历史读取。 |
 | [#12829](https://github.com/makecindy/cindy/pull/12829) | 云端设备补齐资源状态与 CPU、系统版本信息。后台缺引擎时明确记日志，并在写入前拒绝新建任务。企业 CLI 登录在未指定区域时同时查国内区、国际区，需消歧或只有一区可确认时给出提示。 |
-| [#13805](https://github.com/makecindy/cindy/pull/13805)、[#13847](https://github.com/makecindy/cindy/pull/13847) | 同账号的桌面和手机可以继续、追问、恢复、精确停止云端 Pi 子代理，手机控制入口由 #13847 补齐。四项操作经真实 Device Link 回环及 US Host 候选包实机验证；旧通道与能力拒绝的手机提示以回环用例覆盖。 |
-| [#13810](https://github.com/makecindy/cindy/pull/13810) | 云端本机 Orca 协同可创建 Worker、派活、查看回报和归档，US Host 候选包已通过独立桌面与手机双端验收；Orca Worker 显式权限偏好仍缺清除入口，列为后续项。 |
-| [#13864](https://github.com/makecindy/cindy/pull/13864) | 桌面 Lead 可以把 Worker 派到同账号云端，创建、派活、回报和归档已通过真实 Device Link 回环，US Host 实机验收待做。 |
-| [#13806](https://github.com/makecindy/cindy/pull/13806) | 云端可在控制端离线时运行[普通定时任务](#定时任务的基础运行)并保存结果；US Host 候选包上的双端操作与单次执行已验，正式云主机的新包复验待做。 |
+| [#13805](https://github.com/makecindy/cindy/pull/13805)、[#13847](https://github.com/makecindy/cindy/pull/13847) | 同账号的桌面和手机可以继续、追问、恢复、精确停止云端 Pi 子代理，手机控制入口由 #13847 补齐。四项操作经真实 Device Link 回环验证；桌面在云主机候选包上实机已验；手机（模拟器加载分支 JS）在含 #13805 的云主机候选包上实机验证了四项操作，原生构建上的交付验收待做；旧通道与能力拒绝的手机提示以回环用例覆盖。 |
+| [#13810](https://github.com/makecindy/cindy/pull/13810) | 云端本机 Orca 协同可创建 Worker、派活、查看回报和归档，云主机候选包已通过独立桌面与 iPhone 模拟器双端验收；Orca Worker 显式权限偏好仍缺清除入口，列为后续项。 |
+| [#13864](https://github.com/makecindy/cindy/pull/13864) | 桌面 Lead 可以把 Worker 派到同账号云端，创建、派活、回报和归档已通过真实 Device Link 回环，无图形 Linux 云主机实机验收待做。 |
+| [#13806](https://github.com/makecindy/cindy/pull/13806) | 云端可在控制端离线时运行[普通定时任务](#定时任务的基础运行)并保存结果；云主机候选包上的双端操作与单次执行已验，正式云主机的新包复验待做。 |
 | [#13855](https://github.com/makecindy/cindy/pull/13855) | 同账号控制端可从云端设备的远程资源入口看到伙伴并打开其主对话。设备必须是伙伴的主力设备，且本机已有可见伙伴资料和有效的主对话。已通过真实 Device Link 回环验证正向读取、主力设备不符时过滤，以及共享任务访客和供应商共享对端的拒绝；主力设备变更最多晚 60 秒反映。 |
 
 以上后台改动沿用已有协议，现有桌面和手机可继续连接，无需随后台升级。较早的客户端仍会使用
@@ -145,7 +145,10 @@ Linux 验收时，在客户端现有 Agent 入口选择目标云端设备，新�
    收到明确的不支持结果时显示同一条本地化说明，其它失败显示「新建目标失败」。
    见[手机模型组读取](../../apps/mobile/src/session/hostModelGroups.ts)和
    [桌面新建目标](../../apps/desktop/src/renderer/components/new-chat/NewGoalDialog.tsx)。
-   用合成被控端回执和真实界面验证提示，尚未连接真实云端复测这两个拒绝路径。
+   2026-11-29（UTC）在运行 main `d7ff3ece68` 的云主机上实机验证：桌面在云端任务中新建目标时
+   明确提示暂不支持，只读核对确认云端未写入目标。手机在同一云主机上运行真实任务、打开模型列表
+   并冷启动后重新打开任务，均通过。手机 `model-groups:get` 的旧端拒绝分支由本地夹具覆盖，
+   云端当前包无法触发。
 7. **设备名（手动改名已验收，新开通实例待验收）。** 2026-11-29 在正式服务端手动改名后，
    重启云端服务名字仍保留。开通方应在启用云端 Host 前，把用户开通时起的名字写入
    镜像的设备名配置文件；用户在设备设置里手动改过的名字始终优先。没有开通名时，Host 沿用

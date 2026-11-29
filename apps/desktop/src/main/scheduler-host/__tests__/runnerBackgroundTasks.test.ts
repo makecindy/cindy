@@ -26,7 +26,7 @@ const mocks = vi.hoisted(() => ({
   backfillSessionMeta: vi.fn(),
 }));
 
-vi.mock('../../im/shared/turnRetryNotice.desktop.js', () => ({ terminalErrorText: (error: unknown) => String(error) }));
+vi.mock('../../im/shared/turnRetryNotice.js', () => ({ terminalErrorText: (error: unknown) => String(error) }));
 
 vi.mock('../../localDb/ipc/messages.js', () => ({
   createMessage: mocks.createMessage,

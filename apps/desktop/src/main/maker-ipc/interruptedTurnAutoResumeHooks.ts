@@ -249,6 +249,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                   modelGroupPolicy !== undefined ? {
                     retrySameSource: !groupSwitch,
                     accountUnavailable: groupScope === 'connection',
+                    ...(signals.providerGroupUsageLimit ? { providerGroupExhausted: true as const } : {}),
                     hasImages: item.files?.some(file => file.category === 'image') === true
                       || (Array.isArray((item as { images?: unknown[] }).images) && (item as { images?: unknown[] }).images!.length > 0),
                   } : undefined,

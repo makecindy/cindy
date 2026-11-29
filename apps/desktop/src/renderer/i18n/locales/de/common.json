@@ -24232,7 +24232,8 @@
       "latest": "Der Weg der letzten Aufgabe"
     },
     "switchOffer": {
-      "action": "Mit {{model}} fortfahren"
+      "action": "Mit {{model}} fortfahren",
+      "failed": "Wechsel zu {{model}} nicht möglich. Die Aufgabe bleibt beim aktuellen Modell."
     },
     "auto": {
       "accounts_one": "{{count}} Konto",

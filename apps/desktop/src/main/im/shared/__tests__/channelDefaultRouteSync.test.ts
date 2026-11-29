@@ -105,6 +105,15 @@ const { buildImDefaultRouteRecord, buildImManualRouteOverrideRecord, parseImDefa
 import type { ImDefaultRoute } from '../channelDefaultRoute';
 import type { ImOrchestratorConfig } from '../types';
 
+import * as control from '../../../maker-ipc/register';
+import { getDesktopProviderService } from '../../../maker-host/createDesktopProviderService';
+import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
+
+bindImRuntimeFixture({
+  sessionControl: control,
+  listProviders: allowSideEffects => getDesktopProviderService().listProviders({ allowSideEffects }),
+});
+
 const CONFIG = { agentKind: 'claude-code' } as ImOrchestratorConfig;
 const OLD: ImDefaultRoute = { agentKind: 'claude-code', model: 'claude-opus-4-8', providerId: null, effort: 'xhigh' };
 const NEW: ImDefaultRoute = { agentKind: 'codex', model: 'gpt-5.5', providerId: 'openai', effort: 'high' };

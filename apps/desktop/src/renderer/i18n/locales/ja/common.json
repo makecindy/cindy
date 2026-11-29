@@ -24129,7 +24129,8 @@
       "latest": "直近のタスクが通った経路"
     },
     "switchOffer": {
-      "action": "{{model}} に切り替えて続行"
+      "action": "{{model}} に切り替えて続行",
+      "failed": "{{model}} に切り替えられませんでした。タスクは現在のモデルのままです。"
     },
     "auto": {
       "accounts_one": "アカウント {{count}} 件",

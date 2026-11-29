@@ -99,7 +99,7 @@ import type { GroupHistoryAccessScope } from '../im/shared/groupHistoryAccess.js
 import type { GroupContextAssembly } from '../im/shared/groupWindowCore.js';
 import { buildHistoryMediaNote } from '../im/shared/replyContext.js';
 import { hookReplyTarget } from '../im/shared/autoReviewReferences.js';
-import { overloadFailureNotice, quotaFailureNoticePrefix } from '../im/shared/turnRetryNotice.desktop.js';
+import { overloadFailureNotice, quotaFailureNoticePrefix } from '../im/shared/turnRetryNotice.js';
 import { imText } from '../im/shared/imText.desktop.js';
 import { groupHistoryAccessForExternalKey } from './groupHistoryScope.js';
 import { isPathWithin } from './paths.js';

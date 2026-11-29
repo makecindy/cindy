@@ -24128,7 +24128,8 @@
       "latest": "最近一次任务走的路"
     },
     "switchOffer": {
-      "action": "换到 {{model}} 继续"
+      "action": "换到 {{model}} 继续",
+      "failed": "没能换到 {{model}}，任务还在原来的模型上。"
     },
     "auto": {
       "accounts_other": "{{count}} 个账号",

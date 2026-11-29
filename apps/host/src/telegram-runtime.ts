@@ -1,0 +1,251 @@
+import path from 'node:path';
+import { and, eq, isNull } from 'drizzle-orm';
+import type { Maker } from '@cindy/maker-core';
+import { createMainI18n } from '../../desktop/src/main/i18n.js';
+import { captureDataOwnerBroadcastScope } from '../../desktop/src/main/device-link/broadcast-tap.js';
+import { createIntegrationCache } from '../../desktop/src/main/cindy-media/integrationCacheCore.js';
+import { createTaskImageDelivery } from '../../desktop/src/main/cindy-media/taskImageDeliveryCore.js';
+import { pinBlob } from '../../desktop/src/main/cindy-media/ledger.js';
+import { createImageCacheStore } from '../../desktop/src/main/imageCacheStore.js';
+import {
+  activateImAccountBoundary, captureImAccountGeneration, deactivateImAccountBoundary,
+  waitForImAccountGenerationIdle,
+} from '../../desktop/src/main/im/accountBoundary.js';
+import { bindingStore } from '../../desktop/src/main/im/binding.js';
+import { createImDefaultSettingsStore } from '../../desktop/src/main/im/defaultSettingsStoreCore.js';
+import { createImUserMessagePersistence } from '../../desktop/src/main/im/messagePersistenceCore.js';
+import { createAmbientReplyJudge } from '../../desktop/src/main/im/shared/ambientReplyJudge.js';
+import { createImMediaCache } from '../../desktop/src/main/im/shared/imMediaCache.js';
+import { inboundFileStaging } from '../../desktop/src/main/im/shared/inboundFileStaging.js';
+import { clearPersonalChannelChoice } from '../../desktop/src/main/im/shared/personalChannelStore.js';
+import { bindImRuntimePorts, type ImRuntimePorts } from '../../desktop/src/main/im/shared/runtimePorts.js';
+import { TELEGRAM_ORCHESTRATOR_CONFIG, wireTelegramOrchestrator } from '../../desktop/src/main/im/telegram/index.js';
+import { readTelegramBehavior } from '../../desktop/src/main/im/telegram/behaviorStore.js';
+import '../../desktop/src/main/im/transportText.js';
+import type { CurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.js';
+import { patchMessageAgentMetaWithResultRow } from '../../desktop/src/main/localDb/messageMutations.js';
+import { messageToCamel } from '../../desktop/src/main/localDb/mapper.js';
+import { messages } from '../../desktop/src/main/localDb/schema.js';
+import { readInterruptedTurnAutoResumeSettingsFrom } from '../../desktop/src/main/maker-host/interruptedTurnAutoResumeSettingsCore.js';
+import { resolveLenientSessionRouteWithProviders } from '../../desktop/src/main/maker-host/model-route-guard-catalog.js';
+import { acquireSendToSessionLock } from '../../desktop/src/main/maker-ipc/sendToSessionLock.js';
+import { redactToolInputForUntrustedBoundary } from '../../desktop/src/main/toolInputRedaction.js';
+import { beginTurnChangeSetAtDispatch } from '../../desktop/src/main/turn-change-set/dispatchBoundary.js';
+import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
+import { resolveNewTaskDefaultRoute } from '../../desktop/src/shared/draftModelCalibration.js';
+import type { createInputQueue } from './agent/input-queue.mjs';
+import type { createHostRuntimeSelection } from './agent/runtime-selection.js';
+import type { createHostAutoReview } from './agent/auto-review.js';
+import type { createInteractionBroker } from './agent/interactions.mjs';
+import type { createHostMessageStore } from './message-store.js';
+import { hostBlobStore, hostMediaIngest, hostMediaJournal } from './media-store.js';
+import { createHostTelegram, type HostTelegramPorts } from './telegram.js';
+
+interface HostTelegramRuntimePorts extends Pick<HostTelegramPorts,
+  'profileDir' | 'ownerId' | 'credentials' | 'isCurrent' | 'assertWritable' | 'fetch'> {
+  owner: CurrentDbClientSnapshot;
+  ownerRoot: string;
+  maker: Maker;
+  input: ReturnType<typeof createInputQueue>;
+  selection: ReturnType<typeof createHostRuntimeSelection>;
+  autoReview: ReturnType<typeof createHostAutoReview>;
+  interactions: ReturnType<typeof createInteractionBroker>;
+  listProviders: ImRuntimePorts['listProviders'];
+  listPluginEngineViews: ImRuntimePorts['listPluginEngineViews'];
+  readGatewayKey: ImRuntimePorts['readGatewayKey'];
+  pendingHandoff: ImRuntimePorts['pendingHandoff'];
+  createMessage: ReturnType<typeof createHostMessageStore>;
+  sessionCreated: ImRuntimePorts['sessionCreated'];
+  publish(event: Record<string, unknown>): void;
+}
+
+const unsupportedRemote = async (): Promise<never> => {
+  throwIpcError('UNSUPPORTED_CAPABILITY', 'Remote execution is unavailable');
+};
+
+export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts) {
+  const { input, selection, maker, owner } = ports;
+  const assertCurrent = () => {
+    if (!ports.isCurrent()) throwIpcError('NOT_FOUND', 'Account changed');
+    ports.assertWritable();
+  };
+  const { t } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
+  const defaults = createImDefaultSettingsStore(() => path.join(ports.ownerRoot, 'im-default-settings.json'));
+  const images = createImageCacheStore(() => ports.profileDir);
+  const resolveImage = (url: string) => (url.startsWith('cindy-media://')
+    ? hostBlobStore.resolveSafe(url) : images.resolveSafe(url)).absPath;
+  const mediaCache = createIntegrationCache({ blobStore: hostBlobStore, ingestMedia: hostMediaIngest.ingestMedia });
+  const delivery = createTaskImageDelivery({ ...hostMediaJournal, ingestMedia: hostMediaIngest.ingestMedia });
+  const judge = createAmbientReplyJudge((prompt, options) =>
+    ports.autoReview.oneShot.requestUtilityText(maker, prompt, { ...options, source: 'ambient-reply' }));
+  const acquireForSend = async (sessionId: string, syncUnderLock?: () => Promise<boolean | void>) => {
+    const signal = input.profileRouteStartupSignal();
+    const check = () => { signal.throwIfAborted(); assertCurrent(); };
+    check();
+    const release = await acquireSendToSessionLock(sessionId, undefined, undefined, signal);
+    try {
+      check();
+      await syncUnderLock?.();
+      check();
+      await selection.applyPendingAgentSwitch(sessionId, { signal });
+      check();
+      return release;
+    } catch (error) {
+      release();
+      throw error;
+    }
+  };
+  const writeBehind = <T>(id: string, label: string, write: () => Promise<T>): Promise<T> =>
+    input.imBehindDurableWrites(id, label, async () => {
+      assertCurrent();
+      return write();
+    });
+  const persistence = createImUserMessagePersistence({
+    createMessage: (id, body) => {
+      assertCurrent();
+      return ports.createMessage(id, body, { beforePublish: async () => assertCurrent(), shouldBroadcast: ports.isCurrent });
+    },
+    async patchMessageAgentMeta(id, clientId, patch) {
+      assertCurrent();
+      return Boolean(await patchMessageAgentMetaWithResultRow(owner.client, id, clientId, patch));
+    },
+    async broadcastMessageAgentMetaUpdate(id, clientId) {
+      const [row] = await owner.client.drizzle.select().from(messages)
+        .where(and(eq(messages.sessionId, id), eq(messages.clientId, clientId), isNull(messages.rewindAt))).limit(1);
+      if (row && ports.isCurrent()) {
+        const message = messageToCamel(row);
+        ports.publish({ type: 'message_created', sessionId: id, messageId: message.id, message });
+        return true;
+      }
+      return false;
+    },
+    enqueueDurableWrite: (id, label, write) => {
+      const scope = captureDataOwnerBroadcastScope();
+      return writeBehind(id, label, async () => write(scope));
+    },
+  });
+  await bindingStore.preload();
+  assertCurrent();
+  const unbind = bindImRuntimePorts({
+    maker: () => maker,
+    async createSession(options) {
+      assertCurrent();
+      const id = options.id;
+      if (!id) throwIpcError('INVALID_PARAMS', 'Telegram task id is missing');
+      const signal = input.profileRouteStartupSignal();
+      const check = () => { signal.throwIfAborted(); assertCurrent(); };
+      const { session } = await input.startPorts().bootstrapSession({ ...options, id }, check, false, signal);
+      check();
+      return session;
+    },
+    async prepareDirectTurn(id) {
+      assertCurrent();
+      const abandon = await input.beginImTurnUnderSendLock(id);
+      try {
+        assertCurrent();
+        return abandon;
+      } catch (error) {
+        await abandon?.();
+        throw error;
+      }
+    },
+    listProviders: allowSideEffects => ports.listProviders(allowSideEffects),
+    // Headless tasks only have the catalog and their native provider settings.
+    // There is no browser's local model-picker preference mirror to await.
+    prepareModelVisibility: async () => () => undefined,
+    readDefaults: channel => defaults.readImDefaultSettings(channel),
+    sessionControl: {
+      ...selection.imSessionControl,
+      acquirePendingAgentSwitchForDirectSend: id => acquireForSend(id),
+      acquirePendingAgentSwitchForImSend: (id, sync) => acquireForSend(id, sync),
+      // Provider pools are refused by the native task start admission.
+      canSwitchTaskAccount: async () => false,
+      prepareUnhealthySessionForSend: id => input.contextRecoveryRollover()?.prepareUnhealthySession(id) ?? Promise.resolve(false),
+      wireSessionToIpcExternal: session => input.wireHostSession(session),
+      takePendingInteractionsForSession: id => ports.interactions.takeForChannel(id),
+      beginTurnChangeSetAtDispatch,
+      noteSilentStopUserSend: id => input.noteSilentStopUserSend(id),
+      async stopSessionTurnExplicitly(id, options) {
+        if (options?.stillOwned && !options.stillOwned()) return;
+        await input.stop(id, { keepQueue: options?.keepQueue ?? false, pauseQueue: true });
+      },
+      onSilentStopSettled: (id, callback) => input.onSilentStopSettled(id, callback),
+      isSessionInTurn: id => input.isTurnRunning(id) || maker.getSession(id)?.isTurnRunning() === true,
+    },
+    persistUserMessage: persistence,
+    enqueueDurableWrite: writeBehind,
+    redactToolInputForUntrustedBoundary,
+    resolveImageUrl: resolveImage,
+    materializeTaskImageText: (id, value) => delivery.materializeTaskImageText(id, value),
+    getTaskDefaults: () => undefined,
+    resolveLenientSessionRoute: (...args) => resolveLenientSessionRouteWithProviders(() => ports.listProviders(true), ...args),
+    async resolveNewTaskDefaultModelRoute(agent, requiredProviderId) {
+      return resolveNewTaskDefaultRoute({ providers: await ports.listProviders(true), agent, requiredProviderId });
+    },
+    listPluginEngineViews: () => ports.listPluginEngineViews(),
+    readRemoteProviderViews: unsupportedRemote,
+    readRemotePluginEngines: unsupportedRemote,
+    readRemoteProviderRoute: unsupportedRemote,
+    readGatewayKey: () => ports.readGatewayKey(),
+    interruptedTurnsResume: () => readInterruptedTurnAutoResumeSettingsFrom(ports.profileDir).enabled,
+    pendingHandoff: ports.pendingHandoff,
+    translate: key => t(key),
+    sessionCreated: id => ports.sessionCreated(id),
+    sessionPatched: (sessionId, patch) => ports.publish({ type: 'session_changed', sessionId, patch }),
+  });
+  let closingGeneration: number | null = null;
+  const stopIngress = () => {
+    closingGeneration ??= captureImAccountGeneration();
+    deactivateImAccountBoundary();
+  };
+  try {
+    const telegram = createHostTelegram({
+      ...ports,
+      behavior: readTelegramBehavior,
+      onDisconnect: () => { clearPersonalChannelChoice('telegram'); },
+      resolveImageUrl: resolveImage,
+      media: createImMediaCache({
+        put: params => mediaCache.integrationCachePut({ ...params, assertStillValid: assertCurrent }, owner.client.drizzle),
+        get: async key => { assertCurrent(); return mediaCache.integrationCacheGet(key, owner.client.drizzle); },
+        pin: hash => { assertCurrent(); return pinBlob(hash, owner.client.drizzle); },
+        resolveImage,
+      }),
+      files: {
+        async stage(params) {
+          assertCurrent();
+          const staged = await inboundFileStaging.stage(params);
+          try { assertCurrent(); return staged; }
+          catch (error) { await staged.discard(); throw error; }
+        },
+      },
+      attach(transport) {
+        const orchestrator = wireTelegramOrchestrator(transport, TELEGRAM_ORCHESTRATOR_CONFIG, { ambientReplyJudge: judge });
+        return {
+          async drain() {
+            if (closingGeneration !== null) await waitForImAccountGenerationIdle(closingGeneration);
+            closingGeneration = null;
+            await orchestrator.disposeAllSessions();
+          },
+          unregister() { orchestrator.unregister(); bindingStore.resetRuntime(); unbind(); },
+        };
+      },
+    });
+    return {
+      ...telegram,
+      start() {
+        // A profile-release callback may run after sign-out begins or the hold returns.
+        if (!ports.isCurrent()) return;
+        try { ports.assertWritable(); } catch { return; }
+        activateImAccountBoundary();
+        telegram.start();
+      },
+      stopIngress,
+      pause() { stopIngress(); return telegram.pause(); },
+      close() { stopIngress(); return telegram.close(); },
+    };
+  } catch (error) {
+    unbind();
+    bindingStore.resetRuntime();
+    throw error;
+  }
+}

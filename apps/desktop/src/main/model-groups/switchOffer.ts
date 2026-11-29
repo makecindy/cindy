@@ -16,6 +16,7 @@ import {
   type ModelGroupsConfig,
   type ModelGroupSwitchOffer,
 } from '../../shared/modelGroups.js';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { pickModelGroupCandidate, type ModelGroupCandidateFacts } from './pick.js';
 import { modelGroupRouteFor } from './routeFor.js';
 import type { ModelGroupSessionBinding } from './sessionBindings.js';
@@ -65,6 +66,13 @@ export interface ModelGroupRecoveryRequest {
   visited: ReadonlySet<string>;
   accountUnavailable: boolean;
   hasImages?: boolean;
+  /**
+   * 用户点了横幅「换到 X 继续」(§6.1)：按横幅提议的同一套顺序挑，并且不看路由的「出问题时自动换来源」开关
+   * (那个开关只管自动接替，用户亲手点的提议照样要换过去)。
+   */
+  manual?: true;
+  /** 见 {@link ModelGroupSwitchOfferHint.providerGroupExhausted}。 */
+  providerGroupExhausted?: true;
   /** 允许在已有独立覆盖选择(如伙伴 profile modelGroup)时无需 sessionBindings 直接解析。 */
   overrideSelection?: ModelGroupSessionBinding['selection'];
   recordUnavailable(candidate: ModelGroupRoute['candidates'][number]): void;
@@ -78,10 +86,22 @@ export interface ModelGroupRecoveryRequest {
   };
 }
 
+/** 横幅提议的附加事实(旧主机忽略)。 */
+export interface ModelGroupSwitchOfferHint {
+  /**
+   * 任务这次是被供应商组整组拒绝的(`REMOTE_AGENT_GROUP_USAGE_LIMIT`：组里这个模型能用的账号都到了上限)。
+   * 组把自己账号下的各台电脑当成一个来源分配，换到同一个供应商在别的自有电脑上的候选，仍会被这个组接过去、再撞同一个上限
+   * (2026-11-29 用户报告：横幅提议的「Fable 5.2 · Claude」点了换不过去)。所以同一个供应商在任何自有位置上的候选都跳过；
+   * 分享来的同名供应商不是这份额度，保留。
+   */
+  providerGroupExhausted?: boolean;
+}
+
 export async function computeModelGroupSwitchOffer(
   deps: ModelGroupSwitchOfferDeps,
   sessionId: string,
   recovery?: ModelGroupRecoveryRequest,
+  hint?: ModelGroupSwitchOfferHint,
 ): Promise<(ModelGroupSwitchOffer & { effort?: string; fastMode?: true | 'ultrafast'; fromLabel?: string }) | null> {
   const storedBinding = deps.readBinding(sessionId);
   if (!storedBinding && !recovery?.overrideSelection) return null;
@@ -120,13 +140,14 @@ export async function computeModelGroupSwitchOffer(
 
   const now = deps.now();
   const config = deps.config();
-  if (recovery && !modelGroupAutoSwitchFor(config, selection)) return null;
+  if (recovery && !recovery.manual && !modelGroupAutoSwitchFor(config, selection)) return null;
   const target = modelGroupRouteFor(config, selection, now);
   if (target.outcome === 'missing') return null;
   const { route } = target;
 
   const sshHostId = row.remoteHostId || undefined;
   const accountUnavailable = recovery?.accountUnavailable ?? true;
+  const groupExhausted = recovery?.providerGroupExhausted === true || hint?.providerGroupExhausted === true;
   // 同一运行位置上的同一个供应商连接是同一个账号、同一份配额：一并跳过，连同正在用的这个。
   // 不同电脑或不同分享上即使 providerId 同名，也不是同一份额度，保留为可用接替候选。
   // SSH 任务不能跨 agentDeviceId，仅允许本机直传/SSH 原生候选。
@@ -136,7 +157,10 @@ export async function computeModelGroupSwitchOffer(
       const key = modelGroupCandidateKey(candidate);
       const sameLocation = (candidate.agentDeviceId || undefined) === currentLocation;
       const sameAccount = !currentAccountId || !candidate.accountId || candidate.accountId === currentAccountId;
-      const failed = key === currentKey || (accountUnavailable && sameLocation && candidate.providerId === current.providerId && sameAccount);
+      const sameGroup = groupExhausted && candidate.providerId === current.providerId
+        && !isProviderShareAgentDeviceId(candidate.agentDeviceId) && !isProviderShareAgentDeviceId(currentLocation);
+      const failed = key === currentKey || sameGroup
+        || (accountUnavailable && sameLocation && candidate.providerId === current.providerId && sameAccount);
       if (failed) recovery?.recordUnavailable(candidate);
       const locationBlocked = (!!sshHostId || recovery?.scheduled === true) && !!candidate.agentDeviceId;
       return locationBlocked || failed || recovery?.visited.has(key)
@@ -183,7 +207,7 @@ export async function computeModelGroupSwitchOffer(
     (bucket.candidates.some((candidate) => !candidate.off) ? usablePick(pickFrom(bucket)) : null);
 
   let picked: ReturnType<typeof pickFrom> | null = null;
-  if (recovery) {
+  if (recovery && !recovery.manual) {
     // 自动接替梯度：
     // 1. 同引擎 + 同位置(零上下文损失、免交接；不同插件引擎 providerId 视为跨引擎)
     // 2. 同引擎 + 跨位置(自有电脑可原生迁移历史，分享走有界交接)
