@@ -1,24 +1,72 @@
-# 与其他产品对比
+# Cindy 常见问题
 
-[English](comparison.md)
+[English](faq.md)
 
-核对日期：**2026-11-29**。依据是各产品公开的 README 与官方文档（来源见文末）。这些
-产品更新很快，如有过时之处，欢迎提 issue 或 PR。
+这里回答常见问题，也包括 Cindy 和其他工具的对比。对比部分的核对日期是
+**2026-11-29**，依据各产品公开的 README 与官方文档（来源见文末）。这些产品更新很快，
+如有过时之处，欢迎提 issue 或 PR。
 
-## 一句话版本
+## Cindy 是什么？
 
-- **Codex、Claude Code 是 Agent Harness，Cindy 是运行它们的 AI Agent。** Cindy 自动装好并运行
-  Claude Code、Codex 和 Pi，用你已经付费的订阅，再补上并行团队、PR 跟进、手机访问、
-  聊天渠道、自动化和记忆。选 Cindy 不等于放弃 Codex 或 Claude Code。
-- **T3 Code** 是编程 Agent 的开源控制台。Cindy 覆盖同样的编程流程，另外在没有现成
-  订阅时也能用，并且能做编程以外的工作。
-- **Orca**（Stably 出品）是带 Bot 的开源 Agent IDE。Cindy 有相当的并行团队与 PR 跟进
-  能力，另外提供手机上的完整远程桌面、多台电脑间共享模型供应商、国内办公聊天渠道、
-  内置模型服务和中国大陆版。
+一个免费、开源（Apache-2.0）的 AI Agent，桌面和手机都能用。她运行 Claude Code、
+Codex 和 Pi 这几套 Agent Harness，用你已有的订阅、自己的 API key、本地模型或
+Cindy 模型服务都可以。她还能让多个 Agent 并行开发、跟进 PR、操作电脑和浏览器、
+从聊天软件接活、跑自动化、保留记忆，并让你在手机上远程控制电脑。见
+[一眼看懂 Cindy](../README.zh-CN.md#一眼看懂-cindy)。
+
+## Cindy 和 Codex、Claude Code 有什么不同？
+
+Codex、Claude Code 是 Agent Harness，Cindy 是运行它们的 AI Agent，所以选 Cindy 不等于
+放弃它们。用你已有的订阅登录，保留它们原生的 Agent 工作方式。在此之外，你还能用上
+并行团队、PR 跟进、手机访问、聊天渠道、自动化，记忆和 Skill 也在所有 Harness 之间
+共享。同一个项目里可以都用，任务中途也能切换 Harness，新的 Harness 会拿到交接摘要。
+
+## Cindy 和 T3 Code 有什么不同？
+
+两者都是开源应用，都能在桌面和手机上驱动编程 Agent，支持 worktree 和 PR 跟进。
+Cindy 另外还能：
+
+- 在没有现成订阅时直接用，走 Cindy 模型服务或本地模型；
+- 做编程以外的工作：操作桌面应用、你自己的 Chrome、Office 文档、图片和视频；
+- 从微信、飞书、钉钉、企业微信、Slack、Telegram、Discord 接收任务；
+- 在手机上用完整的远程桌面操作电脑。
+
+## Cindy 和 Orca 有什么不同？
+
+两者都能由一个主 Agent 协调、让多个 Agent 在独立 worktree 里并行工作，并跟进 PR。
+Cindy 另外提供：
+
+- 手机上的完整远程桌面；
+- 调用你另一台电脑上配置好的模型供应商；
+- 微信、飞书、钉钉、企业微信等国内办公聊天渠道，同时支持 Slack、Telegram、Discord；
+- 内置模型服务；
+- 中国大陆版。
 
 > 同名提醒：本仓库里 Cindy 自己的多 Agent 组件内部代号也叫 **Orca**（例如
 > `docs/dev-rules/orca-team-architecture.md` 和 `cindy_orca` 工具）。它是 Cindy 的一部分，
 > 与 Stably 的 Orca 无关。
+
+## 能让多个 Agent 并行写代码，并跟进 PR 吗？
+
+可以。主 Agent 先规划，把任务拆给多个 Worker，每个 Worker 在自己的 Git worktree 里开发，
+最后交给独立的审阅者。每个角色可以用不同的 Harness 和模型，Worker 也能跑在你的其他
+电脑或 SSH 主机上。PR 开出后，Cindy 可以在后台跟进 GitHub 或 GitLab 上的 PR：
+修复失败的检查、处理评审意见、解决合并冲突。
+
+## 能从聊天软件给 Cindy 派活吗？
+
+可以，支持微信、飞书/Lark、钉钉、企业微信、Slack、Telegram 和 Discord。任务在你的
+电脑上执行，结果回到同一个对话里。
+
+## 需要订阅才能用吗？
+
+不需要。客户端免费。可以用已有的 Claude、ChatGPT/Codex 订阅，自己的 API key，本地
+模型，或 Cindy 模型服务。各供应商的额度和计费规则照常适用。
+
+## Cindy 只给开发者用吗？
+
+不是。写代码的同一个 Agent，也能查资料、改文档、操作应用、跑日常例行工作；伙伴可以
+担任代码审阅、资料研究、项目跟进等角色。
 
 ## 并排对比
 
@@ -47,7 +95,7 @@
 - **扩展：** Skill 与 SkillHub、沙箱运行的 `.cindy` 插件、自定义 MCP 服务器和 MCP Apps。
 - **从其他工具迁移：** 可以从 Hermes、OpenClaw 导入伙伴。
 
-## 怎么选
+## 该怎么选？
 
 - **选 Cindy**：想要一个免费开源的应用，在桌面、手机和聊天软件里同时处理编程和日常
   工作；尤其适合有多台电脑、想不买订阅先用起来，或日常在微信、飞书、钉钉里工作的人。

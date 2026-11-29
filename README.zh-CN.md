@@ -46,27 +46,7 @@ Cindy 是一个**免费、开源（Apache-2.0）的 AI Agent 应用，桌面和�
 | **回答** | 图表、表格和交互控件直接显示在对话里，桌面和手机都支持。 |
 | **平台** | macOS · Windows · Linux · iOS · Android。客户端免费，有国际版和中国大陆版。 |
 
-## 和其他产品有什么不同
-
-**Cindy 和 Codex、Claude Code 比。** Cindy 不替代它们，而是运行它们。用你已有的
-订阅登录，保留它们原生的 Agent 工作方式，同时获得并行团队、PR 跟进、手机访问、
-聊天渠道、自动化和记忆。同一个项目里可以都用，任务中途也能切换引擎。
-
-**Cindy 和 T3 Code 比。** 两者都是开源应用，都能在桌面和手机上驱动编程 Agent，
-支持 worktree 和 PR 跟进。Cindy 另外还能在没有现成订阅时直接用（Cindy 模型服务或
-本地模型），能做编程以外的工作：操作桌面应用、你自己的 Chrome、Office 文档、图片
-和视频；能从微信、飞书、钉钉、Slack、Telegram、Discord 接收任务；手机上还有完整的
-远程桌面。
-
-**Cindy 和 Orca 比。** 两者都能由一个主 Agent 协调、让多个 Agent 在独立 worktree 里
-并行工作，并跟进 PR。Cindy 另外提供手机上的完整远程桌面、在你的多台电脑之间共享
-模型供应商、微信/飞书/钉钉/企业微信等国内办公聊天渠道（同时支持 Slack、Telegram、
-Discord）、内置模型服务，以及中国大陆版。
-
-**Cindy 只给开发者用吗？** 不是。写代码的同一个 Agent，也能查资料、改文档、操作
-应用、跑日常例行工作；伙伴可以担任代码审阅、资料研究、项目跟进等角色。
-
-详细对比、资料来源和核对日期见[与其他产品对比](docs/comparison.zh-CN.md)。
+更多问题，包括 Cindy 和其他工具的对比，见[常见问题](docs/faq.zh-CN.md)。
 
 ## 所有设备，同一个 Cindy。
 
@@ -226,7 +206,7 @@ agent；进入后应用内的账号状态显示为「未登录」。依赖服务
 - [`docs/README.md`](docs/README.md) —— 完整文档与规则索引
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) —— 面向社区贡献者的环境、验证与提交流程
 - [`AGENTS.md`](AGENTS.md) —— 工程规范、启动 / 运行时契约、模块边界
-- [`docs/dev-rules/`](docs/dev-rules/) —— 架构深度文档（如多 Agent 团队协同，内部代号 Orca，与 Stably 的 Orca IDE 无关）
+- [`docs/dev-rules/`](docs/dev-rules/) —— 架构深度文档（如多 Agent 团队协同，内部代号 Orca）
 
 ## 贡献
 

@@ -1,30 +1,81 @@
-# How Cindy compares
+# Cindy FAQ
 
-[简体中文](comparison.zh-CN.md)
+[简体中文](faq.zh-CN.md)
 
-Last checked **2026-11-29** against each product's public README and official docs
-(sources below). These products change quickly. If something here is out of date,
-please open an issue or pull request.
+Answers to common questions, including how Cindy compares with other tools. The
+comparison was last checked **2026-11-29** against each product's public README and
+official docs (sources at the end). These products change quickly. If something here
+is out of date, please open an issue or pull request.
 
-## The short version
+## What is Cindy?
 
-- **Codex and Claude Code are agent harnesses. Cindy is the AI agent that runs them.**
-  Cindy installs and runs Claude Code, Codex and Pi, using the plans you already pay for, and adds
-  parallel teams, PR follow-up, phone access, chat channels, automations and memory.
-  Choosing Cindy doesn't mean giving up Codex or Claude Code.
-- **T3 Code** is an open-source control plane for coding agents. Cindy covers the same
-  coding loop, and also works without an existing subscription and does work beyond
-  code.
-- **Orca** (by Stably) is an open-source agent IDE with bots. Cindy offers a comparable
-  parallel team and PR follow-up. It adds full remote desktop from your phone, sharing
-  model providers between your computers, Chinese work chat apps, a built-in model
-  service and a Mainland China edition.
+A free, open-source (Apache-2.0) AI agent for desktop and phone. Cindy runs the Claude
+Code, Codex and Pi agent harnesses on your existing subscriptions, your own API keys,
+local models or Cindy's model service. She also runs parallel agent teams, follows
+pull requests, operates your computer and browser, takes work from chat apps, runs
+automations, keeps memory, and lets you control your computers from your phone. See
+[At a glance](../README.md#at-a-glance).
+
+## How is Cindy different from Codex or Claude Code?
+
+Codex and Claude Code are agent harnesses. Cindy is the AI agent that runs them, so
+choosing Cindy doesn't mean giving them up. Sign in with the plan you already have and
+keep their native agent loop. Around them you get parallel teams, PR follow-up, phone
+access, chat channels, automations, and memory and Skills shared across every harness.
+Use both in the same project, or switch harness mid-task: the new one gets a handoff.
+
+## How is Cindy different from T3 Code?
+
+Both are open-source apps that drive coding agents from desktop and phone, with
+worktrees and PR follow-up. Cindy also:
+
+- works without an existing subscription, through Cindy's model service or local models;
+- does work beyond code: desktop apps, your own Chrome, Office documents, images and video;
+- takes tasks from WeChat, Feishu, DingTalk, WeCom, Slack, Telegram or Discord;
+- gives you full remote desktop of your computer on your phone.
+
+## How is Cindy different from Orca?
+
+Both run parallel agents in isolated worktrees under a coordinating lead, and both
+follow PRs. Cindy adds:
+
+- full remote desktop from your phone;
+- using a model provider set up on another of your computers;
+- Chinese work chat (WeChat, Feishu, DingTalk, WeCom) alongside Slack, Telegram and Discord;
+- a built-in model service;
+- a Mainland China edition.
 
 > Name clash: Cindy's own multi-agent component is code-named **Orca** in this
 > repository (for example `docs/dev-rules/orca-team-architecture.md` and the
-> `cindy_orca` tools). It is part of Cindy and has nothing to do with Stably's Orca.
+> `cindy_orca` tools). It is part of Cindy and unrelated to Stably's Orca.
 
-## Side by side
+## Can several agents code in parallel and follow up on pull requests?
+
+Yes. A lead agent plans the work and hands parts to Workers, each building in its own
+Git worktree. The result then goes to an independent reviewer. Each role can use a
+different harness and model, and Workers can also run on your other computers or SSH
+hosts. Once a pull request is open, Cindy can follow it in the background on GitHub or
+GitLab. She fixes failing checks, addresses review comments and resolves merge
+conflicts.
+
+## Can I hand Cindy work from chat apps?
+
+Yes: WeChat, Feishu/Lark, DingTalk, WeCom, Slack, Telegram and Discord. The task runs on
+your computer and the result comes back to the same conversation.
+
+## Do I need a subscription?
+
+No. The client is free. Use a Claude or ChatGPT/Codex plan you already have, your own
+API keys, local models, or Cindy's model service. Provider limits and billing still
+apply.
+
+## Is Cindy only for developers?
+
+No. The agent that writes code also researches, edits documents, operates apps and
+runs routines. Companions can take on roles such as reviewer, researcher or project
+partner.
+
+## Side-by-side comparison
 
 "Not documented" means we didn't find it in that product's public docs. It doesn't
 prove the feature is missing.
@@ -55,7 +106,7 @@ prove the feature is missing.
   and an MCP Apps host.
 - **Coming from other tools:** import companions from Hermes and OpenClaw.
 
-## Which to pick
+## Which should I pick?
 
 - **Pick Cindy** for one free, open-source app that does your coding work plus
   everyday work from desktop, phone and chat, especially if you use several

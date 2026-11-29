@@ -43,32 +43,7 @@ remote control of your computers from your phone**.
 | **Answers** | Charts, tables and interactive controls rendered in the conversation, on desktop and mobile. |
 | **Availability** | macOS · Windows · Linux · iOS · Android. Free client, with global and Mainland China editions. |
 
-## How Cindy compares
-
-**Cindy vs Codex or Claude Code.** Cindy doesn't replace them — it runs them.
-Sign in with the plan you already have, keep their native agent loop, and get
-parallel teams, PR follow-up, phone access, chat channels, automations and memory
-around them. Use both in the same project, or switch engines mid-task.
-
-**Cindy vs T3 Code.** Both are open-source apps that drive coding agents from
-desktop and phone, with worktrees and PR follow-up. Cindy also works without an
-existing subscription (Cindy's model service or local models), does non-coding work
-— desktop apps, your own Chrome, Office documents, images and video — takes tasks
-from WeChat, Feishu, DingTalk, Slack, Telegram or Discord, and gives you full
-remote desktop on your phone.
-
-**Cindy vs Orca.** Both run parallel agents in isolated worktrees under a
-coordinating lead and follow PRs. Cindy adds full remote desktop from your phone,
-sharing a model provider between your computers, Chinese work chat (WeChat,
-Feishu, DingTalk, WeCom) alongside Slack, Telegram and Discord, a built-in model
-service, and a Mainland China edition.
-
-**Is Cindy only for developers?** No. The same agent that writes code also
-researches, edits documents, operates apps and runs routines, and companions
-can take on roles such as reviewer, researcher or project partner.
-
-Details, sources and the date each product was checked:
-[How Cindy compares](docs/comparison.md).
+Questions, including how Cindy compares with other tools: [FAQ](docs/faq.md).
 
 ## All your devices. One Cindy.
 
@@ -260,7 +235,7 @@ the legacy field when the new endpoint is absent.
 - [`docs/auth-realm-routing.md`](docs/auth-realm-routing.md) — organization SSO region discovery and session endpoint routing
 - [`CONTRIBUTING.en.md`](CONTRIBUTING.en.md) — contributor setup, validation, and submission workflow
 - [`AGENTS.md`](AGENTS.md) — engineering rules, launch/runtime contracts, and module boundaries
-- [`docs/dev-rules/`](docs/dev-rules/) — deep-dive architecture docs (e.g. multi-agent team orchestration, code-named Orca internally; unrelated to the Orca IDE by Stably)
+- [`docs/dev-rules/`](docs/dev-rules/) — deep-dive architecture docs (e.g. multi-agent team orchestration, code-named Orca internally)
 
 ## Contributing
 
