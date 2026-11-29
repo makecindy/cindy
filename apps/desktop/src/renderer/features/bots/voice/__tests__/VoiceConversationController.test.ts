@@ -186,6 +186,29 @@ describe('native realtime calls', () => {
     expect(f.send).not.toHaveBeenCalled();
     f.controller.end();
   });
+
+  it('transitions through thinking/speaking even when input transcription is absent or empty, and skips empty question answers', async () => {
+    const f = fixture();
+    f.player.play.mockImplementation(async (read, _rate, onStarted) => { await read(); onStarted?.(); });
+    await f.controller.start(realtime);
+    f.emit({ type: 'realtime-input-start', itemId: 'no-sub' });
+    expect(f.controller.getSnapshot().phase).toBe('listening');
+    f.emit({ type: 'realtime-thinking' });
+    expect(f.controller.getSnapshot().phase).toBe('thinking');
+    f.emit({ type: 'realtime-audio', itemId: 'reply-1' });
+    await vi.waitFor(() => expect(f.api.readSpeech).toHaveBeenCalledWith('call-1', 'reply-1'));
+    f.emit({ type: 'realtime-utterance', itemId: 'no-sub', text: '', question: false });
+    await vi.waitFor(() => expect(f.controller.getSnapshot().phase).toBe('listening'));
+
+    const q = { receive: vi.fn() } as unknown as VoiceQuestionTarget;
+    f.questionPending.mockReturnValue(true);
+    f.questionTarget.mockReturnValue(q);
+    f.controller.refreshQuestion();
+    f.emit({ type: 'realtime-input-start', itemId: 'empty-q' });
+    f.emit({ type: 'realtime-utterance', itemId: 'empty-q', text: '', question: true });
+    expect(q.receive).not.toHaveBeenCalled();
+    f.controller.end();
+  });
 });
 
 describe('independent call transcript and task acceptance', () => {

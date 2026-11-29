@@ -380,12 +380,17 @@ export class VoiceConversationController {
         }
         if (event.type === 'realtime-audio') {
           if (this.blocked || this.deps.isQuestionPending?.()) { this.interrupt(); return; }
+          this.speechCandidate = false;
           this.realtimeQueue.push(event.itemId);
           void this.playRealtime(epoch);
           return;
         }
         if (event.type === 'realtime-interrupt') { this.interrupt('new_utterance', event.throughResponse); return; }
-        if (event.type === 'realtime-thinking') { this.setReplyPhase('thinking'); return; }
+        if (event.type === 'realtime-thinking') {
+          this.speechCandidate = false;
+          this.setReplyPhase('thinking');
+          return;
+        }
         if (event.type === 'error' && this.realtime) { this.fail('connection'); return; }
         if (event.type === 'realtime-input-start') {
           this.realtimeInputs.set(event.itemId, { captureVersion: this.captureVersion, question: this.questionContext() });
@@ -473,10 +478,11 @@ export class VoiceConversationController {
               this.retainedQuestion = undefined;
               this.patch({ questionDraft: '' });
             }
-            if (current) question.target!.receive(event.text);
+            const delivered = !!(current && event.text.trim());
+            if (delivered) question.target!.receive(event.text);
             log.info('question voice input routed', {
               callId,
-              result: current ? 'delivered' : 'stale',
+              result: delivered ? 'delivered' : current ? 'empty' : 'stale',
               characters: event.text.length,
             });
             this.speechCandidate = false;
