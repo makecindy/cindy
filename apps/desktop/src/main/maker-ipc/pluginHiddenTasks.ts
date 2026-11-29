@@ -71,7 +71,13 @@ export async function revealAllPluginHiddenTasks(
   throw new Error(`Plugin background tasks still hidden after ${maxBatches} batches`);
 }
 
-/** Retain request keys and content while revoking the removed installation's grants. */
+/**
+ * Uninstall leaves task content and request keys in place so a reinstall cannot
+ * replay a previous request or recreate its task. Revoking ownership keeps those
+ * tasks out of the new installation's scope. Revoke IM grants too, so the
+ * reinstalled plugin must ask again before an IM conversation runs with looser
+ * permissions than its project.
+ */
 export async function revokePluginTaskOwnership(db: DbClient, pluginId: string): Promise<void> {
   const table = pluginTaskRequests;
   await db.drizzle.update(table).set({
