@@ -265,7 +265,7 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 
 import {
-  verifyPiResponsesCompletion, PI_CACHE_RECOVERY_EXPECTATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT,
+  toSessionDispatchOutcome, verifyPiResponsesCompletion, PI_CACHE_RECOVERY_EXPECTATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT,
   INHERITED_CAPABILITY_SELECTION, MAIN_OWNED_SEND_CONTEXT, ASYNC_QUESTION_ANSWER, SUPERSEDE_ASYNC_QUESTIONS, TurnDispatchRejectedError,
 } from '@cindy/maker-core';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, readAutoReviewUserText, restoreAutoReviewSteerIntent, restoreAutoReviewUserIntent } from './autoReviewUserIntent.js';
@@ -1286,6 +1286,7 @@ import {
 } from './orcaManualInterrupt.js';
 import { tryInjectProjectContext } from './projectContextInject.js';
 import { registerMakerSessionCreateHandler } from './sessionCreateHandler.js';
+import { receiveExplicitStop, observeExplicitAbort, type StopDiagnostic } from './explicitStopDiagnostics.js';
 import { createSessionStartTimer, logSessionStartTiming, type SessionStartOutcome } from './sessionStartTiming.js';
 import {
   createOrcaRemoteWorkerHost,
@@ -6948,14 +6949,7 @@ export function wireSessionToIpc(session: ReturnType<Maker['getSession']>): void
  */
 export const wireSessionToIpcExternal = wireSessionToIpc;
 
-type SendToSessionDispatchSession = {
-  id: string;
-  agentKind: EngineKind;
-  workDir: string;
-  remoteHostId: string | null;
-  sendToSessionHint?: AgentSendToSessionHint;
-  send(message: UserMessage | string, opts?: SessionSendOptions): Promise<SessionSendResult>;
-};
+type SessionControlInputMeta = Pick<Session, 'agentKind' | 'workDir' | 'model'> & { sdkSessionId?: string };
 
 // Shared with the Node Host (turn-change-set/dispatchBoundary.ts).
 export { beginTurnChangeSetAtDispatch };
@@ -12954,7 +12948,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   }
 
   async function sendUserMessageWithAwaitedGitBaseline(
-    session: SendToSessionDispatchSession,
+    session: Session & { sendToSessionHint?: AgentSendToSessionHint },
     message: string,
     anchorClientId: string,
     opts: SessionSendOptions,
@@ -12963,9 +12957,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
      * persistedText 用来识别主机隐藏指令(不加说明)。空闲直发不经 send 事务,
      * 说明只在这里加一次。
      */
-    source?: { origin?: unknown; sourcePlugin?: unknown; autoReviewUserText?: unknown; persistedText?: string },
+    source?: {
+      origin?: unknown;
+      sourcePlugin?: unknown;
+      autoReviewUserText?: unknown;
+      persistedText?: string;
+      recoveryItem?: (session: Session, clientId: string) => Promise<AgentInputQueuedMessage>;
+    },
   ): Promise<SessionSendResult> {
-    assertCindyMakeSessionAvailable(await readSessionSource(session.id));
+    const sessionSource = await readSessionSource(session.id);
+    assertCindyMakeSessionAvailable(sessionSource);
     const dispatchMergeTurn = prepareUpstreamMergeTurn(session.id);
     if (!session.remoteHostId && isCindyMakeWorktreePath(app.getPath('userData'), session.workDir)) {
       if (cindyMakeManager.isTaskPreparing(session.id))
@@ -12975,6 +12976,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const dispatch = async (): Promise<SessionSendResult> => {
       let baselineStarted = false;
       let turnChangeSetStarted = false;
+      const buildRecoveryItem = sessionSource === 'bot' ? undefined : source?.recoveryItem;
+      const recoverySignal = buildRecoveryItem ? inputCoordinator.getInputAbortSignal(session.id) : undefined;
+      const recoveryItem = await buildRecoveryItem?.(session, anchorClientId).catch(() => {
+        // Recovery metadata is optional. Its unavailability must not reject the original direct send.
+        log.warn('direct session quota recovery metadata unavailable', { sessionId: session.id });
+        return undefined;
+      });
+      let revokeRecovery: (() => void) | undefined;
       const pendingHandoff = await agentHandoffPending.peek(session.id);
       const withHandoff: UserMessage = pendingHandoff
         ? (prependHandoffToUserMessage(
@@ -13017,22 +13026,32 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             // boundary; preparation can still be rejected before dispatch.
             deferredProductTurnFailureGate.clearSession(session.id);
             dispatchMergeTurn?.();
+            if (recoverySignal && recoveryItem && session.stablePermissionModeState && session.stablePlanModeState) {
+              revokeRecovery = inputCoordinator.rememberDirectSessionInput(
+                session, session.getTurnGeneration(), recoveryItem, recoverySignal, {
+                  permissionMode: session.stablePermissionModeState.mode,
+                  planMode: session.stablePlanModeState.enabled,
+                });
+            }
           },
         });
-        if (turnChangeSetStarted && !sendResult.accepted) {
+        const { dispatched } = toSessionDispatchOutcome(sendResult, 'send_to_session');
+        if (!dispatched) revokeRecovery?.();
+        if (turnChangeSetStarted && !dispatched) {
           clearPendingTurnChangeSets(session.id);
         }
-        if (baselineStarted && !sendResult.accepted) {
+        if (baselineStarted && !dispatched) {
           gitSnapshotCoordinator?.onTurnAbort(session.id);
         }
-        if (pendingHandoff && sendResult.accepted) {
+        if (pendingHandoff && dispatched) {
           agentHandoffPending.consume(session.id);
         }
-        if (sendResult.accepted) {
+        if (dispatched) {
           void touchSessionActivityInDb(session.id);
         }
         return sendResult;
       } catch (err) {
+        revokeRecovery?.();
         if (turnChangeSetStarted) {
           clearPendingTurnChangeSets(session.id);
         }
@@ -13206,6 +13225,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       sourcePlugin,
       autoReviewUserText: params.autoReviewUserText,
       persistedText: extractPlainText(persistedContent ?? message),
+      ...(queuedOrigin?.kind === 'session' && typeof params.autoReviewUserText === 'object'
+        && params.autoReviewUserText.kind === 'agent-request' && !hostDispatch && !sourcePlugin ? {
+        recoveryItem: (session: Session, clientId: string) =>
+          buildSessionControlInputItem({ targetSessionId: session.id, clientId, meta: session, message,
+            persistedContent: persistedContent ?? message, origin: queuedOrigin,
+            autoReviewUserText: params.autoReviewUserText, taskActionDeliveryGuard: params.taskActionDeliveryGuard }),
+      } : {}),
     };
 
     // Check before route/capability reconciliation, then again after waiting for
@@ -16993,7 +17019,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   async function buildCreateOptsForQueuedSession(
     sessionId: string,
-    meta: NonNullable<Awaited<ReturnType<typeof maker.getSessionMeta>>>,
+    meta: SessionControlInputMeta,
     inheritTargetPlanMode = false,
   ): Promise<AgentInputCreateOpts> {
     const db = getDbClient().drizzle;
@@ -17062,7 +17088,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     files?: AgentInputQueuedMessage['files'];
     contextFiles?: AgentInputQueuedMessage['contextFiles'];
     clientId: string;
-    meta: NonNullable<Awaited<ReturnType<typeof maker.getSessionMeta>>>;
+    meta: SessionControlInputMeta;
     dbRow: NonNullable<Awaited<ReturnType<typeof getSessionRowSnapshot>>>;
     onAccepted?: SchedulerQueuedPromptRequest['onAccepted'];
     onAcceptedRollback?: SchedulerQueuedPromptRequest['onAcceptedRollback'];
@@ -17116,7 +17142,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     persistedContent: string;
     pastedTextRanges?: AgentInputQueuedMessage['chatMessage']['pastedTextRanges'];
     clientId: string;
-    meta: NonNullable<Awaited<ReturnType<typeof maker.getSessionMeta>>>;
+    meta: SessionControlInputMeta;
     files?: AgentInputQueuedMessage['files'];
     contextFiles?: AgentInputQueuedMessage['contextFiles'];
     origin?: AgentInputQueuedMessage['origin'];
@@ -21476,6 +21502,25 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     await awaitQueuedSnapshotWrite(sessionId);
   }
 
+  const abortInputSession = async (sessionId: string, record?: StopDiagnostic) => {
+    resetAutomaticRecoveryForExplicitStop(sessionId);
+    markWorkerManualInterruptIfKnown(sessionId, 'input_stop');
+    const lookup = lookupStableSessionForTurnBoundary(sessionId);
+    record?.(`lookup-${lookup.status}`);
+    if (lookup.status !== 'found') return;
+    const sess = lookup.session;
+    handleAgentIslandSessionStopped(sess);
+    try {
+      if (record) await observeExplicitAbort(sess, record);
+      else await sess.abort();
+    } finally {
+      // The coordinator owns idle reconciliation after this promise settles,
+      // so its boolean result is not consumed twice. Interaction waiters are
+      // still always released even when the vendor abort rejects.
+      cleanupPendingInteractionsForSession(sessionId, 'session_aborted');
+    }
+  };
+
   const inputCoordinator: AgentInputCoordinator = new AgentInputCoordinator({
     sendToSessionHint: confirmedSendToSessionHint,
     workerInputs,
@@ -21644,21 +21689,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           : attachTrustedDesktopSendContext(message, sendOpts, expectedText),
       );
     },
-    abortSession: async (sessionId) => {
-      resetAutomaticRecoveryForExplicitStop(sessionId);
-      markWorkerManualInterruptIfKnown(sessionId, 'input_stop');
-      const sess = getStableSessionForTurnBoundary(sessionId);
-      if (!sess) return;
-      handleAgentIslandSessionStopped(sess);
-      try {
-        await sess.abort();
-      } finally {
-        // The coordinator owns idle reconciliation after this promise settles,
-        // so its boolean result is not consumed twice. Interaction waiters are
-        // still always released even when the vendor abort rejects.
-        cleanupPendingInteractionsForSession(sessionId, 'session_aborted');
-      }
-    },
+    abortSession: abortInputSession,
     isTurnRunning: (sessionId) => {
       const sess = getStableSessionForTurnBoundary(sessionId);
       return isSessionTurnDispatchBoundaryBusy(sessionTurnActivityTracker, sessionId, sess);
@@ -22445,6 +22476,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (normalized.durableDelivery !== true) delete normalized.durableDelivery;
     // Only Main-created welcomes and restored host snapshots may carry this policy.
     delete normalized.toolsDisabled;
+    delete normalized.directSessionRecovery;
     delete normalized.uiLanguage;
     delete normalized.classicalStyle;
     const refs = requireSessionRefs(normalized.sessionRefs);
@@ -23358,6 +23390,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   ipcMain.handle(MAKER_INVOKE.INPUT_STOP, async (_e, sessionId: unknown, opts?: unknown) => {
     const sid = requireSessionId(sessionId);
     const remote = isDeviceLinkInvoke();
+    const record = receiveExplicitStop(sid, remote, opts);
     await assertRemoteInputControlBoundary(sid, remote, opts, 'stop');
     // Some providers acknowledge Stop without emitting another terminal event.
     // Close the native build's wait at this authorized, shared Stop boundary.
@@ -23384,6 +23417,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             expectedClearBoundaryMs?: number | null;
           })
         : undefined,
+      undefined,
+      (id) => abortInputSession(id, record),
     );
     // Thread 1 fix: stop() clears pendingCompacts (and optionally pendingQueue)
     // without calling notifyQueueEmptied. A compact-only queue stopped here would

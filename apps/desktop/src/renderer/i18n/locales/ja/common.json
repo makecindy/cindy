@@ -10174,6 +10174,7 @@
         "integrity": "バックアップ検証に失敗",
         "storage": "空き容量と権限を確認してください",
         "identity": "ディレクトリの確認が必要",
+        "conflict": "未解決のマージ競合があります",
         "failed": "クリーンアップ未完了",
         "pending": "待機中"
       },
@@ -15243,6 +15244,7 @@
         "removeFavorite": "お気に入りから削除",
         "favoriteConfig": "保存した設定",
         "recommended": "推奨",
+        "deviceCatalog": "{{device}} のモデルを表示しています",
         "recommendedConfig": "推奨設定",
         "customized": "カスタム済み",
         "reset": "推奨に戻す",
@@ -18056,6 +18058,7 @@
         "title": "セッションをアーカイブ",
         "description": "このセッションをアーカイブしますか？アーカイブ後はリストから消えます。",
         "dirtyWorktreeWarning": "このタスクには未コミットのファイル変更があります。アーカイブ時には既定で変更が保存され、後からタスク内で復元できます。",
+        "unmergedWorktreeWarning": "このタスクには未解決の Git マージ競合があります。アーカイブ時は worktree ディレクトリを保持するため後から解決できます。未コミットの変更を破棄する場合は下のオプションを選択してください。",
         "discardChanges": "未コミットの変更を破棄",
         "discardWarning": "未コミットの変更と新しいファイルは復元できなくなります。",
         "discardAndArchive": "破棄してアーカイブ",
@@ -18382,6 +18385,14 @@
           "automationFailedDesc": "直近の実行が失敗しました。設定とログを確認してください。",
           "automationMultiTitle_other": "{{count}} 件の自動化で異常が発生しています",
           "automationMultiDesc": "対象: {{names}}。",
+          "worktreeRecycleSingleTitle": "Worktree「{{name}}」のクリーンアップが一時停止しています",
+          "worktreeRecycleConflictDesc": "未解決の Git マージ競合のため自動クリーンアップを停止しました。競合を解決するかディレクトリを保持してください。",
+          "worktreeRecycleIdentityDesc": "自動クリーンアップを続行する前にディレクトリの確認が必要です。",
+          "worktreeRecycleStorageDesc": "ディスク容量または権限の問題により自動クリーンアップが停止しました。",
+          "worktreeRecycleIntegrityDesc": "バックアップの検証に失敗したため、ディレクトリをそのまま保持しました。",
+          "worktreeRecycleFailedDesc": "自動クリーンアップを完了できませんでした。ストレージ設定で再試行するかディレクトリを保持してください。",
+          "worktreeRecycleMultiTitle_other": "{{count}} 件の worktree クリーンアップが一時停止しています",
+          "worktreeRecycleMultiDesc": "対象: {{names}}。ストレージ設定で確認してください。",
           "actions": {
             "reconnect": "再接続",
             "openProviders": "プロバイダー設定を開く",
@@ -18390,7 +18401,8 @@
             "inspectAutomation": "表示",
             "viewAutomations": "自動化を見る",
             "connectGithub": "GitHub を接続",
-            "openGithubPlugin": "GitHub プラグインを開く"
+            "openGithubPlugin": "GitHub プラグインを開く",
+            "openWorktreeCleanup": "クリーンアップを管理"
           }
         }
       },

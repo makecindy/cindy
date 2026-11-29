@@ -10218,6 +10218,7 @@
         "integrity": "Backup verification failed",
         "storage": "Check disk space and permissions",
         "identity": "Directory identity needs review",
+        "conflict": "Unresolved merge conflicts",
         "failed": "Cleanup could not finish",
         "pending": "Queued"
       },
@@ -15302,6 +15303,7 @@
         "removeFavorite": "Remove from favorites",
         "favoriteConfig": "Saved setup",
         "recommended": "Recommended",
+        "deviceCatalog": "Models on {{device}}",
         "recommendedConfig": "Recommended setup",
         "customized": "Customized",
         "reset": "Reset to recommended",
@@ -18138,6 +18140,7 @@
         "title": "Archive session",
         "description": "Archive this session? It will be removed from the list.",
         "dirtyWorktreeWarning": "This task has uncommitted file changes. Archiving saves them by default so you can restore them from the task later.",
+        "unmergedWorktreeWarning": "This task has unresolved Git merge conflicts. Archiving preserves the worktree directory so you can resolve them, or check below to discard uncommitted changes.",
         "discardChanges": "Discard uncommitted changes",
         "discardWarning": "Uncommitted changes and new files will be lost.",
         "discardAndArchive": "Discard and archive",
@@ -18469,6 +18472,15 @@
           "automationMultiTitle_one": "{{count}} automation needs attention",
           "automationMultiTitle_other": "{{count}} automations need attention",
           "automationMultiDesc": "Affected: {{names}}.",
+          "worktreeRecycleSingleTitle": "Worktree “{{name}}” cleanup paused",
+          "worktreeRecycleConflictDesc": "Unresolved Git merge conflicts stopped automatic cleanup. Resolve them or keep the directory.",
+          "worktreeRecycleIdentityDesc": "Directory identity needs review before automatic cleanup can continue.",
+          "worktreeRecycleStorageDesc": "Disk space or permissions blocked automatic cleanup.",
+          "worktreeRecycleIntegrityDesc": "Backup verification failed; the directory was kept intact.",
+          "worktreeRecycleFailedDesc": "Automatic cleanup could not finish. Retry or keep the directory in Storage settings.",
+          "worktreeRecycleMultiTitle_one": "{{count}} worktree cleanup paused",
+          "worktreeRecycleMultiTitle_other": "{{count}} worktree cleanups paused",
+          "worktreeRecycleMultiDesc": "Affected: {{names}}. Review in Storage settings.",
           "actions": {
             "reconnect": "Reconnect",
             "openProviders": "Open providers",
@@ -18477,7 +18489,8 @@
             "inspectAutomation": "View",
             "viewAutomations": "View automations",
             "connectGithub": "Connect GitHub",
-            "openGithubPlugin": "Open GitHub plugin"
+            "openGithubPlugin": "Open GitHub plugin",
+            "openWorktreeCleanup": "Manage cleanup"
           }
         }
       },

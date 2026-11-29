@@ -16163,7 +16163,7 @@ describe('Orca report durable recovery', () => {
     const h = createHarness({ awaitQueuePersistence: async () => {}, canRestoreOrcaReport: async () => true });
     h.setRunning(true);
     h.setLoadQueueSnapshot(() => read.promise);
-    const stop = createInputStopHarness(h.coordinator, { awaitQueuePersistence: () => write.promise });
+    const stop = createInputStopHarness(h, { awaitQueuePersistence: () => write.promise });
     let acknowledged = false;
     const stopping = stop('lead', preserve ? { keepQueue: true, pauseQueue: true } : undefined)
       .then(value => { acknowledged = true; return value; });
@@ -16196,7 +16196,7 @@ describe('Orca report durable recovery', () => {
     h.setRunning(true);
     const restoring = h.coordinator.ensureQueueRestored('lead');
     if (stage === 'revalidating') { read.resolve(old); await flush(); }
-    const stopping = createInputStopHarness(h.coordinator)('lead', { keepQueue: true, pauseQueue: true });
+    const stopping = createInputStopHarness(h)('lead', { keepQueue: true, pauseQueue: true });
     await flush();
     expect(h.abortSession).toHaveBeenCalledOnce();
     expect(h.persistQueueSnapshot).not.toHaveBeenCalled();
@@ -16228,7 +16228,7 @@ describe('Orca report durable recovery', () => {
     const h = createHarness();
     h.setRunning(true);
     if (stage === 'read') h.setLoadQueueSnapshot(async () => { throw new Error('snapshot unavailable'); });
-    const stop = createInputStopHarness(h.coordinator, {
+    const stop = createInputStopHarness(h, {
       awaitQueuePersistence: async () => { if (stage === 'write') throw new Error('snapshot unavailable'); },
     });
     await expect(stop('lead')).rejects.toMatchObject({ code: 'INTERNAL' });
@@ -16247,7 +16247,7 @@ describe('Orca report durable recovery', () => {
       token = h.coordinator.restoreUsageLimitRecovery('lead', snapshot, h.coordinator.getGeneration('lead'));
       return [];
     });
-    await createInputStopHarness(h.coordinator)('lead');
+    await createInputStopHarness(h)('lead');
     expect(token).toBeNull();
     expect(h.coordinator.getProjection('lead')).toMatchObject({ recovery: null, error: null, pendingQueue: [] });
     expect(h.sendToAgent).not.toHaveBeenCalled();
@@ -16257,7 +16257,7 @@ describe('Orca report durable recovery', () => {
     const h = createHarness(), cancellation = deferred<boolean>();
     const cancelQuotaWait = vi.fn(() => cancellation.promise);
     const options = { savedQuotaWait: { id: 'old-wait', sessionId: 'lead' }, cancelQuotaWait };
-    const stopping = createInputStopHarness(h.coordinator, options)('lead');
+    const stopping = createInputStopHarness(h, options)('lead');
     const outcome = stopping.then(value => ({ value }), error => ({ error }));
     let acknowledged = false;
     void stopping.then(() => { acknowledged = true; }, () => {});
@@ -16267,7 +16267,7 @@ describe('Orca report durable recovery', () => {
     expect(acknowledged).toBe(false);
     cancellation.reject(new Error('quota cancellation unavailable'));
     expect(await outcome).toMatchObject({ error: { code: 'INTERNAL' } });
-    await createInputStopHarness(h.coordinator, { ...options, cancelQuotaWait: async () => true })('lead');
+    await createInputStopHarness(h, { ...options, cancelQuotaWait: async () => true })('lead');
     expect(h.persistQueueSnapshot).toHaveBeenLastCalledWith('lead', [], true);
   });
 
@@ -16275,7 +16275,7 @@ describe('Orca report durable recovery', () => {
   // unreadable file's UI defaults as durable absence.
   it('rejects cold INPUT_STOP when the saved quota ledger is unreadable', async () => {
     const h = createHarness();
-    await expect(createInputStopHarness(h.coordinator, { quotaReadError: new Error('ledger unavailable') })('lead'))
+    await expect(createInputStopHarness(h, { quotaReadError: new Error('ledger unavailable') })('lead'))
       .rejects.toMatchObject({ code: 'INTERNAL' });
     expect(h.abortSession).toHaveBeenCalledOnce();
     expect(h.persistQueueSnapshot).not.toHaveBeenCalled();
@@ -16293,7 +16293,7 @@ describe('Orca report durable recovery', () => {
       readAll: () => records, validate: () => validation.promise,
     })('lead');
     await flush();
-    await createInputStopHarness(h.coordinator, { savedQuotaWait: record,
+    await createInputStopHarness(h, { savedQuotaWait: record,
       cancelQuotaWait: async () => { records = []; return true; } })('lead');
     h.coordinator.resume('lead');
     validation.resolve(true);
@@ -19019,6 +19019,54 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
 });
 
 describe('usage-limit wait (ordinary tasks)', () => {
+  // #13900, unit: one terminal from a directly dispatched session input used to have no
+  // recovery. Restore the wait into a fresh coordinator and observe the actual retry's
+  // authority, its wire options, and cancellation. Queued input keeps its existing scope.
+  it.each(['direct', 'cancelled', 'queued'] as const)('recovers a %s session input within its original scope', async mode => {
+    const sid = 'limited-task';
+    const runtime = { instanceId: 'live' };
+    const h = createHarness();
+    h.setTurnSessionIdentity(runtime);
+    h.setTurnGeneration(1);
+    const item = makeItem('mail', 'inspect fixtures', {
+      origin: { kind: 'session', senderSessionId: 'sender', displayText: 'inspect fixtures' },
+      autoReviewUserText: { kind: 'agent-request' },
+    });
+    if (mode === 'queued') {
+      h.coordinator.enqueue(sid, item);
+      await flush();
+    } else {
+      h.coordinator.rememberDirectSessionInput(runtime, 1, item, h.coordinator.getInputAbortSignal(sid),
+        { permissionMode: 'auto', planMode: false });
+    }
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', 'five-hour limit', LIMIT_SIGNALS,
+      { sessionInstanceId: 'live', sessionTurnGeneration: 1 });
+    const token = h.onUsageLimitedTurnError.mock.calls.at(-1)?.[3];
+    expect(token).toBeTypeOf('number');
+    const saved = h.coordinator.snapshotUsageLimitRecovery(sid, token!)!;
+    expect(saved.item.origin).toEqual(item.origin);
+    const restored = createHarness();
+    const lease = restored.coordinator.restoreUsageLimitRecovery(sid, JSON.parse(JSON.stringify(saved)), 0)!;
+    restored.setHasAssistantProgressAfter(async () => false);
+    expect(restored.coordinator.armUsageLimitWait(sid, lease, 9_000_000)).toBe(true);
+    if (mode === 'cancelled') restored.coordinator.cancelUsageLimitWait(sid, lease);
+    const result = await restored.coordinator.continueAfterUsageLimitReset(sid, lease, INFO);
+    await flush();
+    if (mode === 'cancelled') {
+      expect(result).toBe('superseded');
+      expect(restored.sendToAgent).not.toHaveBeenCalled();
+      return;
+    }
+    expect(result).toBe('resumed');
+    expect(restored.sendToAgent.mock.lastCall?.[3].persistUserMessage?.origin).toEqual(item.origin);
+    expect(restored.coordinator.isActiveInputAccountScoped(sid)).toBe(mode === 'queued');
+    expect(restored.coordinator.isActiveInputOwnerContinuation(sid)).toBe(false);
+    if (mode === 'direct') expect(restored.sendToAgent.mock.lastCall?.[3]).toMatchObject({
+      directSessionRecovery: { permissionMode: 'auto', planMode: false }, [AUTO_REVIEW_USER_INTENT]: '',
+    });
+  });
+
   // Standard regression: both recovery shapes must shed the dead FireContext before
   // auto/manual/cancelled-wait dispatch, or a later ordinary error loses manual Retry.
   it.each(

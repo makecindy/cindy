@@ -486,12 +486,9 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
         inputQueue.holdForDesktop(message);
         if (newlyHeld) hostWorktreeProvisioning?.onOwnerChanged();
       },
-      releaseDesktopHold: async () => {
-        const released = await inputQueue.releaseDesktopHold();
-        if (released) await hostWorktreeProvisioning?.reconcileForCurrentOwner();
-        return released;
-      },
+      releaseDesktopHold: () => inputQueue.releaseDesktopHold(),
     },
+    reconcileWorktreesAfterRelease: () => hostWorktreeProvisioning?.reconcileForCurrentOwner(),
     getPlugins: () => plugins, refreshPlugins: () => pluginGateway?.refresh(),
     setState: state => { runtime.coexistence = state; },
     onInputReleased() {

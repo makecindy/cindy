@@ -10174,6 +10174,7 @@
         "integrity": "备份校验失败",
         "storage": "请检查磁盘空间和权限",
         "identity": "目录身份需要检查",
+        "conflict": "存在未解决的合并冲突",
         "failed": "回收未能完成",
         "pending": "已排队"
       },
@@ -15243,6 +15244,7 @@
         "removeFavorite": "取消收藏",
         "favoriteConfig": "收藏配置",
         "recommended": "推荐",
+        "deviceCatalog": "这里列的是「{{device}}」上的模型",
         "recommendedConfig": "推荐配置",
         "customized": "已自定义",
         "reset": "恢复推荐",
@@ -18056,6 +18058,7 @@
         "title": "归档任务",
         "description": "确定要归档这个任务吗？归档后将从列表中移除。",
         "dirtyWorktreeWarning": "当前任务有尚未提交的文件更改。归档时默认保存这些更改，以后可以在任务中恢复。",
+        "unmergedWorktreeWarning": "当前任务存在未解决的 Git 合并冲突。归档时会保留该 worktree 目录以便后续处理，也可以勾选下方选项丢弃未提交更改。",
         "discardChanges": "丢弃未提交的更改",
         "discardWarning": "未提交的更改和新文件将无法恢复。",
         "discardAndArchive": "丢弃并归档",
@@ -18382,6 +18385,14 @@
           "automationFailedDesc": "最近一次运行失败，请检查配置与日志。",
           "automationMultiTitle_other": "{{count}} 项自动化运行异常",
           "automationMultiDesc": "涉及：{{names}}。",
+          "worktreeRecycleSingleTitle": "Worktree「{{name}}」回收暂停",
+          "worktreeRecycleConflictDesc": "存在未解决的 Git 合并冲突，已暂停自动回收。请解决冲突或选择保留目录。",
+          "worktreeRecycleIdentityDesc": "目录身份需要确认，已暂停自动回收。",
+          "worktreeRecycleStorageDesc": "磁盘空间或权限不足，已暂停自动回收。",
+          "worktreeRecycleIntegrityDesc": "备份校验失败，已保留原目录等待处理。",
+          "worktreeRecycleFailedDesc": "自动回收未能完成，请在存储设置中重试或保留目录。",
+          "worktreeRecycleMultiTitle_other": "{{count}} 个 worktree 回收已暂停",
+          "worktreeRecycleMultiDesc": "涉及：{{names}}。请前往存储设置处理。",
           "actions": {
             "reconnect": "重新连接",
             "openProviders": "前往供应商设置",
@@ -18390,7 +18401,8 @@
             "inspectAutomation": "查看",
             "viewAutomations": "查看自动化",
             "connectGithub": "连接 GitHub",
-            "openGithubPlugin": "打开 GitHub 插件"
+            "openGithubPlugin": "打开 GitHub 插件",
+            "openWorktreeCleanup": "前往处理"
           }
         }
       },
