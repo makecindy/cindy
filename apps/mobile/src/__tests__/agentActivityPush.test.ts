@@ -427,3 +427,25 @@ it.each(["recovered", "rotated"])("starts a new expiry window after %s registrat
     expect(fixture.native.setState).toHaveBeenCalledExactlyOnceWith(null);
   } finally { sync.dispose(); vi.useRealTimers(); }
 });
+
+it("deduplicates identical registrations even when native dictionary keys arrive in randomized order", async () => {
+  const base = { ...registration(), activityId: "act-1", updateToken: "upd-1" };
+  const shuffledOrder = {
+    supportsInputPushToken: base.supportsInputPushToken,
+    updateToken: base.updateToken,
+    dismissed: base.dismissed,
+    startToken: base.startToken,
+    activityId: base.activityId,
+    enabled: base.enabled,
+    accountScope: base.accountScope,
+  };
+  fixture.native.getPushRegistration
+    .mockResolvedValueOnce(base)
+    .mockResolvedValue(shuffledOrder);
+  const sync = startActivityPushSync(options());
+  try {
+    await sync.sync();
+    await sync.sync();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  } finally { sync.dispose(); }
+});

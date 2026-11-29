@@ -107,3 +107,17 @@ it('does not overwrite a newer revocation snapshot with a delayed older trust wr
   expect(native.config.peers).not.toHaveProperty('host');
   expect(request).toHaveBeenCalledOnce();
 });
+
+it('does not abort an in-flight registration on a routine identical directory refresh', async () => {
+  const { identity, self, remote, command, request, guard } = start();
+  let release!: (value: typeof key) => void;
+  command.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+  const registration = mutateMobileAgentNetNotificationRegistration('PUT', body);
+  await vi.waitFor(() => expect(command).toHaveBeenCalledOnce());
+  // Routine directory refresh with the exact same verified peers (even in a different array order)
+  // must not bump revision or fail the concurrent registration.
+  updateMobileAgentNetNotificationTrust(identity, [remote, self], guard);
+  release(key);
+  await expect(registration).resolves.toBeUndefined();
+  expect(request).toHaveBeenCalledOnce();
+});

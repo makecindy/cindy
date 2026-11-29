@@ -308,11 +308,16 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
   }
 
   override connectAllNow(reason?: string, opts?: Parameters<DeviceLinkClient['connectNow']>[1]): void {
+    const crossAccountWasRunning = this.crossAccountRunning;
+    const legacyWasRunning = this.legacyRunning;
+    const wasStarted = this.started;
     this.connectNow(reason, opts);
     this.syncCrossAccount();
-    if (this.crossAccountRunning) this.crossAccount?.connectNow(reason, opts);
-    if (this.legacyRunning) this.legacy?.connectNow(reason, opts);
-    for (const connection of this.extraScopedConnections()) connection.connectNow(reason, opts);
+    if (crossAccountWasRunning && this.crossAccountRunning) this.crossAccount?.connectNow(reason, opts);
+    if (legacyWasRunning && this.legacyRunning) this.legacy?.connectNow(reason, opts);
+    if (wasStarted) {
+      for (const connection of this.extraScopedConnections()) connection.connectNow(reason, opts);
+    }
   }
 
   // ─── 汇总事件 ───────────────────────────────────────────────────────────────
@@ -527,6 +532,9 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
         if (this.legacyOptions?.prefersPrimary?.(accepted) ?? (this.legacyOptions?.primaryCapability && accepted.capabilities?.includes(this.legacyOptions.primaryCapability))) {
           this.legacyRoutes.delete(dst); this.legacyPrefersPrimary.add(dst);
           this.routePresence(dst);
+          // Close the temporary probe link on the legacy connection so its direct-link
+          // negotiator does not stay active retrying WebRTC against an Agent-Net peer.
+          this.legacy?.closeLink(dst, 'user');
           const primary = () => super.openLink(dst, payload, timeoutMs);
           return this.legacyOptions?.openOnPrimary ? this.legacyOptions.openOnPrimary(dst, payload, timeoutMs, primary) : primary();
         }
