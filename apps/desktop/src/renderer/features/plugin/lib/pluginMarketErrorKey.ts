@@ -52,6 +52,8 @@ export function pluginMarketErrorKey(error: unknown): string {
       return 'settings.ghosts.market.errors.brokerRedirectPortRequired';
     case 'GHOST_HOST_UNSUPPORTED':
       return 'settings.ghosts.errors.hostUnsupported';
+    case 'GHOST_REINSTALL_CLEANUP_PENDING':
+      return 'settings.ghosts.errors.reinstallCleanupPending';
     default:
       return 'settings.ghosts.market.errors.generic';
   }

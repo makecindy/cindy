@@ -168,8 +168,14 @@ vi.mock('../../../security/trustedAppRenderer.js', () => ({
   isTrustedAppRendererWindow: (w: { trusted?: boolean; isDestroyed: () => boolean }) =>
     !w.isDestroyed() && w.trusted !== false,
 }));
-vi.mock('../../agentIslandSessionPatch', () => ({ notifyAgentIslandSessionPatch: vi.fn() }));
-vi.mock('../../../messagePersistBroadcaster.desktop', () => ({ noteSessionClearBoundary: vi.fn() }));
+vi.mock('../../agentIslandSessionPatch', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../agentIslandSessionPatch')>(),
+  notifyAgentIslandSessionPatch: vi.fn(),
+}));
+vi.mock('../../../messagePersistBroadcaster.desktop', () => ({
+  noteSessionClearBoundary: vi.fn(),
+  backgroundTurnPredatesSessionClear: vi.fn(() => false),
+}));
 vi.mock('../../toolResultCompaction.js', () => ({
   compactSessionToolResultsBestEffort: h.compactSessionToolResultsBestEffort,
 }));
@@ -237,6 +243,9 @@ import { createRemoteSessionsStatusSetter } from '../../../mcp-integrations/sess
 import * as sessionQueries from '../../sessionQueries';
 import { getDbClient } from '../../client/current';
 import { sessionToCamel, setSessionRuntimeProjector } from '../../mapper';
+import { readSessionInboxFacts } from '../../sessionInboxFacts';
+import { keepInboxCountedTasks, projectHostTaskActivity } from '../../../device-link/taskActivity';
+import type { AgentIslandSessionSnapshot } from '../../../../shared/agentIsland';
 
 function createDb(): void {
   const sqlite = new Database(':memory:');
@@ -583,6 +592,36 @@ it('makes a follow-up independently visible only when its worker exists', async 
   });
   const raw = h.sqlite!.prepare("SELECT source, side_chat_promoted FROM sessions WHERE id = 'codex-local'").get();
   expect(raw).toEqual({ source: 'side-chat', side_chat_promoted: 1 });
+});
+
+// Value: the existing single-session IPC read carries persisted switch attribution
+// to remote task digests after a host restart, without another device-link RPC.
+// Gap: previous tests covered the in-memory projection and DB reader separately.
+// Minimal input: one post-clear agent_switch row and an empty runtime state; tier: db.
+it('recovers route attribution through single-session read after restart', async () => {
+  const content = JSON.stringify({
+    fromAgentKind: 'cc', toAgentKind: 'codex',
+    fromModel: 'claude-opus-4-6', toModel: 'gpt-5.6',
+    fromProviderId: 'anthropic', toProviderId: 'openai',
+    toAgentDeviceId: 'studio',
+    attribution: { at: '2026-11-28T10:00:00.000Z', by: 'agent', reason: 'explicit' },
+  });
+  h.sqlite!.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES ('switch-route', 'switch-route', 'codex-local', 'agent_switch', ?, 1000)")
+    .run(content);
+  clearSessionRuntimeControlState('codex-local');
+  const read = () => h.handlers.get('local-db:sessions:get')!({}, 'codex-local');
+  expect(await read()).toMatchObject({ runtimeLastRouteChange: {
+    by: 'agent', reason: 'explicit',
+    from: { agentKind: 'claude-code', model: 'claude-opus-4-6' },
+    to: { agentKind: 'codex', model: 'gpt-5.6', agentDeviceId: 'studio' },
+  } });
+  // The host's in-memory clear fence must hide a stale DB row before the
+  // cleared_at write finishes (or when that write fails).
+  const { backgroundTurnPredatesSessionClear } = await import('../../../messagePersistBroadcaster.desktop.js');
+  vi.mocked(backgroundTurnPredatesSessionClear).mockReturnValueOnce(true);
+  expect(await read()).toMatchObject({ runtimeLastRouteChange: null });
+  h.sqlite!.prepare("UPDATE sessions SET cleared_at = 1500 WHERE id = 'codex-local'").run();
+  expect(await read()).toMatchObject({ runtimeLastRouteChange: null });
 });
 
 // DB tier: the remote preview must cover the owning project even when only one task
@@ -2872,6 +2911,32 @@ describe('a budget-only change through updateSessionInDb and through persistSess
       error: null, rowUnchanged: true, budget: 300_000, customized: true,
       log: [patched('missing-task', 300_000), ['apply', 'missing-task', { previous: null, next: 300_000 }]],
     });
+  });
+});
+
+// DB tier: a main conversation in its teammate's workspace stays in the
+// phone summary while unread, unlike a channel in that same workspace. The real
+// DB reader and summary projection cover the link role, not a preclassified mock.
+it('counts an unread teammate main conversation without counting its channel result', async () => {
+  const dir = '/cindy-test/owners/owner/bots/teammate/workspace';
+  const insert = h.sqlite!.prepare(
+    "INSERT INTO sessions (id, source, working_dir, created_at, updated_at) VALUES (?, 'bot', ?, 1, 1)",
+  );
+  insert.run('main-chat', dir);
+  insert.run('channel-chat', dir);
+  const link = h.sqlite!.prepare("INSERT INTO bot_session_links (session_id, bot_id, role) VALUES (?, 'teammate', ?)");
+  link.run('main-chat', 'canonical');
+  link.run('channel-chat', 'channel');
+  const rows = ['main-chat', 'channel-chat'].map((sessionId) => ({
+    sessionId, title: sessionId, phase: 'completed', attention: true,
+  }) as AgentIslandSessionSnapshot);
+  const facts = new Map(await Promise.all(rows.map(async ({ sessionId }) =>
+    [sessionId, await readSessionInboxFacts(sessionId)] as const)));
+  const summary = (candidates: AgentIslandSessionSnapshot[]) =>
+    projectHostTaskActivity(keepInboxCountedTasks(candidates, (id) => facts.get(id), 10));
+  expect(summary(rows)).toMatchObject({ unreadCount: 1, selected: { sessionId: 'main-chat' } });
+  expect(summary([{ ...rows[0]!, attention: false }, rows[1]!])).toMatchObject({
+    unreadCount: 0, selected: null,
   });
 });
 
