@@ -8,6 +8,38 @@ import java.io.InputStream
 import java.net.URI
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
+/** Closing a provider stream can unblock read(); a cancelled share must not hold later shares. */
+class IncomingShareCancellation {
+  private val cancelled = AtomicBoolean(false)
+  private val activeStream = AtomicReference<InputStream?>(null)
+
+  fun isCancelled(): Boolean = cancelled.get()
+
+  fun track(stream: InputStream) {
+    activeStream.set(stream)
+    if (cancelled.get()) closeActiveStream()
+  }
+
+  fun clear(stream: InputStream) {
+    activeStream.compareAndSet(stream, null)
+  }
+
+  fun cancel() {
+    cancelled.set(true)
+    closeActiveStream()
+  }
+
+  private fun closeActiveStream() {
+    val stream = activeStream.getAndSet(null) ?: return
+    // Provider close() may itself block; never run it on the Activity UI thread.
+    Thread({
+      try { stream.close() } catch (_: Exception) { /* The worker observes cancellation. */ }
+    }, "CindyShareClose").apply { isDaemon = true }.start()
+  }
+}
 
 data class IncomingShareStreamSource(
   val uriString: String,
@@ -45,6 +77,8 @@ sealed class IntakeResult {
  */
 object IncomingShareIntake {
   const val MAX_ITEMS = 20
+  const val MAX_COPY_BYTES = 2L * 1024 * 1024 * 1024
+  const val MIN_FREE_BYTES = 256L * 1024 * 1024
   private const val COPY_BUFFER_BYTES = 64 * 1024
   private const val HEADER_SNIFF_BYTES = 16
 
@@ -320,6 +354,10 @@ object IncomingShareIntake {
     extraSubject: String?,
     isCancelled: () -> Boolean = { false },
     extensionForMime: (String) -> String? = { MIME_TO_EXT[it] },
+    availableBytes: () -> Long = { containerDir.usableSpace },
+    maxCopyBytes: Long = MAX_COPY_BYTES,
+    onStreamOpened: (InputStream) -> Unit = {},
+    onStreamClosed: (InputStream) -> Unit = {},
   ): IntakeResult {
     if (streams.size > MAX_ITEMS) return IntakeResult.TooMany
 
@@ -327,6 +365,7 @@ object IncomingShareIntake {
     val payloads = mutableListOf<IncomingSharePayloadItem>()
     val streamNames = mutableSetOf<String>()
     val streamUris = mutableSetOf<String>()
+    var copiedBytes = 0L
 
     try {
       if (streams.isNotEmpty() && !containerDir.exists() && !containerDir.mkdirs() && !containerDir.exists()) {
@@ -361,23 +400,39 @@ object IncomingShareIntake {
           rollbackDirs(createdDirs)
           return IntakeResult.Failed("open_stream_failed")
         }
-        stream.use { input ->
-          FileOutputStream(targetFile).use { output ->
-            while (true) {
-              if (isCancelled()) {
-                rollbackDirs(createdDirs)
-                return IntakeResult.Cancelled
+        try {
+          onStreamOpened(stream)
+          stream.use { input ->
+            FileOutputStream(targetFile).use { output ->
+              while (true) {
+                if (isCancelled()) {
+                  rollbackDirs(createdDirs)
+                  return IntakeResult.Cancelled
+                }
+                val read = input.read(buffer)
+                if (read <= 0) break
+                if (isCancelled()) {
+                  rollbackDirs(createdDirs)
+                  return IntakeResult.Cancelled
+                }
+                if (read.toLong() > maxCopyBytes - copiedBytes ||
+                  availableBytes() < MIN_FREE_BYTES + read
+                ) {
+                  rollbackDirs(createdDirs)
+                  return IntakeResult.Failed("copy_budget_exceeded")
+                }
+                if (headerLen < HEADER_SNIFF_BYTES) {
+                  val copyLen = minOf(read, HEADER_SNIFF_BYTES - headerLen)
+                  System.arraycopy(buffer, 0, header, headerLen, copyLen)
+                  headerLen += copyLen
+                }
+                output.write(buffer, 0, read)
+                copiedBytes += read
               }
-              val read = input.read(buffer)
-              if (read <= 0) break
-              if (headerLen < HEADER_SNIFF_BYTES) {
-                val copyLen = minOf(read, HEADER_SNIFF_BYTES - headerLen)
-                System.arraycopy(buffer, 0, header, headerLen, copyLen)
-                headerLen += copyLen
-              }
-              output.write(buffer, 0, read)
             }
           }
+        } finally {
+          onStreamClosed(stream)
         }
 
         if (isCancelled()) {
@@ -474,7 +529,7 @@ object IncomingShareIntake {
       return IntakeResult.Success(array.toString(), createdDirs)
     } catch (error: Throwable) {
       rollbackDirs(createdDirs)
-      return IntakeResult.Failed(error.javaClass.simpleName)
+      return if (isCancelled()) IntakeResult.Cancelled else IntakeResult.Failed(error.javaClass.simpleName)
     }
   }
 }

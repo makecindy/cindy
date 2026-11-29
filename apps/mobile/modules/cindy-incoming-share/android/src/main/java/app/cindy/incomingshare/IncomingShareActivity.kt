@@ -16,7 +16,6 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.core.content.IntentCompat
 import java.io.File
-import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -30,12 +29,12 @@ class IncomingShareActivity : Activity() {
   companion object {
     private const val TAG = "CindyShare"
     private const val PROGRESS_DELAY_MS = 250L
-    private val executor = Executors.newSingleThreadExecutor()
   }
 
   private val mainHandler = Handler(Looper.getMainLooper())
-  private val cancelled = AtomicBoolean(false)
+  private val cancellation = IncomingShareCancellation()
   private val completed = AtomicBoolean(false)
+  private var worker: Thread? = null
   private var activeDialog: AlertDialog? = null
   private var showProgressRunnable: Runnable? = null
 
@@ -50,19 +49,24 @@ class IncomingShareActivity : Activity() {
     val extracted = extractIntentInputs(incoming)
     scheduleProgressDialog()
 
-    executor.execute {
+    worker = Thread({
       processShare(extracted)
-    }
+    }, "CindyShareIntake").apply { start() }
   }
 
   override fun onDestroy() {
     showProgressRunnable?.let { mainHandler.removeCallbacks(it) }
     showProgressRunnable = null
     if (!completed.get()) {
-      cancelled.set(true)
+      cancelShare()
     }
     dismissDialog()
     super.onDestroy()
+  }
+
+  private fun cancelShare() {
+    cancellation.cancel()
+    worker?.interrupt()
   }
 
   private data class ExtractedInputs(
@@ -182,13 +186,15 @@ class IncomingShareActivity : Activity() {
       streams = sources,
       extraText = inputs.extraText,
       extraSubject = inputs.extraSubject,
-      isCancelled = { cancelled.get() },
+      isCancelled = { cancellation.isCancelled() },
       extensionForMime = { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) },
+      onStreamOpened = { cancellation.track(it) },
+      onStreamClosed = { cancellation.clear(it) },
     )
 
     when (result) {
       is IntakeResult.Success -> {
-        if (cancelled.get()) {
+        if (cancellation.isCancelled()) {
           IncomingShareIntake.rollbackDirs(result.createdDirs)
           runOnUiSafe { finish() }
           return
@@ -253,7 +259,7 @@ class IncomingShareActivity : Activity() {
 
   private fun scheduleProgressDialog() {
     val runnable = Runnable {
-      if (isFinishing || isDestroyed || completed.get() || cancelled.get()) return@Runnable
+      if (isFinishing || isDestroyed || completed.get() || cancellation.isCancelled()) return@Runnable
       val density = resources.displayMetrics.density
       val pad = (24 * density).toInt()
       val layout = LinearLayout(this).apply {
@@ -273,11 +279,11 @@ class IncomingShareActivity : Activity() {
         .setView(layout)
         .setCancelable(true)
         .setNegativeButton(IncomingShareStrings.get(this, "cancel")) { _, _ ->
-          cancelled.set(true)
+          cancelShare()
           finish()
         }
         .setOnCancelListener {
-          cancelled.set(true)
+          cancelShare()
           finish()
         }
         .create()

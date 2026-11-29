@@ -386,6 +386,80 @@ class IncomingShareAndroidTest {
   }
 
   @Test
+  fun intakeStopsBeforeCopyBudgetOrFreeSpaceReserveIsExhausted() {
+    val container = File(tempRoot, "intake-byte-budget")
+    val source = IncomingShareStreamSource(
+      uriString = "content://outside/unbounded",
+      displayName = "unbounded.bin",
+      mimeType = "application/octet-stream",
+      isAllowedScheme = true,
+      isPrivateFile = false,
+      openStream = { ByteArrayInputStream(ByteArray(5)) },
+    )
+    // Across two streams, the second must not write beyond the whole-share budget.
+    val budgetResult = IncomingShareIntake.process(
+      container, listOf(source, source), null, null,
+      maxCopyBytes = 8,
+    )
+    assertTrue(budgetResult is IntakeResult.Failed)
+    assertEquals(0, container.listFiles()?.size ?: 0)
+
+    val spaceResult = IncomingShareIntake.process(
+      container, listOf(source), null, null,
+      availableBytes = { IncomingShareIntake.MIN_FREE_BYTES + 4 },
+    )
+    assertTrue(spaceResult is IntakeResult.Failed)
+    assertEquals(0, container.listFiles()?.size ?: 0)
+  }
+
+  @Test
+  fun cancellationClosesBlockedProviderReadAndRollsBack() {
+    val container = File(tempRoot, "intake-blocked-provider")
+    val cancellation = IncomingShareCancellation()
+    val reading = CountDownLatch(1)
+    val released = CountDownLatch(1)
+    val result = AtomicReference<IntakeResult?>()
+    val source = IncomingShareStreamSource(
+      uriString = "content://cloud/blocked",
+      displayName = "blocked.bin",
+      mimeType = "application/octet-stream",
+      isAllowedScheme = true,
+      isPrivateFile = false,
+      openStream = {
+        object : InputStream() {
+          override fun read(): Int = throw IOException("use buffered read")
+          override fun read(b: ByteArray, off: Int, len: Int): Int {
+            reading.countDown()
+            released.await()
+            throw IOException("provider closed")
+          }
+          override fun close() { released.countDown() }
+        }
+      },
+    )
+    val worker = Thread {
+      result.set(IncomingShareIntake.process(
+        container, listOf(source), null, null,
+        isCancelled = { cancellation.isCancelled() },
+        onStreamOpened = { cancellation.track(it) },
+        onStreamClosed = { cancellation.clear(it) },
+      ))
+    }
+    worker.start()
+    try {
+      assertTrue("provider read did not start", reading.await(2, TimeUnit.SECONDS))
+      cancellation.cancel()
+      worker.join(2000)
+      assertFalse("cancelled share still blocks its worker", worker.isAlive)
+      assertEquals(IntakeResult.Cancelled, result.get())
+      assertEquals(0, container.listFiles()?.size ?: 0)
+    } finally {
+      released.countDown()
+      worker.join(2000)
+    }
+  }
+
+  @Test
   fun intakeEnforcesTwentyItemLimitAndHandlesUrlAndSubjectWithoutFetching() {
     val container = File(tempRoot, "intake-limits")
     val tooManyStreams = (1..21).map { idx ->
