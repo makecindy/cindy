@@ -136,7 +136,7 @@ export function createHostServer(input) {
       response.setHeader('referrer-policy', 'no-referrer');
       response.setHeader('x-content-type-options', 'nosniff');
       response.setHeader('x-frame-options', 'DENY');
-      if (!isLoopbackRequest(request)) { send(response, 403, { error: 'origin_not_allowed' }); return; }
+      if (!isLoopbackRequest(request, { allowedOrigins: deps.allowedWebOrigins })) { send(response, 403, { error: 'origin_not_allowed' }); return; }
       // An updating Desktop reconnects to the *same* backend. Do not execute a
       // stale client's writes after another Host reuses its address. Existing
       // clients without the optional header retain the original recovery path.
@@ -280,7 +280,7 @@ export function createHostServer(input) {
         if (ownerPaused || logoutFlight) { send(response, 409, { error: 'owner_runtime_unavailable' }); return; }
         const session = deps.webAuth.exchange(body.code);
         if (!session) { send(response, 401, { error: 'pairing_expired' }); return; }
-        send(response, 200, { connected: true }, { 'set-cookie': `cindy_host_web=${session}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200` });
+        send(response, 200, { connected: true }, { 'set-cookie': `cindy_host_web=${session}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200${deps.secureWebCookies ? '; Secure' : ''}` });
         return;
       }
       if ((request.method === 'GET' || request.method === 'HEAD') && (url.pathname === '/connect' || url.pathname === '/connect.js'
@@ -320,7 +320,7 @@ export function createHostServer(input) {
         const body = await readJson(request);
         if (url.pathname === '/api/auth/logout') {
           const result = await logout();
-          send(response, 200, result, { 'set-cookie': 'cindy_host_web=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' });
+          send(response, 200, result, { 'set-cookie': `cindy_host_web=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${deps.secureWebCookies ? '; Secure' : ''}` });
           return;
         }
         const caller = deps.webAuth.caller?.(request.headers.cookie)

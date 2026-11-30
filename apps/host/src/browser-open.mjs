@@ -25,7 +25,17 @@ export function openSystemBrowser(target, { platform = process.platform, spawnPr
 
 /** Pair only with this profile's live instance. The one-use browser code stays
  * out of stdout, disk, query parameters and the referrer header. */
-export async function openHostBrowser(profile, open = openSystemBrowser) {
+export function validateRemoteWebUrl(value) {
+  let url;
+  try { url = new URL(value); } catch { throw new Error('Remote URL must be an HTTPS origin'); }
+  const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
+  if ((url.protocol !== 'https:' && !(loopback && url.protocol === 'http:')) || url.username || url.password
+    || url.pathname !== '/' || url.search || url.hash) throw new Error('Remote URL must be an HTTPS origin');
+  return url.origin;
+}
+
+export async function openHostBrowser(profile, { url: remoteUrl, print = false, open = openSystemBrowser } = {}) {
+  const baseUrl = remoteUrl ? validateRemoteWebUrl(remoteUrl) : null;
   const state = await readHostProcessStatus(profile);
   if (state.running !== true) throw new Error('Start Cindy Host first using the same data directory');
   const endpoint = readHostEndpoint(profile);
@@ -38,5 +48,7 @@ export async function openHostBrowser(profile, open = openSystemBrowser) {
   if (!response.ok) throw new Error('Host did not authorize the browser connection');
   const { code } = await response.json();
   if (typeof code !== 'string' || !code) throw new Error('Host returned an invalid pairing response');
-  await open(`${endpoint.baseUrl}/connect#pair=${encodeURIComponent(code)}`);
+  const connectUrl = `${baseUrl ?? endpoint.baseUrl}/connect#pair=${encodeURIComponent(code)}`;
+  if (print) return connectUrl;
+  await open(connectUrl);
 }

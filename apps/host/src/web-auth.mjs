@@ -50,13 +50,28 @@ export function createWebAuth({ now = Date.now } = {}) {
 }
 
 /** An untrusted Host header must never turn loopback into a DNS-rebinding API. */
-export function isLoopbackRequest(request) {
+export function isLoopbackRequest(request, { allowedOrigins = [] } = {}) {
   try {
     const host = new URL(`http://${request.headers.host}`);
-    if (!['127.0.0.1', 'localhost', '[::1]'].includes(host.hostname)) return false;
-    if (request.headers.origin && request.headers.origin !== host.origin) return false;
+    const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(host.hostname);
+    const trustedProxy = allowedOrigins.includes(`https://${host.host}`);
+    if (!loopback && !trustedProxy) return false;
+    if (request.headers.origin && request.headers.origin !== host.origin && request.headers.origin !== `https://${host.host}`) return false;
     return true;
   } catch { return false; }
+}
+
+/** Comma-separated exact HTTPS origins for a TLS reverse proxy in front of the loopback Host. */
+export function readAllowedWebOrigins(value = process.env.CINDY_HOST_ALLOW_ORIGINS ?? '') {
+  const origins = value.split(',').map(value => value.trim()).filter(Boolean);
+  for (const value of origins) {
+    let origin;
+    try { origin = new URL(value); } catch { throw new Error('CINDY_HOST_ALLOW_ORIGINS must contain exact HTTPS origins'); }
+    if (origin.protocol !== 'https:' || origin.origin !== value || origin.username || origin.password || origin.hostname.includes('*')) {
+      throw new Error('CINDY_HOST_ALLOW_ORIGINS must contain exact HTTPS origins');
+    }
+  }
+  return [...new Set(origins)];
 }
 
 export const CONNECT_PAGE = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Cindy Host</title><meta name="color-scheme" content="light dark"></head><body><main><h1>Cindy Host</h1><p id="status">Open this page using pnpm host:open on the Host computer.</p><script src="/connect.js"></script></main></body></html>`;
