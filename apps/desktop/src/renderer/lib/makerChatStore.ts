@@ -3879,6 +3879,7 @@ function _purgeSession(sessionId: string): void {
   clearWakeBridgeReconcileTimer(sessionId);
   cancelIdlePlanDiscovery(sessionId);
   sessions.delete(sessionId);
+  syncAskUserDraftAttachmentUrls();
   _locallyEngagedSessions.delete(sessionId);
   localSentUserMessageIds.delete(sessionId);
   pendingLocalRetryIntents.delete(sessionId);
@@ -5236,6 +5237,14 @@ function setState(
     clearIssueConfirmDraft(sessionId, previousIssueRequestId);
   }
   sessions.set(sessionId, next);
+  if (
+    prev.askUserDraft !== next.askUserDraft ||
+    prev.askUserDrafts !== next.askUserDrafts ||
+    prev.protectedAskUser !== next.protectedAskUser ||
+    prev.parkedProtectedAsks !== next.parkedProtectedAsks
+  ) {
+    syncAskUserDraftAttachmentUrls();
+  }
   // running-status 快照缓存失效(getRunningSnapshot 纯 getter 契约:只有
   // mutation 才允许让下一次读重算)。必须在 notify 之前置位。
   markStatusSnapshotDirty();

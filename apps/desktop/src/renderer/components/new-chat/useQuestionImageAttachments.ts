@@ -34,6 +34,8 @@ import { toast } from '@/lib/toast';
 
 const log = createLogger('QuestionImageAttachments');
 
+export const MAX_QUESTION_IMAGE_ATTACHMENTS = 20;
+
 const MIME_TO_EXT: Record<string, string> = {
   'image/png': '.png',
   'image/jpeg': '.jpg',
@@ -137,24 +139,43 @@ export function useQuestionImageAttachments({
     setRejections([]);
   }, []);
 
-  const appendAttachments = useCallback((items: AttachedFile[]) => {
-    if (!mountedRef.current || items.length === 0) return;
-    setAttachments((prev) => {
-      const knownIds = new Set(prev.map((file) => file.id));
-      const added = items.filter((file) => !knownIds.has(file.id));
-      if (added.length === 0) return prev;
-      const next = [...prev, ...added];
-      attachmentsRef.current = next;
-      return next;
-    });
-    onAttachmentsAddedRef.current?.(items);
-  }, []);
+  const appendAttachments = useCallback((items: AttachedFile[]): AttachedFile[] => {
+    if (!mountedRef.current || items.length === 0) return [];
+    const current = attachmentsRef.current;
+    const knownIds = new Set(current.map((file) => file.id));
+    const fresh = items.filter((file) => !knownIds.has(file.id));
+    if (fresh.length === 0) return [];
+    const remaining = Math.max(0, MAX_QUESTION_IMAGE_ATTACHMENTS - current.length);
+    const accepted = fresh.slice(0, remaining);
+    const overflow = fresh.slice(remaining);
+    if (overflow.length > 0) {
+      for (const dropped of overflow) {
+        if (!dropped.cacheUrlShared) cleanupRemovedCachedImage(dropped);
+      }
+      pushRejections([
+        t('chat.askUserQuestion.tooManyImages', { max: MAX_QUESTION_IMAGE_ATTACHMENTS }),
+      ]);
+    }
+    if (accepted.length === 0) return [];
+    const next = [...current, ...accepted];
+    attachmentsRef.current = next;
+    setAttachments(next);
+    onAttachmentsAddedRef.current?.(accepted);
+    return accepted;
+  }, [pushRejections, t]);
 
   const addClipboardImage = useCallback(
     async (blob: Blob, suggestedName?: string): Promise<boolean> => {
       if (!enabled) return false;
       const dataOwner = getDataOwnerGeneration();
       setRejections([]);
+
+      if (attachmentsRef.current.length >= MAX_QUESTION_IMAGE_ATTACHMENTS) {
+        pushRejections([
+          t('chat.askUserQuestion.tooManyImages', { max: MAX_QUESTION_IMAGE_ATTACHMENTS }),
+        ]);
+        return false;
+      }
 
       const mimeType = blob.type || 'image/png';
       const ext = MIME_TO_EXT[mimeType.toLowerCase()];
@@ -196,7 +217,7 @@ export function useQuestionImageAttachments({
         if (!mountedRef.current || !isDataOwnerGenerationCurrent(dataOwner)) return false;
 
         if (cached?.url) {
-          appendAttachments([{
+          return appendAttachments([{
             id: crypto.randomUUID(),
             name,
             path: `clipboard://paste-${timestamp}`,
@@ -206,8 +227,7 @@ export function useQuestionImageAttachments({
             mimeType,
             url: cached.url,
             originalName: name,
-          }]);
-          return true;
+          }]).length > 0;
         }
 
         const base64 = await blobToBase64(blob);
@@ -215,7 +235,7 @@ export function useQuestionImageAttachments({
         if (sessionId && canCacheBuffer) {
           toast.warning(t('logic.toasts.attachmentLocalCacheFailed'));
         }
-        appendAttachments([{
+        return appendAttachments([{
           id: crypto.randomUUID(),
           name,
           path: `clipboard://paste-${timestamp}`,
@@ -225,8 +245,7 @@ export function useQuestionImageAttachments({
           mimeType,
           base64,
           originalName: name,
-        }]);
-        return true;
+        }]).length > 0;
       } catch (err) {
         pushRejections([
           t('logic.toasts.attachmentPasteFailed', {
@@ -249,9 +268,14 @@ export function useQuestionImageAttachments({
 
       const added: AttachedFile[] = [];
       const errors: string[] = [];
+      let hitLimit = false;
 
       for (const file of files) {
         if (!mountedRef.current || !isDataOwnerGenerationCurrent(dataOwner)) break;
+        if (attachmentsRef.current.length + added.length >= MAX_QUESTION_IMAGE_ATTACHMENTS) {
+          hitLimit = true;
+          break;
+        }
         if (file.size === 0) {
           errors.push(
             t('logic.toasts.attachmentReadError', {
@@ -435,10 +459,14 @@ export function useQuestionImageAttachments({
         }
       }
 
+      if (hitLimit) {
+        errors.push(
+          t('chat.askUserQuestion.tooManyImages', { max: MAX_QUESTION_IMAGE_ATTACHMENTS }),
+        );
+      }
       if (errors.length > 0) pushRejections([...new Set(errors)]);
       if (added.length > 0) {
-        appendAttachments(added);
-        return true;
+        return appendAttachments(added).length > 0;
       }
       return false;
     },

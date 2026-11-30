@@ -1761,6 +1761,11 @@ import {
   assertResolveInteractionOrigin,
   isPluginSetupInteractionDecision,
 } from './interactionResolveOrigin.js';
+import {
+  persistAskUserQuestionAttachments,
+  sanitizeAskUserDecisionForBroadcast,
+  validateAskUserQuestionAttachments,
+} from './askUserQuestionAttachments.js';
 import { createRemoteWorkingDirGuard } from '../device-link/remote-workdir-guard.js';
 import { assertReviewSessionExternalInputAllowed } from '../reviewer/reviewSessionInputPolicy.js';
 import { createWorkerTurnStartSequencer } from './workerTurnStartSequencer.js';
@@ -4093,88 +4098,6 @@ function isPendingDesktopOnlyConfirmation(requestId: string): boolean {
       .pendingSnapshots()
       .some(({ request }) => request.requestId === requestId)
   );
-}
-
-function sanitizeAskUserDecisionForBroadcast(decision: unknown): unknown {
-  if (!decision || typeof decision !== 'object' || Array.isArray(decision)) return decision;
-  const record = decision as Record<string, unknown>;
-  if (record.kind !== 'ask_user_question' || !Array.isArray(record.attachments)) return decision;
-  const { attachments, ...rest } = record;
-  const images = attachments.flatMap((entry) => {
-    if (!entry || typeof entry !== 'object') return [];
-    const item = entry as Record<string, unknown>;
-    const url = typeof item.url === 'string' && item.url ? item.url : '';
-    const mimeType = typeof item.mimeType === 'string' && item.mimeType ? item.mimeType : '';
-    if (!url || !mimeType) return [];
-    const originalName = typeof item.originalName === 'string' && item.originalName
-      ? item.originalName
-      : typeof item.name === 'string' && item.name
-        ? item.name
-        : undefined;
-    const annotationSourceUrl = typeof item.annotationSourceUrl === 'string' && item.annotationSourceUrl
-      ? item.annotationSourceUrl
-      : undefined;
-    const annotationStrokes = annotationSourceUrl && Array.isArray(item.annotationStrokes) && item.annotationStrokes.length > 0
-      ? item.annotationStrokes
-      : undefined;
-    return [{
-      url,
-      mimeType,
-      ...(originalName ? { originalName } : {}),
-      ...(annotationSourceUrl && annotationStrokes ? { annotationSourceUrl, annotationStrokes } : {}),
-    }];
-  });
-  return images.length ? { ...rest, images } : rest;
-}
-
-function validateAskUserQuestionAttachments(raw: unknown): AskUserQuestionImageAttachment[] {
-  if (!Array.isArray(raw)) throwIpcError('INVALID_PARAMS', 'invalid question attachments');
-  if (raw.length > 20) throwIpcError('INVALID_PARAMS', 'too many question attachments');
-  return raw.map((entry) => {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-      throwIpcError('INVALID_PARAMS', 'invalid question attachment');
-    }
-    const item = entry as Record<string, unknown>;
-    if (
-      item.category !== 'image' ||
-      typeof item.id !== 'string' || !item.id ||
-      typeof item.name !== 'string' || !item.name ||
-      typeof item.path !== 'string' || !item.path ||
-      typeof item.ext !== 'string' ||
-      typeof item.mimeType !== 'string' || !item.mimeType.startsWith('image/') ||
-      typeof item.size !== 'number' || !Number.isFinite(item.size) || item.size < 0
-    ) {
-      throwIpcError('INVALID_PARAMS', 'question attachments must be valid images');
-    }
-    const url = typeof item.url === 'string' && item.url ? item.url : undefined;
-    if (url && !url.startsWith('cindy-media://') && !url.startsWith('xdt-image://')) {
-      throwIpcError('INVALID_PARAMS', 'unsupported question image url');
-    }
-    const base64 = typeof item.base64 === 'string' && item.base64 ? item.base64 : undefined;
-    if (!url && !base64 && item.path.startsWith('clipboard://')) {
-      throwIpcError('INVALID_PARAMS', 'question image missing backing data');
-    }
-    return {
-      id: item.id,
-      name: item.name,
-      path: item.path,
-      ext: item.ext,
-      size: item.size,
-      category: 'image',
-      mimeType: item.mimeType,
-      ...(item.pathOrigin === 'desktop-host' ? { pathOrigin: 'desktop-host' as const } : {}),
-      ...(url ? { url } : {}),
-      ...(typeof item.originalName === 'string' && item.originalName ? { originalName: item.originalName } : {}),
-      ...(base64 ? { base64 } : {}),
-      ...(item.annotated === true ? { annotated: true } : {}),
-      ...(typeof item.annotationSourceUrl === 'string' && item.annotationSourceUrl
-        && (item.annotationSourceUrl.startsWith('cindy-media://') || item.annotationSourceUrl.startsWith('xdt-image://'))
-        ? { annotationSourceUrl: item.annotationSourceUrl }
-        : {}),
-      ...(Array.isArray(item.annotationStrokes) ? { annotationStrokes: item.annotationStrokes as AskUserQuestionImageAttachment['annotationStrokes'] } : {}),
-      ...(Array.isArray(item.annotationRegions) ? { annotationRegions: item.annotationRegions as AskUserQuestionImageAttachment['annotationRegions'] } : {}),
-    };
-  });
 }
 
 function dismissRendererInteraction(
@@ -24225,29 +24148,38 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         decision &&
         typeof decision === 'object' &&
         !Array.isArray(decision) &&
-        (decision as Record<string, unknown>).kind === 'ask_user_question' &&
-        (decision as Record<string, unknown>).attachments !== undefined
+        (decision as Record<string, unknown>).kind === 'ask_user_question'
       ) {
-        const validatedAttachments = validateAskUserQuestionAttachments(
-          (decision as Record<string, unknown>).attachments,
-        );
-        if (validatedAttachments.length > 0) {
-          if (
-            isDeviceLinkInvoke() ||
-            pendingQuestion?.request.kind !== 'ask_user_question' ||
-            pendingQuestion.request.delivery !== 'async'
-          ) {
-            throwIpcError('INVALID_PARAMS', 'question image attachments are only supported for local async questions');
+        const decisionRecord = decision as Record<string, unknown>;
+        if (decisionRecord.images !== undefined) {
+          throwIpcError('INVALID_PARAMS', 'question decision images field is not allowed');
+        }
+        if (decisionRecord.attachments !== undefined) {
+          const validatedAttachments = validateAskUserQuestionAttachments(decisionRecord.attachments);
+          if (validatedAttachments.length > 0) {
+            if (
+              isDeviceLinkInvoke() ||
+              pendingQuestion?.request.kind !== 'ask_user_question' ||
+              pendingQuestion.request.delivery !== 'async'
+            ) {
+              throwIpcError('INVALID_PARAMS', 'question image attachments are only supported for local async questions');
+            }
+            assertTrustedAppRendererEvent(event);
+            const questionSession = maker.getSession(pendingQuestion.sessionId);
+            if (questionSession?.remoteHostId) {
+              throwIpcError('INVALID_PARAMS', 'question image attachments are only supported for local tasks');
+            }
+            const persistedAttachments = await persistAskUserQuestionAttachments(validatedAttachments, {
+              ingestChatImageBuffer: cindyChatAttachments.ingestChatImageBuffer,
+              ingestChatImageFromPath: cindyChatAttachments.ingestChatImageFromPath,
+              onPersistFailure: (info) =>
+                log.warn('Failed to persist ask_user_question image attachment before acceptance', info),
+            });
+            normalizedDecision = { ...decisionRecord, attachments: persistedAttachments };
+          } else {
+            const { attachments: _empty, ...rest } = decisionRecord;
+            normalizedDecision = rest;
           }
-          assertTrustedAppRendererEvent(event);
-          const questionSession = maker.getSession(pendingQuestion.sessionId);
-          if (questionSession?.remoteHostId) {
-            throwIpcError('INVALID_PARAMS', 'question image attachments are only supported for local tasks');
-          }
-          normalizedDecision = { ...(decision as Record<string, unknown>), attachments: validatedAttachments };
-        } else {
-          const { attachments: _empty, ...rest } = decision as Record<string, unknown>;
-          normalizedDecision = rest;
         }
       }
       if (pendingQuestion?.request.kind === 'ask_user_question' && pendingQuestion.request.delivery === 'async') {

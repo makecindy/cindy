@@ -207,6 +207,25 @@ describe('AskUserQuestionPrompt local async image attachments', () => {
     });
     expect(asyncView.view.queryByTestId('ask-user-image-strip')).toBeNull();
   });
+
+  it('caps cumulative image attachments at 20 and shows an inline limit notice', async () => {
+    const { view } = renderPrompt({
+      requestId: 'req-limit',
+      delivery: 'async',
+      questions: [{ question: 'Attach screenshots?' }],
+    });
+    const batch = Array.from({ length: 21 }, (_, idx) =>
+      makeImageFile(`shot-${idx + 1}.png`, `C:\\shots\\shot-${idx + 1}.png`),
+    );
+    fireEvent.change(view.getByTestId('ask-user-image-input'), {
+      target: { files: batch },
+    });
+    await waitFor(() => {
+      expect(view.getByTestId('ask-user-image-rejections').textContent).toContain('20');
+    });
+    expect(electronApiMocks.cacheImageFromPath).toHaveBeenCalledTimes(20);
+    expect(view.getAllByRole('button', { name: /^Remove shot-/ })).toHaveLength(20);
+  });
 });
 
 describe('AskUserQuestionBubble answer image rendering', () => {

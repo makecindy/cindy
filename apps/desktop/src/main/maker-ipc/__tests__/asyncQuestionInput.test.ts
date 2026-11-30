@@ -1,3 +1,7 @@
+import {
+  persistAskUserQuestionAttachments,
+  sanitizeAskUserDecisionForBroadcast,
+} from '../askUserQuestionAttachments';
 import { hasTelegramQuestionRoute, stampTelegramQuestionAnswer, telegramQuestionOrigin, telegramQuestionAnswerOrigin } from '../telegramQuestionReply';
 import type { SendOrigin } from '@cindy/maker-core';
 import { readFileSync } from 'node:fs';
@@ -135,4 +139,63 @@ it('forwards question image attachments as files with attachment-aware clientId 
   expect(h.build.mock.calls[1][0]).toMatchObject({ files: [imgB] });
   expect(isAnsweredAsyncQuestionClientId(h.coordinator.enqueue.mock.calls[0][1].clientId)).toBe(true);
   expect(h.coordinator.enqueue.mock.calls[0][1].clientId).not.toBe(h.coordinator.enqueue.mock.calls[1][1].clientId);
+});
+
+// Issue #13109 review: verify broadcast sanitizer strips caller-supplied images and fallback
+// persistence promotes base64 attachments to permanent cindy-media:// URLs or aborts cleanly.
+// Entry: real production askUserQuestionAttachments helpers; tier: unit.
+it('strips caller images in broadcast sanitizer and promotes base64 fallback to durable URL before acceptance', async () => {
+  const permanentUrl = `cindy-media://blobs/${'d'.repeat(64)}.png`;
+  const ingestChatImageBuffer = vi.fn(async () => ({ url: permanentUrl }));
+  const ingestChatImageFromPath = vi.fn(async () => ({ url: permanentUrl }));
+
+  // Spoofed decision.images without attachments must be stripped from broadcast.
+  const broadcast = sanitizeAskUserDecisionForBroadcast({
+    kind: 'ask_user_question',
+    answers: { Q: 'A' },
+    images: [{ url: permanentUrl, mimeType: 'image/png' }],
+  });
+  expect(broadcast).toEqual({ kind: 'ask_user_question', answers: { Q: 'A' } });
+
+  // Base64 fallback attachment is persisted into cindy-media:// and stripped of inline base64.
+  const promoted = await persistAskUserQuestionAttachments(
+    [
+      {
+        id: 'fallback-1',
+        name: 'clip.png',
+        path: 'clipboard://1',
+        ext: '.png',
+        size: 4,
+        category: 'image',
+        mimeType: 'image/png',
+        base64: Buffer.from('png!').toString('base64'),
+      },
+    ],
+    { ingestChatImageBuffer, ingestChatImageFromPath },
+  );
+  expect(ingestChatImageBuffer).toHaveBeenCalledOnce();
+  expect(promoted).toEqual([
+    expect.objectContaining({ id: 'fallback-1', url: permanentUrl }),
+  ]);
+  expect(promoted[0]).not.toHaveProperty('base64');
+
+  // If persistence fails, throw before the interaction can be accepted so the draft stays intact.
+  ingestChatImageBuffer.mockRejectedValueOnce(new Error('ENOSPC'));
+  await expect(
+    persistAskUserQuestionAttachments(
+      [
+        {
+          id: 'fallback-fail',
+          name: 'clip.png',
+          path: 'clipboard://2',
+          ext: '.png',
+          size: 4,
+          category: 'image',
+          mimeType: 'image/png',
+          base64: Buffer.from('png!').toString('base64'),
+        },
+      ],
+      { ingestChatImageBuffer, ingestChatImageFromPath },
+    ),
+  ).rejects.toThrow('[INTERNAL] failed to persist question image attachment');
 });

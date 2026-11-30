@@ -16274,6 +16274,7 @@
       "addImage": "Add image",
       "dropImagesHint": "Drop to attach images",
       "imageOnlyRejection": "Question cards only support image files (PNG, JPG, GIF, WebP)",
+      "tooManyImages": "You can attach up to {{max}} images",
       "validation": {
         "required": "Complete this required field.",
         "choice": "Choose one of the listed options.",

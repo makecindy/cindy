@@ -4674,6 +4674,17 @@ describe('ask_user persist first-write-wins', () => {
       }),
       { text: '', acceptedAt: expect.any(Number) },
     );
+
+    // Caller-supplied decision.images without validated attachments must never be persisted.
+    const spoofedRequest = { kind: 'ask_user_question', requestId: 'ask-spoofed-images', questions: [{ question: 'Spoof?' }] };
+    const spoofedPersistId = onInteractionMessage(SESSION, spoofedRequest);
+    onInteractionResolved(SESSION, spoofedPersistId, 'ask_user_question', spoofedRequest, {
+      answers: { 'Spoof?': 'Yes' },
+      images: [{ url: blobUrl, mimeType: 'image/png', originalName: 'spoof.png' }],
+    });
+    await flushWrites();
+    const spoofedCall = vi.mocked(updateMessageContent).mock.calls.find(([, id]) => id === spoofedPersistId);
+    expect(spoofedCall?.[2]).not.toHaveProperty('images');
   });
 
   it('ignores a later cancelled write after the winner already answered', async () => {

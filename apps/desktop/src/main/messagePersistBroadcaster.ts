@@ -2469,11 +2469,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     if (kind === 'ask_user_question') {
       const answers = (decision.answers as Record<string, string> | undefined) ?? {};
       const cancelled = decision.dismissed === true;
-      const rawImages = Array.isArray(decision.images)
-        ? decision.images
-        : Array.isArray(decision.attachments)
-          ? decision.attachments
-          : [];
+      const rawImages = Array.isArray(decision.attachments) ? decision.attachments : [];
       const images = cancelled
         ? []
         : rawImages.flatMap((entry) => {

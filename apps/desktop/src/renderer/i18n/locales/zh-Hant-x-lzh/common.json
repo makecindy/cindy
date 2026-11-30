@@ -16196,6 +16196,7 @@
       "addImage": "附圖",
       "dropImagesHint": "釋手以附圖",
       "imageOnlyRejection": "問札唯納圖檔（PNG、JPG、GIF、WebP）",
+      "tooManyImages": "至多附 {{max}} 圖",
       "validation": {
         "required": "此項必填。",
         "choice": "請擇所列之項。",

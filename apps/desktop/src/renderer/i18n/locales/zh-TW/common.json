@@ -16204,6 +16204,7 @@
       "addImage": "新增圖片",
       "dropImagesHint": "放開以新增圖片",
       "imageOnlyRejection": "提問卡僅支援新增圖片（PNG、JPG、GIF、WebP）",
+      "tooManyImages": "最多可新增 {{max}} 張圖片",
       "validation": {
         "required": "請填寫此必填項目。",
         "choice": "請選擇列出的選項。",

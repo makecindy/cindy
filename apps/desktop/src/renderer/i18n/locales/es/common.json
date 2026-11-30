@@ -16373,6 +16373,7 @@
       "addImage": "Añadir imagen",
       "dropImagesHint": "Suelta para adjuntar imágenes",
       "imageOnlyRejection": "Las tarjetas de pregunta solo admiten imágenes (PNG, JPG, GIF, WebP)",
+      "tooManyImages": "Puedes adjuntar hasta {{max}} imágenes",
       "validation": {
         "required": "Completa este campo obligatorio.",
         "choice": "Elige una de las opciones de la lista.",
