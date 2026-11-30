@@ -494,15 +494,21 @@ describe('BotHomeComputerSetting', () => {
     await waitFor(() => expect(maker.switchCompanionHome).toHaveBeenCalledWith('mia', target.deviceId, undefined));
   });
 
-  // M1 / unit: a selectable v4 cloud target needs the notification caveat
-  // before the user commits the move. A desktop target has no caveat.
-  it.each([cloud, laptop])('explains the desktop notification limit only when moving to the cloud ($name)', async target => {
-    maker.getCompanionHomeChoices.mockResolvedValue(local([target]));
+  // #14006 follow-up (unit): a cloud destination alone does not imply that its
+  // notification limit applies. The old confirmation always showed the caveat.
+  it.each([
+    { target: cloud, hasProjectAutomations: true, showNotice: true },
+    { target: cloud, hasProjectAutomations: false, showNotice: false },
+    { target: laptop, hasProjectAutomations: true, showNotice: false },
+  ])('shows the project notification caveat when applicable ($target.name, $hasProjectAutomations)', async ({ target, hasProjectAutomations, showNotice }) => {
+    maker.getCompanionHomeChoices.mockResolvedValue(local([
+      { ...target, ...(hasProjectAutomations ? { projectAutomationNotice: true } : {}) },
+    ]));
     show(snapshot('desk'));
     openMenu();
     fireEvent.click(await screen.findByText(`bots.cloud.switchTo:${JSON.stringify({ device: target.name })}`));
     const dialog = await screen.findByRole('alertdialog');
-    expect(dialog.textContent?.includes('bots.cloud.projectDesktopNotificationUnavailable')).toBe(target === cloud);
+    expect(dialog.textContent?.includes('bots.cloud.projectDesktopNotificationUnavailable')).toBe(showNotice);
     expect(maker.switchCompanionHome).not.toHaveBeenCalled();
   });
 

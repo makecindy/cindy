@@ -23223,6 +23223,14 @@
     "actionFailed": "プラグインの操作を完了できませんでした。もう一度お試しください。"
   },
   "mcpApps": {
+    "sessionDisabled": "このタスクのプラグインは無効です。",
+    "sessionUninstalled": "このタスクのプラグインはアンインストールされています。",
+    "sessionPluginDetails": "プラグインを管理",
+    "sessionSource": "タスクの種別",
+    "sessionSource_all": "すべてのタスク",
+    "sessionSource_ordinary": "通常のタスク",
+    "sessionSource_plugins": "プラグインのタスク",
+    "sessionOffline": "このページを提供するコンピューターはオフラインです。",
     "composerDragFailed": "添付できませんでした。もう一度ドラッグするか、「入力欄に追加」を選んでください。",
     "composerAttachmentFormat": "画像、PDF、プレーンテキストに対応しています。1 件あたり最大 64 MiB です。",
     "composerAttachmentBusy": "しばらく待ってから添付してください。",

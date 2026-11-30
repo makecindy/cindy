@@ -23324,6 +23324,14 @@
     "actionFailed": "Die Plugin-Aktion konnte nicht abgeschlossen werden. Versuche es erneut."
   },
   "mcpApps": {
+    "sessionDisabled": "Das Plug-in dieser Aufgabe ist deaktiviert.",
+    "sessionUninstalled": "Das Plug-in dieser Aufgabe wurde deinstalliert.",
+    "sessionPluginDetails": "Plug-in verwalten",
+    "sessionSource": "Aufgabenquelle",
+    "sessionSource_all": "Alle Aufgaben",
+    "sessionSource_ordinary": "Normale Aufgaben",
+    "sessionSource_plugins": "Plug-in-Aufgaben",
+    "sessionOffline": "Der Computer, der diese Seite bereitstellt, ist offline.",
     "composerDragFailed": "Der Anhang konnte nicht hinzugefügt werden. Ziehe ihn erneut oder wähle „Zum Eingabefeld hinzufügen“.",
     "composerAttachmentFormat": "Bilder, PDF- und reine Textdateien dürfen bis zu 64 MiB groß sein.",
     "composerAttachmentBusy": "Bitte warte kurz, bevor du einen weiteren Anhang hinzufügst.",

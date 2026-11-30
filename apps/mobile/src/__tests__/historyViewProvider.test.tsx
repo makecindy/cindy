@@ -570,7 +570,7 @@ const wireLayout = new Function(
   'params', 'sessionId', 'remoteSessionStore', 'readRouteParam',
   'resolveSessionLinkDeviceId', 'useRemoteSessionLinkTarget', 'useRemoteSessionDetail',
   productionBindings('src/session/SessionTaskLayout.tsx', 'SessionTaskLayout', [
-    'linkedDeviceId', 'listedSession', 'deviceId', 'session',
+    'linkedDeviceId', 'listedSession', 'explicitlyLinked', 'pageLink', 'deviceId', 'session',
   ]) + '\nreturn { deviceId, session };',
 );
 const subscribePage = new Function(

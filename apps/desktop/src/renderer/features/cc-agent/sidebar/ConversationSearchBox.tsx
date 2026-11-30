@@ -1,3 +1,6 @@
+import { conversationSearchPluginSource } from '@cindy/maker-shared/conversation-search';
+import type { PluginSessionFilter } from '@cindy/maker-shared/mcp-apps';
+import { PluginSessionIcon } from './PluginSessionIcon';
 import { TaskTagDots } from '@/features/task-tags/TaskTags';
 import { parseConversationSearchQuery, setConversationSearchAll } from '@cindy/maker-shared/conversation-search';
 import { getSearchDraft, getSearchMatchAll, setSearchDraft, setSearchMatchAll, subscribeSearchDraft } from './conversationSearchDraft';
@@ -196,6 +199,7 @@ export interface UseConversationSearchParams {
   allKnownProjects: ProjectNodeData[];
   /** Kept for callers; explicit local/SSH project scope uses the project node sessions. */
   allowedSessionIds?: readonly string[];
+  pluginSources?: PluginSessionFilter;
   projectFilterRequest?: ConversationSearchScopeRequest | null;
   machineSelection?: MachineSelection;
   searchDevices?: readonly ConversationSearchDevice[];
@@ -216,6 +220,7 @@ export function useConversationSearch({
   navigate,
   allKnownProjects,
   allowedSessionIds: _allowedSessionIds,
+  pluginSources,
   projectFilterRequest,
   machineSelection = MACHINE_ALL,
   searchDevices = EMPTY_SEARCH_DEVICES,
@@ -224,6 +229,7 @@ export function useConversationSearch({
 }: UseConversationSearchParams) {
   const { t } = useTranslation();
   const localPlatform = window.electronAPI.platform;
+  const pluginSource = useMemo(() => conversationSearchPluginSource(pluginSources), [pluginSources]);
   // 「尚未起名」会话的显示文案。main 拿它算标题匹配与命中下标、结果行拿它渲染
   // (两侧都过 conversationSearchTitle),所以它必须进请求 **和** effect 依赖:
   // 切语言后要重发一次搜索,否则下标还按旧语言的串算、高亮会错位。
@@ -448,6 +454,7 @@ export function useConversationSearch({
       sortBy,
       unnamedLabel,
       filters: {
+        ...(pluginSource && { pluginSource }),
         status: statusFilter,
         agentKind: agentFilter,
         lastActivity: lastActivityFilter,
@@ -542,6 +549,7 @@ export function useConversationSearch({
     agentFilter,
     lastActivityFilter,
     enabled,
+    pluginSource,
     searchScopeKey,
     sortBy,
     statusFilter,
@@ -934,6 +942,7 @@ export interface ConversationSearchBoxProps {
   navigate: NavigateFunction;
   allKnownProjects: ProjectNodeData[];
   allowedSessionIds: readonly string[];
+  pluginSources?: PluginSessionFilter;
   hiddenProjectKeys: ReadonlySet<string>;
   projectFilterRequest?: ConversationSearchScopeRequest | null;
   machineSelection?: MachineSelection;
@@ -957,6 +966,7 @@ export function ConversationSearchBox({
   navigate,
   allKnownProjects,
   allowedSessionIds,
+  pluginSources,
   hiddenProjectKeys,
   projectFilterRequest,
   machineSelection = MACHINE_ALL,
@@ -989,6 +999,7 @@ export function ConversationSearchBox({
     enabled: open,
     navigate,
     allowedSessionIds,
+    pluginSources,
     allKnownProjects,
     projectFilterRequest,
     machineSelection,
@@ -1645,7 +1656,8 @@ function SearchResultRow({
   const unnamedLabel = t('ccAgent.common.unnamedSession');
   // 与 main 的匹配串同源:未起名会话在结果行里也不能露出英文哨兵,且 titleMatchIndices
   // 就是按这个串算出来的,换成原始 title 会让高亮下标错位。重命名后关闭旧高亮下标。
-  const displayTitle = conversationSearchTitle(resolvedSession.title, unnamedLabel);
+  const page = item.session.source === 'plugin-page';
+  const displayTitle = page ? resolvedSession.title : conversationSearchTitle(resolvedSession.title, unnamedLabel);
   const titleMatchIndices =
     resolvedSession.title === item.session.title ? item.titleMatchIndices : [];
   const renamePrefillTitle = getSessionDisplayTitle(resolvedSession, unnamedLabel, t);
@@ -1664,7 +1676,7 @@ function SearchResultRow({
   const sourceText = primaryHit ? searchSourceLabel(primaryHit, t) : t('ccAgent.search.source.titleOnly');
   const deviceLabel = item.session.deviceLinkDeviceName?.trim() || null;
   const meta = [
-    item.session.companion?.name,
+    item.session.pluginSession?.name ?? item.session.companion?.name,
     sourceText,
     activityText,
     deviceLabel,
@@ -1824,7 +1836,8 @@ function SearchResultRow({
   const rowHeaderContent = (
     <>
       <div className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-[var(--surface-chip)] text-[var(--cmd-palette-item-icon)]">
-        <MessageSquare size={13} />
+        {page ? <PluginSessionIcon source={resolvedSession.pluginSession ?? item.session.pluginSession}
+          deviceId={resolvedSession.deviceLinkDeviceId} size={13} /> : <MessageSquare size={13} />}
       </div>
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-2">

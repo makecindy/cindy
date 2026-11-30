@@ -23324,6 +23324,14 @@
     "actionFailed": "This plugin action could not be completed. Try again."
   },
   "mcpApps": {
+    "sessionDisabled": "This task’s plugin is disabled.",
+    "sessionUninstalled": "This task’s plugin is uninstalled.",
+    "sessionPluginDetails": "Manage plugin",
+    "sessionSource": "Task source",
+    "sessionSource_all": "All tasks",
+    "sessionSource_ordinary": "Regular tasks",
+    "sessionSource_plugins": "Plugin tasks",
+    "sessionOffline": "The computer that provides this page is offline.",
     "composerDragFailed": "Couldn’t add the attachment. Drag it again or select “Add to composer”.",
     "composerAttachmentFormat": "Use an image, PDF or plain text file up to 64 MiB.",
     "composerAttachmentBusy": "Wait a moment, then add the attachment again.",

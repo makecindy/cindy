@@ -74,7 +74,7 @@ import { cancelPrecreatedWorktree } from '../../../desktop/src/main/worktree/Wor
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createAsyncJsonSettings } from './async-json-settings.js';
 import { storedSessionOptions, type createInputQueue } from './input-queue.mjs';
-import { assertHostTaskExecutionSupported } from './send-preflight.js';
+import { assertHostOrcaRouteSupported, assertHostTaskExecutionSupported } from './send-preflight.js';
 import { getNewMakerWorktreeBranchPreference } from './worktree-branch-preferences.js';
 import type { createHostRuntimeSelection } from './runtime-selection.js';
 import type { createHostModelGroups } from './model-groups.js';
@@ -177,16 +177,21 @@ export function createHostOrca(ports: HostOrcaPorts) {
 
   const isPluginEnabled = (pluginId: 'collab', directory?: string) =>
     createPluginRegistry().isEnabled(pluginId, directory);
-  async function assertLocalExecution(id: string, row: Pick<Row, 'orcaRole' | 'orcaRemoteLead' | 'agentDeviceId' | 'remoteHostId'>) {
+  async function assertLocalExecution(id: string, row: Pick<Row, 'orcaRole' | 'orcaRemoteLead'>) {
     // A cross-computer proxy has its route in orca_workers, not necessarily in sessions.
-    assertHostTaskExecutionSupported(row, true);
+    assertHostOrcaRouteSupported(row, true);
     if (row.orcaRole === 'worker' && await store.getRemoteWorkerByProxySession(id))
       throwIpcError('UNSUPPORTED_CAPABILITY', 'This Worker runs on another computer');
+  }
+  // Orca's own actions still refuse teammate, managed and remote tasks before using the route.
+  async function assertOrcaTaskExecution(id: string, row: Row) {
+    assertHostTaskExecutionSupported(row, true);
+    await assertLocalExecution(id, row);
   }
   async function admitLead(id: string, assertCurrent = captureAuthority()) {
     const row = await getSessionRowSnapshotStrict(id);
     if (!row || row.status !== 'active') throwIpcError('NOT_FOUND', 'Lead task is unavailable');
-    await assertLocalExecution(id, row);
+    await assertOrcaTaskExecution(id, row);
     if (row.orcaRole === 'worker' || row.orcaRemoteLead)
       throwIpcError('PRECONDITION_FAILED', '[WORKER_CANNOT_NEST] a worker task cannot start collaboration');
     assertCollabProjectEnabled(row, isPluginEnabled, isManagedDialogueWorkspace);
@@ -211,14 +216,14 @@ export function createHostOrca(ports: HostOrcaPorts) {
       if (row.status !== 'active' || !lead || lead.releasedAt !== undefined ||
           lead.leadSessionId !== origin.senderSessionId || item?.fromDeviceLinkClient !== true)
         throwIpcError('PERMISSION_DENIED', 'Collaboration assignment is no longer active');
-      await assertLocalExecution(id, row);
+      await assertOrcaTaskExecution(id, row);
       assertOwner();
       return;
     }
     if (!row || row.status !== 'active' || !origin.senderSessionId ||
         (row.orcaRole !== 'lead' && row.orcaRole !== 'worker'))
       throwIpcError('PERMISSION_DENIED', 'Collaboration assignment is no longer active');
-    await assertLocalExecution(id, row);
+    await assertOrcaTaskExecution(id, row);
     const workerSessionId = row.orcaRole === 'worker' ? id : origin.senderSessionId;
     const leadSessionId = row.orcaRole === 'worker' ? origin.senderSessionId : id;
     const workers = await store.listWorkersByLead(leadSessionId);
@@ -232,7 +237,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
   async function readStartOptions(id: string): Promise<MakerSessionCreateOpts> {
     const row = await getSessionRowSnapshotStrict(id);
     if (!row || row.status !== 'active') throwIpcError('NOT_FOUND', 'Task is unavailable');
-    await assertLocalExecution(id, row);
+    await assertOrcaTaskExecution(id, row);
     const options = { ...storedSessionOptions(row), id, workspaceKind: row.workspaceKind } as MakerSessionCreateOpts;
     await synthesize(id, options, row);
     return options;
@@ -895,10 +900,10 @@ export function createHostOrca(ports: HostOrcaPorts) {
     },
     getSessionQueueSnapshot: queueTools.getSessionQueueSnapshot,
     bindRestoredReportAcceptance(prepare: typeof restoredReportAcceptance) { restoredReportAcceptance = prepare; },
-    captureAuthority, assertLocalExecution, assertQueuedExecution, synthesize,
+    captureAuthority, assertLocalExecution, assertOrcaTaskExecution, assertQueuedExecution, synthesize,
     isHydrated: isOrcaMcpHydrated,
-    async prepareStart(id: string, opts: MakerSessionCreateOpts) {
-      const row = await getSessionRowSnapshotStrict(id);
+    async prepareStart(id: string, opts: MakerSessionCreateOpts, stored?: Parameters<typeof appendOrcaDiscoveryPrompt>[1]) {
+      const row = stored === undefined ? await getSessionRowSnapshotStrict(id) : stored;
       if (row) await assertLocalExecution(id, row);
       await preparePersistedOrcaSessionStart(id, opts);
       await prepareAcpRoleBriefingForStart(opts, acpLeadBriefings);

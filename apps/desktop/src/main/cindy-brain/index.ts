@@ -263,7 +263,7 @@ export async function requestPluginUiApproval(id: string, sender?: WebContents, 
   return { granted, state: granted ? 'enabled' as const : declined ? 'declined' as const : 'pending' as const };
 }
 
-import { isValidPluginNamespace, supportsCindyVersion, PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES, pluginHasToolUi } from '@cindy/plugin-protocol';
+import { getPluginHostUi, isValidPluginNamespace, supportsCindyVersion, PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES, pluginHasToolUi } from '@cindy/plugin-protocol';
 import { buildGhostRecommendationSnapshot } from './ghostRecommendationSnapshot.js';
 import { readGhostReadmeFromDir } from './ghostReadme.js';
 import {
@@ -2781,8 +2781,10 @@ export async function assertPluginTargetQueuedDelivery(taskId: string, clientId:
 
 let pluginTaskHandler: PluginTaskHandler | null = null;
 export function setPluginTaskHandler(handler: PluginTaskHandler | null): void { pluginTaskHandler = handler; }
-let pluginTaskUninstaller: ((pluginId: string, remove: () => Promise<void>) => Promise<void>) | null = null;
+let pluginTaskUninstaller: ((pluginId: string, remove: () => Promise<void>, sourceKey?: string) => Promise<void>) | null = null;
 export function setPluginTaskUninstaller(handler: typeof pluginTaskUninstaller): void { pluginTaskUninstaller = handler; }
+let pluginPageActivityCleaner: ((pluginId: string, sourceKey: string) => Promise<void>) | null = null;
+export function setPluginPageActivityCleaner(handler: typeof pluginPageActivityCleaner): void { pluginPageActivityCleaner = handler; }
 let pluginTaskRelocator: ((from: string, to: string) => Promise<void>) | null = null;
 export function setPluginTaskRelocator(handler: typeof pluginTaskRelocator): void {
   pluginTaskRelocator = handler;
@@ -3947,6 +3949,26 @@ function getPluginMarketLedger(): PluginMarketLedger {
     );
   }
   return pluginMarketLedgerSingleton;
+}
+
+/** Private binding identity for a page task. Reuse the verified installation source and ledger. */
+export function getPluginSessionInstallationKey(ghost: InstalledGhost): string | undefined {
+  const kind = ghost.installationSource?.kind ?? 'unknown';
+  if (ghost.builtin) return JSON.stringify(['builtin', ghost.namespace ?? null]);
+  if (kind === 'local') return JSON.stringify([kind, ghost.namespace ?? null]);
+  if (kind === 'unknown') {
+    if (ghost.namespaceState !== 'confirmed') return undefined;
+    return JSON.stringify(['instance', ghost.namespace ?? null]);
+  }
+  try {
+    const lookup = getPluginMarketLedger().lookupInstallationForAuthorization({
+      ghostId: ghost.manifest.id, ...deliveryNamespaceFields(ghost),
+    });
+    if (lookup.kind !== 'found' || !lookup.record.installed) return undefined;
+    return JSON.stringify(['market', lookup.record.namespace ?? null, lookup.record.pluginId, lookup.record.sourceKey ?? null]);
+  } catch {
+    return undefined;
+  }
 }
 
 function pluginMarketAuthorizationTargetFor(ghostId: string): { ghostId: string; namespace?: string | null } {
@@ -9248,11 +9270,12 @@ async function uninstallGhostAndCleanupLocked(
     getGhostSubscriptionGateway().dropGhost(storagePart);
     const uninstallTasks = pluginTaskUninstaller;
     if (!uninstallTasks) throw new Error('Plugin task storage is not ready for uninstall');
+    const pageSourceKey = getPluginSessionInstallationKey(ghost);
     await manager.runExclusiveMutation(mutation => uninstallTasks(storagePart, async () => {
       options?.assertCurrent?.();
       const result = await mutation.uninstall(relId, { notify: false, cleanupPrivateState: true });
       if ('rejection' in result) throwUninstallError(result.rejection);
-    }));
+    }, pageSourceKey));
     try { await currentPluginUsageService()?.detach(storagePart); }
     catch { log.warn('plugin usage uninstall binding unavailable'); }
     // Library(持久作品库)与 ghost-fs 语义相反:**卸载不删**。只标 orphaned
@@ -9457,7 +9480,21 @@ export async function setGhostEnabledForUser(id: string, enabled: boolean, expec
       await getGhostLibrarySlot().disposeGhost(storagePart);
     },
     persist: async (relId, next, approval, check) => {
-      const result = await getGhostManager().setEnabled(relId, next, approval, check);
+      const result = await getGhostManager().setEnabled(relId, next, approval, check, async () => {
+        try {
+          const ghost = findGhostForPhysicalStoragePart(id);
+          if (!ghost) return;
+          const sourceKey = getPluginSessionInstallationKey(ghost);
+          if (!sourceKey || !pluginPageActivityCleaner) return;
+          // Hold the installation mutation lane through cleanup so enable cannot
+          // race it and lose a fresh report. The disabled receipt already fences calls.
+          if (getPluginHostUi(ghost.manifest)?.views?.some(view => view.scope === 'task')) {
+            await stopPluginAppInstance(id);
+            if (ghost.manifest.node) await getGhostNodeRuntimeBroker().stopAndWait(id);
+          }
+          await pluginPageActivityCleaner(id, sourceKey);
+        } catch { log.warn('Could not clear activity for stopped plugin pages', { id }); }
+      });
       if ('rejection' in result) throwUninstallError(result.rejection);
     },
     start: storagePart => {

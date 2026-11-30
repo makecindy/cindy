@@ -23223,6 +23223,14 @@
     "actionFailed": "此法器操作未成，请重试。"
   },
   "mcpApps": {
+    "sessionDisabled": "此事所属法器已停。",
+    "sessionUninstalled": "此事所属法器已卸。",
+    "sessionPluginDetails": "理法器",
+    "sessionSource": "事之所自",
+    "sessionSource_all": "诸事",
+    "sessionSource_ordinary": "常事",
+    "sessionSource_plugins": "法器之事",
+    "sessionOffline": "供此页之机今离线。",
     "composerDragFailed": "附件未入，请再拖之，或按「加到输入框」。",
     "composerAttachmentFormat": "可纳图、PDF 及纯文，每件以 64 MiB 为限。",
     "composerAttachmentBusy": "请稍候再添附件。",

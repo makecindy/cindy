@@ -345,7 +345,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
             agentDeviceId: id === 'local-group' ? null : 'ios' } };
         },
       }, assertProviderExecutionSupported() {}, admitLocalRoute: async () => {}, publish: hub.publish }, request),
-      remoteWorkerDelivery: input.remoteWorkerDelivery,
+      inputDelivery: input.inputDelivery,
       listAccountDeviceViews: async () => ({ devices: ['host', 'desktop', 'ios'].map(id => ({
         deviceId: id, name: id, platform: id === 'ios' ? 'ios' : 'darwin', appVersion: 'test',
         lastSeenAt: new Date().toISOString(), online: true, busy: false, remoteControlEnabled: true, isSelf: id === 'host',
