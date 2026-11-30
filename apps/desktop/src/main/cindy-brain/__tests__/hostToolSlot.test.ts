@@ -1,9 +1,20 @@
-import { describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { handlePluginHostToolRequest, type PluginHostToolPorts } from '../hostToolSlot.js';
 import type { InstalledGhost } from '../../../shared/ghost.js';
+
+// One registry for every temp directory this file creates, removed once at the end.
+const tempDirs: string[] = [];
+const tempDir = (prefix: string) => {
+  const created = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(created);
+  return created;
+};
+afterAll(() => {
+  for (const created of tempDirs) rmSync(created, { recursive: true, force: true });
+});
 import { authorizePluginHostToolCall, createHostToolRuntime, disposePluginHostTools, getPluginHostToolCaller, setHostToolProviders } from '../../mcp-integrations/hostToolCaller.js';
 import { createTaskToolCallAuthorizer } from '../../maker-ipc/taskToolCallAuthorizer.js';
 import { captureTaskActionSyncGuard, captureTaskActionDeliveryGuard, hasTaskActionAuthorization, bindTaskActionInput, taskActionInputGuard } from '../../maker-ipc/taskActionAuthorization.js';
@@ -679,7 +690,7 @@ describe('plugin scheduler command boundary', () => {
 // out-of-range read answers with an empty page instead of an error.
 describe('retained tool result readback', () => {
   const TOKEN = 'aaaaaaaaaaaaaaaa';
-  const dir = mkdtempSync(join(tmpdir(), 'cindy-lifecycle-'));
+  const dir = tempDir('cindy-lifecycle-');
   let seq = 0;
   // The Host keeps only the handle; the original is the bridge-written utf16le file.
   const keepFile = (text: string) => {

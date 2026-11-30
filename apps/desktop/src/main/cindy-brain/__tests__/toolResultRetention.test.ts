@@ -27,7 +27,17 @@ import { TOOL_LIFECYCLE_PAYLOAD_LIMIT } from '@cindy/maker-core/tool-lifecycle';
  */
 
 const dir = mkdtempSync(join(tmpdir(), 'cindy-retention-'));
-afterAll(() => rmSync(dir, { recursive: true, force: true }));
+// Every temp directory a case creates is registered here and removed once, so a
+// failing assertion can never leave a 4 MB original behind.
+const tempDirs = [dir];
+const tempDir = (prefix: string) => {
+  const created = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(created);
+  return created;
+};
+afterAll(() => {
+  for (const created of tempDirs) rmSync(created, { recursive: true, force: true });
+});
 
 let seq = 0;
 /** The Pi bridge writes utf16le so one char is two bytes; tests write the same layout. */
@@ -218,7 +228,7 @@ describe('withRetainedToolResults', () => {
 
   it('keeps the original readable only by this user', async () => {
     const { control } = base(true);
-    const root = mkdtempSync(join(tmpdir(), 'cindy-retention-mode-'));
+    const root = tempDir('cindy-retention-mode-');
     const withRetention = withRetainedToolResults(control, createToolResultRetention(), { rootDir: root });
     await withRetention.run('session-mode', event({
       engine: 'claude-code',
@@ -235,9 +245,9 @@ describe('withRetainedToolResults', () => {
 
   it('sweeps originals a crashed run left behind before writing a new one', async () => {
     const { control } = base(true);
-    const root = mkdtempSync(join(tmpdir(), 'cindy-retention-crash-'));
+    const root = tempDir('cindy-retention-crash-');
     const withRetention = withRetainedToolResults(control, createToolResultRetention(), { rootDir: root });
-    const { readdirSync, rmSync: rm, utimesSync, writeFileSync: write } = await import('node:fs');
+    const { readdirSync, utimesSync, writeFileSync: write } = await import('node:fs');
     const crash = join(root, 'stale-crash.txt');
     write(crash, Buffer.from('x'.repeat(10), 'utf16le'));
     const day = 24 * 60 * 60;
@@ -249,6 +259,5 @@ describe('withRetainedToolResults', () => {
     } as unknown as ToolLifecycleEvent), undefined);
 
     expect(readdirSync(root)).not.toContain('stale-crash.txt');
-    rm(root, { recursive: true, force: true });
   });
 });
