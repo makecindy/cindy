@@ -74,7 +74,7 @@ export type MobileVoiceCallControllerDeps = {
     deviceId: string,
     channel: string,
     args?: unknown[],
-    opts?: { noResultCache?: boolean },
+    opts?: { noResultCache?: boolean; background?: boolean; preSend?: () => void },
   ): Promise<T>;
   subscribePush(
     listener: (deviceId: string, payload: RemoteVoiceCallPushPayload) => void,
@@ -82,6 +82,7 @@ export type MobileVoiceCallControllerDeps = {
   startAudio(options: {
     sampleRate: number;
     playbackSampleRate: number;
+    canStart?: () => boolean;
     onChunk: (chunk: MobileRealtimeAudioChunk) => void;
     onError: (error: Error) => void;
     onPlaybackLevel: (event: { itemId: string; level: number; playedMs: number }) => void;
@@ -392,6 +393,7 @@ export class MobileVoiceCallController {
     const handle = await this.deps.startAudio({
       sampleRate: PCM_SAMPLE_RATE,
       playbackSampleRate: PLAYBACK_SAMPLE_RATE,
+      canStart: isCurrent,
       onChunk: (chunk) => {
         if (!isCurrent() || this.snapshot.muted || this.snapshot.reconnecting) return;
         const now = Date.now();

@@ -173,6 +173,8 @@ describe('mobile native boundary contracts', () => {
     expect(iosModule).toContain('AsyncFunction("stopPlayback")');
     expect(iosModule).toContain('AsyncFunction("setCaptureMuted")');
     expect(iosModule).toContain('AsyncFunction("playCue")');
+    expect(iosModule).toContain('let allowBackground = voiceProcessing && ((options?["allowBackground"] as? Bool) ?? false)');
+    expect(iosModule).toContain('guard !(self.isCapturing && self.allowBackgroundCapture) else { return }');
 
     // Android full-duplex MODE_IN_COMMUNICATION + AcousticEchoCanceler + AudioTrack player
     expect(androidCapture).toContain('VOICE_COMMUNICATION');

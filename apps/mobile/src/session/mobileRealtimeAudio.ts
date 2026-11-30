@@ -47,6 +47,7 @@ type NativeRealtimeAudioModule = {
     bufferSize?: number;
     captureId?: string;
     voiceProcessing?: boolean;
+    allowBackground?: boolean;
     playbackSampleRate?: number;
   }): Promise<{
     backend?: 'ios-native' | 'android-native';
@@ -678,12 +679,17 @@ export function isMobileVoiceCallAudioSupported(): boolean {
 export async function startMobileVoiceCallAudio(options: {
   sampleRate?: number;
   playbackSampleRate?: number;
+  allowBackground?: boolean;
+  canStart?: () => boolean;
   onChunk: (chunk: MobileRealtimeAudioChunk) => void;
   onError?: (error: Error) => void;
   onPlaybackLevel?: (event: NativePlaybackLevelEvent) => void;
   onPlaybackFinished?: (event: NativePlaybackFinishedEvent) => void;
 }): Promise<MobileVoiceCallAudioHandle> {
   if (isE2eMockRealtimeAudioEnabled()) {
+    if (options.canStart && !options.canStart()) {
+      throw new Error('call_ended');
+    }
     const stopMock = await startE2eMockRealtimeAudio({
       onChunk: options.onChunk,
       sampleRate: options.sampleRate ?? 16_000,
@@ -727,6 +733,10 @@ export async function startMobileVoiceCallAudio(options: {
     releaseCapture = resolve;
   });
   await previousCapture;
+  if (options.canStart && !options.canStart()) {
+    releaseCapture();
+    throw new Error('call_ended');
+  }
 
   const subscriptions: EventSubscription[] = [];
   const captureId = String(++nextCaptureId);
@@ -779,6 +789,7 @@ export async function startMobileVoiceCallAudio(options: {
       bufferSize: DEFAULT_NATIVE_AUDIO_BUFFER_SIZE,
       captureId,
       voiceProcessing: true,
+      ...(options.allowBackground ? { allowBackground: true } : {}),
       playbackSampleRate: options.playbackSampleRate ?? 24_000,
     });
   } catch (error) {

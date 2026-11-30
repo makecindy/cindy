@@ -1,5 +1,9 @@
 # 桌面伙伴语音模式
 
+## 同账号 CarPlay 入口
+
+CarPlay 构建直接复用移动端伙伴实时语音通话能力（`MobileVoiceCallHost`、`xdt-mobile-realtime-audio` 全双工 AEC 与 24 kHz 播放，以及同账号 `device-link:voice:call` / `device-link:voice:call:event` 通道），同时支持 Device-Link（官方与自建中转）和 Agent-Net。车端默认呼叫 Cindy，可在车端「伙伴」列表单独切换伙伴，发起前经 `local-db:bots:get` 解析目标伙伴主力电脑上的主对话，再复用桌面端 `RemoteVoiceCallBridge` 与伙伴已有实时模型、音色、声纹过滤、任务交接和通话记录。CarPlay 通话与手机端共用同一全局通话状态，锁屏时仅对显式 CarPlay 通话保持音频与后台连接，并在车端失活、断开、系统音频中断、用户挂断、切换伙伴或切换账号时立即释放。共享访客和供应商分享关系没有车载音频权限。参见[移动端伙伴实时语音通话协议兼容](../dev-rules/protocol-compatibility/mobile-companion-voice-call.md)。
+
 ## 原生实时语音（2026-11-17；Cindy AI Gateway 接入 2026-11-28；专用别名与转写降级 2026-11-29）
 
 - 本机伙伴一对一通话增加 `mode=realtime`：支持有权限的 Cindy AI Gateway 实时模型，以及 BYOK 的 OpenAI GPT-Realtime 双向语音模型与百炼 Qwen-Audio Realtime 3.0/3.1 Plus、Flash。百炼普通 API 与 Token Plan 使用各自连接及密钥；Token Plan 仅列出已核对的 3.0 Plus。Codex 订阅 OAuth、Coding Plan、远程麦克风、Mobile 与群聊不进入本批范围。

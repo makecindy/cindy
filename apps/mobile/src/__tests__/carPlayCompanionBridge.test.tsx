@@ -1,0 +1,607 @@
+// @vitest-environment jsdom
+/**
+ * Test value:
+ * - Entry point & observable behavior: mounted `CarPlayCompanionBridge` + `MobileVoiceCallHost`
+ *   + `MobileVoiceCallController` + `mobileVoiceCallStore` driving CarPlay voice calls over the
+ *   shared `device-link:voice:call` / `device-link:voice:call:event` protocol, plus
+ *   `useCarPlayLaunchGate` and `selectCarPlayCompanion`.
+ * - Bug / rule basis: docs/product-rules/companion-voice-mode.md (CarPlay & mobile realtime voice
+ *   call) and docs/dev-rules/credentials-and-local-storage.md (locked CarPlay cold start).
+ * - Coverage gap: mobileVoiceCallController.test.ts tests the controller standalone without
+ *   CarPlay scene lifecycle, `local-db:bots:get` canonical resolution, locked-phone `AppState`
+ *   background retention, or CarPlay error/state projection.
+ * - Minimal failing inputs: phone `AppState` moving to `background` during a CarPlay call vs a
+ *   phone call, duplicate start taps, companion switch, disconnect mid-start, account switch
+ *   before late downlink audio, older host `CHANNEL_NOT_ALLOWED`, and missing realtime model.
+ * - Tier: unit (jsdom because it mounts the real React host + bridge hooks).
+ */
+import { act, cleanup, render, renderHook } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  DL_VOICE_CALL_CHANNEL,
+  type RemoteVoiceCallPushPayload,
+} from '@cindy/device-link';
+
+const h = vi.hoisted(() => ({
+  prepared: true,
+  readable: true,
+  current: true,
+  micGranted: true,
+  audioSupported: true,
+  saved: null as string | null,
+  scope: '',
+  appState: 'active' as string,
+  appStateListeners: new Set<(state: string) => void>(),
+  events: new Map<string, (event: any) => void>(),
+  pushListeners: new Set<(deviceId: string, payload: RemoteVoiceCallPushPayload) => void>(),
+  disconnectListeners: new Set<(deviceId: string) => void>(),
+  auth: { isAuthenticated: true, user: { id: 'owner' }, accountGeneration: 1 },
+  audioHandle: {
+    enqueuePlayback: vi.fn(async () => true),
+    stopPlayback: vi.fn(async () => ({ itemId: 'item-1', playedMs: 240 })),
+    setCaptureMuted: vi.fn(async () => undefined),
+    playCue: vi.fn(async () => undefined),
+    stop: vi.fn(async () => undefined),
+  },
+  audioCallbacks: null as null | {
+    onChunk: (chunk: { pcm16: ArrayBuffer; trace: any }) => void;
+    onError: (error: Error) => void;
+    onPlaybackLevel: (event: { itemId: string; level: number; playedMs: number }) => void;
+    onPlaybackFinished: (event: { itemId: string; playedMs: number }) => void;
+  },
+  startVoiceCallAudio: vi.fn(),
+  invoke: vi.fn(),
+  holdReleases: [] as ReturnType<typeof vi.fn>[],
+  endWork: vi.fn(),
+  actors: [
+    {
+      id: 'cindy',
+      externalId: 'cindy-default',
+      kind: 'bot',
+      name: 'Cindy',
+      homeDeviceId: 'pc',
+      avatar: null,
+    },
+    {
+      id: 'another',
+      externalId: 'bot-2',
+      kind: 'bot',
+      name: 'Other',
+      homeDeviceId: 'pc-2',
+      avatar: null,
+    },
+  ],
+}));
+
+const api = vi.hoisted(() => ({
+  enabled: true,
+  owner: 'owner:1:global',
+  userId: 'owner',
+  realm: 'global',
+  current: () => h.current,
+  client: { actors: async () => h.actors, cindyCompanionIds: async () => ['cindy-default'] },
+}));
+
+const native = vi.hoisted(() => ({
+  enabled: true,
+  prepareConnectionCredentials: vi.fn(async () => h.prepared),
+  bootStatus: vi.fn(async () => {}),
+  attach: vi.fn(async (scope: string) => {
+    h.scope = scope;
+  }),
+  detach: vi.fn(async () => {}),
+  markReady: vi.fn(async () => {}),
+  getConnection: vi.fn(async () => ({ connected: true, active: true })),
+  microphoneGranted: vi.fn(async () => h.micGranted),
+  configure: vi.fn(async () => {}),
+  update: vi.fn(async () => {}),
+  addListener: (event: string, callback: (value: any) => void) => {
+    h.events.set(event, callback);
+    return { remove: () => h.events.delete(event) };
+  },
+}));
+
+vi.mock('react-native', () => ({
+  Platform: {
+    OS: 'ios',
+    select: (map: Record<string, unknown>) => map.ios ?? map.default,
+  },
+  StyleSheet: { create: (styles: any) => styles },
+  View: ({ children }: any) => children ?? null,
+  AppState: {
+    get currentState() {
+      return h.appState;
+    },
+    addEventListener: (_event: string, listener: (state: string) => void) => {
+      h.appStateListeners.add(listener);
+      return { remove: () => h.appStateListeners.delete(listener) };
+    },
+  },
+}));
+vi.mock('react-native-safe-area-context', () => ({
+  useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
+}));
+vi.mock('expo-router', () => ({
+  useRouter: () => ({ push: vi.fn() }),
+}));
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ i18n: { language: 'zh-CN' }, t: (key: string) => key }),
+}));
+vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => native }));
+vi.mock('expo-crypto', () => ({ randomUUID: () => 'unique-car-scope' }));
+vi.mock('expo-audio', () => ({
+  getRecordingPermissionsAsync: vi.fn(async () => ({ granted: h.micGranted })),
+  requestRecordingPermissionsAsync: vi.fn(async () => ({ granted: h.micGranted })),
+}));
+vi.mock('@react-native-async-storage/async-storage', () => ({
+  default: {
+    getItem: async () => h.saved,
+    setItem: async (_key: string, value: string) => {
+      h.saved = value;
+    },
+  },
+}));
+vi.mock('@/chat/useChatServer', () => ({ useChatClient: () => api }));
+vi.mock('@/auth/deviceId', () => ({ isCredentialStoreReadable: async () => h.readable }));
+vi.mock('@/auth/AuthContext', () => ({ useAuth: () => h.auth }));
+vi.mock('@/device-link/DeviceLinkContext', () => ({
+  useDeviceLink: () => ({
+    invoke: h.invoke,
+    getPresenceAvailability: () => true,
+    holdBackgroundConnection: () => {
+      const release = vi.fn();
+      h.holdReleases.push(release);
+      return release;
+    },
+  }),
+  subscribeRemoteVoiceCallEvent: (
+    listener: (deviceId: string, payload: RemoteVoiceCallPushPayload) => void,
+  ) => {
+    h.pushListeners.add(listener);
+    return () => h.pushListeners.delete(listener);
+  },
+  subscribeRemoteVoiceCallHostDisconnected: (listener: (deviceId: string) => void) => {
+    h.disconnectListeners.add(listener);
+    return () => h.disconnectListeners.delete(listener);
+  },
+}));
+vi.mock('@/session/mobileRealtimeAudio', () => ({
+  isMobileVoiceCallAudioSupported: () => h.audioSupported,
+  startMobileVoiceCallAudio: h.startVoiceCallAudio,
+}));
+vi.mock('@/session/mobileSpeakerFilter', () => ({
+  createMobileSpeakerGate: vi.fn(async () => undefined),
+}));
+vi.mock('@/notifications/backgroundWork', () => ({
+  beginBackgroundWork: async () => ({ budgetMs: 6000, end: h.endWork }),
+}));
+vi.mock('@/voice-call/MobileVoiceCallBar', () => ({ MobileVoiceCallBar: () => null }));
+vi.mock('@/voice-call/MobileVoiceCallTranscriptSheet', () => ({
+  MobileVoiceCallTranscriptSheet: () => null,
+}));
+vi.mock('@/voice-call/MobileVoiceSettingsSheet', () => ({
+  MobileVoiceSettingsSheet: () => null,
+}));
+
+import { useCarPlayLaunchGate } from '../carplay/useCarPlayLaunchGate';
+import { CarPlayCompanionBridge } from '../carplay/CarPlayCompanionBridge';
+import { selectCarPlayCompanion } from '../carplay/companion';
+import { MobileVoiceCallHost } from '../voice-call/MobileVoiceCallHost';
+import { mobileVoiceCallStore } from '../voice-call/mobileVoiceCallStore';
+
+const emitCommand = async (action: string) => {
+  await act(async () => {
+    h.events.get('command')?.({ scope: h.scope, action });
+    await Promise.resolve();
+  });
+};
+
+const emitConnection = async (connected: boolean, active: boolean) => {
+  await act(async () => {
+    h.events.get('connection')?.({ connected, active });
+    await Promise.resolve();
+  });
+};
+
+const emitAppState = async (next: string) => {
+  h.appState = next;
+  await act(async () => {
+    for (const listener of h.appStateListeners) listener(next);
+    await Promise.resolve();
+  });
+};
+
+const emitPush = async (deviceId: string, payload: RemoteVoiceCallPushPayload) => {
+  await act(async () => {
+    for (const listener of h.pushListeners) listener(deviceId, payload);
+    await Promise.resolve();
+  });
+};
+
+function lastStartedCallId(): string {
+  const startCall = [...h.invoke.mock.calls]
+    .reverse()
+    .find(([, channel, args]) => channel === DL_VOICE_CALL_CHANNEL && args?.[0]?.op === 'start');
+  return startCall?.[2]?.[0]?.callId ?? '';
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.clearAllMocks();
+  mobileVoiceCallStore.reset();
+  h.prepared = true;
+  h.readable = true;
+  h.current = true;
+  h.micGranted = true;
+  h.audioSupported = true;
+  h.saved = null;
+  h.appState = 'active';
+  h.appStateListeners.clear();
+  h.events.clear();
+  h.pushListeners.clear();
+  h.disconnectListeners.clear();
+  h.holdReleases = [];
+  h.audioCallbacks = null;
+  h.auth = { isAuthenticated: true, user: { id: 'owner' }, accountGeneration: 1 };
+  h.startVoiceCallAudio.mockImplementation(async (options) => {
+    if (options.canStart && !options.canStart()) throw new Error('call_ended');
+    h.audioCallbacks = {
+      onChunk: options.onChunk,
+      onError: options.onError,
+      onPlaybackLevel: options.onPlaybackLevel,
+      onPlaybackFinished: options.onPlaybackFinished,
+    };
+    return h.audioHandle;
+  });
+  h.invoke.mockImplementation(async (deviceId, channel, args, options) => {
+    options?.preSend?.();
+    if (channel === 'local-db:bots:get') {
+      return {
+        id: args?.[0],
+        status: 'active',
+        canonicalSessionId: deviceId === 'pc-2' ? 'sess-other' : 'sess-cindy',
+      };
+    }
+    if (channel === DL_VOICE_CALL_CHANNEL) {
+      const req = args?.[0];
+      if (req?.op === 'start') {
+        return {
+          callId: req.callId,
+          inputGeneration: 0,
+          protocol: 'openai-realtime',
+          modelName: 'Cindy Realtime',
+          voice: 'alloy',
+        };
+      }
+      return { ok: true };
+    }
+    return {};
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  mobileVoiceCallStore.reset();
+  vi.useRealTimers();
+});
+
+async function mountBoth() {
+  const view = render(
+    <>
+      <MobileVoiceCallHost />
+      <CarPlayCompanionBridge />
+    </>,
+  );
+  await act(async () => {
+    await Promise.resolve();
+  });
+  return view;
+}
+
+describe('CarPlay root companion bridge on shared mobile voice call', () => {
+  it('opens once via device-link:voice:call, streams audio, handles barge-in, and hangs up cleanly', async () => {
+    await mountBoth();
+    await emitCommand('start');
+    await emitCommand('start');
+
+    const botGets = h.invoke.mock.calls.filter(([, ch]) => ch === 'local-db:bots:get');
+    const voiceStarts = h.invoke.mock.calls.filter(
+      ([, ch, args]) => ch === DL_VOICE_CALL_CHANNEL && args?.[0]?.op === 'start',
+    );
+    expect(botGets).toHaveLength(1);
+    expect(botGets[0]).toEqual([
+      'pc',
+      'local-db:bots:get',
+      ['cindy-default'],
+      expect.objectContaining({ background: true, noResultCache: true }),
+    ]);
+    expect(voiceStarts).toHaveLength(1);
+    expect(voiceStarts[0]?.[0]).toBe('pc');
+    expect(voiceStarts[0]?.[2]?.[0]).toMatchObject({
+      op: 'start',
+      botId: 'cindy-default',
+      sessionId: 'sess-cindy',
+    });
+    expect(voiceStarts[0]?.[3]).toEqual(
+      expect.objectContaining({ background: true, noResultCache: true }),
+    );
+    expect(h.startVoiceCallAudio).toHaveBeenCalledTimes(1);
+    expect(h.startVoiceCallAudio.mock.calls[0]?.[0]).toMatchObject({ allowBackground: true });
+    expect(native.update).toHaveBeenLastCalledWith(h.scope, 'listening');
+
+    const callId = lastStartedCallId();
+    await act(async () => {
+      h.audioCallbacks?.onChunk({
+        pcm16: new Uint8Array(3200).buffer,
+        trace: { capturedAt: 1, convertedAt: 1, chunkIndex: 0, sampleRate: 16_000, durationMs: 100 },
+      });
+      await Promise.resolve();
+    });
+    const audioInvokes = h.invoke.mock.calls.filter(
+      ([, ch, args]) => ch === DL_VOICE_CALL_CHANNEL && args?.[0]?.op === 'audio',
+    );
+    expect(audioInvokes).toHaveLength(1);
+    expect(audioInvokes[0]?.[3]).toEqual(
+      expect.objectContaining({ background: true, noResultCache: true }),
+    );
+
+    await emitPush('pc', {
+      callId,
+      event: {
+        type: 'realtime-audio-chunk',
+        itemId: 'item-1',
+        seq: 0,
+        pcmBase64: 'AAAAAA==',
+        sampleRate: 24_000,
+        done: false,
+      },
+    });
+    expect(h.audioHandle.enqueuePlayback).toHaveBeenCalledWith('item-1', 'AAAAAA==', 24_000, false);
+
+    await act(async () => {
+      h.audioCallbacks?.onPlaybackLevel({ itemId: 'item-1', level: 0.5, playedMs: 120 });
+    });
+    expect(native.update).toHaveBeenLastCalledWith(h.scope, 'speaking');
+
+    await emitPush('pc', {
+      callId,
+      event: { type: 'realtime-interrupt', throughResponse: 1 },
+    });
+    expect(h.audioHandle.stopPlayback).toHaveBeenCalledOnce();
+    expect(native.update).toHaveBeenLastCalledWith(h.scope, 'listening');
+
+    await emitCommand('cancel');
+    expect(h.audioHandle.stop).toHaveBeenCalledOnce();
+    expect(
+      h.invoke.mock.calls.some(
+        ([device, ch, args]) =>
+          device === 'pc' && ch === DL_VOICE_CALL_CHANNEL && args?.[0]?.op === 'end' && args?.[0]?.callId === callId,
+      ),
+    ).toBe(true);
+    expect(h.holdReleases.every((release) => release.mock.calls.length === 1)).toBe(true);
+    expect(native.update).toHaveBeenLastCalledWith(h.scope, 'ready');
+  });
+
+  it('keeps CarPlay calls alive when the phone locks, while pausing phone-origin calls on background', async () => {
+    await mountBoth();
+    h.appState = 'background';
+    await emitCommand('start');
+    expect(mobileVoiceCallStore.getState().snapshot.phase).toBe('listening');
+
+    await emitAppState('background');
+    expect(mobileVoiceCallStore.getState().snapshot.phase).toBe('listening');
+    expect(h.audioHandle.stop).not.toHaveBeenCalled();
+
+    await emitCommand('cancel');
+    expect(h.audioHandle.stop).toHaveBeenCalledTimes(1);
+
+    h.appState = 'active';
+    await act(async () => {
+      mobileVoiceCallStore.startCall({
+        deviceId: 'pc',
+        deviceName: 'Mac',
+        botId: 'cindy-default',
+        botName: 'Cindy',
+        sessionId: 'sess-cindy',
+      });
+      await Promise.resolve();
+    });
+    expect(h.startVoiceCallAudio.mock.calls[1]?.[0]?.allowBackground).toBeUndefined();
+    expect(mobileVoiceCallStore.getState().snapshot.phase).toBe('listening');
+
+    await emitAppState('background');
+    expect(mobileVoiceCallStore.getState().snapshot.phase).toBe('paused');
+    expect(h.audioHandle.stop).toHaveBeenCalledTimes(2);
+  });
+
+  it('switches companions, ends the prior call, and starts against the new companion canonical session', async () => {
+    await mountBoth();
+    await emitCommand('start');
+    await emitCommand('select:another');
+    await emitCommand('start');
+
+    expect(h.saved).toBe('another');
+    const voiceOps = h.invoke.mock.calls
+      .filter(([, ch]) => ch === DL_VOICE_CALL_CHANNEL)
+      .map(([device, , args]) => [device, args?.[0]?.op, args?.[0]?.sessionId]);
+    expect(voiceOps).toEqual([
+      ['pc', 'start', 'sess-cindy'],
+      ['pc', 'end', undefined],
+      ['pc-2', 'start', 'sess-other'],
+    ]);
+  });
+
+  it('releases a delayed start after CarPlay disconnect without opening the microphone', async () => {
+    await mountBoth();
+    let resolveStart!: (value: unknown) => void;
+    h.invoke.mockImplementation((deviceId, channel, args, options) => {
+      options?.preSend?.();
+      if (channel === 'local-db:bots:get') {
+        return Promise.resolve({ id: args?.[0], status: 'active', canonicalSessionId: 'sess-cindy' });
+      }
+      if (channel === DL_VOICE_CALL_CHANNEL && args?.[0]?.op === 'start') {
+        return new Promise((resolve) => {
+          resolveStart = resolve;
+        });
+      }
+      return Promise.resolve({ ok: true });
+    });
+
+    await emitCommand('start');
+    const callId = lastStartedCallId();
+    await emitConnection(false, false);
+    await act(async () => {
+      resolveStart({
+        callId,
+        inputGeneration: 0,
+        protocol: 'openai-realtime',
+        modelName: 'Cindy Realtime',
+        voice: 'alloy',
+      });
+      await Promise.resolve();
+    });
+
+    expect(h.startVoiceCallAudio).not.toHaveBeenCalled();
+    expect(
+      h.invoke.mock.calls.some(
+        ([, ch, args]) => ch === DL_VOICE_CALL_CHANNEL && args?.[0]?.op === 'end' && args?.[0]?.callId === callId,
+      ),
+    ).toBe(true);
+  });
+
+  it('tears down on account switch and discards late downlink audio', async () => {
+    const view = await mountBoth();
+    await emitCommand('start');
+    const callId = lastStartedCallId();
+
+    h.auth = { isAuthenticated: true, user: { id: 'other-owner' }, accountGeneration: 2 };
+    view.rerender(
+      <>
+        <MobileVoiceCallHost />
+        <CarPlayCompanionBridge />
+      </>,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    await emitPush('pc', {
+      callId,
+      event: {
+        type: 'realtime-audio-chunk',
+        itemId: 'stale-item',
+        seq: 0,
+        pcmBase64: 'AQACAA==',
+        sampleRate: 24_000,
+        done: true,
+      },
+    });
+
+    expect(h.audioHandle.enqueuePlayback).not.toHaveBeenCalled();
+    expect(h.audioHandle.stop).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['CHANNEL_NOT_ALLOWED', 'upgradeHost'],
+    ['VOICE_MODEL_UNAVAILABLE', 'configureVoice'],
+    ['VOICE_CONVERSATION_BUSY', 'busy'],
+    ['DEVICE_OFFLINE', 'offline'],
+  ] as const)('maps host start rejection %s to CarPlay reason %s without opening microphone', async (errorCode, expectedReason) => {
+    await mountBoth();
+    h.invoke.mockImplementation(async (_deviceId, channel, args) => {
+      if (channel === 'local-db:bots:get') {
+        return { id: args?.[0], status: 'active', canonicalSessionId: 'sess-cindy' };
+      }
+      if (channel === DL_VOICE_CALL_CHANNEL && args?.[0]?.op === 'start') {
+        throw Object.assign(new Error(errorCode), { code: errorCode });
+      }
+      return { ok: true };
+    });
+
+    await emitCommand('start');
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(h.startVoiceCallAudio).not.toHaveBeenCalled();
+    expect(native.configure).toHaveBeenLastCalledWith(
+      h.scope,
+      expect.any(Array),
+      'cindy',
+      expectedReason,
+    );
+    expect(mobileVoiceCallStore.getState().target).toBeNull();
+  });
+
+  it('prompts for microphone access immediately on a locked phone without opening a call', async () => {
+    await mountBoth();
+    h.appState = 'background';
+    h.micGranted = false;
+
+    await emitCommand('start');
+
+    expect(h.invoke).not.toHaveBeenCalled();
+    expect(h.startVoiceCallAudio).not.toHaveBeenCalled();
+    expect(native.configure).toHaveBeenLastCalledWith(
+      h.scope,
+      expect.any(Array),
+      'cindy',
+      'microphone',
+    );
+  });
+});
+
+// Same startup lifecycle: car activity is not proof of an unlocked Keychain.
+it('waits for protected data without changing identity, then keeps the mounted runtime on lock', async () => {
+  h.prepared = false;
+  const view = renderHook(() => useCarPlayLaunchGate());
+  await act(async () => {});
+  expect(view.result.current).toBe(false);
+  expect(native.bootStatus).toHaveBeenLastCalledWith('unlock');
+  h.prepared = true;
+  await act(async () => {
+    h.events.get('protectedData')?.({});
+  });
+  expect(view.result.current).toBe(true);
+  h.prepared = false;
+  view.rerender();
+  expect(view.result.current).toBe(true);
+});
+
+// Prepared attributes alone cannot prove first unlock since reboot; require a real read.
+it('allows migrated locked cold startup, but holds startup when Keychain rejects reads', async () => {
+  h.prepared = true;
+  h.readable = false;
+  const view = renderHook(() => useCarPlayLaunchGate());
+  await act(async () => {});
+  expect(view.result.current).toBe(false);
+  h.readable = true;
+  await act(async () => {
+    h.events.get('protectedData')?.({});
+  });
+  expect(view.result.current).toBe(true);
+  view.unmount();
+  const cold = renderHook(() => useCarPlayLaunchGate());
+  await act(async () => {});
+  expect(cold.result.current).toBe(true);
+  expect(native.bootStatus).toHaveBeenLastCalledWith('connecting');
+});
+
+describe('CarPlay companion identity', () => {
+  const actors = [
+    { id: 'lookalike', externalId: 'other', kind: 'bot', name: 'Cindy', avatar: null, homeDeviceId: 'pc-1' },
+    {
+      id: 'preset',
+      externalId: 'cindy-default',
+      kind: 'bot',
+      name: 'Renamed',
+      avatar: null,
+      homeDeviceId: 'pc-2',
+    },
+  ];
+  it('defaults to the actual Cindy identity and restores an explicit car-only choice', () => {
+    expect(selectCarPlayCompanion(actors, null, ['cindy-default'])?.id).toBe('preset');
+    expect(selectCarPlayCompanion(actors, 'lookalike', ['cindy-default'])?.id).toBe('lookalike');
+    expect(selectCarPlayCompanion(actors, 'removed', [])).toBeNull();
+  });
+});

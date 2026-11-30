@@ -426,5 +426,7 @@ module.exports = (context = {}) => {
     }
   }
 
+  next = { ...next, plugins: [...next.plugins, ['./plugins/with-carplay', { enabled: process.env.CINDY_MOBILE_CARPLAY === '1' }]] };
+
   return next;
 };

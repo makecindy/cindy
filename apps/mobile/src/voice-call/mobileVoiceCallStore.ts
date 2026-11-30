@@ -10,6 +10,8 @@ export type ActiveMobileVoiceCallTarget = {
   botId: string;
   botName: string;
   sessionId: string;
+  /** Call initiation surface; CarPlay calls stay alive across phone screen lock. */
+  origin?: 'phone' | 'carplay';
 };
 
 export type MobileVoiceCallStoreState = {
@@ -138,8 +140,10 @@ export const mobileVoiceCallStore = {
     });
   },
 
-  startCall(target: ActiveMobileVoiceCallTarget): void {
-    handlers?.start(target);
+  startCall(target: ActiveMobileVoiceCallTarget): boolean {
+    if (!handlers) return false;
+    handlers.start(target);
+    return true;
   },
 
   toggleMute(): void {

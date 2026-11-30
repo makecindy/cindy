@@ -42,4 +42,5 @@
 ## Cold-Update Boundary & Rollout Order
 
 - Native full-duplex AEC capture and 24 kHz streaming playback live in `apps/mobile/modules/xdt-mobile-realtime-audio` (iOS & Android) and therefore require a native app store / build update (cold update). JS OTA bundles check `isMobileVoiceCallAudioSupported()` at runtime and degrade cleanly on older native binaries.
+- CarPlay-enabled iOS builds (`CINDY_MOBILE_CARPLAY=1`) reuse the exact same `device-link:voice:call` / `device-link:voice:call:event` wire protocol and `local-db:bots:get` canonical-session lookup with zero additional wire channels or Desktop/Host changes. `XdtMobileRealtimeAudioModule.swift` adds an optional `allowBackground` start flag honored only when `voiceProcessing` is enabled, keeping ordinary dictation and phone-origin calls foreground-only while allowing active CarPlay calls to continue across iPhone screen lock.
 - Rollout order: Desktop Host and Mobile can ship independently in either order; full functionality activates once both sides (and a full-duplex Mobile native build) are installed. No self-hosted relay upgrade is required.

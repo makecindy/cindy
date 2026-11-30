@@ -32,6 +32,7 @@ public class XdtMobileRealtimeAudioModule: Module {
   private var sessionActivatedAt = 0.0
   private var engineStartedAt = 0.0
   private var isCapturing = false
+  private var allowBackgroundCapture = false
   private var ownsAudioSession = false
   private var ownedVoiceProcessing = false
   private var previousRecordingHaptics: Bool?
@@ -151,11 +152,14 @@ public class XdtMobileRealtimeAudioModule: Module {
       self.prewarmAudioSession()
     }
 
-    // Voice input is foreground-only. Stop both live capture and a speculative
-    // prewarm immediately when the app reaches the background; relying on iOS
-    // suspension alone leaves the AVAudioSession active during lifecycle races.
+    // Voice input and phone-origin calls are foreground-only. Stop both live capture
+    // and a speculative prewarm immediately when the app reaches the background unless
+    // an active CarPlay voice-processing call explicitly opted into background capture.
     OnAppEntersBackground {
-      self.stopCapture(deactivateImmediately: true)
+      self.sessionStateQueue.sync {
+        guard !(self.isCapturing && self.allowBackgroundCapture) else { return }
+        self.stopCaptureLocked(deactivateImmediately: true)
+      }
     }
 
     OnDestroy {
@@ -252,6 +256,7 @@ public class XdtMobileRealtimeAudioModule: Module {
       targetSampleRate = sampleRate
     }
     let voiceProcessing = (options?["voiceProcessing"] as? Bool) ?? false
+    let allowBackground = voiceProcessing && ((options?["allowBackground"] as? Bool) ?? false)
     let playbackSampleRate = numericOption(options, key: "playbackSampleRate") ?? 24_000.0
     captureId = options?["captureId"] as? String ?? ""
     recentChunks.removeAll()
@@ -282,6 +287,7 @@ public class XdtMobileRealtimeAudioModule: Module {
       _ = try capture.start(withSampleRate: targetSampleRate, voiceProcessing: voiceProcessing, playbackSampleRate: playbackSampleRate)
       engineStartedAt = Date().timeIntervalSince1970 * 1000
       isCapturing = true
+      allowBackgroundCapture = allowBackground
       let timer = DispatchSource.makeTimerSource(queue: sessionStateQueue)
       timer.schedule(deadline: .now(), repeating: .milliseconds(5), leeway: .milliseconds(1))
       timer.setEventHandler { [weak self] in
@@ -370,6 +376,7 @@ public class XdtMobileRealtimeAudioModule: Module {
     capture.stop()
     collectChunksLocked(emit: false)
     isCapturing = false
+    allowBackgroundCapture = false
     if deactivateImmediately || ownedVoiceProcessing {
       cancelScheduledDeactivateLocked()
       deactivateOwnedSessionLocked()
