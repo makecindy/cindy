@@ -176,6 +176,8 @@ export interface HookControlManagerDeps {
   explicitFeishuBinding?: boolean;
   /** 官方 Discord 服务端点(telegram-hook-server 的 /discord 路径)；空字符串表示尚未开放。 */
   getDiscordUrl: () => string;
+  /** Headless CLI owns explicit authorization and the lifetime of an unbound Discord lane. */
+  explicitDiscordBinding?: boolean;
   /** 登录 accessToken 源(transport 每次建连实时取; null = 未登录)。 */
   getAuthToken: () => Promise<string | null>;
   /** upgrade 401 后强制刷新一次登录凭证；成功后 transport 立即重连。 */
@@ -660,6 +662,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     getFeishuUrl,
     explicitFeishuBinding = false,
     getDiscordUrl,
+    explicitDiscordBinding = false,
     getAuthToken,
     refreshAuthToken,
     deviceInfo,
@@ -1173,6 +1176,10 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
   /** 本线 server 是否已宣告全部必需能力(最近一次成功 welcome 快照)。 */
   function laneCapabilityReady(lane: NeutralProviderLane): boolean {
     return lane.config.requiredFeatures.every((f) => lane.serverFeatures.includes(f));
+  }
+
+  function usesExplicitBinding(provider: NeutralHookProvider): boolean {
+    return (provider === 'feishu' && explicitFeishuBinding) || (provider === 'discord' && explicitDiscordBinding);
   }
 
   function lifecycleAnnouncementEnabled(): boolean {
@@ -2165,7 +2172,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     // Persist the disabled intent so sync/restart cannot reopen an unlinked lane.
     if (
       (view.state === 'revoked' || view.state === 'superseded' || view.state === 'none')
-      && !(explicitFeishuBinding && lane.config.provider === 'feishu')
+      && !usesExplicitBinding(lane.config.provider)
       && !(multiAppReady(lane) && (lane.applications.length > 0 || view.state === 'none' || view.reason === 'app_changed'))
       && !(storeMultiBindReady(lane) && (lane.confirmedBindings.length > 0 || lane.awaitingStateSnapshot))
     ) {
@@ -3216,7 +3223,8 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     clearLaneBindWatchdog(lane);
     lane.openRequestId = null;
     lane.bindRequest = null;
-    if (storeMultiBindReady(lane) && lane.binding !== null && isProviderAttemptState(lane.binding.state)) {
+    if ((storeMultiBindReady(lane) || (lane.config.provider === 'discord' && explicitDiscordBinding))
+        && lane.binding !== null && isProviderAttemptState(lane.binding.state)) {
       lane.binding = { ...lane.binding, state: 'failed', attemptId: null, connectUrl: null,
         bindCode: null, expiresAt: null, reason: 'connection-changed', actions: ['retry'] };
     }
@@ -3407,7 +3415,9 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       },
       onStatus: (s, err) => {
         if (created === null || lane.transport !== created) return;
-        if (s !== 'connected' && storeMultiBindReady(lane)) invalidateLaneBindAttempt(lane);
+        if (s !== 'connected' && (storeMultiBindReady(lane) || (provider === 'discord' && explicitDiscordBinding))) {
+          invalidateLaneBindAttempt(lane);
+        }
         lane.status = s;
         lane.lastError = err;
         if (s !== 'connected' || !laneCapabilityReady(lane)) {
@@ -3698,7 +3708,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       }
       const lane = neutralLaneFor(provider);
       if (lane === null) return;
-      const explicitBinding = explicitFeishuBinding && provider === 'feishu';
+      const explicitBinding = usesExplicitBinding(provider);
       lane.config.setEnabled(enabled);
       if (!enabled) {
         lane.autoBindIntent = false;
