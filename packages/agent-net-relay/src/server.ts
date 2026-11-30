@@ -1362,14 +1362,13 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
               }
               session.remoteControlEnabled = control.remoteControlEnabled;
               session.capabilities = control.capabilities as string[];
-              if ((control.platform !== undefined && (typeof control.platform !== 'string' || control.platform.length > 64))
-                || (control.app !== undefined && (typeof control.app !== 'string' || control.app.length > 64 || !ID_PATTERN.test(control.app)))
-                || (control.appVersion !== undefined && (typeof control.appVersion !== 'string' || control.appVersion.length > 64))
-                || (control.deviceName !== undefined && (typeof control.deviceName !== 'string' || !control.deviceName.trim() || control.deviceName.length > 64))
-                || (control.busy !== undefined && typeof control.busy !== 'boolean')
-                || (control.remoteDesktopEnabled !== undefined && typeof control.remoteDesktopEnabled !== 'boolean')) {
-                rejectControl('metadata-shape'); return;
-              }
+              const metadataReason = control.platform !== undefined && (typeof control.platform !== 'string' || control.platform.length > 64) ? 'metadata-platform'
+                : control.app !== undefined && (typeof control.app !== 'string' || control.app.length > 64 || !ID_PATTERN.test(control.app)) ? 'metadata-app'
+                  : control.appVersion !== undefined && (typeof control.appVersion !== 'string' || control.appVersion.length > 64) ? 'metadata-appVersion'
+                    : control.deviceName !== undefined && (typeof control.deviceName !== 'string' || !control.deviceName.trim() || control.deviceName.length > 64) ? 'metadata-deviceName'
+                      : control.busy !== undefined && typeof control.busy !== 'boolean' ? 'metadata-busy'
+                        : control.remoteDesktopEnabled !== undefined && typeof control.remoteDesktopEnabled !== 'boolean' ? 'metadata-remoteDesktopEnabled' : null;
+              if (metadataReason) { rejectControl(metadataReason); return; }
               if (typeof control.remoteDesktopEnabled === 'boolean') session.remoteDesktopEnabled = control.remoteDesktopEnabled;
               // Additive V2 metadata preserves offline device management. An old
               // client can omit it without erasing the last known platform.
