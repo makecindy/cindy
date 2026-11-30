@@ -7,6 +7,8 @@ import { createSessionOptionsReconciler, type SessionExecutionRow } from '../ses
 import type { MakerSessionCreateOpts } from '../sessionRequest.js';
 import { isBotGroupInTaskClientId } from '../../../shared/botGroupChat.js';
 import { isShadowedCompanionSession } from '../botSessionInputGuard.js';
+import { BotRouteWaitingForIdleError } from '../modelSelectionBusyError.js';
+import { BotCapabilityRefreshDeferredError } from '../botCompactRuntimeRefresh.js';
 import { createScheduledModelScope } from '../scheduledModelSelection.js';
 import { assertTaskActionCurrent, hasTaskActionAuthorization } from '../taskActionAuthorization.js';
 import { withRemoteAccountReads } from '../../subscription-accounts/remotePreflight.js';
@@ -35,7 +37,8 @@ import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
-import { AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, AUTO_REVIEW_DELEGATED_CONTINUATION, TurnDispatchRejectedError, type SendOptions } from '@cindy/maker-core';
+import { AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, AUTO_REVIEW_DELEGATED_CONTINUATION, TurnDispatchRejectedError, toSessionDispatchOutcome, type SendOptions, type SessionSendOptions } from '@cindy/maker-core';
+import { assertDesktopSendDispatched } from '../../maker-host/send-outcome.js';
 import { restoreAutoReviewUserIntent } from '../autoReviewUserIntent.js';
 import { verifiedOwnerRequestText } from '../../../shared/forwardedRequest.js';
 import { createWireNoteMemory } from '../wireNoteMemory.js';
@@ -237,7 +240,8 @@ function botTaskDispatchHarness(
     gitSnapshotCoordinator: null,
     deferredProductTurnFailureGate: { clearSession: noop },
     withCindyMakeProjectUse: (_root: string, _workdir: string, dispatch: () => Promise<unknown>) => dispatch(),
-    assertTaskActionCurrent, hasTaskActionAuthorization, TurnDispatchRejectedError,
+    assertTaskActionCurrent, hasTaskActionAuthorization, TurnDispatchRejectedError, toSessionDispatchOutcome,
+    BotRouteWaitingForIdleError, BotCapabilityRefreshDeferredError,
     AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, AUTO_REVIEW_DELEGATED_CONTINUATION,
     restoreAutoReviewUserIntent, readAutoReviewHistory, verifiedOwnerRequestText,
     maker: {
@@ -324,6 +328,7 @@ function botTaskDispatchHarness(
     readOfferedRemotePluginEngines: async () => [],
     isBotGroupInTaskClientId,
     getSelfDeviceId: () => 'self-device',
+    tagDirectSessionModelGroupInput: asyncNoop,
   };
   Object.assign(stubs, overrides);
   const scope = new Proxy(stubs, {
@@ -1009,6 +1014,131 @@ it('creates a plugin-engine standalone task through sendToSessionInternal and re
 // Existing cold-start tests omitted the receipt. Execute the actual production dispatch closure
 // for both idle branches; guard tier because register.ts has no separately exported entry.
 describe('idle forwarded request authorization', () => {
+  // #13900, guard: exercise both real direct dispatch closures. A coordinator-only
+  // test cannot detect a missing receipt at the new-task or idle send boundary.
+  it.each([
+    ['created', 'accepted'], ['already-active', 'accepted'], ['already-active', 'rejected'],
+  ] as const)('retains quota recovery only for dispatched input (%s, %s)', async (wakeKind, outcome) => {
+    const id = 'child';
+    const row = { id, permissionMode: 'auto', planModeEnabled: false };
+    const origin = { kind: 'session', senderSessionId: 'parent', displayText: 'inspect fixtures' };
+    const userText = { kind: 'agent-request' };
+    const runtime = { id, agentKind: 'codex', getTurnGeneration: () => 4, isTurnRunning: () => false,
+      getStatus: () => 'active', stablePermissionModeState: { mode: 'auto' }, stablePlanModeState: { enabled: false } };
+    if (outcome === 'rejected') {
+      Object.assign(runtime, {
+        agentKind: 'pi',
+        hasRecyclableProjectResourceDrift: () => false,
+        send: async (_message: unknown, opts: SessionSendOptions) => {
+          await opts.onAccepted?.();
+          opts.onDispatching?.();
+          return { accepted: false, reason: 'provider-rejected-before-dispatch',
+            diagnostic: 'pi-retry-history-unavailable', upstreamStatus: 503 };
+        },
+      });
+    }
+    const events: string[] = [];
+    const revoke = vi.fn(() => { events.push('revoke'); });
+    const capture = vi.fn(() => { events.push('dispatch'); return revoke; });
+    const h = botTaskDispatchHarness({ child: row }, { child: runtime }, {
+      assertDesktopSendDispatched,
+      openSession: async () => ({ row, value: { session: runtime } }),
+      getSessionRowSnapshotStrict: async () => row,
+      broadcastSessionCreated: () => {},
+      sessionQueueOriginForDispatcher: () => origin,
+      inputCoordinator: { ensureQueueRestored: async () => {}, shouldQueueNewTurn: () => false,
+        getInputAbortSignal: () => new AbortController().signal, rememberDirectSessionInput: capture },
+      persistUserTurnMessage: async () => { events.push('persist'); },
+      buildSessionControlInputItem: async (input: object) => ({ ...input, createOpts: {} }),
+    });
+    const result = await h.sendToSessionInternal({ message: 'inspect fixtures', autoReviewUserText: userText,
+      ...(wakeKind === 'created' ? { createDefaults: { agentKind: 'codex', model: 'fixture',
+        workingDir: '/tmp/fixture', permissionMode: 'auto' } } : { targetSessionId: id }),
+    });
+    if (outcome === 'rejected') {
+      expect(result).toMatchObject({ ok: false, errorCode: 'INTERNAL',
+        message: expect.stringMatching(/\[PI_RETRY_HISTORY_UNAVAILABLE\].*status 503/) });
+      expect(events).toEqual(['persist', 'dispatch', 'revoke']);
+      expect(h.touchSessionActivityInDb).not.toHaveBeenCalled();
+    } else {
+      expect(result).toMatchObject({ ok: true, wakeKind });
+      expect(events).toEqual(['persist', 'dispatch']);
+    }
+    expect(capture).toHaveBeenCalledWith(runtime, 4, expect.objectContaining({
+      origin, autoReviewUserText: userText, targetSessionId: id, message: 'inspect fixtures',
+    }), expect.any(AbortSignal), { permissionMode: 'auto', planMode: false });
+  });
+
+  // 测试价值：验证 send_to_session 空闲直投在构造 recoveryItem 时给 createOpts 写入 modelGroupInputs 标记，
+  // 从而在首次过载/限额失败时触发智能路由接替；依据 model-groups.md §4.7 与 #14052 实机排查；此前仅 queued sendToAgentAccepted
+  // 写该标记；生产入口 sendToSessionInternal + tagDirectSessionModelGroupInput；最小失败输入为带智能路由绑定的直投会话；tier: guard。
+  it('tags Smart Routing modelGroupInputs on direct send_to_session recovery items', async () => {
+    const id = 'routed-direct-child';
+    const row = { id, source: 'user', agentKind: 'codex', model: 'gpt-6', providerId: 'openai',
+      permissionMode: 'auto', planModeEnabled: false };
+    const runtime = {
+      id, agentKind: 'codex', remoteHostId: null, isTurnRunning: () => false, getStatus: () => 'active',
+      getTurnGeneration: () => 2,
+      stablePermissionModeState: { mode: 'auto', generation: 0 },
+      stablePlanModeState: { enabled: false, generation: 0 },
+    };
+    const modelGroupInputs = new WeakMap<object, 'enabled' | 'disabled'>();
+    const tagStart = registerSource.indexOf('  async function tagDirectSessionModelGroupInput(');
+    const tagEnd = registerSource.indexOf('\n  // The coordinator and the stable-session lookup', tagStart);
+    expect(tagStart).toBeGreaterThanOrEqual(0);
+    expect(tagEnd).toBeGreaterThan(tagStart);
+    let autoSwitch = true;
+    let binding: { selection: { id: string } } | null = { selection: { id: 'auto:openai' } };
+    const compiledTag = ts.transpileModule(
+      `${registerSource.slice(tagStart, tagEnd)}\nreturn tagDirectSessionModelGroupInput;`,
+      { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+    ).outputText;
+    // eslint-disable-next-line @typescript-eslint/no-implied-eval
+    const tagDirectSessionModelGroupInput = new Function(
+      'getSessionRowSnapshot', 'isModelGroupRecoverySource', 'activeModelGroupBinding',
+      'modelGroupInputs', 'modelGroupAutoSwitchFor', 'readModelGroupsConfigForSelected',
+      compiledTag,
+    )(
+      async () => row,
+      (source: string | null | undefined) => source !== 'review',
+      async () => binding,
+      modelGroupInputs,
+      () => autoSwitch,
+      () => ({}),
+    ) as (sessionId: string, createOpts: object) => Promise<void>;
+
+    const captured: Array<{ createOpts: object }> = [];
+    const origin = { kind: 'session', senderSessionId: 'source', displayText: 'follow up' };
+    const h = botTaskDispatchHarness({ [id]: row }, { [id]: runtime }, {
+      assertDesktopSendDispatched,
+      sessionQueueOriginForDispatcher: () => origin,
+      inputCoordinator: {
+        ensureQueueRestored: async () => {}, shouldQueueNewTurn: () => false,
+        getInputAbortSignal: () => new AbortController().signal,
+        rememberDirectSessionInput: (_runtime: object, _gen: number, item: { createOpts: object }) => {
+          captured.push(item);
+          return () => {};
+        },
+      },
+      persistUserTurnMessage: async () => {},
+      buildSessionControlInputItem: async (input: object) => ({ ...input, createOpts: { model: 'gpt-6' } }),
+      tagDirectSessionModelGroupInput,
+    });
+    await h.sendToSessionInternal({
+      targetSessionId: id, message: 'follow up', autoReviewUserText: { kind: 'agent-request' },
+    });
+    expect(captured).toHaveLength(1);
+    expect(modelGroupInputs.get(captured[0].createOpts)).toBe('enabled');
+
+    autoSwitch = false;
+    await tagDirectSessionModelGroupInput(id, captured[0].createOpts);
+    expect(modelGroupInputs.get(captured[0].createOpts)).toBe('disabled');
+
+    binding = null;
+    await tagDirectSessionModelGroupInput(id, captured[0].createOpts);
+    expect(modelGroupInputs.has(captured[0].createOpts)).toBe(false);
+  });
+
   // 2026-10-27 / unit: a new recipient must accept the same durable provenance as
   // an existing one; direct send previously left its next handoff without a source.
   it('queues the first verified request of a newly created task', async () => {
@@ -1556,5 +1686,53 @@ describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
       expect(enqueue).toHaveBeenCalledTimes(3);
       expect(h.bootstrapped).toEqual([]);
     }
+  });
+
+  it('queues bot voice handoffs cleanly when model-group reconcile defers until idle', async () => {
+    const enqueue = vi.fn(async () => undefined);
+    const runModelGroup = vi.fn(async () => ({ switched: false }));
+    const h = botTaskDispatchHarness(
+      { canonical: { permissionMode: 'auto', planModeEnabled: false } },
+      {
+        canonical: {
+          id: 'canonical',
+          agentKind: 'claude-code',
+          isTurnRunning: () => true,
+          getStatus: () => 'active',
+          hasRecyclableProjectResourceDrift: () => false,
+        },
+      },
+      {
+        reconcileBotModelRoute: async () => {
+          throw new BotRouteWaitingForIdleError(() => false);
+        },
+        runDesktopModelGroupBeforeSend: runModelGroup,
+        enqueueSendToSessionMessage: enqueue,
+      },
+    );
+    const res = await h.dispatchBotSessionMessage({
+      targetSessionId: 'canonical',
+      clientId: 'voice-task:call-1:u-busy',
+      message: 'Check status',
+      persistedContent: 'Check status',
+      autoReviewUserText: {
+        kind: 'agent-request',
+        request: {
+          sessionId: 'canonical',
+          clientId: 'u-busy',
+          plainBody: true,
+          delegatedText: 'Check status',
+        },
+      },
+      resumeWithStoredPermissionMode: true,
+    });
+    expect(res).toMatchObject({
+      ok: true,
+      wakeKind: 'queued',
+      queuedMessageId: 'voice-task:call-1:u-busy',
+    });
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(runModelGroup).not.toHaveBeenCalled();
+    expect(h.sentTo).toEqual([]);
   });
 });

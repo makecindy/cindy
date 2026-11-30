@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { activeScheduleFailures, compareFailedScheduleRuns, scheduleFailureMessageKey, scheduleFailureMessageParams, shouldShowFailedScheduleNotice } from '../scheduleModel';
+import {
+  activeScheduleFailures,
+  compareFailedScheduleRuns,
+  isScheduleModelOverloaded,
+  scheduleFailureMessageKey,
+  scheduleFailureMessageParams,
+  shouldShowFailedScheduleNotice,
+  summarizeRun,
+} from '../scheduleModel';
 import { taskInboxSection } from '../liveTaskPriority';
 import { buildSessionScheduleIndex } from '../sessionList';
 import type { RemoteScheduleRun } from '../scheduleTypes';
@@ -31,16 +39,27 @@ describe('historical schedule failure notice', () => {
     expect([...activeScheduleFailures(rows)]).toEqual(['old-a', 'new-b']);
     expect([...activeScheduleFailures([...rows].reverse())].sort()).toEqual(['new-b', 'old-a']);
   });
-  it('only an explicitly healthy check can recover a precheck failure, never an execution failure', () => {
+  it('only a healthy check recovers precheck failures and unbound agent restarts, not interrupted scripts or bound runs', () => {
     const rows: RemoteScheduleRun[] = [
       { id: 'execution', scheduleId: 'a', status: 'failed', firedAt: 1 },
       { id: 'check', scheduleId: 'a', status: 'failed', firedAt: 2, preRunHookResult: { decision: 'block' } },
+      { id: 'pre-session-restart', scheduleId: 'a', status: 'interrupted', firedAt: 2, errorMsg: 'app restarted', costAttribution: 'unavailable' },
+      { id: 'script-restart', scheduleId: 'a', status: 'interrupted', firedAt: 2, errorMsg: 'app restarted', costAttribution: 'zero' },
+      { id: 'post-check-restart', scheduleId: 'a', status: 'interrupted', firedAt: 2, errorMsg: 'app restarted', costAttribution: 'unavailable', preRunHookResult: { decision: 'run' } },
+      { id: 'in-session-restart', scheduleId: 'a', sessionId: 'sess-1', status: 'interrupted', firedAt: 2, errorMsg: 'app restarted' },
       { id: 'backoff', scheduleId: 'a', status: 'skipped', firedAt: 3 },
     ];
-    expect([...activeScheduleFailures(rows)]).toEqual(['execution', 'check']);
+    expect([...activeScheduleFailures(rows)]).toEqual([
+      'execution',
+      'check',
+      'pre-session-restart',
+      'script-restart',
+      'post-check-restart',
+      'in-session-restart',
+    ]);
     rows.push({ id: 'healthy', scheduleId: 'a', status: 'skipped', firedAt: 4,
       preRunHookResult: { decision: 'skip', checkSucceeded: true } });
-    expect([...activeScheduleFailures(rows)]).toEqual(['execution']);
+    expect([...activeScheduleFailures(rows)]).toEqual(['execution', 'script-restart', 'post-check-restart', 'in-session-restart']);
   });
   it('uses the displayed classification to recover legacy and projected checks only', () => {
     const variants: Partial<RemoteScheduleRun>[] = [
@@ -94,6 +113,43 @@ describe('historical schedule failure notice', () => {
     expect(scheduleFailureMessageKey({ ...run, errorMsg, nextFireAt: Date.now() + 60_000 })).toBe('actionScheduled');
     expect(scheduleFailureMessageKey({ ...run, errorMsg: 'scheduled task auto-resume failed: ' + errorMsg })).toBe('actionExpired');
     expect(scheduleFailureMessageKey({ ...run, errorMsg: 'script output: ' + errorMsg })).toBe('text');
+  });
+
+  // Unit: capacity/529 execution failures explain model overload without reclassifying prechecks or bare 529s.
+  it('classifies execution model-overload failures without false positives', () => {
+    for (const msg of [
+      'Selected model is at capacity. Please try a different model.',
+      'scheduled task auto-resume failed: Selected model is at capacity. Please try a different model.',
+      'The engine is currently overloaded',
+      'API Error: 529 overloaded_error',
+      'HTTP 529',
+      // Keep the existing status formats when whitespace is normalized for CodeQL #576.
+      'API\t Error:\n 529',
+      'status\tcode \t=\n529',
+      'statusCode529',
+    ]) {
+      expect(isScheduleModelOverloaded(msg)).toBe(true);
+      expect(scheduleFailureMessageKey({ ...run, errorMsg: msg })).toBe('modelOverloaded');
+      expect(scheduleFailureMessageKey({ ...run, errorMsg: msg, failureKind: 'execution' })).toBe('modelOverloaded');
+      expect(scheduleFailureMessageKey({ ...run, errorMsg: msg, failureKind: 'precheck' })).toBe('precheck');
+    }
+    expect(isScheduleModelOverloaded('PR #529 failed')).toBe(false);
+    expect(isScheduleModelOverloaded('APIError: 529')).toBe(false);
+    expect(isScheduleModelOverloaded('status code: 5290')).toBe(false);
+    expect(isScheduleModelOverloaded('pre-run hook failed: HTTP 529')).toBe(false);
+    expect(scheduleFailureMessageKey({ ...run, errorMsg: 'PR #529 failed' })).toBe('text');
+    const described = summarizeRun(
+      {
+        id: 'r1',
+        scheduleId: 's1',
+        status: 'failed',
+        firedAt: 10,
+        errorMsg: 'scheduled task auto-resume failed: Selected model is at capacity.',
+      },
+      20,
+      { translate: (key) => key },
+    );
+    expect(described.detail).toBe('session.failedScheduleNotice.modelOverloaded');
   });
   // Unit: a remote PR probe carried the DNS error in details only. Exercise
   // both a full mobile record and the sidebar projection with the same deadline.

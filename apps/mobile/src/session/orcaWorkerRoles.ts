@@ -163,7 +163,7 @@ export interface OrcaSubmittedRoute {
  *    恢复上一条路线)，运行设备与 SSH 任务不动。
  */
 export function orcaRoleRememberMutation(
-  form: Pick<OrcaWorkerFormValue, 'role' | 'initialTask' | 'permissionMode' | 'agent' | 'model' | 'executionDeviceId'>,
+  form: Pick<OrcaWorkerFormValue, 'role' | 'initialTask' | 'permissionMode' | 'followPermissionDefault' | 'agent' | 'model' | 'executionDeviceId'>,
   route: OrcaSubmittedRoute,
 ): OrcaWorkerRolesMutation {
   const task = form.initialTask;
@@ -175,7 +175,7 @@ export function orcaRoleRememberMutation(
       kind: 'remember',
       role: form.role,
       ...(rememberTask ? { task } : {}),
-      permission: form.permissionMode,
+      ...(!form.followPermissionDefault ? { permission: form.permissionMode } : {}),
     };
   }
   const model = form.model;
@@ -203,7 +203,7 @@ export function orcaRoleRememberMutation(
     kind: 'remember',
     role: form.role,
     ...(rememberTask ? { task } : {}),
-    permission: form.permissionMode,
+    ...(!form.followPermissionDefault ? { permission: form.permissionMode } : {}),
     ...(fullRoute ? { model: fullRoute } : {}),
     choice,
   };

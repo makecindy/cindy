@@ -857,6 +857,33 @@ describe('MakerScheduleRunner send outcome policy', () => {
     }
   });
 
+  // #14021 / unit: capture the failed run through fire(), including its terminal-event origin.
+  it.each([
+    ['pi', 'peer', '404 status code (no body)', true],
+    ['pi', null, '404 status code (no body)', false],
+    ['pi', 'peer', '429 status code (no body)', false],
+    ['codex', 'peer', '404 status code (no body)', false],
+  ] as const)('records remote Pi context selectively (%s, %s, %s)', async (agentKind, agentDeviceId, message, addHint) => {
+    const h = createSessionHarness(async (_input, opts) => {
+      await opts?.onAccepted?.();
+      h.emit({ type: 'error', data: { message, isTerminal: true } });
+      return { accepted: true };
+    });
+    Object.assign(h.session, { agentKind, agentDeviceId });
+    const { runner, notifier } = createRunnerHarness(h.session, {
+      resolveModelSelection: async selection => selection,
+    });
+    const schedule = baseSchedule({ agentKind, modelAgentDeviceId: agentDeviceId ?? '' });
+    await expect(runner.fire(schedule, createFireContext())).rejects.toThrow(message);
+    const run = latestNotifiedRun(notifier);
+    expect(run.status).toBe('failed');
+    if (addHint) {
+      expect(run.errorMsg).toMatch(/^404 status code \(no body\)\nThe Pi session on the selected remote computer/);
+    } else {
+      expect(run.errorMsg).toBe(message);
+    }
+  });
+
   it('keeps quota failures in scheduler notifications free of IM recovery instructions', async () => {
     const h = createSessionHarness(async (_message, opts) => {
       await opts?.onAccepted?.();

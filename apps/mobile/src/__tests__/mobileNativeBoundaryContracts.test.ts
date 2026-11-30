@@ -117,6 +117,78 @@ describe('mobile native boundary contracts', () => {
     expect(source).toContain('unsignedIntegerValue(notification.userInfo?[AVAudioSessionRouteChangeReasonKey])');
   });
 
+  // guard: mobile-development.md native audio boundary — JS tests cannot run AVAudioSession or
+  // CoreAudio capture. Lock in speech-ready session mode, Bluetooth HFP input routing,
+  // and shared session ownership matching.
+  it('configures iOS realtime voice capture for speech dynamics and Bluetooth HFP', () => {
+    const swift = readFileSync(
+      resolve(process.cwd(), 'modules/xdt-mobile-realtime-audio/ios/XdtMobileRealtimeAudioModule.swift'),
+      'utf8',
+    );
+
+    expect(swift).toContain('private let captureSessionCategory: AVAudioSession.Category = .playAndRecord');
+    expect(swift).toContain('private let captureSessionMode: AVAudioSession.Mode = .default');
+    expect(swift).not.toContain('mode: .measurement');
+    expect(swift).not.toContain('== .measurement');
+    expect(swift).toContain('.allowBluetoothHFP');
+    expect(swift).toContain('.allowBluetooth');
+    expect(swift).toContain('sessionMatchesCaptureConfiguration(session)');
+    expect(swift).toContain('try session.setCategory(captureSessionCategory, mode: captureSessionMode, options: captureSessionOptions)');
+  });
+
+  it('keeps iOS and Android full-duplex voice call AEC, playback, and capability probe wired', () => {
+    const iosCapture = readFileSync(
+      resolve(process.cwd(), 'modules/xdt-mobile-realtime-audio/ios/XdtAudioCapture.m'),
+      'utf8',
+    );
+    const iosModule = readFileSync(
+      resolve(process.cwd(), 'modules/xdt-mobile-realtime-audio/ios/XdtMobileRealtimeAudioModule.swift'),
+      'utf8',
+    );
+    const androidCapture = readFileSync(
+      resolve(process.cwd(), 'modules/xdt-mobile-realtime-audio/android/src/main/java/com/xdtmaker/realtimeaudio/XdtAudioCapture.kt'),
+      'utf8',
+    );
+    const androidPlayer = readFileSync(
+      resolve(process.cwd(), 'modules/xdt-mobile-realtime-audio/android/src/main/java/com/xdtmaker/realtimeaudio/XdtAudioPlayer.kt'),
+      'utf8',
+    );
+    const androidModule = readFileSync(
+      resolve(process.cwd(), 'modules/xdt-mobile-realtime-audio/android/src/main/java/com/xdtmaker/realtimeaudio/XdtMobileRealtimeAudioModule.kt'),
+      'utf8',
+    );
+    const jsBridge = readFileSync(
+      resolve(process.cwd(), 'src/session/mobileRealtimeAudio.ts'),
+      'utf8',
+    );
+
+    // iOS full-duplex VoiceProcessingIO + in-engine 24 kHz player
+    expect(iosModule).toContain('mode: .voiceChat');
+    expect(iosCapture).toContain('setVoiceProcessingEnabled:YES');
+    expect(iosCapture).toContain('enqueuePlaybackItemId:');
+    expect(iosCapture).toContain('stopPlayback');
+    expect(iosCapture).toContain('captureMuted');
+    expect(iosCapture).toContain('playCueKind:');
+    expect(iosModule).toContain('AsyncFunction("enqueuePlayback")');
+    expect(iosModule).toContain('AsyncFunction("stopPlayback")');
+    expect(iosModule).toContain('AsyncFunction("setCaptureMuted")');
+    expect(iosModule).toContain('AsyncFunction("playCue")');
+
+    // Android full-duplex MODE_IN_COMMUNICATION + AcousticEchoCanceler + AudioTrack player
+    expect(androidCapture).toContain('VOICE_COMMUNICATION');
+    expect(androidCapture).toContain('AcousticEchoCanceler');
+    expect(androidModule).toContain('MODE_IN_COMMUNICATION');
+    expect(androidPlayer).toContain('USAGE_VOICE_COMMUNICATION');
+    expect(androidModule).toContain('AsyncFunction("enqueuePlayback")');
+    expect(androidModule).toContain('AsyncFunction("stopPlayback")');
+    expect(androidModule).toContain('AsyncFunction("setCaptureMuted")');
+    expect(androidModule).toContain('AsyncFunction("playCue")');
+
+    // Cold-update capability probe gracefully detects older native binaries
+    expect(jsBridge).toContain('isMobileVoiceCallAudioSupported');
+    expect(jsBridge).toContain('startMobileVoiceCallAudio');
+  });
+
   it('cancels voice runs in both composers when the app enters the background', () => {
     const newSessionSource = readFileSync(
       resolve(process.cwd(), 'app/sessions/new.tsx'),

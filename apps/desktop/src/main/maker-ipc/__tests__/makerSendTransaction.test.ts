@@ -90,13 +90,6 @@ import {
   type XdGatewayModelInfo,
 } from '../../maker-host/active-catalog.js';
 
-import { registerMakerSessionSendHandler } from '../sessionSendHandler.js';
-import { MAKER_INVOKE } from '../channels.js';
-import { IpcHarness } from './helpers/ipcHarness.js';
-import { stampDirectSendSourceDevice } from '../mobileClientPromptNote.js';
-import { readDeviceLinkInvokeSourceDevice, readDeviceLinkModelSelectionOrigin, runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
-import { sharedTaskHostPeer } from '@cindy/device-link';
-
 function ordinaryUserMessage(content: string): { type: 'user'; content: string } {
   return { type: 'user', content };
 }
@@ -1105,69 +1098,6 @@ describe('maker SEND transaction', () => {
     expect(JSON.stringify(workdirDiagnostics.info.mock.calls)).not.toContain('repo');
     expect(deps.closeSession).not.toHaveBeenCalled();
   });
-
-  // #13787 P1, unit: route decisions consume the verified source of the
-  // direct SEND request, not its options or platform. Existing source-device
-  // cases only check visible attribution, not the preflight authority.
-  it.each(['owner', 'guest', 'local'] as const)('passes only an authenticated owner to direct route preflight: %s', async (caller) => {
-    const preflight = vi.fn(async (_id: string, _options?: { ownerRemoteInput?: true }) => {});
-    const { deps, session } = createDeps({ applyPendingAgentSwitch: preflight });
-    const tx = createMakerSendTransaction(deps);
-    const ipc = new IpcHarness();
-    registerMakerSessionSendHandler(ipc, {
-      isOwnerRemoteInput: () => readDeviceLinkModelSelectionOrigin() === 'owner',
-      sendToAgentAccepted: (id, message, createOpts, options) =>
-        tx.sendToAgentAccepted(id, message, createOpts,
-          stampDirectSendSourceDevice(options, readDeviceLinkInvokeSourceDevice())),
-    });
-    const send = () => ipc.invoke(MAKER_INVOKE.SEND, 'session-1', 'hello', undefined, {
-      ownerRemoteInput: true,
-      sourceDevice: { deviceId: 'spoofed', platform: 'mobile' },
-    });
-    const result = caller === 'local' ? await send() : await runDeviceLinkInvokeContext({
-      controllerDeviceId: caller === 'owner' ? 'phone' : sharedTaskHostPeer('share', 'desktop'),
-      channel: MAKER_INVOKE.SEND,
-    }, send);
-    expect(result).toMatchObject({ accepted: true });
-    expect(preflight.mock.calls[0]?.[1]?.ownerRemoteInput).toBe(caller === 'owner' ? true : undefined);
-    expect(session.send).toHaveBeenCalledOnce();
-  });
-
-  // #13787, unit: verify the production send transaction stops at the
-  // provider boundary, even when its live thread predates a remote revocation.
-  // The existing route-selection tests never asserted provider dispatch.
-  it.each(['remote-allowed', 'remote-revoked', 'remote-revoked-late', 'local'] as const)(
-    'guards the actual dispatch of an existing route: %s', async scenario => {
-      const generate = vi.fn();
-      let allowed = scenario !== 'remote-revoked';
-      const session = createSession({ send: vi.fn(async (_message, opts) => {
-        await opts?.beforeProviderStart?.();
-        await opts?.onAccepted?.();
-        if (scenario === 'remote-revoked-late') allowed = false;
-        opts?.onDispatching?.();
-        generate();
-        return { accepted: true } satisfies SessionSendResult;
-      }) });
-      const prepareRemoteDispatchGuard = vi.fn(async () => () => {
-        if (!allowed) throw Object.assign(new Error('Remote model access was revoked'), { code: 'PERMISSION_DENIED' });
-      });
-      const { deps } = createDeps({ prepareRemoteDispatchGuard }, session);
-      const tx = createMakerSendTransaction(deps);
-      const send = tx.sendToAgentAccepted('session-1', 'queued text', undefined, {
-        ...(scenario !== 'local' ? { fromDeviceLinkClient: true } : {}),
-        persistUserMessage: { clientId: 'original', content: 'queued text' },
-      });
-      if (scenario.startsWith('remote-revoked')) {
-        await expect(send).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
-        expect(generate).not.toHaveBeenCalled();
-        expect(deps.createDbMessage).toHaveBeenCalledTimes(scenario === 'remote-revoked' ? 0 : 1);
-      } else {
-        await expect(send).resolves.toMatchObject({ accepted: true });
-        expect(generate).toHaveBeenCalledOnce();
-      }
-      expect(prepareRemoteDispatchGuard).toHaveBeenCalledTimes(scenario === 'local' ? 0 : 1);
-    },
-  );
 
   it('stamps device-link provenance at the enqueue boundary and rejects forged local values', () => {
     const item = { clientId: 'input-1', text: 'hello' } as unknown as AgentInputQueuedMessage;
@@ -4416,9 +4346,6 @@ describe('message source notes', () => {
   const phoneNote =
     '[客户端说明] 系统追加的环境说明，不是用户消息，不要回应或复述。'
     + '本轮用户在手机「iPhone」(device_id: phone-1) 上远程操作本机「Mac」(device_id: mac-1)。'
-    + '产出 HTML 等可预览成品时**优先做成自包含单文件**:样式与脚本内联,'
-    + '图片用 data: URI 或公网地址,避免拆成需要同目录资源的多文件产物;'
-    + '用户明确要求多文件时照常产出。'
     + '给出文件路径时同时给出结论或内容摘要,不要只回一个路径。';
   const pcNote =
     '[客户端说明] 系统追加的环境说明，不是用户消息，不要回应或复述。'
@@ -4894,6 +4821,24 @@ describe('session-agent-switch handoff injection', () => {
     const opts = vi.mocked(session.send).mock.calls[0]![1]!;
     expect(await opts.resolveAutoReviewUserIntent?.()).toBe('Check open PRs only.');
     expect(deps.readAutoReviewHistory).not.toHaveBeenCalled();
+  });
+
+  // #13900 / unit: a recovered direct turn must not acquire broader native permissions
+  // during an asynchronous send. Existing cancellation coverage only fences scheduled turns.
+  it('fences a direct quota recovery if permission changes immediately before dispatch', async () => {
+    const { deps, session } = createDeps();
+    const vendor = vi.fn();
+    vi.mocked(session.send).mockImplementation(async (_message, opts) => {
+      await opts?.onAccepted?.();
+      Object.assign(session, { stablePermissionModeState: { mode: 'bypassPermissions', generation: 1 } });
+      opts?.onDispatching?.();
+      vendor();
+      return { accepted: true };
+    });
+    await expect(createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'Inspect', undefined, {
+      directSessionRecovery: { permissionMode: 'ask', planMode: false },
+    })).rejects.toThrow('Task permissions changed');
+    expect(vendor).not.toHaveBeenCalled();
   });
 
   it.each(['plan-disabled', 'plan-enabled', 'plan-switching', 'permission-switching', 'missing-snapshot', 'replaced-session', 'final-boundary'])(

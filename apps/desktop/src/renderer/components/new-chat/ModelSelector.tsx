@@ -59,13 +59,7 @@ import { flashScrollbar } from '@/lib/scrollbarAutoHide';
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { MorphPopover } from '@/components/ui/morph-popover';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
+import { EffortQuickMenu, EFFORT_QUICK_MENU_SURFACE_CLASS, type EffortQuickMenuSpeed } from './EffortQuickMenu';
 import { currentFocusedRow } from '@/components/ui/dropdown-menu-highlight';
 import {
   COMPOSER_MENU_ROW,
@@ -92,8 +86,9 @@ import {
 } from './UnifiedModelPanel';
 import { matchPluginModels, PluginModelIcon, PluginModelsSection, type PluginModelsPickerProps } from './PluginModelsSection';
 import { useFavoritePluginModelCount } from '@/features/cc-agent/pluginModelFavorites';
-import { MODEL_GROUPS_DEFAULTS } from '../../../shared/modelGroups';
+import { MODEL_GROUPS_DEFAULTS, modelGroupUniformEffort } from '../../../shared/modelGroups';
 import { isSourceRouteProviderId } from '@/features/model-groups/sourceRouteProviders';
+import { MixedBalanceProvider } from './MixedBalance';
 import {
   buildPanelModelGroups,
   resolveModelSelectorDeviceGroups,
@@ -102,16 +97,19 @@ import {
   useModelSelectorSmartRouting,
 } from './modelSelectorSmartRouting';
 import { refreshModelGroups } from '@/features/model-groups/modelGroupsClient';
-import { buildModelGroupPickerRows, matchModelGroupRows, ModelGroupIcon, ModelGroupsPickerSection, useFavoriteModelGroupCount, useModelGroupPickerRows, type ModelGroupsPickerProps } from './ModelGroupsPickerSection';
+import { buildModelGroupPickerRows, matchModelGroupRows, MODEL_GROUP_EFFORTS, ModelGroupIcon, ModelGroupsPickerSection, useFavoriteModelGroupCount, useModelGroupPickerRows, type ModelGroupsPickerProps } from './ModelGroupsPickerSection';
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
+import { isPluginEngineEffort } from '../../../shared/pluginEngines';
 import {
   PluginEngineSessionPanel,
   usePluginEngineChoiceLabel,
+  usePluginEngineEffortLabel,
   type PluginEnginePendingSelection,
   type PluginEngineSessionPickerProps,
   type PluginEnginesPickerProps,
 } from './PluginEnginesSection';
 import {
+  pluginEngineModelRows,
   PLUGIN_ENGINE_DEFAULT_MODEL,
   isSamePluginEngineChoice,
   pluginEngineModelName,
@@ -296,6 +294,12 @@ const MODEL_DISCOVERY_INDICATOR_DELAY_MS = 300;
 export const UNIFIED_COMPACT_PANEL_MAX_WIDTH_PX = 460;
 export const UNIFIED_COMPACT_PANEL_WIDTH_CLASS =
   'w-max min-w-[300px] max-w-[min(460px,calc(100vw-48px))]';
+/**
+ * 输入框入口(带快速配置底栏)的面板固定取上限宽度,不按内容伸缩:同一个输入框里,浏览分享来的
+ * 供应商、另一台电脑或插件引擎时行里没有价格,按内容算会缩到 300px,和草稿里的 460px 不一样宽,
+ * 底栏的「配置模型」也被挤成图标(2026-11-29 用户反馈「应该一样宽」)。视口不够时同样收窄。
+ */
+export const UNIFIED_COMPOSER_PANEL_WIDTH_CLASS = 'w-[min(460px,calc(100vw-48px))]';
 
 /**
  * 标签降级按选择器 pane 宽度生效。这里的 width 是整个 pane 宽度，不是模型名
@@ -673,6 +677,8 @@ interface RowModel {
   /** 展示图标 id(AI Gateway / 目录设定,SectionModel.icon);flat 列表的 ModelDescriptor 无此字段。 */
   icon?: string;
   availability?: 'available' | 'requires_payment';
+  /** 组织供应商的上游要求本人申请(BYOK v3)；与 requires_payment 同锁，换成申请文案与入口。 */
+  upstreamAccess?: { applyUrl?: string };
 }
 
 type Translate = (key: string, options?: { defaultValue?: string }) => string;
@@ -954,6 +960,13 @@ export interface ModelSelectorBaseProps {
    * 其他消费方(ScheduleChips / ImDefaultSettingsSection / CreateWorkerPopover 等)不传 = 行为不变。
    */
   sourceDisconnected?: boolean;
+  /**
+   * The task's next send hands it to the single engine the Cindy AI catalog names for this model
+   * (silent switch, docs/dev-rules/protocol-compatibility/model-access-silent-switch.md), so the
+   * current engine lacking the model is not something the user has to fix. Only the task composer
+   * passes it; every other consumer keeps the unavailable state.
+   */
+  silentSwitchTarget?: AgentKind;
   /** Check the fixed source of a saved model against the local catalog. */
   checkSavedSource?: boolean;
   /** A saved draft retains its model trigger while the source is being checked or unavailable. */
@@ -1054,6 +1067,8 @@ export interface ModelSelectorBaseProps {
   unifiedSelectionPolicy?: UnifiedModelPanelProps['selectionPolicy'];
   /** 语义同 ModelSelectorContentProps.recordRecentUsage（选中成功后记入「最近使用」）。 */
   recordRecentUsage?: boolean;
+  /** 语义同 ModelSelectorContentProps.quickConfig(对话入口的面板形态)。 */
+  quickConfig?: ModelSelectorContentBaseProps['quickConfig'];
   /**
    * composer pill 尾部的**引擎小标**(model-selector-unified §1.1)。
    *
@@ -1242,6 +1257,12 @@ export interface ModelSelectorContentBaseProps {
    * (ChatInput 的新任务草稿与会话内)开启,且 SSH / device-link 远程不开启。
    */
   recordRecentUsage?: boolean;
+  /**
+   * 对话入口的统一面板形态:固定取上限宽度,底栏只放左侧入口。只有 ChatInput 传;
+   * `device` = 远程控制的那台电脑(底栏左侧写它的名字,替代「配置模型」)。
+   * 推理强度与速度在行尾强度标、行的配置浮层和胶囊右侧的强度按钮(showEffortShortcut)里调。
+   */
+  quickConfig?: { device?: { deviceId: string; name: string | null } | null };
   /**
    * 统一面板里被选中的**收藏锚点** uid(规格 §1.5:选中的是那一条收藏副本,不是模型本体)。
    * 由调用方持有(草稿层),因为它与 (来源, 模型) 一样属于「当前选了什么」这份状态。
@@ -1466,6 +1487,7 @@ function ModelSelectorContentView({
   unifiedAgents: requestedUnifiedAgents,
   unifiedSelectionPolicy = 'personalized',
   recordRecentUsage = false,
+  quickConfig,
   selectedFavoriteUid = null,
   onSessionFavoriteAnchorChange,
   onUnifiedSelect: onUnifiedSelectProp,
@@ -3033,6 +3055,9 @@ function ModelSelectorContentView({
     if (
       anchor &&
       !reselectEmitsChange &&
+      // 待切到插件引擎时,面板上选中的是那个引擎,不是底下还在跑的这一行:点收藏选回它是一次真的
+      // 选择(要把待切换撤掉),不能当成「已经选中、只对齐档位」直接返回。
+      !pluginEngines?.active &&
       isSelectedRow(args.providerId, args.wireModelId) &&
       liveAgentKind !== null &&
       vendorKeyToAgentKind(args.config.engine) === liveAgentKind
@@ -3428,6 +3453,38 @@ function ModelSelectorContentView({
       });
   };
 
+  // 组织供应商的上游(如账号池)还没批准本人：管理员代开不了，只能引导用户自己去申请。
+  // 链接由服务端校验为 https，仍经 Main 的 shell:open-external(只放行 http/https)打开。
+  const showUpstreamApplicationRequired = (access: { applyUrl?: string } | undefined) => {
+    if (!confirmDialog) return;
+    const applyUrl = access?.applyUrl;
+    void confirmDialog
+      .confirm({
+        title: t('newChat.modelSelector.upstreamApplication.title'),
+        description: t(
+          applyUrl
+            ? 'newChat.modelSelector.upstreamApplication.description'
+            : 'newChat.modelSelector.upstreamApplication.descriptionNoLink',
+        ),
+        ...(applyUrl
+          ? {
+              confirmText: t('newChat.modelSelector.upstreamApplication.action'),
+              cancelText: t('newChat.modelSelector.upstreamApplication.dismiss'),
+            }
+          : {
+              confirmText: t('newChat.modelSelector.upstreamApplication.dismiss'),
+              showCancel: false,
+            }),
+      })
+      .then((accepted) => {
+        if (accepted && applyUrl) void window.electronAPI.openExternal(applyUrl);
+      });
+  };
+  const showLockedModel = (model: Pick<RowModel, 'upstreamAccess'> | undefined) => {
+    if (model?.upstreamAccess) showUpstreamApplicationRequired(model.upstreamAccess);
+    else showPaymentRequired();
+  };
+
   // ── 单个模型行 ───────────────────────────────────────────────────────────
   // provider 非空(分段模式)→ 名字前缀该来源的 mark;null(flat / device-link)→ 无前缀。
   const renderModelItem = (provider: ProviderView | null, model: RowModel) => {
@@ -3460,6 +3517,17 @@ function ModelSelectorContentView({
           }));
     const disabled = interactionDisabled || modelDisabledOf(provider, model.id);
     const paymentRequired = model.availability === 'requires_payment';
+    const upstreamApplication = paymentRequired && !!model.upstreamAccess;
+    const lockedBadgeLabel = t(
+      upstreamApplication
+        ? 'newChat.modelSelector.upstreamApplication.badge'
+        : 'newChat.modelSelector.paymentRequired.badge',
+    );
+    const lockedUnlockLabel = t(
+      upstreamApplication
+        ? 'newChat.modelSelector.upstreamApplication.unlock'
+        : 'newChat.modelSelector.paymentRequired.unlock',
+    );
     const disabledReason = subscriptionDirectDisabledReason(model.id);
     // 只选择模型 id 的入口没有 effort / Fast 语义；继续展示目录默认档会让用户
     // 误以为该值可在当前入口调整。选择事务仍由 handleRowSelect 独立解析 effort，
@@ -3540,7 +3608,7 @@ function ModelSelectorContentView({
             aria-disabled={disabled ? true : undefined}
             aria-label={
               paymentRequired
-                ? [displayName, showModelId ? model.id : null, t('newChat.modelSelector.paymentRequired.unlock')].filter(Boolean).join(' · ')
+                ? [displayName, showModelId ? model.id : null, lockedUnlockLabel].filter(Boolean).join(' · ')
                 : undefined
             }
             title={disabledReason ?? undefined}
@@ -3558,7 +3626,7 @@ function ModelSelectorContentView({
             onClick={() => {
               if (disabled) return;
               if (paymentRequired) {
-                showPaymentRequired();
+                showLockedModel(model);
                 return;
               }
               handleRowSelect(providerId, model.id);
@@ -3567,7 +3635,7 @@ function ModelSelectorContentView({
               if (ev.target !== ev.currentTarget || disabled) return;
               if (paymentRequired && (ev.key === 'Enter' || ev.key === ' ')) {
                 ev.preventDefault();
-                showPaymentRequired();
+                showLockedModel(model);
                 return;
               }
               if (ev.key === 'ArrowLeft' && hasOptions) {
@@ -3644,12 +3712,12 @@ function ModelSelectorContentView({
                           data-payment-required-unlock
                           className="invisible shrink-0 select-none text-11 font-medium text-[var(--text-secondary)] group-hover/row:visible group-focus-within/row:visible"
                         >
-                          {t('newChat.modelSelector.paymentRequired.unlock')}
+                          {lockedUnlockLabel}
                         </span>
                       )}
                       {paymentRequired && (
                         <Badge data-payment-required-badge icon={<Lock size={11} />}>
-                          {t('newChat.modelSelector.paymentRequired.badge')}
+                          {lockedBadgeLabel}
                         </Badge>
                       )}
                       {isHiddenSelectedModel && (
@@ -4050,8 +4118,13 @@ function ModelSelectorContentView({
             // popover 裁掉超出部分,用户就翻不到最后几行(2026-08-13 实测)。列表侧配
             // min-h-0 + flex-1 收缩并内部滚动,搜索框与底部 footer 始终露着。
             'max-h-[min(560px,calc(100vh-120px))]',
-            // 紧凑宽度契约见 UNIFIED_COMPACT_PANEL_WIDTH_CLASS；field 入口仍绑 trigger。
-            fluidWidth ? 'w-full min-w-0' : UNIFIED_COMPACT_PANEL_WIDTH_CLASS,
+            // 紧凑宽度契约见 UNIFIED_COMPACT_PANEL_WIDTH_CLASS；field 入口仍绑 trigger；
+            // 输入框入口固定宽度(UNIFIED_COMPOSER_PANEL_WIDTH_CLASS)。
+            fluidWidth
+              ? 'w-full min-w-0'
+              : quickConfig
+                ? UNIFIED_COMPOSER_PANEL_WIDTH_CLASS
+                : UNIFIED_COMPACT_PANEL_WIDTH_CLASS,
           )}
         >
           {/* 设计稿 .search-wrap:无框平铺行 + 底部 hairline(不是独立的胶囊输入框)。 */}
@@ -4081,6 +4154,11 @@ function ModelSelectorContentView({
           </div>
           {localCatalogNotice && <div className="shrink-0 p-2">{localCatalogNotice}</div>}
           {sshCodexNotice && <div className="shrink-0 p-2">{sshCodexNotice}</div>}
+          {/* 任务在本机时，路由和有几个账号的供应商那几格写成员的平均余额(MixedBalance.tsx)；面板关着或任务在别的电脑上时不读。 */}
+          <MixedBalanceProvider
+            config={rawHomeSourceRouteConfig}
+            enabled={pickerOpen && !homeDeviceId && !deviceIdProp && !remoteAgent?.catalogHostDeviceId && !providersOverride && !sshCatalogProviders}
+          >
           <UnifiedModelPanel
             // The offline note above already explains why this share lists no models; skip the
             // generic "no matching models" line under it (a search still reports no results).
@@ -4283,6 +4361,9 @@ function ModelSelectorContentView({
             paymentRequiredLabel={t('newChat.modelSelector.paymentRequired.badge')}
             paymentRequiredUnlockLabel={t('newChat.modelSelector.paymentRequired.unlock')}
             onPaymentRequired={showPaymentRequired}
+            upstreamApplicationLabel={t('newChat.modelSelector.upstreamApplication.badge')}
+            upstreamApplicationUnlockLabel={t('newChat.modelSelector.upstreamApplication.unlock')}
+            onUpstreamApplicationRequired={showUpstreamApplicationRequired}
             configurationEnabled={configurationEnabled}
             selectionPolicy={unifiedSelectionPolicy}
             recordRecentUsage={recordRecentModelsOnSelect}
@@ -4431,9 +4512,27 @@ function ModelSelectorContentView({
             {...(overlayContentClassName !== undefined
               ? { overlayClassName: overlayContentClassName }
               : {})}
+            {...(quickConfig ? {
+              quickConfig: {
+                // 远程控制另一台电脑:左侧写那台的名字(那台的供应商要到那台上改,「配置模型」本来也不显示)。
+                // 正在看自己另一台电脑上的目录(Agent 在那台运行)时同样写那台的名字，不留空；分享来的供应商照旧给「配置模型」。
+                leading: quickConfig.device && deviceId
+                  ? { kind: 'device' as const, deviceId: quickConfig.device.deviceId, name: quickConfig.device.name }
+                  : showProvidersEntry
+                    ? { kind: 'connect' as const, disabled: interactionDisabled, onClick: navigateToProviders }
+                    : remoteBrowse && !isProviderShareAgentDeviceId(remoteBrowse.deviceId)
+                      ? {
+                          kind: 'device' as const,
+                          deviceId: remoteBrowse.deviceId,
+                          name: remoteAgentDevices?.find((device) => device.deviceId === remoteBrowse.deviceId)?.name ?? null,
+                        }
+                      : null,
+              },
+            } : {})}
           />
-          {/* 「配置模型」只对本机目录与分享来的供应商展示(见 showProvidersEntry)。 */}
-          {showProvidersEntry && (
+          </MixedBalanceProvider>
+          {/* 「配置模型」只对本机目录与分享来的供应商展示(见 showProvidersEntry)。快速配置底栏自带这一入口。 */}
+          {!quickConfig && showProvidersEntry && (
             <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--model-dropdown-border)] px-3.5 py-2">
               <button
                 type="button"
@@ -4768,6 +4867,7 @@ export function ModelSelector({
   unifiedSelectionPolicy = 'personalized',
   engineMarkVendor = null,
   recordRecentUsage = false,
+  quickConfig,
   selectedFavoriteUid = null,
   onSessionFavoriteAnchorChange,
   onUnifiedSelect,
@@ -4780,6 +4880,7 @@ export function ModelSelector({
   'data-setting-id': settingId,
   currentProviderId,
   sourceDisconnected = false,
+  silentSwitchTarget,
   checkSavedSource = false,
   preserveDraftModel = false,
   actualRoute = false,
@@ -4793,6 +4894,7 @@ export function ModelSelector({
   const { t, i18n } = useTranslation();
   // 插件引擎的显示名：在自己另一台电脑上的带电脑名。
   const pluginEngineChoiceLabel = usePluginEngineChoiceLabel();
+  const pluginEngineEffortLabel = usePluginEngineEffortLabel();
   const [open, setOpen] = useState(false);
   const openRef = useRef(false);
   const sshCodexRefresh = sshCodex?.refresh;
@@ -5027,7 +5129,13 @@ export function ModelSelector({
     ?? currentModel?.displayName;
   const labelKey = JSON.stringify([deviceId ?? null, currentProviderId ?? null, agentKind, modelId]);
   const lastModelName = useRef<{ key: string; name: string | undefined } | null>(null);
-  const modelName = catalogName
+  // The target entry owns the preview name. The current engine's flattened model list can
+  // contain the same ID from a different source.
+  const silentSwitchModel = silentSwitchTarget && routeProvider && silentSwitchTarget !== agentKind
+    ? getModel(routeProvider, modelId, silentSwitchTarget)
+    : undefined;
+  const modelName = (silentSwitchModel?.silentSwitch === true ? silentSwitchModel.name : undefined)
+    ?? catalogName
     ?? localFallbackName
     ?? (lastModelName.current?.key === labelKey ? lastModelName.current.name : undefined);
   useEffect(() => {
@@ -5224,6 +5332,11 @@ export function ModelSelector({
     activeRouteBadgeName,
     shownModelGroupRow,
   } = triggerRouting;
+  // 草稿在底栏给这个任务单独调过推理强度时，按钮写它，不写路由自己的。
+  const routeTaskEffort = shownModelGroupRow ? modelGroups?.taskEffort?.value ?? null : null;
+  const shownModelGroupEffortLabel = routeTaskEffort
+    ? t(`effortLevels.${routeTaskEffort}`, { defaultValue: routeTaskEffort })
+    : shownModelGroupRow?.effortLabel;
   // 已建任务的断开态保留模型身份；菜单同时提供重新连接与改选其他来源。
   // 草稿处于未隐藏的供应商路由下时，单个成员断开由路由在发送时改走其他可用成员，不误报整条断连。
   const showSourceDisconnected = !noSource && !!currentProviderId &&
@@ -5236,6 +5349,13 @@ export function ModelSelector({
   // The read failed because the provider's service could not be reached: say that, not "not updated".
   const staleUnreachable = showStaleList && routeProvider?.subscriptionReadUnreachable === true;
   const showSourceIssue = showSourceDisconnected || showStaleList;
+  // The next send moves the task to the engine its catalog names, so the model missing on the
+  // current engine is a pending switch. Preview the target only on the composer button.
+  const silentSwitchAgent = silentSwitchTarget && silentSwitchModel?.silentSwitch === true &&
+    selectedSourceUnavailable && !showStaleList
+    ? agentOptionOf(silentSwitchTarget === 'claude-code' ? 'cc' : silentSwitchTarget)
+    : null;
+  const showSourceWarning = showSourceIssue && !silentSwitchAgent;
   const issueColor = showStaleList ? 'text-[var(--text-secondary)]' : 'text-[var(--error-fg)]';
   const IssueIcon = staleUnreachable ? WifiOff : showStaleList ? Clock3 : selectedSourceUnavailable ? CircleAlert : Unplug;
   const unreachableVendorKey = routeProvider?.subscriptionAccountPool
@@ -5251,8 +5371,13 @@ export function ModelSelector({
   const sourceIssueHeaderLabel = staleUnreachable ? t('newChat.modelSelector.source.unreachableDetail') : sourceIssueLabel;
   const baseAriaLabel = noSource
     ? t('newChat.modelSelector.source.connect')
-    : showSourceIssue
+    : showSourceWarning
       ? `${sourceIssueLabel}: ${displayIdentityLabel}`
+      : silentSwitchAgent
+        ? t('newChat.modelSelector.trigger.pendingAria', {
+            agent: silentSwitchAgent.label,
+            model: displayLabel,
+          })
       : agentIdentity?.state === 'pending' && agentName
         ? fullEffortLabel
           ? t('newChat.modelSelector.trigger.pendingAriaWithEffort', {
@@ -5282,7 +5407,12 @@ export function ModelSelector({
       selection.effort ? modelEffortLabel(t, model, selection.effort) : null,
       selection.fastMode ? t(selection.fastMode === 'ultrafast' ? 'newChat.modelSelector.speed.ultrafast' : 'newChat.modelSelector.meta.fastBadge') : null].filter(Boolean).join(' · ');
   };
-  const pendingSelectionTitle = currentSelection && agentIdentity?.state === 'pending' && currentAgentKind
+  const pendingSelectionTitle = silentSwitchAgent && currentAgentKind
+    ? t('newChat.modelSelector.trigger.currentAndNext', {
+        current: `${agentOptionOf(currentAgentKind === 'claude-code' ? 'cc' : currentAgentKind).label} · ${displayLabel}`,
+        next: `${silentSwitchAgent.label} · ${displayLabel}`,
+      })
+    : currentSelection && agentIdentity?.state === 'pending' && currentAgentKind
     ? t('newChat.modelSelector.trigger.currentAndNext', {
         current: describeSelection(currentSelection),
         next: describeSelection({ agentKind: currentAgentKind, model: modelId, providerId: currentProviderId ?? null, effort: showEffort ? effort : null, fastMode: triggerFastOn }),
@@ -5302,8 +5432,8 @@ export function ModelSelector({
     agentDeviceLabel ? `${label} · ${agentDeviceLabel}` : label;
   const activePluginModel = pluginModels?.active ?? null;
   const triggerTitleBase = withAgentDeviceLabel(pendingSelectionTitle
-    ? `${pendingSelectionTitle}${showSourceIssue ? ` · ${sourceIssueLabel}` : ''}`
-    : showSourceIssue ? baseAriaLabel : displayIdentityLabel);
+    ? `${pendingSelectionTitle}${showSourceWarning ? ` · ${sourceIssueLabel}` : ''}`
+    : showSourceWarning ? baseAriaLabel : displayIdentityLabel);
   // 插件引擎(草稿里选中的引擎，或运行在插件引擎上的任务)：trigger 写「引擎名 · 模型」，
   // 不画任何内置 Harness 的名字或标志(docs/plans/acp-plugin-bridge.md)。已建任务待切到插件引擎时
   // 与内置引擎的意图一样写成「下条：引擎 · 模型」，前面带等待标记。
@@ -5329,7 +5459,8 @@ export function ModelSelector({
         effort: resolvePluginEngineEffort(pluginEngineSession.engine, pluginEngineSession.modelId, pluginEngineSession.effort, 'session'),
       }
     : (() => {
-        const active = pluginEngines?.active;
+        // 存下的是用户建的路由(设置项、草稿)：它此刻解析到插件引擎也只是预览，按钮写路由名，不写引擎里的模型。
+        const active = shownModelGroupRow ? null : pluginEngines?.active;
         const engine = active ? pluginEngines?.engines.find((item) => isSamePluginEngineChoice(item, active)) : undefined;
         return active
           ? {
@@ -5382,7 +5513,9 @@ export function ModelSelector({
             .filter(Boolean).join(' · '),
         })
       : t('newChat.modelSelector.trigger.aria', { model: triggerTitle })
-    : activePluginModel || shownModelGroupRow ? triggerTitle : (pendingSelectionTitle ? triggerTitle : withAgentDeviceLabel(baseAriaLabel));
+    : activePluginModel || shownModelGroupRow || (pendingSelectionTitle && !silentSwitchAgent)
+      ? triggerTitle
+      : withAgentDeviceLabel(baseAriaLabel);
   const ariaLabel = ariaContext ? `${ariaContext}:${accessibleLabel}` : accessibleLabel;
   const isBudget = isCodexGatewayWireModel(modelId);
   const isFieldTrigger = triggerVariant === 'field';
@@ -5408,7 +5541,8 @@ export function ModelSelector({
   // ── composer pill 的引擎小标(model-selector-unified §1.1)─────────────────────
   // 传了 engineMarkVendor 就走新形态:harness 名字文本让位给尾部的一枚 mark,和深度档字
   // 紧挨着收尾(与面板行右侧三元组同构)。没传的入口一个像素都不变。
-  const engineMarkOption = engineMarkVendor ? agentOptionOf(engineMarkVendor) : null;
+  const displayedEngineMarkVendor = silentSwitchAgent?.vendor ?? engineMarkVendor;
+  const engineMarkOption = silentSwitchAgent ?? (engineMarkVendor ? agentOptionOf(engineMarkVendor) : null);
   // 引擎小标 + 深度在窄工具条下保留；极窄时让位给模型名。
   const showTriggerTail = (engineMarkOption || !!triggerEngine) ? !isUltraCompactToolbar : !isCompactToolbar;
   // 工具行真挤时，尾部整组让位给模型名（只看 composer 里的 trigger，不影响表单入口）。
@@ -5417,14 +5551,14 @@ export function ModelSelector({
     showTriggerTail && !isFieldTrigger && !isSettingsTrigger,
     composerRef,
     pillLabelRef,
-    `${dense}|${compactToolbar}|${ultraCompactToolbar}|${engineMarkVendor ?? ''}|${modelId}|${effort ?? ''}|${triggerFastOn}|${triggerEngine?.engine?.providerId ?? ''}|${triggerEngine?.modelId ?? ''}|${triggerEngine?.effort ?? ''}|${triggerEngine?.pending ? '1' : '0'}`,
+    `${dense}|${compactToolbar}|${ultraCompactToolbar}|${displayedEngineMarkVendor ?? ''}|${modelId}|${effort ?? ''}|${triggerFastOn}|${triggerEngine?.engine?.providerId ?? ''}|${triggerEngine?.modelId ?? ''}|${triggerEngine?.effort ?? ''}|${triggerEngine?.pending ? '1' : '0'}`,
   );
   const showTriggerTailContent = showTriggerTail && !collapseTriggerTail;
   const engineMarkNode = engineMarkOption ? (
     // aria-hidden:引擎名已经在 button 的 aria-label / title 里(displayIdentityLabel 仍带
     // agentIdentityLabel),这里再念一遍是重复。data 属性供接线测试定位。
     <span
-      data-composer-engine-mark={engineMarkVendor}
+      data-composer-engine-mark={displayedEngineMarkVendor}
       className="flex shrink-0 items-center"
       aria-hidden="true"
     >
@@ -5442,7 +5576,7 @@ export function ModelSelector({
   const agentIdentityPrefix =
     agentName &&
     !isCompactToolbar &&
-    (!engineMarkOption || agentIdentity?.state === 'pending') ? (
+    !engineMarkOption ? (
       <>
         <span
           className={cn(
@@ -5466,15 +5600,113 @@ export function ModelSelector({
   // 保留 useMorphPopover 作用域开关(仅 composer 工具条 opt-in;settings/CreateWorker 用 Radix 回退),
   // 但去掉 !isCreateAgentVariant —— 新建对话框工具条也走脱身上浮 morph,与会话内统一(2026-07-22)。
   const morphEnabled = useMorphPopover && !isFieldTrigger && !isSettingsTrigger;
+  // ── 胶囊右侧的强度按钮(拉杆 + 速度档)──────────────────────────────────────
+  // 面板底栏不再放拉杆后,它是「正在用的这一份」的快捷调档入口,按胶囊此刻写的是哪一类来定:
+  // 内置模型(强度 + 速度)、插件引擎的模型(只有强度)、草稿选中的智能路由(只改这个任务的强度)。
+  const shortcutAllowed = showEffortShortcut && morphEnabled && configurationEnabled === true &&
+    showTriggerTailContent && !noSource && !showSourceIssue && !remoteModelLoading && !remoteModelLoadFailed;
   const shortcutEfforts = triggerProviderModel?.efforts ?? [];
-  const splitEffortTrigger = showEffortShortcut && morphEnabled && configurationEnabled &&
-    showTriggerTailContent && !!effortLabel && shortcutEfforts.length > 1 &&
-    shortcutEfforts.some((level) => level === effort) && !!triggerProvider?.connected &&
-    !triggerEngine && !activePluginModel && !effectiveTriggerModelGroup && !modelGroups?.managedMeta &&
-    !noSource && !showSourceIssue && !remoteModelLoading && !remoteModelLoadFailed;
+  // 调速 = 模型条目支持 × 当前引擎运行时支持 × 该入口允许调(与面板行同一套判定)。
+  const shortcutSpeedCapable = triggerFastSupported && !!currentAgentKind &&
+    (typeof fastModeConfigurable === 'boolean' ? fastModeConfigurable : fastModeConfigurable.includes(currentAgentKind)) &&
+    !!(currentAgentKind === 'claude-code' ? cc.capabilities?.hasFastMode
+      : currentAgentKind === 'codex' ? codex.capabilities?.hasFastMode : pi.capabilities?.hasFastMode);
+  const effortShortcut: {
+    kind: 'model' | 'engine' | 'route';
+    label: string;
+    title: string;
+    efforts: readonly Effort[];
+    effort: Effort;
+    recommended: Effort | null;
+    labelOf: (effort: Effort) => string;
+    onEffortChange: (effort: Effort) => void | boolean | Promise<void | boolean>;
+    speed: EffortQuickMenuSpeed | null;
+  } | null = (() => {
+    if (!shortcutAllowed) return null;
+    if (triggerEngine) {
+      const engine = triggerEngine.engine;
+      if (!engine || !triggerEngine.effort || !triggerEngineEffortLabel) return null;
+      // 任务正在这个引擎上跑时按任务口径取档位表并写任务;待切换 / 草稿里选中的引擎走选择器的调档出口。
+      const session = !pluginEnginePending && pluginEngineSession ? pluginEngineSession : null;
+      const row = pluginEngineModelRows(engine, triggerEngine.modelId, session ? 'session' : 'new-task')
+        .find((item) => item.id === triggerEngine.modelId);
+      const adjust = pluginEngines?.onSelectEffort ?? pluginEngines?.onSelect;
+      if (!row || row.efforts.length < 2 || !(session || adjust)) return null;
+      const modelId = triggerEngine.modelId;
+      return {
+        kind: 'engine' as const,
+        label: triggerEngineEffortLabel,
+        title: triggerEngineFullEffortLabel ?? triggerEngineEffortLabel,
+        efforts: row.efforts,
+        effort: triggerEngine.effort,
+        recommended: row.defaultEffort ?? null,
+        labelOf: (value: Effort) => (isPluginEngineEffort(value) ? pluginEngineEffortLabel(value) : value),
+        onEffortChange: (value: Effort) => {
+          if (!isPluginEngineEffort(value)) return false;
+          return session
+            ? session.onSelectModel(modelId, value)
+            : adjust!({
+                providerId: engine.providerId, modelId, effort: value,
+                ...(engine.deviceId ? { deviceId: engine.deviceId } : {}),
+              });
+        },
+        speed: null,
+      };
+    }
+    if (activePluginModel) return null;
+    if (shownModelGroupRow) {
+      // 草稿选中智能路由(不是供应商路由、不是托管中的任务):只改这个任务的推理强度。路由没定档又没调过时
+      // 拉杆停在「中」只作起点，不发出去。
+      const control = modelGroups?.taskEffort;
+      const active = modelGroups?.active;
+      if (!control || !active || activeSourceRouteName || modelGroups?.managedMeta) return null;
+      const route = (active.deviceId
+        ? modelGroups?.devices?.find((device) => device.deviceId === active.deviceId)?.config
+        : modelGroups?.config
+      )?.routes.find((item) => item.id === active.id);
+      if (!route) return null;
+      const uniform = modelGroupUniformEffort(route);
+      const routeLabelOf = (value: Effort) => t(`effortLevels.${value}`, { defaultValue: value });
+      return {
+        kind: 'route' as const,
+        label: shownModelGroupEffortLabel ?? t('newChat.modelSelector.effortLabel'),
+        title: t('newChat.modelSelector.unified.routeTaskEffort', { name: route.name }),
+        efforts: MODEL_GROUP_EFFORTS as readonly Effort[],
+        effort: (control.value ?? uniform ?? 'medium') as Effort,
+        recommended: (uniform ?? null) as Effort | null,
+        labelOf: routeLabelOf,
+        onEffortChange: (value: Effort) => control.onChange(value),
+        speed: null,
+      };
+    }
+    if (effectiveTriggerModelGroup || modelGroups?.managedMeta) return null;
+    if (!effortLabel || shortcutEfforts.length < 2 || !shortcutEfforts.some((level) => level === effort) ||
+      !triggerProvider?.connected) return null;
+    return {
+      kind: 'model' as const,
+      label: effortLabel,
+      title: fullEffortLabel ?? effortLabel,
+      efforts: shortcutEfforts,
+      effort,
+      recommended: triggerProviderModel?.defaultEffort ?? null,
+      labelOf,
+      // The displayed effort may still be the old value while a write is queued.
+      onEffortChange: (level: Effort) => onEffortChange(level),
+      speed: shortcutSpeedCapable && onFastModeChange
+        ? {
+            value: triggerFastOn,
+            ultrafast: triggerProviderModel?.supportsUltrafastMode === true,
+            onChange: onFastModeChange,
+          }
+        : null,
+    };
+  })();
+  const splitEffortTrigger = effortShortcut !== null;
   const effortMenuLabel = t('newChat.modelSelector.effortLabel');
-  const effortShortcutLabel = `${effortMenuLabel} · ${fullEffortLabel}`;
-  const triggerAriaLabel = splitEffortTrigger
+  const effortShortcutLabel = effortShortcut?.kind === 'route'
+    ? effortShortcut.title
+    : `${effortMenuLabel} · ${effortShortcut?.title ?? ''}`;
+  const triggerAriaLabel = effortShortcut?.kind === 'model'
     ? t('newChat.modelSelector.trigger.aria', { model: displayIdentityLabel })
     : ariaLabel;
   const toolbarPillChrome =
@@ -5550,14 +5782,13 @@ export function ModelSelector({
       )}
       aria-label={triggerAriaLabel}
     >
-      {selectionPreparation ? (
+      {/* 胶囊上写的就是下一条消息会用的配置,待生效本身不再单独标「下条消息」(2026-11-30 用户裁决);
+          只有需要用户知道的过程态才标出来:准备中、切换失败。当前与下条消息各是什么仍在 title / aria-label 里。 */}
+      {(selectionPreparation === 'preparing' || selectionPreparation === 'failed') && (
         <span className="flex shrink-0 items-center gap-1 text-12 text-[var(--model-trigger-meta)]" role="status">
-          {selectionPreparation === 'preparing' ? <Spinner size={12} /> : selectionPreparation === 'failed'
-            ? <CircleAlert size={12} aria-hidden /> : <Clock3 size={12} aria-hidden />}
+          {selectionPreparation === 'preparing' ? <Spinner size={12} /> : <CircleAlert size={12} aria-hidden />}
           {t(`newChat.modelSelector.preparation.${selectionPreparation}`)}
         </span>
-      ) : (triggerEngine ? triggerEngine.pending : agentIdentity?.state === 'pending') && (
-        <Clock3 size={dense ? 11 : 12} data-model-selection-pending aria-hidden className="shrink-0 text-[var(--model-trigger-meta)]" />
       )}
       {triggerEngine ? (
         <>
@@ -5594,7 +5825,7 @@ export function ModelSelector({
           </span>
           {/* 与内置 composer trigger 保持一致：稳态且已知具体模型名时图标已表明引擎，不再前置「引擎名 ·」；
               待切引擎（下条：…）或仅有「默认模型」/不可用回退时保留引擎名前缀，完整「引擎 · 模型 · 深度」仍在 title / aria-label 里。 */}
-          {!isCompactToolbar && (triggerEngine.pending || !triggerEngineKnownModelName) && (
+          {!isCompactToolbar && !triggerEngineKnownModelName && (
             <>
               <span
                 className={cn(
@@ -5602,9 +5833,7 @@ export function ModelSelector({
                   isCreateAgentVariant ? 'text-12' : dense ? 'text-12' : 'text-13',
                 )}
               >
-                {triggerEngine.pending
-                  ? t('newChat.modelSelector.trigger.agent.pending', { agent: triggerEngine.name })
-                  : triggerEngine.name}
+                {triggerEngine.name}
               </span>
               <span
                 className={cn(
@@ -5634,7 +5863,7 @@ export function ModelSelector({
           >
             {triggerEngineModelLabel}
           </span>
-          {triggerEngineEffortLabel && showTriggerTailContent && (
+          {triggerEngineEffortLabel && showTriggerTailContent && !splitEffortTrigger && (
             <>
               <span
                 className={cn(
@@ -5675,11 +5904,25 @@ export function ModelSelector({
           </span>
         </>
       ) : shownModelGroupRow ? (
+        // 选的是路由：按钮只写路由名(与路由定的推理强度)，不写它此刻解析出的模型——真正用哪个由路由在开任务时决定。
         <>
           <ModelGroupIcon size={14} />
           <span ref={pillLabelRef} className={cn('min-w-0 truncate font-medium text-[var(--text-primary)]', dense ? 'text-12' : 'text-13')}>
             {shownModelGroupRow.name}
           </span>
+          {shownModelGroupEffortLabel && showTriggerTailContent && !splitEffortTrigger && (
+            <>
+              <span className={cn('shrink-0 font-normal text-[var(--model-trigger-meta)]', dense ? 'text-12' : 'text-13')} aria-hidden="true">
+                ·
+              </span>
+              <span
+                data-model-group-trigger-effort
+                className={cn('shrink-0 whitespace-nowrap font-normal text-[var(--text-primary)]', dense ? 'text-12' : 'text-13')}
+              >
+                {shownModelGroupEffortLabel}
+              </span>
+            </>
+          )}
         </>
       ) : noSource ? (
         <>
@@ -5713,6 +5956,7 @@ export function ModelSelector({
         // 选中来源已断开:显示**真实来源**(currentProviderId)而非 activeSourceId 的默认回落
         // ——回落图标会让用户以为在用默认来源,而发送实际按 DB 里的断开来源走(no_oauth 事故)。
         // 错误态用语义豁免 error token(规则 16);trigger 保持可点击,下拉换源即恢复。
+        // 待静默切换时保留来源，按钮用目标引擎标记代替错误提示。
         <>
           <ModelIconMark
             icon={disconnectedModelIcon}
@@ -5721,7 +5965,9 @@ export function ModelSelector({
             routing={disconnectedProvider?.routing}
             logoKind={disconnectedProvider?.logoKind}
             customIcon={disconnectedProvider?.customIcon}
-            colorClass={issueColor}
+            colorClass={silentSwitchAgent
+              ? (isCreateAgentVariant ? 'text-[var(--create-agent-control-icon)]' : undefined)
+              : issueColor}
           />
           {agentIdentityPrefix}
           <span
@@ -5743,16 +5989,20 @@ export function ModelSelector({
           {/* 来源断开是**来源**的事,引擎身份位照常保留(规格 §1.2:引擎可见性靠一致的
               结构位,不靠出错才显示)。 */}
           {showTriggerTailContent && engineMarkNode}
-          <IssueIcon size={dense ? 11 : 12} className={cn('ml-0.5 shrink-0', issueColor)} aria-hidden />
-          {!isCompactToolbar && (
-            <span
-              className={cn(
-                'shrink-0 font-medium', issueColor,
-                dense ? 'text-11' : 'text-12',
+          {showSourceWarning && (
+            <>
+              <IssueIcon size={dense ? 11 : 12} className={cn('ml-0.5 shrink-0', issueColor)} aria-hidden />
+              {!isCompactToolbar && (
+                <span
+                  className={cn(
+                    'shrink-0 font-medium', issueColor,
+                    dense ? 'text-11' : 'text-12',
+                  )}
+                >
+                  {sourceIssueLabel}
+                </span>
               )}
-            >
-              {sourceIssueLabel}
-            </span>
+            </>
           )}
         </>
       ) : (
@@ -5934,10 +6184,12 @@ export function ModelSelector({
       usageScope={!deviceId && providersOverride ? null : { deviceId: deviceId ?? null }}
       selectionPolicy={unifiedSelectionPolicy}
       onPicked={() => setOpenWithoutAutoRefresh(false)}
+      // 输入框入口:与统一面板同宽;档位改由胶囊右侧的强度按钮与行上的档位菜单调,底栏不再放拉杆。
+      {...(quickConfig ? { widthClassName: UNIFIED_COMPOSER_PANEL_WIDTH_CLASS } : {})}
     />
   ) : (
     <>
-      {showSourceIssue && (showStaleList || onReconnectSource) && !deviceId && (
+      {showSourceWarning && (showStaleList || onReconnectSource) && !deviceId && (
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-default)] px-3 py-2" role="status">
           <div className="min-w-0 text-12 text-[var(--text-secondary)]">
             <div className="truncate">{disconnectedProvider ? providerDisplayName(disconnectedProvider, t) : currentProviderId} · {sourceIssueHeaderLabel}</div>
@@ -5998,6 +6250,7 @@ export function ModelSelector({
       unifiedAgents={unifiedAgents}
       unifiedSelectionPolicy={unifiedSelectionPolicy}
       recordRecentUsage={recordRecentUsage}
+      {...(quickConfig ? { quickConfig } : {})}
       // 浏览其他电脑目录时的禁记门在 Content 内按 remoteAgent 派生(它才知道 remoteBrowse)。
       selectedFavoriteUid={selectedFavoriteUid}
       onSessionFavoriteAnchorChange={onSessionFavoriteAnchorChange}
@@ -6050,31 +6303,34 @@ export function ModelSelector({
         stickyWidth
         panelAriaLabel={ariaLabel}
         {...(restoreFocusTarget ? { restoreFocusTarget } : {})}
-        trigger={splitEffortTrigger ? (
+        trigger={effortShortcut ? (
           <span className={cn('inline-flex h-[30px] min-w-0 max-w-full items-center', toolbarPillChrome)}>
             {trigger}
-            <DropdownMenu
+            <Popover
               modal={false}
               onOpenChange={(next) => {
                 if (next && openRef.current) setOpenWithoutAutoRefresh(false);
               }}
             >
-              <DropdownMenuTrigger asChild>
+              <PopoverTrigger asChild>
                 <button
                   type="button"
                   disabled={switching || disabled}
                   aria-label={effortShortcutLabel}
                   title={effortShortcutLabel}
+                  data-composer-effort-trigger
                   className={cn(
                     'flex h-full shrink-0 items-center gap-1 rounded-full pr-2.5 pl-1',
-                    'text-[var(--text-primary)] hover:bg-[var(--surface-hover-soft)]',
+                    'text-[var(--text-primary)] hover:bg-[var(--surface-hover-soft)] data-[state=open]:bg-[var(--surface-hover-soft)]',
                     'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring-soft)] disabled:opacity-50',
                     dense ? 'text-12' : 'text-13',
                   )}
                 >
-                  {engineMarkNode}
-                  {effortLabel}
-                  {triggerFastOn && (
+                  {effortShortcut.kind === 'model' ? engineMarkNode : (
+                    <span aria-hidden="true" className="font-normal text-[var(--model-trigger-meta)]">·</span>
+                  )}
+                  {effortShortcut.label}
+                  {effortShortcut.kind === 'model' && triggerFastOn && (
                     <SpeedIcon
                       mode={triggerFastOn}
                       size={dense ? 12 : 13}
@@ -6082,30 +6338,26 @@ export function ModelSelector({
                     />
                   )}
                 </button>
-              </DropdownMenuTrigger>
-              {/* Release the menu layer immediately so it can reopen while a save is pending. */}
-              <DropdownMenuContent
+              </PopoverTrigger>
+              {/* 与模型面板行尾的强度标同一份内容:拉杆 + 速度档;调完留着,点外面或 Esc 收起。 */}
+              <PopoverContent
                 side={popoverSide}
                 align="end"
+                sideOffset={8}
                 aria-label={effortMenuLabel}
-                className="data-[state=closed]:animate-none"
+                className={EFFORT_QUICK_MENU_SURFACE_CLASS}
               >
-                <DropdownMenuRadioGroup value={effort}>
-                  {shortcutEfforts.map((level) => (
-                    <DropdownMenuRadioItem
-                      key={level}
-                      value={level}
-                      onSelect={() => {
-                        // The displayed effort may still be the old value while a write is queued.
-                        void onEffortChange(level);
-                      }}
-                    >
-                      {labelOf(level)}
-                    </DropdownMenuRadioItem>
-                  ))}
-                </DropdownMenuRadioGroup>
-              </DropdownMenuContent>
-            </DropdownMenu>
+                <EffortQuickMenu
+                  efforts={effortShortcut.efforts}
+                  effort={effortShortcut.effort}
+                  recommended={effortShortcut.recommended}
+                  labelOf={effortShortcut.labelOf}
+                  onEffortChange={effortShortcut.onEffortChange}
+                  speed={effortShortcut.speed}
+                  disabled={switching || disabled}
+                />
+              </PopoverContent>
+            </Popover>
           </span>
         ) : trigger}
       >

@@ -339,10 +339,19 @@ export interface AutoReviewRequest {
   precedingBlockedActions?: readonly ReviewableAction[];
   /** The agent's own public words (no thinking, no tool output); untrusted, never consent. */
   agentContext?: AutoReviewAgentContext;
+  /** The parent runtime is reviewing a child's operation, outside its own lookup scope. */
+  subagentCall?: true;
   /** Host-verified requester authority, separate from model-visible/quoted text. */
   authorizationContext?: {
     requesterAuthority: 'owner' | 'guest' | 'unknown';
     source: 'group' | 'direct';
+  };
+  /** Facts from the current input's exact Orca catalog lookups, never consent. */
+  verifiedOrcaWorkerRoute?: {
+    executionDeviceConfirmed: true;
+    modelSourceConfirmed: true;
+    /** Part of the withAutoReviewContext fingerprint rechecked after the model returns. */
+    revision: string;
   };
   /** Host-resolved plugin delegation, distinct from user-authored intent. */
   delegatedTask?: {

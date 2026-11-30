@@ -140,8 +140,11 @@ worktree 建成空目录或自动切到项目根继续修改代码。
     改这个脚本时不要放宽 name／邮箱比对，否则会出现「本地绿、PR 红」。
   - 自动 review 沙箱中的平台合成 HEAD 不属于真实 PR 提交；对它运行本地 DCO 检查的失败
     不构成缺签证据。以 PR 的 DCO App check 与真实提交范围（`origin/main..PR head`）为准。
-  - 漏签不要重新造一份提交：用 `git commit --amend -s --no-edit` 或
-    `git rebase --signoff <base>` 补签后 `git push --force-with-lease`。
+  - 漏签时优先追加 remediation commit 补签（格式见 `CONTRIBUTING.md`），不改写历史，PR 上
+    已有的 review 讨论保持有效；这时本地 `pnpm check:dco` 仍会报缺签，以 PR 的 DCO App
+    check 为准。不要为补签重新造一份同内容的提交。只有没有其他人基于它工作、尚未进入
+    review 的分支，才用 `git commit --amend -s --no-edit` 或 `git rebase --signoff <base>`
+    改写后 `git push --force-with-lease`；强推仍需用户对该分支的明确授权。
 - **提交前验证**：提交前完成与改动影响面匹配的测试，并对涉及的每个 package 运行
   `pnpm --filter <包名> run --if-present typecheck`。默认可用仓库根
   `pnpm test:unit:related` 选测；已经完成等效的定向测试与类型检查时，无须为每次 commit

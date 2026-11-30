@@ -2965,6 +2965,7 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
     autoSpawnChild = true,
     hostToolRequest?: GhostNodeRuntimeBrokerDeps['hostToolRequest'],
     networkRequest?: GhostNodeRuntimeBrokerDeps['networkRequest'],
+    onActivity?: GhostNodeRuntimeBrokerDeps['onActivity'],
   ) {
     const worker = new FakeControlProcess((message) => {
       if (message.id !== undefined && typeof message.method === 'string') {
@@ -2976,6 +2977,7 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
       getGhost: () => ghost,
       hostToolRequest,
       networkRequest,
+      onActivity,
       spawnProcess: () => worker as unknown as NodeWorkerProcess,
       spawnChildProcess: (entryPath, _cwd, _ghostId, args, inheritEnv) => {
         const child = spawnChild?.() ?? new FakeRawChild();
@@ -3094,6 +3096,68 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
       expect(worker.killed).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       expect(worker.killed).toBe(true);
+    } finally { broker.destroyAll(); }
+  });
+
+  // - 生产入口与可观察结果：GhostNodeRuntimeBroker.handleNetworkRequest / handleHostToolRequest
+  //   在开始和结束时均通过 onActivity 上报插件活跃，配合 hasPendingRequestsFor 防止多步自主任务间隙被闲时更新打断；
+  //   同时 handleRequest(..., { recordActivity: false }) 不触发 onActivity（供后台 liveScreen.list 轮询使用）。
+  // - Bug／规则依据：PR #14176 review（自主请求未记最近活跃、后台 15s liveScreen.list 轮询重置 5 分钟冷却）。
+  // - 现有覆盖缺口：既有自主 tool/network 测试仅校验 idleTimer 回收，未校验 onActivity 回调与 recordActivity: false。
+  // - 最小失败输入：单次自主 host-tool-request / network-request，以及带 { recordActivity: false } 的 handleRequest。
+  // - tier：unit（FakeControlProcess 进程假体）。
+  it.each(['tool', 'network'] as const)('reports onActivity at start and settle for autonomous %s requests', async kind => {
+    const ghost = childSpawnGhost();
+    ghost.approval = { state: 'approved', revision: 'r1' };
+    let finish!: () => void;
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    const onActivity = vi.fn();
+    const handler = vi.fn(async () => {
+      await gate;
+      return { content: [{ type: 'text', text: 'ok' }] };
+    });
+    const { broker, worker } = await bootWorker(
+      ghost,
+      undefined,
+      true,
+      kind === 'tool' ? handler : undefined,
+      kind === 'network' ? handler : undefined,
+      onActivity,
+    );
+    try {
+      onActivity.mockClear();
+      worker.emitControl(kind === 'tool'
+        ? { type: 'host-tool-request', reqId: 'act1', server: 'cindy_helper', tool: 'list_sessions', args: {} }
+        : { type: 'network-request', reqId: 'act1', request: { op: 'fetch', url: 'https://example.com' } });
+      await vi.waitFor(() => expect(handler).toHaveBeenCalledOnce());
+      expect(broker.hasPendingRequestsFor('node-ghost')).toBe(true);
+      expect(onActivity).toHaveBeenCalledTimes(1);
+      expect(onActivity).toHaveBeenCalledWith('node-ghost');
+
+      finish();
+      await vi.waitFor(() => expect(worker.lastOf('node-host-result')).toMatchObject({ reqId: 'act1', ok: true }));
+      expect(broker.hasPendingRequestsFor('node-ghost')).toBe(false);
+      expect(onActivity).toHaveBeenCalledTimes(2);
+      expect(onActivity).toHaveBeenLastCalledWith('node-ghost');
+    } finally { broker.destroyAll(); }
+  });
+
+  it('skips onActivity when handleRequest is called with recordActivity: false', async () => {
+    const ghost = childSpawnGhost();
+    const onActivity = vi.fn();
+    const { broker } = await bootWorker(ghost, undefined, true, undefined, undefined, onActivity);
+    try {
+      onActivity.mockClear();
+      await expect(
+        broker.handleRequest('node-ghost', rpcRequest('liveScreen.list'), { recordActivity: false }),
+      ).resolves.toMatchObject({ ok: true });
+      expect(onActivity).not.toHaveBeenCalled();
+
+      await expect(
+        broker.handleRequest('node-ghost', rpcRequest('liveScreen.open')),
+      ).resolves.toMatchObject({ ok: true });
+      expect(onActivity).toHaveBeenCalledTimes(2);
+      expect(onActivity).toHaveBeenCalledWith('node-ghost');
     } finally { broker.destroyAll(); }
   });
 

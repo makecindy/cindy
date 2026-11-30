@@ -552,4 +552,24 @@ describe('cached Home display order', () => {
       expect(restored.displayOrder).toBeNull();
     }
   });
+
+  it('skips redundant AsyncStorage writes when snapshot content is unchanged across calls', async () => {
+    const AsyncStorage = (await import('@react-native-async-storage/async-storage')).default;
+    const { cacheHomeListSnapshot, clearCachedHomeListSnapshot } = await import('@/session/mobileHomeListCache');
+    await clearCachedHomeListSnapshot();
+    const setItemSpy = vi.spyOn(AsyncStorage, 'setItem');
+    try {
+      const sessions = [makeSession('s1', 'dev-a', { title: 'Same' })];
+      await cacheHomeListSnapshot(USER_ID, sessions);
+      expect(setItemSpy).toHaveBeenCalledTimes(1);
+      // Identical content (even at a later timestamp) does not rewrite AsyncStorage.
+      await cacheHomeListSnapshot(USER_ID, [makeSession('s1', 'dev-a', { title: 'Same' })]);
+      expect(setItemSpy).toHaveBeenCalledTimes(1);
+      // Changed content writes immediately.
+      await cacheHomeListSnapshot(USER_ID, [makeSession('s1', 'dev-a', { title: 'Updated' })]);
+      expect(setItemSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      setItemSpy.mockRestore();
+    }
+  });
 });

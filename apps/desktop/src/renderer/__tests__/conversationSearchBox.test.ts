@@ -1,10 +1,10 @@
-import { setSearchDraft, setSearchMatchAll } from '@/features/cc-agent/sidebar/conversationSearchDraft';
+import { setSearchDraft, setSearchMatchAll, setSearchProjectScope } from '@/features/cc-agent/sidebar/conversationSearchDraft';
 // @vitest-environment jsdom
 
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
 import type { MouseEvent, ReactElement, ReactNode } from 'react';
@@ -12,6 +12,9 @@ import type { NavigateFunction } from 'react-router-dom';
 
 import { searchConversations } from '@/lib/conversationSearchService';
 import { ConversationSearchBox } from '@/features/cc-agent/sidebar/ConversationSearchBox';
+import { ConversationSearchProvider, useConversationSearchContext, useSidebarSearchSources } from '@/features/cc-agent/sidebar/conversationSearchContext';
+import { requestConversationSearch, useConversationSearchRequest } from '@/state/conversationSearchRequest';
+import { MemoryRouter } from 'react-router-dom';
 import type { ProjectNode as ProjectNodeData } from '@/features/cc-agent/lib/projectGrouping';
 
 vi.mock('react-i18next', () => ({
@@ -26,6 +29,29 @@ vi.mock('react-i18next', () => ({
       return key;
     },
   }),
+}));
+
+const scope = vi.hoisted(() => ({
+  sessions: [], keys: new Set<string>(), devices: [], aliases: new Map(),
+  owner: { dataOwnerId: 'search-fixture' },
+}));
+vi.mock('@/hooks/useCCSessions', () => ({ useCCSessions: () => ({ sessions: scope.sessions }) }));
+vi.mock('@/hooks/useRecentWorkdirs', () => ({ useRecentWorkdirs: () => ({ entries: scope.sessions }) }));
+vi.mock('@/features/device-link/useMachineSwitcher', () => ({
+  useEffectiveSelectedMachineId: () => 'all', useSwitcherDevices: () => scope.devices,
+}));
+vi.mock('@/features/device-link/remoteProjectsStore', async original => ({
+  ...await original<typeof import('@/features/device-link/remoteProjectsStore')>(),
+  useRemoteProjectSessions: () => scope.sessions,
+}));
+vi.mock('@/features/cc-agent/hooks/useHiddenProjects', () => ({
+  useHiddenProjects: () => ({ hiddenProjectKeys: scope.keys, initialSnapshot: scope.owner }),
+}));
+vi.mock('@/features/cc-agent/hooks/useProjectGroups', () => ({
+  useProjectGroups: () => ({ projects: scope.sessions }),
+}));
+vi.mock('@/features/cc-agent/hooks/useProjectAliases', () => ({
+  useProjectAliases: () => ({ aliases: scope.aliases }),
 }));
 
 vi.mock('@/lib/conversationSearchService', () => ({
@@ -96,6 +122,11 @@ vi.mock('@/components/ui/dropdown-menu', async () => {
 
   return {
     DropdownMenu: passthrough,
+    DropdownMenuCheckboxItem: ({ children, checked, disabled, onCheckedChange }: {
+      children: ReactNode; checked: boolean; disabled?: boolean; onCheckedChange: (value: boolean) => void;
+    }) => React.createElement('button', {
+      role: 'menuitemcheckbox', disabled, 'aria-checked': checked, onClick: () => onCheckedChange(!checked),
+    }, children),
     DropdownMenuContent: passthrough,
     DropdownMenuSub: passthrough,
     DropdownMenuSubContent: passthrough,
@@ -126,6 +157,34 @@ const projectNodeSource = readFileSync(
   resolve(__dirname, '..', 'features', 'cc-agent', 'sidebar', 'sections', 'ProjectNode.tsx'),
   'utf8',
 );
+// Review P1, unit: the actual expanded provider and source control share filter state.
+it('carries a selected plugin instance into the expanded search', async () => {
+  vi.mocked(searchConversations).mockResolvedValue({
+    query: 'needle', results: [], vectorUsed: false, vectorSkipReason: null, poolCapped: false,
+  });
+  function Input() {
+    const controls = useSidebarSearchSources();
+    const { search } = useConversationSearchContext();
+    return createElement('button', { onClick: () => {
+      controls?.setPluginSources([{ instanceId: 'editor', name: 'Editor' }]);
+      search.setQuery('needle');
+    } }, 'Search Editor');
+  }
+  const view = render(createElement(MemoryRouter, undefined,
+    createElement(ConversationSearchProvider, { children: createElement(Input) }),
+  ));
+  try {
+    fireEvent.click(screen.getByText('Search Editor'));
+    await waitFor(() => expect(searchConversations).toHaveBeenCalledWith(
+      expect.objectContaining({ filters: expect.objectContaining({ pluginSource: ['editor'] }) }),
+      expect.anything(),
+    ), { timeout: SEARCH_WAIT_TIMEOUT_MS });
+  } finally {
+    view.unmount();
+    localStorage.removeItem(JSON.stringify(['cc-agent.sidebar.filter.pluginSources', 'search-fixture', 'tasks']));
+  }
+});
+
 const SEARCH_WAIT_TIMEOUT_MS = 1500;
 
 const projects: ProjectNodeData[] = [
@@ -163,6 +222,61 @@ const projects: ProjectNodeData[] = [
 const navigate = vi.fn() as unknown as NavigateFunction;
 const hiddenProjectKeys = new Set<string>();
 
+// Review P1, unit: the rail popover forwards the task source to the actual search entry.
+it('carries the sidebar task source into a collapsed search request', async () => {
+  vi.mocked(searchConversations).mockResolvedValue({
+    query: 'needle', results: [], vectorUsed: false, vectorSkipReason: null, poolCapped: false,
+  });
+  render(createElement(ConversationSearchBox, {
+    navigate, allKnownProjects: [], allowedSessionIds: [], hiddenProjectKeys,
+    projectFilterRequest: null, pluginSources: 'ordinary',
+  }));
+  fireEvent.click(screen.getByLabelText('ccAgent.search.open'));
+  fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'needle' } });
+  await waitFor(() => expect(searchConversations).toHaveBeenCalledWith(
+    expect.objectContaining({ filters: expect.objectContaining({ pluginSource: 'ordinary' }) }),
+    expect.anything(),
+  ), { timeout: SEARCH_WAIT_TIMEOUT_MS });
+});
+
+// Unit: a remote project pin and a separate task pin on the same device must both
+// reach the search service before ranking. Existing project tests exercise only one range.
+it('combines project and task pins, then restores the global scope with the same query', async () => {
+  const settings = {
+    loadSnapshot: () => ({
+      dataOwnerId: null, ownerGeneration: 0, pinnedOrderIsAuthoritative: true,
+      pinnedOrder: ['project:device:work:/repo', 'project:device:work:/hidden'],
+      hiddenProjectKeys: ['device:work:/hidden'], hiddenMainViewGhostIds: [],
+    }),
+    onPinnedOrderChanged: () => () => {}, onHiddenProjectKeysChanged: () => () => {},
+  };
+  Object.defineProperty(window.electronAPI, 'sidebarSettings', { configurable: true, value: settings });
+  vi.mocked(searchConversations).mockResolvedValue({
+    query: 'needle', results: [], vectorUsed: false, vectorSkipReason: null, poolCapped: false,
+  });
+  render(createElement(ConversationSearchBox, {
+    navigate, allKnownProjects: [], allowedSessionIds: [], hiddenProjectKeys, machineSelection: ['work'],
+    searchDevices: [{ deviceId: 'work', deviceName: 'Work', connected: true }],
+    pinnedSessions: [{ id: 'individual', deviceLinkDeviceId: 'work', workspaceKind: 'dialogue' } as ProjectNodeData['sessions'][number]],
+    defaultOpen: true,
+  }));
+  fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'ccAgent.search.filter.pinnedOnly' }));
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'needle' } });
+  await waitFor(() => expect(searchConversations).toHaveBeenLastCalledWith(
+    expect.objectContaining({ query: 'needle' }), { origins: [
+      expect.objectContaining({ deviceId: 'work', workingDirs: ['/repo'], sessionIds: null }),
+      expect.objectContaining({ deviceId: 'work', sessionIds: ['individual'] }),
+    ] },
+  ));
+  fireEvent.click(screen.getByRole('button', { name: 'ccAgent.search.filter.reset' }));
+  expect(screen.getByRole('menuitemcheckbox', { name: 'ccAgent.search.filter.pinnedOnly' }).getAttribute('aria-checked')).toBe('false');
+  await waitFor(() => expect(searchConversations).toHaveBeenLastCalledWith(
+    expect.objectContaining({ query: 'needle' }), { origins: [
+      expect.objectContaining({ deviceId: 'work', workingDirs: null, sessionIds: null }),
+    ] },
+  ));
+});
+
 function renderSearchBox({
   requestId = null,
   allKnownProjects = projects,
@@ -197,14 +311,152 @@ function renderSearchBox({
 }
 
 function allProjectsOption(): HTMLButtonElement {
-  return screen.getByRole('button', {
+  return screen.getByRole('menuitemcheckbox', {
     name: 'ccAgent.search.filter.allProjects',
   }) as HTMLButtonElement;
 }
 
+function pinnedProjectsOption(): HTMLButtonElement {
+  return screen.getByRole('menuitemcheckbox', {
+    name: 'ccAgent.search.filter.pinnedOnly',
+  }) as HTMLButtonElement;
+}
+
+// Unit: collapsing the whole sidebar leaves its provider mounted. While it is
+// hidden it must not send a second-stage request or subscribe to pin updates.
+it('stops the hidden expanded search before the next query stage', async () => {
+  vi.useFakeTimers();
+  const request = vi.mocked(searchConversations);
+  request.mockResolvedValue({ query: 'needle', results: [], vectorUsed: false, vectorSkipReason: null, poolCapped: false });
+  function SearchInput() {
+    const { search } = useConversationSearchContext();
+    return createElement('button', { onClick: () => search.setQuery('needle') }, 'Start search');
+  }
+  const tree = (isHidden: boolean) => createElement(MemoryRouter, undefined, createElement(ConversationSearchProvider, {
+    isHidden, children: createElement(SearchInput),
+  }));
+  const view = render(tree(false));
+  fireEvent.click(screen.getByRole('button', { name: 'Start search' }));
+  await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+  expect(request.mock.calls.map(([args]) => args.semanticMode)).toEqual(['keyword']);
+  view.rerender(tree(true));
+  await act(async () => { await vi.advanceTimersByTimeAsync(900); });
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+// Unit: change the real popover's selection and check the request/search rows;
+// the old state combined project IDs with the pin origins for the same query.
+it('switches between project results and the whole pin scope, then clears without reviving projects', async () => {
+  vi.useFakeTimers();
+  Object.defineProperty(window.electronAPI, 'sidebarSettings', { value: {
+    loadSnapshot: () => ({
+      dataOwnerId: null, ownerGeneration: 0, pinnedOrderIsAuthoritative: true,
+      pinnedOrder: ['project:local:/repo-b'], hiddenProjectKeys: [], hiddenMainViewGhostIds: [],
+    }),
+    onPinnedOrderChanged: () => () => {}, onHiddenProjectKeysChanged: () => () => {},
+  } });
+  const search = vi.mocked(searchConversations);
+  search.mockImplementation(async (request, options) => {
+    const origin = options?.origins?.[0];
+    const id = origin?.kind === 'local' && origin.pinnedProjectKeys ? 'pinned-member'
+      : request.filters?.sessionIds?.[0] ?? 'global-task';
+    return {
+      query: request.query, vectorUsed: false, vectorSkipReason: null, poolCapped: false,
+      results: [{
+        session: {
+          id, title: id, workingDir: null, workspaceKind: 'dialogue', agentKind: 'cc',
+          status: 'active', userSendAt: null, createdAt: '2026-06-14T00:00:00.000Z',
+          updatedAt: '2026-06-14T00:00:00.000Z', _count: { messages: 1 },
+        },
+        titleMatchIndices: [], titleScore: 1, matchKind: 'title',
+        rankScore: 1, contentHit: null, contentHits: [],
+      }],
+    };
+  });
+  renderSearchBox();
+  fireEvent.click(screen.getByLabelText('ccAgent.search.open'));
+  const input = screen.getByRole('textbox') as HTMLInputElement;
+  const project = (name: string) => screen.getByRole('menuitemcheckbox', { name: new RegExp(name) });
+  const finishKeywordSearch = () => act(async () => { await vi.advanceTimersByTimeAsync(250); });
+  fireEvent.change(input, { target: { value: 'needle' } });
+  fireEvent.click(project('Repo A'));
+  fireEvent.click(project('Repo B'));
+  await finishKeywordSearch();
+  expect(search).toHaveBeenLastCalledWith(expect.objectContaining({
+    query: 'needle', filters: expect.objectContaining({ sessionIds: ['session-a1', 'session-a2', 'session-b1'] }),
+  }), { origins: [{ kind: 'local', sessionIds: ['session-a1', 'session-a2', 'session-b1'], workingDirs: null }] });
+  expect(screen.getByText('session-a1')).toBeTruthy();
+
+  fireEvent.click(pinnedProjectsOption());
+  await finishKeywordSearch();
+  expect(search).toHaveBeenLastCalledWith(expect.objectContaining({
+    query: 'needle', filters: expect.objectContaining({ sessionIds: null }),
+  }), { origins: [{ kind: 'local', sessionIds: null, workingDirs: null, pinnedProjectKeys: ['local:/repo-b'] }] });
+  expect(project('Repo A').getAttribute('aria-checked')).toBe('false');
+  expect(project('Repo B').getAttribute('aria-checked')).toBe('false');
+  expect(screen.getByText('pinned-member')).toBeTruthy();
+
+  fireEvent.click(project('Repo B'));
+  await finishKeywordSearch();
+  expect(pinnedProjectsOption().getAttribute('aria-checked')).toBe('false');
+  expect(search).toHaveBeenLastCalledWith(expect.objectContaining({
+    query: 'needle', filters: expect.objectContaining({ sessionIds: ['session-b1'] }),
+  }), { origins: [{ kind: 'local', sessionIds: ['session-b1'], workingDirs: null }] });
+  expect(screen.getByText('session-b1')).toBeTruthy();
+
+  fireEvent.click(pinnedProjectsOption());
+  fireEvent.click(screen.getByLabelText('ccAgent.search.filter.removePinned'));
+  await finishKeywordSearch();
+  expect(input.value).toBe('needle');
+  expect(allProjectsOption().getAttribute('aria-checked')).toBe('true');
+  expect(screen.getByLabelText('filter').getAttribute('aria-pressed')).toBe('false');
+  expect(search).toHaveBeenLastCalledWith(expect.objectContaining({
+    query: 'needle', filters: expect.objectContaining({ sessionIds: null }),
+  }), { origins: [{ kind: 'local', sessionIds: null, workingDirs: null }] });
+  expect(screen.getByText('global-task')).toBeTruthy();
+});
+
+// Unit: alongside the rail, the expanded provider must not consume a group-menu
+// request or restore its pre-lock scope when the sidebar switches back.
+it('keeps the task-group lock exclusive when changing sidebar presentation', async () => {
+  vi.useFakeTimers();
+  setSearchDraft('needle');
+  setSearchProjectScope('pinned');
+  const search = vi.mocked(searchConversations);
+  search.mockResolvedValue({ query: 'needle', results: [], vectorUsed: false, vectorSkipReason: null, poolCapped: false });
+  function ExpandedScope() {
+    const { search } = useConversationSearchContext();
+    return createElement('button', { onClick: search.clearLock }, search.lockedSessionGroupName ?? 'all');
+  }
+  function RailScope() {
+    return createElement(ConversationSearchBox, {
+      navigate, allKnownProjects: projects, allowedSessionIds: [], hiddenProjectKeys,
+      projectFilterRequest: useConversationSearchRequest(),
+    });
+  }
+  requestConversationSearch({ kind: 'session-group', groupName: 'Locked group', sessionIds: ['group-task'] });
+  const view = render(createElement(MemoryRouter, undefined, createElement(ConversationSearchProvider, {
+    isRail: true, children: createElement(RailScope),
+  })));
+  expect(pinnedProjectsOption().disabled).toBe(true);
+  expect(pinnedProjectsOption().getAttribute('aria-checked')).toBe('false');
+  expect(allProjectsOption().getAttribute('aria-checked')).toBe('false');
+  expect(screen.queryByLabelText('ccAgent.search.filter.removePinned')).toBeNull();
+  await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+  expect(search).toHaveBeenLastCalledWith(expect.objectContaining({
+    query: 'needle', filters: expect.objectContaining({ sessionIds: ['group-task'] }),
+  }), { origins: [{ kind: 'local', sessionIds: ['group-task'], workingDirs: null }] });
+  view.rerender(createElement(MemoryRouter, undefined, createElement(ConversationSearchProvider, {
+    isRail: false, children: createElement(ExpandedScope),
+  })));
+  fireEvent.click(screen.getByRole('button', { name: 'Locked group' }));
+  expect(screen.getByRole('button', { name: 'all' })).toBeTruthy();
+});
+
 beforeEach(() => {
   setSearchDraft('');
   setSearchMatchAll(false);
+  setSearchProjectScope('all');
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
     value: { platform: 'win32' },
@@ -230,6 +482,8 @@ describe('ConversationSearchBox live search', () => {
 
 
   it('opens with a locked project filter and searches only that project at runtime', async () => {
+    // A project-menu request replaces the active pinned scope, including its chip and query origins.
+    setSearchProjectScope('pinned');
     vi.mocked(searchConversations).mockResolvedValue({
       query: 'needle',
       results: [],
@@ -242,9 +496,12 @@ describe('ConversationSearchBox live search', () => {
 
     await screen.findByTestId('conversation-search-popover');
     expect(allProjectsOption().disabled).toBe(true);
+    expect(pinnedProjectsOption().disabled).toBe(true);
+    expect(pinnedProjectsOption().getAttribute('aria-checked')).toBe('false');
+    expect(screen.queryByLabelText('ccAgent.search.filter.removePinned')).toBeNull();
     expect(
       screen
-        .getAllByRole('button', { name: /Repo A/ })
+        .getAllByRole('menuitemcheckbox', { name: /Repo A/ })
         .some((button) => (button as HTMLButtonElement).disabled),
     ).toBe(true);
 
@@ -387,7 +644,7 @@ describe('ConversationSearchBox live search', () => {
     const recasedProjectButton = screen
       .getByText('Windows Repo')
       .closest('button') as HTMLButtonElement;
-    expect(recasedProjectButton.querySelector('.lucide-check')).not.toBeNull();
+    expect(recasedProjectButton.getAttribute('aria-checked')).toBe('true');
 
     fireEvent.change(screen.getByLabelText('ccAgent.search.placeholder'), {
       target: { value: 'needle' },

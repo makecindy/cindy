@@ -427,14 +427,19 @@ test("client CI runs Linux checks and complete unit shards in parallel behind st
 	assert.match(tcMain, /^    needs: changes$/m);
 	assert.match(tcMain, /^    if: needs\.changes\.outputs\.client == 'true'$/m);
 	assert.match(tcMain, /node scripts\/check-typecheck-shards\.mjs/);
-	assert.match(tcMain, /pnpm exec tsc --noEmit -p tsconfig\.main\.json/);
+	// Every desktop source file must stay in some shard (the guard), and every main-side
+	// shard must actually run; the heap ceiling lives only in typecheck-shard.mjs.
+	assert.match(tcMain, /^          node scripts\/typecheck-shard\.mjs tsconfig\.main\.json$/m);
+	assert.match(tcMain, /^          node scripts\/typecheck-shard\.mjs tsconfig\.main-tests\.json$/m);
+	assert.doesNotMatch(tcMain, /max-old-space-size/);
 
 	const tcRenderer = workflowJob(workflow, "typecheck-desktop-renderer");
 	assert.ok(tcRenderer, "client CI must run Desktop renderer typecheck in parallel");
 	assert.match(tcRenderer, /^    needs: changes$/m);
 	assert.match(tcRenderer, /^    if: needs\.changes\.outputs\.client == 'true'$/m);
 	assert.match(tcRenderer, /node scripts\/check-typecheck-shards\.mjs/);
-	assert.match(tcRenderer, /pnpm exec tsc --noEmit -p tsconfig\.renderer\.json/);
+	assert.match(tcRenderer, /^          node scripts\/typecheck-shard\.mjs tsconfig\.renderer\.json$/m);
+	assert.doesNotMatch(tcRenderer, /max-old-space-size/);
 
 	const tcMobile = workflowJob(workflow, "typecheck-mobile");
 	assert.ok(tcMobile, "client CI must run Mobile typecheck in parallel");

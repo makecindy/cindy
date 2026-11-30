@@ -337,6 +337,7 @@ interface HostProfileCoexistenceOptions extends Omit<CoexistenceMonitorOptions, 
     holdForDesktop(message: string): void;
     releaseDesktopHold(): Promise<boolean>;
   };
+  reconcileWorktreesAfterRelease?(): Promise<void> | undefined;
   getPlugins(): ProfilePluginRuntime | null;
   refreshPlugins(): Promise<void> | undefined;
   setState(state: { state: CoexistenceState['state'] | 'waiting-for-turns'; desktops: number[] }): void;
@@ -347,6 +348,20 @@ interface HostProfileCoexistenceOptions extends Omit<CoexistenceMonitorOptions, 
 export function createHostProfileCoexistenceMonitor(options: HostProfileCoexistenceOptions): CoexistenceMonitor {
   const { input, log, isCurrent, getPlugins, setState } = options;
   let releasingInput = false;
+  async function releaseDesktopHold() {
+    const released = await input.releaseDesktopHold();
+    if (!released) return false;
+    try {
+      await options.reconcileWorktreesAfterRelease?.();
+    } catch (error) {
+      // The queue is already open. A worktree repair failure must not skip the resume callbacks.
+      log.warn('worktree provisioning reconcile after profile release failed', {
+        error: error instanceof Error ? error.name : 'UnknownError',
+      });
+    }
+    return released;
+  }
+
   function resumePlugins() {
     const plugins = getPlugins();
     if (!plugins?.pluginPauseFailure()) return;
@@ -375,7 +390,7 @@ export function createHostProfileCoexistenceMonitor(options: HostProfileCoexiste
       setState({ state: 'waiting-for-turns', desktops: [] });
       if (releasingInput) return;
       releasingInput = true;
-      void input.releaseDesktopHold().then(released => {
+      void releaseDesktopHold().then(released => {
         if (!released || !isCurrent() || monitor.state().state !== 'clear' || input.isHeldForDesktop()) return;
         setState({ state: 'clear', desktops: [] });
         resumePlugins();

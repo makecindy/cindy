@@ -24,6 +24,7 @@ describe('offlineInboxIntent', () => {
   const baseSession = {
     id: 'sess-1',
     status: 'active',
+    archivedAt: null as string | null,
     pinnedAt: null as string | null,
     snoozedUntil: null as string | null,
     snoozedAt: null as string | null,

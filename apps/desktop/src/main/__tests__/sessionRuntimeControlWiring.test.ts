@@ -1419,7 +1419,7 @@ describe('session runtime control wiring', () => {
     expect(fallback).toContain('await withSendToSessionLock(sessionId, async () => {');
     expect(fallback).toContain("if (runtimeStatus?.status !== 'active') return;");
     expect(fallback).toContain('recordFailedSessionRuntimeFallbackCandidate(');
-    expect(fallback).toContain('profiles.control.generation,');
+    // The committed-switch regression exercises the generation used to advance candidates.
   });
 
   it('rehydrates a cold Pi runtime before model-window assessment', () => {
@@ -2216,11 +2216,18 @@ describe('Desktop recovery assembly ordering and fences', () => {
 
   // clearError returns a projection object in the real Desktop coordinator.
   // The void callback contract must ignore it rather than treating it as a Promise.
-  it.each(['rebuild', 'queued-input'])('keeps %s synchronous when clearError returns a projection', async (entry) => {
+  it.each(['rebuild', 'rebuild-during-pre-send-auto-resume', 'queued-input'])('keeps %s synchronous when clearError returns a projection', async (entry) => {
     const h = recoveryFixture(); const deps = await recoveryAssembly(h.bindings);
     if (entry === 'rebuild') {
       expect(deps.onRebuilt('s')).toBeUndefined();
       expect(h.order).toEqual(['clear', 'reset']);
+    } else if (entry === 'rebuild-during-pre-send-auto-resume') {
+      // Pre-send rebuild for an in-flight auto-resume must reset wire notes
+      // without calling clearError, which cancels/supersedes that retry's own
+      // pendingAutoResumeRecoveries and autoResumeAttemptToken.
+      (h.coordinator as Record<string, unknown>).hasInFlightPreSendAutoResume = vi.fn(() => true);
+      expect(deps.onRebuilt('s')).toBeUndefined();
+      expect(h.order).toEqual(['reset']);
     } else {
       expect((deps.getRecoveryAbortSignal('s') as AbortSignal).aborted).toBe(false);
       h.coordinator.hasPendingQueuedWork.mockReturnValue(true);

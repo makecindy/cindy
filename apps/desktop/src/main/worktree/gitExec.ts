@@ -21,6 +21,7 @@ import { killProcessTree } from '../scheduler-host/proc-util';
 import { withCrossProcessLock } from '../device-link/crossProcessLock';
 import { createLogger } from '../logger';
 import { DEFAULT_GIT_MAX_BUFFER } from './gitOutputLimits';
+import { isLowPriorityGitScope } from './gitPriority';
 import {
   beginExecFileDiagnostic,
   execFileWithDiagnostics,
@@ -104,6 +105,14 @@ export interface GitExecOpts {
   onSpawn?: (pid: number) => void;
   /** Output ceiling per stream; see ./gitOutputLimits. Default 16 MiB. */
   maxBuffer?: number;
+  /**
+   * Run the spawned Git process (and its inherited children, e.g. git-multibox)
+   * at below-normal OS priority. When omitted, inherits the active
+   * `runWithLowPriorityGit` async scope.
+   */
+  lowPriority?: boolean;
+  /** Optional stdin payload written and closed immediately after spawn. */
+  input?: string | Buffer;
 }
 
 /** Check the caller's monotonic budget before starting another repair step. */
@@ -401,7 +410,20 @@ function execFileOnce(
           resolveWithResult({ stdout: stdoutStr, stderr: stderrStr });
         },
       );
-      if (child.pid !== undefined) opts?.onSpawn?.(child.pid);
+      if (child.pid !== undefined) {
+        if (opts?.lowPriority ?? isLowPriorityGitScope()) {
+          try {
+            os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
+          } catch {
+            // Best-effort: process may have exited already (ESRCH) or OS policy may deny reprioritizing.
+          }
+        }
+        opts?.onSpawn?.(child.pid);
+      }
+      if (opts?.input !== undefined) {
+        child.stdin?.once('error', () => undefined);
+        child.stdin?.end(opts.input);
+      }
     } catch (error) {
       const cause = error instanceof Error ? error : new Error(String(error));
       rejectWithGitError(

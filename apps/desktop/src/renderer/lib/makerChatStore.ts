@@ -2,6 +2,7 @@ import { recordGithubStarPromptSend, recordGithubStarPromptCompletion } from './
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
 import { applySessionRebalancePreferencePatch } from '@/features/provider-group/sessionRebalanceCache';
+import { hasUnpausedQueuedInput } from '@/features/cc-agent/lib/queuedInputStatus';
 import { isVoiceCallTaskMessage } from '../../shared/voiceConversation';
 import { remoteAgentLimitErrorKey } from '../../shared/remoteAgentLimits';
 import { chatRemoteErrorGuidanceKey } from './autoReviewUnavailableGuidance';
@@ -58,7 +59,7 @@ import { HISTORY_VIEW_VERSION, HISTORY_WORK_PATCH_CHANNEL, HistoryViewController
 import type { CindyRegion } from '@cindy/maker-shared/brand-identity';
 import { nextHistoryCacheReceipt, isHistoryCacheReceipt, historyCacheReceiptFollows, mergeHistoryPrefetchRequest, readContinuousHistoryPage, type HistoryCacheReceipt, type HistoryPrefetchRequest } from '@cindy/maker-shared/message-window';
 import { isHistoryDetailTool, hasVisibleHistoryResult, historyViewEndMs } from '@cindy/maker-shared/message-window';
-import { SESSION_SYNC_CHANNEL, projectionContainsInput, remoteInputRefusal } from '@cindy/device-link';
+import { SESSION_SYNC_CHANNEL, projectionContainsInput, remoteInputRefusal, type UnsentInputMutation } from '@cindy/device-link';
 import { isRemoteTextDelta, readRemoteTextSnapshot, reconcileRemoteText, consumeRemoteSessionSync } from '@cindy/maker-shared/message-window';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import {
@@ -228,7 +229,10 @@ import {
   isRemoteDataOwnerPushCurrent,
   resetRemoteDataOwnerPushFence,
 } from '@/lib/remoteDataOwnerPushFence';
-import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
+import {
+  buildUserMessageAttachmentPayload,
+  type RenderImageAttachment,
+} from '@/lib/messageAttachmentPayload';
 import { cleanupStagedChatAttachmentFiles } from '@/lib/chatAttachmentStageCleanup';
 import {
   parseIssueEnvHarness,
@@ -504,6 +508,8 @@ function parseReconnectHandoff(reason: unknown, value: unknown): ReconnectHandof
 }
 
 export interface ChatMessage {
+  /** Presentation-only timestamp for placing a retained row in the message stream. */
+  unsentInputReceivedAt?: number;
   /** Local durable-push order, retained by the display cache. */
   cacheReceipt?: HistoryCacheReceipt;
   /** Private Bot reply provenance, projected from persisted/live agent metadata. */
@@ -594,6 +600,7 @@ export interface ChatMessage {
   isPendingPersist?: boolean;
   /** Renderer-only position; DB acknowledgement does not yet transfer ownership to history. */
   localSendPrecedingClientIds?: readonly string[];
+  awaitingPrecedingAssistantIds?: readonly string[];
   /**
    * 意识拦截(订阅槽①):本条用户消息被某意识钩子拦下(未入库、未起 turn)。
    * 气泡照常显示(未发出),其下渲一条 error 红条,内容 = 意识返回的文本
@@ -655,6 +662,8 @@ export interface ChatMessage {
   askUserQuestions?: AskUserQuestionItem[];
   /** All answers: questionText → reply */
   askUserAnswers?: Record<string, string>;
+  /** Images submitted with an async ask_user_question answer */
+  askUserImages?: RenderImageAttachment[];
   // Legacy single-question fields (kept for history compat)
   askUserOptions?: Array<{ label: string; description?: string }>;
   askUserPageIndicator?: string;
@@ -1021,6 +1030,7 @@ export interface AskUserDraft {
   customInput?: string;
   selectedLabels?: string[];
   showCustomInput?: boolean;
+  attachments?: AttachedFile[];
 }
 
 /** FP-3: Pending plan-review data for the Plan Viewer Card. */
@@ -1685,6 +1695,25 @@ function collectRemoteOptimisticAttachmentUrls(
   return [...urls];
 }
 
+function collectAskUserDraftAttachmentUrls(): string[] {
+  const urls: string[] = [];
+  const collectDraft = (draft: AskUserDraft | null | undefined) => {
+    for (const att of draft?.attachments ?? []) {
+      if (att.url) urls.push(att.url);
+      if (att.annotationSourceUrl) urls.push(att.annotationSourceUrl);
+    }
+  };
+  for (const state of sessions.values()) {
+    collectDraft(state.askUserDraft);
+    collectDraft(state.protectedAskUser?.draft);
+    for (const draft of Object.values(state.askUserDrafts ?? {})) collectDraft(draft);
+    for (const parked of state.parkedProtectedAsks ?? []) collectDraft(parked.draft);
+  }
+  return urls;
+}
+
+let lastAskUserDraftAttachmentKey = '';
+
 function syncRemoteOptimisticAttachmentUrls(): void {
   const urls = new Set<string>();
   for (const recovery of remoteOptimisticMaterializationRecoveries.values()) {
@@ -1695,6 +1724,7 @@ function syncRemoteOptimisticAttachmentUrls(): void {
       for (const url of record.attachmentUrls) urls.add(url);
     }
   }
+  for (const url of collectAskUserDraftAttachmentUrls()) urls.add(url);
   setRemoteOptimisticAttachmentUrls([...urls]);
 }
 
@@ -2939,6 +2969,7 @@ export interface SessionChatState {
    * it.
    */
   pendingQueue: QueuedMessage[];
+  unsentInputs?: AgentInputProjection['unsentInputs'];
   /**
    * Messages currently being delivered as same-turn 插话.
    *
@@ -3144,6 +3175,7 @@ export type SessionChatLightState = Pick<
   | 'planViewerState'
   | 'lastExpandedPlanViewerState'
   | 'pendingQueue'
+  | 'unsentInputs'
   | 'steeringQueueClientIds'
   | 'steerUnsupported'
   | 'queuePaused'
@@ -3848,6 +3880,7 @@ function _purgeSession(sessionId: string): void {
   clearWakeBridgeReconcileTimer(sessionId);
   cancelIdlePlanDiscovery(sessionId);
   sessions.delete(sessionId);
+  syncAskUserDraftAttachmentUrls();
   _locallyEngagedSessions.delete(sessionId);
   localSentUserMessageIds.delete(sessionId);
   pendingLocalRetryIntents.delete(sessionId);
@@ -5205,6 +5238,14 @@ function setState(
     clearIssueConfirmDraft(sessionId, previousIssueRequestId);
   }
   sessions.set(sessionId, next);
+  if (
+    prev.askUserDraft !== next.askUserDraft ||
+    prev.askUserDrafts !== next.askUserDrafts ||
+    prev.protectedAskUser !== next.protectedAskUser ||
+    prev.parkedProtectedAsks !== next.parkedProtectedAsks
+  ) {
+    syncAskUserDraftAttachmentUrls();
+  }
   // running-status 快照缓存失效(getRunningSnapshot 纯 getter 契约:只有
   // mutation 才允许让下一次读重算)。必须在 notify 之前置位。
   markStatusSnapshotDirty();
@@ -5514,6 +5555,10 @@ function applyInputProjection(
   const remoteProjection = isRemoteSessionSticky(projection.sessionId);
   const optimisticRecords = remoteOptimisticSendRecords(projection.sessionId);
   const withdrawnIds = new Set(remoteProjection ? projection.withdrawnQueueClientIds : undefined);
+  const unsentClientIds = new Set(projection.unsentInputs?.map(({ item }) => item.clientId));
+  for (const clientId of unsentClientIds) {
+    if (optimisticRecords?.has(clientId)) clearRemoteOptimisticSend(projection.sessionId, clientId);
+  }
   for (const clientId of withdrawnIds) {
     if (optimisticRecords?.has(clientId)) clearRemoteOptimisticSend(projection.sessionId, clientId);
   }
@@ -5574,6 +5619,7 @@ function applyInputProjection(
     externalQueueDeparted = remoteProjection && s.pendingQueue.some(
       (item) => !optimisticRecords?.has(item.clientId)
         && !withdrawnIds.has(item.clientId)
+        && !unsentClientIds.has(item.clientId)
         && !currentQueueIds.has(item.clientId)
         && !persistedMessageIds.has(item.clientId),
     );
@@ -5614,6 +5660,7 @@ function applyInputProjection(
       (item) =>
         item.isPendingEnqueue === true &&
         !withdrawnIds.has(item.clientId) &&
+        !unsentClientIds.has(item.clientId) &&
         !currentQueueIds.has(item.clientId) &&
         !persistedMessageIds.has(item.clientId),
     );
@@ -5646,6 +5693,7 @@ function applyInputProjection(
     // 保留, 之后 localDb.messages.onCreated 广播按 clientId dedupe 不会重复。
     const queuedIds = new Set(pendingQueue.map((q) => q.clientId));
     for (const clientId of withdrawnIds) queuedIds.add(clientId);
+    for (const clientId of unsentClientIds) queuedIds.add(clientId);
     const dedupedMessages =
       queuedIds.size > 0 && s.messages.some((m) => m.isPendingPersist && queuedIds.has(m.clientId))
         ? s.messages.filter((m) => !(m.isPendingPersist && queuedIds.has(m.clientId)))
@@ -5728,6 +5776,7 @@ function applyInputProjection(
       remoteQueueSnapshot: snapshot,
       messages,
       pendingQueue,
+      unsentInputs: projection.unsentInputs,
       steeringQueueClientIds: projection.steeringQueueClientIds,
       // Older hosts omit it: steer stays available, as before.
       steerUnsupported: projection.steerUnsupported === true,
@@ -6036,6 +6085,7 @@ function hydratePersistedMessage(
     hydrated.askUserStatus = existing.askUserStatus;
     hydrated.askUserReply = existing.askUserReply;
     hydrated.askUserAnswers = existing.askUserAnswers;
+    hydrated.askUserImages = existing.askUserImages;
   }
   if (
     existing.role === 'plan_review' &&
@@ -7603,9 +7653,10 @@ export function handleStreamEvent(
         // 卡片据此渲染 ✓ 选项);无答案关闭只将 pending 标 expired，保留已回答记录。
         // 多窗口输家可能已经乐观写成 answered；仍要用赢家决策覆盖，不能只认 pending。
         const answers = resolved?.answers as Record<string, string> | undefined;
+        const resolvedImages = parseAskUserImages(resolved?.images ?? resolved?.attachments);
         const dismissed = resolved?.dismissed === true;
-        const withdrawalReason = data.reason === 'question_withdrawn' ? data.withdrawalReason : undefined;
         const askUserReply = answers && !dismissed ? formatAskUserReply(answers) : '';
+        const withdrawalReason = data.reason === 'question_withdrawn' ? data.withdrawalReason : undefined;
         const releasesProtectedAsk = data.reason === 'resolved' && !dismissed &&
           state.protectedAskUser?.pending.requestId === data.requestId;
         return {
@@ -7629,6 +7680,7 @@ export function handleStreamEvent(
                     askUserStatus: 'answered' as const,
                     askUserReply,
                     askUserAnswers: answers,
+                    ...(resolvedImages ? { askUserImages: resolvedImages } : {}),
                   }
                 : m.askUserStatus === 'pending'
                   ? { ...m, askUserStatus: 'expired' as const, ...(withdrawalReason ? { askUserWithdrawalReason: withdrawalReason } : {}) }
@@ -11194,6 +11246,7 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
     planViewerState: state.planViewerState,
     lastExpandedPlanViewerState: state.lastExpandedPlanViewerState,
     pendingQueue: state.pendingQueue,
+    unsentInputs: state.unsentInputs,
     steeringQueueClientIds: state.steeringQueueClientIds,
     steerUnsupported: state.steerUnsupported,
     queuePaused: state.queuePaused,
@@ -11300,6 +11353,26 @@ function getSnapshot(sessionId: string): SessionChatState {
 function hasPausedQueue(sessionId: string): boolean {
   const state = sessions.get(sessionId);
   return state ? isQueuePausedWithPending(state) : false;
+}
+
+/**
+ * 会话级「还在等」的事实：队列里还有没派发的输入，且队列或执行未被暂停。
+ *
+ * 与气泡上的「排队中」标签同一份数据（都读这里的 pendingQueue）：会话不能显示
+ * 成空闲，否则「排队中」这条消息会不会被执行只能靠猜(#11299)。侧栏行与底部状态栏
+ * 共用队列判定。
+ *
+ * 与 `hasPausedQueue` 一样是 NON-creating read（sessions.get，不 getOrCreateState），
+ * 侧栏对每个列出的会话都会查一次。
+ */
+function hasQueuedInput(sessionId: string): boolean {
+  const state = sessions.get(sessionId);
+  if (!state) return false;
+  return hasUnpausedQueuedInput({
+    queuedCount: state.pendingQueue.length,
+    queuePaused: state.queuePaused,
+    queueInteractionLocks: state.queueInteractionLocks,
+  });
 }
 
 /**
@@ -13441,6 +13514,7 @@ function createRemoteHistoryView(sessionId: string) {
       let messages = confirmRemoteUsers(
         mergeMessages(borrowed, rawMessages, { addOnly: true }),
         new Set(available.filter((message) => message.role === 'user').map((message) => message.clientId)),
+        new Set(available.map(message => message.clientId)),
       );
       if (!snapshot.stale && !snapshot.error) {
         const availableIds = new Set(available.map(row => row.clientId));
@@ -16128,6 +16202,13 @@ function removeFromQueue(sessionId: string, clientId: string): void {
     });
 }
 
+async function mutateUnsentInput(sessionId: string, unsentInput: UnsentInputMutation): Promise<void> {
+  await runInputProjectionOperation(sessionId, input => input.remove(sessionId, null, {
+    ...getRemoteInputClearBoundaryOpts(sessionId),
+    unsentInput,
+  }));
+}
+
 /**
  * F-QUEUE-DEFER: 编辑一条已入队但尚未派发的消息文本。仅替换 text/persistedContent/
  * chatMessage.content，附件、@mention、model、effort、permissionMode、workingDir
@@ -17777,13 +17858,9 @@ function stopSession(
   supersedeInputProjectionRequests(sessionId, { supersedeOperations: true });
   const operation = beginInputProjectionOperation(sessionId, remoteDeviceId);
   const clearBoundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
-  const stopOpts =
-    opts || clearBoundaryOpts
-      ? {
-          ...(opts ?? {}),
-          ...(clearBoundaryOpts ?? {}),
-        }
-      : undefined;
+  const stopRequestId = crypto.randomUUID().slice(0, 8);
+  const stopOpts = { ...opts, ...clearBoundaryOpts, stopRequestId };
+  log.info('explicit stop sent', { request: stopRequestId });
   operation.api.input
     .stop(sessionId, stopOpts)
     .then((projection) => {
@@ -18793,48 +18870,168 @@ function submitQuestionDecision(
   })();
 }
 
+function parseAskUserImages(raw: unknown): RenderImageAttachment[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const images: RenderImageAttachment[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const item = entry as Record<string, unknown>;
+    const mimeType = typeof item.mimeType === 'string' && item.mimeType ? item.mimeType : '';
+    if (!mimeType) continue;
+    const originalName = typeof item.originalName === 'string' && item.originalName
+      ? item.originalName
+      : typeof item.name === 'string' && item.name
+        ? item.name
+        : 'image';
+    if (typeof item.url === 'string' && item.url) {
+      const annotationSourceUrl = typeof item.annotationSourceUrl === 'string' && item.annotationSourceUrl
+        ? item.annotationSourceUrl
+        : undefined;
+      const annotationStrokes = annotationSourceUrl && Array.isArray(item.annotationStrokes) && item.annotationStrokes.length > 0
+        ? (item.annotationStrokes as ImageRef['annotationStrokes'])
+        : undefined;
+      images.push({
+        url: item.url,
+        mimeType,
+        originalName,
+        ...(annotationSourceUrl && annotationStrokes ? { annotationSourceUrl, annotationStrokes } : {}),
+      });
+    } else if (typeof item.base64 === 'string' && item.base64) {
+      images.push({
+        base64: item.base64,
+        mimeType,
+        ...(originalName ? { originalName } : {}),
+      });
+    }
+  }
+  return images.length > 0 ? images : undefined;
+}
+
+function syncAskUserDraftAttachmentUrls(): void {
+  const key = [...new Set(collectAskUserDraftAttachmentUrls())].sort().join('\n');
+  if (key === lastAskUserDraftAttachmentKey) return;
+  lastAskUserDraftAttachmentKey = key;
+  syncRemoteOptimisticAttachmentUrls();
+}
+
+function serializeAskUserImageAttachments(files: readonly AttachedFile[]): Array<Record<string, unknown>> {
+  const payload = buildUserMessageAttachmentPayload(files);
+  const serialized = payload.serializedFiles ?? [];
+  return serialized.flatMap((file, index) => {
+    if (file.category !== 'image') return [];
+    const source = files[index];
+    return [{
+      ...file,
+      ...(source?.annotated && source.annotationSourceUrl && source.annotationStrokes?.length
+        ? {
+            annotationSourceUrl: source.annotationSourceUrl,
+            annotationStrokes: source.annotationStrokes,
+          }
+        : {}),
+    }];
+  });
+}
+
 function answerUserQuestion(
   sessionId: string,
   requestId: string,
   answers: Record<string, string>,
+  attachments?: AttachedFile[],
 ): void {
   if (!sessionId) return;
   const state = getOrCreateState(sessionId);
+  const imageFiles = attachments?.filter((file) => file.category === 'image') ?? [];
   if (state.protectedAskUser?.pending.requestId === requestId) {
-    void sendProtectedQuestionSupplement(sessionId, requestId, answers);
+    void sendProtectedQuestionSupplement(sessionId, requestId, answers, imageFiles.length ? imageFiles : undefined);
     return;
   }
   if (getOrCreateState(sessionId).pendingAskUser?.requestId !== requestId) return;
   const submittedAnswers = { ...answers };
   const replySummary = formatAskUserReply(submittedAnswers);
-  submitQuestionDecision(sessionId, requestId, {
-    kind: 'ask_user_question', answers: submittedAnswers,
-  }, () => setState(sessionId, (s) => ({
-    ...s,
-    protectedAskUser: s.protectedAskUser?.pending.requestId === requestId ? undefined : s.protectedAskUser,
-    pendingAskUser: s.pendingAskUser?.requestId === requestId ? null : s.pendingAskUser,
-    askUserViewerState: s.pendingAskUser?.requestId === requestId ? 'expanded' : s.askUserViewerState,
-    askUserDraft: s.pendingAskUser?.requestId === requestId ? null : s.askUserDraft,
-    ...removePendingQuestion(s, requestId, true),
-    messages: s.messages.map((m) =>
-      m.askUserRequestId === requestId && m.askUserStatus === 'pending'
-        ? { ...m, askUserStatus: 'answered' as const, askUserReply: replySummary, askUserAnswers: submittedAnswers }
-        : m,
-    ),
-  })));
+  const applyAccepted = (answerImages?: RenderImageAttachment[]) => {
+    setState(sessionId, (s) => ({
+      ...s,
+      protectedAskUser: s.protectedAskUser?.pending.requestId === requestId ? undefined : s.protectedAskUser,
+      pendingAskUser: s.pendingAskUser?.requestId === requestId ? null : s.pendingAskUser,
+      askUserViewerState: s.pendingAskUser?.requestId === requestId ? 'expanded' : s.askUserViewerState,
+      askUserDraft: s.pendingAskUser?.requestId === requestId ? null : s.askUserDraft,
+      ...removePendingQuestion(s, requestId, true),
+      messages: s.messages.map((m) =>
+        m.askUserRequestId === requestId && m.askUserStatus === 'pending'
+          ? {
+              ...m,
+              askUserStatus: 'answered' as const,
+              askUserReply: replySummary,
+              askUserAnswers: submittedAnswers,
+              ...(answerImages?.length ? { askUserImages: answerImages } : {}),
+            }
+          : m,
+      ),
+    }));
+    syncAskUserDraftAttachmentUrls();
+  };
+  if (imageFiles.length === 0) {
+    submitQuestionDecision(
+      sessionId,
+      requestId,
+      { kind: 'ask_user_question', answers: submittedAnswers },
+      () => applyAccepted(),
+    );
+    return;
+  }
+  const materializeKey = `${sessionId}:${requestId}:materialize`;
+  if (questionDecisionsInFlight.has(materializeKey)) return;
+  questionDecisionsInFlight.add(materializeKey);
+  const owner = getDataOwnerGeneration();
+  const epoch = _messagesEpoch.get(sessionId) ?? 0;
+  void (async () => {
+    try {
+      const materialized =
+        (await materializeAnnotatedAttachmentsForSend(imageFiles, sessionId, { burnFailure: 'abort' })) ?? imageFiles;
+      if (!isDataOwnerGenerationCurrent(owner) || (_messagesEpoch.get(sessionId) ?? 0) !== epoch) return;
+      if (sessions.get(sessionId)?.pendingAskUser?.requestId !== requestId) return;
+      const decisionAttachments = serializeAskUserImageAttachments(materialized);
+      const answerImages = buildUserMessageAttachmentPayload(materialized).imageAttachments;
+      submitQuestionDecision(
+        sessionId,
+        requestId,
+        {
+          kind: 'ask_user_question',
+          answers: submittedAnswers,
+          ...(decisionAttachments.length ? { attachments: decisionAttachments } : {}),
+        },
+        () => applyAccepted(answerImages),
+      );
+    } catch (error) {
+      log.warn('Question image attachment preparation failed', error);
+      toast.warning(i18n.t('newChat.permissionPrompt.submissionFailed'));
+    } finally {
+      questionDecisionsInFlight.delete(materializeKey);
+    }
+  })();
   // Persistence belongs exclusively to Main's onInteractionResolved, including
   // local sessions. A late renderer write must not overwrite a winning decision.
 }
 
 /** Expired async questions are submitted through the ordinary, idempotent user-input path. */
-async function sendProtectedQuestionSupplement(sessionId: string, requestId: string, answers: Record<string, string>): Promise<void> {
+async function sendProtectedQuestionSupplement(
+  sessionId: string,
+  requestId: string,
+  answers: Record<string, string>,
+  attachments?: AttachedFile[],
+): Promise<void> {
   const state = getOrCreateState(sessionId);
   const protectedQuestion = state.protectedAskUser;
   if (protectedQuestion?.pending.requestId !== requestId) return;
+  const rawImageFiles = attachments?.filter((file) => file.category === 'image') ?? [];
+  const hasAttachments = rawImageFiles.length > 0;
   const text = formatAsyncQuestionSupplement(protectedQuestion.pending.questions, answers,
-    { late: !state.agentStatus.isRunning || state.turnStoppedByUser });
-  const clear = () => setState(sessionId, (s) => s.protectedAskUser?.pending.requestId === requestId
-    ? { ...s, ...removePendingQuestion(s, requestId, true) } : s);
+    { late: !state.agentStatus.isRunning || state.turnStoppedByUser, hasAttachments });
+  const clear = () => {
+    setState(sessionId, (s) => s.protectedAskUser?.pending.requestId === requestId
+      ? { ...s, ...removePendingQuestion(s, requestId, true) } : s);
+    syncAskUserDraftAttachmentUrls();
+  };
   const key = `${sessionId}:${requestId}:supplement`;
   if (questionDecisionsInFlight.has(key)) return;
   questionDecisionsInFlight.add(key);
@@ -18848,8 +19045,19 @@ async function sendProtectedQuestionSupplement(sessionId: string, requestId: str
     getStickySessionDeviceId(sessionId) === origin &&
     sessions.get(sessionId)?.protectedAskUser?.pending.requestId === requestId;
   try {
+    const materializedAttachments = hasAttachments
+      ? ((await materializeAnnotatedAttachmentsForSend(rawImageFiles, sessionId, { burnFailure: 'abort' })) ?? rawImageFiles)
+      : undefined;
+    if (!current()) return;
+    const decisionAttachments = materializedAttachments?.length
+      ? serializeAskUserImageAttachments(materializedAttachments)
+      : undefined;
     const needsSupplement = await asyncQuestionNeedsSupplement(
-      () => makerApiFor(sessionId).resolveInteraction(requestId, { kind: 'ask_user_question', answers }),
+      () => makerApiFor(sessionId).resolveInteraction(requestId, {
+        kind: 'ask_user_question',
+        answers,
+        ...(decisionAttachments?.length ? { attachments: decisionAttachments } : {}),
+      }),
       async () => {
         if (!current()) return undefined;
         const persistId = protectedQuestion.pending.persistId;
@@ -18863,20 +19071,24 @@ async function sendProtectedQuestionSupplement(sessionId: string, requestId: str
     if (!current()) return;
     if (!needsSupplement) {
       setState(sessionId, (s) => ({ ...s, ...removePendingQuestion(s, requestId, true) }));
+      syncAskUserDraftAttachmentUrls();
       return;
     }
-    if (!text) { clear(); return; }
+    if (!text && !materializedAttachments?.length) { clear(); return; }
     const session = await getSessionFor(sessionId);
     // Exact retries share an ID; an edited answer is a new supplemental input.
-    const answerText = formatAsyncQuestionSupplement(protectedQuestion.pending.questions, answers);
-    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(answerText));
+    const answerText = formatAsyncQuestionSupplement(protectedQuestion.pending.questions, answers, { hasAttachments });
+    const digestSource = materializedAttachments?.length
+      ? `${answerText}\0${JSON.stringify(materializedAttachments.map((file) => [file.url ?? '', file.path, file.name, file.size, file.mimeType, file.annotated === true]))}`
+      : answerText;
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(digestSource));
     const answerId = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
     if (!current()) return;
     // History and the queue show the question and the answer; only the model's copy
     // carries the native reply format and the delayed-answer note.
     const queued = buildQueuedMessage(sessionId,
-      formatAsyncQuestionReplyDisplay(protectedQuestion.pending.questions, answers), session.model, session.effort,
-      session.permissionMode, session.workingDir ?? '', undefined, undefined, undefined,
+      formatAsyncQuestionReplyDisplay(protectedQuestion.pending.questions, answers, { hasAttachments }), session.model, session.effort,
+      session.permissionMode, session.workingDir ?? '', materializedAttachments, undefined, undefined,
       { clientId: `question-reply:${requestId}:${answerId}`, createdAt: new Date().toISOString() });
     queued.text = text;
     queued.createOpts = { ...queued.createOpts, planMode: false,
@@ -19588,6 +19800,7 @@ function setAskUserDraft(sessionId: string, next: AskUserDraft | null): void {
       prev.answers === next.answers &&
       prev.started === next.started && prev.customInput === next.customInput &&
       prev.showCustomInput === next.showCustomInput &&
+      prev.attachments === next.attachments &&
       JSON.stringify(prev.selectedLabels) === JSON.stringify(next.selectedLabels)
     ) {
       return s;
@@ -19598,6 +19811,7 @@ function setAskUserDraft(sessionId: string, next: AskUserDraft | null): void {
     }
     return { ...s, askUserDraft: next };
   });
+  syncAskUserDraftAttachmentUrls();
 }
 
 /**
@@ -19605,10 +19819,11 @@ function setAskUserDraft(sessionId: string, next: AskUserDraft | null): void {
  * Called on session delete/archive. Does NOT clear in-memory chat state
  * (the caller navigates away or refreshes the session list).
  */
-function closeSessionQuery(sessionId: string): void {
+function closeSessionQuery(sessionId: string, origin?: string | null): void {
   if (!sessionId) return;
-  makerApiFor(sessionId)
-    .closeSession(sessionId)
+  const maker = origin === undefined ? makerApiFor(sessionId)
+    : origin ? makerApiForDevice(origin) : window.electronAPI.maker;
+  maker.closeSession(sessionId)
     .catch((err) => log.warn('maker.closeSession failed:', err));
 }
 
@@ -20112,6 +20327,12 @@ export const makerChatStore = {
   getLightSnapshot,
   /** Non-creating read: session has a paused, non-empty pending queue (sidebar indicator). */
   hasPausedQueue,
+  /**
+   * Non-creating read: session still has undispatched queued input (not paused).
+   * The sidebar row and the session status bar share this fact so a queued
+   * message never renders as an idle session (#11299).
+   */
+  hasQueuedInput,
   /** Read only the presence of an existing feedback request, without creating chat state. */
   hasPendingIssueConfirm: (sessionId: string): boolean =>
     sessions.get(sessionId)?.pendingIssueConfirm != null,
@@ -20201,6 +20422,7 @@ export const makerChatStore = {
   setQueueEditLock,
   /** F-QUEUE-DEFER: remove a single queued message by clientId (✕ button). */
   removeFromQueue,
+  mutateUnsentInput,
   /** F-QUEUE-DEFER: edit a single queued message's text (✏️ button). */
   updateQueueItem,
   updateQueueItemContent,
@@ -21097,6 +21319,8 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
           ? c.reply
           : null;
 
+      const askUserImages = resolvedStatus === 'answered' ? parseAskUserImages(c.images) : undefined;
+
       return {
         clientId: m.clientId,
         role: m.role,
@@ -21108,6 +21332,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         askUserReply: replySummary,
         askUserQuestions: questions,
         askUserAnswers: answers,
+        ...(askUserImages ? { askUserImages } : {}),
         // Legacy compat fields
         askUserOptions: c.options as Array<{ label: string; description?: string }> | undefined,
         askUserPageIndicator: typeof c.pageIndicator === 'string' ? c.pageIndicator : undefined,
