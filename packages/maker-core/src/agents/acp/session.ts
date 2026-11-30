@@ -747,6 +747,7 @@ export class AcpSession {
   private readonly getOrcaRole: OpenAcpSessionOptions['getOrcaRole'];
   private readonly pendingPrompts: QueuedPrompt[] = [];
   private readonly inFlightCaptures = new Map<string, Promise<void>>();
+  private readonly reportedPathsByTool = new Map<string, Set<string>>();
   private readonly reliablePathsByTool = new Map<string, Set<string>>();
   private readonly capturedOpaqueTools = new Set<string>();
   private readonly pendingOpaqueTools = new Set<string>();
@@ -2221,6 +2222,7 @@ export class AcpSession {
 
   private resetTurnChangeCaptureState(): void {
     this.inFlightCaptures.clear();
+    this.reportedPathsByTool.clear();
     this.reliablePathsByTool.clear();
     this.capturedOpaqueTools.clear();
     this.pendingOpaqueTools.clear();
@@ -2255,10 +2257,22 @@ export class AcpSession {
   }
 
   private isToolReliablyCovered(toolCall: AcpToolCallFields, diffs: readonly AcpStructuredDiff[]): boolean {
+    // ACP updates replace content and locations. A later creation must not hide an
+    // earlier edit to another file in the same tool call.
+    let reported = this.reportedPathsByTool.get(toolCall.toolCallId);
+    if (!reported) {
+      reported = new Set();
+      this.reportedPathsByTool.set(toolCall.toolCallId, reported);
+    }
+    for (const path of [...extractAcpToolTargetPaths(toolCall), ...diffs.map((diff) => diff.path)]) {
+      reported.add(this.normalizeCapturePath(path));
+    }
     const reliable = this.reliablePathsByTool.get(toolCall.toolCallId);
-    if (!reliable || reliable.size === 0) return false;
-    const paths = [...extractAcpToolTargetPaths(toolCall), ...diffs.map((diff) => diff.path)];
-    return paths.every((targetPath) => reliable.has(this.normalizeCapturePath(targetPath)));
+    if (!reliable?.size) return false;
+    for (const path of reported) {
+      if (!reliable.has(path)) return false;
+    }
+    return true;
   }
 
   private startDiffPreimageCapture(toolCallId: string, diff: AcpStructuredDiff): Promise<void> | null {

@@ -3360,9 +3360,16 @@ describe('AcpSession turnChangeCapture', () => {
     agent.update({
       sessionUpdate: 'tool_call_update',
       toolCallId: 'tc-diff',
-      status: 'completed',
+      status: 'in_progress',
       content: [
         { type: 'diff', path: 'src/app.ts', oldText: 'const a = 1;\n', newText: 'const a = 2;\n' },
+      ],
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'tc-diff',
+      status: 'completed',
+      content: [
         { type: 'diff', path: 'src/new.ts', oldText: null, newText: 'export const x = 1;\n' },
       ],
     });
