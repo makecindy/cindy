@@ -424,16 +424,19 @@ describe('ErrorBanner OpenAI connection recovery', () => {
   // #10301, unit: 系统里的 Codex 已登录,但 Windows 普通权限下建不出指向那份凭证的共享
   // 链接 —— 主侧把这个结论留成稳定 reason,界面必须把它翻成能执行的引导。落到兜底文案
   // 时用户只看到「回复未完成」,而重登解决不了链接权限。
-  it('explains an unreachable shared Codex login instead of the generic reply failure', async () => {
-    const error =
-      'LAZY_CREATE_FAILED: codex not authenticated: codex_shared_auth_link_unavailable';
+  // #14012, unit: the same reconnect action must be reachable after a durable logout.
+  it.each([
+    ['codex_shared_auth_link_unavailable', 'chat.errorBanner.codexSharedAuthLinkUnavailable'],
+    ['user_disconnected', 'chat.errorBanner.codexTaskLoginDisconnected'],
+  ])('offers local Codex login for %s', async (reason, message) => {
+    const error = `LAZY_CREATE_FAILED: codex not authenticated: ${reason}`;
     render(
       <MemoryRouter>
         <ErrorBanner error={error} retryText="retry this turn" onRetry={vi.fn()} agentKind="codex" />
       </MemoryRouter>,
     );
 
-    expect(screen.getByText('chat.errorBanner.codexSharedAuthLinkUnavailable')).toBeTruthy();
+    expect(screen.getByText(message)).toBeTruthy();
     expect(screen.queryByText('chat.errorBanner.replyFailed')).toBeNull();
     expect(screen.queryByText(error)).toBeNull();
     // 权限补齐后下一次 reconcile 就能建出链接,所以 Retry 必须留着。
