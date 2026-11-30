@@ -1259,6 +1259,7 @@ export function ModelAdvancedDrawer({
                             // Main IPC 侧另有 INVALID_PARAMS / PERMISSION_DENIED 拒写兜底。
                             disabled={
                               thinking.saving ||
+                              thinking.unavailable ||
                               provider.id === 'xd' ||
                               isOrganizationManagedProvider(provider)
                             }

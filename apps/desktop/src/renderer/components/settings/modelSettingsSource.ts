@@ -44,7 +44,9 @@ export interface ModelSettingsSource {
     | 'resetModelPriceOverride'
   > &
     /** Absent when the device's runtime predates the image-input override. */
-    Partial<Pick<Maker, 'getModelImageInputOverride' | 'setModelImageInputOverride'>>;
+    Partial<Pick<Maker, 'getModelImageInputOverride' | 'setModelImageInputOverride'>> &
+    /** Absent when the device's runtime predates the thinking-tier override. */
+    Partial<Pick<Maker, 'getModelCatalogThinking' | 'setModelCatalogThinking'>>;
 }
 
 export const ModelSettingsSourceContext = createContext<ModelSettingsSource | null>(null);

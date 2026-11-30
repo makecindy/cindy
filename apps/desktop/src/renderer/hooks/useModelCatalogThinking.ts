@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useModelSettingsSource } from '@/components/settings/modelSettingsSource';
 
 import {
   getDataOwnerGeneration,
@@ -35,6 +36,14 @@ function toDisplayReason(error: unknown): string | undefined {
  * 用 `null` 表达（与图片输入的 `value: null` 同义）。
  */
 export function useModelCatalogThinking(target: ModelCatalogThinkingTarget | null) {
+  const source = useModelSettingsSource();
+  const sourceRef = useRef(source);
+  sourceRef.current = source;
+  // 远端设备的运行时若没有思考档位覆盖接口，就不能退回本机写入：入口由调用方禁用。
+  const unavailable = Boolean(
+    source &&
+      (!source.maker.getModelCatalogThinking || !source.maker.setModelCatalogThinking),
+  );
   const key = JSON.stringify(target);
   const stableTarget = useMemo<ModelCatalogThinkingTarget | null>(() => JSON.parse(key), [key]);
   const [state, setState] = useState({
@@ -80,6 +89,20 @@ export function useModelCatalogThinking(target: ModelCatalogThinkingTarget | nul
         });
         return { ok: false };
       }
+      const makerApi = sourceRef.current?.maker ?? window.electronAPI?.maker;
+      const getThinking = makerApi?.getModelCatalogThinking;
+      const setThinking = makerApi?.setModelCatalogThinking;
+      if (!getThinking || !setThinking) {
+        setState({
+          ...EMPTY,
+          key,
+          loading: false,
+          saving: false,
+          error: false,
+          errorReason: undefined,
+        });
+        return { ok: false };
+      }
       const owner = getDataOwnerGeneration();
       const current = () => request === generation.current && isDataOwnerGenerationCurrent(owner);
       // 乐观更新：写入时立即反映新值；失败时由下方的回读把真值盖回来，不会把乐观值留在
@@ -110,14 +133,10 @@ export function useModelCatalogThinking(target: ModelCatalogThinkingTarget | nul
       try {
         const view = write
           ? await (async () => {
-              await window.electronAPI.maker.setModelCatalogThinking(
-                stableTarget,
-                write.tiers,
-                write.defaultTier,
-              );
-              return window.electronAPI.maker.getModelCatalogThinking(stableTarget);
+              await setThinking(stableTarget, write.tiers, write.defaultTier);
+              return getThinking(stableTarget);
             })()
-          : await window.electronAPI.maker.getModelCatalogThinking(stableTarget);
+          : await getThinking(stableTarget);
         echoLanded = current();
         if (echoLanded) {
           setState({ ...view, key, loading: false, saving: false, error: false, errorReason: undefined });
@@ -130,7 +149,7 @@ export function useModelCatalogThinking(target: ModelCatalogThinkingTarget | nul
         // 绝不让乐观值留在界面上冒充已保存。
         if (write && current()) {
           try {
-            const view = await window.electronAPI.maker.getModelCatalogThinking(stableTarget);
+            const view = await getThinking(stableTarget);
             echoLanded = current();
             if (echoLanded) {
               setState({ ...view, key, loading: false, saving: false, error: true, errorReason: reason });
@@ -155,7 +174,7 @@ export function useModelCatalogThinking(target: ModelCatalogThinkingTarget | nul
         }
       }
     },
-    [stableTarget, key],
+    [stableTarget, key, unavailable],
   );
   latestRun.current = run;
 
@@ -171,9 +190,12 @@ export function useModelCatalogThinking(target: ModelCatalogThinkingTarget | nul
     // 目录刷新(远端 sync / 账号切换)后重新读回：跟随供应商的显示值可能已经变了。
     // 可选链是必需的：设置抽屉的既有测试只桩了部分 electronAPI，硬调用会让整个抽屉崩掉
     // （与 useModelCatalogImageInput 同一处理）。
-    const unsubscribe = window.electronAPI?.maker?.onProvidersChanged?.(() => {
-      void run();
-    });
+    // 远端设置页的目录刷新不广播本机的 PROVIDER_CHANGED：订阅本机事件会误读本机值。
+    const unsubscribe = source
+      ? undefined
+      : window.electronAPI?.maker?.onProvidersChanged?.(() => {
+          void run();
+        });
     // 订阅在任何 target 状态下都必须交还清理函数：抽屉关闭（target=null）时若直接 return，
     // 订阅会逐次开关累积泄漏 —— 之后每次保存广播都会让泄漏回调调 run()，它 setState(EMPTY)
     // 并递增 generation，把正在保存的回声顶掉，补读前界面会错误显示「跟随供应商」。
@@ -188,10 +210,11 @@ export function useModelCatalogThinking(target: ModelCatalogThinkingTarget | nul
       unsubscribe?.();
       generation.current += 1;
     };
-  }, [run, stableTarget, key]);
+  }, [run, stableTarget, key, source]);
 
   return {
     ...state,
+    unavailable,
     /** 声明一组档位；`tiers=null` 恢复「跟随供应商」。 */
     setTiers: (tiers: string[] | null, defaultTier: string | null = null) =>
       run({ tiers, defaultTier }),

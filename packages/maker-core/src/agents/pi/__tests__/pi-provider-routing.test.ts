@@ -5669,6 +5669,74 @@ describe("Pi provider-aware model routing", () => {
     await handle.close();
   });
 
+  it("queues a thinking-off issued while switching from a model without tiers", async () => {
+    // 2026-11-29 Greptile P1：空档位检查必须在 runExclusivePiRpc 内读取快照。
+    // 从无档位模型切到支持思考的模型时，旧快照为空会让关闭调用在队列外直接返回，
+    // 切模收尾仍按更早的 thinkingEnabled:true 重新开启——用户较新的关闭选择丢失。
+    const denseMap = { minimal: "minimal", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" } as const;
+    let releaseSwitch!: () => void;
+    const switchGate = new Promise<void>((resolve) => { releaseSwitch = resolve; });
+    const thinkingOrder: string[] = [];
+    captured.requestHandler = async (command) => {
+      if (command.type === "get_state") {
+        return { success: true, data: { sessionFile: "/mock/s.jsonl", model: { contextWindow: 200_000 } } };
+      }
+      if (command.type === "set_model") {
+        await switchGate;
+        return { success: true, data: { contextWindow: 200_000 } };
+      }
+      if (command.type === "set_thinking_level") {
+        thinkingOrder.push(String(command.level));
+        return { success: true, data: {} };
+      }
+      return { success: true, data: {} };
+    };
+    const agent = new PiAgent(
+      byomDeps(
+        async () => ({
+          providers: [
+            {
+              id: "native-a",
+              name: "Native A",
+              baseUrl: "http://a.test",
+              api: "openai-responses" as const,
+              models: [
+                { id: "model-a", reasoning: false },
+                { id: "model-b", reasoning: true, thinkingLevelMap: { ...denseMap } },
+              ],
+            },
+          ],
+          env: {},
+        }),
+        [
+          { id: "model-a", displayName: "A", contextWindow: 200_000, efforts: [] },
+          { id: "model-b", displayName: "B", contextWindow: 200_000, efforts: ["low", "high"], defaultEffort: "low" },
+        ],
+      ),
+    );
+    const handle = await agent.startSession({
+      sessionId: "thinking-off-queued-from-tierless-model",
+      workingDir: cwd,
+      model: "model-a",
+      providerId: "native-a",
+    });
+    const beforeSwitch = captured.requests.length;
+    const switchPromise = handle.setModel!("model-b", { providerId: "native-a", thinkingEnabled: true });
+    await vi.waitFor(() => {
+      if (!captured.requests.slice(beforeSwitch).some((r) => r.type === "set_model")) {
+        throw new Error("switch has not reached set_model yet");
+      }
+    });
+    const togglePromise = handle.setThinkingEnabled!(false);
+    releaseSwitch();
+    await Promise.all([switchPromise, togglePromise]);
+    expect(thinkingOrder[thinkingOrder.length - 1]).toBe("off");
+    const beforeFinal = captured.requests.length;
+    await handle.setModel!("model-a", { providerId: "native-a" });
+    expect(captured.requests.slice(beforeFinal).some((r) => r.type === "set_thinking_level")).toBe(false);
+    await handle.close();
+  });
+
   it("remembers an explicitly chosen effort when a switch keeps thinking off", async () => {
     // 2026-10-18 Greptile P1：思考关着时档位不下发（下发会重开思考），但用户本次
     // selection 里显式选的档位是独立决定，必须记入期望档位——否则重开思考时回到

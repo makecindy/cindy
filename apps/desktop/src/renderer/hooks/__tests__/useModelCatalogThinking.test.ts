@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
+import { createElement, type ReactNode } from 'react';
 import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  ModelSettingsSourceContext,
+  type ModelSettingsSource,
+} from '@/components/settings/modelSettingsSource';
 import { useModelCatalogThinking } from '../useModelCatalogThinking';
 
 function deferred<T = void>() {
@@ -134,5 +139,25 @@ describe('model catalog thinking override hook', () => {
     // 第二笔的默认档必须还是 low（被乐观状态保留），而不是 null（被丢掉后抽屉传回 null）。
     expect(keptDefault).toBe('low');
     expect(set.mock.calls[1]).toEqual([target, ['low', 'high', 'max'], 'low']);
+  });
+
+  it('does not fall back to local IPC when the remote device has no thinking override', async () => {
+    // 远端运行时没有思考档位 IPC 时，退回本机 IPC 会把设置写到错误的设备上。
+    const remote = { maker: {} } as unknown as ModelSettingsSource;
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(ModelSettingsSourceContext.Provider, { value: remote }, children);
+    const hook = renderHook((props: Props) => useModelCatalogThinking(props.target), {
+      initialProps: { target } as Props,
+      wrapper,
+    });
+    await act(async () => {});
+    expect(hook.result.current.unavailable).toBe(true);
+    expect(get).not.toHaveBeenCalled();
+    let result: { ok: boolean } | undefined;
+    await act(async () => {
+      result = await hook.result.current.setTiers(['high'], null);
+    });
+    expect(result).toMatchObject({ ok: false });
+    expect(set).not.toHaveBeenCalled();
   });
 });
