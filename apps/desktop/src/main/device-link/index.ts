@@ -688,6 +688,7 @@ function retriggerReopenForControlledDevices(): void {
  */
 let appliedSettingsSnapshot: {
   remoteControlEnabled: boolean;
+  remoteDesktopEnabled: boolean;
   revokedControllers: string[];
 } | null = null;
 /**
@@ -710,6 +711,8 @@ const orcaCatalogAuthority = createOrcaCatalogAuthority({
 
 export const captureOrcaCatalogAuthority = orcaCatalogAuthority.capture;
 const presenceAvailableByDevice = new Map<string, boolean>();
+/** Optional remote desktop flag from the latest online presence (absent on legacy peers/relays). */
+const presenceRemoteDesktopByDevice = new Map<string, boolean>();
 /** Sticky explicit control-off evidence until a new online+enabled authority arrives. */
 const presenceControlDisabledByDevice = new Set<string>();
 /**
@@ -817,17 +820,23 @@ export interface PeerControlState {
   online: boolean | undefined;
   available: boolean | undefined;
   disabled: boolean;
+  remoteDesktopEnabled?: boolean;
 }
 export function forgetPeerControlState(deviceId: string): void {
   presenceControlDisabledByDevice.delete(deviceId);
   presenceAvailableByDevice.delete(deviceId);
+  presenceRemoteDesktopByDevice.delete(deviceId);
   presenceOnlineByDevice.delete(deviceId);
 }
 
 export function getPeerControlState(deviceId: string): PeerControlState {
-  return { online: presenceOnlineByDevice.get(deviceId),
+  const remoteDesktopEnabled = presenceRemoteDesktopByDevice.get(deviceId);
+  return {
+    online: presenceOnlineByDevice.get(deviceId),
     available: presenceAvailableByDevice.get(deviceId),
-    disabled: presenceControlDisabledByDevice.has(deviceId) };
+    disabled: presenceControlDisabledByDevice.has(deviceId),
+    ...(typeof remoteDesktopEnabled === 'boolean' ? { remoteDesktopEnabled } : {}),
+  };
 }
 
 /** True when a presence delta landed after a directory request started. */
@@ -1088,16 +1097,20 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     const ok = await authManager.refresh().catch(() => false);
     return ok ? authManager.getAccessToken() : null;
   };
-  const hello = (busy: boolean): HelloPayload => ({
-    capabilities: [SHARED_TASK_CAPABILITY, PROVIDER_SHARE_RELAY_CAPABILITY, PROVIDER_SHARE_AVAILABILITY_CAPABILITY],
-    deviceName: deviceName(),
-    platform: process.platform,
-    app: 'cindy',
-    appVersion: app.getVersion(),
-    remoteControlEnabled: readDeviceLinkSettings().remoteControlEnabled,
-    deviceInfo: buildDeviceInfo(systemVersion()),
-    busy,
-  });
+  const hello = (busy: boolean): HelloPayload => {
+    const settings = readDeviceLinkSettings();
+    return {
+      capabilities: [SHARED_TASK_CAPABILITY, PROVIDER_SHARE_RELAY_CAPABILITY, PROVIDER_SHARE_AVAILABILITY_CAPABILITY],
+      deviceName: deviceName(),
+      platform: process.platform,
+      app: 'cindy',
+      appVersion: app.getVersion(),
+      remoteControlEnabled: settings.remoteControlEnabled,
+      remoteDesktopEnabled: settings.remoteDesktopEnabled,
+      deviceInfo: buildDeviceInfo(systemVersion()),
+      busy,
+    };
+  };
   const connectionOptions: Omit<DeviceLinkClientOptions, 'getWsUrl' | 'getToken'> = {
     transferCodec: desktopTransferCodec,
     // 报**当前**真实 busy(而非硬编码 false),并同步 dedupe 基线:重连可能发生在 turn 进行中,
@@ -1461,6 +1474,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     if (status !== 'online') {
       for (const id of presenceOnlineByDevice.keys()) if (!hasOfflineDirectPath(id)) presenceOnlineByDevice.delete(id);
       for (const id of presenceAvailableByDevice.keys()) if (!hasOfflineDirectPath(id)) presenceAvailableByDevice.delete(id);
+      for (const id of presenceRemoteDesktopByDevice.keys()) if (!hasOfflineDirectPath(id)) presenceRemoteDesktopByDevice.delete(id);
       resetControllerDisplayNameFreshness(controllerDisplayNameFreshness);
       resetControllerPresenceFreshness(controllerPresenceFreshness);
       clearControllerPlatforms();
@@ -1562,6 +1576,11 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     const wasOnline = presenceOnlineByDevice.get(snap.deviceId);
     presenceAvailableByDevice.set(snap.deviceId, available);
     presenceOnlineByDevice.set(snap.deviceId, online);
+    if (online && available && typeof snap.remoteDesktopEnabled === 'boolean') {
+      presenceRemoteDesktopByDevice.set(snap.deviceId, snap.remoteDesktopEnabled);
+    } else if (!online || !available) {
+      presenceRemoteDesktopByDevice.delete(snap.deviceId);
+    }
     // 权威 presence 已宣布不可用(离线 / 关被控):「响应性」判定失去意义,清熔断状态
     // 并作废在途结果,让离线态自己的 UI 接管;设备回来后首个请求再超时会重新累计。
     // `!== false` 与重放侧的 `!== true` 对称:视图清空后重连的首帧不可用 presence
@@ -2176,6 +2195,7 @@ function teardownActiveLink(): void {
   responsivenessTracker?.resetAll();
   subscriptionReplayScheduler.teardown();
   presenceAvailableByDevice.clear();
+  presenceRemoteDesktopByDevice.clear();
   presenceControlDisabledByDevice.clear();
   revokedByRemote.clear();
   sharedHostStreams.clear();
@@ -2450,6 +2470,19 @@ export async function setRemoteControlEnabled(enabled: boolean, assertCurrent?: 
   if (enabled) noteLocalNetworkControlEnabled();
 }
 
+/** 切换「允许远程桌面」开关后即时广播 presence-set，便于控制端直接短路探测。 */
+export function notifyRemoteDesktopEnabledChanged(enabled: boolean): void {
+  // 开关已先落盘；先同步快照基线再轮询外部变更，避免同一改动被 pollExternalSettingsChange
+  // 与下方 sendPresence 连续广播两次，同时保留对并发外部改写的收敛。
+  if (appliedSettingsSnapshot) {
+    appliedSettingsSnapshot = { ...appliedSettingsSnapshot, remoteDesktopEnabled: enabled };
+  }
+  pollExternalSettingsChange();
+  if (readDeviceLinkSettings().remoteDesktopEnabled === enabled) {
+    client?.sendPresence({ remoteDesktopEnabled: enabled });
+  }
+}
+
 /**
  * 切换「保持电脑唤醒」:落盘 + 立即 start/stop 本机 powerSaveBlocker。
  * 与被控授权 / relay 连接无关,是纯本机本地偏好。
@@ -2570,8 +2603,12 @@ function refreshAppliedSettingsSnapshot(): void {
     appliedSettingsSnapshot = null;
     return;
   }
-  const { remoteControlEnabled, revokedControllers } = readDeviceLinkSettings();
-  appliedSettingsSnapshot = { remoteControlEnabled, revokedControllers: [...revokedControllers] };
+  const { remoteControlEnabled, remoteDesktopEnabled, revokedControllers } = readDeviceLinkSettings();
+  appliedSettingsSnapshot = {
+    remoteControlEnabled,
+    remoteDesktopEnabled,
+    revokedControllers: [...revokedControllers],
+  };
 }
 
 /**
@@ -2583,8 +2620,12 @@ function refreshAppliedSettingsSnapshot(): void {
 function pollExternalSettingsChange(): void {
   if (!client || !arbiter?.isOwner()) return;
   const prev = appliedSettingsSnapshot;
-  const { remoteControlEnabled, revokedControllers } = readDeviceLinkSettings();
-  appliedSettingsSnapshot = { remoteControlEnabled, revokedControllers: [...revokedControllers] };
+  const { remoteControlEnabled, remoteDesktopEnabled, revokedControllers } = readDeviceLinkSettings();
+  appliedSettingsSnapshot = {
+    remoteControlEnabled,
+    remoteDesktopEnabled,
+    revokedControllers: [...revokedControllers],
+  };
   // Apply the same permission boundary for an external settings write before
   // the link teardown below, so a lost close frame cannot leave old M
   // continuity entries inside the previous permission generation.
@@ -2593,11 +2634,19 @@ function pollExternalSettingsChange(): void {
 
   if (prev.remoteControlEnabled !== remoteControlEnabled) {
     broadcast(DEVICE_LINK_PUSH.CONTROL_ENABLED_CHANGED, { remoteControlEnabled });
-    client.sendPresence({ remoteControlEnabled });
+    client.sendPresence({
+      remoteControlEnabled,
+      ...(prev.remoteDesktopEnabled !== remoteDesktopEnabled ? { remoteDesktopEnabled } : {}),
+    });
     if (!remoteControlEnabled) dropAllControllers(client, 'toggle-off');
     taskActivityShareChanged?.();
     log.info(
       `remote control ${remoteControlEnabled ? 'enabled' : 'disabled'} (external settings change)`,
+    );
+  } else if (prev.remoteDesktopEnabled !== remoteDesktopEnabled) {
+    client.sendPresence({ remoteDesktopEnabled });
+    log.info(
+      `remote desktop ${remoteDesktopEnabled ? 'enabled' : 'disabled'} (external settings change)`,
     );
   }
 
