@@ -97,7 +97,8 @@ function parseRateWindow(
   if (!isRecord(value)) return null;
   const cap = parseFiniteNumber(value.cap);
   if (cap === null || cap <= 0) return null;
-  const used = parseFiniteNumber(value.used) ?? 0;
+  const used = parseFiniteNumber(value.used);
+  if (used === null) return null;
   return {
     id,
     usedPercent: clampPercent((used / cap) * 100),

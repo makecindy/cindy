@@ -1127,6 +1127,43 @@ describe('Command Code subscription quota', () => {
     });
   });
 
+  it('honors subscriptions 429 Retry-After without blocking credits refreshes', async () => {
+    let subCalls = 0;
+    let creditsCalls = 0;
+    fetcher.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === 'https://api.commandcode.ai/alpha/billing/credits') {
+        creditsCalls += 1;
+        return jsonRes(CREDITS_BODY);
+      }
+      if (url === 'https://api.commandcode.ai/alpha/billing/subscriptions') {
+        subCalls += 1;
+        if (subCalls === 1) return jsonRes({}, 429, { 'retry-after': '120' });
+        return jsonRes(SUBSCRIPTION_BODY);
+      }
+      throw new Error(`unexpected url: ${url}`);
+    });
+
+    const first = await readProviderAccountUsage({ providerId: 'command-code' });
+    expect(first).toMatchObject({ status: 'ready', snapshot: { kind: 'command-code-quota', planId: null } });
+    expect(creditsCalls).toBe(1);
+    expect(subCalls).toBe(1);
+
+    // 16s later: past manual refresh cooldown, still inside subscriptions 120s Retry-After.
+    nowMs += 16_000;
+    const second = await readProviderAccountUsage({ providerId: 'command-code', forceRefresh: true });
+    expect(second).toMatchObject({ status: 'ready', snapshot: { kind: 'command-code-quota', planId: null } });
+    expect(creditsCalls).toBe(2);
+    expect(subCalls).toBe(1);
+
+    // Past 120s Retry-After: resumes querying subscriptions.
+    nowMs += 105_000;
+    const third = await readProviderAccountUsage({ providerId: 'command-code', forceRefresh: true });
+    expect(third).toMatchObject({ status: 'ready', snapshot: { kind: 'command-code-quota', planId: 'goat' } });
+    expect(creditsCalls).toBe(3);
+    expect(subCalls).toBe(2);
+  });
+
   it('revokes cached quota when credits returns 401 and ignores proxy routes', async () => {
     await readProviderAccountUsage({ providerId: 'command-code' });
     nowMs += 300_001;

@@ -116,6 +116,21 @@ describe('commandCodeUsage', () => {
     });
   });
 
+  it('skips rate windows when used is missing, null, or non-numeric instead of reporting 100% remaining', () => {
+    const snapshot = parseCommandCodeUsage(
+      {
+        credits: { monthlyCredits: 100 },
+        windowLimits: {
+          fiveHour: { cap: 100, used: null },
+          weekly: { cap: 200, used: 'invalid' },
+        },
+      },
+      1_795_900_000_000,
+      null,
+    );
+    expect(snapshot.windows).toEqual([]);
+  });
+
   it('rejects malformed credits or subscription payloads', () => {
     expect(() => parseCommandCodeUsage(null, 1)).toThrow();
     expect(() => parseCommandCodeUsage({ credits: {} }, 1)).toThrow();

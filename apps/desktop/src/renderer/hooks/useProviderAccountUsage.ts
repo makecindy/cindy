@@ -126,6 +126,7 @@ export function useProviderAccountUsage(
   const opencodeGo = isOpenCodeGoProviderView(provider, agent);
   const commandCode = isCommandCodeProviderView(provider, agent);
   const structuredQuota = kimi || opencodeGo;
+  const watchProviderChanges = structuredQuota || (commandCode && !deviceId);
   const supported =
     !!provider && !provider.removed && !provider.suspended && (!structuredQuota || provider.connected) &&
     (!deviceId?.startsWith('share:')) &&
@@ -246,7 +247,7 @@ export function useProviderAccountUsage(
   }, [lifecycle, queryIdentity]);
 
   useEffect(() => {
-    if (!structuredQuota) return;
+    if (!watchProviderChanges) return;
     const changed = () => {
       lifecycle.liveRefreshes.clear();
       requestId.current += 1;
@@ -254,7 +255,7 @@ export function useProviderAccountUsage(
     };
     if (deviceId) return observeRemoteUsageInvalidation(deviceId, owner, changed);
     return window.electronAPI.maker.onProvidersChanged?.(changed);
-  }, [structuredQuota, deviceId, lifecycle, owner]);
+  }, [watchProviderChanges, deviceId, lifecycle, owner]);
 
   useEffect(() => {
     if (!supported || !active) return;

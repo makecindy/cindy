@@ -178,6 +178,7 @@ interface CacheRecord {
 
 const cache = new Map<string, CacheRecord>();
 const providerActivitySeq = new Map<string, number>();
+const commandCodeSubscriptionRetryAt = new Map<string, number>();
 
 function setCacheRecord(cacheKey: string, record: CacheRecord): void {
   cache.delete(cacheKey);
@@ -467,19 +468,37 @@ async function fetchZhipuCodingPlanQuota(
 
 async function fetchCommandCodeQuota(
   resolution: ProviderAccountUsageResolution,
+  cacheKey: string,
 ): Promise<CommandCodeUsageSnapshot> {
   const authorization = `Bearer ${resolution.key}`;
   const subscriptionResolution: ProviderAccountUsageResolution = {
     ...resolution,
     endpoint: COMMAND_CODE_SUBSCRIPTIONS_ENDPOINT,
   };
+  const now = accountUsageNow();
+  const retryAt = commandCodeSubscriptionRetryAt.get(cacheKey) ?? 0;
+  const subscriptionPromise: Promise<CommandCodeSubscriptionInfo | null> =
+    retryAt > now
+      ? Promise.resolve(null)
+      : fetchAccountJson<CommandCodeSubscriptionInfo | null>(
+          subscriptionResolution,
+          authorization,
+          (value) => parseCommandCodeSubscription(value),
+        ).then(
+          (info) => {
+            commandCodeSubscriptionRetryAt.delete(cacheKey);
+            return info;
+          },
+          (err) => {
+            if (err instanceof AccountUsageRequestError && err.code === 'rate-limited' && err.retryAt) {
+              commandCodeSubscriptionRetryAt.set(cacheKey, err.retryAt);
+            }
+            return null;
+          },
+        );
   const [creditsPayload, subscription] = await Promise.all([
     fetchAccountJson(resolution, authorization, (value) => value),
-    fetchAccountJson<CommandCodeSubscriptionInfo | null>(
-      subscriptionResolution,
-      authorization,
-      (value) => parseCommandCodeSubscription(value),
-    ).catch(() => null),
+    subscriptionPromise,
   ]);
   try {
     return parseCommandCodeUsage(creditsPayload, accountUsageNow(), subscription);
@@ -698,7 +717,7 @@ async function readResolvedAccountUsage(
         : resolution.integrationId === 'opencode-go-quota-v1'
         ? await fetchAccountJson(resolution, `Bearer ${resolution.key}`, parseOpenCodeGoUsage)
         : resolution.integrationId === 'command-code-quota-v1'
-        ? await fetchCommandCodeQuota(resolution)
+        ? await fetchCommandCodeQuota(resolution, cacheKey)
         : resolution.integrationId === 'zhipu-coding-plan-quota-v1'
         ? await fetchZhipuCodingPlanQuota(resolution)
         : await fetchDeepSeekBalance(resolution);
@@ -792,6 +811,7 @@ async function readResolvedAccountUsage(
 export function resetProviderAccountUsageForTest(): void {
   cache.clear();
   providerActivitySeq.clear();
+  commandCodeSubscriptionRetryAt.clear();
   kimiIdentities.clear();
   quotaInFlight.clear();
   oauthReader = () => null;
