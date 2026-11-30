@@ -886,6 +886,59 @@ describe('same-engine selection at send', () => {
     expect(h.pending.get('s1')).toBeUndefined();
   });
 
+  // #6509 (unit): 非 Pi 引擎的窗口校验失败同样不能把同一条意图无限重放。
+  it('holds a rejected non-Pi selection after a window mismatch and lets the next pick land', async () => {
+    const h = selectionHarness();
+    h.pending.set('s1', {
+      sameAgentSelection: true, targetAgentKind: 'claude-code', model: 'a', providerId: 'B',
+    });
+    h.apply.mockRejectedValueOnce(Object.assign(
+      new Error('confirmed context window 200000 cannot be verified for model "a"'),
+      { code: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' },
+    ));
+    await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1'))
+      .rejects.toHaveProperty('code', 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN');
+    // 第二次发送不再重放同一条注定失败的意图，但仍保留可操作的原因。
+    await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1'))
+      .rejects.toHaveProperty('code', 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN');
+    expect(h.apply).toHaveBeenCalledTimes(1);
+    h.pending.set('s1', { sameAgentSelection: true, targetAgentKind: 'claude-code', model: 'b', providerId: 'B' });
+    await applyPendingAgentSwitchIfIdle(h.deps, 's1');
+    expect(h.row()).toMatchObject({ model: 'b', providerId: 'B' });
+    expect(h.pending.get('s1')).toBeUndefined();
+  });
+
+  // #6509 (unit): 模型暂时不在目录里是可自愈的；目录恢复后同一条意图应自动落地。
+  it('keeps a plain INVALID_PARAMS selection retryable until the model returns', async () => {
+    const h = selectionHarness();
+    h.pending.set('s1', { sameAgentSelection: true, targetAgentKind: 'claude-code', model: 'a', providerId: 'B' });
+    h.apply.mockRejectedValueOnce(Object.assign(
+      new Error('model "a" is unavailable from provider "B"'),
+      { code: 'INVALID_PARAMS' },
+    ));
+    await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1')).rejects.toHaveProperty('code', 'INVALID_PARAMS');
+    await applyPendingAgentSwitchIfIdle(h.deps, 's1');
+    expect(h.apply).toHaveBeenCalledTimes(2);
+    expect(h.row()).toMatchObject({ model: 'a', providerId: 'B' });
+    expect(h.pending.get('s1')).toBeUndefined();
+  });
+
+  // #6509 (unit): 系统/自动化登记的意图不是用户选择，确定性失败后不能继续拖死后续发送。
+  it.each([
+    { label: 'agent', code: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' as const, overrides: { runtimeSource: 'agent' as const } },
+    { label: 'config-staged', code: 'MODEL_SELECTION_UNAVAILABLE' as const, overrides: { configStaged: true as const } },
+  ])('drops a $label deterministic failure ($code) instead of blocking later sends', async ({ code, overrides }) => {
+    const h = selectionHarness();
+    h.pending.set('s1', {
+      sameAgentSelection: true, targetAgentKind: 'claude-code', model: 'a', providerId: 'B', ...overrides,
+    });
+    h.apply.mockRejectedValueOnce(Object.assign(new Error('unavailable'), { code }));
+    await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1')).rejects.toHaveProperty('code', code);
+    expect(h.pending.get('s1')).toBeUndefined();
+    await applyPendingAgentSwitchIfIdle(h.deps, 's1');
+    expect(h.apply).toHaveBeenCalledTimes(1);
+  });
+
   it('does not apply before a running turn settles, or when send has been canceled', async () => {
     const h = selectionHarness();
     await performSessionAgentSwitch(h.deps, validParams);
