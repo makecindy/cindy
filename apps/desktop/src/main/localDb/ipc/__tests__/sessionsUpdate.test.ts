@@ -240,6 +240,7 @@ import { setSessionRouteLockImplementation } from '../../sessionRouteLock';
 import { setSessionRestoreObserver } from '../../sessionRestoreRetention';
 import { assertTrustedAppRendererEvent } from '../../../security/trustedAppRenderer.js';
 import { createRemoteSessionsStatusSetter } from '../../../mcp-integrations/sessionStatusRemote.js';
+import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '../../archiveBusyGuard.js';
 import * as sessionQueries from '../../sessionQueries';
 import { getDbClient } from '../../client/current';
 import { sessionToCamel, setSessionRuntimeProjector } from '../../mapper';
@@ -3067,5 +3068,195 @@ describe('task snooze persistence', () => {
       sessionId: 'cc-local',
       patch: { status: 'archived', updatedAt: new Date(ts).toISOString() },
     });
+  });
+});
+
+// 2026-11-30 回归：远控 patch-meta 与本机 update 必须和批量归档一样拒绝运行中任务，
+// 避免写入 archived 后 worktree 回收调用 closeSession 中途掐断活跃 turn。
+describe('busy archive guard', () => {
+  const insertActive = (id: string, extra = '') => {
+    h.sqlite!.exec(
+      `INSERT INTO sessions (id, title, status, agent_kind, model, working_dir, workspace_kind, created_at, updated_at)
+       VALUES ('${id}', '${id}', 'active', 'codex', 'm', '/repo/busy', 'project', 1, 1);${extra}`,
+    );
+  };
+
+  it.each([
+    ['patch-meta', { status: 'archived' }],
+    ['patch-meta', { status: 'archived', discardWorktreeChanges: true }],
+    ['patch-meta', { status: 'archived', title: 'renamed while running' }],
+    ['update', { status: 'archived' }],
+    ['update', { status: 'archived', discardWorktreeChanges: true }],
+    ['update', { status: 'archived', title: 'renamed while running', workingDir: '/repo/moved' }],
+  ] as const)('rejects %s archive for a busy task (%j) before any side effect', async (surface, patch) => {
+    insertActive('busy');
+    const call = surface === 'update' ? invokeUpdate('busy', patch) : invokePatchMeta('busy', patch);
+    await expect(call).rejects.toThrow(`[PRECONDITION_FAILED] ${TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE}`);
+    expect(h.sqlite!.prepare('SELECT status, title, working_dir FROM sessions WHERE id = ?').get('busy')).toEqual({
+      status: 'active',
+      title: 'busy',
+      working_dir: '/repo/busy',
+    });
+    expect(h.requestRecycle).not.toHaveBeenCalled();
+    expect(h.runtimeCleanup).not.toHaveBeenCalled();
+    expect(h.closeSession).not.toHaveBeenCalled();
+    expect(h.closeIdleSessionForMove).not.toHaveBeenCalled();
+    expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when registerSessionIpc is missing an archive busy predicate', async () => {
+    registerSessionIpc();
+    await expect(invokePatchMeta('codex-local', { status: 'archived' })).rejects.toThrow(
+      `[PRECONDITION_FAILED] ${TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE}`,
+    );
+    await expect(invokeUpdate('codex-local', { status: 'archived' })).rejects.toThrow(
+      `[PRECONDITION_FAILED] ${TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE}`,
+    );
+    expect(h.sqlite!.prepare('SELECT status FROM sessions WHERE id = ?').get('codex-local')).toEqual({
+      status: 'active',
+    });
+    expect(h.requestRecycle).not.toHaveBeenCalled();
+  });
+
+  it.each(['patch-meta', 'update'] as const)('rechecks busy status after waiting on the session route lock (%s)', async (surface) => {
+    let busyNow = false;
+    registerSessionIpc(undefined, {
+      isBusyForArchive: (id) => id === 'codex-local' && busyNow,
+      closeIdleSessionForMove: h.closeIdleSessionForMove,
+    });
+    setSessionRouteLockImplementation(withSendToSessionLock);
+    let releaseLock!: () => void;
+    const locked = new Promise<void>((resolve) => { releaseLock = resolve; });
+    let enteredLock!: () => void;
+    const lockHeld = new Promise<void>((resolve) => { enteredLock = resolve; });
+    const holder = withSendToSessionLock('codex-local', async () => {
+      enteredLock();
+      await locked;
+    });
+    await lockHeld;
+    const attempt = surface === 'update'
+      ? invokeUpdate('codex-local', { status: 'archived' })
+      : invokePatchMeta('codex-local', { status: 'archived' });
+    const settled = expect(attempt).rejects.toThrow(`[PRECONDITION_FAILED] ${TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE}`);
+    busyNow = true;
+    releaseLock();
+    await Promise.all([holder, settled]);
+    expect(h.sqlite!.prepare('SELECT status FROM sessions WHERE id = ?').get('codex-local')).toEqual({
+      status: 'active',
+    });
+    expect(h.requestRecycle).not.toHaveBeenCalled();
+    expect(h.runtimeCleanup).not.toHaveBeenCalled();
+    expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
+  });
+
+  it.each(['patch-meta', 'update'] as const)('does not cancel in-flight session creation when archiving a busy task (%s)', async (surface) => {
+    insertActive('busy');
+    let releaseBootstrap!: () => void;
+    const hold = new Promise<void>((resolve) => { releaseBootstrap = resolve; });
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    registerMakerSessionCreateHandler(
+      { handle: (name: string, handler: (...args: unknown[]) => unknown) => h.handlers.set(name, handler) } as never,
+      {
+        creationOwner: () => h.client!,
+        withSessionLock: withSendToSessionLock,
+        bootstrapSession: async (opts) => {
+          entered();
+          await hold;
+          return {
+            session: { id: opts.id!, agentKind: 'codex', workDir: opts.workingDir, capabilities: {} },
+            didInjectOrcaInstructions: false,
+            didInjectProjectContext: false,
+          };
+        },
+        markOrcaRoleIfNeeded: async () => {},
+        markKnownNonOrcaIfApplicable() {},
+        sendWorkerReadyMessage: vi.fn(),
+        broadcastSessionCreated: vi.fn(),
+        logCreateSession() {},
+        warnStderr() {},
+      },
+    );
+    setSessionRouteLockImplementation(withSendToSessionLock);
+    let state = 'pending';
+    const opening = Promise.resolve(
+      h.handlers.get(MAKER_INVOKE.CREATE_SESSION)!({}, {
+        id: 'busy', agentKind: 'codex', model: 'm', workspaceKind: 'project', workingDir: '/repo/busy',
+      }),
+    ).then(() => { state = 'resolved'; }, () => { state = 'rejected'; });
+    await started;
+    try {
+      const attempt = surface === 'update'
+        ? invokeUpdate('busy', { status: 'archived' })
+        : invokePatchMeta('busy', { status: 'archived' });
+      await expect(attempt).rejects.toThrow(`[PRECONDITION_FAILED] ${TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE}`);
+      expect(state).toBe('pending');
+    } finally {
+      releaseBootstrap();
+      await opening;
+    }
+    expect(state).toBe('resolved');
+    expect(h.sqlite!.prepare('SELECT status FROM sessions WHERE id = ?').get('busy')).toEqual({
+      status: 'active',
+    });
+  });
+
+  it('still allows deleting a busy task and closing a busy linked follow-up', async () => {
+    insertActive('busy');
+    h.sqlite!.exec(`
+      UPDATE sessions SET source = 'side-chat', parent_session_id = 'cc-local',
+        side_chat_promoted = 1, orca_role = 'lead' WHERE id = 'busy';
+    `);
+    const cleanup = vi.fn(async () => undefined);
+    setSideChatArchiveCleanup(cleanup);
+    await expect(
+      invokePatchMeta('busy', { status: 'archived', archiveSideChatParentId: 'cc-local' }),
+    ).resolves.toMatchObject({ status: 'archived', parentSessionId: 'cc-local', orcaRole: null });
+    expect(cleanup).toHaveBeenCalledOnce();
+
+    h.sqlite!.prepare("UPDATE sessions SET status = 'active', source = 'desktop', side_chat_promoted = 0, parent_session_id = NULL WHERE id = 'busy'").run();
+    await expect(invokePatchMeta('busy', { status: 'deleted' })).resolves.toMatchObject({ status: 'deleted' });
+    h.sqlite!.prepare("UPDATE sessions SET status = 'active' WHERE id = 'busy'").run();
+    await expect(invokeUpdate('busy', { status: 'deleted' })).resolves.toMatchObject({ status: 'deleted' });
+  });
+
+  it('reports definite PRECONDITION_FAILED through createRemoteSessionsStatusSetter without archiving later items', async () => {
+    insertActive('busy');
+    const setStatus = createRemoteSessionsStatusSetter({
+      captureAccess: () => () => {},
+      invoke: async (_deviceId, channel, args) => {
+        const handler = h.handlers.get(channel);
+        if (!handler) throw new Error(`missing handler ${channel}`);
+        try {
+          return { ok: true, result: await handler({}, ...args) };
+        } catch (error) {
+          return {
+            ok: false,
+            error: { code: 'IPC_ERROR', message: error instanceof Error ? error.message : String(error) },
+          };
+        }
+      },
+    });
+    const result = await setStatus({
+      deviceId: 'studio',
+      sessionIds: ['cc-local', 'busy', 'codex-local'],
+      status: 'archived',
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      errorCode: 'PRECONDITION_FAILED',
+      changed: [{ sessionId: 'cc-local', status: 'archived' }],
+      failedSessionId: 'busy',
+      remainingSessionIds: ['codex-local'],
+    });
+    expect(
+      h.sqlite!.prepare("SELECT id, status FROM sessions WHERE id IN ('cc-local', 'busy', 'codex-local') ORDER BY id").all(),
+    ).toEqual([
+      { id: 'busy', status: 'active' },
+      { id: 'cc-local', status: 'archived' },
+      { id: 'codex-local', status: 'active' },
+    ]);
+    expect(h.requestRecycle).not.toHaveBeenCalledWith('busy', expect.anything(), expect.anything());
+    expect(h.runtimeCleanup).not.toHaveBeenCalledWith('busy');
   });
 });
