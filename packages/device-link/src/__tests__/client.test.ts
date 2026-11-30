@@ -13339,11 +13339,75 @@ describe('automatic LAN connection through platform bridges', () => {
       await pump(); await oa;
       const ob = b.openLink('host-2', { controllerName: 'Controller', protocolVersion: 1, appVersion: '1' });
       await pump(); await ob;
-      await vi.advanceTimersByTimeAsync(5 * 60_000); await pump();
+      await vi.advanceTimersByTimeAsync(15_000); await pump();
       expect(b.getPeerPath('host-2')).toBe('direct');
       expect(a.getPeerPath(hostPeer)).toBe('relay');
     } finally {
       off1(); off2(); for (const client of [a, b, h1, h2]) client.stop(); vi.useRealTimers();
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：DeviceLinkClient.invoke / sendPush / DirectLinkNegotiator 联动；验证 provider-share 的轻量目录/能力/变更推送不续命、不唤醒已回收的 WebRTC 直连，活跃 remote-agent 访客可即时抢占空闲目录访客槽位并留在 direct。
+  // - Bug／规则依据：B7（大组主机 56 share 槽位被低活跃目录拉取访客占满导致 90%+ remote-agent 流量回退 Relay）；docs/dev-rules/protocol-compatibility/device-link-lan-first-direct.md。
+  // - 现有覆盖缺口：client.test.ts 既有直连测试未区分 provider-share 目录流量与 remote-agent 负载流量。
+  // - 最小失败输入：maxPeers=1 的主机先接 catalogGuest 并持续收发 maker:provider:list / maker:get-capabilities / maker:provider:changed，16s 后 activeGuest 发起 maker:remote-agent:v1。
+  // - tier：unit（内存 relay + 内存 RTC bridge + fake timers，<100ms）。
+  it('does not let provider-share catalog traffic pin or wake direct slots against an active remote-agent guest', async () => {
+    vi.useFakeTimers();
+    const relay = new MemoryRelay(true), rtc = new MemoryDirectRuntime();
+    const host = makeRelayClient(relay, 'a-host', undefined, { directRuntime: rtc.createRuntime({ maxPeers: 1 }) });
+    const catalogGuest = makeRelayClient(relay, 'b-catalog', undefined, { directRuntime: rtc.createRuntime() });
+    const activeGuest = makeRelayClient(relay, 'c-active', undefined, { directRuntime: rtc.createRuntime() });
+    const catalogHostPeer = providerShareHostPeer('share-1', 'a-host');
+    const activeHostPeer = providerShareHostPeer('share-2', 'a-host');
+    const catalogGuestPeer = providerShareGuestPeer('share-1', 'member', 'b-catalog');
+    const activeGuestPeer = providerShareGuestPeer('share-2', 'member', 'c-active');
+    const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
+    const off = wireDirectHost(host, 'ok');
+    try {
+      for (const client of [host, catalogGuest, activeGuest]) client.start();
+      await pump();
+      const o1 = catalogGuest.openLink(catalogHostPeer, { controllerName: 'Catalog', protocolVersion: 1, appVersion: '1' });
+      await pump(); await o1;
+      expect(catalogGuest.getPeerPath(catalogHostPeer)).toBe('direct');
+      expect(host.getPeerPath(catalogGuestPeer)).toBe('direct');
+
+      // Lightweight catalog reads & provider-changed pushes at t=10s must NOT refresh standby idle time.
+      await vi.advanceTimersByTimeAsync(10_000);
+      await pump();
+      const listRes = catalogGuest.invoke(catalogHostPeer, { channel: 'maker:provider:list', args: [] });
+      const capRes = catalogGuest.invoke(catalogHostPeer, { channel: 'maker:get-capabilities', args: ['claude-code'] });
+      host.sendPush(catalogGuestPeer, 'maker:provider:changed', { revision: 2 });
+      await pump();
+      await expect(listRes).resolves.toEqual({ ok: true, result: 'ok' });
+      await expect(capRes).resolves.toEqual({ ok: true, result: 'ok' });
+
+      // Total elapsed since open = 16s (>= 15s standby), only 6s since catalog traffic.
+      await vi.advanceTimersByTimeAsync(6_000);
+      const o2 = activeGuest.openLink(activeHostPeer, { controllerName: 'Active', protocolVersion: 1, appVersion: '1' });
+      await pump(); await o2;
+      // Opening without workload does not immediately displace catalogGuest; starting remote-agent does.
+      const runRes = activeGuest.invoke(activeHostPeer, { channel: 'maker:remote-agent:v1', args: [{ op: 'open' }] });
+      await pump();
+      await expect(runRes).resolves.toEqual({ ok: true, result: 'ok' });
+      expect(activeGuest.getPeerPath(activeHostPeer)).toBe('direct');
+      expect(host.getPeerPath(activeGuestPeer)).toBe('direct');
+      expect(catalogGuest.getPeerPath(catalogHostPeer)).toBe('relay');
+      expect(host.getPeerPath(catalogGuestPeer)).toBe('relay');
+
+      // Subsequent catalog refreshes from catalogGuest stay on relay and do not disturb activeGuest.
+      const relayedBefore = reliableKinds(relay.deliveredTo.get('a-host'), 'invoke', activeGuestPeer);
+      const listAfter = catalogGuest.invoke(catalogHostPeer, { channel: 'maker:provider:list', args: [] });
+      const pollAfter = activeGuest.invoke(activeHostPeer, { channel: 'maker:remote-agent:v1', args: [{ op: 'poll' }] });
+      await pump();
+      await expect(listAfter).resolves.toEqual({ ok: true, result: 'ok' });
+      await expect(pollAfter).resolves.toEqual({ ok: true, result: 'ok' });
+      expect(catalogGuest.getPeerPath(catalogHostPeer)).toBe('relay');
+      expect(activeGuest.getPeerPath(activeHostPeer)).toBe('direct');
+      expect(reliableKinds(relay.deliveredTo.get('a-host'), 'invoke', activeGuestPeer)).toBe(relayedBefore);
+    } finally {
+      off(); for (const client of [host, catalogGuest, activeGuest]) client.stop(); vi.useRealTimers();
     }
   });
 
