@@ -41,9 +41,8 @@ afterAll(() => {
 
 let seq = 0;
 /** The Pi bridge writes utf16le so one char is two bytes; tests write the same layout. */
-const keep = (text: string, root = dir): string => {
-  // The bridge names its files `<16 hex>.txt`; the store accepts nothing else as a handle.
-  const file = join(root, `${(seq += 1).toString(16).padStart(16, '0')}.txt`);
+const keep = (text: string): string => {
+  const file = join(dir, `t${seq += 1}.txt`);
   writeFileSync(file, Buffer.from(text, 'utf16le'));
   return file;
 };
@@ -76,7 +75,7 @@ describe('tool result retention store', () => {
     expect(retention.read('aaaaaaaaaaaaaaaa')).toMatchObject({ text: '0123', nextOffset: 4, chars: 10 });
     expect(retention.read('aaaaaaaaaaaaaaaa', 4)).toMatchObject({ text: '4567', nextOffset: 8, chars: 10 });
     expect(retention.read('aaaaaaaaaaaaaaaa', 8)).toMatchObject({ text: '89', nextOffset: null, chars: 10 });
-    expect(retention.read('aaaaaaaaaaaaaaaa', 99)).toEqual({ text: '', nextOffset: null, chars: 10, sessionId: 's' });
+    expect(retention.read('aaaaaaaaaaaaaaaa', 99)).toEqual({ text: '', nextOffset: null, chars: 10 });
     expect(retention.read('bbbbbbbbbbbbbbbb')).toEqual({ text: '', nextOffset: null, chars: 0 });
   });
 
@@ -127,7 +126,7 @@ describe('withRetainedToolResults', () => {
   it('keeps only the handle and hands plugins the preview plus the token', async () => {
     const { control, run } = base(true);
     const retention = createToolResultRetention();
-    const withRetention = withRetainedToolResults(control, retention, { rootDir: dir });
+    const withRetention = withRetainedToolResults(control, retention);
     const preview = { content: [{ type: 'text', text: 'x'.repeat(4_000) }], details: { exitCode: 0 }, isError: false };
     const file = keep('x'.repeat(5_000));
     await withRetention.run('session-1', event({
@@ -139,7 +138,7 @@ describe('withRetainedToolResults', () => {
     expect(retention.read('aaaaaaaaaaaaaaaa').chars).toBe(5_000);
     const passed = run.mock.calls[0] as unknown as [string, ToolLifecycleEvent];
     expect(passed[0]).toBe('session-1');
-    expect(passed[1]).toMatchObject({ result: preview, retained: { token: 'aaaaaaaaaaaaaaaa', chars: 5_000 } });
+    expect(passed[1]).toMatchObject({ result: preview, retained: { token: 'aaaaaaaaaaaaaaaa', chars: 5_100 } });
     // Neither the file path nor the original text may reach the plugin dispatch layer.
     expect(JSON.stringify(passed[1])).not.toContain(file);
   });
@@ -147,7 +146,7 @@ describe('withRetainedToolResults', () => {
   it('changes nothing while no plugin subscribes to did-tool-result', async () => {
     const { control, run } = base(false);
     const retention = createToolResultRetention();
-    const withRetention = withRetainedToolResults(control, retention, { rootDir: dir });
+    const withRetention = withRetainedToolResults(control, retention);
     const data = event({ retained: { token: 'aaaaaaaaaaaaaaaa', chars: 5_100, file: keep('abc') } } as unknown as ToolLifecycleEvent);
     await withRetention.run('session-1', data, undefined);
     expect(retention.stats).toEqual({ chars: 0, entries: 0 });
@@ -158,7 +157,7 @@ describe('withRetainedToolResults', () => {
   it('trims an oversized result the harness could not trim itself', async () => {
     const { control, run } = base(true);
     const retention = createToolResultRetention();
-    const withRetention = withRetainedToolResults(control, retention, { rootDir: dir });
+    const withRetention = withRetainedToolResults(control, retention);
     // Claude Code hands the raw 2 M-char result to the hook: only the host can turn it
     // into preview + handle, because no bridge sits between the agent and this callback.
     const original = 'y'.repeat(2_000_000);
@@ -189,7 +188,7 @@ describe('withRetainedToolResults', () => {
   it('keeps Claude\'s native result shape instead of turning it into a JSON string', async () => {
     const { control, run } = base(true);
     const retention = createToolResultRetention();
-    const withRetention = withRetainedToolResults(control, retention, { rootDir: dir });
+    const withRetention = withRetainedToolResults(control, retention);
     const stdout = 'o'.repeat(2_000_000);
     await withRetention.run('session-bash', event({
       engine: 'claude-code',
@@ -213,7 +212,7 @@ describe('withRetainedToolResults', () => {
   it('passes an oversized result through untouched when only non-text blocks remain', async () => {
     const { control, run } = base(true);
     const retention = createToolResultRetention();
-    const withRetention = withRetainedToolResults(control, retention, { rootDir: dir });
+    const withRetention = withRetainedToolResults(control, retention);
     // An image block cannot shrink, so no preview fits the budget. The wrapper must not
     // throw past the hook: the event goes on so the caller's onFailure handling decides.
     const data = event({
@@ -222,11 +221,9 @@ describe('withRetainedToolResults', () => {
     } as unknown as ToolLifecycleEvent);
     // The wrapper must not throw past the hook; the event still reaches the control point
     // so the caller's onFailure handling decides.
-    const returned = await withRetention.run('session-img', data, undefined);
-    // Over the frame budget and unfoldable: plugins never see it, because handing them a
-    // 2 MB event would throw inside the bridge instead of letting onFailure decide.
-    expect(run).not.toHaveBeenCalled();
-    expect(returned).toBe(data);
+    await withRetention.run('session-img', data, undefined);
+    const passed = run.mock.calls[0] as unknown as [string, unknown];
+    expect(passed[1]).toBe(data);
   });
 
   it('keeps the original readable only by this user', async () => {
