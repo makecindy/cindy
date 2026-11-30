@@ -10,6 +10,7 @@ import {
   applyWorkerRolesMutation,
   readWorkerCreationPrefs,
   readWorkerRolePrefs,
+  setWorkerPermissionModePreference,
   toRemoteWorkerRoles,
   writeWorkerCreationPrefs,
   type WorkerCreationPrefs,
@@ -284,8 +285,9 @@ vi.mock('@/components/new-chat/PermissionSelector', () => ({
     permissionMode: 'auto' | 'bypassPermissions';
     onPermissionModeChange: (mode: 'auto' | 'bypassPermissions') => void;
     allowedModes?: string[];
+    footer?: import('react').ReactNode;
   }) => (
-    <button
+    <><button
       type="button"
       data-testid="permission-selector"
       data-mode={props.permissionMode}
@@ -297,7 +299,7 @@ vi.mock('@/components/new-chat/PermissionSelector', () => ({
       }
     >
       {props.permissionMode}
-    </button>
+    </button>{props.footer}</>
   ),
 }));
 
@@ -925,7 +927,10 @@ describe('CreateWorkerPopover', () => {
         availableModels: [{ id: 'claude-opus-4-7' }],
         supportsOrcaWorkerPermissionMode: true,
       } as never;
-      window.localStorage.setItem('workerCreationPrefs', JSON.stringify({ workerPermissionMode: 'auto' }));
+      setDataOwnerGeneration('compat-owner');
+      onTestFinished(() => setDataOwnerGeneration(null));
+      // Read back a choice saved by the new controller, not only legacy data.
+      setWorkerPermissionModePreference('auto', 'compat-owner');
       const onCreate = vi.fn();
       render(<CreateWorkerPopover open deviceId="device-a" onClose={vi.fn()} onCreate={onCreate} />);
       // 模型面板也会向那台电脑读数据，这里只数协同记忆的读写。
@@ -1134,12 +1139,45 @@ describe('CreateWorkerPopover', () => {
 
     await waitFor(() =>
       expect(onCreate).toHaveBeenCalledWith(
-        expect.objectContaining({ workerPermissionMode: 'bypassPermissions' }),
+        expect.objectContaining({ followsWorkerPermissionDefault: true }),
       ),
     );
     expect(JSON.parse(localStorage.getItem('workerCreationPrefs') ?? '{}')).toMatchObject({
-      workerPermissionMode: 'bypassPermissions',
+      workerPermissionMode: null,
     });
+  });
+
+  // O1 unit: the real creation form must confirm the wider default before
+  // clearing an explicit override, then create without saving it back.
+  it.each(['auto', 'bypassPermissions'] as const)('restores the default from an explicit %s', async override => {
+    setDataOwnerGeneration('worker-owner');
+    onTestFinished(() => setDataOwnerGeneration(null));
+    window.localStorage.setItem('workerCreationPrefs', JSON.stringify({ workerPermissionMode: override }));
+    const refresh = Promise.withResolvers<unknown>();
+    let reads = 0;
+    const preference = vi.fn(async (request?: { kind: 'reset'; confirmedFullAccess: boolean }) => {
+      if (!request && ++reads > 1) return refresh.promise;
+      return { defaultMode: 'bypassPermissions', override: request ? null : override };
+    });
+    Object.assign(window.electronAPI, { workerPermissionPreference: preference });
+    const onCreate = vi.fn();
+    const onClose = vi.fn();
+    const view = render(<CreateWorkerPopover open onClose={onClose} onCreate={onCreate} />);
+    const reset = await screen.findByRole('button', { name: 'orca.createWorker.permissionRestoreDefault' });
+    mocks.confirm.mockResolvedValueOnce(false);
+    fireEvent.click(reset);
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(1));
+    expect(preference.mock.calls.filter(([operation]) => operation)).toEqual([]);
+    fireEvent.click(reset);
+    await screen.findByText('orca.createWorker.permissionFollowingDefault');
+    expect(preference).toHaveBeenLastCalledWith({ kind: 'reset', confirmedFullAccess: true });
+    view.rerender(<CreateWorkerPopover open={false} onClose={onClose} onCreate={onCreate} />);
+    view.rerender(<CreateWorkerPopover open onClose={onClose} onCreate={onCreate} />);
+    expect(reads).toBe(2);
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+    expect(onCreate.mock.calls[0]?.[0]).not.toHaveProperty('workerPermissionMode');
+    await act(async () => refresh.resolve({ defaultMode: 'bypassPermissions', override: null }));
   });
 
   it('keeps a manually saved Auto-review preference after the product default changes', async () => {

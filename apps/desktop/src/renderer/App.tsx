@@ -3,7 +3,7 @@ import { AppPreferenceControl } from './components/AppPreferenceControl';
 import { AppWindowSync } from './components/layout/AppWindowSync';
 import { readLocalWorkerCreationSelection } from './state/workerCreationPrefs';
 import { useModelFavoritesHost } from './state/useModelFavoritesHost';
-import { getDataOwnerGeneration } from './contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerPushStampCurrent, subscribeDataOwnerGeneration } from './contexts/dataOwnerGeneration';
 import { RouterProvider } from 'react-router-dom';
 
 import { lazy, Suspense, useEffect } from 'react';
@@ -99,6 +99,7 @@ import {
   setWorkerPermissionModePreference,
   subscribeWorkerCreationPrefs,
   toRemoteWorkerRoles,
+  workerPermissionOverride,
   writeWorkerCreationPrefs,
 } from '@/state/workerCreationPrefs';
 import type { OrcaWorkerRolesMutation } from '@cindy/device-link';
@@ -125,11 +126,12 @@ function LoginHandoffHost({ children }: { children: React.ReactNode }) {
 
 function syncWorkerPrefs() {
   const owner = getDataOwnerGeneration();
+  const prefs = readWorkerCreationPrefs();
   window.electronAPI.syncWorkerCreationPrefs({
-    workerPermissionMode: readWorkerCreationPrefs().workerPermissionMode,
+    workerPermissionMode: workerPermissionOverride(prefs, owner.dataOwnerId),
     selection: readLocalWorkerCreationSelection(owner.dataOwnerId),
     // 角色清单与每个角色的记忆：手机与远程控制的电脑读的就是这份镜像。
-    roles: toRemoteWorkerRoles(readWorkerCreationPrefs(), owner.dataOwnerId),
+    roles: toRemoteWorkerRoles(prefs, owner.dataOwnerId),
     ownerStamp: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation },
   });
 }
@@ -327,13 +329,16 @@ export function App() {
   useEffect(() => {
     syncWorkerPrefs();
     const unsubscribe = subscribeWorkerCreationPrefs(syncWorkerPrefs);
-    const offApply = window.electronAPI.onWorkerCreationPrefsApply(({ workerPermissionMode }) => {
-      setWorkerPermissionModePreference(workerPermissionMode);
+    const offOwner = subscribeDataOwnerGeneration(syncWorkerPrefs);
+    const offApply = window.electronAPI.onWorkerCreationPrefsApply(({ workerPermissionMode, ownerStamp }) => {
+      if (isDataOwnerPushStampCurrent(ownerStamp))
+        setWorkerPermissionModePreference(workerPermissionMode, ownerStamp.dataOwnerId);
     });
     // 写回后 subscribeWorkerCreationPrefs 会把新的角色清单再镜像给 main。
     const offRoles = window.electronAPI.onWorkerRolesApplyRequest(applyRemoteWorkerRolesMutation);
     return () => {
       unsubscribe();
+      offOwner();
       offApply();
       offRoles();
     };

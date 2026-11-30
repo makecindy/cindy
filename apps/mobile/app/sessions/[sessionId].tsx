@@ -8033,7 +8033,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return;
     }
     setStopPending(true);
-    void runQueueAction(() => maker.input.stop(sessionId, stopOptionsForProjection(inputProjection)))
+    void runQueueAction(() => maker.input.stop(sessionId, { keepQueue: true, pauseQueue: true }))
       .finally(() => setStopPending(false));
   };
 
@@ -11561,6 +11561,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               onAgentChange={collab.workerForm.changeAgent}
               onChange={collab.workerForm.patch}
               onPermissionChange={(mode) => void collab.workerForm.changePermission(mode)}
+              permissionPreference={collab.workerForm.permissionPreference}
+              onRestoreDefaultPermission={() => void collab.workerForm.restoreDefaultPermission()}
               onRemoveRole={collab.workerForm.removeRole}
               onSelectRole={collab.workerForm.selectRole}
               roles={collab.workerForm.roles}

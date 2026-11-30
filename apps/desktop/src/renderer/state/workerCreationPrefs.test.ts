@@ -7,7 +7,9 @@ import {
   readWorkerCreationPrefs,
   readWorkerRolePrefs,
   rememberWorkerRoleSubmission,
+  setWorkerPermissionModePreference,
   workerModelSelectionScope,
+  workerPermissionOverride,
   writeWorkerCreationPrefs,
   type WorkerModelSelection,
 } from './workerCreationPrefs';
@@ -70,6 +72,26 @@ it('keeps two accounts isolated without storing either raw account id', () => {
   const saved = window.localStorage.getItem('workerCreationPrefs') ?? '';
   expect(saved).not.toContain(ownerA);
   expect(saved).not.toContain(ownerB);
+});
+
+// O1 unit/jsdom: the real preference setter clears only the current account's
+// override, even when the older file carries a shared legacy default.
+it('preserves another owner’s preference, role and route when clearing the current override', () => {
+  const ownerA = 'fixture-owner-a';
+  const ownerB = 'fixture-owner-b';
+  const modelScope = workerModelSelectionScope(ownerA, 'local');
+  const initial = rememberWorkerRoleSubmission({
+    ...DEFAULT_WORKER_CREATION_PREFS,
+    workerPermissionMode: 'auto',
+    modelSelectionByHost: { [modelScope]: route },
+  }, ownerA, { role: 'tester', permission: 'auto' });
+  writeWorkerCreationPrefs(initial);
+  setWorkerPermissionModePreference(null, ownerA);
+  const prefs = readWorkerCreationPrefs();
+  expect(workerPermissionOverride(prefs, ownerA)).toBeNull();
+  expect(workerPermissionOverride(prefs, ownerB)).toBe('auto');
+  expect(readWorkerRolePrefs(prefs, ownerA).memory.tester?.permission).toBe('auto');
+  expect(readLocalWorkerCreationSelection(ownerA)).toEqual(route);
 });
 
 // Regression: a detached or stale preload may temporarily lack the scope bridge.

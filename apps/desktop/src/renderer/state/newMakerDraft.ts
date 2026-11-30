@@ -94,6 +94,7 @@ export interface CollabWorkerConfig {
   initialTask?: string;
   /** 当前协同 Team 后续新 Worker 共用的默认权限。 */
   workerPermissionMode?: OrcaWorkerPermissionMode;
+  followsWorkerPermissionDefault?: true;
   /**
    * 首个 Worker 的运行设备与那台上的目录。与 initialTask 一样不跨重启持久化：设备在线与
    * 版本随时会变，重启后回到这台电脑，由用户重新选择。
@@ -470,8 +471,9 @@ function sanitize(raw: unknown): NewMakerDraft {
         typeof wc.providerId === 'string' && wc.providerId.trim()
           ? wc.providerId.trim()
           : undefined,
-      workerPermissionMode:
-        wc.workerPermissionMode === 'bypassPermissions' ? 'bypassPermissions' : 'auto',
+      ...(wc.followsWorkerPermissionDefault === true
+        ? { followsWorkerPermissionDefault: true as const }
+        : { workerPermissionMode: wc.workerPermissionMode === 'bypassPermissions' ? 'bypassPermissions' as const : 'auto' as const }),
       // initialTask 是一次性任务,**故意不跨重启持久化**(同 deviceLinkDeviceId 先例):
       // 重启后 Send/New Goal 会静默把过期任务当 delegateTask 发出去,而收起态 pill
       // 无从看见/编辑(codex P2)。其余 Worker 配置(含 Team 默认权限)可耐久保留。
