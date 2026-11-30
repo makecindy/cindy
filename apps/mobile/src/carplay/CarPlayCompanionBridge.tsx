@@ -14,6 +14,7 @@ import type {
 import { mobileVoiceCallStore } from '@/voice-call/mobileVoiceCallStore';
 import { native, type Connection } from './native';
 import { selectCarPlayCompanion } from './companion';
+import { buildCarPlayCompanionRow, resolveCarPlayCompanionAvatars } from './avatar';
 
 let preferenceWrite: Promise<unknown> = Promise.resolve();
 
@@ -116,10 +117,13 @@ export function CarPlayCompanionBridge() {
     const car = native;
     const scope = `carplay:${api.owner}:${randomUUID()}`;
     const key = `cindy:carplay:companion:v1:${api.realm}:${api.userId}`;
+    const avatarCacheOwner = JSON.stringify([api.realm, api.userId]);
+    const cachedAvatarUris = new Map<string, string>();
     let mounted = true;
     let active = false;
     let generation = 0;
     let rosterGeneration = 0;
+    let avatarGeneration = 0;
     let actors: ChatActor[] = [];
     let selected: ChatActor | null = null;
     let cindyIds: string[] = [];
@@ -151,12 +155,27 @@ export function CarPlayCompanionBridge() {
       void car
         .configure(
           scope,
-          actors.map(({ id, name }) => ({ id, name })),
+          actors.map((actor) => buildCarPlayCompanionRow(actor, cindyIds, cachedAvatarUris, api.userId)),
           selected?.id ?? '',
           reason,
         )
         .catch(() => undefined);
       void car.update(scope, deriveState()).catch(() => undefined);
+    };
+
+    const syncAvatars = () => {
+      if (!api.userId || actors.length === 0 || !current()) return;
+      const run = ++avatarGeneration;
+      void resolveCarPlayCompanionAvatars({
+        owner: avatarCacheOwner,
+        userId: api.userId,
+        actors,
+        selectedId: selected?.id ?? null,
+        cindyIds,
+        cachedUris: cachedAvatarUris,
+        isCurrent: () => current() && run === avatarGeneration,
+        onUpdate: publish,
+      }).catch(() => undefined);
     };
 
     const publishStateOnly = () => {
@@ -388,7 +407,10 @@ export function CarPlayCompanionBridge() {
         if (valid()) reason = 'connectionFailed';
       } finally {
         release();
-        if (valid()) publish();
+        if (valid()) {
+          publish();
+          syncAvatars();
+        }
       }
     };
 
@@ -408,6 +430,7 @@ export function CarPlayCompanionBridge() {
         saved = actor.id;
         reason = 'ready';
         publish();
+        syncAvatars();
         preferenceWrite = preferenceWrite
           .catch(() => undefined)
           .then(() => AsyncStorage.setItem(key, actor.id));
@@ -429,6 +452,7 @@ export function CarPlayCompanionBridge() {
       active = connection.connected && connection.active;
       if (!active) {
         ++rosterGeneration;
+        ++avatarGeneration;
         abort();
         publish();
       } else if (!wasActive) {
@@ -456,6 +480,7 @@ export function CarPlayCompanionBridge() {
       mounted = false;
       active = false;
       ++rosterGeneration;
+      ++avatarGeneration;
       unsubscribeCall();
       abort();
       commands.remove();

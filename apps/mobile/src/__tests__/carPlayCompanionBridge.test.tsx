@@ -15,6 +15,7 @@
  *   before late downlink audio, older host `CHANNEL_NOT_ALLOWED`, and missing realtime model.
  * - Tier: unit (jsdom because it mounts the real React host + bridge hooks).
  */
+import { useContext } from 'react';
 import { act, cleanup, render, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -28,6 +29,11 @@ const h = vi.hoisted(() => ({
   current: true,
   micGranted: true,
   audioSupported: true,
+  initialWindowMetrics: null as { frame: { x: number; y: number; width: number; height: number }; insets: { top: number; right: number; bottom: number; left: number } } | null,
+  wrapperProvider: null as null | (() => any),
+  setWrapperComponentProvider: vi.fn((provider: () => any) => {
+    h.wrapperProvider = provider;
+  }),
   saved: null as string | null,
   scope: '',
   appState: 'active' as string,
@@ -53,6 +59,18 @@ const h = vi.hoisted(() => ({
   invoke: vi.fn(),
   holdReleases: [] as ReturnType<typeof vi.fn>[],
   endWork: vi.fn(),
+  avatarCacheFiles: new Map<string, string>(),
+  cachedTeammateAvatars: new Map<string, any>(),
+  cachedTeammateHydrated: false,
+  lookupAvatar: vi.fn(),
+  storeAvatar: vi.fn(),
+  resolveAssetSource: vi.fn((asset: unknown) => {
+    const raw = typeof asset === 'string' ? asset : String(asset ?? '');
+    if (raw.includes('cindy.png')) return { uri: 'file:///App.app/assets/bot-presets/cindy.png' };
+    if (raw.includes('dash.png')) return { uri: 'file:///App.app/assets/bot-presets/dash.png' };
+    if (raw.includes('lizi.png')) return { uri: 'file:///App.app/assets/bot-presets/lizi.png' };
+    return null;
+  }),
   actors: [
     {
       id: 'cindy',
@@ -60,7 +78,7 @@ const h = vi.hoisted(() => ({
       kind: 'bot',
       name: 'Cindy',
       homeDeviceId: 'pc',
-      avatar: null,
+      avatar: null as string | null,
     },
     {
       id: 'another',
@@ -68,7 +86,7 @@ const h = vi.hoisted(() => ({
       kind: 'bot',
       name: 'Other',
       homeDeviceId: 'pc-2',
-      avatar: null,
+      avatar: null as string | null,
     },
   ],
 }));
@@ -94,7 +112,14 @@ const native = vi.hoisted(() => ({
   markReady: vi.fn(async () => {}),
   getConnection: vi.fn(async () => ({ connected: true, active: true })),
   microphoneGranted: vi.fn(async () => h.micGranted),
-  configure: vi.fn(async () => {}),
+  configure: vi.fn(
+    async (
+      _scope: string,
+      _rows: Array<Record<string, string>>,
+      _selected: string,
+      _reason: string,
+    ) => {},
+  ),
   update: vi.fn(async () => {}),
   addListener: (event: string, callback: (value: any) => void) => {
     h.events.set(event, callback);
@@ -109,6 +134,12 @@ vi.mock('react-native', () => ({
   },
   StyleSheet: { create: (styles: any) => styles },
   View: ({ children }: any) => children ?? null,
+  Image: {
+    resolveAssetSource: (asset: unknown) => h.resolveAssetSource(asset),
+  },
+  AppRegistry: {
+    setWrapperComponentProvider: (provider: () => any) => h.setWrapperComponentProvider(provider),
+  },
   AppState: {
     get currentState() {
       return h.appState;
@@ -119,9 +150,23 @@ vi.mock('react-native', () => ({
     },
   },
 }));
-vi.mock('react-native-safe-area-context', () => ({
-  useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
+const safeAreaContexts = vi.hoisted(() => ({
+  insets: null as any,
+  frame: null as any,
 }));
+vi.mock('react-native-safe-area-context', () => {
+  const React = require('react') as typeof import('react');
+  safeAreaContexts.insets = React.createContext<{ top: number; right: number; bottom: number; left: number } | null>(null);
+  safeAreaContexts.frame = React.createContext<{ x: number; y: number; width: number; height: number } | null>(null);
+  return {
+    get initialWindowMetrics() {
+      return h.initialWindowMetrics;
+    },
+    SafeAreaInsetsContext: safeAreaContexts.insets,
+    SafeAreaFrameContext: safeAreaContexts.frame,
+    useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
+  };
+});
 vi.mock('expo-router', () => ({
   useRouter: () => ({ push: vi.fn() }),
 }));
@@ -143,6 +188,24 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
   },
 }));
 vi.mock('@/chat/useChatServer', () => ({ useChatClient: () => api }));
+vi.mock('@/device-link/peerFileCache', () => ({
+  createPeerFileCache: vi.fn(async () => ({
+    lookupAvatar: (identity: string) => h.lookupAvatar(identity),
+    storeAvatar: (identity: string, url: string, mimeType: string, isCurrent?: () => boolean) =>
+      h.storeAvatar(identity, url, mimeType, isCurrent),
+  })),
+}));
+vi.mock('@/device-link/remoteResourceCache', () => ({
+  readRemoteResourceSnapshot: vi.fn(async () => {
+    h.cachedTeammateHydrated = true;
+    return { home: [], items: {}, read: {} };
+  }),
+  cachedBotItem: (_userId: string, _collectionId: string, deviceId: string, botId: string) => {
+    if (!h.cachedTeammateHydrated) return null;
+    const avatar = h.cachedTeammateAvatars.get(`${deviceId}:${botId}`);
+    return avatar ? { display: { avatar } } : null;
+  },
+}));
 vi.mock('@/auth/deviceId', () => ({ isCredentialStoreReadable: async () => h.readable }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => h.auth }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({
@@ -185,6 +248,7 @@ vi.mock('@/voice-call/MobileVoiceSettingsSheet', () => ({
 }));
 
 import { useCarPlayLaunchGate } from '../carplay/useCarPlayLaunchGate';
+import { installCarPlayHeadlessSafeAreaWrapper } from '../carplay/headlessSafeArea';
 import { CarPlayCompanionBridge } from '../carplay/CarPlayCompanionBridge';
 import { selectCarPlayCompanion } from '../carplay/companion';
 import { MobileVoiceCallHost } from '../voice-call/MobileVoiceCallHost';
@@ -235,8 +299,23 @@ beforeEach(() => {
   h.current = true;
   h.micGranted = true;
   h.audioSupported = true;
+  h.initialWindowMetrics = null;
+  h.wrapperProvider = null;
+  native.enabled = true;
   h.saved = null;
   h.actors = [...defaultActors];
+  h.avatarCacheFiles.clear();
+  h.cachedTeammateAvatars.clear();
+  h.cachedTeammateHydrated = false;
+  h.lookupAvatar.mockImplementation(async (identity: string) => {
+    const uri = h.avatarCacheFiles.get(identity);
+    return uri ? { uri } : null;
+  });
+  h.storeAvatar.mockImplementation(async (identity: string, _url: string, _mimeType: string, isCurrent?: () => boolean) => {
+    if (isCurrent && !isCurrent()) return false;
+    h.avatarCacheFiles.set(identity, `file:///Caches/avatars/${encodeURIComponent(identity)}.png`);
+    return true;
+  });
   h.appState = 'active';
   h.appStateListeners.clear();
   h.events.clear();
@@ -627,6 +706,18 @@ it('waits for protected data without changing identity, then keeps the mounted r
   expect(view.result.current).toBe(true);
 });
 
+it('re-checks CarPlay launch gate when the phone app becomes active after unlock', async () => {
+  h.prepared = false;
+  const view = renderHook(() => useCarPlayLaunchGate());
+  await act(async () => {});
+  expect(view.result.current).toBe(false);
+  h.prepared = true;
+  await act(async () => {
+    h.appStateListeners.forEach((listener) => listener('active'));
+  });
+  expect(view.result.current).toBe(true);
+});
+
 // Prepared attributes alone cannot prove first unlock since reboot; require a real read.
 it('allows migrated locked cold startup, but holds startup when Keychain rejects reads', async () => {
   h.prepared = true;
@@ -662,5 +753,134 @@ describe('CarPlay companion identity', () => {
     expect(selectCarPlayCompanion(actors, null, ['cindy-default'])?.id).toBe('preset');
     expect(selectCarPlayCompanion(actors, 'lookalike', ['cindy-default'])?.id).toBe('lookalike');
     expect(selectCarPlayCompanion(actors, 'removed', [])).toBeNull();
+  });
+});
+
+describe('CarPlay headless cold-start safe-area wrapper', () => {
+  it('installs parent zero safe-area contexts only when CarPlay is enabled without initialWindowMetrics', () => {
+    h.initialWindowMetrics = {
+      frame: { x: 0, y: 0, width: 390, height: 844 },
+      insets: { top: 59, right: 0, bottom: 34, left: 0 },
+    };
+    expect(installCarPlayHeadlessSafeAreaWrapper()).toBe(false);
+    expect(h.setWrapperComponentProvider).not.toHaveBeenCalled();
+
+    h.initialWindowMetrics = null;
+    native.enabled = false;
+    expect(installCarPlayHeadlessSafeAreaWrapper()).toBe(false);
+    expect(h.setWrapperComponentProvider).not.toHaveBeenCalled();
+
+    native.enabled = true;
+    expect(installCarPlayHeadlessSafeAreaWrapper()).toBe(true);
+    expect(h.setWrapperComponentProvider).toHaveBeenCalledOnce();
+    const Wrapper = h.wrapperProvider!();
+    let observedInsets: unknown = null;
+    let observedFrame: unknown = null;
+    function Probe() {
+      observedInsets = useContext(safeAreaContexts.insets);
+      observedFrame = useContext(safeAreaContexts.frame);
+      return null;
+    }
+    render(<Wrapper><Probe /></Wrapper>);
+    expect(observedInsets).toEqual({ top: 0, right: 0, bottom: 0, left: 0 });
+    expect(observedFrame).toEqual({ x: 0, y: 0, width: 0, height: 0 });
+  });
+});
+
+describe('CarPlay companion avatars', () => {
+  it('publishes preset file URIs, emojis, and monograms with string-only row payloads', async () => {
+    h.actors = [
+      { id: 'cindy', externalId: 'cindy-default', kind: 'bot', name: 'Cindy', homeDeviceId: 'pc', avatar: null },
+      { id: 'dash', externalId: 'bot-dash', kind: 'bot', name: 'Dash', homeDeviceId: 'pc', avatar: 'cindy://avatar/preset/dash' },
+      { id: 'cat', externalId: 'bot-cat', kind: 'bot', name: 'Mimi', homeDeviceId: 'pc', avatar: '🐱' },
+      { id: 'plain', externalId: 'bot-plain', kind: 'bot', name: 'Nova', homeDeviceId: 'pc', avatar: null },
+    ];
+    await mountBoth();
+
+    const rows = native.configure.mock.calls.at(-1)?.[1] as Array<Record<string, unknown>>;
+    expect(rows).toEqual([
+      { id: 'cindy', name: 'Cindy', avatarText: 'C', avatarUri: 'file:///App.app/assets/bot-presets/cindy.png' },
+      { id: 'dash', name: 'Dash', avatarText: 'D', avatarUri: 'file:///App.app/assets/bot-presets/dash.png' },
+      { id: 'cat', name: 'Mimi', avatarText: 'M', avatarEmoji: '🐱' },
+      { id: 'plain', name: 'Nova', avatarText: 'N' },
+    ]);
+    for (const row of rows) {
+      for (const value of Object.values(row)) {
+        expect(typeof value).toBe('string');
+      }
+    }
+  });
+
+  it('uses disk-cached HTTPS avatars immediately, downloads selected miss first, and drops late writes on disconnect', async () => {
+    const cachedUrl = 'https://cdn.example.com/cindy-custom.png';
+    const selectedUrl = 'https://cdn.example.com/other.png';
+    const secondaryUrl = 'https://cdn.example.com/third.png';
+    h.saved = 'another';
+    h.avatarCacheFiles.set(JSON.stringify(['', cachedUrl]), 'file:///Caches/avatars/cached-cindy.png');
+    h.actors = [
+      { id: 'cindy', externalId: 'cindy-default', kind: 'bot', name: 'Cindy', homeDeviceId: 'pc', avatar: cachedUrl },
+      { id: 'another', externalId: 'bot-2', kind: 'bot', name: 'Other', homeDeviceId: 'pc-2', avatar: selectedUrl },
+      { id: 'third', externalId: 'bot-3', kind: 'bot', name: 'Third', homeDeviceId: 'pc-2', avatar: secondaryUrl },
+    ];
+
+    const downloadedOrder: string[] = [];
+    let releaseSecondary!: (ok: boolean) => void;
+    h.storeAvatar.mockImplementation(async (identity: string, url: string) => {
+      downloadedOrder.push(url);
+      if (url === secondaryUrl) {
+        return new Promise<boolean>((resolve) => {
+          releaseSecondary = resolve;
+        });
+      }
+      h.avatarCacheFiles.set(identity, 'file:///Caches/avatars/downloaded-other.png');
+      return true;
+    });
+
+    await mountBoth();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(downloadedOrder).toEqual([selectedUrl, secondaryUrl]);
+    const rowsBeforeDisconnect = native.configure.mock.calls.at(-1)?.[1] as Array<Record<string, string>>;
+    expect(rowsBeforeDisconnect.find((row) => row.id === 'cindy')?.avatarUri).toBe(
+      'file:///Caches/avatars/cached-cindy.png',
+    );
+    expect(rowsBeforeDisconnect.find((row) => row.id === 'another')?.avatarUri).toBe(
+      'file:///Caches/avatars/downloaded-other.png',
+    );
+    expect(rowsBeforeDisconnect.find((row) => row.id === 'third')?.avatarUri).toBeUndefined();
+
+    const configureCountBeforeDisconnect = native.configure.mock.calls.length;
+    await emitConnection(false, false);
+    const configureCountAfterDisconnect = native.configure.mock.calls.length;
+    expect(configureCountAfterDisconnect).toBeGreaterThan(configureCountBeforeDisconnect);
+
+    h.avatarCacheFiles.set(JSON.stringify(['', secondaryUrl]), 'file:///Caches/avatars/late-third.png');
+    await act(async () => {
+      releaseSecondary(true);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(native.configure.mock.calls.length).toBe(configureCountAfterDisconnect);
+  });
+
+  it('falls back to phone-cached teammate media avatars when cloud actor.avatar is empty', async () => {
+    const mediaUrl = 'cindy-media://local/portrait.png';
+    h.cachedTeammateAvatars.set('pc-2:bot-2', { kind: 'media', value: mediaUrl, fallbackText: 'O' });
+    h.avatarCacheFiles.set(JSON.stringify(['pc-2', mediaUrl]), 'file:///Caches/avatars/local-portrait.png');
+
+    await mountBoth();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(h.storeAvatar).not.toHaveBeenCalled();
+    const rows = native.configure.mock.calls.at(-1)?.[1] as Array<Record<string, string>>;
+    expect(rows.find((row) => row.id === 'another')?.avatarUri).toBe(
+      'file:///Caches/avatars/local-portrait.png',
+    );
   });
 });

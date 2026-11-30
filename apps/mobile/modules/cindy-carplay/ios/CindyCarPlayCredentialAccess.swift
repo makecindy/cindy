@@ -18,6 +18,26 @@ enum CindyCarPlayCredentialAccess {
     return nil
   }
 
+  /// iOS Keychain returns a default `SecAccessControl` (`accc`) for every item even when
+  /// only `kSecAttrAccessible` was set with no biometric/passcode flags. Accept `nil`, a
+  /// flagless `SecAccessControl` created with `SecAccessControlCreateWithFlags(..., [], ...)`,
+  /// or iOS Keychain's empty-constraints default `<SecAccessControlRef: <accessible>>`, and
+  /// reject any item carrying authentication or other ACL constraints.
+  static func isUnconstrainedAccessControl(
+    _ value: Any?,
+    accessible: String,
+    describe: (CFTypeRef) -> String? = { CFCopyDescription($0) as String? }
+  ) -> Bool {
+    guard let value else { return true }
+    let ref = value as AnyObject
+    guard CFGetTypeID(ref) == SecAccessControlGetTypeID() else { return false }
+    if let plain = SecAccessControlCreateWithFlags(nil, accessible as CFString, [], nil),
+       CFEqual(ref, plain) {
+      return true
+    }
+    return describe(ref) == "<SecAccessControlRef: \(accessible)>"
+  }
+
   static func prepare(
     unlocked: Bool,
     query: ([String: Any]) -> (OSStatus, [[String: Any]]) = { query in
@@ -50,15 +70,20 @@ enum CindyCarPlayCredentialAccess {
         let current = item[kSecAttrAccessible as String] as? String
         if current == target { continue }
         // Do not weaken a biometric/passcode policy if a future writer introduces one.
-        guard unlocked, item[kSecAttrAccessControl as String] == nil,
+        guard unlocked,
+          let current,
           current == kSecAttrAccessibleWhenUnlocked as String
-            || current == kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String else { return false }
+            || current == kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String,
+          isUnconstrainedAccessControl(item[kSecAttrAccessControl as String], accessible: current) else {
+          return false
+        }
+        // Match the primary-key attributes used by expo-secure-store without kSecAttrAccessible
+        // in the search query, which can cause SecItemUpdate to miss or fail on iOS.
         var match: [String: Any] = [
           kSecClass as String: kSecClassGenericPassword,
           kSecAttrService as String: service,
           kSecAttrAccount as String: account,
           kSecAttrGeneric as String: Data(key.utf8),
-          kSecAttrAccessible as String: current!,
         ]
         if let group = item[kSecAttrAccessGroup as String] { match[kSecAttrAccessGroup as String] = group }
         let changed = update(match, [kSecAttrAccessible as String: target])

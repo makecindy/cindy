@@ -10,7 +10,7 @@ Pod::Spec.new do |s|
   s.swift_version = '5.9'
   s.static_framework = true
   s.dependency 'ExpoModulesCore'
-  s.frameworks = 'CarPlay', 'AVFoundation'
+  s.frameworks = 'CarPlay', 'AVFoundation', 'ImageIO'
   s.source_files = '**/*.swift'
   s.resource_bundles = { 'CindyCarPlay' => ['*.lproj/*.strings'] }
 end

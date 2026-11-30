@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { AppState } from 'react-native';
 import { isCredentialStoreReadable } from '@/auth/deviceId';
 import { MOBILE_VISUAL_MOCK_ENABLED } from '@/config/env';
 import { native } from './native';
@@ -22,8 +23,11 @@ export function useCarPlayLaunchGate(): boolean | null {
       void car.bootStatus(readable ? 'connecting' : 'unlock').catch(() => undefined);
     };
     const event = car.addListener('protectedData', () => { void check(); });
+    const appState = AppState.addEventListener('change', (next) => {
+      if (next === 'active') void check();
+    });
     void check();
-    return () => { mounted = false; event.remove(); };
+    return () => { mounted = false; event.remove(); appState.remove(); };
   }, [ready]);
   return native?.enabled ? ready : null;
 }

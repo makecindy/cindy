@@ -1,6 +1,13 @@
 import { Platform } from 'react-native';
 
 export type Connection = { connected: boolean; active: boolean };
+export type CarPlayCompanionRow = {
+  id: string;
+  name: string;
+  avatarUri?: string;
+  avatarEmoji?: string;
+  avatarText?: string;
+};
 export type NativeCarPlay = {
   enabled: boolean;
   prepareConnectionCredentials(): Promise<boolean>;
@@ -11,7 +18,7 @@ export type NativeCarPlay = {
   microphoneGranted(): Promise<boolean>;
   attach(scope: string): Promise<void>;
   detach(scope: string): Promise<void>;
-  configure(scope: string, rows: { id: string; name: string }[], selected: string, reason: string): Promise<void>;
+  configure(scope: string, rows: CarPlayCompanionRow[], selected: string, reason: string): Promise<void>;
   update(scope: string, state: string): Promise<void>;
   addListener(event: 'connection', callback: (value: Connection) => void): { remove(): void };
   addListener(event: 'command', callback: (value: { scope: string; action: string }) => void): { remove(): void };
