@@ -1476,7 +1476,7 @@ describe('chat interaction controls', () => {
     });
 
     // Unit UI regression (bot-group-chat.md): `@` picker ranks recently @mentioned members first,
-    // then managers (with trailing role badges), group Cindy, companions, other humans, and sinks self.
+    // after enabled group Cindy, then managers, companions, other humans, and finally self.
     it('ranks recent mentions above managers with role badges and preserves order in search', async () => {
       mocks.reply.mockResolvedValue({ ok: true, messageId: 'reply' });
       const roster = [
@@ -1488,7 +1488,8 @@ describe('chat interaction controls', () => {
         { botId: 'cindy', actorId: 'cindy', name: 'Kimi', actorKind: 'bot' as const, assistant: true, status: 'active' as const, avatar: '', avatarColor: '' },
         { botId: 'owner-kevin', actorId: 'owner-kevin', name: 'Kevin', actorKind: 'human' as const, role: 'owner' as const, status: 'active' as const, avatar: '', avatarColor: '' },
       ];
-      render(<ChatThreadPanel group={{ ...group, members: roster } as unknown as BotGroupDetail} rootId="root" onClose={vi.fn()} />);
+      const panel = (assistantEnabled: boolean) => <ChatThreadPanel group={{ ...group, members: roster, assistantEnabled } as unknown as BotGroupDetail} rootId="root" onClose={vi.fn()} />;
+      const { rerender } = render(panel(true));
       const input = screen.getByRole('textbox', { name: k('replyPlaceholder') }) as HTMLTextAreaElement;
       type(input, '@');
       expect(labels()).toEqual([
@@ -1508,6 +1509,10 @@ describe('chat interaction controls', () => {
         'Kevinbots.groupChat.server.settings.owner',
         'Kate',
       ]);
+      // §9: a switch update can arrive before the member list changes, even with search open.
+      rerender(<Tooltip.Provider>{panel(false)}</Tooltip.Provider>);
+      expect(labels()).toEqual(['Kevinbots.groupChat.server.settings.owner', 'Kate']);
+      rerender(<Tooltip.Provider>{panel(true)}</Tooltip.Provider>);
       // Mention Kate and send: Group Cindy stays first, and Kate floats right after Cindy above managers.
       type(input, '@Kate 帮我看一下');
       fireEvent.keyDown(input, { key: 'Enter' });

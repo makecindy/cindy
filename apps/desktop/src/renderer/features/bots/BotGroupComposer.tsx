@@ -196,6 +196,7 @@ const NO_ATTACHMENTS: BotGroupComposerAttachments = {
 export function BotGroupComposer({
   groupId,
   mode = 'group',
+  assistantEnabled,
   conversationKind,
   draftKey,
   members,
@@ -222,6 +223,7 @@ export function BotGroupComposer({
   aboveCard,
 }: {
   groupId: string;
+  assistantEnabled?: boolean;
   conversationKind?: 'direct';
   /** `thread`: a 话题's reply box (attachments, without 分工 or quotes). */
   mode?: 'group' | 'thread';
@@ -333,6 +335,7 @@ export function BotGroupComposer({
       setText(value);
     },
     members,
+    assistantEnabled,
     conversationKind,
     textareaRef,
     allLabels: thread ? threadAllLabels : undefined,

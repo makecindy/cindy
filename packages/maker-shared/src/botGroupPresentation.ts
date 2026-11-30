@@ -75,12 +75,14 @@ export function chatGroupHumanDisplayName(member: {
   return name.endsWith(suffix) ? name : `${name}${suffix}`;
 }
 
-export function chatGroupMentionRoster(members: readonly BotGroupMemberView[], conversationKind?: 'direct'): BotGroupMemberView[] {
-  const roster = conversationKind === 'direct' ? members.filter(member => !member.isSelf) : members;
-  return roster.map(member => {
+export function chatGroupMentionRoster(members: readonly BotGroupMemberView[], conversationKind?: 'direct', assistantEnabled = true): BotGroupMemberView[] {
+  const roster: BotGroupMemberView[] = [];
+  for (const member of members) {
+    if ((conversationKind === 'direct' && member.isSelf) || (!assistantEnabled && member.assistant)) continue;
     const name = chatGroupHumanDisplayName(member);
-    return name === member.name ? member : { ...member, name, displayName: member.name };
-  });
+    roster.push(name === member.name ? member : { ...member, name, displayName: member.name });
+  }
+  return roster;
 }
 
 /** At most this many recently @mentioned members float above managers in the `@` picker. */

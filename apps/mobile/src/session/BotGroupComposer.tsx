@@ -102,7 +102,7 @@ function focusFromTimeline(input: TextInputInstance | null) {
 }
 
 export function BotGroupComposer({
-  ref, pullThrough, groupId, members, recentMentionedAt, conversationKind, identityFor, deviceId, online, allowMentionAll = true, allowMentionAllBots = false, running, canStop = true, stopPending = false, planState, attachmentsSupported, uploadAttachment, quoteMessageId, focusRequest, onSend, onStop, topic = false, placeholder: placeholderOverride, maskIndicator, onParticipate,
+  ref, pullThrough, groupId, members, recentMentionedAt, assistantEnabled = false, conversationKind, identityFor, deviceId, online, allowMentionAll = true, allowMentionAllBots = false, running, canStop = true, stopPending = false, planState, attachmentsSupported, uploadAttachment, quoteMessageId, focusRequest, onSend, onStop, topic = false, placeholder: placeholderOverride, maskIndicator, onParticipate,
 }: {
   ref?: Ref<BotGroupComposerHandle>;
   pullThrough?: ComposerPullThroughBridge;
@@ -111,6 +111,7 @@ export function BotGroupComposer({
   groupId?: string;
   members: readonly BotGroupMemberView[];
   recentMentionedAt?: BotGroupMentionRecency | null;
+  assistantEnabled?: boolean;
   conversationKind?: 'direct';
   allowMentionAll?: boolean;
   allowMentionAllBots?: boolean;
@@ -184,7 +185,7 @@ export function BotGroupComposer({
   const mediaLibraryEnabled = canBrowsePhotoLibraryDirectly(Platform.OS);
 
   const activeMembers = useMemo(() => members.filter(isActiveBotGroupMember), [members]);
-  const mentionMembers = useMemo(() => chatGroupMentionRoster(members, conversationKind), [members, conversationKind]);
+  const mentionMembers = useMemo(() => chatGroupMentionRoster(members, conversationKind, assistantEnabled), [members, conversationKind, assistantEnabled]);
   const selfActorId = useMemo(() => members.find(member => member.isSelf === true)?.actorId, [members]);
   const recencyScopeKey = selfActorId || deviceId || 'local';
   const persistedMentionRecency = useMobileBotGroupMentionRecency(recencyScopeKey, groupId);

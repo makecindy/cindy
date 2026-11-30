@@ -2117,18 +2117,19 @@ describe('group composer', () => {
 
   // Unit UI regression (bot-group-chat.md): mobile `@` picker ranks recent own mentions first
   // (seeded from loaded own messages and updated on send), then managers with trailing role tags,
-  // group Cindy, companions, other humans, and sinks self.
+  // companions, other humans, and sinks self. Enabled group Cindy leads all members.
   it('orders mobile @ mention candidates by own recency, managers with role tags, companions, and sinks self', async () => {
     h.chat.server = true;
     const data = group({
       openPlan: null,
       serverBacked: true,
+      assistantEnabled: true,
       members: [
         { botId: 'h-bob', actorId: 'h-bob', name: 'Bob', actorKind: 'human', role: 'member', status: 'active', avatar: '', avatarColor: '' },
         { botId: 'self-me', actorId: 'self-me', name: 'Me', actorKind: 'human', role: 'owner', isSelf: true, status: 'active', avatar: '', avatarColor: '' },
         { botId: 'bot-other', actorId: 'bot-other', name: 'ss5 (whoissp)', actorKind: 'bot', isOwned: false, status: 'active', avatar: '', avatarColor: '' },
         { botId: 'admin-timon', actorId: 'admin-timon', name: 'Timon', actorKind: 'human', role: 'admin', status: 'active', avatar: '', avatarColor: '' },
-        { botId: 'bot-mine', actorId: 'bot-mine', name: '小满', actorKind: 'bot', isOwned: true, status: 'active', avatar: '', avatarColor: '' },
+        { botId: 'bot-mine', actorId: 'bot-mine', name: 'Cindy (Chris)', actorKind: 'bot', isOwned: true, status: 'active', avatar: '', avatarColor: '' },
         { botId: 'cindy', actorId: 'cindy', name: 'Cindy', actorKind: 'bot', assistant: true, status: 'active', avatar: '', avatarColor: '' },
         { botId: 'owner-chris', actorId: 'owner-chris', name: 'Chris', actorKind: 'human', role: 'owner', status: 'active', avatar: '', avatarColor: '' },
         { botId: 'h-alice', actorId: 'h-alice', name: 'Alice', actorKind: 'human', role: 'member', status: 'active', avatar: '', avatarColor: '' },
@@ -2170,6 +2171,11 @@ describe('group composer', () => {
       'botGroup.mention.h-alice',
       'botGroup.mention.owner-chris',
     ]);
+    // §9: stale membership and a personal buddy named Cindy survive a settings refresh.
+    await render({ ...data, assistantEnabled: false }, 'ready', undefined, '');
+    expect(optionIds()).not.toContain('botGroup.mention.cindy');
+    await type('@Cindy');
+    expect(optionIds()).toEqual(['botGroup.mention.bot-mine']);
   });
 
   it.each(['picked', 'manual'])('removes only the %s token identity when same-name mentions coexist', async removed => {
