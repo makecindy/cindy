@@ -15168,7 +15168,7 @@
         "budget": "GPT 折扣",
         "grok": "xAI",
         "google": "Google",
-        "china": "China",
+        "china": "中國",
         "image": "影像",
         "video": "影片",
         "audio": "音訊生成",
@@ -19566,7 +19566,7 @@
           "gpt": "GPT",
           "gpt-budget": "GPT 折扣",
           "google": "Google",
-          "china": "China"
+          "china": "中國"
         },
         "effortHeading": "推理強度",
         "effortDefault": "預設",

@@ -15169,7 +15169,7 @@
         "budget": "GPT 할인",
         "grok": "xAI",
         "google": "Google",
-        "china": "China",
+        "china": "중국",
         "image": "이미지",
         "video": "동영상",
         "audio": "오디오 생성",
@@ -19566,7 +19566,7 @@
           "gpt": "GPT",
           "gpt-budget": "GPT 할인",
           "google": "Google",
-          "china": "China"
+          "china": "중국"
         },
         "effortHeading": "추론 강도",
         "effortDefault": "기본값",

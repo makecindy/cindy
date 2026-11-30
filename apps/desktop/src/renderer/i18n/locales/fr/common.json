@@ -4940,7 +4940,7 @@
       "description": "Choisissez quand Cindy enregistre des points de restauration de fichiers masqués. Cela influe sur le coût de récupération des fichiers, pas sur le retour en arrière de la conversation.",
       "modeAria": "Mode des points de restauration des fichiers",
       "modes": {
-        "off": "Désactivées",
+        "off": "Désactivé",
         "existingGit": "Projets Git existants uniquement",
         "allProjects": "Inclure les nouveaux projets vides"
       },
