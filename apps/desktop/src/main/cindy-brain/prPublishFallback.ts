@@ -255,6 +255,13 @@ interface TrackedPrCardCall {
   published: boolean;
   afterCreateCount: number;
   handledKeys: Set<string>;
+  unhandledAutoFollow: boolean;
+  succeeded: boolean;
+  failed: boolean;
+  settledFull: boolean;
+}
+
+interface TrackedHandoffCall {
   succeeded: boolean;
   failed: boolean;
   settledFull: boolean;
@@ -273,10 +280,22 @@ function parsePrCardCall(toolName: string, input: unknown): TrackedPrCardCall | 
     published: args.published === true,
     afterCreateCount: 0,
     handledKeys: new Set<string>(),
+    unhandledAutoFollow: false,
     succeeded: false,
     failed: false,
     settledFull: false,
   };
+}
+
+function isFollowHandoffOrScheduleTool(toolName: string, input: unknown): boolean {
+  const lower = toolName.trim().toLowerCase();
+  const tail = lower.split(/(?:__|[:.])/).pop() ?? '';
+  if (tail === 'send_to_session' || tail === 'schedule_create') return true;
+  if (tail === 'call_tool' && input && typeof input === 'object') {
+    const name = (input as Record<string, unknown>).name;
+    if (name === 'send_to_session' || name === 'schedule_create') return true;
+  }
+  return false;
 }
 
 function extractToolResultInfo(event: MinimalAgentEvent): { ids: string[]; text: string; isError: boolean } | null {
@@ -303,15 +322,66 @@ function extractToolResultInfo(event: MinimalAgentEvent): { ids: string[]; text:
   return { ids, text, isError };
 }
 
-function isGhostToolErrorPayload(text: string): boolean {
+function parseJsonToolPayload(text: string): Record<string, unknown> | null {
   const trimmed = text.trim();
-  if (!trimmed.startsWith('{')) return false;
+  if (!trimmed) return null;
   try {
-    const parsed = JSON.parse(trimmed) as { ok?: unknown };
-    return parsed.ok === false;
+    const parsed = JSON.parse(trimmed) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+    if (Array.isArray(parsed)) {
+      for (const block of parsed) {
+        if (block && typeof block === 'object' && (block as { type?: unknown }).type === 'text') {
+          const inner = (block as { text?: unknown }).text;
+          if (typeof inner === 'string') {
+            const innerParsed = JSON.parse(inner.trim()) as unknown;
+            if (innerParsed && typeof innerParsed === 'object' && !Array.isArray(innerParsed)) {
+              return innerParsed as Record<string, unknown>;
+            }
+          }
+        }
+      }
+    }
   } catch {
+    return null;
+  }
+  return null;
+}
+
+function isGhostToolErrorPayload(text: string): boolean {
+  const parsed = parseJsonToolPayload(text);
+  return parsed?.ok === false;
+}
+
+/**
+ * Returns true when a succeeding non-`published: true` `pr_card` receipt shows an open,
+ * non-draft PR with `auto_follow: true` where neither card-managed follow-up, decoupling
+ * handoff, existing ownership, nor a follow-up claim/todo was produced.
+ */
+function isUnhandledAutoFollowPrCardPayload(text: string): boolean {
+  const parsed = parseJsonToolPayload(text);
+  if (!parsed || parsed.ok !== true) return false;
+  const result = parsed.result;
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return false;
+  const rec = result as Record<string, unknown>;
+  if (rec.stage !== 'open') return false;
+  const pr = rec.pr && typeof rec.pr === 'object' && !Array.isArray(rec.pr)
+    ? (rec.pr as Record<string, unknown>)
+    : null;
+  if (pr && (pr.draft === true || (typeof pr.state === 'string' && pr.state !== 'open'))) {
     return false;
   }
+  const settings = rec.settings && typeof rec.settings === 'object' && !Array.isArray(rec.settings)
+    ? (rec.settings as Record<string, unknown>)
+    : null;
+  if (settings?.auto_follow !== true) return false;
+  if (typeof rec.follow_state === 'string' && rec.follow_state.length > 0) return false;
+  if (rec.follow_handoff !== undefined && rec.follow_handoff !== null) return false;
+  if (rec.disposition === 'existing_task') return false;
+  if (rec.follow_claimed === true) return false;
+  if (Array.isArray(rec.todo) && rec.todo.length > 0) return false;
+  return true;
 }
 
 function parseRepoPrKey(repo: string | null, pr: string | null): string | null {
@@ -338,10 +408,12 @@ function parseRepoPrKey(repo: string | null, pr: string | null): string | null {
 export class TurnPrPublishTracker {
   private readonly createCalls = new Map<string, TrackedCreateCall>();
   private readonly prCardCalls = new Map<string, TrackedPrCardCall>();
+  private readonly handoffCalls = new Map<string, TrackedHandoffCall>();
 
   beginTurn(): void {
     this.createCalls.clear();
     this.prCardCalls.clear();
+    this.handoffCalls.clear();
   }
 
   private countCreatedPrs(): number {
@@ -374,6 +446,11 @@ export class TurnPrPublishTracker {
       if (prCardCall) {
         prCardCall.afterCreateCount = this.countCreatedPrs();
         this.prCardCalls.set(toolUseId, prCardCall);
+        return;
+      }
+
+      if (isFollowHandoffOrScheduleTool(toolName, data.input)) {
+        this.handoffCalls.set(toolUseId, { succeeded: false, failed: false, settledFull: false });
       }
       return;
     }
@@ -411,9 +488,12 @@ export class TurnPrPublishTracker {
         if (failed) {
           prCardCall.failed = true;
           prCardCall.succeeded = false;
+          prCardCall.unhandledAutoFollow = false;
           prCardCall.handledKeys.clear();
         } else if (!prCardCall.failed) {
           prCardCall.succeeded = true;
+          prCardCall.unhandledAutoFollow =
+            !prCardCall.published && isUnhandledAutoFollowPrCardPayload(info.text);
           const argKey = parseRepoPrKey(prCardCall.repo, prCardCall.pr);
           if (argKey) prCardCall.handledKeys.add(argKey);
           for (const ref of extractPrRefs(info.text)) {
@@ -421,6 +501,19 @@ export class TurnPrPublishTracker {
               prCardCall.handledKeys.add(prKey(ref.owner, ref.repo, ref.prNumber));
             }
           }
+        }
+      }
+
+      const handoffCall = this.handoffCalls.get(id);
+      if (handoffCall) {
+        if (!isFull && handoffCall.settledFull) continue;
+        if (isFull) handoffCall.settledFull = true;
+        const failed = info.isError || isGhostToolErrorPayload(info.text);
+        if (failed) {
+          handoffCall.failed = true;
+          handoffCall.succeeded = false;
+        } else if (!handoffCall.failed) {
+          handoffCall.succeeded = true;
         }
       }
     }
@@ -440,10 +533,18 @@ export class TurnPrPublishTracker {
       }
     }
 
+    const hasFollowHandoff = [...this.handoffCalls.values()].some(
+      (call) => call.succeeded && !call.failed,
+    );
+
     const handledKeys = new Set<string>();
     let prCardSucceededAfterCreate = false;
     for (const call of this.prCardCalls.values()) {
       if (!call.succeeded || call.failed) continue;
+      // A non-`published: true` pr_card that returned `auto_follow: true` without starting
+      // follow-up, decoupling, or handing off to another session/schedule did not finish
+      // post-publication setup; keep fallback eligible for the newly created PR.
+      if (call.unhandledAutoFollow && !hasFollowHandoff) continue;
       for (const key of call.handledKeys) handledKeys.add(key);
       if (call.afterCreateCount > 0 || call.published) {
         prCardSucceededAfterCreate = true;
@@ -470,6 +571,7 @@ export interface PrPublishFallbackSessionSnapshot {
   workingDir: string | null;
   remoteHostId: string | null;
   workdirIsReadOnly: boolean;
+  goalActive?: boolean;
 }
 
 export interface PrPublishFallbackDeps {

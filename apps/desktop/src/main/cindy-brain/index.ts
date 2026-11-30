@@ -3715,6 +3715,15 @@ export function runGhostAssistantReplyHook(
   );
 }
 
+let prPublishFallbackGoalActiveProvider: ((sessionId: string) => Promise<boolean> | boolean) | null = null;
+
+/** 注入活跃 /goal 只读查询，供 PR 发布兜底构造 session_context 时复用（避免反向 import goal-host）。 */
+export function setPrPublishFallbackGoalActiveProvider(
+  provider: ((sessionId: string) => Promise<boolean> | boolean) | null,
+): void {
+  prPublishFallbackGoalActiveProvider = provider;
+}
+
 /**
  * Turn-end fallback for user turns that created a GitHub PR via `gh pr create`
  * without calling `cindy-github` `pr_card`. Runs asynchronously and fail-open,
@@ -3728,13 +3737,19 @@ function runGhostPrPublishFallback(sessionId: string, prs: readonly PrRef[]): vo
     {
       isCurrent,
       getSessionSnapshot: async (sid) => {
-        const snapshot = await getSessionFsSnapshot(sid);
+        const [snapshot, goalActive] = await Promise.all([
+          getSessionFsSnapshot(sid),
+          prPublishFallbackGoalActiveProvider
+            ? Promise.resolve(prPublishFallbackGoalActiveProvider(sid)).catch(() => false)
+            : Promise.resolve(false),
+        ]);
         if (!snapshot) return null;
         return {
           workingDir: snapshot.workingDir ?? null,
           remoteHostId: snapshot.remoteHostId ?? null,
           workdirIsReadOnly:
             workdirWriteVerdict(snapshot.permissionMode, snapshot.planModeEnabled) === 'deny',
+          goalActive,
         };
       },
       resolveGithubTarget: async (workingDir) => {
@@ -3764,6 +3779,7 @@ function runGhostPrPublishFallback(sessionId: string, prs: readonly PrRef[]): vo
           workingDir: snapshot.workingDir,
           remoteHostId: snapshot.remoteHostId,
           workdirIsReadOnly: snapshot.workdirIsReadOnly,
+          goalActive: snapshot.goalActive,
         }) as unknown as Record<string, unknown>,
       registerCardCall: (callId, target, sid) => {
         getGhostCardService().registerCall(callId, {
