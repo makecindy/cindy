@@ -106,6 +106,7 @@ export function OneshotModelPinPicker({
   const vendor = currentAgent === 'claude-code' ? 'cc' : currentAgent;
   const unavailable = !!value && (!current || current.available === false);
   return <ModelSelector
+    purpose="model-only"
     data-setting-id={settingId}
     localOnlyReason="one-shot-local-request"
     providersOverride={providers}

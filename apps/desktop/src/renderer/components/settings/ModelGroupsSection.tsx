@@ -119,6 +119,7 @@ function CandidateModelEditor({ candidate, names, devices, onSelect }: {
     >
       {open && (
         <ModelSelectorContent
+          purpose="route-source"
           remoteAgent={(devices || candidate.agentDeviceId)
             ? { devices: devices ?? [], selectedDeviceId: candidate.agentDeviceId ?? null }
             : undefined}
@@ -686,6 +687,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
                   trailing={
                     <div className="w-[280px] max-w-full">
                       <ModelSelector
+                        purpose="route-source"
                         data-setting-id={modelGroupsSettings.routes.id}
                         remoteAgent={routeDevices.devices && { devices: routeDevices.devices, selectedDeviceId: null }}
                         pluginEngines={
@@ -715,10 +717,10 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
                         configurationEnabled="harness"
                         unifiedSelectionPolicy="official"
                         triggerVariant="field"
-                        fieldPanelWidth="content"
                         popoverSide="bottom"
                         ariaContext={t('modelGroups.settings.addSource')}
-                        fallbackOption={{ active: true, label: t('modelGroups.settings.chooseModel'), onSelect: () => undefined }}
+                        // 还没选来源:按钮写占位文字，列表里不再放一行假的「已选中」(§1.2)。
+                        placeholder={t('modelGroups.settings.chooseModel')}
                         onUnifiedSelect={selectCandidate()}
                       />
                     </div>

@@ -275,6 +275,7 @@ export function SubagentModelSectionView({
               />
               <div className="min-w-0 flex-1">
                 <ModelSelector
+                  purpose="model-only"
                   {...(deviceId
                     ? { deviceId, remoteAgent: undefined }
                     : { localOnlyReason: 'subagent-in-parent-task' as const })}

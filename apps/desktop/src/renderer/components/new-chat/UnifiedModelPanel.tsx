@@ -261,7 +261,6 @@ export interface UnifiedModelPanelProps {
    */
   providerHeading?: (providerId: string) => string;
   effortLabelOf: (agent: AgentKind, effort: Effort) => string;
-  listMaxHeight?: number;
   interactionDisabled?: boolean;
   /** Whose subscription accounts the directory may show: this desktop or its linked device. */
   providerUsage?: ProviderUsageScope | null;
@@ -358,12 +357,13 @@ export interface UnifiedModelPanelProps {
     }) => void | boolean | Promise<void | boolean>;
   };
   /**
-   * 可选「跟随会话」行(opt-in,仅 scheduler 的 heartbeat 绑定会话任务)。
-   * 语义与既有面板同名 prop 逐字一致:选中 = 模型留空、跟随绑定会话。
+   * 列表首行「跟随…」(跟随默认设置 / 自动选择 / 跟随任务 / 跟随辅助模型，§1.2)。
+   * 选中 = 不存显式模型、跟随上游;`detail` 写在第二行(「现在是 X」)。
    */
   followSession?: {
     active: boolean;
     label: string;
+    detail?: string;
     onFollow: () => void | boolean | Promise<void | boolean>;
   };
   /**
@@ -472,12 +472,12 @@ export interface UnifiedModelPanelProps {
     onActivate: (target: { deviceId: string; providerId: string } | null) => void;
   };
   /**
-   * 面板宽度是**绑在 trigger 上**的(field 形态,DESIGN.md §4 宽度铁则)。
-   * 传 true 时关掉定宽 sizer —— 宽度由外部决定,量一份最宽视图既无用也白渲染一遍行
-   * (见 widthSizerSections)。composer 的 `w-max` 面板不传 = 开启。
+   * 面板实际宽度不足 400px 时传 true:模型行改用窄排法(价格进第二行、档位缩写、☆ / 自定义悬停才出现),
+   * 见 model-selector-unified §1.2 行规则。定宽测量仍按宽排法量。
    */
-  panelWidthFluid?: boolean;
-  readableRows?: boolean;
+  narrowRows?: boolean;
+  /** 窄排法的档位缩写(英文用 compactEnglishEffortLabel,如 Extra High → Extra;其它语言与全称相同)。 */
+  compactEffortLabelOf?: (agent: AgentKind, effort: Effort) => string;
   /**
    * 对话入口(composer)的面板形态。传了它,面板底部渲染一条底栏,只放左侧 `leading`
    * (「配置模型」/ 远程电脑名)。推理强度与速度不在底栏调:行尾强度标与配置浮层所有入口都有,
@@ -519,7 +519,7 @@ export function UnifiedModelPanel(props: UnifiedModelPanelProps) {
         <div
           ref={panelRoot}
           role="status"
-          style={{ height: props.listMaxHeight ?? 428 }}
+          style={{ height: 428 }}
           className={cn(
             'flex min-h-0 shrink items-center justify-center gap-1.5 px-3 text-13 text-[var(--text-tertiary)]',
             '[[data-morph-side]_&]:w-[min(460px,calc(100vw-48px))] [[data-morph-side]_&]:max-w-full',
@@ -571,7 +571,6 @@ function UnifiedModelPanelContent({
   providerLabel,
   providerHeading = providerLabel,
   effortLabelOf,
-  listMaxHeight,
   interactionDisabled = false,
   providerUsage = null,
   providerGroupUsage,
@@ -599,8 +598,8 @@ function UnifiedModelPanelContent({
   onFastModeChangeLive,
   panelElement,
   overlayClassName,
-  panelWidthFluid = false,
-  readableRows = false,
+  narrowRows = false,
+  compactEffortLabelOf,
   catalogNotice,
   emptyCatalogNotice,
   remoteSources,
@@ -1877,7 +1876,8 @@ function UnifiedModelPanelContent({
     const rowElement = (
       <UnifiedModelRow
         key={key}
-        readable={readableRows}
+        narrow={narrowRows}
+        {...(compactEffortLabelOf ? { compactEffortLabelOf } : {})}
         {...navigation}
         measurementOnly={sizer}
         entry={row.entry}
@@ -1955,10 +1955,11 @@ function UnifiedModelPanelContent({
    *
    * Rank the full catalog with text metrics and give `w-max` one actual row
    * and group label. A windowed All view needs the probe as well because most
-   * of its rows have no DOM. Field panels follow the trigger.
+   * of its rows have no DOM. Narrow rows also measure through the probe: the probe keeps the
+   * wide layout, so switching to narrow rows can never shrink the panel that triggered it.
    */
   const widthSizerActive =
-    !panelWidthFluid && (windowed || effectiveRail.kind !== 'all' || query.trim() !== '');
+    narrowRows || windowed || effectiveRail.kind !== 'all' || query.trim() !== '';
   const widthSizerSections = useMemo(
     () =>
       widthSizerActive
@@ -2083,7 +2084,6 @@ function UnifiedModelPanelContent({
           {...navigation}
           anchor={row.anchor}
           active={sameAnchor(flyAnchor, row.anchor)}
-          readable={readableRows}
           usageScope={pluginUsageScope}
           configurationEnabled={configurationEnabled === true}
           interactionDisabled={interactionDisabled || actionPending}
@@ -2139,7 +2139,8 @@ function UnifiedModelPanelContent({
     return (
       <UnifiedModelRow
         key={key}
-        readable={readableRows}
+        narrow={narrowRows}
+        {...(compactEffortLabelOf ? { compactEffortLabelOf } : {})}
         {...navigation}
         entry={row.entry}
         anchor={row.anchor}
@@ -2230,13 +2231,22 @@ function UnifiedModelPanelContent({
             {...menuRowAttrs({ checked: followSession.active, disabled: interactionDisabled })}
             className={cn(
               COMPOSER_MENU_ROW,
-              'flex w-full items-center justify-between px-3 py-2',
+              'flex w-full items-center justify-between px-3 py-2 text-left',
               // Model menu exception (DESIGN §4): the chosen row keeps its fill and check.
               followSession.active && 'bg-sidebar-item-hover data-[menu-active]:bg-transparent',
               interactionDisabled && 'cursor-not-allowed opacity-50',
             )}
           >
-            {withMenuLabels(<span className="truncate">{followSession.label}</span>)}
+            {withMenuLabels(
+              <span className="flex min-w-0 flex-col">
+                <span className="truncate font-medium leading-5">{followSession.label}</span>
+                {followSession.detail && (
+                  <span data-follow-detail className="truncate text-12 font-normal leading-[1.4] text-[var(--text-secondary)]">
+                    {followSession.detail}
+                  </span>
+                )}
+              </span>,
+            )}
             {followSession.active && (
               <Check size={15} className="ml-2 shrink-0 text-[var(--model-item-check)]" />
             )}
@@ -2294,7 +2304,7 @@ function UnifiedModelPanelContent({
     <div
       ref={panelRoot}
       className="flex min-h-0 min-w-0 shrink"
-      style={{ height: `${listMaxHeight ?? 428}px` }}
+      style={{ height: '428px' }}
     >
       <UnifiedModelRail
         providerUsage={providerUsage}
@@ -2340,7 +2350,7 @@ function UnifiedModelPanelContent({
             // 底部加宽到 12px:滚到底时最后一行不贴着面板底边/footer(Chris 2026-08-13:
             // 「最底部稍微放宽一点高度」)。
             'morph-panel-list-scroll flex min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain p-2 pb-3 [scrollbar-gutter:stable]',
-            readableRows && 'overflow-x-hidden',
+            'overflow-x-hidden',
             // min-h-0 是能不能滚到底的关键:flex item 的默认 min-height:auto 会让它按内容
             // 撑开、拒绝收缩,于是超出面板的部分被外层裁掉且**滚不到**(2026-08-13 实测:
             // 列表翻不到最下面)。加上 min-h-0 后,面板高度受限时列表自己收缩并内部滚动,

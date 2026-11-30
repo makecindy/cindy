@@ -314,13 +314,14 @@ export function BotModelChainEditor({
       modelGroup: selection.id,
     });
   };
-  const picker = (route: BotModelRoute, index: number, wrapperClassName = 'min-w-0 flex-1', triggerVariant: 'settings' | 'field' = 'settings') => {
+  const picker = (route: BotModelRoute, index: number, wrapperClassName = 'min-w-0 flex-1') => {
     const routeIsPluginEngine = route.harness === 'acp' && !!route.providerId;
     const showPluginEngines = pluginEnginesAllowed
       && (pluginEngineChoices.length > 0 || pluginEngineDevices.length > 0 || routeIsPluginEngine);
     return (
       <div className={wrapperClassName}>
         <ModelRouteSelector
+          purpose="task-config"
           disabled={disabled}
           deviceId={deviceId}
           agentDeviceId={routeIsPluginEngine ? undefined : route.agentDeviceId}
@@ -331,7 +332,7 @@ export function BotModelChainEditor({
           currentProviderId={routeIsPluginEngine ? null : route.providerId}
           checkSavedSource={!!route.model && !remote && !deviceId && !route.agentDeviceId && !routeIsPluginEngine && !route.modelGroup}
           agentIdentity={{ vendorKey: vendorFor(route.harness), state: 'current' }}
-          triggerVariant={triggerVariant}
+          triggerVariant="field"
           popoverSide="bottom"
           ariaContext={t('bots.modelChain.routeLabel', { index: index + 1 })}
           excludeSubscriptionDirect={remote && !deviceId}
@@ -453,7 +454,7 @@ export function BotModelChainEditor({
                   }}
                 />
               ) : null}
-              {picker(primaryRoute, 0, 'min-w-0 flex-1', 'field')}
+              {picker(primaryRoute, 0)}
             </div>
           }
         />

@@ -9,7 +9,11 @@
 > `apps/mobile/src/__tests__/{modelPicker,unifiedMobilePicker,androidModelPickerParity,pluginEngines}*`、
 > `packages/model-providers/src/**/unifiedSelection*`、`packages/device-link/src/**/modelFavorites*`、
 > `apps/desktop/src/renderer/state/modelFavorites.ts`、
-> `apps/desktop/scripts/fixtures/{model-selector-performance,model-selector-remote-repro,plugin-engines}/**`
+> `apps/desktop/scripts/fixtures/{model-selector-performance,model-selector-remote-repro,plugin-engines,model-selector-entries}/**`、
+> 各入口文件(见 §1.2「入口表」)：`apps/desktop/src/renderer/cindy-brain/{OneshotModelPinPicker,PluginTaskPrefs,PluginModelPickerHost}.tsx`、
+> `apps/desktop/src/renderer/components/chat/GhostCardModelSelect.tsx`、
+> `apps/desktop/src/renderer/components/settings/{HookWorkspacePrefsEditor,ImChatSettingsSection,ImDefaultSettingsSection,ModelGroupsSection,SubagentModelSection}.tsx`、
+> `apps/desktop/src/renderer/features/{bots/BotModelChainEditor,cc-agent/CreateWorkerPopover,cloud-settings/CloudImSettings,scheduler/components/ScheduleChips}.tsx`
 > **来源**:2026-08-12 交互设计稿(Chris 逐轮裁决)+ 三路代码侦察(选择器结构/目录平面/偏好持久化)
 
 ## 0. 一句话
@@ -89,11 +93,36 @@ Mobile `useMobileModelQuotas`、`unifiedMobilePicker`；共享模型准入 `unif
 - 模型名超长:max-width 截断 + hover title 全名。正常工具栏 pill 按内容展开，整体上限 320px（不超过父容器）；窄 / 超窄仍为 148px / 64px。避免超长 pill 通过 MorphPopover 的锚点宽度下限撑大展开面板。
 - hover tooltip:`引擎名 · 思考深度 <档> [· Fast] [· 已自定义/收藏配置]`。
 - 智能模式(Cindy Fast/Smart)**本版不做**(无后端 = 假按钮);面板结构预留组位。
+- **只有两种按钮（2026-11-30 用户裁决 r19）**：工具栏与对话框里用上面的胶囊；设置与表单里用 36px 字段（与标准 Select 同高，
+  不随 `dense` 变化）。两种都按「供应商标 · 模型 · 引擎 · 档位（· 速度）」同序显示。可换行的 settings 形态删除（伙伴与 Bot 页改用字段）。
+  定时任务胶囊不写「Claude Code ·」，Harness 只画图标，名字留在悬停与读屏里。存过但当前不可用的模型，说明放进悬停提示，按钮保持单行。
 
 ### 1.2 面板(向下展开)
 
 - **A 版是新旧用户唯一的模型选择面板**（2026-09-05）。删除 B 版与样式切换入口，不再读取历史 `xdt:modelPickerLayout:v1` 偏好，升级无需手动切换。仅在老被控端 capabilities-only 时保留兼容列表。固定引擎表单同样使用 A，候选锁定在该表单实际能保存的引擎。
 - 全局入口：聊天、新任务、定时任务、IM 默认、Hook 工作目录、Worker、Subagent、辅助模型与插件快问快答复用同一面板。只存模型的入口不开放深度 / Fast 配置；仅存单引擎配置的入口不能选择其他引擎。专用模型白名单不得因界面统一而扩大，远程模型与来源来自被控端目录，不能写入本机记忆。
+- **入口必须声明用途（2026-11-30 用户裁决 r19）**。`ModelSelector` / `ModelSelectorContent` 的 `purpose` 必填，
+  漏写编译不过；入口不再各自调宽度与按钮样式，各入口能存什么（Fast、能不能换引擎、能不能远程）仍按实际声明，用途不扩大权限。
+  文件与用途的对应由 `modelPickerSourceGuard.test.ts` 锁住，改用途或新增入口必须同时改下表和守卫测试。
+
+  所有入口的面板宽度、按钮形态、单击即收起与行尾强度标都一样（#13993），用途写明入口存什么：
+
+  | 用途 | 入口 | 行尾强度标 | 能存什么 |
+  | --- | --- | --- | --- |
+  | `chat` | 输入框新任务草稿、已有任务（`ChatInput`，传 `quickConfig`：固定上限宽度、远程控制时底栏写电脑名） | 可点 | 完整配置，记「最近」 |
+  | `task-config` | 定时任务、Worker、伙伴 / Bot、能建任务的插件「模型与任务」 | 可点 | 完整配置；Worker 与定时任务只对 Codex / Pi 存速度 |
+  | `im-config` | IM 新对话默认、群聊模型、IM 项目与模型、云端 IM | 可点（无速度） | 引擎、模型、推理强度；不存速度 |
+  | `one-shot` | 插件发起的单次选模（卡片下拉、`cindy.pickModel`） | 可点 | 只对这一次请求有效 |
+  | `model-only` | 辅助模型、Subagent、只有快问快答的插件 | 说明文字 | 只存模型（快问快答是本机直发的一次性请求，不拉起引擎，不读推理强度与速度） |
+  | `route-source` | 智能路由的来源 | 说明文字 | 只用目录推荐配置，不读个人收藏 |
+
+  保留的入口特有要求（有据，不统一掉）：Subagent 只能 Claude Code、只在本机（随父任务运行）；辅助模型只能选主机批准的模型；插件请求要插件显式开启才能选远程；
+  智能路由来源只用推荐配置；定时任务在对话框里抬高浮层层级；输入框独有容器形变、最近使用记录与跨引擎两步切换。
+  云端 IM 与本机 IM 一样可调推理强度：云端实例收到设置后写进与本机相同的 IM 默认存储，收到消息时按它建任务（`resolveImSessionDefaults`）。
+- **「跟随…」统一成列表首行（2026-11-30 用户裁决 r19）**：跟随默认设置 / 自动选择 / 跟随任务 / 跟随辅助模型都是列表第一行（`fallbackOption`），
+  跟随时第二行写「现在是 X」，模型行不再同时显示选中底色。按钮在跟随时写解析出的模型名，后跟小标（默认 / 自动 / 跟随）；解析不到模型名时写「跟随…」本身。
+  不再另放恢复入口：IM 群聊的「模型改回跟随」链接、IM 新对话与云端 IM 的「恢复自动选择」按钮、插件设置的「恢复默认模型」按钮都由首行取代。
+  IM「项目与模型」按既有决定不显示默认概念。智能路由「添加来源」还没选时按钮写占位文字（`placeholder`），列表里不再放一行假的已选中项。
 - **所有模型选择器必须包含远程模型**（2026-11-03 用户裁决）：同账号其他电脑与分享来的供应商默认都要列出，选中后连运行位置一起保存和执行，不能只列不存，也不能退回本机同名供应商。Desktop 的 `ModelSelector` 和 Mobile 的 `ModelPickerSheet` 都要求入口声明模型来源，漏传编译不过，例外由 `modelPickerSourceGuard.test.ts` 锁定。此刻不可用只限这些情况：SSH 任务、共享任务访客、不支持远程的旧版被控电脑。
 - **同一个来源只列一项，选择器与设置页一致**（2026-11-10 用户要求；2026-11-17 用户裁决：选择器必须严格按设置页的
   供应商列表显示，开了远程连接也不能重复出现）。设置页、Desktop 选择器的所有入口（本机任务、远程查看、被控电脑上的
@@ -134,7 +163,13 @@ Mobile `useMobileModelQuotas`、`unifiedMobilePicker`；共享模型准入 `unif
   「最近」格在 ★ 之上（2026-09-16 裁决），与 ★ 一样常驻，图标用时钟回弹箭头（History），点击进入**独立的最近视图**；空列表时显示引导空态。常规视图（全部 / 各供应商 / 同引擎）**不**陈列最近区（与收藏上下叠放会产生视觉歧义）。
 - 列表主体固定高 428px（指定可见行数的入口按其既有高度配置），不随供应商筛选、收藏、搜索或空结果改变高度；窗口空间不足时按可用高度收缩。模型列表与供应商侧栏分别内部滚动，搜索与底部操作保持可见。
 - Mobile 从模型详情或来源子页返回时，保留进入前的列表滚动位置、搜索词与来源筛选，不重新初始化列表。iOS 保留原生 Form，Android 保留原列表 SheetSurface；详情使用独立滚动容器，隐藏列表禁止交互与读屏访问，不叠加第二个 Modal。完整关闭后重新打开仍沿用原有初始化规则。
-- 宽度自适应:`max-content`,min 300px / max min(460px, 100vw-48px)；输入框入口（含插件引擎任务的面板）固定取上限宽度 min(460px, 100vw-48px)，不随浏览的目录伸缩：分享来的供应商、另一台电脑与插件引擎的行没有价格，按内容算会缩到 300px，与草稿不一样宽（2026-11-29 用户裁决「应该一样宽」）。优先保持紧凑，超出可用宽度的模型名显示省略号，hover title 保留全名，不为显示完整名称继续加宽（2026-09-17 截断原则；2026-09-21 将上限从 420px 调整为 460px，以完整显示「Codex GPT-6 Astra」量级的名称）。工具栏展开大目录时，延迟挂载的列表先按同一宽度上限预留空间，避免加载提示换成模型行时二次展开。字段形态默认绑定字段宽度；视口和锚点可用空间不足时继续收缩。IM 设置「项目与模型」使用 DESIGN §4 的窄字段例外，弹窗宽取 440px 和字段宽度的较大值，两侧各保留 12px。该入口型号独占可换行的一行，来源、价格和引擎详情放到下方。
+- **一条宽度规则（2026-11-30 用户裁决 r19）**：所有入口的面板宽 = 内容宽（`max-content`），夹在 300px 与 min(460px, 100vw-48px) 之间，且不窄于按钮
+  （弹层以按钮宽度为下限，冲突时下限生效）；视口不够时再收。取代字段形态「与按钮等宽 / 按内容 / 至少 440」三种宽度，设置页面板不再跟着字段变窄
+  （「伙伴的模型」模型名被挤成「G…」即此原因）。实现：`UNIFIED_COMPACT_PANEL_WIDTH_CLASS` 与 `ModelSelectorPopover`。
+- **窄面板行规则（r19）**：面板实际宽度不足 400px 时模型行改用窄排法——价格挪到第二行来源后面，英文档位用其它窄位置同一套缩写（`compactEnglishEffortLabel`，如 Extra High → Extra），
+  未收藏的 ☆ 与「自定义」平时不占宽度，悬停或聚焦这一行时才出现在行尾强度标左边（强度标仍可点），已收藏的 ☆ 照常留在名字后面；模型名最后才让位。
+  面板宽度始终按宽排法测量，窄排法不会反过来把面板缩窄。IM「项目与模型」原来的可换行行排法由它取代。
+- 宽度自适应:`max-content`,min 300px / max min(460px, 100vw-48px)；输入框入口（含插件引擎任务的面板）固定取上限宽度 min(460px, 100vw-48px)，不随浏览的目录伸缩：分享来的供应商、另一台电脑与插件引擎的行没有价格，按内容算会缩到 300px，与草稿不一样宽（2026-11-29 用户裁决「应该一样宽」）。优先保持紧凑，超出可用宽度的模型名显示省略号，hover title 保留全名，不为显示完整名称继续加宽（2026-09-17 截断原则；2026-09-21 将上限从 420px 调整为 460px，以完整显示「Codex GPT-6 Astra」量级的名称）。工具栏展开大目录时，延迟挂载的列表先按同一宽度上限预留空间，避免加载提示换成模型行时二次展开。视口和锚点可用空间不足时继续收缩。
 - 行(双行):
   - L1:厂商图标 · 模型名(弹性,截断) · 价格档/折扣/订阅徽标 · ☆ · 右侧**常驻三元组**`[引擎图标] 深度 [⚡]` · 选中勾。
   - L2:一句描述(截断)。收藏 / 最近 / 全部视图的 L2 改显 provider 来源(来源详情行,同名模型跨来源价格不同);仅单来源视图显描述。

@@ -274,6 +274,9 @@ export function PluginTaskPrefs({
         <>
           <div className="min-w-0 flex-1">
             <ModelSelector
+              // 只有快问快答的插件：一次性请求不拉起引擎，也不读推理强度与速度，只选模型(与辅助模型一致)。
+              purpose={showTaskRows ? 'task-config' : 'model-only'}
+              {...(showTaskRows ? {} : { configurationEnabled: false })}
               {...modelSource}
               {...(triggerCatalogDeviceId ? { deviceId: triggerCatalogDeviceId } : {})}
               agentDevice={!isAcpVendor && agentDeviceId ? { deviceId: agentDeviceId, name: agentDeviceName } : undefined}
@@ -320,9 +323,11 @@ export function PluginTaskPrefs({
               popoverSide="bottom"
               dense={appearance !== 'plugin'}
               ariaContext={t('settings.ghosts.detail.errandPrefs.model')}
+              // 首行「跟随系统辅助模型」就是恢复默认的入口(§1.2)，不再另放「恢复默认模型」按钮。
               fallbackOption={{
                 active: !customized,
                 label: followLabel,
+                badge: t('newChat.modelSelector.follow.badgeFollow'),
                 onSelect: () => (customized ? restoreModel() : undefined),
               }}
               onModelChange={(modelId) => {
@@ -357,19 +362,6 @@ export function PluginTaskPrefs({
               }}
             />
           </div>
-          {customized ? (
-            <Button
-              type="button"
-              variant="secondary"
-              tone="quiet"
-              size="sm"
-              disabled={saving || disabled}
-              className="shrink-0"
-              onClick={() => void restoreModel()}
-            >
-              {t('settings.ghosts.detail.errandPrefs.restoreModel')}
-            </Button>
-          ) : null}
         </>,
       )}
 

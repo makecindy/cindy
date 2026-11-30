@@ -132,7 +132,7 @@ function Fixture({ scenario }: { scenario: string }) {
   return (
     <main className="mx-auto w-full max-w-[720px] p-4">
       <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-primary)] p-3">
-        <ModelSelectorContent
+        <ModelSelectorContent purpose="chat"
           {...(custom ? {
             vendorKey: 'codex' as const,
             unifiedPanel: scenario !== 'custom-ids-legacy',

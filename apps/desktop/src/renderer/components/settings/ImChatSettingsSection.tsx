@@ -653,6 +653,7 @@ function ChatEditor({
       </Field>
       <Field label={t(`${K}.model.label`)}>
         <ModelSelector
+          purpose="im-config"
           data-setting-id={setting.id}
           remoteAgent={routeDevices.devices && { devices: routeDevices.devices, selectedDeviceId: builtinAgentDeviceId }}
           deviceId={builtinAgentDeviceId ?? undefined}
@@ -685,6 +686,15 @@ function ChatEditor({
               });
             },
           } : undefined}
+          // 列表首行「跟随…」:选中 = 这个群不单独设模型(model-selector-unified §1.2)。
+          fallbackOption={{
+            active: !customizedRoute,
+            label: followedProject
+              ? t(`${K}.model.followProject`, { project: followedProject.name })
+              : t(`${K}.model.followDefault`),
+            badge: t('newChat.modelSelector.follow.badgeDefault'),
+            onSelect: () => onSave({ route: null }),
+          }}
           // 跟随时显示的是继承来的模型；点它也要落成这个群的设置（同 IM 工作区偏好）。
           reselectEmitsChange
           modelGroups={{
@@ -735,12 +745,6 @@ function ChatEditor({
           popoverSide="bottom"
           ariaContext={`${t(`${K}.model.label`)} · ${name}`}
         />
-        {customizedRoute && (
-          <button type="button" data-settings-search-action="Reset this chat to the inherited model" disabled={disabled} onClick={() => void onSave({ route: null })}
-            className="justify-self-start text-12 leading-[1.5] text-[var(--text-secondary)] underline underline-offset-2 hover:text-[var(--text-primary)] disabled:opacity-45">
-            {t(`${K}.model.reset`)}
-          </button>
-        )}
       </Field>
       <Field label={t(`${K}.permission.label`)}>
         <Select data-setting-id={setting.id} label={t(`${K}.permission.label`)} value={chat.permissionMode ?? FOLLOW} options={permissionOptions}
