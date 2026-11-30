@@ -1245,7 +1245,7 @@ describe('ErrorBanner OpenAI connection recovery', () => {
       />,
     );
 
-    expect(screen.getByText('logic.errors.turnFailed')).toBeTruthy();
+    expect(screen.getByText('logic.errors.sessionInterrupted')).toBeTruthy();
     expect(
       screen.queryByText('Session event loop stopped unexpectedly without a terminal event'),
     ).toBeNull();
