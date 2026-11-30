@@ -24,6 +24,17 @@ import * as runtimePreferences from '../../maker-host/runtime-plugin-settings.js
 // host effects. Minimum failure: an empty selection or revocation during an ask.
 // Tier: unit, injected transport, no processes/network/waits.
 describe('task runtime plugin control', () => {
+  // Claude replaces the whole tool output (updatedToolOutput); Pi patches the body it
+  // already has. A string result must be replaced, never spread into per-character keys.
+  it.each([['claude-code', { result: { stdout: 'summary' } }, { result: { stdout: 'summary' } }], ['pi', { result: { content: [{ type: 'text', text: 'summary' }] } }, { result: { stdout: 'raw', content: [{ type: 'text', text: 'summary' }] } }]] as const)('applies a %s result rewrite as that engine applies it', async (engine, tool, expected) => {
+    const settings: RuntimePluginSettings = { 'did-tool-result': [{ pluginId: 'plugin', onFailure: 'block' }] };
+    const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true,
+      screen: async () => ({ action: 'tool' as const, ghostId: 'plugin', ghostName: 'plugin', tool }) });
+    const answer = await createPluginToolLifecycle({ readSettings: () => settings, control: () => control }).run('task', {
+      engine, phase: 'result', toolName: 'Bash', toolCallId: 'call', input: {}, result: { stdout: 'raw' },
+    });
+    expect(answer).toEqual(expected);
+  });
   // A JSON verdict must not create inherited approval decisions when merged.
   // Unknown data fields remain preserved, as in the existing envelope contract.
   it('does not manufacture approval through a JSON prototype key in a tool verdict', async () => {
@@ -188,6 +199,47 @@ describe('task runtime plugin control', () => {
     const lifecycle = createPluginToolLifecycle({ readSettings: () => settings, control: () => control });
     expect(await lifecycle.run('task', { engine: 'pi', phase: 'result', toolName: 'read', toolCallId: 'call', input: {},
       result: { content: [{ type: 'text', text: 'original' }], isError: false } })).toEqual({ degraded: true });
+  });
+  // Claude/Codex 的钩子协议里没有「替换工具结果」这个字段，所以带上 `result` 就是违约。
+  // 契约按引擎能力表统一判定：违约走用户声明的 onFailure（默认 block），不再把任意 JSON
+  // 半合并进结果，也不再因为读取 `.content` 而崩溃。优化类插件用 `skip-optimization`
+  // 声明「本节点可放弃」，在别的 harness 上就退化成原结果（下一条用例）。
+  it('rejects a codex tool result replacement', async () => {
+    const settings: RuntimePluginSettings = { 'did-tool-result': [{ pluginId: 'plugin', onFailure: 'block' }] };
+    const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true,
+      screen: async () => ({ action: 'tool', ghostId: 'plugin', ghostName: 'plugin', tool: { result: { content: [{ type: 'text', text: 'edited' }] } } }) });
+    const lifecycle = createPluginToolLifecycle({ readSettings: () => settings, control: () => control });
+    expect(await lifecycle.run('task', { engine: 'codex', phase: 'result', toolName: 'Bash',
+      toolCallId: 'call', input: {}, result: 'original' })).toEqual({
+      decision: 'deny', reason: 'Plugin tool hook blocked this operation' });
+  });
+  it('falls back to the original codex result for an optimizing plugin', async () => {
+    const settings: RuntimePluginSettings = { 'did-tool-result': [{ pluginId: 'plugin', onFailure: 'skip-optimization' }] };
+    const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true,
+      screen: async () => ({ action: 'tool', ghostId: 'plugin', ghostName: 'plugin', tool: { result: { content: [{ type: 'text', text: 'edited' }] } } }) });
+    const lifecycle = createPluginToolLifecycle({ readSettings: () => settings, control: () => control });
+    expect(await lifecycle.run('task', { engine: 'codex', phase: 'result', toolName: 'Bash',
+      toolCallId: 'call', input: {}, result: 'original' })).toEqual({ degraded: true });
+  });
+  // Claude silently drops a non-object replacement, so the hook must not report success.
+  it('rejects a Claude result replacement that is not the native tool output object', async () => {
+    const settings: RuntimePluginSettings = { 'did-tool-result': [{ pluginId: 'plugin', onFailure: 'block' }] };
+    const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true,
+      screen: async () => ({ action: 'tool', ghostId: 'plugin', ghostName: 'plugin', tool: { result: 'summary' } }) });
+    const lifecycle = createPluginToolLifecycle({ readSettings: () => settings, control: () => control });
+    expect(await lifecycle.run('task', { engine: 'claude-code', phase: 'result', toolName: 'Bash',
+      toolCallId: 'call', input: {}, result: { stdout: 'raw' } })).toEqual({
+      decision: 'deny', reason: 'Plugin tool hook blocked this operation' });
+  });
+  it.each([[null], ['done'], [{ content: 'text' }], [[1, 2]]])(
+    'rejects a malformed Pi tool result replacement of shape %j', async (replacement) => {
+    const settings: RuntimePluginSettings = { 'did-tool-result': [{ pluginId: 'plugin', onFailure: 'block' }] };
+    const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true,
+      screen: async () => ({ action: 'tool', ghostId: 'plugin', ghostName: 'plugin', tool: { result: replacement } }) });
+    const lifecycle = createPluginToolLifecycle({ readSettings: () => settings, control: () => control });
+    expect(await lifecycle.run('task', { engine: 'pi', phase: 'result', toolName: 'read',
+      toolCallId: 'call', input: {}, result: { content: [{ type: 'text', text: 'original' }], isError: false } })).toEqual({
+      decision: 'deny', reason: 'Plugin tool hook blocked this operation' });
   });
   it('preserves Pi native partial-result merging across multiple selected plugins', async () => {
     const settings: RuntimePluginSettings = { 'did-tool-result': [{ pluginId: 'content', onFailure: 'block' }, { pluginId: 'details', onFailure: 'block' }] };

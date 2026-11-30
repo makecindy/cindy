@@ -31,6 +31,32 @@ export interface ToolLifecycleVerdict {
   degraded?: boolean;
 }
 
+/**
+ * Which harnesses can replace what the model sees for an already-run tool.
+ * One table, two consumers (validation below and the host merge), so the policy
+ * cannot drift: engines without the capability reject the field instead of
+ * letting half of it through.
+ */
+const TOOL_RESULT_REWRITE: Readonly<Record<ToolLifecycleEvent['engine'], boolean>> = {
+  'pi': true,
+  // Claude PostToolUse returns updatedToolOutput, which replaces the result before it
+  // reaches the model (claude-agent-sdk sdk.d.ts `PostToolUseHookSpecificOutput`).
+  'claude-code': true,
+  codex: false,
+};
+
+export function canRewriteToolResult(engine: ToolLifecycleEvent['engine']): boolean {
+  return TOOL_RESULT_REWRITE[engine];
+}
+
+/** Pi patches the body it already has; Claude replaces the tool output wholesale. */
+export function mergeToolResult(base: unknown, patch: unknown): unknown {
+  const plain = (value: unknown): value is Record<string, unknown> =>
+    !!value && typeof value === 'object' && !Array.isArray(value);
+  if (!plain(patch) || !plain(base)) return patch;
+  return { ...base, ...patch };
+}
+
 export interface ToolLifecycleControl {
   enabled(sessionId: string, phase?: ToolLifecycleEvent['phase']): boolean;
   run(sessionId: string, event: ToolLifecycleEvent, signal?: AbortSignal): Promise<ToolLifecycleVerdict>;
@@ -203,7 +229,18 @@ export function assertToolLifecycleVerdict(
     throw new Error('Pi tool hooks do not support ask or additionalContext');
   }
   if (event.engine === 'claude-code' && event.isError && 'result' in verdict) throw new Error('Claude PostToolUseFailure cannot replace a result');
-  if (event.engine === 'pi' && 'result' in verdict) {
+  if ('result' in verdict && !canRewriteToolResult(event.engine)) {
+    throw new Error(`${event.engine} cannot replace a tool result`);
+  }
+  // Claude ignores a non-object updatedToolOutput and keeps the original result, so a
+  // string or array would be a silent no-op: reject it instead of pretending it applied.
+  if (event.engine === 'claude-code' && 'result' in verdict) {
+    const replaced = verdict.result;
+    if (!replaced || typeof replaced !== 'object' || Array.isArray(replaced)) {
+      throw new Error('Claude plugin hooks replace a tool result with the native tool output object');
+    }
+  }
+  if ('result' in verdict && event.engine !== 'claude-code') {
     const result = verdict.result as Record<string, unknown> | null;
     if (!result || typeof result !== 'object' || Array.isArray(result)
       || result.content !== undefined && !Array.isArray(result.content)

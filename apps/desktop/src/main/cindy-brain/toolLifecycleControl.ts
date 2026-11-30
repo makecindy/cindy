@@ -1,4 +1,4 @@
-import { assertToolLifecycleBudget, assertToolLifecycleVerdict, type ToolLifecycleControl, type ToolLifecycleVerdict } from '@cindy/maker-core/tool-lifecycle';
+import { assertToolLifecycleBudget, assertToolLifecycleVerdict, canRewriteToolResult, mergeToolResult, type ToolLifecycleControl, type ToolLifecycleVerdict } from '@cindy/maker-core/tool-lifecycle';
 import type { GhostToolPointData } from '../../shared/ghost.js';
 import type { RuntimePluginSettings } from '../../shared/pluginRuntime.js';
 import { type createRuntimePluginControl, RuntimePluginControlError } from './runtimeControl.js';
@@ -35,12 +35,13 @@ export function createPluginToolLifecycle(deps: {
           if (result.tool.decision === 'deny') throw new RuntimePluginControlError('block', result.ghostId, false, result.tool.reason);
           const next = { ...verdict, ...result.tool,
             ...(result.tool.additionalContext ? { additionalContext: [verdict.additionalContext, result.tool.additionalContext].filter(Boolean).join('\n') } : {}),
-            ...('result' in result.tool && event.engine === 'pi'
-              ? { result: { ...data.result as Record<string, unknown>, ...result.tool.result as Record<string, unknown> } } : {}),
+            ...('result' in result.tool && canRewriteToolResult(event.engine)
+              ? { result: mergeToolResult(data.result, result.tool.result) } : {}),
           };
           assertToolLifecycleBudget(next);
           verdict = next;
-          if ('result' in result.tool && (result.tool.result as Record<string, unknown>).content !== undefined) bodyReplaced = true;
+          if ('result' in result.tool && (event.engine === 'claude-code'
+            || (result.tool.result as Record<string, unknown>)?.content !== undefined)) bodyReplaced = true;
           return { ...data, ...(result.tool.input ? { input: result.tool.input } : {}),
             ...('result' in result.tool ? { result: verdict.result } : {}) };
         }, signal, inputError);

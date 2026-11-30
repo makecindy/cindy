@@ -321,7 +321,9 @@ Claude 的结果替换必须符合该工具的原生输出结构。Bash 使用�
 MCP 输出按原生语义透传；Cindy 不把字符串自动转成 Bash 结果，也不校正工具的输出 schema。
 参见 [Claude PostToolUse 原生结果契约](https://code.claude.com/docs/en/hooks#posttooluse-decision-control)。
 
-不支持的动作按任务所选 `onFailure: allow / block` 处理。单次事件／裁决 JSON 最多 1 MiB，
+不支持的动作按任务所选 `onFailure: allow / block` 处理。Codex 没有下发工具结果的通道（内建 shell 在自身进程内执行），
+返回 `result` 的裁决会被直接拒绝，不会静默吞掉；需要改写结果的插件应在 Codex 任务上声明
+`onFailure: "skip-optimization"`，让原结果照常返回。单次事件／裁决 JSON 最多 1 MiB，
 原生传输帧上限仍适用，不发送截断后冒充完整的数据。每工具等待独立，不消费轮前 5 秒预算。
 静默超时或既有熔断后沿用引擎默认行为，不制造拒绝；正常送达的插件失败／不支持动作按任务策略处理。
 超时不会取消已经执行的工具。
