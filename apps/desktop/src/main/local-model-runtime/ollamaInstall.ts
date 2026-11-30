@@ -46,7 +46,9 @@ export async function resolveLinuxTarBin(): Promise<string> {
       /* try next candidate */
     }
   }
-  return 'tar';
+  // Never fall back to a PATH lookup: extraction must not run whatever "tar"
+  // an untrusted PATH entry provides (macOS uses a fixed path too).
+  throw new Error('system tar not found');
 }
 
 export interface SidecarManifest {
