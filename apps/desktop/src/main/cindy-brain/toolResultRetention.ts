@@ -1,5 +1,5 @@
 import { closeSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { basename, isAbsolute, join, sep } from 'node:path';
 import { lifecyclePayloadForPlugin, canRewriteToolResult, TOOL_LIFECYCLE_FRAME_LIMIT, TOOL_LIFECYCLE_PAYLOAD_LIMIT, type ToolLifecycleControl, type ToolLifecycleEvent } from '@cindy/maker-core/tool-lifecycle';
@@ -229,7 +229,7 @@ function retainLocally(
   // writing a file for a verdict that will be rejected would promise a readback nobody needs.
   if (!canRewriteToolResult(event.engine)) return event;
   try {
-    return keepLocally(sessionId, event, retention, rootDir);
+    return keepLocally(sessionId, event, retention, rootDir) ?? event;
   } catch {
     // Optimisation only: a shape we cannot preview, or a directory we cannot write, must
     // leave the hook with its old behaviour instead of failing past the callback.
@@ -245,12 +245,15 @@ function keepLocally(
   rootDir: string,
   owner?: string,
 ): ToolLifecycleEvent | null {
+  if (event.phase !== 'result') return null;
   const ready = nativePreview(event.result, NATIVE_PREVIEW_CHARS);
   if (!ready) {
     let payload: ReturnType<typeof lifecyclePayloadForPlugin>;
     try {
       payload = lifecyclePayloadForPlugin(
         event as unknown, TOOL_LIFECYCLE_PAYLOAD_LIMIT, sessionId, undefined, TOOL_LIFECYCLE_FRAME_LIMIT,
+        // 句柄 token 不能从插件可读的 id 推导出来，否则拿到会话 id 就能翻别人的原文。
+        randomUUID(),
       );
     } catch {
       // Nothing foldable and already past the frame budget: keep the harness's own trimming.

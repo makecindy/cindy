@@ -16,6 +16,11 @@ export interface PluginHostToolPorts {
   recordCall?(pluginId: string, server: string, tool: string): void;
   /** Oversized tool results in Host memory; defaults to the process-local store. */
   retainedToolResults?(): ToolResultRetention;
+  /**
+   * Whether the task still has this plugin selected for result rewriting (the reader's right).
+   * Required: an authorization check that a caller can omit is not an authorization check.
+   */
+  pluginSelected(sessionId: string, pluginId: string): boolean;
 }
 
 const fail = (errorCode: string, message?: string) => ({ isError: true, content: [{ type: 'text' as const, text: JSON.stringify({ ok: false, errorCode, ...(message ? { message } : {}) }) }] });
@@ -34,14 +39,18 @@ const TOOL_NAME_PATTERN = /^[a-z][a-z0-9_:-]{0,127}$/;
  * an empty page and `nextOffset: null` instead of failing, so the plugin can tell
  * the model what it already saw rather than retrying forever.
  */
-function readRetainedOriginal(ghost: InstalledGhost, tool: string, args: Record<string, unknown>, ports: PluginHostToolPorts) {
+function readRetainedOriginal(ghost: InstalledGhost, tool: string, args: Record<string, unknown>, ports: PluginHostToolPorts, pluginId: string) {
   if (tool !== 'original') return fail('UNKNOWN_TOOL');
   if (!ghostControlPointActive(ghost, 'did-tool-result')) return fail('PERMISSION_DENIED');
   const { token, offset, limit } = args;
   if (typeof token !== 'string' || !/^[0-9a-f]{16}$/.test(token)) return fail('INVALID_PARAMS');
   const page = (ports.retainedToolResults?.() ?? getToolResultRetention()).read(token,
     typeof offset === 'number' ? offset : undefined, typeof limit === 'number' ? limit : undefined,
-    ports.owner().dataOwnerId);
+    ports.owner().dataOwnerId ?? undefined);
+  // 句柄不是权限：只有当初被这个任务选中改写结果的插件才能翻。
+  if (typeof page.sessionId === 'string' && !ports.pluginSelected(page.sessionId, pluginId)) {
+    return fail('PERMISSION_DENIED');
+  }
   return { isError: false, content: [{ type: 'text' as const,
     text: JSON.stringify({ ok: true, text: page.text, nextOffset: page.nextOffset, chars: page.chars }) }] };
 }
@@ -73,7 +82,7 @@ export async function handlePluginHostToolRequest(id: string, payload: unknown, 
   };
   const current = () => pageCurrent() && installationCurrent();
   if (!ghost || !current()) return fail('PERMISSION_DENIED');
-  if (server === LIFECYCLE_SERVER) return readRetainedOriginal(ghost, tool, args, ports);
+  if (server === LIFECYCLE_SERVER) return readRetainedOriginal(ghost, tool, args, ports, id);
   const serviceGroup = SERVICE_GROUPS[server];
   if (serviceGroup && !declaredGhostHostToolGroups(ghost.manifest).includes(serviceGroup)) return fail('PERMISSION_DENIED');
   const caller = { kind: 'plugin' as const, pluginId: id, ...owner };

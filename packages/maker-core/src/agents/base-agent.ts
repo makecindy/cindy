@@ -2273,14 +2273,6 @@ export interface StartSessionOptions {
    */
   hostSkills?: HostSessionSkill[];
   /**
-   * Absolute paths of packaged Pi extension files whose plugin is enabled and whose permission row
-   * the user confirmed in an install/update prompt (`approvedPiExtensions`). The Host resolves them
-   * inside each plugin's install directory; no engine writes them into user or project discovery
-   * directories. Local, non-Review Pi sessions only, appended as `--extension` after the Host's own
-   * extensions. Code here runs inside the agent process with the user's own permissions.
-   */
-  pluginExtensionPaths?: readonly string[];
-  /**
    * 是否启用 Maker Memory (本次 session 内). 跟 userPrompt 同模式 — renderer 启 session
    * 时透传当前 memoryMode='maker' → true, 'native' / 'off' → false。main 不持久化。
    *
@@ -2994,7 +2986,8 @@ export interface AgentSessionHandle {
   /**
    * 手动压缩会话上下文(可带聚焦指令,由 agent 调 LLM 生成摘要,压缩边界经事件流
    * 上报 —— pi 为 compaction_start/end → compact_boundary)。仅
-   * Capabilities.manualCompact 支持的 agent(pi)实现;不支持的 agent 不实现。
+   * Capabilities.manualCompact 支持的 agent(pi / codex)实现;不支持的 agent 不实现。
+   * acp 总是实现：对端未上报自己的 `compact` 命令时抛 NotSupportedError(见 AcpSession)。
    */
   compactSession?(instructions?: string, beforeDispatch?: () => Promise<void>): Promise<ManualCompactResult>;
 

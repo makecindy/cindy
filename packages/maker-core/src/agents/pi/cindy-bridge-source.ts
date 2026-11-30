@@ -5331,7 +5331,8 @@ export default async function cindyBridge(piApi: any) {
         }
       }
       const file = path.join(retainedDir, token + '.txt');
-      writeFileSync(file, Buffer.from(text, 'utf16le'));
+      // 0600:原文可能含密钥类内容,同机其他账户不得读。
+      writeFileSync(file, Buffer.from(text, 'utf16le'), { mode: 0o600 });
       return file;
     } catch {
       // 写不进去就当没留存:插件仍拿到预览,读回时宿主会说原文没留住。
@@ -5341,7 +5342,8 @@ export default async function cindyBridge(piApi: any) {
   const pluginToolLifecycle = async (event: any, ctx: any, phase: 'call' | 'result') => {
     const data = { phase, toolName: event.toolName, toolCallId: event.toolCallId,
       input: event.input ?? {}, ...(phase === 'result' ? { result: { content: event.content, details: event.details, isError: event.isError }, isError: event.isError } : {}) };
-    const transfer = lifecyclePayload(data, ${TOOL_LIFECYCLE_PAYLOAD_LIMIT}, lifecycleSessionId, lifecycleDigest, ${MAX_JSONL_BUFFER_CHARS / 2});
+    const transfer = lifecyclePayload(data, ${TOOL_LIFECYCLE_PAYLOAD_LIMIT}, lifecycleSessionId, lifecycleDigest, ${MAX_JSONL_BUFFER_CHARS / 2},
+      phase === 'result' ? randomUUID() : '');
     // 只有结果化可以超出 1 MiB 预算:原文的收存与分页读回都只针对结果。调用参数
     // 超预算仍当错误处置,与之前一致,也不把巨型帧发出去。
     if (phase !== 'result' && transfer.retained) throw new Error('Tool hook exceeds the transport budget');

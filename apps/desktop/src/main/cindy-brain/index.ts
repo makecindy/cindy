@@ -4,7 +4,7 @@ import { readGithubAppToken } from '../git-context/githubAppAuthorization.deskto
 import { createDesktopRuntimePluginHost } from './runtimePluginHost.desktop.js';
 import { callEvaluate, readEvaluationImageFile } from '../cindy-evaluate/runtime.js';
 import { setPluginEnabled } from './pluginEnableService.js';
-import { warmRuntimePluginSettings } from '../maker-host/runtime-plugin-settings.js';
+import { readRuntimePluginSettings, warmRuntimePluginSettings } from '../maker-host/runtime-plugin-settings.js';
 import type { AgentDeps } from '@cindy/maker-core';
 import { createGhostExecutionPipe } from './executionPipe.js';
 import { GhostChangeChecksSlot } from './changeChecksSlot.js';
@@ -214,6 +214,9 @@ function requestPluginHostToolCall(id: string, payload: unknown, current: () => 
       } };
     },
     recordCall: (pluginId, server, tool) => log.info('plugin host tool returned', { source: `插件 ${pluginId}`, server, tool }),
+    // 读取原文的权利跟着「任务此刻还选着谁」走，而不是跟着句柄走。
+    pluginSelected: (sessionId, pluginId) =>
+      (readRuntimePluginSettings(sessionId)?.['did-tool-result'] ?? []).some((target) => target.pluginId === pluginId),
   }));
 }
 
