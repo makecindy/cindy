@@ -4,6 +4,9 @@ import type { DrizzleScheduleStorage } from '../scheduler-host/storage.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import { MAKER_INVOKE } from './channels.js';
 import { remoteCreateWorkingDirError } from './remoteScheduleWorkingDir.js';
+import { captureScheduledOwnerGuard } from './scheduledSessionBootstrap.js';
+import { readOwnTeammateProject } from '../scheduler-host/ownTeammateProject.js';
+import { teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
 
 /**
  * 把 scheduler 抛的业务 Error 翻成带 code 的 IPC error。
@@ -313,6 +316,23 @@ export function subscribeSchedulerEvents(scheduler: Scheduler, listener: (event:
   scheduler.on('deferred', listener);
   scheduler.on('skipped', listener);
   scheduler.on('session-bound', listener);
-  scheduler.on('changed', listener);
+  scheduler.on('changed', (event, projectDirs) => {
+    const dirs = projectDirs?.filter(dir => teammateFolderOfProjectPath(dir));
+    if (!dirs?.length) {
+      listener(event);
+      return;
+    }
+    const assertOwner = captureScheduledOwnerGuard();
+    const publish = (ids: string[] | null) => {
+      try { assertOwner(); } catch { return; }
+      listener(ids === null || ids.length ? { ...event, projectTeammateIds: ids } : event);
+    };
+    // Resolve against the current account's actual projects. Only the committed
+    // definition's owners travel over Device Link, never the local paths.
+    void Promise.all(dirs.map(readOwnTeammateProject)).then(
+      projects => publish([...new Set(projects.flatMap(project => project?.botId ? [project.botId] : []))]),
+      () => publish(null),
+    );
+  });
   scheduler.on('runtime-state', listener);
 }

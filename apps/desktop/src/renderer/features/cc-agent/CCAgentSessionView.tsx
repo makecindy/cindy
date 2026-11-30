@@ -53,6 +53,7 @@ import {
 } from './lib/provisionalDraftTaskId';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import { CindyMakeSessionGate } from './CindyMakeSessionGate';
+import { PluginSessionContent } from './PluginSessionContent';
 import { SessionRouteOriginGate } from './SessionRouteOriginGate';
 import { usePluginSkillSetup } from './pluginSkillSetup';
 import { useBotIslandVisibleSession } from '@/features/bots/useBotIslandVisibleSession';
@@ -943,6 +944,8 @@ function LocalHistoryLoading({ sessionId }: { sessionId: string }) {
 export function CCAgentSessionView(props: CCAgentSessionViewProps) {
   const { sessionId } = useParams<{ sessionId: string }>();
   const provisionalDraftId = useSyncExternalStore(subscribeProvisionalDraftTaskId, getProvisionalDraftTaskId);
+  const location = useLocation();
+  const jump = props.searchJumpProp !== undefined ? props.searchJumpProp : parseSearchJumpState(location.state);
   // 新建页里还没发送的任务从任何入口(侧栏、搜索、深链)打开都回到新建页继续编辑:
   // 工作区、协同等草稿选项只在新建页上有。
   if (!props.sessionIdProp && sessionId && sessionId === provisionalDraftId) {
@@ -954,6 +957,10 @@ export function CCAgentSessionView(props: CCAgentSessionViewProps) {
       <CindyMakeSessionGate
         sessionId={props.sessionIdProp ?? sessionId}
         sessionSnapshot={props.sessionSnapshotProp}
+        renderPage={jump ? undefined : (session) => <PluginSessionContent
+          key={JSON.stringify([session.deviceLinkDeviceId, session.id])}
+          session={session} ownsRoute={props.routeOwner ?? !props.sessionIdProp}
+          visible={props.viewVisible !== false} />}
       >
         <CCAgentSessionContent {...props} />
       </CindyMakeSessionGate>
@@ -2749,19 +2756,20 @@ function CCAgentSessionContent({
   const providers = catalogDeviceId ? deviceProviders : localProviders;
   const { availableVendors: localRuntimeVendors } = useAvailableAgents();
   const savedRuntimeRoute = session?.runtimeEffective;
+  const silentSwitchProvider = localProviders.find(provider => provider.id === 'xd' && !provider.removed);
   // The saved engine can disappear from the catalog between launches. The main
   // process still validates and applies the offered recovery under the send lock.
-  const allowGatewaySilentSwitch = !catalogDeviceId && !remoteDeviceId && !localProvidersLoading &&
+  const silentSwitchTarget = !catalogDeviceId && !remoteDeviceId && !localProvidersLoading &&
     session?.status === 'active' && !session.agentDeviceId && !session.remoteHostId &&
     !session.orcaRole && !session.orcaRemoteLead && !session.runtimePending && !agentSwitchIntent &&
     (!session.source || session.source === 'desktop') &&
     !agentStatus.isRunning && savedRuntimeRoute?.providerId === 'xd' &&
-    localProviders.some(provider => provider.id === 'xd' && !provider.removed &&
-      !getModel(provider, savedRuntimeRoute.model, savedRuntimeRoute.agentKind) &&
-      provider.agents.some(agent => agent !== savedRuntimeRoute.agentKind &&
-        localRuntimeVendors.has(normalizeDbAgentKind(agent)) &&
-        getModel(provider, savedRuntimeRoute.model, agent)?.silentSwitch &&
-        chatEligibleSourcesForModel([provider], savedRuntimeRoute.model, agent).length > 0));
+    silentSwitchProvider && !getModel(silentSwitchProvider, savedRuntimeRoute.model, savedRuntimeRoute.agentKind) &&
+    silentSwitchProvider.agents.find(agent => agent !== savedRuntimeRoute.agentKind &&
+      localRuntimeVendors.has(normalizeDbAgentKind(agent)) &&
+      getModel(silentSwitchProvider, savedRuntimeRoute.model, agent)?.silentSwitch === true &&
+      chatEligibleSourcesForModel([silentSwitchProvider], savedRuntimeRoute.model, agent).length > 0);
+  const allowGatewaySilentSwitch = !!silentSwitchTarget;
   const taskAccountCatalog = useDeviceProviders(taskAccountDeviceId ?? undefined);
   const taskAccountProviderId = usageAccount.kind === 'unreadable' ? null
     : sessionSubscriptionPoolProvider(normalizeDbAgentKind(displayAgentKind), usageChipProviderId,
@@ -7359,6 +7367,7 @@ function CCAgentSessionContent({
                   runtimeEffective={session?.runtimeEffective}
                   allowBaselineRecovery={allowGatewaySilentSwitch ||
                     (session?.source === 'bot' && session.runtimeBaselineRecoveryPending === true)}
+                  silentSwitchTarget={silentSwitchTarget || undefined}
                   baselineEffort={session?.runtimeBaseline?.effort ?? null}
                   runtimePending={session?.runtimePending}
                   // session 未加载时保留 undefined 未知态；Orca 原地切换与换电脑分别门控。

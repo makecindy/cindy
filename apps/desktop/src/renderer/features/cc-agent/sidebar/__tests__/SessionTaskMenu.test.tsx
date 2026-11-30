@@ -23,6 +23,7 @@ const state = vi.hoisted(() => ({
   removeDevice: vi.fn(),
   writeClipboard: vi.fn(),
   setMuted: vi.fn(),
+  markRead: vi.fn(async () => {}),
   installed: [] as InstalledGhost[],
   listGhosts: vi.fn(),
   ghostsChanged: vi.fn(),
@@ -37,6 +38,7 @@ vi.mock('react-i18next', () => ({
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   remoteProjectsStore: { removeDevice: state.removeDevice, getDeviceName: () => undefined },
   isRemoteDeviceMarkedDisconnected: () => false,
+  getSessionDeviceId: () => undefined,
 }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ dataOwnerId: 'owner', isAuthenticated: true }) }));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
@@ -109,12 +111,24 @@ beforeEach(() => {
   state.setMuted.mockResolvedValue(undefined);
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: state.writeClipboard } });
   Object.assign(window, {
-    electronAPI: { sharedTask: { host: state.host, account: state.account }, deviceLink: { openLink: state.openLink, closeLink: state.closeLink, invoke: state.invoke },
+    electronAPI: { notificationClearSessionAttention: state.markRead, sharedTask: { host: state.host, account: state.account }, deviceLink: { openLink: state.openLink, closeLink: state.closeLink, invoke: state.invoke },
       ghosts: { listSync: state.listGhosts, onChanged: state.ghostsChanged,
         runtimePlugins: state.runtimePlugins, listControlPointCandidates: state.candidates } },
   });
 });
 afterEach(cleanup);
+
+// Unit: an unavailable plugin page still has native task management, including
+// explicit acknowledgement by Session ID. Its unused Agent entries stay hidden.
+it('marks an archived plugin task read through the native Session receipt', async () => {
+  render(<Harness target={{ ...session, source: 'plugin-page', status: 'archived' }} />);
+  await act(async () => openMenu());
+  expect(labels()).toContain('openInNewWindow');
+  expect(labels()).not.toContain('export');
+  expect(state.markRead).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('menuitem', { name: 'markRead' }));
+  expect(state.markRead).toHaveBeenCalledExactlyOnceWith('task', 'explicit');
+});
 
 // Unit, production menu/dialog: #9803 added an entry to every local task even
 // without a relevant plugin. A saved selection must remain clearable after uninstall.
