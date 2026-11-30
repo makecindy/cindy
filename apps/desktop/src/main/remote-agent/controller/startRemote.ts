@@ -40,6 +40,7 @@ import {
   createAcpMcpResultBackfiller,
   LOCAL_AGENT_CLIENT,
 } from '@cindy/maker-core';
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { withTransientRemoteRetry } from '@cindy/maker-shared/device-link-contract';
 
 import { PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL } from '../../../shared/providerShareCredentialConsent';
@@ -551,7 +552,10 @@ async function prepareAndStartRemoteAgentSession(
   const grantPermission = () => credentialGrantPermission(permissionMode, planMode);
   if (grant?.restore(grantPermission())) gate.restoreCredentialsForSession();
   let controller: RemoteAgentHandleController | null = null;
+  let providerId = opts.providerId;
   const executor = new RemoteExecutor({
+    // tools/list is stateless; use the task's current engine on each request.
+    get compactToolCatalog() { return pluginEngine && isAntigravityProviderId(providerId); },
     workspace,
     gate,
     rgPath: deps.rgPath,
@@ -626,7 +630,6 @@ async function prepareAndStartRemoteAgentSession(
 
   // 连回对方时按最新值打开(换模型、推理强度等在已让出名额时只记在这里)。
   let model = opts.model;
-  let providerId = opts.providerId;
   let effort = opts.effort;
   let fastMode = opts.fastMode;
   let thinkingEnabled = opts.thinkingEnabled;

@@ -48,6 +48,8 @@ export interface DeviceLinkInvokeContext {
   controllerName?: string;
   /** Captured before asynchronous dispatch checks; cannot mutate a replacement subscription. */
   historyView?: ReturnType<typeof subscriptions.prepareHistoryView>;
+  /** Same-account controller advertised the retained-input projection. */
+  supportsUnsentInputs?: boolean;
   /** In-process check captured by the Worker input handler before async queue preparation. */
   assertWorkerAssignmentAccess?: () => void;
   /** Rechecks authorized same-account input writes after queue preparation on Node Host. */

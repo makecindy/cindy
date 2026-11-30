@@ -3,15 +3,43 @@ import { createLogger } from '../../logger.js';
 import { createOverrideSettingsFile } from '../../maker-host/override-settings-file.js';
 import { captureProviderManagementScope } from '../../provider-group/managementScope.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
-import { DEFAULT_REMOTE_AGENT_LIMITS, isRemoteAgentLimits, isRemoteAgentLimitsPatch, type RemoteAgentLimits } from '../../../shared/remoteAgentLimits.js';
+import {
+  DEFAULT_REMOTE_AGENT_LIMITS,
+  effectiveGuestHomeRetentionDays,
+  isRemoteAgentLimits,
+  isRemoteAgentLimitsPatch,
+  type RemoteAgentLimits,
+} from '../../../shared/remoteAgentLimits.js';
+
+const listeners = new Set<() => void>();
+
+export function onRemoteAgentLimitsChanged(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+function notifyRemoteAgentLimitsChanged(): void {
+  for (const listener of [...listeners]) {
+    try { listener(); } catch { /* ignore listener error */ }
+  }
+}
 
 const store = createOverrideSettingsFile<RemoteAgentLimits>({
   filePath: () => ownerScopedUserDataPath('remote-agent-limits.json'),
   scopeKey: () => { captureProviderManagementScope(); return activeOwnerScopeKey(); },
   defaults: DEFAULT_REMOTE_AGENT_LIMITS,
-  normalize: raw => isRemoteAgentLimits(raw)
-    ? { perDevice: raw.perDevice, total: raw.total, idleMinutes: raw.idleMinutes ?? DEFAULT_REMOTE_AGENT_LIMITS.idleMinutes }
-    : { ...DEFAULT_REMOTE_AGENT_LIMITS },
+  normalize: raw => {
+    if (!isRemoteAgentLimits(raw)) return { ...DEFAULT_REMOTE_AGENT_LIMITS };
+    const effectiveDays = effectiveGuestHomeRetentionDays(raw);
+    const guestHomeRetentionEnabled = effectiveDays !== null;
+    return {
+      perDevice: raw.perDevice,
+      total: raw.total,
+      idleMinutes: raw.idleMinutes ?? DEFAULT_REMOTE_AGENT_LIMITS.idleMinutes,
+      guestHomeRetentionEnabled,
+      guestHomeRetentionDays: effectiveDays ?? (raw.guestHomeRetentionDays ?? DEFAULT_REMOTE_AGENT_LIMITS.guestHomeRetentionDays),
+    };
+  },
   log: createLogger('remote-agent:limits'),
   label: 'remote-agent-limits',
   preserveUnreadableFile: true,
@@ -34,4 +62,5 @@ export async function saveRemoteAgentLimits(value: Partial<RemoteAgentLimits> | 
     }, { preserveDefaults: true });
   }
   assertCurrent();
+  notifyRemoteAgentLimitsChanged();
 }
