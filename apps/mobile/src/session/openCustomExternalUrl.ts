@@ -6,7 +6,7 @@ import {
   isMobileCustomUrlSchemeAllowed,
 } from '@/settings/customUrlSchemesPreference';
 
-export type MobileCustomUrlOpenStatus = 'opened' | 'cancelled' | 'blocked' | 'failed';
+export type MobileCustomUrlOpenStatus = 'opened' | 'cancelled' | 'expired' | 'blocked' | 'failed';
 
 export interface MobileCustomUrlOpenResult {
   ok: boolean;
@@ -15,6 +15,9 @@ export interface MobileCustomUrlOpenResult {
 }
 
 export interface OpenCustomExternalUrlMobileDeps {
+  /** Optional deadline budget in ms (used by MCP App `ui/open-link` grants so
+   *  a late tap after grant expiry never launches the external app). */
+  timeoutMs?: number;
   isAllowed?: (scheme: string) => Promise<boolean>;
   allowScheme?: (scheme: string) => Promise<unknown>;
   openURL?: (url: string) => Promise<unknown>;
@@ -22,19 +25,34 @@ export interface OpenCustomExternalUrlMobileDeps {
   showFailureAlert?: boolean;
 }
 
+const GRANT_COMPLETION_BUFFER_MS = 500;
+
 function promptConfirmCustomScheme(
   scheme: string,
   url: string,
   alertFn: (title: string, message?: string, buttons?: AlertButton[]) => void,
-): Promise<'cancel' | 'once' | 'always'> {
+  timeoutMs?: number,
+): Promise<'cancel' | 'once' | 'always' | 'expired'> {
   const schemeDisplay = `${scheme}://`;
   return new Promise((resolve) => {
     let settled = false;
-    const finish = (choice: 'cancel' | 'once' | 'always') => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (choice: 'cancel' | 'once' | 'always' | 'expired') => {
       if (settled) return;
       settled = true;
+      if (timer !== undefined) clearTimeout(timer);
       resolve(choice);
     };
+    if (typeof timeoutMs === 'number' && Number.isFinite(timeoutMs)) {
+      const budgetMs = timeoutMs > GRANT_COMPLETION_BUFFER_MS
+        ? timeoutMs - GRANT_COMPLETION_BUFFER_MS
+        : timeoutMs;
+      if (budgetMs <= 0) {
+        finish('expired');
+        return;
+      }
+      timer = setTimeout(() => finish('expired'), budgetMs);
+    }
     alertFn(
       i18n.t('settings.customUrlSchemes.confirmTitle'),
       i18n.t('settings.customUrlSchemes.confirmDetail', { scheme: schemeDisplay, url }),
@@ -79,7 +97,15 @@ export async function openCustomExternalUrlMobile(
   });
 
   if (!(await isAllowed(parsed.scheme))) {
-    const choice = await promptConfirmCustomScheme(parsed.scheme, parsed.href, alertFn);
+    const choice = await promptConfirmCustomScheme(
+      parsed.scheme,
+      parsed.href,
+      alertFn,
+      deps.timeoutMs,
+    );
+    if (choice === 'expired') {
+      return { ok: false, status: 'expired', scheme: parsed.scheme };
+    }
     if (choice === 'cancel') {
       return { ok: false, status: 'cancelled', scheme: parsed.scheme };
     }

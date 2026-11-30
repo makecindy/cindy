@@ -17,7 +17,7 @@ import {
   isCustomUrlSchemeAllowed,
 } from './custom-url-schemes-settings-store.js';
 
-export type CustomExternalUrlOpenStatus = 'opened' | 'cancelled' | 'blocked' | 'failed';
+export type CustomExternalUrlOpenStatus = 'opened' | 'cancelled' | 'expired' | 'blocked' | 'failed';
 
 export interface CustomExternalUrlOpenResult {
   ok: boolean;
@@ -27,6 +27,10 @@ export interface CustomExternalUrlOpenResult {
 
 export interface OpenCustomExternalUrlDeps {
   parentWindow?: BrowserWindow | null;
+  /** Optional deadline budget in ms (used by MCP App `ui/open-link` grants so
+   *  an expired confirmation prompt never launches the external app after the
+   *  host has already timed out the link request). */
+  timeoutMs?: number;
   isAllowed?: (scheme: string) => boolean;
   allowScheme?: (scheme: string) => void;
   openExternal?: (url: string) => Promise<void>;
@@ -36,6 +40,10 @@ export interface OpenCustomExternalUrlDeps {
   ) => Promise<Electron.MessageBoxReturnValue>;
   translate?: (key: string, params?: Record<string, string>) => string;
 }
+
+/** Leave a small margin for `shell.openExternal` + `link-result` IPC to finish
+ *  before the host's link authorization grant expires. */
+const GRANT_COMPLETION_BUFFER_MS = 500;
 
 function defaultTranslate(key: string, params?: Record<string, string>): string {
   const raw = t(key);
@@ -78,21 +86,52 @@ export async function openCustomExternalUrl(
 
   if (!isAllowed(parsed.scheme)) {
     const schemeDisplay = `${parsed.scheme}://`;
-    const { response } = await showMessageBox(deps.parentWindow ?? null, {
-      type: 'question',
-      title: translate('customUrlScheme.confirmTitle'),
-      message: translate('customUrlScheme.confirmMessage', { scheme: schemeDisplay }),
-      detail: translate('customUrlScheme.confirmDetail', { url: parsed.href }),
-      buttons: [
-        translate('customUrlScheme.cancel'),
-        translate('customUrlScheme.openOnce'),
-        translate('customUrlScheme.alwaysAllow', { scheme: schemeDisplay }),
-      ],
-      defaultId: 0,
-      cancelId: 0,
-      noLink: true,
-    });
+    const hasTimeout = typeof deps.timeoutMs === 'number' && Number.isFinite(deps.timeoutMs);
+    const promptBudgetMs = hasTimeout
+      ? (deps.timeoutMs! > GRANT_COMPLETION_BUFFER_MS
+        ? deps.timeoutMs! - GRANT_COMPLETION_BUFFER_MS
+        : deps.timeoutMs!)
+      : undefined;
+    if (promptBudgetMs !== undefined && promptBudgetMs <= 0) {
+      return { ok: false, status: 'expired', scheme: parsed.scheme };
+    }
 
+    const controller = promptBudgetMs !== undefined ? new AbortController() : undefined;
+    const deadline = promptBudgetMs !== undefined ? Date.now() + promptBudgetMs : undefined;
+    const timer = controller
+      ? setTimeout(() => controller.abort(), promptBudgetMs)
+      : undefined;
+
+    let response: number;
+    try {
+      const dialogResult = await showMessageBox(deps.parentWindow ?? null, {
+        type: 'question',
+        title: translate('customUrlScheme.confirmTitle'),
+        message: translate('customUrlScheme.confirmMessage', { scheme: schemeDisplay }),
+        detail: translate('customUrlScheme.confirmDetail', { url: parsed.href }),
+        buttons: [
+          translate('customUrlScheme.cancel'),
+          translate('customUrlScheme.openOnce'),
+          translate('customUrlScheme.alwaysAllow', { scheme: schemeDisplay }),
+        ],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      response = dialogResult.response;
+    } catch {
+      if (controller?.signal.aborted) {
+        return { ok: false, status: 'expired', scheme: parsed.scheme };
+      }
+      return { ok: false, status: 'cancelled', scheme: parsed.scheme };
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+
+    if (controller?.signal.aborted || (deadline !== undefined && Date.now() >= deadline)) {
+      return { ok: false, status: 'expired', scheme: parsed.scheme };
+    }
     if (response !== 1 && response !== 2) {
       return { ok: false, status: 'cancelled', scheme: parsed.scheme };
     }
@@ -138,6 +177,7 @@ export async function openMcpAppExternalLink(
 
   const result = await openCustomExternalUrl(url, deps);
   if (result.ok) return;
+  if (result.status === 'expired') throw new Error('MCP_APP_LINK_NOT_AUTHORIZED');
   if (result.status === 'cancelled') throw new Error('MCP_APP_LINK_CANCELLED');
   if (result.status === 'blocked') throw new Error('MCP_APP_INVALID_LINK');
   throw new Error('MCP_APP_OPEN_LINK_FAILED');

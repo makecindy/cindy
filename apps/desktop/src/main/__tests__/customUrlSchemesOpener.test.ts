@@ -154,4 +154,56 @@ describe('custom-url-schemes-opener', () => {
     expect(showMessageBox).not.toHaveBeenCalled();
     expect(openExternal).toHaveBeenCalledWith('https://example.com/docs');
   });
+
+  // Basis: PR #14023 P1 review — confirmation dialog must coordinate with MCP App link grant deadline.
+  // Gap: Late confirmation after grant expiry could launch external app while host already failed the RPC.
+  // Minimal failing input: `openMcpAppExternalLink('eudic://dict/cut%20back', { timeoutMs: 25 })` with delayed confirm.
+  // Tier: unit.
+  it('aborts confirmation and refuses to open external app once grant timeoutMs expires', async () => {
+    const allowScheme = vi.fn();
+    const openExternal = vi.fn().mockResolvedValue(undefined);
+    let capturedSignal: AbortSignal | undefined;
+
+    const showMessageBox = vi.fn().mockImplementation(
+      (_parent, options: Electron.MessageBoxOptions) =>
+        new Promise((resolve) => {
+          capturedSignal = options.signal;
+          options.signal?.addEventListener('abort', () => {
+            // Even if a platform dialog resolves with "Always Allow" on abort,
+            // the opener must still reject as expired and never launch the app.
+            resolve({ response: 2, checkboxChecked: false });
+          });
+        }),
+    );
+
+    await expect(
+      openMcpAppExternalLink('eudic://dict/cut%20back', {
+        isAllowed: () => false,
+        allowScheme,
+        showMessageBox,
+        openExternal,
+        translate,
+        timeoutMs: 25,
+      }),
+    ).rejects.toThrow('MCP_APP_LINK_NOT_AUTHORIZED');
+
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(allowScheme).not.toHaveBeenCalled();
+    expect(openExternal).not.toHaveBeenCalled();
+  });
+
+  it('immediately expires without prompting when timeoutMs is already exhausted', async () => {
+    const showMessageBox = vi.fn();
+    const openExternal = vi.fn();
+    const res = await openCustomExternalUrl('eudic://dict/cut%20back', {
+      isAllowed: () => false,
+      showMessageBox,
+      openExternal,
+      translate,
+      timeoutMs: 0,
+    });
+    expect(res).toEqual({ ok: false, status: 'expired', scheme: 'eudic' });
+    expect(showMessageBox).not.toHaveBeenCalled();
+    expect(openExternal).not.toHaveBeenCalled();
+  });
 });

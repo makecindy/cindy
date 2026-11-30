@@ -33,6 +33,13 @@ describe('mobile custom URL scheme support', () => {
     expect(parseMobileMarkdownInlines('[Intranet](pab://internal.corp.example/app?q=1)')).toEqual([
       { type: 'link', text: 'Intranet', url: 'pab://internal.corp.example/app?q=1' },
     ]);
+    // Regression (PR #14023 P2): explicit Markdown links must preserve trailing punctuation.
+    expect(parseMobileMarkdownInlines('[查词](eudic://dict/hello!)')).toEqual([
+      { type: 'link', text: '查词', url: 'eudic://dict/hello!' },
+    ]);
+    expect(parseMobileMarkdownInlines('[笔记](obsidian://open?file=Daily.)')).toEqual([
+      { type: 'link', text: '笔记', url: 'obsidian://open?file=Daily.' },
+    ]);
 
     for (const blocked of [
       '[x](javascript:alert(1))',
@@ -113,6 +120,33 @@ describe('mobile custom URL scheme support', () => {
     });
     expect(res).toEqual({ ok: false, status: 'blocked' });
     expect(alert).not.toHaveBeenCalled();
+    expect(openURL).not.toHaveBeenCalled();
+  });
+
+  // Basis: PR #14023 P1 review — late tap after MCP App grant expiry must not launch the app.
+  // Gap: Mobile Alert.alert cannot be dismissed programmatically, so late taps must be ignored.
+  // Minimal failing input: `openCustomExternalUrlMobile('eudic://dict/cut%20back', { timeoutMs: 25 })` + late tap.
+  // Tier: unit.
+  it('returns expired on timeoutMs expiry and ignores late Alert taps', async () => {
+    const allowScheme = vi.fn().mockResolvedValue(undefined);
+    const openURL = vi.fn().mockResolvedValue(undefined);
+    let lateAlwaysAllow: (() => void) | undefined;
+
+    const res = await openCustomExternalUrlMobile('eudic://dict/cut%20back', {
+      isAllowed: async () => false,
+      allowScheme,
+      openURL,
+      timeoutMs: 25,
+      alert: (_title, _message, buttons) => {
+        lateAlwaysAllow = () => buttons?.[2]?.onPress?.();
+      },
+    });
+
+    expect(res).toEqual({ ok: false, status: 'expired', scheme: 'eudic' });
+    // Simulate user tapping "Always Allow" after the grant already timed out.
+    lateAlwaysAllow?.();
+    await Promise.resolve();
+    expect(allowScheme).not.toHaveBeenCalled();
     expect(openURL).not.toHaveBeenCalled();
   });
 });
