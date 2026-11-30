@@ -38,6 +38,7 @@ import type { ExecutorAction, ExecutorGate, ExecutorGateDecision, ExecutorGateMo
 import type { GitCredentialHistory } from './gitCredentials';
 import { piGrep, type PiGrepInput } from './search';
 import { resolveExecutorShell, runOnce, ShellSession } from './shell';
+import type { BackgroundJobExitEvent } from '../controller/backgroundJobWakeup';
 import { fetchWebPage, WEB_FETCH_PAGE_CHARS, type GuardedFetch } from './webFetch';
 import { ExecutorPathError, type ExecutorWorkspace } from './workspace';
 
@@ -82,6 +83,12 @@ export interface RemoteExecutorOptions {
    * 如延迟检出的托管 worktree 仍在后台 full checkout，在此等待其完成（失败时抛错，绝不在半检出树上执行）。
    */
   beforeWorktreeAccess?(signal?: AbortSignal): Promise<void>;
+  /** 后台命令启动时读取当前停止代次，用于隔离停止前启动的作业。 */
+  backgroundNotificationEpoch?: () => number;
+  /** 工作类后台命令自然退出时触发自动续跑唤醒。 */
+  onBackgroundJobExit?: (event: BackgroundJobExitEvent, startedEpoch: number) => void;
+  /** 模型通过 BashOutput 读到完成态或经 KillShell 结束后台命令时去重/撤回待发续跑。 */
+  onBackgroundJobObserved?: (id: string) => void;
 }
 
 export class ExecutorRequestError extends Error {
@@ -149,6 +156,9 @@ export class RemoteExecutor {
       workingDir: opts.workspace.workingDir,
       isAllowedCwd: (cwd) => opts.workspace.contains(cwd),
       tempDir: opts.tempDir,
+      ...(opts.backgroundNotificationEpoch ? { backgroundNotificationEpoch: opts.backgroundNotificationEpoch } : {}),
+      ...(opts.onBackgroundJobExit ? { onBackgroundJobExit: opts.onBackgroundJobExit } : {}),
+      ...(opts.onBackgroundJobObserved ? { onBackgroundJobObserved: opts.onBackgroundJobObserved } : {}),
     });
     this.writeHooks = {
       beforeWrite: async (absPath) => {
@@ -304,13 +314,19 @@ export class RemoteExecutor {
 
   /** 给 Claude Code 的工具定义(cindy_exec 的 tools/list)。 */
   toolDefinitions(): ReturnType<typeof executorCcToolDefinitions> {
-    const tools = executorCcToolDefinitions(process.platform, { webFetch: this.opts.webFetch !== undefined });
+    const tools = executorCcToolDefinitions(process.platform, {
+      webFetch: this.opts.webFetch !== undefined,
+      backgroundExitNotification: this.opts.onBackgroundJobExit !== undefined,
+    });
     if (!this.opts.compactToolCatalog) return tools;
     return tools.map(tool => {
       if (tool.name === 'WebFetch') return tool;
       const properties = Object.fromEntries(Object.entries(tool.inputSchema.properties)
         .map(([key, { description: _help, ...constraints }]) => [key, constraints]));
-      return { ...tool, description: ANTIGRAVITY_HELP[tool.name], inputSchema: { ...tool.inputSchema, properties } };
+      const description = tool.name === 'Bash' && this.opts.onBackgroundJobExit !== undefined
+        ? `${ANTIGRAVITY_HELP.Bash} Finite background commands auto-notify on exit.`
+        : ANTIGRAVITY_HELP[tool.name];
+      return { ...tool, description, inputSchema: { ...tool.inputSchema, properties } };
     });
   }
 
@@ -590,7 +606,7 @@ const ANTIGRAVITY_HELP = {
 /** 给 Claude Code 的工具定义(参数名与自带工具一致；说明是 Cindy 自己写的)。 */
 export function executorCcToolDefinitions(
   platform: NodeJS.Platform = process.platform,
-  options: { webFetch?: boolean } = {},
+  options: { webFetch?: boolean; backgroundExitNotification?: boolean } = {},
 ): Array<{
   name: ExecutorCcToolName;
   description: string;
@@ -627,7 +643,9 @@ export function executorCcToolDefinitions(
         `Run a shell command ${where}. ${shellNote}`,
         'The working directory persists between calls; environment variables do not. Prefer absolute paths.',
         'Default timeout is 120000 ms (max 600000). Output longer than 30000 characters is shortened in the middle.',
-        'Set run_in_background to true for long-running processes such as dev servers, then read their output with BashOutput and stop them with KillShell.',
+        options.backgroundExitNotification
+          ? 'Set run_in_background to true for long-running commands (such as builds, tests, or dev servers), then read their output with BashOutput and stop them with KillShell. Finite background commands notify you automatically when they finish, so you do not need to poll or set timers.'
+          : 'Set run_in_background to true for long-running processes such as dev servers, then read their output with BashOutput and stop them with KillShell.',
         'Use the dedicated Read, Edit and Write tools for file contents instead of cat, sed or echo redirection.',
       ].join(' '),
       inputSchema: {
