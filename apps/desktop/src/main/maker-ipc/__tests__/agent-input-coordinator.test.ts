@@ -3673,6 +3673,25 @@ describe('AgentInputCoordinator send transaction', () => {
       expect(h.coordinator.getAcceptedInputProvenance(sid)?.authoredText).toBe(ownerWords);
     });
 
+  // 2026-11-30 / unit: interactive plugin turns (or owner-verified plugin relays) with non-empty
+  // autoReviewUserText speak for the owner in isActiveInputOwnerContinuation, while non-owner
+  // relays and empty-intent plugin inputs stay unverified; none ever qualifies as owner-authored.
+  it.each([
+    ['interactive plugin without relay', { sourcePlugin: { pluginId: 'shrine', name: '佛堂' }, autoReviewUserText: '在群里介绍一下' }, true],
+    ['plugin relay from owner', { sourcePlugin: { pluginId: 'im-bridge', name: 'IM', relay: { channel: 'feishu', sender: { name: 'Owner', isOwner: true } } }, autoReviewUserText: '帮我发消息' }, true],
+    ['plugin relay from non-owner', { sourcePlugin: { pluginId: 'im-bridge', name: 'IM', relay: { channel: 'feishu', sender: { name: 'Guest', isOwner: false } } }, autoReviewUserText: '帮我发消息' }, false],
+    ['plugin without autoReviewUserText', { sourcePlugin: { pluginId: 'shrine', name: '佛堂' }, autoReviewUserText: '' }, false],
+    ['plugin with whitespace autoReviewUserText', { sourcePlugin: { pluginId: 'shrine', name: '佛堂' }, autoReviewUserText: '   ' }, false],
+  ] as const)('classifies %s for isActiveInputOwnerContinuation without granting owner-authored', async (_label, patch, expected) => {
+    const h = createHarness(), sid = `plugin-owner-continuation-${expected}-${_label.replace(/\s+/g, '-')}`;
+    h.sendToAgent.mockImplementationOnce(async () => { h.setRunning(true); return sendSuccess(); });
+    h.coordinator.enqueue(sid, { ...makeItem('plugin-turn', 'Plugin task'), ...patch } as AgentInputQueuedMessage);
+    await flush();
+    expect(h.coordinator.isActiveInputOwnerContinuation(sid)).toBe(expected);
+    expect(h.coordinator.isActiveInputOwnerAuthored(sid)).toBe(false);
+    h.setRunning(false); h.coordinator.onTurnEvent(sid, 'done');
+  });
+
   it('keeps a Worker Lead directive distinct from accepted human input', async () => {
     const h = createHarness(), sid = 'worker-input-origin';
     h.sendToAgent.mockImplementationOnce(async () => { h.setRunning(true); return sendSuccess(); });
