@@ -222,7 +222,7 @@ export interface DesktopMcpProvidersDeps {
     deviceId: string,
     channel: string,
     args: unknown[],
-    options?: { preSend?: () => void },
+    options?: { preSend?: () => void; beforeDispatch?: () => void },
   ) => ReturnType<ChatHistoryReaderDeps['invokeRemote']>;
   historyRemote?: import('@cindy/mcps').HistoryRemoteDeps;
   captureRemoteControlTargetAccess?: (deviceId: string) => () => void;

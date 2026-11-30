@@ -2248,7 +2248,8 @@ it('routes plugin management with an exact device and namespace through the MCP 
   const updateMarket = vi.fn(async () => ({ ok: true }));
   const pluginSettings = vi.fn(async () => ({ ok: true }));
   const pluginAutomationHost = vi.fn(async () => ({ ok: true }));
-  const server = createCindyGhostsMcpServer(fakeDeps({ updateMarket, pluginSettings, pluginAutomationHost }));
+  const pluginOperationReceipt = vi.fn(async () => ({ ok: true }));
+  const server = createCindyGhostsMcpServer(fakeDeps({ updateMarket, pluginSettings, pluginAutomationHost, pluginOperationReceipt }));
   const client = new Client({ name: 'device-plugin-management', version: '1' });
   const [ct, st] = InMemoryTransport.createLinkedPair();
   await server.connect(st);
@@ -2261,7 +2262,7 @@ it('routes plugin management with an exact device and namespace through the MCP 
     expect(updateMarket).toHaveBeenCalledExactlyOnceWith({
       ghostId: 'weather', namespace: null, device: 'test-device-b', pluginId: 'market-weather', releaseId: 'r2',
     }, expect.any(AbortSignal));
-    const settings = { action: 'update', key: 'digest', value: false };
+    const settings = { action: 'update', key: 'digest', value: false, revision: 'r1' };
     await client.callTool({ name: 'ghost_plugin_settings', arguments: { ...target, operation: settings } });
     expect(pluginSettings).toHaveBeenCalledExactlyOnceWith({
       ghostId: 'weather', namespace: null, device: 'test-device-b',
@@ -2271,6 +2272,8 @@ it('routes plugin management with an exact device and namespace through the MCP 
     expect(pluginAutomationHost).toHaveBeenCalledExactlyOnceWith({
       ghostId: 'weather', namespace: null, device: 'test-device-b',
     }, choice, expect.any(AbortSignal));
+    await client.callTool({ name: 'ghost_plugin_operation', arguments: { device: target.device, operation_id: 'operation-a' } });
+    expect(pluginOperationReceipt).toHaveBeenCalledExactlyOnceWith(target.device, 'operation-a', expect.any(AbortSignal));
   } finally { await client.close(); await server.close(); }
 });
 

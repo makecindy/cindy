@@ -2076,13 +2076,18 @@ function getCindyGhostsMcpDeps(
       const callerCurrent = pluginDevices.captureCaller(context);
       const targetCurrent = targetId !== from ? pluginDevices.captureTarget(targetId) : undefined;
       const authority = write ? hostDeps.getLiveSessionGrantState?.(context.sessionId, context.sessionInstanceId) : null;
-      const assertAuthority = () => {
-        callerCurrent();
+      const assertAccountCurrent = () => {
         const now = getActiveAppSession();
         if (isAppSessionBoundaryPending() || owner.generation !== now.generation ||
-            owner.mode !== now.mode || owner.dataOwnerId !== now.dataOwnerId ||
-            (write && (!authority?.permissionMode || authority.isCurrent?.() !== true ||
-              workdirWriteVerdict(authority.permissionMode, false) === 'deny'))) {
+            owner.mode !== now.mode || owner.dataOwnerId !== now.dataOwnerId) {
+          throwIpcError('PERMISSION_DENIED', 'The task or account is no longer authorized');
+        }
+      };
+      const assertAuthority = () => {
+        callerCurrent();
+        assertAccountCurrent();
+        if (write && (!authority?.permissionMode || authority.isCurrent?.() !== true ||
+            workdirWriteVerdict(authority.permissionMode, false) === 'deny')) {
           throwIpcError('PERMISSION_DENIED', 'The task or account is no longer authorized');
         }
         targetCurrent?.();
@@ -2091,7 +2096,11 @@ function getCindyGhostsMcpDeps(
       return await pluginDevices.withAccountAccess(context.sessionId, async () => {
         assertCurrent();
         const remote = targetCurrent
-          ? ports.createRemotePluginAgent?.({ device: targetId, assertCurrent: assertAuthority, signal, invoke: pluginDevices.invoke })
+          ? ports.createRemotePluginAgent?.({
+              device: targetId, assertCurrent: assertAuthority, signal, invoke: pluginDevices.invoke,
+              // Abandoning our own pending confirmation still requires the original account and target.
+              assertCleanupCurrent: () => { assertAccountCurrent(); targetCurrent(); },
+            })
           : null;
         if (targetCurrent && !remote) return { ok: false, errorCode: 'REMOTE_UNSUPPORTED' };
         const result = await work(remote ?? null, assertCurrent, label, targetId);
@@ -2109,10 +2118,10 @@ function getCindyGhostsMcpDeps(
     const write = select !== null || (request.kind === 'settings' && request.operation.action === 'update');
     return runDeviceOperation(target.device, write, signal, async (remote, assertCurrent, label, targetId) => {
       const { ghostId, namespace } = target;
-      if (select) {
+      const confirmSelection = select ? async (confirmationSignal = signal) => {
         const context = resolveSessionContext();
         if (!context?.sessionId || !context.sessionInstanceId || !hostDeps.requestHostPermission) {
-          return { ok: false, errorCode: 'CONFIRMATION_UNAVAILABLE' };
+          return false;
         }
         const decision = await hostDeps.requestHostPermission(context.sessionId, context.sessionInstanceId, {
           kind: 'permission', requestId: randomUUID(), toolName: 'ghost_automation_host',
@@ -2120,12 +2129,13 @@ function getCindyGhostsMcpDeps(
           title: t('settings.ghosts.detail.automationHostSelect').replace('{{name}}', ghostId),
           description: `${label} · ${targetId}`,
           metadata: { hostOwnedConfirmation: 'ghost-automation-host' },
-        }, signal ?? new AbortController().signal);
-        if (!decision || decision.kind !== 'permission') return { ok: false, errorCode: 'CONFIRMATION_UNAVAILABLE' };
-        if (decision.behavior !== 'allow') return { ok: false, errorCode: 'MUTATION_CANCELLED' };
+        }, confirmationSignal ?? new AbortController().signal);
+        if (!decision || decision.kind !== 'permission' || decision.behavior !== 'allow') return false;
         assertCurrent();
-      }
-      if (remote) return remote.plugin({ ghostId, namespace }, request);
+        return true;
+      } : undefined;
+      if (remote) return remote.plugin({ ghostId, namespace }, request, confirmSelection);
+      if (confirmSelection && !await confirmSelection()) return { ok: false, errorCode: 'MUTATION_CANCELLED' };
       const resolved = resolveInstalledGhost(getGhostManager().list(), ghostId, namespace);
       if (resolved.status !== 'unique' || resolved.ghost.namespaceState !== 'confirmed' || resolved.ghost.namespace !== namespace) {
         return { ok: false, errorCode: resolved.status === 'ambiguous' ? 'GHOST_AMBIGUOUS' : 'GHOST_NOT_FOUND' };
@@ -2206,9 +2216,13 @@ function getCindyGhostsMcpDeps(
         }),
     } : {}),
     ...(pluginDevices && ports.executeAgentPluginOperation ? {
+      pluginOperationReceipt: (device: string, operationId: string, signal?: AbortSignal) =>
+        runDeviceOperation(device, false, signal, async remote => remote
+          ? remote.inspectOperation(operationId)
+          : { ok: false, errorCode: 'REMOTE_DEVICE_REQUIRED' }),
       pluginSettings: (target, operation, signal) => pluginOperation(target, { kind: 'settings', operation } as AgentPluginOperation, signal),
       pluginAutomationHost: (target, operation, signal) => pluginOperation(target, { kind: 'automation-host', operation }, signal),
-    } as Pick<CindyGhostsMcpDeps, 'pluginSettings' | 'pluginAutomationHost'> : {}),
+    } as Pick<CindyGhostsMcpDeps, 'pluginSettings' | 'pluginAutomationHost' | 'pluginOperationReceipt'> : {}),
     async communityContribution(input) {
       try {
         const authority = await contributionAuthority(['prepare', 'submit', 'cancel', 'cancel-review'].includes(input.action));

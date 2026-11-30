@@ -18,12 +18,17 @@ export const agentPluginOperationSchema = z.discriminatedUnion('kind', [
     operation: z.discriminatedUnion('action', [
       z.object({ action: z.literal('list') }).strict(),
       z.object({ action: z.literal('get'), key: z.string().min(1).max(64) }).strict(),
-      z.object({ action: z.literal('update'), key: z.string().min(1).max(64), value: z.json() }).strict(),
+      z.object({ action: z.literal('update'), key: z.string().min(1).max(64), value: z.json(), revision: z.string().min(1).max(128) }).strict(),
     ]),
   }).strict(),
 ]);
 
 export type AgentPluginOperation = z.infer<typeof agentPluginOperationSchema>;
+
+export function isAgentWrite(request: AgentPluginOperation): boolean {
+  return (request.kind === 'automation-host' && request.operation.action === 'select') ||
+    (request.kind === 'settings' && request.operation.action === 'update');
+}
 
 export async function executePluginSettings(
   ghost: InstalledGhost,
@@ -49,28 +54,51 @@ export async function executePluginSettings(
   const invoke = (tool: string, args: Record<string, unknown>) => call({
     ghostId: installedGhostStoragePart(ghost), tool, args, isCurrent: current, timeoutMs: 10_000,
   });
+  const decode = (result: unknown) => {
+    if (typeof result !== 'object' || result === null ||
+        ('ok' in result && result.ok === false) || !Object.hasOwn(result, 'value')) return null;
+    const { value, revision } = result as { value: unknown; revision?: unknown };
+    const parsed = z.json().safeParse(value);
+    if (!parsed.success || Buffer.byteLength(JSON.stringify(parsed.data)) > 16_384) return null;
+    return { value: parsed.data, ...(typeof revision === 'string' && revision.length > 0 && revision.length <= 128 ? { revision } : {}) };
+  };
   if (operation.action === 'update') {
     if (!canWrite(setting.updateTool)) return { ok: false, errorCode: 'SETTING_READ_ONLY' };
     if (Buffer.byteLength(JSON.stringify(operation.value)) > 16_384) {
       return { ok: false, errorCode: 'SETTING_VALUE_TOO_LARGE' };
     }
-    const updated = await invoke(setting.updateTool, { key: setting.key, value: operation.value });
-    if (!updated.ok) return { ok: false, errorCode: updated.errorCode };
-    if (!current()) return { ok: false, errorCode: 'REMOTE_RESULT_UNKNOWN' };
+    const before = await invoke(setting.readTool, { key: setting.key });
+    if (!before.ok || !current()) return { ok: false, errorCode: 'SETTING_READ_UNAVAILABLE' };
+    const snapshot = decode(before.result);
+    if (!snapshot?.revision) return { ok: false, errorCode: 'SETTING_REVISION_UNSUPPORTED' };
+    if (snapshot.revision !== operation.revision) return { ok: false, errorCode: 'SETTING_REVISION_CHANGED' };
+    const updated = await invoke(setting.updateTool, { key: setting.key, value: operation.value, revision: operation.revision });
+    if (!updated.ok) return {
+      ok: false,
+      errorCode: updated.errorCode === 'TIMEOUT' ? 'REMOTE_RESULT_UNKNOWN' : updated.errorCode,
+    };
+    if (typeof updated.result === 'object' && updated.result !== null &&
+        'errorCode' in updated.result && updated.result.errorCode === 'SETTING_REVISION_CHANGED') {
+      return { ok: false, errorCode: 'SETTING_REVISION_CHANGED' };
+    }
     if (typeof updated.result !== 'object' || updated.result === null ||
         !('ok' in updated.result) || updated.result.ok !== true) {
       return { ok: false, errorCode: 'SETTING_UPDATE_UNCONFIRMED' };
     }
+    const committed = decode(updated.result);
+    return committed?.revision && committed.revision !== operation.revision
+      ? { ok: true, key: setting.key, scope: setting.scope, ...committed }
+      : { ok: false, errorCode: 'SETTING_UPDATE_UNCONFIRMED' };
   }
   const read = await invoke(setting.readTool, { key: setting.key });
   if (!current() || !read.ok || typeof read.result !== 'object' || read.result === null ||
       ('ok' in read.result && read.result.ok === false) ||
       !Object.hasOwn(read.result, 'value')) {
-    return { ok: false, errorCode: operation.action === 'update' ? 'SETTING_READBACK_UNAVAILABLE' : 'SETTING_READ_UNAVAILABLE' };
+    return { ok: false, errorCode: 'SETTING_READ_UNAVAILABLE' };
   }
-  const value = z.json().safeParse((read.result as { value: unknown }).value);
-  if (!value.success || Buffer.byteLength(JSON.stringify(value.data)) > 16_384) {
+  const value = decode(read.result);
+  if (!value) {
     return { ok: false, errorCode: 'SETTING_READBACK_UNAVAILABLE' };
   }
-  return { ok: true, key: setting.key, scope: setting.scope, value: value.data };
+  return { ok: true, key: setting.key, scope: setting.scope, ...value };
 }

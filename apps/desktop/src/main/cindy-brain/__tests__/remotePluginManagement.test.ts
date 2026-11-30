@@ -1,11 +1,11 @@
-import { parseRemoteActionInvokeRequest, sharedTaskGuestPeer, providerShareGuestPeer } from '@cindy/device-link';
+import { DeviceLinkError, parseRemoteActionInvokeRequest, sharedTaskGuestPeer, providerShareGuestPeer } from '@cindy/device-link';
 import type { PluginRecommendationPublishers } from '@cindy/plugin-protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RemotePluginManagement, type RemotePluginManagementDeps } from '../remotePluginManagement';
 import { ghostInstallApprovalToken, type InstalledGhost } from '../../../shared/ghost';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import type { PluginManagementReceipt } from '../../../shared/pluginManagement';
-import type { PluginMarketItem } from '../../../shared/pluginMarket';
+import type { PluginMarketInstallResult, PluginMarketItem } from '../../../shared/pluginMarket';
 import { createRemotePluginAgent } from '../../mcp-integrations/remotePluginAgent';
 import { executePluginSettings } from '../agentPluginManagement';
 
@@ -13,6 +13,11 @@ vi.mock('node:timers/promises', async (load) => ({
   ...await load<typeof import('node:timers/promises')>(),
   setTimeout: async () => undefined,
 }));
+
+function operationIdFrom(result: Record<string, unknown>): string {
+  if (typeof result.operation_id !== 'string') throw new Error('Expected a remote operation ID');
+  return result.operation_id;
+}
 
 function fixture() {
   let owner = 'owner-a',
@@ -55,7 +60,7 @@ function fixture() {
         unavailableCustomSourceNames: [],
       })),
       detail: vi.fn(async () => ({}) as never),
-      install: vi.fn(async () => {}),
+      install: vi.fn(async () => ({ ghost: ghosts[0] })),
     },
     setEnabled: vi.fn(async (id, enabled, _approval, current) => {
       current();
@@ -124,45 +129,76 @@ it('routes a declared setting to the exact remote instance and reads back the ap
     { name: 'update_digest', description: 'Update digest' },
   ];
   let value = 'initial';
+  let revision = 'r1';
+  let competingWrite = false;
   const call = vi.fn(async (request: { tool: string; args: Record<string, unknown> }) => {
     if (request.tool === 'update_digest') {
+      if (competingWrite) { revision = 'r3'; value = 'CHANGED_IN_SETTINGS'; }
+      if (request.args.revision !== revision) return { ok: true as const, result: { ok: false, errorCode: 'SETTING_REVISION_CHANGED' } };
       value = String(request.args.value).toUpperCase();
-      return { ok: true as const, result: { ok: true } };
+      revision = 'r2';
+      return { ok: true as const, result: { ok: true, value, revision } };
     }
-    return { ok: true as const, result: { value } };
+    return { ok: true as const, result: { value, revision } };
   });
   const execute = vi.fn<NonNullable<RemotePluginManagementDeps['agentOperation']>>(async (ghost, request, current) => {
     expect(ghost).toBe(orgCopy);
+    if (request.kind === 'inspect') return { ok: true };
     if (request.kind !== 'settings') throw new Error('Expected a settings operation');
     return executePluginSettings(ghost, request.operation, current, call);
   });
   f.deps.agentOperation = execute;
+  let loseNextWriteReply = false;
   const transport = vi.fn<Parameters<typeof createRemotePluginAgent>[0]['invoke']>(async (device, _channel, args, options) => {
     expect(device).toBe('desktop-b');
     options.preSend();
-    return { ok: true, result: await f.service.invoke('desktop-a', args[0] as Parameters<typeof f.service.invoke>[1]) };
+    const request = args[0] as Parameters<typeof f.service.invoke>[1];
+    const result = await f.service.invoke('desktop-a', request);
+    if (loseNextWriteReply && request.actionId === 'management:begin') {
+      loseNextWriteReply = false;
+      const error = new DeviceLinkError('INVOKE_TIMEOUT', 'response lost');
+      error.inFlight = true;
+      throw error;
+    }
+    return { ok: true, result };
   });
   const device = createRemotePluginAgent({ device: 'desktop-b', assertCurrent: () => {}, invoke: transport });
   const target = { ghostId: 'weather', namespace: 'org-acme' };
   expect(await device.plugin(target, { kind: 'settings', operation: { action: 'list' } }))
     .toMatchObject({ ok: true, settings: [{ key: 'digest', writable: true }] });
   expect(call).not.toHaveBeenCalled();
-  expect(await device.plugin(target, { kind: 'settings', operation: { action: 'update', key: 'undeclared', value: 'new' } }))
+  expect(await device.plugin(target, { kind: 'settings', operation: { action: 'update', key: 'undeclared', value: 'new', revision: 'r1' } }))
     .toMatchObject({ ok: false, errorCode: 'SETTING_NOT_DECLARED' });
   expect(call).not.toHaveBeenCalled();
-  expect(await device.plugin(target, { kind: 'settings', operation: { action: 'update', key: 'digest', value: 'new' } }))
-    .toEqual({ ok: true, key: 'digest', scope: 'device', value: 'NEW' });
-  expect(call.mock.calls.map(([request]) => request.args)).toEqual([{ key: 'digest', value: 'new' }, { key: 'digest' }]);
+  loseNextWriteReply = true;
+  const unknown = await device.plugin(target, { kind: 'settings', operation: { action: 'update', key: 'digest', value: 'new', revision: 'r1' } });
+  expect(unknown).toMatchObject({ ok: false, errorCode: 'REMOTE_RESULT_UNKNOWN', reason: 'INVOKE_TIMEOUT' });
+  await f.service.drain();
+  const committed = await device.inspectOperation(operationIdFrom(unknown));
+  expect(committed).toMatchObject({ ok: true, key: 'digest', scope: 'device', value: 'NEW', revision: 'r2' });
+  expect(call.mock.calls.map(([request]) => request.args)).toEqual([{ key: 'digest' }, { key: 'digest', value: 'new', revision: 'r1' }]);
+  expect(await device.plugin(target, { kind: 'settings', operation: { action: 'update', key: 'digest', value: 'stale', revision: 'r1' } }))
+    .toMatchObject({ ok: false, errorCode: 'SETTING_REVISION_CHANGED' });
+  competingWrite = true;
+  expect(await device.plugin(target, { kind: 'settings', operation: { action: 'update', key: 'digest', value: 'would overwrite', revision: 'r2' } }))
+    .toMatchObject({ ok: false, errorCode: 'SETTING_REVISION_CHANGED' });
+  expect(value).toBe('CHANGED_IN_SETTINGS');
   expect(localCopy.manifest.agentSettings).toBeUndefined();
 });
 
-it('updates the named remote copy through the existing consent and install transaction', async () => {
+// Unit: older coverage saw only the direct upgrade response. Drop the terminal response to exercise receipt recovery.
+it.each([
+  { loseReply: false, loaded: true },
+  { loseReply: true, loaded: true },
+  { loseReply: true, loaded: false },
+])('keeps versions for the exact remote update with loseReply=$loseReply and loaded=$loaded', async ({ loseReply, loaded }) => {
   const f = fixture();
   const [publicCopy, orgCopy] = f.ghosts;
-  f.deps.agentOperation = async ghost => ({
-    ok: true, installed_version: ghost.manifest.version,
-    loaded_version: ghost.manifest.version === '2.0.0' ? '2.0.0' : null,
-  });
+  f.deps.agentOperation = async (ghost, request) => {
+    if (!loaded && request.kind === 'inspect' && request.observeRuntime) throw new Error('Runtime unavailable');
+    return { ok: true, installed_version: ghost.manifest.version,
+      loaded_version: ghost.manifest.version === '2.0.0' ? '2.0.0' : null };
+  };
   f.deps.market.detail = async () => ({
     pluginId: 'market-org-weather', ghostId: 'weather', namespace: 'org-acme', releaseId: 'release-2',
     version: '2.0.0', installState: 'update-available', manifest: { ...orgCopy.manifest, version: '2.0.0' },
@@ -177,21 +213,41 @@ it('updates the named remote copy through the existing consent and install trans
     expect(accepted).toBe(true);
     expect(options.expectedInstalledApproval).toBe(ghostInstallApprovalToken(orgCopy.approval));
     orgCopy.manifest = { ...orgCopy.manifest, version: '2.0.0' };
+    return { ghost: orgCopy };
   });
-  const remote = createRemotePluginAgent({
+  let dropCompletion = loseReply;
+  const options: Parameters<typeof createRemotePluginAgent>[0] = {
     device: 'desktop-b', assertCurrent: () => {},
     invoke: async (device, _channel, args, options) => {
       expect(device).toBe('desktop-b');
       options.preSend();
-      return { ok: true, result: await f.service.invoke('desktop-a', args[0] as Parameters<typeof f.service.invoke>[1]) };
+      const result = await f.service.invoke('desktop-a', args[0] as Parameters<typeof f.service.invoke>[1]);
+      if (dropCompletion && (result.result as PluginManagementReceipt)?.phase === 'succeeded') {
+        dropCompletion = false;
+        const error = new DeviceLinkError('INVOKE_TIMEOUT', 'receipt response lost');
+        error.inFlight = true;
+        throw error;
+      }
+      return { ok: true, result };
     },
-  });
+  };
+  const remote = createRemotePluginAgent(options);
   const consent = vi.fn(async () => true);
   const bound = { ghostId: 'weather', namespace: 'org-acme', pluginId: 'market-org-weather', releaseId: 'release-2' };
   expect(await remote.update({ ...bound, namespace: null }, consent)).toMatchObject({ ok: false, errorCode: 'PRECONDITION_FAILED' });
   expect(f.deps.market.install).not.toHaveBeenCalled();
-  expect(await remote.update(bound, consent)).toMatchObject({
-    ok: true, previous_version: '1.0.0', installed_version: '2.0.0', loaded_version: '2.0.0',
+  const result = await remote.update(bound, consent);
+  if (loseReply) {
+    expect(result).toMatchObject({ ok: false, errorCode: 'REMOTE_RESULT_UNKNOWN', reason: 'INVOKE_TIMEOUT' });
+    // A later deployment must not redefine the completed operation's result.
+    orgCopy.manifest = { ...orgCopy.manifest, version: '3.0.0' };
+    f.disconnect();
+  }
+  const receipt = loseReply ? await createRemotePluginAgent(options).inspectOperation(operationIdFrom(result)) : result;
+  expect(receipt).toMatchObject({
+    ok: true, status: 'update-committed', ghost_id: 'weather', namespace: 'org-acme',
+    plugin_id: 'market-org-weather', release_id: 'release-2',
+    previous_version: '1.0.0', installed_version: '2.0.0', loaded_version: loaded ? '2.0.0' : null,
   });
   expect(consent).toHaveBeenCalledOnce();
   expect(f.deps.market.install).toHaveBeenCalledOnce();
@@ -206,6 +262,7 @@ it('reads back the chosen host and its existing schedule through the device reso
   const operation = vi.fn<NonNullable<RemotePluginManagementDeps['agentOperation']>>(async (ghost, request, current) => {
     expect(ghost).toBe(orgCopy);
     expect(current()).toBe(true);
+    if (request.kind === 'inspect') return { ok: true };
     if (request.kind !== 'automation-host') throw new Error('Expected an automation host operation');
     if (request.operation.action === 'select') {
       if (request.operation.revision !== revision) return { ok: false, errorCode: 'HOST_CHOICE_CHANGED' };
@@ -229,15 +286,109 @@ it('reads back the chosen host and its existing schedule through the device reso
   const target = { ghostId: 'weather', namespace: 'org-acme' };
   const before = await remote.plugin(target, { kind: 'automation-host', operation: { action: 'read' } });
   expect(before).toMatchObject({ ok: true, deviceId: 'desktop-a', revision: 5 });
-  expect(await remote.plugin(target, { kind: 'automation-host', operation: { action: 'select', revision: 4 } }))
+  expect(await remote.plugin(target, { kind: 'automation-host', operation: { action: 'select', revision: 4 } }, async () => true))
     .toMatchObject({ ok: false, errorCode: 'HOST_CHOICE_CHANGED' });
-  expect(await remote.plugin(target, { kind: 'automation-host', operation: { action: 'select', revision: 5 } }))
+  expect(await remote.plugin(target, { kind: 'automation-host', operation: { action: 'select', revision: 5 } }, async () => true))
     .toMatchObject({ ok: true, deviceId: 'desktop-b', revision: 6, schedules: [{ id: 'morning', status: 'active' }] });
-  f.revoke('desktop-a');
-  expect(await remote.plugin(target, { kind: 'automation-host', operation: { action: 'select', revision: 6 } }))
+  expect(await remote.plugin(target, { kind: 'automation-host', operation: { action: 'select', revision: 6 } }, async () => {
+    f.revoke('desktop-a');
+    return true;
+  }))
     .toMatchObject({ ok: false });
-  expect(operation).toHaveBeenCalledTimes(3);
+  expect(operation).toHaveBeenCalledTimes(6);
 });
+
+// Remote management unit regression: stopping the task while its confirmation is open must free its target slot.
+it.each(['confirmation', 'queued answer'])('releases abandoned automation host confirmation after stopping during %s', async stoppedDuring => {
+  const f = fixture();
+  f.deps.agentOperation = vi.fn(async (_ghost, request) => ({ ok: true, selected: request.kind === 'automation-host' }));
+  const target = { ghostId: 'weather', namespace: 'org-acme' };
+  const request = { kind: 'automation-host', operation: { action: 'select', revision: 5 } } as const;
+  let stopOnDispatch: AbortController | undefined;
+  const invoke: Parameters<typeof createRemotePluginAgent>[0]['invoke'] = async (_device, _channel, args, options) => {
+    const request = args[0] as Parameters<typeof f.service.invoke>[1];
+    if (request.actionId === 'management:answer') stopOnDispatch?.abort();
+    options.preSend();
+    options.beforeDispatch?.();
+    return { ok: true, result: await f.service.invoke('desktop-a', request) };
+  };
+  const abandoned: string[] = [];
+  for (let i = 0; i < 8; i++) {
+    const stop = new AbortController();
+    stopOnDispatch = stoppedDuring === 'queued answer' ? stop : undefined;
+    const remoteOptions = {
+      device: 'desktop-b', invoke, signal: stop.signal,
+      assertCurrent: () => stop.signal.throwIfAborted(),
+      assertCleanupCurrent: () => {},
+    };
+    const remote = createRemotePluginAgent(remoteOptions);
+    const result = await remote.plugin(target, request, async () => {
+      if (stoppedDuring === 'queued answer') return true;
+      stop.abort();
+      return false;
+    });
+    expect(result).toMatchObject({ ok: false, errorCode: 'REMOTE_RESULT_UNKNOWN' });
+    abandoned.push(operationIdFrom(result));
+  }
+  stopOnDispatch = undefined;
+  const remote = createRemotePluginAgent({ device: 'desktop-b', invoke, assertCurrent: () => {} });
+  expect(await remote.plugin(target, request, async () => true)).toMatchObject({ ok: true, selected: true });
+  for (const operationId of abandoned) {
+    expect(await f.invoke('operation', { operationId })).toMatchObject({ phase: 'cancelled' });
+  }
+});
+
+// The target must also reclaim an unanswered confirmation if the controller cannot deliver cancellation.
+it('expires an abandoned automation host confirmation on the execution device', async () => {
+  const f = fixture();
+  f.deps.agentOperation = vi.fn(async () => ({ ok: true }));
+  const ghost = f.ghosts[1];
+  const operationId = 'abandoned-automation-host';
+  const receipt = await f.invoke('begin', {
+    kind: 'agent-write', operationId, expectedInstalledApproval: ghostInstallApprovalToken(ghost.approval),
+    agentRequest: { kind: 'automation-host', operation: { action: 'select', revision: 5 } },
+  }, undefined, installedGhostStoragePart(ghost));
+  expect(receipt.phase).toBe('confirmation');
+
+  await vi.advanceTimersByTimeAsync(5 * 60_000);
+  expect(await f.invoke('operation', { operationId })).toMatchObject({ phase: 'cancelled' });
+  await expect(f.invoke('answer', { operationId, requestId: receipt.writeConfirmationId, confirmed: true }))
+    .rejects.toMatchObject({ code: 'NOT_FOUND' });
+  expect(f.deps.agentOperation).not.toHaveBeenCalled();
+});
+
+it('preserves an in-flight host selection when the positive answer response is lost', async () => {
+  const f = fixture();
+  let complete!: () => void;
+  const selecting = new Promise<void>(resolve => { complete = resolve; });
+  f.deps.agentOperation = async (_ghost, request, current) => {
+    if (request.kind === 'inspect') return { ok: true };
+    await selecting;
+    return current() ? { ok: true, deviceId: 'desktop-b' } : { ok: false, errorCode: 'MUTATION_CANCELLED' };
+  };
+  const remote = createRemotePluginAgent({
+    device: 'desktop-b', assertCurrent: () => {},
+    invoke: async (_device, _channel, args, options) => {
+      options.preSend();
+      options.beforeDispatch?.();
+      const request = args[0] as Parameters<typeof f.service.invoke>[1];
+      const result = await f.service.invoke('desktop-a', request);
+      if (request.actionId === 'management:answer') {
+        const error = new DeviceLinkError('INVOKE_TIMEOUT', 'answer response lost');
+        error.inFlight = true;
+        throw error;
+      }
+      return { ok: true, result };
+    },
+  });
+  const result = await remote.plugin({ ghostId: 'weather', namespace: 'org-acme' },
+    { kind: 'automation-host', operation: { action: 'select', revision: 5 } }, async () => true);
+  complete();
+  await f.service.drain();
+  expect(result).toMatchObject({ ok: false, errorCode: 'REMOTE_RESULT_UNKNOWN' });
+  expect(await remote.inspectOperation(operationIdFrom(result))).toMatchObject({ ok: true, deviceId: 'desktop-b' });
+});
+
 // Unit: an older peer can omit the size; a newer Host delivers it through every market read.
 it('keeps the published package size in peer snapshots, pages, recommendations, and details', async () => {
   const f = fixture();
@@ -296,6 +447,7 @@ describe('remote plugin management receipt lifetime', () => {
       if (!accepted) throw { code: 'MUTATION_CANCELLED' };
       current();
       committed.push(id);
+      return { ghost: f.ghosts[0] };
     });
     await f.invoke('begin', {
       operationId: 'expires-pending',
@@ -681,8 +833,8 @@ describe('remote plugin management receipt boundaries', () => {
     let finish!: () => void;
     f.deps.market.install = vi.fn(
       () =>
-        new Promise<void>((resolve) => {
-          finish = resolve;
+        new Promise<PluginMarketInstallResult>((resolve) => {
+          finish = () => resolve({ ghost: f.ghosts[0] });
         }),
     );
     await f.invoke('begin', {
@@ -710,6 +862,7 @@ describe('remote plugin management receipt boundaries', () => {
       if (!accepted) throw { code: 'MUTATION_CANCELLED' };
       current();
       committed = true;
+      return { ghost: f.ghosts[0] };
     });
     const input = {
       operationId: 'update',
@@ -853,6 +1006,7 @@ describe('remote plugin management receipt boundaries', () => {
         await gate;
         scope();
         committed = true;
+        return { ghost: f.ghosts[0] };
       });
       await f.invoke(
         'begin',
@@ -893,6 +1047,7 @@ describe('remote plugin management receipt boundaries', () => {
         }))
       )
         throw { code: 'MUTATION_CANCELLED' };
+      return { ghost: f.ghosts[0] };
     });
     await f.invoke('begin', {
       operationId: 'pending',
@@ -1060,6 +1215,7 @@ describe('interactive page consent transactions', () => {
     const f = pages();
     f.deps.market.install = vi.fn(async (_id, _options, prompt) => {
       expect(prompt.uiCapabilityApproval).toBe(negotiated);
+      return { ghost: f.ghosts[0] };
     });
     await f.invoke('begin', { operationId: 'install-page', kind: 'install', pluginId: 'weather', expectedReleaseId: 'r1', ...(negotiated ? { uiConsentVersion: 1 } : {}) });
     await flush(); expect(f.deps.market.install).toHaveBeenCalledOnce();

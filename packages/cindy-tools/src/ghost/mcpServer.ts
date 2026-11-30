@@ -1412,17 +1412,27 @@ export function createCindyGhostsMcpServer(
 
   if (deps.pluginSettings) server.tool(
     "ghost_plugin_settings",
-    "List, read or update a setting explicitly declared by the selected installed plugin. List first to see available setting keys, device/account scope and write schema. A write updates one key and reads it back on the target computer. Never use this tool for passwords or account login. Omit device for the current computer, or use its exact ID from list_machines.",
+    "List, read or update a setting explicitly declared by the selected installed plugin. List first for keys, scopes and write schema. Read the key and pass its revision before updating. A successful write returns the value and revision from that commit. On REMOTE_RESULT_UNKNOWN, query ghost_plugin_operation before retrying. Omit device for this computer or use the exact ID from list_machines.",
     {
       ...pluginTarget,
       operation: z.discriminatedUnion("action", [
         z.object({ action: z.literal("list") }).strict(),
         z.object({ action: z.literal("get"), key: z.string().min(1).max(64) }).strict(),
-        z.object({ action: z.literal("update"), key: z.string().min(1).max(64), value: z.json() }).strict(),
+        z.object({ action: z.literal("update"), key: z.string().min(1).max(64), value: z.json(), revision: z.string().min(1).max(128) }).strict(),
       ]),
     },
     async ({ ghost_id, namespace, device, operation }, extra) => {
       const result = await deps.pluginSettings!({ ghostId: ghost_id, namespace, device }, operation, extra.signal);
+      return textResult(result, result.ok === false);
+    },
+  );
+
+  if (deps.pluginOperationReceipt) server.tool(
+    "ghost_plugin_operation",
+    "Read the receipt of a remote plugin operation using the original target device and operation_id. If a write returned REMOTE_RESULT_UNKNOWN, check its receipt before attempting another write.",
+    { device: z.string().min(1).max(256), operation_id: z.string().min(1).max(128) },
+    async ({ device, operation_id }, extra) => {
+      const result = await deps.pluginOperationReceipt!(device, operation_id, extra.signal);
       return textResult(result, result.ok === false);
     },
   );
