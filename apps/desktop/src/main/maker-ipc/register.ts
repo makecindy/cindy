@@ -21,7 +21,7 @@ import { accountProviderId, readMergedProviderAccount, resolveSubscriptionPoolPr
 import { legacyCodexAccountCanRun } from '../subscription-accounts/legacyAccountAccess.js';
 import { createSchedulerQueueBridge, prepareQueuedPromptSnapshot, schedulerFailureDetail, type SchedulerQueueBridge, type SchedulerQueuedPromptObserver, type SchedulerQueuedPromptRequest, type SchedulerEnqueueResult } from './schedulerQueueBridge.js';
 import { markCindyOfficialSkills } from '../maker-host/managed-skills.js';
-import { canSwitchSubscriptionAccount, captureLocalAccountSwitchGuard, prepareSubscriptionAccountFailover, readSubscriptionAccountSwitch, type AccountFailoverDeps } from '../subscription-accounts/failover.js';
+import { canSwitchSubscriptionAccount, captureLocalAccountSwitchGuard, isLocalSubscriptionMultiAccountTurn, prepareSubscriptionAccountFailover, readSubscriptionAccountSwitch, type AccountFailoverDeps } from '../subscription-accounts/failover.js';
 import { isLocalAccountPoolTurn, readPoolExecutionRoute, readSessionSubscriptionAccountBinding } from '../subscription-accounts/session.js';
 import { readTaskPoolAccount } from '../subscription-accounts/taskAccount.js';
 import { accountIdValid } from '../subscription-accounts/store.js';
@@ -12206,6 +12206,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   providerGroupService = createProviderGroupService({
     isLocalApiAccount: isOpenAiGroupApiAccount,
     isLocalAccountPoolTurn,
+    isLocalSubscriptionMultiAccountTurn,
     prepareLocalAccountPool: prepareLegacyOpenAiPool,
     isMigratedLocalAccountGroup: migratedLocalAccountGroup,
     router: getProviderGroupRouter(),
@@ -13187,10 +13188,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       persistedText: extractPlainText(persistedContent ?? message),
       ...(queuedOrigin?.kind === 'session' && typeof params.autoReviewUserText === 'object'
         && params.autoReviewUserText.kind === 'agent-request' && !hostDispatch && !sourcePlugin ? {
-        recoveryItem: (session: Session, clientId: string) =>
-          buildSessionControlInputItem({ targetSessionId: session.id, clientId, meta: session, message,
+        recoveryItem: async (session: Session, clientId: string) => {
+          const item = await buildSessionControlInputItem({ targetSessionId: session.id, clientId, meta: session, message,
             persistedContent: persistedContent ?? message, origin: queuedOrigin,
-            autoReviewUserText: params.autoReviewUserText, taskActionDeliveryGuard: params.taskActionDeliveryGuard }),
+            autoReviewUserText: params.autoReviewUserText, taskActionDeliveryGuard: params.taskActionDeliveryGuard });
+          await tagDirectSessionModelGroupInput(session.id, item.createOpts);
+          return item;
+        },
       } : {}),
     };
 
@@ -20381,6 +20385,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const botFallbackInputs = new WeakSet<object>();
   const modelGroupInputs = new WeakMap<object, 'enabled' | 'disabled'>();
   const scheduledQuotaInputs = new WeakSet<object>();
+  async function tagDirectSessionModelGroupInput(sessionId: string, createOpts: object): Promise<void> {
+    try {
+      const row = await getSessionRowSnapshot(sessionId);
+      const groupBinding = row && isModelGroupRecoverySource(row.source)
+        ? await activeModelGroupBinding(sessionId, row) : null;
+      if (groupBinding) {
+        modelGroupInputs.set(createOpts, modelGroupAutoSwitchFor(readModelGroupsConfigForSelected(), groupBinding.selection) ? 'enabled' : 'disabled');
+      } else {
+        modelGroupInputs.delete(createOpts);
+      }
+    } catch {
+      modelGroupInputs.delete(createOpts);
+    }
+  }
   // The coordinator and the stable-session lookup are assembled below; both are read when a hook runs.
   const interruptedTurnAutoResumeHooks = createInterruptedTurnAutoResumeHooks<Session>({
     inputCoordinator: {

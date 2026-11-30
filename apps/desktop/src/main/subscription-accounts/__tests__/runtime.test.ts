@@ -365,7 +365,7 @@ import { prepareSubscriptionAccountForSend } from '../prepareSend.js';
 import { getActiveCatalog, getActiveCatalogWithCodexModels, setActiveCatalog, setCustomProviders } from '../../maker-host/active-catalog.js';
 import { refreshCatalogDerivedModels } from '../../maker-host/catalog-to-descriptors.js';
 import type { SessionRowSnapshot } from '../../localDb/sessionDispatchSnapshot.js';
-import { canSwitchSubscriptionAccount, captureLocalAccountSwitchGuard, prepareSubscriptionAccountFailover, readSubscriptionAccountSwitch } from '../failover.js';
+import { canSwitchSubscriptionAccount, captureLocalAccountSwitchGuard, isLocalSubscriptionMultiAccountTurn, prepareSubscriptionAccountFailover, readSubscriptionAccountSwitch } from '../failover.js';
 import { UsageLimitAutoResume, USAGE_LIMIT_RESUME_BUFFER_MS } from '../../maker-ipc/usageLimitAutoResume.js';
 import { createProviderGroupDirectory } from '../../provider-group/directory.js';
 import { createProviderGroupRouter, type ProviderGroupPersistedCooling } from '../../provider-group/router.js';
@@ -10447,6 +10447,42 @@ describe('pooled Claude shared quota throttling and live-window retention', () =
       expect(h.usage).toHaveBeenCalledTimes(3);
     } finally {
       clock.mockRestore();
+    }
+  });
+
+  // 测试价值：验证 isLocalSubscriptionMultiAccountTurn 仅在纯订阅多账号池的本机存活会话上返回 true，
+  // 排除单账号池、混合 OpenAI 池（由 isLocalAccountPoolTurn 负责）、已断开池与远端托管会话，避免误触 provider-group hold。
+  // 生产入口 isLocalSubscriptionMultiAccountTurn + registerSessionSubscriptionAccount；最小失败输入为单/双账号绑定；tier: unit。
+  it('identifies live local pure-subscription multi-account turns accurately', () => {
+    const accountHandle = (provider: 'openai' | 'anthropic', id: string) => ({
+      id: `local:owner:${provider}:${id}`,
+      configDir: `/tmp/${provider}/${id}`,
+      defaultProfile: id === 'default',
+      assertCurrent: () => {},
+      readState: async () => ({ authenticated: true, identity: `${id}@example.test` }),
+    });
+    h.pools.openai = { strategy: 'order', accounts: [account('default')] };
+    const cleanSingle = registerSessionSubscriptionAccount('s-single', accountHandle('openai', 'default'), 'default');
+    try {
+      expect(isLocalSubscriptionMultiAccountTurn('s-single')).toBe(false);
+    } finally {
+      cleanSingle();
+    }
+
+    h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+    const cleanMulti = registerSessionSubscriptionAccount('s-multi', accountHandle('openai', 'default'), 'default');
+    const cleanMixed = registerSessionSubscriptionAccount('s-mixed', accountHandle('openai', 'default'), 'default', { mixedOpenAiPool: true });
+    const cleanHosted = registerSessionSubscriptionAccount('s-hosted', accountHandle('openai', 'default'), 'default', { deviceHosted: true });
+    try {
+      expect(isLocalSubscriptionMultiAccountTurn('s-multi')).toBe(true);
+      expect(isLocalSubscriptionMultiAccountTurn('s-mixed')).toBe(false);
+      expect(isLocalSubscriptionMultiAccountTurn('s-hosted')).toBe(false);
+      h.pools.openai = { strategy: 'order', disconnected: true, accounts: [account('default'), account('second')] };
+      expect(isLocalSubscriptionMultiAccountTurn('s-multi')).toBe(false);
+    } finally {
+      cleanMulti();
+      cleanMixed();
+      cleanHosted();
     }
   });
 });

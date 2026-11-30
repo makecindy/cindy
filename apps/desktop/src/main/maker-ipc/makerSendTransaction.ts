@@ -2337,7 +2337,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             const original = so.directSessionRecovery;
             if (original && (original.permissionMode !== sess.stablePermissionModeState?.mode
               || original.planMode !== sess.stablePlanModeState?.enabled)) {
-              throwIpcError('PRECONDITION_FAILED', 'Task permissions changed before usage-limit recovery');
+              throwIpcError('PRECONDITION_FAILED', 'Task permissions changed before direct session recovery');
             }
             if (persistUserMessage?.shouldBroadcast && !persistUserMessage.shouldBroadcast()) {
               throwIpcError(
