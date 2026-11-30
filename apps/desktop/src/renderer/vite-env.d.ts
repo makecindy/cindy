@@ -145,6 +145,7 @@ interface DeviceLinkDeviceView {
   online: boolean;
   busy: boolean;
   remoteControlEnabled: boolean;
+  remoteDesktopEnabled?: boolean;
   /** 本机是否允许主动控制该目标设备(控制端本地偏好)。 */
   controlEnabled: boolean;
   isSelf: boolean;
@@ -172,6 +173,7 @@ interface DeviceLinkPresenceSnapshot {
   appVersion: string;
   lastSeenAt: number;
   remoteControlEnabled: boolean;
+  remoteDesktopEnabled?: boolean;
   busy: boolean;
 }
 
@@ -2849,6 +2851,7 @@ interface ElectronAPI {
     /** 当前账号的协同角色清单与每个角色的记忆，供手机与远程控制的电脑读取。 */
     roles?: import('@cindy/device-link').OrcaWorkerRoles | null;
     ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp;
+    resetRequestId?: string;
   }) => void;
 
   /** 被控端 renderer → 自身 main:providerModelMemory 全量快照镜像(草稿列表行真实读源)。 */
@@ -2911,6 +2914,7 @@ interface ElectronAPI {
     cb: (payload: {
       workerPermissionMode: 'auto' | 'bypassPermissions' | null;
       ownerStamp: import('../shared/dataOwnerPush').DataOwnerPushStamp;
+      resetRequest?: { id: string; confirmedFullAccess: boolean; expiresAt: number };
     }) => void,
   ) => () => void;
 
@@ -5345,6 +5349,16 @@ interface ElectronAPI {
         ) => void,
       ) => () => void;
     };
+    migration: {
+      getStartupProgress: () => Promise<
+        import('../shared/localDbMigration').DbMigrationStartupProgress | null
+      >;
+      onStartupProgress: (
+        callback: (
+          progress: import('../shared/localDbMigration').DbMigrationStartupProgress | null,
+        ) => void,
+      ) => () => void;
+    };
     sessions: {
       list: {
         (
@@ -6977,8 +6991,8 @@ interface ElectronAPI {
       ) => Promise<string | undefined>;
       remove: (
         sessionId: string,
-        clientId: string,
-        opts?: { expectedClearBoundaryMs?: number | null },
+        clientId: string | null,
+        opts?: { expectedClearBoundaryMs?: number | null; unsentInput?: import('@cindy/device-link').UnsentInputMutation },
       ) => Promise<import('../shared/agentInputQueue').AgentInputProjection>;
       updateText: (
         sessionId: string,
@@ -7855,6 +7869,9 @@ interface ElectronAPI {
         lastReceivedAt?: number;
         received: number;
         ignored: number;
+        dispatched?: number;
+        maxRuns?: number;
+        limitReachedAt?: number;
         connected?: boolean;
         problem?: 'limit' | 'failed' | 'unsupported' | 'suspended' | 'quota' | 'released';
         quotaLimit?: number;

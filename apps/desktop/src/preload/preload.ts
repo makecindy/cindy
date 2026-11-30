@@ -286,6 +286,7 @@ import { workerPrefsOwnerScopeKey } from './workerPrefsOwnerScope';
 import type { VoiceInputSyncErrorResult } from '../shared/voiceInputData';
 import type { UtilityTextFailure } from '../shared/utilityTextResult';
 import { DB_SLIMMING_STARTUP_PROGRESS_CHANGED_CHANNEL } from '../shared/localDbMaintenance';
+import { DB_MIGRATION_STARTUP_PROGRESS_CHANGED_CHANNEL } from '../shared/localDbMigration';
 import type { BrowserBackendHealth, BrowserBackendRecoveryResult } from '../shared/browserBackend';
 import type {
   ReviewBranchDiffData,
@@ -652,6 +653,9 @@ const fanOutSkillhubLocalStateChanged = createIpcFanOut('skillhub:local-state-ch
 const fanOutDatabaseSizeWarningChanged = createIpcFanOut('database-size-warning:changed');
 const fanOutDbSlimmingStartupProgress = createIpcFanOut(
   DB_SLIMMING_STARTUP_PROGRESS_CHANGED_CHANNEL,
+);
+const fanOutDbMigrationStartupProgress = createIpcFanOut(
+  DB_MIGRATION_STARTUP_PROGRESS_CHANGED_CHANNEL,
 );
 const fanOutUpdateChannelSettings = createIpcFanOut('update-channel-settings');
 const fanOutWindowBackdropMaterialChanged = createIpcFanOut(
@@ -3268,6 +3272,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     /** 当前账号的协同角色清单与每个角色的记忆(main 校验后镜像，供手机与远程控制的电脑读取)。 */
     roles?: unknown;
     ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp;
+    resetRequestId?: string;
   }): void => ipcRenderer.send('maker:sync-worker-creation-prefs', snapshot),
 
   /**
@@ -6608,6 +6613,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
           );
         }),
     },
+    migration: {
+      getStartupProgress: (): Promise<
+        import('../shared/localDbMigration').DbMigrationStartupProgress | null
+      > => ipcRenderer.invoke('local-db:migration:startup-progress'),
+      onStartupProgress: (
+        callback: (
+          progress: import('../shared/localDbMigration').DbMigrationStartupProgress | null,
+        ) => void,
+      ): (() => void) =>
+        fanOutDbMigrationStartupProgress((progress) => {
+          callback(
+            progress as import('../shared/localDbMigration').DbMigrationStartupProgress | null,
+          );
+        }),
+    },
     sessions: {
       list: listLocalDbSessions,
       projectArchive: (request: import('../shared/projectArchive').ProjectArchiveRequest) =>
@@ -8919,8 +8939,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ),
       remove: (
         sessionId: string,
-        clientId: string,
-        opts?: { expectedClearBoundaryMs?: number | null },
+        clientId: string | null,
+        opts?: { expectedClearBoundaryMs?: number | null; unsentInput?: import('@cindy/device-link').UnsentInputMutation },
       ): Promise<import('../shared/agentInputQueue').AgentInputProjection> =>
         ipcRenderer.invoke('maker:input:remove', sessionId, clientId, opts),
       updateText: (
@@ -9246,6 +9266,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
         lastReceivedAt?: number;
         received: number;
         ignored: number;
+        dispatched?: number;
+        maxRuns?: number;
+        limitReachedAt?: number;
         connected?: boolean;
         problem?: 'limit' | 'failed' | 'unsupported' | 'suspended' | 'quota' | 'released';
         quotaLimit?: number;

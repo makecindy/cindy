@@ -1401,6 +1401,8 @@ describe('retire', () => {
     t.actors[0]!.disabled = true;
     await t.runtime.reconcile([local]);
     expect(local.status).toBe('active');
+    await t.runtime.reconcile([local]);
+    expect(t.log.warn.mock.calls.filter(([message]) => message === 'Retired companion copy will retry')).toHaveLength(1);
     fail = false;
     await t.runtime.reconcile([local]);
     expect(local.status).toBe('archived');
@@ -1456,9 +1458,14 @@ describe('retire', () => {
   it('disables the cloud companion when it is deleted on its main computer', async () => {
     const t = setup({ home: 'desk' });
     await t.runtime.retire('bot_mia');
-    expect(t.calls.filter(call => call.method === 'PATCH')).toEqual([expect.objectContaining({ route: '/actors/actor-1',
-      data: { disabled: true, homeDeviceId: 'desk', expectedHomeDeviceId: 'desk' } })]);
+    expect(t.calls.filter(call => call.method !== 'GET')).toEqual([
+      expect.objectContaining({ route: '/preferences', method: 'POST', actorId: undefined,
+        data: { operationId: 'companion.deleted.v1:actor-1', key: 'companion.deleted.v1:actor-1', expectedRevision: 0, value: 'actor-1' } }),
+      expect.objectContaining({ route: '/actors/actor-1', method: 'PATCH',
+        data: { disabled: true, homeDeviceId: null, expectedHomeDeviceId: 'desk' } }),
+    ]);
     expect(t.actors[0]!.disabled).toBe(true);
+    expect(t.actors[0]!.homeDeviceId).toBeNull();
     // A retired companion is never revived or demoted again.
     t.runtime.reconcile([]);
     await Promise.resolve();

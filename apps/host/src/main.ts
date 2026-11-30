@@ -272,7 +272,7 @@ function parsePermissionMode(value: unknown): PermissionMode | undefined {
 
 const command = process.argv[2];
 const remoteUsage = 'remote [status|enable|disable|revoke <device-id>|agent-net-on|agent-net-off|rejoin|ssh-access [status|on|off|default]|ssh-key add <public-key-file> [label]|ssh-key remove <SHA256:fingerprint>]';
-const usage = `cindy-host [serve|login [--region=cn|global] [--org=<domain-or-id>] [--method=<id>]|open|status [--json]|migration-preflight <profile-directory>|${remoteUsage}|telegram [list|connect <telegram-user-id>|online|offline|remove|official]|feishu [list|connect <feishu|lark> <app-id>|remove|reconnect|official]|discord [list|connect <discord-user-id>|remove|reconnect]|stop]`;
+const usage = `cindy-host [serve|login [--region=cn|global] [--org=<domain-or-id>] [--method=<id>]|open|status [--json]|migration-preflight <profile-directory>|${remoteUsage}|telegram [list|connect <telegram-user-id>|online|offline|remove|official]|feishu [list|connect <feishu|lark> <app-id>|remove|reconnect|official]|discord [list|connect <discord-user-id>|remove|reconnect|official]|stop]`;
 
 /**
  * `cindy-host remote …` arguments → the control request. `ssh-key add` reads the public key file here (bounded, one line
@@ -419,11 +419,13 @@ if (command === '--help' || command === '-h') {
 } else if (command === 'discord') {
   try {
     const result = await runDiscordCommand(resolveHostDataDir(), process.argv.slice(3));
-    console.log(JSON.stringify(result, null, 2));
+    if (result !== null) console.log(JSON.stringify(result, null, 2));
     if (result?.saveErrorStatus || result?.status?.kind === 'error' ||
       (process.argv[3] === 'connect' && result?.status?.kind !== 'connected')) process.exitCode = 1;
   } catch {
-    console.error('Discord command failed. Verify the command and check the local Host status.');
+    console.error(process.argv[3] === 'official'
+      ? 'Official Discord command failed. Use an interactive terminal for connect and run discord official list to check status.'
+      : 'Discord command failed. Verify the command and check the local Host status.');
     process.exitCode = 1;
   }
 } else if (command === 'login') {
@@ -1459,6 +1461,10 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       && activeOwnerScopeKey() === stamp && !isAppSessionBoundaryPending() && !authClosed;
     const officialIdentity = currentDeviceId;
     const officialCurrent = () => telegramCurrent() && remoteIdentityReady && currentDeviceId === officialIdentity;
+    // Official hook URLs are cached for this owner runtime. Restart Host to pick up a manifest update.
+    let officialEndpoints: ReturnType<typeof readAuthEndpoints> | undefined;
+    const readOfficialEndpoints = () => officialEndpoints ??=
+      readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global');
     telegram = await initializeHostTelegramRuntime({
       profileDir: dataDir, ownerId, credentials, owner: telegramOwner,
       ownerRoot: ownerScopedPath(dataDir, ownerId), maker: telegramGraph.maker, input: inputQueue,
@@ -1478,8 +1484,9 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       publish: event => eventHub.publish(event),
       ...(telegramStorage && officialIdentity && { official: {
         isCurrent: officialCurrent,
-        getTelegramUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').telegramHookWsUrl ?? '',
-        getFeishuUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').feishuHookWsUrl ?? '',
+        getTelegramUrl: () => readOfficialEndpoints().telegramHookWsUrl ?? '',
+        getFeishuUrl: () => readOfficialEndpoints().feishuHookWsUrl ?? '',
+        getDiscordUrl: () => readOfficialEndpoints().discordHookWsUrl ?? '',
         getAuthToken: async () => officialCurrent() ? currentSessionToken : null,
         refreshAuthToken: async () => officialCurrent() && await refreshAuthSession({ serverRejectedToken: true }) && officialCurrent(),
         deviceInfo: () => ({ deviceId: officialIdentity, deviceName: readHostDeviceName() }),
@@ -3002,6 +3009,11 @@ function startDeviceLink(): void {
   const companionEntry = createHostCompanionEntry({
     selfDeviceId: () => remoteIdentityReady ? currentDeviceId : null,
     projectAutomationRestoreIssues: id => companionAssembly?.runtime()?.projectAutomationRestoreIssues(id),
+    deleteCompanion(...args) {
+      const active = companionAssembly?.runtime();
+      if (!active) throwIpcError('PRECONDITION_FAILED', 'Buddy service is unavailable');
+      return active.deleteHere(...args);
+    },
     profileHoldGeneration: inputQueue.profileHoldGeneration,
     profileHeld: inputQueue.isHeldForDesktop,
     request(route, signal) {
@@ -3027,7 +3039,7 @@ function startDeviceLink(): void {
       enqueueCompanion: inputQueue.enqueueCompanion, stopCompanion: inputQueue.stopCompanion,
       isTurnRunning: inputQueue.isTurnRunning, isTurnRecovering: inputQueue.isTurnRecovering,
       hasPendingQueuedWork: inputQueue.hasPendingQueuedWork, rebuildCompanionContext: inputQueue.rebuildCompanionContext,
-      closeRuntime: inputQueue.closeRuntime, wakeSession: inputQueue.wakeSession,
+      closeRuntime: inputQueue.closeRuntime, withTaskInputSuspended: inputQueue.withTaskInputSuspended, wakeSession: inputQueue.wakeSession,
       profileHoldGeneration: inputQueue.profileHoldGeneration, isHeldForDesktop: inputQueue.isHeldForDesktop,
     },
     entry: companionEntry,
@@ -3065,6 +3077,11 @@ function startDeviceLink(): void {
       memory: () => makerMemory,
       remoteControlEnabled: () => deviceLink?.state().enabled === true,
       onProjectAliasesChanged,
+      deleteProjectSchedules: hostScheduler.deleteCompanionProjectSchedules,
+      onRetiredTasksChanged: (ids, status) => {
+        for (const sessionId of ids) eventHub.publish({ type: 'session_changed', action: 'update',
+          sessionId, status, patch: { status } });
+      },
       onSessionCreated: sessionDraftPorts.emitSessionCreated,
       insertHistory: (id, body, fence) => { fence.assertCurrent(); return insertSessionMessage(id, body); },
     }),

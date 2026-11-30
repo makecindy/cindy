@@ -2851,7 +2851,7 @@
       "openLogsDirError": "打开日志目录失败",
       "autoUpdateLabel": "空闲时自动安装更新",
       "autoUpdateDescription": "更新下载完成后，当这台电脑 10 分钟无操作且没有任务运行时，自动重启应用完成安装。",
-      "linuxUpdateDescription": "系统 .deb 安装需要系统密码，更新在你选择重启时生效；用户目录安装不需要密码，可在空闲时自动安装。其他安装方式请通过对应包管理器更新。",
+      "linuxUpdateDescription": "系统 .deb 安装更新时需要输入系统密码，更新在你选择重启时生效。其他安装方式请通过对应包管理器更新。",
       "autoUpdateEnabledToast": "已开启空闲时自动安装更新",
       "autoUpdateDisabledToast": "已关闭空闲时自动安装更新",
       "autoUpdateSaveFailed": "保存自动更新设置失败",
@@ -9742,6 +9742,8 @@
         "settingsPageUnavailable": "请在 {{device}} 的 Cindy 中打开此插件的设置页，目标电脑当前版本暂不支持远程显示。",
         "offlineNotice": "「{{device}}」已离线，暂时无法管理。连接恢复后可继续。",
         "publishOnTarget": "请在「{{device}}」上的 Cindy 中发布插件，或更新那台电脑上的 Cindy 后远程发布。",
+        "updateRequired": "请在 {{device}} 上更新 Cindy，再读取插件列表。",
+        "fileInstallUnavailable": "{{device}} 暂时不能从文件安装插件。已安装插件的启用和批准状态保持不变，需要浏览器的插件暂时无法运行。",
         "managingTarget": "正在管理「{{device}}」",
         "managingDescription": "更改将保存在这台电脑上。",
         "viewingTarget": "「{{device}}」的已装插件",
@@ -10610,6 +10612,17 @@
         "verifying": "正在校验文件",
         "switching": "正在切换路径",
         "cleaning": "正在清理备份"
+      }
+    },
+    "databaseMigration": {
+      "title": "正在升级本地数据库",
+      "progressLabel": "本地数据库升级进度",
+      "safetyHint": "升级前会自动备份本地数据，请勿强行关闭 Cindy。",
+      "stepCount": "第 {{current}} / {{total}} 项",
+      "phase": {
+        "backingUp": "正在备份本地数据库",
+        "migrating": "正在升级数据库结构",
+        "finalizing": "正在清理旧备份"
       }
     }
   },
@@ -13625,7 +13638,11 @@
         "resetReadAloud": "恢复默认朗读设置",
         "title": "实时语音",
         "add": "添加实时语音模型",
-        "off": "使用语音合成"
+        "off": "使用语音合成",
+        "proTitle": "实时语音 Pro",
+        "proCostHint": "进阶档（Pro）提供更强的口语理解和指令遵循能力，单价高于标准档，费用按实际用量由个人或企业额度承担。",
+        "byokHint": "也支持自带 OpenAI、阿里云百炼、智谱 GLM 或兼容的 API 中转服务的 API Key。",
+        "manageByok": "自带 API Key"
       },
       "openConversation": "打开对话",
       "inCallWith": "正在与 {{name}} 通话",
@@ -13689,6 +13706,7 @@
       "catalogError": "语音设置读取或保存失败，请重试。",
       "start": "开始说话",
       "resume": "继续",
+      "reconnect": "重新连接",
       "retrySend": "重新连接并发送",
       "mute": "静音",
       "interrupt": "停止朗读",
@@ -13700,11 +13718,12 @@
         "questionElsewhere": "任务里有问题等你回答 · 仍在通话",
         "idle": "准备好就开始",
         "connecting": "正在连接语音识别…",
+        "reconnecting": "连接已断开，正在自动重连（{{attempt}}/{{maxAttempts}}）…",
         "listening": "正在听",
         "thinking": "正在思考…",
         "speaking": "正在朗读…",
         "paused": "已暂停 · 麦克风已关闭",
-        "error": "已暂停 · 麦克风已关闭",
+        "error": "语音连接已断开 · 麦克风已关闭",
         "question": "等待选择 · 可说选项编号或名称",
         "confirmation": "等待你的确认 · 麦克风已关闭",
         "preparing": "正在准备语音…",
@@ -15282,7 +15301,6 @@
         "recommendedConfig": "推荐配置",
         "customized": "已自定义",
         "reset": "恢复推荐",
-        "fastTip": "快速 · 优先加速 · 消耗更多配额",
         "effortEndFast": "更快",
         "effortEndSmart": "更智能",
         "railSameEngine": "仅 {{agent}}",
@@ -15307,7 +15325,6 @@
         "unavailableOn": "「{{device}}」上的 {{provider}} 现在用不了。"
       },
       "preparation": {
-        "pending": "下条消息",
         "preparing": "准备中…",
         "failed": "切换失败",
         "usingPrevious": "本次使用 {{actual}}，{{target}} 尚未就绪"
@@ -16275,6 +16292,7 @@
     "imageMissing": {
       "title": "图片已丢失",
       "unavailable": "图片暂时无法显示",
+      "remote": "该图片在远程设备上，本端无法显示",
       "loading": "正在加载图片…"
     },
     "newMessageIndicator": {
@@ -16360,6 +16378,7 @@
       "codexHelperUnavailable": "此任务已启用 cindy_helper，但目前不可用，任务结果可能无法回传。",
       "codexHelperUnverified": "未能核实此任务的 cindy_helper 是否可用，任务结果可能无法回传。",
       "requestFormatError": "应用发送的请求格式有误，本次回复未能完成。",
+      "acpImagePromptTooLarge": "消息未发送。请减少本次发送的图片数量，或缩小图片后重试。",
       "piRetryHistoryTooLarge": "本次消息未发送。Pi 读取重试所需的历史记录时，有一帧数据超过本地 16 MiB 限制。你可以在新任务中继续。",
       "piRetryHistoryUnavailable": "本次消息未发送。Pi 读取发送所需的历史记录失败。你可以重试，或在新任务中继续。",
       "upstreamStatusError": "模型供应商服务返回异常（HTTP {{status}}），本次回复未完成。",
@@ -16386,6 +16405,7 @@
       "credentialSwitchBusy": "其他 Codex 任务仍在运行，暂时无法应用本任务选择的供应商（共享的 Codex 进程需要重启）。等这些任务结束后再点「重试」。",
       "accountBoundaryPending": "Cindy 正在切换账号状态，暂时无法开始这个任务。稍等片刻后点「重试」；如果一直出现，请重启 Cindy。",
       "codexThreadStale": "Codex 鉴权模式已切换，当前任务无法继续。新建任务后即可生效。",
+      "codexTaskLoginDisconnected": "此任务使用的 Codex 登录已断开。请重新登录 ChatGPT，然后重试。",
       "codexSharedAuthLinkUnavailable": "本机的 Codex 已经登录，但这个任务读不到那份登录：指向它的链接建不出来（Windows 上通常是普通权限建不了）。请确认这台电脑上的 {{appName}} 有权限创建链接（Windows 上可以用管理员身份运行一次，或开启开发者模式），然后点「重试」。也可以点「重新登录 ChatGPT」，让 Cindy 用自己的一份登录来跑这个任务。",
       "codexResumeNotReady": "Codex 暂时无法恢复这个任务，请稍后重试",
       "claudeGatewayOpusPlanMismatch": "这次 Opus 请求实际走的是 XD Gateway，不是你的 Claude.ai 订阅；该网关路由拒绝了此模型。可切换到 Claude.ai 订阅后重试，或换一个模型。",
@@ -16663,7 +16683,7 @@
       "fetching": "正在从远端获取文件…",
       "fetchFailed": "从远端获取文件失败",
       "notFound": "远端文件不存在",
-      "outsideWorkdir": "该文件在任务工作目录之外，远程任务暂不支持访问",
+      "outsideWorkdir": "该文件在任务工作目录之外，远程任务暂不支持访问；可将交付副本放入任务目录后再打开",
       "staleCopy": "远端连接不可用，已显示本地历史副本（可能不是最新版本）",
       "staleBadge": "历史副本",
       "downloadToLocal": "下载到本地",
@@ -18948,6 +18968,7 @@
     "ultra": "极致"
   },
   "scheduler": {
+    "remotePiNotFoundHint": "本轮任务在所选远程电脑上运行时，Pi 报告了此错误。请在该电脑上查看 Pi 日志并检查模型连接。",
     "billingWait": "正在等待点数或订阅恢复。恢复后，用此连接成功发送一条消息，即可继续运行定时任务。",
     "prTrigger": {
       "fallback": "未接通 GitHub App 通知，仍会按计划检查。",
@@ -21138,6 +21159,8 @@
       "openFileFailed": "无法在系统中打开文件",
       "emptyResponse": "模型没有返回内容。请重试。上下文很长时，也可以换一个模型。",
       "turnFailed": "任务执行失败（模型未返回错误详情），请重试。",
+      "sessionInterrupted": "任务意外中断，本轮未确认完成，请先核对已有结果。",
+      "sessionClosedMidTurn": "任务已关闭，本轮未确认完成，请先核对已有结果。",
       "sendFailed": "发送失败：{{message}}",
       "steerNoActiveTurn": "当前没有正在执行的任务，无法插话",
       "steerRequiresRestart": "插话功能需要重启桌面端后生效；这条消息未被清空",
@@ -21259,7 +21282,8 @@
       "permissionLabel": "权限模式",
       "permissionRestoreDefault": "恢复为跟随默认（{{mode}}）",
       "permissionFollowingDefault": "跟随默认（{{mode}}）",
-      "permissionRestoreFailed": "未能恢复 Worker 默认权限",
+      "permissionRestoreFailed": "未能恢复 Worker 默认权限，请重新打开 Worker 表单后重试",
+      "permissionRestoreWindowUnavailable": "未能恢复 Worker 默认权限，请在任务所在的电脑上打开 Cindy 主窗口后重试",
       "noAvailableModels": "没有可用的 {{agent}} 模型，请在设置中检查供应商连接和凭证。",
       "savedModelUnavailable": "上次选择的模型或来源当前不可用。",
       "pluginEngineNoWorktree": "插件引擎 Worker 不能使用 worktree，取消勾选 worktree 后再创建。",
@@ -23888,6 +23912,10 @@
     "refresh": "刷新配额"
   },
   "subscriptionAccounts": {
+    "pluginLoginTimeout": "登录超时，请重新登录。",
+    "pluginLoginBusy": "正在登录，请等待本次登录结束。",
+    "pluginLoginUnsupported": "插件不支持这种登录方式。",
+    "pluginLoginInvalidSecret": "插件无法使用此密钥，请检查后重试。",
     "existing": {
       "menu": "更多添加方式",
       "connect": "连接已有登录…",
@@ -24253,8 +24281,9 @@
       "accounts_other": "{{count}} 个账号",
       "computers_other": "{{count}} 台电脑",
       "hiddenTag": "已隐藏",
-      "show": "选模型时显示",
-      "routedAccounts": "这几个账号在智能路由「{{route}}」里各算一个来源：这次用哪个、谁先谁后都在那里调。",
+      "show": "选模型时提供这条路由",
+      "hiddenHint": "已关闭。选模型时，各个来源会分开显示。来源和顺序已保留，正在使用这条路由的任务会继续使用。",
+      "routedAccounts": "选「{{route}}」智能路由时，这些账号分别参与选择。直接用电脑组时，如果选中了这台电脑，就只用这台电脑上的账号。",
       "viewInRouting": "在智能路由里查看"
     },
     "sources": {

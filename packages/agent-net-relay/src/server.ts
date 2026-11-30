@@ -85,7 +85,7 @@ export interface RelayHandle {
   close(): Promise<void>;
 }
 interface Principal { networkId: string; deviceId: string; certificate?: DeviceCertificate; delegation?: Delegation; }
-interface Session { principal: Principal; ws: WebSocket; lastPong: number; remoteControlEnabled: boolean; capabilities: string[];
+interface Session { principal: Principal; ws: WebSocket; lastPong: number; remoteControlEnabled: boolean; remoteDesktopEnabled?: boolean; capabilities: string[];
   metadata?: DeviceMetadata; metadataWritten?: boolean;
   /** Datagrams forwarded to this device; a queue that stops moving drops new ones (see datagramQueue.ts). */
   datagrams: DatagramSendQueue;
@@ -488,7 +488,11 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
         ...d.metadata, ...session?.metadata, lastSeenAt: session ? now() : d.lastSeenAt,
         busy: !!session && !!session.metadata?.busy,
         notificationKey: n.pushTokens[d.certificate.deviceId]?.notificationKey,
-        remoteControlEnabled: session?.remoteControlEnabled ?? false, capabilities: session?.capabilities ?? [] };
+        remoteControlEnabled: session?.remoteControlEnabled ?? false,
+        ...(session && active(session.principal) && typeof session.remoteDesktopEnabled === 'boolean'
+          ? { remoteDesktopEnabled: session.remoteDesktopEnabled }
+          : {}),
+        capabilities: session?.capabilities ?? [] };
     });
   }
   function announce(networkId: string): void {
@@ -1355,7 +1359,9 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
                 || (control.app !== undefined && (typeof control.app !== 'string' || control.app.length > 64 || !ID_PATTERN.test(control.app)))
                 || (control.appVersion !== undefined && (typeof control.appVersion !== 'string' || control.appVersion.length > 64))
                 || (control.deviceName !== undefined && (typeof control.deviceName !== 'string' || !control.deviceName.trim() || control.deviceName.length > 64))
-                || (control.busy !== undefined && typeof control.busy !== 'boolean')) throw new Error('invalid');
+                || (control.busy !== undefined && typeof control.busy !== 'boolean')
+                || (control.remoteDesktopEnabled !== undefined && typeof control.remoteDesktopEnabled !== 'boolean')) throw new Error('invalid');
+              if (typeof control.remoteDesktopEnabled === 'boolean') session.remoteDesktopEnabled = control.remoteDesktopEnabled;
               // Additive V2 metadata preserves offline device management. An old
               // client can omit it without erasing the last known platform.
               const metadata = { ...(typeof control.platform === 'string' ? { platform: control.platform } : {}),

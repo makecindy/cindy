@@ -80,6 +80,7 @@ const effective = (stored: ModelGroupsConfig): ModelGroupsConfig => {
   return {
     ...stored,
     sourceRoutes: [{ id: 'auto:openai', name: 'OpenAI · work@example.com', strategy: stored.autoStrategy?.['auto:openai'] ?? 'expiring', auto: true,
+      ...(stored.hiddenAuto?.includes('auto:openai') ? { hidden: true as const } : {}),
       // The OpenAI provider holds two accounts: each one is a source of the route in its own right.
       sources: [...OPENAI_ACCOUNTS.map((accountId) => ({ providerId: 'openai', accountId })), { providerId: 'byok-1' },
         { providerId: ENGINE_ID, sameModelsOnly: true as const }],

@@ -2851,7 +2851,7 @@
       "openLogsDirError": "ログディレクトリを開けませんでした",
       "autoUpdateLabel": "アイドル時に更新をインストール",
       "autoUpdateDescription": "更新のダウンロード完了後、このコンピューターが 10 分間操作されず、実行中のタスクがない場合に、アプリを自動的に再起動してインストールします。",
-      "linuxUpdateDescription": "システムの .deb インストールにはシステムパスワードが必要なため、更新は再起動を選択したときに適用されます。ユーザーインストールはパスワード不要で、アイドル時に自動でインストールできます。それ以外はパッケージマネージャーで更新してください。",
+      "linuxUpdateDescription": "システムの .deb インストールは更新時にシステムパスワードの入力が必要なため、更新は再起動を選択したときに適用されます。その他のインストール方法は、対応するパッケージマネージャーから更新してください。",
       "autoUpdateEnabledToast": "アイドル時の更新インストールを有効にしました",
       "autoUpdateDisabledToast": "アイドル時の更新インストールを無効にしました",
       "autoUpdateSaveFailed": "自動更新設定を保存できませんでした",
@@ -9060,7 +9060,7 @@
         "hostTools_discovery": "ホストの機能を確認",
         "hostTools_discoveryDetail": "実行するコンピュータのサービスと、このプラグインが宣言し許可されたツール群を読み取ります。他のプラグインのインストール、無効化、権限取り消しはできません。",
         "hostTools_browser": "ブラウザ操作",
-        "hostTools_browserDetail": "Cindy で選択したブラウザのページを読み取り、操作します。「マイブラウザ」に切り替え、ログイン済みのページへアクセスし、ファイルをアップロードできます。",
+        "hostTools_browserDetail": "Cindy で選択したブラウザのページを読み取り、操作します。「自分のブラウザ」に切り替え、ログイン済みのページへアクセスし、ファイルをアップロードできます。",
         "hostTools_computer": "コンピュータ操作",
         "hostTools_computerDetail": "Cindy のツールでウィンドウを表示し、キーボードやマウスを操作します。システム権限、機密入力の保護、ホストのリスク規則が引き続き適用されます。",
         "hostTools_ssh": "SSH 接続",
@@ -9742,6 +9742,8 @@
         "settingsPageUnavailable": "{{device}} の Cindy でこのプラグインの設定ページを開いてください。接続先の現在のバージョンではリモート表示に対応していません。",
         "offlineNotice": "{{device}}はオフラインです。接続が復旧すると管理を再開できます。",
         "publishOnTarget": "プラグインは {{device}} の Cindy で公開するか、その端末の Cindy を更新してリモートで公開してください。",
+        "updateRequired": "{{device}} の Cindy を更新してから、プラグイン一覧を読み込んでください。",
+        "fileInstallUnavailable": "{{device}} では現在、ファイルからプラグインをインストールできません。インストール済みのプラグインの有効化と承認の状態は変わりません。ブラウザーが必要なプラグインは一時的に実行できません。",
         "managingTarget": "管理対象：{{device}}",
         "managingDescription": "変更はこのコンピューターに保存されます。",
         "viewingTarget": "{{device}} にインストール済み",
@@ -10610,6 +10612,17 @@
         "verifying": "ファイルを検証中",
         "switching": "場所を切り替え中",
         "cleaning": "バックアップを整理中"
+      }
+    },
+    "databaseMigration": {
+      "title": "ローカルデータベースをアップグレード中",
+      "progressLabel": "ローカルデータベースのアップグレード進捗",
+      "safetyHint": "アップグレード前にローカルデータを自動でバックアップしています。完了まで Cindy を閉じないでください。",
+      "stepCount": "{{current}} / {{total}} 件目",
+      "phase": {
+        "backingUp": "ローカルデータベースをバックアップ中",
+        "migrating": "データベース構造をアップグレード中",
+        "finalizing": "古いバックアップを整理中"
       }
     }
   },
@@ -13625,7 +13638,11 @@
         "resetReadAloud": "読み上げ設定を既定値に戻す",
         "title": "リアルタイム音声",
         "add": "リアルタイム音声モデルを追加",
-        "off": "音声合成を使用"
+        "off": "音声合成を使用",
+        "proTitle": "リアルタイム音声 Pro",
+        "proCostHint": "Pro プランは音声理解と指示追従に優れていますが、標準プランより単価が高く、実際の使用量に応じて課金されます。",
+        "byokHint": "OpenAI、Alibaba Cloud Model Studio、Zhipu GLM、または互換プロキシの独自 API キーも利用できます。",
+        "manageByok": "独自 API キー"
       },
       "openConversation": "会話を開く",
       "inCallWith": "{{name}} と通話中",
@@ -13689,6 +13706,7 @@
       "catalogError": "音声設定の読み込み、または保存に失敗しました。もう一度お試しください。",
       "start": "会話を始める",
       "resume": "再開",
+      "reconnect": "再接続",
       "retrySend": "再接続して送信",
       "mute": "ミュート",
       "interrupt": "読み上げを停止",
@@ -13700,11 +13718,12 @@
         "questionElsewhere": "タスクに回答待ちの質問があります · 通話は継続中",
         "idle": "準備ができたら開始",
         "connecting": "音声認識に接続中…",
+        "reconnecting": "接続が切れました · 自動再接続中（{{attempt}}/{{maxAttempts}}）…",
         "listening": "聞いています",
         "thinking": "考え中…",
         "speaking": "読み上げ中…",
         "paused": "一時停止 · マイクはオフ",
-        "error": "一時停止 · マイクはオフ",
+        "error": "音声接続が切れました · マイクはオフ",
         "question": "選択待ち · 選択肢の番号または名前を話せます",
         "confirmation": "確認待ち · マイクはオフ",
         "preparing": "音声を準備中…",
@@ -15282,7 +15301,6 @@
         "recommendedConfig": "推奨設定",
         "customized": "カスタム済み",
         "reset": "推奨に戻す",
-        "fastTip": "Fast · 優先処理で高速 · 使用量が増えます",
         "effortEndFast": "高速",
         "effortEndSmart": "高精度",
         "railSameEngine": "{{agent}} のみ",
@@ -15307,7 +15325,6 @@
         "unavailableOn": "「{{device}}」の {{provider}} は現在使えません。"
       },
       "preparation": {
-        "pending": "次のメッセージ",
         "preparing": "準備中…",
         "failed": "切り替えに失敗",
         "usingPrevious": "このメッセージは {{actual}} を使用します。{{target}} はまだ準備ができていません。"
@@ -16275,6 +16292,7 @@
     "imageMissing": {
       "title": "画像が失われました",
       "unavailable": "画像を表示できません",
+      "remote": "この画像は別のデバイスにあるため、ここでは表示できません",
       "loading": "画像を読み込み中…"
     },
     "newMessageIndicator": {
@@ -16360,6 +16378,7 @@
       "codexHelperUnavailable": "このタスクでは cindy_helper が有効ですが、利用できません。タスクの結果を報告できない可能性があります。",
       "codexHelperUnverified": "このタスクの cindy_helper が利用可能か確認できませんでした。タスクの結果を報告できない可能性があります。",
       "requestFormatError": "アプリが送信したリクエストの形式に問題があり、返信を完了できませんでした。",
+      "acpImagePromptTooLarge": "メッセージは送信されませんでした。一度に送る画像を減らすか、画像を小さくして再送してください。",
       "piRetryHistoryTooLarge": "メッセージは送信されませんでした。Pi が再試行に必要な履歴を読み込む際に、データフレームがローカルの上限（16 MiB）を超えました。新しいタスクで続けられます。",
       "piRetryHistoryUnavailable": "メッセージは送信されませんでした。Pi が送信に必要な履歴を読み込めませんでした。再試行するか、新しいタスクで続けてください。",
       "upstreamStatusError": "モデルプロバイダーのサービスがエラー（HTTP {{status}}）を返しました。今回の返信は完了しませんでした。",
@@ -16386,6 +16405,7 @@
       "credentialSwitchBusy": "他の Codex タスクが実行中のため、このセッションで選択したプロバイダーへまだ切り替えられません（共有 Codex プロセスの再起動が必要です）。他のタスクの終了後に「再試行」を押してください。",
       "accountBoundaryPending": "Cindy がアカウント状態を切り替え中のため、まだこのタスクを開始できません。少し待ってから「再試行」を押してください。繰り返し表示される場合は Cindy を再起動してください。",
       "codexThreadStale": "Codex の認証モードが切り替わりました。このセッションは続行できません。新しいセッションを開始してください。",
+      "codexTaskLoginDisconnected": "このタスクで使用する Codex の接続が解除されています。ChatGPT に再度ログインしてから、もう一度お試しください。",
       "codexSharedAuthLinkUnavailable": "このコンピューターでは Codex にログイン済みですが、このセッションはそのログイン情報を読み取れません。そのログイン情報へのリンクを作成できないためです（Windows の標準アカウントでは通常作成できません）。このコンピューターで {{appName}} がリンクを作成できる権限があるか確認してください（Windows では管理者として一度実行するか、開発者モードを有効にしてください）。その後「再試行」を押してください。「ChatGPT に再ログイン」を押して、Cindy がこのセッション用に独自のログイン情報を使うようにすることもできます。",
       "codexResumeNotReady": "Codex は現在このタスクを再開できません。しばらくしてからもう一度お試しください。",
       "claudeGatewayOpusPlanMismatch": "この Opus リクエストは Claude.ai サブスクリプションではなく、XD Gateway 経由で送信され、このモデルが拒否されました。Claude.ai サブスクリプションに切り替えて再試行するか、別のモデルを選択してください。",
@@ -16663,7 +16683,7 @@
       "fetching": "リモートからファイルを取得しています…",
       "fetchFailed": "リモートからのファイル取得に失敗しました",
       "notFound": "リモートにファイルが見つかりません",
-      "outsideWorkdir": "このファイルはセッションの作業ディレクトリ外にあるため、リモートセッションではまだアクセスできません",
+      "outsideWorkdir": "このファイルはセッションの作業ディレクトリ外にあるため、リモートセッションではまだアクセスできません。セッションの作業ディレクトリにコピーを置いて開いてください",
       "staleCopy": "リモート接続が利用できないため、ローカルのキャッシュ済みコピーを表示しています(最新ではない可能性があります)",
       "staleBadge": "キャッシュ済み",
       "downloadToLocal": "このコンピュータにダウンロード",
@@ -18948,6 +18968,7 @@
     "ultra": "究極"
   },
   "scheduler": {
+    "remotePiNotFoundHint": "選択したリモートコンピューターの Pi セッションが、このターンの実行中にエラーを報告しました。そのコンピューターで Pi のログとモデルの接続を確認してください。",
     "billingWait": "クレジットまたはサブスクリプションの回復を待っています。回復後、この接続でメッセージを送信すると、スケジュールされたタスクが再開します。",
     "prTrigger": {
       "fallback": "GitHub App の通知を受け取れない間も定期チェックは続きます。",
@@ -21138,6 +21159,8 @@
       "openFileFailed": "システムでファイルを開けません",
       "emptyResponse": "モデルから内容が返りませんでした。再試行してください。文脈が長い場合は、モデルを変えてみてください。",
       "turnFailed": "タスクの実行に失敗しました（モデルからエラーの詳細が返されませんでした）。再試行してください。",
+      "sessionInterrupted": "このセッションはターンが完了する前に予期せず中断されました。完了を確認できないので、すでに行った内容を確認してください。",
+      "sessionClosedMidTurn": "このセッションはターンが完了する前に閉じられました。完了を確認できないので、すでに行った内容を確認してください。",
       "sendFailed": "送信に失敗：{{message}}",
       "steerNoActiveTurn": "実行中のタスクがないため、割り込み送信できません",
       "steerRequiresRestart": "割り込み送信を有効にするにはデスクトップアプリの再起動が必要です。このメッセージは消去されていません",
@@ -21259,7 +21282,8 @@
       "permissionLabel": "権限モード",
       "permissionRestoreDefault": "既定の権限に戻す（{{mode}}）",
       "permissionFollowingDefault": "既定の権限を使用（{{mode}}）",
-      "permissionRestoreFailed": "Worker の権限を既定に戻せませんでした",
+      "permissionRestoreFailed": "Worker の権限を既定に戻せませんでした。Worker フォームを開き直して、もう一度お試しください",
+      "permissionRestoreWindowUnavailable": "Worker の権限を既定に戻せませんでした。タスクがあるコンピューターで Cindy のメインウィンドウを開き、もう一度お試しください",
       "noAvailableModels": "利用可能な {{agent}} モデルがありません。設定でプロバイダーの接続と認証情報を確認してください。",
       "savedModelUnavailable": "前回選択したモデルまたはその接続元を利用できません。",
       "pluginEngineNoWorktree": "プラグインエンジンの Worker は worktree を使えません。worktree のオプションをオフにしてから作成してください。",
@@ -23888,6 +23912,10 @@
     "refresh": "利用枠を更新"
   },
   "subscriptionAccounts": {
+    "pluginLoginTimeout": "ログインがタイムアウトしました。もう一度ログインしてください。",
+    "pluginLoginBusy": "ログイン中です。完了するまでお待ちください。",
+    "pluginLoginUnsupported": "プラグインはこのログイン方法に対応していません。",
+    "pluginLoginInvalidSecret": "プラグインでこのキーを使用できません。キーを確認して再試行してください。",
     "existing": {
       "menu": "アカウントの追加方法",
       "connect": "既存のログインを接続…",
@@ -24256,8 +24284,9 @@
       "computers_one": "コンピューター {{count}} 台",
       "computers_other": "コンピューター {{count}} 台",
       "hiddenTag": "非表示",
-      "show": "モデル選択に表示する",
-      "routedAccounts": "これらのアカウントは、スマートルーティングのルート「{{route}}」でそれぞれ 1 つのソースになっています。どれを使うか、どの順番かはそちらで設定します。",
+      "show": "モデル選択時にこのルートを表示",
+      "hiddenHint": "オフです。モデル選択時にはソースが個別に表示されます。ソースと順序は保存され、このルートを使用中のタスクはそのまま続行します。",
+      "routedAccounts": "スマートルーティングで「{{route}}」を選ぶと、各アカウントが個別の候補になります。コンピュータグループでこのコンピュータが選ばれた場合は、このコンピュータ上のアカウントだけを使います。",
       "viewInRouting": "スマートルーティングで確認"
     },
     "sources": {
