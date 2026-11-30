@@ -1016,11 +1016,16 @@ describe('a source that refers to a combined provider', () => {
   }) as unknown as ProviderView;
   const plain = (providerId: string) => ({ agentKind: 'codex' as const, providerId, model: 'gpt' });
   const merged = { ...plain('a'), merged: { id: 'auto:openai', model: 'gpt' } };
-  const groups = (strategy: ModelGroupRoute['strategy'], candidates: ModelGroupRoute['candidates'], members = [plain('a'), plain('b')]): ModelGroupsConfig => ({
+  const groups = (
+    strategy: ModelGroupRoute['strategy'],
+    candidates: ModelGroupRoute['candidates'],
+    members: ModelGroupRoute['candidates'] = [plain('a'), plain('b')],
+    innerStrategy: ModelGroupRoute['strategy'] = 'expiring',
+  ): ModelGroupsConfig => ({
     sourceRoutes: [{ id: 'auto:openai', name: 'OpenAI', strategy: 'expiring', auto: true, sources: [{ providerId: 'a' }, { providerId: 'b' }] }],
     routes: [
       { id: 'r1', name: 'Mine', strategy, candidates },
-      ...(members.length > 0 ? [{ id: 'src:gpt', name: 'GPT', strategy: 'expiring' as const, parent: { id: 'auto:openai', name: 'OpenAI', model: 'gpt' }, candidates: members }] : []),
+      ...(members.length > 0 ? [{ id: 'src:gpt', name: 'GPT', strategy: innerStrategy, parent: { id: 'auto:openai', name: 'OpenAI', model: 'gpt' }, candidates: members }] : []),
     ],
   });
   const make = (config: ModelGroupsConfig) => createModelGroupResolver({
@@ -1041,8 +1046,10 @@ describe('a source that refers to a combined provider', () => {
     expect(alone).toMatchObject({ route: { providerId: 'b' }, why: 'expiring' });
   });
 
-  it('rotates between rows, not between the members of one row', async () => {
-    const resolver = make(groups('rotate', [merged, plain('api')]));
+  // §3.3, PR #14167 (unit): resolving and adopting a mixed route must advance by row.
+  // The flat weighted-route cases do not exercise the expanded signature at commit time.
+  it.each(['rotate', 'weighted'] as const)('%s advances between rows after adoption', async (strategy) => {
+    const resolver = make(groups(strategy, [merged, plain('api')]));
     const picks: string[] = [];
     for (let i = 0; i < 4; i += 1) {
       const adopted = await resolver.resolve({ selection });
@@ -1050,6 +1057,66 @@ describe('a source that refers to a combined provider', () => {
       if (adopted.outcome === 'routed') picks.push(adopted.route.providerId);
     }
     expect(picks).toEqual(['b', 'api', 'b', 'api']);
+  });
+
+  // §3.3, PR #14167 (unit): the inner rotation changes the representative from a to b.
+  // With equally healthy rows the outer automatic rotation must still advance to api.
+  it('advances the automatic rotation when the previous row now has a different representative', () => {
+    const outer = route('expiring');
+    outer.candidates = outer.candidates.map((candidate, index) => index < 2
+      ? { ...candidate, via: { key: 'combined', name: 'Combined', strategy: 'rotate' } }
+      : candidate);
+    const picked = pickModelGroupCandidate(outer, [fact(null), fact(null), fact(null)], {
+      now: NOW, lastPickedKey: modelGroupCandidateKey(plain('a')),
+    });
+    expect(picked.trace[picked.index!]).toMatchObject({ providerId: 'api', state: 'picked' });
+  });
+
+  // §3.3, PR #14167 (unit): outer order must supply the inner cheapest picker with real prices.
+  // Flat cheapest tests never use a non-cheapest outer route.
+  it('reads listed prices for the combined provider inside an ordered route', async () => {
+    const quote = (providerId: string, outputPerMtok: number) => ({
+      providerId, modelId: 'gpt', outputPerMtok, inputPerMtok: 1,
+      currency: 'USD' as const, source: 'user-override' as const, approximate: false,
+    });
+    const config = groups('order', [merged], undefined, 'cheapest');
+    const resolver = createModelGroupResolver({
+      config: () => config, views: async () => [view('a'), view('b')], agents: () => ['codex'],
+      harnessInstalled: async () => true, quotaWindows: async () => new Map(), scope: () => 'owner', now: () => NOW,
+      pricing: async () => ({ gateway: null, reference: { a: { gpt: quote('a', 10) }, b: { gpt: quote('b', 2) } } }),
+    });
+    expect(await resolver.resolve({ selection, dryRun: true })).toMatchObject({ route: { providerId: 'b' }, why: 'cheapest' });
+  });
+
+  // §3.3, PR #14167 (unit): during reevaluation a nested headroom picker uses the same
+  // 20-point retention threshold as a flat route, even under outer order.
+  it.each([
+    ['order', 80, 1],
+    ['order', 10, 0],
+    ['rotate', 80, 2],
+  ] as const)('re-evaluates inner headroom under outer %s with a %i-point lead', (strategy, lead, index) => {
+    const combined = [plain('a'), plain('b')].map((candidate) => ({
+      ...candidate, via: { key: 'combined', name: 'Combined', strategy: 'headroom' as const },
+    }));
+    const members = [fact([week(90, 100)]), fact([week(90 - lead, 100)])];
+    const [candidates, facts] = strategy === 'order'
+      ? [combined, members]
+      : [[plain('api'), ...combined], [fact(null), ...members]];
+    expect(pickModelGroupCandidate({ ...route(strategy), candidates }, facts, {
+      now: NOW, keepKey: modelGroupCandidateKey(plain('a')),
+    }).index).toBe(index);
+  });
+
+  // §3.3, PR #14167 (unit): the resolver must count an overlapping unsplit pool once in
+  // either order. The exact-key duplicate test below has no account-slot suffix.
+  it.each([false, true])('only counts the first appearance of a local pool (combined first: %s)', async (combinedFirst) => {
+    const candidates = combinedFirst ? [merged, plain('a')] : [plain('a'), merged];
+    const config = groups('order', candidates, [
+      { ...plain('a'), accountId: 'slot-1' }, { ...plain('a'), accountId: 'slot-2' },
+    ]);
+    const result = await make(config).resolve({ selection, dryRun: true });
+    expect(result.trace.map((entry) => entry.accountId ?? null)).toEqual(combinedFirst ? ['slot-1', 'slot-2'] : [null]);
+    expect(result).toMatchObject({ route: combinedFirst ? { accountId: 'slot-1' } : { providerId: 'a' } });
   });
 
   it('counts a source once, follows the row switch, and skips a row whose combined provider is gone', async () => {

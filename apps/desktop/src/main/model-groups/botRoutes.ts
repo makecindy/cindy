@@ -97,5 +97,8 @@ export function botModelGroupsSignature(chain: readonly BotModelRoute[], config:
   const start = chain.flatMap((route) => (route.modelGroup ? [route.modelGroup] : []));
   if (start.length === 0) return undefined;
   return JSON.stringify(reachableGroupIds(start, config).sort()
-    .map((id) => config.routes.find((route) => route.id === id) ?? { id, missing: true }));
+    .map((id) => {
+      const route = config.routes.find((item) => item.id === id);
+      return route ? expandMergedSources(route, config) : { id, missing: true };
+    }));
 }

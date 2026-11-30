@@ -10,7 +10,7 @@ import type {
   ModelGroupTraceQuota,
   ModelGroupTraceWhy,
 } from '../../shared/modelGroups.js';
-import { modelGroupCandidateKey, modelGroupWeight } from '../../shared/modelGroups.js';
+import { modelGroupCandidateKey, modelGroupCandidateRowKey, modelGroupWeight } from '../../shared/modelGroups.js';
 import { pickRouteMember, PROVIDER_GROUP_SIMILAR_URGENCY, type RouteWeightStep } from '../provider-group/scheduler.js';
 import { FIVE_HOURS_MS, quotaWindowsScheduleState } from '../provider-group/usage.js';
 import {
@@ -333,6 +333,8 @@ export function pickModelGroupCandidate(
     now: number;
     /** 上一次采用的候选(「轮流」「用完再换」「自动」软轮转用)。 */
     lastPickedKey?: string | null;
+    /** 上次采用时的外层行，引用的成员后来移除也能保持行的位置。 */
+    lastPickedRowKey?: string | null;
     needsImage?: boolean;
     /** 「按权重」上一次采用后的计数。 */
     weightCounters?: ReadonlyMap<string, number>;
@@ -352,9 +354,11 @@ export function pickModelGroupCandidate(
     const fact = facts[index];
     const state = fact?.windows ? quotaWindowsScheduleState(fact.windows, now) : null;
     // 「余量最多的先用」按剩余占比排：说明里写的余量与排序用的是同一个窗口。
-    const headroom = route.strategy === 'headroom' ? modelGroupHeadroom(fact?.windows ?? null, now) : null;
+    const outerUsesHeadroom = route.strategy === 'headroom';
+    const innerUsesHeadroom = candidate.via?.strategy === 'headroom';
     // 引用合并的供应商的那一行展开出来的成员(via)：同一行里按合并的供应商自己的选法挑，「余量最多」时要它自己的余量。
-    const innerHeadroom = candidate.via?.strategy === 'headroom' ? headroom ?? modelGroupHeadroom(fact?.windows ?? null, now) : null;
+    const headroom = outerUsesHeadroom || innerUsesHeadroom ? modelGroupHeadroom(fact?.windows ?? null, now) : null;
+    const remaining = fact?.inner ? fact.inner.headroom : headroom?.left ?? null;
     const quota = headroom?.window ?? state?.quota ?? null;
     const running = typeof fact?.running === 'number' && Number.isFinite(fact.running) && fact.running > 0
       ? Math.floor(fact.running)
@@ -369,11 +373,11 @@ export function pickModelGroupCandidate(
       tight: fact?.inner ? fact.inner.fiveHourTight : state?.fiveHourTight ?? false,
       urgency: fact?.inner ? fact.inner.urgency : state?.urgency ?? null,
       quota,
-      headroom: fact?.inner && route.strategy === 'headroom' ? fact.inner.headroom : headroom?.left ?? null,
+      headroom: outerUsesHeadroom ? remaining : null,
       // 外层「按权重」看那一行的权重；成员自己的权重只在同一行里用。
       weight: modelGroupWeight(candidate.via ? candidate.via.weight : candidate.weight),
       group: candidate.via?.key ?? null,
-      innerHeadroom: innerHeadroom?.left ?? null,
+      innerHeadroom: innerUsesHeadroom ? remaining : null,
       payAsYouGo: fact?.payAsYouGo === true && quota === null && !fact?.inner,
       running,
     };
@@ -410,18 +414,23 @@ export function pickModelGroupCandidate(
       }), strategy, { lastPicked: options.lastPickedKey ?? null });
       winner = inReady.find((row) => row.key === result.key) ?? inReady[0];
       const keep = options.keepKey ? inReady.find((row) => row.key === options.keepKey) : undefined;
-      if (keep && keep !== winner && keepsCurrent(strategy, keep, winner, facts)) winner = keep;
+      if (keep && keep !== winner && keepsCurrent(
+        strategy, { index: keep.index, headroom: keep.innerHeadroom },
+        { index: winner.index, headroom: winner.innerHeadroom }, facts,
+      )) winner = keep;
       if (result.plain) reason = 'order';
     }
     innerWhy.set(group, reason);
     for (const row of members) if (row !== winner) benched.add(row.index);
   }
   /** 这条路由的选法眼里的一项：普通来源是它自己，合并的那一行是整行。 */
-  const entryKey = (row: (typeof rows)[number]) => row.group ?? row.key;
+  const entryKey = (row: (typeof rows)[number]) => modelGroupCandidateRowKey(row.candidate);
   const lastRow = options.lastPickedKey ? rows.find((row) => row.key === options.lastPickedKey) : undefined;
-  const outerLast = lastRow ? entryKey(lastRow) : options.lastPickedKey ?? null;
+  const outerLast = options.lastPickedRowKey ?? (lastRow ? entryKey(lastRow) : options.lastPickedKey ?? null);
   const usable = rows.filter((row) => row.usable && !benched.has(row.index));
   const ready = usable.filter((row) => !row.limited);
+  const current = options.keepKey ? rows.find((row) => row.key === options.keepKey) : undefined;
+  const keep = current ? ready.find((row) => entryKey(row) === entryKey(current)) : undefined;
 
   let picked: (typeof rows)[number] | null = null;
   let why: ModelGroupTraceWhy = 'only';
@@ -432,9 +441,9 @@ export function pickModelGroupCandidate(
     if (route.strategy === 'expiring') {
       const auto = pickAutoCandidate(ready, usable, {
         now,
-        lastPickedKey: options.lastPickedKey,
+        lastPickedKey: ready.find((row) => entryKey(row) === outerLast)?.key,
         usageProfile: options.usageProfile,
-        keepKey: options.keepKey,
+        keepKey: keep?.key ?? options.keepKey,
       });
       picked = auto.picked;
       strategyWhy = auto.why;
@@ -455,14 +464,15 @@ export function pickModelGroupCandidate(
       }), route.strategy, { lastPicked: outerLast, weightCounters: options.weightCounters });
       picked = ready.find((row) => entryKey(row) === result.key) ?? ready[0];
       weightStep = result.weightStep;
-      const keep = options.keepKey ? ready.find((row) => row.key === options.keepKey) : undefined;
       if (keep && keep !== picked && keepsCurrent(route.strategy, keep, picked, facts)) {
         picked = keep;
         weightStep = undefined;
       }
       // 谁都读不到额度／谁都没有标价时只是按列表顺序取了第一个，不说它余量最多、最省钱。
       if (result.plain) strategyWhy = 'order';
-      else if (route.strategy === 'drain' && lastRow && entryKey(picked) !== outerLast) strategyWhy = 'drainNext';
+      else if (route.strategy === 'drain' && entryKey(picked) !== outerLast && entries.some((row) => entryKey(row) === outerLast)) {
+        strategyWhy = 'drainNext';
+      }
       why = usable.length === 1 ? 'only' : strategyWhy;
       if (why === 'cheapest') {
         const cost = costOf(facts[picked.index]);

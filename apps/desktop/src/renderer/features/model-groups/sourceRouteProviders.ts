@@ -329,13 +329,14 @@ export interface SourceRoutePluginEngines {
 
 /**
  * 合并了插件执行引擎(如本机 Antigravity + 分享来的 Antigravity)的供应商路由在选择器里的样子：
- * 与内置供应商路由同一条规则，拼成一个带路由角标的插件引擎格，它合并的成员不再各自单列。
+ * 与内置供应商路由同一条规则，拼成一个带路由角标的插件引擎格；添加来源时同时保留真实成员。
  */
 export function withSourceRoutePluginEngines(
   engines: readonly PluginEngineChoice[],
   config: ModelGroupsConfig | null | undefined,
   current?: { providerId: string; modelId: string; deviceId?: string | null; keepMember?: boolean } | null,
   label?: (name: string, members: number) => string,
+  keepMembers = false,
 ): SourceRoutePluginEngines {
   const routes = (config?.sourceRoutes ?? []).filter((route) => !route.hidden);
   const none: SourceRoutePluginEngines = { engines: [...engines], hit: () => null, shownAs: () => null };
@@ -419,7 +420,7 @@ export function withSourceRoutePluginEngines(
       hidden: undefined,
       suspended: undefined,
     });
-    for (const member of members) {
+    for (const member of keepMembers ? [] : members) {
       const isCurrent = member.providerId === current?.providerId && (member.deviceId ?? null) === (current.deviceId ?? null);
       if (isCurrent && (current?.keepMember || !hits.has(`${id}\u0000${current!.modelId}`))) continue;
       memberOf.set(memberKey(member.deviceId, member.providerId), id);

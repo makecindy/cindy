@@ -25,14 +25,12 @@ export function useProviderOpen(source: ProviderSourceRef | null | undefined): (
 
 /**
  * 一行说明里的名字，带箭头、可以点进它的详情：供应商(ProviderLink)与路由里引用的合并的供应商共用这一个写法。
- * `marker` 是给测试与设置搜索认的 data 属性。
+ * `marker` 是给测试认的 data 属性。
  */
-export function RowDetailLink({ name, label, action, onOpen, marker, className }: {
+export function RowDetailLink({ name, label, onOpen, marker, className }: {
   name: string;
   /** 读屏名称，如「打开供应商：OpenAI」。 */
   label: string;
-  /** 设置搜索用的英文说明(data-settings-search-action)。 */
-  action: string;
   onOpen(): void;
   marker?: Record<`data-${string}`, string>;
   className?: string;
@@ -41,7 +39,7 @@ export function RowDetailLink({ name, label, action, onOpen, marker, className }
     <button
       type="button"
       {...marker}
-      data-settings-search-action={action}
+      data-settings-search-action="Opens the source details from a routing row without changing a setting"
       aria-label={label}
       onClick={onOpen}
       className={cn(
@@ -64,6 +62,6 @@ export function ProviderLink({ source, name, className }: { source: ProviderSour
   if (!open) return <>{name}</>;
   return (
     <RowDetailLink name={name} label={t('modelGroups.overview.openProvider', { name })} onOpen={open} className={className}
-      action="Opens this provider's page in Model providers; changes no setting" marker={{ 'data-provider-link': source.providerId }} />
+      marker={{ 'data-provider-link': source.providerId }} />
   );
 }

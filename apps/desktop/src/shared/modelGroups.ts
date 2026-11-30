@@ -719,6 +719,11 @@ export function modelGroupCandidateBaseKey(key: string): string {
   return marker >= 0 ? key.slice(0, marker) : key;
 }
 
+/** 展开后的成员在外层选法里沿用引用行的身份。 */
+export function modelGroupCandidateRowKey(candidate: ModelGroupCandidate): string {
+  return candidate.via?.key ?? modelGroupCandidateKey(candidate);
+}
+
 /** 从候选键里读出本机账号槽位 id（若带了账号后缀）。 */
 export function modelGroupCandidateAccountId(key: string): string | undefined {
   const marker = key.indexOf(CANDIDATE_ACCOUNT_MARKER);
@@ -971,10 +976,23 @@ export function findModelGroupRoute(
 export function expandMergedSources(route: ModelGroupRoute, config: Pick<ModelGroupsConfig, 'routes' | 'sourceRoutes'>): ModelGroupRoute {
   if (route.parent || !route.candidates.some((candidate) => candidate.merged)) return route;
   const seen = new Set<string>();
+  const localPools = new Set<string>();
+  const localAccounts = new Set<string>();
   const out: ModelGroupCandidate[] = [];
   const push = (candidate: ModelGroupCandidate) => {
     const key = modelGroupCandidateKey(candidate);
     if (seen.has(key)) return;
+    if (!candidate.agentDeviceId && !candidate.merged) {
+      // 一个本机池覆盖它的账号槽位。不同槽位仍可独立参与，重叠时保留先列出的来源。
+      const baseKey = modelGroupCandidateBaseKey(key);
+      if (candidate.accountId) {
+        if (localPools.has(baseKey)) return;
+        localAccounts.add(baseKey);
+      } else {
+        if (localAccounts.has(baseKey)) return;
+        localPools.add(baseKey);
+      }
+    }
     seen.add(key);
     out.push(candidate);
   };
@@ -987,7 +1005,7 @@ export function expandMergedSources(route: ModelGroupRoute, config: Pick<ModelGr
     const owner = (config.sourceRoutes ?? []).find((item) => item.id === merged.id);
     const child = config.routes.find((item) => item.parent?.id === merged.id && (item.parent.model ?? item.id) === merged.model);
     if (!owner || !child || child.candidates.length === 0) {
-      push({ ...row, off: true });
+      push({ ...candidate, off: true });
       continue;
     }
     const via = {

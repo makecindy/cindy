@@ -697,7 +697,6 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
                         <>
                           {merged.owner ? (
                             <RowDetailLink name={merged.name} label={t('modelGroups.overview.openRoute', { name: merged.name })}
-                              action="Opens the combined provider this source refers to; changes no setting"
                               marker={{ 'data-model-group-merged-link': merged.owner.id }}
                               onOpen={() => setView({ kind: 'source', id: merged.owner!.id })} />
                           ) : merged.name}
