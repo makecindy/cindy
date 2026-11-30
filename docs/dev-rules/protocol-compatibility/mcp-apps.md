@@ -42,7 +42,7 @@ Host UI 以整版安装/更新批准有效、已启用及当前 manifest 声明�
 App 卡片是既有 assistant 消息 content 的可选 `mcpApp` 字段，且必须有 Main 写入的
 `agentMeta.mcpApp` 标记；旧客户端不解析该字段，仍可阅读原工具返回的文本。
 新控制端连接旧 Host 时拒绝该 channel 并提示更新执行电脑，不回退到执行任意 HTML。
-完整交互需要执行电脑和查看端都支持 MCP Apps；共享任务访客不开放该入口。
+完整卡片交互需要执行电脑和查看端都支持 MCP Apps。共享任务访客继续使用卡片历史摘要。
 共享访客的消息历史与推送只携带 `content.mcpAppHistory: { version: 1, title, text }`，
 不发送完整 `mcpApp`、调用参数、服务器身份、schema、structuredContent 或 View-only `_meta`；
 `text` 仅来自结果的 text 块。同账号与本机继续读取完整记录，持久化数据不变。
@@ -77,6 +77,20 @@ HTML 资源模块增加独立 App 资源额度和内联承载视图，
 fingerprint，须遵守 [冷更边界](../mobile-development.md#原生配置与-runtime-fingerprint冷更边界)。
 旧 Mobile binary 保留卡片文本并提示更新手机，不回退到同源或 opaque-origin srcdoc。
 
+
+## 插件页面任务
+
+Session 元数据新增 `source: "plugin-page"` 和可选 `pluginSession: { instanceId, name }`。桌面使用现有插件任务回执按 Session ID 投影来源。来源安装凭证、页面 ID 和业务数据留在原提供端。独立 Host 的共用 Session 读取使用原查询。桌面和手机继续使用现有 Session 列表、详情和变更通路。
+
+`updatePage` 增量接受 `hoverText`、`preview` 和 `phase`。原提供端仍按 Session、插件实例和已绑定页面校验。预览沿 Session 原有 `preview` 字段传输，可选 `pluginPageHoverText` 和 `pluginPageActivityPhase` 随现有列表、详情及 `local-db:sessions:patched` 同步。旧浏览端可忽略新增字段，旧回执无需回填。未读和共享授权复用现有通路，页面资源与安装批准的判据维持原契约。
+
+既有 `maker:mcp-apps:v1` 增量接受 `open-session`。调用的首参数是 Session ID，操作可带 `openId`、`sdkCacheHashes` 和显示环境。原提供端按账号库内的任务及回执解析已启用插件的获准具名视图。浏览端按当前任务的实际来源电脑转发。打开响应可带原提供端视图声明的 `readyWhen: "document-load"`，桌面沙箱描述符也保留该字段。文档模式等待当前资源完成加载，省略或不识别该字段时等待 SDK 初始化成功。旧卡片沿用原显示行为，安装批准和权限仍按原视图绑定执行。资源供给、上下文、标准 RPC、取消和关闭沿用已绑定 View 的协议及预算；开页和 poll 沿用不写共享结果缓存的选项。
+
+共享链接沿用现有成员及任务校验。页面打开和初始化须有该任务的 `history.read`，交互调用须有该任务的 `input.send`。回执沿 View 的 caller、Session 和账号代次校验。未授权访客的历史卡片仍只有旧摘要。执行端以 `MCP_APP_PLUGIN_DISABLED`、`MCP_APP_PLUGIN_UNINSTALLED` 分别报告缺少可运行插件的两种原因。
+
+作者用 `cindy.tasks.capabilities().operations` 探测 `createPage` 和 `updatePage`。已安装插件原批准按现有规则有效。旧客户端继续使用原 Session 和卡片协议。页面任务需查看端和原提供端均支持 `open-session`，旧执行端拒绝该操作时只影响该页。新增数据走已有 invoke/invoke-result 和 Session 事件，官方及自建中转透明转发。Mobile 使用既有 WebView 隔离与供片模块，原生接口未变化。
+
+实现位于 `mcp-apps/pluginSession.ts`、`mcp-apps/operations.ts`、`mcp-apps/remoteViews.ts`、`sharedTaskDispatch.ts` 与 Mobile `PluginSessionPage.tsx`。定向回归见 `pluginSession.test.ts`、`pluginServer.test.ts`、`remoteViews.test.ts`、`sharedTaskDispatch.test.ts` 和 Mobile `mcpAppCard.test.tsx`。
 
 ## 单卡页面状态
 

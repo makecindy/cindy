@@ -67,6 +67,8 @@ export function UnifiedModelRow({
   providers,
   onReveal,
   onSelect,
+  onPick,
+  onDoublePick,
   onStar,
   onRevealForKeyboard,
   priceDisplay,
@@ -105,14 +107,19 @@ export function UnifiedModelRow({
   effortLabelOf: (agent: AgentKind, effort: Effort) => string;
   providers: readonly ProviderView[];
   onReveal: (anchor: UnifiedAnchor, element: HTMLElement, toggle?: boolean) => void;
+  /** Enter 选中并收起面板；普通入口的单击也走此回调。 */
   onSelect: () => void;
+  /** 单击 / 空格选中但留着面板。指针首击携带行元素，供双击匹配。 */
+  onPick?: (pointerRow: HTMLElement | null) => void;
+  /** 等待同一行的首次点击写入；不受首次点击正在保存的置灰状态影响。 */
+  onDoublePick?: (pointerRow: HTMLElement) => void;
   /** Omit for model-only selectors that do not expose personal favorite configs. */
   onStar?: () => void;
   /** Keyboard opening also moves focus into the configuration. */
   onRevealForKeyboard: (anchor: UnifiedAnchor, element: HTMLElement) => void;
   /** 行内价格展示;不传 = 无报价。字段语义见 `UnifiedRowPriceDisplay`。 */
   priceDisplay?: UnifiedRowPriceDisplay;
-  configurationEnabled?: boolean;
+  configurationEnabled?: boolean | 'harness';
   /**
    * false = 这一行不出配置浮层(不画自定义按钮、不响应右键 / ←),行内仍按 configurationEnabled
    * 显示深度与 Fast。用于收藏区里另一台电脑的收藏:它的配置要在那台电脑的目录里调。
@@ -150,8 +157,8 @@ export function UnifiedModelRow({
     if (!paymentRequired && customizable) onReveal(anchor, element, toggle);
   };
   const tripleTitle = `${engineOption.label}${
-    configurationEnabled && config.effort ? ` · ${effortLabelOf(config.agent, config.effort)}` : ''
-  }${configurationEnabled && config.fast ? ` · ${t(config.fast === 'ultrafast' ? 'newChat.modelSelector.speed.ultrafast' : 'newChat.modelSelector.speed.fast')}` : ''}`;
+    configurationEnabled === true && config.effort ? ` · ${effortLabelOf(config.agent, config.effort)}` : ''
+  }${configurationEnabled === true && config.fast ? ` · ${t(config.fast === 'ultrafast' ? 'newChat.modelSelector.speed.ultrafast' : 'newChat.modelSelector.speed.fast')}` : ''}`;
   const paymentRequiredActionLabel = paymentRequired
     ? [displayName, showModelId ? wireModelId : null, paymentRequiredUnlockLabel ?? paymentRequiredLabel]
         .filter(Boolean)
@@ -182,11 +189,25 @@ export function UnifiedModelRow({
       event.preventDefault();
       openConfig(event.currentTarget);
     },
-    onClick: () => {
+    onClick: (event: ReactMouseEvent<HTMLDivElement>) => {
+      // 双击的第二下:选中已在第一下发出,收起交给 onDoubleClick。
+      if (onPick && event.detail > 1) return;
       if (interactionDisabled) return;
       if (paymentRequired) onPaymentRequired?.();
+      else if (onPick) onPick(event.detail === 1 ? event.currentTarget : null);
       else onSelect();
     },
+    ...(onDoublePick
+      ? {
+          onDoubleClick: (event: ReactMouseEvent<HTMLDivElement>) => {
+            if (paymentRequired) return;
+            // 行内按钮(☆ / 自定义)自己吃掉单击,双击冒上来时也不能把面板收掉。
+            const inner = (event.target as Element).closest('button');
+            if (inner && event.currentTarget.contains(inner)) return;
+            if (event.detail === 2) onDoublePick(event.currentTarget);
+          },
+        }
+      : {}),
     onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => {
       if (event.target !== event.currentTarget || interactionDisabled) return;
       if (paymentRequired) {
@@ -204,7 +225,8 @@ export function UnifiedModelRow({
       }
       if (event.key !== 'Enter' && event.key !== ' ') return;
       event.preventDefault();
-      onSelect();
+      if (event.key === ' ' && onPick) onPick(null);
+      else onSelect();
     },
   };
 
@@ -335,10 +357,10 @@ export function UnifiedModelRow({
         {measurementOnly
           ? <span className="h-3 w-3 shrink-0" />
           : <engineOption.Mark size={12} className="shrink-0" />}
-        {configurationEnabled && config.effort && (
+        {configurationEnabled === true && config.effort && (
           <span className="truncate">{effortLabelOf(config.agent, config.effort)}</span>
         )}
-        {configurationEnabled && config.fast && (measurementOnly
+        {configurationEnabled === true && config.fast && (measurementOnly
           ? <span style={{ width: 11, height: 11 }} className="shrink-0" />
           : <SpeedIcon mode={config.fast} size={11} className="shrink-0" />)}
       </span>

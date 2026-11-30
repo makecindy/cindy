@@ -14,6 +14,7 @@ import { scheduleNativeHistoryBackupCleanup } from './remote-agent/controller/na
 import { flushSessionPiTurnUsage, retryPendingPiUsageReceipts } from './maker-ipc/piUsageReceipts.js';
 import { onUsagePricingChanged } from './usage/pricingChanges.js';
 import { registerAccessibilitySupportIpc } from './accessibility-support-ipc.js';
+import { registerWorkerPrefsOwnerScopeIpc } from './workerPrefsOwnerScopeIpc.js';
 import { randomUUID } from 'node:crypto';
 import { mcpAppSchemePrivilege, registerMcpAppProtocol } from './mcp-apps/sandboxProtocol.js';
 import { listWorktreeRecycleStatus, controlWorktreeRecycle } from './worktree/recycleControls';
@@ -74,6 +75,7 @@ import {
 } from './worktree/recycleMaintenance';
 import { requestWorktreeRecycle } from './worktree/managedRecycle';
 import {
+  broadcastWorktreeChanged,
   getSessionRowSnapshot,
   patchSessionMetaInDb,
   recycleSessionWorktreeForStatusChange,
@@ -131,6 +133,7 @@ import {
 } from '../shared/windowBackdrop.js';
 import { isHardwareAccelerationDisabled } from './gpuRenderingPolicy.js';
 import { isAllowedBillingMailtoRequest } from '../shared/billing.js';
+import { parseDesktopQrHandoffId } from '../shared/authIpc';
 import path from 'node:path';
 import fs from 'node:fs';
 import { textFilePreviewResult, TEXT_PREVIEW_LIMIT_MB } from './text-file-preview';
@@ -155,6 +158,12 @@ import {
   readWindowFullscreenState,
   showMainWindowAndRestoreFullscreen,
 } from './mainWindowFullscreenStartup';
+import {
+  createStartupReveal,
+  type StartupRevealTrigger,
+} from './mainWindowStartupReveal';
+import { installMacFullscreenDesyncRecovery } from './macFullscreenRecovery';
+import { readPluginUiRegions } from './mcp-apps/visibility';
 import {
   installMainWindowMaximizeRecovery,
   installMainWindowNativeRestoreIntent,
@@ -499,6 +508,8 @@ import { cindyGhostSchemePrivilege } from './cindy-brain/runtime/electronSandbox
 import { fetchReleaseNotes, fetchReleaseNotesIndex } from './releaseNotesService';
 import { resolveWorkspacePathCached, resolveWorkspacePathBatchCached } from './pathResolver';
 import { registerLocalDbIpc } from './localDb/ipc/registerAll';
+// The Orca store's desktop ports depend on the account runtime. Load them after index.ts sets the profile.
+import './localDb/orcaTeamStore.desktop.js';
 import {
   claimProxiedChannels,
   createHostClient,
@@ -697,7 +708,7 @@ import { copyFileToClipboardWindows, copyFileToClipboardMacOS } from './fileClip
 import { COPY_TEXT_TO_CLIPBOARD_CHANNEL } from '../shared/textClipboard.js';
 import {
   readLinuxClipboardSnapshot,
-  supportsLinuxClipboard,
+  supportsHyprlandClipboard,
   writeLinuxClipboard,
 } from './remote-desktop/linuxClipboardNative';
 import { initHeartbeatService } from './heartbeatService';
@@ -819,7 +830,7 @@ import {
 // shadow savepoint 链的启动期对账(孤儿 refs/cindy/savepoints/* 清理)
 import { reconcileSavepointRefsForDeletedSessions } from './git-snapshot/savepointCleanup';
 // session-git-pr-context: 会话分支感知 + PR 关联状态 IPC
-import { registerGitContextIpc, disposeGitContext, refreshSchedulePr } from './git-context';
+import { registerGitContextIpc, disposeGitContext, refreshSchedulePr, readPrMergedAt } from './git-context';
 import { registerGitReviewDeviceOp, registerGitReviewIpc } from './git-review';
 import { registerProjectOrderIpc } from './projectOrderStore';
 import { registerSidebarSettingsIpc, loadSidebarSettingsSnapshot, setLocalMainViewHidden } from './sidebarSettingsStore';
@@ -935,8 +946,8 @@ import {
   setIsDetachedForBackend,
   setUserBrowserPageControlProvider,
 } from './mcp-integrations/browser.desktop.js';
-import { setPageControlGhostProvider } from './mcp-integrations/ghost.desktop.js';
-import { RsbWindowController } from './right-sidebar-window/controller.js';
+import { setPageControlGhostProvider, setSessionGoalActiveProvider } from './mcp-integrations/ghost.desktop.js';
+import { broadcastRsbWindowState, RsbWindowController } from './right-sidebar-window/controller.js';
 import { resolveRsbHostContextFromSession } from './right-sidebar-window/resolveHostContext.js';
 import { createRightSidebarWindow } from './right-sidebar-window/window.js';
 import { registerRsbWindowIpc } from './right-sidebar-window/ipc.js';
@@ -1268,6 +1279,7 @@ import {
   type SubagentModelSettingsPatch,
 } from '../shared/subagentModelSettings.js';
 import { isBrowserOpenablePath } from '../shared/browserOpenableExts.js';
+import { resolveConsoleExternalUrlForDesktop } from './consoleHandoff.js';
 import {
   getClientEndpoint,
   getClientEndpointForRealm,
@@ -1286,6 +1298,7 @@ import { applyDockIcon } from './app-icon.js';
 import { registerBillingIpc } from './billing/index.js';
 import {
   initModelAccess,
+  noteModelAccessAgentBinariesReady,
   noteManualXdKeySaved,
   noteManualXdKeyRemoved,
   refreshXdGatewayModels,
@@ -1369,7 +1382,7 @@ import { isClassicalReplyStyle } from '@cindy/maker-shared/classical-reply';
 import { registerModelGroupDecisionIpc } from './model-groups/decisionIpc.js';
 import { registerDesktopSshCodexProvidersReader } from './model-groups/desktopResolver.js';
 import { registerModelGroupsIpc } from './model-groups/ipc.js';
-import { registerFeishuGroupSettingsIpc } from './im/feishu/groupSettingsIpc.js';
+import { registerImChatSettingsIpc } from './im/shared/chatSettingsIpc.js';
 import { wireFeishuGroupProjectPorts } from './im/feishu/groupProjectPortsWiring.js';
 import { requireObject, requireString, throwIpcError } from './utils/ipcValidate.js';
 import { pickNativeAtResource } from './nativeAtResourcePicker.js';
@@ -1805,6 +1818,7 @@ async function attemptStartSchedulerOnce(): Promise<void> {
     if (getGoalTeardownGeneration() !== goalGenBefore) return;
     const scheduler = await startScheduler({
       refreshSchedulePr,
+      readPrMergedAt,
       maker,
       getDb: () => getDbClient().drizzle,
       getMainWindow: () => mainWindowRef,
@@ -1815,7 +1829,7 @@ async function attemptStartSchedulerOnce(): Promise<void> {
       resolvePreRunPlugin: (pluginId) => resolveGhostControlPointPlugin('will-schedule-run', pluginId),
       diagnosePreRunHookFailure: (command) =>
         diagnoseScheduleHookPluginForActiveOwner(command, async (pluginId) =>
-          (await getPluginMarketService().detail(pluginId)).name || undefined),
+          (await getPluginMarketService().detail(pluginId, { usage: 'none' })).name || undefined),
     });
     // startScheduler fences resets while its async startup is in flight. Keep
     // the boundary check immediately before listener publication as a second
@@ -2919,16 +2933,7 @@ const rsbWindowController = new RsbWindowController({
   settings: { read: readRsbWindowSettings, writePatch: writeRsbWindowSettingsPatch },
   createWindow: () => createRightSidebarWindow(),
   getMainWindow: () => mainWindowRef,
-  broadcastState: (state) => {
-    for (const win of BrowserWindow.getAllWindows()) {
-      if (win.isDestroyed()) continue;
-      try {
-        win.webContents.send(MAKER_PUSH.RSB_WINDOW_STATE_CHANGED, state);
-      } catch {
-        // window torn down mid-broadcast — ignore
-      }
-    }
-  },
+  broadcastState: state => broadcastRsbWindowState(BrowserWindow.getAllWindows(), state),
   sendToWindow: (win, channel, payload) => {
     try {
       win.webContents.send(channel, payload);
@@ -3110,6 +3115,11 @@ setUserBrowserPageControlProvider(
 );
 // The plugin providing "My browser" hides its own page tools from agents: one way to drive the user's browser.
 setPageControlGhostProvider(() => getGhostBrowserExtensionSlot().getPageControl()?.instanceId ?? null);
+// 倒置注入活跃 /goal 只读查询，供插件 session-context 槽按需读取，避免 ghost.desktop.ts 反向 import goal-host。
+setSessionGoalActiveProvider(async (sid) => {
+  const status = await getGoalController()?.getStatus(sid).catch(() => null);
+  return status?.status === 'active' || status?.status === 'usageLimited';
+});
 setBrowserSessionUploadRootResolver(async (sessionId) => {
   try {
     const meta = await getMakerCore().getSessionMeta(sessionId);
@@ -3183,7 +3193,7 @@ setRemotePluginManagementServices({
   market: {
     snapshot: legacyCatalog => getPluginMarketService().snapshot({ discoveryOnly: true, legacyCatalog }),
     query: input => getPluginMarketService().query(input),
-    recommendations: () => getPluginMarketService().recommendations(),
+    recommendations: publishers => getPluginMarketService().recommendations(undefined, publishers),
     detail: id => getPluginMarketService().detail(id),
     install: async (id, options, prompt, assertCurrent, assertScope) => {
       await getPluginMarketService().install(id, options, { consent: { prompt, initiator: 'user' }, assertCurrent, assertScope });
@@ -3777,6 +3787,7 @@ registerDisplayLanguagePreference();
 ipcMain.on('app-locale:get-preferred-system-locale-sync', (event) => {
   event.returnValue = getPreferredApplicationLocale();
 });
+registerWorkerPrefsOwnerScopeIpc(ipcMain, isTrustedAppRendererEvent);
 
 // renderer 侧 MainLayout mount 后主动拉一次冷启动期间缓存的 deep link /
 // --open-folder payload。pull-on-mount 路径专用,take 一次清空,重复调安全。
@@ -3977,7 +3988,16 @@ let windowsTrayMenu: Menu | null = null;
 // 已弹出的菜单在 native callback 前必须保留,即使语言切换清掉了当前缓存。
 const activeWindowsTrayMenus = new Set<Menu>();
 const windowsTrayLog = createLogger('windows-tray');
+const mainWindowRevealLog = createLogger('main-window');
 const CLOSE_BEHAVIOR_PROMPT_FALLBACK_DELAY_MS = 2_000;
+/**
+ * 文档加载完多久之后还没等到 `ready-to-show` 就兜底把主窗口显示出来。
+ *
+ * 正常路径用不到这个值：`ready-to-show`（渲染首帧）总是先到。兜底只兜「窗口从没
+ * 显示过 → 没有首帧 → `ready-to-show` 不来」这一种，见 mainWindowStartupReveal.ts
+ * 与 #13996。
+ */
+const MAIN_WINDOW_REVEAL_FALLBACK_DELAY_MS = 5_000;
 
 function buildDesktopTrayMenu(): Menu {
   return Menu.buildFromTemplate([
@@ -4964,6 +4984,15 @@ const createWindow = () => {
     // animation start so traffic-light padding returns before the end event.
     getDisplayBounds: (bounds) => screen.getDisplayMatching(bounds).bounds,
   });
+  installMacFullscreenDesyncRecovery(mainWindow, {
+    windowLabel: 'main',
+    trafficLightPosition: { x: 12, y: 16 },
+    minSize: { width: 800, height: 600 },
+    shouldShowWindowButtons: () => {
+      const regions = readPluginUiRegions(mainWindow);
+      return regions.workspace && regions.windowControls;
+    },
+  });
 
   // Wire resize / move / maximize / fullscreen listeners that persist the
   // state to disk on `close`. Must run before any user resize event fires.
@@ -5012,10 +5041,45 @@ const createWindow = () => {
     });
   }
 
-  // Show window only after content is rendered — eliminates theme flash
+  // Show window only after content is rendered — eliminates theme flash.
+  //
+  // `ready-to-show` 是渲染首帧的回声，而窗口从没显示过时可能永远没有首帧（GNOME
+  // Wayland 下合成器不给隐藏窗口发帧）。首帧不来 → `ready-to-show` 不来 → 窗口永远
+  // 不显示，用户只能再点一次图标，让第二个实例的 `show()` 去映射它（#13996）。
+  // 所以呈现除了 `ready-to-show` 还有一条兜底：文档加载完再等一会儿还没等到就照样
+  // 呈现。兜底只在 `ready-to-show` 没来过时才会跑，正常路径的无闪屏行为不变。
+  const startupReveal = createStartupReveal({
+    window: mainWindow,
+    reveal: (trigger) => revealMainWindow(trigger),
+    schedule: (callback, delayMs) => {
+      const handle = setTimeout(callback, delayMs);
+      handle.unref?.();
+      return handle;
+    },
+    cancel: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+    fallbackDelayMs: MAIN_WINDOW_REVEAL_FALLBACK_DELAY_MS,
+  });
   mainWindow.once('ready-to-show', () => {
+    startupReveal.onReadyToShow();
+  });
+  mainWindow.webContents.once('did-finish-load', () => {
+    startupReveal.onDidFinishLoad();
+  });
+
+  function revealMainWindow(trigger: StartupRevealTrigger): void {
     showMainWindowAndRestoreFullscreen(mainWindow, {
       restoreFullscreen: shouldRestoreMacFullscreen,
+    });
+    // 呈现结果与显示后端一起落盘：Wayland 首帧不来这类问题只能靠这几行定位
+    // （窗口有没有真的可见、合成器后端是 wayland 还是 x11）。
+    mainWindowRevealLog.info('main window revealed', {
+      trigger,
+      visible: mainWindow.isVisible(),
+      minimized: mainWindow.isMinimized(),
+      focused: mainWindow.isFocused(),
+      ...(process.platform === 'linux'
+        ? { ozonePlatform: app.commandLine.getSwitchValue('ozone-platform') }
+        : {}),
     });
     makeTestWindow.ready();
     refreshWindowsAppBadge();
@@ -5060,7 +5124,7 @@ const createWindow = () => {
     // 通过 IPC 'deep-link:take-pending' 主动拉取消费 (见 deepLink.ts pending
     // buffer 注释)。这样未登录用户冷启动后完成 Feishu OAuth → MainLayout 第一次
     // mount → 同一条 pull 路径消费 payload, 不会因为登录流程跳过而丢失意图。
-  });
+  }
 
   // 装饰动画闸门的兜底信号。主窗在 running turn 期间会关掉 backgroundThrottling,
   // 那之后 Renderer 的 visibilityState 就不再反映真实可见性,细节见模块头注释。
@@ -5902,7 +5966,7 @@ const registerIpcHandlers = () => {
     return imDefaultSettingsWire(channel);
   });
   wireFeishuGroupProjectPorts();
-  registerFeishuGroupSettingsIpc();
+  registerImChatSettingsIpc();
   if (!hostClientMode) {
     registerDesktopSshCodexProvidersReader(listSshCodexProviders);
     registerModelGroupsIpc();
@@ -7190,6 +7254,25 @@ const registerIpcHandlers = () => {
     return authManager.getLoginCaptchaChallengeUrl();
   });
 
+  // 扫码登录：本机已登录，在「远程控制 Cindy」弹窗为另一台设备出码并允许/拒绝。
+  // 仅本机界面使用（手机端直连 auth-server），不进入设备互联白名单。
+  ipcMain.handle('auth:qr-handoff:create', async (event) => {
+    assertTrustedAppRendererEvent(event);
+    return authManager.createQrLoginHandoff();
+  });
+  ipcMain.handle('auth:qr-handoff:state', async (event, handoffId: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const id = parseDesktopQrHandoffId(handoffId);
+    if (!id) return { success: false, code: 'INVALID_PARAMS' };
+    return authManager.getQrLoginHandoffState(id);
+  });
+  ipcMain.handle('auth:qr-handoff:decide', async (event, handoffId: unknown, approve: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const id = parseDesktopQrHandoffId(handoffId);
+    if (!id || typeof approve !== 'boolean') return { success: false, code: 'INVALID_PARAMS' };
+    return authManager.decideQrLoginHandoff(id, approve);
+  });
+
   ipcMain.handle('auth:logout', async () => {
     await authManager.logout();
   });
@@ -7768,6 +7851,7 @@ const registerIpcHandlers = () => {
     startBinaryBackgroundUpdates();
 
     instanceBinariesReady = true;
+    noteModelAccessAgentBinariesReady();
 
     return {
       claudeCode: { status: claudeRes.ready ? 'passed' as const : 'failed' as const, path: claudeRes.path },
@@ -7786,6 +7870,8 @@ const registerIpcHandlers = () => {
     'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
     'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture',
     'x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles',
+    // SSH access (SshAccessSetting): Sharing → Remote Login.
+    'x-apple.systempreferences:com.apple.preferences.sharing?Services_RemoteLogin',
   ]);
 
   // Open external URL in system default browser, plus a small allowlist of
@@ -7796,19 +7882,23 @@ const registerIpcHandlers = () => {
       try {
         const parsed = new URL(url);
         const isWebUrl = parsed.protocol === 'http:' || parsed.protocol === 'https:';
+        const trustedAppRenderer = isTrustedAppRendererEvent(event);
         // Mail links are restricted to the fixed billing inbox. Renderer content may
         // provide the localized subject/body, but it must not choose a recipient or
         // use mailto as a general-purpose external scheme.
         const isBillingMailto = isAllowedBillingMailtoRequest(
           url,
-          isTrustedAppRendererEvent(event),
+          trustedAppRenderer,
         );
         const isAllowedSystemSettingsUrl =
           process.platform === 'darwin' && allowedSystemSettingsUrls.has(url);
         if (!isWebUrl && !isBillingMailto && !isAllowedSystemSettingsUrl) {
           return { success: false };
         }
-        await shell.openExternal(url);
+        const targetUrl = isWebUrl
+          ? await resolveConsoleExternalUrlForDesktop(url, trustedAppRenderer)
+          : url;
+        await shell.openExternal(targetUrl);
         return { success: true };
       } catch {
         return { success: false };
@@ -9328,11 +9418,11 @@ const registerIpcHandlers = () => {
         }
       },
       write: (text) =>
-        supportsLinuxClipboard()
+        supportsHyprlandClipboard()
           ? writeLinuxClipboard({ text }, () => true, { checkLock: false })
           : clipboard.writeText(text),
       read: async () =>
-        supportsLinuxClipboard()
+        supportsHyprlandClipboard()
           ? (await readLinuxClipboardSnapshot(false, { checkLock: false })).content.text
           : clipboard.readText(),
     }),
@@ -9672,6 +9762,7 @@ const registerIpcHandlers = () => {
   ipcMain.handle('worktree-recycle:control', async (event, input: unknown) => {
     assertTrustedAppRendererEvent(event);
     await controlWorktreeRecycle(input);
+    broadcastWorktreeChanged('');
   });
 
   // ── 存储空间卡片(关于页)IPC:媒体总仓回收器 + 对账──
@@ -10701,7 +10792,8 @@ app.on('ready', async () => {
           throwIpcError('PRECONDITION_FAILED', 'The task already has a worktree');
         }
         return WorktreeManager.createWorktree(request, {
-          awaitFullCheckout: true,
+          trackBackgroundCheckout: true,
+          strictSelectiveCheckout: true,
           refreshDefaultSource: true,
           assertCurrent,
         });
@@ -12200,7 +12292,10 @@ function startReadyWorktreeMaintenance(): void {
     },
     recycleCurrentSession: (sessionId, status) =>
       recycleSessionWorktreeForStatusChange(sessionId, status),
-    onAttemptComplete: auditRegisteredWorktrees,
+    onAttemptComplete: async () => {
+      await auditRegisteredWorktrees();
+      broadcastWorktreeChanged('');
+    },
   });
 }
 

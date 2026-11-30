@@ -276,13 +276,9 @@ export function PluginDirectoryView(p: PluginDirectoryViewProps) {
                 foregroundStyle(colors.textSecondary),
               ]}
             >
-              {t(
-                p.items.length
-                  ? "plugins.listUnavailable"
-                  : "plugins.listLoadFailed",
-              )}
+              {p.errorMessage}
             </Text>
-            {!p.items.length && !p.loading ? (
+            {p.retryable && !p.items.length && !p.loading ? (
               <Button
                 label={t("plugins.detail.action.retry")}
                 onPress={() => void p.onRefresh()}

@@ -25,6 +25,7 @@ import { readAttachedWorktreeBranch } from './attachedBranch';
 import { gitExec, GitExecError } from './gitExec';
 import { ensureManagedWorktreeExcluded } from './managedWorktreeExclude';
 import { buildMultiboxRestoreArgs, deferCarriedMultiboxConfig, logMultiboxAddResult, shouldUseMultibox } from './multibox';
+import { withMultiboxHeavyOpQueue } from './worktreeConcurrency';
 import { applyWorktreeIncludeFile } from './includePatternsEngine';
 import { pathKey } from './liveSessionRefs';
 import {
@@ -33,6 +34,7 @@ import {
   withWorktreeRestoreMutation,
 } from './restoreLock';
 import { copyClaudeSiviDirs } from './WorktreeManager';
+import { clearBackgroundCheckoutFailure } from './backgroundCheckoutFailure';
 import { hasRecordedRecovery, restoreRecordedWorktree } from './restoreRecovery';
 import { readRecycleRecord, worktreeGeneration } from './recycleJournal';
 import { withWorktreeResourceLock } from './resourceLock';
@@ -262,7 +264,9 @@ async function addRestoredWorktree(
   // that path, defer only the just-copied base-identical config until snapshot apply.
   // Errors stay visible, never retried as a plain `git worktree add`.
   if (await shouldUseMultibox(baseRepo)) {
-    const { stdout } = await gitExec(buildMultiboxRestoreArgs(worktreePath, branch), baseRepo);
+    const { stdout } = await withMultiboxHeavyOpQueue(() =>
+      gitExec(buildMultiboxRestoreArgs(worktreePath, branch), baseRepo),
+    );
     logMultiboxAddResult(worktreePath, stdout);
     if (snapshot) await deferCarriedMultiboxConfig(baseRepo, worktreePath, snapshot);
     return;
@@ -385,7 +389,10 @@ async function getWorktreeRestorePlan(sessionId: string): Promise<WorktreeRestor
     return { status: { state: 'present', worktreePath, hasSnapshot: false }, parsed };
   }
   if (hasRecordedRecovery(recovery) && ['removed', 'removing', 'restoring'].includes(recovery.phase)) {
-    return { status: { state: 'restorable', worktreePath, hasSnapshot: true }, parsed };
+    return {
+      status: { state: 'restorable', worktreePath, hasSnapshot: Boolean(recovery.archive || recovery.snapshot?.ref) },
+      parsed,
+    };
   }
 
   const registeredForPath =
@@ -524,6 +531,7 @@ async function restoreWorktreeForSessionOnce(sessionId: string): Promise<Worktre
       return { ok: true, snapshotApplied: false };
     }
     await finishRestoredWorktree(sessionId, parsed, status.worktreePath, branch);
+    clearBackgroundCheckoutFailure(sessionId);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     log.warn(`[restore] worktree add failed for ${status.worktreePath}:`, msg);

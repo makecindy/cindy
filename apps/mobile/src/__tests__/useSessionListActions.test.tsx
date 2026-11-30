@@ -9,6 +9,7 @@ import { loadSharedSessionScheduleIndex, resetScheduleIndexThrottleForTesting } 
 import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import type { RemoteSession } from '@/session/types';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
+import { markDeviceAccessRevoked, clearDeviceAccessRevoked } from '@/device-link/accessRevoked';
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock('react-native', () => ({ Alert: { alert: vi.fn() }, Platform: { OS: 'ios' } }));
@@ -282,4 +283,104 @@ it.each(['pinned', 'automation'])('only marks the %s task read from inbox Done',
   expect(mocks.invoke).toHaveBeenCalledWith('host', 'notification:clear-session-attention',
     expect.arrayContaining(['task']), expect.anything());
   expect(Alert.alert).not.toHaveBeenCalled();
+});
+
+// Unit: archiving stamps optimistic archivedAt, settles to the host value (or clears
+// to null when an older host does not return archivedAt), and restoring clears it.
+it.each([
+  { label: 'modern host', hostArchivedAt: '2026-11-27T10:00:00.000Z', expected: '2026-11-27T10:00:00.000Z' },
+  { label: 'legacy host', hostArchivedAt: undefined, expected: null },
+])('reconciles archivedAt on archive and clears it on restore ($label)', async ({ hostArchivedAt, expected }) => {
+  const original = { ...task, id: 'archive-task', status: 'active', archivedAt: null } as RemoteSession;
+  remoteSessionStore.upsertDeviceSession('old-shard', 'Host', original);
+  vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
+  let resolvePatch: ((value: unknown) => void) | undefined;
+  mocks.invoke.mockImplementation((_device: string, channel: string) => {
+    if (channel === 'local-db:sessions:patch-meta') {
+      return new Promise((resolve) => { resolvePatch = resolve; });
+    }
+    return Promise.resolve(channel === 'maker:schedule:list-sidebar-index-runs' ? { runs: [] } : []);
+  });
+  const applyPatchSpy = vi.spyOn(remoteSessionStore, 'applySessionPatch');
+  mount();
+  let pending!: Promise<void>;
+  act(() => {
+    pending = actions.patchSession(original, { status: 'archived' });
+  });
+  await vi.waitFor(() => expect(resolvePatch).toBeDefined());
+  expect(applyPatchSpy).toHaveBeenCalledWith('old-shard', 'archive-task', {
+    status: 'archived',
+    archivedAt: expect.any(String),
+    snoozedUntil: null,
+    snoozedAt: null,
+  });
+  applyPatchSpy.mockClear();
+  await act(async () => {
+    resolvePatch!(
+      hostArchivedAt === undefined
+        ? { ...original, status: 'archived' }
+        : { ...original, status: 'archived', archivedAt: hostArchivedAt },
+    );
+    await pending;
+  });
+  expect(applyPatchSpy).toHaveBeenCalledWith(
+    'old-shard',
+    'archive-task',
+    expect.objectContaining({ status: 'archived', archivedAt: expected }),
+  );
+  applyPatchSpy.mockRestore();
+
+  const archived = { ...original, status: 'archived' as const, archivedAt: '2026-11-27T10:00:00.000Z' };
+  remoteSessionStore.upsertDeviceSession('old-shard', 'Host', archived);
+  mocks.invoke.mockResolvedValue({ ...archived, status: 'active', archivedAt: null });
+  await act(async () => {
+    await actions.patchSession(archived, { status: 'active' });
+  });
+  expect(remoteSessionStore.getSessions().find(s => s.id === 'archive-task')).toMatchObject({
+    status: 'active',
+    archivedAt: null,
+  });
+});
+
+// Unit, native alert and list projection after the same receipt the remote
+// transport returns. A timeout used to replay an ordinary delete in this hook.
+it.each(['confirmed', 'unknown', 'timeout', 'revoked'] as const)('keeps one delete and shows the outcome (%s)', async outcome => {
+  const original = { ...task, title: 'Fixture', status: 'active' } as RemoteSession;
+  remoteSessionStore.upsertDeviceSession('old-shard', 'Computer', original);
+  vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
+  mocks.invoke.mockImplementation(async (_host, channel) => {
+    if (channel !== 'local-db:sessions:patch-meta') return;
+    if (outcome === 'revoked') {
+      markDeviceAccessRevoked('host');
+      clearDeviceAccessRevoked('host');
+    }
+    if (outcome === 'unknown' || outcome === 'revoked') {
+      throw new Error('[REMOTE_RESULT_UNKNOWN] Task deletion could not be confirmed');
+    }
+    if (outcome === 'timeout') throw new Error('[INVOKE_TIMEOUT] original response lost');
+    return { id: original.id, status: 'deleted' };
+  });
+  mount();
+  await act(async () => { actions.showSessionOptions(original); });
+  await act(async () => { actions.handleSessionSheetAction('delete'); });
+  await act(async () => { actions.handleSessionSheetClosed(); });
+  const confirm = vi.mocked(Alert.alert).mock.calls[0]?.[2]?.find(button => button.style === 'destructive');
+  vi.mocked(Alert.alert).mockClear();
+  const reseed = vi.spyOn(remoteSessionStore, 'requestReseed');
+  try {
+    await act(async () => { confirm?.onPress?.(); });
+    if (outcome === 'unknown') expect(reseed).not.toHaveBeenCalled();
+  } finally {
+    reseed.mockRestore();
+  }
+  const writes = mocks.invoke.mock.calls.filter(call => call[1] === 'local-db:sessions:patch-meta');
+  expect(writes).toHaveLength(1);
+  if (outcome === 'unknown') {
+    expect(Alert.alert).toHaveBeenCalledExactlyOnceWith('session.screen.deleteUnconfirmed');
+  } else if (outcome === 'timeout') {
+    expect(Alert.alert).toHaveBeenCalledOnce();
+  } else {
+    expect(Alert.alert).not.toHaveBeenCalled();
+    expect(remoteSessionStore.getSessions().some(s => s.id === original.id)).toBe(false);
+  }
 });

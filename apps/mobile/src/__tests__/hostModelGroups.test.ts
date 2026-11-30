@@ -35,6 +35,7 @@ import {
 import {
   implicitMobileSourceRouteSelection,
   isMobileSourceRouteProviderId,
+  parseHostModelGroupsPayload,
   withMobileSourceRouteProviders,
 } from '@/session/sourceRouteProviders';
 import { parseCompanionModelGroups } from '@/session/companionProfileData';
@@ -55,9 +56,17 @@ const routed = {
 describe('the host computer\'s model groups over device-link', () => {
   it('treats an older computer without the channel as having no model groups', async () => {
     const invoke = vi.fn(async () => {
-      throw Object.assign(new Error('[CHANNEL_NOT_ALLOWED] model-groups:get'), { code: 'CHANNEL_NOT_ALLOWED' });
+      throw Object.assign(new Error("channel 'model-groups:get' not allowed remotely"), { code: 'CHANNEL_NOT_ALLOWED' });
     }) as unknown as RemoteInvoke;
     await expect(createMobileMakerTransport({ deviceId: 'old-desk', invoke }).listModelGroups()).resolves.toBeNull();
+  });
+
+  // Cloud status gap 7 / unit: a local policy refusal must not become an
+  // unsupported section. Exercise the same read as the model picker.
+  it('does not treat a transport refusal as a missing model groups capability', async () => {
+    const error = Object.assign(new Error('Encrypted transport is required'), { code: 'CHANNEL_NOT_ALLOWED' });
+    const invoke = vi.fn().mockRejectedValue(error) as unknown as RemoteInvoke;
+    await expect(createMobileMakerTransport({ deviceId: 'desk', invoke }).listModelGroups()).rejects.toBe(error);
   });
 
   it('asks an older computer again after a while, so an upgrade shows its modes without reopening the app', async () => {
@@ -183,6 +192,15 @@ describe('host model group strategies', () => {
       modelName: 'GPT', sourceName: 'A', why: 'order', pickWhy: 'drainNext', quota: null, trace: [],
     });
     expect(buildHostModelGroupRouteNote(fromNewHost, 'Kept', t, 'en', () => '')?.reason).toBe('models.modelGroups.why.drainNext');
+    const usageHabitFromHost = parseHostModelGroupResult({
+      outcome: 'routed', groupName: 'G', route: { agentKind: 'codex', providerId: 'a', model: 'gpt' },
+      modelName: 'GPT', sourceName: 'A', why: 'expiring', pickWhy: 'usageHabit', quota: { usedPercent: 30, resetAtMs: null }, trace: [],
+    });
+    expect(buildHostModelGroupRouteNote(usageHabitFromHost, 'Kept', t, 'en', () => '')?.reason).toBe('models.modelGroups.why.usageHabitQuota:70');
+    expect(reason('usageHabit')).toBe('models.modelGroups.why.usageHabit');
+    expect(reason('autoBalance')).toBe('models.modelGroups.why.autoBalance');
+    expect(reason('lessBusy')).toBe('models.modelGroups.why.lessBusy');
+    expect(reason('paygFallback')).toBe('models.modelGroups.why.paygFallback');
   });
 
   it('preserves route fastMode, parses sourceRoutes + expandedRoutes, and parses binding / switchOffer', async () => {
@@ -280,5 +298,199 @@ describe('host model group strategies', () => {
       location: { agentDeviceId: null },
       sshHostId: 'ssh-host-1',
     }]);
+  });
+
+  // 2026-11-27 回归：被控电脑在供应商路由里取消某个来源(source.off=true)后，
+  // 手机端选择器同样应将其恢复为独立供应商且不再映射回合并路由。
+  it('leaves turned-off source route members listed independently on mobile', () => {
+    const provider = (id: string) => ({
+      id, name: id, source: 'builtin', agents: ['codex'], auth: { method: 'api-key' }, connected: true, routing: { codex: {} },
+      models: { codex: [{ id: 'gpt-6', name: 'GPT-6', efforts: [] }] },
+    }) as unknown as import('@cindy/model-providers').ProviderView;
+    const payload = parseHostModelGroupsPayload({
+      routes: [],
+      sourceRoutes: [{
+        id: 'auto:openai',
+        name: 'OpenAI',
+        strategy: 'expiring',
+        sources: [{ providerId: 'openai' }, { providerId: 'own-gpt', off: true }, { providerId: 'openai', agentDeviceId: 'share:s1', off: true }],
+      }],
+      expandedRoutes: [{
+        id: 'src:gpt-6',
+        name: 'GPT-6',
+        strategy: 'expiring',
+        parent: { id: 'auto:openai', name: 'OpenAI' },
+        candidates: [
+          { agentKind: 'codex', providerId: 'openai', model: 'gpt-6' },
+          { agentKind: 'codex', providerId: 'own-gpt', model: 'gpt-6', off: true },
+          { agentKind: 'codex', providerId: 'openai', model: 'gpt-6', agentDeviceId: 'share:s1', off: true },
+        ],
+      }],
+    });
+    const remote = new Map([['share:s1', [provider('openai')]]]);
+    const listed = withMobileSourceRouteProviders([provider('openai'), provider('own-gpt')], payload, undefined, remote);
+    expect(listed.providers.map((item) => item.id)).toEqual(['sroute:auto:openai', 'own-gpt']);
+    expect(listed.shownAs('own-gpt')).toBeNull();
+    expect(listed.hidesRemote('share:s1', 'openai')).toBe(false);
+    expect(implicitMobileSourceRouteSelection(payload, { providerId: 'own-gpt', model: 'gpt-6' })).toBeNull();
+    expect(implicitMobileSourceRouteSelection(payload, { providerId: 'openai', model: 'gpt-6', agentDeviceId: 'share:s1' })).toBeNull();
+  });
+
+  // 2026-11-27 回归：手机端未绑定托管(keepMember: true)的进行中任务保留当前成员单列，
+  // 且跨前缀 wire id 的成员在托管中映射回合并条目的代表 modelId。
+  it('keeps detached current member visible and maps cross-prefix member wire id on mobile', () => {
+    const provider = (id: string, modelId: string) => ({
+      id, name: id, source: 'builtin', agents: ['codex'], auth: { method: 'api-key' }, connected: true, routing: { codex: {} },
+      models: { codex: [{ id: modelId, name: 'GPT-6', efforts: [] }] },
+    }) as unknown as import('@cindy/model-providers').ProviderView;
+    const payload = parseHostModelGroupsPayload({
+      routes: [],
+      sourceRoutes: [{
+        id: 'auto:openai',
+        name: 'OpenAI',
+        strategy: 'expiring',
+        sources: [{ providerId: 'openai' }, { providerId: 'byok-1' }, { providerId: 'openai', agentDeviceId: 'share:s1' }],
+      }],
+      expandedRoutes: [{
+        id: 'src:gpt-6',
+        name: 'GPT-6',
+        strategy: 'expiring',
+        parent: { id: 'auto:openai', name: 'OpenAI' },
+        candidates: [
+          { agentKind: 'codex', providerId: 'openai', model: 'gpt-6' },
+          { agentKind: 'codex', providerId: 'byok-1', model: 'byok/gpt-6' },
+          { agentKind: 'codex', providerId: 'openai', model: 'gpt-6', agentDeviceId: 'share:s1' },
+        ],
+      }],
+    });
+    const remote = new Map([['share:s1', [provider('openai', 'gpt-6')]]]);
+    const detached = withMobileSourceRouteProviders(
+      [provider('openai', 'gpt-6'), provider('byok-1', 'byok/gpt-6')],
+      payload,
+      { providerId: 'openai', modelId: 'gpt-6', agentDeviceId: 'share:s1', keepMember: true },
+      remote,
+    );
+    expect(detached.hidesRemote('share:s1', 'openai')).toBe(false);
+    expect(detached.shownAs('openai', null, 'share:s1')).toBeNull();
+
+    const managed = withMobileSourceRouteProviders(
+      [provider('openai', 'gpt-6'), provider('byok-1', 'byok/gpt-6')],
+      payload,
+      { providerId: 'byok-1', modelId: 'byok/gpt-6', keepMember: false },
+      remote,
+    );
+    expect(managed.providers.map((item) => item.id)).toEqual(['sroute:auto:openai']);
+    expect(managed.shownModelId('byok-1', 'byok/gpt-6', 'src:gpt-6')).toBe('gpt-6');
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：parseHostModelGroupsPayload 与 withMobileSourceRouteProviders 拼出的合并条目名字里的来源数。
+  // - Bug／规则依据：2026-11-29 用户裁决，别家插件引擎里同名的模型自动算作这一家合并路由的一个来源(model-groups.md §3.5)；
+  //   2026-11-30 自审发现手机只数并进来的成员，同一条路由电脑上写 2 个来源、手机上写 1 个。
+  // - 现有覆盖缺口：手机端没有带 sameModelsOnly 来源的用例。
+  // - 最小失败输入：一个 Anthropic 连接 + 一个只并同名模型的插件引擎来源(开着 / 关掉)。
+  // - tier：unit（纯函数，Node 环境）。
+  it('counts a plugin engine that only lends its same-named models as a source, without merging it', () => {
+    const anthropic = {
+      id: 'anthropic', name: 'Anthropic', source: 'builtin', agents: ['claude-code'], auth: { method: 'api-key' },
+      connected: true, routing: { 'claude-code': {} },
+      models: { 'claude-code': [{ id: 'claude-opus', name: 'Opus', efforts: [] }] },
+    } as unknown as import('@cindy/model-providers').ProviderView;
+    const listedWith = (off: boolean) => withMobileSourceRouteProviders([anthropic], parseHostModelGroupsPayload({
+      routes: [],
+      sourceRoutes: [{ id: 'auto:anthropic', name: 'Anthropic', sources: [
+        { providerId: 'anthropic' },
+        { providerId: 'acp-plugin:antigravity:agy', sameModelsOnly: true, ...(off ? { off: true } : {}) },
+      ] }],
+      expandedRoutes: [{
+        id: 'src:opus', name: 'Opus', parent: { id: 'auto:anthropic', name: 'Anthropic' },
+        candidates: [
+          { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus' },
+          { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'claude-opus' },
+        ],
+      }],
+    }), undefined, undefined, (name, members) => `${name} · ${members}`);
+    expect(listedWith(false).providers.map((item) => item.name)).toEqual(['Anthropic · 2']);
+    expect(listedWith(true).providers.map((item) => item.name)).toEqual(['Anthropic · 1']);
+    // 选中的仍是这一家自己的成员；引擎那一项手机不列。
+    expect(listedWith(false).hit('sroute:auto:anthropic', 'claude-opus')?.candidate.providerId).toBe('anthropic');
+  });
+
+  // 与桌面相同：路由只剩被隐藏的模型时，原成员不能重新列在手机选择器里。
+  // 真实入口为 withMobileSourceRouteProviders；此前没有零可见模型用例。最小输入：一个来源、一条 hidden child。Tier: unit。
+  it('keeps a merged member folded when all expanded models are hidden', () => {
+    const own = {
+      id: 'openai', name: 'OpenAI', source: 'builtin', agents: ['codex'], auth: { method: 'api-key' },
+      connected: true, routing: { codex: {} }, models: { codex: [{ id: 'gpt-6', name: 'GPT-6', efforts: [] }] },
+    } as unknown as import('@cindy/model-providers').ProviderView;
+    const payload = parseHostModelGroupsPayload({
+      routes: [], sourceRoutes: [{ id: 'auto:openai', name: 'OpenAI', sources: [{ providerId: 'openai' }] }],
+      expandedRoutes: [{ id: 'src:hidden', name: 'Hidden', parent: { id: 'auto:openai', name: 'OpenAI' }, hidden: true,
+        candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-6' }] }],
+    });
+    const listed = withMobileSourceRouteProviders([own], payload);
+    expect(listed.providers.map((item) => item.id)).toEqual(['sroute:auto:openai']);
+    expect(listed.hit('sroute:auto:openai', 'gpt-6')).toBeNull();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：parseHostModelGroupsPayload 与 withMobileSourceRouteProviders / isModelVisible。
+  // - Bug／规则依据：2026-11-28 对齐桌面端 MODEL_GROUP_EXPANDED_LIMIT(512) 避免截断，并防止首成员 hidden/suspended
+  //   污染合并供应商及按真实成员判定模型可见性。
+  // - 现有覆盖缺口：此前用例未测试超过 128 条展开路由、首成员隐藏/停用及成员级可见性覆盖。
+  // - 最小失败输入：150 条 expandedRoutes 被旧上限 128 截断；首成员 hidden=true/suspended=true 导致合并条目继承隐藏态。
+  // - tier：unit（纯函数，Node 环境）。
+  it('retains up to 512 expanded routes, ignores hidden/suspended first member, and evaluates member visibility on mobile', () => {
+    const manyExpanded = Array.from({ length: 150 }, (_, index) => ({
+      id: `src:m-${index}`,
+      name: `Model ${index}`,
+      parent: { id: 'auto:openai', name: 'OpenAI' },
+      candidates: [{ agentKind: 'codex' as const, providerId: 'openai', model: `m-${index}` }],
+    }));
+    const bigPayload = parseHostModelGroupsPayload({
+      routes: [],
+      sourceRoutes: [{ id: 'auto:openai', name: 'OpenAI', sources: [{ providerId: 'openai' }] }],
+      expandedRoutes: manyExpanded,
+    });
+    expect(bigPayload?.expandedRoutes).toHaveLength(150);
+
+    const hiddenFirst = {
+      id: 'openai', name: 'OpenAI', source: 'builtin', agents: ['codex'], auth: { method: 'api-key' },
+      connected: true, hidden: true, suspended: true, subscriptionAccountPool: 'openai',
+      routing: { codex: {} },
+      models: { codex: [{ id: 'gpt-6', name: 'GPT-6', defaultEnabled: false, efforts: [] }] },
+    } as unknown as import('@cindy/model-providers').ProviderView;
+    const healthySecond = {
+      id: 'byok-1', name: 'BYOK', source: 'builtin', agents: ['codex'], auth: { method: 'api-key' },
+      connected: true, routing: { codex: {} },
+      models: { codex: [{ id: 'byok/gpt-6', name: 'GPT-6', defaultEnabled: false, efforts: [] }] },
+    } as unknown as import('@cindy/model-providers').ProviderView;
+    const payload = parseHostModelGroupsPayload({
+      routes: [],
+      sourceRoutes: [{ id: 'auto:openai', name: 'OpenAI', sources: [{ providerId: 'openai' }, { providerId: 'byok-1' }] }],
+      expandedRoutes: [{
+        id: 'src:gpt-6',
+        name: 'GPT-6',
+        parent: { id: 'auto:openai', name: 'OpenAI' },
+        candidates: [
+          { agentKind: 'codex', providerId: 'openai', model: 'gpt-6' },
+          { agentKind: 'codex', providerId: 'byok-1', model: 'byok/gpt-6' },
+        ],
+      }],
+    });
+    const listed = withMobileSourceRouteProviders([hiddenFirst, healthySecond], payload);
+    const merged = listed.providers.find((item) => item.id === 'sroute:auto:openai')!;
+    expect(merged.hidden).toBeUndefined();
+    expect(merged.suspended).toBeUndefined();
+    expect(merged.subscriptionAccountPool).toBeUndefined();
+    expect(merged.connected).toBe(true);
+    expect(listed.hit('sroute:auto:openai', 'byok/gpt-6')?.candidate.providerId).toBe('byok-1');
+    expect(listed.usageMember('sroute:auto:openai')?.provider.id).toBe('byok-1');
+    expect(
+      listed.isModelVisible('sroute:auto:openai', 'byok/gpt-6', 'codex', (member) => member.providerId === 'byok-1'),
+    ).toBe(true);
+    expect(
+      listed.isModelVisible('sroute:auto:openai', 'byok/gpt-6', 'codex', () => false),
+    ).toBe(false);
   });
 });

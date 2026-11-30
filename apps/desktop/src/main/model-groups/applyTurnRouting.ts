@@ -7,8 +7,8 @@
  * - 共享任务在宿主上下文下以 owner 权执行，不暴露宿主私密信息给访客。
  */
 import { randomUUID } from 'node:crypto';
-import type { AgentKind } from '@cindy/maker-core';
-import { dbToMakerAgentKind, makerToDbAgentKind } from '../../shared/agentKindConversion.js';
+import type { EngineKind } from '@cindy/maker-core';
+import { dbToMakerEngineKind, makerToDbEngineKind } from '../../shared/agentKindConversion.js';
 import {
   modelGroupCandidateKey,
   type ModelGroupAgentKind,
@@ -62,6 +62,7 @@ export interface RunModelGroupBeforeSendSessionRow {
   fastMode?: boolean | 'ultrafast' | null;
   agentDeviceId?: string | null;
   remoteHostId?: string | null;
+  sdkSessionId?: string | null;
   lastTurnEndedAt?: number | null;
   contextTokens?: number | null;
 }
@@ -81,6 +82,7 @@ export interface RunModelGroupBeforeSendPorts {
     providerId: string;
     effort: string | null;
     fastMode: boolean | 'ultrafast';
+    cause?: ModelGroupTurnDecisionSwitch['cause'];
   }): Promise<{
     deferred?: boolean;
     superseded?: boolean;
@@ -91,14 +93,23 @@ export interface RunModelGroupBeforeSendPorts {
   }>;
   performCrossSwitch(params: {
     sessionId: string;
-    targetAgentKind: AgentKind;
+    targetAgentKind: EngineKind;
     agentDeviceId: string | null;
     model: string;
     providerId: string;
     effort?: string;
     fastMode?: boolean | 'ultrafast';
     skipBootstrap: boolean;
+    cause?: ModelGroupTurnDecisionSwitch['cause'];
+    /** 目标是本机某个账号槽位(智能路由按账号拆开的来源)：切换提交后把任务改绑到它。 */
+    accountId?: string;
+    /** 同一供应商内换账号：引擎、模型、位置不变也要关闭旧原生会话重新交接(原生历史属于原账号)。 */
+    accountChanges?: boolean;
+    /** Local switch commit point, before a fresh engine can read the route binding. */
+    commitLocalRoute?(): void;
   }): Promise<{ switched: boolean }>;
+  /** 同引擎原地换模型前固定本机来源：记下选中的账号槽位(不改绑已在别的账号上的任务)，解除同供应商旧电脑组的二次选路。 */
+  pinLocalSource?(sessionId: string, route: { providerId: string; accountId?: string }): Promise<void> | void;
   writeSwitchNote?(sessionId: string, note: ModelGroupRouteNote, clientId: string): Promise<void>;
   describeCause?(cause: ModelGroupTurnDecisionSwitch['cause']): string;
   runAsOwner?<T>(work: () => Promise<T>): Promise<T>;
@@ -112,7 +123,7 @@ const DEFAULT_CAUSE_LABELS: Record<ModelGroupTurnDecisionSwitch['cause'], string
 
 function asModelGroupAgentKind(value: string | null | undefined): ModelGroupAgentKind | null {
   if (value === 'cc' || value === 'claude-code') return 'cc';
-  if (value === 'codex' || value === 'pi') return value;
+  if (value === 'codex' || value === 'pi' || value === 'acp') return value;
   return null;
 }
 
@@ -141,20 +152,22 @@ export async function runModelGroupBeforeSend(
       ? await ports.readBotProfileModelGroup(sessionId).catch(() => null)
       : null;
 
+    const current: ModelGroupTurnCurrentRoute = {
+      source: row.source,
+      agentKind,
+      providerId: row.providerId,
+      model: row.model,
+      agentDeviceId: row.agentDeviceId ?? null,
+      effort: row.effort ?? null,
+      fastMode: row.fastMode ?? false,
+      remoteHostId: row.remoteHostId ?? null,
+      sdkSessionId: row.sdkSessionId ?? null,
+      lastTurnEndedAt: row.lastTurnEndedAt ?? null,
+      contextTokens: row.contextTokens ?? null,
+    };
     const decision = await ports.evaluateTurnRouting(
       sessionId,
-      {
-        source: row.source,
-        agentKind,
-        providerId: row.providerId,
-        model: row.model,
-        agentDeviceId: row.agentDeviceId ?? null,
-        effort: row.effort ?? null,
-        fastMode: row.fastMode ?? false,
-        remoteHostId: row.remoteHostId ?? null,
-        lastTurnEndedAt: row.lastTurnEndedAt ?? null,
-        contextTokens: row.contextTokens ?? null,
-      },
+      current,
       {
         hasImages: options.hasImages === true,
         autoResume: options.autoResume === true,
@@ -166,19 +179,49 @@ export async function runModelGroupBeforeSend(
       return { switched: false };
     }
 
-    const targetMakerAgent = dbToMakerAgentKind(decision.target.agentKind);
+    const targetMakerAgent = dbToMakerEngineKind(decision.target.agentKind);
     let committedModel = decision.target.model;
     let committedProviderId = decision.target.providerId;
     let switched = false;
+    const nextFastMode = decision.target.agentKind === 'acp'
+      ? false
+      : (decision.target.fastMode ?? row.fastMode ?? false);
 
-    const useCrossPath = decision.crossEngine || decision.crossLocation || decision.requiresHandoffForWindow === true;
+    const useCrossPath = decision.crossEngine || decision.crossLocation || decision.crossAccount === true || decision.requiresHandoffForWindow === true;
+    let routeCommitted = false;
+    const commitRoute = () => {
+      if (routeCommitted) return;
+      routeCommitted = bindModelGroupSession(
+        sessionId,
+        decision.selection,
+        modelGroupCandidateKey({
+          agentKind: makerToDbEngineKind(targetMakerAgent),
+          providerId: committedProviderId,
+          model: committedModel,
+          agentDeviceId: decision.target.agentDeviceId || undefined,
+          accountId: decision.target.accountId,
+        }),
+      );
+    };
+    const localRoute = decision.target.agentDeviceId ? {} : {
+      ...(decision.target.accountId ? { accountId: decision.target.accountId } : {}),
+      ...(decision.crossAccount ? { accountChanges: true } : {}),
+      commitLocalRoute: commitRoute,
+    };
     if (!useCrossPath) {
+      if (!decision.target.agentDeviceId && ports.pinLocalSource) {
+        await ports.pinLocalSource(sessionId, {
+          providerId: decision.target.providerId,
+          ...(decision.target.accountId ? { accountId: decision.target.accountId } : {}),
+        });
+      }
       const sameRes = await ports.applySameEngineRoute({
         sessionId,
         model: decision.target.model,
         providerId: decision.target.providerId,
         effort: decision.target.effort ?? row.effort ?? null,
-        fastMode: decision.target.fastMode ?? row.fastMode ?? false,
+        fastMode: nextFastMode,
+        cause: decision.cause,
       });
       if (sameRes.contextWindowConfirmationRequired) {
         // 触发窗口缩容确认时自动升级为有界交接，避免阻塞任务发送。
@@ -189,8 +232,10 @@ export async function runModelGroupBeforeSend(
           model: decision.target.model,
           providerId: decision.target.providerId,
           effort: decision.target.effort,
-          fastMode: decision.target.fastMode,
+          fastMode: decision.target.agentKind === 'acp' ? false : decision.target.fastMode,
           skipBootstrap: !options.bootstrapAfterSwitch,
+          cause: decision.cause,
+          ...localRoute,
         });
         switched = crossRes.switched;
       } else if (!sameRes.deferred && !sameRes.superseded) {
@@ -206,24 +251,17 @@ export async function runModelGroupBeforeSend(
         model: decision.target.model,
         providerId: decision.target.providerId,
         effort: decision.target.effort,
-        fastMode: decision.target.fastMode,
+        fastMode: decision.target.agentKind === 'acp' ? false : decision.target.fastMode,
         skipBootstrap: !options.bootstrapAfterSwitch,
+        cause: decision.cause,
+        ...localRoute,
       });
       switched = crossRes.switched;
     }
 
     if (!switched) return { switched: false };
 
-    bindModelGroupSession(
-      sessionId,
-      decision.selection,
-      modelGroupCandidateKey({
-        agentKind: makerToDbAgentKind(targetMakerAgent),
-        providerId: committedProviderId,
-        model: committedModel,
-        agentDeviceId: decision.target.agentDeviceId || undefined,
-      }),
-    );
+    commitRoute();
 
     if (ports.writeSwitchNote) {
       const reason = ports.describeCause?.(decision.cause) ?? DEFAULT_CAUSE_LABELS[decision.cause];

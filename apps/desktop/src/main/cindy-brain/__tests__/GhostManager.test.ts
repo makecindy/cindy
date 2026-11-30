@@ -245,6 +245,9 @@ describe('official simulator identity migration', () => {
   });
 
   it('keeps the original bare storage key and existing task grants for a legacy root install', async () => {
+    manager = new GhostManager({ getRootDir: () => rootDir, onUninstallSourceState: async () => {
+      throw new Error('fixture cleanup interrupted');
+    } });
     const manifest = { ...goodManifest('baguette-simulator'), slots: ['tool', 'agent'], agent: { tasks: true, targets: true } };
     await installLegacyApproved(await makeCindy('legacy.cindy', manifest));
     const old = manager.list()[0]!;
@@ -262,9 +265,23 @@ describe('official simulator identity migration', () => {
     expect(installedGhostStoragePart(next)).toBe('baguette-simulator');
     const receipt = manager.readApprovedInstallReceipt(installedGhostStoragePart(next));
     expect(receipt).toMatchObject({ id: 'cindy-simulator', taskCapabilityApproved: true, targetCapabilityApproved: true });
-    await manager.setEnabled(installedGhostPhysicalRelId(next), false, ghostInstallApprovalToken(next.approval));
+    const relId = installedGhostPhysicalRelId(next);
+    await manager.setEnabled(relId, false, ghostInstallApprovalToken(next.approval));
     expect(manager.list()[0]!.enabled).toBe(false);
-    await manager.uninstall(installedGhostPhysicalRelId(manager.list()[0]!));
+    expect(await manager.uninstall(relId, { cleanupPrivateState: true })).toMatchObject({
+      rejection: { code: 'io', reason: 'fixture cleanup interrupted' },
+    });
+    expect(store.readForRecovery(relId).state).toBe('missing');
+    // Recovery must use the key from the uninstall, even if neither the old
+    // approval nor the registry is available to reconstruct that mapping.
+    fs.unlinkSync(path.join(manager.approvalStateRoot(), 'plugin-instances.v2.json'));
+    manager.disposeNotificationIndex();
+    const cleanup = vi.fn(async (_part: string) => {});
+    manager = new GhostManager({ getRootDir: () => rootDir, onUninstallSourceState: cleanup });
+    await manager.retryInterruptedMutationsAfterDbReady();
+    expect(cleanup).toHaveBeenCalledExactlyOnceWith('baguette-simulator', {
+      cleanupPrivateState: true, assertCurrent: expect.any(Function),
+    });
     expect(manager.list()).toHaveLength(0);
   });
 
@@ -4084,6 +4101,7 @@ describe('GhostManager · uninstall', () => {
       getResolvedMainLocale: () => 'en', loadGhostTrustRegistry: () => ({}), isTrustedBundledSource: () => false,
       log: { warn: vi.fn() }, getGhostSetupManifestTracker: () => ({ seed: vi.fn() }),
       captureGhostMutationOwner: () => owner,
+      isSameGhostMutationOwner: (candidate: unknown) => candidate === owner,
       beginGhostMutation: (expected: unknown) => { expect(expected).toBe(owner); held = true; return release; },
       withActiveOwnerGhostOauthMutationLock: async (_id: string, run: () => void) => {
         sourceHeld = true; started();
@@ -4091,7 +4109,7 @@ describe('GhostManager · uninstall', () => {
       },
       relocateGhostAccountReuseReferences: revoke,
     }).getGhostManager();
-    const pending = cleanup('source');
+    const pending = cleanup('source', { cleanupPrivateState: false, assertCurrent() {} });
     try { await entered; expect(held).toBe(true); }
     finally { finish(); await pending.catch(() => {}); }
     await pending;
@@ -4424,7 +4442,8 @@ describe('GhostManager · uninstall', () => {
   });
 
   it.skipIf(!canLinkFile).each([null, 'acme'] as const)('does not resume %s uninstall through a linked final directory', async (namespace) => {
-    const installed = await manager.install(await makeCindy('original.cindy', goodManifest()), { namespace });
+    const file = await makeCindy('original.cindy', goodManifest());
+    const installed = await manager.install(file, { namespace });
     if (!('ghost' in installed)) throw new Error('expected installation');
     const relId = installedGhostPhysicalRelId(installed.ghost);
     const store = (manager as unknown as { receiptStore: GhostInstallReceiptStore }).receiptStore;
@@ -4437,9 +4456,45 @@ describe('GhostManager · uninstall', () => {
     const pending = store.readPendingMutationSync(relId);
     const previous = store.readForRecovery(relId);
     expect(await manager.uninstall(relId)).toMatchObject({ rejection: { code: 'not-installed' } });
+    expect(await manager.install(file, { namespace })).toHaveProperty('rejection');
     expect(store.readPendingMutationSync(relId)).toEqual(pending);
     expect(store.readForRecovery(relId)).toEqual(previous);
     expect(fs.readFileSync(path.join(outside, 'sentinel'), 'utf8')).toBe('keep');
+  });
+
+  // Unit, plugin-security §4: a same-id directory may appear while the store
+  // is waiting. Restart recovery tests do not exercise this reinstall guard.
+  it('keeps the journal and stops cleanup when the old install path is occupied during reinstall', async () => {
+    const privateFile = path.join(workDir, 'private-state.json');
+    let occupiedPath: string | undefined;
+    const warn = vi.fn();
+    manager = new GhostManager({ getRootDir: () => rootDir, log: { info: vi.fn(), warn }, onUninstallSourceState: async (_part, context) => {
+      if (!occupiedPath) return false;
+      await fs.promises.mkdir(occupiedPath);
+      await fs.promises.writeFile(path.join(occupiedPath, 'sentinel'), 'keep');
+      context.assertCurrent();
+      await fs.promises.rm(privateFile);
+    } });
+    const file = await makeCindy('original.cindy', goodManifest());
+    const installed = await manager.install(file);
+    if (!('ghost' in installed)) throw new Error('expected installation');
+    const { ghost } = installed;
+    const relId = installedGhostPhysicalRelId(ghost);
+    const receipts = new GhostInstallReceiptStore(() => manager.approvalStateRoot());
+    await fs.promises.writeFile(privateFile, 'original data');
+    expect(await manager.uninstall(relId, { cleanupPrivateState: true })).toEqual({ ok: true });
+    const pending = receipts.readPendingMutationSync(relId);
+    expect(pending).toMatchObject({ state: 'valid', mutation: { kind: 'uninstall' } });
+    expect(fs.existsSync(ghost.dir)).toBe(false);
+
+    occupiedPath = ghost.dir;
+    expect(await manager.install(file)).toHaveProperty('rejection.code', 'uninstall-cleanup-pending');
+    expect(warn).toHaveBeenCalledWith('ghost uninstall recovery before reinstall did not finish; journal retained',
+      { id: relId, code: 'UNKNOWN' });
+    expect(receipts.readPendingMutationSync(relId)).toEqual(pending);
+    expect(receipts.readForRecovery(relId)).toEqual({ state: 'missing' });
+    expect(await fs.promises.readFile(privateFile, 'utf8')).toBe('original data');
+    expect(await fs.promises.readFile(path.join(ghost.dir, 'sentinel'), 'utf8')).toBe('keep');
   });
 
   it('recovers a crashed builtin uninstall by persisting its tombstone before deletion', async () => {

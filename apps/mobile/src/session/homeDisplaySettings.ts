@@ -1,3 +1,4 @@
+import type { PluginSessionFilter } from '@cindy/maker-shared/mcp-apps';
 import { formatCompactTokens } from '@cindy/maker-shared/usage-format';
 import type { RemoteSessionListItem } from './sessionList';
 import { formatRemoteMoney, resolveSessionTotalMoney } from './remoteMoney';
@@ -17,6 +18,7 @@ export type HomeTeammateFilter = HomeProjectFilter | 'none';
 export interface HomeFilterSelection {
   projectFilter: HomeProjectFilter;
   teammateFilter: HomeTeammateFilter;
+  pluginFilter?: PluginSessionFilter;
   vendorFilter: HomeVendorFilter;
   lastActivityFilter: HomeLastActivityFilter;
   hideAutomations?: boolean;
@@ -62,6 +64,7 @@ export interface HomeContentFilters {
   hideAutomations?: boolean;
   projects: HomeProjectFilter;
   teammates?: HomeTeammateFilter;
+  plugins?: PluginSessionFilter;
   teammateKey?: (item: RemoteSessionListItem) => string | undefined;
   vendor: HomeVendorFilter;
   lastActivity: HomeLastActivityFilter;
@@ -119,6 +122,7 @@ export function projectFilterIncludes(filter: HomeProjectFilter, key: string): b
 export function activeContentFilterCount(filters: HomeContentFilters): number {
   return (filters.projects !== 'all' ? 1 : 0)
     + (filters.teammates && filters.teammates !== 'all' ? 1 : 0)
+    + (filters.plugins && filters.plugins !== 'all' ? 1 : 0)
     + (filters.vendor !== 'all' ? 1 : 0)
     + (filters.lastActivity !== 'all' ? 1 : 0)
     + (filters.hideAutomations ? 1 : 0);
