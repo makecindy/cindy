@@ -198,6 +198,8 @@ export interface GhostNodeRuntimeBrokerDeps {
     inheritEnv?: boolean,
   ) => NodeWorkerProcess;
   sendToGhost?: (ghostId: string, payload: GhostPipeEventPush) => void;
+  /** Optional host activity timestamp hook for idle-time update cooldowns. */
+  onActivity?(ghostId: string): void;
   now?: () => number;
   /** 测试注入；生产诊断时钟与业务计时分离。 */
   diagnosticNow?: () => number;
@@ -619,6 +621,17 @@ export class GhostNodeRuntimeBroker {
     return 'off';
   }
 
+  /** Whether any Node worker of this plugin currently has in-flight RPCs or autonomous host/network requests. */
+  hasPendingRequestsFor(ghostId: string): boolean {
+    for (const entry of this.workers.values()) {
+      if (GhostNodeRuntimeBroker.instanceId(entry.ghost) !== ghostId) continue;
+      if (entry.pending.size > 0 || entry.hostToolRequests > 0 || entry.networkRequests > 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /** resident 档在插件启用/启动时调用；按需档保持零进程。常驻只覆盖主入口。
    *  同时也是 stop() 的对称点:上层完成更新/重启后调用此方法,清除停止标记。 */
   async startResident(ghost: InstalledGhost): Promise<void> {
@@ -912,6 +925,7 @@ export class GhostNodeRuntimeBroker {
           if (v) entry.exposedSecretValues.add(v);
         }
       }
+      this.deps.onActivity?.(ghostId);
       const pendingResult = this.sendRpc(
         entry,
         request.method,
@@ -941,6 +955,7 @@ export class GhostNodeRuntimeBroker {
       }
       return errorResult('INTERNAL', error instanceof Error ? error.message : String(error));
     } finally {
+      this.deps.onActivity?.(ghostId);
       clearHostSecrets(hostSecrets);
       this.scheduleIdleStop(entry);
     }

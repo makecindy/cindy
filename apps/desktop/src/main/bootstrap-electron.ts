@@ -1355,6 +1355,7 @@ import {
   resolveGhostControlPointPlugin,
   diagnoseScheduleHookPluginForActiveOwner,
   getLiveScreenHost,
+  getGhostLastActivityAt,
   pluginLiveScreenViews,
   openFileWithPluginFileOpener,
 } from './cindy-brain/index.js';
@@ -1366,7 +1367,16 @@ import { registerRelaunchBusyActivityIpc } from './relaunchBusyActivityIpc.js';
 import { describeRelaunchTurns } from './relaunchTurnFacts.js';
 import { getGhostSetupChangeBus } from './cindy-brain/ghostSetupChangeBus.js';
 import { getGhostSetupInteractionBridge } from './cindy-brain/ghostSetupInteractionBridge.js';
-import { registerPluginMarketIpc, syncDefaultMarketPlugins, refreshForegroundMarketPlugins } from './plugin-market/registerIpc.js';
+import {
+  configurePluginIdleUpgradeGate,
+  disposePluginIdleUpgradeGate,
+  notifyPluginIdleGlobalBusyActivity,
+  notifyPluginIdleOwnerChanged,
+  notifyPluginIdleSystemResume,
+  registerPluginMarketIpc,
+  syncDefaultMarketPlugins,
+  refreshForegroundMarketPlugins,
+} from './plugin-market/registerIpc.js';
 import { getPluginMarketService } from './plugin-market/service.js';
 import { installLocalPluginShare } from './plugin-market/localSharing.js';
 import { StableOwnerPostCommitStep } from './stableOwnerPostCommit.js';
@@ -3204,9 +3214,38 @@ setRemotePluginManagementServices({
 });
 registerGhostIpc();
 registerPluginMarketIpc();
+configurePluginIdleUpgradeGate({
+  readSyncGlobalBusy: () => {
+    if (
+      isAppSessionBoundaryPending() ||
+      authManager.isAuthFlowBusy() ||
+      getUpdateRelaunchControllers().length > 0 ||
+      hasInFlightRemoteInvokes()
+    ) {
+      return true;
+    }
+    const sources = readRelaunchActivitySources();
+    return (
+      sources.anySessionInTurn() ||
+      sources.listClaudeBackgroundSessions().length > 0 ||
+      sources.anyGhostSessionBusy() ||
+      sources.anyBackgroundBashRunning() ||
+      sources.anyCindySlotJobRunning() ||
+      sources.anyPiSubagentRunning()
+    );
+  },
+  readAsyncGlobalBusy: async () =>
+    (await evaluateRelaunchBusyActivity(readRelaunchActivitySources())).busy,
+  readPluginLastActivityAt: getGhostLastActivityAt,
+  readSystemIdle: (thresholdSeconds) => ({
+    idleState: powerMonitor.getSystemIdleState(thresholdSeconds),
+    idleTimeSeconds: powerMonitor.getSystemIdleTime(),
+  }),
+});
 registerPluginPublisherIpc();
 registerPluginContributionsIpc();
 setAppSessionCommitBoundaryHook(() => {
+  notifyPluginIdleOwnerChanged();
   cancelLocalAgentConfirmations();
   // 进行中的 Claude Code 登录属于旧 owner:结束 CLI 子进程,不让它在新 owner 下完成。
   cancelClaudeCliLogin();
@@ -7649,6 +7688,7 @@ const registerIpcHandlers = () => {
         onAnySessionTurnKeepaliveChange: (isRunning) => {
           setMainWindowBackgroundThrottlingForActiveTurn(isRunning);
           notifyUpdateAutoRelaunchBusyStateChanged();
+          notifyPluginIdleGlobalBusyActivity();
         },
         refreshXdGatewayModels,
         waitForAccountProviderModelsReady: waitForCurrentAccountProviderModelsReady,
@@ -11444,7 +11484,10 @@ app.on('ready', async () => {
     onUpdateRelaunchBusyChanged: (busy) => {
       const transition = decideUpdateRelaunchBusyTransition(updateRelaunchRemoteBusy, busy);
       updateRelaunchRemoteBusy = transition.nextBusy;
-      if (transition.shouldNotify) notifyUpdateAutoRelaunchBusyStateChanged();
+      if (transition.shouldNotify) {
+        notifyUpdateAutoRelaunchBusyStateChanged();
+        notifyPluginIdleGlobalBusyActivity();
+      }
     },
   });
   const instance = getInstanceConfig();
@@ -11583,6 +11626,7 @@ app.on('ready', async () => {
     authCredentialRecovery.request();
     authManager.handleResume();
     handleProviderModelSystemResume();
+    notifyPluginIdleSystemResume();
     syncPluginMarketForActiveOwner(30_000, 'resume');
     // device-link:睡醒立即重连 relay,不干等退避计时器 + 心跳判死(最坏合计 ~75s)。
     handleDeviceLinkSystemResume();
@@ -11654,6 +11698,7 @@ app.on('ready', async () => {
 onQuit(
   'plugin-market-periodic-sync',
   () => {
+    disposePluginIdleUpgradeGate();
     if (pluginMarketPeriodicSyncTimer) clearInterval(pluginMarketPeriodicSyncTimer);
     pluginMarketPeriodicSyncTimer = null;
   },

@@ -19,7 +19,7 @@ import { refreshPluginApps, listPluginHostUi, readPluginHostUi } from '../mcp-in
 import { configurePluginSettings } from '../app-settings/plugins.js';
 import { notifyAppSettingsChanged } from '../app-settings/changes.js';
 import { isGhostHostUiSettingValue } from '@cindy/plugin-protocol';
-import { revokePluginAppServers, stopPluginAppInstance } from '../mcp-apps/runtime.js';
+import { hasActivePluginAppInstance, revokePluginAppServers, stopPluginAppInstance } from '../mcp-apps/runtime.js';
 import { nativePluginUi, publishPluginUiControl } from '../mcp-apps/nativeRuntime.js';
 import { releasePluginUiRegions } from '../mcp-apps/visibility.js';
 import { releasePluginAppearance } from '../mcp-apps/appearance.js';
@@ -1636,6 +1636,8 @@ export async function suspendAllGhosts(): Promise<void> {
   await revokePluginAppServers();
   runtimeSingleton?.destroyAll();
   resetNodeRuntimeBrokerForAccountBoundary();
+  liveScreenHostSingleton?.clearAll();
+  ghostLastActivityAt.clear();
   brainRootCache = null;
   const roots = listGhostOwnerProjectionRoots();
   // Private revocation is protected by this instance's owner boundary. Only
@@ -2576,6 +2578,7 @@ function disposePluginRuntimeHostServices(id: string): void {
   getGhostFormDialogBridge()?.cancelAll(id);
   networkSlotSingleton?.disposeGhost(id);
   fsSlotSingleton?.disposePlugin(id);
+  liveScreenHostSingleton?.clearPlugin(id);
   getDesktopHostTerminalService(false)?.disposePlugin(id);
   disposePluginHostTools(id);
 }
@@ -2693,6 +2696,7 @@ export function getGhostPipeDispatcher(): GhostPipeDispatcher {
       runtimeStateOf: (id) => getGhostRuntime().stateOf(id),
       spawn: (ghost) => getGhostRuntime().spawnForTool(ghost),
       sendToGhost: (ghostId, payload) => sendToGhostLogic(ghostId, payload),
+      onActivity: noteGhostRuntimeActivity,
       prepareUsage: (ghost, callId, toolName, sessionId) => {
         const invocation = pluginInvocations.begin(installedGhostStoragePart(ghost), 'tool',
           { id: callId, operation: toolName, sessionId });
@@ -2705,6 +2709,30 @@ export function getGhostPipeDispatcher(): GhostPipeDispatcher {
     });
   }
   return dispatcherSingleton;
+}
+
+const ghostLastActivityAt = new Map<string, number>();
+
+export function noteGhostRuntimeActivity(ghostId: string, at = Date.now()): void {
+  const prev = ghostLastActivityAt.get(ghostId) ?? 0;
+  if (at >= prev) ghostLastActivityAt.set(ghostId, at);
+}
+
+export function getGhostLastActivityAt(ghostId: string): number | null {
+  return ghostLastActivityAt.get(ghostId) ?? null;
+}
+
+/** Additional in-flight plugin runtime activity beyond pipe/errand/cindy/engine probes. */
+export function hasAdditionalGhostActivity(ghostId: string): boolean {
+  return (
+    fsSlotSingleton?.hasInFlightRequests(ghostId) === true ||
+    networkSlotSingleton?.hasInFlightRequests(ghostId) === true ||
+    isGhostHandoffBusy(ghostId) ||
+    nodeRuntimeBrokerSingleton?.hasPendingRequestsFor(ghostId) === true ||
+    hasActivePluginAppInstance(ghostId) ||
+    liveScreenHostSingleton?.hasActiveScreenFor(ghostId) === true ||
+    pluginLiveScreenViews.hasActiveViewsFor(ghostId)
+  );
 }
 
 export function hasPendingGhostCalls(ghostId: string): boolean {
@@ -2877,6 +2905,7 @@ export function setGhostErrandRunner(runner: GhostErrandRunner | null): void {
 
 /** 宿主确认的面板/卡片点击。派活只在这之后才切任务。 */
 export function noteGhostUserGesture(ghostId: string): void {
+  noteGhostRuntimeActivity(ghostId);
   getGhostErrandSlot().noteUserGesture(ghostId);
 }
 
@@ -2926,6 +2955,7 @@ export function getGhostNodeRuntimeBroker(): GhostNodeRuntimeBroker {
   if (!nodeRuntimeBrokerSingleton) {
     nodeRuntimeBrokerSingleton = new GhostNodeRuntimeBroker({
       getGhost: findGhostForInstanceId,
+      onActivity: noteGhostRuntimeActivity,
       startBlockedReason: libraryRestartRequiredReason,
       // 更新/卸载等因旧进程迟迟不退而失败：旧版本仍在原位，进程真正退出后回到它该在的状态。
       onStopSettledLate: (instanceId) => {
