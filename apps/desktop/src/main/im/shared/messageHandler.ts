@@ -30,10 +30,11 @@ import {
   type ImAccountGeneration,
 } from '../accountBoundary';
 
-import { getControlScope, isInControl } from './controlState';
+import { exitControl, getDirectPicker, getControlScope, isInControl } from './controlState';
 import { isCommandAuthorized, isStopCommand } from './controlCommands';
 import type { ImSlashHandlers } from './slashCommands';
 import { looksLikeSlashCommand } from './slashCommands';
+import { tokenizeBotCommand } from './botCommands';
 import type { ImRunAgentTurnArgs, ImTurnRunner } from './turnRunner';
 import type { ImChannelAdapter } from './types';
 import type { PersonalGuestGate } from './guestGate';
@@ -190,9 +191,8 @@ export function createMessageHandler(
     }
 
     // ── /ctr 原子化拦截 ────────────────────────────────────────────────
-    // 该 (bot, owner) 处于 /ctr 流程中 → 任何消息都不路由到 slash/agent,
-    // 直接回提示让用户走卡片按钮 (back/exit/session-pick) 退出。包括重复
-    // /ctr 命令本身: 已经有一张卡片在了, 多发只会徒增混乱, 也被吞掉。
+    // 选择期间普通消息不送给 agent。飞书主人私聊允许重开菜单或显式退出；
+    // 终态按钮正在提交接管时仍须等待本次操作完成。
     // 卡片按钮事件走 cardAction 通道, 不进 processOne, 不受影响。
     // threadScoped 渠道只拦: ① 顶层消息(含重复 /xdmaker ctr)② 控制锚点
     // thread 里的消息(选完之前别跟还不存在的 agent 说话)— 其它 thread 路由
@@ -201,7 +201,15 @@ export function createMessageHandler(
       ? isInControl(event.contextId, event.senderId) &&
         (!event.threadTs || event.threadTs === getControlScope(event.contextId, event.senderId))
       : isInControl(event.contextId, event.senderId);
-    if (blockedByControl && !notificationSessionId) {
+    const directChat = channel === 'feishu' && event.senderId.startsWith('ou_') && !event.speaker;
+    const command = blockedByControl && directChat && !notificationSessionId &&
+      pureTextCommandInput && looksLikeSlashCommand(event.text)
+      ? tokenizeBotCommand(event.text).definition?.command
+      : undefined;
+    const recovery = (command === 'ctr' || command === 'exctr') &&
+      !getDirectPicker(event.contextId, event.senderId)?.finishing;
+    if (recovery) exitControl(event.contextId, event.senderId);
+    if (blockedByControl && !notificationSessionId && !recovery) {
       log.info(
         `dropped (in /ctr) sender=...${event.senderId.slice(-8)} bot=...${event.contextId.slice(-8)}`,
       );
@@ -311,6 +319,7 @@ export function createMessageHandler(
         await slash.handleSlashCommand(event.text, {
           botContextId: event.contextId,
           userId: event.senderId,
+          ...(directChat ? { directChat: { chatId: event.chatId, generation: accountGeneration } } : {}),
           consumePendingOpener: sink,
         });
       } catch (err) {

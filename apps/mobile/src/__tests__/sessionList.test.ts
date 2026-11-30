@@ -222,6 +222,26 @@ describe('sessionList', () => {
     expect(buildRemoteSessionCardPreview(item)).toBe('你好，帮我看下登录失败');
   });
 
+  // A providing desktop can give Mobile a Session row before any activity replay.
+  // The ordinary list preview and right status must use the same reported phase.
+  it('shows the same plugin task running, awaiting a response and completed in the remote list', () => {
+    const page = session('page', { source: 'plugin-page', deviceLinkDeviceId: 'provider', _count: { messages: 0 } });
+    const render = (phase: RemoteSession['pluginPageActivityPhase'], preview: string, doneUnread = false) => {
+      const [section] = buildRemoteSessionSections([{ ...page, pluginPageActivityPhase: phase, preview }], Date.now(), {
+        liveActivityIndex: new Map(doneUnread ? [['page', {
+          sessionId: 'page', phase: 'completed', attention: true, compactDetail: '',
+        }]] : []),
+      });
+      const item = section.data[0];
+      return [buildRemoteSessionCardPreview(item, { running: item.liveActivity?.phase === 'running' }),
+        resolveMobileSessionRowStatus(item, false).status];
+    };
+    expect(render('running', '正在检查第 2 页')).toEqual(['正在检查第 2 页', 'running']);
+    expect(render('needs-interaction', '上一步进展')).toEqual(['等待你处理', 'awaiting']);
+    expect(render('completed', '已检查 3 页', true)).toEqual(['已检查 3 页', 'done']);
+    expect(render('completed', '已检查 3 页')).toEqual(['已检查 3 页', 'time']);
+  });
+
   it('shows and searches collaboration roles in session rows', () => {
     const lead = session('lead', { orcaRole: 'lead', title: 'Lead Session' });
     const worker = session('worker', { orcaRole: 'worker', title: 'Worker Session' });

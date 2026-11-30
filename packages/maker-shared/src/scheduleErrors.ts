@@ -13,8 +13,8 @@ function unsupportedMarker(reason: ScheduleUnsupportedReason): string {
 }
 
 /** Detail of an existing INVALID_PARAMS reply. Older clients can show the fallback text. */
-export function formatScheduleUnsupportedMessage(reason: ScheduleUnsupportedReason): string {
-  return `${unsupportedMarker(reason)} ${FALLBACK_MESSAGES[reason]}`;
+export function formatScheduleUnsupportedMessage(reason: ScheduleUnsupportedReason, detail: string = FALLBACK_MESSAGES[reason]): string {
+  return `${unsupportedMarker(reason)} ${detail}`;
 }
 
 /** Only interpret known markers at the start of a decoded INVALID_PARAMS reason. */

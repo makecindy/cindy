@@ -2094,7 +2094,7 @@ describe('multi-PR single-session advisory', () => {
         const created: Schedule = {
           id: 'sch-new',
           name: input.name,
-          prompt: input.prompt,
+          prompt: input.prompt ?? '',
           kind: input.kind,
           cronExpr: input.cronExpr,
           timezone: input.timezone,

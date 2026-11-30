@@ -106,6 +106,7 @@ import { RemoteDesktopHost } from '@/remote-desktop/RemoteDesktopHost';
 import { ChatInviteHost } from '@/chat/ChatInviteHost';
 import { GiftCardHost } from '@/gift-card/GiftCardHost';
 import { TaskArchiveUndoHost } from '@/session/TaskArchiveUndoNotice';
+import { MobileVoiceCallHost } from '@/voice-call/MobileVoiceCallHost';
 
 const holdSplash = () => undefined;
 
@@ -266,6 +267,7 @@ function NavigationGate() {
         </McpAppViewsProvider>
       </RemoteDesktopHost>
       <TaskArchiveUndoHost />
+      <MobileVoiceCallHost />
       <ChatInviteHost ready={auth.initialized && auth.isAuthenticated
         && segments[0] !== '(auth)' && segments[0] !== 'add-account'} />
       <GiftCardHost ready={auth.initialized && auth.isAuthenticated

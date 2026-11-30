@@ -37,6 +37,7 @@
     "running": "A buddy is working"
   },
   "create": {
+    "cloudBuddyReplyLimit": "Buddies that run on a cloud computer can join, but they can’t reply in group chats yet.",
     "title": "New Group Chat",
     "nameLabel": "Group Name",
     "namePlaceholder": "e.g. Weekend Trip",
@@ -371,6 +372,7 @@
     "failedStep": "Step {{step}} didn’t finish"
   },
   "server": {
+    "cloudReadOnly": "This computer can’t reply in group chats yet. You can still view and manage this group.",
     "attachmentTooLarge": "Group attachments must be {{size}} MB or smaller. Choose a smaller file.",
     "offline": "Can’t connect to group chat. Try again.",
     "loadFailed": "Can’t load this group chat right now. Try again.",
@@ -480,7 +482,9 @@
       "file": "File",
       "share": "Shared reply",
       "card": "Card"
-    }
+    },
+    "selectText": "Select text",
+    "repliedToTopic": "Replied to topic"
   },
   "mask": {
     "toolAccess": "Tool access",
@@ -709,5 +713,18 @@
     "add": "Add reaction",
     "count": "{{emoji}} · {{count}} reactions",
     "failed": "Could not update the reaction. Try again."
+  },
+  "reactions": {
+    "badgeLabel": "{{emoji}}, {{count}}",
+    "moreLabel": "{{count}} more reactions",
+    "morePicker": "More reactions",
+    "pickerTitle": "Add reaction",
+    "detailsTitle": "Reactions",
+    "addMine": "React with {{emoji}}",
+    "removeMine": "Remove {{emoji}}",
+    "loadReactorsFailed": "Could not load who reacted",
+    "unknownMember": "Member",
+    "you": "You",
+    "formerMember": "Former member"
   }
 }
