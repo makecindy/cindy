@@ -18943,6 +18943,7 @@
     "ultra": "窮極"
   },
   "scheduler": {
+    "remotePiNotFoundHint": "所選遠端之機，Pi 於此輪報錯。請閱彼機 Pi 誌，並查模型連線。",
     "billingWait": "待籌或訂閱恢復。恢復後，以此連線發訊成功，定時任務即復行。",
     "prTrigger": {
       "fallback": "GitHub App 消息未通，仍依時查驗。",
