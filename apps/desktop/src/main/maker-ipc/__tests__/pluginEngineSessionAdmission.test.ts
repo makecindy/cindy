@@ -141,6 +141,15 @@ describe('opening a task on a plugin engine', () => {
     });
     expect(admitPluginEngineSession(body({ agentDeviceId, effort: 'turbo' }), []).effort).toBe('');
   });
+
+  // 测试价值(2026-11-27)：本机在设置页停用自己另一台电脑的插件引擎后，新建任务准入必须拒绝该远端来源，但不影响
+  // 跨账号收到的分享(share:*)。生产入口：admitPluginEngineSession。最小失败输入：同账号设备停用回调返回 true。tier: unit。
+  it('refuses a same-account remote plugin engine disabled locally while leaving received shares untouched', () => {
+    const disabled = (deviceId: string, providerId: string) =>
+      deviceId === 'mac-mini' && providerId === 'acp-plugin:_ns__local__dsh-acp:dsh';
+    expect(() => admitWith(body({ agentDeviceId: 'mac-mini' }), [], () => models, undefined, disabled)).toThrow('停用');
+    expect(admitWith(body({ agentDeviceId: 'share:6f1c' }), [], () => models, undefined, () => true).agentDeviceId).toBe('share:6f1c');
+  });
 });
 
 // Phase 2 (2026-11-19): an existing task switching onto the engine follows the same rules, and its

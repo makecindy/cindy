@@ -8,6 +8,8 @@ import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { useRevokedDevices, revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { startFocusedTopicSubscription } from '@/device-link/focusedTopicSubscription';
+import { botGroupViewTopic } from '@cindy/device-link';
+import { BOT_GROUP_REMOTE_COLLECTION_ID } from '@cindy/maker-shared/botGroupChat';
 import {
   cacheRemoteResourceItems, peekRemoteResourceSnapshot, readRemoteResourceSnapshot,
   remoteResourceCacheRevision, subscribeRemoteResourceCache,
@@ -222,6 +224,23 @@ export function useRemoteResourceList(collectionId: string, targets: readonly Re
     }));
     return () => { stop(); foreground.remove(); cleanups.forEach((cleanup) => cleanup()); };
   }, [collectionId, enabled, readKey, refresh, requestRefresh, status, subscribe, targets, unsubscribe]));
+  // A roster refresh or disk hydration does not change which page the user is viewing.
+  useFocusEffect(useCallback(() => {
+    if (!enabled || status !== 'online' || collectionId !== BOT_GROUP_REMOTE_COLLECTION_ID) return;
+    let releaseViews: Array<() => void> = [];
+    const sync = () => {
+      if (AppState.currentState === 'active') {
+        if (!releaseViews.length) releaseViews = targets.map(target => startFocusedTopicSubscription({
+          deviceId: target.deviceId, owner: 'bot-groups-list-view', topic: botGroupViewTopic(),
+          subscribe, unsubscribe,
+        }));
+      } else stop();
+    };
+    const stop = () => { releaseViews.forEach(release => release()); releaseViews = []; };
+    sync();
+    const foreground = AppState.addEventListener('change', sync);
+    return () => { foreground.remove(); stop(); };
+  }, [collectionId, enabled, status, subscribe, targets, unsubscribe]));
   const ownState = state.binding === binding;
   const visibleItems = useMemo(() => revoked.size ? state.items.filter(row => !revoked.has(row.host.deviceId)) : state.items, [state.items, revoked]);
   const isOnline = useCallback((host: RemoteResourceHostTarget) => ownState && isRemoteResourceHostOnline(

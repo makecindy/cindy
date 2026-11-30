@@ -526,7 +526,12 @@ describe('mobile home desktop-first surface', () => {
     expect(readSource('src/session/HomeSessionInfoMeta.tsx')).toContain('useMinuteNow();');
     expect(homeSource).toContain('<RadioTower');
     expect(homeSource).toContain('<UsersRound');
-    expect(homeSource).not.toContain('<Puzzle');
+    // The Puzzle fallback belongs only to plugin pages, outside the Agent identity branch.
+    const pluginPageMark = homeSource.match(/^function PluginSessionMark[\s\S]*?^\}/m)?.[0];
+    expect(pluginPageMark).toContain('<Puzzle');
+    expect(homeSource).toContain("const page = item.session.source === 'plugin-page';");
+    expect(homeSource).toContain('{page ? <PluginSessionMark item={item} color={glyphColor} /> : identityIcon');
+    expect(homeSource.replace(pluginPageMark ?? '', '')).not.toContain('<Puzzle');
     expect(homeSource).toContain('width: 24');
     expect(homeSource).toContain('width: iconSize.md');
     expect(homeSource).toContain('size={isClaudeCodeAgentKind(item.session.agentKind) ? 19 : iconSize.lg}');

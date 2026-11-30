@@ -337,7 +337,7 @@ export function HomeSwitchConfirm({ bot, state }: { bot: CompanionHomeBot; state
   const limitedNote = cloudTarget ? 'bots.cloud.projectUnavailableNote' : 'bots.cloud.olderTargetNote';
   const targetNote = state.pending?.outdated
     ? <p className="text-base text-[var(--confirm-desc)]">{t(limitedNote, { device })}</p>
-    : cloudTarget
+    : cloudTarget && state.pending?.projectAutomationNotice
       ? <p className="text-base text-[var(--confirm-desc)]">{t('bots.cloud.projectDesktopNotificationUnavailable')}</p>
       : null;
   return (

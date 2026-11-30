@@ -1,5 +1,8 @@
 import type { PreRunHookRunResult, RunStatus, Schedule, ScheduleWebhookEvent, ScheduleRunTrigger } from '../types.js';
 
+/** The queued turn was removed before dispatch. The automation itself can continue. */
+export class ScheduleQueueInterruptedError extends Error {}
+
 export interface PreRunHookCompletionOutcome {
   /** True when a transient precheck failure is kept quiet (no external notify or session bump). */
   quietFailure?: boolean;

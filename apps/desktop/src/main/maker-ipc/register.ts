@@ -87,7 +87,9 @@ import { GHOST_ERRAND_PERMISSION_MODES, type GhostErrandPermissionMode } from '.
 import { resolvePluginWorkerDirectory } from './pluginWorkerDirectory.js';
 import { PluginWriteAccessGate } from './pluginWriteAccessGate.js';
 import { pluginWorkerCompletedAt } from './pluginWorkerCompletion.js';
-import { createPluginTaskStore } from './pluginTaskStore.js';
+import { clearPluginPageActivity, createPluginTaskStore, openPluginPageSession, updatePluginPageSession } from './pluginTaskStore.js';
+import { requirePluginSessionView } from '../mcp-apps/pluginSession.js';
+import { markSessionNeedsAttention } from '../appBadgeService.js';
 import { createPluginBackgroundTaskHandlers, revealAllPluginHiddenTasks } from './pluginHiddenTasks.js';
 import { setSessionHidden } from '../localDb/ipc/sessionHidden.js';
 import { isSessionHiddenSync, isSessionNotificationsMutedSync } from '../localDb/sessionFlagRegistry.js';
@@ -103,6 +105,7 @@ import {
   assertPluginTargetQueuedDelivery,
   getPluginTaskSourceSessionId,
   setPluginTaskUninstaller,
+  setPluginPageActivityCleaner,
   setPluginTaskRelocator,
   pluginTargetAuthorizationRevision,
   pluginDelegationAuthorizationRevision,
@@ -308,9 +311,11 @@ import type {
 import {
   effectiveSourceIdForModel,
   isModelSelectableForNewRoute,
+  isProviderDisabled,
   buildUserProvider,
   mergeDiscoveredRuntimeModels,
   findCatalogModel,
+  remoteProviderDisableKey,
   storedCustomProviderId,
   isOrganizationManagedProvider,
   type ProviderView,
@@ -610,7 +615,7 @@ import {
   updateMessageContent,
 } from '../localDb/ipc/messages.js';
 import { invalidateWorkersByLeadSingleFlight } from '../localDb/ipc/orcaWorkerListSingleFlight.js';
-import { messageToCamel, setSessionRuntimeProjector } from '../localDb/mapper.js';
+import { finalizePlainPreview, messageToCamel, setSessionRuntimeProjector } from '../localDb/mapper.js';
 import { visibleMessageText, visibleMessageTextForConversationSearch } from '../localDb/conversationSearch.pure.js';
 import { buildReviewPrompt } from '../reviewer/reviewPrompt.js';
 import { resolveReviewScope, withSessionReviewWorkspace } from '../git-review/scopeResolver.js';
@@ -753,6 +758,7 @@ import {
 } from './cindyAutoRouteFollow.js';
 import { readEffectiveBotModelChain, readEffectiveBotModelSelection, setBotModelGroupPreview } from '../maker-host/bot-model-chain-settings-store.js';
 import {
+  DEFAULT_ORCA_WORKER_PERMISSION_MODE,
   isOrcaWorkerPermissionMode,
   type OrcaWorkerPermissionMode,
 } from '../../shared/orca-worker-permission-mode.js';
@@ -916,6 +922,7 @@ import {
   getWorkerDefaultsFromNewMaker,
   getWorkerCreationSelection,
   getWorkerRolesMirror,
+  getWorkerPermissionOverrideMirror,
   getSelectedNewMakerRoute,
   getGroupAssistantPluginSelection,
   GroupCindyRemoteEngineError,
@@ -1192,6 +1199,8 @@ import {
 import { readLatestWorkerTurnError } from './orcaTurnErrorQuery.js';
 import { startOrcaTeamWithPermissionGate } from './orcaStartTeamPermissionGate.js';
 import { createWorkerCreationPrefsSyncHandler } from './workerCreationPrefsSyncHandler.js';
+import { assertWorkerPermissionReset } from './workerPermissionPreference.js';
+import { ORCA_WORKER_PERMISSION_PREFERENCE } from '@cindy/device-link';
 import {
   ORCA_WORKER_ROLES_APPLY,
   ORCA_WORKER_ROLES_GET,
@@ -7317,7 +7326,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       getActiveOwner: getActiveDataOwnerPushStamp,
       isBoundaryPending: isAppSessionBoundaryPending,
       setSelection: (selection, ownerStamp, roles) => setWorkerCreationPrefsCache({
-        workerPermissionMode: getWorkerPermissionModeFromCreationPrefs(), selection, roles, ownerStamp,
+        selection, roles, ownerStamp,
       }),
     }),
   );
@@ -7338,11 +7347,30 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   ipcMain.handle(ORCA_WORKER_ROLES_APPLY, (event, mutation: unknown) => workerRoles.apply(event, mutation));
 
   const applyWorkerPermissionModePreference = (
-    workerPermissionMode: OrcaWorkerPermissionMode,
+    workerPermissionMode: OrcaWorkerPermissionMode | null,
   ): void => {
+    const ownerStamp = getActiveDataOwnerPushStamp();
+    if (isAppSessionBoundaryPending()) throwIpcError('PRECONDITION_FAILED', 'Account is changing');
     setWorkerCreationPrefsCache({ workerPermissionMode });
-    broadcastToAllWindows(MAKER_PUSH.WORKER_CREATION_PREFS_APPLY, { workerPermissionMode });
+    broadcastToAllWindows(MAKER_PUSH.WORKER_CREATION_PREFS_APPLY, { workerPermissionMode, ownerStamp });
   };
+  ipcMain.handle(ORCA_WORKER_PERMISSION_PREFERENCE, (event, raw: unknown) => {
+    const caller = getDeviceLinkInvokeContext();
+    if (caller) {
+      if (!caller.assertWorkerPreferenceAccess)
+        throwIpcError('PERMISSION_DENIED', 'Same-account controller required');
+      caller.assertWorkerPreferenceAccess();
+    } else assertTrustedAppRendererEvent(event);
+    const owner = getActiveDataOwnerPushStamp();
+    const override = getWorkerPermissionOverrideMirror(owner);
+    if (!owner.dataOwnerId || isAppSessionBoundaryPending() || override === undefined)
+      throwIpcError('PRECONDITION_FAILED', 'Worker permission preference is not ready');
+    if (raw !== undefined) {
+      assertWorkerPermissionReset(raw);
+      applyWorkerPermissionModePreference(null);
+    }
+    return { defaultMode: DEFAULT_ORCA_WORKER_PERMISSION_MODE, override: raw === undefined ? override : null };
+  });
 
   // device-link:被控端 providerModelMemory(草稿列表行的真实读源)全量镜像给 main。旧的
   // newMakerDraft.effortByModel 已不再写非选中模型,故必须把这一层也同步出去,控制端才能完整镜像
@@ -8057,6 +8085,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     setProviderHidden: (providerId, hidden) => setProviderHidden(providerId, hidden),
     getHiddenProviders: () => readModelDisableOverrides().hiddenProviders ?? {},
     listRemoteProviders: (deviceId) => readDeviceProviderViews(remoteBackgroundInvoke, deviceId),
+    listRemotePluginEngines: (deviceId) => readRemotePluginEngines(deviceId),
     getRemoteProviderInvocationEnabled: (providerId) =>
       isRemoteProviderInvocationAllowed(providerId),
     setRemoteProviderInvocationEnabled: (providerId, enabled) =>
@@ -8995,6 +9024,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         .from(sessions)
         .where(eq(sessions.id, o.id))
         .limit(1);
+      if (row?.source === 'plugin-page') throwIpcError('UNSUPPORTED_CAPABILITY', 'Page tasks do not have an Agent');
       isReview = row?.source === 'review';
       if (isReview && row?.remoteHostId) {
         throwIpcError('UNSUPPORTED_CAPABILITY', 'Review tasks are local-only in this version');
@@ -9010,6 +9040,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   async function assertReviewExternalInputAllowed(sessionId: string): Promise<void> {
     const source = await readSessionSource(sessionId);
     assertCindyMakeSessionAvailable(source);
+    if (source === 'plugin-page') throwIpcError('UNSUPPORTED_CAPABILITY', 'Page tasks do not accept Agent input');
     await assertReviewSessionExternalInputAllowed(sessionId, async () => source);
     // This shared admission boundary precedes both direct and queued/steered
     // Cindy input. Merely opening/viewing the task does not transfer ownership.
@@ -9017,7 +9048,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   }
 
   async function assertReviewSettingsUnlocked(sessionId: string, sendLockHeld = false): Promise<void> {
-    if ((await readSessionSource(sessionId)) === 'review') {
+    const source = await readSessionSource(sessionId);
+    if (source === 'plugin-page') throwIpcError('UNSUPPORTED_CAPABILITY', 'Page tasks do not have Agent settings');
+    if (source === 'review') {
       throwIpcError('UNSUPPORTED_CAPABILITY', 'Review task settings are fixed to the source task');
     }
     await takeOverLocalAgentVisibleSession(sessionId, sendLockHeld);
@@ -12087,7 +12120,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         throwIpcError(isDeviceLinkInvoke() ? 'PRECONDITION_FAILED' : 'REMOTE_AGENT_DEVICE_UNREACHABLE',
           'could not check the plugin engines on the selected computer');
       }
-      return admitPluginEngineSwitchTarget(target, parseOfferedPluginEngines(reply.result));
+      const access = isProviderShareAgentDeviceId(deviceId) ? undefined : readModelDisableOverrides();
+      const engines = parseOfferedPluginEngines(reply.result).map((engine) =>
+        access && isProviderDisabled(access, remoteProviderDisableKey(deviceId, engine.providerId))
+          ? { ...engine, suspended: true as const }
+          : engine);
+      return admitPluginEngineSwitchTarget(target, engines);
     },
     describePluginEngine,
     getSessionRow: readAgentSwitchSessionRow,
@@ -14934,8 +14972,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         version: companionCloudPeerVersion,
         homeStatus: companionCloudHomeStatus,
         receiveVersion: deviceId => companionCloudPeerVersion(deviceId, true),
-        targets: async (deviceId) =>
-          parseCompanionCloudRemoteTargets(await invokeDeviceValue(invokeBotPeer, deviceId, COMPANION_CLOUD_TARGETS_CHANNEL, [])),
+        targets: async (deviceId, botId) =>
+          parseCompanionCloudRemoteTargets(await invokeDeviceValue(invokeBotPeer, deviceId,
+            COMPANION_CLOUD_TARGETS_CHANNEL, botId === undefined ? [] : [botId])),
         handOver: async (deviceId, botId, targetDeviceId, options) => {
           const remoteOptions = {
             ...(options?.whenBusy ? { whenBusy: options.whenBusy } : {}),
@@ -15427,7 +15466,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   setSessionOpeningModelAdmission(async (body, sourceSessionId) => {
     // 插件引擎任务不在内置模型目录里：按本机此刻提供的插件引擎准入(docs/plans/acp-plugin-bridge.md)。
     if (isPluginEngineKind(body.agentKind)) {
-      return admitPluginEngineSession(body, getPluginHarnessRegistry().list(), pluginEngineModelsOf, pluginEngineSettingsOf);
+      const isRemoteDisabled = (deviceId: string, providerId: string) =>
+        isProviderDisabled(readModelDisableOverrides(), remoteProviderDisableKey(deviceId, providerId));
+      return admitPluginEngineSession(body, getPluginHarnessRegistry().list(), pluginEngineModelsOf, pluginEngineSettingsOf, isRemoteDisabled);
     }
     const execution = await resolveSessionExecution({
       agentKind: body.agentKind, model: body.model, providerId: body.providerId,
@@ -15559,6 +15600,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         getPluginHarnessRegistry().list(),
         pluginEngineModelsOf,
         pluginEngineSettingsOf,
+        (deviceId, providerId) => isProviderDisabled(readModelDisableOverrides(), remoteProviderDisableKey(deviceId, providerId)),
       ),
     }),
     readPluginName: getInstalledGhostName,
@@ -16010,6 +16052,50 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           },
         });
       },
+      resolvePage: (pluginId, viewId) => {
+        const entry = requirePluginSessionView(pluginId, viewId);
+        return { viewId, name: entry.entry.config.plugin!.title, sourceKey: entry.sourceKey };
+      },
+      readPage: async taskId => {
+        assertCurrent();
+        const [row] = await snapshot.client.drizzle.select({ title: sessions.title, status: sessions.status })
+          .from(sessions).where(and(eq(sessions.id, taskId), eq(sessions.source, 'plugin-page'))).limit(1);
+        assertCurrent();
+        return !row || row.status === 'deleted' ? null : { taskId, ...row, status: row.status };
+      },
+      createPage: async (receipt, title, assertAllowed) => {
+        await openPluginPageSession(snapshot.client, receipt, title, assertAllowed);
+        broadcastSessionCreated(receipt.id);
+      },
+      updatePage: async (taskId, { unread, ...patch }, assertAllowed, owner) => {
+        const ownerScope = captureDataOwnerBroadcastScope();
+        const { phase, lastActivityAt, updatedAt } = await updatePluginPageSession(snapshot.client, taskId, patch, assertAllowed, owner);
+        const displayPatch = {
+          ...(lastActivityAt !== undefined && updatedAt !== undefined && {
+            lastActivityAt: new Date(lastActivityAt).toISOString(),
+            updatedAt: new Date(updatedAt).toISOString(),
+          }),
+          ...(patch.title !== undefined && { title: patch.title }),
+          ...(patch.preview !== undefined && { preview: finalizePlainPreview(patch.preview, null) }),
+          ...(patch.hoverText !== undefined && { pluginPageHoverText: patch.hoverText }),
+          ...(patch.phase !== undefined && { pluginPageActivityPhase: patch.phase }),
+        };
+        if (Object.keys(displayPatch).length > 0) {
+          broadcastSessionPatched(taskId, displayPatch, ownerScope);
+        }
+        if (unread) {
+          markSessionNeedsAttention(taskId);
+          getAgentIslandService()?.handlePageSessionUpdate(taskId, phase);
+        }
+      },
+      clearPageActivity: async (pluginId, sourceKey) => {
+        const ownerScope = captureDataOwnerBroadcastScope();
+        try {
+          assertCurrent();
+          const rows = await clearPluginPageActivity(snapshot.client, pluginId, sourceKey);
+          for (const { id } of rows) broadcastSessionPatched(id, { pluginPageActivityPhase: 'idle' }, ownerScope);
+        } catch { log.warn('Could not persist cleared plugin page activity', { pluginId }); }
+      },
       assertHiddenTasksAllowed: pluginId => {
         assertPlugin(pluginId);
         if (!ghostDeclaresHiddenTasks(findGhostForInstanceId(pluginId)?.manifest))
@@ -16241,6 +16327,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const handlePluginTask = async (pluginId: string, request: PluginTaskRequest, explicitWriteAccess = false, assertCallerCurrent = () => {}): Promise<unknown> => {
     const service = pluginTaskServiceForCurrentOwner!();
     switch (request.kind) {
+      case 'createPage': return service.createPage(pluginId, request);
+      case 'updatePage': return service.updatePage(pluginId, request);
       case 'requestWriteAccess': {
         const snapshot = getCurrentDbClientSnapshot();
         const task = await service.get(pluginId, request.taskId);
@@ -16788,7 +16876,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       });
     },
   });
-  setPluginTaskUninstaller((pluginId, remove) => pluginTaskServiceForCurrentOwner!().withUninstall(pluginId, remove));
+  setPluginPageActivityCleaner((pluginId, sourceKey) => pluginTaskServiceForCurrentOwner!().clearPageActivity(pluginId, sourceKey));
+  setPluginTaskUninstaller((pluginId, remove, sourceKey) => pluginTaskServiceForCurrentOwner!().withUninstall(pluginId, remove, sourceKey));
   setPluginTaskRelocator((from, to) => pluginTaskServiceForCurrentOwner!().relocatePlugin(from, to));
 
   // Local task UI only. The plugin and device-link protocols have no recovery operation.
@@ -20733,9 +20822,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }),
       });
     }
-    if (grant.sessionId === null) {
-      // Explicitly taskless: never inherit an Agent's ambient authority or focused task.
-      const deps = getCindyGhostsMcpDeps(undefined, {}, grant);
+    if (grant.sessionId === null || grant.pluginSession) {
+      // No Agent instance or filesystem grant is created for a page Session.
+      const context = grant.sessionId === null ? undefined : { sessionId: grant.sessionId, agentKind: '', workingDir: '' };
+      const deps = getCindyGhostsMcpDeps(context, {}, grant);
       const result = await deps.callGhostTool({ ghostId: grant.instance, tool: grant.tool, args, signal });
       await grant.assertCurrent();
       assertOwner();
@@ -21038,7 +21128,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           assertSessionCreationCurrent();
           const row = await getSessionRowSnapshotStrict(sid);
           assertSessionCreationCurrent();
-          if (!row || row.status === 'deleted' || row.status === 'archived' || row.source === 'review') {
+          if (!row || row.status === 'deleted' || row.status === 'archived' || row.source === 'review' || row.source === 'plugin-page') {
             throwIpcError('PRECONDITION_FAILED', 'Pi session is unavailable');
           }
           if (pendingRoute !== undefined) {

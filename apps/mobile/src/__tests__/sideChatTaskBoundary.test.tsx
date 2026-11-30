@@ -54,6 +54,8 @@ vi.mock('../session/remoteSessionStore', () => ({
   useRemoteSessionLinkTarget: () => null,
   useRemoteSessionDetail: () => ({ source: state.source }),
 }));
+// Plugin pages are a separate content boundary; this suite drives side-chat chrome.
+vi.mock('../session/PluginSessionPage', () => ({ PluginSessionPage: () => null }));
 vi.mock('../session/CindyMakeSessionGate', () => ({
   CindyMakeSessionGate: ({ children }: { children: React.ReactNode }) => children,
 }));

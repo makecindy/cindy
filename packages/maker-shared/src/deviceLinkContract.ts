@@ -534,6 +534,7 @@ export const MOBILE_REMOTE_INVOKE_CHANNELS = [
   // 旧端拒绝时只列内置角色，不能增删也不记忆。
   'maker:worker-roles:get',
   'maker:worker-roles:apply',
+  'maker:worker-permission-preference',
   'local-db:orca-workflows:list-workers-by-lead',
   'local-db:orca-workflows:get-by-worker-session',
   'maker:schedule:list',

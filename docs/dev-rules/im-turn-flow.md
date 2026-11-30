@@ -423,6 +423,10 @@ Dispatcher 只接受宿主解析的专线 ID 和精确工作目录，忽略入�
 个人 Discord bot 在私聊之外支持白名单内的服务器文字频道与其中已存在的文字 thread。要点（实现见
 `packages/lizi-im/src/discord/{lane,gateway,inbound,index}.ts` 与 `apps/desktop/src/main/im/discord/**`）：
 
+- **一个机器人只在一处启用**。Discord Gateway 可把同一条来信交给使用同一机器人凭据的多个连接，各端会分别执行，
+  可能重复回复。换到云端前，在原桌面的「设置 → IM 机器人 → Discord」卡片中点「解绑」并确认断开后，再在云端执行
+  `cindy-host discord connect <Discord 用户 ID>`。换回桌面时，先在云端执行 `cindy-host discord remove`，
+  核对 `discord list` 返回未配置，再在桌面连接。关闭设置页不会停接收。见[云端个人 Discord 验收](../host/discord-personal-acceptance.md)。
 - **召唤**：网关只多请求标准 `GuildMessages` intent，不请求 `MessageContent`。只有直接 @ 机器人的消息会被处理
   （@everyone / 角色提及不算）；机器人、webhook、系统消息一律忽略。未 @ 消息不触发模型、不后台收集；被 @ 时才用当前连接按同 lane 读取一页最近历史与精确引用。
   REST 正文受应用 MESSAGE_CONTENT 和频道 ViewChannel / ReadMessageHistory 限制，与 Gateway Identify 的 intents 独立；不为 REST 给旧连接追加特权 intent。
@@ -466,7 +470,7 @@ Dispatcher 只接受宿主解析的专线 ID 和精确工作目录，忽略入�
 ## Discord 上下文、工具与文本终稿恢复（2026-11-10）
 
 - 频道入站在附件规范化前捕获本次授权代次，并将同一进程内租约传到上下文、工具作用域与 provider 启动边界。撤权再授权不能复活旧消息；只有租约仍有效的历史读取失败才可降级为原文。归档公开 thread 的 `list_threads` 返回 `nextBefore`，下一页将其作为 `before` 传入（归档时间戳，不是消息/线程 ID）；没有后续页时返回 null。
-- 宿主只掌握已配置 bot 的凭证、身份、白名单、逐轮租约与出站边界；不增加 Token 配置、任意 REST、插件权限旁路或业务流程。`cindy_discord` 在三个 Harness 保持稳定注册，普通账号任务在执行时核实真实任务与账号后使用个人 bot；公开频道/thread 只给当前 lane，伙伴必须有触发轮的 transport，租约释放后不回退个人 bot。成员仍按原 allowMembers 与权限档，不新增本机任务/项目接管能力。
+- 宿主只掌握已配置 bot 的凭证、身份、白名单、逐轮租约与出站边界；不增加 Token 配置、任意 REST、插件权限旁路或业务流程。桌面的 `cindy_discord` 在三个 Harness 保持稳定注册，普通账号任务在执行时核实真实任务与账号后使用个人 bot；公开频道/thread 只给当前 lane，伙伴必须有触发轮的 transport，租约释放后不回退个人 bot。成员仍按原 allowMembers 与权限档，不新增本机任务/项目接管能力。Host 的普通 Discord 轮次沿共用编排自动回复，但未装配 `cindy_discord`，因此渠道说明和逐轮工具作用域均不声明该能力。
 - `status` / `list_tools` 发现连接与范围；`call_tool` 提供缓存频道/已知 thread、公开归档 thread 分页、历史、单条、服务器搜索、发送/回复、自己的表情与消息编辑/撤回、受授权本机文件发送。缓存清单/归档列表不冒充完整私有 thread 清单；私有 thread 仍要求平台可见与成员身份。聚合调用按次使用任务原权限流程，发现授权不成为后续发送授权；修改/撤回自己消息仍要求主人轮次。
 - 历史只在触发时读取同 lane 的最近一页，落入既有 `hook_group_messages` 窗口，受理后提交 `hook_group_context_cursors`。provider 按稳定账号、连接、bot/主人隔离，lane 独立；进程/adapter 重建从同一持久游标恢复，内存缓存另按当前账号代次隔离。未 @ 不启动模型，也不后台扫描全服。
 - 官方 [消息接口](https://docs.discord.com/developers/resources/message) 现已提供 Search Guild Messages；锁定的 discord.js 14.27 没有高级搜索 helper，薄适配使用同一 SDK 的固定 REST 端点与限流队列，始终限定 channel_id 并再次过滤原生 channel_id。`202/code=110000` 返回 `DISCORD_SEARCH_INDEXING` 与 retryAfter，不轮询；`429` 与权限错误结构化报告。MESSAGE_CONTENT 的 [HTTP 与 Gateway 边界](https://docs.discord.com/developers/events/gateway#http-restrictions) 分别检查，不把缺正文误报为完整历史。
