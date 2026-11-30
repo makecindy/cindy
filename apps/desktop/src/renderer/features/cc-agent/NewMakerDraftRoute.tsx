@@ -24,6 +24,7 @@ import {
   type PluginEngineSelection,
   type PluginEngineSource,
 } from '@/lib/pluginEngineSelection';
+import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
 import { bindModelGroupSession, buildModelGroupRouteNote, commitModelGroupDecision, modelGroupLocationNameFrom, useModelGroups, writeModelGroupRouteNote } from '../model-groups/modelGroupsClient';
 import { isExcludedDraftFallback, modelGroupOwnerDevice, resolveDraftModelGroup } from '../model-groups/draftModelGroupRouting';
 import { implicitSourceRouteSelection, userDefinedModelGroupRoutes } from '../model-groups/sourceRouteProviders';
@@ -323,7 +324,7 @@ import { isGlobalDropIntercepted } from '@/lib/globalDropIntercept';
 import { classifyUnclassifiedDroppedItems, getDroppedFileItems } from '@/lib/fileDrop';
 import { createLogger } from '@/lib/logger';
 import { getRemoteWorkingDirErrorMessage } from './remoteWorkingDirErrors';
-import { isRemoteEngineMissing } from '@/lib/remoteCapabilityNotices';
+import { getRemoteCreateEngineErrorMessage } from '@/lib/remoteCapabilityNotices';
 import {
   classifyRemoteWorktreeDiscardFailure,
   createRemoteSessionWithPrecreatedWorktree,
@@ -1414,8 +1415,15 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     [pluginEngineDevices],
   );
   const { catalogues: devicePluginEngines, read: readDevicePluginEngines } = useDevicesPluginEngines(pluginEngineDeviceIds);
+  const remoteDisable = useRemoteProviderDisable();
   const pluginEngineChoices = useMemo<readonly PluginEngineChoice[]>(() => {
-    const remote = remotePluginEngineChoices(pluginEngineDevices, devicePluginEngines, deviceDisplayName, pluginEngineList);
+    const remote = remotePluginEngineChoices(
+      pluginEngineDevices,
+      devicePluginEngines,
+      deviceDisplayName,
+      pluginEngineList,
+      controlledPluginEnginesAllowed ? undefined : remoteDisable,
+    );
     if (controlledPluginEnginesAllowed) {
       const own = controlledPluginCatalogue.engines ?? NO_PLUGIN_ENGINES;
       return remote.length ? [...own, ...remote] : own;
@@ -1427,6 +1435,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     pluginEngineList,
     pluginEngineDevices,
     devicePluginEngines,
+    remoteDisable,
   ]);
   // 记住的是另一台电脑上的引擎：进入草稿时先读取那台电脑的列表。
   // 只在记住的那台变了、或它进出设备列表时读，不随在线状态刷新反复读。
@@ -5699,8 +5708,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             });
           } else {
             toast.error(
-              isRemoteEngineMissing(err) ? t('logic.errors.remoteEngineMissing')
-                : getRemoteWorkingDirErrorMessage(err, t) ?? t('ccAgent.draft.createSessionFailed'),
+              getRemoteCreateEngineErrorMessage(err, t, remoteDeviceId, effectiveDeviceLinkDeviceName)
+                ?? getRemoteWorkingDirErrorMessage(err, t) ?? t('ccAgent.draft.createSessionFailed'),
             );
           }
         } finally {
@@ -7155,9 +7164,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             toast.error(
               extractIpcError(err)?.code === 'REMOTE_CODEX_SOURCE_UNSUPPORTED'
                 ? t('settings.remote.startSession.unsupportedCodexSource')
-                : isRemoteEngineMissing(err)
-                  ? t('logic.errors.remoteEngineMissing')
-                  : getRemoteWorkingDirErrorMessage(err, t) ?? t('ccAgent.draft.createSessionFailed'),
+                : getRemoteCreateEngineErrorMessage(err, t, effectiveDeviceLinkDeviceId, effectiveDeviceLinkDeviceName)
+                  ?? getRemoteWorkingDirErrorMessage(err, t) ?? t('ccAgent.draft.createSessionFailed'),
             );
           }
         } finally {
@@ -7667,9 +7675,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   return created?.sessionId;
                 })
           ).catch((err) => {
-            if (isRemoteEngineMissing(err)) {
-              log.warn('[draft goal] remote create-session has no available engine', err);
-              throw new Error(t('logic.errors.remoteEngineMissing'));
+            const engineMessage = getRemoteCreateEngineErrorMessage(err, t, deviceId, effectiveDeviceLinkDeviceName);
+            if (engineMessage) {
+              log.warn('[draft goal] remote create-session engine unavailable', err);
+              throw new Error(engineMessage);
             }
             const remoteWorkdirMessage = getRemoteWorkingDirErrorMessage(err, t);
             if (remoteWorkdirMessage) throw new Error(remoteWorkdirMessage);
@@ -8933,6 +8942,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 providerId: form.providerId,
                 initialTask: form.initialTask || undefined,
                 workerPermissionMode: form.workerPermissionMode,
+                followsWorkerPermissionDefault: form.followsWorkerPermissionDefault,
                 ...(form.executionDeviceId
                   ? {
                       executionDeviceId: form.executionDeviceId,

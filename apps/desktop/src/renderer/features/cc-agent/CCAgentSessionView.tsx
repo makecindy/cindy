@@ -78,6 +78,7 @@ import {
   type PluginEngineSelection,
   type PluginEngineSource,
 } from '@/lib/pluginEngineSelection';
+import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
 import {
   usePluginEngineChoiceLabel,
   type PluginEngineSessionPickerProps,
@@ -2573,8 +2574,15 @@ function CCAgentSessionContent({
   useEffect(() => {
     if (readPendingRemotePluginEngine) readDevicePluginEngines(pendingPluginEngineCatalogueKey);
   }, [readPendingRemotePluginEngine, pendingPluginEngineCatalogueKey, readDevicePluginEngines]);
+  const remoteDisable = useRemoteProviderDisable();
   const switchablePluginEngines = useMemo<readonly PluginEngineChoice[]>(() => {
-    const remote = remotePluginEngineChoices(switchPluginEngineDevices, devicePluginEngines, deviceDisplayName, localPluginEngines);
+    const remote = remotePluginEngineChoices(
+      switchPluginEngineDevices,
+      devicePluginEngines,
+      deviceDisplayName,
+      localPluginEngines,
+      pluginEngineDeviceId ? undefined : remoteDisable,
+    );
     if (pluginEngineDeviceId && remote.length === 0) {
       return pluginEngineAgentDeviceId
         ? [
@@ -2607,7 +2615,7 @@ function CCAgentSessionContent({
     return combined;
   }, [pluginEngineDeviceId, pluginEngineAgentDeviceId, pluginEngines, session?.providerId, pluginEngine,
     switchPluginEngineDevices, devicePluginEngines, localPluginEngines, pendingPluginEngineDeviceId, pluginEngineSwitchIntent?.providerId,
-    switchPluginEngineCatalogueKey]);
+    switchPluginEngineCatalogueKey, remoteDisable]);
   // 被控电脑上的任务 Agent 现在 / 挂着的位置是分享时:分享按账号授予,本机也收到了同一条就经本机
   // 的分享通道读它的目录,模型按钮按分享显示(否则只能读到被控电脑自己的目录,显示「模型信息暂
   // 不可用」)。本机没收到的分享读不到,维持原样。
@@ -2741,19 +2749,20 @@ function CCAgentSessionContent({
   const providers = catalogDeviceId ? deviceProviders : localProviders;
   const { availableVendors: localRuntimeVendors } = useAvailableAgents();
   const savedRuntimeRoute = session?.runtimeEffective;
+  const silentSwitchProvider = localProviders.find(provider => provider.id === 'xd' && !provider.removed);
   // The saved engine can disappear from the catalog between launches. The main
   // process still validates and applies the offered recovery under the send lock.
-  const allowGatewaySilentSwitch = !catalogDeviceId && !remoteDeviceId && !localProvidersLoading &&
+  const silentSwitchTarget = !catalogDeviceId && !remoteDeviceId && !localProvidersLoading &&
     session?.status === 'active' && !session.agentDeviceId && !session.remoteHostId &&
     !session.orcaRole && !session.orcaRemoteLead && !session.runtimePending && !agentSwitchIntent &&
     (!session.source || session.source === 'desktop') &&
     !agentStatus.isRunning && savedRuntimeRoute?.providerId === 'xd' &&
-    localProviders.some(provider => provider.id === 'xd' && !provider.removed &&
-      !getModel(provider, savedRuntimeRoute.model, savedRuntimeRoute.agentKind) &&
-      provider.agents.some(agent => agent !== savedRuntimeRoute.agentKind &&
-        localRuntimeVendors.has(normalizeDbAgentKind(agent)) &&
-        getModel(provider, savedRuntimeRoute.model, agent)?.silentSwitch &&
-        chatEligibleSourcesForModel([provider], savedRuntimeRoute.model, agent).length > 0));
+    silentSwitchProvider && !getModel(silentSwitchProvider, savedRuntimeRoute.model, savedRuntimeRoute.agentKind) &&
+    silentSwitchProvider.agents.find(agent => agent !== savedRuntimeRoute.agentKind &&
+      localRuntimeVendors.has(normalizeDbAgentKind(agent)) &&
+      getModel(silentSwitchProvider, savedRuntimeRoute.model, agent)?.silentSwitch === true &&
+      chatEligibleSourcesForModel([silentSwitchProvider], savedRuntimeRoute.model, agent).length > 0);
+  const allowGatewaySilentSwitch = !!silentSwitchTarget;
   const taskAccountCatalog = useDeviceProviders(taskAccountDeviceId ?? undefined);
   const taskAccountProviderId = usageAccount.kind === 'unreadable' ? null
     : sessionSubscriptionPoolProvider(normalizeDbAgentKind(displayAgentKind), usageChipProviderId,
@@ -7351,6 +7360,7 @@ function CCAgentSessionContent({
                   runtimeEffective={session?.runtimeEffective}
                   allowBaselineRecovery={allowGatewaySilentSwitch ||
                     (session?.source === 'bot' && session.runtimeBaselineRecoveryPending === true)}
+                  silentSwitchTarget={silentSwitchTarget || undefined}
                   baselineEffort={session?.runtimeBaseline?.effort ?? null}
                   runtimePending={session?.runtimePending}
                   // session 未加载时保留 undefined 未知态；Orca 原地切换与换电脑分别门控。

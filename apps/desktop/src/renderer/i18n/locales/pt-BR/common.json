@@ -5001,7 +5001,7 @@
       "clearAria": "Desvincular bot de mensagens",
       "clearConfirm": {
         "title": "Desvincular bot de mensagens?",
-        "description": "Desvincular encerrará a conexão WebSocket e removerá o App ID / App Secret / openId do proprietário armazenados localmente. Para reativar, será necessário recriar ou inserir as credenciais novamente.",
+        "description": "Ao desvincular, o bot é desconectado e suas credenciais locais e o vínculo com o proprietário são excluídos. Você pode autorizar novamente por código QR ou link.",
         "confirm": "Desvincular",
         "cancel": "Cancelar"
       },
@@ -5016,7 +5016,19 @@
         "hint": "Envia uma mensagem privada pelo bot vinculado do Feishu ou Lark; apenas quando a janela está sem foco.",
         "disabledHint": "Primeiro configure o bot e envie uma mensagem privada a ele para concluir o vínculo."
       },
-      "bind": "Vincular"
+      "bind": "Vincular",
+      "qr": {
+        "description": "Leia o código com o Feishu ou Lark, ou abra o link de autorização. Confirme para conectar o bot automaticamente.",
+        "qrAlt": "Código QR de autorização do Feishu / Lark",
+        "expiresIn": "O código QR expira em {{seconds}} segundos",
+        "openLink": "Abrir link de autorização",
+        "cancel": "Cancelar autorização",
+        "begin": "Autorizar bot",
+        "retry": "Autorizar novamente",
+        "connecting": "Conectando o bot…",
+        "cardActionHint": "Um bot criado por QR code assina apenas eventos de mensagem. Adicione o evento de ação de card na plataforma aberta para usar os botões.",
+        "cardActionHintAction": "Abrir a plataforma aberta ↗"
+      }
     },
     "wechatBot": {
       "title": "WeChat pessoal",
@@ -13446,6 +13458,14 @@
       "projectUnavailableItem": "Mover para “{{device}}” · recursos de projeto limitados",
       "projectUnavailableMeta": "Recursos de projeto limitados",
       "projectUnavailableNote": "O histórico do chat continua sincronizado. As regras e automações do projeto não se aplicam em “{{device}}”.",
+      "projectDesktopNotificationUnavailable": "As automações do projeto são executadas normalmente. A nuvem não envia notificações de área de trabalho. As configurações originais voltam a valer ao retornar a um computador com interface gráfica.",
+      "projectSchedules": {
+        "title": "Automações do projeto",
+        "skipped": "Agendamentos indisponíveis neste dispositivo ({{count}})",
+        "configuration": "Não foi possível ler as configurações ou elas usam recursos indisponíveis neste dispositivo.",
+        "empty": "Não há agendamentos do projeto disponíveis neste dispositivo.",
+        "more": "Apenas os primeiros 20 agendamentos são exibidos."
+      },
       "targetOutdatedItem": "Mover para “{{device}}” · versão anterior do Cindy",
       "targetOutdatedMeta": "Versão anterior do Cindy",
       "olderTargetNote": "O histórico do chat continua sincronizado. Quando você atualizar o Cindy em “{{device}}”, as regras e automações do projeto serão aplicadas.",
@@ -13707,7 +13727,8 @@
           "label": "Como conectar",
           "existing": "Usar o bot já configurado em Cindy",
           "manual": "Inserir novas credenciais",
-          "moveNote": "O bot sai de Configurações → Bots de mensagens, que ficará vazio. Suas conversas continuam com {{name}}."
+          "moveNote": "O bot sai de Configurações → Bots de mensagens, que ficará vazio. Suas conversas continuam com {{name}}.",
+          "manualFeishu": "Criar um novo bot por código QR"
         },
         "imessage": {
           "serverUrlLabel": "Servidor BlueBubbles",
@@ -21388,6 +21409,9 @@
     "errors": {
       "piStartupCloudFile": "Um arquivo de instruções disponível apenas na nuvem pode estar atrasando a inicialização do Pi: {{path}}. Baixe este arquivo no Finder, espere até que esteja disponível localmente e tente novamente. O tempo limite excedido pode ter outra causa.",
       "remoteEngineMissing": "O computador remoto não tem um mecanismo disponível. Instale um mecanismo nesse computador, reinicie a Cindy e tente novamente.",
+      "remoteEngineMissingOnDevice": "Nenhum mecanismo está disponível em {{deviceName}}. Instale um mecanismo nesse computador, reinicie a {{appName}} e tente novamente.",
+      "remotePiSelectionInvalid": "A versão selecionada do Pi está indisponível no computador remoto. Restaure uma versão funcional do Pi nesse computador. No aplicativo para computador, use Configurações → Sobre → Gerenciar versão do Pi. Reinicie {{appName}} e tente novamente.",
+      "remotePiSelectionInvalidOnDevice": "A versão selecionada do Pi está indisponível em {{deviceName}}. Restaure uma versão funcional do Pi nesse computador. No aplicativo para computador, use Configurações → Sobre → Gerenciar versão do Pi. Reinicie {{appName}} e tente novamente.",
       "remoteCapabilityUnavailable": "O servidor ou computador atual ainda não oferece suporte a esta ação.",
       "scheduleRemoteAgentLocationUnsupported": "Este dispositivo ainda não pode executar o agente de uma tarefa agendada em outro dispositivo.",
       "scheduleDesktopNotificationUnsupported": "Este dispositivo ainda não oferece suporte a notificações na área de trabalho",
@@ -21427,7 +21451,8 @@
       "toolUseLoopDetectedWithCount": "O modelo continuou repetindo chamadas de ferramenta inválidas, então o Cindy interrompeu este turno após {{count}} falhas para evitar um loop infinito. Envie uma nova mensagem para continuar.",
       "toolUseLoopDetectedConsecutiveWithCount": "O modelo repetiu a mesma chamada de ferramenta {{count}} vezes, então o Cindy interrompeu este turno para evitar um loop infinito. Envie uma nova mensagem para continuar.",
       "toolUseLoopDetectedPingPongWithCount": "O modelo continuou alternando entre chamadas de ferramenta, então o Cindy interrompeu este turno após detectar {{count}} chamadas no loop. Envie uma nova mensagem para continuar.",
-      "toolUseLoopDetectedRotationWithCount": "O modelo continuou revezando chamadas de ferramenta, então o Cindy interrompeu este turno após detectar {{count}} chamadas no loop. Envie uma nova mensagem para continuar."
+      "toolUseLoopDetectedRotationWithCount": "O modelo continuou revezando chamadas de ferramenta, então o Cindy interrompeu este turno após detectar {{count}} chamadas no loop. Envie uma nova mensagem para continuar.",
+      "credentialSaveFailed": "Não foi possível salvar as credenciais do bot. Tente novamente."
     },
     "validation": {
       "feishuFieldsRequired": "App ID e App Secret são obrigatórios",
@@ -21516,6 +21541,9 @@
       "customRolePredefinedError": "O nome de função personalizado não pode usar um nome de função predefinido",
       "agentLabel": "Agent",
       "permissionLabel": "Modo de permissão",
+      "permissionRestoreDefault": "Restaurar permissão padrão ({{mode}})",
+      "permissionFollowingDefault": "Permissão padrão ({{mode}})",
+      "permissionRestoreFailed": "Não foi possível restaurar a permissão padrão do Worker",
       "noAvailableModels": "Nenhum modelo {{agent}} disponível. Verifique a conexão e as credenciais do provedor em Configurações.",
       "savedModelUnavailable": "O modelo salvo ou sua origem não está disponível.",
       "pluginEngineNoWorktree": "Workers com mecanismo de plugin não podem usar um worktree. Desative a opção de worktree para criar este Worker.",

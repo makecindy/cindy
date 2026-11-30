@@ -957,6 +957,13 @@ export interface ModelSelectorBaseProps {
    * 其他消费方(ScheduleChips / ImDefaultSettingsSection / CreateWorkerPopover 等)不传 = 行为不变。
    */
   sourceDisconnected?: boolean;
+  /**
+   * The task's next send hands it to the single engine the Cindy AI catalog names for this model
+   * (silent switch, docs/dev-rules/protocol-compatibility/model-access-silent-switch.md), so the
+   * current engine lacking the model is not something the user has to fix. Only the task composer
+   * passes it; every other consumer keeps the unavailable state.
+   */
+  silentSwitchTarget?: AgentKind;
   /** Check the fixed source of a saved model against the local catalog. */
   checkSavedSource?: boolean;
   /** A saved draft retains its model trigger while the source is being checked or unavailable. */
@@ -4818,6 +4825,7 @@ export function ModelSelector({
   'data-setting-id': settingId,
   currentProviderId,
   sourceDisconnected = false,
+  silentSwitchTarget,
   checkSavedSource = false,
   preserveDraftModel = false,
   actualRoute = false,
@@ -5066,7 +5074,13 @@ export function ModelSelector({
     ?? currentModel?.displayName;
   const labelKey = JSON.stringify([deviceId ?? null, currentProviderId ?? null, agentKind, modelId]);
   const lastModelName = useRef<{ key: string; name: string | undefined } | null>(null);
-  const modelName = catalogName
+  // The target entry owns the preview name. The current engine's flattened model list can
+  // contain the same ID from a different source.
+  const silentSwitchModel = silentSwitchTarget && routeProvider && silentSwitchTarget !== agentKind
+    ? getModel(routeProvider, modelId, silentSwitchTarget)
+    : undefined;
+  const modelName = (silentSwitchModel?.silentSwitch === true ? silentSwitchModel.name : undefined)
+    ?? catalogName
     ?? localFallbackName
     ?? (lastModelName.current?.key === labelKey ? lastModelName.current.name : undefined);
   useEffect(() => {
@@ -5280,6 +5294,13 @@ export function ModelSelector({
   // The read failed because the provider's service could not be reached: say that, not "not updated".
   const staleUnreachable = showStaleList && routeProvider?.subscriptionReadUnreachable === true;
   const showSourceIssue = showSourceDisconnected || showStaleList;
+  // The next send moves the task to the engine its catalog names, so the model missing on the
+  // current engine is a pending switch. Preview the target only on the composer button.
+  const silentSwitchAgent = silentSwitchTarget && silentSwitchModel?.silentSwitch === true &&
+    selectedSourceUnavailable && !showStaleList
+    ? agentOptionOf(silentSwitchTarget === 'claude-code' ? 'cc' : silentSwitchTarget)
+    : null;
+  const showSourceWarning = showSourceIssue && !silentSwitchAgent;
   const issueColor = showStaleList ? 'text-[var(--text-secondary)]' : 'text-[var(--error-fg)]';
   const IssueIcon = staleUnreachable ? WifiOff : showStaleList ? Clock3 : selectedSourceUnavailable ? CircleAlert : Unplug;
   const unreachableVendorKey = routeProvider?.subscriptionAccountPool
@@ -5295,8 +5316,13 @@ export function ModelSelector({
   const sourceIssueHeaderLabel = staleUnreachable ? t('newChat.modelSelector.source.unreachableDetail') : sourceIssueLabel;
   const baseAriaLabel = noSource
     ? t('newChat.modelSelector.source.connect')
-    : showSourceIssue
+    : showSourceWarning
       ? `${sourceIssueLabel}: ${displayIdentityLabel}`
+      : silentSwitchAgent
+        ? t('newChat.modelSelector.trigger.pendingAria', {
+            agent: silentSwitchAgent.label,
+            model: displayLabel,
+          })
       : agentIdentity?.state === 'pending' && agentName
         ? fullEffortLabel
           ? t('newChat.modelSelector.trigger.pendingAriaWithEffort', {
@@ -5326,7 +5352,12 @@ export function ModelSelector({
       selection.effort ? modelEffortLabel(t, model, selection.effort) : null,
       selection.fastMode ? t(selection.fastMode === 'ultrafast' ? 'newChat.modelSelector.speed.ultrafast' : 'newChat.modelSelector.meta.fastBadge') : null].filter(Boolean).join(' · ');
   };
-  const pendingSelectionTitle = currentSelection && agentIdentity?.state === 'pending' && currentAgentKind
+  const pendingSelectionTitle = silentSwitchAgent && currentAgentKind
+    ? t('newChat.modelSelector.trigger.currentAndNext', {
+        current: `${agentOptionOf(currentAgentKind === 'claude-code' ? 'cc' : currentAgentKind).label} · ${displayLabel}`,
+        next: `${silentSwitchAgent.label} · ${displayLabel}`,
+      })
+    : currentSelection && agentIdentity?.state === 'pending' && currentAgentKind
     ? t('newChat.modelSelector.trigger.currentAndNext', {
         current: describeSelection(currentSelection),
         next: describeSelection({ agentKind: currentAgentKind, model: modelId, providerId: currentProviderId ?? null, effort: showEffort ? effort : null, fastMode: triggerFastOn }),
@@ -5346,8 +5377,8 @@ export function ModelSelector({
     agentDeviceLabel ? `${label} · ${agentDeviceLabel}` : label;
   const activePluginModel = pluginModels?.active ?? null;
   const triggerTitleBase = withAgentDeviceLabel(pendingSelectionTitle
-    ? `${pendingSelectionTitle}${showSourceIssue ? ` · ${sourceIssueLabel}` : ''}`
-    : showSourceIssue ? baseAriaLabel : displayIdentityLabel);
+    ? `${pendingSelectionTitle}${showSourceWarning ? ` · ${sourceIssueLabel}` : ''}`
+    : showSourceWarning ? baseAriaLabel : displayIdentityLabel);
   // 插件引擎(草稿里选中的引擎，或运行在插件引擎上的任务)：trigger 写「引擎名 · 模型」，
   // 不画任何内置 Harness 的名字或标志(docs/plans/acp-plugin-bridge.md)。已建任务待切到插件引擎时
   // 与内置引擎的意图一样写成「下条：引擎 · 模型」，前面带等待标记。
@@ -5427,7 +5458,9 @@ export function ModelSelector({
             .filter(Boolean).join(' · '),
         })
       : t('newChat.modelSelector.trigger.aria', { model: triggerTitle })
-    : activePluginModel || shownModelGroupRow ? triggerTitle : (pendingSelectionTitle ? triggerTitle : withAgentDeviceLabel(baseAriaLabel));
+    : activePluginModel || shownModelGroupRow || (pendingSelectionTitle && !silentSwitchAgent)
+      ? triggerTitle
+      : withAgentDeviceLabel(baseAriaLabel);
   const ariaLabel = ariaContext ? `${ariaContext}:${accessibleLabel}` : accessibleLabel;
   const isBudget = isCodexGatewayWireModel(modelId);
   const isFieldTrigger = triggerVariant === 'field';
@@ -5453,7 +5486,8 @@ export function ModelSelector({
   // ── composer pill 的引擎小标(model-selector-unified §1.1)─────────────────────
   // 传了 engineMarkVendor 就走新形态:harness 名字文本让位给尾部的一枚 mark,和深度档字
   // 紧挨着收尾(与面板行右侧三元组同构)。没传的入口一个像素都不变。
-  const engineMarkOption = engineMarkVendor ? agentOptionOf(engineMarkVendor) : null;
+  const displayedEngineMarkVendor = silentSwitchAgent?.vendor ?? engineMarkVendor;
+  const engineMarkOption = silentSwitchAgent ?? (engineMarkVendor ? agentOptionOf(engineMarkVendor) : null);
   // 引擎小标 + 深度在窄工具条下保留；极窄时让位给模型名。
   const showTriggerTail = (engineMarkOption || !!triggerEngine) ? !isUltraCompactToolbar : !isCompactToolbar;
   // 工具行真挤时，尾部整组让位给模型名（只看 composer 里的 trigger，不影响表单入口）。
@@ -5462,14 +5496,14 @@ export function ModelSelector({
     showTriggerTail && !isFieldTrigger && !isSettingsTrigger,
     composerRef,
     pillLabelRef,
-    `${dense}|${compactToolbar}|${ultraCompactToolbar}|${engineMarkVendor ?? ''}|${modelId}|${effort ?? ''}|${triggerFastOn}|${triggerEngine?.engine?.providerId ?? ''}|${triggerEngine?.modelId ?? ''}|${triggerEngine?.effort ?? ''}|${triggerEngine?.pending ? '1' : '0'}`,
+    `${dense}|${compactToolbar}|${ultraCompactToolbar}|${displayedEngineMarkVendor ?? ''}|${modelId}|${effort ?? ''}|${triggerFastOn}|${triggerEngine?.engine?.providerId ?? ''}|${triggerEngine?.modelId ?? ''}|${triggerEngine?.effort ?? ''}|${triggerEngine?.pending ? '1' : '0'}`,
   );
   const showTriggerTailContent = showTriggerTail && !collapseTriggerTail;
   const engineMarkNode = engineMarkOption ? (
     // aria-hidden:引擎名已经在 button 的 aria-label / title 里(displayIdentityLabel 仍带
     // agentIdentityLabel),这里再念一遍是重复。data 属性供接线测试定位。
     <span
-      data-composer-engine-mark={engineMarkVendor}
+      data-composer-engine-mark={displayedEngineMarkVendor}
       className="flex shrink-0 items-center"
       aria-hidden="true"
     >
@@ -5867,6 +5901,7 @@ export function ModelSelector({
         // 选中来源已断开:显示**真实来源**(currentProviderId)而非 activeSourceId 的默认回落
         // ——回落图标会让用户以为在用默认来源,而发送实际按 DB 里的断开来源走(no_oauth 事故)。
         // 错误态用语义豁免 error token(规则 16);trigger 保持可点击,下拉换源即恢复。
+        // 待静默切换时保留来源，按钮用目标引擎标记代替错误提示。
         <>
           <ModelIconMark
             icon={disconnectedModelIcon}
@@ -5875,7 +5910,9 @@ export function ModelSelector({
             routing={disconnectedProvider?.routing}
             logoKind={disconnectedProvider?.logoKind}
             customIcon={disconnectedProvider?.customIcon}
-            colorClass={issueColor}
+            colorClass={silentSwitchAgent
+              ? (isCreateAgentVariant ? 'text-[var(--create-agent-control-icon)]' : undefined)
+              : issueColor}
           />
           {agentIdentityPrefix}
           <span
@@ -5897,16 +5934,20 @@ export function ModelSelector({
           {/* 来源断开是**来源**的事,引擎身份位照常保留(规格 §1.2:引擎可见性靠一致的
               结构位,不靠出错才显示)。 */}
           {showTriggerTailContent && engineMarkNode}
-          <IssueIcon size={dense ? 11 : 12} className={cn('ml-0.5 shrink-0', issueColor)} aria-hidden />
-          {!isCompactToolbar && (
-            <span
-              className={cn(
-                'shrink-0 font-medium', issueColor,
-                dense ? 'text-11' : 'text-12',
+          {showSourceWarning && (
+            <>
+              <IssueIcon size={dense ? 11 : 12} className={cn('ml-0.5 shrink-0', issueColor)} aria-hidden />
+              {!isCompactToolbar && (
+                <span
+                  className={cn(
+                    'shrink-0 font-medium', issueColor,
+                    dense ? 'text-11' : 'text-12',
+                  )}
+                >
+                  {sourceIssueLabel}
+                </span>
               )}
-            >
-              {sourceIssueLabel}
-            </span>
+            </>
           )}
         </>
       ) : (
@@ -6093,7 +6134,7 @@ export function ModelSelector({
     />
   ) : (
     <>
-      {showSourceIssue && (showStaleList || onReconnectSource) && !deviceId && (
+      {showSourceWarning && (showStaleList || onReconnectSource) && !deviceId && (
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-default)] px-3 py-2" role="status">
           <div className="min-w-0 text-12 text-[var(--text-secondary)]">
             <div className="truncate">{disconnectedProvider ? providerDisplayName(disconnectedProvider, t) : currentProviderId} · {sourceIssueHeaderLabel}</div>

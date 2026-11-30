@@ -2726,8 +2726,12 @@ html[data-wallpaper-active='true'] .wallpaper-composer-fade {
    covering it. CINDY themes only: their text is translucent ink, so the
    contrast floor below holds; other built-in themes use fixed text colors
    calibrated against solid surfaces and keep them. Scoped to page containers, so portaled popovers, menus and
-   dialogs keep their readable surfaces; in-page floating roles and surfaces
-   positioned over other content (absolute / fixed / sticky) stay opaque too.
+   dialogs keep their readable surfaces; in-page floating roles, surfaces
+   positioned over other content (absolute / fixed / sticky), and floating
+   containers opted out via [data-wallpaper-opaque='true'] (used when outer
+   positioning and inner animated surface must live on separate elements — we
+   cannot exclude all `.absolute *` descendants because the composer's bottom
+   overlay is itself `.absolute`) stay opaque too.
    Higher wallpaper visibility raises the opacity to the contrast floor set by
    useWallpaperBackground. Fill only: backdrop-filter would become the
    containing block for the composer's fixed palettes. Keeps base-utility
@@ -2772,6 +2776,7 @@ html.dark:is([data-wallpaper-active='true'], [data-desktop-background='true']) {
 ):where(:not(
   .absolute, .fixed, .sticky,
   :has(.hljs, [class^='hljs-']),
+  [data-wallpaper-opaque='true'], [data-wallpaper-opaque='true'] *,
   [role='dialog'], [role='alertdialog'], [role='menu'], [role='listbox'], [role='tooltip'],
   :is([role='dialog'], [role='alertdialog'], [role='menu'], [role='listbox'], [role='tooltip']) *
 )) {

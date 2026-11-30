@@ -52,6 +52,8 @@ export interface DeviceLinkInvokeContext {
   assertWorkerAssignmentAccess?: () => void;
   /** In-process authorization for this delete, rechecked just before its transaction. */
   assertSessionDeleteAccess?: () => void;
+  /** Connection and owner scope captured at admission for account preferences. */
+  assertWorkerPreferenceAccess?: () => void;
 }
 
 const storage = new AsyncLocalStorage<DeviceLinkInvokeContext>();

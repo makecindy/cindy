@@ -608,6 +608,8 @@ interface ChatInputProps {
   runtimePending?: SessionRuntimePendingProjection | null;
   /** Host offers a baseline restoration attempt for this companion, not a connected source. */
   allowBaselineRecovery?: boolean;
+  /** Agent offered by the Cindy AI catalog for the next send of the saved task selection. */
+  silentSwitchTarget?: AgentKind;
   /**
    * 会话的 Orca 角色(lead / worker;null = 已确认非协同;undefined = 元数据未加载)。
    * Orca Lead/Worker 复用统一的延迟交接切换事务；该字段仍用于协同面板与身份展示。
@@ -1235,6 +1237,7 @@ export function ChatInput({
   runtimeEffective,
   runtimePending,
   allowBaselineRecovery = false,
+  silentSwitchTarget,
   sessionOrcaRole,
   sessionOrcaRemoteWorker,
   initialWorkingDir,
@@ -10473,6 +10476,9 @@ export function ChatInput({
                     // 无意图才回到会话 runtime 的 selectedProviderId。
                     currentProviderId={activeProviderId}
                     sourceDisconnected={selectedSourceDisconnected}
+                    // Only the untouched saved selection follows the host's silent switch; a new
+                    // pick goes through the ordinary source checks.
+                    silentSwitchTarget={canAttemptBaselineRecovery ? silentSwitchTarget : undefined}
                     preserveDraftModel={preserveDraftModel}
                     // 与上面 providers 同一份任务视图：账号被拆出后原来源在这个任务里按账号所在的供应商显示。
                     {...(taskSourceProvider ? { taskSourceProvider } : {})}

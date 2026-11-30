@@ -47,7 +47,7 @@ import {
   usePluginEngineFor,
 } from '@/session/pluginEngines';
 import { iconSize, iconStroke, lineHeight, radius, typeScale, useTheme } from '@/theme';
-import type { OrcaExecutionDeviceView } from '@cindy/device-link';
+import type { OrcaExecutionDeviceView, OrcaWorkerPermissionPreference } from '@cindy/device-link';
 
 /** iOS 的下拉行(Picker menu)自带行名、分段控件选项自明;Android 的药丸 / 选择行没有行名,要靠分组标题。 */
 const ROW_NAMES_ITSELF = Platform.OS === 'ios';
@@ -77,6 +77,8 @@ export interface OrcaWorkerFormViewProps {
   onAgentChange(agent: OrcaWorkerAgentKind): void;
   /** 权限切换交给页面:进入完全访问前需要确认。 */
   onPermissionChange(mode: OrcaWorkerPermissionMode): void;
+  permissionPreference?: OrcaWorkerPermissionPreference | null;
+  onRestoreDefaultPermission?(): void;
   agents: readonly OrcaWorkerAgentKind[];
   onPickModel(): void;
   onPickDirectory(): void;
@@ -102,6 +104,8 @@ export function OrcaWorkerFormView({
   onChange,
   onAgentChange,
   onPermissionChange,
+  permissionPreference,
+  onRestoreDefaultPermission,
   agents,
   onPickModel,
   onPickDirectory,
@@ -131,6 +135,9 @@ export function OrcaWorkerFormView({
       : form.model?.id)
     ?? `${orcaAgentLabel(form.agent)} · ${t('session.collab.modelDefault')}`;
   const permission = permissionPresentation(form.permissionMode);
+  const defaultModeLabel = permissionPreference
+    ? t(permissionPreference.defaultMode === 'auto' ? 'session.collab.permissionAuto' : 'session.collab.permissionFull')
+    : null;
   const remoteDirInvalid = form.remoteDirMode === 'path' && !!form.remoteDir && !isAbsoluteOrcaWorkerDir(form.remoteDir);
   const executionDeviceMissing = !!form.executionDeviceId
     && !executionDevices.some((device) => device.deviceId === form.executionDeviceId && device.supported);
@@ -191,7 +198,10 @@ export function OrcaWorkerFormView({
               testID: 'collab.modelRow',
             },
             menu: {
-              accessibilityLabel: t('models.picker.permissionModeAccessibility', { mode: permission.label }),
+              accessibilityLabel: t('models.picker.permissionModeAccessibility', {
+                mode: form.followPermissionDefault && defaultModeLabel
+                  ? t('session.collab.permissionFollowingDefault', { mode: defaultModeLabel }) : permission.label,
+              }),
               icon: (
                 <permission.Icon
                   color={permissionAccentColor(permission.accent, colors)}
@@ -199,13 +209,21 @@ export function OrcaWorkerFormView({
                   strokeWidth={iconStroke.regular}
                 />
               ),
-              onChange: (mode) => onPermissionChange(mode as OrcaWorkerPermissionMode),
+              onChange: (mode) => {
+                if (mode === 'followDefault') onRestoreDefaultPermission?.();
+                else onPermissionChange(mode as OrcaWorkerPermissionMode);
+              },
               options: [
                 { id: 'auto', label: t('session.collab.permissionAuto') },
                 { id: 'bypassPermissions', label: t('session.collab.permissionFull') },
+                ...(defaultModeLabel && onRestoreDefaultPermission ? [{
+                  id: 'followDefault',
+                  label: t(form.followPermissionDefault
+                    ? 'session.collab.permissionFollowingDefault' : 'session.collab.permissionRestoreDefault', { mode: defaultModeLabel }),
+                }] : []),
               ],
               testID: 'collab.permissionOptions',
-              value: form.permissionMode,
+              value: form.followPermissionDefault ? 'followDefault' : form.permissionMode,
             },
           }}
           value={form.initialTask}
@@ -310,6 +328,7 @@ export function OrcaWorkerFormView({
 }
 
 export interface OrcaTeamPanelViewProps {
+  readOnly?: boolean;
   deviceId?: string | null;
   workers: readonly OrcaTeamWorker[];
   /** null = 还没读到被控端设置:不在手机上判名额,由被控端裁决。 */
@@ -352,7 +371,7 @@ function OrcaTeamWorkerRow({
   worker: OrcaTeamWorker;
   busy: boolean;
   onWorkerPress(worker: OrcaTeamWorker): void;
-  onWorkerLongPress(worker: OrcaTeamWorker): void;
+  onWorkerLongPress?(worker: OrcaTeamWorker): void;
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -384,7 +403,7 @@ function OrcaTeamWorkerRow({
       disabled={busy}
       icon={<WorkerStatusDot status={worker.status} />}
       label={orcaWorkerDisplayName(worker)}
-      onLongPress={() => onWorkerLongPress(worker)}
+      onLongPress={onWorkerLongPress && (() => onWorkerLongPress(worker))}
       onPress={() => onWorkerPress(worker)}
       testID={`collab.worker.${worker.workerId}`}
       trailing={worker.executionDevice?.reachable === false ? undefined : (
@@ -407,6 +426,7 @@ export function OrcaTeamPanelView({
   onWorkerLongPress,
   onCreateWorker,
   onEndTeam,
+  readOnly = false,
 }: OrcaTeamPanelViewProps) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -425,7 +445,7 @@ export function OrcaTeamPanelView({
             busy={busy}
             deviceId={deviceId}
             key={worker.workerId}
-            onWorkerLongPress={onWorkerLongPress}
+            onWorkerLongPress={readOnly ? undefined : onWorkerLongPress}
             onWorkerPress={onWorkerPress}
             worker={worker}
           />
@@ -434,30 +454,32 @@ export function OrcaTeamPanelView({
           <ContextSheetNote text={loading ? t('session.collab.loading') : t('session.collab.noWorkers')} />
         ) : null}
       </ContextSheetGroup>
-      <ContextSheetGroup
-        footer={[createHint, settings
-          ? t('session.collab.limitSummary', { soft: settings.workerSoftLimit, hard: settings.workerHardLimit })
-          : null].filter(Boolean).join('\n') || null}
-        label={t('session.collab.manageGroup')}
-      >
-        <ContextSheetRow
-          accessibilityHint={createHint ?? undefined}
-          disabled={busy || slot === 'hard'}
-          icon={<UserPlus color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.regular} />}
-          label={t('session.collab.createWorkerTitle')}
-          onPress={onCreateWorker}
-          testID="collab.createWorkerRow"
-          trailing="chevron"
-        />
-        <ContextSheetRow
-          destructive
-          disabled={busy}
-          icon={<CircleStop color={colors.destructive} size={iconSize.lg} strokeWidth={iconStroke.regular} />}
-          label={t('session.collab.stop')}
-          onPress={onEndTeam}
-          testID="collab.stopRow"
-        />
-      </ContextSheetGroup>
+      {!readOnly ? (
+        <ContextSheetGroup
+          footer={[createHint, settings
+            ? t('session.collab.limitSummary', { soft: settings.workerSoftLimit, hard: settings.workerHardLimit })
+            : null].filter(Boolean).join('\n') || null}
+          label={t('session.collab.manageGroup')}
+        >
+          <ContextSheetRow
+            accessibilityHint={createHint ?? undefined}
+            disabled={busy || slot === 'hard'}
+            icon={<UserPlus color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.regular} />}
+            label={t('session.collab.createWorkerTitle')}
+            onPress={onCreateWorker}
+            testID="collab.createWorkerRow"
+            trailing="chevron"
+          />
+          <ContextSheetRow
+            destructive
+            disabled={busy}
+            icon={<CircleStop color={colors.destructive} size={iconSize.lg} strokeWidth={iconStroke.regular} />}
+            label={t('session.collab.stop')}
+            onPress={onEndTeam}
+            testID="collab.stopRow"
+          />
+        </ContextSheetGroup>
+      ) : null}
       {error ? (
         <ContextSheetGroup label="">
           <ContextSheetError text={error} testID="collab.teamError" />
