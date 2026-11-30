@@ -30,6 +30,8 @@ export interface SchedulerHostStartDeps {
   refreshSchedulePr?(url: string, schedule?: Schedule): Promise<number | null>;
   /** Merge time of a followed PR/MR from the shared status cache; null while open or unknown. */
   readPrMergedAt?(url: string): Promise<number | null>;
+  /** Zero-network cache-only merge time check used to retire already-merged PR watch wakeups. */
+  readCachedPrMergedAt?(url: string): Promise<number | null>;
   maker: Maker;
   getDb: () => SchedulerDrizzleDb;
   logger: Logger;
@@ -145,11 +147,19 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
             refreshedMergedAt = await deps.refreshSchedulePr(trigger.url, schedule);
           }
           const readPrMergedAt = deps.readPrMergedAt;
-          if (ctx.timed && (reconciliation || readPrMergedAt)) {
+          const isPrStatusWatch = ctx.trigger?.source === 'pr-status';
+          const readMergedForEnd =
+            ctx.timed && (reconciliation || readPrMergedAt)
+              ? (url: string) =>
+                  reconciliation && url === trigger?.url
+                    ? Promise.resolve(refreshedMergedAt)
+                    : (readPrMergedAt?.(url).catch(() => null) ?? Promise.resolve(null))
+              : isPrStatusWatch && deps.readCachedPrMergedAt
+                ? (url: string) => deps.readCachedPrMergedAt!(url).catch(() => null)
+                : null;
+          if (readMergedForEnd) {
             const ended = await endMergedPrFollow(schedule, {
-              readPrMergedAt: (url) => reconciliation && url === trigger.url
-                ? Promise.resolve(refreshedMergedAt)
-                : readPrMergedAt?.(url).catch(() => null) ?? Promise.resolve(null),
+              readPrMergedAt: readMergedForEnd,
               hasSuccessfulRunSince: (id, since) => storage.hasSuccessfulRunSince(id, since),
               get: (id) => storage.get(id),
               expire: (id, expireAt, expected) => {

@@ -1345,16 +1345,42 @@ export class MakerScheduleRunner implements ScheduleRunner {
       }
     }
 
-    // Short-circuit before running preRunHook when a previous passed fire for this exact
-    // schedule is already waiting in the bound session's queue: running the hook again can only
-    // end in deferFire('already-queued') and wastes external API calls (e.g. PR gate polls).
-    if (
-      schedule.source !== 'bot' &&
-      schedule.targetSessionId &&
-      this.canDefer(schedule, ctx) &&
-      this.deps.schedulerQueue?.hasQueuedPrompt(schedule.targetSessionId, schedule.id)
-    ) {
-      return this.deferFire(schedule, schedule.targetSessionId, 'already-queued');
+    // Short-circuit before running preRunHook when the bound session cannot accept this fire
+    // right now: running the hook (e.g. PR gate GraphQL snapshots) only to immediately defer on
+    // already-queued / user-active / session-running wastes external API quota on every retry.
+    if (schedule.source !== 'bot' && schedule.targetSessionId && this.canDefer(schedule, ctx)) {
+      if (this.deps.schedulerQueue?.hasQueuedPrompt(schedule.targetSessionId, schedule.id)) {
+        return this.deferFire(schedule, schedule.targetSessionId, 'already-queued');
+      }
+      if (confirmedBoundSessionId && schedule.preRunHook?.command?.trim()) {
+        const lastUserActionAt = Math.max(
+          boundTarget?.userSendAt ?? 0,
+          this.deps.schedulerQueue?.getLastUserActionAt?.(confirmedBoundSessionId) ?? 0,
+        );
+        const recentlyUserDriven =
+          lastUserActionAt > 0 && Date.now() - lastUserActionAt < ACTIVE_YIELD_WINDOW_MS;
+        if (recentlyUserDriven && this.runtime.isSessionInTurn(confirmedBoundSessionId)) {
+          return this.deferFire(schedule, confirmedBoundSessionId, 'user-active');
+        }
+        const targetInTurn =
+          this.runtime.isSessionInTurn(confirmedBoundSessionId) ||
+          this.deps.maker.getSession(confirmedBoundSessionId)?.isTurnRunning?.() === true;
+        if (targetInTurn) {
+          return this.deferFire(schedule, confirmedBoundSessionId, 'session-running');
+        }
+        const hasExplicitSelection = Boolean(schedule.modelAgentKind && schedule.model?.trim());
+        const isPrStatusWatch = ctx.trigger?.source === 'pr-status';
+        if ((hasExplicitSelection || isPrStatusWatch) && this.deps.schedulerQueue) {
+          const restorePending = await this.restoreBoundQueue(schedule, ctx, confirmedBoundSessionId);
+          if (restorePending) return restorePending;
+          if (this.deps.schedulerQueue.hasQueuedPrompt(confirmedBoundSessionId, schedule.id)) {
+            return this.deferFire(schedule, confirmedBoundSessionId, 'already-queued');
+          }
+          if (this.deps.schedulerQueue.isSessionBusy(confirmedBoundSessionId)) {
+            return this.deferFire(schedule, confirmedBoundSessionId, 'session-running');
+          }
+        }
+      }
     }
 
     // 1.5 前置检查脚本(Pre-run Hook):放在 worktree 创建 / session 创建

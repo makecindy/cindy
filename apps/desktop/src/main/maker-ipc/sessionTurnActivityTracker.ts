@@ -89,6 +89,7 @@ export class SessionTurnActivityTracker {
   private onAnySessionTurnKeepaliveChange: ((isRunning: boolean) => void) | null = null;
   private onSessionTurnChange: ((sessionId: string) => void) | null = null;
   private readonly sessionTurnObservers = new Set<(sessionId: string) => void>();
+  private readonly dispatchBoundaryIdleObservers = new Set<(sessionId: string) => void>();
 
   setTurnKeepaliveChangeListener(listener: ((isRunning: boolean) => void) | null): void {
     this.onAnySessionTurnKeepaliveChange = listener;
@@ -105,6 +106,22 @@ export class SessionTurnActivityTracker {
   addSessionTurnObserver(observer: (sessionId: string) => void): () => void {
     this.sessionTurnObservers.add(observer);
     return () => this.sessionTurnObservers.delete(observer);
+  }
+
+  /** 当某会话的 dispatch boundary 从 busy 释放为 idle 时通知(含 status→done 序列与关闭/强停)。 */
+  addDispatchBoundaryIdleObserver(observer: (sessionId: string) => void): () => void {
+    this.dispatchBoundaryIdleObservers.add(observer);
+    return () => this.dispatchBoundaryIdleObservers.delete(observer);
+  }
+
+  private notifyDispatchBoundaryIdle(sessionId: string): void {
+    for (const observer of this.dispatchBoundaryIdleObservers) {
+      try {
+        observer(sessionId);
+      } catch {
+        // 监听方的问题不能影响 turn 记账。
+      }
+    }
   }
 
   private setInTurn(sessionId: string, isRunning: boolean | null): void {
@@ -146,18 +163,26 @@ export class SessionTurnActivityTracker {
   }
 
   setSessionInTurn(sessionId: string, isRunning: boolean): void {
+    const wasBoundaryBusy = this.isSessionTurnDispatchBoundaryBusy(sessionId);
     if (isRunning) this.clearScheduledSessionTurnKeepalive(sessionId);
-    this.setInTurn(sessionId, isRunning);
     this.sessionTurnDispatchBoundary.set(sessionId, isRunning);
     this.sessionTurnKeepalive.set(sessionId, isRunning);
+    this.setInTurn(sessionId, isRunning);
+    if (wasBoundaryBusy && !isRunning) {
+      this.notifyDispatchBoundaryIdle(sessionId);
+    }
     this.notifyAnySessionTurnKeepaliveIfChanged();
   }
 
   deleteSession(sessionId: string): void {
+    const wasBoundaryBusy = this.isSessionTurnDispatchBoundaryBusy(sessionId);
     this.clearScheduledSessionTurnKeepalive(sessionId);
-    this.setInTurn(sessionId, null);
     this.sessionTurnDispatchBoundary.delete(sessionId);
     this.sessionTurnKeepalive.delete(sessionId);
+    this.setInTurn(sessionId, null);
+    if (wasBoundaryBusy) {
+      this.notifyDispatchBoundaryIdle(sessionId);
+    }
     this.notifyAnySessionTurnKeepaliveIfChanged();
   }
 
@@ -173,9 +198,13 @@ export class SessionTurnActivityTracker {
     sessionId: string,
     options: { releaseDispatchBoundary: boolean },
   ): void {
-    this.setInTurn(sessionId, false);
+    const wasBoundaryBusy = this.isSessionTurnDispatchBoundaryBusy(sessionId);
     if (options.releaseDispatchBoundary) {
       this.sessionTurnDispatchBoundary.set(sessionId, false);
+    }
+    this.setInTurn(sessionId, false);
+    if (wasBoundaryBusy && options.releaseDispatchBoundary) {
+      this.notifyDispatchBoundaryIdle(sessionId);
     }
     this.clearScheduledSessionTurnKeepalive(sessionId);
     this.sessionTurnKeepalive.set(sessionId, true);

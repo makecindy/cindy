@@ -5480,6 +5480,103 @@ describe('queued heartbeat for a Bot Session task (persisted Auto)', () => {
     expect(queue.enqueueCalls).toHaveLength(0);
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：MakerScheduleRunner.fire 在绑定目标会话正在运行 turn、或 pr-status watch / 显式模型选择撞忙时，
+  //   在执行 preRunHook 之前直接返回 deferred(session-running / user-active / queue-restore-pending)，executePreRunHook 0 次调用。
+  // - Bug／规则依据：修复 prFollowWatch 忙态顺延每 60s 重复执行 pr-heartbeat-gate.mjs 全量快照打爆 GitHub GraphQL 配额；
+  //   docs/dev-rules/server-channel-review.md。
+  // - 现有覆盖缺口：既有测试仅覆盖 already-queued 在 preRunHook 之前短路，未覆盖目标会话 running turn 与 pr-status/显式模型撞忙路径。
+  // - 最小失败输入与 tier：unit，isSessionInTurn=true / pr-status trigger + busy queue / explicit model + busy queue，断言 deferred=true 且 preRunHook 0 次调用。
+  it.each([
+    {
+      label: 'bound session in active turn (timed cron)',
+      inTurn: true,
+      busy: true,
+      restored: true,
+      recentUser: false,
+      scheduleOverrides: {},
+      ctxOverrides: {},
+      expectedReason: 'session-running',
+    },
+    {
+      label: 'bound session with recent human turn (user-active)',
+      inTurn: true,
+      busy: true,
+      restored: true,
+      recentUser: true,
+      scheduleOverrides: {},
+      ctxOverrides: {},
+      expectedReason: 'user-active',
+    },
+    {
+      label: 'pr-status watch hitting busy target queue',
+      inTurn: false,
+      busy: true,
+      restored: true,
+      recentUser: false,
+      scheduleOverrides: {},
+      ctxOverrides: {
+        deferToCaller: true,
+        trigger: { kind: 'watch' as const, source: 'pr-status', detail: 'https://github.com/o/r/pull/1' },
+      },
+      expectedReason: 'session-running',
+    },
+    {
+      label: 'explicit model override hitting busy target queue',
+      inTurn: false,
+      busy: true,
+      restored: true,
+      recentUser: false,
+      scheduleOverrides: { modelAgentKind: 'claude-code' as const, model: 'claude-opus-4-6' },
+      ctxOverrides: {},
+      expectedReason: 'session-running',
+    },
+    {
+      label: 'pr-status watch while queue snapshot restore is still pending',
+      inTurn: false,
+      busy: true,
+      restored: false,
+      recentUser: false,
+      scheduleOverrides: {},
+      ctxOverrides: {
+        deferToCaller: true,
+        trigger: { kind: 'watch' as const, source: 'pr-status', detail: 'https://github.com/o/r/pull/1' },
+      },
+      expectedReason: 'queue-restore-pending',
+    },
+  ])('skips preRunHook and defers before running gate: $label', async ({
+    inTurn,
+    busy,
+    restored,
+    recentUser,
+    scheduleOverrides,
+    ctxOverrides,
+    expectedReason,
+  }) => {
+    const harness = createSessionHarness(async () => ({ accepted: true }));
+    const queue = createQueueHarness({ busy });
+    queue.deps.ensureQueueRestored = vi.fn(async () => restored);
+    if (recentUser) queue.deps.getLastUserActionAt = () => Date.now();
+    mocks.isSessionInTurn.mockReturnValue(inTurn);
+    const f = createRunnerHarness(harness.session, queue.deps);
+
+    const result = await f.runner.fire(
+      heartbeatSchedule({
+        preRunHook: { command: 'node pr-heartbeat-gate.mjs https://github.com/o/r/pull/1' },
+        ...scheduleOverrides,
+      }),
+      { ...createFireContext(), ...ctxOverrides },
+    );
+
+    expect(result).toMatchObject({
+      sessionId: SESSION_ID,
+      deferred: true,
+      deferReason: expectedReason,
+    });
+    expect(mocks.executePreRunHook).not.toHaveBeenCalled();
+    expect(queue.enqueueCalls).toHaveLength(0);
+  });
+
   function runtimeMode(runtime: RealSession) {
     return runtime.stablePermissionModeState?.mode ?? null;
   }
