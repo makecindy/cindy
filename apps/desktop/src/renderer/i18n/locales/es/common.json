@@ -21406,6 +21406,9 @@
     "errors": {
       "piStartupCloudFile": "Un archivo de instrucciones que solo está en la nube podría estar retrasando el inicio de Pi: {{path}}. Descarga este archivo en Finder, espera a que esté disponible localmente y vuelve a intentarlo. El tiempo de espera agotado podría tener otra causa.",
       "remoteEngineMissing": "El ordenador remoto no tiene ningún motor disponible. Instala un motor en ese ordenador, reinicia Cindy y vuelve a intentarlo.",
+      "remoteEngineMissingOnDevice": "No hay ningún motor disponible en {{deviceName}}. Instala un motor en ese ordenador, reinicia {{appName}} y vuelve a intentarlo.",
+      "remotePiSelectionInvalid": "La versión de Pi seleccionada no está disponible en el ordenador remoto. Restaura una versión de Pi que funcione en ese ordenador, reinicia {{appName}} y vuelve a intentarlo.",
+      "remotePiSelectionInvalidOnDevice": "La versión de Pi seleccionada no está disponible en {{deviceName}}. Restaura una versión de Pi que funcione en ese ordenador, reinicia {{appName}} y vuelve a intentarlo.",
       "remoteCapabilityUnavailable": "El servidor o computadora actual aún no admite esta acción.",
       "scheduleRemoteAgentLocationUnsupported": "Este dispositivo todavía no puede ejecutar el agente de una tarea programada en otro dispositivo.",
       "scheduleDesktopNotificationUnsupported": "Este dispositivo aún no admite notificaciones de escritorio",
