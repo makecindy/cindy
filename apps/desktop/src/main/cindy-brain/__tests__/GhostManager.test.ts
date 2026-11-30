@@ -5,6 +5,7 @@ import path from 'node:path';
 
 import JSZip from 'jszip';
 import { GhostSavedCredentialManager } from '../ghostSavedCredentials.js';
+import { hashGhostContentBuffers } from '../ghostContentTree.js';
 import { GhostConnectionManager } from '../ghostConnections.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -16,6 +17,7 @@ import {
   validateGhostManifest,
   type InstalledGhost,
   approvedGhostPiExtensions,
+  declaredFileEntryDigest,
 } from '../../../shared/ghost';
 import {
   CINDY_OFFICIAL_GHOST_TRUST,
@@ -3463,15 +3465,25 @@ describe('GhostManager · install', () => {
       ...goodManifest('guard'), schemaVersion: 3, slots: undefined,
       minCindyVersion: '0.1.122-beta', piExtensions: ['pi-ext/guard.ts'],
     };
-    const installed = await manager.install(
-      await makeCindy('guard-1.cindy', manifest, pkgFiles),
-      { approvedPiExtensions: manifest.piExtensions },
-    );
+    const archivePath = await makeCindy('guard-1.cindy', manifest, pkgFiles);
+    const installed = await manager.install(archivePath, {
+      approvedPiExtensions: manifest.piExtensions,
+    });
     if (!('ghost' in installed)) throw new Error('install rejected');
     const sealed = installed.ghost.approvedPiExtensions;
     expect(sealed).toHaveLength(1);
     // 入口没变也要换摘要：入口可以 import 同目录的辅助文件。
     expect(sealed?.[0]).toMatch(/^pi-ext\/guard\.ts@[0-9a-f]{64}$/);
+    // 批准摘要必须等于**包内条目**的树摘要，而不是发布目录当时的样子：
+    // 后者会把发布后被塞进去的字节钉成批准基线（漂移应由快照对账 fail closed）。
+    const zip = await JSZip.loadAsync(fs.readFileSync(archivePath));
+    const pkgEntries: { path: string; bytes: Buffer }[] = [];
+    for (const entry of Object.values(zip.files)) {
+      if (entry.dir) continue;
+      if (entry.name.split('/').some((segment) => segment.startsWith('.'))) continue;
+      pkgEntries.push({ path: entry.name, bytes: await entry.async('nodebuffer') });
+    }
+    expect(declaredFileEntryDigest(sealed![0]!)).toBe(hashGhostContentBuffers(pkgEntries));
 
     // 只改辅助文件、入口逐字不变：包摘要变了，批准必须失效并重新确认。
     const updated = await manager.update(

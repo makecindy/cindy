@@ -2181,6 +2181,28 @@ export class GhostManager {
   }
 
   /**
+   * 整包安装的批准摘要取自**包投影**，与 `packageSha256`、安装入口校验的是同一份字节。
+   * 若改从刚发布的 `finalDir` 取，发布后被换掉的文件就会被首读钉成批准基线；
+   * 同 `hashSkillContentFromPackage` 的理由，漂移应由快照对账 fail closed。
+   */
+  private async piExtensionTreeDigestFromPackage(
+    manifest: GhostManifest,
+    allEntries: JSZip.JSZipObject[],
+    prefix: string,
+  ): Promise<string | null> {
+    const declared = declaredFileApprovals(manifest).approvedPiExtensions ?? [];
+    if (declared.length === 0) return null;
+    const files: { path: string; bytes: Buffer }[] = [];
+    for (const entry of allEntries) {
+      if (entry.dir || !entry.name.startsWith(prefix)) continue;
+      const rel = entry.name.slice(prefix.length);
+      if (rel.split('/').some((segment) => segment.startsWith('.'))) continue;
+      files.push({ path: rel, bytes: await entry.async('nodebuffer') });
+    }
+    return hashGhostContentBuffers(files);
+  }
+
+  /**
    * `piExtensions` 的批准事实按「路径@内容树摘要」记录。整包安装时用**包内条目**算树摘要，
    * 与安装后目录的树摘要同口径（两边都跳过点文件：安装期写入的 `.disabled` /
    * `.cindy-trust.json` 不参与），因此加载端可以从磁盘重算同一份值。
@@ -4521,7 +4543,7 @@ export class GhostManager {
           ...(opts?.approvedAutoTools?.length ? { approvedAutoTools: opts.approvedAutoTools } : {}),
           ...(await this.sealPiExtensionApprovals(
             pickDeclaredFileApprovals(opts ?? {}),
-            await this.piExtensionTreeDigest(finalDir, approvedManifest),
+            await this.piExtensionTreeDigestFromPackage(approvedManifest, allEntries, prefix),
             null,
             pickDeclaredFileApprovals(opts ?? {}).approvedPiExtensions ?? null,
           )),
@@ -5058,7 +5080,7 @@ export class GhostManager {
             archiveId === undefined && approvalResult.state === 'approved' ? approvalResult.receipt : null,
             approvedManifest,
           ),
-          await this.piExtensionTreeDigest(finalDir, approvedManifest),
+          await this.piExtensionTreeDigestFromPackage(approvedManifest, allEntries, prefix),
           archiveId === undefined && approvalResult.state === 'approved'
             ? approvalResult.receipt.approvedPiExtensions ?? null
             : null,
