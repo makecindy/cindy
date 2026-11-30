@@ -620,27 +620,9 @@ const ACP_FILE_PATH_INPUT_KEYS = [
 ] as const;
 const ACP_MOVE_PATH_INPUT_KEYS = ['source', 'destination', 'from', 'to'] as const;
 
-interface AcpStructuredDiff {
+interface AcpCaptureTarget {
   path: string;
-  beforeExists: boolean;
-  beforeText: string;
-}
-
-function extractAcpStructuredDiffs(content: readonly unknown[] | undefined): AcpStructuredDiff[] {
-  if (!Array.isArray(content) || content.length === 0) return [];
-  const diffs: AcpStructuredDiff[] = [];
-  for (const entry of content) {
-    const item = asRecord(entry);
-    if (item.type !== 'diff') continue;
-    const targetPath = asNonEmptyString(item.path)?.trim();
-    if (!targetPath) continue;
-    if (typeof item.oldText === 'string') {
-      diffs.push({ path: targetPath, beforeExists: true, beforeText: item.oldText });
-    } else if (item.oldText === null) {
-      diffs.push({ path: targetPath, beforeExists: false, beforeText: '' });
-    }
-  }
-  return diffs;
+  created?: boolean;
 }
 
 function extractAcpToolTargetPaths(toolCall: AcpToolCallFields): string[] {
@@ -788,6 +770,8 @@ export class AcpSession {
   private readonly getOrcaRole: OpenAcpSessionOptions['getOrcaRole'];
   private readonly pendingPrompts: QueuedPrompt[] = [];
   private readonly inFlightCaptures = new Map<string, Promise<void>>();
+  // ACP updates replace content and locations, but a tool can report files in separate batches.
+  private readonly targetsByTool = new Map<string, Map<string, AcpCaptureTarget>>();
   private readonly reliablePathsByTool = new Map<string, Set<string>>();
   private readonly capturedOpaqueTools = new Set<string>();
   private readonly pendingOpaqueTools = new Set<string>();
@@ -2496,6 +2480,7 @@ export class AcpSession {
 
   private resetTurnChangeCaptureState(): void {
     this.inFlightCaptures.clear();
+    this.targetsByTool.clear();
     this.reliablePathsByTool.clear();
     this.capturedOpaqueTools.clear();
     this.pendingOpaqueTools.clear();
@@ -2525,22 +2510,21 @@ export class AcpSession {
 
   private notePermissionRejected(toolCallId: string): void {
     if (this.reliablePathsByTool.has(toolCallId) || this.capturedOpaqueTools.has(toolCallId)) return;
+    this.targetsByTool.delete(toolCallId);
     this.rejectedTools.add(toolCallId);
     this.pendingOpaqueTools.delete(toolCallId);
   }
 
-  private isToolReliablyCovered(toolCall: AcpToolCallFields): boolean {
-    const reliable = this.reliablePathsByTool.get(toolCall.toolCallId);
-    if (!reliable || reliable.size === 0) return false;
-    const paths = extractAcpToolTargetPaths(toolCall);
-    return paths.every((targetPath) => reliable.has(this.normalizeCapturePath(targetPath)));
+  private isToolReliablyCovered(toolCallId: string, targets: ReadonlyMap<string, unknown>): boolean {
+    const reliable = this.reliablePathsByTool.get(toolCallId);
+    return targets.size > 0 && !!reliable && [...targets.keys()].every(path => reliable.has(path));
   }
 
-  private startDiffPreimageCapture(toolCallId: string, diff: AcpStructuredDiff): Promise<void> | null {
+  private startCreationCapture(toolCallId: string, targetPath: string): Promise<void> | null {
     const turn = this.turn;
     const capture = this.turnChangeCapture;
     if (!turn || !capture?.recordKnownFilePreimage) return null;
-    const norm = this.normalizeCapturePath(diff.path);
+    const norm = this.normalizeCapturePath(targetPath);
     const key = this.captureKey(toolCallId, norm);
     const existing = this.inFlightCaptures.get(key);
     if (existing) return existing;
@@ -2558,9 +2542,9 @@ export class AcpSession {
         sessionId: this.captureSessionId,
         provider: 'acp',
         cwd: this.cwd,
-        targetPath: diff.path,
-        beforeExists: diff.beforeExists,
-        beforeText: diff.beforeText,
+        targetPath,
+        beforeExists: false,
+        beforeText: '',
       });
     } catch (error) {
       raw = Promise.reject(error);
@@ -2639,35 +2623,59 @@ export class AcpSession {
       this.markToolOpaque(toolCall.toolCallId);
       return;
     }
-    const diffs = extractAcpStructuredDiffs(toolCall.content);
     const isMutation = kind !== undefined && ACP_FILE_MUTATION_KINDS.has(kind);
-    if (!isMutation && diffs.length === 0) return;
-    for (const diff of diffs) {
-      const task = this.startDiffPreimageCapture(toolCall.toolCallId, diff);
-      if (task) {
-        await task;
-      } else {
-        await this.startPermissionPathCapture(toolCall.toolCallId, diff.path);
-      }
-    }
-    const paths = isMutation ? extractAcpToolTargetPaths(toolCall) : [];
-    for (const targetPath of paths) {
-      await this.startPermissionPathCapture(toolCall.toolCallId, targetPath);
+    const current = this.captureTargetsInMessage(toolCall);
+    const targets = this.rememberCaptureTargets(toolCall.toolCallId, current);
+    if (!isMutation && !targets.size) return;
+    // Only snapshot paths in the tool call being authorized. A path seen solely
+    // in an earlier update may already have been edited before this pause.
+    for (const target of current) {
+      await this.startPermissionPathCapture(toolCall.toolCallId, target.path);
     }
     if (this.turn?.token !== turnToken) return;
-    if (isMutation && !this.isToolReliablyCovered(toolCall)) {
+    if (isMutation && !this.isToolReliablyCovered(toolCall.toolCallId, targets)) {
       this.pendingOpaqueTools.add(toolCall.toolCallId);
     } else {
       this.pendingOpaqueTools.delete(toolCall.toolCallId);
     }
   }
 
+  private captureTargetsInMessage(toolCall: AcpToolCallFields): AcpCaptureTarget[] {
+    const targets: AcpCaptureTarget[] = toolCall.kind && ACP_FILE_MUTATION_KINDS.has(toolCall.kind)
+      ? extractAcpToolTargetPaths(toolCall).map(path => ({ path }))
+      : [];
+    for (const entry of toolCall.content ?? []) {
+      const item = asRecord(entry);
+      if (item.type !== 'diff') continue;
+      const path = asNonEmptyString(item.path)?.trim();
+      if (path) targets.push({ path, created: item.oldText === null });
+    }
+    return targets;
+  }
+
+  private rememberCaptureTargets(toolCallId: string, current: AcpCaptureTarget[]) {
+    const targets = this.targetsByTool.get(toolCallId) ?? new Map<string, AcpCaptureTarget>();
+    for (const target of current) {
+      const key = this.normalizeCapturePath(target.path);
+      const previous = targets.get(key);
+      // A path alone adds no evidence about prior existence. Conflicting diffs
+      // cannot prove absence, so only consistently declared creations qualify.
+      if (!previous || (target.created !== undefined && previous.created !== false)) {
+        targets.set(key, target);
+      }
+    }
+    if (targets.size) this.targetsByTool.set(toolCallId, targets);
+    return targets;
+  }
+
   private captureFromToolCallUpdate(toolCall: AcpToolCallFields): void {
     if (!this.turn || !this.turnChangeCapture) return;
     if (this.rejectedTools.has(toolCall.toolCallId)) return;
-    const diffs = extractAcpStructuredDiffs(toolCall.content);
-    for (const diff of diffs) {
-      void this.startDiffPreimageCapture(toolCall.toolCallId, diff);
+    const targets = this.rememberCaptureTargets(toolCall.toolCallId, this.captureTargetsInMessage(toolCall));
+    if (toolCall.status === 'completed') {
+      for (const target of targets.values()) {
+        if (target.created) void this.startCreationCapture(toolCall.toolCallId, target.path);
+      }
     }
     const kind = toolCall.kind;
     if (kind === 'execute') {
@@ -2678,12 +2686,9 @@ export class AcpSession {
       }
       return;
     }
-    if (!kind || !ACP_FILE_MUTATION_KINDS.has(kind)) return;
-    // Never read from disk on un-paused notifications: under bypassPermissions or after
-    // a pathless permission approval, the agent may already have mutated the file before
-    // this notification arrives. Only pre-permission snapshots and exact structured diffs
-    // count as reliable preimages; any remaining path or pathless write stays opaque.
-    if (this.isToolReliablyCovered(toolCall)) {
+    if ((!kind || !ACP_FILE_MUTATION_KINDS.has(kind)) && !targets.size) return;
+    // A path alone cannot establish a baseline once execution has started.
+    if (this.isToolReliablyCovered(toolCall.toolCallId, targets)) {
       this.pendingOpaqueTools.delete(toolCall.toolCallId);
     } else if (toolCall.status === 'completed' || toolCall.status === 'failed') {
       this.markToolOpaque(toolCall.toolCallId);
