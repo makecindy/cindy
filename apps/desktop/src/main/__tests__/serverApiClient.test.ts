@@ -1208,4 +1208,44 @@ describe('serverApiFetch', () => {
       }
     },
   );
+
+  // Unit: when a 401 refresh succeeds after the caller's timeoutMs budget is already
+  // exhausted, no post-refresh retry is sent; the client must report a timeout (status 0)
+  // and must never set refreshedAndRetried / invalidateSession on the valid refreshed account.
+  it('returns timeout without invalidating session when 401 refresh finishes after deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const invalidateSession = vi.fn();
+      const refresh = vi.fn(async () => {
+        vi.setSystemTime(Date.now() + 1_600);
+        return true;
+      });
+      const transport = vi.fn().mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: { code: 'TOKEN_EXPIRED' } }), { status: 401 }),
+      );
+      const client = createServerApiClient({
+        fetch: transport,
+        locale: () => 'zh-CN',
+        log: mocks.logger,
+        auth: { getAccessToken: () => 'token-a', refresh, invalidateSession },
+        random: () => 0,
+      });
+
+      const error = await client('/api/device-link/provider-shares', {
+        method: 'GET',
+        baseUrl: 'https://device-link.example.invalid',
+        timeoutMs: 1_500,
+        transientGatewayRetries: 1,
+        redactErrorDetails: true,
+      }).catch((err: unknown) => err);
+
+      expect(error).toBeInstanceOf(ServerApiError);
+      expect(error).toMatchObject({ code: 'NETWORK_ERROR', statusCode: 0 });
+      expect(transport).toHaveBeenCalledTimes(1);
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(invalidateSession).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

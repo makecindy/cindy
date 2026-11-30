@@ -360,8 +360,19 @@ async function serverApiFetch<T>(apiPath: string, opts: ApiFetchOptions): Promis
       const refreshed = await waitForRefresh(ports.auth.refresh({ serverRejectedToken: true }), opts.signal);
       opts.signal?.throwIfAborted();
       if (refreshed) {
+        if (maxTransientRetries > 0 && deadlineAt !== undefined && remainingTimeoutMs() <= 0) {
+          // 刷新已成功但调用方总预算耗尽：未真正发起刷新后重试，既不得设置
+          // refreshedAndRetried 触发误退登，也不应把刷新前的旧 401 当成当前拒绝返回。
+          result = {
+            ok: false,
+            status: 0,
+            data: null,
+            servedBaseUrl: result.servedBaseUrl,
+            sentAuthorization: result.sentAuthorization,
+          };
+          break;
+        }
         refreshedAndRetried = true;
-        if (maxTransientRetries > 0 && deadlineAt !== undefined && remainingTimeoutMs() <= 0) break;
         result = await rawFetch<T>(apiPath, maxTransientRetries > 0 ? hopOpts() : opts);
         opts.signal?.throwIfAborted();
         continue;

@@ -877,8 +877,9 @@ describe('standby client production entry points (all identities/providers are l
   });
 
   // Unit: read-only availability actions recover from a single transient gateway 502,
-  // while mutating actions (allocate/publish) and structured 503 busy errors never retry.
-  it('retries read-only availability requests once on 502 without retrying mutating or app-503 requests', async () => {
+  // while mutating actions (allocate encountering plain 502) and read-only actions
+  // encountering structured app 503 (SERVICE_UNAVAILABLE) are tested independently and never retry.
+  it('retries read-only availability requests once on 502 without retrying mutating 502 or read-only app-503', async () => {
     vi.useFakeTimers();
     try {
       f.request.mockImplementation(realApi.serverApiFetch);
@@ -892,13 +893,21 @@ describe('standby client production entry points (all identities/providers are l
       expect((await catalogPending).providers[0].id).toBe('group');
       expect(f.netFetch).toHaveBeenCalledTimes(2);
 
+      // Mutating action + plain gateway 502: independently guards the write no-retry boundary.
+      f.netFetch.mockResolvedValueOnce(new Response('<html>502 Bad Gateway</html>', { status: 502 }));
+      const allocatePending = allocateShareAvailability('share', 'session-1', 'codex', 'allowed').catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await allocatePending).toMatchObject({ statusCode: 502 });
+      expect(f.netFetch).toHaveBeenCalledTimes(3);
+
+      // Read-only action + structured application 503: independently guards the app-503 no-retry boundary.
       f.netFetch.mockResolvedValueOnce(new Response(JSON.stringify({
         error: { code: 'SERVICE_UNAVAILABLE', message: 'The assigned executor is busy' },
       }), { status: 503 }));
-      const allocatePending = allocateShareAvailability('share', 'session-1', 'codex', 'allowed').catch((error: unknown) => error);
+      const structured503Pending = readShareAvailabilityCatalog('share').catch((error: unknown) => error);
       await vi.advanceTimersByTimeAsync(1_000);
-      expect(await allocatePending).toMatchObject({ statusCode: 503 });
-      expect(f.netFetch).toHaveBeenCalledTimes(3);
+      expect(await structured503Pending).toMatchObject({ statusCode: 503 });
+      expect(f.netFetch).toHaveBeenCalledTimes(4);
     } finally {
       vi.useRealTimers();
     }
