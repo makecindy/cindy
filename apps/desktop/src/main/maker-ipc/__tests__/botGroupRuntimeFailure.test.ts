@@ -103,15 +103,57 @@ describe('group runtime failure diagnostics', () => {
   it('settles the exact failed input and leaves explicit cancellation to Stop', async () => {
     const service = { settleLaneTurn: vi.fn(async () => true) };
     expect(await settleUndispatchedBotGroupTurn(service, 'lane', 'failed-input', 'failed', '[PI_IMAGE_INPUT_UNSUPPORTED] private details')).toBe(true);
-    expect(service.settleLaneTurn).toHaveBeenCalledExactlyOnceWith({ sessionId: 'lane', activeInputClientId: 'failed-input', outcome: 'error', resultText: '', failureCode: 'IMAGE_INPUT_UNSUPPORTED', undispatched: true });
+    expect(service.settleLaneTurn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      sessionId: 'lane',
+      activeInputClientId: 'failed-input',
+      outcome: 'error',
+      resultText: '',
+      failureCode: 'IMAGE_INPUT_UNSUPPORTED',
+      undispatched: true,
+      failureDiagnostic: expect.objectContaining({ stage: 'dispatch', sessionId: 'lane' }),
+    }));
     expect(await settleUndispatchedBotGroupTurn(service, 'lane', 'stopped-input', 'cancelled', 'private details')).toBe(false);
     expect(service.settleLaneTurn).toHaveBeenCalledTimes(1);
   });
 
-  it('uses the same Pi prompt timeout signal for an undispatched input without exposing diagnostics', async () => {
-    const service = { settleLaneTurn: vi.fn(async () => true) };
-    await settleUndispatchedBotGroupTurn(service, 'lane', 'input', 'failed', 'pi rpc timeout after 30000ms: prompt /private/path');
-    expect(service.settleLaneTurn).toHaveBeenCalledExactlyOnceWith({ sessionId: 'lane', activeInputClientId: 'input',
-      outcome: 'error', resultText: '', failureCode: 'RUNTIME_TIMEOUT', undispatched: true });
+  it('uses the same Pi prompt timeout signal for an undispatched input and redacts local diagnostics', async () => {
+    const service = { settleLaneTurn: vi.fn(async (_terminal: unknown) => true) };
+    await settleUndispatchedBotGroupTurn(
+      service,
+      'lane',
+      'input',
+      'failed',
+      'pi rpc timeout after 30000ms: prompt /Users/alice/secret/repo Authorization: Bearer test-redaction-placeholder-token',
+    );
+    expect(service.settleLaneTurn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      sessionId: 'lane',
+      activeInputClientId: 'input',
+      outcome: 'error',
+      resultText: '',
+      failureCode: 'RUNTIME_TIMEOUT',
+      undispatched: true,
+    }));
+    const call = service.settleLaneTurn.mock.calls[0]?.[0] as { failureDiagnostic?: { summary: string; stage: string } } | undefined;
+    expect(call?.failureDiagnostic?.stage).toBe('dispatch');
+    expect(call?.failureDiagnostic?.summary).toContain('pi rpc timeout');
+    expect(call?.failureDiagnostic?.summary).not.toContain('/Users/alice/secret/repo');
+    expect(call?.failureDiagnostic?.summary).not.toContain('test-redaction-placeholder-token');
+  });
+
+  it('redacts non-default POSIX, Windows drive, and UNC paths in local failure diagnostics', async () => {
+    const service = { settleLaneTurn: vi.fn(async (_terminal: unknown) => true) };
+    await settleUndispatchedBotGroupTurn(
+      service,
+      'lane',
+      'input-paths',
+      'failed',
+      'failed opening /Volumes/private-project/repo and /root/work/repo and D:\\work\\repo and \\\\fileserver\\team\\secret\\repo via https://api.example.com/v1/chat',
+    );
+    const call = service.settleLaneTurn.mock.calls[0]?.[0] as { failureDiagnostic?: { summary: string } } | undefined;
+    expect(call?.failureDiagnostic?.summary).not.toContain('/Volumes/private-project/repo');
+    expect(call?.failureDiagnostic?.summary).not.toContain('/root/work/repo');
+    expect(call?.failureDiagnostic?.summary).not.toContain('D:\\work\\repo');
+    expect(call?.failureDiagnostic?.summary).not.toContain('\\\\fileserver\\team\\secret\\repo');
+    expect(call?.failureDiagnostic?.summary).toContain('https://api.example.com/v1/chat');
   });
 });

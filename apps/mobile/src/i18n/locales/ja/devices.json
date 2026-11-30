@@ -830,7 +830,11 @@
     "offline": "続けるには {{deviceName}} に再接続してください。編集内容は保持されています。",
     "hostUpgrade": "{{deviceName}} の Cindy を更新して再試行するか、そのパソコンで仲間の設定を編集してください。",
     "readFailed": "最新の状態を確認できませんでした。更新してから再試行してください。操作は完了している可能性があります。編集内容は保持されています。",
-    "deleteFailed": "削除は完了しませんでした。",
+    "deleteFailed": "仲間を削除できませんでした",
+    "deleteUnconfirmed": "削除を確認できませんでした",
+    "deleteSucceeded": "仲間を削除しました",
+    "deleteReceiptMissing": "削除結果が届きませんでした。仲間はすでに削除されている可能性があります。",
+    "deleteCheckList": "一覧に戻って更新し、仲間がまだ表示されていることを確認してから再試行してください。",
     "artifactsEmpty": "成果物はまだありません。仲間に作成を頼んでみましょう。",
     "openSourceTask": "元のセッションを開く",
     "modelFollowsDefault": "現在のデフォルトモデル候補を使用",
@@ -863,7 +867,8 @@
       "wecom": "WeCom",
       "dingtalk": "DingTalk",
       "discord": "Discord"
-    }
+    },
+    "voice": "音声通話"
   },
   "companionImport": {
     "title": "仲間をインポート",

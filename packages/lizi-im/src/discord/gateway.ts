@@ -17,7 +17,9 @@ import type { IMStatus } from '../types.js';
 const DEDUP_CAPACITY = 512;
 const log = defaultLogger('im:discord:gateway');
 
-const makeDiscordRequest = (request: typeof DefaultRestOptions.makeRequest): typeof DefaultRestOptions.makeRequest => async (url, init) => {
+type DiscordRestRequest = typeof DefaultRestOptions.makeRequest;
+
+const makeDiscordRequest = (request: DiscordRestRequest): DiscordRestRequest => async (url, init) => {
   if (!(init.body instanceof FormData)) return request(url, init);
 
   // The SDK's native FormData crosses undici versions via the shared dispatcher
@@ -46,7 +48,8 @@ export interface DiscordGateway {
 }
 
 export interface DiscordGatewayOptions {
-  makeRequest?: typeof DefaultRestOptions.makeRequest;
+  /** Override REST transport with the option to use the SDK's original request. */
+  makeRequest?: (...args: [...Parameters<DiscordRestRequest>, sdkRequest: DiscordRestRequest]) => ReturnType<DiscordRestRequest>;
   createWebSocket?: (...args: [...Parameters<WebSocketFactory>, isCurrent: () => boolean]) => ReturnType<WebSocketFactory>;
   /** A headless host can record the fixed event label without SDK error text. */
   warn?: (label: string) => void;
@@ -143,6 +146,8 @@ class DiscordJsGateway implements DiscordGateway {
 
     this.ev.onStatus({ kind: 'connecting' });
     const createWebSocket = this.options.createWebSocket;
+    const makeRequest = this.options.makeRequest;
+    const sdkRequest: DiscordRestRequest = (url, init) => DefaultRestOptions.makeRequest(url, init);
     const client: Client = new Client({
       // GuildMessages 是标准 intent（不要 MessageContent 特权 intent）：服务器里只有
       // @ 到机器人的消息才带正文，正好对应「@ 召唤」，其余消息不会被收集。
@@ -154,7 +159,7 @@ class DiscordJsGateway implements DiscordGateway {
       partials: [Partials.Channel],
       // 频道里是公共场合：模型或用户文本里的 @everyone / @here / 角色 / 用户都不得真的提醒别人。
       allowedMentions: { parse: [], repliedUser: false },
-      rest: { makeRequest: makeDiscordRequest(this.options.makeRequest ?? ((url, init) => DefaultRestOptions.makeRequest(url, init))) },
+      rest: { makeRequest: makeDiscordRequest(makeRequest ? (url, init) => makeRequest(url, init, sdkRequest) : sdkRequest) },
       ...(createWebSocket && { ws: {
         buildStrategy: manager => {
           // discord.js forwards buildStrategy but filters custom options before constructing its manager.

@@ -418,13 +418,14 @@ describe('合并供应商路由的当前成员在其他电脑上时，实时档�
       expect(screen.getByRole('slider').getAttribute('aria-valuetext')).toBe('最高');
       expect(within(row('Opus')).getByText('最高')).toBeTruthy();
 
-      const fastButton = document.querySelector('[data-fast-toggle]') as HTMLButtonElement;
-      expect(fastButton).toBeTruthy();
-      expect(fastButton.getAttribute('aria-pressed')).toBe('false');
-      await click(fastButton);
+      // 速度档 = 拉杆下面的分段单选:标准 / 快速,固定这个顺序。
+      const speed = () => [...document.querySelectorAll('[data-effort-quick-menu] [role="radiogroup"] [role="radio"]')] as HTMLButtonElement[];
+      expect(speed()).toHaveLength(2);
+      expect(speed()[1]!.getAttribute('aria-checked')).toBe('false');
+      await click(speed()[1]!);
 
       expect(onFastModeChange).toHaveBeenCalledWith(true);
-      expect((document.querySelector('[data-fast-toggle]') as HTMLButtonElement).getAttribute('aria-pressed')).toBe('true');
+      expect(speed()[1]!.getAttribute('aria-checked')).toBe('true');
     },
   );
 });

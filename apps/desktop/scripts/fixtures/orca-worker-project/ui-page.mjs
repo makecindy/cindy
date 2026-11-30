@@ -11,7 +11,7 @@ export default {
       about: 'Idle Worker with unhandled task error in tabs, both menus and collapsed trigger',
     },
     'attention-awaiting': {
-      about: 'Waiting confirmation shown as blue avatar dots including collapsed trigger',
+      about: 'Waiting confirmation shown as blue trailing dots including collapsed trigger',
     },
     'attention-done': {
       about:
@@ -51,14 +51,44 @@ export default {
       if (ui.case !== 'attention-done') await dropdown.getByLabel(label).waitFor();
       await ui.capture('tabs-and-collapsed');
       await dropdown.getByRole('button', { name: /frontend/ }).click();
-      // ERR 是行按钮的相邻徽章；蓝 / 绿点在按钮头像里。
-      if (ui.case === 'attention-error') assert.equal(await dropdown.getByLabel(label).count(), 2);
-      else
-        await dropdown
-          .getByRole('button', { name: /reviewer/ })
-          .getByLabel(label)
-          .waitFor();
+      const reviewer = dropdown.getByRole('button', { name: /^reviewer\b/ });
+      const signal = reviewer.locator('svg[viewBox="0 0 16 16"] path');
+      await signal.waitFor();
+      if (ui.case === 'attention-error') {
+        assert.equal(await dropdown.getByLabel(label).count(), 2);
+        assert.equal(await reviewer.locator('span[role="img"]').count(), 0, 'Errors use the ERR badge only');
+        assert.equal(await signal.evaluate((path) => {
+          const sample = document.createElement('span');
+          sample.style.color = 'var(--error-flat)';
+          path.closest('button').append(sample);
+          const expected = getComputedStyle(sample).color;
+          sample.remove();
+          return getComputedStyle(path).color === expected;
+        }), true, 'The remote Agent glyph keeps its error color');
+      } else {
+        // The remote signal stays on the left, and the dot shares the row-end slot with archive.
+        const badge = reviewer.getByRole('img', { name: label });
+        const dot = await badge.boundingBox();
+        const row = await reviewer.boundingBox();
+        const name = await reviewer.getByText('reviewer', { exact: true }).boundingBox();
+        const arc = await signal.boundingBox();
+        assert.ok(row && name && arc && dot && arc.x + arc.width <= name.x
+          && dot.x > name.x + name.width && row.x + row.width - (dot.x + dot.width / 2) <= 24);
+      }
       await ui.capture('dropdown-list');
+      if (ui.case === 'attention-done') {
+        const badge = reviewer.getByRole('img', { name: label });
+        const archive = dropdown.getByRole('button', {
+          name: await ui.t('orca.rolePill.archiveWorkerAria', { name: 'reviewer' }),
+        });
+        await reviewer.hover();
+        await archive.evaluate((button) => Promise.all(button.getAnimations().map((a) => a.finished)));
+        assert.equal(await badge.evaluate((el) => getComputedStyle(el).opacity), '0');
+        assert.equal(await archive.evaluate((el) => getComputedStyle(el).opacity), '1');
+        await page.mouse.move(0, 0);
+        await archive.focus();
+        assert.equal(await badge.evaluate((el) => getComputedStyle(el).opacity), '0');
+      }
       await page.keyboard.press('Escape');
       await page.getByRole('button', { name: await ui.t('orca.rolePill.layoutMenuLabel') }).click();
       await ui.capture('layout-menu-list');

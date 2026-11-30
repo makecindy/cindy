@@ -12,6 +12,8 @@ import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import { playHaptic } from '@/platform/haptics';
 import { parseSourceSessionTarget } from '@cindy/maker-shared/message-source';
 import { TaskArchiveUndoSlot } from '@/session/TaskArchiveUndoNotice';
+import { MobileVoiceCallBar } from '@/voice-call/MobileVoiceCallBar';
+import { mobileVoiceCallStore, useMobileVoiceCallState } from '@/voice-call/mobileVoiceCallStore';
 import { composerRowChrome } from '@/session/composerGeometry';
 import { ResizableComposerInputRow } from '@/session/ResizableComposerInputRow';
 import { useComposerDragOpen } from '@/session/useComposerDragOpen';
@@ -75,9 +77,11 @@ import { mobileDurableOutbox, durableOutboxDisplayItem, getCurrentMobileOutboxRe
 import { retainOutboxFile, durableOutboxUploadUri, removeOutboxFiles, outboxAttachmentNeedsLocalBytes } from '@/session/durableOutboxFiles';
 import { hasUncreatedHostSession, isDurableOutboxHandedOff, isDurableOutboxSettled, isPendingHostDialogueCreation, observeDurableOutboxSending, type DurableOutboxRecord } from '@/session/durableOutbox';
 import { isInFlightDeviceLinkError, isSharedTaskPeer, isScopedPeer, resolveRemoteText } from '@cindy/device-link';
+import type { UnsentInputMutation } from '@cindy/device-link';
 import { takeRefinementContextTail, truncateRefinementReply } from '@cindy/voice-input-core';
 import {
   ArrowDown,
+  AudioLines,
   Camera,
   Check,
   ChevronDown,
@@ -534,7 +538,13 @@ import {
   releaseQueueEditLockAfter,
   type QueueEditLockOwner,
 } from '@/session/queueEditLifecycle';
-import { findErrorTailClientId, isContinuationQueueItem, resolveSessionTailBanner } from '@/session/sessionTailBannerModel';
+import {
+  findErrorTailClientId,
+  findRetryableDismissedErrorTailClientId,
+  isSessionTailContinuationSuppressed,
+  isContinuationQueueItem,
+  resolveSessionTailBanner,
+} from '@/session/sessionTailBannerModel';
 import { SessionTailBanner } from '@/session/SessionTailBanner';
 import { buildErrorDiagnosisPrompt, type ErrorDiagnosisSource } from '@/session/errorDiagnosisPrompt';
 import { useHistoryRecoveryNavigation } from '@/session/useHistoryRecoveryNavigation';
@@ -5000,6 +5010,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
     return ids;
   }, [messages]);
+  const inputsThatDidNotDispatch = useMemo(() => new Set([
+    ...locallyRemovedQueueClientIds,
+    ...(inputProjection.withdrawnQueueClientIds ?? []),
+    ...(inputProjection.unsentInputs ?? []).map(({ item }) => item.clientId),
+  ]), [locallyRemovedQueueClientIds, inputProjection.withdrawnQueueClientIds, inputProjection.unsentInputs]);
   // 落定中条目跟踪(见 settlingQueueItems 声明处注释):
   // 1) pendingQueue diff——只把「像被派发」的消失当作落定中:drain 恒从队首连续
   //    消费,steer 按 steeringQueueClientIds 标记;两者都不沾的中段消失是远端删除
@@ -5035,7 +5050,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       previousSteeringClientIds: previousSteering,
       currentSteeringClientIds: currentSteering,
       hiddenClientIds: confirmedUserClientIds,
-      locallyRemovedClientIds: locallyRemovedQueueClientIds,
+      locallyRemovedClientIds: inputsThatDidNotDispatch,
     });
     const now = Date.now();
     for (const item of vanished) settlingAddedAtRef.current.set(item.clientId, now);
@@ -5053,7 +5068,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, [
     inputProjection.pendingQueue,
     inputProjection.steeringQueueClientIds,
-    locallyRemovedQueueClientIds,
+    inputsThatDidNotDispatch,
     confirmedUserClientIds,
     sessionId,
     setSettlingQueueItems,
@@ -5063,8 +5078,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   // 气泡，否则首个旧历史页接管时，实时消息和已清理的气泡会同时缺席。
   const settlingRetired = useCallback(
     (clientId: string) => confirmedUserClientIds.has(clientId)
-      || locallyRemovedQueueClientIds.has(clientId),
-    [locallyRemovedQueueClientIds, confirmedUserClientIds],
+      || inputsThatDidNotDispatch.has(clientId),
+    [inputsThatDidNotDispatch, confirmedUserClientIds],
   );
   // 2) 历史接管 / 本地删除即移除;
   //    同样用 layout effect:跨帧会让「落定转圈气泡 + 已回流正式消息」双显一帧
@@ -5094,12 +5109,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       previousSteeringClientIds: settlingBaseline.steeringClientIds,
       currentSteeringClientIds: new Set(inputProjection.steeringQueueClientIds),
       hiddenClientIds: confirmedUserClientIds,
-      locallyRemovedClientIds: locallyRemovedQueueClientIds,
+      locallyRemovedClientIds: inputsThatDidNotDispatch,
     }),
     [
       inputProjection.pendingQueue,
       inputProjection.steeringQueueClientIds,
-      locallyRemovedQueueClientIds,
+      inputsThatDidNotDispatch,
       confirmedUserClientIds,
       settlingBaseline,
     ],
@@ -5177,6 +5192,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         && record.item.sessionId === sessionId && (record.state !== 'failed' || record.historyConfirmation)
         && !record.cancelRequested && !record.suspended).map((record) => record.item.clientId),
     ]);
+    for (const clientId of inputsThatDidNotDispatch) activeIds.delete(clientId);
     // Only the enqueue path can reserve a transcript position. A vanished
     // busy queue has no reliable local turn boundary: history and projection
     // can arrive in either order, across any number of committed renders.
@@ -5184,7 +5200,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       optimisticUserState.sessionId === sessionId ? optimisticUserState.items : [],
       rawMessages, activeIds, confirmedUserClientIds,
     );
-  }, [optimisticUserState, sessionId, rawMessages,
+  }, [optimisticUserState, sessionId, rawMessages, inputsThatDidNotDispatch,
     sendingQueueClientIds, settlingItemsForRender, confirmedUserClientIds, durableOutboxRecords, deviceId]);
   if (optimisticUserState.sessionId === sessionId && optimisticUsers !== optimisticUserState.items) {
     setOptimisticUserState({ sessionId, items: optimisticUsers });
@@ -6604,7 +6620,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   // diff 计数只认已落库的消息。
   const livePendingSendClientIds = useMemo(() => new Set([
     ...settlingItemsForRender, ...inputProjection.pendingQueue, ...outboxDisplayItems,
-  ].map((item) => item.clientId)), [settlingItemsForRender, inputProjection.pendingQueue, outboxDisplayItems]);
+    ...(inputProjection.unsentInputs ?? []).map(({ item }) => item),
+  ].map((item) => item.clientId)), [settlingItemsForRender, inputProjection.pendingQueue, inputProjection.unsentInputs, outboxDisplayItems]);
   const pendingSendGroupKeys = useMemo(() => new Set([...livePendingSendClientIds].map(pendingSendItemKey)),
     [livePendingSendClientIds]);
   const pendingSendItems = useMemo(
@@ -6620,7 +6637,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       // Remote/reopened queues have no local send snapshot. Remember identities without
       // fetching pixels so formal history can inherit their open viewer pages too.
       // The authoritative queue wins over a stale settling copy of the same message.
-      for (const item of [...settlingItemsForRender, ...inputProjection.pendingQueue]) {
+      for (const item of [...settlingItemsForRender, ...inputProjection.pendingQueue,
+        ...(inputProjection.unsentInputs ?? []).map(({ item }) => item)]) {
         rememberSentAttachmentPreviews(item.clientId, item.files ?? [], () => null);
       }
       const presentationByClientId = new Map<
@@ -6643,6 +6661,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       });
       return buildPendingSendItems({
         queue: inputProjection.pendingQueue,
+        unsent: inputProjection.unsentInputs,
         settling: settlingItemsForRender,
         outbox: outboxDisplayItems,
         hiddenClientIds: queueHiddenClientIds,
@@ -6706,6 +6725,57 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const companionAvatarData = companionDisplay?.display.avatar;
   const companionName = companionDisplay ? resolveRemoteText(companionDisplay.display.title, i18nInstance.language) : '';
   const companionOnline = !remoteUnavailableReason;
+  const voiceCallState = useMobileVoiceCallState();
+  const isVoiceCallForThisSession = Boolean(
+    sessionId
+    && voiceCallState.target
+    && voiceCallState.target.deviceId === deviceId
+    && voiceCallState.target.sessionId === sessionId
+    && voiceCallState.snapshot.phase !== 'idle',
+  );
+  const isVoiceCallActiveElsewhere = Boolean(
+    voiceCallState.target
+    && voiceCallState.snapshot.phase !== 'idle'
+    && !isVoiceCallForThisSession,
+  );
+  const canShowVoiceCallButton = Boolean(
+    companionChat
+    && companionDisplay?.ref.id
+    && !companionEntry.readOnly
+    && !companionEntry.threadRootSessionId
+    && !isScopedPeer(deviceId)
+    && canUseComposer
+    && !shareSelectionActive
+    && queueEditing === null
+    && messageEditing === null
+    && !sending
+    && !messageEditSubmitting
+    && !isVoiceCallForThisSession,
+  );
+  const handleStartCompanionVoiceCall = useCallback(() => {
+    const botId = companionDisplay?.ref.id;
+    if (!botId || !sessionId || isVoiceCallActiveElsewhere) return;
+    playHaptic('commit');
+    mobileVoiceCallStore.startCall({
+      deviceId,
+      deviceName,
+      botId,
+      botName: companionName || t('message.voiceCall.companion'),
+      sessionId,
+    });
+  }, [companionDisplay?.ref.id, companionName, deviceId, deviceName, isVoiceCallActiveElsewhere, sessionId, t]);
+  useLayoutEffect(() => {
+    if (!liveScreensFocused || !sessionId || !isVoiceCallForThisSession) return;
+    return mobileVoiceCallStore.registerInlineOwner(deviceId, sessionId);
+  }, [deviceId, isVoiceCallForThisSession, liveScreensFocused, sessionId]);
+  const hasPendingQuestions = (pendingQuestionIds?.size ?? 0) > 0;
+  useEffect(() => {
+    if (!sessionId || !isVoiceCallForThisSession) return;
+    mobileVoiceCallStore.setQuestionBridge(deviceId, sessionId, hasPendingQuestions);
+    return () => {
+      mobileVoiceCallStore.setQuestionBridge(deviceId, sessionId, false);
+    };
+  }, [deviceId, hasPendingQuestions, isVoiceCallForThisSession, sessionId]);
   // One portrait for replies and the composer status. Keyed by the avatar's fields, not the
   // resource object, so unrelated resource refreshes do not re-render every reply row.
   const companionPortrait = useCallback((size: number) => companionAvatarData
@@ -8038,7 +8108,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   };
 
   const pendingImagePreview = useComposerPendingImagePreview({ attachments, previews: attachmentPreviews, pendingUploads, getUploadedAttachmentId });
-  const renderComposerControls = ({ composerLayout, composerSendUnavailableReason, composerStopDisabledReason, composerStopDisabled, composerShowInlineStop, composerSendSlotIsStop, composerShowSendButton, composerSendDisabled, voiceIsListening, voiceIsProcessing, voiceProcessingIndicator, voiceIsBusy, voiceRecordingTimer, composerVoicePlacement }: SessionComposerControlState): SessionComposerControls => {
+  const renderComposerControls = ({ composerLayout, composerSendUnavailableReason, composerStopDisabledReason, composerStopDisabled, composerShowInlineStop, composerSendSlotIsStop, composerShowSendButton, composerShowVoiceCallButton, composerSendDisabled, voiceIsListening, voiceIsProcessing, voiceProcessingIndicator, voiceIsBusy, voiceRecordingTimer, composerVoicePlacement }: SessionComposerControlState): SessionComposerControls => {
     composerSendTargetEnabledRef.current = composerShowSendButton && !composerLayout.send.disabled;
     if (!composerShowSendButton) sendButtonFrameRef.current = null;
   // 聚焦卡片形态的底部工具排:[+][模型] …… [语音][停止/发送]。
@@ -8388,6 +8458,31 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               size={iconSize.lg}
             />
           )}
+        </RouteActionButton>
+      ) : composerShowVoiceCallButton ? (
+        <RouteActionButton
+          accessibilityLabel={t('message.voiceCall.startCall')}
+          accessibilityHint={
+            isVoiceCallActiveElsewhere
+              ? t('message.voiceCall.inCallWith', { name: voiceCallState.target?.botName ?? '' })
+              : undefined
+          }
+          disabled={isVoiceCallActiveElsewhere}
+          hitSlop={COMPOSER_CONTROL_HIT_SLOP}
+          onPress={handleStartCompanionVoiceCall}
+          pressInFallback
+          pressedStyle={styles.sendButtonPressed}
+          style={[
+            styles.sendButton,
+            isVoiceCallActiveElsewhere && styles.sendButtonInactive,
+          ]}
+          testID="session.voiceCallButton"
+        >
+          <AudioLines
+            color={isVoiceCallActiveElsewhere ? colors.textSecondary : colors.ctaText}
+            size={iconSize.lg}
+            strokeWidth={iconStroke.regular}
+          />
         </RouteActionButton>
       ) : null}
     </>
@@ -8826,7 +8921,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
    * 且旧条目编辑期间新增的附件先回收再覆写托盘(否则成为 OSS 孤儿,review P2)。
    */
   const beginQueueEdit = useCallback((item: QueuedRemoteMessage) => {
-    if (queueAvailabilityReason || queueBusy) return;
+      if (queueAvailabilityReason || queueBusy) return;
     // 两种编辑态共用 composer,不能并存;消息编辑会在队列出现内容时自行退出(见上方 effect)。
     if (messageEditingRef.current) return;
     // 上一条的保存(update-content)在途时不允许进入/切换编辑:切换路径会立即解锁
@@ -8885,11 +8980,23 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const reconnectWaitingComputer = useWaitingComputerRecovery(
     deviceId, waitingSend?.clientId, readDeviceList, recoverWaitingPeer,
   );
+  const mutateUnsent = useCallback((mutation: UnsentInputMutation) => {
+    const apply = () => {
+      if (outboxSessionAliveRef.current !== sessionId || queueAvailabilityReason) return;
+      void runQueueAction(() => maker.input.mutateUnsent(sessionId, mutation));
+    };
+    if (mutation.action === 'retry') apply();
+    else Alert.alert(t('session.outbox.deleteConfirmTitle'), t('session.outbox.deleteConfirmBody'), [
+      { text: t('session.common.cancel'), style: 'cancel' },
+      { text: t('session.common.delete'), style: 'destructive', onPress: apply },
+    ]);
+  }, [maker, queueAvailabilityReason, runQueueAction, sessionId, t]);
   const pendingSendActions = usePendingSendActions({
     waitingComputerName: deviceName,
     reconnectComputer: waitingSend ? reconnectWaitingComputer : undefined,
     beginQueueEdit, moveQueueItem, queueBusy, queueSelectedClientId,
     removeQueueItem, removeOutboxItem, retryOutboxItem, sessionId,
+    mutateUnsent: queueAvailabilityReason ? undefined : mutateUnsent,
     setQueueSelectedClientId, steerQueueItem,
   });
 
@@ -9078,23 +9185,23 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   // 会话若开着计划模式,隐藏指令会被路由进计划评审而不是立刻续跑(对齐桌面 sendUiTrigger)。
   // error-tail 不做本地乐观隐藏:busy 挡住点击窗口,enqueue 成功后 projection 里的
   // 续跑项接管抑制;这样续跑被取消 / 落库失败时 banner 自动恢复,错误入口不丢(review P1)。
-  const continueTailBanner = useCallback(async () => {
-    const state = tailBannerState;
+  // errorClientId 为 null 表示中断提示的「继续任务」;否则是对该失败行的重试(尾部提示
+  // 或关掉提示后的历史错误卡，两者共用短窗口 hidden 与在途续跑抑制)。
+  const sendTailContinuation = useCallback(async (errorClientId: string | null, interrupted: boolean) => {
     const sessionAtSend = currentSession;
-    if (!state || tailBannerBusy || !sessionId || isHistoryRecoveryPending()) return;
+    if (tailBannerBusy || !sessionId || isHistoryRecoveryPending()) return;
     if (!sessionAtSend || sessionAtSend.cacheSeeded) {
       setError(t('session.screen.sessionNotSyncedRetry'));
       return;
     }
-    const interrupted = state.kind === 'interrupted' || state.continueKind === 'interrupted';
     invalidateHistoryRecoveryNavigation();
     const prompt = interrupted ? CONTINUE_AFTER_APP_EXIT_PROMPT : CONTINUE_AFTER_ERROR_PROMPT;
     setTailBannerBusy(true);
     // 乐观熄灭:error-tail 走短窗口 hidden(交棒释放见上方声明处注释);interrupted
     // 乐观 acked,「继续」不写 ack RPC(对齐桌面:续跑在排队期丢失时标记必须还在,
     // 重启才会再提示;真正跑起来后 turn 时间戳演进就是权威状态)。
-    if (state.kind === 'error-tail') {
-      setRetryHiddenTailClientId(state.clientId);
+    if (errorClientId) {
+      setRetryHiddenTailClientId(errorClientId);
     } else {
       setTailInterruptAcked(true);
     }
@@ -9110,9 +9217,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         projectionEpochAtRequestStart,
       );
     } catch (err) {
-      if (state.kind === 'error-tail') {
+      if (errorClientId) {
         setRetryHiddenTailClientId((current) =>
-          current === state.clientId ? null : current,
+          current === errorClientId ? null : current,
         );
       } else {
         setTailInterruptAcked(false);
@@ -9121,7 +9228,31 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     } finally {
       setTailBannerBusy(false);
     }
-  }, [currentSession, invalidateHistoryRecoveryNavigation, isHistoryRecoveryPending, maker, sessionId, t, tailBannerBusy, tailBannerState]);
+  }, [currentSession, invalidateHistoryRecoveryNavigation, isHistoryRecoveryPending, maker, sessionId, t, tailBannerBusy]);
+  const continueTailBanner = useCallback(async () => {
+    const state = tailBannerState;
+    if (!state) return;
+    await sendTailContinuation(
+      state.kind === 'error-tail' ? state.clientId : null,
+      state.kind === 'interrupted' || state.continueKind === 'interrupted',
+    );
+  }, [sendTailContinuation, tailBannerState]);
+  // 关掉提示后，仍是任务结尾的临时故障在历史错误卡上保留「重试」(对齐桌面)。
+  // 门控与尾部提示相同：实时错误、凭证切换、自动续跑等待、运行中、续跑在途
+  // 或刚点过重试时都不显示。
+  const retryErrorClientId = useMemo(() => {
+    if (isSessionTailContinuationSuppressed({
+      projection: inputProjection,
+      isSessionStreaming,
+      continuationInFlight: tailContinuationInFlight,
+    })) return null;
+    const id = findRetryableDismissedErrorTailClientId(messages, dismissedTailErrorClientIds);
+    return id && id !== retryHiddenTailClientId ? id : null;
+  }, [dismissedTailErrorClientIds, inputProjection, isSessionStreaming, messages, retryHiddenTailClientId,
+    tailContinuationInFlight]);
+  const retryDismissedTailError = useCallback(() => {
+    if (retryErrorClientId) void sendTailContinuation(retryErrorClientId, false);
+  }, [retryErrorClientId, sendTailContinuation]);
 
   //「忽略」:error-tail 持久化 dismiss(被控端 merge dismissed:true,重拉不复活),
   // 本地 dismissed 集合乐观熄灭 banner,同时错误卡回流消息流(errorTailClientId 排除
@@ -11106,6 +11237,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             <CompanionHeader key={`${auth.accountGeneration}:${deviceId}:${companionResource.ref.id}`}
         nativeHeader={horizontalSystemHeader}
         resource={companionResource} deviceId={deviceId} deviceName={deviceName} online={!remoteUnavailableReason}
+        beginDeletion={companionEntry.beginDeletion}
         settingsRequest={companionSettingsRequest?.sessionId === sessionId ? companionSettingsRequest : undefined}
         working={!!companionWorkingLabel}
         sessionId={sessionId ?? ''}
@@ -11853,6 +11985,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     onAddMessageToComposer={canUseComposer ? addMessageToComposer : undefined}
                     onSideChatMessage={canUseSideChats && currentSession?.source !== 'side-chat' ? askInSideChat : undefined}
                     onDiagnoseError={canDiagnoseError ? handleDiagnoseError : undefined}
+                    retryErrorClientId={retryErrorClientId}
+                    onRetryError={retryDismissedTailError}
+                    retryErrorBusy={tailBannerBusy}
                     onDeleteMessage={isSharedTaskPeer(deviceId) ? undefined : deleteMessage}
                     onForkMessage={isSharedTaskPeer(deviceId) ? undefined : forkAtMessage}
                     onLoadEarlier={loadEarlierMessages}
@@ -12472,7 +12607,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               <TaskArchiveUndoSlot active={liveScreensFocused} />
               <SessionResourceCards state={sessionResourceCards} />
               {!sessionResourceCards.blocked ? (
+                isVoiceCallForThisSession ? (
+                  <View
+                    style={{
+                      paddingHorizontal: composerTouchLayout.composerPaddingHorizontal,
+                      paddingBottom: Math.max(insets.bottom, spacing.sm),
+                    }}
+                  >
+                    <MobileVoiceCallBar mode="inline" />
+                  </View>
+                ) : (
                           <SessionComposerInput
+                canShowVoiceCallButton={canShowVoiceCallButton}
                 promptRecommendation={promptRecommendation}
                 onDismissPromptRecommendation={dismissPromptRecommendation}
                 key={activeComposerDraftScopeKey}
@@ -12522,6 +12668,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 composerPullThrough={composerPullThrough}
                 renderControls={renderComposerControls}
               />
+                )
                         ) : null}
             </>
         )}
@@ -13387,6 +13534,7 @@ interface SessionComposerControlState {
   composerShowInlineStop: boolean;
   composerSendSlotIsStop: boolean;
   composerShowSendButton: boolean;
+  composerShowVoiceCallButton: boolean;
   composerSendDisabled: boolean;
   voiceIsListening: boolean;
   voiceIsProcessing: boolean;
@@ -13403,6 +13551,7 @@ interface SessionComposerControls {
   voiceButton: (style?: StyleProp<ViewStyle>) => ReactNode;
 }
 interface SessionComposerInputProps {
+  canShowVoiceCallButton?: boolean;
   promptRecommendation?: string | null;
   onDismissPromptRecommendation: () => void;
   source: ComposerDraftSource;
@@ -13455,6 +13604,7 @@ interface SessionComposerInputProps {
 
 /** High-frequency editor, dictation, timer and resize state stops at this boundary. */
 function SessionComposerInput({
+  canShowVoiceCallButton = false,
   promptRecommendation,
   onDismissPromptRecommendation,
   source, sessionId, composerInputRef, canUseComposer, canStopComposer, canUseRemoteSessionControls, remoteUnavailableReason, voiceState, voiceStartPending, voiceCaretPlacementPending, voiceError, voiceSpeakerFiltered, canRetryVoice, retryVoiceRecording, canUndoVoiceRefinement, onUndoVoiceRefinement, composerVoiceHoldArmed, setComposerVoiceHoldArmed, modelSheetOpen, permissionSheetOpen, sending, queueBusy, nativeShellLayout, composerTouchLayout, keyboardState, attachmentError, visualFocusComposer, applyRichComposerChange, setComposerDraft, handleComposerInputPressIn, beginPastePlaceholders, failPastePlaceholders, resolvePastedSessionLinkLabel, openVoiceSettings,
@@ -13548,10 +13698,15 @@ function SessionComposerInput({
   // 乐观 pending 期(state 还是 idle)同样要占住发送槽:否则空草稿按下语音时
   // 胶囊先在 12pt 档展开,listening 一到发送键出现又整体跳到 52pt 档。
   const composerShowSendButton = composerLayout.send.visible || voiceStartPending;
+  const composerShowVoiceCallButton = canShowVoiceCallButton
+    && !composerSendSlotIsStop
+    && !composerShowSendButton
+    && !voiceIsBusy
+    && !voiceStartPending;
   const composerVoicePlacement = voiceUiAvailable
     ? resolveMobileComposerVoiceButtonPlacement({
-      // 行尾有发送或占发送位的停止按钮时让位;附件-only(无文字)同样命中。
-      hasTrailingAction: composerSendSlotIsStop || composerShowSendButton,
+      // 行尾有发送、语音通话或占发送位的停止按钮时让位;附件-only(无文字)同样命中。
+      hasTrailingAction: composerSendSlotIsStop || composerShowSendButton || composerShowVoiceCallButton,
     })
     : undefined;
   // 录音计时(红点+m:ss 胶囊);pillWidth 同时驱动语音按钮与工具排占位 slot,
@@ -13791,7 +13946,7 @@ function SessionComposerInput({
   }, [draft.length, voiceIsListening]);
 
 
-  const controls = renderControls({ composerLayout, composerSendUnavailableReason, composerStopDisabledReason, composerStopDisabled, composerShowInlineStop, composerSendSlotIsStop, composerShowSendButton, composerSendDisabled, voiceIsListening, voiceIsProcessing, voiceProcessingIndicator, voiceIsBusy, voiceRecordingTimer, composerVoicePlacement });
+  const controls = renderControls({ composerLayout, composerSendUnavailableReason, composerStopDisabledReason, composerStopDisabled, composerShowInlineStop, composerSendSlotIsStop, composerShowSendButton, composerShowVoiceCallButton, composerSendDisabled, voiceIsListening, voiceIsProcessing, voiceProcessingIndicator, voiceIsBusy, voiceRecordingTimer, composerVoicePlacement });
   return (
     <>
       {visibleRecommendation ? (

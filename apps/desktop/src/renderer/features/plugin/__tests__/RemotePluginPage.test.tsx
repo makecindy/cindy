@@ -51,7 +51,12 @@ vi.mock('@/cindy-brain/GhostSettingsWebview', () => ({
   ),
 }));
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
+  useTranslation: () => ({
+    t: (key: string, options?: { device?: string }) =>
+      key === 'settings.ghosts.remote.updateRequired'
+        ? `Update Cindy on ${options?.device ?? '{{device}}'} to read its plugins.` : key,
+    i18n: { language: 'en' },
+  }),
   initReactI18next: { type: '3rdParty', init: vi.fn() },
   I18nextProvider: ({ children }: { children: React.ReactNode }) => children,
 }));
@@ -79,6 +84,8 @@ vi.mock('../GhostPluginDetailView', async (importOriginal) => ({
     toggleDisabled: boolean;
     onToggle(value: boolean): void;
     remoteConfiguration: React.ReactNode;
+    remoteFileUpdate?: boolean;
+    onUpdateFromFile(): void;
     onBack(): void;
     detail: { enabled: boolean };
   }) => (
@@ -89,6 +96,7 @@ vi.mock('../GhostPluginDetailView', async (importOriginal) => ({
       </button>
       {props.remoteConfiguration}
       <button onClick={props.onBack}>Back</button>
+      {props.remoteFileUpdate ? <button onClick={props.onUpdateFromFile}>settings.ghosts.detail.updateFromFile</button> : null}
     </>
   ),
 }));
@@ -901,8 +909,26 @@ describe('selected plugin host', () => {
       attachment: 'sandbox-transferred-package',
     });
   });
+  // Production picker/transfer entry: an interrupted WebRTC upload must report an action failure,
+  // not tell the user that the installed-plugin list could not be read (#13918 live acceptance).
+  it('reports a failed file transfer as an action failure', async () => {
+    Object.assign(window.electronAPI.deviceLink, {
+      pickPluginPackage: vi.fn(async () => { throw new Error('FILE_PEER_CANCELLED'); }),
+    });
+    render(<RemotePluginPage device={{ deviceId: 'computer-b', name: 'B' }} online />);
+    await screen.findByText('computer-b');
+    fireEvent.click(screen.getByRole('button', { name: 'computer-b' }));
+    fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.detail.updateFromFile' }));
+    await waitFor(() => expect(notices.error).toHaveBeenCalledWith(
+      'settings.ghosts.remote.actionFailed', expect.objectContaining({ action: expect.any(Object) }),
+    ));
+    expect(notices.error).not.toHaveBeenCalledWith(
+      'settings.ghosts.remote.readFailed', expect.anything(),
+    );
+    expect(invoke.mock.calls.some((call) => call[2][0].actionId === 'management:begin')).toBe(false);
+  });
   // Renderer unit regression: the target explicitly reports no secure file receiver.
-  it('keeps installed plugins visible while hiding the unsupported file installation entry', async () => {
+  it('keeps installed plugins visible with guidance while hiding file install and file update', async () => {
     const normal = invoke.getMockImplementation()!;
     invoke.mockImplementation((device, channel, args) =>
       args[0]?.actionId === 'management:snapshot' && args[0].input?.read !== 'capabilities'
@@ -911,6 +937,25 @@ describe('selected plugin host', () => {
     );
     render(<RemotePluginPage device={{ deviceId: 'computer-b', name: 'B' }} online />);
     await screen.findByText('computer-b');
+    expect(screen.queryByRole('button', { name: 'settings.ghosts.page.addPluginAria' })).toBeNull();
+    expect(screen.getByText('settings.ghosts.remote.fileInstallUnavailable')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'computer-b' }));
+    expect(screen.queryByRole('button', { name: 'settings.ghosts.detail.updateFromFile' })).toBeNull();
+  });
+  // Unit: a slow snapshot must leave the ordinary target's add control in place, then hide it for installFile:false.
+  it('reserves the add control while file-install capability is loading', async () => {
+    const normal = invoke.getMockImplementation()!;
+    let finish!: (value: unknown) => void;
+    invoke.mockImplementation((device, channel, args) =>
+      args[0]?.actionId === 'management:snapshot' && args[0].input?.read !== 'capabilities'
+        ? new Promise(resolve => { finish = resolve; })
+        : normal(device, channel, args),
+    );
+    render(<RemotePluginPage device={{ deviceId: 'computer-b', name: 'B' }} online />);
+    const add = screen.getByRole('button', { name: 'settings.ghosts.page.addPluginAria' });
+    expect((add as HTMLButtonElement).disabled).toBe(true);
+    await waitFor(() => expect(finish).toBeTypeOf('function'));
+    await act(async () => finish({ effects: [], result: { ...snapshot('computer-b'), installFile: false } }));
     expect(screen.queryByRole('button', { name: 'settings.ghosts.page.addPluginAria' })).toBeNull();
   });
   // These Host receipts used to show the generic remote failure after file delivery.
@@ -1200,6 +1245,17 @@ describe('selected plugin host', () => {
     expect(onSelectCatalogTab).toHaveBeenCalledWith('skills');
     expect(screen.getByText('settings.ghosts.remote.unsupported')).toBeTruthy();
     expect(invoke.mock.calls.some((c) => c[2][0].actionId === 'management:begin')).toBe(false);
+  });
+  // Unit: an old target rejects the remote manifest channel; retry cannot add that channel.
+  it('asks to update an old computer instead of offering a futile refresh', async () => {
+    invoke.mockRejectedValue(new Error(
+      "[CHANNEL_NOT_ALLOWED] channel 'maker:remote-resources:manifest' not allowed remotely",
+    ));
+    render(<RemotePluginPage device={{ deviceId: 'old', name: 'Old' }} online />);
+    await waitFor(() => expect(notices.error).toHaveBeenCalledWith(
+      'Update Cindy on Old to read its plugins.',
+      { action: undefined },
+    ));
   });
   const legacyItem = {
     ref: { collectionId: 'plugins', kind: 'plugin', id: '_ns__team__notes' },
