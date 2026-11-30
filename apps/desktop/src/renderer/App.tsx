@@ -271,7 +271,7 @@ function MakerBootstrap() {
   // Early fire-and-forget sends can precede maker IPC registration. Repeat after
   // the ready/owner boundary and after every owner generation change (same-owner
   // repairs included, #4469), using the same persisted preference snapshot.
-  useNewMakerPrefsOwnerResync(syncNewMakerPrefs);
+  useNewMakerPrefsOwnerResync(syncNewMakerPrefs, syncWorkerPrefs);
   return null;
 }
 
