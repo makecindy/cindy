@@ -9,7 +9,7 @@ import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
 const OID_PATTERN = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const SHORT_OID_PATTERN = /^[a-f0-9]{7,64}$/;
 const UNMERGED_MODE_PATTERN = /^(?:100644|100755|120000|160000)$/;
-const GIT_OP_TRIGGER_FILES = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'REBASE_HEAD'] as const;
+const GIT_OP_TRIGGER_FILES = ['MERGE_HEAD', 'MERGE_AUTOSTASH', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'REBASE_HEAD'] as const;
 const GIT_OP_TRIGGER_DIRS = ['rebase-merge', 'rebase-apply', 'sequencer'] as const;
 const GIT_OP_COMPANION_FILES = ['MERGE_MSG', 'MERGE_MODE', 'MERGE_RR', 'AUTO_MERGE', 'SQUASH_MSG', 'ORIG_HEAD'] as const;
 const GIT_OP_SINGLE_FILES: ReadonlySet<string> = new Set([
@@ -25,7 +25,10 @@ const COMMIT_OID_LINE_FILES: ReadonlySet<string> = new Set([
 ]);
 const COMMIT_PAIR_FILES: ReadonlySet<string> = new Set([
   'rebase-merge/rewritten-list', 'rebase-merge/rewritten-pending',
+  'rebase-merge/update-refs',
 ]);
+const AUTOSTASH_FILES: ReadonlySet<string> = new Set(['MERGE_AUTOSTASH', 'rebase-merge/autostash', 'rebase-apply/autostash']);
+const REWRITTEN_REF_PREFIX = 'refs/rewritten/';
 const TODO_OID_FILES: ReadonlySet<string> = new Set([
   'rebase-merge/git-rebase-todo', 'rebase-merge/done', 'sequencer/todo',
 ]);
@@ -76,7 +79,7 @@ export function isAllowedGitStatePath(relPosixPath: string): boolean {
   const segments = relPosixPath.split('/');
   if (segments.some((segment) => !segment || segment === '.' || segment === '..')) return false;
   if (segments.length === 1) return GIT_OP_SINGLE_FILES.has(segments[0]);
-  return GIT_OP_DIR_SET.has(segments[0]);
+  return GIT_OP_DIR_SET.has(segments[0]) || relPosixPath.startsWith(REWRITTEN_REF_PREFIX);
 }
 
 function gitBlobSha(content: Buffer, oidLength: number): string {
@@ -161,12 +164,34 @@ interface GitOperationFilesResult {
   files: Map<string, Buffer>;
 }
 
+async function readRewrittenRefs(worktreePath: string): Promise<Map<string, string>> {
+  const { stdout, stderr } = await gitExec(
+    ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(symref)', REWRITTEN_REF_PREFIX],
+    worktreePath,
+    { extraEnv: { GIT_OPTIONAL_LOCKS: '0' }, maxBuffer: MAX_GIT_STATE_BYTES, repairSafeDirectory: false },
+  );
+  // Git may skip a broken ref with a warning and still exit successfully.
+  if (stderr.trim()) throw new WorktreeUnmergedIndexError('unable to read all rebase label references');
+  const refs = new Map<string, string>();
+  for (const line of stdout.split(/\r?\n/)) {
+    if (!line) continue;
+    const [name, oid, symref] = line.split('\0');
+    if (!name.startsWith(REWRITTEN_REF_PREFIX) || name.includes('\uFFFD')
+      || !isAllowedGitStatePath(name) || !isValidGitOid(oid) || symref !== '') {
+      throw new WorktreeUnmergedIndexError('invalid rebase label reference');
+    }
+    refs.set(name, oid);
+  }
+  return refs;
+}
+
 /**
  * Read active Git operation metadata files from `<gitdir>` (bounded by count/size, rejecting
  * symlinks and active `.lock` files). Companion files like `ORIG_HEAD` or `MERGE_MSG` are only
  * captured when an active operation trigger or unmerged index is present.
  */
 async function readGitOperationFiles(
+  worktreePath: string,
   gitDir: string,
   { collectCompanions }: { collectCompanions: boolean },
 ): Promise<GitOperationFilesResult> {
@@ -206,6 +231,16 @@ async function readGitOperationFiles(
   }
 
   let totalBytes = 0;
+  const checkBudget = (byteLength: number): void => {
+    if (files.size + 1 > MAX_GIT_STATE_FILES || totalBytes + byteLength > MAX_GIT_STATE_BYTES) {
+      throw new WorktreeUnmergedIndexError('git operation state exceeds snapshot limit');
+    }
+  };
+  const recordBytes = (name: string, content: Buffer): void => {
+    checkBudget(content.byteLength);
+    totalBytes += content.byteLength;
+    files.set(name, content);
+  };
   const recordFile = async (relPosix: string, absPath: string): Promise<void> => {
     if (relPosix.endsWith('.lock')) {
       throw new WorktreeGitStateLockedError(`git state lock present: ${relPosix}`);
@@ -217,15 +252,8 @@ async function readGitOperationFiles(
     if (!stat.isFile() || stat.isSymbolicLink()) {
       throw new WorktreeUnmergedIndexError(`unsupported git state entry: ${relPosix}`);
     }
-    if (files.size + 1 > MAX_GIT_STATE_FILES || totalBytes + stat.size > MAX_GIT_STATE_BYTES) {
-      throw new WorktreeUnmergedIndexError('git operation state exceeds snapshot limit');
-    }
-    const content = await fs.readFile(absPath);
-    totalBytes += content.byteLength;
-    if (totalBytes > MAX_GIT_STATE_BYTES) {
-      throw new WorktreeUnmergedIndexError('git operation state exceeds snapshot limit');
-    }
-    files.set(relPosix, content);
+    checkBudget(stat.size);
+    recordBytes(relPosix, await fs.readFile(absPath));
   };
 
   for (const name of presentTriggerFiles) {
@@ -265,6 +293,12 @@ async function readGitOperationFiles(
 
   for (const name of presentTriggerDirs) {
     await walkDir(name, path.join(gitDir, name));
+  }
+  if (presentTriggerDirs.includes('rebase-merge')) {
+    // Use Git's ref store for labels. They are worktree-local even though they are refs.
+    for (const [name, oid] of await readRewrittenRefs(worktreePath)) {
+      recordBytes(name, Buffer.from(`${oid}\n`));
+    }
   }
 
   return { hasActiveOp, files };
@@ -343,13 +377,22 @@ async function buildGitDirStateTree(
 
 function extractCandidateOids(files: ReadonlyMap<string, Buffer>): {
   commitCandidates: string[];
+  requiredCommits: Set<string>;
   autoMergeCandidate: string | null;
 } {
   const commitSet = new Set<string>();
+  const requiredCommits = new Set<string>();
   let autoMergeCandidate: string | null = null;
 
   for (const [relPosix, content] of files) {
     const text = content.toString('utf8');
+    if (AUTOSTASH_FILES.has(relPosix) || relPosix.startsWith(REWRITTEN_REF_PREFIX)) {
+      const oid = text.trim();
+      if (!isValidGitOid(oid)) throw new WorktreeUnmergedIndexError(`invalid Git operation commit: ${relPosix}`);
+      commitSet.add(oid);
+      requiredCommits.add(oid);
+      continue;
+    }
     if (relPosix === 'AUTO_MERGE') {
       const line = text.trim();
       if (OID_PATTERN.test(line)) autoMergeCandidate = line;
@@ -385,12 +428,13 @@ function extractCandidateOids(files: ReadonlyMap<string, Buffer>): {
     }
   }
 
-  return { commitCandidates: [...commitSet], autoMergeCandidate };
+  return { commitCandidates: [...commitSet], requiredCommits, autoMergeCandidate };
 }
 
 async function resolvePinnedObjects(
   worktreePath: string,
   commitCandidates: readonly string[],
+  requiredCommits: ReadonlySet<string>,
   autoMergeCandidate: string | null,
 ): Promise<{ pinnedCommits: string[]; autoMergeTree: string | null }> {
   const queries: string[] = commitCandidates.map((oid) => `${oid}^{commit}`);
@@ -418,6 +462,9 @@ async function resolvePinnedObjects(
     } else if (type === 'commit' && OID_PATTERN.test(oid ?? '')) {
       pinnedCommits.add(oid);
     }
+  }
+  for (const oid of requiredCommits) {
+    if (!pinnedCommits.has(oid)) throw new WorktreeUnmergedIndexError('missing Git operation commit');
   }
   return { pinnedCommits: [...pinnedCommits], autoMergeTree };
 }
@@ -469,7 +516,7 @@ export async function captureWorktreeConflictState(
   resolvedGitDir?: string,
 ): Promise<CapturedConflictState | null> {
   const gitDir = resolvedGitDir ?? await resolveWorktreeGitDir(worktreePath);
-  const { hasActiveOp, files: gitdirFiles } = await readGitOperationFiles(gitDir, {
+  const { hasActiveOp, files: gitdirFiles } = await readGitOperationFiles(worktreePath, gitDir, {
     collectCompanions: unmergedEntries.length > 0,
   });
   if (unmergedEntries.length === 0 && !hasActiveOp) return null;
@@ -487,8 +534,8 @@ export async function captureWorktreeConflictState(
   if (gitdirFiles.size > 0) {
     const gitdirTree = await buildGitDirStateTree(worktreePath, tempDir, gitdirFiles);
     topEntries.push({ name: 'gitdir', sha: gitdirTree });
-    const { commitCandidates, autoMergeCandidate } = extractCandidateOids(gitdirFiles);
-    const resolved = await resolvePinnedObjects(worktreePath, commitCandidates, autoMergeCandidate);
+    const { commitCandidates, requiredCommits, autoMergeCandidate } = extractCandidateOids(gitdirFiles);
+    const resolved = await resolvePinnedObjects(worktreePath, commitCandidates, requiredCommits, autoMergeCandidate);
     pinnedCommits = resolved.pinnedCommits;
     if (resolved.autoMergeTree) {
       topEntries.push({ name: 'auto-merge', sha: resolved.autoMergeTree });
@@ -648,7 +695,7 @@ export async function liveConflictStateMatches(
     const liveStage0 = await computeStage0IndexTree(worktreePath, copiedIndex, liveUnmerged);
     if (liveStage0 !== expectedIndexTree) return false;
 
-    const { files: liveGitdir } = await readGitOperationFiles(gitDir, {
+    const { files: liveGitdir } = await readGitOperationFiles(worktreePath, gitDir, {
       collectCompanions: liveUnmerged.length > 0,
     });
     if (allowPartialRestore) {
@@ -753,9 +800,23 @@ export async function restoreWorktreeConflictState(
 
     const companionPaths: string[] = [];
     const triggerPaths: string[] = [];
+    const refUpdates: string[] = [];
+    const liveRefs = [...parsed.gitdirBlobs.keys()].some((name) => name.startsWith(REWRITTEN_REF_PREFIX))
+      ? await readRewrittenRefs(worktreePath)
+      : new Map<string, string>();
     if (parsed.gitdirTreeSha && parsed.gitdirBlobs.size > 0) {
-      for (const relPosix of parsed.gitdirBlobs.keys()) {
-        if (GIT_OP_COMPANION_FILES.includes(relPosix as (typeof GIT_OP_COMPANION_FILES)[number])) {
+      for (const [relPosix, expectedSha] of parsed.gitdirBlobs) {
+        if (relPosix.startsWith(REWRITTEN_REF_PREFIX)) {
+          const bytes = await fs.readFile(path.join(extractedDir, ...relPosix.split('/')));
+          const oid = bytes.toString('utf8').trim();
+          if (!isValidGitOid(oid) || gitBlobSha(bytes, conflictTree.length) !== expectedSha) {
+            throw new Error('invalid rebase label in conflict snapshot');
+          }
+          const existing = liveRefs.get(relPosix);
+          if (existing === oid) continue;
+          if (existing) throw new Error('rebase label changed during restore');
+          refUpdates.push(`option no-deref\0create ${relPosix}\0${oid}\0`);
+        } else if (GIT_OP_COMPANION_FILES.includes(relPosix as (typeof GIT_OP_COMPANION_FILES)[number])) {
           companionPaths.push(relPosix);
         } else {
           triggerPaths.push(relPosix);
@@ -791,6 +852,11 @@ export async function restoreWorktreeConflictState(
 
     for (const relPosix of triggerPaths) {
       await writeGitDirFile(relPosix);
+    }
+
+    // Restore labels after the rebase files so a resumed restore can discover and verify them.
+    if (refUpdates.length > 0) {
+      await gitExec(['update-ref', '--stdin', '-z'], worktreePath, { input: refUpdates.join('') });
     }
   } finally {
     await fs.rm(temp, { recursive: true, force: true });

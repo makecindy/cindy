@@ -1118,10 +1118,14 @@ process.stdin.on('end', () => process.exit(0));
     const meta = await createFixture('merge-conflict');
     await fs.writeFile(path.join(meta.path, 'tracked.txt'), 'worktree side\n');
     await fs.writeFile(path.join(meta.path, '中文 空格.txt'), 'ours unicode\n');
-    await git(meta.path, 'add', 'tracked.txt', '中文 空格.txt');
+    const stashPath = path.join(meta.path, 'pre-merge.txt');
+    await fs.writeFile(stashPath, 'committed before merge\n');
+    await git(meta.path, 'add', 'tracked.txt', '中文 空格.txt', 'pre-merge.txt');
     await git(meta.path, 'commit', '-m', 'worktree side');
     const oursHead = await git(meta.path, 'rev-parse', 'HEAD');
-    await expect(git(meta.path, 'merge', 'conflict-other')).rejects.toThrow();
+    await fs.writeFile(stashPath, 'uncommitted before merge\n');
+    await expect(git(meta.path, 'merge', '--autostash', 'conflict-other')).rejects.toThrow();
+    const mergeStash = await git(meta.path, 'rev-parse', 'MERGE_AUTOSTASH');
 
     // Preview treats conflicted worktrees uniformly as dirty (no special unmerged-preserve flag).
     expect(await getRemovalPreview(meta.sessionId)).toEqual({
@@ -1148,6 +1152,7 @@ process.stdin.on('end', () => process.exit(0));
 
     // Restoring rebuilds working tree, stage 1/2/3 entries, MERGE_HEAD, MERGE_MSG, and 0-byte MERGE_MODE.
     expect(await restoreRecordedWorktree(meta.sessionId, meta.path)).toBe(true);
+    expect(await git(meta.path, 'rev-parse', 'MERGE_AUTOSTASH')).toBe(mergeStash);
     expect(await fs.readFile(path.join(meta.path, 'tracked.txt'), 'utf8')).toBe(originalMarkers);
     expect(await fs.readFile(path.join(meta.path, 'draft.txt'), 'utf8')).toBe('merge-conflict contents\n');
     expect(await git(meta.path, 'ls-files', '--unmerged')).toBe(originalUnmerged);
@@ -1161,6 +1166,7 @@ process.stdin.on('end', () => process.exit(0));
     await fs.writeFile(path.join(meta.path, '中文 空格.txt'), 'resolved unicode\n');
     await git(meta.path, 'add', 'tracked.txt', '中文 空格.txt');
     await git(meta.path, 'commit', '--no-edit');
+    expect(await fs.readFile(stashPath, 'utf8')).toBe('uncommitted before merge\n');
     const parents = (await git(meta.path, 'rev-list', '--parents', '-n', '1', 'HEAD')).split(' ').slice(1);
     expect(parents).toEqual([oursHead, otherHead]);
   }, 30_000);
@@ -1176,14 +1182,24 @@ process.stdin.on('end', () => process.exit(0));
       const rebaseMeta = await createFixture('rebase-conflict');
       await fs.rm(path.join(rebaseMeta.path, 'draft.txt'));
       await fs.writeFile(path.join(rebaseMeta.path, 'tracked.txt'), 'rebase local\n');
-      await git(rebaseMeta.path, 'commit', '-am', 'rebase local');
-      await expect(git(rebaseMeta.path, 'rebase', 'rebase-base')).rejects.toThrow();
+      const stashPath = path.join(rebaseMeta.path, 'pre-rebase.txt');
+      await fs.writeFile(stashPath, 'committed before rebase\n');
+      await git(rebaseMeta.path, 'add', 'tracked.txt', 'pre-rebase.txt');
+      await git(rebaseMeta.path, 'commit', '-m', 'rebase local');
+      await fs.writeFile(stashPath, 'uncommitted before rebase\n');
+      await expect(git(rebaseMeta.path, 'rebase', '--rebase-merges', '--autostash', 'rebase-base')).rejects.toThrow();
+      const onto = await git(rebaseMeta.path, 'rev-parse', 'refs/rewritten/onto');
+      const sideCommit = await git(rebaseMeta.path, 'commit-tree', 'HEAD^{tree}', '-m', 'temporary rebase label');
+      await git(rebaseMeta.path, 'update-ref', 'refs/rewritten/side', sideCommit);
 
       expect(await recycleManagedWorktree(rebaseMeta, { canRemove: async () => true })).toBe(true);
       await expect(fs.stat(rebaseMeta.path)).rejects.toMatchObject({ code: 'ENOENT' });
       await git(repo, 'gc', '--prune=now');
 
       expect(await restoreRecordedWorktree(rebaseMeta.sessionId, rebaseMeta.path)).toBe(true);
+      expect(await git(rebaseMeta.path, 'rev-parse', 'refs/rewritten/onto')).toBe(onto);
+      expect(await git(rebaseMeta.path, 'cat-file', '-t', 'refs/rewritten/side')).toBe('commit');
+      expect(await git(rebaseMeta.path, 'rev-parse', 'refs/rewritten/side')).toBe(sideCommit);
       expect(await git(rebaseMeta.path, 'ls-files', '--unmerged')).not.toBe('');
       await fs.writeFile(path.join(rebaseMeta.path, 'tracked.txt'), 'rebase resolved\n');
       await git(rebaseMeta.path, 'add', 'tracked.txt');
@@ -1194,6 +1210,7 @@ process.stdin.on('end', () => process.exit(0));
       });
       expect(await git(rebaseMeta.path, 'symbolic-ref', 'HEAD')).toBe(`refs/heads/${rebaseMeta.branch}`);
       expect(await fs.readFile(path.join(rebaseMeta.path, 'tracked.txt'), 'utf8')).toBe('rebase resolved\n');
+      expect(await fs.readFile(stashPath, 'utf8')).toBe('uncommitted before rebase\n');
 
       // 2. Mid-cherry-pick conflict + mutation detection + abort after restore.
       const cpMeta = await createFixture('cherry-pick-conflict');
