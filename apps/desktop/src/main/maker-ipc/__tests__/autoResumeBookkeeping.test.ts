@@ -958,6 +958,33 @@ describe('AutoResumeBookkeeping.rescheduleWaitingDelay & failure diagnostics', (
     expect(h.book.rescheduleWaitingDelay('s1', 3, 100)).toBe(false);
   });
 
+  // An account probe can resolve just before the backoff expires. Its result
+  // may advance that attempt's timer, but must never move it past the original deadline.
+  it.each([
+    { probeAtMs: 2_000, rescheduled: true, firesAtMs: 2_500 },
+    { probeAtMs: 2_500, rescheduled: false, firesAtMs: 3_000 },
+    { probeAtMs: 2_800, rescheduled: false, firesAtMs: 3_000 },
+  ])('fires at $firesAtMs ms when account availability is confirmed at $probeAtMs ms', ({
+    probeAtMs,
+    rescheduled,
+    firesAtMs,
+  }) => {
+    const h = createHarness();
+    const fired = vi.fn();
+    h.book.beginAttempt('s1', 3);
+    h.book.schedule('s1', 3, 3_000, fired);
+
+    vi.advanceTimersByTime(probeAtMs);
+    expect(h.book.rescheduleWaitingDelay('s1', 3, 500)).toBe(rescheduled);
+
+    vi.advanceTimersByTime(firesAtMs - probeAtMs - 1);
+    expect(fired).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(fired).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(3_000);
+    expect(fired).toHaveBeenCalledTimes(1);
+  });
+
   it('records structured cause in bookkeeping failure logs for finalized, unconfirmed, and teardown', () => {
     const h = createHarness();
     h.book.beginAttempt('s1', 1);

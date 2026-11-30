@@ -135,7 +135,7 @@ export class AutoResumeBookkeeping {
       timer: ReturnType<typeof setTimeout> | null;
       token: number;
       attemptToken: number | null;
-      delayMs: number;
+      deadlineMs: number;
       fire: () => void;
     }
   >();
@@ -829,8 +829,9 @@ export class AutoResumeBookkeeping {
         });
       }
     };
+    const deadlineMs = performance.now() + delayMs;
     const timer = setTimeout(fire, delayMs);
-    this.schedules.set(sessionId, { timer, token, attemptToken, delayMs, fire });
+    this.schedules.set(sessionId, { timer, token, attemptToken, deadlineMs, fire });
   }
 
   /** 新排期顶替旧排期：纯撤销，**不**回滚守卫额度（理由见 `schedule`）。 */
@@ -896,7 +897,8 @@ export class AutoResumeBookkeeping {
   /**
    * Shorten a still-waiting backoff timer for the exact attempt (e.g. when a
    * healthy sibling account in the same pool is confirmed available right now).
-   * Never lengthens an existing delay and is a no-op once fired, cancelled, or superseded.
+   * Only moves the timer to an earlier deadline. Once fired, cancelled, or
+   * superseded, this is a no-op.
    */
   rescheduleWaitingDelay(
     sessionId: string,
@@ -912,17 +914,20 @@ export class AutoResumeBookkeeping {
     ) {
       return false;
     }
-    const clamped = Math.max(0, nextDelayMs);
-    if (clamped >= scheduled.delayMs) return false;
+    const delayMs = Math.max(1, nextDelayMs);
+    const now = performance.now();
+    const deadlineMs = now + delayMs;
+    // The probe runs during backoff, so compare against the time still left.
+    if (deadlineMs >= scheduled.deadlineMs) return false;
+    const previousDelayMs = scheduled.deadlineMs - now;
     clearTimeout(scheduled.timer);
-    const previousDelayMs = scheduled.delayMs;
-    scheduled.delayMs = clamped;
-    scheduled.timer = setTimeout(scheduled.fire, clamped);
+    scheduled.timer = setTimeout(scheduled.fire, delayMs);
+    scheduled.deadlineMs = deadlineMs;
     this.deps.log?.('interrupted-turn auto-resume delay shortened', {
       sessionId,
       attemptToken,
       previousDelayMs,
-      nextDelayMs: clamped,
+      nextDelayMs: delayMs,
     });
     return true;
   }
