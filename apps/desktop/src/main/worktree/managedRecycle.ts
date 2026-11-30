@@ -1,7 +1,11 @@
 import { deferRecycle, recycleFailureReason, recyclePolicy } from './recyclePolicy';
 import { randomUUID } from 'node:crypto';
-import fs from 'node:fs/promises';
+import originalFs from 'original-fs';
 import path from 'node:path';
+
+// Electron patches node:fs to treat .asar archives (such as node_modules/electron/.../default_app.asar)
+// as virtual read-only directories. Worktree inspection and fallback removal must target physical files.
+const fs = originalFs.promises;
 
 import {
   captureUnmergedDiscardBaseline, captureWorktreeContent, discardableWorktreePaths,
@@ -444,7 +448,7 @@ async function recycleManagedWorktreeInSlot(meta: WorktreeMeta, options: Managed
         // Only bytes that existed when removal began (saved, ignored or nested) may be deleted.
         if (!(await verifyResidualFiles())) return defer('residual-files-changed');
         if (await directoryIdentity(meta.path) !== identity) return defer('directory-replaced');
-        await fs.rm(meta.path, { recursive: true, force: true });
+        await fs.rm(meta.path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
       }
       if (await directoryIdentity(meta.path) !== null) return defer('directory-still-present');
       await gitExec(['worktree', 'prune'], meta.baseRepo);

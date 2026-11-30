@@ -18,6 +18,7 @@ import {
   ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL, ORCA_REMOTE_WORKER_BRIDGE_CHANNEL, ORCA_REMOTE_WORKER_CAPS_CHANNEL, ORCA_WORKER_PERMISSION_PREFERENCE,
   ORCA_REMOTE_WORKER_MODELS_CHANNEL, ORCA_REMOTE_WORKER_OPEN_CHANNEL, ORCA_REMOTE_WORKER_RELEASE_CHANNEL,
   readInputDeliveryClientIds,
+  type InputDeliveryProjection,
   REMOTE_AGENT_PLUGIN_ENGINE_KIND, SESSION_ACTIVITY_CHANNEL, SESSION_DELETE_STATUS_CHANNEL, TASK_ACTIVITY_SNAPSHOT,
   PLUGIN_COLLECTION, REMOTE_RESOURCE_CHANGED_CHANNEL,
   DeviceLinkClient, RoutedDeviceLinkClient, isProviderSharePeer, isScopedPeer, resolveRemoteInvokeTimeoutMs, SSH_ACCESS_ANNOUNCE_CHANNEL,
@@ -211,7 +212,7 @@ const TRANSPORT_STATEMENT_WAIT_MS = 2_000;
 export interface HostDeviceLinkPorts {
   getOrca?(): HostOrca | null;
   remoteWorker?(request: HostRemoteWorkerRequest): OrcaRemoteWorkerHost | null;
-  remoteWorkerDelivery?(id: string, clientIds: string[]): Promise<Record<string, unknown> | undefined>;
+  inputDelivery?(id: string, clientIds?: string[], supportsUnsentInputs?: boolean): Promise<InputDeliveryProjection | undefined>;
   profileDir: string;
   piSubagent: ReturnType<typeof createPiSubagentControl> & Pick<StopAgentTaskHandlerDeps, 'getLiveSession'>;
   /** Assembled by Host startup; Device Link only validates and forwards requests. */
@@ -309,8 +310,11 @@ export interface HostDeviceLinkPorts {
     onAccessChanged?(listener: () => void): () => void;
     managedSkills?(): Promise<Array<{ command: string; dir: string }>>;
   };
-  /** Owner-bound Chat Server identity projected as a read-only remote teammate collection. */
-  companionEntry?: RemoteResourceProvider & { dispose(): void };
+  /** Owner-bound Chat Server identity and existing settings actions for local teammates. */
+  companionEntry?: RemoteResourceProvider & {
+    dispose(): void;
+    invokeSettingsAction?: ReturnType<typeof import('./agent/companion-entry.js').createHostCompanionEntry>['invokeSettingsAction'];
+  };
   /** Group data and management are assembled by the account owner, never by a controller payload. */
   groupEntry?: (
     captureAccess: (peer: string, write: boolean) => () => void,
@@ -463,13 +467,24 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         const result = await call(contract.hostPath, contract.body?.(args) ?? {});
         return contract.map ? contract.map(result) : result;
       };
-      const item = args[1] as { origin?: { kind?: unknown } } | undefined;
-      if (contract.desktopChannel !== MAKER_INVOKE.INPUT_ENQUEUE || item?.origin?.kind !== 'orca') return invoke();
+      const enqueue = contract.desktopChannel === MAKER_INVOKE.INPUT_ENQUEUE;
+      const options = args[2] as { durableDelivery?: unknown; unsentInput?: unknown } | undefined;
+      const retainedMutation = contract.desktopChannel === MAKER_INVOKE.INPUT_REMOVE && options?.unsentInput !== undefined;
+      const durableCancel = contract.desktopChannel === MAKER_INVOKE.INPUT_REMOVE && options?.durableDelivery === true;
+      if (!enqueue && !durableCancel && !retainedMutation) return invoke();
+      const workerAssignment = enqueue && (args[1] as { origin?: { kind?: unknown } } | undefined)?.origin?.kind === 'orca';
       const caller = getDeviceLinkInvokeContext();
-      if (!caller || caller.sharedTask) throwIpcError('PERMISSION_DENIED', 'Same-account controller required');
-      const assertWorkerAssignmentAccess = captureControllerAccess(caller.controllerDeviceId, true);
-      assertWorkerAssignmentAccess();
-      return runDeviceLinkInvokeContext({ ...caller, assertWorkerAssignmentAccess }, invoke);
+      if (!caller || caller.sharedTask || isScopedPeer(caller.controllerDeviceId)) {
+        if (workerAssignment || durableCancel || retainedMutation) throwIpcError('PERMISSION_DENIED', 'Same-account controller required');
+        return invoke();
+      }
+      const assertInputDeliveryAccess = workerAssignment
+        ? captureControllerAccess(caller.controllerDeviceId, true)
+        : captureResourceAccess(caller.controllerDeviceId, true);
+      assertInputDeliveryAccess();
+      return runDeviceLinkInvokeContext({ ...caller, assertInputDeliveryAccess,
+        ...(workerAssignment ? { assertWorkerAssignmentAccess: assertInputDeliveryAccess } : {}),
+      }, invoke);
     });
   }
   const readMachineStatus = deps.readMachineStatus;
@@ -554,17 +569,20 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     if (typeof sessionId !== 'string' || !sessionId) throwIpcError('INVALID_PARAMS', 'sessionId required');
     let deliveryClientIds: string[] | undefined;
     let assertDeliveryAccess: (() => void) | undefined;
-    if (deps.remoteWorkerDelivery) {
+    if (deps.inputDelivery) {
       try { deliveryClientIds = readInputDeliveryClientIds(options); }
       catch { throwIpcError('INVALID_PARAMS', 'Invalid deliveryClientIds'); }
-      if (deliveryClientIds) {
-        assertSameAccountHistoryAccess();
-        assertDeliveryAccess = captureControllerAccess(getDeviceLinkInvokeContext()!.controllerDeviceId, false);
+      const caller = getDeviceLinkInvokeContext();
+      if (deliveryClientIds) assertSameAccountHistoryAccess();
+      if (caller && !caller.sharedTask && !isScopedPeer(caller.controllerDeviceId) && botBoundary.hasRemoteBotSessionLookup()) {
+        assertDeliveryAccess = captureResourceAccess(caller.controllerDeviceId, false);
         assertDeliveryAccess();
       }
     }
     const projection = await call('/api/input/projection', { sessionId });
-    const delivery = deliveryClientIds ? await deps.remoteWorkerDelivery?.(sessionId, deliveryClientIds) : undefined;
+    const delivery = assertDeliveryAccess ? await deps.inputDelivery?.(
+      sessionId, deliveryClientIds, getDeviceLinkInvokeContext()?.supportsUnsentInputs === true,
+    ) : undefined;
     assertCurrent();
     assertDeliveryAccess?.();
     return delivery ? { ...(projection as Record<string, unknown>), ...delivery } : projection;
@@ -690,6 +708,13 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     assertCurrent();
     if (!controllerAllowed(peer)) throwIpcError('PERMISSION_DENIED', 'Remote control authorization changed');
   }
+  const invokeCompanionAction: NonNullable<RemoteResourceProvider['invoke']> = (context, request) => {
+    const invoke = deps.companionEntry?.invokeSettingsAction;
+    if (!invoke) throw new RemoteResourceRegistryError('UNSUPPORTED_CAPABILITY', 'Unknown buddy action');
+    const assertAccess = captureResourceAccess(context.controllerDeviceId, true);
+    assertAccess();
+    return invoke(context, request, assertAccess);
+  };
   const telegram = createTelegramRemoteControl(
     () => current() ? deps.telegram?.source() ?? null : null,
     () => current() ? deps.telegram?.officialStatus?.() : undefined,
@@ -733,14 +758,13 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       list: (context, request) => deps.companionEntry?.list(context, request)
         ?? Promise.resolve({ collectionId: collection.id, revision: '', items: [] }),
       ...(deps.companionEntry?.get ? { get: (context, request) => deps.companionEntry!.get!(context, request) } : {}),
-      invoke: async (context, request) => {
-        if (request.actionId !== BOT_SETTINGS_ACTION_ID)
-          throw new RemoteResourceRegistryError('UNSUPPORTED_CAPABILITY', 'Unknown buddy action');
-        return management.invoke(context, request);
-      },
+      invoke: (context, request) => request.actionId === BOT_SETTINGS_ACTION_ID
+        ? management.invoke(context, request) : invokeCompanionAction(context, request),
     });
   } else if (deps.companionEntry) {
-    resources.register(deps.companionEntry);
+    resources.register({ ...deps.companionEntry,
+      ...(deps.companionEntry.invokeSettingsAction ? { invoke: invokeCompanionAction } : {}),
+    });
   }
 
   function captureControllerAccess(peer: string, write: boolean, assertAccess = assertPeerAccess) {

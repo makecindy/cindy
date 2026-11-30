@@ -2851,7 +2851,7 @@
       "openLogsDirError": "開啟日誌目錄失敗",
       "autoUpdateLabel": "空閒時自動安裝更新",
       "autoUpdateDescription": "更新下載完成後，當這臺電腦 10 分鐘無操作且沒有任務執行時，自動重啟應用完成安裝。",
-      "linuxUpdateDescription": "系統 .deb 安裝需要系統密碼，更新在你選擇重新啟動時生效；使用者目錄安裝不需要密碼，可在閒置時自動安裝。其他安裝方式請透過對應套件管理器更新。",
+      "linuxUpdateDescription": "系統 .deb 安裝更新時需要輸入系統密碼，更新在你選擇重新啟動時生效。其他安裝方式請透過對應套件管理器更新。",
       "autoUpdateEnabledToast": "已開啟空閒時自動安裝更新",
       "autoUpdateDisabledToast": "已關閉空閒時自動安裝更新",
       "autoUpdateSaveFailed": "儲存自動更新設定失敗",
@@ -9742,6 +9742,8 @@
         "settingsPageUnavailable": "請在 {{device}} 的 Cindy 中開啟此插件的設定頁，目標電腦目前版本暫不支援遠端顯示。",
         "offlineNotice": "「{{device}}」已離線，暫時無法管理。連線恢復後即可繼續。",
         "publishOnTarget": "請在「{{device}}」上的 Cindy 發佈插件，或更新該電腦上的 Cindy 後遠端發佈。",
+        "updateRequired": "請在 {{device}} 上更新 Cindy，再讀取插件清單。",
+        "fileInstallUnavailable": "{{device}} 暫時無法從檔案安裝插件。已安裝插件的啟用與批准狀態維持不變，需要瀏覽器的插件暫時無法執行。",
         "managingTarget": "正在管理「{{device}}」",
         "managingDescription": "變更將儲存在這台電腦上。",
         "viewingTarget": "「{{device}}」的已安裝插件",
@@ -16280,6 +16282,7 @@
     "imageMissing": {
       "title": "圖片已丟失",
       "unavailable": "圖片暫時無法顯示",
+      "remote": "該圖片在遠端裝置上，本端無法顯示",
       "loading": "正在載入圖片…"
     },
     "newMessageIndicator": {
@@ -16365,6 +16368,7 @@
       "codexHelperUnavailable": "此任務已啟用 cindy_helper，但目前無法使用，任務結果可能無法回傳。",
       "codexHelperUnverified": "未能確認此任務的 cindy_helper 是否可用，任務結果可能無法回傳。",
       "requestFormatError": "應用程式送出的請求格式有誤，本次回覆未能完成。",
+      "acpImagePromptTooLarge": "訊息未送出。請減少一次傳送的圖片數量，或縮小圖片後重試。",
       "piRetryHistoryTooLarge": "這則訊息未送出。Pi 讀取重試所需的歷史記錄時，有一個資料幀超過本機 16 MiB 限制。你可以在新任務中繼續。",
       "piRetryHistoryUnavailable": "這則訊息未送出。Pi 讀取傳送所需的歷史記錄時失敗。你可以重試，或在新任務中繼續。",
       "upstreamStatusError": "模型供應商服務回傳異常（HTTP {{status}}），本次回覆未完成。",
@@ -16391,6 +16395,7 @@
       "credentialSwitchBusy": "Codex 正在其他任務中執行，暫時無法按本任務選擇的模型來源切換（需要重啟共享的 Codex 背景處理程序）。等它結束後點「重試」即可。",
       "accountBoundaryPending": "Cindy 正在切換帳號狀態，暫時無法開始這個任務。稍等片刻後點「重試」；如果一直出現，請重新啟動 Cindy。",
       "codexThreadStale": "Codex 驗證模式已切換，目前任務無法繼續 —— 請新建任務以套用。",
+      "codexTaskLoginDisconnected": "此任務使用的 Codex 登入已中斷。請重新登入 ChatGPT，然後重試。",
       "codexSharedAuthLinkUnavailable": "本機的 Codex 已經登入，但這個任務讀不到那份登入：指向它的連結建立不出來（Windows 上通常是一般權限建立不了）。請確認這台電腦上的 {{appName}} 有權限建立連結（Windows 上可以用系統管理員身分執行一次，或開啟開發人員模式），然後點「重試」。也可以點「重新登入 ChatGPT」，讓 Cindy 用自己的一份登入來跑這個任務。",
       "codexResumeNotReady": "Codex 暫時無法恢復這個任務，請稍後重試",
       "claudeGatewayOpusPlanMismatch": "這次 Opus 請求實際走的是 XD Gateway，不是你的 Claude.ai 訂閱；該閘道器路由拒絕了此模型。可切換到 Claude.ai 訂閱後重試，或換一個模型。",
@@ -16668,7 +16673,7 @@
       "fetching": "正在從遠端取得檔案…",
       "fetchFailed": "從遠端取得檔案失敗",
       "notFound": "遠端檔案不存在",
-      "outsideWorkdir": "該檔案在任務工作目錄之外，遠端任務暫不支援存取",
+      "outsideWorkdir": "該檔案在任務工作目錄之外，遠端任務暫不支援存取；可將交付副本放入任務目錄後再開啟",
       "staleCopy": "遠端連線不可用，已顯示本機歷史副本（可能不是最新版本）",
       "staleBadge": "歷史副本",
       "downloadToLocal": "下載到本機",
@@ -18939,6 +18944,7 @@
     "ultra": "極致"
   },
   "scheduler": {
+    "remotePiNotFoundHint": "本輪任務在所選遠端電腦上執行時，Pi 回報了此錯誤。請在該電腦上查看 Pi 記錄並檢查模型連線。",
     "billingWait": "正在等待點數或訂閱恢復。恢復後，使用此連線成功傳送一則訊息，即可繼續執行排程任務。",
     "prTrigger": {
       "fallback": "尚未接通 GitHub App 通知，仍會依排程檢查。",
@@ -21129,6 +21135,8 @@
       "openFileFailed": "無法在系統中開啟檔案",
       "emptyResponse": "模型沒有返回內容。請重試。上下文很長時，也可以換一個模型。",
       "turnFailed": "任務執行失敗（模型未返回錯誤詳情），請重試。",
+      "sessionInterrupted": "任務意外中斷，本輪未確認完成，請先核對已有結果。",
+      "sessionClosedMidTurn": "任務已關閉，本輪未確認完成，請先核對已有結果。",
       "sendFailed": "傳送失敗：{{message}}",
       "steerNoActiveTurn": "當前沒有正在執行的任務，無法插話",
       "steerRequiresRestart": "插話功能需要重啟桌面端後生效；這條訊息未被清空",
@@ -21250,7 +21258,8 @@
       "permissionLabel": "權限模式",
       "permissionRestoreDefault": "恢復為跟隨預設（{{mode}}）",
       "permissionFollowingDefault": "跟隨預設（{{mode}}）",
-      "permissionRestoreFailed": "未能恢復 Worker 預設權限",
+      "permissionRestoreFailed": "未能恢復 Worker 預設權限，請重新開啟 Worker 表單後再試",
+      "permissionRestoreWindowUnavailable": "未能恢復 Worker 預設權限，請在任務所在的電腦上開啟 Cindy 主視窗後再試",
       "noAvailableModels": "沒有可用的 {{agent}} 模型，請在設定中檢查供應商連線和憑證。",
       "savedModelUnavailable": "上次選擇的模型或來源目前無法使用。",
       "pluginEngineNoWorktree": "插件引擎 Worker 不能使用 worktree，取消勾選 worktree 後再建立。",
@@ -23223,6 +23232,14 @@
     "actionFailed": "此插件操作未完成。請重試。"
   },
   "mcpApps": {
+    "sessionDisabled": "此任務所屬的插件已停用。",
+    "sessionUninstalled": "此任務所屬的插件已解除安裝。",
+    "sessionPluginDetails": "管理插件",
+    "sessionSource": "任務來源",
+    "sessionSource_all": "所有任務",
+    "sessionSource_ordinary": "一般任務",
+    "sessionSource_plugins": "插件任務",
+    "sessionOffline": "提供此頁面的電腦目前離線。",
     "composerDragFailed": "未能加入附件，請重新拖曳或點選「加到輸入框」。",
     "composerAttachmentFormat": "支援圖片、PDF 與純文字，單件最多 64 MiB。",
     "composerAttachmentBusy": "請稍後再加入附件。",
@@ -23871,6 +23888,10 @@
     "refresh": "重新整理配額"
   },
   "subscriptionAccounts": {
+    "pluginLoginTimeout": "登入逾時，請重新登入。",
+    "pluginLoginBusy": "正在登入，請等候本次登入結束。",
+    "pluginLoginUnsupported": "插件不支援此登入方式。",
+    "pluginLoginInvalidSecret": "插件無法使用此金鑰，請檢查後再試一次。",
     "existing": {
       "menu": "更多新增方式",
       "connect": "連接既有登入…",
@@ -24236,8 +24257,9 @@
       "accounts_other": "{{count}} 個帳號",
       "computers_other": "{{count}} 台電腦",
       "hiddenTag": "已隱藏",
-      "show": "選模型時顯示",
-      "routedAccounts": "這幾個帳號在智慧路由「{{route}}」裡各算一個來源：這次用哪個、誰先誰後都在那裡調。",
+      "show": "選模型時提供這條路由",
+      "hiddenHint": "已關閉。選模型時會分別顯示各個來源。來源和順序已保留，正在使用這條路由的任務會繼續使用。",
+      "routedAccounts": "選擇「{{route}}」智慧路由時，這些帳號各自參與選擇。直接使用電腦群組時，如果選中了這台電腦，就只會使用這台電腦上的帳號。",
       "viewInRouting": "在智慧路由中查看"
     },
     "sources": {

@@ -181,17 +181,20 @@ test('replacement confirmation cancels only the new official Telegram attempt', 
 test('the Host reads the regional official hook endpoint and refuses a plaintext override', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'cindy-host-hook-manifest-'));
   t.after(() => rm(root, { force: true, recursive: true }));
-  const writeManifest = (file, telegramHookWsUrl) => writeFile(path.join(root, file), JSON.stringify({
-    authApiBaseUrl: 'https://auth.invalid', telegramHookWsUrl,
+  const writeManifest = (file, telegramHookWsUrl, discordHookWsUrl) => writeFile(path.join(root, file), JSON.stringify({
+    authApiBaseUrl: 'https://auth.invalid', telegramHookWsUrl, discordHookWsUrl,
   }));
   await Promise.all([
-    writeManifest('endpoint.json', 'wss://cn-hook.invalid'),
-    writeManifest('endpoint.global.json', 'wss://global-hook.invalid/telegram'),
+    writeManifest('endpoint.json', 'wss://cn-hook.invalid', 'wss://cn-hook.invalid/discord'),
+    writeManifest('endpoint.global.json', 'wss://global-hook.invalid/telegram', 'wss://global-hook.invalid/discord'),
   ]);
   assert.equal(readAuthEndpoints('cn', root).telegramHookWsUrl, 'wss://cn-hook.invalid/');
   assert.equal(readAuthEndpoints('global', root).telegramHookWsUrl, 'wss://global-hook.invalid/telegram');
-  await writeManifest('endpoint.json', 'ws://127.0.0.1/telegram');
+  assert.equal(readAuthEndpoints('cn', root).discordHookWsUrl, 'wss://cn-hook.invalid/discord');
+  assert.equal(readAuthEndpoints('global', root).discordHookWsUrl, 'wss://global-hook.invalid/discord');
+  await writeManifest('endpoint.json', 'ws://127.0.0.1/telegram', 'ws://127.0.0.1/discord');
   assert.equal(readAuthEndpoints('cn', root).telegramHookWsUrl, undefined);
+  assert.equal(readAuthEndpoints('cn', root).discordHookWsUrl, undefined);
 });
 
 test('hello identity rejection retains the stage and code without the close reason', { timeout: 5_000 }, async t => {

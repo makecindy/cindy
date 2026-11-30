@@ -30,6 +30,7 @@ import {
   CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
   CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
   CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1,
+  CONTROLLER_CAPABILITY_UNSENT_INPUTS_V1,
   CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1,
   CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2,
   providerPickerListArgs,
@@ -91,7 +92,7 @@ import { mobileAgentNetTransportProof } from './agentNetMode';
 import { ensureMobileAgentNetIdentity, hasStoredMobileOfficialAgentNetIdentity,
   loadExistingMobileAgentNetModeIdentity } from './agentNetIdentity';
 import { MobileAgentNetEngine } from './agentNetNative';
-import { registerMobileDeviceRejoin, rejoinRemovedMobileDevice } from './deviceRejoin';
+import { registerMobileDeviceRejoin, rejoinRemovedMobileDevice, restartMobileConnectionAfterRejoin } from './deviceRejoin';
 import { currentSelfHostedRelayFrameAuth } from './selfHostedRelayFrameAuth';
 import {
   getActiveSelfHostedRelay,
@@ -353,6 +354,7 @@ const CONTROLLER_CAPABILITIES = [
   SHARED_TASK_CAPABILITY,
   CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
   CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1,
+  CONTROLLER_CAPABILITY_UNSENT_INPUTS_V1,
   CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2,
   // maker:event 微批:被控端把同一会话的连续事件合并成一帧,本端拆包后逐条消费
   // (见 remoteSessionStore 的 MAKER_EVENT_BATCH_CHANNEL 分支)。
@@ -1314,7 +1316,8 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   }, [runPeerRecovery]);
 
   // 「重新加入」 for this phone after it was removed on the official network (deviceRejoin.ts): one tap runs one attempt.
-  // Turning the Agent-Net switch on runs it too (`agentNet`), when the service says this phone's identity was revoked.
+  // Turning the Agent-Net switch on runs it too (`agentNet`), when the service says this phone's identity was revoked, and so
+  // does 「重新加入 Agent-Net」 under the switch while Agent-Net refuses this phone (`reconnect`).
   useEffect(() => {
     if (!auth.isAuthenticated || !auth.deviceId) return;
     const deviceId = auth.deviceId, getAccessToken = auth.getAccessToken, apiFetch = auth.apiFetch;
@@ -1339,8 +1342,14 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         clearAgentNetRefusal: clearMobileAgentNetIdentityRefusal,
         // A 4410 stopped only the main connection (connectNow ignores it while 'device-removed'). start() brings that one
         // back and is a no-op for the connections of tasks shared from other accounts, which keep running (2026-11-23 review:
-        // rebuilding the whole provider effect would close them too).
-        restartConnection: () => { if (isMobileAuthOwnerCurrent(owner)) routedRef.current?.start(); },
+        // rebuilding the whole provider effect would close them too). After a refusal the main connection is up on Device
+        // Link instead: the retry under the switch rebuilds only it, so it opens Agent-Net now that the refusal is cleared.
+        restartConnection: (agentNetRejoined) => {
+          const routed = routedRef.current;
+          if (routed && isMobileAuthOwnerCurrent(owner)) {
+            restartMobileConnectionAfterRejoin(routed, options?.reconnect === true && agentNetRejoined);
+          }
+        },
       });
     });
   }, [auth.isAuthenticated, auth.deviceId, auth.getAccessToken, auth.apiFetch]);

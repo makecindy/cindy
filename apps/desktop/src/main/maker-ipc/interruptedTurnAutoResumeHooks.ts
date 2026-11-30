@@ -135,14 +135,15 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
     ) => {
       if (!canRecoverTurn(signals, item) || inputCoordinator.isExecutionPaused(sessionId)) return null;
       const modelGroupPolicy = modelGroupInputs?.get(item.createOpts);
-      // model-groups.md §4.1: a source problem switches now; a transient one retries the same source first.
+      // model-groups.md §4.1: a source problem or capacity overload switches now; a transient one retries the same source first.
       const groupScope = modelGroupPolicy === 'enabled' ? modelGroupFailureScope(signals) : null;
-      const groupSwitchesNow = groupScope === 'model' || groupScope === 'connection';
+      const groupSwitchesNow = groupScope === 'model' || groupScope === 'connection' || groupScope === 'overload';
       const reportPreparation = signals.reason === 'orca-report-preparation';
       const localPreparation = signals.reason === 'scheduler-snapshot-preparation';
       // A refused startup (a Bot's admission or a routed source that would not start) retries its original queue head.
       const startupAdmission = isStartupTakeoverReason(signals.reason);
-      const sameRouteRetryable = reportPreparation || localPreparation || isInterruptedTurnError(signals) || groupScope === 'transient';
+      const sameRouteRetryable = reportPreparation || localPreparation || isInterruptedTurnError(signals)
+        || groupScope === 'transient' || groupScope === 'overload';
       const erroredAt = Date.now();
       const ordinaryReconnect = groupScope === null && signals.reason === 'codex_reconnect_stalled';
       // A resumed connection can fail much later after useful work. The guard resets
@@ -211,8 +212,8 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
       autoResumeBookkeeping.schedule(
         sessionId,
         decision.attemptToken,
-        // A source problem is not waited out: the next source takes the turn at once.
-        groupSwitch ? 0 : decision.delayMs,
+        // A source problem or first capacity overload switches at once; repeated sole-source overload backs off.
+        groupSwitch && !(groupScope === 'overload' && decision.attempt > 1) ? 0 : decision.delayMs,
         (attempt) => {
           return (async () => {
             let fallbackRebuildSession: RuntimeSession | null = null;
@@ -257,7 +258,12 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                 );
               fallbackRebuildSession = fallback.session;
               if (!mayContinue()) return;
-              if (!canResumeAfterRuntimeFallback(requireRouteChange, fallback, sameRouteRetryable && !groupSwitch)) {
+              const overloadSameSourceFallback = groupScope === 'overload'
+                && !decision.sourceSwitched
+                && decision.attempt <= MODEL_GROUP_SAME_SOURCE_RETRIES
+                && (fallback.outcome === 'exhausted' || fallback.outcome === 'unchanged');
+              if (!overloadSameSourceFallback
+                && !canResumeAfterRuntimeFallback(requireRouteChange, fallback, sameRouteRetryable && !groupSwitch)) {
                 interruptedTurnAutoResumeGuard.noteResumeSendFailed(sessionId, decision.attemptToken);
                 const released = autoResumeBookkeeping.finalizeSuppressedError(sessionId, decision.attemptToken, {
                   surfaceBanner: true,

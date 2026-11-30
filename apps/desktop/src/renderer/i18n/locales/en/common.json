@@ -2881,7 +2881,7 @@
       "openLogsDirError": "Failed to open logs directory",
       "autoUpdateLabel": "Install updates while idle",
       "autoUpdateDescription": "After an update finishes downloading, restart the app to install it when this computer has been idle for 10 minutes and no tasks are running.",
-      "linuxUpdateDescription": "System .deb installs request your system password, so updates apply only when you choose to restart. Managed user installs need no password and can install while idle. Other installations use their package manager.",
+      "linuxUpdateDescription": "System .deb installs require your system password to update, so updates apply when you choose to restart. Other installations update through their package manager.",
       "autoUpdateEnabledToast": "Idle update installation enabled",
       "autoUpdateDisabledToast": "Idle update installation disabled",
       "autoUpdateSaveFailed": "Failed to save auto-update settings",
@@ -9786,6 +9786,8 @@
         "settingsPageUnavailable": "Open Cindy on {{device}} to use this plugin’s settings page. This version of the target computer cannot display it remotely.",
         "offlineNotice": "{{device}} is offline. Management is unavailable until the connection is restored.",
         "publishOnTarget": "Publish plugins in Cindy on {{device}}, or update Cindy on that computer to publish remotely.",
+        "updateRequired": "Update Cindy on {{device}} to read its plugins.",
+        "fileInstallUnavailable": "{{device}} cannot install plugins from a file right now. Installed plugins keep their enabled and approval settings. Plugins that need a browser cannot run for now.",
         "managingTarget": "Managing {{device}}",
         "managingDescription": "Changes are saved on this computer.",
         "viewingTarget": "Installed on {{device}}",
@@ -16350,6 +16352,7 @@
     "imageMissing": {
       "title": "Image missing",
       "unavailable": "Image Unavailable",
+      "remote": "This image is on another device and can't be shown here",
       "loading": "Loading image…"
     },
     "newMessageIndicator": {
@@ -16439,6 +16442,7 @@
       "codexHelperUnavailable": "cindy_helper is enabled but unavailable in this task. Task result reporting may be unavailable.",
       "codexHelperUnverified": "Could not verify cindy_helper for this task. Task result reporting may be unavailable.",
       "requestFormatError": "The app sent an invalid request, so this reply could not be completed.",
+      "acpImagePromptTooLarge": "Your message was not sent. Send fewer images at once or reduce their size and try again.",
       "piRetryHistoryTooLarge": "Your message was not sent. Pi could not read the history needed to retry after a frame exceeded the local 16 MiB limit. You can continue in a new task.",
       "piRetryHistoryUnavailable": "Your message was not sent. Pi could not read the history needed to send it. You can retry, or continue in a new task.",
       "upstreamStatusError": "The model provider service returned an error (HTTP {{status}}). This reply did not complete.",
@@ -16465,6 +16469,7 @@
       "credentialSwitchBusy": "Another Codex task is still running, so the provider for this session can't be applied yet (the shared Codex process needs a restart). Retry after those tasks finish.",
       "accountBoundaryPending": "Cindy is still switching account state, so this task can't start yet. Wait a moment, then press Retry. If this keeps happening, restart Cindy.",
       "codexThreadStale": "Codex auth mode changed — this session can't continue. Start a new session to apply it.",
+      "codexTaskLoginDisconnected": "The Codex login used by this task was disconnected. Sign in to ChatGPT again, then retry.",
       "codexSharedAuthLinkUnavailable": "Codex on this computer is signed in, but this task can’t reach that login: the link to it can’t be created (on Windows a standard account usually can’t create it). Make sure {{appName}} on this computer may create that link (on Windows, run it once as administrator or turn on developer mode), then click “Retry”. You can also click “Sign In to ChatGPT Again” so Cindy uses a sign-in of its own for this task.",
       "codexResumeNotReady": "Codex can't resume this task right now. Try again in a little while.",
       "claudeGatewayOpusPlanMismatch": "This Opus request went through XD Gateway, not your Claude.ai subscription. That gateway route rejected the model. Switch to your Claude.ai subscription and retry, or choose another model.",
@@ -16742,7 +16747,7 @@
       "fetching": "Fetching file from remote…",
       "fetchFailed": "Failed to fetch file from remote",
       "notFound": "File not found on remote",
-      "outsideWorkdir": "This file is outside the session working directory and can't be accessed in remote sessions yet",
+      "outsideWorkdir": "This file is outside the session working directory and can't be accessed in remote sessions yet; copy it into the session working directory to open it",
       "staleCopy": "Remote connection unavailable — showing a local cached copy (may be outdated)",
       "staleBadge": "Cached copy",
       "downloadToLocal": "Download to this computer",
@@ -19027,6 +19032,7 @@
     "ultra": "Ultra"
   },
   "scheduler": {
+    "remotePiNotFoundHint": "The Pi session on the selected remote computer reported this error during the turn. Check the Pi logs and model connection on that computer.",
     "billingWait": "Waiting for credits or subscription recovery. After restoring access, send a message using this connection to resume scheduled runs.",
     "prTrigger": {
       "fallback": "Scheduled checks will continue while GitHub App notifications are unavailable.",
@@ -21218,6 +21224,8 @@
       "openFileFailed": "Cannot open file in system",
       "emptyResponse": "The model returned no content. Try again. If the context is very long, switch models.",
       "turnFailed": "The task failed (the model returned no error detail). Try again.",
+      "sessionInterrupted": "The session stopped unexpectedly before this turn finished, so the result is unconfirmed. Check what has already been done.",
+      "sessionClosedMidTurn": "The session was closed before this turn finished, so the result is unconfirmed. Check what has already been done.",
       "sendFailed": "Send failed: {{message}}",
       "steerNoActiveTurn": "No task is currently running, so this message cannot be steered",
       "steerRequiresRestart": "Steer needs a desktop restart before it can take effect; this message was not cleared",
@@ -21339,7 +21347,8 @@
       "permissionLabel": "Permission Mode",
       "permissionRestoreDefault": "Restore default ({{mode}})",
       "permissionFollowingDefault": "Following default ({{mode}})",
-      "permissionRestoreFailed": "Could not restore the default Worker permission",
+      "permissionRestoreFailed": "Could not restore the default Worker permission. Reopen the Worker form and try again",
+      "permissionRestoreWindowUnavailable": "Could not restore the default Worker permission. Open the Cindy main window on the task’s computer and try again",
       "noAvailableModels": "No available {{agent}} model. Check the provider connection and credentials in Settings.",
       "savedModelUnavailable": "The saved model or its source is unavailable.",
       "pluginEngineNoWorktree": "Plugin engine Workers can't use a worktree. Turn off the worktree option to create this Worker.",
@@ -23324,6 +23333,14 @@
     "actionFailed": "This plugin action could not be completed. Try again."
   },
   "mcpApps": {
+    "sessionDisabled": "This task’s plugin is disabled.",
+    "sessionUninstalled": "This task’s plugin is uninstalled.",
+    "sessionPluginDetails": "Manage plugin",
+    "sessionSource": "Task source",
+    "sessionSource_all": "All tasks",
+    "sessionSource_ordinary": "Regular tasks",
+    "sessionSource_plugins": "Plugin tasks",
+    "sessionOffline": "The computer that provides this page is offline.",
     "composerDragFailed": "Couldn’t add the attachment. Drag it again or select “Add to composer”.",
     "composerAttachmentFormat": "Use an image, PDF or plain text file up to 64 MiB.",
     "composerAttachmentBusy": "Wait a moment, then add the attachment again.",
@@ -23973,6 +23990,10 @@
     "refresh": "Refresh quota"
   },
   "subscriptionAccounts": {
+    "pluginLoginTimeout": "Sign-in timed out. Try signing in again.",
+    "pluginLoginBusy": "A sign-in is already in progress. Wait for it to finish.",
+    "pluginLoginUnsupported": "The plugin does not support this sign-in method.",
+    "pluginLoginInvalidSecret": "The plugin could not use this key. Check the key and try again.",
     "existing": {
       "menu": "More ways to add an account",
       "connect": "Connect an existing login…",
@@ -24342,8 +24363,9 @@
       "computers_one": "{{count}} computer",
       "computers_other": "{{count}} computers",
       "hiddenTag": "Hidden",
-      "show": "Show in the model picker",
-      "routedAccounts": "Each of these accounts is its own source in the Smart routing route “{{route}}”: which one is used and in what order is set there.",
+      "show": "Offer this route when choosing a model",
+      "hiddenHint": "Off. Sources appear separately in the model picker. Your sources and their order are saved. Tasks already using this route keep using it.",
+      "routedAccounts": "When you choose the “{{route}}” smart route, each account is a separate source. When a computer group picks this computer, it uses only accounts on this computer.",
       "viewInRouting": "View in Smart routing"
     },
     "sources": {

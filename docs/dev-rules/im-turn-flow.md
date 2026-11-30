@@ -409,6 +409,9 @@ iMessage 伙伴连接可通过当前账号目录的 `imessage/steering.json` 为
 - 项目与模型只读共用那一份（§0），不等并入、不吃服务端便签；Discord 没有 `/model` 卡，不是偏好镜像渠道。
 - 关联只靠一次性关联码（私信或 `/bind`），设置页把它排在动作行之前；`connectUrl` 只是添加应用，
   本机不自动打开。协议约定见 [`protocol-compatibility/official-discord-channel.md`](protocol-compatibility/official-discord-channel.md)。
+- Node Host 复用同一条官方 lane 和 dispatcher，在本机交互终端用 `cindy-host discord official connect`
+  显示添加应用链接和关联码。遇到替换确认即取消这次授权。只有已绑定或正在本机授权时才连接，
+  解绑只接受当前连接确认的绑定 ID。操作与复验步骤见 [Host 验收](../host/discord-official-acceptance.md)。
 
 ### 官方 X 的伙伴路由
 
