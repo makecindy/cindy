@@ -1,12 +1,18 @@
 /** Owner-scoped Chat Server identity and the remote roster for Host-local copies. */
 import { and, eq, isNull } from 'drizzle-orm';
-import type { RemoteCollectionItem } from '@cindy/device-link';
+import type { RemoteCollectionItem, RemoteResourceBlock } from '@cindy/device-link';
 import type { RemoteResourceProvider } from '../../../desktop/src/main/device-link/remoteResourceRegistry.js';
 import { RemoteResourceRegistryError } from '../../../desktop/src/main/device-link/remoteResourceRegistry.js';
-import { activeOwnerScopeKey, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../../../desktop/src/main/appSessionState.js';
+import { activeOwnerScopeKey, isAppSessionBoundaryPending, onAppSessionInvalidated, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
-import { botProfiles, botSessionLinks, sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { botProfiles, botSessionLinks, schedules, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import type { CompanionRuntimeActor } from '../../../desktop/src/main/companion-cloud/runtime.js';
+import type { CompanionAutomationRestoreIssue } from '../../../desktop/src/main/companion-cloud/types.js';
+import { COMPANION_AUTOMATION_PREFIX } from '../../../desktop/src/main/companion-cloud/uploader.js';
+import { teammateWorkspaceDir } from '../../../desktop/src/main/maker-ipc/botProjectMemory.js';
+import { readTeammateProjectMode } from '../../../desktop/src/main/maker-ipc/botWorkspaceRuntime.js';
+import { createMainI18n } from '../../../desktop/src/main/i18n.js';
+import { resolveSystemLocale } from '../../../desktop/src/shared/locale.js';
 import { companionSnapshot } from '../../../desktop/src/main/companion-cloud/homes.js';
 import { botRemoteCollectionItemFromSource, botRemoteResourceFromSource, TEAMMATES_REMOTE_COLLECTION_ID,
   BOT_REMOTE_RESOURCE_KIND, TEAMMATES_TITLE } from '../../../desktop/src/main/localDb/ipc/botRemoteResourceProjection.js';
@@ -71,11 +77,20 @@ function omitConversationActivity<T extends RemoteCollectionItem>(item: T): T {
   return { ...item, display };
 }
 
+const AUTOMATION_PREVIEW_LIMIT = 20;
+const projectAutomationI18n = createMainI18n(() => []);
+const automationIssueLabels: Record<CompanionAutomationRestoreIssue, string> = {
+  'agent-location': 'logic.errors.scheduleRemoteAgentLocationUnsupported',
+  'bound-model-selection': 'logic.errors.scheduleBoundModelSelectionUnsupported',
+  configuration: 'bots.cloud.projectSchedules.configuration',
+};
+
 export function createHostCompanionEntry(ports: {
   request<T>(path: string, signal: AbortSignal): Promise<T>;
   selfDeviceId(): string | null;
   profileHoldGeneration(): number;
   profileHeld(): boolean;
+  projectAutomationRestoreIssues?(botId: string): Readonly<Record<string, CompanionAutomationRestoreIssue>> | undefined;
   now?(): number;
 }): RemoteResourceProvider & {
   verifyLocalHome(botId: string): Promise<HostCompanionHome | null>;
@@ -188,6 +203,33 @@ export function createHostCompanionEntry(ports: {
     }).sort((left, right) => Number(Boolean(right.pinnedAt)) - Number(Boolean(left.pinnedAt))
       || right.activityAt - left.activityAt || left.id.localeCompare(right.id));
   }
+  async function projectAutomationBlock(
+    botId: string, scope: ReadScope, locale: string | undefined,
+  ): Promise<RemoteResourceBlock | undefined> {
+    const issues = ports.projectAutomationRestoreIssues?.(botId);
+    if (!issues || !await readTeammateProjectMode(botId)) return;
+    const workingDir = teammateWorkspaceDir(ownerScopedUserDataPath(), botId);
+    const rows = await scope.db.client.drizzle.select({
+      id: schedules.projectConfigId, name: schedules.name, status: schedules.status,
+    }).from(schedules).where(and(eq(schedules.source, 'project'), eq(schedules.workingDir, workingDir)))
+      .orderBy(schedules.name, schedules.id).limit(AUTOMATION_PREVIEW_LIMIT + 1);
+    const language = resolveSystemLocale(locale);
+    const t = (key: string) => projectAutomationI18n.t(key, language);
+    const prefix = 'bots.cloud.projectSchedules';
+    const notes = [t('bots.cloud.projectDesktopNotificationUnavailable')];
+    const reasons = Object.values(issues);
+    if (reasons.length) {
+      const summary = t(`${prefix}.skipped`).replace('{{count}}', String(reasons.length));
+      notes.push([summary, ...[...new Set(reasons)].map(reason => t(automationIssueLabels[reason]))].join('\n'));
+    }
+    const names = rows.slice(0, AUTOMATION_PREVIEW_LIMIT)
+      .filter(row => !Object.hasOwn(issues, COMPANION_AUTOMATION_PREFIX + row.id))
+      .map(row => `• ${row.name.replace(/\s+/g, ' ').trim().slice(0, 120)} · ${t(`scheduler.presentation.status.${row.status}`)}`);
+    if (rows.length > AUTOMATION_PREVIEW_LIMIT) names.push(t(`${prefix}.more`));
+    notes.push(names.length ? names.join('\n') : t(`${prefix}.empty`));
+    return { id: 'project-automations', primitive: 'markdown', title: t(`${prefix}.title`), fallbackMarkdown: notes.join('\n\n') };
+  }
+
   async function verifyLocalHome(botId: string): Promise<HostCompanionHome | null> {
     // The read-only roster's 60-second cache cannot authorize a write.
     const scope = readScope();
@@ -212,9 +254,16 @@ export function createHostCompanionEntry(ports: {
       return { collectionId: TEAMMATES_REMOTE_COLLECTION_ID, revision: items.map(item => item.revision).join('|'), items };
     },
     async get(_context, request) {
+      const scope = readScope();
+      const version = revision;
       const source = (await localSources()).find(row => row.id === request.ref.id);
       if (!source) throw new RemoteResourceRegistryError('NOT_FOUND', 'Buddy unavailable');
-      return omitConversationActivity(botRemoteResourceFromSource(source));
+      const resource = omitConversationActivity(botRemoteResourceFromSource(source));
+      const block = request.client.primitives.includes('markdown')
+        ? await projectAutomationBlock(source.id, scope, request.client.locale) : undefined;
+      if (version !== revision || !sameScope(scope, readScope()))
+        throw new RemoteResourceRegistryError('NOT_FOUND', 'Companion identity changed');
+      return block ? { ...resource, blocks: [...resource.blocks ?? [], block] } : resource;
     },
     verifyLocalHome,
     async readRegistry(maxAgeMs) {

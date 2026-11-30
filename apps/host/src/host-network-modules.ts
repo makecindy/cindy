@@ -55,7 +55,7 @@ export const HOST_NETWORK_MODULES: Readonly<Record<string, { uses: readonly stri
   'apps/host/src/control.mjs': { uses: ['fetch ×1'], route: 'loopback', reason: 'The running Host\'s loopback control endpoint' },
   'apps/host/src/device-link.ts': { uses: ['imports ws', 'network API calls ×1', 'new WebSocket ×1'], route: 'resolver', reason: 'The relay WebSocket takes createHostWebSocketAgent (outbound.mjs)' },
   'apps/host/src/discord.ts': { uses: ['imports http', 'imports https', 'imports ws', 'network API calls ×3', 'new WebSocket ×1'], route: 'resolver', reason: 'Discord REST and attachments use hostOutbound. Each Gateway socket, including session resume, resolves its route with createHostWebSocketAgent.' },
-  'apps/host/src/main.ts': { uses: ['imports ws', 'network API calls ×2', 'new WebSocket ×2'], route: 'resolver', reason: 'Agent-Net and the owner’s companion event stream use the Host outbound transport and WebSocket proxy agent.' },
+  'apps/host/src/main.ts': { uses: ['imports ws', 'network API calls ×3', 'new WebSocket ×3'], route: 'resolver', reason: 'Agent-Net, companion and group event streams use the Host outbound transport and WebSocket proxy agent.' },
   'apps/host/src/platform/client-bridge.ts': { uses: ['imports ws'], route: 'loopback', reason: 'Accepts the platform client\'s socket on the Host\'s loopback server' },
   'apps/host/src/plugins/node-worker.ts': { uses: ['imports net', 'network API calls ×1'], route: 'no-connection', reason: 'Wraps the inherited control pipe (fd 3)' },
   'apps/host/src/server.mjs': { uses: ['imports http', 'imports ws', 'network API calls ×2'], route: 'loopback', reason: 'The Host\'s own loopback server' },

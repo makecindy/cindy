@@ -9,6 +9,9 @@ import { teammateFolderName, teammateFolderOfProjectPath } from '@cindy/maker-sh
 
 import type { TeammateProjectState } from './ownTeammateProject.js';
 
+/** No proof (`null`) is retryable. Only an authoritative other home consumes the slot. */
+export type TeammateProjectHomeCheck = TeammateProjectHome | 'elsewhere' | 'inactive' | null;
+
 export interface TeammateProjectHome {
   canDispatch(): boolean;
   confirmDispatch(): Promise<boolean>;
@@ -23,7 +26,7 @@ export function isTeammateProjectElsewhere(workingDir: string | null | undefined
 /** Every scheduled run (agent or script) in such a project is recorded as skipped. */
 export function withTeammateHomeGuard(runner: ScheduleRunner, demotedBotIds: () => readonly string[],
   teammateState: (workingDir: string | null | undefined) => Promise<TeammateProjectState | null> = async () => null,
-  captureProjectHome?: (workingDir: string) => Promise<TeammateProjectHome | null>): ScheduleRunner {
+  captureProjectHome?: (workingDir: string) => Promise<TeammateProjectHomeCheck>): ScheduleRunner {
   const skip = (resultText: string) => ({ sessionId: '', skipped: true, resultText });
   return {
     fire: async (schedule, ctx) => {
@@ -36,7 +39,15 @@ export function withTeammateHomeGuard(runner: ScheduleRunner, demotedBotIds: () 
       if (captureProjectHome && schedule.source === 'project') {
         if (state !== 'active' || !schedule.workingDir) return skip('Skipped: this is not an active buddy project');
         const home = await captureProjectHome(schedule.workingDir);
-        if (!home?.canDispatch()) return skip('Skipped: this computer is not confirmed as the buddy home');
+        if (home === 'elsewhere') return skip('Skipped: this buddy runs on another computer now');
+        if (home === 'inactive') return skip('Skipped: this is not an active buddy project');
+        if (!home?.canDispatch()) {
+          if (ctx.timed || ctx.deferToCaller) {
+            return { sessionId: '', deferred: true, deferRetryMs: 60_000, deferReason: 'buddy-home-unconfirmed' };
+          }
+          // An explicit Run now must not create a scheduled retry.
+          throw new Error('Could not verify this buddy’s main computer. Try again later.');
+        }
         return runner.fire(schedule, {
           ...ctx,
           confirmDispatch: async () => (await ctx.confirmDispatch?.()) !== false && home.confirmDispatch(),

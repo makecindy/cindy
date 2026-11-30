@@ -5001,7 +5001,7 @@
       "clearAria": "Dissocier le bot de messagerie",
       "clearConfirm": {
         "title": "Dissocier le bot de messagerie ?",
-        "description": "La dissociation fermera la connexion WebSocket et supprimera l'App ID, l'App Secret et l'openId du propriétaire stockés localement. Pour le réactiver, vous devrez recréer ou saisir à nouveau les identifiants.",
+        "description": "La dissociation déconnecte le bot et supprime ses identifiants locaux et son association au propriétaire. Vous pouvez l’autoriser à nouveau avec un code QR ou un lien.",
         "confirm": "Dissocier",
         "cancel": "Annuler"
       },
@@ -5016,7 +5016,19 @@
         "hint": "Envoie un message privé via le bot Feishu ou Lark associé ; uniquement lorsque la fenêtre n'est pas au premier plan.",
         "disabledHint": "Configurez d'abord le bot et envoyez-lui un message privé une fois pour finaliser la liaison."
       },
-      "bind": "Lier"
+      "bind": "Lier",
+      "qr": {
+        "description": "Scannez le code avec Feishu ou Lark, ou ouvrez le lien d’autorisation. Confirmez pour connecter votre bot automatiquement.",
+        "qrAlt": "Code QR d’autorisation Feishu / Lark",
+        "expiresIn": "Le code QR expire dans {{seconds}} secondes",
+        "openLink": "Ouvrir le lien d’autorisation",
+        "cancel": "Annuler l’autorisation",
+        "begin": "Autoriser le bot",
+        "retry": "Autoriser à nouveau",
+        "connecting": "Connexion du bot…",
+        "cardActionHint": "Un bot créé par scan-code ne s'abonne qu'aux événements de message. Ajoute l'événement d'action de carte dans la plateforme ouverte pour utiliser les boutons.",
+        "cardActionHintAction": "Ouvrir la plateforme ouverte ↗"
+      }
     },
     "wechatBot": {
       "title": "WeChat personnel",
@@ -13446,6 +13458,14 @@
       "projectUnavailableItem": "Déplacer vers « {{device}} » · fonctions de projet limitées",
       "projectUnavailableMeta": "Fonctions de projet limitées",
       "projectUnavailableNote": "L’historique de conversation reste synchronisé. Les règles et automatisations du projet ne s’appliquent pas sur « {{device}} ».",
+      "projectDesktopNotificationUnavailable": "Les automatisations du projet s’exécutent normalement. Le cloud n’envoie pas de notifications de bureau. Les réglages d’origine s’appliqueront de nouveau au retour sur un ordinateur.",
+      "projectSchedules": {
+        "title": "Automatisations du projet",
+        "skipped": "Planifications indisponibles sur cet appareil ({{count}})",
+        "configuration": "Les réglages n’ont pas pu être lus ou utilisent des fonctions indisponibles sur cet appareil.",
+        "empty": "Aucune planification de projet n’est disponible sur cet appareil.",
+        "more": "Seules les 20 premières planifications sont affichées."
+      },
       "targetOutdatedItem": "Déplacer vers « {{device}} » · version antérieure de Cindy",
       "targetOutdatedMeta": "Version antérieure de Cindy",
       "olderTargetNote": "L’historique de conversation reste synchronisé. Les règles et automatisations du projet s’appliqueront après la mise à jour de Cindy sur « {{device}} ».",
@@ -13707,7 +13727,8 @@
           "label": "Mode de connexion",
           "existing": "Utiliser le bot déjà configuré dans Cindy",
           "manual": "Saisir de nouveaux identifiants",
-          "moveNote": "Le bot est retiré de Paramètres → Bots de messagerie, qui restera vide. Ses conversations se poursuivent avec {{name}}."
+          "moveNote": "Le bot est retiré de Paramètres → Bots de messagerie, qui restera vide. Ses conversations se poursuivent avec {{name}}.",
+          "manualFeishu": "Créer un nouveau bot par QR code"
         },
         "imessage": {
           "serverUrlLabel": "Serveur BlueBubbles",
@@ -21432,7 +21453,8 @@
       "toolUseLoopDetectedWithCount": "Le modèle a répété des appels d'outils invalides, Cindy a donc arrêté ce tour après {{count}} échecs pour éviter une boucle infinie. Envoyez un nouveau message pour continuer.",
       "toolUseLoopDetectedConsecutiveWithCount": "Le modèle a répété le même appel d'outil {{count}} fois, Cindy a donc arrêté ce tour pour éviter une boucle infinie. Envoyez un nouveau message pour continuer.",
       "toolUseLoopDetectedPingPongWithCount": "Le modèle alternait sans fin entre des appels d'outils, Cindy a donc arrêté ce tour après avoir détecté {{count}} appels dans la boucle. Envoyez un nouveau message pour continuer.",
-      "toolUseLoopDetectedRotationWithCount": "Le modèle enchaînait des appels d'outils en rotation, Cindy a donc arrêté ce tour après avoir détecté {{count}} appels dans la boucle. Envoyez un nouveau message pour continuer."
+      "toolUseLoopDetectedRotationWithCount": "Le modèle enchaînait des appels d'outils en rotation, Cindy a donc arrêté ce tour après avoir détecté {{count}} appels dans la boucle. Envoyez un nouveau message pour continuer.",
+      "credentialSaveFailed": "Impossible d'enregistrer les identifiants du bot. Veuillez réessayer."
     },
     "validation": {
       "feishuFieldsRequired": "L'App ID et l'App Secret sont tous deux requis",

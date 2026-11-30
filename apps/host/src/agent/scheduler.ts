@@ -13,7 +13,7 @@ import { isManagedScheduledTarget, createScheduledTargetRestorer } from '../../.
 import { withQuietRunArchive } from '../../../desktop/src/main/scheduler-host/quietRunArchive.js';
 import { ownTeammateProjectPrimaryModel, ownTeammateProjectState, readOwnTeammateProject } from '../../../desktop/src/main/scheduler-host/ownTeammateProject.js';
 import { resolveTeammateScheduleModel } from '../../../desktop/src/main/scheduler-host/teammateScheduleModel.js';
-import { withTeammateHomeGuard, type TeammateProjectHome } from '../../../desktop/src/main/scheduler-host/teammateHomeGuard.js';
+import { withTeammateHomeGuard, type TeammateProjectHomeCheck } from '../../../desktop/src/main/scheduler-host/teammateHomeGuard.js';
 import { DrizzleScheduleStorage } from '../../../desktop/src/main/scheduler-host/storage.js';
 import { projectForNewTask } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
 import { createScheduleOperations, rewrapSchedulerError, subscribeSchedulerEvents } from '../../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
@@ -63,7 +63,7 @@ export interface HostSchedulerPorts extends TaskPorts {
   /** Project scheduling is available only with the companion owner and model ports. */
   teammateProjects?: {
     readModelChain: Parameters<typeof ownTeammateProjectPrimaryModel>[1];
-    captureHome(botId: string): Promise<(() => void) | null>;
+    captureHome(botId: string): Promise<{ assertCurrent(): void } | 'elsewhere' | null>;
   };
   /** Tests use a short bound; the production controller waits at most 30 seconds. */
   readyWaitMs?: number;
@@ -98,7 +98,7 @@ function scheduleUnavailableMessage(schedule: Pick<CreateScheduleInput, 'agentDe
   if (schedule.preRunPlugin || schedule.primaryHostKey) return unsupportedScheduleMessage('plugin-owned tasks');
   if (schedule.prTrigger || schedule.webhookTrigger || schedule.source === 'bot')
     return unsupportedScheduleMessage('event triggers or teammate routines');
-  if (schedule.notify?.desktop) return formatScheduleUnsupportedMessage('desktop-notifications');
+  if (schedule.source !== 'project' && schedule.notify?.desktop) return formatScheduleUnsupportedMessage('desktop-notifications');
   if (schedule.notify?.feishu || schedule.notify?.wecomGroup) return unsupportedScheduleMessage('notifications');
 }
 
@@ -137,18 +137,19 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     const message = scheduleUnavailableMessage(schedule);
     if (message) throwIpcError('INVALID_PARAMS', message);
   }
-  async function captureTeammateProjectHome(workingDir: string): Promise<TeammateProjectHome | null> {
+  async function captureTeammateProjectHome(workingDir: string): Promise<TeammateProjectHomeCheck> {
     const assertOwner = captureScheduledOwnerGuard();
     const project = await readOwnTeammateProject(workingDir);
     assertOwner();
-    if (project?.state !== 'active' || !await readTeammateProjectMode(project.botId)) return null;
+    if (project?.state !== 'active' || !await readTeammateProjectMode(project.botId)) return 'inactive';
     assertOwner();
-    const assertHome = await projects?.captureHome(project.botId);
-    if (!assertHome) return null;
+    const home = await projects?.captureHome(project.botId);
+    assertOwner();
+    if (!home || home === 'elsewhere') return home ?? null;
     const canDispatch = () => {
       try {
         assertOwner();
-        assertHome();
+        home.assertCurrent();
         return !stopping;
       } catch {
         return false;
@@ -168,7 +169,15 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     if (!projects) return runner;
     const guarded = withTeammateHomeGuard(runner, () => [], ownTeammateProjectState, captureTeammateProjectHome);
     return {
-      fire: (schedule, ctx) => (schedule.source === 'project' ? guarded : runner).fire(schedule, ctx),
+      fire(schedule, ctx) {
+        if (schedule.source !== 'project') return runner.fire(schedule, ctx);
+        // Rows saved by an older Host may still carry the portable desktop
+        // flag. Mask delivery on that device even before the next reconcile.
+        const local = schedule.notify.desktop
+          ? { ...schedule, notify: { ...schedule.notify, desktop: false } }
+          : schedule;
+        return guarded.fire(local, ctx);
+      },
     };
   }
   const host = createSchedulerHost({
@@ -347,7 +356,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     projectAutomations: 'explicit',
     ...(projects ? {
       getTeammateProjectState: ownTeammateProjectState,
-      defaultProjectDesktopNotification: supportsScheduleDesktopNotification,
+      supportsProjectDesktopNotification: supportsScheduleDesktopNotification,
       async validateScheduleModel(schedule) {
         if (schedule.source !== 'project' || !schedule.workingDir || !schedule.projectConfigId ||
           schedule.model?.trim() || (!schedule.targetSessionId && !schedule.persistentSession)) return;

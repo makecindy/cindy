@@ -127,7 +127,7 @@ export class ProjectAutomationLoader {
       logger: Logger;
       /** null for ordinary projects; deleted teammate folders must never be imported again. */
       getTeammateProjectState?: (workingDir: string) => Promise<TeammateProjectState | null>;
-      defaultDesktopNotification?: boolean;
+      supportsDesktopNotification?: boolean;
       validateSchedule?: (schedule: ProjectCreateScheduleInput, config: ProjectScheduleConfig) => Promise<void>;
     },
   ) {}
@@ -229,7 +229,7 @@ export class ProjectAutomationLoader {
     const removed = existing.filter((s) => !s.projectConfigId || !configIds.has(s.projectConfigId));
     const changed = removed.length > 0 || read.schedules.some((config) => {
       const current = byConfigId.get(config.id);
-      return !current || schedulesDiffer(current, config, workingDir, this.deps.defaultDesktopNotification);
+      return !current || schedulesDiffer(current, config, workingDir, this.deps.supportsDesktopNotification);
     });
     // A teammate's project is Cindy's own folder, not something brought in from elsewhere: sync it
     // directly. Only a real teammate project of this account: a folder that merely looks like one asks.
@@ -250,20 +250,20 @@ export class ProjectAutomationLoader {
     for (const config of read.schedules) {
       const current = byConfigId.get(config.id);
       if (!current) {
-        const input = scheduleConfigToCreateInput(config, workingDir, this.deps.defaultDesktopNotification);
+        const input = scheduleConfigToCreateInput(config, workingDir, this.deps.supportsDesktopNotification);
         if (this.deps.validateSchedule) await this.deps.validateSchedule(input, config);
         await this.deps.scheduler.create(input);
         inserted += 1;
         continue;
       }
-      if (schedulesDiffer(current, config, workingDir, this.deps.defaultDesktopNotification)) {
+      if (schedulesDiffer(current, config, workingDir, this.deps.supportsDesktopNotification)) {
         if (this.deps.validateSchedule) {
-          const input = scheduleConfigToCreateInput(config, workingDir, this.deps.defaultDesktopNotification);
+          const input = scheduleConfigToCreateInput(config, workingDir, this.deps.supportsDesktopNotification);
           await this.deps.validateSchedule(input, config);
         }
         await this.deps.scheduler.update(
           current.id,
-          scheduleConfigToUpdateInput(config, workingDir, this.deps.defaultDesktopNotification),
+          scheduleConfigToUpdateInput(config, workingDir, this.deps.supportsDesktopNotification),
         );
         updated += 1;
       }
@@ -332,7 +332,7 @@ export class ProjectAutomationLoader {
     // Editors rebuild the config. Ordinary edits retain the opt-in; selecting a model ends it.
     config = { ...config, followTeammateModel: config.model?.trim() ? undefined
       : config.followTeammateModel ?? previous?.followTeammateModel };
-    const input = scheduleConfigToCreateInput(config, workingDir, this.deps.defaultDesktopNotification);
+    const input = scheduleConfigToCreateInput(config, workingDir, this.deps.supportsDesktopNotification);
     if (this.deps.validateSchedule) await this.deps.validateSchedule(input, config);
     const next: ProjectAutomationsFile = {
       version: 1,
@@ -346,11 +346,11 @@ export class ProjectAutomationLoader {
     const current = (await this.deps.storage.list()).find((s) => s.source === 'project'
       && sameWorkingDir(s.workingDir, workingDir) && s.projectConfigId === config.id);
     const inserted = current ? 0 : 1;
-    const updated = current && schedulesDiffer(current, config, workingDir, this.deps.defaultDesktopNotification) ? 1 : 0;
+    const updated = current && schedulesDiffer(current, config, workingDir, this.deps.supportsDesktopNotification) ? 1 : 0;
     try {
       if (!current) await this.deps.scheduler.create(input);
       else if (updated) await this.deps.scheduler.update(
-        current.id, scheduleConfigToUpdateInput(config, workingDir, this.deps.defaultDesktopNotification),
+        current.id, scheduleConfigToUpdateInput(config, workingDir, this.deps.supportsDesktopNotification),
       );
     } catch (err) {
       // A rejected save (e.g. a model its computer cannot run) must not leave the rejected
@@ -601,7 +601,7 @@ type ProjectUpdateScheduleInput = UpdateScheduleInput & {
 function scheduleConfigToCreateInput(
   config: ProjectScheduleConfig,
   workingDir: string,
-  defaultDesktopNotification = true,
+  supportsDesktopNotification = true,
 ): ProjectCreateScheduleInput {
   return {
     name: config.name,
@@ -637,16 +637,16 @@ function scheduleConfigToCreateInput(
     preRunHook: config.preRunHook?.command?.trim()
       ? { command: config.preRunHook.command, timeoutMs: config.preRunHook.timeoutMs }
       : undefined,
-    notify: normalizeNotify(config.notify, defaultDesktopNotification),
+    notify: normalizeNotify(config.notify, supportsDesktopNotification),
   };
 }
 
 function scheduleConfigToUpdateInput(
   config: ProjectScheduleConfig,
   workingDir: string,
-  defaultDesktopNotification?: boolean,
+  supportsDesktopNotification?: boolean,
 ): ProjectUpdateScheduleInput {
-  const input = scheduleConfigToCreateInput(config, workingDir, defaultDesktopNotification);
+  const input = scheduleConfigToCreateInput(config, workingDir, supportsDesktopNotification);
   // Project declarations cannot explicitly bind an existing task. Turning off
   // persistence must clear the runner's saved binding; keeping it enabled must
   // leave that binding intact so subsequent runs reuse the same task.
@@ -657,9 +657,9 @@ export function schedulesDiffer(
   schedule: Schedule,
   config: ProjectScheduleConfig,
   workingDir: string,
-  defaultDesktopNotification?: boolean,
+  supportsDesktopNotification?: boolean,
 ): boolean {
-  const expected = scheduleConfigToUpdateInput(config, workingDir, defaultDesktopNotification);
+  const expected = scheduleConfigToUpdateInput(config, workingDir, supportsDesktopNotification);
   return (
     schedule.name !== expected.name ||
     schedule.prompt !== expected.prompt ||
@@ -694,10 +694,12 @@ export function schedulesDiffer(
 
 function normalizeNotify(
   notify: ProjectScheduleConfig['notify'] | undefined,
-  defaultDesktopNotification: boolean,
+  supportsDesktopNotification: boolean,
 ): ScheduleNotifyConfig {
   return {
-    desktop: notify?.desktop ?? defaultDesktopNotification,
+    // The project declaration travels unchanged. Only its local execution row
+    // reflects which notification routes this device can deliver.
+    desktop: supportsDesktopNotification && (notify?.desktop ?? true),
     feishu: notify?.feishu ?? false,
     wecomGroup: notify?.wecomGroup ?? false,
   };
