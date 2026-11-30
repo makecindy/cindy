@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  isDeterministicRemoteRefusalError,
   isRemoteDisabledError,
   REMOTE_DISABLED_COOLDOWN_BASE_MS,
   REMOTE_DISABLED_COOLDOWN_MAX_MS,
@@ -24,6 +25,25 @@ describe('isRemoteDisabledError', () => {
     ['null', null, false],
   ])('classifies %s -> %s', (_label, input, expected) => {
     expect(isRemoteDisabledError(input)).toBe(expected);
+  });
+});
+
+// Unit, A4 5.1: deterministic refusal classifier also covers ACCESS_REVOKED and
+// CONTROL_DISABLED so per-device cooldown suppresses repeat probes for all
+// non-transient authorization refusals while leaving offline/timeout unaffected.
+describe('isDeterministicRemoteRefusalError', () => {
+  it.each([
+    ['REMOTE_DISABLED code', Object.assign(new Error('disabled'), { code: 'REMOTE_DISABLED' }), true],
+    ['DEVICE_LINK_REMOTE_DISABLED message', new Error('[DEVICE_LINK_REMOTE_DISABLED] disabled'), true],
+    ['ACCESS_REVOKED code', Object.assign(new Error('revoked'), { code: 'ACCESS_REVOKED' }), true],
+    ['DEVICE_LINK_ACCESS_REVOKED message', new Error('[DEVICE_LINK_ACCESS_REVOKED] revoked'), true],
+    ['CONTROL_DISABLED code', Object.assign(new Error('disabled'), { code: 'CONTROL_DISABLED' }), true],
+    ['DEVICE_LINK_CONTROL_DISABLED message', new Error('[DEVICE_LINK_CONTROL_DISABLED] local control off'), true],
+    ['DEVICE_OFFLINE code', Object.assign(new Error('offline'), { code: 'DEVICE_OFFLINE' }), false],
+    ['INVOKE_TIMEOUT code', Object.assign(new Error('timeout'), { code: 'INVOKE_TIMEOUT' }), false],
+    ['null', null, false],
+  ])('classifies %s -> %s', (_label, input, expected) => {
+    expect(isDeterministicRemoteRefusalError(input)).toBe(expected);
   });
 });
 

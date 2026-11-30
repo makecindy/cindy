@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import {
-  isRemoteDisabledError,
+  isDeterministicRemoteRefusalError,
   isScopedPeer,
   parseSharedTaskPeer,
   sharedTaskHostPeer,
@@ -21,6 +21,7 @@ import {
   leaveHiddenSharedTask,
   noteSharedTaskPeerPresenceDisabled,
   recordSharedTaskPeerRemoteDisabled,
+  subscribeSharedTaskPeerRecovery,
 } from './sharedTaskVisibility';
 import { forgetLegacySharedTaskCompletions } from './remoteSessionActivityStore';
 
@@ -43,8 +44,11 @@ export function useSharedTaskTasks(): void {
     const owner = getDataOwnerGeneration();
     const currentOwner = () => !disposed && isDataOwnerGenerationCurrent(owner);
     const linked = new Map<string, string>();
+    let bypassNextPoll = false;
     const poll = async ({ fresh }: { fresh: boolean }): Promise<number | null> => {
       if (!currentOwner()) return null;
+      const bypassAllCooldown = bypassNextPoll;
+      bypassNextPoll = false;
       try {
         // Event-driven reads bypass Main's short list reuse.
         const sharedTasks = await window.electronAPI.sharedTask.account({ action: 'list', ...(fresh ? { fresh: true } : {}) }) as SharedTaskListItem[];
@@ -62,12 +66,12 @@ export function useSharedTaskTasks(): void {
           const peer = sharedTaskHostPeer(sharedTask.sharedTaskId, sharedTask.hostDeviceId);
           try {
             const known = remoteProjectsStore.getDeviceSessions(peer).find(session => session.id === sharedTask.sessionId);
-            if (!CINDY_MAKE_ENABLED && isCindyMakeSource(known?.source)) {
+            if (!CINDY_MAKE_ENABLED && (isCindyMakeSource(known?.source) || isCindyMakeSource(sharedTask.sessionSource))) {
               await leaveHiddenSharedTask(sharedTask, currentOwner);
               linked.delete(peer);
               continue;
             }
-            if (!fresh && isSharedTaskPeerRemoteDisabledCoolingDown(peer)) {
+            if (!bypassAllCooldown && isSharedTaskPeerRemoteDisabledCoolingDown(peer)) {
               remoteProjectsStore.markDeviceDisconnected(peer);
               continue;
             }
@@ -91,7 +95,7 @@ export function useSharedTaskTasks(): void {
             remoteProjectsStore.setDeviceSessions(peer, sharedTask.title, [session]);
           } catch (error) {
             if (!currentOwner()) return null;
-            if (isRemoteDisabledError(error)) {
+            if (isDeterministicRemoteRefusalError(error)) {
               linked.delete(peer);
               recordSharedTaskPeerRemoteDisabled(peer);
             }
@@ -103,11 +107,18 @@ export function useSharedTaskTasks(): void {
     };
     const poller = startSharedTaskListPoller({ poll, isVisible: () => document.visibilityState !== 'hidden' });
     const refresh = () => poller.refresh();
+    const refreshMembershipChanged = () => {
+      bypassNextPoll = true;
+      poller.refresh();
+    };
     const visibilityChanged = () => poller.visibilityChanged();
     // Window focus is deliberately ignored: switching windows is too frequent.
     document.addEventListener('visibilitychange', visibilityChanged);
-    window.addEventListener(membershipChangedEvent, refresh);
-    window.addEventListener(accessEndedEvent, refresh);
+    window.addEventListener(membershipChangedEvent, refreshMembershipChanged);
+    window.addEventListener(accessEndedEvent, refreshMembershipChanged);
+    const offRecovery = subscribeSharedTaskPeerRecovery(() => {
+      if (currentOwner()) refresh();
+    });
     const offStatus = window.electronAPI.deviceLink.onStatusChanged((state) => {
       if (state.status === 'online') {
         clearAllSharedTaskRemoteDisabled();
@@ -118,8 +129,8 @@ export function useSharedTaskTasks(): void {
       if (!currentOwner() || isScopedPeer(snap.deviceId) || snap.online !== true) return;
       if (snap.remoteControlEnabled === false) {
         noteSharedTaskPeerPresenceDisabled(snap.deviceId);
-      } else if (clearSharedTaskHostRemoteDisabled(snap.deviceId)) {
-        refresh();
+      } else {
+        clearSharedTaskHostRemoteDisabled(snap.deviceId);
       }
     });
     // Shared peers have independent routes: ordinary relay status is not proof
@@ -130,7 +141,7 @@ export function useSharedTaskTasks(): void {
     const handlePeerReopened = ({ deviceId }: { deviceId: string }) => {
       if (!currentOwner()) return;
       forgetLegacySharedTaskCompletions(deviceId);
-      if (clearSharedTaskHostRemoteDisabled(deviceId)) refresh();
+      clearSharedTaskHostRemoteDisabled(deviceId);
     };
     const offPeerReset = window.electronAPI.deviceLink.onPeerLinkReset?.(forgetReadCompletion);
     const offPeerReopened = window.electronAPI.deviceLink.onPeerLinkReopened?.(handlePeerReopened);
@@ -138,8 +149,9 @@ export function useSharedTaskTasks(): void {
       disposed = true;
       poller.dispose();
       document.removeEventListener('visibilitychange', visibilityChanged);
-      window.removeEventListener(membershipChangedEvent, refresh);
-      window.removeEventListener(accessEndedEvent, refresh);
+      window.removeEventListener(membershipChangedEvent, refreshMembershipChanged);
+      window.removeEventListener(accessEndedEvent, refreshMembershipChanged);
+      offRecovery();
       offStatus();
       offPresence?.();
       offPeerReset?.();

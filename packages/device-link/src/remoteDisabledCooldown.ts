@@ -22,6 +22,16 @@ export const REMOTE_DISABLED_COOLDOWN_MAX_PEERS = 256;
 
 const REMOTE_DISABLED_CODES = new Set(['REMOTE_DISABLED', 'DEVICE_LINK_REMOTE_DISABLED']);
 const REMOTE_DISABLED_MESSAGE_RE = /\[(?:DEVICE_LINK_)?REMOTE_DISABLED\]/;
+const DETERMINISTIC_REMOTE_REFUSAL_CODES = new Set([
+  'REMOTE_DISABLED',
+  'DEVICE_LINK_REMOTE_DISABLED',
+  'ACCESS_REVOKED',
+  'DEVICE_LINK_ACCESS_REVOKED',
+  'CONTROL_DISABLED',
+  'DEVICE_LINK_CONTROL_DISABLED',
+]);
+const DETERMINISTIC_REMOTE_REFUSAL_MESSAGE_RE =
+  /\[(?:DEVICE_LINK_)?(?:REMOTE_DISABLED|ACCESS_REVOKED|CONTROL_DISABLED)\]/;
 
 export function isRemoteDisabledError(error: unknown): boolean {
   if (typeof error === 'string') {
@@ -32,6 +42,22 @@ export function isRemoteDisabledError(error: unknown): boolean {
   if (typeof code === 'string' && REMOTE_DISABLED_CODES.has(code)) return true;
   const message = 'message' in error ? (error as { message?: unknown }).message : undefined;
   return typeof message === 'string' && REMOTE_DISABLED_MESSAGE_RE.test(message);
+}
+
+/**
+ * Recognizes deterministic authorization/toggle refusals (target remote control
+ * disabled, controller access revoked, or local control opt-out) that should
+ * enter per-peer cooldown during automatic background probes.
+ */
+export function isDeterministicRemoteRefusalError(error: unknown): boolean {
+  if (typeof error === 'string') {
+    return DETERMINISTIC_REMOTE_REFUSAL_MESSAGE_RE.test(error);
+  }
+  if (!error || typeof error !== 'object') return false;
+  const code = 'code' in error ? (error as { code?: unknown }).code : undefined;
+  if (typeof code === 'string' && DETERMINISTIC_REMOTE_REFUSAL_CODES.has(code)) return true;
+  const message = 'message' in error ? (error as { message?: unknown }).message : undefined;
+  return typeof message === 'string' && DETERMINISTIC_REMOTE_REFUSAL_MESSAGE_RE.test(message);
 }
 
 interface CooldownEntry {

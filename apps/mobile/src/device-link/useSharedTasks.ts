@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { AppState } from 'react-native';
 import {
-  isRemoteDisabledError,
+  isDeterministicRemoteRefusalError,
   isSharedTaskPeer,
   RemoteDisabledPeerCooldown,
   sharedTaskHostPeer,
@@ -22,7 +22,7 @@ import { onSharedTaskMembershipChanged } from './sharedTaskMembershipSignal';
 export function useSharedTasks(): readonly SharedTaskListItem[] {
   const { accountGeneration, isAuthenticated } = useAuth();
   const api = useSharedTaskApi();
-  const { openLink, closeLink, invoke, status: primaryStatus, sharedTaskAvailable, sharedTaskConnection } = useDeviceLink();
+  const { openLink, closeLink, invoke, status: primaryStatus, sharedTaskAvailable, sharedTaskConnection, getPresenceAvailability } = useDeviceLink();
   const status = sharedTaskConnection?.status ?? primaryStatus;
   const [owned, setOwned] = useState<{ owner: ReturnType<typeof getMobileAuthOwner>; tasks: SharedTaskListItem[] } | null>(null);
   useEffect(() => {
@@ -32,6 +32,7 @@ export function useSharedTasks(): readonly SharedTaskListItem[] {
     let disposed = false;
     const current = () => !disposed && isMobileAuthOwnerCurrent(owner);
     const remoteDisabledCooldown = new RemoteDisabledPeerCooldown();
+    const sourceCache = new Map<string, string | null>();
     const poll = async ({ fresh }: { fresh: boolean }): Promise<number | null> => {
       if (!current()) return null;
       try {
@@ -43,7 +44,12 @@ export function useSharedTasks(): readonly SharedTaskListItem[] {
           { openLink, closeLink, invoke },
           current,
           api.leave,
-          { cooldown: remoteDisabledCooldown, bypassRemoteDisabledCooldown: fresh },
+          {
+            cooldown: remoteDisabledCooldown,
+            bypassRemoteDisabledCooldown: fresh,
+            sourceCache,
+            getPresenceAvailability,
+          },
         );
         if (!current()) return null;
         setOwned({ owner, tasks: visibleOwned });
@@ -60,6 +66,10 @@ export function useSharedTasks(): readonly SharedTaskListItem[] {
           if (!current()) return null;
           const peer = sharedTaskHostPeer(task.sharedTaskId, task.hostDeviceId);
           try {
+            if (!CINDY_MAKE_ENABLED && isCindyMakeSource(task.sessionSource)) {
+              await leaveHiddenSharedTask(task, closeLink, api.leave, current);
+              continue;
+            }
             const known = remoteSessionStore.getSessions().find(session => session.id === task.sessionId && session.deviceLinkDeviceId === peer);
             if (!CINDY_MAKE_ENABLED && isCindyMakeSource(known?.source)) {
               await leaveHiddenSharedTask(task, closeLink, api.leave, current);
@@ -80,7 +90,7 @@ export function useSharedTasks(): readonly SharedTaskListItem[] {
             }
             remoteSessionStore.setDeviceSessions(peer, task.title, [session]);
           } catch (error) {
-            if (current() && isRemoteDisabledError(error)) {
+            if (current() && isDeterministicRemoteRefusalError(error)) {
               remoteDisabledCooldown.recordDisabled(peer);
             }
             /* Keep offline history; only the authority list removes membership. */
@@ -98,6 +108,6 @@ export function useSharedTasks(): readonly SharedTaskListItem[] {
       offMembership();
       subscription.remove();
     };
-  }, [accountGeneration, api, closeLink, invoke, isAuthenticated, openLink, sharedTaskAvailable, status]);
+  }, [accountGeneration, api, closeLink, getPresenceAvailability, invoke, isAuthenticated, openLink, sharedTaskAvailable, status]);
   return isAuthenticated && owned && isMobileAuthOwnerCurrent(owned.owner) ? owned.tasks : [];
 }

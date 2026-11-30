@@ -152,4 +152,33 @@ describe('sharedTask management client', () => {
     request.mockResolvedValue({ sharedTasks: [snapshot(), snapshot()] });
     await expect(api.list()).rejects.toThrow('Duplicate');
   });
+  // Unit, protocol-compatibility.md: forward-compatible optional sessionSource
+  // survives create/list/get and falls back once if an older strict relay rejects it.
+  it('propagates optional sessionSource and falls back cleanly on older strict relays', async () => {
+    const { api, request } = setup();
+    request.mockResolvedValueOnce({ sharedTaskId: 'sharedTask', revision: 1 });
+    await api.create('session', 'Task', undefined, { sessionSource: 'desktop' });
+    expect(request).toHaveBeenLastCalledWith('/api/device-link/shared-tasks', expect.objectContaining({
+      method: 'POST',
+      body: { sessionId: 'session', title: 'Task', sessionSource: 'desktop' },
+    }));
+
+    request
+      .mockRejectedValueOnce(Object.assign(new Error('Unexpected fields'), { code: 'INVALID_PARAMS' }))
+      .mockResolvedValueOnce({ sharedTaskId: 'sharedTask', revision: 1 });
+    await expect(api.create('session', 'Task', undefined, { sessionSource: 'desktop' })).resolves.toEqual({ sharedTaskId: 'sharedTask', revision: 1 });
+    expect(request).toHaveBeenLastCalledWith('/api/device-link/shared-tasks', expect.objectContaining({
+      method: 'POST',
+      body: { sessionId: 'session', title: 'Task' },
+    }));
+
+    request.mockResolvedValueOnce({ sharedTasks: [{ ...snapshot(), sessionSource: 'desktop' }, { ...snapshot(), sharedTaskId: 'sharedTask2' }] });
+    const listed = await api.list();
+    expect(listed[0].sessionSource).toBe('desktop');
+    expect('sessionSource' in listed[1]).toBe(false);
+
+    request.mockResolvedValueOnce({ ...snapshot(), sessionSource: null });
+    const detail = await api.get('sharedTask');
+    expect(detail.sessionSource).toBeNull();
+  });
 });
