@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useState, type ContextType, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { sessionAccountDisplay, useSessionSubscriptionAccount } from './SessionSubscriptionAccount';
 import {
@@ -176,7 +176,7 @@ function ScopedModelPickerAccount({
                         },
                 ] as const;
               } catch (error) {
-                if (String(error).includes("channel 'maker:subscription-accounts' not allowed remotely"))
+                if (!providerId.startsWith('acp-plugin:') && String(error).includes("channel 'maker:subscription-accounts' not allowed remotely"))
                   return [providerId, null] as const;
                 return [providerId, UNASSIGNED] as const;
               }
@@ -235,6 +235,16 @@ function ScopedModelPickerAccount({
       {children}
     </Context.Provider>
   );
+}
+
+/** The unbound pool preview, without the task-specific account override. */
+export function useAccountPoolPreview(providerId: string, deviceId?: string | null): ModelPickerAccount | null {
+  const preview = useContext(Context);
+  const selfDeviceId = useOptionalAuthDeviceId();
+  const target = deviceId === selfDeviceId ? null : deviceId;
+  return providerId in preview.accounts && (target === undefined || target === preview.deviceId)
+    ? (preview.accounts[providerId] ?? null)
+    : null;
 }
 
 export function useModelPickerAccount(providerId: string, deviceId?: string | null): ModelPickerAccount | null {
@@ -296,6 +306,53 @@ export function ModelPickerAccountBoundary({
       {children}
     </ModelPickerAccountProvider>
   );
+}
+
+export interface PluginAccountPreviewTarget {
+  providerId: string;
+  deviceId: string | null;
+}
+
+const PluginPreviewContext = createContext<Record<string, ModelPickerAccount | null> | null>(null);
+const pluginPreviewKey = (providerId: string, deviceId: string | null) => JSON.stringify([deviceId, providerId]);
+
+/** One preview per engine and computer for the entire open picker. */
+export function PluginAccountPreviewProvider({ targets, children }: { targets: PluginAccountPreviewTarget[]; children: ReactNode }) {
+  const parent = useContext(Context);
+  return <PluginAccountPreviewLayer targets={targets} index={0} values={{}} parent={parent}>{children}</PluginAccountPreviewLayer>;
+}
+
+function PluginAccountPreviewLayer({ targets, index, values, parent, children }: {
+  targets: PluginAccountPreviewTarget[];
+  index: number;
+  values: Record<string, ModelPickerAccount | null>;
+  parent: ContextType<typeof Context>;
+  children: ReactNode;
+}) {
+  const target = targets[index];
+  if (!target) return <Context.Provider value={parent}><PluginPreviewContext.Provider value={values}>{children}</PluginPreviewContext.Provider></Context.Provider>;
+  return <ModelPickerAccountProvider enabled providerIds={[target.providerId]} deviceId={target.deviceId}>
+    <PluginAccountPreviewEntry targets={targets} index={index} values={values} parent={parent}>{children}</PluginAccountPreviewEntry>
+  </ModelPickerAccountProvider>;
+}
+
+function PluginAccountPreviewEntry({ targets, index, values, parent, children }: {
+  targets: PluginAccountPreviewTarget[];
+  index: number;
+  values: Record<string, ModelPickerAccount | null>;
+  parent: ContextType<typeof Context>;
+  children: ReactNode;
+}) {
+  const target = targets[index]!;
+  const account = useAccountPoolPreview(target.providerId, target.deviceId);
+  return <PluginAccountPreviewLayer targets={targets} index={index + 1} parent={parent}
+    values={{ ...values, [pluginPreviewKey(target.providerId, target.deviceId)]: account }}>{children}</PluginAccountPreviewLayer>;
+}
+
+export function usePluginAccountPreview(providerId: string, deviceId: string | null) {
+  const previews = useContext(PluginPreviewContext);
+  const key = pluginPreviewKey(providerId, deviceId);
+  return previews && key in previews ? previews[key] : undefined;
 }
 
 function isBuiltinSubscription(providerId: string): providerId is SubscriptionProvider {

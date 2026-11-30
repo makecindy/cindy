@@ -22,7 +22,7 @@
  * - tier：unit(jsdom，渲染真实组件，外部 hook 用内存替身)。
  */
 import { ANTIGRAVITY_MARK_DATA_URL } from '@cindy/maker-shared/branding';
-import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -208,7 +208,7 @@ const agy = engine('agy-plugin:agy', 'Antigravity', {
 });
 const levelOf = (row: HTMLElement) => row.querySelector('[data-plugin-engine-effort]')?.getAttribute('data-plugin-engine-effort') ?? null;
 
-function renderDraftPicker(pluginEngines?: React.ComponentProps<typeof ModelSelectorContent>['pluginEngines']) {
+function renderDraftPicker(pluginEngines?: React.ComponentProps<typeof ModelSelectorContent>['pluginEngines'], subscriptionTaskId?: string) {
   return render(
     React.createElement(ModelSelectorContent, {
       modelId: 'claude-opus-5',
@@ -220,6 +220,7 @@ function renderDraftPicker(pluginEngines?: React.ComponentProps<typeof ModelSele
       onUnifiedSelect: vi.fn(),
       vendorKey: 'cc',
       remoteAgent: undefined,
+      ...(subscriptionTaskId ? { subscriptionTaskId } : {}),
       ...(pluginEngines ? { pluginEngines } : {}),
     }),
   );
@@ -1152,6 +1153,157 @@ describe('a task running on a plugin engine', () => {
       expect(getPluginEngineUsage).toHaveBeenCalledTimes(1);
     } finally {
       window.electronAPI = prevApi;
+    }
+  });
+
+  // #14178, unit/jsdom: the real picker must use the enabled account's model windows,
+  // not the paused default account's usage. Existing cases cover only single-account reads.
+  it('shows the enabled plugin account quota instead of the paused default', async () => {
+    const now = Date.now();
+    const usage = (remainingPercent: number) => ({
+      updatedAt: now,
+      windows: [{ label: 'Gemini Models · weekly', remainingPercent, windowMinutes: 10080, models: ['gemini-4-neon'] }],
+    });
+    const reporting = engine('_root__cindy-antigravity-acp:agy', 'Antigravity', {
+      reportsUsage: true,
+      accounts: { methods: [{ id: 'browser', label: 'Browser', kind: 'browser' }] },
+      models: [
+        { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' },
+        { id: 'claude-sonnet-5-5', displayName: 'Claude Sonnet 5.5' },
+      ],
+    });
+    const previous = window.electronAPI;
+    let remaining = 73;
+    const listeners: ((event: { providerId: string }) => void)[] = [];
+    const command = vi.fn(async (input: { action: string; providerId: string; taskId?: string }) => ({
+          providerId: reporting.providerId,
+          configured: true,
+          ...(input.taskId ? { boundAccountId: 'default' } : {}),
+          accounts: [
+            { id: 'default', paused: true, status: 'ready', running: 0, limit: 1, usage: { plugin: usage(15) } },
+            { id: 'second', paused: false, status: 'ready', running: 0, limit: 1, usage: { plugin: usage(remaining) } },
+          ],
+        }));
+    window.electronAPI = {
+      ...previous,
+      maker: { ...previous?.maker, getPluginEngineUsage: vi.fn(async () => usage(15)) },
+      subscriptionAccounts: {
+        command,
+        onChanged: (listener: (event: { providerId: string }) => void) => { listeners.push(listener); return () => {}; },
+      },
+    } as unknown as typeof window.electronAPI;
+    try {
+      renderDraftPicker({ engines: [reporting], active: null, onSelect: vi.fn() }, 'bound-task');
+      expect(await screen.findByLabelText(/Gemini · 73%/)).toBeTruthy();
+      const row = screen.getByRole('option', { name: /Gemini 4 Neon/ });
+      expect(row.querySelector('[data-model-source-details]')?.textContent).toContain('73%');
+      const unrelated = screen.getByRole('option', { name: /Claude Sonnet 5.5/ });
+      expect(unrelated.querySelector('[data-model-source-details]')?.textContent).not.toContain('73%');
+      fireEvent.click(within(row).getByRole('button', { name: 'Add favorite' }));
+      const favorites = within(screen.getByRole('listbox', { name: 'Models' })).getByRole('group', { name: 'Favorites' });
+      expect(within(favorites).getByRole('option', { name: /Gemini 4 Neon/ }).textContent).toContain('73%');
+      const pluginReads = () => command.mock.calls.filter(([input]) => input.providerId === reporting.providerId);
+      expect(pluginReads()).toHaveLength(1);
+      expect(pluginReads()[0]?.[0].taskId).toBeUndefined();
+      remaining = 52;
+      act(() => listeners.forEach((listener) => listener({ providerId: reporting.providerId })));
+      expect(await screen.findByLabelText(/Gemini · 52%/)).toBeTruthy();
+      expect(pluginReads()).toHaveLength(2);
+    } finally {
+      window.electronAPI = previous;
+    }
+  });
+
+  // #14178, unit/jsdom: a configured empty or ambiguous pool must not display the CLI default's quota.
+  it.each([
+    { name: 'no accounts', accounts: [] },
+    { name: 'multiple accounts', accounts: [
+      { id: 'a', paused: false, status: 'ready', running: 0, limit: 1, usage: { plugin: { updatedAt: Date.now(), windows: [{ label: 'Weekly', remainingPercent: 40, windowMinutes: 10080 }] } } },
+      { id: 'b', paused: false, status: 'ready', running: 0, limit: 1, usage: { plugin: { updatedAt: Date.now(), windows: [{ label: 'Weekly', remainingPercent: 70, windowMinutes: 10080 }] } } },
+    ] },
+  ])('does not borrow default quota for a configured pool with $name', async ({ accounts }) => {
+    const reporting = engine('quota-pool-test:dsh', 'Pool Test', {
+      reportsUsage: true,
+      accounts: { methods: [{ id: 'browser', label: 'Browser', kind: 'browser' }] },
+      models: [{ id: 'model', displayName: 'Pool Model' }],
+    });
+    const previous = window.electronAPI;
+    const command = vi.fn(async () => ({ providerId: reporting.providerId, configured: true, accounts }));
+    const getPluginEngineUsage = vi.fn(async () => ({ updatedAt: Date.now(), windows: [{ label: 'Weekly', remainingPercent: 15, windowMinutes: 10080 }] }));
+    window.electronAPI = {
+      ...previous,
+      maker: { ...previous?.maker, getPluginEngineUsage },
+      subscriptionAccounts: { command, onChanged: () => () => {} },
+    } as unknown as typeof window.electronAPI;
+    try {
+      renderDraftPicker({ engines: [reporting], active: null, onSelect: vi.fn() });
+      await waitFor(() => expect(command).toHaveBeenCalled());
+      await act(async () => { await Promise.resolve(); });
+      expect(screen.queryByLabelText(/Weekly · (15|40|70)%/)).toBeNull();
+      expect(getPluginEngineUsage).not.toHaveBeenCalled();
+    } finally {
+      window.electronAPI = previous;
+    }
+  });
+
+  // #14178, unit/jsdom: only an explicitly unconfigured pool permits the legacy usage fallback.
+  it('falls back to engine usage when the host confirms there is no pool', async () => {
+    const reporting = engine('quota-no-pool:dsh', 'No Pool', {
+      reportsUsage: true,
+      accounts: { methods: [{ id: 'browser', label: 'Browser', kind: 'browser' }] },
+      models: [{ id: 'model', displayName: 'Pool Model' }],
+    });
+    const previous = window.electronAPI;
+    const getPluginEngineUsage = vi.fn(async () => ({ updatedAt: Date.now(), windows: [{ label: 'Weekly', remainingPercent: 61, windowMinutes: 10080 }] }));
+    window.electronAPI = {
+      ...previous,
+      maker: { ...previous?.maker, getPluginEngineUsage },
+      subscriptionAccounts: { command: vi.fn(async () => ({ providerId: reporting.providerId, configured: false, accounts: [] })), onChanged: () => () => {} },
+    } as unknown as typeof window.electronAPI;
+    try {
+      renderDraftPicker({ engines: [reporting], active: null, onSelect: vi.fn() });
+      expect(await screen.findByLabelText(/Weekly · 61%/)).toBeTruthy();
+      expect(getPluginEngineUsage).toHaveBeenCalledTimes(1);
+    } finally {
+      window.electronAPI = previous;
+    }
+  });
+
+  // #14178, unit/jsdom: same engine on another computer uses only that computer's pool;
+  // a shared-provider device cannot request private account usage.
+  it('isolates remote pools and never reads a shared device pool', async () => {
+    const reporting = engine('quota-remote:dsh', 'Remote Pool', {
+      reportsUsage: true,
+      accounts: { methods: [{ id: 'browser', label: 'Browser', kind: 'browser' }] },
+      models: [{ id: 'model', displayName: 'Remote Model' }],
+    });
+    const previous = window.electronAPI;
+    const invoke = vi.fn(async (_device: string, _channel: string) => ({
+      providerId: reporting.providerId, configured: true,
+      accounts: [{ id: 'remote', paused: false, status: 'ready', running: 0, limit: 1,
+        usage: { plugin: { updatedAt: Date.now(), windows: [{ label: 'Weekly', remainingPercent: 81, windowMinutes: 10080 }] } } }],
+    }));
+    const command = vi.fn(async () => ({ providerId: reporting.providerId, configured: true, accounts: [] }));
+    const getPluginEngineUsage = vi.fn();
+    window.electronAPI = {
+      ...previous,
+      maker: { ...previous?.maker, getPluginEngineUsage },
+      subscriptionAccounts: { command, onChanged: () => () => {} },
+      deviceLink: { ...previous?.deviceLink, invoke, onRemotePush: () => () => {}, onStatusChanged: () => () => {} },
+    } as unknown as typeof window.electronAPI;
+    try {
+      renderDraftPicker({ engines: [
+        { ...reporting, deviceId: 'remote-computer', deviceName: 'Remote' },
+        { ...reporting, deviceId: 'share:friend', deviceName: 'Shared' },
+      ], active: null, onSelect: vi.fn() });
+      expect(await screen.findByLabelText(/Weekly · 81%/)).toBeTruthy();
+      const poolReads = invoke.mock.calls.filter(([, channel]) => channel === 'maker:subscription-accounts');
+      expect(poolReads).toHaveLength(1);
+      expect(poolReads[0]?.[0]).toBe('remote-computer');
+      expect(invoke.mock.calls.some(([device]) => device === 'share:friend')).toBe(false);
+      expect(getPluginEngineUsage).not.toHaveBeenCalled();
+    } finally {
+      window.electronAPI = previous;
     }
   });
 
