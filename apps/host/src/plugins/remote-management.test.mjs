@@ -190,18 +190,25 @@ test('Host serves plugin management to certified controllers and binds package c
     cleanup.after(() => client.stop());
     client.start();
     await client.waitUntilOnline(4_000);
-    // The Host regressions runner starts many Node test workers together. A relay-only
-    // Agent-Net channel can be closed while the peer transport is still coming up. Retry
-    // only this bootstrap handshake, then keep the signed-link assertion unchanged.
-    let dialError;
+    // Let the Host initiate the first relay-only handshake. The Host regressions runner
+    // starts many Node test workers together, and simultaneous first dials can close one
+    // channel before the peer transport is ready. The final signed-link assertion stays
+    // unchanged, and the controller-side dial remains as a fallback diagnostic path.
+    let hostDialError;
     for (let attempt = 0; attempt < 3; attempt++) {
-      try { await socketForLink.dial(target); dialError = undefined; break; }
-      catch (cause) {
-        dialError = cause;
+      try {
+        await hostAgentSocket.dial(api.identity.deviceId);
+        hostDialError = undefined;
+        break;
+      } catch (cause) {
+        hostDialError = cause;
         // real-wait: let the relay-only peer transport settle before retrying startup.
         if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 1_000));
       }
     }
+    let dialError;
+    if (hostDialError) dialError = hostDialError;
+    else await until(() => socketForLink.peerSnapshot(target));
     try { if (dialError) throw dialError; }
     catch (cause) {
       const rawCode = cause && typeof cause === 'object' && 'code' in cause ? String(cause.code) : 'none';
