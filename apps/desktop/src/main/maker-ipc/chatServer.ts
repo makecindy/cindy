@@ -465,6 +465,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   const incompleteDetails = new Map<string, DetailMetadata>();
   const createWaits = new Set<() => void>();
   let actors: Actor[] = [];
+  let reconciledActors: Actor[] | undefined;
   let selfId = '';
   const histories = new Map<string, ChatHistory>();
   const transcriptViews = new Map<string, { generation: string; cursor: string; messages: Awaited<ReturnType<typeof readAllRoomMessages>> }>();
@@ -1360,6 +1361,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const host = deps.companionCloud;
     if (!host || !current()) return;
     if (!companionHome || !selfDeviceId) {
+      reconciledActors = undefined;
       companion?.dispose(); companion = undefined;
       host.homes.update(companionSnapshot({ enabled: false, selfDeviceId, humanActorId: selfId || null, actors: [] }));
       return;
@@ -1409,7 +1411,9 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     await registerCompanionHomes({ api: request, selfDeviceId: self, actors, log: deps.log,
       botIds: profiles.filter(p => p.status === 'active').map(p => p.id), isDemoted: botId => runtime.state.isDemoted(botId) });
     if (!current()) return;
+    const reconciling = actors;
     await runtime.reconcile(profiles.map(p => ({ id: p.id, status: p.status })));
+    reconciledActors = reconciling;
     publishHomes();
   }
   function publishHomes() {
@@ -1422,8 +1426,10 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       try { host.shadows?.write(shadows); savedShadows = key; } catch (error) { deps.log?.warn('Companion shadow list not saved', chatErrorDiagnostic(error)); }
     }
     if (key !== JSON.stringify(host.homes.persistedShadows())) host.homes.setPersistedShadows(shadows);
+    // Reconciliation can publish the entire actor table while later actors still
+    // await their recovery decision. Only its completed pass can confirm absence.
     host.homes.update(companionSnapshot({ enabled: true, selfDeviceId, humanActorId: selfId, actors, demotedBotIds: shadows,
-      profileFailure: companion.profileFailure, needsModelSetup: companion.needsModelSetup }));
+      profileFailure: companion.profileFailure, needsModelSetup: companion.needsModelSetup }), actors === reconciledActors);
   }
   /** Publish name and avatar now (before handing `botId` over); unlike refreshHomes, its failure surfaces. */
   async function syncActorProfiles(botId: string) {

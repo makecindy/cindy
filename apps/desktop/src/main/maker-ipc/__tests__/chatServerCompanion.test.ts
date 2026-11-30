@@ -176,6 +176,43 @@ describe('Chat Server cloud companions', () => {
     expect(calls('/executions/claim').length).toBeGreaterThan(1);
   });
 
+  // Unit: the runtime can publish all actors before it finishes reconciling
+  // them. A later inbound companion must retain its recovery route in that gap.
+  it('does not certify roster absence while an earlier retirement delays reconciliation', async () => {
+    const retired = '20000000-0000-4000-8000-000000000002';
+    const arriving = '20000000-0000-4000-8000-000000000003';
+    const retiredProfile = { id: 'retired', displayName: 'Retired', status: 'paused' };
+    fixture.profiles = [retiredProfile];
+    const actors = [
+      { id: botActor, externalId: 'first-arrival', homeDeviceId: 'desk-1', name: 'First' },
+      { id: retired, externalId: retiredProfile.id, homeDeviceId: null, name: 'Retired', disabled: true },
+      { id: arriving, externalId: 'later-arrival', homeDeviceId: 'desk-1', name: 'Later' },
+    ].map(actor => ({ ...actor, kind: 'bot' }));
+    let finishRetirement!: () => void;
+    host.retireLocalCopy = vi.fn(() => new Promise<void>(resolve => { finishRetirement = resolve; }));
+    host.materializer = {} as NonNullable<CompanionCloudHost['materializer']>;
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/actors' && method === 'GET') return { body: actors };
+      if (method === 'PATCH' && (route === `/actors/${botActor}` || route === `/actors/${arriving}`)) {
+        return { status: 409, body: { error: { code: 'HOME_DEVICE_CONFLICT' } } };
+      }
+      return respond(route, method, body);
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(host.retireLocalCopy).toHaveBeenCalledWith(retiredProfile.id, expect.any(Function));
+      const pending = host.homes.snapshot();
+      expect(pending.actors).toContainEqual(expect.objectContaining({ id: arriving, homeDeviceId: 'desk-1' }));
+      expect(pending.demotedBotIds).not.toContain('later-arrival');
+      expect(host.homes.rosterAbsenceCandidates(pending).has(arriving)).toBe(false);
+    } finally {
+      finishRetirement?.();
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.homes.snapshot().demotedBotIds).toContain('later-arrival');
+    expect(host.homes.rosterAbsenceCandidates().has(arriving)).toBe(false);
+  });
+
   it('stops later home registrations when a home request restricts background work', async () => {
     const other = '20000000-0000-4000-8000-000000000002';
     fixture.profiles.push({ id: 'other-bot', displayName: 'Other', avatar: null, status: 'active' });

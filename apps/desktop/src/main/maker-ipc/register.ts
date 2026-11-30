@@ -815,7 +815,7 @@ import { isRetiredGroupWelcomeInput, withChatServer } from './chatServer.js';
 import { withBotGroupUiMock } from './botGroupUiMock.js';
 import { createSqliteChatHistoryStore } from './chatHistoryStore.js';
 import { showDesktopChatMessage, getDesktopNotificationsEnabled } from '../notificationService.js';
-import { companionHomes, isCompanionShadowed, rosterAbsenceCandidates } from '../companion-cloud/homes.js';
+import { companionHomes, isCompanionShadowed } from '../companion-cloud/homes.js';
 import { createCompanionCloudHost } from '../companion-cloud/host.js';
 import { activeCompanionCloud } from '../companion-cloud/runtime.js';
 import { companionCloudView } from '../companion-cloud/view.js';
@@ -15100,9 +15100,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   };
   botGroupChatServiceHolder = withBotGroupUiMock(withChatServer(createBotGroupChatService(botGroupChatDeps), botGroupChatDeps), botGroupChatDeps);
   unsubscribeCompanionCloudBroadcast?.();
-  let rosterCandidates = rosterAbsenceCandidates(companionHomes.snapshot());
+  let rosterCandidates = companionHomes.rosterAbsenceCandidates();
   unsubscribeCompanionCloudBroadcast = companionHomes.onChange((snapshot) => {
-    const candidates = rosterAbsenceCandidates(snapshot);
+    const candidates = companionHomes.rosterAbsenceCandidates(snapshot);
     const changed = new Set<string>();
     for (const [actorId, botId] of rosterCandidates) if (candidates.get(actorId) !== botId) changed.add(botId);
     for (const [actorId, botId] of candidates) if (rosterCandidates.get(actorId) !== botId) changed.add(botId);

@@ -10,6 +10,8 @@ export type CompanionHomeListener = (snapshot: CompanionCloudSnapshot) => void;
 
 export function createCompanionHomeRegistry() {
   let live = EMPTY_COMPANION_CLOUD_SNAPSHOT;
+  let rosterReconciled = false;
+  let publishedRosterReconciled = false;
   // Shadowed ids persisted per owner: demotion holds even before the first successful
   // /me + /actors, while the server is unreachable, or when the feature is off.
   let persisted: readonly string[] = [];
@@ -25,6 +27,7 @@ export function createCompanionHomeRegistry() {
     if (owner === boundOwner) return;
     boundOwner = owner;
     live = EMPTY_COMPANION_CLOUD_SNAPSHOT;
+    rosterReconciled = false;
     try { persisted = [...new Set(ownerBinding.loadPersisted())].sort(); } catch { persisted = []; }
     emit();
   };
@@ -33,8 +36,9 @@ export function createCompanionHomeRegistry() {
   const emit = () => {
     const demotedBotIds = [...new Set([...live.demotedBotIds, ...persisted])].sort();
     const next = { ...live, actors: live.actors.map(actor => ({ ...actor })), demotedBotIds };
-    if (JSON.stringify(next) === JSON.stringify(snapshot)) return;
+    if (rosterReconciled === publishedRosterReconciled && JSON.stringify(next) === JSON.stringify(snapshot)) return;
     snapshot = next;
+    publishedRosterReconciled = rosterReconciled;
     for (const listener of listeners) {
       try { listener(snapshot); } catch { /* one listener never blocks the others */ }
     }
@@ -42,11 +46,19 @@ export function createCompanionHomeRegistry() {
   const registry = {
     /** Live state plus persisted shadows (demotedBotIds is their union). */
     snapshot: current,
-    update(next: CompanionCloudSnapshot) { sync(); live = next; emit(); },
+    update(next: CompanionCloudSnapshot, reconciled = false) {
+      sync();
+      live = next;
+      rosterReconciled = reconciled;
+      emit();
+    },
+    rosterAbsenceCandidates(view = current()): Map<string, string> {
+      return view === snapshot && publishedRosterReconciled ? rosterAbsenceCandidates(view) : new Map();
+    },
     /** Replace the persisted shadow set (loaded at owner start, rewritten when demotion changes). */
     setPersistedShadows(ids: readonly string[]) { sync(); persisted = [...new Set(ids)].sort(); emit(); },
     persistedShadows: () => { sync(); return persisted; },
-    reset() { live = EMPTY_COMPANION_CLOUD_SNAPSHOT; persisted = []; emit(); },
+    reset() { live = EMPTY_COMPANION_CLOUD_SNAPSHOT; rosterReconciled = false; persisted = []; emit(); },
     /** Scope the registry to the active data owner (process-wide instance). */
     bindOwner(owner: () => string, loadPersisted: () => readonly string[]) {
       ownerBinding = { owner, loadPersisted };
@@ -79,7 +91,7 @@ export type CompanionHomeRegistry = ReturnType<typeof createCompanionHomeRegistr
 export const companionHomes = createCompanionHomeRegistry();
 
 /** Actors this installation can evaluate for roster absence after reconciliation. */
-export function rosterAbsenceCandidates(view: CompanionCloudSnapshot): Map<string, string> {
+function rosterAbsenceCandidates(view: CompanionCloudSnapshot): Map<string, string> {
   const candidates = new Map<string, string>();
   if (!view.enabled || !view.selfDeviceId) return candidates;
   const shadowed = new Set(view.demotedBotIds);

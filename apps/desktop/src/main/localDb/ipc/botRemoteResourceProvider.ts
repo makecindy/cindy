@@ -20,7 +20,7 @@ import {
 import { RemoteResourceRegistryError, remoteResourceRegistry } from '../../device-link/remoteResourceRegistry.js';
 import { markBotReadPositions, readBotReadPosition } from '../../maker-ipc/botReadStateStore.js';
 import { isIpcError } from '../../../shared/ipc-errors.js';
-import { companionHomes, rosterAbsenceCandidates } from '../../companion-cloud/homes.js';
+import { companionHomes } from '../../companion-cloud/homes.js';
 import {
   BOT_REMOTE_RESOURCE_KIND,
   TEAMMATES_REMOTE_COLLECTION_ID,
@@ -115,7 +115,7 @@ export function registerBotRemoteResourceProvider(management?: typeof botRemoteM
       if (!request.query && !request.cursor && items.length < (request.limit ?? 200)
         && companionHomes.snapshot() === homes) {
         const listed = new Set(page.map(source => source.id));
-        const absent = [...rosterAbsenceCandidates(homes)]
+        const absent = [...companionHomes.rosterAbsenceCandidates(homes)]
           .filter(([, botId]) => !listed.has(botId)).map(([actorId]) => actorId);
         if (absent.length > 0 && absent.length <= 200) absentCompanionActorIds = absent;
       }
