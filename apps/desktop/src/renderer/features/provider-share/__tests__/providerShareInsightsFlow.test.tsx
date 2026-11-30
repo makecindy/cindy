@@ -63,6 +63,7 @@ vi.mock('../../../../main/device-link/index.js', () => ({ remoteBackgroundInvoke
 vi.mock('../../../../main/device-link/providerShareApi.js', () => ({
   providerShareApi: {},
   providerShareOwnerKey: () => 'isolated-owner',
+  isAgentNetProviderShare: () => false,
   fetchIdentityCard: vi.fn(),
   sha256Hex: (v: string) => v,
 }));

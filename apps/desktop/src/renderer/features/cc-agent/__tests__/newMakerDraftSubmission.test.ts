@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { buildUserProvider, chatEligibleSourcesForModel, connectedProvidersForAgent, getModel, isModelSelectableForNewRoute, reconcileInvocationEffort, type PiReasoningEffort, type ProviderView } from '@cindy/model-providers';
 import { isDeviceModelVisible } from '@/lib/providerModels';
 import { createWorkerLabel } from '../workerLabel';
+import * as draftStore from '@/state/newMakerDraft';
 import type { CollabDraft } from '@/state/newMakerDraft';
 import { resolveSessionExecutionSelection } from '../../../../main/maker-ipc/sessionExecutionSelection';
 import * as draftEffort from '../newMakerDraftModelPrefs';
@@ -34,7 +35,7 @@ import { DraftDirectoryRecovery, type DraftDirectoryRecoveryContext } from '../d
 import { getRemoteCreateEngineErrorMessage } from '@/lib/remoteCapabilityNotices';
 import { extractIpcError } from '@/utils/ipcError';
 import { createIpcError } from '../../../../shared/ipc-errors';
-import { dbToMakerAgentKind } from '../../../../shared/agentKindConversion';
+import { dbToMakerAgentKind, normalizeDbAgentKind } from '../../../../shared/agentKindConversion';
 import { askPluginModelRoute, writePluginModelRouteNote } from '../pluginModelRoute';
 import { recallAgentDeviceSelection } from '../agentDeviceDraftMemory';
 import { filterHealthyDraftProviders, resolveDraftProviderForModel } from '../../../../shared/draftModelCalibration';
@@ -90,9 +91,13 @@ function visit(node: ts.Node) {
   }
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)) {
     const name = ts.isIdentifier(node.name) ? node.name.text : '';
-    if (['createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders'].includes(name)) {
+    if (['handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders'].includes(name)) {
       callbacks[name] = node.initializer.arguments[0];
     }
+  }
+  if (ts.isCallExpression(node) && node.expression.getText(source) === 'useEffect'
+    && node.arguments[0]?.getText(source).includes('fallbackUnavailableVendor(')) {
+    callbacks.catalogRefresh = node.arguments[0];
   }
   if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(source) === 'CreateWorkerPopover') {
     for (const prop of node.attributes.properties) {
@@ -1406,11 +1411,59 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(result.errors).toEqual([]);
     expect(result.sendMessage.mock.calls[0][3]).toBe('medium');
   });
-  it('preserves the supported Pi selection and SSH host routing', async () => {
-    const result = await submit({ remoteHostId: 'fixture-host', providers: [provider(providerId, ['medium'])] });
-    expect(result.errors).toEqual([]);
-    expect(result.sendMessage.mock.calls[0][3]).toBe('medium');
-    expect(result.ipcCreate.mock.calls[0][0].remoteHostId).toBe('fixture-host');
+  // #14129: the send fixture alone starts after vendor reconciliation. Exercise the route's
+  // picker and catalog effect with the persistent draft before its first submission (unit).
+  it.each([
+    { target: 'SSH', manual: true, expected: 'pi' },
+    { target: 'SSH', manual: false, expected: 'cc' },
+    { target: 'Device Link', manual: true, expected: 'cc' },
+  ])('reconciles a $target catalog refresh with manual=$manual', async ({ target, manual, expected }) => {
+    const storage = new Map<string, string>();
+    vi.stubGlobal('window', { localStorage: {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+    } });
+    draftStore.__resetForTest();
+    try {
+      if (manual) {
+        runInNewContext(executable('handleUnifiedDraftSelect'), {
+          ...draftStore, normalizeDbAgentKind, isDeviceLinkDraft: false, usesDeviceCatalog: false,
+          effectiveRemoteHostId: 'fixture-host', catalogDeviceId: undefined, localAlternate: null,
+          localModelIssue: null, setAlternateModel: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
+          setRemoteDraftPluginEngine: vi.fn(), setDraftFavoriteAnchor: vi.fn(),
+        })({ vendor: 'pi', modelId, providerId, effort: 'medium', fast: false, favoriteUid: null });
+      } else {
+        draftStore.applySuggestedDefaultTuple({ vendor: 'pi', model: modelId, providerId });
+      }
+      expect(draftStore.getDraft().vendor).toBe('pi');
+      const remoteHostId = target === 'SSH' ? 'fixture-host' : undefined;
+      for (const vendors of [['cc'], ['cc', 'pi']]) {
+        runInNewContext(executable('catalogRefresh'), {
+          availableAgentsLoaded: true, localAlternate: null, availableVendors: new Set(vendors),
+          usesDeviceCatalog: target === 'Device Link', effectiveRemoteHostId: remoteHostId,
+          fallbackUnavailableVendor: draftStore.fallbackUnavailableVendor,
+        })();
+        const saved = JSON.parse(storage.get(draftStore.__STORAGE_KEY)!);
+        expect(saved).toMatchObject({ vendor: expected, lastByVendor: { pi: { model: modelId, providerId } } });
+      }
+      if (target === 'SSH' && manual) {
+        const { vendor, lastByVendor } = draftStore.getDraft();
+        const { model, providerId: sourceId } = lastByVendor[vendor];
+        expect({ model, sourceId }).toEqual({ model: modelId, sourceId: providerId });
+        const dualProvider = provider(providerId, ['medium']);
+        dualProvider.agents.push('claude-code');
+        dualProvider.models['claude-code'] = dualProvider.models.pi;
+        const result = await submit({ remoteHostId, agentKind: dbToMakerAgentKind(vendor),
+          model: model ?? undefined, providerId: sourceId ?? undefined, providers: [dualProvider] });
+        expect(result.errors).toEqual([]);
+        expect(result.ipcCreate.mock.calls[0][0]).toMatchObject({ agentKind: 'pi', remoteHostId, model: modelId, providerId });
+        expect(result.sendMessage.mock.calls[0][3]).toBe('medium');
+      }
+    } finally {
+      draftStore.__resetForTest();
+      vi.unstubAllGlobals();
+    }
   });
   it('blocks a late non-native Codex route before creating an SSH task', async () => {
     const result = await submit({

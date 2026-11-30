@@ -1,3 +1,4 @@
+import type { SessionModelChoiceCommit } from '../sessionModelChoice.js';
 import { INDEFINITE_SNOOZE_UNTIL } from '@cindy/maker-shared/live-task-priority';
 import type { ProjectArchiveGuard } from '../projectArchiveGuard.js';
 import { PROJECT_ARCHIVE_CHANNEL } from '../../../shared/projectArchive.js';
@@ -152,7 +153,7 @@ import { withSessionRouteLock, withSessionRouteLocks } from '../sessionRouteLock
 import type { SessionDeleteTarget } from '@cindy/maker-shared/device-link-contract';
 import { assertSessionDeleteTarget, COMMITTED_SIDE_CHAT_WORKER_SQL } from '../sessionDeleteTarget.js';
 import { noteSessionsRestoring } from '../sessionRestoreRetention.js';
-import { isTaskListBotLane, restoreArchivedTaskForSend } from '../archivedTaskRestore.js';
+import { assertGenericSessionLifecycleAllowed, restoreArchivedTaskForSend } from '../archivedTaskRestore.js';
 import { applyAgentSwitchResumeFallbackAtomicallyWithPorts, applyAgentSwitchToSessionRowWithPorts, readLatestAgentSwitchAttribution, type AgentSwitchRowPatch } from '../agentSwitchRows.js';
 import { clearSessionRuntimeRouteChange } from '../../maker-ipc/sessionRuntimeControl.js';
 import { cleanupSessionRuntimeForTerminalStatus } from '../sessionRuntimeCleanup.js';
@@ -851,8 +852,9 @@ function notifyGhostSessionStatusChange(
 export async function applyAgentSwitchToSessionRow(
   sessionId: string,
   patch: AgentSwitchRowPatch,
+  modelChoiceCommit?: SessionModelChoiceCommit,
 ): Promise<void> {
-  await applyAgentSwitchToSessionRowWithPorts(sessionId, patch, { captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched });
+  await applyAgentSwitchToSessionRowWithPorts(sessionId, patch, { captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched }, modelChoiceCommit);
 }
 
 /** resume 停泊失败的原子 DB 回落,提交成功后再把 session 与边界新状态广播。 */
@@ -2435,28 +2437,6 @@ export async function patchSessionMetaInDb(
   compactTerminalSessionToolResults(dbClient, sessionId, patch.status);
   if (patch.status === 'deleted' && updated.source !== 'side-chat') await deleteDependentSideChats(sessionId, dbClient, ownerScope, deletedSideChats);
   return options.linkedArchive ? { ...updated, orcaRole: null } : updated;
-}
-
-/**
- * Other Bot tasks are absent from the ordinary task pool, so their active/history/
- * route transitions must go through the Bot lifecycle service. That service
- * updates the Profile pointer and Session projection atomically.
- */
-async function assertGenericSessionLifecycleAllowed(
-  db: DbClient['drizzle'],
-  sessionId: string,
-): Promise<void> {
-  const [target] = await db
-    .select({ source: sessions.source })
-    .from(sessions)
-    .where(eq(sessions.id, sessionId))
-    .limit(1);
-  if (target?.source === 'bot' && !(await isTaskListBotLane(db, sessionId))) {
-    throwIpcError(
-      'PRECONDITION_FAILED',
-      'Bot task lifecycle is managed by teammate recovery and history controls',
-    );
-  }
 }
 
 export interface RenameSessionMetaChange {

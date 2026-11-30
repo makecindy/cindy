@@ -390,7 +390,12 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
   private routePresence(peer: string, lost?: PresenceSnapshot): void {
     const carrier = this.connectionFor(peer);
     const current = this.presenceByConnection.get(carrier)?.get(peer);
-    const offline = lost?.online ? { ...lost, online: false, busy: false, remoteControlEnabled: false } : undefined;
+    const offline = lost?.online
+      ? (() => {
+          const { remoteDesktopEnabled: _stale, ...rest } = lost;
+          return { ...rest, online: false, busy: false, remoteControlEnabled: false };
+        })()
+      : undefined;
     for (const subscriber of this.presenceSubscribers) {
       const delivered = subscriber.delivered.get(peer);
       const snap = current ?? (delivered === lost ? offline : undefined);

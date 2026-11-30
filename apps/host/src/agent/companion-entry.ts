@@ -1,7 +1,7 @@
 /** Owner-scoped Chat Server identity and the remote roster for Host-local copies. */
 import { and, eq, isNull } from 'drizzle-orm';
-import type { RemoteCollectionItem, RemoteResourceBlock } from '@cindy/device-link';
-import type { RemoteResourceProvider } from '../../../desktop/src/main/device-link/remoteResourceRegistry.js';
+import type { RemoteActionInvokeRequest, RemoteActionInvokeResponse, RemoteCollectionItem, RemoteResourceBlock } from '@cindy/device-link';
+import type { RemoteResourceHostContext, RemoteResourceProvider } from '../../../desktop/src/main/device-link/remoteResourceRegistry.js';
 import { RemoteResourceRegistryError } from '../../../desktop/src/main/device-link/remoteResourceRegistry.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, onAppSessionInvalidated, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
@@ -17,6 +17,8 @@ import { companionSnapshot } from '../../../desktop/src/main/companion-cloud/hom
 import { botRemoteCollectionItemFromSource, botRemoteResourceFromSource, TEAMMATES_REMOTE_COLLECTION_ID,
   BOT_REMOTE_RESOURCE_KIND, TEAMMATES_TITLE } from '../../../desktop/src/main/localDb/ipc/botRemoteResourceProjection.js';
 import type { BotRemoteResourceSource } from '../../../desktop/src/main/localDb/ipc/bots.js';
+import { botDeleteAction, botDeleteResponse, createBoundBotResourceActions } from '../../../desktop/src/main/localDb/ipc/botRemoteSettingsResource.js';
+import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 
 interface ChatMe {
   actor: { id: string };
@@ -92,11 +94,13 @@ export function createHostCompanionEntry(ports: {
   profileHeld(): boolean;
   projectAutomationRestoreIssues?(botId: string): Readonly<Record<string, CompanionAutomationRestoreIssue>> | undefined;
   now?(): number;
+  deleteCompanion?(botId: string, actorId: string, name: string, assertAccess: () => void): Promise<{ cleanupPending: boolean }>;
 }): RemoteResourceProvider & {
   verifyLocalHome(botId: string): Promise<HostCompanionHome | null>;
   readRegistry(maxAgeMs?: number): Promise<(HomeSnapshot & { assertCurrent(): void; ageMs(): number; isFresh(): boolean }) | null>;
   setIdentityBlocked(blocked: boolean): void;
   invalidate(): void;
+  invokeSettingsAction(context: RemoteResourceHostContext, request: RemoteActionInvokeRequest, assertAccess: () => void): Promise<RemoteActionInvokeResponse>;
   dispose(): void;
 } {
   let disposed = false;
@@ -128,6 +132,13 @@ export function createHostCompanionEntry(ports: {
     if (entry.revision !== revision || entry.abort.signal.aborted || !sameScope(entry.scope, readScope()))
       throw new RemoteResourceRegistryError('NOT_FOUND', 'Companion identity changed');
   }
+
+  const actions = createBoundBotResourceActions({
+    owner: activeOwnerScopeKey,
+    assertOwner(owner) {
+      if (readScope().owner !== owner) throwIpcError('PRECONDITION_FAILED', 'Companion owner changed');
+    },
+  });
 
   const isBlocked = (scope: ReadScope) => !!blockedScope && sameScope(blockedScope, scope);
 
@@ -170,7 +181,7 @@ export function createHostCompanionEntry(ports: {
     return entry;
   }
 
-  async function localSources(): Promise<BotRemoteResourceSource[]> {
+  async function localSources(): Promise<Array<BotRemoteResourceSource & { actorId: string }>> {
     const scope = readScope();
     if (!scope.self) { invalidate(); return []; }
     if (isBlocked(scope)) return [];
@@ -193,13 +204,13 @@ export function createHostCompanionEntry(ports: {
       // cloud actor remains visible through the controllers' existing cloud fallback.
       if (!actor || !canonical.has(profile.id) || profile.status === 'archived' || profile.status === 'deleting') return [];
       return [{
-        id: profile.id, name: actor.name, description: profile.description,
+        id: profile.id, actorId: actor.id, name: actor.name, description: profile.description,
         avatar: actor.avatar ?? profile.avatar, avatarColor: profile.avatarColor,
         status: profile.status, canonicalSessionId: canonical.get(profile.id),
         lastMessagePreview: null, lastMessageAt: null, lastMessageRole: null,
         needsAttention: false, hiddenAt: profile.hiddenAt, pinnedAt: profile.pinnedAt,
         activityAt: profile.updatedAt, currentVersion: profile.currentVersion, updatedAt: profile.updatedAt,
-      } satisfies BotRemoteResourceSource];
+      } satisfies BotRemoteResourceSource & { actorId: string }];
     }).sort((left, right) => Number(Boolean(right.pinnedAt)) - Number(Boolean(left.pinnedAt))
       || right.activityAt - left.activityAt || left.id.localeCompare(right.id));
   }
@@ -264,7 +275,7 @@ export function createHostCompanionEntry(ports: {
         .map(source => omitConversationActivity(botRemoteCollectionItemFromSource(source)));
       return { collectionId: TEAMMATES_REMOTE_COLLECTION_ID, revision: items.map(item => item.revision).join('|'), items };
     },
-    async get(_context, request) {
+    async get(context, request) {
       const scope = readScope();
       const version = revision;
       const source = (await localSources()).find(row => row.id === request.ref.id);
@@ -274,7 +285,42 @@ export function createHostCompanionEntry(ports: {
         ? await projectAutomationBlock(source.id, scope, request.client.locale) : undefined;
       if (version !== revision || !sameScope(scope, readScope()))
         throw new RemoteResourceRegistryError('NOT_FOUND', 'Companion identity changed');
-      return block ? { ...resource, blocks: [...resource.blocks ?? [], block] } : resource;
+      if (block) resource.blocks = [...resource.blocks ?? [], block];
+      const remove = ports.deleteCompanion;
+      if (!remove || scope.held || !request.client.primitives.includes('action')) return resource;
+
+      const action = botDeleteAction('delete');
+      resource.revision += `:${source.actorId}`;
+      resource.actions = [action];
+      resource.blocks = [...resource.blocks ?? [], {
+        id: 'delete', primitive: 'action', fallbackMarkdown: action.label.fallback, data: { actionId: action.id },
+      }];
+      const assertScope = () => {
+        if (!sameScope(scope, readScope())) throwIpcError('PRECONDITION_FAILED', 'Companion owner changed');
+      };
+      return actions.bind(context, resource, async () => {
+        assertScope();
+        const [profile] = await scope.db.client.drizzle.select({ status: botProfiles.status, hiddenAt: botProfiles.hiddenAt })
+          .from(botProfiles).where(eq(botProfiles.id, source.id)).limit(1);
+        assertScope();
+        if (!profile || profile.hiddenAt != null || profile.status === 'archived' || profile.status === 'deleting') {
+          throwIpcError('PRECONDITION_FAILED', 'Buddy is no longer available on this computer');
+        }
+      }, async (request, assertAccess) => {
+        const input = request.input ?? {};
+        if (Object.keys(input).length !== 1 || input.confirmName !== source.name)
+          throw new RemoteResourceRegistryError('INVALID_PARAMS', 'The full buddy name is required');
+        const receipt = await remove(source.id, source.actorId, source.name, () => {
+          assertScope();
+          assertAccess();
+        });
+        return botDeleteResponse(source.id, receipt.cleanupPending);
+      });
+    },
+    async invokeSettingsAction(context, request, assertAccess) {
+      const result = await actions.invoke(context, request, assertAccess);
+      if (!result) throwIpcError('PRECONDITION_FAILED', 'Refresh buddy settings before retrying');
+      return result;
     },
     verifyLocalHome,
     async readRegistry(maxAgeMs) {
