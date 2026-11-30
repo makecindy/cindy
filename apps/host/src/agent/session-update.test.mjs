@@ -1227,6 +1227,7 @@ test('soft delete receipts settle through the Host and Device Link without repla
   const ids = ['cold-delete', 'live-delete', 'worker-mirror', 'invalid-delete', 'lost-reply', 'revoked-delete', 'owner-delete',
     'pending-follow-up-close', 'attached-follow-up'];
   for (const id of ids) await f.task(id);
+  await archivedTask(f, 'companion-main', { source: 'bot', lane: 'canonical', status: 'active' });
   await f.database.drizzle.update(sessions).set({ status: 'archived', orcaRole: 'worker',
     orcaRemoteLead: 'desktop::fixture-lead' }).where(eq(sessions.id, 'worker-mirror'));
   await f.database.drizzle.update(sessions).set({
@@ -1331,6 +1332,11 @@ test('soft delete receipts settle through the Host and Device Link without repla
       assertCurrent,
     });
   };
+  await assert.rejects(remove(desktop, 'companion-main'), {
+    message: '[PRECONDITION_FAILED] Bot task lifecycle is managed by teammate recovery and history controls',
+  });
+  assert.equal((await f.row('companion-main')).status, 'active');
+  assert.deepEqual(trace, [{ target: 'host', channel: patch, args: ['companion-main', { status: 'deleted' }] }]);
   const busyArchiveReply = await desktop.invoke('host', { channel: patch, args: ['live-delete', { status: 'archived' }] }, 3500);
   assert.deepEqual(busyArchiveReply, {
     ok: false,

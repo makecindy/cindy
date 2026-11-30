@@ -59,6 +59,7 @@ export const {
   setRemoteReviewInputGuard,
   setProviderShareAccess,
   notifyProviderShareCatalogChanged,
+  invalidateSharedProviderCatalogCache,
   revalidateRemoteModelAccess,
   setRemoteAgentHandler,
   setProviderGroupRemoteHandler,

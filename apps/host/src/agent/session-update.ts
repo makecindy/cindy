@@ -7,6 +7,7 @@ import { sessions as sessionTable } from '../../../desktop/src/main/localDb/sche
 import { sessionPatchToRow, sessionToCamel } from '../../../desktop/src/main/localDb/mapper.ts';
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.ts';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { assertGenericSessionLifecycleAllowed } from '../../../desktop/src/main/localDb/archivedTaskRestore.js';
 import { assertTaskNotBusyForArchive } from '../../../desktop/src/main/localDb/archiveBusyGuard.ts';
 import { assertSessionContextWindowBudgetPatch } from '../../../desktop/src/main/localDb/sessionContextWindowBudgetPatch.js';
 import { isSessionSettingsOnlyPatch } from '../../../desktop/src/main/localDb/sessionSettingsOnlyPatch.ts';
@@ -101,6 +102,11 @@ export function createHostSessionUpdate(deps: {
   const applyUpdate = async (sessionId: string, patch: Record<string, unknown>, fields: string[], dbClient: DbClient, deletedIds: string[], assertWriteAllowed: () => void,
     assertOwnerCurrent: () => void, options?: { deleteTarget?: 'side-chat' | 'task' }) => {
     const db = dbClient.drizzle;
+    if (patch.status === 'archived' || patch.status === 'deleted') {
+      // Reject a managed task before any write, with the same receipt as on Desktop.
+      await assertGenericSessionLifecycleAllowed(db, sessionId);
+      assertWriteAllowed();
+    }
     assertSessionWorkspaceKindPatch(patch);
     assertSessionContextWindowBudgetPatch(patch);
     normalizeSessionWorkingDirPatch(patch);
