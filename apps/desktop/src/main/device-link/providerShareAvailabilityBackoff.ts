@@ -22,6 +22,8 @@ export interface StandbySyncBackoffFailure {
 export const STANDBY_SYNC_BACKOFF_BASE_MS = 60_000;
 export const STANDBY_SYNC_BACKOFF_MAX_MS = 30 * 60_000;
 const DEFAULT_MAX_ENTRIES = 256;
+// 与 providerShareAvailabilityUsage outbox 上限（20,000 条）对齐，防止积压失败条目相互挤出退避表。
+export const STANDBY_USAGE_REPORT_BACKOFF_MAX_ENTRIES = 20_000;
 
 export function classifyStandbySyncFailure(error: unknown): StandbySyncFailureKind | null {
   if (!error || typeof error !== 'object') return null;
@@ -68,7 +70,13 @@ export function createStandbySyncBackoff(options: StandbySyncBackoffOptions = {}
       const delayMs = Math.min(maxMs, baseMs * 2 ** Math.min(failures - 1, 10));
       const t = now();
       entries.delete(key);
-      if (entries.size >= maxEntries) entries.delete(entries.keys().next().value!);
+      if (entries.size >= maxEntries) {
+        // 优先回收已到期或因时钟回拨失效的旧条目，避免挤出仍在退避窗口内的条目。
+        for (const [existingKey, existingEntry] of entries) {
+          if (t >= existingEntry.until || t < existingEntry.recordedAt) entries.delete(existingKey);
+        }
+        if (entries.size >= maxEntries) entries.delete(entries.keys().next().value!);
+      }
       entries.set(key, { kind, failures, recordedAt: t, until: t + delayMs });
       return { kind, failures, delayMs, firstFailure: !sameKind };
     },
@@ -103,7 +111,7 @@ function keyMatchesShareId(key: string, shareId: string): boolean {
 
 export const standbyPublishBackoff = createStandbySyncBackoff();
 export const standbyUsageImportBackoff = createStandbySyncBackoff();
-export const standbyUsageReportBackoff = createStandbySyncBackoff();
+export const standbyUsageReportBackoff = createStandbySyncBackoff({ maxEntries: STANDBY_USAGE_REPORT_BACKOFF_MAX_ENTRIES });
 
 export function resetStandbyPublishBackoff(options: { kind?: StandbySyncFailureKind; shareId?: string } = {}): void {
   if (!options.kind && !options.shareId) {

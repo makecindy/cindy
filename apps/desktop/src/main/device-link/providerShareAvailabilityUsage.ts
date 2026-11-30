@@ -62,11 +62,49 @@ export async function recordStandbyUsage(identity: Pick<Pending, 'shareId' | 'me
     return { entries };
   });
 }
+function usageScopePrefix(): string {
+  return JSON.stringify([activeOwnerScopeKey(), providerShareOwnerKey(), getClientEndpoint('deviceLinkApiBaseUrl')]);
+}
 function usageImportKey(shareId: string): string {
   return JSON.stringify([activeOwnerScopeKey(), providerShareOwnerKey(), getClientEndpoint('deviceLinkApiBaseUrl'), shareId]);
 }
 function usageReportKey(shareId: string, entryKey: string): string {
   return JSON.stringify([activeOwnerScopeKey(), providerShareOwnerKey(), getClientEndpoint('deviceLinkApiBaseUrl'), shareId, entryKey]);
+}
+/** Rotate past the last scanned key and interleave by shareId so a failing backlog never starves healthy shares. */
+const flushCursors = new Map<string, string>();
+function selectFlushBatch(entries: Record<string, Pending>, scopePrefix: string, limit: number): Array<[string, Pending]> {
+  const all = Object.entries(entries);
+  const lastKey = flushCursors.get(scopePrefix);
+  let ordered = all;
+  if (lastKey) {
+    const idx = all.findIndex(([key]) => key === lastKey);
+    if (idx >= 0 && idx + 1 < all.length) ordered = [...all.slice(idx + 1), ...all.slice(0, idx + 1)];
+  }
+  const ready = ordered.filter(
+    ([key, row]) => row.sent !== row.sequence && standbyUsageReportBackoff.remaining(usageReportKey(row.shareId, key)) === 0,
+  );
+  if (ready.length <= 1) return ready.slice(0, limit);
+  const byShare = new Map<string, Array<[string, Pending]>>();
+  for (const item of ready) {
+    const bucket = byShare.get(item[1].shareId) ?? [];
+    bucket.push(item);
+    byShare.set(item[1].shareId, bucket);
+  }
+  const batch: Array<[string, Pending]> = [];
+  const queues = [...byShare.values()];
+  for (let offset = 0; batch.length < limit; offset++) {
+    let added = false;
+    for (const queue of queues) {
+      if (offset < queue.length) {
+        batch.push(queue[offset]);
+        added = true;
+        if (batch.length >= limit) break;
+      }
+    }
+    if (!added) break;
+  }
+  return batch;
 }
 let flushing: Promise<void> | undefined;
 export function flushStandbyUsage(): Promise<void> {
@@ -77,12 +115,13 @@ export function flushStandbyUsage(): Promise<void> {
     outbox.invalidateIfChanged();
     const entries = outbox.read().entries;
     if (!entries) throw new Error('Standby usage history is unavailable');
+    const scopePrefix = usageScopePrefix();
     // Bound one background pass. Cooled-down entries do not starve healthy shares.
-    const pending = Object.entries(entries)
-      .filter(([key, row]) => row.sent !== row.sequence && standbyUsageReportBackoff.remaining(usageReportKey(row.shareId, key)) === 0)
-      .slice(0, 100);
+    const pending = selectFlushBatch(entries, scopePrefix, 100);
     for (const [key, row] of pending) {
       assertCurrent();
+      flushCursors.set(scopePrefix, key);
+      if (flushCursors.size > 64) flushCursors.delete(flushCursors.keys().next().value!);
       const backoffKey = usageReportKey(row.shareId, key);
       const priorKind = standbyUsageReportBackoff.kind(backoffKey);
       const probeOptions = priorKind ? { expectedErrors: expectedErrorsForStandbyProbe(priorKind) } : undefined;
@@ -100,13 +139,13 @@ export function flushStandbyUsage(): Promise<void> {
         continue;
       }
       assertCurrent();
-      standbyUsageReportBackoff.success(backoffKey);
       await outbox.updateAtomic(({ value }) => {
         assertCurrent();
         if (!value.entries) throw new Error('Standby usage history is unavailable');
         const current = value.entries[key];
         return { entries: { ...value.entries, ...(current ? { [key]: { ...current, sent: row.sequence } } : {}) } };
       });
+      standbyUsageReportBackoff.success(backoffKey);
     }
   })();
   flushing = work;
@@ -138,10 +177,13 @@ export async function importStandbyUsage(shareId: string): Promise<void> {
       return;
     }
     assertCurrent();
-    standbyUsageImportBackoff.success(key);
     for (const row of rows) await usage.importStandbyTotal(shareId, row);
     assertCurrent();
-    if (rows.length < 100) return;
+    if (rows.length < 100) {
+      // 仅在全部页面拉取并导入完成后清除退避，避免首页成功重置后续页失败的指数退避。
+      standbyUsageImportBackoff.success(key);
+      return;
+    }
     const next = rows.at(-1)!.id;
     if (next <= cursor) throw new Error('Invalid standby usage cursor');
     cursor = next;

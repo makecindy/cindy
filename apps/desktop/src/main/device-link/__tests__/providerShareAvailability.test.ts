@@ -761,4 +761,87 @@ describe('standby client production entry points (all identities/providers are l
       expect(f.netFetch.mock.calls.filter(([url]) => String(url).includes('/good-share/usage-report'))).toHaveLength(1);
     } finally { vi.useRealTimers(); }
   });
+  // Unit: PR #14086 review — page-2 failure must escalate backoff instead of
+  // resetting on page-1 success; a >356 failing backlog must not evict active
+  // backoff entries or starve a trailing healthy share.
+  it('escalates backoff on later usage-read page failures and prevents outbox backlog eviction or starvation', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    let clock = Date.parse('2026-11-30T00:00:00Z');
+    vi.setSystemTime(clock);
+    f.request.mockImplementation(realApi.serverApiFetch);
+    const page1 = Array.from({ length: 100 }, (_, i) => ({
+      id: i.toString(16).padStart(64, '0'), memberId: 'member', guestDeviceId: 'g1', sessionId: 's1',
+      generation: 'gen-1', executorDeviceId: 'standby', providerId: 'group', kind: 'codex',
+      day: '2026-11-30', model: 'allowed', sequence: 1,
+      totals: { turns: 1, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreateTokens: 0, sdkCostUsd: 0 },
+    }));
+    let page2Fails = true;
+    f.netFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.includes('/paged/usage-read')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { cursor?: string };
+        if (!body.cursor) return Response.json(page1);
+        if (page2Fails) return Response.json({ error: { code: 'INVALID_PARAMS' } }, { status: 400 });
+        return Response.json([]);
+      }
+      if (url.includes('/usage-report')) {
+        if (url.includes('/good-share/')) return Response.json({ ok: true });
+        return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
+      }
+      return Response.json({});
+    });
+    try {
+      // Failure #1 (1m backoff): page 1 succeeds, page 2 returns 400.
+      await importStandbyUsage('paged');
+      const pageReads = () => f.netFetch.mock.calls.filter(([url]) => String(url).includes('/paged/usage-read')).length;
+      expect(pageReads()).toBe(2);
+      const warnsAfterFirst = f.log.warn.mock.calls.length;
+      // After 60s -> Failure #2 escalates to 120s (not reset to 60s by page 1!).
+      clock += 60_000; vi.setSystemTime(clock);
+      await importStandbyUsage('paged');
+      expect(pageReads()).toBe(4);
+      expect(f.log.warn.mock.calls.length).toBe(warnsAfterFirst);
+      // At +60s inside the 120s window, must still be skipped!
+      clock += 60_000; vi.setSystemTime(clock);
+      await importStandbyUsage('paged');
+      expect(pageReads()).toBe(4);
+      // At +120s, recovery completes all pages and clears backoff.
+      clock += 60_000; vi.setSystemTime(clock);
+      page2Fails = false;
+      await importStandbyUsage('paged');
+      expect(pageReads()).toBe(6);
+      await importStandbyUsage('paged');
+      expect(pageReads()).toBe(8);
+
+      // Seed 360 failing outbox entries for stale-share + 1 trailing healthy entry for good-share.
+      const outboxFile = path.join(dir, 'provider-share-standby-usage.json');
+      const seeded: Record<string, unknown> = {};
+      for (let i = 0; i < 360; i++) {
+        const key = JSON.stringify(['stale-share', `gen-${i}`, '2026-11-30', 'allowed']);
+        seeded[key] = {
+          shareId: 'stale-share', memberId: 'm1', guestDeviceId: 'g1', sessionId: `s-${i}`,
+          generation: `gen-${i}`, day: '2026-11-30', model: 'allowed', sequence: 1,
+          id: '', kind: '', providerId: '', executorDeviceId: '',
+          totals: { turns: 1, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreateTokens: 0, sdkCostUsd: 0 },
+        };
+      }
+      const goodKey = JSON.stringify(['good-share', 'gen-good', '2026-11-30', 'allowed']);
+      seeded[goodKey] = {
+        shareId: 'good-share', memberId: 'm2', guestDeviceId: 'g2', sessionId: 's-good',
+        generation: 'gen-good', day: '2026-11-30', model: 'allowed', sequence: 1,
+        id: '', kind: '', providerId: '', executorDeviceId: '',
+        totals: { turns: 1, inputTokens: 2, outputTokens: 2, cacheReadTokens: 0, cacheCreateTokens: 0, sdkCostUsd: 0 },
+      };
+      fs.writeFileSync(outboxFile, JSON.stringify({ entries: seeded }));
+      // Pass 1 delivers good-share immediately despite 360 stale-share entries ahead of it.
+      await flushStandbyUsage();
+      expect(f.netFetch.mock.calls.filter(([url]) => String(url).includes('/good-share/usage-report'))).toHaveLength(1);
+      // Four more passes cool down all 360 stale entries without evicting earlier ones.
+      for (let pass = 0; pass < 4; pass++) await flushStandbyUsage();
+      const staleCallsAfterDrain = f.netFetch.mock.calls.filter(([url]) => String(url).includes('/stale-share/usage-report')).length;
+      expect(staleCallsAfterDrain).toBe(360);
+      // An immediate next pass must make ZERO requests (no eviction-induced retry storm).
+      await flushStandbyUsage();
+      expect(f.netFetch.mock.calls.filter(([url]) => String(url).includes('/stale-share/usage-report'))).toHaveLength(360);
+    } finally { vi.useRealTimers(); }
+  });
 });
