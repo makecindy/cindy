@@ -81,7 +81,7 @@ function violationsIn(entries: readonly LocalizedEntry[]): string[] {
 }
 
 describe('主进程手写 catalog 的 Buddy 术语', () => {
-  it('editorCopy 的 13 个语种都不使用 Buddy 禁用译法', () => {
+  it('editorCopy 的 12 个语种都不使用 Buddy 禁用译法', () => {
     const entries = flattenLocalizedCatalog(editorCopy as unknown as Record<string, unknown>);
     // 位置参数也要覆盖：en / zh / ja / ko 都在，缺一个说明展开逻辑漏了。
     for (const locale of ['en', 'zh-CN', 'zh-TW', 'ja', 'ko']) {
