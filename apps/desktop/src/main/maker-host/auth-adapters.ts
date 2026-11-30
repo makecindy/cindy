@@ -1472,6 +1472,14 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
         if (accessToken) return this.withCodexRecoveryRequirement(localState);
       }
       if (this.oauthRecoveryRequiredReason) return this.codexRecoveryRequiredErrorState();
+      if (this.suppressSystemCodexReconcile && !localState.authenticated && !localState.errorReason) {
+        const marker = getActiveInvalidatedSystemCodexAuthMarker(
+          this.codexHome, getSystemCodexAuthPath(), path.join(this.codexHome, 'auth.json'),
+        );
+        if (marker?.reason === CODEX_USER_DISCONNECT_REASON) {
+          return { authenticated: false, errorReason: CODEX_USER_DISCONNECT_REASON };
+        }
+      }
       return {
         authenticated: false,
         errorReason: localState.errorReason ?? this.codexSharedAuthLinkUnavailableReason() ?? 'no_oauth',

@@ -66,7 +66,6 @@ import {
 } from './interruptedTurnAutoResume.js';
 import type { SuppressedTurnErrorOwner } from './autoResumeBookkeeping.js';
 import {
-  OWNER_REMOTE_INPUT,
   restoreTrustedDesktopQueuedOrigin,
   revokeTrustedDesktopQueuedOrigin,
   TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT,
@@ -297,7 +296,6 @@ export interface AgentInputSendOpts {
   classicalStyle?: string;
   /** Queue provenance stamped by the controlled desktop at device-link input IPC entry. */
   fromDeviceLinkClient?: boolean;
-  [OWNER_REMOTE_INPUT]?: true;
   /**
    * 远程设备来源(见 AgentInputQueuedMessage.sourceDevice)。drain 与 steer 都透传:
    * 派发时生成 `[客户端说明]`,落库写 agentMeta.sourceDevice。**由 main 构造,不是 wire 输入。**
@@ -5840,7 +5838,6 @@ export class AgentInputCoordinator {
     // Model-only reference attachments carry Host paths and are not part of the visible message.
     delete projected.contextFiles;
     delete projected.fromDeviceLinkClient;
-    Reflect.deleteProperty(projected, OWNER_REMOTE_INPUT);
     // Main-only wire-assembly hint; renderers mask rows from `text` alone.
     delete projected.agentOmitsTriggerPrefix;
     delete projected.trustedSessionReferenceContexts;
@@ -6616,8 +6613,6 @@ export class AgentInputCoordinator {
         ...(head.uiLanguage ? { uiLanguage: head.uiLanguage } : {}),
         ...(head.classicalStyle ? { classicalStyle: head.classicalStyle } : {}),
         ...(head.fromDeviceLinkClient ? { fromDeviceLinkClient: true } : {}),
-        ...((head as AgentInputQueuedMessage & { [OWNER_REMOTE_INPUT]?: true })[OWNER_REMOTE_INPUT] === true
-          ? { [OWNER_REMOTE_INPUT]: true as const } : {}),
         ...(head.sourceDevice ? { sourceDevice: head.sourceDevice } : {}),
         persistUserMessage: {
           ...(typeof head.autoReviewUserText === 'object' ? { [FORWARDED_REQUEST_RECEIPT]: head.autoReviewUserText } : {}),

@@ -12,6 +12,8 @@ import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import { playHaptic } from '@/platform/haptics';
 import { parseSourceSessionTarget } from '@cindy/maker-shared/message-source';
 import { TaskArchiveUndoSlot } from '@/session/TaskArchiveUndoNotice';
+import { MobileVoiceCallBar } from '@/voice-call/MobileVoiceCallBar';
+import { mobileVoiceCallStore, useMobileVoiceCallState } from '@/voice-call/mobileVoiceCallStore';
 import { composerRowChrome } from '@/session/composerGeometry';
 import { ResizableComposerInputRow } from '@/session/ResizableComposerInputRow';
 import { useComposerDragOpen } from '@/session/useComposerDragOpen';
@@ -78,6 +80,7 @@ import { isInFlightDeviceLinkError, isSharedTaskPeer, isScopedPeer, resolveRemot
 import { takeRefinementContextTail, truncateRefinementReply } from '@cindy/voice-input-core';
 import {
   ArrowDown,
+  AudioLines,
   Camera,
   Check,
   ChevronDown,
@@ -6706,6 +6709,57 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const companionAvatarData = companionDisplay?.display.avatar;
   const companionName = companionDisplay ? resolveRemoteText(companionDisplay.display.title, i18nInstance.language) : '';
   const companionOnline = !remoteUnavailableReason;
+  const voiceCallState = useMobileVoiceCallState();
+  const isVoiceCallForThisSession = Boolean(
+    sessionId
+    && voiceCallState.target
+    && voiceCallState.target.deviceId === deviceId
+    && voiceCallState.target.sessionId === sessionId
+    && voiceCallState.snapshot.phase !== 'idle',
+  );
+  const isVoiceCallActiveElsewhere = Boolean(
+    voiceCallState.target
+    && voiceCallState.snapshot.phase !== 'idle'
+    && !isVoiceCallForThisSession,
+  );
+  const canShowVoiceCallButton = Boolean(
+    companionChat
+    && companionDisplay?.ref.id
+    && !companionEntry.readOnly
+    && !companionEntry.threadRootSessionId
+    && !isScopedPeer(deviceId)
+    && canUseComposer
+    && !shareSelectionActive
+    && queueEditing === null
+    && messageEditing === null
+    && !sending
+    && !messageEditSubmitting
+    && !isVoiceCallForThisSession,
+  );
+  const handleStartCompanionVoiceCall = useCallback(() => {
+    const botId = companionDisplay?.ref.id;
+    if (!botId || !sessionId || isVoiceCallActiveElsewhere) return;
+    playHaptic('commit');
+    mobileVoiceCallStore.startCall({
+      deviceId,
+      deviceName,
+      botId,
+      botName: companionName || t('message.voiceCall.companion'),
+      sessionId,
+    });
+  }, [companionDisplay?.ref.id, companionName, deviceId, deviceName, isVoiceCallActiveElsewhere, sessionId, t]);
+  useLayoutEffect(() => {
+    if (!liveScreensFocused || !sessionId || !isVoiceCallForThisSession) return;
+    return mobileVoiceCallStore.registerInlineOwner(deviceId, sessionId);
+  }, [deviceId, isVoiceCallForThisSession, liveScreensFocused, sessionId]);
+  const hasPendingQuestions = (pendingQuestionIds?.size ?? 0) > 0;
+  useEffect(() => {
+    if (!sessionId || !isVoiceCallForThisSession) return;
+    mobileVoiceCallStore.setQuestionBridge(deviceId, sessionId, hasPendingQuestions);
+    return () => {
+      mobileVoiceCallStore.setQuestionBridge(deviceId, sessionId, false);
+    };
+  }, [deviceId, hasPendingQuestions, isVoiceCallForThisSession, sessionId]);
   // One portrait for replies and the composer status. Keyed by the avatar's fields, not the
   // resource object, so unrelated resource refreshes do not re-render every reply row.
   const companionPortrait = useCallback((size: number) => companionAvatarData
@@ -8038,7 +8092,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   };
 
   const pendingImagePreview = useComposerPendingImagePreview({ attachments, previews: attachmentPreviews, pendingUploads, getUploadedAttachmentId });
-  const renderComposerControls = ({ composerLayout, composerSendUnavailableReason, composerStopDisabledReason, composerStopDisabled, composerShowInlineStop, composerSendSlotIsStop, composerShowSendButton, composerSendDisabled, voiceIsListening, voiceIsProcessing, voiceProcessingIndicator, voiceIsBusy, voiceRecordingTimer, composerVoicePlacement }: SessionComposerControlState): SessionComposerControls => {
+  const renderComposerControls = ({ composerLayout, composerSendUnavailableReason, composerStopDisabledReason, composerStopDisabled, composerShowInlineStop, composerSendSlotIsStop, composerShowSendButton, composerShowVoiceCallButton, composerSendDisabled, voiceIsListening, voiceIsProcessing, voiceProcessingIndicator, voiceIsBusy, voiceRecordingTimer, composerVoicePlacement }: SessionComposerControlState): SessionComposerControls => {
     composerSendTargetEnabledRef.current = composerShowSendButton && !composerLayout.send.disabled;
     if (!composerShowSendButton) sendButtonFrameRef.current = null;
   // 聚焦卡片形态的底部工具排:[+][模型] …… [语音][停止/发送]。
@@ -8388,6 +8442,31 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               size={iconSize.lg}
             />
           )}
+        </RouteActionButton>
+      ) : composerShowVoiceCallButton ? (
+        <RouteActionButton
+          accessibilityLabel={t('message.voiceCall.startCall')}
+          accessibilityHint={
+            isVoiceCallActiveElsewhere
+              ? t('message.voiceCall.inCallWith', { name: voiceCallState.target?.botName ?? '' })
+              : undefined
+          }
+          disabled={isVoiceCallActiveElsewhere}
+          hitSlop={COMPOSER_CONTROL_HIT_SLOP}
+          onPress={handleStartCompanionVoiceCall}
+          pressInFallback
+          pressedStyle={styles.sendButtonPressed}
+          style={[
+            styles.sendButton,
+            isVoiceCallActiveElsewhere && styles.sendButtonInactive,
+          ]}
+          testID="session.voiceCallButton"
+        >
+          <AudioLines
+            color={isVoiceCallActiveElsewhere ? colors.textSecondary : colors.ctaText}
+            size={iconSize.lg}
+            strokeWidth={iconStroke.regular}
+          />
         </RouteActionButton>
       ) : null}
     </>
@@ -12472,7 +12551,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               <TaskArchiveUndoSlot active={liveScreensFocused} />
               <SessionResourceCards state={sessionResourceCards} />
               {!sessionResourceCards.blocked ? (
+                isVoiceCallForThisSession ? (
+                  <View
+                    style={{
+                      paddingHorizontal: composerTouchLayout.composerPaddingHorizontal,
+                      paddingBottom: Math.max(insets.bottom, spacing.sm),
+                    }}
+                  >
+                    <MobileVoiceCallBar mode="inline" />
+                  </View>
+                ) : (
                           <SessionComposerInput
+                canShowVoiceCallButton={canShowVoiceCallButton}
                 promptRecommendation={promptRecommendation}
                 onDismissPromptRecommendation={dismissPromptRecommendation}
                 key={activeComposerDraftScopeKey}
@@ -12522,6 +12612,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 composerPullThrough={composerPullThrough}
                 renderControls={renderComposerControls}
               />
+                )
                         ) : null}
             </>
         )}
@@ -13387,6 +13478,7 @@ interface SessionComposerControlState {
   composerShowInlineStop: boolean;
   composerSendSlotIsStop: boolean;
   composerShowSendButton: boolean;
+  composerShowVoiceCallButton: boolean;
   composerSendDisabled: boolean;
   voiceIsListening: boolean;
   voiceIsProcessing: boolean;
@@ -13403,6 +13495,7 @@ interface SessionComposerControls {
   voiceButton: (style?: StyleProp<ViewStyle>) => ReactNode;
 }
 interface SessionComposerInputProps {
+  canShowVoiceCallButton?: boolean;
   promptRecommendation?: string | null;
   onDismissPromptRecommendation: () => void;
   source: ComposerDraftSource;
@@ -13455,6 +13548,7 @@ interface SessionComposerInputProps {
 
 /** High-frequency editor, dictation, timer and resize state stops at this boundary. */
 function SessionComposerInput({
+  canShowVoiceCallButton = false,
   promptRecommendation,
   onDismissPromptRecommendation,
   source, sessionId, composerInputRef, canUseComposer, canStopComposer, canUseRemoteSessionControls, remoteUnavailableReason, voiceState, voiceStartPending, voiceCaretPlacementPending, voiceError, voiceSpeakerFiltered, canRetryVoice, retryVoiceRecording, canUndoVoiceRefinement, onUndoVoiceRefinement, composerVoiceHoldArmed, setComposerVoiceHoldArmed, modelSheetOpen, permissionSheetOpen, sending, queueBusy, nativeShellLayout, composerTouchLayout, keyboardState, attachmentError, visualFocusComposer, applyRichComposerChange, setComposerDraft, handleComposerInputPressIn, beginPastePlaceholders, failPastePlaceholders, resolvePastedSessionLinkLabel, openVoiceSettings,
@@ -13548,10 +13642,15 @@ function SessionComposerInput({
   // 乐观 pending 期(state 还是 idle)同样要占住发送槽:否则空草稿按下语音时
   // 胶囊先在 12pt 档展开,listening 一到发送键出现又整体跳到 52pt 档。
   const composerShowSendButton = composerLayout.send.visible || voiceStartPending;
+  const composerShowVoiceCallButton = canShowVoiceCallButton
+    && !composerSendSlotIsStop
+    && !composerShowSendButton
+    && !voiceIsBusy
+    && !voiceStartPending;
   const composerVoicePlacement = voiceUiAvailable
     ? resolveMobileComposerVoiceButtonPlacement({
-      // 行尾有发送或占发送位的停止按钮时让位;附件-only(无文字)同样命中。
-      hasTrailingAction: composerSendSlotIsStop || composerShowSendButton,
+      // 行尾有发送、语音通话或占发送位的停止按钮时让位;附件-only(无文字)同样命中。
+      hasTrailingAction: composerSendSlotIsStop || composerShowSendButton || composerShowVoiceCallButton,
     })
     : undefined;
   // 录音计时(红点+m:ss 胶囊);pillWidth 同时驱动语音按钮与工具排占位 slot,
@@ -13791,7 +13890,7 @@ function SessionComposerInput({
   }, [draft.length, voiceIsListening]);
 
 
-  const controls = renderControls({ composerLayout, composerSendUnavailableReason, composerStopDisabledReason, composerStopDisabled, composerShowInlineStop, composerSendSlotIsStop, composerShowSendButton, composerSendDisabled, voiceIsListening, voiceIsProcessing, voiceProcessingIndicator, voiceIsBusy, voiceRecordingTimer, composerVoicePlacement });
+  const controls = renderControls({ composerLayout, composerSendUnavailableReason, composerStopDisabledReason, composerStopDisabled, composerShowInlineStop, composerSendSlotIsStop, composerShowSendButton, composerShowVoiceCallButton, composerSendDisabled, voiceIsListening, voiceIsProcessing, voiceProcessingIndicator, voiceIsBusy, voiceRecordingTimer, composerVoicePlacement });
   return (
     <>
       {visibleRecommendation ? (

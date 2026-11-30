@@ -863,7 +863,8 @@
       "wecom": "企業微信",
       "dingtalk": "釘釘",
       "discord": "Discord"
-    }
+    },
+    "voice": "語音通話"
   },
   "companionImport": {
     "title": "匯入夥伴",

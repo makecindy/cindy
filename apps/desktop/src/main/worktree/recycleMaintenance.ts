@@ -65,6 +65,18 @@ function candidateForSparseOrSubmoduleRetry(record: WorktreeRecycleRecord): bool
     && record.reason === 'recycle-failed';
 }
 
+/**
+ * Older clients ran fallback `fs.rm` through Electron's ASAR-patched `node:fs/promises`,
+ * leaving `.asar` residue (such as `default_app.asar`) paused in `removing` with `ENOTEMPTY`.
+ * Grant one fresh failure budget now that removal uses physical `original-fs`.
+ */
+function grantsAsarRemovalRetry(record: WorktreeRecycleRecord): boolean {
+  return !record.asarRmRetry
+    && record.phase === 'removing'
+    && recyclePolicy(record).state === 'paused'
+    && record.reason === 'ENOTEMPTY';
+}
+
 async function isSparseOrSubmoduleWorktree(worktreePath: string): Promise<boolean> {
   try {
     const stat = await fs.lstat(worktreePath);
@@ -354,6 +366,33 @@ export class WorktreeRecycleMaintenance {
     return granted;
   }
 
+  private async unpauseAsarRemovalRecords(records: readonly WorktreeRecycleRecord[]): Promise<boolean> {
+    let granted = false;
+    for (const candidate of records) {
+      if (!grantsAsarRemovalRetry(candidate)) continue;
+      try {
+        await withWorktreeResourceLock(candidate.meta.path, async () => {
+          const record = await readRecycleRecord(candidate.meta.path);
+          if (!record || record.id !== candidate.id || record.generation !== candidate.generation
+            || !grantsAsarRemovalRetry(record)) return;
+          record.retryPolicy = { state: 'retrying', failures: 0, failedWorkMs: 0 };
+          record.reason = undefined;
+          record.attempts = 0;
+          record.nextAttemptAt = 0;
+          record.asarRmRetry = true;
+          await writeRecycleRecord(record);
+          granted = true;
+        });
+      } catch (error) {
+        log.warn('worktree physical removal retry postponed', {
+          resourceId: candidate.id,
+          code: (error as NodeJS.ErrnoException).code ?? 'unavailable',
+        });
+      }
+    }
+    return granted;
+  }
+
   private async releaseObsoleteSnapshots(): Promise<void> {
     try {
       const db = getDbClient();
@@ -382,6 +421,7 @@ export class WorktreeRecycleMaintenance {
       if (await this.retireRecoveryArchives(records)) records = await listRecycleRecords();
       if (await this.unpauseDeviceIdDriftRecords(records)) records = await listRecycleRecords();
       if (await this.unpauseSparseOrSubmoduleRecords(records)) records = await listRecycleRecords();
+      if (await this.unpauseAsarRemovalRecords(records)) records = await listRecycleRecords();
     }
     if (this.initialPass) await this.releaseObsoleteSnapshots();
     const wakeIds = new Set(this.wakeIds);
