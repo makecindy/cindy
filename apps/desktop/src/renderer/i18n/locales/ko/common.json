@@ -13286,6 +13286,14 @@
       "projectUnavailableItem": "“{{device}}”(으)로 옮기기 · 프로젝트 기능 제한",
       "projectUnavailableMeta": "프로젝트 기능 제한",
       "projectUnavailableNote": "채팅 기록은 계속 동기화됩니다. “{{device}}”에서는 프로젝트 규칙과 자동화가 적용되지 않습니다.",
+      "projectDesktopNotificationUnavailable": "프로젝트 자동화는 평소대로 실행됩니다. 클라우드에서는 데스크톱 알림을 보내지 않습니다. 데스크톱으로 돌아가면 기존 알림 설정이 다시 적용됩니다.",
+      "projectSchedules": {
+        "title": "프로젝트 자동화",
+        "skipped": "이 기기에서 사용할 수 없는 일정({{count}}개)",
+        "configuration": "설정을 읽을 수 없거나 이 기기에서 지원하지 않는 기능이 포함되어 있습니다.",
+        "empty": "이 기기에서 사용할 수 있는 프로젝트 일정이 없습니다.",
+        "more": "처음 20개의 일정만 표시합니다."
+      },
       "targetOutdatedItem": "“{{device}}”(으)로 옮기기 · 이전 버전의 Cindy",
       "targetOutdatedMeta": "이전 버전의 Cindy",
       "olderTargetNote": "채팅 기록은 계속 동기화됩니다. “{{device}}”에서 Cindy를 업데이트하면 프로젝트 규칙과 자동화가 적용됩니다.",

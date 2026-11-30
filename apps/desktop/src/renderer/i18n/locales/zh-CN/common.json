@@ -13286,6 +13286,14 @@
       "projectUnavailableItem": "换到「{{device}}」· 项目功能受限",
       "projectUnavailableMeta": "项目功能受限",
       "projectUnavailableNote": "对话记录照常同步。项目规则和自动化暂时不会在「{{device}}」上生效。",
+      "projectDesktopNotificationUnavailable": "项目自动化照常运行。云端不发桌面系统通知，交回桌面后仍沿用原设置。",
+      "projectSchedules": {
+        "title": "项目自动化",
+        "skipped": "有 {{count}} 个计划在这台设备上暂不支持。",
+        "configuration": "计划的配置无法读取，或包含这台设备暂不支持的功能。",
+        "empty": "这台设备暂无可运行的项目计划。",
+        "more": "仅显示前 20 个计划。"
+      },
       "targetOutdatedItem": "换到「{{device}}」· 旧版 Cindy",
       "targetOutdatedMeta": "旧版 Cindy",
       "olderTargetNote": "对话记录照常同步。更新「{{device}}」上的 Cindy 后，项目规则和自动化才会生效。",

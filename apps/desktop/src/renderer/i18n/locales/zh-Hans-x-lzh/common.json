@@ -13286,6 +13286,14 @@
       "projectUnavailableItem": "移至「{{device}}」· 案之功能有约",
       "projectUnavailableMeta": "案之功能有约",
       "projectUnavailableNote": "言谈之录照常同步。案之规约与自运暂不行于「{{device}}」。",
+      "projectDesktopNotificationUnavailable": "案之自运如常。云端不发桌面系统之报，归还桌面，仍循旧设。",
+      "projectSchedules": {
+        "title": "案之自运",
+        "skipped": "此机暂不支 {{count}} 项排程。",
+        "configuration": "其设不可读，或有此机未备之能。",
+        "empty": "此机尚无可行之案排程。",
+        "more": "仅示前二十项。"
+      },
       "targetOutdatedItem": "移至「{{device}}」· 旧版 Cindy",
       "targetOutdatedMeta": "旧版 Cindy",
       "olderTargetNote": "言谈之录照常同步。更新「{{device}}」上之 Cindy 后，案之规约与自运方行。",

@@ -13286,6 +13286,14 @@
       "projectUnavailableItem": "「{{device}}」に移す · プロジェクト機能に制限あり",
       "projectUnavailableMeta": "プロジェクト機能に制限あり",
       "projectUnavailableNote": "チャット履歴は引き続き同期されます。「{{device}}」ではプロジェクトのルールと自動化は適用されません。",
+      "projectDesktopNotificationUnavailable": "プロジェクトの自動化は通常どおり実行されます。クラウドからデスクトップ通知は送信されません。デスクトップに戻すと元の通知設定が適用されます。",
+      "projectSchedules": {
+        "title": "プロジェクトの自動化",
+        "skipped": "このデバイスでは {{count}} 件のスケジュールを利用できません。",
+        "configuration": "設定を読み取れないか、このデバイスで利用できない機能が含まれています。",
+        "empty": "このデバイスで利用できるプロジェクトのスケジュールはありません。",
+        "more": "最初の20件を表示しています。"
+      },
       "targetOutdatedItem": "「{{device}}」に移す · 旧バージョンの Cindy",
       "targetOutdatedMeta": "旧バージョンの Cindy",
       "olderTargetNote": "チャット履歴は引き続き同期されます。「{{device}}」の Cindy を更新すると、プロジェクトのルールと自動化が適用されます。",

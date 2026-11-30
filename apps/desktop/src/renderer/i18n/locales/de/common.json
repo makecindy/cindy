@@ -13336,6 +13336,14 @@
       "projectUnavailableItem": "Auf „{{device}}“ verschieben · eingeschränkte Projektfunktionen",
       "projectUnavailableMeta": "Projektfunktionen eingeschränkt",
       "projectUnavailableNote": "Der Chatverlauf wird weiter synchronisiert. Projektregeln und Automatisierungen gelten auf „{{device}}“ nicht.",
+      "projectDesktopNotificationUnavailable": "Projektautomatisierungen laufen wie gewohnt. In der Cloud gibt es keine Desktop-Benachrichtigungen. Beim Wechsel zurück auf einen Desktop gelten wieder die ursprünglichen Einstellungen.",
+      "projectSchedules": {
+        "title": "Projektautomatisierungen",
+        "skipped": "Auf diesem Gerät nicht verfügbare Zeitpläne ({{count}})",
+        "configuration": "Die Einstellungen konnten nicht gelesen werden oder nutzen Funktionen, die auf diesem Gerät nicht verfügbar sind.",
+        "empty": "Auf diesem Gerät sind keine Projektzeitpläne verfügbar.",
+        "more": "Die ersten 20 Zeitpläne werden angezeigt."
+      },
       "targetOutdatedItem": "Auf „{{device}}“ verschieben · ältere Cindy-Version",
       "targetOutdatedMeta": "Ältere Cindy-Version",
       "olderTargetNote": "Der Chatverlauf wird weiter synchronisiert. Sobald du Cindy auf „{{device}}“ aktualisierst, gelten dort die Projektregeln und Automatisierungen.",

@@ -494,6 +494,18 @@ describe('BotHomeComputerSetting', () => {
     await waitFor(() => expect(maker.switchCompanionHome).toHaveBeenCalledWith('mia', target.deviceId, undefined));
   });
 
+  // M1 / unit: a selectable v4 cloud target needs the notification caveat
+  // before the user commits the move. A desktop target has no caveat.
+  it.each([cloud, laptop])('explains the desktop notification limit only when moving to the cloud ($name)', async target => {
+    maker.getCompanionHomeChoices.mockResolvedValue(local([target]));
+    show(snapshot('desk'));
+    openMenu();
+    fireEvent.click(await screen.findByText(`bots.cloud.switchTo:${JSON.stringify({ device: target.name })}`));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog.textContent?.includes('bots.cloud.projectDesktopNotificationUnavailable')).toBe(target === cloud);
+    expect(maker.switchCompanionHome).not.toHaveBeenCalled();
+  });
+
   it('explains a local Cindy conflict when changing the main computer', async () => {
     h.ensureLoaded.mockResolvedValue([{ id: 'local-orphan', status: 'active' }]);
     maker.getCompanionHomeChoices.mockResolvedValue(local());

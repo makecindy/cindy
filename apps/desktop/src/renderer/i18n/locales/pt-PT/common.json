@@ -13446,6 +13446,14 @@
       "projectUnavailableItem": "Mover para «{{device}}» · funcionalidades de projeto limitadas",
       "projectUnavailableMeta": "Funcionalidades de projeto limitadas",
       "projectUnavailableNote": "O histórico da conversa continua sincronizado. As regras e automatizações do projeto não se aplicam em «{{device}}».",
+      "projectDesktopNotificationUnavailable": "As automatizações do projeto são executadas normalmente. A nuvem não envia notificações de ambiente de trabalho. As definições originais são aplicadas ao regressar a um computador com interface gráfica.",
+      "projectSchedules": {
+        "title": "Automatizações do projeto",
+        "skipped": "Agendamentos indisponíveis neste dispositivo ({{count}})",
+        "configuration": "Não foi possível ler as definições ou estas usam funcionalidades indisponíveis neste dispositivo.",
+        "empty": "Não existem agendamentos do projeto disponíveis neste dispositivo.",
+        "more": "São apresentados apenas os primeiros 20 agendamentos."
+      },
       "targetOutdatedItem": "Mover para «{{device}}» · versão anterior do Cindy",
       "targetOutdatedMeta": "Versão anterior do Cindy",
       "olderTargetNote": "O histórico da conversa continua sincronizado. As regras e automatizações do projeto ficam disponíveis quando atualizar o Cindy em «{{device}}».",

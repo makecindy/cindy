@@ -13446,6 +13446,14 @@
       "projectUnavailableItem": "Déplacer vers « {{device}} » · fonctions de projet limitées",
       "projectUnavailableMeta": "Fonctions de projet limitées",
       "projectUnavailableNote": "L’historique de conversation reste synchronisé. Les règles et automatisations du projet ne s’appliquent pas sur « {{device}} ».",
+      "projectDesktopNotificationUnavailable": "Les automatisations du projet s’exécutent normalement. Le cloud n’envoie pas de notifications de bureau. Les réglages d’origine s’appliqueront de nouveau au retour sur un ordinateur.",
+      "projectSchedules": {
+        "title": "Automatisations du projet",
+        "skipped": "Planifications indisponibles sur cet appareil ({{count}})",
+        "configuration": "Les réglages n’ont pas pu être lus ou utilisent des fonctions indisponibles sur cet appareil.",
+        "empty": "Aucune planification de projet n’est disponible sur cet appareil.",
+        "more": "Seules les 20 premières planifications sont affichées."
+      },
       "targetOutdatedItem": "Déplacer vers « {{device}} » · version antérieure de Cindy",
       "targetOutdatedMeta": "Version antérieure de Cindy",
       "olderTargetNote": "L’historique de conversation reste synchronisé. Les règles et automatisations du projet s’appliqueront après la mise à jour de Cindy sur « {{device}} ».",
