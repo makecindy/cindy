@@ -1396,8 +1396,8 @@ describe('被控端控制链路生命周期', () => {
     const listActive = vi.fn(() => new Promise<string[]>((resolve) => {
       activeReleases.push(() => resolve([]));
     }));
-    const getCaps = vi.fn((_event: unknown, agent: string) => new Promise<{ agent: string }>((resolve) => {
-      capReleases.push(() => resolve({ agent }));
+    const getCaps = vi.fn((_event: unknown, agent: unknown) => new Promise<{ agent: string }>((resolve) => {
+      capReleases.push(() => resolve({ agent: String(agent) }));
     }));
     registry.register('maker:list-active', listActive);
     registry.register('maker:get-capabilities', getCaps);
@@ -1565,6 +1565,117 @@ describe('被控端控制链路生命周期', () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(calls.invokeResult.filter((call) => call.dst === 'ctrl-rev')).toEqual([]);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：wireInboundDispatch -> handleInvoke -> sendAuthorizedInvokeResultSafe ->
+  //   enqueueRemoteInvokeResult / flushRemoteInvokeResultOutbox，验证控制端在 16 条普通执行与多条合并等待者同时
+  //   完成后遭遇本地发送背压时，所有已准入合并等待者的回包均能保留在独立的 coalesced-waiter outbox 配额内，
+  //   恢复后完整补发，且不会侵占普通执行配额或突破 per-controller / global 等待者回包上限。
+  // - Bug／规则依据：Greptile PR #14213 P1 指出，合并等待者不再占执行槽后，若回包仍与普通执行共用 16/64
+  //   outbox 条数上限，背压期间已完成的合并等待者回包会被丢弃并迫使控制端干等超时。
+  // - 现有覆盖缺口：此前仅测试了交互类请求在 outbox 满后的预留槽位，未覆盖合并等待者在满执行队列 + 发送背压下
+  //   的 outbox 保留、恢复补发与两池互相隔离。
+  // - 最小失败输入：单控制端 1 条 maker:get-capabilities leader + 15 条 maker:list-active 占满 16 执行槽，
+  //   另加 15 条同参合并等待者，在 sendInvokeResult 抛 BACKPRESSURE 时全部完成。
+  // - tier：unit（纯内存 fakeClient + registry，<20ms）。
+  it('发送背压期间，已准入的合并等待者回包拥有对称 outbox 槽位，恢复后完整补发且不挤占普通执行配额', async () => {
+    remoteControlEnabled = true;
+    const activeReleases: Array<() => void> = [];
+    const capReleases: Array<() => void> = [];
+    registry.register('maker:list-active', vi.fn(() => new Promise<string[]>((resolve) => {
+      activeReleases.push(() => resolve(['s-ok']));
+    })));
+    registry.register('maker:get-capabilities', vi.fn((_event: unknown, agent: unknown) => new Promise<{ agent: string }>((resolve) => {
+      capReleases.push(() => resolve({ agent: String(agent) }));
+    })));
+
+    const { client, calls, feed } = makeFakeClient();
+    const mutableClient = client as unknown as {
+      sendInvokeResult: (dst: string, requestId: string, payload: unknown) => void;
+    };
+    const sendInvokeResult = mutableClient.sendInvokeResult;
+    let blockedForCtrlA = true;
+    mutableClient.sendInvokeResult = (dst, requestId, payload) => {
+      if (dst === 'ctrl-a' && blockedForCtrlA) {
+        throw new DeviceLinkError('BACKPRESSURE', 'socket buffer full');
+      }
+      sendInvokeResult(dst, requestId, payload);
+    };
+    wireInboundDispatch(client);
+
+    const perCtrlExecLimit = dispatchTesting.remoteInvokeInFlightPerControllerLimit;
+    const perFlightWaiterLimit = dispatchTesting.remoteInvokeCoalescedWaitersPerFlightLimit;
+    const perCtrlWaiterLimit = dispatchTesting.remoteInvokeCoalescedWaitersPerControllerLimit;
+
+    // 1) Fill ctrl-a's 16 execution slots (1 leader + 15 non-coalescible) + 15 coalesced waiters.
+    feed({ v: 1, kind: 'invoke', id: 'cap-leader', src: 'ctrl-a', payload: { channel: 'maker:get-capabilities', args: ['claude-code'] } });
+    for (let i = 1; i < perCtrlExecLimit; i += 1) {
+      feed({ v: 1, kind: 'invoke', id: `exec-${i}`, src: 'ctrl-a', payload: { channel: 'maker:list-active', args: [] } });
+    }
+    for (let i = 0; i < perFlightWaiterLimit; i += 1) {
+      feed({ v: 1, kind: 'invoke', id: `waiter-${i}`, src: 'ctrl-a', payload: { channel: 'maker:get-capabilities', args: ['claude-code'] } });
+    }
+    await vi.waitFor(() => {
+      expect(capReleases).toHaveLength(1);
+      expect(activeReleases).toHaveLength(perCtrlExecLimit - 1);
+    });
+
+    // 2) Complete all 16 executions + 15 coalesced waiters while ctrl-a send path is backpressured.
+    activeReleases.forEach((release) => release());
+    capReleases.forEach((release) => release());
+    const expectedQueued = perCtrlExecLimit + perFlightWaiterLimit;
+    await vi.waitFor(() => {
+      expect(dispatchTesting.remoteInvokeResultOutboxSize()).toBe(expectedQueued);
+    });
+    expect(calls.invokeResult.filter((call) => call.dst === 'ctrl-a')).toEqual([]);
+
+    // 3) Outbox pools remain strictly bounded and isolated:
+    //    - A 17th normal execution reply for ctrl-a is still rejected.
+    expect(dispatchTesting.sendInvokeResultSafe(
+      client, 'ctrl-a', 'exec-overflow', { ok: true, result: [] }, 'maker:list-active',
+    )).toBe(false);
+    //    - Filling the final (16th) coalesced-waiter outbox slot succeeds, and the 17th is rejected.
+    const remainingWaiterSlots = perCtrlWaiterLimit - perFlightWaiterLimit;
+    for (let i = 0; i < remainingWaiterSlots; i += 1) {
+      expect(dispatchTesting.sendInvokeResultSafe(
+        client, 'ctrl-a', `extra-waiter-${i}`, { ok: true, result: { agent: 'claude-code' } },
+        'maker:get-capabilities', ['claude-code'], undefined, true,
+      )).toBe(true);
+    }
+    expect(dispatchTesting.sendInvokeResultSafe(
+      client, 'ctrl-a', 'waiter-overflow', { ok: true, result: { agent: 'claude-code' } },
+      'maker:get-capabilities', ['claude-code'], undefined, true,
+    )).toBe(false);
+
+    // 4) Another controller's normal execution is unaffected while ctrl-a's outbox holds 16 exec + 16 waiters.
+    feed({ v: 1, kind: 'invoke', id: 'ctrl-b-exec', src: 'ctrl-b', payload: { channel: 'maker:list-active', args: [] } });
+    await vi.waitFor(() => expect(activeReleases).toHaveLength(perCtrlExecLimit));
+    activeReleases[perCtrlExecLimit - 1]!();
+    await vi.waitFor(() => {
+      expect(calls.invokeResult).toContainEqual({
+        dst: 'ctrl-b', requestId: 'ctrl-b-exec', payload: { ok: true, result: ['s-ok'] },
+      });
+    });
+
+    // 5) Lift send backpressure and flush: every admitted execution and coalesced waiter reply is delivered.
+    blockedForCtrlA = false;
+    dispatchTesting.flushRemoteInvokeResultOutbox();
+    expect(dispatchTesting.remoteInvokeResultOutboxSize()).toBe(0);
+    const ctrlAReplies = calls.invokeResult.filter((call) => call.dst === 'ctrl-a');
+    expect(ctrlAReplies).toHaveLength(perCtrlExecLimit + perCtrlWaiterLimit);
+    expect(ctrlAReplies).toContainEqual({
+      dst: 'ctrl-a',
+      requestId: 'cap-leader',
+      payload: { ok: true, result: expect.objectContaining({ agent: 'claude-code' }) },
+    });
+    for (let i = 0; i < perFlightWaiterLimit; i += 1) {
+      expect(ctrlAReplies).toContainEqual({
+        dst: 'ctrl-a',
+        requestId: `waiter-${i}`,
+        payload: { ok: true, result: expect.objectContaining({ agent: 'claude-code' }) },
+      });
+    }
   });
 
   // 控制端把 16 个名额填满历史 / 列表读取后,用户正在等的发送以前会被 BACKPRESSURE 打回、

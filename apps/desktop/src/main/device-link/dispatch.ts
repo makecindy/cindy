@@ -395,6 +395,7 @@ interface QueuedRemoteInvokeResult {
   fingerprint?: string;
   bytes: number;
   queuedAt: number;
+  coalescedWaiter?: boolean;
 }
 
 /** 列表或共享任务订阅恢复时通知 host 定向补发活动状态。 */
@@ -1544,6 +1545,7 @@ let inFlightCoalescedWaiterCount = 0;
 const remoteListingFlights = new Map<string, InFlightRemoteInvoke>();
 const remoteInvokeResultOutbox = new Map<string, QueuedRemoteInvokeResult>();
 let remoteInvokeResultOutboxBytes = 0;
+let remoteInvokeResultOutboxCoalescedWaiterCount = 0;
 let remoteInvokeResultOutboxTimer: ReturnType<typeof setTimeout> | null = null;
 /** 显式 link-close/撤权世代；旧世代仍在执行的 IPC 完成后不得把结果送进新链路。 */
 const remoteInvokeLinkEpoch = new Map<string, number>();
@@ -3808,6 +3810,7 @@ async function handleInvoke(
       payload?.channel,
       payload?.args,
       fingerprint,
+      queued.coalescedWaiter,
     )) {
       throw new DeviceLinkError('BACKPRESSURE', 'queued invoke-result could not be retried');
     }
@@ -3849,6 +3852,7 @@ async function handleInvoke(
       payload?.channel,
       payload?.args,
       fingerprint,
+      inFlight.coalescedWaiter,
     )) {
       throw new DeviceLinkError('BACKPRESSURE', 'in-flight invoke-result could not be queued');
     }
@@ -3904,7 +3908,8 @@ async function handleInvoke(
       || controllerAdmission.bytes + invokeBytes > REMOTE_INVOKE_IN_FLIGHT_PER_CONTROLLER_BYTES
     );
     const globalAtLimit = (
-      inFlightCoalescedWaiterCount >= REMOTE_INVOKE_COALESCED_WAITERS_GLOBAL_LIMIT
+      inFlightCoalescedWaiterCount + remoteInvokeResultOutboxCoalescedWaiterCount
+        >= REMOTE_INVOKE_COALESCED_WAITERS_GLOBAL_LIMIT
       || inFlightRemoteInvokeBytes + remoteInvokeResultOutboxBytes + invokeBytes
         > REMOTE_INVOKE_IN_FLIGHT_BYTES
     );
@@ -3953,6 +3958,7 @@ async function handleInvoke(
       payload?.channel,
       payload?.args,
       fingerprint,
+      true,
     )) {
       throw new DeviceLinkError('BACKPRESSURE', 'coalesced invoke-result could not be queued');
     }
@@ -3968,7 +3974,8 @@ async function handleInvoke(
       + (fileBlock ? REMOTE_INVOKE_FILE_BLOCK_EXTRA_PER_CONTROLLER_BYTES : 0)
   );
   const globalExecutions =
-    (inFlightRemoteInvokeResults.size - inFlightCoalescedWaiterCount) + remoteInvokeResultOutbox.size;
+    (inFlightRemoteInvokeResults.size - inFlightCoalescedWaiterCount)
+    + (remoteInvokeResultOutbox.size - remoteInvokeResultOutboxCoalescedWaiterCount);
   const globalAtLimit = (
     globalExecutions >= REMOTE_INVOKE_IN_FLIGHT_LIMIT
       + (interactive ? REMOTE_INVOKE_INTERACTIVE_EXTRA_GLOBAL : 0)
@@ -4229,7 +4236,8 @@ function remoteInvokeAdmissionState(src: string): {
   for (const entry of remoteInvokeResultOutbox.values()) {
     if (entry.src !== src) continue;
     messages += 1;
-    executions += 1;
+    if (entry.coalescedWaiter) coalescedWaiters += 1;
+    else executions += 1;
     bytes += entry.bytes;
   }
   return { messages, executions, coalescedWaiters, bytes };
@@ -4312,6 +4320,7 @@ function clearRemoteInvokeStateFor(deviceId: string): void {
     if (!key.startsWith(prefix)) continue;
     remoteInvokeResultOutbox.delete(key);
     remoteInvokeResultOutboxBytes -= queued.bytes;
+    if (queued.coalescedWaiter) remoteInvokeResultOutboxCoalescedWaiterCount -= 1;
   }
   if (remoteInvokeResultOutbox.size === 0) clearRemoteInvokeResultOutboxTimer();
 }
@@ -4442,6 +4451,7 @@ function sendInvokeResultSafe(
   channel?: string,
   args?: unknown[],
   fingerprint?: string,
+  coalescedWaiter = false,
 ): boolean {
   const key = `${src}\u0000${requestId}`;
   const sanitized = sanitizeMessageInvokeResult(
@@ -4498,6 +4508,7 @@ function sendInvokeResultSafe(
     fingerprint,
     bytes: invokeResultOutboxBytes(attempt.result, fingerprint),
     queuedAt: Date.now(),
+    ...(coalescedWaiter ? { coalescedWaiter: true } : {}),
   });
 }
 
@@ -4582,15 +4593,24 @@ function invokeResultOutboxBytes(
   return invokeResultWireBytes(result) + (fingerprint === undefined ? 0 : encodedByteLength(fingerprint));
 }
 
-function remoteInvokeResultOutboxState(src: string): { messages: number; bytes: number } {
+function remoteInvokeResultOutboxState(src: string): {
+  messages: number;
+  executions: number;
+  coalescedWaiters: number;
+  bytes: number;
+} {
   let messages = 0;
+  let executions = 0;
+  let coalescedWaiters = 0;
   let bytes = 0;
   for (const entry of remoteInvokeResultOutbox.values()) {
     if (entry.src !== src) continue;
     messages += 1;
+    if (entry.coalescedWaiter) coalescedWaiters += 1;
+    else executions += 1;
     bytes += entry.bytes;
   }
-  return { messages, bytes };
+  return { messages, executions, coalescedWaiters, bytes };
 }
 
 function enqueueRemoteInvokeResult(entry: QueuedRemoteInvokeResult): boolean {
@@ -4600,28 +4620,44 @@ function enqueueRemoteInvokeResult(entry: QueuedRemoteInvokeResult): boolean {
     return true;
   }
   const controllerOutbox = remoteInvokeResultOutboxState(entry.src);
-  // Admission lets an interactive request run beyond the message limits; its reply
-  // must have a slot too, or the controller times out on a write that already took
-  // effect. Reserve exactly the admission headroom (bytes stay unrelaxed).
-  const interactive = !!entry.channel && isInteractiveInvoke(entry.channel, entry.args);
+  // Admission lets interactive requests and coalesced listing waiters run beyond the
+  // base execution limits; their replies need matching outbox slots so backpressure
+  // does not drop an already-admitted reply and force the controller to wait for timeout
+  // (shared byte caps stay unrelaxed).
+  const interactive = !entry.coalescedWaiter && !!entry.channel && isInteractiveInvoke(entry.channel, entry.args);
+  const globalOutboxExecutions =
+    remoteInvokeResultOutbox.size - remoteInvokeResultOutboxCoalescedWaiterCount;
+  const countAtLimit = entry.coalescedWaiter
+    ? (
+        controllerOutbox.coalescedWaiters >= REMOTE_INVOKE_COALESCED_WAITERS_PER_CONTROLLER_LIMIT
+        || remoteInvokeResultOutboxCoalescedWaiterCount >= REMOTE_INVOKE_COALESCED_WAITERS_GLOBAL_LIMIT
+      )
+    : (
+        controllerOutbox.executions
+          >= REMOTE_INVOKE_RESULT_OUTBOX_PER_CONTROLLER_LIMIT
+            + (interactive ? REMOTE_INVOKE_INTERACTIVE_EXTRA_PER_CONTROLLER : 0)
+        || globalOutboxExecutions
+          >= REMOTE_INVOKE_RESULT_OUTBOX_LIMIT
+            + (interactive ? REMOTE_INVOKE_INTERACTIVE_EXTRA_GLOBAL : 0)
+      );
   if (
     entry.bytes <= 0
-    || controllerOutbox.messages
-      >= REMOTE_INVOKE_RESULT_OUTBOX_PER_CONTROLLER_LIMIT + (interactive ? REMOTE_INVOKE_INTERACTIVE_EXTRA_PER_CONTROLLER : 0)
+    || countAtLimit
     || controllerOutbox.bytes + entry.bytes > REMOTE_INVOKE_RESULT_OUTBOX_PER_CONTROLLER_BYTES
-    || remoteInvokeResultOutbox.size
-      >= REMOTE_INVOKE_RESULT_OUTBOX_LIMIT + (interactive ? REMOTE_INVOKE_INTERACTIVE_EXTRA_GLOBAL : 0)
     || remoteInvokeResultOutboxBytes + entry.bytes > REMOTE_INVOKE_RESULT_OUTBOX_BYTES
   ) {
     log.error(
       `invoke-result outbox full for ${entry.channel ?? '?'} to ${shortId(entry.src)} ` +
-      `(controllerMessages=${controllerOutbox.messages}, controllerBytes=${controllerOutbox.bytes}, ` +
-      `messages=${remoteInvokeResultOutbox.size}, bytes=${remoteInvokeResultOutboxBytes})`,
+      `(controllerMessages=${controllerOutbox.messages}, controllerExecutions=${controllerOutbox.executions}, ` +
+      `controllerCoalescedWaiters=${controllerOutbox.coalescedWaiters}, controllerBytes=${controllerOutbox.bytes}, ` +
+      `messages=${remoteInvokeResultOutbox.size}, coalescedWaiters=${remoteInvokeResultOutboxCoalescedWaiterCount}, ` +
+      `bytes=${remoteInvokeResultOutboxBytes})`,
     );
     return false;
   }
   remoteInvokeResultOutbox.set(key, entry);
   remoteInvokeResultOutboxBytes += entry.bytes;
+  if (entry.coalescedWaiter) remoteInvokeResultOutboxCoalescedWaiterCount += 1;
   log.warn(
     `queued invoke-result after local send backpressure for ${entry.channel ?? '?'} ` +
     `to ${shortId(entry.src)} request=${shortId(entry.requestId)}` +
@@ -4640,6 +4676,7 @@ function removeRemoteInvokeResultOutboxEntry(key: string, sent = false): void {
   }
   remoteInvokeResultOutbox.delete(key);
   remoteInvokeResultOutboxBytes -= queued.bytes;
+  if (queued.coalescedWaiter) remoteInvokeResultOutboxCoalescedWaiterCount -= 1;
   if (remoteInvokeResultOutbox.size === 0) clearRemoteInvokeResultOutboxTimer();
 }
 
@@ -4693,7 +4730,7 @@ function flushAuthorizedBotOutboxEntry(key: string, queued: QueuedRemoteInvokeRe
     if (remoteInvokeResultOutbox.get(key) !== queued || activeClient !== client ||
         (remoteInvokeLinkEpoch.get(queued.src) ?? 0) !== epoch || !broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)) return;
     sendInvokeResultSafe(client, queued.src, queued.requestId,
-      currentRemoteInvokeAdmissionFailure(queued.src) ?? result, queued.channel, queued.args, queued.fingerprint);
+      currentRemoteInvokeAdmissionFailure(queued.src) ?? result, queued.channel, queued.args, queued.fingerprint, queued.coalescedWaiter);
   }).catch(() => log.warn('remote Bot reply authorization failed')).finally(() => {
     botInvokeOutboxChecks.delete(key);
     if (remoteInvokeResultOutbox.size > 0) scheduleRemoteInvokeResultOutboxFlush();
@@ -6512,6 +6549,7 @@ const __testing = {
     invalidateSharedProviderCatalogCache();
     remoteInvokeResultOutbox.clear();
     remoteInvokeResultOutboxBytes = 0;
+    remoteInvokeResultOutboxCoalescedWaiterCount = 0;
     clearRemoteInvokeResultOutboxTimer();
     remoteInvokeLinkEpoch.clear();
     topicSubscriptionControllers.clear();
