@@ -64,6 +64,9 @@ const SESSION_TOKEN_ENV = 'CINDY_PI_SESSION_TOKEN';
 const RENAME_RETRY_ATTEMPTS = 10;
 const RENAME_RETRY_STEP_MS = 25;
 const RENAME_RETRY_MAX_MS = 100;
+const READ_RETRY_ATTEMPTS = 5;
+const READ_RETRY_STEP_MS = 10;
+const READ_RETRY_MAX_MS = 50;
 // Terminal status has no next tick to fall back on, so it gets its own, wider
 // budget (~5s of sleeps on top of each write's own rename retries).
 const TERMINAL_STATUS_ATTEMPTS = 20;
@@ -80,6 +83,19 @@ function readJson(file) {
 
 function sleepSync(ms) {
   try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch (_) {}
+}
+
+function readJsonWithRetry(file) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return readJson(file);
+    } catch (error) {
+      const code = error && error.code;
+      const transient = code === 'EPERM' || code === 'EACCES' || code === 'EBUSY';
+      if (!transient || attempt >= READ_RETRY_ATTEMPTS - 1) throw error;
+      sleepSync(Math.min(READ_RETRY_STEP_MS * (attempt + 1), READ_RETRY_MAX_MS));
+    }
+  }
 }
 
 function renameWithRetry(tmp, file) {
@@ -509,7 +525,7 @@ function main() {
     }
     for (const file of files) {
       let control;
-      try { control = readJson(path.join(controlDir, file)); } catch (_) { continue; }
+      try { control = readJsonWithRetry(path.join(controlDir, file)); } catch (_) { continue; }
       if (!control || control.action !== 'stop' || control.version !== CONTROL_VERSION) continue;
       const requestId = typeof control.requestId === 'string' ? control.requestId : '';
       if (requestId && state.processedControlIds.has(requestId)) continue;
@@ -688,7 +704,7 @@ function main() {
       }).flatMap(function (file) {
         const filePath = path.join(controlDir, file);
         try {
-          const control = readJson(filePath);
+          const control = readJsonWithRetry(filePath);
           let modifiedAt = 0;
           try { modifiedAt = fs.statSync(filePath).mtimeMs; } catch (_) {}
           return [{ file: file, filePath: filePath, control: control, modifiedAt: modifiedAt }];
