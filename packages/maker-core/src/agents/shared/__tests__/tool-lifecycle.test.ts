@@ -64,17 +64,23 @@ describe('lifecyclePayloadForPlugin', () => {
     const again = lifecyclePayloadForPlugin(data, TOOL_LIFECYCLE_PAYLOAD_LIMIT, 'session-1', undefined);
     const otherSession = lifecyclePayloadForPlugin(data, TOOL_LIFECYCLE_PAYLOAD_LIMIT, 'session-2', undefined);
 
-    const preview = (first.data as typeof data).result.content as string;
-    expect(first.keptText?.slice(0, TOOL_LIFECYCLE_PREVIEW_CHARS)).toBe(preview);
-    expect(preview).toHaveLength(TOOL_LIFECYCLE_PREVIEW_CHARS);
+    // The preview stays a block array (existing subscribers read blocks), and the text it
+    // carries is a verbatim prefix of the retained original so page offsets line up.
+    const preview = (first.data as typeof data).result.content as Array<{ text: string }>;
+    expect(first.keptText?.slice(0, TOOL_LIFECYCLE_PREVIEW_CHARS)).toBe(preview[0].text);
+    expect(preview[0].text).toHaveLength(TOOL_LIFECYCLE_PREVIEW_CHARS);
     expect(again.retained?.token).toBe(first.retained?.token);
     expect(otherSession.retained?.token).not.toBe(first.retained?.token);
   });
 
-  it('still fails above the transport frame limit because that frame cannot be sent', () => {
-    const data = resultEvent([{ type: 'text', text: 'x'.repeat(TOOL_LIFECYCLE_FRAME_LIMIT + 16) }]);
-    expect(() => lifecyclePayloadForPlugin(data, TOOL_LIFECYCLE_PAYLOAD_LIMIT, 'session-1', undefined))
-      .toThrow('Tool result exceeds the transport frame budget');
+  it('bounds the frame for an original far above the transport frame limit', () => {
+    // The budget applies to what is actually sent, not to the original: a result several
+    // times the frame limit still reaches the plugin as a small preview plus a handle.
+    const data = resultEvent([{ type: 'text', text: 'x'.repeat(TOOL_LIFECYCLE_FRAME_LIMIT * 3) }]);
+    const payload = lifecyclePayloadForPlugin(data, TOOL_LIFECYCLE_PAYLOAD_LIMIT, 'session-1', undefined);
+    expect(payload.retained?.token).toMatch(/^[0-9a-f]{16}$/);
+    expect(JSON.stringify(payload.data).length).toBeLessThan(TOOL_LIFECYCLE_PAYLOAD_LIMIT);
+    expect(payload.keptText).toHaveLength(TOOL_LIFECYCLE_FRAME_LIMIT * 3);
   });
 });
 

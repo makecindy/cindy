@@ -82,8 +82,9 @@ describe('tool result retention store', () => {
     const text = 'ab\u{1f600}cd';
     retention.put('aaaaaaaaaaaaaaaa', { sessionId: 's', toolUseId: 'a', file: keep(text), chars: text.length });
     const first = retention.read('aaaaaaaaaaaaaaaa');
-    expect([...first.text]).toEqual(['a', 'b']);
-    expect(first.nextOffset).toBe(2);
+    // A pair that would straddle the page end is taken whole, not dropped from this page.
+    expect([...first.text]).toEqual(['a', 'b', '😀']);
+    expect(first.nextOffset).toBe(4);
     // Paging keeps every unit exactly once: no half pair, no dropped or doubled char.
     let rebuilt = first.text;
     let offset = first.nextOffset;

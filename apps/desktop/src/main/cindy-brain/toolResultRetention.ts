@@ -50,7 +50,7 @@ function readPage(entry: RetainedToolResult, start: number, want: number, pageCh
   const total = entry.chars;
   if (start >= total) return { text: '', nextOffset: null, chars: total };
   let from = start;
-  let count = Math.min(total - from, Math.min(pageChars, Math.max(1, want)));
+  const span = Math.min(total - from, Math.min(pageChars, Math.max(1, want)));
   let fd: number | null = null;
   try {
     fd = openSync(entry.file, 'r');
@@ -59,13 +59,16 @@ function readPage(entry: RetainedToolResult, start: number, want: number, pageCh
       readSync(fd, pair, 0, 2, from * 2);
       if (pair.readUInt16LE(0) >= 0xdc00 && pair.readUInt16LE(0) <= 0xdfff) from -= 1;
     }
-    count = Math.min(total - from, count + (start - from));
-    const bytes = Buffer.alloc(count * 2);
-    const read = readSync(fd, bytes, 0, count * 2, from * 2);
+    const available = Math.min(total - from, span + (start - from));
+    // Read one unit past the page: the page may end on a high surrogate whose partner is next.
+    const bytes = Buffer.alloc((available + 1) * 2);
+    const read = readSync(fd, bytes, 0, (available + 1) * 2, from * 2);
     let text = bytes.toString('utf16le', 0, read);
-    const last = text.charCodeAt(text.length - 1);
-    // A trailing high surrogate means the page ended inside a pair; give the pair to the next page.
-    if (text.length > 1 && last >= 0xd800 && last <= 0xdbff) text = text.slice(0, -1);
+    // `limit: 1` is legal, so a one-unit page may still be a pair start: take the pair whole
+    // instead of returning half a character that the next page then repeats.
+    const last = text.charCodeAt(available - 1);
+    const keep = last >= 0xd800 && last <= 0xdbff && text.length > available ? available + 1 : available;
+    text = text.slice(0, Math.min(keep, text.length));
     const end = from + text.length;
     return { text, nextOffset: end < total ? end : null, chars: total };
   } catch {
@@ -86,8 +89,11 @@ export function createToolResultRetention(
   const evictOldest = (): boolean => {
     const oldest = entries.keys().next();
     if (oldest.done) return false;
-    chars -= entries.get(oldest.value)!.chars;
+    const entry = entries.get(oldest.value)!;
+    chars -= entry.chars;
     entries.delete(oldest.value);
+    // The file is the original; a handle table bound that leaves the bytes behind is not a bound.
+    try { rmSync(entry.file, { force: true }); } catch { /* best effort: the agent home is swept too */ }
     return true;
   };
   return {

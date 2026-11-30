@@ -94,8 +94,9 @@ const page = await cindy.host.call('lifecycle', 'original', {
 ```
 
 只有声明 `subscribe.hooks: ['did-tool-result']`、启用且安装批准有效的插件可调用；每页最多
-20 000 字符，越界或已淘汰的句柄返回空串 + `nextOffset: null`（不是错误）。原文只在宿主
-内存，任务关闭或宿主重启后失效。完整语义见 [控制节点](plugin-control-points.md#大结果预览--分页读回)。
+20 000 字符，越界或已淘汰的句柄返回空串 + `nextOffset: null`（不是错误）。原文由 Pi 侧桥接
+写在 agent home 的 `tool-retention/<token>.txt`，任务关闭、条数淘汰或宿主重启后失效。
+完整语义见 [控制节点](plugin-control-points.md#大结果预览--分页读回)。
 
 ## 查询执行宿主的能力
 

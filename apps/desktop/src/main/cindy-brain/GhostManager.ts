@@ -41,6 +41,7 @@ import {
 
 
 import {
+  approvedDeclaredFileApprovals,
   GHOST_MANIFEST_FILE,
   GHOST_MANIFEST_MAX_BYTES,
   GHOST_LOCALE_MAX_BYTES,
@@ -64,8 +65,10 @@ import {
   type GhostTrustInfo,
   type InstalledGhost,
   declaredAutoApproveTools,
+  declaredFileApprovals,
   declaredGhostControlPoints,
-  declaredGhostHarnesses,
+  mergeDeclaredFileApprovals,
+  pickDeclaredFileApprovals,
   isGhostRuntimeControlPoint,
 } from '../../shared/ghost.js';
 import { verifyGhostZipSignatures, type GhostTrustRegistry } from './ghostSignature.js';
@@ -118,8 +121,6 @@ import {
 import {
   assertManagedPluginParentSync,
   approvedCindyModelActionsField,
-  approvedHarnessesField,
-  approvedFileOpenerExtensionsField,
   createGhostInstallReceipt,
   effectiveInstallOrigin,
   legacyFirstPartyEligibilityAfterUpdate,
@@ -3263,8 +3264,7 @@ export class GhostManager {
           ...(receipt.observeCapabilityApproved === true ? { observeCapabilityApproved: true as const } : {}),
           ...(receipt.companionsCapabilityApproved === true ? { companionsCapabilityApproved: true as const } : {}),
           ...approvedCindyModelActionsField(receipt.approvedCindyModelActions, receipt.manifest),
-          ...approvedHarnessesField(receipt.approvedHarnesses, receipt.manifest),
-          ...approvedFileOpenerExtensionsField(receipt.approvedFileOpenerExtensions, receipt.manifest),
+          ...approvedDeclaredFileApprovals(receipt, receipt.manifest),
           ...(receipt.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),
           trust: receipt.trust,
           ...(!retired && receipt.manifest.skill?.items.length
@@ -4223,8 +4223,9 @@ export class GhostManager {
       /** `approval: "auto"` tools whose permission row the user saw in this confirmation. */
       approvedAutoTools?: readonly string[];
       approvedCindyModelActions?: readonly string[];
-      /** Task engines whose permission row the user saw in this confirmation. */
+      /** 随包文件类能力(引擎 / Pi 扩展 / 文件打开器)的已批准项。 */
       approvedHarnesses?: readonly string[];
+      approvedPiExtensions?: readonly string[];
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
@@ -4263,8 +4264,9 @@ export class GhostManager {
       /** `approval: "auto"` tools whose permission row the user saw in this confirmation. */
       approvedAutoTools?: readonly string[];
       approvedCindyModelActions?: readonly string[];
-      /** Task engines whose permission row the user saw in this confirmation. */
+      /** 随包文件类能力(引擎 / Pi 扩展 / 文件打开器)的已批准项。 */
       approvedHarnesses?: readonly string[];
+      approvedPiExtensions?: readonly string[];
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
@@ -4454,9 +4456,8 @@ export class GhostManager {
           ...(opts?.delegationCapabilityApproved === true && approvedManifest.agent?.tasks === true && approvedManifest.agent.targets === true && approvedManifest.agent.delegation === true ? {delegationCapabilityApproved:true as const} : {}),
           ...(opts?.approvedControlPoints?.length ? { approvedControlPoints: opts.approvedControlPoints } : {}),
           ...(opts?.approvedAutoTools?.length ? { approvedAutoTools: opts.approvedAutoTools } : {}),
+          ...pickDeclaredFileApprovals(opts ?? {}),
           approvedCindyModelActions: opts?.approvedCindyModelActions,
-          approvedHarnesses: opts?.approvedHarnesses,
-          approvedFileOpenerExtensions: opts?.approvedFileOpenerExtensions,
           ...(opts?.observeCapabilityApproved === true && approvedManifest.agent?.observe === true ? {observeCapabilityApproved:true as const} : {}),
           ...(opts?.companionsCapabilityApproved === true && approvedManifest.agent?.companions === true ? { companionsCapabilityApproved: true as const } : {}),
           ...(opts?.checksCapabilityApproved === true && approvedManifest.agent?.checks === true ? { checksCapabilityApproved: true as const } : {}),
@@ -4592,8 +4593,9 @@ export class GhostManager {
       /** `approval: "auto"` tools whose permission row the user saw in this confirmation. */
       approvedAutoTools?: readonly string[];
       approvedCindyModelActions?: readonly string[];
-      /** Task engines whose permission row the user saw in this confirmation. */
+      /** 随包文件类能力(引擎 / Pi 扩展 / 文件打开器)的已批准项。 */
       approvedHarnesses?: readonly string[];
+      approvedPiExtensions?: readonly string[];
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
@@ -4637,8 +4639,9 @@ export class GhostManager {
       /** `approval: "auto"` tools whose permission row the user saw in this confirmation. */
       approvedAutoTools?: readonly string[];
       approvedCindyModelActions?: readonly string[];
-      /** Task engines whose permission row the user saw in this confirmation. */
+      /** 随包文件类能力(引擎 / Pi 扩展 / 文件打开器)的已批准项。 */
       approvedHarnesses?: readonly string[];
+      approvedPiExtensions?: readonly string[];
       approvedFileOpenerExtensions?: readonly string[];
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
@@ -4979,16 +4982,13 @@ export class GhostManager {
           ...(opts.approvedCindyModelActions ?? []),
           ...(archiveId === undefined && approvalResult.state === 'approved' ? approvalResult.receipt.approvedCindyModelActions ?? [] : []),
         ],
-        // 执行引擎同口径：同实例延续已批准 id(按新 manifest 过滤)，本次确认新显示的并入，换源不继承。
-        approvedFileOpenerExtensions: [
-          ...(opts.approvedFileOpenerExtensions ?? []),
-          ...(archiveId === undefined && approvalResult.state === 'approved'
-            ? approvalResult.receipt.approvedFileOpenerExtensions ?? [] : []),
-        ],
-        approvedHarnesses: [
-          ...(opts.approvedHarnesses ?? []),
-          ...(archiveId === undefined && approvalResult.state === 'approved' ? approvalResult.receipt.approvedHarnesses ?? [] : []),
-        ],
+        // 三项“随包文件”能力(执行引擎 / Pi 扩展 / 文件打开器)同口径：同实例延续已批准项
+        // (按新 manifest 过滤)，本次确认新显示的并入，换源不继承。合并规则只在 ghost.ts 里写一次。
+        ...mergeDeclaredFileApprovals(
+          pickDeclaredFileApprovals(opts ?? {}),
+          archiveId === undefined && approvalResult.state === 'approved' ? approvalResult.receipt : null,
+          approvedManifest,
+        ),
         ...((opts.observeCapabilityApproved === true || (archiveId === undefined && approvalResult.state === 'approved' && approvalResult.receipt.observeCapabilityApproved === true)) &&
           approvedManifest.agent?.observe === true ? { observeCapabilityApproved: true as const } : {}),
         ...((opts.companionsCapabilityApproved === true || (archiveId === undefined && approvalResult.state === 'approved' && approvalResult.receipt.companionsCapabilityApproved === true)) &&
@@ -5424,9 +5424,8 @@ export class GhostManager {
         approvedControlPoints: approvedManifest.subscribe?.hooks?.filter(point => !isGhostRuntimeControlPoint(point)) ?? [],
         approvedAutoTools: declaredAutoApproveTools(approvedManifest),
         approvedCindyModelActions: current.state === 'approved' ? current.receipt.approvedCindyModelActions : undefined,
-        // 随包种子与控制节点同口径：Cindy 自己发布，声明的执行引擎随版本视为已批准。
-        approvedHarnesses: declaredGhostHarnesses(approvedManifest).map((harness) => harness.id),
-        approvedFileOpenerExtensions: approvedManifest.fileOpener?.extensions,
+        // 随包种子与控制节点同口径：Cindy 自己发布，声明的随包文件类能力随版本视为已批准。
+        ...declaredFileApprovals(approvedManifest),
         ...(current.state === 'approved' && current.receipt.observeCapabilityApproved === true &&
           approvedManifest.agent?.observe === true ? { observeCapabilityApproved: true as const } : {}),
         ...(current.state === 'approved' && current.receipt.companionsCapabilityApproved === true &&

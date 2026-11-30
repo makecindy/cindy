@@ -9,6 +9,12 @@ export interface ToolLifecycleEvent {
   input: Record<string, unknown>;
   result?: unknown;
   isError?: boolean;
+  /**
+   * The result was previewed for the plugin: `result` carries a 4 000-char prefix and the
+   * original sits in a file behind this handle. A rewrite from that preview has to carry
+   * its own `content`, because the host cannot restore what it never held.
+   */
+  retained?: { token: string; chars: number };
 }
 
 export interface ToolLifecycleVerdict {
@@ -92,10 +98,12 @@ function sha256Hex(input: string): string {
  * `retained` handle, and the host keeps the original for paginated readback
  * (`host.call('lifecycle', ...)`). Preview rule: one string built from the
  * retained text (the exact prefix a page read at offset 0 returns), then every
- * non-text block verbatim, so `isError` and `details` pass through unchanged.
+ * non-text block verbatim, so `isError` and `details` pass through unchanged, and
+ * a block array stays a block array.
  *
- * Above the transport frame limit the frame cannot be written at all, so the
- * hook still fails instead of silently shipping a truncated claim of full data.
+ * The size limits apply to the frame this function returns, never to the original:
+ * a 60 M-char result still folds when its preview fits. Only a preview that itself
+ * cannot be sent fails the hook, because then nothing usable reaches the plugin.
  *
  * Kept free of module-scope references (defaults are literals, the hash is
  * injected) because its source is embedded into the Pi extension; see
@@ -110,7 +118,6 @@ export function lifecyclePayloadForPlugin(
   frameLimit = 8_388_608,
 ): ToolLifecyclePluginPayload {
   const chars = JSON.stringify(data)?.length ?? 0;
-  if (chars > frameLimit) throw new Error('Tool result exceeds the transport frame budget');
   if (chars <= limit) return { data };
   const record = data && typeof data === 'object' && !Array.isArray(data) ? data as Record<string, unknown> : null;
   const result = record?.result;
@@ -127,7 +134,10 @@ export function lifecyclePayloadForPlugin(
       extras.push(block);
     }
   }
-  const previewContent: unknown = extras.length > 0 ? [{ type: 'text', text: previewText }, ...extras] : previewText;
+  // Keep the representation: a plugin reading `content` as blocks must not suddenly get a string.
+  const previewContent: unknown = Array.isArray(content) || extras.length > 0
+    ? [{ type: 'text', text: previewText }, ...extras]
+    : previewText;
   let preview: Record<string, unknown> | string = typeof data === 'string' ? previewText : {
     ...record,
     result: resultRecord && 'content' in resultRecord
@@ -142,6 +152,10 @@ export function lifecyclePayloadForPlugin(
       preview = { ...preview, result: { ...boundedResult, details: undefined } };
     }
     if ((JSON.stringify(preview)?.length ?? 0) > limit) throw new Error('Tool result exceeds the transport budget');
+  }
+  // The frame that goes out is the preview, so that is what the transport has to carry.
+  if ((typeof preview === 'string' ? preview.length : JSON.stringify(preview)?.length ?? 0) > frameLimit) {
+    throw new Error('Tool result preview exceeds the transport frame budget');
   }
   const toolCallId = typeof record?.toolCallId === 'string' ? record.toolCallId
     : typeof record?.toolUseId === 'string' ? record.toolUseId : '';
@@ -186,5 +200,8 @@ export function assertToolLifecycleVerdict(event: ToolLifecycleEvent, verdict: T
     if (!result || typeof result !== 'object' || Array.isArray(result)
       || result.content !== undefined && !Array.isArray(result.content)
       || result.isError !== undefined && typeof result.isError !== 'boolean') throw new Error('Invalid Pi tool_result replacement');
+    // A previewed result stands for text the host never held: a rewrite that leaves
+    // `content` out would replace a 10 MB body with the 4 000-char preview.
+    if (event.retained && result.content === undefined) throw new Error('Previewed tool result was rewritten without content');
   }
 }

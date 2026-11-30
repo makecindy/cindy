@@ -808,7 +808,7 @@ export type GhostControlPointFailureAction = (typeof GHOST_CONTROL_POINT_FAILURE
  * 只对纯优化类节点开放的第四档：插件超时或报错时按原始结果放行，而不是把已经跑完的
  * 工具判为失败。它不是通用档位，`failureActions` 需逐点声明。
  */
-export const GHOST_OPTIMIZING_FAILURE_ACTIONS = ['allow', 'skip', 'block', 'skip-optimization'] as const;
+export const GHOST_OPTIMIZING_FAILURE_ACTIONS = ['allow', 'skip-optimization', 'block'] as const;
 export type GhostOptimizingFailureAction = (typeof GHOST_OPTIMIZING_FAILURE_ACTIONS)[number];
 
 export type GhostControlPointAction = 'allow' | 'skip' | 'block' | 'route' | 'transform' | 'context' | 'memories' | 'tool';
@@ -2501,6 +2501,99 @@ export function approvedGhostPiExtensions(
   if (!ghost.enabled || ghost.approval.state !== 'approved') return [];
   const approved = new Set(ghost.approvedPiExtensions ?? []);
   return declaredGhostPiExtensions(ghost.manifest).filter((entry) => approved.has(entry));
+}
+
+/**
+ * 声明的“随包文件”能力。三种能力的批准链完全同形:一条权限行 → 按路径逐条批准 →
+ * 运行期按当前清单再对齐一次。所以批准链只按这张表走一遍,新增一类加一行即可——
+ * 以前每处手抄一行(确认 / receipt / 安装 / 更新 / 种子 / 投影),漏抄一处就是
+ * 「用户批准了但永远不生效」。
+ */
+export const GHOST_DECLARED_FILE_CAPABILITIES = [
+  {
+    field: 'approvedHarnesses',
+    permissionKey: 'harnesses',
+    declared: (manifest: GhostManifest): readonly string[] =>
+      declaredGhostHarnesses(manifest).map((harness) => harness.id),
+  },
+  {
+    field: 'approvedPiExtensions',
+    permissionKey: 'pi-extensions',
+    declared: (manifest: GhostManifest): readonly string[] => declaredGhostPiExtensions(manifest),
+  },
+  {
+    field: 'approvedFileOpenerExtensions',
+    permissionKey: 'file-opener',
+    declared: (manifest: GhostManifest): readonly string[] => manifest.fileOpener?.extensions ?? [],
+  },
+] as const;
+
+export type GhostDeclaredFileField = (typeof GHOST_DECLARED_FILE_CAPABILITIES)[number]['field'];
+
+/** 按字段记录的批准事实。缺字段 = 一个都没批准,与旧 receipt 同义。 */
+export type GhostDeclaredFileApprovals = Partial<Record<GhostDeclaredFileField, readonly string[]>>;
+
+/** 只保留本次批准清单仍声明的条目;空列表省略字段。 */
+export function approvedDeclaredFileApprovals(
+  approvals: GhostDeclaredFileApprovals,
+  manifest: GhostManifest,
+): GhostDeclaredFileApprovals {
+  const out: GhostDeclaredFileApprovals = {};
+  for (const capability of GHOST_DECLARED_FILE_CAPABILITIES) {
+    const raw = approvals[capability.field];
+    if (!raw) continue;
+    const approved = capability.declared(manifest).filter((entry) => raw.includes(entry));
+    if (approved.length > 0) out[capability.field] = approved;
+  }
+  return out;
+}
+
+/** 只挑出表里这几项,便于把 opts 原样传进 receipt。 */
+export function pickDeclaredFileApprovals(source: GhostDeclaredFileApprovals): GhostDeclaredFileApprovals {
+  const out: GhostDeclaredFileApprovals = {};
+  for (const capability of GHOST_DECLARED_FILE_CAPABILITIES) {
+    const value = source[capability.field];
+    if (value) out[capability.field] = value;
+  }
+  return out;
+}
+
+/** 同一实例的已批准项(按新清单过滤)与本次新显示的合并;换源时调用方只传本次的。 */
+export function mergeDeclaredFileApprovals(
+  next: GhostDeclaredFileApprovals,
+  previous: GhostDeclaredFileApprovals | null,
+  manifest: GhostManifest,
+): GhostDeclaredFileApprovals {
+  const merged: GhostDeclaredFileApprovals = {};
+  for (const capability of GHOST_DECLARED_FILE_CAPABILITIES) {
+    const combined = [...(next[capability.field] ?? []), ...(previous?.[capability.field] ?? [])];
+    if (combined.length > 0) merged[capability.field] = combined;
+  }
+  return approvedDeclaredFileApprovals(merged, manifest);
+}
+
+/** 免确认来源(随包种子 / 服务端默认安装):声明的全部视为已批准。 */
+export function declaredFileApprovals(manifest: GhostManifest): GhostDeclaredFileApprovals {
+  const out: GhostDeclaredFileApprovals = {};
+  for (const capability of GHOST_DECLARED_FILE_CAPABILITIES) {
+    const declared = capability.declared(manifest);
+    if (declared.length > 0) out[capability.field] = declared;
+  }
+  return out;
+}
+
+/** 确认卡上出现过的权限行 → 批准的声明值。未出现的行为空(旧 Host 写下的声明不算已批准)。 */
+export function confirmedDeclaredFileApprovals(
+  shownPermissionKeys: ReadonlySet<string>,
+  manifest: GhostManifest,
+): GhostDeclaredFileApprovals {
+  const out: GhostDeclaredFileApprovals = {};
+  for (const capability of GHOST_DECLARED_FILE_CAPABILITIES) {
+    if (!shownPermissionKeys.has(capability.permissionKey)) continue;
+    const declared = capability.declared(manifest);
+    if (declared.length > 0) out[capability.field] = [...declared];
+  }
+  return out;
 }
 
 export function ghostPermissionItems(manifest: GhostManifest): GhostPermissionItem[] {

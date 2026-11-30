@@ -175,6 +175,20 @@ describe('task runtime plugin control', () => {
     }
   });
 
+  // A chain is all-or-nothing: once a later plugin fails under skip-optimization the caller gets
+  // degraded and re-reads the original, so an earlier rewrite must not survive as a half answer.
+  // Unit, fake transport: no processes, no clock, no real waits.
+  it('drops an earlier rewrite when a later plugin fails under skip-optimization', async () => {
+    const settings: RuntimePluginSettings = { 'did-tool-result': [{ pluginId: 'rewrite', onFailure: 'block' }, { pluginId: 'slow', onFailure: 'skip-optimization' }] };
+    const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true,
+      screen: async (_point, _data, target) => {
+        if (target.pluginId === 'slow') throw new Error('hook timed out');
+        return { action: 'tool', ghostId: target.pluginId, ghostName: target.pluginId, tool: { result: { content: [{ type: 'text', text: 'edited' }] } } };
+      } });
+    const lifecycle = createPluginToolLifecycle({ readSettings: () => settings, control: () => control });
+    expect(await lifecycle.run('task', { engine: 'pi', phase: 'result', toolName: 'read', toolCallId: 'call', input: {},
+      result: { content: [{ type: 'text', text: 'original' }], isError: false } })).toEqual({ degraded: true });
+  });
   it('preserves Pi native partial-result merging across multiple selected plugins', async () => {
     const settings: RuntimePluginSettings = { 'did-tool-result': [{ pluginId: 'content', onFailure: 'block' }, { pluginId: 'details', onFailure: 'block' }] };
     const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true,

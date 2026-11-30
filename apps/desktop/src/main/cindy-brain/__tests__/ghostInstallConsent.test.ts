@@ -15,6 +15,7 @@ import {
   confirmedAutoTools,
   confirmedCindyModelActions,
   confirmedHarnesses,
+  confirmedPiExtensions,
   confirmedFileOpenerExtensions,
   confirmedTaskCapability,
   confirmedUiCapability,
@@ -23,6 +24,7 @@ import {
   obtainGhostInstallConsent,
   trackGhostInstallConsentPrompt,
 } from '../ghostInstallConsent.js';
+import { createGhostInstallReceipt } from '../ghostInstallReceipt.js';
 
 function manifest(hosts: string[], version = '1.0.0'): GhostManifest {
   const result = validateGhostManifest({
@@ -617,4 +619,52 @@ it('records companions consent only when that capability was shown', async () =>
   expect(confirmedTaskCapability(decision, before, next, 'companions')).toBe(true);
   expect(confirmedTaskCapability(decision, before, next, 'observe')).toBeUndefined();
   expect(confirmedTaskCapability({ mode: 'unprompted' }, before, next, 'companions')).toBeUndefined();
+});
+/*
+ * 测试价值
+ * - 生产入口与可观察结果：同一份声明 piExtensions 的 manifest 走 obtainGhostInstallConsent 与
+ *   confirmedPiExtensions，批准结果必须能被 createGhostInstallReceipt 落盘并由 store 读回。
+ * - Bug／规则依据：plugin-security-and-authoring.md §3.1（随包 Pi 扩展是独立权限行，更新新增即「权限变多」）
+ *   与 §5 红线（Host 认识字段前就声明的扩展不得随升级静默生效，运行要在 Agent 进程内以用户权限跑）。
+ * - 现有覆盖缺口：harnesses / file-opener 有同类用例，piExtensions 只有解析与运行期过滤用例。
+ * - 最小失败输入：已装实例的 receipt 没有 approvedPiExtensions，新版 manifest 声明了扩展文件。
+ * - tier：unit。实测耗时：随本文件整体约 1s。
+ */
+it('asks for packaged Pi extensions as their own permission and records only the files the user saw', async () => {
+  const withExt = (piExtensions: string[]) => {
+    const result = validateGhostManifest({ schemaVersion: 3, minCindyVersion: '0.1.61', id: 'weather-chip', name: 'Weather',
+      version: '1.0.0', entry: 'main.js', tools: [{ name: 'do_thing', description: 'Do something' }], piExtensions });
+    if (!result.ok) throw new Error(result.reason);
+    return result.manifest;
+  };
+  const next = withExt(['ext/fold.ts']);
+  const prompt = vi.fn<GhostInstallConsentPrompt>(async () => true);
+  const policy = { mode: 'prompt' as const, prompt, initiator: 'user' as const, origin: 'market' as const };
+  const fresh = await obtainGhostInstallConsent(policy, null, next, reviewedDigest);
+  expect(prompt.mock.calls[0][0].facts).toMatchObject({ kind: 'install',
+    permissions: expect.arrayContaining([expect.objectContaining({ key: 'pi-extensions' })]) });
+  expect(confirmedPiExtensions(fresh, null, next)).toEqual(['ext/fold.ts']);
+  expect(confirmedPiExtensions({ mode: 'unprompted' }, null, next)).toEqual([]);
+  expect(confirmedPiExtensions({ mode: 'exempt', reason: 'server-default-install' }, null, next)).toEqual(['ext/fold.ts']);
+  // 装在还不认识 piExtensions 的 Host 上：下一次更新必须把这一行当新增权限再问一次。
+  const preDeclared = installed(next);
+  prompt.mockClear();
+  const upgrade = await obtainGhostInstallConsent(policy, preDeclared, next, reviewedDigest);
+  expect(prompt.mock.calls[0][0].facts).toMatchObject({ kind: 'update', added: [expect.objectContaining({ key: 'pi-extensions' })] });
+  expect(confirmedPiExtensions(upgrade, preDeclared, next)).toEqual(['ext/fold.ts']);
+  // 批准过：同样的更新不再问；多一个文件算扩权，自动更新必须拒绝。
+  const approved = { ...installed(next), approvedPiExtensions: ['ext/fold.ts'] };
+  expect(await obtainGhostInstallConsent(policy, approved, next, reviewedDigest)).toEqual({ mode: 'unprompted' });
+  await expect(obtainGhostInstallConsent({ mode: 'automatic' }, approved, withExt(['ext/fold.ts', 'ext/extra.ts']), reviewedDigest))
+    .rejects.toSatisfy(isGhostInstallConsentRequiredError);
+  // 批准事实必须能被 receipt 写入并读回：写不进去的批准等于没批准。
+  const receipt = createGhostInstallReceipt({
+    manifest: next,
+    localeResources: {},
+    enabled: true,
+    trust: { level: 'unverified', publisherSigned: false, publisherVerified: false, reviewed: false },
+    skillContentSha256: {},
+    approvedPiExtensions: confirmedPiExtensions(fresh, null, next),
+  });
+  expect(receipt.approvedPiExtensions).toEqual(['ext/fold.ts']);
 });

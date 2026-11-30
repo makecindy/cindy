@@ -107,7 +107,7 @@ export function createRuntimePluginControl(deps: {
               }
             };
             assertResultCurrent();
-            if (result.action === 'skip' || result.action === 'block') {
+            if (result.action === 'skip' || result.action === 'block' || result.action === 'skip-optimization') {
               throw new RuntimePluginControlError(result.action, target.pluginId, result.failure, result.reason);
             }
             data = await apply(result, data, assertResultCurrent) ?? data;
