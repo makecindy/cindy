@@ -145,19 +145,27 @@ vi.mock('react-i18next', () => ({
 vi.mock('lucide-react-native', () => {
   const Icon = () => null;
   return {
+    AlertCircle: Icon,
     Check: Icon,
     ChevronDown: Icon,
     ChevronRight: Icon,
     ChevronUp: Icon,
+    ChevronsUpDown: Icon,
     Clock: Icon,
     Folder: Icon,
     Globe: Icon,
+    MessageSquare: Icon,
     Monitor: Icon,
+    PauseCircle: Icon,
+    Pencil: Icon,
+    Play: Icon,
+    PlayCircle: Icon,
     Plus: Icon,
     Repeat: Icon,
     Search: Icon,
     Timer: Icon,
     Trash2: Icon,
+    WifiOff: Icon,
     X: Icon,
   };
 });
@@ -291,17 +299,49 @@ vi.mock('@/session/SheetModal', async () => {
   };
 });
 
+vi.mock('@/platform/gestureHandler', async () => {
+  const { createElement, forwardRef, useImperativeHandle } = await import('react');
+  const ClassicSwipeable = forwardRef(
+    (
+      {
+        children,
+        renderLeftActions,
+        renderRightActions,
+      }: {
+        children?: ReactNode;
+        renderLeftActions?: () => ReactNode;
+        renderRightActions?: () => ReactNode;
+      },
+      ref: unknown,
+    ) => {
+      useImperativeHandle(ref as React.Ref<{ close: () => void }>, () => ({ close: vi.fn() }));
+      return createElement(
+        'div',
+        { 'data-testid': 'classic-swipeable' },
+        renderLeftActions ? renderLeftActions() : null,
+        children,
+        renderRightActions ? renderRightActions() : null,
+      );
+    },
+  );
+  return { ClassicSwipeable };
+});
+
 vi.mock('@/session/SheetSurface', async () => {
   const { createElement } = await import('react');
   return {
     SheetSurface: ({
       title,
+      headerLeading,
+      headerTrailing,
       children,
       renderScrollContent,
       footer,
       testID,
     }: {
       title: string;
+      headerLeading?: ReactNode;
+      headerTrailing?: ReactNode;
       children?: ReactNode;
       renderScrollContent?: (props: { testID?: string }) => ReactNode;
       footer?: ReactNode;
@@ -310,7 +350,9 @@ vi.mock('@/session/SheetSurface', async () => {
       createElement(
         'div',
         { 'data-testid': testID },
+        headerLeading,
         createElement('h2', null, title),
+        headerTrailing,
         renderScrollContent ? renderScrollContent({ testID: testID ? `${testID}.scroll` : undefined }) : children,
         footer,
       ),
@@ -495,6 +537,14 @@ describe('AutomationsScreen', () => {
     expect(container.querySelector('[data-testid="automations.detailSheet"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="automations.run.run-1"]')).not.toBeNull();
 
+    // Delete button sits directly after Edit inside the top management action card (above runs).
+    const editAction = container.querySelector('[data-testid="automations.detail.edit"]')!;
+    const deleteAction = container.querySelector('[data-testid="automations.detail.delete"]')!;
+    const firstRun = container.querySelector('[data-testid="automations.run.run-1"]')!;
+    expect(editAction.parentElement).toBe(deleteAction.parentElement);
+    expect(editAction.compareDocumentPosition(deleteAction) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(deleteAction.compareDocumentPosition(firstRun) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
     const runNowBtn = container.querySelector('[data-testid="automations.detail.runNow"]') as HTMLButtonElement;
     await act(async () => runNowBtn.click());
     await flush();
@@ -538,14 +588,26 @@ describe('AutomationsScreen', () => {
     expect(pcOption).not.toBeNull();
     await act(async () => pcOption.click());
 
-    // Choose weekdays + 18:00 preset + minute 30 via option selectors (no clock text input).
-    const weekdaysTab = container.querySelector('[data-testid="automations.form.preset.weekdays"]') as HTMLDivElement;
-    await act(async () => weekdaysTab.click());
-    const preset18 = container.querySelector('[data-testid="automations.form.clockPreset.18:00"]') as HTMLDivElement;
-    await act(async () => preset18.click());
-    const minuteBtn = container.querySelector('[data-testid="automations.form.clockMinute"]') as HTMLDivElement;
-    await act(async () => minuteBtn.click());
+    // Choose weekdays via menu-driven preset dropdown, then pick 18:30 via the single-row time picker.
+    const presetDropdown = container.querySelector('[data-testid="automations.form.preset"]') as HTMLDivElement;
+    expect(presetDropdown).not.toBeNull();
+    await act(async () => presetDropdown.click());
+    const weekdaysOption = container.querySelector('[data-testid="automations.form.preset.weekdays"]') as HTMLDivElement;
+    expect(weekdaysOption).not.toBeNull();
+    await act(async () => weekdaysOption.click());
+    // Timezone selector aligns with iOS and stays available for clock-based presets (daily/weekdays/custom).
+    expect(container.querySelector('[data-testid="automations.form.timezone"]')).not.toBeNull();
+    // No redundant quick-clock preset chip row above the time selector (mirrors iOS single-row layout).
+    expect(container.querySelector('[data-testid="automations.form.clockPreset.18:00"]')).toBeNull();
+
+    const timePickerRow = container.querySelector('[data-testid="automations.form.timePicker"]') as HTMLDivElement;
+    expect(timePickerRow).not.toBeNull();
+    await act(async () => timePickerRow.click());
+    const hour18 = container.querySelector('[data-testid="automations.form.clockHourOption.18"]') as HTMLDivElement;
+    expect(hour18).not.toBeNull();
+    await act(async () => hour18.click());
     const min30 = container.querySelector('[data-testid="automations.form.clockMinuteOption.30"]') as HTMLDivElement;
+    expect(min30).not.toBeNull();
     await act(async () => min30.click());
 
     const nameInput = container.querySelector('[data-testid="automations.form.name"]') as HTMLInputElement;
@@ -784,5 +846,79 @@ describe('AutomationsScreen', () => {
     await flush();
     const promptInput = container.querySelector('[data-testid="automations.form.prompt"]') as HTMLInputElement;
     expect(promptInput?.value).toBe('Full hydrated prompt for sched-1');
+  });
+
+  // Basis: non-iOS directory rows and detail run rows align with iOS swipe actions (run-now, delete schedule, delete run).
+  // Gap: prior tests only triggered run-now/delete from detail buttons and never exercised row swipe actions.
+  // Minimal failing input: one online active schedule with one deletable finished run.
+  // Tier: unit/component (real AutomationsScreen + AutomationsDirectoryView + AutomationDetailSheet).
+  it('supports directory swipe run-now/delete and detail run swipe delete', async () => {
+    h.devices = [
+      { deviceId: 'mac-1', name: 'MacBook', platform: 'darwin', remoteControlEnabled: true, online: true },
+    ];
+    h.presence.set('mac-1', true);
+    const schedules: RemoteSchedule[] = [
+      {
+        id: 'sched-1',
+        name: 'Nightly Check',
+        prompt: 'Inspect nightly build',
+        kind: 'cron',
+        cronExpr: '0 2 * * *',
+        timezone: 'Asia/Shanghai',
+        recurring: true,
+        status: 'active',
+        lastFiredAt: 5_000,
+      },
+    ];
+    const runs: RemoteScheduleRun[] = [
+      {
+        id: 'run-1',
+        scheduleId: 'sched-1',
+        sessionId: 'sess-1',
+        status: 'success',
+        firedAt: 5_000,
+        finishedAt: 6_000,
+        resultText: 'Done',
+      },
+    ];
+    h.invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:schedule:list') return schedules;
+      if (channel === 'maker:schedule:list-runs') return runs;
+      if (channel === 'maker:schedule:run-now') return { id: 'run-2' };
+      if (channel === 'maker:schedule:delete-run') return { ok: true };
+      if (channel === 'maker:schedule:delete') return { ok: true };
+      return null;
+    });
+
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+
+    // Directory row right-swipe triggers Run Now directly.
+    const swipeRun = container.querySelector('[data-testid="automations.swipeRun.sched-1"]') as HTMLDivElement;
+    expect(swipeRun).not.toBeNull();
+    await act(async () => swipeRun.click());
+    await flush();
+    expect(h.invoke).toHaveBeenCalledWith('mac-1', 'maker:schedule:run-now', ['sched-1']);
+
+    // Detail run row left-swipe deletes that run.
+    const row = container.querySelector('[data-testid="automations.row.sched-1"]') as HTMLDivElement;
+    await act(async () => row.click());
+    await flush();
+    const runDelete = container.querySelector('[data-testid="automations.run.delete.run-1"]') as HTMLDivElement;
+    expect(runDelete).not.toBeNull();
+    await act(async () => runDelete.click());
+    await flush();
+    expect(h.invoke).toHaveBeenCalledWith('mac-1', 'maker:schedule:delete-run', ['run-1']);
+
+    // Directory row left-swipe opens delete confirmation and deletes on confirm.
+    const swipeDelete = container.querySelector('[data-testid="automations.swipeDelete.sched-1"]') as HTMLDivElement;
+    expect(swipeDelete).not.toBeNull();
+    await act(async () => swipeDelete.click());
+    await flush();
+    expect(h.alert).toHaveBeenCalledTimes(1);
+    const buttons = h.alert.mock.calls[0]![2] as Array<{ onPress?: () => void }>;
+    await act(async () => buttons[1]?.onPress?.());
+    await flush();
+    expect(h.invoke).toHaveBeenCalledWith('mac-1', 'maker:schedule:delete', ['sched-1']);
   });
 });

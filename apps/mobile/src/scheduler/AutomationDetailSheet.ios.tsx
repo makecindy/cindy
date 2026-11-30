@@ -466,28 +466,34 @@ function AutomationDetailNativeSections({
         </Button>
       </Section>
 
-      {canToggle || !isProjectManaged ? (
-        <Section modifiers={[sectionBg]}>
-          {canToggle
-            ? actionRow({
-                label: t(schedule.status === 'paused' ? 'automations.actions.resume' : 'automations.actions.pause'),
-                symbol: schedule.status === 'paused' ? 'play.circle' : 'pause.circle',
-                disabled: !online || busy,
-                onPress: () => onToggleStatus(schedule.status === 'paused'),
-                testID: 'automations.detail.toggleStatus',
-              })
-            : null}
-          {!isProjectManaged
-            ? actionRow({
-                label: t('automations.actions.edit'),
-                symbol: 'pencil',
-                disabled: !online || busy || (Boolean(schedule.summaryOnly) && detailLoading),
-                onPress: onEdit,
-                testID: 'automations.detail.edit',
-              })
-            : null}
-        </Section>
-      ) : null}
+      <Section modifiers={[sectionBg]}>
+        {canToggle
+          ? actionRow({
+              label: t(schedule.status === 'paused' ? 'automations.actions.resume' : 'automations.actions.pause'),
+              symbol: schedule.status === 'paused' ? 'play.circle' : 'pause.circle',
+              disabled: !online || busy,
+              onPress: () => onToggleStatus(schedule.status === 'paused'),
+              testID: 'automations.detail.toggleStatus',
+            })
+          : null}
+        {!isProjectManaged
+          ? actionRow({
+              label: t('automations.actions.edit'),
+              symbol: 'pencil',
+              disabled: !online || busy || (Boolean(schedule.summaryOnly) && detailLoading),
+              onPress: onEdit,
+              testID: 'automations.detail.edit',
+            })
+          : null}
+        {actionRow({
+          label: t('automations.actions.delete'),
+          symbol: 'trash',
+          disabled: !online || busy,
+          destructive: true,
+          onPress: onDelete,
+          testID: 'automations.detail.delete',
+        })}
+      </Section>
 
       {schedule.targetSessionId ? (
         <Section title={t('automations.detail.linkedTask')} modifiers={[sectionBg]}>
@@ -716,17 +722,6 @@ function AutomationDetailNativeSections({
             </HStack>
           </Button>
         ) : null}
-      </Section>
-
-      <Section modifiers={[sectionBg]}>
-        {actionRow({
-          label: t('automations.actions.delete'),
-          symbol: 'trash',
-          disabled: !online || busy,
-          destructive: true,
-          onPress: onDelete,
-          testID: 'automations.detail.delete',
-        })}
       </Section>
     </>
   );

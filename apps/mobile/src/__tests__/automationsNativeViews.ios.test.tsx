@@ -485,6 +485,14 @@ describe('iOS native automations views', () => {
     h.props.get('automations.detail.runNow').onPress();
     expect(onRunNow).toHaveBeenCalledTimes(1);
 
+    // Delete action is grouped directly after Edit (above configuration and runs).
+    const editAction = container.querySelector('[data-testid="automations.detail.edit"]')!;
+    const deleteAction = container.querySelector('[data-testid="automations.detail.delete"]')!;
+    const promptEl = container.querySelector('[data-testid="automations.detail.prompt"]')!;
+    expect(editAction.parentElement).toBe(deleteAction.parentElement);
+    expect(editAction.compareDocumentPosition(deleteAction) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(deleteAction.compareDocumentPosition(promptEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
     // Long prompt starts collapsed with lineLimit(4) and expands on toggle.
     const collapsedMods = h.props.get('automations.detail.prompt').modifiers as Array<Record<string, unknown>>;
     expect(collapsedMods.some((m) => m.lineLimit === 4)).toBe(true);

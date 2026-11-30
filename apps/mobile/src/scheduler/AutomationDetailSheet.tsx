@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -19,8 +19,12 @@ import {
   ChevronRight,
   ChevronUp,
   Folder,
-  Globe,
+  MessageSquare,
   Monitor,
+  PauseCircle,
+  Pencil,
+  Play,
+  PlayCircle,
   Trash2,
 } from 'lucide-react-native';
 import {
@@ -32,18 +36,19 @@ import {
 import type { RemoteScheduleRun } from '@cindy/maker-shared/schedule-types';
 import { Text } from '@/components/AppText';
 import { ErrorNotice } from '@/components/ErrorNotice';
-import {
-  MainWindowActionButton,
-  MainWindowActionGroup,
-  StatusDot,
-} from '@/components/MobilePrimitives';
+import { MainWindowActionButton } from '@/components/MobilePrimitives';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
+import {
+  ClassicSwipeable,
+  type ClassicSwipeableMethods,
+} from '@/platform/gestureHandler';
 import { SheetModal } from '@/session/SheetModal';
 import { SheetSurface } from '@/session/SheetSurface';
 import {
   computeContextSheetSnapHeights,
   type ContextSheetSnap,
 } from '@/session/contextSheetModel';
+import { monoFont } from '@/theme/monoFont';
 import {
   fontWeight,
   iconSize,
@@ -76,6 +81,22 @@ function isPromptCollapsible(prompt: string): boolean {
   return false;
 }
 
+function scheduleDotColor(
+  tone: ReturnType<typeof automationStatusTone>,
+  colors: ThemeColors,
+): string {
+  if (tone === 'running') return colors.statusAccent;
+  if (tone === 'active') return colors.statusReady;
+  return colors.borderStrong;
+}
+
+function runDotColor(status: RemoteScheduleRun['status'], colors: ThemeColors): string {
+  if (status === 'running') return colors.statusAccent;
+  if (status === 'success') return colors.statusReady;
+  if (status === 'failed') return colors.statusError;
+  return colors.borderStrong;
+}
+
 export interface AutomationDetailProps {
   item: HostedAutomationItem;
   detailLoading?: boolean;
@@ -99,12 +120,6 @@ export interface AutomationDetailProps {
   onLoadMoreRuns?(): void;
 }
 
-function dotToneForRun(status: RemoteScheduleRun['status']): 'busy' | 'ready' | 'muted' {
-  if (status === 'running') return 'busy';
-  if (status === 'success') return 'ready';
-  return 'muted';
-}
-
 interface AutomationRunRowProps {
   run: RemoteScheduleRun;
   isFirst: boolean;
@@ -112,6 +127,7 @@ interface AutomationRunRowProps {
   online: boolean;
   unreadLabel: string;
   deleteFallbackLabel: string;
+  onWillOpenSwipe(ref: ClassicSwipeableMethods | null): void;
   onOpenSession(sessionId: string, runId?: string): void;
   onDeleteRun(runId: string): void;
 }
@@ -123,16 +139,59 @@ const AutomationRunRow = memo(function AutomationRunRow({
   online,
   unreadLabel,
   deleteFallbackLabel,
+  onWillOpenSwipe,
   onOpenSession,
   onDeleteRun,
 }: AutomationRunRowProps) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
+  const swipeRef = useRef<ClassicSwipeableMethods | null>(null);
   const runSummary = useMemo(
     () => summarizeRun(run, Date.now(), automationsPresentationLocalizer),
     [run],
   );
   const canOpen = Boolean(run.sessionId);
+  const canDelete = runSummary.canDelete && online;
+
+  const rowContent = (
+    <View style={styles.runRow} testID={`automations.run.${run.id}`}>
+      <Pressable
+        accessibilityRole={canOpen ? 'button' : undefined}
+        disabled={!canOpen}
+        onPress={
+          canOpen
+            ? () => {
+                swipeRef.current?.close();
+                onOpenSession(run.sessionId!, runSummary.canMarkRead ? run.id : undefined);
+              }
+            : undefined
+        }
+        style={({ pressed }) => [styles.runMain, canOpen && pressed && styles.pressed]}
+      >
+        <View style={styles.runTopLine}>
+          <View style={[styles.runDot, { backgroundColor: runDotColor(run.status, colors) }]} />
+          <Text style={styles.runTitle} numberOfLines={1}>{runSummary.title}</Text>
+          {runSummary.unread ? (
+            <View style={styles.unreadBadge}>
+              <Text style={styles.unreadBadgeText}>{unreadLabel}</Text>
+            </View>
+          ) : null}
+          {canOpen ? (
+            <ChevronRight
+              color={colors.textTertiary}
+              size={iconSize.sm}
+              strokeWidth={iconStroke.regular}
+              style={styles.runChevron}
+            />
+          ) : null}
+        </View>
+        <Text style={styles.runMeta} numberOfLines={1}>{runSummary.meta}</Text>
+        {runSummary.detail ? (
+          <Text style={styles.runDetail} numberOfLines={2}>{runSummary.detail}</Text>
+        ) : null}
+      </Pressable>
+    </View>
+  );
 
   return (
     <View
@@ -143,52 +202,31 @@ const AutomationRunRow = memo(function AutomationRunRow({
       ]}
     >
       {!isFirst ? <View style={styles.divider} /> : null}
-      <View style={styles.runRow} testID={`automations.run.${run.id}`}>
-        <Pressable
-          accessibilityRole={canOpen ? 'button' : undefined}
-          disabled={!canOpen}
-          onPress={
-            canOpen
-              ? () => onOpenSession(run.sessionId!, runSummary.canMarkRead ? run.id : undefined)
-              : undefined
-          }
-          style={({ pressed }) => [styles.runMain, canOpen && pressed && styles.pressed]}
+      {canDelete ? (
+        <ClassicSwipeable
+          ref={swipeRef}
+          overshootRight={false}
+          onSwipeableWillOpen={() => onWillOpenSwipe(swipeRef.current)}
+          renderRightActions={() => (
+            <Pressable
+              accessibilityLabel={runSummary.deleteLabel ?? deleteFallbackLabel}
+              accessibilityRole="button"
+              onPress={() => {
+                swipeRef.current?.close();
+                onDeleteRun(run.id);
+              }}
+              style={({ pressed }) => [styles.runSwipeDelete, pressed && styles.pressed]}
+              testID={`automations.run.delete.${run.id}`}
+            >
+              <Trash2 color={colors.destructive} size={iconSize.md} strokeWidth={iconStroke.regular} />
+            </Pressable>
+          )}
         >
-          <View style={styles.runTopLine}>
-            <StatusDot tone={dotToneForRun(run.status)} pulsing={run.status === 'running'} />
-            <Text style={styles.runTitle} numberOfLines={1}>{runSummary.title}</Text>
-            {runSummary.unread ? (
-              <View style={styles.unreadBadge}>
-                <Text style={styles.unreadBadgeText}>{unreadLabel}</Text>
-              </View>
-            ) : null}
-            {canOpen ? (
-              <ChevronRight
-                color={colors.textTertiary}
-                size={iconSize.sm}
-                strokeWidth={iconStroke.regular}
-                style={styles.runChevron}
-              />
-            ) : null}
-          </View>
-          <Text style={styles.runMeta} numberOfLines={1}>{runSummary.meta}</Text>
-          {runSummary.detail ? (
-            <Text style={styles.runDetail} numberOfLines={2}>{runSummary.detail}</Text>
-          ) : null}
-        </Pressable>
-        {runSummary.canDelete && online ? (
-          <Pressable
-            accessibilityLabel={runSummary.deleteLabel ?? deleteFallbackLabel}
-            accessibilityRole="button"
-            hitSlop={spacing.sm}
-            onPress={() => onDeleteRun(run.id)}
-            style={({ pressed }) => [styles.runDeleteButton, pressed && styles.pressed]}
-            testID={`automations.run.delete.${run.id}`}
-          >
-            <Trash2 color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-          </Pressable>
-        ) : null}
-      </View>
+          {rowContent}
+        </ClassicSwipeable>
+      ) : (
+        rowContent
+      )}
     </View>
   );
 });
@@ -199,9 +237,11 @@ type DetailScrollContainerProps = Pick<
 >;
 
 /**
- * Virtualized detail list shared by both bottom-sheet modal (via `SheetSurface.renderScrollContent`)
- * and wide-screen side pane. Automatically triggers `onLoadMoreRuns` on pull-up / scroll-to-end
- * (`onEndReached` + bottom `onScrollEndDrag`), while keeping a tap fallback in the footer.
+ * Virtualized detail list shared by Android/non-iOS bottom-sheet modal and wide-screen side pane,
+ * aligned with iOS section architecture:
+ * Hero summary -> Prominent Run Now CTA -> Grouped Pause/Edit rows -> Linked task ->
+ * Configuration -> Virtualized Recent Runs (swipe-to-delete + pull-up pagination) ->
+ * Separate bottom Delete danger section.
  */
 function AutomationDetailList({
   item,
@@ -231,6 +271,7 @@ function AutomationDetailList({
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
+  const openRunSwipeRef = useRef<ClassicSwipeableMethods | null>(null);
 
   const [promptExpanded, setPromptExpanded] = useState(false);
 
@@ -239,7 +280,21 @@ function AutomationDetailList({
   // Collapse prompt again whenever switching to a different automation.
   useEffect(() => {
     setPromptExpanded(false);
+    openRunSwipeRef.current?.close();
+    openRunSwipeRef.current = null;
   }, [item.key]);
+
+  const handleWillOpenRunSwipe = useCallback((ref: ClassicSwipeableMethods | null) => {
+    if (openRunSwipeRef.current && openRunSwipeRef.current !== ref) {
+      openRunSwipeRef.current.close();
+    }
+    openRunSwipeRef.current = ref;
+  }, []);
+
+  const closeOpenRunSwipe = useCallback(() => {
+    openRunSwipeRef.current?.close();
+    openRunSwipeRef.current = null;
+  }, []);
 
   const visibleRuns = useMemo(() => displayRunsForMobile(runs), [runs]);
   const unreadCount = useMemo(() => countUnreadRuns(runs), [runs]);
@@ -289,12 +344,14 @@ function AutomationDetailList({
         online={online}
         unreadLabel={unreadLabel}
         deleteFallbackLabel={deleteFallbackLabel}
+        onWillOpenSwipe={handleWillOpenRunSwipe}
         onOpenSession={onOpenSession}
         onDeleteRun={onDeleteRun}
       />
     ),
     [
       deleteFallbackLabel,
+      handleWillOpenRunSwipe,
       hasFooterSlice,
       onDeleteRun,
       onOpenSession,
@@ -304,86 +361,123 @@ function AutomationDetailList({
     ],
   );
 
+  const editDisabled = !online || busy || (Boolean(schedule.summaryOnly) && detailLoading);
+  const toggleDisabled = !online || busy;
+  const runNowDisabled = !online || busy;
+  const deleteDisabled = !online || busy;
+
   const listHeader = useMemo(
     () => (
       <View style={styles.headerBody} testID="automations.detail">
-        <View style={styles.headerCard}>
-          {!hideHeaderTitle ? (
-            <View style={styles.headerTitleRow}>
-              <StatusDot
-                tone={tone === 'running' ? 'busy' : tone === 'active' ? 'ready' : 'muted'}
-                pulsing={tone === 'running'}
-              />
-              <Text style={styles.title} numberOfLines={2}>{summary.title}</Text>
-            </View>
-          ) : null}
-          <View style={styles.metaLine}>
-            {hideHeaderTitle ? (
-              <StatusDot
-                tone={tone === 'running' ? 'busy' : tone === 'active' ? 'ready' : 'muted'}
-                pulsing={tone === 'running'}
-              />
+        <View style={styles.section}>
+          <View style={styles.headerCard}>
+            {!hideHeaderTitle ? (
+              <View style={styles.headerTitleRow}>
+                <View style={[styles.scheduleDot, { backgroundColor: scheduleDotColor(tone, colors) }]} />
+                <Text style={styles.title} numberOfLines={2}>{summary.title}</Text>
+              </View>
             ) : null}
-            <Monitor color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
-            <Text style={styles.metaText} numberOfLines={1}>
-              {deviceName}
-              {!online ? ` · ${t('automations.offline')}` : ''}
-              {` · ${summary.statusLabel}`}
-            </Text>
+            <View style={styles.metaLine}>
+              {hideHeaderTitle ? (
+                <View style={[styles.scheduleDotSmall, { backgroundColor: scheduleDotColor(tone, colors) }]} />
+              ) : null}
+              <Monitor color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+              <Text style={styles.metaText} numberOfLines={1}>
+                {[deviceName, !online ? t('automations.offline') : '', summary.statusLabel]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </Text>
+            </View>
+            <Text style={styles.summaryText}>{summary.subtitle}</Text>
+            {summary.detail ? <Text style={styles.metaText}>{summary.detail}</Text> : null}
           </View>
-          <Text style={styles.summaryText}>{summary.subtitle}</Text>
-          {summary.detail ? <Text style={styles.metaText}>{summary.detail}</Text> : null}
+          {isProjectManaged ? (
+            <Text style={styles.footnote}>{t('automations.projectManagedHint')}</Text>
+          ) : null}
         </View>
 
-        <MainWindowActionGroup
-          primaryActions={[
-            {
-              label: t('automations.actions.runNow'),
-              tone: 'primary',
-              busy,
-              disabled: !online || busy,
-              onPress: onRunNow,
-              testID: 'automations.detail.runNow',
-            },
+        <Pressable
+          accessibilityLabel={t('automations.actions.runNow')}
+          accessibilityRole="button"
+          accessibilityState={{ disabled: runNowDisabled, busy }}
+          disabled={runNowDisabled}
+          onPress={onRunNow}
+          style={({ pressed }) => [
+            styles.runNowCta,
+            pressed && !runNowDisabled && styles.pressed,
+            runNowDisabled && styles.actionRowDisabled,
           ]}
-          secondaryActions={[
-            ...(canToggle
-              ? [
-                  {
-                    label: t(schedule.status === 'paused' ? 'automations.actions.resume' : 'automations.actions.pause'),
-                    tone: 'secondary' as const,
-                    disabled: !online || busy,
-                    onPress: () => onToggleStatus(schedule.status === 'paused'),
-                    testID: 'automations.detail.toggleStatus',
-                  },
-                ]
-              : []),
-            ...(!isProjectManaged
-              ? [
-                  {
-                    label: t('automations.actions.edit'),
-                    tone: 'secondary' as const,
-                    disabled: !online || busy || (Boolean(schedule.summaryOnly) && detailLoading),
-                    onPress: onEdit,
-                    testID: 'automations.detail.edit',
-                  },
-                ]
-              : []),
-          ]}
-          dangerActions={[
-            {
-              label: t('automations.actions.delete'),
-              tone: 'danger',
-              disabled: !online || busy,
-              onPress: onDelete,
-              testID: 'automations.detail.delete',
-            },
-          ]}
-        />
+          testID="automations.detail.runNow"
+        >
+          {busy ? (
+            <ActivityIndicator color={colors.ctaText} size="small" />
+          ) : (
+            <>
+              <Play color={colors.ctaText} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+              <Text style={styles.runNowCtaText}>{t('automations.actions.runNow')}</Text>
+            </>
+          )}
+        </Pressable>
 
-        {isProjectManaged ? (
-          <Text style={styles.footnote}>{t('automations.projectManagedHint')}</Text>
-        ) : null}
+        <View style={styles.card}>
+          {canToggle ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ disabled: toggleDisabled }}
+              disabled={toggleDisabled}
+              onPress={() => onToggleStatus(schedule.status === 'paused')}
+              style={({ pressed }) => [
+                styles.actionRow,
+                pressed && !toggleDisabled && styles.pressed,
+                toggleDisabled && styles.actionRowDisabled,
+              ]}
+              testID="automations.detail.toggleStatus"
+            >
+              {schedule.status === 'paused' ? (
+                <PlayCircle color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />
+              ) : (
+                <PauseCircle color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />
+              )}
+              <Text style={styles.actionRowLabel}>
+                {t(schedule.status === 'paused' ? 'automations.actions.resume' : 'automations.actions.pause')}
+              </Text>
+            </Pressable>
+          ) : null}
+          {canToggle && !isProjectManaged ? <View style={styles.divider} /> : null}
+          {!isProjectManaged ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ disabled: editDisabled }}
+              disabled={editDisabled}
+              onPress={onEdit}
+              style={({ pressed }) => [
+                styles.actionRow,
+                pressed && !editDisabled && styles.pressed,
+                editDisabled && styles.actionRowDisabled,
+              ]}
+              testID="automations.detail.edit"
+            >
+              <Pencil color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />
+              <Text style={styles.actionRowLabel}>{t('automations.actions.edit')}</Text>
+            </Pressable>
+          ) : null}
+          {canToggle || !isProjectManaged ? <View style={styles.divider} /> : null}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ disabled: deleteDisabled }}
+            disabled={deleteDisabled}
+            onPress={onDelete}
+            style={({ pressed }) => [
+              styles.actionRow,
+              pressed && !deleteDisabled && styles.pressed,
+              deleteDisabled && styles.actionRowDisabled,
+            ]}
+            testID="automations.detail.delete"
+          >
+            <Trash2 color={colors.destructive} size={iconSize.md} strokeWidth={iconStroke.regular} />
+            <Text style={styles.dangerRowLabel}>{t('automations.actions.delete')}</Text>
+          </Pressable>
+        </View>
 
         {schedule.targetSessionId ? (
           <View style={styles.section}>
@@ -394,10 +488,11 @@ function AutomationDetailList({
               style={({ pressed }) => [styles.cardRow, pressed && styles.pressed]}
               testID="automations.detail.openBoundSession"
             >
+              <MessageSquare color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />
               <Text style={styles.rowTitle} numberOfLines={1}>
                 {summary.runSessionDetail ?? summary.runSessionLabel}
               </Text>
-              <ChevronRight color={colors.textTertiary} size={iconSize.md} strokeWidth={iconStroke.regular} />
+              <ChevronRight color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
             </Pressable>
           </View>
         ) : null}
@@ -406,8 +501,8 @@ function AutomationDetailList({
           <Text style={styles.sectionLabel}>{t('automations.detail.configuration')}</Text>
           <View style={styles.card}>
             {schedule.summaryOnly && detailLoading ? (
-              <View style={styles.configBlock} testID="automations.detail.configLoading">
-                <Text style={styles.configLabel}>{t('automations.form.prompt')}</Text>
+              <View style={styles.configLoadingRow} testID="automations.detail.configLoading">
+                <Text style={styles.labeledTitle}>{t('automations.form.prompt')}</Text>
                 <ActivityIndicator color={colors.textSecondary} size="small" />
               </View>
             ) : schedule.summaryOnly && detailError ? (
@@ -420,6 +515,7 @@ function AutomationDetailList({
                       label: t('automations.actions.retry'),
                       tone: 'secondary',
                       onPress: onRetryDetail,
+                      testID: 'automations.detail.retryConfig',
                     }}
                     density="compact"
                   />
@@ -463,7 +559,7 @@ function AutomationDetailList({
                 ) : null}
                 <View style={styles.infoRow}>
                   <Folder color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-                  <Text style={styles.infoValue} numberOfLines={2}>{schedule.workingDir}</Text>
+                  <Text style={styles.infoPathValue} numberOfLines={2}>{schedule.workingDir}</Text>
                 </View>
               </>
             ) : null}
@@ -472,9 +568,9 @@ function AutomationDetailList({
                 {schedule.workingDir || schedule.prompt || (schedule.summaryOnly && (detailLoading || detailError)) ? (
                   <View style={styles.divider} />
                 ) : null}
-                <View style={styles.infoRow}>
-                  <Globe color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-                  <Text style={styles.infoValue} numberOfLines={1}>{schedule.timezone}</Text>
+                <View style={styles.labeledRow}>
+                  <Text style={styles.labeledTitle}>{t('automations.form.timezone')}</Text>
+                  <Text style={styles.labeledValue} numberOfLines={1}>{schedule.timezone}</Text>
                 </View>
               </>
             ) : null}
@@ -487,6 +583,7 @@ function AutomationDetailList({
             {unreadCount > 0 && online ? (
               <Pressable
                 accessibilityRole="button"
+                hitSlop={spacing.sm}
                 onPress={onMarkAllRead}
                 style={({ pressed }) => [styles.inlineButton, pressed && styles.pressed]}
                 testID="automations.detail.markAllRead"
@@ -504,6 +601,7 @@ function AutomationDetailList({
                   label: t('automations.actions.retry'),
                   tone: 'secondary',
                   onPress: onRetryRuns,
+                  testID: 'automations.detail.retryRuns',
                 }}
                 density="compact"
               />
@@ -515,11 +613,12 @@ function AutomationDetailList({
     [
       busy,
       canToggle,
-      colors.textSecondary,
-      colors.textTertiary,
+      colors,
+      deleteDisabled,
       detailError,
       detailLoading,
       deviceName,
+      editDisabled,
       hideHeaderTitle,
       isProjectManaged,
       onDelete,
@@ -533,6 +632,7 @@ function AutomationDetailList({
       online,
       promptCollapsible,
       promptExpanded,
+      runNowDisabled,
       runsError,
       schedule.prompt,
       schedule.status,
@@ -543,6 +643,7 @@ function AutomationDetailList({
       styles,
       summary,
       t,
+      toggleDisabled,
       tone,
       unreadCount,
     ],
@@ -564,25 +665,26 @@ function AutomationDetailList({
   }, [colors.textSecondary, runsLoading, styles.emptyCard, styles.emptyText, styles.loadingBox, t]);
 
   const listFooter = useMemo(() => {
-    if (visibleRuns.length === 0 || !hasMoreRuns || !online || !onLoadMoreRuns) {
-      return <View style={styles.bottomSpacer} />;
-    }
+    const showLoadMore = visibleRuns.length > 0 && hasMoreRuns && online && Boolean(onLoadMoreRuns);
+    if (!showLoadMore) return undefined;
     return (
-      <View style={[styles.runCardSlice, styles.runCardSliceLast, styles.footerWrap]}>
-        <View style={styles.divider} />
-        <Pressable
-          accessibilityRole="button"
-          disabled={runsLoadingMore}
-          onPress={onLoadMoreRuns}
-          style={({ pressed }) => [styles.loadMoreRow, pressed && styles.pressed]}
-          testID="automations.detail.loadMoreRuns"
-        >
-          {runsLoadingMore ? (
-            <ActivityIndicator color={colors.textSecondary} size="small" />
-          ) : (
-            <Text style={styles.loadMoreText}>{t('automations.detail.loadMoreRuns')}</Text>
-          )}
-        </Pressable>
+      <View style={styles.footerContainer}>
+        <View style={[styles.runCardSlice, styles.runCardSliceLast]}>
+          <View style={styles.divider} />
+          <Pressable
+            accessibilityRole="button"
+            disabled={runsLoadingMore}
+            onPress={onLoadMoreRuns}
+            style={({ pressed }) => [styles.loadMoreRow, pressed && styles.pressed]}
+            testID="automations.detail.loadMoreRuns"
+          >
+            {runsLoadingMore ? (
+              <ActivityIndicator color={colors.textSecondary} size="small" />
+            ) : (
+              <Text style={styles.loadMoreText}>{t('automations.detail.loadMoreRuns')}</Text>
+            )}
+          </Pressable>
+        </View>
       </View>
     );
   }, [
@@ -606,6 +708,7 @@ function AutomationDetailList({
       ListFooterComponent={listFooter}
       onEndReached={triggerLoadMore}
       onEndReachedThreshold={0.25}
+      onScrollBeginDrag={closeOpenRunSwipe}
       onScrollEndDrag={handleScrollEndDrag}
       onMomentumScrollEnd={handleScrollEndDrag}
       initialNumToRender={12}
@@ -699,28 +802,37 @@ const makeStyles = (c: ThemeColors) =>
     },
     headerBody: {
       gap: spacing.lg,
-      marginBottom: spacing.sm,
-    },
-    runsSectionHeader: {
-      gap: spacing.sm,
+      paddingTop: spacing.xs,
     },
     headerCard: {
       backgroundColor: c.surfaceElevated,
+      borderColor: c.border,
       borderRadius: radius.container,
+      borderWidth: StyleSheet.hairlineWidth,
       gap: spacing.xs,
-      padding: spacing.md,
+      padding: spacing.lg,
     },
     headerTitleRow: {
       alignItems: 'center',
       flexDirection: 'row',
       gap: spacing.sm,
     },
+    scheduleDot: {
+      borderRadius: radius.pill,
+      height: 8,
+      width: 8,
+    },
+    scheduleDotSmall: {
+      borderRadius: radius.pill,
+      height: 7,
+      width: 7,
+    },
     title: {
       color: c.textPrimary,
       flex: 1,
-      fontSize: typeScale.subtitle,
-      lineHeight: lineHeight.subtitle,
-      fontWeight: fontWeight.medium,
+      fontSize: typeScale.title,
+      lineHeight: lineHeight.title,
+      fontWeight: fontWeight.semibold,
     },
     metaLine: {
       alignItems: 'center',
@@ -728,16 +840,16 @@ const makeStyles = (c: ThemeColors) =>
       gap: spacing.xs,
     },
     metaText: {
-      color: c.textTertiary,
-      fontSize: typeScale.caption,
+      color: c.textSecondary,
+      fontSize: typeScale.footnote,
       lineHeight: lineHeight.caption,
       fontWeight: fontWeight.regular,
     },
     summaryText: {
-      color: c.textSecondary,
+      color: c.textPrimary,
       fontSize: typeScale.bodySmall,
       lineHeight: lineHeight.bodySmall,
-      fontWeight: fontWeight.regular,
+      fontWeight: fontWeight.medium,
     },
     footnote: {
       color: c.textSecondary,
@@ -746,24 +858,70 @@ const makeStyles = (c: ThemeColors) =>
       fontWeight: fontWeight.regular,
       paddingHorizontal: spacing.xs,
     },
+    runNowCta: {
+      alignItems: 'center',
+      backgroundColor: c.cta,
+      borderRadius: radius.container,
+      flexDirection: 'row',
+      gap: spacing.sm,
+      justifyContent: 'center',
+      minHeight: 48,
+      paddingHorizontal: spacing.lg,
+    },
+    runNowCtaText: {
+      color: c.ctaText,
+      fontSize: typeScale.body,
+      lineHeight: lineHeight.body,
+      fontWeight: fontWeight.semibold,
+    },
+    actionRow: {
+      alignItems: 'center',
+      flexDirection: 'row',
+      gap: spacing.md,
+      minHeight: 50,
+      paddingHorizontal: spacing.lg,
+      paddingVertical: spacing.sm,
+    },
+    actionRowDisabled: {
+      opacity: 0.45,
+    },
+    actionRowLabel: {
+      color: c.textPrimary,
+      flex: 1,
+      fontSize: typeScale.body,
+      lineHeight: lineHeight.body,
+      fontWeight: fontWeight.medium,
+    },
+    dangerRowLabel: {
+      color: c.destructive,
+      flex: 1,
+      fontSize: typeScale.body,
+      lineHeight: lineHeight.body,
+      fontWeight: fontWeight.medium,
+    },
     section: {
       gap: spacing.sm,
+    },
+    runsSectionHeader: {
+      gap: spacing.sm,
+      marginBottom: spacing.sm,
     },
     sectionHeader: {
       alignItems: 'center',
       flexDirection: 'row',
       justifyContent: 'space-between',
-      paddingHorizontal: spacing.xs,
     },
     sectionLabel: {
-      color: c.textTertiary,
+      color: c.textSecondary,
       fontSize: typeScale.footnote,
       lineHeight: lineHeight.caption,
-      fontWeight: fontWeight.regular,
+      fontWeight: fontWeight.medium,
+      paddingHorizontal: spacing.xs,
     },
     inlineButton: {
+      minHeight: 32,
+      justifyContent: 'center',
       paddingHorizontal: spacing.xs,
-      paddingVertical: spacing.xs,
     },
     inlineButtonText: {
       color: c.textSecondary,
@@ -773,29 +931,43 @@ const makeStyles = (c: ThemeColors) =>
     },
     card: {
       backgroundColor: c.surfaceElevated,
+      borderColor: c.border,
       borderRadius: radius.container,
+      borderWidth: StyleSheet.hairlineWidth,
       overflow: 'hidden',
     },
     cardRow: {
       alignItems: 'center',
       backgroundColor: c.surfaceElevated,
+      borderColor: c.border,
       borderRadius: radius.container,
+      borderWidth: StyleSheet.hairlineWidth,
       flexDirection: 'row',
-      gap: spacing.sm,
-      minHeight: 48,
-      paddingHorizontal: spacing.md,
-      paddingVertical: spacing.sm,
+      gap: spacing.md,
+      justifyContent: 'space-between',
+      minHeight: 50,
+      paddingHorizontal: spacing.lg,
+      paddingVertical: spacing.md,
     },
     rowTitle: {
       color: c.textPrimary,
       flex: 1,
-      fontSize: typeScale.bodySmall,
-      lineHeight: lineHeight.bodySmall,
+      fontSize: typeScale.body,
+      lineHeight: lineHeight.body,
       fontWeight: fontWeight.medium,
+    },
+    configLoadingRow: {
+      alignItems: 'center',
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      minHeight: 48,
+      paddingHorizontal: spacing.lg,
+      paddingVertical: spacing.md,
     },
     configBlock: {
       gap: spacing.xs,
-      padding: spacing.md,
+      paddingHorizontal: spacing.lg,
+      paddingVertical: spacing.md,
     },
     configLabel: {
       color: c.textTertiary,
@@ -814,8 +986,8 @@ const makeStyles = (c: ThemeColors) =>
       alignSelf: 'flex-start',
       flexDirection: 'row',
       gap: spacing.xs,
-      marginTop: spacing.xs,
-      paddingVertical: spacing.xs,
+      minHeight: 32,
+      paddingTop: spacing.xs,
     },
     promptToggleText: {
       color: c.textSecondary,
@@ -827,67 +999,93 @@ const makeStyles = (c: ThemeColors) =>
       alignItems: 'center',
       flexDirection: 'row',
       gap: spacing.sm,
-      paddingHorizontal: spacing.md,
-      paddingVertical: spacing.sm,
+      paddingHorizontal: spacing.lg,
+      paddingVertical: spacing.md,
     },
-    infoValue: {
+    infoPathValue: {
       color: c.textSecondary,
       flex: 1,
+      fontFamily: monoFont,
       fontSize: typeScale.footnote,
       lineHeight: lineHeight.caption,
       fontWeight: fontWeight.regular,
     },
+    labeledRow: {
+      alignItems: 'center',
+      flexDirection: 'row',
+      gap: spacing.md,
+      justifyContent: 'space-between',
+      minHeight: 48,
+      paddingHorizontal: spacing.lg,
+      paddingVertical: spacing.md,
+    },
+    labeledTitle: {
+      color: c.textPrimary,
+      fontSize: typeScale.bodySmall,
+      lineHeight: lineHeight.bodySmall,
+      fontWeight: fontWeight.medium,
+    },
+    labeledValue: {
+      color: c.textSecondary,
+      flexShrink: 1,
+      fontSize: typeScale.bodySmall,
+      lineHeight: lineHeight.bodySmall,
+      fontWeight: fontWeight.regular,
+      textAlign: 'right',
+    },
     divider: {
       backgroundColor: c.border,
       height: StyleSheet.hairlineWidth,
-      marginLeft: spacing.md,
+      marginLeft: spacing.lg,
+    },
+    loadingBox: {
+      alignItems: 'center',
+      backgroundColor: c.surfaceElevated,
+      borderColor: c.border,
+      borderRadius: radius.container,
+      borderWidth: StyleSheet.hairlineWidth,
+      paddingVertical: spacing.xl,
     },
     errorStack: {
       gap: spacing.sm,
     },
-    loadingBox: {
-      alignItems: 'center',
-      paddingVertical: spacing.xl,
-    },
     emptyCard: {
-      alignItems: 'center',
       backgroundColor: c.surfaceElevated,
+      borderColor: c.border,
       borderRadius: radius.container,
-      padding: spacing.lg,
+      borderWidth: StyleSheet.hairlineWidth,
+      paddingHorizontal: spacing.lg,
+      paddingVertical: spacing.md,
     },
     emptyText: {
       color: c.textSecondary,
-      fontSize: typeScale.bodySmall,
-      lineHeight: lineHeight.bodySmall,
+      fontSize: typeScale.footnote,
+      lineHeight: lineHeight.caption,
       fontWeight: fontWeight.regular,
     },
     runCardSlice: {
       backgroundColor: c.surfaceElevated,
+      borderColor: c.border,
+      borderLeftWidth: StyleSheet.hairlineWidth,
+      borderRightWidth: StyleSheet.hairlineWidth,
       overflow: 'hidden',
     },
     runCardSliceFirst: {
       borderTopLeftRadius: radius.container,
       borderTopRightRadius: radius.container,
+      borderTopWidth: StyleSheet.hairlineWidth,
     },
     runCardSliceLast: {
       borderBottomLeftRadius: radius.container,
       borderBottomRightRadius: radius.container,
-    },
-    footerWrap: {
-      marginBottom: spacing.lg,
-    },
-    bottomSpacer: {
-      height: spacing.lg,
+      borderBottomWidth: StyleSheet.hairlineWidth,
     },
     runRow: {
-      alignItems: 'center',
-      flexDirection: 'row',
-      gap: spacing.xs,
-      paddingHorizontal: spacing.md,
-      paddingVertical: spacing.sm,
+      backgroundColor: c.surfaceElevated,
+      paddingHorizontal: spacing.lg,
+      paddingVertical: spacing.md,
     },
     runMain: {
-      flex: 1,
       gap: spacing.xs,
     },
     runTopLine: {
@@ -895,8 +1093,14 @@ const makeStyles = (c: ThemeColors) =>
       flexDirection: 'row',
       gap: spacing.sm,
     },
+    runDot: {
+      borderRadius: radius.pill,
+      height: 7,
+      width: 7,
+    },
     runTitle: {
       color: c.textPrimary,
+      flexShrink: 1,
       fontSize: typeScale.bodySmall,
       lineHeight: lineHeight.bodySmall,
       fontWeight: fontWeight.medium,
@@ -928,17 +1132,20 @@ const makeStyles = (c: ThemeColors) =>
       lineHeight: lineHeight.caption,
       fontWeight: fontWeight.regular,
     },
-    runDeleteButton: {
+    runSwipeDelete: {
       alignItems: 'center',
-      height: 36,
+      backgroundColor: c.surfaceChip,
       justifyContent: 'center',
-      width: 36,
+      width: 64,
+    },
+    footerContainer: {
+      paddingBottom: spacing.xl,
     },
     loadMoreRow: {
       alignItems: 'center',
       justifyContent: 'center',
       minHeight: 44,
-      paddingHorizontal: spacing.md,
+      paddingHorizontal: spacing.lg,
       paddingVertical: spacing.sm,
     },
     loadMoreText: {

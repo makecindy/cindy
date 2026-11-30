@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
   Pressable,
   StyleSheet,
   View,
@@ -9,12 +10,9 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import {
   Check,
-  ChevronDown,
   ChevronUp,
-  Clock,
-  Globe,
-  Monitor,
-  Repeat,
+  ChevronsUpDown,
+  X,
 } from 'lucide-react-native';
 import type {
   RemoteSchedule,
@@ -22,12 +20,10 @@ import type {
 } from '@cindy/maker-shared/schedule-types';
 import { Text, TextInput } from '@/components/AppText';
 import { ErrorNotice } from '@/components/ErrorNotice';
-import { MainWindowActionButton } from '@/components/MobilePrimitives';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { formatRemoteError } from '@/device-link/remoteStatus';
 import {
   NativePullDownMenu,
-  NativeSwitch,
   usesNativePullDownMenu,
   type NativePullDownAction,
 } from '@/platform/chrome';
@@ -53,16 +49,13 @@ import {
 import { automationsPresentationLocalizer } from './automationsLocalizer';
 import {
   ALL_INTERVAL_OPTION_MINUTES,
-  CLOCK_HOURS,
-  CLOCK_MINUTE_STEPS,
-  QUICK_CLOCK_PRESETS,
-  QUICK_INTERVAL_MINUTES,
   buildValidatedAutomationWriteInput,
   createInitialAutomationFormState,
   parseClockParts,
   type AutomationCadencePreset,
   type AutomationHostTarget,
 } from './automationsModel';
+import { AutomationTimePickerDialog } from './AutomationTimePickerDialog';
 
 const PRESETS: readonly AutomationCadencePreset[] = [
   'daily',
@@ -87,7 +80,7 @@ const COMMON_TIMEZONES: readonly string[] = [
 ];
 
 const SEGMENT_HIT_SLOP = { top: 6, bottom: 6, left: 2, right: 2 };
-const CHIP_HIT_SLOP = { top: 6, bottom: 6, left: 2, right: 2 };
+const SWITCH_HIT_SLOP = { top: 10, bottom: 10, left: 6, right: 6 };
 
 export interface AutomationFormSheetProps {
   visible: boolean;
@@ -104,13 +97,54 @@ interface DropdownOption {
   label: string;
 }
 
+/** Theme-native grayscale pill switch matching the directory list on non-iOS. */
+const CompactFormSwitch = memo(function CompactFormSwitch({
+  accessibilityLabel,
+  disabled,
+  onValueChange,
+  testID,
+  value,
+}: {
+  accessibilityLabel: string;
+  disabled?: boolean;
+  onValueChange(next: boolean): void;
+  testID?: string;
+  value: boolean;
+}) {
+  const styles = useThemedStyles(makeStyles);
+  return (
+    <Pressable
+      accessibilityLabel={accessibilityLabel}
+      accessibilityRole="switch"
+      accessibilityState={{ checked: value, disabled: Boolean(disabled) }}
+      disabled={disabled}
+      hitSlop={SWITCH_HIT_SLOP}
+      onPress={() => onValueChange(!value)}
+      style={({ pressed }) => [
+        styles.switchTrack,
+        value ? styles.switchTrackOn : styles.switchTrackOff,
+        pressed && !disabled && styles.pressed,
+        disabled && styles.switchDisabled,
+      ]}
+      testID={testID}
+    >
+      <View
+        style={[
+          styles.switchThumb,
+          value ? styles.switchThumbOn : styles.switchThumbOff,
+        ]}
+      />
+    </Pressable>
+  );
+});
+
 /**
- * Reusable dropdown selector row inside form cards:
- * - Uses `NativePullDownMenu` (iOS UIMenu / Android AnchoredPullDownMenu) when available.
- * - Falls back cleanly to an inline expandable radio list when native pull-down menus are unavailable.
+ * Clean labeled dropdown row aligned with iOS Form `Picker(menu)` rows:
+ * - Left label, right value + subtle up/down chevron (no extra leading icons).
+ * - Uses Android Jetpack Compose `AnchoredPullDownMenu` when available, with an
+ *   inline radio fallback for Web/test environments.
  */
 function FormDropdownRow({
-  icon,
   label,
   valueLabel,
   value,
@@ -120,8 +154,7 @@ function FormDropdownRow({
   testID,
   optionTestIDPrefix,
 }: {
-  icon?: ReactNode;
-  label?: string;
+  label: string;
   valueLabel: string;
   value: string;
   options: readonly DropdownOption[];
@@ -151,30 +184,26 @@ function FormDropdownRow({
     onSelect(nextValue);
   };
 
-  const Chevron = !native && expanded ? ChevronUp : ChevronDown;
   const trigger = (
     <Pressable
-      accessibilityLabel={label ? `${label}: ${valueLabel}` : valueLabel}
+      accessibilityLabel={`${label}: ${valueLabel}`}
       accessibilityRole="button"
       accessibilityState={{ disabled: !interactive, expanded: !native && expanded }}
       disabled={!interactive}
       onPress={() => {
         if (!native && interactive) setExpanded((prev) => !prev);
       }}
-      style={({ pressed }) => [styles.dropdownTrigger, pressed && interactive && styles.pressed]}
+      style={({ pressed }) => [styles.labeledRow, pressed && interactive && styles.pressed]}
       testID={testID}
     >
-      {icon}
-      {label ? (
-        <>
-          <Text style={styles.dropdownLabel}>{label}</Text>
-          <Text style={styles.dropdownValueRight} numberOfLines={1}>{valueLabel}</Text>
-        </>
-      ) : (
-        <Text style={styles.dropdownValuePrimary} numberOfLines={1}>{valueLabel}</Text>
-      )}
+      <Text style={styles.rowLabel}>{label}</Text>
+      <Text style={styles.rowValueRight} numberOfLines={1}>{valueLabel}</Text>
       {interactive ? (
-        <Chevron color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+        !native && expanded ? (
+          <ChevronUp color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+        ) : (
+          <ChevronsUpDown color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+        )
       ) : null}
     </Pressable>
   );
@@ -182,7 +211,12 @@ function FormDropdownRow({
   return (
     <View>
       {interactive && native ? (
-        <NativePullDownMenu actions={actions} onAction={handleSelect}>
+        <NativePullDownMenu
+          accessibilityLabel={`${label}: ${valueLabel}`}
+          actions={actions}
+          onAction={handleSelect}
+          testID={testID}
+        >
           {trigger}
         </NativePullDownMenu>
       ) : (
@@ -211,7 +245,7 @@ function FormDropdownRow({
                   {opt.label}
                 </Text>
                 {checked ? (
-                  <Check color={colors.textPrimary} size={iconSize.md} strokeWidth={iconStroke.regular} />
+                  <Check color={colors.textPrimary} size={iconSize.sm} strokeWidth={iconStroke.bold} />
                 ) : null}
               </Pressable>
             );
@@ -222,104 +256,14 @@ function FormDropdownRow({
   );
 }
 
-/** Compact pill dropdown used for side-by-side hour/minute selection with zero keyboard input. */
-function CompactPillDropdown({
-  accessibilityLabel,
-  valueLabel,
-  value,
-  options,
-  onSelect,
-  testID,
-  optionTestIDPrefix,
-}: {
-  accessibilityLabel: string;
-  valueLabel: string;
-  value: string;
-  options: readonly DropdownOption[];
-  onSelect(value: string): void;
-  testID?: string;
-  optionTestIDPrefix?: string;
-}) {
-  const { colors } = useTheme();
-  const styles = useThemedStyles(makeStyles);
-  const [expanded, setExpanded] = useState(false);
-  const native = usesNativePullDownMenu();
-
-  const actions = useMemo<NativePullDownAction[]>(
-    () =>
-      options.map((opt) => ({
-        id: opt.value,
-        title: opt.label,
-        state: opt.value === value ? 'on' : 'off',
-      })),
-    [options, value],
-  );
-
-  const handleSelect = (nextValue: string) => {
-    setExpanded(false);
-    onSelect(nextValue);
-  };
-
-  const trigger = (
-    <Pressable
-      accessibilityLabel={accessibilityLabel}
-      accessibilityRole="button"
-      accessibilityState={{ expanded: !native && expanded }}
-      hitSlop={CHIP_HIT_SLOP}
-      onPress={() => {
-        if (!native) setExpanded((prev) => !prev);
-      }}
-      style={({ pressed }) => [styles.timePill, pressed && styles.pressed]}
-      testID={testID}
-    >
-      <Text style={styles.timePillText}>{valueLabel}</Text>
-      <ChevronDown color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
-    </Pressable>
-  );
-
-  return (
-    <View style={styles.timePillWrap}>
-      {native ? (
-        <NativePullDownMenu actions={actions} onAction={handleSelect}>
-          {trigger}
-        </NativePullDownMenu>
-      ) : (
-        trigger
-      )}
-      {!native && expanded ? (
-        <View style={styles.inlineChipGrid}>
-          {options.map((opt) => {
-            const checked = opt.value === value;
-            return (
-              <Pressable
-                key={opt.value}
-                accessibilityRole="radio"
-                accessibilityState={{ checked }}
-                onPress={() => handleSelect(opt.value)}
-                style={({ pressed }) => [
-                  styles.inlineChipItem,
-                  checked && styles.inlineChipItemSelected,
-                  pressed && styles.pressed,
-                ]}
-                testID={optionTestIDPrefix ? `${optionTestIDPrefix}.${opt.value}` : undefined}
-              >
-                <Text
-                  style={[
-                    styles.inlineChipItemText,
-                    checked && styles.inlineChipItemTextSelected,
-                  ]}
-                >
-                  {opt.label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
-      ) : null}
-    </View>
-  );
-}
-
+/**
+ * Android / cross-platform create/edit automation sheet aligned 1:1 with iOS Form:
+ * - Symmetric circular header Cancel (X) and prominent Confirm (Check) actions in the
+ *   sheet header so the soft keyboard never obstructs saving.
+ * - Clean single-row Computer selector, Basics inputs, 3-row Schedule card (Preset menu,
+ *   single-row Time selector opening native Android Material 3 `TimePickerDialog`, and
+ *   Timezone menu), pill Workspace segmented selector, and Options switches.
+ */
 export function AutomationFormSheet({
   visible,
   mode,
@@ -345,6 +289,7 @@ export function AutomationFormSheet({
   const [draft, setDraft] = useState(() => createInitialAutomationFormState(initialSchedule).draft);
   const [cadence, setCadence] = useState(() => createInitialAutomationFormState(initialSchedule).cadence);
   const [cadenceTouched, setCadenceTouched] = useState(false);
+  const [timePickerOpen, setTimePickerOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
 
@@ -355,6 +300,7 @@ export function AutomationFormSheet({
     setDraft(initial.draft);
     setCadence(initial.cadence);
     setCadenceTouched(false);
+    setTimePickerOpen(false);
     setErrorText(null);
     setSaving(false);
 
@@ -388,56 +334,52 @@ export function AutomationFormSheet({
     [onlineTargets],
   );
 
-  const clockParts = useMemo(() => parseClockParts(cadence.clock), [cadence.clock]);
-
-  const hourOptions = useMemo<DropdownOption[]>(
+  const presetOptions = useMemo<DropdownOption[]>(
     () =>
-      CLOCK_HOURS.map((hour) => ({
-        value: hour,
-        label: t('automations.form.hourLabel', { value: hour }),
+      PRESETS.map((preset) => ({
+        value: preset,
+        label: t(`automations.form.presets.${preset}`),
       })),
     [t],
   );
 
-  const minuteOptions = useMemo<DropdownOption[]>(() => {
-    const steps = CLOCK_MINUTE_STEPS.includes(clockParts.minute)
-      ? [...CLOCK_MINUTE_STEPS]
-      : [...CLOCK_MINUTE_STEPS, clockParts.minute].sort();
-    return steps.map((minute) => ({
-      value: minute,
-      label: t('automations.form.minuteLabel', { value: minute }),
-    }));
-  }, [clockParts.minute, t]);
+  const clockDisplay = useMemo(() => {
+    const { hour, minute } = parseClockParts(cadence.clock);
+    return `${hour}:${minute}`;
+  }, [cadence.clock]);
 
-  const formatIntervalLabel = (minutes: number) => {
+  const formatIntervalLabel = (minutes: number): string => {
     if (minutes >= 60 && minutes % 60 === 0) {
       return t('automations.form.intervalHourChip', { count: minutes / 60 });
     }
     return t('automations.form.intervalChip', { count: minutes });
   };
 
+  const activeIntervalMinutes = useMemo(() => {
+    const parsed = Number.parseInt(cadence.intervalMinutes.trim(), 10);
+    return Number.isInteger(parsed) && parsed > 0 ? parsed : 15;
+  }, [cadence.intervalMinutes]);
+
   const intervalDropdownOptions = useMemo<DropdownOption[]>(() => {
-    const currentNumeric = Number(cadence.intervalMinutes);
-    const values =
-      Number.isInteger(currentNumeric) &&
-      currentNumeric > 0 &&
-      !ALL_INTERVAL_OPTION_MINUTES.includes(currentNumeric)
-        ? [...ALL_INTERVAL_OPTION_MINUTES, currentNumeric].sort((a, b) => a - b)
-        : [...ALL_INTERVAL_OPTION_MINUTES];
+    const values = ALL_INTERVAL_OPTION_MINUTES.includes(activeIntervalMinutes)
+      ? [...ALL_INTERVAL_OPTION_MINUTES]
+      : [...ALL_INTERVAL_OPTION_MINUTES, activeIntervalMinutes].sort((a, b) => a - b);
     return values.map((minutes) => ({
       value: String(minutes),
       label: formatIntervalLabel(minutes),
     }));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cadence.intervalMinutes, t]);
+  }, [activeIntervalMinutes, t]);
 
   const timezoneOptions = useMemo<DropdownOption[]>(() => {
-    const set = new Set<string>(COMMON_TIMEZONES);
-    if (draft.timezone.trim()) set.add(draft.timezone.trim());
-    return Array.from(set).map((tz) => ({ value: tz, label: tz }));
+    const current = draft.timezone.trim();
+    const list = current && !COMMON_TIMEZONES.includes(current)
+      ? [current, ...COMMON_TIMEZONES]
+      : [...COMMON_TIMEZONES];
+    return list.map((tz) => ({ value: tz, label: tz }));
   }, [draft.timezone]);
 
-  const activeIntervalMinutes = Number(cadence.intervalMinutes) || 15;
+  const showTimezonePicker =
+    cadence.preset === 'daily' || cadence.preset === 'weekdays' || cadence.preset === 'custom';
 
   const handleSave = async () => {
     if (saving) return;
@@ -445,21 +387,23 @@ export function AutomationFormSheet({
       setErrorText(t('automations.form.selectComputerRequired'));
       return;
     }
-    const validated = buildValidatedAutomationWriteInput({
+
+    const built = buildValidatedAutomationWriteInput({
       draft,
       cadence,
       cadenceTouched,
       localizer: automationsPresentationLocalizer,
       invalidClockMessage: t('automations.form.invalidTime'),
     });
-    if (!validated.ok) {
-      setErrorText(validated.message);
+    if (!built.ok) {
+      setErrorText(built.message);
       return;
     }
+
     setSaving(true);
     setErrorText(null);
     try {
-      await onSubmit(selectedDeviceId, validated.payload);
+      await onSubmit(selectedDeviceId, built.payload);
       onClose();
     } catch (err) {
       setErrorText(formatRemoteError(err));
@@ -468,9 +412,18 @@ export function AutomationFormSheet({
     }
   };
 
+  const submitLabel = t(
+    saving
+      ? 'automations.form.saving'
+      : mode === 'edit'
+        ? 'automations.form.save'
+        : 'automations.form.create',
+  );
+  const submitDisabled = saving || !selectedDeviceId;
+
   return (
     <SheetModal
-      nativePresentation
+      keyboardAvoiding
       visible={visible}
       onRequestClose={saving ? () => undefined : onClose}
       onBackdropPress={saving ? () => undefined : onClose}
@@ -483,69 +436,96 @@ export function AutomationFormSheet({
         onSnapChange={setSnap}
         bottomInset={insets.bottom}
         testID="automations.formSheet"
-        footer={
-          <View style={styles.footer}>
-            <MainWindowActionButton
-              action={{
-                label: t(saving ? 'automations.form.saving' : mode === 'edit' ? 'automations.form.save' : 'automations.form.create'),
-                tone: 'primary',
-                busy: saving,
-                disabled: saving || !selectedDeviceId,
-                onPress: () => void handleSave(),
-                testID: 'automations.form.submit',
-              }}
-              style={styles.submitButton}
-            />
-          </View>
+        headerLeading={
+          <Pressable
+            accessibilityLabel={t('automations.actions.cancel')}
+            accessibilityRole="button"
+            accessibilityState={{ disabled: saving }}
+            disabled={saving}
+            hitSlop={spacing.xs}
+            onPress={() => {
+              if (!saving) onClose();
+            }}
+            style={({ pressed }) => [
+              styles.headerCircleButton,
+              styles.headerCancelButton,
+              pressed && !saving && styles.pressed,
+              saving && styles.headerButtonDisabled,
+            ]}
+            testID="automations.form.cancel"
+          >
+            <X color={colors.textPrimary} size={iconSize.md} strokeWidth={iconStroke.regular} />
+          </Pressable>
+        }
+        headerTrailing={
+          <Pressable
+            accessibilityLabel={submitLabel}
+            accessibilityRole="button"
+            accessibilityState={{ disabled: submitDisabled, busy: saving }}
+            disabled={submitDisabled}
+            hitSlop={spacing.xs}
+            onPress={() => void handleSave()}
+            style={({ pressed }) => [
+              styles.headerCircleButton,
+              styles.headerConfirmButton,
+              pressed && !submitDisabled && styles.pressed,
+              submitDisabled && styles.headerButtonDisabled,
+            ]}
+            testID="automations.form.submit"
+          >
+            {saving ? (
+              <ActivityIndicator color={colors.ctaText} size="small" />
+            ) : (
+              <Check color={colors.ctaText} size={iconSize.md} strokeWidth={iconStroke.bold} />
+            )}
+          </Pressable>
         }
       >
         <View style={styles.content}>
           {errorText ? <ErrorNotice message={errorText} testID="automations.form.error" /> : null}
 
           {targetName || onlineTargets.length > 0 ? (
-            <View style={styles.section}>
-              <Text style={styles.sectionLabel}>{t('automations.form.computer')}</Text>
-              <View style={styles.card}>
-                <FormDropdownRow
-                  icon={<Monitor color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />}
-                  valueLabel={targetName || onlineTargets[0]?.deviceName || ''}
-                  value={selectedDeviceId}
-                  options={deviceOptions}
-                  disabled={mode === 'edit' || onlineTargets.length <= 1}
-                  onSelect={setSelectedDeviceId}
-                  testID="automations.form.deviceDropdown"
-                  optionTestIDPrefix="automations.form.device"
-                />
-              </View>
+            <View style={styles.card}>
+              <FormDropdownRow
+                label={t('automations.form.computer')}
+                valueLabel={targetName || onlineTargets[0]?.deviceName || ''}
+                value={selectedDeviceId}
+                options={deviceOptions}
+                disabled={saving || mode === 'edit' || onlineTargets.length <= 1}
+                onSelect={(nextDeviceId) => setSelectedDeviceId(nextDeviceId)}
+                testID="automations.form.deviceDropdown"
+                optionTestIDPrefix="automations.form.device"
+              />
             </View>
           ) : null}
 
           <View style={styles.section}>
             <Text style={styles.sectionLabel}>{t('automations.form.basics')}</Text>
             <View style={styles.card}>
-              <View style={styles.fieldBlock}>
-                <Text style={styles.fieldLabel}>{t('automations.form.name')}</Text>
+              <View style={styles.fieldRow}>
                 <TextInput
+                  accessibilityLabel={t('automations.form.name')}
+                  editable={!saving}
                   value={draft.name}
                   onChangeText={(name) => setDraft((prev) => ({ ...prev, name }))}
                   placeholder={t('automations.form.namePlaceholder')}
                   placeholderTextColor={colors.textPlaceholder}
                   style={styles.input}
                   testID="automations.form.name"
-                  returnKeyType="next"
                 />
               </View>
               <View style={styles.divider} />
-              <View style={styles.fieldBlock}>
-                <Text style={styles.fieldLabel}>{t('automations.form.prompt')}</Text>
+              <View style={styles.fieldRow}>
                 <TextInput
+                  accessibilityLabel={t('automations.form.prompt')}
+                  editable={!saving}
                   value={draft.prompt}
                   onChangeText={(prompt) => setDraft((prev) => ({ ...prev, prompt }))}
                   placeholder={t('automations.form.promptPlaceholder')}
                   placeholderTextColor={colors.textPlaceholder}
                   multiline
                   textAlignVertical="top"
-                  style={[styles.input, styles.multilineInput]}
+                  style={styles.multilineInput}
                   testID="automations.form.prompt"
                 />
               </View>
@@ -557,210 +537,115 @@ export function AutomationFormSheet({
 
           <View style={styles.section}>
             <Text style={styles.sectionLabel}>{t('automations.form.schedule')}</Text>
-            <View style={styles.segmentedBar} accessibilityRole="tablist">
-              {PRESETS.map((preset) => {
-                const isSelected = cadence.preset === preset;
-                return (
+            <View style={styles.card}>
+              <FormDropdownRow
+                label={t('automations.form.schedule')}
+                valueLabel={t(`automations.form.presets.${cadence.preset}`)}
+                value={cadence.preset}
+                options={presetOptions}
+                disabled={saving}
+                onSelect={(nextPreset) => {
+                  const preset = nextPreset as AutomationCadencePreset;
+                  setCadenceTouched(true);
+                  setTimePickerOpen(false);
+                  setCadence((prev) => ({
+                    ...prev,
+                    preset,
+                    intervalMinutes:
+                      preset === 'interval' && !prev.intervalMinutes ? '15' : prev.intervalMinutes,
+                  }));
+                }}
+                testID="automations.form.preset"
+                optionTestIDPrefix="automations.form.preset"
+              />
+
+              {cadence.preset === 'daily' || cadence.preset === 'weekdays' ? (
+                <>
+                  <View style={styles.divider} />
                   <Pressable
-                    key={preset}
-                    accessibilityRole="tab"
-                    accessibilityState={{ selected: isSelected }}
-                    hitSlop={SEGMENT_HIT_SLOP}
-                    onPress={() => {
-                      setCadenceTouched(true);
-                      setCadence((prev) => ({
-                        ...prev,
-                        preset,
-                        intervalMinutes: preset === 'interval' && !prev.intervalMinutes ? '15' : prev.intervalMinutes,
-                      }));
-                    }}
-                    style={({ pressed }) => [
-                      styles.segmentItem,
-                      isSelected && styles.segmentItemSelected,
-                      pressed && styles.pressed,
-                    ]}
-                    testID={`automations.form.preset.${preset}`}
+                    accessibilityLabel={`${t('automations.form.selectTime')}: ${clockDisplay}`}
+                    accessibilityRole="button"
+                    accessibilityState={{ disabled: saving, expanded: timePickerOpen }}
+                    disabled={saving}
+                    onPress={() => setTimePickerOpen((prev) => !prev)}
+                    style={({ pressed }) => [styles.labeledRow, pressed && !saving && styles.pressed]}
+                    testID="automations.form.timePicker"
                   >
-                    <Text
-                      numberOfLines={1}
-                      style={[
-                        styles.segmentLabel,
-                        isSelected && styles.segmentLabelSelected,
-                      ]}
-                    >
-                      {t(`automations.form.presets.${preset}`)}
-                    </Text>
+                    <Text style={styles.rowLabel}>{t('automations.form.selectTime')}</Text>
+                    <View style={styles.timeBadge}>
+                      <Text style={styles.timeBadgeText}>{clockDisplay}</Text>
+                    </View>
                   </Pressable>
-                );
-              })}
-            </View>
-
-            {cadence.preset === 'daily' || cadence.preset === 'weekdays' ? (
-              <View style={styles.card}>
-                <View style={styles.quickOptionSection}>
-                  <View style={styles.quickGrid}>
-                    {QUICK_CLOCK_PRESETS.map((presetClock) => {
-                      const selected = cadence.clock.trim() === presetClock;
-                      return (
-                        <Pressable
-                          key={presetClock}
-                          accessibilityRole="button"
-                          accessibilityState={{ selected }}
-                          hitSlop={CHIP_HIT_SLOP}
-                          onPress={() => {
-                            setCadenceTouched(true);
-                            setCadence((prev) => ({ ...prev, clock: presetClock }));
-                          }}
-                          style={({ pressed }) => [
-                            styles.quickOptionChip,
-                            selected && styles.quickOptionChipSelected,
-                            pressed && styles.pressed,
-                          ]}
-                          testID={`automations.form.clockPreset.${presetClock}`}
-                        >
-                          <Text
-                            style={[
-                              styles.quickOptionText,
-                              selected && styles.quickOptionTextSelected,
-                            ]}
-                          >
-                            {presetClock}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-                </View>
-
-                <View style={styles.divider} />
-
-                <View style={styles.timePickerRow}>
-                  <View style={styles.timePickerLeading}>
-                    <Clock color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-                    <Text style={styles.dropdownLabel}>{t('automations.form.selectTime')}</Text>
-                  </View>
-                  <View style={styles.timePickerControls}>
-                    <CompactPillDropdown
-                      accessibilityLabel={t('automations.form.hourLabel', { value: clockParts.hour })}
-                      valueLabel={t('automations.form.hourLabel', { value: clockParts.hour })}
-                      value={clockParts.hour}
-                      options={hourOptions}
-                      onSelect={(nextHour) => {
-                        setCadenceTouched(true);
-                        setCadence((prev) => ({
-                          ...prev,
-                          clock: `${nextHour}:${parseClockParts(prev.clock).minute}`,
-                        }));
-                      }}
-                      testID="automations.form.clockHour"
-                      optionTestIDPrefix="automations.form.clockHourOption"
-                    />
-                    <Text style={styles.timeColon}>:</Text>
-                    <CompactPillDropdown
-                      accessibilityLabel={t('automations.form.minuteLabel', { value: clockParts.minute })}
-                      valueLabel={t('automations.form.minuteLabel', { value: clockParts.minute })}
-                      value={clockParts.minute}
-                      options={minuteOptions}
-                      onSelect={(nextMinute) => {
-                        setCadenceTouched(true);
-                        setCadence((prev) => ({
-                          ...prev,
-                          clock: `${parseClockParts(prev.clock).hour}:${nextMinute}`,
-                        }));
-                      }}
-                      testID="automations.form.clockMinute"
-                      optionTestIDPrefix="automations.form.clockMinuteOption"
-                    />
-                  </View>
-                </View>
-              </View>
-            ) : null}
-
-            {cadence.preset === 'interval' ? (
-              <View style={styles.card}>
-                <View style={styles.quickOptionSection}>
-                  <View style={styles.quickGrid}>
-                    {QUICK_INTERVAL_MINUTES.map((minutes) => {
-                      const value = String(minutes);
-                      const selected = cadence.intervalMinutes.trim() === value;
-                      return (
-                        <Pressable
-                          key={value}
-                          accessibilityRole="button"
-                          accessibilityState={{ selected }}
-                          hitSlop={CHIP_HIT_SLOP}
-                          onPress={() => {
-                            setCadenceTouched(true);
-                            setCadence((prev) => ({ ...prev, intervalMinutes: value }));
-                          }}
-                          style={({ pressed }) => [
-                            styles.quickOptionChip,
-                            selected && styles.quickOptionChipSelected,
-                            pressed && styles.pressed,
-                          ]}
-                          testID={`automations.form.interval.${value}`}
-                        >
-                          <Text
-                            style={[
-                              styles.quickOptionText,
-                              selected && styles.quickOptionTextSelected,
-                            ]}
-                          >
-                            {formatIntervalLabel(minutes)}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-                </View>
-                <View style={styles.divider} />
-                <FormDropdownRow
-                  icon={<Repeat color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.regular} />}
-                  label={t('automations.form.selectInterval')}
-                  valueLabel={formatIntervalLabel(activeIntervalMinutes)}
-                  value={String(activeIntervalMinutes)}
-                  options={intervalDropdownOptions}
-                  onSelect={(nextMinutes) => {
-                    setCadenceTouched(true);
-                    setCadence((prev) => ({ ...prev, intervalMinutes: nextMinutes }));
-                  }}
-                  testID="automations.form.intervalDropdown"
-                  optionTestIDPrefix="automations.form.intervalOption"
-                />
-              </View>
-            ) : null}
-
-            {cadence.preset === 'custom' ? (
-              <View style={styles.card}>
-                <View style={styles.fieldBlock}>
-                  <Text style={styles.fieldLabel}>{t('automations.form.cron')}</Text>
-                  <TextInput
-                    value={cadence.cronExpr}
-                    onChangeText={(cronExpr) => {
+                  <AutomationTimePickerDialog
+                    visible={timePickerOpen}
+                    clock={clockDisplay}
+                    onSelect={(nextClock) => {
                       setCadenceTouched(true);
-                      setCadence((prev) => ({ ...prev, cronExpr }));
+                      setCadence((prev) => ({ ...prev, clock: nextClock }));
                     }}
-                    placeholder="0 9 * * *"
-                    placeholderTextColor={colors.textPlaceholder}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    style={[styles.input, styles.monoInput]}
-                    testID="automations.form.cron"
+                    onDismiss={() => setTimePickerOpen(false)}
                   />
-                </View>
-                <View style={styles.divider} />
-                <FormDropdownRow
-                  icon={<Globe color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.regular} />}
-                  label={t('automations.form.timezone')}
-                  valueLabel={draft.timezone || 'Asia/Shanghai'}
-                  value={draft.timezone || 'Asia/Shanghai'}
-                  options={timezoneOptions}
-                  onSelect={(timezone) => setDraft((prev) => ({ ...prev, timezone }))}
-                  testID="automations.form.timezone"
-                  optionTestIDPrefix="automations.form.timezoneOption"
-                />
-              </View>
-            ) : null}
+                </>
+              ) : null}
+
+              {cadence.preset === 'interval' ? (
+                <>
+                  <View style={styles.divider} />
+                  <FormDropdownRow
+                    label={t('automations.form.selectInterval')}
+                    valueLabel={formatIntervalLabel(activeIntervalMinutes)}
+                    value={String(activeIntervalMinutes)}
+                    options={intervalDropdownOptions}
+                    disabled={saving}
+                    onSelect={(nextMinutes) => {
+                      setCadenceTouched(true);
+                      setCadence((prev) => ({ ...prev, intervalMinutes: nextMinutes }));
+                    }}
+                    testID="automations.form.intervalDropdown"
+                    optionTestIDPrefix="automations.form.intervalOption"
+                  />
+                </>
+              ) : null}
+
+              {cadence.preset === 'custom' ? (
+                <>
+                  <View style={styles.divider} />
+                  <View style={styles.fieldRow}>
+                    <TextInput
+                      accessibilityLabel={t('automations.form.cron')}
+                      editable={!saving}
+                      value={cadence.cronExpr}
+                      onChangeText={(cronExpr) => {
+                        setCadenceTouched(true);
+                        setCadence((prev) => ({ ...prev, cronExpr }));
+                      }}
+                      placeholder="0 9 * * *"
+                      placeholderTextColor={colors.textPlaceholder}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      style={[styles.input, styles.monoInput]}
+                      testID="automations.form.cron"
+                    />
+                  </View>
+                </>
+              ) : null}
+
+              {showTimezonePicker ? (
+                <>
+                  <View style={styles.divider} />
+                  <FormDropdownRow
+                    label={t('automations.form.timezone')}
+                    valueLabel={draft.timezone || 'Asia/Shanghai'}
+                    value={draft.timezone || 'Asia/Shanghai'}
+                    options={timezoneOptions}
+                    disabled={saving}
+                    onSelect={(timezone) => setDraft((prev) => ({ ...prev, timezone }))}
+                    testID="automations.form.timezone"
+                    optionTestIDPrefix="automations.form.timezoneOption"
+                  />
+                </>
+              ) : null}
+            </View>
 
             {cadence.preset === 'manual' ? (
               <Text style={styles.sectionFooter}>{t('automations.form.manualHint')}</Text>
@@ -769,53 +654,64 @@ export function AutomationFormSheet({
 
           <View style={styles.section}>
             <Text style={styles.sectionLabel}>{t('automations.form.workspace')}</Text>
-            <View style={styles.segmentedBar} accessibilityRole="tablist">
-              {(['dialogue', 'project'] as const).map((kind) => {
-                const isSelected = draft.workspaceKind === kind;
-                return (
-                  <Pressable
-                    key={kind}
-                    accessibilityRole="tab"
-                    accessibilityState={{ selected: isSelected }}
-                    hitSlop={SEGMENT_HIT_SLOP}
-                    onPress={() => setDraft((prev) => ({ ...prev, workspaceKind: kind }))}
-                    style={({ pressed }) => [
-                      styles.segmentItem,
-                      isSelected && styles.segmentItemSelected,
-                      pressed && styles.pressed,
-                    ]}
-                    testID={`automations.form.workspace.${kind}`}
-                  >
-                    <Text
-                      numberOfLines={1}
-                      style={[
-                        styles.segmentLabel,
-                        isSelected && styles.segmentLabelSelected,
-                      ]}
-                    >
-                      {t(kind === 'project' ? 'automations.form.workspaceProject' : 'automations.form.workspaceDialogue')}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-            {draft.workspaceKind === 'project' ? (
-              <View style={styles.card}>
-                <View style={styles.fieldBlock}>
-                  <Text style={styles.fieldLabel}>{t('automations.form.workingDir')}</Text>
-                  <TextInput
-                    value={draft.workingDir}
-                    onChangeText={(workingDir) => setDraft((prev) => ({ ...prev, workingDir }))}
-                    placeholder={t('automations.form.workingDirPlaceholder')}
-                    placeholderTextColor={colors.textPlaceholder}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    style={[styles.input, styles.monoInput]}
-                    testID="automations.form.workingDir"
-                  />
+            <View style={styles.card}>
+              <View style={styles.segmentedCardWrap}>
+                <View style={styles.segmentedBar} accessibilityRole="tablist">
+                  {(['dialogue', 'project'] as const).map((kind) => {
+                    const isSelected = draft.workspaceKind === kind;
+                    return (
+                      <Pressable
+                        key={kind}
+                        accessibilityRole="tab"
+                        accessibilityState={{ selected: isSelected }}
+                        disabled={saving}
+                        hitSlop={SEGMENT_HIT_SLOP}
+                        onPress={() => setDraft((prev) => ({ ...prev, workspaceKind: kind }))}
+                        style={({ pressed }) => [
+                          styles.segmentItem,
+                          isSelected && styles.segmentItemSelected,
+                          pressed && !saving && styles.pressed,
+                        ]}
+                        testID={`automations.form.workspace.${kind}`}
+                      >
+                        <Text
+                          numberOfLines={1}
+                          style={[
+                            styles.segmentLabel,
+                            isSelected && styles.segmentLabelSelected,
+                          ]}
+                        >
+                          {t(
+                            kind === 'project'
+                              ? 'automations.form.workspaceProject'
+                              : 'automations.form.workspaceDialogue',
+                          )}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
                 </View>
               </View>
-            ) : null}
+              {draft.workspaceKind === 'project' ? (
+                <>
+                  <View style={styles.divider} />
+                  <View style={styles.fieldRow}>
+                    <TextInput
+                      accessibilityLabel={t('automations.form.workingDir')}
+                      editable={!saving}
+                      value={draft.workingDir}
+                      onChangeText={(workingDir) => setDraft((prev) => ({ ...prev, workingDir }))}
+                      placeholder={t('automations.form.workingDirPlaceholder')}
+                      placeholderTextColor={colors.textPlaceholder}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      style={[styles.input, styles.monoInput]}
+                      testID="automations.form.workingDir"
+                    />
+                  </View>
+                </>
+              ) : null}
+            </View>
           </View>
 
           <View style={styles.section}>
@@ -823,31 +719,43 @@ export function AutomationFormSheet({
             <View style={styles.card}>
               <Pressable
                 accessibilityRole="switch"
-                accessibilityState={{ checked: draft.persistentSession }}
-                onPress={() => setDraft((prev) => ({ ...prev, persistentSession: !prev.persistentSession }))}
-                style={styles.switchRow}
-                testID="automations.form.persistent"
+                accessibilityState={{ checked: draft.persistentSession, disabled: saving }}
+                disabled={saving}
+                onPress={() =>
+                  setDraft((prev) => ({ ...prev, persistentSession: !prev.persistentSession }))
+                }
+                style={({ pressed }) => [styles.switchRow, pressed && !saving && styles.pressed]}
               >
                 <Text style={styles.switchLabel}>{t('automations.form.persistentSession')}</Text>
-                <NativeSwitch
+                <CompactFormSwitch
                   accessibilityLabel={t('automations.form.persistentSession')}
+                  disabled={saving}
                   value={draft.persistentSession}
-                  onValueChange={(persistentSession) => setDraft((prev) => ({ ...prev, persistentSession }))}
+                  onValueChange={(persistentSession) =>
+                    setDraft((prev) => ({ ...prev, persistentSession }))
+                  }
+                  testID="automations.form.persistent"
                 />
               </Pressable>
               <View style={styles.divider} />
               <Pressable
                 accessibilityRole="switch"
-                accessibilityState={{ checked: draft.silentWhenIdle }}
-                onPress={() => setDraft((prev) => ({ ...prev, silentWhenIdle: !prev.silentWhenIdle }))}
-                style={styles.switchRow}
-                testID="automations.form.silentWhenIdle"
+                accessibilityState={{ checked: draft.silentWhenIdle, disabled: saving }}
+                disabled={saving}
+                onPress={() =>
+                  setDraft((prev) => ({ ...prev, silentWhenIdle: !prev.silentWhenIdle }))
+                }
+                style={({ pressed }) => [styles.switchRow, pressed && !saving && styles.pressed]}
               >
                 <Text style={styles.switchLabel}>{t('automations.form.silentWhenIdle')}</Text>
-                <NativeSwitch
+                <CompactFormSwitch
                   accessibilityLabel={t('automations.form.silentWhenIdle')}
+                  disabled={saving}
                   value={draft.silentWhenIdle}
-                  onValueChange={(silentWhenIdle) => setDraft((prev) => ({ ...prev, silentWhenIdle }))}
+                  onValueChange={(silentWhenIdle) =>
+                    setDraft((prev) => ({ ...prev, silentWhenIdle }))
+                  }
+                  testID="automations.form.silentWhenIdle"
                 />
               </Pressable>
             </View>
@@ -861,18 +769,35 @@ export function AutomationFormSheet({
 
 const makeStyles = (c: ThemeColors) =>
   StyleSheet.create({
+    headerCircleButton: {
+      alignItems: 'center',
+      borderRadius: radius.pill,
+      height: 36,
+      justifyContent: 'center',
+      width: 36,
+    },
+    headerCancelButton: {
+      backgroundColor: c.surfaceChip,
+    },
+    headerConfirmButton: {
+      backgroundColor: c.cta,
+    },
+    headerButtonDisabled: {
+      opacity: 0.45,
+    },
     content: {
-      gap: spacing.lg,
-      paddingBottom: spacing.xl,
+      gap: spacing.md,
+      paddingBottom: spacing.xxl,
+      paddingTop: spacing.sm,
     },
     section: {
-      gap: spacing.sm,
+      gap: spacing.xs,
     },
     sectionLabel: {
-      color: c.textTertiary,
+      color: c.textSecondary,
       fontSize: typeScale.footnote,
       lineHeight: lineHeight.caption,
-      fontWeight: fontWeight.regular,
+      fontWeight: fontWeight.medium,
       paddingHorizontal: spacing.xs,
     },
     sectionFooter: {
@@ -884,48 +809,61 @@ const makeStyles = (c: ThemeColors) =>
     },
     card: {
       backgroundColor: c.surfaceElevated,
+      borderColor: c.border,
       borderRadius: radius.container,
+      borderWidth: StyleSheet.hairlineWidth,
       overflow: 'hidden',
     },
-    dropdownTrigger: {
+    labeledRow: {
       alignItems: 'center',
       flexDirection: 'row',
       gap: spacing.sm,
+      justifyContent: 'space-between',
       minHeight: 48,
-      paddingHorizontal: spacing.md,
+      paddingHorizontal: spacing.lg,
       paddingVertical: spacing.sm,
     },
-    dropdownLabel: {
+    rowLabel: {
       color: c.textPrimary,
-      fontSize: typeScale.bodySmall,
-      lineHeight: lineHeight.bodySmall,
+      fontSize: typeScale.body,
+      lineHeight: lineHeight.body,
       fontWeight: fontWeight.regular,
     },
-    dropdownValuePrimary: {
-      color: c.textPrimary,
+    rowValueRight: {
+      color: c.textSecondary,
       flex: 1,
       fontSize: typeScale.body,
       lineHeight: lineHeight.body,
-      fontWeight: fontWeight.medium,
+      fontWeight: fontWeight.regular,
+      textAlign: 'right',
     },
-    dropdownValueRight: {
-      color: c.textSecondary,
-      flex: 1,
+    timeBadge: {
+      alignItems: 'center',
+      backgroundColor: c.surfaceChip,
+      borderRadius: radius.pill,
+      justifyContent: 'center',
+      minHeight: 32,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.xs,
+    },
+    timeBadgeText: {
+      color: c.textPrimary,
       fontSize: typeScale.bodySmall,
       lineHeight: lineHeight.bodySmall,
+      fontVariant: ['tabular-nums'],
       fontWeight: fontWeight.medium,
-      textAlign: 'right',
     },
     inlineDropdownList: {
       borderTopColor: c.border,
       borderTopWidth: StyleSheet.hairlineWidth,
+      paddingVertical: spacing.xs,
     },
     inlineDropdownOption: {
       alignItems: 'center',
       flexDirection: 'row',
-      gap: spacing.sm,
+      justifyContent: 'space-between',
       minHeight: 44,
-      paddingHorizontal: spacing.md,
+      paddingHorizontal: spacing.lg,
       paddingVertical: spacing.sm,
     },
     inlineDropdownOptionText: {
@@ -939,23 +877,28 @@ const makeStyles = (c: ThemeColors) =>
       color: c.textPrimary,
       fontWeight: fontWeight.medium,
     },
+    segmentedCardWrap: {
+      padding: spacing.xs,
+    },
     segmentedBar: {
       backgroundColor: c.surfaceChip,
-      borderRadius: radius.container,
+      borderRadius: radius.pill,
       flexDirection: 'row',
       gap: spacing.xs,
       padding: 3,
     },
     segmentItem: {
       alignItems: 'center',
-      borderRadius: radius.control,
+      borderRadius: radius.pill,
       flex: 1,
       justifyContent: 'center',
       minHeight: 34,
-      paddingHorizontal: spacing.xs,
+      paddingHorizontal: spacing.sm,
     },
     segmentItemSelected: {
       backgroundColor: c.surfaceElevated,
+      borderColor: c.border,
+      borderWidth: StyleSheet.hairlineWidth,
     },
     segmentLabel: {
       color: c.textSecondary,
@@ -967,127 +910,24 @@ const makeStyles = (c: ThemeColors) =>
       color: c.textPrimary,
       fontWeight: fontWeight.medium,
     },
-    quickOptionSection: {
-      padding: spacing.md,
-    },
-    quickGrid: {
-      flexDirection: 'row',
-      flexWrap: 'wrap',
-      gap: spacing.xs,
-    },
-    quickOptionChip: {
-      alignItems: 'center',
-      backgroundColor: c.surfaceChip,
-      borderRadius: radius.control,
-      justifyContent: 'center',
-      minHeight: 34,
-      minWidth: 58,
-      paddingHorizontal: spacing.sm,
-    },
-    quickOptionChipSelected: {
-      backgroundColor: c.cta,
-    },
-    quickOptionText: {
-      color: c.textSecondary,
-      fontSize: typeScale.footnote,
-      lineHeight: lineHeight.caption,
-      fontVariant: ['tabular-nums'],
-      fontWeight: fontWeight.regular,
-    },
-    quickOptionTextSelected: {
-      color: c.ctaText,
-      fontWeight: fontWeight.medium,
-    },
-    timePickerRow: {
-      alignItems: 'center',
-      flexDirection: 'row',
-      gap: spacing.sm,
-      justifyContent: 'space-between',
-      minHeight: 52,
-      paddingHorizontal: spacing.md,
+    fieldRow: {
+      paddingHorizontal: spacing.lg,
       paddingVertical: spacing.sm,
-    },
-    timePickerLeading: {
-      alignItems: 'center',
-      flexDirection: 'row',
-      gap: spacing.sm,
-    },
-    timePickerControls: {
-      alignItems: 'center',
-      flexDirection: 'row',
-      gap: spacing.xs,
-    },
-    timePillWrap: {
-      alignItems: 'flex-end',
-    },
-    timePill: {
-      alignItems: 'center',
-      backgroundColor: c.surfaceChip,
-      borderRadius: radius.control,
-      flexDirection: 'row',
-      gap: spacing.xs,
-      minHeight: 36,
-      paddingHorizontal: spacing.sm + 2,
-    },
-    timePillText: {
-      color: c.textPrimary,
-      fontSize: typeScale.bodySmall,
-      lineHeight: lineHeight.bodySmall,
-      fontVariant: ['tabular-nums'],
-      fontWeight: fontWeight.medium,
-    },
-    timeColon: {
-      color: c.textTertiary,
-      fontSize: typeScale.bodySmall,
-      lineHeight: lineHeight.bodySmall,
-      fontWeight: fontWeight.regular,
-    },
-    inlineChipGrid: {
-      flexDirection: 'row',
-      flexWrap: 'wrap',
-      gap: spacing.xs,
-      marginTop: spacing.xs,
-      maxWidth: 220,
-    },
-    inlineChipItem: {
-      backgroundColor: c.surfaceChip,
-      borderRadius: radius.control,
-      paddingHorizontal: spacing.sm,
-      paddingVertical: spacing.xs,
-    },
-    inlineChipItemSelected: {
-      backgroundColor: c.cta,
-    },
-    inlineChipItemText: {
-      color: c.textSecondary,
-      fontSize: typeScale.caption,
-      lineHeight: lineHeight.caption,
-      fontWeight: fontWeight.regular,
-    },
-    inlineChipItemTextSelected: {
-      color: c.ctaText,
-      fontWeight: fontWeight.medium,
-    },
-    fieldBlock: {
-      gap: spacing.xs,
-      paddingHorizontal: spacing.md,
-      paddingVertical: spacing.md,
-    },
-    fieldLabel: {
-      color: c.textTertiary,
-      fontSize: typeScale.caption,
-      lineHeight: lineHeight.caption,
-      fontWeight: fontWeight.regular,
     },
     input: {
       color: c.textPrimary,
-      fontSize: typeScale.bodySmall,
+      fontSize: typeScale.body,
       fontWeight: fontWeight.regular,
+      minHeight: 32,
       paddingVertical: spacing.xs,
     },
     multilineInput: {
-      lineHeight: lineHeight.bodySmall,
-      minHeight: 84,
+      color: c.textPrimary,
+      fontSize: typeScale.body,
+      lineHeight: lineHeight.body,
+      fontWeight: fontWeight.regular,
+      minHeight: 68,
+      paddingVertical: spacing.xs,
     },
     monoInput: {
       fontFamily: monoFont,
@@ -1095,29 +935,54 @@ const makeStyles = (c: ThemeColors) =>
     divider: {
       backgroundColor: c.border,
       height: StyleSheet.hairlineWidth,
-      marginLeft: spacing.md,
+      marginLeft: spacing.lg,
     },
     switchRow: {
       alignItems: 'center',
       flexDirection: 'row',
       gap: spacing.md,
       justifyContent: 'space-between',
-      minHeight: 52,
-      paddingHorizontal: spacing.md,
+      minHeight: 48,
+      paddingHorizontal: spacing.lg,
       paddingVertical: spacing.sm,
     },
     switchLabel: {
       color: c.textPrimary,
       flex: 1,
-      fontSize: typeScale.bodySmall,
-      lineHeight: lineHeight.bodySmall,
+      fontSize: typeScale.body,
+      lineHeight: lineHeight.body,
       fontWeight: fontWeight.regular,
     },
-    footer: {
-      paddingTop: spacing.sm,
+    switchTrack: {
+      borderRadius: radius.pill,
+      height: 26,
+      justifyContent: 'center',
+      paddingHorizontal: 2,
+      width: 44,
     },
-    submitButton: {
-      width: '100%',
+    switchTrackOn: {
+      backgroundColor: c.cta,
+    },
+    switchTrackOff: {
+      backgroundColor: c.surfaceChip,
+      borderColor: c.border,
+      borderWidth: StyleSheet.hairlineWidth,
+    },
+    switchDisabled: {
+      opacity: 0.45,
+    },
+    switchThumb: {
+      borderRadius: radius.pill,
+      height: 20,
+      width: 20,
+    },
+    switchThumbOn: {
+      alignSelf: 'flex-end',
+      backgroundColor: c.ctaText,
+    },
+    switchThumbOff: {
+      alignSelf: 'flex-start',
+      backgroundColor: c.surfaceElevated,
     },
     pressed: mobileInteractionStyles.pressed,
   });
