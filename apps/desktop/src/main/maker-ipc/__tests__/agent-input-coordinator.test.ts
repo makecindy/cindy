@@ -6179,7 +6179,7 @@ describe('AgentInputCoordinator send transaction', () => {
 
     expect(h.sendToAgent).toHaveBeenCalledTimes(2);
     const original = h.sendToAgent.mock.calls[0]?.[1];
-    expect(original?.content).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'image' })]));
+    expect(original).toMatchObject({ content: expect.arrayContaining([expect.objectContaining({ type: 'image' })]) });
     expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual(strip ? { type: 'user', content: 'describe this' } : original);
   });
 
