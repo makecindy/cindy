@@ -176,7 +176,7 @@ Linux 验收时，在客户端现有 Agent 入口选择目标云端设备，新�
 `主机名 · Cindy Host` 回退后超过 Agent-Net relay 允许的 64 字符，relay 以 `1008 invalid control` 拒收 `metadata-deviceName`。
 原始[失败作业](https://github.com/makecindy/cindy/actions/runs/46265200962/job/141353572143)记录为
 `code=OTHER message=connection closed; stage=transport-handshake relayConnected=true relayRoute=websocket rosterKnown=true certificatePresent=true dialing=false peerPath=none stun=not-attempted candidates=websocket-relay-only`。
-Host 与 Desktop 现在共享 hello 名称规范化，清理控制字符、空值回退固定名称，并按字素安全截断到 64 字符；保留服务端关闭原因转发诊断。产品同时首拨裁决不变，`CI && darwin` 跳过已删除。
+Host、Desktop、Mobile 以及自建中转的入网和跨区分享路径现在共享 hello 名称规范化，清理控制字符、空值回退固定名称，并按字素安全截断到 64 字符；保留服务端关闭原因转发诊断。产品同时首拨裁决不变，`CI && darwin` 跳过已删除。
 
 1. **macOS 常驻。** 目前提供源码运行、手工安装的模板，尚无 macOS 发布包。用户退出 macOS
    后重新登录时的自启，以及用本模板带真实账号运行时经 Electron 辅助进程访问钥匙串，均尚未实测。
