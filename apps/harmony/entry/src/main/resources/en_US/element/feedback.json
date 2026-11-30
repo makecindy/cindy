@@ -1,5 +1,6 @@
 {
   "string": [
+    { "name": "feedback_action_unavailable", "value": "This action is unavailable for this computer or task" },
     {
       "name": "feedback_push_enabled",
       "value": "Task notifications are on"

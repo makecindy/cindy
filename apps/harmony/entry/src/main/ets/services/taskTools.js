@@ -1,7 +1,7 @@
 import { RemoteDesktopViewerSession, REMOTE_DESKTOP_CHANNEL, REMOTE_DESKTOP_MAX_FRAME_BYTES,
   filterFileNameMatches, FILE_INLINE_MAX_BYTES, DEVICE_LINK_MEDIA_FETCH_CHANNEL, buildLegacyAttachmentOssRef, exportDeviceFile,
   normalizeRemoteOpDirEntries, buildFileBrowserGridItems, PROJECT_ALIASES_GET_CHANNEL, parseHostProjectAliasesSnapshot, resolveProjectIcon,
-  PROJECT_AUTO_ICON_CHANNEL, PROJECT_ICON_IMAGE_CHANNEL, isProjectImage, isProjectImageDraft, parseProjectLetters, parseAutomaticProjectIcon } from './protocol.generated';
+  PROJECT_AUTO_ICON_CHANNEL, PROJECT_ICON_IMAGE_CHANNEL, isProjectImage, isProjectImageDraft, PROJECT_EMOJIS, parseProjectLetters, parseAutomaticProjectIcon } from './protocol.generated';
 
 export async function projectMark(invoke, projectKey, owner) {
   const info = parseHostProjectAliasesSnapshot(await invoke(PROJECT_ALIASES_GET_CHANNEL, []));
@@ -14,7 +14,7 @@ export async function projectMark(invoke, projectKey, owner) {
     const result = parseAutomaticProjectIcon(await invoke(PROJECT_AUTO_ICON_CHANNEL, [{ projectKey }]));
     if (result?.image && !result.candidate) return { image: result.image };
   }
-  return { letters: parseProjectLetters(value)?.text };
+  return { letters: PROJECT_EMOJIS.includes(value) ? value : parseProjectLetters(value)?.text };
 }
 
 export function desktopViewer(workspace) {

@@ -1,4 +1,7 @@
 import { TaskPrompt, TaskRunMetrics } from './taskComposerInfo';
+import { TaskAnswerCards } from './richCards';
+import { TaskActions } from './taskActions';
+import { boundAgentReferenceText, readAgentInputReferences, expandGhostCommand, parseGhostCommandWord, splitGhostDirective } from './protocol.generated';
 import { TaskTimeline } from './taskTimeline';
 import { DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1 } from './protocol.generated';
 import { desktopViewer, projectMark, readTaskFiles, TaskFileSearch, taskMedia } from './taskTools';
@@ -12,7 +15,7 @@ import { homeTask } from './homeList';
 import { modelBrand, providerBrand } from './modelBrand';
 import { messageMedia } from './media';
 import { openCache } from './cache';
-import { approvalKey, taskPage, messageActionRows, mergePage, presentCards, questionAnswer, decisionFor } from './taskModel';
+import { approvalKey, messageFileTarget, taskPage, messageActionRows, mergePage, presentCards, questionAnswer, decisionFor } from './taskModel';
 import util from '@ohos.util';
 import { TaskTextStream } from './taskTextStream';
 import { consumeRemoteSessionSync, resolveBotGroupMentions, retainBotGroupTrackedMentions, readChatReplyQuote, resolveRemoteInvokeTimeoutMs, buildTaskDeepLink, isSharedTaskPeer, mobileSessionBulkPatch, normalizeScheduleList, buildMobileModelSections, flattenProviderSections, providerPickerListArgs, deviceLinkApiBaseUrl, DeviceLinkClient, DEVICE_LINK_MEDIA_FETCH_CHANNEL, isPayloadDesktopLocalMediaUrl, buildLegacyAttachmentOssRef, parseAttachmentOssRef, isSharedTaskMediaKey, PROTOCOL_VERSION, permissionModeOrAsk, isTurnContinuationBoundaryEvent } from './protocol.generated';
@@ -20,7 +23,7 @@ import { accountUrl, directoryUrl, relayUrl, request, patchSelfName, deviceIdent
 
 import { authorize, cancelAuthorization, consumeAuthorization, listenForWant, pendingAuthorization } from './sso';
 
-const taskView = { completionRevision: 0, terminalError: false, metrics: undefined, prompt: '', taskDirectory: undefined, taskMark: undefined, taskTools: false, dialogue: false, companionQuote: undefined, canEditHistory: false, editingMessage: '', editFileCount: 0, editRecoverable: false, editSubmitting: false, queuedInputs: 0, taskCompanion: undefined, legacyPicker: false, agent: '', model: '', modelInfo: undefined, effort: '', fastMode: false, provider: '', permission: '', voicePreview: '', voiceCaret: undefined, pendingUploads: [], pickingFiles: false, waitingToCreate: false, failedFile: '', task: '', messages: [], live: '', draft: '', cards: [], running: false,
+const taskView = { sideAvailable:false, canMove:false, planEnabled:false, sideParent:undefined, completionRevision: 0, terminalError: false, metrics: undefined, prompt: '', taskDirectory: undefined, taskMark: undefined, taskTools: false, dialogue: false, companionQuote: undefined, canEditHistory: false, editingMessage: '', editFileCount: 0, editRecoverable: false, editSubmitting: false, queuedInputs: 0, taskCompanion: undefined, legacyPicker: false, agent: '', model: '', modelInfo: undefined, effort: '', fastMode: false, provider: '', permission: '', voicePreview: '', voiceCaret: undefined, pendingUploads: [], pickingFiles: false, waitingToCreate: false, failedFile: '', task: '', messages: [], live: '', draft: '', cards: [], running: false,
   attachments: [], transfer: '', uploadPending: false, voice: '', activity: '', hasOlder: false, paused: false, retryable: false, delivery: '' };
 const companionDisplayDefaults = { companionsCollapsed: false, showCollapsedCompanionAvatars: true };
 const hostView = { ...taskView, device: '', tasks: [], linked: false, moreTasks: false };
@@ -40,6 +43,7 @@ export class Workspace {
     this.promptMemory = new Map();
     this.promptVisible = true;
     this.localMedia = new Map();
+    this.pictureAssets = new Map();
     this.recentImages = new Map();
     this.historyThumbnails = new Map();
     this.thumbnailQueue = Promise.resolve();
@@ -131,13 +135,92 @@ export class Workspace {
     if (start > 0 && start <= Date.now()) this.metrics.start = start;
     return this.metrics;
   }
+  answerCards() {
+    if (!this.state.task || !this.session || !this.cache) return undefined;
+    if (!this.cardMemory) {
+      const version = this.version, key = this.key('answer-controls');
+      this.cardMemory = new TaskAnswerCards({
+        read:() => this.cache.read(key),
+        write:value => this.version === version ? this.cache.write(key,value) : Promise.resolve()
+      }, text => this.sendCard(text,version), () => this.version === version && this.ready && this.state.linked && !this.botSession,
+        async (src,kind,visible,onCancel) => {
+          const guard = () => { this.guard(version); if (!visible()) throw new Error('PREVIEW_CLOSED'); };
+          guard();
+          if (/^https:\/\//i.test(src)) return {url:src};
+          if (/^cindy-media:\/\/blobs\/[a-f0-9]{64}\.[a-z0-9]+$/i.test(src) || parseAttachmentOssRef(src)) {
+            const file = await this.previewMedia(src,kind === 'image');
+            guard(); return {url:file.uri};
+          }
+          const target = messageFileTarget(src,this.state.taskDirectory);
+          if (!target || target.type !== 'file') throw new Error('INVALID_PREVIEW');
+          return this.taskMedia(target.relPath,kind,visible,onCancel);
+        });
+    }
+    return this.cardMemory;
+  }
+  async sendCard(text, version) {
+    if (this.version !== version || !this.ready || !this.state.linked || this.sending || this.editing || this.pending ||
+        !this.state.task || this.botSession || !text.trim() || text.length > 16000) return false;
+    const delivery = (async () => {
+      const task = this.state.task, row = await this.sendSession(task,version);
+      this.guard(version);
+      const pending = { id:util.generateRandomUUID(true),text,independent:true,restorePlan:this.legacyPlan?.previous,attachments:[],retrySafe:this.deliverySupported };
+      this.pending = pending;
+      await this.cache.write(this.key('outbox'),pending);
+      this.guard(version);
+      await this.enqueuePending(task,version,row,pending);
+      return true;
+    })();
+    this.sending = delivery;
+    try { return await delivery; } finally { if (this.sending === delivery) this.sending = null; }
+  }
+  taskActions() { return new TaskActions(this); }
+  addReference(task, id) {
+    const url = this.messageLink(task,id);
+    const row = this.visibleMessages?.find(m => m.id === id);
+    if (!url || !row) return;
+    const label = (row.messageText || row.title || row.media?.[0]?.name || id).replace(/[\[\]\r\n]/g,' ').trim().slice(0,48);
+    this.editDraft([this.state.draft, '[' + label + '](' + url + ')'].filter(Boolean).join(' ') + ' ');
+  }
+  choosePlugin(word) {
+    const text = this.state.draft || '';
+    const before = this.pluginChoices?.find(choice => text.trimStart().startsWith(choice + ' '));
+    const rest = before ? text.trimStart().slice(before.length).trimStart() : text.trimStart();
+    this.editDraft(word + ' ' + rest);
+  }
+  draftReferences(text) {
+    const references = [];
+    const prefix = buildTaskDeepLink(this.state.task,this.state.device);
+    for (const match of text.matchAll(/\[[^\]\n]*\]\(([^\s)]+)\)/g)) {
+      const href = match[1];
+      if (!href.startsWith(prefix + (prefix.includes('?') ? '&' : '?') + 'message=')) continue;
+      let id;
+      try { id = decodeURIComponent(href.slice(href.indexOf('message=') + 8)); } catch { continue; }
+      const row = this.visibleMessages?.find(m => m.clientId === id);
+      const body = row && boundAgentReferenceText(row.messageText || row.title || '');
+      references.push({ kind:'message', start:match.index, end:match.index + match[0].length, href,
+        ...(body?.text ? { text:body.text, truncated:body.truncated } : {}) });
+    }
+    return readAgentInputReferences(references,text);
+  }
+  searchTask(input) {
+    const query = input.trim().toLocaleLowerCase();
+    if (!query) return [];
+    const hits = [];
+    const match = row => [row.messageText ?? row.title, row.detail, ...(row.media || []).map(file => file.name)]
+      .some(value => typeof value === 'string' && value.toLocaleLowerCase().includes(query));
+    for (const row of this.visibleMessages || []) {
+      if (match(row) || row.searchChildren?.some(match)) hits.push(row.id);
+    }
+    return hits;
+  }
   toggleWork(id) {
     const work = this.visibleMessages?.find(row => row.id === id && row.role === 'work');
     if (!work) return;
     if (this.openWork.has(id)) this.openWork.delete(id);
     else this.openWork.add(id);
-    for (const key of work.rangeKeys || []) this.timeline?.view.setExpanded(key, this.openWork.has(id));
     this.show({ messages: this.state.messages });
+    this.timeline?.syncExpanded();
   }
   putHomeRows(host, tasks) {
     const homeIndex = [...(this.state.homeIndex || []).filter(row => row.host !== host), ...tasks.map(row => ({ ...row, host }))];
@@ -586,8 +669,13 @@ export class Workspace {
     else throw feedbackError('network_offline');
   }
   resetTask() {
+    this.cardMemory = undefined;
+    this.taskRow = undefined;
     this.modelQuery = undefined;
     this.modelOptions = undefined;
+    this.pluginChoices = undefined;
+    this.legacyPlan = undefined;
+    this.accountProvider = undefined;
     this.textStream = new TaskTextStream();
     this.timeline?.dispose();
     this.timeline = undefined;
@@ -601,6 +689,8 @@ export class Workspace {
     this.newDraft = null;
     this.historyOrigin = undefined;
     this.localMedia.clear();
+    for (const asset of this.pictureAssets.values()) asset.dispose().catch(() => {});
+    this.pictureAssets.clear();
     this.recentImages.clear();
     this.historyThumbnails.clear();
     this.thumbnailQueue = Promise.resolve();
@@ -903,6 +993,7 @@ export class Workspace {
       const row = await this.invoke('local-db:sessions:get', [id], version);
       if (this.companion && (row?.source !== 'bot' || row.status !== 'active')) throw Object.assign(new Error('伙伴会话已不可用'), { code: 'COMPANION_CHANGED' });
       if (!row || row.id !== id || row.status === 'deleted' || row.hiddenAt) throw Object.assign(new Error('任务已不可访问'), { code: 'NOT_FOUND' });
+      this.taskRow = row;
       this.botSession = row.source === 'bot';
       const canProject = this.home ? this.home.peers.get(this.state.device)?.capabilities?.includes(DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1) : this.peerHistory;
       if (this.timeline?.version !== version || !canProject) {
@@ -913,7 +1004,7 @@ export class Workspace {
       if (!this.timeline && canProject && !this.companion && !this.botSession) this.timeline = new TaskTimeline(this, version, id);
       const tools = !this.companion && row.orcaRole !== 'worker' && !isSharedTaskPeer(this.state.device);
       const directory = tools ? row.workingDir : undefined;
-      this.show({ taskDirectory: directory, taskTools: tools, dialogue: row.workspaceKind === 'dialogue', canEditHistory: !!row.workingDir && !row.agentDeviceId && !row.agentSwitchIntent, agent: row.agentKind || '', model: row.model || '', provider: row.providerId || '', effort: row.effort || '', fastMode: !!row.fastMode, permission: row.permissionMode || '' });
+      this.show({ sideAvailable:!!this.taskActions().sideAllowed(), canMove:tools && !row.remoteHostId && row.status === 'active' && !['bot','review'].includes(row.source), planEnabled: !!row.planModeEnabled || row.permissionMode === 'plan', sideParent: row.source === 'side-chat' ? row.parentSessionId : undefined, taskDirectory: directory, taskTools: tools, dialogue: row.workspaceKind === 'dialogue', canEditHistory: !!row.workingDir && !row.agentDeviceId && !row.agentSwitchIntent, agent: row.agentKind || '', model: row.model || '', provider: row.providerId || '', effort: row.effort || '', fastMode: !!row.fastMode, permission: row.permissionMode || '' });
       this.turnStart = row.activeTurnStartedAt > (row.lastTurnEndedAt || 0) ? row.activeTurnStartedAt : undefined;
       if (!row.remoteHostId && tools && !this.botSession && !this.suggestion) {
         this.suggestion = new TaskPrompt(this, JSON.stringify([this.session?.id, this.state.device, id]), this.promptMemory);
@@ -974,7 +1065,9 @@ export class Workspace {
     }
     const event = payload.event;
     if (channel === 'local-db:sessions:patched') {
+      if (this.taskRow && payload.patch) Object.assign(this.taskRow, payload.patch);
       const prefs = {};
+      if (payload.patch && ('planModeEnabled' in payload.patch || 'permissionMode' in payload.patch)) prefs.planEnabled = !!this.taskRow?.planModeEnabled || this.taskRow?.permissionMode === 'plan';
       for (const [wire, field] of [['model','model'], ['agentKind','agent'], ['providerId','provider'], ['permissionMode','permission'], ['effort','effort']]) {
         if (payload.patch && wire in payload.patch) prefs[field] = payload.patch[wire] || '';
       }
@@ -1110,7 +1203,10 @@ export class Workspace {
     for (;;) {
       try {
         const rows = await this.invoke('local-db:messages:list', [task, before ? { limit, before } : { limit }], version);
-        return { page: taskPage(rows, task, { ...this.historyOrigin, accountId: this.session?.id, remoteDeviceId: this.state.device }), more: rows.length >= limit };
+        const source = this.taskRow;
+        const boundary = source?.source === 'side-chat' || source?.sideChatPromoted ? Date.parse(source.createdAt) : 0;
+        const visible = boundary ? rows.filter(row => Date.parse(row.createdAt) >= boundary) : rows;
+        return { page: taskPage(visible, task, { ...this.historyOrigin, accountId: this.session?.id, remoteDeviceId: this.state.device }), more: visible.length === rows.length && rows.length >= limit };
       } catch (error) {
         if (error.code !== 'PAYLOAD_TOO_LARGE' || limit === 1) throw error;
         limit = Math.max(1, Math.floor(limit / 2));
@@ -1278,6 +1374,7 @@ export class Workspace {
     this.newDraft = {};
     this.preferenceList = null;
     this.modelOptionsAgent = agent;
+    this.accountProvider = directory?.providers?.find(provider => provider.id === selected.providerId);
     this.modelOptions = directory && this.catalogOptions(directory, agent, selected.providerId, selected.model);
     this.modelQuery = undefined;
     this.show({ agent, model: selected.model || '', permission: selected.permissionMode || 'ask',
@@ -1296,7 +1393,8 @@ export class Workspace {
     await this.cache.write(this.key('tasks', this.state.device, ''), tasks);
   }
   async changeHomeTask(host, id, action, title, confirmArchive) {
-    if (!this.session || this.state.task || !this.available(host)) throw new Error('请连接任务所在的电脑');
+    const onTask = this.state.task && this.state.task === id && this.state.device === host && this.state.taskTools;
+    if (!this.session || (this.state.task && !onTask) || !this.available(host)) throw new Error('请连接任务所在的电脑');
     if (!['pin', 'unpin', 'archive', 'restore', 'rename'].includes(action)) throw new Error('不支持的任务操作');
     if (!this.home && this.state.device && this.state.device !== host && this.state.linked) this.client.closeLink(this.state.device, 'user');
     const connecting = this.state.device !== host ? this.openDevice(host) : undefined;
@@ -1409,6 +1507,7 @@ export class Workspace {
         directory = null;
       }
       if (directory?.providers?.length || (this.newDraft && Array.isArray(directory?.providers))) {
+        this.accountProvider = directory.providers.find(provider => provider.id === this.state.provider);
         options = this.catalogOptions(directory, agent, this.state.provider, this.state.model);
       }
     }
@@ -1601,7 +1700,18 @@ export class Workspace {
   async acknowledge(pending, version) {
     this.guard(version);
     const key = this.key('outbox');
-    if (pending.editTarget) {
+    if (pending.restorePlan && this.state.permission === 'plan') {
+      try {
+        const row = await this.invoke('local-db:sessions:get',[this.state.task],version);
+        if (row?.permissionMode === 'plan') {
+          const restored = await this.invoke('maker:set-permission-mode',[this.state.task,pending.restorePlan],version);
+          if (!(restored?.ok === false || restored?.superseded || restored?.deferred)) {
+            this.legacyPlan = undefined; this.show({planEnabled:false,permission:pending.restorePlan});
+          }
+        }
+      } catch { this.guard(version); }
+    }
+    if (pending.editTarget || pending.independent) {
       // Editing stashed the ordinary composer. Even equal text or attachment IDs belong to that draft.
       await this.cache.write(key, null);
       if (this.pending === pending) {
@@ -1675,7 +1785,8 @@ export class Workspace {
     }
     const row = await this.sendSession(task, version);
     this.guard(version);
-    const pending = this.pending || { id: util.generateRandomUUID(true), text, ...(this.state.companionQuote && this.state.taskCompanion ? { metadata: { replyQuote: this.state.companionQuote } } : {}), attachments: this.state.attachments.slice(), retrySafe: this.deliverySupported };
+    const references = this.draftReferences(text);
+    const pending = this.pending || { id: util.generateRandomUUID(true), text, restorePlan:this.legacyPlan?.previous, ...(references.length ? { metadata:{ agentReferences:references } } : {}), ...(this.state.companionQuote && this.state.taskCompanion ? { metadata: { replyQuote: this.state.companionQuote } } : {}), attachments: this.state.attachments.slice(), retrySafe: this.deliverySupported };
     this.pending = pending;
     await this.flushDraft();
     this.guard(version);
@@ -1707,10 +1818,20 @@ export class Workspace {
     };
     const attachments = pending.attachments || [];
     const { images, files } = messageMedia(attachments);
+    let agentText = text;
+    if (!pending.independent && !isSharedTaskPeer(this.state.device) && parseGhostCommandWord(text) && !splitGhostDirective(text)) {
+      try {
+        const roster = await this.invoke('ghosts:composer-list', row.workingDir ? [row.workingDir] : [],version);
+        agentText = expandGhostCommand(text,Array.isArray(roster) ? roster : []);
+      } catch (error) {
+        if (!['CHANNEL_NOT_ALLOWED','DEVICE_LINK_CHANNEL_NOT_ALLOWED','UNSUPPORTED_CAPABILITY'].includes(error.code)) throw error;
+      }
+      this.guard(version);
+    }
     const item = {
       ...(attachments.length ? { files: attachments } : {}),
       ...(agentReferences?.length ? { agentReferences } : {}),
-      clientId, text, uiLanguage: 'zh-CN', workingDir: row.workingDir,
+      clientId, text:agentText, uiLanguage: this.locale || 'zh-CN', workingDir: row.workingDir,
       model: row.model, effort: createOpts.effort, permissionMode: createOpts.permissionMode,
       persistedContent: JSON.stringify({ text, images, files, ...metadata }),
       chatMessage: { clientId, role: 'user', content: text, ...textMetadata, ...(images.length ? { images } : {}), ...(files.length ? { files } : {}), isStreaming: false, createdAt },
@@ -2005,7 +2126,8 @@ export class Workspace {
   }
   async uploadItem(batch, item) {
     try {
-      const file = await this.native.uploadFile(this.context, item.uri, () => this.token(), item.active, this.state.attachments);
+      const uploaded = await this.native.uploadFile(this.context, item.uri, () => this.token(), item.active, this.state.attachments, undefined, item.prepared?.name);
+      const file = item.prepared?.annotated ? { ...uploaded, annotated: true, ...(item.prepared.regions?.length ? {annotationRegions:item.prepared.regions} : {}) } : uploaded;
       // Serialize draft writes, so a failed cache transaction rolls back before the next snapshot.
       const publish = async () => {
         if (this.uploadBatch !== batch || item.removed) return;
@@ -2076,7 +2198,16 @@ export class Workspace {
     const reserved = this.uploadBatch?.items.filter(item => !item.fileId && !item.removed).length || 0;
     return 20 - files.length - reserved;
   }
-  async addFile(kind) {
+  async addPicture(prepared) {
+    this.pictureAssets.set(prepared.uri, prepared);
+    try { return await this.addFile('image', prepared); }
+    finally {
+      const retained = this.uploadBatch?.items.some(item => !item.removed && item.uri === prepared.uri) ||
+        [...this.localMedia.values(), ...this.recentImages.values()].includes(prepared.uri);
+      if (!retained && this.pictureAssets.delete(prepared.uri)) await prepared.dispose();
+    }
+  }
+  async addFile(kind, prepared) {
     if ((!this.newDraft && (!this.ready || !this.state.task)) || !this.state.linked || this.transfer?.share ||
         this.uploadBatch?.picking || this.sending || this.creating) throw new Error('请先打开任务');
     const batch = this.uploadBatch || { items: [], revision: 0, cancelled: false, publish: Promise.resolve() };
@@ -2090,12 +2221,12 @@ export class Workspace {
     try {
       if (this.recording && await this.finishVoice() === undefined) return false;
       if (this.uploadBatch !== batch) return false;
-      const selection = await this.native.pickFile(this.context, kind === 'image', remaining);
+      const selection = prepared ? [prepared.uri] : await this.native.pickFile(this.context, kind === 'image', remaining, kind === 'camera');
       if (this.uploadBatch !== batch) return false;
       added = (selection || []).filter(Boolean).slice(0, Math.max(0, Math.min(remaining, this.remainingAttachmentSlots()))).map(uri => {
-        const name = displayName(uri, 255) || (kind === 'image' ? '图片' : '文件');
+        const name = prepared?.name || displayName(uri, 255) || (kind === 'image' ? '图片' : '文件');
         const previewUri = /\.(png|jpe?g|webp|gif|heic|heif|bmp|avif)$/i.test(name) ? uri : '';
-        return { id: util.generateRandomUUID(true), uri, name, previewUri };
+        return { id: util.generateRandomUUID(true), uri, name, previewUri, prepared };
       });
       batch.items.push(...added);
     } catch (error) {

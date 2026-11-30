@@ -1483,6 +1483,298 @@
     {
       "name": "composer_effort_ultra",
       "value": "Ultra"
+    },
+    {
+      "name": "task_file_unavailable",
+      "value": "This file cannot be opened in this workspace"
+    },
+    {
+      "name": "search_session",
+      "value": "Search this session"
+    },
+    {
+      "name": "previous_match",
+      "value": "Previous match"
+    },
+    {
+      "name": "next_match",
+      "value": "Next match"
+    },
+    {
+      "name": "session_sides",
+      "value": "Side chats"
+    },
+    {
+      "name": "session_new_side",
+      "value": "New side chat"
+    },
+    {
+      "name": "session_parent",
+      "value": "Return to main task"
+    },
+    {
+      "name": "session_move",
+      "value": "Move task"
+    },
+    {
+      "name": "session_tags",
+      "value": "Tags"
+    },
+    {
+      "name": "session_share",
+      "value": "Share task"
+    },
+    {
+      "name": "session_invite",
+      "value": "Copy invitation link"
+    },
+    {
+      "name": "session_start_share",
+      "value": "Enable sharing"
+    },
+    {
+      "name": "session_share_consent",
+      "value": "Anyone with an invitation link can join this task, read messages and participate."
+    },
+    {
+      "name": "session_usage",
+      "value": "Task usage"
+    },
+    {
+      "name": "session_cost",
+      "value": "Task value"
+    },
+    {
+      "name": "session_context",
+      "value": "Context usage"
+    },
+    {
+      "name": "session_project",
+      "value": "Project settings"
+    },
+    {
+      "name": "session_project_icon",
+      "value": "Project icon"
+    },
+    {
+      "name": "session_project_name",
+      "value": "Project name"
+    },
+    {
+      "name": "session_project_dirs",
+      "value": "Project directories"
+    },
+    {
+      "name": "session_add_dir",
+      "value": "Add directory"
+    },
+    {
+      "name": "session_read",
+      "value": "Read only"
+    },
+    {
+      "name": "session_write",
+      "value": "Read and write"
+    },
+    {
+      "name": "session_default",
+      "value": "Default"
+    },
+    {
+      "name": "session_move_confirm",
+      "value": "Move this task to the selected workspace?"
+    },
+    {
+      "name": "session_link",
+      "value": "Copy task link"
+    },
+    {
+      "name": "session_side_ask",
+      "value": "Ask in a side chat"
+    },
+    {
+      "name": "session_rewind",
+      "value": "Back to here"
+    },
+    {
+      "name": "session_rewind_confirm",
+      "value": "Returning to this message removes subsequent history."
+    },
+    {
+      "name": "session_rewind_files",
+      "value": "These files will also be restored"
+    },
+    {
+      "name": "session_delete_message",
+      "value": "Delete this message"
+    },
+    {
+      "name": "session_delete_confirm",
+      "value": "Delete this message from this task?"
+    },
+    {
+      "name": "session_camera",
+      "value": "Take photo"
+    },
+    {
+      "name": "session_plan",
+      "value": "Plan mode"
+    },
+    {
+      "name": "session_goal",
+      "value": "Goal mode"
+    },
+    {
+      "name": "session_start_goal",
+      "value": "Start goal"
+    },
+    {
+      "name": "session_goal_text",
+      "value": "What would you like to accomplish?"
+    },
+    {
+      "name": "session_clear_goal",
+      "value": "Clear goal"
+    },
+    {
+      "name": "session_collab",
+      "value": "Collaboration mode"
+    },
+    {
+      "name": "session_collab_start",
+      "value": "Create collaboration team"
+    },
+    {
+      "name": "session_collab_stop",
+      "value": "End collaboration"
+    },
+    {
+      "name": "session_collab_confirm",
+      "value": "Create the first worker with the selected engine and permissions?"
+    },
+    {
+      "name": "session_collab_stop_confirm",
+      "value": "End this task’s collaboration team?"
+    },
+    {
+      "name": "session_plugins",
+      "value": "Plugins"
+    },
+    {
+      "name": "session_empty",
+      "value": "No items available"
+    },
+    {
+      "name": "session_rate",
+      "value": "Generation speed"
+    },
+    {
+      "name": "session_last_rate",
+      "value": "Latest rate"
+    },
+    {
+      "name": "session_avg_rate",
+      "value": "Turn average"
+    },
+    {
+      "name": "session_peak_rate",
+      "value": "Peak rate"
+    },
+    {
+      "name": "session_output",
+      "value": "Output tokens"
+    },
+    {
+      "name": "session_lookup",
+      "value": "View usage details"
+    },
+    {
+      "name": "session_capture",
+      "value": "Annotate image"
+    },
+    {
+      "name": "session_image_chat",
+      "value": "Send to chat"
+    },
+    {
+      "name": "session_undo",
+      "value": "Undo stroke"
+    },
+    {
+      "name": "session_review_action",
+      "value": "Confirm"
+    },
+    {
+      "name": "session_none",
+      "value": "No data available"
+    },
+    {
+      "name": "pause",
+      "value": "Pause"
+    },
+    {
+      "name": "retry",
+      "value": "Retry"
+    },
+    {
+      "name": "session_delete_task",
+      "value": "Delete task"
+    },
+    {
+      "name": "session_delete_task_confirm",
+      "value": "Delete this task and its conversation history?"
+    },
+    {
+      "name": "ink_edit",
+      "value": "Annotate"
+    },
+    {
+      "name": "ink_undo",
+      "value": "Undo"
+    },
+    {
+      "name": "ink_to_chat",
+      "value": "Send to chat"
+    },
+    {
+      "name": "answer_sent",
+      "value": "Sent"
+    },
+    {
+      "name": "answer_incomplete",
+      "value": "Some content is unavailable"
+    },
+    {
+      "name": "account_plan",
+      "value": "Account plan"
+    },
+    {
+      "name": "account_limits",
+      "value": "Account limits"
+    },
+    {
+      "name": "available_quota",
+      "value": "Remaining allowance"
+    },
+    {
+      "name": "account_balance",
+      "value": "Balance"
+    },
+    {
+      "name": "account_cycle",
+      "value": "Current cycle"
+    },
+    {
+      "name": "account_today",
+      "value": "Today"
+    },
+    {
+      "name": "account_credits",
+      "value": "Credits"
+    },
+    {
+      "name": "task_quota_remaining",
+      "value": "%s remaining"
     }
   ]
 }

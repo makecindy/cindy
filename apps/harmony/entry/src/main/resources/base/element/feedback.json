@@ -1,5 +1,6 @@
 {
   "string": [
+    { "name": "feedback_action_unavailable", "value": "当前电脑或任务无法使用此操作" },
     {
       "name": "feedback_push_enabled",
       "value": "任务通知已开启"

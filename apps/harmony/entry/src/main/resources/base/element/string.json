@@ -1483,6 +1483,298 @@
     {
       "name": "composer_effort_ultra",
       "value": "极致"
+    },
+    {
+      "name": "task_file_unavailable",
+      "value": "无法在当前工作区打开此文件"
+    },
+    {
+      "name": "search_session",
+      "value": "搜索此会话"
+    },
+    {
+      "name": "previous_match",
+      "value": "上一个结果"
+    },
+    {
+      "name": "next_match",
+      "value": "下一个结果"
+    },
+    {
+      "name": "session_sides",
+      "value": "侧聊"
+    },
+    {
+      "name": "session_new_side",
+      "value": "新建侧聊"
+    },
+    {
+      "name": "session_parent",
+      "value": "返回主任务"
+    },
+    {
+      "name": "session_move",
+      "value": "移动任务"
+    },
+    {
+      "name": "session_tags",
+      "value": "任务标签"
+    },
+    {
+      "name": "session_share",
+      "value": "共享任务"
+    },
+    {
+      "name": "session_invite",
+      "value": "复制邀请链接"
+    },
+    {
+      "name": "session_start_share",
+      "value": "开启共享"
+    },
+    {
+      "name": "session_share_consent",
+      "value": "持有邀请链接的人可以加入此任务、查看消息并参与对话。"
+    },
+    {
+      "name": "session_usage",
+      "value": "任务用量"
+    },
+    {
+      "name": "session_cost",
+      "value": "任务价值"
+    },
+    {
+      "name": "session_context",
+      "value": "上下文用量"
+    },
+    {
+      "name": "session_project",
+      "value": "项目设置"
+    },
+    {
+      "name": "session_project_icon",
+      "value": "项目图标"
+    },
+    {
+      "name": "session_project_name",
+      "value": "项目名称"
+    },
+    {
+      "name": "session_project_dirs",
+      "value": "项目目录"
+    },
+    {
+      "name": "session_add_dir",
+      "value": "添加目录"
+    },
+    {
+      "name": "session_read",
+      "value": "只读"
+    },
+    {
+      "name": "session_write",
+      "value": "可写"
+    },
+    {
+      "name": "session_default",
+      "value": "默认"
+    },
+    {
+      "name": "session_move_confirm",
+      "value": "将此任务移到所选工作区？"
+    },
+    {
+      "name": "session_link",
+      "value": "复制任务链接"
+    },
+    {
+      "name": "session_side_ask",
+      "value": "在侧聊中提问"
+    },
+    {
+      "name": "session_rewind",
+      "value": "回到此处"
+    },
+    {
+      "name": "session_rewind_confirm",
+      "value": "回到此消息将移除之后的会话记录。"
+    },
+    {
+      "name": "session_rewind_files",
+      "value": "以下文件将随会话恢复"
+    },
+    {
+      "name": "session_delete_message",
+      "value": "删除此消息"
+    },
+    {
+      "name": "session_delete_confirm",
+      "value": "从此任务中删除这条消息？"
+    },
+    {
+      "name": "session_camera",
+      "value": "拍照"
+    },
+    {
+      "name": "session_plan",
+      "value": "计划模式"
+    },
+    {
+      "name": "session_goal",
+      "value": "目标模式"
+    },
+    {
+      "name": "session_start_goal",
+      "value": "开始目标"
+    },
+    {
+      "name": "session_goal_text",
+      "value": "要达成什么目标？"
+    },
+    {
+      "name": "session_clear_goal",
+      "value": "清除目标"
+    },
+    {
+      "name": "session_collab",
+      "value": "协作模式"
+    },
+    {
+      "name": "session_collab_start",
+      "value": "创建协作团队"
+    },
+    {
+      "name": "session_collab_stop",
+      "value": "结束协作"
+    },
+    {
+      "name": "session_collab_confirm",
+      "value": "按所选引擎和权限创建首位协作者？"
+    },
+    {
+      "name": "session_collab_stop_confirm",
+      "value": "结束此任务的协作团队？"
+    },
+    {
+      "name": "session_plugins",
+      "value": "插件"
+    },
+    {
+      "name": "session_empty",
+      "value": "暂无可用项目"
+    },
+    {
+      "name": "session_rate",
+      "value": "生成速度"
+    },
+    {
+      "name": "session_last_rate",
+      "value": "最近速率"
+    },
+    {
+      "name": "session_avg_rate",
+      "value": "本轮平均"
+    },
+    {
+      "name": "session_peak_rate",
+      "value": "峰值"
+    },
+    {
+      "name": "session_output",
+      "value": "输出量"
+    },
+    {
+      "name": "session_lookup",
+      "value": "查看用量详情"
+    },
+    {
+      "name": "session_capture",
+      "value": "标注图片"
+    },
+    {
+      "name": "session_image_chat",
+      "value": "添加到对话"
+    },
+    {
+      "name": "session_undo",
+      "value": "撤销笔画"
+    },
+    {
+      "name": "session_review_action",
+      "value": "确认"
+    },
+    {
+      "name": "session_none",
+      "value": "暂无数据"
+    },
+    {
+      "name": "pause",
+      "value": "暂停"
+    },
+    {
+      "name": "retry",
+      "value": "重试"
+    },
+    {
+      "name": "session_delete_task",
+      "value": "删除任务"
+    },
+    {
+      "name": "session_delete_task_confirm",
+      "value": "删除此任务及其会话记录？"
+    },
+    {
+      "name": "ink_edit",
+      "value": "标注"
+    },
+    {
+      "name": "ink_undo",
+      "value": "撤销"
+    },
+    {
+      "name": "ink_to_chat",
+      "value": "发到对话"
+    },
+    {
+      "name": "answer_sent",
+      "value": "已发送"
+    },
+    {
+      "name": "answer_incomplete",
+      "value": "部分内容暂时无法显示"
+    },
+    {
+      "name": "account_plan",
+      "value": "账号套餐"
+    },
+    {
+      "name": "account_limits",
+      "value": "账号额度"
+    },
+    {
+      "name": "available_quota",
+      "value": "剩余额度"
+    },
+    {
+      "name": "account_balance",
+      "value": "余额"
+    },
+    {
+      "name": "account_cycle",
+      "value": "本周期"
+    },
+    {
+      "name": "account_today",
+      "value": "今日"
+    },
+    {
+      "name": "account_credits",
+      "value": "点数"
+    },
+    {
+      "name": "task_quota_remaining",
+      "value": "剩余 %s"
     }
   ]
 }

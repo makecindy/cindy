@@ -26,6 +26,7 @@ export struct TaskFilesPage {
   close: () => void = () => {};
   @StorageProp('uiTypeScale') private uiScale: number = 1;
   @State path: string = '';
+  initial?: TaskFileEntry;
   @Prop rootTitle: string = '';
   @Prop locale: string = 'zh-CN';
   @State layout: string = 'grid';
@@ -57,7 +58,7 @@ export struct TaskFilesPage {
     this.workspace?.taskFileDisplay().then(prefs => {
       if (this.generation !== first) return;
       this.layout = prefs.view; this.sort = prefs.sort;
-    }).catch(() => {}).finally(() => { if (this.generation === first) this.load('', false); });
+    }).catch(() => {}).finally(() => { if (this.generation === first) this.load(this.initial?.relPath || '', !!this.initial && this.initial.type !== 'dir', this.initial); });
   }
   private display(layout: string, sort: string): void {
     this.layout = layout; this.sort = sort;

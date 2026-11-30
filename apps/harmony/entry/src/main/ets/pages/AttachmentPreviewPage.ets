@@ -3,6 +3,7 @@ import { pdfService, pdfViewManager, PdfView } from '@kit.PDFKit';
 import { MediaInfo, PreviewAsset } from '../services/workspace';
 import { fileVisual } from '../services/messageAttachments';
 import { originalAsset, shortText, useOriginal } from '../services/attachmentFiles';
+import { AnnotationInk, PreparedAsset, preparePicture } from '../services/imageAnnotation';
 import { PillAction } from './Controls';
 
 @Component
@@ -16,6 +17,12 @@ export struct AttachmentPreviewPage {
   close: () => void = () => {};
   move: (offset: number) => void = () => {};
   retry: () => void = () => {};
+  @Prop canCompose: boolean = false;
+  addPicture: (file: PreparedAsset) => Promise<void> = async (file: PreparedAsset) => { await file.dispose(); };
+  @State private annotating: boolean = false;
+  @State private strokes: number = 0;
+  private ink: AnnotationInk = new AnnotationInk();
+  private canvas: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
   @State private chrome: boolean = true;
   @State private zoom: number = 1;
   @State private x: number = 0;
@@ -46,7 +53,7 @@ export struct AttachmentPreviewPage {
   private resetScale(): void { this.zoom = 1; this.x = 0; this.y = 0; }
   private selectionChanged(): void {
     this.stopExport?.(); this.stopExport = undefined; this.exporting = false;
-    this.resetScale(); this.chrome = true; this.decoded = ''; this.broken = ''; this.iw = 0; this.ih = 0;
+    this.cancelInk(); this.resetScale(); this.chrome = true; this.decoded = ''; this.broken = ''; this.iw = 0; this.ih = 0;
     this.sourceChanged();
   }
   private release(): void {
@@ -112,6 +119,48 @@ export struct AttachmentPreviewPage {
       await asset?.dispose?.();
       if (this.alive && revision === this.generation) { this.stopExport = undefined; this.exporting = false; }
     }
+  }
+
+  private cancelInk(): void { this.ink.clear(); this.strokes = 0; this.annotating = false; }
+  private drawInk(): void { this.ink.draw(this.canvas, this.iw * this.fit(), this.ih * this.fit()); }
+  private async composePicture(): Promise<void> {
+    if (!this.canCompose || this.exporting || !this.decoded || this.decoded !== this.source) return;
+    const revision = this.generation;
+    this.exporting = true;
+    let asset: PreviewAsset | undefined;
+    let prepared: PreparedAsset | undefined;
+    try {
+      asset = await originalAsset(this.context(), this.file, this.source, (stop: () => void) => {
+        if (this.alive && this.generation === revision) this.stopExport = stop; else stop();
+      });
+      if (!this.alive || this.generation !== revision) return;
+      prepared = await preparePicture(this.context(), asset, this.file, this.ink);
+      if (!this.alive || this.generation !== revision) return;
+      const upload = prepared;
+      prepared = undefined;
+      await this.addPicture(upload);
+    } catch { if (this.alive && this.generation === revision) this.getUIContext().getPromptAction().showToast({message:$r('app.string.operation_failed')}); }
+    finally {
+      await prepared?.dispose(); await asset?.dispose?.();
+      if (this.alive && this.generation === revision) { this.stopExport = undefined; this.exporting = false; }
+    }
+  }
+
+  @Builder
+  inkPage() {
+    Stack() {
+      this.picture(this.source)
+      Canvas(this.canvas).width(this.iw * this.fit()).height(this.ih * this.fit()).id('image-annotation-canvas')
+        .onReady(() => this.drawInk()).onAreaChange(() => { if (this.annotating) this.drawInk(); })
+        .onTouch((event: TouchEvent) => {
+          if (this.exporting) return;
+          const point = event.changedTouches[0];
+          if (event.type === TouchType.Down || event.type === TouchType.Move) {
+            if (point) this.ink.point(point.x,point.y,this.iw * this.fit(),this.ih * this.fit(),event.type === TouchType.Down);
+          } else this.ink.end();
+          this.strokes = this.ink.length; this.drawInk();
+        })
+    }.width('100%').height('100%')
   }
 
   private fit(): number {
@@ -227,7 +276,7 @@ export struct AttachmentPreviewPage {
 
   build() {
     Stack() {
-      if (this.imageFile()) { this.imagePage() } else { this.filePage() }
+      if (this.annotating) { this.inkPage() } else if (this.imageFile()) { this.imagePage() } else { this.filePage() }
       if (this.chrome) {
         Column() {
           this.header()
@@ -241,8 +290,22 @@ export struct AttachmentPreviewPage {
               PillAction({ label: $r('app.string.attachment_retry'), onTap: this.retry })
             }.id('preview-error').padding({ left: 14, right: 6 }).borderRadius(24).backgroundColor($r('app.color.panel'))
               .margin({ bottom: 12 })
+          } else if (this.annotating) {
+            Row({space:4}) {
+              Button($r('app.string.cancel')).enabled(!this.exporting).onClick(() => this.cancelInk())
+              Button($r('app.string.ink_undo')).id('image-undo').enabled(!!this.strokes && !this.exporting)
+                .onClick(() => { this.ink.undo(); this.strokes = this.ink.length; this.drawInk(); })
+              Button($r('app.string.ink_to_chat')).id('image-submit-ink').enabled(!this.exporting).onClick(() => this.composePicture())
+            }.padding(4).borderRadius(24).backgroundColor($r('app.color.chip')).margin({bottom:10})
           } else if (this.imageFile()) {
             Row({ space: 4 }) {
+              if (this.canCompose) {
+                Button({type:ButtonType.Circle}) { Image($r('app.media.message_edit')).width(18).height(18).fillColor($r('app.color.ink')) }
+                  .id('image-annotate').accessibilityText($r('app.string.ink_edit')).width(44).height(44).backgroundColor(Color.Transparent)
+                  .enabled(!this.exporting).onClick(() => { this.resetScale(); this.annotating = true; })
+                Button($r('app.string.ink_to_chat')).id('image-add-to-draft').height(44).fontSize(13 * this.uiScale)
+                  .fontColor($r('app.color.ink')).backgroundColor(Color.Transparent).enabled(!this.exporting).onClick(() => this.composePicture())
+              }
               Button({ type: ButtonType.Capsule }) {
                 Row({ space: 6 }) {
                   SymbolGlyph($r('sys.symbol.arrow_down_to_line')).fontSize(18).fontColor([$r('app.color.ink')])

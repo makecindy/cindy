@@ -22,7 +22,14 @@ export class TaskRunMetrics {
     }
   }
   snapshot() {
-    return { since: this.start, tokens: this.usage, rate: this.history.latestRate,
+    const history = this.history, speed = this.speed;
+    if (this.sampleSource !== history.samples) {
+      this.sampleSource = history.samples;
+      this.sampleRates = history.samples.map(sample => sample.rate);
+    }
+    const samples = this.sampleRates;
+    return { samples, latest: speed?.measurement?.latest?.rate ?? history.latestRate, average: speed?.measurement?.average ?? speed?.average,
+      peak: history.peak || speed?.peak, output: speed?.totalOutputTokens ?? speed?.tokens ?? history.lastReport?.outputTokens, since: this.start, tokens: this.usage, rate: this.history.latestRate,
       until: (this.history.latestSampleAt ?? 0) + RATE_SAMPLE_FRESH_MS };
   }
 }

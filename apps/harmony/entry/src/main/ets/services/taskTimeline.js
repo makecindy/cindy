@@ -1,4 +1,4 @@
-import { HistoryViewController, historyViewLeaves, isHistoryViewUnavailable } from './protocol.generated';
+import { historyAfter, HistoryViewController, historyViewLeaves, isHistoryViewUnavailable } from './protocol.generated';
 import { taskPage } from './taskModel';
 
 // Keep the Host cursor separate from source message ids. Source ranges remain folded
@@ -47,7 +47,11 @@ export class TaskTimeline {
   publish() {
     const ws = this.workspace;
     if (ws.timeline !== this || ws.version !== this.version) return;
-    const snap = this.view.getSnapshot();
+    const snapshot = this.view.getSnapshot();
+    const source = ws.taskRow;
+    if (snapshot === this.lastSnapshot) return;
+    this.lastSnapshot = snapshot;
+    const snap = historyAfter(snapshot, source?.source === 'side-chat' || source?.sideChatPromoted ? Date.parse(source.createdAt) : undefined);
     if (!snap.ready || (snap.items === this.items && snap.details === this.details && snap.expanded === this.expanded)) return;
     this.expanded = snap.expanded;
     this.items = snap.items;
@@ -76,12 +80,16 @@ export class TaskTimeline {
         rangeLines: ref.lines, rangeLiveIds: ref.liveMessageIds, rangeRows: rows, rangeReady: detail?.complete === true && detail.revision === ref.revision, rangeError: !!detail?.error });
     }
     ws.show({ messages, hasOlder: snap.hasMore });
-    if (ws.openWork.size) Promise.resolve().then(() => {
-      if (ws.timeline !== this || ws.version !== this.version) return;
-      for (const row of ws.visibleMessages || []) {
-        if (row.expanded) for (const key of row.rangeKeys || []) this.view.setExpanded(key, true);
-      }
-    });
+    Promise.resolve().then(() => this.syncExpanded());
+  }
+
+  syncExpanded() {
+    const ws = this.workspace;
+    if (ws.timeline !== this || ws.version !== this.version) return;
+    const desired = new Set((ws.visibleMessages || []).flatMap(row => row.expanded ? row.rangeKeys || [] : []));
+    const current = this.view.getSnapshot().expanded;
+    for (const key of current) if (!desired.has(key)) this.view.setExpanded(key, false);
+    for (const key of desired) if (!current.has(key)) this.view.setExpanded(key, true);
   }
 
   async read(older, reset) {

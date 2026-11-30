@@ -1,5 +1,6 @@
 export function workElapsed(milliseconds: number): string;
-export interface MessageBlock { kind: string; text: string; rows?: string[][] }
+export interface MessageBlock { kind: string; text: string; rows?: string[][]; complete?: boolean; key?: number }
 export interface MessageSpan { text: string; url?: string; bold?: boolean; code?: boolean }
-export function messageBlocks(text: string): MessageBlock[];
-export function messageSpans(text: string): MessageSpan[];
+export function messageBlocks(text: string, components?: boolean): MessageBlock[];
+export function messageFileTarget(url: string, workdir: string): import('./workspace').TaskFileEntry | undefined;
+export function messageSpans(text: string, files?: boolean): MessageSpan[];

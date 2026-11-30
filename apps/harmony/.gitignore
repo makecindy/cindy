@@ -8,3 +8,4 @@ local.properties
 *.p7b
 *.cer
 entry/src/main/ets/services/protocol.generated.js
+entry/src/main/resources/rawfile/answer-*.generated.html

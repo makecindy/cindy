@@ -13,6 +13,10 @@ export struct MessageFooter {
   @Prop row: Message = { id: '', title: '' };
   @Prop task: string = '';
   @Prop companion: boolean = false;
+  @Prop managed: boolean = false;
+  @Prop canRewind: boolean = false;
+  @Prop canSide: boolean = false;
+  manage: (action: string) => void = () => {};
   @Prop editing: boolean = false;
   link: (task: string, id: string) => string = () => '';
   addLink: (value: string) => void = () => {};
@@ -99,6 +103,9 @@ export struct MessageFooter {
   @Builder
   menu() {
     Menu() {
+      if (this.managed && this.canSide) {
+        MenuItem({ content:$r('app.string.session_side_ask') }).id('ask-in-side').onClick(() => this.manage('side'))
+      }
       if (this.companion) {
         MenuItem({ content: $r('app.string.message_copy') }).onClick(() => this.copy(this.text()))
         MenuItem({ content: $r('app.string.room_share_image') }).onClick(() => {
@@ -115,6 +122,12 @@ export struct MessageFooter {
           const href = this.link(this.task, this.row.id);
           if (href) this.addLink(href);
         }) }
+      }
+      if (this.managed && this.canRewind && this.row.role === 'user') {
+        MenuItem({ content:$r('app.string.session_rewind') }).id('rewind-message').onClick(() => this.manage('rewind'))
+      }
+      if (this.managed) {
+        MenuItem({ content:$r('app.string.session_delete_message') }).id('delete-message').onClick(() => this.manage('delete'))
       }
       if (this.row.createdAt && Number.isFinite(Date.parse(this.row.createdAt))) {
         MenuItem({ content: new Date(this.row.createdAt).toLocaleString(this.interfaceLocale) }).enabled(false)

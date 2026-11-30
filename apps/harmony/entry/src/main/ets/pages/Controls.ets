@@ -128,12 +128,16 @@ export struct OptionRow {
   @Prop label: ResourceStr = '';
   @Prop value: ResourceStr = '';
   @Prop showReminder: boolean = false;
+  @Prop leadingIcon?: Resource = undefined;
+  @Prop leadingImage?: Resource = undefined;
   control: string = '';
   action: () => void = () => {};
 
   build() {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 12 }) {
+        if (this.leadingIcon) { SymbolGlyph(this.leadingIcon).fontSize(18).fontColor([$r('app.color.ink')]) }
+        else if (this.leadingImage) { Image(this.leadingImage).width(18).height(18).objectFit(ImageFit.Contain).fillColor($r('app.color.ink')) }
         Text(this.label).fontSize(15 * this.uiScale).fontColor($r('app.color.ink'))
         Blank()
         Text(this.value).fontSize(14 * this.uiScale).fontColor($r('app.color.muted')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: '60%' })
@@ -150,6 +154,7 @@ export struct ChoiceRow {
   @Prop label: ResourceStr = '';
   @Prop detail: string = '';
   @Prop showReminder: boolean = false;
+  @Prop swatch: ResourceColor | undefined = undefined;
   @Prop brand?: PickerBrand = undefined;
   @Prop description: string = '';
   @Prop group: string = '';
@@ -167,6 +172,7 @@ export struct ChoiceRow {
   build() {
     Row() {
       Row({ space: 8 }) {
+        if (this.swatch !== undefined) { Circle().width(14).height(14).fill(this.swatch).stroke($r('app.color.line')).strokeWidth(1) }
         if (this.brand) { ModelBrandIcon({ brand: this.brand, control: this.control }) }
         Column({ space: 2 }) {
           Text(this.label).fontSize(15 * this.uiScale).fontColor($r('app.color.ink'))

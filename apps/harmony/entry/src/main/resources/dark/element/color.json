@@ -91,6 +91,54 @@
     {
       "name": "status_done",
       "value": "#2AAE5B"
+    },
+    {
+      "name": "tag_red",
+      "value": "#ed615f"
+    },
+    {
+      "name": "tag_orange",
+      "value": "#eea34e"
+    },
+    {
+      "name": "tag_yellow",
+      "value": "#e5c744"
+    },
+    {
+      "name": "tag_green",
+      "value": "#70b568"
+    },
+    {
+      "name": "tag_blue",
+      "value": "#609bd4"
+    },
+    {
+      "name": "tag_purple",
+      "value": "#ab7bc6"
+    },
+    {
+      "name": "tag_gray",
+      "value": "#969696"
+    },
+    {
+      "name": "tag_pink",
+      "value": "#e79fc1"
+    },
+    {
+      "name": "tag_coral",
+      "value": "#e6a08c"
+    },
+    {
+      "name": "tag_teal",
+      "value": "#75bfb4"
+    },
+    {
+      "name": "tag_indigo",
+      "value": "#999fdf"
+    },
+    {
+      "name": "tag_white",
+      "value": "#ffffff"
     }
   ]
 }

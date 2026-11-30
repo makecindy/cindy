@@ -6,6 +6,14 @@ import { readChatReplyQuote, normalizeAskQuestions, answerKey, askQuestionOption
 
 import { historyFileReference } from './messageAttachments';
 
+import { splitRichAnswer, classifyChatPathLinkTarget, classifyInlineCodePathCandidate, findBareFilePathMatch, resolveChatAbsPath, toWorkdirRel } from './protocol.generated';
+export function messageFileTarget(url, workdir) {
+  const candidate = classifyChatPathLinkTarget(url);
+  if (!candidate || !workdir) return;
+  const relPath = toWorkdirRel(workdir, resolveChatAbsPath(candidate.href, workdir));
+  if (relPath === null) return;
+  return { type: candidate.directoryShape ? 'dir' : 'file', relPath, name: relPath.split('/').pop() || workdir, line: candidate.line };
+}
 export { formatDuration as workElapsed } from './protocol.generated';
 
 function decode(content) {
@@ -274,7 +282,10 @@ export function decisionFor(request, edits, choice) {
 }
 
 // Preserve fenced text verbatim and keep links inert until explicitly opened.
-export function messageBlocks(text) {
+export function messageBlocks(text, components = false) {
+  if (components && text.includes('cindy-ui')) {
+    return splitRichAnswer(text).flatMap(part => part.kind === 'rich' ? [{kind:'rich',text:part.source,complete:part.complete,key:part.key}] : messageBlocks(part.source));
+  }
   const blocks = [];
   let fence = null, lines = [];
   function flush(kind) {
@@ -310,15 +321,29 @@ export function messageBlocks(text) {
   flush(fence ? 'code' : 'text');
   return blocks;
 }
-export function messageSpans(text) {
+export function messageSpans(text, files = false) {
   const spans = [];
-  const tokens = /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>]+)|\*\*([^*\n]+)\*\*|`([^`\n]+)`/g;
+  const addPlain = value => {
+    let from = 0;
+    if (files) {
+      for (let hit; (hit = findBareFilePathMatch(value, from)); from = hit.end) {
+        if (hit.index > from) spans.push({text:value.slice(from,hit.index)});
+        const candidate = classifyChatPathLinkTarget(hit.value);
+        spans.push({text:hit.value,url:candidate && !candidate.ambiguousShape ? hit.value : undefined});
+      }
+    }
+    if (from < value.length) spans.push({text:value.slice(from)});
+  };
+  const tokens = /\[([^\]\n]+)\]\((<[^>\n]+>|[^\s)]+)\)|(https?:\/\/[^\s<>]+)|\*\*([^*\n]+)\*\*|`([^`\n]+)`/g;
   let end = 0;
   for (const m of text.matchAll(tokens)) {
-    if (m.index > end) spans.push({ text: text.slice(end, m.index) });
-    spans.push({ text: m[1] || m[3] || m[4] || m[5], url: m[2] || m[3], bold: !!m[4], code: !!m[5] });
+    if (m.index > end) addPlain(text.slice(end,m.index));
+    const inline = files && m[5] && classifyInlineCodePathCandidate(m[5]);
+    const url = (m[2] || m[3] || (inline && !inline.ambiguousShape ? m[5] : '')).replace(/^<|>$/g, '');
+    const file = files && !!url && classifyChatPathLinkTarget(url);
+    spans.push({ text: m[1] || m[3] || m[4] || m[5], url: /^https?:\/\//i.test(url) || file ? url : undefined, bold: !!m[4], code: !!m[5] });
     end = m.index + m[0].length;
   }
-  if (end < text.length) spans.push({ text: text.slice(end) });
+  if (end < text.length) addPlain(text.slice(end));
   return spans;
 }

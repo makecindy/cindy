@@ -7,15 +7,23 @@ import { runMetricsText } from '../services/taskComposerInfo';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { ChoiceRow, PillAction } from './Controls';
 
+import { AnswerBlock } from './AnswerBlock';
+import { TaskAnswerCards } from '../services/richCards';
 import { workElapsed, messageBlocks, messageSpans, MessageBlock, MessageSpan } from '../services/taskModel';
 
 @Component
 export struct MessageBody {
   @StorageProp('messageTypeScale') private messageScale: number = 1;
   @StorageProp('uiTypeScale') private uiScale: number = 1;
-  @Prop value: string = '';
+  @Prop @Watch('refreshBlocks') value: string = '';
+  @State private blocks: MessageBlock[] = [];
   @Prop fitContent: boolean = false;
+  @Prop messageKey:string = '';
+  cards?:TaskAnswerCards;
+  @Prop files: boolean = false;
   openLink: (url: string) => void = () => {};
+  aboutToAppear(): void { this.refreshBlocks(); }
+  private refreshBlocks(): void { this.blocks = messageBlocks(this.value, !!this.cards); }
   private async copy(value: string): Promise<void> {
     try {
       await pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, value));
@@ -25,8 +33,10 @@ export struct MessageBody {
 
   build() {
     Column({ space: 7 }) {
-      ForEach(messageBlocks(this.value), (b: MessageBlock) => {
-        if (b.kind === 'code') {
+      ForEach(this.blocks, (b: MessageBlock, index: number) => {
+        if (b.kind === 'rich') {
+          AnswerBlock({cards:this.cards,identity:this.messageKey + ':' + b.key,source:this.blocks[index]?.text || '',complete:this.blocks[index]?.complete === true,openLink:this.openLink})
+        } else if (b.kind === 'code') {
           Column() {
           Button($r('app.string.copy_code')).height(44).alignSelf(ItemAlign.End).fontSize(13 * this.uiScale).fontColor($r('app.color.muted'))
             .backgroundColor(Color.Transparent).onClick(() => this.copy(b.text))
@@ -52,7 +62,7 @@ export struct MessageBody {
           }.width('100%').backgroundColor($r('app.color.panel')).borderRadius(8)
         } else {
           Text() {
-            ForEach(messageSpans(b.text), (s: MessageSpan) => {
+            ForEach(messageSpans(b.text, this.files), (s: MessageSpan) => {
               if (s.url) {
                 Span(s.text).decoration({ type: TextDecorationType.Underline }).onClick(() => this.openLink(s.url!))
               } else {
@@ -64,7 +74,7 @@ export struct MessageBody {
             .fontColor(b.kind === 'quote' ? $r('app.color.muted') : $r('app.color.ink')).copyOption(CopyOptions.InApp)
             .padding({ left: b.kind === 'quote' ? 12 : 0 }).borderWidth({ left: b.kind === 'quote' ? 2 : 0 }).borderColor($r('app.color.line'))
         }
-      }, (block: MessageBlock, index: number) => index.toString() + block.kind + block.text)
+      }, (block: MessageBlock, index: number) => index.toString() + block.kind + (block.kind === 'rich' ? this.messageKey : block.text))
     }.width(this.fitContent ? undefined : '100%').alignItems(HorizontalAlign.Start)
   }
 }
@@ -148,7 +158,9 @@ export struct HistoryMessage {
   @StorageProp('userBubbleFill') private bubbleFill: string = '';
   @StorageProp('userBubbleBorder') private bubbleBorder: string = '';
 
+  cards?:TaskAnswerCards;
   toggleWork: () => void = () => {};
+  @Prop files: boolean = false;
   locateQuote: (clientId: string) => void = () => {};
   @Prop item: Item = { id: '', title: '' };
   @Prop linked: boolean = false;
@@ -231,7 +243,7 @@ export struct HistoryMessage {
       Column({ space: 4 }) {
         this.media()
         if (this.item.messageText || !this.item.media?.length) {
-          MessageBody({ value: this.item.messageText ?? this.item.title, openLink: this.openLink })
+          MessageBody({ value: this.item.messageText ?? this.item.title, cards:this.cards,messageKey:this.item.clientId || this.item.id, files: this.files, openLink: this.openLink })
         }
       }.alignItems(HorizontalAlign.Start).width('100%')
     } else {

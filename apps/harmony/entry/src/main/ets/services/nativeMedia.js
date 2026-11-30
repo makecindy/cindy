@@ -2,6 +2,8 @@ import fs from '@ohos.file.fs';
 import fileUri from '@ohos.file.fileuri';
 import hash from '@ohos.file.hash';
 import picker from '@ohos.file.picker';
+import cameraPicker from '@ohos.multimedia.cameraPicker';
+import camera from '@ohos.multimedia.camera';
 import photo from '@ohos.file.photoAccessHelper';
 import util from '@ohos.util';
 import rcp from '@hms.collaboration.rcp';
@@ -15,6 +17,7 @@ function previewPath(ctx, name) {
   const ext = /\.[a-z0-9]{1,10}$/i.exec(name)?.[0] || '';
   return directory(ctx) + '/preview-' + util.generateRandomUUID(true) + ext;
 }
+export function newPreviewAsset(ctx, name) { return previewAsset(previewPath(ctx, name)); }
 function previewAsset(path) {
   return { path, url: fileUri.getUriFromPath(path), dispose: () => fs.unlink(path).catch(() => {}) };
 }
@@ -62,7 +65,11 @@ export async function cleanStaging(ctx) {
   for (const name of await fs.listFile(dir)) if (/^(?:[a-f0-9-]{36}|preview-[a-f0-9-]{36}(?:\.[a-z0-9]{1,10})?)$/i.test(name)) await fs.unlink(dir + '/' + name);
 }
 
-export async function pickFile(ctx, image, remaining) {
+export async function pickFile(ctx, image, remaining, capture = false) {
+  if (capture) {
+    const result = await cameraPicker.pick(ctx, [cameraPicker.PickerMediaType.PHOTO], { cameraPosition: camera.CameraPosition.CAMERA_POSITION_BACK });
+    return result.resultCode === 0 && result.resultUri ? [result.resultUri] : [];
+  }
   if (image) {
     const result = await new photo.PhotoViewPicker().select({ MIMEType: photo.PhotoViewMIMETypes.IMAGE_VIDEO_TYPE, maxSelectNumber: remaining });
     return result.photoUris;
@@ -71,7 +78,7 @@ export async function pickFile(ctx, image, remaining) {
   return result;
 }
 
-export async function uploadFile(ctx, uri, token, transfer, existing, chatApi) {
+export async function uploadFile(ctx, uri, token, transfer, existing, chatApi, displayName) {
   const path = directory(ctx) + '/' + util.generateRandomUUID(true);
   let input, session;
   const check = () => { if (transfer.cancelled) throw new Error('附件已取消'); };
@@ -85,7 +92,7 @@ export async function uploadFile(ctx, uri, token, transfer, existing, chatApi) {
     check();
     const size = (await fs.stat(path)).size;
     if (size !== stat.size) throw new Error('文件已变更，请重新选择');
-    const name = new fileUri.FileUri(uri).name.replace(/[\u0000-\u001f]/g, '').slice(0,255) || '附件';
+    const name = (displayName?.split(/[\\/]/).pop() || new fileUri.FileUri(uri).name).replace(/[\u0000-\u001f]/g, '').slice(0,255) || '附件';
     const ext = (/\.[a-z0-9]{1,12}$/i.exec(name)?.[0] || '').toLowerCase();
     let mimeType = 'application/octet-stream';
     if (ext) {

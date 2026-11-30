@@ -7,9 +7,9 @@ export interface ReplyQuote { excerpt: string; authorName?: string; clientId?: s
 export interface TaskCard { title: string; state: string; summary?: string }
 export interface TrackedMention { botId: string; label: string; start: number }
 export interface RoomPending { tracked?: TrackedMention[]; signature?: string; text: string; mentionIds: string[]; files: Attachment[]; quoteId: string }
-export interface RunMetrics { since: number; tokens: number; rate?: number; until: number }
+export interface RunMetrics { samples?: number[]; latest?: number; average?: number; peak?: number; output?: number; since: number; tokens: number; rate?: number; until: number }
 export interface WorkLine { id: string; title: string; tool: boolean; settled: boolean }
-export interface Row { seq?: string; pendingDetails?: boolean; detailError?: boolean; startedAt?: number; workLines?: WorkLine[]; expanded?: boolean; ownBubble?: boolean; stamp?: string; continued?: boolean; quote?: ReplyQuote; interactive?: boolean; taskCard?: TaskCard; authorId?: string; bot?: boolean; replyCount?: number; clientId?: string; createdAt?: string; actions?: boolean; forkable?: boolean; editPlacement?: 'inline' | 'menu'; usage?: UsagePart[]; author?: string; voiceCall?: CallTranscript; agentKind?: string; lead?: boolean; attached?: boolean; remote?: boolean; hasDraft?: boolean; localDraft?: boolean; scheduled?: boolean; scheduleStopped?: boolean; pinnedAt?: string; rightStatus?: string; host?: string; detail?: string; id: string; title: string; running?: boolean; project?: string; summary?: string; updated?: string; created?: string; status?: string; media?: MediaInfo[]; messageText?: string; offline?: boolean; role?: string }
+export interface Row { depth?: number; seq?: string; pendingDetails?: boolean; detailError?: boolean; startedAt?: number; workLines?: WorkLine[]; expanded?: boolean; ownBubble?: boolean; stamp?: string; continued?: boolean; quote?: ReplyQuote; interactive?: boolean; taskCard?: TaskCard; authorId?: string; bot?: boolean; replyCount?: number; clientId?: string; createdAt?: string; actions?: boolean; forkable?: boolean; editPlacement?: 'inline' | 'menu'; usage?: UsagePart[]; author?: string; voiceCall?: CallTranscript; agentKind?: string; lead?: boolean; attached?: boolean; remote?: boolean; hasDraft?: boolean; localDraft?: boolean; scheduled?: boolean; scheduleStopped?: boolean; pinnedAt?: string; rightStatus?: string; host?: string; detail?: string; id: string; title: string; running?: boolean; project?: string; summary?: string; updated?: string; created?: string; status?: string; media?: MediaInfo[]; messageText?: string; offline?: boolean; role?: string }
 export interface Companion { group?: boolean; recentCall?: boolean; faces?: Companion[]; preview?: string; subtitle?: string; searchText?: string; key: string; id: string; host: string; title: string; avatar: string; avatarImage?: string; cloudImage?: string; preset?: string; actor?: string }
 export interface GroupMember extends Companion { role?: string }
 export interface GroupProfile { writable?: boolean; attachments?: boolean; running?: boolean; title: string; topic?: string; description?: string; members: GroupMember[] }
@@ -27,6 +27,9 @@ export interface TaskFileDisplay { view: string; sort: string }
 export interface TaskFiles { entries?: TaskFileEntry[]; text?: string; truncated?: boolean }
 export interface TaskSearch { supersede(): void; search(query: string, content: boolean): Promise<TaskFileEntry[]> }
 export interface TaskMediaSource { uri: string; size?: number; mimeType?: string }
+export interface PicturePoint { x: number; y: number }
+export interface PictureRegion { x0: number; y0: number; x1: number; y1: number }
+export interface PreparedPicture { uri: string; name: string; regions?: PictureRegion[]; annotated?: boolean }
 export interface PreviewAsset { url: string; path?: string; dispose?: () => Promise<void> }
 export interface DesktopConnection { canControl: boolean; controlling: boolean; width: number; height: number }
 export interface DesktopPoint { x: number; y: number }
@@ -36,7 +39,7 @@ export interface DesktopViewer {
   input(events: DesktopInput[]): Promise<void>; frame(): Promise<string>; stop(): Promise<void>;
 }
 export interface ProjectMark { image?: string; letters?: string }
-export interface ViewState { metrics?: RunMetrics; prompt?: string; promptEnabled?: boolean;
+export interface ViewState { sideAvailable?: boolean; canMove?: boolean; canEditHistory?: boolean; planEnabled?: boolean; sideParent?: string; metrics?: RunMetrics; prompt?: string; promptEnabled?: boolean;
   taskDirectory?: string; taskMark?: ProjectMark; dialogue?: boolean; taskTools?: boolean;
   cloudRoot?: Row; cloudThread?: string; cloudPending?: RoomPending; homeMove?: string; homeTarget?: string; companionQuote?: ReplyQuote;
   editingMessage?: string; editSubmitting?: boolean; editFileCount?: number; editRecoverable?: boolean;
@@ -98,6 +101,11 @@ export class Workspace {
   taskFileSearch(): TaskSearch;
   taskMedia(path: string, kind: string, visible: () => boolean, onCancel?: (abort: () => void) => void): Promise<PreviewAsset>;
   taskDesktop(): DesktopViewer;
+  addReference(task: string, id: string): void;
+  answerCards(): import('./richCards').TaskAnswerCards | undefined;
+  taskActions(): import('./taskActions').TaskActions;
+  choosePlugin(word: string): void;
+  searchTask(query: string): string[];
   toggleWork(id: string): void;
   openTask(id: string): Promise<void>;
   create(title: string, project?: string, firstText?: string, engine?: string, draftOnly?: boolean): Promise<boolean | undefined>;
@@ -128,7 +136,8 @@ export class Workspace {
   flushDraft(): Promise<void>;
   back(): Promise<void>;
   send(text: string): Promise<void>;
-  addFile(kind: string): Promise<boolean | undefined>;
+  addPicture(asset: import('./imageAnnotation').PreparedAsset): Promise<boolean | undefined>;
+  addFile(kind: string, prepared?: PreparedPicture): Promise<boolean | undefined>;
   cachedThumbnail(path: string): string;
   thumbnail(file: MediaInfo, visible: () => boolean, refresh?: boolean): Promise<string>;
   localPreview(id: string): string;

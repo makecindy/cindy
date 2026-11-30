@@ -10,7 +10,7 @@ import { build } from 'esbuild';
 import './build-protocol.mjs';
 
 const bundled = await build({
-  stdin: { contents: "export { Workspace } from './workspace'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { groupHomeRows, matchingCompanions } from './homeList';",
+  stdin: { contents: "export { Workspace } from './workspace'; export {messageBlocks, messageSpans, messageFileTarget} from './taskModel'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { groupHomeRows, matchingCompanions } from './homeList';",
     resolveDir: fileURLToPath(new URL('../entry/src/main/ets/services', import.meta.url)) },
   platform: 'node', format: 'esm', bundle: true, write: false,
   plugins: [{
@@ -1924,4 +1924,137 @@ test('offline companion retains older history, previews cloud media and hands of
   assert.equal(opened, hosted.key);
   assert.equal(patches.length, patchCount);
   assert.ok(patches.every(p => p.homeDeviceId === 'target' && p.expectedHomeDeviceId === 'old'));
+});
+
+test('expand a completed round, search hidden details and open an anchored project link', async t => {
+  // Tier 2. One completed group has prose between two deferred tool ranges. Opening the
+  // outer disclosure must preserve both inner controls and only subscribe to the one selected.
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const {Workspace,messageSpans,messageFileTarget} = await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#nested');
+  let view;
+  const ws=new Workspace(v=>{view=v;});
+  const at=n=>new Date(1700000000000+n*1000).toISOString();
+  const range=(id,n,body)=>({id,role:'thinking',title:id,createdAt:at(n),thinkingMs:2018000,rangeKey:id,rangeReady:true,
+    rangeRows:[{id:id+'-log',role:'tool_result',title:body,createdAt:at(n)}]});
+  ws.show({device:'host',task:'task',messages:[
+    {id:'ask',role:'user',title:'Calculate',createdAt:at(0)},
+    range('first',1,'result-a'),
+    {id:'comment',role:'assistant',title:'I am checking',createdAt:at(2019),commentary:true},
+    range('second',2020,'result-b'),
+    {id:'answer',clientId:'answer',role:'assistant',title:'All done',turnCompleted:true,createdAt:at(4038)}
+  ]});
+  const outer=view.messages.find(r=>r.role==='work');
+  assert.ok(outer);
+  assert.deepEqual(ws.searchTask('result-b'),[outer.id]);
+  ws.toggleWork(outer.id);
+  assert.deepEqual(view.messages.filter(r=>r.depth===1).map(r=>r.id),['step:first','comment','step:second']);
+  assert.equal(view.messages.find(r=>r.id==='step:first').title,'33m 38s');
+  assert.deepEqual(view.messages.find(r=>r.id===outer.id).rangeKeys,[]);
+  ws.toggleWork('step:second');
+  assert.deepEqual(view.messages.filter(r=>r.depth===2).map(r=>r.title),['result-b']);
+  ws.toggleWork('step:second');
+  assert.deepEqual(ws.searchTask('result-b'),['step:second']);
+  assert.equal(messageFileTarget('/work/a b/main.ts:17','/work').line,17);
+  assert.equal(messageFileTarget('/private/main.ts:17','/work'),undefined);
+  assert.deepEqual(messageSpans('Check src/app.ts:5 and `src/view.ts:7`.',true).filter(x=>x.url).map(x=>x.url),['src/app.ts:5','src/view.ts:7']);
+});
+
+test('render bounded answer controls and send only the exact tapped text independently',async t=>{
+  // Tier 2. A computed reference and a literal plugin token in a card must stay inert
+  // during rendering, rerenders and input changes, and keep an identically worded draft.
+  globalThis.harmonyPorts={};
+  t.after(()=>{delete globalThis.harmonyPorts;});
+  const {Workspace,messageBlocks}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#answer');
+  const ws=new Workspace(()=>{}), sent=[], cache=new Map();
+  ws.session={id:'owner'};ws.cache={read:async k=>cache.get(JSON.stringify(k)),write:async(k,v)=>{cache.set(JSON.stringify(k),v);}};
+  ws.show({device:'host',task:'task',linked:true,taskTools:true,draft:'$hello 4'});
+  ws.ready=true;
+  ws.invoke=async(ch,args)=>{
+    if(ch==='local-db:sessions:get')return {id:'task',workingDir:'/work',agentKind:'codex'};
+    if(ch==='maker:input:enqueue'){sent.push(args[1]);return;}
+    assert.fail('unexpected request: '+ch);
+  };
+  const ops=[
+    {version:1,seq:1,op:'create',id:'n',kind:'range',props:{min:1,max:10,default:2}},
+    {seq:2,op:'create',id:'total',kind:'stat',props:{value:{op:'mul',args:[{ref:'n'},2]}}},
+    {seq:3,op:'create',id:'go',kind:'button',props:{send:{op:'concat',args:['$hello ',{ref:'n'}]}}}
+  ].map(x=>JSON.stringify(x)).join('\n');
+  const fence=String.fromCharCode(96).repeat(3);
+  const text='Before\n'+fence+'cindy-ui\n'+ops+'\n'+fence+'\nAfter';
+  const [before,block,after]=messageBlocks(text,true);
+  assert.deepEqual([before.text,block.kind,block.complete,after.text],['Before','rich',true,'After']);
+  assert.equal(messageBlocks(text).some(b=>b.kind==='rich'),false);
+  const cards=ws.answerCards(), card=cards.card('reply:0');
+  await card.load();
+  assert.equal(card.update(block.text,block.complete,{}).roots[1].text,'4');
+  card.set('n',4);let view=card.update(block.text,false,{});
+  assert.equal(view.roots[1].text,'8');
+  assert.equal(view.items.get('total'),view.roots[1]);
+  await card.send('go');assert.equal(sent.length,0);
+  view=card.update(block.text,true,{});
+  assert.equal(view.roots[2].sendText,'$hello 4');
+  await card.send('go');await card.send('go');
+  assert.deepEqual(sent.map(m=>m.text),['$hello 4']);
+  assert.equal(ws.state.draft,'$hello 4');
+  assert.equal(cards.card('reply:0').update(block.text,true,{}).roots[2].status,'sent');
+});
+
+test('gate task sharing and rewind mutations behind the selected session and confirmed preview',async t=>{
+  // Tier 2. Reading an inactive share or a conversation-only rewind is side-effect free.
+  // Navigating between preview and confirmation must not mutate either host task.
+  globalThis.harmonyPorts={};t.after(()=>{delete globalThis.harmonyPorts;});
+  const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#task-actions');
+  const ws=new Workspace(()=>{}),calls=[];
+  ws.session={id:'account'};ws.taskRow={id:'task',status:'active',workingDir:'/work'};
+  ws.show({device:'host',task:'task',taskTools:true,linked:true,canEditHistory:true});
+  ws.visibleMessages=[{id:'one',clientId:'client',actions:true,role:'user',title:'Before'}];
+  ws.history=async()=>{};
+  ws.invoke=async(ch,args)=>{
+    calls.push([ch,args]);
+    if(ch==='maker:rewind:preview')return {canRewind:true,conversationOnly:true,filesChanged:['late.txt']};
+    if(ch==='maker:rewind:commit')return {};
+    if(args[0]?.action==='state')return {available:true,detail:null};
+    assert.fail(ch);
+  };
+  const actions=ws.taskActions();
+  assert.equal((await actions.sharing('state')).active,false);
+  assert.deepEqual(calls.map(c=>c[1][0].action),['state']);
+  await assert.rejects(actions.rewindTo('one'));
+  assert.deepEqual(await actions.previewRewind('one'),[]);
+  ws.state.draft='existing';await actions.rewindTo('one');
+  assert.deepEqual(calls.at(-1),['maker:rewind:commit',['task','client',{allowFileRestore:false}]]);
+  assert.equal(ws.state.draft,'existing');
+  await actions.previewRewind('one');ws.version++;
+  await assert.rejects(actions.rewindTo('one'));
+  assert.equal(calls.filter(([ch])=>ch==='maker:rewind:commit').length,1);
+});
+
+test('share usage reads between a task menu and its detail page without reusing another task', async t => {
+  // Tier 2. Opening two native surfaces for one task must issue one estimate request.
+  // A second task on the same device must receive its own estimate.
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#menu-usage');
+  const ws = new Workspace(() => {});
+  ws.session = { id: 'account' };
+  ws.show({ device: 'host', task: 'first', taskTools: true, linked: true });
+  const estimates = [];
+  ws.invoke = async (channel, [id]) => {
+    if (channel === 'local-db:sessions:get') return { id, remoteHostId: 'assigned' };
+    if (channel === 'maker:get-context-usage') return { totalTokens: 12, maxTokens: 24 };
+    if (channel === 'local-db:messages:estimatedSessionValue') {
+      estimates.push(id);
+      return { totalValueUsd: id === 'first' ? 2 : 4 };
+    }
+    assert.fail(channel);
+  };
+  const [menu, detail] = await Promise.all([ws.taskActions().usage(), ws.taskActions().usage()]);
+  assert.equal(menu.cost, detail.cost);
+  assert.match(menu.context, /50%/);
+  assert.equal((await ws.taskActions().usage()).cost, detail.cost);
+  assert.deepEqual(estimates, ['first']);
+  ws.show({ task: 'second' });
+  assert.notEqual((await ws.taskActions().usage()).cost, menu.cost);
+  assert.deepEqual(estimates, ['first', 'second']);
 });

@@ -1,6 +1,6 @@
 // Bundle the client contracts and the mobile login geometry used by ArkUI.
 import { build } from 'esbuild';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -11,12 +11,28 @@ await build({
     resolveDir: root,
     contents: `
       export { normalizeRemoteOpDirEntries, buildFileBrowserGridItems, filterFileNameMatches } from './packages/maker-shared/src/fileBrowserGrid.ts';
-      export { parseHostProjectAliasesSnapshot, resolveProjectIcon, PROJECT_ALIASES_GET_CHANNEL } from './packages/maker-shared/src/projectAliasSync.ts';
+      export { formatGhostCommandInsertion, expandGhostCommand, parseGhostCommandWord, splitGhostDirective } from './packages/maker-shared/src/ghostCommand.ts';
+      export { readSessionMenuAccountUsage } from './apps/mobile/src/session/readSessionMenuAccountUsage.ts';
+      export { NATIVE_SUBSCRIPTION_DEFAULT_PROVIDER_IDS } from './packages/model-providers/src/types.ts';
+      export { summarizeContextUsage, summarizeAccountRateLimits } from './packages/maker-shared/src/sessionControls.ts';
+      export { patchSessionWithDeleteTarget } from './packages/maker-shared/src/deviceLinkContract.ts';
+      export { SHARED_TASK_HOST_CHANNEL } from './packages/device-link/src/sharedTaskApi.ts';
+      export { buildSharedTaskInvitationLink } from './packages/device-link/src/sharedTaskInvitation.ts';
+      export { readOrcaCollabPolicy } from './packages/maker-shared/src/orcaTeam.ts';
+      export { isTeammateProjectPath } from './packages/maker-shared/src/teammateProject.ts';
+      export { taskTagNameKey } from './packages/maker-shared/src/taskTags.ts';
+      export { default as zhTagNames } from './apps/mobile/src/i18n/locales/zh-CN/taskTags.json';
+      export { default as enTagNames } from './apps/mobile/src/i18n/locales/en/taskTags.json';
+      export { PROJECT_EMOJIS, validProjectIcon } from './packages/maker-shared/src/projectIcons.ts';
+      export { parseProjectDirectories } from './packages/maker-shared/src/projectDirectories.ts';
+      export { parseHostProjectAliasesSnapshot, resolveProjectDirectories, projectAliasComparisonKey, PROJECT_SETTINGS_SET_CHANNEL, resolveProjectIcon, PROJECT_ALIASES_GET_CHANNEL } from './packages/maker-shared/src/projectAliasSync.ts';
       export { PROJECT_AUTO_ICON_CHANNEL, PROJECT_ICON_IMAGE_CHANNEL, isProjectImage, isProjectImageDraft, parseAutomaticProjectIcon, parseProjectLetters } from './packages/maker-shared/src/projectIcons.ts';
       export { projectHistoryWorkLines } from './packages/maker-shared/src/historyWorkLines.ts';
       export { formatToolRowText } from './packages/maker-shared/src/messagePresentation.ts';
       export { TOOL_ROW_VERB_I18N_KEY, INTENT_ROW_VERB_KEY } from './apps/mobile/src/i18n/agentActionVerbKeys.ts';
       export { agentActionRow as englishTool } from './apps/mobile/src/i18n/locales/en/chat.json';
+      export { normalizeAnnotationPoint, shouldAppendAnnotationPoint, drawAnnotationStrokes, summarizeAnnotationRegions, ANNOTATION_STROKE_COLOR } from './packages/maker-shared/src/imageAnnotation.ts';
+      export { splitRichAnswer, RichAnswerStream, RichInteractionMemory, RichSubmissionController, richResolvedValues, richLabel, richAction, richSendText, richOptions, richRange, richChart, richLinePlot, richVector, richMediaSource } from './packages/maker-shared/src/richAnswer.ts';
       export { groupWorkRuns, isDeliveryProseText, isSteerUserRow, formatDuration } from './packages/maker-shared/src/messageRender.ts';
       export { isContinuationMessage } from './packages/maker-shared/src/syntheticTrigger.ts';
       export { FILE_INLINE_MAX_BYTES } from './packages/device-link/src/fileAccess.ts';
@@ -28,9 +44,9 @@ await build({
       export { resolveRemoteInvokeTimeoutMs } from './packages/device-link/src/invokePolicy.ts';
       export { messageCostParts } from './packages/maker-shared/src/usageCostDetails.ts';
       export { formatCompactTokens } from './packages/maker-shared/src/usageFormat.ts';
-      export { resolveSessionTotalMoney } from './apps/mobile/src/session/remoteMoney.ts';
+      export { formatRemoteMoney, resolveSessionTotalMoney, normalizeRemoteMoney } from './apps/mobile/src/session/remoteMoney.ts';
       export { readSentPastedTextRanges, readSentSlashCommandRanges } from './apps/mobile/src/session/sentMessageAtoms.ts';
-      export { readAgentInputReferences } from './packages/maker-shared/src/agentInputProjection.ts';
+      export { boundAgentReferenceText, readAgentInputReferences } from './packages/maker-shared/src/agentInputProjection.ts';
       export { collectBotMessageTimeGroups, formatBotMessageGroupTime } from './packages/maker-shared/src/botTimeline.ts';
       export { resolveBotGroupMentions, retainBotGroupTrackedMentions } from './packages/maker-shared/src/botGroupMentions.ts';
       export { botGroupQuoteFromMessage, buildBotGroupQuoteCard, readBotGroupQuoteCard } from './packages/maker-shared/src/botGroupQuote.ts';
@@ -48,6 +64,7 @@ await build({
       export { mobileSessionBulkPatch } from './packages/maker-shared/src/sessionSelection.ts';
       export { buildSessionScheduleIndex } from './packages/maker-shared/src/sessionList.ts';
       export { normalizeScheduleList, normalizeScheduleRuns } from './packages/maker-shared/src/scheduleModel.ts';
+      export { historyAfter } from './packages/maker-shared/src/historyAfter.ts';
       export { HistoryViewController } from './packages/maker-shared/src/historyViewController.ts';
       export { historyViewLeaves, isHistoryViewUnavailable } from './packages/maker-shared/src/historyView.ts';
       export { DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1 } from './packages/device-link/src/transport.ts';
@@ -73,7 +90,7 @@ await build({
       export { readVoiceCallRecord } from './apps/desktop/src/shared/voiceConversation.ts';
       export { BOT_AVATAR_MAX_BYTES, isManagedBotAvatarUrl } from './apps/desktop/src/shared/botAvatarValue.ts';
       export { sniffMediaMime } from './apps/desktop/src/main/cindy-media/sniffMediaMime.ts';
-      export { resolveChatAbsPath, toWorkdirRel } from './apps/mobile/src/session/chatPathCandidate.ts';
+      export { classifyChatPathLinkTarget, classifyInlineCodePathCandidate, findBareFilePathMatch, resolveChatAbsPath, toWorkdirRel } from './apps/mobile/src/session/chatPathCandidate.ts';
       export { getFileVisualKind } from './packages/maker-shared/src/filePresentation.ts';
       export { isPayloadDesktopLocalMediaUrl } from './packages/maker-shared/src/payloadSummary.ts';
       export { DEVICE_LINK_MEDIA_FETCH_CHANNEL } from './packages/maker-shared/src/deviceLinkContract.ts';
@@ -99,3 +116,27 @@ await build({
     }
   }]
 });
+
+// Package the same offline diagram and formula engines shipped on Android.
+const rawDir = resolve(root, 'apps/harmony/entry/src/main/resources/rawfile');
+mkdirSync(rawDir, { recursive: true });
+const visualAssets = Object.fromEntries(readFileSync(resolve(root,'apps/mobile/src/session/richContentAssets.generated.ts'),'utf8')
+  .split('\n').flatMap(line => {
+    const m = /^export const (MOBILE_\w+) = (".*");$/.exec(line);
+    return m ? [[m[1], JSON.parse(m[2])]] : [];
+  }));
+for (const kind of ['math','diagram']) {
+  const math = kind === 'math';
+  const library = visualAssets[math ? 'MOBILE_KATEX_JS' : 'MOBILE_MERMAID_JS'];
+  if (!library) throw new Error('Missing mobile visual assets');
+  const render = math
+    ? "window.katex.render(text,root,{displayMode:true,throwOnError:false,trust:false,strict:'warn'});"
+    : "mermaid.initialize({startOnLoad:false,securityLevel:'strict',theme:dark?'dark':'default',flowchart:{htmlLabels:false},maxTextSize:50000}); const out=await mermaid.render('diagram'+revision,text); if(seq===revision) root.innerHTML=out.svg;";
+  const html = '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+    '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data:; font-src data:">' +
+    '<style>html,body{margin:0;background:transparent;font:15px sans-serif}#root{overflow:auto;overflow-wrap:anywhere}svg{max-width:100%;height:auto}pre{white-space:pre-wrap}' +
+    (math ? visualAssets.MOBILE_KATEX_CSS : '') + '</style><div id="root"></div><script>' + library.replace(/<\/script/gi,'<\\/script') +
+    '</script><script>let seq=0;window.paint=async function(text,ink,dark){const revision=++seq;const root=document.getElementById("root");root.textContent=text;root.style.color=ink;try{' +
+    render + '}catch{if(seq===revision)root.textContent=text;}};</script>';
+  writeFileSync(resolve(rawDir,'answer-'+kind+'.generated.html'),html);
+}

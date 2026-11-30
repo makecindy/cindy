@@ -67,6 +67,37 @@ function livePreview(group, locale) {
   }).slice(-5);
 }
 
+function unpack(children) {
+  return children.flatMap(child => child.rangeKey ? child.rangeRows || [] : [child]);
+}
+
+// Only completed rounds with intermediate prose have a second disclosure level.
+// A single uninterrupted tool run still opens its details in one tap.
+function expandedRound(children, open) {
+  if (!children.some(answer)) return unpack(children).map(child => ({ ...child, depth: 1, actions: false }));
+  const rows = [];
+  for (let i = 0; i < children.length;) {
+    const child = children[i];
+    if (!activity(child)) {
+      rows.push({ ...child, depth: 1, actions: false });
+      i++;
+      continue;
+    }
+    const start = i++;
+    while (i < children.length && activity(children[i])) i++;
+    const run = children.slice(start, i);
+    const inner = group(run, children[i], false, time(children[start - 1]));
+    const id = 'step:' + child.id;
+    const expanded = open.has(id);
+    const ranges = run.filter(row => row.rangeKey);
+    const duration = run.length === 1 && child.rangeKey ? formatDuration(child.thinkingMs) : inner.title;
+    rows.push({ id, role: 'work', title: duration, depth: 1, expanded, searchChildren: expanded ? undefined : unpack(run), rangeKeys: ranges.map(row => row.rangeKey),
+      pendingDetails: expanded && ranges.some(row => !row.rangeReady), detailError: expanded && ranges.some(row => row.rangeError) });
+    if (expanded) rows.push(...unpack(run).map(row => ({ ...row, depth: 2, actions: false })));
+  }
+  return rows;
+}
+
 export function taskWorkRows(rows, running, open, locale, hasOlder) {
   return groupWorkRuns(rows, running, adapter).flatMap(row => {
     if (!row.children) return [row];
@@ -76,11 +107,14 @@ export function taskWorkRows(rows, running, open, locale, hasOlder) {
     if (old && 'work:' + old.id !== row.id) { open.delete('work:' + old.id); open.add(row.id); }
     const ranges = row.children.filter(child => child.rangeKey);
     const partial = hasOlder && !ranges.length && row.children.includes(rows[0]);
-    const details = expanded ? row.children.flatMap(child => child.rangeKey ? child.rangeRows || [] : [child]) : [];
+    const nested = !row.running && row.children.some(answer);
+    const requested = nested ? [] : ranges;
+    const children = nested ? row.children : unpack(row.children);
+    const details = expanded ? expandedRound(children, open) : [];
     const workLines = !expanded && row.running ? livePreview(row, locale) : undefined;
     return [{ id: row.id, role: row.role, title: partial ? '' : row.title, startedAt: partial ? undefined : row.startedAt,
-      running: row.running, expanded, workLines, rangeKeys: ranges.map(child => child.rangeKey),
-      pendingDetails: expanded && ranges.some(child => !child.rangeReady), detailError: expanded && ranges.some(child => child.rangeError) },
-      ...details.map(child => ({ ...child, actions: false }))];
+      running: row.running, expanded, workLines, searchChildren: expanded ? undefined : unpack(row.children), rangeKeys: requested.map(child => child.rangeKey),
+      pendingDetails: expanded && requested.some(child => !child.rangeReady), detailError: expanded && requested.some(child => child.rangeError) },
+      ...details];
   });
 }

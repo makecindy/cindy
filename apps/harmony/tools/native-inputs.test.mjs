@@ -69,6 +69,7 @@ test('retry an ambiguous PUT against one private object and release staging file
   const routes = {
     '@ohos.file.fs': 'export default globalThis.mediaTest.fs;',
     '@ohos.file.fileuri': "export default {FileUri:class {name='retry.txt'}};",
+    '@ohos.multimedia.cameraPicker':'export default {};', '@ohos.multimedia.camera':'export default {};',
     '@ohos.file.hash': "export default {hash:async()=>'a'.repeat(64)};",
     '@ohos.util': "export default {generateRandomUUID:()=>crypto.randomUUID()};",
     '@ohos.file.picker':'export default {};','@ohos.file.photoAccessHelper':'export default globalThis.mediaTest.photos;',
