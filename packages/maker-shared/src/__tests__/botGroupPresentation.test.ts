@@ -817,17 +817,17 @@ describe('group @ mention candidate sorting and recency', () => {
     expect(roster.map(member => [member.botId, botGroupMentionMemberRoleBadge(member)])).toEqual([
       ['h1', null],
       ['self-owner', 'owner'],
-      ['other-bot', null],
+      ['other-bot', 'buddy'],
       ['admin-2', 'admin'],
-      ['my-bot', null],
-      ['cindy', null],
+      ['my-bot', 'buddy'],
+      ['cindy', 'buddy'],
       ['owner', 'owner'],
       ['admin-1', 'admin'],
       ['h2', null],
     ]);
-    // A legacy bot with role='owner' or assistant never receives a human manager role badge.
-    expect(botGroupMentionMemberRoleBadge(mk({ botId: 'legacy-bot', name: 'Bot', actorKind: 'bot', role: 'owner' }))).toBeNull();
-    expect(botGroupMentionMemberRoleBadge(mk({ botId: 'cindy', name: 'Cindy', assistant: true, role: 'admin' }))).toBeNull();
+    // A bot or group assistant always receives the Buddy badge instead of a human manager role badge.
+    expect(botGroupMentionMemberRoleBadge(mk({ botId: 'legacy-bot', name: 'Bot', actorKind: 'bot', role: 'owner' }))).toBe('buddy');
+    expect(botGroupMentionMemberRoleBadge(mk({ botId: 'cindy', name: 'Cindy', assistant: true, role: 'admin' }))).toBe('buddy');
   });
 
   it('floats up to 5 most recently @mentioned members first and keeps overflow recency as in-tier tie-breaker', () => {

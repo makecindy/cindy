@@ -296,7 +296,7 @@ export function useBotGroupMentionPicker({
       // Shared menu panel (DESIGN §4): Board border and menu surface; no shadow, per the
       // zero-shadow Bot surfaces (botDesignContract.test.ts). Capped and scrolling so a big
       // roster stays inside a short window or the narrow thread panel.
-      className="absolute bottom-full left-0 z-page-float mb-2 flex max-h-72 w-64 max-w-full flex-col gap-0.5 overflow-y-auto rounded-xl border border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)] p-1.5"
+      className="absolute bottom-full left-0 z-page-float mb-2 flex max-h-72 w-80 max-w-full flex-col gap-0.5 overflow-y-auto rounded-xl border border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)] p-1.5"
     >
       <MenuHighlightLayer />
       {options.map((option, index) => (
@@ -328,7 +328,8 @@ export function useBotGroupMentionPicker({
               ? t(option.kind === 'allBots' ? 'bots.groupChat.mention.allBotsHint' : 'bots.groupChat.mention.allHint')
               : (() => {
                   const badge = botGroupMentionMemberRoleBadge(option.member);
-                  return badge ? t(`bots.groupChat.server.settings.${badge}`) : null;
+                  if (!badge) return null;
+                  return t(badge === 'buddy' ? 'bots.groupChat.server.settings.teammateTag' : `bots.groupChat.server.settings.${badge}`);
                 })();
             return meta ? (
               <span className="shrink-0 text-12 font-normal leading-[1.33] text-[var(--cmd-palette-item-meta)]">

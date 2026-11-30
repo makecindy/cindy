@@ -2154,7 +2154,11 @@ describe('group composer', () => {
     ]);
     expect(byId('botGroup.mention.owner-chris')?.textContent).toContain('groupChat.settings.roles.owner');
     expect(byId('botGroup.mention.admin-timon')?.textContent).toContain('groupChat.settings.roles.admin');
+    expect(byId('botGroup.mention.cindy')?.textContent).toContain('groupChat.groupSettings.teammateTag');
+    expect(byId('botGroup.mention.bot-mine')?.textContent).toContain('groupChat.groupSettings.teammateTag');
+    expect(byId('botGroup.mention.bot-other')?.textContent).toContain('groupChat.groupSettings.teammateTag');
     expect(byId('botGroup.mention.h-alice')?.textContent).not.toContain('groupChat.settings.roles.');
+    expect(byId('botGroup.mention.h-alice')?.textContent).not.toContain('groupChat.groupSettings.teammateTag');
     // Sending a message mentioning Bob promotes Bob above Alice on the next `@`.
     await type('@Bob 看看');
     await click('botGroup.composer.send');

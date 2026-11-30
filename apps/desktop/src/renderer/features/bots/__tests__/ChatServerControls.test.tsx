@@ -1495,9 +1495,9 @@ describe('chat interaction controls', () => {
         'bots.groupChat.mention.allbots.groupChat.mention.allHint',
         'Kevinbots.groupChat.server.settings.owner',
         'Timonbots.groupChat.server.settings.admin',
-        'Kimi',
-        '小满',
-        'ss5 (whoissp)',
+        'Kimibots.groupChat.server.settings.teammateTag',
+        '小满bots.groupChat.server.settings.teammateTag',
+        'ss5 (whoissp)bots.groupChat.server.settings.teammateTag',
         'Kate',
         'Mebots.groupChat.server.settings.owner',
       ]);
@@ -1505,7 +1505,7 @@ describe('chat interaction controls', () => {
       type(input, '@k');
       expect(labels()).toEqual([
         'Kevinbots.groupChat.server.settings.owner',
-        'Kimi',
+        'Kimibots.groupChat.server.settings.teammateTag',
         'Kate',
       ]);
       // Mention Kate and send: she should now float above managers on the next `@`.

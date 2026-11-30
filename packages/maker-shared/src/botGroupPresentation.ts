@@ -90,11 +90,11 @@ export const BOT_GROUP_RECENT_MENTION_STORAGE_MAX_ENTRIES = 50;
 
 export type BotGroupMentionRecency = Readonly<Record<string, number>>;
 
-/** Trailing role tag shown in the `@` mention picker (human managers only). */
+/** Trailing tag shown in the `@` mention picker to separate Buddies and human managers from regular members. */
 export function botGroupMentionMemberRoleBadge(
   member: Pick<BotGroupMemberView, 'actorKind' | 'assistant' | 'role'>,
-): 'owner' | 'admin' | null {
-  if (member.assistant === true || member.actorKind === 'bot') return null;
+): 'owner' | 'admin' | 'buddy' | null {
+  if (member.assistant === true || member.actorKind === 'bot') return 'buddy';
   if (member.role === 'owner' || member.role === 'admin') return member.role;
   return null;
 }

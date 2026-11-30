@@ -433,7 +433,8 @@ export function BotGroupComposer({
               ? t(option.kind === 'allBots' ? 'groupChat.mention.allBotsHint' : 'groupChat.mention.allHint')
               : (() => {
                   const badge = botGroupMentionMemberRoleBadge(option.member);
-                  return badge ? t(`groupChat.settings.roles.${badge}`) : null;
+                  if (!badge) return null;
+                  return t(badge === 'buddy' ? 'groupChat.groupSettings.teammateTag' : `groupChat.settings.roles.${badge}`);
                 })();
             return trailingHint ? <Text numberOfLines={1} style={styles.pickerHint}>{trailingHint}</Text> : null;
           })()}
