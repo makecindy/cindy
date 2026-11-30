@@ -1383,6 +1383,62 @@
     {
       "name": "task_type_text",
       "value": "输入"
+    },
+    {
+      "name": "composer_continue",
+      "value": "继续聊一聊…"
+    },
+    {
+      "name": "composer_thinking",
+      "value": "思考中…"
+    },
+    {
+      "name": "composer_perm_default",
+      "value": "默认权限"
+    },
+    {
+      "name": "composer_perm_acceptedits",
+      "value": "允许编辑"
+    },
+    {
+      "name": "composer_perm_plan",
+      "value": "计划模式"
+    },
+    {
+      "name": "composer_perm_auto",
+      "value": "自动审批"
+    },
+    {
+      "name": "composer_perm_bypass",
+      "value": "完全访问"
+    },
+    {
+      "name": "composer_effort_minimal",
+      "value": "最小"
+    },
+    {
+      "name": "composer_effort_low",
+      "value": "低"
+    },
+    {
+      "name": "composer_effort_medium",
+      "value": "中"
+    },
+    {
+      "name": "composer_effort_high",
+      "value": "高"
+    },
+    {
+      "name": "composer_effort_xhigh",
+      "value": "超高"
+    },
+    {
+      "name": "composer_effort_max",
+      "value": "最高"
+    },
+    {
+      "name": "composer_effort_ultra",
+      "value": "极致"
     }
   ]
 }

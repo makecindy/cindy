@@ -263,6 +263,15 @@ test('restore login and delivery on relaunch, then open the bound host or cloud 
   assert.equal(state.messages.find(m => m.id === 'guest-message').ownBubble, false);
   rows.splice(-2);
   await app.history(app.version);
+  // The legacy history page also supersedes a live prefix by clientId.
+  socket.push('maker:event',{sessionId:'task',persistId:'older-block',event:{type:'text',data:{text:'Read',isFinal:false}}});
+  rows.push({id:'stored-block', clientId:'older-block', sessionId:'task', role:'assistant', content:'Reading files'});
+  await app.history(app.version);
+  socket.push('maker:event',{sessionId:'task',persistId:'older-block',event:{type:'text',data:{text:'Read',isFinal:false,isFullText:true}}});
+  assert.deepEqual(state.messages.filter(m => m.title.startsWith('Read')).map(m => m.title), ['Reading files']);
+  assert.equal(state.live, '');
+  rows.pop();
+  await app.history(app.version);
   socket.push('maker:event',{sessionId:'task',event:{type:'text',data:{text:'partial'}}});
   assert.equal(state.live,'partial');
   await assert.rejects(app.send('one input'));
@@ -505,6 +514,7 @@ test('open a long task, expand its Host range on demand and accept a recommendat
   const summary = { key:'work:call', firstMessageId:one.id, lastMessageId:two.id, revision:'r1',
     startedAtMs:start, endedAtMs:start + 103_000, isStreaming:false, messageCount:2, toolCount:1 };
   let view, delayedBody, holdBody = false, nextPrompt = 'Check the result';
+  let tail = [done], detailRows = [one,two];
   const app = new Workspace(value => { view = value; });
   const cache = new Map();
   app.cache = { read:async k => cache.get(JSON.stringify(k)), write:async (k,v) => cache.set(JSON.stringify(k),v) };
@@ -516,14 +526,17 @@ test('open a long task, expand its Host range on demand and accept a recommendat
     requests.push({ channel, args });
     let result;
     switch (channel) {
-      case 'local-db:sessions:get': result = { id:'task', agentKind:'codex', workspaceKind:'dialogue', lastTurnEndedAt:100 }; break;
+      case 'local-db:sessions:get': result = { id:'task', agentKind:'codex', workspaceKind:'dialogue', lastTurnEndedAt:100,
+        providerId:'openai', model:'fixture-model', permissionMode:'bypassPermissions', effort:'medium', fastMode:true }; break;
       case 'device-link:subscribe': case 'local-db:messages:view-intent': break;
       case 'local-db:messages:view':
-        result = { version:1, items:[{type:'work', key:'w', summary}, {type:'messages', key:'a', messages:[done]}],
+        result = { version:1, items:[{type:'work', key:'w', summary}, {type:'messages', key:'a', messages:tail}],
           nextCursor:'opaque-earlier', hasMore:true }; break;
       case 'local-db:messages:work-details':
         if (holdBody) await new Promise(resolve => { delayedBody = resolve; });
-        result = {version:1, messages:[one,two], nextCursor:null, hasMore:false}; break;
+        result = {version:1, messages:detailRows, nextCursor:null, hasMore:false}; break;
+      case 'maker:provider:list': return {ok:false, error:{code:'CHANNEL_NOT_ALLOWED'}};
+      case 'maker:get-capabilities': result = {availableModels:[{id:'fixture-model', displayName:'Fixture Model', supportsFastMode:true}]}; break;
       case 'maker:get-pending-interactions': case 'maker:list-active': result = []; break;
       case 'maker:input:get-projection': result = {inputDeliveryVersion:1, pendingQueue:[]}; break;
       case 'maker:predict-prompt': result = {prompt:nextPrompt}; break;
@@ -534,6 +547,15 @@ test('open a long task, expand its Host range on demand and accept a recommendat
   t.after(() => { app.resetTask(); app.cancelDraftTimer(); });
   const reads = ch => requests.filter(r => r.channel === ch);
   await app.openTask('task');
+  // Tier 2. On this Host the session has an explicit provider, but capability
+  // options only carry displayName and a model id, without the provider id.
+  await Promise.all([app.loadComposerModel(), app.loadComposerModel()]);
+  assert.equal(reads('maker:provider:list').length, 1);
+  assert.equal(view.modelInfo.title, 'Fixture Model');
+  assert.equal(view.modelInfo.brand.kind, 'openai');
+  assert.deepEqual([view.effort, view.fastMode, view.permission], ['medium',true,'bypassPermissions']);
+  app.push('local-db:sessions:patched', {patch:{effort:'high',fastMode:false}});
+  assert.deepEqual([view.effort, view.fastMode, view.modelInfo.title], ['high',false,'Fixture Model']);
   const work = view.messages.find(row => row.role === 'work');
   assert.equal(view.hasOlder, true);
   assert.equal(work.title, '1m 43s');
@@ -579,6 +601,54 @@ test('open a long task, expand its Host range on demand and accept a recommendat
   app.toggleWork(work.id);
   delayedBody(); await new Promise(resolve => setImmediate(resolve));
   assert.equal(view.messages.some(m => m.id === two.id), false);
+
+  // Tier 2. The session view can deliver a stored commentary before its shorter
+  // text replay. Both reach the same screen via independent production channels.
+  const commentary = message('comment', 'assistant', 'Checking both devices', Date.now());
+  const textEvent = (id, text, flags = {}) => app.push('maker:event', { sessionId:'task', persistId:id,
+    event:{type:'text', data:{text, isFinal:false, ...flags}} });
+  const copies = () => view.messages.filter(row => row.role === 'assistant' && row.title.startsWith('Checking'));
+  textEvent(commentary.clientId, 'Check');
+  textEvent(commentary.clientId, 'Checking', { isFullText:true, isFinal:undefined });
+  assert.deepEqual(copies().map(row => row.title), ['Checking']);
+  tail = [done, {...commentary, id:'history-live:' + commentary.clientId, content:'Checking both'}];
+  await app.history(app.version, false, true);
+  assert.deepEqual(copies().map(row => row.title), ['Checking both']);
+  textEvent(commentary.clientId, ' devices');
+  assert.deepEqual(copies().map(row => row.title), ['Checking both devices']);
+  tail = [done, {...commentary, id:'history-live:' + commentary.clientId, content:'Checking'}, commentary];
+  await app.history(app.version, false, true);
+  textEvent(commentary.clientId, 'Checking', {isFullText:true});
+  textEvent(commentary.clientId, ' both');
+  assert.equal(view.live, '');
+  assert.deepEqual(copies().map(row => row.title), [commentary.content]);
+  app.push('maker:session-sync', { sessionId:'task', persistId:'c-second', event:{type:'text',
+    data:{text:'Checking', isFinal:false, isFullText:true}} });
+  textEvent('c-second', 'Checking both devices', {isFinal:true, isFullText:true});
+  tail = [...tail, {...commentary, id:'second', clientId:'c-second'}];
+  await app.history(app.version, false, true);
+  assert.deepEqual(copies().map(row => row.id), ['comment', 'second']);
+  app.push('maker:event', {event:{type:'done'}});
+  textEvent('c-second', 'Checking', {isFullText:true});
+  assert.equal(view.running, false);
+  // A legacy sender can start a new block with the very same prefix.
+  textEvent(undefined, 'Checking');
+  assert.equal(copies().length, 3);
+  tail = [...tail, {...commentary, id:'third', clientId:'c-third', content:'Checking after reconnect'}];
+  await app.history(app.version, false, true);
+  assert.deepEqual(copies().map(row => row.id), ['comment','second','third']);
+  holdBody = false;
+  const inside = {...message('inside', 'assistant', 'Inside a work range', start + 10), agentMeta:{assistantPhase:'commentary'}};
+  detailRows = [one,inside,two];
+  textEvent(inside.clientId, 'Inside');
+  summary.revision = 'r3';
+  await app.history(app.version, false, true);
+  app.toggleWork(work.id);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(view.messages.filter(row => row.title.startsWith('Inside')).map(row => row.id), ['inside']);
+  app.toggleWork(work.id);
+  textEvent(inside.clientId, 'Inside', {isFullText:true});
+  assert.equal(view.messages.some(row => row.title.startsWith('Inside')), false);
 });
 
 // Tier 2. A released desktop lease may still have an input behind a slow device-link

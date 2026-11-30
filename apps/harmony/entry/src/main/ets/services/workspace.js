@@ -14,12 +14,13 @@ import { messageMedia } from './media';
 import { openCache } from './cache';
 import { approvalKey, taskPage, messageActionRows, mergePage, presentCards, questionAnswer, decisionFor } from './taskModel';
 import util from '@ohos.util';
-import { resolveBotGroupMentions, retainBotGroupTrackedMentions, readChatReplyQuote, resolveRemoteInvokeTimeoutMs, buildTaskDeepLink, isSharedTaskPeer, mobileSessionBulkPatch, normalizeScheduleList, buildMobileModelSections, flattenProviderSections, providerPickerListArgs, deviceLinkApiBaseUrl, DeviceLinkClient, parseAttachmentOssRef, isSharedTaskMediaKey, PROTOCOL_VERSION, permissionModeOrAsk, isTurnContinuationBoundaryEvent } from './protocol.generated';
+import { TaskTextStream } from './taskTextStream';
+import { consumeRemoteSessionSync, resolveBotGroupMentions, retainBotGroupTrackedMentions, readChatReplyQuote, resolveRemoteInvokeTimeoutMs, buildTaskDeepLink, isSharedTaskPeer, mobileSessionBulkPatch, normalizeScheduleList, buildMobileModelSections, flattenProviderSections, providerPickerListArgs, deviceLinkApiBaseUrl, DeviceLinkClient, parseAttachmentOssRef, isSharedTaskMediaKey, PROTOCOL_VERSION, permissionModeOrAsk, isTurnContinuationBoundaryEvent } from './protocol.generated';
 import { accountUrl, directoryUrl, relayUrl, request, patchSelfName, deviceIdentity, homeDisplayPreferences, readSession, saveSession, createSocket } from './platform';
 
 import { authorize, cancelAuthorization, consumeAuthorization, listenForWant, pendingAuthorization } from './sso';
 
-const taskView = { completionRevision: 0, terminalError: false, metrics: undefined, prompt: '', taskDirectory: undefined, taskMark: undefined, taskTools: false, dialogue: false, companionQuote: undefined, canEditHistory: false, editingMessage: '', editFileCount: 0, editRecoverable: false, editSubmitting: false, queuedInputs: 0, taskCompanion: undefined, legacyPicker: false, agent: '', model: '', provider: '', permission: '', voicePreview: '', voiceCaret: undefined, pendingUploads: [], pickingFiles: false, waitingToCreate: false, failedFile: '', task: '', messages: [], live: '', draft: '', cards: [], running: false,
+const taskView = { completionRevision: 0, terminalError: false, metrics: undefined, prompt: '', taskDirectory: undefined, taskMark: undefined, taskTools: false, dialogue: false, companionQuote: undefined, canEditHistory: false, editingMessage: '', editFileCount: 0, editRecoverable: false, editSubmitting: false, queuedInputs: 0, taskCompanion: undefined, legacyPicker: false, agent: '', model: '', modelInfo: undefined, effort: '', fastMode: false, provider: '', permission: '', voicePreview: '', voiceCaret: undefined, pendingUploads: [], pickingFiles: false, waitingToCreate: false, failedFile: '', task: '', messages: [], live: '', draft: '', cards: [], running: false,
   attachments: [], transfer: '', uploadPending: false, voice: '', activity: '', hasOlder: false, paused: false, retryable: false, delivery: '' };
 const companionDisplayDefaults = { companionsCollapsed: false, showCollapsedCompanionAvatars: true };
 const hostView = { ...taskView, device: '', tasks: [], linked: false, moreTasks: false };
@@ -35,6 +36,7 @@ export class Workspace {
     this.taskHome = taskHome;
     this.home = taskHome ? new HomeDevices(this) : null;
     this.openWork = new Set();
+    this.textStream = new TaskTextStream();
     this.promptMemory = new Map();
     this.promptVisible = true;
     this.localMedia = new Map();
@@ -49,6 +51,12 @@ export class Workspace {
     this.state = { ...hostView, ...companionDisplayDefaults, shareLabel: '', shareText: '', shareFiles: [], pushStatus: '', pushEnabled: false, ssoWaiting: false, ssoMethods: [], verification: '', accounts: [], account: '', relay: '', devices: [], error: '' };
   }
   show(patch) {
+    if ('model' in patch || 'provider' in patch || 'agent' in patch) {
+      const model = patch.model ?? this.state.model, provider = patch.provider ?? this.state.provider;
+      const agent = patch.agent ?? this.state.agent;
+      patch.modelInfo = agent === this.modelOptionsAgent ? this.modelOptions?.find(o => o.model === model &&
+        (o.provider ? (provider ? o.provider === provider : o.activeSource) : o.runtimeProvider === (provider || ''))) : undefined;
+    }
     if (this.taskHome && patch.devices) {
       const devices = patch.devices, owner = this.session?.id;
       const allowed = new Set(devices.map(d => d.id));
@@ -76,7 +84,11 @@ export class Workspace {
     } else if (patch.linked === true) {
       this.timeline?.view.setNetworkAvailable(true);
     }
-    const wasRunning = !!(this.state.running || this.state.live);
+    const wasRunning = this.state.running;
+    if (patch.linked === false || ('task' in patch && patch.task !== this.state.task)) this.textStream = new TaskTextStream();
+    if (patch.messages) patch.messages = this.textStream.acceptHistory(patch.messages);
+    if (patch.running === false) this.textStream.finish();
+    patch.live = this.textStream.live;
     if (('task' in patch && patch.task !== this.state.task) || ('device' in patch && patch.device !== this.state.device)) this.openWork.clear();
     Object.assign(this.state, patch);
     if (this.home) {
@@ -84,7 +96,7 @@ export class Workspace {
       this.state.liveHosts = live.map(peer => peer.id);
       this.state.moreTasks = live.some(peer => peer.more && (!this.home.scope || this.home.scope === peer.id));
     }
-    const running = !!(this.state.running || this.state.live);
+    const running = this.state.running;
     const refreshActions = patch.messages || wasRunning !== running || 'linked' in patch || 'taskCompanion' in patch ||
       patch.cards || 'canEditHistory' in patch;
     if (refreshActions) {
@@ -108,7 +120,7 @@ export class Workspace {
     if (this.state.running) this.runningMetrics();
     this.state.metrics = this.metrics?.snapshot();
     this.state.prompt = this.suggestion?.observe(this.state) || '';
-    this.changed({ ...this.state, messages: this.visibleMessages || this.state.messages });
+    this.changed({ ...this.state, messages: this.textStream.project(this.visibleMessages || this.state.messages) });
   }
   runningMetrics() {
     // Opening a running task may deliver the activity snapshot before its history.
@@ -573,6 +585,9 @@ export class Workspace {
     else throw feedbackError('network_offline');
   }
   resetTask() {
+    this.modelQuery = undefined;
+    this.modelOptions = undefined;
+    this.textStream = new TaskTextStream();
     this.timeline?.dispose();
     this.timeline = undefined;
     this.suggestion?.cancel();
@@ -894,7 +909,7 @@ export class Workspace {
       if (!this.timeline && canProject && !this.companion && !this.botSession) this.timeline = new TaskTimeline(this, version, id);
       const tools = !this.companion && row.orcaRole !== 'worker' && !isSharedTaskPeer(this.state.device);
       const directory = tools ? row.workingDir : undefined;
-      this.show({ taskDirectory: directory, taskTools: tools, dialogue: row.workspaceKind === 'dialogue', canEditHistory: !!row.workingDir && !row.agentDeviceId && !row.agentSwitchIntent, agent: row.agentKind || '', model: row.model || '', provider: row.providerId || '', permission: row.permissionMode || '' });
+      this.show({ taskDirectory: directory, taskTools: tools, dialogue: row.workspaceKind === 'dialogue', canEditHistory: !!row.workingDir && !row.agentDeviceId && !row.agentSwitchIntent, agent: row.agentKind || '', model: row.model || '', provider: row.providerId || '', effort: row.effort || '', fastMode: !!row.fastMode, permission: row.permissionMode || '' });
       this.turnStart = row.activeTurnStartedAt > (row.lastTurnEndedAt || 0) ? row.activeTurnStartedAt : undefined;
       if (!row.remoteHostId && tools && !this.botSession && !this.suggestion) {
         this.suggestion = new TaskPrompt(this, JSON.stringify([this.session?.id, this.state.device, id]), this.promptMemory);
@@ -940,6 +955,10 @@ export class Workspace {
     }
   }
   push(channel, payload) {
+    if (channel === 'maker:session-sync') {
+      consumeRemoteSessionSync(payload, { applyEvent: p => this.push('maker:event', p), invalidateHistory: () => this.scheduleHistory() });
+      return;
+    }
     if (channel === 'maker:history-view-changed') {
       if (this.timeline) this.scheduleHistory();
       return;
@@ -951,6 +970,12 @@ export class Workspace {
     }
     const event = payload.event;
     if (channel === 'local-db:sessions:patched') {
+      const prefs = {};
+      for (const [wire, field] of [['model','model'], ['agentKind','agent'], ['providerId','provider'], ['permissionMode','permission'], ['effort','effort']]) {
+        if (payload.patch && wire in payload.patch) prefs[field] = payload.patch[wire] || '';
+      }
+      if (payload.patch && 'fastMode' in payload.patch) prefs.fastMode = !!payload.patch.fastMode;
+      if (Object.keys(prefs).length) this.show(prefs);
       const start = payload.patch?.activeTurnStartedAt;
       const end = payload.patch?.lastTurnEndedAt;
       if (typeof start === 'number' && start > (end ?? this.state.completionRevision)) this.turnStart = start;
@@ -975,9 +1000,12 @@ export class Workspace {
     if (channel !== 'maker:event' || !event || event.turnScope === 'background') return;
     const data = event.data || {};
     if (event.type === 'text' && typeof data.text === 'string') {
+      const active = this.textStream.update(payload);
+      if (active === undefined) return;
       this.runtimeTick++;
-      this.show({ running: true, live: data.isFullText ? data.text : this.state.live + data.text });
+      this.show(active ? { running: true } : {});
     } else if (event.type === 'tool_use' || event.type === 'tool_result') {
+      this.textStream.boundary();
       this.runtimeTick++;
       this.show({ running: true, activity: (event.type === 'tool_use' ? '正在使用 ' : '已完成 ') + (data.toolName || data.name || '工具') });
     } else if (event.type === 'status' && typeof data.isRunning === 'boolean') {
@@ -1128,7 +1156,7 @@ export class Workspace {
       messages = combined;
     }
     if (older ? this.state.messages[0]?.id !== before : sequence !== this.readSequence) return;
-    this.show({ messages, hasOlder, live: (!this.state.running || messages.some(r => r.title === this.state.live)) ? '' : this.state.live });
+    this.show({ messages, hasOlder });
     const cached = messages.slice(-240);
     this.cachedCount = cached.length;
     await this.cache.write(this.key('history'), {messages: cached, hasOlder: hasOlder || messages.length > cached.length});
@@ -1245,8 +1273,11 @@ export class Workspace {
     if (!legacyPicker && !Array.isArray(directory?.providers)) throw new Error('模型目录暂不可用，请重试');
     this.newDraft = {};
     this.preferenceList = null;
+    this.modelOptionsAgent = agent;
+    this.modelOptions = directory && this.catalogOptions(directory, agent, selected.providerId, selected.model);
+    this.modelQuery = undefined;
     this.show({ agent, model: selected.model || '', permission: selected.permissionMode || 'ask',
-      provider: selected.providerId || '', legacyPicker });
+      provider: selected.providerId || '', effort: selected.effort || '', fastMode: !!selected.fastMode, legacyPicker });
   }
   async rename(title) {
     const v = this.version, task = this.state.task, value = title.trim();
@@ -1344,8 +1375,23 @@ export class Workspace {
       ...(result.drives || []).filter(d => !d.current), ...dirs
     ].map(e => ({ id: e.path, title: e.name })) };
   }
-  async preferences(kind) {
-    const v = this.version, agent = this.state.agent, draft = this.newDraft;
+  catalogOptions(directory, agent, providerId, modelId) {
+    const sections = buildMobileModelSections({ providers: directory.providers, agentKind: agent,
+      selectedProviderId: providerId, selectedModelId: modelId,
+      existingSessionRoute: !this.newDraft, visibilityOverrides: directory.modelVisibilityOverrides });
+    return sections.sections.flatMap(({ provider, models }) => {
+      const source = providerBrand(provider);
+      return models.map((model, index) => ({
+        id: JSON.stringify([provider.id, model.id]), title: model.name || model.displayName || model.id,
+        summary: provider.name || provider.id, model: model.id, provider: provider.id,
+        effortNames: model.effortDisplayNames, supportsFast: model.supportsFastMode || model.supportsUltrafastMode,
+        brand: modelBrand(model.icon, source), sectionBrand: index === 0 ? source : undefined,
+        activeSource: provider.id === sections.activeSourceId
+      }));
+    });
+  }
+
+  async readOptions(kind, v, agent) {
     let options;
     if (kind === 'model') {
       let directory;
@@ -1359,28 +1405,46 @@ export class Workspace {
         directory = null;
       }
       if (directory?.providers?.length || (this.newDraft && Array.isArray(directory?.providers))) {
-        const sections = buildMobileModelSections({ providers: directory.providers, agentKind: agent,
-          selectedProviderId: this.state.provider, selectedModelId: this.state.model,
-          existingSessionRoute: !this.newDraft, visibilityOverrides: directory.modelVisibilityOverrides });
-        options = sections.sections.flatMap(({ provider, models }) => {
-          const source = providerBrand(provider);
-          return models.map((model, index) => ({
-            id: JSON.stringify([provider.id, model.id]), title: model.name || model.displayName || model.id,
-            summary: provider.name || provider.id, model: model.id, provider: provider.id,
-            brand: modelBrand(model.icon, source), sectionBrand: index === 0 ? source : undefined,
-            activeSource: provider.id === sections.activeSourceId
-          }));
-        });
+        options = this.catalogOptions(directory, agent, this.state.provider, this.state.model);
       }
     }
     if (!options) {
       const caps = await this.invoke('maker:get-capabilities', [agent], v);
       const reported = kind === 'model' ? caps?.availableModels : caps?.permissionModes;
-      options = (reported || []).filter(o => o?.id).map(o => ({
-        id: o.id, title: o.label || o.id, summary: o.description || '', model: o.id,
-        brand: kind === 'model' ? modelBrand(o.icon) : undefined
-      }));
+      options = (reported || []).filter(o => o?.id).map(o => {
+        const currentSource = o.id === this.state.model && this.state.provider ? providerBrand({ id:this.state.provider }) : undefined;
+        return { id: o.id, title: o.displayName || o.label || o.id, summary: o.description || '', model: o.id,
+          runtimeProvider: o.id === this.state.model ? this.state.provider || '' : undefined,
+          effortNames: o.effortDisplayNames, supportsFast: o.supportsFastMode || o.supportsUltrafastMode || caps?.hasFastMode,
+          brand: kind === 'model' ? modelBrand(o.icon, currentSource) : undefined };
+      });
     }
+    this.guard(v);
+    return options;
+  }
+
+  readModels() {
+    const key = JSON.stringify([this.version, this.state.agent, this.state.provider, this.state.model]);
+    if (this.modelQuery?.key === key) return this.modelQuery.promise;
+    const query = { key };
+    this.modelQuery = query;
+    query.promise = this.readOptions('model', this.version, this.state.agent).then(options => {
+      if (this.modelQuery !== query || key !== JSON.stringify([this.version, this.state.agent, this.state.provider, this.state.model])) return [];
+      this.modelOptionsAgent = this.state.agent;
+      this.modelOptions = options;
+      this.show({ model: this.state.model });
+      return options;
+    }).finally(() => { if (this.modelQuery === query) this.modelQuery = undefined; });
+    return query.promise;
+  }
+
+  loadComposerModel() {
+    if (this.state.linked && this.state.model && !this.state.modelInfo) return this.readModels().catch(() => {});
+  }
+
+  async preferences(kind) {
+    const v = this.version, draft = this.newDraft;
+    const options = kind === 'model' ? await this.readModels() : await this.readOptions(kind, v, this.state.agent);
     this.guard(v);
     if (draft !== this.newDraft) return [];
     this.preferenceList = { v, kind, options, draft };
@@ -1407,7 +1471,7 @@ export class Workspace {
     const result = await this.invoke(kind === 'model' ? 'maker:set-model' : 'maker:set-permission-mode', args, v);
     if (result?.superseded || result?.deferred) throw new Error('电脑正在处理变更，请稍后查看任务信息');
     const row = await this.invoke('local-db:sessions:get', [task], v);
-    if (row?.id === task) this.show({ model: row.model || '', provider: row.providerId || '', permission: row.permissionMode || '' });
+    if (row?.id === task) this.show({ model: row.model || '', provider: row.providerId || '', effort: row.effort || '', fastMode: !!row.fastMode, permission: row.permissionMode || '' });
   }
   async create(title, project = '', firstText = '', engine = '', draftOnly = false) {
     if (this.creating) return this.creating;

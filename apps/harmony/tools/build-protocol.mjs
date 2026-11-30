@@ -61,6 +61,7 @@ await build({
       export { DeviceLinkClient } from './packages/device-link/src/client.ts';
       export { permissionModeOrAsk } from './packages/maker-shared/src/permissionMode.ts';
       export { isAnsweredAsyncQuestionClientId, normalizeAskQuestions, answerKey, askQuestionOptions, askAnswerError, encodeMultiSelectAnswer, selectionFromAnswer, buildPermissionReviewPresentation } from './packages/maker-shared/src/interaction.ts';
+      export { readRemoteTextSnapshot, reconcileRemoteText, consumeRemoteSessionSync } from './packages/maker-shared/src/remoteTextStream.ts';
       export { isTurnContinuationBoundaryEvent } from './packages/maker-shared/src/turnContinuation.ts';
       export { providerMonogram, buildMobileModelSections, flattenProviderSections } from './apps/mobile/src/session/providerModelSections.ts';
       export { resolveModelIconKind } from './packages/model-providers/src/sections.ts';

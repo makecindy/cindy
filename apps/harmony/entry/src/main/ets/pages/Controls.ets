@@ -158,19 +158,3 @@ export struct ChoiceRow {
     }.width('100%').borderRadius(8).backgroundColor($r('app.color.panel')).enabled(this.available)
   }
 }
-
-@Component
-export struct PreferenceChip {
-  @StorageProp('uiTypeScale') private uiScale: number = 1;
-  @Prop value: string = '';
-  @Prop available: boolean = true;
-  control: string = '';
-  open: () => void = () => {};
-
-  build() {
-    Button({ type: ButtonType.Normal }) {
-      Text(this.value).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).fontSize(13 * this.uiScale).fontColor($r('app.color.ink'))
-    }.id(this.control).height(44).constraintSize({ maxWidth: 140 }).padding({ left: 7, right: 7 }).borderRadius(12)
-      .backgroundColor($r('app.color.chip')).enabled(this.available).accessibilityText(this.value).onClick(this.open)
-  }
-}

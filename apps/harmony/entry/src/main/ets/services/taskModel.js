@@ -74,7 +74,8 @@ function messageMetadata(row, content, text, hasMedia) {
   const eligible = !row.systemCardType && !meta.parentUuid && !meta.autoResume && !meta.failedSamplingAttempt && !isAnsweredAsyncQuestionClientId(row.clientId) &&
     !meta.isStreaming && !meta.streaming && !content?.isStreaming && !content?.streaming &&
     (assistant ? !!text.trim() : (!!text.trim() || hasMedia) && !isSyntheticTriggerText(text));
-  const fields = { quote: readChatReplyQuote(content?.replyQuote) || undefined, createdAt: messageTimestamp(row.createdAt), boundary, eligible };
+  const streaming = assistant && !!(meta.isStreaming || meta.streaming || content?.isStreaming || content?.streaming);
+  const fields = { ...(streaming ? { streaming } : {}), quote: readChatReplyQuote(content?.replyQuote) || undefined, createdAt: messageTimestamp(row.createdAt), boundary, eligible };
   if (!assistant || !eligible) return fields;
   const total = resolveSessionTotalMoney({ totalMoney: meta.userTurnCost, totalCostUsd: meta.userTurnCostUsd });
   const money = total || resolveSessionTotalMoney({ totalMoney: meta.turnCost, totalCostUsd: meta.turnCostUsd });

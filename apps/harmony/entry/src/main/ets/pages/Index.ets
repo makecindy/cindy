@@ -18,8 +18,9 @@ import { groupHomeRows, HomeGroup, matchingCompanions } from '../services/homeLi
 import { TaskFilesPage } from './TaskFilesPage';
 import { TaskDesktopPage } from './TaskDesktopPage';
 import { HistorySource } from './HistorySource';
-import { HistoryMessage, InteractionPanel, MessageBody, WorkElapsed } from './TaskContent';
-import { ChoiceRow, DirectoryRow, IconAction, PillAction, OptionRow, PreferenceChip } from './Controls';
+import { HistoryMessage, InteractionPanel, WorkElapsed } from './TaskContent';
+import { ComposerButton, ComposerModelButton, permissionIcon, permissionLabel } from './ComposerControls';
+import { ChoiceRow, DirectoryRow, IconAction, PillAction, OptionRow } from './Controls';
 import { Row as Item, PreferenceOption, Workspace, Companion, ViewState, PendingUpload, Attachment, MediaInfo, Card, FolderList, Question, Choice } from '../services/workspace';
 
 const PRIVACY_URL = 'https://cindy.cn/privacy';
@@ -115,6 +116,7 @@ struct Index {
   @State manualInputHeight?: number = undefined;
   @State measuredInputHeight: number = 48;
   @State availableHeight: number = 640;
+  @State composerInset: number = 16;
   @State topInset: number = 0;
   @State bottomInset: number = 0;
   @State keyboardShown: boolean = false;
@@ -209,7 +211,9 @@ struct Index {
     if (!state.draft && this.view.draft) this.manualInputHeight = undefined;
     const routeChanged = state.cloudCompanion?.key !== this.view.cloudCompanion?.key || switched || state.account !== this.view.account || state.shareLabel !== this.view.shareLabel;
     if (this.groupProfileKey && (this.groupProfileKey !== state.cloudCompanion?.key || state.account !== this.view.account)) this.groupProfileKey = '';
+    const refreshModel = this.expanded() && (state.model !== this.view.model || state.provider !== this.view.provider || state.agent !== this.view.agent || (!this.view.linked && state.linked));
     this.view = state;
+    if (refreshModel) this.workspace.loadComposerModel();
     if (routeChanged) this.scheduleRoutes();
     if (!switched && state.voiceCaret !== undefined && (caretChanged || voiceEnded)) {
       const caret = state.voiceCaret;
@@ -555,13 +559,13 @@ struct Index {
         .accessibilityDescription($r('app.string.voice_cancel_hint')).bindContextMenu(this.voiceMenu, ResponseType.LongPress)
         .onClick(() => { if (this.view.voice === '录音中') this.workspace.finishVoice(); })
     } else {
-      IconAction({ icon: $r('sys.symbol.mic'), label: $r('app.string.voice'), controlId: 'voice',
+      ComposerButton({ icon: $r('app.media.composer_mic'), label: $r('app.string.voice'), controlId: 'voice',
         available: !this.busy && !this.composing && this.view.linked && !this.view.transfer, onTap: () => this.startDictation() })
     }
     if (this.view.running && !this.view.voice && !this.view.draft.trim() && !this.view.attachments.length && !this.view.uploadPending) {
       this.stopAction()
     } else if (this.view.voice || this.view.draft.trim() || this.view.attachments.length || this.view.uploadPending || (this.creating && this.view.shareLabel)) {
-      IconAction({ icon: $r('sys.symbol.arrow_up'), label: this.view.voice ? $r('app.string.voice_send') :
+      ComposerButton({ icon: $r('app.media.composer_send'), glyphSize: 18, label: this.view.voice ? $r('app.string.voice_send') :
         this.view.editingMessage ? $r('app.string.message_resend') : this.creating && this.view.shareLabel ? $r('app.string.share_new') : $r('app.string.send'),
         controlId: this.creating ? 'create-send' : 'send', prominent: true, available: !this.busy && !this.composing && this.view.linked &&
           (!this.view.transfer || !!this.view.uploadPending) && !this.view.failedFile && !this.view.delivery && (!this.view.voice || this.view.voice === '录音中'),
@@ -571,7 +575,7 @@ struct Index {
 
   @Builder
   stopAction() {
-    IconAction({ icon: $r('sys.symbol.square_fill'), label: $r('app.string.stop'), controlId: 'stop', prominent: true,
+    ComposerButton({ label: $r('app.string.stop'), controlId: 'stop', prominent: true,
       available: !this.busy && this.view.linked, onTap: () => this.run(() => this.workspace.control(false)) })
   }
 
@@ -656,8 +660,8 @@ struct Index {
       }
       if (this.expanded()) {
         Button({ type: ButtonType.Normal }) {
-          Divider().width(32).strokeWidth(3).color($r('app.color.line'))
-        }.id('resize-composer').height(44).width(68).backgroundColor(Color.Transparent).accessibilityText($r('app.string.collapse_input'))
+          Row().width(40).height(4).borderRadius(2).backgroundColor($r('app.color.line'))
+        }.id('resize-composer').height(17).width(68).padding(0).responseRegion({ x: 0, y: -8, width: 68, height: 32 }).backgroundColor(Color.Transparent).accessibilityText($r('app.string.collapse_input'))
           .onClick(() => this.foldComposer())
           .gesture(PanGesture({ direction: PanDirection.Vertical })
             .onActionStart(() => { this.dragStart = this.measuredInputHeight; })
@@ -707,9 +711,9 @@ struct Index {
           .constraintSize({ maxHeight: Math.max(84, Math.min(204, this.availableHeight * 0.28)) })
           .scrollable(ScrollDirection.Vertical).scrollBar(BarState.Auto)
       }
-      Row({ space: 4 }) {
+      Row({ space: 6 }) {
         if (!this.expanded()) {
-          IconAction({ icon: $r('sys.symbol.plus'), label: $r('app.string.add_file'), controlId: 'compact-add',
+          ComposerButton({ icon: $r('app.media.composer_add'), label: $r('app.string.add_file'), controlId: 'compact-add',
             available: !this.busy && this.view.linked && !this.view.pickingFiles && (!this.view.transfer || !!this.view.uploadPending), onTap: () => { this.panel = 'attachments'; } })
           if (this.attachmentCount() > 0) {
             Button({ type: ButtonType.Capsule }) {
@@ -730,7 +734,7 @@ struct Index {
           }
         }
         Stack({ alignContent: Alignment.TopStart }) {
-          TextArea({ placeholder: this.creating ? $r('app.string.first_input') : $r('app.string.message'), controller: this.editor,
+          TextArea({ placeholder: this.creating ? $r('app.string.first_input') : $r('app.string.composer_continue'), controller: this.editor,
             text: this.view.voice ? this.view.voicePreview : this.view.draft }).id(this.creating ? 'first-message' : 'composer')
             .width('100%').height(this.expanded() ? this.manualInputHeight : 44)
             .constraintSize({ minHeight: this.expanded() ? 48 : 44, maxHeight: this.expanded() ? Math.max(48, this.availableHeight * 0.42) : 44 })
@@ -740,7 +744,7 @@ struct Index {
             .align(this.expanded() ? Alignment.TopStart : Alignment.Start)
             .maxLines(this.expanded() ? undefined : 1)
             .textOverflow(this.expanded() ? TextOverflow.Clip : TextOverflow.Ellipsis)
-            .padding({ left: 10, right: 10, top: this.expanded() ? 7 : 0, bottom: this.expanded() ? 3 : 0 })
+            .padding({ left: 4, right: 4, top: this.expanded() ? 5 : 0, bottom: this.expanded() ? 3 : 0 })
             .onFocus(() => { this.inputOpen = true; })
             .onBlur(() => { if (!this.panel) { this.inputOpen = false; } })
             .onTextSelectionChange((start: number, end: number) => {
@@ -765,28 +769,27 @@ struct Index {
         if (!this.expanded()) { this.trailingActions() }
       }.width('100%')
       if (this.expanded()) {
-        Row({ space: 2 }) {
-          IconAction({ icon: $r('sys.symbol.plus'), label: $r('app.string.add_file'), controlId: 'add-attachment',
+        Row({ space: 6 }) {
+          ComposerButton({ icon: $r('app.media.composer_add'), label: $r('app.string.add_file'), controlId: 'add-attachment',
             available: !this.busy && this.view.linked && !this.view.pickingFiles && (!this.view.transfer || !!this.view.uploadPending),
             onTap: () => { this.panel = 'attachments'; } })
-          Scroll() {
-            Row({ space: 4 }) {
-              if (this.view.permission) {
-                PreferenceChip({ value: this.view.permission, control: 'choose-permission', available: !this.busy && this.view.linked && !this.view.running,
-                  open: () => this.run(() => this.showChoices('permission')) })
-              }
-              if (this.view.model || (this.creating && this.view.agent)) {
-                PreferenceChip({ value: this.view.model || this.view.agent || '', control: 'choose-model', available: !this.busy && this.view.linked && !this.view.running,
-                  open: () => this.run(() => this.showChoices('model')) })
-              }
+          if (this.view.permission) {
+            ComposerButton({ icon: permissionIcon(this.view.permission), label: permissionLabel(this.view.permission), controlId: 'choose-permission',
+              available: !this.busy && this.view.linked, onTap: () => this.run(() => this.showChoices('permission')) })
+          }
+          Row() {
+            if (this.view.model || (this.creating && this.view.agent)) {
+              ComposerModelButton({ model: this.view.model || this.view.agent || '', option: this.view.modelInfo, effort: this.view.effort || '',
+                fast: !!this.view.fastMode && this.view.modelInfo?.supportsFast !== false, available: !this.busy && this.view.linked,
+                open: () => this.run(() => this.showChoices('model')) })
             }
-          }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).align(Alignment.Start).layoutWeight(1)
+          }.layoutWeight(1).justifyContent(FlexAlign.Start).onAppear(() => this.workspace.loadComposerModel())
           this.trailingActions()
         }.width('100%')
       }
     }.width('100%').alignItems(HorizontalAlign.Center).justifyContent(FlexAlign.Center)
-      .padding(this.expanded() ? 8 : 4).constraintSize({ minHeight: 55 }).borderWidth(1)
-      .borderColor($r('app.color.line')).borderRadius(this.expanded() ? 18 : 30).backgroundColor($r('app.color.panel'))
+      .padding({ left: this.expanded() ? 12 : 8, right: this.expanded() ? 12 : 8, top: this.expanded() ? 4 : 2, bottom: this.expanded() ? 8 : 2 }).constraintSize({ minHeight: 50 }).borderWidth(1)
+      .borderColor($r('app.color.line')).borderRadius(this.expanded() ? 12 : 30).backgroundColor($r('app.color.panel'))
   }
 
   @Builder
@@ -829,9 +832,6 @@ struct Index {
           }.width('100%')
         }.padding({ left: 16, right: 16 })
       }, (item: Item) => this.historySource.key(item))
-      if (this.view.live) {
-        ListItem() { MessageBody({ value: this.view.live, openLink: (url: string) => this.run(() => this.openPolicy(url)) }) }.padding({ left: 16, right: 16 })
-      }
     }.id('history').layoutWeight(1).width('100%').maintainVisibleContentPosition(true)
       .onScrollFrameBegin((offset: number, state: ScrollState) => {
         if (state === ScrollState.Scroll && offset < 0) {
@@ -869,10 +869,10 @@ struct Index {
       } else {
         if (this.view.running) {
           Row({ space: 8 }) {
-            LoadingProgress().width(14).height(14).color($r('app.color.running'))
-            Text(this.view.activity || $r('app.string.working')).fontSize(13 * this.uiScale).lineHeight(18 * this.uiScale).fontColor($r('app.color.muted')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+            MessageActionGlyph({ icon: $r('app.media.task_prompt_sparkle'), glyphSize: 14, tint: $r('app.color.running') })
+            Text($r('app.string.composer_thinking')).fontSize(14 * this.uiScale).lineHeight(20 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.running')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
             if (this.view.metrics) { WorkElapsed({ metrics: this.view.metrics }) }
-          }.id('task-run-status').width('100%')
+          }.id('task-run-status').width('100%').padding({ left: 12, right: 12 })
         } else if (this.view.prompt && !this.panel && !this.busy) {
           Row() {
             Button({ type: ButtonType.Capsule }) {
@@ -887,7 +887,7 @@ struct Index {
         }
         this.composer()
       }
-    }.width('100%').padding({ left: 16, right: 16 })
+    }.width('100%').padding({ left: this.composerInset, right: this.composerInset })
   }
 
   @Builder
@@ -1526,7 +1526,8 @@ struct Index {
               }.padding({ left: 12, right: 12, top: 8, bottom: 4 }).width('100%').accessibilityGroup(true)
             }.sheetInset()
           }
-          ListItem() { ChoiceRow({ label: opt.title, detail: opt.provider ? '' : opt.summary || '', description: opt.summary || '',
+          ListItem() { ChoiceRow({ label: this.panel === 'permission' ? permissionLabel(opt.id, opt.title) : opt.title,
+            detail: opt.provider ? '' : opt.summary || '', description: opt.summary || '',
             brand: opt.brand, control: 'pref-' + opt.id, group: this.panel,
             selected: this.panel === 'permission' ? opt.id === this.view.permission :
               opt.provider ? opt.model === this.view.model && !!opt.activeSource : opt.id === this.view.model,
@@ -2164,7 +2165,8 @@ struct Index {
         else { this.workspacePages() }
       }.padding({ top: this.topInset, bottom: (this.keyboardShown ? 0 : this.bottomInset) + (this.view.account ? 8 : 0) })
         .width('100%').height('100%').onAreaChange((_: Area, area: Area) => {
-          this.availableHeight = Number(area.height); if (this.initializing) this.loginWidth = Math.min(440, Number(area.width));
+          this.availableHeight = Number(area.height); this.composerInset = Number(area.width) < 380 ? 12 : 16;
+          if (this.initializing) this.loginWidth = Math.min(440, Number(area.width));
         })
     }.bindSheet(this.isSheet(), this.sheetContent(), {
       height: this.panel === 'browse' ? SheetSize.LARGE : SheetSize.MEDIUM, dragBar: true, showClose: false,

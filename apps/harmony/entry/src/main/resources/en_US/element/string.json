@@ -1383,6 +1383,62 @@
     {
       "name": "task_type_text",
       "value": "Type"
+    },
+    {
+      "name": "composer_continue",
+      "value": "Continue chatting…"
+    },
+    {
+      "name": "composer_thinking",
+      "value": "Thinking…"
+    },
+    {
+      "name": "composer_perm_default",
+      "value": "Default permissions"
+    },
+    {
+      "name": "composer_perm_acceptedits",
+      "value": "Allow edits"
+    },
+    {
+      "name": "composer_perm_plan",
+      "value": "Plan mode"
+    },
+    {
+      "name": "composer_perm_auto",
+      "value": "Auto approve"
+    },
+    {
+      "name": "composer_perm_bypass",
+      "value": "Full access"
+    },
+    {
+      "name": "composer_effort_minimal",
+      "value": "Minimal"
+    },
+    {
+      "name": "composer_effort_low",
+      "value": "Low"
+    },
+    {
+      "name": "composer_effort_medium",
+      "value": "Medium"
+    },
+    {
+      "name": "composer_effort_high",
+      "value": "High"
+    },
+    {
+      "name": "composer_effort_xhigh",
+      "value": "Extra High"
+    },
+    {
+      "name": "composer_effort_max",
+      "value": "Maximum"
+    },
+    {
+      "name": "composer_effort_ultra",
+      "value": "Ultra"
     }
   ]
 }

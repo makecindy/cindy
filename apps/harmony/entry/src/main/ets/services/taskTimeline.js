@@ -53,7 +53,7 @@ export class TaskTimeline {
     this.items = snap.items;
     this.details = snap.details;
     const leaves = historyViewLeaves(snap.items);
-    const explicit = new Set(leaves.flatMap(i => i.type === 'messages' ? i.messages.map(m => m.id) : []));
+    const explicit = new Set(leaves.flatMap(i => i.type === 'messages' ? i.messages.flatMap(m => m.clientId ? [m.id, m.clientId] : [m.id]) : []));
     const messages = [];
     for (const item of leaves) {
       if (item.type === 'messages') messages.push(...this.normalize(item.messages));
@@ -66,17 +66,16 @@ export class TaskTimeline {
         const first = detail.messages.findIndex(row => matches(row, ref.firstMessageId));
         const last = detail.messages.findIndex(row => matches(row, ref.lastMessageId));
         if (first >= 0) {
-          const body = this.normalize(detail.messages).filter(row => !explicit.has(row.id));
+          const body = this.normalize(detail.messages).filter(row => !explicit.has(row.id) && !explicit.has(row.clientId));
           const ids = new Set(detail.messages.slice(first, last < first ? undefined : last + 1).map(row => row.id));
           rows = body.filter(row => ids.has(row.id));
         }
       }
       messages.push({ id: 'host-range:' + ref.key, role: 'thinking', title: ref.key, rangeKey: ref.key,
         createdAt: new Date(ref.startedAtMs).toISOString(), thinkingMs: Math.max(0, ref.endedAtMs - ref.startedAtMs),
-        rangeLines: ref.lines, rangeRows: rows, rangeReady: detail?.complete === true && detail.revision === ref.revision, rangeError: !!detail?.error });
+        rangeLines: ref.lines, rangeLiveIds: ref.liveMessageIds, rangeRows: rows, rangeReady: detail?.complete === true && detail.revision === ref.revision, rangeError: !!detail?.error });
     }
-    ws.show({ messages, hasOlder: snap.hasMore,
-      live: (!ws.state.running || messages.some(row => row.title === ws.state.live)) ? '' : ws.state.live });
+    ws.show({ messages, hasOlder: snap.hasMore });
     if (ws.openWork.size) Promise.resolve().then(() => {
       if (ws.timeline !== this || ws.version !== this.version) return;
       for (const row of ws.visibleMessages || []) {
