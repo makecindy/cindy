@@ -12713,6 +12713,12 @@
           "RUNTIME_TIMEOUT": "{{name}} no respondió antes de que se agotara el tiempo de espera.\nVuelve a enviar tu mensaje o elige otro modelo disponible.",
           "RUNTIME_ERROR": "{{name}} no pudo responder esta vez.\nVuelve a enviar tu mensaje. Si sigue fallando, revisa los registros e informa del problema."
         },
+        "runtimeFailureDiagnostic": {
+          "show": "Ver detalles del error",
+          "hide": "Ocultar detalles del error",
+          "copy": "Copiar",
+          "copied": "Copiado"
+        },
         "capability": {
           "GROUP_AUTHORIZATION_REQUIRED": "{{name}} no pudo ejecutar la herramienta: la autorización del grupo ha caducado o no permite esta acción. La persona propietaria del amigo puede volver a solicitarla en este grupo.",
           "GROUP_AUTHORIZATION_UNAVAILABLE": "No se pudo verificar la autorización de grupo de {{name}}, por lo que la herramienta no se ejecutó. Vuelve a intentarlo cuando se restablezca la conexión.",

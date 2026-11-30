@@ -68,7 +68,7 @@ import { UI_ACTION_TRIGGER_PREFIX } from '../../shared/interruptedTurn.js';
 import { untrustedJsonBlock } from '../../shared/untrustedPrompt.js';
 import {
   BOT_GROUP_ATTACHMENTS_MAX, BOT_GROUP_CLIENT_ID, isBotGroupNoReplyText,
-  type BotGroupRuntimeFailureCode, type BotGroupMention,
+  type BotGroupRuntimeFailureCode, type BotGroupLocalFailureDiagnostic, type BotGroupMention,
   readImportedBotGroupRuntimeFailureCode,
   readBotGroupExecutionFailure, type BotGroupExecutionFailureView,
   buildBotGroupThreadShareCard, botGroupThreadShareOperationId, readBotGroupThreadShareCard,
@@ -83,7 +83,7 @@ import {
 import type { BotGroupChatService, BotGroupChatServiceDeps, BotGroupLaneTerminal, BotGroupPreparedAttachments } from './botGroupChatService.js';
 import { groupTaskName } from './groupTaskNaming.js';
 import { readPersistedInputSenderTask, readPersistedReplyText } from './botGroupChatService.js';
-import { botGroupRuntimeFailureCode, botGroupRuntimeFailureDetail } from './botGroupRuntimeFailure.js';
+import { botGroupRuntimeFailureCode, botGroupRuntimeFailureDetail, buildBotGroupLocalFailureDiagnostic } from './botGroupRuntimeFailure.js';
 import { chatGroupOwnerName, chatGroupManagementActor, chatGroupInvitationActor, botGroupExecutionFailureBatches, extractBotGroupThreadCodeRefsFromMessages, describeBotGroupThreadRootFallback } from '@cindy/maker-shared/botGroupPresentation';
 import { createThreadProjection, isShareableThreadReply, threadPreviewAttachments, threadPreviewText } from './chatServerThreads.js';
 import { companionSnapshot, registerCompanionHomes } from '../companion-cloud/homes.js';
@@ -3006,6 +3006,11 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   // Compatibility cache for servers which do not yet return failure_code.
   // The server execution status still owns whether a notice is displayed.
   const failureCodes = new Map<string, BotGroupRuntimeFailureCode>();
+  const failureDiagnostics = new Map<string, BotGroupLocalFailureDiagnostic>();
+  function recordLocalFailureDiagnostic(key: string, diagnostic: BotGroupLocalFailureDiagnostic): void {
+    failureDiagnostics.set(key, diagnostic);
+    if (failureDiagnostics.size > 1000) failureDiagnostics.delete(failureDiagnostics.keys().next().value!);
+  }
   async function failureSnapshot(roomId: string, members: Member[], sourceIds: string[], recent?: Execution[] | (() => Promise<Execution[]>), onLegacy?: () => void): Promise<BotGroupExecutionFailureView[]> {
     const sources = new Set(sourceIds);
     let rows: unknown[] = [];
@@ -3030,11 +3035,14 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       const failure = readBotGroupExecutionFailure(row, roomId);
       if (!failure || !sources.has(failure.sourceMessageId)) return [];
       const member = members.find(value => value.id === failure.botId);
-      const cachedCode = failureCodes.get(`${failure.executionId}:${failure.epoch}`);
+      const failureKey = `${failure.executionId}:${failure.epoch}`;
+      const cachedCode = failureCodes.get(failureKey);
+      const localDiagnostic = failureDiagnostics.get(failureKey);
       return [{ ...failure, botId: localBot(failure.botId)?.id ?? failure.botId,
         botName: member ? memberName(member, members) : actors.find(actor => actor.id === failure.botId)?.name ?? '',
         // Older servers may normalize a newly introduced category to RUNTIME_ERROR.
-        code: failure.code === 'RUNTIME_ERROR' && cachedCode ? cachedCode : failure.code }];
+        code: failure.code === 'RUNTIME_ERROR' && cachedCode ? cachedCode : failure.code,
+        ...(localDiagnostic ? { localDiagnostic } : {}) }];
     });
   }
   /**
@@ -3248,8 +3256,10 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   function retireRefusedSettlement(run: Running, pending: Settlement): boolean {
     if (pending.refused || pending.cancelled || pending.terminal.outcome === 'error') return false;
     pending.refused = true;
-    failureCodes.set(`${run.execution.id}:${run.execution.epoch}`, 'RUNTIME_ERROR');
+    const failureKey = `${run.execution.id}:${run.execution.epoch}`;
+    failureCodes.set(failureKey, 'RUNTIME_ERROR');
     if (failureCodes.size > 1000) failureCodes.delete(failureCodes.keys().next().value!);
+    recordLocalFailureDiagnostic(failureKey, buildBotGroupLocalFailureDiagnostic('Group reply was refused by Chat Server', 'delivery', run.sessionId));
     pending.payload = { detail: botGroupRuntimeFailureDetail('RUNTIME_ERROR') };
     pending.terminal = { ...pending.terminal, outcome: 'error' };
     pending.retryAt = 0;
@@ -3332,11 +3342,23 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
               && status >= 400 && status < 500 && ![408, 429].includes(status);
             if (!ordinaryReply || !(fileRefusedHere(error) || permanentMediaResponse || permanentUpload
               || ['INVALID_MEDIA_URL', 'ERR_INVALID_URL'].includes(code))) throw error;
-            terminal = pending.terminal = { ...terminal, outcome: 'error', failureCode: 'RUNTIME_ERROR' };
+            terminal = pending.terminal = {
+              ...terminal,
+              outcome: 'error',
+              failureCode: 'RUNTIME_ERROR',
+              failureDiagnostic: buildBotGroupLocalFailureDiagnostic(error, 'delivery', run.sessionId),
+            };
           }
           if (terminal.outcome === 'error') {
-            failureCodes.set(`${run.execution.id}:${run.execution.epoch}`, terminal.failureCode ?? 'RUNTIME_ERROR');
+            const failureKey = `${run.execution.id}:${run.execution.epoch}`;
+            failureCodes.set(failureKey, terminal.failureCode ?? 'RUNTIME_ERROR');
             if (failureCodes.size > 1000) failureCodes.delete(failureCodes.keys().next().value!);
+            if (terminal.failureDiagnostic) {
+              recordLocalFailureDiagnostic(failureKey, {
+                ...terminal.failureDiagnostic,
+                ...(terminal.failureDiagnostic.sessionId ? {} : run.sessionId ? { sessionId: run.sessionId } : {}),
+              });
+            }
           }
           pending.payload = terminal.outcome === 'error' ? { detail: botGroupRuntimeFailureDetail(terminal.failureCode ?? 'RUNTIME_ERROR') }
             : { ...(isBotGroupNoReplyText(text) && !files.length ? {} : {
@@ -3657,7 +3679,11 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           });
           run.accepted = true;
         } });
-      if (!dispatched.ok) throw new Error(botGroupRuntimeFailureCode({ code: dispatched.errorCode, message: dispatched.message }));
+      if (!dispatched.ok) {
+        throw Object.assign(new Error(dispatched.message || dispatched.errorCode || 'DISPATCH_FAILED'), {
+          code: dispatched.errorCode,
+        });
+      }
       assistantTasks.noteDelivered(roomId, sessionId, scope, source.seq);
       // The requester's other devices learn at once where this runs; later renewals repeat it.
       if (selfDeviceId) {
@@ -3670,8 +3696,14 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       // Never silent: a request that does not reach the task says why in the log.
       deps.log?.warn('Group Cindy request was not delivered', { executionId: execution.id, sessionId: run.sessionId || null,
         live: live(), ...chatErrorDiagnostic(error) });
-      await settleExecution(run, { sessionId: run.sessionId, activeInputClientId: run.clientId,
-        outcome: 'error', resultText: '', failureCode: botGroupRuntimeFailureCode(error) }, true);
+      await settleExecution(run, {
+        sessionId: run.sessionId,
+        activeInputClientId: run.clientId,
+        outcome: 'error',
+        resultText: '',
+        failureCode: botGroupRuntimeFailureCode(error),
+        failureDiagnostic: buildBotGroupLocalFailureDiagnostic(error, 'dispatch', run.sessionId || undefined),
+      }, true);
     }
   }
   async function runExecution(execution: Execution, lane?: string) {
@@ -4158,11 +4190,21 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           });
           run.accepted = true;
         } });
-      if (!dispatched.ok) throw new Error(botGroupRuntimeFailureCode({ code: dispatched.errorCode, message: dispatched.message }));
+      if (!dispatched.ok) {
+        throw Object.assign(new Error(dispatched.message || dispatched.errorCode || 'DISPATCH_FAILED'), {
+          code: dispatched.errorCode,
+        });
+      }
       changed(s.room.id);
     } catch (error) {
-      await settleExecution(run, { sessionId: run.sessionId, activeInputClientId: run.clientId,
-        outcome: 'error', resultText: '', failureCode: botGroupRuntimeFailureCode(error) }, true);
+      await settleExecution(run, {
+        sessionId: run.sessionId,
+        activeInputClientId: run.clientId,
+        outcome: 'error',
+        resultText: '',
+        failureCode: botGroupRuntimeFailureCode(error),
+        failureDiagnostic: buildBotGroupLocalFailureDiagnostic(error, 'dispatch', run.sessionId || undefined),
+      }, true);
     }
   }
   /**
@@ -4494,8 +4536,14 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         if (Date.now() - run.orphanedAt >= 30_000) {
           deps.log?.warn('Group execution lost its input owner', { executionId: run.execution.id,
             epoch: run.execution.epoch, sessionId: run.sessionId });
-          await settleExecution(run, { sessionId: run.sessionId, activeInputClientId: run.clientId,
-            outcome: 'error', resultText: '', failureCode: 'RUNTIME_ERROR' });
+          await settleExecution(run, {
+            sessionId: run.sessionId,
+            activeInputClientId: run.clientId,
+            outcome: 'error',
+            resultText: '',
+            failureCode: 'RUNTIME_ERROR',
+            failureDiagnostic: buildBotGroupLocalFailureDiagnostic('Group execution lost its input owner', 'runtime-closed', run.sessionId || undefined),
+          });
           return;
         }
       } else run.orphanedAt = undefined;
@@ -4507,8 +4555,14 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       // Session watchdog owns a stalled provider; this cap only covers setup/legacy hosts.
       const timedOut = (!ownershipKnown || inputLive === undefined) && !paused && Date.now() - run.started > TURN_TIMEOUT_MS;
       if (timedOut) {
-        await settleExecution(run, { sessionId: run.sessionId, activeInputClientId: run.clientId,
-          outcome: 'error', resultText: '', failureCode: 'RUNTIME_TIMEOUT' }, true);
+        await settleExecution(run, {
+          sessionId: run.sessionId,
+          activeInputClientId: run.clientId,
+          outcome: 'error',
+          resultText: '',
+          failureCode: 'RUNTIME_TIMEOUT',
+          failureDiagnostic: buildBotGroupLocalFailureDiagnostic('Group execution timed out before completion', 'runtime', run.sessionId || undefined),
+        }, true);
       } else await updateExecution(run, 'heartbeat');
     } catch (error) {
       if (error instanceof ChatResponseError && error.message === 'STOP_REQUESTED') {

@@ -12713,6 +12713,12 @@
           "RUNTIME_TIMEOUT": "{{name}} não respondeu dentro do tempo limite.\nEnvie sua mensagem novamente ou escolha outro modelo disponível.",
           "RUNTIME_ERROR": "{{name}} não conseguiu responder desta vez.\nEnvie sua mensagem novamente. Se a falha persistir, verifique os logs e relate o problema."
         },
+        "runtimeFailureDiagnostic": {
+          "show": "Ver detalhes do erro",
+          "hide": "Ocultar detalhes do erro",
+          "copy": "Copiar",
+          "copied": "Copiado"
+        },
         "capability": {
           "GROUP_AUTHORIZATION_REQUIRED": "{{name}} não pôde executar a ferramenta: a autorização do grupo expirou ou não permite esta ação. O proprietário do amigo pode repetir o pedido neste grupo.",
           "GROUP_AUTHORIZATION_UNAVAILABLE": "Não foi possível verificar a autorização de grupo de {{name}}, por isso a ferramenta não foi executada. Tente novamente quando a conexão for restabelecida.",
