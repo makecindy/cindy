@@ -4756,6 +4756,54 @@ describe('AcpSession auto-review and MCP approval policy', () => {
 //   <ghost-roster> / <cindy-skills>；或跨 session/resume 恢复已压缩水位后首轮仍不补注。
 // - tier：unit（进程内假 ACP 对端与内存 watermark store，无真实子进程或磁盘 IO）。
 describe('AcpSession durable briefing recovery across compaction and cold resume', () => {
+  it('waits for refresh when an ordinary message was queued before compaction', async () => {
+    const agent = createFakeAgent();
+    let releaseRefresh: ((value: { text: string }) => void) | undefined;
+    const refresh = vi.fn(() => new Promise<{ text: string }>(resolve => { releaseRefresh = resolve; }));
+    const { session } = await open(agent, { briefing: 'Initial briefing', refreshDurableBriefing: refresh });
+    await session.send({ type: 'user', content: 'first turn' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    await session.send({ type: 'user', content: 'queued second turn' });
+    agent.update({ sessionUpdate: 'context_compacted' });
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+    expect(agent.prompts).toHaveLength(1);
+    releaseRefresh?.({ text: 'RESTORED_AFTER_QUEUE' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+    expect((agent.prompts[1]!.params.prompt as Array<{ text: string }>)[0]!.text).toContain('RESTORED_AFTER_QUEUE');
+    agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+    await session.close();
+  });
+
+  it('uses the current Orca role when sending a prefetched refresh', async () => {
+    const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    let role: string | null = 'worker';
+    const { session } = await open(agent, {
+      mcpServers: ['cindy_orca', 'orca_worker_bridge'].map(name => ({ type: 'http' as const, name, url: `http://127.0.0.1:1/mcp/${name}`, headers: [] })),
+      briefing: 'INITIAL_WORKER_CONTRACT',
+      refreshDurableBriefing: async () => ({ text: 'RESTORED_MEMORY' }),
+      getOrcaRole: () => role,
+      getPersistentRoleBriefing: () => role ? 'INITIAL_WORKER_CONTRACT' : undefined,
+      onVendorOptionsChange: patch => { if ('orcaRole' in patch) role = patch.orcaRole as string | null; },
+    });
+    await session.send({ type: 'user', content: 'first turn' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update({ sessionUpdate: 'context_compacted' });
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await session.send({ type: 'user', content: 'still a worker' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+    expect((agent.prompts[1]!.params.prompt as Array<{ text: string }>)[0]!.text).toContain('INITIAL_WORKER_CONTRACT');
+    agent.update({ sessionUpdate: 'context_compacted' });
+    agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+    await session.setVendorOptions({ orcaRole: null });
+    await session.send({ type: 'user', content: 'team dissolved' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(3));
+    expect((agent.prompts[2]!.params.prompt as Array<{ text: string }>)[0]!.text).toContain('RESTORED_MEMORY');
+    expect((agent.prompts[2]!.params.prompt as Array<{ text: string }>)[0]!.text).not.toContain('INITIAL_WORKER_CONTRACT');
+    agent.prompts[2]!.settle.resolve({ stopReason: 'end_turn' });
+    await session.close();
+  });
+
   function makeWatermarkStore() {
     const map = new Map<string, { peakContextTokens: number; contextWindow: number; briefingRefreshPending: boolean }>();
     return {

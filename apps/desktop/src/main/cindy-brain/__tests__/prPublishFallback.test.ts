@@ -352,6 +352,29 @@ describe('TurnPrPublishTracker', () => {
     ]);
   });
 
+  it('does not classify a PR verified after truncated create as pre-existing', () => {
+    const tracker = new TurnPrPublishTracker();
+    tracker.beginTurn();
+    tracker.handleEvent({ type: 'tool_use', source: 'acp', data: {
+      toolUseId: 'create', toolName: 'gh pr create -R makecindy/cindy', acpKind: 'execute',
+      input: { CommandLine: 'gh pr create -R makecindy/cindy' },
+    } });
+    tracker.handleEvent({ type: 'tool_result_full', source: 'acp', data: {
+      toolUseId: 'create', fullText: 'truncated output', isError: false,
+    } });
+    tracker.handleEvent({ type: 'tool_use', source: 'acp', data: {
+      toolUseId: 'view', toolName: 'gh pr view --json url', acpKind: 'execute',
+      input: { CommandLine: 'gh pr view --json url -R makecindy/cindy' },
+    } });
+    tracker.handleEvent({ type: 'tool_result_full', source: 'acp', data: {
+      toolUseId: 'view', fullText: '{"url":"https://github.com/makecindy/cindy/pull/14122"}', isError: false,
+    } });
+    tracker.handleEvent({ type: 'text', source: 'acp', data: {
+      text: 'Published https://github.com/makecindy/cindy/pull/14122', isFinal: true,
+    } });
+    expect(tracker.finishTurn(true).map(ref => ref.prNumber)).toEqual([14122]);
+  });
+
   it('recognizes ACP mcpToolName for pr_card suppression and falls back to toolName when execute input is empty', () => {
     const tracker = new TurnPrPublishTracker();
     tracker.beginTurn();

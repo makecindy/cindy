@@ -547,10 +547,9 @@ export class TurnPrPublishTracker {
         continue;
       }
 
-      // Any GitHub PR URL seen in an unrelated tool call (e.g. `gh pr view` / `gh pr list`)
-      // is an existing PR and must never be mistaken for a newly created PR if `gh pr create`
-      // output was truncated.
-      if (!info.isError) {
+      // Only references observed before a create are known to predate it. A subsequent
+      // `gh pr view` may be checking the PR whose create output was truncated.
+      if (!info.isError && this.createCalls.size === 0) {
         this.recordPreExistingPrRefs(info.text);
       }
     }

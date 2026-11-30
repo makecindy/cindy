@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -238,6 +238,27 @@ describe('plugin engine turn tracking', () => {
       store.delete?.('sess-recovered');
       resetPluginEngineContextWatermarkStoreForTests();
       expect(store.read('sess-recovered')).toBeUndefined();
+    } finally {
+      resetPluginEngineContextWatermarkStoreForTests();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('retries the same pending watermark after a failed atomic write', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'cindy-acp-watermark-retry-'));
+    const blocker = path.join(dir, 'blocked');
+    const file = path.join(blocker, 'watermarks.json');
+    try {
+      writeFileSync(blocker, 'not a directory');
+      resetPluginEngineContextWatermarkStoreForTests();
+      const store = createPluginEngineContextWatermarkStore({ resolveFilePath: () => file });
+      const pending = { peakContextTokens: 24_000, contextWindow: 1_000_000, briefingRefreshPending: true };
+      store.write('sess', pending);
+      rmSync(blocker);
+      mkdirSync(blocker);
+      store.write('sess', pending);
+      resetPluginEngineContextWatermarkStoreForTests();
+      expect(store.read('sess')).toEqual(pending);
     } finally {
       resetPluginEngineContextWatermarkStoreForTests();
       rmSync(dir, { recursive: true, force: true });

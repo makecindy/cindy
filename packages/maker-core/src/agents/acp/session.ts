@@ -267,6 +267,8 @@ export interface OpenAcpSessionOptions {
   resumedCompanionBriefing?: string;
   /** Host-owned one-shot role briefing, including when resuming after promotion. */
   readRoleBriefing?: () => { text: string; onSent: () => void } | undefined;
+  /** Initial Orca role contract, read at send time so a revoked role cannot survive a queued refresh. */
+  getPersistentRoleBriefing?: () => string | undefined;
   /** Lowercase Skill names discovered for this session, so host briefings defuse `/skill` mentions. */
   skillCommandNames?: readonly string[];
   /**
@@ -788,6 +790,7 @@ export class AcpSession {
   private readonly translator: AcpUpdateTranslator;
   private readonly acceptedMcpServers: readonly string[];
   private readonly getOrcaRole: OpenAcpSessionOptions['getOrcaRole'];
+  private readonly getPersistentRoleBriefing: OpenAcpSessionOptions['getPersistentRoleBriefing'];
   private readonly pendingPrompts: QueuedPrompt[] = [];
   private readonly inFlightCaptures = new Map<string, Promise<void>>();
   private readonly reliablePathsByTool = new Map<string, Set<string>>();
@@ -805,6 +808,7 @@ export class AcpSession {
   private durableBriefingRefreshResolvedEmpty = false;
   private pendingDurableBriefingRefresh: string | null = null;
   private durableBriefingRefreshPromise: Promise<void> | null = null;
+  private pumpRefreshWaiting = false;
   private readOrcaDiscoveryBriefing: OpenAcpSessionOptions['readRoleBriefing'];
   private pendingLegacyRoleBriefing: string | undefined;
   private lastDeliveredRoleBriefing: string | undefined;
@@ -884,6 +888,7 @@ export class AcpSession {
     this.droppedMcpServers = init.droppedMcpServers;
     this.acceptedMcpServers = init.acceptedMcpServers;
     this.getOrcaRole = init.options.getOrcaRole;
+    this.getPersistentRoleBriefing = init.options.getPersistentRoleBriefing;
     this.configOptions = init.configOptions;
     this.rememberNonPlanMode();
     this.requireSelectedModel = init.options.requireSelectedModel === true;
@@ -1578,8 +1583,22 @@ export class AcpSession {
     throw methodNotFound(method);
   }
 
-  private pump(): void {
+  private pump(refreshAttempted = false): void {
     if (this.turn || this.ended || this.closing) return;
+    if (this.pumpRefreshWaiting) return;
+    const queued = this.pendingPrompts[0];
+    const queuedText = queued?.blocks.find((block): block is Extract<AcpContentBlock, { type: 'text' }> => block.type === 'text')?.text ?? '';
+    if (!refreshAttempted && queued && !isLeadingSlashCommand(queuedText)
+      && this.durableBriefingRefreshPending && !this.pendingDurableBriefingRefresh
+      && !this.durableBriefingRefreshResolvedEmpty && this.refreshDurableBriefing) {
+      const generation = this.stopGeneration;
+      this.pumpRefreshWaiting = true;
+      void this.prefetchDurableBriefingRefresh().then(() => {
+        this.pumpRefreshWaiting = false;
+        if (!this.ended && !this.closing && generation === this.stopGeneration) this.pump(true);
+      });
+      return;
+    }
     let next: QueuedPrompt | undefined;
     while ((next = this.pendingPrompts.shift())) {
       try {
@@ -1627,12 +1646,13 @@ export class AcpSession {
     if (ordinary) {
       const baseBriefing = refreshText ?? this.pendingBriefing;
       const discoveryText = roleBriefing || this.pendingLegacyRoleBriefing || this.getOrcaRole?.() ? undefined : discovery?.text;
+      const currentRoleText = this.lastDeliveredRoleBriefing ?? this.getPersistentRoleBriefing?.();
       const restoredRoleText = consumedDurableRefresh
         && !deliveredRoleText
         && this.getOrcaRole?.()
-        && this.lastDeliveredRoleBriefing
-        && !baseBriefing?.includes(this.lastDeliveredRoleBriefing)
-        ? this.lastDeliveredRoleBriefing
+        && currentRoleText
+        && !baseBriefing?.includes(currentRoleText)
+        ? currentRoleText
         : undefined;
       const hostParts = [baseBriefing, discoveryText, this.pendingLegacyRoleBriefing, roleBriefing?.text, restoredRoleText];
       if (!this.reviewMode) {

@@ -85,8 +85,6 @@ function save(): void {
   try {
     const sessions: Record<string, AcpContextWatermarkState> = {};
     for (const [id, entry] of [...entries].slice(-MAX_ENTRIES)) {
-      entry.flushedPeakTokens = entry.peakContextTokens;
-      entry.flushedPending = entry.briefingRefreshPending;
       sessions[id] = {
         peakContextTokens: entry.peakContextTokens,
         contextWindow: entry.contextWindow,
@@ -94,6 +92,10 @@ function save(): void {
       };
     }
     atomicWriteFileSync(loadedFile, JSON.stringify({ version: 1, sessions }));
+    for (const entry of entries.values()) {
+      entry.flushedPeakTokens = entry.peakContextTokens;
+      entry.flushedPending = entry.briefingRefreshPending;
+    }
   } catch {
     // Best-effort cache only: a failed write never blocks ACP turns.
   }

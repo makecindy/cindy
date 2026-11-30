@@ -289,6 +289,7 @@ export class AcpAgent extends BaseAgent {
     // Mutable object shared by reference with the host MCP bridge so live
     // `setVendorOptions` calls (e.g. upgrading a live task to Orca Lead) take effect immediately.
     const liveVendorOptions: Record<string, unknown> = { ...(opts.vendorOptions ?? {}) };
+    const initialOrcaRole = liveVendorOptions.orcaRole;
     const requiredRoleServers = requiredOrcaMcpServers(reviewMode ? undefined : liveVendorOptions.orcaRole);
     const memoryEnabled = (opts.makerMemoryEnabled ?? this.deps.runtimeConfig.makerMemoryEnabled) === true;
     const memoryScopeKey = memoryEnabled && !hosted
@@ -423,15 +424,11 @@ export class AcpAgent extends BaseAgent {
         loadCapabilitiesForBriefing(),
       ]);
       const freshSkillNames = freshCapabilities ? collectPluginEngineSkillNames(freshCapabilities.skills) : [];
-      const activeRoleBriefing = liveVendorOptions.orcaRole && opts.pluginEngineBriefing
-        ? opts.pluginEngineBriefing
-        : '';
       const body = [
         hosted ? deviceHostedPluginEngineNote(hosted, opts.workingDir) : '',
         companionBriefing,
         renderMemoryText(freshMemory, acceptedMcpServers, freshSkillNames),
         freshCapabilities ? renderPluginEngineCapabilityBriefing(freshCapabilities, acceptedMcpServers) : '',
-        activeRoleBriefing,
       ].filter((part) => part.trim()).join('\n\n');
       return {
         text: formatPluginEngineCompactionBriefing(body),
@@ -486,6 +483,8 @@ export class AcpAgent extends BaseAgent {
           // A role is not hydrated until the negotiated ACP transport can carry its tools.
           requiredMcpServers: [...(hosted ? [DEVICE_HOSTED_EXEC_MCP_SERVER] : []), ...requiredRoleServers],
           getOrcaRole: reviewMode ? undefined : () => liveVendorOptions.orcaRole,
+          getPersistentRoleBriefing: reviewMode ? undefined : () =>
+            initialOrcaRole && liveVendorOptions.orcaRole === initialOrcaRole ? opts.pluginEngineBriefing : undefined,
           ...(!reviewMode && opts.resumeSessionId ? { resumeSessionId: opts.resumeSessionId } : {}),
           ...(opts.model ? { model: opts.model } : {}),
           ...(!reviewMode && (opts.botRuntimeProfile || hosted) ? { requireSelectedModel: true } : {}),
