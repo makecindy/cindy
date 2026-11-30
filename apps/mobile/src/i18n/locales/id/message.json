@@ -184,7 +184,9 @@
     "groupSent": "Dikirim dari grup",
     "sourceGroupId": "ID Grup: {{id}}",
     "selectText": "Pilih teks",
-    "you": "Kamu"
+    "you": "Kamu",
+    "playAudio": "Putar audio",
+    "recentActivity": "Aktivitas terbaru"
   },
   "actions": {
     "attachmentsPrefix": "Lampiran: {{names}}",
@@ -219,7 +221,10 @@
     "continueAnnotating": "Lanjutkan anotasi",
     "discardAnnotation": "Buang anotasi",
     "annotateUnavailableTitle": "Belum bisa menganotasi untuk sekarang",
-    "annotateImageUnavailable": "Anotasi gambar (belum tersedia)"
+    "annotateImageUnavailable": "Anotasi gambar (belum tersedia)",
+    "saveImage": "Simpan gambar",
+    "imageSaved": "Gambar tersimpan",
+    "saveFailed": "Gambar tidak dapat disimpan. Coba lagi."
   },
   "queue": {
     "continueSystemInstruction": "Lanjutkan tugas yang belum selesai (instruksi sistem)",
@@ -267,7 +272,13 @@
     "waitingForNetwork": "Dikirim setelah jaringan pulih",
     "queued": "Dalam antrean",
     "retryImage": "Unggah ulang gambar ini",
-    "waitingMessage": "Menunggu dikirim: {{text}}"
+    "waitingMessage": "Menunggu dikirim: {{text}}",
+    "steerUnsupportedNotice": "Mesin ini tidak mendukung penyelaan. Pesan dalam antrean dikirim setelah giliran saat ini.",
+    "deliveryUnconfirmed": "Pengiriman belum terkonfirmasi",
+    "recheckDelivery": "Periksa lagi",
+    "pendingDelivery": "Menunggu pengiriman",
+    "pendingDeliveryHint": "Tersimpan di ponsel ini. Menunggu konfirmasi dari komputer.",
+    "waitingForPrevious": "Menunggu pesan sebelumnya"
   },
   "systemCard": {
     "pluginModelRoute": {
@@ -320,7 +331,8 @@
         "named": "Tersambung kembali ke {{computer}}, dilanjutkan di sana",
         "unnamed": "Tersambung kembali ke komputer semula, dilanjutkan di sana"
       },
-      "groupSwitch": "Otomatis dilanjutkan di komputer lain"
+      "groupSwitch": "Otomatis dilanjutkan di komputer lain",
+      "continuingWithProgress": "Melanjutkan otomatis ({{attempt}}/{{total}})…"
     },
     "modelLabel": "Model",
     "sessionLabel": "Sesi",
@@ -440,7 +452,10 @@
     "downloadVideo": "Unduh video",
     "openVideoSource": "Buka video asli",
     "calculationUnavailable": "Nilai ini sementara tidak bisa dihitung.",
-    "incomplete": "Sebagian konten tidak bisa ditampilkan."
+    "incomplete": "Sebagian konten tidak bisa ditampilkan.",
+    "sendTooManyArguments": "Pesan ini memakai lebih dari {{limit}} item dalam satu langkah. Minta asisten memecahnya ke kelompok lebih kecil.",
+    "sendValueUnavailable": "Ada nilai yang dipakai pesan ini tidak tersedia. Minta asisten memeriksa kolom formulir.",
+    "sendTextUnavailable": "Pesan tidak dapat disiapkan untuk dikirim."
   },
   "usageCost": {
     "title": "Rincian biaya",
@@ -481,6 +496,126 @@
     "redo": "Ulangi",
     "wrap": "Bungkus baris otomatis",
     "lineNumbers": "Nomor baris",
-    "rendered": "Lihat dokumen"
+    "rendered": "Lihat dokumen",
+    "audioBackTen": "Mundur 10 detik",
+    "audioForwardTen": "Maju 10 detik",
+    "audioMute": "Bisukan",
+    "audioUnmute": "Bunyikan",
+    "audioSpeed": "Kecepatan putar",
+    "audioOutput": "Keluaran audio",
+    "fetchAudio": "Ambil dari desktop",
+    "pauseAudio": "Jeda audio",
+    "audioProgress": "Posisi putar"
+  },
+  "voiceCall": {
+    "title": "Panggilan Suara",
+    "saved": "Rekaman tersimpan",
+    "you": "Kamu",
+    "companion": "Companion",
+    "sendFailed": "Tidak dapat mengirim. Kata-katamu tetap tersimpan.",
+    "handoff": {
+      "sending": "Menyerahkan…",
+      "accepted": "Diserahkan ke companion-mu",
+      "failed": "Tidak dapat menyerahkan. Kata-katamu tetap tersimpan.",
+      "completed": "Hasil diterima"
+    }
+  },
+  "modelMismatch": {
+    "notice": "Giliran ini dijawab oleh {{actual}}, bukan {{selected}} yang dipilih (penyedia menurunkannya sementara)",
+    "noticeWithProvider": "{{provider}} membalas giliran ini dengan {{actual}}, bukan {{selected}}",
+    "infoLink": "Mengapa ini terjadi",
+    "infoTitle": "Mengapa model lain yang membalas",
+    "infoSummary": "Cindy mengirim giliran ini ke {{selected}} sesuai pilihanmu, dan penyedia model mengembalikan balasan memakai {{actual}}.",
+    "infoSummaryWithProvider": "Cindy mengirim giliran ini ke {{selected}} sesuai pilihanmu, dan {{provider}} mengembalikan balasan memakai {{actual}}.",
+    "infoCausesTitle": "Penyebab umum",
+    "infoCausePolicy": "Fallback kebijakan keamanan atau konten (sebagian model otomatis mundur ke model sebelumnya daripada menolak).",
+    "infoCauseLoad": "Pengalihan sementara oleh penyedia model saat beban puncak.",
+    "infoCauseGateway": "Pemetaan model atau aturan perutean pada gateway pihak ketiga atau kustom.",
+    "infoActionsTitle": "Yang bisa kamu lakukan",
+    "infoActionContinue": "Tidak perlu mengubah pengaturan: ini hanya memengaruhi giliran ini, dan pesan berikutnya tetap meminta {{selected}}.",
+    "infoActionRetry": "Jika balasan ini tidak sesuai kebutuhanmu, ubah kalimatmu dan kirim lagi, atau beralih ke model lain yang tersedia.",
+    "infoActionCheckProvider": "Jika ini berulang antar giliran, periksa status kuota penyedia modelmu atau pengaturan perutean gateway."
+  },
+  "errorExplain": {
+    "providerSafetyRefusal": {
+      "title": "Mengapa balasan ini diblokir",
+      "summary": "Cindy mengirim permintaanmu apa adanya, dan kebijakan keamanan atau konten bawaan penyedia model memblokir responsnya. Ini bukan moderasi Cindy atau blokir plugin lokal.",
+      "summaryWithProvider": "Cindy mengirim permintaanmu apa adanya, dan kebijakan keamanan atau konten bawaan {{provider}} memblokir responsnya. Ini bukan moderasi Cindy atau blokir plugin lokal.",
+      "cause1": "Prompt, lampiran, atau konteks percakapan sebelumnya memicu pengklasifikasi keamanan penyedia.",
+      "cause2": "Filter keamanan keluaran menghentikan model di tengah pembuatan.",
+      "action1": "Mencoba ulang prompt yang sama biasanya kena blokir yang sama; ubah atau hapus bagian pemicunya sebelum mengirim lagi.",
+      "action2": "Jika konteks sebelumnya penyebabnya, mulai tugas baru atau beralih ke model lain."
+    },
+    "overload": {
+      "title": "Mengapa penyedia sibuk",
+      "summary": "Penyedia model sementara kekurangan kapasitas komputasi (misalnya kepadatan beban puncak atau HTTP 529). Ini tidak terkait Cindy atau jaringan lokalmu.",
+      "summaryWithProvider": "{{provider}} sementara kekurangan kapasitas komputasi (misalnya kepadatan beban puncak atau HTTP 529). Ini tidak terkait Cindy atau jaringan lokalmu.",
+      "cause1": "Permintaan tinggi pada jam sibuk memenuhi kapasitas penyedia untuk model ini.",
+      "cause2": "Pemeliharaan sementara atau pembatasan kapasitas penyedia sedang berlangsung.",
+      "action1": "Tidak perlu memulai ulang Cindy atau mengubah jaringanmu—tunggu sebentar lalu klik Coba lagi.",
+      "action2": "Untuk langsung lanjut, beralih ke model lain atau sumber lain di grup modelmu."
+    },
+    "streamInterrupted": {
+      "title": "Mengapa balasan terputus",
+      "summary": "Penyedia model memutus koneksi streaming sebelum balasan selesai. Cindy tidak crash, dan langkah yang selesai serta riwayat percakapan tetap utuh.",
+      "summaryWithProvider": "{{provider}} memutus koneksi streaming sebelum balasan selesai. Cindy tidak crash, dan langkah yang selesai serta riwayat percakapan tetap utuh.",
+      "cause1": "Galat server sementara di penyedia model menghentikan pembuatan di tengah stream.",
+      "cause2": "Gateway relay pihak ketiga atau kustom habis waktu saat men-stream balasan panjang.",
+      "action1": "Klik Coba lagi, atau kirim “lanjutkan” agar model meneruskan dari titik berhenti.",
+      "action2": "Jika ini berulang antar giliran, coba model lain atau periksa pengaturan waktu habis gateway kustommu."
+    },
+    "upstreamStatus": {
+      "title": "Mengapa galat layanan dikembalikan",
+      "summary": "Cindy mengirim permintaanmu, tetapi penyedia model mengembalikan galat internal HTTP {{status}} tanpa detail. Ini berasal dari layanan eksternal, bukan Cindy.",
+      "summaryWithProvider": "Cindy mengirim permintaanmu, tetapi {{provider}} mengembalikan galat internal HTTP {{status}} tanpa detail. Ini berasal dari layanan eksternal, bukan Cindy.",
+      "cause1": "Backend penyedia model mengalami kegagalan internal sementara.",
+      "cause2": "Gateway pihak ketiga atau swakelola gagal meneruskan permintaan atau mengembalikan status 5xx kustom.",
+      "action1": "Klik Coba lagi sebentar lagi; gangguan hulu sementara biasanya cepat pulih.",
+      "action2": "Jika kamu memakai gateway pihak ketiga atau kustom, periksa status dan lognya, atau beralih ke penyedia lain."
+    },
+    "modelAccessDenied": {
+      "title": "Mengapa model ini tidak dapat diakses",
+      "summary": "Penyedia model menolak akses ke model ini untuk akun saat ini. Cindy tidak dapat menimpa izin model di sisi penyedia.",
+      "summaryWithProvider": "{{provider}} menolak akses ke model ini untuk akunmu saat ini. Cindy tidak dapat menimpa izin model {{provider}}.",
+      "cause1": "Tingkat langganan atau kunci API-mu saat ini tidak mencakup akses ke model ini.",
+      "cause2": "Admin organisasi membatasi daftar model yang diizinkan, atau model tidak tersedia di wilayahmu.",
+      "action1": "Beralih ke model lain yang aktif di akunmu untuk melanjutkan.",
+      "action2": "Periksa izin di konsol penyedia atau pengaturan paketmu; jika baru upgrade, hubungkan lagi akunnya lalu coba lagi."
+    },
+    "providerQuotaExceeded": {
+      "title": "Mengapa kuota atau saldo habis",
+      "summary": "Akun penyedia model eksternal yang kamu hubungkan kehabisan saldo atau kuota dan menolak permintaan. Ini terpisah dari akun Cindy-mu.",
+      "summaryWithProvider": "Akun {{provider}} yang kamu hubungkan kehabisan saldo atau kuota, jadi {{provider}} menolak permintaan. Ini terpisah dari akun Cindy-mu.",
+      "cause1": "Kredit prabayar di akun penyedia habis, atau tidak ada metode pembayaran valid.",
+      "cause2": "Batas belanja pada kunci API ini atau kuota organisasi sudah tercapai.",
+      "action1": "Isi ulang saldo atau naikkan batas belanja di halaman tagihan penyedia, lalu klik Coba lagi.",
+      "action2": "Atau beralih ke penyedia lain yang punya kuota di pemilih model."
+    },
+    "usageLimit": {
+      "title": "Mengapa batas pemakaian tercapai",
+      "summary": "Akun model yang kamu hubungkan mencapai jendela pemakaian berkala yang ditetapkan penyedia dan belum bisa menerima permintaan baru. Batas ini bukan dari Cindy.",
+      "summaryWithProvider": "Akun {{provider}} yang kamu hubungkan mencapai jendela pemakaian berkala yang ditetapkan {{provider}} dan belum bisa menerima permintaan baru. Batas ini bukan dari Cindy.",
+      "cause1": "Langgananmu menghabiskan jatah untuk jendela saat ini (misalnya batas 5 jam atau mingguan).",
+      "cause2": "Beberapa tugas atau perangkat yang memakai akun sama dihitung ke jendela pemakaian yang sama.",
+      "action1": "Tunggu jendela reset lalu coba lagi; jika lanjut-otomatis aktif, tugas akan berlanjut sendiri.",
+      "action2": "Untuk langsung lanjut, beralih ke model lain, akun langganan lain yang terhubung, atau penyedia API."
+    },
+    "encryptedContent": {
+      "title": "Mengapa sebagian riwayat tidak dapat dibaca",
+      "summary": "Sebagian model menyimpan penalaran internal terenkripsi di riwayat percakapan yang hanya bisa didekripsi penyedia dan akun asalnya. Setelah berganti penyedia/akun atau memadatkan dari jarak jauh, penyedia saat ini mungkin tidak dapat membaca blok terenkripsi lama.",
+      "summaryWithProvider": "Sebagian model menyimpan penalaran internal terenkripsi di riwayat percakapan yang hanya bisa didekripsi penyedia dan akun asalnya. Setelah berganti penyedia/akun atau memadatkan dari jarak jauh, {{provider}} mungkin tidak dapat membaca blok terenkripsi lama.",
+      "cause1": "Kamu beralih ke penyedia atau akun model lain yang tidak dapat mendekripsi penalaran terenkripsi sebelumnya.",
+      "cause2": "Pemadatan konteks jarak jauh atau perutean lintas endpoint tidak cocok dengan kunci yang dipakai giliran sebelumnya.",
+      "action1": "Kembali ke penyedia atau akun asal untuk melanjutkan tugas ini langsung.",
+      "action2": "Atau pilih “Lanjutkan di tugas baru”—Cindy menyimpan semua riwayat percakapan yang terbaca dan membuang blok terenkripsi yang tak terbaca sementara tugas asli tetap utuh."
+    },
+    "failedSamplingAttempt": {
+      "title": "Mengapa balasan tidak lengkap ditampilkan",
+      "summary": "Model gagal atau terputus sebelum menyelesaikan balasan ini, hanya menghasilkan sebagian keluaran. Cindy menyimpan teks sebagian tetap terlihat sebagai rujukan agar konteks berguna tidak hilang.",
+      "cause1": "Galat penyedia, koneksi terputus, atau blokir keamanan menghentikan streaming di tengah balasan.",
+      "cause2": "Giliran ini gagal atau berhenti sebelum respons bisa diselesaikan.",
+      "action1": "Periksa kartu galat di bawah untuk alasan kegagalan spesifik dan apakah perlu mencoba lagi.",
+      "action2": "Klik Coba lagi atau kirim pesan lanjutan untuk melanjutkan—kamu bisa merujuk teks sebagian tanpa mulai dari awal."
+    }
   }
 }
