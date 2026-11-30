@@ -13,7 +13,7 @@ import assert from 'node:assert/strict';
 // says where it is on a second line, and an automatically combined route says so next to its name.
 // Minimal failing input: an account used by a route in each part is drawn twice; the computers and accounts sit inside
 // one part instead of in columns shared by both; a whole-provider route is missing from the map or draws a cell per model; quota is
-// read by resolving every expanded model; the latest task is not marked on the combined route; the recent
+// read by resolving every expanded model; the recent
 // list is open by default or the row under the map cannot open it.
 export default {
   name: 'model-groups-overview', entry: './fixture.tsx', viewport: { width: 960, height: 760 },
@@ -32,7 +32,7 @@ export default {
     'src/renderer/features/provider-share/useProviderShareAgentDevices': { partial: 'export const useProviderShareAgentDevices = () => window.overviewFixture.shareName;' },
   },
   cases: {
-    default: { about: 'One route by model and two that combine whole providers; the latest task went through a combined one' },
+    default: { about: 'One route by model and two that combine whole providers' },
     harness: { about: 'A model route picks a Harness through the Session model selector, then reopens the saved choice', data: { harness: true } },
     empty: { about: 'No task has used a route yet: the row under the map still opens, onto one plain sentence', data: { empty: true } },
     mixed: { about: 'The picker rail and the task usage indicator state the same mixed balance as the map, and point out only quota about to reset unused', data: { mixed: true } },
@@ -237,8 +237,9 @@ export default {
     const toggle = page.locator('[data-model-groups-recent-toggle]');
     assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
     assert.equal(await page.locator('[data-model-group-decision]').count(), 0);
+    // 2026-12-01 (user decision): the map no longer marks the path of the latest task; nobody could tell what the dot meant.
+    assert.equal(await page.locator('[data-latest]').count(), 0);
     if (ui.case === 'empty') {
-      assert.equal(await page.locator('[data-latest]').count(), 0);
       await ui.capture('folded');
       await toggle.click();
       await page.locator('[data-model-groups-recent-toggle][aria-expanded="true"]').waitFor();
@@ -246,9 +247,6 @@ export default {
       await ui.capture('unfolded');
       return;
     }
-    // The latest task is marked on the combined route it went through and on the member it landed on.
-    assert.deepEqual(await page.locator('[data-latest]').evaluateAll((items) => items.map((item) => item.getAttribute('data-model-group-node')).sort()),
-      ['route:auto:anthropic', 'source:provider\u0000share:11111111-1111-4111-8111-111111111111\u0000anthropic'].sort());
     await ui.capture('folded');
     // Hovering an account opens the shared QuotaHoverCard tip with its detailed subscription windows and reset times
     // (2026-11-28 dash: hover on a specific account shows detailed subscription balance via Tips).
