@@ -127,6 +127,8 @@ import {
   CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1,
   CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
   CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1,
+  CONTROLLER_CAPABILITY_UNSENT_INPUTS_V1,
+  withoutUnsentInputs,
   DEVICE_LINK_CAPABILITY_COMPACT_MESSAGE_HISTORY_V1,
   DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
   DEVICE_LINK_CAPABILITY_GITHUB_READ_V1,
@@ -210,7 +212,7 @@ import { ScheduleEventPushStage } from './scheduleEventPushStage';
 import { createPushFailureLog } from './pushFailureLog';
 import * as subscriptions from './subscriptions';
 import { LEGACY_TOPIC, type ActiveController } from './subscriptions';
-import { MAKER_PUSH } from '../maker-ipc/channels.js';
+import { MAKER_INVOKE, MAKER_PUSH } from '../maker-ipc/channels.js';
 import type { RECOVERY_CHECKPOINT_MARKER } from '../maker-ipc/recoveryCoordinator.js';
 import type {
   sanitizeBotAuthorizationMetaForRemote,
@@ -3108,7 +3110,9 @@ function sendPushBestEffortAuthorized(
     markForRecovery();
     return;
   }
-  const outgoing = channel === MAKER_PUSH.EVENT ? refreshMakerSpeedSampleAge(payload) : payload;
+  const outgoing = channel === MAKER_PUSH.EVENT ? refreshMakerSpeedSampleAge(payload)
+    : channel === MAKER_PUSH.INPUT_PROJECTION && !controllerSupportsUnsentInputs(dst)
+      ? withoutUnsentInputs(payload) : payload;
   try {
     if (ownerStamp === undefined) activeClient.sendPush(dst, channel, outgoing);
     else activeClient.sendPush(dst, channel, outgoing, ownerStamp);
@@ -3141,6 +3145,11 @@ function sendPushBestEffortAuthorized(
       );
     }
   }
+}
+
+function controllerSupportsUnsentInputs(deviceId: string): boolean {
+  return !isScopedPeer(deviceId)
+    && subscriptions.controllerSupports(deviceId, CONTROLLER_CAPABILITY_UNSENT_INPUTS_V1);
 }
 
 function isPayloadTooLargeError(err: unknown): boolean {
@@ -6008,6 +6017,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     const listingCapabilities = payload.channel === 'maker:provider:list'
       ? invokeControllerCapabilities(payload)
       : [];
+    const supportsUnsentInputs = controllerSupportsUnsentInputs(src);
     const result = await timing.measure('handler', () => runDeviceLinkInvokeContext(
       {
         controllerDeviceId: src,
@@ -6028,6 +6038,12 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
         // 来源展示名快照:presence / 目录权威名优先,其次控制帧自报名;只用于归属展示。
         controllerName: resolveControllerName(src, undefined),
         historyView,
+        ...(supportsUnsentInputs ? { supportsUnsentInputs: true } : {}),
+        ...(supportsUnsentInputs && payload.channel === MAKER_INVOKE.INPUT_REMOVE ? { assertInputDeliveryAccess: () => {
+          if (!controllerSupportsUnsentInputs(src) || !readDeviceLinkSettings().remoteControlEnabled
+            || isControllerRevoked(src) || !broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner))
+            throw new Error('[PERMISSION_DENIED] Retained input access changed');
+        } } : {}),
       },
       // provider:list 的首参只承载隧道能力协商，不进入本机 IPC handler。
       () =>
@@ -6084,7 +6100,8 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       && (decorated as OrcaRemoteWorkerModelsResult).modelCatalogInvalidations === true) {
       return { ok: true, result: { ...decorated, backgroundCatalogInvalidations: true } };
     }
-    return { ok: true, result: decorated };
+    return { ok: true, result: payload.channel.startsWith('maker:input:') && !supportsUnsentInputs
+      ? withoutUnsentInputs(decorated) : decorated };
   } catch (err) {
     // A failed page read releases a session kept folded across a link change.
     const failedSessionId = payload.channel === 'local-db:messages:view' ? payload.args?.[0] : undefined;

@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import os from 'node:os';
 import path from 'node:path';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import WebSocket, { WebSocketServer } from 'ws';
 import { COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL, COMPANION_CLOUD_FLUSH_CHANNEL,
   COMPANION_CLOUD_MERGE_CHANNEL, COMPANION_CLOUD_TARGETS_CHANNEL, DeviceLinkClient, PROTOCOL_VERSION,
   PROVIDER_SHARE_RELAY_CAPABILITY, providerShareHostPeer, REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL } from '@cindy/device-link';
 import { createHostDeviceLink } from '../src/device-link.ts';
+import { createHostAttachments } from '../src/attachments.ts';
 import { createHostService } from '../src/service.mjs';
 import { createHostWorktreeLifecycle } from '../src/agent/worktree-lifecycle.ts';
 import { configureAppDataDir } from '../../desktop/src/main/userDataPath.ts';
@@ -279,6 +280,7 @@ test('starts a handed-over companion with its canonical task and fences a move o
   } });
   const buildInput = () => createInputQueue({
     getOwner: getCurrentDbClientSnapshot, readSession,
+    createAttachments: ({ assertCurrent }) => createHostAttachments({ getOwner: getCurrentDbClientSnapshot, assertCurrent }),
     mayStartCompanionDispatch: id => assembly?.mayDispatch(id) !== false,
     getMaker: () => maker, getOrca: () => orca, hub, persistMessage,
     getPersistedClientIds: getPersistedInputClientIds, loadQueueSnapshot: loadAgentInputQueueSnapshotState,
@@ -333,6 +335,7 @@ test('starts a handed-over companion with its canonical task and fences a move o
     profileHeld: () => input.isHeldForDesktop(), now: () => homeClock + Date.now() });
   const linkUrl = endpoint.replace('http:', 'ws:') + '/api/device-link/ws';
   let holdEnqueueReply;
+  let holdRemoveReply;
   const service = createHostService({ profileHold: () => input.profileHoldReason(), input: {
     enqueue: enqueueMobile, projection: id => input.getProjection(id),
     remove: (...args) => input.remove(...args), resume: id => input.resume(id),
@@ -343,10 +346,11 @@ test('starts a handed-over companion with its canonical task and fences a move o
     getWsUrl: () => linkUrl, getToken: async () => 'synthetic-node-fixture', canRegister: () => current,
     createWebSocket: openSocket,
     subscribe: hub.subscribe, profileHold: () => input.profileHoldReason(),
-    inputDelivery: (id, clientIds) => input.inputDelivery(id, clientIds),
+    inputDelivery: (id, clientIds, supportsUnsent) => input.inputDelivery(id, clientIds, supportsUnsent),
     async invoke(pathname, body, context) {
       const result = await service(pathname, body, context);
       if (pathname === '/api/input/enqueue' && holdEnqueueReply) await holdEnqueueReply();
+      if (pathname === '/api/input/remove' && holdRemoveReply) await holdRemoveReply();
       return result;
     },
     companionEntry: entry,
@@ -380,6 +384,9 @@ test('starts a handed-over companion with its canonical task and fences a move o
   const delivery = (sessionId, ...deliveryClientIds) => invoke('maker:input:get-projection',
     [sessionId, { deliveryClientIds }], phone);
   const cancel = (sessionId, clientId) => invoke('maker:input:remove', [sessionId, clientId, { durableDelivery: true }], phone);
+  const retainedMutation = (sessionId, entry, action) => [sessionId, null, {
+    unsentInput: { clientId: entry.item.clientId, generation: entry.generation, action },
+  }];
   const createAssembly = () => createHostCompanionAssembly({
     facts: () => ({ owner: activeOwnerScopeKey(), device: 'node-fixture', endpoint, realm: 'cn',
       snapshot: getCurrentDbClientSnapshot(), remoteIdentityReady: true, authenticated: current,
@@ -455,7 +462,8 @@ test('starts a handed-over companion with its canonical task and fences a move o
   await until(() => deviceLink.state().status === 'online' && controllers.every(client => client.getStatus() === 'online'),
     'Device Link did not start on loopback');
   for (const client of [desktop, phone]) await client.openLink('node-fixture', { controllerName: 'Fixture controller',
-    protocolVersion: PROTOCOL_VERSION, appVersion: 'fixture' });
+    protocolVersion: PROTOCOL_VERSION, appVersion: 'fixture',
+    ...(client === phone ? { capabilities: ['unsent-inputs-v1'] } : {}) });
   assert.deepEqual(await invoke(COMPANION_CLOUD_CAPS_CHANNEL), { companionCloud: 2, companionCloudReceive: 0 });
   assert.deepEqual(await invoke(COMPANION_CLOUD_HAND_OVER_CHANNEL, [actor.externalId, 'next-device']),
     { ok: false, code: 'FAILED', handOverFailure: 'HOME_NOT_READY' });
@@ -696,8 +704,9 @@ test('starts a handed-over companion with its canonical task and fences a move o
     [cancelledId, queuedId].map(clientId => ({ clientId, state: 'removed' })));
   assert.ok(!rows().includes(cancelledId) && !rows().includes(queuedId));
 
-  // The Desktop's new-input rule discards a failed, never-dispatched head.
-  // Its phone must still get a terminal receipt even after a different input runs.
+  // P3-3 (#14058): the old test expected a terminal removal for everyone.
+  // Exercise the real tunnel and Host queue with one startup refusal and a
+  // subsequent user input. Only the negotiating phone can see/retry the old row.
   await input.closeRuntime(canonical);
   refuseNextStart = true;
   const abandonedId = 'phone-pre-dispatch-failure';
@@ -707,8 +716,37 @@ test('starts a handed-over companion with its canonical task and fences a move o
   await enqueue(canonical, { clientId: freshDesktopId, text: 'Desktop sends a new input' });
   await until(() => maker.getSession(canonical)?.isTurnRunning(), 'The replacement desktop input was not dispatched');
   await finishInput(freshDesktopId, 'Reply to the replacement desktop input');
-  assert.deepEqual((await delivery(canonical, abandonedId)).deliveryReceipts, [{ clientId: abandonedId, state: 'removed' }]);
+  const retained = await delivery(canonical, abandonedId);
+  assert.deepEqual(retained.deliveryReceipts, [{ clientId: abandonedId, state: 'pending' }]);
+  assert.deepEqual(retained.unsentInputs.map(entry => entry.item.clientId), [abandonedId]);
+  const legacy = await invoke('maker:input:get-projection', [canonical, { deliveryClientIds: [abandonedId] }]);
+  assert.deepEqual(legacy.deliveryReceipts, [{ clientId: abandonedId, state: 'removed' }]);
+  assert.equal(legacy.unsentInputs, undefined);
+  const legacyAction = await desktop.invoke('node-fixture', {
+    channel: 'maker:input:remove', args: retainedMutation(canonical, retained.unsentInputs[0], 'retry'),
+  });
+  assert.equal(legacyAction.ok, false);
+  assert.match(legacyAction.error.message, /PERMISSION_DENIED/);
   assert.equal(rows().includes(abandonedId), false);
+
+  // Media from the unsent row stays owned through rebuild, then releases only
+  // its managed reference on delete. The original source file still belongs to the user.
+  const retainedMediaId = 'retained-media-after-restart';
+  const picture = path.join(home, 'fixture.png');
+  const pixels = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=', 'base64');
+  await writeFile(picture, pixels);
+  await input.closeRuntime(canonical);
+  refuseNextStart = true;
+  await enqueue(canonical, { clientId: retainedMediaId, text: 'Unsent image', durableDelivery: true,
+    files: [{ path: picture, name: 'fixture.png', category: 'image', ext: '.png' }],
+    persistedContent: JSON.stringify({ text: 'Unsent image', images: [{ url: picture }], files: [] }),
+  }, phone);
+  await until(() => input.projection(canonical).recovery?.clientId === retainedMediaId, 'Expected attachment input to fail before dispatch');
+  await enqueue(canonical, { clientId: 'after-unsent-image', text: 'New text after an unsent image' });
+  await until(() => maker.getSession(canonical)?.isTurnRunning(), 'Expected the subsequent text to dispatch');
+  await finishInput('after-unsent-image', 'Reply following the unsent image');
+  const mediaRefs = () => opened.db.prepare(`SELECT id FROM media_refs WHERE ref_id = ? AND ref_kind = 'session-attachment'`).all(canonical);
+  assert.equal(mediaRefs().length, 1, 'retaining the head keeps its managed image reference');
 
   const historyTask = 'companion-history-task';
   opened.db.prepare(`INSERT INTO sessions (id,source,status,working_dir,agent_kind,model,created_at,updated_at)
@@ -797,9 +835,63 @@ test('starts a handed-over companion with its canonical task and fences a move o
   assert.equal(rows().filter(id => id === phoneItem.clientId).length, 1);
   assert.equal(assistantRows('Reply to the phone input'), 1);
   assert.equal(sent.length, dispatchedBeforeReplay, 'a rebuilt queue must deduplicate against history');
-  await enqueue(canonical, { clientId: abandonedId, text: 'A stale retry of the discarded input', durableDelivery: true }, phone);
-  assert.deepEqual((await delivery(canonical, abandonedId)).deliveryReceipts, [{ clientId: abandonedId, state: 'removed' }]);
-  assert.equal(rows().includes(abandonedId), false, 'the cancellation must survive beyond the in-memory dedupe window');
+  await enqueue(canonical, { clientId: abandonedId, text: 'A stale automatic retry', durableDelivery: true }, phone);
+  const reloaded = await delivery(canonical, abandonedId);
+  assert.deepEqual(reloaded.deliveryReceipts, [{ clientId: abandonedId, state: 'pending' }]);
+  assert.equal(reloaded.unsentInputs[0].generation, retained.unsentInputs[0].generation);
+  assert.equal(reloaded.unsentInputs[0].item.text, 'Phone input that cannot start');
+  assert.equal(rows().includes(abandonedId), false, 'restoring or replaying enqueue must leave the row unsent');
+  const mediaEntry = reloaded.unsentInputs.find(entry => entry.item.clientId === retainedMediaId);
+  assert.ok(mediaEntry && mediaRefs().length === 1);
+  assert.equal((await invoke('maker:input:remove', retainedMutation(canonical, mediaEntry, 'delete'), phone)).inputDeliveryCancelled, true);
+  await until(() => mediaRefs().length === 0, 'Delete should release the restored attachment ownership');
+  assert.deepEqual(await readFile(picture), pixels);
+  const retry = retainedMutation(canonical, reloaded.unsentInputs[0], 'retry');
+  const lostRetry = Promise.withResolvers();
+  holdRemoveReply = () => lostRetry.promise;
+  try {
+    await assert.rejects(phone.invoke('node-fixture', { channel: 'maker:input:remove', args: retry }, 1_000),
+      { code: 'INVOKE_TIMEOUT', inFlight: true });
+  } finally {
+    holdRemoveReply = undefined;
+    lostRetry.resolve();
+  }
+  await until(() => maker.getSession(canonical)?.isTurnRunning(), 'Explicit retry was not dispatched');
+  await invoke('maker:input:remove', retry, phone);
+  const lateDelete = await invoke('maker:input:remove', retainedMutation(canonical, reloaded.unsentInputs[0], 'delete'), phone);
+  assert.equal(lateDelete.inputDeliveryCancelled, false, 'delete must lose once retry owns the generation');
+  await finishInput(abandonedId, 'Reply to the retained phone input');
+  const acceptedRetry = await delivery(canonical, abandonedId);
+  assert.deepEqual(acceptedRetry.deliveryReceipts, [{ clientId: abandonedId, state: 'accepted' }]);
+  assert.equal(acceptedRetry.unsentInputs, undefined);
+
+  const retainedIds = [];
+  for (let index = 0; index < 5; index++) {
+    await input.closeRuntime(canonical);
+    refuseNextStart = true;
+    const clientId = `retained-${index}`;
+    retainedIds.push(clientId);
+    await enqueue(canonical, { clientId, text: `Unsent message ${index}`, durableDelivery: true }, phone);
+    await until(() => input.projection(canonical).recovery?.clientId === clientId, 'Expected a pre-dispatch refusal');
+    const replacementId = `replacement-${index}`;
+    await enqueue(canonical, { clientId: replacementId, text: `Replacement ${index}` });
+    await until(() => maker.getSession(canonical)?.isTurnRunning(), 'Expected the replacement turn');
+    await finishInput(replacementId, `Reply to replacement ${index}`);
+  }
+  const capped = await delivery(canonical, ...retainedIds);
+  assert.deepEqual(capped.unsentInputs.map(entry => entry.item.clientId), retainedIds.slice(1));
+  assert.deepEqual(capped.deliveryReceipts, retainedIds.map((clientId, index) => ({
+    clientId, state: index === 0 ? 'removed' : 'pending',
+  })));
+  const deleted = capped.unsentInputs.at(-1);
+  assert.equal((await invoke('maker:input:remove', retainedMutation(canonical, deleted, 'delete'), phone)).inputDeliveryCancelled, true);
+  await invoke('maker:input:remove', retainedMutation(canonical, deleted, 'retry'), phone);
+  await enqueue(canonical, { clientId: deleted.item.clientId, text: 'Must not run after delete', durableDelivery: true }, phone);
+  await enqueue(canonical, { clientId: retainedIds[0], text: 'Must not run after eviction', durableDelivery: true }, phone);
+  assert.deepEqual((await delivery(canonical, deleted.item.clientId, retainedIds[0])).deliveryReceipts,
+    [deleted.item.clientId, retainedIds[0]].map(clientId => ({ clientId, state: 'removed' })));
+  assert.ok(retainedIds.every(clientId => !rows().includes(clientId)));
+  assert.equal(input.isTurnRunning(canonical), false);
   const afterHold = await runtime.captureHome(actor.externalId);
   const claimsBeforeSwitch = claimRequests;
   const staged = { id: 'switch-boundary', epoch: 1, conversation_id: roomId, source_message_id: 'unsent-source',
