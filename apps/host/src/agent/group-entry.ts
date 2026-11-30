@@ -39,6 +39,7 @@ interface GroupRead<T> {
 export interface HostGroupEntryPorts {
   request<T>(route: string, signal: AbortSignal, method?: string, body?: unknown, actorId?: string): Promise<T>;
   captureAccess(peer: string, write: boolean): () => void;
+  hasViewer?(groupId?: string): boolean;
   profileHoldGeneration(): number;
   profileHeld(): boolean;
   untitledAttachment?(): string;
@@ -69,18 +70,18 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts): RemoteResource
     ports.changed?.(id);
   };
   const changes = ports.endpoint && ports.token && ports.openSocket ? createHostGroupChanges({
-    endpoint: ports.endpoint, token: ports.token, openSocket: ports.openSocket,
+    endpoint: ports.endpoint, token: ports.token, openSocket: ports.openSocket, hasViewer: ports.hasViewer,
     current: () => !disposed && !isAppSessionBoundaryPending(), changed: emitChanged,
     identityDenied: () => { identityCache.invalidate(); emitChanged(''); },
   }) : null;
-  const invalidate = () => {
+  const invalidate = (refreshViews = false) => {
     authGeneration++;
     identityCache.invalidate();
     clearGroupReads();
-    changes?.ownerChanged();
+    changes?.ownerChanged(refreshViews);
   };
-  const offInvalidated = onAppSessionInvalidated(invalidate);
-  const offAuth = ports.subscribeAuth?.(invalidate);
+  const offInvalidated = onAppSessionInvalidated(() => invalidate());
+  const offAuth = ports.subscribeAuth?.(() => invalidate(true));
   const captureScope = () => {
     const owner = activeOwnerScopeKey();
     const db = getCurrentDbClientSnapshot();

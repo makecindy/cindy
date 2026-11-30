@@ -16,7 +16,7 @@ import { eq, getTableColumns, getTableName } from 'drizzle-orm';
 import {
   DL_TELEGRAM_SET_ONLINE_CHANNEL, DL_TELEGRAM_STATUS_CHANNEL,
   REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_MANIFEST_CHANNEL, REMOTE_RESOURCE_PROTOCOL_VERSION,
-  REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL, SSH_ACCESS_CHANNEL,
+  REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL, SSH_ACCESS_CHANNEL, botGroupViewTopic,
 } from '@cindy/device-link';
 import { BOT_SETTINGS_ACTION_ID, BOT_SETTINGS_PROTOCOL_VERSION } from '../../desktop/src/shared/botRemoteSettings.ts';
 import { CLOUD_IM_SETTINGS_CHANNEL } from '../../desktop/src/shared/cloudImSettings.ts';
@@ -468,6 +468,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       fallback: 'Private computer availability', data: { type: 'executor_unavailable', requesterId: otherHumanId, reason: 'offline' } }] }];
   const groupWrites = [];
   const groupReads = [];
+  let hasGroupViewer;
   let beforeGroupSnapshot = async () => {};
   let canRegister = true;
   const groupRequest = async (route, _signal, method = 'GET', body, actorId) => {
@@ -491,9 +492,12 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   };
   host = createHostDeviceLink({ profileDir: profile, worktree: worktreeLifecycle, version: 'test', sessionInTurn: () => false, getWsUrl: () => url,
     companionEntry,
-    groupEntry: captureAccess => createHostGroupEntry({ captureAccess, request: groupRequest,
-      profileHoldGeneration: () => companionProfileHoldGeneration, profileHeld: () => held !== null,
-      changed: groupId => hub.publish({ type: 'group_resource_changed', groupId }) }),
+    groupEntry: (captureAccess, hasViewer) => {
+      hasGroupViewer = hasViewer;
+      return createHostGroupEntry({ captureAccess, hasViewer, request: groupRequest,
+        profileHoldGeneration: () => companionProfileHoldGeneration, profileHeld: () => held !== null,
+        changed: groupId => hub.publish({ type: 'group_resource_changed', groupId }) });
+    },
     getToken: async () => 'synthetic-host', canRegister: () => canRegister,
     telegram: {
       source: () => ({
@@ -814,6 +818,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       'another member’s private computer notice stays out of the list preview');
     assert.equal(chat?.data?.supportsGroupExecution, false);
     assert.equal(chat?.data?.round.canStop, false);
+    assert.equal(hasGroupViewer(groupId), false, 'a legacy link is not a focused group viewer');
     const update = input => clients[2].invoke('host', { channel: REMOTE_RESOURCE_INVOKE_CHANNEL,
       args: [{ client, collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, actionId: 'update', resourceRef: ref, input }] });
     const changed = await update({ name: 'Renamed fixture', expectedRevision: 1 });
@@ -1489,6 +1494,19 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     });
     assert.equal((await subscribe(ios, ['session:task'])).ok, true);
     assert.equal((await subscribe(android, ['session:other-task'])).ok, true);
+    // A view acknowledgement only extends the group that is actually open, and never reads Chat Server.
+    const viewTopic = botGroupViewTopic(groupId);
+    const readsBeforeView = groupReads.length;
+    assert.equal((await subscribe(ios, [viewTopic])).ok, true);
+    assert.equal(hasGroupViewer(groupId), true);
+    assert.equal(hasGroupViewer(), false, 'a detail hold does not keep the list alive');
+    canRegister = false;
+    try { assert.equal(hasGroupViewer(groupId), false); } finally { canRegister = true; }
+    assert.equal((await ios.invoke('host', { channel: 'device-link:unsubscribe',
+      args: [{ topics: [viewTopic] }] })).ok, true);
+    assert.equal(hasGroupViewer(groupId), false);
+    assert.equal(groupReads.length, readsBeforeView);
+
     const events = [[], []];
     const readers = [ios, android].map((client, index) => client.onFrame(env => {
       if (env.kind === 'push' && env.src === 'host') events[index].push(env.payload);
@@ -2912,7 +2930,7 @@ test('Host SSH access: same-account enrolment, the remote commands and the profi
  * - Tier: guard (the table compared with the production list; no IO).
  */
 const PINNED_DISPATCH_PORTS = {
-  read: ['sameAccountCapabilities', 'TASK_TAG_CHANNEL', 'app', 'readDeviceLinkSettings', 'noteControllerAccessAllowed',
+  read: ['sameAccountCapabilities', 'allowBotGroupViewTopics', 'TASK_TAG_CHANNEL', 'app', 'readDeviceLinkSettings', 'noteControllerAccessAllowed',
     'noteControllerAccessDenied', 'syncRemoteControlAccessGeneration', 'invalidatePluginOauth', 'hasLocalChannel',
     'assertRemoteBotInvocationAllowed', 'projectRemoteSessionResult', 'projectRemoteBotPush', 'hasRemoteBotSessionLookup',
     'setRemoteBotSessionLookup', 'captureSharedTaskPeer', 'captureSharedTaskPush', 'assertSharedTaskInvoke',

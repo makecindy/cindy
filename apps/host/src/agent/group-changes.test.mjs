@@ -128,9 +128,9 @@ test('a detail read follows that room, while an unrelated account read does not 
   assert.equal(socket.readyState, 1);
 });
 
-test('the fifth detail replaces the oldest scope and reconnect restores at most one room per interval', async t => {
-  const { sockets, changes, tick } = fixture(t);
+test('the fifth detail replaces the oldest unviewed scope and reconnect restores at most one room per interval', async t => {
   const rooms = Array.from({ length: 5 }, (_, index) => `33333333-3333-4333-8333-33333333333${index}`);
+  const { sockets, changes, tick } = fixture(t, { hasViewer: id => id === rooms[0] });
   for (const id of rooms.slice(0, 4)) changes.watchRoom(actorId, id, '7');
   await next();
   const socket = sockets[0];
@@ -141,7 +141,7 @@ test('the fifth detail replaces the oldest scope and reconnect restores at most 
 
   changes.watchRoom(actorId, rooms[4], '7');
   tick(roomSpacing);
-  assert.deepEqual(scoped(socket).at(-1), { type: 'unsubscribe', scope: roomScope(rooms[0]) });
+  assert.deepEqual(scoped(socket).at(-1), { type: 'unsubscribe', scope: roomScope(rooms[1]) });
   tick(roomSpacing);
   assert.deepEqual(scoped(socket).at(-1), { type: 'subscribe', scope: roomScope(rooms[4]), after: '7' });
   assert.equal(sockets.length, 1, 'turnover does not reconnect');
@@ -159,5 +159,44 @@ test('the fifth detail replaces the oldest scope and reconnect restores at most 
     assert.equal(scoped(sockets[1]).length, index + 1);
     tick(roomSpacing);
   }
-  assert.deepEqual(scoped(sockets[1]).slice(1).map(row => row.scope), rooms.slice(1).map(roomScope));
+  assert.deepEqual(scoped(sockets[1]).slice(1).map(row => row.scope), [rooms[0], ...rooms.slice(2)].map(roomScope));
+});
+
+test('an open group still receives its first change after the idle window, and expires after leaving', async t => {
+  const viewers = new Set([groupId, undefined]);
+  const { sockets, pushes, changes, tick } = fixture(t, { hasViewer: id => viewers.has(id) });
+  changes.watchList(actorId, [groupId]);
+  changes.watchRoom(actorId, groupId, '7');
+  await next();
+  const socket = sockets[0];
+  accepted(socket);
+  tick(roomSpacing);
+  tick(listIdle);
+  assert.equal(socket.readyState, 1, 'a quiet but open view retains its connection');
+  frame(socket, { type: 'changes', scope: roomScope(groupId), cursor: '8',
+    changes: [{ type: 'message.created' }] });
+  tick(150);
+  assert.deepEqual(pushes, [groupId]);
+
+  viewers.delete(groupId);
+  tick(listIdle);
+  assert.equal(socket.readyState, 1, 'the open list retains the account feed');
+  tick(roomSpacing);
+  assert.deepEqual(scoped(socket).at(-1), { type: 'unsubscribe', scope: roomScope(groupId) });
+  viewers.clear();
+  tick(listIdle);
+  assert.equal(socket.readyState, 3);
+  assert.equal(sockets.length, 1);
+});
+
+test('auth refresh asks an open view to re-read instead of reusing the former token or cursor', async t => {
+  const { sockets, pushes, changes } = fixture(t, { hasViewer: id => id === groupId });
+  changes.watchRoom(actorId, groupId, '7');
+  await next();
+  accepted(sockets[0]);
+  changes.ownerChanged(true);
+  assert.equal(sockets[0].readyState, 3);
+  assert.deepEqual(pushes, ['']);
+  await next();
+  assert.equal(sockets.length, 1, 'a fresh read must establish the next connection');
 });

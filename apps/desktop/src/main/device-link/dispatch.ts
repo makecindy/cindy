@@ -102,6 +102,7 @@ import {
   REMOTE_INVOKE_ALLOWLIST,
   REMOTE_REVIEW_EXTERNAL_INPUT_CHANNELS,
   topicForPush,
+  isBotGroupViewTopic,
   DL_SUBSCRIBE_CHANNEL,
   DL_UNSUBSCRIBE_CHANNEL,
   DL_MEDIA_FETCH_CHANNEL,
@@ -477,6 +478,7 @@ type SharedProviderView = { agents: string[]; models: Record<string, string[]>; 
 export interface InboundDispatchPorts {
   /** A platform only advertises services actually assembled by its launcher. */
   sameAccountCapabilities?: () => string[];
+  allowBotGroupViewTopics?: boolean;
   readUsageWidgetSnapshot?: typeof readUsageWidgetSnapshot;
   configureStandbyGuestCleanup?: typeof configureStandbyGuestCleanup;
   prepareShareAvailability?: typeof prepareShareAvailability;
@@ -5016,7 +5018,9 @@ function handleSubscriptionFrame(
       ? (arg as { topics?: unknown; controllerName?: unknown; capabilities?: unknown })
       : {};
   const topics = Array.isArray(o.topics)
-    ? o.topics.filter(isRemoteSubscriptionTopic)
+    ? o.topics.filter((value): value is Topic => isRemoteSubscriptionTopic(value)
+      || (ports.allowBotGroupViewTopics === true && !isSharedTaskPeer(src)
+        && typeof value === 'string' && isBotGroupViewTopic(value)))
     : [];
   // legacy `'*'`(全量 firehose + 点亮被控横幅)只允许走 link-open 路径,不接受 subscribe 帧
   // 携带 —— 上面 filter 已剔除,防控制端一帧订全部会话流。

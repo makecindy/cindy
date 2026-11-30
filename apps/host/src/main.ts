@@ -3085,8 +3085,9 @@ function startDeviceLink(): void {
   });
   deviceLink = createHostDeviceLink({
     companionEntry,
-    groupEntry: captureAccess => createHostGroupEntry({
+    groupEntry: (captureAccess, hasViewer) => createHostGroupEntry({
       captureAccess,
+      hasViewer,
       untitledAttachment: () => groupI18n.t('bots.groupChat.files.untitled'),
       profileHoldGeneration: inputQueue.profileHoldGeneration,
       profileHeld: inputQueue.isHeldForDesktop,

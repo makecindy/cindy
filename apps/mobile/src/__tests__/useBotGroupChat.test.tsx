@@ -41,6 +41,7 @@ vi.mock('@/device-link/remoteStatus', async () => ({ formatRemoteError: (await i
 
 import { useBotGroupChat } from '@/session/useBotGroupChat';
 import { readConversationDisk } from '@/session/remoteHistoryDiskCache';
+import { botGroupViewTopic } from '@cindy/device-link';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const host = { deviceId: 'mac', deviceName: 'Mac' };
@@ -296,6 +297,24 @@ it('does not recover off-screen or in the background, and resumes on foreground'
   h.link.invoke.mockResolvedValue(resource('已完成'));
   await act(async () => { h.appState.currentState = 'active'; h.appState.listeners.forEach(fn => fn('active')); });
   expect(result.state).toMatchObject({ kind: 'ready', group: { name: '已完成' } });
+});
+
+it('holds on-device group interest through a quiet interval and releases on background and blur', async () => {
+  vi.useFakeTimers();
+  await render();
+  const topic = botGroupViewTopic('g1');
+  const viewCalls = (calls: unknown[][]) => calls.filter(call => (call[2] as string[]).includes(topic));
+  expect(viewCalls(h.link.subscribe.mock.calls)).toHaveLength(1);
+  await act(async () => { await vi.advanceTimersByTimeAsync(120_001); });
+  expect(reads()).toHaveLength(1);
+  expect(viewCalls(h.link.unsubscribe.mock.calls)).toHaveLength(0);
+
+  await act(async () => { h.appState.currentState = 'background'; h.appState.listeners.forEach(fn => fn('background')); });
+  expect(viewCalls(h.link.unsubscribe.mock.calls)).toHaveLength(1);
+  await act(async () => { h.appState.currentState = 'active'; h.appState.listeners.forEach(fn => fn('active')); });
+  expect(viewCalls(h.link.subscribe.mock.calls)).toHaveLength(2);
+  h.focused = false; await render();
+  expect(viewCalls(h.link.unsubscribe.mock.calls)).toHaveLength(2);
 });
 
 it('forgets the previous owner recovery and stops reading after unmount', async () => {

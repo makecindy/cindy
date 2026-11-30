@@ -2,7 +2,7 @@ import { COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_FLUSH_CHANNEL, COMPANION_
   COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION, companionCloudReceiveVersion } from '@cindy/device-link';
 import { registerCompanionCloudControl, type CompanionCloudControl } from '../../desktop/src/main/companion-cloud/control.js';
 import type { HostOrca } from './agent/orca.js';
-import { getControllersForTopic } from '../../desktop/src/main/device-link/subscriptions.js';
+import { controllerHasTopic, getControllersForTopic } from '../../desktop/src/main/device-link/subscriptions.js';
 import path from 'node:path';
 import { holdError, type ProfileHold } from './agent/profile-hold.js';
 /** Node assembly of the existing Device Link host. Identity, admission, replay,
@@ -24,6 +24,7 @@ import {
   type DeviceInfo, type DeviceLinkClientOptions, type DeviceLinkPeerRouteStateChanged, type DeviceView, type LinkAcceptPayload, type MachineStatus,
   REMOTE_RESOURCE_MANIFEST_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL,
   parseRemoteResourceManifestRequest, parseRemoteCollectionListRequest, parseRemoteResourceGetRequest, parseRemoteActionInvokeRequest,
+  botGroupViewTopic,
 } from '@cindy/device-link';
 import type { Maker } from '@cindy/maker-core';
 import { createRemoteAgentHost, type RemoteAgentHost } from '../../desktop/src/main/remote-agent/host/runHost.js';
@@ -121,6 +122,7 @@ import { readHostDeviceInfo, readHostDeviceName as deviceName } from './platform
  */
 export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   sameAccountCapabilities: 'read',
+  allowBotGroupViewTopics: 'read',
   readUsageWidgetSnapshot: 'unbound',
   configureStandbyGuestCleanup: 'unbound',
   prepareShareAvailability: 'unbound',
@@ -306,7 +308,10 @@ export interface HostDeviceLinkPorts {
   /** Owner-bound Chat Server identity projected as a read-only remote teammate collection. */
   companionEntry?: RemoteResourceProvider & { dispose(): void };
   /** Group data and management are assembled by the account owner, never by a controller payload. */
-  groupEntry?: (captureAccess: (peer: string, write: boolean) => () => void) => RemoteResourceProvider & { dispose?(): void };
+  groupEntry?: (
+    captureAccess: (peer: string, write: boolean) => () => void,
+    hasViewer: (groupId?: string) => boolean,
+  ) => RemoteResourceProvider & { dispose?(): void };
   companionControl?: {
     receiveVersion(): number;
     active(assertAccess: () => void): CompanionCloudControl | null;
@@ -723,7 +728,11 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     };
   }
   const captureResourceAccess = (peer: string, write: boolean) => captureControllerAccess(peer, write, assertResourceAccess);
-  const groupEntry = deps.groupEntry?.(captureResourceAccess);
+  const groupEntry = deps.groupEntry?.(captureResourceAccess, groupId => {
+    const topic = botGroupViewTopic(groupId);
+    return getControllersForTopic(topic).some(peer =>
+      controllerHasTopic(peer, topic) && controllerAllowed(peer) && !offlineControllers.has(peer));
+  });
   if (groupEntry) resources.register({
     collection: groupEntry.collection,
     async list(context, request) {
@@ -1164,6 +1173,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   let pluginManagement: ReturnType<typeof createHostRemotePluginManagement> | undefined;
   let packagePeer: ReturnType<typeof createHostPackageFilePeer> | undefined;
   const dispatchPorts = explicitPorts<InboundDispatchPorts>({
+    allowBotGroupViewTopics: !!groupEntry,
     ...(unboundPorts as Record<UnboundDispatchPort, undefined>),
     // A machine status read opens a background link even on the ordinary relay.
     // The shared dispatcher already keeps this link out of the controlled state.
