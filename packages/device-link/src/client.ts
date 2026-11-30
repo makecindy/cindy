@@ -760,6 +760,8 @@ interface PendingRequest {
   expectKind: 'invoke-result' | 'link-accept';
   /** link-open 的目标设备；显式关闭时据此取消仍在等待的 accept。 */
   dst?: string;
+  /** Outbound invoke channel, used to distinguish lightweight share metadata replies from workload traffic. */
+  channel?: string;
   /** 可靠 invoke 未 ACK 时可跨 relay 短断线继续等；其它请求立即失败。 */
   reliableDst?: string;
   /** 请求真正发出时所属的 peer link 代次，供迟到 relay-error 归属。 */
@@ -1199,6 +1201,7 @@ export class DeviceLinkClient {
       identity: () => this.selfDeviceId,
       peerDeviceId: (id) => parseProviderSharePeer(id)?.deviceId ?? (isScopedPeer(id) ? null : id),
       kind: (id) => isProviderSharePeer(id) ? 'share' : 'device',
+      shareActivityTracked: true,
       isBusy: (id) => {
         const peer = this.peerTransport.get(id);
         return this.opts.isPeerBusy?.(id) === true || !!peer?.pending.size || [...this.pending.values()].some(p => p.dst === id)
@@ -1593,6 +1596,7 @@ export class DeviceLinkClient {
     this.invokeDeltaBases.clear();
     this.inboundInvokeTransfer.clear();
     this.inboundInvokeChannels.clear();
+    this.outboundLightweightShareInvokes.clear();
     this.inboundInvokeDeadlines.clear();
     this.retiredReadInvokes.clear();
     this.clearSystemSuspendHold();
@@ -2569,7 +2573,7 @@ export class DeviceLinkClient {
     // 线期间堆满的 push 重放洪峰挤在后面，控制端的存活探测因此超时，熔断持续
     // open）。
     if (peerSupportsReliable) {
-      this.retireExpiredInvokeResults(dst, peer);
+      this.retireExpiredInvokeResults(dst, peer, false);
       this.dropDiscardablePendingPrefix(dst, peer, false, 'before link re-establishment replay');
     }
     this.beginRecoveryTrace(dst, requestId);
@@ -2870,6 +2874,7 @@ export class DeviceLinkClient {
         timer,
         expectKind,
         dst: env.dst,
+        channel: invokePayload?.channel,
         linkGeneration: env.dst ? this.getPeerLinkGeneration(env.dst) : undefined,
       };
       const relaySigningSession = this.opts.frameAuth?.()?.peerChallenge?.session;
@@ -2890,6 +2895,15 @@ export class DeviceLinkClient {
         pendingRequest.firstWrittenMonotonicAt = () => firstWriteAt;
       }
       this.pending.set(id, pendingRequest);
+      if (
+        env.kind === 'invoke'
+        && env.dst
+        && isProviderSharePeer(env.dst)
+        && invokePayload
+        && SHARE_LIGHTWEIGHT_INVOKE_CHANNELS.has(invokePayload.channel)
+      ) {
+        this.rememberOutboundLightweightShareInvoke(env.dst, id);
+      }
       lifecycle?.onCreatedControls?.({
         cancel: () => {
           if (this.pending.get(id) === pendingRequest) expire();
@@ -3924,7 +3938,12 @@ export class DeviceLinkClient {
           }
           if (p.dst && env.id) this.discardOutboundRouteAttemptsForId(p.dst, env.id);
           this.pending.delete(env.id!);
-          if (env.kind === 'invoke-result' && env.src) this.logRecoveryStage(env.src, 'first-response-received');
+          if (env.kind === 'invoke-result' && env.src) {
+            if (isProviderSharePeer(env.src) && this.isDirectActivityEnvelope(env, env.src, p.channel)) {
+              this.directNegotiator?.activity(env.src);
+            }
+            this.logRecoveryStage(env.src, 'first-response-received');
+          }
           p.resolve(env);
           return true;
         }
@@ -4484,8 +4503,19 @@ export class DeviceLinkClient {
   private readonly invokeDeltaBases = new InvokeDeltaBases();
   /** Channel of each recent inbound invoke, so a queued reply can be labelled. Diagnostics only. */
   private readonly inboundInvokeChannels = new Map<string, string>();
+  /** Bounded IDs of recent outbound lightweight provider-share invokes, so late replies after timeout stay classified. */
+  private readonly outboundLightweightShareInvokes = new Set<string>();
   /** Monotonic expiry ceiling for recent inbound read-only invokes, bounded alongside inboundInvokeChannels. */
   private readonly inboundInvokeDeadlines = new Map<string, number>();
+
+  private rememberOutboundLightweightShareInvoke(dst: string, id: string): void {
+    const key = `${dst}\u0000${id}`;
+    this.outboundLightweightShareInvokes.delete(key);
+    this.outboundLightweightShareInvokes.add(key);
+    while (this.outboundLightweightShareInvokes.size > 512) {
+      this.outboundLightweightShareInvokes.delete(this.outboundLightweightShareInvokes.values().next().value!);
+    }
+  }
   private readonly backlogWarnings = new BacklogWarnLimiter();
   private readonly pushDecodeWarnings = new BacklogWarnLimiter();
   /** transport-ack-v2 的延后 ACK 定时器及其 stream；连接停止时一并清掉，stream 也复位。 */
@@ -4497,7 +4527,8 @@ export class DeviceLinkClient {
     const channel = (env.payload as { channel?: unknown } | undefined)?.channel;
     // Peer-supplied text: keep only registered channels and normal-length ids, so
     // retained bytes stay bounded. Anything else is labelled result:unknown anyway.
-    if (!isBacklogChannel(channel) || !env.src || !env.id || env.id.length > 128) return;
+    if ((!isBacklogChannel(channel) && !(typeof channel === 'string' && SHARE_LIGHTWEIGHT_INVOKE_CHANNELS.has(channel)))
+      || !env.src || !env.id || env.id.length > 128) return;
     const key = `${env.src}\u0000${env.id}`;
     this.inboundInvokeChannels.delete(key);
     this.inboundInvokeChannels.set(key, channel);
@@ -4554,7 +4585,7 @@ export class DeviceLinkClient {
     return replaced.length;
   }
 
-  private retireExpiredInvokeResults(dst: string, peer: PeerTransportState): number {
+  private retireExpiredInvokeResults(dst: string, peer: PeerTransportState, sendNow = true): number {
     if (peer.pending.size === 0) return 0;
     const now = this.monotonicNow();
     const replaced: PendingReliableMessage[] = [];
@@ -4572,8 +4603,10 @@ export class DeviceLinkClient {
       this.log.debug(
         `retired ${replaced.length} expired read invoke-result(s) into transport-skip for peer ${shortDeviceRef(dst)}`,
       );
-      for (const pending of replaced) {
-        this.sendSkipPlaceholderNow(dst, peer, pending);
+      if (sendNow) {
+        for (const pending of replaced) {
+          this.sendSkipPlaceholderNow(dst, peer, pending);
+        }
       }
     }
     return replaced.length;
@@ -4647,8 +4680,8 @@ export class DeviceLinkClient {
       }
       return true;
     }
-    if (env.src) this.directNegotiator?.activity(env.src);
     if (env.kind === 'invoke') this.rememberInboundInvokeChannel(env);
+    if (env.src && this.isDirectActivityEnvelope(env, env.src)) this.directNegotiator?.activity(env.src);
     if (env.kind === 'invoke' && env.src && env.id && !isScopedPeer(env.src)) {
       this.inboundInvokeTransfer.record(env.src, env.id, env.payload);
       const inboundTransfer = this.inboundInvokeTransfer.get(env.src, env.id);
@@ -4764,8 +4797,27 @@ export class DeviceLinkClient {
     );
   }
 
+  private isDirectActivityEnvelope(env: Envelope, peerId: string, knownChannel?: string): boolean {
+    if (!isProviderSharePeer(peerId)) return true;
+    if (env.kind === 'invoke') {
+      const channel = knownChannel ?? (env.payload as { channel?: unknown } | undefined)?.channel;
+      return typeof channel !== 'string' || !SHARE_LIGHTWEIGHT_INVOKE_CHANNELS.has(channel);
+    }
+    if (env.kind === 'push') {
+      const channel = knownChannel ?? (env.payload as { channel?: unknown } | undefined)?.channel;
+      return typeof channel !== 'string' || !SHARE_LIGHTWEIGHT_PUSH_CHANNELS.has(channel);
+    }
+    if (env.kind === 'invoke-result') {
+      const key = env.id ? `${peerId}\u0000${env.id}` : undefined;
+      if (key && this.outboundLightweightShareInvokes.has(key)) return false;
+      const channel = knownChannel ?? (key ? this.inboundInvokeChannels.get(key) : undefined);
+      return typeof channel !== 'string' || !SHARE_LIGHTWEIGHT_INVOKE_CHANNELS.has(channel);
+    }
+    return true;
+  }
+
   private sendPeerEnvelope(env: Envelope, allowClosedLegacyResponse = false, canRerouteBeforeWrite?: () => boolean): boolean {
-    if (env.dst) this.directNegotiator?.activity(env.dst);
+    if (env.dst && this.isDirectActivityEnvelope(env, env.dst)) this.directNegotiator?.activity(env.dst);
     if (!env.dst || !isReliableKind(env.kind)) {
       this.sendBestEffortRoutedEnvelope(env);
       return false;
@@ -7111,7 +7163,7 @@ export class DeviceLinkClient {
     // 它们写进 WebSocket FIFO 就无法撤回，之后的 invoke-result 驱逐救不回已发出
     // 的帧，接收端仍会按 seq 顺序先消化整段重放洪峰。丢弃后重放的第一帧就是最
     // 早的 live 帧。
-    this.retireExpiredInvokeResults(dst, peer);
+    this.retireExpiredInvokeResults(dst, peer, false);
     this.dropDiscardablePendingPrefix(dst, peer, false, 'before link re-establishment replay');
     if (peer.pending.size === 0) return;
     if (resumedLink || peer.lastReplayEpoch !== this.connEpoch) {
@@ -7746,6 +7798,8 @@ function isValidInboundEnvelope(value: Envelope): boolean {
       return isRecord(payload)
         && (payload.remoteControlEnabled === undefined
           || typeof payload.remoteControlEnabled === 'boolean')
+        && (payload.remoteDesktopEnabled === undefined
+          || typeof payload.remoteDesktopEnabled === 'boolean')
         && (payload.busy === undefined || typeof payload.busy === 'boolean');
     case 'notify':
       return isRecord(payload)
@@ -7784,6 +7838,25 @@ function isBusinessTraffic(env: Envelope): boolean {
   if (!isReliableKind(env.kind)) return false;
   return !(env.kind === 'push' && (env.payload as { channel?: string } | undefined)?.channel === DIRECT_LINK_SIGNAL);
 }
+
+/**
+ * Lightweight catalog/metadata channels on provider-share peers: keep them on the
+ * current path without waking a retired WebRTC slot or refreshing a share slot's
+ * workload idle timer against active `maker:remote-agent:v1` peers.
+ */
+const SHARE_LIGHTWEIGHT_INVOKE_CHANNELS: ReadonlySet<string> = new Set([
+  'maker:provider:list',
+  'maker:get-capabilities',
+  'maker:list-available-agents',
+  'maker:agent:status',
+  'maker:list-plugin-engines',
+  'maker:refresh-plugin-engines',
+  'provider-share:insights:v1',
+  'provider-share:agent-net-link:v1',
+]);
+const SHARE_LIGHTWEIGHT_PUSH_CHANNELS: ReadonlySet<string> = new Set([
+  'maker:provider:changed',
+]);
 
 /**
  * 这些调用属于 listing/control tier，不需要 streaming link-open。

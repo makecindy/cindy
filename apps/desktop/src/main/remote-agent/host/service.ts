@@ -2,7 +2,9 @@ import { recordStandbyUsage, flushStandbyUsage } from '../../device-link/provide
 import { prepareShareAvailability, acceptShareAvailability, beginShareAvailabilityTurn } from '../../device-link/providerShareAvailability.js';
 import { assertMemberBudget, memberBudgetDenial, memberBudgetAllows } from '../../device-link/providerShareBudgetRuntime.js';
 import { generateSharedSubscriptionImage } from '../../cindy-media/providerMediaRuntime.js';
-import { readRemoteAgentLimitsState } from './limitsStore.js';
+import { onRemoteAgentLimitsChanged, readRemoteAgentLimitsState } from './limitsStore.js';
+import { createGuestHomeRetentionSweeper, type GuestHomeRetentionSweeper } from './guestHomeRetention.js';
+import { effectiveGuestHomeRetentionDays } from '../../../shared/remoteAgentLimits.js';
 /**
  * 远程 Agent 运行服务的被控端接线：把 `maker:remote-agent:v1` 接到本机 Maker 的 Agent。
  * 准入：本机打开了「允许远程控制」且没有撤销该控制端；账号切换后进行中的任务全部结束。
@@ -82,6 +84,8 @@ let stopDirectRouteWatch: (() => void) | undefined;
 let stopDirectModelWatch: (() => void) | undefined;
 let stopDirectGroupWatch: (() => void) | undefined;
 let stopDirectSettingsWatch: (() => void) | undefined;
+let stopLimitsRetentionWatch: (() => void) | undefined;
+let guestHomeRetentionSweeper: GuestHomeRetentionSweeper | undefined;
 let directRouteSweep: ReturnType<typeof setInterval> | undefined;
 let stopDelegationChecks: (() => void) | undefined;
 let journalLifetime: AbortController | undefined;
@@ -937,6 +941,7 @@ export function installRemoteAgentHost(options: {
     }
   }, 60_000);
   (directRouteSweep as { unref?: () => void }).unref?.();
+  const runsRoot = path.join(options.userDataDir, 'remote-agent');
   host = createRemoteAgentHost({
     nativeHistory: createNativeHistoryTransfer(path.join(options.userDataDir, 'native-history-transfers'), nativeHistoryStorage(options.userDataDir)),
     fastPolicy: receiveGroupFastPolicy,
@@ -1768,10 +1773,23 @@ export function installRemoteAgentHost(options: {
       sync: handleProviderShareReshare, allows: providerShareReshareAllows },
     captureOwner: captureDataOwnerBroadcastScope,
     isOwnerCurrent: (owner) => isDataOwnerBroadcastScopeCurrent(owner as DataOwnerBroadcastScope),
-    runsRoot: path.join(options.userDataDir, 'remote-agent'),
+    runsRoot,
     log,
   });
   const current = host;
+  guestHomeRetentionSweeper = createGuestHomeRetentionSweeper({
+    runsRoot,
+    readLimits: () => readRemoteAgentLimitsState().value,
+    activeGuestScopes: () => current.activeGuestScopes(),
+    withGuestHomeLock: (guestDirName, fn) => current.withGuestHomeLock(guestDirName, fn),
+    log,
+  });
+  stopLimitsRetentionWatch = onRemoteAgentLimitsChanged(() => {
+    if (host !== current) return;
+    if (effectiveGuestHomeRetentionDays(readRemoteAgentLimitsState().value) !== null) {
+      void guestHomeRetentionSweeper?.trigger();
+    }
+  });
   const purgeMemberControllers = createProviderShareMemberPurger({
     userDataDir: options.userDataDir, usage, current,
     ownerScope: providerShareOwnerKey, ownerDeviceId: getSelfDeviceId,
@@ -1826,6 +1844,10 @@ export function disposeRemoteAgentHost(): void {
   stopDirectGroupWatch = undefined;
   stopDirectSettingsWatch?.();
   stopDirectSettingsWatch = undefined;
+  stopLimitsRetentionWatch?.();
+  stopLimitsRetentionWatch = undefined;
+  guestHomeRetentionSweeper?.dispose();
+  guestHomeRetentionSweeper = undefined;
   stopFastPolicySync?.();
   stopFastPolicySync = undefined;
   setRemoteAgentHandler(null);
