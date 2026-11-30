@@ -117,7 +117,7 @@ test('starts a handed-over companion with its canonical task and fences a move o
     ['companion.install.v1', { key: 'companion.install.v1', value: { installationId: 'old-install', deviceId: 'desktop-fixture' }, revision: 1 }]]);
   const roomId = 'fixture-room', sent = [], settlements = [], failures = [], imported = new Map();
   const mirrorWrites = [];
-  const automation = { id: 'fixture-daily', name: 'Fixture daily', cronExpr: '0 9 * * *',
+  const automation = { id: 'fixture-daily', name: 'Fixture [daily](https://example.invalid)', cronExpr: '0 9 * * *',
     prompt: 'Document a fixture', preRunHook: { command: 'exit 2' },
     notify: { desktop: true, feishu: false, wecomGroup: false } };
   preferences.set('companion.automation.v1:fixture-daily', {
@@ -496,7 +496,9 @@ test('starts a handed-over companion with its canonical task and fences a move o
   assert.match(automationBlock?.fallbackMarkdown ?? '', /云端不发桌面系统通知/);
   assert.match(automationBlock.fallbackMarkdown, /有 1 个计划在这台设备上暂不支持/);
   assert.match(automationBlock.fallbackMarkdown, /暂不支持在其他设备上运行定时任务的 Agent/);
-  assert.match(automationBlock.fallbackMarkdown, /Fixture daily · 已暂停/);
+  // The existing resource-detail regression also covers user-entered Markdown in a plan name.
+  assert.ok(automationBlock.fallbackMarkdown.includes(String.raw`Fixture \[daily\]\(https\:\/\/example\.invalid\) · 已暂停`));
+  assert.match(automationBlock.data.plainText, /Fixture \[daily\]\(https:\/\/example\.invalid\) · 已暂停/);
   assert.doesNotMatch(automationBlock.fallbackMarkdown, /Document a fixture|Unsupported route/);
   assert.equal(await readFile(path.join(projectDir, 'AGENTS.md'), 'utf8'), 'Project fixture rules\n');
   await engine.resume(plan.id);

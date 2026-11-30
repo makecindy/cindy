@@ -1760,6 +1760,7 @@ const hostScheduler = createHostScheduler({
       ...options, assertSelectionCurrent,
     }),
   readAutoReviewHistory: id => inputQueue.readAutoReviewHistory(id),
+  prepareBoundTaskForSend: (...args) => runtimeSelection.prepareBoundScheduleForSend(...args),
   quietArchive: {
     lastUserActionAt: id => inputQueue.schedulerQueue().getLastUserActionAt(id),
     isBusy: id => inputQueue.schedulerQueue().isSessionBusy(id),
