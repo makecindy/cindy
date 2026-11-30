@@ -8,7 +8,7 @@
  * 4 = 另外能运行伙伴 V2（伙伴 = 一个项目）：接手时带上项目规则、项目自动化与项目记忆。低于 4 的目标
  *     标 `outdated`。新版桌面允许确认后按旧方式运行，项目规则和自动化不生效。
  * 5 = 另外能原文恢复超过编辑器 64 KiB 正文限制的导入技能。
- * 6 = 另外在远程交出（`maker:companion-cloud:hand-over`）中支持校验并放行针对当前资料快照版本的更正（`options.profileCorrection`）。
+ * 6 = 另外在远程交出（`maker:companion-cloud:hand-over`）中支持按草稿绑定的 `actorId` 与当前资料快照版本校验并放行资料更正（`options.profileCorrection`）。
  */
 export const COMPANION_CLOUD_CAPS_CHANNEL = 'maker:companion-cloud:caps';
 export const COMPANION_CLOUD_VERSION = 6;
@@ -89,6 +89,8 @@ export interface CompanionOversizedSkill {
 
 /** Owner-approved profile field correction sent to the current home during a profile-repair hand-over (v6+). */
 export interface CompanionProfileCorrection {
+  /** Cloud actor id the repair draft was opened for; required on remote v6 hand-over so a replacement actor is never moved. */
+  actorId?: string;
   version: string;
   values: Partial<Record<'identitySource' | 'userContextSource', string>>;
 }

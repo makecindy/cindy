@@ -20,7 +20,8 @@ export function companionMergeIds(keepBotId: unknown, fromBotIds: unknown): { ke
 
 function parseProfileCorrection(value: unknown): CompanionProfileCorrection | undefined {
   if (!value || typeof value !== 'object') return undefined;
-  const record = value as { version?: unknown; values?: unknown };
+  const record = value as { actorId?: unknown; version?: unknown; values?: unknown };
+  if (typeof record.actorId !== 'string' || !record.actorId.trim() || record.actorId.length > 200) return undefined;
   if (typeof record.version !== 'string' || !record.version.trim() || record.version.length > 200) return undefined;
   if (!record.values || typeof record.values !== 'object' || Array.isArray(record.values)) return undefined;
   const values: CompanionProfileCorrection['values'] = {};
@@ -30,7 +31,7 @@ function parseProfileCorrection(value: unknown): CompanionProfileCorrection | un
     values[key] = entry;
   }
   if (!Object.keys(values).length) return undefined;
-  return { version: record.version, values };
+  return { actorId: record.actorId.trim(), version: record.version, values };
 }
 
 /** Invalid busy options use the existing default: return BUSY. */
@@ -73,6 +74,14 @@ export function registerCompanionCloudControl(registry: Registry, ports: {
   registry.handle(COMPANION_CLOUD_HAND_OVER_CHANNEL, (_event, botId, targetDeviceId, options) => {
     if (typeof botId !== 'string' || !botId.trim() || botId.length > 200) throwIpcError('INVALID_PARAMS', 'botId required');
     if (typeof targetDeviceId !== 'string' || !targetDeviceId || targetDeviceId.length > 200) throwIpcError('INVALID_PARAMS', 'targetDeviceId required');
-    return ports.control()?.transfer(botId, targetDeviceId, companionRemoteHandOverOptions(options)) ?? inactiveFailure;
+    const hasProfileCorrection = !!options && typeof options === 'object'
+      && (options as { profileCorrection?: unknown }).profileCorrection !== undefined;
+    const parsedOptions = companionRemoteHandOverOptions(options);
+    // Reject unbound or malformed profileCorrection payloads (e.g. missing actorId) rather than
+    // silently falling through to a regular transfer against whatever actor currently holds botId.
+    if (hasProfileCorrection && !parsedOptions?.profileCorrection) {
+      return { ok: false, code: 'FAILED', profileRepairError: 'changed' };
+    }
+    return ports.control()?.transfer(botId, targetDeviceId, parsedOptions) ?? inactiveFailure;
   });
 }
