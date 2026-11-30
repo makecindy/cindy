@@ -448,7 +448,7 @@ const CONTINUE_ERROR_KEYS: Record<CompanionCloudFailureCode, string> = {
 export interface CompanionContinueHereOptions {
   botId: string;
   name: string;
-  /** True only when this computer is already the companion's home (local install shadow or rejected restore). */
+  /** True only when this computer is already the companion's home (demoted same-device copy or rejected restore). */
   localRecovery: boolean;
   /** Fallback device id for this computer if the cloud snapshot has not hydrated `selfDeviceId` yet. */
   fallbackSelfDeviceId?: string | null;
