@@ -127,6 +127,7 @@ import {
   tryGetBotDirectMessageService,
   tryGetOrcaCollabService,
   readLocalTaskQueuePaused,
+  getHandoffProvisioningService,
   isSessionInTurn,
   getTaskActionInputState,
   isActiveInputAccountScoped,
@@ -223,6 +224,7 @@ export interface DesktopMcpProvidersDeps {
     options?: { preSend?: () => void },
   ) => ReturnType<ChatHistoryReaderDeps['invokeRemote']>;
   historyRemote?: import('@cindy/mcps').HistoryRemoteDeps;
+  captureRemoteControlTargetAccess?: (deviceId: string) => () => void;
   captureSharedTaskCommand?: (sessionId: string, assertCurrent: () => void) => (command: import('@cindy/device-link').SharedTaskHostCommand) => Promise<unknown>;
   /** list_machines：账号下的电脑从这里读，SSH 主机与本机资源在这个文件里接。 */
   machineDirectory?: Pick<MachineDirectoryDeps, 'listDevices' | 'invokeStatus'>;
@@ -400,6 +402,10 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       return svc ? svc.listSessionQueuedCounts(sessionIds) : { ok: false as const };
     },
     readLocalQueuePaused: readLocalTaskQueuePaused,
+    readWorktreeProvisioning: (sessionId) => {
+      // Loaded synchronously via register module cache when Desktop main is active.
+      return getHandoffProvisioningService()?.getSnapshot(sessionId) ?? null;
+    },
     // git-context 牵连 Electron 窗口广播,按需加载,不让工具装配一引用就把它带进来。
     readSessionPrStatuses: async (sessionId) =>
       (await import('../git-context/ipc.js')).readSessionPrStatuses(sessionId),
@@ -692,6 +698,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       ...(deps.historyRemote
         ? {
             remote: createSchedulerRemoteDeps({
+              translate: t,
               listDevices: deps.historyRemote.listDevices,
               captureAccess: deps.historyRemote.captureAccess,
               captureInvocationGuard: () => getPluginHostToolCaller()?.assertCurrent,
@@ -1351,7 +1358,12 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         const split = sessionId.indexOf('::');
         if (split > 0) {
           if (!deps.historyRemote) return { ok: false as const, errorCode: 'REMOTE_UNSUPPORTED', message: 'Remote task control is unavailable.' };
-          const result = await createRemoteSessionsStatusSetter({ captureAccess: deps.historyRemote.captureAccess, invoke: deps.invokeRemote })({
+          const setRemoteStatus = createRemoteSessionsStatusSetter({
+            captureAccess: deps.historyRemote.captureAccess,
+            captureTargetAccess: deps.captureRemoteControlTargetAccess,
+            invoke: deps.invokeRemote,
+          });
+          const result = await setRemoteStatus({
             deviceId: sessionId.slice(0, split), sessionIds: [sessionId.slice(split + 2)], status: 'deleted',
           });
           return result.ok ? { ok: true as const, sessionId, status: 'deleted' as const } : result;
@@ -1588,10 +1600,15 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           if (!result.ok) return { ...result,
             ...(['DELIVERY_UNKNOWN', 'CREATED_NOT_DELIVERED'].includes(result.errorCode)
               ? { recoverySessionId: qualifiedId, message: `${result.message} Recovery target_session_id: ${qualifiedId}. Do not repeat create.` } : {}) };
-          // The destination reports the provider location relative to itself (null = its own provider).
-          // An older destination reports nothing: keep it unknown.
-          const accepted = { ...result, targetSessionId: qualifiedId, targetDeviceId: device,
-            ...(result.agentDeviceId !== undefined ? { providerDeviceId: result.agentDeviceId } : {}) };
+          const accepted = {
+            ...result,
+            ...(result.worktreeStatus === 'provisioning'
+              ? { wakeKind: 'provisioning' as const, worktreeStatus: 'provisioning' as const }
+              : {}),
+            targetSessionId: qualifiedId,
+            targetDeviceId: device,
+            ...(result.agentDeviceId !== undefined ? { providerDeviceId: result.agentDeviceId } : {}),
+          };
           // Opened from a group: the group shows the task as a card (bot-group-chat.md §10).
           reportGroupTaskCreated(dispatcherSessionId, { taskId: id, deviceId: device, title: result.targetTitle || title?.trim() || normalizeAutoTitle(message) });
           if (recordCreation) {
@@ -1634,10 +1651,11 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
               : {}),
             ...(agentDeviceId !== undefined ? { agentDeviceId } : {}),
           }, true);
-          if (result.ok && result.wakeKind === 'created' && dispatcherSessionId)
+          const localCreated = result.ok && (result.wakeKind === 'created' || result.wakeKind === 'provisioning');
+          if (localCreated && dispatcherSessionId)
             reportGroupTaskCreated(dispatcherSessionId, { taskId: result.targetSessionId, deviceId: null,
               title: result.targetTitle || title?.trim() || normalizeAutoTitle(message) });
-          if (result.ok && result.wakeKind === 'created' && recordCreation) {
+          if (localCreated && recordCreation) {
             try { await recordCreation(result.targetSessionId); }
             catch { return { ...result, responsibilityRecorded: false }; }
           }
@@ -2045,8 +2063,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       archiveWorker: wrap((s, params) => s.archiveWorker(params)),
       updateWorker: wrap((s, params) => s.updateWorker(params)),
       setWorkerRuntime: wrap((s, params) => s.setWorkerRuntime(params)),
-      listAvailableModels: wrap((s, params) => s.listAvailableModels(params)),
-      getWorkspaceInfo: wrap((s, params) => s.getWorkspaceInfo(params)),
+      listAvailableModels: wrap((s, params) => (s.workerApprovalCatalog?.(s) ?? s).listAvailableModels(params)),
+      getWorkspaceInfo: wrap((s, params) => (s.workerApprovalCatalog?.(s) ?? s).getWorkspaceInfo(params)),
       getWorkerStatus: wrap((s, params) => s.getWorkerStatus(params)),
       readWorker: wrap((s, params) => s.readWorker(params)),
     } as OrcaMcpDeps,

@@ -99,6 +99,24 @@ vi.mock('../pendingInteractions', () => ({
 }));
 vi.mock('../apiKey', () => ({ readXdGatewayApiKey: mocks.readXdGatewayApiKey }));
 
+import * as control from '../../../maker-ipc/register';
+import { getMaker } from '../../../maker-host';
+import { readXdGatewayApiKey } from '../apiKey';
+import { persistUserMessage } from '../../messagePersistence';
+import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
+
+bindImRuntimeFixture({
+  maker: getMaker,
+  createSession: options => getMaker().createSession(options),
+  sessionControl: control,
+  listProviders: mocks.listProviders,
+  persistUserMessage,
+  readGatewayKey: readXdGatewayApiKey,
+  pendingHandoff: { peek: async () => null, consume: () => undefined },
+  listPluginEngineViews: mocks.listPluginEngineViews as never,
+  readRemotePluginEngines: mocks.readRemotePluginEngines,
+});
+
 import { createTurnRunner, type ImTurnRunner } from '../turnRunner';
 import type { ImCardBuilders } from '../cardBuilders';
 import type { ImSessionRepo, ImSessionRow } from '../sessionRepo';

@@ -1372,6 +1372,7 @@
     "openPermissionInNewWindow": "Abrir em outra janela"
   },
   "ipcError": {
+    "taskActionSourceControlOff": "O controle remoto está desativado no computador que iniciou esta ação. Abra a tarefa de destino e execute a ação diretamente nela.",
     "DEVICE_LINK_STANDBY": "Outra instância do Cindy neste computador está usando a conexão remota. Feche-a e esta instância assumirá automaticamente.",
     "SUBSCRIPTION_CLAUDE_IDENTITY_UNKNOWN": "$t(subscriptionAccounts.loginIdentityUnknown)",
     "SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH": "$t(subscriptionAccounts.loginIdentityMismatch)",
@@ -2523,7 +2524,8 @@
         "loading": "Lendo configurações do sistema…",
         "loadFailed": "Não foi possível ler as configurações de inicialização. Reabra esta página de configurações para tentar novamente.",
         "saveFailed": "Não foi possível salvar as configurações de inicialização. Tente novamente ou verifique os itens de inicialização do sistema.",
-        "notApplied": "O sistema não aplicou esta configuração. Verifique os itens de inicialização do sistema e tente novamente."
+        "notApplied": "O sistema não aplicou esta configuração. Verifique os itens de inicialização do sistema e tente novamente.",
+        "installation": "Iniciar ao entrar está disponível quando o Cindy é instalado pelo pacote .deb ou no seu diretório de usuário."
       },
       "title": "Comportamento do aplicativo",
       "closeBehavior": {
@@ -2922,7 +2924,7 @@
       "autoUpdateDisabledToast": "Instalação de atualizações durante a inatividade desativada",
       "autoUpdateSaveFailed": "Não foi possível salvar as configurações de atualização automática",
       "analyticsLabel": "Estatísticas de uso",
-      "analyticsDescription": "Se você ativar esta opção, usaremos pseudônimos no lugar dos IDs da sua conta e do seu dispositivo. As visitas recorrentes e os totais de uso por modelo nos ajudam a melhorar o produto. Essas estatísticas não incluem suas conversas, arquivos ou prompts.",
+      "analyticsDescription": "Se você ativar esta opção, usaremos pseudônimos no lugar dos IDs da sua conta e do seu dispositivo para entender as visitas recorrentes e os totais de uso de modelos e melhorar o produto. Suas conversas, arquivos e prompts ficam de fora, e nomes de modelos, canais e endereços de serviço não públicos nunca são enviados.",
       "analyticsEnabledToast": "Estatísticas de uso ativadas",
       "analyticsDisabledToast": "Estatísticas de uso desativadas",
       "analyticsSaveFailed": "Não foi possível salvar as configurações de estatísticas de uso",
@@ -4999,7 +5001,7 @@
       "clearAria": "Desvincular bot de mensagens",
       "clearConfirm": {
         "title": "Desvincular bot de mensagens?",
-        "description": "Desvincular encerrará a conexão WebSocket e removerá o App ID / App Secret / openId do proprietário armazenados localmente. Para reativar, será necessário recriar ou inserir as credenciais novamente.",
+        "description": "Ao desvincular, o bot é desconectado e suas credenciais locais e o vínculo com o proprietário são excluídos. Você pode autorizar novamente por código QR ou link.",
         "confirm": "Desvincular",
         "cancel": "Cancelar"
       },
@@ -5014,7 +5016,19 @@
         "hint": "Envia uma mensagem privada pelo bot vinculado do Feishu ou Lark; apenas quando a janela está sem foco.",
         "disabledHint": "Primeiro configure o bot e envie uma mensagem privada a ele para concluir o vínculo."
       },
-      "bind": "Vincular"
+      "bind": "Vincular",
+      "qr": {
+        "description": "Leia o código com o Feishu ou Lark, ou abra o link de autorização. Confirme para conectar o bot automaticamente.",
+        "qrAlt": "Código QR de autorização do Feishu / Lark",
+        "expiresIn": "O código QR expira em {{seconds}} segundos",
+        "openLink": "Abrir link de autorização",
+        "cancel": "Cancelar autorização",
+        "begin": "Autorizar bot",
+        "retry": "Autorizar novamente",
+        "connecting": "Conectando o bot…",
+        "cardActionHint": "Um bot criado por QR code assina apenas eventos de mensagem. Adicione o evento de ação de card na plataforma aberta para usar os botões.",
+        "cardActionHintAction": "Abrir a plataforma aberta ↗"
+      }
     },
     "wechatBot": {
       "title": "WeChat pessoal",
@@ -7761,16 +7775,24 @@
         "open": "Abrir plugin"
       },
       "replyTarget": {
-        "label": "Quem responde",
-        "cindy": "Tarefas comuns",
-        "cindyHint": "Atendido como tarefa comum na barra lateral usando o projeto e o modelo abaixo. Ou entregue a um parceiro para usar a memória e as configurações dele.",
-        "companionHint": "Mensagens diretas vão para sua conversa com {{name}}, e cada grupo corre separado sob {{name}}. Modelo, permissões e memória seguem {{name}}.",
-        "openCompanion": "Configurações de {{name}}",
-        "summary": "{{name}} responde",
+        "label": "Ao receber mensagens",
+        "cindy": "Abrir novas tarefas",
+        "cindyDescription": "Cada conversa ganha sua própria tarefa, sem a memória de um amigo",
+        "cindyHint": "Cada conversa ganha sua própria tarefa, como uma nova tarefa no Cindy. Entregue a um amigo e ele vai lembrar do que vocês conversaram.",
+        "companionHint": "As mensagens diretas são sua conversa com {{name}}, então dá para continuar no computador; {{name}} acompanha cada grupo separadamente. {{name}} lembra do que vocês conversaram em todo lugar.",
+        "companionHintOfficial": "{{name}} responde com a própria memória e configurações e lembra do que vocês conversaram. As conversas daqui ficam num registro separado da sua conversa com {{name}}.",
+        "openCompanion": "Memória e configurações de {{name}}",
+        "summary": "Entregue a {{name}}",
         "missingCompanion": "Amigo indisponível",
         "busy": "Este bot ainda tem mensagens na fila ou uma tarefa em andamento. Troque quando terminarem.",
         "updateFailed": "Não foi possível trocar. Verifique se o amigo ainda está disponível e tente novamente.",
-        "companionSettingsHint": "Modelo, permissões e memória"
+        "companionSettingsHint": "Lembranças, personalidade, modelo e permissões",
+        "group": "Entregar a um amigo · lembra do que vocês conversaram",
+        "searchPlaceholder_one": "Buscar entre {{count}} amigo",
+        "searchPlaceholder_other": "Buscar entre {{count}} amigos",
+        "searchPlaceholder_many": "Buscar entre {{count}} amigos",
+        "noMatch": "Nenhum amigo corresponde a “{{query}}”",
+        "newBuddy": "Novo amigo…"
       },
       "nav": {
         "back": "Voltar",
@@ -7781,7 +7803,7 @@
         "connected": "Conectados",
         "available": "Mais apps",
         "choose": "Escolha uma app de chat",
-        "cindyReplies": "Tarefas comuns",
+        "cindyReplies": "Abrir novas tarefas",
         "official": "Bot oficial: {{status}}",
         "projects": "Projetos e modelos",
         "projectsHint": "Modelo e permissões de cada projeto quando um app de chat ou plugin inicia uma tarefa nele",
@@ -9410,6 +9432,8 @@
       "errors": {
         "fileInvalid": "Não é um arquivo de plugin .cindy válido",
         "hostUnsupported": "Esta versão do Cindy não consegue ler o formato de manifesto deste plugin.",
+        "reinstallCleanupPending": "A desinstalação anterior do plugin não foi concluída. Tente instalá-lo novamente mais tarde.",
+        "reinstallStartupCleanupPending": "A desinstalação anterior do plugin não foi concluída. O Cindy vai retomar a limpeza na próxima inicialização. Você poderá reinstalar o plugin quando a limpeza terminar.",
         "alreadyInstalled": "Este plugin já está instalado",
         "commandConflict": "O comando dele entra em conflito com um plugin instalado. Desinstale o outro ou renomeie o comando.",
         "idReserved": "{{reservedGhostIdPrefixes}} são reservados para plugins oficiais e não podem ser instalados arrastando um pacote, escolhendo um arquivo ou usando um marketplace de plugins personalizado. Instale o plugin oficial correspondente pelo marketplace de plugins do Cindy",
@@ -10281,11 +10305,14 @@
       },
       "reason": {
         "in-use": "Ainda em uso",
+        "pi-subagent-reference": "Mantido porque um registro de Subagent do Pi ainda faz referência a este worktree",
         "changed": "Conteúdo alterado",
         "kept": "Mantido por solicitação",
         "integrity": "Falha na verificação do backup",
         "storage": "Verifique o espaço em disco e as permissões",
         "identity": "A identidade do diretório precisa de revisão",
+        "conflict": "Conflitos de mesclagem não resolvidos",
+        "submodule": "Contém submódulos do Git inicializados",
         "failed": "Não foi possível concluir a limpeza",
         "pending": "Na fila"
       },
@@ -10900,6 +10927,9 @@
       },
       "partial": "Não foi possível ler alguns computadores agora, então os totais podem estar abaixo do real. Confira o status de cada dispositivo na lista de dispositivos."
     },
+    "referenceValue": "Valor estimado",
+    "partialEstimate": "Parte do uso sem estimativa",
+    "estimateUnavailable": "Sem estimativa",
     "cacheHitTooltip": "Leitura do cache / (entrada + leitura do cache + gravação do cache) — a mesma fórmula do cartão de mensagem.",
     "summary": {
       "title": "Visão geral"
@@ -13422,12 +13452,26 @@
       "resumeToMove": "Retome {{name}} antes de transferir para outro computador",
       "transferBusy": "{{name}} ainda está preparando uma resposta. Mova após o término da resposta",
       "targetUnavailable": "“{{device}}” não está disponível. Ele precisa estar online com o controle remoto ativado",
-      "targetOutdated": "“{{device}}” executa uma versão antiga do Cindy que ainda não consegue rodar {{name}}. Atualize o Cindy nesse computador primeiro",
-      "skillTargetOutdated": "Uma Skill de {{name}} tem um corpo de texto maior que 64 KB que a versão antiga do Cindy em “{{device}}” não consegue receber. Atualize o Cindy nesse computador antes de mover seu amigo. O amigo permanece no computador original",
-      "skillTargetOutdated_skill": "A versão antiga do Cindy em “{{device}}” não consegue receber a Skill “{{slug}}”. O texto tem {{bodyBytes, number}} bytes e excede o limite de 64 KB. {{name}} continua no computador original. Atualize o Cindy no computador de destino e tente novamente.",
-      "targetOutdatedItem": "Mover para “{{device}}” · Cindy antigo",
-      "targetOutdatedMeta": "Cindy antigo",
-      "olderTargetNote": "“{{device}}” executa uma versão antiga do Cindy, então {{name}} vai funcionar lá do jeito anterior: o histórico do chat continua sincronizado, mas as regras e automações do projeto não se aplicam lá.",
+      "projectMoveRefused": "“{{device}}” ainda não pode receber {{name}}. Escolha outro computador.",
+      "skillTargetOutdated": "“{{device}}” não pode receber Skills com conteúdo acima de 64 KB. {{name}} continua funcionando no computador original. Escolha outro computador.",
+      "skillTargetOutdated_skill": "“{{device}}” não pode receber o Skill “{{slug}}”. O conteúdo tem {{bodyBytes, number}} bytes e ultrapassa o limite de 64 KB. {{name}} continua funcionando no computador original. Escolha outro computador.",
+      "projectUnavailableItem": "Mover para “{{device}}” · recursos de projeto limitados",
+      "projectUnavailableMeta": "Recursos de projeto limitados",
+      "projectUnavailableNote": "O histórico do chat continua sincronizado. As regras e automações do projeto não se aplicam em “{{device}}”.",
+      "projectDesktopNotificationUnavailable": "As automações do projeto são executadas normalmente. A nuvem não envia notificações de área de trabalho. As configurações originais voltam a valer ao retornar a um computador com interface gráfica.",
+      "projectSchedules": {
+        "title": "Automações do projeto",
+        "skipped": "Agendamentos indisponíveis neste dispositivo ({{count}})",
+        "configuration": "Não foi possível ler as configurações ou elas usam recursos indisponíveis neste dispositivo.",
+        "empty": "Não há agendamentos do projeto disponíveis neste dispositivo.",
+        "more": "Apenas os primeiros 20 agendamentos são exibidos."
+      },
+      "targetOutdatedItem": "Mover para “{{device}}” · versão anterior do Cindy",
+      "targetOutdatedMeta": "Versão anterior do Cindy",
+      "olderTargetNote": "O histórico do chat continua sincronizado. Quando você atualizar o Cindy em “{{device}}”, as regras e automações do projeto serão aplicadas.",
+      "targetOutdated": "“{{device}}” ainda não pode receber {{name}}. Atualize o Cindy nesse computador ou escolha outro.",
+      "desktopSkillTargetOutdated": "“{{device}}” não pode receber Skills com conteúdo acima de 64 KB. {{name}} continua funcionando no computador original. Atualize o Cindy nesse computador ou escolha outro.",
+      "desktopSkillTargetOutdated_skill": "“{{device}}” não pode receber o Skill “{{slug}}”. O conteúdo tem {{bodyBytes, number}} bytes e ultrapassa o limite de 64 KB. {{name}} continua funcionando no computador original. Atualize o Cindy nesse computador ou escolha outro.",
       "shadowTitle": "Este amigo agora funciona em “{{device}}”",
       "shadowHint": "A conversa aqui é somente leitura.",
       "openOnHome": "Abrir em “{{device}}”",
@@ -13683,7 +13727,8 @@
           "label": "Como conectar",
           "existing": "Usar o bot já configurado em Cindy",
           "manual": "Inserir novas credenciais",
-          "moveNote": "O bot sai de Configurações → Bots de mensagens, que ficará vazio. Suas conversas continuam com {{name}}."
+          "moveNote": "O bot sai de Configurações → Bots de mensagens, que ficará vazio. Suas conversas continuam com {{name}}.",
+          "manualFeishu": "Criar um novo bot por código QR"
         },
         "imessage": {
           "serverUrlLabel": "Servidor BlueBubbles",
@@ -15418,6 +15463,7 @@
         "removeFavorite": "Remover dos favoritos",
         "favoriteConfig": "Configuração salva",
         "recommended": "Recomendado",
+        "deviceCatalog": "Modelos em {{device}}",
         "recommendedConfig": "Configuração recomendada",
         "customized": "Personalizado",
         "reset": "Restaurar configuração recomendada",
@@ -15432,7 +15478,8 @@
         "providerGroupLabel": "{{provider}} · {{group}}",
         "providerGroupRunningOn": "Em execução em {{device}}",
         "providerGroupRunningHere": "Em execução neste computador",
-        "providerGroupUnassigned": "O Grupo de computadores escolhe um computador quando a tarefa começa; o uso passa a ser exibido para esse computador"
+        "providerGroupUnassigned": "O Grupo de computadores escolhe um computador quando a tarefa começa; o uso passa a ser exibido para esse computador",
+        "routeTaskEffort": "Esforço de raciocínio só para esta tarefa (a rota “{{name}}” não muda)"
       },
       "speed": {
         "label": "Velocidade",
@@ -15517,7 +15564,7 @@
           },
           "auto": {
             "label": "Revisão automática",
-            "description": "O agente decide o que precisa de confirmação; você confirma as solicitações que ele fizer."
+            "description": "O agente decide o que precisa de revisão e um modelo de IA aprova suas solicitações de permissão; você confirma quando necessário."
           },
           "plan": {
             "label": "Modo de planejamento",
@@ -16019,6 +16066,9 @@
       "carryConfirm": "Mudar com as alterações",
       "stashConfirm": "Salvar e mudar",
       "startWorktree": "Começar com worktree",
+      "remoteAutoWorktreeSub": "Inicia um novo worktree a partir do código mais recente",
+      "autoWorktreeEnabled": "Worktree ativado — iniciando a partir de {{branch}}",
+      "autoWorktreeSaveFailed": "Não foi possível salvar as configurações do worktree",
       "showFiles": "Ver",
       "hideFiles": "Recolher",
       "running": "Em execução",
@@ -16107,7 +16157,6 @@
       "localGroupHint": "Branches neste computador",
       "remoteOptionSub": "Começar pelo código mais recente da equipe",
       "footerGuideCta": "Novo em branches e worktree? Guia em 30 s",
-      "kbdSwitchHint": "↑↓ navegar",
       "guideTitle": "Guia rápido de branches e worktree",
       "guideBranchTitle": "1. O que é uma branch?",
       "guideBranchDesc": "Um rascunho paralelo do projeto para testar e desenvolver sem afetar a versão principal.",
@@ -18303,6 +18352,7 @@
       "pinFailed": "Falha na operação",
       "muteNotificationsFailed": "Falha ao atualizar as configurações de notificação",
       "deleteFailed": "Falha ao excluir. Tente novamente",
+      "deleteUnconfirmed": "A exclusão ainda não foi confirmada. Atualize a lista de tarefas mais tarde para verificar.",
       "archiveFailed": "Falha ao arquivar. Tente novamente",
       "unarchiveFailed": "Falha ao restaurar. Tente novamente",
       "archiveBlocked": {
@@ -18320,6 +18370,7 @@
         "title": "Arquivar sessão",
         "description": "Arquivar esta sessão? Ela será removida da lista.",
         "dirtyWorktreeWarning": "Esta tarefa contém alterações em arquivos que ainda não foram incluídas em um commit. Por padrão, elas são salvas ao arquivar a tarefa e podem ser restauradas depois na própria tarefa.",
+        "unmergedWorktreeWarning": "Esta tarefa tem conflitos de mesclagem do Git não resolvidos. O arquivamento preserva o diretório do worktree para você resolvê-los, ou marque abaixo para descartar as alterações não confirmadas.",
         "discardChanges": "Descartar alterações sem commit",
         "discardWarning": "As alterações sem commit e os arquivos novos serão perdidos.",
         "discardAndArchive": "Descartar e arquivar",
@@ -18595,7 +18646,32 @@
         "wake": "Mostrar agora",
         "restore": "Restaurar tarefa",
         "process": "Marcar como tratada (arquivar)",
-        "empty": "A caixa de entrada está vazia",
+        "cleared": {
+          "coffee": {
+            "title": "Tudo pronto",
+            "body": "Nada pendente. Pegue um café e descanse um pouco."
+          },
+          "sun": {
+            "title": "Bom trabalho hoje",
+            "body": "Tudo o que precisava de você está resolvido. Saia para pegar um pouco de sol."
+          },
+          "moon": {
+            "title": "Hora de descansar",
+            "body": "Nada está esperando por você. Novos resultados aparecerão aqui."
+          },
+          "sprout": {
+            "title": "Tudo limpo",
+            "body": "Respire fundo, alongue-se e reserve um pouco de espaço para você."
+          },
+          "armchair": {
+            "title": "Caixa vazia",
+            "body": "Fique à vontade e relaxe. Você merece."
+          },
+          "music": {
+            "title": "Ouça uma música",
+            "body": "Seu trabalho está encerrado por enquanto. Coloque os fones e aproveite."
+          }
+        },
         "snoozeFailed": "Não foi possível salvar o horário. Verifique a conexão e atualize o computador que hospeda esta tarefa.",
         "hours": "Em {{count}} horas",
         "hours_one": "Em {{count}} hora",
@@ -18641,15 +18717,27 @@
           "automationMultiTitle_one": "{{count}} automação precisa de atenção",
           "automationMultiTitle_other": "{{count}} automações precisam de atenção",
           "automationMultiDesc": "Afetadas: {{names}}.",
+          "worktreeRecycleSingleTitle": "Limpeza do worktree “{{name}}” pausada",
+          "worktreeRecycleConflictDesc": "Conflitos de mesclagem do Git não resolvidos interromperam a limpeza automática. Resolva-os ou mantenha o diretório.",
+          "worktreeRecycleSubmoduleDesc": "Submódulos do Git inicializados interromperam a limpeza automática. Remova-os ou mantenha o diretório.",
+          "worktreeRecycleIdentityDesc": "A identidade do diretório precisa de revisão antes de continuar a limpeza automática.",
+          "worktreeRecycleStorageDesc": "Espaço em disco ou permissões bloquearam a limpeza automática.",
+          "worktreeRecycleIntegrityDesc": "A verificação do backup falhou; o diretório foi mantido intacto.",
+          "worktreeRecycleFailedDesc": "A limpeza automática não pôde ser concluída. Tente novamente ou mantenha o diretório nas configurações de armazenamento.",
+          "worktreeRecycleMultiTitle_one": "{{count}} limpeza de worktree pausada",
+          "worktreeRecycleMultiTitle_many": "{{count}} limpezas de worktree pausadas",
+          "worktreeRecycleMultiTitle_other": "{{count}} limpezas de worktree pausadas",
+          "worktreeRecycleMultiDesc": "Afetados: {{names}}. Revise nas configurações de armazenamento.",
           "actions": {
             "reconnect": "Reconectar",
             "openProviders": "Abrir provedores",
             "configureGitlab": "Configurar GitLab",
             "openSettings": "Abrir configurações",
-            "inspectAutomation": "Revisar e corrigir",
+            "inspectAutomation": "Ver",
             "viewAutomations": "Ver automações",
             "connectGithub": "Conectar GitHub",
-            "openGithubPlugin": "Abrir plugin GitHub"
+            "openGithubPlugin": "Abrir plugin GitHub",
+            "openWorktreeCleanup": "Gerenciar limpeza"
           }
         }
       },
@@ -21338,7 +21426,13 @@
     "errors": {
       "piStartupCloudFile": "Um arquivo de instruções disponível apenas na nuvem pode estar atrasando a inicialização do Pi: {{path}}. Baixe este arquivo no Finder, espere até que esteja disponível localmente e tente novamente. O tempo limite excedido pode ter outra causa.",
       "remoteEngineMissing": "O computador remoto não tem um mecanismo disponível. Instale um mecanismo nesse computador, reinicie a Cindy e tente novamente.",
+      "remoteEngineMissingOnDevice": "Nenhum mecanismo está disponível em {{deviceName}}. Instale um mecanismo nesse computador, reinicie a {{appName}} e tente novamente.",
+      "remotePiSelectionInvalid": "A versão selecionada do Pi está indisponível no computador remoto. Restaure uma versão funcional do Pi nesse computador. No aplicativo para computador, use Configurações → Sobre → Gerenciar versão do Pi. Reinicie {{appName}} e tente novamente.",
+      "remotePiSelectionInvalidOnDevice": "A versão selecionada do Pi está indisponível em {{deviceName}}. Restaure uma versão funcional do Pi nesse computador. No aplicativo para computador, use Configurações → Sobre → Gerenciar versão do Pi. Reinicie {{appName}} e tente novamente.",
       "remoteCapabilityUnavailable": "O servidor ou computador atual ainda não oferece suporte a esta ação.",
+      "scheduleRemoteAgentLocationUnsupported": "Este dispositivo ainda não pode executar o agente de uma tarefa agendada em outro dispositivo.",
+      "scheduleDesktopNotificationUnsupported": "Este dispositivo ainda não oferece suporte a notificações na área de trabalho",
+      "scheduleBoundModelSelectionUnsupported": "Este dispositivo ainda não pode substituir o modelo, o provedor ou as configurações de raciocínio de uma tarefa agendada vinculada a uma tarefa existente.",
       "hostProfileInUseByDesktop": "Estes dados estão sendo usados pelo aplicativo para desktop da Cindy, que está rodando sozinho. Feche-o e envie novamente.",
       "hostProfileInUseByDesktopAtStart": "Estes dados estão sendo usados pelo aplicativo para desktop da Cindy, que está rodando sozinho, então o serviço em segundo plano da Cindy não foi iniciado. Feche-o, reinicie o serviço em segundo plano da Cindy e abra esta janela da Cindy novamente.",
       "hostProfileInUseByDesktopRetry": "Estes dados estão sendo usados pelo aplicativo para desktop da Cindy, que está rodando sozinho, então não dá para alterar agora. Feche-o e tente novamente.",
@@ -21374,7 +21468,8 @@
       "toolUseLoopDetectedWithCount": "O modelo continuou repetindo chamadas de ferramenta inválidas, então o Cindy interrompeu este turno após {{count}} falhas para evitar um loop infinito. Envie uma nova mensagem para continuar.",
       "toolUseLoopDetectedConsecutiveWithCount": "O modelo repetiu a mesma chamada de ferramenta {{count}} vezes, então o Cindy interrompeu este turno para evitar um loop infinito. Envie uma nova mensagem para continuar.",
       "toolUseLoopDetectedPingPongWithCount": "O modelo continuou alternando entre chamadas de ferramenta, então o Cindy interrompeu este turno após detectar {{count}} chamadas no loop. Envie uma nova mensagem para continuar.",
-      "toolUseLoopDetectedRotationWithCount": "O modelo continuou revezando chamadas de ferramenta, então o Cindy interrompeu este turno após detectar {{count}} chamadas no loop. Envie uma nova mensagem para continuar."
+      "toolUseLoopDetectedRotationWithCount": "O modelo continuou revezando chamadas de ferramenta, então o Cindy interrompeu este turno após detectar {{count}} chamadas no loop. Envie uma nova mensagem para continuar.",
+      "credentialSaveFailed": "Não foi possível salvar as credenciais do bot. Tente novamente."
     },
     "validation": {
       "feishuFieldsRequired": "App ID e App Secret são obrigatórios",
@@ -21463,6 +21558,9 @@
       "customRolePredefinedError": "O nome de função personalizado não pode usar um nome de função predefinido",
       "agentLabel": "Agent",
       "permissionLabel": "Modo de permissão",
+      "permissionRestoreDefault": "Restaurar permissão padrão ({{mode}})",
+      "permissionFollowingDefault": "Permissão padrão ({{mode}})",
+      "permissionRestoreFailed": "Não foi possível restaurar a permissão padrão do Worker",
       "noAvailableModels": "Nenhum modelo {{agent}} disponível. Verifique a conexão e as credenciais do provedor em Configurações.",
       "savedModelUnavailable": "O modelo salvo ou sua origem não está disponível.",
       "pluginEngineNoWorktree": "Workers com mecanismo de plugin não podem usar um worktree. Desative a opção de worktree para criar este Worker.",
@@ -23462,6 +23560,14 @@
     "actionFailed": "Não foi possível concluir a ação do plugin. Tente novamente."
   },
   "mcpApps": {
+    "sessionDisabled": "O plug-in desta tarefa está desativado.",
+    "sessionUninstalled": "O plug-in desta tarefa foi desinstalado.",
+    "sessionPluginDetails": "Gerenciar plug-in",
+    "sessionSource": "Origem da tarefa",
+    "sessionSource_all": "Todas as tarefas",
+    "sessionSource_ordinary": "Tarefas comuns",
+    "sessionSource_plugins": "Tarefas de plug-ins",
+    "sessionOffline": "O computador que fornece esta página está offline.",
     "composerDragFailed": "Não foi possível anexar o arquivo. Arraste-o de novo ou selecione “Adicionar à caixa de texto”.",
     "composerAttachmentFormat": "Use uma imagem, um PDF ou um arquivo de texto simples de até 64 MiB.",
     "composerAttachmentBusy": "Aguarde um momento antes de adicionar outro anexo.",
@@ -23513,7 +23619,40 @@
     "playVideo": "Reproduzir vídeo",
     "openVideoSource": "Abrir vídeo original",
     "calculationUnavailable": "Não foi possível calcular este valor.",
-    "incomplete": "Parte do conteúdo não pôde ser exibida."
+    "incomplete": "Parte do conteúdo não pôde ser exibida.",
+    "run": "Executar",
+    "callDone": "Enviado",
+    "callUnavailable": "A ação deste botão não está disponível. Peça ao assistente para verificá-la.",
+    "callFailed": "Não deu certo. O que você preencheu foi mantido; tente de novo.",
+    "callNeedsDesktopUpdate": "Atualize o Cindy no computador que executa esta tarefa para usar este botão.",
+    "resultTooLarge": "Concluído, mas o resultado é grande demais para aparecer aqui.",
+    "addRow": "Adicionar linha",
+    "removeRow": "Remover linha",
+    "step": {
+      "done": "concluído",
+      "current": "em andamento",
+      "pending": "não iniciado",
+      "failed": "recusado"
+    },
+    "expand": "Ver em tela cheia",
+    "close": "Fechar",
+    "showMore": "Ver tudo",
+    "showLess": "Ver menos",
+    "annotate": {
+      "select": "Selecionar",
+      "pan": "Mover visualização",
+      "point": "Ponto",
+      "box": "Caixa",
+      "brush": "Pincel",
+      "arrow": "Seta",
+      "undo": "Desfazer",
+      "redo": "Refazer",
+      "remove": "Excluir marcação",
+      "zoomIn": "Ampliar",
+      "zoomOut": "Reduzir",
+      "fit": "Ajustar à tela",
+      "imageUnavailable": "Esta imagem não está disponível."
+    }
   },
   "setupMigration": {
     "title": "Assistente de migração",
@@ -24169,6 +24308,8 @@
     "verifyAccountAria": "Verificar {{name}} no navegador",
     "verifyAccountDetail": "O serviço pede que você verifique esta conta no navegador antes de usá-la. A cota aparece quando você terminar e voltar.",
     "loginIdentityMismatch": "Você entrou em outra conta. Entre novamente e escolha a conta exibida nesta linha.",
+    "loginSignedInAs": "A conta não corresponde · agora {{identity}}",
+    "loginSignedInElsewhere": "A linha de comando ainda está conectada a outra conta, então entrar novamente não vai trocá-la. Saia primeiro na linha de comando e depois escolha Entrar novamente. Se você adicionou a conta separadamente, remova-a e adicione-a de novo.",
     "unassigned": "Conta não atribuída",
     "boundUnavailable": "Conta indisponível",
     "providerManagedAuth": "O provedor atual do Codex não disponibiliza informações da conta do ChatGPT. Ao adicionar o provedor, selecione “$t(subscriptionAccounts.signIn.anotherAccount)” para usar uma pasta separada.",
@@ -24259,7 +24400,7 @@
     "title": "Roteamento inteligente",
     "description": "Combine fontes que você já tem em Provedores em uma única opção. Escolha-a em Roteamento inteligente no seletor de modelos e a Cindy decide qual fonte usar.",
     "routes": "Rotas",
-    "routesDescription": "Combine várias fontes em uma única opção. Uma fonte pode ser um provedor inteiro (escolha um modelo como sempre e a rota decide qual deles o executa) ou um modelo específico. Provedores da mesma marca são combinados automaticamente.",
+    "routesDescription": "Combine várias fontes em uma única opção. Uma rota personalizada reúne vários modelos específicos e escolhe um para usar. Um provedor combinado une várias contas ou computadores do mesmo provedor: escolha um modelo como sempre e a rota decide qual deles o executa. Provedores da mesma marca são combinados automaticamente.",
     "sourceCount_one": "{{count}} fonte",
     "sourceCount_many": "{{count}} fontes",
     "sourceCount_other": "{{count}} fontes",
@@ -24358,14 +24499,15 @@
       "name": "Nome",
       "nameHint": "Aparece no seletor de modelos.",
       "routeType": "Tipo de rota",
-      "routeTypeModel": "Rota de modelos",
-      "routeTypeProvider": "Rota de provedores",
+      "routeTypeModel": "Rota personalizada",
+      "routeTypeProvider": "Provedor combinado",
       "switchTypeConfirmTitle": "Trocar o tipo de rota?",
       "switchTypeConfirmDescription": "As fontes já adicionadas serão removidas. O nome, a regra de escolha e as exceções permanecem.",
       "switchTypeConfirmTargetWarning": "As exceções de horário de outras rotas que apontam para esta rota também serão removidas.",
       "switchTypeConfirmAction": "Trocar tipo",
       "pick": "Qual usar",
       "moreStrategies": "Mais opções",
+      "retiredStrategies": "Não é mais oferecido",
       "effort": "Esforço de raciocínio",
       "effortUnset": "Não definido",
       "effortHint": "Se o modelo escolhido não oferecer suporte a este nível, ele roda com o próprio padrão.",
@@ -24376,13 +24518,11 @@
       "sourcesEmpty": "Modelos diferentes podem ficar juntos · A tarefa mostra qual foi usado · Adicione abaixo um modelo conectado",
       "sourcesEmptyMerged": "Ainda não há fontes. Adicione abaixo um provedor conectado.",
       "sourcesFull": "Uma rota aceita até {{count}} fontes.",
-      "addSource": "Adicionar rota de modelos",
+      "addSource": "Adicionar modelo",
       "chooseModel": "Escolher um modelo",
       "editSource": "Editar origem",
       "duplicateSource": "Esta rota já contém esta combinação de origem, modelo e mecanismo.",
       "notConnected": "Sem conexão",
-      "moveUp": "Mover para cima",
-      "moveDown": "Mover para baixo",
       "remove": "Remover desta rota",
       "useSource": "Permitir que esta rota use {{name}}",
       "try": {
@@ -24425,14 +24565,28 @@
         "sameHour": "O início e o fim não podem ser o mesmo horário.",
         "full": "Até {{count}} exceções.",
         "needOtherRoute": "Crie outra rota para poder trocar para ela por horário."
-      }
+      },
+      "sourceEffortFollow": "Seguir a rota",
+      "sourceEffort": "Esforço de raciocínio desta fonte"
     },
     "overview": {
       "mapTitle": "Como as novas tarefas escolhem um modelo",
-      "mapDescription": "Da esquerda para a direita: a rota que uma nova tarefa segue e a fonte em que ela termina. Clique em uma rota para alterá-la.",
+      "mapDescription": "Da esquerda para a direita: a rota que uma nova tarefa segue, a fonte em que ela termina e, quando essa fonte abrange vários computadores ou contas, o computador e a conta que ela recebe. Clique em uma rota para alterá-la.",
       "columnSources": "Fontes",
+      "columnComputers": "Computadores",
+      "columnAccounts": "Contas",
       "columnEmpty": "Nenhuma ainda",
       "openRoute": "Abrir a rota “{{name}}”",
+      "openProvider": "Abrir as configurações do provedor {{name}}",
+      "balance": {
+        "average": "{{percent}}% restante em média",
+        "left": "Cota restante",
+        "payg": "Por uso",
+        "paygNote": "Cobrança por uso, sem cota de assinatura",
+        "unreadable": "Não é possível ler a cota",
+        "off": "Fora de uso",
+        "memberNote": "{{name}}: {{note}}"
+      },
       "recentTitle": "Escolhas recentes",
       "recentEmpty": "Nenhuma tarefa usou uma rota ainda.",
       "keptOriginal": "Nada nela estava disponível, então a tarefa manteve o modelo que você tinha escolhido.",
@@ -24440,7 +24594,8 @@
       "latest": "O caminho que a última tarefa seguiu"
     },
     "switchOffer": {
-      "action": "Continuar com {{model}}"
+      "action": "Continuar com {{model}}",
+      "failed": "Não foi possível trocar para {{model}}. A tarefa continua no modelo atual."
     },
     "auto": {
       "accounts_one": "{{count}} conta",
@@ -24449,11 +24604,10 @@
       "computers_one": "{{count}} computador",
       "computers_many": "{{count}} computadores",
       "computers_other": "{{count}} computadores",
-      "pickFor": "Estratégia de {{name}}",
       "hiddenTag": "Oculta",
       "show": "Mostrar no seletor de modelos",
-      "assignedBy": "Novas tarefas são atribuídas por “{{strategy}}”",
-      "adjust": "Ajustar em Roteamento inteligente"
+      "routedAccounts": "Cada uma destas contas é uma fonte própria na rota “{{route}}” do roteamento inteligente: qual é usada e em que ordem se define lá.",
+      "viewInRouting": "Ver em Roteamento inteligente"
     },
     "sources": {
       "models_one": "{{count}} modelo",
@@ -24463,16 +24617,24 @@
       "chooseProvider": "Escolher um provedor",
       "removeAria": "Remover {{name}} desta rota",
       "note": "As rotas automáticas acompanham seus provedores conectados. Não é possível adicionar nem remover membros, mas você pode reordená-los, definir pesos, desativar um deles, mudar a estratégia ou ocultar a rota.",
-      "providers_one": "{{count}} provedor",
-      "providers_many": "{{count}} provedores",
-      "providers_other": "{{count}} provedores",
-      "addWhole": "Adicionar rota de provedores",
-      "addWholeHint": "Todos os modelos dele entram nesta rota. No seletor de modelos, a rota funciona como um provedor: escolha um modelo como sempre e a rota decide qual membro o executa.",
-      "addModelHint": "Adicione um modelo de um provedor. Ao escolher esta rota, uma dessas fontes é escolhida pela estratégia."
+      "addWhole": "Adicionar provedor",
+      "addWholeHint": "Combine vários provedores, contas ou computadores em um só: escolha um modelo como sempre e a rota decide qual deles o executa.",
+      "addModelHint": "Reúna vários modelos específicos; a rota escolhe um para usar.",
+      "shownModels": "Modelos exibidos",
+      "shownModelsNote": "Estes interruptores só decidem se um modelo aparece no seletor de modelos. Por padrão, seguem os membros: se algum membro exibe o modelo, ele é exibido aqui. As mudanças feitas aqui valem só para esta rota e as configurações dos membros não mudam; as tarefas que já usam um modelo não exibido continuam funcionando.",
+      "showModel": "Exibir {{name}} nesta rota",
+      "memberHidden": "Não exibido no provedor",
+      "stoppedModels": "Modelos desativados",
+      "stoppedModelsNote": "Estes modelos estão desativados nas páginas de provedor dos membros, então esta rota não pode usá-los. Para recuperar um, ative-o na página desse provedor.",
+      "stoppedTag": "Desativado",
+      "sameModelsNamed": "Somente {{models}}",
+      "sameModelsCount_one": "Somente {{count}} modelo correspondente",
+      "sameModelsCount_many": "Somente {{count}} modelos correspondentes",
+      "sameModelsCount_other": "Somente {{count}} modelos correspondentes"
     },
     "kinds": {
-      "byModel": "Por modelo",
-      "byProvider": "Por provedor"
+      "byModel": "Rotas personalizadas",
+      "byProvider": "Provedores combinados"
     },
     "buddies": {
       "title": "Modelos dos parceiros",
@@ -24499,7 +24661,7 @@
     "turnSwitch": {
       "preflightUnavailable": "Fonte atual indisponível ou sem cota; trocada antes de enviar",
       "imageInput": "A mensagem tem imagens; trocado para uma fonte com visão",
-      "cacheExpired": "Janela de cache expirada; fonte reescolhida pela estratégia da rota"
+      "cacheExpired": "Tarefa retomada após uma longa pausa; fonte reescolhida pela rota"
     }
   },
   "projectSettings": {

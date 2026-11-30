@@ -539,15 +539,11 @@ export function useCCAgentChat(
 
   const stopSession = useCallback(() => {
     if (!sessionId) return;
-    // Queue Stop semantics (2026-06): if anything is queued, Stop means
-    // "abort current turn and pause the whole queue", not "remove the newest
-    // queued draft" or "shift immediately to the next one".
-    const snap = makerChatStore.getSnapshot(sessionId);
-    if (snap.pendingQueue.length > 0) {
-      makerChatStore.stopSession(sessionId, { keepQueue: true, pauseQueue: true });
-      return;
-    }
-    makerChatStore.stopSession(sessionId);
+    // Queue Stop semantics: always preserve and pause any queued or not-yet-dispatched
+    // messages on main (including pre-dispatch turns, pending steers, or messages that
+    // arrived on main ahead of the renderer snapshot). If main has no queued/returned
+    // items, pauseQueue stays a no-op.
+    makerChatStore.stopSession(sessionId, { keepQueue: true, pauseQueue: true });
   }, [sessionId]);
 
   const clearSession = useCallback(() => {

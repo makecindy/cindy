@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { getActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
 import { createMakerSteerTransaction } from '../../../desktop/src/main/maker-ipc/makerSteerTransaction.ts';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION } from '../../../desktop/src/main/maker-ipc/autoReviewUserIntent.ts';
@@ -87,7 +88,8 @@ export function createTurnExecutor(deps) {
   const bindings = new Map();
   const wireNotes = createWireNoteMemory();
   const log = createLogger('host-input');
-  const assertHostTaskExecutionSupported = facts => assertSupported(facts, Boolean(deps.getOrca?.()));
+  const assertHostTaskExecutionSupported = facts =>
+    assertSupported(facts, Boolean(deps.getOrca?.()), facts.companionReady === true);
   // Context recovery of a terminal error (context-recovery.ts); without a recovery factory the
   // listener behaves as before.
   const recovery = deps.getRecoveryRollover ? createHostContextRecovery({ getRollover: deps.getRecoveryRollover,
@@ -359,10 +361,22 @@ export function createTurnExecutor(deps) {
   // hands the coordinator its done and runs the settled-turn hooks. Host-only (/api/chat, chat.mjs): a
   // stream that followed the silent stop ends with the recorded receipt (skipped, or its decision failed);
   // an exhausted one already ended on its banner's error, a stopped one on its interrupted receipt.
+  const silentStopSettled = new EventEmitter();
   function endSilentStopTurn(sessionId, turn, reason) {
     turn.silentStopPending = false;
     if (turn.resumeOf !== undefined) deps.resumeAnswered?.(sessionId, turn.resumeOf);
     void finish(sessionId, turn).then(() => {
+      if (deps.isCurrent()) {
+        // A failing subscriber must not block the other subscribers or the receipt.
+        // If once subscribers are added, use rawListeners() so their wrappers remove themselves.
+        for (const listener of silentStopSettled.listeners('task:' + sessionId)) {
+          try {
+            listener.call(silentStopSettled, sessionId, reason);
+          } catch {
+            log.warn('Silent-stop settlement listener failed');
+          }
+        }
+      }
       // A turn the owner boundary interrupted gets no receipt from here (/api/chat ends on the boundary's).
       if (reason === 'exhausted' || turn.abortRequested || turn.interruptedByShutdown
         || typeof turn.clientId !== 'string' || !deps.isCurrent()) return;
@@ -1366,6 +1380,18 @@ export function createTurnExecutor(deps) {
       if (deps.getMaker()?.getSession(session.id) !== session) throw new Error('Host Session was replaced');
       listen(session.id, session);
     },
+    noteSilentStopUserSend(id) {
+      deps.getAutoResume?.()?.silentStopAutoResumeGuard.noteUserSend(id);
+    },
+    onSilentStopSettled(id, listener) {
+      const event = 'task:' + id;
+      silentStopSettled.on(event, listener);
+      return () => silentStopSettled.off(event, listener);
+    },
+    async cancelUndispatchedHostTurn(id) {
+      const turn = turns.get(id);
+      if (turn?.direct && turn.running) await finish(id, turn);
+    },
     async beginHostTurn(id) {
       deps.assertCurrent();
       const session = deps.getMaker()?.getSession(id);
@@ -1387,6 +1413,15 @@ export function createTurnExecutor(deps) {
       })();
       try { await turn.preparing; }
       catch (error) { turn.running = false; throw error; }
+      // A failed Session.send rolls back its reserved generation. Compare our
+      // captured record instead of the Session's live generation after the send.
+      return async () => {
+        if (turns.get(id) !== turn || turn.session !== session || turn.generation !== generation
+          || !turn.running || turn.terminal) return;
+        const live = deps.getMaker()?.getSession(id);
+        if (live && live !== session) return;
+        await finish(id, turn);
+      };
     },
     steer,
     readExecutionSession,
@@ -1517,20 +1552,24 @@ export function createTurnExecutor(deps) {
       await history.drain();
       await retryHistoryWrites(id, history, turn);
     },
-    async close(id, canRetryPersistence) {
+    async close(id, canRetryPersistence, { deleted = false } = {}) {
       deps.interactions?.detach(id);
       const turn = turns.get(id);
-      await turn?.settlement;
       const history = histories.get(id);
-      await history?.drain();
-      if (history && (history.hasFailedWrites() || (canRetryPersistence && turn?.persistenceError))) {
-        if (!canRetryPersistence?.()) throw new Error(turn?.persistenceError || 'Reply persistence is incomplete');
-        deps.assertCurrent();
-        try { await retryHistoryWrites(id, history, turn); }
-        catch (error) {
-          if (turn) turn.persistenceError = errorText(error);
-          deps.onPersistenceError(id, error);
-          throw error;
+      // 0163 makes a committed deletion the history boundary. Pending or failed
+      // history writes cannot be recovered and must not prevent closing the task.
+      if (!deleted) {
+        await turn?.settlement;
+        await history?.drain();
+        if (history && (history.hasFailedWrites() || (canRetryPersistence && turn?.persistenceError))) {
+          if (!canRetryPersistence?.()) throw new Error(turn?.persistenceError || 'Reply persistence is incomplete');
+          deps.assertCurrent();
+          try { await retryHistoryWrites(id, history, turn); }
+          catch (error) {
+            if (turn) turn.persistenceError = errorText(error);
+            deps.onPersistenceError(id, error);
+            throw error;
+          }
         }
       }
       releaseBinding(id);

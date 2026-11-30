@@ -88,6 +88,7 @@
     "./presentation-localization": "./src/presentationLocalization.ts",
     "./queue": "./src/queue.ts",
     "./schedule-delete": "./src/scheduleDelete.ts",
+    "./schedule-errors": "./src/scheduleErrors.ts",
     "./schedule-events": "./src/scheduleEvents.ts",
     "./schedule-form": "./src/scheduleForm.ts",
     "./schedule-model": "./src/scheduleModel.ts",

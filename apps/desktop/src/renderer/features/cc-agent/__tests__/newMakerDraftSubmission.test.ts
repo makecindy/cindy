@@ -31,7 +31,7 @@ import { isSharedTaskPeer } from '@cindy/device-link';
 import { controlledComputerSupportsRemoteAgent, selectControlledTaskAgentDevices } from '@/lib/controlledTaskAgentLocation';
 import { modelCatalogKey } from '../../../../shared/controlledModelCatalog';
 import { DraftDirectoryRecovery, type DraftDirectoryRecoveryContext } from '../draftDirectoryRecovery';
-import { isRemoteEngineMissing } from '@/lib/remoteCapabilityNotices';
+import { getRemoteCreateEngineErrorMessage } from '@/lib/remoteCapabilityNotices';
 import { extractIpcError } from '@/utils/ipcError';
 import { createIpcError } from '../../../../shared/ipc-errors';
 import { dbToMakerAgentKind } from '../../../../shared/agentKindConversion';
@@ -215,6 +215,8 @@ async function submit(options: {
   pluginRoute?: () => Promise<GhostStartTaskRouteResult>;
   /** 选了模型组：发送时解析出的结果。 */
   modelGroupRoute?: ModelGroupResolveResult;
+  /** 底栏给这个任务单独调过的推理强度(键 = 设备 id + 换行 + 路由 id)。 */
+  routeTaskEffort?: { key: string; effort: string };
   /** 这台电脑的路由配置里有供应商路由展开出来的路由；草稿没有记着任何路由。 */
   sourceRoutes?: ModelGroupsConfig;
   /** 草稿那台电脑的模型目录读到哪一步；默认 ready。 */
@@ -238,6 +240,7 @@ async function submit(options: {
   skills?: AgentSkillCommand[];
   worktreeSkills?: AgentSkillCommand[];
   deviceId?: string;
+  deviceName?: string;
   navigate?: (path: string, options: unknown) => void;
   onPreview?: (params: { remoteSessionId: string }, title: unknown, message: { clientId: string; createdAt: string; content: string }) => void;
   createRemote?: (id: string) => Promise<{ sessionId: string; workDir: string }>;
@@ -411,6 +414,9 @@ async function submit(options: {
     sourceRoutesImplicit: !!options.sourceRoutes && !options.deviceId,
     modelGroupsConfig: options.sourceRoutes ?? { routes: [] },
     implicitSourceRouteSelection,
+    // 底栏给这个任务单独调过的推理强度(按路由记)；用例不传时为没调过。
+    routeTaskEffortRef: { current: options.routeTaskEffort ?? null },
+    setRouteTaskEffort: vi.fn(),
     // 远程控制草稿由被控那台选；这里直接给出那台(或本机)的选路结果。
     isExcludedDraftFallback, modelGroupOwnerDevice, resolveDraftModelGroup: vi.fn(async () => options.modelGroupRoute ?? null), writeModelGroupRouteNote: noop,
     bindModelGroupSession: vi.fn(), commitModelGroupDecision: vi.fn(), modelGroupLocationName: () => '', keptModelNameForGroupNote: () => '', i18n: { language: 'en' },
@@ -470,7 +476,7 @@ async function submit(options: {
     effectiveRemoteHostId: options.remoteHostId, effectiveAgentDeviceId: options.agentDeviceId,
     effectiveWorkingDir: options.workingDir ?? (hasWorktree || options.worktree ? baseRepo : options.remoteHostId ? '/remote/project' : null),
     effectiveExtraDirs: [], effectiveWritableDirs: [], effectiveFastMode: false, effectivePlanMode: false,
-    effectiveDeviceLinkDeviceId: options.deviceId, effectiveDeviceLinkDeviceName: options.deviceId,
+    effectiveDeviceLinkDeviceId: options.deviceId, effectiveDeviceLinkDeviceName: options.deviceName ?? options.deviceId,
     catalogDeviceId: modelCatalogKey(options.agentDeviceId ?? options.deviceId, options.catalogHostDeviceId),
     agentCatalogProviders: providers, deviceProvidersLoading: false, deviceProvidersUnsupported: false,
     deviceModelVisibilityOverrides: undefined, isModelSelectableForNewRoute, isDeviceModelVisible,
@@ -489,7 +495,7 @@ async function submit(options: {
     getDataOwnerGeneration: () => ({ dataOwnerId: 'fixture' }), dataOwnerId: 'fixture',
     isDataOwnerGenerationCurrent: () => currentOwner,
     markSendInFlight: (value: boolean) => { if (value) started = true; else done(); },
-    t: (key: string) => key, authVendor: agentKind,
+    t: (key: string, values?: { deviceName?: string }) => values?.deviceName ? key + ': ' + values.deviceName : key, authVendor: agentKind,
     vendorAuthGate: { checkAndConfirm },
     localDraftSessionIdRef: { current: 'draft-id' },
     optimisticFirstMessageTitle: () => options.titlePreview ?? null, autoTitleLabels: {},
@@ -537,7 +543,7 @@ async function submit(options: {
     // The real two-step precreation, over an in-memory cleanup ledger.
     precreateRemoteDraftWorktree, makeRemoteWorktreeProgress: () => ({ start: noop, named: noop, end: noop }),
     showWorktreeError: (error: unknown) => errors.push(error),
-    getRemoteWorkingDirErrorMessage: () => null, isRemoteEngineMissing,
+    getRemoteWorkingDirErrorMessage: () => null, getRemoteCreateEngineErrorMessage,
     emitAutoTitlePreviewCleared: noop, restoreRemoteOptimisticDraft: vi.fn(),
     normalizeAutoTitle: () => options.titlePreview ?? null,
     isLocalGoalWorktreeCleanupPendingError: () => false,
@@ -641,17 +647,30 @@ describe('homepage submission to Main admission and first-message handoff', () =
     const result = await submit({ entry, deviceId: 'task-computer', rememberedPluginEngineDeviceId: 'engine-computer' });
     expect(result.invokeRemote).toHaveBeenCalledWith('task-computer', 'maker:create-session', [expect.objectContaining({ agentKind: 'pi' })]);
   });
-  // Cloud status gap 6 / unit: a controlled computer refuses create-session
-  // before committing a task. The real submit callbacks must show install guidance.
-  it.each(['send', 'goal'] as const)('localizes the missing remote engine during %s', async (entry) => {
+  // Cloud status gap 5 / unit: real send and goal callbacks receive a create
+  // refusal for a named target. Guidance must name that computer before sending or setting the goal.
+  it.each(['send', 'goal'] as const)('names the computer with no engine during %s', async (entry) => {
     const result = await submit({
-      entry, deviceId: 'task-computer',
+      entry, deviceId: 'task-computer', deviceName: 'Fixture Tower',
       createRemote: async () => { throw new Error('[PRECONDITION_FAILED] binary_not_ready: No Agent engine is available'); },
     });
     expect(result.sendMessage).not.toHaveBeenCalled();
     expect(result.setGoal).not.toHaveBeenCalled();
-    if (entry === 'send') expect(result.toastError).toHaveBeenCalledWith('logic.errors.remoteEngineMissing');
-    else expect(result.errors.at(-1)).toMatchObject({ message: 'logic.errors.remoteEngineMissing' });
+    if (entry === 'send') expect(result.toastError).toHaveBeenCalledWith('logic.errors.remoteEngineMissingOnDevice: Fixture Tower');
+    else expect(result.errors.at(-1)).toMatchObject({ message: 'logic.errors.remoteEngineMissingOnDevice: Fixture Tower' });
+  });
+
+  it.each([
+    { name: 'task-computer', reason: 'binary_not_ready', expected: 'logic.errors.remoteEngineMissing' },
+    { name: 'Fixture Tower', reason: 'pi_selection_invalid', expected: 'logic.errors.remotePiSelectionInvalidOnDevice: Fixture Tower' },
+    { name: 'Fixture Tower', reason: 'MODEL_VISIBILITY_NOT_READY', expected: 'ccAgent.draft.createSessionFailed' },
+  ])('shows the correct send recovery for $reason', async ({ name, reason, expected }) => {
+    const result = await submit({
+      deviceId: 'task-computer', deviceName: name,
+      createRemote: async () => { throw new Error('[PRECONDITION_FAILED] ' + reason + ': Could not create the task.'); },
+    });
+    expect(result.toastError).toHaveBeenCalledWith(expected);
+    expect(result.sendMessage).not.toHaveBeenCalled();
   });
 
   // Choosing a one-task alternate model (for example a built-in model on another
@@ -1151,6 +1170,23 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(bindModelGroupSession).toHaveBeenCalledWith(expect.any(String), { type: 'route', id: 'r1' }, route);
     expect(bindModelGroupSession.mock.invocationCallOrder[0]).toBeLessThan(result.sendMessage.mock.invocationCallOrder[0]);
     expect(commitModelGroupDecision.mock.invocationCallOrder[0]).toBeGreaterThan(result.sendMessage.mock.invocationCallOrder[0]);
+  });
+
+  // 2026-11-29 用户裁决「只改这一个任务」/ unit：草稿在底栏给选中的路由调过推理强度时，两条新建路径都把它当作任务自己的
+  // 传给选路，任务按选路给的档位建，并在绑定上记下(之后换来源沿用)。没调过时照旧，不多传。
+  it.each(['send', 'goal'] as const)('passes a route draft\'s own effort to routing and the binding (%s)', async (entry) => {
+    // 夹具模型没有档位：选路(主进程)核对后不带档，这里只看草稿把什么交给选路和绑定。
+    const route = { agentKind: 'pi' as const, model: modelId, providerId };
+    const result = await submit({ entry, routeTaskEffort: { key: '\nr1', effort: 'high' }, modelGroupRoute: {
+      outcome: 'routed', groupName: 'Fixture', modelName: modelId, sourceName: 'Local',
+      route, why: 'order', quota: null, trace: [], decisionId: 'decision',
+    } });
+    expect(result.errors).toEqual([]);
+    const { resolveDraftModelGroup, bindModelGroupSession } = result.environment;
+    expect(resolveDraftModelGroup).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      context: expect.objectContaining({ effort: 'high', taskEffort: true }),
+    }));
+    expect(bindModelGroupSession).toHaveBeenCalledWith(expect.any(String), { type: 'route', id: 'r1' }, route, { taskEffort: true });
   });
 
   // 模型组选到另一台电脑上的来源：两条新建路径都要把运行位置带进任务，登录检查读那台的目录，

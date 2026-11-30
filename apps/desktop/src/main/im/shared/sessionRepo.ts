@@ -1,4 +1,3 @@
-import { mayRefineTaskTitle } from '../../maker-ipc/createdTaskTitles.js';
 /**
  * main/im/shared/sessionRepo.ts
  * ---------------------------------------------------------------------------
@@ -13,6 +12,8 @@ import { mayRefineTaskTitle } from '../../maker-ipc/createdTaskTitles.js';
  * 只附加 SDK handle。
  */
 
+import { readImRuntimePorts } from './runtimePorts.js';
+import { mayRefineTaskTitle } from '../../maker-ipc/createdTaskTitles.js';
 import { randomUUID } from 'node:crypto';
 
 import { and, desc, eq, sql } from 'drizzle-orm';
@@ -34,7 +35,6 @@ import {
   type ResolvedImSessionDefaults,
 } from '../defaultSessionSettings';
 import { buildImDefaultRouteRecord } from './channelDefaultRoute';
-import { broadcastSessionCreated, broadcastSessionPatched } from './sessionBroadcast';
 import { captureChannelAccount, openChannelSession } from './openChannelSession';
 import { getModelGroupStartBridge } from '../../model-groups/startBridge.js';
 import type { ImOrchestratorConfig, ImSessionNamespace } from './types';
@@ -366,11 +366,11 @@ export function createImSessionRepo(
         );
         // 软删行已从 sidebar 消失,patched 增量对不存在的行无效;
         // created 触发 renderer 重拉列表,让会话重新出现。
-        broadcastSessionCreated(row.id);
+        readImRuntimePorts().sessionCreated(row.id);
       } else if (result.workspaceKindCorrected) {
         log.info(`corrected ${ns.source} session workspaceKind id=${row.id} -> ${workspaceKind}`);
         // 行会跨分组移动, patched 增量覆盖不了归组变化 —— 与 switchSessionWorkingDir 同理。
-        broadcastSessionCreated(row.id);
+        readImRuntimePorts().sessionCreated(row.id);
       }
       return {
         id: row.id,
@@ -564,7 +564,7 @@ export function createImSessionRepo(
       if (persisted?.isFreshInsert && defaults.modelGroupStart) {
         getModelGroupStartBridge()?.attach(result.id, defaults.modelGroupStart);
       }
-      broadcastSessionCreated(result.id);
+      readImRuntimePorts().sessionCreated(result.id);
       // Native group/channel names are authoritative only while this fresh row still has its draft title.
       if (ns.resolveSessionTitle && persisted?.isFreshInsert) {
         try {
@@ -579,7 +579,7 @@ export function createImSessionRepo(
             assertAccount();
             if (updated.length) {
               result.initialTitle = resolved;
-              broadcastSessionPatched(result.id, { title: resolved });
+              readImRuntimePorts().sessionPatched(result.id, { title: resolved });
             }
           }
         } catch (err) {
@@ -685,9 +685,9 @@ export function createImSessionRepo(
               `agent=${fresh.agentKind} model=${fresh.model} effort=${fresh.effort} ` +
               `provider=${fresh.providerId ?? 'default'} permissionMode=${fresh.permissionMode}`,
           );
-          broadcastSessionCreated(fresh.id);
+          readImRuntimePorts().sessionCreated(fresh.id);
           if (previous && result.previousStatus !== 'deleted') {
-            broadcastSessionPatched(previous.id, { status: 'archived' });
+            readImRuntimePorts().sessionPatched(previous.id, { status: 'archived' });
           }
           return { current: fresh, previous };
         };
@@ -831,7 +831,7 @@ export async function resetSessionToDefaults(
   if (laneWorkspace && (
     previousWorkspace?.workingDir !== laneWorkspace.workingDir ||
     previousWorkspace?.workspaceKind !== laneWorkspace.workspaceKind
-  )) broadcastSessionCreated(sessionId);
+  )) readImRuntimePorts().sessionCreated(sessionId);
 }
 
 /**
@@ -859,7 +859,7 @@ export async function switchSessionWorkingDir(
       listPreviewRole: null,
     })
     .where(eq(sessions.id, sessionId));
-  broadcastSessionCreated(sessionId);
+  readImRuntimePorts().sessionCreated(sessionId);
 }
 
 /** 读取 `/model` 修改前的持久化路由快照，用于失败时恢复运行态。 */

@@ -4,6 +4,7 @@ import { fastModeFromStorage, fastModeToStorage } from '@cindy/maker-shared';
 import { extractToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
 import { runPluginUsageTransaction } from './pluginUsageTx.js';
 import { runSessionImportTransaction } from './sessionImportTx.js';
+import { registerPluginPage, updatePluginPage } from './pluginPageRegistration.js';
 import { runTaskTagsTransaction } from './taskTagsTx.js';
 import { botsPruneEmptyLegacyRoutineHistory } from './botLegacyRoutineHistoryTx.js';
 import { recordMediaSpend } from './mediaSpendTx.js';
@@ -143,6 +144,10 @@ function dispatchTransaction(db: Database.Database, args: unknown): unknown {
       return sessionAgentSwitchFallback(db, txArgs);
     case 'context.rebuild':
       return contextRebuild(db, txArgs);
+    case 'pluginTasks.createPage':
+      return registerPluginPage(db, txArgs as unknown as Parameters<typeof registerPluginPage>[1]);
+    case 'pluginTasks.updatePage':
+      return updatePluginPage(db, txArgs as unknown as Parameters<typeof updatePluginPage>[1]);
     case 'mcpApps.viewState.save':
       return saveMcpAppViewState(db, txArgs);
     case 'message.insert':

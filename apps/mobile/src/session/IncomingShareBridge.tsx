@@ -11,17 +11,17 @@ import {
 } from '@/session/incomingShare';
 
 /**
- * 根级 Share Extension 桥：未登录时先保留 App Group payload；登录、路由都就绪后
- * 再选择任务或伙伴。目标编辑器领取成功后才清除原生 payload。
+ * 根级系统分享桥（iOS Share Extension / Android 分享入口）：未登录时先保留原生槽位；
+ * 登录、路由都就绪后再选择任务或伙伴。目标编辑器领取成功后才清除原生 payload。
  */
 export function IncomingShareBridge() {
   const auth = useAuth();
   const router = useRouter();
   const segments = useSegments();
   const batch = useIncomingShareBatch();
-  const presentedBatchId = useRef<string | null>(null);
+  const presentedBatchIds = useRef(new Set<string>());
   useEffect(() => {
-    if (Platform.OS !== 'ios') return;
+    if (Platform.OS !== 'ios' && Platform.OS !== 'android') return;
     let active = true;
     const initialOwner = getMobileAuthOwner();
     let stopWatchingAccount: (() => void) | undefined;
@@ -76,7 +76,7 @@ export function IncomingShareBridge() {
 
   useEffect(() => {
     if (!batch) {
-      presentedBatchId.current = null;
+      presentedBatchIds.current.clear();
       return;
     }
     if (
@@ -84,17 +84,17 @@ export function IncomingShareBridge() {
       || !auth.isAuthenticated
       || segments[0] === '(auth)'
       || !!batch.destination
-      || presentedBatchId.current === batch.id
+      || presentedBatchIds.current.has(batch.id)
     ) {
       return;
     }
     if (segments.join('/') === 'incoming-share') {
-      presentedBatchId.current = batch.id;
+      presentedBatchIds.current.add(batch.id);
       return;
     }
     // A storage error leaves the batch pending. Let the user leave the error
     // screen and return to retry instead of repeatedly forcing it back open.
-    presentedBatchId.current = batch.id;
+    presentedBatchIds.current.add(batch.id);
     router.navigate('/incoming-share');
   }, [auth.initialized, auth.isAuthenticated, batch, router, segments]);
 

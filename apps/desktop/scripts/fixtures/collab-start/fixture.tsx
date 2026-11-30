@@ -10,9 +10,12 @@ import {
   beginProvidersRefresh,
   commitProvidersSnapshot,
 } from '../../../src/renderer/lib/providersSnapshotStore';
-import { getDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import {
   DEFAULT_WORKER_CREATION_PREFS,
+  setWorkerPermissionModePreference,
+  readWorkerCreationPrefs,
+  workerPermissionOverride,
   writeWorkerCreationPrefs,
 } from '../../../src/renderer/state/workerCreationPrefs';
 import type {
@@ -123,7 +126,9 @@ const capabilities = {
 void mountPage({
   route: '/',
   host: (ctx) => {
+    if (ctx.case === 'permission-default') setDataOwnerGeneration('fixture-owner');
     const owner = getDataOwnerGeneration();
+    if (ctx.case === 'permission-default') localStorage.setItem('workerCreationPrefs', JSON.stringify({ workerPermissionMode: 'auto' }));
     const savedUnavailable = ctx.case === 'saved-unavailable';
     if (savedUnavailable) {
       writeWorkerCreationPrefs({
@@ -149,6 +154,14 @@ void mountPage({
         ? { ...lead, directory: '/projects/gone', baseRepo: null, branch: null, exists: false }
         : lead;
     return {
+      workerPrefsOwnerScopeKey: () => '0123456789abcdef0123',
+      workerPermissionPreference: async (request?: { kind: 'reset'; confirmedFullAccess: boolean }) => {
+        if (request?.kind === 'reset') {
+          if (!request.confirmedFullAccess) throw new Error('Full access confirmation required');
+          setWorkerPermissionModePreference(null, owner.dataOwnerId);
+        }
+        return { defaultMode: 'bypassPermissions', override: workerPermissionOverride(readWorkerCreationPrefs(), owner.dataOwnerId) };
+      },
       maker: {
         getCapabilities: async () => capabilities,
         listAvailableAgents: async () => ['codex'],
@@ -158,6 +171,7 @@ void mountPage({
         enableOrca: forbid('maker.enableOrca'),
       },
       deviceLink: {
+        onControlTargetChanged: subscription('controlTarget'),
         onRemotePush: subscription('remotePush'),
         onPeerLinkReset: subscription('peerReset'),
         onStatusChanged: subscription('status'),

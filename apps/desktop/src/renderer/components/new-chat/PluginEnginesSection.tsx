@@ -28,7 +28,7 @@ import { splitPluginUsageWindowLabel } from '@cindy/maker-shared/plugin-engine-u
 import { subscriptionQuotaOverview } from '@cindy/maker-shared/subscription-selection';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 import { SlidersHorizontal, Star } from 'lucide-react';
-import { Fragment, useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { EffortSlider } from '@/components/ui/effort-slider';
@@ -1324,6 +1324,7 @@ export function PluginEngineSessionPanel({
   usageScope,
   selectionPolicy = 'personalized',
   onPicked,
+  quick,
 }: {
   picker: PluginEngineSessionPickerProps;
   disabled?: boolean;
@@ -1331,6 +1332,14 @@ export function PluginEngineSessionPanel({
   usageScope?: ProviderUsageScope | null;
   selectionPolicy?: 'personalized' | 'official';
   onPicked(): void;
+  /**
+   * 输入框入口:面板与统一面板同宽(widthClassName),底部接快速配置底栏(renderFooter),
+   * 底栏的档位滑杆调的就是任务此刻这个模型的档位,与行上档位菜单同一个出口。
+   */
+  quick?: {
+    widthClassName: string;
+    renderFooter(level: PluginEngineSessionLevel | null): ReactNode;
+  };
 }) {
   const { t } = useTranslation();
   // One glide highlight for the panel, like every composer menu (DESIGN.md §4).
@@ -1392,14 +1401,35 @@ export function PluginEngineSessionPanel({
           interactionDisabled: !!disabled,
         }
       : undefined;
-  return (
+  const chooseEffort = (modelId: string, effort: PluginEngineEffort) => {
+    setPending({ modelId, effort });
+    void Promise.resolve(picker.onSelectModel(modelId, effort)).then((applied) => {
+      if (applied === false) setPending(null);
+    }, () => setPending(null));
+  };
+  const liveModelId = pending?.modelId ?? picker.modelId;
+  const liveRow = quick
+    ? pluginEngineModelRows(engine, liveModelId, 'session').find((row) => row.id === liveModelId)
+    : undefined;
+  const level: PluginEngineSessionLevel | null = liveRow && liveRow.efforts.length > 1
+    ? {
+        engine,
+        efforts: liveRow.efforts,
+        effort: resolvePluginEngineEffort(engine, liveModelId, pending?.effort ?? picker.effort, 'session'),
+        recommended: liveRow.defaultEffort ?? null,
+        disabled: !!disabled,
+        onChange: (effort) => chooseEffort(liveModelId, effort),
+      }
+    : null;
+  const list = (
     <div
       ref={listRef}
       role="listbox"
       aria-label={listLabel}
       aria-disabled={disabled || undefined}
       {...menuPanelAttrs}
-      className={cn('relative w-[280px] max-w-full overflow-y-auto p-1', 'max-h-[min(420px,calc(100vh-120px))]',
+      className={cn('relative overflow-y-auto p-1', quick ? 'min-h-0 w-full flex-1' : 'w-[280px] max-w-full',
+        'max-h-[min(420px,calc(100vh-120px))]',
         disabled && 'pointer-events-none opacity-50')}
     >
       <MenuHighlightLayer />
@@ -1419,16 +1449,28 @@ export function PluginEngineSessionPanel({
           });
         }}
         effortOf={(row) => resolvePluginEngineEffort(engine, row.id, pending?.effort ?? picker.effort, 'session')}
-        onChooseEffort={(modelId, effort) => {
-          setPending({ modelId, effort });
-          void Promise.resolve(picker.onSelectModel(modelId, effort)).then((applied) => {
-            if (applied === false) setPending(null);
-          }, () => setPending(null));
-        }}
+        onChooseEffort={chooseEffort}
         usageScope={usageScope ?? { deviceId: deviceId ?? null }}
         showsSourceRow={false}
         {...(favoritesController ? { favorites: favoritesController } : {})}
       />
     </div>
   );
+  if (!quick) return list;
+  return (
+    <div data-plugin-engine-session-panel className={cn('flex min-h-0 max-w-full flex-col', quick.widthClassName)}>
+      {list}
+      {quick.renderFooter(level)}
+    </div>
+  );
+}
+
+/** 插件引擎任务底栏的档位:当前模型的档位表、此刻的档位与写入口(含乐观值)。 */
+export interface PluginEngineSessionLevel {
+  engine: PluginEngineChoice;
+  efforts: readonly PluginEngineEffort[];
+  effort: PluginEngineEffort | null;
+  recommended: PluginEngineEffort | null;
+  disabled: boolean;
+  onChange(effort: PluginEngineEffort): void;
 }

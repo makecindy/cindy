@@ -75,7 +75,7 @@ export function PluginModelPicker({
     request.initial?.agentKind === "acp" ? null : (request.initial?.agentDeviceId ?? null),
   );
   const [selectedModelGroup, setSelectedModelGroup] = useState<string | null>(
-    request.initial?.agentKind === "acp" ? null : (request.initial?.modelGroup ?? null),
+    request.initial?.modelGroup ?? null,
   );
   const hostModelGroupsPayload = useHostModelGroupsPayload(deviceId, maker, true);
   const remoteCatalogs = useRemoteAgentCatalogs({ enabled: request.allowRemote === true, controlledDeviceId: deviceId,
@@ -138,18 +138,15 @@ export function PluginModelPicker({
       return false;
     }
     const { route } = result;
-    if (route.agentKind === "acp") {
-      Alert.alert(t("models.modelGroups.picker.chooseUnavailable", { name: result.groupName }));
-      return false;
-    }
+    const isAcp = route.agentKind === "acp";
     setPluginEngineSelection(null);
     return answer({
       ...(route.agentDeviceId && request.allowRemote ? { agentDeviceId: route.agentDeviceId } : {}),
       agentKind: route.agentKind,
       providerId: route.providerId,
-      model: route.model,
+      model: isAcp ? (route.model || PLUGIN_ENGINE_DEFAULT_MODEL) : route.model,
       effort: route.effort ?? overrides?.effort ?? "",
-      fastMode: route.fastMode ?? overrides?.fastMode ?? false,
+      fastMode: isAcp ? false : (route.fastMode ?? overrides?.fastMode ?? false),
       modelGroup: id,
     });
   };
