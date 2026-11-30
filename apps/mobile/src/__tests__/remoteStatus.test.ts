@@ -160,17 +160,20 @@ describe('remoteStatus', () => {
     expect(knownMobileDeviceName('fixture-host', ' Fixture Tower ')).toBe('Fixture Tower');
   });
 
-  it('guides the user to restore the selected Pi version instead of installing an engine', async () => {
+  it('shows general Pi recovery and identifies the menu as a desktop app option', async () => {
     await i18n.changeLanguage('en');
     try {
       const creationError = '[IPC_ERROR] [PRECONDITION_FAILED] pi_selection_invalid: Could not create the task.';
       const text = describeNewSessionError({ creationError, deviceName: 'Fixture Tower', recovered: false });
       expect(text).toContain('The selected Pi version is unavailable on Fixture Tower');
-      expect(text).toContain('Settings → About → Manage Pi version');
+      expect(text).toContain('Restore a working Pi version on that computer.');
+      expect(text).toContain('In the desktop app, use Settings → About → Manage Pi version.');
       expect(text).not.toContain('Install an engine');
       expect(describeNewSessionError({ creationError, deviceName: 'Fixture Tower' }))
         .toBe(i18n.t('session.screen.createFailedNotice', { message: text }));
-      expect(describeNewSessionError(creationError)).toContain('on the remote computer');
+      const unnamed = describeNewSessionError(creationError);
+      expect(unnamed).toContain('on the remote computer');
+      expect(unnamed).toContain('In the desktop app, use Settings → About → Manage Pi version.');
     } finally {
       await i18n.changeLanguage('zh-CN');
     }
