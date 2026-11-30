@@ -987,10 +987,11 @@ setInterval(() => {}, 1000);
   const inheritedProject = { id: 'fixture-project-once', name: 'Imported companion automation',
     prompt: 'imported project automation', cronExpr: '0 9 * * *', timezone: 'UTC',
     recurring: false, intervalMs: 3_600_000, followTeammateModel: true, silentWhenIdle: true };
-  await applyProjectAutomations({
-    botId: buddyId, rows: [{ id: inheritedProject.id, value: { config: inheritedProject, paused: false } }],
+  const restoreProject = config => applyProjectAutomations({
+    botId: buddyId, rows: [{ id: config.id, value: { config, paused: false } }],
     io: projectIo, selfDeviceId: 'host-fixture', assertCurrent() {},
   });
+  await restoreProject(inheritedProject);
   const [project] = (await invoke('list')).filter(row => row.projectConfigId === inheritedProject.id);
   assert.ok(project, 'a supported project without a desktop notification override is imported');
   await assert.rejects(invoke('create', { ...input, source: 'project', projectConfigId: 'forged-project',
@@ -1002,6 +1003,18 @@ setInterval(() => {}, 1000);
   assert.equal((await invoke('get', project.id)).persistentSession, false);
   const projectEngine = hostScheduler.mcp.getScheduler();
   const projectNow = projectEngine.clock.now;
+  // A returning main computer can have an active, previously supported local
+  // copy. A newer definition it cannot restore must never leave that copy due.
+  assert.deepEqual(await restoreProject({ ...inheritedProject, notify: { desktop: true } }), [inheritedProject.id]);
+  assert.equal((await invoke('get', project.id)).status, 'paused');
+  projectEngine.clock.now = () => project.nextFireAt;
+  try {
+    await projectEngine.tick();
+  } finally {
+    projectEngine.clock.now = projectNow;
+  }
+  assert.deepEqual(await invoke('list-runs', project.id, 10), []);
+  await restoreProject(inheritedProject);
   async function tickProject(id, interrupt) {
     const { nextFireAt } = await invoke('get', id);
     assert.ok(nextFireAt, 'the imported schedule has a persisted next fire');
@@ -1055,6 +1068,32 @@ setInterval(() => {}, 1000);
   assert.deepEqual((await projectIo.automations(buddyDir)).map(row => row.config.id), [inheritedProject.id],
     'rejected settings were never written to the project');
   buddyRoute = { harness: 'pi', model: 'fixture-model', providerId: 'fixture-source' };
+  const manualConfig = { ...inheritedProject, id: 'fixture-project-manual', manual: true, recurring: true };
+  await restoreProject(manualConfig);
+  const [manualProject] = (await invoke('list')).filter(row => row.projectConfigId === manualConfig.id);
+  const beforeManual = sent.length;
+  projectBootstrapBarrier = { entered: Promise.withResolvers(), release: Promise.withResolvers() };
+  const manualFire = invoke('run-now', manualProject.id);
+  try {
+    await Promise.race([projectBootstrapBarrier.entered.promise, manualFire.then(() => {
+      assert.fail('the manual fire did not reach session preparation');
+    })]);
+    homeGeneration++;
+    projectBootstrapBarrier.release.resolve();
+    const { runId } = await manualFire;
+    assert.equal((await invoke('get', manualProject.id)).nextFireAt, undefined);
+    const [manualRun] = await invoke('list-runs', manualProject.id, 5);
+    assert.equal(manualRun?.id, runId);
+    assert.equal(manualRun?.status, 'skipped', 'manual interruption must be visible without a retry');
+    projectEngine.clock.now = () => projectNow() + 600_000;
+    await projectEngine.tick();
+    assert.equal(sent.length, beforeManual, 'the timer cannot retry a cancelled manual fire');
+  } finally {
+    projectBootstrapBarrier?.release.resolve();
+    projectBootstrapBarrier = undefined;
+    projectEngine.clock.now = projectNow;
+  }
+  await projectIo.removeAutomation(buddyDir, manualConfig.id);
   const laterConfig = { ...inheritedProject, id: 'fixture-project-late', recurring: true };
   await projectIo.upsertAutomation(buddyDir, laterConfig);
   const [later] = (await invoke('list')).filter(row => row.projectConfigId === laterConfig.id);

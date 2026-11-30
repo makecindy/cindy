@@ -122,6 +122,7 @@ import {
 
 import type { SchedulerDrizzleDb } from './storage.desktop';
 import { backfillSessionMeta } from './runners/_shared';
+import { canDeferScheduledFire, skippedInvalidatedProjectFire } from './fireAdmissionCore';
 import { buildSkipResultText, executePreRunHook, formatPreRunHookFailure } from './pre-run-hook';
 import { withPreRunHookDiagnosis, type DiagnosePreRunHookFailure } from './pre-run-hook-diagnosis';
 import { beginHeadlessGhostSetupTurn } from '../mcp-integrations/ghostSetupInteractionSurface.js';
@@ -999,9 +1000,12 @@ export class MakerScheduleRunner implements ScheduleRunner {
    * 排除后走可见失败:用户知道这次没跑成,可以自己再点一次,不会莫名多出自动运行。
    */
   private canDefer(schedule: Schedule, ctx: FireContext): boolean {
-    // The caller (e.g. the webhook queue) explicitly owns retries; no nextFireAt is armed in this mode.
-    if (ctx.deferToCaller) return true;
-    return schedule.recurring === true && schedule.status === 'active' && schedule.manual !== true;
+    return canDeferScheduledFire(schedule, ctx);
+  }
+
+  private settleInvalidatedDispatch(schedule: Schedule, ctx: FireContext, sessionId: string): FireResult {
+    return skippedInvalidatedProjectFire(schedule, ctx, sessionId)
+      ?? this.deferFire(schedule, sessionId, 'routine-dispatch-invalidated');
   }
 
   /**
@@ -1397,7 +1401,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           ? (this.runtime.resolveRecoveredWorkingDir?.(schedule.targetSessionId, hookCwd) ?? hookCwd)
           : hookCwd;
       if (ctx.confirmDispatch && (!await ctx.confirmDispatch() || ctx.canDispatch?.() === false)) {
-        return this.deferFire(schedule, schedule.targetSessionId ?? '', 'routine-dispatch-invalidated');
+        return this.settleInvalidatedDispatch(schedule, ctx, schedule.targetSessionId ?? '');
       }
       const hook = await withPreRunHookDiagnosis(await executePreRunHook({
         command: schedule.preRunHook.command,
@@ -2993,7 +2997,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         || primaryHostTargetIsRemote(schedule, session) || ctx.canDispatch?.() === false) {
         waiter.stopListening();
         ctx.signal.removeEventListener('abort', onAbort);
-        return this.deferFire(schedule, session.id, 'routine-dispatch-invalidated');
+        return this.settleInvalidatedDispatch(schedule, ctx, session.id);
       }
       assertScheduledBillingAvailable(session, this.runtime.billingWaitMessage);
       sendStarted = true;
@@ -3203,7 +3207,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       if (err instanceof RoutineDispatchDeferredError) {
         waiter.stopListening();
         ctx.signal.removeEventListener('abort', onAbort);
-        return this.deferFire(schedule, session.id, 'routine-dispatch-invalidated');
+        return this.settleInvalidatedDispatch(schedule, ctx, session.id);
       }
       // B2 撞忙顺延:仅 heartbeat(复用 session)场景 —— session 正跑别的 turn
       // (用户远程控制 / 上轮心跳未完)→ 不记失败,顺延重排。非 heartbeat 是新建
@@ -4054,7 +4058,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           await this.notifyFailureSilent(schedule, ctx, persistent, holder.preRunHookResult);
           throw new Error(persistent);
         }
-        return this.deferFire(schedule, sessionId, 'routine-dispatch-invalidated');
+        return this.settleInvalidatedDispatch(schedule, ctx, sessionId);
       }
       // Only the initial dispatch gate proves the prompt never ran. A failure on
       // a replacement turn after acceptance must not replay the whole automation.
@@ -4112,7 +4116,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         }
         if (err instanceof RoutineDispatchDeferredError) {
           ctx.signal.removeEventListener('abort', onAbort);
-          return this.deferFire(schedule, sessionId, 'routine-dispatch-invalidated');
+          return this.settleInvalidatedDispatch(schedule, ctx, sessionId);
         }
         runError = err instanceof Error ? err.message : String(err);
       } finally {
