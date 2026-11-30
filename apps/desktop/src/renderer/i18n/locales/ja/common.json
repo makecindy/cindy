@@ -16231,6 +16231,10 @@
       "close": "閉じる",
       "customAnswer": "別の回答を入力…",
       "answerPlaceholder": "回答を入力…",
+      "addImage": "画像を追加",
+      "dropImagesHint": "ドロップして画像を添付",
+      "imageOnlyRejection": "質問カードでは画像ファイル（PNG、JPG、GIF、WebP）のみ添付できます",
+      "tooManyImages": "画像は最大 {{max}} 枚まで添付できます",
       "validation": {
         "required": "この必須項目を入力してください。",
         "choice": "一覧の選択肢から選んでください。",

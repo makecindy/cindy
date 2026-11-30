@@ -16263,6 +16263,10 @@
       "close": "Schließen",
       "customAnswer": "Etwas anderes eingeben…",
       "answerPlaceholder": "Deine Antwort eingeben…",
+      "addImage": "Bild hinzufügen",
+      "dropImagesHint": "Ablegen, um Bilder anzuhängen",
+      "imageOnlyRejection": "Fragekarten unterstützen nur Bilddateien (PNG, JPG, GIF, WebP)",
+      "tooManyImages": "Es können maximal {{max}} Bilder angehängt werden",
       "validation": {
         "required": "Fülle dieses Pflichtfeld aus.",
         "choice": "Wähle eine der aufgeführten Optionen.",

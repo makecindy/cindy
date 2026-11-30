@@ -16231,6 +16231,10 @@
       "close": "关闭",
       "customAnswer": "输入其他回答…",
       "answerPlaceholder": "请输入回答…",
+      "addImage": "添加图片",
+      "dropImagesHint": "松开以添加图片",
+      "imageOnlyRejection": "提问卡仅支持添加图片（PNG、JPG、GIF、WebP）",
+      "tooManyImages": "最多可添加 {{max}} 张图片",
       "validation": {
         "required": "请填写此必填项。",
         "choice": "请选择列出的选项。",
