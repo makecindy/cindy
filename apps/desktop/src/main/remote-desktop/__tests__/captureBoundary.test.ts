@@ -2004,10 +2004,15 @@ it('never falls back to desktopCapturer screenshot on Linux X11 while privacy ma
     };
     h.source = Promise.resolve([{ id: 'screen:1', display_id: '1', thumbnail: leakedThumbnail }]);
     h.getSources.mockClear();
-    h.nativeFrame.mockResolvedValueOnce(null);
+    h.nativeFrame.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
 
     await expect(h.deps.frame('1', true)).resolves.toBeNull();
     await expect(h.deps.frame('1', false)).resolves.toBeNull();
+    expect(h.getSources).not.toHaveBeenCalled();
+    // A pointer-less request still reads the mask-excluded native frame instead of going blank.
+    h.nativeFrame.mockClear();
+    await expect(h.deps.frame('1', false)).resolves.not.toBeNull();
+    expect(h.nativeFrame).toHaveBeenLastCalledWith('1', false, undefined);
     expect(h.getSources).not.toHaveBeenCalled();
 
     h.deps.stopPrivacyScreen();

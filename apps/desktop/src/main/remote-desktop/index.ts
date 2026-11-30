@@ -1313,6 +1313,11 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
     if (process.platform === 'linux' && (privacyExcluded.length || awayExcluded.length)) {
       // Never fall back to Chromium's screenshot while X11 privacy masks are active;
       // the root thumbnail would expose the local blackout masks to the remote viewer.
+      // A pointer-less request still reads the mask-excluded native frame.
+      if (cursorOverlay !== true && (await x11CursorCapture(displayId))) {
+        const frame = await nativeCapture.frame(displayId, false, nativeSettings);
+        if (frame) return encodeNativeRelayFrame(frame, (jpeg) => nativeImage.createFromBuffer(jpeg));
+      }
       return null;
     }
     if (process.platform === 'linux' && overlayExcluded.length) {
