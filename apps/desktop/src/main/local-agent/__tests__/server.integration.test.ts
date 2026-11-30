@@ -1069,7 +1069,7 @@ describe('external device task observation', () => {
 
       await vi.waitFor(() => expect(f.server().connections()).toHaveLength(1), { timeout: 5_000 });
       const hint =
-        'In Cindy Settings > Local App Connections, turn on "Allow viewing session status on this computer" for Deck.';
+        'In Cindy Settings > Local App Connections, turn on "Allow viewing and switching sessions on this computer" for Deck.';
       await vi.waitFor(() => expect(processRun.stderr()).toContain(hint), { timeout: 5_000 });
       const connection = f.server().connections()[0];
       expect(await f.server().setObserveLocalTasks(connection.id, true)).toBe(true);
@@ -1157,6 +1157,21 @@ describe('external device task observation', () => {
     expect(changed.cursor).toBeGreaterThan(first.cursor);
     expect(changed.tasks).toEqual([{ ...clean, status: 'awaiting', startedAt: null }]);
 
+    const waiters: Array<ReturnType<typeof f.rpc>> = [];
+    for (let i = 0; i < 4; i += 1) {
+      const before = port.tasks.mock.calls.length;
+      waiters.push(f.rpc('device/activity', { cursor: changed.cursor, waitMs: 5_000 }, secret));
+      await vi.waitFor(() => expect(port.tasks.mock.calls.length).toBeGreaterThan(before));
+    }
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(
+      (await f.rpc('device/activity', { cursor: changed.cursor, waitMs: 5_000 }, secret)).error
+        ?.code,
+    ).toBe('BUSY');
+    port.list = [{ ...raw, status: 'idle' }];
+    port.signal();
+    await Promise.all(waiters);
+
     for (const params of [{ cursor: -1 }, { cursor: 'x' }, { waitMs: 60_000 }])
       expect((await f.rpc('device/activity', params, secret)).error).toBeDefined();
     port.tasks.mockRejectedValueOnce(new Error('PERMISSION_DENIED'));
@@ -1174,8 +1189,12 @@ describe('external device task observation', () => {
       (await f.rpc('device/session/focus', { sessionId: 'task-1', focus: 'yes' }, secret)).error,
     ).toBeDefined();
     expect(port.focus).not.toHaveBeenCalled();
-    // Focus authority is per grant: one application's own snapshot never authorizes another grant.
+    // Permission flags and focus snapshots are isolated per grant.
     const other = await f.connect({ id: 'org.example.second', name: 'Other' });
+    expect((await f.rpc('device/activity', {}, other)).error.code).toBe('DEVICE_OBSERVE_DISABLED');
+    expect((await f.rpc('device/session/focus', { sessionId: 'task-1' }, other)).error.code).toBe(
+      'DEVICE_OBSERVE_DISABLED',
+    );
     const otherId = f.server().connections().find((g) => g.clientId === 'org.example.second')!.id;
     expect(await f.server().setObserveLocalTasks(otherId, true)).toBe(true);
     await f.rpc('device/activity', {}, other);

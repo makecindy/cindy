@@ -517,7 +517,7 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
     if (grant.observeLocalTasks !== true)
       throw new LocalAgentError(
         'DEVICE_OBSERVE_DISABLED',
-        '请先在 Cindy 设置中允许此应用查看本机任务状态。',
+        '请先在 Cindy 设置中允许此应用查看并切换本机任务。',
       );
   };
   const deviceOperation = async (

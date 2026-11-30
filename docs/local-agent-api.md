@@ -26,7 +26,7 @@ node scripts/examples/local-agent-device-observer.mjs --discovery "<profile>/loc
 node scripts/examples/local-agent-device-observer.mjs --discovery "<profile>/local-agent/discovery.json" --focus "<session-id>"
 ```
 
-在 Cindy 批准应用后，到 **设置 → 远程连接 → 本机应用连接** 为它开启「允许查看本机任务状态」。示例退出时会撤销自己的授权。
+在 Cindy 批准应用后，到 **设置 → 远程连接 → 本机应用连接** 为它开启「允许查看并切换本机任务」。示例退出时会撤销自己的授权。
 
 ## 开发连接码（可选增量）
 
@@ -95,9 +95,9 @@ node scripts/examples/local-agent-client.mjs --connection-code "cindy-local:v1:<
 
 可见任务仍沿用该应用原有的工具策略、授权隔离和独立原生历史，不装载私人记忆，也不使应用取得其他任务的访问权。仅查看任务不接管；用户在 Cindy 中发送、插话或修改运行设置前，宿主先拒绝该外部执行的新输入，关闭旧执行并完成持久上下文交接，再以普通 Cindy 任务继续。交接失败时阻止此次操作并保留重试，不回退到外部实例。外部执行正常关闭同样完成交接；应用的恢复句柄只保留接管前的原生历史，无法观察、控制或恢复接管后的 Cindy 运行时。此设置不提供未安装唤起、安装后重试或未登录期间的入站队列。
 
-### 查看本机任务状态
+### 查看并切换本机任务
 
-供外接硬件的伴随进程（Stream Deck、宏键盘、ESP32 等）显示任务状态并打开任务。每个已连接应用有独立的「允许查看本机任务状态」开关，默认关闭；只有 Cindy 本机的受信设置界面能更改，应用不能通过 RPC 开启。未开启时下面两个 method 返回 HTTP 403 与 `DEVICE_OBSERVE_DISABLED`。`capabilities` 声明 `features.deviceObserve` 且 `methods` 含对应名称时才可调用；没有窗口的宿主不提供 `device/session/focus`。两者不需要请求编号，可安全重试。
+供外接硬件的伴随进程（Stream Deck、宏键盘、ESP32 等）显示任务状态并打开任务。每个已连接应用有独立的「允许查看并切换本机任务」开关，默认关闭；只有 Cindy 本机的受信设置界面能更改，应用不能通过 RPC 开启。未开启时下面两个 method 返回 HTTP 403 与 `DEVICE_OBSERVE_DISABLED`。`capabilities` 声明 `features.deviceObserve` 且 `methods` 含对应名称时才可调用；没有窗口的宿主不提供 `device/session/focus`。两者不需要请求编号，可安全重试。
 
 | method | params | result / 语义 |
 |---|---|---|

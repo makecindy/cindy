@@ -140,7 +140,7 @@ export async function main(argv = process.argv.slice(2)) {
         ) {
           if (!disabledHintPrinted) {
             console.error(
-              `In Cindy Settings > Local App Connections, turn on "Allow viewing session status on this computer" for ${identity.name}.`,
+              `In Cindy Settings > Local App Connections, turn on "Allow viewing and switching sessions on this computer" for ${identity.name}.`,
             );
             disabledHintPrinted = true;
           }
