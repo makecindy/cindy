@@ -219,7 +219,9 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
   }
   let ghostRuntimeControl: ReturnType<typeof createRuntimePluginControl> | undefined;
   const ghostToolLifecycleControl = withRetainedToolResults(
-    createPluginToolLifecycle({ readSettings: readRuntimePluginSettings, control: getGhostRuntimePluginControl }));
+    createPluginToolLifecycle({ readSettings: readRuntimePluginSettings, control: getGhostRuntimePluginControl }),
+    // Kept originals belong to the account that produced them: a handle is not a permission.
+    undefined, { owner: getGhostOwnerPushStamp().dataOwnerId });
   let ghostRuntimeContexts: ReturnType<typeof createRuntimeContextProviders> | undefined;
   function runtimeContextProviders() {
     return ghostRuntimeContexts ??= createRuntimeContextProviders(getGhostRuntimePluginControl());

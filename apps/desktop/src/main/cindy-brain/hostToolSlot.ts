@@ -40,7 +40,8 @@ function readRetainedOriginal(ghost: InstalledGhost, tool: string, args: Record<
   const { token, offset, limit } = args;
   if (typeof token !== 'string' || !/^[0-9a-f]{16}$/.test(token)) return fail('INVALID_PARAMS');
   const page = (ports.retainedToolResults?.() ?? getToolResultRetention()).read(token,
-    typeof offset === 'number' ? offset : undefined, typeof limit === 'number' ? limit : undefined);
+    typeof offset === 'number' ? offset : undefined, typeof limit === 'number' ? limit : undefined,
+    ports.owner().dataOwnerId);
   return { isError: false, content: [{ type: 'text' as const,
     text: JSON.stringify({ ok: true, text: page.text, nextOffset: page.nextOffset, chars: page.chars }) }] };
 }

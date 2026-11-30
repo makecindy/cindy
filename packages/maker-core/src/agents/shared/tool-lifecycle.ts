@@ -150,6 +150,12 @@ export function lifecyclePayloadForPlugin(
   sessionId = '',
   digestHex: (text: string) => string = sha256Hex,
   frameLimit = 8_388_608,
+  /**
+   * Random per-call salt. A token addresses kept bytes, so it must not be derivable from
+   * values another plugin can read (session id + tool-call id): guessability is the whole
+   * capability to page someone else's original.
+   */
+  tokenSeed = '',
 ): ToolLifecyclePluginPayload {
   const chars = JSON.stringify(data)?.length ?? 0;
   if (chars <= limit) return { data };
@@ -185,6 +191,11 @@ export function lifecyclePayloadForPlugin(
     if (boundedResult && 'details' in boundedResult) {
       preview = { ...preview, result: { ...boundedResult, details: undefined } };
     }
+    // The frame carries the whole round-trip: a tiny result with a huge `input` (a Write of a big
+    // file answers `"ok"`) still has to fit. Same rule as a result: preview the longest string,
+    // keep every other field and the record shape.
+    const trimmedInput = shrinkLongestString(preview.input, 4_000);
+    if (trimmedInput) preview = { ...preview, input: trimmedInput };
     if ((JSON.stringify(preview)?.length ?? 0) > limit) throw new Error('Tool result exceeds the transport budget');
   }
   // The frame that goes out is the preview, so that is what the transport has to carry.
@@ -195,9 +206,28 @@ export function lifecyclePayloadForPlugin(
     : typeof record?.toolUseId === 'string' ? record.toolUseId : '';
   return {
     data: preview,
-    retained: { token: digestHex(sessionId + '\u0000' + toolCallId).slice(0, 16), chars: keptText.length },
+    retained: { token: digestHex(sessionId + '\u0000' + toolCallId + '\u0000' + tokenSeed).slice(0, 16), chars: keptText.length },
     keptText,
   };
+}
+
+/**
+ * Replace the longest string field of a record with a preview of it, keeping every key.
+ * `null` when there is no string long enough to matter (nothing worth shrinking).
+ */
+export function shrinkLongestString(value: unknown, keep: number): Record<string, unknown> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  let key: string | undefined;
+  let text = '';
+  for (const [name, field] of Object.entries(record)) {
+    if (typeof field === 'string' && field.length > text.length) {
+      key = name;
+      text = field;
+    }
+  }
+  if (!key || text.length <= keep) return null;
+  return { ...record, [key]: text.slice(0, keep) };
 }
 
 /**
