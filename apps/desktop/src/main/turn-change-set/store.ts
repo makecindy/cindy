@@ -127,6 +127,7 @@ export interface KnownFilePreimageCapture {
   targetPath: string;
   beforeExists: boolean;
   beforeText: string;
+  afterText: string;
   remote?: boolean;
 }
 
@@ -987,12 +988,16 @@ export async function captureKnownFileBefore(input: KnownFileWriteCapture): Prom
   return captureTask;
 }
 
-/**
- * Records an exact text preimage supplied by a structured diff (for example ACP
- * `tool_call_update` content diffs under `bypassPermissions`). Honors all workspace
- * containment, sensitivity, file-count and byte-budget guards, and never overwrites
- * an earlier authoritative preimage for the same file within the same turn.
- */
+/** ACP diffs may describe a single replacement or a whole-file edit. */
+function recoverStructuredPreimage(input: KnownFilePreimageCapture, diskText: string): string | null {
+  if (diskText === input.afterText) return input.beforeExists ? input.beforeText : '';
+  if (!input.beforeExists || !input.afterText) return null;
+  const offset = diskText.indexOf(input.afterText);
+  if (offset < 0 || diskText.indexOf(input.afterText, offset + 1) !== -1) return null;
+  return diskText.slice(0, offset) + input.beforeText + diskText.slice(offset + input.afterText.length);
+}
+
+/** Verify the completed edit under the same workspace and size guards as permission-time capture. */
 export async function recordKnownFilePreimage(input: KnownFilePreimageCapture): Promise<void> {
   if (input.remote) return;
   const pending = ensurePending(input.sessionId, input.provider, input.cwd);
@@ -1018,7 +1023,24 @@ export async function recordKnownFilePreimage(input: KnownFilePreimageCapture): 
       addIncompleteReason(pending, 'diff-too-large');
       return;
     }
-    const beforeText = input.beforeExists ? input.beforeText : '';
+    if (byteLength(input.beforeText) > MAX_CAPTURE_FILE_BYTES || byteLength(input.afterText) > MAX_CAPTURE_FILE_BYTES) {
+      addIncompleteReason(pending, 'file-too-large');
+      return;
+    }
+    const disk = await readTextFileForCapture(target.absolutePath, MAX_CAPTURE_TOTAL_BYTES - pending.capturedBytes);
+    if (typeof disk === 'string') {
+      addIncompleteReason(pending, disk);
+      return;
+    }
+    const beforeText = disk.exists ? recoverStructuredPreimage(input, disk.text) : null;
+    if (beforeText === null) {
+      addIncompleteReason(pending, 'opaque-tool');
+      return;
+    }
+    if (pending.capturedFiles.size >= MAX_CAPTURED_FILES) {
+      addIncompleteReason(pending, 'diff-too-large');
+      return;
+    }
     const captureBytes = byteLength(beforeText);
     if (captureBytes > MAX_CAPTURE_FILE_BYTES) {
       addIncompleteReason(pending, 'file-too-large');
@@ -1028,16 +1050,11 @@ export async function recordKnownFilePreimage(input: KnownFilePreimageCapture): 
       addIncompleteReason(pending, 'diff-too-large');
       return;
     }
-    let beforeMode: number | null = null;
-    if (input.beforeExists) {
-      const stat = await fs.stat(target.absolutePath).catch(() => null);
-      beforeMode = stat?.isFile() ? stat.mode : null;
-    }
     pending.capturedFiles.set(captureKey, {
       ...target,
       beforeExists: input.beforeExists,
       beforeText,
-      beforeMode,
+      beforeMode: input.beforeExists ? disk.mode : null,
     });
     pending.capturedBytes += captureBytes;
   })().finally(() => {

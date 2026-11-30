@@ -1697,8 +1697,12 @@ describe('turn change-set sidecar store', () => {
   it('records exact structured diff preimages via recordKnownFilePreimage without overwriting earlier tool calls', async () => {
     const edited = path.join(workdir, 'raced.ts');
     const created = path.join(workdir, 'created.ts');
+    const original = Array.from({ length: 200 }, (_, n) => `line ${n + 1}\n`).join('');
+    const oldTarget = 'line 99\nline 100\nline 101\nline 102\n';
+    const newTarget = oldTarget.replace('line 100\n', 'v2\n');
+    const editedText = original.replace(oldTarget, newTarget);
     // Simulate bypassPermissions: disk already has post-edit content when structured diff arrives.
-    await fs.writeFile(edited, 'v2\n', 'utf8');
+    await fs.writeFile(edited, editedText, 'utf8');
     await fs.writeFile(created, 'brand-new\n', 'utf8');
 
     await beginTurnChangeSet({
@@ -1707,16 +1711,19 @@ describe('turn change-set sidecar store', () => {
       provider: 'acp',
       cwd: workdir,
     });
-    // First tool call supplies exact structured diff preimage (v1 -> v2).
+    // The provider supplies only the four-line target, with one changed line.
     await recordKnownFilePreimage({
       sessionId: 'session-1',
       provider: 'acp',
       cwd: workdir,
       targetPath: 'raced.ts',
       beforeExists: true,
-      beforeText: 'v1\n',
+      beforeText: oldTarget,
+      afterText: newTarget,
     });
-    // A second tool call modifying the same file later in the turn must NEVER overwrite the turn's first preimage.
+    // A later completed edit must retain the turn's first preimage.
+    const finalText = editedText.replace('v2\n', 'v3\n');
+    await fs.writeFile(edited, finalText, 'utf8');
     await recordKnownFilePreimage({
       sessionId: 'session-1',
       provider: 'acp',
@@ -1724,6 +1731,7 @@ describe('turn change-set sidecar store', () => {
       targetPath: 'raced.ts',
       beforeExists: true,
       beforeText: 'v2\n',
+      afterText: 'v3\n',
     });
     // New file preimage (beforeExists: false)
     await recordKnownFilePreimage({
@@ -1733,8 +1741,8 @@ describe('turn change-set sidecar store', () => {
       targetPath: 'created.ts',
       beforeExists: false,
       beforeText: '',
+      afterText: 'brand-new\n',
     });
-    await fs.writeFile(edited, 'v3\n', 'utf8');
     await finalizeTurnChangeSet('session-1', 'acp-turn-2', 'complete');
 
     const [summary] = await listTurnChangeSets('session-1');
@@ -1744,13 +1752,27 @@ describe('turn change-set sidecar store', () => {
       'raced.ts:modified',
     ]);
 
+    expect(summary!.files.find(file => file.path === 'raced.ts')).toMatchObject({ additions: 1, deletions: 1 });
+
     await applyTurnChangeSetAction('session-1', summary!.id, 'undo');
-    expect(await fs.readFile(edited, 'utf8')).toBe('v1\n');
+    expect(await fs.readFile(edited, 'utf8')).toBe(original);
     await expect(fs.stat(created)).rejects.toMatchObject({ code: 'ENOENT' });
 
     await applyTurnChangeSetAction('session-1', summary!.id, 'reapply');
-    expect(await fs.readFile(edited, 'utf8')).toBe('v3\n');
+    expect(await fs.readFile(edited, 'utf8')).toBe(finalText);
     expect(await fs.readFile(created, 'utf8')).toBe('brand-new\n');
+  });
+
+  it('leaves ambiguous replacements and missing postimages out of undo', async () => {
+    const input = { sessionId: 'session-1', provider: 'acp' as const, cwd: workdir };
+    await beginTurnChangeSet({ ...input, anchorClientId: 'user-1' });
+    for (const [targetPath, afterText] of [['duplicate', 'aa'], ['missing', 'z'], ['deletion', '']] as const) {
+      await fs.writeFile(path.join(workdir, targetPath), 'aaa');
+      await recordKnownFilePreimage({ ...input, targetPath, beforeExists: true, beforeText: 'old', afterText });
+    }
+    await finalizeTurnChangeSet(input.sessionId, 'ambiguous', 'complete');
+    const [summary] = await listTurnChangeSets(input.sessionId);
+    expect(summary).toMatchObject({ state: 'partial', incompleteReasons: ['opaque-tool'], files: [] });
   });
 
   it('enforces security guards and opaque-tool tracking on ACP recordKnownFilePreimage', async () => {
@@ -1776,6 +1798,7 @@ describe('turn change-set sidecar store', () => {
       targetPath: 'safe.ts',
       beforeExists: true,
       beforeText: 'old\n',
+      afterText: 'new\n',
     });
     await recordKnownFilePreimage({
       sessionId: 'session-1',
@@ -1784,6 +1807,7 @@ describe('turn change-set sidecar store', () => {
       targetPath: '.env',
       beforeExists: true,
       beforeText: 'SECRET=old\n',
+      afterText: 'SECRET=new\n',
     });
     await recordKnownFilePreimage({
       sessionId: 'session-1',
@@ -1792,6 +1816,7 @@ describe('turn change-set sidecar store', () => {
       targetPath: '../outside.txt',
       beforeExists: true,
       beforeText: 'literal-outside\n',
+      afterText: 'outside-new\n',
     });
     await recordKnownFilePreimage({
       sessionId: 'session-1',
@@ -1800,6 +1825,7 @@ describe('turn change-set sidecar store', () => {
       targetPath: 'escape-link.txt',
       beforeExists: true,
       beforeText: 'escape\n',
+      afterText: 'outside-new\n',
     });
     noteOpaqueTurnChange({ sessionId: 'session-1', provider: 'acp', cwd: workdir });
     await finalizeTurnChangeSet('session-1', 'acp-turn-3', 'complete');

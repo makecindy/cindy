@@ -3373,6 +3373,7 @@ describe('AcpSession turnChangeCapture', () => {
       targetPath: 'src/app.ts',
       beforeExists: true,
       beforeText: 'const a = 1;\n',
+      afterText: 'const a = 2;\n',
     });
     expect(recordKnownFilePreimage).toHaveBeenCalledWith({
       sessionId: 'biz-session-2',
@@ -3381,6 +3382,7 @@ describe('AcpSession turnChangeCapture', () => {
       targetPath: 'src/new.ts',
       beforeExists: false,
       beforeText: '',
+      afterText: 'export const x = 1;\n',
     });
     expect(noteOpaqueWrite).not.toHaveBeenCalled();
 
@@ -3433,20 +3435,18 @@ describe('AcpSession turnChangeCapture', () => {
   });
 
   // Review (#13294, Greptile P1): when tool_call arrives before session/request_permission,
-  // approval must await any in-flight capture (and capture paths not yet read) before replying
+  // approval must await the pre-write disk snapshot before replying
   // allow_once; a pathless permission followed later by path-only updates must remain opaque.
-  it('awaits in-flight pre-notification captures before permission approval and keeps pathless-then-late-path writes opaque', async () => {
+  it('awaits full-file capture before permission approval and keeps pathless-then-late-path writes opaque', async () => {
     const order: string[] = [];
-    let releaseDiffCapture!: () => void;
-    const diffCaptured = new Promise<void>((resolve) => { releaseDiffCapture = resolve; });
+    let releaseSnapshot!: () => void;
+    const snapshotReady = new Promise<void>((resolve) => { releaseSnapshot = resolve; });
     const beforeKnownFileWrite = vi.fn(async (params: { targetPath: string }) => {
-      order.push(`before:${params.targetPath}`);
+      order.push(`snapshot-start:${params.targetPath}`);
+      await snapshotReady;
+      order.push(`snapshot-done:${params.targetPath}`);
     });
-    const recordKnownFilePreimage = vi.fn(async (params: { targetPath: string }) => {
-      order.push(`diff-start:${params.targetPath}`);
-      await diffCaptured;
-      order.push(`diff-done:${params.targetPath}`);
-    });
+    const recordKnownFilePreimage = vi.fn(async () => {});
     const noteOpaqueWrite = vi.fn();
 
     const agent = createFakeAgent();
@@ -3459,8 +3459,8 @@ describe('AcpSession turnChangeCapture', () => {
     await session.send({ type: 'user', content: 'edit carefully' });
     await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
 
-    // 1. Agent announces tool_call with a structured diff first, then immediately requests permission
-    // while recordKnownFilePreimage is still in flight. Approval must wait for it before allow_once.
+    // 1. Agent announces tool_call with a structured diff first, then immediately requests permission.
+    // Approval must wait for the permission-time disk snapshot before allow_once.
     agent.update({
       sessionUpdate: 'tool_call',
       toolCallId: 'tc-race',
@@ -3470,6 +3470,7 @@ describe('AcpSession turnChangeCapture', () => {
       locations: [{ path: 'src/raced.ts' }],
       content: [{ type: 'diff', path: 'src/raced.ts', oldText: 'v1\n', newText: 'v2\n' }],
     });
+    expect(recordKnownFilePreimage).not.toHaveBeenCalled();
     let replied = false;
     const permPromise = agent.requestPermission({
       toolCall: {
@@ -3484,13 +3485,13 @@ describe('AcpSession turnChangeCapture', () => {
       order.push(`reply:${(res.outcome as { optionId?: string }).optionId}`);
       return res;
     });
-    await vi.waitFor(() => expect(order).toEqual(['diff-start:src/raced.ts']));
+    await vi.waitFor(() => expect(order).toEqual(['snapshot-start:src/raced.ts']));
     await new Promise((r) => setTimeout(r, 10));
     expect(replied).toBe(false);
-    releaseDiffCapture();
+    releaseSnapshot();
     await permPromise;
-    expect(order).toEqual(['diff-start:src/raced.ts', 'diff-done:src/raced.ts', 'reply:yes']);
-    expect(beforeKnownFileWrite).not.toHaveBeenCalled();
+    expect(order).toEqual(['snapshot-start:src/raced.ts', 'snapshot-done:src/raced.ts', 'reply:yes']);
+    expect(beforeKnownFileWrite).toHaveBeenCalledTimes(1);
     expect(noteOpaqueWrite).not.toHaveBeenCalled();
 
     // 2. Agent requests permission WITHOUT paths, receives allow_once, and only later reports
@@ -3510,7 +3511,7 @@ describe('AcpSession turnChangeCapture', () => {
       status: 'completed',
       locations: [{ path: 'src/after-the-fact.ts' }],
     });
-    expect(beforeKnownFileWrite).not.toHaveBeenCalled();
+    expect(beforeKnownFileWrite).toHaveBeenCalledTimes(1);
     expect(noteOpaqueWrite).toHaveBeenCalledTimes(1);
 
     // 3. Agent announces a pending edit with path BEFORE requesting permission; user denies.
@@ -3539,7 +3540,7 @@ describe('AcpSession turnChangeCapture', () => {
       toolCallId: 'tc-denied-after-update',
       status: 'failed',
     });
-    expect(beforeKnownFileWrite).not.toHaveBeenCalled();
+    expect(beforeKnownFileWrite).toHaveBeenCalledTimes(1);
     expect(noteOpaqueWrite).toHaveBeenCalledTimes(1);
 
     agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });

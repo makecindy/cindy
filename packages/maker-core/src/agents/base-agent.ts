@@ -588,7 +588,7 @@ export interface TurnChangeCaptureHooks {
     targetPath: string;
     remote?: boolean;
   }): Promise<void>;
-  /** Record an exact preimage supplied by a structured diff (e.g. ACP tool_call_update). */
+  /** Recover a preimage from a completed structured edit and the on-disk postimage. */
   recordKnownFilePreimage?(input: {
     sessionId: string;
     provider: 'claude-code' | 'pi' | 'acp';
@@ -596,6 +596,7 @@ export interface TurnChangeCaptureHooks {
     targetPath: string;
     beforeExists: boolean;
     beforeText: string;
+    afterText: string;
     remote?: boolean;
   }): Promise<void>;
   /** Record a tool whose filesystem effects cannot be known before execution. */
