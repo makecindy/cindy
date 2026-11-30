@@ -10735,6 +10735,17 @@
         "switching": "Changement d'emplacement",
         "cleaning": "Nettoyage de la sauvegarde"
       }
+    },
+    "databaseMigration": {
+      "title": "Mise à niveau de la base de données locale",
+      "progressLabel": "Progression de la mise à niveau de la base de données locale",
+      "safetyHint": "Sauvegarde automatique des données locales avant la mise à niveau. Gardez Cindy ouvert jusqu’à la fin.",
+      "stepCount": "Étape {{current}} sur {{total}}",
+      "phase": {
+        "backingUp": "Sauvegarde de la base de données locale",
+        "migrating": "Mise à niveau de la structure de la base de données",
+        "finalizing": "Nettoyage des anciennes sauvegardes"
+      }
     }
   },
   "welcome": {

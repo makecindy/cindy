@@ -286,6 +286,7 @@ import { workerPrefsOwnerScopeKey } from './workerPrefsOwnerScope';
 import type { VoiceInputSyncErrorResult } from '../shared/voiceInputData';
 import type { UtilityTextFailure } from '../shared/utilityTextResult';
 import { DB_SLIMMING_STARTUP_PROGRESS_CHANGED_CHANNEL } from '../shared/localDbMaintenance';
+import { DB_MIGRATION_STARTUP_PROGRESS_CHANGED_CHANNEL } from '../shared/localDbMigration';
 import type { BrowserBackendHealth, BrowserBackendRecoveryResult } from '../shared/browserBackend';
 import type {
   ReviewBranchDiffData,
@@ -652,6 +653,9 @@ const fanOutSkillhubLocalStateChanged = createIpcFanOut('skillhub:local-state-ch
 const fanOutDatabaseSizeWarningChanged = createIpcFanOut('database-size-warning:changed');
 const fanOutDbSlimmingStartupProgress = createIpcFanOut(
   DB_SLIMMING_STARTUP_PROGRESS_CHANGED_CHANNEL,
+);
+const fanOutDbMigrationStartupProgress = createIpcFanOut(
+  DB_MIGRATION_STARTUP_PROGRESS_CHANGED_CHANNEL,
 );
 const fanOutUpdateChannelSettings = createIpcFanOut('update-channel-settings');
 const fanOutWindowBackdropMaterialChanged = createIpcFanOut(
@@ -6606,6 +6610,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
         fanOutDbSlimmingStartupProgress((progress) => {
           callback(
             progress as import('../shared/localDbMaintenance').DbSlimmingStartupProgress | null,
+          );
+        }),
+    },
+    migration: {
+      getStartupProgress: (): Promise<
+        import('../shared/localDbMigration').DbMigrationStartupProgress | null
+      > => ipcRenderer.invoke('local-db:migration:startup-progress'),
+      onStartupProgress: (
+        callback: (
+          progress: import('../shared/localDbMigration').DbMigrationStartupProgress | null,
+        ) => void,
+      ): (() => void) =>
+        fanOutDbMigrationStartupProgress((progress) => {
+          callback(
+            progress as import('../shared/localDbMigration').DbMigrationStartupProgress | null,
           );
         }),
     },

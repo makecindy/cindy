@@ -10657,6 +10657,17 @@
         "switching": "Switching location",
         "cleaning": "Cleaning up backup"
       }
+    },
+    "databaseMigration": {
+      "title": "Upgrading local database",
+      "progressLabel": "Local database upgrade progress",
+      "safetyHint": "Backing up your local data before upgrading. Keep Cindy open until it finishes.",
+      "stepCount": "Step {{current}} of {{total}}",
+      "phase": {
+        "backingUp": "Backing up local database",
+        "migrating": "Upgrading database structure",
+        "finalizing": "Cleaning up old backups"
+      }
     }
   },
   "welcome": {

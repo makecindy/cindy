@@ -5347,6 +5347,16 @@ interface ElectronAPI {
         ) => void,
       ) => () => void;
     };
+    migration: {
+      getStartupProgress: () => Promise<
+        import('../shared/localDbMigration').DbMigrationStartupProgress | null
+      >;
+      onStartupProgress: (
+        callback: (
+          progress: import('../shared/localDbMigration').DbMigrationStartupProgress | null,
+        ) => void,
+      ) => () => void;
+    };
     sessions: {
       list: {
         (

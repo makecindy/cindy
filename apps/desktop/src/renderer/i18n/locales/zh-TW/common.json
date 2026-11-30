@@ -10613,6 +10613,17 @@
         "switching": "正在切換位置",
         "cleaning": "正在清理備份"
       }
+    },
+    "databaseMigration": {
+      "title": "正在升級本機資料庫",
+      "progressLabel": "本機資料庫升級進度",
+      "safetyHint": "升級前會自動備份本機資料，請勿強制關閉 Cindy。",
+      "stepCount": "第 {{current}} / {{total}} 項",
+      "phase": {
+        "backingUp": "正在備份本機資料庫",
+        "migrating": "正在升級資料庫結構",
+        "finalizing": "正在清理舊備份"
+      }
     }
   },
   "welcome": {

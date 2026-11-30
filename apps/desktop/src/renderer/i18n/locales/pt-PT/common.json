@@ -10735,6 +10735,17 @@
         "switching": "A trocar localização",
         "cleaning": "A limpar cópia de segurança"
       }
+    },
+    "databaseMigration": {
+      "title": "A atualizar a base de dados local",
+      "progressLabel": "Progresso da atualização da base de dados local",
+      "safetyHint": "A criar uma cópia de segurança local antes de atualizar. Mantenha a Cindy aberta até terminar.",
+      "stepCount": "Passo {{current}} de {{total}}",
+      "phase": {
+        "backingUp": "A criar cópia de segurança da base de dados local",
+        "migrating": "A atualizar a estrutura da base de dados",
+        "finalizing": "A limpar cópias de segurança antigas"
+      }
     }
   },
   "welcome": {

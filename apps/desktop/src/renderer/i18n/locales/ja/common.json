@@ -10613,6 +10613,17 @@
         "switching": "場所を切り替え中",
         "cleaning": "バックアップを整理中"
       }
+    },
+    "databaseMigration": {
+      "title": "ローカルデータベースをアップグレード中",
+      "progressLabel": "ローカルデータベースのアップグレード進捗",
+      "safetyHint": "アップグレード前にローカルデータを自動でバックアップしています。完了まで Cindy を閉じないでください。",
+      "stepCount": "{{current}} / {{total}} 件目",
+      "phase": {
+        "backingUp": "ローカルデータベースをバックアップ中",
+        "migrating": "データベース構造をアップグレード中",
+        "finalizing": "古いバックアップを整理中"
+      }
     }
   },
   "welcome": {

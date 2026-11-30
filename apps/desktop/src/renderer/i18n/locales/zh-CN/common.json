@@ -10613,6 +10613,17 @@
         "switching": "正在切换路径",
         "cleaning": "正在清理备份"
       }
+    },
+    "databaseMigration": {
+      "title": "正在升级本地数据库",
+      "progressLabel": "本地数据库升级进度",
+      "safetyHint": "升级前会自动备份本地数据，请勿强行关闭 Cindy。",
+      "stepCount": "第 {{current}} / {{total}} 项",
+      "phase": {
+        "backingUp": "正在备份本地数据库",
+        "migrating": "正在升级数据库结构",
+        "finalizing": "正在清理旧备份"
+      }
     }
   },
   "welcome": {

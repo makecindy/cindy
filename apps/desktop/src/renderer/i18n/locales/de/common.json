@@ -10657,6 +10657,17 @@
         "switching": "Speicherort wird umgestellt",
         "cleaning": "Sicherung wird bereinigt"
       }
+    },
+    "databaseMigration": {
+      "title": "Lokale Datenbank wird aktualisiert",
+      "progressLabel": "Fortschritt der Datenbankaktualisierung",
+      "safetyHint": "Lokale Daten werden vor der Aktualisierung automatisch gesichert. Lass Cindy bis zum Abschluss geöffnet.",
+      "stepCount": "Schritt {{current}} von {{total}}",
+      "phase": {
+        "backingUp": "Lokale Datenbank wird gesichert",
+        "migrating": "Datenbankstruktur wird aktualisiert",
+        "finalizing": "Alte Sicherungen werden bereinigt"
+      }
     }
   },
   "welcome": {
