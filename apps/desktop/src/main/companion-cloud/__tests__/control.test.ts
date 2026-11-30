@@ -2228,6 +2228,145 @@ describe('switch home from any computer', () => {
     },
   );
 
+  // #11999 review (zqchris 2026-11-30 04:06Z, P1), unit tier:
+  // If reconcile replaces botId with a new actor while handOver for the old actor is still in flight,
+  // a late pre-commit refusal (rollback or changed-clear) must never call state.update with the old
+  // actorId and wipe the replacement actor's roomId, demoted flag, or synced prefs.
+  it.each(['TARGET_UNAVAILABLE', 'changed'] as const)(
+    'preserves replacement actor sync state when a late %s refusal arrives for the replaced actor',
+    async refusalKind => {
+      const oversized = { ...MIA, soul: 'x'.repeat(12001) };
+      let handOverEntered!: () => void;
+      let releaseHandOver!: (result: CompanionCloudActionResult) => void;
+      const handOverStarted = new Promise<void>(resolve => { handOverEntered = resolve; });
+      const handOverGate = new Promise<CompanionCloudActionResult>(resolve => { releaseHandOver = resolve; });
+
+      const homeLink = {
+        ...link(COMPANION_CLOUD_VERSION),
+        homeStatus: vi.fn(async (): Promise<CompanionHomeAnswer> => ({ kind: 'answered', version: COMPANION_CLOUD_VERSION })),
+        targets: vi.fn(async () => [{ deviceId: 'desk', name: 'Desk', online: true }]),
+        handOver: vi.fn(async () => {
+          handOverEntered();
+          return handOverGate;
+        }),
+      };
+
+      const t = setup({
+        home: 'laptop',
+        devices: [device('laptop', { name: 'Laptop' }), device('desk', { isSelf: true, name: 'Desk' })],
+        homeLink,
+        handler: (route) => {
+          if (route === '/preferences') return [{ key: 'companion.profile.v1', revision: 1, value: oversized }];
+          if (route === '/conversations') return { id: ROOM };
+          if (route.includes('/messages?')) return [];
+          return {};
+        },
+      });
+      const opened = await t.runtime.repairProfile('bot_mia', { action: 'read' });
+      if (!opened.ok || !opened.draft) throw new Error('missing draft');
+
+      const staleSave = t.runtime.repairProfile('bot_mia', {
+        action: 'save',
+        token: opened.draft.token,
+        values: { identitySource: 'stale edit for old actor' },
+      });
+      await handOverStarted;
+
+      // Replace bot_mia with a brand-new actor while the old hand-over is suspended.
+      t.actors.splice(0, t.actors.length, {
+        ...t.actors[0]!,
+        id: 'actor_mia_replacement',
+        homeDeviceId: 'laptop',
+      });
+      await t.runtime.reconcile([]);
+      t.state.update('bot_mia', 'actor_mia_replacement', entry => {
+        entry.roomId = 'room-replacement';
+        entry.demoted = true;
+        entry.prefs['companion.profile.v1'] = { hash: 'hash-replacement', revision: 9, local: true };
+      });
+
+      // Release the old hand-over with a late refusal.
+      releaseHandOver(
+        refusalKind === 'TARGET_UNAVAILABLE'
+          ? { ok: false, code: 'TARGET_UNAVAILABLE' }
+          : { ok: false, code: 'FAILED', profileRepairError: 'changed' },
+      );
+
+      expect(await staleSave).toEqual({ ok: false, code: 'FAILED', profileRepairError: 'changed' });
+      expect(t.state.bot('bot_mia')).toEqual({
+        actorId: 'actor_mia_replacement',
+        roomId: 'room-replacement',
+        demoted: true,
+        prefs: {
+          'companion.profile.v1': { hash: 'hash-replacement', revision: 9, local: true },
+        },
+      });
+    },
+  );
+
+  // #11999 review (zqchris 2026-11-30 04:06Z, P2), unit tier:
+  // When the initial /actors check after an unknown hand-over outcome still reads A, and A commits
+  // right before refreshForeground runs (so reconcile sees B while the repair lock is still held),
+  // repairProfile must recheck actor ownership after refreshForeground, release the lock, trigger
+  // arrival recovery immediately without waiting for another refresh, and return handedOver: true.
+  it.each(['thrown-timeout', 'structured-offline'] as const)(
+    'triggers arrival immediately when initial /actors reads A and refreshForeground reads B (%s)',
+    async outcomeKind => {
+      const oversized = { ...MIA, soul: 'x'.repeat(12001) };
+      let handOverSent = false;
+      let refreshCalls = 0;
+
+      const homeLink = {
+        ...link(COMPANION_CLOUD_VERSION),
+        homeStatus: vi.fn(async (): Promise<CompanionHomeAnswer> => ({ kind: 'answered', version: COMPANION_CLOUD_VERSION })),
+        targets: vi.fn(async () => [{ deviceId: 'desk', name: 'Desk', online: true }]),
+        handOver: vi.fn(async (): Promise<CompanionCloudActionResult> => {
+          handOverSent = true;
+          if (outcomeKind === 'thrown-timeout') throw new Error('INVOKE_TIMEOUT');
+          return { ok: false, code: 'OFFLINE' };
+        }),
+      };
+
+      const t = setup({
+        home: 'laptop',
+        devices: [device('laptop', { name: 'Laptop' }), device('desk', { isSelf: true, name: 'Desk' })],
+        homeLink,
+        readActors: async () => t.actors.map(actor => ({ ...actor })),
+        refreshForeground: async () => {
+          refreshCalls += 1;
+          // A commits ownership to B between the initial /actors check (which read A) and
+          // refreshForeground. reconcile runs while repairProfile still holds the lock.
+          if (handOverSent) {
+            t.actors[0]!.homeDeviceId = 'desk';
+            await t.runtime.reconcile([]);
+          }
+        },
+        handler: (route) => {
+          if (route === '/preferences') return [{ key: 'companion.profile.v1', revision: 1, value: oversized }];
+          if (route === '/conversations') return { id: ROOM };
+          if (route.includes('/messages?')) return [];
+          return {};
+        },
+      });
+      t.host.materializer!.backupProfileSource = vi.fn(async () => undefined);
+      const opened = await t.runtime.repairProfile('bot_mia', { action: 'read' });
+      if (!opened.ok || !opened.draft) throw new Error('missing draft');
+
+      const saved = await t.runtime.repairProfile('bot_mia', {
+        action: 'save',
+        token: opened.draft.token,
+        values: { identitySource: 'trimmed on B' },
+      });
+      expect(refreshCalls).toBe(1);
+      expect(saved).toEqual({ ok: true, handedOver: true });
+      // No extra reconcile or refresh is called: arrival recovery must already be running.
+      await vi.waitFor(() => expect(t.local.host.createProfile).toHaveBeenCalledWith(
+        expect.objectContaining({ identitySource: 'trimmed on B' }),
+        expect.anything(),
+      ));
+    },
+  );
+
   // #11999 review (zqchris, P1), unit tier: when A cannot be confirmed on remote profile repair
   // save, keep the repair draft alive, write no ownership PATCH, and require bound force confirmation.
   it('holds remote profile repair save when A is unconfirmed and only takes over with bound force', async () => {
