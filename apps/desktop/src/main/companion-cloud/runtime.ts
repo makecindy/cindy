@@ -1442,14 +1442,9 @@ export function startCompanionCloud(input: {
               }
             });
           };
-          let handOverResult: CompanionCloudActionResult;
-          try {
-            handOverResult = await input.host.homeLink!.handOver(choices.homeDeviceId!, botId, input.selfDeviceId, {
-              ...(request.whenBusy ? { whenBusy: request.whenBusy } : {}),
-              profileCorrection: { version: correction.version, values: acceptedValues },
-            });
-          } catch (error) {
-            // The home may have already committed PATCH before the reply was lost: check authoritative actors.
+          const reconcileUnknownHandOverOutcome = async (
+            fallback: CompanionCloudActionResult,
+          ): Promise<CompanionProfileRepairResult> => {
             const freshActors = await input.api<CompanionRuntimeActor[]>('/actors').catch(() => null);
             const fresh = Array.isArray(freshActors)
               ? freshActors.find(candidate => candidate.id === draft.actorId && candidate.externalId === botId && candidate.kind === 'bot')
@@ -1471,21 +1466,40 @@ export function startCompanionCloud(input: {
                 ? { ok: false, code: 'FAILED', profileRepairError: 'changed' }
                 : { ok: false, code: 'HOME_CONFLICT', homeDeviceId: fresh.homeDeviceId ?? null };
             }
-            if (fresh && fresh.homeDeviceId === draft.home) clearPendingCorrection();
+            // Outcome is still unknown: even if `/actors` reads A right now, A may still be flushing
+            // or its PATCH may commit moments later. Keep the bound correction until ownership resolves.
             await refreshForeground?.().catch(() => undefined);
             publish();
-            return homeActionFailure('switchHome', botId, error, { fallback: 'OFFLINE' });
+            return fallback;
+          };
+          let handOverResult: CompanionCloudActionResult;
+          try {
+            handOverResult = await input.host.homeLink!.handOver(choices.homeDeviceId!, botId, input.selfDeviceId, {
+              ...(request.whenBusy ? { whenBusy: request.whenBusy } : {}),
+              profileCorrection: { version: correction.version, values: acceptedValues },
+            });
+          } catch (error) {
+            return reconcileUnknownHandOverOutcome(homeActionFailure('switchHome', botId, error, { fallback: 'OFFLINE' }));
           }
           if (!handOverResult.ok) {
-            if (handOverResult.code === 'HOME_CONFLICT') {
-              await refreshForeground?.().catch(() => undefined);
-              const refreshed = actorOf(botId);
-              if (refreshed && !refreshed.disabled && refreshed.id === draft.actorId && refreshed.homeDeviceId === input.selfDeviceId) {
-                repairDrafts.delete(botId);
-                repairing.delete(botId);
-                publish();
-                return { ok: true, handedOver: true };
-              }
+            const definitivePreCommitRefusal =
+              handOverResult.code === 'BUSY'
+              || handOverResult.code === 'PAUSED'
+              || handOverResult.code === 'NOT_ENABLED'
+              || handOverResult.code === 'TARGET_UNAVAILABLE'
+              || handOverResult.code === 'TARGET_OUTDATED'
+              || handOverResult.code === 'SKILL_TARGET_OUTDATED'
+              || handOverResult.code === 'HOME_OUTDATED'
+              || handOverResult.handOverFailure === 'HOME_NOT_READY'
+              || handOverResult.profileRepairError === 'changed'
+              || handOverResult.profileRepairError === 'invalid'
+              || !!handOverResult.profileFailure;
+            if (!definitivePreCommitRefusal) {
+              // OFFLINE, FAILED without a pre-commit reason, or HOME_CONFLICT: A's PATCH may have
+              // committed with a lost response. Check authoritative ownership and keep the bound
+              // correction whenever the commit outcome remains unknown (#11999 review).
+              homeActionFailure('switchHome', botId, new Error(handOverResult.code));
+              return reconcileUnknownHandOverOutcome(handOverResult);
             }
             clearPendingCorrection();
             if (handOverResult.profileRepairError === 'changed') repairDrafts.delete(botId);
