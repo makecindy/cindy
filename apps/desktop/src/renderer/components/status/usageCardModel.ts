@@ -1,4 +1,5 @@
 /** Provider snapshots are adapted here; the card renders only this common presentation model. */
+import type { CommandCodeUsageSnapshot } from '../../../shared/commandCodeUsage';
 import { kimiUsageWindowMinutes, type KimiCodingUsageSnapshot } from '../../../shared/kimiCodingUsage';
 import type { TFunction } from 'i18next';
 import type { CodexRateLimitResetSummary } from '@cindy/maker-shared/session-controls';
@@ -453,5 +454,31 @@ export function buildOpenCodeGoUsageCard(snapshot: OpenCodeGoUsageSnapshot | nul
     updatedAt: snapshot?.fetchedAt,
     emptyText: windows.length ? undefined : t(snapshot ? 'quotaCard.noWindows' : 'quotaCard.waiting'),
     notices: snapshot?.windows.some(window => window.limited) ? [{ text: t('quotaCard.limitRejected'), tone: 'crit' }] : [],
+  };
+}
+
+/** Command Code exposes 5-hour, weekly, and optional monthly subscription windows. */
+export function buildCommandCodeUsageCard(
+  snapshot: CommandCodeUsageSnapshot | null,
+  t: TFunction,
+): UsageCardAccount {
+  const labels = {
+    fiveHour: 'providerAccountUsage.kimi.limit_5h',
+    weekly: 'providerAccountUsage.kimi.limit_7d',
+    monthly: 'providerAccountUsage.kimi.limit_month_total',
+  } as const;
+  const windows: UsageCardWindow[] = snapshot?.windows.map(window => ({
+    key: window.id,
+    title: t(labels[window.id]),
+    showRemaining: true,
+    window: { utilization: window.usedPercent, resetsAt: window.resetsAt === null ? null : window.resetsAt / 1000 },
+    paceWindowMinutes: window.id === 'fiveHour' ? 300 : window.id === 'weekly' ? 10_080 : undefined,
+  })) ?? [];
+  return {
+    title: 'Command Code',
+    planLabel: snapshot?.planId ? snapshot.planId.toUpperCase() : undefined,
+    windows,
+    updatedAt: snapshot?.fetchedAt,
+    emptyText: windows.length ? undefined : t(snapshot ? 'quotaCard.noWindows' : 'quotaCard.waiting'),
   };
 }

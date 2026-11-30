@@ -390,7 +390,7 @@ import {
   type QueueComposerEditState,
 } from '@/lib/queueComposerEdit';
 import type { SerializedComposerContent } from '@/components/new-chat/composerContentSerialization';
-import type { PastedTextRange, SlashCommandRange } from '@/lib/imageRef';
+import { parseUserContent, type PastedTextRange, type SlashCommandRange } from '@/lib/imageRef';
 import { createLogger } from '@/lib/logger';
 import { subscribeWorkLouderCodexAction } from '@/lib/workLouderCodexActions';
 import {
@@ -2109,6 +2109,7 @@ function CCAgentSessionContent({
     setPlanMode,
     // F-QUEUE-DEFER
     pendingQueue,
+    unsentInputs,
     steeringQueueClientIds,
     steerUnsupported,
     queuePaused,
@@ -6448,18 +6449,45 @@ function CCAgentSessionContent({
   const openVoiceTask = useCallback((clientId: string) => {
     if (sessionId) requestChatTaskFocus(sessionId, clientId);
   }, [sessionId]);
-  const pendingMessages = useMemo(() => pendingQueue.map((entry) => entry.chatMessage), [pendingQueue]);
+  const pendingMessages = useMemo(() => [
+    ...(unsentInputs ?? []).map(({ item, receivedAt }) => ({
+      ...item.chatMessage,
+      unsentInputReceivedAt: receivedAt ?? Date.parse(item.chatMessage.createdAt ?? ''),
+    })),
+    ...pendingQueue.map((entry) => entry.chatMessage),
+  ], [pendingQueue, unsentInputs]);
   const renderPendingMessage = (message: ChatMessage, pluginUi: import('@/cindy-brain/PluginUiContributions').PluginUiMessageCandidates) => {
+    const retained = unsentInputs?.find(({ item }) => item.clientId === message.clientId);
     const index = pendingQueue.findIndex((entry) => entry.clientId === message.clientId);
-    const entry = pendingQueue[index];
+    let entry: QueuedMessage | undefined = pendingQueue[index];
+    if (retained) {
+      const { images, files } = parseUserContent(retained.item.persistedContent);
+      entry = { ...retained.item, chatMessage: {
+        ...retained.item.chatMessage,
+        ...(images.length ? { images } : {}),
+        ...(files.length ? { files } : {}),
+      }, remoteDelivery: { state: 'failed' } };
+    }
+    const mutate = (action: 'retry' | 'delete') => {
+      if (!sessionId || !retained) return;
+      void makerChatStore.mutateUnsentInput(sessionId, { action, clientId: retained.item.clientId, generation: retained.generation })
+        .catch(() => toast.error(t('newChat.remoteOutbox.other')));
+    };
     return entry ? <PendingQueueBubble pluginUi={pluginUi} entry={entry} sessionId={sessionId} index={index} count={pendingQueue.length}
       editingClientId={activeQueueComposerEdit?.clientId ?? null}
       steeringClientIds={steeringQueueClientIds} editLocks={queueEditLocks} interactionLocks={queueInteractionLocks}
       readOnly={readOnly || queueAbortPending}
+      retainedUnsent={!!retained}
       simplifiedBotConversation={Boolean(botChatIdentity)} localSend={isLocalUserSend(entry.clientId)} onEdit={beginQueueComposerEdit}
       onSteer={steerUnsupported ? undefined : steerQueuedMessage} onRemove={removeFromQueue} onMove={moveQueueItem}
-      onRetryDelivery={(clientId) => { if (sessionId) void makerChatStore.retryRemotePendingMessage(sessionId, clientId); }}
-      onDiscardDelivery={(clientId, delivery) => { if (sessionId) makerChatStore.discardRemotePendingMessage(sessionId, clientId, delivery); }}
+      onRetryDelivery={(clientId) => {
+        if (retained) mutate('retry');
+        else if (sessionId) void makerChatStore.retryRemotePendingMessage(sessionId, clientId);
+      }}
+      onDiscardDelivery={(clientId, delivery) => {
+        if (retained) mutate('delete');
+        else if (sessionId) makerChatStore.discardRemotePendingMessage(sessionId, clientId, delivery);
+      }}
     /> : null;
   };
   const showErrorTailBanner = !readOnly && !!errorTailMsg && !errorTailBannerHidden

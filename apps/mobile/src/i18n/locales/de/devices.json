@@ -830,7 +830,11 @@
     "offline": "Verbinde dich erneut mit {{deviceName}}, um fortzufahren. Deine Änderungen bleiben erhalten.",
     "hostUpgrade": "Aktualisiere Cindy auf {{deviceName}} und versuche es erneut oder bearbeite die Einstellungen dieses Freundes dort.",
     "readFailed": "Der neueste Stand konnte nicht bestätigt werden. Aktualisiere vor einem erneuten Versuch. Die Aktion wurde möglicherweise bereits abgeschlossen. Deine Änderungen bleiben erhalten.",
-    "deleteFailed": "Der Freund wurde nicht gelöscht.",
+    "deleteFailed": "Freund konnte nicht gelöscht werden",
+    "deleteUnconfirmed": "Löschen nicht bestätigt",
+    "deleteSucceeded": "Assistent gelöscht",
+    "deleteReceiptMissing": "Es ist keine Bestätigung eingegangen. Der Freund wurde möglicherweise bereits gelöscht.",
+    "deleteCheckList": "Kehre zur Liste zurück und aktualisiere sie. Prüfe vor einem erneuten Versuch, ob der Assistent noch angezeigt wird.",
     "artifactsEmpty": "Noch keine Artefakte. Bitte deinen Freund, etwas zu erstellen.",
     "openSourceTask": "Ursprüngliche Sitzung öffnen",
     "modelFollowsDefault": "Standard-Modellkette verwenden",
@@ -863,7 +867,8 @@
       "wecom": "WeCom",
       "dingtalk": "DingTalk",
       "discord": "Discord"
-    }
+    },
+    "voice": "Sprachanruf"
   },
   "companionImport": {
     "title": "Freund importieren",

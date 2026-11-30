@@ -36,7 +36,6 @@ import { MODEL_GROUPS_KEPT_FIELDS, readModelGroupsConfig, readModelGroupsConfigF
 export interface ModelGroupHandlersPorts {
   runtime(): ModelGroupRuntime;
   isDeviceLink(): boolean;
-  restrictDeviceLinkModelSources?: boolean;
   deviceLinkOrigin(): 'owner' | 'scoped' | undefined;
   readSessionTarget(sessionId: string): Promise<ModelGroupSessionTarget | null>;
   readPendingSessionTarget?(sessionId: string): PendingModelGroupTarget | null;
@@ -113,6 +112,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
       const sshHostId = typeof value.sshHostId === 'string' && value.sshHostId.trim() && value.sshHostId.trim().length <= 256
         ? value.sshHostId.trim()
         : undefined;
+      // 在 await 之前读：调用来源只在同步段里可靠。
       const remote = ports.isDeviceLink();
       const request: ModelGroupResolveRequest = {
         selection,
@@ -126,7 +126,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
           ...(context.taskEffort === true ? { taskEffort: true } : {}),
         } } : {}),
         ...(rawLocation ? { location: { agentDeviceId: locationId } } : {}),
-        ...(value.remoteInvocableOnly === true || (remote && ports.restrictDeviceLinkModelSources) ? { remoteInvocableOnly: true } : {}),
+        ...(value.remoteInvocableOnly === true ? { remoteInvocableOnly: true } : {}),
         ...(sshHostId ? { sshHostId } : {}),
       };
       const result = await ports.runtime().resolver.resolve(request);

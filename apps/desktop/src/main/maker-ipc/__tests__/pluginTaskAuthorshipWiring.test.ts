@@ -1,4 +1,5 @@
 import { createMakerSteerTransaction } from '../makerSteerTransaction.js';
+import { TurnDispatchRejectedError } from '@cindy/maker-core';
 import { createWireNoteMemory } from '../wireNoteMemory.js';
 import { DEFAULT_CLASSICAL_REPLY_STYLE } from '@cindy/maker-shared/classical-reply';
 import { readMessageSourcePlugin, readMessageSourcePluginRelay, sanitizeSourceName } from '@cindy/maker-shared/message-source';
@@ -132,6 +133,14 @@ function sharedSteer(steer: (content: never, options: SendOptions & { beforeProv
     publishUiSessionIntervention: () => {}, log: { info() {}, warn() {}, debug() {} },
   });
 }
+
+// #13471 (unit): queue recovery depends on the typed refusal surviving the actual steer
+// transaction. The coordinator's injected steer alone cannot detect IPC error wrapping.
+it('preserves the image-size refusal for steer queue recovery', async () => {
+  const refusal = new TurnDispatchRejectedError('Oversized image prompt', { diagnostic: 'acp-image-prompt-too-large' });
+  const steer = sharedSteer(async () => { throw refusal; });
+  await expect(steer('task', 'Review the attached images')).rejects.toBe(refusal);
+});
 
 it.each(['Do not publish.', '', undefined])('keeps live authority through the final delegated steer boundary: %j', async previous => {
   const invoke = async (delegated: boolean) => {

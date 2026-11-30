@@ -714,6 +714,10 @@
       "idleMinutes": "유휴 회수(분)",
       "idleHint": "세션이 이 시간 동안 유휴 상태이면 이 컴퓨터가 해당 Agent를 종료하고 점유한 자리를 해제합니다. 다음 메시지를 보내면 같은 대화에 자동으로 다시 연결됩니다. 실행 중인 세션은 회수하지 않습니다. 0으로 설정하면 회수하지 않습니다.",
       "idleInvalid": "0~{{max}} 사이의 정수를 입력하세요.",
+      "guestHomeRetentionEnabled": "만료된 게스트 데이터 자동 정리",
+      "guestHomeRetentionDays": "게스트 데이터 보관 일수",
+      "guestHomeRetentionHint": "지정한 일수가 지난 이 컴퓨터의 guest-homes 폴더 내 게스트 기록과 캐시를 자동으로 삭제합니다. 실행 중인 작업은 삭제되지 않습니다. 이 컴퓨터에만 적용되며 컴퓨터 그룹으로 동기화되지 않습니다. 체크 해제하거나 -1을 입력하면 정리하지 않습니다.",
+      "guestHomeRetentionInvalid": "1~{{max}} 사이의 정수를 입력하세요.",
       "usage": "{{devices}}개 기기에서 {{used}} / {{total}}개 사용 중. 기기 한 대의 최대 사용 수는 {{largest}}개입니다.",
       "applyHint": "저장 즉시 적용됩니다. 한도를 낮춰도 기존 세션은 중단되지 않고 새 세션만 제한됩니다. 그룹 중계는 직접 연결된 기기에 합산됩니다.",
       "save": "저장",
@@ -2851,7 +2855,7 @@
       "openLogsDirError": "로그 디렉터리를 열지 못했습니다",
       "autoUpdateLabel": "유휴 상태일 때 업데이트 설치",
       "autoUpdateDescription": "업데이트 다운로드가 완료된 뒤, 이 컴퓨터가 10분 동안 조작되지 않았고 실행 중인 작업이 없으면 앱을 자동으로 다시 시작해 설치합니다.",
-      "linuxUpdateDescription": "시스템 .deb 설치에는 시스템 비밀번호가 필요하므로 재시작을 선택할 때 업데이트가 적용됩니다. 사용자 설치는 비밀번호가 필요 없고 유휴 상태일 때 자동으로 설치할 수 있습니다. 다른 설치 방식은 패키지 관리자를 사용하세요.",
+      "linuxUpdateDescription": "시스템 .deb 설치는 업데이트 시 시스템 비밀번호 입력이 필요하므로 재시작을 선택할 때 업데이트가 적용됩니다. 다른 설치 방식은 해당 패키지 관리자를 통해 업데이트하세요.",
       "autoUpdateEnabledToast": "유휴 상태 자동 업데이트 설치가 켜졌습니다",
       "autoUpdateDisabledToast": "유휴 상태 자동 업데이트 설치가 꺼졌습니다",
       "autoUpdateSaveFailed": "자동 업데이트 설정을 저장하지 못했습니다",
@@ -4246,6 +4250,7 @@
         "disableModel": "이 모델 비활성화",
         "paymentRequired": "유료",
         "paymentUnlock": "유료로 잠금 해제",
+        "upstreamApplicationRequired": "신청 필요",
         "enableModel": "이 모델 활성화",
         "capabilityGroupHint": "모델 선택기에는 표시되지 않습니다. 스위치로 해당 기능에서 이 모델을 사용할지 정합니다.",
         "accessWriteFailed": "변경 사항을 저장하지 못했습니다. 다시 시도해 주세요.",
@@ -9742,6 +9747,8 @@
         "settingsPageUnavailable": "{{device}}의 Cindy에서 이 플러그인의 설정 페이지를 열어 주세요. 대상 컴퓨터의 현재 버전은 원격 표시를 지원하지 않습니다.",
         "offlineNotice": "{{device}}이(가) 오프라인입니다. 연결이 복구되면 관리를 계속할 수 있습니다.",
         "publishOnTarget": "{{device}}의 Cindy에서 플러그인을 게시하거나, 해당 컴퓨터의 Cindy를 업데이트한 후 원격으로 게시하세요.",
+        "updateRequired": "{{device}}에서 Cindy를 업데이트한 후 플러그인 목록을 읽어 주세요.",
+        "fileInstallUnavailable": "{{device}}에서는 지금 파일로 플러그인을 설치할 수 없습니다. 설치된 플러그인의 활성화 및 승인 상태는 유지됩니다. 브라우저가 필요한 플러그인은 일시적으로 실행할 수 없습니다.",
         "managingTarget": "관리 대상: {{device}}",
         "managingDescription": "변경 사항은 이 컴퓨터에 저장됩니다.",
         "viewingTarget": "{{device}}에 설치된 플러그인",
@@ -10610,6 +10617,17 @@
         "verifying": "파일 검증 중",
         "switching": "위치 전환 중",
         "cleaning": "백업 정리 중"
+      }
+    },
+    "databaseMigration": {
+      "title": "로컬 데이터베이스 업그레이드 중",
+      "progressLabel": "로컬 데이터베이스 업그레이드 진행률",
+      "safetyHint": "업그레이드 전에 로컬 데이터를 자동으로 백업합니다. 완료될 때까지 Cindy를 닫지 마세요.",
+      "stepCount": "{{current}} / {{total}}단계",
+      "phase": {
+        "backingUp": "로컬 데이터베이스 백업 중",
+        "migrating": "데이터베이스 구조 업그레이드 중",
+        "finalizing": "이전 백업 정리 중"
       }
     }
   },
@@ -12223,7 +12241,6 @@
       "defaultModel": "기본 사용 모델",
       "defaultModelHint": "새 작업의 모델 선택과 별개인 동반자용 모델입니다. 개별 동반자는 다른 모델을 선택할 수 있어요.",
       "title": "동반자",
-      "description": "동반자 전체에 적용되는 설정입니다. 개별 동반자 설정은 각자의 페이지에 있어요.",
       "rosterNote": "기본 제공되는 구성원은 버전마다 늘어납니다.",
       "showReplyTarget": "답장 대상 메시지 표시",
       "showReplyTargetHint": "동반자 답장 위에 어떤 메시지에 대한 답장인지 표시합니다. 이전 답장에는 표시되지 않습니다."
@@ -13625,7 +13642,11 @@
         "resetReadAloud": "읽어주기 설정 초기화",
         "title": "실시간 음성",
         "add": "실시간 음성 모델 추가",
-        "off": "음성 합성 사용"
+        "off": "음성 합성 사용",
+        "proTitle": "실시간 음성 Pro",
+        "proCostHint": "Pro 등급은 음성 이해와 지시 이행 성능이 더 뛰어나며, 표준 등급보다 단가가 높고 실제 사용량에 따라 요금이 부과됩니다.",
+        "byokHint": "OpenAI, Alibaba Cloud Model Studio, Zhipu GLM 또는 호환 프록시의 자체 API 키도 사용할 수 있습니다.",
+        "manageByok": "자체 API 키"
       },
       "openConversation": "대화 열기",
       "inCallWith": "{{name}}와(과) 통화 중",
@@ -13689,6 +13710,7 @@
       "catalogError": "음성 설정을 불러오거나 저장하지 못했습니다. 다시 시도하세요.",
       "start": "대화 시작",
       "resume": "계속",
+      "reconnect": "다시 연결",
       "retrySend": "다시 연결하고 보내기",
       "mute": "음소거",
       "interrupt": "읽기 중지",
@@ -13700,11 +13722,12 @@
         "questionElsewhere": "작업에 답변을 기다리는 질문이 있습니다 · 통화 계속 중",
         "idle": "준비되면 시작하세요",
         "connecting": "음성 인식에 연결 중…",
+        "reconnecting": "연결이 끊어졌습니다 · 자동 재연결 중({{attempt}}/{{maxAttempts}})…",
         "listening": "듣는 중",
         "thinking": "생각 중…",
         "speaking": "읽는 중…",
         "paused": "일시 중지 · 마이크 꺼짐",
-        "error": "일시 중지 · 마이크 꺼짐",
+        "error": "음성 연결이 끊어졌습니다 · 마이크 꺼짐",
         "question": "선택 대기 중 · 옵션 번호나 이름을 말하세요",
         "confirmation": "확인 대기 · 마이크 꺼짐",
         "preparing": "음성 준비 중…",
@@ -15158,6 +15181,15 @@
         "description": "유료 플랜을 구독하거나 잔액을 충전하면 이 모델을 사용할 수 있습니다.",
         "action": "결제 방법 보기"
       },
+      "upstreamApplication": {
+        "badge": "신청 필요",
+        "unlock": "신청하기",
+        "title": "먼저 신청이 필요합니다",
+        "description": "이 제공자는 본인이 직접 사용 권한을 신청해야 합니다. 관리자가 대신 신청할 수 없습니다. 승인되면 사용할 수 있습니다.",
+        "descriptionNoLink": "이 제공자는 본인이 직접 사용 권한을 신청해야 합니다. 관리자가 대신 신청할 수 없습니다. 신청 방법은 관리자에게 문의하세요. 승인되면 사용할 수 있습니다.",
+        "action": "사용 권한 신청",
+        "dismiss": "닫기"
+      },
       "hidden": "숨김",
       "modelListAria": "모델 목록",
       "subscriptionDirectDisabled": {
@@ -15283,7 +15315,6 @@
         "recommendedConfig": "추천 설정",
         "customized": "사용자 지정됨",
         "reset": "추천으로 되돌리기",
-        "fastTip": "Fast · 우선 처리로 빠르게 · 사용량 증가",
         "effortEndFast": "더 빠르게",
         "effortEndSmart": "더 똑똑하게",
         "railSameEngine": "{{agent}} 전용",
@@ -15308,7 +15339,6 @@
         "unavailableOn": "“{{device}}”의 {{provider}}을(를) 지금 사용할 수 없습니다."
       },
       "preparation": {
-        "pending": "다음 메시지",
         "preparing": "준비 중…",
         "failed": "전환 실패",
         "usingPrevious": "이 메시지는 {{actual}}을(를) 사용합니다. {{target}}은(는) 아직 준비되지 않았습니다."
@@ -16276,6 +16306,7 @@
     "imageMissing": {
       "title": "이미지가 손실되었습니다",
       "unavailable": "이미지를 표시할 수 없습니다",
+      "remote": "이 이미지는 다른 기기에 있어 여기에서 표시할 수 없습니다",
       "loading": "이미지 불러오는 중…"
     },
     "newMessageIndicator": {
@@ -16361,6 +16392,7 @@
       "codexHelperUnavailable": "이 작업에서 cindy_helper가 활성화되어 있지만 사용할 수 없습니다. 작업 결과를 보고하지 못할 수 있습니다.",
       "codexHelperUnverified": "이 작업에서 cindy_helper를 사용할 수 있는지 확인하지 못했습니다. 작업 결과를 보고하지 못할 수 있습니다.",
       "requestFormatError": "앱이 보낸 요청 형식에 문제가 있어 답변을 완료하지 못했습니다.",
+      "acpImagePromptTooLarge": "메시지를 보내지 못했습니다. 한 번에 보내는 이미지 수를 줄이거나 이미지 크기를 줄인 후 다시 보내세요.",
       "piRetryHistoryTooLarge": "메시지를 보내지 못했습니다. Pi가 재시도에 필요한 기록을 읽는 동안 데이터 프레임이 로컬 한도인 16 MiB를 초과했습니다. 새 작업에서 계속할 수 있습니다.",
       "piRetryHistoryUnavailable": "메시지를 보내지 못했습니다. Pi가 전송에 필요한 기록을 읽지 못했습니다. 다시 시도하거나 새 작업에서 계속할 수 있습니다.",
       "upstreamStatusError": "모델 프로바이더 서비스가 오류(HTTP {{status}})를 반환했습니다. 이번 응답이 완료되지 않았습니다.",
@@ -16387,6 +16419,7 @@
       "credentialSwitchBusy": "다른 Codex 작업이 실행 중이어서 이 세션에서 선택한 제공자로 아직 전환할 수 없습니다(공유 Codex 프로세스 재시작 필요). 다른 작업이 끝난 후 ‘다시 시도’를 눌러 주세요.",
       "accountBoundaryPending": "Cindy가 계정 상태를 전환하는 중이라 아직 이 작업을 시작할 수 없습니다. 잠시 후 ‘다시 시도’를 눌러 주세요. 계속 표시되면 Cindy를 다시 시작해 주세요.",
       "codexThreadStale": "Codex 인증 모드가 변경되었습니다. 이 세션은 계속할 수 없습니다. 새 세션을 시작하세요.",
+      "codexTaskLoginDisconnected": "이 작업에 사용하는 Codex 연결이 해제되었습니다. ChatGPT에 다시 로그인한 후 재시도하세요.",
       "codexSharedAuthLinkUnavailable": "이 컴퓨터에서 Codex에 로그인되어 있지만 이 세션은 해당 로그인을 사용할 수 없습니다. 그 로그인으로 가는 링크를 만들 수 없기 때문입니다(Windows 표준 계정에서는 보통 만들 수 없습니다). 이 컴퓨터의 {{appName}}이 링크를 만들 수 있는 권한이 있는지 확인해 주세요(Windows에서는 관리자 권한으로 한 번 실행하거나 개발자 모드를 켜면 됩니다). 이후 ‘다시 시도’를 눌러 주세요. ‘ChatGPT 다시 로그인’을 눌러 Cindy가 이 세션을 위해 자체 로그인을 사용하도록 할 수도 있습니다.",
       "codexResumeNotReady": "Codex에서 현재 이 작업을 재개할 수 없습니다. 잠시 후 다시 시도해 주세요.",
       "claudeGatewayOpusPlanMismatch": "이 Opus 요청은 Claude.ai 구독이 아니라 XD Gateway를 통해 전송되었고, 해당 게이트웨이 경로에서 모델을 거부했습니다. Claude.ai 구독으로 전환해 다시 시도하거나 다른 모델을 선택하세요.",
@@ -16664,7 +16697,7 @@
       "fetching": "원격에서 파일을 가져오는 중…",
       "fetchFailed": "원격에서 파일을 가져오지 못했습니다",
       "notFound": "원격에 파일이 없습니다",
-      "outsideWorkdir": "이 파일은 세션 작업 디렉터리 외부에 있어 원격 세션에서는 아직 접근할 수 없습니다",
+      "outsideWorkdir": "이 파일은 세션 작업 디렉터리 외부에 있어 원격 세션에서는 아직 접근할 수 없습니다. 세션 작업 디렉터리에 사본을 두면 열 수 있습니다",
       "staleCopy": "원격 연결을 사용할 수 없어 로컬 캐시 복사본을 표시합니다(최신이 아닐 수 있습니다)",
       "staleBadge": "캐시 복사본",
       "downloadToLocal": "이 컴퓨터로 다운로드",
@@ -18934,6 +18967,7 @@
     "ultra": "극한"
   },
   "scheduler": {
+    "remotePiNotFoundHint": "선택한 원격 컴퓨터의 Pi 세션이 이번 실행 중에 이 오류를 보고했습니다. 해당 컴퓨터에서 Pi 로그와 모델 연결을 확인하세요.",
     "billingWait": "크레딧 또는 구독 복구를 기다리는 중입니다. 복구 후 이 연결로 메시지를 보내면 예약 작업이 재개됩니다.",
     "prTrigger": {
       "fallback": "GitHub App 알림을 받을 수 없어도 정기 확인은 계속됩니다.",
@@ -21124,6 +21158,8 @@
       "openFileFailed": "시스템에서 파일을 열 수 없습니다",
       "emptyResponse": "모델이 내용을 반환하지 않았습니다. 다시 시도해 주세요. 컨텍스트가 길면 모델을 바꿔 보세요.",
       "turnFailed": "작업 실행에 실패했습니다(모델이 오류 상세 정보를 반환하지 않았습니다). 다시 시도해 주세요.",
+      "sessionInterrupted": "이번 턴이 끝나기 전에 세션이 예기치 않게 중단되었습니다. 완료 여부를 확인할 수 없으니 지금까지 한 내용을 확인하세요.",
+      "sessionClosedMidTurn": "이번 턴이 끝나기 전에 세션이 종료되었습니다. 완료 여부를 확인할 수 없으니 지금까지 한 내용을 확인하세요.",
       "sendFailed": "전송 실패: {{message}}",
       "steerNoActiveTurn": "현재 실행 중인 작업이 없어 끼어들어 보낼 수 없습니다",
       "steerRequiresRestart": "끼어들기 기능은 데스크톱을 재시작해야 적용됩니다. 이 메시지는 지워지지 않았습니다",
@@ -23875,6 +23911,10 @@
     "refresh": "할당량 새로고침"
   },
   "subscriptionAccounts": {
+    "pluginLoginTimeout": "로그인 시간이 초과되었습니다. 다시 로그인하세요.",
+    "pluginLoginBusy": "로그인 중입니다. 완료될 때까지 기다려 주세요.",
+    "pluginLoginUnsupported": "플러그인이 이 로그인 방식을 지원하지 않습니다.",
+    "pluginLoginInvalidSecret": "플러그인이 이 키를 사용할 수 없습니다. 키를 확인하고 다시 시도하세요.",
     "existing": {
       "menu": "계정 추가 방법",
       "connect": "기존 로그인 연결…",
@@ -24248,8 +24288,9 @@
       "computers_one": "컴퓨터 {{count}}대",
       "computers_other": "컴퓨터 {{count}}대",
       "hiddenTag": "숨김",
-      "show": "모델 선택에 표시",
-      "routedAccounts": "이 계정들은 스마트 라우팅의 라우트 ‘{{route}}’에서 각각 하나의 소스입니다. 어느 계정을 쓸지와 순서는 그곳에서 정합니다.",
+      "show": "모델을 선택할 때 이 경로 표시",
+      "hiddenHint": "꺼져 있습니다. 모델을 선택할 때 소스가 개별적으로 표시됩니다. 소스와 순서는 유지되며 이미 이 경로를 사용하는 작업은 계속 사용합니다.",
+      "routedAccounts": "스마트 라우팅에서 ‘{{route}}’ 경로를 선택하면 각 계정이 개별 소스가 됩니다. 컴퓨터 그룹이 이 컴퓨터를 선택하면 이 컴퓨터의 계정만 사용합니다.",
       "viewInRouting": "스마트 라우팅에서 보기"
     },
     "sources": {
