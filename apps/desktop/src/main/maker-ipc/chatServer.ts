@@ -3011,7 +3011,14 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     failureDiagnostics.set(key, diagnostic);
     if (failureDiagnostics.size > 1000) failureDiagnostics.delete(failureDiagnostics.keys().next().value!);
   }
-  async function failureSnapshot(roomId: string, members: Member[], sourceIds: string[], recent?: Execution[] | (() => Promise<Execution[]>), onLegacy?: () => void): Promise<BotGroupExecutionFailureView[]> {
+  async function failureSnapshot(
+    roomId: string,
+    members: Member[],
+    sourceIds: string[],
+    recent?: Execution[] | (() => Promise<Execution[]>),
+    onLegacy?: () => void,
+    includeLocalDiagnostics = true,
+  ): Promise<BotGroupExecutionFailureView[]> {
     const sources = new Set(sourceIds);
     let rows: unknown[] = [];
     try {
@@ -3037,7 +3044,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       const member = members.find(value => value.id === failure.botId);
       const failureKey = `${failure.executionId}:${failure.epoch}`;
       const cachedCode = failureCodes.get(failureKey);
-      const localDiagnostic = failureDiagnostics.get(failureKey);
+      const localDiagnostic = includeLocalDiagnostics ? failureDiagnostics.get(failureKey) : undefined;
       return [{ ...failure, botId: localBot(failure.botId)?.id ?? failure.botId,
         botName: member ? memberName(member, members) : actors.find(actor => actor.id === failure.botId)?.name ?? '',
         // Older servers may normalize a newly introduced category to RUNTIME_ERROR.
@@ -3855,7 +3862,16 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       }> => {
         let coverage: 'sources' | 'recent-executions' = 'sources';
         try {
-          const failures = await failureSnapshot(s.room.id, s.members, sourceMessageIds, undefined, () => { coverage = 'recent-executions'; });
+          // Model context must carry public whitelist categories only (bot-group-chat.md §4.4);
+          // never include executor-local diagnostics in peerExecutionFailures.
+          const failures = (await failureSnapshot(
+            s.room.id,
+            s.members,
+            sourceMessageIds,
+            undefined,
+            () => { coverage = 'recent-executions'; },
+            false,
+          )).map(({ localDiagnostic: _omitted, ...publicFailure }) => publicFailure);
           return { coverage, sourceMessageIds, failures };
         } catch (error) {
           // Access loss must still stop dispatch. A transient status read must not
