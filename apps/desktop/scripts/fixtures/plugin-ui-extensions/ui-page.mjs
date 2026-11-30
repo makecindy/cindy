@@ -79,12 +79,13 @@ async function checkSidebarSection(page, ui) {
   assert.equal(await followingY(), closedY);
   await toggle.click();
   await frame.waitFor({ state: 'attached' });
-  assert.equal(await panel.evaluate(element => element.getBoundingClientRect().height), 132);
+  assert.equal(await panel.evaluate(element => element.getBoundingClientRect().height), loading.before,
+    'A reopened sidebar panel reserves its compact loading area until the new iframe reports its size');
   await spinner.waitFor();
   await notifyApp('initialized');
   await reportHeight(132);
   await spinner.waitFor({ state: 'detached' });
-  assert.equal(await panel.evaluate(element => element.getBoundingClientRect().height), 132);
+  await page.waitForFunction(() => document.querySelector('aside dialog')?.getBoundingClientRect().height === 132);
 }
 
 export default {
@@ -93,7 +94,12 @@ export default {
   real: 'PluginUiProvider, navigation controls, collapsible plugin sections, McpAppCard, titlebar controls/ContentHeaderSlot, SessionTaskMenu, SettingsSidebarNav, PluginSettingsFields, completion bridge/AtMentionPanel, attachment hook and tray',
   notCovered: 'Live MCP App sandbox transport, editor selection, real file handoff, installation/approval and persistence; IPC state is supplied in memory',
   stubs: {
-    'src/renderer/contexts/AuthContext': 'export const useAuth = () => ({ dataOwnerId: null }); export const useOptionalAuthDeviceId = () => null;',
+    'src/renderer/contexts/AuthContext': `
+      export const useAuth = () => ({ dataOwnerId: null });
+      export const useOptionalAuthDeviceId = () => null;
+      export const useOptionalAuthUser = () => null;
+      export const useOptionalDataOwnerGeneration = () => 0;
+    `,
     'src/renderer/lib/makerChatStore': 'export const makerChatStore = { subscribe: () => () => {}, getSnapshot: () => ({}) };',
     'src/renderer/features/device-link/stickySessionOrigin': 'export const getStickySessionDeviceId = () => undefined;',
     'src/renderer/features/device-link/remoteProjectsStore': { partial: 'export const getSessionDeviceId = () => undefined;' },
@@ -103,7 +109,7 @@ export default {
     menu: { about: 'Original task menu with an approved plugin action' },
     input: { about: 'Provider completion in the real suggestion panel and processed attachment in the original tray' },
     'attachment-error': { about: 'Localized processing error keeps the original attachment' },
-    'sidebar-section': { about: 'Slow sidebar App, animated resizing and collapse, and in-memory height reuse' },
+    'sidebar-section': { about: 'Slow sidebar App, animated resizing and collapse, and compact reopening' },
   },
   async ready(page) { await page.getByRole('button', { name: '示例摘要 · 插件界面示例', exact: true }).waitFor(); },
   async check(page, ui) {
