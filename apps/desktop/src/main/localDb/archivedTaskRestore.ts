@@ -10,7 +10,7 @@ export interface ArchivedTaskRestorePorts<OwnerScope> {
   patchSessionMetaInDb(
     sessionId: string,
     patch: { status: 'active' },
-    options: { routeLockHeld?: boolean; signal?: AbortSignal },
+    options: { routeLockHeld?: boolean; signal?: AbortSignal; beforeWrite?: () => void },
   ): Promise<unknown>;
   captureOwnerScope(): OwnerScope;
   isOwnerScopeCurrent(scope: OwnerScope): boolean;
@@ -20,7 +20,7 @@ export interface ArchivedTaskRestorePorts<OwnerScope> {
  * use the normal status writer so native projection and all clients see active. */
 export async function restoreArchivedTaskForSend<OwnerScope>(
   sessionId: string,
-  options: { routeLockHeld?: boolean; signal?: AbortSignal },
+  options: { routeLockHeld?: boolean; signal?: AbortSignal; beforeWrite?: () => void },
   { patchSessionMetaInDb, captureOwnerScope, isOwnerScopeCurrent }: ArchivedTaskRestorePorts<OwnerScope>,
 ): Promise<void> {
   const ownerScope = captureOwnerScope();
