@@ -1793,6 +1793,31 @@ describe('received-share model catalog freshness', () => {
           { agentDeviceId: 'studio-new', name: 'Studio New' },
           { agentDeviceId: 'studio-later', name: 'Studio Later' },
         ]);
+
+        // A failing locations revalidation must keep pending state without entering an unbounded
+        // 250ms retry loop while the picker stays open.
+        let failingReads = 0;
+        invoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+          if (channel === CONTROLLED_MODEL_CATALOG_CHANNEL && (args[0] as { op?: string })?.op === 'locations') {
+            failingReads += 1;
+            throw new Error('temporary network outage');
+          }
+          return [];
+        });
+        act(() => {
+          onRemotePush?.({
+            deviceId: 'task-host',
+            channel: CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
+            payload: { sourceDeviceId: 'studio-offline' },
+          });
+        });
+        await act(async () => { await vi.advanceTimersByTimeAsync(DEVICE_PLUGIN_ENGINES_PUSH_COALESCE_MS + 5_000); });
+        const readsAfterFailure = failingReads;
+        expect(readsAfterFailure).toBeGreaterThanOrEqual(1);
+        expect(readsAfterFailure).toBeLessThanOrEqual(3);
+        // Advancing further with no new event must not issue any more requests.
+        await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+        expect(failingReads).toBe(readsAfterFailure);
       } finally {
         releasePicker();
       }

@@ -238,6 +238,7 @@ function createEntry(
     const request = ++revision;
     activeRequest = request;
     const pendingFullGenAtStart = pendingPluginFullGen;
+    const pendingSourceGenAtStart = pendingPluginSourceGen;
     const pendingSourcesAtStart = new Map(pendingPluginSources);
     const isCurrent = (): boolean =>
       subscribers.size > 0 && request === revision && isDataOwnerGenerationCurrent(owner);
@@ -364,7 +365,12 @@ function createEntry(
           const next = queuedRequest;
           queuedRequest = null;
           void refresh(next);
-        } else if (hasPendingPluginRevalidate()) {
+        } else if (
+          hasPendingPluginRevalidate()
+          && (pendingPluginFullGen > pendingFullGenAtStart || pendingPluginSourceGen > pendingSourceGenAtStart)
+        ) {
+          // Only reschedule automatically when a newer invalidation arrived while this request
+          // was in flight; a failed read keeps pending state for the next trigger without looping.
           schedulePendingPluginRevalidate();
         }
       }
