@@ -9,8 +9,9 @@
    `cindy-host discord official list` 应显示 `disabled`，未授权时无官方 Discord 连接。
 2. 授权人在云端交互终端运行 `cindy-host discord official connect`。重定向输出应在发起前被拒绝。
    用测试 Discord 用户按终端提示添加应用，将关联码私信给 Cindy，或执行 `/bind code:<关联码>`。
-   先验证一次 `cindy-host discord official cancel`，再重新发起并关联。若 Discord 提示替换已有
-   绑定，云端应取消本次尝试。遇到这类提示时停止该轮，回读原有绑定。
+   先验证一次 `cindy-host discord official cancel`，再重新发起并关联。Host 收到本轮替换提示后
+   会自动取消。若 Discord 提示替换已有绑定，停止该轮并回读原有绑定。连接中断时，Discord 可能在
+   Host 收到提示之前就显示替换按钮，此时不要在 Discord 上确认。
    授权期间断线时，从本机用 `cindy-host discord official list` 查询恢复后的绑定。若本轮已关联，
    继续下一步。若重连确认未绑定并关闭连接，重新运行 `cindy-host discord official connect`，
    在 Discord 中提交新码。

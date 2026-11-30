@@ -1863,6 +1863,13 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     }
 
     const current = lane.binding;
+    if (lane.config.provider === 'discord' && explicitDiscordBinding &&
+        current?.state === 'failed' && current.reason === 'connection-changed' && current.attemptId !== null) {
+      // A replacement push can arrive after welcome, ahead of the binding snapshot.
+      // The retained ID only matches this notification; it grants no binding authority.
+      return payload.state === 'none' || (lane.awaitingStateSnapshot &&
+        payload.state === 'awaiting_confirmation' && payload.attemptId === current.attemptId);
+    }
     if (storeMultiBindReady(lane)) {
       if (payload.state === 'confirmed') {
         const completesCurrentAttempt = current?.attemptId != null
@@ -3219,13 +3226,16 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     t.dispose();
   }
 
-  function invalidateLaneBindAttempt(lane: NeutralProviderLane): void {
+  function invalidateLaneBindAttempt(lane: NeutralProviderLane, keepAttemptId = false): void {
     clearLaneBindWatchdog(lane);
     lane.openRequestId = null;
     lane.bindRequest = null;
+    const current = lane.binding;
     if ((storeMultiBindReady(lane) || (lane.config.provider === 'discord' && explicitDiscordBinding))
-        && lane.binding !== null && isProviderAttemptState(lane.binding.state)) {
-      lane.binding = { ...lane.binding, state: 'failed', attemptId: null, connectUrl: null,
+        && current !== null && isProviderAttemptState(current.state)) {
+      const retainedId = keepAttemptId && (current.state === 'pending' || current.state === 'awaiting_confirmation' ||
+        current.reason === 'connection-changed') ? current.attemptId : null;
+      lane.binding = { ...current, state: 'failed', attemptId: retainedId, connectUrl: null,
         bindCode: null, expiresAt: null, reason: 'connection-changed', actions: ['retry'] };
     }
   }
@@ -3415,8 +3425,9 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       },
       onStatus: (s, err) => {
         if (created === null || lane.transport !== created) return;
-        if (s !== 'connected' && (storeMultiBindReady(lane) || (provider === 'discord' && explicitDiscordBinding))) {
-          invalidateLaneBindAttempt(lane);
+        const explicitDiscord = provider === 'discord' && explicitDiscordBinding;
+        if (s !== 'connected' && (storeMultiBindReady(lane) || explicitDiscord)) {
+          invalidateLaneBindAttempt(lane, explicitDiscord);
         }
         lane.status = s;
         lane.lastError = err;

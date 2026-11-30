@@ -59,12 +59,16 @@ export function createHostOfficialDiscordControl({ manager, assertCurrent, isLis
         if (!isListening()) return;
         const view = snapshot();
         const row = view.binding;
-        if (attempt && row?.state === 'awaiting_confirmation' && row.attemptId && row.attemptId === attempt.id) {
+        const matchesAttempt = attempt?.id != null && row?.attemptId === attempt.id;
+        if (matchesAttempt && row.state === 'awaiting_confirmation') {
           // The server still requires confirmation in Discord. This CLI never authorizes replacement.
           cancel();
         }
-        if (attempt && !busy && row?.state !== 'pending' && row?.state !== 'awaiting_confirmation') {
-          if (row?.attemptId === attempt.id && (row.state === 'denied' ||
+        const stillActive = matchesAttempt && (row.state === 'pending' || row.state === 'awaiting_confirmation');
+        // The manager clears the code on disconnect. Keep the ID for a replacement notice on the next connection.
+        const reconnecting = row?.state === 'failed' && row.reason === 'connection-changed' && !isAuthoritative();
+        if (attempt && !busy && !stillActive && !reconnecting) {
+          if (matchesAttempt && (row.state === 'denied' ||
               (row.state === 'failed' && row.reason !== 'cancelled' && row.reason !== 'connection-changed'))) {
             recordRejection({ stage: 'binding', code: 'DISCORD_BINDING_REJECTED' });
           }
@@ -192,7 +196,10 @@ export function createHostOfficialDiscordControl({ manager, assertCurrent, isLis
 
   return {
     notify,
-    rejectIdentity(failure: HookIdentityRejection) { recordRejection(failure); },
+    rejectIdentity(failure: HookIdentityRejection) {
+      attempt = null;
+      recordRejection(failure);
+    },
     prepareStart(hasCachedBinding: boolean) {
       if (!hasCachedBinding && snapshot().enabled) manager.setProviderEnabled(provider, false);
     },

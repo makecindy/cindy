@@ -987,7 +987,11 @@ test('local Telegram management validates, receives, resumes and removes the enc
       assert.ok(hasNoCanary(state));
       assert.ok(hasNoCanary(await fs.readFile(path.join(ownerRoot, 'official-hook-settings.json'), 'utf8')));
     };
-    const reconnectDuringBind = async bindingAfterDisconnect => {
+    const replacement = () => ({
+      ...discordAuthorization, replyTo: null, state: 'awaiting_confirmation', connectUrl: null,
+      bindCode: null, principalId: discordBound.principalId, actions: ['cancel'],
+    });
+    const reconnectDuringBind = async () => {
       await bind();
       // The relay can accept the old code while the Host is disconnected.
       const beforeReconnect = discordConnections;
@@ -995,15 +999,13 @@ test('local Telegram management validates, receives, resumes and removes the enc
       discordRelayMode = 'defer-snapshot';
       officialDiscordSocket.close(1011);
       await closed();
-      await until(async () => !(await cli('list')).authorizing, readTestLog);
+      await until(async () => !(await cli('list')).authoritative, readTestLog);
       assert.equal((await cli('list')).enabled, true, 'keep trying to read the binding after disconnect');
-      officialDiscordBinding = bindingAfterDisconnect;
       await until(async () => discordConnections === beforeReconnect + 1 &&
         (await cli('list')).status === 'connected', readTestLog);
       assert.equal((await cli('list')).authoritative, false);
       assert.equal(frames('provider.bind.start').length, beforeReconnectStarts, 'never replay the binding request');
       discordRelayMode = 'ready';
-      sendDiscord(makeProviderBindState(officialDiscordBinding));
     };
     const dispatch = async (id, appId = discordAppId, userId = discordBound.principalId) => {
       sendDiscord(makeTaskDispatch({
@@ -1033,18 +1035,29 @@ test('local Telegram management validates, receives, resumes and removes the enc
     assert.equal(frames('provider.bind.cancel').length, 1);
 
     await bind();
-    sendDiscord(makeProviderBindUpdate({
-      ...discordAuthorization, replyTo: null, state: 'awaiting_confirmation', connectUrl: null,
-      bindCode: null, principalId: discordBound.principalId, actions: ['cancel'],
-    }));
+    sendDiscord(makeProviderBindUpdate(replacement()));
     await closed();
     assert.equal(frames('provider.bind.cancel').length, 2);
     assert.equal((await cli('list')).status, 'disabled');
     assert.equal(frames('provider.bind.revoke').length, 0);
 
-    await reconnectDuringBind(discordUnbound);
+    await reconnectDuringBind();
+    sendDiscord(makeProviderBindState(discordUnbound));
     await closed();
     assert.equal((await cli('list')).status, 'disabled');
+
+    // The relay can push a replacement after welcome while its binding snapshot is still in flight.
+    await reconnectDuringBind();
+    sendDiscord(makeProviderBindUpdate({ ...replacement(), attemptId: 'unrelated-attempt' }));
+    sendDiscord(makeProviderBindUpdate(discordBound));
+    assert.equal((await dispatch('discord-unverified-replacement')).result, 'rejected');
+    assert.equal(frames('provider.bind.cancel').length, 2);
+    sendDiscord(makeProviderBindUpdate(replacement()));
+    sendDiscord(makeProviderBindState(discordUnbound));
+    await closed();
+    assert.deepEqual(frames('provider.bind.cancel').slice(2).map(frame => frame.payload.attemptId),
+      [discordAuthorization.attemptId], 'cancel only this authorization after reconnect');
+    assert.equal(frames('provider.bind.revoke').length, 0);
 
     await bind();
     officialDiscordBinding = discordBound;
@@ -1085,7 +1098,9 @@ test('local Telegram management validates, receives, resumes and removes the enc
     assert.equal(discordConnections, afterUnlink);
 
     discordRelayMode = 'ready';
-    await reconnectDuringBind(discordBound);
+    await reconnectDuringBind();
+    officialDiscordBinding = discordBound;
+    sendDiscord(makeProviderBindState(discordBound));
     await until(async () => (await cli('list')).binding?.bindingId === discordBound.bindingId, readTestLog);
     assert.equal((await cli('list')).authoritative, true);
     await cli('remove', discordBound.bindingId);
