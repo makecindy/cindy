@@ -5,9 +5,11 @@ import type {
   DbSlimmingStartupPhase,
   DbSlimmingStartupProgress,
 } from '../../../shared/localDbMaintenance';
-import type {
-  DbMigrationStartupPhase,
-  DbMigrationStartupProgress,
+import {
+  DB_MIGRATION_IMMEDIATE_REVEAL_BYTES,
+  DB_MIGRATION_SMALL_DB_REVEAL_DELAY_MS,
+  type DbMigrationStartupPhase,
+  type DbMigrationStartupProgress,
 } from '../../../shared/localDbMigration';
 import type {
   WorkspaceMigrationStartupPhase,
@@ -171,6 +173,7 @@ export function SplashScreen() {
   );
   const [dbMigrationProgress, setDbMigrationProgress] =
     useState<DbMigrationStartupProgress | null>(null);
+  const [dbMigrationRevealedFor, setDbMigrationRevealedFor] = useState<number | null>(null);
   const [workspaceMigrationProgress, setWorkspaceMigrationProgress] =
     useState<WorkspaceMigrationStartupProgress | null>(null);
   const [dbCleanupNow, setDbCleanupNow] = useState(() => Date.now());
@@ -241,6 +244,32 @@ export function SplashScreen() {
       unsubscribe();
     };
   }, []);
+
+  const dbMigrationStartedAt = dbMigrationProgress?.startedAt ?? null;
+  const dbMigrationTotalBytes = dbMigrationProgress?.totalBytes ?? 0;
+
+  // Small databases defer showing the migration panel on the renderer event loop so fast
+  // upgrades do not flicker, while slow synchronous SQLite migrations on Main still reveal
+  // after the delay even if the Main thread is busy running migration SQL.
+  useEffect(() => {
+    if (dbMigrationStartedAt === null) {
+      setDbMigrationRevealedFor(null);
+      return;
+    }
+    if (dbMigrationTotalBytes >= DB_MIGRATION_IMMEDIATE_REVEAL_BYTES) {
+      return;
+    }
+    const elapsedMs = Math.max(0, Date.now() - dbMigrationStartedAt);
+    const remainingDelayMs = Math.max(0, DB_MIGRATION_SMALL_DB_REVEAL_DELAY_MS - elapsedMs);
+    if (remainingDelayMs === 0) {
+      setDbMigrationRevealedFor(dbMigrationStartedAt);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDbMigrationRevealedFor(dbMigrationStartedAt);
+    }, remainingDelayMs);
+    return () => window.clearTimeout(timer);
+  }, [dbMigrationStartedAt, dbMigrationTotalBytes]);
 
   useEffect(() => {
     if (!dbCleanupProgress) return;
@@ -316,10 +345,14 @@ export function SplashScreen() {
     prevCoverHeldRef.current &&
     !coverHeld &&
     (realPhase === 'splash_done' || realPhase === 'splash_skipped');
+  const dbMigrationVisible =
+    dbMigrationProgress !== null &&
+    (dbMigrationProgress.totalBytes >= DB_MIGRATION_IMMEDIATE_REVEAL_BYTES ||
+      dbMigrationRevealedFor === dbMigrationProgress.startedAt);
   // LocalDbGate only reports ready/fatal after ensureReady (including runMigrations) settles.
   // Clear migration progress defensively once settled so a dropped IPC push can never trap Splash.
   const activeDbMigrationProgress =
-    localDbGateStatus === 'ready' || localDbGateStatus === 'fatal'
+    !dbMigrationVisible || localDbGateStatus === 'ready' || localDbGateStatus === 'fatal'
       ? null
       : dbMigrationProgress;
   const startupMaintenanceActive = Boolean(

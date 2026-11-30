@@ -2,11 +2,12 @@
  * 测试价值
  * - 生产入口与可观察结果：验证 `beginDbMigrationStartupProgress`、`backupDb` 与 `runMigrations`
  *   在启动迁移期间向 Splash 发布的真实阶段与进度快照（backing-up → migrating → finalizing → null），
- *   以及失败时必然清理状态避免遮挡致命错误页。
- * - Bug／规则依据：大库升级迁移前全量备份阻塞启动超过 20s 却无 UI 进度反馈；小库快速迁移不得闪烁。
+ *   小库快速备份后进入同步 SQL 迁移前也必然先冲刷 `migrating` 事件循环，以及失败时必然清理状态避免遮挡致命错误页。
+ * - Bug／规则依据：大库升级迁移前全量备份阻塞启动超过 20s 却无 UI 进度反馈；小库快速备份后若同步 SQL 慢迁移
+ *   阻塞主线程，也不能因主线程定时器被饿死而漏显进度（小库防闪烁延迟由渲染进程独立计时）。
  * - 现有覆盖缺口：相邻 `dbSlimmingStartupState.test.ts` 仅覆盖数据库瘦身进度，`backup.test.ts`
- *   与 `migrationReplay.test.ts` 未覆盖迁移启动进度发布与 `backupDb` 进度回调。
- * - 最小失败输入：1 条待执行迁移（含成功与失败 SQL）及小库/大库字节数边界。
+ *   与 `migrationReplay.test.ts` 未覆盖迁移启动进度发布、`backupDb` 进度回调及同步 SQL 前的事件循环冲刷。
+ * - 最小失败输入：1 条待执行迁移（含同步 SQL 探针与非法 SQL）及小库/大库字节数边界。
  * - tier：unit（临时目录内真实 SQLite + 进程内状态订阅）。
  */
 
@@ -14,14 +15,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
-import type { DbMigrationStartupProgress } from '../../../shared/localDbMigration';
+import {
+  DB_MIGRATION_IMMEDIATE_REVEAL_BYTES,
+  type DbMigrationStartupProgress,
+} from '../../../shared/localDbMigration';
 import { backupDb } from '../backup';
 import {
   beginDbMigrationStartupProgress,
-  DB_MIGRATION_IMMEDIATE_REVEAL_BYTES,
   getDbMigrationStartupProgress,
+  hasDbMigrationStartupProgressListeners,
   subscribeDbMigrationStartupProgress,
   type DbMigrationStartupProgressJob,
 } from '../dbMigrationStartupState';
@@ -40,17 +44,18 @@ function makeTempDir(): string {
 afterEach(() => {
   activeJob?.finish();
   activeJob = null;
-  vi.useRealTimers();
   for (const dir of tempDirs.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
 describe('database migration startup progress', () => {
-  it('reveals immediately for large databases, stays monotonic, and clears on finish', () => {
+  it('publishes immediately, keeps progress monotonic, tracks listeners, and clears on finish', () => {
     let now = 1_000;
     const events: Array<DbMigrationStartupProgress | null> = [];
+    expect(hasDbMigrationStartupProgressListeners()).toBe(false);
     const unsubscribe = subscribeDbMigrationStartupProgress((progress) => events.push(progress));
+    expect(hasDbMigrationStartupProgressListeners()).toBe(true);
 
     activeJob = beginDbMigrationStartupProgress({
       totalBytes: DB_MIGRATION_IMMEDIATE_REVEAL_BYTES,
@@ -88,57 +93,64 @@ describe('database migration startup progress', () => {
     expect(getDbMigrationStartupProgress()).toBeNull();
     expect(events[events.length - 1]).toBeNull();
     unsubscribe();
+    expect(hasDbMigrationStartupProgressListeners()).toBe(false);
   });
 
-  it('suppresses UI flicker when a small database finishes before the reveal delay', () => {
-    vi.useFakeTimers();
-    const listener = vi.fn();
-    const unsubscribe = subscribeDbMigrationStartupProgress(listener);
+  it('publishes and flushes migrating progress before synchronous SQL runs even for a small database', async () => {
+    const dir = makeTempDir();
+    const drizzleDir = path.join(dir, 'drizzle');
+    fs.mkdirSync(drizzleDir);
+    fs.writeFileSync(
+      path.join(drizzleDir, '0111_slow_small_db.sql'),
+      'CREATE TABLE slow_small_db_probe (id INTEGER PRIMARY KEY);\nSELECT probe_migration_state();',
+    );
+    configureMigrationRuntime({ drizzleDir, isPackaged: true });
 
-    activeJob = beginDbMigrationStartupProgress({
-      totalBytes: 1024 * 1024,
-      totalMigrations: 1,
+    const dbPath = path.join(dir, 'small.db');
+    const db = new Database(dbPath);
+    const seenPhases: Array<string | null> = [];
+    let migratingFlushedOnEventLoop = false;
+    let snapshotAtSqlStart: DbMigrationStartupProgress | null = null;
+    let flushedBeforeSqlStart = false;
+
+    const unsubscribe = subscribeDbMigrationStartupProgress((progress) => {
+      seenPhases.push(progress?.phase ?? null);
+      if (progress?.phase === 'migrating' && progress.completedMigrations === 0) {
+        setImmediate(() => {
+          migratingFlushedOnEventLoop = true;
+        });
+      }
     });
-    expect(getDbMigrationStartupProgress()).toBeNull();
-    expect(listener).not.toHaveBeenCalled();
 
-    activeJob.update({ phase: 'migrating', progress: 90, completedMigrations: 1 });
-    vi.advanceTimersByTime(100);
-    activeJob.finish();
-    activeJob = null;
+    try {
+      db.exec(
+        "CREATE TABLE migration_meta(key TEXT PRIMARY KEY, value TEXT); INSERT INTO migration_meta VALUES('schema_version', '110'); CREATE TABLE migration_history(seq INTEGER PRIMARY KEY, file_name TEXT, content_hash TEXT, applied_at INTEGER);",
+      );
+      db.function('probe_migration_state', () => {
+        snapshotAtSqlStart = getDbMigrationStartupProgress();
+        flushedBeforeSqlStart = migratingFlushedOnEventLoop;
+        return 1;
+      });
 
-    vi.advanceTimersByTime(500);
-    expect(listener).not.toHaveBeenCalled();
-    expect(getDbMigrationStartupProgress()).toBeNull();
-    unsubscribe();
-  });
+      await runMigrations(db, dbPath);
 
-  it('reveals a small database migration once it exceeds the reveal delay', () => {
-    vi.useFakeTimers();
-    const listener = vi.fn();
-    const unsubscribe = subscribeDbMigrationStartupProgress(listener);
-
-    activeJob = beginDbMigrationStartupProgress({
-      totalBytes: 1024 * 1024,
-      totalMigrations: 2,
-      revealDelayMs: 300,
-    });
-    activeJob.update({ phase: 'migrating', progress: 86, completedMigrations: 1 });
-    expect(listener).not.toHaveBeenCalled();
-
-    vi.advanceTimersByTime(300);
-    expect(getDbMigrationStartupProgress()).toMatchObject({
-      phase: 'migrating',
-      progress: 86,
-      completedMigrations: 1,
-      totalMigrations: 2,
-    });
-    expect(listener).toHaveBeenCalledTimes(1);
-
-    activeJob.finish();
-    activeJob = null;
-    expect(listener).toHaveBeenLastCalledWith(null);
-    unsubscribe();
+      expect(snapshotAtSqlStart).toMatchObject({
+        phase: 'migrating',
+        progress: 86,
+        completedMigrations: 0,
+        totalMigrations: 1,
+      });
+      expect(snapshotAtSqlStart!.totalBytes).toBeLessThan(DB_MIGRATION_IMMEDIATE_REVEAL_BYTES);
+      expect(flushedBeforeSqlStart).toBe(true);
+      expect(seenPhases).toContain('backing-up');
+      expect(seenPhases).toContain('migrating');
+      expect(seenPhases).toContain('finalizing');
+      expect(seenPhases[seenPhases.length - 1]).toBeNull();
+      expect(getDbMigrationStartupProgress()).toBeNull();
+    } finally {
+      unsubscribe();
+      db.close();
+    }
   });
 
   it('reports real backup page progress from backupDb', async () => {

@@ -3,13 +3,6 @@ import type {
   DbMigrationStartupProgress,
 } from '../../shared/localDbMigration';
 
-/**
- * Databases at or above this size take noticeable time to back up, so show
- * startup migration progress immediately without waiting for the reveal delay.
- */
-export const DB_MIGRATION_IMMEDIATE_REVEAL_BYTES = 32 * 1024 * 1024;
-/** Small databases normally finish migrating in <100ms; delay reveal to avoid a 1-frame flash. */
-const DEFAULT_SMALL_DB_REVEAL_DELAY_MS = 300;
 /** Minimum interval between backup byte updates when integer progress has not advanced. */
 const PROGRESS_EMIT_THROTTLE_MS = 150;
 
@@ -18,8 +11,6 @@ type ProgressListener = (progress: DbMigrationStartupProgress | null) => void;
 export interface BeginDbMigrationStartupProgressOptions {
   totalBytes: number;
   totalMigrations: number;
-  /** Override reveal delay (ms). Defaults to 0 for large DBs and 300ms for small DBs. */
-  revealDelayMs?: number;
   now?: () => number;
 }
 
@@ -38,12 +29,10 @@ export interface DbMigrationStartupProgressJob {
 
 interface ActiveMigrationJob {
   state: DbMigrationStartupProgress;
-  revealed: boolean;
   lastEmittedAt: number;
   lastEmittedProgress: number;
   lastEmittedPhase: DbMigrationStartupPhase;
   lastEmittedCompletedMigrations: number;
-  revealTimer: ReturnType<typeof setTimeout> | null;
 }
 
 let activeJob: ActiveMigrationJob | null = null;
@@ -70,13 +59,6 @@ export function beginDbMigrationStartupProgress(
   const startedAt = now();
   const totalBytes = Math.max(0, Math.round(options.totalBytes));
   const totalMigrations = Math.max(1, Math.round(options.totalMigrations));
-  const revealDelayMs =
-    options.revealDelayMs ??
-    (totalBytes >= DB_MIGRATION_IMMEDIATE_REVEAL_BYTES ? 0 : DEFAULT_SMALL_DB_REVEAL_DELAY_MS);
-
-  if (activeJob?.revealTimer) {
-    clearTimeout(activeJob.revealTimer);
-  }
 
   const job: ActiveMigrationJob = {
     state: {
@@ -89,12 +71,10 @@ export function beginDbMigrationStartupProgress(
       startedAt,
       updatedAt: startedAt,
     },
-    revealed: revealDelayMs <= 0,
     lastEmittedAt: startedAt,
     lastEmittedProgress: 0,
     lastEmittedPhase: 'backing-up',
     lastEmittedCompletedMigrations: 0,
-    revealTimer: null,
   };
   activeJob = job;
 
@@ -106,19 +86,9 @@ export function beginDbMigrationStartupProgress(
     emit(job.state);
   };
 
-  if (job.revealed) {
-    publishCurrent(startedAt);
-  } else {
-    job.revealTimer = setTimeout(() => {
-      job.revealTimer = null;
-      if (activeJob !== job) return;
-      job.revealed = true;
-      publishCurrent(now());
-    }, revealDelayMs);
-    if (typeof job.revealTimer === 'object' && 'unref' in job.revealTimer) {
-      job.revealTimer.unref();
-    }
-  }
+  // Always emit immediately from Main; small-DB anti-flicker delay lives in the
+  // renderer process so synchronous SQLite migrations on Main cannot starve it.
+  publishCurrent(startedAt);
 
   let finished = false;
   return {
@@ -150,8 +120,6 @@ export function beginDbMigrationStartupProgress(
       }
       job.state.updatedAt = updatedAt;
 
-      if (!job.revealed) return;
-
       const phaseChanged = job.state.phase !== job.lastEmittedPhase;
       const stepChanged = job.state.completedMigrations !== job.lastEmittedCompletedMigrations;
       const progressAdvanced = job.state.progress !== job.lastEmittedProgress;
@@ -163,23 +131,19 @@ export function beginDbMigrationStartupProgress(
     finish() {
       if (finished) return;
       finished = true;
-      if (job.revealTimer) {
-        clearTimeout(job.revealTimer);
-        job.revealTimer = null;
-      }
       if (activeJob !== job) return;
-      const wasRevealed = job.revealed;
       activeJob = null;
-      if (wasRevealed) {
-        emit(null);
-      }
+      emit(null);
     },
   };
 }
 
 export function getDbMigrationStartupProgress(): DbMigrationStartupProgress | null {
-  if (!activeJob || !activeJob.revealed) return null;
-  return { ...activeJob.state };
+  return activeJob ? { ...activeJob.state } : null;
+}
+
+export function hasDbMigrationStartupProgressListeners(): boolean {
+  return listeners.size > 0;
 }
 
 export function subscribeDbMigrationStartupProgress(listener: ProgressListener): () => void {

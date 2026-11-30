@@ -38,7 +38,7 @@ import {
 } from './officialProfileMigrationPolicy';
 import {
   beginDbMigrationStartupProgress,
-  getDbMigrationStartupProgress,
+  hasDbMigrationStartupProgressListeners,
 } from './dbMigrationStartupState';
 import { getMigrationRuntimeConfig } from './migrationRuntime';
 
@@ -165,8 +165,9 @@ export async function runMigrations(
       copiedBytes: dbSizeBytes,
       completedMigrations: 0,
     });
-    if (getDbMigrationStartupProgress() !== null) {
-      // Flush the phase transition over IPC before synchronous SQL / TS scripts run.
+    if (hasDbMigrationStartupProgressListeners()) {
+      // Flush the phase transition over IPC before synchronous SQL / TS scripts run,
+      // even for small DBs whose renderer-side anti-flicker timer may fire mid-migration.
       await new Promise<void>((resolve) => setImmediate(resolve));
       assertConnectionAvailable?.();
     }
@@ -247,6 +248,10 @@ export async function runMigrations(
       progress: 98,
       completedMigrations: pending.length,
     });
+    if (hasDbMigrationStartupProgressListeners()) {
+      // Flush the finalizing transition before synchronous old-backup unlink.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
     // F3 V0.4：仅清理 .bak.{ISO}，.bak.clean 配额完全独立
     pruneMigrationBackupsToBudget(dbFilePath);
     log.info(
