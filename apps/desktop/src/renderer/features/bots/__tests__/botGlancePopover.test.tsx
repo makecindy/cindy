@@ -148,6 +148,34 @@ describe('BotGlanceButton', () => {
     expect(h.navigate).toHaveBeenCalledWith(expect.stringContaining('mini'));
   });
 
+  // #13982 follow-up: a cloud target lacks project automation, while an old desktop can be updated.
+  it.each([
+    ['cloud-device-0123456789abcdef01234567', 'bots.cloud.projectUnavailableMeta'],
+    ['old-laptop', 'bots.cloud.targetOutdatedMeta'],
+  ])('shows the right limited-project hint for %s', async (deviceId, expected) => {
+    const cloud = {
+      enabled: true, selfDeviceId: 'desk', humanActorId: 'human', demotedBotIds: [],
+      actors: [{ id: 'a-1', externalId: 'bot-1', name: '葫芦', avatar: null, homeDeviceId: 'desk',
+        homeDevice: { deviceId: 'desk', name: 'Desk', online: true, isSelf: true } }],
+    };
+    resetCompanionCloudStoreForTests(cloud);
+    h.local = [{ id: 'bot-1', name: '葫芦', status: 'active', sessionId: 's1' }];
+    Object.assign((window as unknown as { electronAPI: { maker: Record<string, unknown> } }).electronAPI.maker, {
+      getCompanionCloudState: async () => cloud,
+      onCompanionCloudChanged: () => () => undefined,
+      getCompanionHomeChoices: async () => ({
+        homeDeviceId: 'desk', homeName: 'Desk', mode: 'transfer',
+        targets: [{ deviceId, name: 'Target computer', online: true, outdated: true }],
+      }),
+    });
+    render(<BotGlanceButton bot={bot} cloudHome />);
+    fireEvent.click(screen.getByTestId('bot-glance-button'));
+    await waitFor(() => {
+      const rows = screen.getAllByTestId('bot-glance-computer');
+      expect(rows.find(row => row.textContent?.includes('Target computer'))?.textContent).toContain(expected);
+    });
+  });
+
   it("shows only this teammate's finished deliverables and opens them", async () => {
     h.delegations = [
       {
