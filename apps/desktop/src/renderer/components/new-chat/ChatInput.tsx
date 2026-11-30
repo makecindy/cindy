@@ -10619,7 +10619,11 @@ export function ChatInput({
                               : showStopButton
                                 ? `${t(`newChat.sendButton.${runningDeliveryMode}`)} · ${composerSendShortcutLabel}`
                                 : !sendButtonDisabled
-                                  ? `${t('newChat.sendButton.send')} · ${composerSendShortcutLabel}`
+                                  ? composerSendShortcutPreference === 'modifier-enter'
+                                    ? t('settings.composer.sendShortcut.hintModifierEnter', {
+                                        shortcut: composerSendShortcutLabel,
+                                      })
+                                    : t('settings.composer.sendShortcut.hint')
                                   : selectedSourceDisconnected
                                     ? t('newChat.sourceDisconnected.sendBlocked')
                                     // Keep Tip mounted while the action is disabled: removing it
