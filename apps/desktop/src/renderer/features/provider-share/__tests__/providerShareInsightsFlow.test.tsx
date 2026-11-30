@@ -48,7 +48,7 @@ vi.mock('../../../../main/textClipboard.js', () => ({ rememberIssuedClipboardTex
 vi.mock('../../../../main/localDb/ipc/taskTags.js', () => ({
   TASK_TAG_CHANNEL: 'local-db:task-tags:execute',
 }));
-vi.mock('../../../../main/device-link/mediaFetch', () => ({}));
+vi.mock('../../../../main/device-link/mediaFetch.desktop', () => ({}));
 vi.mock('../../../../main/task-migration/service', () => ({}));
 vi.mock('../../../../main/device-link/filePeer', () => ({}));
 vi.mock('../../../../main/remote-desktop', () => ({}));

@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { realpath } from 'node:fs/promises';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { hostBlobStore } from './media-store.ts';
@@ -36,7 +37,7 @@ test('Host uploads a referenced local file for a controller', async t => {
   assert.equal(result.ossKey, 'cindy/device-link/owner-a/blob.png');
   assert.equal(result.size, 3);
   assert.equal(uploads.length, 1);
-  assert.equal(uploads[0].absPath, realpathSync(file));
+  assert.equal(uploads[0].absPath, await realpath(file));
 });
 
 test('Host refuses media schemes and paths it does not serve', async t => {
