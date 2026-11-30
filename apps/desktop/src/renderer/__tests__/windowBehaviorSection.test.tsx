@@ -253,6 +253,16 @@ describe('WindowBehaviorSection close behavior', () => {
 
     await waitFor(() => expect(api.setLinuxCloseBehavior).toHaveBeenCalledWith('quit'));
     expect(api.setWindowsCloseBehavior).not.toHaveBeenCalled();
+
+    // Regression (Linux parity): swallowActivationClick row must render on Linux
+    // with its searchable ID and without the macOS restart note. Tier: unit (jsdom).
+    const swallowControl = document
+      .getElementById(windowBehaviorSettings.swallowActivationClickLabel.targetId)
+      ?.querySelector('[role="switch"]');
+    expect(swallowControl?.getAttribute('data-setting-id')).toBe(
+      windowBehaviorSettings.swallowActivationClickLabel.id,
+    );
+    expect(screen.queryByText('settings.windowBehavior.macRestartNote')).toBeNull();
   });
 
   it('keeps tray and quit on Windows', async () => {

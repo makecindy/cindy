@@ -4902,7 +4902,7 @@
       "clearAria": "解绑 IM 机器人",
       "clearConfirm": {
         "title": "解绑 IM 机器人？",
-        "description": "解绑后将断开 WebSocket 连接，并删除本机保存的 App ID / App Secret / 主人 openId。如需重新使用，需要重新创建或重新填写凭证。",
+        "description": "解绑后将断开连接，并删除本机保存的机器人凭证及主人绑定。之后可重新扫码或打开链接授权。",
         "confirm": "解绑",
         "cancel": "取消"
       },
@@ -4917,7 +4917,19 @@
         "hint": "通过已绑定的飞书或 Lark 机器人，向你私聊发送一条消息；仅在窗口失焦时发送。",
         "disabledHint": "需要先配置 Bot 并向它发送一条消息以完成绑定。"
       },
-      "bind": "绑定"
+      "bind": "绑定",
+      "qr": {
+        "description": "使用飞书或 Lark 扫码，或打开授权链接，确认后自动绑定机器人。",
+        "qrAlt": "飞书 / Lark 授权二维码",
+        "expiresIn": "二维码还有 {{seconds}} 秒过期",
+        "openLink": "打开授权链接",
+        "cancel": "取消授权",
+        "begin": "开始授权",
+        "retry": "重新授权",
+        "connecting": "正在连接机器人…",
+        "cardActionHint": "扫码创建的机器人默认只订阅消息事件，卡片按钮需要另外在开放平台添加事件订阅",
+        "cardActionHintAction": "打开开放平台 ↗"
+      }
     },
     "wechatBot": {
       "title": "个人微信",
@@ -13288,6 +13300,14 @@
       "projectUnavailableItem": "换到「{{device}}」· 项目功能受限",
       "projectUnavailableMeta": "项目功能受限",
       "projectUnavailableNote": "对话记录照常同步。项目规则和自动化暂时不会在「{{device}}」上生效。",
+      "projectDesktopNotificationUnavailable": "项目自动化照常运行。云端不发桌面系统通知，交回桌面后仍沿用原设置。",
+      "projectSchedules": {
+        "title": "项目自动化",
+        "skipped": "有 {{count}} 个计划在这台设备上暂不支持。",
+        "configuration": "计划的配置无法读取，或包含这台设备暂不支持的功能。",
+        "empty": "这台设备暂无可运行的项目计划。",
+        "more": "仅显示前 20 个计划。"
+      },
       "targetOutdatedItem": "换到「{{device}}」· 旧版 Cindy",
       "targetOutdatedMeta": "旧版 Cindy",
       "olderTargetNote": "对话记录照常同步。更新「{{device}}」上的 Cindy 后，项目规则和自动化才会生效。",
@@ -13538,7 +13558,8 @@
           "label": "连接方式",
           "existing": "使用已在 Cindy 设置的机器人",
           "manual": "填写新的凭证",
-          "moveNote": "这个机器人会从 设置 → IM 机器人 移过来，那里将变为空；原来的私聊和群聊改由 {{name}} 接着回复。"
+          "moveNote": "这个机器人会从 设置 → IM 机器人 移过来，那里将变为空；原来的私聊和群聊改由 {{name}} 接着回复。",
+          "manualFeishu": "扫码新建机器人"
         },
         "imessage": {
           "serverUrlLabel": "BlueBubbles 服务器",
@@ -21133,7 +21154,8 @@
       "toolUseLoopDetectedWithCount": "模型连续触发了无效的工具调用，Cindy 已在 {{count}} 次失败后停止本轮，以避免无限循环。可以发送新消息继续。",
       "toolUseLoopDetectedConsecutiveWithCount": "模型重复调用同一个工具 {{count}} 次，Cindy 已停止本轮以避免无限循环。可以发送新消息继续。",
       "toolUseLoopDetectedPingPongWithCount": "模型在多个工具调用之间来回循环，Cindy 检测到本轮已有 {{count}} 次调用后停止了本轮。可以发送新消息继续。",
-      "toolUseLoopDetectedRotationWithCount": "模型持续轮转调用多个工具，Cindy 检测到本轮已有 {{count}} 次调用后停止了本轮。可以发送新消息继续。"
+      "toolUseLoopDetectedRotationWithCount": "模型持续轮转调用多个工具，Cindy 检测到本轮已有 {{count}} 次调用后停止了本轮。可以发送新消息继续。",
+      "credentialSaveFailed": "未能保存机器人凭证，请重试"
     },
     "validation": {
       "feishuFieldsRequired": "App ID 和 App Secret 都需要填写",
@@ -21222,6 +21244,9 @@
       "customRolePredefinedError": "自定义角色名不能使用预设角色名",
       "agentLabel": "Agent",
       "permissionLabel": "权限模式",
+      "permissionRestoreDefault": "恢复为跟随默认（{{mode}}）",
+      "permissionFollowingDefault": "跟随默认（{{mode}}）",
+      "permissionRestoreFailed": "未能恢复 Worker 默认权限",
       "noAvailableModels": "没有可用的 {{agent}} 模型，请在设置中检查供应商连接和凭证。",
       "savedModelUnavailable": "上次选择的模型或来源当前不可用。",
       "pluginEngineNoWorktree": "插件引擎 Worker 不能使用 worktree，取消勾选 worktree 后再创建。",

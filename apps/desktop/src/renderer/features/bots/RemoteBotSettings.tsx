@@ -670,7 +670,7 @@ function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage 
                 row(item.id, label(item.title), () => void open(item.id))
               ) : null,
             )}
-          {!panels.some((item) => item.action || item.entries.length) ? (
+          {!panels.some((item) => item.action || item.entries.length || item.id === 'project-automations') ? (
             <p className="py-3 text-13 text-[var(--text-secondary)]">
               {t(
                 resourceId === bot.id
