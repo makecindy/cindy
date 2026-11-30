@@ -45,8 +45,17 @@ import {
   isRemoteSessionActivityActive,
 } from '@/features/device-link/remoteSessionActivityStore';
 import { createLogger } from '@/lib/logger';
+import {
+  deleteBoundSchedules,
+  type ActiveBoundSchedule,
+} from '@/features/scheduler/lib/archiveScheduleWarning';
+import {
+  normalizeTaskArchiveConfirmation,
+  type TaskArchiveConfirmation,
+} from './useConfirmTaskArchive';
 import type { ListStatusFilter } from '@/lib/sessionService';
 import type { Session, SessionStatus } from '@/lib/ccAgent.types';
+import { isRemoteSessionDeletionUnknown } from '@cindy/device-link';
 import type { SessionDeleteTarget } from '@cindy/maker-shared/device-link-contract';
 
 const log = createLogger('useSessionLifecycleActions');
@@ -84,7 +93,7 @@ function setStatusInOrder(
 
 export interface RunSessionActionOptions {
   /** 归档预检与确认。远程任务先乐观换桶，未获确认不写入、不清理或跳离详情。 */
-  prepareArchive?: (isCurrent: () => boolean) => Promise<boolean | 'discard'>;
+  prepareArchive?: (isCurrent: () => boolean) => Promise<TaskArchiveConfirmation>;
   /** 当前活跃会话 id —— 决定 archive / delete 后是否需要跳走。 */
   activeSessionId: string | null | undefined;
   /**
@@ -165,20 +174,24 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
       // sessions:patched 回流。
       let remoteStatus: RemotePendingStatusToken | null = null;
       let discardWorktreeChanges: true | undefined;
+      let schedulesToDelete: readonly ActiveBoundSchedule[] = [];
 
       if (action === 'archive' && prepareArchive) {
         if (isDeviceLinkSession) {
           remoteStatus = beginRemoteArchive(sessionId, statusWriteTarget.deviceId, null);
         }
         try {
-          const confirmed = await prepareArchive(
-            () => !remoteStatus || remoteProjectsStore.isPendingStatusCurrent(remoteStatus),
+          const confirmation = normalizeTaskArchiveConfirmation(
+            await prepareArchive(
+              () => !remoteStatus || remoteProjectsStore.isPendingStatusCurrent(remoteStatus),
+            ),
           );
-          if (!confirmed || archiveBlockedByRunning(sessionId, deviceId)) {
+          if (!confirmation.confirmed || archiveBlockedByRunning(sessionId, deviceId)) {
             if (remoteStatus) remoteProjectsStore.rollbackPendingStatus(remoteStatus);
             return;
           }
-          if (confirmed === 'discard') discardWorktreeChanges = true;
+          if (confirmation.discardWorktreeChanges) discardWorktreeChanges = true;
+          schedulesToDelete = confirmation.deleteSchedules;
           // 恢复、删除或设备移除已经取代了本次意图时，迟到预检不能再发归档。
           if (remoteStatus && !remoteProjectsStore.isPendingStatusCurrent(remoteStatus)) return;
         } catch (err) {
@@ -230,6 +243,7 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
           {
             status: 'archived',
             pinnedAt: null,
+            archivedAt: new Date().toISOString(),
           },
           (begin) => {
             // A previous local status write can keep us waiting after the check above.
@@ -280,20 +294,24 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
             totalMs: Math.round(failedAt - actionStartedAt),
           });
         }
-        toast.error(
-          action === 'delete'
-            ? t('ccAgent.sidebar.deleteFailed')
-            : t('ccAgent.sidebar.archiveFailed'),
-        );
+        if (action === 'delete' && isRemoteSessionDeletionUnknown(err)) {
+          toast.warning(t('ccAgent.sidebar.deleteUnconfirmed'));
+        } else {
+          toast.error(action === 'delete' ? t('ccAgent.sidebar.deleteFailed') : t('ccAgent.sidebar.archiveFailed'));
+        }
         return;
       }
       const statusConvergedAt = performance.now();
 
-      if (action === 'delete' && !isDeviceLinkSession) {
-        // DB 已确认删除成功后再让 sessionsStore 修正所有已加载的筛选桶。
-        // 仅刷新当前桶会留下陈旧的 active / all 缓存，切换筛选时已删除会话会短暂重现；
-        // 不在写库前乐观移除，避免失败时出现“先消失、再恢复”的反向闪烁。
-        patchLocal(sessionId, persisted);
+      if (action === 'delete') {
+        if (statusWriteTarget.kind === 'device-link') {
+          // The push could have been lost with the original response. Apply
+          // the confirmed receipt to the same shard without another list read.
+          remoteProjectsStore.applyPatch(statusWriteTarget.deviceId, sessionId, { status: 'deleted' });
+        } else {
+          // Fix every loaded status bucket after the database confirmed the delete.
+          patchLocal(sessionId, persisted);
+        }
       }
 
       // MEM-1: Free all in-memory state (messages, base64 images, listeners)
@@ -309,6 +327,19 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
         // RSB 布局偏好(fraction / treeWidth / collapsed)按 sessionId 持久化在
         // localStorage,删 session 时一起清掉,避免僵尸数据堆积。
         cleanupSessionLayoutPrefs(sessionId);
+      }
+      if (action === 'archive' && schedulesToDelete.length > 0) {
+        // 仅在归档写库确认成功后才删除关联自动化，避免归档被拦截或失败时误删自动化。
+        const { failed } = await deleteBoundSchedules(schedulesToDelete);
+        if (failed.length > 0) {
+          log.warn('[session archive] failed to delete linked automations', {
+            sessionId,
+            failedIds: failed.map((item) => item.id),
+          });
+          toast.error(
+            t('ccAgent.sidebar.confirmArchive.deleteScheduleFailed', { count: failed.length }),
+          );
+        }
       }
       if (action === 'archive') {
         const finishedAt = performance.now();
@@ -328,9 +359,6 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
       // sessionsStore 已用任一缓存桶中的完整 row 同步迁移 active / archived / all；
       // 完全找不到 row 时也只合并补查目标桶。这里不再发全局 refresh，避免连续归档
       // 把每次状态写放大成所有已加载桶的一轮 fresh 查询。
-      // 远程归档已由叠加层换桶并落了写库返回的行;远程删除仍由被控端 sessions:patched{status}
-      // 回流(applyPatch 移出分片)驱动,控制端不主动重拉 / 不埋「主动移除」标记(掉线 vs 删除的
-      // 区分见 CCAgentSessionView 优雅退出)。
 
       // Archive 已在前面乐观跳到 /cc-agent/new,这里只处理 delete。调用方有列表
       // 上下文时会传入按当前可见顺序解析好的 route；否则回落到 /cc-agent
@@ -360,7 +388,7 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
       const isDeviceLinkSession = statusWriteTarget.kind === 'device-link';
       const statusTransition = isDeviceLinkSession
         ? null
-        : await sessionsStore.beginStatusTransitionWhenReady(sessionId, { status: 'active' });
+        : await sessionsStore.beginStatusTransitionWhenReady(sessionId, { status: 'active', archivedAt: null });
       if (!isDeviceLinkSession && !statusTransition) return;
       const remoteStatus = isDeviceLinkSession
         ? remoteProjectsStore.beginPendingStatus(statusWriteTarget.deviceId, sessionId, 'active')

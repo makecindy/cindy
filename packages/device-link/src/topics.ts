@@ -17,6 +17,7 @@
  */
 
 import { REMOTE_RESOURCE_CHANGED_CHANNEL } from './remoteResources.js';
+import { PROVIDER_GROUP_CHANGED_CHANNEL } from './providerGroup.js';
 
 /**
  * 订阅 / 路由的 topic。
@@ -61,8 +62,25 @@ export interface HostTaskActivity {
   waitingCount: number;
   unreadCount: number;
   runningCount: number;
-  selected: { sessionId: string; title: string; status: 'attention' | 'completed' | 'error' | 'running' } | null;
+  selected: {
+    sessionId: string;
+    title: string;
+    status: 'attention' | 'completed' | 'error' | 'running';
+    /** Optional companion identity when the selected task speaks for one and is not running.
+     * Only on the device-link snapshot; never part of the official task-activity upload. */
+    companion?: HostTaskActivityCompanion;
+  } | null;
 }
+/** Mirrors the desktop Live Activity companion: hue family, glyph fallback and an optional
+ * base64 JPEG thumbnail of at most {@link HOST_TASK_ACTIVITY_COMPANION_JPEG_MAX} characters. */
+export interface HostTaskActivityCompanion {
+  hue: string;
+  glyph: string;
+  glyphIsInitial: boolean;
+  imageJpeg?: string;
+}
+/** ActivityKit caps a content update at 4 KB; the thumbnail must leave room for the rest. */
+export const HOST_TASK_ACTIVITY_COMPANION_JPEG_MAX = 2048;
 
 export type SessionActivityPhase = 'running' | 'needs-interaction' | 'completed' | 'error';
 
@@ -191,6 +209,7 @@ const ACCOUNT_CHANNELS: ReadonlySet<string> = new Set([
   // runtime Agent roster is a device-level snapshot; controllers refresh after this push.
   'maker:agents:changed',
   'maker:model-catalog:changed',
+  PROVIDER_GROUP_CHANGED_CHANNEL,
   // 模块中立的资源集合失效通知；控制端已有 sessions 常驻订阅可直接接收，
   // 不为每个新模块扩张一档 topic。
   REMOTE_RESOURCE_CHANGED_CHANNEL,

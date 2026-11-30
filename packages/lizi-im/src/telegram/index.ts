@@ -38,6 +38,7 @@ import type {
 } from '../types.js';
 import {
   createTelegramApiClient,
+  fetchTelegramDownload,
   TelegramApiError,
   type TelegramApiClient,
   type TgChatMemberUpdated,
@@ -564,6 +565,13 @@ export class TelegramIM extends BaseIM implements ChannelIM {
   /** 本实例的 secret 键名(见 TelegramIMOptions.secretKeyPrefix)。 */
   private secretKey(base: string): string {
     return `${this.opts.secretKeyPrefix ?? ''}${base}`;
+  }
+
+  /** Discovery uses saved credentials even if the receiver is offline or retrying. */
+  hasSavedConfiguration(): boolean {
+    if (!this.host.secrets.isAvailable()) return false;
+    return Boolean(this.host.secrets.read(this.secretKey(TOKEN_SECRET_KEY))?.trim()
+      && this.host.secrets.read(this.secretKey(OWNER_USER_ID_SECRET_KEY))?.trim());
   }
 
   // ── lifecycle ──────────────────────────────────────────────────────────────
@@ -1295,9 +1303,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     if (file.file_size !== undefined && file.file_size > MAX_BOT_DOWNLOAD_BYTES) {
       throw new Error('TOO_LARGE');
     }
-    const res = await fetch(api.fileUrl(file.file_path), {
-      signal: AbortSignal.timeout(BOT_DOWNLOAD_TIMEOUT_MS),
-    });
+    const res = await fetchTelegramDownload(api, file.file_path, AbortSignal.timeout(BOT_DOWNLOAD_TIMEOUT_MS));
     if (!res.ok) throw new Error(`DOWNLOAD_FAILED:${res.status}`);
     const bytes = Buffer.from(await res.arrayBuffer());
     if (bytes.byteLength > MAX_BOT_DOWNLOAD_BYTES) throw new Error('TOO_LARGE');
@@ -1427,6 +1433,18 @@ export class TelegramIM extends BaseIM implements ChannelIM {
   /** 当前 bot 的展示名(群窗口回流条目署名用)。 */
   get botName(): string {
     return this.botDisplayName || this.botUsername || 'bot';
+  }
+
+  /** 群的准入状态(批准 = 群成员也能召唤); 没有记录或没绑主人返回 null。 */
+  groupApprovalOf(chatId: string): 'pending' | 'approved' | 'denied' | null {
+    if (!this.ownerUserId || !this.botId) return null;
+    return this.groupAdmission().statusOf(chatId);
+  }
+
+  /** 设置页「群聊」的「群成员也能提问」: 勾上 = 批准, 取消 = 拒绝。返回是否已保存。 */
+  setGroupApproval(chatId: string, approved: boolean, title?: string | null): boolean {
+    if (!this.ownerUserId || !this.botId) return false;
+    return this.groupAdmission().setApproval(chatId, approved, title);
   }
 
   /** 当前 bot 的 contextId(数字 id 字符串; 未连接为 '') — 群窗口按 bot 命名空间查询用。 */

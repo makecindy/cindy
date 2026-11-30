@@ -547,13 +547,14 @@ describe('maker:event hot path ordering', () => {
     );
   });
 
-  it('recycles extraDirs runtime only when the session declares native handshake recycling', () => {
+  it('recycles extraDirs runtime only when the session declares native handshake recycling and skips library-slot-only sync', () => {
     const start = source.indexOf('export function applyDirectoryGrants(');
     const end = source.indexOf('export async function applyLibraryReadonlyExtraDir(', start);
     expect(start).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(start);
     const grantBlock = source.slice(start, end);
     expect(grantBlock).toContain("result.changed && axis === 'extraDirs' && sess?.requiresRuntimeRecycleForExtraDirs?.()");
+    expect(grantBlock).toContain('if (!options.replaceLibrarySlot)');
     expect(grantBlock).not.toContain("result.changed && axis === 'extraDirs' && sess?.agentKind === 'acp'");
   });
 
@@ -609,8 +610,8 @@ describe('maker:event hot path ordering', () => {
   });
 
   it('marks Agent Island stopped before provider abort tails can arrive', () => {
-    const coordinatorAbortStart = source.indexOf('abortSession: async (sessionId) => {');
-    const coordinatorAbortEnd = source.indexOf('\n    isTurnRunning:', coordinatorAbortStart);
+    const coordinatorAbortStart = source.indexOf('const abortInputSession = async (');
+    const coordinatorAbortEnd = source.indexOf('\n  };', coordinatorAbortStart);
     const coordinatorAbortSource = source.slice(coordinatorAbortStart, coordinatorAbortEnd);
     const directAbortStart = source.indexOf('ipcMain.handle(MAKER_INVOKE.ABORT_SESSION');
     const directAbortEnd = source.indexOf(
@@ -627,12 +628,12 @@ describe('maker:event hot path ordering', () => {
     expect(coordinatorAbortEnd).toBeGreaterThan(coordinatorAbortStart);
     expectOrder(
       coordinatorAbortSource,
-      'const sess = getStableSessionForTurnBoundary(sessionId);',
-      'if (!sess) return;',
+      'const lookup = lookupStableSessionForTurnBoundary(sessionId);',
+      "if (lookup.status !== 'found') return;",
     );
     expectOrder(
       coordinatorAbortSource,
-      'if (!sess) return;',
+      "if (lookup.status !== 'found') return;",
       'handleAgentIslandSessionStopped(sess);',
     );
     expectOrder(
@@ -640,6 +641,7 @@ describe('maker:event hot path ordering', () => {
       'handleAgentIslandSessionStopped(sess);',
       'await sess.abort();',
     );
+    expectOrder(coordinatorAbortSource, 'handleAgentIslandSessionStopped(sess);', 'observeExplicitAbort(sess, record)');
     expect(directAbortStart).toBeGreaterThanOrEqual(0);
     expect(directAbortEnd).toBeGreaterThan(directAbortStart);
     expectOrder(
@@ -694,8 +696,8 @@ describe('maker:event hot path ordering', () => {
     const resetStart = source.indexOf('function resetAutomaticRecoveryForExplicitStop(');
     const resetEnd = source.indexOf('\n}\n', resetStart) + 2;
     const resetSource = source.slice(resetStart, resetEnd);
-    const coordinatorAbortStart = source.indexOf('abortSession: async (sessionId) => {');
-    const coordinatorAbortEnd = source.indexOf('\n    isTurnRunning:', coordinatorAbortStart);
+    const coordinatorAbortStart = source.indexOf('const abortInputSession = async (');
+    const coordinatorAbortEnd = source.indexOf('\n  };', coordinatorAbortStart);
     const coordinatorAbortSource = source.slice(coordinatorAbortStart, coordinatorAbortEnd);
     const inputStopStart = source.indexOf('ipcMain.handle(MAKER_INVOKE.INPUT_STOP');
     const inputStopEnd = source.indexOf(
@@ -740,7 +742,7 @@ describe('maker:event hot path ordering', () => {
     expectOrder(
       coordinatorAbortSource,
       'resetAutomaticRecoveryForExplicitStop(sessionId);',
-      'const sess = getStableSessionForTurnBoundary(sessionId);',
+      'const lookup = lookupStableSessionForTurnBoundary(sessionId);',
     );
     expectOrder(
       directAbortSource,

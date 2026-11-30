@@ -89,9 +89,9 @@ describe('mobileHomeListCache', () => {
     const { getCachedHomeListSnapshot, cacheHomeListSnapshot } = await import('@/session/mobileHomeListCache');
     const companion = { id: 'cindy-default', role: 'routine' };
     const taskTeammate = { id: 'cindy-default', name: 'Cindy', avatar: { kind: 'asset', value: 'cindy://avatar/preset/cindy', fallbackText: 'C' } };
-    await cacheHomeListSnapshot(USER_ID, [makeSession('routine', 'mac', { source: 'bot', companion, taskTeammate, snoozedUntil: isoAt(5), snoozedAt: isoAt(3) })]);
+    await cacheHomeListSnapshot(USER_ID, [makeSession('routine', 'mac', { source: 'bot', companion, taskTeammate, snoozedUntil: isoAt(5), snoozedAt: isoAt(3), archivedAt: isoAt(6) })]);
     const [cached] = await getCachedHomeListSnapshot(USER_ID);
-    expect(cached.sessions[0]).toMatchObject({ companion, taskTeammate, snoozedUntil: isoAt(5), snoozedAt: isoAt(3) });
+    expect(cached.sessions[0]).toMatchObject({ companion, taskTeammate, snoozedUntil: isoAt(5), snoozedAt: isoAt(3), archivedAt: isoAt(6) });
   });
 
   // Unit: opening a cold-start list row must still identify the history cutoff
@@ -550,6 +550,26 @@ describe('cached Home display order', () => {
       const restored = await getCachedHomeListState(USER_ID);
       expect(restored.devices[0].sessions[0].id).toBe('s1');
       expect(restored.displayOrder).toBeNull();
+    }
+  });
+
+  it('skips redundant AsyncStorage writes when snapshot content is unchanged across calls', async () => {
+    const AsyncStorage = (await import('@react-native-async-storage/async-storage')).default;
+    const { cacheHomeListSnapshot, clearCachedHomeListSnapshot } = await import('@/session/mobileHomeListCache');
+    await clearCachedHomeListSnapshot();
+    const setItemSpy = vi.spyOn(AsyncStorage, 'setItem');
+    try {
+      const sessions = [makeSession('s1', 'dev-a', { title: 'Same' })];
+      await cacheHomeListSnapshot(USER_ID, sessions);
+      expect(setItemSpy).toHaveBeenCalledTimes(1);
+      // Identical content (even at a later timestamp) does not rewrite AsyncStorage.
+      await cacheHomeListSnapshot(USER_ID, [makeSession('s1', 'dev-a', { title: 'Same' })]);
+      expect(setItemSpy).toHaveBeenCalledTimes(1);
+      // Changed content writes immediately.
+      await cacheHomeListSnapshot(USER_ID, [makeSession('s1', 'dev-a', { title: 'Updated' })]);
+      expect(setItemSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      setItemSpy.mockRestore();
     }
   });
 });

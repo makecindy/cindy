@@ -14,6 +14,9 @@
  * 兼容已发出的旧卡片, 见 cardBuilders 头注释)。
  */
 
+import { getImMaker as getMaker, readImRuntimePorts } from './runtimePorts.js';
+import type { DesktopCcPrefs } from '../index.js';
+import { withSendToSessionLock } from '../../maker-ipc/sendToSessionLock.js';
 import { imText } from './imText';
 import fs from 'node:fs';
 
@@ -27,37 +30,15 @@ import {
 } from '@cindy/maker-core';
 
 import { createLogger } from '../../logger';
-import { readImRemoteProviderRoute } from '../remoteProviderRoute';
-import { getMaker } from '../../maker-host';
 import { PluginEngineUnsupportedError } from '../../maker-host/engineKind';
-import {
-  resolveLenientSessionRoute,
-  resolveNewTaskDefaultModelRoute,
-} from '../../maker-host/model-route-guard-live';
 import {
   getSessionProvider,
   normalizeSessionProviderId,
   setSessionProvider,
 } from '../../maker-host/session-provider-store';
-import {
-  applyPiImModelSelectionUnderLock,
-  cancelPendingAgentSwitchForSession,
-  clearPendingCredentialSwitchForSession,
-  getPendingCredentialSwitchTarget,
-  isSessionInTurn,
-  registerPendingCredentialSwitchForSession,
-  withSendToSessionLock,
-  wakeSessionInputAfterCredentialSwitch,
-} from '../../maker-ipc/register';
 import { applyRuntimeSetModelChange } from '../../maker-ipc/runtimeSetModel';
 import { cancelPendingSessionRuntimeMutation } from '../../maker-ipc/sessionRuntimeControl';
 import { admitPluginEngineSwitchTarget } from '../../maker-ipc/pluginEngineSessionAdmission';
-import { listPluginEngineViews } from '../../maker-ipc/pluginEnginesIpc';
-import {
-  PLUGIN_ENGINES_INVOKE,
-  parseOfferedPluginEngines,
-} from '../../../shared/pluginEngines';
-import { getDesktopCcPrefs, type DesktopCcPrefs } from '../index';
 import {
   captureImAccountGeneration,
   isImAccountScopeClosedError,
@@ -77,8 +58,7 @@ import { exitControl } from './controlState';
 import { startThreadControlFlow } from './controlFlow';
 import { bindingStore, executeDetach, type BindingAttachResult } from '../binding';
 import { generateTakeoverSummary } from './sessionSummary';
-import { broadcastSessionCreated } from './sessionBroadcast';
-import { feishuGroupPermissionMode } from '../feishu/groupOverrides';
+import { imChatPermissionMode } from './chatOverrides';
 import { decodeFeishuLaneUserId, type IdentityKey } from '@cindy/im';
 import {
   readModelRouteSnapshot,
@@ -128,6 +108,13 @@ export function createCardActionHandler(
   cards: ImCardBuilders,
   turnRunner: ImTurnRunner,
 ): (im: ChannelIM) => () => void {
+  const runtime = readImRuntimePorts();
+  const { getTaskDefaults: getDesktopCcPrefs, resolveLenientSessionRoute, listPluginEngineViews } = runtime;
+  const {
+    applyPiImModelSelectionUnderLock, cancelPendingAgentSwitchForSession,
+    clearPendingCredentialSwitchForSession, getPendingCredentialSwitchTarget,
+    isSessionInTurn, registerPendingCredentialSwitchForSession, wakeSessionInputAfterCredentialSwitch,
+  } = runtime.sessionControl;
   const { ui, channel, threadScoped } = adapter;
   const log = createLogger(`im:${channel}:card`);
   const threadUi = ui.thread;
@@ -373,14 +360,7 @@ export function createCardActionHandler(
         const agentDeviceId = previousRoute?.agentDeviceId ?? null;
         try {
           const engines = agentDeviceId
-            ? await (async () => {
-                const { remoteBackgroundInvoke } = await import('../../device-link');
-                const reply = await remoteBackgroundInvoke(agentDeviceId, PLUGIN_ENGINES_INVOKE.LIST, []);
-                if (!reply.ok) {
-                  throw new Error(reply.error?.message || '无法读取远程电脑上的插件引擎列表。请稍后重试。');
-                }
-                return parseOfferedPluginEngines(reply.result);
-              })()
+            ? await readImRuntimePorts().readRemotePluginEngines(agentDeviceId, true)
             : listPluginEngineViews();
           const admitted = admitPluginEngineSwitchTarget(
             { providerId: targetProviderId, model: modelId, effort },
@@ -394,7 +374,7 @@ export function createCardActionHandler(
       // A plugin engine on another computer is checked via its plugin catalog above, not built-in provider routes.
       if (previousRoute?.agentDeviceId && sessionAgentKind && !isPluginEngineSession) {
         try {
-          await readImRemoteProviderRoute({
+          await readImRuntimePorts().readRemoteProviderRoute({
             agentDeviceId: previousRoute.agentDeviceId,
             agentKind: sessionAgentKind,
             providerId: providerId === undefined ? previousRoute.providerId : providerId,
@@ -1064,7 +1044,7 @@ export function createCardActionHandler(
       `control:new workingDir=${workingDir} displayName=${displayName} sender=...${event.senderId.slice(-8)}`,
     );
 
-    const newTaskDefault = await resolveNewTaskDefaultModelRoute('claude-code').catch(() => null);
+    const newTaskDefault = await runtime.resolveNewTaskDefaultModelRoute('claude-code').catch(() => null);
     const desktopPrefs: DesktopCcPrefs = getDesktopCcPrefs() ?? {
       ...DESKTOP_CC_DEFAULTS,
       model: newTaskDefault?.model ?? '',
@@ -1082,10 +1062,11 @@ export function createCardActionHandler(
     const isFeishuGroupControl =
       channel === 'feishu' && (feishuControlLane !== null || event.chatId.startsWith('oc_'));
     const controlNewPermissionMode = isFeishuGroupControl
-      ? feishuGroupPermissionMode(
+      ? imChatPermissionMode(
+          'feishu',
           botContextId,
           feishuControlLane?.chatId ?? (event.chatId.startsWith('oc_') ? event.chatId : null),
-        )
+        ) ?? desktopPrefs.permissionMode
       : desktopPrefs.permissionMode;
     log.info(
       `control:new permission mode=${controlNewPermissionMode} group=${isFeishuGroupControl} ` +
@@ -1169,7 +1150,7 @@ export function createCardActionHandler(
         created = newSession.id;
         await persistCreatedSessionProvider(newSession);
         await touchUserSent(newSession.id);
-        broadcastSessionCreated(newSession.id);
+        runtime.sessionCreated(newSession.id);
       } catch (err) {
         createErr = err instanceof Error ? err.message : String(err);
         log.error(`control:new(thread) setup failed: ${createErr}`);
@@ -1261,7 +1242,7 @@ export function createCardActionHandler(
       // 通知所有 renderer window: 这条 session 是 main 端创建的, 不走 renderer 的
       // sessionService.create -> sessionsBus 路径; 不主动 broadcast 的话 sidebar
       // useCCSessions 完全不知道有新 session, sidebar Projects 列表不会刷新。
-      broadcastSessionCreated(newSession.id);
+      runtime.sessionCreated(newSession.id);
     } catch (err) {
       attachErr = err instanceof Error ? err.message : String(err);
       log.error(`control:new setup failed: ${attachErr}`);

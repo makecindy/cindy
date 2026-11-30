@@ -97,6 +97,95 @@ it('does not move an existing task or override a project configuration changed d
   expect(await f.service.get('p', task.taskId)).toEqual(task);
 });
 
+// User decision 2026-11-30: archived plugin IM tasks resume on the next message like built-in/hook IM
+// bots instead of opening a new task. Existing followImProject cases only covered active tasks.
+// Minimal inputs: archived task with unchanged settings, archived task whose project model/permission
+// changed while archived, and concurrent user unarchive. Tier: unit, production task service.
+it('restores an archived IM task through followImProject and applies updated project settings', async () => {
+  const f = fixture();
+  f.deps.readPermissionMode = () => undefined;
+  f.deps.assertImProjectDispatch = () => {};
+  const task = await f.create();
+  let revision = task.revision;
+  f.deps.resolveImProject = async () => ({ route: f.route, permissionMode: 'auto', assertCurrent: () => {}, matches: () => true });
+  f.deps.restoreArchived = vi.fn(async (id, assertAllowed, beforeWrite) => {
+    await assertAllowed();
+    beforeWrite();
+    Object.assign(f.tasks.get(id)!, { status: 'active', revision: ++revision });
+    return true;
+  });
+  Object.assign(f.tasks.get(task.taskId)!, { status: 'archived', permissionMode: 'auto', revision: ++revision });
+  const sameResult = await f.service.followImProject('p', { taskId: task.taskId, expectedRevision: revision, imProject: 'chat' });
+  expect(sameResult).toMatchObject({ status: 'unchanged', task: { taskId: task.taskId, status: 'active', revision } });
+  expect(f.deps.restoreArchived).toHaveBeenCalledTimes(1);
+
+  const nextRoute = { ...f.route, effort: 'low', agentDeviceId: 'share:owner' };
+  f.deps.resolveImProject = async () => ({ route: nextRoute, permissionMode: 'ask', assertCurrent: () => {}, matches: () => true });
+  f.deps.setModel = vi.fn(async (id, selected, assertCurrent, permissionMode) => {
+    await assertCurrent();
+    Object.assign(f.tasks.get(id)!, { resolvedConfig: selected, revision: ++revision });
+    await assertCurrent();
+    Object.assign(f.tasks.get(id)!, { permissionMode, revision: ++revision });
+    return { status: 'applied' };
+  });
+  Object.assign(f.tasks.get(task.taskId)!, { status: 'archived', revision: ++revision });
+  const updated = await f.service.followImProject('p', { taskId: task.taskId, expectedRevision: revision, imProject: 'chat' });
+  expect(updated).toMatchObject({ status: 'applied', task: { taskId: task.taskId, status: 'active', resolvedConfig: nextRoute, permissionMode: 'ask', revision } });
+  const run = await f.service.send('p', { taskId: task.taskId, expectedRevision: updated.task.revision, requestKey: 'after-restore', text: 'continue' });
+  expect(run.taskId).toBe(task.taskId);
+  expect(f.deps.dispatch).toHaveBeenCalledTimes(1);
+});
+
+// Companion guard test for 2026-11-30 archived IM task restore: never unarchive on project mismatch,
+// missing looser-permission grant, stale revision, or missing/recycled archived directory; keep the
+// task archived and reject with the exact boundary code. Tier: unit.
+it('keeps an archived IM task archived when project, grant, revision or directory checks fail', async () => {
+  const f = fixture();
+  f.deps.readPermissionMode = () => undefined;
+  const task = await f.create();
+  Object.assign(f.tasks.get(task.taskId)!, { status: 'archived', permissionMode: 'auto', revision: 2 });
+  // Without restoreArchived wired, archived tasks still fail with TASK_BUSY.
+  f.deps.resolveImProject = async () => ({ route: f.route, permissionMode: 'auto', assertCurrent: () => {}, matches: () => true });
+  await expect(f.service.followImProject('p', { taskId: task.taskId, expectedRevision: 2, imProject: 'chat' }))
+    .rejects.toMatchObject({ code: 'TASK_BUSY' });
+
+  const restoreArchived = vi.fn(async (_id, assertAllowed: () => Promise<void>, beforeWrite: () => void) => {
+    await assertAllowed();
+    beforeWrite();
+    return false;
+  });
+  f.deps.restoreArchived = restoreArchived;
+  // Stale revision rejects before touching restoreArchived.
+  await expect(f.service.followImProject('p', { taskId: task.taskId, expectedRevision: 1, imProject: 'chat' }))
+    .rejects.toMatchObject({ code: 'STALE_REVISION' });
+  // Project mismatch rejects before touching restoreArchived.
+  f.deps.resolveImProject = async () => ({ route: f.route, permissionMode: 'auto', assertCurrent: () => {}, matches: () => false });
+  await expect(f.service.followImProject('p', { taskId: task.taskId, expectedRevision: 2, imProject: '/other' }))
+    .rejects.toMatchObject({ code: 'PROJECT_MISMATCH' });
+  // Unconfirmed looser permission rejects before touching restoreArchived.
+  f.deps.resolveImProject = async () => ({ route: f.route, permissionMode: 'ask', assertCurrent: () => {}, matches: () => true });
+  await expect(f.service.followImProject('p', { taskId: task.taskId, expectedRevision: 2, imProject: 'chat', imOverride: { permissionMode: 'bypassPermissions' } }))
+    .rejects.toMatchObject({ code: 'CONFIRMATION_REQUIRED' });
+  expect(restoreArchived).not.toHaveBeenCalled();
+
+  // Missing/recycled archived directory returns false -> PROJECT_MISMATCH and leaves task archived.
+  f.deps.resolveImProject = async () => ({ route: f.route, permissionMode: 'auto', assertCurrent: () => {}, matches: () => true });
+  await expect(f.service.followImProject('p', { taskId: task.taskId, expectedRevision: 2, imProject: 'chat' }))
+    .rejects.toMatchObject({ code: 'PROJECT_MISMATCH' });
+  expect(restoreArchived).toHaveBeenCalledTimes(1);
+  expect(f.tasks.get(task.taskId)!.status).toBe('archived');
+
+  // Non-status drift during restore fails with STALE_REVISION rather than applying stale assumptions.
+  f.deps.restoreArchived = vi.fn(async (id, assertAllowed, beforeWrite) => {
+    await assertAllowed();
+    beforeWrite();
+    Object.assign(f.tasks.get(id)!, { status: 'active', permissionMode: 'ask', revision: 3 });
+    return true;
+  });
+  await expect(f.service.followImProject('p', { taskId: task.taskId, expectedRevision: 2, imProject: 'chat' }))
+    .rejects.toMatchObject({ code: 'STALE_REVISION' });
+});
+
 // User decision 2026-11-18: one IM conversation in a plugin may keep its own model and permission on
 // top of the shared project; a permission looser than the project needs the user's allow in Cindy.
 // Existing cases only followed the project. Minimal inputs: own route + stricter permission; looser
@@ -498,6 +587,8 @@ function useProductionPermissionCreator(f: ReturnType<typeof fixture>, configure
     PluginTaskError, isPluginTaskPermissionAllowed, createPluginTaskSession: persist,
     clampPluginTaskPermissionMode: (mode: unknown) => mode ?? 'ask', snapshot,
     getCurrentDbClientSnapshot: () => snapshot, isPluginTaskAuthorized: () => true,
+    pendingPluginGroupStarts: new Map(), pluginGroupKey: () => '',
+    modelGroupSessionStart: { attach: () => {} },
   };
   f.deps.readPermissionMode = () => useDefaults ? configured.permissionMode : undefined;
   f.deps.createSession = new Function(...Object.keys(deps), permissionCreatorCode)(...Object.values(deps));
@@ -1912,9 +2003,30 @@ it('rechecks plugin defaults for the same task on every request without resettin
   expect(f.deps.setModel).toHaveBeenCalledTimes(3);
 });
 
+// #13866: tasks.setModel can change route ownership with identical concrete fields.
+// Existing plugin-default tests only changed model/provider/effort fields. Tier: unit.
+it('applies a different default smart route even when the concrete model matches', async () => {
+  const f = fixture();
+  const task = await f.create();
+  const modelGroup = 'route:new';
+  let binding = 'route:old';
+  f.deps.readModelGroupId = () => binding;
+  f.deps.readModelPreference = () => ({ ...f.route, modelGroup });
+  f.deps.resolveRoute = async () => ({ ...f.route, modelGroup });
+  f.deps.setModel = async (_, route, assertCurrent) => {
+    await assertCurrent();
+    binding = route.modelGroup!;
+    return { status: 'applied' };
+  };
+  const request = { taskId: task.taskId, expectedRevision: task.revision, route: 'plugin-default' as const };
+  expect((await f.service.setModel('p', request)).status).toBe('applied');
+  expect(binding).toBe(modelGroup);
+  expect((await f.service.setModel('p', request)).status).toBe('unchanged');
+});
+
 it.each([
   { model: 'new-model' }, { providerId: 'new-provider' },
-  { agentKind: 'pi' as const }, { effort: 'low' }, { fastMode: true },
+  { agentKind: 'pi' as const }, { effort: 'low' }, { fastMode: true }, { modelGroup: 'route:other' },
 ])('rejects preferences changed during async route admission: %j', async patch => {
   const f = fixture(), task = await f.create();
   const preference = { ...f.route };
@@ -1987,6 +2099,16 @@ it('an open plugin selection without a source session follows the auxiliary chai
       auxiliaryChainSessionCandidates: () => candidates, pluginTaskRouteAttempts, pluginTaskSelectionIsOpen,
       resolveLightestPluginTaskFallback, reportPluginTaskAuxiliaryFallback: reportFallback,
       savedPluginTaskRemoteRoute, readPluginRouteProviders: async () => [],
+      readRemotePluginEngines: async () => [],
+      admitLocalPluginEngineTaskRoute: (sel: Record<string, unknown>) => ({
+        agentKind: 'acp' as const,
+        providerId: String(sel.providerId ?? ''),
+        model: String(sel.model ?? ''),
+        effort: typeof sel.effort === 'string' ? sel.effort : '',
+        fastMode: false as const,
+      }),
+      isPluginEngineKind: (kind: unknown) => kind === 'acp',
+      maker: { getSessionMeta: async () => null },
       // Remote catalog admission is covered by resolveRemotePluginTaskRoute's own tests; mark the path taken.
       resolveRemotePluginTaskRoute: async (route: PluginTaskRoute) => ({ ...route, viaRemoteCatalog: true }) };
     const js = ts.transpileModule(`${resolve}\nreturn resolveRoute;`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
@@ -2026,6 +2148,11 @@ it('an open plugin selection without a source session follows the auxiliary chai
   expect(local).toMatchObject({ model: 'next', providerId: f.route.providerId });
   expect(local).not.toHaveProperty('agentDeviceId');
   expect(local).not.toHaveProperty('viaRemoteCatalog');
+  // Explicit local and remote plugin-engine (acp) routes stay on acp without falling back to built-in resolvers.
+  const explicitAcpLocal: PluginTaskRoute = { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'gemini-4-neon', effort: 'high', fastMode: false };
+  await expect(run([], {}, undefined, explicitAcpLocal)).resolves.toEqual(explicitAcpLocal);
+  const explicitAcpRemote: PluginTaskRoute = { ...explicitAcpLocal, agentDeviceId: 'mac-mini' };
+  await expect(run([], {}, undefined, explicitAcpRemote)).resolves.toEqual({ ...explicitAcpRemote, viaRemoteCatalog: true });
 });
 
 it('archives only its own idle task through the host writer and treats archived tasks as done', async () => {
@@ -2104,6 +2231,16 @@ it.each([
     // No auxiliary chain configured in this scenario: the new-task selection stays the inherited default.
     getEffectiveAuxiliaryModelRefs: () => [], getEffectiveAuxiliaryModelChainSnapshot: () => '',
     auxiliaryChainSessionCandidates: () => [], pluginTaskRouteAttempts, pluginTaskSelectionIsOpen, savedPluginTaskRemoteRoute,
+    readRemotePluginEngines: async () => [],
+    admitLocalPluginEngineTaskRoute: (sel: Record<string, unknown>) => ({
+      agentKind: 'acp' as const,
+      providerId: String(sel.providerId ?? ''),
+      model: String(sel.model ?? ''),
+      effort: typeof sel.effort === 'string' ? sel.effort : '',
+      fastMode: false as const,
+    }),
+    isPluginEngineKind: (kind: unknown) => kind === 'acp',
+    maker: { getSessionMeta: async () => null },
     resolveLightestPluginTaskFallback, reportPluginTaskAuxiliaryFallback: () => {} };
   const js = ts.transpileModule(`${resolve}\nreturn {${preference} resolveRoute};`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },

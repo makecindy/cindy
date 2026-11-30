@@ -1450,10 +1450,51 @@ const mergedSessionById = new Map<string, RemoteSession>();
 // List-only projection. Detail consumers keep reading mergedSessions, including
 // live usage. Usage pushes must not rebuild Home's grouping/localization tree.
 let homeSessions: RemoteSession[] = [];
-const SESSION_USAGE_FIELDS = new Set(['totalMoney', 'totalCostUsd', 'totalCostUsdIsApproximate', 'totalTokenUsage']);
-// These fields cannot change shard ownership, visibility or retention. Timestamps
-// still update this task's live-row anchor; titles still reconcile local previews.
-const SESSION_METADATA_FIELDS = new Set([...SESSION_USAGE_FIELDS, 'title', 'updatedAt', 'userSendAt']);
+const SESSION_USAGE_FIELDS = new Set([
+  'totalMoney',
+  'totalCostUsd',
+  'totalCostUsdIsApproximate',
+  'totalTokenUsage',
+  'contextTokens',
+  'contextWindow',
+]);
+// These fields cannot change shard ownership, visibility, retention, or unpin reseed.
+// Updating only the patched session avoids rebuilding the full merged list across all hosts.
+const SESSION_METADATA_FIELDS = new Set([
+  ...SESSION_USAGE_FIELDS,
+  'title',
+  'updatedAt',
+  'userSendAt',
+  'preview',
+  'summary',
+  'lastActivityAt',
+  'activeTurnStartedAt',
+  'interruptedTurnStartedAt',
+  'lastTurnEndedAt',
+  'clearedAt',
+  'sdkSessionId',
+  '_count',
+  'model',
+  'providerId',
+  'effort',
+  'permissionMode',
+  'fastMode',
+  'planModeEnabled',
+  'runtimeGeneration',
+  'runtimeBaseline',
+  'runtimeEffective',
+  'runtimePending',
+  'agentSwitchIntent',
+  'pluginEngineSwitchIntent',
+  'modelGroupBinding',
+  'snoozedUntil',
+  'snoozedAt',
+  'imAttached',
+  'tags',
+  'hasDraft',
+  'hasPausedQueue',
+  'composerDraft',
+]);
 const homeSessionProjectionCache = new Map<string, {
   source: RemoteSession;
   intent: OfflineInboxIntent | undefined;
@@ -1476,6 +1517,8 @@ function reconcileHomeSessions(): void {
     delete projected.totalCostUsd;
     delete projected.totalCostUsdIsApproximate;
     delete projected.totalTokenUsage;
+    delete projected.contextTokens;
+    delete projected.contextWindow;
     projected = projectSessionWithOfflineInboxIntent(projected, intent);
     const stableProjected = cached && remoteSessionEqual(cached.projected, projected)
       ? cached.projected
@@ -1864,6 +1907,7 @@ function preserveSessionRuntimeFields(
     'taskTeammate',
     'agentSwitchIntent',
     'pluginEngineSwitchIntent',
+    'modelGroupBinding',
     'runtimeGeneration',
     'runtimeBaseline',
     'runtimeEffective',
@@ -3787,13 +3831,19 @@ export const remoteSessionStore = {
             reconcileVisibleSessions();
             reconcileHomeSessions();
           }
-          bindPendingHostAnchorSendAt(sessionId, updated.userSendAt);
-          if (reanchorPendingLiveAssistantRows(sessionId,
-            updated.userSendAt ?? updated.updatedAt ?? updated.createdAt, { consumePending: false })) {
-            bumpMessageVersion();
+          if (Object.prototype.hasOwnProperty.call(patch, 'userSendAt')
+            || Object.prototype.hasOwnProperty.call(patch, 'updatedAt')) {
+            bindPendingHostAnchorSendAt(sessionId, updated.userSendAt);
+            if (reanchorPendingLiveAssistantRows(sessionId,
+              updated.userSendAt ?? updated.updatedAt ?? updated.createdAt, { consumePending: false })) {
+              bumpMessageVersion();
+            }
           }
         }
         emit();
+        if (turnEnded) {
+          for (const listener of sessionListRefreshListeners) listener(deviceId, sessionId);
+        }
         return;
       }
       shouldReseedAfterPatch = wasPinned && unpinned;
@@ -5015,16 +5065,17 @@ export const remoteSessionStore = {
       return;
     }
     if (channel === 'usage:message-model-mismatch' && isRecord(payload)) {
-      // 本轮模型降级标记(桌面被控端 turn 结束检测命中时推送):patch 进
-      // agent_meta,messageNormalize 的 readModelMismatch 据此渲染降级提示行。
+      // 本轮模型改派标记(桌面被控端 turn 结束检测命中时推送):patch 进
+      // agent_meta,messageNormalize 的 readModelMismatch 据此渲染提示行。
       const sessionId = readString(payload, 'sessionId');
       const clientId = readString(payload, 'clientId');
       const mm = isRecord(payload.modelMismatch) ? payload.modelMismatch : null;
       const selected = mm ? readString(mm, 'selected') : null;
       const actual = mm ? readString(mm, 'actual') : null;
+      const providerName = mm ? readString(mm, 'providerName')?.trim() || undefined : undefined;
       if (sessionId && clientId && selected && actual) {
         this.patchMessageAgentMeta(sessionId, clientId, {
-          modelMismatch: { selected, actual },
+          modelMismatch: { selected, actual, ...(providerName ? { providerName } : {}) },
         });
       }
       return;

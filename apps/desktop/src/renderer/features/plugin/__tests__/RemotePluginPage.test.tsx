@@ -901,6 +901,38 @@ describe('selected plugin host', () => {
       attachment: 'sandbox-transferred-package',
     });
   });
+  // Renderer unit regression: the target explicitly reports no secure file receiver.
+  it('keeps installed plugins visible while hiding the unsupported file installation entry', async () => {
+    const normal = invoke.getMockImplementation()!;
+    invoke.mockImplementation((device, channel, args) =>
+      args[0]?.actionId === 'management:snapshot' && args[0].input?.read !== 'capabilities'
+        ? Promise.resolve({ effects: [], result: { ...snapshot(device), installFile: false } })
+        : normal(device, channel, args),
+    );
+    render(<RemotePluginPage device={{ deviceId: 'computer-b', name: 'B' }} online />);
+    await screen.findByText('computer-b');
+    expect(screen.queryByRole('button', { name: 'settings.ghosts.page.addPluginAria' })).toBeNull();
+  });
+  // These Host receipts used to show the generic remote failure after file delivery.
+  it.each([
+    ['GHOST_REINSTALL_CLEANUP_PENDING', 'reinstallCleanupPending'],
+    ['GHOST_REINSTALL_STARTUP_CLEANUP_PENDING', 'reinstallStartupCleanupPending'],
+  ])('shows %s on the existing file install entry', async (errorCode, key) => {
+    const normal = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (device, channel, args) =>
+      args[0]?.actionId === 'management:begin'
+        ? { effects: [], result: { operationId: args[0].input.operationId, phase: 'failed', errorCode } }
+        : normal(device, channel, args),
+    );
+    Object.assign(window.electronAPI.deviceLink, {
+      pickPluginPackage: vi.fn(async () => ({ attachment: 'sandbox-transferred-package' })),
+    });
+    render(<RemotePluginPage device={{ deviceId: 'computer-b', name: 'B' }} online />);
+    await screen.findByText('computer-b');
+    fireEvent.keyDown(screen.getByRole('button', { name: 'settings.ghosts.page.addPluginAria' }), { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'settings.ghosts.install' }));
+    await waitFor(() => expect(notices.error).toHaveBeenCalledWith(`settings.ghosts.errors.${key}`));
+  });
   it('keeps add-plugin disabled while offline', async () => {
     render(<RemotePluginPage device={{ deviceId: 'computer-b', name: 'B' }} online={false} />);
     expect(
