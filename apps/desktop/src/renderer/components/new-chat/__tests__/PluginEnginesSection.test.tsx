@@ -131,6 +131,7 @@ import {
   remotePluginEngineChoices,
   resolveActivePluginEngine,
   resolvePluginEngineSessionSwitchEffort,
+  visiblePluginEngineChoices,
 } from '@/lib/pluginEngineSelection';
 import {
   pluginEngineFavoriteConfig,
@@ -799,6 +800,21 @@ describe('plugin engines in the new-task picker', () => {
     // This computer's engine carries no computer.
     expect(pluginEngineSessionCreateFields(resolveActivePluginEngine([dsh, ...choices], { providerId: dsh.providerId, modelId: 'default' })!))
       .not.toHaveProperty('agentDeviceId');
+
+    // Local remote-disable / hide preferences hide or disable same-account remote plugin engines in pickers,
+    // without touching received shares or the currently active choice.
+    const gated = remotePluginEngineChoices(devices, remoteCatalogues, (id, name) => name ?? id, [], {
+      isDisabled: (deviceId, providerId) => deviceId === 'computer-b' && providerId === 'acp-plugin:cursor-plugin:cursor',
+      isHidden: (deviceId, providerId) => deviceId === 'computer-b' && providerId === 'acp-plugin:_root__dsh-plugin:dsh',
+    });
+    expect(visiblePluginEngineChoices(gated).map((choice) => [choice.providerId, choice.deviceId])).toEqual([
+      ['acp-plugin:dsh-acp:dsh', 'share:s1'],
+    ]);
+    expect(visiblePluginEngineChoices(gated, { providerId: 'acp-plugin:_root__dsh-plugin:dsh', deviceId: 'computer-b' })
+      .map((choice) => [choice.providerId, choice.deviceId])).toEqual([
+      ['acp-plugin:_root__dsh-plugin:dsh', 'computer-b'],
+      ['acp-plugin:dsh-acp:dsh', 'share:s1'],
+    ]);
   });
 
   // 2026-11-19 用户要求插件引擎可选思考深度，展示与内置模型一致，且插件基座通用。
