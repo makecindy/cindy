@@ -1,3 +1,4 @@
+import type { SessionModelChoiceCommit } from '../sessionModelChoice.js';
 import { INDEFINITE_SNOOZE_UNTIL } from '@cindy/maker-shared/live-task-priority';
 import type { ProjectArchiveGuard } from '../projectArchiveGuard.js';
 import { PROJECT_ARCHIVE_CHANNEL } from '../../../shared/projectArchive.js';
@@ -851,8 +852,9 @@ function notifyGhostSessionStatusChange(
 export async function applyAgentSwitchToSessionRow(
   sessionId: string,
   patch: AgentSwitchRowPatch,
+  modelChoiceCommit?: SessionModelChoiceCommit,
 ): Promise<void> {
-  await applyAgentSwitchToSessionRowWithPorts(sessionId, patch, { captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched });
+  await applyAgentSwitchToSessionRowWithPorts(sessionId, patch, { captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched }, modelChoiceCommit);
 }
 
 /** resume 停泊失败的原子 DB 回落,提交成功后再把 session 与边界新状态广播。 */

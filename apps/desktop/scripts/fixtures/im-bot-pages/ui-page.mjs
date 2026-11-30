@@ -30,7 +30,7 @@ export default {
     'telegram-list': { about: 'Telegram app page: its bots, one row each, then 添加机器人', data: { telegramCompanion: null, open: 'telegram', listOnly: true } },
     'telegram-cindy': { about: 'Telegram bot page, new tasks: 新任务默认 (project / model / permissions side by side), 群聊和私聊, 更多设置, 连接', data: { telegramCompanion: null, open: 'telegram' }, viewport: { width: 800, height: 1500 } },
     'telegram-companion': { about: 'Telegram page handed to a teammate: Cindy-only rows fold away', data: { telegramCompanion: 'bot-mei', open: 'telegram' } },
-    'telegram-fixed-model': { about: 'Telegram bot page whose default model is fixed: the model cell offers a way back to automatic selection', data: { telegramCompanion: null, open: 'telegram', fixedModel: true } },
+    'telegram-fixed-model': { about: 'Telegram bot page whose default model is fixed: the first row of the model picker returns to automatic selection', data: { telegramCompanion: null, open: 'telegram', fixedModel: true } },
     'telegram-project': { about: 'Telegram page with a project: project picker + direct jump row to Projects and models', data: { telegramCompanion: null, telegramProject: '/Users/me/Projects/demo-shop', open: 'telegram' } },
     'feishu-companion-bot': {
       about: 'Feishu app page listing an existing buddy-specific bot preserved after upgrade',

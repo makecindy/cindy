@@ -587,14 +587,18 @@ function ChatEditor({
   return (
     <div
       data-im-chat-editor={chat.chatId}
-      className="grid grid-cols-1 gap-x-3 gap-y-2.5 border-t border-[var(--settings-theme-card-border)] px-4 pb-3.5 pt-3 min-[520px]:grid-cols-[minmax(0,1fr)_minmax(0,1.55fr)_minmax(0,1.15fr)]"
+      className="border-t border-[var(--settings-theme-card-border)] px-4 pb-3.5 pt-3 [container-type:inline-size]"
     >
+      {/* 按这一块自己的宽度分三列(不是窗口宽度)：模型那一列分到 1.55 / 3.7，504px 起才不窄于
+          MODEL_FIELD_MIN_WIDTH_PX(200px)，更窄时三项上下排。 */}
+      <div className="grid grid-cols-1 gap-x-3 gap-y-2.5 [@container(min-width:504px)]:grid-cols-[minmax(0,1fr)_minmax(0,1.55fr)_minmax(0,1.15fr)]">
       <Field label={t(`${K}.project.label`)}>
         <Select data-setting-id={setting.id} label={t(`${K}.project.label`)} value={projectValue} options={projectOptions} width="full"
           disabled={disabled} onValueChange={(value) => void changeProject(value)} />
       </Field>
       <Field label={t(`${K}.model.label`)}>
         <ModelSelector
+          purpose="im-config"
           data-setting-id={setting.id}
           remoteAgent={routeDevices.devices && { devices: routeDevices.devices, selectedDeviceId: builtinAgentDeviceId }}
           deviceId={builtinAgentDeviceId ?? undefined}
@@ -627,6 +631,15 @@ function ChatEditor({
               });
             },
           } : undefined}
+          // 列表首行「跟随…」:选中 = 这个群不单独设模型(model-selector-unified §1.2)。
+          fallbackOption={{
+            active: !customizedRoute,
+            label: followedProject
+              ? t(`${K}.model.followProject`, { project: followedProject.name })
+              : t(`${K}.model.followDefault`),
+            badge: t('newChat.modelSelector.follow.badgeDefault'),
+            onSelect: () => onSave({ route: null }),
+          }}
           // 跟随时显示的是继承来的模型；点它也要落成这个群的设置（同 IM 工作区偏好）。
           reselectEmitsChange
           modelGroups={{
@@ -677,12 +690,6 @@ function ChatEditor({
           popoverSide="bottom"
           ariaContext={`${t(`${K}.model.label`)} · ${name}`}
         />
-        {customizedRoute && (
-          <button type="button" data-settings-search-action="Reset this chat to the inherited model" disabled={disabled} onClick={() => void onSave({ route: null })}
-            className="justify-self-start text-12 leading-[1.5] text-[var(--text-secondary)] underline underline-offset-2 hover:text-[var(--text-primary)] disabled:opacity-45">
-            {t(`${K}.model.reset`)}
-          </button>
-        )}
       </Field>
       <Field label={t(`${K}.permission.label`)}>
         <Select data-setting-id={setting.id} label={t(`${K}.permission.label`)} value={chat.permissionMode ?? FOLLOW} options={permissionOptions}
@@ -709,6 +716,7 @@ function ChatEditor({
       )}
       {/* 这句讲的是群里下一次新建任务, 私聊不放。 */}
       {chat.kind === 'dm' ? null : <p className="col-span-full text-12 leading-[1.5] text-[var(--text-secondary)]">{t(`${K}.fieldsNote`)}</p>}
+      </div>
     </div>
   );
 }

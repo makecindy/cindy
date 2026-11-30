@@ -97,6 +97,17 @@ export function isAcpAccountVerificationRequiredError(message: string, reason?: 
 }
 
 /**
+ * A plugin engine refused to open or resume a session until its account signs in (ACP auth-required
+ * on `session/new` / `session/load`). The startup path carries only this message (wrapped in
+ * `LAZY_CREATE_FAILED:` and similar), no reason, so clients match the fixed text.
+ */
+export const ACP_SIGN_IN_REQUIRED_MESSAGE = 'The agent needs you to sign in before it can start a session';
+
+export function isAcpSignInRequiredStartupError(message: string): boolean {
+  return message.trimEnd().endsWith(ACP_SIGN_IN_REQUIRED_MESSAGE);
+}
+
+/**
  * High-precision detection for upstream model provider safety / policy blocks.
  * Requires either the stable translator reason, a structured provider JSON error
  * envelope, or an anchored upstream refusal message (after known API/SDK wrappers),
@@ -612,5 +623,6 @@ export function localizeSubscriptionAccountError(
     return translate('chat.subscriptionAccountError.poolUnavailable');
   if (/(?:^|: Error: )(?:\[IPC_ERROR\]\s*)?(?:LAZY_CREATE_FAILED:\s*)?The task subscription account requires login or quota reset$/.test(message))
     return translate('chat.subscriptionAccountError.legacy');
+  if (isAcpSignInRequiredStartupError(message)) return translate('chat.subscriptionAccountError.loginRequired');
   return null;
 }

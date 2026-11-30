@@ -4315,7 +4315,7 @@ async function authorizeRemoteBotResult(
   return withRemoteDbAdmission(channel, async () => {
     if (!result.ok) return result;
     try {
-      await assertRemoteBotInvocationAllowed(args ?? [], channel);
+      await assertRemoteBotInvocationAllowed(args ?? [], channel, result.result);
       return {
         ok: true,
         result: await projectRemoteSessionResult(
@@ -6300,7 +6300,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       ),
     ));
     handlerCompleted = true;
-    if (hasRemoteBotSessionLookup()) await timing.measure('authorizeAfter', () => assertRemoteBotInvocationAllowed(args, payload.channel));
+    if (hasRemoteBotSessionLookup()) await timing.measure('authorizeAfter', () => assertRemoteBotInvocationAllowed(args, payload.channel, result));
     if (!broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner)) throw new Error('[NOT_FOUND] Session does not exist');
     if (getDeviceLinkInvokeContext()?.sharedTask?.isCurrent() === false &&
         !getDeviceLinkInvokeContext()?.sharedTaskSetting?.admitted) throw new Error('[PERMISSION_DENIED] SharedTask task access denied');

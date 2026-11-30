@@ -28,7 +28,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RemoteAgentPoller } from '../controller/poller';
 import { RemoteAgentRunClient } from '../controller/runClient';
-import { RemoteExecutor } from '../executor/executor';
+import { RemoteExecutor, executorCcToolDefinitions } from '../executor/executor';
 import { ExecServerRelay } from '../controller/execServerRelay';
 import { createDeviceAgentStarter, liveDirectGuestSession } from '../controller/service';
 import { credentialGrantFor, forgetCredentialGrants } from '../executor/credentialGrants';
@@ -1855,7 +1855,7 @@ describe('a plugin engine of another computer', () => {
   const ENGINE = 'acp-plugin:dsh-acp:dsh';
   const ENGINE_CAPABILITIES = { availableModels: [{ id: 'deepseek-v4', displayName: 'DeepSeek V4' }] };
 
-  function createPluginEngineHost(options: { offered?: () => boolean; supported?: boolean; guest?: boolean } = {}) {
+  function createPluginEngineHost(options: { offered?: () => boolean; supported?: boolean; guest?: boolean; provider?: string } = {}) {
     const started: PluginEngineHostedStartInput[] = [];
     const host = createRemoteAgentHost({
       isAgentAvailable: () => true,
@@ -1865,7 +1865,7 @@ describe('a plugin engine of another computer', () => {
       },
       ...(options.supported === false ? {} : {
         pluginEngines: {
-          isOffered: (providerId: string) => providerId === ENGINE && (options.offered?.() ?? true),
+          isOffered: (providerId: string) => providerId === (options.provider ?? ENGINE) && (options.offered?.() ?? true),
           start: async (input: PluginEngineHostedStartInput) => {
             started.push(input);
             return {
@@ -1888,6 +1888,48 @@ describe('a plugin engine of another computer', () => {
   const start = (host: ReturnType<typeof createRemoteAgentHost>) => startRemoteAgentSession('acp', {
     sessionId: 'plugin-task', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
   }, makeDeps(host));
+
+  // #14126: a stateless tools/list through the real reverse tunnel must fit the agy catalog
+  // budget. Other ACP engines share this endpoint and still need the full field guidance.
+  it.each([['acp-plugin:_root__cindy-antigravity-acp:agy', true], [ENGINE, false]] as const)(
+    'serves the session-specific cindy_exec catalog for %s', async (provider, compact) => {
+      const { host, started } = createPluginEngineHost({ provider });
+      const handle = await startRemoteAgentSession('acp', {
+        sessionId: 'catalog-task', workingDir: project, model: 'default', providerId: provider,
+      }, makeDeps(host));
+      try {
+        const { url, token } = started[0].tunnel;
+        const response = await fetch(`${url}/mcp/cindy_exec`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+        });
+        const { result: { tools } } = await response.json() as { result: { tools: ReturnType<typeof executorCcToolDefinitions> } };
+        const full = executorCcToolDefinitions();
+        if (!compact) {
+          expect(tools).toEqual(full);
+          return;
+        }
+        expect(tools.map(t => t.name)).toEqual(['Bash', 'BashOutput', 'KillShell', 'Read', 'Write', 'Edit', 'NotebookEdit']);
+        // Remove only schema annotations; properties.description is a real Bash argument.
+        const constraints = (schema: (typeof full)[number]['inputSchema']) => ({
+          ...schema,
+          properties: Object.fromEntries(Object.entries(schema.properties)
+            .map(([name, { description: _help, ...rest }]) => [name, rest])),
+        });
+        for (const [i, tool] of tools.entries()) {
+          expect(constraints(tool.inputSchema)).toEqual(constraints(full[i].inputSchema));
+          expect(Buffer.byteLength(JSON.stringify(tool))).toBeLessThanOrEqual(450);
+        }
+        expect(Buffer.byteLength(JSON.stringify(tools))).toBeLessThanOrEqual(2200);
+        expect(tools.find(t => t.name === 'Bash')?.description).toMatch(/timeout in ms/i);
+        expect(tools.find(t => t.name === 'Edit')?.description).toMatch(/omit Read line numbers/i);
+      } finally {
+        await handle.close({ reason: 'navigation' });
+        host.dispose();
+      }
+    },
+  );
 
   it('runs through the engine\'s own entry with files staying here, until the owner closes it', async () => {
     let offered = true;

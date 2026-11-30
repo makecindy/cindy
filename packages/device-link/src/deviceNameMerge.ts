@@ -98,13 +98,23 @@ export function mergeAgentNetDeviceRow(
     return { device, backfilledCustomName: preserved };
   }
   const mergedSelfName = encrypted.selfName ?? legacy?.selfName ?? null;
+  // Never inherit an offline V1 row's remoteDesktopEnabled onto an online V2 row.
+  const remoteDesktopEnabled =
+    typeof encrypted.remoteDesktopEnabled === 'boolean'
+      ? encrypted.remoteDesktopEnabled
+      : encrypted.online && legacy?.online && typeof legacy.remoteDesktopEnabled === 'boolean'
+        ? legacy.remoteDesktopEnabled
+        : undefined;
+  const { remoteDesktopEnabled: _legacyDesktop, ...legacyBase } = legacy ?? {};
+  const { remoteDesktopEnabled: _encryptedDesktop, ...encryptedBase } = encrypted;
   const device: DeviceView = {
-    ...legacy,
-    ...encrypted,
+    ...legacyBase,
+    ...encryptedBase,
     ...(preserved ? { name: preserved } : {}),
     ...(mergedSelfName !== null || encrypted.selfName !== undefined || legacy?.selfName !== undefined
       ? { selfName: mergedSelfName }
       : {}),
+    ...(remoteDesktopEnabled !== undefined ? { remoteDesktopEnabled } : {}),
     deviceInfo: legacy?.deviceInfo ?? encrypted.deviceInfo,
   };
   return { device, backfilledCustomName: preserved };
