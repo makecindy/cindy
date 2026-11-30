@@ -18,9 +18,12 @@ export function rehypeGroupMessageLines() {
       }
     }
     visit(tree, 'text', (node, index, parent) => {
-      // Generated separators between blocks or after explicit <br> have no source position.
-      if (!node.position || !node.value.includes('\n') || parent?.type !== 'element' ||
-        parent.tagName === 'code' || index === undefined) return;
+      if (!node.value.includes('\n') || parent?.type !== 'element' || index === undefined ||
+        !['p', 'strong', 'em', 'del', 'a', 'li'].includes(parent.tagName)) return;
+      // The Markdown converter also formats block siblings and explicit hard breaks with LF.
+      const previous = parent.children[index - 1];
+      if (!node.position && node.value === '\n' && (parent.tagName === 'li' ||
+        (previous?.type === 'element' && previous.tagName === 'br'))) return;
       const lines: ElementContent[] = [];
       for (const line of node.value.split(/\r?\n/)) {
         if (lines.length) lines.push({ type: 'element', tagName: 'br', properties: {}, children: [] });

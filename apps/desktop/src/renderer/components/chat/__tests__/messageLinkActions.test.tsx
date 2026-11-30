@@ -51,9 +51,10 @@ afterEach(cleanup);
 // #14110: the composer tests mock Markdown. Exercise the final DOM, including inline formatting.
 it('retains line breaks and different paragraph gaps in human group prose', () => {
   const { container } = render(<MarkdownRenderer workingDir="" allowPrivilegedLinks={false}
-    preserveGroupMessageLines content={'一、甲\n二、乙\n\n三、丙\n\n\n**四、丁**'} />);
+    preserveGroupMessageLines content={'一、甲\n二、乙 /tmp/report.md\n见附件\n\n三、丙\n\n\n**四、丁**'} />);
   const paragraphs = container.querySelectorAll('p');
-  expect(paragraphs[0].querySelector('br')?.nextSibling?.textContent).toBe('二、乙');
+  expect(paragraphs[0].querySelectorAll('br')).toHaveLength(2);
+  expect(paragraphs[0].lastChild?.textContent).toBe('见附件');
   expect(paragraphs[1].style.marginTop).toBe('1lh');
   expect(paragraphs[2].style.marginTop).toBe('2lh');
   expect(paragraphs[2].querySelector('strong')?.textContent).toBe('四、丁');
