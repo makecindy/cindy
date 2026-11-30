@@ -7,7 +7,10 @@ import { useFeishuBotRegistration } from '@/hooks/useFeishuBotRegistration';
 import { FeishuBotSection } from '../FeishuBotSection';
 
 const translate = (key: string) => key;
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: translate }) }));
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-i18next')>()),
+  useTranslation: () => ({ t: translate }),
+}));
 vi.mock('qrcode', () => ({ toDataURL: vi.fn() }));
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
@@ -15,7 +18,6 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
 }));
 vi.mock('../ImDefaultSettingsSection', () => ({ ImDefaultSettingsSection: () => null }));
 vi.mock('../FeishuBotNotificationSection', () => ({ FeishuBotNotificationSection: () => null }));
-vi.mock('../FeishuGroupSettingsSection', () => ({ FeishuGroupSettingsSection: () => null }));
 vi.mock('../ImChannelSettingsCard', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../ImChannelSettingsCard')>()),
   useImChannelSettingsSummary: () => [null, vi.fn()],

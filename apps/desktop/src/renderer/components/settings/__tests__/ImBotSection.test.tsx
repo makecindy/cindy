@@ -92,6 +92,7 @@ describe('ImBotSection', () => {
   beforeEach(() => {
     Object.defineProperty(window, 'electronAPI', {
       configurable: true,
+      writable: true,
       value: {
         feishuBot: {
           onRegistrationStatus: vi.fn(() => () => {}),
