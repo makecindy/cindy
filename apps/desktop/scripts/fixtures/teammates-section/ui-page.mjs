@@ -622,7 +622,8 @@ export default {
       const expandedTypeMarks = await section.locator('[data-bot-group-id] svg.lucide-users').count();
       await ui.capture('expanded-group-private');
       await showIcons();
-      await section.locator('[data-bot-group-id]').first().waitFor({ state: 'hidden' });
+      await section.locator('div[data-bot-group-id]').first().waitFor({ state: 'hidden' });
+      assert.equal(await section.locator('div[data-bot-group-id]:visible').count(), 0);
       assert.equal(await section.locator('[data-teammate-mention]:visible').count(), 2);
       await ui.capture('collapsed-group-private');
       assert.equal(expandedTypeMarks, 0, 'expanded groups keep main without extra type icons');
