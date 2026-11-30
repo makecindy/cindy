@@ -348,6 +348,18 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     ...(projects ? {
       getTeammateProjectState: ownTeammateProjectState,
       defaultProjectDesktopNotification: supportsScheduleDesktopNotification,
+      async validateScheduleModel(schedule) {
+        if (schedule.source !== 'project' || !schedule.workingDir || !schedule.projectConfigId ||
+          schedule.model?.trim() || (!schedule.targetSessionId && !schedule.persistentSession)) return;
+        // Any inherited route would override the task's selection. Generic
+        // edits must enforce the same limit as the project definition writer.
+        const assertOwner = captureScheduledOwnerGuard();
+        const inherits = await host.getProjectAutomationLoader()
+          .followsTeammateModel(schedule.workingDir, schedule.projectConfigId);
+        assertOwner();
+        assertActive();
+        if (inherits) throwIpcError('INVALID_PARAMS', formatScheduleUnsupportedMessage('bound-model-selection'));
+      },
       async validateProjectSchedule(schedule, config) {
         const assertOwner = captureScheduledOwnerGuard();
         const project = await readOwnTeammateProject(schedule.workingDir);

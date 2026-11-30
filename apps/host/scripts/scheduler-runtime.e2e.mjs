@@ -997,6 +997,9 @@ setInterval(() => {}, 1000);
     workingDir: buddyDir }), /INVALID_PARAMS/);
   await assert.rejects(invoke('update', project.id, { source: 'user' }), /INVALID_PARAMS/);
   assert.equal((await invoke('get', project.id)).source, 'project', 'generic RPC cannot remove the project guard');
+  await assert.rejects(invoke('update', project.id, { persistentSession: true }),
+    /SCHEDULE_UNSUPPORTED:bound-model-selection/, 'direct edits also validate the inherited model before saving');
+  assert.equal((await invoke('get', project.id)).persistentSession, false);
   const projectEngine = hostScheduler.mcp.getScheduler();
   const projectNow = projectEngine.clock.now;
   async function tickProject(id, interrupt) {
