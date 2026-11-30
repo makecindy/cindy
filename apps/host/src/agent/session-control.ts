@@ -84,15 +84,16 @@ export function createHostSessionControl(ports: {
     if (!row) return projectSessionActivity({ sessionId: id, source: 'fallback' });
     const terminal = await readLatestSessionTerminal(id, row.clearedAt);
     const boundary = Math.max(row.endedAt ?? 0, row.clearedAt ?? 0);
-    const interrupted = row.status !== 'deleted' && row.startedAt !== null && row.startedAt > boundary;
-    const completed = row.endedAt !== null && row.endedAt > (row.clearedAt ?? 0)
+    const deleted = row.status === 'deleted';
+    const interrupted = !deleted && row.startedAt !== null && row.startedAt > boundary;
+    const completed = !deleted && row.endedAt !== null && row.endedAt > (row.clearedAt ?? 0)
       && (row.startedAt === null || row.endedAt >= row.startedAt);
-    const failed = terminal !== undefined || interrupted;
+    const failed = !deleted && (terminal !== undefined || interrupted);
     return projectSessionActivity({ sessionId: id, recordStatus: row.status, title: row.title,
       source: 'persisted', terminal: failed ? 'error' : completed ? 'completed' : null,
       startedAtMs: row.startedAt,
       lastActivityAtMs: terminal?.createdAt ?? (interrupted ? row.startedAt : row.endedAt ?? row.startedAt),
-      currentActionSummary: terminal ? '上次运行出错' : interrupted ? '上次运行未正常结束'
+      currentActionSummary: failed && terminal ? '上次运行出错' : interrupted ? '上次运行未正常结束'
         : completed ? '上次运行已正常结束' : null,
       attention: failed,
     });

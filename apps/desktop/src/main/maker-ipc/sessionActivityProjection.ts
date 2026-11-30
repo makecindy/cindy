@@ -78,12 +78,14 @@ export function createSessionActivityReader(deps: SessionActivityReaderDeps) {
 
     const terminal = await deps.getLatestTerminal(sessionId, row.clearedAt);
     const visibilityBoundary = Math.max(row.endedAt ?? 0, row.clearedAt ?? 0);
-    const interrupted = row.status !== 'deleted' && row.startedAt !== null && row.startedAt > visibilityBoundary;
+    const deleted = row.status === 'deleted';
+    const interrupted = !deleted && row.startedAt !== null && row.startedAt > visibilityBoundary;
     const completed =
-      row.endedAt !== null
+      !deleted
+      && row.endedAt !== null
       && row.endedAt > (row.clearedAt ?? 0)
       && (row.startedAt === null || row.endedAt >= row.startedAt);
-    const failed = terminal !== undefined || interrupted;
+    const failed = !deleted && (terminal !== undefined || interrupted);
 
     return projectSessionActivity({
       sessionId,
@@ -93,7 +95,7 @@ export function createSessionActivityReader(deps: SessionActivityReaderDeps) {
       terminal: failed ? 'error' : completed ? 'completed' : null,
       startedAtMs: row.startedAt,
       lastActivityAtMs: terminal?.createdAt ?? (interrupted ? row.startedAt : row.endedAt ?? row.startedAt),
-      currentActionSummary: terminal
+      currentActionSummary: failed && terminal
         ? '上次运行出错'
         : interrupted
           ? '上次运行未正常结束'
