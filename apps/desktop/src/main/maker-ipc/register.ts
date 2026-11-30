@@ -21,7 +21,7 @@ import { accountProviderId, readMergedProviderAccount, resolveSubscriptionPoolPr
 import { legacyCodexAccountCanRun } from '../subscription-accounts/legacyAccountAccess.js';
 import { createSchedulerQueueBridge, prepareQueuedPromptSnapshot, schedulerFailureDetail, type SchedulerQueueBridge, type SchedulerQueuedPromptObserver, type SchedulerQueuedPromptRequest, type SchedulerEnqueueResult } from './schedulerQueueBridge.js';
 import { markCindyOfficialSkills } from '../maker-host/managed-skills.js';
-import { canSwitchSubscriptionAccount, captureLocalAccountSwitchGuard, prepareSubscriptionAccountFailover, readSubscriptionAccountSwitch, type AccountFailoverDeps } from '../subscription-accounts/failover.js';
+import { canSwitchSubscriptionAccount, captureLocalAccountSwitchGuard, isLocalSubscriptionMultiAccountTurn, prepareSubscriptionAccountFailover, readSubscriptionAccountSwitch, type AccountFailoverDeps } from '../subscription-accounts/failover.js';
 import { isLocalAccountPoolTurn, readPoolExecutionRoute, readSessionSubscriptionAccountBinding } from '../subscription-accounts/session.js';
 import { readTaskPoolAccount } from '../subscription-accounts/taskAccount.js';
 import { accountIdValid, readAccountBinding } from '../subscription-accounts/store.js';
@@ -220,7 +220,7 @@ import { clearPersonalChannelsForCompanion } from '../im/shared/personalChannelI
 import { clearOfficialCompanionAssignments } from '../hook-control/ipc.js';
 import { configureBotImLaneRuntime } from '../im/shared/botImLaneRuntime.js';
 import { markImSessionManualRouteOverride } from '../im/shared/manualRouteOverride.js';
-import { configureAppDefaultModelSelection, inspectAppDefaultModel, teammatePluginEngineModelChoices } from './appDefaultModelControl.js';
+import { configureAppDefaultModelSelection, configureTaskModelGroupPreview, inspectAppDefaultModel, teammatePluginEngineModelChoices } from './appDefaultModelControl.js';
 import { configureCloudMemoryManagement, configureCloudMcpCredentials } from '../host-settings/managementData.js';
 import { cloudMcpCredentialStore } from '../secrets/providerSecretStore.js';
 import { cloudManagementProviderRegistry, isCloudManagementInvocation, cloudManagementExecution, registerPrivateCloudManagementCall } from '../host-settings/managementCalls.js';
@@ -332,6 +332,7 @@ import {
 import {
   DL_SESSION_REFERENCE_CAPABILITY_CHANNEL,
   readInputDeliveryClientIds,
+  readUnsentInputMutation,
 } from '@cindy/device-link';
 import { and, asc, desc, eq, gte, inArray, isNull, like, lt, ne, or, sql } from 'drizzle-orm';
 import {
@@ -1224,6 +1225,7 @@ import {
   materializeDirectSendOssAttachments,
   materializeQueuedOssAttachmentsDeferred,
   collectQueuedAttachmentRefs,
+  restoreQueuedAttachmentParts,
 } from './normalizeAttachments.desktop.js';
 import { QueuedAttachmentOwnershipRegistry } from './queuedAttachmentOwnership.js';
 import { prepareRemoteReviewAttachments } from './reviewRemoteInput.js';
@@ -1396,6 +1398,7 @@ import {
 import { readCodexThreadStorageReadOnly } from '../maker-host/codex-thread-storage.js';
 import { hydrateQueuedAgentReferences } from './agentInputReferences.js';
 import { agentHandoffPending } from './agentHandoffPendingSingleton.js';
+import { compactAcpSessionNatively } from './acpNativeCompaction.js';
 import {
   rememberSessionLastLiveUsage,
 } from './sessionLastLiveUsage.js';
@@ -1782,9 +1785,9 @@ import {
   type SuppressedTurnError,
 } from './autoResumeBookkeeping.js';
 import {
-  shouldPreservePreSendRebuildAutoResume,
   shouldPreserveWaitingContinuationOnlyAutoResume,
   shouldPreserveRuntimeFallbackAutoResume,
+  shouldPreservePreSendAutoResumeRebuild,
   type InterruptedTurnErrorSignals,
 } from './interruptedTurnAutoResume.js';
 import { readInterruptedTurnAutoResumeSettings } from '../maker-host/interrupted-turn-auto-resume-store.js';
@@ -4875,11 +4878,21 @@ function shouldPreserveContinuationOnlyAutoResume(
   });
 }
 
-function shouldPreservePreSendAccountRebuildAutoResume(
+/**
+ * An auto-resume send already inside `makerSendTransaction` (before vendor
+ * reservation) can legitimately close and rebuild the old runtime via
+ * subscription/plugin account failover, unhealthy native session recovery,
+ * project-resource drift recycle, or active-session rehydrate. Preserve its
+ * auto-resume bookkeeping and scheduler claim across that planned close only
+ * while inside both the rehydrate suppression window and the auto-resume send
+ * lease; explicit closes outside the suppression window, unrelated concurrent
+ * closes, and unexpected crashes still tear it down.
+ */
+function shouldPreservePreSendAutoResume(
   session: WiredSession,
   closeReason: ReturnType<typeof getWiredSessionCloseReason>,
 ): boolean {
-  return shouldPreservePreSendRebuildAutoResume({
+  return shouldPreservePreSendAutoResumeRebuild({
     closeReason,
     isRehydrateCloseSuppressed: rehydrateCloseSuppression.isSuppressed(session.id),
     isPreSendAutoResumeRebuild: (preSendAutoResumeRebuildDepth.get(session.id) ?? 0) > 0,
@@ -6312,7 +6325,7 @@ const sessionBindings = createSessionBindingLifecycle<WiredSession, WiredSession
     const preserveAutoResumeIntent =
       shouldPreserveContinuationOnlyAutoResume(session, closeReason) ||
       shouldPreserveSessionRuntimeFallbackAutoResume(session, closeReason) ||
-      shouldPreservePreSendAccountRebuildAutoResume(session, closeReason) ||
+      shouldPreservePreSendAutoResume(session, closeReason) ||
       (closeReason === 'unexpected' && session.wasClosedByRuntime() &&
         agentInputCoordinatorHolder?.hasUsageLimitRecovery(session.id) === true);
     // Scheduled turns deliberately skip the ordinary UI switch hold. Preserve
@@ -6355,7 +6368,7 @@ const sessionBindings = createSessionBindingLifecycle<WiredSession, WiredSession
     runSessionCloseCleanup(context.preserveAutoResumeIntent, {
       cleanupInteractions: () => cleanupPendingInteractionsForSession(session.id, 'session_closed'),
       preserveAutoResume: () => {
-        log.info('preserving scheduled continuation-only auto-resume across provider rebuild', {
+        log.info('preserving auto-resume across provider rebuild', {
           sessionId: session.id,
           attemptToken: agentInputCoordinatorHolder?.getAutoResumeAttemptToken(session.id),
           closeReason: context.closeReason,
@@ -12185,6 +12198,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   providerGroupService = createProviderGroupService({
     isLocalApiAccount: isOpenAiGroupApiAccount,
     isLocalAccountPoolTurn,
+    isLocalSubscriptionMultiAccountTurn,
     prepareLocalAccountPool: prepareLegacyOpenAiPool,
     isMigratedLocalAccountGroup: migratedLocalAccountGroup,
     router: getProviderGroupRouter(),
@@ -12204,6 +12218,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     isFailoverEligible: isProviderGroupFailoverEligible,
     leaseRecovery: (sessionId, token) =>
       agentInputCoordinatorHolder?.leaseUsageLimitRecovery(sessionId, token) ?? null,
+    commitExternalAutomaticRecovery: (sessionId) => {
+      interruptedTurnAutoResumeGuard.commitExternalAutomaticRecovery(sessionId);
+    },
+    releaseExternalAutomaticRecovery: (sessionId) => {
+      interruptedTurnAutoResumeGuard.releaseExternalAutomaticRecovery(sessionId);
+    },
     isLeaseCurrent: (sessionId, lease) =>
       agentInputCoordinatorHolder?.isUsageLimitRecoveryLeaseCurrent(sessionId, lease) ?? false,
     rearmContinue: (sessionId, lease, resumeAt) =>
@@ -13180,10 +13200,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       persistedText: extractPlainText(persistedContent ?? message),
       ...(queuedOrigin?.kind === 'session' && typeof params.autoReviewUserText === 'object'
         && params.autoReviewUserText.kind === 'agent-request' && !hostDispatch && !sourcePlugin ? {
-        recoveryItem: (session: Session, clientId: string) =>
-          buildSessionControlInputItem({ targetSessionId: session.id, clientId, meta: session, message,
+        recoveryItem: async (session: Session, clientId: string) => {
+          const item = await buildSessionControlInputItem({ targetSessionId: session.id, clientId, meta: session, message,
             persistedContent: persistedContent ?? message, origin: queuedOrigin,
-            autoReviewUserText: params.autoReviewUserText, taskActionDeliveryGuard: params.taskActionDeliveryGuard }),
+            autoReviewUserText: params.autoReviewUserText, taskActionDeliveryGuard: params.taskActionDeliveryGuard });
+          await tagDirectSessionModelGroupInput(session.id, item.createOpts);
+          return item;
+        },
       } : {}),
     };
 
@@ -18734,11 +18757,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   setBotCapabilityAgentKindResolver(async (sessionId, chain) =>
     (await reconcileBotModelRoute.preview(sessionId, chain))?.agentKind ?? null);
-  // New companion conversations start on the group's current pick (model-groups.md §6.2).
-  setBotModelGroupPreview(async (groupId) => {
+  // New companion conversations and saved companion validation resolve a group to its current pick (model-groups.md §6.2).
+  const previewBotModelGroup = async (groupId: string) => {
     const pick = await pickModelGroupRoute(groupId, { dryRun: true });
     return pick && modelGroupCandidateRoute(pick.route, groupId, pick.route.effort);
-  });
+  };
+  setBotModelGroupPreview(previewBotModelGroup);
+  configureTaskModelGroupPreview(previewBotModelGroup);
 
   const readBotFallbackCandidate = async (
     sessionId: string,
@@ -20389,6 +20414,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const botFallbackInputs = new WeakSet<object>();
   const modelGroupInputs = new WeakMap<object, 'enabled' | 'disabled'>();
   const scheduledQuotaInputs = new WeakSet<object>();
+  async function tagDirectSessionModelGroupInput(sessionId: string, createOpts: object): Promise<void> {
+    try {
+      const row = await getSessionRowSnapshot(sessionId);
+      const groupBinding = row && isModelGroupRecoverySource(row.source)
+        ? await activeModelGroupBinding(sessionId, row) : null;
+      if (groupBinding) {
+        modelGroupInputs.set(createOpts, modelGroupAutoSwitchFor(readModelGroupsConfigForSelected(), groupBinding.selection) ? 'enabled' : 'disabled');
+      } else {
+        modelGroupInputs.delete(createOpts);
+      }
+    } catch {
+      modelGroupInputs.delete(createOpts);
+    }
+  }
   // The coordinator and the stable-session lookup are assembled below; both are read when a hook runs.
   const interruptedTurnAutoResumeHooks = createInterruptedTurnAutoResumeHooks<Session>({
     inputCoordinator: {
@@ -22059,7 +22098,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     onDiscardedQueuedMessage: (sessionId, item, opts) => {
       void settleTaskActionInput(item).catch(() => undefined);
       notePluginTaskLifecycle(service => service.discard(sessionId, item, 'cancelled'));
-      if (item.durableDelivery === true && !opts?.mergedInto && !opts?.admissionFailed) {
+      if ((item.durableDelivery === true || opts?.sealDelivery) && !opts?.mergedInto && !opts?.admissionFailed) {
         const clientIds = new Set([item.clientId, ...(item.mergedDeliveryClientIds ?? [])]);
         for (const clientId of clientIds) void saveCancelledInputDelivery(sessionId, clientId).catch((error) => {
           log.warn('input delivery cancellation persistence failed', { sessionId, error: String(error) });
@@ -22194,6 +22233,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       };
     },
     getPersistedClientIds: getPersistedInputClientIds,
+    getQueueAttachmentReceipts: (sid, cid) => queuedAttachmentOwnership.getCurrentReceipts(sid, cid),
+    restoreQueueAttachments: (sid, cid, receipts) => {
+      if (queuedAttachmentOwnership.getCurrentOwnerId(sid, cid)) return;
+      const owner = getCurrentDbClientSnapshot();
+      if (!owner) return;
+      const parts = restoreQueuedAttachmentParts(sid, receipts, () => {
+        if (getCurrentDbClientSnapshot() !== owner) throw new Error('Attachment owner changed');
+      });
+      const id = queuedAttachmentOwnership.register(sid, cid, undefined, { parts });
+      if (id) queuedAttachmentOwnership.activateCurrentOwner(sid, cid, id);
+    },
   });
   agentInputCoordinatorHolder = inputCoordinator;
   setBotInvitationRuntimeReady({
@@ -22897,7 +22947,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     assertRemoteInputClearNotInFlight(sid, remote);
     if (deliveryClientIds) await awaitAgentInputQueueSnapshotPersistence(sid);
     const deliveryReceipts = deliveryClientIds
-      ? await readInputDeliveryReceipts(sid, deliveryClientIds)
+      ? await readInputDeliveryReceipts(sid, deliveryClientIds, {
+          supportsUnsentInputs: !remote || getDeviceLinkInvokeContext()?.supportsUnsentInputs === true,
+        })
       : undefined;
     assertRemoteInputClearNotInFlight(sid, remote);
     const projection = inputCoordinator.getProjection(sid);
@@ -23613,7 +23665,30 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     MAKER_INVOKE.INPUT_REMOVE,
     async (_e, sessionId: unknown, clientId: unknown, opts?: unknown) => {
       const sid = requireSessionId(sessionId);
-      await assertRemoteInputControlBoundary(sid, isDeviceLinkInvoke(), opts);
+      const remote = isDeviceLinkInvoke();
+      let mutation;
+      try {
+        mutation = readUnsentInputMutation(clientId, opts);
+      } catch {
+        throwIpcError('INVALID_PARAMS', 'Invalid unsent input mutation');
+      }
+      if (mutation) {
+        if (!remote) assertTrustedAppRendererEvent(_e);
+        else if (!getDeviceLinkInvokeContext()?.supportsUnsentInputs) {
+          throwIpcError('PERMISSION_DENIED', 'Retained input requires a compatible same-account controller');
+        }
+        const owner = getCurrentDbClientSnapshot();
+        const boundary = await assertRemoteInputControlBoundary(sid, remote, opts);
+        await inputCoordinator.ensureQueueRestored(sid);
+        if (!owner || owner !== getCurrentDbClientSnapshot() || boundary.inputAbortSignal?.aborted
+          || !inputCoordinator.isQueueRestored(sid)) {
+          throwIpcError('PRECONDITION_FAILED', 'Input is no longer available on this computer');
+        }
+        getDeviceLinkInvokeContext()?.assertInputDeliveryAccess?.();
+        assertRemoteInputClearNotInFlight(sid, remote);
+        return inputCoordinator.mutateUnsentInput(sid, mutation);
+      }
+      await assertRemoteInputControlBoundary(sid, remote, opts);
       const cid = requireClientId(clientId);
       const durable = !!opts && typeof opts === 'object' && (opts as { durableDelivery?: unknown }).durableDelivery === true;
       const before = inputCoordinator.getProjection(sid);
@@ -24908,6 +24983,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     beforeMutation?: () => Promise<void>,
     beforeDelivery?: () => Promise<void>,
   ) {
+    // An agent with its own `/compact` compacts in its session; otherwise the handoff rebuild below.
+    const native = await compactAcpSessionNatively(sessionId, instructions, { beforeMutation, beforeDelivery }, {
+      readRow: async (id) => (await getDbClient().drizzle.select().from(sessions)
+        .where(eq(sessions.id, id)).limit(1))[0],
+      getLive: (id) => maker.getSession(id),
+      hasPendingHandoff: async (id) => (await agentHandoffPending.peek(id)) !== null,
+      restore: (id) => getOrResumeSessionForHistory(id, 'compact'),
+      release: (id) => getOrResumeSessionForHistory.release(id),
+      log,
+    });
+    if (native) return native.result;
     const [row] = await getDbClient().drizzle.select().from(sessions)
       .where(eq(sessions.id, sessionId)).limit(1);
     if (!row) throwIpcError('NOT_FOUND', 'Task no longer exists');

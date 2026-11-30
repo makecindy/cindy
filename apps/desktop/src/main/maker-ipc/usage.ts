@@ -78,6 +78,7 @@ import { peekClaudeCliLoginStatus } from '../maker-host/claude-native-cli-status
 import { readClaudeCliPlanUsage } from '../maker-host/claude-native-cli.desktop.js';
 import {
   codexPoolResetAccountGone,
+  codexResetProviderIdForAccount,
   observeSubscriptionAccountUsage,
   onSubscriptionAccountsChanged,
   pooledCodexResetTarget,
@@ -88,7 +89,7 @@ import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 import {
   CodexResetAutoUse,
   parseCodexResetAutoUse,
-  shouldResetCodexAutoUseBackoffForAccountChange,
+  resolveCodexAutoUseAccountChangeAction,
 } from '../usage/codexResetAutoUse.js';
 import {
   detachedDefaultCodexHome,
@@ -407,6 +408,17 @@ export function registerMakerUsageIpc(maker: Maker): void {
   };
   codexRateLimitsReader = readCodexRateLimits;
 
+  const selfRefreshingProviders = new Map<string, number>();
+  const withSelfRefresh = async (providerId: string, fn: () => Promise<void>) => {
+    selfRefreshingProviders.set(providerId, (selfRefreshingProviders.get(providerId) ?? 0) + 1);
+    try {
+      await fn();
+    } finally {
+      const remaining = (selfRefreshingProviders.get(providerId) ?? 1) - 1;
+      if (remaining > 0) selfRefreshingProviders.set(providerId, remaining);
+      else selfRefreshingProviders.delete(providerId);
+    }
+  };
   const automatic = new CodexResetAutoUse({
     scope: activeOwnerScopeKey, now: Date.now, read: providerId => readCodexRateLimits(providerId, true),
     authorized: (providerId, snapshot) => {
@@ -416,29 +428,51 @@ export function registerMakerUsageIpc(maker: Maker): void {
     },
     consume: (providerId, key, authorized) => getResetService(providerId).consume(key, authorized),
     record: (providerId, snapshot, at) => codexResetAutoUseStore.record(providerId, snapshot.autoUse!.accountKey, at),
-    refreshWeb: async (providerId) => {
-      const pooled = pooledCodexResetTarget(providerId);
-      if (pooled) await pooled.refresh();
-      else await readCodexAccountUsageSnapshotWithWebRefresh(providerId, { fresh: true });
+    refreshWeb: async (providerId, options) => {
+      await withSelfRefresh(providerId, async () => {
+        const pooled = pooledCodexResetTarget(providerId);
+        if (pooled) await pooled.refresh({ announceReset: options?.redeemed === true });
+        else await readCodexAccountUsageSnapshotWithWebRefresh(providerId, { fresh: true });
+      });
     },
     restored: async (providerId) => {
       for (const listener of resetRestoredListeners) await listener(providerId);
     },
-    warn: () => log.warn('Codex automatic reset check could not complete'),
+    warn: (info) => {
+      if (!info) {
+        log.warn('Codex automatic reset check could not complete');
+        return;
+      }
+      log.warn('Codex automatic reset check could not complete', {
+        providerKind: info.providerId.startsWith('openai-account:')
+          ? 'pooled'
+          : info.providerId === 'openai'
+            ? 'default'
+            : 'legacy',
+        stage: info.stage,
+        category: info.category,
+        failures: info.failures,
+        backoffMs: info.backoffMs,
+      });
+    },
   });
+  const checkProvider = (providerId: string) => {
+    if (isAppSessionBoundaryPending()) return;
+    // 已删除的订阅池账号(#12390):探针永远失败且不会自愈,按退避上限(15 分钟)持续产生
+    // 失败与告警。发现即清掉残留规则并退订,不再调度。
+    if (codexPoolResetAccountGone(providerId)) {
+      log.info('dropping stale Codex auto-reset rule for a deleted pool account', { providerId });
+      codexResetAutoUseStore.remove(providerId)
+        .then(() => automatic.resetFailureBackoff(providerId))
+        .catch(() => { /* 属主切换时 updateAtomic 会拒写;下一轮枚举自然再清。 */ });
+      return;
+    }
+    void automatic.check(providerId);
+  };
   const checkEnabled = () => {
     if (isAppSessionBoundaryPending()) return;
     for (const providerId of codexResetAutoUseStore.providers()) {
-      // 已删除的订阅池账号(#12390):探针永远失败且不会自愈,按退避上限(15 分钟)持续产生
-      // 失败与告警。发现即清掉残留规则并退订,不再调度。
-      if (codexPoolResetAccountGone(providerId)) {
-        log.info('dropping stale Codex auto-reset rule for a deleted pool account', { providerId });
-        codexResetAutoUseStore.remove(providerId)
-          .then(() => automatic.resetFailureBackoff(providerId))
-          .catch(() => { /* 属主切换时 updateAtomic 会拒写;下一轮枚举自然再清。 */ });
-        continue;
-      }
-      void automatic.check(providerId);
+      checkProvider(providerId);
     }
   };
   // Checks run on the execution computer even with no renderer or remote phone connected.
@@ -446,10 +480,22 @@ export function registerMakerUsageIpc(maker: Maker): void {
   timer.unref();
   const unobserve = observeUsageChanges(kind => { if (kind === 'codex') checkEnabled(); });
   const unobservePool = onSubscriptionAccountsChanged((provider, resetAccountId, change) => {
-    if (shouldResetCodexAutoUseBackoffForAccountChange(provider, resetAccountId, change)) {
-      automatic.resetFailureBackoff();
+    const action = resolveCodexAutoUseAccountChangeAction(
+      provider,
+      resetAccountId,
+      change,
+      codexResetProviderIdForAccount,
+    );
+    if (action.kind === 'ignore') return;
+    if (action.kind === 'reset-provider') {
+      if (selfRefreshingProviders.has(action.providerId)) return;
+      automatic.resetFailureBackoff(action.providerId);
+      if (codexResetAutoUseStore.providers().includes(action.providerId)) {
+        checkProvider(action.providerId);
+      }
+      return;
     }
-    if (provider === 'openai' && resetAccountId) checkEnabled();
+    automatic.resetFailureBackoff();
   });
   const onResume = () => {
     automatic.resetFailureBackoff();
