@@ -930,6 +930,9 @@ export class InputHandoffSession {
       const matches = target.window.windowId !== undefined
         ? mine?.windows.filter((w) => w.windowId === target.window.windowId) ?? []
         : [];
+      // A temporarily unidentifiable AX window may still be the bound window.
+      if (matches.length > 1 || (target.window.windowId !== undefined && matches.length === 0 &&
+          mine?.windows.some((w) => w.windowId === undefined))) return;
       const window = target.window.windowId !== undefined
         ? (matches.length === 1 && matches[0].title === target.window.title ? matches[0] : undefined)
         : mine?.windows.find((w) => w.index === target.window.index && w.title === target.window.title)
@@ -944,6 +947,16 @@ export class InputHandoffSession {
           return;
         }
         if (follow === 'ended') {
+          if (!mine) {
+            const all = await driver.windows({ background: true }).catch(() => null);
+            if (!all || !current()) return;
+            const hidden = all.apps.find((app) => app.pid === target.pid);
+            if (hidden?.controlDenied) {
+              this.end('failed', 'failure', 'permission');
+              return;
+            }
+            if (hidden?.windows.length) return;
+          }
           this.submissions++;
           this.end('succeeded', 'detected');
           return;
@@ -1224,7 +1237,11 @@ export class InputHandoffSession {
       ? this.renamedWindow(mine.windows, previous.apps.find((app) => app.pid === target.pid)?.windows)
       : undefined);
     if (!window) {
-      if (list.frontmost === target.pid) this.noteWindowGone();
+      if (identity !== undefined && (matches.length > 1 || mine.windows.some((w) => w.windowId === undefined))) {
+        this.windowGoneReads = 0;
+      } else if (list.frontmost === target.pid) {
+        this.noteWindowGone();
+      }
       return;
     }
     this.windowGoneReads = 0;

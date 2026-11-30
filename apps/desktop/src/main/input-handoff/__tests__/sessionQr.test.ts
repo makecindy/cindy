@@ -272,6 +272,39 @@ describe('代输入 scan-to-sign-in', () => {
     session.cancel();
   });
 
+  // #8640 unit: the production poll must keep the card when AX omits its ID or its app
+  // leaves the onscreen list. Closing the real window still ends the request.
+  it('waits for an unavailable bound QR window to return and detects actual closure', async () => {
+    const desktop = qrDesktop({ windowId: 101 });
+    const windows = desktop.driver.windows;
+    let appearance: 'visible' | 'unknown' | 'hidden' = 'visible';
+    desktop.driver.windows = async (options) => {
+      const list = await windows(options);
+      const app = list.apps[0];
+      if (appearance === 'unknown') {
+        app.windows = app.windows.map((window) => ({ ...window, windowId: undefined, minimized: true }));
+      } else if (appearance === 'hidden' && !options?.background) {
+        list.apps = list.apps.filter((entry) => entry.pid !== app.pid);
+      }
+      return list;
+    };
+    const { session, finished, latest } = harness(desktop.driver);
+    await session.start();
+    appearance = 'unknown';
+    await watch();
+    appearance = 'hidden';
+    desktop.front = 30;
+    await watch();
+    expect(latest()).toMatchObject({ phase: 'ready', qr: 'scan' });
+    expect(finished).toEqual([]);
+    expect(desktop.looks).toEqual([null]);
+    appearance = 'visible';
+    desktop.front = 10;
+    desktop.stage = 'closed';
+    await watch();
+    expect(finished).toEqual([expect.objectContaining({ status: 'succeeded', reason: 'detected' })]);
+  });
+
   it('ends when the window with the code closes', async () => {
     const desktop = qrDesktop();
     const { session, finished } = harness(desktop.driver);

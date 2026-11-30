@@ -224,8 +224,14 @@ describe('a sign-in step', () => {
       await run.session.start();
       const reads = snapshot.mock.calls.length;
       changed = true;
-      await vi.waitFor(() => expect(run.finished).toHaveLength(1));
-      expect(run.finished[0]).toMatchObject({ status: 'failed', failure: 'target_gone', steps: 0 });
+      if (change === 'replacement') {
+        await vi.waitFor(() => expect(run.finished).toHaveLength(1));
+        expect(run.finished[0]).toMatchObject({ status: 'failed', failure: 'target_gone', steps: 0 });
+      } else {
+        await settle();
+        expect(run.finished).toEqual([]);
+        expect(run.latest().phase).toBe('ready');
+      }
       expect(snapshot).toHaveBeenCalledTimes(reads);
     } finally {
       run.session.cancel();

@@ -907,7 +907,8 @@ func handoffRaise(_ request: [String: Any]) -> [String: Any] {
   usleep(180000)
   guard let frame = handoffFrame(window), frame[2] > 0, frame[3] > 0 else { return ["error": "target_gone"] }
   var result: [String: Any] = ["frame": frame, "activated": activated]
-  if let id = handoffWindowID(pid, frame) { result["windowId"] = Int(id) }
+  let boundID = (request["window"] as? [String: Any])?["windowId"] as? Int
+  if let id = handoffWindowID(pid, frame, boundID: boundID) { result["windowId"] = Int(id) }
   return result
 }
 /**
@@ -938,13 +939,14 @@ func handoffWindowIdentities(_ pid: Int32, _ windows: [AXUIElement]) -> [Int?] {
   return handoffWindowIdentities(pid, windows.map { handoffFrame($0) ?? [] }, infos)
 }
 /** The window server's id for this app's window at this frame, for a live view of just that window. */
-func handoffWindowID(_ pid: Int32, _ frame: [Double]) -> CGWindowID? {
+func handoffWindowID(_ pid: Int32, _ frame: [Double], boundID: Int? = nil) -> CGWindowID? {
   guard let infos = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
   else { return nil }
-  for info in infos where (info[kCGWindowLayer as String] as? Int) == 0 && (info[kCGWindowOwnerPID as String] as? Int32) == pid {
+  for info in infos where (info[kCGWindowOwnerPID as String] as? Int32) == pid {
     guard let raw = info[kCGWindowBounds as String] as? NSDictionary, let bounds = CGRect(dictionaryRepresentation: raw),
       handoffSameFrame([Double(bounds.minX), Double(bounds.minY), Double(bounds.width), Double(bounds.height)], frame),
-      let id = info[kCGWindowNumber as String] as? Int, id > 0 else { continue }
+      let id = info[kCGWindowNumber as String] as? Int, id > 0,
+      boundID.map({ $0 == id }) ?? ((info[kCGWindowLayer as String] as? Int) == 0) else { continue }
     return CGWindowID(id)
   }
   return nil
@@ -953,7 +955,7 @@ func handoffWindowID(_ pid: Int32, _ frame: [Double]) -> CGWindowID? {
 func handoffWindowIDFor(_ request: [String: Any]) -> [String: Any] {
   guard let pid = handoffPid(request), NSRunningApplication(processIdentifier: pid) != nil,
     let frame = request["frame"] as? [Double], frame.count == 4, frame.allSatisfy({ $0.isFinite }) else { return ["error": "target_gone"] }
-  guard let id = handoffWindowID(pid, frame) else { return ["error": "target_gone"] }
+  guard let id = handoffWindowID(pid, frame, boundID: request["windowId"] as? Int) else { return ["error": "target_gone"] }
   return ["windowId": Int(id)]
 }
 /** Whether the app's focused element takes typing, and whether it is a password field. Roles only. */

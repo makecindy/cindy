@@ -187,8 +187,8 @@ function captureError(error: unknown): WindowCaptureError {
 }
 
 /** The window-server id of the window at this frame, left where it is (watching a code already shown). */
-async function windowIdAt(pid: number, frame: number[]): Promise<number | { error: WindowCaptureError }> {
-  const found = (await runHelper({ op: 'windowid', pid, frame }, 3000)) as { windowId?: unknown; error?: string };
+async function windowIdAt(pid: number, frame: number[], windowId?: number): Promise<number | { error: WindowCaptureError }> {
+  const found = (await runHelper({ op: 'windowid', pid, frame, windowId }, 3000)) as { windowId?: unknown; error?: string };
   const id = found.windowId;
   return typeof id === 'number' && Number.isSafeInteger(id) && id > 0 && id <= 0xffff_ffff ? id : { error: captureError(found.error) };
 }
@@ -252,7 +252,7 @@ export function createMacHandoffDriver(): HandoffDriver {
     },
     async qr(target, frame) {
       if (frame) {
-        const id = await windowIdAt(target.pid, frame);
+        const id = await windowIdAt(target.pid, frame, target.window.windowId);
         return typeof id === 'number' ? captureWindowQr(frame, id, detectHandoffQr) : id;
       }
       const raised = await raiseWindow(target);
