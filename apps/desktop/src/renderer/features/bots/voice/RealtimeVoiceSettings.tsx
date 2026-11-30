@@ -4,13 +4,16 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { FormField } from '@/components/ui/form-field';
 import { Select } from '@/components/ui/select';
+import { Slider } from '@/components/ui/slider';
 import type { VoicePreviewController } from './VoicePreviewController';
 import { RealtimeVoicePicker } from './RealtimeVoicePicker';
 import { voiceModelKey } from '@/../shared/voiceConversation';
 import {
   CINDY_REALTIME_MODEL_ID,
   CINDY_REALTIME_PRO_MODEL_ID,
+  DEFAULT_OPENAI_REALTIME_SPEED,
   normalizeRealtimeVoiceSelection,
+  realtimeSpeedRange,
   realtimeSystemVoices,
   COMPATIBLE_REALTIME_PROTOCOLS,
   type RealtimeVoiceModel,
@@ -32,6 +35,7 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
   const { t } = useTranslation();
   const [models, setModels] = useState<RealtimeVoiceModel[]>([]);
   const [selection, setSelection] = useState<RealtimeVoiceSelection | null>(null);
+  const [speedDraft, setSpeedDraft] = useState<number>();
   const previousSelection = useRef<RealtimeVoiceSelection | null>(null);
   const [readAloudOpen, setReadAloudOpen] = useState(false);
   const readAloudId = useId();
@@ -66,6 +70,7 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
       setLoading(true);
       setError(false);
       setSelection(null);
+      setSpeedDraft(undefined);
       saveLock.current = false;
       lastWrite.current = null;
       setSaving(false);
@@ -131,6 +136,7 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
       if (current()) {
         previousSelection.current = result.realtimeSelection ?? result.previousRealtimeSelection ?? previousSelection.current;
         setSelection(result.realtimeSelection ?? null);
+        setSpeedDraft(undefined);
         if (!value) setReadAloudOpen(false);
       }
       return true;
@@ -163,6 +169,10 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
   };
   const isProTier =
     selection?.providerId === 'xd' && selection.modelId === CINDY_REALTIME_PRO_MODEL_ID;
+  const speedRange = selection ? realtimeSpeedRange(selection.protocol) : null;
+  const selectedSpeed = speedDraft ?? selection?.speed ?? DEFAULT_OPENAI_REALTIME_SPEED;
+  const speedLabel = (value: number) =>
+    t('bots.voiceMode.speedValue', { speed: value.toFixed(2).replace(/0$/, '') });
   return (
     <>
       <section
@@ -246,26 +256,69 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
                       label: p === 'openai-realtime' ? 'OpenAI Realtime' : 'Qwen-Audio Realtime',
                     }))}
                     disabled={disabled || saving || !selectedModel}
-                    onValueChange={(protocol) =>
+                    onValueChange={(protocol) => {
+                      const nextProtocol = protocol as RealtimeVoiceSelection['protocol'];
+                      const { speed: _droppedSpeed, ...rest } = selection;
                       chooseRoute({
-                        ...selection,
-                        protocol: protocol as RealtimeVoiceSelection['protocol'],
+                        ...rest,
+                        protocol: nextProtocol,
+                        ...(realtimeSpeedRange(nextProtocol) && selection.speed !== undefined
+                          ? { speed: selection.speed }
+                          : {}),
                         voice: realtimeSystemVoices(
-                          protocol as RealtimeVoiceSelection['protocol'],
+                          nextProtocol,
                           selection.modelId,
                         )[0]?.id ?? '',
-                      }, true)
-                    }
+                      }, true);
+                    }}
                   />
                 )}
               </FormField>
             )}
             <RealtimeVoicePicker key={JSON.stringify([voiceModelKey(selection), selection.protocol])}
               preview={preview} previewDisabled={previewDisabled || !selectedModel || loading || saving}
-              manualInput={manualInput} model={selectedModel} selection={selection} disabled={disabled || saving || !selectedModel}
+              manualInput={manualInput} model={selectedModel}
+              selection={speedRange && speedDraft !== undefined ? { ...selection, speed: speedDraft } : selection}
+              disabled={disabled || saving || !selectedModel}
               onSelect={(voice) => void save({ ...selection, voice })}
             />
           </div>
+        )}
+        {selection && speedRange && selectedModel && (
+          <FormField label={t('bots.voiceMode.speed')}>
+            {(control) => (
+              <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2">
+                <Slider
+                  id={control.id}
+                  aria-describedby={control['aria-describedby']}
+                  aria-label={t('bots.voiceMode.speed')}
+                  aria-valuetext={speedLabel(selectedSpeed)}
+                  min={speedRange.min}
+                  max={speedRange.max}
+                  step={0.05}
+                  value={[selectedSpeed]}
+                  disabled={disabled || loading || saving}
+                  onValueChange={([value]) => {
+                    void preview.stop();
+                    setSpeedDraft(value);
+                  }}
+                  onValueCommit={([value]) => {
+                    void save({ ...selection, speed: value });
+                  }}
+                />
+                <span className="w-12 shrink-0 text-right text-13 tabular-nums text-[var(--text-primary)]">
+                  {speedLabel(selectedSpeed)}
+                </span>
+                <div
+                  aria-hidden="true"
+                  className="col-start-1 flex justify-between text-12 tabular-nums text-[var(--text-tertiary)]"
+                >
+                  <span>{speedLabel(speedRange.min)}</span>
+                  <span>{speedLabel(speedRange.max)}</span>
+                </div>
+              </div>
+            )}
+          </FormField>
         )}
         {onOpenProviders && (
           <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">

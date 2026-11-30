@@ -77,6 +77,7 @@ export class VoiceConversationController {
   private realtimeInputs = new Map<string, { captureVersion: number; question: { pending: boolean; target: VoiceQuestionTarget | null } }>();
   private get realtime(): boolean { return this.selection?.mode === 'realtime'; }
   private blocked = false;
+  private suspendedForDictation = false;
   private enabled = false;
   private tracker = new VoiceReplyTracker();
   private pendingInput: string | null = null;
@@ -187,6 +188,7 @@ export class VoiceConversationController {
       this.enabled &&
       !!this.callId &&
       !this.blocked &&
+      !this.suspendedForDictation &&
       !this.deps.isQuestionPending?.() &&
       this.state.phase === 'listening' &&
       !this.state.microphonePending &&
@@ -385,6 +387,10 @@ export class VoiceConversationController {
         if (!current() || callId !== this.callId) return;
         if (event.type === 'call-record') {
           this.receiveCallRecord(event.record);
+          return;
+        }
+        if (event.type === 'dictation-suspended') {
+          this.handleDictationSuspended(epoch, event.suspended, inputGeneration);
           return;
         }
         if (event.type === 'ended') {
@@ -619,7 +625,11 @@ export class VoiceConversationController {
     const version = ++this.captureVersion;
     const startedAt = Date.now();
     const current = () =>
-      this.enabled && epoch === this.epoch && version === this.captureVersion && !this.blocked;
+      this.enabled &&
+      epoch === this.epoch &&
+      version === this.captureVersion &&
+      !this.blocked &&
+      !this.suspendedForDictation;
     let firstFrame = true;
     let started = false;
     let interrupted = false;
@@ -689,7 +699,12 @@ export class VoiceConversationController {
   private async recoverMicrophone(epoch: number, stalledMic: Microphone): Promise<void> {
     if (this.micRecovering) return;
     const isStillLive = () =>
-      this.enabled && epoch === this.epoch && !!this.callId && !this.blocked && !this.state.muted;
+      this.enabled &&
+      epoch === this.epoch &&
+      !!this.callId &&
+      !this.blocked &&
+      !this.suspendedForDictation &&
+      !this.state.muted;
     if (!isStillLive()) return;
     this.micRecovering = true;
     const delayMs = this.deps.micRecoveryDelayMs ?? MIC_RECOVERY_DEFAULT_DELAY_MS;
@@ -1248,6 +1263,59 @@ export class VoiceConversationController {
     // Confirmation completion does not silently restart a microphone.
   }
 
+  private handleDictationSuspended(
+    epoch: number,
+    suspended: boolean,
+    inputGeneration: number,
+  ): void {
+    if (!this.enabled || epoch !== this.epoch || !this.callId || this.blocked) return;
+    if (suspended) {
+      if (this.suspendedForDictation) return;
+      this.suspendedForDictation = true;
+      this.inputGeneration = inputGeneration;
+      this.cancelCountdown('control', false);
+      this.cancelMicRecovery?.();
+      this.micRecovering = false;
+      ++this.captureVersion;
+      const mic = this.microphone;
+      this.microphone = null;
+      void mic?.stop().catch(() => undefined);
+      this.speechCandidate = false;
+      this.player?.pause();
+      this.playback?.pause();
+      this.patch({ level: 0, transcript: '' });
+      log.info('voice call suspended for dictation', {
+        callId: this.callId,
+        muted: this.state.muted,
+      });
+      return;
+    }
+    if (!this.suspendedForDictation) return;
+    this.suspendedForDictation = false;
+    this.inputGeneration = inputGeneration;
+    if (!this.deps.isQuestionPending?.() && !this.hasIntentCountdown()) {
+      this.resumeReply();
+    }
+    this.setReplyPhase(this.replyPhase);
+    if (!this.state.muted && !this.microphone) {
+      const current = () =>
+        this.enabled &&
+        epoch === this.epoch &&
+        !this.blocked &&
+        !this.suspendedForDictation &&
+        !this.state.muted;
+      const capturing = this.openMicrophone(epoch);
+      this.pendingCapture = capturing.catch(() => undefined);
+      void capturing.catch(() => {
+        if (current()) this.patch({ muted: true, microphoneError: true });
+      });
+    }
+    log.info('voice call resumed after dictation', {
+      callId: this.callId,
+      muted: this.state.muted,
+    });
+  }
+
   toggleMute(): Promise<void> {
     if (
       !this.callId ||
@@ -1259,6 +1327,20 @@ export class VoiceConversationController {
     const callId = this.callId;
     this.cancelCountdown('control');
     const unmuting = this.state.muted;
+    if (this.suspendedForDictation) {
+      // Update desired mute state without fighting dictation for the microphone;
+      // resume will honor this state once dictation finishes.
+      this.patch({ muted: !unmuting, microphoneError: false });
+      this.inputChange = this.deps.api
+        .setInputMuted(callId, !unmuting)
+        .then((result) => {
+          if (this.enabled && epoch === this.epoch && this.callId === callId) {
+            this.inputGeneration = result.inputGeneration;
+          }
+        })
+        .catch(() => undefined);
+      return this.inputChange;
+    }
     this.resumingInput = unmuting;
     const startedAt = Date.now();
     const current = () =>
@@ -1399,6 +1481,7 @@ export class VoiceConversationController {
   }
 
   private release(): void {
+    this.suspendedForDictation = false;
     this.realtimeInputs.clear();
     this.realtimeItem = null;
     this.realtimeQueue = [];
