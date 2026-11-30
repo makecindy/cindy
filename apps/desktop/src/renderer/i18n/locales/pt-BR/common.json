@@ -19241,6 +19241,8 @@
         "label": "Critérios de busca",
         "active": "{{count}} filtros",
         "reset": "Redefinir",
+        "pinnedOnly": "Apenas itens fixados",
+        "removePinned": "Remover filtro de itens fixados",
         "allProjects": "Todos os projetos"
       },
       "match": {

@@ -18958,6 +18958,8 @@
         "label": "尋之條件",
         "active": "篩 {{count}}",
         "reset": "重設",
+        "pinnedOnly": "只觀置頂",
+        "removePinned": "除置頂之篩",
         "allProjects": "諸案"
       },
       "match": {

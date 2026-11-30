@@ -18958,6 +18958,8 @@
         "label": "搜索条件",
         "active": "筛选 {{count}}",
         "reset": "重置",
+        "pinnedOnly": "只看置顶",
+        "removePinned": "移除置顶筛选",
         "allProjects": "所有项目"
       },
       "match": {

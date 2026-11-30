@@ -18958,6 +18958,8 @@
         "label": "검색 조건",
         "active": "필터 {{count}}개",
         "reset": "초기화",
+        "pinnedOnly": "고정된 항목만",
+        "removePinned": "고정 항목 필터 해제",
         "allProjects": "모든 프로젝트"
       },
       "match": {

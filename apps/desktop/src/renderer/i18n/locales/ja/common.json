@@ -18958,6 +18958,8 @@
         "label": "検索条件",
         "active": "フィルター {{count}} 件",
         "reset": "リセット",
+        "pinnedOnly": "ピン留めのみ",
+        "removePinned": "ピン留めの絞り込みを解除",
         "allProjects": "すべてのプロジェクト"
       },
       "match": {
