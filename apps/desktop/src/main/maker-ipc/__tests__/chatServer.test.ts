@@ -1699,6 +1699,23 @@ describe('Chat Server result delivery and refresh', () => {
     await vi.advanceTimersByTimeAsync(2000);
     expect(deps.dispatch).toHaveBeenCalledOnce();
   }
+
+  // greptile #13827：说明原先只加在 buildMemberTurnPrompt 上，正式群聊走的是这里的
+  // buildPrompt，伙伴根本收不到「怎么往群里发文件」。这条从生产入口断言，防止再写错位置。
+  it('tells a member how to send a file to the group (production prompt)', async () => {
+    fixture.handle.mockImplementation(route => {
+      if (route === '/executions/claim') {
+        const next = claimed ? null : { ...execution, access_mode: 'owner' };
+        claimed = true;
+        return { body: { execution: next } };
+      }
+      return response(route);
+    });
+    await start();
+    const prompt = vi.mocked(deps.dispatch).mock.calls[0][0].message;
+    expect(prompt).toContain('link it in your reply as Markdown with a path inside your working directory');
+    expect(prompt).toContain('A path outside your working directory is not uploaded');
+  });
   // bot-group-chat.md §7.5: with no folder chosen here, a reply to the owner works in the one
   // registered project whose origin is the group's repository. Another member's reply never does,
   // even with `tools` access: the folder's work runs with the owner's logins.

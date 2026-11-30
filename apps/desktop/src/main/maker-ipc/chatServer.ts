@@ -4164,6 +4164,10 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         execution.access_mode === 'chat' ? 'Chat-only access: use only public identity and group messages. Private memory, owner files and tools are unavailable; explain this boundary when asked.'
           : toolsOff ? 'Project group: for members other than your owner, tools are off this turn. Project work is done by the requester\'s own Cindy on their computer; say so when asked.'
           : !incremental ? 'Authorized to use your capabilities here; outputs are visible to the group. Only your final reply reaches the group; tasks you start show as group cards and post results automatically when done (use `get_task_digest` when asked for progress).' : '',
+        ...(execution.access_mode === 'chat' || incremental ? [] : [
+          'To send a file, or an image you made, to the group, link it in your reply as Markdown with a path inside your working directory; it is delivered as a group attachment.',
+          'A path outside your working directory is not uploaded and the group cannot see it: copy the file into your working directory first, then link it.',
+        ]),
         ...(talk ? discussionTurnBrief(talk, execution.plan_step!, briefHistory) : run.plan ? [run.workspace ? buildPlanStepBrief({ groupName: s.room.name, botName: bot.displayName, request: run.plan.request_text,
           attachments: attachments.map(a => a.name), attachmentsIncluded: true, steps: run.plan.steps, position: execution.plan_step!, workDir: run.workspace.workDir, branch: run.workspace.branch,
           recent: [], userNotes: run.plan.note_message_ids?.length ? { kind: 'more', texts: history.filter(m => run.plan!.note_message_ids!.includes(m.id)).map(bodyText) } : undefined, handoffs: run.plan.steps.filter(step => step.position < execution.plan_step!).flatMap(step => { const result = history.find(m => m.id === step.resultMessageId);
