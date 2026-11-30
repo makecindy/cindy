@@ -2,6 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { DeviceLinkError } from '@cindy/device-link';
 const h = vi.hoisted(() => ({ account: 1, view: {} as any, create: {} as any, model: {} as any, primary: {} as any, picker: {} as any, importing: null as any, importMounts: 0, read: vi.fn(), openLink: vi.fn(), invoke: vi.fn(), close: vi.fn(), closed: vi.fn(), push: vi.fn(), created: vi.fn(), deleted: vi.fn() }));
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' }, StyleSheet: { create: (v: unknown) => v }, View: 'div', Alert: { alert: vi.fn() }, Image: 'img', Pressable: 'button', ScrollView: 'div', Switch: 'input', ActivityIndicator: 'progress' }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: h.push }) }));
@@ -250,16 +251,21 @@ it('dismisses after a successful delete and passes the Host receipt to the list'
   expect(Alert.alert).toHaveBeenCalledExactlyOnceWith('Buddy deleted');
 });
 
-// Unit: explicit refusal and a missing receipt must remain distinguishable without replaying deletion.
+// #14197 P3: the settings submit handler must distinguish a refusal from a lost reply.
+// The previous test checked distinct reasons under the same title. Each row supplies one
+// actual invoke failure and checks the native alert title, reason, and next step (unit).
 it.each([
-  ['[PRECONDITION_FAILED] the buddy changed', 'Remote reason'],
-  ['[REMOTE_RESULT_UNKNOWN] the receipt was lost', 'devices.companionProfile.deleteReceiptMissing'],
-])('explains deletion error %s without leaving or retrying', async (error, reason) => {
+  ['changed buddy', new Error('[PRECONDITION_FAILED] the buddy changed'), 'deleteFailed', 'Remote reason'],
+  ['wrong name', new Error('[INVALID_PARAMS] the full buddy name is required'), 'deleteFailed', 'Remote reason'],
+  ['unknown result', new Error('[REMOTE_RESULT_UNKNOWN] the receipt was lost'), 'deleteUnconfirmed', 'devices.companionProfile.deleteReceiptMissing'],
+  ['in-flight timeout', Object.assign(new DeviceLinkError('INVOKE_TIMEOUT', 'the receipt was lost'), { inFlight: true }),
+    'deleteUnconfirmed', 'devices.companionProfile.deleteReceiptMissing'],
+])('explains %s without leaving or retrying', async (_scenario, error, title, reason) => {
   await render();
-  h.invoke.mockRejectedValueOnce(new Error(error));
+  h.invoke.mockRejectedValueOnce(error);
   await act(async () => h.view.onSubmit({ id: 'delete', values: {}, action: { id: 'delete-grant' } }, true));
   const { Alert } = await import('react-native');
-  expect(Alert.alert).toHaveBeenCalledExactlyOnceWith('devices.companionProfile.deleteFailed',
+  expect(Alert.alert).toHaveBeenCalledExactlyOnceWith(`devices.companionProfile.${title}`,
     `${reason}\n\ndevices.companionProfile.deleteCheckList`);
   expect(h.invoke).toHaveBeenCalledOnce();
   expect(h.close).not.toHaveBeenCalled();

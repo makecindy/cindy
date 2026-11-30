@@ -341,10 +341,19 @@ test('starts a handed-over companion with its canonical task and fences a move o
   // B2's real intake must feed the same SQLite scheduler that advances
   // automatic runs. The restored pre-run check is sufficient to observe a
   // claimed run without introducing another Agent turn into the room fixture.
+  let slowDeletionPlan;
   const scheduler = createHostScheduler({
     teammateProjects: {
       readModelChain: config => assembly.local().readEffectiveBotModelChain(config),
-      captureHome: async id => (await assembly?.runtime()?.captureScheduleHome(id)) ?? null,
+      async captureHome(id) {
+        const home = (await assembly?.runtime()?.captureScheduleHome(id)) ?? null;
+        const slow = slowDeletionPlan;
+        if (slow?.botId === id && home && home !== 'elsewhere') {
+          slow.started.resolve();
+          await slow.finish.promise;
+        }
+        return home;
+      },
     },
     profileHold: () => input.profileHoldReason(),
     schedulerQueue: () => input.schedulerQueue(),
@@ -1099,18 +1108,19 @@ test('starts a handed-over companion with its canonical task and fences a move o
     }
   });
 
+  const readDeletionAction = async (id, peer = desktop) => {
+    const ref = { collectionId: 'teammates', kind: 'bot', id };
+    const client = { protocolVersion: 1, primitives: ['markdown', 'action'], locale: 'en' };
+    const resource = await invoke(REMOTE_RESOURCE_GET_CHANNEL, [{ ref, client }], peer);
+    const action = resource.blocks?.find(block => block.id === 'delete');
+    assert.ok(action?.data.actionId, 'the existing settings page must have a Delete Buddy action');
+    return { collectionId: 'teammates', resourceRef: ref, actionId: action.data.actionId, client };
+  };
+
   for (const timing of ['patch', 'marker']) await t.test(`deletes through remote settings when a change arrives during ${timing}`, async () => {
     const id = `delete-at-primary-${timing}`;
     const fixture = await installDeletionFixture(id);
-    const ref = { collectionId: 'teammates', kind: 'bot', id };
-    const client = { protocolVersion: 1, primitives: ['markdown', 'action'], locale: 'en' };
-    const readAction = async () => {
-      const resource = await invoke(REMOTE_RESOURCE_GET_CHANNEL, [{ ref, client }]);
-      const action = resource.blocks?.find(block => block.id === 'delete');
-      assert.ok(action?.data.actionId, 'the existing settings page must have a Delete Buddy action');
-      return { collectionId: 'teammates', resourceRef: ref, actionId: action.data.actionId, client };
-    };
-    const action = await readAction();
+    const action = await readDeletionAction(id);
     assert.equal((await phone.invoke('node-fixture', {
       channel: REMOTE_RESOURCE_INVOKE_CHANNEL, args: [{ ...action, input: { confirmName: id } }],
     }, 3500)).ok, false, 'another controller cannot use the deletion grant');
@@ -1124,7 +1134,7 @@ test('starts a handed-over companion with its canonical task and fences a move o
     assert.deepEqual((await delivery(fixture.taskId, item.clientId)).deliveryReceipts, [
       { clientId: item.clientId, state: 'pending' },
     ]);
-    const granted = await readAction();
+    const granted = await readDeletionAction(id);
     // Integration: actor.changed invalidates the proof before either the PATCH
     // reply or the marker read finishes. The settings action must still confirm cleanup.
     retirementPush = { timing, active: false, started: Promise.withResolvers(), proceed: Promise.withResolvers() };
@@ -1139,6 +1149,45 @@ test('starts a handed-over companion with its canonical task and fences a move o
       retirementPush.proceed.resolve();
       retirementPush = undefined;
     }
+  });
+
+  // #14197 P3, integration: a real running project plan keeps scheduler
+  // deletion waiting. Existing settings round trips only used idle plans.
+  // Hold one run in the Host scheduler, then confirm via the phone's Device Link.
+  await t.test('acknowledges deletion while a running project plan drains and then finishes cleanup', async () => {
+    const id = 'delete-with-running-plan';
+    const fixture = await installDeletionFixture(id);
+    const action = await readDeletionAction(id, phone);
+    const slow = { botId: id, started: Promise.withResolvers(), finish: Promise.withResolvers() };
+    slowDeletionPlan = slow;
+    const run = engine.runNow(fixture.scheduleId);
+    try {
+      await Promise.race([slow.started.promise, run.then(() => assert.fail('project run did not reach its home check'))]);
+      assert.equal((await engine.listRuns(fixture.scheduleId, 1))[0]?.status, 'running');
+
+      // The regression uses a shorter invoke deadline than the scheduler's
+      // five-second drain so the reply must arrive while the run is still held.
+      const receipt = await phone.invoke('node-fixture', {
+        channel: REMOTE_RESOURCE_INVOKE_CHANNEL, args: [{ ...action, input: { confirmName: id } }],
+      }, 4_500);
+      assert.equal(receipt.ok, true, JSON.stringify(receipt));
+      assert.ok(receipt.result.effects.some(effect => effect.kind === 'refresh-collection'));
+      assert.match(receipt.result.effects.find(effect => effect.kind === 'toast')?.message.fallback ?? '', /completed with cleanup warnings/);
+      assert.equal(actor.disabled, true);
+      assert.equal(profileRow(id)?.status, 'archived');
+      assert.ok(await engine.get(fixture.scheduleId), 'the schedule is still draining at acknowledgment');
+      await lstat(fixture.definitionPath);
+      const read = await phone.invoke('node-fixture', { channel: REMOTE_RESOURCE_GET_CHANNEL,
+        args: [{ ref: action.resourceRef, client: action.client }] }, 3_500);
+      assert.equal(read.ok, false, 'the delete receipt does not make the archived profile readable');
+      assert.match(read.error?.message ?? '', /NOT_FOUND/);
+      await refused(fixture.taskId, 'input-while-retired-cleanup-is-pending');
+    } finally {
+      slow.finish.resolve();
+      slowDeletionPlan = undefined;
+      await run;
+    }
+    await assertClean(id, fixture);
   });
 
   await t.test('cleans an already archived copy on startup after offline retirement', async () => {

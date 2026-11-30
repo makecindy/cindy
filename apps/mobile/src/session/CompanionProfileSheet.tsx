@@ -6,7 +6,7 @@ import { randomUUID } from 'expo-crypto';
 import { ActivityIndicator, Alert, Image, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { AudioLines, Brain, Camera, FileText, Hand, History, Info, Link2, MessageCircle, Monitor, Settings2, Sparkles } from 'lucide-react-native';
-import { isInFlightDeviceLinkError, resolveRemoteText, type RemoteResource, type RemoteResourceRef, type RemoteText } from '@cindy/device-link';
+import { isInFlightDeviceLinkError, isRemoteSessionDeletionUnknown, resolveRemoteText, type RemoteResource, type RemoteResourceRef, type RemoteText } from '@cindy/device-link';
 import { useAuth } from '@/auth/AuthContext';
 import { Text, TextInput } from '@/components/AppText';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
@@ -236,10 +236,10 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
         const message = cause instanceof Error ? cause.message : String(cause);
         setConfirmation(null);
         if (target.id === 'delete') {
-          const receiptMissing = isInFlightDeviceLinkError(cause) || message.includes('REMOTE_RESULT_UNKNOWN');
+          const receiptMissing = isInFlightDeviceLinkError(cause) || isRemoteSessionDeletionUnknown(cause);
+          const title = t(receiptMissing ? 'devices.companionProfile.deleteUnconfirmed' : 'devices.companionProfile.deleteFailed');
           const reason = receiptMissing ? t('devices.companionProfile.deleteReceiptMissing') : humanizeRemoteError(cause, deviceName);
-          Alert.alert(t('devices.companionProfile.deleteFailed'),
-            `${reason}\n\n${t('devices.companionProfile.deleteCheckList')}`);
+          Alert.alert(title, `${reason}\n\n${t('devices.companionProfile.deleteCheckList')}`);
         } else if (message.includes('ALREADY_EXISTS')) { setNameTakenOnSave(true); setError(true); }
         else if (message.includes('PRECONDITION_FAILED')) {
           // The teammate changed meanwhile. Keep the draft; the re-read offers the latest version.
