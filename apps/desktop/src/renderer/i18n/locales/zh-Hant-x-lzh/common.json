@@ -9729,7 +9729,7 @@
         "offlineNotice": "「{{device}}」已離線，暫不可理。俟連線復通，即可續之。",
         "publishOnTarget": "請於「{{device}}」之 Cindy 發布法器，或更新彼機之 Cindy，而後遙發。",
         "updateRequired": "請於 {{device}} 更新 Cindy，乃可讀插件之錄。",
-        "fileInstallUnavailable": "{{device}} 暫不得由檔案安裝插件；既裝者無礙。",
+        "fileInstallUnavailable": "{{device}} 暫不得由檔案安裝法器。既裝法器之啟用及批准照舊，須用瀏覽器者暫不能行。",
         "managingTarget": "方理「{{device}}」",
         "managingDescription": "變更將存於此機。",
         "viewingTarget": "「{{device}}」已納之法器",

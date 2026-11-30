@@ -9787,7 +9787,7 @@
         "offlineNotice": "{{device}} is offline. Management is unavailable until the connection is restored.",
         "publishOnTarget": "Publish plugins in Cindy on {{device}}, or update Cindy on that computer to publish remotely.",
         "updateRequired": "Update Cindy on {{device}} to read its plugins.",
-        "fileInstallUnavailable": "{{device}} cannot install plugins from a file right now. Installed plugins are unaffected.",
+        "fileInstallUnavailable": "{{device}} cannot install plugins from a file right now. Installed plugins keep their enabled and approval settings. Plugins that need a browser cannot run for now.",
         "managingTarget": "Managing {{device}}",
         "managingDescription": "Changes are saved on this computer.",
         "viewingTarget": "Installed on {{device}}",

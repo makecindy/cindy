@@ -12,7 +12,7 @@ export interface PluginDirectoryViewProps {
   selectedKey?: string;
   loading: boolean;
   error: boolean;
-  errorKey: string;
+  errorMessage: string;
   retryable: boolean;
   isOnline(row: HostedRemoteCollectionItem): boolean;
   onRefresh(): Promise<void>;

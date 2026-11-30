@@ -276,7 +276,7 @@ export function PluginDirectoryView(p: PluginDirectoryViewProps) {
                 foregroundStyle(colors.textSecondary),
               ]}
             >
-              {t(p.errorKey)}
+              {p.errorMessage}
             </Text>
             {p.retryable && !p.items.length && !p.loading ? (
               <Button

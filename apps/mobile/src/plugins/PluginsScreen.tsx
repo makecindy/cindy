@@ -120,11 +120,12 @@ function PluginDirectory() {
   );
   const list = useRemoteResourceList("plugins", targets);
   const [deviceId, setDeviceId] = useState("");
+  const selectedComputer = targets.find((host) => host.deviceId === deviceId);
   const selectedListError = deviceId ? list.errorForDevice(deviceId) : list.error;
   const listFailed = Boolean(
     devices.error || (targets.length > 0 && selectedListError),
   );
-  const oldComputer = !!deviceId && /(?:DEVICE_LINK_)?CHANNEL_NOT_ALLOWED/.test(selectedListError ?? "")
+  const oldComputer = !!selectedComputer && /(?:DEVICE_LINK_)?CHANNEL_NOT_ALLOWED/.test(selectedListError ?? "")
     && (selectedListError ?? "").includes("channel 'maker:remote-resources:list' not allowed remotely");
   const partialListFailure = !deviceId && targets.some(host => !!list.errorForDevice(host.deviceId))
     && targets.some(host => !list.errorForDevice(host.deviceId));
@@ -352,9 +353,10 @@ function PluginDirectory() {
     ),
     recent,
   );
-  const listFailureKey = oldComputer ? "plugins.updateComputer"
-    : partialListFailure ? "plugins.partialListUnavailable"
-    : items.length ? "plugins.listUnavailable" : "plugins.listLoadFailed";
+  const listFailureMessage = oldComputer
+    ? t("plugins.updateComputer", { device: selectedComputer.deviceName })
+    : t(partialListFailure ? "plugins.partialListUnavailable"
+      : items.length ? "plugins.listUnavailable" : "plugins.listLoadFailed");
   const refreshDirectory = async () => {
     devices.refresh();
     await management.controller?.reconcile();
@@ -594,7 +596,7 @@ function PluginDirectory() {
           selectedKey={wide ? selected?.row.key : undefined}
           loading={directoryLoading}
           error={listFailed}
-          errorKey={listFailureKey}
+          errorMessage={listFailureMessage}
           retryable={!oldComputer}
           isOnline={(row) => list.isOnline(row.host)}
           onRefresh={refreshDirectory}
@@ -683,7 +685,7 @@ function PluginDirectory() {
           {androidListFailed ? (
             <View>
               <Text style={styles.note}>
-                {t(listFailureKey)}
+                {listFailureMessage}
               </Text>
               {!oldComputer && !items.length && !androidDirectoryLoading ? (
                 <Pressable

@@ -61,7 +61,7 @@
   "listUnavailable": "Some plugin lists are unavailable. Previously loaded content is retained.",
   "partialListUnavailable": "Plugin lists on some computers are temporarily unavailable.",
   "listLoadFailed": "Plugin list could not be loaded. Try again.",
-  "updateComputer": "Update Cindy on that computer to read its plugins.",
+  "updateComputer": "Update Cindy on {{device}} to read its plugins.",
   "selectPlugin": "Choose a plugin to begin",
   "panel": "Open panel",
   "mainView": "Open page",

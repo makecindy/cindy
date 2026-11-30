@@ -9865,7 +9865,7 @@
         "offlineNotice": "{{device}} est hors ligne. La gestion est indisponible jusqu'au rétablissement de la connexion.",
         "publishOnTarget": "Publiez les plugins dans Cindy sur {{device}} ou mettez Cindy à jour sur cet ordinateur pour les publier à distance.",
         "updateRequired": "Mettez Cindy à jour sur {{device}} pour lire ses plugins.",
-        "fileInstallUnavailable": "{{device}} ne peut pas installer de plugins depuis un fichier pour le moment. Les plugins déjà installés ne sont pas affectés.",
+        "fileInstallUnavailable": "{{device}} ne peut pas installer de plugins depuis un fichier pour le moment. L’état d’activation et d’approbation des plugins installés est conservé. Les plugins qui nécessitent un navigateur ne peuvent temporairement pas fonctionner.",
         "managingTarget": "Gestion de {{device}}",
         "managingDescription": "Les modifications sont enregistrées sur cet ordinateur.",
         "viewingTarget": "Installé sur {{device}}",
