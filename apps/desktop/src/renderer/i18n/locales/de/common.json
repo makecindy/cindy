@@ -2881,7 +2881,7 @@
       "openLogsDirError": "Protokollverzeichnis konnte nicht geöffnet werden",
       "autoUpdateLabel": "Updates bei Inaktivität installieren",
       "autoUpdateDescription": "Nach dem Herunterladen eines Updates die App zur Installation neu starten, wenn dieser Computer seit 10 Minuten inaktiv ist und keine Aufgaben ausgeführt werden.",
-      "linuxUpdateDescription": "Systemweite .deb-Installationen fragen nach deinem Systempasswort, daher werden Updates erst bei einem von dir gewählten Neustart angewendet. Verwaltete Benutzerinstallationen brauchen kein Passwort und können sich im Leerlauf aktualisieren. Andere Installationen verwenden ihren Paketmanager.",
+      "linuxUpdateDescription": "Systemweite .deb-Installationen fragen beim Aktualisieren nach deinem Systempasswort, daher werden Updates erst bei einem von dir gewählten Neustart angewendet. Andere Installationen werden über ihren Paketmanager aktualisiert.",
       "autoUpdateEnabledToast": "Updateinstallation im Leerlauf aktiviert",
       "autoUpdateDisabledToast": "Updateinstallation im Leerlauf deaktiviert",
       "autoUpdateSaveFailed": "Einstellungen für automatische Updates konnten nicht gespeichert werden",
@@ -19037,6 +19037,7 @@
     "ultra": "Ultra"
   },
   "scheduler": {
+    "remotePiNotFoundHint": "Die Pi-Sitzung auf dem ausgewählten Remotecomputer hat diesen Fehler während des Durchlaufs gemeldet. Prüfe dort die Pi-Protokolle und die Modellverbindung.",
     "billingWait": "Guthaben oder Abonnement noch nicht wieder verfügbar. Sende nach der Wiederherstellung über diese Verbindung eine Nachricht, damit geplante Aufgaben fortgesetzt werden.",
     "prTrigger": {
       "fallback": "Ohne GitHub-App-Benachrichtigungen wird weiterhin regelmäßig geprüft.",
@@ -24363,8 +24364,9 @@
       "computers_one": "{{count}} Computer",
       "computers_other": "{{count}} Computer",
       "hiddenTag": "Ausgeblendet",
-      "show": "In der Modellauswahl anzeigen",
-      "routedAccounts": "Jedes dieser Konten ist in der Route „{{route}}“ des Smart Routings eine eigene Quelle: Welches genutzt wird und in welcher Reihenfolge, wird dort festgelegt.",
+      "show": "Diese Route bei der Modellauswahl anbieten",
+      "hiddenHint": "Aus. Die Quellen erscheinen einzeln in der Modellauswahl. Quellen und Reihenfolge bleiben gespeichert. Laufende Aufgaben verwenden diese Route weiterhin, wenn sie bereits ausgewählt war.",
+      "routedAccounts": "Bei der Smart-Routing-Route „{{route}}“ ist jedes Konto eine eigene Quelle. Wählt eine Computergruppe diesen Computer aus, werden nur dessen Konten verwendet.",
       "viewInRouting": "Unter „Smartes Routing“ ansehen"
     },
     "sources": {

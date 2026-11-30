@@ -2881,7 +2881,7 @@
       "openLogsDirError": "Failed to open logs directory",
       "autoUpdateLabel": "Install updates while idle",
       "autoUpdateDescription": "After an update finishes downloading, restart the app to install it when this computer has been idle for 10 minutes and no tasks are running.",
-      "linuxUpdateDescription": "System .deb installs request your system password, so updates apply only when you choose to restart. Managed user installs need no password and can install while idle. Other installations use their package manager.",
+      "linuxUpdateDescription": "System .deb installs require your system password to update, so updates apply when you choose to restart. Other installations update through their package manager.",
       "autoUpdateEnabledToast": "Idle update installation enabled",
       "autoUpdateDisabledToast": "Idle update installation disabled",
       "autoUpdateSaveFailed": "Failed to save auto-update settings",
@@ -19037,6 +19037,7 @@
     "ultra": "Ultra"
   },
   "scheduler": {
+    "remotePiNotFoundHint": "The Pi session on the selected remote computer reported this error during the turn. Check the Pi logs and model connection on that computer.",
     "billingWait": "Waiting for credits or subscription recovery. After restoring access, send a message using this connection to resume scheduled runs.",
     "prTrigger": {
       "fallback": "Scheduled checks will continue while GitHub App notifications are unavailable.",
@@ -24363,8 +24364,9 @@
       "computers_one": "{{count}} computer",
       "computers_other": "{{count}} computers",
       "hiddenTag": "Hidden",
-      "show": "Show in the model picker",
-      "routedAccounts": "Each of these accounts is its own source in the Smart routing route “{{route}}”: which one is used and in what order is set there.",
+      "show": "Offer this route when choosing a model",
+      "hiddenHint": "Off. Sources appear separately in the model picker. Your sources and their order are saved. Tasks already using this route keep using it.",
+      "routedAccounts": "When you choose the “{{route}}” smart route, each account is a separate source. When a computer group picks this computer, it uses only accounts on this computer.",
       "viewInRouting": "View in Smart routing"
     },
     "sources": {

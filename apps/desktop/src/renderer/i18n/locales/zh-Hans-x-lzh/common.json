@@ -2851,7 +2851,7 @@
       "openLogsDirError": "日志目录未能启",
       "autoUpdateLabel": "闲时自装更新",
       "autoUpdateDescription": "更新取下既毕，若此机 10 分钟无操作且无差事方行，则自重启应用以成安装。",
-      "linuxUpdateDescription": "系统 .deb 安装须系统密码，更新于君择重启时生效；用户目录安装则无须密码，可于闲时自行安装。他法所装者，请以相应套件管理器更新。",
+      "linuxUpdateDescription": "系统 .deb 安装更新时须输入系统密码，更新于君择重启时生效。他法所装者，请以相应套件管理器更新。",
       "autoUpdateEnabledToast": "已启闲时自装更新",
       "autoUpdateDisabledToast": "已阖闲时自装更新",
       "autoUpdateSaveFailed": "自更新之设未能存",
@@ -18949,6 +18949,7 @@
     "ultra": "穷极"
   },
   "scheduler": {
+    "remotePiNotFoundHint": "所选远端之机，Pi 于此轮报错。请阅彼机 Pi 日志，并查模型连接。",
     "billingWait": "待筹或订阅恢复。恢复后，以此连接发讯成功，定时任务即复行。",
     "prTrigger": {
       "fallback": "GitHub App 消息未通，仍依时查验。",
@@ -24260,8 +24261,9 @@
       "computers_one": "{{count}} 机",
       "computers_other": "{{count}} 机",
       "hiddenTag": "已隐",
-      "show": "择模型时列之",
-      "routedAccounts": "此诸账号于智能路由「{{route}}」中各为一源：此番用谁、孰先孰后，皆于彼处定之。",
+      "show": "择模型时列此路由",
+      "hiddenHint": "已闭。择模型时诸源分列。源及次序皆存，既用此路由之任务仍循之。",
+      "routedAccounts": "择智能路由「{{route}}」时，诸账号各为一源。径用电脑组而择中本机，则仅用本机之账号。",
       "viewInRouting": "于智能路由观之"
     },
     "sources": {

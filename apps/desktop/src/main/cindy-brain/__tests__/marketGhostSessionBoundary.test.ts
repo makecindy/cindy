@@ -493,7 +493,11 @@ describe('market Ghost session boundary', () => {
     expect(body).toContain('...(!previousRelId ? { expectedInstalledInstanceId: installedGhostStoragePart(installed) } : {}),');
     const confirmNamespace = body.indexOf('await manager.confirmUpdatedInstanceNamespace(result.ghost,');
     expect(confirmNamespace).toBeGreaterThan(body.indexOf('await expected.afterCommitInLock?.(result.ghost, commitEvidence)'));
-    expect(confirmNamespace).toBeLessThan(body.indexOf('spawnIfResident(result.ghost)'));
+    const clearStaleActivity = body.indexOf('await clearStalePluginPageActivityOnKeyChange(');
+    expect(body.indexOf('const previousPageSourceKey = getPluginSessionInstallationKey(installed);'))
+      .toBeLessThan(body.indexOf('expected.beforeCommitInLock?.();', updateIndex - 2000));
+    expect(clearStaleActivity).toBeGreaterThan(confirmNamespace);
+    expect(clearStaleActivity).toBeLessThan(body.indexOf('spawnIfResident(result.ghost)'));
     expect(body).not.toContain(
       'pluginStoragePart(createPluginLogicalIdentity(expected.namespace ?? null, expected.ghostId))',
     );

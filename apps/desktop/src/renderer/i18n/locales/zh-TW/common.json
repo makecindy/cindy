@@ -2851,7 +2851,7 @@
       "openLogsDirError": "開啟日誌目錄失敗",
       "autoUpdateLabel": "空閒時自動安裝更新",
       "autoUpdateDescription": "更新下載完成後，當這臺電腦 10 分鐘無操作且沒有任務執行時，自動重啟應用完成安裝。",
-      "linuxUpdateDescription": "系統 .deb 安裝需要系統密碼，更新在你選擇重新啟動時生效；使用者目錄安裝不需要密碼，可在閒置時自動安裝。其他安裝方式請透過對應套件管理器更新。",
+      "linuxUpdateDescription": "系統 .deb 安裝更新時需要輸入系統密碼，更新在你選擇重新啟動時生效。其他安裝方式請透過對應套件管理器更新。",
       "autoUpdateEnabledToast": "已開啟空閒時自動安裝更新",
       "autoUpdateDisabledToast": "已關閉空閒時自動安裝更新",
       "autoUpdateSaveFailed": "儲存自動更新設定失敗",
@@ -18949,6 +18949,7 @@
     "ultra": "極致"
   },
   "scheduler": {
+    "remotePiNotFoundHint": "本輪任務在所選遠端電腦上執行時，Pi 回報了此錯誤。請在該電腦上查看 Pi 記錄並檢查模型連線。",
     "billingWait": "正在等待點數或訂閱恢復。恢復後，使用此連線成功傳送一則訊息，即可繼續執行排程任務。",
     "prTrigger": {
       "fallback": "尚未接通 GitHub App 通知，仍會依排程檢查。",
@@ -24257,8 +24258,9 @@
       "accounts_other": "{{count}} 個帳號",
       "computers_other": "{{count}} 台電腦",
       "hiddenTag": "已隱藏",
-      "show": "選模型時顯示",
-      "routedAccounts": "這幾個帳號在智慧路由「{{route}}」裡各算一個來源：這次用哪個、誰先誰後都在那裡調。",
+      "show": "選模型時提供這條路由",
+      "hiddenHint": "已關閉。選模型時會分別顯示各個來源。來源和順序已保留，正在使用這條路由的任務會繼續使用。",
+      "routedAccounts": "選擇「{{route}}」智慧路由時，這些帳號各自參與選擇。直接使用電腦群組時，如果選中了這台電腦，就只會使用這台電腦上的帳號。",
       "viewInRouting": "在智慧路由中查看"
     },
     "sources": {

@@ -2851,7 +2851,7 @@
       "openLogsDirError": "打开日志目录失败",
       "autoUpdateLabel": "空闲时自动安装更新",
       "autoUpdateDescription": "更新下载完成后，当这台电脑 10 分钟无操作且没有任务运行时，自动重启应用完成安装。",
-      "linuxUpdateDescription": "系统 .deb 安装需要系统密码，更新在你选择重启时生效；用户目录安装不需要密码，可在空闲时自动安装。其他安装方式请通过对应包管理器更新。",
+      "linuxUpdateDescription": "系统 .deb 安装更新时需要输入系统密码，更新在你选择重启时生效。其他安装方式请通过对应包管理器更新。",
       "autoUpdateEnabledToast": "已开启空闲时自动安装更新",
       "autoUpdateDisabledToast": "已关闭空闲时自动安装更新",
       "autoUpdateSaveFailed": "保存自动更新设置失败",
@@ -18949,6 +18949,7 @@
     "ultra": "极致"
   },
   "scheduler": {
+    "remotePiNotFoundHint": "本轮任务在所选远程电脑上运行时，Pi 报告了此错误。请在该电脑上查看 Pi 日志并检查模型连接。",
     "billingWait": "正在等待点数或订阅恢复。恢复后，用此连接成功发送一条消息，即可继续运行定时任务。",
     "prTrigger": {
       "fallback": "未接通 GitHub App 通知，仍会按计划检查。",
@@ -24257,8 +24258,9 @@
       "accounts_other": "{{count}} 个账号",
       "computers_other": "{{count}} 台电脑",
       "hiddenTag": "已隐藏",
-      "show": "选模型时显示",
-      "routedAccounts": "这几个账号在智能路由「{{route}}」里各算一个来源：这次用哪个、谁先谁后都在那里调。",
+      "show": "选模型时提供这条路由",
+      "hiddenHint": "已关闭。选模型时，各个来源会分开显示。来源和顺序已保留，正在使用这条路由的任务会继续使用。",
+      "routedAccounts": "选「{{route}}」智能路由时，这些账号分别参与选择。直接用电脑组时，如果选中了这台电脑，就只用这台电脑上的账号。",
       "viewInRouting": "在智能路由里查看"
     },
     "sources": {

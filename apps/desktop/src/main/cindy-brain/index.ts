@@ -698,6 +698,10 @@ import { getSessionFsSnapshot, getSessionRowSnapshot } from '../localDb/ipc/sess
 import { getTeamByWorkerSession } from '../localDb/orcaTeamStore.js';
 import { getDirDepositVault, getSaveDepositVault, isPathInsideDir } from './dirDeposit.js';
 import { readInstalledGhostManifestSnapshot } from '../installedGhostManifest.js';
+import {
+  clearStalePluginPageActivityOnKeyChange,
+  resolvePluginSessionInstallationKey,
+} from './pluginSessionInstallationKey.js';
 import { registerPluginUsageIpc } from '../plugin-usage/ipc.js';
 import { currentPluginUsageService } from '../plugin-usage/current.js';
 import type { PluginUsageEntryKind, PluginUsageHandle, PluginUsageOutcome } from '../../shared/pluginUsage.js';
@@ -3716,6 +3720,15 @@ export function runGhostAssistantReplyHook(
   );
 }
 
+let prPublishFallbackGoalActiveProvider: ((sessionId: string) => Promise<boolean> | boolean) | null = null;
+
+/** 注入活跃 /goal 只读查询，供 PR 发布兜底构造 session_context 时复用（避免反向 import goal-host）。 */
+export function setPrPublishFallbackGoalActiveProvider(
+  provider: ((sessionId: string) => Promise<boolean> | boolean) | null,
+): void {
+  prPublishFallbackGoalActiveProvider = provider;
+}
+
 /**
  * Turn-end fallback for user turns that created a GitHub PR via `gh pr create`
  * without calling `cindy-github` `pr_card`. Runs asynchronously and fail-open,
@@ -3729,13 +3742,19 @@ function runGhostPrPublishFallback(sessionId: string, prs: readonly PrRef[]): vo
     {
       isCurrent,
       getSessionSnapshot: async (sid) => {
-        const snapshot = await getSessionFsSnapshot(sid);
+        const [snapshot, goalActive] = await Promise.all([
+          getSessionFsSnapshot(sid),
+          prPublishFallbackGoalActiveProvider
+            ? Promise.resolve(prPublishFallbackGoalActiveProvider(sid)).catch(() => false)
+            : Promise.resolve(false),
+        ]);
         if (!snapshot) return null;
         return {
           workingDir: snapshot.workingDir ?? null,
           remoteHostId: snapshot.remoteHostId ?? null,
           workdirIsReadOnly:
             workdirWriteVerdict(snapshot.permissionMode, snapshot.planModeEnabled) === 'deny',
+          goalActive,
         };
       },
       resolveGithubTarget: async (workingDir) => {
@@ -3765,6 +3784,7 @@ function runGhostPrPublishFallback(sessionId: string, prs: readonly PrRef[]): vo
           workingDir: snapshot.workingDir,
           remoteHostId: snapshot.remoteHostId,
           workdirIsReadOnly: snapshot.workdirIsReadOnly,
+          goalActive: snapshot.goalActive,
         }) as unknown as Record<string, unknown>,
       registerCardCall: (callId, target, sid) => {
         getGhostCardService().registerCall(callId, {
@@ -3953,22 +3973,14 @@ function getPluginMarketLedger(): PluginMarketLedger {
 
 /** Private binding identity for a page task. Reuse the verified installation source and ledger. */
 export function getPluginSessionInstallationKey(ghost: InstalledGhost): string | undefined {
-  const kind = ghost.installationSource?.kind ?? 'unknown';
-  if (ghost.builtin) return JSON.stringify(['builtin', ghost.namespace ?? null]);
-  if (kind === 'local') return JSON.stringify([kind, ghost.namespace ?? null]);
-  if (kind === 'unknown') {
-    if (ghost.namespaceState !== 'confirmed') return undefined;
-    return JSON.stringify(['instance', ghost.namespace ?? null]);
-  }
-  try {
-    const lookup = getPluginMarketLedger().lookupInstallationForAuthorization({
-      ghostId: ghost.manifest.id, ...deliveryNamespaceFields(ghost),
-    });
-    if (lookup.kind !== 'found' || !lookup.record.installed) return undefined;
-    return JSON.stringify(['market', lookup.record.namespace ?? null, lookup.record.pluginId, lookup.record.sourceKey ?? null]);
-  } catch {
-    return undefined;
-  }
+  return resolvePluginSessionInstallationKey(
+    ghost,
+    (target) => getPluginMarketLedger().lookupInstallationForAuthorization(target),
+    (dir) => {
+      const snapshot = readInstalledGhostManifestSnapshot(dir, GHOST_INSTALL_MANIFEST_MAX_BYTES);
+      return snapshot.ok ? snapshot.snapshot.rawManifestSha256 : null;
+    },
+  );
 }
 
 function pluginMarketAuthorizationTargetFor(ghostId: string): { ghostId: string; namespace?: string | null } {
@@ -8468,6 +8480,7 @@ async function updateLocalGhostPackageLocked(
     await stopGhostNodeRuntimeForUpdate(previousGhost);
     // 用户已明确选择了这份本地真实包：同 id 可以原位替换，市场来源不是永久所有权。
     // 替换前先切断旧市场更新路由；用户状态由安装事务隔离归档，落位失败再恢复。
+    const previousPageSourceKey = getPluginSessionInstallationKey(previousGhost);
     const detachMarketRecord = Boolean(marketRecord?.installed);
     const restoreMarketRecord = (): void => {
       if (!detachMarketRecord || !marketRecord) return;
@@ -8549,6 +8562,15 @@ async function updateLocalGhostPackageLocked(
     if (result.ghost.namespaceState === 'unconfirmed') {
       recheckOwner();
       result = { ghost: await manager.confirmUpdatedInstanceNamespace(result.ghost) };
+    }
+    try {
+      await clearStalePluginPageActivityOnKeyChange(
+        { pluginId: instanceId, sourceKey: previousPageSourceKey },
+        { pluginId: installedGhostStoragePart(result.ghost), sourceKey: getPluginSessionInstallationKey(result.ghost) },
+        pluginPageActivityCleaner,
+      );
+    } catch {
+      log.warn('Could not clear stale activity for updated plugin pages', { id: instanceId });
     }
     spawnIfResident(result.ghost);
     await bindPluginUsage(result.ghost,
@@ -9067,6 +9089,8 @@ async function installOrUpdateMarketGhostPackageLocked(
       return installedGhost;
     }
 
+    const previousPageSourceKey = getPluginSessionInstallationKey(installed);
+    const previousStoragePart = installedGhostStoragePart(installed);
     expected.beforeCommitInLock?.();
     if (expected.sourceChanged) assertGhostRelocationIdle(installedGhostStoragePart(installed));
     releaseBrowserUpdate = await getGhostBrowserExtensionSlot().prepareUpdate(installedGhostStoragePart(installed));
@@ -9160,6 +9184,15 @@ async function installOrUpdateMarketGhostPackageLocked(
         recheckOwner();
         result = { ghost: await manager.confirmUpdatedInstanceNamespace(result.ghost,
           expected.sourceChanged && expected.pendingMarketRecord?.source === 'market' ? expected.pluginId : undefined) };
+      }
+      try {
+        await clearStalePluginPageActivityOnKeyChange(
+          { pluginId: previousStoragePart, sourceKey: previousPageSourceKey },
+          { pluginId: installedGhostStoragePart(result.ghost), sourceKey: getPluginSessionInstallationKey(result.ghost) },
+          pluginPageActivityCleaner,
+        );
+      } catch {
+        log.warn('Could not clear stale activity for updated plugin pages', { id: previousStoragePart });
       }
       spawnIfResident(result.ghost);
       resumedAfterCommit = true;

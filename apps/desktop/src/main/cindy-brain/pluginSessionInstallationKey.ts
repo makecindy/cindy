@@ -1,0 +1,139 @@
+import type { InstalledGhost } from '../../shared/ghost.js';
+import { deliveryNamespaceFields } from '../../shared/pluginIdentity.js';
+import { isPluginMarketSourceId } from '../../shared/pluginMarket.js';
+import type { PluginMarketAuthorizationLookup, PluginMarketInstallationRecord } from '../plugin-market/ledger.js';
+import { SOURCE_ID_KEY_ID_PATTERN } from '../plugin-market/sources/sourceId.js';
+
+export function verifiedGitMarketSourceBinding(
+  record: PluginMarketInstallationRecord,
+  installedRawManifestSha256: string | null,
+): { sourceKey: string; keyId: string; sourceId: string } | null {
+  if (record.source !== 'git-market') return null;
+  if (typeof record.sourceKey !== 'string' || !record.sourceKey) return null;
+  if (typeof record.rawManifestSha256 !== 'string' || !record.rawManifestSha256) return null;
+  if (!installedRawManifestSha256 || installedRawManifestSha256 !== record.rawManifestSha256) return null;
+  const binding: unknown = record.sourceIdBinding;
+  if (!binding || typeof binding !== 'object' || Array.isArray(binding)) return null;
+  const value = binding as Record<string, unknown>;
+  if (
+    !isPluginMarketSourceId(value.sourceId) ||
+    typeof value.keyId !== 'string' ||
+    !SOURCE_ID_KEY_ID_PATTERN.test(value.keyId) ||
+    value.sourceKey !== record.sourceKey ||
+    value.rawManifestSha256 !== record.rawManifestSha256
+  ) {
+    return null;
+  }
+  return { sourceKey: record.sourceKey, keyId: value.keyId, sourceId: value.sourceId };
+}
+
+/**
+ * Private binding identity for a plugin task page.
+ * Custom Git market installs bind to the verified actual fetch source (`sourceIdBinding`)
+ * so same-source updates preserve pages while reinstalling another repository behind the
+ * same config cannot inherit them. When a legitimate Git install lacks `sourceIdBinding`
+ * (e.g. an unrelated `includeIf.onbranch` in git config), bind to the Host-persisted
+ * approval revision so this installation can still manage its own new pages while
+ * rotating on reinstall and never re-granting access to legacy config-only receipts.
+ */
+export function resolvePluginSessionInstallationKey(
+  ghost: InstalledGhost,
+  lookupInstallation: (target: { ghostId: string; namespace?: string | null }) => PluginMarketAuthorizationLookup,
+  readRawManifestSha256: (dir: string) => string | null,
+): string | undefined {
+  const kind = ghost.installationSource?.kind ?? 'unknown';
+  if (ghost.builtin) return JSON.stringify(['builtin', ghost.namespace ?? null]);
+  if (kind === 'local') return JSON.stringify([kind, ghost.namespace ?? null]);
+  if (kind === 'unknown') {
+    if (ghost.namespaceState !== 'confirmed') return undefined;
+    return JSON.stringify(['instance', ghost.namespace ?? null]);
+  }
+  try {
+    const lookup = lookupInstallation({ ghostId: ghost.manifest.id, ...deliveryNamespaceFields(ghost) });
+    if (lookup.kind !== 'found' || !lookup.record.installed) return undefined;
+    const record = lookup.record;
+    if (record.source === 'git-market') {
+      const installedRaw = readRawManifestSha256(ghost.dir);
+      const verified = verifiedGitMarketSourceBinding(record, installedRaw);
+      if (verified) {
+        return JSON.stringify([
+          'market', record.namespace ?? null, record.pluginId, verified.sourceKey, verified.keyId, verified.sourceId,
+        ]);
+      }
+      if (typeof record.sourceKey !== 'string' || !record.sourceKey) return undefined;
+      if (typeof record.rawManifestSha256 === 'string' && record.rawManifestSha256 && installedRaw !== record.rawManifestSha256) {
+        return undefined;
+      }
+      const revision = ghost.approval?.state === 'approved' ? ghost.approval.revision : undefined;
+      if (typeof revision !== 'string' || !revision) return undefined;
+      return JSON.stringify([
+        'market-installation', record.namespace ?? null, record.pluginId, record.sourceKey, revision,
+      ]);
+    }
+    return JSON.stringify(['market', record.namespace ?? null, record.pluginId, record.sourceKey ?? null]);
+  } catch {
+    return undefined;
+  }
+}
+
+export interface CustomGitPageCleanupScope {
+  namespace: string | null;
+  marketPluginId: string;
+  configSourceKey: string;
+}
+
+/**
+ * Extract the custom Git market cleanup scope from a verified 6-tuple or unverified
+ * 5-tuple installation key. Used only for activity cleanup (never page open/update access).
+ */
+export function pluginSessionCustomGitCleanupScope(sourceKey: string): CustomGitPageCleanupScope | null {
+  try {
+    const parsed: unknown = JSON.parse(sourceKey);
+    if (
+      Array.isArray(parsed) &&
+      ((parsed[0] === 'market' && parsed.length === 6) ||
+        (parsed[0] === 'market-installation' && parsed.length === 5)) &&
+      (parsed[1] === null || typeof parsed[1] === 'string') &&
+      typeof parsed[2] === 'string' &&
+      typeof parsed[3] === 'string' &&
+      parsed[3].length > 0
+    ) {
+      return { namespace: parsed[1], marketPluginId: parsed[2], configSourceKey: parsed[3] };
+    }
+  } catch {
+    // Opaque or non-JSON test keys have no custom Git scope.
+  }
+  return null;
+}
+
+/**
+ * Activity-cleanup keys for disable/uninstall/update only (never used for page open/update access).
+ * For custom Git market keys, also include the pre-upgrade config-only 4-tuple so stale
+ * `running`/`needs-interaction` receipts left from before the upgrade are cleared to `idle`.
+ */
+export function pluginSessionActivityClearKeys(sourceKey: string): string[] {
+  const keys = [sourceKey];
+  const scope = pluginSessionCustomGitCleanupScope(sourceKey);
+  if (scope) {
+    const legacy = JSON.stringify(['market', scope.namespace, scope.marketPluginId, scope.configSourceKey]);
+    if (!keys.includes(legacy)) keys.push(legacy);
+  }
+  return keys;
+}
+
+/**
+ * After an in-place plugin update commits, clear activity on the previous ownership key
+ * whenever the binding identity changed (e.g. an unverified custom Git install rotated
+ * approval.revision, or switched between unverified 5-tuple and verified 6-tuple).
+ * Verified same-source updates keep the exact same key and preserve active pages.
+ */
+export async function clearStalePluginPageActivityOnKeyChange(
+  previous: { pluginId: string; sourceKey: string | undefined },
+  next: { pluginId: string; sourceKey: string | undefined },
+  cleaner: ((pluginId: string, sourceKey: string) => Promise<void>) | null | undefined,
+): Promise<boolean> {
+  if (!previous.sourceKey || !cleaner) return false;
+  if (previous.pluginId === next.pluginId && previous.sourceKey === next.sourceKey) return false;
+  await cleaner(previous.pluginId, previous.sourceKey);
+  return true;
+}

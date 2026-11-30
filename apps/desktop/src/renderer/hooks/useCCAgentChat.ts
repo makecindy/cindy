@@ -100,6 +100,7 @@ interface UseCCAgentChatReturn {
   pendingQueueLength: number;
   /** F-QUEUE-DEFER: 队列里"还没进消息流"的全部消息(头→尾,head=最先派发)。 */
   pendingQueue: QueuedMessage[];
+  unsentInputs?: SessionChatState['unsentInputs'];
   /** 正在尝试插话投递的队列项 clientId。 */
   steeringQueueClientIds: string[];
   /** 当前引擎不能同轮插话：不提供插话入口，消息等这一轮结束再发。 */
@@ -874,6 +875,7 @@ export function useCCAgentChat(
     isAgentBusy,
     pendingQueueLength,
     pendingQueue: lightState.pendingQueue,
+    unsentInputs: lightState.unsentInputs,
     steeringQueueClientIds: lightState.steeringQueueClientIds,
     steerUnsupported: lightState.steerUnsupported,
     queuePaused: lightState.queuePaused,

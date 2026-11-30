@@ -6,6 +6,10 @@ import { pluginTaskRequests, sessions } from '../localDb/schema.js';
 import type { PluginPageBinding, PluginTaskReceipt, PluginTaskStore } from './pluginTaskService.js';
 import { PluginTaskError } from './pluginTaskService.js';
 import { revokePluginTaskOwnership } from './pluginHiddenTasks.js';
+import {
+  pluginSessionActivityClearKeys,
+  pluginSessionCustomGitCleanupScope,
+} from '../cindy-brain/pluginSessionInstallationKey.js';
 import { openSession } from '../localDb/sessionOpening.js';
 
 export async function openPluginPageSession(
@@ -41,12 +45,41 @@ export async function updatePluginPageSession(
 
 /** Idle is the existing wire value for no plugin-reported activity. */
 export async function clearPluginPageActivity(db: DbClient, pluginId: string, sourceKey: string) {
+  const keys = pluginSessionActivityClearKeys(sourceKey);
+  const customGitScope = pluginSessionCustomGitCleanupScope(sourceKey);
   const table = pluginTaskRequests;
+  const keyExpr = sql`json_extract(${table.payload}, '$.sourceKey')`;
+  const keyMatch = customGitScope
+    ? sql`(
+        ${keyExpr} IN (${sql.join(keys.map(key => sql`${key}`), sql`, `)})
+        OR (
+          json_type(${table.payload}, '$.sourceKey') = 'text'
+          AND json_valid(${keyExpr})
+          AND json_type(${keyExpr}) = 'array'
+          AND json_extract(${keyExpr}, '$[1]') IS ${customGitScope.namespace}
+          AND json_extract(${keyExpr}, '$[2]') = ${customGitScope.marketPluginId}
+          AND json_extract(${keyExpr}, '$[3]') = ${customGitScope.configSourceKey}
+          AND (
+            (
+              json_array_length(${keyExpr}) = 5
+              AND json_extract(${keyExpr}, '$[0]') = 'market-installation'
+              AND json_type(${keyExpr}, '$[4]') = 'text'
+            )
+            OR (
+              json_array_length(${keyExpr}) = 6
+              AND json_extract(${keyExpr}, '$[0]') = 'market'
+              AND json_type(${keyExpr}, '$[4]') = 'text'
+              AND json_type(${keyExpr}, '$[5]') = 'text'
+            )
+          )
+        )
+      )`
+    : sql`${keyExpr} IN (${sql.join(keys.map(key => sql`${key}`), sql`, `)})`;
   return db.drizzle.update(table).set({ payload: sql`json_set(${table.payload}, '$.phase', 'idle')` }).where(and(
     eq(table.pluginId, pluginId),
     eq(table.operation, 'createPage'),
     sql`CASE WHEN json_valid(${table.payload}) THEN
-      json_extract(${table.payload}, '$.sourceKey') = ${sourceKey}
+      ${keyMatch}
       AND json_extract(${table.payload}, '$.phase') IN ('running', 'needs-interaction', 'completed', 'error') ELSE 0 END`,
     sql`EXISTS (SELECT 1 FROM sessions s WHERE s.id = ${table.id}
       AND s.source = 'plugin-page' AND s.status <> 'deleted')`,
