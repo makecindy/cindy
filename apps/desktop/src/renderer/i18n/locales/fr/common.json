@@ -24581,8 +24581,9 @@
       "computers_many": "{{count}} ordinateurs",
       "computers_other": "{{count}} ordinateurs",
       "hiddenTag": "Masqué",
-      "show": "Afficher dans le sélecteur de modèles",
-      "routedAccounts": "Chacun de ces comptes est une source à part entière dans la route « {{route}} » du routage intelligent : lequel est utilisé et dans quel ordre se règle là-bas.",
+      "show": "Proposer cette route lors du choix du modèle",
+      "hiddenHint": "Désactivé. Les sources apparaissent séparément lors du choix du modèle. Les sources et leur ordre sont conservés. Les tâches qui utilisent déjà cette route continuent de la suivre.",
+      "routedAccounts": "Si vous choisissez la route intelligente « {{route}} », chaque compte est une source distincte. Si un groupe d’ordinateurs choisit cet ordinateur, seuls ses comptes sont utilisés.",
       "viewInRouting": "Voir dans Routage intelligent"
     },
     "sources": {

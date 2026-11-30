@@ -24581,8 +24581,9 @@
       "computers_many": "{{count}} ordenadores",
       "computers_other": "{{count}} ordenadores",
       "hiddenTag": "Oculto",
-      "show": "Mostrar en el selector de modelos",
-      "routedAccounts": "Cada una de estas cuentas es una fuente propia en la ruta «{{route}}» del enrutamiento inteligente: cuál se usa y en qué orden se decide allí.",
+      "show": "Ofrecer esta ruta al elegir un modelo",
+      "hiddenHint": "Desactivado. Las fuentes aparecen por separado al elegir un modelo. Se conservan las fuentes y su orden. Las tareas que ya usan esta ruta siguen usándola.",
+      "routedAccounts": "Al elegir la ruta inteligente «{{route}}», cada cuenta participa como una fuente distinta. Si un grupo de equipos elige este equipo, solo se usan sus cuentas.",
       "viewInRouting": "Ver en Enrutamiento inteligente"
     },
     "sources": {
