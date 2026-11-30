@@ -15574,6 +15574,133 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
   });
 
   // 测试价值
+  // - 生产入口与可观察结果：DeviceLinkClient 建链重放前缀清理（sendLinkAccept / replayPending -> retireExpiredInvokeResults -> dropDiscardablePendingPrefix）。
+  //   队头只读回包（seq=1）在 sendLinkAccept 与 link-confirm（进入 replayPending）之间到期时，必须在 dropDiscardablePendingPrefix 丢弃队头前不提前写出多余的 transport-skip 帧，
+  //   确认后仅重放存活的 seq=2 回包并携带推进后的 baseSeq=2。
+  // - Bug／规则依据：排查 reconnect.test.ts 断链重放用例时发现 replayPending 在 sendPhase='ready' 后先调 retireExpiredInvokeResults（触发 sendSkipPlaceholderNow）再调 dropDiscardablePendingPrefix，导致队头已到期只读回包多发一帧将被 baseSeq 跳过的 skip。
+  // - 现有覆盖缺口：既有 read-deadline-v1 测试在链路保持 ready 时验证退役，未覆盖 link-accept 已发但尚未收到 link-confirm 期间队头到期的重放路径。
+  // - 最小失败输入：peer 断链期间排队 seq=1（300ms 读回包）与 seq=2（8000ms 读回包）；t=200ms 重开 link-open/link-accept（未到期），t=400ms 收到 link-confirm 触发 replayPending。
+  // - tier：unit（fake timers + FakeWebSocket，<20ms）。
+  it('drops a head read that expires between link-accept and link-confirm without emitting a redundant transport-skip frame', async () => {
+    vi.useFakeTimers();
+    let nowMs = 1_000;
+    const h = makeHarness({ timing: { pingIntervalMs: 600_000, transportRetryIntervalMs: 2_000, transportMaxRetryAttempts: 20 } });
+    vi.spyOn(h.client as unknown as { monotonicNow(): number }, 'monotonicNow').mockImplementation(() => nowMs);
+    const advance = async (ms: number) => {
+      nowMs += ms;
+      await vi.advanceTimersByTimeAsync(ms);
+    };
+    try {
+      h.client.start();
+      await advance(1);
+      const ws = h.current();
+      ws.ack();
+      await advance(1);
+
+      const caps = [
+        DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT,
+        DEVICE_LINK_CAPABILITY_RELIABLE_LINK_CONFIRM,
+        DEVICE_LINK_CAPABILITY_READ_DEADLINE_V1,
+      ];
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'link-open',
+        src: 'phone',
+        id: 'open-1',
+        payload: {
+          controllerName: 'phone',
+          protocolVersion: 1,
+          appVersion: '1',
+          capabilities: caps,
+          transportStreamId: 'phone-stream',
+          transportBaseSeq: 1,
+        },
+      });
+      await advance(1);
+      h.client.sendLinkAccept('phone', 'open-1', { appVersion: '1', allowlistHash: 'hash' });
+      const firstAccept = ws.sent.find((e) => e.kind === 'link-accept' && e.id === 'open-1')!;
+      const hostStreamId = (firstAccept.payload as LinkAcceptPayload).transportStreamId!;
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'push',
+        src: 'phone',
+        payload: {
+          channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
+          payload: { streamId: hostStreamId, ackSeq: 0, linkRequestId: 'open-1' },
+        },
+      });
+      await advance(1);
+
+      const pushInvoke = (seq: number, id: string, channel: string, deadlineMs: number) => {
+        const [frame] = encodeReliableFrames(
+          { v: PROTOCOL_VERSION, kind: 'invoke', id, dst: 'self', payload: { channel, args: [] } },
+          'phone-stream',
+          seq,
+          1,
+          deadlineMs,
+        );
+        ws.push({ ...frame!, src: 'phone' });
+      };
+      pushInvoke(1, 'expired-read', 'local-db:messages:list', 300);
+      pushInvoke(2, 'live-read', 'maker:input:get', 8_000);
+      await advance(1);
+      h.client.sendInvokeResult('phone', 'expired-read', { ok: true, result: [{ id: 'm1' }] });
+      h.client.sendInvokeResult('phone', 'live-read', { ok: true, result: { queuePaused: false } });
+      await advance(1);
+
+      // Simulate controller disconnect via relay DEVICE_OFFLINE so host keeps both pending replies while link is down.
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'relay-error',
+        id: 'expired-read',
+        payload: { code: 'DEVICE_OFFLINE', message: 'offline', dst: 'phone' },
+      });
+      await advance(1);
+      expect(h.client.isLinkReady('phone')).toBe(false);
+
+      // Relink begins at +200ms (before the 300ms deadline expires): link-accept still sees seq=1 live.
+      await advance(200);
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'link-open',
+        src: 'phone',
+        id: 'open-2',
+        payload: {
+          controllerName: 'phone',
+          protocolVersion: 1,
+          appVersion: '1',
+          capabilities: caps,
+          transportStreamId: 'phone-stream',
+          transportBaseSeq: 3,
+        },
+      });
+      await advance(1);
+      h.client.sendLinkAccept('phone', 'open-2', { appVersion: '1', allowlistHash: 'hash' });
+
+      // Deadline expires before link-confirm arrives (+200ms more => +400ms total > 300ms).
+      await advance(200);
+      const sentBeforeConfirm = ws.sent.length;
+      ws.push({
+        v: PROTOCOL_VERSION,
+        kind: 'push',
+        src: 'phone',
+        payload: {
+          channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
+          payload: { streamId: hostStreamId, ackSeq: 0, linkRequestId: 'open-2' },
+        },
+      });
+      await advance(1);
+
+      const replayed = ws.sent.slice(sentBeforeConfirm).filter((e) => e.kind === 'invoke-result');
+      expect(replayed.map((e) => e.id)).toEqual(['live-read']);
+      expect(parseTransportPayload(replayed[0]!.payload)?.meta.baseSeq).toBe(2);
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  // 测试价值
   // - 生产入口与可观察结果：DeviceLinkClient 分片大回包中途同 seq 退役（ingestTransportEnvelope + replacePendingWithSkip）与 6 笔并发/重刷弱网量化路径。
   //   被控端 240 KiB 分片回包（seq=1，共 2 片）仅首片到达控制端、第 2 片丢包阻塞了后续写结果（seq=2）时，控制端超时重读捎带 transfer.retired，
   //   被控端将 seq=1 原位替换为单帧 transport-skip 重发；控制端清掉 seq=1 半截重组缓冲，按序连续交付 seq=2 写结果与 seq=3 新列表结果。
