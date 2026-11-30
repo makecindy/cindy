@@ -39,6 +39,7 @@ function createHarness() {
   const orcaFinalized: Array<{ sessionId: string; payload: OrcaSuppressedTerminal }> = [];
   const autoResumeFailed: Array<{ sessionId: string; attemptToken?: number }> = [];
   const groupFinalized: BotGroupLaneTerminal[] = [];
+  const logs: Array<{ message: string; fields?: Record<string, unknown> }> = [];
   const deps: AutoResumeBookkeepingDeps = {
     persistSuppressedError: (sessionId, detail) => persisted.push({ sessionId, detail }),
     surfaceSuppressedError: (sessionId, detail) => surfaced.push({ sessionId, detail }),
@@ -50,6 +51,7 @@ function createHarness() {
     abandonTakeover: (sessionId, message) =>
       abandons.push({ sessionId, ...(message !== undefined ? { message } : {}) }),
     onAutoResumeFailed: (sessionId, attemptToken) => autoResumeFailed.push({ sessionId, attemptToken }),
+    log: (message, fields) => logs.push({ message, fields }),
   };
   return {
     book: new AutoResumeBookkeeping(deps),
@@ -61,6 +63,7 @@ function createHarness() {
     guardRollbacks,
     abandons,
     autoResumeFailed,
+    logs,
   };
 }
 
@@ -931,5 +934,52 @@ describe('shouldSkipOrcaWorkerTerminal', () => {
     h.book.teardown('s1');
     expect(h.book.hasFailedTurnCompletionTail('s1')).toBe(false);
     expect(h.book.consumeFailedTurnCompletionTail('s1', 5)).toBe(false);
+  });
+});
+
+describe('AutoResumeBookkeeping.rescheduleWaitingDelay & failure diagnostics', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it('shortens a waiting timer for the exact attempt without lengthening or touching fired/mismatched timers', () => {
+    const h = createHarness();
+    const fired = vi.fn();
+    h.book.beginAttempt('s1', 3);
+    h.book.schedule('s1', 3, 6_000, fired);
+
+    expect(h.book.rescheduleWaitingDelay('s1', 99, 500)).toBe(false);
+    expect(h.book.rescheduleWaitingDelay('s1', 3, 8_000)).toBe(false);
+    expect(h.book.rescheduleWaitingDelay('s1', 3, 500)).toBe(true);
+
+    vi.advanceTimersByTime(499);
+    expect(fired).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(fired).toHaveBeenCalledTimes(1);
+    expect(h.book.rescheduleWaitingDelay('s1', 3, 100)).toBe(false);
+  });
+
+  it('records structured cause in bookkeeping failure logs for finalized, unconfirmed, and teardown', () => {
+    const h = createHarness();
+    h.book.beginAttempt('s1', 1);
+    h.book.stashSuppressedError('s1', { message: 'at capacity' }, 1);
+    h.book.finalizeSuppressedError('s1', 1, { surfaceBanner: true });
+
+    h.book.beginAttempt('s2', 2);
+    h.book.registerPendingOutcome('s2', 2, 'c2');
+    h.book.abandonUnconfirmedPersistedResume('s2', 2, 'c2');
+
+    h.book.beginAttempt('s3', 3);
+    h.book.schedule('s3', 3, 3_000, vi.fn());
+    h.book.teardown('s3');
+
+    const failureLogs = h.logs.filter((entry) => entry.message === 'auto-resume bookkeeping failed');
+    expect(failureLogs.map((entry) => ({
+      sessionId: entry.fields?.sessionId,
+      cause: entry.fields?.cause,
+    }))).toEqual([
+      { sessionId: 's1', cause: 'finalized' },
+      { sessionId: 's2', cause: 'unconfirmed' },
+      { sessionId: 's3', cause: 'teardown' },
+    ]);
   });
 });

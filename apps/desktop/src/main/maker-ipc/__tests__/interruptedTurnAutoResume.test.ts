@@ -13,6 +13,7 @@ import {
   isAutoResumeUserMessage,
   isInterruptedTurnError,
   isSubstantiveProgressEvent,
+  shouldPreservePreSendRebuildAutoResume,
   shouldPreserveWaitingContinuationOnlyAutoResume,
   shouldPreserveRuntimeFallbackAutoResume,
 } from '../interruptedTurnAutoResume.js';
@@ -27,6 +28,29 @@ describe('runtime fallback rebuild ownership', () => {
       expect(shouldPreserveRuntimeFallbackAutoResume({ ...input, ...stale })).toBe(false);
     }
   });
+
+  // Regression: pre-send account failover closes the cooled runtime while an auto-resume send is in flight.
+  it.each(['requested', 'runtime-refresh', 'unexpected', 'agent-switch', 'deleted'])(
+    'preserves pre-send auto-resume rebuild only when all fences hold: %s',
+    (closeReason) => {
+      const input = {
+        closeReason,
+        isRehydrateCloseSuppressed: true,
+        isPreSendAutoResumeRebuild: true,
+        hasInFlightPreSendAutoResume: true,
+      };
+      expect(shouldPreservePreSendRebuildAutoResume(input)).toBe(
+        ['requested', 'runtime-refresh', 'unexpected'].includes(closeReason),
+      );
+      for (const missing of [
+        { isRehydrateCloseSuppressed: false },
+        { isPreSendAutoResumeRebuild: false },
+        { hasInFlightPreSendAutoResume: false },
+      ]) {
+        expect(shouldPreservePreSendRebuildAutoResume({ ...input, ...missing })).toBe(false);
+      }
+    },
+  );
 });
 
 // 判定单测的核心是**白名单收紧**:自动重试一个确定性失败(认证过期、协议错)会反复

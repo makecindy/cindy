@@ -14,7 +14,12 @@ import { CONTINUE_AFTER_ERROR_PROMPT } from '../../../shared/interruptedTurn';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue';
 import type { ProviderGroupConfig, ProviderGroupMember } from '../../../shared/providerGroup';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../../maker-ipc/agent-input-coordinator.desktop';
-import { shouldPreserveWaitingContinuationOnlyAutoResume } from '../../maker-ipc/interruptedTurnAutoResume';
+import { AutoResumeBookkeeping } from '../../maker-ipc/autoResumeBookkeeping';
+import {
+  shouldPreservePreSendRebuildAutoResume,
+  shouldPreserveWaitingContinuationOnlyAutoResume,
+} from '../../maker-ipc/interruptedTurnAutoResume';
+import { createRehydrateCloseSuppression } from '../../maker-host/rehydrateCloseSuppression';
 import { createSessionBindingLifecycle, runSessionCloseCleanup } from '../../maker-ipc/sessionBindingLifecycle';
 import type { IpcHandler } from '../../maker-ipc/ipcHandlerRegistry';
 import { registerStopSessionBackgroundTasksHandler } from '../../maker-ipc/stopSessionBackgroundTasksHandler';
@@ -223,6 +228,7 @@ function setup(options: { bComesBack?: boolean; scheduled?: boolean; shared?: bo
       pendingSchedulerAutoResumeRunBySession,
       pendingContinuationOnlyAutoResumeRebuilds: new WeakMap(),
       shouldPreserveSessionRuntimeFallbackAutoResume: () => false,
+      shouldPreservePreSendAccountRebuildAutoResume: () => false,
       shouldPreserveContinuationOnlyAutoResume: (session: FakeSession) => shouldPreserveWaitingContinuationOnlyAutoResume({
         closeReason: session.closeReason,
         // 这次错误没有中断自愈的尝试：register 的 pendingContinuationOnlyAutoResumeRebuilds / guard / book 都没有它。
@@ -726,5 +732,198 @@ describe('provider group failover vs. the terminal-error drain close (#5880)', (
     await flush();
     expect(h.row.agentDeviceId).toBe(MAC_B.agentDeviceId);
     expect(h.bindings.get(SID)?.memberKey).toBe(MAC_B.key);
+  });
+});
+
+describe('pre-send account failover close during scheduled auto-resume', () => {
+  // Regression: pre-send account failover closes the cooled Session inside withRehydrateCloseSuppressed
+  // while an interrupted-turn auto-resume is draining; teardown used to flush the held error and
+  // prematurely fail the scheduled run even though the replacement account succeeded seconds later.
+  function setupPreSendFailover(opts: { replacementFails?: boolean; outsidePreSendScope?: boolean } = {}) {
+    const rehydrate = createRehydrateCloseSuppression({ debug: vi.fn(), warn: vi.fn() });
+    let preSendRebuildActive = false;
+    const persistedErrors: Array<{ sessionId: string; message?: string }> = [];
+    const onAutoResumeFailed = vi.fn();
+    let coordinator!: AgentInputCoordinator;
+    const bookkeeping = new AutoResumeBookkeeping({
+      persistSuppressedError: (sessionId, detail) => persistedErrors.push({ sessionId, message: detail.message }),
+      markOutcome: vi.fn(),
+      rollbackGuardPendingResume: vi.fn(),
+      abandonTakeover: (sessionId, message, attemptToken) => coordinator.abandonAutoResume(sessionId, message, attemptToken),
+      onAutoResumeFailed,
+    });
+    const resetAutoResume = vi.fn(() => bookkeeping.teardown(SID));
+    let running = false;
+    let sendCount = 0;
+    let closeCurrent!: (reason: FakeSession['closeReason']) => void;
+    const lifecycle = createSessionBindingLifecycle<FakeSession, { closeReason: string; preserveAutoResumeIntent: boolean }>({
+      log: { warn: vi.fn() },
+      restoreInteractionListener: () => {},
+      beforeReplace: () => {},
+      onBind: () => {},
+      broadcastStatus: () => {},
+      captureCloseContext: createSessionCloseContextHarness<FakeSession>({
+        getWiredSessionCloseReason: (session: FakeSession) => session.closeReason,
+        getDirectAbortBoundaryForClosingSession: () => null,
+        agentInputCoordinatorHolder: {
+          hasUsageLimitRecovery: () => false,
+          hasProviderGroupSwitchHold: () => false,
+          scheduledQuotaOrigin: () => undefined,
+        },
+        pendingSchedulerAutoResumeRunBySession: new Map(),
+        pendingContinuationOnlyAutoResumeRebuilds: new WeakMap(),
+        shouldPreserveSessionRuntimeFallbackAutoResume: () => false,
+        shouldPreserveContinuationOnlyAutoResume: () => false,
+        shouldPreservePreSendAccountRebuildAutoResume: (session: FakeSession, closeReason: string) =>
+          shouldPreservePreSendRebuildAutoResume({
+            closeReason,
+            isRehydrateCloseSuppressed: rehydrate.isSuppressed(session.id),
+            isPreSendAutoResumeRebuild: preSendRebuildActive,
+            hasInFlightPreSendAutoResume: coordinator.hasInFlightPreSendAutoResume(session.id),
+          }),
+      }),
+      cleanupClosedSession: (session, context) => {
+        runSessionCloseCleanup(context.preserveAutoResumeIntent, {
+          cleanupInteractions: () => {},
+          preserveAutoResume: () => {},
+          resetAutoResume,
+          shouldPreserveInputBoundary: () => rehydrate.isSuppressed(session.id),
+          closeInputCoordinator: (closeOptions) => coordinator.onSessionClosed(session.id, closeOptions),
+          cleanupRuntimeState: () => {},
+        });
+      },
+      beforeCloseTeardown: () => {},
+      finalizeClosedSession: () => {},
+    });
+    const live: FakeSession = {
+      id: SID,
+      closeReason: 'requested',
+      listeners: new Set(),
+      onStatusChange(listener) {
+        this.listeners.add(listener);
+        return () => this.listeners.delete(listener);
+      },
+      setInteractionListener: () => {},
+      wasClosedByRuntime: () => false,
+    };
+    const registration = lifecycle.beginBinding(live);
+    if (registration) lifecycle.attachStatusListener(registration);
+    closeCurrent = (reason) => {
+      live.closeReason = reason;
+      for (const listener of [...live.listeners]) listener('closed');
+    };
+
+    const sendToAgent = vi.fn<AgentInputCoordinatorDeps['sendToAgent']>(async (sessionId, _message, _createOpts, sendOpts) => {
+      sendCount += 1;
+      if (sendCount === 2) {
+        if (!opts.outsidePreSendScope) preSendRebuildActive = true;
+        try {
+          await rehydrate.withSuppressed(sessionId, async () => {
+            closeCurrent('requested');
+          });
+          if (opts.replacementFails) {
+            return { kind: 'host-send', source: 'test', accepted: false, dispatched: false, code: 'LAZY_CREATE_FAILED', message: 'replacement startup failed' };
+          }
+          sendOpts.onVendorTurnReserved?.(1);
+          const persist = sendOpts.persistUserMessage;
+          (persist as { onPersisting?: () => void } | undefined)?.onPersisting?.();
+          await persist?.onPersisted?.();
+          running = true;
+          return { kind: 'session-dispatch', source: 'test', dispatched: true };
+        } finally {
+          preSendRebuildActive = false;
+        }
+      }
+      sendOpts.onVendorTurnReserved?.(1);
+      const persist = sendOpts.persistUserMessage;
+      (persist as { onPersisting?: () => void } | undefined)?.onPersisting?.();
+      await persist?.onPersisted?.();
+      running = true;
+      return { kind: 'session-dispatch', source: 'test', dispatched: true };
+    });
+
+    coordinator = new AgentInputCoordinator({
+      sendToAgent,
+      steerToAgent: vi.fn(async () => {}),
+      abortSession: vi.fn(async () => {}),
+      isTurnRunning: () => running,
+      hasPendingInteraction: () => false,
+      getAgentKind: () => 'codex',
+      getSdkSessionId: async () => 'native-codex-1',
+      hasAssistantProgressAfter: async () => false,
+      emitProjection: () => {},
+      isResumableTurnErrorCandidate: () => true,
+      onResumableTurnError: () => {
+        bookkeeping.beginAttempt(SID, 1);
+        bookkeeping.stashSuppressedError(SID, { message: 'Selected model is at capacity.' }, 1);
+        return { attempt: 1, maxAttempts: 5, sessionTotal: 1, error: 'Selected model is at capacity.', reason: 'upstream-overload' };
+      },
+      onUiRetry: (sessionId, clientId, source, attemptToken) => {
+        bookkeeping.claimSuppressedErrorForRetry(sessionId, clientId, source);
+        if (source === 'auto' && attemptToken !== undefined) {
+          bookkeeping.bindSuppressedErrorToClient(sessionId, attemptToken, clientId);
+        }
+      },
+      onDispatchedUserTurn: (sessionId, queuedItem) => {
+        if (queuedItem.autoResume && queuedItem.autoResumeInfo?.sessionTotal === 1) {
+          bookkeeping.discardSuppressedError(sessionId, 1);
+        }
+      },
+      onDiscardedQueuedMessage: (sessionId, queuedItem) => {
+        if (queuedItem.autoResume && queuedItem.autoResumeInfo?.sessionTotal === 1) {
+          const restored = coordinator.restoreAutoResumeRecovery(sessionId, queuedItem.clientId, 1);
+          bookkeeping.finalizeSuppressedError(sessionId, 1, { surfaceBanner: restored });
+        }
+      },
+      onUndispatchedUserTurn: (sessionId, queuedItem) => {
+        if (queuedItem.autoResume && queuedItem.autoResumeInfo?.sessionTotal === 1) {
+          const restored = coordinator.restoreAutoResumeRecovery(sessionId, queuedItem.clientId, 1);
+          bookkeeping.finalizeSuppressedError(sessionId, 1, { surfaceBanner: restored });
+        }
+      },
+    });
+    return { coordinator, bookkeeping, persistedErrors, onAutoResumeFailed, resetAutoResume, sendToAgent, setRunning: (v: boolean) => { running = v; } };
+  }
+
+  async function triggerCapacityAndAutoResume(h: ReturnType<typeof setupPreSendFailover>) {
+    const initial = {
+      ...item('sched-1', 'Check PR #559'),
+      origin: { kind: 'scheduler' as const, scheduleId: 's-559', scheduleName: 'PR #559', runId: 'run-559' },
+    };
+    h.coordinator.enqueue(SID, initial);
+    await flush();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(SID, 'error', 'Selected model is at capacity.', {
+      reason: 'upstream-overload',
+    });
+    await flush();
+    expect(await h.coordinator.autoRetryLastError(SID, 1)).toBe('resumed');
+    await flush();
+  }
+
+  it('preserves bookkeeping and dispatches on the replacement account without failing the scheduled run', async () => {
+    const h = setupPreSendFailover();
+    await triggerCapacityAndAutoResume(h);
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.resetAutoResume).not.toHaveBeenCalled();
+    expect(h.onAutoResumeFailed).not.toHaveBeenCalled();
+    expect(h.persistedErrors).toEqual([]);
+    expect(h.bookkeeping.hasSuppressedError(SID)).toBe(false);
+  });
+
+  it('still finalizes and notifies failure if the replacement account fails to start after closing the old session', async () => {
+    const h = setupPreSendFailover({ replacementFails: true });
+    await triggerCapacityAndAutoResume(h);
+    expect(h.resetAutoResume).not.toHaveBeenCalled();
+    expect(h.onAutoResumeFailed).toHaveBeenCalledTimes(1);
+    expect(h.onAutoResumeFailed).toHaveBeenCalledWith(SID, 1);
+    expect(h.persistedErrors).toEqual([{ sessionId: SID, message: 'Selected model is at capacity.' }]);
+  });
+
+  it('does not preserve auto-resume when a close happens outside the pre-send rebuild scope', async () => {
+    const h = setupPreSendFailover({ outsidePreSendScope: true });
+    await triggerCapacityAndAutoResume(h);
+    expect(h.resetAutoResume).toHaveBeenCalledTimes(1);
+    expect(h.onAutoResumeFailed).toHaveBeenCalledWith(SID, 1);
   });
 });

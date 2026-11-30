@@ -8572,6 +8572,23 @@ export class AgentInputCoordinator {
   }
 
   /**
+   * Whether an auto-resume item has entered sendToAgent and has not yet
+   * reserved a vendor turn on the replacement runtime. Used to keep its
+   * bookkeeping and scheduler claim alive across planned pre-send rebuilds
+   * (e.g. subscription-account failover closing the cooled runtime).
+   */
+  hasInFlightPreSendAutoResume(sessionId: string): boolean {
+    const active = this.states.get(sessionId)?.activeTurn;
+    return Boolean(
+      active &&
+      active.sendStarted &&
+      !isActiveTurnDispatched(active) &&
+      active.vendorTurnGeneration === null &&
+      active.item?.autoResume === true,
+    );
+  }
+
+  /**
    * unexpected close 只交棒 stall/idle/reconnect 的 CONTINUE-only 续跑。
    * generic auto-retry（empty-response / overload）会克隆原文，不能跟着 Session 重建走。
    */
