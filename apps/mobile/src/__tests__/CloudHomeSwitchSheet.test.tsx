@@ -25,8 +25,8 @@ vi.mock('@/components/AppText', () => ({ Text: ({ children }: any) => createElem
 vi.mock('@/theme', () => ({ useThemedStyles: () => ({}) }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ invoke: h.invoke }) }));
 vi.mock('@/session/CompanionSheet', () => ({ CompanionSheet: ({ children }: any) => createElement('div', null, children) }));
-vi.mock('@/session/CompanionSettingsRow', () => ({ CompanionSettingsRow: ({ onPress, testID }: any) =>
-  createElement('button', { onClick: onPress, 'data-testid': testID }) }));
+vi.mock('@/session/CompanionSettingsRow', () => ({ CompanionSettingsRow: ({ onPress, testID, label }: any) =>
+  createElement('button', { onClick: onPress, 'data-testid': testID }, label) }));
 import { CloudHomeSwitchSheet } from '@/session/CloudHomeSwitchSheet';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -43,12 +43,26 @@ beforeEach(() => {
 });
 afterEach(() => act(() => root.unmount()));
 
+// B2 post-merge review, unit. A target with the existing outdated flag
+// needs the capability label and confirmation, while a fully capable one does not.
+it.each([true, false])('explains project support on the target row and confirmation (limited: %s)', async (limited) => {
+  const invoke = h.invoke.getMockImplementation()!;
+  h.invoke.mockImplementation(async (device: string, channel: string) => channel === COMPANION_CLOUD_TARGETS_CHANNEL
+    ? [{ deviceId: 'cloud', name: 'Cloud Cindy', online: true, outdated: limited }] : invoke(device, channel));
+  await act(async () => root.render(<CloudHomeSwitchSheet visible onClose={() => {}} botId="bot" name="Writer"
+    homeDeviceId="pc" homeName="PC" onMoved={vi.fn()} readHome={async () => 'pc'} />));
+  const row = host.querySelector<HTMLButtonElement>('[data-testid="cloudHome.target.cloud"]')!;
+  expect(row.textContent?.includes('devices.cloudCompanion.projectUnavailable')).toBe(limited);
+  await act(async () => row.click());
+  expect(h.alert.mock.calls[0]![1].includes('devices.cloudCompanion.projectUnavailableNote')).toBe(limited);
+});
+
 // #12112, unit: a known refusal must explain oversized skills without claiming a move,
 // while generic version refusals from older homes must not acquire a false skill cause.
 it.each([
   { code: 'SKILL_TARGET_OUTDATED', error: 'devices.cloudCompanion.skillTargetOutdated' },
   { code: 'SKILL_TARGET_OUTDATED', error: 'devices.cloudCompanion.skillTargetOutdated', oversizedSkill: { slug: 'research-paper-writing', bodyBytes: 71_560 } },
-  { code: 'TARGET_OUTDATED', error: 'devices.cloudCompanion.switchFailed' },
+  { code: 'TARGET_OUTDATED', error: 'devices.cloudCompanion.projectMoveRefused' },
 ])('keeps the current home and shows the hand-over refusal ($code)', async ({ code, error, oversizedSkill }) => {
   const invoke = h.invoke.getMockImplementation()!;
   h.invoke.mockImplementation(async (device: string, channel: string) => channel === COMPANION_CLOUD_HAND_OVER_CHANNEL

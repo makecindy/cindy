@@ -18,7 +18,14 @@ import { toDeviceListItems } from '@/device-link/devices';
 import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { useAuth } from '@/auth/AuthContext';
-import { leaveIncomingShareChooser, incomingShareDestination, incomingShareText, selectIncomingShareDestination, useIncomingShareBatch } from '@/session/incomingShare';
+import {
+  incomingShareDestination,
+  incomingShareText,
+  leaveIncomingShareChooser,
+  selectIncomingShareDestination,
+  useIncomingShareBatch,
+  useIncomingShareBatchById,
+} from '@/session/incomingShare';
 import { useTeammateRoster } from '@/session/useTeammateRoster';
 import { teammateResourceRoute } from '@/session/teammateNavigation';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
@@ -39,6 +46,10 @@ type Row = { key: string } & (
 /** A destination chooser, not a second sending pipeline. Nothing is sent by selecting a row. */
 export default function IncomingShareScreen() {
   const batch = useIncomingShareBatch();
+  const [handoffBatchId, setHandoffBatchId] = useState<string | null>(null);
+  const handoffBatchIdRef = useRef<string | null>(null);
+  const pinnedBatch = useIncomingShareBatchById(handoffBatchId);
+  const activeBatch = pinnedBatch ?? batch;
   const focused = useIsFocused();
   const router = useRouter();
   const navigation = useNavigation();
@@ -48,7 +59,7 @@ export default function IncomingShareScreen() {
   const { accountGeneration } = useAuth();
   const { readDeviceList, openLink, invoke, status, presenceVersion } = useDeviceLink();
   const revoked = useRevokedDevices();
-  const roster = useTeammateRoster(focused && !!batch);
+  const roster = useTeammateRoster(focused && !!activeBatch);
   const [query, setQuery] = useState('');
   const [directory, setDirectory] = useState<{ owner: number; devices: NewSessionDeviceOption[]; tasks: Task[] } | null>(null);
   const tasks = directory?.owner === accountGeneration ? directory.tasks.filter(item => !revoked.has(item.deviceId)) : [];
@@ -56,19 +67,25 @@ export default function IncomingShareScreen() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const loadedDirectoryRef = useRef<{ owner: number; attempt: number } | null>(null);
   useEffect(() => {
-    if (!focused || !batch) return;
+    if (!focused || !activeBatch) return;
     const owner = getMobileAuthOwner();
     let disposed = false;
     const current = () => !disposed && isMobileAuthOwnerCurrent(owner);
-    setLoading(true); setError(false);
+    const shouldShowLoading = loadedDirectoryRef.current?.owner !== accountGeneration
+      || loadedDirectoryRef.current.attempt !== attempt;
+    if (shouldShowLoading) setLoading(true);
+    setError(false);
     void readDeviceList().then(async response => {
       const devices = toDeviceListItems(response.devices, Date.now(), revoked);
       const options = devices.filter(item => item.canOpen).map(({ device }) => ({ deviceId: device.deviceId, name: device.name }));
-      const groups: Task[][] = devices.map(({ device }) => remoteSessionStore.getSessions()
-        .filter(session => session.deviceLinkDeviceId === device.deviceId && session.status === 'active'
-          && session.source !== 'bot' && session.orcaRole !== 'worker')
-        .map(session => ({ deviceId: device.deviceId, deviceName: device.name, session })));
+      const groups: Task[][] = devices.map(({ device, canOpen }) => canOpen
+        ? remoteSessionStore.getSessions()
+          .filter(session => session.deviceLinkDeviceId === device.deviceId && session.status === 'active'
+            && session.source !== 'bot' && session.orcaRole !== 'worker')
+          .map(session => ({ deviceId: device.deviceId, deviceName: device.name, session }))
+        : []);
       const publishDirectory = () => {
         if (current()) setDirectory({ owner: accountGeneration, devices: options, tasks: groups.flat() });
       };
@@ -91,11 +108,14 @@ export default function IncomingShareScreen() {
           if (current()) publish(Array.isArray(sessions) ? sessions : []);
         } catch { failed = true; }
       }));
-      if (current()) setError(failed);
+      if (current()) {
+        loadedDirectoryRef.current = { owner: accountGeneration, attempt };
+        setError(failed);
+      }
     }).catch(() => { if (current()) setError(true); })
       .finally(() => { if (current()) setLoading(false); });
     return () => { disposed = true; };
-  }, [focused, batch?.id, accountGeneration, readDeviceList, openLink, invoke, status, presenceVersion, attempt, revoked]);
+  }, [focused, activeBatch?.id, accountGeneration, readDeviceList, openLink, invoke, status, presenceVersion, attempt, revoked]);
   const needle = query.normalize('NFKC').trim().toLocaleLowerCase(i18n.language);
   const rows = useMemo<Row[]>(() => {
     const matches = (title: string) => title.normalize('NFKC').toLocaleLowerCase(i18n.language).includes(needle);
@@ -118,35 +138,39 @@ export default function IncomingShareScreen() {
       result.push({ key: 'no-matches', kind: 'status', label: t('composer.incomingShare.noMatches') });
     return result;
   }, [needle, i18n.language, t, roster.items, roster.loading, roster.error, tasks, loading, error]);
-  const text = batch ? incomingShareText(batch.payloads) : '';
-  const files = batch?.payloads.filter(item => item.shareType !== 'text' && item.shareType !== 'url') ?? [];
-  const handoffBatchId = useRef<string | null>(null);
+  const text = activeBatch ? incomingShareText(activeBatch.payloads) : '';
+  const files = activeBatch?.payloads.filter(item => item.shareType !== 'text' && item.shareType !== 'url') ?? [];
   const [leaving, setLeaving] = useState(false);
   useEffect(() => {
     if (focused) {
-      handoffBatchId.current = null;
+      handoffBatchIdRef.current = null;
+      setHandoffBatchId(null);
       setLeaving(false);
     }
-  }, [focused, batch?.id]);
+  }, [focused]);
   const choose = (destination: string, action: () => void) => {
     // A queued second press must not replace the destination during transition.
-    if (!batch || !navigation.isFocused() || handoffBatchId.current === batch.id) return;
-    handoffBatchId.current = batch.id;
-    if (selectIncomingShareDestination(batch.id, destination)) action();
-    else handoffBatchId.current = null;
+    if (!activeBatch || !navigation.isFocused() || handoffBatchIdRef.current === activeBatch.id) return;
+    handoffBatchIdRef.current = activeBatch.id;
+    setHandoffBatchId(activeBatch.id);
+    if (selectIncomingShareDestination(activeBatch.id, destination)) action();
+    else {
+      handoffBatchIdRef.current = null;
+      setHandoffBatchId(null);
+    }
   };
   // Removing the chooser during a handoff retains the batch for its composer.
   // Header/gesture cancellation still acknowledges and cleans the owned copies.
-  usePreventRemove(!!batch && !leaving, ({ repeat }) => {
+  usePreventRemove(!!activeBatch && !leaving, ({ repeat }) => {
     // repeat releases this screen's prevention before replaying the action.
     // The batch deliberately survives handoff or a failed native cancellation.
     setLeaving(true);
-    leaveIncomingShareChooser(batch && handoffBatchId.current !== batch.id ? batch.id : null, repeat);
+    leaveIncomingShareChooser(handoffBatchIdRef.current ? null : (activeBatch?.id ?? null), repeat);
   });
   const back = () => goBackGuarded(router);
   return <SafeAreaView edges={simpleScreenSafeAreaEdges()} style={styles.root}>
     <SimpleStackHeader title={t('composer.incomingShare.title')} onBack={back} />
-    {!batch ? <Text style={styles.status}>{t('composer.incomingShare.empty')}</Text> : <KeyboardAvoidingView
+    {!activeBatch ? <Text style={styles.status}>{t('composer.incomingShare.empty')}</Text> : <KeyboardAvoidingView
       style={styles.content} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <View style={styles.preview} testID="incomingShare.preview">
         <View style={styles.previewContent}>
@@ -189,9 +213,16 @@ export default function IncomingShareScreen() {
             disabled={!devices.length} style={({ pressed }) => [styles.row, pressed && styles.pressed]}
             onPress={() => {
               const first = devices[0];
-              if (first) choose('new', () => router.dismissTo({ pathname: '/sessions/new', params: {
-                deviceId: first.deviceId, deviceName: first.name, deviceOptions: serializeNewSessionDeviceOptions(devices),
-              } }));
+              if (!first) return;
+              const hasOpenNewTask = navigation.getState?.()?.routes?.some((route) => route.name === 'sessions/new') ?? false;
+              choose('new', () => router.dismissTo(hasOpenNewTask ? '/sessions/new' : {
+                pathname: '/sessions/new',
+                params: {
+                  deviceId: first.deviceId,
+                  deviceName: first.name,
+                  deviceOptions: serializeNewSessionDeviceOptions(devices),
+                },
+              }));
             }}>
             <View style={styles.rowIcon}><Plus color={colors.textSecondary} size={iconSize.action} strokeWidth={iconStroke.regular} /></View>
             <View style={styles.rowContent}>
@@ -205,14 +236,15 @@ export default function IncomingShareScreen() {
             {row.items.map(item => {
               const name = resolveRemoteText(item.item.display.title, i18n.language);
               const conversation = item.item.links.find(link => link.rel === 'conversation')?.target;
-              const available = conversation?.kind === 'session';
+              const hostOnline = devices.some(device => device.deviceId === item.host.deviceId);
+              const available = conversation?.kind === 'session' && hostOnline;
               return <Pressable key={item.key} accessibilityRole="button" accessibilityLabel={`${name}, ${item.host.deviceName}`}
                 accessibilityHint={available ? undefined : t('composer.incomingShare.unavailable')} disabled={!available}
                 style={({ pressed }) => [styles.companion, pressed && mobileInteractionStyles.pressed]} onPress={() => {
-                  if (conversation?.kind === 'session') choose(incomingShareDestination(item.host.deviceId, conversation.sessionId, item.item.ref),
+                  if (available && conversation?.kind === 'session') choose(incomingShareDestination(item.host.deviceId, conversation.sessionId, item.item.ref),
                     () => router.dismissTo(teammateResourceRoute(item, i18n.language)));
                 }}>
-                <RemoteCompanionAvatar avatar={item.item.display.avatar} deviceId={item.host.deviceId} name={name} online={devices.some(device => device.deviceId === item.host.deviceId)} size={iconSize.hero} framed />
+                <RemoteCompanionAvatar avatar={item.item.display.avatar} deviceId={item.host.deviceId} name={name} online={hostOnline} size={iconSize.hero} framed />
                 <Text numberOfLines={1} style={styles.companionName}>{name}</Text>
                 <Text numberOfLines={1} style={styles.metadata}>{available ? item.host.deviceName : t('composer.incomingShare.unavailable')}</Text>
               </Pressable>;

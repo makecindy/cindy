@@ -474,22 +474,27 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   isDialing(deviceId: string): boolean { return this.dialing.has(deviceId) && this.authorized(deviceId); }
   peerSnapshot(deviceId: string): {
     path: 'direct' | 'relay'; rttMs: number | null; directRttMs?: number | null; relayRttMs?: number | null; pathPreference?: PathPreference;
-    /** How the peer's datagrams reach the relay, as it said (pathRouter.ts `relayVia`); null until it says. */
-    peerRelayVia?: 'udp' | 'websocket' | null;
+    /** How the peer's datagrams reach the relay, as it said (pathRouter.ts `relayVia`), or `'webrtc'` for TURN; null until known. */
+    peerRelayVia?: 'udp' | 'websocket' | 'webrtc' | null;
+    directTransport?: 'udp' | 'webrtc';
+    usesSharedRelay?: boolean;
   } | null {
     const resolvedId = this.sessionDevice(deviceId) ?? deviceId;
     const channel = this.peers.get(resolvedId)?.channel, path = channel?.path?.();
     if (!channel || !path) return null;
     const rtt = channel.stats?.()?.srttUs;
     const metrics = channel.pathMetrics?.();
+    const usesSharedRelay = channel.usesSharedRelay?.() ?? (path === 'relay');
     return {
       path,
       rttMs: typeof rtt === 'number' && rtt > 0 ? rtt / 1000 : null,
+      usesSharedRelay,
       ...(metrics ? {
         directRttMs: metrics.directRttMs,
         relayRttMs: metrics.relayRttMs,
         pathPreference: this.peerPathPreferences.get(resolvedId) ?? metrics.preference,
         peerRelayVia: metrics.peerRelayVia ?? null,
+        ...(metrics.directTransport ? { directTransport: metrics.directTransport } : {}),
       } : {}),
     };
   }
@@ -750,8 +755,13 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     this.transport?.setStunServers?.(servers);
   }
   /** Session requests to a relayed peer timed out (see Transport.relayStalled). */
-  relayStalled(): void {
+  relayStalled(deviceId?: string): void {
     if (this.closed) return;
+    if (deviceId) {
+      const resolvedId = this.sessionDevice(deviceId) ?? deviceId;
+      const peer = this.peers.get(resolvedId);
+      if (peer?.channel.usesSharedRelay?.() === false) return;
+    }
     this.transport?.relayStalled?.();
     if (this.transport?.relayRoute?.()?.via !== 'udp') this.uplink?.probeRelay?.();
   }
@@ -1020,6 +1030,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     this.peers.set(deviceId, peer); previous?.channel.close();
     const savedPreference = this.peerPathPreferences.get(deviceId);
     if (savedPreference) channel.setPathPreference?.(savedPreference);
+    channel.onAdopted?.();
     const frames = new Frames();
     channel.onData((bytes) => {
       // The replaced, authenticated channel still drains already-written RPCs.

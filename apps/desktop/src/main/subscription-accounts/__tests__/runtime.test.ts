@@ -972,6 +972,35 @@ it('uses the bound Pi Key model ID for preview, rebuild and in-place switch', as
   } finally { setCustomProviderKeyReader(() => null); }
 });
 
+// Regression (2026-11-29 user report, reproduced on a test build): a companion on a smart route moved
+// its live Pi from ai-kimi to ai-deepseek; applying that same route again reached Pi as
+// (deepseek, ai-kimi), so every later message failed with "Pi provider 'ai-kimi' does not offer model
+// 'deepseek-v4.1-flash'". The engine-route translation kept the start provider after the switch.
+// Entry: the production startSession wrapper's handle (legacy, non-pool start). Minimal failing input:
+// start on A, switch to B, then any call that names B. Gap: the case above never changes provider.
+it('keeps a switched non-pool Pi provider on later same-provider calls', async () => {
+  const requires = vi.fn<NonNullable<AgentSessionHandle['requiresModelSwitchRebuild']>>(async () => false);
+  const preview = vi.fn<NonNullable<AgentSessionHandle['previewModelSwitch']>>();
+  const change = vi.fn<NonNullable<AgentSessionHandle['setModel']>>(async () => {});
+  const start = vi.fn<BaseAgent['startSession']>(async () => ({
+    id: 'native-pi-switched', close: async () => {}, requiresModelSwitchRebuild: requires,
+    previewModelSwitch: preview, setModel: change,
+  } as unknown as AgentSessionHandle));
+  const engine = withSubscriptionAccounts({ kind: 'pi', startSession: start } as unknown as BaseAgent);
+  const handle = await engine.startSession({ providerId: 'ai-kimi', model: 'kimi-k2' } as StartSessionOptions);
+  await handle.setModel!('deepseek-v4.1-flash', { providerId: 'ai-deepseek' });
+  const same = { providerId: 'ai-deepseek' };
+  await handle.requiresModelSwitchRebuild!('deepseek-v4.1-flash', same);
+  await handle.previewModelSwitch!('deepseek-v4.1-flash', same);
+  await handle.setModel!('deepseek-v4.1-flash', same);
+  for (const call of [requires, preview, change])
+    expect(call).toHaveBeenLastCalledWith('deepseek-v4.1-flash', { providerId: 'ai-deepseek' });
+  // Moving back to the start provider still reaches that provider.
+  await handle.setModel!('kimi-k2', { providerId: 'ai-kimi' });
+  expect(change).toHaveBeenLastCalledWith('kimi-k2', { providerId: 'ai-kimi' });
+  await handle.close();
+});
+
 // Unit through actual pool admission: the hosted provider range lists the
 // exact subscription ID, including when the requested account is a Key.
 it('admits a remote Key with the source Pi model and blocks an ungranted alias or member', async () => {

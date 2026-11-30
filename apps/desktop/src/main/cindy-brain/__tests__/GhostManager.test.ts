@@ -4467,7 +4467,8 @@ describe('GhostManager · uninstall', () => {
   it('keeps the journal and stops cleanup when the old install path is occupied during reinstall', async () => {
     const privateFile = path.join(workDir, 'private-state.json');
     let occupiedPath: string | undefined;
-    manager = new GhostManager({ getRootDir: () => rootDir, onUninstallSourceState: async (_part, context) => {
+    const warn = vi.fn();
+    manager = new GhostManager({ getRootDir: () => rootDir, log: { info: vi.fn(), warn }, onUninstallSourceState: async (_part, context) => {
       if (!occupiedPath) return false;
       await fs.promises.mkdir(occupiedPath);
       await fs.promises.writeFile(path.join(occupiedPath, 'sentinel'), 'keep');
@@ -4488,6 +4489,8 @@ describe('GhostManager · uninstall', () => {
 
     occupiedPath = ghost.dir;
     expect(await manager.install(file)).toHaveProperty('rejection.code', 'uninstall-cleanup-pending');
+    expect(warn).toHaveBeenCalledWith('ghost uninstall recovery before reinstall did not finish; journal retained',
+      { id: relId, code: 'UNKNOWN' });
     expect(receipts.readPendingMutationSync(relId)).toEqual(pending);
     expect(receipts.readForRecovery(relId)).toEqual({ state: 'missing' });
     expect(await fs.promises.readFile(privateFile, 'utf8')).toBe('original data');

@@ -14,6 +14,7 @@ import {
 import { requestBotRuntimeEpochRefresh } from '../../maker-ipc/botRuntimeEpochRefreshSignal.js';
 import { buildTeammateGuide } from '../../maker-ipc/teammateGuide.js';
 import { createBotRemoteEditors } from './botRemoteEditors.js';
+import { readOfficialTelegramRemoteStatus } from '../../device-link/telegramRemoteControl.js';
 import { decodeBotAvatarImage } from './botAvatarSelection.js';
 import { runRegisteredBotLifecycleAction } from '../../maker-ipc/botLifecycleService.js';
 import { listBotSettingsCapabilities, validateBotCapabilityAdditions } from '../../maker-host/index.js';
@@ -175,6 +176,7 @@ async function settingsVoice() {
  */
 const settingsHost = createBotRemoteSettingsHost({
   owner: deps.owner,
+  readOfficialTelegram: readOfficialTelegramRemoteStatus,
   isOwnerCurrent: owner => !isAppSessionBoundaryPending() && owner === activeOwnerScopeKey(),
   // Same gate as the Skill / plugin management: a same-account controller the owner still allows.
   controllerAllowed: peer => {

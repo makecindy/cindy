@@ -1,4 +1,4 @@
-import { MAX_RECYCLE_FAILURES, recyclePolicy } from './recyclePolicy';
+import { isReferenceWaitReason, MAX_RECYCLE_FAILURES, recyclePolicy } from './recyclePolicy';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
@@ -15,7 +15,7 @@ import {
 import { listSnapshotRefs, releaseSnapshotRef, SNAPSHOT_REF_PREFIX } from './contentSnapshot';
 import type { LocalWorktreeReference } from '../localDb/worker/worktreeReferences';
 import { recycleManagedWorktree } from './managedRecycle';
-import { hasLiveSessionReference, loadLiveSessionPathKeys, pathKey } from './liveSessionRefs';
+import { loadWorktreeReferenceDiagnostics, pathKey } from './liveSessionRefs';
 import * as store from './worktreeStore';
 import { physicalWorktreeKey, withWorktreeResourceLock, withWorktreeResourceLocks } from './resourceLock';
 import { formatDirectoryIdentity, isSameDirectoryIdentity } from './resourceSafety';
@@ -42,7 +42,7 @@ export interface WorktreeMaintenanceOptions {
 
 /** Paused for the directory's identity, location, or merge conflict, not for the old archive flow: never retried. */
 const unsafeResourceReasons = new Set([
-  'legacy-quarantine-needs-review', 'directory-replaced', 'unmanaged-path', 'redirected-worktree-parent',
+  'legacy-quarantine-needs-review', 'legacy-identity-unprovable', 'directory-replaced', 'unmanaged-path', 'redirected-worktree-parent',
   'unmerged-conflict',
 ]);
 
@@ -253,7 +253,7 @@ export class WorktreeRecycleMaintenance {
           if (!record || record.id !== candidate.id || record.generation !== candidate.generation
             || !candidateForDeviceIdDriftRetry(record)) return;
           let stat;
-          try { stat = await fs.lstat(record.meta.path); } catch { return; }
+          try { stat = await fs.lstat(record.meta.path, { bigint: true }); } catch { return; }
           if (!stat.isDirectory() || stat.isSymbolicLink()) return;
           const currentIdentity = formatDirectoryIdentity(stat);
           if (!(await isSameDirectoryIdentity(record.directoryIdentity!, currentIdentity, record.meta.baseRepo))) {
@@ -735,14 +735,14 @@ export function stopWorktreeRecycleMaintenance(): void {
 
 /** Read-only classification: upgrading never turns historical registrations into deletion requests. */
 export async function auditRegisteredWorktrees(): Promise<void> {
-  const refs = await loadLiveSessionPathKeys();
+  const diagnostics = await loadWorktreeReferenceDiagnostics();
   const entries = [];
   for (const meta of store.getAll()) {
     let directory: 'present' | 'missing' | 'unreadable' | 'residual' = 'present';
     let physicalPath = pathKey(meta.path);
     try {
       await fs.lstat(meta.path);
-      physicalPath = await physicalWorktreeKey(meta.path);
+      physicalPath = await diagnostics.physicalPath(meta.path);
       try { await fs.lstat(path.join(meta.path, '.git')); } catch (error) {
         directory = (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'residual' : 'unreadable';
       }
@@ -750,9 +750,10 @@ export async function auditRegisteredWorktrees(): Promise<void> {
       directory = (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unreadable';
     }
     const record = await readRecycleRecord(meta.path);
+    const reference = await diagnostics.inspect(meta, record !== null && isReferenceWaitReason(record.reason)
+      && record.generation === worktreeGeneration(meta));
     entries.push({ sessionId: meta.sessionId, path: meta.path, physicalPath, directory,
-      referenced: refs === null ? null : hasLiveSessionReference(meta, refs),
-      recycle: record?.phase ?? 'historical-review', reason: record?.reason,
+      ...reference, recycle: record?.phase ?? 'historical-review', reason: record?.reason,
     });
   }
   const summary = {
