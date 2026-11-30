@@ -179,10 +179,17 @@ export function registerScheduleCreateTool(
             .optional()
             .describe('只响应这些事件，每项为 event 或 event.action，例 "check_suite"、"pull_request.closed"；省略 = 全部'),
           source: webhookSourceSchema,
+          maxRuns: z
+            .number()
+            .int()
+            .min(1)
+            .max(1_000)
+            .optional()
+            .describe('事件触发次数熔断上限（1–1000）。累计经事件派发满该次数后自动暂停任务，避免无休止来回对话；恢复任务后重新计数。省略 = 不限'),
         })
         .nullable()
         .optional()
-        .describe('Webhook 触发：外部事件到达时运行本任务（事件只作门铃，内容以不可信元数据传入）。manual=false 时与定时条件并存，manual=true 时只由事件触发；不能用于定时的一次性任务（recurring=false 且 manual=false）。同一任务两轮至少间隔 5 分钟。GitHub App 用 source={preset:"github-app",repositories:["owner/repository"]}，复用目标电脑在 GitHub 插件中的账号连接与仓库授权，无需任务地址或密钥。其他发送方创建后用 schedule_get 读 webhookStatus 取接收地址；签名密钥只能由用户在任务详情设置，工具拿不到。支持已登录且有接收服务的目标电脑。'),
+        .describe('Webhook / 事件触发：外部事件到达时运行本任务（事件只作门铃，内容以不可信元数据传入）。manual=false 时与定时条件并存，manual=true 时只由事件触发；不能用于定时的一次性任务（recurring=false 且 manual=false）。普通 Webhook / GitHub App 两轮至少间隔 5 分钟，插件事件来源两轮至少间隔 15 秒；可设 maxRuns 在累计派发满 N 轮后自动暂停熔断。GitHub App 用 source={preset:"github-app",repositories:["owner/repository"]}，复用目标电脑在 GitHub 插件中的账号连接与仓库授权，无需任务地址或密钥。其他发送方创建后用 schedule_get 读 webhookStatus 取接收地址；签名密钥只能由用户在任务详情设置，工具拿不到。支持已登录且有接收服务的目标电脑。'),
       preRunHook: z
         .object({
           command: z
@@ -245,6 +252,8 @@ export function registerScheduleCreateTool(
           if (!input.scriptConfig?.command?.trim() || !(input.workingDir ?? '').trim()) {
             throw new Error('invalid request: executionMode="script" 需要 scriptConfig.command 和目标电脑上已存在的 workingDir');
           }
+          // Older receiving devices may still require an explicit empty string.
+          input = { ...input, prompt: input.prompt ?? '', workspaceKind: 'project' };
         } else if (!input.prompt?.trim()) {
           throw new Error('invalid request: prompt 不能为空(agent 模式必填)');
         }
@@ -292,7 +301,7 @@ export function registerScheduleCreateTool(
               'invalid request: script 模式不支持 useWorktree / persistentSession',
             );
           }
-          input = { ...input, prompt: input.prompt ?? '', workspaceKind: 'project' };
+          input = { ...input, workspaceKind: 'project' };
         } else if (!input.prompt?.trim()) {
           throw new Error('invalid request: prompt 不能为空(agent 模式必填)');
         }

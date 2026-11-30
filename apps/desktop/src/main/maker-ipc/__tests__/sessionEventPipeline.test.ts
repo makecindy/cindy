@@ -1225,21 +1225,40 @@ describe('production Session event pipeline', () => {
     await h.dispose();
   });
 
-  // PR #11776 review: a plugin engine's reply between turns has no done to commit it, so it stayed
-  // in memory and was lost on restart. Its final segment commits it; deltas and turn text do not.
-  it('commits a plugin engine reply written between turns at its final segment only', async () => {
-    const h = harness();
-    Object.defineProperty(h.session, 'agentKind', { value: 'acp' });
-    try {
-      h.emit(event('text', { text: 'The content', isFinal: false }, { turnScope: 'background' }));
-      h.emit(event('text', { text: 'In a turn', isFinal: true, isFullText: true }));
-      expect(effects.fn('flushAssistantBlock')).not.toHaveBeenCalled();
-      h.emit(event('text', { text: 'The content is `finished`', isFinal: true, isFullText: true }, { turnScope: 'background' }));
-      expect(effects.fn('flushAssistantBlock')).toHaveBeenCalledOnce();
-    } finally {
-      await h.dispose();
-    }
-  });
+  // AcpUpdateTranslator closes each assistant segment with an authoritative
+  // isFinal + isFullText snapshot (before thinking, tool updates, messageId
+  // changes, steering, background idle, or prompt end) and clears its segment
+  // buffer. Commit both in-turn and background segments here so a later segment
+  // in the same turn cannot overwrite the prior one, while keeping the turn open
+  // until done (PR #11776 covered background; foreground multi-segment turns need
+  // the same boundary).
+  it.each(['turn', 'background'] as const)(
+    'commits plugin engine authoritative text segments in %s scope without closing the turn',
+    async (scope) => {
+      const h = harness();
+      Object.defineProperty(h.session, 'agentKind', { value: 'acp' });
+      const turnMeta = scope === 'background' ? { turnScope: 'background' as const } : {};
+      try {
+        if (scope === 'turn') h.emit(event('status', { isRunning: true }));
+        effects.calls.length = 0;
+        h.emit(event('text', { text: 'The content', isFinal: false }, turnMeta));
+        h.emit(event('text', { text: 'Partial non-full', isFinal: true, isFullText: false }, turnMeta));
+        expect(effects.fn('flushAssistantBlock')).not.toHaveBeenCalled();
+
+        effects.calls.length = 0;
+        h.emit(event('text', { text: 'The content is `finished`', isFinal: true, isFullText: true }, turnMeta));
+        expect(effects.fn('flushAssistantBlock')).toHaveBeenCalledOnce();
+        expect(effects.fn('onAssistantTextEvent').mock.invocationCallOrder.at(-1))
+          .toBeLessThan(effects.fn('flushAssistantBlock').mock.invocationCallOrder[0]);
+        ordered('flushAssistantBlock', 'broadcast');
+        expect(effects.fn('markAssistantTurnCompleted')).not.toHaveBeenCalled();
+        expect(effects.fn('resetTurnPersistState')).not.toHaveBeenCalled();
+        expect(h.activity.isSessionInTurn('task')).toBe(scope === 'turn');
+      } finally {
+        await h.dispose();
+      }
+    },
+  );
 
   it('preserves ordinary Pi text without the Host recovery marker', async () => {
     const h = harness();
@@ -3189,12 +3208,14 @@ describe('usage through the production event pipeline', () => {
   // Replaces the source-text Codex guard in makerEventHotPathOrdering.test.ts.
   // Unit: a delayed gateway quote must not delay token persistence or count the
   // same tokens again when cost arrives. Immediate-price coverage misses this.
-  it('persists Codex tokens before a cold price lookup and later writes only money', async () => {
+  it.each(['available', 'unavailable'] as const)('preserves scheduled Codex usage with a %s quote', async (quote) => {
     const h = harness();
     pricing(false);
     const pendingPrice = deferred<unknown>();
     effects.fn('getGatewayModelPricingForModel').mockReturnValue(pendingPrice.promise);
-    h.emit(event('done', { usage: { ...usage('codex'), reasoningTokens: 5 } }));
+    if (quote === 'unavailable') effects.fn('getModelPriceQuote').mockReturnValue(undefined);
+    const turnOrigin = { kind: 'scheduler', scheduleId: 'test-schedule', scheduleName: 'Test', runId: 'test-run' } as const;
+    h.emit(event('done', { usage: { ...usage('codex'), reasoningTokens: 5 } }, { turnOrigin }));
     await microtasks();
     expect(effects.fn('recordSessionTurnTokens')).toHaveBeenCalledExactlyOnceWith('task', 130);
     expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
@@ -3206,6 +3227,16 @@ describe('usage through the production event pipeline', () => {
     expect(effects.fn('recordSchedulerTurnCost')).not.toHaveBeenCalled();
     pendingPrice.resolve({});
     await microtasks();
+    if (quote === 'unavailable') {
+      expect(effects.fn('recordTurnUsageOnMessage')).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        sessionId: 'task', clientId: 'assistant-row', turnOrigin,
+        turnUsageDetails: expect.objectContaining({ totalTokens: 130 }),
+      }));
+      expect(effects.fn('recordSchedulerTurnCost')).not.toHaveBeenCalled();
+      expect(effects.fn('recordTurnSpend')).not.toHaveBeenCalled();
+      await h.dispose();
+      return;
+    }
     expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledTimes(2);
     expect(effects.fn('recordModelTurnUsage')).toHaveBeenLastCalledWith(expect.objectContaining({
       model: 'test-model#billing=api', money: expect.objectContaining({ kind: 'actual-cost' }),
@@ -3215,7 +3246,7 @@ describe('usage through the production event pipeline', () => {
     expect(effects.fn('recordTurnSpend')).toHaveBeenCalledOnce();
     expect(effects.fn('recordSessionTurnSpend')).toHaveBeenCalledOnce();
     expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledWith(expect.objectContaining({
-      clientId: 'assistant-row', money: expect.objectContaining({ kind: 'actual-cost' }),
+      clientId: 'assistant-row', turnOrigin, money: expect.objectContaining({ kind: 'actual-cost' }),
     }));
     await h.dispose();
   });

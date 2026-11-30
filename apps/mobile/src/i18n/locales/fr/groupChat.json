@@ -38,6 +38,7 @@
     "running": "Un ami est en train de travailler"
   },
   "create": {
+    "cloudBuddyReplyLimit": "Les amis qui s’exécutent sur un ordinateur cloud peuvent rejoindre le groupe, mais ils ne peuvent pas encore y répondre.",
     "title": "Nouveau groupe",
     "nameLabel": "Nom du groupe",
     "namePlaceholder": "ex. Week-end à la campagne",
@@ -378,6 +379,7 @@
     "failedStep": "L'étape {{step}} n'a pas abouti"
   },
   "server": {
+    "cloudReadOnly": "Cet ordinateur ne peut pas encore répondre dans les discussions de groupe. Vous pouvez consulter et gérer ce groupe.",
     "attachmentTooLarge": "Les pièces jointes de groupe doivent faire {{size}} Mo maximum. Choisissez un fichier plus petit.",
     "offline": "Impossible de se connecter à la conversation de groupe. Réessayez.",
     "loadFailed": "Impossible de charger cette conversation de groupe pour le moment. Réessayez.",
@@ -490,7 +492,9 @@
       "file": "Fichier",
       "share": "Réponse partagée",
       "card": "Carte"
-    }
+    },
+    "selectText": "Sélectionner le texte",
+    "repliedToTopic": "A répondu au sujet"
   },
   "mask": {
     "toolAccess": "Accès aux outils",
@@ -720,5 +724,18 @@
     "add": "Ajouter une réaction",
     "count": "{{emoji}} · {{count}} réactions",
     "failed": "Impossible de mettre à jour la réaction. Réessayez."
+  },
+  "reactions": {
+    "badgeLabel": "{{emoji}}, {{count}}",
+    "moreLabel": "{{count}} autres réactions",
+    "morePicker": "Plus de réactions",
+    "pickerTitle": "Ajouter une réaction",
+    "detailsTitle": "Réactions",
+    "addMine": "Réagir avec {{emoji}}",
+    "removeMine": "Retirer {{emoji}}",
+    "loadReactorsFailed": "Impossible de charger les membres ayant réagi",
+    "unknownMember": "Membre",
+    "you": "Vous",
+    "formerMember": "Ancien membre"
   }
 }

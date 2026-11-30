@@ -33,6 +33,7 @@ test('every path server.mjs answers itself is classified for a desktop hold', ()
     '/control/remote': 'refused for enable and Agent-Net on/off; exception for disable and revoke; status reads',
     '/control/telegram': 'refused: every action, list included, refuses with the hold reason (telegram.ts control → assertCurrent → assertWritable)',
     '/control/feishu': 'refused: every action, list included, refuses with the hold reason (feishu.ts control → assertCurrent → assertWritable)',
+    '/control/discord': 'refused: every action, list included, refuses with the hold reason (discord.ts control → assertCurrent → assertWritable)',
     '/control/stop': 'exception: stopping finishes accepted work (queue drain, usage, error rows)',
     '/control/attachment': 'none', HOST_IPC_MANIFEST_PATH: 'none', '/control/platform': 'none',
     '/web/pair': 'none', '/web/session': 'none', '/events': 'none', '/health': 'none', '/me': 'none',

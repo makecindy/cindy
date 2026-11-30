@@ -1,4 +1,5 @@
 import { supportsX11Clipboard } from './linuxX11Clipboard';
+import { linuxX11Modes } from './linuxX11Modes';
 import { readLinuxInputSupport } from './linuxInputHost';
 import { getInstanceConfig } from '../instance-runtime/config.js';
 import {
@@ -31,6 +32,7 @@ import {
   parseDesktopIceReply,
   parseRemoteDesktopRequest,
   isRemoteDesktopChannelRequest,
+  type RemoteDesktopCapabilities,
   type RemoteDesktopIceRequest,
   type RemoteDesktopIceReply,
   type RemoteDesktopDisplay,
@@ -70,9 +72,13 @@ import { encodeDesktopFrame, encodeNativeRelayFrame } from './frame';
 import { transferDesktopClipboard, transferDesktopClipboardContent } from './clipboard';
 import { NativeDesktopCapture, x11CaptureDisplay } from './nativeCapture';
 import { HyprlandCapture, supportsHyprlandCapture } from './hyprlandCapture';
-import { readLinuxDesktopInputSupport, isX11Desktop } from './linuxInput';
-import { LinuxDesktopAudio, supportsLinuxAudio } from './linuxAudio';
-import { isLinuxDesktopUnlocked } from './linuxSessionLock';
+import { readLinuxDesktopInputSupport, isX11Desktop, x11PhysicalBounds } from './linuxInput';
+import { LinuxDesktopAudio, probeRawOutputArgs, supportsLinuxAudio } from './linuxAudio';
+import {
+  isLinuxDesktopUnlocked,
+  isLogindSessionUnlocked,
+  resolveLinuxGraphicalSession,
+} from './linuxSessionLock';
 import { supportsHyprlandClipboard, stopLinuxClipboardWriter } from './linuxClipboardNative';
 import { readGnomeClipboardSupport, stopGnomeClipboard } from './linuxGnomeClipboard';
 import {
@@ -353,6 +359,7 @@ const controlledOverlay = new ControlledOverlay(
 export interface RemoteDesktopControllerDirectory {
   name(peer: string): string | undefined;
   revoke(peer: string): Promise<void>;
+  notifyRemoteDesktopEnabled?(enabled: boolean): void;
 }
 let controllerDirectory: RemoteDesktopControllerDirectory | null = null;
 // The privacy masks replace the overlay for as long as they are requested.
@@ -388,8 +395,84 @@ let captureGrant: {
   remaining: number;
   used: boolean;
 } | null = null;
+const usesLinuxNativeAudio = () =>
+  (nativeWayland() || isX11Desktop()) && supportsLinuxAudio();
+function x11AudioPowerMonitorUnlocked(): boolean {
+  try {
+    const state = powerMonitor.getSystemIdleState(1);
+    return state === 'active' || state === 'idle';
+  } catch {
+    return false;
+  }
+}
+const X11_AUDIO_LOCK_INTERVAL_MS = 250;
+let x11AudioLock: ReturnType<typeof watchX11AudioLock> | null = null;
+
+/** Electron does not emit Linux lock/unlock events on all desktops. Poll only
+ * during the owning X11 offer, share the probe with pending sample requests,
+ * and discard buffered audio before resuming on a verified unlock. */
+function watchX11AudioLock(current: () => boolean, resume: (unlocked: boolean) => void) {
+  let lastCheck = -Infinity;
+  let unlocked: boolean | undefined;
+  let pending: Promise<boolean> | null = null;
+  let stopped = false;
+  let revision = 0;
+  let desktopSession = resolveLinuxGraphicalSession();
+  const apply = (next: boolean) => {
+    if (stopped || !current()) return false;
+    lastCheck = Date.now();
+    if (unlocked !== next) {
+      const notify = unlocked !== undefined;
+      unlocked = next;
+      if (next) linuxAudio.start();
+      else linuxAudio.stop();
+      if (notify) resume(next);
+    }
+    return next;
+  };
+  const check = async () => {
+    if (stopped || !current()) return false;
+    if (!x11AudioPowerMonitorUnlocked()) return apply(false);
+    if (unlocked !== undefined && Date.now() - lastCheck < X11_AUDIO_LOCK_INTERVAL_MS)
+      return unlocked;
+    const probeRevision = revision;
+    pending ??= (async () => {
+      let original = await desktopSession;
+      if (original.kind === 'unavailable') {
+        // Discovery fails while the session is switched away (Active=no) or
+        // logind is briefly unreachable. Keep audio off and look again, so a
+        // later unlock resumes sound without a new video offer.
+        desktopSession = resolveLinuxGraphicalSession();
+        original = await desktopSession;
+      }
+      // A login session must remain active and unlocked. Isolated X11 displays
+      // have no logind session, and are checked again before samples leave.
+      const checked = original.kind === 'session'
+        ? await isLogindSessionUnlocked({ XDG_SESSION_ID: original.id }, true)
+        : original.kind === 'none' && (await resolveLinuxGraphicalSession()).kind === 'none';
+      return probeRevision === revision && apply(checked && x11AudioPowerMonitorUnlocked());
+    })().finally(() => {
+      pending = null;
+    });
+    return pending;
+  };
+  const timer = setInterval(() => void check(), X11_AUDIO_LOCK_INTERVAL_MS);
+  timer.unref?.();
+  return {
+    check,
+    invalidate: () => {
+      revision++;
+      lastCheck = -Infinity;
+      unlocked = false;
+    },
+    stop: () => {
+      stopped = true;
+      clearInterval(timer);
+    },
+  };
+}
 const supportsSystemAudio = () =>
-  (nativeWayland() && supportsLinuxAudio()) ||
+  usesLinuxNativeAudio() ||
   process.platform === 'win32' ||
   (process.platform === 'darwin' &&
     typeof process.getSystemVersion === 'function' &&
@@ -398,6 +481,7 @@ const supportsSystemAudio = () =>
       return major > 14 || (major === 14 && minor >= 2);
     })());
 let videoLease: string | null = null;
+let sessionTransition = 0;
 /** The plugin screen the current live screen lease shows; null for desktop leases. */
 let liveSession: LiveScreenSession | null = null;
 const liveRetirement = new LiveScreenRetirement();
@@ -485,6 +569,8 @@ function stopVideo(): void {
   nativeCapture.stop();
   nativeCapture.setWindow(null);
   hyprlandCapture.stop();
+  x11AudioLock?.stop();
+  x11AudioLock = null;
   linuxAudio.stop();
   nativeDisplay = null;
   captureGrant = null;
@@ -622,12 +708,13 @@ async function offer(
     )
       throw new Error('DESKTOP_LEASE_EXPIRED');
     if (settings?.audio && !supportsSystemAudio()) throw new Error('DESKTOP_AUDIO_UNAVAILABLE');
+    const nativeAudio = settings?.audio === true && usesLinuxNativeAudio();
     captureGrant = source
       ? {
           source,
           lease: lease.lease,
-          audio: settings?.audio === true,
-          remaining: settings?.audio ? 1 + DESKTOP_AUDIO_RETRY_MS.length : 1,
+          audio: settings?.audio === true && !nativeAudio,
+          remaining: settings?.audio && !nativeAudio ? 1 + DESKTOP_AUDIO_RETRY_MS.length : 1,
           used: false,
         }
       : null;
@@ -649,12 +736,29 @@ async function offer(
     }
     nativeSettings = settings;
     setVideoLease(lease.lease);
-    if (hyprland && settings?.audio) {
+    if (nativeAudio && !hyprland) {
+      x11AudioLock = watchX11AudioLock(
+        () => current() && host === currentHost && !currentHost.isDestroyed(),
+        (unlocked) =>
+          currentHost.send(DESKTOP_LOCAL.COMMAND, {
+            id: randomUUID(),
+            op: 'capture-reset',
+            lease: lease.lease,
+            nativeAudio: unlocked,
+          } satisfies DesktopHostCommand),
+      );
+      await x11AudioLock.check();
+      if (!current() || host !== currentHost || currentHost.isDestroyed())
+        throw new Error('DESKTOP_LEASE_EXPIRED');
+    } else if (nativeAudio) {
+      const transition = sessionTransition;
       const unlocked = await isLinuxDesktopUnlocked();
       if (!current() || host !== currentHost || currentHost.isDestroyed())
         throw new Error('DESKTOP_LEASE_EXPIRED');
-      if (unlocked) linuxAudio.start();
-      else linuxAudio.stop();
+      if (transition === sessionTransition) {
+        if (unlocked) linuxAudio.start();
+        else linuxAudio.stop();
+      }
     }
     videoAttempt = attemptId;
     const result = await requestHost(
@@ -664,7 +768,7 @@ async function offer(
         sourceId: source?.id,
         nativeCapture: nativeAvailable,
         continuousNativeCapture: hyprland || gnome,
-        nativeAudio: hyprland && settings?.audio === true,
+        nativeAudio,
         cursorOverlay: nativeOverlay,
         lease: lease.lease,
         sdp,
@@ -866,12 +970,29 @@ export async function requestRemoteDesktop(
   source: 'relay' | 'media' = 'relay',
 ): Promise<unknown> {
   const settings = readDeviceLinkSettings();
-  if (
-    !settings.remoteControlEnabled ||
-    !settings.remoteDesktopEnabled ||
-    settings.revokedControllers.includes(peer)
-  )
+  if (!settings.remoteControlEnabled || settings.revokedControllers.includes(peer))
     throw new Error('DESKTOP_UNAVAILABLE');
+  if (!settings.remoteDesktopEnabled) {
+    // Read-only availability probes from authorized, unrevoked peers receive a
+    // structured disabled capability reply instead of an IPC error storm; all
+    // capture/control/credential operations remain strictly rejected.
+    if (
+      source === 'relay' &&
+      value !== null &&
+      typeof value === 'object' &&
+      !Array.isArray(value) &&
+      (value as { op?: unknown }).op === 'capabilities'
+    ) {
+      return {
+        version: 1,
+        enabled: false,
+        canControl: false,
+        platform: process.platform,
+        displays: [],
+      } satisfies RemoteDesktopCapabilities;
+    }
+    throw new Error('DESKTOP_UNAVAILABLE');
+  }
   if (
     (process.platform === 'darwin' || process.platform === 'linux') &&
     value !== null &&
@@ -1004,6 +1125,23 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       enabled && gnomeWayland()
         ? (await gnomeMonitors().catch(() => [])).map(gnomeDisplay)
         : null;
+    // Viewers read capabilities before offering audio: settle the pw-record
+    // flag here, asynchronously, so starting capture never blocks.
+    if (enabled && process.platform === 'linux' && supportsLinuxAudio()) await probeRawOutputArgs();
+    const x11Modes =
+      enabled &&
+      isX11Desktop() &&
+      (await linuxX11Modes
+        .available(
+          screen.getAllDisplays().flatMap((display, _index, displays) => {
+            try {
+              return [x11PhysicalBounds(displays, String(display.id))];
+            } catch {
+              return [];
+            }
+          }),
+        )
+        .catch(() => false));
     return {
       version: 1,
       windowActions: Boolean(linuxDisplays),
@@ -1018,7 +1156,7 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       lockOnExit:
         process.platform === 'darwin' ||
         (process.platform === 'win32' && WINDOWS_PRIVACY_SCREEN_ENABLED) ||
-        supportsLinuxLock(),
+        (process.platform === 'linux' && (await resolveLinuxGraphicalSession()).kind === 'session'),
       clipboardContent: desktopClipboard,
       clipboardSync: desktopClipboard,
       clipboardInline: desktopClipboard,
@@ -1041,7 +1179,7 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
         process.platform === 'darwin' ||
         (process.platform === 'win32' && windowsAvailable) ||
         Boolean(enabled && (nativeWayland() || gnomeWayland())),
-      displayModes: process.platform === 'darwin' || Boolean(linuxDisplays?.length),
+      displayModes: process.platform === 'darwin' || Boolean(linuxDisplays?.length) || x11Modes,
       enabled,
       canControl:
         process.platform === 'darwin' ||
@@ -1264,7 +1402,7 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
   // Windows locking is implemented but off until verified on Windows hardware.
   ...(process.platform === 'darwin' ||
   (process.platform === 'win32' && WINDOWS_PRIVACY_SCREEN_ENABLED) ||
-  supportsLinuxLock()
+  process.platform === 'linux'
     ? {
         lockScreen: async (isCurrent: () => boolean, signal: AbortSignal) => {
           await input.release();
@@ -1432,11 +1570,11 @@ export function registerRemoteDesktopIpc(
     )
       remoteDesktop.stop(undefined, undefined, 'display-changed');
   });
-  let sessionTransition = 0;
   const sessionChanged = (unlock = false) => {
     const transition = ++sessionTransition;
     nativeCapture.stop(); // do not retain pixels from the previous OS session state
     hyprlandCapture.stop();
+    x11AudioLock?.invalidate();
     linuxAudio.stop(); // Clear buffered PCM as well as pixels across lock transitions.
     stopGnomeClipboard();
     if (remoteDesktop.state?.controlling) {
@@ -1448,7 +1586,12 @@ export function registerRemoteDesktopIpc(
         remoteDesktop.stop(undefined, undefined, 'input-failed');
       }
     }
-    if (videoLease && nativeDisplay && host && !host.isDestroyed())
+    if (
+      videoLease &&
+      (nativeDisplay || (nativeSettings?.audio && usesLinuxNativeAudio())) &&
+      host &&
+      !host.isDestroyed()
+    )
       host.send(DESKTOP_LOCAL.COMMAND, {
         id: randomUUID(),
         op: 'capture-reset',
@@ -1516,14 +1659,22 @@ export function registerRemoteDesktopIpc(
       lease !== videoLease ||
       !remoteDesktop.hasLease(lease) ||
       !nativeSettings?.audio ||
-      !nativeWayland()
+      !usesLinuxNativeAudio()
     )
       throwIpcError('PERMISSION_DENIED', 'Invalid desktop audio lease');
     try {
       const generation = offerGeneration;
-      const unlocked = await isLinuxDesktopUnlocked();
+      const transition = sessionTransition;
+      const unlocked = x11AudioLock
+        ? await x11AudioLock.check()
+        : nativeWayland() && (await isLinuxDesktopUnlocked());
       // A late check must not read or stop a replacement capture's audio.
-      if (generation !== offerGeneration || lease !== videoLease || !remoteDesktop.hasLease(lease))
+      if (
+        transition !== sessionTransition ||
+        generation !== offerGeneration ||
+        lease !== videoLease ||
+        !remoteDesktop.hasLease(lease)
+      )
         throw new Error('DESKTOP_LEASE_EXPIRED');
       if (!unlocked) {
         linuxAudio.stop();
@@ -1597,6 +1748,7 @@ export function registerRemoteDesktopIpc(
     assertTrustedAppRendererEvent(event);
     if (typeof enabled !== 'boolean') throwIpcError('INVALID_PARAMS', 'Invalid desktop setting');
     await writeDeviceLinkSetting('remoteDesktopEnabled', enabled);
+    controllerDirectory?.notifyRemoteDesktopEnabled?.(enabled);
     if (!enabled) {
       remoteDesktop.stop(undefined, undefined, 'disabled');
       permissions.dismiss();

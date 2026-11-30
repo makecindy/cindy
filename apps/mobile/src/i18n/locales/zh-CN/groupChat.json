@@ -37,6 +37,7 @@
     "running": "有伙伴正在忙"
   },
   "create": {
+    "cloudBuddyReplyLimit": "以云端电脑为主力的伙伴可以加入群聊，暂时还不能在群里回复。",
     "title": "新建群聊",
     "nameLabel": "群名称",
     "namePlaceholder": "例如：周末出游",
@@ -371,6 +372,7 @@
     "failedStep": "第 {{step}} 步没做完"
   },
   "server": {
+    "cloudReadOnly": "这台电脑暂时还不能在群里回复。你仍可查看和管理群。",
     "attachmentTooLarge": "群聊附件不能超过 {{size}} MB，请选择较小的文件。",
     "offline": "暂时无法连接群聊，请重试。",
     "loadFailed": "暂时无法读取群聊，请重试。",
@@ -480,7 +482,9 @@
       "file": "文件",
       "share": "转发回复",
       "card": "卡片"
-    }
+    },
+    "selectText": "选择文本",
+    "repliedToTopic": "回复了话题"
   },
   "mask": {
     "toolAccess": "工具权限",
@@ -709,5 +713,18 @@
     "add": "添加表情回应",
     "count": "{{emoji}} · {{count}} 人回应",
     "failed": "表情回应未能更新，请重试。"
+  },
+  "reactions": {
+    "badgeLabel": "{{emoji}}，{{count}} 人回应",
+    "moreLabel": "另外 {{count}} 种表情回应",
+    "morePicker": "更多表情",
+    "pickerTitle": "添加表情回应",
+    "detailsTitle": "表情回应",
+    "addMine": "回应 {{emoji}}",
+    "removeMine": "取消 {{emoji}}",
+    "loadReactorsFailed": "暂时看不到回应成员",
+    "unknownMember": "群成员",
+    "you": "你",
+    "formerMember": "已退出"
   }
 }

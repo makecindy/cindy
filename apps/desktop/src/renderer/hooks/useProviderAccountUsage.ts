@@ -14,11 +14,13 @@
 
 import { isDeviceLinkRemotePushCurrent } from '../lib/remoteDataOwnerPushFence';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '../contexts/dataOwnerGeneration';
+import { isCommandCodeProviderView } from '../../shared/commandCodeUsage';
 import { isKimiCodingProviderView } from '../../shared/kimiCodingUsage';
 import { isOpenCodeGoProviderView } from '../../shared/opencodeGoUsage';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
+import { PROVIDER_GROUP_CHANGED_CHANNEL } from '@cindy/device-link';
 
 import {
   PROVIDER_ACCOUNT_USAGE_AGENTS,
@@ -40,6 +42,18 @@ export interface ProviderAccountUsageState {
 }
 
 const REFRESH_INTERVAL_MS = 60_000;
+
+function observeRemoteUsageInvalidation(
+  deviceId: string,
+  owner: ReturnType<typeof getDataOwnerGeneration>,
+  invalidate: () => void,
+) {
+  return window.electronAPI.deviceLink.onRemotePush?.((push, stamp) => {
+    if (push.deviceId === deviceId &&
+        (push.channel === 'maker:provider:changed' || push.channel === PROVIDER_GROUP_CHANGED_CHANNEL) &&
+        isDataOwnerGenerationCurrent(owner) && isDeviceLinkRemotePushCurrent(push, stamp)) invalidate();
+  });
+}
 
 interface PendingOpenCodeRead {
   promise: Promise<ProviderAccountUsageResult>;
@@ -110,12 +124,14 @@ export function useProviderAccountUsage(
   const [revision, setRevision] = useState(0);
   const kimi = isKimiCodingProviderView(provider, agent);
   const opencodeGo = isOpenCodeGoProviderView(provider, agent);
+  const commandCode = isCommandCodeProviderView(provider, agent);
   const structuredQuota = kimi || opencodeGo;
+  const watchProviderChanges = structuredQuota || (commandCode && !deviceId);
   const supported =
     !!provider && !provider.removed && !provider.suspended && (!structuredQuota || provider.connected) &&
     (!deviceId?.startsWith('share:')) &&
     (structuredQuota
-      || (!deviceId && provider.auth?.method !== 'oauth' && (hasDeepSeekOfficialRouteView(provider) || isZhipuCodingPlanProviderView(provider))));
+      || (!deviceId && provider.auth?.method !== 'oauth' && (hasDeepSeekOfficialRouteView(provider) || isZhipuCodingPlanProviderView(provider) || (commandCode && provider.connected))));
   const queryIdentity = JSON.stringify([
     owner,
     deviceId,
@@ -183,10 +199,7 @@ export function useProviderAccountUsage(
         let next: ProviderAccountUsageResult;
         if (live && opencodeGo && !forceRefresh) {
           const observed = observePendingOpenCodeRead(owner, queryIdentity, lifecycle, read, invalidate => {
-            if (deviceId) return window.electronAPI.deviceLink.onRemotePush?.((push, stamp) => {
-              if (push.deviceId === deviceId && push.channel === 'maker:provider:changed'
-                && isDeviceLinkRemotePushCurrent(push, stamp)) invalidate();
-            });
+            if (deviceId) return observeRemoteUsageInvalidation(deviceId, owner, invalidate);
             return window.electronAPI.maker.onProvidersChanged?.(invalidate);
           });
           sharedRead = observed.pending;
@@ -234,18 +247,15 @@ export function useProviderAccountUsage(
   }, [lifecycle, queryIdentity]);
 
   useEffect(() => {
-    if (!structuredQuota) return;
+    if (!watchProviderChanges) return;
     const changed = () => {
       lifecycle.liveRefreshes.clear();
       requestId.current += 1;
       setRevision(value => value + 1);
     };
-    if (deviceId) return window.electronAPI.deviceLink.onRemotePush?.((push, stamp) => {
-      if (push.deviceId === deviceId && push.channel === 'maker:provider:changed'
-        && isDeviceLinkRemotePushCurrent(push, stamp)) changed();
-    });
+    if (deviceId) return observeRemoteUsageInvalidation(deviceId, owner, changed);
     return window.electronAPI.maker.onProvidersChanged?.(changed);
-  }, [structuredQuota, deviceId, lifecycle]);
+  }, [watchProviderChanges, deviceId, lifecycle, owner]);
 
   useEffect(() => {
     if (!supported || !active) return;

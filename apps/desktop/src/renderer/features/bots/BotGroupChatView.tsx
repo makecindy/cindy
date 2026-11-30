@@ -1014,10 +1014,23 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     setThreadOpenedFromList(false);
     setThreadListOpen(true);
   }, []);
+  const threadListHydratedGroupRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!threadListOpen || !group?.serverBacked || direct) return;
+    if (!threadListOpen || !group?.serverBacked || direct) {
+      threadListHydratedGroupRef.current = null;
+      return;
+    }
+    if (group.threadsReady || group.threadsSyncing) {
+      if (group.threadsReady) threadListHydratedGroupRef.current = null;
+      return;
+    }
+    // Warm rooms already carry their full cached thread index (`threadsReady: true`) and open
+    // in place with zero IPC/HTTP round trips. Cold or dirty rooms request hydration once per
+    // open/group without turning a failed backfill into a tight retry loop.
+    if (threadListHydratedGroupRef.current === group.id) return;
+    threadListHydratedGroupRef.current = group.id;
     loadRef.current();
-  }, [direct, group?.id, group?.serverBacked, threadListOpen]);
+  }, [direct, group?.id, group?.serverBacked, group?.threadsReady, group?.threadsSyncing, threadListOpen]);
   useLayoutEffect(() => () => {
     threadCloseAnimationRef.current?.cancel();
     threadCloseAnimationRef.current = null;
