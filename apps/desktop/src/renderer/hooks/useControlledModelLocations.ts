@@ -176,8 +176,13 @@ function createEntry(
   let lastConfirmedAt = 0;
   let completeLocations: ControlledModelLocation[] = [];
   let sourceIds = new Set<string>();
-  const pendingPluginSources = new Set<string>();
+  const pendingPluginSources = new Map<string, number>();
+  let pendingPluginSourceGen = 0;
+  let pendingPluginFullGen = 0;
+  let lastResolvedPluginFullGen = 0;
   let pendingPluginRevalidateTimer: ReturnType<typeof setTimeout> | null = null;
+  const hasPendingPluginRevalidate = (): boolean =>
+    pendingPluginFullGen > lastResolvedPluginFullGen || pendingPluginSources.size > 0;
   const presenceStates = new Map<string, string>();
   let recoveredCatalogs: ReadonlySet<string> | undefined;
   let current: ControlledModelLocation[] | undefined = EMPTY_LOCATIONS;
@@ -207,6 +212,9 @@ function createEntry(
     completeLocations = [];
     sourceIds = new Set();
     pendingPluginSources.clear();
+    pendingPluginSourceGen = 0;
+    pendingPluginFullGen = 0;
+    lastResolvedPluginFullGen = 0;
     if (pendingPluginRevalidateTimer !== null) {
       clearTimeout(pendingPluginRevalidateTimer);
       pendingPluginRevalidateTimer = null;
@@ -229,6 +237,8 @@ function createEntry(
     if (subscribers.size === 0 || activeRequest !== null || !available || !isDataOwnerGenerationCurrent(owner)) return;
     const request = ++revision;
     activeRequest = request;
+    const pendingFullGenAtStart = pendingPluginFullGen;
+    const pendingSourcesAtStart = new Map(pendingPluginSources);
     const isCurrent = (): boolean =>
       subscribers.size > 0 && request === revision && isDataOwnerGenerationCurrent(owner);
     try {
@@ -313,13 +323,22 @@ function createEntry(
         }
       }
       refreshControlledPluginEngines(deviceId, sourceIds);
-      if (pendingPluginSources.size > 0) {
-        for (const sourceId of pendingPluginSources) {
-          if (!sourceIds.has(sourceId)) continue;
+      const resolvedFull = pendingFullGenAtStart > lastResolvedPluginFullGen;
+      if (resolvedFull) {
+        lastResolvedPluginFullGen = pendingFullGenAtStart;
+        for (const sourceId of sourceIds) {
           const route = modelCatalogKey(sourceId, deviceId);
           if (route) notifyRemotePluginEnginesChanged(route);
         }
-        pendingPluginSources.clear();
+      }
+      if (pendingSourcesAtStart.size > 0) {
+        for (const [sourceId, gen] of pendingSourcesAtStart) {
+          if (pendingPluginSources.get(sourceId) === gen) pendingPluginSources.delete(sourceId);
+          if (!resolvedFull && sourceIds.has(sourceId)) {
+            const route = modelCatalogKey(sourceId, deviceId);
+            if (route) notifyRemotePluginEnginesChanged(route);
+          }
+        }
       }
     } catch (error) {
       if (!isCurrent()) return;
@@ -345,6 +364,8 @@ function createEntry(
           const next = queuedRequest;
           queuedRequest = null;
           void refresh(next);
+        } else if (hasPendingPluginRevalidate()) {
+          schedulePendingPluginRevalidate();
         }
       }
     }
@@ -359,7 +380,7 @@ function createEntry(
 
   const schedulePendingPluginRevalidate = (): void => {
     if (
-      pendingPluginSources.size === 0
+      !hasPendingPluginRevalidate()
       || !available
       || subscribers.size === 0
       || !isDataOwnerGenerationCurrent(owner)
@@ -372,7 +393,7 @@ function createEntry(
     pendingPluginRevalidateTimer = setTimeout(() => {
       pendingPluginRevalidateTimer = null;
       if (
-        pendingPluginSources.size === 0
+        !hasPendingPluginRevalidate()
         || !available
         || subscribers.size === 0
         || !isDataOwnerGenerationCurrent(owner)
@@ -483,7 +504,7 @@ function createEntry(
             const route = modelCatalogKey(sourceDeviceId, deviceId);
             if (route) notifyRemotePluginEnginesChanged(route);
           } else if (sourceDeviceId !== deviceId) {
-            pendingPluginSources.add(sourceDeviceId);
+            pendingPluginSources.set(sourceDeviceId, ++pendingPluginSourceGen);
             schedulePendingPluginRevalidate();
           }
         } else {
@@ -491,6 +512,8 @@ function createEntry(
             const route = modelCatalogKey(sourceId, deviceId);
             if (route) notifyRemotePluginEnginesChanged(route);
           }
+          pendingPluginFullGen += 1;
+          schedulePendingPluginRevalidate();
         }
       } else if (
         event.channel === PLUGIN_ENGINES_CHANGED_CHANNEL
@@ -566,11 +589,11 @@ function createEntry(
     const offAgents = window.electronAPI?.maker?.onAgentsChanged?.(reloadLocalSource);
     const offPluginEngines = window.electronAPI?.maker?.onPluginEnginesChanged?.(reloadLocalPluginEngines);
     const offPickerDemand = subscribePluginEnginePickerDemand(() => {
-      if (pendingPluginSources.size > 0) schedulePendingPluginRevalidate();
+      if (hasPendingPluginRevalidate()) schedulePendingPluginRevalidate();
     });
     const revalidateOnFocus = (): void => {
       if (!available || !isDataOwnerGenerationCurrent(owner)) return;
-      if (pendingPluginSources.size > 0) schedulePendingPluginRevalidate();
+      if (hasPendingPluginRevalidate()) schedulePendingPluginRevalidate();
       // Keep healthy cached locations and routed catalogs across focus transitions;
       // revalidate quietly after the shared freshness window to retire removed sources.
       if (hasResolved && lastConfirmedAt > 0 && Date.now() - lastConfirmedAt < REMOTE_CATALOG_FRESH_MS) return;

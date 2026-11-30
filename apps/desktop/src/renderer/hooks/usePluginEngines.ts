@@ -733,8 +733,14 @@ export function useRemotePluginEngines(
 } {
   const owner = getDataOwnerGeneration();
   const catalogue = useMemo(() => deviceId ? deviceCatalogue(owner, deviceId) : null, [owner, deviceId]);
-  const read = useCallback(() => { void catalogue?.read(); }, [catalogue]);
-  const refresh = useCallback(() => { catalogue?.refreshForPicker(); }, [catalogue]);
+  const read = useCallback(() => {
+    if (deviceId) activePickerCaptureSet?.add(deviceId);
+    void catalogue?.read();
+  }, [catalogue, deviceId]);
+  const refresh = useCallback(() => {
+    if (deviceId) activePickerCaptureSet?.add(deviceId);
+    catalogue?.refreshForPicker();
+  }, [catalogue, deviceId]);
   useEffect(() => (catalogue && active ? catalogue.retainPicker() : undefined), [catalogue, active]);
   useEffect(() => {
     if (!active) return;
