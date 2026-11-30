@@ -8933,6 +8933,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 providerId: form.providerId,
                 initialTask: form.initialTask || undefined,
                 workerPermissionMode: form.workerPermissionMode,
+                followsWorkerPermissionDefault: form.followsWorkerPermissionDefault,
                 ...(form.executionDeviceId
                   ? {
                       executionDeviceId: form.executionDeviceId,

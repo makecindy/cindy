@@ -13,7 +13,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert } from 'react-native';
 import type { ProviderView } from '@cindy/model-providers/registry';
 import type { AgentKind } from '@cindy/model-providers/types';
-import type { OrcaExecutionDeviceView } from '@cindy/device-link';
+import { parseOrcaWorkerPermissionPreference, type OrcaExecutionDeviceView, type OrcaWorkerPermissionPreference } from '@cindy/device-link';
 import type { MobileModelOption } from '@/session/agentCapabilities';
 import {
   archiveOrcaWorker,
@@ -90,6 +90,7 @@ import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import type { MobileModelConfiguration } from '@/session/unifiedMobileModels';
 import type { RemoteSession } from '@/session/types';
 import { useOrcaWorkerDirectoryPicker } from './useOrcaWorkerDirectoryPicker';
+import { confirmFullAccessChange } from './fullAccessConfirmation';
 
 export type CollabSheetView = 'collab' | 'collab-create';
 
@@ -418,6 +419,39 @@ export function useOrcaWorkerForm(params: {
   //  - convergeGenRef:只让最近一次模型收敛请求的结果生效;用户手选模型也作废在途收敛。
   const formEpochRef = useRef(0);
   const convergeGenRef = useRef(0);
+  const permissionScope = useMemo(() => ({ maker, prefsScope, taskHostDeviceId, connectionEpoch, active }),
+    [maker, prefsScope, taskHostDeviceId, connectionEpoch, active]);
+  const currentPermissionScope = useRef(permissionScope);
+  currentPermissionScope.current = permissionScope;
+  const [permissionPreference, setPermissionPreference] = useState<{
+    scope: typeof permissionScope;
+    value: OrcaWorkerPermissionPreference;
+  } | null>(null);
+  const [permissionChosen, setPermissionChosen] = useState(false);
+  const [restoringPermission, setRestoringPermission] = useState(false);
+  const resettingPermission = useRef(false);
+  const permissionState = permissionPreference?.scope === permissionScope ? permissionPreference.value : null;
+  const displayedForm = useMemo(() => {
+    if (!permissionState || permissionChosen) return form;
+    const rememberedRoleMode = roleEntries?.find(entry => entry.role === form.role)?.permission;
+    const override = permissionState.override;
+    return {
+      ...form,
+      permissionMode: override === null ? permissionState.defaultMode : rememberedRoleMode ?? override,
+      followPermissionDefault: override === null,
+    };
+  }, [form, permissionChosen, permissionState, roleEntries]);
+
+  useEffect(() => {
+    if (!active || sshRemote || !prefsScope || !maker.orca?.workerPermissionPreference) return;
+    let mounted = true;
+    void maker.orca.workerPermissionPreference().then(raw => {
+      const value = parseOrcaWorkerPermissionPreference(raw);
+      if (!value || !mounted || currentPermissionScope.current !== permissionScope) return;
+      setPermissionPreference({ scope: permissionScope, value });
+    }).catch(() => {}); // Older endpoints keep the existing form.
+    return () => { mounted = false; };
+  }, [active, maker, permissionScope, prefsScope, sshRemote]);
 
   const hostRef = useRef(taskHostDeviceId);
   hostRef.current = taskHostDeviceId;
@@ -656,6 +690,7 @@ export function useOrcaWorkerForm(params: {
     if (next === null ? adding : !adding && next === formRef.current.role) return;
     touchedRef.current = true;
     const entries = roleEntriesRef.current ?? BUILTIN_ORCA_ROLE_ENTRIES;
+    if (entries.some(entry => entry.role === next && entry.permission)) setPermissionChosen(true);
     const previousDefault = adding ? '' : defaultRoleTask(formRef.current.role, entries);
     const nextDefault = next === null ? '' : defaultRoleTask(next, entries);
     setCustomRoleMode(next === null);
@@ -772,6 +807,7 @@ export function useOrcaWorkerForm(params: {
   const reset = useCallback(() => {
     const epoch = ++formEpochRef.current;
     touchedRef.current = false;
+    setPermissionChosen(false);
     agentChosenRef.current = false;
     setCustomRoleMode(false);
     if (memoryHome()?.home === 'phone') applyPhonePrefs(epoch);
@@ -895,8 +931,33 @@ export function useOrcaWorkerForm(params: {
 
   const changePermission = useCallback((mode: OrcaWorkerPermissionMode) => {
     touchedRef.current = true;
-    setForm((current) => ({ ...current, permissionMode: mode }));
+    setPermissionChosen(true);
+    setForm((current) => ({ ...current, permissionMode: mode, followPermissionDefault: false }));
   }, []);
+  const restoreDefaultPermission = async () => {
+    if (!permissionState || displayedForm.followPermissionDefault || resettingPermission.current) return;
+    const epoch = formEpochRef.current;
+    const isCurrent = () => currentPermissionScope.current === permissionScope && formEpochRef.current === epoch;
+    resettingPermission.current = true;
+    setRestoringPermission(true);
+    try {
+      const confirmed = await confirmFullAccessChange('auto', permissionState.defaultMode);
+      if (!confirmed || !isCurrent()) return;
+      const value = permissionState.override === null ? permissionState : parseOrcaWorkerPermissionPreference(await maker.orca.workerPermissionPreference({
+        kind: 'reset', confirmedFullAccess: permissionState.defaultMode === 'bypassPermissions',
+      }));
+      if (!isCurrent()) return;
+      if (value?.override !== null) throw new Error('Worker permission reset was not confirmed');
+      touchedRef.current = true;
+      setPermissionPreference({ scope: permissionScope, value });
+      setPermissionChosen(false);
+    } catch {
+      if (isCurrent()) Alert.alert(t('session.collab.permissionRestoreFailed'));
+    } finally {
+      resettingPermission.current = false;
+      setRestoringPermission(false);
+    }
+  };
 
   const openPicker = useCallback(() => {
     setSheetOpen(false);
@@ -1006,8 +1067,8 @@ export function useOrcaWorkerForm(params: {
     [customRoleMode, form.role, roleEntries],
   );
   const submission = useMemo(
-    () => (customRoleMode ? { ...form, role: resolveOrcaRoleInput(form.role) } : form),
-    [customRoleMode, form],
+    () => (customRoleMode ? { ...displayedForm, role: resolveOrcaRoleInput(displayedForm.role) } : displayedForm),
+    [customRoleMode, displayedForm],
   );
 
   const directoryPicker = useOrcaWorkerDirectoryPicker({
@@ -1039,7 +1100,9 @@ export function useOrcaWorkerForm(params: {
     executionDevices,
     executionDevicesLoading,
     executionDevicesError,
-    form,
+    form: displayedForm,
+    permissionPreference: permissionState,
+    restoreDefaultPermission,
     /** 提交用的表单：添加角色时输入的名字若是某个内置角色的名字，就按那个内置角色提交。 */
     submission,
     restore,
@@ -1055,7 +1118,7 @@ export function useOrcaWorkerForm(params: {
     changePermission,
     agents,
     pickerAgents,
-    valid: canSubmitOrcaWorkerForm(submission)
+    valid: !restoringPermission && canSubmitOrcaWorkerForm(submission)
       && (form.agent !== 'acp' || (pluginEnginesAllowed && !!form.model?.providerId && !form.modelGroup))
       && (!form.modelGroup || (modelGroupsAllowed && form.agent !== 'acp'))
       && (!form.modelSelectionExplicit || workerAgentLocationSelectable

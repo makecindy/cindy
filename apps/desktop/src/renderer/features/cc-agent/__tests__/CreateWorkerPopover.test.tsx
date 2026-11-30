@@ -284,8 +284,9 @@ vi.mock('@/components/new-chat/PermissionSelector', () => ({
     permissionMode: 'auto' | 'bypassPermissions';
     onPermissionModeChange: (mode: 'auto' | 'bypassPermissions') => void;
     allowedModes?: string[];
+    footer?: import('react').ReactNode;
   }) => (
-    <button
+    <><button
       type="button"
       data-testid="permission-selector"
       data-mode={props.permissionMode}
@@ -297,7 +298,7 @@ vi.mock('@/components/new-chat/PermissionSelector', () => ({
       }
     >
       {props.permissionMode}
-    </button>
+    </button>{props.footer}</>
   ),
 }));
 
@@ -1134,12 +1135,38 @@ describe('CreateWorkerPopover', () => {
 
     await waitFor(() =>
       expect(onCreate).toHaveBeenCalledWith(
-        expect.objectContaining({ workerPermissionMode: 'bypassPermissions' }),
+        expect.objectContaining({ followsWorkerPermissionDefault: true }),
       ),
     );
     expect(JSON.parse(localStorage.getItem('workerCreationPrefs') ?? '{}')).toMatchObject({
-      workerPermissionMode: 'bypassPermissions',
+      workerPermissionMode: null,
     });
+  });
+
+  // O1 unit: the real creation form must confirm the wider default before
+  // clearing an explicit override, then create without saving it back.
+  it.each(['auto', 'bypassPermissions'] as const)('restores the default from an explicit %s', async override => {
+    setDataOwnerGeneration('worker-owner');
+    onTestFinished(() => setDataOwnerGeneration(null));
+    window.localStorage.setItem('workerCreationPrefs', JSON.stringify({ workerPermissionMode: override }));
+    const preference = vi.fn(async (request?: { kind: 'reset'; confirmedFullAccess: boolean }) => ({
+      defaultMode: 'bypassPermissions',
+      override: request ? null : override,
+    }));
+    Object.assign(window.electronAPI, { workerPermissionPreference: preference });
+    const onCreate = vi.fn();
+    render(<CreateWorkerPopover open onClose={vi.fn()} onCreate={onCreate} />);
+    const reset = await screen.findByRole('button', { name: 'orca.createWorker.permissionRestoreDefault' });
+    mocks.confirm.mockResolvedValueOnce(false);
+    fireEvent.click(reset);
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(1));
+    expect(preference.mock.calls.filter(([operation]) => operation)).toEqual([]);
+    fireEvent.click(reset);
+    await screen.findByText('orca.createWorker.permissionFollowingDefault');
+    expect(preference).toHaveBeenLastCalledWith({ kind: 'reset', confirmedFullAccess: true });
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+    expect(onCreate.mock.calls[0]?.[0]).not.toHaveProperty('workerPermissionMode');
   });
 
   it('keeps a manually saved Auto-review preference after the product default changes', async () => {

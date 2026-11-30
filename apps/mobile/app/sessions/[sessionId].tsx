@@ -11557,6 +11557,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               onAgentChange={collab.workerForm.changeAgent}
               onChange={collab.workerForm.patch}
               onPermissionChange={(mode) => void collab.workerForm.changePermission(mode)}
+              permissionPreference={collab.workerForm.permissionPreference}
+              onRestoreDefaultPermission={() => void collab.workerForm.restoreDefaultPermission()}
               onRemoveRole={collab.workerForm.removeRole}
               onSelectRole={collab.workerForm.selectRole}
               roles={collab.workerForm.roles}

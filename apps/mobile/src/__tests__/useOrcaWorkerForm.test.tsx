@@ -4,6 +4,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import type { RemoteSession } from '@/session/types';
+import { Alert } from 'react-native';
+import { buildOrcaEnableOptions } from '@/session/orcaTeam';
 
 const storage = new Map<string, string>();
 vi.mock('@react-native-async-storage/async-storage', () => ({
@@ -58,6 +60,32 @@ function ExecutionProbe({ maker, target, enabled = true }: { maker: MobileMakerT
   latest = useOrcaWorkerForm({ maker, executionMakerForDevice: target, executionDevicesEnabled: enabled, prefsScope: 'user-1', active: true, setSheetOpen: () => undefined });
   return null;
 }
+
+// O1 unit: drive the real phone form and existing Full access dialog. The
+// transport receives no reset on cancel, and subsequent creation omits mode.
+it('requires Full access confirmation and keeps the cloud default on submission', async () => {
+  const workerPermissionPreference = vi.fn(async (request?: { kind: 'reset' }) => ({
+    defaultMode: 'bypassPermissions',
+    override: request ? null : 'auto',
+  }));
+  const maker = {
+    ...fakeMaker(),
+    orca: { ...oldComputer(), workerPermissionPreference, listExecutionDevices: vi.fn(async () => ({ devices: [] })) },
+  } as unknown as MobileMakerTransport;
+  await act(async () => { root.render(<ExecutionProbe maker={maker} target={() => maker} />); await flush(); });
+  expect(latest!.form.permissionMode).toBe('auto');
+  const alert = vi.mocked(Alert.alert);
+  let reset!: Promise<void>;
+  act(() => { reset = latest!.restoreDefaultPermission(); });
+  expect(alert.mock.lastCall?.[2]).toHaveLength(2);
+  await act(async () => { alert.mock.lastCall?.[2]?.[0]?.onPress?.(); await reset; });
+  expect(workerPermissionPreference.mock.calls.filter(([operation]) => operation)).toEqual([]);
+  act(() => { reset = latest!.restoreDefaultPermission(); });
+  await act(async () => { alert.mock.lastCall?.[2]?.[1]?.onPress?.(); await reset; });
+  expect(workerPermissionPreference).toHaveBeenLastCalledWith({ kind: 'reset', confirmedFullAccess: true });
+  expect(latest!.form).toMatchObject({ permissionMode: 'bypassPermissions', followPermissionDefault: true });
+  expect(buildOrcaEnableOptions(latest!.submission)).not.toHaveProperty('workerPermissionMode');
+});
 
 // Unit regression: a Worker on B may use C's provider, with model/effort kept
 // as one explicit route. Old execution hosts must retain the local-only form.
