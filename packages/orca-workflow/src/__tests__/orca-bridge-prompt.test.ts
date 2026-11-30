@@ -240,13 +240,13 @@ describe('renderOrcaLeadSystemPrompt', () => {
     // 姊妹条目：2a 落在 rule 2 与 rule 3 之间，rule 1-4 既有文本不动。
     expect(prompt).toContain('1. Ask about a missing decision only when it changes the assignment.');
     expect(prompt).toContain('2. For a multi-role request, resolve every requested role or label');
-    expect(prompt).toContain('3. Send the task, essential context and requested outcome in one short message.');
+    expect(prompt).toContain('3. State the task and expected outcome in one message.');
     expect(prompt).toContain('4. If a worker explicitly asks you to reply via send_to_worker, do so.');
     expect(prompt.indexOf('2. For a multi-role request')).toBeLessThan(
       prompt.indexOf('2a. A follow-up on a worker'),
     );
     expect(prompt.indexOf('2a. A follow-up that belongs to a worker')).toBeLessThan(
-      prompt.indexOf('3. Send the task, essential context'),
+      prompt.indexOf('3. State the task and expected outcome'),
     );
   });
 
