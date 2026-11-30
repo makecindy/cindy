@@ -51,7 +51,12 @@ vi.mock('@/cindy-brain/GhostSettingsWebview', () => ({
   ),
 }));
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
+  useTranslation: () => ({
+    t: (key: string, options?: { device?: string }) =>
+      key === 'settings.ghosts.remote.updateRequired'
+        ? `Update Cindy on ${options?.device ?? '{{device}}'} to read its plugins.` : key,
+    i18n: { language: 'en' },
+  }),
   initReactI18next: { type: '3rdParty', init: vi.fn() },
   I18nextProvider: ({ children }: { children: React.ReactNode }) => children,
 }));
@@ -1184,7 +1189,7 @@ describe('selected plugin host', () => {
     ));
     render(<RemotePluginPage device={{ deviceId: 'old', name: 'Old' }} online />);
     await waitFor(() => expect(notices.error).toHaveBeenCalledWith(
-      'settings.ghosts.remote.updateRequired',
+      'Update Cindy on Old to read its plugins.',
       { action: undefined },
     ));
   });

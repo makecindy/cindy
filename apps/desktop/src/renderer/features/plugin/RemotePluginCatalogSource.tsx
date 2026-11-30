@@ -465,14 +465,14 @@ export function RemotePluginCatalogSource({
   }, [online, poll, receipt?.operationId]);
   useEffect(() => {
     if (!status || !active || !current()) return;
-    const message = t('settings.ghosts.remote.' + status);
+    const message = t('settings.ghosts.remote.' + status, { device: device.name });
     const options = { action: status === 'updateRequired' ? undefined : {
       label: t('settings.ghosts.remote.refresh'),
       onClick: () => { if (writable()) { if (operation.current) void poll(); else void refresh(); } },
     } };
     const id = status === 'unknown' ? toast.warning(message, options) : toast.error(message, options);
     return () => toast.dismiss(id);
-  }, [status, active, current, writable, poll, refresh, t]);
+  }, [status, active, current, writable, poll, refresh, t, device.name]);
   const begin = useCallback(
     async (
       kind: string,
