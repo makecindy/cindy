@@ -10611,6 +10611,17 @@
         "switching": "易徑",
         "cleaning": "清舊備"
       }
+    },
+    "databaseMigration": {
+      "title": "方陞本機資料庫",
+      "progressLabel": "本機資料庫升級之進度",
+      "safetyHint": "升級前先自備份本機資料，請勿強行關閉 Cindy。",
+      "stepCount": "第 {{current}} / {{total}} 項",
+      "phase": {
+        "backingUp": "方備份本機資料庫",
+        "migrating": "方陞資料庫結構",
+        "finalizing": "方清舊備份"
+      }
     }
   },
   "welcome": {

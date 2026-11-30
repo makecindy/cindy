@@ -10611,6 +10611,17 @@
         "switching": "易径",
         "cleaning": "清旧备"
       }
+    },
+    "databaseMigration": {
+      "title": "方升本机数据库",
+      "progressLabel": "本机数据库升级之进度",
+      "safetyHint": "升级前先自备份本机资料，请勿强行关闭 Cindy。",
+      "stepCount": "第 {{current}} / {{total}} 项",
+      "phase": {
+        "backingUp": "方备份本机数据库",
+        "migrating": "方升数据库结构",
+        "finalizing": "方清旧备份"
+      }
     }
   },
   "welcome": {

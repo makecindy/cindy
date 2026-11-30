@@ -10611,6 +10611,17 @@
         "switching": "위치 전환 중",
         "cleaning": "백업 정리 중"
       }
+    },
+    "databaseMigration": {
+      "title": "로컬 데이터베이스 업그레이드 중",
+      "progressLabel": "로컬 데이터베이스 업그레이드 진행률",
+      "safetyHint": "업그레이드 전에 로컬 데이터를 자동으로 백업합니다. 완료될 때까지 Cindy를 닫지 마세요.",
+      "stepCount": "{{current}} / {{total}}단계",
+      "phase": {
+        "backingUp": "로컬 데이터베이스 백업 중",
+        "migrating": "데이터베이스 구조 업그레이드 중",
+        "finalizing": "이전 백업 정리 중"
+      }
     }
   },
   "welcome": {

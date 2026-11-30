@@ -732,4 +732,122 @@ describe('SplashScreen wave4 统一面板', () => {
     });
     await waitFor(() => expect(view.container.firstElementChild).toBeNull());
   });
+
+  // 测试价值：验证启动数据库迁移期间 Splash 展示备份字节与升级步骤，隐藏窗口关闭按钮，
+  // 并在迁移完成后清除进度让 Splash 正常卸载（保护大库升级时用户不再面对空白卡顿）。
+  it('shows startup database migration backup and upgrade progress, then unmounts when cleared', async () => {
+    let listener:
+      | ((
+          next: import('../../../../shared/localDbMigration').DbMigrationStartupProgress | null,
+        ) => void)
+      | null = null;
+    const backupProgress: import('../../../../shared/localDbMigration').DbMigrationStartupProgress =
+      {
+        phase: 'backing-up',
+        progress: 42,
+        copiedBytes: 3 * 1024 * 1024 * 1024,
+        totalBytes: 7 * 1024 * 1024 * 1024,
+        completedMigrations: 0,
+        totalMigrations: 5,
+        startedAt: Date.now() - 8_000,
+        updatedAt: Date.now(),
+      };
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      platform: 'win32',
+      localDb: {
+        migration: {
+          getStartupProgress: vi.fn(async () => backupProgress),
+          onStartupProgress: vi.fn((cb) => {
+            listener = cb;
+            return vi.fn();
+          }),
+        },
+      },
+    };
+    mocks.coverHeld = false;
+    const view = renderSplash('splash_done');
+
+    expect(await screen.findByText('splash.databaseMigration.title')).toBeTruthy();
+    expect(screen.getByText('splash.databaseMigration.phase.backingUp · 42%')).toBeTruthy();
+    expect(screen.getByTestId('database-migration-progress-fill').style.width).toBe('42%');
+    expect(screen.getByTestId('database-migration-stats').textContent).toBe('3.0 GB / 7.0 GB');
+    expect(screen.getByTestId('database-migration-safety-hint').textContent).toBe(
+      'splash.databaseMigration.safetyHint',
+    );
+    expect(screen.queryByTestId('window-controls')).toBeNull();
+
+    act(() => {
+      listener?.({
+        ...backupProgress,
+        phase: 'migrating',
+        progress: 90,
+        copiedBytes: backupProgress.totalBytes,
+        completedMigrations: 2,
+      });
+    });
+    expect(screen.getByText('splash.databaseMigration.phase.migrating · 90%')).toBeTruthy();
+    expect(screen.getByTestId('database-migration-progress-fill').style.width).toBe('90%');
+    expect(screen.getByTestId('database-migration-stats').textContent).toBe(
+      'splash.databaseMigration.stepCount',
+    );
+
+    act(() => {
+      listener?.(null);
+    });
+    await waitFor(() => expect(view.container.firstElementChild).toBeNull());
+  });
+
+  // 测试价值：防止初始化时在途的 getStartupProgress 晚于 onStartupProgress(null) 返回，
+  // 将旧进度写回状态并永久卡住 Splash，导致用户无法进入主界面。
+  it('ignores a stale getStartupProgress reply after a null push clears database migration', async () => {
+    let listener:
+      | ((
+          next: import('../../../../shared/localDbMigration').DbMigrationStartupProgress | null,
+        ) => void)
+      | null = null;
+    let resolveInitialPoll!: (
+      value: import('../../../../shared/localDbMigration').DbMigrationStartupProgress | null,
+    ) => void;
+    const staleProgress: import('../../../../shared/localDbMigration').DbMigrationStartupProgress =
+      {
+        phase: 'finalizing',
+        progress: 98,
+        copiedBytes: 7 * 1024 * 1024 * 1024,
+        totalBytes: 7 * 1024 * 1024 * 1024,
+        completedMigrations: 5,
+        totalMigrations: 5,
+        startedAt: Date.now() - 22_000,
+        updatedAt: Date.now(),
+      };
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      platform: 'win32',
+      localDb: {
+        migration: {
+          getStartupProgress: vi.fn(
+            () =>
+              new Promise((resolve) => {
+                resolveInitialPoll = resolve;
+              }),
+          ),
+          onStartupProgress: vi.fn((cb) => {
+            listener = cb;
+            return vi.fn();
+          }),
+        },
+      },
+    };
+    mocks.coverHeld = false;
+    const view = renderSplash('splash_done');
+
+    act(() => {
+      listener?.(null);
+    });
+    await act(async () => {
+      resolveInitialPoll(staleProgress);
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(view.container.firstElementChild).toBeNull());
+    expect(screen.queryByText('splash.databaseMigration.title')).toBeNull();
+  });
 });
