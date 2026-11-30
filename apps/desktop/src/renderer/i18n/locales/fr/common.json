@@ -24580,8 +24580,7 @@
       "recentTitle": "Choix récents",
       "recentEmpty": "Aucune tâche n'a encore utilisé de route.",
       "keptOriginal": "Rien n'y était disponible : la tâche a gardé le modèle que vous aviez choisi.",
-      "keptOriginalShort": "Votre modèle a été conservé",
-      "latest": "Le chemin suivi par la dernière tâche"
+      "keptOriginalShort": "Votre modèle a été conservé"
     },
     "switchOffer": {
       "action": "Continuer avec {{model}}",

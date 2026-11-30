@@ -24580,8 +24580,7 @@
       "recentTitle": "Elecciones recientes",
       "recentEmpty": "Ninguna tarea ha usado aún una ruta.",
       "keptOriginal": "No había nada disponible en ella, así que la tarea mantuvo el modelo que habías elegido.",
-      "keptOriginalShort": "Se mantuvo tu modelo",
-      "latest": "El camino que siguió la última tarea"
+      "keptOriginalShort": "Se mantuvo tu modelo"
     },
     "switchOffer": {
       "action": "Continuar con {{model}}",

@@ -535,13 +535,9 @@ export function buildRelationGraph({
     const members = new Map<string, MapNode>();
     // 成员格 → 路由点名的账号(账号 id → 在用到它的路由里是不是都被关掉了)。
     const memberAccounts = new Map<string, Map<string, boolean>>();
-    // 路由格 + 路由里的一个来源 → 它画在哪个成员格上(「最近一次任务走的路」按它找)。
-    const memberCells = new Map<string, string>();
     const providerNodes: MapNode[] = [];
-    const parents = new Map<string, string>();
     for (const { route, children } of providerRoutes) {
       const id = nodeId('route', route.id);
-      for (const child of children) parents.set(child.id, id);
       const off = new Set(route.sources.filter((item) => item.off).map(memberKey));
       // 只并同名模型的来源(别家的插件引擎)：在这条路由里单独画一格，不和它在别处的那一格共用——这里只算它的那几个模型。
       const sameOnly = new Set(route.sources.filter((item) => item.sameModelsOnly).map(memberKey));
@@ -592,7 +588,6 @@ export function buildRelationGraph({
           });
         }
         list.push({ from: id, to: members.get(key)!.id, off: off.has(sourceKey) });
-        memberCells.set(`${id}\u0000${sourceKey}`, members.get(key)!.id);
       }
       // 图标用这一家自己的成员的：只并同名模型的来源被拖到最前面时，这一格仍是这一家的样子。
       const first = routeCandidates.find((item) => !sameOnly.has(memberKey(item))) ?? routeCandidates[0];
@@ -770,8 +765,6 @@ export function buildRelationGraph({
       ].filter((group) => group.routes.length > 0 || group.sources.length > 0),
       accounts: [...accounts.values()],
       edges: [...unique.values()],
-      parents,
-      memberCells,
       nowMs: now,
     };
 }

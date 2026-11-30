@@ -24337,8 +24337,7 @@
       "recentTitle": "Letzte Auswahl",
       "recentEmpty": "Noch keine Aufgabe hat eine Route verwendet.",
       "keptOriginal": "Darin war kein Modell verfügbar, daher blieb die Aufgabe beim Modell, das du gewählt hattest.",
-      "keptOriginalShort": "Dein Modell wurde beibehalten",
-      "latest": "Der Weg der letzten Aufgabe"
+      "keptOriginalShort": "Dein Modell wurde beibehalten"
     },
     "switchOffer": {
       "action": "Mit {{model}} fortfahren",

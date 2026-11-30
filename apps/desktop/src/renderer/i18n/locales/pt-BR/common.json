@@ -24581,8 +24581,7 @@
       "recentTitle": "Escolhas recentes",
       "recentEmpty": "Nenhuma tarefa usou uma rota ainda.",
       "keptOriginal": "Nada nela estava disponível, então a tarefa manteve o modelo que você tinha escolhido.",
-      "keptOriginalShort": "Seu modelo foi mantido",
-      "latest": "O caminho que a última tarefa seguiu"
+      "keptOriginalShort": "Seu modelo foi mantido"
     },
     "switchOffer": {
       "action": "Continuar com {{model}}",
