@@ -6144,7 +6144,13 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: 'continue in text' });
   });
 
-  it('keeps retry recovery compatible with the legacy bridge image error', async () => {
+  it.each([
+    { source: 'Claude Messages', strip: false, error: JSON.stringify({ type: 'error', error: {
+      type: 'invalid_request_error', code: 'unsupported_feature', feature: "input content part 'input_image'",
+      message: 'Remove the image or select a model connection that supports image input.',
+    } }) },
+    { source: 'legacy Responses', strip: true, error: unsupportedChatBridgeImageError('input_image') },
+  ])('preserves the retry attachment policy for $source', async ({ error, strip }) => {
     const h = createHarness();
     const sid = 'retry-unsupported-image-legacy-error';
     h.setHasAssistantProgressAfter(async () => false);
@@ -6165,14 +6171,16 @@ describe('AgentInputCoordinator send transaction', () => {
     h.coordinator.enqueue(sid, item);
     await flush();
     h.setRunning(false);
-    h.coordinator.onTurnEvent(sid, 'error', unsupportedChatBridgeImageError('input_image'));
+    h.coordinator.onTurnEvent(sid, 'error', error);
     await flush();
 
     await h.coordinator.retryLastError(sid);
     await flush();
 
     expect(h.sendToAgent).toHaveBeenCalledTimes(2);
-    expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: 'describe this' });
+    const original = h.sendToAgent.mock.calls[0]?.[1];
+    expect(original?.content).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'image' })]));
+    expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual(strip ? { type: 'user', content: 'describe this' } : original);
   });
 
   // Unit regression: host retry gets a new input id but must still reply to the question's channel.
