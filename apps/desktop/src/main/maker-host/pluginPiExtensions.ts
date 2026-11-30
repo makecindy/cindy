@@ -1,7 +1,5 @@
-import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import { listAvailableGhostsAsync } from '../cindy-brain/index.js';
-import { resolveGhostContentPath } from '../cindy-brain/ghostContentTree.js';
+import { hashApprovedPluginTree, resolveGhostContentPath } from '../cindy-brain/ghostContentTree.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import {
   approvedGhostPiExtensions,
@@ -31,25 +29,29 @@ export async function collectPluginPiExtensionPaths(): Promise<string[]> {
   for (const ghost of await listAvailableGhostsAsync()) {
     const declared = approvedGhostPiExtensions(ghost);
     if (declared.length === 0) continue;
+    // 批准的是「装进去的那棵树」：入口可以加载同目录的任意模块，所以判据必须是磁盘上
+    // 整棵树的指纹，而不是入口文件或库里的字符串。任何文件（入口、辅助代码、依赖）
+    // 变了都要重新确认。
+    const approvedPackage = declaredFileEntryDigest(declared[0]);
+    const onDisk = approvedPackage
+      ? await hashApprovedPluginTree(ghost.dir, 'approved plugin Pi extension').catch(() => null)
+      : null;
+    if (!approvedPackage || onDisk !== approvedPackage) {
+      desktopMakerLogger.warn('approved plugin Pi extension package changed since approval', {
+        ghostId: ghost.manifest.id,
+      });
+      continue;
+    }
     for (const approval of declared) {
       const entry = declaredFileEntryPath(approval);
       if (!isSafeGhostRelativePath(entry)) continue;
       try {
-        const absolute = await resolveGhostContentPath(ghost.dir, entry, {
-          expect: 'file',
-          label: 'approved Pi extension',
-        });
-        // 批准的是「这个路径上的这些字节」：换了内容就是换了一份要执行的代码，必须重新确认。
-        const expected = declaredFileEntryDigest(approval);
-        const actual = createHash('sha256').update(await readFile(absolute)).digest('hex');
-        if (expected !== actual) {
-          desktopMakerLogger.warn('approved plugin Pi extension changed since approval', {
-            ghostId: ghost.manifest.id,
-            entry,
-          });
-          continue;
-        }
-        paths.push(absolute);
+        paths.push(
+          await resolveGhostContentPath(ghost.dir, entry, {
+            expect: 'file',
+            label: 'approved Pi extension',
+          }),
+        );
       } catch (error) {
         desktopMakerLogger.warn('approved plugin Pi extension unavailable', {
           ghostId: ghost.manifest.id,

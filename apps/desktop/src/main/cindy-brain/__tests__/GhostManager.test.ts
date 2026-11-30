@@ -15,13 +15,13 @@ import {
   ghostTaskEventApproved,
   validateGhostManifest,
   type InstalledGhost,
+  approvedGhostPiExtensions,
 } from '../../../shared/ghost';
 import {
   CINDY_OFFICIAL_GHOST_TRUST,
   DEFAULT_RENAME_RETRY_DELAYS_MS,
   GhostManager,
   RENAME_RETRY_EXHAUSTED_HINT,
-  piExtensionDigestsFromEntries,
   readLegacyGhostApprovalProjection,
   type GhostManagerOptions,
 } from '../GhostManager';
@@ -3454,8 +3454,11 @@ describe('GhostManager · install', () => {
   // 真实更新入口：扩展字节未变、确认单上也没有新增权限时，批准事实必须原样保留。
   // 摘要是「路径@sha256」，盖章器若拿它去比包内裸路径，已盖章条目会全部落空并被清空，
   // 症状是更新显示成功、之后新任务不再加载扩展。
-  it('keeps sealed pi extension approvals across an update with unchanged bytes', async () => {
-    const pkgFiles = { 'pi-ext/guard.ts': 'export default function () { return undefined; }' };
+  it('re-confirms Pi extensions when an update changes any package byte', async () => {
+    const pkgFiles = {
+      'pi-ext/guard.ts': 'export default function () { return undefined; }',
+      'pi-ext/helper.ts': 'export const limit = 1;',
+    };
     const manifest = {
       ...goodManifest('guard'), schemaVersion: 3, slots: undefined,
       minCindyVersion: '0.1.122-beta', piExtensions: ['pi-ext/guard.ts'],
@@ -3467,14 +3470,21 @@ describe('GhostManager · install', () => {
     if (!('ghost' in installed)) throw new Error('install rejected');
     const sealed = installed.ghost.approvedPiExtensions;
     expect(sealed).toHaveLength(1);
+    // 入口没变也要换摘要：入口可以 import 同目录的辅助文件。
     expect(sealed?.[0]).toMatch(/^pi-ext\/guard\.ts@[0-9a-f]{64}$/);
 
+    // 只改辅助文件、入口逐字不变：包摘要变了，批准必须失效并重新确认。
     const updated = await manager.update(
-      await makeCindy('guard-2.cindy', { ...manifest, version: '1.0.1' }, pkgFiles),
+      await makeCindy('guard-2.cindy', { ...manifest, version: '1.0.1' }, {
+        ...pkgFiles,
+        'pi-ext/helper.ts': 'export const limit = 2;',
+      }),
       { namespace: null, expectedInstalledApproval: ghostInstallApprovalToken(installed.ghost.approval) },
     );
     if (!('ghost' in updated)) throw new Error('update rejected');
-    expect(updated.ghost.approvedPiExtensions).toEqual(sealed);
+    expect(updated.ghost.approvedPiExtensions).toBeUndefined();
+    // 没重新确认就不加载：包摘要对不上时一个扩展都不给。
+    expect(approvedGhostPiExtensions(updated.ghost)).toEqual([]);
   });
 
   it('个人和企业 Forge 新装都写 agent-forge', async () => {
@@ -7607,17 +7617,3 @@ it('keeps an old receipt usable when its original archive already carried an unk
   expect(old.manifest.tools?.[0].approval).toBeUndefined();
 });
 
-it('reads only the declared Pi extension files when sealing digests', async () => {
-  const read: string[] = [];
-  const entries = ['pi-ext/guard.ts', 'pi-ext/other.ts', 'README.md'].map((name) => ({
-    name: `pkg/${name}`,
-    dir: false,
-    async: async () => {
-      read.push(name);
-      return Buffer.from(name);
-    },
-  }));
-  const digests = await piExtensionDigestsFromEntries(entries, 'pkg/', ['pi-ext/guard.ts']);
-  expect(read).toEqual(['pi-ext/guard.ts']);
-  expect([...digests.keys()]).toEqual(['pi-ext/guard.ts']);
-});

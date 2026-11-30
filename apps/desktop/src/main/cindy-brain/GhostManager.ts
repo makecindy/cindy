@@ -81,6 +81,8 @@ import {
   collectGhostContentFiles,
   hashGhostContentBuffers,
   hashGhostContentFiles,
+  hashGhostContentRoot,
+  hashApprovedPluginTree,
   resolveGhostContentPathSync,
   type GhostDirEntryKind,
 } from './ghostContentTree.js';
@@ -772,21 +774,7 @@ function canTakeBareKey(
  * 只读声明路径的摘要：包内其它文件（合法 Node 插件可达 256 MiB）不参与，避免每次安装
  * 整包解压一遍。`entries` 是包投影里已有的条目，查找按名字精确命中。
  */
-export async function piExtensionDigestsFromEntries(
-  entries: readonly { name: string; dir: boolean; async(type: 'nodebuffer'): Promise<Uint8Array> }[],
-  prefix: string,
-  paths: readonly string[],
-): Promise<Map<string, string>> {
-  const byName = new Map<string, (typeof entries)[number]>();
-  for (const entry of entries) if (!entry.dir) byName.set(entry.name, entry);
-  const digests = new Map<string, string>();
-  for (const rel of paths) {
-    const entry = byName.get(prefix + rel);
-    if (!entry) continue;
-    digests.set(rel, crypto.createHash('sha256').update(await entry.async('nodebuffer')).digest('hex'));
-  }
-  return digests;
-}
+
 
 export class GhostManager {
   private readonly notificationIndex = new GhostNotificationIndex({
@@ -2165,50 +2153,46 @@ export class GhostManager {
    * 会在任务里执行的代码，不能沿用上一次的确认。摘要同样取自包投影（published 之后 finalDir
    * 漂移由快照对账拒绝，不在这里钉批准基线）。缺失或越界的文件不获批，运行时也拒绝加载。
    */
+  /**
+   * `piExtensions` 的批准事实按「路径@内容树摘要」记录。摘要从**解压后的目录**算（整包安装用
+   * staging 目录，目录安装用源目录），与加载端从磁盘重算是同一个函数、同一份排除规则
+   * （点文件不算内容，安装期写入的 `.disabled` / `.cindy-trust.json` 自然被排除）。
+   */
   private async sealPiExtensionApprovals<T extends { approvedPiExtensions?: string[] }>(
     values: T,
-    read: (rel: string) => Promise<string | null>,
+    treeDigest: string | null,
     previous: readonly string[] | null,
     confirmed: readonly string[] | null,
   ): Promise<T> {
     const declared = values.approvedPiExtensions;
     if (!declared || declared.length === 0) return values;
-    // 入参可能已经是「路径@摘要」：读字节前必须归一到裸路径，否则已盖章条目取不到摘要会被清空。
     const declaredPaths = declaredFileEntryPaths(declared);
-    const digests = new Map<string, string | null>();
-    for (const rel of declaredPaths) digests.set(rel, await read(rel));
-    return { ...values, approvedPiExtensions: sealDeclaredFileEntries(declaredPaths, (rel) => digests.get(rel) ?? null, previous, confirmed) };
+    return {
+      ...values,
+      approvedPiExtensions: sealDeclaredFileEntries(declaredPaths, () => treeDigest, previous, confirmed),
+    };
+  }
+
+  /** 声明的扩展一个都没有时不读目录（普通安装不必为它算树摘要）。 */
+  private async piExtensionTreeDigest(dir: string, manifest: GhostManifest): Promise<string | null> {
+    const declared = declaredFileApprovals(manifest).approvedPiExtensions ?? [];
+    if (declared.length === 0) return null;
+    return hashApprovedPluginTree(dir, 'approved Pi extension plugin').catch(() => null);
   }
 
   /**
-   * `piExtensions` 的批准事实按「路径@内容摘要」记录：换掉同一路径的字节就是换了一份
-   * 会在任务里执行的代码，不能沿用上一次的确认。摘要取自包投影（published 之后 finalDir
-   * 漂移由快照对账拒绝，不在这里钉批准基线）。缺失或越界的文件不获批，运行时也拒绝加载。
+   * `piExtensions` 的批准事实按「路径@内容树摘要」记录。整包安装时用**包内条目**算树摘要，
+   * 与安装后目录的树摘要同口径（两边都跳过点文件：安装期写入的 `.disabled` /
+   * `.cindy-trust.json` 不参与），因此加载端可以从磁盘重算同一份值。
    */
-  private async sealPiExtensionApprovalsFromPackage<T extends { approvedPiExtensions?: string[] }>(
-    values: T,
-    allEntries: JSZip.JSZipObject[],
-    prefix: string,
-    previous: readonly string[] | null = null,
-    confirmed: readonly string[] | null = null,
-  ): Promise<T> {
-    // 没声明扩展的安装不必读包内任何文件：先看有没有，再决定是否物化。
-    const declaredPaths = declaredFileEntryPaths(values.approvedPiExtensions ?? []);
-    if (declaredPaths.length === 0) return values;
-    const digests = await piExtensionDigestsFromEntries(allEntries, prefix, declaredPaths);
-    return this.sealPiExtensionApprovals(values, async (rel) => digests.get(rel) ?? null, previous, confirmed);
-  }
-
   private async sealPiExtensionApprovalsFromDir<T extends { approvedPiExtensions?: string[] }>(
     values: T,
     dir: string,
   ): Promise<T> {
+    // 目录安装与整包安装同一口径：批准单位是那颗内容树的摘要，不是入口这一个文件。
     return this.sealPiExtensionApprovals(
       values,
-      (rel) => fs.promises
-        .readFile(path.join(dir, rel))
-        .then((bytes) => crypto.createHash('sha256').update(bytes).digest('hex'))
-        .catch(() => null),
+      await hashApprovedPluginTree(dir, 'approved Pi extension plugin').catch(() => null),
       null,
       declaredFileEntryPaths(values.approvedPiExtensions),
     );
@@ -4535,8 +4519,12 @@ export class GhostManager {
           ...(opts?.delegationCapabilityApproved === true && approvedManifest.agent?.tasks === true && approvedManifest.agent.targets === true && approvedManifest.agent.delegation === true ? {delegationCapabilityApproved:true as const} : {}),
           ...(opts?.approvedControlPoints?.length ? { approvedControlPoints: opts.approvedControlPoints } : {}),
           ...(opts?.approvedAutoTools?.length ? { approvedAutoTools: opts.approvedAutoTools } : {}),
-          ...(await this.sealPiExtensionApprovalsFromPackage(pickDeclaredFileApprovals(opts ?? {}), allEntries, prefix, null,
-            pickDeclaredFileApprovals(opts ?? {}).approvedPiExtensions ?? null)),
+          ...(await this.sealPiExtensionApprovals(
+            pickDeclaredFileApprovals(opts ?? {}),
+            await this.piExtensionTreeDigest(finalDir, approvedManifest),
+            null,
+            pickDeclaredFileApprovals(opts ?? {}).approvedPiExtensions ?? null,
+          )),
           approvedCindyModelActions: opts?.approvedCindyModelActions,
           ...(opts?.observeCapabilityApproved === true && approvedManifest.agent?.observe === true ? {observeCapabilityApproved:true as const} : {}),
           ...(opts?.companionsCapabilityApproved === true && approvedManifest.agent?.companions === true ? { companionsCapabilityApproved: true as const } : {}),
@@ -5064,14 +5052,13 @@ export class GhostManager {
         ],
         // 三项“随包文件”能力(执行引擎 / Pi 扩展 / 文件打开器)同口径：同实例延续已批准项
         // (按新 manifest 过滤)，本次确认新显示的并入，换源不继承。合并规则只在 ghost.ts 里写一次。
-        ...(await this.sealPiExtensionApprovalsFromPackage(
+        ...(await this.sealPiExtensionApprovals(
           mergeDeclaredFileApprovals(
             pickDeclaredFileApprovals(opts ?? {}),
             archiveId === undefined && approvalResult.state === 'approved' ? approvalResult.receipt : null,
             approvedManifest,
           ),
-          allEntries,
-          prefix,
+          await this.piExtensionTreeDigest(finalDir, approvedManifest),
           archiveId === undefined && approvalResult.state === 'approved'
             ? approvalResult.receipt.approvedPiExtensions ?? null
             : null,
@@ -6010,12 +5997,7 @@ async function copyBundledSeedDirectory(from: string, to: string): Promise<void>
  * 本身就是缺陷温床。
  */
 async function hashApprovedDirectory(root: string): Promise<string> {
-  const tree = await collectGhostContentFiles(root, {
-    dotEntries: 'skip',
-    nonRegular: 'throw',
-    label: 'bundled Plugin',
-  });
-  return hashGhostContentFiles(root, tree.files, tree.rootIdentity);
+  return hashGhostContentRoot(root, 'bundled Plugin');
 }
 
 /**

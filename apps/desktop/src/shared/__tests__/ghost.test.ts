@@ -5533,11 +5533,13 @@ describe('piExtensions declaration', () => {
       piExtensions: ['extensions/guard.ts', 'extensions/scan.js'] });
     if (!manifest.ok) throw new Error(manifest.reason);
     const installed = (extra: Partial<InstalledGhost>) => ({ manifest: manifest.manifest, dir: '/fixture',
-      enabled: true, approval: { state: 'approved', revision: 'one' }, ...extra }) as InstalledGhost;
-    expect(approvedGhostPiExtensions(installed({ approvedPiExtensions: ['extensions/scan.js'] })))
-      .toEqual(['extensions/scan.js']);
+      enabled: true, approval: { state: 'approved', revision: 'one' }, packageSha256: 'pkg-one', ...extra }) as InstalledGhost;
+    // 批准单位是「路径@安装时的内容摘要」：裸路径（旧字段）不加载；摘要是否等于磁盘上的内容树由加载器判定。
+    expect(approvedGhostPiExtensions(installed({ approvedPiExtensions: ['extensions/scan.js@abc'] })))
+      .toEqual(['extensions/scan.js@abc']);
+    expect(approvedGhostPiExtensions(installed({ approvedPiExtensions: ['extensions/scan.js'] }))).toEqual([]);
     expect(approvedGhostPiExtensions(installed({}))).toEqual([]);
-    expect(approvedGhostPiExtensions(installed({ enabled: false, approvedPiExtensions: ['extensions/guard.ts'] }))).toEqual([]);
+    expect(approvedGhostPiExtensions(installed({ enabled: false, approvedPiExtensions: ['extensions/guard.ts@pkg-one'] }))).toEqual([]);
     // Receipt 是磁盘 JSON:`validateReceipt` 原样传进来,损坏字段只当「没批准」,
     // 不能抛错打断整个插件扫描;也不能把字符串当成子串命中的批准。
     expect(approvedGhostPiExtensions(installed({ approvedPiExtensions: 7 as unknown as string[] }))).toEqual([]);
@@ -5548,11 +5550,11 @@ describe('piExtensions declaration', () => {
       ...manifest.manifest, piExtensions: ['extensions/guard.ts', 'extensions/scan.js'] });
     expect(update.added.map(item => item.key)).toEqual(['pi-extensions']);
     // 批准事实存成 `路径@摘要` 后，未变的文件不能被当成新增权限（否则后台自动更新永远被拒）。
-    const sealed = installed({ approvedPiExtensions: ['extensions/guard.ts@f00d'] });
+    const sealed = installed({ approvedPiExtensions: ['extensions/guard.ts@pkg-one'] });
     expect(diffInstalledGhostPermissionItems(sealed, { ...manifest.manifest, piExtensions: ['extensions/guard.ts'] }).added)
       .toEqual([]);
     expect(approvedGhostPiExtensions({ ...sealed, manifest: { ...manifest.manifest, piExtensions: ['extensions/guard.ts'] } }))
-      .toEqual(['extensions/guard.ts@f00d']);
+      .toEqual(['extensions/guard.ts@pkg-one']);
   });
 
   it('never re-seals bytes that changed after the approval', () => {

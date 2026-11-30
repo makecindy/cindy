@@ -2489,7 +2489,9 @@ export function declaredFileEntryPath(entry: string): string {
 
 export function declaredFileEntryDigest(entry: string): string | null {
   const at = entry.lastIndexOf('@');
-  return at > 0 ? entry.slice(at + 1) : null;
+  if (at <= 0) return null;
+  const digest = entry.slice(at + 1);
+  return digest.length > 0 ? digest : null;
 }
 
 /**
@@ -2541,7 +2543,13 @@ export function approvedGhostPiExtensions(
   ghost: Pick<InstalledGhost, 'enabled' | 'manifest' | 'approval' | 'approvedPiExtensions'>,
 ): string[] {
   if (!ghost.enabled || ghost.approval.state !== 'approved') return [];
-  const approved = new Map(approvedEntries(ghost.approvedPiExtensions).map((entry) => [declaredFileEntryPath(entry), entry]));
+  // 批准单位是**整棵内容树**的摘要：入口可以加载同目录的模块，只钉入口挡不住
+  // 「入口不动、辅助代码换掉」。摘要由加载端从磁盘重算后核对。
+  const approved = new Map(
+    approvedEntries(ghost.approvedPiExtensions)
+      .filter((entry) => declaredFileEntryDigest(entry) !== null)
+      .map((entry) => [declaredFileEntryPath(entry), entry]),
+  );
   return declaredGhostPiExtensions(ghost.manifest).flatMap((entry) => {
     const approval = approved.get(entry);
     return approval ? [approval] : [];

@@ -136,6 +136,8 @@ export interface CollectGhostContentOptions {
    * 的文件,所以它们既不会被当代码加载、也不会被当技能读取。
    */
   dotEntries: 'include' | 'skip';
+  /** 指定相对路径不进指纹(宿主自己写的状态文件)。 */
+  exclude?: (relativePath: string) => boolean;
   /**
    * 非普通条目(链接 / FIFO 等):`throw` = 立即拒(授权判据路径);`flag` = 只翻
    * `hasNonRegularEntry`,不进内容指纹(对账判据路径 —— 需要"判不一致"而不是抛错,
@@ -326,6 +328,7 @@ export async function collectGhostContentFiles(
         hasNonRegularEntry = true;
         continue;
       }
+      if (options.exclude?.(relativePath)) continue;
       if (isDotEntry && options.dotEntries === 'skip') continue;
       if (kind === 'directory') {
         await collect(relativePath);
@@ -358,6 +361,39 @@ export async function collectGhostContentFiles(
  * JSZip 投影)算批准基线,而不是从已公开的可变安装目录首读 —— 后者在 publish 与
  * 首次 hash 之间被换过的字节会自洽地成为批准事实(权威判据被污染源初始化)。
  */
+/**
+ * 目录根的整树指纹:遍历策略「点开头不算内容、非普通条目一律拒」+ 同一 framing 的哈希。
+ *
+ * 授权判据必须取自磁盘当前字节,不能取库里的字符串:库里的值只能证明“当初是什么”,
+ * 证明不了“现在运行的是什么”。插件 Pi 扩展的批准单位就是整棵树 —— 入口可以加载同目录
+ * 的任意模块,只钉入口等于没钉。
+ */
+export async function hashGhostContentRoot(root: string, label: string): Promise<string> {
+  const tree = await collectGhostContentFiles(root, { dotEntries: 'skip', nonRegular: 'throw', label });
+  return hashGhostContentFiles(root, tree.files, tree.rootIdentity);
+}
+
+/** 安装目录里由宿主写入的状态文件:它们不是插件内容,不参与批准基线。 */
+const HOST_STATE_FILES = new Set(['.disabled', '.cindy-trust.json']);
+
+/**
+ * 插件 Pi 扩展的批准基线:整个安装目录里**每一个能被加载的字节**。
+ *
+ * 与 `hashGhostContentRoot` 的唯一区别是点开头目录也进指纹。扩展代码里一句
+ * `import './.hidden/x.js'` 就能把点目录里的文件加载进来,所以“声明路径不可能
+ * 指向点开头目录”只说明不能把点目录里的文件**当成入口**,不能说明它不可执行。
+ * 排除的只有宿主自己写的那两个状态文件 —— 它们不参与加载。
+ */
+export async function hashApprovedPluginTree(root: string, label: string): Promise<string> {
+  const tree = await collectGhostContentFiles(root, {
+    dotEntries: 'include',
+    nonRegular: 'throw',
+    label,
+    exclude: (relativePath) => HOST_STATE_FILES.has(relativePath),
+  });
+  return hashGhostContentFiles(root, tree.files, tree.rootIdentity);
+}
+
 export function hashGhostContentBuffers(files: readonly { path: string; bytes: Buffer }[]): string {
   const hash = crypto.createHash('sha256');
   hash.update('cindy-ghost-content-v2\0');
