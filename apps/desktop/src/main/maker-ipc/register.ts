@@ -219,7 +219,7 @@ import { clearPersonalChannelsForCompanion } from '../im/shared/personalChannelI
 import { clearOfficialCompanionAssignments } from '../hook-control/ipc.js';
 import { configureBotImLaneRuntime } from '../im/shared/botImLaneRuntime.js';
 import { markImSessionManualRouteOverride } from '../im/shared/manualRouteOverride.js';
-import { configureAppDefaultModelSelection, inspectAppDefaultModel, teammatePluginEngineModelChoices } from './appDefaultModelControl.js';
+import { configureAppDefaultModelSelection, configureTaskModelGroupPreview, inspectAppDefaultModel, teammatePluginEngineModelChoices } from './appDefaultModelControl.js';
 import { configureCloudMemoryManagement, configureCloudMcpCredentials } from '../host-settings/managementData.js';
 import { cloudMcpCredentialStore } from '../secrets/providerSecretStore.js';
 import { cloudManagementProviderRegistry, isCloudManagementInvocation, cloudManagementExecution, registerPrivateCloudManagementCall } from '../host-settings/managementCalls.js';
@@ -18708,11 +18708,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   setBotCapabilityAgentKindResolver(async (sessionId, chain) =>
     (await reconcileBotModelRoute.preview(sessionId, chain))?.agentKind ?? null);
-  // New companion conversations start on the group's current pick (model-groups.md §6.2).
-  setBotModelGroupPreview(async (groupId) => {
+  // New companion conversations and saved companion validation resolve a group to its current pick (model-groups.md §6.2).
+  const previewBotModelGroup = async (groupId: string) => {
     const pick = await pickModelGroupRoute(groupId, { dryRun: true });
     return pick && modelGroupCandidateRoute(pick.route, groupId, pick.route.effort);
-  });
+  };
+  setBotModelGroupPreview(previewBotModelGroup);
+  configureTaskModelGroupPreview(previewBotModelGroup);
 
   const readBotFallbackCandidate = async (
     sessionId: string,
