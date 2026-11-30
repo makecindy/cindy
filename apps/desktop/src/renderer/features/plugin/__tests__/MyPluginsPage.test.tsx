@@ -1412,6 +1412,125 @@ describe('My Plugins facts', () => {
 });
 
 
+// Greptile review on #12495 (server-channel-review: a hidden component stops reading). Minimal
+// failing inputs: opening a team detail directly read the public list, and a window focus or a public
+// review result while it stayed open read it again; showing a public detail and coming back re-read
+// the unchanged team list. A list hidden behind a detail reads once on return only when something
+// moved meanwhile or nothing was read yet; returning from a team detail reads the team list once,
+// because writes made there (delist, audience, maintainers) move no signal. Tier: jsdom.
+describe('lists hidden behind a detail', () => {
+  const team1 = { id: 'team-1', ghostId: 'meeting-notes', name: 'Meeting Notes', myRole: 'creator', status: 'active',
+    currentRelease: { id: 'r1', version: '1.0.0', reviewStatus: 'approved' },
+    latestRelease: { id: 'r1', version: '1.0.0', reviewStatus: 'approved' }, pendingRelease: null };
+  const teamDetail = { ...team1, namespace: 'acme', description: '', disabledByAdmin: false, latestReviewEvent: null,
+    visibilityAudience: { type: 'all' }, visibilityAudienceMembers: [] };
+  let listPlugins: ReturnType<typeof vi.fn>;
+  let plugin: ReturnType<typeof vi.fn>;
+  beforeEach(() => {
+    listPlugins = vi.fn(async () => ({ nextCursor: null, plugins: [team1] }));
+    plugin = vi.fn(async () => teamDetail);
+    Object.assign(window, { electronAPI: { pluginAuthor: { listPlugins, plugin, maintainers: vi.fn(async () => []),
+      releases: vi.fn(async () => ({ nextCursor: null, releases: [] })) } } });
+    auth.membershipKind = 'org';
+  });
+  afterEach(() => {
+    auth.membershipKind = 'personal';
+    reviews.updates = [];
+    reviews.teamChangeToken = null;
+    publishing.publishedSignal = 0;
+    Object.assign(window, { electronAPI: undefined });
+  });
+  const page = (api: PluginContributionsApi, entry: string) => <StrictMode><MemoryRouter initialEntries={[entry]}>
+    <MyPluginsPage localPlugins={[]} installedPluginCount={0} reader={api} cache={{}} onSubmitUpdate={vi.fn()} onViewLocal={vi.fn()} />
+  </MemoryRouter></StrictMode>;
+  const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  const publicResult = (key: string) => {
+    reviews.updates = [{ pluginId: 'plugin-1', key, status: 'approved', unread: true } as PluginReviewUpdate];
+  };
+  const back = () => fireEvent.click(screen.getByRole('button', { name: `${prefix}.backToPublish` }));
+
+  it('does not read the public list behind a team detail opened directly and reads it once on return', async () => {
+    const api = reader();
+    const { rerender } = render(page(api, '/plugins?myPlugins=1&teamPlugin=team-1'));
+    await waitFor(() => expect(plugin).toHaveBeenCalled());
+    await settle();
+    expect(api.list).not.toHaveBeenCalled();
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    publicResult('k1');
+    rerender(page(api, '/plugins?myPlugins=1&teamPlugin=team-1'));
+    await settle();
+    expect(api.list).not.toHaveBeenCalled();
+    expect(listPlugins).not.toHaveBeenCalled();
+    back();
+    await waitFor(() => expect(api.list).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(listPlugins).toHaveBeenCalledTimes(1));
+    await settle();
+    expect(api.list).toHaveBeenCalledTimes(1);
+    expect(listPlugins).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads a list hidden behind a detail on return only when something moved meanwhile', async () => {
+    const api = reader();
+    const entry = '/plugins?myPlugins=1';
+    const { rerender } = render(page(api, entry));
+    await waitFor(() => expect(api.list).toHaveBeenCalled());
+    await waitFor(() => expect(listPlugins).toHaveBeenCalled());
+    await settle();
+    const teamGroup = () => screen.getByRole('region', { name: 'settings.ghosts.page.origin.organization' });
+    let publicReads = vi.mocked(api.list).mock.calls.length;
+    let teamReads = listPlugins.mock.calls.length;
+
+    // Team detail, nothing new: the public list is not read on return; the team list once.
+    fireEvent.click(within(teamGroup()).getByText('Meeting Notes'));
+    await waitFor(() => expect(plugin).toHaveBeenCalled());
+    await settle();
+    expect(vi.mocked(api.list).mock.calls.length).toBe(publicReads);
+    expect(listPlugins.mock.calls.length).toBe(teamReads);
+    back();
+    await waitFor(() => expect(listPlugins.mock.calls.length).toBe(teamReads + 1));
+    await settle();
+    expect(vi.mocked(api.list).mock.calls.length).toBe(publicReads);
+    expect(listPlugins.mock.calls.length).toBe(teamReads + 1);
+
+    // Team detail while a public review result arrives: one public read on return, none before.
+    fireEvent.click(within(teamGroup()).getByText('Meeting Notes'));
+    await waitFor(() => expect(screen.getByRole('button', { name: `${prefix}.backToPublish` })).toBeTruthy());
+    publicResult('k2');
+    rerender(page(api, entry));
+    await settle();
+    expect(vi.mocked(api.list).mock.calls.length).toBe(publicReads);
+    back();
+    await waitFor(() => expect(vi.mocked(api.list).mock.calls.length).toBe(publicReads + 1));
+    await settle();
+    expect(vi.mocked(api.list).mock.calls.length).toBe(publicReads + 1);
+
+    // Public detail, nothing new for the team: the team list is not read on return.
+    teamReads = listPlugins.mock.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: /My Plugin/ }));
+    await waitFor(() => expect(api.detail).toHaveBeenCalled());
+    await settle();
+    back();
+    await waitFor(() => expect(teamGroup()).toBeTruthy());
+    await settle();
+    expect(listPlugins.mock.calls.length).toBe(teamReads);
+
+    // Public detail while a team publish and a change signal arrive: no team read before, one after.
+    fireEvent.click(screen.getByRole('button', { name: /My Plugin/ }));
+    await waitFor(() => expect(screen.getByRole('button', { name: `${prefix}.backToPublish` })).toBeTruthy());
+    publishing.publishedSignal = 1;
+    rerender(page(api, entry));
+    reviews.teamChangeToken = '["t",2]';
+    rerender(page(api, entry));
+    await settle();
+    expect(listPlugins.mock.calls.length).toBe(teamReads);
+    publicReads = vi.mocked(api.list).mock.calls.length;
+    back();
+    await waitFor(() => expect(listPlugins.mock.calls.length).toBe(teamReads + 1));
+    await settle();
+    expect(listPlugins.mock.calls.length).toBe(teamReads + 1);
+  });
+});
+
 describe('cancelling a version review', () => {
   it.each(['cancelled', 'approved'] as const)('shows the actual %s outcome and sends the displayed revision only', async status => {
     const api = reader();

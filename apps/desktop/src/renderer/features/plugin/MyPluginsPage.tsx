@@ -171,6 +171,10 @@ export function MyPluginsPage({
   const detail = ownerMatches ? storedDetail : null;
   const failure = ownerMatches ? storedFailure : null;
   const loading = ownerMatches && storedLoading;
+  const publicListPage = useRef(page);
+  publicListPage.current = page;
+  const publicListLoading = useRef(loading);
+  publicListLoading.current = loading;
   const request = useRef(0);
   const mounted = useRef(true);
   const currentOwner = useRef(ownerKey);
@@ -203,8 +207,26 @@ export function MyPluginsPage({
   const teamSignal = JSON.stringify([teamReviewSignal, reviewUpdates.teamChangeToken, teamPublishedSignal]);
   const shownTeamSignal = useRef(teamSignal);
   if (windowShown) shownTeamSignal.current = teamSignal;
+  // A list hidden behind a detail does not read either (server-channel-review; #12495 Greptile): the
+  // team list is off while a detail is shown and, shown again, reads once only when its key moved
+  // meanwhile (useTeamPlugins). Writes made in a team detail (delist, audience, maintainers) move no
+  // signal, so returning from one reads the list once.
+  const teamDetailReturns = useRef(0);
+  const lastTeamPluginId = useRef(teamPluginId);
+  if (lastTeamPluginId.current !== teamPluginId) {
+    if (lastTeamPluginId.current && !teamPluginId) teamDetailReturns.current += 1;
+    lastTeamPluginId.current = teamPluginId;
+  }
   const team = useTeamPlugins(Boolean(isOrg) && ownerMatches && !teamPluginId && !selectedId, ownerKey,
-    JSON.stringify([teamRefresh, shownTeamSignal.current]));
+    JSON.stringify([teamRefresh, shownTeamSignal.current, teamDetailReturns.current]));
+  // The public list is hidden while a team detail is open: its first read, review-result and
+  // foreground refreshes are skipped and remembered, and coming back reads once only if one was
+  // skipped, nothing was read yet, or a read was cut off when the detail opened.
+  const publicListHidden = Boolean(teamPluginId) && !selectedId;
+  const publicListHiddenRef = useRef(publicListHidden);
+  publicListHiddenRef.current = publicListHidden;
+  const publicListSkipped = useRef(false);
+  const publicListWasHidden = useRef(false);
   const teamLocalPlugins = teamPublishing?.plugins ?? [];
   const openTeamDetail = (pluginId: string) => {
     if (scrollFrame.current) listScroll.current = scrollFrame.current.scrollTop;
@@ -285,6 +307,10 @@ export function MyPluginsPage({
   const refresh = useCallback(
     async (cursor?: string) => {
       if (!contributor || !ownerMatches) return;
+      if (!selectedId && publicListHiddenRef.current) {
+        publicListSkipped.current = true;
+        return;
+      }
       const id = ++request.current;
       const owner = ownerKey;
       setLoading(true);
@@ -353,12 +379,25 @@ export function MyPluginsPage({
     if (!selectedId) {
       /* Retain this account's list while returning from a detail. */
     } else setDetail((current) => (current?.plugin.pluginId === selectedId ? current : null));
+    const invalidate = () => { request.current++; };
+    if (publicListHidden) {
+      // Hiding cuts off a read in flight (or finds none done yet); anything changing while hidden
+      // (a submission) also needs a read on return.
+      if (publicListWasHidden.current || publicListLoading.current || !publicListPage.current)
+        publicListSkipped.current = true;
+      publicListWasHidden.current = true;
+      return invalidate;
+    }
+    const returning = publicListWasHidden.current;
+    publicListWasHidden.current = false;
+    if (returning && !publicListSkipped.current) return invalidate;
+    publicListSkipped.current = false;
     const timer = window.setTimeout(() => void refresh(), query ? 200 : 0);
     return () => {
       window.clearTimeout(timer);
-      request.current++;
+      invalidate();
     };
-  }, [refresh, selectedId, query, filter, submissionRevision]);
+  }, [refresh, selectedId, query, filter, submissionRevision, publicListHidden]);
   const loadVersions = useCallback(
     async (cursor?: string) => {
       if (!selectedId || !contributor || !ownerMatches) return;
