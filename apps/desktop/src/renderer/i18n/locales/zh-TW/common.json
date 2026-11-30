@@ -13628,7 +13628,7 @@
         "off": "使用語音合成",
         "proTitle": "即時語音 Pro",
         "proCostHint": "進階方案（Pro）提供更強的口語理解與指令遵循能力，單價高於標準方案，費用依實際用量由個人或企業額度承擔。",
-        "byokHint": "亦支援自備 OpenAI、阿里雲百煉、智譜 GLM 或相容代理的 API Key。",
+        "byokHint": "亦支援自備 OpenAI、阿里雲百煉、智譜 GLM 或相容的 API 中轉服務的 API Key。",
         "manageByok": "自備 API Key"
       },
       "openConversation": "開啟對話",

@@ -13628,7 +13628,7 @@
         "off": "使用语音合成",
         "proTitle": "实时语音 Pro",
         "proCostHint": "进阶档（Pro）提供更强的口语理解和指令遵循能力，单价高于标准档，费用按实际用量由个人或企业额度承担。",
-        "byokHint": "也支持自带 OpenAI、阿里云百炼、智谱 GLM 或兼容代理的 API Key。",
+        "byokHint": "也支持自带 OpenAI、阿里云百炼、智谱 GLM 或兼容的 API 中转服务的 API Key。",
         "manageByok": "自带 API Key"
       },
       "openConversation": "打开对话",

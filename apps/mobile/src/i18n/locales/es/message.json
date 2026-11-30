@@ -95,7 +95,7 @@
       "manualVoice": "Introducir ID de voz manualmente",
       "manualVoicePlaceholder": "Introduce un ID de voz, p. ej. marin",
       "applyVoice": "Guardar",
-      "scopeFootnote": "El modelo y la voz se guardan solo para este compañero y se sincronizan entre móvil y escritorio.",
+      "scopeFootnote": "El modelo y la voz se guardan solo para este amigo y se sincronizan entre móvil y escritorio.",
       "nextCallHint": "Los cambios se aplicarán en tu próxima llamada de voz sin interrumpir la actual.",
       "offline": "\"{{device}}\" está sin conexión. Vuelve a conectar para cambiar los ajustes de voz.",
       "hostUpgrade": "Cindy en \"{{device}}\" aún no admite ajustes de voz desde el móvil. Actualiza la app de escritorio.",
