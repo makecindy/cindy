@@ -24603,8 +24603,9 @@
       "computers_many": "{{count}} computadores",
       "computers_other": "{{count}} computadores",
       "hiddenTag": "Oculta",
-      "show": "Mostrar no seletor de modelos",
-      "routedAccounts": "Cada uma destas contas é uma fonte própria na rota «{{route}}» do encaminhamento inteligente: qual é usada e por que ordem define-se lá.",
+      "show": "Disponibilizar esta rota ao escolher um modelo",
+      "hiddenHint": "Desativado. As fontes aparecem separadamente ao escolher um modelo. As fontes e a sua ordem são mantidas. As tarefas que já utilizam esta rota continuam a utilizá-la.",
+      "routedAccounts": "Ao escolher a rota inteligente «{{route}}», cada conta é uma fonte distinta. Quando um grupo de computadores escolhe este computador, são utilizadas apenas as contas deste computador.",
       "viewInRouting": "Ver em Roteamento inteligente"
     },
     "sources": {

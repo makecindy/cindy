@@ -24255,8 +24255,9 @@
       "computers_one": "{{count}} 机",
       "computers_other": "{{count}} 机",
       "hiddenTag": "已隐",
-      "show": "择模型时列之",
-      "routedAccounts": "此诸账号于智能路由「{{route}}」中各为一源：此番用谁、孰先孰后，皆于彼处定之。",
+      "show": "择模型时列此路由",
+      "hiddenHint": "已闭。择模型时诸源分列。源及次序皆存，既用此路由之任务仍循之。",
+      "routedAccounts": "择智能路由「{{route}}」时，诸账号各为一源。径用电脑组而择中本机，则仅用本机之账号。",
       "viewInRouting": "于智能路由观之"
     },
     "sources": {

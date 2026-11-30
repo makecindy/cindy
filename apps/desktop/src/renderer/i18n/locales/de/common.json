@@ -24358,8 +24358,9 @@
       "computers_one": "{{count}} Computer",
       "computers_other": "{{count}} Computer",
       "hiddenTag": "Ausgeblendet",
-      "show": "In der Modellauswahl anzeigen",
-      "routedAccounts": "Jedes dieser Konten ist in der Route „{{route}}“ des Smart Routings eine eigene Quelle: Welches genutzt wird und in welcher Reihenfolge, wird dort festgelegt.",
+      "show": "Diese Route bei der Modellauswahl anbieten",
+      "hiddenHint": "Aus. Die Quellen erscheinen einzeln in der Modellauswahl. Quellen und Reihenfolge bleiben gespeichert. Laufende Aufgaben verwenden diese Route weiterhin, wenn sie bereits ausgewählt war.",
+      "routedAccounts": "Bei der Smart-Routing-Route „{{route}}“ ist jedes Konto eine eigene Quelle. Wählt eine Computergruppe diesen Computer aus, werden nur dessen Konten verwendet.",
       "viewInRouting": "Unter „Smartes Routing“ ansehen"
     },
     "sources": {
