@@ -79,22 +79,32 @@ export function RemoteBuddyModelsPage({ deviceId, onBack }: { deviceId: string; 
     try { await work(); } catch { saveFailed(); } finally { setSaving(false); }
   };
   const saveQueueRef = useRef<ReturnType<typeof createBuddyModelSaveQueue> | null>(null);
-  saveQueueRef.current ??= createBuddyModelSaveQueue({
-    async save(id, chain) {
-      const store = stores.current.get(id);
-      const currentLoaded = latestRef.current.loaded;
-      const profile = currentLoaded?.profiles[id];
-      if (!store || !currentLoaded || !profile) return;
-      const next = chain
-        ? capabilitiesWithModelChain(profile.capabilities, chain)
-        : capabilitiesFollowingDefault(profile.capabilities, currentLoaded.defaultChain);
-      if (!next) return;
-      const saved = await store.update({ capabilities: next });
-      setLoaded((current) => current && { ...current, profiles: { ...current.profiles, [id]: saved } });
-    },
-    onError: () => latestRef.current.saveFailed(),
-    onBusyChange: setSaving,
-  });
+  useEffect(() => {
+    let active = true;
+    const queue = createBuddyModelSaveQueue({
+      async save(id, chain) {
+        const store = stores.current.get(id);
+        const currentLoaded = latestRef.current.loaded;
+        const profile = currentLoaded?.profiles[id];
+        if (!store || !currentLoaded || !profile) return;
+        const next = chain
+          ? capabilitiesWithModelChain(profile.capabilities, chain)
+          : capabilitiesFollowingDefault(profile.capabilities, currentLoaded.defaultChain);
+        if (!next) return;
+        const saved = await store.update({ capabilities: next });
+        if (active) setLoaded((current) => current && { ...current, profiles: { ...current.profiles, [id]: saved } });
+      },
+      onError: () => latestRef.current.saveFailed(),
+      onBusyChange: setSaving,
+    });
+    saveQueueRef.current = queue;
+    return () => {
+      active = false;
+      queue.dispose();
+      if (saveQueueRef.current === queue) saveQueueRef.current = null;
+      setSaving(false);
+    };
+  }, [deviceId]);
 
   return (
     <SettingsPageScope>

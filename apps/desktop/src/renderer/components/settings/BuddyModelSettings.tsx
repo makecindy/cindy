@@ -4,7 +4,7 @@
  * 在这里改、保存到那台电脑，不跳到伙伴的设置页。伙伴的设置页里只留一行说明和入口。
  * 存下的形状与伙伴自己的设置相同(botModelChainPatch)。
  */
-import { useMemo, useRef, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 import { SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
@@ -57,17 +57,24 @@ export function BuddyModelSettings({ onOpenDevice }: { onOpenDevice?(deviceId: s
   const latestRef = useRef({ roster, defaultChain, failed });
   latestRef.current = { roster, defaultChain, failed };
   const saveQueueRef = useRef<ReturnType<typeof createBuddyModelSaveQueue> | null>(null);
-  saveQueueRef.current ??= createBuddyModelSaveQueue({
-    async save(id, chain) {
-      const bot = latestRef.current.roster.find((item) => item.id === id);
-      if (!bot) return;
-      const next = chain
-        ? capabilitiesWithModelChain(bot.capabilities, chain)
-        : capabilitiesFollowingDefault(bot.capabilities, latestRef.current.defaultChain);
-      if (next) await localBotSettingsTarget.profile.update(bot.id, { capabilities: next });
-    },
-    onError: () => latestRef.current.failed(),
-  });
+  useEffect(() => {
+    const queue = createBuddyModelSaveQueue({
+      async save(id, chain) {
+        const bot = latestRef.current.roster.find((item) => item.id === id);
+        if (!bot) return;
+        const next = chain
+          ? capabilitiesWithModelChain(bot.capabilities, chain)
+          : capabilitiesFollowingDefault(bot.capabilities, latestRef.current.defaultChain);
+        if (next) await localBotSettingsTarget.profile.update(bot.id, { capabilities: next });
+      },
+      onError: () => latestRef.current.failed(),
+    });
+    saveQueueRef.current = queue;
+    return () => {
+      queue.dispose();
+      if (saveQueueRef.current === queue) saveQueueRef.current = null;
+    };
+  }, []);
 
   return (
     <div id={modelGroupsSettings.buddies.targetId}>

@@ -288,4 +288,34 @@ describe('live derived Bot defaults', () => {
     finishers.shift()!();
     expect(onError).not.toHaveBeenCalled();
   });
+
+  it('drops unstarted pending saves and suppresses callbacks after dispose', async () => {
+    const calls: Array<{ id: string; chain: BotModelRoute[] | null }> = [];
+    let rejectInFlight!: (error: Error) => void;
+    const onError = vi.fn();
+    const onBusyChange = vi.fn();
+    const queue = createBuddyModelSaveQueue({
+      save: (id, chain) => {
+        calls.push({ id, chain });
+        return new Promise<void>((_resolve, reject) => { rejectInFlight = reject; });
+      },
+      onError,
+      onBusyChange,
+    });
+    queue.enqueue('filo', [gateway]);
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(onBusyChange).toHaveBeenCalledWith(true);
+
+    // Queued behind the slow in-flight save, then the page unmounts before it can start.
+    queue.enqueue('filo', null);
+    queue.dispose();
+    queue.enqueue('filo', [openai]);
+    rejectInFlight(new Error('slow write failed'));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(calls).toHaveLength(1);
+    expect(onError).not.toHaveBeenCalled();
+    expect(onBusyChange).toHaveBeenCalledTimes(1);
+  });
 });

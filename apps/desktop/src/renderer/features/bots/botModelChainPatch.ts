@@ -76,30 +76,37 @@ export function createBuddyModelSaveQueue(options: {
 }) {
   const pending = new Map<string, BotModelRoute[] | null>();
   const inFlight = new Set<string>();
+  let disposed = false;
   const flush = async (id: string) => {
-    if (inFlight.has(id)) return;
+    if (disposed || inFlight.has(id)) return;
     inFlight.add(id);
     if (inFlight.size === 1) options.onBusyChange?.(true);
     try {
       await Promise.resolve();
-      while (pending.has(id)) {
+      while (!disposed && pending.has(id)) {
         const chain = pending.get(id) ?? null;
         pending.delete(id);
         try {
           await options.save(id, chain);
         } catch {
-          if (!pending.has(id)) options.onError();
+          if (!disposed && !pending.has(id)) options.onError();
         }
       }
     } finally {
       inFlight.delete(id);
-      if (inFlight.size === 0) options.onBusyChange?.(false);
+      if (!disposed && inFlight.size === 0) options.onBusyChange?.(false);
     }
   };
   return {
     enqueue(id: string, chain: BotModelRoute[] | null) {
+      if (disposed) return;
       pending.set(id, chain);
       void flush(id);
+    },
+    /** 页面卸载或切换目标时丢弃尚未发出的待写项，已发出的写入照常结束且不再回调旧页面。 */
+    dispose() {
+      disposed = true;
+      pending.clear();
     },
   };
 }
