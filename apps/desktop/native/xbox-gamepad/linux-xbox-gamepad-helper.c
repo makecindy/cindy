@@ -126,8 +126,14 @@ struct gamepad_device {
   /* joydev layout info */
   uint8_t js_axes;
   uint8_t js_buttons;
+  bool js_has_axmap;
+  uint8_t js_axmap[ABS_CNT];
+  bool js_has_btnmap;
+  uint16_t js_btnmap[KEY_MAX - BTN_MISC + 1];
   bool dirty;
 };
+
+typedef void (*frame_emit_fn)(const struct gamepad_device *dev, void *ctx);
 
 static struct gamepad_device g_devices[MAX_DEVICES];
 static char g_last_presence_sig[FAMILY_COUNT][512];
@@ -397,6 +403,14 @@ static void refresh_battery(struct gamepad_device *dev) {
   closedir(dir);
 }
 
+static bool dev_has_lt_trigger_axis(const struct gamepad_device *dev) {
+  return (!dev->use_z_rz_as_right_stick && dev->abs_z.present) || dev->abs_brake.present;
+}
+
+static bool dev_has_rt_trigger_axis(const struct gamepad_device *dev) {
+  return (!dev->use_z_rz_as_right_stick && dev->abs_rz.present) || dev->abs_gas.present;
+}
+
 static void update_evdev_axes(struct gamepad_device *dev) {
   if (dev->abs_x.present) {
     dev->lx = round_axis(normalize_signed_axis(dev->abs_x.value, dev->abs_x.min, dev->abs_x.max));
@@ -422,29 +436,36 @@ static void update_evdev_axes(struct gamepad_device *dev) {
       dev->ry =
           round_axis(-normalize_signed_axis(dev->abs_ry.value, dev->abs_ry.min, dev->abs_ry.max));
     }
-    if (dev->abs_z.present) {
-      dev->lt_analog = round_axis(
-          normalize_trigger_axis(dev->abs_z.value, dev->abs_z.min, dev->abs_z.max));
-      dev->lt_analog_active = trigger_hysteresis(dev->lt_analog_active, dev->lt_analog);
-    } else if (dev->abs_brake.present) {
-      dev->lt_analog = round_axis(
-          normalize_trigger_axis(dev->abs_brake.value, dev->abs_brake.min, dev->abs_brake.max));
-      dev->lt_analog_active = trigger_hysteresis(dev->lt_analog_active, dev->lt_analog);
-    } else {
-      dev->lt_analog = dev->lt_digital ? 1.0 : 0.0;
-    }
-    if (dev->abs_rz.present) {
-      dev->rt_analog = round_axis(
-          normalize_trigger_axis(dev->abs_rz.value, dev->abs_rz.min, dev->abs_rz.max));
-      dev->rt_analog_active = trigger_hysteresis(dev->rt_analog_active, dev->rt_analog);
-    } else if (dev->abs_gas.present) {
-      dev->rt_analog = round_axis(
-          normalize_trigger_axis(dev->abs_gas.value, dev->abs_gas.min, dev->abs_gas.max));
-      dev->rt_analog_active = trigger_hysteresis(dev->rt_analog_active, dev->rt_analog);
-    } else {
-      dev->rt_analog = dev->rt_digital ? 1.0 : 0.0;
-    }
   }
+
+  /* Trigger axes are evaluated independently of right-stick axis selection so pads
+   * using ABS_Z/ABS_RZ as right stick still report digital BTN_TL2/BTN_TR2 (or ABS_BRAKE/ABS_GAS). */
+  if (!dev->use_z_rz_as_right_stick && dev->abs_z.present) {
+    dev->lt_analog =
+        round_axis(normalize_trigger_axis(dev->abs_z.value, dev->abs_z.min, dev->abs_z.max));
+    dev->lt_analog_active = trigger_hysteresis(dev->lt_analog_active, dev->lt_analog);
+  } else if (dev->abs_brake.present) {
+    dev->lt_analog = round_axis(
+        normalize_trigger_axis(dev->abs_brake.value, dev->abs_brake.min, dev->abs_brake.max));
+    dev->lt_analog_active = trigger_hysteresis(dev->lt_analog_active, dev->lt_analog);
+  } else {
+    dev->lt_analog_active = false;
+    dev->lt_analog = dev->lt_digital ? 1.0 : 0.0;
+  }
+
+  if (!dev->use_z_rz_as_right_stick && dev->abs_rz.present) {
+    dev->rt_analog =
+        round_axis(normalize_trigger_axis(dev->abs_rz.value, dev->abs_rz.min, dev->abs_rz.max));
+    dev->rt_analog_active = trigger_hysteresis(dev->rt_analog_active, dev->rt_analog);
+  } else if (dev->abs_gas.present) {
+    dev->rt_analog = round_axis(
+        normalize_trigger_axis(dev->abs_gas.value, dev->abs_gas.min, dev->abs_gas.max));
+    dev->rt_analog_active = trigger_hysteresis(dev->rt_analog_active, dev->rt_analog);
+  } else {
+    dev->rt_analog_active = false;
+    dev->rt_analog = dev->rt_digital ? 1.0 : 0.0;
+  }
+
   dev->buttons.lt = dev->lt_digital || dev->lt_analog_active;
   dev->buttons.rt = dev->rt_digital || dev->rt_analog_active;
   if (dev->abs_hat0x.present) {
@@ -467,14 +488,14 @@ static void apply_evdev_key(struct gamepad_device *dev, uint16_t code, bool pres
     case BTN_TR: dev->buttons.rb = pressed; break;
     case BTN_TL2:
       dev->lt_digital = pressed;
-      if (!dev->abs_z.present && !dev->abs_brake.present) {
+      if (!dev_has_lt_trigger_axis(dev)) {
         dev->lt_analog = pressed ? 1.0 : 0.0;
       }
       dev->buttons.lt = dev->lt_digital || dev->lt_analog_active;
       break;
     case BTN_TR2:
       dev->rt_digital = pressed;
-      if (!dev->abs_rz.present && !dev->abs_gas.present) {
+      if (!dev_has_rt_trigger_axis(dev)) {
         dev->rt_analog = pressed ? 1.0 : 0.0;
       }
       dev->buttons.rt = dev->rt_digital || dev->rt_analog_active;
@@ -618,11 +639,73 @@ static bool has_open_sys_device(const char *sys_real) {
   return false;
 }
 
+static bool has_open_evdev_sys_device(const char *sys_real) {
+  if (!sys_real[0]) return false;
+  for (int i = 0; i < MAX_DEVICES; i++) {
+    if (g_devices[i].active && g_devices[i].backend == BACKEND_EVDEV &&
+        g_devices[i].sys_device_real[0] &&
+        strcmp(g_devices[i].sys_device_real, sys_real) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static int find_joydev_slot_by_sys_device(const char *sys_real) {
+  if (!sys_real[0]) return -1;
+  for (int i = 0; i < MAX_DEVICES; i++) {
+    if (g_devices[i].active && g_devices[i].backend == BACKEND_JOYDEV &&
+        g_devices[i].sys_device_real[0] &&
+        strcmp(g_devices[i].sys_device_real, sys_real) == 0) {
+      return i;
+    }
+  }
+  return -1;
+}
+
 static int find_free_slot(void) {
   for (int i = 0; i < MAX_DEVICES; i++) {
     if (!g_devices[i].active) return i;
   }
   return -1;
+}
+
+/* Prefer replacing an existing joydev fallback for the same physical device so
+ * hotplug ACL races (js* readable before event*) cleanly upgrade to evdev in-place. */
+static int acquire_evdev_slot(const char *sys_real) {
+  int replace_slot = find_joydev_slot_by_sys_device(sys_real);
+  if (replace_slot >= 0) {
+    close_device(&g_devices[replace_slot]);
+    return replace_slot;
+  }
+  return find_free_slot();
+}
+
+static void init_joydev_axis_capabilities(struct gamepad_device *dev) {
+  dev->abs_rx.present = false;
+  dev->abs_ry.present = false;
+  dev->abs_z.present = false;
+  dev->abs_rz.present = false;
+  dev->abs_brake.present = false;
+  dev->abs_gas.present = false;
+  if (!dev->js_has_axmap) {
+    dev->use_z_rz_as_right_stick = false;
+    return;
+  }
+  uint8_t axis_count = dev->js_axes < ABS_CNT ? dev->js_axes : (uint8_t)ABS_CNT;
+  for (uint8_t i = 0; i < axis_count; i++) {
+    switch (dev->js_axmap[i]) {
+      case ABS_RX: dev->abs_rx.present = true; break;
+      case ABS_RY: dev->abs_ry.present = true; break;
+      case ABS_Z: dev->abs_z.present = true; break;
+      case ABS_RZ: dev->abs_rz.present = true; break;
+      case ABS_BRAKE: dev->abs_brake.present = true; break;
+      case ABS_GAS: dev->abs_gas.present = true; break;
+      default: break;
+    }
+  }
+  dev->use_z_rz_as_right_stick =
+      !dev->abs_rx.present && !dev->abs_ry.present && dev->abs_z.present && dev->abs_rz.present;
 }
 
 static void try_open_evdev(const char *node_name) {
@@ -631,8 +714,10 @@ static void try_open_evdev(const char *node_name) {
   if (n < 0 || (size_t)n >= sizeof(dev_path)) return;
   if (has_open_dev_path(dev_path)) return;
 
-  int slot = find_free_slot();
-  if (slot < 0) return;
+  char sys_real[PATH_MAX];
+  resolve_sys_device_real(node_name, sys_real, sizeof(sys_real));
+  if (has_open_evdev_sys_device(sys_real)) return;
+  if (find_joydev_slot_by_sys_device(sys_real) < 0 && find_free_slot() < 0) return;
 
   int fd = open(dev_path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
   if (fd < 0) return;
@@ -668,13 +753,19 @@ static void try_open_evdev(const char *node_name) {
     return;
   }
 
+  int slot = acquire_evdev_slot(sys_real);
+  if (slot < 0) {
+    close(fd);
+    return;
+  }
+
   struct gamepad_device *dev = &g_devices[slot];
   memset(dev, 0, sizeof(*dev));
   dev->active = true;
   dev->backend = BACKEND_EVDEV;
   dev->fd = fd;
   snprintf(dev->dev_path, sizeof(dev->dev_path), "%s", dev_path);
-  resolve_sys_device_real(node_name, dev->sys_device_real, sizeof(dev->sys_device_real));
+  snprintf(dev->sys_device_real, sizeof(dev->sys_device_real), "%s", sys_real);
 
   if (ioctl(fd, EVIOCGNAME(sizeof(dev->name) - 1), dev->name) < 0 || !dev->name[0]) {
     snprintf(dev->name, sizeof(dev->name), "Linux Gamepad");
@@ -749,6 +840,13 @@ static void try_open_joydev(const char *node_name) {
   dev->fd = fd;
   dev->js_axes = axes;
   dev->js_buttons = buttons;
+  if (ioctl(fd, JSIOCGAXMAP, dev->js_axmap) >= 0) {
+    dev->js_has_axmap = true;
+  }
+  if (ioctl(fd, JSIOCGBTNMAP, dev->js_btnmap) >= 0) {
+    dev->js_has_btnmap = true;
+  }
+  init_joydev_axis_capabilities(dev);
   snprintf(dev->dev_path, sizeof(dev->dev_path), "%s", dev_path);
   snprintf(dev->sys_device_real, sizeof(dev->sys_device_real), "%s", sys_real);
   if (ioctl(fd, JSIOCGNAME(sizeof(dev->name) - 1), dev->name) < 0 || !dev->name[0]) {
@@ -761,10 +859,13 @@ static void try_open_joydev(const char *node_name) {
 }
 
 static struct gamepad_device *primary_device_for_family(enum gamepad_family family) {
+  struct gamepad_device *fallback = NULL;
   for (int i = 0; i < MAX_DEVICES; i++) {
-    if (g_devices[i].active && g_devices[i].family == family) return &g_devices[i];
+    if (!g_devices[i].active || g_devices[i].family != family) continue;
+    if (g_devices[i].backend == BACKEND_EVDEV) return &g_devices[i];
+    if (!fallback) fallback = &g_devices[i];
   }
-  return NULL;
+  return fallback;
 }
 
 static void emit_all_presence(bool force) {
@@ -837,9 +938,48 @@ static void scan_devices(bool force_emit) {
   emit_all_presence(force_emit);
 }
 
+static void emit_frame_if_primary(const struct gamepad_device *dev, void *ctx) {
+  (void)ctx;
+  if (primary_device_for_family(dev->family) == dev) {
+    emit_frame(dev);
+  }
+}
+
+static void process_evdev_event(struct gamepad_device *dev, const struct input_event *ev,
+                                frame_emit_fn on_frame, void *ctx) {
+  if (ev->type == EV_KEY) {
+    apply_evdev_key(dev, ev->code, ev->value != 0);
+    dev->dirty = true;
+  } else if (ev->type == EV_ABS) {
+    switch (ev->code) {
+      case ABS_X: dev->abs_x.value = ev->value; break;
+      case ABS_Y: dev->abs_y.value = ev->value; break;
+      case ABS_RX: dev->abs_rx.value = ev->value; break;
+      case ABS_RY: dev->abs_ry.value = ev->value; break;
+      case ABS_Z: dev->abs_z.value = ev->value; break;
+      case ABS_RZ: dev->abs_rz.value = ev->value; break;
+      case ABS_BRAKE: dev->abs_brake.value = ev->value; break;
+      case ABS_GAS: dev->abs_gas.value = ev->value; break;
+      case ABS_HAT0X: dev->abs_hat0x.value = ev->value; break;
+      case ABS_HAT0Y: dev->abs_hat0y.value = ev->value; break;
+      default: break;
+    }
+    dev->dirty = true;
+  } else if (ev->type == EV_SYN) {
+    if (ev->code == SYN_DROPPED) {
+      sync_evdev_state(dev);
+      dev->dirty = false;
+      if (on_frame) on_frame(dev, ctx);
+    } else if (ev->code == SYN_REPORT && dev->dirty) {
+      update_evdev_axes(dev);
+      dev->dirty = false;
+      if (on_frame) on_frame(dev, ctx);
+    }
+  }
+}
+
 static bool drain_evdev(struct gamepad_device *dev) {
   struct input_event events[64];
-  bool emit_needed = false;
   for (;;) {
     ssize_t n = read(dev->fd, events, sizeof(events));
     if (n < 0) {
@@ -849,46 +989,125 @@ static bool drain_evdev(struct gamepad_device *dev) {
     if (n == 0) return false;
     size_t count = (size_t)n / sizeof(struct input_event);
     for (size_t i = 0; i < count; i++) {
-      const struct input_event *ev = &events[i];
-      if (ev->type == EV_KEY) {
-        apply_evdev_key(dev, ev->code, ev->value != 0);
-        dev->dirty = true;
-      } else if (ev->type == EV_ABS) {
-        switch (ev->code) {
-          case ABS_X: dev->abs_x.value = ev->value; break;
-          case ABS_Y: dev->abs_y.value = ev->value; break;
-          case ABS_RX: dev->abs_rx.value = ev->value; break;
-          case ABS_RY: dev->abs_ry.value = ev->value; break;
-          case ABS_Z: dev->abs_z.value = ev->value; break;
-          case ABS_RZ: dev->abs_rz.value = ev->value; break;
-          case ABS_BRAKE: dev->abs_brake.value = ev->value; break;
-          case ABS_GAS: dev->abs_gas.value = ev->value; break;
-          case ABS_HAT0X: dev->abs_hat0x.value = ev->value; break;
-          case ABS_HAT0Y: dev->abs_hat0y.value = ev->value; break;
-          default: break;
-        }
-        dev->dirty = true;
-      } else if (ev->type == EV_SYN) {
-        if (ev->code == SYN_DROPPED) {
-          sync_evdev_state(dev);
-          dev->dirty = true;
-        } else if (ev->code == SYN_REPORT && dev->dirty) {
-          update_evdev_axes(dev);
-          dev->dirty = false;
-          emit_needed = true;
-        }
-      }
+      process_evdev_event(dev, &events[i], emit_frame_if_primary, NULL);
     }
-  }
-  if (emit_needed && primary_device_for_family(dev->family) == dev) {
-    emit_frame(dev);
   }
   return true;
 }
 
+static void apply_joydev_axis_code(struct gamepad_device *dev, uint8_t abs_code, int16_t raw) {
+  double norm = round_axis(normalize_signed_axis(raw, -32767, 32767));
+  switch (abs_code) {
+    case ABS_X: dev->lx = norm; break;
+    case ABS_Y: dev->ly = round_axis(-norm); break;
+    case ABS_RX:
+      if (!dev->use_z_rz_as_right_stick) dev->rx = norm;
+      break;
+    case ABS_RY:
+      if (!dev->use_z_rz_as_right_stick) dev->ry = round_axis(-norm);
+      break;
+    case ABS_Z:
+      if (dev->use_z_rz_as_right_stick) {
+        dev->rx = norm;
+      } else {
+        dev->lt_analog = round_axis(normalize_trigger_axis(raw, -32767, 32767));
+        dev->lt_analog_active = trigger_hysteresis(dev->lt_analog_active, dev->lt_analog);
+        dev->buttons.lt = dev->lt_digital || dev->lt_analog_active;
+      }
+      break;
+    case ABS_RZ:
+      if (dev->use_z_rz_as_right_stick) {
+        dev->ry = round_axis(-norm);
+      } else {
+        dev->rt_analog = round_axis(normalize_trigger_axis(raw, -32767, 32767));
+        dev->rt_analog_active = trigger_hysteresis(dev->rt_analog_active, dev->rt_analog);
+        dev->buttons.rt = dev->rt_digital || dev->rt_analog_active;
+      }
+      break;
+    case ABS_BRAKE:
+      if (dev->use_z_rz_as_right_stick || !dev->abs_z.present) {
+        dev->lt_analog = round_axis(normalize_trigger_axis(raw, -32767, 32767));
+        dev->lt_analog_active = trigger_hysteresis(dev->lt_analog_active, dev->lt_analog);
+        dev->buttons.lt = dev->lt_digital || dev->lt_analog_active;
+      }
+      break;
+    case ABS_GAS:
+      if (dev->use_z_rz_as_right_stick || !dev->abs_rz.present) {
+        dev->rt_analog = round_axis(normalize_trigger_axis(raw, -32767, 32767));
+        dev->rt_analog_active = trigger_hysteresis(dev->rt_analog_active, dev->rt_analog);
+        dev->buttons.rt = dev->rt_digital || dev->rt_analog_active;
+      }
+      break;
+    case ABS_HAT0X:
+      dev->buttons.dpad_left = raw < -16000;
+      dev->buttons.dpad_right = raw > 16000;
+      break;
+    case ABS_HAT0Y:
+      dev->buttons.dpad_up = raw < -16000;
+      dev->buttons.dpad_down = raw > 16000;
+      break;
+    default: break;
+  }
+}
+
+static void process_joydev_event(struct gamepad_device *dev, const struct js_event *ev,
+                                 bool *pending_frame, frame_emit_fn on_frame, void *ctx) {
+  bool is_init = (ev->type & JS_EVENT_INIT) != 0;
+  uint8_t type = (uint8_t)(ev->type & ~JS_EVENT_INIT);
+  struct button_state prev_buttons = dev->buttons;
+
+  if (type == JS_EVENT_BUTTON) {
+    bool pressed = ev->value != 0;
+    size_t btn_idx = ev->number;
+    if (dev->js_has_btnmap && ev->number < dev->js_buttons &&
+        btn_idx < (sizeof(dev->js_btnmap) / sizeof(dev->js_btnmap[0]))) {
+      apply_evdev_key(dev, dev->js_btnmap[btn_idx], pressed);
+    } else {
+      switch (ev->number) {
+        case 0: dev->buttons.a = pressed; break;
+        case 1: dev->buttons.b = pressed; break;
+        case 2: dev->buttons.x = pressed; break;
+        case 3: dev->buttons.y = pressed; break;
+        case 4: dev->buttons.lb = pressed; break;
+        case 5: dev->buttons.rb = pressed; break;
+        case 6: dev->buttons.view = pressed; break;
+        case 7: dev->buttons.menu = pressed; break;
+        case 8: dev->buttons.xbox = pressed; break;
+        case 9: dev->buttons.ls = pressed; break;
+        case 10: dev->buttons.rs = pressed; break;
+        default: break;
+      }
+    }
+    if (!is_init && on_frame) {
+      *pending_frame = false;
+      on_frame(dev, ctx);
+    } else {
+      *pending_frame = true;
+    }
+  } else if (type == JS_EVENT_AXIS) {
+    if (dev->js_has_axmap && ev->number < dev->js_axes && ev->number < ABS_CNT) {
+      apply_joydev_axis_code(dev, dev->js_axmap[ev->number], ev->value);
+    } else {
+      static const uint8_t default_xbox_axmap[8] = {
+          ABS_X, ABS_Y, ABS_Z, ABS_RX, ABS_RY, ABS_RZ, ABS_HAT0X, ABS_HAT0Y,
+      };
+      if (ev->number < sizeof(default_xbox_axmap)) {
+        apply_joydev_axis_code(dev, default_xbox_axmap[ev->number], ev->value);
+      }
+    }
+    bool button_changed = memcmp(&prev_buttons, &dev->buttons, sizeof(prev_buttons)) != 0;
+    if (!is_init && button_changed && on_frame) {
+      *pending_frame = false;
+      on_frame(dev, ctx);
+    } else {
+      *pending_frame = true;
+    }
+  }
+}
+
 static bool drain_joydev(struct gamepad_device *dev) {
   struct js_event events[64];
-  bool changed = false;
+  bool pending_frame = false;
   for (;;) {
     ssize_t n = read(dev->fd, events, sizeof(events));
     if (n < 0) {
@@ -898,57 +1117,11 @@ static bool drain_joydev(struct gamepad_device *dev) {
     if (n == 0) return false;
     size_t count = (size_t)n / sizeof(struct js_event);
     for (size_t i = 0; i < count; i++) {
-      uint8_t type = (uint8_t)(events[i].type & ~JS_EVENT_INIT);
-      if (type == JS_EVENT_BUTTON) {
-        bool pressed = events[i].value != 0;
-        switch (events[i].number) {
-          case 0: dev->buttons.a = pressed; break;
-          case 1: dev->buttons.b = pressed; break;
-          case 2: dev->buttons.x = pressed; break;
-          case 3: dev->buttons.y = pressed; break;
-          case 4: dev->buttons.lb = pressed; break;
-          case 5: dev->buttons.rb = pressed; break;
-          case 6: dev->buttons.view = pressed; break;
-          case 7: dev->buttons.menu = pressed; break;
-          case 8: dev->buttons.xbox = pressed; break;
-          case 9: dev->buttons.ls = pressed; break;
-          case 10: dev->buttons.rs = pressed; break;
-          default: break;
-        }
-        changed = true;
-      } else if (type == JS_EVENT_AXIS) {
-        double norm = round_axis(normalize_signed_axis(events[i].value, -32767, 32767));
-        switch (events[i].number) {
-          case 0: dev->lx = norm; break;
-          case 1: dev->ly = round_axis(-norm); break;
-          case 2:
-            dev->lt_analog = round_axis(normalize_trigger_axis(events[i].value, -32767, 32767));
-            dev->lt_analog_active = trigger_hysteresis(dev->lt_analog_active, dev->lt_analog);
-            dev->buttons.lt = dev->lt_analog_active;
-            break;
-          case 3: dev->rx = norm; break;
-          case 4: dev->ry = round_axis(-norm); break;
-          case 5:
-            dev->rt_analog = round_axis(normalize_trigger_axis(events[i].value, -32767, 32767));
-            dev->rt_analog_active = trigger_hysteresis(dev->rt_analog_active, dev->rt_analog);
-            dev->buttons.rt = dev->rt_analog_active;
-            break;
-          case 6:
-            dev->buttons.dpad_left = events[i].value < -16000;
-            dev->buttons.dpad_right = events[i].value > 16000;
-            break;
-          case 7:
-            dev->buttons.dpad_up = events[i].value < -16000;
-            dev->buttons.dpad_down = events[i].value > 16000;
-            break;
-          default: break;
-        }
-        changed = true;
-      }
+      process_joydev_event(dev, &events[i], &pending_frame, emit_frame_if_primary, NULL);
     }
   }
-  if (changed && primary_device_for_family(dev->family) == dev) {
-    emit_frame(dev);
+  if (pending_frame) {
+    emit_frame_if_primary(dev, NULL);
   }
   return true;
 }
@@ -964,6 +1137,29 @@ static bool handle_stdin_line(const char *line) {
   }
   /* `switch2-usb on/off` is accepted without error; Linux HID handles Switch pads via evdev. */
   return true;
+}
+
+struct test_frame_log {
+  int count;
+  struct button_state buttons[8];
+  double lx[8];
+  double rx[8];
+  double ry[8];
+  double lt_analog[8];
+  double rt_analog[8];
+};
+
+static void record_test_frame(const struct gamepad_device *dev, void *ctx) {
+  struct test_frame_log *log = (struct test_frame_log *)ctx;
+  if (log->count < 8) {
+    log->buttons[log->count] = dev->buttons;
+    log->lx[log->count] = dev->lx;
+    log->rx[log->count] = dev->rx;
+    log->ry[log->count] = dev->ry;
+    log->lt_analog[log->count] = dev->lt_analog;
+    log->rt_analog[log->count] = dev->rt_analog;
+  }
+  log->count++;
 }
 
 static int run_self_test(void) {
@@ -992,6 +1188,112 @@ static int run_self_test(void) {
   /* Left stick pushed UP in evdev (-32768) must become ly = +1.0. */
   if (fabs(fake.lx - 1.0) > 0.001 || fabs(fake.ly - 1.0) > 0.001) return 5;
   if (!fake.buttons.lt || !fake.buttons.dpad_up || fake.buttons.dpad_down) return 6;
+
+  /* Regression 1 (P1): rapid press+release within one evdev read must emit two distinct frames. */
+  struct gamepad_device ev_tap;
+  memset(&ev_tap, 0, sizeof(ev_tap));
+  ev_tap.family = FAMILY_XBOX;
+  struct test_frame_log ev_log;
+  memset(&ev_log, 0, sizeof(ev_log));
+  struct input_event tap_seq[4] = {
+      {.type = EV_KEY, .code = BTN_SOUTH, .value = 1},
+      {.type = EV_SYN, .code = SYN_REPORT, .value = 0},
+      {.type = EV_KEY, .code = BTN_SOUTH, .value = 0},
+      {.type = EV_SYN, .code = SYN_REPORT, .value = 0},
+  };
+  for (int i = 0; i < 4; i++) {
+    process_evdev_event(&ev_tap, &tap_seq[i], record_test_frame, &ev_log);
+  }
+  if (ev_log.count != 2 || !ev_log.buttons[0].a || ev_log.buttons[1].a) return 7;
+
+  /* Regression 2 (P1): joydev uses JSIOCGAXMAP / JSIOCGBTNMAP (non-Xbox layout) and preserves rapid clicks. */
+  struct gamepad_device js_pad;
+  memset(&js_pad, 0, sizeof(js_pad));
+  js_pad.backend = BACKEND_JOYDEV;
+  js_pad.family = FAMILY_PLAYSTATION;
+  js_pad.js_axes = 8;
+  js_pad.js_has_axmap = true;
+  /* Non-Xbox axis order: 2=RX, 3=RY, 4=Z(LT), 5=RZ(RT) */
+  js_pad.js_axmap[0] = ABS_X;
+  js_pad.js_axmap[1] = ABS_Y;
+  js_pad.js_axmap[2] = ABS_RX;
+  js_pad.js_axmap[3] = ABS_RY;
+  js_pad.js_axmap[4] = ABS_Z;
+  js_pad.js_axmap[5] = ABS_RZ;
+  js_pad.js_axmap[6] = ABS_HAT0X;
+  js_pad.js_axmap[7] = ABS_HAT0Y;
+  js_pad.js_buttons = 4;
+  js_pad.js_has_btnmap = true;
+  /* Non-Xbox button order: 0=Y(BTN_NORTH), 2=A(BTN_SOUTH) */
+  js_pad.js_btnmap[0] = BTN_NORTH;
+  js_pad.js_btnmap[1] = BTN_EAST;
+  js_pad.js_btnmap[2] = BTN_SOUTH;
+  js_pad.js_btnmap[3] = BTN_WEST;
+  init_joydev_axis_capabilities(&js_pad);
+  struct test_frame_log js_log;
+  memset(&js_log, 0, sizeof(js_log));
+  bool js_pending = false;
+  struct js_event js_seq[5] = {
+      {.type = JS_EVENT_AXIS | JS_EVENT_INIT, .number = 2, .value = 32767}, /* RX = +1.0 (init coalesced) */
+      {.type = JS_EVENT_AXIS, .number = 4, .value = 32767},                 /* LT = 1.0 -> buttons.lt=true -> emit */
+      {.type = JS_EVENT_BUTTON, .number = 0, .value = 1},                   /* Y press -> emit */
+      {.type = JS_EVENT_BUTTON, .number = 0, .value = 0},                   /* Y release -> emit */
+      {.type = JS_EVENT_BUTTON, .number = 2, .value = 1},                   /* A press -> emit */
+  };
+  for (int i = 0; i < 5; i++) {
+    process_joydev_event(&js_pad, &js_seq[i], &js_pending, record_test_frame, &js_log);
+  }
+  if (js_log.count != 4) return 8;
+  if (fabs(js_log.rx[0] - 1.0) > 0.001 || fabs(js_log.lt_analog[0] - 1.0) > 0.001 || !js_log.buttons[0].lt) return 9;
+  if (!js_log.buttons[1].y || js_log.buttons[1].a) return 10;
+  if (js_log.buttons[2].y) return 11;
+  if (!js_log.buttons[3].a) return 12;
+
+  /* Regression 3 (P1): ABS_Z/ABS_RZ as right stick + digital BTN_TL2/BTN_TR2 triggers emit 0/1 properly. */
+  struct gamepad_device zrz_pad;
+  memset(&zrz_pad, 0, sizeof(zrz_pad));
+  zrz_pad.family = FAMILY_GENERIC;
+  zrz_pad.abs_z = (struct abs_calib){.present = true, .min = 0, .max = 255, .value = 255};
+  zrz_pad.abs_rz = (struct abs_calib){.present = true, .min = 0, .max = 255, .value = 0};
+  zrz_pad.use_z_rz_as_right_stick = true;
+  apply_evdev_key(&zrz_pad, BTN_TL2, true);
+  apply_evdev_key(&zrz_pad, BTN_TR2, true);
+  update_evdev_axes(&zrz_pad);
+  if (fabs(zrz_pad.rx - 1.0) > 0.01 || fabs(zrz_pad.ry - 1.0) > 0.01) return 13;
+  if (!zrz_pad.buttons.lt || fabs(zrz_pad.lt_analog - 1.0) > 0.001) return 14;
+  if (!zrz_pad.buttons.rt || fabs(zrz_pad.rt_analog - 1.0) > 0.001) return 15;
+  apply_evdev_key(&zrz_pad, BTN_TL2, false);
+  apply_evdev_key(&zrz_pad, BTN_TR2, false);
+  update_evdev_axes(&zrz_pad);
+  if (zrz_pad.buttons.lt || fabs(zrz_pad.lt_analog) > 0.001) return 16;
+  if (zrz_pad.buttons.rt || fabs(zrz_pad.rt_analog) > 0.001) return 17;
+
+  /* Regression 4 (P2): evdev replaces existing joydev slot for same physical device path. */
+  for (int i = 0; i < MAX_DEVICES; i++) {
+    memset(&g_devices[i], 0, sizeof(g_devices[i]));
+    g_devices[i].fd = -1;
+  }
+  g_devices[0].active = true;
+  g_devices[0].backend = BACKEND_JOYDEV;
+  g_devices[0].family = FAMILY_XBOX;
+  snprintf(g_devices[0].sys_device_real, sizeof(g_devices[0].sys_device_real),
+           "/sys/devices/pci0/usb1/input/input99");
+  int upgraded_slot = acquire_evdev_slot("/sys/devices/pci0/usb1/input/input99");
+  if (upgraded_slot != 0 || g_devices[0].active) return 18;
+  g_devices[upgraded_slot].active = true;
+  g_devices[upgraded_slot].backend = BACKEND_EVDEV;
+  g_devices[upgraded_slot].family = FAMILY_XBOX;
+  snprintf(g_devices[upgraded_slot].sys_device_real, sizeof(g_devices[upgraded_slot].sys_device_real),
+           "/sys/devices/pci0/usb1/input/input99");
+  int active_count = 0;
+  for (int i = 0; i < MAX_DEVICES; i++) {
+    if (g_devices[i].active) active_count++;
+  }
+  if (active_count != 1 || primary_device_for_family(FAMILY_XBOX) != &g_devices[0] ||
+      primary_device_for_family(FAMILY_XBOX)->backend != BACKEND_EVDEV) {
+    return 19;
+  }
+  g_devices[0].active = false;
 
   puts("{\"selfTest\":\"ok\"}");
   return 0;
