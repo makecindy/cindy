@@ -1387,7 +1387,6 @@ function UnifiedModelPanelContent({
     addFavorite,
     removeFavorite,
     selectRow,
-    hasPendingActions,
     pending: actionPending,
     optimistic: optimisticConfig,
     runExternal,
