@@ -73,7 +73,10 @@ test('Host serves plugin management to certified controllers and binds package c
   const ownerId = bootstrap.ownerCertificate.subject;
   configureHostOwner({ userDataDir: profile, ownerId });
   cleanup.after(() => commitVolatileAppSession('signed-out', null, true));
-  const relay = await startAgentNetRelay({ dataDir: path.join(profile, 'relay'), bootstrap });
+  const relayDiagnostics = [];
+  const relay = await startAgentNetRelay({ dataDir: path.join(profile, 'relay'), bootstrap,
+    logger: { info: () => {}, warn: (fields, message) => relayDiagnostics.push({ fields, message }), error: () => {} },
+  });
   cleanup.after(() => relay.close());
   const module = await WebAssembly.compile(await fs.readFile(
     new URL('../../../../packages/agent-net-core/prebuilt/core.wasm', import.meta.url),
@@ -210,6 +213,7 @@ test('Host serves plugin management to certified controllers and binds package c
         `rosterKnown=${socketForLink.knowsPeer(target)} certificatePresent=${Boolean(socketForLink.certificateFor(target))} ` +
         `dialing=${socketForLink.isDialing(target)} peerPath=${peer?.path ?? 'none'} ` +
         `diagnostics=${JSON.stringify(socketDiagnostics)} ` +
+        `relayDiagnostics=${JSON.stringify(relayDiagnostics)} ` +
         `activeHandles=${process._getActiveHandles?.().map(handle => handle?.constructor?.name ?? 'unknown').join(',') ?? 'unavailable'} ` +
         'stun=not-attempted candidates=websocket-relay-only', { cause });
     }

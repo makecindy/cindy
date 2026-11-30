@@ -1339,7 +1339,12 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
           if (sessions.get(id) !== session || !active(principal)) { ws.close(expiredCredential(principal) ? 4408 : 4410, 'access unavailable'); return; }
           const bytes = Buffer.isBuffer(raw) ? raw : Array.isArray(raw) ? Buffer.concat(raw) : Buffer.from(raw);
           if (!binary) {
-            if (principal.delegation || bytes.length > 4_096) { ws.close(1008, 'invalid control'); return; }
+            const rejectControl = (reason: string) => {
+              logger.warn({ deviceId: principal.deviceId, networkId: principal.networkId, reason }, 'agent-net control rejected');
+              ws.close(1008, 'invalid control');
+            };
+            if (principal.delegation) { rejectControl('delegation-control'); return; }
+            if (bytes.length > 4_096) { rejectControl('control-too-large'); return; }
             try {
               const control = record(JSON.parse(bytes.toString('utf8')));
               if (control.type === 'relay-probe') {
@@ -1352,7 +1357,9 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
                 return;
               }
               if (control.type !== 'presence' || typeof control.remoteControlEnabled !== 'boolean' || !Array.isArray(control.capabilities)
-                || control.capabilities.length > 64 || !control.capabilities.every((v) => typeof v === 'string' && ID_PATTERN.test(v))) throw new Error('invalid');
+                || control.capabilities.length > 64 || !control.capabilities.every((v) => typeof v === 'string' && ID_PATTERN.test(v))) {
+                rejectControl('presence-shape'); return;
+              }
               session.remoteControlEnabled = control.remoteControlEnabled;
               session.capabilities = control.capabilities as string[];
               if ((control.platform !== undefined && (typeof control.platform !== 'string' || control.platform.length > 64))
@@ -1360,7 +1367,9 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
                 || (control.appVersion !== undefined && (typeof control.appVersion !== 'string' || control.appVersion.length > 64))
                 || (control.deviceName !== undefined && (typeof control.deviceName !== 'string' || !control.deviceName.trim() || control.deviceName.length > 64))
                 || (control.busy !== undefined && typeof control.busy !== 'boolean')
-                || (control.remoteDesktopEnabled !== undefined && typeof control.remoteDesktopEnabled !== 'boolean')) throw new Error('invalid');
+                || (control.remoteDesktopEnabled !== undefined && typeof control.remoteDesktopEnabled !== 'boolean')) {
+                rejectControl('metadata-shape'); return;
+              }
               if (typeof control.remoteDesktopEnabled === 'boolean') session.remoteDesktopEnabled = control.remoteDesktopEnabled;
               // Additive V2 metadata preserves offline device management. An old
               // client can omit it without erasing the last known platform.
@@ -1381,7 +1390,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
                   device.lastSeenAt = now(); }
               }).catch(() => ws.close(1011, 'storage unavailable')); }
               announce(principal.networkId);
-            } catch { ws.close(1008, 'invalid control'); }
+            } catch { rejectControl('control-json'); }
             return;
           }
           const frame = decodeDatagrams(bytes);
