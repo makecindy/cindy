@@ -20,12 +20,15 @@
  *
  * Tier: unit (< 100ms, injected transport/clipboard/access, zero Python/X11 spawn).
  */
+import { EventEmitter } from 'node:events';
 import path from 'node:path';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { describe, expect, it, vi } from 'vitest';
 import type { Rectangle } from 'electron';
 
 import {
   LinuxTextInsertionClient,
+  PythonLinuxX11HelperTransport,
   buildLinuxX11HelperEnv,
   executeLinuxX11GuardedPaste,
   normalizeLinuxFocusedFrame,
@@ -404,5 +407,93 @@ describe('executeLinuxX11GuardedPaste', () => {
     expect(writeText).not.toHaveBeenCalled();
     expect(captureSnapshot).not.toHaveBeenCalled();
     expect(pasteVerified).not.toHaveBeenCalled();
+  });
+});
+
+describe('PythonLinuxX11HelperTransport teardown', () => {
+  function createMockChild() {
+    const child = new EventEmitter() as EventEmitter & {
+      stdin: { end: ReturnType<typeof vi.fn>; write: ReturnType<typeof vi.fn> };
+      stdout: EventEmitter & { setEncoding: ReturnType<typeof vi.fn> };
+      stderr: EventEmitter & { setEncoding: ReturnType<typeof vi.fn> };
+      killed: boolean;
+      exitCode: number | null;
+      signalCode: NodeJS.Signals | null;
+      kill: ReturnType<typeof vi.fn>;
+    };
+    child.stdin = { end: vi.fn(), write: vi.fn() };
+    child.stdout = Object.assign(new EventEmitter(), { setEncoding: vi.fn() });
+    child.stderr = Object.assign(new EventEmitter(), { setEncoding: vi.fn() });
+    child.killed = false;
+    child.exitCode = null;
+    child.signalCode = null;
+    child.kill = vi.fn((signal?: NodeJS.Signals) => {
+      // Mirrors Node.js ChildProcess.kill(): child.killed flips true as soon as SIGTERM
+      // is dispatched, even if the child traps/ignores SIGTERM and has not exited yet.
+      child.killed = true;
+      void signal;
+      return true;
+    });
+    return child;
+  }
+
+  // Production entry: PythonLinuxX11HelperTransport.stop() -> teardownChild().
+  // Basis: Node sets child.killed=true immediately on SIGTERM; escalating to SIGKILL after
+  // 1500ms must check exitCode===null && signalCode===null so hung helpers are actually killed.
+  // Gap: teardownChild previously guarded SIGKILL with !child.killed, making SIGKILL unreachable.
+  // Minimal failing input: child ignores SIGTERM (killed=true, exitCode=null, signalCode=null).
+  // Tier: unit (< 100ms, fake timers + mock ChildProcess, zero process spawn).
+  it('escalates SIGTERM to SIGKILL when the child does not exit within 1500ms', async () => {
+    vi.useFakeTimers();
+    try {
+      const child = createMockChild();
+      const transport = new PythonLinuxX11HelperTransport(() => '/fake/helper.py', {
+        resolvePythonBin: async () => '/usr/bin/python3',
+        spawnProcess: (() => child as unknown as ChildProcessWithoutNullStreams) as never,
+      });
+
+      const starting = transport.start();
+      await Promise.resolve();
+      child.stdout.emit('data', '{"event":"ready"}\n');
+      await starting;
+
+      transport.stop();
+      expect(child.kill).toHaveBeenCalledTimes(1);
+      expect(child.kill).toHaveBeenNthCalledWith(1, 'SIGTERM');
+      expect(child.killed).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(child.kill).toHaveBeenCalledTimes(2);
+      expect(child.kill).toHaveBeenNthCalledWith(2, 'SIGKILL');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not send SIGKILL when the child exits before the 1500ms grace timer', async () => {
+    vi.useFakeTimers();
+    try {
+      const child = createMockChild();
+      const transport = new PythonLinuxX11HelperTransport(() => '/fake/helper.py', {
+        resolvePythonBin: async () => '/usr/bin/python3',
+        spawnProcess: (() => child as unknown as ChildProcessWithoutNullStreams) as never,
+      });
+
+      const starting = transport.start();
+      await Promise.resolve();
+      child.stdout.emit('data', '{"event":"ready"}\n');
+      await starting;
+
+      transport.stop();
+      expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGTERM');
+
+      child.signalCode = 'SIGTERM';
+      child.emit('exit', null, 'SIGTERM');
+
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(child.kill).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

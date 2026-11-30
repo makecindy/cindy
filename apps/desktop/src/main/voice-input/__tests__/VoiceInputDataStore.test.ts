@@ -326,4 +326,91 @@ describe('VoiceInputDataStore persistence', () => {
       else process.env.WAYLAND_DISPLAY = prevWayland;
     }
   });
+
+  // Production entry: VoiceInputDataStore.migrateLegacyRendererStorage on Linux X11 when
+  // voice-input-data.v1.json does not exist yet (ENOENT).
+  // Basis: Legacy users upgrading straight from renderer localStorage only have settingsRaw
+  // containing shortcut:null and no main-process data file yet. load() must not stamp
+  // linuxX11DefaultShortcutMigrated before legacy settings are imported, otherwise migration
+  // is skipped and the user stays stuck with shortcut:null.
+  // Gap: ENOENT load() previously set linuxX11DefaultShortcutMigrated=true in memory before
+  // migrateLegacyRendererStorage parsed legacy settingsRaw.
+  // Minimal failing input: missing voice-input-data.v1.json + migrateLegacyRendererStorage({
+  // settingsRaw: JSON.stringify({ shortcut: null }) }) under Linux X11 env.
+  // Tier: unit (< 100ms, temp dir, mocked platform/env).
+  it('migrates legacy renderer localStorage shortcut:null when no main data file exists yet on X11', () => {
+    const prevDisplay = process.env.DISPLAY;
+    const prevSessionType = process.env.XDG_SESSION_TYPE;
+    const prevWayland = process.env.WAYLAND_DISPLAY;
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
+    process.env.DISPLAY = ':0';
+    process.env.XDG_SESSION_TYPE = 'x11';
+    delete process.env.WAYLAND_DISPLAY;
+
+    try {
+      const dataFile = path.join(dataDir, 'voice-input-data.v1.json');
+      expect(fs.existsSync(dataFile)).toBe(false);
+
+      const store = new VoiceInputDataStore();
+      const snapshot = store.migrateLegacyRendererStorage({
+        settingsRaw: JSON.stringify({ shortcut: null, language: 'en' }),
+      });
+
+      const expectedDefault = {
+        trigger: 'keyboard',
+        code: 'Space',
+        key: ' ',
+        modifiers: { meta: false, ctrl: true, alt: false, shift: true, fn: false },
+      };
+      expect(snapshot.settings.language).toBe('en');
+      expect(snapshot.settings.shortcut).toEqual(expectedDefault);
+
+      const persisted = JSON.parse(fs.readFileSync(dataFile, 'utf-8')) as {
+        legacyRendererStorageMigrated?: boolean;
+        linuxX11DefaultShortcutMigrated?: boolean;
+        settings: { shortcut: unknown };
+      };
+      expect(persisted.legacyRendererStorageMigrated).toBe(true);
+      expect(persisted.linuxX11DefaultShortcutMigrated).toBe(true);
+      expect(persisted.settings.shortcut).toEqual(expectedDefault);
+
+      // Subsequent manual clear to null must persist across restarts.
+      store.updateSettings({ shortcut: null });
+      const reopened = new VoiceInputDataStore();
+      expect(reopened.getSettings().shortcut).toBeNull();
+    } finally {
+      if (prevDisplay === undefined) delete process.env.DISPLAY;
+      else process.env.DISPLAY = prevDisplay;
+      if (prevSessionType === undefined) delete process.env.XDG_SESSION_TYPE;
+      else process.env.XDG_SESSION_TYPE = prevSessionType;
+      if (prevWayland === undefined) delete process.env.WAYLAND_DISPLAY;
+      else process.env.WAYLAND_DISPLAY = prevWayland;
+    }
+  });
+
+  it('preserves explicit shortcut:null on fresh X11 install without renderer legacy migration', () => {
+    const prevDisplay = process.env.DISPLAY;
+    const prevSessionType = process.env.XDG_SESSION_TYPE;
+    const prevWayland = process.env.WAYLAND_DISPLAY;
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
+    process.env.DISPLAY = ':0';
+    process.env.XDG_SESSION_TYPE = 'x11';
+    delete process.env.WAYLAND_DISPLAY;
+
+    try {
+      const store = new VoiceInputDataStore();
+      expect(store.getSettings().shortcut).not.toBeNull();
+      store.updateSettings({ shortcut: null });
+
+      const reopened = new VoiceInputDataStore();
+      expect(reopened.getSettings().shortcut).toBeNull();
+    } finally {
+      if (prevDisplay === undefined) delete process.env.DISPLAY;
+      else process.env.DISPLAY = prevDisplay;
+      if (prevSessionType === undefined) delete process.env.XDG_SESSION_TYPE;
+      else process.env.XDG_SESSION_TYPE = prevSessionType;
+      if (prevWayland === undefined) delete process.env.WAYLAND_DISPLAY;
+      else process.env.WAYLAND_DISPLAY = prevWayland;
+    }
+  });
 });

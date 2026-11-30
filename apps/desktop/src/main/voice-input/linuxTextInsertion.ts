@@ -177,7 +177,7 @@ function normalizeWmClass(raw: unknown): string[] | undefined {
   return items.length > 0 ? items : undefined;
 }
 
-class PythonLinuxX11HelperTransport implements LinuxX11HelperTransport {
+export class PythonLinuxX11HelperTransport implements LinuxX11HelperTransport {
   private child: ChildProcessWithoutNullStreams | null = null;
   private startPromise: Promise<void> | null = null;
   private stdoutBuffer = '';
@@ -190,10 +190,16 @@ class PythonLinuxX11HelperTransport implements LinuxX11HelperTransport {
     }
   >();
 
-  constructor(private readonly scriptPath: () => string = () => resolveLinuxTextInsertionHelperPath()) {}
+  constructor(
+    private readonly scriptPath: () => string = () => resolveLinuxTextInsertionHelperPath(),
+    private readonly deps: {
+      spawnProcess?: typeof spawn;
+      resolvePythonBin?: () => Promise<string>;
+    } = {},
+  ) {}
 
   get isAlive(): boolean {
-    return Boolean(this.child && !this.child.killed && this.child.exitCode === null);
+    return Boolean(this.child && this.child.exitCode === null && this.child.signalCode === null);
   }
 
   async start(): Promise<void> {
@@ -206,7 +212,7 @@ class PythonLinuxX11HelperTransport implements LinuxX11HelperTransport {
   private async startInternal(): Promise<void> {
     let pythonBin: string;
     try {
-      pythonBin = await resolveLinuxPythonBin();
+      pythonBin = await (this.deps.resolvePythonBin ?? resolveLinuxPythonBin)();
     } catch (error) {
       this.startPromise = null;
       throw error instanceof Error ? error : new Error(String(error));
@@ -216,7 +222,8 @@ class PythonLinuxX11HelperTransport implements LinuxX11HelperTransport {
       let settled = false;
       let child: ChildProcessWithoutNullStreams;
       try {
-        child = spawn(pythonBin, ['-I', '-u', this.scriptPath()], {
+        const spawnProcess = this.deps.spawnProcess ?? spawn;
+        child = spawnProcess(pythonBin, ['-I', '-u', this.scriptPath()], {
           stdio: ['pipe', 'pipe', 'pipe'],
           env: buildLinuxX11HelperEnv(process.env),
         });
@@ -368,15 +375,16 @@ class PythonLinuxX11HelperTransport implements LinuxX11HelperTransport {
         // ignore
       }
       try {
-        if (!child.killed && child.exitCode === null) {
+        if (child.exitCode === null && child.signalCode === null) {
           child.kill('SIGTERM');
           const killTimer = setTimeout(() => {
             try {
-              if (!child.killed && child.exitCode === null) child.kill('SIGKILL');
+              if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
             } catch {
               // ignore
             }
           }, 1500);
+          child.once('exit', () => clearTimeout(killTimer));
           killTimer.unref();
         }
       } catch {

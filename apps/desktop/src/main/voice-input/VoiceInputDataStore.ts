@@ -213,12 +213,14 @@ export class VoiceInputDataStore {
     const syncEnabledBefore = current.settings.dictionarySyncEnabled;
     // 词典三件套的真相在同步状态里,不接受整份覆盖 —— 那会绕过 CRDT,让本地写入
     // 在下一次物化时被静默丢掉。词典变更一律走下面的语义化入口。
+    const normalizationOptions = getVoiceInputNormalizationOptions();
     const nextSettings = normalizeVoiceInputSettings({
       ...current.settings,
       ...translateSpeakerFilterStrictnessPatch(translateComposerLongPressPatch(stripDictionaryFields(patch))),
-    }, process.platform, undefined, getVoiceInputNormalizationOptions());
+    }, process.platform, undefined, normalizationOptions);
     this.replaceState({
       ...current,
+      ...(normalizationOptions?.linuxX11Supported ? { linuxX11DefaultShortcutMigrated: true } : {}),
       settings: nextSettings,
     });
     // 开关刚切到开或关(含恢复默认导致的翻转):对端可能早已在线,既没有 presence
@@ -563,6 +565,7 @@ export class VoiceInputDataStore {
     if (current.legacyRendererStorageMigrated) return this.getSnapshot();
     let settings = current.settings;
     let history = current.history;
+    let importedLegacySettings = false;
 
     if (payload?.settingsRaw) {
       try {
@@ -572,6 +575,7 @@ export class VoiceInputDataStore {
           undefined,
           getVoiceInputNormalizationOptions(),
         );
+        importedLegacySettings = true;
       } catch (error) {
         log.warn('legacy renderer voice-input settings migration failed', {
           error: error instanceof Error ? error.message : String(error),
@@ -594,9 +598,11 @@ export class VoiceInputDataStore {
     // load() 早在处理 payload 之前就跑过了,那时词典文件还是空的,于是 sidecar 也
     // 被初始化成空 —— 如果直接 replaceState,词条只进了 settings,而下一次词典变更
     // 或收到远端状态都会用空 sidecar 物化出空词典,把刚迁移的内容盖掉。
+    // Linux X11 默认快捷键迁移同样必须在读完旧 renderer 设置后再确认完成：
+    // 旧 localStorage 不含迁移印记，刚导入的 shortcut: null 需要先完成一次迁移。
     const shortcutMigration = applyLinuxX11DefaultShortcutMigration(
       settings,
-      Boolean(current.linuxX11DefaultShortcutMigrated),
+      importedLegacySettings ? false : Boolean(current.linuxX11DefaultShortcutMigrated),
     );
     const migrated = this.reconcileMigratedDictionary(shortcutMigration.settings);
 
@@ -746,7 +752,9 @@ export class VoiceInputDataStore {
       }
       this.state = {
         version: 1,
-        ...(normalizationOptions?.linuxX11Supported ? { linuxX11DefaultShortcutMigrated: true } : {}),
+        // 不在此处提前写入 linuxX11DefaultShortcutMigrated：只有旧 localStorage 设置
+        // 尚待迁移的老用户在首次 load() 时还没有磁盘文件，等 migrateLegacyRendererStorage
+        // 读完旧设置或用户显式 updateSettings 时再确认迁移完成。
         settings: getDefaultVoiceInputSettings(
           process.platform,
           undefined,
