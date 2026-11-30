@@ -1589,6 +1589,121 @@ describe('pi translator', () => {
     expect(endStatus?.turnScope).toBe('background');
   });
 
+  it('records Pi compaction_end result.usage for both idle manual and mid-turn auto compaction', () => {
+    // Manual idle compaction: standalone background pi/request_usage receipt without
+    // leaking into the next foreground turn or overwriting post-compact contextTokens.
+    const manualCtx = createPiTranslateContext(noopLogger, { model: 'claude-sonnet-4-6' });
+    const manualOut = makeQueue();
+    translatePiEvent(ev({ type: 'compaction_start' }), manualOut.queue, manualCtx);
+    translatePiEvent(
+      ev({
+        type: 'compaction_end',
+        reason: 'manual',
+        result: {
+          tokensBefore: 120_000,
+          estimatedTokensAfter: 24_000,
+          usage: {
+            input: 800,
+            output: 350,
+            cacheRead: 40_000,
+            cacheWrite: 1_200,
+            cost: { total: 0.042 },
+          },
+        },
+      }),
+      manualOut.queue,
+      manualCtx,
+    );
+    const manualReceipt = manualOut.events.find((e) => e.type === 'account_usage');
+    expect(manualReceipt).toMatchObject({
+      type: 'account_usage',
+      source: 'pi',
+      turnScope: 'background',
+      data: {
+        type: 'pi/request_usage',
+        usage: {
+          settlementId: expect.stringMatching(/^pi-compact:/),
+          inputTokens: 800,
+          outputTokens: 350,
+          cacheReadTokens: 40_000,
+          cacheCreationTokens: 1_200,
+          segmentsComplete: true,
+          receipts: [
+            expect.objectContaining({
+              id: 'pi-compact:1',
+              model: 'claude-sonnet-4-6',
+              inputTokens: 800,
+              outputTokens: 350,
+              cacheReadTokens: 40_000,
+              cacheCreateTokens: 1_200,
+              costUsd: 0.042,
+              priceVariant: 'standard',
+            }),
+          ],
+        },
+      },
+    });
+    expect(manualCtx.contextTokens).toBe(24_000);
+    expect(manualCtx.turnInput).toBe(0);
+    expect(manualCtx.turnUsageSegments).toHaveLength(0);
+    expect(manualCtx.requestUsageTracker.snapshot().models).toEqual([
+      expect.objectContaining({
+        model: 'claude-sonnet-4-6',
+        inputTokens: 800,
+        outputTokens: 350,
+        cacheReadTokens: 40_000,
+        cacheCreateTokens: 1_200,
+      }),
+    ]);
+
+    // Mid-turn auto compaction: included in active turn receipts and done.data.usage
+    // while keeping contextTokens at estimatedTokensAfter.
+    const autoCtx = createPiTranslateContext(noopLogger, { model: 'claude-sonnet-4-6' });
+    const autoOut = makeQueue();
+    translatePiEvent(ev({ type: 'agent_start' }), autoOut.queue, autoCtx);
+    translatePiEvent(ev({ type: 'compaction_start' }), autoOut.queue, autoCtx);
+    translatePiEvent(
+      ev({
+        type: 'compaction_end',
+        reason: 'threshold',
+        result: {
+          tokensBefore: 160_000,
+          estimatedTokensAfter: 30_000,
+          usage: {
+            input: 1_000,
+            output: 400,
+            cacheRead: 50_000,
+            cacheWrite: 0,
+            cost: { total: 0.05 },
+          },
+        },
+      }),
+      autoOut.queue,
+      autoCtx,
+    );
+    translatePiEvent(ev({ type: 'agent_settled' }), autoOut.queue, autoCtx);
+    expect(autoCtx.contextTokens).toBe(30_000);
+    const autoReceipt = autoOut.events.find((e) => e.type === 'account_usage');
+    expect(autoReceipt?.data).toMatchObject({
+      type: 'pi/request_usage',
+      usage: {
+        settlementId: autoCtx.usageSettlementId,
+        inputTokens: 1_000,
+        outputTokens: 400,
+        cacheReadTokens: 50_000,
+      },
+    });
+    const autoDone = autoOut.events.find((e) => e.type === 'done');
+    expect(autoDone?.data).toMatchObject({
+      usage: {
+        inputTokens: 1_000,
+        outputTokens: 400,
+        cacheReadTokens: 50_000,
+        segments: [expect.objectContaining({ id: 'pi-compact:1', model: 'claude-sonnet-4-6' })],
+      },
+    });
+  });
+
   it('marks idle manual compaction status as background so it cannot latch a product turn', () => {
     const ctx = createPiTranslateContext(noopLogger);
     ctx.isStreaming = false;

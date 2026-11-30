@@ -78,6 +78,8 @@ interface PiUsage {
   cacheRead?: number;
   cacheWrite?: number;
   cost?: { total?: number };
+  /** 1-hour TTL prompt cache write subset when reported by the provider. */
+  cacheWrite1h?: number;
   /** Anthropic bridge metadata: the tier accepted for this concrete request. */
   service_tier?: string;
 }
@@ -128,6 +130,8 @@ export interface PiTranslateContext {
   cacheRecoveryHasOutput?: boolean;
   cacheRecoveryHandled?: boolean;
   logger: Logger;
+  /** Latest known model for this Pi runtime (used by compaction receipts when result omits model). */
+  currentModel?: string;
   /** Host-owned live tariff selector fallback when the provider response has no accepted tier. */
   getPriceVariant?: () => 'standard' | 'priority';
   resolveUsagePriceVariant?: StartSessionOptions['resolveUsagePriceVariant'];
@@ -297,6 +301,9 @@ export function setPiTranslateModel(
   model?: string,
   api?: string,
 ): void {
+  if (typeof model === 'string' && model.trim().length > 0) {
+    ctx.currentModel = model.trim();
+  }
   ctx.tokenSpeed.setSummarizedThinking(isPiSummarizedThinkingModel(model, api));
 }
 
@@ -306,6 +313,9 @@ export function createPiTranslateContext(
 ): PiTranslateContext {
   return {
     logger,
+    ...(typeof options?.model === 'string' && options.model.trim().length > 0
+      ? { currentModel: options.model.trim() }
+      : {}),
     getPriceVariant: undefined,
     contextWindow: 0,
     turnTokens: 0,
@@ -1600,7 +1610,88 @@ function translatePiEventInternal(
         }
         return;
       }
-      const result = event.result as { tokensBefore?: number; estimatedTokensAfter?: number } | null;
+      const result = event.result as {
+        tokensBefore?: number;
+        estimatedTokensAfter?: number;
+        usage?: PiUsage;
+        model?: string;
+      } | null;
+      const compactUsage = result?.usage;
+      if (compactUsage && typeof compactUsage === 'object') {
+        const input = typeof compactUsage.input === 'number' && Number.isFinite(compactUsage.input) && compactUsage.input > 0 ? compactUsage.input : 0;
+        const output = typeof compactUsage.output === 'number' && Number.isFinite(compactUsage.output) && compactUsage.output > 0 ? compactUsage.output : 0;
+        const cacheRead = typeof compactUsage.cacheRead === 'number' && Number.isFinite(compactUsage.cacheRead) && compactUsage.cacheRead > 0 ? compactUsage.cacheRead : 0;
+        const cacheWrite = typeof compactUsage.cacheWrite === 'number' && Number.isFinite(compactUsage.cacheWrite) && compactUsage.cacheWrite > 0 ? compactUsage.cacheWrite : 0;
+        const cacheWrite1h = typeof compactUsage.cacheWrite1h === 'number' && Number.isFinite(compactUsage.cacheWrite1h) && compactUsage.cacheWrite1h > 0 ? compactUsage.cacheWrite1h : undefined;
+        const reasoning = parseOutputLimitDetails({
+          outputTokens: output, reasoningTokens: compactUsage.reasoning,
+        })?.reasoningTokens;
+        const cost = compactUsage.cost?.total;
+        const hasBillableCompactUsage = input > 0 || output > 0 || cacheRead > 0 || cacheWrite > 0;
+        if (hasBillableCompactUsage) {
+          const compactModel =
+            (typeof result?.model === 'string' && result.model.trim().length > 0
+              ? result.model.trim()
+              : undefined) ?? ctx.currentModel;
+          const recordedAt = Date.now();
+          ctx.requestUsageTracker.ingest({
+            model: compactModel,
+            inputTokens: input,
+            outputTokens: output,
+            cacheReadTokens: cacheRead,
+            cacheCreateTokens: cacheWrite,
+          });
+          const compactSegment: UsageSegment = {
+            id: ctx.isStreaming ? `pi-compact:${++ctx.turnUsageSegmentSeq}` : 'pi-compact:1',
+            ...(compactModel ? { model: compactModel } : {}),
+            inputTokens: input,
+            outputTokens: output,
+            ...(reasoning !== undefined ? { reasoningTokens: reasoning } : {}),
+            cacheReadTokens: cacheRead,
+            cacheCreateTokens: cacheWrite,
+            ...(cacheWrite1h !== undefined ? { cacheCreate1hTokens: cacheWrite1h } : {}),
+            ...(typeof cost === 'number' && Number.isFinite(cost) ? { costUsd: cost } : {}),
+            priceVariant: 'standard',
+          };
+          if (ctx.isStreaming) {
+            // Mid-turn auto compaction belongs to the active turn's bill, without
+            // overwriting ctx.contextTokens (which must reflect postTokens below) or
+            // ctx.turnMainOutput (generation TPS).
+            ctx.turnTokens += input + output;
+            ctx.turnInput += input;
+            ctx.turnOutput += output;
+            if (reasoning !== undefined) ctx.turnReasoning = (ctx.turnReasoning ?? 0) + reasoning;
+            ctx.turnCacheRead += cacheRead;
+            ctx.turnCacheWrite += cacheWrite;
+            if (typeof cost === 'number' && Number.isFinite(cost)) ctx.costUsd += cost;
+            ctx.turnUsageSegments.push(compactSegment);
+            ctx.usageReceipts.push({ ...compactSegment, recordedAt });
+            publishUsageReceipts(queue, ctx);
+          } else {
+            // Idle manual compaction has no active foreground turn: emit a standalone
+            // receipt with its own settlementId so it never leaks into the next turn.
+            const receipt: PiUsageReceipt = { ...compactSegment, recordedAt };
+            queue.push({
+              type: 'account_usage',
+              source: 'pi',
+              ...(compactScope ?? {}),
+              data: {
+                type: 'pi/request_usage',
+                usage: {
+                  settlementId: `pi-compact:${randomUUID()}`,
+                  receipts: [receipt],
+                  inputTokens: input,
+                  outputTokens: output,
+                  cacheReadTokens: cacheRead,
+                  cacheCreationTokens: cacheWrite,
+                  segments: [receipt],
+                  segmentsComplete: true,
+                },
+              },
+            });
+          }
+        }
+      }
       const postTokens = result?.estimatedTokensAfter;
       const hasCurrentSnapshot = belongsToCurrentTurn
         && typeof postTokens === 'number' && Number.isFinite(postTokens) && postTokens >= 0;

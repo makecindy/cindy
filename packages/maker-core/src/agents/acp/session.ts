@@ -1505,19 +1505,44 @@ export class AcpSession {
       this.turn = turn;
       this.backgroundPermission = null;
       this.resetTurnChangeCaptureState();
+      const usageModel = this.model;
+      const choices = findModelOption(this.configOptions)?.options.filter(choice => choice.value === usageModel);
+      const usagePrice = choices?.length === 1 ? choices[0]?.referencePrice : undefined;
       this.pushCompactionEvent(this.compactionStatus(true));
       this.connection.request('session/prompt', {
         sessionId: this.id,
         prompt: [{ type: 'text', text: `/${ACP_COMPACT_COMMAND}` }],
       }, { timeoutMs: null }).then(
-        (result) => this.finishTurn(turn.token, { stopReason: normalizeStopReason(result) }),
+        (result) => {
+          if (this.turn !== turn) return;
+          const usage = normalizeTurnUsage(result);
+          if (usage) {
+            turn.usageReceipts.push({ usage, usageModel, ...(usagePrice && { usagePrice }) });
+            turn.usage = usage;
+          }
+          this.finishTurn(turn.token, { stopReason: normalizeStopReason(result) });
+        },
         (error: unknown) => this.finishTurn(turn.token, this.errorOutcome(error)),
       );
     });
   }
 
-  private settleCompaction(compaction: AcpCompaction, outcome: AcpTurnOutcome): void {
+  private settleCompaction(
+    compaction: AcpCompaction,
+    outcome: AcpTurnOutcome,
+    receipt?: AcpPromptUsageReceipt & { usageParts?: AcpPromptUsageReceipt[] },
+  ): void {
     clearTimeout(compaction.timer);
+    if (receipt) {
+      this.pushCompactionEvent({
+        type: 'account_usage',
+        turnScope: 'background',
+        data: {
+          type: 'acp/compact_usage',
+          ...receipt,
+        },
+      });
+    }
     if ('error' in outcome || outcome.stopReason !== 'end_turn') {
       this.pushCompactionEvent(this.compactionStatus(false));
       compaction.reject(new Error(compaction.timedOut
@@ -1885,9 +1910,17 @@ export class AcpSession {
     }
     this.resetTurnChangeCaptureState();
     this.turn = null;
+    const [first] = turn.usageReceipts;
+    const receipt = first && turn.usage ? {
+      usage: turn.usage,
+      usageModel: first.usageModel,
+      ...(turn.usageReceipts.every(part => part.usageModel === first.usageModel && isDeepStrictEqual(part.usagePrice, first.usagePrice))
+        ? first.usagePrice && { usagePrice: first.usagePrice }
+        : { usageParts: turn.usageReceipts }),
+    } : undefined;
     if (turn.compaction) {
       this.backgroundPermission = null;
-      this.settleCompaction(turn.compaction, outcome);
+      this.settleCompaction(turn.compaction, outcome, receipt);
       this.pump();
       if (!this.turn) this.armOpenToolCap();
       return;
@@ -1896,14 +1929,6 @@ export class AcpSession {
       ? null
       : { permissionTurnId: turn.permissionTurnId, gate: turn.gate };
     // Turn-closing events belong to the turn that just ended, so they are not tagged background.
-    const [first] = turn.usageReceipts;
-    const receipt = first && turn.usage && {
-      usage: turn.usage,
-      usageModel: first.usageModel,
-      ...(turn.usageReceipts.every(part => part.usageModel === first.usageModel && isDeepStrictEqual(part.usagePrice, first.usagePrice))
-        ? first.usagePrice && { usagePrice: first.usagePrice }
-        : { usageParts: turn.usageReceipts }),
-    };
     for (const event of this.translator.finish(outcome, receipt)) {
       this.autoReviewAgentText.observe(event);
       this.queue.push(event);
