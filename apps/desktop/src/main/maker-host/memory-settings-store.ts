@@ -53,6 +53,8 @@ export interface MemorySettings {
   maker: boolean;
   claudeCode: boolean;
   codex: boolean;
+  /** Retired (Pi digest switch). Still in the frozen cloud snapshot and old files; never read or shown. */
+  pi?: boolean;
 }
 
 const DEFAULTS: MemorySettings = {
@@ -122,7 +124,7 @@ function withoutRetiredKeys(
 /**
  * 写一个字段, 落盘 + 更新 cache. 失败抛错让 IPC handler 反馈给 UI。
  */
-export function writeMemorySetting<K extends keyof MemorySettings>(
+export function writeMemorySetting<K extends Exclude<keyof MemorySettings, 'pi'>>(
   key: K,
   value: MemorySettings[K],
   options?: { preserveDefault?: boolean },

@@ -87,15 +87,6 @@ export const personalizationDetailsSettings = defineSettings({
     sectionKey: 'settings.sections.memory',
     descriptionKey: 'settings.memory.agents.codex.description',
   },
-  memoryAgentsPiLabel: {
-    id: 'settings.memory.agents.pi.label',
-    fallbackTargetId: 'settings-search-target-personalization-memory',
-    tab: 'personalization',
-    targetId: 'settings-search-target-personalization-memory',
-    titleKey: 'settings.memory.agents.pi.label',
-    sectionKey: 'settings.sections.memory',
-    descriptionKey: 'settings.memory.agents.pi.description',
-  },
   memoryTidyLabel: {
     id: 'settings.memory.tidy.label',
     fallbackTargetId: 'settings-search-target-personalization-memory',

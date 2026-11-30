@@ -4096,11 +4096,11 @@ describe('AcpSession form elicitation, plans, additionalDirectories, planMode an
   // - 现有覆盖缺口：此前 acp-session.test.ts 仅覆盖 botRuntimeProfile 伙伴会话的 makerMemoryIndexSnapshot，普通 ACP 会话与设备托管 ACP 会话完全无记忆注入覆盖。
   // - 最小失败输入与 tier：unit，传入 makerMemoryEnabled: true + 内存 fake makerMemory 启动本地/托管/项目目录/恢复 ACP 会话并检查首轮 session/prompt。
   it('injects Maker Memory rules and index into ordinary local, hosted, and project-dir ACP briefings once', async () => {
-    const getStore = vi.fn(async (_scopeKey: string) => ({
-      getIndex: async () => '# Memory Index\n- user_pr-follow-preferences.md: never merge /pr automatically',
-    }));
+    // loadMemoryContext reads the combined account + project index through getPromptIndex.
+    const getStore = vi.fn(async (_scopeKey: string) => '# Memory Index\n- user_pr-follow-preferences.md: never merge /pr automatically');
+    const getPromptIndex = getStore;
     const getProjectMemoryDirectory = vi.fn(() => undefined as string | undefined);
-    const fakeMemory = { getStore, getProjectMemoryDirectory } as unknown as NonNullable<ConstructorParameters<typeof AcpAgent>[0]['makerMemory']>;
+    const fakeMemory = { getPromptIndex, getProjectMemoryDirectory } as unknown as NonNullable<ConstructorParameters<typeof AcpAgent>[0]['makerMemory']>;
 
     // 1. Local ACP task with accepted cindy_memory MCP gets both rules and defused index on first prompt only.
     const localAgent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
