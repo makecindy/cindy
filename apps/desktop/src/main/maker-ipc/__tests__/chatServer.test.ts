@@ -6838,12 +6838,14 @@ describe('Chat Server result delivery and refresh', () => {
       const initial = await service.getGroup(roomId);
       if (!initial.ok) throw new Error('Expected group');
       expect(initial.group.threads).toEqual([]);
+      expect(initial.group.threadsReady).toBeUndefined();
 
       await service.getGroup(roomId, { includeHistoricalThreads: true });
       await vi.waitFor(async () => {
         const hydrated = await service.getGroup(roomId, { includeHistoricalThreads: true });
         if (!hydrated.ok) throw new Error('Expected group');
         expect(hydrated.group.threadsSyncing).toBeUndefined();
+        expect(hydrated.group.threadsReady).toBe(true);
         expect(hydrated.group.threads).toEqual([expect.objectContaining({
           rootId: oldRootId,
           rootText: 'Earlier architecture thread',
@@ -6853,11 +6855,58 @@ describe('Chat Server result delivery and refresh', () => {
           lastMention: expect.objectContaining({ messageId: oldMention.id }),
         })]);
       });
-      // Closing the panel stops historical thread projection so normal group loads stay lightweight.
+      // Closing and reopening the panel retains the cached thread index with zero extra historical HTTP reads.
+      const countHistoricalReads = () => fixture.handle.mock.calls.filter(([route]) =>
+        route.includes('before=200') || route.includes(`threadRootId=${oldRootId}`) || route === `/conversations/${roomId}/messages/${oldRootId}`).length;
+      const readsBeforeClose = countHistoricalReads();
       const closed = await service.getGroup(roomId);
       if (!closed.ok) throw new Error('Expected group');
-      expect(closed.group.threads).toEqual([]);
+      expect(closed.group.threads).toEqual([expect.objectContaining({
+        rootId: oldRootId,
+        rootText: 'Earlier architecture thread',
+        participated: true,
+        mentionedMe: true,
+        following: true,
+      })]);
+      expect(closed.group.threadsReady).toBe(true);
       expect(closed.group.threadsSyncing).toBeUndefined();
+      const reopened = await service.getGroup(roomId, { includeHistoricalThreads: true });
+      if (!reopened.ok) throw new Error('Expected group');
+      expect(reopened.group.threadsReady).toBe(true);
+      expect(reopened.group.threadsSyncing).toBeUndefined();
+      expect(countHistoricalReads()).toBe(readsBeforeClose);
+    });
+
+    // Real-server regression: GET /messages/:id returns replyCount: 0 for roots older than the
+    // main-chat backfill window that are discovered via s.reads; replies must still hydrate.
+    it('hydrates historical read-tracked threads even when single-message root lookup reports replyCount 0', async () => {
+      const deepRootId = '70000000-0000-4000-8000-000000000080';
+      const deepRoot = { ...msg(deepRootId, 5, aliceId), replyCount: 0, content: [{ type: 'text', text: 'Deep historical thread' }] };
+      const deepReply = msg('70000000-0000-4000-8000-000000000081', 6, selfId, { threadRootId: deepRootId });
+      const filler = Array.from({ length: 100 }, (_, i) => msg(`70000000-0000-4000-8000-000000003${String(i).padStart(3, '0')}`, 200 + i, aliceId)).reverse();
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route.endsWith('/snapshot')) {
+          return { body: { room: room(roomId), members, messages: filler, cursor: '300', reads: [{ thread_key: 'main', read_seq: '300' }, { thread_key: deepRootId, read_seq: '6', following: true }] } };
+        }
+        if (route === `/conversations/${roomId}/messages/${deepRootId}`) return { body: deepRoot };
+        if (route.includes(`threadRootId=${deepRootId}`)) return { body: [deepReply] };
+        if (route.includes('before=200')) return { body: [] };
+        if (route.includes('/messages?limit=100')) return { body: filler };
+        return threadResponse(route, method, body);
+      });
+      await service.getGroup(roomId, { includeHistoricalThreads: true });
+      await vi.waitFor(async () => {
+        const hydrated = await service.getGroup(roomId, { includeHistoricalThreads: true });
+        if (!hydrated.ok) throw new Error('Expected group');
+        expect(hydrated.group.threadsReady).toBe(true);
+        expect(hydrated.group.threads).toEqual([expect.objectContaining({
+          rootId: deepRootId,
+          rootText: 'Deep historical thread',
+          replyCount: 1,
+          participated: true,
+          following: true,
+        })]);
+      });
     });
 
     it('records a Thread read once when its latest page is read, and never moves it back', async () => {

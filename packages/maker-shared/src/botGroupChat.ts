@@ -889,6 +889,8 @@ export interface BotGroupDetail extends BotGroupSummary {
   readSequence?: string;
   /** True while the client is tracing earlier group history or hydrating historical threads. */
   threadsSyncing?: boolean;
+  /** True once historical thread discovery and summary hydration are complete and cached for this room. */
+  threadsReady?: boolean;
 }
 
 export type BotGroupErrorCode =

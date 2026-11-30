@@ -211,6 +211,16 @@ describe('opening a group the account already knows', () => {
     await openIndex();
     expect(requests()).toEqual([]);
     expect(peekChatMessages(id)?.page.cachedMessages?.map(message => message.id) ?? []).not.toContain(reply.id);
+
+    // Leaving and re-entering the group restores the cached 话题 index with zero extra backfill requests.
+    showChat = false;
+    await render();
+    showChat = true;
+    await render();
+    expect(thread()).toMatchObject({ participated: true, refs: [{ kind: 'pr', number: 456 }] });
+    h.auth.apiFetch.mockClear();
+    await openIndex();
+    expect(requests()).toEqual([]);
   });
   it('reuses the identity and the room the list just verified', async () => {
     await render();

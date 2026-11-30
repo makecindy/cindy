@@ -21,6 +21,7 @@ import { Button } from '@/components/ui/button';
 import { SegmentedControl, type SegmentedOption } from '@/components/ui/segmented-control';
 import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { useRelativeTime, formatAbsolute } from '@/hooks/useRelativeTime';
 import type { PrStatusResult } from '@/lib/gitContext.types';
 import { MAX_STATUS_BATCH, MAX_TASK_STATUS_QUERIES } from '@/lib/prStatus';
@@ -39,6 +40,40 @@ import type { ThreadPanelResize } from './useThreadPanelResize';
 
 const key = (name: string) => `bots.groupChat.server.thread.${name}`;
 const FOCUS = 'outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]';
+const PR_STATUS_CACHE_TTL_MS = 60_000;
+const PR_STATUS_CACHE_MAX = 120;
+let prStatusCacheOwner = getDataOwnerGeneration();
+const prStatusCache = new Map<string, { value: PrStatusResult; at: number }>();
+
+function readCachedPrStatuses(): Map<string, PrStatusResult> {
+  if (!isDataOwnerGenerationCurrent(prStatusCacheOwner)) {
+    prStatusCacheOwner = getDataOwnerGeneration();
+    prStatusCache.clear();
+    return new Map();
+  }
+  const now = Date.now();
+  const next = new Map<string, PrStatusResult>();
+  for (const [cacheKey, entry] of prStatusCache) {
+    if (now - entry.at <= PR_STATUS_CACHE_TTL_MS) next.set(cacheKey, entry.value);
+    else prStatusCache.delete(cacheKey);
+  }
+  return next;
+}
+
+function writeCachedPrStatus(owner: ReturnType<typeof getDataOwnerGeneration>, statusKey: string, value: PrStatusResult) {
+  if (!isDataOwnerGenerationCurrent(owner)) return;
+  if (!isDataOwnerGenerationCurrent(prStatusCacheOwner)) {
+    prStatusCacheOwner = owner;
+    prStatusCache.clear();
+  }
+  prStatusCache.delete(statusKey);
+  prStatusCache.set(statusKey, { value, at: Date.now() });
+  while (prStatusCache.size > PR_STATUS_CACHE_MAX) {
+    const oldest = prStatusCache.keys().next().value;
+    if (oldest === undefined) break;
+    prStatusCache.delete(oldest);
+  }
+}
 
 function toPrIdentity(ref: BotGroupThreadCodeRef): PrIdentity {
   return {
@@ -315,8 +350,8 @@ export function ChatThreadListPanel({
   const [query, setQuery] = useState('');
   const [olderOpen, setOlderOpen] = useState(false);
   const [togglingIds, setTogglingIds] = useState<ReadonlySet<string>>(new Set());
-  const [prStatuses, setPrStatuses] = useState<ReadonlyMap<string, PrStatusResult>>(() => new Map());
-  const fetchedPrKeysRef = useRef<Set<string>>(new Set());
+  const [prStatuses, setPrStatuses] = useState<ReadonlyMap<string, PrStatusResult>>(() => readCachedPrStatuses());
+  const fetchedPrKeysRef = useRef<Set<string>>(new Set(prStatuses.keys()));
   const inFlightPrKeysRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -386,13 +421,14 @@ export function ChatThreadListPanel({
       pending.push({ key: statusKey, identity });
     }
     if (pending.length === 0) return;
+    const owner = getDataOwnerGeneration();
     void (async () => {
       for (let i = 0; i < pending.length; i += MAX_STATUS_BATCH) {
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || !isDataOwnerGenerationCurrent(owner)) return;
         const batch = pending.slice(i, i + MAX_STATUS_BATCH);
         try {
           const raw = await getPrStatuses(batch.map(item => prStatusQuery(item.identity)));
-          if (!mountedRef.current) return;
+          if (!mountedRef.current || !isDataOwnerGenerationCurrent(owner)) return;
           if (Array.isArray(raw)) {
             const results = raw as PrStatusResult[];
             for (const item of batch) fetchedPrKeysRef.current.add(item.key);
@@ -400,7 +436,9 @@ export function ChatThreadListPanel({
               const next = new Map(prev);
               for (const result of results) {
                 if (!result || typeof result !== 'object') continue;
-                next.set(prStatusKey(result), result);
+                const statusKey = prStatusKey(result);
+                writeCachedPrStatus(owner, statusKey, result);
+                next.set(statusKey, result);
               }
               return next;
             });

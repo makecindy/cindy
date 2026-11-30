@@ -20,7 +20,7 @@ import type { TeammateActivity } from '@cindy/maker-shared/teammate-status';
 import { subscribeChatServer, type ChatChangesFrame } from './chatServerSubscription';
 import { createChatHistory, type ChatHistory } from '@cindy/maker-shared/chat-history';
 import { createMobileChatHistoryStore, mobileChatHistoryStoreEpoch } from './chatHistoryStore';
-import { cacheChatMessages, flushChatMessageCache, forgetChatMessages, peekChatMessages, readChatMessages, subscribeChatInvalidation } from './chatMessageCache';
+import { cacheChatMessages, cacheChatThreadIndex, flushChatMessageCache, forgetChatMessages, forgetChatThreadIndex, peekChatMessages, peekChatThreadIndex, readChatMessages, readChatThreadIndex, subscribeChatInvalidation } from './chatMessageCache';
 import { clearChatServerMediaCache, forgetChatServerMediaRoom } from './chatServerMediaCache';
 import { useJsonSnapshotState } from '@/utils/useStableValue';
 import { createChatServerUpload } from './chatServerUpload';
@@ -523,12 +523,17 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
   const index = useRef<{ identity: string; generation: number; revision?: string; result: ThreadBackfill; mentionVersion: string } | null>(null);
   const backfillInFlight = useRef<AbortController | null>(null);
   const retryAtRef = useRef(0);
+  if (enabled && api.enabled && !threadRootId && index.current?.identity !== identity) {
+    const cached = peekChatThreadIndex(groupId);
+    index.current = cached
+      ? { identity, generation: accessGeneration.current, revision: cached.revision, result: cached.result, mentionVersion: cached.mentionVersion }
+      : null;
+  }
   useEffect(() => {
     setThreadsSyncing(false);
     return () => {
       backfillInFlight.current?.abort();
       backfillInFlight.current = null;
-      index.current = null;
       retryAtRef.current = 0;
     };
   }, [identity]);
@@ -562,6 +567,17 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     const generation = accessGeneration.current;
     const before = page.current;
     // Disk hydration never waits for endpoint discovery, authentication or HTTP.
+    if (!threadRootId && !peekChatThreadIndex(groupId)) {
+      void readChatThreadIndex(groupId).then(cachedIndex => {
+        if (cancelled || !cachedIndex || !valid() || generation !== accessGeneration.current) return;
+        if (index.current?.identity === identity) return;
+        index.current = { identity, generation, revision: cachedIndex.revision, result: cachedIndex.result, mentionVersion: cachedIndex.mentionVersion };
+        const latest = page.current;
+        if (latest?.identity === identity && latest.page.historyRevision === cachedIndex.revision) {
+          setState(old => old.identity === identity ? { ...old, value: { kind: 'ready', group: view(latest.page, latest.self, latest.actors) } } : old);
+        }
+      });
+    }
     void readChatMessages(groupId, threadRootId).then(saved => {
       if (cancelled || !saved || !valid() || generation !== accessGeneration.current
         || page.current !== before) return;
@@ -712,20 +728,35 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     recoveryControl.current = control;
     const invalidateThreadIndex = (change: ChatChangesFrame['changes'][number]) => {
       if (change.type !== 'message.updated' && change.type !== 'message.deleted' && change.type !== 'membership.changed') return;
-      // A targeted edit or an access change can invalidate rows outside the current page.
-      backfillInFlight.current?.abort();
       if (change.type === 'membership.changed') {
+        backfillInFlight.current?.abort();
         index.current = null;
+        forgetChatThreadIndex(groupId);
         return;
       }
+      const data = change.data as { threadRootId?: unknown; message?: { id?: unknown; threadRootId?: unknown } } | null;
+      const id = change.entityId ?? data?.message?.id;
       const saved = index.current?.result;
-      const id = change.entityId ?? (change.data as { message?: { id?: unknown } } | null)?.message?.id;
+      const retained = saved && typeof id === 'string' ? saved.messages.findIndex(message => message.id === id) : -1;
+      const affectsCached = !!saved && typeof id === 'string' && (retained >= 0 || Object.hasOwn(saved.roots, id));
+      const isThreadMessage = typeof data?.threadRootId === 'string' || typeof data?.message?.threadRootId === 'string';
+      // Only abort an in-flight backfill when the edit touches a thread or a cached entry;
+      // bots streaming main-chat process cards must not cancel historical thread indexing.
+      if (affectsCached || isThreadMessage) backfillInFlight.current?.abort();
       if (!saved || typeof id !== 'string') return;
-      const retained = saved.messages.findIndex(message => message.id === id);
       if (change.type === 'message.deleted') saved.pendingEdits.delete(id);
       else if (retained >= 0 || saved.roots[id]) saved.pendingEdits.add(id);
       if (retained >= 0) saved.messages.splice(retained, 1);
       delete saved.roots[id];
+      if (affectsCached && index.current) {
+        cacheChatThreadIndex(groupId, {
+          version: 1,
+          roomId: groupId,
+          revision: index.current.revision,
+          mentionVersion: index.current.mentionVersion,
+          result: saved,
+        });
+      }
     };
     const start = (opened = false) => {
       stop?.(); subscribed = false; clearInterval(recovery); control.reset();
@@ -1134,6 +1165,13 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
         if (controller.signal.aborted || !valid() || generation !== accessGeneration.current || latest?.identity !== identity
           || current.page.historyRevision !== latest.page.historyRevision) return;
         index.current = { identity, generation, revision: latest.page.historyRevision, result, mentionVersion };
+        cacheChatThreadIndex(groupId, {
+          version: 1,
+          roomId: groupId,
+          revision: latest.page.historyRevision,
+          mentionVersion,
+          result,
+        });
         retryAtRef.current = result.retryRoots.length || result.pendingEdits.size ? Date.now() + 60_000 : 0;
         setState(old => old.identity === identity ? { ...old, value: { kind: 'ready', group: view(latest.page, latest.self, latest.actors) } } : old);
       })
