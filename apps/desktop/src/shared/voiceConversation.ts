@@ -50,6 +50,8 @@ export type VoiceCallSnapshot = {
   microphoneError: boolean;
   /** "Recognize my voice" just muted someone else; cleared shortly after. */
   speakerFiltered: boolean;
+  /** Non-null while a dropped realtime socket is automatically reconnecting in place. */
+  reconnecting?: { attempt: number; maxAttempts: number } | null;
   exitCountdown: {
     reason: 'idle' | 'farewell' | 'semantic';
     secondsRemaining: number;
