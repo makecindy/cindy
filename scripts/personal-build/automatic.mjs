@@ -26,6 +26,11 @@ const read = p => JSON.parse(fs.readFileSync(p, 'utf8'));
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const hash = v => createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const root = c => path.join(c.runtime.stateDir, 'automatic');
+const startupResumeMarker = c => path.join(c.runtime.dataDir, 'resume-interrupted-tasks-on-startup.json');
+function requestInterruptedTaskResumeOnStartup(c) {
+  fs.mkdirSync(c.runtime.dataDir, { recursive: true, mode: 0o700 });
+  durableWrite(startupResumeMarker(c), { resume: true, reason: 'application-update', at: Date.now() });
+}
 const journal = c => new RecoveryJournal(path.join(root(c), 'journal.json'));
 const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== 'ESRCH'; } };
 const git = (cwd, ...args) => run('git', ['-C', cwd, ...args], cwd);
@@ -631,6 +636,7 @@ async function superviseLocked(file, c, store, bootstrapFile, manualFile, onVeri
       catch(e) { status(c, 'stale-candidate', {error:e.message}); v = null; }
     }
     if (v) {
+      requestInterruptedTaskResumeOnStartup(c);
       if (manual) store.beginManual(v, { prepared: true, stopped: true, manualRequested: true, smokeVerified: true, profileVerified: true });
       else store.begin(v, { compatible: true, prepared: true, idle: true, stopped: true });
       try {
