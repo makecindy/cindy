@@ -25,6 +25,7 @@ import { getSessionInterruptionBootAt } from '../../../desktop/src/main/localDb/
 import { createOwnerBoundaryStop, runOwnerBoundary } from './owner-boundary.ts';
 import { logoutHostSession } from '../auth/logout.mjs';
 import { serializeAuthSessionRecord } from '@cindy/auth-client';
+import { buildAttachmentOssRef, buildPeerAttachmentRef } from '@cindy/device-link';
 import { AUTH_SESSION_KEY } from '../../../desktop/src/main/authCredentialKeys.ts';
 
 import { createHostHistoryReader, readMessagesList } from './history.ts';
@@ -1552,9 +1553,19 @@ function attachmentHarness(t, queueOverrides = {}) {
     activeOwnerScopeKey: () => `${owner.userId}:${owner.clientEpoch}`,
     getActiveAppSession: () => ({ dataOwnerId: owner.userId }), isAppSessionBoundaryPending: () => false });
   const ingest = createMediaIngest({ blobStore, withMediaRefCompensation: journal.withMediaRefCompensation });
+  // Remote attachments arrive as relay references; the transfer is a port so the
+  // test records what the Host would download and reclaim without object storage.
+  const transfers = { downloads: [], removals: [] };
+  const mediaTransfer = {
+    async downloadToFile(key, destination, integrity) {
+      transfers.downloads.push({ key, destination, integrity });
+      writeFileSync(destination, attachmentPng);
+    },
+    async removeRemote(key) { transfers.removals.push(key); },
+  };
   const services = [];
   const createAttachments = ({ assertCurrent }) => {
-    const service = createHostAttachments({ getOwner: () => owner, assertCurrent,
+    const service = createHostAttachments({ getOwner: () => owner, assertCurrent, mediaTransfer,
       blobStore, imageCacheStore, journal, ingest, getTempDir: () => path.join(root, 'temp') });
     services.push(service); return service;
   };
@@ -1575,7 +1586,7 @@ function attachmentHarness(t, queueOverrides = {}) {
     persistedContent: JSON.stringify({ text: 'read attachment', images: [{ url: source }], files: [] }) });
   const refs = (account = owner) => account.sqlite.prepare('SELECT * FROM media_refs').all();
   return { ...h, root, image, file, blobStore, imageCacheStore, ingest, attached, refs, services, createAttachments,
-    owner: () => owner, switchOwner: () => (owner = newOwner('attachment-owner-b')) };
+    transfers, mediaTransfer, owner: () => owner, switchOwner: () => (owner = newOwner('attachment-owner-b')) };
 }
 
 // L337 / db: real overflow and interrupted-turn owners must pass surviving blocks
@@ -10092,4 +10103,41 @@ test('L342 controller bridge fixture', { timeout: 60_000, skip: process.env.CIND
     } catch (error) { write({ seq, error: String(error?.stack ?? error) }); }
   }
   lines.close();
+});
+
+
+// Device Link end to end: the controller uploads the bytes to the relay's object
+// store and sends only a reference; the Host must download it into its own media
+// store and reclaim the object once the task owns the durable copy. Peer tickets
+// stay unsupported (no file-peer runtime on the Host) instead of reading as a
+// malformed reference.
+test('Host materializes a remote OSS attachment and reclaims the object after acceptance', async t => {
+  const h = attachmentHarness(t);
+  const sha256 = createHash('sha256').update(attachmentPng).digest('hex');
+  const ossKey = 'cindy/device-link/owner-1/shot.png';
+  const ref = buildAttachmentOssRef({ ossKey, mimeType: 'image/png', originalName: 'shot.png',
+    size: attachmentPng.length, sha256 });
+  await enqueue(h, 'remote-oss', { clientId: 'remote-1', text: 'see screenshot',
+    chatMessage: { clientId: 'remote-1', role: 'user', content: 'see screenshot' },
+    files: [{ path: ref, name: 'shot.png', category: 'image', ext: '.png' }],
+    persistedContent: JSON.stringify({ text: 'see screenshot', images: [{ url: ref }], files: [] }) });
+  assert.equal(h.transfers.downloads.length, 1);
+  assert.equal(h.transfers.downloads[0].key, ossKey);
+  assert.deepEqual(h.transfers.downloads[0].integrity, { size: attachmentPng.length, sha256 });
+  const image = h.maker.getSession('remote-oss').sent[0].find(block => block.type === 'image');
+  assert.deepEqual(readFileSync(image.path), attachmentPng);
+  assert.match(image.managedUrl, /^cindy-media:\/\//);
+  await waitFor(() => h.transfers.removals.includes(ossKey));
+});
+
+test('Host refuses peer attachment tickets instead of reporting a malformed reference', async t => {
+  const h = attachmentHarness(t);
+  const ref = buildPeerAttachmentRef({ ticket: '00000000-0000-4000-8000-000000000000',
+    size: attachmentPng.length, sha256: createHash('sha256').update(attachmentPng).digest('hex') });
+  await assert.rejects(h.queue.enqueue('peer-attachment', { clientId: 'peer-1', text: 'see it',
+    chatMessage: { clientId: 'peer-1', role: 'user', content: 'see it' },
+    files: [{ path: ref, name: 'peer.png', category: 'image', ext: '.png' }],
+    persistedContent: JSON.stringify({ text: 'see it', images: [{ url: ref }], files: [] }) }),
+  { code: 'UNSUPPORTED_CAPABILITY' });
+  assert.equal(h.transfers.downloads.length, 0);
 });

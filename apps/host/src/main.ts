@@ -80,6 +80,7 @@ import { createDefaultLayout } from '../../desktop/src/shared/layoutTree.ts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { hostRuntimeLayout } from './runtime-layout.mjs';
 import { createHostServerApi } from './server-api.js';
+import { createHostMediaTransfer } from './media-transfer.js';
 import { accessTokenRefreshDelayMs, decodeAccessTokenOrgSlug } from '../../desktop/src/main/authTokenClaims.js';
 import { parseGhostSetupInteractionCommand } from '../../desktop/src/main/cindy-brain/ghostSetupInteractionBridge.js';
 import { openSystemBrowser, openHostBrowser } from './browser-open.mjs';
@@ -778,6 +779,11 @@ function invalidateHostSession(_reason: string): Promise<void> {
 const serverApi = createHostServerApi({
   token: () => currentSessionToken, refresh: refreshAuthSession,
   invalidate: invalidateHostSession, locale: () => Intl.DateTimeFormat().resolvedOptions().locale,
+});
+/** Relay presigning for remote attachments, over the Host's own transport. */
+const mediaTransfer = createHostMediaTransfer({
+  serverApiFetch: serverApi,
+  deviceLinkApiBaseUrl: () => readAuthEndpoints(account.realm === 'cn' ? 'cn' : 'global').deviceLinkApiBaseUrl ?? '',
 });
 
 /** No renewal of the ended session or disposed runtime runs or is armed again. */
@@ -1698,7 +1704,7 @@ const inputQueue = createInputQueue({
   pendingHandoff,
   ...contextRecovery,
   createAttachments: ({ assertCurrent }: { assertCurrent(): void }) => createHostAttachments({
-    getOwner: getCurrentDbClientSnapshot, assertCurrent,
+    getOwner: getCurrentDbClientSnapshot, assertCurrent, mediaTransfer,
   }),
   interactions,
   getMaker: () => {
