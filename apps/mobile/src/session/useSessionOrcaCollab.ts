@@ -419,10 +419,13 @@ export function useOrcaWorkerForm(params: {
   //  - convergeGenRef:只让最近一次模型收敛请求的结果生效;用户手选模型也作废在途收敛。
   const formEpochRef = useRef(0);
   const convergeGenRef = useRef(0);
-  const permissionScope = useMemo(() => ({ maker, prefsScope, taskHostDeviceId, connectionEpoch, active }),
-    [maker, prefsScope, taskHostDeviceId, connectionEpoch, active]);
+  const permissionScope = useMemo(() => ({ maker, prefsScope, taskHostDeviceId, connectionEpoch }),
+    [maker, prefsScope, taskHostDeviceId, connectionEpoch]);
   const currentPermissionScope = useRef(permissionScope);
   currentPermissionScope.current = permissionScope;
+  const permissionFormActive = useRef(active);
+  permissionFormActive.current = active;
+  const permissionReadRevision = useRef(0);
   const [permissionPreference, setPermissionPreference] = useState<{
     scope: typeof permissionScope;
     value: OrcaWorkerPermissionPreference;
@@ -445,9 +448,10 @@ export function useOrcaWorkerForm(params: {
   useEffect(() => {
     if (!active || sshRemote || !prefsScope || !maker.orca?.workerPermissionPreference) return;
     let mounted = true;
+    const revision = permissionReadRevision.current;
     void maker.orca.workerPermissionPreference().then(raw => {
       const value = parseOrcaWorkerPermissionPreference(raw);
-      if (!value || !mounted || currentPermissionScope.current !== permissionScope) return;
+      if (!value || !mounted || currentPermissionScope.current !== permissionScope || permissionReadRevision.current !== revision) return;
       setPermissionPreference({ scope: permissionScope, value });
     }).catch(() => {}); // Older endpoints keep the existing form.
     return () => { mounted = false; };
@@ -794,6 +798,7 @@ export function useOrcaWorkerForm(params: {
     agentChosenRef.current = true;
     convergeGenRef.current += 1;
     touchedRef.current = true;
+    setPermissionChosen(!value.followPermissionDefault);
     // 草稿里的角色直接显示在这一排(不在清单里时排在最前)，不回到输入角色名的状态。
     setCustomRoleMode(false);
     setForm(value);
@@ -937,19 +942,24 @@ export function useOrcaWorkerForm(params: {
   const restoreDefaultPermission = async () => {
     if (!permissionState || displayedForm.followPermissionDefault || resettingPermission.current) return;
     const epoch = formEpochRef.current;
-    const isCurrent = () => currentPermissionScope.current === permissionScope && formEpochRef.current === epoch;
+    const sameScope = () => currentPermissionScope.current === permissionScope;
+    const isCurrent = () => sameScope() && permissionFormActive.current && formEpochRef.current === epoch;
     resettingPermission.current = true;
     setRestoringPermission(true);
     try {
       const confirmed = await confirmFullAccessChange('auto', permissionState.defaultMode);
       if (!confirmed || !isCurrent()) return;
+      permissionReadRevision.current += 1;
       const value = permissionState.override === null ? permissionState : parseOrcaWorkerPermissionPreference(await maker.orca.workerPermissionPreference({
         kind: 'reset', confirmedFullAccess: permissionState.defaultMode === 'bypassPermissions',
       }));
-      if (!isCurrent()) return;
+      if (!sameScope()) return;
       if (value?.override !== null) throw new Error('Worker permission reset was not confirmed');
-      touchedRef.current = true;
+      permissionReadRevision.current += 1;
       setPermissionPreference({ scope: permissionScope, value });
+      if (formEpochRef.current !== epoch) return;
+      touchedRef.current = true;
+      setForm(current => ({ ...current, permissionMode: value.defaultMode, followPermissionDefault: true }));
       setPermissionChosen(false);
     } catch {
       if (isCurrent()) Alert.alert(t('session.collab.permissionRestoreFailed'));

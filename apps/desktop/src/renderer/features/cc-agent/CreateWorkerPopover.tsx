@@ -274,9 +274,12 @@ export function CreateWorkerPopover({
   const [selectedWorkerPermissionMode, setSelectedWorkerPermissionMode] =
     useState<OrcaWorkerPermissionMode>(DEFAULT_ORCA_WORKER_PERMISSION_MODE);
   const owner = getDataOwnerGeneration();
-  const permissionScope = useMemo(() => ({ open, leadDeviceId, owner }), [open, leadDeviceId, owner]);
+  const permissionScope = useMemo(() => ({ leadDeviceId, owner }), [leadDeviceId, owner]);
   const currentPermissionScope = useRef(permissionScope);
   currentPermissionScope.current = permissionScope;
+  const permissionFormOpen = useRef(open);
+  permissionFormOpen.current = open;
+  const permissionReadRevision = useRef(0);
   const [permissionPreference, setPermissionPreference] = useState<{
     scope: typeof permissionScope;
     value: OrcaWorkerPermissionPreference;
@@ -681,8 +684,10 @@ export function CreateWorkerPopover({
   useEffect(() => {
     if (!open || sshRemote || !owner.dataOwnerId) return;
     let active = true;
+    const revision = permissionReadRevision.current;
     void permissionRequest().then(value => {
-      if (!value || !active || currentPermissionScope.current !== permissionScope || !isDataOwnerGenerationCurrent(owner)) return;
+      if (!value || !active || currentPermissionScope.current !== permissionScope ||
+          !isDataOwnerGenerationCurrent(owner) || permissionReadRevision.current !== revision) return;
       setPermissionPreference({ scope: permissionScope, value });
     }).catch(() => {}); // A previous version has no handler.
     return () => { active = false; };
@@ -1212,11 +1217,13 @@ export function CreateWorkerPopover({
         cancelText: t('newChat.chatInput.fullAccessConfirmation.cancel'),
         confirmIcon: <TriangleAlert size={14} />,
       })) return;
-      if (!isCurrent()) return;
+      if (!isCurrent() || !permissionFormOpen.current) return;
+      permissionReadRevision.current += 1;
       const value = permissionState.override === null ? permissionState
         : await permissionRequest({ kind: 'reset', confirmedFullAccess: full });
       if (!isCurrent()) return;
       if (value?.override !== null) throw new Error('Worker permission reset was not confirmed');
+      permissionReadRevision.current += 1;
       interactedRef.current = true;
       setPermissionPreference({ scope: permissionScope, value });
       setPermissionChosen(false);
