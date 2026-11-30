@@ -19471,7 +19471,17 @@
       "costHint": "更大的窗口能容纳更多内容，也可能增加费用。",
       "technical": "技术详情",
       "auto": "自动压缩",
-      "autoHelp": "Codex 会在接近压缩阈值时自动压缩上下文。"
+      "autoHelp": "Codex 会在接近压缩阈值时自动压缩上下文。",
+      "breakdownTitle": "上下文分布",
+      "breakdownEstimated": "估算值",
+      "breakdownTopItems": "主要占用项",
+      "breakdownNote": "分类用量由本地对话历史估算得出，总 Token 数以模型运行时返回为准。",
+      "breakdownCategoryUser": "用户",
+      "breakdownCategoryAssistant": "助手",
+      "breakdownCategoryTools": "工具",
+      "breakdownCategoryMedia": "媒体",
+      "breakdownCategorySystem": "系统开销",
+      "breakdownJumpHint": "定位到对话中的对应消息"
     },
     "contextWindowBudget": {
       "menuTitle": "任务上下文窗口",

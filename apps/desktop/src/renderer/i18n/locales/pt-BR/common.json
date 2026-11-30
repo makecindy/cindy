@@ -19776,7 +19776,17 @@
       "costHint": "Uma janela maior comporta mais conteúdo e pode custar mais.",
       "technical": "Detalhes técnicos",
       "auto": "Compactação automática",
-      "autoHelp": "O Codex compacta o contexto automaticamente perto do limite de compactação."
+      "autoHelp": "O Codex compacta o contexto automaticamente perto do limite de compactação.",
+      "breakdownTitle": "Distribuição",
+      "breakdownEstimated": "Estimado",
+      "breakdownTopItems": "Principais itens",
+      "breakdownNote": "Os valores por categoria são estimados a partir do histórico local. O total de tokens é informado pelo runtime do modelo.",
+      "breakdownCategoryUser": "Usuário",
+      "breakdownCategoryAssistant": "Assistente",
+      "breakdownCategoryTools": "Ferramentas",
+      "breakdownCategoryMedia": "Mídia",
+      "breakdownCategorySystem": "Sobrecarga do sistema",
+      "breakdownJumpHint": "Ir para a mensagem no chat"
     },
     "contextWindowBudget": {
       "menuTitle": "Janela de contexto da tarefa",

@@ -19471,7 +19471,17 @@
       "costHint": "큰 창은 더 많은 내용을 담지만 비용이 늘어날 수 있습니다.",
       "technical": "상세 정보",
       "auto": "자동 압축",
-      "autoHelp": "Codex는 압축 임계값에 가까워지면 컨텍스트를 자동으로 정리합니다."
+      "autoHelp": "Codex는 압축 임계값에 가까워지면 컨텍스트를 자동으로 정리합니다.",
+      "breakdownTitle": "컨텍스트 구성",
+      "breakdownEstimated": "추정치",
+      "breakdownTopItems": "주요 항목",
+      "breakdownNote": "카테고리별 수치는 로컬 대화 기록을 바탕으로 추정한 값이며, 전체 토큰 수는 모델 런타임 보고 기준입니다.",
+      "breakdownCategoryUser": "사용자",
+      "breakdownCategoryAssistant": "어시스턴트",
+      "breakdownCategoryTools": "도구",
+      "breakdownCategoryMedia": "미디어",
+      "breakdownCategorySystem": "시스템 오버헤드",
+      "breakdownJumpHint": "채팅 내 해당 메시지로 이동"
     },
     "contextWindowBudget": {
       "menuTitle": "이 작업의 컨텍스트 창",

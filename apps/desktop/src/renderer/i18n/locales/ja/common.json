@@ -19471,7 +19471,17 @@
       "costHint": "大きなウィンドウはより多くの内容を保持できますが、費用が増える場合があります。",
       "technical": "技術情報",
       "auto": "自動圧縮",
-      "autoHelp": "Codex は圧縮のしきい値に近づくとコンテキストを自動で整理します。"
+      "autoHelp": "Codex は圧縮のしきい値に近づくとコンテキストを自動で整理します。",
+      "breakdownTitle": "内訳",
+      "breakdownEstimated": "推定値",
+      "breakdownTopItems": "主な消費項目",
+      "breakdownNote": "カテゴリ別の数値はローカル履歴に基づく推定値です。総トークン数はモデルランタイムの報告に準拠します。",
+      "breakdownCategoryUser": "ユーザー",
+      "breakdownCategoryAssistant": "アシスタント",
+      "breakdownCategoryTools": "ツール",
+      "breakdownCategoryMedia": "メディア",
+      "breakdownCategorySystem": "システムオーバーヘッド",
+      "breakdownJumpHint": "チャット内のメッセージへ移動"
     },
     "contextWindowBudget": {
       "menuTitle": "このタスクのコンテキストウィンドウ",

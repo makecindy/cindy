@@ -5,6 +5,7 @@ import { useCodexContextWindow } from '@/hooks/useCodexContextWindow';
 import { getModelsForVendor } from '@/lib/modelDefinitions';
 import { resolveDisplayContextWindow } from '@/lib/contextWindow';
 import { ContextWindowBudgetChip } from './ContextWindowBudgetChip';
+import { ContextBreakdownSection } from './ContextBreakdownSection';
 import appI18n from 'i18next';
 
 export function formatTokenCount(n: number): string {
@@ -226,6 +227,15 @@ export function ContextCapacityRing({
           </details>
         </div>
       )}
+      {sessionId && !reportedOnly && !deviceId && (
+        <ContextBreakdownSection
+          sessionId={sessionId}
+          deviceId={deviceId}
+          contextTokens={usedTokens}
+          contextWindow={contextWindow}
+          inspectTrigger={contextInspection}
+        />
+      )}
     </div>
   );
 
@@ -241,7 +251,7 @@ export function ContextCapacityRing({
         deviceId={deviceId}
         disabled={disabled}
         details={details}
-        onInspect={vendorKey === 'codex' ? () => setContextInspection((n) => n + 1) : undefined}
+        onInspect={() => setContextInspection((n) => n + 1)}
         onCompact={onCompact}
       >
         {ringContent}

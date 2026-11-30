@@ -19776,7 +19776,17 @@
       "costHint": "Une fenêtre plus grande contient plus de contenu et peut coûter plus cher.",
       "technical": "Détails techniques",
       "auto": "Compaction automatique",
-      "autoHelp": "Codex compacte automatiquement le contexte à l'approche de son seuil de compaction."
+      "autoHelp": "Codex compacte automatiquement le contexte à l'approche de son seuil de compaction.",
+      "breakdownTitle": "Répartition",
+      "breakdownEstimated": "Estimation",
+      "breakdownTopItems": "Éléments principaux",
+      "breakdownNote": "Les montants par catégorie sont estimés à partir de l'historique local. Le nombre total de jetons est rapporté par le moteur du modèle.",
+      "breakdownCategoryUser": "Utilisateur",
+      "breakdownCategoryAssistant": "Assistant",
+      "breakdownCategoryTools": "Outils",
+      "breakdownCategoryMedia": "Médias",
+      "breakdownCategorySystem": "Surcoût système",
+      "breakdownJumpHint": "Aller au message dans la discussion"
     },
     "contextWindowBudget": {
       "menuTitle": "Fenêtre de contexte de la tâche",
