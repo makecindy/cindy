@@ -78,7 +78,7 @@
 | `mobile.relay-join` | mobile | 扫码加入自建中转 | app/relay-join.tsx |
 | `mobile.remote-desktop` | mobile | 远程桌面 | app/devices/desktop/[deviceId].tsx |
 | `mobile.resources` | mobile | 远程资源列表与详情 | app/resources/[collectionId].tsx / app/resources/[collectionId]/[resourceId].tsx |
-| `mobile.settings` | mobile | 设置（含调试与日志上传可见入口） | app/settings.tsx / app/settings/developer.tsx / app/settings/device-name.tsx / app/settings/handheld.tsx / app/settings/user-bubble.tsx / app/settings/voice.tsx / app/settings/voice-dictionary.tsx / app/settings/voice-speaker-filter.tsx / app/settings/wallpaper.tsx |
+| `mobile.settings` | mobile | 设置（含调试与日志上传可见入口） | app/settings.tsx / app/settings/custom-url-schemes.tsx / app/settings/developer.tsx / app/settings/device-name.tsx / app/settings/handheld.tsx / app/settings/user-bubble.tsx / app/settings/voice.tsx / app/settings/voice-dictionary.tsx / app/settings/voice-speaker-filter.tsx / app/settings/wallpaper.tsx |
 
 ### 生产路由覆盖
 
@@ -168,6 +168,7 @@
 | apps/mobile/app/resources/[collectionId].tsx | RemoteCollectionScreen | `mobile.resources` |
 | apps/mobile/app/sessions/[sessionId].tsx | SessionScreen | `mobile.chat.session` |
 | apps/mobile/app/sessions/new.tsx | NewRemoteSessionScreen | `mobile.chat.new` |
+| apps/mobile/app/settings/custom-url-schemes.tsx | CustomUrlSchemesScreen | `mobile.settings` |
 | apps/mobile/app/settings/developer.tsx | DeveloperSettingsScreen | `mobile.settings` |
 | apps/mobile/app/settings/device-name.tsx | RenameSelfDeviceScreen | `mobile.settings` |
 | apps/mobile/app/settings/handheld.tsx | HandheldSettingsScreen | `mobile.settings` |

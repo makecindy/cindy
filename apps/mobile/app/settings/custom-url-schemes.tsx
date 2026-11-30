@@ -198,6 +198,7 @@ const makeStyles = (colors: ThemeColors) =>
     },
     addButtonText: {
       fontSize: typeScale.bodySmall,
+      lineHeight: lineHeight.bodySmall,
       fontWeight: fontWeight.semibold,
       color: colors.textPrimary,
     },
@@ -236,6 +237,7 @@ const makeStyles = (colors: ThemeColors) =>
     },
     removeButtonText: {
       fontSize: typeScale.bodySmall,
+      lineHeight: lineHeight.bodySmall,
       color: colors.errorText,
       fontWeight: fontWeight.medium,
     },
