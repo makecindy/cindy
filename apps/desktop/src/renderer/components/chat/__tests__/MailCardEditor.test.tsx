@@ -282,3 +282,38 @@ it.each(['merged', 'closed'])('keeps copy visibility under PR status control (%s
     prStatuses.clear();
   }
 });
+
+// Performance optimization (unit): non-mail cards (e.g. PR settings toggle) must update the loaded
+// iframe DOM in place without changing srcdoc, clear the click lock immediately on card-update, and
+// preserve filled Lucide icons on untouched header buttons.
+it('reconciles non-mail card updates in place without reloading srcdoc and clears click locks', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  const dispatch = vi.fn().mockResolvedValue({ ok: true });
+  vi.stubGlobal('electronAPI', { ghosts: { dispatchCardAction: dispatch } });
+  const closed = '<div><button data-ghost-action="prui:settings" aria-label="PR 设置"><span data-ghost-icon="settings">g</span></button></div>';
+  const opened = '<div><button data-ghost-action="prui:settings" aria-label="收起 PR 设置"><span data-ghost-icon="settings">g</span></button><div data-ghost-pr-settings="PR 设置"><button data-ghost-action="prset:scope:repo">本仓库</button></div></div>';
+  const props = { callId: 'pr-fast-card', sessionId: 'pr-fast-session', height: 120 };
+  const view = render(<MailCardEditor {...props} html={closed} />);
+  const frame = screen.getByTitle('mailReader.title') as HTMLIFrameElement;
+  frame.contentDocument!.open(); frame.contentDocument!.write(frame.srcdoc); frame.contentDocument!.close();
+  fireEvent.load(frame);
+  const initialSrcDoc = frame.srcdoc;
+  const gear = frame.contentDocument!.querySelector<HTMLButtonElement>('button[data-ghost-action="prui:settings"]')!;
+  const iconSlot = gear.querySelector('[data-ghost-icon="settings"]')!;
+  fireEvent.click(gear);
+  expect(gear.getAttribute('aria-disabled')).toBe('true');
+  expect(gear.style.opacity).toBe('0.5');
+
+  view.rerender(<MailCardEditor {...props} html={opened} />);
+  expect(frame.srcdoc).toBe(initialSrcDoc);
+  expect(frame.contentDocument!.querySelector('button[data-ghost-action="prui:settings"]')).toBe(gear);
+  expect(gear.querySelector('[data-ghost-icon="settings"]')).toBe(iconSlot);
+  expect(gear.getAttribute('aria-disabled')).toBeNull();
+  expect(gear.style.opacity).toBe('');
+  expect(gear.getAttribute('aria-label')).toBe('收起 PR 设置');
+  const repoTab = frame.contentDocument!.querySelector<HTMLButtonElement>('button[data-ghost-action="prset:scope:repo"]')!;
+  expect(repoTab).not.toBeNull();
+  fireEvent.click(repoTab);
+  await act(async () => {});
+  expect(dispatch).toHaveBeenLastCalledWith('pr-fast-card', 'prset:scope:repo');
+});

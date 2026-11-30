@@ -29,7 +29,7 @@ vi.mock('@/components/FileTypeIcon', () => ({ FileTypeIcon: () => null }));
 vi.mock('lucide-react-native', async () => {
   const { createElement: el } = await import('react');
   const icon = (name: string) => () => el('i', { 'data-icon': name });
-  return Object.fromEntries(['Settings', 'ChevronDown', 'ExternalLink', 'GitBranch', 'GitPullRequest', 'GitMerge', 'GitPullRequestClosed', 'GitPullRequestDraft', 'Check', 'CircleMinus', 'CircleX', 'Clock'].map((name) => [name, icon(name)]));
+  return Object.fromEntries(['Settings', 'RotateCcw', 'ChevronDown', 'ExternalLink', 'GitBranch', 'GitPullRequest', 'GitMerge', 'GitPullRequestClosed', 'GitPullRequestDraft', 'Check', 'CircleMinus', 'CircleX', 'Clock'].map((name) => [name, icon(name)]));
 });
 
 const h = vi.hoisted(() => ({ noticeFrame: { y: 400, height: 24 }, invoke: vi.fn(), pick: vi.fn(), resolve: vi.fn(), inject: vi.fn(), web: {} as any, preview: {} as any, mode: 'light', focused: true, status: 'online', appStateChange: (_state: string) => {} }));
@@ -406,6 +406,59 @@ describe("rich plugin card hints", () => {
       },
     })));
     expect(container.querySelector('[aria-label="更换模型（当前：GPT-6-Sol · OpenAI · demo@cindy.app）"]')?.textContent).toContain('高');
+  });
+
+  // New 3-scope PR settings on mobile: render scope tabs, context hint + restore all, per-row reset,
+  // followMode choices, inline global auto-merge confirm, and model clearAction without leaking controls
+  // into the card footer.
+  it('renders 3-scope PR settings natively and routes scope, reset, followMode and clear actions', async () => {
+    h.invoke.mockImplementation(async (_d: string, _c: string, args: any[]) => {
+      if (args[0].collectionId === 'plugin-results') return { effects: [] };
+      return { result: { confirms: [] } };
+    });
+    const container = document.createElement('div'), root = createRoot(container);
+    unmount = () => act(() => root.unmount());
+    await act(async () => root.render(createElement(PluginCardActions, {
+      deviceId: 'device', sessionId: 's', callId: 'c',
+      text: '#559 feat: scope settings\nxindong/xdt · 已发布\nPR 设置',
+      data: {
+        pluginId: 'cindy-github',
+        revision: '1',
+        prSettings: { title: 'PR 设置', lines: ['生效范围', '仅对 #559 生效，优先于 xindong/xdt'] },
+        items: [
+          { id: 'prui:settings', label: '收起 PR 设置', disabled: false },
+          { id: 'prset:scope:pr', label: '本 PR（当前）', selected: true, displayParts: ['本 PR'], disabled: false },
+          { id: 'prset:scope:repo', label: '本仓库', displayParts: ['本仓库'], disabled: false },
+          { id: 'prset:scope:global', label: '所有任务', displayParts: ['所有任务'], disabled: false },
+          { id: 'prset:resetAll', label: '恢复继承 (1)', displayParts: ['恢复继承 (1)'], disabled: false },
+          { id: 'prset:autoMerge', label: '全绿后自动合并', disabled: false, toggle: { on: true, title: '全绿后自动合并' } },
+          { id: 'prset:reset:autoMerge', label: '恢复「全绿后自动合并」继承', disabled: false },
+          { id: 'prset:follow', label: '发完自动跟进', disabled: false, toggle: { on: true, title: '发完自动跟进' } },
+          { id: 'prset:followMode:current', label: '当前任务（当前）', selected: true, displayParts: ['当前任务'], disabled: false },
+          { id: 'prset:followMode:independent', label: '独立任务', displayParts: ['独立任务'], disabled: false },
+          {
+            id: 'prset:modelPick',
+            label: '更换模型（当前：GPT-6.2-Sol）',
+            displayParts: ['GPT-6.2-Sol', '超高'],
+            clearAction: { id: 'prset:modelTask', label: '跟随当前任务', selected: false },
+            disabled: false,
+          },
+          { id: 'pr:stop', label: '停止跟进', disabled: false },
+        ],
+      },
+    })));
+    expect(container.querySelectorAll('[role=tab]')).toHaveLength(3);
+    expect(container.textContent).toContain('仅对 #559 生效，优先于 xindong/xdt');
+    for (const [selector, actionId] of [
+      ['[aria-label="本仓库"]', 'prset:scope:repo'],
+      ['[aria-label="恢复继承 (1)"]', 'prset:resetAll'],
+      ['[aria-label="恢复「全绿后自动合并」继承"]', 'prset:reset:autoMerge'],
+      ['[aria-label="独立任务"]', 'prset:followMode:independent'],
+      ['[aria-label="跟随当前任务"]', 'prset:modelTask'],
+    ] as const) {
+      await act(async () => container.querySelector<HTMLButtonElement>(selector)!.click());
+      expect(h.invoke).toHaveBeenCalledWith('device', expect.any(String), [expect.objectContaining({ actionId })], expect.any(Object));
+    }
   });
 
   // Bug (2026-11-08): after a merge the phone card had no archive button, no auto-archive notice and no way to
