@@ -1739,6 +1739,14 @@ const inputQueue = createInputQueue({
 });
 const hostScheduler = createHostScheduler({
   profileHold: inputQueue.profileHoldReason,
+  teammateProjects: {
+    async readModelChain(config) {
+      const companion = companionAssembly?.local();
+      if (!companion) throwIpcError('PRECONDITION_FAILED', 'Companion runtime is not ready');
+      return companion.readEffectiveBotModelChain(config);
+    },
+    captureHome: async botId => (await companionAssembly?.runtime()?.captureHome(botId))?.assertCurrent ?? null,
+  },
   restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend,
   scriptBroker: createHostSchedulerScriptBroker({
     plugins: () => plugins,
