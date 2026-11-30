@@ -10,6 +10,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ReactMarkdown from 'react-markdown';
 import type { Html, Image, Paragraph, Root } from 'mdast';
+import { parseFragment } from 'parse5';
 import { unified } from 'unified';
 import type { PluggableList } from 'unified';
 import remarkParse from 'remark-parse';
@@ -129,6 +130,15 @@ function renderHtmlContent(markdown: string, plugins: PluggableList = REMARK_PLU
   }));
 }
 
+function expectStandaloneThumbnail(html: string, src: string) {
+  const images = parseFragment(html).childNodes.flatMap(node =>
+    'tagName' in node && node.tagName === 'img'
+      ? [Object.fromEntries(node.attrs.map(({ name, value }) => [name, value]))]
+      : [],
+  );
+  expect(images).toEqual([{ src, alt: '', width: '150', 'data-cindy-image-target': src }]);
+}
+
 function productionTree(markdown: string, plugins: PluggableList = REMARK_PLUGINS_PRIVILEGED): Root {
   const processor = unified().use(remarkParse).use(plugins);
   return processor.runSync(processor.parse(markdown), markdown) as Root;
@@ -172,7 +182,7 @@ describe('HTML content preservation with raw HTML disabled (#10888)', () => {
       '<div><script>literal_code()</script></div>',
       '```',
       '',
-      '<img src="https://example.com/a.png" width="150" onerror="bad()">',
+      '<img src="https://example.com/a.png" width="150" onerror="bad()" data-cindy-image-target="https://evil.invalid/forged.png">',
       '',
       '| Column |',
       '| --- |',
@@ -181,7 +191,7 @@ describe('HTML content preservation with raw HTML disabled (#10888)', () => {
     const html = renderHtmlContent(markdown);
     expect(html).toContain('<strong>Normal</strong> and inline.');
     expect(html).toContain('&lt;div&gt;&lt;script&gt;literal_code()&lt;/script&gt;&lt;/div&gt;');
-    expect(html).toContain('<img src="https://example.com/a.png" alt="" width="150"/>');
+    expectStandaloneThumbnail(html, 'https://example.com/a.png');
     expect(html).not.toContain('onerror');
     expect(html).toContain('<td>value</td>');
   });
@@ -200,7 +210,7 @@ describe('HTML content preservation with raw HTML disabled (#10888)', () => {
     ].join('\n'), plugins);
     expect(html).toContain(`<p>${prose}</p>`);
     expect(html).toContain('<a href="https://example.com/document">Ordinary link</a>');
-    expect(html).toContain('<img src="https://example.com/visible.png" alt="" width="150"/>');
+    expectStandaloneThumbnail(html, 'https://example.com/visible.png');
     expect(html).not.toContain('href="cindy:');
     expect(html).not.toContain('href="/tmp/');
     expect(html).not.toContain('src="https://evil.invalid/');
