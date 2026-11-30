@@ -4346,6 +4346,7 @@
         "disableModel": "Desativar este modelo",
         "paymentRequired": "Pago",
         "paymentUnlock": "Pague para desbloquear",
+        "upstreamApplicationRequired": "Requer solicitação",
         "enableModel": "Ativar este modelo",
         "capabilityGroupHint": "Não exibido no seletor de modelos. A opção define se o recurso correspondente pode usar o modelo.",
         "accessWriteFailed": "Não foi possível salvar a alteração. Tente novamente.",
@@ -15365,6 +15366,15 @@
         "title": "Pague para desbloquear este modelo",
         "description": "Assine um plano pago ou adicione saldo para usar este modelo.",
         "action": "Ver opções de cobrança"
+      },
+      "upstreamApplication": {
+        "badge": "Requer solicitação",
+        "unlock": "Solicitar acesso",
+        "title": "Solicite acesso primeiro",
+        "description": "Este provedor exige que você mesmo solicite o acesso; seu administrador não pode fazer isso por você. Você poderá usar este modelo assim que a solicitação for aprovada.",
+        "descriptionNoLink": "Este provedor exige que você mesmo solicite o acesso; seu administrador não pode fazer isso por você. Pergunte ao seu administrador como solicitar; você poderá usar este modelo assim que a solicitação for aprovada.",
+        "action": "Solicitar acesso",
+        "dismiss": "Entendi"
       },
       "hidden": "Oculto",
       "modelListAria": "Lista de modelos",

@@ -4250,6 +4250,7 @@
         "disableModel": "停此模型",
         "paymentRequired": "付費",
         "paymentUnlock": "付費解鎖",
+        "upstreamApplicationRequired": "需申請",
         "enableModel": "啟此模型",
         "capabilityGroupHint": "不見於模型之選；開關定相應功能可用此模型否",
         "accessWriteFailed": "停用之設未能存，請再試",
@@ -15180,6 +15181,15 @@
         "title": "付費以解鎖此模型",
         "description": "訂閱付費方案，或儲值餘資，即可用此模型。",
         "action": "覽付費之法"
+      },
+      "upstreamApplication": {
+        "badge": "需申請",
+        "unlock": "前往申請",
+        "title": "須先申請",
+        "description": "此供方須本人申請使用權限，管理員不能代辦。申請獲准，即可用之。",
+        "descriptionNoLink": "此供方須本人申請使用權限，管理員不能代辦。請詢管理員申請之法，獲准即可用之。",
+        "action": "前往申請權限",
+        "dismiss": "知道了"
       },
       "hidden": "已隱",
       "subscriptionDirectDisabled": {

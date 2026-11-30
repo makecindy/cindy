@@ -4250,6 +4250,7 @@
         "disableModel": "停用此模型",
         "paymentRequired": "付费",
         "paymentUnlock": "付费解锁",
+        "upstreamApplicationRequired": "需申请",
         "enableModel": "启用此模型",
         "capabilityGroupHint": "不会出现在模型选择器里；开关决定对应功能能否使用这款模型。",
         "accessWriteFailed": "停用设置未能保存，请重试",
@@ -15180,6 +15181,15 @@
         "title": "付费后解锁此模型",
         "description": "订阅付费方案或完成余额充值后，即可使用此模型。",
         "action": "查看付费方式"
+      },
+      "upstreamApplication": {
+        "badge": "需申请",
+        "unlock": "去申请",
+        "title": "需要先申请",
+        "description": "这个供应商要求本人申请使用权限，管理员无法代开。申请通过后即可使用。",
+        "descriptionNoLink": "这个供应商要求本人申请使用权限，管理员无法代开。请向管理员了解申请方式，申请通过后即可使用。",
+        "action": "去申请权限",
+        "dismiss": "知道了"
       },
       "hidden": "已隐藏",
       "modelListAria": "模型列表",
