@@ -122,7 +122,26 @@ export async function gnomeMonitor(displayId: string): Promise<GnomeMonitor> {
 const DISPLAY_SCRIPT = 'linux-gnome-display.py';
 const MUTTER_MODE_ID = /^[A-Za-z0-9_.@:+-]{1,128}$/;
 
-export type GnomeDisplayModeEntry = RemoteDesktopDisplayMode & { mutterModeId: string };
+export interface GnomeMonitorLayoutEntry {
+  connector: string;
+  x: number;
+  y: number;
+  scale: number;
+}
+
+export type GnomeDisplayModeEntry = RemoteDesktopDisplayMode & {
+  mutterModeId: string;
+  scale?: number;
+  layout?: GnomeMonitorLayoutEntry[];
+};
+
+interface SavedGnomeLayoutSnapshot {
+  mutterModeId: string;
+  scale: number;
+  positions: Record<string, [number, number]>;
+}
+
+const savedOriginalLayouts = new Map<string, SavedGnomeLayoutSnapshot>();
 
 export function resolveGnomeDisplayScript(options?: {
   isPackaged?: boolean;
@@ -133,6 +152,36 @@ export function resolveGnomeDisplayScript(options?: {
   return packaged
     ? path.join(options?.resourcesPath ?? process.resourcesPath, 'tools', 'remote-desktop', DISPLAY_SCRIPT)
     : path.join(options?.appPath ?? app.getAppPath(), 'native', 'remote-desktop', DISPLAY_SCRIPT);
+}
+
+function parseOptionalLayout(raw: unknown): GnomeMonitorLayoutEntry[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw) || raw.length > 32) return undefined;
+  const entries: GnomeMonitorLayoutEntry[] = [];
+  for (const item of raw) {
+    if (
+      !item ||
+      typeof item !== 'object' ||
+      typeof (item as { connector?: unknown }).connector !== 'string' ||
+      !/^[A-Za-z0-9_.-]{1,80}$/.test((item as { connector: string }).connector) ||
+      !Number.isSafeInteger((item as { x?: unknown }).x) ||
+      !Number.isSafeInteger((item as { y?: unknown }).y) ||
+      typeof (item as { scale?: unknown }).scale !== 'number' ||
+      !Number.isFinite((item as { scale: number }).scale) ||
+      (item as { scale: number }).scale < 0.25 ||
+      (item as { scale: number }).scale > 8
+    ) {
+      return undefined;
+    }
+    const entry = item as GnomeMonitorLayoutEntry;
+    entries.push({
+      connector: entry.connector,
+      x: entry.x,
+      y: entry.y,
+      scale: entry.scale,
+    });
+  }
+  return entries.length > 0 ? entries : undefined;
 }
 
 export function parseGnomeModeEntries(connector: string, text: string): GnomeDisplayModeEntry[] {
@@ -168,7 +217,17 @@ export function parseGnomeModeEntries(connector: string, text: string): GnomeDis
       height: number;
       current: boolean;
       native?: boolean;
+      scale?: unknown;
+      layout?: unknown;
     };
+    const scale =
+      typeof mode.scale === 'number' &&
+      Number.isFinite(mode.scale) &&
+      mode.scale >= 0.25 &&
+      mode.scale <= 8
+        ? mode.scale
+        : undefined;
+    const layout = parseOptionalLayout(mode.layout);
     entries.push({
       id: String(createHash('sha256').update(`${connector}:${mode.modeId}`).digest().readUInt32BE(0)),
       width: mode.width,
@@ -176,6 +235,8 @@ export function parseGnomeModeEntries(connector: string, text: string): GnomeDis
       current: mode.current,
       ...(mode.native !== undefined ? { native: mode.native } : {}),
       mutterModeId: mode.modeId,
+      ...(scale !== undefined ? { scale } : {}),
+      ...(layout !== undefined ? { layout } : {}),
     });
   }
   return entries;
@@ -212,18 +273,56 @@ export async function setGnomeDisplayMode(
   displayId: string,
   modeId: string,
   beforeChange: () => void,
+  options?: { restoringOriginal?: boolean; temporary?: boolean },
 ): Promise<void> {
   if (!/^[0-9]{1,10}$/.test(modeId)) throw new Error('DESKTOP_DISPLAY_MODE_MISSING');
   const { connector, entries } = await readGnomeModeEntries(displayId);
   const selected = entries.find((entry) => entry.id === modeId);
   if (!selected) throw new Error('DESKTOP_DISPLAY_MODE_MISSING');
+
+  const restoringOriginal = options?.restoringOriginal === true;
+  const temporary = options?.temporary === true;
+
+  let pendingSnapshot: SavedGnomeLayoutSnapshot | null = null;
+  if (temporary && !restoringOriginal && !savedOriginalLayouts.has(connector)) {
+    const current = entries.find((entry) => entry.current);
+    if (current && current.scale !== undefined) {
+      const positions: Record<string, [number, number]> = {};
+      for (const item of current.layout ?? []) {
+        positions[item.connector] = [item.x, item.y];
+      }
+      pendingSnapshot = {
+        mutterModeId: current.mutterModeId,
+        scale: current.scale,
+        positions,
+      };
+    }
+  }
+
+  const saved = restoringOriginal ? savedOriginalLayouts.get(connector) : undefined;
+  const restoreArg =
+    saved && saved.mutterModeId === selected.mutterModeId
+      ? JSON.stringify({ scale: saved.scale, positions: saved.positions })
+      : null;
+
   beforeChange();
-  const { stdout } = await exec(
-    '/usr/bin/python3',
-    ['-I', '-u', resolveGnomeDisplayScript(), '--set-mode', connector, selected.mutterModeId],
-    { timeout: 5000, maxBuffer: 1024 },
-  );
+  const args = [
+    '-I',
+    '-u',
+    resolveGnomeDisplayScript(),
+    '--set-mode',
+    connector,
+    selected.mutterModeId,
+    ...(restoreArg ? ['--restore-layout', restoreArg] : []),
+  ];
+  const { stdout } = await exec('/usr/bin/python3', args, { timeout: 5000, maxBuffer: 1024 });
   if (stdout.trim() !== 'ok') throw new Error('DESKTOP_DISPLAY_MODE_MISSING');
+
+  if (restoringOriginal || !temporary) {
+    savedOriginalLayouts.delete(connector);
+  } else if (pendingSnapshot && !savedOriginalLayouts.has(connector)) {
+    savedOriginalLayouts.set(connector, pendingSnapshot);
+  }
 }
 
 export async function waitForGnomeDisplay(

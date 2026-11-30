@@ -778,13 +778,17 @@ export async function setDesktopDisplayMode(
   modeId: string,
   beforeChange: () => void,
   restoringOriginal = false,
+  temporary = false,
 ): Promise<void> {
   if (changingResolution) throw new Error('DESKTOP_DISPLAY_BUSY');
   changingResolution = true;
   try {
     if (process.platform === 'linux') {
       if (GNOME_DISPLAY.test(displayId))
-        return await setGnomeDisplayMode(displayId, modeId, beforeChange);
+        return await setGnomeDisplayMode(displayId, modeId, beforeChange, {
+          restoringOriginal,
+          temporary,
+        });
       const displays = screen.getAllDisplays();
       return await (isX11Desktop() && displays.some(({ id }) => String(id) === displayId)
         ? linuxX11Modes.set(x11ModeBounds(displays, displayId), modeId, beforeChange)

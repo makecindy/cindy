@@ -144,4 +144,78 @@ describe('GNOME Wayland DisplayConfig modes', () => {
       vi.useRealTimers();
     }
   });
+
+  // Production entry: setGnomeDisplayMode temporary switch + restore round-trip.
+  // Basis: switching from a 2x scaled mode (2560x1600@2x) to a 1x-only mode (1920x1200@1x)
+  // and restoring back to 2560x1600 must pass the saved original scale & monitor positions
+  // so Mutter restores 2x scaling and original staggered coordinates instead of staying at 1x.
+  // Gap: setGnomeDisplayMode previously discarded original scale and monitor positions.
+  // Minimal failing input: temporary switch 2560x1600@2x -> 1920x1200@1x, then restore 2560x1600.
+  // Tier: unit (< 100ms, mocked execFile, zero D-Bus/Mutter spawn).
+  it('saves original scale and layout on first temporary switch and passes --restore-layout on restore', async () => {
+    const initialModes = JSON.stringify([
+      {
+        modeId: '2560x1600@60.000',
+        width: 1280,
+        height: 800,
+        refreshRate: 60,
+        current: true,
+        native: true,
+        scale: 2,
+        layout: [
+          { connector: 'eDP-1', x: 0, y: 0, scale: 2 },
+          { connector: 'HDMI-1', x: 1280, y: 500, scale: 2 },
+        ],
+      },
+      { modeId: '1920x1200@60.000', width: 1920, height: 1200, refreshRate: 60, current: false, native: false },
+      { modeId: '1280x800@60.000', width: 1280, height: 800, refreshRate: 60, current: false, native: false },
+    ]);
+    const afterFirstSwitchModes = JSON.stringify([
+      { modeId: '2560x1600@60.000', width: 2560, height: 1600, refreshRate: 60, current: false, native: true },
+      {
+        modeId: '1920x1200@60.000',
+        width: 1920,
+        height: 1200,
+        refreshRate: 60,
+        current: true,
+        native: false,
+        scale: 1,
+        layout: [
+          { connector: 'eDP-1', x: 0, y: 0, scale: 1 },
+          { connector: 'HDMI-1', x: 1920, y: 500, scale: 2 },
+        ],
+      },
+      { modeId: '1280x800@60.000', width: 1280, height: 800, refreshRate: 60, current: false, native: false },
+    ]);
+    const parsed = parseGnomeModeEntries('eDP-1', initialModes);
+    const [orig, mid, third] = parsed;
+
+    // 1st temporary switch: orig -> mid (captures orig's scale=2 and layout)
+    h.exec.mockResolvedValueOnce({ stdout: initialModes }).mockResolvedValueOnce({ stdout: 'ok\n' });
+    await setGnomeDisplayMode('gnome:eDP-1', mid.id, () => {}, { temporary: true });
+    // 2nd temporary switch: mid -> third (must NOT overwrite orig's saved layout)
+    h.exec.mockResolvedValueOnce({ stdout: afterFirstSwitchModes }).mockResolvedValueOnce({ stdout: 'ok\n' });
+    await setGnomeDisplayMode('gnome:eDP-1', third.id, () => {}, { temporary: true });
+    // Restore: third -> orig (must pass --restore-layout with orig's scale=2 & positions)
+    h.exec.mockResolvedValueOnce({ stdout: afterFirstSwitchModes }).mockResolvedValueOnce({ stdout: 'ok\n' });
+    await setGnomeDisplayMode('gnome:eDP-1', orig.id, () => {}, { restoringOriginal: true });
+
+    const lastArgs = h.exec.mock.calls.at(-1)?.[1] as string[];
+    expect(lastArgs.slice(0, 6)).toEqual([
+      '-I',
+      '-u',
+      path.join('/app', 'native', 'remote-desktop', 'linux-gnome-display.py'),
+      '--set-mode',
+      'eDP-1',
+      '2560x1600@60.000',
+    ]);
+    expect(lastArgs[6]).toBe('--restore-layout');
+    expect(JSON.parse(lastArgs[7])).toEqual({
+      scale: 2,
+      positions: {
+        'eDP-1': [0, 0],
+        'HDMI-1': [1280, 500],
+      },
+    });
+  });
 });
