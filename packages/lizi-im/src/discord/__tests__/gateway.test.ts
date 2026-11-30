@@ -421,6 +421,17 @@ describe('discord gateway pure logic', () => {
     await gateway.destroy();
   });
 
+  it.each([4004, 4013, 4014])('keeps terminal close code %s as error after ShardError', async (code) => {
+    const { gateway, statuses } = createGatewayHarness();
+    await gateway.connect('token');
+    const client = discordMock.MockDiscordClient.instances[0];
+    client.emit('shardDisconnect', { code });
+    client.emit('shardError', { code: 'gateway-error' }, 0);
+    expect(statuses.at(-2)).toEqual(mapDiscordCloseCodeToStatus(code));
+    expect(statuses.at(-1)).toEqual(mapDiscordCloseCodeToStatus(code));
+    await gateway.destroy();
+  });
+
   it('does not throw from discord error handlers when status callbacks fail', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     let rejectStatus = false;

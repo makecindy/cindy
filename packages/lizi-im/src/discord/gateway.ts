@@ -125,6 +125,7 @@ class DiscordJsGateway implements DiscordGateway {
   #appId = '';
   #botTag = '';
   #dedup = createDedup(DEDUP_CAPACITY);
+  #terminalGatewayCode: 4004 | 4013 | 4014 | null = null;
 
   constructor(private readonly ev: DiscordGatewayEvents, private readonly options: DiscordGatewayOptions) {}
 
@@ -209,6 +210,7 @@ class DiscordJsGateway implements DiscordGateway {
   #bindClient(client: Client): void {
     client.once(Events.ClientReady, (readyClient) => {
       if (this.#client !== client) return;
+      this.#terminalGatewayCode = null;
       this.#appId = readyClient.application?.id ?? readyClient.user.id;
       this.#botTag = readyClient.user.tag;
       this.ev.onStatus(connectedStatusForBotTag(this.#botTag));
@@ -253,11 +255,15 @@ class DiscordJsGateway implements DiscordGateway {
     });
     client.on(Events.ShardDisconnect, (event) => {
       if (this.#client !== client) return;
+      this.#terminalGatewayCode = event.code === 4004 || event.code === 4013 || event.code === 4014
+        ? event.code : null;
       this.ev.onStatus(mapDiscordCloseCodeToStatus(event.code));
     });
     client.on(Events.ShardReconnecting, () => {
       if (this.#client !== client) return;
-      this.ev.onStatus({ kind: 'connecting' });
+      this.ev.onStatus(this.#terminalGatewayCode
+        ? mapDiscordCloseCodeToStatus(this.#terminalGatewayCode)
+        : { kind: 'connecting' });
     });
     client.on(Events.ShardResume, () => {
       if (this.#client !== client) return;
@@ -280,7 +286,8 @@ class DiscordJsGateway implements DiscordGateway {
     }
 
     try {
-      this.ev.onStatus({ kind: 'connecting' });
+      this.ev.onStatus(terminalDiscordGatewayStatus(error) ??
+        (this.#terminalGatewayCode ? mapDiscordCloseCodeToStatus(this.#terminalGatewayCode) : { kind: 'connecting' }));
     } catch {
       // Keep transient Discord client errors non-fatal even if the host callback fails.
     }
@@ -293,6 +300,17 @@ function errorCode(error: unknown): string | number {
     return typeof code === 'number' || typeof code === 'string' ? code : Number(code);
   }
   return 0;
+}
+
+function terminalDiscordGatewayStatus(error: unknown): IMStatus | null {
+  const code = errorCode(error);
+  if (code === 4004 || code === 'TokenInvalid') {
+    return { kind: 'error', reason: 'Discord authentication failed: invalid bot token' };
+  }
+  if (code === 4013 || code === 4014 || code === 'InvalidIntents' || code === 'DisallowedIntents') {
+    return { kind: 'error', reason: 'Discord gateway rejected configured intents' };
+  }
+  return null;
 }
 
 function errorMessage(error: unknown): string {

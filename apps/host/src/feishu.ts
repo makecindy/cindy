@@ -27,7 +27,11 @@ export interface HostFeishuPorts {
 }
 
 const safeAppId = (value: unknown): value is string =>
+  typeof value === 'string' && /^cli_[0-9a-fA-F]{16}$/.test(value);
+const storedAppId = (value: unknown): value is string =>
   typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(value);
+const safeOwnerOpenId = (value: unknown): value is string =>
+  typeof value === 'string' && /^ou_[A-Za-z0-9_-]{1,128}$/.test(value);
 
 export function createHostFeishu(ports: HostFeishuPorts) {
   const log = createLogger('host:feishu');
@@ -97,7 +101,7 @@ export function createHostFeishu(ports: HostFeishuPorts) {
     const service = secrets.read('feishu_bot_service');
     return {
       status: { kind: status.kind, ...(status.kind === 'error' ? { code: 'FEISHU_CONNECTION_FAILED' } : {}) },
-      appId: appSecret && safeAppId(appId) ? appId : null,
+      appId: appSecret && storedAppId(appId) ? appId : null,
       service: service === 'lark' ? 'lark' as const : 'feishu' as const,
       ownerConfigured: Boolean(im.getOwnerOpenId()),
     };
@@ -121,12 +125,13 @@ export function createHostFeishu(ports: HostFeishuPorts) {
       return mutate(async () => {
         switch (input.action) {
           case 'connect': {
-            const { appId, appSecret, service } = input;
+            const { appId, appSecret, service, ownerOpenId } = input;
             if (!safeAppId(appId) || typeof appSecret !== 'string' || !appSecret || appSecret.length > 512 ||
-                /[\u0000-\u001f\u007f]/.test(appSecret) || (service !== 'feishu' && service !== 'lark')) {
+                /[\u0000-\u001f\u007f]/.test(appSecret) || (service !== 'feishu' && service !== 'lark') ||
+                (ownerOpenId !== undefined && !safeOwnerOpenId(ownerOpenId))) {
               throwIpcError('INVALID_PARAMS', 'Invalid Feishu credentials');
             }
-            await im.saveCredentials({ appId, appSecret, service });
+            await im.saveCredentials({ appId, appSecret, service, ...(ownerOpenId ? { ownerOpenId } : {}) });
             break;
           }
           case 'remove':

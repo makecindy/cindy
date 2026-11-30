@@ -1,8 +1,8 @@
 # 云端 Cindy 个人飞书／Lark 应用验收
 
-这一笔使用独立的 Linux 测试资料、测试应用和非主力测试账号。部署与重启由验收负责人安排；
-桌面使用独立开发资料，手机使用模拟器。云上实机验收等待用户提供测试材料，生产入口回环使用
-合成 App ID、App Secret 和 FeishuIM 替身完成。它覆盖实际 Host 入口、共用编排与账号凭据存储；
+代码级审查中，未实测，待同事实测。这一笔使用独立的 Linux 测试资料、测试应用和非主力测试账号。部署与重启由验收负责人安排；
+桌面使用独立开发资料，手机使用模拟器。真实平台实测尚未完成，生产入口回环使用
+合成 App ID、App Secret 和 FeishuIM 替身完成。它覆盖实际 Host 入口、共用编排与账号凭据存储；完整步骤见[IM 云上实测指南](im-cloud-acceptance-guide.md#个人飞书lark)。
 真实 FeishuIM 的平台行为按下面的步骤单独验收。
 
 ## 测试材料
@@ -12,6 +12,11 @@
 - 对应品牌各一个非主力测试账号，用于给测试应用发私聊；如需验证群权限，另建测试群。
 - 验证双端连接冲突时，使用上述测试应用和独立桌面资料；不接入用户已有应用。
 
+应用在开发者后台必须完成这些配置：企业自建应用、机器人能力、事件订阅切换为长连接并订阅
+`im.message.receive_v1`，卡片回调使用长连接并订阅 `card.action.trigger`，并授予私聊和群 @ 消息读取、
+发送消息、资源下载、群信息等权限。长连接模式只能在执行 `connect` 后保存。应用需创建并发布版本，
+可用范围包含测试账号。一个应用只在一处启用，切换时先停止原 Host 服务并确认不再收消息，再在另一端连接。
+
 ## 云端收发与恢复
 
 1. 在主机上执行 `cindy-host feishu list`，确认未配置。授权人在本机终端输入 App Secret：
@@ -19,11 +24,11 @@
    ```bash
    set +x
    read -rs feishu_app_secret
-   printf '%s\n' "$feishu_app_secret" | cindy-host feishu connect feishu cli_test_app
+   printf '%s\n' "$feishu_app_secret" | cindy-host feishu connect feishu cli_0123456789abcdef --owner-open-id ou_test_owner
    unset feishu_app_secret
    ```
 
-   把 `cli_test_app` 换为测试应用的 App ID。Lark 使用同一命令，把品牌参数换成 `lark`。
+   把 App ID 和 `ou_test_owner` 换为测试应用及测试成员的标识。App ID 必须是 SDK 接受的 `cli_` 加 16 位十六进制字符串。Lark 使用同一命令，把品牌参数换成 `lark`。预先指定主人后，首条私聊不会重新 TOFU 认领。
    只核对回读中的状态、品牌、App ID 和 ownerConfigured；不得打印或搜索 Secret 原文。
 2. 用未认领的新测试应用，先确认 `ownerConfigured=false`。从测试账号向应用发第一条私聊，核对
    `ownerConfigured=true` 且收到回复，再用另一个测试账号核对不会替换已认领的主人。
@@ -31,11 +36,10 @@
    `source=feishu` 的同一对话；只读 SQLite 核对发起消息和回复各有对应记录，内容仅在测试资料中检查。
 3. 由验收负责人重启服务，确认 `feishu list` 仍显示已配置且可以继续原对话。诊断日志和远程状态
    只允许出现状态、品牌与 App ID。凭据金丝雀审计只输出命中数。
-4. 在独立桌面上连接同一测试应用，核对第二个长连接按现有飞书冲突规则进入 `conflict`，不反复抢占。
-   断开其中一端后，用 `cindy-host feishu reconnect` 主动恢复云端连接。
+4. 在独立桌面上连接同一测试应用，确认两端不会可靠地互相告警，消息可能随机到达其中一端。因此同一个应用只在一处启用，切换时先停掉原端，再用 `cindy-host feishu reconnect` 主动恢复目标端连接。
 5. 执行 `cindy-host feishu remove`，确认状态未配置、连接停止；服务重启后仍未配置，旧消息不会再派发。
    对 Lark 重复第 1、2、5 步。按连接元数据核对 Lark 使用国际版 `open.larksuite.com`，飞书使用
-   `open.feishu.cn`；记录域名即可，连接 URL 的查询参数不得写入记录。
+   `open.feishu.cn`；以 Host 日志中的固定平台标签和状态为准，连接 URL 的查询参数不得写入记录。
 6. 在独立测试群，用默认群设置验证主人 @ 机器人能回复、非主人按默认权限处理，以及话题消息回到
    同一话题。远程与 CLI 的单群成员和权限管理留待后续。
 

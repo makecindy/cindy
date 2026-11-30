@@ -77,6 +77,7 @@ function createWsState() {
     currentStatus: 'idle' as FeishuConnectionStatus,
     currentError: undefined as string | undefined,
     connectionRetry: new ConnectionRetry(),
+    botOpenIdRetry: new ConnectionRetry(),
     retryStart: null as (() => void) | null,
     acceptingInbound: false,
     lifecycleGeneration: 0,
@@ -238,13 +239,18 @@ async function fetchBotOpenId(): Promise<void> {
     const openId = res?.bot?.open_id;
     if (typeof openId === 'string' && openId) {
       S().botOpenId = openId;
+      S().botOpenIdRetry.reset();
       log.info(`[feishu/wsClient] bot open_id resolved ...${openId.slice(-8)}`);
     } else {
-      log.warn('[feishu/wsClient] bot/v3/info returned no open_id — group messages disabled');
+      log.warn('[feishu/wsClient] bot/v3/info returned no open_id (reason=no_open_id)');
+      S().botOpenIdRetry.schedule(() => { void fetchBotOpenId(); });
     }
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    log.warn(`[feishu/wsClient] fetchBotOpenId failed (group messages disabled): ${msg}`);
+    const reason = err instanceof Error && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+      ? (err as { code: string }).code
+      : 'request_failed';
+    log.warn(`[feishu/wsClient] fetchBotOpenId failed (reason=${reason})`);
+    S().botOpenIdRetry.schedule(() => { void fetchBotOpenId(); });
   }
 }
 
@@ -259,6 +265,11 @@ const FEISHU_CONFLICT_ERROR = 'exceed_conn_limit';
 function isConflictSignal(message: string): boolean {
   const normalized = message.toLowerCase();
   return normalized.includes('1000040350') || normalized.includes('exceed_conn_limit');
+}
+
+function isAuthFailureSignal(message: string): boolean {
+  const normalized = message.toLowerCase();
+  return normalized.includes('514') || normalized.includes('auth_failed');
 }
 
 function isActiveConnection(generation: number, appId: string): boolean {
@@ -336,8 +347,10 @@ function handleErrorSignal(
   }
   activeDetector.markError(error);
   setStatus('error', error.message);
-  // The SDK owns ordinary reconnects. Only restart when that loop has stopped.
-  if (/WebSocket reconnect exhausted/i.test(error.message) && S().retryStart) {
+  // The SDK stops its loop for several provider errors (including system busy and
+  // 403). Keep the logical connection alive and let the shared 1–30s backoff
+  // restart it. Authentication failures and connection conflicts are terminal.
+  if (!isAuthFailureSignal(error.message) && S().retryStart) {
     S().connectionRetry.schedule(S().retryStart!);
   }
 }
@@ -595,6 +608,7 @@ export async function stop(opts: StopOptions = {}): Promise<void> {
 
 async function stopCurrentClient(opts: StopOptions): Promise<void> {
   S().connectionRetry.reset();
+  S().botOpenIdRetry.reset();
   S().retryStart = null;
   const log = getLog();
   const stoppedGeneration = S().lifecycleGeneration;

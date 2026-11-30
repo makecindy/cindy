@@ -131,7 +131,8 @@ export function createHostOfficialFeishuControl({ manager, assertCurrent, isList
 
   async function connect(appId: unknown) {
     if (typeof appId !== 'string' || !FEISHU_APP_ID_RE.test(appId)) throwIpcError('INVALID_PARAMS', 'Invalid Feishu app ID');
-    if (attempt || busy || !getUrl()) throwIpcError('PRECONDITION_FAILED', 'Official Feishu unavailable or busy');
+    if (!getUrl()) throwIpcError('PRECONDITION_FAILED', 'Official Feishu hook endpoint is not configured for this region');
+    if (attempt || busy) throwIpcError('PRECONDITION_FAILED', 'Official Feishu unavailable or busy');
     busy = true;
     rejection = null;
     const signal = AbortSignal.timeout(deadlineMs);
@@ -169,7 +170,9 @@ export function createHostOfficialFeishuControl({ manager, assertCurrent, isList
         if (row?.state === 'failed' || row?.state === 'denied') {
           rejectAdmission({ stage: 'binding', code: 'FEISHU_BINDING_REJECTED' });
         }
-        throwIpcError('PRECONDITION_FAILED', 'Official Feishu binding rejected or requires replacement');
+        throwIpcError('PRECONDITION_FAILED', current.replacement
+          ? 'Official Feishu authorization was cancelled because it would replace an existing binding'
+          : 'Official Feishu binding rejected or requires replacement');
       }
       const link = parseFeishuConnectUrl(url);
       if (link.appId !== appId) throwIpcError('PRECONDITION_FAILED', 'Official Feishu application mismatch');
