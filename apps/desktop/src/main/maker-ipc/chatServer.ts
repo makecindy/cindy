@@ -96,6 +96,7 @@ import { createOthersReadOverlay, isReadByOthers, parseReadReceiptFrame, project
 import { readAllRoomMessages } from '../companion-cloud/room.js';
 import type { ChatMaskState, ChatMaskSettings, ChatMaskMention } from '../../shared/botGroupChat.js';
 import { groupRepositoryKey, groupRepositoryLabel, parseGroupRepository, readGroupRepository, type GroupRepository } from '../../shared/botGroupChat.js';
+import { buildChatExecutionContext, createChatExecutionLifecycle } from './chatExecutionCore.js';
 
 interface SavedChatSend {
   snapshot: Snapshot; plans: ServerPlan[]; members: Member[];
@@ -169,6 +170,8 @@ interface Running {
   assistant?: true;
   releaseToolAuthority?: () => void;
   capabilityNotices?: Map<BotGroupCapabilityNoticeCode, Promise<void>>;
+  /** Shared one-shot execution boundary. The adapter still owns delivery retries. */
+  lifecycle: ReturnType<typeof createChatExecutionLifecycle<BotGroupLaneTerminal>>;
 }
 export class ChatResponseError extends Error {
   constructor(code: string, readonly status: number, readonly retryAt?: number, readonly details?: unknown,
@@ -3065,17 +3068,16 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
    * `TASK_CONTEXT_MESSAGES` of the newest. Messages without text are left out.
    */
   function contextLines(s: Snapshot, messages: readonly Message[], limit = TASK_CONTEXT_MESSAGES) {
-    const newest = [...messages].sort((a, b) => BigInt(a.seq) < BigInt(b.seq) ? -1 : BigInt(a.seq) > BigInt(b.seq) ? 1 : 0).slice(-limit);
-    const included: Message[] = [];
-    const lines: string[] = [];
-    for (const m of newest) {
-      const text = bodyText(m).replace(/\s+/g, ' ').trim();
-      if (!text) continue;
-      included.push(m);
-      const member = s.members.find(candidate => candidate.id === m.authorId);
-      lines.push(`${member ? memberName(member, s.members) : m.author.name}：${text.length > MAIN_GROUP_CONTEXT_CHARS ? `${text.slice(0, MAIN_GROUP_CONTEXT_CHARS)}…` : text}`);
-    }
-    return { lines, included, omitted: messages.length > newest.length };
+    const ordered = [...messages].sort((a, b) => BigInt(a.seq) < BigInt(b.seq) ? -1 : BigInt(a.seq) > BigInt(b.seq) ? 1 : 0);
+    const shaped = buildChatExecutionContext(ordered.map(message => ({
+      message,
+      author: (() => {
+        const member = s.members.find(candidate => candidate.id === message.authorId);
+        return member ? memberName(member, s.members) : message.author.name;
+      })(),
+      text: bodyText(message),
+    })), { maxMessages: limit, maxChars: MAIN_GROUP_CONTEXT_CHARS });
+    return { lines: shaped.lines, included: shaped.included.map(item => item.message), omitted: shaped.omitted };
   }
   function attachmentNotice(downloadFailed: boolean, limitReached: boolean): BotGroupCapabilityNoticeCode | undefined {
     if (downloadFailed && limitReached) return 'ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED';
@@ -3147,6 +3149,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       onAccepted: async () => {
         if (!current() || running.get(execution.id) !== run) throw new Error('STALE_EXECUTOR');
         run.accepted = true;
+        run.lifecycle.markDispatched();
       } });
     if (!dispatched.ok) { Object.assign(run, lane); return false; }
     taskCards.update(rootId, latest => ({ ...latest, threadSeenSeq: source.seq }));
@@ -3157,7 +3160,9 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   async function cancelExecution(run: Running): Promise<void> {
     if (!current() || running.get(run.execution.id) !== run) return;
     if (!run.settlement?.cancelled) {
-      run.settlement = { terminal: { sessionId: run.sessionId, activeInputClientId: run.clientId, outcome: 'done', resultText: '' }, cancelled: true, payload: {}, retryAt: 0 };
+      const terminal = { sessionId: run.sessionId, activeInputClientId: run.clientId, outcome: 'done' as const, resultText: '' };
+      if (!run.lifecycle.beginSettlement(terminal, true)) return;
+      run.settlement = { terminal, cancelled: true, payload: {}, retryAt: 0 };
       run.releaseToolAuthority?.();
       await stopRunSession(run, true);
     }
@@ -3169,6 +3174,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     if (!current() || running.get(run.execution.id) !== run) return;
     if (abort || terminal.outcome === 'error') textProgress.delete(run.sessionId);
     if (!run.settlement) {
+      if (!run.lifecycle.beginSettlement(terminal, false)) return;
       run.durationMs = Math.max(0, Date.now() - run.started);
       run.settlement = { terminal: { ...terminal }, retryAt: 0 };
       run.releaseToolAuthority?.();
@@ -3398,6 +3404,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         if (!current() || running.get(run.execution.id) !== run || run.settlement !== pending) return;
         const action = pending.cancelled ? 'cancel' : pending.terminal.outcome === 'error' ? 'fail' : 'complete';
         await settleRun(run, action, pending);
+        run.lifecycle.markSettled();
         if (pending.cancelled || pending.terminal.outcome === 'error') textProgress.delete(run.sessionId);
         else if (run.textProgress) {
           const runtime = laneContext(run.sessionId);
@@ -3437,7 +3444,9 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         if (error instanceof ChatResponseError && error.message === 'STOP_REQUESTED' && !pending.cancelled) {
           // A remote stop can race the final reply. Retire the lease with cancel,
           // without publishing that reply or waiting for the server's lease expiry.
-          run.settlement = { terminal: pending.terminal, cancelled: true, payload: {}, retryAt: 0 };
+          if (run.lifecycle.beginSettlement(pending.terminal, true)) {
+            run.settlement = { terminal: pending.terminal, cancelled: true, payload: {}, retryAt: 0 };
+          }
           run.releaseToolAuthority?.();
           await stopRunSession(run, true);
           return;
@@ -3590,7 +3599,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   async function runAssistantExecution(execution: Execution, lane?: string) {
     if (running.has(execution.id)) return;
     const run: Running = { execution, sessionId: '', clientId: botGroupAssistantClientId(execution.id, execution.epoch), accepted: false,
-      started: Date.now(), lane, inTask: true, assistant: true };
+      lifecycle: createChatExecutionLifecycle({ id: execution.id, epoch: execution.epoch }), started: Date.now(), lane, inTask: true, assistant: true };
     running.set(execution.id, run);
     resolveLane(run);
     const live = () => current() && running.get(execution.id) === run;
@@ -3685,6 +3694,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             ...task.topicName.topic, text: rootTitleText || task.topicName.topic.text,
           });
           run.accepted = true;
+          run.lifecycle.markDispatched();
         } });
       if (!dispatched.ok) {
         throw Object.assign(new Error(dispatched.message || dispatched.errorCode || 'DISPATCH_FAILED'), {
@@ -3727,7 +3737,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     if (running.has(execution.id)) return;
     // A manual retry reuses the server execution ID but advances its epoch.
     // Give it a distinct input receipt so a late prior terminal cannot settle it.
-    const run: Running = { execution, sessionId: '', clientId: BOT_GROUP_CLIENT_ID.memberTurn(execution.conversation_id, `${execution.id}:${execution.epoch}`, bot.id), accepted: false, started: Date.now(), lane };
+    const run: Running = { execution, sessionId: '', clientId: BOT_GROUP_CLIENT_ID.memberTurn(execution.conversation_id, `${execution.id}:${execution.epoch}`, bot.id), accepted: false,
+      lifecycle: createChatExecutionLifecycle({ id: execution.id, epoch: execution.epoch }), started: Date.now(), lane };
     running.set(execution.id, run);
     // Until its conversation is known, this turn holds back the companion's other work.
     resolveLane(run);
@@ -4205,6 +4216,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
             ...lane.name.topic, text: (!run.plan && titleWords(thread?.root)) || lane.name.topic.text,
           });
           run.accepted = true;
+          run.lifecycle.markDispatched();
         } });
       if (!dispatched.ok) {
         throw Object.assign(new Error(dispatched.message || dispatched.errorCode || 'DISPATCH_FAILED'), {
@@ -4247,8 +4259,10 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         if (companion?.isShadowed(botId) || !companion?.installConfirmed(botId)) throw new Error('MEMBER_UNAVAILABLE');
       } });
     run.accepted = true;
-    run.settlement = { terminal: { sessionId: '', activeInputClientId: run.clientId, outcome: 'done', resultText: '' },
-      payload: { ...DIRECT_ROOM_COMPLETION }, retryAt: 0 };
+    run.lifecycle.markDispatched();
+    const terminal = { sessionId: '', activeInputClientId: run.clientId, outcome: 'done' as const, resultText: '' };
+    if (!run.lifecycle.beginSettlement(terminal)) throw new Error('STALE_EXECUTOR');
+    run.settlement = { terminal, payload: { ...DIRECT_ROOM_COMPLETION }, retryAt: 0 };
     await deliverSettlement(run);
     companion?.kickMirror(botId);
     changed(roomId);
