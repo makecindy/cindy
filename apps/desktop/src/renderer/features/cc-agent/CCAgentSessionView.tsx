@@ -53,6 +53,7 @@ import {
 } from './lib/provisionalDraftTaskId';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import { CindyMakeSessionGate } from './CindyMakeSessionGate';
+import { PluginSessionContent } from './PluginSessionContent';
 import { SessionRouteOriginGate } from './SessionRouteOriginGate';
 import { usePluginSkillSetup } from './pluginSkillSetup';
 import { useBotIslandVisibleSession } from '@/features/bots/useBotIslandVisibleSession';
@@ -943,6 +944,8 @@ function LocalHistoryLoading({ sessionId }: { sessionId: string }) {
 export function CCAgentSessionView(props: CCAgentSessionViewProps) {
   const { sessionId } = useParams<{ sessionId: string }>();
   const provisionalDraftId = useSyncExternalStore(subscribeProvisionalDraftTaskId, getProvisionalDraftTaskId);
+  const location = useLocation();
+  const jump = props.searchJumpProp !== undefined ? props.searchJumpProp : parseSearchJumpState(location.state);
   // 新建页里还没发送的任务从任何入口(侧栏、搜索、深链)打开都回到新建页继续编辑:
   // 工作区、协同等草稿选项只在新建页上有。
   if (!props.sessionIdProp && sessionId && sessionId === provisionalDraftId) {
@@ -954,6 +957,10 @@ export function CCAgentSessionView(props: CCAgentSessionViewProps) {
       <CindyMakeSessionGate
         sessionId={props.sessionIdProp ?? sessionId}
         sessionSnapshot={props.sessionSnapshotProp}
+        renderPage={jump ? undefined : (session) => <PluginSessionContent
+          key={JSON.stringify([session.deviceLinkDeviceId, session.id])}
+          session={session} ownsRoute={props.routeOwner ?? !props.sessionIdProp}
+          visible={props.viewVisible !== false} />}
       >
         <CCAgentSessionContent {...props} />
       </CindyMakeSessionGate>
