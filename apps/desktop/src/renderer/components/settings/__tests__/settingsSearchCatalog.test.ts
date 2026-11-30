@@ -81,16 +81,18 @@ describe('settings discoverability regressions', () => {
   });
   it.each([undefined, { supported: false, enrolled: false }, { supported: true, enrolled: false }, { supported: true, enrolled: true }])(
     'indexes only rendered speaker-filter text for %j', (speakerFilter) => {
-      const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, { ...searchContext, speakerFilter });
-      for (const lng of ['zh-CN', 'en']) {
-        for (const [key, visible] of [
-          ['hint', speakerFilter?.supported !== false],
-          ['unsupported', speakerFilter?.supported === false],
-          ...['strictness.label', 'strictness.hint', 'strictness.options.relaxed', 'strictness.options.standard', 'strictness.options.strict']
-            .map((key) => [key, speakerFilter?.supported === true && speakerFilter.enrolled] as const),
-        ] as const) {
-          const query = searchI18n.t(`settings.voiceInput.speakerFilter.${key}`, { lng });
-          expect(searchSettings(documents, query).some(({ entry }) => entry.id === 'settings.voiceInput.speakerFilter.label'), query).toBe(visible);
+      for (const platform of ['darwin', 'win32', 'linux'] as const) {
+        const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, { ...searchContext, platform, speakerFilter });
+        for (const lng of ['zh-CN', 'en']) {
+          for (const [key, visible] of [
+            ['hint', speakerFilter?.supported !== false],
+            ['unsupported', speakerFilter?.supported === false],
+            ...['strictness.label', 'strictness.hint', 'strictness.options.relaxed', 'strictness.options.standard', 'strictness.options.strict']
+              .map((key) => [key, speakerFilter?.supported === true && speakerFilter.enrolled] as const),
+          ] as const) {
+            const query = searchI18n.t(`settings.voiceInput.speakerFilter.${key}`, { lng });
+            expect(searchSettings(documents, query).some(({ entry }) => entry.id === 'settings.voiceInput.speakerFilter.label'), `${platform}:${query}`).toBe(visible);
+          }
         }
       }
     },

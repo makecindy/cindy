@@ -129,7 +129,6 @@ function SettingsViewContent() {
     (wallpaperId === 'custom' && isCustomWallpaperVideo(customWallpaperUrl));
   const voiceModelSelection = useVoiceInputModelSelection();
   const { status: speakerFilterStatus } = useVoiceSpeakerFilterStatus(
-    (window.electronAPI?.platform === 'darwin' || window.electronAPI?.platform === 'win32') &&
     Boolean(window.electronAPI?.voiceInput?.speakerFilter),
   );
   const voiceRefinementEnabled = useSyncExternalStore(subscribeVoiceSettings, getVoiceRefinementEnabled);

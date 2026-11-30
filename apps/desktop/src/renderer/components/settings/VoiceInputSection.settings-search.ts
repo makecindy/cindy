@@ -164,7 +164,6 @@ export const voiceInputSettings = defineSettings({
       ...option,
       isVisible: ({ speakerFilter }: SettingsSearchContext) => speakerFilter?.supported === true && speakerFilter.enrolled,
     })),
-    isVisible: ({ platform }) => platform === 'darwin' || platform === 'win32',
   },
   shortcutLabel: {
     id: 'settings.voiceInput.shortcut.label',
