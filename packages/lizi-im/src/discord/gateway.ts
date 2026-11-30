@@ -15,8 +15,8 @@ import type { IMStatus } from '../types.js';
 const DEDUP_CAPACITY = 512;
 const log = defaultLogger('im:discord:gateway');
 
-const makeDiscordRequest: typeof DefaultRestOptions.makeRequest = async (url, init) => {
-  if (!(init.body instanceof FormData)) return DefaultRestOptions.makeRequest(url, init);
+const makeDiscordRequest = (request: typeof DefaultRestOptions.makeRequest): typeof DefaultRestOptions.makeRequest => async (url, init) => {
+  if (!(init.body instanceof FormData)) return request(url, init);
 
   // The SDK's native FormData crosses undici versions via the shared dispatcher
   // (#5520). Encode with its own realm and keep that encoder's exact boundary.
@@ -24,7 +24,7 @@ const makeDiscordRequest: typeof DefaultRestOptions.makeRequest = async (url, in
   const body = new Uint8Array(await response.arrayBuffer());
   const headers = new Headers(init.headers as HeadersInit);
   headers.set('Content-Type', response.headers.get('Content-Type')!);
-  return DefaultRestOptions.makeRequest(url, { ...init, body, headers: Object.fromEntries(headers) });
+  return request(url, { ...init, body, headers: Object.fromEntries(headers) });
 };
 
 export interface DiscordGatewayEvents {
@@ -43,8 +43,14 @@ export interface DiscordGateway {
   readonly botTag: string;
 }
 
-export function createDiscordGateway(ev: DiscordGatewayEvents): DiscordGateway {
-  return new DiscordJsGateway(ev);
+export interface DiscordGatewayOptions {
+  makeRequest?: typeof DefaultRestOptions.makeRequest;
+  /** A headless host can record the fixed event label without SDK error text. */
+  warn?: (label: string) => void;
+}
+
+export function createDiscordGateway(ev: DiscordGatewayEvents, options: DiscordGatewayOptions = {}): DiscordGateway {
+  return new DiscordJsGateway(ev, options);
 }
 
 /** 只接文字频道和已存在的文字 thread；语音 / 论坛 / 公告等频道类型一律不收。 */
@@ -114,7 +120,7 @@ class DiscordJsGateway implements DiscordGateway {
   #botTag = '';
   #dedup = createDedup(DEDUP_CAPACITY);
 
-  constructor(private readonly ev: DiscordGatewayEvents) {}
+  constructor(private readonly ev: DiscordGatewayEvents, private readonly options: DiscordGatewayOptions) {}
 
   get client(): Client | null {
     return this.#client;
@@ -144,7 +150,7 @@ class DiscordJsGateway implements DiscordGateway {
       partials: [Partials.Channel],
       // 频道里是公共场合：模型或用户文本里的 @everyone / @here / 角色 / 用户都不得真的提醒别人。
       allowedMentions: { parse: [], repliedUser: false },
-      rest: { makeRequest: makeDiscordRequest },
+      rest: { makeRequest: makeDiscordRequest(this.options.makeRequest ?? ((url, init) => DefaultRestOptions.makeRequest(url, init))) },
     });
     this.#client = client;
     this.#dedup = createDedup(DEDUP_CAPACITY);
@@ -158,7 +164,6 @@ class DiscordJsGateway implements DiscordGateway {
           this.ev.onStatus(mapDiscordLoginErrorToStatus(error));
           this.#client = null;
         }
-        client.destroy();
         throw error;
       })
       .finally(() => {
@@ -178,7 +183,7 @@ class DiscordJsGateway implements DiscordGateway {
     this.#appId = '';
     this.#botTag = '';
     if (client) {
-      client.destroy();
+      await client.destroy();
     }
   }
 
@@ -249,7 +254,8 @@ class DiscordJsGateway implements DiscordGateway {
     if (this.#client !== client) return;
 
     try {
-      log.warn(`${label}: ${errorMessage(error)}`);
+      if (this.options.warn) this.options.warn(label);
+      else log.warn(`${label}: ${errorMessage(error)}`);
     } catch {
       // Logging should never make an EventEmitter error handler throw.
     }

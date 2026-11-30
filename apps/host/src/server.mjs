@@ -164,7 +164,7 @@ export function createHostServer(input) {
         return;
       }
       const ownerRequest = (url.pathname.startsWith('/api/') && !url.pathname.startsWith('/api/auth/') && url.pathname !== '/api/me')
-        || ['/control/platform', '/control/remote', '/control/telegram', '/control/feishu', '/events', '/chat', '/sessions', '/plugins'].includes(url.pathname) || url.pathname.startsWith('/sessions/');
+        || ['/control/platform', '/control/remote', '/control/telegram', '/control/feishu', '/control/discord', '/events', '/chat', '/sessions', '/plugins'].includes(url.pathname) || url.pathname.startsWith('/sessions/');
       if (ownerRequest) {
         if (ownerPaused || logoutFlight || deps.isOwnerReady?.() === false) {
           // Why, when the Host can say it (coexistence plan A: its start was refused because a desktop
@@ -231,6 +231,28 @@ export function createHostServer(input) {
           const code = parseTypedError(error)?.code;
           const status = code ? typedErrorStatus(code) : null;
           send(response, status ?? 500, { error: status ? code : 'feishu_request_failed' });
+        }
+        return;
+      }
+      if (request.method === 'POST' && url.pathname === '/control/discord') {
+        if (!isAuthorized(request.headers.authorization, deps.token)) { send(response, 401, { error: 'unauthorized' }); return; }
+        if (expectedInstance === undefined) { send(response, 428, { error: 'host_instance_required' }); return; }
+        if (!deps.discordControl) { send(response, 404, { error: 'not_found' }); return; }
+        if (request.headers.origin) { send(response, 403, { error: 'origin_not_allowed' }); return; }
+        let body;
+        try { body = await readJson(request, 1024); } catch {
+          send(response, 400, { error: 'invalid_discord_request' }); return;
+        }
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          send(response, 400, { error: 'invalid_discord_request' }); return;
+        }
+        if (stopping || ownerPaused || logoutFlight || deps.isOwnerReady?.() === false) {
+          send(response, 409, { error: 'owner_runtime_unavailable' }); return;
+        }
+        try { send(response, 200, await deps.discordControl(body)); } catch (error) {
+          const code = parseTypedError(error)?.code;
+          const status = code ? typedErrorStatus(code) : null;
+          send(response, status ?? 500, { error: status ? code : 'discord_request_failed' });
         }
         return;
       }
