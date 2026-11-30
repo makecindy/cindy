@@ -12,6 +12,14 @@ import {
 } from './protocol.js';
 
 const MAX_FLIGHT_SLOTS = 256;
+const CATALOG_SOURCE_PUSH_CHANNELS: ReadonlySet<string> = new Set([
+  'maker:provider:changed',
+  'maker:agents:changed',
+]);
+const CATALOG_LISTING_CHANNELS: ReadonlySet<string> = new Set([
+  'maker:provider:list',
+  'maker:get-capabilities',
+]);
 
 function admissionBudgetMs(budgetMs: number): number {
   return Math.min(Math.max(1, Math.round(budgetMs)), 30_000);
@@ -140,10 +148,14 @@ export interface ListingCoalesceExecutionContext {
 }
 
 /**
- * Controller-side single-flight coalescer for idempotent listing reads
- * (`local-db:sessions:list` and `maker:schedule:list-sidebar-index-runs`).
+ * Controller-side single-flight coalescer for idempotent listing, capability
+ * and catalog reads (`local-db:sessions:list`, `maker:get-capabilities`,
+ * `maker:provider:list`, `maker:schedule:list-sidebar-index-runs`).
  *
- * - Isolation: keyed by `(scopeKey, dst, rerouteMode, normalizedArgsKey, priority)`.
+ * - Isolation: keyed by `(scopeKey, dst, rerouteMode, catalogEpoch, normalizedArgsKey, priority)`.
+ *   When a peer pushes `maker:provider:changed` or `maker:agents:changed` while a
+ *   catalog/capability flight is in progress, `onSourcePush` advances `catalogEpoch`
+ *   so new post-change reads start a fresh flight instead of joining the pre-change read.
  * - Pre-send reroute & error isolation: only the underlying sender emits
  *   `DeviceLinkUnsentInvokeError` (`inFlight: false`) when zero wire fragments were written.
  *   Reroute-capable callers are partitioned from direct callers and each waiter receives a
@@ -158,6 +170,7 @@ export interface ListingCoalesceExecutionContext {
  */
 export class RemoteListingReadCoalescer {
   private readonly slots = new Map<string, ListingSlot>();
+  private readonly peerCatalogEpochs = new Map<string, number>();
 
   constructor(private readonly now: () => number = () => globalThis.performance?.now?.() ?? Date.now()) {}
 
@@ -182,7 +195,10 @@ export class RemoteListingReadCoalescer {
     if (!normalized) return null;
 
     const rerouteMode = typeof options?.canRerouteBeforeWrite === 'function' ? 'reroute' : 'direct';
-    const baseKey = `${scopeKey}\u0000${dst}\u0000${rerouteMode}\u0000${normalized.key}`;
+    const catalogEpoch = CATALOG_LISTING_CHANNELS.has(payload.channel)
+      ? (this.peerCatalogEpochs.get(dst) ?? 0)
+      : 0;
+    const baseKey = `${scopeKey}\u0000${dst}\u0000${rerouteMode}\u0000${catalogEpoch}\u0000${normalized.key}`;
     const fgKey = `${baseKey}\u0000foreground`;
     const bgKey = `${baseKey}\u0000background`;
 
@@ -241,7 +257,27 @@ export class RemoteListingReadCoalescer {
     return waiterPromise;
   }
 
+  onSourcePush(dst: string, pushChannel: string): void {
+    if (!CATALOG_SOURCE_PUSH_CHANNELS.has(pushChannel)) return;
+    let hasActiveCatalogSlot = false;
+    for (const slot of this.slots.values()) {
+      if (slot.dst === dst && CATALOG_LISTING_CHANNELS.has(slot.active.basePayload.channel)) {
+        hasActiveCatalogSlot = true;
+        break;
+      }
+    }
+    if (!hasActiveCatalogSlot) return;
+    const nextEpoch = (this.peerCatalogEpochs.get(dst) ?? 0) + 1;
+    this.peerCatalogEpochs.delete(dst);
+    this.peerCatalogEpochs.set(dst, nextEpoch);
+    if (this.peerCatalogEpochs.size > MAX_FLIGHT_SLOTS) {
+      const oldest = this.peerCatalogEpochs.keys().next().value;
+      if (oldest !== undefined) this.peerCatalogEpochs.delete(oldest);
+    }
+  }
+
   cancelPeer(dst: string, error: DeviceLinkError): void {
+    let hasRemainingCatalogSlot = false;
     for (const [key, slot] of this.slots) {
       if (slot.dst !== dst) continue;
       if (slot.followUp) {
@@ -251,8 +287,11 @@ export class RemoteListingReadCoalescer {
       if (!slot.active.dispatched) {
         this.rejectFlightWaiters(slot.active, error);
         this.slots.delete(key);
+      } else if (CATALOG_LISTING_CHANNELS.has(slot.active.basePayload.channel)) {
+        hasRemainingCatalogSlot = true;
       }
     }
+    if (!hasRemainingCatalogSlot) this.peerCatalogEpochs.delete(dst);
   }
 
   clear(error: DeviceLinkError): void {
@@ -261,6 +300,7 @@ export class RemoteListingReadCoalescer {
       if (slot.followUp) this.rejectFlightWaiters(slot.followUp, error);
     }
     this.slots.clear();
+    this.peerCatalogEpochs.clear();
   }
 
   private createFlight(
@@ -416,6 +456,16 @@ export class RemoteListingReadCoalescer {
       return;
     }
     this.slots.delete(slot.key);
+    if (CATALOG_LISTING_CHANNELS.has(finished.basePayload.channel) && this.peerCatalogEpochs.has(slot.dst)) {
+      let hasRemaining = false;
+      for (const other of this.slots.values()) {
+        if (other.dst === slot.dst && CATALOG_LISTING_CHANNELS.has(other.active.basePayload.channel)) {
+          hasRemaining = true;
+          break;
+        }
+      }
+      if (!hasRemaining) this.peerCatalogEpochs.delete(slot.dst);
+    }
   }
 
   private rejectFlightWaiters(flight: ListingFlight, error: DeviceLinkError): void {

@@ -12712,11 +12712,11 @@ describe('confirmed duplicate-open gap repair', () => {
       };
       await open(phone); await open(healthy);
       // Twelve requests are sent; two remain locally queued and must be cancelled on reconnect.
-      // This fixture exercises ordinary-slot gap repair, not metadata prefetch.
-      // Keep its original 12 sent / 2 unsent boundary after catalog reads default
-      // to background, using the existing explicit foreground caller override.
+      // This fixture exercises ordinary-slot gap repair, not metadata prefetch or coalescing.
+      // Keep its original 12 sent / 2 unsent boundary after catalog reads default to background
+      // and join controller single-flight coalescing, using explicit foreground + noResultCache.
       for (let i = 0; i < 12; i++) relay.dropNext((sender, env) => sender === 'desktop' && env.dst === 'phone' && env.kind === 'invoke-result');
-      const old = Promise.all(Array.from({ length: 14 }, () => phone.invoke('desktop', { channel: 'maker:provider:list', args: [] }, 60000, { background: false }).catch(e => e)));
+      const old = Promise.all(Array.from({ length: 14 }, () => phone.invoke('desktop', { channel: 'maker:provider:list', args: [] }, 60000, { background: false, noResultCache: true }).catch(e => e)));
       await pump(); await vi.advanceTimersByTimeAsync(1000);
       phone.restartConnection('phone-only-reconnect');
       await vi.advanceTimersByTimeAsync(1); await pump(); await open(phone);
@@ -15080,6 +15080,103 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
       expect(pendingHostReplies).toHaveLength(3);
     } finally {
       phone.stop();
+      host.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：DeviceLinkClient.invoke -> RemoteListingReadCoalescer。
+  //   并发的 maker:get-capabilities / maker:provider:list（模拟多窗口并发读取）按 (dst, channel, args)
+  //   合并为单次线上调用并向各等待者返回独立克隆副本；不同 args、noResultCache 显式实时探测与
+  //   provider-share scoped peer 严格隔离；在途收到 maker:provider:changed 推送后新读取开新单飞不复用旧航班。
+  // - Bug／规则依据：2026-11-30 供应商组多窗口同机并发重复发送 maker:get-capabilities / maker:provider:list；
+  //   CONTROLLER_COALESCIBLE_LISTING_CHANNELS 此前遗漏这两个通道。
+  // - 现有覆盖缺口：此前仅覆盖 local-db:sessions:list，未覆盖 maker:get-capabilities / maker:provider:list
+  //   的跨窗口单飞合并、noResultCache 绕过、source-change push 翻代及 scoped peer 隔离。
+  // - 最小失败输入：同 peer 同参并发两次 maker:get-capabilities(['claude-code']) 与 maker:provider:list([])。
+  // - tier：unit（内存 relay + fake timers，<40ms）。
+  it('coalesces concurrent maker:get-capabilities and maker:provider:list reads while isolating args, live noResultCache, source pushes and scoped peers', async () => {
+    vi.useFakeTimers();
+    const relay = new MemoryRelay();
+    const host = makeRelayClient(relay, 'desktop');
+    const controller = makeRelayClient(relay, 'ios');
+    const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
+    const pendingHostReplies: Array<{ src: string; id: string; payload: InvokePayload }> = [];
+    host.onFrame((env) => {
+      if (env.kind === 'link-open' && env.src && env.id) {
+        host.sendLinkAccept(env.src, env.id, { appVersion: '1', allowlistHash: 'hash' });
+      }
+      if (env.kind === 'invoke' && env.src && env.id) {
+        pendingHostReplies.push({ src: env.src, id: env.id, payload: env.payload as InvokePayload });
+      }
+    });
+    try {
+      host.start();
+      controller.start();
+      await pump();
+      const opening = controller.openLink('desktop', { controllerName: 'Desktop', protocolVersion: 1, appVersion: '1' }, 500);
+      await pump();
+      await opening;
+
+      // 1) Multi-window concurrent capability & provider list reads coalesce per (channel, args).
+      const capWin1 = controller.invoke('desktop', { channel: 'maker:get-capabilities', args: ['claude-code'] }, 5_000);
+      const capWin4 = controller.invoke('desktop', { channel: 'maker:get-capabilities', args: ['claude-code'] }, 5_000);
+      const capCodex = controller.invoke('desktop', { channel: 'maker:get-capabilities', args: ['codex'] }, 5_000);
+      const provWin1 = controller.invoke('desktop', { channel: 'maker:provider:list', args: [] }, 5_000);
+      const provWin4 = controller.invoke('desktop', { channel: 'maker:provider:list', args: [] }, 5_000);
+      // Explicit live probe (noResultCache: true) must bypass coalescing and issue its own wire invoke.
+      const provLive = controller.invoke('desktop', { channel: 'maker:provider:list', args: [] }, 5_000, { noResultCache: true });
+      await pump();
+
+      // 4 wire invokes total: claude-code (1), codex (1), coalesced provider:list (1), live noResultCache provider:list (1).
+      expect(pendingHostReplies).toHaveLength(4);
+      const [claudeWire, codexWire, provCoalescedWire, provLiveWire] = pendingHostReplies;
+
+      // 2) Free one background scheduler slot (cap is 4) while provCoalescedWire stays in flight,
+      //    then push maker:provider:changed -> subsequent provider:list read must start a fresh flight (v2).
+      host.sendInvokeResult(claudeWire!.src, claudeWire!.id, { ok: true, result: { availableModels: [{ id: 'claude-opus' }] } });
+      host.sendPush('ios', 'maker:provider:changed', {});
+      await pump();
+      const provAfterPush = controller.invoke('desktop', { channel: 'maker:provider:list', args: [] }, 5_000);
+      await pump();
+      expect(pendingHostReplies).toHaveLength(5);
+
+      const provAfterPushWire = pendingHostReplies[4]!;
+      host.sendInvokeResult(codexWire!.src, codexWire!.id, { ok: true, result: { availableModels: [{ id: 'gpt-5' }] } });
+      host.sendInvokeResult(provCoalescedWire!.src, provCoalescedWire!.id, { ok: true, result: { providers: [{ id: 'v1' }] } });
+      host.sendInvokeResult(provLiveWire!.src, provLiveWire!.id, { ok: true, result: { providers: [{ id: 'live' }] } });
+      host.sendInvokeResult(provAfterPushWire.src, provAfterPushWire.id, { ok: true, result: { providers: [{ id: 'v2' }] } });
+      await pump();
+
+      const [resCap1, resCap4, resCodex, resProv1, resProv4, resProvLive, resProvAfter] = await Promise.all([
+        capWin1, capWin4, capCodex, provWin1, provWin4, provLive, provAfterPush,
+      ]);
+      expect(resCap1).toEqual({ ok: true, result: { availableModels: [{ id: 'claude-opus' }] } });
+      expect(resCap4).toEqual({ ok: true, result: { availableModels: [{ id: 'claude-opus' }] } });
+      expect(resCap1.ok && resCap4.ok && resCap1.result !== resCap4.result).toBe(true);
+      expect(resCodex).toEqual({ ok: true, result: { availableModels: [{ id: 'gpt-5' }] } });
+      expect(resProv1).toEqual({ ok: true, result: { providers: [{ id: 'v1' }] } });
+      expect(resProv4).toEqual({ ok: true, result: { providers: [{ id: 'v1' }] } });
+      expect(resProv1.ok && resProv4.ok && resProv1.result !== resProv4.result).toBe(true);
+      expect(resProvLive).toEqual({ ok: true, result: { providers: [{ id: 'live' }] } });
+      expect(resProvAfter).toEqual({ ok: true, result: { providers: [{ id: 'v2' }] } });
+
+      // 3) Scoped peers (provider-share) never enter RemoteListingReadCoalescer.
+      const coalescer = new RemoteListingReadCoalescer(() => 0);
+      const scopedRun = coalescer.run(
+        'scope',
+        providerShareHostPeer('share-1', 'desktop'),
+        { channel: 'maker:get-capabilities', args: ['claude-code'] },
+        'background',
+        5_000,
+        undefined,
+        (_p, _b, exec) => exec(),
+        async () => ({ ok: true, result: {} }),
+      );
+      expect(scopedRun).toBeNull();
+    } finally {
+      controller.stop();
       host.stop();
       vi.useRealTimers();
     }

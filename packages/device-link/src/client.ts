@@ -4665,6 +4665,7 @@ export class DeviceLinkClient {
       if (decoded !== push.payload) env = { ...env, payload: { ...push, payload: decoded } };
       this.messageReuse.receive(env.src!, push.channel, decoded);
       this.historyViewDelta.receive(env.src!, push.channel, decoded);
+      this.listingReadCoalescer.onSourcePush(env.src!, push.channel);
     }
     let ok = true;
     let chain: Promise<void> | null = null;

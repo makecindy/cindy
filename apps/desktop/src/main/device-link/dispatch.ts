@@ -383,6 +383,8 @@ interface InFlightRemoteInvoke {
   bytes: number;
   fingerprint: string;
   linkEpoch: number;
+  coalescedWaiter?: boolean;
+  coalescedWaiters?: number;
 }
 interface QueuedRemoteInvokeResult {
   src: string;
@@ -1455,6 +1457,16 @@ const REMOTE_INVOKE_IN_FLIGHT_PER_CONTROLLER_LIMIT = 16;
  */
 const REMOTE_INVOKE_INTERACTIVE_EXTRA_PER_CONTROLLER = 2;
 const REMOTE_INVOKE_INTERACTIVE_EXTRA_GLOBAL = 4;
+/**
+ * Coalesced waiters join an existing in-flight listing read without starting a new
+ * handler execution, so a full execution queue (16/64) must not reject them.
+ * Waiters still stay strictly bounded per flight, per controller, and globally
+ * (aligned with outbox fan-out limits) and always remain subject to the shared
+ * per-controller / global byte limits.
+ */
+const REMOTE_INVOKE_COALESCED_WAITERS_PER_FLIGHT_LIMIT = REMOTE_INVOKE_IN_FLIGHT_PER_CONTROLLER_LIMIT - 1;
+const REMOTE_INVOKE_COALESCED_WAITERS_PER_CONTROLLER_LIMIT = REMOTE_INVOKE_IN_FLIGHT_PER_CONTROLLER_LIMIT;
+const REMOTE_INVOKE_COALESCED_WAITERS_GLOBAL_LIMIT = REMOTE_INVOKE_IN_FLIGHT_LIMIT;
 const REMOTE_INVOKE_IN_FLIGHT_BYTES = 16 * 1024 * 1024;
 const REMOTE_INVOKE_IN_FLIGHT_PER_CONTROLLER_BYTES = 4 * 1024 * 1024;
 /**
@@ -1528,6 +1540,7 @@ const completedRemoteInvokeResults = new Map<string, CachedRemoteInvokeResult>()
 let completedRemoteInvokeResultBytes = 0;
 const inFlightRemoteInvokeResults = new Map<string, InFlightRemoteInvoke>();
 let inFlightRemoteInvokeBytes = 0;
+let inFlightCoalescedWaiterCount = 0;
 const remoteListingFlights = new Map<string, InFlightRemoteInvoke>();
 const remoteInvokeResultOutbox = new Map<string, QueuedRemoteInvokeResult>();
 let remoteInvokeResultOutboxBytes = 0;
@@ -3880,78 +3893,46 @@ async function handleInvoke(
     : null;
   const existingListing = listingKey ? remoteListingFlights.get(listingKey) : undefined;
   const joiningExisting = !!(existingListing && existingListing.linkEpoch === invokeLinkEpoch);
-
   const controllerAdmission = remoteInvokeAdmissionState(src);
-  const interactive = !!payload?.channel && isInteractiveInvoke(payload.channel, payload.args);
-  const fileBlock = !!payload && isFilePeerStreamTransfer(payload);
-  const controllerAtLimit = (
-    controllerAdmission.messages >= REMOTE_INVOKE_IN_FLIGHT_PER_CONTROLLER_LIMIT
-      + (interactive ? REMOTE_INVOKE_INTERACTIVE_EXTRA_PER_CONTROLLER : 0)
-    || controllerAdmission.bytes + invokeBytes > REMOTE_INVOKE_IN_FLIGHT_PER_CONTROLLER_BYTES
-      + (fileBlock ? REMOTE_INVOKE_FILE_BLOCK_EXTRA_PER_CONTROLLER_BYTES : 0)
-  );
-  const globalAtLimit = (
-    inFlightRemoteInvokeResults.size + remoteInvokeResultOutbox.size >= REMOTE_INVOKE_IN_FLIGHT_LIMIT
-      + (interactive ? REMOTE_INVOKE_INTERACTIVE_EXTRA_GLOBAL : 0)
-    || inFlightRemoteInvokeBytes + remoteInvokeResultOutboxBytes + invokeBytes
-      > REMOTE_INVOKE_IN_FLIGHT_BYTES
-  );
-  if (controllerAtLimit || globalAtLimit) {
-    const channels: Record<string, number> = {};
-    let executing = 0;
-    let pendingResults = 0;
-    const countChannel = (channel?: string) => {
-      const name = channel && REMOTE_INVOKE_ALLOWLIST.has(channel) ? channel : 'unknown';
-      channels[name] = (channels[name] ?? 0) + 1;
-    };
-    for (const [key, entry] of inFlightRemoteInvokeResults) {
-      if (!key.startsWith(`${src}\u0000`)) continue;
-      executing++;
-      countChannel(entry.channel);
-    }
-    for (const entry of remoteInvokeResultOutbox.values()) {
-      if (entry.src !== src) continue;
-      pendingResults++;
-      countChannel(entry.channel);
-    }
-    log.debug('remote invoke admission busy', {
-      from: shortId(src), controllerAtLimit, globalAtLimit, executing, pendingResults,
-      controllerBytes: controllerAdmission.bytes,
-      globalExecuting: inFlightRemoteInvokeResults.size,
-      globalPendingResults: remoteInvokeResultOutbox.size,
-      channels: Object.fromEntries(Object.entries(channels).sort((a, b) => b[1] - a[1]).slice(0, 8)),
-    });
-    const result: InvokeResultPayload = {
-      ok: false,
-      error: {
-        code: 'BACKPRESSURE',
-        message: 'remote invoke execution queue is full',
-      },
-    };
-    if (!await sendAuthorizedInvokeResultSafe(
-      client,
-      src,
-      requestId,
-      result,
-      payload?.channel,
-      payload?.args,
-      fingerprint,
-    )) {
-      throw new DeviceLinkError('BACKPRESSURE', 'overload invoke-result could not be queued');
-    }
-    return;
-  }
 
   if (joiningExisting && existingListing) {
-    const waiterEntry = {
+    // Joining an active listing flight does not start a new execution, so evaluate
+    // bounded waiter caps + shared byte budgets before the execution-queue gate.
+    const controllerAtLimit = (
+      (existingListing.coalescedWaiters ?? 0) >= REMOTE_INVOKE_COALESCED_WAITERS_PER_FLIGHT_LIMIT
+      || controllerAdmission.coalescedWaiters >= REMOTE_INVOKE_COALESCED_WAITERS_PER_CONTROLLER_LIMIT
+      || controllerAdmission.bytes + invokeBytes > REMOTE_INVOKE_IN_FLIGHT_PER_CONTROLLER_BYTES
+    );
+    const globalAtLimit = (
+      inFlightCoalescedWaiterCount >= REMOTE_INVOKE_COALESCED_WAITERS_GLOBAL_LIMIT
+      || inFlightRemoteInvokeBytes + remoteInvokeResultOutboxBytes + invokeBytes
+        > REMOTE_INVOKE_IN_FLIGHT_BYTES
+    );
+    if (controllerAtLimit || globalAtLimit) {
+      await rejectRemoteInvokeOverload(
+        client,
+        src,
+        requestId,
+        payload,
+        fingerprint,
+        controllerAdmission.bytes,
+        controllerAtLimit,
+        globalAtLimit,
+      );
+      return;
+    }
+    const waiterEntry: InFlightRemoteInvoke = {
       channel: payload?.channel,
       promise: existingListing.promise,
       bytes: invokeBytes,
       fingerprint,
       linkEpoch: invokeLinkEpoch,
+      coalescedWaiter: true,
     };
     inFlightRemoteInvokeResults.set(cacheKey, waiterEntry);
     inFlightRemoteInvokeBytes += invokeBytes;
+    inFlightCoalescedWaiterCount += 1;
+    existingListing.coalescedWaiters = (existingListing.coalescedWaiters ?? 0) + 1;
     let joined: InvokeResultPayload;
     try {
       joined = normalizeInvokeResultForWire(await existingListing.promise);
@@ -3960,6 +3941,8 @@ async function handleInvoke(
       if (inFlightRemoteInvokeResults.get(cacheKey) === waiterEntry) {
         inFlightRemoteInvokeResults.delete(cacheKey);
         inFlightRemoteInvokeBytes -= invokeBytes;
+        inFlightCoalescedWaiterCount -= 1;
+        existingListing.coalescedWaiters = Math.max(0, (existingListing.coalescedWaiters ?? 1) - 1);
       }
     }
     if (!await sendAuthorizedInvokeResultSafe(
@@ -3973,6 +3956,36 @@ async function handleInvoke(
     )) {
       throw new DeviceLinkError('BACKPRESSURE', 'coalesced invoke-result could not be queued');
     }
+    return;
+  }
+
+  const interactive = !!payload?.channel && isInteractiveInvoke(payload.channel, payload.args);
+  const fileBlock = !!payload && isFilePeerStreamTransfer(payload);
+  const controllerAtLimit = (
+    controllerAdmission.executions >= REMOTE_INVOKE_IN_FLIGHT_PER_CONTROLLER_LIMIT
+      + (interactive ? REMOTE_INVOKE_INTERACTIVE_EXTRA_PER_CONTROLLER : 0)
+    || controllerAdmission.bytes + invokeBytes > REMOTE_INVOKE_IN_FLIGHT_PER_CONTROLLER_BYTES
+      + (fileBlock ? REMOTE_INVOKE_FILE_BLOCK_EXTRA_PER_CONTROLLER_BYTES : 0)
+  );
+  const globalExecutions =
+    (inFlightRemoteInvokeResults.size - inFlightCoalescedWaiterCount) + remoteInvokeResultOutbox.size;
+  const globalAtLimit = (
+    globalExecutions >= REMOTE_INVOKE_IN_FLIGHT_LIMIT
+      + (interactive ? REMOTE_INVOKE_INTERACTIVE_EXTRA_GLOBAL : 0)
+    || inFlightRemoteInvokeBytes + remoteInvokeResultOutboxBytes + invokeBytes
+      > REMOTE_INVOKE_IN_FLIGHT_BYTES
+  );
+  if (controllerAtLimit || globalAtLimit) {
+    await rejectRemoteInvokeOverload(
+      client,
+      src,
+      requestId,
+      payload,
+      fingerprint,
+      controllerAdmission.bytes,
+      controllerAtLimit,
+      globalAtLimit,
+    );
     return;
   }
 
@@ -4141,21 +4154,85 @@ function isDbWorkerOverloadedError(message: string): boolean {
   return message.includes('db worker RPC queue overloaded');
 }
 
-function remoteInvokeAdmissionState(src: string): { messages: number; bytes: number } {
+async function rejectRemoteInvokeOverload(
+  client: PeerLinks,
+  src: string,
+  requestId: string,
+  payload: InvokePayload | undefined,
+  fingerprint: string,
+  controllerBytes: number,
+  controllerAtLimit: boolean,
+  globalAtLimit: boolean,
+): Promise<void> {
+  const channels: Record<string, number> = {};
+  let executing = 0;
+  let pendingResults = 0;
+  const countChannel = (channel?: string) => {
+    const name = channel && REMOTE_INVOKE_ALLOWLIST.has(channel) ? channel : 'unknown';
+    channels[name] = (channels[name] ?? 0) + 1;
+  };
+  for (const [key, entry] of inFlightRemoteInvokeResults) {
+    if (!key.startsWith(`${src}\u0000`)) continue;
+    executing++;
+    countChannel(entry.channel);
+  }
+  for (const entry of remoteInvokeResultOutbox.values()) {
+    if (entry.src !== src) continue;
+    pendingResults++;
+    countChannel(entry.channel);
+  }
+  log.debug('remote invoke admission busy', {
+    from: shortId(src), controllerAtLimit, globalAtLimit, executing, pendingResults,
+    controllerBytes,
+    globalExecuting: inFlightRemoteInvokeResults.size,
+    globalPendingResults: remoteInvokeResultOutbox.size,
+    channels: Object.fromEntries(Object.entries(channels).sort((a, b) => b[1] - a[1]).slice(0, 8)),
+  });
+  const result: InvokeResultPayload = {
+    ok: false,
+    error: {
+      code: 'BACKPRESSURE',
+      message: 'remote invoke execution queue is full',
+    },
+  };
+  if (!await sendAuthorizedInvokeResultSafe(
+    client,
+    src,
+    requestId,
+    result,
+    payload?.channel,
+    payload?.args,
+    fingerprint,
+  )) {
+    throw new DeviceLinkError('BACKPRESSURE', 'overload invoke-result could not be queued');
+  }
+}
+
+function remoteInvokeAdmissionState(src: string): {
+  messages: number;
+  executions: number;
+  coalescedWaiters: number;
+  bytes: number;
+} {
   const prefix = `${src}\u0000`;
   let messages = 0;
+  let executions = 0;
+  let coalescedWaiters = 0;
   let bytes = 0;
   for (const [key, entry] of inFlightRemoteInvokeResults) {
     if (!key.startsWith(prefix)) continue;
     messages += 1;
+    if (entry.coalescedWaiter) coalescedWaiters += 1;
+    else executions += 1;
     bytes += entry.bytes;
   }
   for (const entry of remoteInvokeResultOutbox.values()) {
     if (entry.src !== src) continue;
     messages += 1;
+    executions += 1;
     bytes += entry.bytes;
   }
-  return { messages, bytes };
+  return { messages, executions, coalescedWaiters, bytes };
 }
 
 /** Host work outlives the reliable frame ACK, including replies waiting in outbox. */
@@ -6430,6 +6507,7 @@ const __testing = {
     completedRemoteInvokeResultBytes = 0;
     inFlightRemoteInvokeResults.clear();
     inFlightRemoteInvokeBytes = 0;
+    inFlightCoalescedWaiterCount = 0;
     remoteListingFlights.clear();
     invalidateSharedProviderCatalogCache();
     remoteInvokeResultOutbox.clear();
@@ -6474,6 +6552,9 @@ const __testing = {
   canCoalesceRemoteListing,
   remoteInvokeInFlightLimit: REMOTE_INVOKE_IN_FLIGHT_LIMIT,
   remoteInvokeInFlightPerControllerLimit: REMOTE_INVOKE_IN_FLIGHT_PER_CONTROLLER_LIMIT,
+  remoteInvokeCoalescedWaitersPerFlightLimit: REMOTE_INVOKE_COALESCED_WAITERS_PER_FLIGHT_LIMIT,
+  remoteInvokeCoalescedWaitersPerControllerLimit: REMOTE_INVOKE_COALESCED_WAITERS_PER_CONTROLLER_LIMIT,
+  remoteInvokeCoalescedWaitersGlobalLimit: REMOTE_INVOKE_COALESCED_WAITERS_GLOBAL_LIMIT,
   remoteInvokeInteractiveExtraPerController: REMOTE_INVOKE_INTERACTIVE_EXTRA_PER_CONTROLLER,
   remoteInvokeOrphanTimeoutMs: REMOTE_INVOKE_ORPHAN_TIMEOUT_MS,
   remoteInvokeOrphanTimeoutForChannelMs: remoteInvokeOrphanTimeoutMs,
