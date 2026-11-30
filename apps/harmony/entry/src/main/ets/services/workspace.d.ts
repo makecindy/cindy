@@ -17,7 +17,7 @@ export interface PreferenceOption extends Row { brand?: PickerBrand; sectionBran
 export interface Choice { label: string; detail: string; selected: boolean }
 export interface Question { key: string; valid?: boolean; label: string; multi: boolean; free: boolean; value: string; options: Choice[] }
 export interface Card { id: string; revision: number; kind: string; title: string; detail: string; questions: Question[]; complete?: boolean; approvalKey?: string; risk?: string; code?: string }
-export interface MediaInfo { id?: string; url?: string; path?: string; name: string; size?: number; mimeType?: string }
+export interface MediaInfo { image?: boolean; state?: string; desktopOnly?: boolean; slot?: number; messageId?: string; id?: string; url?: string; path?: string; name: string; size?: number; mimeType?: string }
 export interface PendingUpload { id: string; previewUri?: string; title: string; failed: boolean; uploading: boolean }
 export interface Attachment extends MediaInfo { id: string }
 export interface FolderList { path: string; parent: string; rows: Row[] }
@@ -26,6 +26,7 @@ export interface TaskFileEntry { type: string; relPath: string; name: string; me
 export interface TaskFileDisplay { view: string; sort: string }
 export interface TaskFiles { entries?: TaskFileEntry[]; text?: string; truncated?: boolean }
 export interface TaskSearch { supersede(): void; search(query: string, content: boolean): Promise<TaskFileEntry[]> }
+export interface TaskMediaSource { uri: string; size?: number; mimeType?: string }
 export interface PreviewAsset { url: string; path?: string; dispose?: () => Promise<void> }
 export interface DesktopConnection { canControl: boolean; controlling: boolean; width: number; height: number }
 export interface DesktopPoint { x: number; y: number }
@@ -87,7 +88,7 @@ export class Workspace {
   sendRoom(text: string, mentions: string[], files: Attachment[], quote: string): Promise<void>;
   pickRoomFile(images: boolean): Promise<Attachment | undefined>;
   roomFile(id: string, file: string): Promise<MediaInfo>;
-  roomThumbnail(id: string, file: string, visible: () => boolean): Promise<string>;
+  roomThumbnail(id: string, file: string, visible: () => boolean, refresh?: boolean): Promise<string>;
   roomTargets(): Promise<Row[]>;
   moveRoom(target: string, retry: boolean): Promise<void>;
   closeCloudCompanion(): void;
@@ -128,9 +129,11 @@ export class Workspace {
   back(): Promise<void>;
   send(text: string): Promise<void>;
   addFile(kind: string): Promise<boolean | undefined>;
-  thumbnail(file: MediaInfo, visible: () => boolean): Promise<string>;
+  cachedThumbnail(path: string): string;
+  thumbnail(file: MediaInfo, visible: () => boolean, refresh?: boolean): Promise<string>;
   localPreview(id: string): string;
-  previewUrl(path: string): Promise<string>;
+  previewMedia(path: string, preferInline?: boolean): Promise<TaskMediaSource>;
+  previewUrl(path: string, preferInline?: boolean): Promise<string>;
   removeFile(id: string): Promise<void>;
   cancelTransfer(): void;
   startVoice(start?: number, end?: number): void;

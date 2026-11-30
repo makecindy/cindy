@@ -8,7 +8,7 @@ export class TaskTimeline {
     this.version = version;
     this.task = task;
     this.workspace = workspace;
-    this.viewer = { accountId: workspace.session?.id, remoteDeviceId: workspace.state.device };
+    this.viewer = { ...workspace.historyOrigin, accountId: workspace.session?.id, remoteDeviceId: workspace.state.device };
     const call = (channel, args) => workspace.invoke(channel, args, version);
     const { client } = workspace;
     const host = workspace.state.device;

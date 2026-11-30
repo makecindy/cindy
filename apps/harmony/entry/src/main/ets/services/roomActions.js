@@ -1,5 +1,6 @@
 import util from '@ohos.util';
-import { botGroupQuoteFromMessage, buildBotGroupQuoteCard, chatGroupMemberName, isMobilePlatform } from './protocol.generated';
+import { botGroupQuoteFromMessage, buildBotGroupQuoteCard, chatGroupMemberName, isMobilePlatform, DEVICE_LINK_MEDIA_FETCH_CHANNEL, parseAttachmentOssRef } from './protocol.generated';
+import { prefersInline } from './messageAttachments';
 import { chatId } from './groupChats';
 import { serverMessage } from './companionTimeline';
 
@@ -28,33 +29,69 @@ export class RoomActions {
       return await this.app.native.uploadFile(this.app.context, uris[0], null, transfer, [], api);
     } finally { room.transfer = null; }
   }
-  async media(room, messageId, fileId) {
+  async media(room, messageId, fileId, thumbnail = false, refresh = false) {
     this.current(room);
-    const message = room.thread === messageId ? room.parent?.messages.get(messageId) : room.messages.get(messageId);
-    const file = message?.media?.find(f => (f.id || f.path) === fileId);
+    const root = room.thread === messageId;
+    const rows = root ? room.parent?.messages : room.messages;
+    const file = rows?.get(messageId)?.media?.find(f => (f.id || f.path) === fileId);
     if (!file) throw new Error('附件不可用');
     if (room.group && room.host) {
-      const path = file.path;
+      const path = file.url || file.path;
       if (!path) throw new Error('附件仅在所属电脑上可用');
-      const url = await this.app.attachmentUrl(path, () => this.current(room));
-      this.current(room); return { ...file, url };
+      if (thumbnail && parseAttachmentOssRef(path) && !(file.size > 0 && file.size <= 2 * 1024 * 1024)) throw new Error('附件预览不可用');
+      const host = room.host, peer = this.app.home.peers.get(host);
+      const check = () => {
+        this.current(room);
+        if (this.app.home.peers.get(host) !== peer) throw new Error('会话已切换');
+      };
+      const fetchMedia = args => this.app.requestHost(peer?.client, host, DEVICE_LINK_MEDIA_FETCH_CHANNEL, [args], () => {
+        check();
+        if (!peer?.client || peer.client !== this.app.client || !this.app.available(host)) throw new Error('电脑离线');
+      });
+      const resolved = await this.app.resolveMediaReference(path, thumbnail, check, () => this.app.available(host),
+        fetchMedia, !thumbnail && prefersInline(file), refresh);
+      check();
+      return { ...file, mimeType: resolved.mimeType || file.mimeType, size: resolved.size ?? file.size, url: resolved.uri, until: resolved.until };
     }
     if (!chatId(file.id)) throw new Error('附件不可用');
     const media = await this.roster.api('/conversations/' + room.id + '/media/' + file.id);
     this.current(room);
     if (typeof media.url !== 'string' || !/^https:\/\/[^\s@/]+\//i.test(media.url)) throw new Error('附件地址无效');
     if (!Number.isSafeInteger(Number(media.size)) || Number(media.size) < 0 || typeof media.type !== 'string') throw new Error('附件信息无效');
-    return { ...file, name: media.name || file.name, mimeType: media.type, url: media.url, size: Number(media.size) };
+    const metadata = { name: media.name || file.name, mimeType: media.type, size: Number(media.size) };
+    this.rememberMetadata(room, messageId, fileId, metadata);
+    return { ...file, ...metadata, url: media.url };
   }
-  thumbnail(room, message, id, visible) {
+  rememberMetadata(room, messageId, fileId, metadata) {
+    const root = room.thread === messageId;
+    const currentRows = root ? room.parent?.messages : room.messages;
+    const row = currentRows?.get(messageId);
+    const latest = row?.media?.find(f => f.id === fileId);
+    if (latest && (latest.name !== metadata.name || latest.mimeType !== metadata.mimeType || latest.size !== metadata.size)) {
+      const updated = { ...row, media: row.media.map(f => f.id === fileId ? { ...f, ...metadata } : f) };
+      currentRows.set(messageId, updated);
+      if (root) this.app.show({ cloudRoot: updated });
+      else this.roster.present(room);
+    }
+  }
+  thumbnail(room, message, id, visible, refresh = false) {
     const read = async () => {
       if (!visible() || this.roster.open !== room) return '';
-      const file = await this.media(room, message, id);
-      return visible() && file.mimeType?.startsWith('image/') ? file.url : '';
+      const cache = room.thumbnails ||= new Map();
+      const key = JSON.stringify([message, id]);
+      const hit = cache.get(key);
+      if (!refresh && hit?.until > Date.now()) {
+        if (hit.metadata) this.rememberMetadata(room, message, id, hit.metadata);
+        return hit.url;
+      }
+      const file = await this.media(room, message, id, true, refresh);
+      const url = file.mimeType?.startsWith('image/') ? file.url : '';
+      const metadata = room.host ? undefined : { name: file.name, mimeType: file.mimeType, size: file.size };
+      cache.set(key, { url, metadata, until: Math.min(file.until ?? Infinity, Date.now() + 60000) });
+      if (cache.size > 20) cache.delete(cache.keys().next().value);
+      return visible() ? url : '';
     };
-    const result = this.images.then(read).catch(() => '');
-    this.images = result;
-    return result;
+    return this.images = this.images.then(read, read).catch(() => '');
   }
   async send(room, text, mentionIds, files, quoteId) {
     this.writable(room);

@@ -10,7 +10,7 @@ import { build } from 'esbuild';
 import './build-protocol.mjs';
 
 const bundled = await build({
-  stdin: { contents: "export { Workspace } from './workspace'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { groupHomeRows, matchingCompanions } from './homeList';",
+  stdin: { contents: "export { Workspace } from './workspace'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { groupHomeRows, matchingCompanions } from './homeList';",
     resolveDir: fileURLToPath(new URL('../entry/src/main/ets/services', import.meta.url)) },
   platform: 'node', format: 'esm', bundle: true, write: false,
   plugins: [{
@@ -174,8 +174,14 @@ test('restore login and delivery on relaunch, then open the bound host or cloud 
             let result;
             switch (channel) {
               case 'device-link:media:fetch':
-                avatarFetches++;
-                assert.deepEqual(args, [{ url: blobAvatar, thumbnail: true, prepareOnly: false }]);
+                if (args[0].url === blobAvatar) {
+                  avatarFetches++;
+                  assert.deepEqual(args, [{ url: blobAvatar, thumbnail: true, prepareOnly: false }]);
+                } else {
+                  assert.equal(frame.dst, 'host');
+                  assert.equal(args[0].url, 'cindy-media://blobs/' + 'e'.repeat(64) + '.png');
+                  assert.equal(args[0].prepareOnly, !args[0].thumbnail);
+                }
                 result = { size: png.length, mimeType: 'image/png', inlineBase64: png.toString('base64') }; break;
               case 'maker:remote-resources:manifest':
                 result = {collections: [{ id: 'bot-groups', resourceKind: 'bot-group' }]}; break;
@@ -196,7 +202,10 @@ test('restore login and delivery on relaunch, then open the bound host or cloud 
                   assert.equal(args[0].ref.id, 'legacy');
                   result = { ref: args[0].ref, blocks: [{ primitive: 'bot-group-chat', data: { id: 'legacy', name: 'Writer',
                     topic: 'Local topic', members: [{ botId: 'writer', name: 'Writer' }, { botId: 'other', name: 'Other', avatar: '🌿' }], messages: [{ id: 'local', sequence: 1, kind: 'message', authorKind: 'bot', authorName: 'Bot',
-                      content: 'local history', createdAt: 23 }] } }] }; break;
+                      content: 'local history', createdAt: 23 }, { id: 'local-photo-row', sequence: 2, kind: 'message',
+                      authorKind: 'bot', authorName: 'Bot', content: '', createdAt: 24, attachments: [
+                        {id:'photo',name:'image.png',category:'image',mimeType:'image/png',url:'cindy-media://blobs/' + 'e'.repeat(64) + '.png'}
+                      ] }] } }] }; break;
                 }
                 assert.deepEqual(args[0].ref, ref);
                 result = buddyResource(); break;
@@ -331,6 +340,10 @@ test('restore login and delivery on relaunch, then open the bound host or cloud 
   await app.openCompanion(localGroup.key);
   assert.equal(state.cloudMessages[0].title, 'local history');
   assert.equal(state.cloudMessages[0].createdAt, new Date(23).toISOString());
+  // A device-backed group has its own computer and no selected task. Its image must resolve through that peer.
+  assert.equal(state.cloudMessages[1].title, '');
+  assert.equal(await app.roomThumbnail('local-photo-row', 'photo', () => true), 'data:image/png;base64,' + png.toString('base64'));
+  assert.equal((await app.roomFile('local-photo-row','photo')).url, 'data:image/png;base64,' + png.toString('base64'));
   assert.equal(state.cloudProfile.topic, 'Local topic');
   assert.deepEqual(state.cloudProfile.members.map(member => member.title), ['Writer', 'Other']);
   assert.equal(state.cloudProfile.members[0].avatarImage, blobAvatar);
@@ -1425,6 +1438,9 @@ test('route a notification, accept a share and recover one attachment-only messa
   const entries = new Map();
   app.cache = { read: async k => entries.get(JSON.stringify(k)),
     write: async (k,v) => { entries.set(JSON.stringify(k),v); } };
+  // Desktop history omits size for managed images. Read the thumbnail and original through the task's own host.
+  const imageUrl = 'cindy-media://blobs/' + 'a'.repeat(64) + '.png';
+  const mediaCalls = [];
   app.session = {id:'owner'}; app.context = {};
   app.devices = async () => { app.show({devices:[{id:'mac',title:'Mac'}]}); };
   const sent = [];
@@ -1436,6 +1452,27 @@ test('route a notification, accept a share and recover one attachment-only messa
       switch (channel) {
         case 'local-db:sessions:list': result = [{id:'a',title:'A'}]; break;
         case 'local-db:sessions:get': result = {id:args[0], workingDir:'/test', title:args[0], hiddenAt:args[0]==='hidden'?1:null}; break;
+        case 'local-db:messages:list':
+          result = args[0] === 'a' ? [{id:'image-message',sessionId:'a',role:'user',
+            content:{text:'',images:[{url:imageUrl,originalName:'screenshot.png',mimeType:'image/png'}]}},
+            {id:'old-files',sessionId:'a',role:'user',content:{text:'',files:[
+              {name:'note.txt',path:'/cache/cc-agent/images/a/note.txt',type:'text/plain',size:4},
+              {name:'wrong.txt',path:'/cache/cc-agent/images/other/wrong.txt'},
+              {name:'escape.txt',path:'../escape.txt'}, {name:'relative.txt',path:'docs/relative.txt'}
+            ]}}] : [];
+          break;
+        case 'device-link:media:fetch':
+          if (args[0].url === 'xdt-image://a/note.txt') {
+            assert.equal(args[0].prepareOnly, true);
+            result = {mimeType:'text/plain',size:4,inlineBase64:'bm90ZQ=='};
+            break;
+          }
+          assert.equal(args[0].url, imageUrl);
+          mediaCalls.push([args[0].thumbnail, args[0].prepareOnly]);
+          if (args[0].thumbnail) result = {mimeType:'image/webp',size:3,inlineBase64:'YWJj'};
+          else if (args[0].prepareOnly) result = {mimeType:'image/png',size:81920,transferRequired:true};
+          else result = {mimeType:'image/png',size:81920,ossKey:'fixture-original'};
+          break;
         case 'maker:input:enqueue':
           sent.push(args[1]);
           if (drop) { drop = false; accepted = null; throw new Error('lost before receipt'); }
@@ -1468,6 +1505,41 @@ test('route a notification, accept a share and recover one attachment-only messa
   const [first, second] = await Promise.all([app.thumbnail(photo, () => true), app.thumbnail(photo, () => true)]);
   assert.equal(first, 'https://fixture.invalid/picture'); assert.equal(second, first);
   assert.deepEqual(previews, ['fixture-key']);
+  const historyRow = app.state.messages.find(row => row.id === 'image-message');
+  const historyPhoto = historyRow.media[0];
+  // Mixed and duplicate attachments must open from their displayed slot, including when the URL repeats in another row.
+  const doc = {image:false,name:'notes.txt',path:'doc'};
+  const svg = {image:false,name:'plot.SVG',path:'cindy-media://blobs/' + 'b'.repeat(64) + '.svg'};
+  const mixed = {id:'mixed',media:[doc, svg, historyPhoto, historyPhoto]};
+  assert.deepEqual(module.messageAttachments(mixed).map(f => [f.slot,f.image]), [[1,true],[2,true],[3,true],[0,false]]);
+  const room = {id:'group',media:[doc,{category:'image',url:imageUrl,name:'group.png'},
+    {state:'loading',name:'loading.png'},{category:'image',name:'no-address.png'}]};
+  assert.deepEqual(module.messageAttachments(room,true).map(f => [f.slot,f.image]), [[0,false],[1,true],[2,false],[3,false]]);
+  assert.deepEqual(module.galleryItems([room],true).map(f => f.slot), [1]);
+  assert.deepEqual(module.galleryItems([mixed,historyRow]).map(f => [f.messageId,f.slot]),
+    [['mixed',1],['mixed',2],['mixed',3],['image-message',0]]);
+  const old = app.state.messages.find(row => row.id === 'old-files');
+  assert.equal(old.messageText, '');
+  const [note, other, outside, relative] = module.messageAttachments(old);
+  assert.equal(old.media[0].path, '/cache/cc-agent/images/a/note.txt');
+  assert.equal(note.path, 'xdt-image://a/note.txt');
+  assert.equal((await app.previewMedia(note.path)).uri, 'data:application/octet-stream;base64,bm90ZQ==');
+  await assert.rejects(app.previewUrl(other.path), /电脑上打开/);
+  await assert.rejects(app.previewUrl(outside.path), /电脑上打开/);
+  assert.equal(new URL(relative.path).searchParams.get('path'), '/test/docs/relative.txt');
+  assert.equal(new URL(relative.path).searchParams.get('baseDir'), '/test');
+  assert.equal(historyPhoto.size, 0);
+  assert.equal(await app.thumbnail(historyPhoto, () => false), '');
+  app.show({linked:false});
+  assert.equal(await app.thumbnail(historyPhoto, () => true), '');
+  assert.deepEqual(mediaCalls, []);
+  app.show({linked:true});
+  assert.deepEqual(await Promise.all([app.thumbnail(historyPhoto, () => true), app.thumbnail(historyPhoto, () => true)]),
+    ['data:image/webp;base64,YWJj', 'data:image/webp;base64,YWJj']);
+  assert.equal(app.localPreview(imageUrl), '');
+  assert.equal(await app.previewUrl(imageUrl), 'https://fixture.invalid/picture');
+  assert.deepEqual(mediaCalls, [[true, false], [false, true], [false, false]]);
+  assert.deepEqual(previews, ['fixture-key', 'fixture-original']);
   app.external({target:{owner:'other',host:'mac',task:'b'}});
   assert.equal(app.state.task,'a');
   app.notification={owner:'owner',host:'mac',task:'hidden'};
@@ -1686,7 +1758,7 @@ test('group composer preserves a quoted send across a lost reply, opens its topi
   main[0].replyCount = 1;
   const thread = [{ ...roomMessage(4, self, 6), threadRootId: main[0].id, author: { kind: 'human', name: 'Me' } }];
   const sent = [];
-  let fail = true, quotedReads = 0, revoked = false;
+  let fail = true, quotedReads = 0, mediaReads = 0, revoked = false;
   const base = '/conversations/' + id;
   const app = await roomFixture('group-room', async (url, body) => {
     const path = url.split('/v1')[1];
@@ -1696,7 +1768,7 @@ test('group composer preserves a quoted send across a lost reply, opens its topi
     if (path === base + '/messages/' + main[2].id) { quotedReads++; return main[2]; }
     if (path === base + '/members') return [member];
     if (path === base + '/executions') return [{ status: 'queued' }];
-    if (path === base + '/media/' + media) return { name: 'a.png', type: 'image/png', size: 8, url: 'https://unit.invalid/a' };
+    if (path === base + '/media/' + media) { mediaReads++; return { name: 'a.png', type: 'image/png', size: 8, url: 'https://unit.invalid/' + (mediaReads < 3 ? 'a' : 'renewed') }; }
     if (path === base + '/messages') {
       sent.push(structuredClone(body));
       if (fail) throw new Error('Lost response');
@@ -1715,7 +1787,15 @@ test('group composer preserves a quoted send across a lost reply, opens its topi
   assert.equal(rows[2].taskCard?.title, 'Review');
   assert.equal(rows[2].title, '**Ready**');
   assert.equal(rows[2].author, 'Editor');
+  assert.equal(await app.roomThumbnail(rows[2].id, media, () => false), '');
+  assert.equal(await app.roomThumbnail(rows[2].id, media, () => true), 'https://unit.invalid/a');
+  assert.equal(app.state.cloudMessages[2].media[0].mimeType, 'image/png');
+  assert.equal(await app.roomThumbnail(rows[2].id, media, () => true), 'https://unit.invalid/a');
+  assert.equal(mediaReads, 1);
   assert.equal((await app.roomFile(rows[2].id, media)).mimeType, 'image/png');
+  assert.equal(mediaReads, 2);
+  assert.equal(await app.roomThumbnail(rows[2].id, media, () => true, true), 'https://unit.invalid/renewed');
+  assert.equal(mediaReads, 3);
   await assert.rejects(app.roomFile(rows[0].id, media));
   const peers = app.state.cloudProfile.members;
   peers.push({ id: roomUuid(806), title: 'Ed' }, { id: roomUuid(807), title: 'Editor' });

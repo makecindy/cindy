@@ -2,37 +2,11 @@ import { CompanionMessageActions } from './CompanionMessageActions';
 import { CompanionAvatar, companionPortraitKey } from './CompanionAvatar';
 import { IconAction, PillAction } from './Controls';
 import { HistorySource } from './HistorySource';
+import { MessageAttachments } from './MessageAttachments';
+import { AttachmentSizes } from '../services/messageAttachments';
 import { MessageBody } from './TaskContent';
 import { shareMessageImage } from './ShareMessage';
 import { Workspace, Companion, Row as Item, GroupProfile, GroupMember, Attachment, MediaInfo, RoomPending, TrackedMention } from '../services/workspace';
-
-@Component
-struct RoomAttachment {
-  @StorageProp('messageTypeScale') private messageScale: number = 1;
-  file: MediaInfo = { name: '' };
-  load: (visible: () => boolean) => Promise<string> = async () => '';
-  open: () => void = () => {};
-  @State private source: string = '';
-  private revision: number = 0;
-  private setOnScreen(visible: boolean): void {
-    const revision = ++this.revision;
-    if (!visible || this.source || !(this.file.mimeType?.startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp|heic|avif)$/i.test(this.file.name))) return;
-    const current = (): boolean => revision === this.revision;
-    this.load(current).then((uri: string) => { if (current()) this.source = uri; });
-  }
-  aboutToDisappear(): void { this.revision++; }
-  build() {
-    Button() {
-      if (this.source) {
-        Image(this.source).width(168).height(128).objectFit(ImageFit.Contain).onError(() => { this.source = ''; })
-      } else {
-        Text('📎 ' + this.file.name).maxLines(2).fontSize(14 * this.messageScale).fontColor($r('app.color.ink'))
-      }
-    }.type(ButtonType.Normal).padding(8).borderRadius(10).backgroundColor($r('app.color.chip'))
-      .accessibilityText(this.file.name).onClick(this.open)
-      .onVisibleAreaChange([0], (visible: boolean, ratio: number) => this.setOnScreen(visible && ratio > 0))
-  }
-}
 
 @Component
 export struct RoomConversation {
@@ -55,7 +29,8 @@ export struct RoomConversation {
   @Prop target: string = '';
   @Prop homeName: string = '';
   @Prop connected: boolean = true;
-  preview: (file: MediaInfo) => void = () => {};
+  sizes?: AttachmentSizes;
+  preview: (row: Item, file: MediaInfo, thumbnail: string) => void = () => {};
   openLink: (url: string) => void = () => {};
   @State private text: string = '';
   @State private tracked: TrackedMention[] = [];
@@ -166,36 +141,42 @@ export struct RoomConversation {
     }
   }
   @Builder
-  body(row: Item) {
-    Column({ space: 5 }) {
-      if (this.buddy.group && row.author && row.role !== 'user' && !row.continued) {
-        Text(row.author).fontSize(14 * this.uiScale).fontColor($r('app.color.muted'))
-      }
+  quoted(row: Item) {
       if (row.quote) {
         Text([row.quote.authorName, row.quote.excerpt].filter((s: string) => !!s).join(' · ')).maxLines(2)
           .fontSize(14 * this.messageScale).padding({ left: 8 }).borderWidth({ left: 2 }).borderColor($r('app.color.line')).fontColor($r('app.color.muted'))
           .onClick(() => this.locate(row.quote?.messageId || ''))
       }
-      if (row.title) { MessageBody({ value: row.title, fitContent: row.role === 'user', openLink: this.openLink }) }
-      if (row.taskCard) {
-        Column({ space: 4 }) {
-          Text(row.taskCard.title).fontSize(16 * this.messageScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
-          Text(this.taskState(row.taskCard.state)).fontSize(13 * this.uiScale).fontColor($r('app.color.muted'))
-          if (row.taskCard.summary) { Text(row.taskCard.summary).fontSize(14 * this.messageScale).fontColor($r('app.color.ink')) }
-        }.alignItems(HorizontalAlign.Start).padding(12).backgroundColor($r('app.color.chip')).borderRadius(12)
+  }
+  @Builder
+  body(row: Item) {
+    Column({ space: 6 }) {
+      if (this.buddy.group && row.author && row.role !== 'user' && !row.continued) {
+        Text(row.author).fontSize(14 * this.messageScale).fontColor($r('app.color.muted'))
       }
-      ForEach(row.media || [], (f: MediaInfo) => {
-        RoomAttachment({ file: f,
-          load: (visible: () => boolean) => this.workspace!.roomThumbnail(row.id, f.id || f.path || '', visible),
-          open: () => this.run(async () => {
-            const file = await this.workspace!.roomFile(row.id, f.id || f.path || '');
-            if (this.active) this.preview(file);
-          }) })
-      }, (f: MediaInfo) => f.id || f.path || f.name)
+      if (row.role !== 'user') { this.quoted(row) }
+      if (row.media?.length) {
+        MessageAttachments({ row: row, room: true, sizes: this.sizes, linked: this.connected,
+          identify: !this.buddy.host, load: (f: MediaInfo, visible: () => boolean, refresh: boolean) => this.workspace!.roomThumbnail(row.id, f.id || f.path || '', visible, refresh),
+          open: (f: MediaInfo, thumbnail: string) => this.preview(row, f, thumbnail) })
+      }
+      if (row.title?.trim() || row.taskCard || (row.role === 'user' && row.quote)) {
+        Column({ space: 5 }) {
+          if (row.role === 'user') { this.quoted(row) }
+          if (row.title) { MessageBody({ value: row.title, fitContent: row.role === 'user', openLink: this.openLink }) }
+          if (row.taskCard) {
+            Column({ space: 4 }) {
+              Text(row.taskCard.title).fontSize(16 * this.messageScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+              Text(this.taskState(row.taskCard.state)).fontSize(13 * this.uiScale).fontColor($r('app.color.muted'))
+              if (row.taskCard.summary) { Text(row.taskCard.summary).fontSize(14 * this.messageScale).fontColor($r('app.color.ink')) }
+            }.alignItems(HorizontalAlign.Start).padding(12).backgroundColor($r('app.color.chip')).borderRadius(12)
+          }
+        }.alignItems(HorizontalAlign.Start).padding(row.role === 'user' ? 10 : 0)
+          .backgroundColor(row.role === 'user' ? (this.bubbleFill || $r('app.color.panel')) : $r('app.color.canvas'))
+          .borderWidth(row.role === 'user' && this.bubbleBorder ? 0.5 : 0).borderColor(this.bubbleBorder || $r('app.color.line')).borderRadius(12)
+      }
     }.margin({ bottom: this.buddy.group && row.interactive ? 4 : 0 })
-      .id('room-body-' + row.id).width(row.role === 'user' ? undefined : '100%').alignItems(HorizontalAlign.Start)
-      .padding(row.role === 'user' ? 10 : 0).backgroundColor(row.role === 'user' ? (this.bubbleFill || $r('app.color.panel')) : $r('app.color.canvas'))
-      .borderWidth(row.role === 'user' && this.bubbleBorder ? 0.5 : 0).borderColor(this.bubbleBorder || $r('app.color.line')).borderRadius(12)
+      .id('room-body-' + row.id).width('100%').alignItems(row.role === 'user' ? HorizontalAlign.End : HorizontalAlign.Start)
   }
   @Builder
   message(row: Item) {

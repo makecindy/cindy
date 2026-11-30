@@ -1,0 +1,264 @@
+import { common } from '@kit.AbilityKit';
+import { pdfService, pdfViewManager, PdfView } from '@kit.PDFKit';
+import { MediaInfo, PreviewAsset } from '../services/workspace';
+import { fileVisual } from '../services/messageAttachments';
+import { originalAsset, shortText, useOriginal } from '../services/attachmentFiles';
+import { PillAction } from './Controls';
+
+@Component
+export struct AttachmentPreviewPage {
+  @StorageProp('uiTypeScale') private uiScale: number = 1;
+  @Prop file: MediaInfo = { name: '' };
+  @Prop @Watch('sourceChanged') source: string = '';
+  @Prop thumbnail: string = '';
+  @Prop @Watch('selectionChanged') generation: number = 0;
+  @Prop loading: boolean = false;
+  close: () => void = () => {};
+  move: (offset: number) => void = () => {};
+  retry: () => void = () => {};
+  @State private chrome: boolean = true;
+  @State private zoom: number = 1;
+  @State private x: number = 0;
+  @State private y: number = 0;
+  @State private widthVp: number = 0;
+  @State private heightVp: number = 0;
+  @State private iw: number = 0;
+  @State private ih: number = 0;
+  @State private decoded: string = '';
+  @State private broken: string = '';
+  @State private exporting: boolean = false;
+  @State private reading: boolean = false;
+  @State private docError: boolean = false;
+  @State private text: string | undefined = undefined;
+  @State private pdf: pdfViewManager.PdfController | undefined = undefined;
+  private alive: boolean = true;
+  private readRevision: number = 0;
+  private contentAsset?: PreviewAsset;
+  private stopRead?: () => void;
+  private stopExport?: () => void;
+  private initialZoom: number = 1;
+  private initialX: number = 0;
+  private initialY: number = 0;
+
+  private context(): common.UIAbilityContext { return this.getUIContext().getHostContext() as common.UIAbilityContext; }
+  private imageFile(): boolean { return !!this.file.mimeType?.startsWith('image/') || this.file.image === true; }
+  private kind(): string { return fileVisual(this.file); }
+  private resetScale(): void { this.zoom = 1; this.x = 0; this.y = 0; }
+  private selectionChanged(): void {
+    this.stopExport?.(); this.stopExport = undefined; this.exporting = false;
+    this.resetScale(); this.chrome = true; this.decoded = ''; this.broken = ''; this.iw = 0; this.ih = 0;
+    this.sourceChanged();
+  }
+  private release(): void {
+    this.readRevision++; this.stopRead?.(); this.stopRead = undefined;
+    this.pdf?.releaseDocument(); this.pdf = undefined;
+    this.contentAsset?.dispose?.(); this.contentAsset = undefined; this.text = undefined; this.docError = false; this.reading = false;
+  }
+  aboutToAppear(): void { this.alive = true; this.sourceChanged(); }
+  aboutToDisappear(): void { this.alive = false; this.stopExport?.(); this.release(); }
+
+  private sourceChanged(): void {
+    this.release();
+    const revision = this.readRevision;
+    Promise.resolve().then(() => { if (this.alive && this.readRevision === revision) this.readDocument(revision); });
+  }
+
+  private async readDocument(revision: number): Promise<void> {
+    const kind = this.kind();
+    const isPdf = kind === 'pdf';
+    if (!this.source || this.imageFile() || !(isPdf || kind === 'code' || kind === 'text')) return;
+    // Keep automatic native reads within the same budget as the mobile document preview.
+    if (!this.file.size || this.file.size > (isPdf ? 30 * 1024 * 1024 : 64 * 1024)) return;
+    this.reading = true;
+    let asset: PreviewAsset | undefined;
+    let pdf: pdfViewManager.PdfController | undefined;
+    try {
+      asset = await originalAsset(this.context(), this.file, this.source, (stop: () => void) => {
+        if (revision === this.readRevision) this.stopRead = stop; else stop();
+      });
+      if (revision !== this.readRevision) return;
+      if (isPdf) {
+        pdf = new pdfViewManager.PdfController();
+        if (await pdf.loadDocument(asset.path!) !== pdfService.ParseResult.PARSE_SUCCESS) throw new Error('PDF_FAILED');
+        if (revision === this.readRevision) { this.pdf = pdf; pdf = undefined; }
+      } else {
+        const value = await shortText(asset);
+        if (revision === this.readRevision) this.text = value;
+      }
+      if (revision === this.readRevision) { this.contentAsset = asset; asset = undefined; }
+    } catch { if (revision === this.readRevision) this.docError = true; }
+    finally {
+      pdf?.releaseDocument(); await asset?.dispose?.();
+      if (revision === this.readRevision) { this.reading = false; this.stopRead = undefined; }
+    }
+  }
+
+  private async useFile(action: string): Promise<void> {
+    if (this.exporting || !this.source) return;
+    const revision = this.generation;
+    const file = this.file;
+    this.exporting = true;
+    let asset: PreviewAsset | undefined;
+    try {
+      asset = await originalAsset(this.context(), file, this.source, (stop: () => void) => {
+        if (this.alive && this.generation === revision) this.stopExport = stop; else stop();
+      });
+      if (!this.alive || revision !== this.generation) return;
+      await useOriginal(this.context(), file, asset, action);
+      // The receiving app may read its URI after its sheet closes. Staging cleanup releases the hand-off copy.
+      if (action === 'share' || action === 'open') asset = undefined;
+    } catch { if (this.alive && revision === this.generation) this.getUIContext().getPromptAction().showToast({ message: $r('app.string.operation_failed') }); }
+    finally {
+      await asset?.dispose?.();
+      if (this.alive && revision === this.generation) { this.stopExport = undefined; this.exporting = false; }
+    }
+  }
+
+  private fit(): number {
+    return this.iw && this.ih ? Math.min(this.widthVp / this.iw, this.heightVp / this.ih) : 1;
+  }
+  private setScale(scale: number, x: number, y: number, minimum: number = 1): void {
+    this.zoom = Math.min(8, Math.max(minimum, scale));
+    const fit = this.fit();
+    const maxX = Math.max(0, (this.iw * fit * this.zoom - this.widthVp) / 2);
+    const maxY = Math.max(0, (this.ih * fit * this.zoom - this.heightVp) / 2);
+    this.x = Math.max(-maxX, Math.min(maxX, x)); this.y = Math.max(-maxY, Math.min(maxY, y));
+  }
+  private actualSize(): void {
+    const pixelVp = this.getUIContext().px2vp(1);
+    const scale = pixelVp / (this.fit() || 1);
+    this.setScale(scale, 0, 0, Math.min(1, scale));
+  }
+  private details(): void {
+    const meta = [this.file.mimeType, this.file.size ? this.file.size.toLocaleString() + ' B' : ''].filter((v: string | undefined) => !!v);
+    this.getUIContext().showAlertDialog({ title: $r('app.string.attachment_details'), message: [this.file.name, ...meta].join('\n') });
+  }
+
+  @Builder
+  picture(uri: string) {
+    Image(uri).id(this.source && uri === this.source ? 'task-image-original' : 'preview-thumbnail')
+      .width('100%').height('100%').objectFit(ImageFit.Contain).scale({ x: this.zoom, y: this.zoom }).translate({ x: this.x, y: this.y })
+      .onComplete(event => {
+        if ((uri === this.source || (!this.source && uri === this.thumbnail)) && event && event.width > 0 && event.height > 0) {
+          this.iw = event.width; this.ih = event.height;
+          if (uri === this.source) this.decoded = uri;
+        }
+      }).onError(() => { if (this.source === uri) { this.broken = uri; this.chrome = true; } })
+  }
+
+  @Builder
+  imagePage() {
+    Stack() {
+      if (this.thumbnail && (this.decoded !== this.source || !this.source || this.broken === this.source)) { this.picture(this.thumbnail) }
+      if (this.source && this.broken !== this.source) { this.picture(this.source) }
+    }.width('100%').height('100%')
+      .gesture(GestureGroup(GestureMode.Exclusive,
+        GestureGroup(GestureMode.Parallel,
+          PinchGesture().onActionStart(() => { this.initialZoom = this.zoom; })
+            .onActionUpdate((e: GestureEvent) => { this.setScale(this.initialZoom * e.scale, this.x, this.y); }),
+          PanGesture().onActionStart(() => { this.initialX = this.x; this.initialY = this.y; })
+            .onActionUpdate((e: GestureEvent) => {
+              if (this.zoom > 1) this.setScale(this.zoom, this.initialX + e.offsetX, this.initialY + e.offsetY);
+            }).onActionEnd((e: GestureEvent) => {
+              if (this.zoom > 1) return;
+              if (Math.abs(e.offsetX) > 48 && Math.abs(e.offsetX) > 1.2 * Math.abs(e.offsetY)) this.move(e.offsetX < 0 ? 1 : -1);
+              else if (e.offsetY > 90 && e.offsetY > 1.2 * Math.abs(e.offsetX)) this.close();
+            })),
+        TapGesture({ count: 2 }).onAction((e: GestureEvent) => {
+          const finger = e.fingerList[0];
+          if (this.zoom !== 1 || !finger) this.resetScale();
+          else this.setScale(2.5, (this.widthVp / 2 - finger.localX) * 1.5, (this.heightVp / 2 - finger.localY) * 1.5);
+        }),
+        TapGesture().onAction(() => { if (this.source && !this.broken) this.chrome = !this.chrome; })))
+  }
+
+  @Builder
+  filePage() {
+    if (this.pdf) {
+      PdfView({ controller: this.pdf, pageLayout: pdfService.PageLayout.LAYOUT_SINGLE, isContinuous: true,
+        showScroll: true, pageFit: pdfService.PageFit.FIT_PAGE }).id('preview-pdf').width('100%').height('100%').padding({ top: 58 })
+    } else if (this.text !== undefined) {
+      Scroll() {
+        Text(this.text).fontSize(15 * this.uiScale).fontColor($r('app.color.ink')).copyOption(CopyOptions.InApp)
+          .width('100%').padding(16).fontFamily(this.kind() === 'code' ? 'monospace' : 'sans-serif')
+      }.id('preview-text').width('100%').height('100%').align(Alignment.TopStart).padding({ top: 58 })
+    } else if (this.source && (this.kind() === 'video' || this.kind() === 'audio')) {
+      Video({ src: this.source }).id('preview-player').width('100%').height('100%').controls(true).autoPlay(false).objectFit(ImageFit.Contain)
+    } else if (this.source && !this.reading && !this.docError) {
+      Column({ space: 10 }) {
+        Text(this.file.name).fontSize(16 * this.uiScale).fontColor($r('app.color.ink')).maxLines(3)
+        if (this.file.mimeType) { Text(this.file.mimeType).fontSize(13 * this.uiScale).fontColor($r('app.color.muted')) }
+        PillAction({ label: $r('app.string.open_file'), available: !this.exporting, onTap: () => this.useFile('open') })
+      }.padding(16)
+    }
+  }
+
+  @Builder
+  menu() {
+    Menu() {
+      if (this.imageFile() && this.iw) {
+        MenuItem({ content: $r('app.string.attachment_actual_size') }).id('preview-actual').onClick(() => this.actualSize())
+      }
+      MenuItem({ content: $r('app.string.attachment_details') }).id('preview-details').onClick(() => this.details())
+      MenuItem({ content: $r('app.string.attachment_save_original') }).enabled(!!this.source && !this.exporting)
+        .onClick(() => this.useFile('save'))
+      MenuItem({ content: $r('app.string.message_share') }).enabled(!!this.source && !this.exporting)
+        .onClick(() => this.useFile('share'))
+      if (!this.imageFile()) {
+        MenuItem({ content: $r('app.string.open_file') }).enabled(!!this.source && !this.exporting).onClick(() => this.useFile('open'))
+      }
+    }
+  }
+
+  @Builder
+  header() {
+    Row({ space: 4 }) {
+      Button({ type: ButtonType.Circle }) { SymbolGlyph($r('sys.symbol.xmark')).fontSize(18).fontColor([$r('app.color.ink')]) }
+        .id('preview-close').width(44).height(44).backgroundColor($r('app.color.chip')).accessibilityText($r('app.string.close')).onClick(this.close)
+      Row() {
+        Text(this.file.name).fontSize(14 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).padding({ left: 10, right: 10, top: 8, bottom: 8 })
+          .borderRadius(24).backgroundColor($r('app.color.chip')).id('preview-title')
+      }.layoutWeight(1).justifyContent(FlexAlign.Center)
+      Button({ type: ButtonType.Circle }) { Image($r('app.media.message_more')).width(20).height(20).fillColor($r('app.color.ink')) }
+        .id('preview-more').width(44).height(44).backgroundColor($r('app.color.chip')).accessibilityText($r('app.string.more_actions')).bindMenu(this.menu)
+    }.width('100%').padding({ left: 8, right: 8, top: 6 })
+  }
+
+  build() {
+    Stack() {
+      if (this.imageFile()) { this.imagePage() } else { this.filePage() }
+      if (this.chrome) {
+        Column() {
+          this.header()
+          Blank().layoutWeight(1).hitTestBehavior(HitTestMode.None)
+          if (this.loading || this.reading || (this.imageFile() && this.source && this.decoded !== this.source && !this.broken)) {
+            LoadingProgress().width(28).height(28).color($r('app.color.muted')).margin({ bottom: 18 })
+              .accessibilityText($r('app.string.attachment_loading_original'))
+          } else if (!this.source || this.broken || this.docError) {
+            Row({ space: 8 }) {
+              Text($r('app.string.unavailable_preview')).fontSize(13 * this.uiScale).fontColor($r('app.color.muted'))
+              PillAction({ label: $r('app.string.attachment_retry'), onTap: this.retry })
+            }.id('preview-error').padding({ left: 14, right: 6 }).borderRadius(24).backgroundColor($r('app.color.panel'))
+              .margin({ bottom: 12 })
+          } else if (this.imageFile()) {
+            Row({ space: 4 }) {
+              Button({ type: ButtonType.Capsule }) {
+                Row({ space: 6 }) {
+                  SymbolGlyph($r('sys.symbol.arrow_down_to_line')).fontSize(18).fontColor([$r('app.color.ink')])
+                  Text($r('app.string.attachment_save_image')).fontSize(13 * this.uiScale).fontColor($r('app.color.ink'))
+                }
+              }.id('preview-save').height(44).padding({ left: 10, right: 10 }).backgroundColor(Color.Transparent)
+                .accessibilityText($r('app.string.attachment_save_image'))
+                .enabled(!this.exporting).onClick(() => this.useFile('save'))
+              Button({ type: ButtonType.Circle }) { Image($r('app.media.message_share')).width(18).height(18).fillColor($r('app.color.ink')) }
+                .id('preview-share').width(44).height(44).backgroundColor(Color.Transparent).accessibilityText($r('app.string.message_share'))
+                .enabled(!this.exporting).onClick(() => this.useFile('share'))
+            }.padding({ left: 4, right: 4 }).borderRadius(24).backgroundColor($r('app.color.chip')).margin({ bottom: 10 })
+          }
+        }.width('100%').height('100%').hitTestBehavior(HitTestMode.Transparent)
+      }
+    }.width('100%').height('100%').backgroundColor($r('app.color.canvas'))
+      .onAreaChange((_old: Area, area: Area) => { this.widthVp = Number(area.width); this.heightVp = Number(area.height); })
+  }
+}

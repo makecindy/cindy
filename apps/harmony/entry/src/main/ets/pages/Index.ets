@@ -2,7 +2,8 @@ import { MessageActionGlyph } from './CompanionMessageActions';
 import { titleTypography } from './titleTypography';
 import { window, FrameCallback, LengthMetrics, KeyboardAvoidMode as WindowKeyboardAvoidMode } from '@kit.ArkUI';
 import { deviceInfo } from '@kit.BasicServicesKit';
-import { filePreview } from '@kit.PreviewKit';
+import { AttachmentPreviewPage } from './AttachmentPreviewPage';
+import { AttachmentSizes, galleryItems, prefersInline, resolvedAttachment } from '../services/messageAttachments';
 import { common } from '@kit.AbilityKit';
 import { followSystemLanguage, refreshBubble } from '../services/interfacePreferences';
 import { installInputs } from '../services/nativeEntry';
@@ -94,7 +95,12 @@ struct Index {
   @State groupProjects: boolean = true;
   @State groupDevices: boolean = true;
   @State projectFilter: string = '';
-  @State previewChrome: boolean = true;
+  private attachmentSizes: AttachmentSizes = new AttachmentSizes();
+  private previewItems: MediaInfo[] = [];
+  private previewIndex: number = -1;
+  @State previewGeneration: number = 0;
+  @State previewThumbnail: string = '';
+  @State previewLoading: boolean = false;
   @State composing: boolean = false;
   @State initializing: boolean = true;
   @State busy: boolean = false;
@@ -135,12 +141,6 @@ struct Index {
   private dragStart: number = 48;
   @State pathInput: string = '';
   @State project: string = '';
-  @State zoom: number = 1;
-  @State panX: number = 0;
-  @State panY: number = 0;
-  private initialZoom: number = 1;
-  private initialX: number = 0;
-  private initialY: number = 0;
   @State inputOpen: boolean = false;
   @State @Watch('scheduleRoutes') selectedFile: MediaInfo | undefined = undefined;
   @State previewSource: string = '';
@@ -169,10 +169,10 @@ struct Index {
     }
     const switched = state.task !== this.view.task;
     const changed = state.messages.length !== this.view.messages.length || state.live !== this.view.live;
-    if (state.account !== this.view.account) { this.companionsExpanded = false; this.scope = ''; this.query = ''; this.showSearch = false; this.shareQuery = ''; this.projectFilter = ''; this.sortBy = 'recent'; this.groupProjects = true; this.groupDevices = true; this.collapsed = []; this.projectList = undefined; this.statusFilter = 'active'; }
+    if (state.account !== this.view.account) { this.attachmentSizes = new AttachmentSizes(); this.companionsExpanded = false; this.scope = ''; this.query = ''; this.showSearch = false; this.shareQuery = ''; this.projectFilter = ''; this.sortBy = 'recent'; this.groupProjects = true; this.groupDevices = true; this.collapsed = []; this.projectList = undefined; this.statusFilter = 'active'; }
     if (state.shareVersion !== this.view.shareVersion && state.shareLabel) {
       this.projectList = undefined; this.pickingShareTarget = true; this.shareQuery = ''; this.panel = ''; this.drawerOpen = false;
-      this.selectedFile = undefined; this.previewSource = '';
+      this.closePreview();
     } else if (!state.shareLabel) { this.pickingShareTarget = false; this.shareQuery = ''; }
     if (this.projectList && !state.devices.some((host: Item) => host.id === this.projectList?.host)) this.projectList = undefined;
     if (this.scope && !state.devices.some((d: Item) => d.id === this.scope)) { this.scope = ''; this.projectFilter = ''; }
@@ -184,17 +184,31 @@ struct Index {
     this.historySource.replace(state.messages);
     if (state.device !== this.view.device || switched) this.creating = false;
     if (switched || state.device !== this.view.device || state.account !== this.view.account) {
-      this.drawerOpen = false; this.panel = ''; this.selectedFile = undefined; this.previewSource = ''; this.inputOpen = false; this.manualInputHeight = undefined; this.actionRow = undefined; this.cardIndex = 0; this.unread = false; this.engine = ''; this.engineOptions = []; this.choices = [];
+      this.drawerOpen = false; this.panel = ''; this.closePreview(); this.inputOpen = false; this.manualInputHeight = undefined; this.actionRow = undefined; this.cardIndex = 0; this.unread = false; this.engine = ''; this.engineOptions = []; this.choices = [];
       this.folders = { path: '', parent: '', rows: [] }; this.project = ''; this.renaming = '';
       this.resetEditorSelection();
     }
     if (!state.linked && ['task-files', 'task-desktop'].includes(this.panel)) this.panel = '';
-    if (this.selectedFile && this.view.pendingUploads?.some((p: PendingUpload) => p.id === this.selectedFile?.path) &&
-      !state.pendingUploads?.some((p: PendingUpload) => p.id === this.selectedFile?.path)) {
-      this.selectedFile = state.attachments.find((a: Attachment) => this.workspace.localPreview(a.id) === this.previewSource);
-      if (!this.selectedFile) this.previewSource = '';
+    if (this.selectedFile && !this.selectedFile.messageId && this.previewItems.length && this.view.pendingUploads?.length) {
+      const prev = this.selectedFile;
+      const items: MediaInfo[] = [];
+      let selected: MediaInfo | undefined = undefined;
+      for (const item of this.previewItems) {
+        const pending = this.view.pendingUploads.find((p: PendingUpload) => p.id === item.id);
+        let next: MediaInfo | undefined = item;
+        if (pending && !state.pendingUploads?.some((p: PendingUpload) => p.id === pending.id)) {
+          next = state.attachments.find((a: Attachment) => this.workspace.localPreview(a.id) === pending.previewUri);
+        }
+        if (next) { items.push(next); if (item.id === prev.id) selected = next; }
+      }
+      if (this.previewIndex >= 0) {
+        if (selected) {
+          this.previewItems = items; this.previewIndex = items.indexOf(selected);
+          if (selected.id !== prev.id) this.selectedFile = selected;
+        } else this.closePreview();
+      }
     }
-    if ((!state.linked && !state.cloudCompanion) || (this.view.cloudCompanion && state.cloudCompanion?.key !== this.view.cloudCompanion.key)) { this.selectedFile = undefined; this.previewSource = ''; }
+    if (this.view.cloudCompanion && (state.cloudCompanion?.key !== this.view.cloudCompanion.key || state.cloudThread !== this.view.cloudThread)) this.closePreview();
     if (this.cardIndex >= state.cards.length) this.cardIndex = 0;
     if (state.paused && !this.view.paused) this.inputOpen = true;
     if (state.voice !== this.view.voice) {
@@ -337,7 +351,7 @@ struct Index {
 
   onBackPress(): boolean {
     if (this.drawerOpen) { this.drawerOpen = false; return true; }
-    if (this.selectedFile) { this.selectedFile = undefined; this.previewSource = ''; return true; }
+    if (this.selectedFile) { this.closePreview(); return true; }
     if (this.panel) { this.closePanel(); return true; }
     if (!this.view.account && (this.codeSent || this.enterprise) && !this.view.ssoWaiting) {
       this.codeSent = false; this.enterprise = false; this.otp = ''; this.notice = ''; this.workspace.clearMethods(); return true;
@@ -400,91 +414,65 @@ struct Index {
     return this.view.device ? $r('app.string.tasks') : $r('app.string.hosts');
   }
 
-  private async showPreview(file: MediaInfo, local: string = ''): Promise<void> {
-    this.previewChrome = true; this.selectedFile = file; this.previewSource = ''; this.zoom = 1; this.panX = 0; this.panY = 0;
-    if (local) { this.previewSource = local; return; }
-    if (!file.path) return;
-    const url = await this.workspace.previewUrl(file.path);
-    if (this.selectedFile?.path === file.path) this.previewSource = url;
-  }
-
-  private async openSelectedFile(): Promise<void> {
-    const source = this.previewSource;
-    const file = this.selectedFile;
-    if (!file || !source) return;
-    if (source.startsWith('https://')) return this.openPolicy(source);
-    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-    if (await filePreview.canPreview(context, source)) {
-      await filePreview.openPreview(context, { uri: source, title: file.name, mimeType: file.mimeType || '' });
-    } else if (file.path && !this.view.pendingUploads?.some((p: PendingUpload) => p.id === file.path)) {
-      const url = await this.workspace.previewUrl(file.path);
-      if (this.selectedFile?.path === file.path) await this.openPolicy(url);
-    }
+  private closePreview(): void {
+    this.previewGeneration++; this.selectedFile = undefined; this.previewItems = []; this.previewIndex = -1;
+    this.previewSource = ''; this.previewThumbnail = ''; this.previewLoading = false;
   }
 
   private pendingImage(item: PendingUpload): MediaInfo {
-    return { path: item.id, name: item.title, mimeType: 'image/*' };
+    return { id: item.id, path: item.id, name: item.title, mimeType: 'image/*', image: true };
   }
 
-  private gallery(): MediaInfo[] {
-    const drafts: MediaInfo[] = this.view.attachments.filter((a: Attachment) => !!a.mimeType?.startsWith('image/'));
+  private openDraftPreview(file: MediaInfo, local: string = ''): Promise<void> {
+    this.previewItems = this.view.attachments.filter((a: Attachment) => !!a.mimeType?.startsWith('image/'));
     (this.view.pendingUploads || []).forEach((item: PendingUpload) => {
-      if (item.previewUri) drafts.push(this.pendingImage(item));
+      if (item.previewUri) this.previewItems.push(this.pendingImage(item));
     });
-    if (drafts.some((a: MediaInfo) => !!a.path && a.path === this.selectedFile?.path)) return drafts;
-    const result: MediaInfo[] = [];
-    this.view.messages.forEach((row: Item) => (row.media || []).forEach((a: MediaInfo) => {
-      if (a.path && a.mimeType?.startsWith('image/') && !result.some((f: MediaInfo) => f.path === a.path)) result.push(a);
-    }));
-    return result;
+    this.previewIndex = this.previewItems.findIndex((a: MediaInfo) => a.id === file.id);
+    return this.loadPreview(file, local);
   }
 
-  private imageIndex(): number { return this.gallery().findIndex((f: MediaInfo) => f.path === this.selectedFile?.path); }
-  private async moveImage(offset: number): Promise<void> {
-    const next = this.gallery()[this.imageIndex() + offset];
-    if (next) {
-      const draft = this.view.attachments.find((a: Attachment) => a.path === next.path);
-      const pending = this.view.pendingUploads?.find((p: PendingUpload) => p.id === next.path);
-      await this.showPreview(next, pending?.previewUri || this.workspace.localPreview(draft?.id || next.path || ''));
-    }
+  private openMessagePreview(row: Item, file: MediaInfo, thumbnail: string): void {
+    this.previewItems = galleryItems(this.view.cloudCompanion ? [row] : this.view.messages, !!this.view.cloudCompanion);
+    this.previewIndex = this.previewItems.findIndex((a: MediaInfo) => a.messageId === file.messageId && a.slot === file.slot);
+    this.loadPreview(file, '', thumbnail);
   }
 
-  @Builder
-  filePreview() {
-    Stack({ alignContent: Alignment.Bottom }) {
-      if (this.previewSource && this.selectedFile?.mimeType?.startsWith('image/')) {
-        Stack() {
-          Image(this.previewSource).width('100%').height('100%').objectFit(ImageFit.Contain)
-            .scale({ x: this.zoom, y: this.zoom }).translate({ x: this.panX, y: this.panY })
-        }.width('100%').height('100%').clip(true).onClick(() => { this.previewChrome = !this.previewChrome; }).gesture(GestureGroup(GestureMode.Parallel,
-          PinchGesture().onActionStart(() => { this.initialZoom = this.zoom; }).onActionUpdate((e: GestureEvent) => {
-            this.zoom = Math.min(4, Math.max(1, this.initialZoom * e.scale));
-            if (this.zoom === 1) { this.panX = 0; this.panY = 0; }
-          }),
-          PanGesture().onActionStart(() => { this.initialX = this.panX; this.initialY = this.panY; })
-            .onActionUpdate((e: GestureEvent) => {
-              if (this.zoom > 1) { this.panX = Math.min(180 * this.zoom, Math.max(-180 * this.zoom, this.initialX + e.offsetX));
-                this.panY = Math.min(220 * this.zoom, Math.max(-220 * this.zoom, this.initialY + e.offsetY)); }
-            }).onActionEnd((e: GestureEvent) => {
-              if (this.zoom === 1 && Math.abs(e.offsetX) > 60) this.run(() => this.moveImage(e.offsetX < 0 ? 1 : -1));
-            })))
-        if (this.previewChrome && this.gallery().length > 1) {
-          Row({ space: 12 }) {
-            IconAction({ icon: $r('sys.symbol.chevron_left'), label: $r('app.string.previous'), available: this.imageIndex() > 0, onTap: () => this.run(() => this.moveImage(-1)) })
-            Text((this.imageIndex() + 1).toString() + ' / ' + this.gallery().length.toString()).fontSize(16 * this.uiScale).fontColor($r('app.color.ink'))
-            IconAction({ icon: $r('sys.symbol.chevron_right'), label: $r('app.string.next_step'), available: this.imageIndex() + 1 < this.gallery().length, onTap: () => this.run(() => this.moveImage(1)) })
-          }
+  private async loadPreview(file: MediaInfo, local: string = '', thumbnail: string = ''): Promise<void> {
+    const revision = ++this.previewGeneration;
+    const room = this.view.cloudCompanion;
+    this.selectedFile = file;
+    this.previewSource = ''; this.previewThumbnail = thumbnail; this.previewLoading = true;
+    try {
+      if (local) { this.previewSource = local; }
+      else if (room && file.messageId) {
+        const resolved = await this.workspace.roomFile(file.messageId, file.id || file.path || '');
+        if (revision === this.previewGeneration && this.selectedFile && this.view.cloudCompanion?.key === room.key) {
+          this.selectedFile = resolvedAttachment(file, resolved);
+          this.previewSource = resolved.url || '';
         }
-      } else {
-        Column({ space: 12 }) {
-          Text([this.selectedFile?.mimeType, this.selectedFile?.size ? this.selectedFile.size.toString() + ' B' : ''].filter((s: string | undefined) => !!s).join(' · '))
-          .fontSize(14 * this.uiScale).fontColor($r('app.color.muted'))
-        if (this.previewSource) {
-          PillAction({ label: $r('app.string.open_file'), onTap: () => this.run(() => this.openSelectedFile()) })
-        } else if (!this.busy) { Text($r('app.string.unavailable_preview')).fontSize(14 * this.uiScale) }
-        }.width('100%').height('100%').justifyContent(FlexAlign.Center)
+      } else if (file.path) {
+        const cached = this.workspace.localPreview(file.id || file.path);
+        if (cached) { this.previewSource = cached; return; }
+        const original = await this.workspace.previewMedia(file.path, prefersInline(file));
+        if (revision === this.previewGeneration && this.selectedFile) {
+          this.selectedFile = resolvedAttachment(file, original);
+          this.previewSource = original.uri;
+        }
       }
-    }.width('100%').layoutWeight(1)
+    } catch {
+      // The page retains the thumbnail and offers a retry for this selection.
+    } finally { if (revision === this.previewGeneration) this.previewLoading = false; }
+  }
+
+  private moveImage(offset: number): void {
+    if (this.previewIndex < 0) return;
+    const index = this.previewIndex + offset;
+    const next = this.previewItems[index];
+    if (!next) return;
+    this.previewIndex = index;
+    const pending = this.view.pendingUploads?.find((p: PendingUpload) => p.id === next.id);
+    this.loadPreview(next, pending?.previewUri || '', this.workspace.cachedThumbnail(next.path || ''));
   }
 
   private expanded(): boolean {
@@ -616,7 +604,7 @@ struct Index {
           .enabled(!item.failed || (!this.busy && this.view.linked))
           .onClick(() => {
             if (item.failed) this.uploadAttachment('', item.id);
-            else this.showPreview(this.pendingImage(item), item.previewUri);
+            else this.openDraftPreview(this.pendingImage(item), item.previewUri);
           })
         this.photoRemove(item.title, index ? 'cancel-' + item.id : 'cancel-upload', true,
           () => this.workspace.removeUpload(item.id))
@@ -678,7 +666,7 @@ struct Index {
                   Button({ type: ButtonType.Normal }) {
                     Image(this.workspace.localPreview(f.id)).width(72).height(72).objectFit(ImageFit.Cover)
                   }.id('preview-' + f.id).width(72).height(72).padding(0).borderRadius(12).backgroundColor($r('app.color.chip')).accessibilityText(f.name)
-                    .onClick(() => this.run(() => this.showPreview(f, this.workspace.localPreview(f.id))))
+                    .onClick(() => this.run(() => this.openDraftPreview(f, this.workspace.localPreview(f.id))))
                   this.photoRemove(f.name, 'remove-' + f.id, false, () => this.run(() => this.workspace.removeFile(f.id)))
                 }.width(84).height(84)
               } else {
@@ -689,7 +677,7 @@ struct Index {
                       Text(f.name).maxLines(2).fontSize(14 * this.uiScale).fontColor($r('app.color.ink')).constraintSize({ maxWidth: 120 })
                     }
                   }.id('preview-' + f.id).height(44).backgroundColor(Color.Transparent)
-                    .onClick(() => this.run(() => this.showPreview(f, this.workspace.localPreview(f.id))))
+                    .onClick(() => this.run(() => this.openDraftPreview(f, this.workspace.localPreview(f.id))))
                   IconAction({ icon: $r('sys.symbol.xmark'), label: $r('app.string.remove_file', f.name), controlId: 'remove-' + f.id,
                     available: !this.busy, onTap: () => this.run(() => this.workspace.removeFile(f.id)) })
                 }.backgroundColor($r('app.color.chip')).borderRadius(10)
@@ -812,13 +800,14 @@ struct Index {
                 }
               }
               Column() {
-                HistoryMessage({ item: item, toggleWork: () => { this.followEnd = false; this.workspace.toggleWork(item.id); }, locateQuote: (clientId: string) => {
+                HistoryMessage({ item: item, linked: this.view.linked, toggleWork: () => { this.followEnd = false; this.workspace.toggleWork(item.id); }, locateQuote: (clientId: string) => {
                   const index = this.view.messages.findIndex((r: Item) => r.clientId === clientId);
                   if (index >= 0) this.scroll.scrollToIndex(index + (this.view.hasOlder && this.view.linked && this.view.messages.length < 10 ? 1 : 0), true, ScrollAlign.CENTER);
                   else this.getUIContext().getPromptAction().showToast({ message: $r('app.string.room_quote_outside') });
                 }, openLink: (url: string) => this.run(() => this.openPolicy(url)),
-              loadImage: (file: MediaInfo, visible: () => boolean) => this.workspace.thumbnail(file, visible),
-              preview: (file: MediaInfo) => this.run(() => this.showPreview(file, this.workspace.localPreview(file.path || ''))) })
+              sizes: this.attachmentSizes,
+              loadImage: (file: MediaInfo, visible: () => boolean, refresh: boolean) => this.workspace.thumbnail(file, visible, refresh),
+              preview: (file: MediaInfo, thumbnail: string) => this.openMessagePreview(item, file, thumbnail) })
               }.layoutWeight(1)
             }.id('task-body-' + item.id).width('100%').alignItems(VerticalAlign.Top).backgroundColor($r('app.color.canvas'))
             if (item.actions) {
@@ -1364,14 +1353,6 @@ struct Index {
   }
 
   @Builder
-  previewMenu() {
-    if (this.previewSource) {
-      IconAction({ icon: $r('sys.symbol.ellipsis_circle'), label: $r('app.string.more_actions'), controlId: 'preview-more',
-        menuItems: [{ value: $r('app.string.open_file'), action: () => this.run(() => this.openSelectedFile()) }] })
-    }
-  }
-
-  @Builder
   infoRow(label: Resource, value: ResourceStr) {
     Row({ space: 12 }) {
       Text(label).fontSize(14 * this.uiScale).fontColor($r('app.color.muted')).width(84)
@@ -1691,7 +1672,7 @@ struct Index {
           more: this.view.cloudOlder || false, loading: this.view.cloudLoading || false, failed: this.view.cloudError || false,
           move: this.view.homeMove || '', target: this.view.homeTarget || '', homeName: this.hostName(this.view.cloudCompanion!.host),
           connected: !this.view.cloudCompanion!.host || !this.hostOffline(this.view.cloudCompanion!.host),
-          preview: (file: MediaInfo) => { if (file.url) this.showPreview(file, file.url); },
+          sizes: this.attachmentSizes, preview: (row: Item, file: MediaInfo, thumbnail: string) => this.openMessagePreview(row, file, thumbnail),
           openLink: (url: string) => this.run(() => this.openPolicy(url)) })
       }, (key: string) => key)
     }
@@ -2075,8 +2056,6 @@ struct Index {
             openNotifications: () => this.run(() => this.workspace.notificationSettings()),
             openPrivacy: () => this.run(() => this.openPolicy(PRIVACY_URL)), openTerms: () => this.run(() => this.openPolicy(TERMS_URL)),
             logout: () => this.confirmLogout() }).layoutWeight(1)
-      } else if (page === 'preview') {
-        if (this.selectedFile) { this.filePreview() }
       } else {
         this.directory(page)
       }
@@ -2108,9 +2087,14 @@ struct Index {
       }.title(this.getUIContext().getHostContext()!.resourceManager.getStringSync($r('app.string.group_profile').id),
         titleTypography(this.uiScale, $r('app.color.canvas'))).onBackPressed(() => this.onBackPress())
     } else if (page === 'preview') {
-      NavDestination() { this.screen(page) }
-        .title(this.selectedFile?.name || '', titleTypography(this.uiScale)).menus(this.previewMenu()).hideTitleBar(!this.previewChrome)
-        .onBackPressed(() => this.onBackPress())
+      NavDestination() {
+        if (this.selectedFile) {
+          AttachmentPreviewPage({ file: this.selectedFile, source: this.previewSource, thumbnail: this.previewThumbnail,
+            generation: this.previewGeneration, loading: this.previewLoading, close: () => this.closePreview(),
+            move: (offset: number) => this.moveImage(offset),
+            retry: () => { if (this.selectedFile) this.loadPreview(this.selectedFile, '', this.previewThumbnail); } })
+        }
+      }.hideTitleBar(true).onBackPressed(() => this.onBackPress())
     } else if (page === 'device-name') {
       DeviceNamePage({ currentName: this.view.selfName || 'Cindy HarmonyOS',
         saveName: (value: string | null) => this.workspace.renameSelf(value),

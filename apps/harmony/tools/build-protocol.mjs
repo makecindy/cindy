@@ -73,6 +73,9 @@ await build({
       export { readVoiceCallRecord } from './apps/desktop/src/shared/voiceConversation.ts';
       export { BOT_AVATAR_MAX_BYTES, isManagedBotAvatarUrl } from './apps/desktop/src/shared/botAvatarValue.ts';
       export { sniffMediaMime } from './apps/desktop/src/main/cindy-media/sniffMediaMime.ts';
+      export { resolveChatAbsPath, toWorkdirRel } from './apps/mobile/src/session/chatPathCandidate.ts';
+      export { getFileVisualKind } from './packages/maker-shared/src/filePresentation.ts';
+      export { isPayloadDesktopLocalMediaUrl } from './packages/maker-shared/src/payloadSummary.ts';
       export { DEVICE_LINK_MEDIA_FETCH_CHANNEL } from './packages/maker-shared/src/deviceLinkContract.ts';
       export { REMOTE_RESOURCE_PROTOCOL_VERSION, resolveRemoteText } from './packages/device-link/src/remoteResources.ts';
       export { authApiBaseUrl, deviceLinkApiBaseUrl, chatApiBaseUrl } from './config/endpoint.json';

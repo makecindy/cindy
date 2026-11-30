@@ -1,5 +1,7 @@
 import { Row as Item, Card, Question, Choice, MediaInfo, WorkLine, CallLine, CallTranscript } from '../services/workspace';
 import { MessageActionGlyph } from './CompanionMessageActions';
+import { MessageAttachments } from './MessageAttachments';
+import { AttachmentSizes } from '../services/messageAttachments';
 import { RunMetrics } from '../services/workspace';
 import { runMetricsText } from '../services/taskComposerInfo';
 import { pasteboard } from '@kit.BasicServicesKit';
@@ -65,37 +67,6 @@ export struct MessageBody {
       }, (block: MessageBlock, index: number) => index.toString() + block.kind + block.text)
     }.width(this.fitContent ? undefined : '100%').alignItems(HorizontalAlign.Start)
   }
-}
-
-@Component
-struct HistoryAttachment {
-  @StorageProp('messageTypeScale') private messageScale: number = 1;
-  @Prop file: MediaInfo = { name: '' };
-  @State imageSource: string = '';
-  private visible: boolean = false;
-  load: (file: MediaInfo, visible: () => boolean) => Promise<string> = async () => '';
-  preview: (file: MediaInfo) => void = () => {};
-
-  build() {
-    Button({ type: ButtonType.Normal }) {
-      Row({ space: 8 }) {
-        if (this.imageSource) {
-          Image(this.imageSource).width(62).height(62).borderRadius(8).objectFit(ImageFit.Cover)
-        } else {
-          SymbolGlyph(this.file.mimeType?.startsWith('image/') ? $r('sys.symbol.picture') : $r('sys.symbol.doc')).fontSize(19)
-        }
-        Text(this.file.name).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).fontSize(14 * this.messageScale).fontColor($r('app.color.ink'))
-      }.padding(8)
-    }.constraintSize({ minHeight: 44 }).borderRadius(8).backgroundColor($r('app.color.chip')).onClick(() => this.preview(this.file))
-      .onVisibleAreaChange([0, 0.1], (visible: boolean, ratio: number) => {
-        this.visible = visible && ratio > 0;
-        if (this.visible && !this.imageSource && this.file.mimeType?.startsWith('image/')) {
-          this.load(this.file, () => this.visible).then((source: string) => { if (this.visible) this.imageSource = source; });
-        }
-      })
-  }
-
-  aboutToDisappear(): void { this.visible = false; }
 }
 
 @Component
@@ -180,17 +151,19 @@ export struct HistoryMessage {
   toggleWork: () => void = () => {};
   locateQuote: (clientId: string) => void = () => {};
   @Prop item: Item = { id: '', title: '' };
+  @Prop linked: boolean = false;
 
   @State expanded: boolean = false;
   openLink: (url: string) => void = () => {};
-  loadImage: (file: MediaInfo, visible: () => boolean) => Promise<string> = async () => '';
-  preview: (file: MediaInfo) => void = () => {};
+  sizes?: AttachmentSizes;
+  loadImage: (file: MediaInfo, visible: () => boolean, refresh: boolean) => Promise<string> = async () => '';
+  preview: (file: MediaInfo, thumbnail: string) => void = () => {};
 
   @Builder
   media() {
-    ForEach(this.item.media || [], (f: MediaInfo) => {
-      HistoryAttachment({ file: f, load: this.loadImage, preview: this.preview })
-    })
+    if (this.item.media?.length) {
+      MessageAttachments({ row: this.item, linked: this.linked, sizes: this.sizes, load: this.loadImage, open: this.preview })
+    }
   }
 
   private activityLabel(): Resource {
@@ -238,24 +211,28 @@ export struct HistoryMessage {
     } else if (this.item.voiceCall) {
       VoiceCallHistory({ record: this.item.voiceCall })
     } else if (this.item.role === 'user') {
-      Row() {
-        Column({ space: 6 }) {
-          if (this.item.quote) { Text(this.item.quote.excerpt).fontSize(14 * this.messageScale).fontColor($r('app.color.muted')).padding({ left: 8 })
-            .borderWidth({ left: 2 }).borderColor($r('app.color.line')).maxLines(2).onClick(() => this.locateQuote(this.item.quote?.clientId || '')) }
-          if (this.item.messageText !== '' || !this.item.media?.length) {
-            Text(this.item.messageText ?? this.item.title).fontSize(16 * this.messageScale).lineHeight(24 * this.messageScale)
-              .fontColor($r('app.color.ink')).copyOption(CopyOptions.InApp)
-          }
-          this.media()
-        }.id('task-user-bubble-' + this.item.id).alignItems(HorizontalAlign.Start).padding({ left: 12, right: 12, top: 8, bottom: 8 })
-          .backgroundColor(this.item.ownBubble && this.bubbleFill ? this.bubbleFill : $r('app.color.panel'))
-          .borderWidth(0.5).borderColor(this.item.ownBubble && this.bubbleBorder ? this.bubbleBorder : $r('app.color.line'))
-          .borderRadius(12).constraintSize({ maxWidth: '86%' })
-      }.width('100%').justifyContent(FlexAlign.End)
+      Column({ space: 6 }) {
+        this.media()
+        if (this.item.messageText !== '' || !this.item.media?.length || this.item.quote) {
+          Column({ space: 6 }) {
+            if (this.item.quote) { Text(this.item.quote.excerpt).fontSize(14 * this.messageScale).fontColor($r('app.color.muted')).padding({ left: 8 })
+              .borderWidth({ left: 2 }).borderColor($r('app.color.line')).maxLines(2).onClick(() => this.locateQuote(this.item.quote?.clientId || '')) }
+            if (this.item.messageText !== '' || !this.item.media?.length) {
+              Text(this.item.messageText ?? this.item.title).fontSize(16 * this.messageScale).lineHeight(24 * this.messageScale)
+                .fontColor($r('app.color.ink')).copyOption(CopyOptions.InApp)
+            }
+          }.id('task-user-bubble-' + this.item.id).alignItems(HorizontalAlign.Start).padding({ left: 12, right: 12, top: 8, bottom: 8 })
+            .backgroundColor(this.item.ownBubble && this.bubbleFill ? this.bubbleFill : $r('app.color.panel'))
+            .borderWidth(0.5).borderColor(this.item.ownBubble && this.bubbleBorder ? this.bubbleBorder : $r('app.color.line'))
+            .borderRadius(12).constraintSize({ maxWidth: '86%' })
+        }
+      }.width('100%').alignItems(HorizontalAlign.End)
     } else if (this.item.role === 'assistant') {
       Column({ space: 4 }) {
-        MessageBody({ value: this.item.messageText ?? this.item.title, openLink: this.openLink })
         this.media()
+        if (this.item.messageText || !this.item.media?.length) {
+          MessageBody({ value: this.item.messageText ?? this.item.title, openLink: this.openLink })
+        }
       }.alignItems(HorizontalAlign.Start).width('100%')
     } else {
       Column({ space: 4 }) {

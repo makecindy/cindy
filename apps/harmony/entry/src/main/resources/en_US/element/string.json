@@ -1,6 +1,46 @@
 {
   "string": [
     {
+      "name": "attachment_waiting_host",
+      "value": "Waiting for the computer"
+    },
+    {
+      "name": "attachment_not_available",
+      "value": "Attachment unavailable"
+    },
+    {
+      "name": "attachment_on_computer",
+      "value": "Open this attachment on its computer."
+    },
+    {
+      "name": "attachment_image_unavailable",
+      "value": "Image unavailable. Tap to open."
+    },
+    {
+      "name": "attachment_retry",
+      "value": "Retry"
+    },
+    {
+      "name": "attachment_actual_size",
+      "value": "Actual size"
+    },
+    {
+      "name": "attachment_details",
+      "value": "File details"
+    },
+    {
+      "name": "attachment_loading_original",
+      "value": "Loading original image…"
+    },
+    {
+      "name": "attachment_save_image",
+      "value": "Save image"
+    },
+    {
+      "name": "attachment_save_original",
+      "value": "Save original"
+    },
+    {
       "name": "app_login",
       "value": "Sign in to Cindy"
     },

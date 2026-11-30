@@ -4,6 +4,8 @@ import { editSource } from './messageEdit';
 import { readChatReplyQuote, normalizeAskQuestions, answerKey, askQuestionOptions, askAnswerError, encodeMultiSelectAnswer,
   selectionFromAnswer, buildPermissionReviewPresentation, readVoiceCallRecord, formatCompactTokens, resolveSessionTotalMoney, messageCostParts, isSyntheticTriggerText, isAnsweredAsyncQuestionClientId } from './protocol.generated';
 
+import { historyFileReference } from './messageAttachments';
+
 export { formatDuration as workElapsed } from './protocol.generated';
 
 function decode(content) {
@@ -159,9 +161,12 @@ export function taskPage(rows, task, viewer = {}) {
       for (const file of Array.isArray(content?.[kind]) ? content[kind] : []) {
         if (!file || typeof file !== 'object') continue;
         const image = kind === 'images';
-        const path = file.url || file.path || (image && file.base64 ? 'data:' + (file.mimeType || 'image/png') + ';base64,' + file.base64 : '');
-        media.push({ image, ...(file.sha256 ? { sha256: file.sha256 } : {}), path: typeof path === 'string' ? path : '', name: file.originalName || file.name || (kind === 'images' ? '图片' : '文件'),
-          size: Number(file.size) || 0, mimeType: file.mimeType || (kind === 'images' ? 'image/*' : '') });
+        const mime = file.mimeType || file.type || (image ? 'image/png' : '');
+        const path = (image ? file.url || file.path : file.path || file.url) || (image && file.base64 ? 'data:' + mime + ';base64,' + file.base64 : '');
+        if (image && !path) continue;
+        const previewPath = historyFileReference(path, task, viewer);
+        media.push({ image, ...(previewPath ? { previewPath } : {}), ...(file.sha256 ? { sha256: file.sha256 } : {}), path: typeof path === 'string' ? path : '', name: (image ? file.originalName || file.name : file.name || file.originalName) || (image ? '图片' : '文件'),
+          size: Number(file.size) || 0, mimeType: mime });
       }
     }
     const messageText = body(row.content);

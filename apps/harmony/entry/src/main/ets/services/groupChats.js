@@ -43,7 +43,7 @@ export async function hostGroupHistory(call, id, locale) {
   const messages = group.messages.flatMap(message => {
     if (message.deleted || message.threadRootId) return [];
     const media = message.attachments?.length ? message.attachments : (message.files || []).map(name => ({ name }));
-    const title = message.content || (message.task ? '' : botGroupMessageSummaryText(message));
+    const title = message.content || (message.task || media.length ? '' : botGroupMessageSummaryText(message));
     const mine = message.isSelf ?? (message.authorKind === 'user' && !group.serverBacked);
     return title || media.length || message.task ? [{ id: message.id, createdAt: messageTimestamp(message.createdAt), title,
       author: message.authorName, authorId: message.authorBotId, bot: message.authorKind === 'bot', media,

@@ -15,7 +15,7 @@ import { openCache } from './cache';
 import { approvalKey, taskPage, messageActionRows, mergePage, presentCards, questionAnswer, decisionFor } from './taskModel';
 import util from '@ohos.util';
 import { TaskTextStream } from './taskTextStream';
-import { consumeRemoteSessionSync, resolveBotGroupMentions, retainBotGroupTrackedMentions, readChatReplyQuote, resolveRemoteInvokeTimeoutMs, buildTaskDeepLink, isSharedTaskPeer, mobileSessionBulkPatch, normalizeScheduleList, buildMobileModelSections, flattenProviderSections, providerPickerListArgs, deviceLinkApiBaseUrl, DeviceLinkClient, parseAttachmentOssRef, isSharedTaskMediaKey, PROTOCOL_VERSION, permissionModeOrAsk, isTurnContinuationBoundaryEvent } from './protocol.generated';
+import { consumeRemoteSessionSync, resolveBotGroupMentions, retainBotGroupTrackedMentions, readChatReplyQuote, resolveRemoteInvokeTimeoutMs, buildTaskDeepLink, isSharedTaskPeer, mobileSessionBulkPatch, normalizeScheduleList, buildMobileModelSections, flattenProviderSections, providerPickerListArgs, deviceLinkApiBaseUrl, DeviceLinkClient, DEVICE_LINK_MEDIA_FETCH_CHANNEL, isPayloadDesktopLocalMediaUrl, buildLegacyAttachmentOssRef, parseAttachmentOssRef, isSharedTaskMediaKey, PROTOCOL_VERSION, permissionModeOrAsk, isTurnContinuationBoundaryEvent } from './protocol.generated';
 import { accountUrl, directoryUrl, relayUrl, request, patchSelfName, deviceIdentity, homeDisplayPreferences, readSession, saveSession, createSocket } from './platform';
 
 import { authorize, cancelAuthorization, consumeAuthorization, listenForWant, pendingAuthorization } from './sso';
@@ -41,6 +41,7 @@ export class Workspace {
     this.promptVisible = true;
     this.localMedia = new Map();
     this.recentImages = new Map();
+    this.historyThumbnails = new Map();
     this.thumbnailQueue = Promise.resolve();
     this.changed = changed;
     this.version = 0;
@@ -598,8 +599,10 @@ export class Workspace {
     this.companion = null;
     this.botSession = false;
     this.newDraft = null;
+    this.historyOrigin = undefined;
     this.localMedia.clear();
     this.recentImages.clear();
+    this.historyThumbnails.clear();
     this.thumbnailQueue = Promise.resolve();
     this.cancelTransfer();
     this.cancelVoice();
@@ -860,7 +863,7 @@ export class Workspace {
   sendRoom(text, mentions, files, quote) { const c = this.companions; return c.actions.send(c.open, text, mentions, files, quote); }
   pickRoomFile(images) { const c = this.companions; return c.actions.pick(c.open, images); }
   roomFile(id, file) { const c = this.companions; return c.actions.media(c.open, id, file); }
-  roomThumbnail(id, file, visible) { const c = this.companions; return c.actions.thumbnail(c.open, id, file, visible); }
+  roomThumbnail(id, file, visible, refresh = false) { const c = this.companions; return c.actions.thumbnail(c.open, id, file, visible, refresh); }
   roomTargets() { const c = this.companions; return c.actions.targets(c.open); }
   moveRoom(target, retry) { const c = this.companions; return c.actions.takeOver(c.open, target, retry); }
   closeCloudCompanion() { this.companions?.close(); }
@@ -906,6 +909,7 @@ export class Workspace {
         this.timeline?.dispose();
         this.timeline = undefined;
       }
+      this.historyOrigin = { workdir: row.workingDir, ssh: row.remoteHostId };
       if (!this.timeline && canProject && !this.companion && !this.botSession) this.timeline = new TaskTimeline(this, version, id);
       const tools = !this.companion && row.orcaRole !== 'worker' && !isSharedTaskPeer(this.state.device);
       const directory = tools ? row.workingDir : undefined;
@@ -1106,7 +1110,7 @@ export class Workspace {
     for (;;) {
       try {
         const rows = await this.invoke('local-db:messages:list', [task, before ? { limit, before } : { limit }], version);
-        return { page: taskPage(rows, task, { accountId: this.session?.id, remoteDeviceId: this.state.device }), more: rows.length >= limit };
+        return { page: taskPage(rows, task, { ...this.historyOrigin, accountId: this.session?.id, remoteDeviceId: this.state.device }), more: rows.length >= limit };
       } catch (error) {
         if (error.code !== 'PAYLOAD_TOO_LARGE' || limit === 1) throw error;
         limit = Math.max(1, Math.floor(limit / 2));
@@ -1611,7 +1615,7 @@ export class Workspace {
     for (const file of pending.attachments || []) {
       const uri = this.localMedia.get(file.id);
       if (uri && file.path && file.mimeType?.startsWith('image/')) {
-        this.recentImages.set(file.path, { uri, until: Infinity });
+        this.recentImages.set(file.path, uri);
         if (this.recentImages.size > 20) this.recentImages.delete(this.recentImages.keys().next().value);
       }
       this.localMedia.delete(file.id);
@@ -1860,30 +1864,79 @@ export class Workspace {
     }
   }
   localPreview(id) {
-    const entry = this.recentImages.get(id);
-    return this.localMedia.get(id) || (entry?.until > Date.now() ? entry.uri : '');
+    return this.localMedia.get(id) || this.recentImages.get(id) || '';
   }
-  thumbnail(file, visible) {
+  cachedThumbnail(path) {
+    const hit = this.historyThumbnails.get(path);
+    return hit?.until > Date.now() ? hit.uri : '';
+  }
+  thumbnail(file, visible, refresh = false) {
     const version = this.version;
     const read = async () => {
-      if (!visible() || version !== this.version || !this.state.linked) return '';
-      const local = this.localPreview(file.path);
+      if (!visible() || version !== this.version || !this.state.task || !file.mimeType?.startsWith('image/')) return '';
+      const path = file.path;
+      const local = !refresh && this.localPreview(path);
       if (local) return local;
-      if (!(file.size > 0 && file.size <= 2 * 1024 * 1024) || !file.mimeType?.startsWith('image/')) return '';
-      const ref = typeof file.path === 'string' && parseAttachmentOssRef(file.path);
-      if (!ref || isSharedTaskMediaKey(ref.ossKey)) return '';
+      if (refresh) this.historyThumbnails.delete(path);
+      // Legacy object references point directly to the original; only auto-load small ones.
+      const ref = typeof path === 'string' && parseAttachmentOssRef(path);
+      if (ref && !(file.size > 0 && file.size <= 2 * 1024 * 1024)) return '';
+      const cached = this.cachedThumbnail(path);
+      if (cached) return cached;
       try {
-        return await this.previewUrl(file.path, true);
+        const result = await this.resolveTaskMedia(path, true, version, false, refresh);
+        this.guard(version);
+        this.historyThumbnails.set(path, result);
+        if (this.historyThumbnails.size > 20) this.historyThumbnails.delete(this.historyThumbnails.keys().next().value);
+        return visible() ? result.uri : '';
       } catch { return ''; }
     };
     return this.thumbnailQueue = this.thumbnailQueue.then(read, read);
   }
-  async previewUrl(path, thumbnail = false) {
-    if (!this.state.task || !this.state.linked) throw new Error('请先连接任务');
-    const v = this.version;
-    return this.attachmentUrl(path, () => this.guard(v), thumbnail);
+  async previewMedia(path, preferInline = true) {
+    if (!this.state.task) throw new Error('请先连接任务');
+    return this.resolveTaskMedia(path, false, this.version, preferInline);
   }
-  async attachmentUrl(path, check, thumbnail = false) {
+  async previewUrl(path, preferInline = true) {
+    return (await this.previewMedia(path, preferInline)).uri;
+  }
+  resolveTaskMedia(path, thumbnail, version, preferInline = false, refresh = false) {
+    return this.resolveMediaReference(path, thumbnail, () => this.guard(version), () => this.state.linked,
+      args => this.invoke(DEVICE_LINK_MEDIA_FETCH_CHANNEL, [args], version), preferInline, refresh);
+  }
+  async resolveMediaReference(path, thumbnail, check, connected, fetchMedia, preferInline = false, refresh = false) {
+    check();
+    if (typeof path === 'string' && (/^https:\/\//i.test(path) || /^data:image\/[\w.+-]+;base64,/i.test(path))) {
+      return { uri: path, until: Infinity };
+    }
+    if (!connected()) throw new Error('请先连接任务');
+    if (isPayloadDesktopLocalMediaUrl(path)) {
+      const fetch = prepareOnly => fetchMedia({ url: path, thumbnail, prepareOnly, ...(refresh ? { skipCache: true } : {}) });
+      let media = await fetch(preferInline);
+      if (preferInline && media?.transferRequired) media = await fetch(false);
+      check();
+      if (thumbnail && !media?.mimeType?.startsWith('image/')) throw new Error('附件预览不可用');
+      if (typeof media?.inlineBase64 === 'string') {
+        const mime = (media.mimeType || '').split(';')[0].trim().toLowerCase();
+        const image = /^image\/[\w.+-]+$/.test(mime);
+        if ((!image && !preferInline) || !/^[\w.+-]+\/[\w.+-]+$/.test(mime)) throw new Error('附件预览不可用');
+        const data = media.inlineBase64;
+        const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0;
+        if (!Number.isSafeInteger(media.size) || media.size <= 0 || data.length > 1024 * 1024 ||
+            data.length !== 4 * Math.ceil(media.size / 3) || data.length / 4 * 3 - padding !== media.size ||
+            !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) throw new Error('附件预览不可用');
+        return { uri: 'data:' + (image ? mime : 'application/octet-stream') + ';base64,' + data, until: Infinity, size: media.size, mimeType: mime };
+      }
+      if (typeof media?.ossKey !== 'string' || !media.ossKey) throw new Error('附件预览不可用');
+      const signed = await this.signedAttachment(buildLegacyAttachmentOssRef({ ossKey: media.ossKey }), check);
+      return { ...signed, size: media.size, mimeType: media.mimeType };
+    }
+    return this.signedAttachment(path, check);
+  }
+  async attachmentUrl(path, check) {
+    return (await this.signedAttachment(path, check)).uri;
+  }
+  async signedAttachment(path, check) {
     const ref = typeof path === 'string' && parseAttachmentOssRef(path);
     if (!ref || isSharedTaskMediaKey(ref.ossKey)) throw new Error('此附件需在电脑上打开');
     const token = await this.token();
@@ -1891,12 +1944,9 @@ export class Workspace {
     const result = await request(deviceLinkApiBaseUrl + '/api/device-link/media/presign-get', { key: ref.ossKey }, token);
     check();
     if (!/^https:\/\//i.test(result?.getUrl || '')) throw new Error('附件预览不可用');
-    if (thumbnail) {
-      const expiry = Date.parse(result.expiresAt || '');
-      this.recentImages.set(path, { uri: result.getUrl, until: Math.min(Date.now() + 60000, Number.isFinite(expiry) ? expiry : Infinity) });
-      if (this.recentImages.size > 20) this.recentImages.delete(this.recentImages.keys().next().value);
-    }
-    return result.getUrl;
+    const expiry = Date.parse(result.expiresAt || '');
+    return { uri: result.getUrl, until: Math.min(Date.now() + 60000, Number.isFinite(expiry) ? expiry : Infinity),
+      size: ref.size, mimeType: ref.mimeType };
   }
   async removeFile(id) {
     if (this.creating && this.newDraft) return;

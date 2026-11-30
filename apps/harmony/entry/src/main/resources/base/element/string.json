@@ -1,6 +1,46 @@
 {
   "string": [
     {
+      "name": "attachment_waiting_host",
+      "value": "正在从电脑获取附件"
+    },
+    {
+      "name": "attachment_not_available",
+      "value": "附件暂不可用"
+    },
+    {
+      "name": "attachment_on_computer",
+      "value": "请在所属电脑上查看此附件"
+    },
+    {
+      "name": "attachment_image_unavailable",
+      "value": "图片未能载入，点按查看"
+    },
+    {
+      "name": "attachment_retry",
+      "value": "重试"
+    },
+    {
+      "name": "attachment_actual_size",
+      "value": "原始大小"
+    },
+    {
+      "name": "attachment_details",
+      "value": "文件详情"
+    },
+    {
+      "name": "attachment_loading_original",
+      "value": "正在载入原图…"
+    },
+    {
+      "name": "attachment_save_image",
+      "value": "保存图片"
+    },
+    {
+      "name": "attachment_save_original",
+      "value": "保存原件"
+    },
+    {
       "name": "app_login",
       "value": "登录 Cindy"
     },
