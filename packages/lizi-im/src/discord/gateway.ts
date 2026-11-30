@@ -145,6 +145,7 @@ class DiscordJsGateway implements DiscordGateway {
     if (this.#connectPromise) return this.#connectPromise;
     if (this.#client?.isReady()) return;
 
+    this.#terminalGatewayCode = null;
     this.ev.onStatus({ kind: 'connecting' });
     const createWebSocket = this.options.createWebSocket;
     const makeRequest = this.options.makeRequest;
@@ -200,6 +201,7 @@ class DiscordJsGateway implements DiscordGateway {
     const client = this.#client;
     this.#client = null;
     this.#connectPromise = null;
+    this.#terminalGatewayCode = null;
     this.#appId = '';
     this.#botTag = '';
     if (client) {

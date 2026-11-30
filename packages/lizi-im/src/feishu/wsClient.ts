@@ -227,10 +227,17 @@ export function setLifecycleAnnouncement(enabled: boolean): void {
  * 拉取 bot 自身 open_id(判群 @ 用)。SDK 无专用封装, 走 Client.request 通用
  * 通道。失败只 log warn — 群功能惰性失效(群消息全丢), 私聊不受影响。
  */
-async function fetchBotOpenId(): Promise<void> {
+async function fetchBotOpenId(generation = S().lifecycleGeneration, appId = S().currentBotAppId): Promise<void> {
+  if (!appId || !isActiveConnection(generation, appId)) return;
   const log = getLog();
   const c = outbound.getBoundClient();
   if (!c) return;
+  const retry = () => {
+    if (!isActiveConnection(generation, appId)) return;
+    S().botOpenIdRetry.schedule(() => {
+      if (isActiveConnection(generation, appId)) void fetchBotOpenId(generation, appId);
+    });
+  };
   try {
     const res = await c.request<{ bot?: { open_id?: string } }>({
       method: 'GET',
@@ -238,19 +245,21 @@ async function fetchBotOpenId(): Promise<void> {
     });
     const openId = res?.bot?.open_id;
     if (typeof openId === 'string' && openId) {
+      if (!isActiveConnection(generation, appId)) return;
       S().botOpenId = openId;
       S().botOpenIdRetry.reset();
       log.info(`[feishu/wsClient] bot open_id resolved ...${openId.slice(-8)}`);
     } else {
       log.warn('[feishu/wsClient] bot/v3/info returned no open_id (reason=no_open_id)');
-      S().botOpenIdRetry.schedule(() => { void fetchBotOpenId(); });
+      retry();
     }
   } catch (err) {
+    if (!isActiveConnection(generation, appId)) return;
     const reason = err instanceof Error && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
       ? (err as { code: string }).code
       : 'request_failed';
     log.warn(`[feishu/wsClient] fetchBotOpenId failed (reason=${reason})`);
-    S().botOpenIdRetry.schedule(() => { void fetchBotOpenId(); });
+    retry();
   }
 }
 
@@ -317,7 +326,7 @@ function handleReadySignal(
   if (activeDetector.getVerdict()?.kind !== 'conflict' && S().currentStatus !== 'connected') {
     S().connectionRetry.reset();
     setStatus('connected');
-    void fetchBotOpenId();
+    void fetchBotOpenId(generation, appId);
   }
 }
 

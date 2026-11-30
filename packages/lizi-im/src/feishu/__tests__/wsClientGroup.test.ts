@@ -251,6 +251,39 @@ describe('feishu group inbound gate', () => {
     }
   });
 
+  // Regression: a stale bot/v3/info response must not schedule work for the
+  // replacement connection. Tier: unit with two real wsClient generations.
+  it('does not reschedule an open_id lookup after its connection generation is stopped', async () => {
+    vi.useFakeTimers();
+    let rejectOld!: (reason?: unknown) => void;
+    const oldRequest = vi.fn(() => new Promise((_, reject) => { rejectOld = reject; }));
+    const newRequest = vi.fn().mockResolvedValue({ bot: { open_id: BOT_OPEN_ID } });
+    try {
+      mocks.getBoundClient.mockReturnValue({ request: oldRequest } as never);
+      const first = wsClient.start(credentials, { announceLifecycle: false });
+      mocks.options.at(-1)?.onReady?.();
+      await first;
+      await Promise.resolve();
+      expect(oldRequest).toHaveBeenCalledOnce();
+
+      await wsClient.stop({ announceOffline: false, reason: 'test-generation-change' });
+      mocks.getBoundClient.mockReturnValue({ request: newRequest } as never);
+      const second = wsClient.start(credentials, { announceLifecycle: false });
+      mocks.options.at(-1)?.onReady?.();
+      await second;
+      await Promise.resolve();
+      rejectOld(new Error('old connection failed'));
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      expect(oldRequest).toHaveBeenCalledOnce();
+      expect(newRequest).toHaveBeenCalledOnce();
+    } finally {
+      mocks.getBoundClient.mockReturnValue(null);
+      vi.useRealTimers();
+    }
+  });
+
   it('never TOFU-claims owner from a group mention', async () => {
     mocks.firstAllowed.mockReturnValue(null);
     await connect();
