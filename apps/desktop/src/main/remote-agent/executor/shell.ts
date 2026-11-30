@@ -394,13 +394,20 @@ export class ShellSession {
   }
 
   /** 后台执行：立即返回编号与输出文件位置。 */
-  async startBackground(command: string, startCwd: string): Promise<ShellCommandResult> {
+  async startBackground(
+    command: string,
+    startCwd: string,
+    startedEpochOverride?: number,
+  ): Promise<ShellCommandResult> {
     if (this.closed) return { text: 'The shell session has ended.', isError: true };
+    // 在任何异步准备（mkdir / 写临时脚本）之前快照停止代次，避免停止期间启动的旧作业落到新代次。
+    const startedEpoch = startedEpochOverride ?? (this.opts.backgroundNotificationEpoch?.() ?? 0);
     this.pruneJobs();
     if ([...this.jobs.values()].filter((job) => !job.done).length >= MAX_BACKGROUND_JOBS) {
       return { text: `Too many background commands are running (limit ${MAX_BACKGROUND_JOBS}). Stop one with KillShell first.`, isError: true };
     }
     await fsp.mkdir(this.tempDir, { recursive: true });
+    if (this.closed) return { text: 'The shell session has ended.', isError: true };
     const id = `bash_${randomUUID().slice(0, 8)}`;
     const outputPath = path.join(this.tempDir, `${id}.output`);
     const shell = resolveExecutorShell();
@@ -412,6 +419,10 @@ export class ShellSession {
       file = await writeScriptFile(this.tempDir, shell, startCwd, body);
     } catch (error) {
       return { text: `Failed to start command: ${(error as Error).message}`, isError: true };
+    }
+    if (this.closed) {
+      void file.cleanup();
+      return { text: 'The shell session has ended.', isError: true };
     }
     const out = fs.openSync(outputPath, 'w');
     let child: ChildProcess;
@@ -431,7 +442,6 @@ export class ShellSession {
     fs.closeSync(out);
     const notifyOnExit = this.opts.onBackgroundJobExit !== undefined
       && classifyBackgroundCommand(command) === 'work';
-    const startedEpoch = this.opts.backgroundNotificationEpoch?.() ?? 0;
     const job: BackgroundJob = {
       id,
       command,
@@ -463,7 +473,9 @@ export class ShellSession {
       emitExit(null, true);
     });
     this.jobs.set(id, job);
-    const autoNotifyHint = notifyOnExit
+    const stillCurrentEpoch = this.opts.backgroundNotificationEpoch === undefined
+      || this.opts.backgroundNotificationEpoch() === startedEpoch;
+    const autoNotifyHint = notifyOnExit && stillCurrentEpoch
       ? ' You will be notified automatically when it finishes; no need to poll or set a timer.'
       : '';
     return {

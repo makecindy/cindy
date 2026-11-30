@@ -45,7 +45,6 @@ export interface RemoteExecBackgroundNotifierOptions {
 }
 
 export const DEFAULT_BACKGROUND_WAKEUP_COALESCE_MS = 1_000;
-const MAX_TRACKED_BATCHES = 32;
 
 class BackgroundContinuationSupersededError extends Error {
   constructor(reason: string) {
@@ -57,7 +56,8 @@ class BackgroundContinuationSupersededError extends Error {
 interface TrackedBatch {
   clientId: string;
   generation: number;
-  remainingJobIds: Set<string>;
+  /** 本批次尚未被 `BashOutput`/`KillShell` 观察到的已完成作业（按完成先后保序）。 */
+  jobs: Map<string, BackgroundJobExitEvent>;
   cancelled: boolean;
   enqueued: boolean;
 }
@@ -122,8 +122,8 @@ export class RemoteExecBackgroundNotifier {
       this.timer = null;
     }
     for (const [key, batch] of this.trackedBatches) {
-      if (!batch.remainingJobIds.delete(jobId)) continue;
-      if (batch.remainingJobIds.size === 0) {
+      if (!batch.jobs.delete(jobId)) continue;
+      if (batch.jobs.size === 0) {
         batch.cancelled = true;
         if (batch.enqueued) {
           this.safeCancelQueued(batch.clientId);
@@ -162,15 +162,16 @@ export class RemoteExecBackgroundNotifier {
     this.trackedBatches.clear();
   }
 
-  private safeCancelQueued(clientId: string): void {
+  private safeCancelQueued(clientId: string): boolean {
     try {
-      this.opts.continuation.cancelQueued?.(this.opts.sessionId, clientId);
+      return this.opts.continuation.cancelQueued?.(this.opts.sessionId, clientId) === true;
     } catch (error) {
       this.opts.log?.debug?.('remote-exec background continuation cancel failed', {
         sessionId: this.opts.sessionId,
         clientId,
         error: String(error),
       });
+      return false;
     }
   }
 
@@ -178,28 +179,46 @@ export class RemoteExecBackgroundNotifier {
     return this.disposed
       || batch.generation !== this.abortGeneration
       || batch.cancelled
-      || batch.remainingJobIds.size === 0;
+      || batch.jobs.size === 0;
   }
 
   private flush(): void {
     if (this.disposed || this.pending.size === 0) return;
-    const jobs = [...this.pending.values()];
+    const newJobs = [...this.pending.values()];
     this.pending.clear();
     const generation = this.abortGeneration;
+
+    // 合并仍在队列中尚未派发的同代批次：撤回旧排队消息并将其未读作业并入本批，
+    // 既避免长时间忙碌时堆积多条排队续跑，也保证无论累计多少批都不会丢失撤回能力。
+    // 若 cancelQueued 返回 false，说明该旧批次已被队列消费，直接清理跟踪记录不重复重发。
+    const mergedJobs = new Map<string, BackgroundJobExitEvent>();
+    if (this.opts.continuation.cancelQueued) {
+      for (const [key, existing] of [...this.trackedBatches.entries()]) {
+        if (!existing.enqueued || existing.cancelled || existing.generation !== generation) continue;
+        const removed = this.safeCancelQueued(existing.clientId);
+        existing.cancelled = true;
+        this.trackedBatches.delete(key);
+        if (removed) {
+          for (const [id, event] of existing.jobs) {
+            mergedJobs.set(id, event);
+          }
+        }
+      }
+    }
+    for (const job of newJobs) {
+      mergedJobs.set(job.id, job);
+    }
+
+    const jobs = [...mergedJobs.values()];
     const clientId = `remote-exec-bg:${this.opts.newId()}`;
     const batch: TrackedBatch = {
       clientId,
       generation,
-      remainingJobIds: new Set(jobs.map((job) => job.id)),
+      jobs: mergedJobs,
       cancelled: false,
       enqueued: false,
     };
     this.trackedBatches.set(clientId, batch);
-    while (this.trackedBatches.size > MAX_TRACKED_BATCHES) {
-      const oldestKey = this.trackedBatches.keys().next().value as string | undefined;
-      if (!oldestKey) break;
-      this.trackedBatches.delete(oldestKey);
-    }
 
     const message = formatBackgroundJobContinuationMessage(jobs);
     void Promise.resolve()
@@ -227,6 +246,8 @@ export class RemoteExecBackgroundNotifier {
         batch.enqueued = true;
         if (this.isBatchSuperseded(batch)) {
           this.safeCancelQueued(effectiveClientId);
+          this.trackedBatches.delete(clientId);
+        } else if (!this.opts.continuation.cancelQueued) {
           this.trackedBatches.delete(clientId);
         }
       })

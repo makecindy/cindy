@@ -458,13 +458,16 @@ export class RemoteExecutor {
     } catch {
       return textResult('Tool arguments must be an object.', true);
     }
+    const bashStartedEpoch = name === 'Bash'
+      ? (this.opts.backgroundNotificationEpoch?.() ?? 0)
+      : undefined;
     try {
       if (WORKTREE_ACCESS_CC_TOOLS.has(name as ExecutorCcToolName)) {
         await this.opts.beforeWorktreeAccess?.(signal);
       }
       switch (name as ExecutorCcToolName) {
         case 'Bash':
-          return await this.bash(args, signal);
+          return await this.bash(args, signal, bashStartedEpoch);
         case 'BashOutput': {
           const id = optionalString(args, 'bash_id') ?? optionalString(args, 'task_id') ?? optionalString(args, 'shell_id');
           if (!id) return textResult('bash_id is required.', true);
@@ -568,7 +571,7 @@ export class RemoteExecutor {
     return fetchWebPage(fetchImpl, { url, startIndex, allowPrivateNetwork: decision.elevated === true, signal });
   }
 
-  private async bash(args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResult> {
+  private async bash(args: Record<string, unknown>, signal?: AbortSignal, startedEpoch?: number): Promise<ToolResult> {
     const rawCommand = args.command;
     if (typeof rawCommand !== 'string' || !rawCommand.trim()) return textResult('command is required.', true);
     const command = this.workspace.mapCommand(rawCommand, resolveExecutorShell().dialect);
@@ -577,7 +580,7 @@ export class RemoteExecutor {
     const timeout = optionalNumber(args, 'timeout');
     try {
       const result = args.run_in_background === true
-        ? await this.shell.startBackground(command, cwd)
+        ? await this.shell.startBackground(command, cwd, startedEpoch)
         : await this.shell.run(command, cwd, timeout, signal);
       return textResult(this.workspace.mapTextForAgent(result.text), result.isError);
     } finally {

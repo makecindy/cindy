@@ -227,6 +227,59 @@ describe('RemoteExecBackgroundNotifier', () => {
     await vi.advanceTimersByTimeAsync(DEFAULT_BACKGROUND_WAKEUP_COALESCE_MS * 2);
     expect(dispatch).toHaveBeenCalledTimes(1);
   });
+
+  it('coalesces still-queued batches across >32 flushes without losing cancellation and skips already-consumed batches', async () => {
+    vi.useFakeTimers();
+    const queued = new Map<string, string>();
+    const continuation: RemoteExecBackgroundContinuation = {
+      dispatch: vi.fn(async (input) => {
+        input.assertDispatchCurrent?.();
+        queued.set(input.clientId, input.message);
+        return { ok: true, queuedMessageId: input.clientId };
+      }),
+      cancelQueued: vi.fn((_sessionId, clientId) => queued.delete(clientId)),
+    };
+    let seq = 0;
+    const notifier = new RemoteExecBackgroundNotifier({
+      sessionId: 'sess-many-batches',
+      continuation,
+      newId: () => `b-${++seq}`,
+    });
+
+    const epoch = notifier.currentEpoch();
+    for (let i = 1; i <= 40; i += 1) {
+      notifier.onJobExited({ id: `bash_${i}`, exitCode: 0, errored: false }, epoch);
+      await vi.advanceTimersByTimeAsync(DEFAULT_BACKGROUND_WAKEUP_COALESCE_MS);
+    }
+
+    // All 40 sequential flushes while busy coalesce into a single queued continuation.
+    expect(queued.size).toBe(1);
+    const [coalescedMessage] = [...queued.values()];
+    expect(coalescedMessage).toContain('bash_1 (exit code 0)');
+    expect(coalescedMessage).toContain('bash_40 (exit code 0)');
+
+    // Observing all 40 jobs (including the earliest batches beyond 32) cancels the queued wakeup.
+    for (let i = 1; i <= 39; i += 1) {
+      notifier.onJobObserved(`bash_${i}`);
+    }
+    expect(queued.size).toBe(1);
+    notifier.onJobObserved('bash_40');
+    expect(queued.size).toBe(0);
+
+    // If a batch has already been dequeued by the session (cancelQueued returns false),
+    // the next flush must not re-send its jobs.
+    notifier.onJobExited({ id: 'bash_consumed', exitCode: 0, errored: false }, epoch);
+    await vi.advanceTimersByTimeAsync(DEFAULT_BACKGROUND_WAKEUP_COALESCE_MS);
+    expect(queued.size).toBe(1);
+    queued.clear(); // Simulate session queue dequeuing and delivering the continuation.
+
+    notifier.onJobExited({ id: 'bash_fresh', exitCode: 1, errored: false }, epoch);
+    await vi.advanceTimersByTimeAsync(DEFAULT_BACKGROUND_WAKEUP_COALESCE_MS);
+    expect(queued.size).toBe(1);
+    const [freshMessage] = [...queued.values()];
+    expect(freshMessage).toContain('bash_fresh');
+    expect(freshMessage).not.toContain('bash_consumed');
+  });
 });
 
 describe('RemoteExecutor background exit notifications', () => {
@@ -247,6 +300,7 @@ describe('RemoteExecutor background exit notifications', () => {
     epoch?: () => number;
     onExit?: (event: BackgroundJobExitEvent, startedEpoch: number) => void;
     onObserved?: (id: string) => void;
+    beforeWorktreeAccess?: () => Promise<void>;
   }) {
     const workspace = new ExecutorWorkspace({ workingDir: project });
     const gate = new ExecutorGate(workspace, 'full');
@@ -258,6 +312,7 @@ describe('RemoteExecutor background exit notifications', () => {
       ...(hooks.epoch ? { backgroundNotificationEpoch: hooks.epoch } : {}),
       ...(hooks.onExit ? { onBackgroundJobExit: hooks.onExit } : {}),
       ...(hooks.onObserved ? { onBackgroundJobObserved: hooks.onObserved } : {}),
+      ...(hooks.beforeWorktreeAccess ? { beforeWorktreeAccess: hooks.beforeWorktreeAccess } : {}),
     });
   }
 
@@ -333,6 +388,51 @@ describe('RemoteExecutor background exit notifications', () => {
       expect(closedId).toBeTruthy();
       await executor.close();
       expect(exits.some((item) => item.event.id === closedId)).toBe(false);
+    } finally {
+      await executor.close();
+    }
+  });
+
+  it('snapshots startedEpoch before async startup prep so an abort during launch suppresses exit wakeup', async () => {
+    const exits: Array<{ event: BackgroundJobExitEvent; epoch: number }> = [];
+    let epoch = 1;
+    let releasePrep!: () => void;
+    let prepReached!: () => void;
+    const prepReachedPromise = new Promise<void>((resolve) => {
+      prepReached = resolve;
+    });
+    const executor = makeExecutor({
+      epoch: () => epoch,
+      onExit: (event, startedEpoch) => exits.push({ event, epoch: startedEpoch }),
+      beforeWorktreeAccess: async () => {
+        prepReached();
+        await new Promise<void>((resolve) => {
+          releasePrep = resolve;
+        });
+      },
+    });
+
+    try {
+      const startPromise = executor.callTool('Bash', {
+        command: 'echo pre-abort-done',
+        run_in_background: true,
+      });
+      await prepReachedPromise;
+      // User clicks Stop while Bash startup is still awaiting async prep.
+      epoch += 1;
+      releasePrep();
+
+      const startedText = text(await startPromise);
+      const jobId = /ID: (bash_[0-9a-f]+)/.exec(startedText)?.[1];
+      expect(jobId).toBeTruthy();
+      expect(startedText).not.toContain('notified automatically');
+
+      await vi.waitFor(() => {
+        expect(exits).toContainEqual({
+          event: { id: jobId!, exitCode: 0, errored: false },
+          epoch: 1,
+        });
+      }, { timeout: 5_000 });
     } finally {
       await executor.close();
     }
