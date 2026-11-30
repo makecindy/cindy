@@ -1388,6 +1388,10 @@ describe('pi translator', () => {
   // historical network classification and remain normally retryable.
   it.each([
     ['502 Bad Gateway', undefined],
+    // 504 的文案里就带 "Gateway Timeout"，旧正则把它当成客户端超时 → 零输出时
+    // abort_retry，用户就此失去剩余的网络重试与备用模型切换。
+    ['504 Gateway Timeout', undefined],
+    ['503 Service Unavailable: upstream timed out', undefined],
     ['Request timed out.: The operation was aborted. (20)', 'partial output'],
   ] as const)('keeps %s on pi-gateway-drop when retry is still meaningful', (finalError, streamedText) => {
     const ctx = createPiTranslateContext(noopLogger);

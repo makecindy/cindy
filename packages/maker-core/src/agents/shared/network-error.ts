@@ -41,8 +41,14 @@ export const PI_REQUEST_TIMEOUT_REASON = 'pi-request-timeout';
  * failures and keep their existing retry/gateway-drop behavior. 408 is the
  * structured HTTP timeout status.
  */
+const GATEWAY_STATUS_PATTERN = /\b50[234]\b/;
+
 export function isTimeoutErrorMessage(message: string, errorStatus?: number): boolean {
   if (errorStatus === 408) return true;
+  // 网关自己的 5xx 先排除：504 Gateway Timeout、502/503 正文里带「timed out」都是
+  // 上游网关的问题，重发同一份请求仍有意义，不能算成客户端的请求超时。
+  if (errorStatus === 502 || errorStatus === 503 || errorStatus === 504) return false;
+  if (GATEWAY_STATUS_PATTERN.test(message)) return false;
   return /\bETIMEDOUT\b|Gateway Time-?out|Request timed out|The operation timed out|\btimed?\s+out\b/i.test(message);
 }
 
