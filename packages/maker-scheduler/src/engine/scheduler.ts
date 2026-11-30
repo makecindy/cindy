@@ -30,6 +30,7 @@ import {
 } from '../precheck-transient.js';
 import { isLegalPhaseTransition } from './attemptLifecycle.js';
 import type { ScheduleStorage } from '../interfaces/schedule-storage.js';
+import { ScheduleQueueInterruptedError } from '../interfaces/schedule-runner.js';
 import type {
   ChildRunInput,
   FireContext,
@@ -2105,6 +2106,7 @@ export class Scheduler extends EventEmitter {
     let sessionId: string | undefined;
     let resultText: string | undefined;
     let runError: string | undefined;
+    let queueInterrupted = false;
     let deferred = false;
     let deferRetryMs: number | undefined;
     let deferReason: string | undefined;
@@ -2146,6 +2148,7 @@ export class Scheduler extends EventEmitter {
       skipped = result.skipped ?? false;
     } catch (err) {
       runError = err instanceof Error ? err.message : String(err);
+      queueInterrupted = err instanceof ScheduleQueueInterruptedError;
       this.logger?.warn?.('schedule fire failed', { scheduleId: schedule.id, runId, error: runError });
     } finally {
       knownSessionId = this.resolveTerminalSessionId(runId, sessionId, schedule.targetSessionId);
@@ -2164,7 +2167,7 @@ export class Scheduler extends EventEmitter {
 
     // 如果是被 delete/pause 主动 abort 的,把 run 标 'aborted' 而非 'failed' —— 让 UI
     // 用 RunHistoryCard 渲染时能区分"用户中断"和"agent 自爆"。判定见 wasRunAborted。
-    const wasAborted = this.wasRunAborted(schedule, controller.signal, runError);
+    const wasAborted = queueInterrupted || this.wasRunAborted(schedule, controller.signal, runError);
     // 守卫 abort 与用户 abort 的收口语义相反(见 wasStallAborted):必须在写 run 行与
     // 决定是否重排之前把两者分开。
     const stallAborted = this.wasStallAborted(runId);
@@ -2249,7 +2252,9 @@ export class Scheduler extends EventEmitter {
         await this.storage.updateRun(runId, {
           status: 'aborted',
           finishedAt,
-          errorMsg: 'cancelled by user (schedule deleted or paused)',
+          errorMsg: queueInterrupted && !controller.signal.aborted
+            ? runError
+            : 'cancelled by user (schedule deleted or paused)',
           // 系统/用户主动收口,不是要处理的失败;生而已读,侧栏不涂红。
           readAt: finishedAt,
           ...(knownSessionId ? { sessionId: knownSessionId } : {}),
@@ -2318,18 +2323,14 @@ export class Scheduler extends EventEmitter {
     this.silencedRuns.delete(runId);
     this.quietFailedRuns.delete(runId);
 
-    // Aborted 路径不更新 schedule 行 —— schedule 大概率已被 delete(行已不存在,update
-    // 是 no-op)或 pause(status='paused',activeSchedules 已被摘出)。重排 nextFireAt
-    // 会引入幽灵下次触发,resume 时 resume() 自己会重算,这里跳过最干净。
-    //
-    // **例外:守卫 abort**。此时 schedule 既没被删也没被停,只是这一轮卡死了;
-    // claimDueFire 已清空 nextFireAt,必须往下走重排,否则任务永久停摆(review P1)。
-    if (wasAborted && !stallAborted) {
-      return;
-    }
+    // A controller abort comes from the scheduler (pause/delete/stop). A
+    // queue takeover interrupts only this run and must restore its recurring slot.
+    const replanInterruptedQueue = queueInterrupted && !controller.signal.aborted;
+    if (wasAborted && !stallAborted && !replanInterruptedQueue) return;
 
     const finish = () =>
-      this.finishRunSchedule(schedule, firedAt, finishedAt, 'automatic', undefined, plannedFireAt, scheduledIntervalMs);
+      this.finishRunSchedule(schedule, firedAt, finishedAt, 'automatic', undefined, plannedFireAt, scheduledIntervalMs,
+        replanInterruptedQueue && !stallAborted);
     if (skippedPersisted) {
       await this.finishSkippedRun(schedule, runId, sessionId ?? '', preRunCheckSucceeded, finish);
     } else {
@@ -2397,6 +2398,7 @@ export class Scheduler extends EventEmitter {
     watchTrigger?: ScheduleRunTrigger,
     plannedFireAt?: number,
     scheduledIntervalMs?: number,
+    interruptedAutomaticRun = false,
   ): Promise<Schedule | null> {
     // Update the schedule row (schedules table — different from schedule_runs above).
     // lastFinishedAt 跟随终态写入：success/failed 都算"跑完了一次"，UI 列表
@@ -2406,13 +2408,17 @@ export class Scheduler extends EventEmitter {
     // agent 调 schedule_update 自适应降档改 cron）。用 fire 时刻的快照重排会把
     // 刚改好的新节奏覆盖回旧值。快照冲突后重新判定归属及 Once 消费状态。
     const updated = await this.updateSchedulingSnapshot(schedule.id, (current) => {
+      if (interruptedAutomaticRun && (current.status !== 'active' || !current.recurring || current.manual ||
+          current.nextFireAt !== undefined)) return {};
       // runNow records its fire before dispatch; automatic fire records it on
       // completion. Recovery must yield ownership to a recorded or newer fire.
       const ownsSchedule = source === 'automatic' || (source === 'recovery' &&
         !current.manual && (current.lastFiredAt === undefined || current.lastFiredAt < firedAt));
       const patch: Partial<Schedule> = { lastFinishedAt: finishedAt };
       if (ownsSchedule) {
-        patch.lastFiredAt = firedAt;
+        patch.lastFiredAt = interruptedAutomaticRun
+          ? Math.max(current.lastFiredAt ?? firedAt, firedAt)
+          : firedAt;
         if (current.recurring) {
           let nextAt: number;
           if (current.intervalMs !== undefined) {
@@ -2619,6 +2625,7 @@ export class Scheduler extends EventEmitter {
 
     let finishedAt = firedAt;
     let runError: string | undefined;
+    let queueInterrupted = false;
     let runSessionId: string | undefined;
     let runResultText: string | undefined;
     let deferred = false;
@@ -2671,6 +2678,7 @@ export class Scheduler extends EventEmitter {
     } catch (err) {
       if (recovery && !continuationAccepted && !this.abandonedRuns.has(runId)) throw err;
       runError = err instanceof Error ? err.message : String(err);
+      queueInterrupted = err instanceof ScheduleQueueInterruptedError;
     } finally {
       knownSessionId = this.resolveTerminalSessionId(runId, runSessionId, schedule.targetSessionId);
       this.unregisterInflight(schedule.id, runId);
@@ -2685,7 +2693,7 @@ export class Scheduler extends EventEmitter {
       return { runId };
     }
 
-    const wasAborted = this.wasRunAborted(schedule, controller.signal, runError);
+    const wasAborted = queueInterrupted || this.wasRunAborted(schedule, controller.signal, runError);
     const stallAborted = this.wasStallAborted(runId);
 
     // 顺延(手动触发撞忙也礼让,与 cron 路径一致):撤销预插的 running run、不通知。
@@ -2765,7 +2773,9 @@ export class Scheduler extends EventEmitter {
       await this.storage.updateRun(runId, {
         status: 'aborted',
         finishedAt,
-        errorMsg: 'cancelled by user (schedule deleted or paused)',
+        errorMsg: queueInterrupted && !controller.signal.aborted
+          ? runError
+          : 'cancelled by user (schedule deleted or paused)',
         readAt: finishedAt,
         ...(knownSessionId ? { sessionId: knownSessionId } : {}),
       });

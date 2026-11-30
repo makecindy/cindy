@@ -9,6 +9,7 @@ import type { DeviceLinkConnectionIssue, DeviceLinkConnectionIssueKind, DeviceLi
 import type { LocalNetworkStatus } from '@/device-link/localNetworkStatus';
 import { getActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
 import { i18n } from '@/i18n';
+import { knownMobileDeviceName } from './deviceName';
 import { isExpoAndroidDnsFailure } from '@/api/expoAndroidDnsFailure';
 import { parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 
@@ -287,7 +288,42 @@ function describeCreateEngineFailure(error: string, deviceName?: string): string
   }
 }
 
-export type NewSessionError = string | { creationError: string; deviceName?: string; recovered?: false };
+type NewSessionCreationError = { creationError: string; deviceName?: string; recovered?: false };
+export type NewSessionError = string | NewSessionCreationError;
+
+export function newSessionErrorFromRoute(params: {
+  creationError?: string | string[];
+  deviceId?: string;
+  deviceName?: string;
+}): NewSessionCreationError | null {
+  const creationError = Array.isArray(params.creationError) ? params.creationError[0] : params.creationError;
+  return creationError ? {
+    creationError,
+    deviceName: knownMobileDeviceName(
+      String(params.deviceId ?? ''),
+      typeof params.deviceName === 'string' ? params.deviceName : undefined,
+    ),
+  } : null;
+}
+
+export function newSessionErrorFromOutbox(record: {
+  error?: string;
+  deviceId: string;
+  creation: { deviceName: string };
+}): NewSessionCreationError | null {
+  return record.error ? {
+    creationError: record.error,
+    deviceName: knownMobileDeviceName(record.deviceId, record.creation.deviceName),
+  } : null;
+}
+
+export function newSessionErrorFromSubmit(error: unknown, deviceId: string, deviceName: string): NewSessionCreationError {
+  return {
+    creationError: formatRemoteErrorShared(error),
+    deviceName: knownMobileDeviceName(deviceId, deviceName),
+    recovered: false,
+  };
+}
 
 /** Render both immediate and recovered task creation failures in the current language. */
 export function describeNewSessionError(error: NewSessionError): string {

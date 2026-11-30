@@ -27,6 +27,7 @@ import { DeviceLinkClient, DeviceLinkError, PROTOCOL_VERSION, FILE_PEER_CHANNEL,
   ORCA_REMOTE_WORKER_CAPS_CHANNEL, MACHINE_STATUS_CHANNEL, parseMachineStatus,
   PROVIDER_SHARE_RELAY_CAPABILITY, isProviderSharePeer, providerShareGuestPeer, providerShareHostPeer, PLUGIN_OAUTH_CHANNEL, SESSION_ACTIVITY_CHANNEL, TASK_ACTIVITY_SNAPSHOT,
   SHARED_TASK_CAPABILITY, SHARED_TASK_RELAY_CAPABILITY, sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
+import { parseTransportPayload } from '../../../packages/device-link/src/transport.ts';
 import { isRemoteSubagentControlUpdateRequired } from '@cindy/maker-shared/agent-task';
 import { controlPiSubagent } from '../../mobile/src/device-link/piSubagentControl.ts';
 import { AgentNetWorkerSocket } from '@cindy/agent-net';
@@ -134,6 +135,19 @@ const personalTelegramInvokes = () => [
   }] },
 ];
 
+const discordSettings = (op, args) => ({
+  channel: REMOTE_RESOURCE_INVOKE_CHANNEL,
+  args: [{
+    client: { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: [] },
+    collectionId: 'teammates', actionId: BOT_SETTINGS_ACTION_ID,
+    input: { v: BOT_SETTINGS_PROTOCOL_VERSION, op, args },
+  }],
+});
+const discordStatusOp = 'channels.im.personalDiscord.status';
+const discordListOp = 'channels.im.personalDiscord.listChannels';
+const discordEditOp = 'channels.im.personalDiscord.setChannelAccess';
+const discordConnection = 'fixture-discord-connection';
+
 test('headless dispatcher serves multiple clients and enforces owner and per-device revocation', async t => {
   const previousDeviceName = process.env.CINDY_HOST_DEVICE_NAME;
   const deviceName = 'Fixture cloud computer';
@@ -187,6 +201,11 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   let held = null;
   let telegramStatus = { kind: 'idle' };
   let telegramOfflineCalls = 0;
+  let discordWrites = 0;
+  const discordStatus = { configured: true, status: { kind: 'connected' },
+    appId: '222222222222222222', connectionId: discordConnection };
+  const discordChannels = { connectionId: discordConnection, accessVersion: 2, online: true,
+    guilds: [], access: { channels: [] } };
   const projectHold = 'HOST_PROFILE_IN_USE_BY_DESKTOP: project profile held for this test';
   // This part exercises the actual scheduled CRUD over the same relay. The separate
   // runtime smoke fires an Agent turn; only manual definitions are saved here.
@@ -219,7 +238,11 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     commitVolatileAppSession('signed-out', null, true);
     fs.rmSync(profile, { recursive: true, force: true });
   });
+  let cutOutboxFrame = () => false;
+  let outboxDisconnectSocket;
   const relay = await startClassicDeviceLinkRelay({
+    dropFrame: (...args) => cutOutboxFrame(...args),
+    notifyDisconnect: socket => socket === outboxDisconnectSocket,
     devices: ['host', 'legacy-host', 'ios', 'android', 'desktop', 'receipt-source', 'receipt-desktop', 'schedule-controller'],
     onHello: (id, payload) => { if (id === 'host') hostHello = payload; },
     duplicateInvoke: () => { if (!duplicateNext) return false; duplicateNext = false; return true; },
@@ -512,6 +535,20 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       ] }),
       officialStatus: () => officialTelegram,
     },
+    discord: () => ({
+      readStatus: () => discordStatus,
+      listChannels(connectionId) {
+        if (connectionId !== discordConnection) throw createIpcError('PRECONDITION_FAILED', 'Discord connection changed');
+        return discordChannels;
+      },
+      async setChannelAccess(connectionId, access, assertAllowed) {
+        assertAllowed();
+        this.listChannels(connectionId);
+        discordWrites++;
+        discordChannels.access = access;
+        return discordChannels;
+      },
+    }),
     sessionHandoff: isSelfDeviceId => createHostSessionHandoff({
       input: {
         profileHoldReason: () => held, profileHoldGeneration: () => companionProfileHoldGeneration,
@@ -989,7 +1026,8 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     }] });
     const caps = await ask('caps');
     assert.equal(caps.ok, true, JSON.stringify(caps));
-    assert.deepEqual(caps.result.result.value.ops, ['caps', 'channels.im.listAdoptable']);
+    assert.deepEqual(caps.result.result.value.ops, ['caps', 'channels.im.listAdoptable',
+      discordStatusOp, discordListOp, discordEditOp]);
     assert.equal(Object.hasOwn(caps.result.result.value, 'officialTelegram'), false);
     assert.deepEqual((await ask('channels.im.listAdoptable')).result.result, {
       ok: true, value: { bots: [
@@ -998,6 +1036,38 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       ] },
     });
     assert.equal((await ask('channels.im.add')).result.result.code, 'INVALID_PARAMS');
+  });
+  // Integration. Personal Discord settings use the production owner-authorized
+  // relay, independently of the buddy connection settings. The CLI loopback
+  // in telegram.test.mjs exercises the real Discord runtime and persisted ACL.
+  await t.test('both same-account controllers use personal Discord settings for the current connection', async () => {
+    const ask = async (controller, op, args) => {
+      const reply = await controller.invoke('host', discordSettings(op, args));
+      assert.equal(reply.ok, true, JSON.stringify(reply));
+      return reply.result.result;
+    };
+    const connection = { connectionId: discordConnection };
+    for (const controller of [clients[0], clients[2]]) {
+      assert.deepEqual(await ask(controller, discordStatusOp), { ok: true, value: discordStatus });
+      assert.deepEqual(await ask(controller, discordListOp, connection), { ok: true, value: discordChannels });
+      assert.equal((await ask(controller, 'channels.im.listDiscordChannels', { id: discordConnection })).code, 'INVALID_PARAMS');
+    }
+    const access = { channels: [{ guildId: '666666666666666666', channelId: '777777777777777777' }] };
+    const obsolete = { connectionId: 'obsolete', access };
+    assert.equal((await ask(clients[0], discordListOp, obsolete)).code, 'PRECONDITION_FAILED');
+    assert.equal((await ask(clients[0], discordEditOp, obsolete)).code, 'PRECONDITION_FAILED');
+    held = projectHold;
+    try {
+      const refused = await clients[0].invoke('host', discordSettings(discordEditOp, { ...connection, access }));
+      assert.equal(refused.ok && refused.result.result.ok, false);
+      assert.equal(discordWrites, 0);
+    } finally {
+      held = null;
+    }
+    assert.deepEqual(await ask(clients[0], discordEditOp, { ...connection, access }),
+      { ok: true, value: { ...discordChannels, access } });
+    assert.deepEqual(await ask(clients[2], discordListOp, connection), { ok: true, value: { ...discordChannels, access } });
+    assert.equal(discordWrites, 1);
   });
   /*
    * Test value (engineering-conventions §3.2): the real Host Device Link entry must expose a
@@ -2338,7 +2408,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       .get(sessionId, clientId).n;
     const rpc = (target, channel, args) => mobile.invoke(target, { channel, args });
 
-    async function followup(target, firstState, { saved = true, suffix = '', cacheCaughtUp = () => true } = {}) {
+    async function followup(target, firstState, { saved = true, suffix = '', cacheCaughtUp = () => true, includeNext = true } = {}) {
       const first = [target, suffix, 'first'].filter(Boolean).join('-');
       const next = [target, suffix, 'next'].filter(Boolean).join('-');
       const commitFirst = () => insertMessage.run(randomUUID(), sessionId, first, 'user', 'first input', 100);
@@ -2359,7 +2429,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
         ...message(first, 1), state: firstState,
         prepared: { clientId: first, text: 'first input' }, enqueueStarted: true, sendAtMs: 1,
       });
-      await store.add(message(next, 2));
+      if (includeNext) await store.add(message(next, 2));
       const calls = [];
       const invoke = async (destination, name, args) => {
         calls.push([destination, name, ...args]);
@@ -2515,6 +2585,66 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       });
     }
 
+    // Integration, cloud status gap 9: the existing pre-seeded ledger cases do
+    // not disconnect a controller during delivery. Close only its real socket
+    // before enqueue reaches Host or after the DB commit but before the reply.
+    // Confirmation by original client ID must settle without a second write.
+    await t.test('socket close distinguishes committed and undelivered mobile input', async t => {
+      for (const committed of [true, false]) {
+        const f = await followup('host', 'failed', {
+          saved: false, includeNext: false, cacheCaughtUp: () => false,
+          suffix: committed ? 'socket-committed' : 'socket-undelivered',
+        });
+        t.after(f.stop);
+        let writeRequestId;
+        const old = sockets.get('ios');
+        const closedEvent = once(old, 'close');
+        cutOutboxFrame = (id, frame) => {
+          if (id === 'ios' && frame.kind === 'invoke') {
+            const wrapped = parseTransportPayload(frame.payload);
+            const payload = wrapped ? JSON.parse(wrapped.data) : frame.payload;
+            if (payload.channel !== 'maker:input:enqueue' || payload.args[1]?.clientId !== f.first) return false;
+            writeRequestId = frame.id;
+            if (committed) return false;
+          } else if (!(committed && id === 'host' && frame.kind === 'invoke-result'
+              && frame.dst === 'ios' && writeRequestId && frame.id === writeRequestId)) {
+            return false;
+          }
+          cutOutboxFrame = () => false;
+          outboxDisconnectSocket = old;
+          old.terminate();
+          return true;
+        };
+        try {
+          await assert.rejects(mobile.invoke('host', {
+            channel: 'maker:input:enqueue',
+            args: [sessionId, { clientId: f.first, text: 'socket recovery fixture' }, { sendAtMs: 1 }],
+          }, 450), e => e instanceof DeviceLinkError);
+          const [closeCode] = await closedEvent;
+          assert.equal(closeCode, 1006);
+          assert.equal(count(f.first), Number(committed));
+          await waitFor(() => sockets.get('ios') && sockets.get('ios') !== old && mobile.getStatus() === 'online');
+          await mobile.openLink('host', { controllerName: 'ios', protocolVersion: PROTOCOL_VERSION,
+            appVersion: 'test', capabilities: [CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1] });
+
+          const before = sqlite.prepare('SELECT total_changes() AS count').get().count;
+          await f.store.update(f.store.getSnapshot()[0], { historyConfirmation: 'requested' });
+          await f.run();
+          const exactRead = f.calls.find(([, name]) => name === channel);
+          assert.deepEqual(exactRead, ['host', channel, sessionId, f.first, { radius: 1 }]);
+          const retained = f.store.getSnapshot().find(row => row.item.clientId === f.first);
+          if (committed) assert.ok(!retained || retained.historyConfirmed);
+          else assert.equal(retained?.state, 'failed');
+          assert.deepEqual(f.enqueued, []);
+          assert.equal(sqlite.prepare('SELECT total_changes() AS count').get().count, before);
+          assert.equal(count(f.first), Number(committed));
+        } finally {
+          cutOutboxFrame = () => false;
+          outboxDisconnectSocket = undefined;
+        }
+      }
+    });
+
     // An upgraded Host can repair a phone ledger whose first confirmation already failed.
     const f = await followup('host', 'failed');
     t.after(f.stop);
@@ -2567,6 +2697,12 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     }
     assert.equal(telegramOfflineCalls, calls);
   });
+  const beforeDiscordRetry = discordWrites;
+  const revokedDiscord = await clients[0].invoke('host', discordSettings(discordEditOp,
+    { connectionId: discordConnection, access: { channels: [] } })).catch(error => ({ ok: false, error }));
+  assert.equal(revokedDiscord.ok, false);
+  assert.equal(revokedDiscord.error.code, 'ACCESS_REVOKED');
+  assert.equal(discordWrites, beforeDiscordRetry);
   const denied = await clients[0].invoke('host', { channel: 'local-db:sessions:get', args: ['task'] }).catch(error => ({ denied: error }));
   assert.ok(denied.denied || denied.ok === false);
   const neighbor = await clients[1].invoke('host', { channel: 'local-db:sessions:get', args: ['task'] });
@@ -2640,6 +2776,7 @@ test('Host device-link refuses provider-share guests and the platform features i
   // fixture's status reader explicit so a guest cannot reach the OS probes.
   let machineReads = 0;
   let telegramCalls = 0;
+  let discordCalls = 0;
   const machineStatus = {
     capturedAt: '2026-11-01T00:00:00.000Z',
     cpu: { logicalCores: 8, busyPercent: 2, loadAverage1m: 1 },
@@ -2694,6 +2831,7 @@ test('Host device-link refuses provider-share guests and the platform features i
         goOffline: async () => { telegramCalls++; }, goOnline: async () => false }),
       listAdoptable: async () => { telegramCalls++; return { bots: [] }; },
     },
+    discord: () => { discordCalls++; return null; },
     companionEntry: createHostCompanionEntry({ selfDeviceId: () => 'host', profileHoldGeneration: () => 0,
       profileHeld: () => false, request: async () => { chatReads++; throw new Error('No scoped caller may read Chat Server'); } }),
     groupEntry: captureAccess => createHostGroupEntry({ captureAccess, profileHoldGeneration: () => 0,
@@ -2764,20 +2902,22 @@ test('Host device-link refuses provider-share guests and the platform features i
   }
   // Reach the real dispatcher with relay-authored scopes. A working shared-task
   // link is deliberately not a same-account device-management link.
-  await t.test('a provider-scoped peer cannot manage personal Telegram', async () => {
-    for (const request of personalTelegramInvokes()) {
+  await t.test('a provider-scoped peer cannot manage personal Telegram or Discord', async () => {
+    for (const request of [...personalTelegramInvokes(), discordSettings(discordStatusOp),
+      discordSettings(discordEditOp, { connectionId: discordConnection, access: { channels: [] } })]) {
       const reply = await guest.invoke(hostKey, request);
       assert.equal(reply.ok, false, request.channel);
       assert.equal(reply.error.code, 'ACCESS_REVOKED', request.channel);
     }
   });
-  await t.test('an admitted shared-task guest cannot manage personal Telegram', async () => {
+  await t.test('an admitted shared-task guest cannot manage personal Telegram or Discord', async () => {
     const link = await guest.openLink(taskHostKey, { controllerName: 'guest', protocolVersion: PROTOCOL_VERSION,
       appVersion: 'test', capabilities: [
         SHARED_TASK_CAPABILITY, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
       ] });
     assert.ok(link.capabilities?.includes(SHARED_TASK_CAPABILITY));
-    for (const request of personalTelegramInvokes()) {
+    for (const request of [...personalTelegramInvokes(), discordSettings(discordStatusOp),
+      discordSettings(discordEditOp, { connectionId: discordConnection, access: { channels: [] } })]) {
       const reply = await guest.invoke(taskHostKey, request);
       assert.equal(reply.ok, false, request.channel);
       assert.match(reply.error.message, /^\[PERMISSION_DENIED\]/, request.channel);
@@ -2787,6 +2927,7 @@ test('Host device-link refuses provider-share guests and the platform features i
     assert.match(deleted.error.message, /^\[PERMISSION_DENIED\]/);
   });
   assert.equal(telegramCalls, 0, 'no scoped caller may reach the Telegram reader or writer');
+  assert.equal(discordCalls, 0, 'no scoped caller may reach the Discord connection');
   // A normal roster request must be denied on both scoped routes, including when a
   // Shared Task guest has current authority to read that task. Neither may see the manifest.
   const resourceClient = { protocolVersion: 1, primitives: [], locale: 'en' };
