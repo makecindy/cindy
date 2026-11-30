@@ -22,7 +22,7 @@ export function useSessionPaneLayout() {
 }
 
 type Frame = { left: number; top: number; width: number; height: number };
-type Entry = { owner: string; frame: Frame; children: ReactNode };
+type Entry = { owner: string; kind: 'home' | 'detail'; frame: Frame; children: ReactNode };
 const Context = createContext<{
   persistent: boolean;
   mounted: { current: boolean };
@@ -77,18 +77,23 @@ export function ResidentHomeListProvider({ children }: { children: ReactNode }) 
   const paneLayout = useMemo(() => sessionPaneLayout(geometry, sidebarWidth), [geometry, sidebarWidth]);
   const { persistent } = paneLayout;
   const segments = useSegments() as string[];
-  const homeRoute = segments.length === 0 || segments[0] === 'index'
-    || (segments[0] === 'devices' && (segments.length === 1 || segments[1] === 'index'));
+  const homeRoute = isHomeRoute(segments);
   // Android draws Home's list here. iOS keeps it in its own route, except in a
   // persistent (wide/split) layout, where Home is hosted as the side column and
-  // publishes its list to this host. That home route must stay visible too,
-  // otherwise the published list would render at opacity 0 in a wide window.
+  // publishes its list to this host.
   const rootHome = Platform.OS !== 'ios';
-  const visible = (rootHome && homeRoute)
-    || (persistent && (homeRoute || isPaneDetailRoute(segments)));
   const host = useRef<ViewInstance>(null);
   const mounted = useRef(false);
   const [entry, setEntry] = useState<Entry | null>(null);
+  // Decide by the owner that published the entry, not by the current route alone:
+  // when the user returns Home while a detail screen is still mounted, that
+  // detail entry must stay hidden instead of covering the home list with stale
+  // content at the sidebar frame.
+  const visible = entry
+    ? entry.kind === 'home'
+      ? rootHome || persistent
+      : persistent && isPaneDetailRoute(segments)
+    : false;
   const reduceMotion = useReduceMotionEnabled();
   const publish = useCallback((next: Entry) => { setEntry(next); }, []);
   const unpublish = useCallback((owner: string) => {
@@ -141,6 +146,10 @@ export function ResidentHomeList({ children, focused, top, left, right }: {
   const context = useContext(Context);
   const unpublish = context?.unpublish;
   const owner = useId();
+  const segments = useSegments() as string[];
+  // The entry carries its own origin so the host can tell a home list from a
+  // detail list even after the route underneath has changed.
+  const kind: Entry['kind'] = isHomeRoute(segments) ? 'home' : 'detail';
   const anchor = useRef<ViewInstance>(null);
   const latest = useRef({ children, focused });
   latest.current = { children, focused };
@@ -151,10 +160,10 @@ export function ResidentHomeList({ children, focused, top, left, right }: {
     anchor.current?.measureInWindow((x, y, width, height) => {
       context.host.current?.measureInWindow((hostX, hostY) => {
         if (revision !== measureRevision.current || !latest.current.focused || width <= 0 || height <= 0) return;
-        context.publish({ owner, frame: { left: x - hostX, top: y - hostY, width, height }, children: latest.current.children });
+        context.publish({ owner, kind, frame: { left: x - hostX, top: y - hostY, width, height }, children: latest.current.children });
       });
     });
-  }, [context, owner]);
+  }, [context, owner, kind]);
   useLayoutEffect(() => {
     measure();
     return () => { ++measureRevision.current; };
@@ -167,6 +176,11 @@ export function ResidentHomeList({ children, focused, top, left, right }: {
   }, [unpublish, owner]);
   return <View ref={anchor} collapsable={false} pointerEvents="none" onLayout={measure}
     style={{ flex: 1, marginTop: top, marginLeft: -left, marginRight: -right }} />;
+}
+/** The home route: the task list plus a teammate's own chat live here. */
+function isHomeRoute(segments: string[]) {
+  return segments.length === 0 || segments[0] === 'index'
+    || (segments[0] === 'devices' && (segments.length === 1 || segments[1] === 'index'));
 }
 /** Routes shown beside the resident list: tasks (including a teammate's own
  * chat) and group chats, which share one teammate list with them. */
