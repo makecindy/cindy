@@ -15540,8 +15540,8 @@
       "editCancelAria": "Cancel edit (Esc)",
       "syntheticContinueLabel": "Continue the unfinished task (system instruction)",
       "syntheticTriggerLabel": "System instruction",
-      "holdAction": "Pause",
-      "releaseHoldAction": "Resume",
+      "holdAction": "Pause sending",
+      "releaseHoldAction": "Resume sending",
       "heldRowLabel": "Paused from this message on",
       "heldHint": "This message and the ones after it stay queued for now; the current task still finishes."
     },

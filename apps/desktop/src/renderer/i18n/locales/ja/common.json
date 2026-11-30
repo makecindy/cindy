@@ -15481,8 +15481,8 @@
       "editCancelAria": "編集をキャンセル（Esc）",
       "syntheticContinueLabel": "未完了のタスクを続行（システム指示）",
       "syntheticTriggerLabel": "システム指示",
-      "holdAction": "一時停止",
-      "releaseHoldAction": "再開",
+      "holdAction": "送信を一時停止",
+      "releaseHoldAction": "送信を再開",
       "heldRowLabel": "このメッセージから一時停止",
       "heldHint": "このメッセージ以降は送信せず、実行中のタスクはそのまま完了します。"
     },

@@ -15667,8 +15667,8 @@
       "syntheticContinueLabel": "Continuar a tarefa inacabada (instrução do sistema)",
       "syntheticTriggerLabel": "Instrução do sistema",
       "showMore_many": "mais {{count}}",
-      "holdAction": "Pausar",
-      "releaseHoldAction": "Retomar",
+      "holdAction": "Pausar envio",
+      "releaseHoldAction": "Retomar envio",
       "heldRowLabel": "Em pausa a partir desta mensagem",
       "heldHint": "Esta mensagem e as seguintes não são enviadas para já; a tarefa atual termina normalmente."
     },
