@@ -1672,10 +1672,20 @@ describe('cross-region identity request owner boundary', () => {
     await expect(getToken()).resolves.toBe(CREDENTIAL);
     expect(sessions()).toBe(afterCooldownStart);
 
-    // Explicit approval/manual refresh runs immediately and restores list.
-    state.responses.set('/session', { credential: CREDENTIAL, expiresAt: new Date(Date.now() + 86_400_000).toISOString(), shares: [share] });
+    // Forced explicit refresh failing with a transient network error must keep the original 429 cooldown
+    // intact for subsequent background timers and restarts; only a successful refresh clears it.
+    state.responses.set('/session', () => new Error('[DEVICE_LINK_NOT_CONNECTED] Provider share service unreachable'));
     await refreshProviderShareCrossRegion('global');
     expect(sessions()).toBe(afterCooldownStart + 1);
+    stopProviderShareGuest();
+    startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() }, { userDataDir: dir });
+    await vi.advanceTimersByTimeAsync(9 * 60_000);
+    expect(sessions()).toBe(afterCooldownStart + 1);
+
+    // Explicit approval/manual refresh runs immediately and restores list (clearing cooldown on success).
+    state.responses.set('/session', { credential: CREDENTIAL, expiresAt: new Date(Date.now() + 86_400_000).toISOString(), shares: [share] });
+    await refreshProviderShareCrossRegion('global');
+    expect(sessions()).toBe(afterCooldownStart + 2);
     expect(getCrossRegionReceived()).toEqual([share]);
 
     // 2) Explicit invitation preview hitting ALREADY_MEMBER runs immediately despite active 429 cooldown.

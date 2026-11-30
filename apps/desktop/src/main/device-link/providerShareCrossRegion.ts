@@ -608,9 +608,7 @@ function refreshRegion(rt: Runtime, region: Region, options?: { force?: boolean 
     rt.regions.set(region, state);
   }
   const target = state;
-  if (options?.force) {
-    clearRateLimitCooldown(rt.account, region);
-  } else {
+  if (!options?.force) {
     const cooldown = getActiveRateLimitCooldown(rt.account, region);
     if (cooldown) {
       target.failures = Math.max(target.failures, cooldown.failures);
@@ -684,10 +682,12 @@ function refreshRegion(rt: Runtime, region: Region, options?: { force?: boolean 
       if (isCurrent()) {
         const wasConfirmed = target.listConfirmed;
         target.listConfirmed = false;
+        const activeCooldown = getActiveRateLimitCooldown(rt.account, region);
+        const effectiveDelayMs = activeCooldown ? Math.max(delayMs, activeCooldown.remainingMs) : delayMs;
         log.warn('cross-region session refresh failed', {
           region,
           rateLimited: rateLimit.rateLimited,
-          retryInMs: delayMs,
+          retryInMs: effectiveDelayMs,
           error: error instanceof Error ? error.message : String(error),
         });
         if (isAuthoritativeShareListDenial(error)) {
@@ -708,8 +708,7 @@ function refreshRegion(rt: Runtime, region: Region, options?: { force?: boolean 
           && error.message.startsWith('[DEVICE_LINK_NOT_CONNECTED]');
         target.failures = nextFailures;
         target.rateLimitFailures = nextRateLimitFailures;
-        const activeCooldown = getActiveRateLimitCooldown(rt.account, region);
-        scheduleRetry(rt, target, activeCooldown ? Math.max(delayMs, activeCooldown.remainingMs) : delayMs);
+        scheduleRetry(rt, target, effectiveDelayMs);
       }
     } finally {
       target.refreshing = null;
