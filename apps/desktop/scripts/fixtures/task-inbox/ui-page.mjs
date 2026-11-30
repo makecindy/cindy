@@ -1,16 +1,55 @@
 import assert from 'node:assert/strict';
+
+const localBuddy = (id, name, lastMessageAt, pinnedAt) => ({
+  id, name, status: 'active', avatar: name.slice(-1), avatarColor: 'violet', channel: 'local', enabled: true,
+  skills: [], capabilities: {}, createdAt: Date.now() - 86_400_000, lastMessageAt: Date.now() - lastMessageAt * 60_000, pinnedAt,
+  lastMessagePreview: '评审意见已整理', sessions: [],
+});
+const organization = {
+  folders: [
+    { id: 'work', parentId: null, name: '项目协作', collapsed: false },
+    { id: 'product', parentId: 'work', name: '产品体验', collapsed: false },
+    { id: 'review', parentId: 'product', name: '设计评审', collapsed: false },
+    { id: 'daily', parentId: null, name: '日常事务', collapsed: false },
+  ],
+  membership: Object.fromEntries([[JSON.stringify([null, 'draft']), 'review'],
+    [JSON.stringify(['studio', 'draft']), 'review'], [JSON.stringify([null, 'pin']), 'daily']]),
+  pins: [], legacyUnpinned: [],
+};
+const folderCase = {
+  about: 'Real sidebar components. Three folder levels, legacy and new pins, search and unchanged task scope in both modes.',
+  viewport: { width: 320, height: 1120 },
+  storage: {
+    'sidebar.teammateOrganization.v1.owner.fixture': JSON.stringify(organization),
+    'sidebar.taskListMode': 'tasks',
+    'featureIntro.taskInbox.seen': '1',
+  },
+  data: {
+    profiles: [localBuddy('draft', '小麦', 100), localBuddy('pin', '松果', 30, 40), localBuddy('free', '云朵', 20)],
+    remoteBots: [{ id: 'draft', deviceId: 'studio', deviceName: '工作室电脑', name: '小麦', avatar: '麦', avatarColor: 'teal',
+      activityAt: Date.now() - 3_600_000, online: true, preview: '资料已整理' }],
+  },
+};
 export default {
   name: 'task-inbox',
   entry: './fixture.tsx',
   viewport: { width: 320, height: 640 },
-  real: 'TaskInbox, SessionEntryRows, SessionItem, shared inbox classifier',
-  notCovered: 'Persistence, remote devices, mobile native sheets, full sidebar filtering',
+  real: 'TaskInbox, ProjectsSection, PinnedSection, TaskListModeToggle, TeammatesSection, TeammateSearchResults, SessionEntryRows and shared inbox classifier',
+  notCovered: 'Live devices, mobile native sheets, account footer, complete sidebar filtering',
   stubs: {
+    'src/renderer/features/bots/botStore': { partial: 'export const useBotProfiles=()=>window.__uiPage.ctx.data.profiles || []; export const useBotUnreadCounts=()=>({}); export const useBotProfilesLoadState=()=>"ready"; export const hasLoadedBotProfiles=()=>true;' },
+    'src/renderer/features/bots/useRemoteBots': { partial: 'export const useRemoteBots=()=>window.__uiPage.ctx.data.remoteBots || [];' },
+    'src/renderer/features/bots/companionCloudStore': { partial: 'const snapshot={enabled:false,actors:[],demotedBotIds:[]}; export const useCompanionCloud=()=>snapshot;' },
+    'src/renderer/features/bots/botGroupStore': { partial: 'export const useBotGroupList=()=>({groups:[],loaded:true});' },
+    'src/renderer/features/device-link/useDeviceLinkDeviceList': { partial: 'export const useDeviceLinkDeviceList=()=>[]; export const useDeviceLinkDeviceListRequestState=()=>({status:"ready",error:null});' },
     'src/renderer/contexts/AuthContext': {
       partial: 'export const useAuth = () => ({dataOwnerId: "fixture", isAuthenticated: false});',
     },
   },
   cases: {
+    'buddy-folders-320': folderCase,
+    'buddy-folders-390': { ...folderCase, viewport: { width: 390, height: 1120 }, data: { ...folderCase.data, sidebarWidth: 390 } },
+    'buddy-folders-desktop': { ...folderCase, viewport: { width: 960, height: 1120 } },
     structure: {
       about: 'Switch modes and filter automation tasks from the inbox menu',
       // Leave room next to the sidebar for its cascading desktop menus.
@@ -47,6 +86,114 @@ export default {
     },
   },
   async check(page, ui) {
+    if (ui.case.startsWith('buddy-folders')) {
+      const roster = page.locator('[data-sidebar-section=teammates]');
+      const folder = id => roster.locator('[data-teammate-folder-toggle=' + id + ']');
+      const local = roster.locator('[data-teammate-organization-key]').filter({ hasText: await ui.t('bots.devicePicker.local') }).getByRole('button').first();
+      const pins = roster.getByRole('region', { name: await ui.t('bots.folders.pinned'), exact: true });
+      const toggle = page.locator('[data-task-list-mode-toggle]');
+      await folder('review').waitFor();
+      const scope = page.getByText(await ui.t('ccAgent.sidebar.allSessions'), { exact: true });
+      assert.equal(await scope.count(), 1);
+      const frameWidth = await page.locator('[data-buddy-folders-frame]').evaluate(element => element.getBoundingClientRect().width);
+      assert.equal(frameWidth, ui.case === 'buddy-folders-390' ? 390 : 320);
+      assert.equal(await roster.getByText(await ui.t('bots.folders.membersPinned'), { exact: true }).count(), 1);
+      assert.equal(await pins.getByText('松果').count(), 1);
+      await page.mouse.move(318, 1);
+      await ui.capture('tasks');
+      await toggle.click();
+      await page.locator('[data-task-inbox-section=inbox]').waitFor();
+      assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
+      assert.equal(await scope.count(), 1);
+      for (const bucket of ['inbox', 'working', 'snoozed', 'archived']) {
+        await page.locator('[data-task-inbox-section=' + bucket + ']').waitFor();
+      }
+      await page.mouse.move(318, 1);
+      await ui.capture('inbox');
+      await local.press('Shift+F10');
+      await page.getByRole('menuitem', { name: await ui.t('bots.list.pin'), exact: true }).click();
+      await pins.getByText('小麦', { exact: false }).first().waitFor();
+      for (const id of ['review','product','work']) await folder(id).click();
+      await pins.getByText('小麦', { exact: false }).first().click();
+      assert.equal(await folder('work').getAttribute('aria-expanded'), 'false');
+      const search = page.getByRole('textbox',{name:'Search roster',exact:true});
+      await search.fill('设计评审');
+      assert.equal(await page.locator('[data-teammate-search-results]').getByText('小麦',{exact:true}).count(), 2);
+      await search.fill('');
+      const pinnedRow = pins.getByText('小麦',{exact:false}).first();
+      await pinnedRow.click({button:'right'});
+      await page.getByRole('menuitem',{name:await ui.t('bots.folders.pinUp'),exact:true}).click();
+      assert.match(await pins.locator('[data-teammate-organization-key]').first().innerText(), /小麦/);
+      await pinnedRow.click({button:'right'});
+      await page.getByRole('menuitem',{name:await ui.t('bots.folders.moveBuddy'),exact:true}).click();
+      await page.getByRole('dialog').getByText('小麦 · 项目协作 / 产品体验 / 设计评审',{exact:true}).waitFor();
+      await page.keyboard.press('Escape');
+      await pinnedRow.click({button:'right'});
+      await page.getByRole('menuitem',{name:await ui.t('bots.list.unpin'),exact:true}).click();
+      assert.equal(await folder('work').getAttribute('aria-expanded'), 'false');
+      await page.waitForFunction(() => document.activeElement?.getAttribute('data-teammate-folder-toggle') === 'work');
+      for (const id of ['work','product','review']) await folder(id).click();
+      await local.waitFor();
+      assert.equal(await pins.getByText('小麦',{exact:false}).count(), 0);
+      const menuItem = async key => page.getByRole('menuitem', { name: await ui.t(key), exact: true });
+      const input = page.getByRole('textbox', { name: await ui.t('bots.folders.name') });
+      const save = page.getByRole('dialog').getByRole('button', { name: await ui.t('bots.folders.save'), exact: true });
+      await roster.getByRole('button', { name: await ui.t('bots.list.createMenu'), exact: true }).press('Enter');
+      await (await menuItem('bots.folders.create')).click();
+      await input.fill('资料归档');
+      await save.click();
+      const newGroup = roster.getByRole('button', { name: '资料归档', exact: true });
+      await newGroup.waitFor();
+      const siblingMenu = newGroup.locator('..').getByRole('button', { name: /资料归档/ }).last();
+      await siblingMenu.press('Enter');
+      await (await menuItem('bots.folders.rename')).click();
+      await input.fill('已改名资料');
+      await save.click();
+      const renamed = roster.getByRole('button', { name: '已改名资料', exact: true });
+      await renamed.waitFor();
+      await renamed.locator('..').getByRole('button', { name: /已改名资料/ }).last().press('Enter');
+      await (await menuItem('bots.folders.delete')).click();
+      await page.getByRole('dialog').getByRole('button', { name: await ui.t('bots.folders.delete'), exact: true }).click();
+      await renamed.waitFor({ state: 'detached' });
+      await folder('work').locator('..').getByRole('button', { name: /项目协作/ }).last().press('Enter');
+      await (await menuItem('bots.folders.move')).click();
+      await page.getByRole('combobox').press('Enter');
+      const invalid = page.getByRole('option', { name: '项目协作 / 产品体验 / 设计评审', exact: true });
+      assert.equal(await invalid.getAttribute('aria-disabled'), 'true');
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('Escape');
+      await page.getByRole('dialog').waitFor({ state: 'hidden' });
+      const animation = await folder('review').evaluate(async button => {
+        const panel = document.getElementById(button.getAttribute('aria-controls'));
+        const start = panel.getBoundingClientRect().height;
+        const reducingMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+        const heights = [];
+        button.click();
+        for (let frame = 0; frame < 24; frame++) {
+          await new Promise(requestAnimationFrame);
+          heights.push(panel.getBoundingClientRect().height);
+          if (heights.at(-1) === 0) break;
+        }
+        const inert = panel.inert;
+        button.click();
+        const expanding = [];
+        for (let frame = 0; frame < 24; frame++) {
+          await new Promise(requestAnimationFrame);
+          expanding.push(panel.getBoundingClientRect().height);
+          if (expanding.at(-1) === start) break;
+        }
+        return { start, reducingMotion, heights, inert, expanding, openInert: panel.inert };
+      });
+      assert(animation.start > 0);
+      assert(animation.inert);
+      assert.equal(animation.heights.at(-1), 0);
+      const passedThroughIntermediateHeight = animation.heights.some(height => height > 0 && height < animation.start);
+      assert.equal(passedThroughIntermediateHeight, !animation.reducingMotion);
+      assert.equal(animation.openInert, false);
+      assert.equal(animation.expanding.at(-1), animation.start);
+      assert.equal(animation.expanding.some(height => height > 0 && height < animation.start), !animation.reducingMotion);
+      return;
+    }
     if (ui.case === 'cleared') {
       await page.evaluate(() => {
         window.__confettiSeen = false;

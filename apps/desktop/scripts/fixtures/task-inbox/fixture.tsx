@@ -1,3 +1,6 @@
+import { TeammatesSection } from '../../../src/renderer/features/bots/TeammatesSection';
+import { TeammateSearchResults, useTeammateSearchMatches } from '../../../src/renderer/features/bots/TeammateSearchResults';
+import { useTaskListMode } from '../../../src/renderer/hooks/useTaskListMode';
 import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { useState } from 'react';
 import { WorktreeProvider } from '../../../src/renderer/contexts/WorktreeContext';
@@ -196,8 +199,16 @@ function IntroSpecimen() {
   );
 }
 
+function OrganizationSearch({ value }: { value: string }) {
+  const matches = useTeammateSearchMatches(value, null);
+  return value ? <TeammateSearchResults matches={matches} /> : null;
+}
+
 function StructureSpecimen() {
   const filter = useSidebarFilter(hidden, snapshot);
+  const { mode } = useTaskListMode();
+  const [query, setQuery] = useState('');
+  const showTeammates = ctx.case.startsWith('buddy-folders');
   const task = {
     ...sessions[0],
     workingDir: '/workspace/Cindy',
@@ -214,11 +225,23 @@ function StructureSpecimen() {
   const projects = groupSessions(filterSidebarTasks(source, filter, new Map())).projects;
   const [projectCollapsed, setProjectCollapsed] = useState(true);
   return (
-    <div className="min-h-screen w-[320px] bg-sidebar text-foreground p-2">
+    <div data-buddy-folders-frame={showTeammates || undefined} className="min-h-screen max-w-full bg-sidebar text-foreground p-2" style={{ width: Number(ctx.data.sidebarWidth) || 320 }}>
       {/* Same placement as the sidebar's top chrome row (back / forward), right end. */}
       <div data-fixture-top-row="" className="flex h-[46px] items-center justify-end pr-2">
         <TaskListModeToggle hasUnread={hasUnread} />
       </div>
+      {showTeammates && <>
+        <input data-ui-page-control aria-label="Search roster" value={query} onChange={event => setQuery(event.target.value)} />
+        <OrganizationSearch value={query} />
+        <TeammatesSection />
+        <PinnedSection
+          inboxMode={mode === 'inbox'} sortBy="manual" onSortByChange={noop}
+          entries={[{ kind: 'session', id: 'waiting', session: sessions[1]! }]}
+          allKnownProjects={allProjects} renderProject={() => null} runningSessionIds={runningSessionIds}
+          attachedSessionIds={new Set()} notifications={inboxPriority.attentionSessionIds}
+          onSessionClick={noop} onAction={noop} onRename={noop} onTogglePin={noop} onReorder={noop}
+        />
+      </>}
       <ProjectsSection
         unclassified={[]}
         projects={projects}
@@ -543,7 +566,7 @@ void mountPage({
     <WorktreeProvider>
       {ctx.case === 'intro'
         ? <IntroSpecimen />
-        : ctx.case === 'structure'
+        : (ctx.case === 'structure' || ctx.case.startsWith('buddy-folders'))
           ? <StructureSpecimen />
           : ctx.case === 'offline'
             ? <OfflineSpecimen />
