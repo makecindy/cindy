@@ -863,7 +863,8 @@
       "wecom": "WeCom",
       "dingtalk": "DingTalk",
       "discord": "Discord"
-    }
+    },
+    "voice": "音声通話"
   },
   "companionImport": {
     "title": "仲間をインポート",

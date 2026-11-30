@@ -53,7 +53,8 @@ import { getCindyGhostsMcpDeps } from '../mcp-integrations/ghost.desktop.js';
 import { pluginAppResult } from '../mcp-apps/pluginCards.js';
 import { restorePluginPageSession } from '../mcp-apps/pluginPageCall.js';
 import { getSchedulerIfInitialized, getScheduleStorageIfInitialized, resumeInterruptedScheduleRun } from '../scheduler-host/index.desktop.js';
-import { setVoiceTaskDispatch, setVoiceCallMemoryReader } from '../voice-conversation/taskBridge.js';
+import { setVoiceTaskDispatch, setVoiceCallMemoryReader, setVoiceCallUserMemoryReader, setVoiceCallUserNameReader } from '../voice-conversation/taskBridge.js';
+import { getAuthState } from '../authManager.js';
 import { buildBotMemoryScopeKey, SessionCreationCleanupPendingError } from '@cindy/maker-core';
 import { createOrcaWorkerProjectHandlers } from './orcaWorkerProjectHandlers';
 import { getTeamByWorkerSession } from '../localDb/orcaTeamStore';
@@ -750,6 +751,7 @@ import {
 } from '../localDb/schema.js';
 import { selectBotFallbackRoute, normalizeBotModelChain, type BotModelRoute } from '../../shared/botModelChain.js';
 import { createBotModelRouteApplier, createBotModelRouteReconciler } from './botModelRouteReconciler.js';
+import { BotRouteWaitingForIdleError } from './modelSelectionBusyError.js';
 import { createBotRouteAppliedStore } from './botRouteAppliedStore.js';
 import {
   cindyAutoRouteToFollow,
@@ -1550,7 +1552,6 @@ import { runModelGroupBeforeSend } from '../model-groups/applyTurnRouting.js';
 import { botModelGroupsSignature, expandBotModelGroups, modelGroupCandidateRoute } from '../model-groups/botRoutes.js';
 import {
   evaluateDesktopModelGroupBeforeSend,
-  isDesktopRemoteModelSourceAllowed,
   pickModelGroupRoute,
   readModelGroupRecoveryOffer,
   refreshAutoModelGroupRoutes,
@@ -1566,7 +1567,6 @@ import {
   peekModelGroupSessionBinding,
   projectModelGroupSessionBinding,
   readActiveModelGroupBindingForDispatch,
-  readModelGroupBindingForDispatch,
   readModelGroupSessionBinding,
   subscribeModelGroupSessionBindings,
   unbindModelGroupSession,
@@ -13172,6 +13172,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       dispatchAgentIslandUserPrompt(targetSessionId!);
     };
 
+    let deferredBeforeSendUntilIdle = false;
     if (targetSessionId) {
       try {
         await assertReviewExternalInputAllowed(targetSessionId);
@@ -13186,9 +13187,21 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const rejected = await rejectUnsupportedTarget(targetSessionId);
       if (rejected) return rejected;
       await syncBotLanePermission(targetSessionId);
-      await reconcileBotModelRoute(targetSessionId);
+      try {
+        await reconcileBotModelRoute(targetSessionId);
+      } catch (error) {
+        if (!(error instanceof BotRouteWaitingForIdleError)) throw error;
+        deferredBeforeSendUntilIdle = true;
+      }
       const compactedRuntime = maker.getSession(targetSessionId);
-      if (compactedRuntime) await refreshBotCapabilityEpochBeforeSend(compactedRuntime);
+      if (compactedRuntime) {
+        try {
+          await refreshBotCapabilityEpochBeforeSend(compactedRuntime);
+        } catch (error) {
+          if (!(error instanceof BotCapabilityRefreshDeferredError)) throw error;
+          deferredBeforeSendUntilIdle = true;
+        }
+      }
     }
 
     // ── create 分支 ──────────────────────────────────────────────────────────
@@ -13739,11 +13752,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       // the ordinary send transaction. Restore under this send lock before
       // reading metadata or dispatching; busy inputs defer to the queued path.
       await scheduledModelScope.restore(targetSessionId);
-      await reconcileBotModelRoute(targetSessionId, true);
-      await runDesktopModelGroupBeforeSend(targetSessionId, {
-        bootstrapAfterSwitch: false,
-        hasImages: Boolean(params.files?.some((f) => f?.category === 'image')),
-      });
+      let deferredRouteUntilIdle = deferredBeforeSendUntilIdle;
+      try {
+        await reconcileBotModelRoute(targetSessionId, true);
+      } catch (error) {
+        if (!(error instanceof BotRouteWaitingForIdleError)) throw error;
+        deferredRouteUntilIdle = true;
+      }
+      if (!deferredRouteUntilIdle) {
+        await runDesktopModelGroupBeforeSend(targetSessionId, {
+          bootstrapAfterSwitch: false,
+          hasImages: Boolean(params.files?.some((f) => f?.category === 'image')),
+        });
+      }
       const [meta, initialDbRow] = await Promise.all([
         maker.getSessionMeta(targetSessionId).catch(() => null),
         getSessionRowSnapshot(targetSessionId),
@@ -13793,7 +13814,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       // Only Claude Code takes the queued shared reconnect path. Other engines keep the direct failure and manual retry.
       const sharedReconnectTarget = targetAgentKind === 'claude-code' && reconnectTarget?.agentKind === 'claude-code'
         && reconnectTarget.hasReclaimedSharedRun() && !reconnectTarget.isTurnRunning() ? reconnectTarget : undefined;
-      if (sharedReconnectTarget || params.files?.length || params.contextFiles?.length || params.forceQueue || verifiedOwnerRequestText(params.autoReviewUserText) !== undefined || explicitClientId?.startsWith('bot-dm:') || explicitClientId?.startsWith(BOT_GROUP_CLIENT_ID_PREFIX) || explicitClientId?.startsWith('bot-authorization-resume:') || inputCoordinator.shouldQueueNewTurn(targetSessionId) || agentSwitchPending.get(targetSessionId) || handoffProvisioningHolder?.isBlocked(targetSessionId)) {
+      if (deferredRouteUntilIdle || sharedReconnectTarget || params.files?.length || params.contextFiles?.length || params.forceQueue || verifiedOwnerRequestText(params.autoReviewUserText) !== undefined || explicitClientId?.startsWith('bot-dm:') || explicitClientId?.startsWith(BOT_GROUP_CLIENT_ID_PREFIX) || explicitClientId?.startsWith('bot-authorization-resume:') || inputCoordinator.shouldQueueNewTurn(targetSessionId) || agentSwitchPending.get(targetSessionId) || handoffProvisioningHolder?.isBlocked(targetSessionId)) {
         lockStage = 'enqueue-queued-message';
         const qClientId = explicitClientId ?? createId();
         const durableScriptDelivery = qClientId.startsWith('schedule-delivery:');
@@ -14386,7 +14407,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   setVoiceTaskDispatch(dispatchBotSessionMessage);
   setVoiceCallMemoryReader(async botId =>
-    (await maker.makerMemory?.getStore(buildBotMemoryScopeKey(botId)))?.getIndex() ?? '');
+    (await maker.makerMemory?.getStore(buildBotMemoryScopeKey(botId)).catch(() => undefined))?.getIndex() ?? '');
+  setVoiceCallUserMemoryReader(async () => {
+    // Support account-level user memory when the runtime memory manager exposes it
+    // without coupling to an unmerged scope constant on main.
+    const mem = maker.makerMemory as
+      | { getPromptIndex?: (scopeKey: string) => Promise<string> }
+      | undefined;
+    if (typeof mem?.getPromptIndex === 'function') {
+      return (await mem.getPromptIndex('user:global').catch(() => '')) ?? '';
+    }
+    return '';
+  });
+  setVoiceCallUserNameReader(() => getAuthState().user?.name?.trim() ?? '');
 
   // 代输入 ended: hidden metadata-only continuation, mirroring the bot
   // authorization resume. A deterministic client id keeps delivery idempotent.
@@ -20072,23 +20105,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       enqueueDurableWrite(`pi-entry-link:${sessionId}:${clientId}`, () =>
         patchMessageAgentMeta(sessionId, clientId, { piEntryId }),
       ),
-    prepareRemoteDispatchGuard: async (session) => {
-      // Do not infer authorization from a route's selected key, the old native
-      // thread, or the original preview. Check the source that will run now.
-      if (!await readModelGroupBindingForDispatch(session.id)) return undefined;
-      return () => {
-        if (maker.getSession(session.id) !== session) {
-          throwIpcError('PRECONDITION_FAILED', 'The task route changed before dispatch');
-        }
-        // Another execution device checks its live grant in the remote agent
-        // service. SSH providers use their own catalog, not this computer's.
-        if (session.agentDeviceId || session.remoteHostId) return;
-        const providerId = getSessionProvider(session.id);
-        if (!providerId || !session.model || !isDesktopRemoteModelSourceAllowed(providerId, session.model)) {
-          throwIpcError('PERMISSION_DENIED', 'The model source is not available for remote use');
-        }
-      };
-    },
     beforeDispatchDirectUserTurn: async (sessionId, signal) => {
       await awaitLocalAcpWorktreeCheckoutIfNeeded(sessionId, signal);
       await gitSnapshotCoordinator?.onTurnStart(sessionId, signal);
@@ -20241,7 +20257,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         await runDesktopModelGroupBeforeSend(sessionId, {
           hasImages: options?.hasImages === true,
           autoResume: options?.autoResume === true,
-          ownerRemoteInput: options?.ownerRemoteInput,
           bootstrapAfterSwitch: false,
           signal: options?.signal,
         });
@@ -20809,7 +20824,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       },
     },
     {
-      isOwnerRemoteInput: () => readDeviceLinkModelSelectionOrigin() === 'owner',
       sendToAgentAccepted: async (sessionId, message, createOpts, sendOpts) => {
         if (handoffProvisioningHolder?.isBlocked(sessionId)) {
           throwIpcError('PRECONDITION_FAILED', 'Worktree is not ready yet; wait or retry worktree creation first');
@@ -22152,7 +22166,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     item = stampSharedTaskInput(item, sharedTask, item.createOpts);
     item = stampTrustedDeviceLinkQueuedOrigin(
       stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(item, isMobileControllerInvoke()), isDeviceLinkInvoke()),
-      isDeviceLinkInvoke(), readDeviceLinkInvokeSourceDevice(), readDeviceLinkModelSelectionOrigin() === 'owner',
+      isDeviceLinkInvoke(), readDeviceLinkInvokeSourceDevice(),
     );
     assertCurrent();
     const channelAnswer = !sharedTask && hasTelegramQuestionRoute(origin);
@@ -22961,7 +22975,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             ),
             deviceLinkInvoke,
             readDeviceLinkInvokeSourceDevice(),
-            readDeviceLinkModelSelectionOrigin() === 'owner',
           ),
           {
             remote: deviceLinkInvoke,
@@ -23296,7 +23309,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             ),
             deviceLinkInvoke,
             readDeviceLinkInvokeSourceDevice(),
-            readDeviceLinkModelSelectionOrigin() === 'owner',
           ),
           {
             remote: deviceLinkInvoke,
@@ -23574,13 +23586,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   function readQueuedEditorProvenance(): {
     sourceDevice: ReturnType<typeof readDeviceLinkInvokeSourceDevice>;
     isMobile: boolean;
-    ownerRemoteInput: boolean;
   } {
-    return {
-      sourceDevice: readDeviceLinkInvokeSourceDevice(),
-      isMobile: isMobileControllerInvoke(),
-      ownerRemoteInput: readDeviceLinkModelSelectionOrigin() === 'owner',
-    };
+    return { sourceDevice: readDeviceLinkInvokeSourceDevice(), isMobile: isMobileControllerInvoke() };
   }
   function stampQueuedEditProvenance(
     sessionId: string,
@@ -23603,7 +23610,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, editor.isMobile), remote, true),
       remote,
       editor.sourceDevice,
-      editor.ownerRemoteInput,
     );
   }
 
