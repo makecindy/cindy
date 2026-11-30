@@ -56,15 +56,19 @@ export function parkHistoryDiskWrite(authority: Authority, snapshot: HistoryView
  * or one task's when its in-memory controller is evicted and disk becomes its only copy.
  */
 export async function flushParkedHistoryDiskWrites(deviceId?: string, sessionId?: string): Promise<void> {
-  const parked = [...parkedHistoryWrites].filter(([key]) => {
+  const keys = [...parkedHistoryWrites.keys()].filter((key) => {
     if (deviceId === undefined) return true;
     try {
       const [, , device, session] = JSON.parse(key);
       return device === deviceId && session === sessionId;
     } catch { return false; }
   });
-  for (const [key] of parked) parkedHistoryWrites.delete(key);
-  for (const [, { authority, snapshot }] of parked) await writeHistoryDisk(authority, snapshot);
+  for (const key of keys) {
+    // Read each entry only when its turn comes: while an earlier task was writing, this one may
+    // have been written directly (removing it) or parked again with a newer snapshot.
+    const parked = parkedHistoryWrites.get(key);
+    if (parked) await writeHistoryDisk(parked.authority, parked.snapshot);
+  }
 }
 
 /** Chat Server pages share the same account-scoped disk and logout/delete fences. */
