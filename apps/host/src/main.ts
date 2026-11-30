@@ -1460,6 +1460,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       && activeOwnerScopeKey() === stamp && !isAppSessionBoundaryPending() && !authClosed;
     const officialIdentity = currentDeviceId;
     const officialCurrent = () => telegramCurrent() && remoteIdentityReady && currentDeviceId === officialIdentity;
+    // Official hook URLs are cached for this owner runtime. Restart Host to pick up a manifest update.
     let officialEndpoints: ReturnType<typeof readAuthEndpoints> | undefined;
     const readOfficialEndpoints = () => officialEndpoints ??=
       readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global');

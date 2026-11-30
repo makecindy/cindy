@@ -41,7 +41,8 @@ export function createHostOfficialDiscordControl({ manager, assertCurrent, isLis
   }
 
   function disableUnused(view = snapshot()) {
-    if (!busy && !attempt && view.enabled && view.binding?.state !== 'confirmed') {
+    // A code can be claimed on the server while this Host is disconnected.
+    if (!busy && !attempt && view.enabled && view.binding?.state !== 'confirmed' && isAuthoritative()) {
       manager.setProviderEnabled(provider, false);
     }
   }
@@ -116,15 +117,17 @@ export function createHostOfficialDiscordControl({ manager, assertCurrent, isLis
   }
 
   async function connect() {
-    if (busy || attempt || !getUrl() || snapshot().binding?.state === 'confirmed') {
+    const initialView = snapshot();
+    if (busy || attempt || !getUrl() || initialView.binding?.state === 'confirmed') {
       throwIpcError('PRECONDITION_FAILED', 'Official Discord is unavailable, busy or already bound');
     }
     busy = true;
     rejection = null;
     const signal = AbortSignal.timeout(deadlineMs);
     const current = { id: null as string | null };
+    let startSent = false;
     try {
-      if (!snapshot().enabled) manager.setProviderEnabled(provider, true);
+      if (!initialView.enabled) manager.setProviderEnabled(provider, true);
       const view = await waitFor(signal, next => isAuthoritative() ||
         (next.status === 'connected' && !next.available && !next.capabilityPending));
       assertCurrent();
@@ -135,6 +138,7 @@ export function createHostOfficialDiscordControl({ manager, assertCurrent, isLis
       if (view.binding?.state !== 'none' || !manager.providerBindStart(provider)) {
         throwIpcError('PRECONDITION_FAILED', 'Official Discord binding changed or could not start');
       }
+      startSent = true;
       attempt = current;
       const next = await waitFor(signal, ({ binding }) =>
         Boolean(binding?.attemptId || binding?.state === 'confirmed' || binding?.state === 'failed'));
@@ -145,7 +149,7 @@ export function createHostOfficialDiscordControl({ manager, assertCurrent, isLis
       if (!isAuthoritative() || row?.state !== 'pending' || !current.id || !link ||
           !row.bindCode || !/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(row.bindCode) ||
           !row.expiresAt || row.expiresAt <= Date.now()) {
-        if (row?.state === 'failed') {
+        if (isAuthoritative() && row?.state === 'failed') {
           recordRejection({ stage: 'binding', code: row.reason === 'invalid-device-identity'
             ? 'DISCORD_DEVICE_IDENTITY_REJECTED' : 'DISCORD_BINDING_REJECTED' });
         }
@@ -153,7 +157,13 @@ export function createHostOfficialDiscordControl({ manager, assertCurrent, isLis
       }
       return { link, bindCode: row.bindCode, expiresAt: row.expiresAt };
     } catch (error) {
-      try { assertCurrent(); cancel(); } catch { /* The owner boundary owns shutdown. */ }
+      try {
+        assertCurrent();
+        cancel();
+        // Failed initial admission can leave an enabled lane with no snapshot.
+        // Only undo a connection opened here that never sent a binding request.
+        if (!initialView.enabled && !startSent && isListening()) manager.setProviderEnabled(provider, false);
+      } catch { /* The owner boundary owns shutdown. */ }
       attempt = null;
       throw error;
     } finally {

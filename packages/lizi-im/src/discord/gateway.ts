@@ -2,6 +2,7 @@ import {
   ChannelType,
   Client,
   DefaultRestOptions,
+  DefaultWebSocketManagerOptions,
   Events,
   GatewayIntentBits,
   MessageType,
@@ -157,10 +158,11 @@ class DiscordJsGateway implements DiscordGateway {
       ...(createWebSocket && { ws: {
         buildStrategy: manager => {
           // discord.js forwards buildStrategy but filters custom options before constructing its manager.
-          // Keep this factory with SimpleShardingStrategy. WorkerShardingStrategy serializes its
-          // options and cannot transfer this function, so a switch requires an equivalent worker proxy path.
+          // WorkerShardingStrategy serializes its options and cannot transfer this function.
+          const strategy = DefaultWebSocketManagerOptions.buildStrategy(manager);
+          if (!(strategy instanceof SimpleShardingStrategy)) throw new Error('Discord Gateway socket factory requires SimpleShardingStrategy');
           manager.options.createWebSocket = (url, options) => createWebSocket(url, options, () => this.#client === client);
-          return new SimpleShardingStrategy(manager);
+          return strategy;
         },
       } }),
     });

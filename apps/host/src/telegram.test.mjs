@@ -987,6 +987,24 @@ test('local Telegram management validates, receives, resumes and removes the enc
       assert.ok(hasNoCanary(state));
       assert.ok(hasNoCanary(await fs.readFile(path.join(ownerRoot, 'official-hook-settings.json'), 'utf8')));
     };
+    const reconnectDuringBind = async bindingAfterDisconnect => {
+      await bind();
+      // The relay can accept the old code while the Host is disconnected.
+      const beforeReconnect = discordConnections;
+      const beforeReconnectStarts = frames('provider.bind.start').length;
+      discordRelayMode = 'defer-snapshot';
+      officialDiscordSocket.close(1011);
+      await closed();
+      await until(async () => !(await cli('list')).authorizing, readTestLog);
+      assert.equal((await cli('list')).enabled, true, 'keep trying to read the binding after disconnect');
+      officialDiscordBinding = bindingAfterDisconnect;
+      await until(async () => discordConnections === beforeReconnect + 1 &&
+        (await cli('list')).status === 'connected', readTestLog);
+      assert.equal((await cli('list')).authoritative, false);
+      assert.equal(frames('provider.bind.start').length, beforeReconnectStarts, 'never replay the binding request');
+      discordRelayMode = 'ready';
+      sendDiscord(makeProviderBindState(officialDiscordBinding));
+    };
     const dispatch = async (id, appId = discordAppId, userId = discordBound.principalId) => {
       sendDiscord(makeTaskDispatch({
         requestId: id, externalKey: `discord:dm:${appId}:${userId}:g1`,
@@ -1024,11 +1042,9 @@ test('local Telegram management validates, receives, resumes and removes the enc
     assert.equal((await cli('list')).status, 'disabled');
     assert.equal(frames('provider.bind.revoke').length, 0);
 
-    await bind();
-    officialDiscordSocket.close(1011);
+    await reconnectDuringBind(discordUnbound);
     await closed();
-    await until(async () => (await cli('list')).status === 'disabled', readTestLog);
-    assert.equal((await cli('list')).authorizing, false);
+    assert.equal((await cli('list')).status, 'disabled');
 
     await bind();
     officialDiscordBinding = discordBound;
@@ -1067,6 +1083,13 @@ test('local Telegram management validates, receives, resumes and removes the enc
     await boot();
     assert.equal((await cli('list')).status, 'disabled');
     assert.equal(discordConnections, afterUnlink);
+
+    discordRelayMode = 'ready';
+    await reconnectDuringBind(discordBound);
+    await until(async () => (await cli('list')).binding?.bindingId === discordBound.bindingId, readTestLog);
+    assert.equal((await cli('list')).authoritative, true);
+    await cli('remove', discordBound.bindingId);
+    await closed();
 
     for (const [mode, rejection] of [
       ['reject-hello', { stage: 'hello', code: 4001 }],

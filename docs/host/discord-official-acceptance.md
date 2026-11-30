@@ -11,6 +11,9 @@
    用测试 Discord 用户按终端提示添加应用，将关联码私信给 Cindy，或执行 `/bind code:<关联码>`。
    先验证一次 `cindy-host discord official cancel`，再重新发起并关联。若 Discord 提示替换已有
    绑定，云端应取消本次尝试。遇到这类提示时停止该轮，回读原有绑定。
+   授权期间断线时，从本机用 `cindy-host discord official list` 查询恢复后的绑定。若本轮已关联，
+   继续下一步。若重连确认未绑定并关闭连接，重新运行 `cindy-host discord official connect`，
+   在 Discord 中提交新码。
 3. 用 `cindy-host discord official list` 回读，看到 `authoritative: true` 后核对应用、用户和本轮
    `bindingId`。一次性关联码和添加应用链接只从发起授权的终端读取。检查列表、设置文件和日志，
    记录脱敏检查结果。
