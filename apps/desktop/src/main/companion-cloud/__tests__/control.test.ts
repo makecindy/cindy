@@ -9,6 +9,7 @@ import { restoreCloudAvatar } from '../avatarRestore.js';
 import { readTranscriptPage } from '../room.js';
 import { askCompanionHome, coalesceHomeStatus, companionHomeProbe, startCompanionCloud, type CompanionCloudHost, type CompanionDeviceDirectory, type CompanionHomeAnswer, type CompanionHomeProbeMode, type CompanionCloudRuntime, type CompanionRuntimeActor } from '../runtime.js';
 import type { CompanionApi } from '../types.js';
+import type { CompanionPreferenceValue } from '../uploader.js';
 import { createWorkRequestGate, WorkRequestDeferred } from '../../maker-ipc/chatWorkPolling.js';
 import { fakeApi, fakeLocal, memoryState, rejection, type ApiHandler } from './fakes.js';
 
@@ -2815,6 +2816,135 @@ describe('switch home from any computer', () => {
       runtimeA.dispose();
     }
   });
+
+  // #11999 review (zqchris 2026-11-30 06:53Z, P1), unit tier:
+  // Once flush has started for a profile-repair hand-over, if botId rebinds to a replacement actor
+  // while mirror room creation, uploader readValues, or preference upload is in flight, the late
+  // response must never overwrite the replacement actor's local sync state or upload replacement
+  // values into the old actor.
+  it.each([
+    'during-mirror-room-create',
+    'during-uploader-readValues',
+    'during-uploader-preference-write',
+  ] as const)(
+    'preserves replacement actor sync state and blocks old-actor writes when botId rebinds %s',
+    async rebindPoint => {
+      const oversized = { ...MIA, soul: 'x'.repeat(12001) };
+      const oldActor: CompanionRuntimeActor = { id: 'actor-old', externalId: 'bot_mia', kind: 'bot', name: 'Mia', homeDeviceId: 'laptop', disabled: false };
+      const replacementActor: CompanionRuntimeActor = { id: 'actor-replacement', externalId: 'bot_mia', kind: 'bot', name: 'Mia', homeDeviceId: 'laptop', disabled: false };
+      const aActors: CompanionRuntimeActor[] = [oldActor];
+      const aBots = [{ botId: 'bot_mia', actorId: oldActor.id, name: 'Mia' }];
+      const aState = memoryState();
+
+      let pauseEntered!: () => void;
+      let releasePause!: () => void;
+      const pauseStarted = new Promise<void>(resolve => { pauseEntered = resolve; });
+      const pauseGate = new Promise<void>(resolve => { releasePause = resolve; });
+      let pausedOnce = false;
+      const prefWritesToOldActor: Array<{ key: string; value: unknown }> = [];
+
+      const aApi = fakeApi(async (route, method, data, actorId) => {
+        if (route === '/actors') return aActors.map(actor => ({ ...actor }));
+        if (route === '/conversations' && method === 'POST') {
+          if (rebindPoint === 'during-mirror-room-create' && !pausedOnce) {
+            pausedOnce = true;
+            pauseEntered();
+            await pauseGate;
+          }
+          return { id: 'room-old' };
+        }
+        if (route === '/preferences' && method === 'POST') {
+          const payload = data as { key: string; value: unknown };
+          if (actorId === oldActor.id) prefWritesToOldActor.push({ key: payload.key, value: payload.value });
+          if (rebindPoint === 'during-uploader-preference-write' && !pausedOnce) {
+            pausedOnce = true;
+            pauseEntered();
+            await pauseGate;
+          }
+          return { revision: 2 };
+        }
+        if (route === '/preferences' && (!method || method === 'GET')) {
+          return [{ key: 'companion.profile.v1', revision: 1, value: oversized }];
+        }
+        if (route.includes('/messages?')) return [];
+        return { ok: true };
+      });
+
+      let localValues: CompanionPreferenceValue[] = [
+        { key: 'companion.profile.v1', value: oversized },
+        { key: 'companion.memory.v1:note.md', value: { content: 'old actor memory' } },
+      ];
+
+      const runtimeA = startCompanionCloud({
+        api: aApi.api, endpoint: 'https://chat.example', humanActorId: 'human', selfDeviceId: 'laptop', current: () => true,
+        bots: () => aBots,
+        actors: () => aActors,
+        host: {
+          homes: createCompanionHomeRegistry(),
+          openState: () => aState.state,
+          rowsAfter: async () => [],
+          latestRows: async () => [],
+          readValues: async (_botId, scope) => {
+            if (scope === 'skills') return [];
+            if (rebindPoint === 'during-uploader-readValues' && !pausedOnce) {
+              pausedOnce = true;
+              pauseEntered();
+              await pauseGate;
+            }
+            return localValues;
+          },
+          canonicalSession: async () => 'sess-a',
+          deliverToCanonical: async () => ({ ok: true as const }),
+          listDevices: async () => [device('desk', { name: 'Desk' })],
+          receiveCompanionVersion: async () => COMPANION_CLOUD_VERSION,
+        },
+        initialKick: false,
+      });
+
+      try {
+        const pending = runtimeA.transfer('bot_mia', 'desk', {
+          profileCorrection: { actorId: oldActor.id, version: 'v1', values: { identitySource: 'trimmed on B' } },
+        });
+        await pauseStarted;
+
+        // Rebind bot_mia to replacementActor and write replacementActor's active local sync state & values.
+        aActors.splice(0, aActors.length, replacementActor);
+        aBots.splice(0, aBots.length, { botId: 'bot_mia', actorId: replacementActor.id, name: 'Mia' });
+        localValues = [
+          { key: 'companion.profile.v1', value: { ...MIA, soul: 'replacement soul' } },
+          { key: 'companion.memory.v1:replacement.md', value: { content: 'replacement secret memory' } },
+        ];
+        aState.state.update('bot_mia', replacementActor.id, entry => {
+          entry.roomId = 'room-replacement';
+          entry.mirror = { sessionId: 'sess-replacement', createdAt: 999, id: 'm-replacement' };
+          entry.prefs['companion.profile.v1'] = { hash: 'hash-replacement', revision: 7, local: true };
+          entry.prefsSeeded = true;
+        });
+
+        releasePause();
+        expect(await pending).toEqual({ ok: false, code: 'FAILED', profileRepairError: 'changed' });
+        expect(aApi.calls.some(call => call.method === 'PATCH')).toBe(false);
+        expect(replacementActor.homeDeviceId).toBe('laptop');
+        // Replacement actor's room, mirror cursor, and synced preferences must stay intact.
+        expect(aState.state.bot('bot_mia')).toEqual({
+          actorId: replacementActor.id,
+          roomId: 'room-replacement',
+          mirror: { sessionId: 'sess-replacement', createdAt: 999, id: 'm-replacement' },
+          prefs: {
+            'companion.profile.v1': { hash: 'hash-replacement', revision: 7, local: true },
+          },
+          prefsSeeded: true,
+        });
+        // Replacement values read after rebind must never be written into oldActor.
+        expect(prefWritesToOldActor.some(write => write.key === 'companion.memory.v1:replacement.md')).toBe(false);
+        if (rebindPoint === 'during-uploader-readValues') {
+          expect(prefWritesToOldActor).toEqual([]);
+        }
+      } finally {
+        runtimeA.dispose();
+      }
+    },
+  );
 
   // #11999 review (zqchris, P1), unit tier: when A cannot be confirmed on remote profile repair
   // save, keep the repair draft alive, write no ownership PATCH, and require bound force confirmation.

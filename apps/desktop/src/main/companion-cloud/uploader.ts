@@ -98,7 +98,7 @@ export class CompanionLostHomeError extends Error {
 export function createCompanionUploader(deps: {
   api: CompanionApi;
   state: CompanionCloudState;
-  readValues: (botId: string, actorId: string) => Promise<CompanionPreferenceValue[]>;
+  readValues: (botId: string, actorId: string, assertActor?: () => void) => Promise<CompanionPreferenceValue[]>;
   /** Re-read the server: is this computer still the home? Asked before overwriting a conflicting value. */
   confirmHome?: (botId: string, actorId: string) => Promise<boolean>;
   /** The home moved away while uploading: re-read actors so this copy is demoted. */
@@ -122,8 +122,10 @@ export function createCompanionUploader(deps: {
   }
 
   /** Read the server's revisions once, so a lost state file never conflicts forever. Keeps which keys were ours. */
-  async function seed(botId: string, actorId: string) {
+  async function seed(botId: string, actorId: string, assertActor?: () => void) {
+    assertActor?.();
     const rows = await readRows(actorId);
+    assertActor?.();
     deps.state.update(botId, actorId, entry => {
       for (const row of rows) {
         if (!owned(row.key) || typeof row.revision !== 'number') continue;
@@ -140,17 +142,38 @@ export function createCompanionUploader(deps: {
   }
 
   /** Someone else wrote this key: only the home may overwrite it, and only once. */
-  async function resolveConflict(botId: string, actorId: string, key: string, value: unknown, json: string, hash: string, fallbackRevision: number) {
+  async function resolveConflict(
+    botId: string,
+    actorId: string,
+    key: string,
+    value: unknown,
+    json: string,
+    hash: string,
+    fallbackRevision: number,
+    assertActor?: () => void,
+  ) {
+    assertActor?.();
     if (deps.confirmHome && !(await deps.confirmHome(botId, actorId))) {
       deps.onLostHome?.();
       throw new CompanionLostHomeError();
     }
+    assertActor?.();
     const server = (await readRows(actorId)).find(row => row.key === key);
+    assertActor?.();
     if (server && valueHash(server.value) === hash) return server.revision;
     return write(actorId, key, value, json, server?.revision ?? fallbackRevision);
   }
 
-  async function writePreference(botId: string, actorId: string, key: string, value: unknown, json: string, hash: string) {
+  async function writePreference(
+    botId: string,
+    actorId: string,
+    key: string,
+    value: unknown,
+    json: string,
+    hash: string,
+    assertActor?: () => void,
+  ) {
+    assertActor?.();
     const prior = deps.state.bot(botId)?.prefs[key];
     let revision: number;
     try {
@@ -158,14 +181,17 @@ export function createCompanionUploader(deps: {
     } catch (error) {
       const conflict = chatRejection(error, 409, 'REVISION_CONFLICT');
       if (!conflict || typeof conflict.revision !== 'number') throw error;
-      revision = await resolveConflict(botId, actorId, key, value, json, hash, conflict.revision);
+      revision = await resolveConflict(botId, actorId, key, value, json, hash, conflict.revision, assertActor);
     }
+    assertActor?.();
     deps.state.update(botId, actorId, entry => { entry.prefs[key] = { hash, revision, local: true }; });
   }
 
   /** Store revisions once per state file, like `seed`; keys this device holds stay its own. */
-  async function seedStore(botId: string, actorId: string, store: CompanionStore) {
+  async function seedStore(botId: string, actorId: string, store: CompanionStore, assertActor?: () => void) {
+    assertActor?.();
     const server = await store.revisions(actorId);
+    assertActor?.();
     // A live store value under a key whose current value this computer holds in the preferences
     // is this computer's to clear only if that preference row is newer than the value (written
     // over an older row); a later value (the previous home's late upload) stays until edited here.
@@ -176,13 +202,16 @@ export function createCompanionUploader(deps: {
       const pref = before?.prefs[key];
       if (!owned(key) || row.hash === TOMBSTONE_HASH || before?.stored?.[key]?.local || !pref?.local) continue;
       let current = await store.entry(actorId, key) as { prefRevision?: number; blob?: unknown } | undefined;
+      assertActor?.();
       // A large value keeps its ordering revision inside the bucket file.
       if (current?.blob) current = await store.valueOf(actorId, key);
+      assertActor?.();
       if (!current) continue;
       if (current.prefRevision === undefined) continue;
       if (pref.revision > current.prefRevision) superseded.add(key);
       else kept.set(key, current.prefRevision);
     }
+    assertActor?.();
     deps.state.update(botId, actorId, entry => {
       const stored = entry.stored ?? {};
       for (const [key, row] of server) {
@@ -197,13 +226,24 @@ export function createCompanionUploader(deps: {
     });
   }
 
-  async function resolveStoreConflict(botId: string, actorId: string, store: CompanionStore, key: string, value: unknown, hash: string) {
+  async function resolveStoreConflict(
+    botId: string,
+    actorId: string,
+    store: CompanionStore,
+    key: string,
+    value: unknown,
+    hash: string,
+    assertActor?: () => void,
+  ) {
+    assertActor?.();
     if (deps.confirmHome && !(await deps.confirmHome(botId, actorId))) {
       deps.onLostHome?.();
       throw new CompanionLostHomeError();
     }
+    assertActor?.();
     const prefRevision = deps.state.bot(botId)?.prefs[key]?.revision ?? 0;
     const server = await store.entry(actorId, key);
+    assertActor?.();
     // The same value counts only if its store copy also supersedes the current preference row.
     const same = !server.deleted && (server.blob ? server.hash === store.blobHash(value, prefRevision)
       : valueHash(server.value) === hash && ((server as { prefRevision?: number }).prefRevision ?? 0) >= prefRevision);
@@ -212,9 +252,11 @@ export function createCompanionUploader(deps: {
     // preference row (the previous home's late upload) stays.
     const serverPrefRevision = (server as { prefRevision?: number }).prefRevision;
     if (value === null && !server.deleted && (server.blob || (serverPrefRevision !== undefined && serverPrefRevision >= prefRevision))) {
+      assertActor?.();
       deps.state.update(botId, actorId, entry => { entry.stored = { ...entry.stored, [key]: { hash: server.hash, revision: server.revision, ...(serverPrefRevision !== undefined ? { prefRevision: serverPrefRevision } : {}) } }; });
       return null;
     }
+    assertActor?.();
     return store.write(actorId, key, value, server.revision, prefRevision);
   }
 
@@ -225,8 +267,11 @@ export function createCompanionUploader(deps: {
    * a value the preferences cannot hold counts as not uploaded.
    */
   async function syncBot(botId: string, actorId: string, budget = Number.POSITIVE_INFINITY,
-    options: { requireAll?: boolean; preferencesOnly?: boolean; validateValues?: (values: CompanionPreferenceValue[]) => void } = {}): Promise<number> {
-    const localValues = await deps.readValues(botId, actorId);
+    options: { requireAll?: boolean; preferencesOnly?: boolean; validateValues?: (values: CompanionPreferenceValue[]) => void; assertActor?: () => void } = {}): Promise<number> {
+    const assertActor = options.assertActor;
+    assertActor?.();
+    const localValues = await deps.readValues(botId, actorId, assertActor);
+    assertActor?.();
     const entry = deps.state.bot(botId);
     const blocked = new Set(entry?.actorId === actorId ? entry.restoreBlockedKeys : undefined);
     const read = localValues.filter(value => !blocked.has(value.key));
@@ -234,7 +279,7 @@ export function createCompanionUploader(deps: {
     if (unread.length && options.requireAll) throw new Error(COMPANION_READ_INCOMPLETE);
     const values = read.filter(entry => !entry.unread);
     options.validateValues?.(values);
-    if (deps.state.bot(botId)?.actorId !== actorId || !deps.state.bot(botId)?.prefsSeeded) await seed(botId, actorId);
+    if (deps.state.bot(botId)?.actorId !== actorId || !deps.state.bot(botId)?.prefsSeeded) await seed(botId, actorId, assertActor);
     const desired = new Map<string, unknown>();
     for (const { key, value } of values) desired.set(key, value);
     // Only keys this device itself had are tombstoned; never what merely exists on the server,
@@ -251,13 +296,15 @@ export function createCompanionUploader(deps: {
         if (store.active()) throw error;
         store = undefined;
       }
+      assertActor?.();
     }
     if (store && !deps.state.bot(botId)?.storeSeeded) {
-      try { await seedStore(botId, actorId, store); } catch (error) {
+      try { await seedStore(botId, actorId, store, assertActor); } catch (error) {
         // Switched off on the server: the preferences alone, as before.
         if (store.active()) throw error;
         store = undefined;
       }
+      assertActor?.();
     }
     // Store keys count too, whether or not the store is available: a deletion of a value this
     // computer kept there also goes into the preferences (below), which is all a reader without
@@ -299,11 +346,14 @@ export function createCompanionUploader(deps: {
         const storeCopyAhead = !!prior && !!storedHere?.local && storedHere.hash !== TOMBSTONE_HASH
           && storedHere.prefRevision !== undefined && prior.revision <= storedHere.prefRevision;
         if (prior ? prior.hash === hash && !storeCopyAhead : value === null && !storeDeletionPending) {
-          if (prior && !prior.local && value !== null) deps.state.update(botId, actorId, entry => { entry.prefs[key] = { ...prior, local: true }; });
+          if (prior && !prior.local && value !== null) {
+            assertActor?.();
+            deps.state.update(botId, actorId, entry => { entry.prefs[key] = { ...prior, local: true }; });
+          }
         } else {
           if (writes >= budget) break;
           writes += 1;
-          await writePreference(botId, actorId, key, value, json, hash);
+          await writePreference(botId, actorId, key, value, json, hash, assertActor);
         }
       }
       if (!inStore || !store?.active()) continue;
@@ -319,7 +369,10 @@ export function createCompanionUploader(deps: {
       // Only a store copy this computer wrote or took over is cleared here: another computer's
       // later value stays until this computer actually edits the key.
       if (priorStored ? priorStored.hash === storeHash || (storeValue === null && !priorStored.local) : storeValue === null) {
-        if (priorStored && !priorStored.local && storeValue !== null) deps.state.update(botId, actorId, entry => { entry.stored = { ...entry.stored, [key]: { ...priorStored, local: true } }; });
+        if (priorStored && !priorStored.local && storeValue !== null) {
+          assertActor?.();
+          deps.state.update(botId, actorId, entry => { entry.stored = { ...entry.stored, [key]: { ...priorStored, local: true } }; });
+        }
         continue;
       }
       if (writes >= budget) break;
@@ -327,7 +380,9 @@ export function createCompanionUploader(deps: {
       if (storeValue !== null) {
         // The preference row may have moved since the seed (a late upload of the previous home):
         // the store copy must supersede the row as it is now.
+        assertActor?.();
         const current = await readPreference(deps.api, actorId, key);
+        assertActor?.();
         if (current && current.revision > prefRevision) {
           prefRevision = current.revision;
           storeHash = storedValueHash(value, prefRevision);
@@ -338,6 +393,7 @@ export function createCompanionUploader(deps: {
         }
       }
       let revision: number;
+      assertActor?.();
       try {
         revision = await store.write(actorId, key, storeValue, priorStored?.revision ?? 0, prefRevision);
       } catch (error) {
@@ -354,10 +410,11 @@ export function createCompanionUploader(deps: {
         }
         const conflict = chatRejection(error, 409, 'REVISION_CONFLICT');
         if (!conflict) throw error;
-        const resolved = await resolveStoreConflict(botId, actorId, store, key, storeValue, inPreferences ? TOMBSTONE_HASH : hash);
+        const resolved = await resolveStoreConflict(botId, actorId, store, key, storeValue, inPreferences ? TOMBSTONE_HASH : hash, assertActor);
         if (resolved === null) continue;
         revision = resolved;
       }
+      assertActor?.();
       deps.state.update(botId, actorId, entry => { entry.stored = { ...entry.stored, [key]: { hash: storeHash, revision, local: true, ...(storeValue !== null ? { prefRevision } : {}) } }; });
     }
     // A reader limited to the preferences would also miss a later store value another computer
@@ -376,11 +433,15 @@ export function createCompanionUploader(deps: {
   return {
     syncBot,
     /** Errors are logged per companion and retried next cycle. Returns true when the write budget ran out. */
-    async syncAll(bots: Array<{ botId: string; actorId: string }>, limit = COMPANION_UPLOAD_WRITES_PER_CYCLE): Promise<boolean> {
+    async syncAll(
+      bots: Array<{ botId: string; actorId: string }>,
+      limit = COMPANION_UPLOAD_WRITES_PER_CYCLE,
+      assertActorFor?: (botId: string, actorId: string) => () => void,
+    ): Promise<boolean> {
       let remaining = limit;
       for (const { botId, actorId } of bots) {
         if (remaining <= 0) return true;
-        try { remaining -= await syncBot(botId, actorId, remaining); }
+        try { remaining -= await syncBot(botId, actorId, remaining, assertActorFor ? { assertActor: assertActorFor(botId, actorId) } : {}); }
         catch (error) { deps.log?.warn('Companion upload will retry', { actorId, code: errorCode(error) }); }
       }
       return remaining <= 0;

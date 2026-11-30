@@ -493,33 +493,44 @@ export function startCompanionCloud(input: {
   const roomName = (botId: string) => input.bots().find(bot => bot.botId === botId)?.name ?? '';
   const store = input.store ? createCompanionStore(input.api, input.store) : undefined;
   const uploader = createCompanionUploader({ api: input.api, state, log: input.log, store,
-    readValues: async (botId, actorId) => {
+    readValues: async (botId, actorId, assertActor) => {
+      assertActor?.();
       const localValues = await input.host.readValues(botId);
+      assertActor?.();
       const entry = state.bot(botId);
       const blocked = new Set(entry?.actorId === actorId ? entry.restoreBlockedKeys : undefined);
       // Skip protected attachments before the resolver can send their stale files to room storage.
       const blockedFiles = [...blocked].filter(key => key.startsWith(COMPANION_SKILL_FILES_PREFIX));
       return resolveCompanionSkillFiles(localValues.filter(value => !blocked.has(value.key)), {
-        known: sha256 => state.bot(botId)?.skillFileMedia?.[sha256],
-        gaps: state.bot(botId)?.skillFileGaps ?? {},
+        known: sha256 => {
+          const current = state.bot(botId);
+          return current?.actorId === actorId ? current.skillFileMedia?.[sha256] : undefined;
+        },
+        gaps: state.bot(botId)?.actorId === actorId ? state.bot(botId)?.skillFileGaps ?? {} : {},
         ...(input.media ? { upload: async file => {
-          const roomId = await mirror.ensureRoom(botId, actorId, roomName(botId));
+          assertActor?.();
+          const roomId = await mirror.ensureRoom(botId, actorId, roomName(botId), assertActor);
+          assertActor?.();
           // As the owner: a room file with no message is readable only by whoever uploaded it.
           const [block] = await input.media!.upload(roomId, `skill-file:${file.sha256}`, [{ id: file.sha256, name: file.name, category: 'file',
             mimeType: 'application/octet-stream', size: file.size, url: null, path: file.path }], input.humanActorId);
+          assertActor?.();
           if (!block?.mediaId) throw new Error('ATTACHMENT_UNAVAILABLE');
           return block.mediaId;
         } } : {}),
         retain: (media, gaps, preserveExisting) => {
+          assertActor?.();
           const known = state.bot(botId);
-          const nextMedia = preserveExisting || blockedFiles.length ? { ...known?.skillFileMedia, ...media } : media;
-          const nextGaps = preserveExisting ? known?.skillFileGaps ?? {} : { ...gaps };
+          const knownMedia = known?.actorId === actorId ? known.skillFileMedia : undefined;
+          const knownGaps = known?.actorId === actorId ? known.skillFileGaps : undefined;
+          const nextMedia = preserveExisting || blockedFiles.length ? { ...knownMedia, ...media } : media;
+          const nextGaps = preserveExisting ? knownGaps ?? {} : { ...gaps };
           if (!preserveExisting) for (const key of blockedFiles) {
             const slug = key.slice(COMPANION_SKILL_FILES_PREFIX.length);
-            const gap = known?.skillFileGaps?.[slug];
+            const gap = knownGaps?.[slug];
             if (gap) nextGaps[slug] = gap;
           }
-          if (canonicalJson([nextMedia, nextGaps]) === canonicalJson([known?.skillFileMedia ?? {}, known?.skillFileGaps ?? {}])) return;
+          if (canonicalJson([nextMedia, nextGaps]) === canonicalJson([knownMedia ?? {}, knownGaps ?? {}])) return;
           state.update(botId, actorId, entry => { entry.skillFileMedia = nextMedia; entry.skillFileGaps = nextGaps; });
         },
         ...(input.log ? { log: input.log } : {}),
@@ -555,6 +566,16 @@ export function startCompanionCloud(input: {
   const pick = (only: Set<string> | null) => input.bots()
     .filter(bot => (!only || only.has(bot.botId)) && installOwner(bot.botId) === 'mine');
   const actorOf = (botId: string) => (input.actors?.() ?? []).find(a => a.kind === 'bot' && !a.disabled && (a.externalId === botId || a.id === botId));
+  const assertCurrentActor = (botId: string, actorId: string) => () => {
+    const current = input.actors ? actorOf(botId) : undefined;
+    const entry = state.bot(botId);
+    if (!live()
+      || (input.actors && (!current || current.disabled || current.id !== actorId
+        || (input.selfDeviceId !== undefined && current.homeDeviceId !== input.selfDeviceId)))
+      || (entry && entry.actorId !== actorId)) {
+      throw new Error('NOT_HOME');
+    }
+  };
   let shadowKey = '';
   const publish = () => {
     if (!live()) return;
@@ -626,7 +647,7 @@ export function startCompanionCloud(input: {
 
   const uploads = loop(async only => {
     // A first-upgrade burst is spread over cycles; continue soon when the budget ran out.
-    if (await uploader.syncAll(pick(only))) uploads.kick();
+    if (await uploader.syncAll(pick(only), undefined, assertCurrentActor)) uploads.kick();
     for (const bot of pick(only)) {
       const entry = state.bot(bot.botId), restored = entry?.profileCorrection?.restored;
       if (entry?.actorId === bot.actorId && restored && !entry.demoted
@@ -645,7 +666,7 @@ export function startCompanionCloud(input: {
           const sessionId = await input.host.canonicalSession(bot.botId);
           if (sessionId) await rebuildPending({ state, host: input.host.materializer, botId: bot.botId, actorId: bot.actorId, sessionId, fence });
         }
-        await backgroundMirror.syncBot(bot.botId, bot.actorId, bot.name);
+        await backgroundMirror.syncBot(bot.botId, bot.actorId, bot.name, { assertActor: assertCurrentActor(bot.botId, bot.actorId) });
       } catch (error) {
         if (input.backgroundIdentity?.isDeferred(error)) return;
         input.log?.warn('Companion conversation mirror will retry', { actorId: bot.actorId, code: errorCode(error) });
@@ -1057,19 +1078,17 @@ export function startCompanionCloud(input: {
     options.assertActor?.();
     const bot = pick(null).find(candidate => candidate.botId === botId
       && (!options.expectedActorId || candidate.actorId === options.expectedActorId));
-    if (!bot) {
-      if (options.expectedActorId && actorOf(botId)?.id !== options.expectedActorId) {
-        throw new CompanionProfileRepairError('changed');
-      }
-      throw new MissingRunnableCopy('NOT_HOME');
-    }
+    if (!bot) throw new MissingRunnableCopy('NOT_HOME');
     // Reject a known-incompatible target before cloud I/O. The upload checks again for edits during the drain.
     const skillValues = await input.host.readValues(botId, 'skills');
     options.assertActor?.();
     options.validateValues?.(skillValues);
     // The whole conversation backlog first: the old copy stops mirroring once demoted, and a long
     // drain must not leave edits made meanwhile behind.
-    await mirror.syncBot(bot.botId, bot.actorId, bot.name, { drain: true });
+    await mirror.syncBot(bot.botId, bot.actorId, bot.name, {
+      drain: true,
+      ...(options.assertActor ? { assertActor: options.assertActor } : {}),
+    });
     options.assertActor?.();
     // The actor's name and avatar too (once demoted, this copy may no longer publish them). Before
     // the values: an avatar upload takes a while, and an edit made meanwhile must still go up.
@@ -1095,11 +1114,12 @@ export function startCompanionCloud(input: {
 
   /** Everything of a companion homed here reaches the server, without moving it. */
   async function flushOwn(botId: string, options: { preferencesOnly?: boolean } = {}): Promise<CompanionCloudActionResult> {
-    if (!input.selfDeviceId || actorOf(botId)?.homeDeviceId !== input.selfDeviceId) return { ok: false, code: 'HOME_CONFLICT' };
+    const actor = actorOf(botId);
+    if (!input.selfDeviceId || !actor || actor.homeDeviceId !== input.selfDeviceId) return { ok: false, code: 'HOME_CONFLICT' };
     if (input.paused?.(botId)) return { ok: false, code: 'PAUSED' };
     if (await input.host.isBotBusy?.(botId)) return { ok: false, code: 'BUSY' };
     try {
-      await flush(botId, options);
+      await flush(botId, { ...options, expectedActorId: actor.id, assertActor: assertCurrentActor(botId, actor.id) });
       // A turn that started during the flush keeps producing: not settled yet (as before a hand-over).
       if (await input.host.isBotBusy?.(botId)) return { ok: false, code: 'BUSY' };
       return { ok: true };
@@ -1266,9 +1286,14 @@ export function startCompanionCloud(input: {
       if (expectedRepairActorId === undefined) return true;
       if (expectedRepairActorId === null) return false;
       const current = actorOf(actor.externalId);
-      return !!current && !current.disabled && current.id === expectedRepairActorId
-        && actor.id === expectedRepairActorId && current.homeDeviceId === input.selfDeviceId;
+      const entry = state.bot(actor.externalId);
+      return live() && !!current && !current.disabled && current.id === expectedRepairActorId
+        && actor.id === expectedRepairActorId && current.homeDeviceId === input.selfDeviceId
+        && (!entry || entry.actorId === expectedRepairActorId);
     };
+    const assertFlushActor = expectedRepairActorId !== undefined
+      ? () => { if (!repairActorMatches()) throw new CompanionProfileRepairError('changed'); }
+      : assertCurrentActor(actor.externalId, actor.id);
     if (!repairActorMatches()) return { ok: false, code: 'FAILED', profileRepairError: 'changed' };
     // A running turn would keep working here (tools, files, replies) after the target took over.
     const turnActive = async () => !!(await input.host.isBotBusy?.(actor.externalId));
@@ -1281,12 +1306,8 @@ export function startCompanionCloud(input: {
       await flush(actor.externalId, {
         preferencesOnly: targetVersion < COMPANION_CLOUD_STORE_READ_VERSION,
         validateValues: targetVersion < COMPANION_CLOUD_SKILL_SOURCE_VERSION ? checkLegacySkillSizes : undefined,
-        ...(expectedRepairActorId ? {
-          expectedActorId: expectedRepairActorId,
-          assertActor: () => {
-            if (!repairActorMatches()) throw new CompanionProfileRepairError('changed');
-          },
-        } : {}),
+        expectedActorId: expectedRepairActorId ?? actor.id,
+        assertActor: assertFlushActor,
       });
       if (!repairActorMatches()) return { ok: false, code: 'FAILED', profileRepairError: 'changed' };
       await checkProfileSources(actor, profileCorrection);

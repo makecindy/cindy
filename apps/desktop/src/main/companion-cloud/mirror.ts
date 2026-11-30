@@ -198,7 +198,8 @@ export function createCompanionMirror(deps: {
   replyAttachments?: (botId: string, sessionId: string, row: CompanionMirrorRow, text: string) => Promise<CompanionMirrorAttachment[]>;
   log?: CompanionLog;
 }) {
-  async function ensureRoom(botId: string, actorId: string, name: string): Promise<string> {
+  async function ensureRoom(botId: string, actorId: string, name: string, assertActor?: () => void): Promise<string> {
+    assertActor?.();
     const known = deps.state.bot(botId);
     if (known?.actorId === actorId && known.roomId) return known.roomId;
     const body = { kind: 'direct', name: name.trim().slice(0, 160) || '伙伴', participants: [actorId], sourceId: actorId };
@@ -208,9 +209,11 @@ export function createCompanionMirror(deps: {
     } catch (error) {
       // An earlier attempt used another name; the room id is still keyed by the companion.
       if (!chatRejection(error, 409, 'OPERATION_CONFLICT')) throw error;
+      assertActor?.();
       const suffix = createHash('sha256').update(body.name).digest('hex').slice(0, 12);
       room = await deps.api<{ id: string }>('/conversations', 'POST', { operationId: `companion-room:${actorId}:${suffix}`, ...body });
     }
+    assertActor?.();
     deps.state.update(botId, actorId, entry => { entry.roomId = room.id; });
     return room.id;
   }
@@ -229,12 +232,22 @@ export function createCompanionMirror(deps: {
     return typeof pending?.runtimeId === 'string' && pending.runtimeId === row.samplingRuntimeId;
   };
 
-  async function importRows(botId: string, actorId: string, roomId: string, sessionId: string, rows: CompanionMirrorRow[], advance = true) {
+  async function importRows(
+    botId: string,
+    actorId: string,
+    roomId: string,
+    sessionId: string,
+    rows: CompanionMirrorRow[],
+    advance = true,
+    assertActor?: () => void,
+  ) {
+    assertActor?.();
     const parts: Array<{ message: ImportMessage; row: number; last: boolean; bytes: number }> = [];
     const pendingAt = rows.findIndex(blocksCursor);
     const safeCount = pendingAt < 0 ? rows.length : pendingAt;
     const recent = new Set(deps.state.bot(botId)?.mirror?.recent ?? []);
     for (const [index, row] of rows.entries()) {
+      assertActor?.();
       if (recent.has(row.id) || !mirrorMessageText(row)) continue;
       const sourceId = `cindy:${sessionId}:${row.id}`;
       const authorId = row.role === 'user' ? deps.humanActorId() : actorId;
@@ -248,14 +261,17 @@ export function createCompanionMirror(deps: {
           deps.log?.warn('Companion reply files could not be listed', { code: errorCode(error) });
           return [];
         }) : [];
+      assertActor?.();
       for (const file of deps.uploadMedia ? [...mirrorAttachments(row), ...replyFiles] : []) {
         if (file.size > MIRROR_ATTACHMENT_MAX_BYTES) continue;
+        assertActor?.();
         try { media.push(...await deps.uploadMedia!(roomId, sourceId, [file], authorId)); uploaded.push(file.name); }
         catch (error) {
           // A file that may still go up stops this pass (the cursor stays), so the retry sends it.
           if (isTransientAttachmentFailure(error)) throw error;
           deps.log?.warn('Companion attachment upload skipped; name only', { code: errorCode(error) });
         }
+        assertActor?.();
       }
       // Every attachment that did not go up (as listed in the row) keeps its name in the text.
       const names = attachmentNames(parse(row.content));
@@ -277,6 +293,7 @@ export function createCompanionMirror(deps: {
     }
     const moveTo = (upTo: number) => {
       if (!advance) return;
+      assertActor?.();
       let index = Math.min(upTo, safeCount - 1);
       while (index >= 0 && rows[index]!.clientId.startsWith(COMPANION_HISTORY_CLIENT_PREFIX)) index -= 1;
       if (index < 0) return;
@@ -289,6 +306,7 @@ export function createCompanionMirror(deps: {
     };
     const remember = (ids: string[]) => {
       if (!ids.length) return;
+      assertActor?.();
       deps.state.update(botId, actorId, entry => {
         if (!entry.mirror || entry.mirror.sessionId !== sessionId) return;
         entry.mirror = { ...entry.mirror, recent: [...new Set([...(entry.mirror.recent ?? []), ...ids])].slice(-RECENT_IDS) };
@@ -302,13 +320,18 @@ export function createCompanionMirror(deps: {
       }
       const batch = parts.slice(start, end).map(part => part.message);
       const operationId = `companion-import:${createHash('sha256').update(JSON.stringify(batch)).digest('hex').slice(0, 48)}`;
+      assertActor?.();
       try {
         await deps.api(`/conversations/${roomId}/import`, 'POST', { operationId, messages: batch });
       } catch (error) {
         // The room went away (e.g. archived on the server): create it again next cycle.
-        if (chatRejection(error, 404, 'CONVERSATION_NOT_FOUND')) deps.state.update(botId, actorId, entry => { delete entry.roomId; });
+        if (chatRejection(error, 404, 'CONVERSATION_NOT_FOUND')) {
+          assertActor?.();
+          deps.state.update(botId, actorId, entry => { delete entry.roomId; });
+        }
         throw error;
       }
+      assertActor?.();
       const tail = parts[end - 1]!;
       const done = tail.last ? tail.row : tail.row - 1;
       if (done >= 0) moveTo(done);
@@ -320,15 +343,20 @@ export function createCompanionMirror(deps: {
   }
 
   /** One bounded pass; `drain` (before a hand-over) keeps paging until the backlog is empty. */
-  async function syncBot(botId: string, actorId: string, name: string, options: { drain?: boolean } = {}): Promise<void> {
+  async function syncBot(botId: string, actorId: string, name: string, options: { drain?: boolean; assertActor?: () => void } = {}): Promise<void> {
+    const assertActor = options.assertActor;
+    assertActor?.();
     const sessionId = await deps.canonicalSession(botId);
+    assertActor?.();
     if (!sessionId) return;
-    const roomId = await ensureRoom(botId, actorId, name);
+    const roomId = await ensureRoom(botId, actorId, name, assertActor);
+    assertActor?.();
     const known = deps.state.bot(botId);
     const cursor = known?.actorId === actorId && known.mirror?.sessionId === sessionId ? known.mirror : null;
     if (!cursor) {
       // First run for this Session: only the most recent conversation goes up.
       const rows = (await deps.latestRows(sessionId, BACKFILL_SCAN)).reverse();
+      assertActor?.();
       const eligible = rows.flatMap((row, index) => mirrorMessageText(row) ? [index] : []);
       const from = eligible.length > COMPANION_BACKFILL_LIMIT ? eligible[eligible.length - COMPANION_BACKFILL_LIMIT]! : 0;
       // Seed an empty cursor so accepted rows after a pending item can be remembered,
@@ -336,11 +364,11 @@ export function createCompanionMirror(deps: {
       deps.state.update(botId, actorId, entry => { entry.mirror = { sessionId, createdAt: 0, id: '' }; });
       const selected = rows.slice(from);
       if (selected.length) {
-        const safeCount = await importRows(botId, actorId, roomId, sessionId, selected);
+        const safeCount = await importRows(botId, actorId, roomId, sessionId, selected, true, assertActor);
         if (options.drain && safeCount < selected.length) throw new Error('COMPANION_STILL_CHANGING');
       }
       // Before a hand-over the older history goes up too: this copy stops mirroring once demoted.
-      if (options.drain) await backfillBot(botId, actorId, roomId, sessionId, true);
+      if (options.drain) await backfillBot(botId, actorId, roomId, sessionId, true, assertActor);
       return;
     }
     // Assistant rows are stamped when they start and persisted later, and imported history can
@@ -350,12 +378,14 @@ export function createCompanionMirror(deps: {
     const behind = (row: CompanionMirrorRow) => row.createdAt < cursor.createdAt || (row.createdAt === cursor.createdAt && row.id <= cursor.id);
     const missed = (await deps.rowsAfter(sessionId, { createdAt: cursor.createdAt - RESCAN_WINDOW_MS, id: '' }, RESCAN_LIMIT))
       .filter(row => behind(row) && !recent.has(row.id) && mirrorMessageText(row));
-    if (missed.length) await importRows(botId, actorId, roomId, sessionId, missed, false);
+    assertActor?.();
+    if (missed.length) await importRows(botId, actorId, roomId, sessionId, missed, false, assertActor);
     let after: CompanionMirrorCursor = { createdAt: cursor.createdAt, id: cursor.id };
     for (let page = 0; options.drain || page < MAX_PAGES; page += 1) {
       const rows = await deps.rowsAfter(sessionId, after, PAGE);
+      assertActor?.();
       if (!rows.length) break;
-      const safeCount = await importRows(botId, actorId, roomId, sessionId, rows);
+      const safeCount = await importRows(botId, actorId, roomId, sessionId, rows, true, assertActor);
       if (safeCount < rows.length) {
         if (options.drain) throw new Error('COMPANION_STILL_CHANGING');
         break;
@@ -363,7 +393,7 @@ export function createCompanionMirror(deps: {
       after = rows[rows.length - 1]!;
       if (rows.length < PAGE) break;
     }
-    await backfillBot(botId, actorId, roomId, sessionId, options.drain === true);
+    await backfillBot(botId, actorId, roomId, sessionId, options.drain === true, assertActor);
   }
 
   /**
@@ -372,7 +402,8 @@ export function createCompanionMirror(deps: {
    * amount per pass. The room dedupes by source id, so rows already there are no-ops; it orders
    * by arrival, so readers sort by message time.
    */
-  async function backfillBot(botId: string, actorId: string, roomId: string, sessionId: string, drain: boolean) {
+  async function backfillBot(botId: string, actorId: string, roomId: string, sessionId: string, drain: boolean, assertActor?: () => void) {
+    assertActor?.();
     const entry = deps.state.bot(botId);
     const mirror = entry?.mirror;
     if (!mirror || mirror.sessionId !== sessionId) return;
@@ -382,15 +413,17 @@ export function createCompanionMirror(deps: {
     let after: CompanionMirrorCursor = { createdAt: progress.createdAt, id: progress.id };
     for (let page = 0; drain || page < MAX_PAGES; page += 1) {
       const fetched = await deps.rowsAfter(sessionId, after, PAGE);
+      assertActor?.();
       const rows = fetched.filter(behindMirror);
       // Rows this computer imported recently are already in the room.
       const recent = new Set(deps.state.bot(botId)?.mirror?.recent ?? []);
       const pending = rows.filter(row => !recent.has(row.id));
-      if (pending.length) await importRows(botId, actorId, roomId, sessionId, pending, false);
+      if (pending.length) await importRows(botId, actorId, roomId, sessionId, pending, false, assertActor);
       const pendingAt = rows.findIndex(blocksCursor);
       const safeCount = pendingAt < 0 ? rows.length : pendingAt;
       if (safeCount) after = rows[safeCount - 1]!;
       const done = pendingAt < 0 && (rows.length < fetched.length || fetched.length < PAGE);
+      assertActor?.();
       deps.state.update(botId, actorId, next => { next.backfill = { sessionId, createdAt: after.createdAt, id: after.id, ...(done ? { done: true } : {}) }; });
       if (pendingAt >= 0) {
         if (drain) throw new Error('COMPANION_STILL_CHANGING');
