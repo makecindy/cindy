@@ -83,6 +83,9 @@ export interface HostCoordinatorContext {
   publish: Deps['emitProjection'];
   persist: NonNullable<Deps['persistQueueSnapshot']>;
   flushed: NonNullable<Deps['awaitQueuePersistence']>;
+  loadQueueSnapshot: Deps['loadQueueSnapshot'];
+  restoreQueueAttachments: Deps['restoreQueueAttachments'];
+  sealDiscardedInput(sessionId: string, item: AgentInputQueuedMessage): void;
   /** Runs once the coordinator's next snapshot is durable (input-queue.mjs afterSnapshot). */
   afterSnapshot(sessionId: string, action: () => unknown): void;
   attachmentOwnership: QueuedAttachmentOwnershipRegistry;
@@ -177,7 +180,9 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
     emitProjection: ctx.publish,
     persistQueueSnapshot: ctx.persist,
     awaitQueuePersistence: ctx.flushed,
-    loadQueueSnapshot: deps.loadQueueSnapshot,
+    loadQueueSnapshot: ctx.loadQueueSnapshot,
+    getQueueAttachmentReceipts: (id, clientId) => ctx.attachmentOwnership.getCurrentReceipts(id, clientId),
+    restoreQueueAttachments: ctx.restoreQueueAttachments,
     loadClearBoundary: deps.loadClearBoundary,
     getPersistedClientIds: deps.getPersistedClientIds,
     onUserMessagePersisting: (id, item) => ctx.attachmentOwnership.markPersistenceStarted(id, item.clientId),
@@ -241,7 +246,10 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
       await ctx.acceptedCallbacks.run(id, item, recoverySourceId);
       await deps.getOrca?.()?.dispatcher.runQueuedOrcaInterAgentAcceptedCallback(id, item, restoredFromSnapshot, recoverySourceId);
     },
-    onDiscardedQueuedMessage: (id, item) => {
+    onDiscardedQueuedMessage: (id, item, opts) => {
+      if ((item.durableDelivery === true || opts?.sealDelivery) && !opts?.mergedInto && !opts?.admissionFailed) {
+        ctx.sealDiscardedInput(id, item);
+      }
       // As register.ts: settle a task-action input that will not run.
       void settleTaskActionInput(item).catch(() => undefined);
       ctx.afterSnapshot(id, () => ctx.attachmentOwnership.discardClient(id, item.clientId));

@@ -10,11 +10,19 @@ export default {
   cases: {
     default: { about: 'Queue bubbles: reorder, edit lock and cancel from the status menu' },
     'hold-none': { about: 'Queue with nothing paused: no standing marker, no dimmed rows', viewport: { width: 880, height: 620 } },
-    'hold-menu': { about: 'Same queue without pausing: the status menu carries 暂停 and no standing row mark', viewport: { width: 880, height: 620 } },
-    hold: { about: 'Queue after pausing from the menu: mark on the paused row, hover hint, dimmed tail and 继续 back in the menu', viewport: { width: 880, height: 620 } },
+    'hold-menu': { about: 'Same queue without pausing: the status menu carries 暂停发送 and no standing row mark', viewport: { width: 880, height: 620 } },
+    hold: { about: 'Queue after pausing from the menu: mark on the paused row, hover hint, dimmed tail and 继续发送 back in the menu', viewport: { width: 880, height: 620 } },
+    unsent: { about: 'The earlier message stays visible as Not sent, with Retry and Delete' },
   },
   async check(page, ui) {
     const row = (id) => page.locator(`[data-pending-queue-message="${id}"]`);
+    if (ui.case === 'unsent') {
+      const retained = row('unsent-first');
+      await retained.getByText(await ui.t('newChat.remoteOutbox.notSent'), { exact: true }).waitFor();
+      await retained.getByRole('button', { name: await ui.t('newChat.remoteOutbox.retry'), exact: true }).waitFor();
+      await retained.getByRole('button', { name: await ui.t('newChat.remoteOutbox.delete'), exact: true }).waitFor();
+      return;
+    }
     assert.equal(await row('question-reply:answered:fixture').count(), 0);
     const visibleOrder = () => page.locator('[data-pending-queue-message]')
       .evaluateAll((rows) => rows.map((item) => item.getAttribute('data-pending-queue-message')));

@@ -312,6 +312,7 @@ vi.mock('../store.js', () => ({
 import {
   acquireSubscriptionAccount,
   codexPoolResetAccountGone,
+  codexResetProviderIdForAccount,
   hasUnavailableSubscriptionPoolAccount,
   isSubscriptionPoolReadUnreachable,
   needsSubscriptionAccountHandoff as probeSubscriptionAccountHandoff,
@@ -3461,6 +3462,9 @@ describe('pooled Codex resets', () => {
     h.pools.openai = { strategy: 'expiring', accounts: [account('default'), account('second')], legacyCodexAccounts: { 'openai-old': 'second' } };
     const view = await readSubscriptionPool('openai');
     expect(view.accounts[1].codexResetProviderId).toBe('openai-old');
+    expect(codexResetProviderIdForAccount('default')).toBe('openai');
+    expect(codexResetProviderIdForAccount('second')).toBe('openai-old');
+    expect(codexResetProviderIdForAccount('third')).toBe('openai-account:third');
     expect(() => pooledCodexResetTarget('openai-account:second')).toThrow('original account connection');
   });
 
@@ -3474,6 +3478,25 @@ describe('pooled Codex resets', () => {
     } } } });
     await pooledCodexResetTarget('openai-account:second')!.refresh();
     expect(await hasRestoredPooledCodexQuota('openai-account:second', 'mine', null)).toBe(true);
+  });
+
+  // Regression: routine non-redeemed auto-reset checks must not announce a fake resetAccountId event.
+  it('emits a routine usage notification instead of resetAccountId when announceReset is false', async () => {
+    h.pools.openai = { strategy: 'expiring', accounts: [account('default'), account('second')] };
+    const events: Array<{ provider: string; resetAccountId?: string; change?: string }> = [];
+    const unsubscribe = onSubscriptionAccountsChanged((provider, resetAccountId, change) => {
+      events.push({ provider, resetAccountId, change });
+    });
+    try {
+      await pooledCodexResetTarget('openai-account:second')!.refresh({ announceReset: false });
+      await pooledCodexResetTarget('openai-account:second')!.refresh({ announceReset: true });
+      expect(events).toEqual([
+        { provider: 'openai', resetAccountId: undefined, change: 'usage' },
+        { provider: 'openai', resetAccountId: 'second', change: undefined },
+      ]);
+    } finally {
+      unsubscribe();
+    }
   });
 });
 
@@ -4238,6 +4261,42 @@ describe('tasks using imported Codex connections', () => {
     await expect(agent.startSession({ ...options, ...execution, providerId: 'openai-other' }))
       .rejects.toThrow('The task subscription account changed');
     expect(start).toHaveBeenCalledTimes(2);
+  });
+
+  // Regression (unit): starting fresh (no resumeSessionId) on a merged legacy alias when the
+  // task binding points at another account through the target pool must re-pin the alias's own
+  // account instead of looping on "The task subscription account changed", while resumes still reject.
+  it('allows a fresh start on a merged legacy alias with a cross-provider task binding while rejecting resumes', async () => {
+    const model = 'gpt-5.4';
+    const target = 'openai-sub-target';
+    h.pools.openai = {
+      strategy: 'order',
+      accounts: [account('imported'), account('second')],
+      legacyCodexAccounts: { 'openai-old': 'imported' },
+    };
+    h.created[target] = { kind: 'openai', name: 'Target Pool', account: 'second' };
+    h.placement['openai:imported'] = target;
+    h.placement['openai:second'] = target;
+    h.bindings.set('task:cross', { providerId: 'openai', accountId: 'second', via: target });
+    const start = vi.fn<BaseAgent['startSession']>(async () =>
+      ({ id: 'fresh-thread', close: async () => {} } as AgentSessionHandle));
+    const agent = withSubscriptionAccounts({ kind: 'codex', startSession: start } as unknown as BaseAgent);
+    // Resuming an existing native thread across accounts must still fail closed.
+    await expect(agent.startSession({
+      sessionId: 'cross', model, providerId: 'openai-old', resumeSessionId: 'old-thread', workingDir: '.',
+    })).rejects.toThrow('The task subscription account changed');
+    expect(start).not.toHaveBeenCalled();
+    // Fresh start without native history drops the stale cross-provider binding and pins the alias's own account.
+    const fresh = await agent.startSession({
+      sessionId: 'cross', model, providerId: 'openai-old', workingDir: '.',
+    });
+    try {
+      expect(start).toHaveBeenCalledOnce();
+      expect(start.mock.calls[0][0][NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir).toBe('openai/imported');
+      expect(h.bindings.get('task:cross')).toMatchObject({ accountId: 'imported', via: 'openai-old' });
+    } finally {
+      await fresh.close();
+    }
   });
 
   // Hosted forks have a validated hostedForkAccess instead of deviceHosted.
@@ -6184,6 +6243,12 @@ describe('native account assignment on the executing computer', () => {
     const row = (providerId: string) => ({ providerId, agentKind: kind === 'anthropic' ? 'cc' : 'codex', sdkSessionId: 'switch-history' });
     expect(await needsSubscriptionAccountHandoff('switch', row(kind))).toBe(false);
     expect(await needsSubscriptionAccountHandoff('switch', row(created!))).toBe(true);
+    // Once native history is already cleared (sdkSessionId=null), local probes must not request
+    // repeated handoffs for cross-provider or paused bindings.
+    expect(await needsSubscriptionAccountHandoff('switch', { ...row(created!), sdkSessionId: null })).toBe(false);
+    h.pools[kind]!.accounts[0]!.paused = true;
+    expect(await needsSubscriptionAccountHandoff('switch', { ...row(kind), sdkSessionId: null })).toBe(false);
+    h.pools[kind]!.accounts[0]!.paused = false;
     // Isolated-sandbox regression: the picker showed the task's account and quota under every
     // provider of the kind, although another provider would hand the task over to its own account.
     expect((await readSubscriptionPool(kind, false, 'switch')).boundAccountId).toBe('default');

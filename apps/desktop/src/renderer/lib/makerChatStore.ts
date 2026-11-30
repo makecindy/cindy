@@ -59,7 +59,7 @@ import { HISTORY_VIEW_VERSION, HISTORY_WORK_PATCH_CHANNEL, HistoryViewController
 import type { CindyRegion } from '@cindy/maker-shared/brand-identity';
 import { nextHistoryCacheReceipt, isHistoryCacheReceipt, historyCacheReceiptFollows, mergeHistoryPrefetchRequest, readContinuousHistoryPage, type HistoryCacheReceipt, type HistoryPrefetchRequest } from '@cindy/maker-shared/message-window';
 import { isHistoryDetailTool, hasVisibleHistoryResult, historyViewEndMs } from '@cindy/maker-shared/message-window';
-import { SESSION_SYNC_CHANNEL, projectionContainsInput, remoteInputRefusal } from '@cindy/device-link';
+import { SESSION_SYNC_CHANNEL, projectionContainsInput, remoteInputRefusal, type UnsentInputMutation } from '@cindy/device-link';
 import { isRemoteTextDelta, readRemoteTextSnapshot, reconcileRemoteText, consumeRemoteSessionSync } from '@cindy/maker-shared/message-window';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import {
@@ -505,6 +505,8 @@ function parseReconnectHandoff(reason: unknown, value: unknown): ReconnectHandof
 }
 
 export interface ChatMessage {
+  /** Presentation-only timestamp for placing a retained row in the message stream. */
+  unsentInputReceivedAt?: number;
   /** Local durable-push order, retained by the display cache. */
   cacheReceipt?: HistoryCacheReceipt;
   /** Private Bot reply provenance, projected from persisted/live agent metadata. */
@@ -2940,6 +2942,7 @@ export interface SessionChatState {
    * it.
    */
   pendingQueue: QueuedMessage[];
+  unsentInputs?: AgentInputProjection['unsentInputs'];
   /**
    * Messages currently being delivered as same-turn 插话.
    *
@@ -3145,6 +3148,7 @@ export type SessionChatLightState = Pick<
   | 'planViewerState'
   | 'lastExpandedPlanViewerState'
   | 'pendingQueue'
+  | 'unsentInputs'
   | 'steeringQueueClientIds'
   | 'steerUnsupported'
   | 'queuePaused'
@@ -5515,6 +5519,10 @@ function applyInputProjection(
   const remoteProjection = isRemoteSessionSticky(projection.sessionId);
   const optimisticRecords = remoteOptimisticSendRecords(projection.sessionId);
   const withdrawnIds = new Set(remoteProjection ? projection.withdrawnQueueClientIds : undefined);
+  const unsentClientIds = new Set(projection.unsentInputs?.map(({ item }) => item.clientId));
+  for (const clientId of unsentClientIds) {
+    if (optimisticRecords?.has(clientId)) clearRemoteOptimisticSend(projection.sessionId, clientId);
+  }
   for (const clientId of withdrawnIds) {
     if (optimisticRecords?.has(clientId)) clearRemoteOptimisticSend(projection.sessionId, clientId);
   }
@@ -5575,6 +5583,7 @@ function applyInputProjection(
     externalQueueDeparted = remoteProjection && s.pendingQueue.some(
       (item) => !optimisticRecords?.has(item.clientId)
         && !withdrawnIds.has(item.clientId)
+        && !unsentClientIds.has(item.clientId)
         && !currentQueueIds.has(item.clientId)
         && !persistedMessageIds.has(item.clientId),
     );
@@ -5615,6 +5624,7 @@ function applyInputProjection(
       (item) =>
         item.isPendingEnqueue === true &&
         !withdrawnIds.has(item.clientId) &&
+        !unsentClientIds.has(item.clientId) &&
         !currentQueueIds.has(item.clientId) &&
         !persistedMessageIds.has(item.clientId),
     );
@@ -5647,6 +5657,7 @@ function applyInputProjection(
     // 保留, 之后 localDb.messages.onCreated 广播按 clientId dedupe 不会重复。
     const queuedIds = new Set(pendingQueue.map((q) => q.clientId));
     for (const clientId of withdrawnIds) queuedIds.add(clientId);
+    for (const clientId of unsentClientIds) queuedIds.add(clientId);
     const dedupedMessages =
       queuedIds.size > 0 && s.messages.some((m) => m.isPendingPersist && queuedIds.has(m.clientId))
         ? s.messages.filter((m) => !(m.isPendingPersist && queuedIds.has(m.clientId)))
@@ -5729,6 +5740,7 @@ function applyInputProjection(
       remoteQueueSnapshot: snapshot,
       messages,
       pendingQueue,
+      unsentInputs: projection.unsentInputs,
       steeringQueueClientIds: projection.steeringQueueClientIds,
       // Older hosts omit it: steer stays available, as before.
       steerUnsupported: projection.steerUnsupported === true,
@@ -11195,6 +11207,7 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
     planViewerState: state.planViewerState,
     lastExpandedPlanViewerState: state.lastExpandedPlanViewerState,
     pendingQueue: state.pendingQueue,
+    unsentInputs: state.unsentInputs,
     steeringQueueClientIds: state.steeringQueueClientIds,
     steerUnsupported: state.steerUnsupported,
     queuePaused: state.queuePaused,
@@ -16164,6 +16177,13 @@ function removeFromQueue(sessionId: string, clientId: string): void {
     });
 }
 
+async function mutateUnsentInput(sessionId: string, unsentInput: UnsentInputMutation): Promise<void> {
+  await runInputProjectionOperation(sessionId, input => input.remove(sessionId, null, {
+    ...getRemoteInputClearBoundaryOpts(sessionId),
+    unsentInput,
+  }));
+}
+
 /**
  * F-QUEUE-DEFER: 编辑一条已入队但尚未派发的消息文本。仅替换 text/persistedContent/
  * chatMessage.content，附件、@mention、model、effort、permissionMode、workingDir
@@ -20241,6 +20261,7 @@ export const makerChatStore = {
   setQueueEditLock,
   /** F-QUEUE-DEFER: remove a single queued message by clientId (✕ button). */
   removeFromQueue,
+  mutateUnsentInput,
   /** F-QUEUE-DEFER: edit a single queued message's text (✏️ button). */
   updateQueueItem,
   updateQueueItemContent,

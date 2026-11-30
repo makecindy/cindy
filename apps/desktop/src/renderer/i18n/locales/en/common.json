@@ -2881,7 +2881,7 @@
       "openLogsDirError": "Failed to open logs directory",
       "autoUpdateLabel": "Install updates while idle",
       "autoUpdateDescription": "After an update finishes downloading, restart the app to install it when this computer has been idle for 10 minutes and no tasks are running.",
-      "linuxUpdateDescription": "System .deb installs request your system password, so updates apply only when you choose to restart. Managed user installs need no password and can install while idle. Other installations use their package manager.",
+      "linuxUpdateDescription": "System .deb installs require your system password to update, so updates apply when you choose to restart. Other installations update through their package manager.",
       "autoUpdateEnabledToast": "Idle update installation enabled",
       "autoUpdateDisabledToast": "Idle update installation disabled",
       "autoUpdateSaveFailed": "Failed to save auto-update settings",
@@ -4945,7 +4945,7 @@
       "clearAria": "Unbind IM bot",
       "clearConfirm": {
         "title": "Unbind IM bot?",
-        "description": "Unbinding will close the WebSocket connection and remove the locally stored App ID / App Secret / owner openId. To re-enable, you'll need to recreate or re-enter the credentials.",
+        "description": "Unlinking disconnects the bot and removes its locally saved credentials and owner binding. You can authorize again by scanning a QR code or opening a link.",
         "confirm": "Unbind",
         "cancel": "Cancel"
       },
@@ -4960,7 +4960,19 @@
         "hint": "Sends a private message via the linked Feishu or Lark bot; only when the window is unfocused.",
         "disabledHint": "First set up the bot and DM it once to complete binding."
       },
-      "bind": "Bind"
+      "bind": "Bind",
+      "qr": {
+        "description": "Scan with Feishu or Lark, or open the authorization link. Confirm to connect your bot automatically.",
+        "qrAlt": "Feishu / Lark authorization QR code",
+        "expiresIn": "QR code expires in {{seconds}} seconds",
+        "openLink": "Open authorization link",
+        "cancel": "Cancel authorization",
+        "begin": "Authorize bot",
+        "retry": "Authorize again",
+        "connecting": "Connecting your bot…",
+        "cardActionHint": "A bot created by scanning only subscribes to message events. Add the card action event in the open platform to use card buttons.",
+        "cardActionHintAction": "Open the open platform ↗"
+      }
     },
     "wechatBot": {
       "title": "Personal WeChat",
@@ -9774,6 +9786,8 @@
         "settingsPageUnavailable": "Open Cindy on {{device}} to use this plugin’s settings page. This version of the target computer cannot display it remotely.",
         "offlineNotice": "{{device}} is offline. Management is unavailable until the connection is restored.",
         "publishOnTarget": "Publish plugins in Cindy on {{device}}, or update Cindy on that computer to publish remotely.",
+        "updateRequired": "Update Cindy on {{device}} to read its plugins.",
+        "fileInstallUnavailable": "{{device}} cannot install plugins from a file right now. Installed plugins keep their enabled and approval settings. Plugins that need a browser cannot run for now.",
         "managingTarget": "Managing {{device}}",
         "managingDescription": "Changes are saved on this computer.",
         "viewingTarget": "Installed on {{device}}",
@@ -13336,6 +13350,14 @@
       "projectUnavailableItem": "Move to “{{device}}” · limited project support",
       "projectUnavailableMeta": "Limited project support",
       "projectUnavailableNote": "Chat history still syncs. Project rules and automations don’t apply on “{{device}}”.",
+      "projectDesktopNotificationUnavailable": "Project automations run as usual. The cloud cannot send desktop notifications. Your notification settings apply again when you move back to a desktop.",
+      "projectSchedules": {
+        "title": "Project automations",
+        "skipped": "Schedules unavailable on this device ({{count}})",
+        "configuration": "The settings could not be read or use features unavailable on this device.",
+        "empty": "No project schedules are available on this device.",
+        "more": "Showing the first 20 schedules."
+      },
       "targetOutdatedItem": "Move to “{{device}}” · older version of Cindy",
       "targetOutdatedMeta": "Older version of Cindy",
       "olderTargetNote": "Chat history still syncs. Project rules and automations apply after you update Cindy on “{{device}}”.",
@@ -13587,7 +13609,8 @@
           "label": "How to connect",
           "existing": "Use the bot already set up in Cindy",
           "manual": "Enter new credentials",
-          "moveNote": "The bot moves out of Settings → IM bots, which will be left empty. Its chats continue with {{name}}."
+          "moveNote": "The bot moves out of Settings → IM bots, which will be left empty. Its chats continue with {{name}}.",
+          "manualFeishu": "Create a new bot by QR code"
         },
         "imessage": {
           "serverUrlLabel": "BlueBubbles server",
@@ -13655,7 +13678,11 @@
         "resetReadAloud": "Reset read-aloud settings",
         "title": "Realtime Audio",
         "add": "Add realtime audio models",
-        "off": "Use text to speech"
+        "off": "Use text to speech",
+        "proTitle": "Realtime Voice Pro",
+        "proCostHint": "Pro tier offers stronger spoken understanding and instruction following at a higher usage rate billed to your account.",
+        "byokHint": "You can also bring your own API key (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM, or compatible proxies).",
+        "manageByok": "Bring Your Own Key"
       },
       "openConversation": "Open conversation",
       "inCallWith": "In a call with {{name}}",
@@ -13719,6 +13746,7 @@
       "catalogError": "Couldn’t load or save speech settings. Try again.",
       "start": "Start talking",
       "resume": "Resume",
+      "reconnect": "Reconnect",
       "retrySend": "Reconnect and send",
       "mute": "Mute",
       "interrupt": "Stop reading",
@@ -13730,11 +13758,12 @@
         "questionElsewhere": "A question is waiting in the task · call continues",
         "idle": "Ready when you are",
         "connecting": "Connecting to speech recognition…",
+        "reconnecting": "Connection lost · reconnecting ({{attempt}}/{{maxAttempts}})…",
         "listening": "Listening",
         "thinking": "Thinking…",
         "speaking": "Speaking…",
         "paused": "Paused · microphone off",
-        "error": "Paused · microphone off",
+        "error": "Voice connection lost · microphone off",
         "question": "Choose an option · say its number or name",
         "confirmation": "Waiting for your confirmation · microphone off",
         "preparing": "Preparing voice…",
@@ -16327,6 +16356,7 @@
     "imageMissing": {
       "title": "Image missing",
       "unavailable": "Image Unavailable",
+      "remote": "This image is on another device and can't be shown here",
       "loading": "Loading image…"
     },
     "newMessageIndicator": {
@@ -16442,6 +16472,7 @@
       "credentialSwitchBusy": "Another Codex task is still running, so the provider for this session can't be applied yet (the shared Codex process needs a restart). Retry after those tasks finish.",
       "accountBoundaryPending": "Cindy is still switching account state, so this task can't start yet. Wait a moment, then press Retry. If this keeps happening, restart Cindy.",
       "codexThreadStale": "Codex auth mode changed — this session can't continue. Start a new session to apply it.",
+      "codexTaskLoginDisconnected": "The Codex login used by this task was disconnected. Sign in to ChatGPT again, then retry.",
       "codexSharedAuthLinkUnavailable": "Codex on this computer is signed in, but this task can’t reach that login: the link to it can’t be created (on Windows a standard account usually can’t create it). Make sure {{appName}} on this computer may create that link (on Windows, run it once as administrator or turn on developer mode), then click “Retry”. You can also click “Sign In to ChatGPT Again” so Cindy uses a sign-in of its own for this task.",
       "codexResumeNotReady": "Codex can't resume this task right now. Try again in a little while.",
       "claudeGatewayOpusPlanMismatch": "This Opus request went through XD Gateway, not your Claude.ai subscription. That gateway route rejected the model. Switch to your Claude.ai subscription and retry, or choose another model.",
@@ -16719,7 +16750,7 @@
       "fetching": "Fetching file from remote…",
       "fetchFailed": "Failed to fetch file from remote",
       "notFound": "File not found on remote",
-      "outsideWorkdir": "This file is outside the session working directory and can't be accessed in remote sessions yet",
+      "outsideWorkdir": "This file is outside the session working directory and can't be accessed in remote sessions yet; copy it into the session working directory to open it",
       "staleCopy": "Remote connection unavailable — showing a local cached copy (may be outdated)",
       "staleBadge": "Cached copy",
       "downloadToLocal": "Download to this computer",
@@ -19004,6 +19035,7 @@
     "ultra": "Ultra"
   },
   "scheduler": {
+    "remotePiNotFoundHint": "The Pi session on the selected remote computer reported this error during the turn. Check the Pi logs and model connection on that computer.",
     "billingWait": "Waiting for credits or subscription recovery. After restoring access, send a message using this connection to resume scheduled runs.",
     "prTrigger": {
       "fallback": "Scheduled checks will continue while GitHub App notifications are unavailable.",
@@ -21182,6 +21214,9 @@
     "errors": {
       "piStartupCloudFile": "A cloud-only instruction file may be delaying Pi startup: {{path}}. Download this file in Finder, wait until it is available locally, then retry. The timeout may have another cause.",
       "remoteEngineMissing": "The remote computer has no available engine. Install an engine on that computer, restart Cindy, and try again.",
+      "remoteEngineMissingOnDevice": "No engine is available on {{deviceName}}. Install an engine on that computer, restart {{appName}}, and try again.",
+      "remotePiSelectionInvalid": "The selected Pi version is unavailable on the remote computer. Restore a working Pi version on that computer. In the desktop app, use Settings → About → Manage Pi version. Restart {{appName}} and try again.",
+      "remotePiSelectionInvalidOnDevice": "The selected Pi version is unavailable on {{deviceName}}. Restore a working Pi version on that computer. In the desktop app, use Settings → About → Manage Pi version. Restart {{appName}} and try again.",
       "remoteCapabilityUnavailable": "The current server or computer does not support this action yet.",
       "scheduleRemoteAgentLocationUnsupported": "This device cannot run a scheduled task’s Agent on another device yet.",
       "scheduleDesktopNotificationUnsupported": "This device does not support desktop notifications yet",
@@ -21192,6 +21227,8 @@
       "openFileFailed": "Cannot open file in system",
       "emptyResponse": "The model returned no content. Try again. If the context is very long, switch models.",
       "turnFailed": "The task failed (the model returned no error detail). Try again.",
+      "sessionInterrupted": "The session stopped unexpectedly before this turn finished, so the result is unconfirmed. Check what has already been done.",
+      "sessionClosedMidTurn": "The session was closed before this turn finished, so the result is unconfirmed. Check what has already been done.",
       "sendFailed": "Send failed: {{message}}",
       "steerNoActiveTurn": "No task is currently running, so this message cannot be steered",
       "steerRequiresRestart": "Steer needs a desktop restart before it can take effect; this message was not cleared",
@@ -21221,7 +21258,8 @@
       "toolUseLoopDetectedWithCount": "The model kept repeating invalid tool calls, so Cindy stopped this turn after {{count}} failures to prevent an infinite loop. Send a new message to continue.",
       "toolUseLoopDetectedConsecutiveWithCount": "The model repeated the same tool call {{count}} times, so Cindy stopped this turn to prevent an infinite loop. Send a new message to continue.",
       "toolUseLoopDetectedPingPongWithCount": "The model kept cycling between tool calls, so Cindy stopped this turn after detecting {{count}} calls in the loop. Send a new message to continue.",
-      "toolUseLoopDetectedRotationWithCount": "The model kept rotating through tool calls, so Cindy stopped this turn after detecting {{count}} calls in the loop. Send a new message to continue."
+      "toolUseLoopDetectedRotationWithCount": "The model kept rotating through tool calls, so Cindy stopped this turn after detecting {{count}} calls in the loop. Send a new message to continue.",
+      "credentialSaveFailed": "Could not save the bot credentials. Retry."
     },
     "validation": {
       "feishuFieldsRequired": "App ID and App Secret are both required",
@@ -21310,6 +21348,10 @@
       "customRolePredefinedError": "Custom role name cannot use a predefined role name",
       "agentLabel": "Agent",
       "permissionLabel": "Permission Mode",
+      "permissionRestoreDefault": "Restore default ({{mode}})",
+      "permissionFollowingDefault": "Following default ({{mode}})",
+      "permissionRestoreFailed": "Could not restore the default Worker permission. Reopen the Worker form and try again",
+      "permissionRestoreWindowUnavailable": "Could not restore the default Worker permission. Open the Cindy main window on the task’s computer and try again",
       "noAvailableModels": "No available {{agent}} model. Check the provider connection and credentials in Settings.",
       "savedModelUnavailable": "The saved model or its source is unavailable.",
       "pluginEngineNoWorktree": "Plugin engine Workers can't use a worktree. Turn off the worktree option to create this Worker.",
@@ -23294,6 +23336,14 @@
     "actionFailed": "This plugin action could not be completed. Try again."
   },
   "mcpApps": {
+    "sessionDisabled": "This task’s plugin is disabled.",
+    "sessionUninstalled": "This task’s plugin is uninstalled.",
+    "sessionPluginDetails": "Manage plugin",
+    "sessionSource": "Task source",
+    "sessionSource_all": "All tasks",
+    "sessionSource_ordinary": "Regular tasks",
+    "sessionSource_plugins": "Plugin tasks",
+    "sessionOffline": "The computer that provides this page is offline.",
     "composerDragFailed": "Couldn’t add the attachment. Drag it again or select “Add to composer”.",
     "composerAttachmentFormat": "Use an image, PDF or plain text file up to 64 MiB.",
     "composerAttachmentBusy": "Wait a moment, then add the attachment again.",
@@ -24312,8 +24362,9 @@
       "computers_one": "{{count}} computer",
       "computers_other": "{{count}} computers",
       "hiddenTag": "Hidden",
-      "show": "Show in the model picker",
-      "routedAccounts": "Each of these accounts is its own source in the Smart routing route “{{route}}”: which one is used and in what order is set there.",
+      "show": "Offer this route when choosing a model",
+      "hiddenHint": "Off. Sources appear separately in the model picker. Your sources and their order are saved. Tasks already using this route keep using it.",
+      "routedAccounts": "When you choose the “{{route}}” smart route, each account is a separate source. When a computer group picks this computer, it uses only accounts on this computer.",
       "viewInRouting": "View in Smart routing"
     },
     "sources": {

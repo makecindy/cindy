@@ -11,7 +11,7 @@ import type { RestoredCloudAvatar } from './avatarRestore.js';
 import type { BotModelRoute } from '../../shared/botModelChain.js';
 import type { CompanionProjectIo } from './project.js';
 import { backupTeammateProject, teammateStoreMemoryDirs } from './projectHostCore.js';
-import { botProfileVersions, botProfiles, botSessionLinks, messages, sessions } from '../localDb/schema.js';
+import { botProfileVersions, botProfiles, botSessionLinks, messages, schedules, sessions } from '../localDb/schema.js';
 import { sessionCanRead } from '../cindy-media/ledger.js';
 import { taskImageRoots } from '../cindy-media/taskImageDeliveryCore.js';
 import { inferBotTemplatePresetId } from '../../shared/botTemplatePreset.js';
@@ -216,7 +216,7 @@ function createMaterializer(input: CompanionCloudHostPorts): MaterializeLocal {
     },
     applyAutomations: async (botId, rows, fence) => {
       fence.assertCurrent();
-      await applyProjectAutomations({ botId, rows, io: input.projectIo, selfDeviceId: input.selfDeviceId?.() ?? null,
+      return applyProjectAutomations({ botId, rows, io: input.projectIo, selfDeviceId: input.selfDeviceId?.() ?? null,
         assertCurrent: fence.assertCurrent, ...(input.log ? { log: input.log } : {}) });
     },
     applyWorkbench: async (botId, value, fence, options) => {
@@ -444,6 +444,15 @@ export function createCompanionCloudHostCore(input: CompanionCloudHostPorts): Co
         `${createHash('sha256').update(`${endpoint}\n${humanActorId}`).digest('hex')}.json`),
       current, log: input.log,
     }),
+    async hasProjectAutomations(botId) {
+      const owner = activeOwnerScopeKey();
+      const db = getDbClient().drizzle;
+      const workingDir = await input.projectIo.projectDir(botId);
+      if (!workingDir || activeOwnerScopeKey() !== owner) return false;
+      const [plan] = await db.select({ id: schedules.id }).from(schedules)
+        .where(and(eq(schedules.source, 'project'), eq(schedules.workingDir, workingDir))).limit(1);
+      return !!plan && activeOwnerScopeKey() === owner;
+    },
     readValues: async (botId, scope) => {
       if (scope !== 'skills') return readCompanionValues(botId, input.selfDeviceId?.() ?? null);
       const userDataDir = ownerScopedUserDataPath();

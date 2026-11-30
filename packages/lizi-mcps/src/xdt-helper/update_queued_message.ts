@@ -21,6 +21,9 @@ export type QueuedMessageControlErrorCode =
   | 'NOT_LEAD_MESSAGE'
   | 'NOT_ORCA_MESSAGE'
   | 'MESSAGE_CONSUMING'
+  | 'MESSAGE_HELD'
+  | 'QUEUE_HELD_BOUNDARY'
+  | 'QUEUE_HAS_HELD'
   | 'QUEUE_CHANGED'
   | 'INVALID_ARGS';
 

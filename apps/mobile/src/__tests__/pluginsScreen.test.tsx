@@ -134,7 +134,11 @@ vi.mock("expo-router", () => ({
 }));
 vi.mock("@/utils/backGuard", () => ({ goBackGuarded: vi.fn() }));
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }),
+  useTranslation: () => ({
+    t: (key: string, options?: { device?: string }) =>
+      key === "plugins.updateComputer" && options?.device ? `${key}: ${options.device}` : key,
+    i18n: { language: "en" },
+  }),
 }));
 vi.mock("lucide-react-native", () =>
   Object.fromEntries(
@@ -780,19 +784,27 @@ it("shows a failed computer lookup as an error, suppressing misleading sort noti
 });
 // Regression: a legacy computer's missing collection hid an empty, healthy US Host.
 // Unit: real PluginsScreen entry; three targets, one failed old peer and one empty healthy peer.
+// The old-peer notice must name the selected computer without offering a retry.
 it("shows the selected computer's empty plugin list despite another computer's unsupported channel", async () => {
   fixture.extraDevices = [
     { deviceId: "cloud", name: "Cloud", platform: "linux", remoteControlEnabled: true },
     { deviceId: "old", name: "Old", platform: "linux", remoteControlEnabled: true },
   ];
   fixture.listHasRows = false;
-  fixture.listError = "CHANNEL_NOT_ALLOWED";
+  fixture.listError = "[CHANNEL_NOT_ALLOWED] channel 'maker:remote-resources:list' not allowed remotely";
   fixture.listFailedDeviceIds = ["old"];
   await act(async () => root.render(createElement(PluginsScreen)));
+  expect(fixture.props.get("directory")).toMatchObject({ error: true, errorMessage: "plugins.partialListUnavailable" });
   await act(async () => fixture.props.get("directory").onDeviceChange("cloud"));
   expect(fixture.props.get("directory")).toMatchObject({ deviceId: "cloud", items: [], error: false });
   await act(async () => fixture.props.get("directory").onDeviceChange("old"));
-  expect(fixture.props.get("directory").error).toBe(true);
+  expect(fixture.props.get("directory")).toMatchObject({
+    error: true, errorMessage: "plugins.updateComputer: Old", retryable: false,
+  });
+  fixture.platform = "android";
+  await act(async () => root.render(createElement(PluginsScreen)));
+  expect(element.textContent).toContain("plugins.updateComputer: Old");
+  expect(element.textContent).not.toContain("plugins.detail.action.retry");
 });
 it("keeps the shared no-host message as an empty state when the computer lookup succeeds", async () => {
   fixture.devicesAbsent = true;

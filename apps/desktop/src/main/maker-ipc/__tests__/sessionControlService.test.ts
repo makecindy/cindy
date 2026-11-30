@@ -1,3 +1,5 @@
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { formatForwardedRequest } from '../../../shared/forwardedRequest.js';
 import { describe, expect, it, vi } from 'vitest';
 import { createXdtHelperMcpServer } from '@cindy/mcps';
@@ -5,6 +7,10 @@ import { handlePluginHostToolRequest } from '../../cindy-brain/hostToolSlot.js';
 import { authorizePluginHostToolCall, getPluginHostToolCaller } from '../../mcp-integrations/hostToolCaller.js';
 import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 
+import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
+import { createDbClientForHandle } from '../../localDb/client/createDbClientForHandle.js';
+import * as schema from '../../localDb/schema.js';
+import { readCanonicalSessionActivity } from '../sessionActivityProjection.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import { admitPluginTaskAction, admitTaskAction } from '../taskActionAuthorization.js';
 import {
@@ -818,6 +824,46 @@ describe('session control domain service', () => {
         }),
       },
     );
+  });
+
+  it('returns idle from get_session_runtime for a deleted task with a retained error', async () => {
+    const sqlite = new Database(':memory:');
+    const client = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite, { schema }) });
+    const { deps } = setup({ live: false });
+    const control = createSessionControlService({
+      ...deps,
+      getSessionActivitySnapshot: readCanonicalSessionActivity,
+    });
+    const server = createXdtHelperMcpServer({ sessionControl: control },
+      { agentKind: 'codex', workingDir: '', sessionId: 'caller' });
+    try {
+      sqlite.exec(`
+        CREATE TABLE sessions (
+          id TEXT PRIMARY KEY, status TEXT, title TEXT, active_turn_started_at INTEGER,
+          last_turn_ended_at INTEGER, cleared_at INTEGER
+        );
+        CREATE TABLE messages (
+          session_id TEXT, role TEXT, content TEXT, created_at INTEGER, rewind_at INTEGER
+        );
+        INSERT INTO sessions VALUES ('target', 'deleted', 'Deleted Worker', 100, 200, NULL);
+        INSERT INTO messages VALUES ('target', 'error', '{"message":"historical"}', 200, NULL);
+      `);
+      setCurrentDbClient(client, 'test-owner');
+
+      const result = await server.hostTools.call('get_session_runtime', { session_id: 'target' });
+      const payload = result.content[0];
+      expect(JSON.parse(payload.type === 'text' ? payload.text : '{}')).toMatchObject({
+        ok: true, record_status: 'deleted', phase: 'idle', active: false, attention: false,
+        current_action_summary: null, last_activity_at: new Date(200).toISOString(),
+      });
+      expect(sqlite.prepare('SELECT role, content FROM messages').get()).toEqual({
+        role: 'error', content: '{"message":"historical"}',
+      });
+    } finally {
+      clearCurrentDbClient(client);
+      sqlite.close();
+      await server.close();
+    }
   });
 
   it('forwards an atomic runtime patch only after the target is known to exist', async () => {

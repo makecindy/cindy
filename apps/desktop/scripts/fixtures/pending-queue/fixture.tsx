@@ -4,6 +4,7 @@ import { appendPendingQueueItems } from '../../../src/renderer/components/chat/p
 import { findStopIndex } from '../../../src/renderer/components/new-chat/pendingQueueHold';
 import { mountPage } from '../../ui-page/harness';
 import { PendingQueueBubble } from '../../../src/renderer/components/chat/PendingQueueBubble';
+import { UserMessage } from '../../../src/renderer/components/chat/UserMessage';
 import type { QueuedMessage } from '../../../src/renderer/lib/makerChatStore';
 function entry(clientId: string, text: string): QueuedMessage {
   return {
@@ -107,7 +108,23 @@ function HoldFixture() {
   );
 }
 
+function UnsentFixture() {
+  const [visible, setVisible] = useState(true);
+  const old = entry('unsent-first', '把评审记录整理成三条待办。');
+  const sent = entry('sent-second', '先核对今天的交付时间。').chatMessage;
+  return <main className="mx-auto flex max-w-[880px] flex-col gap-6 p-6">
+    {visible && <PendingQueueBubble pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+      entry={{ ...old, remoteDelivery: { state: 'failed' } }}
+      retainedUnsent index={-1} count={0} editingClientId={null}
+      steeringClientIds={[]} editLocks={[]} interactionLocks={[]}
+      onEdit={() => {}} onRemove={() => {}} onMove={() => {}}
+      onRetryDelivery={() => setVisible(false)} onDiscardDelivery={() => setVisible(false)} />}
+    <UserMessage pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} {...sent} workingDir="/fixture" />
+  </main>;
+}
+
 void mountPage({
   route: '/sessions/queue-fixture',
-  render: (ctx) => (ctx.case ?? '').startsWith('hold') ? <HoldFixture /> : <Fixture />,
+  render: (ctx) => ctx.case === 'unsent' ? <UnsentFixture />
+    : (ctx.case ?? '').startsWith('hold') ? <HoldFixture /> : <Fixture />,
 });

@@ -7,8 +7,9 @@ import { once } from 'node:events';
 import WebSocket, { WebSocketServer } from 'ws';
 import { COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL, COMPANION_CLOUD_FLUSH_CHANNEL,
   COMPANION_CLOUD_MERGE_CHANNEL, COMPANION_CLOUD_TARGETS_CHANNEL, DeviceLinkClient, PROTOCOL_VERSION,
-  REMOTE_RESOURCE_LIST_CHANNEL } from '@cindy/device-link';
+  PROVIDER_SHARE_RELAY_CAPABILITY, providerShareHostPeer, REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL } from '@cindy/device-link';
 import { createHostDeviceLink } from '../src/device-link.ts';
+import { createHostAttachments } from '../src/attachments.ts';
 import { createHostService } from '../src/service.mjs';
 import { createHostWorktreeLifecycle } from '../src/agent/worktree-lifecycle.ts';
 import { configureAppDataDir } from '../../desktop/src/main/userDataPath.ts';
@@ -29,6 +30,7 @@ import { createHostMakerLifecycleHooks } from '../src/agent/runtime.ts';
 import { createHostStartOptions } from '../src/agent/start-options.ts';
 import { createHostModelContext } from '../src/agent/model-context.ts';
 import { createInputQueue } from '../src/agent/input-queue.mjs';
+import { createHostOrca } from '../src/agent/orca.ts';
 import { createUserInputEnqueue } from '../src/agent/user-input.ts';
 import { createFakeMaker } from '../src/test-support/input-queue-maker.mjs';
 import { createEventHub } from '../src/events.mjs';
@@ -37,6 +39,8 @@ import { getPersistedInputClientIds, loadAgentInputQueueSnapshotState, saveAgent
 import { directRoomClientId } from '../../desktop/src/main/companion-cloud/directRoom.ts';
 import { runDeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.ts';
 import { createHostMessageStore } from '../src/message-store.ts';
+import { createHostScheduler } from '../src/agent/scheduler.ts';
+import { teammateWorkspaceDir } from '../../desktop/src/main/maker-ipc/botProjectMemory.ts';
 
 const until = async (check, reason) => {
   const end = Date.now() + 5000;
@@ -79,17 +83,22 @@ test('starts a handed-over companion with its canonical task and fences a move o
   const devices = new Map();
   server.on('connection', (ws, request) => {
     if (request.url === '/api/device-link/ws') {
-      const match = /^Bearer synthetic-(node-fixture|next-device|phone-fixture)$/.exec(request.headers.authorization ?? '');
+      const match = /^Bearer synthetic-(node-fixture|next-device|phone-fixture|other-account)$/.exec(request.headers.authorization ?? '');
       if (!match) { ws.close(1008); return; }
       const id = match[1];
       devices.set(id, ws);
       ws.on('message', raw => {
         const frame = JSON.parse(raw.toString());
         if (frame.kind === 'hello') ws.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'hello-ack',
-          payload: { serverProtocolVersion: PROTOCOL_VERSION, deviceId: id, userId: 'fixture-owner', capabilities: [] } }));
+          payload: { serverProtocolVersion: PROTOCOL_VERSION, deviceId: id,
+            userId: id === 'other-account' ? 'guest-owner' : 'fixture-owner', capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY] } }));
         else if (frame.kind === 'ping') ws.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'pong' }));
-        else if (frame.dst && devices.get(frame.dst)?.readyState === WebSocket.OPEN)
-          devices.get(frame.dst).send(JSON.stringify({ ...frame, src: id }));
+        else if (frame.dst && devices.get(frame.dst)?.readyState === WebSocket.OPEN) {
+          if (id === 'other-account' && !frame.providerShare) return;
+          const providerShare = frame.providerShare && { ...frame.providerShare,
+            source: id === 'other-account' ? { role: 'guest', memberId: 'guest' } : { role: 'host' } };
+          devices.get(frame.dst).send(JSON.stringify({ ...frame, src: id, ...(providerShare ? { providerShare } : {}) }));
+        }
       });
       ws.once('close', () => { if (devices.get(id) === ws) devices.delete(id); });
       return;
@@ -115,11 +124,18 @@ test('starts a handed-over companion with its canonical task and fences a move o
     ['companion.install.v1', { key: 'companion.install.v1', value: { installationId: 'old-install', deviceId: 'desktop-fixture' }, revision: 1 }]]);
   const roomId = 'fixture-room', sent = [], settlements = [], failures = [], imported = new Map();
   const mirrorWrites = [];
-  const automations = new Map();
-  let paused = false;
-  const automation = { id: 'fixture-daily', name: 'Fixture daily', cronExpr: '0 9 * * *', prompt: 'Document a fixture' };
+  const automation = { id: 'fixture-daily', name: 'Fixture [daily](https://example.invalid)', cronExpr: '0 9 * * *',
+    prompt: 'Document a fixture', preRunHook: { command: 'exit 2' },
+    notify: { desktop: true, feishu: false, wecomGroup: false } };
   preferences.set('companion.automation.v1:fixture-daily', {
-    key: 'companion.automation.v1:fixture-daily', value: { config: automation, paused: true }, revision: 1,
+    key: 'companion.automation.v1:fixture-daily', value: { config: automation, paused: true, originDeviceId: 'node-fixture' }, revision: 1,
+  });
+  const unavailableKey = 'companion.automation.v1:remote-route';
+  const unavailable = { config: { ...automation, id: 'remote-route', name: 'Unsupported route',
+    agentDeviceId: 'other-device', model: 'fixture-model' }, paused: false };
+  preferences.set(unavailableKey, { key: unavailableKey, value: unavailable, revision: 1 });
+  preferences.set('companion.project-rules.v1', {
+    key: 'companion.project-rules.v1', value: { content: 'Project fixture rules\n' }, revision: 1,
   });
   let executions = [];
   let loseCompletion = false;
@@ -132,6 +148,7 @@ test('starts a handed-over companion with its canonical task and fences a move o
   let boundaryDuringRoomRead;
   let rejectDate = false;
   let gateQueueWrite = false;
+  let refuseNextStart = false;
   let homeClock = 0;
   let failListRead = false;
   let failSourceRead = false;
@@ -231,7 +248,8 @@ test('starts a handed-over companion with its canonical task and fences a move o
   t.after(off);
   const maker = createFakeMaker();
   maker.listAgentSkills = async () => ({ skills: [] });
-  let assembly;
+  let assembly, orca;
+  const readSession = createHostSessionReader(botId => assembly?.runtime()?.canRun(botId) === true);
   const companionStart = createHostCompanionStart({
     getMaker: () => maker, getUserName: () => 'Fixture', memoryIndex: async () => '',
     providers: () => [], managedSkills: async () => [], builtinNames: () => new Set(), customServers: async () => [],
@@ -243,9 +261,9 @@ test('starts a handed-over companion with its canonical task and fences a move o
       codexAccountState: () => ({ authenticated: false }) }),
     logger: log, companion: companionStart,
   });
-  const lifecycleHooks = createHostMakerLifecycleHooks(start, { companion: companionStart });
   const createSession = maker.createSession;
   maker.createSession = async opts => {
+    const lifecycleHooks = createHostMakerLifecycleHooks(start, { companion: companionStart, orca, readSessionForRun: readSession });
     try {
       await lifecycleHooks.prepareStartOptions(opts.id, opts);
       const live = await createSession(opts);
@@ -257,33 +275,84 @@ test('starts a handed-over companion with its canonical task and fences a move o
     }
   };
   maker.onSent(id => sent.push({ id, text: maker.getSession(id).sent.at(-1) }));
-  const readSession = createHostSessionReader(botId => assembly?.runtime()?.canRun(botId) === true);
   const persistMessage = createHostMessageStore({ getOwner: getCurrentDbClientSnapshot, publish(message) {
     assembly?.runtime()?.onMessage(message.sessionId);
   } });
   const buildInput = () => createInputQueue({
     getOwner: getCurrentDbClientSnapshot, readSession,
+    createAttachments: ({ assertCurrent }) => createHostAttachments({ getOwner: getCurrentDbClientSnapshot, assertCurrent }),
     mayStartCompanionDispatch: id => assembly?.mayDispatch(id) !== false,
-    getMaker: () => maker, hub, persistMessage,
+    getMaker: () => maker, getOrca: () => orca, hub, persistMessage,
     getPersistedClientIds: getPersistedInputClientIds, loadQueueSnapshot: loadAgentInputQueueSnapshotState,
     persistQueueSnapshot: (id, rows, orcaStopped) => gateQueueWrite
       ? Promise.reject(new Error('fixture failed after accepting')) : saveAgentInputQueueSnapshot(id, rows, orcaStopped),
-    admitLocalRoute: async () => {},
+    admitLocalRoute: async () => {
+      if (refuseNextStart) {
+        refuseNextStart = false;
+        throw new Error('[UNSUPPORTED_CAPABILITY] Fixture startup refusal');
+      }
+    },
   });
   let input = buildInput();
+  const startOrca = async () => {
+    const instance = createHostOrca({
+      profileDir: home, ownerDir: home, current: () => current, getMaker: () => maker, input,
+      selection: { admitLocalRoute: async () => {}, assertReviewSettingsUnlocked: async () => {}, pendingSwitches: new Map() },
+      modelGroups: {}, assertProviderExecutionSupported() {}, readProviderViews: async () => [],
+      readClaudeApiKey: () => null, admitPluginEngine: () => assert.fail('A companion does not admit a Worker'),
+      selfDeviceId: () => 'node-fixture', remoteInvoke: () => assert.fail('A companion does not invoke a Worker'),
+      listDevices: async () => ({ devices: [] }), hasConfirmationChannel: () => false, t: key => key, publish: hub.publish,
+    });
+    await instance.initialize();
+    return instance;
+  };
+  orca = await startOrca();
+  // B2's real intake must feed the same SQLite scheduler that advances
+  // automatic runs. The restored pre-run check is sufficient to observe a
+  // claimed run without introducing another Agent turn into the room fixture.
+  const scheduler = createHostScheduler({
+    teammateProjects: {
+      readModelChain: config => assembly.local().readEffectiveBotModelChain(config),
+      captureHome: async id => (await assembly?.runtime()?.captureScheduleHome(id)) ?? null,
+    },
+    profileHold: () => input.profileHoldReason(),
+    schedulerQueue: () => input.schedulerQueue(),
+    scriptBroker: { async call() { assert.fail('The companion plan only runs a pre-run check'); } },
+    async bootstrapSession() { assert.fail('The pre-run check must skip before creating a task'); },
+    restoreArchivedSessionForSend: async () => {},
+    listProviders: async () => [],
+    agents: () => ['pi'],
+    quietArchive: { lastUserActionAt: () => 0, isBusy: () => false, hasPendingInput: () => false, publish() {} },
+    publish() {}, broadcastSessionPatched() {}, logger: log,
+  });
+  await scheduler.start({ maker, getDb: () => db.drizzle });
+  const engine = scheduler.mcp.getScheduler();
   const enqueueMobile = (id, item, options) => createUserInputEnqueue({ getOwner: getCurrentDbClientSnapshot,
     enqueue: createHostCompanionUserInput({ readSession, runtime: () => assembly?.runtime() ?? null, enqueue: input.enqueue }) })(id, item, options);
   const entry = createHostCompanionEntry({ request, selfDeviceId: () => 'node-fixture',
+    projectAutomationRestoreIssues: id => assembly?.runtime()?.projectAutomationRestoreIssues(id),
     profileHoldGeneration: () => input.profileHoldGeneration(),
     profileHeld: () => input.isHeldForDesktop(), now: () => homeClock + Date.now() });
   const linkUrl = endpoint.replace('http:', 'ws:') + '/api/device-link/ws';
+  let holdEnqueueReply;
+  let holdRemoveReply;
+  const service = createHostService({ profileHold: () => input.profileHoldReason(), input: {
+    enqueue: enqueueMobile, projection: id => input.getProjection(id),
+    remove: (...args) => input.remove(...args), resume: id => input.resume(id),
+  } });
   const deviceLink = createHostDeviceLink({
     profileDir: home, version: 'fixture', worktree: createHostWorktreeLifecycle(home),
     sessionInTurn: id => input.isTurnRunning(id),
     getWsUrl: () => linkUrl, getToken: async () => 'synthetic-node-fixture', canRegister: () => current,
     createWebSocket: openSocket,
     subscribe: hub.subscribe, profileHold: () => input.profileHoldReason(),
-    invoke: createHostService({ profileHold: () => input.profileHoldReason(), input: { enqueue: enqueueMobile } }),
+    inputDelivery: (id, clientIds, supportsUnsent) => input.inputDelivery(id, clientIds, supportsUnsent),
+    async invoke(pathname, body, context) {
+      const result = await service(pathname, body, context);
+      if (pathname === '/api/input/enqueue' && holdEnqueueReply) await holdEnqueueReply();
+      if (pathname === '/api/input/remove' && holdRemoveReply) await holdRemoveReply();
+      return result;
+    },
     companionEntry: entry,
     companionControl: {
       receiveVersion: () => assembly?.receiveVersion() ?? 0,
@@ -293,13 +362,13 @@ test('starts a handed-over companion with its canonical task and fences a move o
         remoteControlEnabled: true, platform: 'darwin' }],
     },
   });
-  const controllers = ['next-device', 'phone-fixture'].map(id => new DeviceLinkClient({
+  const controllers = ['next-device', 'phone-fixture', 'other-account'].map(id => new DeviceLinkClient({
     getWsUrl: () => linkUrl, getToken: async () => `synthetic-${id}`,
     createWebSocket: openSocket,
     getHello: () => ({ platform: id === 'next-device' ? 'darwin' : 'ios', deviceName: id,
       appVersion: 'fixture', remoteControlEnabled: id === 'next-device' }),
   }));
-  const [desktop, phone] = controllers;
+  const [desktop, phone, guest] = controllers;
   desktop.onFrame(frame => {
     if (frame.kind === 'link-open') desktop.sendLinkAccept(frame.src, frame.id, { appVersion: 'fixture', allowlistHash: '' });
     if (frame.kind === 'invoke' && frame.payload.channel === COMPANION_CLOUD_CAPS_CHANNEL)
@@ -311,6 +380,13 @@ test('starts a handed-over companion with its canonical task and fences a move o
     assert.equal(reply.ok, true, JSON.stringify(reply));
     return reply.result;
   };
+  const enqueue = (sessionId, item, peer = desktop) => invoke('maker:input:enqueue', [sessionId, item], peer);
+  const delivery = (sessionId, ...deliveryClientIds) => invoke('maker:input:get-projection',
+    [sessionId, { deliveryClientIds }], phone);
+  const cancel = (sessionId, clientId) => invoke('maker:input:remove', [sessionId, clientId, { durableDelivery: true }], phone);
+  const retainedMutation = (sessionId, entry, action) => [sessionId, null, {
+    unsentInput: { clientId: entry.item.clientId, generation: entry.generation, action },
+  }];
   const createAssembly = () => createHostCompanionAssembly({
     facts: () => ({ owner: activeOwnerScopeKey(), device: 'node-fixture', endpoint, realm: 'cn',
       snapshot: getCurrentDbClientSnapshot(), remoteIdentityReady: true, authenticated: current,
@@ -331,34 +407,23 @@ test('starts a handed-over companion with its canonical task and fences a move o
           await mkdir(dir, { recursive: true });
           return dir;
         },
-        loader: () => ({
-          async upsertSchedule(dir, config) {
-            automations.set(config.id, config);
-            await mkdir(path.join(dir, '.cindy'), { recursive: true });
-            await writeFile(path.join(dir, '.cindy', 'automations.json'), JSON.stringify([...automations.values()]));
-          },
-          async loadProjectSchedules() { return [...automations.values()]; },
-        }),
-        scheduler: () => ({
-          async list() { return [{ id: 'schedule-fixture', source: 'project',
-            projectConfigId: 'fixture-daily', status: paused ? 'paused' : 'active',
-            workingDir: path.join(botProfileDir(ownerScopedUserDataPath(), actor.externalId), 'workspace') }]; },
-          async pause() { paused = true; },
-          async resume() { paused = false; },
-        }),
+        loader: scheduler.companionAutomationLoader,
+        scheduler: scheduler.companionAutomationScheduler,
       }),
     }),
     coordination: {
       listDevices: deviceLink.listCompanionDevices, receiveVersion: deviceLink.getCompanionReceiveVersion, uploadAvatar: async () => { throw new Error('This fixture uses an emoji avatar'); },
     },
-    supportsProjectAutomation: () => projectAutomation,
+    supportsProjectAutomation: () => projectAutomation && scheduler.supportsProjectAutomation(),
     changed: () => hub.publish({ type: 'companion_roster_changed' }), log,
   });
   t.after(async () => {
     current = false;
     assembly?.stop();
     try {
+      await scheduler.stop();
       await input.dispose();
+      await orca.close();
     } finally {
       controllers.forEach(client => client.stop());
       // The Device Link clients return before their WebSocket close handshakes.
@@ -396,8 +461,9 @@ test('starts a handed-over companion with its canonical task and fences a move o
   for (const client of controllers) client.start();
   await until(() => deviceLink.state().status === 'online' && controllers.every(client => client.getStatus() === 'online'),
     'Device Link did not start on loopback');
-  for (const client of controllers) await client.openLink('node-fixture', { controllerName: 'Fixture controller',
-    protocolVersion: PROTOCOL_VERSION, appVersion: 'fixture' });
+  for (const client of [desktop, phone]) await client.openLink('node-fixture', { controllerName: 'Fixture controller',
+    protocolVersion: PROTOCOL_VERSION, appVersion: 'fixture',
+    ...(client === phone ? { capabilities: ['unsent-inputs-v1'] } : {}) });
   assert.deepEqual(await invoke(COMPANION_CLOUD_CAPS_CHANNEL), { companionCloud: 2, companionCloudReceive: 0 });
   assert.deepEqual(await invoke(COMPANION_CLOUD_HAND_OVER_CHANNEL, [actor.externalId, 'next-device']),
     { ok: false, code: 'FAILED', handOverFailure: 'HOME_NOT_READY' });
@@ -413,7 +479,6 @@ test('starts a handed-over companion with its canonical task and fences a move o
   assert.deepEqual(await invoke(COMPANION_CLOUD_CAPS_CHANNEL), { companionCloud: 2, companionCloudReceive: 3 });
   projectAutomation = true;
   assert.deepEqual(await invoke(COMPANION_CLOUD_CAPS_CHANNEL), { companionCloud: 2, companionCloudReceive: 4 });
-  projectAutomation = false;
   const canonical = opened.db.prepare('SELECT canonical_session_id AS id FROM bot_profiles WHERE id=?').get(actor.externalId)?.id;
   assert.ok(canonical);
   assert.equal(opened.db.prepare('SELECT count(*) AS count FROM bot_session_links WHERE bot_id=? AND session_id=? AND role=?')
@@ -462,8 +527,44 @@ test('starts a handed-over companion with its canonical task and fences a move o
   assert.equal(claimRequests, 1);
   assert.equal(sent[0].id, canonical);
 
-  assert.deepEqual(automations.get('fixture-daily'), automation, 'restores the v4 project schedule definition');
-  assert.equal(paused, true, 'restores the v4 project schedule pause state');
+  const projectDir = teammateWorkspaceDir(ownerScopedUserDataPath(), actor.externalId);
+  const [plan] = (await engine.list()).filter(row => row.projectConfigId === automation.id);
+  assert.equal(plan?.workingDir, projectDir, 'restores the v4 schedule in the buddy workspace');
+  assert.equal(plan?.status, 'paused', 'restores the v4 project schedule pause state');
+  assert.equal(plan.notify.desktop, false, 'desktop notification capability only changes the Host execution row');
+  assert.equal((await engine.list()).some(row => row.projectConfigId === unavailable.config.id), false);
+  // P3-3 / integration: a real take-over rejects a remote model route but keeps the
+  // source definition. Read the resulting reason and Host limitation through the
+  // same authenticated resource detail call as Desktop buddy settings.
+  const settings = await invoke(REMOTE_RESOURCE_GET_CHANNEL, [{
+    ref: { collectionId: 'teammates', kind: 'bot', id: actor.externalId },
+    client: { protocolVersion: 1, primitives: ['markdown'], locale: 'zh-CN' },
+  }]);
+  const automationBlock = settings.blocks.find(block => block.id === 'project-automations');
+  assert.match(automationBlock?.fallbackMarkdown ?? '', /云端不发桌面系统通知/);
+  assert.match(automationBlock.fallbackMarkdown, /有 1 个计划在这台设备上暂不支持/);
+  assert.match(automationBlock.fallbackMarkdown, /暂不支持在其他设备上运行定时任务的 Agent/);
+  // The existing resource-detail regression also covers user-entered Markdown in a plan name.
+  assert.ok(automationBlock.fallbackMarkdown.includes(String.raw`Fixture \[daily\]\(https\:\/\/example\.invalid\) · 已暂停`));
+  assert.match(automationBlock.data.plainText, /Fixture \[daily\]\(https:\/\/example\.invalid\) · 已暂停/);
+  assert.doesNotMatch(automationBlock.fallbackMarkdown, /Document a fixture|Unsupported route/);
+  assert.equal(await readFile(path.join(projectDir, 'AGENTS.md'), 'utf8'), 'Project fixture rules\n');
+  await engine.resume(plan.id);
+  const nextFireAt = (await engine.get(plan.id)).nextFireAt;
+  assert.ok(nextFireAt);
+  const readClock = engine.clock.now;
+  engine.clock.now = () => nextFireAt;
+  try {
+    await engine.tick();
+  } finally {
+    engine.clock.now = readClock;
+  }
+  const projectRuns = await engine.listRuns(plan.id, 5);
+  assert.deepEqual(projectRuns.map(run => run.status), ['skipped']);
+  assert.match(projectRuns[0].resultText, /exit 2|pre.run check/i);
+  assert.equal(sent.length, 1, 'exit 2 skipped the restored plan before dispatch');
+  await engine.pause(plan.id);
+  projectAutomation = false;
   assert.equal((await readSession(canonical, { forHandoff: true })).companionReady, true);
   assert.equal((await readSession(canonical)).agentKind, 'pi');
   const live = maker.getSession(canonical);
@@ -507,9 +608,24 @@ test('starts a handed-over companion with its canonical task and fences a move o
   await persistMessage(canonical, { clientId: directRoomClientId(restored.id, restored.source_message_id), role: 'user',
     createdAt: Date.now(), content: { text: 'Persisted before the previous process stopped', images: [], files: [] } });
   executions.push(restored);
+  const legacyInputId = 'legacy-desktop-head';
+  const legacyInputText = 'Desktop input saved by the old Host';
+  const savedTask = await readSession(canonical);
   assembly.stop();
   await input.dispose();
+  await orca.close();
+  // Match the v0 Host snapshot for the pre-dispatch failure: accepted into the
+  // queue, without a durableDelivery flag, a user row or a native turn.
+  await saveAgentInputQueueSnapshot(canonical, [{
+    clientId: legacyInputId, text: legacyInputText, persistedContent: legacyInputText,
+    chatMessage: { clientId: legacyInputId, role: 'user', content: legacyInputText },
+    model: savedTask.model, workingDir: savedTask.workingDir, effort: '', permissionMode: savedTask.permissionMode,
+    createOpts: { agentKind: savedTask.agentKind, model: savedTask.model, workingDir: savedTask.workingDir,
+      providerId: savedTask.providerId, permissionMode: savedTask.permissionMode },
+    fromDeviceLinkClient: true, hostAcceptedAtMs: Date.now(),
+  }]);
   input = buildInput();
+  orca = await startOrca();
   subscribed = false;
   assembly = createAssembly();
   assembly.refresh();
@@ -520,15 +636,150 @@ test('starts a handed-over companion with its canonical task and fences a move o
   assert.equal(sent.length, 2, 'the original client ID is not sent again across restart');
   await until(() => subscribed && runtime.canRun(actor.externalId), 'runtime did not restore after restart');
 
+  // B2 regression: the real Host queue and Maker lifecycle must both admit the
+  // canonical task with Orca mounted. Drive the product resume button and use
+  // the fake engine only to deterministically emit one reply per dispatched turn.
+  const assistantRows = text => opened.db.prepare(`SELECT count(*) AS n FROM messages
+    WHERE session_id=? AND role='assistant' AND instr(content, ?) > 0`).get(canonical, text).n;
+  const finishInput = async (clientId, text) => {
+    const session = maker.getSession(canonical);
+    assert.ok(session?.isTurnRunning());
+    const turnStamp = { sessionInstanceId: session.instanceId, sessionTurnGeneration: session.generation };
+    session.emit({ type: 'text', source: 'pi', data: { text }, ...turnStamp });
+    session.emit({ type: 'done', source: 'pi', data: {}, ...turnStamp });
+    await until(() => !input.isTurnRunning(canonical) && assistantRows(text) > 0, `Reply missing for ${clientId}`);
+    assert.equal(rows().filter(id => id === clientId).length, 1);
+    assert.equal(assistantRows(text), 1);
+  };
+  const restoredHead = await delivery(canonical, legacyInputId);
+  assert.equal(restoredHead.queuePaused, true, 'an upgrade keeps the original input available to Continue');
+  assert.deepEqual(restoredHead.pendingQueue.map(item => item.clientId), [legacyInputId]);
+  assert.equal(restoredHead.inputDeliveryVersion, 1);
+  assert.equal((await invoke('maker:input:get-projection', [canonical])).inputDeliveryVersion, 1,
+    'the desktop capability probe does not name any input IDs');
+  assert.deepEqual(restoredHead.deliveryReceipts, [{ clientId: legacyInputId, state: 'pending' }]);
+  assert.equal(rows().includes(legacyInputId), false, 'a read must not resume a paused queue');
+  assert.equal(maker.getSession(canonical), null, 'the legacy input needs the Host cold-start lifecycle');
+  await invoke('maker:input:resume', [canonical]);
+  await until(() => maker.getSession(canonical)?.isTurnRunning(), 'Continue did not dispatch the old input');
+  await finishInput(legacyInputId, 'Reply to the saved desktop input');
+  await assert.rejects(orca.startTeam(canonical), /does not yet support teammate tasks/);
+
+  // Drop the phone's invoke result after the real warm queue acceptance. The
+  // phone times out and reads that same ID, then a stale retry delivers no turn.
+  const warm = maker.getSession(canonical);
+  const phoneItem = { clientId: 'phone-lost-reply', text: 'Phone input after restart', durableDelivery: true };
+  const lost = Promise.withResolvers();
+  holdEnqueueReply = () => lost.promise;
+  try {
+    await assert.rejects(phone.invoke('node-fixture', { channel: 'maker:input:enqueue', args: [canonical, phoneItem] }, 1_000),
+      { code: 'INVOKE_TIMEOUT', inFlight: true });
+    await until(() => warm.isTurnRunning(), 'The Host did not accept the input whose result timed out');
+  } finally {
+    holdEnqueueReply = undefined;
+    lost.resolve();
+  }
+  assert.equal(maker.getSession(canonical), warm);
+  assert.deepEqual((await delivery(canonical, phoneItem.clientId)).deliveryReceipts, [{ clientId: phoneItem.clientId, state: 'accepted' }]);
+  assert.equal((await cancel(canonical, phoneItem.clientId)).inputDeliveryCancelled, false, 'the running input already belongs to history');
+  await enqueue(canonical, phoneItem, phone);
+  await finishInput(phoneItem.clientId, 'Reply to the phone input');
+  assert.equal(warm.sent.length, 2, 'a lost result and retry did not dispatch the warm runtime twice');
+
+  // A cancel can arrive before enqueue, or while a durable input is still
+  // queued. Both keep the original ID terminal for a subsequent retry.
+  const cancelledId = 'cancel-before-enqueue';
+  assert.equal((await cancel(canonical, cancelledId)).inputDeliveryCancelled, true);
+  await enqueue(canonical, { clientId: cancelledId, text: 'Cancelled before delivery', durableDelivery: true }, phone);
+  const queuedId = 'cancel-pending-input';
+  await input.setInteractionLock(canonical, 'fixture-hold-cancel', true);
+  try {
+    await enqueue(canonical, { clientId: queuedId, text: 'Cancelled while queued', durableDelivery: true }, phone);
+    assert.deepEqual((await delivery(canonical, queuedId)).deliveryReceipts, [{ clientId: queuedId, state: 'pending' }]);
+    assert.equal((await cancel(canonical, queuedId)).inputDeliveryCancelled, true);
+  } finally {
+    await input.setInteractionLock(canonical, 'fixture-hold-cancel', false);
+  }
+  assert.deepEqual((await delivery(canonical, cancelledId, queuedId)).deliveryReceipts,
+    [cancelledId, queuedId].map(clientId => ({ clientId, state: 'removed' })));
+  assert.ok(!rows().includes(cancelledId) && !rows().includes(queuedId));
+
+  // P3-3 (#14058): the old test expected a terminal removal for everyone.
+  // Exercise the real tunnel and Host queue with one startup refusal and a
+  // subsequent user input. Only the negotiating phone can see/retry the old row.
+  await input.closeRuntime(canonical);
+  refuseNextStart = true;
+  const abandonedId = 'phone-pre-dispatch-failure';
+  await enqueue(canonical, { clientId: abandonedId, text: 'Phone input that cannot start', durableDelivery: true }, phone);
+  await until(() => input.projection(canonical).recovery?.clientId === abandonedId, 'The failed send did not return to the queue head');
+  const freshDesktopId = 'desktop-after-failed-head';
+  await enqueue(canonical, { clientId: freshDesktopId, text: 'Desktop sends a new input' });
+  await until(() => maker.getSession(canonical)?.isTurnRunning(), 'The replacement desktop input was not dispatched');
+  await finishInput(freshDesktopId, 'Reply to the replacement desktop input');
+  const retained = await delivery(canonical, abandonedId);
+  assert.deepEqual(retained.deliveryReceipts, [{ clientId: abandonedId, state: 'pending' }]);
+  assert.deepEqual(retained.unsentInputs.map(entry => entry.item.clientId), [abandonedId]);
+  const legacy = await invoke('maker:input:get-projection', [canonical, { deliveryClientIds: [abandonedId] }]);
+  assert.deepEqual(legacy.deliveryReceipts, [{ clientId: abandonedId, state: 'removed' }]);
+  assert.equal(legacy.unsentInputs, undefined);
+  const legacyAction = await desktop.invoke('node-fixture', {
+    channel: 'maker:input:remove', args: retainedMutation(canonical, retained.unsentInputs[0], 'retry'),
+  });
+  assert.equal(legacyAction.ok, false);
+  assert.match(legacyAction.error.message, /PERMISSION_DENIED/);
+  assert.equal(rows().includes(abandonedId), false);
+
+  // Media from the unsent row stays owned through rebuild, then releases only
+  // its managed reference on delete. The original source file still belongs to the user.
+  const retainedMediaId = 'retained-media-after-restart';
+  const picture = path.join(home, 'fixture.png');
+  const pixels = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=', 'base64');
+  await writeFile(picture, pixels);
+  await input.closeRuntime(canonical);
+  refuseNextStart = true;
+  await enqueue(canonical, { clientId: retainedMediaId, text: 'Unsent image', durableDelivery: true,
+    files: [{ path: picture, name: 'fixture.png', category: 'image', ext: '.png' }],
+    persistedContent: JSON.stringify({ text: 'Unsent image', images: [{ url: picture }], files: [] }),
+  }, phone);
+  await until(() => input.projection(canonical).recovery?.clientId === retainedMediaId, 'Expected attachment input to fail before dispatch');
+  await enqueue(canonical, { clientId: 'after-unsent-image', text: 'New text after an unsent image' });
+  await until(() => maker.getSession(canonical)?.isTurnRunning(), 'Expected the subsequent text to dispatch');
+  await finishInput('after-unsent-image', 'Reply following the unsent image');
+  const mediaRefs = () => opened.db.prepare(`SELECT id FROM media_refs WHERE ref_id = ? AND ref_kind = 'session-attachment'`).all(canonical);
+  assert.equal(mediaRefs().length, 1, 'retaining the head keeps its managed image reference');
+
+  const historyTask = 'companion-history-task';
+  opened.db.prepare(`INSERT INTO sessions (id,source,status,working_dir,agent_kind,model,created_at,updated_at)
+    SELECT ?,source,status,working_dir,agent_kind,model,created_at,updated_at FROM sessions WHERE id=?`).run(historyTask, canonical);
+  opened.db.prepare(`INSERT INTO bot_session_links (id,bot_id,session_id,role,created_at)
+    VALUES (?,?,?,'history',?)`).run('historical-link', actor.externalId, historyTask, Date.now());
+  const refused = async (sessionId, clientId, peer = phone, target = 'node-fixture') => {
+    const result = await peer.invoke(target, { channel: 'maker:input:enqueue',
+      args: [sessionId, { clientId, text: 'Must be refused', durableDelivery: true }] }, 5_000);
+    assert.equal(result.ok, false, JSON.stringify(result));
+    assert.doesNotMatch(result.error?.message ?? '', /does not yet support teammate tasks/);
+    assert.ok(!rows().includes(clientId));
+    assert.ok(!(await loadAgentInputQueueSnapshotState(sessionId)).items.some(item => item.clientId === clientId));
+    return result;
+  };
+  await refused(historyTask, 'non-canonical-input');
+  await refused(canonical, 'other-owner-input', guest, providerShareHostPeer('fixture-share', 'node-fixture'));
+
   const authorization = await runtime.captureHome(actor.externalId);
   assert.ok(authorization);
   const queueBefore = rows();
-  homeClock += 60_001;
+  // P3-1 / integration: a failed write-proof refresh while the cached roster
+  // still identifies this local home leaves eligibility unknown.
+  homeClock += 5_001;
   rejectDate = true;
+  assert.equal(runtime.canRun(actor.externalId), true);
+  assert.equal(await runtime.captureScheduleHome(actor.externalId), null);
+  homeClock += 60_001;
   assert.equal(runtime.canRun(actor.externalId), false, 'an expired owner snapshot cannot start another turn');
   assert.equal((await readSession(canonical)).companionReady, false);
   await runtime.refresh();
   assert.equal(runtime.canRun(actor.externalId), false, 'failed registry refresh does not authorize a new round');
+  assert.equal(await runtime.captureScheduleHome(actor.externalId), null);
   rejectDate = false;
   await runtime.refresh();
   assert.equal(runtime.canRun(actor.externalId), true);
@@ -578,6 +829,69 @@ test('starts a handed-over companion with its canonical task and fences a move o
   assembly.refresh();
   runtime = assembly.runtime();
   await until(() => runtime.canRun(actor.externalId), 'profile-release did not restart the runtime');
+  const dispatchedBeforeReplay = sent.length;
+  await enqueue(canonical, phoneItem, phone);
+  assert.deepEqual((await delivery(canonical, phoneItem.clientId)).deliveryReceipts, [{ clientId: phoneItem.clientId, state: 'accepted' }]);
+  assert.equal(rows().filter(id => id === phoneItem.clientId).length, 1);
+  assert.equal(assistantRows('Reply to the phone input'), 1);
+  assert.equal(sent.length, dispatchedBeforeReplay, 'a rebuilt queue must deduplicate against history');
+  await enqueue(canonical, { clientId: abandonedId, text: 'A stale automatic retry', durableDelivery: true }, phone);
+  const reloaded = await delivery(canonical, abandonedId);
+  assert.deepEqual(reloaded.deliveryReceipts, [{ clientId: abandonedId, state: 'pending' }]);
+  assert.equal(reloaded.unsentInputs[0].generation, retained.unsentInputs[0].generation);
+  assert.equal(reloaded.unsentInputs[0].item.text, 'Phone input that cannot start');
+  assert.equal(rows().includes(abandonedId), false, 'restoring or replaying enqueue must leave the row unsent');
+  const mediaEntry = reloaded.unsentInputs.find(entry => entry.item.clientId === retainedMediaId);
+  assert.ok(mediaEntry && mediaRefs().length === 1);
+  assert.equal((await invoke('maker:input:remove', retainedMutation(canonical, mediaEntry, 'delete'), phone)).inputDeliveryCancelled, true);
+  await until(() => mediaRefs().length === 0, 'Delete should release the restored attachment ownership');
+  assert.deepEqual(await readFile(picture), pixels);
+  const retry = retainedMutation(canonical, reloaded.unsentInputs[0], 'retry');
+  const lostRetry = Promise.withResolvers();
+  holdRemoveReply = () => lostRetry.promise;
+  try {
+    await assert.rejects(phone.invoke('node-fixture', { channel: 'maker:input:remove', args: retry }, 1_000),
+      { code: 'INVOKE_TIMEOUT', inFlight: true });
+  } finally {
+    holdRemoveReply = undefined;
+    lostRetry.resolve();
+  }
+  await until(() => maker.getSession(canonical)?.isTurnRunning(), 'Explicit retry was not dispatched');
+  await invoke('maker:input:remove', retry, phone);
+  const lateDelete = await invoke('maker:input:remove', retainedMutation(canonical, reloaded.unsentInputs[0], 'delete'), phone);
+  assert.equal(lateDelete.inputDeliveryCancelled, false, 'delete must lose once retry owns the generation');
+  await finishInput(abandonedId, 'Reply to the retained phone input');
+  const acceptedRetry = await delivery(canonical, abandonedId);
+  assert.deepEqual(acceptedRetry.deliveryReceipts, [{ clientId: abandonedId, state: 'accepted' }]);
+  assert.equal(acceptedRetry.unsentInputs, undefined);
+
+  const retainedIds = [];
+  for (let index = 0; index < 5; index++) {
+    await input.closeRuntime(canonical);
+    refuseNextStart = true;
+    const clientId = `retained-${index}`;
+    retainedIds.push(clientId);
+    await enqueue(canonical, { clientId, text: `Unsent message ${index}`, durableDelivery: true }, phone);
+    await until(() => input.projection(canonical).recovery?.clientId === clientId, 'Expected a pre-dispatch refusal');
+    const replacementId = `replacement-${index}`;
+    await enqueue(canonical, { clientId: replacementId, text: `Replacement ${index}` });
+    await until(() => maker.getSession(canonical)?.isTurnRunning(), 'Expected the replacement turn');
+    await finishInput(replacementId, `Reply to replacement ${index}`);
+  }
+  const capped = await delivery(canonical, ...retainedIds);
+  assert.deepEqual(capped.unsentInputs.map(entry => entry.item.clientId), retainedIds.slice(1));
+  assert.deepEqual(capped.deliveryReceipts, retainedIds.map((clientId, index) => ({
+    clientId, state: index === 0 ? 'removed' : 'pending',
+  })));
+  const deleted = capped.unsentInputs.at(-1);
+  assert.equal((await invoke('maker:input:remove', retainedMutation(canonical, deleted, 'delete'), phone)).inputDeliveryCancelled, true);
+  await invoke('maker:input:remove', retainedMutation(canonical, deleted, 'retry'), phone);
+  await enqueue(canonical, { clientId: deleted.item.clientId, text: 'Must not run after delete', durableDelivery: true }, phone);
+  await enqueue(canonical, { clientId: retainedIds[0], text: 'Must not run after eviction', durableDelivery: true }, phone);
+  assert.deepEqual((await delivery(canonical, deleted.item.clientId, retainedIds[0])).deliveryReceipts,
+    [deleted.item.clientId, retainedIds[0]].map(clientId => ({ clientId, state: 'removed' })));
+  assert.ok(retainedIds.every(clientId => !rows().includes(clientId)));
+  assert.equal(input.isTurnRunning(canonical), false);
   const afterHold = await runtime.captureHome(actor.externalId);
   const claimsBeforeSwitch = claimRequests;
   const staged = { id: 'switch-boundary', epoch: 1, conversation_id: roomId, source_message_id: 'unsent-source',
@@ -634,4 +948,10 @@ test('starts a handed-over companion with its canonical task and fences a move o
   }
   assert.equal(runtime.canRun(actor.externalId), false);
   assert.equal(await runtime.captureHome(actor.externalId), null);
+  await runtime.refresh();
+  assert.equal(await runtime.captureScheduleHome(actor.externalId), 'elsewhere');
+  await refused(canonical, 'input-after-home-move');
+  assert.deepEqual(preferences.get(unavailableKey)?.value, unavailable, 'hand-back leaves the skipped declaration intact');
+  assert.deepEqual(preferences.get('companion.automation.v1:fixture-daily')?.value.config.notify, automation.notify,
+    'hand-back leaves desktop notifications enabled on the portable definition');
 });

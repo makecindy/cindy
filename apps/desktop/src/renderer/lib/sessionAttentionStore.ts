@@ -1,4 +1,9 @@
 import { useMemo, useSyncExternalStore } from 'react';
+import {
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+  type DataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { isSharedTaskPeer } from '@cindy/device-link';
 
 import { isTransientRemoteError, withTransientRemoteRetry } from '@cindy/maker-shared/device-link-contract';
@@ -30,6 +35,43 @@ export type AttentionKind = 'done' | 'awaiting' | 'error';
  * 默认 'passive'(fail-safe):忘了声明的新调用点不会误吞未处理的报错。
  */
 export type AttentionClearIntent = 'explicit' | 'passive';
+
+type ViewedSource = { source: string | null; owner: DataOwnerGeneration };
+const viewedSources = new Map<string, Set<ViewedSource>>();
+const viewedSourceListeners = new Set<() => void>();
+
+/** Keep the existing route detail's source available only while that view is mounted. */
+export function registerViewedSessionSource(sessionId: string, source: string | null, owner: DataOwnerGeneration) {
+  const entries = viewedSources.get(sessionId) ?? new Set<ViewedSource>();
+  const entry = { source, owner };
+  entries.add(entry);
+  viewedSources.set(sessionId, entries);
+  for (const notify of viewedSourceListeners) notify();
+  return () => {
+    entries.delete(entry);
+    if (entries.size === 0) viewedSources.delete(sessionId);
+    for (const notify of viewedSourceListeners) notify();
+  };
+}
+
+function subscribeViewedSessionSource(notify: () => void) {
+  viewedSourceListeners.add(notify);
+  const unsubscribeOwner = subscribeDataOwnerGeneration(notify);
+  return () => {
+    viewedSourceListeners.delete(notify);
+    unsubscribeOwner();
+  };
+}
+
+export function useViewedSessionSource(sessionId: string | undefined): string | null | undefined {
+  return useSyncExternalStore(subscribeViewedSessionSource, () => {
+    if (!sessionId) return undefined;
+    for (const entry of viewedSources.get(sessionId) ?? []) {
+      if (isDataOwnerGenerationCurrent(entry.owner)) return entry.source;
+    }
+    return undefined;
+  });
+}
 
 const listeners = new Set<() => void>();
 /** sessionId → 当前 attention 语义(只存最新一次)。 */
