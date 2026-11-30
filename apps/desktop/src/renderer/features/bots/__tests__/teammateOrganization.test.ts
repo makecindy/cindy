@@ -43,6 +43,13 @@ describe('teammate sidebar organization', () => {
     expect(load('owner-a')).toEqual(saved);
   });
 
+  it('rejects a stale edit after the same account has been recommitted', () => {
+    const previous = getDataOwnerGeneration();
+    setDataOwnerGeneration('owner-a');
+    expect(updateTeammateOrganization(previous, add('stale'))).toBe(false);
+    expect(load('owner-a').folders).toEqual([]);
+  });
+
   it('blocks a cycle and promotes the child without deleting buddies under it', () => {
     const owner = getDataOwnerGeneration();
     for (const action of [add('parent'), add('child', 'parent'), add('leaf', 'child')]) updateTeammateOrganization(owner, action);
