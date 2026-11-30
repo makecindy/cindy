@@ -875,4 +875,32 @@ describe('standby client production entry points (all identities/providers are l
     expect(f.remember).toHaveBeenCalledTimes(1);
     expect(f.remember).toHaveBeenCalledWith('share', 'group');
   });
+
+  // Unit: read-only availability actions recover from a single transient gateway 502,
+  // while mutating actions (allocate/publish) and structured 503 busy errors never retry.
+  it('retries read-only availability requests once on 502 without retrying mutating or app-503 requests', async () => {
+    vi.useFakeTimers();
+    try {
+      f.request.mockImplementation(realApi.serverApiFetch);
+      f.netFetch
+        .mockResolvedValueOnce(new Response('<html>502 Bad Gateway</html>', { status: 502 }))
+        .mockResolvedValueOnce(new Response(JSON.stringify({
+          providerId: 'group', providerLabel: 'Fake', models: [{ ...model, kind: 'codex' }],
+        }), { status: 200 }));
+      const catalogPending = readShareAvailabilityCatalog('share');
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect((await catalogPending).providers[0].id).toBe('group');
+      expect(f.netFetch).toHaveBeenCalledTimes(2);
+
+      f.netFetch.mockResolvedValueOnce(new Response(JSON.stringify({
+        error: { code: 'SERVICE_UNAVAILABLE', message: 'The assigned executor is busy' },
+      }), { status: 503 }));
+      const allocatePending = allocateShareAvailability('share', 'session-1', 'codex', 'allowed').catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await allocatePending).toMatchObject({ statusCode: 503 });
+      expect(f.netFetch).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
