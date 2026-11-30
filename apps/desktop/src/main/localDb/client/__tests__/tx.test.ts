@@ -2341,10 +2341,10 @@ describe('db worker tx handlers', () => {
       await client.exec('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)', ['m1', 'c1', 'src', 'user', 'keep my history', 100]);
       const args = {
         sourceSessionId: 'src', targetCreatedAt: 200,
-        newSession: sessionRow('forked', { sdkSessionId: null, parentSessionId: 'src',
-          ...(sideChat ? { source: 'side-chat', createdAt: 50 } : {}) }),
+        newSession: sessionRow('forked', { sdkSessionId: null, parentSessionId: 'src', createdAt: 50,
+          ...(sideChat ? { source: 'side-chat' } : {}) }),
         uuidMap: [], newMessageIds: [{ id: 'copy1', clientId: 'copy-client1' }],
-        recoveryMarker: { id: 'm1', clientId: 'handoff', createdAt: 300,
+        recoveryMarker: { id: 'm1', clientId: 'handoff', createdAt: 50,
           sourceMessagesDigest: computeForkSourceMessagesDigest([{ client_id: 'c1', role: 'user', content: 'keep my history', tool_use_id: null, agent_meta: null, agent_kind: null, created_at: 100 }]),
           content: JSON.stringify({ reason: 'native-session-recovery', consumed: false, handoff: 'keep my history' }) },
       };
@@ -2355,14 +2355,20 @@ describe('db worker tx handlers', () => {
       await client.tx('fork.session', args);
       expect(await client.queryOne('SELECT sdk_session_id FROM sessions WHERE id = ?', ['forked'])).toEqual({ sdk_session_id: null });
       expect(await client.queryOne('SELECT role, created_at, rewind_at FROM messages WHERE id = ?', ['recovery']))
-        .toEqual({ role: 'context_rebuild', created_at: sideChat ? 50 : 300, rewind_at: sideChat ? 50 : 300 });
+        .toEqual({ role: 'context_rebuild', created_at: 50, rewind_at: 50 });
       expect(await client.queryOne('SELECT content, created_at FROM messages WHERE id = ?', ['copy1']))
-        .toEqual({ content: 'keep my history', created_at: sideChat ? 49 : 100 });
+        .toEqual({ content: 'keep my history', created_at: 49 });
       const card = await client.queryOne<{ agent_meta: string }>('SELECT agent_meta FROM messages WHERE id = ?', ['recovery:card']);
       expect(JSON.parse(card!.agent_meta)).toEqual({ contextRebuild: { reason: 'native-session-recovery', handoff: 'keep my history' } });
       expect(await client.queryOne('SELECT created_at FROM messages WHERE id = ?', ['recovery:card']))
-        .toEqual({ created_at: sideChat ? 50 : 300 });
-      expect(await client.queryOne('SELECT content FROM messages WHERE id = ?', ['m1'])).toEqual({ content: 'keep my history' });
+        .toEqual({ created_at: 50 });
+      expect(await client.queryOne('SELECT content, created_at FROM messages WHERE id = ?', ['m1']))
+        .toEqual({ content: 'keep my history', created_at: 100 });
+      // A host-time clear hides both the copied future row and its fresh
+      // recovery marker/card, without changing the parent's imported time.
+      await client.exec('UPDATE sessions SET cleared_at = ? WHERE id = ?', [50, 'forked']);
+      expect(await client.query('SELECT id FROM messages WHERE session_id = ? AND created_at > ?', ['forked', 50]))
+        .toEqual([]);
     }, { useInlineWorker });
   });
 
