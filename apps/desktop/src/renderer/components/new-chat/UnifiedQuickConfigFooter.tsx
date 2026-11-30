@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Laptop, Plus, Zap } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { UnifiedModelEntry } from '@cindy/model-providers';
@@ -37,6 +37,22 @@ export interface UnifiedQuickConfigTarget {
   engineLocked: boolean;
 }
 
+/**
+ * 底栏只调推理强度的那一种:正在用的不是供应商目录里的一行(插件引擎的模型),没有 Harness 可换、
+ * 也没有 Fast,只有引擎标与档位滑杆。档位、当前值与写入都由调用方给(插件引擎自己的档位表)。
+ */
+export interface UnifiedQuickConfigLevelTarget {
+  /** 引擎标(插件图标等),悬停写 title。 */
+  mark: ReactNode;
+  title: string;
+  efforts: readonly Effort[];
+  effort: Effort | null;
+  recommended: Effort | null;
+  labelOf: (effort: Effort) => string;
+  disabled: boolean;
+  onChange: (effort: Effort) => void;
+}
+
 /** 滑杆在底栏里的理想长度;放不下时先缩到 MIN 再截断左侧的电脑名。 */
 const SLIDER_WIDTH = 120;
 /** 「配置模型」从文字收成图标前,和右侧控件之间至少留的间距。 */
@@ -68,6 +84,7 @@ const harnessLabel = (engine: UnifiedEngine) =>
 export function UnifiedQuickConfigFooter({
   leading,
   target,
+  levelTarget = null,
   effortLabelOf,
   overlayClassName,
   onEngineChange,
@@ -76,6 +93,8 @@ export function UnifiedQuickConfigFooter({
 }: {
   leading: UnifiedQuickConfigLeading | null;
   target: UnifiedQuickConfigTarget | null;
+  /** target 为空时(正在用的是插件引擎的模型)只调档位;两者都有时以 target 为准。 */
+  levelTarget?: UnifiedQuickConfigLevelTarget | null;
   effortLabelOf: (agent: AgentKind, effort: Effort) => string;
   overlayClassName?: string | undefined;
   onEngineChange: (engine: UnifiedEngine) => void;
@@ -121,7 +140,7 @@ export function UnifiedQuickConfigFooter({
     if (controlsRef.current) observer.observe(controlsRef.current);
     return () => observer.disconnect();
     // 调用方每次渲染都给新的 leading 对象:只按「有没有这个入口」与控件组成重跑,不随每次渲染重建观察器。
-  }, [hasConnect, target?.config.engine, target?.config.efforts.length, target?.config.fastCapable]);
+  }, [hasConnect, target?.config.engine, target?.config.efforts.length, target?.config.fastCapable, !target && !!levelTarget]);
 
   const connectLabel = t('newChat.modelSelector.source.connect');
 
@@ -177,6 +196,37 @@ export function UnifiedQuickConfigFooter({
           onFastChange={onFastChange}
         />
       )}
+      {!target && levelTarget && <LevelControls ref={controlsRef} target={levelTarget} />}
+    </div>
+  );
+}
+
+/** 只有档位的控件组:引擎标(不可换) · 滑杆 · 速度位留空(与完整控件组同宽,来回切换时滑杆不跳)。 */
+function LevelControls({ ref, target }: { ref: RefObject<HTMLDivElement | null>; target: UnifiedQuickConfigLevelTarget }) {
+  return (
+    <div ref={ref} data-quick-config-controls data-quick-config-level className="-mr-1.5 ml-auto flex shrink-[1000] items-center gap-1">
+      <span
+        title={target.title}
+        aria-label={target.title}
+        role="img"
+        data-quick-config-engine="plugin"
+        className="flex h-7 w-7 shrink-0 items-center justify-center text-[var(--text-secondary)]"
+      >
+        {target.mark}
+      </span>
+      {target.efforts.length > 1 && target.effort && (
+        <EffortSlider
+          variant="mini"
+          className="mx-1 shrink-[1000] grow-0 basis-[120px] min-w-[72px]"
+          stops={target.efforts}
+          value={target.effort}
+          recommended={target.recommended}
+          labelOf={target.labelOf}
+          onChange={target.onChange}
+          disabled={target.disabled}
+        />
+      )}
+      <span aria-hidden className="h-7 w-7 shrink-0" />
     </div>
   );
 }

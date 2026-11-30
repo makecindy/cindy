@@ -50,7 +50,7 @@ import {
   setInteractionNotice,
   type TurnActivityState,
 } from './turnActivity.js';
-import { turnRetryNotice } from './turnRetryNotice.desktop.js';
+import { turnRetryNotice } from './turnRetryNotice.js';
 
 /**
  * 进度快照节流(trailing-edge): 事件密集时最多每 1.5s 发一帧, 与 IM 流式卡的

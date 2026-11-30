@@ -5,6 +5,11 @@
 
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 
+// V1 inputs lost their delivery owner in V2. Delegation completion receipts are still valid.
+export function isUnrestorableLegacyBotQueueClientId(clientId: string): boolean {
+  return clientId.startsWith('bot-dm:') || /^bot-delegation-(?:start|resume|unpause|interject):/.test(clientId);
+}
+
 export interface SessionQueueInspectionEntry {
   queuedMessageId: string;
   position: number;

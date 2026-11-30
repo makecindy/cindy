@@ -15225,7 +15225,7 @@ describe('AgentInputCoordinator replaceQueuedMessage(Orca lead 排队消息修�
 // turn-error tests never enter the cold, unpersisted queue-head failure boundary.
 describe('Bot subscription startup admission', () => {
   function startupHarness(bot = true, opaque = false, rehydrate = false, quota = false,
-    routed?: { failure: string; failingSources?: number }) {
+    routed?: { failure: string | Error; failingSources?: number }) {
     const scheduledQuotaInputs = new WeakSet<object>();
     const modelGroupOpts = new WeakSet<object>();
     const h = createHarness({ isScheduledQuotaInput: item => scheduledQuotaInputs.has(item.createOpts) });
@@ -15246,7 +15246,8 @@ describe('Bot subscription startup admission', () => {
         return { accepted: true as const };
       }),
     };
-    const failure = new Error(routed?.failure ?? '[SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset\nresetAtMs=9000000');
+    const failure = routed?.failure instanceof Error
+      ? routed.failure : new Error(routed?.failure ?? '[SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset\nresetAtMs=9000000');
     let routedStarts = 0;
     const bootstrap = vi.fn(async () => {
       // A routed task fails on each of its first `failingSources` sources, then starts on the next.
@@ -15428,6 +15429,46 @@ describe('Bot subscription startup admission', () => {
       expect(h.onRejectedUserTurn).not.toHaveBeenCalled();
       expect(h.coordinator.getProjection(h.sid)).toMatchObject({ error: null, pendingQueue: [] });
     } finally { vi.useRealTimers(); }
+  });
+
+  // model-groups.md §4.1/§4.4, unit (2026-11-29 user report): a routed task whose provider group answered "every
+  // account for this model is at its limit" before dispatch stayed on the quota wait ("continues on Dec 3") with a
+  // banner offer, instead of switching. The verified group quota error is thrown past the generic startup failure
+  // result, so it never reached the route. Real transaction + coordinator + hooks + guard; bootstrap/route injected.
+  it('switches a routed task to the next source when its provider group is out of quota before dispatch', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = startupHarness(false, true, false, false, { failure: new ProviderGroupUsageLimitError({ resetAtMs: 9_000_000 }) });
+      h.coordinator.enqueue(h.sid, h.item);
+      await flush();
+      await h.sendToAgent.mock.results[0].value.catch(() => undefined);
+      await flush();
+      expect(h.coordinator.getProjection(h.sid)).toMatchObject({ error: null, autoResumePending: { attempt: 1 } });
+      expect(h.onUsageLimitedTurnError).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(0);
+      await flush();
+      expect(h.fallback).toHaveBeenCalledWith(h.sid, 1, expect.any(Number), true, expect.any(Function),
+        expect.objectContaining({ retrySameSource: false, accountUnavailable: true, providerGroupExhausted: true }), 'usage-limit');
+      expect(h.session.send).toHaveBeenCalledOnce();
+      expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId)).toEqual(['original', 'original']);
+      expect(h.onRejectedUserTurn).not.toHaveBeenCalled();
+      expect(h.coordinator.getProjection(h.sid)).toMatchObject({ error: null, pendingQueue: [] });
+    } finally { vi.useRealTimers(); }
+  });
+
+  // Same boundary without a route: the group's verified reset still owns the wait (no cross-route takeover).
+  it('keeps the provider group quota wait for a task without a route', async () => {
+    const h = startupHarness(false, true, false, false);
+    h.bootstrap.mockRejectedValue(new ProviderGroupUsageLimitError({ resetAtMs: 9_000_000 }));
+    h.coordinator.enqueue(h.sid, h.item);
+    await flush();
+    await h.sendToAgent.mock.results[0].value.catch(() => undefined);
+    await flush();
+    expect(h.fallback).not.toHaveBeenCalled();
+    expect(h.onUsageLimitedTurnError).toHaveBeenCalledWith(h.sid, expect.objectContaining({
+      usageLimit: true, providerGroupUsageLimit: { resetAtMs: 9_000_000 }, usageResetAt: 9_000_000,
+    }), expect.objectContaining({ clientId: 'original' }), expect.any(Number));
+    expect(h.onRejectedUserTurn).toHaveBeenCalledOnce();
   });
 
   // model-groups.md §4.2 / PR #13761 review, unit: when the next source also fails at startup, the route must keep

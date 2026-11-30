@@ -29,6 +29,11 @@ vi.mock('../../../maker-host/session-provider-store', () => ({
   getSessionProvider: () => mocks.live ?? null,
 }));
 
+import { getDesktopProviderService } from '../../../maker-host/createDesktopProviderService';
+import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
+
+bindImRuntimeFixture({ listProviders: allowSideEffects => getDesktopProviderService().listProviders({ allowSideEffects }) });
+
 const { resolveSessionErrorContext } = await import('../sessionProviderLabel');
 
 function codexProvider(id: string, name: string, disabled = false): ProviderView {

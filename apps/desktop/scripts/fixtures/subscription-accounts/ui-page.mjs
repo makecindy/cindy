@@ -25,6 +25,7 @@ export default {
     'long-lived-token-narrow': { about: 'Long-lived token rows at 320-pixel content width', viewport: { width: 320, height: 850 } },
     'identity-unknown': { about: 'A stale account row explains how to reconnect when the executor cannot confirm the original identity' },
     default: { about: 'Three Claude accounts: independent 18-day, 3-day and unknown login expiry, per-account renewal and aligned usage' },
+    reorder: { about: 'Three Claude accounts open by default; the second is dragged above the first by its handle' },
     'expiry-past': { about: 'A past CLI estimate warns but does not mark the account signed out' },
     narrow: { about: '320-pixel content width without clipped account controls' },
     'narrow-weight': { about: '320-pixel content width with task limit, weight, assignment and account menu controls' },
@@ -61,6 +62,30 @@ export default {
       return;
     }
     await page.getByTestId('subscription-accounts').waitFor();
+    if (ui.case === 'reorder') {
+      // 2026-11-28 user decision: several accounts open by default and are ordered right here, by a drag handle on
+      // each row. Failing input: the accounts stay folded, a row has no handle, or dragging does not reorder.
+      await page.getByTestId('subscription-account').first().waitFor();
+      assert.equal(await page.getByTestId('subscription-accounts-summary').count(), 0);
+      const rows = page.getByTestId('subscription-account');
+      const names = () => rows.evaluateAll((items) => items.map((item) => item.querySelector('[title]')?.getAttribute('title')));
+      const before = await names();
+      assert.equal(await page.locator('[data-row-drag-handle]').count(), 3);
+      await ui.capture('open');
+      const from = await rows.nth(1).locator('[data-row-drag-handle]').boundingBox();
+      const to = await rows.nth(0).boundingBox();
+      await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2 - 8, { steps: 4 });
+      await ui.capture('dragging');
+      await page.mouse.move(from.x + from.width / 2, to.y + 6, { steps: 8 });
+      await page.mouse.up();
+      await page.waitForFunction((second) => document.querySelector('[data-testid="subscription-account"] [title]')?.getAttribute('title') === second, before[1]);
+      assert.deepEqual(await names(), [before[1], before[0], before[2]]);
+      // The usage bars of every account still share the same columns after the list is wrapped for sorting.
+      assert.equal(await page.locator('main').evaluate(element => element.scrollWidth <= element.clientWidth), true);
+      return;
+    }
     // 第一次读取还没回来时没有可点开的：占位在收起的摘要那一行。
     if (ui.case === 'plugin-engine-retry') {
       const retry = page.getByRole('button', { name: await ui.t('commonUi.retry') });
@@ -156,9 +181,8 @@ export default {
       await ui.capture('account-resets');
     }
     assert.equal(await page.getByRole('switch').count(), codex ? 6 : 3);
-    // The accounts are one automatic route: this section states how tasks are assigned; the strategy itself is set under Smart routing.
-    await page.getByTestId('route-strategy-note').waitFor();
-    assert.equal(await page.getByRole('radiogroup').count(), 0);
+    // How the accounts are picked is set right here (2026-11-28 user decision; it used to be set only under Smart routing).
+    await page.getByTestId('route-strategy-control').getByRole('combobox', { name: await ui.t('modelGroups.settings.pick'), exact: true }).waitFor();
     // Every account's bars share one column, whatever each account's own labels and numbers are.
     const bars = await page.getByRole('progressbar').evaluateAll(elements =>
       elements.map(element => {
