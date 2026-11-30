@@ -18,6 +18,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } 
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { FastMode } from '@cindy/maker-shared';
+import type { Effort } from '@/lib/userPreferences.types';
 import { MemoryRouter } from 'react-router-dom';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { CreateWorkerPopover } from '@/features/cc-agent/CreateWorkerPopover';
@@ -29,6 +30,11 @@ import { BUNDLED_CATALOG, buildUserProvider } from '@cindy/model-providers';
 import type { LocalCatalogFailure } from '@/lib/localCatalogLoadState';
 import { toggleModelGroupFavorite } from '@/features/model-groups/modelGroupFavorites';
 import { refreshModelGroups } from '@/features/model-groups/modelGroupsClient';
+import { BuddyModelPanel } from '@/components/settings/BuddyModelPanel';
+import { BotModelChainEditor } from '@/features/bots/BotModelChainEditor';
+import type { BotModelRoute } from '../../shared/botModelChain';
+import { MODEL_GROUPS_DEFAULTS } from '../../shared/modelGroups';
+import type { PluginEngineEffort } from '../../shared/pluginEngines';
 
 /** 统一面板发起的深度写入带上「面板已串行」标记(见 ModelSelector 的 onEffortChangeLive)。 */
 const FROM_PANEL = { serializedByPanel: true };
@@ -100,6 +106,12 @@ vi.mock('@/hooks/useApiKey', () => ({ useApiKey: () => ({
 vi.mock('@/hooks/useAvailableAgents', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/hooks/useAvailableAgents')>()),
   useModelPickerAgents: () => ['claude-code', 'codex'],
+}));
+// Quick-config footer reads the shared device directory for the remote computer's online state.
+const linkedDevices = vi.hoisted(() => ({ list: null as null | Array<{ deviceId: string; name: string; online: boolean }> }));
+vi.mock('@/features/device-link/useDeviceLinkDeviceList', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/features/device-link/useDeviceLinkDeviceList')>()),
+  useDeviceLinkDeviceList: () => linkedDevices.list,
 }));
 vi.mock('@/hooks/useConnectedSource', () => ({
   useConnectedSource: () => ({ hasConnectedSource: true, loading: false }),
@@ -278,6 +290,77 @@ import { setModelEngineOverride } from '@/state/modelEnginePrefs';
 import { sshModel, sshNativeCodexProvider } from '@/features/cc-agent/__tests__/sshModelFixtures';
 
 const onProviderChange = vi.fn();
+
+// #13463, unit: mounted partner settings and form picker must show a saved
+// source's disconnection even while the source still lists the saved model.
+// #13548 adds implicit routing for drafts. A matching group must not relabel
+// the same fixed partner settings as managed by that group.
+it('shows a disconnected saved buddy model until the owner restores the default', async () => {
+  const originalProviders = providersRef.providers;
+  const source = originalProviders[0] as ProviderView;
+  const next = originalProviders[1] as ProviderView;
+  const saved: BotModelRoute = { harness: 'claude', providerId: source.id, model: 'claude-opus-5', effort: 'medium', fastMode: false };
+  const recommended: BotModelRoute = { harness: 'codex', providerId: next.id, model: 'gpt-5.6', effort: 'medium', fastMode: false };
+  const save = vi.fn();
+  const status = 'newChat.modelSelector.source.disconnected';
+  function Fixture() {
+    const [fixed, setFixed] = React.useState(true);
+    const chain = [fixed ? saved : recommended];
+    return (
+      <>
+        <BuddyModelPanel buddies={[]} defaultChain={chain} onDefaultChange={save} onSetBuddy={vi.fn()}
+          onDefaultRestore={fixed ? () => setFixed(false) : undefined} />
+        <BotModelChainEditor value={chain} onChange={save} />
+      </>
+    );
+  }
+  try {
+    const config = {
+      ...MODEL_GROUPS_DEFAULTS,
+      sourceRoutes: [{
+        id: 'auto:anthropic', name: 'Claude pool', strategy: 'expiring' as const,
+        sources: [{ providerId: source.id }, { providerId: next.id }],
+      }],
+      routes: [{
+        id: 'src:claude-opus-5', name: 'Opus 5', strategy: 'expiring' as const,
+        parent: { id: 'auto:anthropic', name: 'Claude pool' },
+        candidates: [
+          { agentKind: 'cc' as const, providerId: source.id, model: saved.model },
+          { agentKind: 'cc' as const, providerId: next.id, model: saved.model },
+        ],
+      }],
+    };
+    window.electronAPI.modelGroups = { get: async () => config } as typeof window.electronAPI.modelGroups;
+    await act(async () => { await refreshModelGroups(); });
+    providersRef.providers = [source, next];
+    const view = render(<Fixture />);
+    expect(screen.queryByText(status)).toBeNull();
+    const pickers = view.container.querySelectorAll('button[aria-haspopup="listbox"]');
+    expect(pickers).toHaveLength(2);
+    for (const picker of pickers) {
+      expect(picker.getAttribute('title')).not.toContain('modelGroups.picker.routeDecides');
+    }
+    providersRef.providers = [{ ...source, connected: false }, next];
+    providersRef.loading = true;
+    view.rerender(<Fixture />);
+    expect(screen.queryByText(status)).toBeNull();
+    providersRef.loading = false;
+    view.rerender(<Fixture />);
+    expect(screen.getAllByText(status)).toHaveLength(2);
+    expect(screen.getAllByText('Opus 5')).toHaveLength(2);
+    fireEvent.click(screen.getByRole('button', { name: 'settings.defaults.restore' }));
+    expect(screen.queryByText(status)).toBeNull();
+    expect(screen.getAllByText('GPT-5.6')).toHaveLength(2);
+    expect(save).not.toHaveBeenCalled();
+    await act(async () => {});
+  } finally {
+    providersRef.providers = originalProviders;
+    providersRef.loading = false;
+    cleanup();
+    window.electronAPI.modelGroups = { get: async () => MODEL_GROUPS_DEFAULTS } as typeof window.electronAPI.modelGroups;
+    await act(async () => { await refreshModelGroups(); });
+  }
+});
 
 // Regression: plugin selection promises a request-local draft. The real dialog,
 // ModelSelector and row actions must never write engine/favorite defaults (unit).
@@ -634,18 +717,18 @@ it('lists another computer\'s modes in its own cell and picks them for that comp
   const onSelect = vi.fn();
   const readDevices = vi.fn();
   const modelGroups = {
-    config: { routes: [] }, active: null, onSelect, onManage: vi.fn(), readDevices,
+    config: { routes: [] }, active: null, onSelect, onManage: vi.fn(),
     devices: [{ deviceId: 'desk-2', name: 'Studio', config: { routes: [{ id: 'mode', name: 'Studio mode', strategy: 'order' as const, candidates: [] }] } }],
   };
   const remoteAgent = { devices: [{ deviceId: 'desk-2', name: 'Studio' }], selectedDeviceId: null };
   // 那台一个允许被远程调用的来源都没有：它不在「其他电脑」那一段，模式也不列(选了也跑不起来)。
-  const closed = renderPanel({ remoteAgent, modelGroups });
+  const closed = renderPanel({ remoteAgent, modelGroups, readModelGroupDevices: readDevices });
   expect(readDevices).toHaveBeenCalled();
   expect(document.querySelector('[data-rail-item="model-groups:desk-2"]')).toBeNull();
   closed.unmount();
   remoteProvidersRef.providers = providersRef.providers.map((provider) => ({ ...provider as object, remoteInvocationEnabled: true }));
   onTestFinished(() => { remoteProvidersRef.providers = []; });
-  renderPanel({ remoteAgent, modelGroups });
+  renderPanel({ remoteAgent, modelGroups, readModelGroupDevices: readDevices });
   // 本机没有模式：本机「模型组」一格不出现；那台电脑的一格照常出现。
   expect(document.querySelector('[data-rail-item="model-groups"]')).toBeNull();
   const cell = document.querySelector('[data-rail-item="model-groups:desk-2"]');
@@ -759,6 +842,33 @@ describe('分享模型收藏', () => {
     await act(async () => fireEvent.click(within(rowFor('Opus 5')).getByRole('button', { name: '存为收藏' })));
     expect(failed).toHaveBeenCalledWith('newChat.modelSelector.unified.favoritesSaveFailed');
     expect(listModelFavorites()).toEqual([]);
+  });
+
+  // 2026-11-29 Daily 回归(Chris):任务在分享来的供应商上跑时,面板打开就停在那份目录,底栏的
+  // Harness / 推理强度 / 速度整组不出现。旧代码只要停在远程目录就不给底栏;最小失败输入:草稿落在
+  // share:s1、选中 Opus 5、带 quickConfig。另一支:草稿在本机、只是去看分享目录,底栏仍不给控件。
+  // tier: unit(真 ModelSelectorContent → UnifiedModelPanel → 底栏,写入是内存回调)。
+  it.each([
+    ['草稿就落在分享上', 'share:s1', true],
+    ['只是在看分享目录', null, false],
+  ] as const)('底栏快速配置:%s(草稿位置 %s,有控件 %s)', async (_label, selectedDeviceId, live) => {
+    const onEffortChange = vi.fn();
+    renderPanel({
+      remoteAgent: { devices: [{ deviceId: 'share:s1', name: '来自 Owner 的分享' }], selectedDeviceId },
+      onUnifiedSelect: vi.fn(),
+      onEffortChange,
+      quickConfig: {},
+    });
+    if (!selectedDeviceId) {
+      await act(async () => fireEvent.click(document.querySelector('[data-rail-item="remote:share:s1:anthropic"]')!));
+    }
+    await screen.findAllByText('Opus 5');
+    const footer = document.querySelector('[data-model-quick-config]') as HTMLElement;
+    const slider = footer.querySelector('[role="slider"]') as HTMLElement | null;
+    expect(!!slider).toBe(live);
+    if (!slider) return;
+    await act(async () => fireEvent.keyDown(slider, { key: 'ArrowRight' }));
+    expect(onEffortChange).toHaveBeenLastCalledWith('high', FROM_PANEL);
   });
 
   it('从分享供应商切到收藏侧栏仍保留分享来源，选择回传完整路由', async () => {
@@ -1026,6 +1136,29 @@ describe('统一模型选择器面板', () => {
       fireEvent.contextMenu(rowFor('Opus 5'));
     });
     expect(within(await screen.findByTestId('unified-model-config-flyout')).getByText('Opus 5')).toBeTruthy();
+  });
+
+  // Unit: the route uses this same panel but has no writable model preferences.
+  // A two-Harness model must submit the selected wire route from the flyout.
+  it('selects a Harness for a route without changing Session model preferences', async () => {
+    setModelEngineOverride('xd', 'gpt-5.5', 'cc');
+    const select = vi.fn().mockResolvedValue(true);
+    const dismiss = vi.fn();
+    renderPanel({ configurationEnabled: 'harness', unifiedSelectionPolicy: 'official',
+      vendorKey: 'cc', modelId: 'gpt-5.5', currentProviderId: 'xd',
+      onUnifiedSelect: select, onDismiss: dismiss });
+    const flyout = await openRowFlyout('GPT-5.5');
+    const cc = flyout.querySelector('[data-engine-capsule="cc"]');
+    expect(cc?.getAttribute('aria-pressed')).toBe('true');
+    expect(flyout.querySelector('[role="slider"], [data-fast-toggle]')).toBeNull();
+    expect(within(flyout).queryByRole('button', { name: '存为收藏' })).toBeNull();
+    await act(async () => fireEvent.click(flyout.querySelector('[data-engine-capsule="codex"]')!));
+    expect(select).toHaveBeenCalledOnce();
+    expect(select).toHaveBeenCalledWith(expect.objectContaining({
+      engine: 'codex', providerId: 'xd', modelId: 'gpt-5.5',
+    }));
+    expect(dismiss).toHaveBeenCalledOnce();
+    expect(getModelEngineOverride('xd', 'gpt-5.5')).toBe('cc');
   });
 
   it('浮层里切引擎 → 写 override,行三元组与档位集合当场跟着变', async () => {
@@ -4902,7 +5035,6 @@ vi.mock('@/features/bots/botStore', () => ({ getEffectiveBotModelSettings: () =>
   model: 'claude-opus-5', providerId: 'anthropic', effort: 'medium', fastMode: false,
 }) }));
 vi.mock('@/features/bots/botPronounContext', () => ({ useBotTranslation: () => ({ t: (key: string) => key }) }));
-import { BotModelChainEditor } from '@/features/bots/BotModelChainEditor';
 
 describe('teammate settings selected location catalog', () => {
   const originalProviders = providersRef.providers;
@@ -5901,5 +6033,299 @@ describe('providers hidden from the picker stay reachable', () => {
     renderPanel({ vendorKey: 'codex', currentProviderId: 'tucked', modelId: 'tucked-model', modelMemory: memory });
     expect(within(screen.getByRole('listbox')).getByText('Hidden Model')).toBeTruthy();
     expect(document.querySelector('[data-hidden-models-toggle]')!.getAttribute('aria-expanded')).toBe('true');
+  });
+});
+
+/**
+ * 测试价值(快速配置底栏 · 单击留面板)
+ * - 生产入口与可观察结果:真实 ModelSelectorContent(quickConfig) → UnifiedModelPanel →
+ *   UnifiedQuickConfigFooter。底栏拉杆 / 引擎菜单 / Fast 的写入真的落到草稿或会话,并且
+ *   回显在底栏上;单击选中不收面板、双击 / Enter 收起且只写一次;已有任务里单击不让列表重排;
+ *   远程控制时左侧显示那台电脑的名字与离线态。
+ * - Bug／规则依据:上一版模型选择器上线后「拉杆不生效」(选中行读不到实际档位,松手后弹回,
+ *   2026-11-27 录屏);本 PR 的单击留面板会让「推荐」区把刚点的行提到顶上(双击第二下落到别的行)。
+ * - 现有覆盖缺口:既有用例只覆盖配置浮层与单击即收起,没有底栏入口与留面板的选中路径。
+ * - 最小失败输入:草稿选中 Opus 5(中)→ 底栏拉杆 ArrowRight;已有 Codex 任务,单击推荐区外的同引擎行。
+ * - tier:unit(jsdom 真组件,写入用内存回调,无网络 / 计时)。
+ */
+describe('统一面板 · 快速配置底栏', () => {
+  type DraftSelection = { providerId: string; modelId: string; effort?: Effort; engine: 'cc' | 'codex' | 'pi'; fast: FastMode };
+  function QuickDraft({ select, dismiss, quick = true }: {
+    select: (selection: DraftSelection) => void;
+    dismiss: () => void;
+    quick?: boolean;
+  }) {
+    const [current, setCurrent] = React.useState<DraftSelection>({
+      providerId: 'anthropic', modelId: 'claude-opus-5', effort: 'medium', engine: 'cc', fast: false,
+    });
+    return (
+      <ModelSelectorContent
+        remoteAgent={undefined}
+        vendorKey={current.engine}
+        currentProviderId={current.providerId}
+        modelId={current.modelId}
+        effort={current.effort ?? 'medium'}
+        fastMode={current.fast}
+        onModelChange={vi.fn()}
+        onEffortChange={(effort) => setCurrent((value) => ({ ...value, effort }))}
+        onFastModeChange={(fast) => setCurrent((value) => ({ ...value, fast }))}
+        onProviderChange={vi.fn()}
+        onUnifiedSelect={(selection) => {
+          const next = { providerId: selection.providerId, modelId: selection.modelId, effort: selection.effort,
+            engine: selection.engine as DraftSelection['engine'], fast: selection.fast };
+          select(next);
+          setCurrent(next);
+          return true;
+        }}
+        onDismiss={dismiss}
+        {...(quick ? { quickConfig: {} } : {})}
+      />
+    );
+  }
+  const footer = () => document.querySelector('[data-model-quick-config]') as HTMLElement | null;
+  const footerSlider = () => footer()!.querySelector('[role="slider"]') as HTMLElement;
+
+  it('底栏拉杆、引擎与 Fast 的写入落到草稿并当场回显', async () => {
+    const select = vi.fn();
+    const dismiss = vi.fn();
+    render(<QuickDraft select={select} dismiss={dismiss} />);
+    expect(footerSlider().getAttribute('aria-valuenow')).toBe('1');
+    await act(async () => fireEvent.keyDown(footerSlider(), { key: 'ArrowRight' }));
+    // 松手后停在新档,不弹回推荐档(上一版「拉杆不生效」的症状)。
+    await waitFor(() => expect(footerSlider().getAttribute('aria-valuenow')).toBe('2'));
+    expect(rowFor('Opus 5').querySelector('[data-unified-triple]')?.getAttribute('title')).toContain('高');
+
+    // 单击另一行:选中、面板留着,底栏改调这一行。
+    await act(async () => fireEvent.click(rowFor('GPT-5.5')));
+    expect(select).toHaveBeenLastCalledWith(expect.objectContaining({ providerId: 'xd', modelId: 'gpt-5.5' }));
+    expect(dismiss).not.toHaveBeenCalled();
+    const engine = () => footer()!.querySelector('[data-quick-config-engine]') as HTMLElement;
+    const before = engine().getAttribute('data-quick-config-engine');
+    const target = before === 'codex' ? 'cc' : 'codex';
+    await act(async () => fireEvent.keyDown(engine(), { key: 'Enter' }));
+    const option = await screen.findByRole('menuitemradio', { name: target === 'cc' ? /Claude Code/ : /Codex/ });
+    await act(async () => fireEvent.click(option));
+    await waitFor(() => expect(engine().getAttribute('data-quick-config-engine')).toBe(target));
+    expect(select).toHaveBeenLastCalledWith(expect.objectContaining({ providerId: 'xd', modelId: 'gpt-5.5', engine: target }));
+    if (target !== 'codex') {
+      await act(async () => fireEvent.keyDown(engine(), { key: 'Enter' }));
+      await act(async () => fireEvent.click(await screen.findByRole('menuitemradio', { name: /Codex/ })));
+    }
+    // 只有 Codex 那条 GPT-5.5 支持 Fast;开关落到草稿后底栏显示开启态。
+    const fast = () => footer()!.querySelector('[data-quick-config-fast]') as HTMLElement;
+    await waitFor(() => expect(fast()).toBeTruthy());
+    await act(async () => fireEvent.click(fast()));
+    await waitFor(() => expect(fast().getAttribute('aria-pressed')).toBe('true'));
+    expect(dismiss).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['单击', 0, 'click'],
+    ['双击', 1, 'dblclick'],
+    ['Enter', 1, 'enter'],
+    ['空格', 0, 'space'],
+  ] as const)('%s 选中一次,收起 %i 次', async (_label, dismissed, gesture) => {
+    const select = vi.fn();
+    const dismiss = vi.fn();
+    render(<QuickDraft select={select} dismiss={dismiss} />);
+    const row = rowFor('GPT-5.6');
+    await act(async () => {
+      if (gesture === 'enter' || gesture === 'space') {
+        fireEvent.keyDown(row, { key: gesture === 'enter' ? 'Enter' : ' ' });
+        return;
+      }
+      fireEvent.click(row, { detail: 1 });
+      if (gesture === 'dblclick') {
+        fireEvent.click(row, { detail: 2 });
+        fireEvent.doubleClick(row, { detail: 2 });
+      }
+    });
+    await waitFor(() => expect(select).toHaveBeenCalledTimes(1));
+    expect(select).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'openai', modelId: expect.stringContaining('gpt-5.6') }));
+    await waitFor(() => expect(dismiss).toHaveBeenCalledTimes(dismissed));
+  });
+
+  // #13878 review, unit: real session selector with a controllable save. Existing
+  // double-click coverage uses synchronous writes, so it cannot detect early dismissal.
+  it.each([true, false])('排队的双击在第二个模型保存后才决定是否收起 (成功=%s)', async (applied) => {
+    let finishFirst!: (value: boolean) => void;
+    let finishSecond!: (value: boolean) => void;
+    const change = vi.fn()
+      .mockReturnValueOnce(new Promise<boolean>((resolve) => { finishFirst = resolve; }))
+      .mockReturnValueOnce(new Promise<boolean>((resolve) => { finishSecond = resolve; }));
+    const dismiss = vi.fn();
+    renderPanel({
+      vendorKey: 'codex', currentProviderId: 'openai', modelId: 'gpt-5.6', actualRoute: true,
+      sessionEngineFilter: { currentAgent: 'codex', runtimeAgent: 'codex', onCrossEngineSelect: vi.fn() },
+      onProviderChange: change, onDismiss: dismiss, quickConfig: {},
+    });
+    const row = rowFor('GPT-5.6');
+    await act(async () => {
+      fireEvent.click(rowFor('GPT-5.5'), { detail: 1 });
+      fireEvent.click(row, { detail: 1 });
+      fireEvent.click(row, { detail: 2 });
+      fireEvent.doubleClick(row, { detail: 2 });
+    });
+    expect(change).toHaveBeenCalledTimes(1);
+    expect(dismiss).not.toHaveBeenCalled();
+    await act(async () => finishFirst(true));
+    expect(change).toHaveBeenCalledTimes(2);
+    expect(change).toHaveBeenLastCalledWith('openai', expect.stringContaining('gpt-5.6'), expect.anything(), false);
+    expect(dismiss).not.toHaveBeenCalled();
+    await act(async () => finishSecond(applied));
+    expect(dismiss).toHaveBeenCalledTimes(applied ? 1 : 0);
+  });
+
+  // #13878 review, unit: a recent row retains its saved effort after a live edit.
+  // Existing Enter coverage has no prior click, so it misses reuse of that old result.
+  it('先单击最近记录再改档，Enter 重新应用最近记录的档位', async () => {
+    recordRecentModel({ providerId: 'openai', modelId: 'gpt-5.6', agent: 'codex', effort: 'high' }, 1000);
+    const select = vi.fn();
+    const dismiss = vi.fn();
+    render(<QuickDraft select={select} dismiss={dismiss} />);
+    const recent = document.querySelector('[data-rail-item="recent"]') as HTMLElement;
+    await act(async () => fireEvent.click(recent));
+    await act(async () => fireEvent.click(rowFor('GPT-5.6'), { detail: 1 }));
+    expect(select).toHaveBeenLastCalledWith(expect.objectContaining({ effort: 'high' }));
+    const high = footerSlider().getAttribute('aria-valuenow');
+    await act(async () => fireEvent.keyDown(footerSlider(), { key: 'Home' }));
+    expect(footerSlider().getAttribute('aria-valuenow')).not.toBe(high);
+    select.mockClear();
+    await act(async () => fireEvent.keyDown(rowFor('GPT-5.6'), { key: 'Enter' }));
+    expect(select).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ effort: 'high' }));
+    expect(footerSlider().getAttribute('aria-valuenow')).toBe(high);
+    expect(dismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it('其它入口不传 quickConfig:没有底栏,单击即选中收起', async () => {
+    const select = vi.fn();
+    const dismiss = vi.fn();
+    render(<QuickDraft select={select} dismiss={dismiss} quick={false} />);
+    expect(footer()).toBeNull();
+    await act(async () => fireEvent.click(rowFor('GPT-5.6')));
+    await waitFor(() => expect(dismiss).toHaveBeenCalledTimes(1));
+  });
+
+  it('已有任务:单击留面板时列表不重排,底栏拉杆写实时深度', async () => {
+    const change = vi.fn();
+    const effortChange = vi.fn();
+    function QuickSession() {
+      const [current, setCurrent] = React.useState({ providerId: 'openai', modelId: 'gpt-5.6', effort: 'medium' as Effort });
+      return (
+        <ModelSelectorContent
+          remoteAgent={undefined}
+          vendorKey="codex"
+          currentProviderId={current.providerId}
+          modelId={current.modelId}
+          effort={current.effort}
+          fastMode={false}
+          onModelChange={vi.fn()}
+          onEffortChange={(effort, options) => { effortChange(effort, options); setCurrent((value) => ({ ...value, effort })); }}
+          onFastModeChange={vi.fn()}
+          onProviderChange={(providerId, modelId, effort) => {
+            change(providerId, modelId, effort);
+            setCurrent((value) => ({
+              providerId: providerId ?? value.providerId,
+              modelId: modelId ?? value.modelId,
+              effort: (effort || value.effort) as Effort,
+            }));
+          }}
+          actualRoute
+          sessionEngineFilter={{ currentAgent: 'codex', runtimeAgent: 'codex', onCrossEngineSelect: vi.fn() }}
+          onDismiss={vi.fn()}
+          quickConfig={{}}
+        />
+      );
+    }
+    render(<QuickSession />);
+    const order = () => [...screen.getByRole('listbox').querySelectorAll('[data-unified-anchor]')]
+      .map((row) => row.getAttribute('data-unified-anchor'));
+    const initial = order();
+    const last = rowFor('GPT-5.5');
+    await act(async () => fireEvent.click(last));
+    await waitFor(() => expect(change).toHaveBeenCalledWith('xd', 'gpt-5.5', expect.anything()));
+    expect(order()).toEqual(initial);
+    expect(rowFor('GPT-5.5').getAttribute('data-model-selected')).toBe('true');
+    const before = Number(footerSlider().getAttribute('aria-valuenow'));
+    await act(async () => fireEvent.keyDown(footerSlider(), { key: before > 0 ? 'ArrowLeft' : 'ArrowRight' }));
+    expect(effortChange).toHaveBeenLastCalledWith(expect.any(String), FROM_PANEL);
+    await waitFor(() => expect(Number(footerSlider().getAttribute('aria-valuenow'))).not.toBe(before));
+  });
+
+  // #13939, unit: ModelSelectorContent must reflect a new pending target effort in the
+  // footer. Existing slider coverage has one source of truth. Repro: running engine on
+  // medium, another engine selected on low, slider to medium, then target row to high.
+  it('shows later changes to the pending plugin engine effort in the footer', async () => {
+    const engines = ['running', 'target'].map((id) => ({
+      key: id,
+      providerId: `acp-plugin:${id}`,
+      ghostId: id,
+      harnessId: id,
+      name: id,
+      availability: { state: 'available' as const },
+      models: [{ id, displayName: id, efforts: ['low', 'medium', 'high'] as PluginEngineEffort[] }],
+      permissionModes: [],
+      defaultPermissionMode: 'ask' as const,
+    }));
+    const onSelect = vi.fn();
+    function PendingPluginPicker() {
+      const [effort, setEffort] = React.useState<PluginEngineEffort>('low');
+      return (
+        <ModelSelectorContent
+          remoteAgent={undefined}
+          modelId="claude-opus-5"
+          effort="medium"
+          onModelChange={vi.fn()}
+          onEffortChange={vi.fn()}
+          quickConfig={{}}
+          pluginEngines={{
+            engines,
+            active: { providerId: engines[1]!.providerId, modelId: 'target', effort },
+            running: { providerId: engines[0]!.providerId, modelId: 'running', effort: 'medium' },
+            onSelect: (selection) => {
+              onSelect(selection);
+              if (selection.effort) setEffort(selection.effort);
+            },
+          }}
+        />
+      );
+    }
+    render(<PendingPluginPicker />);
+    expect(footerSlider().getAttribute('aria-valuenow')).toBe('0');
+    await act(async () => fireEvent.keyDown(footerSlider(), { key: 'ArrowRight' }));
+    expect(onSelect).toHaveBeenCalledWith({ providerId: engines[1]!.providerId, modelId: 'target', effort: 'medium' });
+    expect(footerSlider().getAttribute('aria-valuenow')).toBe('1');
+
+    const targetRow = document.querySelector('[data-plugin-engine-model="acp-plugin:target#target"]');
+    await act(async () => fireEvent.click(targetRow!.querySelector<HTMLElement>('[data-row-customize]')!));
+    const rowSlider = screen.getAllByRole('slider', { hidden: true }).find((slider) => slider !== footerSlider())!;
+    await act(async () => fireEvent.keyDown(rowSlider, { key: 'ArrowRight' }));
+    expect(onSelect).toHaveBeenLastCalledWith({ providerId: engines[1]!.providerId, modelId: 'target', effort: 'high' });
+    expect(footerSlider().getAttribute('aria-valuenow')).toBe('2');
+  });
+
+  it.each([true, false])('远程控制:左侧写那台电脑的名字,不给「配置模型」(在线=%s)', (online) => {
+    remoteProvidersRef.providers = providersRef.providers;
+    linkedDevices.list = [{ deviceId: 'device-b', name: 'Studio Mac', online }];
+    onTestFinished(() => { remoteProvidersRef.providers = []; linkedDevices.list = null; });
+    renderPanel({ deviceId: 'device-b', onNavigateToProviders: vi.fn(), quickConfig: { device: { deviceId: 'device-b', name: null } } });
+    const label = footer()!.querySelector('[data-quick-config-device]') as HTMLElement;
+    expect(label.textContent).toContain('Studio Mac');
+    expect(label.getAttribute('title')).toBe('newChat.modelSelector.unified.deviceCatalog');
+    expect(label.textContent?.includes('taskMove.offline')).toBe(!online);
+    expect(footer()!.textContent).not.toContain('newChat.modelSelector.source.connect');
+  });
+
+  // 2026-11-30 实机核对：Agent 在自己另一台电脑上(不是远程控制)时，底栏左侧原来留空；和远程控制一样写那台的名字。
+  it('names the other computer when the draft runs its agent there', async () => {
+    remoteProvidersRef.providers = providersRef.providers.map((provider) => ({ ...provider as object, remoteInvocationEnabled: true }));
+    linkedDevices.list = [{ deviceId: 'desk-2', name: 'Studio Mac', online: true }];
+    onTestFinished(() => { remoteProvidersRef.providers = []; linkedDevices.list = null; });
+    renderPanel({
+      remoteAgent: { devices: [{ deviceId: 'desk-2', name: 'Studio Mac' }], selectedDeviceId: 'desk-2' },
+      onUnifiedSelect: vi.fn(),
+      quickConfig: {},
+    });
+    await waitFor(() => expect(footer()!.querySelector('[data-quick-config-device]')?.textContent).toContain('Studio Mac'));
   });
 });

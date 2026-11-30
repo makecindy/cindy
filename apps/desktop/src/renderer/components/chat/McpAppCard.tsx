@@ -13,6 +13,7 @@ import {
   MCP_APP_MAX_HEIGHT,
   McpAppHeightGuard,
   mcpAppFailureKey,
+  type McpAppResourceSource,
   type AppRpc,
   type AppInvoker,
 } from '@cindy/maker-shared/mcp-app-controller';
@@ -161,7 +162,7 @@ interface McpAppCardProps {
   composerPlacement?: string;
   chrome?: 'card' | 'panel';
   sizing?: 'content' | 'fill' | 'sidebar-section';
-  source?: { instanceId: string; viewId: string } | 'session';
+  source?: McpAppResourceSource | 'session';
   /** Explicit origin for a Session page. null is the local provider. */
   pageSessionDeviceId?: string | null;
   onPageReady?(ready: boolean): void;
@@ -213,6 +214,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
   const appTitle = title || t('mcpApps.appName');
   const isPageSession = source === 'session';
   const declaredSource = isPageSession ? undefined : source;
+  const composerActionId = declaredSource?.composerAction?.id;
   const pageReady = useRef(onPageReady); pageReady.current = onPageReady;
   const card = useRef<HTMLDialogElement>(null);
   const root = useRef<HTMLDivElement>(null);
@@ -258,15 +260,16 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     // A failed View collapses; observe the card so its retry stays visible.
     const element = card.current;
     if (!element) return;
-    let intersecting = false;
+    let intersecting = !!composerActionId;
     let windowHidden = isWindowHidden();
     const update = () => {
       const windowVisible = !windowHidden && document.visibilityState !== 'hidden';
       const regionVisible = isPluginUiElementVisible(element);
       const next = intersecting && windowVisible && regionVisible;
+      if (composerActionId && !next) unavailableRef.current?.();
       visibleRef.current = next;
       if (!windowVisible) releaseAllRetainedLocalViews();
-      if (!next && windowVisible && regionVisible && deviceId === undefined && controllerRef.current?.document) {
+      if (!composerActionId && !next && windowVisible && regionVisible && deviceId === undefined && controllerRef.current?.document) {
         retainLocalView(retentionKey, () => setRetained(false));
         setRetained(true);
       } else {
@@ -275,11 +278,14 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       }
       setVisible(next);
     };
-    const observer = new IntersectionObserver(([entry]) => {
+    // The native button already passed the visible composer gate. Its inert
+    // action frame has no viewport share to observe and can never be retained.
+    const observer = composerActionId ? undefined : new IntersectionObserver(([entry]) => {
       intersecting = entry.isIntersecting;
       update();
     }, { rootMargin: '80px 0px' });
-    observer.observe(element);
+    observer?.observe(element);
+    if (composerActionId) update();
     document.addEventListener('visibilitychange', update);
     const stopWindowHidden = window.electronAPI?.onWindowHiddenChange?.((hidden) => { windowHidden = hidden; update(); });
     const stopRegions = subscribePluginUiRegions(() => {
@@ -289,14 +295,14 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       update();
     });
     return () => {
-      observer.disconnect();
+      observer?.disconnect();
       document.removeEventListener('visibilitychange', update);
       stopWindowHidden?.();
       stopRegions();
       forgetRetainedLocalView(retentionKey);
       visibleRef.current = false;
     };
-  }, [deviceId, retentionKey]);
+  }, [deviceId, retentionKey, composerActionId]);
 
   useLayoutEffect(() => {
     const element = root.current;
@@ -413,6 +419,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       (message) => {
         if (disposed) return;
         if (message.method === 'ui/notifications/sandbox-handshake-started') {
+          if (composerActionId && handshakeStarted) { fail(new Error('MCP_APP_VIEW_UNAVAILABLE')); return; }
           handshakeStarted = true;
           if (isPageSession) initialized = false;
         }
@@ -440,7 +447,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
           const controls = message.params?.['cindy/host-controls'];
           if (controls && typeof controls === 'object') setCanFullscreen((controls as { fullscreenButton?: unknown }).fullscreenButton === true);
           const mode = message.params?.displayMode;
-          if (mode === 'inline' || mode === 'fullscreen') setMode(mode);
+          if (!composerActionId && (mode === 'inline' || mode === 'fullscreen')) setMode(mode);
         }
       },
       fail,
@@ -577,7 +584,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       observer.observe(card.current!);
     });
     void controller
-      .open(initialContext, async waiting => {
+      .open(initialContext, composerActionId ? undefined : async waiting => {
         if (disposed || !visibleRef.current) return false;
         clearTimeout(loadingTimer);
         if (!waiting) {
@@ -687,7 +694,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         });
     }
     return dispose;
-  }, [sessionId, clientId, attempt, appTitle, enabled, deviceId, isPageSession, declaredSource?.instanceId, declaredSource?.viewId, composerPlacement, sidebarSection, heights, heightKey, rememberLayout]);
+  }, [sessionId, clientId, attempt, appTitle, enabled, deviceId, isPageSession, declaredSource?.instanceId, declaredSource?.viewId, composerActionId, composerPlacement, sidebarSection, heights, heightKey, rememberLayout]);
 
   useLayoutEffect(() => {
     const controller = controllerRef.current;
@@ -781,7 +788,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       </div>}
       {chrome === 'panel' && mode !== 'fullscreen' && !sidebarSection && showSpinner && <div className="flex justify-center p-3"><Spinner size={16} /></div>}
       {chrome === 'panel' && mode !== 'fullscreen' && error && error !== 'mcpApps.sessionDisabled' && error !== 'mcpApps.sessionUninstalled' && <div className="p-3"><Button variant="secondary" size="sm" onClick={() => setAttempt(value => value + 1)}>{t('mcpApps.retry')}</Button></div>}
-      {!isPageSession && sessionId !== null && <McpAppPermissionPrompt sessionId={sessionId} clientId={clientId} />}
+      {!isPageSession && sessionId !== null && !composerActionId && <McpAppPermissionPrompt sessionId={sessionId} clientId={clientId} />}
       {error && (
         <p role="alert" className="px-3 pb-3 text-13 text-[var(--text-secondary)]">
           {t(error)}

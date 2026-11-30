@@ -23,7 +23,7 @@
 
 import { UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
 import { classifyTurnOverload } from '../../goal-host/usageLimit.js';
-import { readInterruptedTurnAutoResumeSettings } from '../../maker-host/interrupted-turn-auto-resume-store.js';
+import { readImRuntimePorts } from './runtimePorts.js';
 import { interruptedTurnResumeDelayMs } from '../../maker-ipc/interruptedTurnAutoResume.js';
 import { imText } from './imText.js';
 
@@ -39,7 +39,7 @@ export const CHANNEL_OVERLOAD_ACCOUNT_SWITCH_DELAY_MS = 1_500;
 
 function isOverloadAutoRetryEnabled(): boolean {
   try {
-    return readInterruptedTurnAutoResumeSettings().enabled;
+    return readImRuntimePorts().interruptedTurnsResume();
   } catch {
     // 非 Electron 完整环境（例如未 mock app.getPath 的单测）沿用默认开启。
     return true;

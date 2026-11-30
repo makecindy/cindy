@@ -7,6 +7,7 @@ import {
   describeRemoteComposerBlockingError,
   describeNewSessionError,
   describeRemoteError,
+  describeOutboxEnqueueRefusal,
   formatRemoteError,
   humanizeRemoteError,
   isAutoRecoveringRemoteError,
@@ -40,6 +41,21 @@ describe('remoteStatus', () => {
     expect([0, 1, 2, 3, 4, 5, 6].map(connectionRecoverySyncRetryDelayMs))
       .toEqual([900, 1_800, 3_600, 7_200, 14_400, 28_800, 30_000]);
     expect(connectionRecoverySyncRetryDelayMs(20)).toBe(30_000);
+  });
+
+  it('names known enqueue refusals and keeps an unknown write result ambiguous', () => {
+    expect(describeOutboxEnqueueRefusal(new Error('session is not active'))).toBe('这个任务当前无法接收消息。');
+    expect(describeOutboxEnqueueRefusal(new Error('[NOT_FOUND] Session task-1 not found')))
+      .toBe(i18n.t('deviceLink.remoteError.notFound'));
+    expect(describeOutboxEnqueueRefusal(new Error('[UNSUPPORTED_CAPABILITY] Host does not yet support teammate tasks')))
+      .toBe('这台电脑暂不支持向这个任务发送这类消息。');
+    expect(describeOutboxEnqueueRefusal(new Error('[INVALID_PARAMS] invalid files')))
+      .toBe('这条消息有无效内容，电脑未接收。');
+    expect(describeOutboxEnqueueRefusal(new Error('[PRECONDITION_FAILED] REMOTE_OPTIMISTIC_INPUT_CLEARED: stale')))
+      .toBe('任务已清空或正在清空，消息仍保存在本机。');
+    expect(describeOutboxEnqueueRefusal(new Error('[NOT_FOUND] Session does not exist'))).toBeUndefined();
+    expect(describeOutboxEnqueueRefusal(new DeviceLinkError('ACCESS_REVOKED', 'access changed'))).toBeUndefined();
+    expect(describeOutboxEnqueueRefusal(new DeviceLinkError('INVOKE_TIMEOUT', 'reply lost'))).toBeUndefined();
   });
 
   it('labels relay status', () => {
@@ -92,7 +108,7 @@ describe('remoteStatus', () => {
     try {
       for (const language of ['zh-CN', 'en']) {
         await i18n.changeLanguage(language);
-        const description = i18n.t('deviceLink.agentAuth.proxyNotReady', { agent: 'Agent' });
+        const description = i18n.t('deviceLink.agentAuth.engineMissing');
         expect(describeNewSessionError(raw)).toBe(description);
         expect(describeNewSessionError(recovered)).toBe(i18n.t('session.screen.createFailedNotice', { message: description }));
         expect(humanizeRemoteError(error)).toBe(description);
@@ -102,6 +118,47 @@ describe('remoteStatus', () => {
     }
     const otherPrecondition = '[PRECONDITION_FAILED] another precondition';
     expect(describeNewSessionError(otherPrecondition)).toBe(otherPrecondition);
+  });
+
+  // Cloud status gap 5 / unit: both new-task presentations must use the
+  // originating request's target name when a controlled computer has no engine.
+  it('names the originating computer in immediate and recovered engine guidance', async () => {
+    await i18n.changeLanguage('en');
+    try {
+      const failure = { creationError: '[IPC_ERROR] [PRECONDITION_FAILED] binary_not_ready: No engine',
+        deviceName: 'Fixture Tower' };
+      const immediate = describeNewSessionError({ ...failure, recovered: false });
+      const recovered = describeNewSessionError(failure);
+      expect([immediate, recovered].map(message => message.includes('Fixture Tower'))).toEqual([true, true]);
+      expect(recovered).toBe(i18n.t('session.screen.createFailedNotice', { message: immediate }));
+    } finally {
+      await i18n.changeLanguage('zh-CN');
+    }
+  });
+
+  it('guides the user to restore the selected Pi version instead of installing an engine', async () => {
+    await i18n.changeLanguage('en');
+    try {
+      const creationError = '[IPC_ERROR] [PRECONDITION_FAILED] pi_selection_invalid: Could not create the task.';
+      const text = describeNewSessionError({ creationError, deviceName: 'Fixture Tower', recovered: false });
+      expect(text).toContain('The selected Pi version is unavailable on Fixture Tower');
+      expect(text).toContain('Restore a working Pi version');
+      expect(text).not.toContain('Install an engine');
+      expect(describeNewSessionError({ creationError, deviceName: 'Fixture Tower' }))
+        .toBe(i18n.t('session.screen.createFailedNotice', { message: text }));
+      expect(describeNewSessionError(creationError)).toContain('on the remote computer');
+    } finally {
+      await i18n.changeLanguage('zh-CN');
+    }
+  });
+
+  it.each([
+    '[NOT_CONNECTED] offline',
+    '[IPC_ERROR] [PRECONDITION_FAILED] Agent runtime is not ready',
+    '[IPC_ERROR] [PRECONDITION_FAILED] MODEL_VISIBILITY_NOT_READY',
+    '[IPC_ERROR] [PRECONDITION_FAILED] HOST_PROFILE_IN_USE_BY_DESKTOP',
+  ])('leaves the non-engine refusal unchanged: %s', error => {
+    expect(describeNewSessionError({ creationError: error, deviceName: 'Fixture Tower', recovered: false })).toBe(error);
   });
 
   it('recognizes a host refusal because the task is still running', () => {

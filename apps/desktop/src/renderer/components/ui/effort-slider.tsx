@@ -1,10 +1,14 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
+  type ComponentPropsWithoutRef,
+  type ReactNode,
+  type RefObject,
 } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -27,6 +31,10 @@ import { effortTierColor, effortTierColorAt } from '@/themes/effortTierColors';
  *
  * 只渲染**该 (模型, 引擎) 真实支持**的档位;调用方在 ≤1 档时根本不该挂载本组件
  * (一个档位的滑杆是假控件,规格「不可调时不显示滑杆」)。
+ *
+ * `variant="mini"` 是模型面板底栏的快速配置版:同一套档位色、拖动插值与松手扫过,
+ * 只缩小几何(28px 命中区、4px 轨道、12px 滑块),去掉端点标签;档位气泡仅在悬停 /
+ * 键盘聚焦 / 拖动时出现,并夹在面板右缘内(底栏贴右,居中气泡在顶档会被裁掉)。
  */
 export function EffortSlider({
   stops,
@@ -35,6 +43,8 @@ export function EffortSlider({
   labelOf,
   onChange,
   disabled = false,
+  variant = 'flyout',
+  className,
 }: {
   /** 该 (模型, 引擎) 支持的档位,低 → 高。长度必须 ≥2。 */
   stops: readonly Effort[];
@@ -46,6 +56,9 @@ export function EffortSlider({
   labelOf: (effort: Effort) => string;
   onChange: (effort: Effort) => void;
   disabled?: boolean;
+  variant?: 'flyout' | 'mini';
+  /** 外层容器的尺寸类(mini 由底栏决定宽度与收缩)。 */
+  className?: string;
 }) {
   const { t } = useTranslation();
   const trackRef = useRef<HTMLDivElement>(null);
@@ -54,6 +67,8 @@ export function EffortSlider({
   const [dragging, setDragging] = useState(false);
   const draggingRef = useRef(false);
   const pointerIdRef = useRef<number | null>(null);
+  const bubbleRef = useRef<HTMLDivElement>(null);
+  const [focusVisible, setFocusVisible] = useState(false);
 
   const stopsKey = stops.join(',');
   useEffect(() => {
@@ -161,9 +176,58 @@ export function EffortSlider({
     ? 'none'
     : 'left var(--motion-base) var(--motion-ease-out), width var(--motion-fast) var(--motion-ease-out), background-color var(--motion-base) var(--motion-ease-out)';
 
+  const sliderProps = {
+    ref: trackRef,
+    role: 'slider' as const,
+    'data-dragging': dragging || undefined,
+    tabIndex: disabled ? -1 : 0,
+    'aria-label': t('newChat.modelSelector.effortLabel'),
+    'aria-valuemin': 0,
+    'aria-valuemax': lastIndex,
+    'aria-valuenow': activeIndex,
+    'aria-valuetext': activeStop ? labelOf(activeStop) : undefined,
+    'aria-disabled': disabled,
+    onPointerDown,
+    onKeyDown,
+  };
+  const bubbleContent = (
+    <>
+      <span
+        aria-hidden
+        className="h-1.5 w-1.5 shrink-0 rounded-full"
+        style={{ backgroundColor: effortTierColor(activeStop) }}
+      />
+      <span>{activeStop ? labelOf(activeStop) : ''}</span>
+      {recommended && activeStop === recommended && (
+        <span className="opacity-70">· {t('newChat.modelSelector.unified.recommended')}</span>
+      )}
+    </>
+  );
+
+  if (variant === 'mini') {
+    return (
+      <MiniEffortSlider
+        sliderProps={sliderProps}
+        bubbleRef={bubbleRef}
+        bubbleContent={bubbleContent}
+        bubbleVisible={dragging || focusVisible}
+        bubbleKey={`${activeStop ?? ''}|${recommended ?? ''}`}
+        onFocusVisibleChange={setFocusVisible}
+        stops={stops}
+        lastIndex={lastIndex}
+        percent={percent}
+        color={color}
+        live={live}
+        transition={transition}
+        disabled={disabled}
+        className={className}
+      />
+    );
+  }
+
   return (
     <div
-      className={cn('group/effort relative min-w-0 flex-1 pl-1.5 pr-2.5', disabled && 'opacity-50')}
+      className={cn('group/effort relative min-w-0 flex-1 pl-1.5 pr-2.5', disabled && 'opacity-50', className)}
     >
       <div
         ref={trackRef}
@@ -226,15 +290,7 @@ export function EffortSlider({
               dragging && 'opacity-100',
             )}
           >
-            <span
-              aria-hidden
-              className="h-1.5 w-1.5 shrink-0 rounded-full"
-              style={{ backgroundColor: effortTierColor(activeStop) }}
-            />
-            <span>{activeStop ? labelOf(activeStop) : ''}</span>
-            {recommended && activeStop === recommended && (
-              <span className="opacity-70">· {t('newChat.modelSelector.unified.recommended')}</span>
-            )}
+            {bubbleContent}
           </div>
         </div>
       </div>
@@ -249,6 +305,137 @@ export function EffortSlider({
       >
         <span>{t('newChat.modelSelector.unified.effortEndFast')}</span>
         <span>{t('newChat.modelSelector.unified.effortEndSmart')}</span>
+      </div>
+    </div>
+  );
+}
+
+/** 气泡与面板右缘的最小间距(与面板内距同档)。 */
+const MINI_BUBBLE_EDGE = 8;
+
+function MiniEffortSlider({
+  sliderProps,
+  bubbleRef,
+  bubbleContent,
+  bubbleVisible,
+  bubbleKey,
+  onFocusVisibleChange,
+  stops,
+  lastIndex,
+  percent,
+  color,
+  live,
+  transition,
+  disabled,
+  className,
+}: {
+  sliderProps: ComponentPropsWithoutRef<'div'> & {
+    ref: RefObject<HTMLDivElement | null>;
+    'data-dragging'?: true | undefined;
+  };
+  bubbleRef: RefObject<HTMLDivElement | null>;
+  bubbleContent: ReactNode;
+  bubbleVisible: boolean;
+  bubbleKey: string;
+  onFocusVisibleChange: (visible: boolean) => void;
+  stops: readonly Effort[];
+  lastIndex: number;
+  percent: number;
+  color: string;
+  live: boolean;
+  transition: string;
+  disabled: boolean;
+  className: string | undefined;
+}) {
+  const { ref: trackRef, ...rest } = sliderProps;
+  // 气泡以滑块为中心,但夹在面板右缘内、左侧最多探出 20px(底栏左边还有内容,不会被裁)。
+  const placeBubble = useCallback(() => {
+    const track = trackRef.current;
+    const bubble = bubbleRef.current;
+    if (!track || !bubble) return;
+    const width = track.clientWidth;
+    const bubbleWidth = bubble.offsetWidth;
+    const x = (percent / 100) * width;
+    const host = track.closest<HTMLElement>('[data-unified-model-panel]');
+    const trackRect = track.getBoundingClientRect();
+    const maxRight = host
+      ? host.getBoundingClientRect().right - trackRect.left - MINI_BUBBLE_EDGE
+      : width + MINI_BUBBLE_EDGE;
+    const left = Math.min(maxRight - bubbleWidth, Math.max(-20, x - bubbleWidth / 2));
+    bubble.style.left = `${left}px`;
+  }, [bubbleRef, percent, trackRef]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: bubbleKey 变 = 气泡文字(宽度)变,需要重算位置。
+  useLayoutEffect(placeBubble, [placeBubble, bubbleKey]);
+
+  return (
+    <div
+      className={cn('group/effort relative min-w-0', disabled && 'opacity-50', className)}
+      onPointerEnter={placeBubble}
+    >
+      <div
+        ref={trackRef}
+        {...rest}
+        data-effort-variant="mini"
+        onFocus={(event) => {
+          placeBubble();
+          // 只有键盘聚焦才常显气泡;指针按下也会聚焦,那时由悬停 / 拖动态负责。
+          let keyboard = false;
+          try {
+            keyboard = event.currentTarget.matches(':focus-visible');
+          } catch {
+            keyboard = false;
+          }
+          onFocusVisibleChange(keyboard);
+        }}
+        onBlur={() => onFocusVisibleChange(false)}
+        className={cn(
+          'cindy-effort-mini relative flex h-7 touch-none items-center rounded-full',
+          'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+        )}
+      >
+        <div className="absolute inset-x-0 h-1 rounded-full bg-[var(--slider-track)]" />
+        <div
+          data-effort-fill
+          className="absolute left-0 z-[1] h-1 rounded-full"
+          style={{ width: `${percent}%`, backgroundColor: color, transition }}
+        />
+        {stops.map((stop, index) =>
+          index === 0 || index === lastIndex ? null : (
+            <div
+              key={stop}
+              aria-hidden
+              className="absolute z-[2] h-[3px] w-[3px] -translate-x-1/2 rounded-full"
+              style={{
+                left: `${(index / lastIndex) * 100}%`,
+                backgroundColor: 'color-mix(in srgb, var(--model-dropdown-bg) 65%, transparent)',
+              }}
+            />
+          ),
+        )}
+        <div
+          data-effort-thumb
+          className="absolute z-[3] -translate-x-1/2 rounded-full"
+          style={{
+            left: `${percent}%`,
+            backgroundColor: color,
+            // 2px 面板底色环 + 3px 同色 22% 外晕(与浮层滑杆同一套「描边环」语言)。
+            boxShadow: `0 0 0 2px var(--model-dropdown-bg), 0 0 0 5px color-mix(in srgb, ${color} 22%, transparent)`,
+            transition: `${live ? '' : 'left var(--motion-base) var(--motion-ease-out), background-color var(--motion-base) var(--motion-ease-out), '}width var(--motion-fast) var(--motion-ease-out), height var(--motion-fast) var(--motion-ease-out)`,
+          }}
+        />
+      </div>
+      <div
+        ref={bubbleRef}
+        aria-hidden
+        data-effort-bubble
+        className={cn(
+          'pointer-events-none absolute bottom-[calc(100%+2px)] left-0 z-[5] flex items-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-1',
+          'bg-[var(--tooltip-bg)] text-11 text-[var(--tooltip-text)]',
+          'opacity-0 transition-opacity duration-[var(--motion-fast)] group-hover/effort:opacity-100',
+          bubbleVisible && 'opacity-100',
+        )}
+      >
+        {bubbleContent}
       </div>
     </div>
   );

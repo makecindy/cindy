@@ -269,7 +269,7 @@ export function SessionStatusIcon({
   if (hideVendor && !showRunningIndicator && !showDraftIndicator && !(showAttentionDot && hasAttentionDot)) return null;
 
   return (
-    <span className={cn("relative shrink-0 inline-flex items-center justify-center", identityIcon ? "size-[18px]" : "size-3")} aria-hidden={showRunningIndicator ? undefined : true}>
+    <span className={cn("relative shrink-0 inline-flex items-center justify-center", identityIcon ? (size ? undefined : "size-[18px]") : "size-3")} aria-hidden={showRunningIndicator ? undefined : true}>
       {identityIcon ?? (session.source === 'plugin-page' ? (
         <PluginSessionIcon source={session.pluginSession} deviceId={taskDeviceId} size={size ?? 12} />
       ) : isArchived ? (

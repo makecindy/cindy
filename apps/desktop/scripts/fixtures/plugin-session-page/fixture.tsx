@@ -58,6 +58,7 @@ function Fixture() {
     ? task.id !== 'fixture-uninstalled' : !isLoadedFixture(task.id));
   return <AppFrame header={false} sidebarWidth={220} sidebar={
     <div className="flex flex-col gap-1 p-2">
+      <span className="px-2 py-1 text-11 text-[var(--text-secondary)]">验收样本，非产品界面</span>
       {visibleTasks.map(task => <Button key={task.id} variant="secondary" tone="quiet" aria-pressed={selected?.id === task.id}
         onClick={() => setSelected(task)} className="justify-start">
         <PluginSessionIcon source={task.pluginSession} size={16} />

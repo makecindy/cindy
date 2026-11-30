@@ -13,6 +13,7 @@ import type { Maker } from '@cindy/maker-core';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { ensureDialogueWorkspaceDir } from '../../../desktop/src/main/localDb/dialogueWorkspace.js';
 import type { LocalRouteAdmissionOpts } from '../../../desktop/src/main/maker-ipc/localRouteAdmission.ts';
+import { isSafeSessionPathSegment } from '../../../desktop/src/main/sessionIds.js';
 import { readHostCreateSessionOpts } from '../create-session-request.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { storedSessionOptions } from './input-queue.mjs';
@@ -31,11 +32,16 @@ export interface StoredTaskRow {
   fastMode: boolean | 'ultrafast' | null;
   planModeEnabled: boolean | null;
   sdkSessionId: string | null;
+  orcaRemoteLead?: string | null;
 }
 
 export interface HostRuntimeSessionCreatePorts {
   serverDeps: { createSession(input: Record<string, unknown>): Promise<{ id: string }> };
-  getAgentGraph(): { maker: Pick<Maker, 'createSession'> } | null;
+  getAgentGraph(): {
+    maker: Pick<Maker, 'createSession'> & { listAvailableAgents?: Maker['listAvailableAgents'] };
+    hasEngine?(kind: 'claude-code' | 'codex' | 'pi' | 'acp'): boolean;
+  } | null;
+  isPiSelectionInvalid(): boolean;
   /** The send path's provider group refusal (send-preflight.ts createHostProviderExecutionCheck). */
   assertProviderExecutionSupported(id: string, providerId?: string | null, nativeId?: string | null): void;
   admitLocalRoute(opts: LocalRouteAdmissionOpts): Promise<void>;
@@ -43,14 +49,31 @@ export interface HostRuntimeSessionCreatePorts {
   readStoredSession(id: string): Promise<StoredTaskRow | null>;
 }
 
-export function throwAgentBinaryNotReady(): never {
+export function throwHostEngineUnavailable(piSelectionInvalid: boolean): never {
+  if (piSelectionInvalid) {
+    throwIpcError('PRECONDITION_FAILED', 'pi_selection_invalid: Could not create the task.');
+  }
   throwIpcError('PRECONDITION_FAILED', 'binary_not_ready: No Agent engine is available on this computer. Install an engine and restart Cindy.');
 }
 
 export async function createHostRuntimeSession(ports: HostRuntimeSessionCreatePorts, input: unknown) {
   const { serverDeps, getAgentGraph, assertProviderExecutionSupported, admitLocalRoute, readStoredSession } = ports;
-  if (!getAgentGraph()) throwAgentBinaryNotReady();
+  const initialGraph = getAgentGraph();
+  if (!initialGraph) throwIpcError('PRECONDITION_FAILED', 'Agent runtime is not ready');
+  const hasAnyEngine = typeof initialGraph.hasEngine === 'function'
+    ? (initialGraph.maker.listAvailableAgents?.().length ?? 0) > 0 || initialGraph.hasEngine('acp')
+    : (initialGraph.maker.listAvailableAgents?.().length ?? 1) > 0;
+  if (!hasAnyEngine) throwHostEngineUnavailable(ports.isPiSelectionInvalid());
   const scope = activeOwnerScopeKey();
+  const raw = input as { id?: unknown; workspaceKind?: unknown; workingDir?: unknown } | null;
+  // The dialogue parser can create a directory. Check a supplied id before that
+  // allocation, then re-read it after route admission like every ordinary create.
+  if (raw?.workspaceKind === 'dialogue' && (typeof raw.workingDir !== 'string' || !raw.workingDir.trim()) &&
+      typeof raw.id === 'string' && isSafeSessionPathSegment(raw.id)) {
+    const prior = await readStoredSession(raw.id);
+    if (activeOwnerScopeKey() !== scope || isAppSessionBoundaryPending()) throwIpcError('PRECONDITION_FAILED', 'Host account changed');
+    if (prior?.orcaRemoteLead) throwIpcError('PRECONDITION_FAILED', 'This Worker must be opened from its Lead');
+  }
   const opts = readHostCreateSessionOpts(input, ensureDialogueWorkspaceDir);
   // These routes need separate execution services; never reinterpret a remote
   // task or Orca worker as an ordinary local task.
@@ -68,6 +91,7 @@ export async function createHostRuntimeSession(ports: HostRuntimeSessionCreatePo
   // creation pipeline relies on this, as maker-core reuses a provided id). The row then already
   // exists: start its runtime again instead of failing the insert on sessions.id.
   const stored = opts.id ? await readStoredSession(opts.id) : null;
+  if (stored?.orcaRemoteLead) throwIpcError('PRECONDITION_FAILED', 'This Worker must be opened from its Lead');
   if (stored && (stored.status !== 'active' || sameDir(stored.workingDir, opts.workingDir) === false)) {
     throwIpcError('PRECONDITION_FAILED', 'This task id already belongs to a different task');
   }

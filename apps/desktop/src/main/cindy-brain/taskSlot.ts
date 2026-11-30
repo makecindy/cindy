@@ -187,15 +187,17 @@ export function validPluginTaskRequest(value: unknown): value is PluginTaskReque
     if (
       !object(r) ||
       Object.keys(r).some(
-        (k) => !['agentKind', 'providerId', 'model', 'effort', 'fastMode', 'agentDeviceId'].includes(k),
+        (k) => !['agentKind', 'providerId', 'model', 'effort', 'fastMode', 'agentDeviceId', 'modelGroup'].includes(k),
       )
     )
       return false;
     if (
       (r.agentDeviceId !== undefined && (typeof r.agentDeviceId !== 'string' ||
         !/^[A-Za-z0-9_.:-]{1,128}$/.test(r.agentDeviceId) || r.agentDeviceId === 'local')) ||
-      !['cc', 'codex', 'pi'].includes(String(r.agentKind)) ||
+      (r.modelGroup !== undefined && !text(r.modelGroup, 128)) ||
+      !['cc', 'codex', 'pi', 'acp'].includes(String(r.agentKind)) ||
       !text(r.providerId, 128) ||
+      (r.agentKind === 'acp' && (!(r.providerId as string).startsWith('acp-plugin:') || r.fastMode !== false)) ||
       !text(r.model, 256) ||
       (typeof r.effort !== 'string' || r.effort.length > 32) ||
       (typeof r.fastMode !== 'boolean' && r.fastMode !== 'ultrafast')
@@ -269,6 +271,8 @@ export async function handlePluginTaskRequest(
         imProjects: true,
         // imProjectConfig, confirmImPermission and imOverride on create/followImProject.
         imProjectOverrides: true,
+        // followImProject restores an archived task that still belongs to the selected IM project.
+        imProjectRestore: true,
         messageAttachments: {
           kinds: PLUGIN_ATTACHMENT_KINDS, maxCount: PLUGIN_ATTACHMENT_MAX_COUNT, maxBytes: PLUGIN_ATTACHMENT_MAX_BYTES,
           maxItemBytes: PLUGIN_ATTACHMENT_MAX_ITEM_BYTES, attachmentOnly: true,

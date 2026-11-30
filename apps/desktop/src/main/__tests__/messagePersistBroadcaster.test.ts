@@ -35,6 +35,7 @@ import { readTaskResultsForReply } from '../botTaskReplyResults.js';
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { AutoResumeBookkeeping } from '../maker-ipc/autoResumeBookkeeping.js';
 import { createSessionBindingLifecycle } from '../maker-ipc/sessionBindingLifecycle.js';
 
 it.each([false, true])('retires old native items on same-kind instance replacement (buffered=%s)', async buffered => {
@@ -1948,6 +1949,42 @@ describe('background tool_result persistence', () => {
     );
   });
 
+  // #13001: ACP `plan` / `plan_update` emits a display-only `update_plan` tool_use with
+  // `runtimeActivity: 'snapshot'` and no matching tool_result. Retaining it in
+  // `backgroundTurnPersistStatesBySession` leaks one snapshot per turn that updates a plan.
+  // Coverage gap: adjacent ACP test only covers a real unfinished tool call (`git commit`).
+  // Minimal failing input: ACP turn emits a snapshot `update_plan` then ends via
+  // `preserveTurnPersistStateForBackground` + `resetTurnPersistState`.
+  // tier: unit (in-memory persist broadcaster).
+  it('does not retain background persist state for display-only snapshot tool_use events', async () => {
+    const meta = { uuid: 'acp-plan-turn' };
+    noteSessionAgentKind(SESSION, 'acp');
+    noteAgentMeta(SESSION, meta);
+    onToolUseEvent(
+      SESSION,
+      {
+        toolUseId: 'plan:acp-1-plan-1',
+        toolName: 'update_plan',
+        runtimeActivity: 'snapshot',
+        input: { plan: [{ step: 'Done', status: 'completed' }] },
+      },
+      meta,
+    );
+    preserveTurnPersistStateForBackground(SESSION);
+    resetTurnPersistState(SESSION);
+    await flushWrites();
+    vi.clearAllMocks();
+
+    const lateResult = onToolResultEvent(
+      SESSION,
+      { summary: SUMMARY, toolUseIds: ['plan:acp-1-plan-1'] },
+      null,
+      'background',
+    );
+    expect(lateResult).toBeNull();
+    expect(createMessage).not.toHaveBeenCalled();
+  });
+
   // Same review: a reply a plugin engine writes between turns has no done to commit it. Once its
   // final segment is committed (sessionEventStreamCore) the whole reply is written as one row.
   it('saves a plugin engine reply written between turns when its final segment is committed', async () => {
@@ -3827,6 +3864,46 @@ describe('consumeLastAssistantPersistId(per-turn 费用挂载的目标消息追�
 });
 
 describe('onTurnErrorEvent — terminal error 持久化', () => {
+  it.each([
+    ['immediate', 'turn_no_event_timeout'],
+    ['provider-switch', 'bridge_turn_no_event_timeout'],
+    ['auto-resume', 'turn_no_event_timeout'],
+    ['auto-resume', 'turn-failed'],
+    ['immediate', 'turn-failed'],
+  ])('persists bounded watchdog diagnostics through %s for %s', async (path, reason) => {
+    const data = {
+      message: 'interrupted', reason, turnStallMs: 2700000, msSinceLastEvent: 2700004,
+      lastEventType: 'status', activeToolCount: 8,
+      activeToolIds: ['call_1', 'sk-syntheticexample', '/private/file', 'x'.repeat(1024), 'call_5', 'call_6'],
+      toolInput: 'private prompt',
+    };
+    const expected = reason === 'turn-failed' ? { message: data.message, reason } : {
+      message: data.message, reason, turnStallMs: 2700000, msSinceLastEvent: 2700004,
+      lastEventType: 'status', activeToolCount: 8,
+      activeToolIds: ['call_1', '[REDACTED_KEY]', 'call_5'],
+    };
+    if (path === 'auto-resume') {
+      const persist = vi.fn(onTurnErrorEvent);
+      const book = new AutoResumeBookkeeping({
+        persistSuppressedError: persist, markOutcome: vi.fn(),
+        rollbackGuardPendingResume: vi.fn(), abandonTakeover: vi.fn(),
+      });
+      book.stashSuppressedError(SESSION, data);
+      data.activeToolIds[0] = 'new turn';
+      book.finalizeSuppressedError(SESSION, { surfaceError: false });
+      expect(persist).toHaveBeenCalledWith(SESSION, expected);
+    } else if (path === 'provider-switch') {
+      const row = captureDeferredTurnError(SESSION, data)!;
+      data.activeToolIds[0] = 'new turn';
+      persistDeferredTurnError(SESSION, row);
+    } else {
+      onTurnErrorEvent(SESSION, data);
+    }
+    await flushWrites();
+    const [, body] = vi.mocked(createMessage).mock.calls[0];
+    expect(body.content).toEqual(expected);
+  });
+
   it('persists only bounded output-limit usage for later history rendering', async () => {
     onTurnErrorEvent(SESSION, { message: 'limit', reason: 'output-limit',
       outputLimit: { outputTokens: 131072, reasoningTokens: 131064, raw: 'discard' } });

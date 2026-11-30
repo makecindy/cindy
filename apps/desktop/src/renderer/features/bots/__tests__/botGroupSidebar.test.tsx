@@ -457,6 +457,30 @@ describe('TeammatesSection group chats', () => {
     expect(order()).toEqual(['小满', '周末出游', '咪咪']);
   });
 
+  // #10535 · unit: render the real sidebar and check the visible row order.
+  // The single-pin case above cannot expose reordering between two pins.
+  it.each([
+    { case: 'most recent pin', mimiPin: 1, xiaomanPin: 2, first: '小满', second: '咪咪' },
+    { case: 'teammate ID on a tie', mimiPin: 2, xiaomanPin: 2, first: '咪咪', second: '小满' },
+  ])('keeps two pinned teammates ordered by $case when activity changes', async ({ mimiPin, xiaomanPin, first, second }) => {
+    const mimi = { ...bot('mimi', '咪咪'), pinnedAt: mimiPin, lastMessageAt: second === '咪咪' ? 20 : 10 };
+    const xiaoman = { ...bot('xiaoman', '小满'), pinnedAt: xiaomanPin, lastMessageAt: second === '小满' ? 20 : 10 };
+    mocks.profiles = [xiaoman, mimi];
+    const view = await renderSidebar();
+    const expectPinnedOrder = () => {
+      const firstRow = screen.getByRole('button', { name: new RegExp(first) });
+      const secondRow = screen.getByRole('button', { name: new RegExp(second) });
+      expect(firstRow.compareDocumentPosition(secondRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    };
+    expectPinnedOrder();
+
+    mocks.profiles = [xiaoman, mimi].map(profile =>
+      profile.name === second ? { ...profile, lastMessageAt: 30, lastMessagePreview: 'New reply' } : profile);
+    view.rerender(<TeammatesSection />);
+    expect(screen.getByText('New reply')).toBeTruthy();
+    expectPinnedOrder();
+  });
+
   it('keeps joined groups visible when the account has no local teammates', async () => {
     mocks.profiles = [];
     mocks.groups = [group()];
@@ -872,5 +896,39 @@ describe('server group own-agent working status', () => {
     switchView();
     expect(screen.getByRole('button', { name: '周末出游' })).toBeTruthy();
     expect(view.container.querySelector('[data-teammate-status="running"]')).toBeNull();
+  });
+
+  it('opens a group chat in a new window on primary-mod click, middle click, and context menu', async () => {
+    const openSessionInNewWindow = vi.fn(async () => undefined);
+    const prevApi = window.electronAPI;
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      ...(prevApi as unknown as Record<string, unknown>),
+      platform: 'darwin',
+      maker: {
+        ...((prevApi as { maker?: Record<string, unknown> } | undefined)?.maker ?? {}),
+        openSessionInNewWindow,
+      },
+    };
+    try {
+      const messageId = '40000000-0000-4000-8000-000000000002';
+      const threadRootId = '40000000-0000-4000-8000-000000000001';
+      mocks.groups = [group({ lastMessage: { ...group().lastMessage!, messageId, threadRootId } })];
+      await renderSidebar();
+      const row = screen.getByRole('button', { name: '周末出游' });
+      const threadLabel = screen.getByText('bots.groupChat.sidebar.threadReply');
+
+      fireEvent.click(row, { metaKey: true });
+      fireEvent(threadLabel, new MouseEvent('auxclick', { bubbles: true, button: 1 }));
+      expect(openSessionInNewWindow).toHaveBeenNthCalledWith(1, '/bots/groups/g1', undefined, undefined);
+      expect(openSessionInNewWindow).toHaveBeenNthCalledWith(2, '/bots/groups/g1', undefined, undefined);
+      expect(mocks.navigate).not.toHaveBeenCalled();
+
+      fireEvent.contextMenu(row);
+      const menuItem = await screen.findByRole('menuitem', { name: 'rightSidebar.tabs.contextMenu.openInWindow' });
+      fireEvent.click(menuItem);
+      expect(openSessionInNewWindow).toHaveBeenNthCalledWith(3, '/bots/groups/g1');
+    } finally {
+      (window as unknown as { electronAPI: unknown }).electronAPI = prevApi;
+    }
   });
 });

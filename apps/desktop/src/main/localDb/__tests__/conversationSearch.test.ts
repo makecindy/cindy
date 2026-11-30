@@ -94,7 +94,7 @@ function createSearchDb(): Database.Database {
       fast_mode INTEGER NOT NULL DEFAULT 0,
       plan_mode_enabled INTEGER NOT NULL DEFAULT 0,
       cleared_at INTEGER,
-      pinned_at INTEGER, snoozed_until INTEGER, snoozed_at INTEGER,
+      pinned_at INTEGER, snoozed_until INTEGER, snoozed_at INTEGER, archived_at INTEGER,
       hidden_at INTEGER,
       notifications_muted INTEGER NOT NULL DEFAULT 0,
       summary TEXT,
@@ -120,6 +120,7 @@ function createSearchDb(): Database.Database {
       remote_host_id TEXT,
       agent_device_id TEXT,
       orca_remote_lead TEXT,
+      created_by_session TEXT,
       active_turn_started_at INTEGER,
       active_turn_pid INTEGER,
       last_turn_ended_at INTEGER,
@@ -226,7 +227,7 @@ it.each(['ordinary', 'specific'] as const)('applies the %s task source before ra
       addPage('other-plugin', 'other', 300);
     }
     const pluginSource = scope === 'ordinary' ? 'ordinary' : ['editor'];
-    const filters = { pluginSource };
+    const filters = { pluginSource } satisfies NonNullable<Parameters<typeof searchConversations>[0]['filters']>;
     const request = { query: 'needle', limit: 24, sortBy: 'activityDesc' as const };
     expect((await searchConversations(request)).results).toHaveLength(24);
     expect((await searchConversations({ ...request, filters })).results.map(hit => hit.session.id)).toEqual(['target']);
