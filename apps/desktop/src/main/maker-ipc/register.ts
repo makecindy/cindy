@@ -2267,6 +2267,12 @@ function notifySchedulerAutoResumeFailed(
     return;
   }
   clearSchedulerAutoResumePending(sessionId, runId, attemptToken);
+  log.info('scheduler auto-resume failed', {
+    sessionId,
+    runId,
+    attemptToken: current.attemptToken,
+    hasErrorDetail: Boolean(current.error),
+  });
   publishSchedulerRecoveryFailure(sessionId, runId, current.error);
 }
 
@@ -2534,6 +2540,22 @@ const {
  */
 const pendingContinuationOnlyAutoResumeRebuilds = new WeakMap<Session, number>();
 const pendingSessionRuntimeFallbackRebuilds = new WeakMap<Session, number>();
+const preSendAutoResumeRebuildDepth = new Map<string, number>();
+
+async function withPreSendAutoResumeRebuild<T>(
+  sessionId: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const depth = preSendAutoResumeRebuildDepth.get(sessionId) ?? 0;
+  preSendAutoResumeRebuildDepth.set(sessionId, depth + 1);
+  try {
+    return await fn();
+  } finally {
+    const next = (preSendAutoResumeRebuildDepth.get(sessionId) ?? 1) - 1;
+    if (next <= 0) preSendAutoResumeRebuildDepth.delete(sessionId);
+    else preSendAutoResumeRebuildDepth.set(sessionId, next);
+  }
+}
 
 /**
  * 用户明确停止会话时统一撤销两类自动续跑与它们的退避簿记。
@@ -4861,11 +4883,12 @@ function shouldPreserveContinuationOnlyAutoResume(
 /**
  * An auto-resume send already inside `makerSendTransaction` (before vendor
  * reservation) can legitimately close and rebuild the old runtime via
- * subscription account failover, unhealthy native session recovery,
+ * subscription/plugin account failover, unhealthy native session recovery,
  * project-resource drift recycle, or active-session rehydrate. Preserve its
- * auto-resume bookkeeping and scheduler claim across that planned close;
- * explicit closes outside the suppression window and unexpected crashes still
- * tear it down.
+ * auto-resume bookkeeping and scheduler claim across that planned close only
+ * while inside both the rehydrate suppression window and the auto-resume send
+ * lease; explicit closes outside the suppression window, unrelated concurrent
+ * closes, and unexpected crashes still tear it down.
  */
 function shouldPreservePreSendAutoResume(
   session: WiredSession,
@@ -4874,6 +4897,7 @@ function shouldPreservePreSendAutoResume(
   return shouldPreservePreSendAutoResumeRebuild({
     closeReason,
     isRehydrateCloseSuppressed: rehydrateCloseSuppression.isSuppressed(session.id),
+    isPreSendAutoResumeRebuild: (preSendAutoResumeRebuildDepth.get(session.id) ?? 0) > 0,
     hasInFlightPreSendAutoResume:
       agentInputCoordinatorHolder?.hasInFlightPreSendAutoResume(session.id) === true,
   });
@@ -20456,7 +20480,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       get: (createOpts) => modelGroupInputs.get(createOpts),
       isInterruptedTurnAutoResumeEnabled: () => readInterruptedTurnAutoResumeSettings().enabled,
     },
-    interruptedTurnAutoResumeGuard, autoResumeBookkeeping, botFallbackInputs, scheduledQuotaInputs, workerInputs, saveTurnStartedAtForDeferred,
+    interruptedTurnAutoResumeGuard, autoResumeBookkeeping, botFallbackInputs, scheduledQuotaInputs, workerInputs,
+    canSwitchAccountNow: canSwitchTaskAccount,
+    saveTurnStartedAtForDeferred,
     beginSchedulerAutoResume,
     getStableSessionForTurnBoundary: (sessionId) => getStableSessionForTurnBoundary(sessionId),
     pendingContinuationOnlyAutoResumeRebuilds, maybeApplySessionRuntimeFallback, pendingSessionRuntimeFallbackRebuilds,
@@ -20546,8 +20572,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         ?.persistUserMessage?.clientId;
       await runSchedulerQueuedPreparation(queuedClientId, schedulerQueuedPromptPreparations,
         () => { if (queuedClientId) schedulerQueuedPromptDiscardWatchers.delete(queuedClientId); });
-      return botInput?.remoteHostId ? sendToAgentAcceptedUnlocked(...args)
-        : withCindyMakeProjectUse(app.getPath('userData'), botInput?.workingDir, () => sendToAgentAcceptedUnlocked(...args));
+      const isAutoResumeSend =
+        (args[3] as { persistUserMessage?: { autoResume?: boolean } } | undefined)
+          ?.persistUserMessage?.autoResume === true;
+      const runSend = () =>
+        botInput?.remoteHostId ? sendToAgentAcceptedUnlocked(...args)
+          : withCindyMakeProjectUse(app.getPath('userData'), botInput?.workingDir, () => sendToAgentAcceptedUnlocked(...args));
+      return isAutoResumeSend ? withPreSendAutoResumeRebuild(sessionId, runSend) : runSend();
     });
   };
   prepareBotSessionForImSendHolder = async (sessionId) => {

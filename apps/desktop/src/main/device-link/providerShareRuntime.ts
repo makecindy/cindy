@@ -115,7 +115,7 @@ import { getDeviceLinkInvokeContext } from './invoke-context.js';
 import { tapWindowBroadcast } from './broadcast-tap.js';
 import { MAKER_PUSH } from '../maker-ipc/channels.js';
 import { broadcast as broadcastLocal } from './index.js';
-import { providerShareApi, providerShareLinkFor, providerShareOwnerKey } from './providerShareApi.js';
+import { isAgentNetProviderShare, providerShareApi, providerShareLinkFor, providerShareOwnerKey } from './providerShareApi.js';
 import { configureProviderShareApprovalWindows } from './providerShareApprovalWindows.js';
 import {
   findReceivedShare,
@@ -369,11 +369,6 @@ let availabilityPublishPending = false;
 let availabilityPublisherEpoch = 0;
 let availabilitySnapshot: string | undefined;
 let availabilityShareSnapshots = new Map<string, string>();
-function isNativeAgentNetShare(shareId: string | undefined): boolean {
-  if (!shareId) return false;
-  try { return !!agentNetSharingRoute('provider-share', shareId); }
-  catch { return false; }
-}
 function queueAvailabilityPublish(): void {
   if (!running) return;
   availabilityPublishPending = true;
@@ -390,7 +385,7 @@ function queueAvailabilityPublish(): void {
         // 旧 V1 分享（含改走 Agent-Net 链路的 linked shares）不进此路由表，继续同步。
         const standbyShares = shares.filter(share =>
           !pluginEngineKeyFromProviderId(share.providerId)
-          && !isNativeAgentNetShare(share.shareId)
+          && !isAgentNetProviderShare(share.shareId)
           && (!share.hostDeviceId || !selfDeviceId || share.hostDeviceId === selfDeviceId),
         );
         for (const work of [refreshStandbyGuests, () => publishShareAvailability(standbyShares), flushStandbyUsage,

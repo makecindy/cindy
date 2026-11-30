@@ -744,12 +744,16 @@ describe('provider group failover vs. the terminal-error drain close (#5880)', (
 //      failPendingSchedulerAutoResume, marking the live schedule run failed
 //      4–11ms after context_rebuild even while the retry send continued;
 //   2. contextRecoveryRebuilt() then called coordinator.clearError(sid), wiping
-//      pendingAutoResumeRecoveries and autoResumeAttemptToken of that same send.
+//      pendingAutoResumeRecoveries and autoResumeAttemptToken of that same send;
+//   3. without the send-scope lease (`withPreSendAutoResumeRebuild`), an
+//      unrelated suppressed close outside the auto-resume send scope could
+//      falsely inherit preservation.
 // Gap: existing close-handoff tests only covered continuation-only unexpected
 // closes, runtime-fallback callbacks, and provider-group agent-switch closes.
 // Minimal failing input: a scheduled turn hitting upstream-overload whose
-// auto-resume retry runs closeSession('runtime-refresh') + contextRecoveryRebuilt
-// inside sendToAgent before vendor reservation. Tier: unit.
+// auto-resume retry runs closeSession + contextRecoveryRebuilt inside
+// sendToAgent before vendor reservation, plus a close outside the pre-send
+// rebuild lease. Tier: unit.
 describe('pre-send native-session rebuild during scheduled auto-resume', () => {
   const SCHED_SID = 'task-presend-rebuild';
   const OVERLOAD = {
@@ -757,9 +761,13 @@ describe('pre-send native-session rebuild during scheduled auto-resume', () => {
     reason: 'upstream-overload',
   };
 
-  function setupPreSendRebuild(mode: 'success' | 'rebuild-send-failed' | 'explicit-close') {
+  function setupPreSendRebuild(
+    mode: 'success' | 'rebuild-send-failed' | 'explicit-close' | 'outside-presend-scope',
+    closeReason: FakeSession['closeReason'] = 'runtime-refresh',
+  ) {
     let running = false;
     let sendCall = 0;
+    let preSendRebuildActive = false;
     const suppression = createRehydrateCloseSuppression({ debug: vi.fn(), warn: vi.fn() });
     const persistSuppressedError = vi.fn();
     const surfaceSuppressedError = vi.fn();
@@ -810,10 +818,11 @@ describe('pre-send native-session rebuild during scheduled auto-resume', () => {
         pendingSchedulerAutoResumeRunBySession,
         pendingContinuationOnlyAutoResumeRebuilds: new WeakMap(),
         shouldPreserveSessionRuntimeFallbackAutoResume: () => false,
-        shouldPreservePreSendAutoResume: (session: FakeSession, closeReason: string) =>
+        shouldPreservePreSendAutoResume: (session: FakeSession, reason: string) =>
           shouldPreservePreSendAutoResumeRebuild({
-            closeReason,
+            closeReason: reason,
             isRehydrateCloseSuppressed: suppression.isSuppressed(session.id),
+            isPreSendAutoResumeRebuild: preSendRebuildActive,
             hasInFlightPreSendAutoResume: coordinator.hasInFlightPreSendAutoResume(session.id),
           }),
         shouldPreserveContinuationOnlyAutoResume: () => false,
@@ -877,37 +886,42 @@ describe('pre-send native-session rebuild during scheduled auto-resume', () => {
 
       // Second send is the auto-resume retry: simulate pre-send native-session
       // recovery closing the old runtime before vendor reservation/persistence.
-      if (mode === 'explicit-close') {
-        closeSession(live, 'requested');
-      } else {
-        await suppression.withSuppressed(sessionId, async () => {
-          closeSession(live, 'runtime-refresh');
-          contextRecoveryRebuilt({
-            getCoordinator: () => coordinator,
-            resetWireNotes,
-          }, sessionId);
-        });
+      if (mode !== 'outside-presend-scope') preSendRebuildActive = true;
+      try {
+        if (mode === 'explicit-close') {
+          closeSession(live, 'requested');
+        } else {
+          await suppression.withSuppressed(sessionId, async () => {
+            closeSession(live, closeReason);
+            contextRecoveryRebuilt({
+              getCoordinator: () => coordinator,
+              resetWireNotes,
+            }, sessionId);
+          });
+        }
+
+        midSendInFlightFlag = coordinator.hasInFlightPreSendAutoResume(sessionId);
+        midSendAutoResumeFailedCalls = onAutoResumeFailed.mock.calls.length;
+
+        if (mode === 'rebuild-send-failed' || mode === 'explicit-close' || mode === 'outside-presend-scope') {
+          return {
+            kind: 'host-send',
+            accepted: false,
+            code: 'LAZY_CREATE_FAILED',
+            message: 'replacement startup failed',
+          };
+        }
+
+        live = openSession();
+        const persist = sendOpts.persistUserMessage;
+        (persist as { onPersisting?: () => void } | undefined)?.onPersisting?.();
+        await persist?.onPersisted?.();
+        sendOpts.onVendorTurnReserved?.(2);
+        running = true;
+        return { kind: 'session-dispatch', source: 'test', dispatched: true };
+      } finally {
+        preSendRebuildActive = false;
       }
-
-      midSendInFlightFlag = coordinator.hasInFlightPreSendAutoResume(sessionId);
-      midSendAutoResumeFailedCalls = onAutoResumeFailed.mock.calls.length;
-
-      if (mode === 'rebuild-send-failed' || mode === 'explicit-close') {
-        return {
-          kind: 'host-send',
-          accepted: false,
-          code: 'LAZY_CREATE_FAILED',
-          message: 'replacement startup failed',
-        };
-      }
-
-      live = openSession();
-      const persist = sendOpts.persistUserMessage;
-      (persist as { onPersisting?: () => void } | undefined)?.onPersisting?.();
-      await persist?.onPersisted?.();
-      sendOpts.onVendorTurnReserved?.(2);
-      running = true;
-      return { kind: 'session-dispatch', source: 'test', dispatched: true };
     });
 
     let retryAttemptToken = 0;
@@ -987,41 +1001,44 @@ describe('pre-send native-session rebuild during scheduled auto-resume', () => {
     };
   }
 
-  it('preserves scheduler auto-resume across pre-send runtime-refresh rebuild and settles cleanly on dispatch', async () => {
-    const h = setupPreSendRebuild('success');
-    const scheduled = {
-      ...item('sched-input-1', 'Follow PR #14122'),
-      origin: { kind: 'scheduler' as const, scheduleId: 'sched-14122', scheduleName: 'PR #14122', runId: 'run-14122' },
-    };
-    h.coordinator.enqueue(SCHED_SID, scheduled);
-    await flush();
-    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+  it.each(['runtime-refresh', 'requested'] as const)(
+    'preserves scheduler auto-resume across pre-send %s rebuild and settles cleanly on dispatch',
+    async (closeReason) => {
+      const h = setupPreSendRebuild('success', closeReason);
+      const scheduled = {
+        ...item('sched-input-1', 'Follow PR #14122'),
+        origin: { kind: 'scheduler' as const, scheduleId: 'sched-14122', scheduleName: 'PR #14122', runId: 'run-14122' },
+      };
+      h.coordinator.enqueue(SCHED_SID, scheduled);
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(1);
 
-    h.setRunning(false);
-    h.coordinator.onTurnEvent(SCHED_SID, 'error', OVERLOAD.message, OVERLOAD);
-    await flush();
-    const token = h.getRetryAttemptToken();
-    expect(token).toBeGreaterThan(0);
-    expect(h.pendingSchedulerAutoResumeRunBySession.get(SCHED_SID)).toEqual({ runId: 'run-14122', attemptToken: token });
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(SCHED_SID, 'error', OVERLOAD.message, OVERLOAD);
+      await flush();
+      const token = h.getRetryAttemptToken();
+      expect(token).toBeGreaterThan(0);
+      expect(h.pendingSchedulerAutoResumeRunBySession.get(SCHED_SID)).toEqual({ runId: 'run-14122', attemptToken: token });
 
-    const outcome = await h.coordinator.autoRetryLastError(SCHED_SID, token);
-    expect(outcome).toBe('resumed');
-    await flush();
+      const outcome = await h.coordinator.autoRetryLastError(SCHED_SID, token);
+      expect(outcome).toBe('resumed');
+      await flush();
 
-    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
-    expect(h.closeContexts).toEqual([{ closeReason: 'runtime-refresh', preserveAutoResumeIntent: true }]);
-    expect(h.getMidSendInFlightFlag()).toBe(true);
-    expect(h.getMidSendAutoResumeFailedCalls()).toBe(0);
-    expect(h.resetWireNotes).toHaveBeenCalledWith(SCHED_SID);
-    expect(h.onAutoResumeFailed).not.toHaveBeenCalled();
-    expect(h.persistSuppressedError).not.toHaveBeenCalled();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(h.closeContexts).toEqual([{ closeReason, preserveAutoResumeIntent: true }]);
+      expect(h.getMidSendInFlightFlag()).toBe(true);
+      expect(h.getMidSendAutoResumeFailedCalls()).toBe(0);
+      expect(h.resetWireNotes).toHaveBeenCalledWith(SCHED_SID);
+      expect(h.onAutoResumeFailed).not.toHaveBeenCalled();
+      expect(h.persistSuppressedError).not.toHaveBeenCalled();
 
-    h.setRunning(false);
-    h.coordinator.onTurnEvent(SCHED_SID, 'done');
-    await flush();
-    expect(h.coordinator.getProjection(SCHED_SID).error).toBeNull();
-    expect(h.pendingSchedulerAutoResumeRunBySession.has(SCHED_SID)).toBe(false);
-  });
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(SCHED_SID, 'done');
+      await flush();
+      expect(h.coordinator.getProjection(SCHED_SID).error).toBeNull();
+      expect(h.pendingSchedulerAutoResumeRunBySession.has(SCHED_SID)).toBe(false);
+    },
+  );
 
   it.each(['scheduled', 'interactive'] as const)(
     'keeps pre-vendor recovery intact across contextRecoveryRebuilt so a later replacement send failure restores error surfacing (%s)',
@@ -1069,25 +1086,31 @@ describe('pre-send native-session rebuild during scheduled auto-resume', () => {
     },
   );
 
-  it('still tears down auto-resume on an explicit close outside the rehydrate suppression window', async () => {
-    const h = setupPreSendRebuild('explicit-close');
-    const scheduled = {
-      ...item('sched-input-3', 'Follow PR #14070'),
-      origin: { kind: 'scheduler' as const, scheduleId: 'sched-14070', scheduleName: 'PR #14070', runId: 'run-14070' },
-    };
-    h.coordinator.enqueue(SCHED_SID, scheduled);
-    await flush();
+  it.each([
+    ['explicit-close', 'requested'] as const,
+    ['outside-presend-scope', 'runtime-refresh'] as const,
+  ])(
+    'still tears down auto-resume on %s (%s)',
+    async (mode, expectedCloseReason) => {
+      const h = setupPreSendRebuild(mode, expectedCloseReason);
+      const scheduled = {
+        ...item('sched-input-3', 'Follow PR #14070'),
+        origin: { kind: 'scheduler' as const, scheduleId: 'sched-14070', scheduleName: 'PR #14070', runId: 'run-14070' },
+      };
+      h.coordinator.enqueue(SCHED_SID, scheduled);
+      await flush();
 
-    h.setRunning(false);
-    h.coordinator.onTurnEvent(SCHED_SID, 'error', OVERLOAD.message, OVERLOAD);
-    await flush();
-    const token = h.getRetryAttemptToken();
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(SCHED_SID, 'error', OVERLOAD.message, OVERLOAD);
+      await flush();
+      const token = h.getRetryAttemptToken();
 
-    expect(await h.coordinator.autoRetryLastError(SCHED_SID, token)).toBe('resumed');
-    await flush();
+      expect(await h.coordinator.autoRetryLastError(SCHED_SID, token)).toBe('resumed');
+      await flush();
 
-    expect(h.closeContexts).toEqual([{ closeReason: 'requested', preserveAutoResumeIntent: false }]);
-    expect(h.getMidSendAutoResumeFailedCalls()).toBe(1);
-    expect(h.onAutoResumeFailed).toHaveBeenCalledTimes(1);
-  });
+      expect(h.closeContexts).toEqual([{ closeReason: expectedCloseReason, preserveAutoResumeIntent: false }]);
+      expect(h.getMidSendAutoResumeFailedCalls()).toBe(1);
+      expect(h.onAutoResumeFailed).toHaveBeenCalledTimes(1);
+    },
+  );
 });
