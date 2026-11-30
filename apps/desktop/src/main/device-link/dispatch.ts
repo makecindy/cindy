@@ -120,6 +120,7 @@ import {
   SESSION_SYNC_CHANNEL,
   MAKER_EVENT_BATCH_CHANNEL,
   CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
+  CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
   CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1,
   CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
   CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1,
@@ -155,7 +156,7 @@ import { isModelVisible } from '@cindy/model-providers/sections';
 import type { app } from 'electron';
 import type { remoteDesktop, requestRemoteDesktop } from '../remote-desktop';
 import type { remoteCredentialHost } from '../remote-desktop/credentialHost';
-import { ORCA_REMOTE_WORKER_OPEN_CHANNEL, REMOTE_DESKTOP_CHANNEL } from '@cindy/device-link';
+import { ORCA_REMOTE_WORKER_MODELS_CHANNEL, ORCA_REMOTE_WORKER_OPEN_CHANNEL, REMOTE_DESKTOP_CHANNEL, type OrcaRemoteWorkerModelsResult } from '@cindy/device-link';
 import { SESSION_INVOKE_REPLAY, type PeerInvokePayload, type PeerLinks } from '@cindy/agent-net';
 import { isDeferredHistoryPush, deferredToolBoundary, buildHistoryWorkPatch, thinkingDeltaUpdatesWorkLine } from './historyViewPush';
 import { clearHistoryViewDeltas, withoutHistoryViewDeltaToken } from './historyViewDelta';
@@ -166,9 +167,10 @@ import { projectMobileMessagePage, projectMobileToolPush } from './mobileToolPro
 import { createToolBodyPushProjector } from './toolBodyProjection';
 import { createToolResultLiveLimiter } from './toolResultLiveLimit';
 import { normalizeSessionProviderId } from '../maker-host/session-provider-store.js';
-import type { readDeviceLinkSettings } from './settings-store.desktop';
+import type { DeviceLinkSettings, readDeviceLinkSettings } from './settings-store.desktop';
 import type { noteControllerAccessAllowed, noteControllerAccessDenied, syncRemoteControlAccessGeneration } from './remoteControlAccess.js';
-import { PLUGIN_OAUTH_CHANNEL, PROVIDER_GROUP_REMOTE_CHANNEL } from '@cindy/device-link';
+import { PLUGIN_OAUTH_CHANNEL, PROVIDER_GROUP_CHANGED_CHANNEL, PROVIDER_GROUP_REMOTE_CHANNEL } from '@cindy/device-link';
+import { CONTROLLED_MODEL_CATALOG_CHANGED } from '../../shared/controlledModelCatalog.js';
 import type { requestPluginOauth, invalidatePluginOauth } from '../plugin-oauth/runtime.js';
 import type { dispatchLocalInvoke } from './invoke-registry';
 import type {
@@ -1520,7 +1522,15 @@ const acceptedLinkControllers = new Map<string, {
   connection: PeerLinks;
   epoch: number;
   generation: number;
+  background: boolean;
+  catalogInvalidations: boolean;
+  pendingCatalog?: LatestStatePushStage;
 }>();
+
+function clearAcceptedControllerLinks(): void {
+  for (const link of acceptedLinkControllers.values()) link.pendingCatalog?.dispose();
+  acceptedLinkControllers.clear();
+}
 
 /** A new acceptance after deactivation cannot revive work from the old link. */
 function captureInboundController(peer: string): () => boolean {
@@ -1613,7 +1623,7 @@ function readConnectionEpoch(client: PeerLinks): number | undefined {
   return candidate.getConnectionEpoch?.();
 }
 
-function markControllerLinkActive(client: PeerLinks, deviceId: string): void {
+function markControllerLinkActive(client: PeerLinks, deviceId: string, capabilities: readonly string[] = []): void {
   const connection = connectionOf(client, deviceId);
   const epoch = readConnectionEpoch(connection);
   if (epoch !== undefined) controllerConnectionEpochByDevice.set(deviceId, epoch);
@@ -1625,10 +1635,14 @@ function markControllerLinkActive(client: PeerLinks, deviceId: string): void {
     controllerLinkGenerationByDevice.set(deviceId, linkGeneration);
   }
   const previous = acceptedLinkControllers.get(deviceId);
+  const background = capabilities.includes(DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1);
+  const catalogInvalidations = background && capabilities.includes(CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1);
   const generation = connection.getPeerLinkGeneration?.(deviceId) ?? 0;
   if (!previous || previous.connection !== connection || previous.epoch !== (epoch ?? 0) ||
-      previous.generation !== generation) {
-    acceptedLinkControllers.set(deviceId, { connection, epoch: epoch ?? 0, generation });
+      previous.generation !== generation || previous.background !== background ||
+      previous.catalogInvalidations !== catalogInvalidations) {
+    previous?.pendingCatalog?.dispose();
+    acceptedLinkControllers.set(deviceId, { connection, epoch: epoch ?? 0, generation, background, catalogInvalidations });
   }
 }
 
@@ -2329,10 +2343,12 @@ function wakePeerPushStages(dst?: string): void {
   if (dst !== undefined) {
     scheduleEventPushStages.get(dst)?.nudge();
     latestStatePushStages.get(dst)?.nudge();
+    acceptedLinkControllers.get(dst)?.pendingCatalog?.nudge();
     return;
   }
   for (const stage of scheduleEventPushStages.values()) stage.nudge();
   for (const stage of latestStatePushStages.values()) stage.nudge();
+  for (const link of acceptedLinkControllers.values()) link.pendingCatalog?.nudge();
 }
 
 function stageScheduleEventPush(
@@ -2684,12 +2700,113 @@ function listMessagePayload(dst: string, sessionId: string, payload: unknown): u
     ? { ...(payload as object), listMessage: true } : payload;
 }
 
+const BACKGROUND_CATALOG_CHANNELS = new Set([
+  'maker:provider:changed', 'maker:agents:changed', CONTROLLED_MODEL_CATALOG_CHANGED,
+]);
+
+function isCatalogPeerAllowed(dst: string, settings: DeviceLinkSettings): boolean {
+  return !isScopedPeer(dst) && settings.remoteControlEnabled && !settings.revokedControllers.includes(dst);
+}
+
+function canVerifyCatalog(dst: string): boolean {
+  const link = acceptedLinkControllers.get(dst);
+  return link?.catalogInvalidations === true && !link.pendingCatalog?.size;
+}
+
+function sendCatalogInvalidation(
+  client: PeerLinks, dst: string, channel: string, ownerStamp?: PushOwnerStamp, payload: unknown = {},
+): void {
+  const linkCurrent = captureInboundController(dst);
+  const link = acceptedLinkControllers.get(dst);
+  if (!link?.catalogInvalidations) {
+    sendPushBestEffort(dst, channel, payload, ownerStamp, () =>
+      linkCurrent() && isCatalogPeerAllowed(dst, readDeviceLinkSettings()) && canUsePeerDataPath(client, dst));
+    return;
+  }
+  const send = (nextChannel: string, nextPayload: unknown) => {
+    sendSessionState(dst, nextChannel, nextPayload, ownerStamp);
+    observeRemoteSendPush(nextChannel, nextPayload);
+  };
+  // On these same-account links the directory signals contain no session data.
+  // A successful enqueue belongs to the transport. Keep only unwritten signals.
+  if (!link.pendingCatalog?.size && canSendSessionState(dst)) {
+    try {
+      send(channel, payload);
+      return;
+    } catch {
+      // A shared socket can reach its hard limit after the per-peer preflight.
+    }
+  }
+  if (!link.pendingCatalog || !makerEventBatchOwnerStampEquals(link.pendingCatalog.ownerStamp, ownerStamp)) {
+    link.pendingCatalog?.dispose();
+    const owner = broadcastTap.captureDataOwnerBroadcastScope();
+    const current = () => linkCurrent() && broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)
+      && isCatalogPeerAllowed(dst, readDeviceLinkSettings());
+    const stage = new LatestStatePushStage(ownerStamp,
+      () => {
+        if (current()) return canSendSessionState(dst);
+        stage.dispose();
+        if (link.pendingCatalog === stage) link.pendingCatalog = undefined;
+        return false;
+      },
+      async (item, isCurrent) => {
+        if (isCurrent()) send(item.channel, item.payload);
+      },
+      (item, error) => {
+        reportPushFailure(dst, item.channel, error);
+        if (!current()) return;
+        // If this link cannot carry an invalidation at all, expire only its
+        // inbound evidence. The existing link-close invalidates the Lead's facts.
+        deactivateController(dst, 'catalog-invalidation-failed', undefined, undefined, true);
+        try { client.closeLink(dst, 'transport-timeout', 'inbound'); }
+        catch (closeError) { reportPushFailure(dst, item.channel, closeError); }
+      },
+      () => client.hasReliableSendProgress?.(dst) !== false,
+    );
+    link.pendingCatalog = stage;
+  }
+  // There are four possible catalog keys per link. Coalesce only signals that
+  // have not entered the transport and share its existing write-progress wakeup.
+  link.pendingCatalog.enqueue(channel, { channel, payload });
+}
+
+function forwardProviderGroupChange(
+  client: PeerLinks, topic: Topic, payload: unknown, ownerStamp?: PushOwnerStamp,
+): void {
+  const legacyRefresh = (payload as { refreshProviders?: unknown } | null)?.refreshProviders === true;
+  const subscribers = new Set(subscriptions.getControllersForTopic(topic));
+  const settings = readDeviceLinkSettings();
+  for (const [dst, link] of acceptedLinkControllers) {
+    if (!isCatalogPeerAllowed(dst, settings) || !captureInboundController(dst)()) continue;
+    if (link.catalogInvalidations) {
+      sendCatalogInvalidation(client, dst, PROVIDER_GROUP_CHANGED_CHANNEL, ownerStamp);
+    } else if (legacyRefresh && (link.background || subscribers.has(dst)) && canUsePeerDataPath(client, dst)) {
+      // Structural group changes already refreshed provider lists on older controllers.
+      // A compatible peer receives one spelling of this invalidation.
+      sendCatalogInvalidation(client, dst, 'maker:provider:changed', ownerStamp);
+    }
+  }
+}
+
 function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerStamp): void {
   releaseSharedTaskWatchesOnWorkdirChange(channel, payload);
   if (!activeClient) return;
   const topic = topicForPush(channel, payload);
   if (!topic) return;
-  let remotePayload = payload;
+  const backgroundCatalogChange = BACKGROUND_CATALOG_CHANNELS.has(channel);
+  if (channel === PROVIDER_GROUP_CHANGED_CHANNEL || backgroundCatalogChange) {
+    const scope = broadcastTap.captureDataOwnerBroadcastScope();
+    if (!broadcastTap.isDataOwnerBroadcastScopeCurrent(scope)) return;
+    if (ownerStamp && (ownerStamp.dataOwnerId !== scope.ownerStamp?.dataOwnerId
+      || ownerStamp.ownerGeneration !== scope.ownerStamp?.ownerGeneration)) return;
+    if (channel === PROVIDER_GROUP_CHANGED_CHANNEL) {
+      forwardProviderGroupChange(activeClient, topic, payload, ownerStamp);
+      return;
+    }
+  }
+  const catalogSource = channel === CONTROLLED_MODEL_CATALOG_CHANGED
+    ? (payload as { sourcePeer?: string } | null)?.sourcePeer : undefined;
+  let remotePayload = catalogSource === undefined ? payload : {};
   if (
     channel === 'local-db:messages:created' &&
     payload &&
@@ -2725,6 +2842,10 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
     const lookup = known ? subscriptions.getKnownControllersForTopic : subscriptions.getControllersForTopic;
     const ordinary = [...new Set([...lookup(topic), ...(listMessage
       ? lookup('sessions').filter(receivesListMessages) : [])])];
+    if (catalogSource !== undefined) {
+      const sourceIndex = ordinary.indexOf(catalogSource);
+      if (sourceIndex !== -1) ordinary.splice(sourceIndex, 1);
+    }
     if (!sharedTaskTopic) return ordinary;
     const shared = lookup(sharedTaskTopic).filter((dst) => isSharedTaskPeer(dst)
       && captureSharedTaskPush(dst, channel, remotePayload)?.() === true);
@@ -2734,14 +2855,17 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
   // Background catalog readers have no sessions subscription and must not
   // acquire one (that changes control intent). Send only empty invalidations
   // over their already-accepted same-account link; no payload or new link.
-  if ((channel === 'maker:provider:changed' || channel === 'maker:agents:changed')
-    && readDeviceLinkSettings().remoteControlEnabled) {
-    for (const dst of acceptedLinkControllers.keys()) {
-      if (dsts.includes(dst) || isProviderSharePeer(dst) || isSharedTaskPeer(dst)
-        || !canUsePeerDataPath(activeClient, dst)
-        || isControllerRevoked(dst)
-        || !subscriptions.controllerSupports(dst, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1)) continue;
-      sendPushBestEffort(dst, channel, {}, ownerStamp);
+  if (backgroundCatalogChange) {
+    const settings = readDeviceLinkSettings();
+    for (const [dst, link] of acceptedLinkControllers) {
+      if (!link.background || dst === catalogSource) continue;
+      const subscriptionIndex = dsts.indexOf(dst);
+      if (subscriptionIndex >= 0 && !link.catalogInvalidations) continue;
+      // A subscriber that relies on proof needs the same delivery guarantee.
+      if (subscriptionIndex >= 0) dsts.splice(subscriptionIndex, 1);
+      if (!isCatalogPeerAllowed(dst, settings) || !captureInboundController(dst)()
+        || (!link.catalogInvalidations && !canUsePeerDataPath(activeClient, dst))) continue;
+      sendCatalogInvalidation(activeClient, dst, channel, ownerStamp, subscriptionIndex >= 0 ? remotePayload : {});
     }
   }
   // The active registry describes peer topic intent, not whether this host can
@@ -2928,9 +3052,12 @@ function sendPushBestEffort(
   channel: string,
   payload: unknown,
   ownerStamp?: PushOwnerStamp,
+  isCurrent?: () => boolean,
 ): void {
   sendBotCheckedPush(dst, channel, payload,
-    (projected) => sendPushBestEffortAuthorized(dst, channel, projected, ownerStamp),
+    (projected) => {
+      if (!isCurrent || isCurrent()) sendPushBestEffortAuthorized(dst, channel, projected, ownerStamp);
+    },
     (error) => reportPushFailure(dst, channel, error));
 }
 
@@ -3114,7 +3241,7 @@ function dropAllControllers(
   clearAllRemoteInvokeState();
   subscriptions.clearAll();
   topicSubscriptionControllers.clear();
-  acceptedLinkControllers.clear();
+  clearAcceptedControllerLinks();
   controllerConnectionEpochByDevice.clear();
   controllerLinkGenerationByDevice.clear();
   reportedControllerNameByDevice.clear();
@@ -3155,6 +3282,7 @@ function deactivateControllerState(
     return false;
   }
   let changed = false;
+  acceptedLinkControllers.get(deviceId)?.pendingCatalog?.dispose();
   changed = acceptedLinkControllers.delete(deviceId) || changed;
   stopFilePeers?.(deviceId);
   if (transientSignalingLoss) remoteDesktop?.signalingLost(deviceId);
@@ -3551,7 +3679,7 @@ function handleLinkOpen(
     scheduleLinkAcceptRetry(client, src, requestId, payload, acceptAttempt + 1);
     return;
   }
-  markControllerLinkActive(client, src);
+  markControllerLinkActive(client, src, capabilities);
   noteControllerAccessAllowed(src);
   subscriptions.clearHistoryViews(src);
   if (knownModernController) {
@@ -5751,6 +5879,8 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
   try {
     let args = payload.args ?? [];
     const invocationOwner = broadcastTap.captureDataOwnerBroadcastScope();
+    const catalogLinkCurrent = payload.channel === ORCA_REMOTE_WORKER_MODELS_CHANNEL && canVerifyCatalog(src)
+      ? captureInboundController(src) : undefined;
     // 参数级收敛:新建任务按实际执行端探测目录;worktree 等其它入口仍只接受本地目录。
     // SSH 历史记录只能解析端点,不能替代实时探测;解析结果必须传入真正的创建 handler。
     const guardedField = PATH_GUARDED_CHANNELS.get(payload.channel);
@@ -5870,6 +6000,13 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       ? await providerGroupRemoteHandler.decorateProviderList(projected)
       : projected;
     if (!broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner)) throw new Error('[NOT_FOUND] Session does not exist');
+    // The old model flag also existed on execution devices with partial notifications.
+    // Confirm full coverage only for the same link on which the model read arrived.
+    if (catalogLinkCurrent?.() && activeClient && canUsePeerDataPath(activeClient, src)
+      && isCatalogPeerAllowed(src, readDeviceLinkSettings()) && canVerifyCatalog(src) && decorated && typeof decorated === 'object'
+      && (decorated as OrcaRemoteWorkerModelsResult).modelCatalogInvalidations === true) {
+      return { ok: true, result: { ...decorated, backgroundCatalogInvalidations: true } };
+    }
     return { ok: true, result: decorated };
   } catch (err) {
     // A failed page read releases a session kept folded across a link change.
@@ -5974,7 +6111,7 @@ const __testing = {
     clearRemoteInvokeResultOutboxTimer();
     remoteInvokeLinkEpoch.clear();
     topicSubscriptionControllers.clear();
-    acceptedLinkControllers.clear();
+    clearAcceptedControllerLinks();
     controllerConnectionEpochByDevice.clear();
     controllerLinkGenerationByDevice.clear();
     controllerDisplayNameByDevice.clear();

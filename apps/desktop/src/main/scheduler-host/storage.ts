@@ -856,6 +856,11 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     return runs.map((run) => {
       const persisted = ledger.get(run.id);
       if (!persisted) return run;
+      if (run.costAttribution === 'unavailable' && !persisted.costValues.length && !persisted.estimatedValues.length) {
+        // Attributable tokens can arrive without a quote. Preserve the
+        // unavailable charge so history can display its token fallback.
+        return persisted.totalTokens > 0 ? { ...run, totalTokens: persisted.totalTokens } : run;
+      }
       if (run.costAttribution === 'direct') {
         const costValues = [
           ...(run.costMoney && run.costMoney.amount > 0 ? [run.costMoney] : []),

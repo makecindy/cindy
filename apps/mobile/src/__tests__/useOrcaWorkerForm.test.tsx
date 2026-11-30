@@ -477,6 +477,43 @@ it('never lets a late memory read overwrite a permission the user already chose'
   expect(latest!.form.permissionMode).toBe('auto');
 });
 
+// #13994, unit: the team hook used to suppress host-managed Leads entirely.
+// A completed Worker also catches accidental acknowledgements during read-only navigation.
+it('browses a companion Lead team and opens its Worker without managing it', async () => {
+  const { useSessionOrcaCollab } = await import('@/session/useSessionOrcaCollab');
+  let collab: ReturnType<typeof useSessionOrcaCollab> | null = null;
+  const listWorkers = vi.fn(async () => [{ id: 'w', sessionId: 'worker', status: 'done' }]);
+  const getCollaborationSettings = vi.fn();
+  const acknowledgeDone = vi.fn(async () => undefined);
+  const maker = { ...fakeMaker(), orca: { ...oldComputer(), listWorkers, getCollaborationSettings, acknowledgeDone } } as unknown as MobileMakerTransport;
+  const setSheetView = vi.fn();
+  const openSession = vi.fn();
+  function Host({ browse }: { browse: boolean }) {
+    collab = useSessionOrcaCollab({
+      maker, deviceId: 'dev', sessionId: 'buddy', prefsScope: null,
+      session: { id: 'buddy', source: 'bot', orcaRole: 'lead' } as RemoteSession,
+      enabled: false, browseCompanionTeam: browse, sheetView: 'collab', sheetOpen: true,
+      setSheetView, setSheetOpen: () => undefined, openSession,
+    });
+    return null;
+  }
+  await act(async () => root.render(<Host browse={false} />));
+  expect(collab!.isLead).toBe(false);
+  expect(listWorkers).not.toHaveBeenCalled();
+  setSheetView.mockClear();
+  await act(async () => root.render(<Host browse />));
+  expect(listWorkers).toHaveBeenCalledWith('buddy');
+  expect(collab!.isLead).toBe(true);
+  expect(collab!.eligible).toBe(false);
+  expect(setSheetView).not.toHaveBeenCalled();
+  act(() => collab!.openFromMain());
+  expect(setSheetView).toHaveBeenCalledWith('collab');
+  act(() => collab!.openWorker(collab!.team.workers[0]!));
+  expect(openSession).toHaveBeenCalledWith('worker');
+  expect(acknowledgeDone).not.toHaveBeenCalled();
+  expect(getCollaborationSettings).not.toHaveBeenCalled();
+});
+
 it('opens a Worker on tap and keeps the long-press action menu within three buttons for Android', async () => {
   const { Alert } = await import('react-native');
   const { useSessionOrcaCollab } = await import('@/session/useSessionOrcaCollab');

@@ -57,7 +57,8 @@ export const windowBehaviorSettings = defineSettings({
     titleKey: 'settings.windowBehavior.swallowActivationClickLabel',
     sectionKey: 'settings.sections.windowBehavior',
     descriptionKey: 'settings.windowBehavior.swallowActivationClickHint',
-    isVisible: ({ platform }) => platform === 'darwin' || platform === 'win32',
+    isVisible: ({ platform, managedCloudInstance }) =>
+      platform === 'darwin' || platform === 'win32' || (platform === 'linux' && !managedCloudInstance),
   },
 });
 

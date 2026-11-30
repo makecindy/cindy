@@ -35,6 +35,7 @@ import { resolveSessionDevice, canRegisterHostDevice } from './auth/device-ident
 import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.js';
 import { createHostDeviceLink } from './device-link.js';
 import { createHostCompanionEntry } from './agent/companion-entry.js';
+import { createHostGroupEntry } from './agent/group-entry.js';
 import { createHostCompanionAssembly, createHostCompanionUserInput, createHostSessionReader, holdHostCompanionProfile, subscribeHostCompanionAuth } from './agent/companion-assembly.js';
 import { createHostCompanionStart } from './agent/companion-start.js';
 import { disposeBotSkillRuntimeCache } from '../../desktop/src/main/maker-ipc/botSkillRuntimeCache.js';
@@ -54,7 +55,7 @@ import { createHostSessionHandoff } from './agent/session-handoff.js';
 import { createHostSessionControl } from './agent/session-control.js';
 import { createHostService } from './service.mjs';
 import { holdError } from './agent/profile-hold.js';
-import { createHostRuntimeSession, throwAgentBinaryNotReady, type HostRuntimeSessionCreatePorts } from './agent/create-runtime-session.js';
+import { createHostRuntimeSession, throwHostEngineUnavailable, type HostRuntimeSessionCreatePorts } from './agent/create-runtime-session.js';
 import {
   createHostProfileCoexistenceMonitor, createDesktopScanner, HOST_PROFILE_IN_USE_BY_DESKTOP, HostProfileInUseError,
   type CoexistenceMonitor, type CoexistenceState,
@@ -1740,6 +1741,14 @@ const inputQueue = createInputQueue({
 });
 const hostScheduler = createHostScheduler({
   profileHold: inputQueue.profileHoldReason,
+  teammateProjects: {
+    async readModelChain(config) {
+      const companion = companionAssembly?.local();
+      if (!companion) throwIpcError('PRECONDITION_FAILED', 'Companion runtime is not ready');
+      return companion.readEffectiveBotModelChain(config);
+    },
+    captureHome: async botId => (await companionAssembly?.runtime()?.captureScheduleHome(botId)) ?? null,
+  },
   restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend,
   scriptBroker: createHostSchedulerScriptBroker({
     plugins: () => plugins,
@@ -1769,7 +1778,7 @@ const hostScheduler = createHostScheduler({
   },
   async bootstrapSession(options, signal, assertOwner) {
     const graph = agentGraph;
-    if (!graph) throwAgentBinaryNotReady();
+    if (!graph) throwHostEngineUnavailable(false);
     const assertCurrent = () => {
       signal?.throwIfAborted();
       assertOwner?.();
@@ -2383,8 +2392,8 @@ const serverDeps = {
     committed: await commitProvisionalSession(sessionId, sessionDraftPorts),
   }),
   createSession: async (input: Record<string, unknown>) => {
-    if ((!agentGraph || (agentGraph.maker.listAvailableAgents().length === 0 && !agentGraph.hasEngine('acp')))
-      && sessionStorage && runtime.state === 'ready') throwAgentBinaryNotReady();
+    if (agentGraph && agentGraph.maker.listAvailableAgents().length === 0 && !agentGraph.hasEngine('acp')
+      && sessionStorage && runtime.state === 'ready') throwHostEngineUnavailable(harnessBinaries.isPiSelectionInvalid());
     if (!agentGraph || !sessionStorage) throw new Error('agent runtime is not ready');
     const allowed: Record<string, true> = {
       id: true, title: true, workingDir: true, model: true, effort: true, permissionMode: true,
@@ -2976,6 +2985,7 @@ function startDeviceLink(): void {
   };
   const companionEntry = createHostCompanionEntry({
     selfDeviceId: () => remoteIdentityReady ? currentDeviceId : null,
+    projectAutomationRestoreIssues: id => companionAssembly?.runtime()?.projectAutomationRestoreIssues(id),
     profileHoldGeneration: inputQueue.profileHoldGeneration,
     profileHeld: inputQueue.isHeldForDesktop,
     request(route, signal) {
@@ -3076,6 +3086,24 @@ function startDeviceLink(): void {
   });
   deviceLink = createHostDeviceLink({
     companionEntry,
+    groupEntry: captureAccess => createHostGroupEntry({
+      captureAccess,
+      profileHoldGeneration: inputQueue.profileHoldGeneration,
+      profileHeld: inputQueue.isHeldForDesktop,
+      endpoint: chatEndpoint,
+      token: () => currentSessionToken,
+      openSocket: async url => new WebSocket(url, { handshakeTimeout: 10_000, maxPayload: 1024 * 1024,
+        agent: await createHostWebSocketAgent(url.href) }),
+      subscribeAuth: listener => eventHub.subscribe((event: { type?: string }) => {
+        if (event.type === 'auth_changed') listener();
+      }),
+      request(route, signal, method, body, actorId) {
+        const endpoint = chatEndpoint();
+        if (!endpoint) throw new Error('CHAT_ENDPOINT_UNAVAILABLE');
+        return chatRequest(endpoint, route, signal, method, body, actorId);
+      },
+      changed: groupId => eventHub.publish({ type: 'group_resource_changed', groupId }),
+    }),
     companionControl: {
       receiveVersion: () => companionAssembly?.receiveVersion() ?? 0,
       active: access => companionAssembly?.runtime()?.control(access) ?? null,
@@ -3177,6 +3205,7 @@ function startDeviceLink(): void {
       return createHostRuntimeSession(explicitPorts<HostRuntimeSessionCreatePorts>({
       serverDeps,
       getAgentGraph: () => agentGraph,
+      isPiSelectionInvalid: harnessBinaries.isPiSelectionInvalid,
       assertProviderExecutionSupported,
       admitLocalRoute: opts => runtimeSelection.admitLocalRoute(opts),
       readStoredSession: async id => {

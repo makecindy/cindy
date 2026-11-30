@@ -216,7 +216,7 @@ function createMaterializer(input: CompanionCloudHostPorts): MaterializeLocal {
     },
     applyAutomations: async (botId, rows, fence) => {
       fence.assertCurrent();
-      await applyProjectAutomations({ botId, rows, io: input.projectIo, selfDeviceId: input.selfDeviceId?.() ?? null,
+      return applyProjectAutomations({ botId, rows, io: input.projectIo, selfDeviceId: input.selfDeviceId?.() ?? null,
         assertCurrent: fence.assertCurrent, ...(input.log ? { log: input.log } : {}) });
     },
     applyWorkbench: async (botId, value, fence, options) => {
