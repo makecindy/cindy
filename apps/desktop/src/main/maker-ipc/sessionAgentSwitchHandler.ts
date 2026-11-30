@@ -1,4 +1,4 @@
-import type { createSessionModelChoiceStore, SessionModelChoiceCommit } from '../localDb/sessionModelChoice.js';
+import { parseSessionModelChoice, type createSessionModelChoiceStore, type SessionModelChoiceCommit } from '../localDb/sessionModelChoice.js';
 /**
  * session-agent-switch:同一会话的引擎／模型选择与发送时应用。
  *
@@ -692,7 +692,13 @@ export function createPendingAgentSwitchRegistry(
         snapshot.pending.set(sessionId, { ...stored.choice.intent, rememberRemoteSelection: true, persistedModelChoice: stored.raw });
         snapshot.revisions.set(sessionId, (revision ?? 0) + 1);
       }
-    } else if (current?.persistedModelChoice) forget(sessionId);
+    } else if (current?.persistedModelChoice) {
+      // The SQLite commit precedes native resume and may wake a picker read.
+      // Only the same choice's receipt can leave its in-flight preparation intact.
+      if (stored?.choice.kind === 'applied' && current.preparation === 'preparing' &&
+          stored.revision === parseSessionModelChoice(current.persistedModelChoice)?.revision) return;
+      forget(sessionId);
+    }
   };
   function change(sessionId: string, intent?: PendingAgentSwitchIntent, expectedRevision?: number) {
     const snapshot = state();

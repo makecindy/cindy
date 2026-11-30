@@ -15,6 +15,7 @@ export type SessionModelChoice =
 
 export interface StoredSessionModelChoice {
   raw: string;
+  revision: string;
   choice: SessionModelChoice;
 }
 
@@ -23,8 +24,8 @@ export interface SessionModelChoiceCommit {
   binding: { selection: ModelGroupSelection; pickedKey: string } | null;
 }
 
-function encode(choice: SessionModelChoice): string {
-  return JSON.stringify({ schema: 1, revision: randomUUID(), ...choice });
+function encode(choice: SessionModelChoice, revision: string = randomUUID()): string {
+  return JSON.stringify({ schema: 1, revision, ...choice });
 }
 
 export function parseSessionModelChoice(raw: string | null): StoredSessionModelChoice | null {
@@ -32,22 +33,22 @@ export function parseSessionModelChoice(raw: string | null): StoredSessionModelC
   try {
     const data = JSON.parse(raw);
     if (data?.schema !== 1 || typeof data.revision !== 'string') return null;
-    const { kind } = data;
+    const { kind, revision } = data;
     if (kind === 'manual') {
       const intent = sanitizePendingRemoteModelChoice(data.intent);
-      return intent ? { raw, choice: { kind, intent } } : null;
+      return intent ? { raw, revision, choice: { kind, intent } } : null;
     }
     if (kind === 'route') {
       const selection = sanitizeModelGroupSelection(data.selection);
       const options = sanitizeModelGroupDeferredChoice(data.options);
-      return selection && options ? { raw, choice: { kind, selection, options } } : null;
+      return selection && options ? { raw, revision, choice: { kind, selection, options } } : null;
     }
     if (kind === 'applied') {
-      if (data.binding === null) return { raw, choice: { kind, binding: null } };
+      if (data.binding === null) return { raw, revision, choice: { kind, binding: null } };
       const selection = sanitizeModelGroupSelection(data.binding?.selection);
       const pickedKey = data.binding?.pickedKey;
       return selection && typeof pickedKey === 'string' && pickedKey.length > 0
-        ? { raw, choice: { kind, binding: { selection, pickedKey } } } : null;
+        ? { raw, revision, choice: { kind, binding: { selection, pickedKey } } } : null;
     }
     return null;
   } catch {
@@ -66,7 +67,9 @@ export function sessionChoicePredicate(sessionId: string, expected?: string | nu
 
 // This value and its matching predicate go into the same UPDATE as the runtime route.
 export function landedModelChoice(commit: SessionModelChoiceCommit): string {
-  return encode({ kind: 'applied', binding: commit.binding });
+  const current = parseSessionModelChoice(commit.expected);
+  assertModelChoiceCurrent(current !== null && current.choice.kind !== 'applied');
+  return encode({ kind: 'applied', binding: commit.binding }, current.revision);
 }
 
 export function assertModelChoiceCurrent(updated: boolean): asserts updated {

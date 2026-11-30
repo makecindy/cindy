@@ -1,11 +1,15 @@
 import { randomUUID } from 'node:crypto';
-import { parseSessionModelChoice, type SessionModelChoice } from '../../../localDb/sessionModelChoice.js';
+import { landedModelChoice, parseSessionModelChoice, type SessionModelChoice, type SessionModelChoiceCommit } from '../../../localDb/sessionModelChoice.js';
 
 export function testModelChoiceStore(scopeKey: () => string) {
   const choices = new Map<string, string>();
   const key = (sessionId: string) => `${scopeKey()}:${sessionId}`;
   return {
     scopeKey,
+    land(sessionId: string, commit: SessionModelChoiceCommit) {
+      if (choices.get(key(sessionId)) !== commit.expected) throw new Error('choice changed');
+      choices.set(key(sessionId), landedModelChoice(commit));
+    },
     async read(sessionId: string) {
       return parseSessionModelChoice(choices.get(key(sessionId)) ?? null);
     },
