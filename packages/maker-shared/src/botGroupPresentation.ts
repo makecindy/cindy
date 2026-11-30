@@ -85,19 +85,22 @@ export function chatGroupMentionRoster(members: readonly BotGroupMemberView[], c
 
 /** At most this many recently @mentioned members float above managers in the `@` picker. */
 export const BOT_GROUP_RECENT_MENTION_LIMIT = 5;
-/** Upper bound for persisted per-group recent-mention timestamps. */
-export const BOT_GROUP_RECENT_MENTION_STORAGE_MAX_ENTRIES = 50;
+const BOT_GROUP_RECENT_MENTION_MAX_ENTRIES = 50;
+const BOT_GROUP_RECENT_MENTION_MAX_GROUPS = 80;
 
 export type BotGroupMentionRecency = Readonly<Record<string, number>>;
+export type BotGroupMentionRecencyStore = Record<string, Record<string, number>>;
 
 /** Trailing tag shown in the `@` mention picker to separate Buddies and human managers from regular members. */
 export function botGroupMentionMemberRoleBadge(
   member: Pick<BotGroupMemberView, 'actorKind' | 'assistant' | 'role'>,
 ): 'owner' | 'admin' | 'buddy' | null {
   if (member.assistant === true || member.actorKind === 'bot') return 'buddy';
-  if (member.role === 'owner' || member.role === 'admin') return member.role;
-  return null;
+  return member.role === 'owner' || member.role === 'admin' ? member.role : null;
 }
+
+const positiveTime = (value: unknown): number =>
+  typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
 
 /** Extract the viewer's own latest @mention timestamp per target from loaded messages. */
 export function extractOwnRecentBotGroupMentions(
@@ -106,15 +109,11 @@ export function extractOwnRecentBotGroupMentions(
   const recent: Record<string, number> = {};
   for (const message of messages) {
     if (message.deleted || message.kind === 'notice' || message.kind === 'round-end') continue;
-    const ownMessage = message.isSelf === true || (message.isSelf === undefined && message.authorKind === 'user');
-    if (!ownMessage) continue;
-    const at = Number.isFinite(message.createdAt) && message.createdAt > 0 ? message.createdAt : 0;
-    if (!at) continue;
-    const botIds = message.mentions?.botIds;
-    if (!botIds?.length) continue;
-    for (const botId of botIds) {
-      if (!botId) continue;
-      if (at > (recent[botId] ?? 0)) recent[botId] = at;
+    if (!(message.isSelf === true || (message.isSelf === undefined && message.authorKind === 'user'))) continue;
+    const at = positiveTime(message.createdAt);
+    if (!at || !message.mentions?.botIds?.length) continue;
+    for (const botId of message.mentions.botIds) {
+      if (botId && at > (recent[botId] ?? 0)) recent[botId] = at;
     }
   }
   return recent;
@@ -126,9 +125,9 @@ export function mergeBotGroupMentionRecency(
   const merged: Record<string, number> = {};
   for (const source of sources) {
     if (!source) continue;
-    for (const [id, at] of Object.entries(source)) {
-      if (!id || typeof at !== 'number' || !Number.isFinite(at) || at <= 0) continue;
-      if (at > (merged[id] ?? 0)) merged[id] = at;
+    for (const [id, rawAt] of Object.entries(source)) {
+      const at = positiveTime(rawAt);
+      if (id && at > (merged[id] ?? 0)) merged[id] = at;
     }
   }
   return merged;
@@ -138,15 +137,14 @@ export function recordBotGroupMentionRecency(
   existing: BotGroupMentionRecency | null | undefined,
   botIds: readonly string[],
   now: number,
-  maxEntries: number = BOT_GROUP_RECENT_MENTION_STORAGE_MAX_ENTRIES,
+  maxEntries: number = BOT_GROUP_RECENT_MENTION_MAX_ENTRIES,
 ): Record<string, number> {
   const next = mergeBotGroupMentionRecency(existing);
-  const stamp = Number.isFinite(now) && now > 0 ? now : 0;
+  const stamp = positiveTime(now);
   if (stamp > 0) {
     for (const rawId of botIds) {
       const id = rawId.trim();
-      if (!id) continue;
-      if (stamp > (next[id] ?? 0)) next[id] = stamp;
+      if (id && stamp > (next[id] ?? 0)) next[id] = stamp;
     }
   }
   const limit = Math.max(1, Math.floor(maxEntries));
@@ -156,31 +154,59 @@ export function recordBotGroupMentionRecency(
   return Object.fromEntries(entries.slice(0, limit));
 }
 
+export function parseBotGroupMentionRecencyStore(raw: string | null): BotGroupMentionRecencyStore {
+  if (!raw) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const store: BotGroupMentionRecencyStore = {};
+    for (const [groupId, value] of Object.entries(parsed)) {
+      if (!groupId || !value || typeof value !== 'object' || Array.isArray(value)) continue;
+      const cleaned = mergeBotGroupMentionRecency(value as Record<string, number>);
+      if (Object.keys(cleaned).length > 0) store[groupId] = cleaned;
+    }
+    return store;
+  } catch {
+    return {};
+  }
+}
+
+export function pruneBotGroupMentionRecencyStore(
+  store: BotGroupMentionRecencyStore,
+  maxGroups: number = BOT_GROUP_RECENT_MENTION_MAX_GROUPS,
+): BotGroupMentionRecencyStore {
+  const entries = Object.entries(store).filter(([, recency]) => Object.keys(recency).length > 0);
+  if (entries.length <= maxGroups) return Object.fromEntries(entries);
+  entries.sort((a, b) =>
+    Math.max(0, ...Object.values(b[1])) - Math.max(0, ...Object.values(a[1])) || a[0].localeCompare(b[0]),
+  );
+  return Object.fromEntries(entries.slice(0, maxGroups));
+}
+
 function botGroupMentionBaseTier(member: BotGroupMemberView): number {
+  if (member.assistant === true) return 0;
   if (member.isSelf === true) return 6;
   const badge = botGroupMentionMemberRoleBadge(member);
-  if (badge === 'owner') return 0;
-  if (badge === 'admin') return 1;
-  if (member.assistant === true) return 2;
+  if (badge === 'owner') return 1;
+  if (badge === 'admin') return 2;
   if (member.actorKind === 'bot') return member.isOwned === true ? 3 : 4;
   return 5;
 }
 
 function mentionRecencyAt(member: BotGroupMemberView, recency: BotGroupMentionRecency | null | undefined): number {
   if (!recency) return 0;
-  const byBot = recency[member.botId];
-  const byActor = member.actorId && member.actorId !== member.botId ? recency[member.actorId] : undefined;
-  const botAt = typeof byBot === 'number' && Number.isFinite(byBot) && byBot > 0 ? byBot : 0;
-  const actorAt = typeof byActor === 'number' && Number.isFinite(byActor) && byActor > 0 ? byActor : 0;
-  return Math.max(botAt, actorAt);
+  return Math.max(
+    positiveTime(recency[member.botId]),
+    member.actorId && member.actorId !== member.botId ? positiveTime(recency[member.actorId]) : 0,
+  );
 }
 
 /**
  * Order active `@` mention candidates consistently across Desktop and Mobile:
- * 1. Top recent members this user last @mentioned in this group (up to 5), newest first.
- * 2. Group owner -> group admins.
- * 3. Group Cindy -> user's own companions -> other companions.
- * 4. Remaining members (older recency breaks ties, otherwise stable original order).
+ * 1. Group Cindy (`assistant`) always first.
+ * 2. Up to 5 members this user most recently @mentioned in this group, newest first.
+ * 3. Human managers: owner -> admin.
+ * 4. User's own companions -> other companions -> remaining members (older recency breaks ties).
  * 5. Current user (`isSelf`) stays selectable in groups, sunk to the bottom unless recently @mentioned.
  */
 export function sortBotGroupMentionCandidates(
@@ -191,24 +217,24 @@ export function sortBotGroupMentionCandidates(
   const decorated = members.map((member, index) => ({
     member,
     index,
+    assistant: member.assistant === true,
     tier: botGroupMentionBaseTier(member),
     recentAt: mentionRecencyAt(member, recentMentionedAt),
   }));
-  const topRecentIndices = new Set(
+  const topRecent = new Set(
     decorated
-      .filter(entry => entry.recentAt > 0)
+      .filter(entry => !entry.assistant && entry.recentAt > 0)
       .sort((a, b) => b.recentAt - a.recentAt || a.tier - b.tier || a.index - b.index)
       .slice(0, BOT_GROUP_RECENT_MENTION_LIMIT)
       .map(entry => entry.index),
   );
   decorated.sort((a, b) => {
-    const aRecent = topRecentIndices.has(a.index);
-    const bRecent = topRecentIndices.has(b.index);
+    if (a.assistant !== b.assistant) return a.assistant ? -1 : 1;
+    const aRecent = topRecent.has(a.index);
+    const bRecent = topRecent.has(b.index);
     if (aRecent !== bRecent) return aRecent ? -1 : 1;
-    if (aRecent && bRecent) return b.recentAt - a.recentAt || a.tier - b.tier || a.index - b.index;
-    if (a.tier !== b.tier) return a.tier - b.tier;
-    if (a.recentAt !== b.recentAt) return b.recentAt - a.recentAt;
-    return a.index - b.index;
+    if (aRecent) return b.recentAt - a.recentAt || a.tier - b.tier || a.index - b.index;
+    return a.tier - b.tier || b.recentAt - a.recentAt || a.index - b.index;
   });
   return decorated.map(entry => entry.member);
 }

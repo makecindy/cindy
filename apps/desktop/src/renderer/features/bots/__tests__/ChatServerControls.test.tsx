@@ -1493,9 +1493,9 @@ describe('chat interaction controls', () => {
       type(input, '@');
       expect(labels()).toEqual([
         'bots.groupChat.mention.allbots.groupChat.mention.allHint',
+        'Kimibots.groupChat.server.settings.teammateTag',
         'Kevinbots.groupChat.server.settings.owner',
         'Timonbots.groupChat.server.settings.admin',
-        'Kimibots.groupChat.server.settings.teammateTag',
         '小满bots.groupChat.server.settings.teammateTag',
         'ss5 (whoissp)bots.groupChat.server.settings.teammateTag',
         'Kate',
@@ -1504,18 +1504,19 @@ describe('chat interaction controls', () => {
       // Prefix search preserves the same tier order within identical match strength.
       type(input, '@k');
       expect(labels()).toEqual([
-        'Kevinbots.groupChat.server.settings.owner',
         'Kimibots.groupChat.server.settings.teammateTag',
+        'Kevinbots.groupChat.server.settings.owner',
         'Kate',
       ]);
-      // Mention Kate and send: she should now float above managers on the next `@`.
+      // Mention Kate and send: Group Cindy stays first, and Kate floats right after Cindy above managers.
       type(input, '@Kate 帮我看一下');
       fireEvent.keyDown(input, { key: 'Enter' });
       await waitFor(() => expect(mocks.reply).toHaveBeenCalledOnce());
       await waitFor(() => expect(input.value).toBe(''));
       type(input, '@');
-      expect(labels().slice(0, 4)).toEqual([
+      expect(labels().slice(0, 5)).toEqual([
         'bots.groupChat.mention.allbots.groupChat.mention.allHint',
+        'Kimibots.groupChat.server.settings.teammateTag',
         'Kate',
         'Kevinbots.groupChat.server.settings.owner',
         'Timonbots.groupChat.server.settings.admin',

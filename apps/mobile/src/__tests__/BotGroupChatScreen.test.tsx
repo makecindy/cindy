@@ -2143,10 +2143,10 @@ describe('group composer', () => {
     const optionIds = () => [...node.querySelectorAll('[data-testid^="botGroup.mention."]')].map(entry => entry.getAttribute('data-testid'));
     expect(optionIds()).toEqual([
       'botGroup.mention.all',
+      'botGroup.mention.cindy',
       'botGroup.mention.h-alice',
       'botGroup.mention.owner-chris',
       'botGroup.mention.admin-timon',
-      'botGroup.mention.cindy',
       'botGroup.mention.bot-mine',
       'botGroup.mention.bot-other',
       'botGroup.mention.h-bob',
@@ -2159,12 +2159,13 @@ describe('group composer', () => {
     expect(byId('botGroup.mention.bot-other')?.textContent).toContain('groupChat.groupSettings.teammateTag');
     expect(byId('botGroup.mention.h-alice')?.textContent).not.toContain('groupChat.settings.roles.');
     expect(byId('botGroup.mention.h-alice')?.textContent).not.toContain('groupChat.groupSettings.teammateTag');
-    // Sending a message mentioning Bob promotes Bob above Alice on the next `@`.
+    // Sending a message mentioning Bob promotes Bob right after Group Cindy above Alice on the next `@`.
     await type('@Bob 看看');
     await click('botGroup.composer.send');
     await type('@');
-    expect(optionIds().slice(0, 4)).toEqual([
+    expect(optionIds().slice(0, 5)).toEqual([
       'botGroup.mention.all',
+      'botGroup.mention.cindy',
       'botGroup.mention.h-bob',
       'botGroup.mention.h-alice',
       'botGroup.mention.owner-chris',

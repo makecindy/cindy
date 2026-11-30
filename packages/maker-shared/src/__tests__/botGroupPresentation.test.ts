@@ -798,7 +798,7 @@ describe('group @ mention candidate sorting and recency', () => {
     ...overrides,
   });
 
-  it('orders managers, group assistant, owned/other companions, humans, and sinks self without recency', () => {
+  it('orders group Cindy first, then managers, owned/other companions, humans, and sinks self without recency', () => {
     const roster = [
       mk({ botId: 'h1', name: 'Alice', actorKind: 'human', role: 'member' }),
       mk({ botId: 'self-owner', name: 'Me', actorKind: 'human', role: 'owner', isSelf: true }),
@@ -812,7 +812,7 @@ describe('group @ mention candidate sorting and recency', () => {
     ];
 
     expect(sortBotGroupMentionCandidates(roster).map(member => member.botId)).toEqual([
-      'owner', 'admin-2', 'admin-1', 'cindy', 'my-bot', 'other-bot', 'h1', 'h2', 'self-owner',
+      'cindy', 'owner', 'admin-2', 'admin-1', 'my-bot', 'other-bot', 'h1', 'h2', 'self-owner',
     ]);
     expect(roster.map(member => [member.botId, botGroupMentionMemberRoleBadge(member)])).toEqual([
       ['h1', null],
@@ -830,10 +830,11 @@ describe('group @ mention candidate sorting and recency', () => {
     expect(botGroupMentionMemberRoleBadge(mk({ botId: 'cindy', name: 'Cindy', assistant: true, role: 'admin' }))).toBe('buddy');
   });
 
-  it('floats up to 5 most recently @mentioned members first and keeps overflow recency as in-tier tie-breaker', () => {
+  it('keeps group Cindy first, floats up to 5 most recently @mentioned members next, and keeps overflow recency as in-tier tie-breaker', () => {
     const roster = [
       mk({ botId: 'owner', name: 'Chris', actorKind: 'human', role: 'owner' }),
       mk({ botId: 'admin', name: 'Timon', actorKind: 'human', role: 'admin' }),
+      mk({ botId: 'cindy', name: 'Cindy', actorKind: 'bot', assistant: true }),
       mk({ botId: 'h1', name: 'H1', actorKind: 'human', role: 'member' }),
       mk({ botId: 'h2', name: 'H2', actorKind: 'human', role: 'member' }),
       mk({ botId: 'h3', name: 'H3', actorKind: 'human', role: 'member' }),
@@ -846,6 +847,7 @@ describe('group @ mention candidate sorting and recency', () => {
     const recency = { h6: 600, h2: 500, h7: 400, h1: 300, h5: 200, h8: 150, h3: 100 };
     expect(BOT_GROUP_RECENT_MENTION_LIMIT).toBe(5);
     expect(sortBotGroupMentionCandidates(roster, recency).map(member => member.botId)).toEqual([
+      'cindy',
       'h6', 'h2', 'h7', 'h1', 'h5',
       'owner', 'admin',
       'h8', 'h3', 'h4',
