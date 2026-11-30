@@ -641,8 +641,10 @@ export function CreateWorkerPopover({
     setSelectedRole(role);
     setCustomRole('');
     setInitialTask(defaultTaskForRef.current(role, roles));
+    const rememberedMode = leadDeviceId && prefsFromHost
+      ? stored.workerPermissionMode : workerPermissionOverride(stored, dataOwnerId);
     setSelectedWorkerPermissionMode(roleMemory?.permission ??
-      resolveOrcaWorkerPermissionMode(leadDeviceId ? stored.workerPermissionMode : workerPermissionOverride(stored, dataOwnerId)));
+      resolveOrcaWorkerPermissionMode(rememberedMode));
   };
   const restoreFormRef = useRef(restoreForm);
   restoreFormRef.current = restoreForm;

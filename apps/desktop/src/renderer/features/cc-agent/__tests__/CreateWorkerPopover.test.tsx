@@ -10,6 +10,7 @@ import {
   applyWorkerRolesMutation,
   readWorkerCreationPrefs,
   readWorkerRolePrefs,
+  setWorkerPermissionModePreference,
   toRemoteWorkerRoles,
   writeWorkerCreationPrefs,
   type WorkerCreationPrefs,
@@ -926,7 +927,10 @@ describe('CreateWorkerPopover', () => {
         availableModels: [{ id: 'claude-opus-4-7' }],
         supportsOrcaWorkerPermissionMode: true,
       } as never;
-      window.localStorage.setItem('workerCreationPrefs', JSON.stringify({ workerPermissionMode: 'auto' }));
+      setDataOwnerGeneration('compat-owner');
+      onTestFinished(() => setDataOwnerGeneration(null));
+      // Read back a choice saved by the new controller, not only legacy data.
+      setWorkerPermissionModePreference('auto', 'compat-owner');
       const onCreate = vi.fn();
       render(<CreateWorkerPopover open deviceId="device-a" onClose={vi.fn()} onCreate={onCreate} />);
       // 模型面板也会向那台电脑读数据，这里只数协同记忆的读写。
