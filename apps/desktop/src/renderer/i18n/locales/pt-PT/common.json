@@ -16370,6 +16370,9 @@
       "close": "Fechar",
       "customAnswer": "Escreva outra coisa…",
       "answerPlaceholder": "Escreva a sua resposta…",
+      "addImage": "Adicionar imagem",
+      "dropImagesHint": "Largue para anexar imagens",
+      "imageOnlyRejection": "Os cartões de pergunta apenas suportam imagens (PNG, JPG, GIF, WebP)",
       "validation": {
         "required": "Preencha este campo obrigatório.",
         "choice": "Escolha uma das opções apresentadas.",

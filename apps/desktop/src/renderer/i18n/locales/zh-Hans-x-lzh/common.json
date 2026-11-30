@@ -16193,6 +16193,9 @@
       "close": "阖",
       "customAnswer": "另书他答…",
       "answerPlaceholder": "请书君答…",
+      "addImage": "附图",
+      "dropImagesHint": "释手以附图",
+      "imageOnlyRejection": "问札唯纳图档（PNG、JPG、GIF、WebP）",
       "validation": {
         "required": "此项必填。",
         "choice": "请择所列之项。",

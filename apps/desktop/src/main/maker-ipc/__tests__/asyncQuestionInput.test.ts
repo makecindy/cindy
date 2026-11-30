@@ -42,8 +42,8 @@ function harness() {
     readDeviceLinkInvokeSourceDevice: () => undefined };
   const run = new Function('maker', 'inputCoordinator', 'buildSessionControlInputItem', 'createHash', 'ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX', ...Object.keys(identityDeps), compiled)(
     { getSessionMeta: async () => ({}), getSession: () => session }, coordinator, build, createHash, ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX, ...Object.values(identityDeps),
-  ) as (session: unknown, text: string, signal: AbortSignal, requestId: string, displayText: string, origin?: SendOrigin) => Promise<void>;
-  return { coordinator, build, run: (text = 'Answer', origin?: SendOrigin) => run(session, text, new AbortController().signal, 'q1', '> Q?\n\nAnswer', origin),
+  ) as (session: unknown, text: string, signal: AbortSignal, requestId: string, displayText: string, origin?: SendOrigin, attachments?: unknown[]) => Promise<void>;
+  return { coordinator, build, run: (text = 'Answer', origin?: SendOrigin, attachments?: unknown[]) => run(session, text, new AbortController().signal, 'q1', '> Q?\n\nAnswer', origin, attachments),
     pause: () => { paused = true; }, stop: () => { inputBoundary.abort(); paused = true; }, hold: () => { held = true; }, uncertainPause: () => { paused = true; uncertain = true; } };
 }
 
@@ -121,4 +121,18 @@ it('queues late Telegram answers with host-only provenance and rejects edited co
   expect(hasTelegramQuestionRoute(telegramQuestionAnswerOrigin(item))).toBe(true);
   expect(telegramQuestionAnswerOrigin({ ...item, text: 'unrelated' })).toBeUndefined();
   expect(telegramQuestionAnswerOrigin(JSON.parse(JSON.stringify(item)))).toBeUndefined();
+});
+
+// Issue #13109: async question image attachments flow through buildSessionControlInputItem
+// under the answered-question clientId so no duplicate user bubble appears. Entry: real dispatcher; tier: unit.
+it('forwards question image attachments as files with attachment-aware clientId digest', async () => {
+  const h = harness();
+  const imgA = { id: 'a', name: 'a.png', path: 'clipboard://a', ext: '.png', size: 10, category: 'image', mimeType: 'image/png', url: `cindy-media://blobs/${'a'.repeat(64)}.png` };
+  const imgB = { ...imgA, id: 'b', name: 'b.png', url: `cindy-media://blobs/${'b'.repeat(64)}.png` };
+  await h.run('> Q?', undefined, [imgA]);
+  await h.run('> Q?', undefined, [imgB]);
+  expect(h.build.mock.calls[0][0]).toMatchObject({ files: [imgA] });
+  expect(h.build.mock.calls[1][0]).toMatchObject({ files: [imgB] });
+  expect(isAnsweredAsyncQuestionClientId(h.coordinator.enqueue.mock.calls[0][1].clientId)).toBe(true);
+  expect(h.coordinator.enqueue.mock.calls[0][1].clientId).not.toBe(h.coordinator.enqueue.mock.calls[1][1].clientId);
 });

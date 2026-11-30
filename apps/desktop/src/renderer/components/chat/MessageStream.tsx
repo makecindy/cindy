@@ -1503,6 +1503,24 @@ export function collectSessionImageSrcs(
             );
           }
         }
+      } else if (msg.role === 'ask_user' && msg.askUserStatus === 'answered' && msg.askUserImages?.length) {
+        for (const img of msg.askUserImages) {
+          if ('url' in img) {
+            const meta =
+              !mediaOrigin && img.annotationSourceUrl && img.annotationStrokes?.length
+                ? {
+                    annotationSourceUrl: img.annotationSourceUrl,
+                    annotationStrokes: img.annotationStrokes,
+                  }
+                : undefined;
+            push(img.url, img.originalName ? { ...meta, name: img.originalName } : meta);
+          } else {
+            push(
+              `data:${img.mimeType};base64,${img.base64}`,
+              img.originalName ? { name: img.originalName } : undefined,
+            );
+          }
+        }
       } else if (msg.role === 'assistant' && ghostCards) {
         // will-assistant-message 出口钩子的自绘卡以消息 clientId 为根 callId。
         for (const image of collectGhostCardGalleryImages(
@@ -7661,7 +7679,7 @@ const MessageItem = memo(function MessageItem({
       // (consumed by tool_use card or group), but render as fallback
       return null;
     case 'ask_user':
-      return <AskUserQuestionBubble message={message} />;
+      return <AskUserQuestionBubble message={message} sessionId={sessionId} />;
     case 'plan_review':
       // 计划正文是会话消息内容,解析上下文与 AssistantMessage 保持一致
       // (currentSessionId 缺失会让远程会话里计划内的媒体链接绕过

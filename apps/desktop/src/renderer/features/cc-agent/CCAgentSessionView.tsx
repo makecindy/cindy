@@ -7235,6 +7235,7 @@ function CCAgentSessionContent({
                     voiceBridge={voiceModeOpen && voiceQuestionVisible ? voiceQuestionBridge : undefined}
                     voiceShortcutPreferred={isOrcaLeadSessionView}
                     hostVisible={viewVisible}
+                    allowImageAttachments={!remoteDeviceId && !session?.remoteHostId}
                     sessionId={sessionId}
                     workingDir={session?.workingDir ?? ''}
                     remoteHostId={session?.remoteHostId}

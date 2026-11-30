@@ -16201,6 +16201,9 @@
       "close": "關閉",
       "customAnswer": "輸入其他回答…",
       "answerPlaceholder": "請輸入回答…",
+      "addImage": "新增圖片",
+      "dropImagesHint": "放開以新增圖片",
+      "imageOnlyRejection": "提問卡僅支援新增圖片（PNG、JPG、GIF、WebP）",
       "validation": {
         "required": "請填寫此必填項目。",
         "choice": "請選擇列出的選項。",

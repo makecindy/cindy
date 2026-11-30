@@ -295,6 +295,7 @@ import { builtinAgentKindOrNull, hasBuiltinAgentKind, PluginEngineUnsupportedErr
 import type {
   AgentEvent,
   AgentKind,
+  AskUserQuestionImageAttachment,
   EngineKind,
   Effort,
   ContextUsageData,
@@ -4041,7 +4042,15 @@ type BotCompactRuntimeRefreshHandler = (
  * needs the register-time Maker/bootstrap closure, so keep one narrow holder
  * and let the instance-scoped coordinator own all compact settle signals.
  */
-let asyncQuestionInputDispatcher: ((session: NonNullable<ReturnType<Maker['getSession']>>, text: string, signal: AbortSignal, requestId: string, displayText: string, origin: SendOrigin | null) => Promise<void>) | undefined;
+let asyncQuestionInputDispatcher: ((
+  session: NonNullable<ReturnType<Maker['getSession']>>,
+  text: string,
+  signal: AbortSignal,
+  requestId: string,
+  displayText: string,
+  origin: SendOrigin | null,
+  attachments?: AskUserQuestionImageAttachment[],
+) => Promise<void>) | undefined;
 let botCompactRuntimeRefreshHandler: BotCompactRuntimeRefreshHandler | null = null;
 /**
  * 逐轮环境说明(界面语言 / 客户端设备 / 个人版制作说明)的去重记忆:同一原生上下文里内容
@@ -4086,6 +4095,88 @@ function isPendingDesktopOnlyConfirmation(requestId: string): boolean {
   );
 }
 
+function sanitizeAskUserDecisionForBroadcast(decision: unknown): unknown {
+  if (!decision || typeof decision !== 'object' || Array.isArray(decision)) return decision;
+  const record = decision as Record<string, unknown>;
+  if (record.kind !== 'ask_user_question' || !Array.isArray(record.attachments)) return decision;
+  const { attachments, ...rest } = record;
+  const images = attachments.flatMap((entry) => {
+    if (!entry || typeof entry !== 'object') return [];
+    const item = entry as Record<string, unknown>;
+    const url = typeof item.url === 'string' && item.url ? item.url : '';
+    const mimeType = typeof item.mimeType === 'string' && item.mimeType ? item.mimeType : '';
+    if (!url || !mimeType) return [];
+    const originalName = typeof item.originalName === 'string' && item.originalName
+      ? item.originalName
+      : typeof item.name === 'string' && item.name
+        ? item.name
+        : undefined;
+    const annotationSourceUrl = typeof item.annotationSourceUrl === 'string' && item.annotationSourceUrl
+      ? item.annotationSourceUrl
+      : undefined;
+    const annotationStrokes = annotationSourceUrl && Array.isArray(item.annotationStrokes) && item.annotationStrokes.length > 0
+      ? item.annotationStrokes
+      : undefined;
+    return [{
+      url,
+      mimeType,
+      ...(originalName ? { originalName } : {}),
+      ...(annotationSourceUrl && annotationStrokes ? { annotationSourceUrl, annotationStrokes } : {}),
+    }];
+  });
+  return images.length ? { ...rest, images } : rest;
+}
+
+function validateAskUserQuestionAttachments(raw: unknown): AskUserQuestionImageAttachment[] {
+  if (!Array.isArray(raw)) throwIpcError('INVALID_PARAMS', 'invalid question attachments');
+  if (raw.length > 20) throwIpcError('INVALID_PARAMS', 'too many question attachments');
+  return raw.map((entry) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      throwIpcError('INVALID_PARAMS', 'invalid question attachment');
+    }
+    const item = entry as Record<string, unknown>;
+    if (
+      item.category !== 'image' ||
+      typeof item.id !== 'string' || !item.id ||
+      typeof item.name !== 'string' || !item.name ||
+      typeof item.path !== 'string' || !item.path ||
+      typeof item.ext !== 'string' ||
+      typeof item.mimeType !== 'string' || !item.mimeType.startsWith('image/') ||
+      typeof item.size !== 'number' || !Number.isFinite(item.size) || item.size < 0
+    ) {
+      throwIpcError('INVALID_PARAMS', 'question attachments must be valid images');
+    }
+    const url = typeof item.url === 'string' && item.url ? item.url : undefined;
+    if (url && !url.startsWith('cindy-media://') && !url.startsWith('xdt-image://')) {
+      throwIpcError('INVALID_PARAMS', 'unsupported question image url');
+    }
+    const base64 = typeof item.base64 === 'string' && item.base64 ? item.base64 : undefined;
+    if (!url && !base64 && item.path.startsWith('clipboard://')) {
+      throwIpcError('INVALID_PARAMS', 'question image missing backing data');
+    }
+    return {
+      id: item.id,
+      name: item.name,
+      path: item.path,
+      ext: item.ext,
+      size: item.size,
+      category: 'image',
+      mimeType: item.mimeType,
+      ...(item.pathOrigin === 'desktop-host' ? { pathOrigin: 'desktop-host' as const } : {}),
+      ...(url ? { url } : {}),
+      ...(typeof item.originalName === 'string' && item.originalName ? { originalName: item.originalName } : {}),
+      ...(base64 ? { base64 } : {}),
+      ...(item.annotated === true ? { annotated: true } : {}),
+      ...(typeof item.annotationSourceUrl === 'string' && item.annotationSourceUrl
+        && (item.annotationSourceUrl.startsWith('cindy-media://') || item.annotationSourceUrl.startsWith('xdt-image://'))
+        ? { annotationSourceUrl: item.annotationSourceUrl }
+        : {}),
+      ...(Array.isArray(item.annotationStrokes) ? { annotationStrokes: item.annotationStrokes as AskUserQuestionImageAttachment['annotationStrokes'] } : {}),
+      ...(Array.isArray(item.annotationRegions) ? { annotationRegions: item.annotationRegions as AskUserQuestionImageAttachment['annotationRegions'] } : {}),
+    };
+  });
+}
+
 function dismissRendererInteraction(
   entry: PendingInteractionEntry,
   requestId: string,
@@ -4099,12 +4190,15 @@ function dismissRendererInteraction(
   // session_closed 等真·放弃)不带 decision,仍走原 expired 语义。permission 无 chat 卡片,也不带。
   const carryDecision =
     reason === 'resolved' && (entry.kind === 'ask_user_question' || entry.kind === 'plan_review');
+  const broadcastDecision = carryDecision && entry.kind === 'ask_user_question'
+    ? sanitizeAskUserDecisionForBroadcast(decision)
+    : decision;
   broadcastToAllWindows(MAKER_PUSH.INTERACTION_DISMISSED, {
     sessionId: entry.sessionId,
     requestId,
     reason,
     resolvedAs,
-    ...(carryDecision ? { decision } : {}),
+    ...(carryDecision ? { decision: broadcastDecision } : {}),
   });
 }
 
@@ -22173,7 +22267,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       (await discardQueuedInvitationWelcomes(inputCoordinator, sessionId)) !== null,
   });
   setRemoteInputPeerReadyListener(deviceId => inputCoordinator.onRemoteAccountDeviceReady(deviceId));
-  asyncQuestionInputDispatcher = async (session, text, signal, requestId, displayText, origin) => {
+  asyncQuestionInputDispatcher = async (session, text, signal, requestId, displayText, origin, attachments) => {
     const sharedTask = getDeviceLinkInvokeContext()?.sharedTask;
     const pausedBeforeAnswer = inputCoordinator.getProjection(session.id).queuePaused;
     const inputGeneration = inputCoordinator.getGeneration(session.id);
@@ -22188,11 +22282,25 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const meta = await maker.getSessionMeta(session.id);
     assertCurrent();
     if (!meta) throw new Error('Question session is no longer available');
-    const digest = createHash('sha256').update(text).digest('hex');
+    const hash = createHash('sha256').update(text);
+    if (attachments?.length) {
+      hash.update('\0');
+      hash.update(JSON.stringify(attachments.map((file) => [
+        file.url ?? '',
+        file.path,
+        file.name,
+        file.size,
+        file.mimeType,
+        file.annotated === true,
+        file.base64 ? file.base64.length : 0,
+      ])));
+    }
+    const digest = hash.digest('hex');
     // The question card already shows this answer: history keeps the readable copy for
     // search, previews and older clients, and this identity keeps it out of the conversation.
     let item = await buildSessionControlInputItem({ targetSessionId: session.id, message: text,
-      persistedContent: displayText, clientId: `${ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX}${requestId}:${digest}`, meta, inheritTargetPlanMode: true });
+      persistedContent: displayText, clientId: `${ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX}${requestId}:${digest}`, meta, inheritTargetPlanMode: true,
+      ...(attachments?.length ? { files: attachments } : {}) });
     item = stampSharedTaskInput(item, sharedTask, item.createOpts);
     item = stampTrustedDeviceLinkQueuedOrigin(
       stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(item, isMobileControllerInvoke()), isDeviceLinkInvoke()),
@@ -24112,14 +24220,44 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
       }
       const pendingQuestion = pendingInteractionResolvers.get(requestId);
+      let normalizedDecision = decision;
+      if (
+        decision &&
+        typeof decision === 'object' &&
+        !Array.isArray(decision) &&
+        (decision as Record<string, unknown>).kind === 'ask_user_question' &&
+        (decision as Record<string, unknown>).attachments !== undefined
+      ) {
+        const validatedAttachments = validateAskUserQuestionAttachments(
+          (decision as Record<string, unknown>).attachments,
+        );
+        if (validatedAttachments.length > 0) {
+          if (
+            isDeviceLinkInvoke() ||
+            pendingQuestion?.request.kind !== 'ask_user_question' ||
+            pendingQuestion.request.delivery !== 'async'
+          ) {
+            throwIpcError('INVALID_PARAMS', 'question image attachments are only supported for local async questions');
+          }
+          assertTrustedAppRendererEvent(event);
+          const questionSession = maker.getSession(pendingQuestion.sessionId);
+          if (questionSession?.remoteHostId) {
+            throwIpcError('INVALID_PARAMS', 'question image attachments are only supported for local tasks');
+          }
+          normalizedDecision = { ...(decision as Record<string, unknown>), attachments: validatedAttachments };
+        } else {
+          const { attachments: _empty, ...rest } = decision as Record<string, unknown>;
+          normalizedDecision = rest;
+        }
+      }
       if (pendingQuestion?.request.kind === 'ask_user_question' && pendingQuestion.request.delivery === 'async') {
         if (agentInputCoordinatorHolder?.isExecutionPaused(pendingQuestion.sessionId)) return { accepted: false };
         const questionSession = maker.getSession(pendingQuestion.sessionId);
-        if (!questionSession || !await questionSession.submitAsyncQuestionAnswer(requestId, decision as InteractionDecision)) return { accepted: false };
+        if (!questionSession || !await questionSession.submitAsyncQuestionAnswer(requestId, normalizedDecision as InteractionDecision)) return { accepted: false };
         if (pendingInteractionResolvers.get(requestId) !== pendingQuestion) return { accepted: false };
-        if (sharedTask) assertSharedTaskInteractionResolveCurrent(sharedTask, [requestId, decision]);
+        if (sharedTask) assertSharedTaskInteractionResolveCurrent(sharedTask, [requestId, normalizedDecision]);
       }
-      if (resolvePendingInteraction(requestId, decision as InteractionDecision)) {
+      if (resolvePendingInteraction(requestId, normalizedDecision as InteractionDecision)) {
         return { accepted: true };
       }
       if (isPermissionInteractionDecision(decision)) {

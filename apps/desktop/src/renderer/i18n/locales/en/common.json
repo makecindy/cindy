@@ -16271,6 +16271,9 @@
       "close": "Close",
       "customAnswer": "Type something else…",
       "answerPlaceholder": "Type your answer…",
+      "addImage": "Add image",
+      "dropImagesHint": "Drop to attach images",
+      "imageOnlyRejection": "Question cards only support image files (PNG, JPG, GIF, WebP)",
       "validation": {
         "required": "Complete this required field.",
         "choice": "Choose one of the listed options.",

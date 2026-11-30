@@ -4631,6 +4631,51 @@ describe('ask_user persist first-write-wins', () => {
     });
   });
 
+  it('persists sanitized image refs on answered ask_user rows and omits raw paths/base64', async () => {
+    const blobUrl = `cindy-media://blobs/${'c'.repeat(64)}.png`;
+    const request = { kind: 'ask_user_question', requestId: 'ask-with-images', questions: [{ question: 'Pick one?' }] };
+    const persistId = onInteractionMessage(SESSION, request);
+    onInteractionResolved(SESSION, persistId, 'ask_user_question', request, {
+      answers: {},
+      attachments: [
+        {
+          id: 'img-1',
+          name: 'shot.png',
+          originalName: 'shot.png',
+          path: '/Users/alice/secret/shot.png',
+          ext: '.png',
+          size: 42,
+          category: 'image',
+          mimeType: 'image/png',
+          url: blobUrl,
+          base64: 'SHOULD_NOT_PERSIST',
+        },
+        {
+          id: 'img-inline',
+          name: 'fallback.png',
+          path: 'clipboard://1',
+          ext: '.png',
+          size: 12,
+          category: 'image',
+          mimeType: 'image/png',
+          base64: 'INLINE_ONLY',
+        },
+      ],
+    });
+    await flushWrites();
+    expect(updateMessageContent).toHaveBeenCalledWith(
+      SESSION,
+      persistId,
+      expect.objectContaining({
+        requestId: 'ask-with-images',
+        status: 'answered',
+        answers: {},
+        images: [{ url: blobUrl, mimeType: 'image/png', originalName: 'shot.png' }],
+      }),
+      { text: '', acceptedAt: expect.any(Number) },
+    );
+  });
+
   it('ignores a later cancelled write after the winner already answered', async () => {
     const persistId = onInteractionMessage(SESSION, {
       kind: 'ask_user_question',
