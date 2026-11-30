@@ -103,6 +103,13 @@ export const TOOL_LIFECYCLE_PREVIEW_CHARS = 4_000;
 export const TOOL_LIFECYCLE_PAYLOAD_LIMIT = 1_048_576;
 /** Half of the Pi JSONL buffer (16 MiB): one hook frame above this cannot be sent at all. */
 export const TOOL_LIFECYCLE_FRAME_LIMIT = 8_388_608;
+/**
+ * Upper frame ceiling for `will-model-request` (`phase: 'payload'`) after compaction.
+ * Compaction still triggers above 1 MiB so oversized strings become retained handles,
+ * while 4 MiB keeps extreme many-short-message histories inside Pi's 16 MiB double-encoded
+ * JSONL buffer and Node worker stdio line ceiling.
+ */
+export const MODEL_REQUEST_PAYLOAD_LIMIT = 4_194_304;
 
 /** Opaque handle for the original that stays in Host memory. */
 export interface ToolLifecycleRetained {
@@ -251,24 +258,30 @@ export interface CompactedModelRequest {
 
 /**
  * Compact an oversized model request payload so it fits within `limit` without dropping
- * message structure. Strings above threshold are replaced with `__cindy_retained__:<token>`
- * placeholders and recorded in `keptTexts` + `retained`. Untouched placeholders are
- * rehydrated byte-for-byte by `rehydrateModelRequestPayload` after plugins finish.
+ * message structure. Compaction triggers once the request exceeds `min(limit, 1 MiB)` so
+ * large strings become `__cindy_retained__:<token>` placeholders backed by Host custody:
+ * pass 1 keeps 2 000-char previews (> 4 000 chars), pass 2 keeps 256-char previews (> 512),
+ * and pass 3 emits zero-preview placeholders (> 256) up to `limit` (4 MiB by default).
+ * Duplicate strings share one token within a pass; deterministic callers get stable
+ * cross-request tokens. Untouched placeholders are rehydrated byte-for-byte by
+ * `rehydrateModelRequestPayload` after plugins finish.
  *
  * Kept free of module-scope imports so its source can be embedded in `cindy-bridge-source.ts`.
  */
 export function compactModelRequestForPlugin(
   request: Record<string, unknown>,
-  makeToken: () => string,
-  limit = 1_048_576,
+  makeToken: (text: string, disambiguator?: number) => string,
+  limit = 4_194_304,
 ): CompactedModelRequest {
+  const compactTrigger = Math.min(limit, 1_048_576);
   const initialChars = JSON.stringify(request)?.length ?? 0;
-  if (initialChars <= limit) return { request, keptTexts: new Map() };
+  if (initialChars <= compactTrigger) return { request, keptTexts: new Map() };
 
   const prefix = '__cindy_retained__:';
   const passes = [
-    { threshold: 4_000, previewChars: 2_000, totalPreviewBudget: 196_608 },
-    { threshold: 512, previewChars: 256, totalPreviewBudget: 65_536 },
+    { threshold: 4_000, previewChars: 2_000, totalPreviewBudget: 196_608, targetLimit: compactTrigger },
+    { threshold: 512, previewChars: 256, totalPreviewBudget: 65_536, targetLimit: compactTrigger },
+    { threshold: 256, previewChars: 0, totalPreviewBudget: 0, targetLimit: limit },
   ];
 
   for (const pass of passes) {
@@ -279,12 +292,19 @@ export function compactModelRequestForPlugin(
     const visit = (node: unknown): unknown => {
       if (typeof node === 'string') {
         if (node.length <= pass.threshold) return node;
-        const token = makeToken();
-        keptTexts.set(token, node);
-        const take = Math.min(pass.previewChars, previewRemaining);
-        const preview = take > 0 ? node.slice(0, take) : '';
-        previewRemaining = Math.max(0, previewRemaining - preview.length);
-        retained.push({ token, chars: node.length, preview });
+        let disambiguator = 0;
+        let token = makeToken(node, disambiguator);
+        while (keptTexts.has(token) && keptTexts.get(token) !== node) {
+          disambiguator += 1;
+          token = makeToken(node, disambiguator);
+        }
+        if (!keptTexts.has(token)) {
+          keptTexts.set(token, node);
+          const take = Math.min(pass.previewChars, previewRemaining);
+          const preview = take > 0 ? node.slice(0, take) : '';
+          previewRemaining = Math.max(0, previewRemaining - preview.length);
+          retained.push({ token, chars: node.length, preview });
+        }
         return prefix + token;
       }
       if (Array.isArray(node)) {
@@ -304,7 +324,7 @@ export function compactModelRequestForPlugin(
 
     const compacted = visit(request) as Record<string, unknown>;
     const frameChars = JSON.stringify({ request: compacted, retained })?.length ?? 0;
-    if (frameChars <= limit) {
+    if (frameChars <= pass.targetLimit) {
       return { request: compacted, ...(retained.length ? { retained } : {}), keptTexts };
     }
   }

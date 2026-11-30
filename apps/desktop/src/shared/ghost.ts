@@ -9668,7 +9668,8 @@ export interface GhostRuntimePointData {
   retained?: Array<{ token: string; chars: number; preview: string }>;
 }
 
-export const GHOST_MODEL_REQUEST_MAX_CHARS = 1_048_576;
+/** Upper frame ceiling for `will-model-request` (`phase: 'payload'`); compaction still triggers above 1 MiB. */
+export const GHOST_MODEL_REQUEST_MAX_CHARS = 4_194_304;
 
 export interface GhostMemorySearchPointData {
   sessionId: string;

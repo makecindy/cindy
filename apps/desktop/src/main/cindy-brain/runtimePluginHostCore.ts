@@ -94,6 +94,8 @@ export interface RuntimePluginHostPorts extends DeliveryPorts {
   isGhostOwnerStampCurrent(stamp: DataOwnerPushStamp | undefined): boolean;
   findGhostForInstanceId(id: string, namespace?: string | null): InstalledGhost | null;
   modelRouteSources(): Parameters<typeof isGhostCardModelRouteAvailable>[1];
+  /** Optional best-effort Node worker pre-warm for latency-sensitive runtime hooks. */
+  warmNodeWorker?(ghost: InstalledGhost): Promise<void>;
 }
 
 export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
@@ -202,6 +204,45 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
     }
   }
 
+  function warmSessionPlugins(sessionId: string): void {
+    const settings = readRuntimePluginSettings(sessionId);
+    if (!settings) return;
+    if (ports.hookDeliveryPauseSignal?.()?.aborted || isAppSessionBoundaryPending()) return;
+    const ownerStamp = getGhostOwnerPushStamp();
+    if (!isGhostOwnerStampCurrent(ownerStamp)) return;
+    const seen = new Set<string>();
+    const points = ['will-model-request', 'did-tool-result', 'will-tool-call'] as const;
+    for (const point of points) {
+      const targets = settings[point];
+      if (!targets?.length) continue;
+      for (const target of targets) {
+        if (!isGhostOwnerStampCurrent(ownerStamp)) return;
+        const ghost = findGhostNotificationTarget(target.pluginId);
+        if (!ghost || !ghostControlPointActive(ghost, point)) continue;
+        const storagePart = installedGhostStoragePart(ghost);
+        if (seen.has(storagePart)) continue;
+        seen.add(storagePart);
+        const runtime = ports.getGhostRuntime();
+        if (runtime.stateOf(storagePart) !== 'running') {
+          void runtime.spawn(ghost).catch((err) => {
+            log.debug('runtime plugin logic pre-warm skipped', {
+              ghostId: storagePart,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          });
+        }
+        if (ghost.manifest.node && ports.warmNodeWorker) {
+          void ports.warmNodeWorker(ghost).catch((err) => {
+            log.debug('runtime plugin node pre-warm skipped', {
+              ghostId: storagePart,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          });
+        }
+      }
+    }
+  }
+
   /**
    * 控制节点询问(定时任务、例行任务在运行前调用)。只问该任务选定的插件(preRunPlugin);
    * 插件不可用或出错时按任务的 onFailure 处理。owner 在询问期间切换时按放行收口，调用方的
@@ -216,6 +257,7 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
           return () => isGhostOwnerStampCurrent(owner) && !isAppSessionBoundaryPending();
         },
         screen: (point, data, target, timeoutMs) => screenGhostControlPoint(point, data, target, timeoutMs),
+        warmSession: warmSessionPlugins,
       });
       ghostRuntimeControl = {
         ...base,

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   compactModelRequestForPlugin,
   lifecyclePayloadForPlugin,
+  MODEL_REQUEST_PAYLOAD_LIMIT,
   MODEL_REQUEST_RETAINED_PREFIX,
   rehydrateModelRequestPayload,
   retainedToolResultText,
@@ -141,5 +142,80 @@ describe('compactModelRequestForPlugin & rehydrateModelRequestPayload', () => {
     expect((rehydrated.messages[1].content as Array<{ content: string }>)[0].content).toBe(recentOutput);
     // Foreign token is never resolved and stays literal.
     expect(rehydrated.messages[2].content).toBe(`${MODEL_REQUEST_RETAINED_PREFIX}ffffffffffffffff`);
+  });
+
+  // Unit, pure compaction contract: pass 3 (zero-preview > 256 chars) + 4 MiB ceiling
+  // admits long histories composed of many medium/short messages instead of failing over 1 MiB.
+  it('uses pass 3 zero-preview compaction and 4 MiB ceiling for dense histories', () => {
+    // 1) Many 400-char strings (> 1 MiB total): pass 1 (>4000) and pass 2 (>512) cannot shrink them,
+    //    so pass 3 (>256, zero preview) externalizes them cleanly and rehydrates byte-for-byte.
+    const mediumMessages = Array.from({ length: 3_000 }, (_, i) => ({
+      role: 'user',
+      content: `msg-${i}-${'m'.repeat(400)}`,
+    }));
+    const mediumCompacted = compactModelRequestForPlugin(
+      { model: 'claude-sonnet', messages: mediumMessages },
+      nextToken,
+      MODEL_REQUEST_PAYLOAD_LIMIT,
+    );
+    expect(mediumCompacted.retained).toHaveLength(3_000);
+    expect(mediumCompacted.retained![0].preview).toBe('');
+    expect(JSON.stringify(mediumCompacted.request).length).toBeLessThan(1_048_576);
+    const mediumRestored = rehydrateModelRequestPayload(
+      mediumCompacted.request,
+      (t) => mediumCompacted.keptTexts.get(t),
+    ) as { messages: Array<{ content: string }> };
+    expect(mediumRestored.messages[0].content).toBe(mediumMessages[0].content);
+    expect(mediumRestored.messages[2_999].content).toBe(mediumMessages[2_999].content);
+
+    // 2) Many tiny 180-char messages (~1.2 MiB skeleton): no string exceeds 256 chars,
+    //    still fits inside the 4 MiB ceiling instead of throwing.
+    const tinyMessages = Array.from({ length: 5_500 }, (_, i) => ({
+      role: 'user',
+      content: `tiny-${i}-${'t'.repeat(180)}`,
+    }));
+    const tinyCompacted = compactModelRequestForPlugin(
+      { model: 'claude-sonnet', messages: tinyMessages },
+      nextToken,
+      MODEL_REQUEST_PAYLOAD_LIMIT,
+    );
+    expect(tinyCompacted.retained).toBeUndefined();
+    expect(JSON.stringify(tinyCompacted.request).length).toBeGreaterThan(1_048_576);
+    expect(JSON.stringify(tinyCompacted.request).length).toBeLessThan(MODEL_REQUEST_PAYLOAD_LIMIT);
+  });
+
+  // Unit, deterministic token deduplication & collision guard:
+  // identical strings share one retained entry; colliding hashes for distinct strings disambiguate cleanly.
+  it('deduplicates identical oversized strings and disambiguates hash collisions without data loss', () => {
+    const repeated = 'R'.repeat(600_000);
+    const distinct = 'D'.repeat(600_000);
+    const collidingMaker = (text: string, disambiguator = 0): string =>
+      disambiguator === 0
+        ? 'aaaaaaaaaaaaaaaa'
+        : `${disambiguator.toString(16).padStart(16, '0')}`;
+    const compacted = compactModelRequestForPlugin(
+      {
+        model: 'claude-sonnet',
+        messages: [
+          { role: 'user', content: repeated },
+          { role: 'user', content: repeated },
+          { role: 'user', content: distinct },
+        ],
+      },
+      collidingMaker,
+      MODEL_REQUEST_PAYLOAD_LIMIT,
+    );
+    // Repeated string shares one token; distinct string disambiguates instead of overwriting.
+    expect(compacted.retained).toHaveLength(2);
+    const msgs = compacted.request.messages as Array<{ content: string }>;
+    expect(msgs[0].content).toBe(msgs[1].content);
+    expect(msgs[2].content).not.toBe(msgs[0].content);
+    const restored = rehydrateModelRequestPayload(
+      compacted.request,
+      (t) => compacted.keptTexts.get(t),
+    ) as { messages: Array<{ content: string }> };
+    expect(restored.messages[0].content).toBe(repeated);
+    expect(restored.messages[1].content).toBe(repeated);
+    expect(restored.messages[2].content).toBe(distinct);
   });
 });

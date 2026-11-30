@@ -31,6 +31,9 @@ export function createTaskRuntimePlugins(deps: {
   return {
     prepare(sessionId: string, message: unknown, signal?: AbortSignal): Promise<Partial<SendOptions>> | undefined {
       const settings = deps.readSettings(sessionId);
+      if (settings?.['will-model-request']?.length || settings?.['did-tool-result']?.length || settings?.['will-tool-call']?.length) {
+        deps.control.warmSession?.(sessionId);
+      }
       if (!settings?.['will-start-turn']?.length && !settings?.['will-model-request']?.length
         && !settings?.['will-compose-context']?.length && !settings?.['will-search-memory']?.length) return undefined;
       deps.control.beginTurn(sessionId);

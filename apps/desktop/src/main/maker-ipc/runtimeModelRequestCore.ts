@@ -1,5 +1,5 @@
-import { randomBytes } from 'node:crypto';
-import { statSync } from 'node:fs';
+import { createHmac, randomBytes } from 'node:crypto';
+import { existsSync, statSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { brotliDecompress, gunzip, zstdDecompress } from 'node:zlib';
 import type { RequestTransformCtx, RoutingDecision } from '@cindy/anthropic-compat-proxy';
@@ -34,6 +34,8 @@ const decompressors: Record<string, (bytes: Uint8Array) => Promise<Buffer>> = {
 };
 
 const MODEL_REQUEST_PATH_RE = /\/(?:responses|messages|chat\/completions)\/?(?:\?.*)?$/;
+/** Per-process CSPRNG key for deterministic, unguessable per-session retention tokens. */
+const PROCESS_RETENTION_TOKEN_SECRET = randomBytes(32);
 
 export interface PreRetainedModelRequestItem extends ModelRequestRetainedItem {
   file?: string;
@@ -63,6 +65,8 @@ export interface ModelRequestPayloadRunnerDeps {
   retention?: ToolResultRetention;
   rootDir?: string;
   readOwnerId?: () => string;
+  /** Optional secret override for deterministic unit tests; defaults to the per-process CSPRNG key. */
+  tokenSecret?: Buffer | string;
 }
 
 /**
@@ -78,6 +82,7 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
   const retention = deps.retention ?? getToolResultRetention();
   const resolveRoot = () => deps.rootDir ?? defaultRetentionRoot();
   const readOwnerId = deps.readOwnerId ?? activeOwnerScopeKey;
+  const tokenSecret = deps.tokenSecret ?? PROCESS_RETENTION_TOKEN_SECRET;
 
   async function runPayload(input: ModelRequestPayloadRunInput): Promise<ModelRequestPayloadRunResult> {
     const targets = deps.readSettings(input.sessionId)?.['will-model-request'];
@@ -123,7 +128,13 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
         try {
           const compacted = compactModelRequestForPlugin(
             pluginRequest,
-            () => randomBytes(8).toString('hex'),
+            (text, disambiguator = 0) => createHmac('sha256', tokenSecret)
+              .update(input.sessionId)
+              .update('\0')
+              .update(disambiguator ? `${disambiguator}\0` : '')
+              .update(text)
+              .digest('hex')
+              .slice(0, 16),
             GHOST_MODEL_REQUEST_MAX_CHARS,
           );
           pluginRequest = compacted.request;
@@ -133,6 +144,20 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
             for (const item of compacted.retained) {
               const text = compacted.keptTexts.get(item.token);
               if (text === undefined) continue;
+              const existing = retention.meta(item.token);
+              if (
+                existing
+                && existing.sessionId === input.sessionId
+                && existing.ownerId === ownerId
+                && existing.chars === text.length
+                && existing.point === 'will-model-request'
+                && existsSync(existing.file)
+                && isTrustedRetentionFile(existing.file, item.token, rootDir)
+              ) {
+                // Stable cross-request handle: refresh FIFO recency in-place without rewriting disk.
+                retention.put(item.token, existing);
+                continue;
+              }
               const file = writeRetainedPayloadFile(rootDir, item.token, text);
               if (!file) continue;
               retention.put(item.token, {

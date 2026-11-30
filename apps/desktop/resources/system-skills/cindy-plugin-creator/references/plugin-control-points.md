@@ -217,9 +217,10 @@ cindy.send({
   使用 Pi 原生虚拟模型路由，实际响应记实际模型，不永久改任务的模型选择。
 - `phase: "payload"`：额外带 `request`（供应商请求 JSON 正文，无连接密钥和认证头）。可回
   `{ type: "event-verdict", hookId, action: "transform", request: { ...msg.data.request, max_tokens: 2048 } }`。
-  可以处理参数和正文（如成批折叠历史工具调用／结果，不改落库历史），包括模型字段；宿主校验请求结构仍合法及序列化后最多 1048576 字符，不按字段设业务白名单。
+  可以处理参数和正文（如成批折叠历史工具调用／结果，不改落库历史），包括模型字段；宿主校验请求结构仍合法及序列化后最多 4 194 304 字符（4 MiB），不按字段设业务白名单。
   后选插件读取前一个插件处理后的正文。日志只记任务、来源插件和处理阶段，不记录正文。
-  - **大载荷上下文（超过 1 MiB）**：请求正文超帧预算时，宿主把超长字符串字段替换为占位符 `__cindy_retained__:<token>`（16 位随机十六进制），并在 `msg.data.retained` 附 `[{ token, chars, preview }]`。插件删除或改写旧消息即可完成折叠，未改动的占位符在返回 `transform` 后由宿主按本次请求的原文**逐字节还原**（保住前缀缓存）；需要原文时可用 `cindy.host.call('lifecycle', 'original', { token, offset, limit })` 分页读回。
+  - **大载荷上下文（超过 1 MiB 触发三档压缩，上限 4 MiB）**：请求正文超过 1 MiB 时，宿主按三档（> 4 000 字符留 2 000 字符预览 → > 512 字符留 256 字符预览 → > 256 字符零预览）把超长字符串字段替换为占位符 `__cindy_retained__:<token>`，并在 `msg.data.retained` 附 `[{ token, chars, preview }]`。`token` 为按会话与原文内容派生的确定性 16 位十六进制句柄（宿主进程内随机密钥 HMAC，不可猜测）：同一会话跨轮未改动的历史长文本复用同一 `token` 且原位刷新留存、不挤占新槽位，worker 空闲回收后仍可凭同一 `token` 通过 `cindy.host.call('lifecycle', 'original', { token, offset, limit })` 分页读回；内容变动或不同会话生成不同 `token`。插件删除或改写旧消息即可完成折叠，未改动的占位符在返回 `transform` 后由宿主按本次请求的原文**逐字节还原**（保住前缀缓存）。
+  - **冷启动预热**：任务开启新一轮发送准备时，宿主会对本任务选中的 `will-model-request` / `did-tool-result` / `will-tool-call` 插件及其按需 Node 工作进程做非阻塞预热，减少冷启动落入 1 秒请求预算的概率。
   - **优化失败放行**：支持 `onFailure: "skip-optimization"`，超时、报错、超出预算或遇到未支持引擎／直连路径时原请求照常发给模型，不中断对话。
 
 | 引擎 | 每轮开始前路由 | 每次模型请求前路由（`select`） | 每次模型请求正文处理（`payload`） |

@@ -38,6 +38,7 @@ export function createRuntimePluginControl(deps: {
   readSettings(sessionId: string): RuntimePluginSettings | undefined;
   captureOwner(): () => boolean;
   screen(point: RuntimeControlPoint, data: GhostControlPointData, target: RuntimePluginTarget, timeoutMs?: number): Promise<RuntimePluginControlResult>;
+  warmSession?(sessionId: string): void;
   now?(): number;
 }) {
   const now = deps.now ?? (() => performance.now());
@@ -49,6 +50,7 @@ export function createRuntimePluginControl(deps: {
   };
   return {
     beginTurn,
+    warmSession: (sessionId: string) => { deps.warmSession?.(sessionId); },
     forgetSession: (sessionId: string) => { turns.delete(sessionId); },
     requestBudget: () => createWaitBudget(1_000, now),
     /** Undefined is deliberately synchronous: no selection adds no await or data lookup. */

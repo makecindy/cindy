@@ -794,4 +794,109 @@ describe('task runtime plugin control', () => {
       }
     },
   );
+
+  // Unit, real `createRuntimeModelRequestProxyPolicy` + `createToolResultRetention`:
+  // Unchanged oversized strings across consecutive turns must mint the exact same per-session
+  // HMAC token and refresh in-place without consuming extra FIFO slots, while a different
+  // session with identical text gets an independent token.
+  it('mints stable per-session HMAC retention tokens across turns without FIFO churn', async () => {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-stable-hmac-'));
+    const retention = createToolResultRetention({ maxEntries: 8 });
+    const settings: RuntimePluginSettings = {
+      'will-model-request': [{ pluginId: 'folder', onFailure: 'skip-optimization' }],
+    };
+    const seenTokens: string[][] = [];
+    const f = fixture(settings);
+    f.screen.mockImplementation(async (_point, data) => {
+      const retained = (data as { retained?: Array<{ token: string }> }).retained ?? [];
+      seenTokens.push(retained.map((item) => item.token));
+      return { action: 'allow' };
+    });
+    const policy = createRuntimeModelRequestProxyPolicy({
+      control: () => f.control,
+      readSettings: () => settings,
+      retention,
+      rootDir,
+      readOwnerId: () => 'owner-1',
+      tokenSecret: 'unit-test-secret-key',
+    });
+    try {
+      const histA = 'A'.repeat(600_000);
+      const histB = 'B'.repeat(600_000);
+      const histC = 'C'.repeat(600_000);
+      const runFor = async (sessionId: string, contents: string[]) => {
+        const wrapped = policy.withRuntimeModelRequestPolicy(
+          null,
+          { sessionId, agentKind: 'cc', providerId: 'p' },
+          { reqId: 1, method: 'POST', url: '/v1/messages', headers: {} },
+        );
+        await wrapped!.transformRequestBody!(
+          Buffer.from(JSON.stringify({ model: 'claude-sonnet', messages: contents.map((content) => ({ role: 'user', content })) })),
+          { reqId: 1, method: 'POST', url: '/v1/messages', headers: {} },
+        );
+      };
+
+      await runFor('session-1', [histA, histB]);
+      expect(retention.stats.entries).toBe(2);
+      const firstTurnTokens = seenTokens[0];
+      expect(firstTurnTokens).toHaveLength(2);
+
+      // Turn 2 appends histC while keeping histA & histB unchanged:
+      // histA & histB keep identical tokens and reuse existing slots (entries = 3, not 5).
+      await runFor('session-1', [histA, histB, histC]);
+      expect(seenTokens[1].slice(0, 2)).toEqual(firstTurnTokens);
+      expect(retention.stats.entries).toBe(3);
+      expect(retention.read(firstTurnTokens[0], 0, 8, 'owner-1').text).toBe('AAAAAAAA');
+
+      // Different session with identical text derives distinct tokens and isolates dropSession.
+      await runFor('session-2', [histA, histB]);
+      expect(seenTokens[2][0]).not.toBe(firstTurnTokens[0]);
+      retention.dropSession('session-1');
+      expect(retention.read(firstTurnTokens[0], 0, 8, 'owner-1').text).toBe('');
+      expect(retention.read(seenTokens[2][0], 0, 8, 'owner-1').text).toBe('AAAAAAAA');
+    } finally {
+      retention.dropSession('session-1');
+      retention.dropSession('session-2');
+      rmSync(rootDir, { recursive: true, force: true });
+    }
+  });
+
+  // Unit, production `createTaskRuntimePlugins` prepare boundary:
+  // Pre-warming triggers synchronously on turn prepare for latency-sensitive hooks
+  // (`will-model-request`, `did-tool-result`) without adding async overhead for unselected or tool-only tasks.
+  it('pre-warms selected model/tool hook plugins on turn prepare without blocking unselected or tool-only turns', () => {
+    const warmSession = vi.fn();
+    let settings: RuntimePluginSettings | undefined = undefined;
+    const control = createRuntimePluginControl({
+      readSettings: () => settings,
+      captureOwner: () => () => true,
+      screen: async () => ({ action: 'allow' }),
+      warmSession,
+    });
+    const service = createTaskRuntimePlugins({
+      control,
+      readSettings: () => settings,
+      readRoute: async () => input.route,
+      routeAvailable: async () => true,
+      applyRoute: vi.fn(),
+      changed: vi.fn(),
+    });
+
+    // Unselected task: synchronous undefined, no pre-warm.
+    expect(service.prepare('task-none', 'hello')).toBeUndefined();
+    expect(warmSession).not.toHaveBeenCalled();
+
+    // Tool-result-only task: fires pre-warm synchronously while still returning undefined (zero await).
+    settings = { 'did-tool-result': [{ pluginId: 'folder', onFailure: 'skip-optimization' }] };
+    expect(service.prepare('task-tool', 'hello')).toBeUndefined();
+    expect(warmSession).toHaveBeenCalledWith('task-tool');
+
+    // Model-request task: fires pre-warm immediately when prepare() starts.
+    warmSession.mockClear();
+    settings = { 'will-model-request': [{ pluginId: 'folder', onFailure: 'skip-optimization' }] };
+    const pending = service.prepare('task-model', 'hello');
+    expect(pending).toBeInstanceOf(Promise);
+    expect(warmSession).toHaveBeenCalledWith('task-model');
+    return pending;
+  });
 });
