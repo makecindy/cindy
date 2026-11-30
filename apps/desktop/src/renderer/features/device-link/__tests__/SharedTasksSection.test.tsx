@@ -380,11 +380,20 @@ it('skips uncontrollable same-account hosts without RPC, uses sessionSource fast
       sharedTaskId: 's-source', sessionId: 'sess-source', ownerAccountId: 'guest',
       hostDeviceId: 'ios24-mac', local: false, title: 'Server-tagged task', sessionSource: 'desktop',
     };
+    const makeDevice = (remoteControlEnabled: boolean): DeviceLinkDeviceView => ({
+      deviceId: 'ios24-mac',
+      name: 'ios24',
+      platform: 'darwin',
+      appVersion: null,
+      lastSeenAt: null,
+      online: true,
+      busy: false,
+      remoteControlEnabled,
+      controlEnabled: true,
+      isSelf: false,
+    });
     state.sessions = [];
-    state.devices = [{
-      deviceId: 'ios24-mac', name: 'ios24', platform: 'darwin', online: true,
-      remoteControlEnabled: false, controlEnabled: true, isCurrent: false, lastSeenAt: 0,
-    } as DeviceLinkDeviceView];
+    state.devices = [makeDevice(false)];
     state.account.mockResolvedValue([disabledHostItem, serverSourceItem]);
 
     const view = render(<SharedTasksSection onSelect={vi.fn()} />);
@@ -397,10 +406,7 @@ it('skips uncontrollable same-account hosts without RPC, uses sessionSource fast
     expect(screen.queryByText(disabledHostItem.title)).toBeNull();
 
     // Flipping the device to controllable recovers the untagged task immediately and caches its source.
-    state.devices = [{
-      deviceId: 'ios24-mac', name: 'ios24', platform: 'darwin', online: true,
-      remoteControlEnabled: true, controlEnabled: true, isCurrent: false, lastSeenAt: 0,
-    } as DeviceLinkDeviceView];
+    state.devices = [makeDevice(true)];
     view.rerender(<SharedTasksSection onSelect={vi.fn()} />);
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     expect(state.invoke).toHaveBeenCalledExactlyOnceWith('ios24-mac', 'local-db:sessions:get', ['sess-disabled']);
@@ -408,10 +414,7 @@ it('skips uncontrollable same-account hosts without RPC, uses sessionSource fast
 
     // Once confirmed, even if the host later becomes uncontrollable, the cached immutable source
     // keeps the task visible without re-probing.
-    state.devices = [{
-      deviceId: 'ios24-mac', name: 'ios24', platform: 'darwin', online: true,
-      remoteControlEnabled: false, controlEnabled: true, isCurrent: false, lastSeenAt: 0,
-    } as DeviceLinkDeviceView];
+    state.devices = [makeDevice(false)];
     view.rerender(<SharedTasksSection onSelect={vi.fn()} />);
     await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
     expect(state.invoke).toHaveBeenCalledTimes(1);
