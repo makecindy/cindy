@@ -62,7 +62,10 @@ export function buildWecomAdapter(
   config: ImOrchestratorConfig,
   options: WecomAdapterOptions = {},
 ): ImChannelAdapter {
-  void options;
+  const isCompanion = (): boolean => {
+    const id = typeof options.companionBotId === 'function' ? options.companionBotId() : options.companionBotId;
+    return Boolean(id?.trim());
+  };
   // 群 lane → 入站 contextId(窗口 provider 用); 出站终稿按同一身份入窗, 没见过入站的
   // lane(后台轮次转播)回落到已连接的 bot id。
   const laneBotIds = new Map<string, string>();
@@ -143,6 +146,8 @@ export function buildWecomAdapter(
       event.speaker && event.speaker.isOwner !== true
         ? createWecomGuestTurnPermissionPolicy(event.messageId)
         : undefined,
+    // 伙伴自有连接在「完全访问」下遵守伙伴权限档，对齐飞书 / Telegram / Discord / iMessage。
+    turnPolicyOptionalForMode: (mode) => mode === 'bypassPermissions' && isCompanion(),
     // 群(主人在群里 @ 机器人): 先把这条入窗, 再拼「自上次以来群里的消息」前缀, 游标在
     // 消息被受理后 commit(与 Telegram 同一套语义)。私聊只保留引用回复块, 与共享层的兜底一致。
     prepareAgentTurnText: async (event) => {

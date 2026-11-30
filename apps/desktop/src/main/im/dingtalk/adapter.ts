@@ -127,6 +127,9 @@ export function buildDingTalkAdapter(
       if (isCompanion() && event.speaker.isOwner) return undefined;
       return createDingTalkTurnPermissionPolicy(event.messageId, event.speaker.isOwner);
     },
+    // 对齐飞书 / Telegram / Discord：主人轮次与伙伴连接在「完全访问」下遵守 bypassPermissions。
+    turnPolicyOptionalForMode: (mode, policy) =>
+      mode === 'bypassPermissions' && (isCompanion() || policy.autoReviewContext?.requesterAuthority === 'owner'),
     // 群里发言人已由下面的 `[发言人]` 行写明(含主人标记), 渠道说明不再重复。
     channelNoteSourceFor: (event) => imChannelNoteSourceFromEvent(event, { omitSender: true }),
     // 群: 先把这条入窗, 再拼「自上次以来群里的消息」前缀(与 Telegram 同一张表、同一套

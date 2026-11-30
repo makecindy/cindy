@@ -43,6 +43,7 @@ import {
   isSystemPermissionDenialReason,
   normalizeAutoReviewUserIntent,
   resolveAutoReviewDecision,
+  sameAutoReviewAuthority,
   toolAutoReviewAction,
   withAutoReviewContext,
   type AutoReviewDecision,
@@ -2035,7 +2036,7 @@ export class AcpSession {
     nextAuthority: TurnPermissionPolicy['autoReviewContext'],
   ): AutoReviewUserIntent | undefined {
     if (!this.autoReviewIntentInitialized) return undefined;
-    return JSON.stringify(this.currentAutoReviewAuthority ?? null) === JSON.stringify(nextAuthority ?? null)
+    return sameAutoReviewAuthority(this.currentAutoReviewAuthority, nextAuthority)
       ? this.currentAutoReviewIntent
       : '';
   }
@@ -2048,7 +2049,7 @@ export class AcpSession {
     const nextAuthority = source ? source.authority : this.currentAutoReviewAuthority;
     this.autoReviewActionContext.advance(
       typeof content !== 'string'
-      && JSON.stringify(this.currentAutoReviewAuthority ?? null) === JSON.stringify(nextAuthority ?? null),
+      && sameAutoReviewAuthority(this.currentAutoReviewAuthority, nextAuthority),
     );
     if (newUserInput) this.autoReviewAgentText.beginUserInput();
     this.currentAutoReviewIntent = normalizeAutoReviewUserIntent(content);

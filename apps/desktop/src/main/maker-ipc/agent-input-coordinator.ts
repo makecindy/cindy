@@ -1654,8 +1654,9 @@ export class AgentInputCoordinator {
   /**
    * Teammate principal only: an automatic resume/retry of the owner's own accepted input
    * still speaks for that owner request, and so does a host envelope (a companion group
-   * round) carrying the owner's words the host verified. Neither is fresh owner input for
-   * owner-only Host actions such as app update.
+   * round) carrying the owner's words the host verified, or an owner-initiated interactive
+   * plugin turn (not an external non-owner IM relay). None of these is fresh owner input
+   * for owner-only Host actions such as app update.
    */
   isActiveInputOwnerContinuation(sessionId: string): boolean {
     const item = this.states.get(sessionId)?.activeTurn?.item;
@@ -1663,7 +1664,13 @@ export class AgentInputCoordinator {
     // still use isActiveInputOwnerAuthored), but task actions retain its scope.
     const relayed = !!item && !item.directSessionRecovery && !item.sourcePlugin && !item.sharedTaskAuthor
       && verifiedOwnerRequestText(item.autoReviewUserText) !== undefined;
-    return relayed || this.activeInputHasOwnerAuthor(sessionId, true, true);
+    const pluginRelay = item?.sourcePlugin && typeof item.sourcePlugin === 'object'
+      ? (item.sourcePlugin as { relay?: { sender?: { isOwner?: unknown } } }).relay
+      : undefined;
+    const ownerPluginInput = !!item && !item.directSessionRecovery && !item.sharedTaskAuthor
+      && !!item.sourcePlugin && pluginRelay?.sender?.isOwner !== false
+      && typeof item.autoReviewUserText === 'string' && !!item.autoReviewUserText.trim();
+    return relayed || ownerPluginInput || this.activeInputHasOwnerAuthor(sessionId, true, true);
   }
 
   private activeInputHasOwnerAuthor(sessionId: string, allowContinuation: boolean, allowHostEnvelope = false): boolean {
