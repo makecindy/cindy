@@ -15290,7 +15290,6 @@
         "recommendedConfig": "推荐配置",
         "customized": "已自定义",
         "reset": "恢复推荐",
-        "fastTip": "快速 · 优先加速 · 消耗更多配额",
         "effortEndFast": "更快",
         "effortEndSmart": "更智能",
         "railSameEngine": "仅 {{agent}}",
@@ -15315,7 +15314,6 @@
         "unavailableOn": "「{{device}}」上的 {{provider}} 现在用不了。"
       },
       "preparation": {
-        "pending": "下条消息",
         "preparing": "准备中…",
         "failed": "切换失败",
         "usingPrevious": "本次使用 {{actual}}，{{target}} 尚未就绪"

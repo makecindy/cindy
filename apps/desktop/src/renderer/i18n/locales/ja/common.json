@@ -15290,7 +15290,6 @@
         "recommendedConfig": "推奨設定",
         "customized": "カスタム済み",
         "reset": "推奨に戻す",
-        "fastTip": "Fast · 優先処理で高速 · 使用量が増えます",
         "effortEndFast": "高速",
         "effortEndSmart": "高精度",
         "railSameEngine": "{{agent}} のみ",
@@ -15315,7 +15314,6 @@
         "unavailableOn": "「{{device}}」の {{provider}} は現在使えません。"
       },
       "preparation": {
-        "pending": "次のメッセージ",
         "preparing": "準備中…",
         "failed": "切り替えに失敗",
         "usingPrevious": "このメッセージは {{actual}} を使用します。{{target}} はまだ準備ができていません。"

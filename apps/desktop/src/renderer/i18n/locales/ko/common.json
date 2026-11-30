@@ -15290,7 +15290,6 @@
         "recommendedConfig": "추천 설정",
         "customized": "사용자 지정됨",
         "reset": "추천으로 되돌리기",
-        "fastTip": "Fast · 우선 처리로 빠르게 · 사용량 증가",
         "effortEndFast": "더 빠르게",
         "effortEndSmart": "더 똑똑하게",
         "railSameEngine": "{{agent}} 전용",
@@ -15315,7 +15314,6 @@
         "unavailableOn": "“{{device}}”의 {{provider}}을(를) 지금 사용할 수 없습니다."
       },
       "preparation": {
-        "pending": "다음 메시지",
         "preparing": "준비 중…",
         "failed": "전환 실패",
         "usingPrevious": "이 메시지는 {{actual}}을(를) 사용합니다. {{target}}은(는) 아직 준비되지 않았습니다."
