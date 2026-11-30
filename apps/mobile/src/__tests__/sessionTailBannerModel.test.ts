@@ -6,6 +6,7 @@ import {
 import { i18n } from '@/i18n';
 import {
   findRetryableDismissedErrorTailClientId,
+  isSessionTailContinuationSuppressed,
   isContinuationQueueItem,
   resolveSessionTailBanner,
   type ResolveSessionTailBannerInput,
@@ -231,6 +232,23 @@ describe('resolveSessionTailBanner — error-tail', () => {
         credentialSwitchWait: { blockedBySessionIds: ['other'] },
       },
     }))).toBeNull();
+    expect(resolveSessionTailBanner(baseInput({
+      messages,
+      projection: {
+        error: null,
+        credentialSwitchWait: null,
+        autoResumePending: { reason: 'codex_reconnect_stalled' },
+      },
+    }))).toBeNull();
+    expect(isSessionTailContinuationSuppressed({
+      projection: {
+        error: null,
+        credentialSwitchWait: null,
+        autoResumePending: { reason: 'codex_reconnect_stalled' },
+      },
+      isSessionStreaming: false,
+      continuationInFlight: false,
+    })).toBe(true);
     expect(resolveSessionTailBanner(baseInput({ messages, isSessionStreaming: true }))).toBeNull();
     // 在途续跑(pendingQueue + settling 并集由调用方计算)是单点抑制输入
     expect(resolveSessionTailBanner(baseInput({ messages, continuationInFlight: true }))).toBeNull();

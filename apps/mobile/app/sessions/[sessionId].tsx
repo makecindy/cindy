@@ -540,6 +540,7 @@ import {
 import {
   findErrorTailClientId,
   findRetryableDismissedErrorTailClientId,
+  isSessionTailContinuationSuppressed,
   isContinuationQueueItem,
   resolveSessionTailBanner,
 } from '@/session/sessionTailBannerModel';
@@ -9215,14 +9216,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     );
   }, [sendTailContinuation, tailBannerState]);
   // 关掉提示后，仍是任务结尾的临时故障在历史错误卡上保留「重试」(对齐桌面)。
-  // 门控与尾部提示相同：实时错误、凭证切换、运行中、续跑在途或刚点过重试时都不显示。
+  // 门控与尾部提示相同：实时错误、凭证切换、自动续跑等待、运行中、续跑在途
+  // 或刚点过重试时都不显示。
   const retryErrorClientId = useMemo(() => {
-    if (inputProjection.error || inputProjection.credentialSwitchWait) return null;
-    if (isSessionStreaming || tailContinuationInFlight) return null;
+    if (isSessionTailContinuationSuppressed({
+      projection: inputProjection,
+      isSessionStreaming,
+      continuationInFlight: tailContinuationInFlight,
+    })) return null;
     const id = findRetryableDismissedErrorTailClientId(messages, dismissedTailErrorClientIds);
     return id && id !== retryHiddenTailClientId ? id : null;
-  }, [dismissedTailErrorClientIds, inputProjection.credentialSwitchWait, inputProjection.error, isSessionStreaming,
-    messages, retryHiddenTailClientId, tailContinuationInFlight]);
+  }, [dismissedTailErrorClientIds, inputProjection, isSessionStreaming, messages, retryHiddenTailClientId,
+    tailContinuationInFlight]);
   const retryDismissedTailError = useCallback(() => {
     if (retryErrorClientId) void sendTailContinuation(retryErrorClientId, false);
   }, [retryErrorClientId, sendTailContinuation]);

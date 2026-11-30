@@ -92,6 +92,22 @@ export interface ResolveSessionTailBannerInput {
 }
 
 /**
+ * 尾部错误提示和历史错误卡的续跑入口共用的抑制条件。
+ * 两处必须保持一致，否则自动续跑等待期间可能再次手动续跑同一失败。
+ */
+export function isSessionTailContinuationSuppressed(
+  input: Pick<ResolveSessionTailBannerInput, 'projection' | 'isSessionStreaming' | 'continuationInFlight'>,
+): boolean {
+  return Boolean(
+    input.projection.error
+      || input.projection.credentialSwitchWait
+      || input.projection.autoResumePending?.reason === 'codex_reconnect_stalled'
+      || input.isSessionStreaming
+      || input.continuationInFlight,
+  );
+}
+
+/**
  * 队列 / settling 项是否是续跑指令(精确匹配两条共享常量,不用前缀——其它 UI
  * trigger 并不推进失败 turn,前缀匹配会误抑制)。调用方对 pendingQueue 与
  * settlingQueueItems 的并集计算 continuationInFlight 用。
@@ -101,11 +117,7 @@ export function isContinuationQueueItem(item: Pick<QueuedRemoteMessage, 'text'>)
 }
 
 export function resolveSessionTailBanner(input: ResolveSessionTailBannerInput): SessionTailBannerState {
-  const { projection } = input;
-  if (projection.error) return null;
-  if (projection.credentialSwitchWait || projection.autoResumePending?.reason === 'codex_reconnect_stalled') return null;
-  if (input.isSessionStreaming) return null;
-  if (input.continuationInFlight) return null;
+  if (isSessionTailContinuationSuppressed(input)) return null;
 
   const tail = findErrorTailMessage(input.messages);
   if (tail && !input.hiddenErrorClientIds.has(tail.clientId)) {
