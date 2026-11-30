@@ -15262,6 +15262,7 @@
         "railFavorites": "お気に入り",
         "railRecent": "最近",
         "railAll": "すべて",
+        "brandTabs": "メーカーで絞り込む",
         "railRemoteProvider": "{{provider}} · {{device}}",
         "remoteLoading": "そのパソコンのモデルを読み込み中…",
         "remoteFavoriteUnavailable": "{{source}} · そのパソコンのモデルを読み込めません",

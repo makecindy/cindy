@@ -15261,6 +15261,7 @@
         "railFavorites": "珍藏",
         "railRecent": "近用",
         "railAll": "盡",
+        "brandTabs": "依廠家而擇",
         "railRemoteProvider": "{{provider}} · {{device}}",
         "remoteLoading": "方讀彼機之模型…",
         "remoteFavoriteUnavailable": "{{source}} · 暫讀不得彼機之模型",

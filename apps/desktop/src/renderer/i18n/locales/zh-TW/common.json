@@ -15261,6 +15261,7 @@
         "railFavorites": "收藏",
         "railRecent": "最近",
         "railAll": "全部",
+        "brandTabs": "依廠商篩選",
         "railRemoteProvider": "{{provider}} · {{device}}",
         "remoteLoading": "正在讀取那臺電腦的模型…",
         "remoteFavoriteUnavailable": "{{source}} · 暫時讀不到那臺電腦的模型",

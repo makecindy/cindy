@@ -15447,6 +15447,7 @@
         "railFavorites": "Favoritos",
         "railRecent": "Reciente",
         "railAll": "Todo",
+        "brandTabs": "Filtrar por fabricante",
         "railRemoteProvider": "{{provider}} · {{device}}",
         "remoteLoading": "Cargando modelos de esa computadora…",
         "remoteFavoriteUnavailable": "{{source}} · No se pueden leer los modelos de esa computadora en este momento",

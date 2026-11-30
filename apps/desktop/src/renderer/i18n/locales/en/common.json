@@ -15321,6 +15321,7 @@
         "railFavorites": "Favorites",
         "railRecent": "Recent",
         "railAll": "All",
+        "brandTabs": "Filter by maker",
         "railRemoteProvider": "{{provider}} · {{device}}",
         "remoteLoading": "Loading models from that computer…",
         "remoteFavoriteUnavailable": "{{source}} · Can't read that computer's models right now",
