@@ -1699,6 +1699,25 @@ describe('Chat Server result delivery and refresh', () => {
     await vi.advanceTimersByTimeAsync(2000);
     expect(deps.dispatch).toHaveBeenCalledOnce();
   }
+
+  it('records the execution trace through the production Chat Server entry', async () => {
+    const trace: string[] = [];
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/executions/claim') trace.push('claim');
+      if (method === 'POST' && body?.action) trace.push(String(body.action));
+      return response(route);
+    });
+    deps.dispatch = vi.fn(async input => {
+      trace.push('dispatch');
+      await input.onAccepted?.();
+      trace.push('receipt');
+      return { ok: true as const, targetSessionId: input.targetSessionId, wakeKind: 'queued' };
+    });
+    await start();
+    await service.settleLaneTurn({ ...terminal, activeInputClientId: vi.mocked(deps.dispatch).mock.calls[0]![0].clientId });
+    expect(trace).toEqual(['claim', 'heartbeat', 'dispatch', 'receipt', 'complete']);
+  });
+
   // bot-group-chat.md §7.5: with no folder chosen here, a reply to the owner works in the one
   // registered project whose origin is the group's repository. Another member's reply never does,
   // even with `tools` access: the folder's work runs with the owner's logins.
