@@ -15,7 +15,9 @@ Security & safety invariants:
 - Strictly validates connector and Mutter mode IDs against GetCurrentState() before mutating.
 - Uses method=1 (META_MONITORS_CONFIG_METHOD_TEMPORARY) so ~/.config/monitors.xml is never
   overwritten and GNOME's interactive "Keep Changes?" prompt is avoided.
-- Preserves all other logical monitors' positions, transforms, scales, and current modes.
+- Preserves all other logical monitors' transforms, scales, and current modes. Monitors to the
+  right of / below the resized one shift by the size delta so the layout stays adjacent and
+  non-overlapping (Mutter rejects overlapping or detached logical monitors).
 """
 
 from __future__ import annotations
@@ -52,6 +54,13 @@ def _select_scale_for_mode(
             if math.isfinite(s) and 0.25 <= s <= 8.0:
                 return float(s)
     return 1.0
+
+
+def _logical_size(width: int, height: int, scale: float, transform: int, layout_mode: int) -> tuple[int, int]:
+    if transform & 1:
+        width, height = height, width
+    effective = scale if layout_mode == 1 else 1.0
+    return (max(1, int(round(width / effective))), max(1, int(round(height / effective))))
 
 
 def compute_modes_from_state(state: tuple[Any, ...], connector: str) -> list[dict[str, Any]]:
@@ -129,6 +138,7 @@ def build_apply_config_from_state(
         raise ValueError("invalid_mode_id")
 
     serial, monitors, logical_monitors, properties = state
+    layout_mode = int(properties.get("layout-mode", 1))
 
     # Map connector -> { current_mode, modes: { mode_id: (preferred_scale, supported_scales) } }
     monitor_map: dict[str, dict[str, Any]] = {}
@@ -137,20 +147,23 @@ def build_apply_config_from_state(
         conn = str(spec[0])
         current_mode = ""
         mode_info: dict[str, tuple[float, list[float]]] = {}
+        mode_size: dict[str, tuple[int, int]] = {}
         for mode in modes:
-            mid, _w, _h, _hz, pref_scale, sup_scales, mode_props = mode
+            mid, mw, mh, _hz, pref_scale, sup_scales, mode_props = mode
             mid_s = str(mid)
             scales = [float(s) for s in sup_scales if math.isfinite(float(s)) and 0.25 <= float(s) <= 8.0]
             mode_info[mid_s] = (float(pref_scale), scales)
+            mode_size[mid_s] = (int(mw), int(mh))
             if bool(mode_props.get("is-current", False)):
                 current_mode = mid_s
-        monitor_map[conn] = {"current": current_mode, "modes": mode_info}
+        monitor_map[conn] = {"current": current_mode, "modes": mode_info, "sizes": mode_size}
 
     if connector not in monitor_map or target_mode_id not in monitor_map[connector]["modes"]:
         raise ValueError("mode_missing")
 
     logical_configs = []
     target_found = False
+    resized: tuple[int, int, int, int, int, int] | None = None  # x, y, old w/h, new w/h
     for logical in logical_monitors:
         x, y, scale, transform, primary, members, _lprops = logical
         member_conns = [str(m[0]) for m in members]
@@ -160,6 +173,16 @@ def build_apply_config_from_state(
             target_found = True
             pref_scale, sup_scales = monitor_map[connector]["modes"][target_mode_id]
             next_scale = _select_scale_for_mode(next_scale, pref_scale, sup_scales)
+            current_id = monitor_map[connector]["current"]
+            if not current_id:
+                raise ValueError("mode_missing")
+            old_w, old_h = _logical_size(
+                *monitor_map[connector]["sizes"][current_id], float(scale), int(transform), layout_mode
+            )
+            new_w, new_h = _logical_size(
+                *monitor_map[connector]["sizes"][target_mode_id], next_scale, int(transform), layout_mode
+            )
+            resized = (int(x), int(y), old_w, old_h, new_w, new_h)
 
         mon_entries: list[tuple[str, str, dict[str, Any]]] = []
         for conn in member_conns:
@@ -175,8 +198,21 @@ def build_apply_config_from_state(
             (int(x), int(y), next_scale, int(transform), bool(primary), mon_entries)
         )
 
-    if not target_found:
+    if not target_found or resized is None:
         raise ValueError("display_missing")
+
+    rx, ry, old_w, old_h, new_w, new_h = resized
+    dw, dh = new_w - old_w, new_h - old_h
+    if dw or dh:
+        shifted = []
+        for lx, ly, lscale, ltransform, lprimary, lentries in logical_configs:
+            if not (lx == rx and ly == ry):
+                if lx >= rx + old_w:
+                    lx += dw
+                if ly >= ry + old_h:
+                    ly += dh
+            shifted.append((lx, ly, lscale, ltransform, lprimary, lentries))
+        logical_configs = shifted
 
     apply_props: dict[str, Any] = {}
     if "layout-mode" in properties:
@@ -270,6 +306,28 @@ def run_self_test() -> int:
     assert payload[2][0][2] == 1.0  # eDP-1 scale adapted to preferred_scale=1.0
     assert payload[2][0][5] == [("eDP-1", "1920x1200@60.000", {})]
     assert payload[2][1][5] == [("HDMI-1", "3840x2160@60.000", {})]  # second monitor untouched
+    # eDP-1 grows from 1280 to 1920 logical px, so HDMI-1 to its right moves along and stays adjacent.
+    assert payload[2][1][0] == 1920 and payload[2][1][1] == 0
+    # Shrinking back moves it back.
+    grown = (43, sample_state[1], [
+        (0, 0, 1.0, 0, True, [("eDP-1", "AUO", "Panel", "001")], {}),
+        (1920, 0, 2.0, 1, False, [("HDMI-1", "DEL", "U2720Q", "002")], {}),
+    ], {"layout-mode": 1})
+    sample_monitors = list(sample_state[1])
+    sample_monitors[0] = (sample_monitors[0][0], [
+        (sample_monitors[0][1][0][0], 2560, 1600, 60.0, 2.0, [1.0, 2.0], {"is-current": False}),
+        (sample_monitors[0][1][1][0], 1920, 1200, 60.0, 1.0, [1.0, 1.5], {"is-current": True}),
+    ], sample_monitors[0][2])
+    grown = (43, sample_monitors, grown[2], grown[3])
+    back = build_apply_config_from_state(grown, "eDP-1", "2560x1600@60.000")
+    assert back[2][0][2] == 1.0 and back[2][1][0] == 2560  # scale 1.0 kept -> 2560 logical wide
+    # A monitor to the left is never moved.
+    left = (44, sample_state[1], [
+        (1080, 0, 2.0, 0, True, [("eDP-1", "AUO", "Panel", "001")], {}),
+        (0, 0, 2.0, 1, False, [("HDMI-1", "DEL", "U2720Q", "002")], {}),
+    ], {"layout-mode": 1})
+    left_payload = build_apply_config_from_state(left, "eDP-1", "1920x1200@60.000")
+    assert left_payload[2][0][0] == 1080 and left_payload[2][1][0] == 0
 
     variant = _encode_apply_variant(glib, payload)
     assert variant.get_type_string() == APPLY_MONITORS_CONFIG_SIG
