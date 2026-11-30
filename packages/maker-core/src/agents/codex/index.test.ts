@@ -38120,7 +38120,8 @@ describe('unpublished Codex runtime cleanup', () => {
 // Unit tier, production send path. An unavailable custom connector must
 // receive only one cold resume and must leave the built-in recovery budget intact.
 it.each(['keeps the built-in budget', 'rejects before dispatch if resume fails',
-  'on the first resumed turn is silent', 'after a loaded permission refresh is silent'] as const)(
+  'on the first resumed turn is silent', 'after a loaded permission refresh is silent',
+  'caps pending checks', 'caps timed-out checks and sends'] as const)(
   'custom MCP recovery %s', async (scenario) => {
     const id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
     let builtinStatus = 'starting';
@@ -38139,7 +38140,13 @@ it.each(['keeps the built-in budget', 'rejects before dispatch if resume fails',
       if (method === Method.ThreadBackgroundTerminalsList) return { data: [], nextCursor: null };
       if (method === Method.McpServerStatusList) {
         const { serverName } = params as { serverName: string };
-        const state = serverName === 'cindy' ? builtinStatus : silent && resumes === recoveredResume ? 'connected' : 'failed';
+        if (serverName === 'custom_fixture' && scenario === 'caps timed-out checks and sends') {
+          throw new Error('fixture status timeout');
+        }
+        let state = 'failed';
+        if (serverName === 'cindy') state = builtinStatus;
+        else if (scenario === 'caps pending checks') state = 'starting';
+        else if (silent && resumes === recoveredResume) state = 'connected';
         return { data: [{ name: serverName, runtimeStatus: state, tools: { inspect: {} } }], nextCursor: null };
       }
       if (method === Method.TurnStart) return { turn: { id: 'fixture-turn' } };
@@ -38163,6 +38170,15 @@ it.each(['keeps the built-in budget', 'rejects before dispatch if resume fails',
       host.getThreadHandlers()?.turnCompleted?.({ threadId: id, turn: { id: 'fixture-turn', status: 'completed' } });
     };
     try {
+      if (scenario === 'caps pending checks' || scenario === 'caps timed-out checks and sends') {
+        for (let i = 0; i < 5; i++) await send(`input ${i}`);
+        const requests = host.request.mock.calls;
+        expect(requests.filter(([method, params]) => method === Method.McpServerStatusList &&
+          (params as { serverName: string }).serverName === 'custom_fixture')).toHaveLength(3);
+        expect(requests.filter(([method]) => method === Method.TurnStart)).toHaveLength(5);
+        expect(resumes).toBe(1);
+        return;
+      }
       if (scenario === 'rejects before dispatch if resume fails') {
         const session = new Session({ id: 'task', agentKind: 'codex', workDir: '/repo',
           handle, capabilities: agent.capabilities, logger: createNoopLogger(), turnStallMs: 0 });
@@ -38321,10 +38337,14 @@ describe.each(['cindy_helper', 'cindy'])('failed expected %s recovery', serverNa
       await handle.close();
       await agent.dispose();
     });
-  it.each(['busy', 'unknown'] as const)('keeps %s native background work alive', async state => {
-    const { agent, host, handle } = await setup('failed', async () => state === 'busy' ? { data: [{}] } : {});
+  it.each(['busy', 'unknown', 'probe-error'] as const)('dispatches without unloading when background activity is %s', async state => {
+    const { agent, host, handle } = await setup('failed', async () => {
+      if (state === 'probe-error') throw new Error('fixture background check failed');
+      return state === 'busy' ? { data: [{}] } : {};
+    });
     await handle.send({ type: 'user', content: 'continue' });
     expect(host.request.mock.calls.filter(([method]) => method === Method.ThreadResume)).toHaveLength(1);
+    expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart)).toHaveLength(1);
     expect(host.unsubscribeThread).not.toHaveBeenCalled();
     await handle.close();
     await agent.dispose();

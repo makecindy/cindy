@@ -7473,6 +7473,8 @@ assertRouteCurrent();
     // Configuration proves intent. Probe only host-owned connections allowed
     // by the final thread config, keyed by the immutable bridge generation.
     const expectedMcpRecheck = new Set<string>();
+    const maxCustomMcpRechecks = 2;
+    const customMcpRechecks = new Map<string, number>();
     let mcpRecoveryAttempts = 0;
     let mcpRecoveryNotBefore = 0;
     let customMcpRecoveryAttempted = false;
@@ -7504,9 +7506,19 @@ assertRouteCurrent();
       return expected;
     };
     const expectedMcpConfigKey = () => JSON.stringify([...expectedRuntimeMcpConfig()]);
-    const readExpectedMcpTools = (names: readonly string[]) => readCodexThreadMcpServersTools(
-      (method, params, requestOpts) => host.request(method, params, requestOpts), threadId, names,
-    );
+    const readExpectedMcpTools = async (names: readonly string[], signal?: AbortSignal) => {
+      try {
+        return await awaitCodexRouteSelection(readCodexThreadMcpServersTools(
+          (method, params, requestOpts) => host.request(method, params, requestOpts), threadId, names,
+        ), signal);
+      } catch {
+        signal?.throwIfAborted();
+        // A probe failure is unknown. It never warrants unloading the thread or
+        // rejecting a send on a thread that still belongs to this handle.
+        log.debug('Codex MCP status probe unavailable');
+        return new Map<string, never>();
+      }
+    };
     const reportExpectedRuntimeMcpAvailability = async (
       known?: { names: readonly string[]; reports: Awaited<ReturnType<typeof readExpectedMcpTools>> },
       signal?: AbortSignal,
@@ -7516,7 +7528,7 @@ assertRouteCurrent();
       const checkedThreadId = threadId;
       const names = known?.names ?? [...config.keys()];
       const reports = known?.reports ?? (names.length
-        ? await awaitCodexRouteSelection(readExpectedMcpTools(names), signal) : new Map<string, never>());
+        ? await readExpectedMcpTools(names, signal) : new Map<string, never>());
       signal?.throwIfAborted();
       if (closed || threadId !== checkedThreadId || !isCurrentHost() || expectedMcpConfigKey() !== configKey) return;
       for (const name of expectedMcpRecheck) if (!config.has(name)) expectedMcpRecheck.delete(name);
@@ -8191,6 +8203,7 @@ assertRouteCurrent();
             });
           }
           subscription = host.subscribeThread(threadId, handlers, threadOwner);
+          customMcpRechecks.clear();
           registerRootCodexMcpContext();
           refreshCodexAutoReviewerRoute(threadId);
           eventQueue.push({ type: 'session_id', data: sdkSessionId, source: 'codex' });
@@ -8362,6 +8375,7 @@ assertRouteCurrent();
               nativeSubscriptionAccount?.assertCurrent();
               subscription = host.subscribeThread(threadId, handlers, threadOwner);
               resumeAcknowledged = false;
+              customMcpRechecks.clear();
               registerRootCodexMcpContext();
               resetAcceptedUsageCursors('context settings refresh');
             }, signal);
@@ -8390,7 +8404,7 @@ assertRouteCurrent();
       const config = expectedRuntimeMcpConfig();
       const builtinCanRecover = mcpRecoveryAttempts < 2 && Date.now() >= mcpRecoveryNotBefore;
       const names = [...config.keys()].filter(name => expectedMcpRecheck.has(name) &&
-        (!expectedGatewayNames.has(name) || builtinCanRecover));
+        (expectedGatewayNames.has(name) ? builtinCanRecover : (customMcpRechecks.get(name) ?? 0) < maxCustomMcpRechecks));
       if (!names.length) return null;
       const pending = (async () => {
         const abort = new AbortController();
@@ -8408,8 +8422,11 @@ assertRouteCurrent();
         };
         try {
           assertRecoveryCurrent();
-          const reports = await awaitCodexRouteSelection(readExpectedMcpTools(names), recoverySignal);
+          const reports = await readExpectedMcpTools(names, recoverySignal);
           assertRecoveryCurrent();
+          for (const name of names) {
+            if (!expectedGatewayNames.has(name)) customMcpRechecks.set(name, (customMcpRechecks.get(name) ?? 0) + 1);
+          }
           await reportExpectedRuntimeMcpAvailability({ names, reports }, recoverySignal);
           assertRecoveryCurrent();
           const failed = [...reports].filter(([name, report]) => report.state === 'failed' &&
@@ -8417,7 +8434,14 @@ assertRouteCurrent();
           if (!failed.length) return;
           // Unloading a thread stops native children and terminals. Unknown
           // background work is treated as busy, as in idle cleanup.
-          if (await awaitCodexRouteSelection(handle.hasLiveBackgroundWork!().catch(() => true), recoverySignal)) return;
+          try {
+            if (await awaitCodexRouteSelection(handle.hasLiveBackgroundWork!(), recoverySignal)) return;
+          } catch {
+            // Unknown background activity is unsafe to unload. A failed check
+            // alone still leaves the current thread available for ordinary sends.
+            assertRecoveryCurrent();
+            return;
+          }
           assertRecoveryCurrent();
           if (failed.some(name => expectedGatewayNames.has(name))) {
             mcpRecoveryAttempts++;
@@ -15186,6 +15210,7 @@ assertRouteCurrent();
               // execution boundary. Reset all thread cursors before the retry;
               // every thread on the daemon shares the same process-level
               // cumulative usage source.
+              customMcpRechecks.clear();
               resetAcceptedUsageCursors('thread/resume after stale daemon');
               await reportExpectedRuntimeMcpAvailability();
               if (collaborationMode?.mode === 'default') {
@@ -16037,6 +16062,7 @@ assertRouteCurrent();
             workspacePermissionProfileFingerprint = null;
             threadMayHaveRollout = true;
             subscription = host.subscribeThread(threadId, handlers, threadOwner);
+            customMcpRechecks.clear();
             registerRootCodexMcpContext();
             refreshCodexAutoReviewerRoute(threadId);
             registerCodexDeveloperInstructions(threadId, registeredDeveloperInstructions);
