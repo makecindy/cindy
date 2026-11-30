@@ -72,9 +72,9 @@ describe('mobile localized presentation refresh', () => {
   it('keeps immediate and recovered new-task errors raw until render time', () => {
     const source = read('app/sessions/new.tsx');
 
-    expect(source).toContain('setError(raw)');
-    expect(source).toContain('return creationError ? { creationError } : null');
-    expect(source).toContain('setError({ creationError: record.error })');
+    expect(source).toMatch(/setError\(\{\s*creationError: raw,[\s\S]*?recovered: false/);
+    expect(source).toContain('return creationError ? { creationError, deviceName:');
+    expect(source).toMatch(/setError\(\{\s*creationError: record.error,/);
     expect(source).toContain('<ErrorNotice message={describeNewSessionError(error)} />');
   });
 

@@ -21089,6 +21089,9 @@
     "errors": {
       "piStartupCloudFile": "发现仅在云端的指令文件：{{path}}。它可能使 Pi 启动等待。请在访达中下载该文件，确认已保存在本机后重试；超时也可能另有原因。",
       "remoteEngineMissing": "远程电脑没有可用的引擎。请在那台电脑上安装引擎并重启 Cindy 后重试。",
+      "remoteEngineMissingOnDevice": "「{{deviceName}}」没有可用的引擎。请在那台电脑上安装引擎并重启 {{appName}} 后重试。",
+      "remotePiSelectionInvalid": "远程电脑上选定的 Pi 版本不可用。请在那台电脑上恢复可用的 Pi 版本，重启 {{appName}} 后重试。",
+      "remotePiSelectionInvalidOnDevice": "「{{deviceName}}」上选定的 Pi 版本不可用。请在那台电脑上恢复可用的 Pi 版本，重启 {{appName}} 后重试。",
       "remoteCapabilityUnavailable": "当前服务器或电脑暂不支持此操作。",
       "scheduleRemoteAgentLocationUnsupported": "这台设备暂不支持在其他设备上运行定时任务的 Agent",
       "scheduleDesktopNotificationUnsupported": "这台设备暂不支持桌面通知",
