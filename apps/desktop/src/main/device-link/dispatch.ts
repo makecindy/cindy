@@ -4941,7 +4941,8 @@ function isRemoteSubscriptionTopic(value: unknown): value is Topic {
   if (typeof value !== 'string') return false;
   if (value === 'sessions') return true;
   if (value.startsWith('session:')) return value.length > 'session:'.length;
-  return parseFsWatchTopic(value) !== null;
+  return parseFsWatchTopic(value) !== null
+    || (ports.allowBotGroupViewTopics === true && isBotGroupViewTopic(value));
 }
 
 /**
@@ -5018,9 +5019,7 @@ function handleSubscriptionFrame(
       ? (arg as { topics?: unknown; controllerName?: unknown; capabilities?: unknown })
       : {};
   const topics = Array.isArray(o.topics)
-    ? o.topics.filter((value): value is Topic => isRemoteSubscriptionTopic(value)
-      || (ports.allowBotGroupViewTopics === true && !isSharedTaskPeer(src)
-        && typeof value === 'string' && isBotGroupViewTopic(value)))
+    ? o.topics.filter(isRemoteSubscriptionTopic)
     : [];
   // legacy `'*'`(全量 firehose + 点亮被控横幅)只允许走 link-open 路径,不接受 subscribe 帧
   // 携带 —— 上面 filter 已剔除,防控制端一帧订全部会话流。

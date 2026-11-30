@@ -2743,6 +2743,9 @@ test('Host device-link refuses provider-share guests and the platform features i
         SHARED_TASK_CAPABILITY, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
       ] });
     assert.ok(link.capabilities?.includes(SHARED_TASK_CAPABILITY));
+    const groupView = await guest.invoke(taskHostKey, { channel: 'device-link:subscribe',
+      args: [{ topics: [botGroupViewTopic()] }] });
+    assert.equal(groupView.ok, false, 'a shared task does not grant interest in the owner’s group list');
     for (const request of personalTelegramInvokes()) {
       const reply = await guest.invoke(taskHostKey, request);
       assert.equal(reply.ok, false, request.channel);
