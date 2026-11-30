@@ -15,8 +15,14 @@ import {
 import {
   DEFAULT_LOCALE,
   resolvePreferredSystemLocale,
+  SUPPORTED_LOCALES,
   type SupportedLocale,
 } from '../shared/locale.js';
+import {
+  setForwardedRequestCopyTable,
+  type ForwardedRequestCopy,
+  type ForwardedRequestCopyTable,
+} from '../shared/forwardedRequest.js';
 
 import { withCloudStrings } from './cloudStrings.js';
 import enCommon from '../renderer/i18n/locales/en/common.json';
@@ -40,6 +46,38 @@ const resources: Record<SupportedLocale, Record<string, unknown>> = withCloudStr
   ja: jaCommon as Record<string, unknown>,
   ko: koCommon as Record<string, unknown>,
 });
+
+function forwardedRequestCopyOf(locale: SupportedLocale): ForwardedRequestCopy {
+  const bundle = resources[locale];
+  const raw = bundle.forwardedRequest;
+  if (!raw || typeof raw !== 'object') {
+    throw new Error(`forwardedRequest copy missing in ${locale}/common.json`);
+  }
+  const fields = raw as Record<string, unknown>;
+  const read = (key: keyof ForwardedRequestCopy): string => {
+    const value = fields[key];
+    if (typeof value !== 'string') {
+      throw new Error(`forwardedRequest.${key} missing in ${locale}/common.json`);
+    }
+    return value;
+  };
+  return {
+    sourcePresent: read('sourcePresent'),
+    sourceMissing: read('sourceMissing'),
+    userPrefix: read('userPrefix'),
+    agentPrefix: read('agentPrefix'),
+  };
+}
+
+/**
+ * Receipt wording for every dialect, for the shared formatter. Built from the catalogs this process
+ * already loads, so packaged builds need no catalog files outside the bundle.
+ */
+export const forwardedRequestCopyTable: ForwardedRequestCopyTable = Object.fromEntries(
+  SUPPORTED_LOCALES.map(locale => [locale, forwardedRequestCopyOf(locale)]),
+) as ForwardedRequestCopyTable;
+
+setForwardedRequestCopyTable(forwardedRequestCopyTable);
 
 /**
  * 与 renderer i18next 的 fallbackLng 对齐:缺 key 先落本 locale 再落 en。
