@@ -12431,7 +12431,6 @@
       "unavailableTitle": "此群议已不可用",
       "unavailableDescription": "或已被删。归同伴页，可启他群议与同伴。",
       "sidebar": {
-        "threadReply": "话题覆",
         "title": "群议",
         "empty": "尚无讯",
         "preview": "{{name}}：{{text}}",

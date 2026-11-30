@@ -12431,7 +12431,6 @@
       "unavailableTitle": "이 그룹 채팅을 더 이상 사용할 수 없습니다",
       "unavailableDescription": "삭제되었을 수 있습니다. 동반자 페이지로 돌아가 다른 그룹 채팅이나 동반자를 열어 보세요.",
       "sidebar": {
-        "threadReply": "스레드 답장",
         "title": "그룹 채팅",
         "empty": "아직 메시지가 없습니다",
         "preview": "{{name}}: {{text}}",

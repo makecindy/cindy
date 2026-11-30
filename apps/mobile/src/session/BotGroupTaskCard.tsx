@@ -9,11 +9,32 @@
 import { ListTodo } from 'lucide-react-native';
 import { StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import type { BotGroupTaskCardView } from '@cindy/maker-shared/botGroupChat';
+import type { BotGroupMessageView, BotGroupTaskCardView } from '@cindy/maker-shared/botGroupChat';
 import { Text } from '@/components/AppText';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, iconSize, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { CompanionTaskCard } from './CompanionMessageCard';
+
+/**
+ * A task a teammate opened from this group (card revision 2), as its owner's computer last posted it:
+ * one card that changes state in place, never its fallback line (bot-group-chat.md「群里显示什么」第 3 条).
+ * Same content as Desktop's BotGroupLiveTaskCard: title, then who asked · state · where it stopped.
+ */
+export function BotGroupLiveTaskCard({ task }: { task: NonNullable<BotGroupMessageView['liveTask']> }) {
+  const { t } = useTranslation();
+  const styles = useThemedStyles(makeStyles);
+  const { colors } = useTheme();
+  const title = task.title || t('groupChat.task.untitled');
+  const status = [task.requesterName ? t('groupChat.task.askedBy', { requester: task.requesterName }) : '',
+    t(`groupChat.task.live.${task.state}`), task.summary].filter(Boolean).join(' · ');
+  return <View style={styles.card} testID="botGroup.liveTask" accessibilityLabel={`${title} · ${status}`}>
+    <ListTodo size={iconSize.sm} color={colors.textTertiary} style={styles.icon} />
+    <View style={styles.body}>
+      <Text numberOfLines={2} style={styles.title}>{title}</Text>
+      <Text numberOfLines={2} style={styles.state}>{status}</Text>
+    </View>
+  </View>;
+}
 
 export function BotGroupTaskCard({ task, owned, deviceId }: { task: BotGroupTaskCardView; owned: boolean; deviceId: string }) {
   const { t } = useTranslation();
