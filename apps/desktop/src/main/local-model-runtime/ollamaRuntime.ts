@@ -265,6 +265,7 @@ export async function startOfficialOllamaApp(deps: OllamaRuntimeDeps): Promise<L
         : deps.platform === 'linux'
           ? await findLinuxOfficialOllamaBinary(deps.env ?? process.env, deps.appExists)
           : null;
+    deps.signal?.throwIfAborted();
     const binary =
       officialBinary ?? (deps.userDataDir ? findInstalledSidecarBinary(deps.userDataDir) : null);
     if (!binary) {

@@ -253,4 +253,42 @@ describe('ollamaRuntime', () => {
     expect(spawnSidecar).toHaveBeenCalledWith('/opt/custom/bin/ollama');
     expect(started.kind).toBe('ready');
   });
+
+  // Production entry: startOfficialOllamaApp on Linux with AbortSignal.
+  // Basis: findLinuxOfficialOllamaBinary() is async; if the caller aborts while it is running,
+  // startOfficialOllamaApp must call deps.signal?.throwIfAborted() before spawning the sidecar.
+  // Gap: Previously startOfficialOllamaApp only checked throwIfAborted() after probeOllamaStatus,
+  // allowing an abort during findLinuxOfficialOllamaBinary() to still spawn an orphaned sidecar.
+  // Minimal failing input: Linux startOfficialOllamaApp whose signal aborts during the
+  // findLinuxOfficialOllamaBinary() call that follows the initial refused probe.
+  // Tier: unit (injected appExists/fetch/spawnSidecar, zero process spawn).
+  it('aborts without spawning sidecar when signal fires during Linux binary lookup', async () => {
+    const controller = new AbortController();
+    const spawnSidecar = vi.fn();
+    let probePhaseDone = false;
+    const appExists = (filePath: string) => {
+      if (filePath !== '/opt/custom/bin/ollama') return false;
+      if (probePhaseDone) {
+        controller.abort(new Error('aborted'));
+      }
+      return true;
+    };
+
+    const pending = startOfficialOllamaApp({
+      platform: 'linux',
+      arch: 'arm64',
+      env: { HOME: '/home/tester', PATH: '/opt/custom/bin' },
+      appExists,
+      spawnSidecar,
+      signal: controller.signal,
+      sleep: async () => undefined,
+      fetchImpl: async () => {
+        probePhaseDone = true;
+        throw new OllamaHttpError('refused', 'down');
+      },
+    });
+
+    await expect(pending).rejects.toThrow('aborted');
+    expect(spawnSidecar).not.toHaveBeenCalled();
+  });
 });
