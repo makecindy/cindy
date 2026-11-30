@@ -2206,7 +2206,7 @@ function UnifiedModelPanelContent({
   }, [quickConfig?.open]);
   const closeAfterPick = (pick: NonNullable<typeof quickPickRef.current>) => {
     void pick.result.then((applied) => {
-      if (applied !== false && quickPickRef.current === pick && listRef.current && !hasPendingActions()) {
+      if (applied !== false && quickPickRef.current === pick && listRef.current && !actionPending) {
         quickConfig?.onClose();
       }
     });
@@ -2219,7 +2219,7 @@ function UnifiedModelPanelContent({
     dismiss: boolean,
   ) => {
     // 一笔在途的选择可能马上换走当前模型。这时不能把选回它的点击当作无操作。
-    const unchanged = !dismiss && !hasPendingActions() &&
+    const unchanged = !dismiss && !actionPending &&
       row.anchor.kind === 'model' && !favorite && activeFavoriteUid === null && isLiveRow(row.entry, config);
     const pick = {
       pointerRow,
