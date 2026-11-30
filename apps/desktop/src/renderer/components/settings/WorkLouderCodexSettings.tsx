@@ -210,6 +210,8 @@ interface ProgrammableKeyEditorDraft {
   action: WorkLouderCodexAction | null;
   botTarget: WorkLouderBotTarget | null;
   customTaskAction: WorkLouderCodexAction | null;
+  /** Distinguishes untouched custom task slot from explicitly clearing it to null. */
+  customTaskActionEdited: boolean;
   buddyOrderSnapshot: WorkLouderBotOrderSnapshot;
 }
 
@@ -349,6 +351,7 @@ export function WorkLouderCodexSettings({
         taskIndex >= 0 && taskIndex < settings.customAgentKeys.length
           ? (settings.customAgentKeys[taskIndex] ?? null)
           : null,
+      customTaskActionEdited: false,
       buddyOrderSnapshot: captureWorkLouderBotOrderSnapshot(liveBotCatalog),
     });
   };
@@ -375,6 +378,14 @@ export function WorkLouderCodexSettings({
     });
     return nextTaskKeys.indexOf(keyEditor.key);
   }, [keyEditor, settings.layout]);
+
+  const existingCustomTaskAction =
+    keyEditorTaskIndex >= 0 && keyEditorTaskIndex < settings.customAgentKeys.length
+      ? (settings.customAgentKeys[keyEditorTaskIndex] ?? null)
+      : null;
+  const displayedCustomTaskAction = keyEditor?.customTaskActionEdited
+    ? (keyEditor.customTaskAction ?? null)
+    : existingCustomTaskAction;
 
   const canSaveKeyEditor = Boolean(
     state &&
@@ -458,7 +469,7 @@ export function WorkLouderCodexSettings({
     const layoutChanged = JSON.stringify(layout) !== JSON.stringify(settings.layout);
     if (layoutChanged) patch.layout = layout;
 
-    if (draft.role === 'task' && settings.agentSource === 'custom') {
+    if (draft.role === 'task' && settings.agentSource === 'custom' && draft.customTaskActionEdited) {
       const nextTaskIndex = normalizeWorkLouderCreatorTaskKeys(layout.taskKeys).indexOf(draft.key);
       if (
         nextTaskIndex >= 0 &&
@@ -925,7 +936,7 @@ export function WorkLouderCodexSettings({
                         )}
                         trailing={
                           <WorkLouderCodexActionSelect
-                            action={keyEditor.customTaskAction}
+                            action={displayedCustomTaskAction}
                             state={state}
                             skills={enabledSkills}
                             disabled={!state || saving}
@@ -936,7 +947,9 @@ export function WorkLouderCodexSettings({
                             botCatalog={editorBotCatalog}
                             onChange={(customTaskAction) =>
                               setKeyEditor((current) =>
-                                current ? { ...current, customTaskAction } : current,
+                                current
+                                  ? { ...current, customTaskAction, customTaskActionEdited: true }
+                                  : current,
                               )
                             }
                           />

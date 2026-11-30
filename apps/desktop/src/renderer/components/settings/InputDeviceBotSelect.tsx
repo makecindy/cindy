@@ -314,15 +314,17 @@ export function resolveInputDeviceBotBinding(
   const cloudActor = catalog.cloud.enabled
     ? catalog.cloud.actors.find((actor) => actor.externalId === target.botId)
     : undefined;
+  const cloudHomeDeviceId = cloudActor?.homeDeviceId ?? null;
+  const isLocalRecovery = localCompanionNeedsRecovery(catalog.cloud, target.botId);
 
-  // A previously local cloud buddy whose home moved to another computer still routes there seamlessly.
+  // Follow the latest cloud home across local->remote, remote->remote (B->C),
+  // and local-copy-needs-recovery states, matching resolveHardwareBotNavigationTarget.
   if (
-    !target.deviceId &&
-    cloudActor?.homeDeviceId &&
-    cloudActor.homeDeviceId !== catalog.cloud.selfDeviceId
+    cloudHomeDeviceId &&
+    (cloudHomeDeviceId !== catalog.cloud.selfDeviceId || isLocalRecovery)
   ) {
     const migrated = catalog.selectableByValue.get(
-      encodeInputDeviceBotTarget({ botId: target.botId, deviceId: cloudActor.homeDeviceId }),
+      encodeInputDeviceBotTarget({ botId: target.botId, deviceId: cloudHomeDeviceId }),
     );
     if (migrated) {
       return {
@@ -336,11 +338,13 @@ export function resolveInputDeviceBotBinding(
     }
   }
 
-  // A remote binding whose cloud home moved back to this computer matches its local profile.
+  // A remote binding whose cloud home moved back to this computer (and does not need recovery)
+  // matches its local profile.
   if (
     target.deviceId &&
-    cloudActor?.homeDeviceId &&
-    cloudActor.homeDeviceId === catalog.cloud.selfDeviceId
+    !isLocalRecovery &&
+    cloudHomeDeviceId &&
+    cloudHomeDeviceId === catalog.cloud.selfDeviceId
   ) {
     const localHome = catalog.selectableByValue.get(
       encodeInputDeviceBotTarget({ botId: target.botId }),
@@ -370,7 +374,12 @@ export function resolveInputDeviceBotBinding(
   }
 
   // Local paused or error buddies still open their conversation view when pressed (matches sidebar).
-  if (!target.deviceId || target.deviceId === catalog.cloud.selfDeviceId) {
+  const resolvesLocally =
+    !isLocalRecovery &&
+    (!target.deviceId ||
+      target.deviceId === catalog.cloud.selfDeviceId ||
+      (cloudHomeDeviceId !== null && cloudHomeDeviceId === catalog.cloud.selfDeviceId));
+  if (resolvesLocally) {
     const localProfile = catalog.localNonShadowed.find(
       (profile) => profile.id === target.botId && canOpenHardwareBotConversation(profile),
     );
