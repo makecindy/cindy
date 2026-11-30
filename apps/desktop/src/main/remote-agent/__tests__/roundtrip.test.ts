@@ -2375,17 +2375,18 @@ describe('a plugin engine of another computer', () => {
       runsRoot: hostRoot,
     });
 
-    const agyHandle = await startRemoteAgentSession('acp', {
-      sessionId: 'agy-remote-task', workingDir: project, model: 'gemini-4-hydrogen', providerId: AGY_PROVIDER, permissionMode: 'bypassPermissions',
-    }, makeDeps(host));
-    const dshHandle = await startRemoteAgentSession('acp', {
-      sessionId: 'dsh-remote-task', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
-    }, makeDeps(host));
-    const ccHandle = await startRemoteAgentSession('claude-code', {
-      sessionId: 'cc-remote-task', workingDir: project, model: 'claude-sonnet-4-5', permissionMode: 'default',
-    }, makeDeps(host));
-
+    const handles: AgentSessionHandle[] = [];
     try {
+      handles.push(await startRemoteAgentSession('acp', {
+        sessionId: 'agy-remote-task', workingDir: project, model: 'gemini-4-hydrogen', providerId: AGY_PROVIDER, permissionMode: 'bypassPermissions',
+      }, makeDeps(host)));
+      handles.push(await startRemoteAgentSession('acp', {
+        sessionId: 'dsh-remote-task', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
+      }, makeDeps(host)));
+      handles.push(await startRemoteAgentSession('claude-code', {
+        sessionId: 'cc-remote-task', workingDir: project, model: 'claude-sonnet-4-5', permissionMode: 'default',
+      }, makeDeps(host)));
+
       expect(fs.readFileSync(path.join(project, 'hello.txt'), 'utf8')).toBe('edited-by-agy');
 
       const agyTools = catalogs.get(AGY_PROVIDER)!;
@@ -2398,9 +2399,7 @@ describe('a plugin engine of another computer', () => {
       expect(Buffer.byteLength(JSON.stringify(dshTools), 'utf8')).toBeGreaterThan(5_000);
       expect((agyTools[0].inputSchema.properties as Record<string, unknown>).description).toEqual({ type: 'string' });
     } finally {
-      await agyHandle.close({ reason: 'navigation' });
-      await dshHandle.close({ reason: 'navigation' });
-      await ccHandle.close({ reason: 'navigation' });
+      await Promise.allSettled(handles.map((handle) => handle.close({ reason: 'navigation' })));
       host.dispose();
     }
   });
