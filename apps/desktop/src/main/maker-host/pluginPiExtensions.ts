@@ -1,7 +1,14 @@
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { listAvailableGhostsAsync } from '../cindy-brain/index.js';
 import { resolveGhostContentPath } from '../cindy-brain/ghostContentTree.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
-import { approvedGhostPiExtensions, isSafeGhostRelativePath } from '../../shared/ghost.js';
+import {
+  approvedGhostPiExtensions,
+  declaredFileEntryDigest,
+  declaredFileEntryPath,
+  isSafeGhostRelativePath,
+} from '../../shared/ghost.js';
 import { desktopMakerLogger } from './logger-adapter.js';
 
 /**
@@ -24,13 +31,25 @@ export async function collectPluginPiExtensionPaths(): Promise<string[]> {
   for (const ghost of await listAvailableGhostsAsync()) {
     const declared = approvedGhostPiExtensions(ghost);
     if (declared.length === 0) continue;
-    for (const entry of declared) {
+    for (const approval of declared) {
+      const entry = declaredFileEntryPath(approval);
       if (!isSafeGhostRelativePath(entry)) continue;
       try {
-        paths.push(await resolveGhostContentPath(ghost.dir, entry, {
+        const absolute = await resolveGhostContentPath(ghost.dir, entry, {
           expect: 'file',
           label: 'approved Pi extension',
-        }));
+        });
+        // 批准的是「这个路径上的这些字节」：换了内容就是换了一份要执行的代码，必须重新确认。
+        const expected = declaredFileEntryDigest(approval);
+        const actual = createHash('sha256').update(await readFile(absolute)).digest('hex');
+        if (expected !== actual) {
+          desktopMakerLogger.warn('approved plugin Pi extension changed since approval', {
+            ghostId: ghost.manifest.id,
+            entry,
+          });
+          continue;
+        }
+        paths.push(absolute);
       } catch (error) {
         desktopMakerLogger.warn('approved plugin Pi extension unavailable', {
           ghostId: ghost.manifest.id,

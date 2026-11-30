@@ -9126,7 +9126,7 @@
         "harnesses": "Stellt Ausführungs-Engines bereit: {{names}}",
         "harnessesDetail": "Kann in deinen Aufgaben das Arbeitsverzeichnis lesen und schreiben, Befehle ausführen und dieselben Cindy-Werkzeuge wie das integrierte Pi nutzen.",
         "piExtensions": "Lädt mitgelieferte Pi-Erweiterungen: {{count}}",
-        "piExtensionsDetail": "Wird in jede Pi-Aufgabe zusätzlich geladen. Die Erweiterung läuft im Agent-Prozess mit deinen Rechten, sieht vollständige Werkzeugeingaben und -ergebnisse und ist nicht auf die Plugin-Sandbox beschränkt.",
+        "piExtensionsDetail": "Wird in jede Pi-Aufgabe zusätzlich geladen. Die Erweiterung läuft im Agent-Prozess mit deinen Rechten, sieht vollständige Werkzeugeingaben und -ergebnisse und ist nicht auf die Plugin-Sandbox beschränkt. {{paths}}",
         "agentErrand": "Aufgaben erstellen, Arbeiten ausführen und Ergebnisse lesen",
         "agentErrandDetail": "Erstellte Aufgaben erscheinen in der Aufgabenliste von Cindy. Dort kannst du den Fortschritt ansehen und das Gespräch fortsetzen.",
         "agentSchedule": "Kann dich bitten, eine Automatisierung zu erstellen",

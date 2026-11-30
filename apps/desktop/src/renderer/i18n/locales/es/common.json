@@ -9203,7 +9203,7 @@
         "harnesses": "Proporciona motores de ejecución: {{names}}",
         "harnessesDetail": "En tus tareas, puede leer y escribir en el directorio de trabajo, ejecutar comandos y usar las mismas herramientas de Cindy que el Pi integrado.",
         "piExtensions": "Carga extensiones de Pi incluidas: {{count}}",
-        "piExtensionsDetail": "Se carga en todas las tareas de Pi. La extensión se ejecuta dentro del proceso del Agent con tus permisos, ve los parámetros y resultados completos de las herramientas y no está limitada por el entorno aislado del plugin.",
+        "piExtensionsDetail": "Se carga en todas las tareas de Pi. La extensión se ejecuta dentro del proceso del Agent con tus permisos, ve los parámetros y resultados completos de las herramientas y no está limitada por el entorno aislado del plugin. {{paths}}",
         "agentErrand": "Crear tareas, realizar trabajos y leer resultados",
         "agentErrandDetail": "Las tareas creadas aparecen en la lista de tareas de Cindy, donde puedes ver el progreso y continuar la conversación.",
         "agentSchedule": "Puede pedirte que crees una automatización",

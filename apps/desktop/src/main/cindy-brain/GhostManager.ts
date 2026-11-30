@@ -69,6 +69,7 @@ import {
   declaredGhostControlPoints,
   mergeDeclaredFileApprovals,
   pickDeclaredFileApprovals,
+  sealDeclaredFileEntries,
   isGhostRuntimeControlPoint,
 } from '../../shared/ghost.js';
 import { verifyGhostZipSignatures, type GhostTrustRegistry } from './ghostSignature.js';
@@ -2136,6 +2137,45 @@ export class GhostManager {
       result[item.dir] = hashGhostContentBuffers(files);
     }
     return result;
+  }
+
+  /**
+   * `piExtensions` 的批准事实按「路径@内容摘要」记录：换掉同一路径的字节就是换了一份
+   * 会在任务里执行的代码，不能沿用上一次的确认。摘要同样取自包投影（published 之后 finalDir
+   * 漂移由快照对账拒绝，不在这里钉批准基线）。缺失或越界的文件不获批，运行时也拒绝加载。
+   */
+  private async sealPiExtensionApprovalsFromPackage<T extends { approvedPiExtensions?: string[] }>(
+    values: T,
+    allEntries: JSZip.JSZipObject[],
+    prefix: string,
+    previous: readonly string[] | null = null,
+  ): Promise<T> {
+    const declared = values.approvedPiExtensions;
+    if (!declared || declared.length === 0) return values;
+    const digestByPath = new Map<string, string>();
+    for (const entry of allEntries) {
+      if (entry.dir) continue;
+      const rel = entry.name.slice(prefix.length);
+      if (!declared.includes(rel)) continue;
+      digestByPath.set(rel, crypto.createHash('sha256').update(await entry.async('nodebuffer')).digest('hex'));
+    }
+    return { ...values, approvedPiExtensions: sealDeclaredFileEntries(declared, (rel) => digestByPath.get(rel) ?? null, previous) };
+  }
+
+  private async sealPiExtensionApprovalsFromDir<T extends { approvedPiExtensions?: string[] }>(
+    values: T,
+    dir: string,
+  ): Promise<T> {
+    const declared = values.approvedPiExtensions;
+    if (!declared || declared.length === 0) return values;
+    const digests = new Map<string, string | null>();
+    for (const entry of declared) {
+      digests.set(entry, await fs.promises
+        .readFile(path.join(dir, entry))
+        .then((bytes) => crypto.createHash('sha256').update(bytes).digest('hex'))
+        .catch(() => null));
+    }
+    return { ...values, approvedPiExtensions: sealDeclaredFileEntries(declared, (entry) => digests.get(entry) ?? null, null) };
   }
 
   /** Forge 等 Host 能力必须排除的受管根（内容根 + 批准状态根）。 */
@@ -4456,7 +4496,7 @@ export class GhostManager {
           ...(opts?.delegationCapabilityApproved === true && approvedManifest.agent?.tasks === true && approvedManifest.agent.targets === true && approvedManifest.agent.delegation === true ? {delegationCapabilityApproved:true as const} : {}),
           ...(opts?.approvedControlPoints?.length ? { approvedControlPoints: opts.approvedControlPoints } : {}),
           ...(opts?.approvedAutoTools?.length ? { approvedAutoTools: opts.approvedAutoTools } : {}),
-          ...pickDeclaredFileApprovals(opts ?? {}),
+          ...(await this.sealPiExtensionApprovalsFromPackage(pickDeclaredFileApprovals(opts ?? {}), allEntries, prefix)),
           approvedCindyModelActions: opts?.approvedCindyModelActions,
           ...(opts?.observeCapabilityApproved === true && approvedManifest.agent?.observe === true ? {observeCapabilityApproved:true as const} : {}),
           ...(opts?.companionsCapabilityApproved === true && approvedManifest.agent?.companions === true ? { companionsCapabilityApproved: true as const } : {}),
@@ -4984,11 +5024,18 @@ export class GhostManager {
         ],
         // 三项“随包文件”能力(执行引擎 / Pi 扩展 / 文件打开器)同口径：同实例延续已批准项
         // (按新 manifest 过滤)，本次确认新显示的并入，换源不继承。合并规则只在 ghost.ts 里写一次。
-        ...mergeDeclaredFileApprovals(
-          pickDeclaredFileApprovals(opts ?? {}),
-          archiveId === undefined && approvalResult.state === 'approved' ? approvalResult.receipt : null,
-          approvedManifest,
-        ),
+        ...(await this.sealPiExtensionApprovalsFromPackage(
+          mergeDeclaredFileApprovals(
+            pickDeclaredFileApprovals(opts ?? {}),
+            archiveId === undefined && approvalResult.state === 'approved' ? approvalResult.receipt : null,
+            approvedManifest,
+          ),
+          allEntries,
+          prefix,
+          archiveId === undefined && approvalResult.state === 'approved'
+            ? approvalResult.receipt.approvedPiExtensions ?? null
+            : null,
+        )),
         ...((opts.observeCapabilityApproved === true || (archiveId === undefined && approvalResult.state === 'approved' && approvalResult.receipt.observeCapabilityApproved === true)) &&
           approvedManifest.agent?.observe === true ? { observeCapabilityApproved: true as const } : {}),
         ...((opts.companionsCapabilityApproved === true || (archiveId === undefined && approvalResult.state === 'approved' && approvalResult.receipt.companionsCapabilityApproved === true)) &&
@@ -5425,7 +5472,7 @@ export class GhostManager {
         approvedAutoTools: declaredAutoApproveTools(approvedManifest),
         approvedCindyModelActions: current.state === 'approved' ? current.receipt.approvedCindyModelActions : undefined,
         // 随包种子与控制节点同口径：Cindy 自己发布，声明的随包文件类能力随版本视为已批准。
-        ...declaredFileApprovals(approvedManifest),
+        ...(await this.sealPiExtensionApprovalsFromDir(declaredFileApprovals(approvedManifest), sourceDir)),
         ...(current.state === 'approved' && current.receipt.observeCapabilityApproved === true &&
           approvedManifest.agent?.observe === true ? { observeCapabilityApproved: true as const } : {}),
         ...(current.state === 'approved' && current.receipt.companionsCapabilityApproved === true &&

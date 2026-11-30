@@ -9069,7 +9069,7 @@
         "harnesses": "供执行引擎：{{names}}",
         "harnessesDetail": "得于君之差事中读写工作目录、行命令，并用与内置 Pi 同范之 Cindy 工具。",
         "piExtensions": "载随包 Pi 扩展：{{count}}",
-        "piExtensionsDetail": "凡差事之 Pi 皆另载之。扩展行于 Agent 进程之内，用君之权限，得见工具之全参数与全结果，不为法器沙箱所限。",
+        "piExtensionsDetail": "凡差事之 Pi 皆另载之。扩展行于 Agent 进程之内，用君之权限，得见工具之全参数与全结果，不为法器沙箱所限。 {{paths}}",
         "agentErrand": "可立差事、行事并读结果",
         "agentErrandDetail": "所立差事现于 Cindy 差事录中，可观其历程并续言谈。",
         "agentSchedule": "可请君新立自运",

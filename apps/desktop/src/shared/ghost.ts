@@ -2479,15 +2479,58 @@ export function declaredGhostPiExtensions(manifest: Pick<GhostManifest, 'piExten
 }
 
 /**
+ * 批准事实 = `包内路径@内容 sha256`。同一路径换掉字节就是换了一份会在任务里执行的代码,
+ * 不能沿用上一次的确认;旧 receipt 只存路径(无摘要)时运行时拒绝加载。
+ */
+export function declaredFileEntryPath(entry: string): string {
+  const at = entry.lastIndexOf('@');
+  return at > 0 ? entry.slice(0, at) : entry;
+}
+
+export function declaredFileEntryDigest(entry: string): string | null {
+  const at = entry.lastIndexOf('@');
+  return at > 0 ? entry.slice(at + 1) : null;
+}
+
+/**
+ * 批准只对「确认时的那份字节」有效:同一路径的摘要变了就退回未批准,由下一次确认卡重新授权。
+ * 不在这里把新字节盖成已批准——否则插件更新换掉同名文件就等于绕过用户确认。
+ */
+export function sealDeclaredFileEntries(
+  entries: readonly string[],
+  digestOf: (path: string) => string | null,
+  previous: readonly string[] | null,
+): string[] {
+  const approvedBefore = new Map<string, string>();
+  for (const entry of previous ?? []) {
+    const digest = declaredFileEntryDigest(entry);
+    if (digest) approvedBefore.set(declaredFileEntryPath(entry), digest);
+  }
+  const sealed: string[] = [];
+  for (const entry of entries) {
+    const digest = digestOf(entry);
+    if (!digest) continue;
+    const before = approvedBefore.get(entry);
+    if (before !== undefined && before !== digest) continue;
+    sealed.push(`${entry}@${digest}`);
+  }
+  return sealed;
+}
+
+/**
  * 当前可以交给 pi 进程的扩展文件:整包安装批准有效、已启用、清单声明且 receipt 的
- * `approvedPiExtensions` 逐条批准过(旧 receipt 缺字段 = 一个都没批准)。
+ * `approvedPiExtensions` 逐条批准过(旧 receipt 缺字段 = 一个都没批准)。返回批准事实原文,
+ * 由调用方按 `declaredFileEntryPath` / `declaredFileEntryDigest` 核对内容。
  */
 export function approvedGhostPiExtensions(
   ghost: Pick<InstalledGhost, 'enabled' | 'manifest' | 'approval' | 'approvedPiExtensions'>,
 ): string[] {
   if (!ghost.enabled || ghost.approval.state !== 'approved') return [];
-  const approved = new Set(approvedEntries(ghost.approvedPiExtensions));
-  return declaredGhostPiExtensions(ghost.manifest).filter((entry) => approved.has(entry));
+  const approved = new Map(approvedEntries(ghost.approvedPiExtensions).map((entry) => [declaredFileEntryPath(entry), entry]));
+  return declaredGhostPiExtensions(ghost.manifest).flatMap((entry) => {
+    const approval = approved.get(entry);
+    return approval ? [approval] : [];
+  });
 }
 
 /**
@@ -2543,7 +2586,7 @@ export function approvedDeclaredFileApprovals(
   const out: GhostDeclaredFileApprovalValues = {};
   for (const capability of GHOST_DECLARED_FILE_CAPABILITIES) {
     const approved = approvedEntries(approvals[capability.field])
-      .filter((entry) => capability.declared(manifest).includes(entry));
+      .filter((entry) => capability.declared(manifest).includes(declaredFileEntryPath(entry)));
     if (approved.length > 0) out[capability.field] = approved;
   }
   return out;
@@ -2817,7 +2860,9 @@ export function ghostPermissionItems(manifest: GhostManifest): GhostPermissionIt
       kind: 'agent',
       labelKey: 'piExtensions',
       labelArgs: { count: String(piExtensions.length), paths: piExtensions.join(',') },
+      // 确认页必须能看见具体文件名：只给数量等于让用户批准一包看不见的代码。
       detailKey: 'piExtensionsDetail',
+      detailArgs: { paths: piExtensions.join(', ') },
     });
   }
   // skill 槽:技能指令由主 Agent 以用户全部权限执行、全项目生效、不受沙箱
