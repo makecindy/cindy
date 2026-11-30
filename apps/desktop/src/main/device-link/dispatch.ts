@@ -3610,8 +3610,11 @@ function handleLinkOpen(
     if (!guestAccess || !sanitizeControllerCapabilities(payload?.capabilities).includes(PROVIDER_SHARE_RELAY_CAPABILITY)) {
       logProviderShareDenial(src, 'link-open', guestAccess ? 'missing-relay-capability' : undefined);
       // A newly allocated M can see link-open before its delegated lease is
-      // installed. Lack of a lease is never a durable guest revocation.
-      client.closeLink(src, guestAccess ? 'revoked' : 'transport-timeout', 'inbound');
+      // installed. Lack of a lease is never a durable guest revocation; use
+      // 'user' rather than 'transport-timeout' so the peer fails fast with
+      // LINK_NOT_OPEN instead of hanging until timeout, tripping the
+      // responsiveness breaker, or triggering transport-timeout reopen storms.
+      client.closeLink(src, guestAccess ? 'revoked' : 'user', 'inbound');
       return;
     }
     try {
@@ -3765,6 +3768,23 @@ async function handleInvoke(
       fingerprint,
     )) {
       throw new DeviceLinkError('BACKPRESSURE', 'admission failure invoke-result could not be queued');
+    }
+    if (
+      isProviderSharePeer(src)
+      && !admissionFailure.ok
+      && admissionFailure.error.code === 'ACCESS_REVOKED'
+      && acceptedLinkControllers.has(src)
+      && !providerShareGuestAccess(src)
+    ) {
+      // A delegated lease expired or was invalidated while the inbound link stayed open.
+      // Close the stale inbound link with 'user' so the guest tears down its link
+      // without triggering transport-timeout reopen loops or durable revocation epochs.
+      deactivateController(src, 'provider-share-access-lost');
+      try {
+        client.closeLink(src, 'user', 'inbound');
+      } catch (error) {
+        log.warn(`closeLink failed after provider-share admission refusal for ${shortId(src)}: ${String(error)}`);
+      }
     }
     return;
   }

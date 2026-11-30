@@ -28,6 +28,7 @@ import {
   classifyDeviceSendSuccess,
   createResponsivenessTracker,
   isDeviceResponsivenessProbeEligible,
+  isProviderShareHostProbeEligible,
 } from '../responsivenessTracker';
 
 const DEV = 'device-under-test';
@@ -522,6 +523,22 @@ describe('responsivenessTracker', () => {
     h.tracker.resetAll();
     expect(h.tracker.getUnresponsiveDeviceIds()).toEqual([]);
     expect(h.onUnresponsiveChanged).toHaveBeenLastCalledWith(DEV, false, false);
+  });
+
+  // Unit regression (2026-11-30): delegated executors share the ps:h:<shareId>:<deviceId> prefix with the
+  // share owner O, but have no standalone lease. Probing an unleased executor caused 30-minute link-open storms.
+  it.each([
+    { label: 'active share owner O', peer: providerShareHostPeer('s1', 'owner-o'), share: { status: 'active', hostDeviceId: 'owner-o' }, activeDirect: false, expected: true },
+    { label: 'paused share owner O', peer: providerShareHostPeer('s1', 'owner-o'), share: { status: 'paused', hostDeviceId: 'owner-o' }, activeDirect: true, expected: false },
+    { label: 'removed share owner O', peer: providerShareHostPeer('s1', 'owner-o'), share: null, activeDirect: true, expected: false },
+    { label: 'delegated executor M without active direct task', peer: providerShareHostPeer('s1', 'exec-m'), share: { status: 'active', hostDeviceId: 'owner-o' }, activeDirect: false, expected: false },
+    { label: 'delegated executor M with active direct task', peer: providerShareHostPeer('s1', 'exec-m'), share: { status: 'active', hostDeviceId: 'owner-o' }, activeDirect: true, expected: true },
+    { label: 'ordinary peer', peer: 'ordinary-device', share: { status: 'active', hostDeviceId: 'ordinary-device' }, activeDirect: true, expected: false },
+  ])('isProviderShareHostProbeEligible gates $label -> $expected', ({ peer, share, activeDirect, expected }) => {
+    expect(isProviderShareHostProbeEligible(peer, {
+      findActiveShare: () => share,
+      hasActiveDirectTarget: () => activeDirect,
+    })).toBe(expected);
   });
 });
 

@@ -25,6 +25,7 @@ import {
   DL_SUBSCRIBE_CHANNEL,
   DL_UNSUBSCRIBE_CHANNEL,
   isProviderSharePeer,
+  parseProviderSharePeer,
   shortDeviceRef,
   REMOTE_AGENT_CHANNEL,
   type DeviceLinkErrorCode,
@@ -89,6 +90,27 @@ export function isDeviceResponsivenessProbeEligible(
     && isPresenceValueEligible(input.presenceAvailable)
     && !input.revoked
     && !input.locallyDisabled;
+}
+
+/**
+ * Only an active share owner (which has durable membership authority and no
+ * ordinary presence online edge) or a delegated executor with an active direct
+ * task/recovery probe may be probed while its breaker is open. Probing an
+ * unleased delegated executor repeats futile link-open refusals until the
+ * 30-minute relay route expires.
+ */
+export function isProviderShareHostProbeEligible(
+  deviceId: string,
+  deps: {
+    findActiveShare(shareId: string): { status: string; hostDeviceId: string } | null;
+    hasActiveDirectTarget(target: string): boolean;
+  },
+): boolean {
+  const peer = parseProviderSharePeer(deviceId);
+  if (!peer || peer.role !== 'host') return false;
+  const share = deps.findActiveShare(peer.shareId);
+  if (!share || share.status !== 'active') return false;
+  return share.hostDeviceId === peer.deviceId || deps.hasActiveDirectTarget(deviceId);
 }
 
 /**
