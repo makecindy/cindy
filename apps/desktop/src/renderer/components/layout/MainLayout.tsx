@@ -479,28 +479,7 @@ export function MainLayout() {
   // 经 Outlet context 下发给聊天视图 —— 折叠态的展开入口要留守面板消失的那一侧。
   const rightSidebarSide: 'left' | 'right' = rightResizeEdge === 'left' ? 'right' : 'left';
 
-  // host 端 resize 期间(左栏 / RSB resize handle 被拖)给 document.body 挂
-  // `resizing-pane` class,globals.css 据此让所有 RSB 内置 webview wrapper
-  // (`#browser-webview-pool` + `[data-pool-tab-id]`)pointer-events: none。
-  //
-  // 必要原因:Electron `<webview>` 是独立 webContents,host 端的 pointer 移到
-  // webview 区域后,guest 接管 mousemove,host 全局 document pointermove 监听
-  // 收不到事件 → resize handler 卡住(2026-07-01 用户实测:RSB 浏览器 tab
-  // 拖不动 resize handle)。pointer-events: none 让 host 端事件穿过 webview
-  // 不命中,guest 也不收,host pointermove 能正常拿到。
-  //
-  // 用 useEffect 同步 body class —— 不直接 inline 写,因为 MainLayout 不直接
-  // 渲染 webview wrapper(pool 是 vanilla DOM,React 跟它没引用);CSS 规则在
-  // globals.css 里基于 body class 选 wrapper 是最简单的路径。
-  useEffect(() => {
-    // 左栏拖宽期间 webview 指针穿透;内容区缝把手/拖面板期间的同款 class 由
-    // 引擎(LayoutRoot RootDivider / PanelDragController)自己挂,不经这里。
-    if (isDragging) {
-      document.body.classList.add('resizing-pane');
-      return () => document.body.classList.remove('resizing-pane');
-    }
-    return undefined;
-  }, [isDragging]);
+  // 左栏拖宽期间 webview 指针穿透(body.resizing-pane)由 useHorizontalResize 自己挂。
   const isMac = window.electronAPI?.platform === 'darwin';
   const { isFullscreen } = useMacFullscreen();
   const {

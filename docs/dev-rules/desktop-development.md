@@ -65,7 +65,7 @@ pnpm restart:desktop:remote -- --shared
 失败时把 `code` / `message` 交给用户。若有 `next=` 且用户没有点名必须共享，
 可以执行那条 next 命令重试。不要给启动命令接会吞退出码的管道。
 
-Agent 没有 TTY 时，dev 会在新开的 Terminal（macOS）／cmd（Windows）窗口里运行。macOS 上
+Agent 没有交互式人类终端时（无 TTY、或 `TERM=dumb` / 带 `ANTIGRAVITY_AGENT`、`CLAUDECODE`、`CODEX_CI`、`CODEX_THREAD_ID`、`CINDY_GHOST_ID` 等 Agent 伪终端标记，且未传 `--reuse-terminal`），dev 会在新开的 Terminal（macOS）／cmd（Windows）窗口里运行，确保 `restart:desktop:remote` 打印 `DESKTOP_DEV_VERDICT=ready` 后自己退出、不把开发版进程挂在 Agent 任务树下。macOS 上
 该窗口的输出同时写入当前 checkout 的 `apps/desktop/logs/dev-terminal.log`（每次启动覆盖，
 只保留前 8MB，足够覆盖启动过程；之后的运行日志看按天轮转的 `main-*.log`），窗口关掉后仍可查；启动失败时命令会直接打印日志末尾，verdict 带 `log=` 指向该文件。
 排查启动失败先读这份日志，不要靠反复重启猜原因。
