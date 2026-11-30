@@ -10283,10 +10283,11 @@ export function ChatInput({
                     effort={activeEffort}
                     onModelChange={handleModelChange}
                     onEffortChange={handleEffortChange}
-                    showEffortShortcut={
-                      !!sessionId && deviceLinkDeviceId === null && !catalogDeviceId && !remoteHostId &&
-                      !noConnectedSource && !agentSwitchIntent
-                    }
+                    // 胶囊右侧的强度按钮:新任务草稿与已有任务都给,包括远程控制的任务、Agent 在另一台电脑上的
+                    // 任务,以及「下条消息」才生效的切换待定期间(那时调的是待切换目标的强度与速度,
+                    // handleEffortChange / handleFastModeChange 会重登记意图)。写入与面板里那一行同一条链路。
+                    // 任务归属尚未解析(冷启动)或没有任何已连接来源时不给。
+                    showEffortShortcut={deviceLinkDeviceId !== undefined && !noConnectedSource}
                     fastMode={composerSelection.display.fastMode}
                     currentSelection={sessionId && runtimeAgentKind ? composerSelection.current : undefined}
                     onFastModeChange={handleFastModeChange}

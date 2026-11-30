@@ -15253,7 +15253,6 @@
         "recommendedConfig": "所薦之設",
         "customized": "已自擇",
         "reset": "復所薦",
-        "fastTip": "Fast · 插隊加速 · 耗用更多",
         "effortEndFast": "更疾",
         "effortEndSmart": "更慧",
         "railSameEngine": "僅 {{agent}}",
@@ -15279,7 +15278,6 @@
         "unavailableOn": "「{{device}}」之 {{provider}} 今不可用。"
       },
       "preparation": {
-        "pending": "下則訊息",
         "preparing": "正備…",
         "failed": "切換未成",
         "usingPrevious": "此則用 {{actual}}，{{target}} 尚未備"

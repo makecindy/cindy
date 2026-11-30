@@ -15439,7 +15439,6 @@
         "recommendedConfig": "Configuración recomendada",
         "customized": "Personalizado",
         "reset": "Volver a lo recomendado",
-        "fastTip": "Rápido · velocidad prioritaria · consume más cuota",
         "effortEndFast": "Más rápido",
         "effortEndSmart": "Más inteligente",
         "railSameEngine": "Solo {{agent}}",
@@ -15464,7 +15463,6 @@
         "unavailableOn": "{{provider}} en “{{device}}” no está disponible ahora."
       },
       "preparation": {
-        "pending": "Próximo mensaje",
         "preparing": "Preparando…",
         "failed": "Error al cambiar",
         "usingPrevious": "Este mensaje usa {{actual}}; {{target}} aún no está listo."
