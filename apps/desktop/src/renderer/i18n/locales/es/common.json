@@ -5001,7 +5001,7 @@
       "clearAria": "Desvincular bot de mensajería instantánea",
       "clearConfirm": {
         "title": "¿Desvincular el bot de mensajería instantánea?",
-        "description": "La desvinculación cerrará la conexión WebSocket y eliminará el ID de aplicación/secreto de aplicación/openId del propietario almacenado localmente. Para volver a habilitarlo, deberá volver a crear o volver a ingresar las credenciales.",
+        "description": "Al desvincular se desconecta el bot y se eliminan sus credenciales locales y la asociación del propietario. Puedes volver a autorizarlo con un código QR o un enlace.",
         "confirm": "Desvincular",
         "cancel": "Cancelar"
       },
@@ -5016,7 +5016,19 @@
         "hint": "Envía un mensaje privado a través del bot Feishu o Lark vinculado; sólo cuando la ventana está desenfocada.",
         "disabledHint": "Primero configure el bot y envíele un mensaje directo una vez para completar la vinculación."
       },
-      "bind": "Vincular"
+      "bind": "Vincular",
+      "qr": {
+        "description": "Escanea el código con Feishu o Lark, o abre el enlace de autorización. Confirma para conectar tu bot automáticamente.",
+        "qrAlt": "Código QR de autorización de Feishu / Lark",
+        "expiresIn": "El código QR caduca en {{seconds}} segundos",
+        "openLink": "Abrir enlace de autorización",
+        "cancel": "Cancelar autorización",
+        "begin": "Autorizar bot",
+        "retry": "Autorizar de nuevo",
+        "connecting": "Conectando el bot…",
+        "cardActionHint": "Un bot creado con un código QR solo se suscribe a eventos de mensaje. Añade el evento de acción de tarjeta en la plataforma abierta para usar los botones.",
+        "cardActionHintAction": "Abrir la plataforma abierta ↗"
+      }
     },
     "wechatBot": {
       "title": "Personal WeChat",
@@ -10306,6 +10318,7 @@
         "storage": "Revisa el espacio en disco y los permisos",
         "identity": "Es necesario revisar la identidad del directorio",
         "conflict": "Conflictos de fusión sin resolver",
+        "submodule": "Contiene submódulos de Git inicializados",
         "failed": "No se pudo completar la limpieza",
         "pending": "En cola"
       },
@@ -13445,12 +13458,26 @@
       "resumeToMove": "Reanuda a {{name}} antes de trasladarlo a otra computadora",
       "transferBusy": "{{name}} todavía está trabajando en una respuesta. Muévelo después de que termine la respuesta.",
       "targetUnavailable": "“{{device}}” no está disponible. Debe estar en línea y tener el control remoto activado",
-      "projectMoveRefused": "“{{device}}” aún no puede recibir a {{name}}. Elige otro dispositivo.",
-      "skillTargetOutdated": "“{{device}}” no puede recibir habilidades cuyo contenido supere 64 KB. {{name}} sigue funcionando en el ordenador original. Elige otro dispositivo.",
-      "skillTargetOutdated_skill": "“{{device}}” no puede recibir la habilidad “{{slug}}”. Su contenido ocupa {{bodyBytes, number}} bytes y supera el límite de 64 KB. {{name}} sigue funcionando en el ordenador original. Elige otro dispositivo.",
+      "projectMoveRefused": "“{{device}}” aún no puede recibir a {{name}}. Elige otro ordenador.",
+      "skillTargetOutdated": "“{{device}}” no puede recibir habilidades cuyo contenido supere 64 KB. {{name}} sigue funcionando en el ordenador original. Elige otro ordenador.",
+      "skillTargetOutdated_skill": "“{{device}}” no puede recibir la habilidad “{{slug}}”. Su contenido ocupa {{bodyBytes, number}} bytes y supera el límite de 64 KB. {{name}} sigue funcionando en el ordenador original. Elige otro ordenador.",
       "projectUnavailableItem": "Mover a “{{device}}” · funciones de proyecto limitadas",
       "projectUnavailableMeta": "Funciones de proyecto limitadas",
       "projectUnavailableNote": "El historial del chat se sigue sincronizando. Las reglas y automatizaciones del proyecto no se aplican en “{{device}}”.",
+      "projectDesktopNotificationUnavailable": "Las automatizaciones del proyecto se ejecutan con normalidad. La nube no envía notificaciones de escritorio. Al volver a un equipo de escritorio se aplicarán los ajustes originales.",
+      "projectSchedules": {
+        "title": "Automatizaciones del proyecto",
+        "skipped": "Programaciones no disponibles en este dispositivo ({{count}})",
+        "configuration": "No se pudieron leer los ajustes o incluyen funciones que no están disponibles en este dispositivo.",
+        "empty": "No hay programaciones del proyecto disponibles en este dispositivo.",
+        "more": "Se muestran las primeras 20 programaciones."
+      },
+      "targetOutdatedItem": "Mover a “{{device}}” · versión anterior de Cindy",
+      "targetOutdatedMeta": "Versión anterior de Cindy",
+      "olderTargetNote": "El historial del chat se sigue sincronizando. Las reglas y automatizaciones del proyecto se aplicarán cuando actualices Cindy en “{{device}}”.",
+      "targetOutdated": "“{{device}}” aún no puede recibir a {{name}}. Actualiza Cindy en ese ordenador o elige otro.",
+      "desktopSkillTargetOutdated": "“{{device}}” no puede recibir habilidades cuyo contenido supere 64 KB. {{name}} sigue funcionando en el ordenador original. Actualiza Cindy en ese ordenador o elige otro.",
+      "desktopSkillTargetOutdated_skill": "“{{device}}” no puede recibir la habilidad “{{slug}}”. Su contenido ocupa {{bodyBytes, number}} bytes y supera el límite de 64 KB. {{name}} sigue funcionando en el ordenador original. Actualiza Cindy en ese ordenador o elige otro.",
       "shadowTitle": "Este amigo ahora se ejecuta en “{{device}}”",
       "shadowHint": "La conversación aquí es de solo lectura.",
       "openOnHome": "Abrir en “{{device}}”",
@@ -13706,7 +13733,8 @@
           "label": "Cómo conectar",
           "existing": "Usar el bot ya configurado en Cindy",
           "manual": "Ingresar nuevas credenciales",
-          "moveNote": "El bot se retira de Configuración → Bots de mensajería instantánea, que quedará vacío. Sus chats continúan con {{name}}."
+          "moveNote": "El bot se retira de Configuración → Bots de mensajería instantánea, que quedará vacío. Sus chats continúan con {{name}}.",
+          "manualFeishu": "Crear un bot nuevo con código QR"
         },
         "imessage": {
           "serverUrlLabel": "Servidor BlueBubbles",
@@ -18682,6 +18710,7 @@
           "automationMultiDesc": "Afectadas: {{names}}.",
           "worktreeRecycleSingleTitle": "Limpieza del worktree «{{name}}» en pausa",
           "worktreeRecycleConflictDesc": "Los conflictos de fusión de Git sin resolver detuvieron la limpieza automática. Resuélvelos o conserva el directorio.",
+          "worktreeRecycleSubmoduleDesc": "Los submódulos de Git inicializados detuvieron la limpieza automática. Elimínalos o conserva el directorio.",
           "worktreeRecycleIdentityDesc": "Es necesario revisar la identidad del directorio antes de continuar con la limpieza automática.",
           "worktreeRecycleStorageDesc": "El espacio en disco o los permisos bloquearon la limpieza automática.",
           "worktreeRecycleIntegrityDesc": "La verificación de la copia de seguridad falló; el directorio se conservó intacto.",
@@ -21388,6 +21417,9 @@
     "errors": {
       "piStartupCloudFile": "Un archivo de instrucciones que solo está en la nube podría estar retrasando el inicio de Pi: {{path}}. Descarga este archivo en Finder, espera a que esté disponible localmente y vuelve a intentarlo. El tiempo de espera agotado podría tener otra causa.",
       "remoteEngineMissing": "El ordenador remoto no tiene ningún motor disponible. Instala un motor en ese ordenador, reinicia Cindy y vuelve a intentarlo.",
+      "remoteEngineMissingOnDevice": "No hay ningún motor disponible en {{deviceName}}. Instala un motor en ese ordenador, reinicia {{appName}} y vuelve a intentarlo.",
+      "remotePiSelectionInvalid": "La versión de Pi seleccionada no está disponible en el ordenador remoto. Restaura una versión de Pi que funcione en ese ordenador. En la aplicación de escritorio, usa Configuración → Acerca de → Administrar la versión Pi. Reinicia {{appName}} y vuelve a intentarlo.",
+      "remotePiSelectionInvalidOnDevice": "La versión de Pi seleccionada no está disponible en {{deviceName}}. Restaura una versión de Pi que funcione en ese ordenador. En la aplicación de escritorio, usa Configuración → Acerca de → Administrar la versión Pi. Reinicia {{appName}} y vuelve a intentarlo.",
       "remoteCapabilityUnavailable": "El servidor o computadora actual aún no admite esta acción.",
       "scheduleRemoteAgentLocationUnsupported": "Este dispositivo todavía no puede ejecutar el agente de una tarea programada en otro dispositivo.",
       "scheduleDesktopNotificationUnsupported": "Este dispositivo aún no admite notificaciones de escritorio",
@@ -21427,7 +21459,8 @@
       "toolUseLoopDetectedWithCount": "El modelo repitió llamadas no válidas a herramientas. Tras {{count}} fallos, Cindy detuvo este turno para evitar un bucle infinito. Envía un mensaje nuevo para continuar.",
       "toolUseLoopDetectedConsecutiveWithCount": "El modelo repitió la misma llamada a una herramienta {{count}} veces. Cindy detuvo este turno para evitar un bucle infinito. Envía un mensaje nuevo para continuar.",
       "toolUseLoopDetectedPingPongWithCount": "El modelo alternaba repetidamente entre llamadas a herramientas. Cindy detectó {{count}} llamadas en el bucle y detuvo este turno. Envía un mensaje nuevo para continuar.",
-      "toolUseLoopDetectedRotationWithCount": "El modelo recorría repetidamente las mismas llamadas a herramientas. Cindy detectó {{count}} llamadas en el bucle y detuvo este turno para evitar que fuera infinito. Envía un mensaje nuevo para continuar."
+      "toolUseLoopDetectedRotationWithCount": "El modelo recorría repetidamente las mismas llamadas a herramientas. Cindy detectó {{count}} llamadas en el bucle y detuvo este turno para evitar que fuera infinito. Envía un mensaje nuevo para continuar.",
+      "credentialSaveFailed": "No se pudieron guardar las credenciales del bot. Vuelve a intentarlo."
     },
     "validation": {
       "feishuFieldsRequired": "App ID y App Secret son obligatorios",
@@ -21516,6 +21549,9 @@
       "customRolePredefinedError": "El nombre de rol personalizado no puede usar un nombre de rol predefinido",
       "agentLabel": "Agent",
       "permissionLabel": "Modo de permisos",
+      "permissionRestoreDefault": "Restaurar permiso predeterminado ({{mode}})",
+      "permissionFollowingDefault": "Permiso predeterminado ({{mode}})",
+      "permissionRestoreFailed": "No se pudo restaurar el permiso predeterminado del Worker",
       "noAvailableModels": "No hay ningún modelo de {{agent}} disponible. Revisa la conexión del proveedor y las credenciales en Configuración.",
       "savedModelUnavailable": "El modelo guardado o su fuente no están disponibles.",
       "pluginEngineNoWorktree": "Los Workers con motor de complemento no pueden usar un worktree. Desactiva la opción de worktree para crear este Worker.",

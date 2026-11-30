@@ -4902,7 +4902,7 @@
       "clearAria": "解繫 IM 機器人",
       "clearConfirm": {
         "title": "解繫 IM 機器人？",
-        "description": "解繫則斷 WebSocket 連線，並刪此機所存之 App ID / App Secret / 主人 openId。欲再用之，須重立或重填憑證。",
+        "description": "解綁則斷連接，刪本機憑證與主人綁定。欲再用，可掃碼或啟連結授權。",
         "confirm": "解繫",
         "cancel": "罷"
       },
@@ -4917,7 +4917,19 @@
         "hint": "經已繫之飛書或 Lark 機器人，私遣君一訊；唯於視窗失焦時遣之。",
         "disabledHint": "須先設 Bot，並遣之一訊以成其繫。"
       },
-      "bind": "繫之"
+      "bind": "繫之",
+      "qr": {
+        "description": "以飛書或 Lark 掃碼，亦可啟授權連結，確認即綁定機器人。",
+        "qrAlt": "飛書 / Lark 授權二維碼",
+        "expiresIn": "二維碼尚餘 {{seconds}} 秒",
+        "openLink": "啟授權連結",
+        "cancel": "取消授權",
+        "begin": "開始授權",
+        "retry": "重新授權",
+        "connecting": "正連接機器人…",
+        "cardActionHint": "掃碼所建之機器人預設只訂閱訊息事件，卡片按鈕須另於開放平台加事件訂閱",
+        "cardActionHintAction": "開啟開放平台 ↗"
+      }
     },
     "wechatBot": {
       "title": "個人微信",
@@ -10184,6 +10196,7 @@
         "storage": "請查磁碟空間與權柄",
         "identity": "目錄身分需查",
         "conflict": "尚有未解之合併衝突",
+        "submodule": "含已啟用之 Git 子模組",
         "failed": "回收未能畢",
         "pending": "已入佇列"
       },
@@ -13291,6 +13304,20 @@
       "projectUnavailableItem": "移至「{{device}}」· 案之功能有約",
       "projectUnavailableMeta": "案之功能有約",
       "projectUnavailableNote": "言談之錄照常同步。案之規約與自運暫不行於「{{device}}」。",
+      "projectDesktopNotificationUnavailable": "案之自運如常。雲端不發桌面系統之報，歸還桌面，仍循舊設。",
+      "projectSchedules": {
+        "title": "案之自運",
+        "skipped": "此機暫不支 {{count}} 項排程。",
+        "configuration": "其設不可讀，或有此機未備之能。",
+        "empty": "此機尚無可行之案排程。",
+        "more": "僅示前二十項。"
+      },
+      "targetOutdatedItem": "移至「{{device}}」· 舊版 Cindy",
+      "targetOutdatedMeta": "舊版 Cindy",
+      "olderTargetNote": "言談之錄照常同步。更新「{{device}}」上之 Cindy 後，案之規約與自運方行。",
+      "targetOutdated": "「{{device}}」暫不能接收「{{name}}」。請先更新彼機之 Cindy，或另擇一機。",
+      "desktopSkillTargetOutdated": "「{{device}}」不能接收正文逾 64 KB 之技藝。「{{name}}」仍行於原機。請先更新彼機之 Cindy，或另擇一機。",
+      "desktopSkillTargetOutdated_skill": "「{{device}}」不能接收技藝「{{slug}}」，其正文 {{bodyBytes, number}} 位元組，逾 64 KB。「{{name}}」仍行於原機。請先更新彼機之 Cindy，或另擇一機。",
       "shadowTitle": "此同伴已於「{{device}}」行事",
       "shadowHint": "此處言談僅可觀覽。",
       "openOnHome": "啟「{{device}}」上之同伴",
@@ -13544,7 +13571,8 @@
           "label": "連線之法",
           "existing": "用已於 Cindy 設置之機器人",
           "manual": "填新憑證",
-          "moveNote": "此機器人將自 規制 → IM 機器人 移來，彼處將空；原有私訊與群組改由 {{name}} 接續回覆。"
+          "moveNote": "此機器人將自 規制 → IM 機器人 移來，彼處將空；原有私訊與群組改由 {{name}} 接續回覆。",
+          "manualFeishu": "掃碼新立機器人"
         },
         "imessage": {
           "serverUrlLabel": "BlueBubbles 服務端",
@@ -18404,6 +18432,7 @@
           "automationMultiDesc": "涉：{{names}}。",
           "worktreeRecycleSingleTitle": "Worktree「{{name}}」回收已停",
           "worktreeRecycleConflictDesc": "尚有未解之 Git 合併衝突，自動回收已停。請解衝突或留存目錄。",
+          "worktreeRecycleSubmoduleDesc": "含已啟用之 Git 子模組，自動回收已停。請手動清理或留存目錄。",
           "worktreeRecycleIdentityDesc": "目錄身分需查，自動回收已停。",
           "worktreeRecycleStorageDesc": "磁碟餘量或權限不足，自動回收已停。",
           "worktreeRecycleIntegrityDesc": "備份校驗未過，原目錄已留存待查。",
@@ -21087,6 +21116,9 @@
     "errors": {
       "piStartupCloudFile": "發現僅在雲端的指令檔案：{{path}}。它可能使 Pi 啟動等待。請在 Finder 中下載該檔案，確認已儲存在本機後重試；逾時也可能另有原因。",
       "remoteEngineMissing": "彼端電腦無可用之引擎。請於彼端安裝引擎，重啟 Cindy 後再試。",
+      "remoteEngineMissingOnDevice": "「{{deviceName}}」無可用之引擎。請於彼端安裝引擎，重啟 {{appName}} 後再試。",
+      "remotePiSelectionInvalid": "彼端電腦所擇 Pi 版本不可用。請於彼端復可用之 Pi 版本。用桌面版者，可自「規制 → 關於 → 理 Pi 版本」復之。重啟 {{appName}} 後再試。",
+      "remotePiSelectionInvalidOnDevice": "「{{deviceName}}」所擇 Pi 版本不可用。請於彼端復可用之 Pi 版本。用桌面版者，可自「規制 → 關於 → 理 Pi 版本」復之。重啟 {{appName}} 後再試。",
       "remoteCapabilityUnavailable": "當前伺服器或電腦尚不支此操作。",
       "scheduleRemoteAgentLocationUnsupported": "此裝置尚不支援使自運之 Agent 行於他機",
       "scheduleDesktopNotificationUnsupported": "此裝置尚不支援桌面通知",
@@ -21126,7 +21158,8 @@
       "toolUseLoopDetectedWithCount": "模型連觸無效之工具呼叫，Cindy 於 {{count}} 次未成後已止此輪，以免陷無盡迴圈。遣新訊即可續之。",
       "toolUseLoopDetectedConsecutiveWithCount": "模型重複呼叫同一工具 {{count}} 次，Cindy 已止此輪，以免陷無盡迴圈。遣新訊即可續之。",
       "toolUseLoopDetectedPingPongWithCount": "模型於數工具呼叫間往復循環，Cindy 察此輪已呼叫 {{count}} 次，遂止之。遣新訊即可續之。",
-      "toolUseLoopDetectedRotationWithCount": "模型輪轉呼叫數工具不休，Cindy 察此輪已呼叫 {{count}} 次，遂止之。遣新訊即可續之。"
+      "toolUseLoopDetectedRotationWithCount": "模型輪轉呼叫數工具不休，Cindy 察此輪已呼叫 {{count}} 次，遂止之。遣新訊即可續之。",
+      "credentialSaveFailed": "憑證未存，請重試"
     },
     "validation": {
       "feishuFieldsRequired": "App ID 與 App Secret 皆須填",
@@ -21215,6 +21248,9 @@
       "customRolePredefinedError": "自擬角色名不得與預設角色名同",
       "agentLabel": "Agent",
       "permissionLabel": "權柄模式",
+      "permissionRestoreDefault": "復從預設（{{mode}}）",
+      "permissionFollowingDefault": "從預設（{{mode}}）",
+      "permissionRestoreFailed": "未能復 Worker 預設權限",
       "noAvailableModels": "無可用之 {{agent}} 模型，請於規制中察供方之相通與憑證。",
       "savedModelUnavailable": "前選模型或其來源今不可用。",
       "pluginEngineNoWorktree": "法器引擎之 Worker 不可用 worktree，去其勾選而後建之。",

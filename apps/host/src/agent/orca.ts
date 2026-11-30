@@ -11,7 +11,7 @@ import { and, eq, gte, isNull } from 'drizzle-orm';
 import { dbToMakerEngineKind } from '../../../desktop/src/shared/agentKindConversion.js';
 import type { AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
-import { resolveOrcaWorkerPermissionMode } from '../../../desktop/src/shared/orca-worker-permission-mode.js';
+import { DEFAULT_ORCA_WORKER_PERMISSION_MODE, isOrcaWorkerPermissionMode, resolveOrcaWorkerPermissionMode, type OrcaWorkerPermissionMode } from '../../../desktop/src/shared/orca-worker-permission-mode.js';
 import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { listQueuedOrcaReportSessionIds } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
@@ -20,7 +20,7 @@ import { getSessionRowSnapshotStrict } from '../../../desktop/src/main/localDb/s
 import * as store from '../../../desktop/src/main/localDb/orcaTeamStore.js';
 import { createOrcaRemoteWorkers } from '../../../desktop/src/main/maker-ipc/orcaRemoteWorkers.js';
 import { createOrcaRemoteWorkerBridge } from '../../../desktop/src/main/maker-ipc/orcaRemoteWorkerBridge.js';
-import { ORCA_EXECUTION_DEVICES_CHANNEL, ORCA_REMOTE_WORKER_OPEN_CHANNEL, type InvokeResultPayload } from '@cindy/device-link';
+import { ORCA_EXECUTION_DEVICES_CHANNEL, ORCA_REMOTE_WORKER_OPEN_CHANNEL, ORCA_WORKER_PERMISSION_PREFERENCE, type InvokeResultPayload } from '@cindy/device-link';
 import { messages, orcaWorkers, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { getDeviceLinkInvokeContext, runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
@@ -62,6 +62,7 @@ import {
 } from '../../../desktop/src/main/maker-ipc/orcaWorkerWorktreeCore.js';
 import { registerOrcaTeamUiHandlers } from '../../../desktop/src/main/maker-ipc/orcaTeamUiHandlers.js';
 import { registerOrcaWorkerControlHandlers } from '../../../desktop/src/main/maker-ipc/orcaWorkerControlHandlers.js';
+import { assertWorkerPermissionReset } from '../../../desktop/src/main/maker-ipc/workerPermissionPreference.js';
 import { createOrcaUiAssignmentDispatchClaims, createOrcaUiAssignmentHistoryGate } from '../../../desktop/src/main/maker-ipc/orcaUiAssignmentHistoryGate.js';
 import { throwOrcaServiceFailure } from '../../../desktop/src/main/maker-ipc/orcaServiceFailure.js';
 import { OrcaWorkerPermissionConfirmBridge } from '../../../desktop/src/main/maker-ipc/orcaWorkerPermissionConfirmBridge.js';
@@ -151,10 +152,10 @@ export function createHostOrca(ports: HostOrcaPorts) {
     logger: log,
   });
 
-  const permissions = createAsyncJsonSettings({
+  const permissions = createAsyncJsonSettings<OrcaWorkerPermissionMode | null>({
     filePath: () => path.join(ports.ownerDir, 'orca-worker-creation.json'),
-    defaults: () => resolveOrcaWorkerPermissionMode(undefined),
-    normalize: resolveOrcaWorkerPermissionMode,
+    defaults: () => null,
+    normalize: value => isOrcaWorkerPermissionMode(value) ? value : null,
     log,
     label: 'Worker permissions',
   });
@@ -168,7 +169,9 @@ export function createHostOrca(ports: HostOrcaPorts) {
   });
   let settings = DEFAULT_ORCA_COLLABORATION_SETTINGS;
   async function initialize() {
-    [permissionMode, settings] = await Promise.all([permissions.read(), collabSettings.read()]);
+    const [override, collaboration] = await Promise.all([permissions.read(), collabSettings.read()]);
+    permissionMode = resolveOrcaWorkerPermissionMode(override);
+    settings = collaboration;
     if (current()) store.setRemoteWorkerStatusProvider(remoteWorkers.workerStatusProjection);
   }
 
@@ -253,6 +256,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
   const hasPendingAgentSwitch = (id: string) => !!ports.selection.pendingSwitches.get(id);
   const resume = createOrcaWorkerResumeScheduler<store.OrcaWorkerRecord>({
     withSessionLock: withSessionRouteLock,
+    hasActiveSend: hasSessionRouteLock,
     async resume({ sessionId }, cancelled, assertCurrent) {
       if (cancelled() || hasPendingAgentSwitch(sessionId) || maker().getSession(sessionId)) return false;
       const opts = await readStartOptions(sessionId);
@@ -662,7 +666,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
       const agentChange = agentPreferenceChange.getStore();
       await permissions.update(previous => {
         assertCurrent();
-        if (agentChange && mode === 'bypassPermissions' && previous !== mode && !agentChange.confirmedUpgrade)
+        if (agentChange && mode === 'bypassPermissions' && resolveOrcaWorkerPermissionMode(previous) !== mode && !agentChange.confirmedUpgrade)
           throwIpcError('PERMISSION_DENIED', 'Worker permission preference changed during the request');
         return { next: mode, result: undefined };
       });
@@ -786,6 +790,19 @@ export function createHostOrca(ports: HostOrcaPorts) {
       log.warn('Worker focus resume failed', { err: String(err) }), { assertCurrent: async () => { assertCurrent(); } }));
   }
   function register(registry: IpcHandlerRegistry) {
+    registry.handle(ORCA_WORKER_PERMISSION_PREFERENCE, async (_event, raw: unknown) => {
+      const assertCurrent = captureAuthority();
+      if (raw === undefined) {
+        const override = await permissions.read();
+        assertCurrent();
+        return { defaultMode: DEFAULT_ORCA_WORKER_PERMISSION_MODE, override };
+      }
+      assertWorkerPermissionReset(raw);
+      await permissions.reset(assertCurrent);
+      if (current()) permissionMode = DEFAULT_ORCA_WORKER_PERMISSION_MODE;
+      assertCurrent();
+      return { defaultMode: DEFAULT_ORCA_WORKER_PERMISSION_MODE, override: null };
+    });
     registry.handle(MAKER_INVOKE.PLUGINS_GET_STATE, (_event, id, dir, kind) => {
       if (id !== 'collab') throwIpcError('UNSUPPORTED_CAPABILITY', 'This plugin setting is unavailable here');
       return readCollabEnableState(id, dir, kind,

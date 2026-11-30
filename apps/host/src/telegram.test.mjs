@@ -29,6 +29,9 @@ import { hostRuntimeLayout } from './runtime-layout.mjs';
 import { initializeHostTelegramRuntime } from './telegram-runtime.ts';
 import { runTelegramCommand } from './telegram-cli.mjs';
 import { runFeishuCommand } from './feishu-cli.mjs';
+import { runDiscordCommand } from './discord-cli.mjs';
+import { createDiscordPlatformFixture } from './test-support/discord-platform.mjs';
+import { createDiscordIM } from '../../../packages/lizi-im/src/discord/index.ts';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { openOwnerDatabase } from '../../desktop/src/main/localDb/startupCore.ts';
@@ -82,6 +85,8 @@ test('local Telegram management validates, receives, resumes and removes the enc
   const canary = '123456:cindy_synthetic_telegram_canary';
   const rejected = '123456:cindy_synthetic_rejected_canary';
   const hookCanary = 'synthetic_official_telegram_test_link'.padEnd(43, '_');
+  const discordPlatform = await createDiscordPlatformFixture();
+  const discordInputs = [];
   const hookLink = 'https://t.me/cindy_fixture_bot?start=' + hookCanary;
   const hookUnbound = {
     provider: 'telegram', replyTo: null, state: 'none', attemptId: null, bindingId: null,
@@ -146,6 +151,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
   });
   await once(hookRelay, 'listening');
   const feishuCanary = 'synthetic_official_feishu_authorization_state';
+  const feishuBindCodeCanary = '7KQ4-M2XD';
   const feishuLink = (app, state = feishuCanary) =>
     `https://accounts.${app.brand === 'lark' ? 'larksuite.com' : 'feishu.cn'}/open-apis/authen/v1/authorize?client_id=${app.appId}&redirect_uri=https%3A%2F%2Ffixture.invalid%2Fcallback&state=${state}`;
   const storeApp = { appId: 'cli_fixture_store', brand: 'lark', appType: 'store', botName: 'Store test bot', organization: null };
@@ -172,6 +178,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
   let pendingFeishu;
   let selectReply = 'confirm';
   let deferFeishuSnapshot = false;
+  let flapFeishuConnections = 0;
   const sendFeishu = frame => {
     const encoded = serializeHookMessage(frame);
     assert.equal(parseHookMessage(encoded).ok, true, `Invalid synthetic ${frame.type} fixture`);
@@ -212,6 +219,10 @@ test('local Telegram management validates, receives, resumes and removes the enc
           ...(feishuMode === 'multi' ? [HOOK_FEATURE_FEISHU_MULTI_APP] : []),
         ] }));
         if (!deferFeishuSnapshot && feishuMode !== 'unsupported') sendFeishuSnapshot();
+        if (flapFeishuConnections > 0) {
+          flapFeishuConnections--;
+          socket.close(1011);
+        }
       }
       if (frame.type === 'provider.bind.start') {
         assert.equal(frame.payload.provider, 'feishu');
@@ -220,7 +231,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
           ...unboundFeishu, replyTo: frame.payload.requestId, state: attemptReply,
           attemptId: `fixture-feishu-attempt-${++attemptCount}`, scopeId: app.appId, scopeName: app.botName,
           ...(attemptReply === 'pending' ? {
-            connectUrl: feishuLink(app), bindCode: '7KQ4-M2XD', expiresAt: Date.now() + 60_000,
+            connectUrl: feishuLink(app), bindCode: feishuBindCodeCanary, expiresAt: Date.now() + 60_000,
             actions: ['open_connect_url', 'cancel'],
           } : { reason: feishuCanary, actions: ['retry'] }),
         };
@@ -354,6 +365,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
     token: 'synthetic-local-bearer', instanceId: 'telegram-fixture',
     telegramControl: body => telegram.control(body),
     feishuControl: body => telegram.feishuControl(body),
+    discordControl: body => telegram.discordControl(body),
     async deleteSession(id) {
       const root = imAttachmentsRoot();
       await queue.disposeSession(id);
@@ -374,6 +386,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
     removeEndpoint();
     await stop(server);
     await stop(fake);
+    await discordPlatform.close();
     for (const socket of hookRelay.clients) socket.terminate();
     await new Promise(resolve => hookRelay.close(resolve));
     for (const socket of feishuRelay.clients) socket.terminate();
@@ -408,6 +421,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
       session.getStatus = () => 'active';
       session.hasStartedClosing = () => false;
       session.onStatusChange = () => () => {};
+      session.acquireTurnLease = () => () => {};
       const send = session.send;
       session.send = async (message, options) => {
         const failure = sendFailure;
@@ -429,6 +443,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
     };
     maker.onSent(id => {
       const session = maker.getSession(id);
+      if (id.startsWith('discord_')) discordInputs.push(session.sent.at(-1));
       const answer = `Fixture reply for ${JSON.stringify(session.sent.at(-1))}`;
       setImmediate(() => {
         session.emit({ type: 'text', data: { text: answer, isFinal: true } });
@@ -488,20 +503,22 @@ test('local Telegram management validates, receives, resumes and removes the enc
         readHiddenProjects: () => [],
       },
       createFeishuIm,
+      discordMakeRequest: discordPlatform.makeRequest,
       fetch: (input, init) => fetch(fakeUrl + new URL(input).pathname, init),
     }, { warn: (message, fields) => initializationWarnings.push({ message, fields }) });
     telegram?.start();
   };
   const cli = (args, token) => runTelegramCommand(profile, args, Readable.from(token ? [token + '\n'] : []));
-  const hasNoCanary = value => ![canary, rejected, hookCanary, feishuCanary].some(secret => {
+  const secretsCanary = [canary, rejected, hookCanary, feishuCanary, feishuBindCodeCanary,
+    discordPlatform.token, discordPlatform.rejectedToken];
+  const hasNoCanary = value => !secretsCanary.some(secret => {
     const serialized = JSON.stringify(value);
     return serialized.includes(secret) || serialized.includes(encodeURIComponent(secret));
   });
   const readTestLog = async () => {
     const files = (await fs.readdir(logDir)).filter(name => name.startsWith('main-') && name.endsWith('.log'));
     const lines = (await Promise.all(files.map(name => fs.readFile(path.join(logDir, name), 'utf8')))).join('\n');
-    return lines.replaceAll(canary, '[redacted]').replaceAll(rejected, '[redacted]')
-      .replaceAll(hookCanary, '[redacted]').replaceAll(feishuCanary, '[redacted]').slice(-5000);
+    return secretsCanary.reduce((value, secret) => value.replaceAll(secret, '[redacted]'), lines).slice(-5000);
   };
 
   await boot(new TypeError(rejected));
@@ -729,9 +746,152 @@ test('local Telegram management validates, receives, resumes and removes the enc
     }
   });
 
+  // Integration: a real native CLI request and Discord SDK reach the shared
+  // task runner. Stopping one receiver before starting the next keeps the
+  // platform delivery, durable input and terminal POST on a single receiver.
+  await t.test('personal Discord switches receivers and restores only saved credentials', async t => {
+    const platform = discordPlatform;
+    const desktopValues = new Map([
+      ['discord-bot-token', platform.token], ['discord-owner-user-id', platform.ownerUserId],
+      ['discord-bot-lifecycle-announcement', 'false'],
+    ]);
+    const desktop = createDiscordIM({
+      secrets: { read: key => desktopValues.get(key) ?? null, write(key, value) { desktopValues.set(key, value); return true; },
+        remove: key => desktopValues.delete(key), isAvailable: () => true },
+      ipc: { handle() {}, broadcast() {}, throwIpcError() { throw new Error('No fixture IPC'); } },
+      paths: { feishuMediaDir: '' }, async httpPostForm() { throw new Error('No fixture form POST'); },
+    }, { gatewayOptions: { makeRequest: platform.makeRequest } });
+    t.after(() => desktop.dispose());
+    let desktopInputs = 0;
+    desktop.onMessage(() => { desktopInputs++; });
+    await desktop.init();
+    assert.equal(platform.connected, 1);
+    platform.push('Desktop before switching');
+    await until(() => desktopInputs === 1);
+    await desktop.disconnect();
+    await until(() => platform.connected === 0);
+
+    let notice = '';
+    const discord = (args, token) => runDiscordCommand(profile, args,
+      Readable.from(token ? [token + '\n'] : []), { write: line => { notice += line; } });
+    assert.equal((await discord(['list'])).configured, false);
+    await assert.rejects(runDiscordCommand(profile, ['connect', platform.ownerUserId], { isTTY: true }), /hidden stdin/);
+    const invalid = await discord(['connect', platform.ownerUserId], platform.rejectedToken);
+    assert.equal(invalid.saveErrorStatus.kind, 'error');
+    assert.equal(invalid.configured, false);
+    assert.equal(notice, '');
+    assert.ok(hasNoCanary(invalid));
+
+    // The real Host SDK must CONNECT to both the advertised gateway and the
+    // resume host without any local DNS lookup for either (PR #14000).
+    const proxy = await platform.useProxiedGateway(t);
+    const linked = await discord(['connect', platform.ownerUserId], platform.token);
+    assert.equal(linked.status.kind, 'connected');
+    assert.equal(linked.appId, platform.appId);
+    assert.equal(platform.connected, 1);
+    assert.deepEqual({ connects: proxy.connects, directLookups: proxy.directLookups },
+      { connects: [proxy.initial], directLookups: [] });
+    assert.match(notice, /^Enable the same Discord bot on only one computer\..*disable it on the other computer first, then enable it here\.\n$/);
+    assert.ok(hasNoCanary({ linked, notice }));
+    const files = await fs.readdir(path.join(profile, 'safe-storage'));
+    const encryptedToken = files.find(name => name.endsWith('discord-bot-token.enc'));
+    assert.ok(encryptedToken);
+    assert.ok(hasNoCanary(await fs.readFile(path.join(profile, 'safe-storage', encryptedToken), 'utf8')));
+
+    const discordRemote = telegram.discordRemote();
+    const allowedChannel = { guildId: platform.guildId, channelId: platform.allowedChannelId };
+    const channelAccess = { channels: [{ ...allowedChannel, allowMembers: true }] };
+    await assert.rejects(discordRemote.setChannelAccess('obsolete', channelAccess, () => {}), /Discord connection changed/);
+    const updated = await discordRemote.setChannelAccess(linked.connectionId, channelAccess, () => {});
+    assert.deepEqual(updated.access, { channels: [allowedChannel] });
+    assert.deepEqual(updated.guilds[0].channels.map(channel => [channel.id, channel.name, channel.permissions.view]),
+      [[platform.allowedChannelId, 'allowed-', true], [platform.blockedChannelId, 'blocked', true]]);
+    assert.ok(hasNoCanary(updated));
+    const accessFile = path.join(ownerRoot, 'discord-channel-access.json');
+    const snapshot = await fs.readFile(accessFile, 'utf8');
+    runtimeCurrent = false;
+    try {
+      await assert.rejects(discordRemote.setChannelAccess(linked.connectionId, { channels: [] }, () => {}), /Account changed/);
+      assert.equal(await fs.readFile(accessFile, 'utf8'), snapshot);
+    } finally {
+      runtimeCurrent = true;
+    }
+    const encryptedBeforePause = await fs.readFile(path.join(profile, 'safe-storage', encryptedToken), 'utf8');
+    await telegram.pause();
+    try {
+      await until(() => platform.connected === 0);
+      await assert.rejects(discordRemote.setChannelAccess(linked.connectionId, { channels: [] }, () => {}), /IM_NOT_READY/);
+      await assert.rejects(discord(['remove']), /Host control request failed \(409\)/);
+      assert.equal(await fs.readFile(accessFile, 'utf8'), snapshot);
+      assert.equal(await fs.readFile(path.join(profile, 'safe-storage', encryptedToken), 'utf8'), encryptedBeforePause);
+    } finally {
+      telegram.start();
+    }
+    await until(() => platform.connected === 1 && discordRemote.readStatus().status.kind === 'connected');
+    assert.throws(() => discordRemote.listChannels(linked.connectionId), /Discord connection changed/);
+
+    const beforeResume = platform.opens;
+    platform.dropGateway();
+    await until(() => platform.resumes === 1 && discordRemote.readStatus().status.kind === 'connected', readTestLog);
+    assert.equal(platform.opens, beforeResume);
+    assert.deepEqual({ connects: proxy.connects, directLookups: proxy.directLookups },
+      { connects: [proxy.initial, proxy.initial, proxy.resume], directLookups: [] });
+
+    const request = 'Discord receiver switch proof';
+    platform.push('Unconfigured Discord user', { id: '999999999999999999', username: 'Other', discriminator: '0', avatar: null });
+    platform.push(request);
+    await until(() => platform.terminal.some(text => text.includes(request)), readTestLog);
+    const taskRows = await client.drizzle.select().from(sessions).where(eq(sessions.source, 'discord'));
+    assert.equal(taskRows.length, 1);
+    assert.equal(taskRows[0].workingDir, path.join(ownerRoot, 'im-working-dir', `discord-${platform.appId}`));
+    const dmMessages = await client.drizzle.select().from(messages).where(eq(messages.sessionId, taskRows[0].id));
+    assert.deepEqual(dmMessages.filter(row => row.role === 'user').map(row => row.content), [request]);
+    const delivered = platform.terminal.filter(text => text.includes(request));
+    assert.deepEqual([desktopInputs, discordInputs.length, delivered.length], [1, 1, 1]);
+    assert.doesNotMatch(discordInputs[0], /cindy_discord/);
+    const guildRequest = 'Discord allowed channel proof';
+    platform.mention(platform.blockedChannelId, 'Discord blocked channel');
+    platform.mention(platform.allowedChannelId, guildRequest);
+    await until(() => platform.terminal.some(text => text.includes(guildRequest)), readTestLog);
+    assert.equal(discordInputs.length, 2);
+    assert.doesNotMatch(discordInputs[1], /cindy_discord|Discord blocked channel/);
+    const guildTasks = await client.drizzle.select().from(sessions).where(eq(sessions.source, 'discord'));
+    assert.deepEqual(guildTasks.map(row => row.imUserId).sort(), [
+      platform.ownerUserId, `g/${platform.guildId}/${platform.allowedChannelId}`,
+    ]);
+
+    await shutdownRuntime();
+    await until(() => platform.connected === 0);
+    const previousOpens = platform.opens;
+    proxy.useDirect();
+    await boot();
+    await until(() => platform.opens === previousOpens + 1);
+    assert.deepEqual({ connects: proxy.connects, directLookups: proxy.directLookups },
+      { connects: [proxy.initial, proxy.initial, proxy.resume], directLookups: [proxy.initial.split(':')[0]] });
+    assert.equal((await discord(['list'])).configured, true);
+    assert.equal((await discord(['remove'])).configured, false);
+    await until(() => platform.connected === 0);
+
+    const restoredDesktop = await desktop.setConfig({ token: platform.token, ownerUserId: platform.ownerUserId });
+    assert.equal(restoredDesktop.status.kind, 'connected');
+    platform.push('Desktop after switching back');
+    await until(() => desktopInputs === 2);
+    assert.equal(discordInputs.length, 2);
+    await desktop.dispose();
+    await shutdownRuntime();
+    const opensAfterRemove = platform.opens;
+    await boot();
+    assert.equal((await discord(['list'])).configured, false);
+    assert.equal(platform.opens, opensAfterRemove);
+    assert.deepEqual(platform.unexpected, []);
+    for (const file of (await fs.readdir(logDir)).filter(name => name.endsWith('.log'))) {
+      assert.ok(hasNoCanary(await fs.readFile(path.join(logDir, file), 'utf8')), 'Discord errors must not log credentials');
+    }
+  });
+
   // The real Feishu CLI, Host control listener, shared hook manager and dispatcher
   // must agree on application authority. The relay and Maker are synthetic.
-  await t.test('official Feishu authorizes the chosen application and preserves the other binding on unlink', async () => {
+  await t.test('official Feishu authorizes the chosen application and preserves the other binding on unlink', async t => {
     let terminal = '';
     const cli = (...args) => runFeishuCommand(profile, ['official', ...args], Readable.from([]), {
       isTTY: true, write(line) { terminal += line; },
@@ -842,6 +1002,28 @@ test('local Telegram management validates, receives, resumes and removes the enc
     await until(async () => (await cli('list')).bindings.length === 2, readTestLog);
     assert.equal(count('provider.bind.select'), 3, 'uncertain selection must not be retransmitted');
     selectReply = 'confirm';
+
+    await t.test('brief welcomes with binding snapshots increase the Host retry delay', async t => {
+      // A genuine query on this connection resets any prior retry debt.
+      assert.equal((await exchange(query(storeBinding, 'before-flapping'), 'query.response', 'queryId', 'before-flapping')).ok, true);
+      const retries = [];
+      const realSetTimeout = globalThis.setTimeout;
+      t.mock.method(Math, 'random', () => 0);
+      t.mock.method(globalThis, 'setTimeout', (callback, ms, ...args) => {
+        if ([700, 1400, 2800].includes(ms)) {
+          retries.push(ms);
+          return realSetTimeout(callback, 1, ...args);
+        }
+        return realSetTimeout(callback, ms, ...args);
+      });
+      // Only shorten the test clock. The real Host and relay still exchange
+      // hello, welcome, the initial binding snapshot, and the close frame.
+      const before = feishuConnections;
+      flapFeishuConnections = 2;
+      feishuSocket.close(1011);
+      await until(async () => feishuConnections === before + 3 && (await cli('list')).bindings.length === 2, readTestLog);
+      assert.deepEqual(retries, [700, 1400, 2800]);
+    });
 
     attemptReply = 'denied';
     await assert.rejects(cli('connect', storeApp.appId));
