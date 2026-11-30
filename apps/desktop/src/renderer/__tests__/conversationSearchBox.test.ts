@@ -11,6 +11,12 @@ import type { MouseEvent, ReactElement, ReactNode } from 'react';
 import type { NavigateFunction } from 'react-router-dom';
 
 import { searchConversations } from '@/lib/conversationSearchService';
+import { readFollowLatestRequestKey } from '@/components/chat/autoFollowIntent';
+import {
+  clearSessionScroll,
+  readSessionScroll,
+  saveSessionScroll,
+} from '@/lib/sessionScrollStore';
 import { ConversationSearchBox } from '@/features/cc-agent/sidebar/ConversationSearchBox';
 import { ConversationSearchProvider, useConversationSearchContext, useSidebarSearchSources } from '@/features/cc-agent/sidebar/conversationSearchContext';
 import { MemoryRouter } from 'react-router-dom';
@@ -831,7 +837,8 @@ describe('ConversationSearchBox live search', () => {
 });
 
 // Explicit search opens the exact ordinary task regardless of companion role;
-// the selected message anchor survives even without a loaded roster. Unit tier.
+// clicking the title card opens the latest messages, while clicking a content hit
+// keeps the selected message anchor even without a loaded roster. Unit tier.
 it.each(['canonical', 'history', 'channel'] as const)('opens %s companion search results without the loaded roster', async role => {
   const hit = { messageId: 'message', messageClientId: 'client', role: 'assistant' as const,
     createdAt: '2026-10-20T00:00:00Z', snippet: null, preview: 'needle reply', score: 1, ftsRank: 1, vectorRank: null };
@@ -850,8 +857,117 @@ it.each(['canonical', 'history', 'channel'] as const)('opens %s companion search
   fireEvent.click(result);
   await waitFor(() => expect(navigate).toHaveBeenCalledWith(
     '/cc-agent/chat',
+    { state: undefined },
+  ));
+
+  fireEvent.click(screen.getByLabelText('ccAgent.search.open'));
+  const hitButton = await screen.findByRole('button', { name: /needle reply/ });
+  fireEvent.click(hitButton);
+  await waitFor(() => expect(navigate).toHaveBeenLastCalledWith(
+    '/cc-agent/chat',
     { state: { searchJump: { kind: 'conversation-search', sessionId: 'chat', messageId: 'message', messageClientId: 'client' } } },
   ));
+});
+
+// Title card clicks open the task at its latest chat (clearing saved scroll restore
+// and requesting follow-latest for already-mounted views), whereas nested hit rows
+// jump to that exact matched message without touching follow-latest. Unit tier.
+it('opens latest chat when clicking the title card and jumps to a matched message only on hit rows', async () => {
+  const sessionId = 'carplay-title-jump';
+  const hitA = {
+    messageId: 'm-4h',
+    messageClientId: 'c-4h',
+    role: 'assistant' as const,
+    createdAt: '2026-11-30T21:00:00Z',
+    snippet: null,
+    preview: 'I have rebased the CarPlay branch',
+    score: 2,
+    ftsRank: 1,
+    vectorRank: null,
+  };
+  const hitB = {
+    messageId: 'm-2h',
+    messageClientId: 'c-2h',
+    role: 'assistant' as const,
+    createdAt: '2026-11-30T23:00:00Z',
+    snippet: null,
+    preview: 'CarPlay USB connected',
+    score: 1,
+    ftsRank: 2,
+    vectorRank: null,
+  };
+  vi.mocked(searchConversations).mockResolvedValue({
+    query: 'CarPlay',
+    results: [
+      {
+        session: {
+          id: sessionId,
+          title: '#14088 CarPlay 实时语音通话',
+          workingDir: '/repo',
+          workspaceKind: 'project',
+          agentKind: 'cc',
+          status: 'active',
+          userSendAt: null,
+          updatedAt: '2026-12-01T01:00:00Z',
+          createdAt: '2026-11-30T18:00:00Z',
+          _count: { messages: 80 },
+        },
+        matchKind: 'both',
+        titleMatchIndices: [7, 8, 9, 10, 11, 12, 13],
+        titleScore: 1,
+        contentHit: hitA,
+        contentHits: [hitA, hitB],
+        rankScore: 10,
+      },
+    ],
+    vectorUsed: false,
+    vectorSkipReason: null,
+    poolCapped: false,
+  });
+
+  saveSessionScroll(sessionId, {
+    windowAnchorKey: 'msg-old',
+    viewportTopKey: 'msg-old',
+    offset: 120,
+    isNearBottom: false,
+  });
+  const followBefore = readFollowLatestRequestKey(sessionId);
+
+  try {
+    renderSearchBox();
+    fireEvent.click(screen.getByLabelText('ccAgent.search.open'));
+    fireEvent.change(screen.getByLabelText('ccAgent.search.placeholder'), {
+      target: { value: 'CarPlay' },
+    });
+
+    const hitRow = await screen.findByRole('button', { name: /CarPlay USB connected/ });
+    fireEvent.click(hitRow);
+    await waitFor(() =>
+      expect(navigate).toHaveBeenLastCalledWith(`/cc-agent/${sessionId}`, {
+        state: {
+          searchJump: {
+            kind: 'conversation-search',
+            sessionId,
+            messageId: 'm-2h',
+            messageClientId: 'c-2h',
+          },
+        },
+      }),
+    );
+    expect(readSessionScroll(sessionId)?.isNearBottom).toBe(false);
+    expect(readFollowLatestRequestKey(sessionId)).toBe(followBefore);
+
+    fireEvent.click(screen.getByLabelText('ccAgent.search.open'));
+    const titleCard = await screen.findByRole('button', { name: /#14088 CarPlay 实时语音通话/ });
+    fireEvent.click(titleCard);
+    await waitFor(() =>
+      expect(navigate).toHaveBeenLastCalledWith(`/cc-agent/${sessionId}`, { state: undefined }),
+    );
+    expect(readSessionScroll(sessionId)).toBeUndefined();
+    expect(readFollowLatestRequestKey(sessionId)).toBe(followBefore + 1);
+  } finally {
+    clearSessionScroll(sessionId);
+  }
 });
 
 it('opens searched sessions and message hits in a new window on primary-mod click and middle click', async () => {
@@ -887,7 +1003,7 @@ it('opens searched sessions and message hits in a new window on primary-mod clic
     const row = await screen.findByRole('button', { name: /search thread/ });
     fireEvent.click(row, { metaKey: true });
     await waitFor(() =>
-      expect(openSessionInNewWindow).toHaveBeenCalledWith('remote-chat', 'dev-a', 'c1'),
+      expect(openSessionInNewWindow).toHaveBeenCalledWith('remote-chat', 'dev-a', null),
     );
 
     fireEvent.click(screen.getByLabelText('ccAgent.search.open'));

@@ -4879,11 +4879,14 @@ export function MessageStream({
         cancelAnimationFrame(saveRafRef.current);
         saveRafRef.current = null;
       }
+      if (readFollowLatestRequestKey(sessionId) !== prevFollowLatestRequestKeyRef.current) {
+        return;
+      }
       saveScrollSnapshot(true);
     };
     // sessionId 在本组件生命周期内不变(parent 用 key 重挂载);saveScrollSnapshot
     // 通过 ref 镜像在 cleanup 时读到最新的位置 / 锚点 / nearBottom。
-  }, [saveScrollSnapshot]);
+  }, [saveScrollSnapshot, sessionId]);
   useLayoutEffect(() => {
     if (!import.meta.env.DEV) return;
     if (!perfFirstPaintLoggedRef.current && visibleRenderItems.length > 0) {
@@ -5552,6 +5555,12 @@ export function MessageStream({
     if (chipJumpGeneration !== null) {
       finishChipJump(chipJumpGeneration, { consumeDeferredDelete: true });
     }
+    setHighlightMessageClientId(null);
+    lastAppliedFocusRef.current = focusMessageClientId
+      ? `${focusMessageRequestId ?? 0}:${focusMessageClientId}`
+      : null;
+    lastMissingFocusRef.current = null;
+    restoreCancelledRef.current = true;
     setFirstVisibleItemKey(null);
     restoringRef.current = false;
     isNearBottomRef.current = true;
@@ -5559,7 +5568,14 @@ export function MessageStream({
     setUnreadKeys(NO_UNREAD_KEYS);
     if (contentRef.current) contentRef.current.style.minHeight = '';
     pinToBottom(true);
-  }, [cancelFocusJump, finishChipJump, followLatestRequestKey, pinToBottom]);
+  }, [
+    cancelFocusJump,
+    finishChipJump,
+    focusMessageClientId,
+    focusMessageRequestId,
+    followLatestRequestKey,
+    pinToBottom,
+  ]);
 
   // F3: 平滑滚到底的按钮回调。
   //   - 乐观更新 unreadCount / isNearBottom / isNearBottomRef → 按钮同一 tick fade-out
