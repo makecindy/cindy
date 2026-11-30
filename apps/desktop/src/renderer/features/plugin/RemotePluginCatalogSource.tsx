@@ -602,7 +602,7 @@ export function RemotePluginCatalogSource({
       if (attachment && writable())
         await begin('install-file', target, undefined, attachment.attachment);
     } catch {
-      if (current()) setStatus('readFailed');
+      if (current()) setStatus('actionFailed');
     } finally {
       preparing.current = false;
       if (current()) setPreparingUi(false);

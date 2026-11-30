@@ -84,6 +84,7 @@ vi.mock('../GhostPluginDetailView', async (importOriginal) => ({
     onToggle(value: boolean): void;
     remoteConfiguration: React.ReactNode;
     remoteFileUpdate?: boolean;
+    onUpdateFromFile(): void;
     onBack(): void;
     detail: { enabled: boolean };
   }) => (
@@ -94,7 +95,7 @@ vi.mock('../GhostPluginDetailView', async (importOriginal) => ({
       </button>
       {props.remoteConfiguration}
       <button onClick={props.onBack}>Back</button>
-      {props.remoteFileUpdate ? <button>settings.ghosts.detail.updateFromFile</button> : null}
+      {props.remoteFileUpdate ? <button onClick={props.onUpdateFromFile}>settings.ghosts.detail.updateFromFile</button> : null}
     </>
   ),
 }));
@@ -862,6 +863,24 @@ describe('selected plugin host', () => {
       kind: 'install-file',
       attachment: 'sandbox-transferred-package',
     });
+  });
+  // Production picker/transfer entry: an interrupted WebRTC upload must report an action failure,
+  // not tell the user that the installed-plugin list could not be read (#13918 live acceptance).
+  it('reports a failed file transfer as an action failure', async () => {
+    Object.assign(window.electronAPI.deviceLink, {
+      pickPluginPackage: vi.fn(async () => { throw new Error('FILE_PEER_CANCELLED'); }),
+    });
+    render(<RemotePluginPage device={{ deviceId: 'computer-b', name: 'B' }} online />);
+    await screen.findByText('computer-b');
+    fireEvent.click(screen.getByRole('button', { name: 'computer-b' }));
+    fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.detail.updateFromFile' }));
+    await waitFor(() => expect(notices.error).toHaveBeenCalledWith(
+      'settings.ghosts.remote.actionFailed', expect.objectContaining({ action: expect.any(Object) }),
+    ));
+    expect(notices.error).not.toHaveBeenCalledWith(
+      'settings.ghosts.remote.readFailed', expect.anything(),
+    );
+    expect(invoke.mock.calls.some((call) => call[2][0].actionId === 'management:begin')).toBe(false);
   });
   // Renderer unit regression: the target explicitly reports no secure file receiver.
   it('keeps installed plugins visible with guidance while hiding file install and file update', async () => {
