@@ -357,7 +357,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const control = createHostSessionControl({ input: controlInput, runtime: controlRuntime,
     getMaker: () => ({ getSessionMeta: async id => {
       beforeControlMetaRead?.();
-      return ['task', 'worker-control', 'proxy-control'].includes(id) ? { ...controlProfile, permissionMode: 'ask' } : null;
+      return ['task', 'worker-control', 'proxy-control', 'deleted-control'].includes(id) ? { ...controlProfile, permissionMode: 'ask' } : null;
     },
       getSession: id => id === 'task' ? controlLive : null }),
     getLiveActivity: id => host?.getSessionActivitySnapshot(id) ?? null,
@@ -1678,6 +1678,18 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       assert.equal(support.result.projectCatalogVersion, 1);
       assert.equal(support.result.taskActionVersion, 1);
       assert.equal(support.result.sessionControlVersion, 1);
+
+      await t.test('a deleted task with an unmatched start has no interruption in the Host runtime probe', async () => {
+        await db.drizzle.insert(sessions).values({
+          id: 'deleted-control', source: 'desktop', status: 'deleted', agentKind: 'pi',
+          createdAt: 1, updatedAt: 302, activeTurnStartedAt: 301, lastTurnEndedAt: 300,
+        });
+        const result = await handoff([{ action: 'get-runtime', sessionId: 'deleted-control' }]);
+        assert.equal(result.result?.ok, true, JSON.stringify(result));
+        const { recordStatus, phase, currentTurnActive, attention } = result.result.runtime;
+        assert.deepEqual({ recordStatus, phase, currentTurnActive, attention },
+          { recordStatus: 'deleted', phase: 'idle', currentTurnActive: false, attention: false });
+      });
 
       await t.test('Desktop Agent controls all ten Host v1 actions through Device Link', async () => {
         const directRuntime = await handoff([{ action: 'get-runtime', sessionId: 'task' }]);

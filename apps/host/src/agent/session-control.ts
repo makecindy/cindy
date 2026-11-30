@@ -84,7 +84,7 @@ export function createHostSessionControl(ports: {
     if (!row) return projectSessionActivity({ sessionId: id, source: 'fallback' });
     const terminal = await readLatestSessionTerminal(id, row.clearedAt);
     const boundary = Math.max(row.endedAt ?? 0, row.clearedAt ?? 0);
-    const interrupted = row.startedAt !== null && row.startedAt > boundary;
+    const interrupted = row.status !== 'deleted' && row.startedAt !== null && row.startedAt > boundary;
     const completed = row.endedAt !== null && row.endedAt > (row.clearedAt ?? 0)
       && (row.startedAt === null || row.endedAt >= row.startedAt);
     const failed = terminal !== undefined || interrupted;

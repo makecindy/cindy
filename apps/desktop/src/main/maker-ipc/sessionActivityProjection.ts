@@ -78,7 +78,7 @@ export function createSessionActivityReader(deps: SessionActivityReaderDeps) {
 
     const terminal = await deps.getLatestTerminal(sessionId, row.clearedAt);
     const visibilityBoundary = Math.max(row.endedAt ?? 0, row.clearedAt ?? 0);
-    const interrupted = row.startedAt !== null && row.startedAt > visibilityBoundary;
+    const interrupted = row.status !== 'deleted' && row.startedAt !== null && row.startedAt > visibilityBoundary;
     const completed =
       row.endedAt !== null
       && row.endedAt > (row.clearedAt ?? 0)
