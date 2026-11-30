@@ -339,6 +339,8 @@ export type ContinuationInFlightProjectionCapability = 'unknown' | 'legacy' | 's
 export interface InputProjection {
   sessionId: string;
   pendingQueue: QueuedRemoteMessage[];
+  unsentInputs?: UnsentInput<QueuedRemoteMessage>[];
+  withdrawnQueueClientIds?: string[];
   /** 当前会话的实时引擎不支持同轮插话（老被控端缺省 = 按支持处理）。 */
   steerUnsupported?: boolean;
   steeringQueueClientIds: string[];
@@ -387,3 +389,4 @@ export interface PendingInteraction {
   };
   persistId?: string;
 }
+import type { UnsentInput } from '@cindy/device-link';

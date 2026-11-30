@@ -977,6 +977,41 @@ describe('Bot canonical Session lifecycle', () => {
     } finally { vi.mocked(control.validateTaskModel).mockResolvedValue(true); }
   });
 
+  // 依据：用户把伙伴恢复为跟随全局默认（默认是可用模型组）时，主进程用存下的兜底模型做 validateTaskModel 导致保存失败。
+  // 覆盖缺口：botCanonicalSession 既有校验用例只测纯具体模型，未覆盖全局默认是带 modelGroup 的路由且兜底源已断开。
+  // 最小失败输入（db/unit）：全局默认带 modelGroup 且兜底供应商已断开，伙伴从独立模型切回 modelChainOverride: null。
+  it('allows following a global default model group when the group is usable despite a stale saved fallback', async () => {
+    await invoke('local-db:bots:create', { id: 'filo-group-follow', name: 'Filo' });
+    const control = await import('../../../maker-ipc/appDefaultModelControl.js');
+    const real = await vi.importActual<typeof control>('../../../maker-ipc/appDefaultModelControl.js');
+    vi.mocked(control.validateTaskModel).mockImplementation(real.validateTaskModel);
+    const staleDefault: BotModelRoute = {
+      harness: 'pi', providerId: 'xd', model: 'z-ai/glm-5.3-flash', effort: 'high', fastMode: false, modelGroup: 'buddy-default-group',
+    };
+    const livePick: BotModelRoute = {
+      harness: 'pi', providerId: 'xd', model: 'live-group-model', effort: 'high', fastMode: false, modelGroup: 'buddy-default-group',
+    };
+    try {
+      await invoke('local-db:bots:model-chain-settings-set', { modelChain: [staleDefault] });
+      h.providers[0]!.connected = false;
+      real.configureTaskModelGroupPreview(async (groupId) => (groupId === 'buddy-default-group' ? livePick : null));
+      await expect(invoke('local-db:bots:update', {
+        id: 'filo-group-follow',
+        capabilities: { modelChainOverride: null, modelOverride: null, modelChain: [staleDefault] },
+      })).resolves.toMatchObject({ capabilities: { modelChainOverride: null } });
+
+      real.configureTaskModelGroupPreview(async () => null);
+      await expect(invoke('local-db:bots:update', {
+        id: 'filo-group-follow',
+        capabilities: { modelChainOverride: [staleDefault] },
+      })).rejects.toThrow('Model route unavailable');
+    } finally {
+      real.configureTaskModelGroupPreview(null);
+      vi.mocked(control.validateTaskModel).mockResolvedValue(true);
+      await invoke('local-db:bots:model-chain-settings-reset', undefined);
+    }
+  });
+
   it('validates a legacy location-only selection before persisting settings', async () => {
     const route = { harness: 'codex', model: 'gpt-6-astra', providerId: 'openai', effort: 'high', fastMode: false };
     h.sqlite!.prepare('UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = ? AND version = 1')

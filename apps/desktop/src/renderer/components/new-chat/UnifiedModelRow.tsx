@@ -18,6 +18,7 @@ import type { Effort } from '@/lib/userPreferences.types';
 import { PriceFreeBadge, PriceTierMarks, type UnifiedRowPriceDisplay } from './priceTierMarks';
 
 import { ModelSourceDetails } from './ModelSourceDetails';
+import { RowQuickConfigButton } from './EffortQuickMenu';
 
 import { agentOptionOf } from './agentOptions';
 // 图标规则(模型条目 icon 优先、缺省回落来源供应商标)只有一份实现,复用它而不是抄一份。
@@ -67,8 +68,8 @@ export function UnifiedModelRow({
   providers,
   onReveal,
   onSelect,
-  onPick,
-  onDoublePick,
+  onQuickConfig,
+  quickConfigOpen = false,
   onStar,
   onRevealForKeyboard,
   priceDisplay,
@@ -107,12 +108,15 @@ export function UnifiedModelRow({
   effortLabelOf: (agent: AgentKind, effort: Effort) => string;
   providers: readonly ProviderView[];
   onReveal: (anchor: UnifiedAnchor, element: HTMLElement, toggle?: boolean) => void;
-  /** Enter 选中并收起面板；普通入口的单击也走此回调。 */
+  /** 单击 / Enter / 空格:选中这一行并收起面板。 */
   onSelect: () => void;
-  /** 单击 / 空格选中但留着面板。指针首击携带行元素，供双击匹配。 */
-  onPick?: (pointerRow: HTMLElement | null) => void;
-  /** 等待同一行的首次点击写入；不受首次点击正在保存的置灰状态影响。 */
-  onDoublePick?: (pointerRow: HTMLElement) => void;
+  /**
+   * 行尾的「引擎 · 强度 · 速度」标可点:就地打开强度拉杆 + 速度档的小浮层(不选中这一行、
+   * 面板不收)。不传 = 行尾只是说明文字。这一行没有可调的强度或速度时同样只是文字。
+   */
+  onQuickConfig?: (anchor: UnifiedAnchor, element: HTMLElement) => void;
+  /** 这一行的小浮层正开着:行尾标保持按下态。 */
+  quickConfigOpen?: boolean;
   /** Omit for model-only selectors that do not expose personal favorite configs. */
   onStar?: () => void;
   /** Keyboard opening also moves focus into the configuration. */
@@ -159,6 +163,13 @@ export function UnifiedModelRow({
   const tripleTitle = `${engineOption.label}${
     configurationEnabled === true && config.effort ? ` · ${effortLabelOf(config.agent, config.effort)}` : ''
   }${configurationEnabled === true && config.fast ? ` · ${t(config.fast === 'ultrafast' ? 'newChat.modelSelector.speed.ultrafast' : 'newChat.modelSelector.speed.fast')}` : ''}`;
+  // 行尾标可点 = 这一行出配置、且真有可调的强度(≥2 档)或速度。pi 的「思考」是开关,留在配置浮层里。
+  const quickConfigurable = !measurementOnly && !!onQuickConfig && customizable && !paymentRequired &&
+    configurationEnabled === true && (
+      config.fastCapable ||
+      (config.efforts.length > 1 && !!config.effort &&
+        !(config.agent === 'pi' && config.capability?.thinkingToggle === true))
+    );
   const paymentRequiredActionLabel = paymentRequired
     ? [displayName, showModelId ? wireModelId : null, paymentRequiredUnlockLabel ?? paymentRequiredLabel]
         .filter(Boolean)
@@ -181,7 +192,7 @@ export function UnifiedModelRow({
     'data-model-selected': selected ? ('true' as const) : undefined,
     // Shared menu row: the panel's glide highlight; the chosen row keeps its static fill (below).
     ...menuRowAttrs(),
-    'data-state': active ? 'open' : selected ? 'checked' : undefined,
+    'data-state': active || quickConfigOpen ? 'open' : selected ? 'checked' : undefined,
     'data-unified-anchor': anchorKey(anchor),
     onContextMenu: (event: ReactMouseEvent<HTMLDivElement>) => {
       // 不出配置浮层的行(远程收藏 / 最近行 / 设置类入口)不抢原生右键菜单。
@@ -189,25 +200,11 @@ export function UnifiedModelRow({
       event.preventDefault();
       openConfig(event.currentTarget);
     },
-    onClick: (event: ReactMouseEvent<HTMLDivElement>) => {
-      // 双击的第二下:选中已在第一下发出,收起交给 onDoubleClick。
-      if (onPick && event.detail > 1) return;
+    onClick: () => {
       if (interactionDisabled) return;
       if (paymentRequired) onPaymentRequired?.();
-      else if (onPick) onPick(event.detail === 1 ? event.currentTarget : null);
       else onSelect();
     },
-    ...(onDoublePick
-      ? {
-          onDoubleClick: (event: ReactMouseEvent<HTMLDivElement>) => {
-            if (paymentRequired) return;
-            // 行内按钮(☆ / 自定义)自己吃掉单击,双击冒上来时也不能把面板收掉。
-            const inner = (event.target as Element).closest('button');
-            if (inner && event.currentTarget.contains(inner)) return;
-            if (event.detail === 2) onDoublePick(event.currentTarget);
-          },
-        }
-      : {}),
     onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => {
       if (event.target !== event.currentTarget || interactionDisabled) return;
       if (paymentRequired) {
@@ -225,8 +222,7 @@ export function UnifiedModelRow({
       }
       if (event.key !== 'Enter' && event.key !== ' ') return;
       event.preventDefault();
-      if (event.key === ' ' && onPick) onPick(null);
-      else onSelect();
+      onSelect();
     },
   };
 
@@ -346,24 +342,46 @@ export function UnifiedModelRow({
       )}
     </>
   );
+  const tripleContent = (
+    <>
+      {measurementOnly
+        ? <span className="h-3 w-3 shrink-0" />
+        : <engineOption.Mark size={12} className="shrink-0" />}
+      {configurationEnabled === true && config.effort && (
+        <span className="truncate">{effortLabelOf(config.agent, config.effort)}</span>
+      )}
+      {configurationEnabled === true && config.fast && (measurementOnly
+        ? <span style={{ width: 11, height: 11 }} className="shrink-0" />
+        : <SpeedIcon mode={config.fast} size={11} className="shrink-0" />)}
+    </>
+  );
   const routeDetails = (
     <span data-model-row-meta className={cn('flex shrink-0 items-center gap-2', !readable && 'ml-auto')}>
-      <span
-        title={tripleTitle}
-        data-unified-triple
-        // 颜色恒定,不随「已自定义」提亮(Chris 2026-08-16 裁决,所有行一致)。
-        className="flex max-w-[118px] shrink-0 items-center gap-1 truncate text-12 font-normal text-[var(--text-tertiary)]"
-      >
-        {measurementOnly
-          ? <span className="h-3 w-3 shrink-0" />
-          : <engineOption.Mark size={12} className="shrink-0" />}
-        {configurationEnabled === true && config.effort && (
-          <span className="truncate">{effortLabelOf(config.agent, config.effort)}</span>
-        )}
-        {configurationEnabled === true && config.fast && (measurementOnly
-          ? <span style={{ width: 11, height: 11 }} className="shrink-0" />
-          : <SpeedIcon mode={config.fast} size={11} className="shrink-0" />)}
-      </span>
+      {quickConfigurable ? (
+        <RowQuickConfigButton
+          open={quickConfigOpen}
+          tabIndex={tabIndex}
+          title={tripleTitle}
+          aria-label={`${t('newChat.modelSelector.options')} · ${tripleTitle}`}
+          data-unified-triple
+          disabled={interactionDisabled}
+          onClick={(event) => {
+            event.stopPropagation();
+            onQuickConfig?.(anchor, event.currentTarget);
+          }}
+        >
+          {tripleContent}
+        </RowQuickConfigButton>
+      ) : (
+        <span
+          title={tripleTitle}
+          data-unified-triple
+          // 颜色恒定,不随「已自定义」提亮(Chris 2026-08-16 裁决,所有行一致)。
+          className="flex max-w-[118px] shrink-0 items-center gap-1 truncate text-12 font-normal text-[var(--text-tertiary)]"
+        >
+          {tripleContent}
+        </span>
+      )}
       {paymentRequiredUnlock}
       {paymentRequiredBadge}
     </span>

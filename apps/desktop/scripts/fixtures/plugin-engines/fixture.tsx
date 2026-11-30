@@ -228,7 +228,7 @@ function AntigravityQuotaPicker({ quick = false }: { quick?: boolean }) {
   );
 }
 
-/** 输入框入口里一个跑在 Antigravity 上的任务:面板与统一面板同宽,底栏滑杆调这个模型的档位。 */
+/** 输入框入口里一个跑在 Antigravity 上的任务:面板与统一面板同宽,胶囊右侧的强度按钮调这个模型的档位。 */
 function AntigravityTask() {
   const [state, setState] = useState<{ modelId: string; effort: string }>({ modelId: 'gemini-4-neon', effort: 'high' });
   return (
@@ -241,6 +241,8 @@ function AntigravityTask() {
         actualRoute
         remoteAgent={undefined}
         quickConfig={{}}
+        useMorphPopover
+        showEffortShortcut
         pluginEngineSession={{
           providerId: antigravityEngines[0]!.providerId,
           engine: antigravityEngines[0]!,
